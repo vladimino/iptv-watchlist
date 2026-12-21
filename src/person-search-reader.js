@@ -1,4 +1,7 @@
 // AIR-982 S4 (ADR 0270 decisions 1, 2, 4, 5 and 9, Accepted): the shared Person search reader `person-search/1`. A pure request/response contract over the Person-owned derived term index
+// Index bounds (ADR 0270 decision 3): a name is indexed cut at 120 code points and at most the first 20 distinct words of a name are `token` rows. The reader verifies every tier against the FULL stored
+// name (S7 authority); a query longer than the cut looks up the cut of the query. A word after the 20th is found only through its trigrams (tokens of three or more characters); a token shorter than three
+// characters past word 20 matches nothing. A substring match lying wholly after character 120 has no gram row and is found only if a gram of the query lies before the cut.
 // (reached ONLY through the seam of src/person-search-index-access.js) and the canonical Person tables of migration 0058. Admin consumes it through GET /api/admin/person-search; no catalog route
 // and no public Person page is added (ADR 0270 decision 8).
 //
@@ -22,7 +25,7 @@
 //  - FAIL CLOSED, TYPED STATES. Person schema absent/invalid, a held marker, a legacy authority mode (when the caller requires canonical, as Admin does) or a failing statement are typed 503 `unavailable` with a
 //    reason; an unbuilt term index answers 503 `{state:'unavailable', reason:'person_search_index_unbuilt'}` for a name or browse query and still answers id/key/roleId queries. There is NO programme fallback.
 import {normalizeFilmSearchText,parseFilmSearchQuery,filmSearchNameTier,filmSearchBestMatch,FILM_SEARCH_SUBSTRING_MIN} from './domain/film-search.js';
-import {personSearchNames,PERSON_SEARCH_SOURCE,truncateName} from './domain/person-search-names.js';
+import {personSearchNames,PERSON_SEARCH_SOURCE,PERSON_SEARCH_MAX_NAME_LENGTH,truncateName} from './domain/person-search-names.js';
 import {database,many} from './film-person-authority.js';
 import {readPersonGate,resolvePersonByKey} from './canonical-person-reader.js';
 import {resolvePersonId,validKey} from './canonical-person-key.js';
@@ -170,7 +173,7 @@ function context(env,request,deps){
  return {env,request,deps,db:sessionOf(env,deps),stats,now:deps.now||(()=>Date.now()),
   workBound:clamp(Number.isInteger(options.workBound)?options.workBound:PERSON_SEARCH_WORK_BOUND,1),
   setMax:clamp(Number.isInteger(options.setMax)?options.setMax:PERSON_SEARCH_SET_MAX,1),
-  spent:0,plan:null,driver:null,selectivity:null,indexLag:0};
+  spent:0,plan:null,driver:null,selectivity:null,indexLag:0,fullNames:new Map()};
 }
 // One round trip for a list of read statements ({sql, params}); a failing statement fails the request closed.
 async function reads(ctx,statements,bucket){
@@ -227,17 +230,26 @@ async function textDriver(ctx){
  const cap=ctx.setMax+1;
  const counts=await reads(ctx,candidates.map(term=>PersonSearchIndex.gramCount(term,cap)),'selectivityStatements');
  const measured=candidates.map((term,i)=>({term,count:Number(counts[i][0]?.n)||0}));
+ // A gram with no rows is not evidence of an empty answer: it can lie past the 120-character cut of a long name, where no gram row exists. The driver is the most selective gram that HAS rows;
+ // only when none has, the first gram (the one a match that starts before the cut always indexes).
  let best=measured[0];
- for(const item of measured)if(item.count<best.count)best=item;
+ for(const item of measured)if(item.count>0&&(best.count===0||item.count<best.count))best=item;
  ctx.driver={t:'gram',term:best.term};
  ctx.selectivity={driver:'gram',cap,candidates:measured};
  return ctx.driver;
 }
 
+// The index holds a name cut at NAME_CUT code points (trailing space removed), the verification reads the FULL stored name (ADR 0270 decision 3). A query longer than the cut looks up the
+// cut of the query: the rows of every name that shares those first characters, inclusive, and the full-name check decides the tier.
+const NAME_CUT=PERSON_SEARCH_MAX_NAME_LENGTH;
+const TOKEN_CAP=20;
+const cutTerm=text=>truncateName(text).trimEnd();
 async function fetchRelevance(ctx,ph,pos,n){
  const q=ctx.request.normalized;
- if(ph===0)return readRows(ctx,PersonSearchIndex.exact(q,pos,n));
- if(ph===1)return readRows(ctx,PersonSearchIndex.prefix(q,pos,n));
+ const long=charCount(q)>NAME_CUT;
+ const key=long?cutTerm(q):q;
+ if(ph===0)return readRows(ctx,PersonSearchIndex.exact(key,pos,n));
+ if(ph===1)return readRows(ctx,PersonSearchIndex.prefix(key,pos,n,long));
  const driver=await textDriver(ctx);
  return readRows(ctx,driver.t==='gram'?PersonSearchIndex.gram(driver.term,pos,n):PersonSearchIndex.token(driver.term,pos,n));
 }
@@ -263,13 +275,37 @@ async function probe(ctx,personIds,{names=false,sort=false}={}){
    }
   });
  }
+ await verifyCapped(ctx,out.names);
  return out;
+}
+// A name at the cut is checked against the full stored name: the full distinct names of the Person (S7 authority) whose cut is that indexed text. Several full names can share one cut; each
+// becomes a candidate of the same name_id and the decisions take the best tier among them.
+async function verifyCapped(ctx,namesByPerson){
+ const capped=[...namesByPerson].filter(([,names])=>names.some(name=>charCount(name.text)>=NAME_CUT-1)).map(([id])=>id);
+ if(!capped.length)return;
+ const missing=capped.filter(id=>!ctx.fullNames.has(id));
+ if(missing.length){
+  const cards=await hydrate(ctx,missing);
+  for(const id of missing)ctx.fullNames.set(id,cards.get(id)?.full||[]);
+ }
+ for(const id of capped){
+  const full=ctx.fullNames.get(id);
+  namesByPerson.set(id,namesByPerson.get(id).flatMap(name=>{
+   if(charCount(name.text)<NAME_CUT-1)return [name];
+   const matches=full.filter(text=>text!==name.text&&cutTerm(text)===name.text);
+   return matches.length?matches.map(text=>({...name,text})):[name];
+  }));
+ }
 }
 
 // ---- relevance decisions (the Film decisions, over person rows) -----------------------------------------------------------------------
-function relevanceDecision(ctx,ph,row,names){
+function relevanceDecision(ctx,ph,row,candidates){
  const parsed={normalized:ctx.request.normalized,tokens:ctx.request.tokens};
- if(!names||!names.length)return null;
+ if(!candidates||!candidates.length)return null;
+ // one entry per name_id: the candidate (a cut name can stand for several full names) with the best tier
+ const best=new Map();
+ for(const name of candidates){const tier=filmSearchNameTier(name.text,parsed)||99;const held=best.get(name.nameId);if(!held||tier<held.tier)best.set(name.nameId,{name,tier});}
+ const names=[...best.values()].map(item=>item.name);
  const own=names.find(name=>name.nameId===row.nameId);
  if(!own)return null;
  const tiers=names.map(name=>({name,tier:filmSearchNameTier(name.text,parsed)}));
@@ -288,7 +324,7 @@ function relevanceDecision(ctx,ph,row,names){
   const first=verified.slice().sort((a,b)=>a.nameId-b.nameId)[0];
   return first.nameId===own.nameId?{personId:row.personId,tier:3,name:own}:null;
  }
- const rowsOf=name=>name.text.split(' ').filter(word=>word.startsWith(driver.term)).map(word=>({term:word,nameId:name.nameId}));
+ const rowsOf=name=>[...new Set(name.text.split(' '))].slice(0,TOKEN_CAP).filter(word=>word.startsWith(driver.term)).map(word=>({term:word,nameId:name.nameId}));
  const all=verified.flatMap(rowsOf).sort((a,b)=>cmp(a.term,b.term)||a.nameId-b.nameId);
  return all.length&&all[0].term===row.term&&all[0].nameId===own.nameId?{personId:row.personId,tier:3,name:own}:null;
 }
@@ -495,6 +531,7 @@ async function hydrate(ctx,personIds){
    original,
    roles:ROLES.filter(role=>Number(row[role])===1),
    adminPath:adminPath(personId),
+   full:[...set.all],
    currentNames:new Set([...set.all,...[...set.all].map(truncateName)]),
    indexed:sortRow?(Number(sortRow.partial)===1?'partial':'complete'):null,
   });

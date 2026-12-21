@@ -33,11 +33,12 @@ export async function indexUnit(file, personId, {forceNames = null} = {}) {
   const names = forceNames ? forceNames.map((text, i) => ({text, mask: 1 << (i % 4)})) : set.names;
   const termRows = [];
   names.forEach((name, nameId) => {
-    termRows.push(['name', name.text, nameId, name.mask]);
-    for (const g of grams(truncateName(name.text))) termRows.push(['gram', g, nameId, name.mask]);
-    for (const t of tokens(name.text)) termRows.push(['token', t, nameId, name.mask]);
+    const cutText = truncateName(name.text).trimEnd();
+    termRows.push(['name', cutText, nameId, name.mask]);
+    for (const g of grams(cutText)) termRows.push(['gram', g, nameId, name.mask]);
+    for (const t of tokens(cutText)) termRows.push(['token', t, nameId, name.mask]);
   });
-  const sortKey = normalizeFilmSearchText(person.name.value ?? person.name.original ?? '');
+  const sortKey = truncateName(normalizeFilmSearchText(person.name.value ?? person.name.original ?? '')).trimEnd();
   return {personId, termRows, sortKey, unnamed: sortKey ? 0 : 1, partial: set.partial ? 1 : 0};
 }
 export const unitSql = unit => (unit.delete ? `DELETE FROM person_search_term WHERE person_id=${q(unit.personId)};DELETE FROM person_search_sort WHERE person_id=${q(unit.personId)};`

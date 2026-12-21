@@ -35,7 +35,7 @@ export const PersonSearchIndex = Object.freeze({
   // relevance phase 0 (tier 1: the whole normalized query equals a name) by (person_id, name_id)
   exact: (term, pos, n) => ({sql: "SELECT person_id,name_id FROM " + T.term + " WHERE kind='name' AND term=?" + after(pos, '(person_id,name_id)') + ' ORDER BY person_id,name_id LIMIT ?', params: [term, ...(pos || []), n], row: rowsOf.name}),
   // relevance phase 1 (tier 2: a name starts with the query) by (term, person_id, name_id)
-  prefix: (term, pos, n) => ({sql: "SELECT term,person_id,name_id FROM " + T.term + " WHERE kind='name' AND term>? AND term<?" + after(pos, '(term,person_id,name_id)') + ' ORDER BY term,person_id,name_id LIMIT ?', params: [term, term + TOP, ...(pos || []), n], row: rowsOf.termed}),
+  prefix: (term, pos, n, inclusive = false) => ({sql: "SELECT term,person_id,name_id FROM " + T.term + " WHERE kind='name' AND term>" + (inclusive ? '=' : '') + "? AND term<?" + after(pos, '(term,person_id,name_id)') + ' ORDER BY term,person_id,name_id LIMIT ?', params: [term, term + TOP, ...(pos || []), n], row: rowsOf.termed}),
   // relevance phase 2 (tier 3), long tokens: the postings of ONE trigram by (person_id, name_id)
   gram: (term, pos, n) => ({sql: "SELECT person_id,name_id FROM " + T.term + " WHERE kind='gram' AND term=?" + after(pos, '(person_id,name_id)') + ' ORDER BY person_id,name_id LIMIT ?', params: [term, ...(pos || []), n], row: rowsOf.name}),
   // relevance phase 2, every token shorter than three characters: the word rows that start with the first token by (term, person_id, name_id)

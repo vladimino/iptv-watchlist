@@ -2239,6 +2239,10 @@ export const FILES={
   "suite": "core",
   "note": "The offline S5b measurement kit (emit/verify/summarize over read-only statements) on the sqlite stand-in. It asserts statement shapes, stop rules and summary arithmetic; it measures nothing on D1 and authorizes no production read."
  },
+ "person-search-long-names.mjs": {
+  "suite": "core",
+  "note": "AIR-982 S4: names past the 120-character cut verified against the full name, the 20-distinct-word cap, and parity of the test builder double with the S1 builder."
+ },
  "person-search-reader.mjs": {
   "suite": "core",
   "note": "AIR-982 S4: person-search/1 reader on the real migration chain with an in-test index; typed unavailable/ambiguous/stale states, cursors, bounded workload."
