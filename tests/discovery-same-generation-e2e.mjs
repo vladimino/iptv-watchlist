@@ -319,11 +319,12 @@ const snapshotRead=/published_epg_generation WHERE programme_run_id=\(SELECT/;
  assert.deepEqual(wfRow(w.file),before,'gate: '+out.names.join()+JSON.stringify(out.result));assert.equal(decisions(w.file),0);
  for(const armed of [false,true]){
   const r=await world({durations:[90,96],decision:null});
-  await seedSame(r,{workflow:{phase:'running',recovery:armed?{attempts:1,reason:'interrupted',at:iso(Date.now()-60000),dueAt:iso(Date.now()+3600000),quarantined:false,checkpoint:{hopId:DEAD_HOP,interruptions:2,at:iso(Date.now()-60000)}}:null}});
+  const noteAt=iso(Date.now()-60000);// one value for the continuation and its noted checkpoint (AIR-992)
+  await seedSame(r,{continuation:{at:noteAt},workflow:{phase:'running',recovery:armed?{attempts:1,reason:'interrupted',at:noteAt,dueAt:iso(Date.now()+3600000),quarantined:false,checkpoint:{hopId:DEAD_HOP,interruptions:2,at:noteAt}}:null}});
   const state=await r.context.readWorkflowState(r.env),was=wfRow(r.file);
   r.hook.fn=statements=>{if(statements.some(item=>snapshotRead.test(item.text)))throw new Error('snapshot unavailable');};
   const done=await r.context.reconcileInterruptedCompletion(r.env,state.record,state,RUN,'complete');r.hook.fn=null;
-  assert.deepEqual(wfRow(r.file),was,'reconcile armed='+armed+' '+JSON.stringify(done));assert.notEqual(done?.reason,'started');
+  assert.deepEqual(wfRow(r.file),was,'reconcile armed='+armed+' '+JSON.stringify(done));assert.equal(done?.reason,'write_conflict','the snapshot outage defers with a write_conflict, armed or not (an early null would not): '+JSON.stringify(done));
  }
 }
 // (d) The same owner changes the recovery (attempts) between the gate's first read and its snapshot: the refusal is derived from the evaluated revision, so the newer attempt
@@ -419,8 +420,11 @@ const snapshotRead=/published_epg_generation WHERE programme_run_id=\(SELECT/;
  }
  // (d) The armed reconcile on every dedicated verdict kind. A stable refusal with its witness keeps the delay and is written against the witness (pointer movement at commit loses the
  // write); a malformed ring and a drifted continuation write nothing.
- const armed=()=>({attempts:1,reason:'interrupted',at:iso(Date.now()-60000),dueAt:iso(Date.now()+3600000),quarantined:false,checkpoint:{hopId:DEAD_HOP,interruptions:2,at:iso(Date.now()-60000)}});
- const armedWorld=async(status={},workflowExtra={})=>{const w=await world({durations:[90,96],decision:null});await seedSame(w,{status,workflow:{phase:'running',recovery:armed(),...workflowExtra}});return w;};
+ // AIR-992: the noted checkpoint must be byte-identical to the seeded continuation (sameCheckpoint compares `at` as a string). Two separate `iso(Date.now()-60000)` calls differ whenever the millisecond
+// ticks between them, so the reconcile returned early (null) and never reached the code under test. One shared value makes the identity deterministic.
+const armedAt=iso(Date.now()-60000);
+const armed=()=>({attempts:1,reason:'interrupted',at:armedAt,dueAt:iso(Date.now()+3600000),quarantined:false,checkpoint:{hopId:DEAD_HOP,interruptions:2,at:armedAt}});
+ const armedWorld=async(status={},workflowExtra={})=>{const w=await world({durations:[90,96],decision:null});await seedSame(w,{status,continuation:{at:armedAt},workflow:{phase:'running',recovery:armed(),...workflowExtra}});return w;};
  { const w=await armedWorld({finishedAt:'not a date'});const state=await w.context.readWorkflowState(w.env);
    const out=await w.context.reconcileInterruptedCompletion(w.env,state.record,state,RUN,'complete');
    const after=await workflowOf(w);assert.equal(out?.reason,'recovery_waiting',JSON.stringify(out));assert.equal(after.recovery.hold,undefined);assert.equal(after.recovery.dueAt,state.record.recovery.dueAt,'the armed delay is kept');assert.equal(after.phase,'stopped');
@@ -428,7 +432,7 @@ const snapshotRead=/published_epg_generation WHERE programme_run_id=\(SELECT/;
  { const w=await armedWorld({finishedAt:'not a date'});const state=await w.context.readWorkflowState(w.env),before=wfRow(w.file);let fired=false;
    w.hook.fn=statements=>{if(!fired&&statements.some(item=>/UPDATE discovery_workflow/.test(item.text))){fired=true;sql(w.file,'UPDATE published_epg_authority SET generation=generation+1 WHERE id=1');}};
    const out=await w.context.reconcileInterruptedCompletion(w.env,state.record,state,RUN,'complete');w.hook.fn=null;
-   assert.equal(fired,true);assert.equal(out?.reason,'write_conflict',JSON.stringify(out));rowEquals(w.file,before,'the armed stable refusal is bound to its witness (pointer moved at commit)');
+   assert.equal(fired,true,'reached its workflow write: '+JSON.stringify(out));assert.equal(out?.reason,'write_conflict',JSON.stringify(out));rowEquals(w.file,before,'the armed stable refusal is bound to its witness (pointer moved at commit)');
  }
  { const w=await armedWorld({});await w.env.BUCKET.put(DIAG,JSON.stringify({recent:'not an array'}));const state=await w.context.readWorkflowState(w.env),before=wfRow(w.file);
    const out=await w.context.reconcileInterruptedCompletion(w.env,state.record,state,RUN,'complete');
@@ -436,7 +440,7 @@ const snapshotRead=/published_epg_generation WHERE programme_run_id=\(SELECT/;
  }
  { const w=await armedWorld({});const state=await w.context.readWorkflowState(w.env),before=wfRow(w.file);
    const done=failSnapshotMutation(w,x=>{const row=continuationOf(x.file);row.hopId='other-dead-hop';sql(x.file,`UPDATE discovery_continuation SET payload_json=${lit(JSON.stringify(row))}, revision=revision+1 WHERE id=1`);sql(x.file,'UPDATE discovery_authority SET generation=generation+1 WHERE id=1');});
-   const out=await w.context.reconcileInterruptedCompletion(w.env,state.record,state,RUN,'complete');assert.equal(done(),true);
+   const out=await w.context.reconcileInterruptedCompletion(w.env,state.record,state,RUN,'complete');assert.equal(done(),true,'reached its snapshot read: '+JSON.stringify(out));
    rowEquals(w.file,before,'the armed continuation drift writes nothing: '+JSON.stringify(out));
  }
 }
