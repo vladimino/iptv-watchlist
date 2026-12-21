@@ -545,6 +545,9 @@ export const FILES={
  "canonical-producer-identity-isolation.mjs": {
   "suite": "core"
  },
+ "canonical-producer-required-children.mjs": {
+  "suite": "core"
+ },
  "canonical-producer-driver-mutation-b.mjs": {
   "suite": "non-functional",
   "kind": "mutation",

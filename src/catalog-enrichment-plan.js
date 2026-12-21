@@ -176,14 +176,19 @@ export function namespaceOf(personId){
  return match[1].startsWith('tmdb_')?'tmdb':'letterboxd';
 }
 // existing: the person ids of the Film's credits; applicable: the applicable sources. -> {source|null, gap|null}
-// The credit source is fixed when `credits` is first planned and never reopened. Both namespaces present: nothing is written and the gap is visible. One namespace: that source, only when it is applicable. None: letterboxd if anchored, else tmdb.
-export function creditSource(existing,applicable){
+// ADR 0269 Decision 4: source choice uses applicable anchors and any already-published C1 expected set, not mixed occupancy of stored extras.
+// Preference among applicable sources stays Letterboxd, otherwise TMDB. A published one-source plan is not switched because extras of the other namespace exist.
+// Mixed extras stay visible as gap `credits_other_namespace` but do not freeze writes when a source can be chosen. One namespace: that source, only when it is applicable. None: letterboxd if anchored, else tmdb.
+export function creditSource(existing,applicable,{publishedSource}={}){
  const spaces=new Set((existing||[]).map(namespaceOf).filter(Boolean));
- if(spaces.size>1)return {source:null,gap:'credits_other_namespace'};
- if(spaces.size===1){const only=[...spaces][0];return applicable.includes(only)?{source:only,gap:null}:{source:null,gap:null};}
- if(applicable.includes('letterboxd'))return {source:'letterboxd',gap:null};
- if(applicable.includes('tmdb'))return {source:'tmdb',gap:null};
- return {source:null,gap:null};
+ const mixed=spaces.size>1;
+ const gap=mixed?'credits_other_namespace':null;
+ let source=null;
+ if((publishedSource==='letterboxd'||publishedSource==='tmdb')&&applicable.includes(publishedSource))source=publishedSource;
+ else if(spaces.size===1){const only=[...spaces][0];if(applicable.includes(only))source=only;}
+ else if(applicable.includes('letterboxd'))source='letterboxd';
+ else if(applicable.includes('tmdb'))source='tmdb';
+ return {source,gap};
 }
 // The expected set of a source's COMPLETE response: every supported credit (actor, director), deduplicated by (person, role), in source order. A Letterboxd credit whose id would be the display name is a gap
 // (`name_only_credit`), never written. credits: [{role, key|null, name?}]. -> {items:[{personId, role, roleId}], gaps:[...]}

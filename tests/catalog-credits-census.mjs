@@ -82,9 +82,9 @@ const watching=(world,hooks)=>{const inner=world.reader(),seen={};return (sql,pa
  const report=await census(w);
  assert.equal(report.verdict,'consistent',JSON.stringify(report.reasons));
  assert.equal(report.accounting.filmsRead,4);assert.equal(report.accounting.classified,4);
- // F4 stores a TMDB-namespace credit beside its letterboxd plan: the producer's source choice is fixed at first planning and cannot be re-proved from namespaces now, so it is `plan_unproven`, and still compared
- assert.equal(report.classes.plan_current,3);assert.equal(report.classes['plan_unproven:credit_source_not_rederivable'],1);
- const merged={};for(const key of ['plan_current/letterboxd','plan_unproven/letterboxd'])for(const [name,value] of Object.entries(report.pairs[key])){if(typeof value==='number')merged[name]=(merged[name]||0)+value;else{merged[name]??={director:0,actor:0};for(const role of Object.keys(value))merged[name][role]+=value[role];}}
+ // F4 stores a TMDB-namespace extra beside its letterboxd plan: ADR 0269 Decision 4 keeps the published source, so it is `plan_current` with extraOtherNamespace
+ assert.equal(report.classes.plan_current,4);assert.equal(report.classes['plan_unproven:credit_source_not_rederivable']||0,0);
+ const merged={};for(const key of ['plan_current/letterboxd','plan_unproven/letterboxd'])for(const [name,value] of Object.entries(report.pairs[key]||{})){if(typeof value==='number')merged[name]=(merged[name]||0)+value;else{merged[name]??={director:0,actor:0};for(const role of Object.keys(value))merged[name][role]+=value[role];}}
  const p=merged;
  assert.equal(p.films,4);assert.equal(p.expected,14+120+3+1);assert.equal(p.missing,2);assert.equal(p.extra,2);
  assert.deepEqual(p.missingByRole,{director:1,actor:1});
@@ -153,7 +153,7 @@ const watching=(world,hooks)=>{const inner=world.reader(),seen={};return (sql,pa
  await w.current(5,{rowOpts:{applicable:['letterboxd','tmdb','wikidata']}});
  // F6: an anchor set that changed after planning: a trusted tmdb row appeared (the recorded digest is the plan-time one)
  await w.current(6,{rowOpts:{planExt:[['letterboxd','A6']]}});w.ext(fid(6),'tmdb','8801');
- // F7: the credit source is not re-derivable: stored credits now sit in BOTH namespaces
+ // F7: mixed extras of the other namespace: the published plan source still holds (ADR 0269 Decision 4)
  await w.current(7);w.credit(fid(7),pid('tmdb_actor','x7'),'actor',9);
  // F8: no digest recorded at all
  w.filmRow(fid(8)).ext(fid(8),'letterboxd','A8');await w.plan(fid(8),[[pid('actor','p8'),'actor']],{anchor:'A8'});w.credit(fid(8),pid('actor','p8'),'actor',0);w.sql.push(`UPDATE catalog_enrichment_state SET film_json=json_remove(film_json,'$.anchorDigest') WHERE film_id=${q(fid(8))} AND part='film';`);
@@ -163,8 +163,8 @@ const watching=(world,hooks)=>{const inner=world.reader(),seen={};return (sql,pa
  const k=report.classes;
  assert.equal(k['plan_stale:anchor_retired'],1);assert.equal(k['plan_stale:anchor_other_owner'],1);
  assert.equal(k['plan_stale:applicability_changed'],1);assert.equal(k['plan_stale:anchor_set_changed'],1);
- assert.equal(k['plan_unproven:credit_source_not_rederivable'],1);assert.equal(k['plan_unproven:anchor_digest_not_recorded'],1);
- assert.equal(k.plan_current,2,'F1 and F4 (the retirement was restored)');
+ assert.equal(k['plan_unproven:credit_source_not_rederivable']||0,0);assert.equal(k['plan_unproven:anchor_digest_not_recorded'],1);
+ assert.equal(k.plan_current,3,'F1, F4 (the retirement was restored) and F7 (mixed extras keep the published source)');
  // the coherent plans are still compared, independent of the class
  assert.equal(report.pairs['plan_stale/tmdb'].films,1);assert.ok(report.pairs['plan_stale/letterboxd'].films>=3);
 }

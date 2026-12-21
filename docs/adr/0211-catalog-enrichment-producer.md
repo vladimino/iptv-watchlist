@@ -14,7 +14,7 @@
 **Amended by ADR 0236:** Amended in part by [ADR 0236](0236-canonical-person-lifecycle-and-person-enrichment.md) (Accepted 2026-12-03; accepted design only, the runtime described here is unchanged until its cards deliver it): Decision 3, Persons: "Person-name localization is not part of this record" is replaced; Person enrichment is in scope as the typed Person scope of the same orchestrator.  
 
 **Amended by ADR 0224:** Amended in part by [ADR 0224](0224-russian-first-catalog-metadata.md) (Accepted 2026-11-27, decision 2 only: language-aware field precedence and acquisition for synopsis, poster and genres; [owner disposition](https://github.com/vladimino/iptv-watchlist/pull/1045#issuecomment-7221071584)); original status and approval retained. All other clauses remain binding.
-**Amended by ADR 0269:** [ADR 0269](0269-c1-owns-automatic-film-credits-and-epg-credits-child-retires.md) (**Accepted** 2026-12-21, option C + C-gap; [Approval source](https://github.com/vladimino/iptv-watchlist/pull/1827#issuecomment-7917877290)) lifts decision 2’s mixed-occupancy freeze (“both namespaces → no credits written”; source never reopened because extras occupy the other namespace). C1 still plans one applicable source; extras stay stored. Runtime still freezes until the AIR-817 implementation slice. The one-namespace **write** rule and ADR 0219 restatement of it stay. This record stays **Accepted**.
+**Amended by ADR 0269:** [ADR 0269](0269-c1-owns-automatic-film-credits-and-epg-credits-child-retires.md) (**Accepted** 2026-12-21, option C + C-gap; [Approval source](https://github.com/vladimino/iptv-watchlist/pull/1827#issuecomment-7917877290)) lifts decision 2’s mixed-occupancy freeze (“both namespaces → no credits written”; source never reopened because extras occupy the other namespace). C1 still plans one applicable source; extras stay stored. Occupancy resolution is live C1 runtime (AIR-817 implementation slice): mixed extras are visible and resolvable, not a write freeze. EPG `film_credits` remains required until Recovery step 2. The one-namespace **write** rule and ADR 0219 restatement of it stay. This record stays **Accepted**.
 
 ## Context
 
@@ -212,7 +212,7 @@ Both are listed in the state and reported (decision 5). Neither ever changes a c
 
 **The credits rule: one namespace per Film, including what other producers wrote.** People are identified per source (`actor/<slug>` or `tmdb_actor/<id>`), so the producer must not add a second namespace to a Film.
 - **The Film already has credits in one namespace** (for example, Letterboxd credits from the EPG chain). The credit source is that namespace's source, if it is applicable, and only missing credits are added. If that source is not applicable, no credits are written.
-- **The Film has credits in both namespaces.** No credits are written, and the part records `credits_other_namespace` (`complete_with_gaps`) for owner review.
+- **The Film has credits in both namespaces.** Historical decision-2 freeze: no credits written, `credits_other_namespace` / `complete_with_gaps`. **Amended by ADR 0269 Decision 4:** mixed extras are visible and resolvable, not a write freeze (see the amendment at the head of this record).
 - **The Film has no credits.** The source is `letterboxd` if anchored, otherwise `tmdb`.
 - The credit source is fixed when `credits` is first planned and is never reopened for another source. The one exception is an identity correction (decision 3b), which holds `credits` for the owner.
 - No person is merged on name, and no credit is deleted.

@@ -1,6 +1,5 @@
-// AIR-814 D6 progress defect: a Film with credits in BOTH namespaces (ADR 0211 decision 2, the credits rule) or whose single credit namespace has no applicable source writes no credits, so its due
-// credits rows must be settled LOCALLY by that accepted outcome. Before the fix the typed gap was written onto the Letterboxd row only (a phantom one when the Film had none), the applicable `credits` row stayed `due`, and
-// the Film was fetched again by every pass with nothing to commit (27 steps, 27 TMDB requests, 0 units per slice in production, starving the catch-up). Real migrated schema, injected fetches, synthetic ids only.
+// AIR-817 occupancy resolution (ADR 0269 Decision 4): mixed-namespace extras no longer freeze C1 writes. Source choice uses applicable anchors and any published C1 expected set; extras of the other namespace stay.
+// The adjacent AIR-814 case (one namespace whose source is not applicable) still settles locally as not_applicable. Real migrated schema, injected fetches, synthetic ids only.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -69,21 +68,23 @@ const credit=(file,id,source)=>state(file,id).filter(row=>row.part==='credits'&&
 const tmdbRequests=up=>up.calls.filter(url=>url.includes('api.themoviedb.org')).length;
 const settle=async(w,up,rounds=6)=>{const out=[];for(let i=0;i<rounds;i++){const before=up.calls.length;const r=await drain(w,up);if(process.env.DBG)console.log(JSON.stringify({stop:r.stop,reason:r.reason,c:r.counts}));out.push({stop:r.stop,units:r.counts.units,requests:up.calls.length-before,gapSettled:r.counts.gapSettled||0,steps:r.counts.stepStates||null});if(i>=1&&(r.stop==='idle'||r.stop==='parked'))break;}return out;};
 
-// ---- A. credits of both namespaces, Letterboxd and TMDB anchored: the first pass settles BOTH credits rows by the typed gap; no later pass asks for them again; no credits are written ----
+// ---- A. credits of both namespaces, Letterboxd and TMDB anchored: C1 writes the Letterboxd expected set; TMDB extras stay; the other source is other_credit_source ----
 {
  const w=world(0);flagOn(w.file);
  addFilm(w.file,'film:lid:abc',{lid:'abc',tmdb:'603',lb:2,tm:2});
- const before=rows(w.file,"SELECT COUNT(*) AS n FROM film_person_credit")[0].n;
+ const tmdbBefore=rows(w.file,"SELECT COUNT(*) AS n FROM film_person_credit WHERE film_id='film:lid:abc' AND person_id LIKE 'person:tmdb\\_%' ESCAPE '\\'")[0].n;
  const up=upstream();
  const runs=await settle(w,up);
  const credits=state(w.file,'film:lid:abc').filter(row=>row.part==='credits');
- assert.deepEqual(credits.map(row=>[row.source,row.status,row.reason]),[['letterboxd','complete_with_gaps','credits_other_namespace'],['tmdb','complete_with_gaps','credits_other_namespace']],'both applicable credits rows carry the accepted typed outcome: '+JSON.stringify({credits,runs}));
- assert.equal(rows(w.file,"SELECT COUNT(*) AS n FROM film_person_credit")[0].n,before,'no credit is written or deleted');
+ const lb=credits.find(row=>row.source==='letterboxd'),tm=credits.find(row=>row.source==='tmdb');
+ assert.ok(lb&&['complete','complete_with_gaps'].includes(lb.status)&&lb.reason!=='credits_other_namespace','Letterboxd is the chosen source: '+JSON.stringify({credits,runs}));
+ assert.deepEqual([tm.status,tm.reason],['not_applicable','other_credit_source'],'the other source is not a freeze: '+JSON.stringify(credits));
+ assert.equal(rows(w.file,"SELECT COUNT(*) AS n FROM film_person_credit WHERE film_id='film:lid:abc' AND person_id LIKE 'person:tmdb\\_%' ESCAPE '\\'")[0].n,tmdbBefore,'TMDB extras are preserved');
+ assert.ok(rows(w.file,"SELECT COUNT(*) AS n FROM film_person_credit WHERE film_id='film:lid:abc' AND person_id LIKE 'person:actor/%'")[0].n>=3,'Letterboxd expected pairs are upserted');
  assert.ok(state(w.file,'film:lid:abc').filter(row=>row.part!=='credits'&&row.part!=='film').every(row=>['complete','not_applicable','complete_with_gaps'].includes(row.status)),'core and localization are served normally');
  const last=runs.at(-1);
  assert.equal(last.requests,0,'the settled Film is not fetched again: '+JSON.stringify(runs));
  assert.ok(['idle','parked'].includes(last.stop),'nothing is runnable at the end: '+JSON.stringify(runs));
- // a further pass changes nothing and asks for nothing
  const snapshot=JSON.stringify(state(w.file,'film:lid:abc'));
  const calls=up.calls.length;
  await drain(w,up);
@@ -106,19 +107,22 @@ const settle=async(w,up,rounds=6)=>{const out=[];for(let i=0;i<rounds;i++){const
  const urls=up.calls.slice(callsBefore);
  assert.equal(urls.some(url=>url.includes('/movie/603')),false,'the credits-only Film asks nothing: '+urls.join(' '));
  assert.ok(run.counts.units>0,'the next ordinary Film gets service: '+JSON.stringify(run.counts));
- assert.deepEqual(credit(w.file,'film:lid:abc','tmdb').map(row=>[row.status,row.reason]),[['complete_with_gaps','credits_other_namespace']]);
- assert.deepEqual(credit(w.file,'film:lid:abc','letterboxd').map(row=>[row.status,row.reason]),[['complete_with_gaps','credits_other_namespace']]);
- assert.ok(run.counts.gapSettled>=2,'the local settlement is counted: '+JSON.stringify(run.counts.gapSettled));
+ assert.ok(credit(w.file,'film:lid:abc','letterboxd').every(row=>['complete','complete_with_gaps'].includes(row.status)&&row.reason!=='credits_other_namespace'),'Letterboxd resumes from the published plan: '+JSON.stringify(credit(w.file,'film:lid:abc','letterboxd')));
+ assert.deepEqual(credit(w.file,'film:lid:abc','tmdb').map(row=>[row.status,row.reason]),[['not_applicable','other_credit_source']]);
 }
 
-// ---- C. no phantom Letterboxd row: a TMDB-only Film with both namespaces settles the TMDB row it actually has ----
+// ---- C. no phantom Letterboxd row: a TMDB-only Film with mixed extras writes the TMDB expected set and keeps Letterboxd extras ----
 {
  const w=world(0);flagOn(w.file);
  addFilm(w.file,'film:tmdb:710',{tmdb:'710',lb:1,tm:1});
+ const lbBefore=rows(w.file,"SELECT COUNT(*) AS n FROM film_person_credit WHERE film_id='film:tmdb:710' AND person_id LIKE 'person:actor/%'")[0].n;
  const up=upstream();
  await settle(w,up);
  const credits=state(w.file,'film:tmdb:710').filter(row=>row.part==='credits');
- assert.deepEqual(credits.map(row=>[row.source,row.status,row.reason]),[['tmdb','complete_with_gaps','credits_other_namespace']],'no phantom Letterboxd credits row: '+JSON.stringify(credits));
+ assert.equal(credits.length,1,'no phantom Letterboxd credits row: '+JSON.stringify(credits));
+ assert.equal(credits[0].source,'tmdb');
+ assert.ok(['complete','complete_with_gaps'].includes(credits[0].status)&&credits[0].reason!=='credits_other_namespace','TMDB is the chosen applicable source: '+JSON.stringify(credits));
+ assert.equal(rows(w.file,"SELECT COUNT(*) AS n FROM film_person_credit WHERE film_id='film:tmdb:710' AND person_id LIKE 'person:actor/%'")[0].n,lbBefore,'Letterboxd extras are preserved');
 }
 
 // ---- D. completed, held and needs-attention evidence is never rewritten; a non-credit part of the same source keeps its request ----
@@ -131,7 +135,7 @@ const settle=async(w,up,rounds=6)=>{const out=[];for(let i=0;i<rounds;i++){const
  const calls=up.calls.length;
  await drain(w,up);
  assert.deepEqual(credit(w.file,'film:lid:abc','letterboxd').map(row=>[row.status,row.reason]),[['needs_attention','superseded_credits']],'needs_attention evidence stays');
- assert.equal(credit(w.file,'film:lid:abc','tmdb')[0].status,'complete_with_gaps');
+ assert.deepEqual(credit(w.file,'film:lid:abc','tmdb').map(row=>[row.status,row.reason]),[['not_applicable','other_credit_source']]);
  assert.ok(tmdbRequests({calls:up.calls.slice(calls)})>=1,'the due TMDB localization part still needs its request');
 }
 
@@ -157,26 +161,26 @@ const settle=async(w,up,rounds=6)=>{const out=[];for(let i=0;i<rounds;i++){const
  assert.equal(rows(w.file,"SELECT COUNT(*) AS n FROM film_person_credit WHERE film_id='film:tmdb:730' AND person_id LIKE 'person:tmdb\\_%' ESCAPE '\\'")[0].n,0,'no credits written under the other namespace');
 }
 
-// ---- G. the commit re-checks the namespace premise: a credit removed between the read and the write terminalizes nothing ----
+// ---- G. mixed occupancy with a chosen source never writes the occupancy freeze, even if extras move mid-step ----
 {
  const w=world(0);flagOn(w.file);
  addFilm(w.file,'film:lid:abc',{lid:'abc',tmdb:'603',lb:1,tm:1});
  const up=upstream();
  await settle(w,up);
  assert.equal(sqlite(w.file,"UPDATE catalog_enrichment_state SET status='due',reason=NULL,gaps_json=NULL WHERE film_id='film:lid:abc' AND part='credits'").status,0);
- let moved=false;
+ let freeze=false;
  const base=w.env.DB;
  const hooked={DB:new Proxy(base,{get(target,prop){
   if(prop==='prepare')return text=>{
    const statement=target.prepare(text);
-   if(!moved&&/^INSERT INTO catalog_enrichment_state/.test(text))return new Proxy(statement,{get(inner,name){if(name==='bind')return(...args)=>{if(!moved&&args.includes('complete_with_gaps')&&args.includes('credits')){moved=true;sqlite(w.file,"DELETE FROM film_person_credit WHERE person_id LIKE 'person:tmdb\\_%' ESCAPE '\\'");}return inner.bind(...args);};return typeof inner[name]==='function'?inner[name].bind(inner):inner[name];}});
+   if(/^INSERT INTO catalog_enrichment_state/.test(text))return new Proxy(statement,{get(inner,name){if(name==='bind')return(...args)=>{if(args.includes('complete_with_gaps')&&args.includes('credits_other_namespace'))freeze=true;return inner.bind(...args);};return typeof inner[name]==='function'?inner[name].bind(inner):inner[name];}});
    return statement;
   };
   const value=target[prop];return typeof value==='function'?value.bind(target):value;
  }})};
  await D.drain(hooked,{runId:'run-moved',clock,tools:fixtureTools,fetchImpl:up});
- assert.equal(moved,true,'the premise moved inside the step');
- assert.ok(credit(w.file,'film:lid:abc','tmdb').every(row=>row.status!=='complete_with_gaps'||row.reason!=='credits_other_namespace'),'a stale premise terminalizes nothing: '+JSON.stringify(credit(w.file,'film:lid:abc','tmdb')));
+ assert.equal(freeze,false,'mixed occupancy does not settle complete_with_gaps/credits_other_namespace');
+ assert.ok(state(w.file,'film:lid:abc').filter(row=>row.part==='credits').every(row=>row.reason!=='credits_other_namespace'),'no occupancy freeze: '+JSON.stringify(credit(w.file,'film:lid:abc','tmdb')));
 }
 
 // ---- H. an ADDRESSED step restricted to other parts never settles the credits rows ----
@@ -198,9 +202,28 @@ const settle=async(w,up,rounds=6)=>{const out=[];for(let i=0;i<rounds;i++){const
  const up=upstream();
  let total={};let gap=0;
  for(let i=0;i<4;i++){const r=await drain(w,up);for(const [k,v] of Object.entries(r.counts.stepStates||{}))total[k]=(total[k]||0)+v;gap+=r.counts.gapSettled||0;if(['idle','parked'].includes(r.stop))break;}
- assert.ok(gap>=2,'gapSettled counts the locally settled rows: '+gap);
  assert.ok(Object.keys(total).length<=8&&Object.keys(total).every(k=>/^[a-z_]+$/.test(k)),'bounded state names: '+JSON.stringify(total));
+ assert.ok((total.done||0)+(total.idle||0)>=1,'the mixed Film is served: '+JSON.stringify(total));
  const r=await drain(w,up);
  for(const key of ['films','units','steps','requests','statements','bySource','provenance'])assert.ok(key in r.counts,'old key kept: '+key);
+}
+
+// ---- J. a stored occupancy freeze is runnable and reopens to the chosen source; extras stay ----
+{
+ const w=world(0);flagOn(w.file);
+ addFilm(w.file,'film:lid:abc',{lid:'abc',tmdb:'603',lb:1,tm:1});
+ const tmdbBefore=rows(w.file,"SELECT COUNT(*) AS n FROM film_person_credit WHERE film_id='film:lid:abc' AND person_id LIKE 'person:tmdb\\_%' ESCAPE '\\'")[0].n;
+ assert.equal(sqlite(w.file,`UPDATE catalog_enrichment_state SET status='complete',reason=NULL WHERE film_id='film:lid:abc' AND part IN ('core','localization');
+INSERT INTO catalog_enrichment_state (film_id,part,source,slot,status,reason,cohort,due_since,updated_at,plan_epoch,gaps_json) VALUES
+ ('film:lid:abc','credits','letterboxd',0,'complete_with_gaps','credits_other_namespace','live','${T}','${T}',0,'["credits_other_namespace"]'),
+ ('film:lid:abc','credits','tmdb',0,'complete_with_gaps','credits_other_namespace','live','${T}','${T}',0,'["credits_other_namespace"]');
+UPDATE catalog_enrichment_state SET status='active',reason=NULL WHERE film_id='film:lid:abc' AND part='film';`).status,0);
+ const due=await D.dueFilms(w.env,{now:clock(),universal:true});
+ assert.ok([...due.live,...due.background,...due.addressed].some(item=>item.filmId==='film:lid:abc'),'occupancy terminals are on the due head: '+JSON.stringify(due));
+ const up=upstream();
+ const runs=await settle(w,up);
+ const credits=state(w.file,'film:lid:abc').filter(row=>row.part==='credits');
+ assert.ok(credits.some(row=>row.source==='letterboxd'&&row.status!=='complete_with_gaps'),'occupancy terminal reopened: '+JSON.stringify({credits,runs}));
+ assert.equal(rows(w.file,"SELECT COUNT(*) AS n FROM film_person_credit WHERE film_id='film:lid:abc' AND person_id LIKE 'person:tmdb\\_%' ESCAPE '\\'")[0].n,tmdbBefore,'extras preserved after reopen');
 }
 console.log('catalog-enrichment-credits-namespace: ok');

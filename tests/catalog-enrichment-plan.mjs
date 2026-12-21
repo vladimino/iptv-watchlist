@@ -135,7 +135,10 @@ function CORE_ALL(waiting,reason){return P.CORE_FIELDS.every(field=>waiting[fiel
  assert.deepEqual(P.creditSource(['person:actor/a'],['letterboxd','tmdb']),{source:'letterboxd',gap:null},'the namespace of the existing credits decides');
  assert.deepEqual(P.creditSource(['person:tmdb_actor/1'],['letterboxd','tmdb']),{source:'tmdb',gap:null});
  assert.deepEqual(P.creditSource(['person:tmdb_actor/1'],['letterboxd']),{source:null,gap:null},'that source is not applicable: nothing is written');
- assert.deepEqual(P.creditSource(['person:actor/a','person:tmdb_director/2'],['letterboxd','tmdb']),{source:null,gap:'credits_other_namespace'},'both namespaces: nothing written, gap visible');
+ assert.deepEqual(P.creditSource(['person:actor/a','person:tmdb_director/2'],['letterboxd','tmdb']),{source:'letterboxd',gap:'credits_other_namespace'},'mixed extras: Letterboxd when applicable, gap visible, writes not frozen');
+ assert.deepEqual(P.creditSource(['person:actor/a','person:tmdb_director/2'],['letterboxd','tmdb'],{publishedSource:'tmdb'}),{source:'tmdb',gap:'credits_other_namespace'},'a published C1 plan is not switched because extras of the other namespace exist');
+ assert.deepEqual(P.creditSource(['person:actor/a','person:tmdb_director/2'],['tmdb']),{source:'tmdb',gap:'credits_other_namespace'},'mixed extras: the only applicable source');
+ assert.deepEqual(P.creditSource(['person:actor/a','person:tmdb_director/2'],['wikidata']),{source:null,gap:'credits_other_namespace'},'mixed extras with no applicable credit source stay a typed gap');
  const exp=P.expectedCredits('letterboxd',[...lb(3),{role:'director',key:'dir',name:'D'},{role:'actor',key:null,name:'Name Only',nameOnly:true},{role:'actor',key:'slug0'},{role:'producer',key:'p'}]);
  assert.deepEqual(exp.items.map(item=>item.personId+'|'+item.role),['person:actor/slug0|actor','person:actor/slug1|actor','person:actor/slug2|actor','person:director/dir|director']);
  assert.deepEqual(exp.gaps,[{gap:'name_only_credit',name:'Name Only'}],'a name-only credit is a gap, never written; duplicates and other roles dropped');
