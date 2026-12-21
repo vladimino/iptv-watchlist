@@ -1,0 +1,274 @@
+// AIR-815 D7: ADR 0244 end-to-end SLA clock from Sync close (`letterboxd_slot.closed_at`) through C1 drain
+// to ADR 0232 settlement. Real numbered migration chain (0076 receipts included). Synthetic ids only.
+// Schema version is not the handoff capability. No production write.
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import {d1Standin} from './d1-standin.mjs';
+import {sqliteSync} from './sqlite-session.mjs';
+import * as Watchlist from '../src/watchlist-d1.js';
+import * as Ack from '../src/watchlist-discovery-ack.js';
+import * as Settle from '../src/watchlist-discovery-settle.js';
+import * as Serving from '../src/watchlist-discovery-serving.js';
+import * as Drain from '../src/catalog-enrichment-drain.js';
+import {nextClass,universalPriorityClass} from '../src/catalog-enrichment-plan.js';
+import {usableCoreReadiness} from '../src/film-readiness.js';
+import {POST_G1_CAPTURE_SQL} from './personal-g1-numbered.mjs';
+
+const root=fs.mkdtempSync(path.join(os.tmpdir(),'iptv-air815-d7-'));
+process.on('exit',()=>{try{fs.rmSync(root,{recursive:true,force:true});}catch{/* best effort */}});
+const sqlite=(file,text)=>{const r=sqliteSync(['-bail',file],{input:'PRAGMA foreign_keys=ON;\n'+text,encoding:'utf8',maxBuffer:1<<26});if(r.status!==0)throw new Error(r.stderr||r.stdout);};
+const rows=(file,text)=>{const r=sqliteSync(['-json','-bail',file],{input:text+';',encoding:'utf8',maxBuffer:1<<26});if(r.status!==0)throw new Error(r.stderr||r.stdout);return r.stdout.trim()?JSON.parse(r.stdout):[];};
+const template=path.join(root,'template.sqlite');
+assert.equal(sqliteSync(['-bail',template],{input:fs.readdirSync('migrations').filter(name=>/^\d{4}_.*\.sql$/.test(name)).sort().map(name=>fs.readFileSync('migrations/'+name,'utf8')).join('\n'),encoding:'utf8',maxBuffer:1<<26}).status,0);
+
+assert.equal(Settle.SETTLE_CEILING_MS,600000,'ADR 0232 decision 6: ten minutes');
+assert.equal(Settle.SETTLE_SLICE,5,'ADR 0232 five-film unit');
+assert.deepEqual([...Drain.ADDRESSED_PARTS],['core']);
+
+const CLOSED_MS=Date.parse('2026-12-21T10:00:00.000Z');
+const CLOSED=new Date(CLOSED_MS).toISOString();
+const SLOT='2026-12-21T1000';
+const PROG='prog-d7';
+const LEASE='lease-d7';
+const film=(i)=>({id:'lb'+i,title:'Film '+i,year:2000,url:'https://letterboxd.com/film/film-'+i+'/'});
+const slotSql=`INSERT INTO letterboxd_slot (slot_key, due_at, series, instance_id, epoch, status, phase, run_id, budget_consecutive, budget_total, cooldown_until, failure_code, quarantine_reason, ratings_outcome, ratings_at, watchlist_outcome, watchlist_at, watchlist_summary, reconciliation_outcome, started_at, closed_at, updated_at, revision, write_id) VALUES ('${SLOT}','${CLOSED}',1,'inst',3,'finished','done','run',0,0,NULL,NULL,NULL,'finished','${CLOSED}','committed','${CLOSED}',NULL,'done','${CLOSED}','${CLOSED}','${CLOSED}',1,'write');`;
+const coreRow=(id,status='complete')=>`INSERT INTO catalog_enrichment_state (film_id, part, source, slot, status, cohort, held, refresh_epoch, plan_epoch, failures, transport_streak, due_since, updated_at) VALUES ('${id}','core','tmdb',0,'${status}','live',0,0,0,0,0,'${CLOSED}','${CLOSED}');`;
+const addFilm=(file,n,{ready=true,core=ready,title='Film '+n}={})=>{
+ const id='film:tmdb_'+n;
+ sqlite(file,`INSERT INTO film (id, contract_version, canonical_identity, original_title, updated_at) VALUES ('${id}',1,'tmdb_${n}','${title}','${CLOSED}'); INSERT INTO film_external_id (film_id, scheme, value, trusted, conflicting) VALUES ('${id}','letterboxd','lb${n}',1,0); INSERT INTO film_external_id (film_id, scheme, value, trusted, conflicting) VALUES ('${id}','tmdb','${n}',1,0);`+(ready?` INSERT INTO film_metadata (film_id, schema_version, year, runtime, synopsis, poster, url, genres_json, payload_json, updated_at) VALUES ('${id}',1,2000,100,'s','p','u','["Drama"]','{}','${CLOSED}');`:'')+(core?coreRow(id):''));
+};
+const openAuthorities=file=>{
+ sqlite(file,"UPDATE owner_review_authority SET mode='d1',generation=1 WHERE id=1");
+ sqlite(file,"UPDATE watchlist_authority SET mode='d1', generation=1, writes='open' WHERE id=1");
+ sqlite(file,POST_G1_CAPTURE_SQL);
+ sqlite(file,"UPDATE discovery_authority SET mode='d1', cutover='open', programme_run_id='"+PROG+"', published_programme_run_id='"+PROG+"' WHERE id=1");
+ sqlite(file,"UPDATE discovery_lease SET lease_id='"+LEASE+"', expires_at="+(Date.now()+86400000*30)+", programme_run_id='"+PROG+"' WHERE id=1");
+ sqlite(file,"UPDATE published_epg_authority SET mode='d1', cutover='open', programme_run_id='"+PROG+"' WHERE id=1");
+ sqlite(file,slotSql);
+ sqlite(file,"INSERT INTO letterboxd_sync_mode (id, mode, target, from_mode, epoch, drain, quarantine_reason, quarantined_at, changed_at, revision, write_id) VALUES (1,'cloudflare',NULL,NULL,3,NULL,NULL,NULL,'"+CLOSED+"',1,'write');");
+ sqlite(file,`INSERT INTO catalog_enrichment_control (id,state,generation,revision,updated_at,updated_by) VALUES (1,'inactive',0,1,'${CLOSED}','owner');UPDATE catalog_enrichment_control SET state='active',generation=1,revision=2;UPDATE catalog_enrichment_control SET universal_enabled=1,generation=generation+1,revision=revision+1;`);
+};
+const recordAll=async db=>{
+ let cursor=null,last,total=0;
+ for(let pass=0;pass<40;pass++){
+  last=await Ack.recordPendingReceipts(db,{leaseId:LEASE,programmeGeneration:PROG,afterVersion:cursor?.version??null,afterKind:cursor?.kind??'',afterLid:cursor?.lid??''});
+  total+=last.recorded||0;
+  cursor=last.resumeAfter||null;
+  if(!last.ok||last.recorded||!last.resumeAfter)break;
+ }
+ return {...last,recorded:total};
+};
+const stateOf=(file,lid)=>rows(file,"SELECT state, reason, identity, metadata_state, serving_state, breach, revision, due_at FROM watchlist_discovery_ack WHERE lid='"+lid+"' ORDER BY watchlist_version DESC")[0];
+const positive=file=>async(key,filmId)=>{sqlite(file,"INSERT OR IGNORE INTO published_epg_show (programme_run_id, film_id, channel_id, start_ms, basis, match_reason) VALUES ('"+PROG+"','"+filmId+"','c',1,'discovery','"+key+"')");return {outcomes:{assigned:1},skipped:[],reason:null};};
+const withCoverage=(keys,extra={})=>async()=>({complete:true,keys,...extra});
+let n=0;
+async function world({capture=true}={}){
+ const file=path.join(root,'w-'+(n++)+'.sqlite');
+ fs.copyFileSync(template,file);
+ openAuthorities(file);
+ const db=d1Standin(file);
+ if(capture)assert.equal((await Ack.installWatermark(db,{now:CLOSED_MS,epoch:3})).outcome,'installed');
+ return {file,db};
+}
+
+// ---- A. Handoff capability is capture + watermark, not schema_contract.version ----
+{
+ const schema=rows(template,'SELECT version FROM schema_contract WHERE id=1')[0].version;
+ assert.ok(schema>=76,'numbered chain includes 0076');
+ const objects=rows(template,"SELECT name FROM sqlite_master WHERE name IN ('watchlist_discovery_wake','watchlist_discovery_watermark','watchlist_discovery_ack') ORDER BY name").map(r=>r.name);
+ assert.deepEqual(objects,['watchlist_discovery_ack','watchlist_discovery_wake','watchlist_discovery_watermark']);
+ assert.equal(rows(template,"SELECT mode FROM watchlist_discovery_wake WHERE id=1")[0].mode,'off','0076 inserts wake off');
+ assert.equal(rows(template,'SELECT COUNT(*) AS n FROM watchlist_discovery_watermark')[0].n,0,'applying 0076 does not install the watermark');
+ const {file,db}=await world({capture:false});
+ sqlite(file,'UPDATE schema_contract SET version=version'); // a live version pin is not the capability
+ const unwired=await Settle.settleReadyReceipts(db,{leaseId:LEASE,programmeGeneration:PROG,assign:async()=>({outcomes:{},skipped:[],reason:null}),clock:()=>CLOSED_MS+1000});
+ assert.equal(unwired.ok,true,JSON.stringify(unwired));
+ assert.equal(unwired.outcome,'off','wake off: settler is inert even on the current schema version');
+ const on=await Ack.installWatermark(db,{now:CLOSED_MS,epoch:3});
+ assert.equal(on.outcome,'installed');
+ assert.equal(rows(file,"SELECT mode FROM watchlist_discovery_wake")[0].mode,'capture');
+}
+
+// ---- B. Three Film cases, clock from letterboxd_slot.closed_at, settle inside ten minutes ----
+{
+ const {file,db}=await world();
+ addFilm(file,1); // existing already-enriched
+ addFilm(file,2,{ready:false,core:false}); // existing un-enriched
+ sqlite(file,coreRow('film:tmdb_2','due'));
+ const published=await Watchlist.publishSnapshot(db,[film(1),film(2),film(3)],{scanId:'three',observedAt:CLOSED,runId:'run-three',slotKey:SLOT},{now:CLOSED_MS,epoch:3});
+ assert.equal(published.ok,true,JSON.stringify(published));
+ assert.equal(published.outcome,'committed');
+ assert.equal((await recordAll(db)).recorded,3);
+ const first=await Settle.settleReadyReceipts(db,{leaseId:LEASE,programmeGeneration:PROG,assign:positive(file),candidatesFor:withCoverage(['obs-1']),clock:()=>CLOSED_MS+30_000});
+ assert.equal(first.ok,true,JSON.stringify(first));
+ assert.equal(stateOf(file,'lb1').state,'settled','existing enriched settles from stored core without a further C1 fetch');
+ assert.equal(stateOf(file,'lb1').serving_state,'ready');
+ assert.equal(stateOf(file,'lb1').breach,null);
+ assert.equal(stateOf(file,'lb2').state,'pending');
+ assert.equal(stateOf(file,'lb2').reason,'metadata_pending');
+ assert.equal(stateOf(file,'lb3').reason,'identity_unresolved');
+ const addressed=await Drain.addressedFilms(db,{now:CLOSED,occurrences:{state:'present',ordered:[{filmId:'film:tmdb_2',dueAt:CLOSED},{filmId:'film:tmdb_1',dueAt:CLOSED}]}});
+ assert.deepEqual(addressed.map(item=>item.filmId),['film:tmdb_2'],'O-2a addresses only the un-enriched occurrence');
+ assert.equal(addressed[0].addressed,true);
+ // C1 drain outcome of the existing un-enriched Film, and admission+core of the new Film, both still inside the ceiling.
+ sqlite(file,"UPDATE catalog_enrichment_state SET status='complete' WHERE film_id='film:tmdb_2' AND part='core'");
+ sqlite(file,`INSERT INTO film_metadata (film_id, schema_version, year, runtime, synopsis, poster, url, genres_json, payload_json, updated_at) VALUES ('film:tmdb_2',1,2000,100,'s','p','u','["Drama"]','{}','${CLOSED}');`);
+ addFilm(file,3);
+ const second=await Settle.settleReadyReceipts(db,{leaseId:LEASE,programmeGeneration:PROG,assign:positive(file),candidatesFor:withCoverage(['obs-1']),clock:()=>CLOSED_MS+120_000,limit:25});
+ assert.equal(second.ok,true,JSON.stringify(second));
+ assert.equal(stateOf(file,'lb2').state,'settled');
+ assert.equal(stateOf(file,'lb2').serving_state,'ready');
+ assert.equal(stateOf(file,'lb3').state,'settled','new Film settles after identity and usable core exist');
+ for(const lid of ['lb1','lb2','lb3']){
+  assert.equal(stateOf(file,lid).breach,null);
+  assert.ok(CLOSED_MS+120_000-CLOSED_MS<Settle.SETTLE_CEILING_MS,lid+' still inside the ceiling');
+ }
+ const snapshot={version:published.version,snapshotId:published.snapshotId};
+ const readout=await Serving.readServingReadout(db,{memberLids:['lb1','lb2','lb3'],snapshot,programmeGeneration:PROG,now:CLOSED_MS+120_000});
+ assert.equal(readout.ok,true,JSON.stringify(readout));
+ assert.equal(readout.present,true);
+ assert.equal(readout.films.lb1,undefined,'settled Films are not unfinished');
+ assert.equal(readout.films.lb2,undefined);
+ assert.equal(readout.films.lb3,undefined);
+}
+
+// ---- C. K obligations per Sync ≤ ADR 0232 five-film unit; large backlog does not raise the slice ----
+{
+ const {file,db}=await world();
+ const members=[];
+ for(let i=1;i<=12;i++){addFilm(file,i);members.push(film(i));}
+ const published=await Watchlist.publishSnapshot(db,members,{scanId:'backlog',observedAt:CLOSED,runId:'run-backlog',slotKey:SLOT},{now:CLOSED_MS,epoch:3});
+ assert.equal(published.ok,true,JSON.stringify(published));
+ assert.equal((await recordAll(db)).recorded,12);
+ const slice=await Settle.settleReadyReceipts(db,{leaseId:LEASE,programmeGeneration:PROG,assign:positive(file),candidatesFor:withCoverage(['obs-1']),clock:()=>CLOSED_MS+5_000});
+ assert.equal(slice.ok,true,JSON.stringify(slice));
+ assert.equal(slice.settled,Settle.SETTLE_SLICE);
+ assert.equal(rows(file,"SELECT COUNT(*) AS n FROM watchlist_discovery_ack WHERE state='pending'")[0].n,12-Settle.SETTLE_SLICE);
+}
+
+// ---- D. Availability-only pending is not an addressed obligation; no-fact background stays background ----
+{
+ const {file,db}=await world();
+ addFilm(file,1);
+ addFilm(file,2,{ready:false,core:false});
+ sqlite(file,coreRow('film:tmdb_2','due'));
+ const published=await Watchlist.publishSnapshot(db,[film(1),film(2)],{scanId:'avail',observedAt:CLOSED,runId:'run-avail',slotKey:SLOT},{now:CLOSED_MS,epoch:3});
+ assert.equal(published.ok,true);
+ await recordAll(db);
+ await Settle.settleReadyReceipts(db,{leaseId:LEASE,programmeGeneration:PROG,assign:async()=>({outcomes:{},skipped:[],reason:null}),clock:()=>CLOSED_MS+1_000});
+ assert.equal(stateOf(file,'lb1').reason,'coverage_pending','availability-only waits; it is not a core obligation');
+ const addressed=await Drain.addressedFilms(db,{now:CLOSED,occurrences:{state:'present',ordered:[{filmId:'film:tmdb_1',dueAt:CLOSED},{filmId:'film:tmdb_2',dueAt:CLOSED}]}});
+ assert.deepEqual(addressed.map(item=>item.filmId),['film:tmdb_2']);
+ assert.equal(universalPriorityClass({personal:false,available:false}),'background');
+ assert.equal(universalPriorityClass({personal:null,available:false}),'live','unknown is live, never a silent background');
+}
+
+// ---- E. Typed absence is not SLA success; unknown is not absent ----
+{
+ assert.equal(Settle.decideSettlement({occurrence:'live',identity:{verdict:'found',filmId:'film:x'},metadata:'typed_absence',coverage:{provided:true,complete:true,absentProven:true},tally:{positive:0,resolved:0,unknown:0}}).reason,'typed_absence');
+ assert.equal(usableCoreReadiness({stableAlias:true,core:{rows:[{status:'complete'}]},fields:Object.fromEntries(['year','runtime','synopsis','poster','url','genres'].map(name=>[name,{status:'absent',typedAbsence:true}]))}).state,'typed_absence');
+ assert.equal(Settle.decideSettlement({occurrence:'live',identity:{verdict:'found',filmId:'film:x'},metadata:'ready',coverage:{provided:false},tally:null}).reason,'coverage_pending');
+ assert.equal(Settle.decideSettlement({occurrence:'live',identity:{verdict:'found',filmId:'film:x'},metadata:'ready',coverage:{provided:true,complete:true},tally:{positive:0,resolved:0,unknown:0}}).state,'pending','empty lookup is unknown, never absence');
+ assert.equal(Settle.decideSettlement({occurrence:'live',identity:{verdict:'found',filmId:'film:x'},metadata:'ready',coverage:{provided:true,complete:true,absentProven:true},tally:{positive:0,resolved:0,unknown:0}}).servingState,'absent');
+}
+
+// ---- F. Repeated adds: only the latest occurrence settles; superseded never rides the new membership ----
+{
+ const {file,db}=await world();
+ addFilm(file,1);
+ addFilm(file,7);
+ const v1=await Watchlist.publishSnapshot(db,[film(1),film(7)],{scanId:'add7',observedAt:CLOSED,runId:'run-add7',slotKey:SLOT},{now:CLOSED_MS,epoch:3});
+ assert.equal(v1.ok,true);
+ await recordAll(db);
+ const v2=await Watchlist.publishSnapshot(db,[film(1)],{scanId:'rm7',observedAt:CLOSED,runId:'run-rm7',slotKey:SLOT},{now:CLOSED_MS+1000,epoch:3});
+ assert.equal(v2.ok,true);
+ await recordAll(db);
+ const v3=await Watchlist.publishSnapshot(db,[film(1),film(7)],{scanId:'re7',observedAt:CLOSED,runId:'run-re7',slotKey:SLOT},{now:CLOSED_MS+2000,epoch:3});
+ assert.equal(v3.ok,true);
+ await recordAll(db);
+ await Settle.settleReadyReceipts(db,{leaseId:LEASE,programmeGeneration:PROG,assign:positive(file),candidatesFor:withCoverage(['obs-1']),clock:()=>CLOSED_MS+30_000,limit:25});
+ const acks=rows(file,"SELECT watchlist_version, state, reason FROM watchlist_discovery_ack WHERE lid='lb7' AND kind='added' ORDER BY watchlist_version");
+ assert.equal(acks[0].state,'cancelled');
+ assert.equal(acks[0].reason,'superseded');
+ assert.equal(acks[acks.length-1].state,'settled');
+}
+
+// ---- G. Retry/deferred: an unresolved receipt gets a real due time and does not block a later ready one ----
+{
+ const {file,db}=await world();
+ addFilm(file,1);
+ addFilm(file,2,{ready:false,core:false});
+ const published=await Watchlist.publishSnapshot(db,[film(1),film(2)],{scanId:'retry',observedAt:CLOSED,runId:'run-retry',slotKey:SLOT},{now:CLOSED_MS,epoch:3});
+ assert.equal(published.ok,true);
+ await recordAll(db);
+ const out=await Settle.settleReadyReceipts(db,{leaseId:LEASE,programmeGeneration:PROG,assign:positive(file),candidatesFor:withCoverage(['obs-1']),clock:()=>CLOSED_MS+1_000});
+ assert.equal(out.ok,true);
+ assert.equal(stateOf(file,'lb1').state,'settled');
+ assert.equal(stateOf(file,'lb2').state,'pending');
+ assert.ok(Date.parse(stateOf(file,'lb2').due_at)>CLOSED_MS+1_000,'deferred receipt carries a future due_at');
+}
+
+// ---- H. Ceiling: still pending after ten minutes is a typed breach and never success ----
+{
+ const {file,db}=await world();
+ addFilm(file,4,{ready:false,core:false});
+ const published=await Watchlist.publishSnapshot(db,[film(4)],{scanId:'ceil',observedAt:CLOSED,runId:'run-ceil',slotKey:SLOT},{now:CLOSED_MS,epoch:3});
+ assert.equal(published.ok,true);
+ await recordAll(db);
+ const late=CLOSED_MS+Settle.SETTLE_CEILING_MS+1_000;
+ const out=await Settle.settleReadyReceipts(db,{leaseId:LEASE,programmeGeneration:PROG,assign:positive(file),candidatesFor:withCoverage(['obs-1']),clock:()=>late});
+ assert.equal(out.ok,true);
+ assert.equal(stateOf(file,'lb4').state,'pending');
+ assert.equal(stateOf(file,'lb4').breach,'ceiling');
+ const readout=await Serving.readServingReadout(db,{memberLids:['lb4'],snapshot:{version:published.version,snapshotId:published.snapshotId},programmeGeneration:PROG,now:late,refusalOf:async()=>'none_recorded'});
+ assert.equal(readout.ok,true,JSON.stringify(readout));
+ assert.equal(readout.films.lb4.state,'breach');
+ assert.equal(readout.films.lb4.success,false);
+ assert.equal(readout.films.lb4.breach,'ceiling');
+}
+
+// ---- I. Background fairness stays one committed background in eight ----
+assert.equal(nextClass({hasLive:true,hasBackground:true,committedLive:7,committedBackground:0}),'background');
+assert.equal(nextClass({hasLive:true,hasBackground:true,committedLive:7,committedBackground:1}),'live');
+assert.equal(nextClass({hasLive:true,hasBackground:true,committedLive:0,committedBackground:0}),'live');
+assert.equal(nextClass({hasLive:false,hasBackground:true,committedLive:0,committedBackground:0}),'background');
+
+// ---- J. Large live backlog: O-2a addresses the later-due Watchlist obligation by film_id; FIFO window misses it ----
+{
+ const {file,db}=await world();
+ const EARLY='2026-12-21T09:00:00.000Z';
+ const LATE='2026-12-21T09:50:00.000Z';
+ for(let i=101;i<=108;i++){
+  addFilm(file,i,{ready:false,core:false});
+  sqlite(file,coreRow('film:tmdb_'+i,'due')+`UPDATE catalog_enrichment_state SET due_since='${EARLY}' WHERE film_id='film:tmdb_${i}'; INSERT INTO watchlist_film (film_id, updated_at) VALUES ('film:tmdb_${i}','${CLOSED}');`);
+ }
+ addFilm(file,2,{ready:false,core:false});
+ sqlite(file,coreRow('film:tmdb_2','due')+`UPDATE catalog_enrichment_state SET due_since='${LATE}' WHERE film_id='film:tmdb_2'; INSERT INTO watchlist_film (film_id, updated_at) VALUES ('film:tmdb_2','${CLOSED}');`);
+ const occurrences={state:'present',complete:true,films:new Set(['film:tmdb_2']),ordered:[{filmId:'film:tmdb_2',dueAt:LATE}]};
+ const picked=await Drain.dueFilms(db,{now:CLOSED,window:3,universal:true,occurrences});
+ const ordinary=[...picked.live,...picked.background].map(item=>item.filmId);
+ assert.ok(ordinary.length>=1&&ordinary.length<=3,'the ordinary window is a bounded part of the live backlog');
+ assert.equal(ordinary.includes('film:tmdb_2'),false,'the Watchlist obligation sits behind the ordinary window');
+ assert.deepEqual(picked.addressed.map(item=>item.filmId),['film:tmdb_2'],'O-2a selects the unfinished core obligation by film_id behind the backlog');
+ const fifo=await Drain.dueFilms(db,{now:CLOSED,window:3,universal:true,occurrences:{state:'absent'}});
+ assert.deepEqual(fifo.addressed,[],'without the occurrence summary nothing is addressed');
+ assert.equal([...fifo.live,...fifo.background].some(item=>item.filmId==='film:tmdb_2'),false,'without O-2a the later-due obligation waits behind the live FIFO window');
+}
+
+// ---- K. Seeded no-fact backlog stays background and is not an O-2a addressed obligation ----
+{
+ const {file,db}=await world();
+ for(let i=201;i<=206;i++){
+  addFilm(file,i,{ready:false,core:false});
+  sqlite(file,coreRow('film:tmdb_'+i,'due'));
+ }
+ const picked=await Drain.dueFilms(db,{now:CLOSED,window:10,universal:true,occurrences:{state:'present',complete:true,films:new Set(),ordered:[]}});
+ assert.equal(picked.addressed.length,0,'no-fact Films are not Watchlist readiness obligations');
+ assert.ok(picked.background.length>=6,'authoritative no-fact Films stay background: '+JSON.stringify(picked.background.map(item=>item.filmId)));
+ assert.equal(picked.live.some(item=>String(item.filmId).startsWith('film:tmdb_20')),false,'no-fact Films are not live');
+ assert.ok(picked.background.every(item=>item.personal===false&&item.available===false));
+}
+
+console.log('catalog-enrichment D7 SLA: numbered-chain handoff, three Film cases inside 10 min, K≤5, live backlog O-2a, no-fact background, typed absence, unknown≠absent, ceiling breach, fairness');
