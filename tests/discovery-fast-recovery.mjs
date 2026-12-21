@@ -21,7 +21,10 @@ const binding={
  async get(){return {status:'running'};}
 };
 const env={BUCKET:bucket,TMDB_API_READ_ACCESS_TOKEN:'test',TMDB_REQUEST_INTERVAL_MS:0,LETTERBOXD_USERNAME:'tester',DISCOVERY_WORKFLOW:binding};
-const context=vm.createContext({Response,Request,Headers,URL,URLSearchParams,AbortSignal,Date,Intl,Map,Set,JSON,TextEncoder,TextDecoder,Uint8Array,crypto:webcrypto,setTimeout,clearTimeout,console:{log(m){logs.push(m);},error(){},warn(){}},ASSETS:{},fetch:async()=>new Response('unexpected',{status:599})});
+// AIR-988: the Worker context reads a virtual clock (host time + skew), so recovery-due is crossed by advancing `clock.skewMs`, never by a real wait.
+const clock={skewMs:0};
+class ClockDate extends Date{constructor(...a){a.length?super(...a):super(Date.now()+clock.skewMs);}static now(){return Date.now()+clock.skewMs;}}
+const context=vm.createContext({Response,Request,Headers,URL,URLSearchParams,AbortSignal,Date:ClockDate,Intl,Map,Set,JSON,TextEncoder,TextDecoder,Uint8Array,crypto:webcrypto,setTimeout,clearTimeout,console:{log(m){logs.push(m);},error(){},warn(){}},ASSETS:{},fetch:async()=>new Response('unexpected',{status:599})});
 vm.runInContext(fs.readFileSync('src/domain/film-person.js','utf8'),context);
 for(const file of ['src/domain/scored-resolution.js','src/domain/resolution-acceptance.js','src/sources.js','src/discovery.js','src/domain/profile-impact.js','src/domain/prediction-compatibility.js','src/domain/fingerprint-compatibility.js','src/domain/prediction-confidence.js','src/enrichment.js','src/letterboxd-diary.js','src/continuation.js','src/discovery-workflow.js','src/worker.js']){
  vm.runInContext(fs.readFileSync(file,'utf8').replace(/export \{[^}]+\};/g,'').replace('export default','globalThis.worker=').replace('export const DiscoveryContinuation','const DiscoveryContinuation'),context);
@@ -140,8 +143,9 @@ void oldId;
 // 4. Wait, then due, then success: the same record is waiting first and is taken over by the first tick after its due time.
 fresh();stopped({recovery:{attempts:1,reason:'step_failure',at:iso,dueAt:new Date(Date.now()+1500).toISOString(),quarantined:false}});
 out=await fast();assert.equal(out.reason,'recovery_waiting');assert.equal(creates.length,0);
-await new Promise(resolve=>setTimeout(resolve,1700));
-out=await fast();assert.equal(out.started,true);assert.equal(creates.length,1);
+clock.skewMs=1400;out=await fast();assert.equal(out.reason,'recovery_waiting','time advanced but not past dueAt: still held');assert.equal(creates.length,0);
+clock.skewMs=1700;
+out=await fast();assert.equal(out.started,true);assert.equal(creates.length,1);clock.skewMs=0;
 
 // 5. A killed, completed or errored instance behind a live-looking record is armed with a backoff first, never replaced at once.
 for(const dead of ['complete','errored','terminated']){

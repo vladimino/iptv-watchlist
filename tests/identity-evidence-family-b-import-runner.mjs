@@ -25,6 +25,15 @@ process.on('exit',()=>{try{fs.rmSync(root,{recursive:true,force:true});}catch{/*
 const sqlite=(file,text,json=false)=>sqliteSync([...(json?['-json']:[]),'-bail',file],{input:'PRAGMA foreign_keys=ON;\n'+text,encoding:'utf8',maxBuffer:1<<26});
 const ok=(file,text)=>{const r=sqlite(file,text);assert.equal(r.status,0,r.stderr);};
 const rows=(file,text)=>{const r=sqlite(file,text,true);assert.equal(r.status,0,r.stderr);return r.stdout.trim()?JSON.parse(r.stdout):[];};
+// AIR-988: no real waits. The lease expiry lives on the DATABASE clock (run assertion and 0044 triggers read sqlite 'now'), which cannot be injected without changing production SQL.
+// "Time passes" moves the stored expiry earlier by `ms` (the guard triggers on the run table are lifted for that one fixture UPDATE and restored verbatim in the same session), so
+// every later database-clock check runs on the real triggers and sees the elapsed time deterministically.
+const elapse=(file,ms)=>{
+ const triggers=rows(file,"SELECT name,sql FROM sqlite_master WHERE type='trigger' AND tbl_name='identity_evidence_import_run'");
+ assert.ok(triggers.length>0,'the run table has its guard triggers');
+ ok(file,triggers.map(item=>'DROP TRIGGER '+item.name+';').join('\n')+"\nUPDATE identity_evidence_import_run SET lease_expires_at=strftime('%Y-%m-%dT%H:%M:%fZ',lease_expires_at,'-"+(ms/1000).toFixed(3)+" seconds') WHERE state='running';\n"+triggers.map(item=>item.sql+';').join('\n'));
+ assert.equal(rows(file,"SELECT COUNT(*) AS n FROM sqlite_master WHERE type='trigger' AND tbl_name='identity_evidence_import_run'")[0].n,triggers.length,'every guard trigger is restored');
+};
 const template=path.join(root,'template.sqlite');
 ok(template,chain.map(name=>fs.readFileSync('migrations/'+name,'utf8')).join('\n'));
 ok(template,"UPDATE discovery_authority SET mode='d1',cutover='open',generation=7 WHERE id=1");
@@ -64,7 +73,7 @@ function world(file,{hook=null,delayMs=0,delayAfterClaim=false,delayBudgetMs=Inf
   const body=JSON.parse(init.body);
   const list=Array.isArray(body.batch)?body.batch.map(item=>item.sql):[body.sql];
   if(!claimed&&list.some(sql=>/^\s*UPDATE identity_evidence_import_run SET state='running'/.test(sql)))claimed=true;
-  if(delayMs&&claimed&&delayed<delayBudgetMs){delayed+=delayMs;await new Promise(resolve=>setTimeout(resolve,delayMs));}
+  if(delayMs&&claimed&&delayed<delayBudgetMs){delayed+=delayMs;elapse(file,delayMs);}
   const custom=await hook?.(list,counts);if(custom)return custom;
   const isWrite=list.some(sql=>/^\s*(INSERT|UPDATE|DELETE)/i.test(sql));
   if(isWrite){
@@ -299,10 +308,10 @@ assert.throws(()=>parseArgs(argv('readback','--manifest','x','--digest','a'.repe
  const tight=await slow(1000);
  assert.equal(tight.result.report.exitCode,2);assert.ok(tight.result.report.apply.failure);assert.equal(tight.result.report.apply.diagnosis,'lease_expired','a lease shorter than the staged readback ends before the first chunk commits (the chunk batch asserts it at commit)');
  assert.equal(rows(tight.file,"SELECT COUNT(*) AS n FROM identity_evidence_import_receipt")[0].n,0,'nothing was imported');
+ // Same elapsed virtual time (3 s) on a 60 s lease: not past expiry, still held, the run completes (a 1000 ms lease on real time would itself race the runner, so the pair is 1 s vs 60 s).
  const roomy=await slow(60000);
  assert.equal(roomy.result.report.exitCode,0);assert.equal(roomy.result.report.apply.state,'complete');assert.equal(roomy.result.report.apply.leaseMs,60000);
- // After the short lease expires a new attempt takes the run over: it is not stranded (the lease is not reset by this runner).
- await new Promise(resolve=>setTimeout(resolve,1100));
+ // The short lease has expired (virtual elapsed time above): a new attempt takes the run over: it is not stranded (the lease is not reset by this runner).
  const takeover=await exec(tight.file,'apply',tight.art,{extra:['--owner','op-2','--lease-ms','60000']});
  assert.equal(takeover.report.apply.state,'complete');assert.equal(takeover.report.exitCode,0);
  // `retries: 0`: a chunk batch that fails without a receipt is NOT re-sent within the invocation.
