@@ -104,7 +104,11 @@ export function classify(facts,thresholds=THRESHOLDS){
  if(facts.state?.read==='missing_schema')return result('unknown','state_table_missing');
  if(facts.state?.read!=='ok')return result('unknown','state_unreadable');
  const shared=facts.shared;
- if(shared&&(shared.controlState==='paused'||shared.controlState==='inactive'))return result('paused','control_'+shared.controlState);
+ if(shared&&shared.configured!==false&&(shared.controlState==='paused'||shared.controlState==='inactive'))return result('paused','control_'+shared.controlState);
+ // the shared lane is INPUT: absent, unconfigured, without a control state or with an unparseable lease/hold time it cannot prove "no lease, no hold, not paused"
+ const holdObj=shared?.filmHold;
+ const badTime=value=>value!=null&&ms(value)===null;
+ const sharedOk=Boolean(shared)&&shared.configured!==false&&shared.controlState!=null&&!badTime(shared.leaseUntil)&&!(holdObj&&typeof holdObj==='object'&&badTime(holdObj.until));
  const bootstrapOpen=scope.bootstrapState!=='done';
  const signals=facts.signals?.pending??null;
  const head=facts.head||{};
@@ -115,8 +119,10 @@ export function classify(facts,thresholds=THRESHOLDS){
  if(!work&&signals===null)return result('unknown','signals_unreadable');
  if(!work){
   if(backlog>0&&failingRows>0)return result('failing','retry_backoff');
+  if(!sharedOk)return result('unknown','shared_lane_unreadable');
   return result('idle',backlog>0?'backoff_wait':'no_work');
  }
+ if(!sharedOk)return result('unknown','shared_lane_unreadable');
  const leaseLive=shared?.leaseUntil!=null&&ms(shared.leaseUntil)!==null&&now!==null&&ms(shared.leaseUntil)>now;
  const progress=ms(facts.lastProgressAt);
  const age=progress!==null&&now!==null?now-progress:null;
@@ -154,7 +160,7 @@ export function present(facts,verdict=classify(facts)){
   names:{backlog:known?nm.backlog:null,complete:d?.names.complete??null,gaps:d?.names.gaps??null,failing:failName},
   portraits:{backlog:known?pt.backlog:null,presentPersons:d?.portraits.presentPersons??null,absentPersons:d?.portraits.absentPersons??null,unusablePersons:d?.portraits.unusablePersons??null,failing:known?failPortrait:null},
   // capped: names.backlog and portraits.backlog are LOWER BOUNDS (the capped subquery has no ORDER BY, so the per-part split is arbitrary)
-  bounds:{cap:CAP,capped:Boolean(facts.backlog?.capped),lowerBound:Boolean(facts.backlog?.capped),deep:Boolean(d)},
+  bounds:{cap:CAP,capped:Boolean(facts.backlog?.capped),lowerBound:Boolean(facts.backlog?.capped),failingLowerBound:Boolean(facts.backlog?.capped)||!d,deep:Boolean(d)},
   lastProgressAt:facts.lastProgressAt??null,
   oldestDueAt:facts.head?.oldestDueAt??null,
   nextRetryAt:facts.head?.nextRetryAt??null,

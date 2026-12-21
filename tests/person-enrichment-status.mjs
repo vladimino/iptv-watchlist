@@ -105,7 +105,13 @@ assert.deepEqual(s.deltas,{known:false});
  assert.ok(!shallowSeen.some(t=>/GROUP BY part,status|MAX\(updated_at\)|person_portrait_source/.test(t)),'shallow read has no unbounded query');
 }
 {const big=world({rows:due(4)});s=await read(big,{sharedLane:lane()});assert.equal(s.bounds.lowerBound,false);}
+// -- the shared lane is input: absent / unreadable never reads as free
+for(const [label,opts] of [['null',{}],['non-object',{sharedLane:'x'}],['control null',{sharedLane:lane({control:null})}],['unconfigured',{sharedLane:{configured:false}}],['bad lease',{sharedLane:lane({leaseUntil:'garbage'})}],['bad hold',{sharedLane:lane({filmHold:{until:'garbage'}})}]]){
+ for(const rows of [[],due(2)]){s=await read(world({rows}),opts);assert.deepEqual([s.state,s.reasonCode],['unknown','shared_lane_unreadable'],label+' '+rows.length);}}
+s=await read(world({rows:[{status:'deferred_repair',failures:3,retry:T(20*MIN)}]}));assert.equal(s.state,'failing','person-only failing may stay without the lane');
+s=await read(world({scope:'off'}));assert.equal(s.state,'disabled');
+s=await read(world({rows:due(2)}),{sharedLane:lane({filmHold:true})});assert.equal(s.state,'waiting_film','a hold object/flag without until is active');
 // -- classify is pure and total
-assert.equal(Status.classify({now:NOW,scope:{read:'ok',present:true,activated:1,enabled:1,bootstrapState:'done'},state:{read:'ok'},backlog:{total:0,name:{failing:0},portrait:{failing:0}},head:{},signals:{pending:0},shared:null}).state,'idle');
+assert.equal(Status.classify({now:NOW,scope:{read:'ok',present:true,activated:1,enabled:1,bootstrapState:'done'},state:{read:'ok'},backlog:{total:0,name:{failing:0},portrait:{failing:0}},head:{},signals:{pending:0},shared:null}).reasonCode,'shared_lane_unreadable');
 for(const st of Status.STATES)assert.equal(typeof st,'string');
 console.log('person-enrichment-status ok');
