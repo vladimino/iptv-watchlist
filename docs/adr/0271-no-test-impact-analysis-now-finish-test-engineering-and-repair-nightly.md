@@ -61,7 +61,7 @@ Documentation-only. Nothing is activated and no workflow, hook, flag, Task, data
 - **Original decision:** owner direction A+ on [AIR-669](https://trello.com/c/4d70sdSd), 21 Dec 2026 (Europe/Madrid).
 - **Implementation:** none (design only).
 - **Dated verification:** [AIR-669 TIA baseline](../evidence/ci/air-669-tia-baseline-2026-12-21.md), captured 2026-12-21 UTC: seven CI runs, ten nightly runs, static-selection proof of concept on seven PRs.
-- **Uncertainty:** false-skip rate unmeasured; per-file CI times not collected; nightly failure causes not triaged; one-day PR sample; docs-only skip not demonstrated; maintenance estimates and return thresholds are judgement, not measurement.
+- **Uncertainty:** the baseline is core shard totals and nightly job minutes only; per-stage and per-test-type times (as the card asks) were not collected; false-skip rate unmeasured; per-file CI times not collected; nightly failure causes not triaged; one-day PR sample; docs-only skip not demonstrated; maintenance estimates and return thresholds are judgement, not measurement.
 
 ## Follow-ups
 

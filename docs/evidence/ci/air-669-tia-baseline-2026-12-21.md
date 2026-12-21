@@ -54,3 +54,4 @@ Blind spots counted by text search (**Estimate**-grade): 446 test files referenc
 - Seven PRs from one day are not representative. Runner variance (shared GitHub runners) is one sample per run.
 - No flake census; nightly failure causes beyond file names and the new-versus-deferred split were not analysed.
 - Docs-only skip was not demonstrated: 68 core tests read docs, and which of them a docs change can fail was not established.
+- The offline proof of concept script was not committed, so the selection percentages and blind-spot counts are not reproducible from this repository; treat them as indicative only.
