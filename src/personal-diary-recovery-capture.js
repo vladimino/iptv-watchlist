@@ -3,7 +3,8 @@
 //
 // Two passes. The tables are read twice with the pins (counts, guard, stage, ratings mode and cutover) read before and after. The capture
 // is accepted only when both passes and both pin reads agree exactly; the ratings GENERATION is recorded but never compared. Any difference
-// is `capture_unstable`, a count that disagrees with its own rows is `capture_inconsistent`.
+// is `capture_unstable`, a count that disagrees with its own rows is `capture_inconsistent`. `recoverFromCapture` takes the overlapping
+// document-array order of refs from a later freeze (`refOrder`) so the hasher matches the accepted package; I4 itself has no such column.
 //
 // Preconditions: the guard is the singleton 1/1, Stage A is open at its flip generation, Stage B has no recorded flip, the legacy ratings
 // authority is d1/open, and the table counts equal the counts of the accepted AIR-906 package. Stage C is not a precondition (it may already
@@ -112,8 +113,8 @@ export function checkRecoveryPreconditions(capture,{counts=ACCEPTED_AIR_906.coun
  return true;
 }
 
-export async function recoverFromCapture(capture,accepted=ACCEPTED_AIR_906){
+export async function recoverFromCapture(capture,accepted=ACCEPTED_AIR_906,{refOrder}={}){
  checkRecoveryPreconditions(capture,{counts:accepted.counts});
- const evidence=await recoverDiaryCommitment(capture.tables,accepted.pins);
+ const evidence=await recoverDiaryCommitment(capture.tables,accepted.pins,{refOrder});
  return {...evidence,capture:{pins:capture.pins,rowSets:capture.rowSets}};
 }

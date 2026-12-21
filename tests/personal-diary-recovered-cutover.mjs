@@ -17,6 +17,7 @@ import {world,sql,one,claimSql,markerSql} from './personal-facts-support.mjs';
 const T=(day,second=0)=>new Date(Date.UTC(2026,0,day,10,0,second)).toISOString();
 const AT='2026-12-21T01:00:00.000Z';
 const EVENT='events/items/1733400000000-run1.json';
+const EVENT_EARLY='events/items/1733300000000-run0.json';
 const hex=ch=>ch.repeat(64);
 const sha256=b=>createHash('sha256').update(b).digest('hex');
 const code=async fn=>{try{await fn();}catch(e){return e.code||e.message;}return 'no_error';};
@@ -34,7 +35,8 @@ function diaryDocs({later=false}={}){
   [DOCUMENT_KEYS.diaryState]:{schemaVersion:2,coverage:{newestWatchedDate:later?'2026-11-10':'2026-11-09',oldestWatchedDate:'2026-11-01',reachedEnd:false,window:'recent'},resumePage:later?4:3,lastAttemptAt:T(later?8:3),lastSuccessAt:T(later?8:3),lastOutcome:'partial',stopReason:'step_budget',counts:{pages:later?2:1,rows:50},writer:{runId:later?'r2':'r1',step:'diary'}},
   [DOCUMENT_KEYS.removalQueue]:{schemaVersion:2,droppedRefs:later?3:2,pausedUntil:T(8),pausedBy:'rate_limited',legacyLink:{ids:['lidA'],cursor:null,startedAt:T(2)},
    films:{
-    lidA:{url:'https://letterboxd.com/film/film-a/',state:'pending',attempts:later?2:1,enqueuedAt:T(2),nextAttemptAt:T(4),lastAttemptAt:T(3),lastResult:'claimed',claim:{token:'tok1',at:T(3)},refs:[{eventKey:EVENT,sourceRunId:'run1',at:T(2),resolved:later}]},
+    lidA:{url:'https://letterboxd.com/film/film-a/',state:'pending',attempts:later?2:1,enqueuedAt:T(2),nextAttemptAt:T(4),lastAttemptAt:T(3),lastResult:'claimed',claim:{token:'tok1',at:T(3)},
+     refs:[{eventKey:EVENT,sourceRunId:'run1',at:T(2),resolved:later},{eventKey:EVENT_EARLY,sourceRunId:'run0',at:T(2),resolved:later}]},
     lidB:{url:'https://letterboxd.com/film/film-b/',state:'rated',attempts:1,enqueuedAt:T(1),nextAttemptAt:null,lastAttemptAt:T(2),lastResult:'diary',rating:4,checkedAt:T(2),legacy:true,legacyLink:{done:true,at:T(2),matched:0},refs:[]},
     ...(later?{lidC:{url:'https://letterboxd.com/film/film-c/',state:'pending',attempts:0,enqueuedAt:T(9),nextAttemptAt:T(9),lastAttemptAt:null,lastResult:null,refs:[{eventKey:'events/items/1733600000000-run3.json',sourceRunId:'run3',at:T(9),resolved:false}]}}:{}),
    }},
@@ -87,9 +89,18 @@ const prepare=async()=>{
 };
 const w1=await prepare();
 const capture=await collectDiaryRecoveryCapture(w1.db,{pageSize:2});
-const {baselineRows:_rows,...summary}=await recoverFromCapture(capture,accepted);
+const lidARefs=base.refs.filter(r=>r.lid==='lidA').map(r=>r.eventKey);
+assert.ok(lidARefs.length>=2,'the hasher fixture holds ≥2 refs on one lookup');
+assert.notDeepEqual(lidARefs,[...lidARefs].sort(),'document array order is not PK (event_key) order');
+assert.equal(await code(()=>recoverFromCapture(capture,accepted)),'recovery_ref_order_required');
+const pkOrder=[...capture.tables.personal_removal_ref].map(r=>({lid:r.lid,eventKey:r.event_key}))
+ .sort((a,b)=>a.lid<b.lid?-1:a.lid>b.lid?1:a.eventKey<b.eventKey?-1:a.eventKey>b.eventKey?1:0);
+assert.equal(await code(()=>recoverFromCapture(capture,accepted,{refOrder:pkOrder})),'recovery_commitment_mismatch');
+const documentOrder=base.refs;
+const {baselineRows:_rows,...summary}=await recoverFromCapture(capture,accepted,{refOrder:documentOrder});
 assert.equal(summary.kind,'recovered_baseline_evidence');
 assert.equal(summary.packageDigest,pkg.packageDigest);
+assert.equal((await recoverFromCapture(capture,accepted,{refOrder:[...documentOrder,{lid:'lidZ',eventKey:'events/items/1733999999999-extra.json'}]})).packageDigest,pkg.packageDigest,'later extra keys in the witness are ignored');
 assert.equal(summary.pendingRecovered,false);
 assert.equal(summary.excludedRecovered,false);
 assert.ok(summary.doesNotRecover.includes('pending keys'));

@@ -3,7 +3,8 @@
 // The saved capture file is never trusted as a summary. Before a row is compared this consumer REVALIDATES it from the rows themselves:
 //   1. the capture pins satisfy the preconditions and the two pin reads agree;
 //   2. every table's row-set digest equals the one the capture recorded;
-//   3. the rows reproduce the accepted AIR-906 package commitment (`recoverDiaryCommitment`) and the summary's own packageDigest, chunk and row counts equal that recomputation.
+//   3. the rows reproduce the accepted AIR-906 package commitment (`recoverDiaryCommitment`) under the later freeze's overlapping document-array
+//      ref order, and the summary's own packageDigest, chunk and row counts equal that recomputation.
 // Any failure is a typed refusal and nothing is compared. Only then is the delta planned by the SAME core as `planDiaryDelta` (`diaryDeltaFromSides`).
 //
 // Pending and excluded keys are not stored in I4. This consumer does not invent them: the recovered side records `pendingRecovered: false` /
@@ -18,7 +19,7 @@ import {ACCEPTED_AIR_906,checkRecoveryPreconditions,validatePinImage,stable} fro
 
 const refuse=(code,detail)=>new PersonalDiaryImportError(code,detail);
 
-export async function revalidateSavedCapture(saved,accepted=ACCEPTED_AIR_906){
+export async function revalidateSavedCapture(saved,accepted=ACCEPTED_AIR_906,{refOrder}={}){
  let file=saved;
  if(typeof saved==='string'){try{file=JSON.parse(saved);}catch{throw refuse('capture_invalid','not JSON');}}
  if(!file||file.kind!=='recovery_capture'||!file.tables||typeof file.tables!=='object'||!file.evidence||file.evidence.kind!=='recovered_baseline_evidence')throw refuse('capture_invalid','shape');
@@ -31,7 +32,7 @@ export async function revalidateSavedCapture(saved,accepted=ACCEPTED_AIR_906){
   if(!Array.isArray(file.tables[table]))throw refuse('capture_invalid',table);
   if(await rowSetDigest(file.tables[table])!==claimed.rowSets[table])throw refuse('capture_rowset_mismatch',table);
  }
- const evidence=await recoverDiaryCommitment(file.tables,accepted.pins);
+ const evidence=await recoverDiaryCommitment(file.tables,accepted.pins,{refOrder});
  const s=file.evidence;
  if(s.packageDigest!==evidence.packageDigest||s.chunks!==evidence.chunks||s.rows!==evidence.rows||JSON.stringify(s.counts)!==JSON.stringify(evidence.counts))throw refuse('capture_summary_mismatch');
  if(s.pendingRecovered!==false||s.excludedRecovered!==false)throw refuse('capture_summary_mismatch','pending or excluded must stay unrecovered');
@@ -39,12 +40,12 @@ export async function revalidateSavedCapture(saved,accepted=ACCEPTED_AIR_906){
 }
 
 const hex=async buffer=>[...new Uint8Array(await globalThis.crypto.subtle.digest('SHA-256',buffer))].map(b=>b.toString(16).padStart(2,'0')).join('');
-export async function loadRetainedCapture(bytes,captureSha256,accepted=ACCEPTED_AIR_906){
+export async function loadRetainedCapture(bytes,captureSha256,accepted=ACCEPTED_AIR_906,{refOrder}={}){
  if(typeof bytes!=='string'&&!(bytes instanceof Uint8Array))throw refuse('capture_invalid','retained bytes');
  if(typeof captureSha256!=='string'||!/^[0-9a-f]{64}$/.test(captureSha256))throw refuse('capture_provenance','the external capture sha256 is required');
  const buffer=typeof bytes==='string'?new TextEncoder().encode(bytes):new Uint8Array(bytes);
  if(await hex(buffer)!==captureSha256)throw refuse('capture_provenance','retained bytes do not match the externally recorded sha256');
- const evidence=await revalidateSavedCapture(new TextDecoder().decode(buffer),accepted);
+ const evidence=await revalidateSavedCapture(new TextDecoder().decode(buffer),accepted,{refOrder});
  return {captureSha256,bytes:buffer.byteLength,evidence};
 }
 
@@ -67,5 +68,5 @@ export async function deltaFromVerifiedEvidence(evidence,nextPlan,accepted=ACCEP
 }
 
 export async function planRecoveredDiaryDelta(saved,nextPlan,accepted=ACCEPTED_AIR_906){
- return deltaFromVerifiedEvidence(await revalidateSavedCapture(saved,accepted),nextPlan,accepted);
+ return deltaFromVerifiedEvidence(await revalidateSavedCapture(saved,accepted,{refOrder:nextPlan.refs}),nextPlan,accepted);
 }
