@@ -95,7 +95,7 @@ async function call(pathname,made,{fail=null,failBatch=null,message='D1 DB is ov
 // ===== 1b. AIR-697 Outbreak: a sealed placeholder in BOTH the programme and the watchlist, the canonical claim arriving after publication =====
 {
  const made=await arrange({placeholder:true});
-{made.db.sql("INSERT INTO film_metadata (film_id,schema_version,year,poster,url,genres_json,payload_json,updated_at) VALUES ('film:tmdb:90',1,2021,'/poster.jpg','https://letterboxd.com/film/new1/','[\"Drama\"]','{}','"+PAST+"')");}
+{made.db.sql("INSERT INTO film_metadata (film_id,schema_version,year,poster,url,genres_json,payload_json,updated_at) VALUES ('film:tmdb:90',1,2021,'https://image.tmdb.org/t/p/w342/poster.jpg','https://letterboxd.com/film/new1/','[\"Drama\"]','{}','"+PAST+"')");}
  const before=fs.readFileSync(made.file);
  for(const route of ['/api/programme','/api/watchlist']){
   const r=await call(route,made);
@@ -105,7 +105,7 @@ async function call(pathname,made,{fail=null,failBatch=null,message='D1 DB is ov
   assert.equal(String(up.tmdbId),'90',route+': the proof-gated identity survives');
   assert.equal(up.shows.length,1,route+': the joined show survives');assert.equal(up.shows[0].channel,'Ch 1');
   assert.equal(up.scheduleKnown,undefined,route+': a known schedule');
-  assert.equal(up.poster,'/poster.jpg',route+': canonical metadata fills a null poster of the placeholder');
+  assert.equal(up.poster,'https://image.tmdb.org/t/p/w342/poster.jpg',route+': the live overlay paints film_metadata.poster');
   assert.deepEqual(up.genres,['Drama'],route+': an empty sealed list does not mask known canonical data');
   assert.deepEqual(up.tmdbLink,{status:'resolved',link:{type:'movie',id:'90'}},route+': the typed movie-link proof of the verified sole owner');
   assert.deepEqual([up.shows[0].channel,up.shows[0].start,up.shows[0].end],[SHOW.channel,SHOW.start,SHOW.end],route+': exact slot coordinates');
@@ -138,7 +138,7 @@ async function call(pathname,made,{fail=null,failBatch=null,message='D1 DB is ov
  made.db.sql("DELETE FROM film_external_id WHERE film_id='film:tmdb:90';DELETE FROM film WHERE id='film:tmdb:90';");
  made.db.sql("INSERT INTO film (id,contract_version,canonical_identity,original_title,updated_at) VALUES ('film:tmdb_tv:61859',1,'tmdb_tv:61859','Chernobyl','"+PAST+"')");
  made.db.sql("INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting,provenance_json) VALUES ('film:tmdb_tv:61859','tmdb_tv','61859',1,0,NULL),('film:tmdb_tv:61859','letterboxd','new1',1,0,NULL)");
- made.db.sql("INSERT INTO film_metadata (film_id,schema_version,year,poster,url,genres_json,payload_json,updated_at) VALUES ('film:tmdb_tv:61859',1,2019,'/tv.jpg','https://letterboxd.com/film/new1/','[\"Drama\"]','{}','"+PAST+"')");
+ made.db.sql("INSERT INTO film_metadata (film_id,schema_version,year,poster,url,genres_json,payload_json,updated_at) VALUES ('film:tmdb_tv:61859',1,2019,'https://image.tmdb.org/t/p/w342/tv.jpg','https://letterboxd.com/film/new1/','[\"Drama\"]','{}','"+PAST+"')");
  made.db.sql("INSERT INTO film_dimension (film_id,dimension,status,source,source_version,provenance_json,value,authority,updated_at) VALUES ('film:tmdb_tv:61859','localization','provisional','wikidata','v1',NULL,'Чернобыль',NULL,'"+PAST+"')");
  const before=fs.readFileSync(made.file);
  for(const route of ['/api/programme','/api/watchlist']){
@@ -149,7 +149,7 @@ async function call(pathname,made,{fail=null,failBatch=null,message='D1 DB is ov
   assert.equal(up.tmdbId??null,null,route+': the TV number is not written as a movie tmdbId');
   assert.equal(String(up.tmdbTv),'61859',route+': the verified TV id is the catalog identity');
   assert.deepEqual(up.tmdbLink,{status:'resolved',link:{type:'tv',id:'61859'}},route+': the typed TV link');
-  assert.equal(up.poster,'/tv.jpg',route+': canonical metadata fills the placeholder');
+  assert.equal(up.poster,'https://image.tmdb.org/t/p/w342/tv.jpg',route+': the live overlay paints the TV Film poster');
   assert.equal(up.title,'Чернобыль',route+': the surface title comes from the TV Film');
   assert.deepEqual(up.shows,[]);assert.equal(up.scheduleKnown,false,route+': Discovery stays movie-only, so a TV card has an unknown schedule');
   assert.deepEqual(r.writes,[],route+' writes nothing');
@@ -161,7 +161,7 @@ async function call(pathname,made,{fail=null,failBatch=null,message='D1 DB is ov
 {
  const made=await arrange({placeholder:true});
  const T=PAST;
- made.db.sql("INSERT INTO film_metadata (film_id,schema_version,year,runtime,synopsis,poster,url,genres_json,payload_json,updated_at) VALUES ('film:tmdb:90',1,2021,118,'A real synopsis','/poster.jpg','https://letterboxd.com/film/new1/','[\"Drama\",\"Thriller\"]','{}','"+T+"');"
+ made.db.sql("INSERT INTO film_metadata (film_id,schema_version,year,runtime,synopsis,poster,url,genres_json,payload_json,updated_at) VALUES ('film:tmdb:90',1,2021,118,'A real synopsis','https://image.tmdb.org/t/p/w342/poster.jpg','https://letterboxd.com/film/new1/','[\"Drama\",\"Thriller\"]','{}','"+T+"');"
   +"INSERT INTO person (id,role_id,contract_version,updated_at) VALUES ('person:director/d1','director/d1',1,'"+T+"'),('person:actor/a1','actor/a1',1,'"+T+"'),('person:actor/a2','actor/a2',1,'"+T+"');"
   +"INSERT INTO person_alias VALUES ('person:director/d1','name','Dir One',NULL),('person:actor/a1','name','Act One',NULL),('person:actor/a2','name','Act Two',NULL);"
   +"INSERT INTO film_person_credit VALUES ('film:tmdb:90','person:director/d1','director',0),('film:tmdb:90','person:actor/a2','actor',1),('film:tmdb:90','person:actor/a1','actor',0);");
@@ -169,7 +169,7 @@ async function call(pathname,made,{fail=null,failBatch=null,message='D1 DB is ov
   const r=await call(route,made);
   const up=r.body.films[1];
   assert.equal(up.synopsis,'A real synopsis',route+': the stored synopsis');
-  assert.equal(up.runtime,118,route);assert.deepEqual(up.genres,['Drama','Thriller'],route);assert.equal(up.poster,'/poster.jpg',route);
+  assert.equal(up.runtime,118,route);assert.deepEqual(up.genres,['Drama','Thriller'],route);assert.equal(up.poster,'https://image.tmdb.org/t/p/w342/poster.jpg',route);
   assert.deepEqual(up.directors.map(person=>person.name),['Dir One'],route);
   assert.deepEqual(up.actors.map(person=>person.name),['Act One','Act Two'],route+': stored ordinal order');
   assert.deepEqual(r.writes,[],route);

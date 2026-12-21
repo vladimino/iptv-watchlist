@@ -1376,6 +1376,9 @@ export const FILES={
  "canonical-poster-read.mjs": {
   "suite": "core"
  },
+ "canonical-poster-surface.mjs": {
+  "suite": "core"
+ },
  "film-history-aggregate.mjs": {
   "suite": "core"
  },

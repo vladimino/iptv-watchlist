@@ -23,9 +23,9 @@ It never creates, merges or redirects a Film. It never writes or changes a claim
 | `catalog-enrichment-discovery.js` | The Discovery scope's own intake (dormant): the per-part digests of a verified TMDB response, the Discovery `source_changed` emitter and the read-only activation preflight ([section](#discovery-scope-air-684-dormant)) |
 | `catalog-enrichment-workflow.js` | The Workflow shell: the instance body, the run record, the kick, the parked wait and the reconcile |
 | `admin/settings.js` | The authenticated control and readback routes ([admin API](../api/admin.md#catalog-enrichment-control-apiadminsettings)) |
-| `canonical-poster-verdict.js` | Dormant pure poster verdict (AIR-961). Not bundled |
-| `canonical-typed-absence.js` | Dormant re-derivation of current-anchor typed absence for poster consumers (AIR-816). Not bundled; the drain and settle keep their own closures |
-| `canonical-poster-read.js` | Dormant SELECT-only poster fact readers and display mapping (AIR-816). Not bundled; live consumers are unchanged |
+| `canonical-poster-verdict.js` | Pure poster verdict (AIR-961). Bundled for the AIR-816 live switch |
+| `canonical-typed-absence.js` | Re-derivation of current-anchor typed absence for poster consumers (AIR-816). Bundled; the drain and settle keep their own closures |
+| `canonical-poster-read.js` | SELECT-only poster fact readers and display mapping (AIR-816). Bundled; Finds, the Film page, programme and Watchlist paint at an open marker |
 
 ## Anchors and sources
 
@@ -239,16 +239,17 @@ Person names are enriched inside this orchestrator, never by a separate Workflow
 - **Not delivered here.** No `person` scope row exists in production (migration 0065 is applied, AIR-873, 7 Dec 2026: schema v67, the `person` scope absent, the state table empty; compatibility is AIR-761 and activation AIR-765, both separately gated), so the bundled lane is inert there. The portrait part (AIR-757) is produced by the same lane when the scope is on, against `person_portrait_source`: that table is applied migration 0079 ([evidence](../../evidence/d1-migration/air-898-0079-apply-2026-12-15.md), [independent acceptance PASS](https://trello.com/c/8cr7NpCI#comment-6b213508664a72cefb75c6ff)) and was empty at the operator readback, so the reader reports the proven absent portrait until a portrait row exists. The person scope is still absent, so the lane stays off. The `AI` binding and the owner route variant are delivered but inert: with no `person` scope row nothing calls either. Activation of the scope, bootstrap and AI stays AIR-765. Whole-key quarantine and correction generations are not restored, and purely native grouping does not wait for S5.
 - **Dormant operator in the repository.** The Person-scope activation operator is present; a production `--activate` still needs the separate owner GO named above.
 
-## Canonical poster read (AIR-816, inert)
+## Canonical poster read (AIR-816 D8a live switch)
 
-[ADR 0244](../../adr/0244-universal-film-enrichment-lifecycle-and-receipt-measured-provenance-accounting.md) D8a will cut every poster consumer over to canonical `film_metadata.poster`. AIR-961 delivered the dormant verdict. This slice adds the consumer-side facts the verdict needs, still inert:
+[ADR 0244](../../adr/0244-universal-film-enrichment-lifecycle-and-receipt-measured-provenance-accounting.md) D8a cuts Finds, the Film page, programme and Watchlist over to canonical `film_metadata.poster` at an open Film/Person marker. Merge is activation; there is no flag. AIR-961 delivered the verdict; the inert readers of the previous slice stay the fact source.
 
 - `readCanonicalPosters` (`src/canonical-poster-read.js`) resolves `film.id` and `film_redirect`, then reads `film_metadata.poster`, the poster `film_metadata_field` row, the metadata `film_dimension` row, the `film`/`*`/`0` enrichment state, core coverage and trusted anchors, in chunks of 1500. Every statement is a SELECT. A failed read is unknown, never missing.
 - Typed absence of poster is `typedPosterAbsence` (`src/canonical-typed-absence.js`), the same current-anchor rule as the drain. A stale digest, a non-terminal core row or unreadable coverage is not absence.
 - Display mapping returns the stored `https://` URL only for verdict `present`. There is no Letterboxd-cache, programme-copy or `discovery_admission` fallback.
+- Programme, Watchlist and Finds reuse the AIR-937 title identity pass (`applySurfaceTitles` with an injected poster reader). The Film page paints through `applySurfacePosters` without rewriting the title. Unproven slots keep the stored poster.
 - Canonical per-part negatives are not represented yet. The reader does not open the R2 negatives index and does not map `retry_at` onto the legacy 90-day TTL. Default negative evidence is unavailable, so work stays non-actionable.
 - Readiness (`usableCoreField('poster')`: any non-blank string) and the consumers' display predicate (`https://`) are reported side by side and are not reconciled here.
 
-The live paths are unchanged: Finds and the Film page still use `catalogPosters`/`posterFor`, Admin posters still read Discovery plus the R2 negatives, Monitor still reads the R2 weekly checkpoint, and the weekly writer still owns hydration. Switching those readers, retiring writers, deleting R2 objects, deciding TTL, Finds fallback, programme/watchlist branch parity and the ADR 0240 outbox disposition stay behind live parity and a separate owner GO. Evidence: [AIR-816 inert poster readers](../../evidence/catalog-enrichment/air-816-d8a-inert-poster-readers-2026-12-21.md).
+Admin posters GET remains the writer-facing hydration queue. Monitor and the weekly checkpoint stay on `epg/catalog-poster-weekly.json`. Retiring those writers, deleting R2 objects, deciding TTL, canonical negatives and the ADR 0240 outbox disposition stay behind a separate owner GO. Evidence: [AIR-816 live poster switch](../../evidence/catalog-enrichment/air-816-d8a-live-poster-switch-2026-12-21.md).
 
 

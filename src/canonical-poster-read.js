@@ -1,7 +1,7 @@
-// AIR-816 (ADR 0244 node D8a, inert code cutover): bounded SELECT-only readers of the canonical poster facts, composed into the AIR-961
-// verdict (`canonical-poster-verdict/v2`). The live consumers (`catalogPosters`/`posterFor`, the Film page, programme/watchlist composition,
-// `/api/admin/posters`, Admin health, Monitor, the weekly writer, the R2 negatives index and the weekly outbox) are unchanged. This module is
-// not in the Worker bundle (build.mjs and scripts/bundle-scope.mjs name no path to it), so a deploy of this slice switches no reader.
+// AIR-816 (ADR 0244 node D8a, live poster switch): bounded SELECT-only readers of the canonical poster facts, composed into the AIR-961
+// verdict (`canonical-poster-verdict/v2`). At an open Film/Person marker, Finds, the Film page, programme and Watchlist paint
+// `film_metadata.poster` through CanonicalCatalogReader (no Letterboxd-cache or discovery_admission fallback). `/api/admin/posters`,
+// Admin health, Monitor, the weekly writer, the R2 negatives index and the weekly outbox stay on their existing paths until retirement.
 //
 // SELECT only (ADR 0107). No R2, no TMDB, no write, no clock of its own. Reads are primary-key lookups by canonical `film.id`, chunked at
 // `POSTER_READ_CHUNK`. A failed statement is `{unavailable:true}` for every fact that statement would have supplied, never an empty success.

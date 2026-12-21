@@ -1,6 +1,6 @@
-// AIR-816 (ADR 0244 node D8a, inert code cutover): the SELECT-only canonical poster readers on the real migration chain.
-// Local sqlite only. No Worker route, no production D1/R2, no TMDB. Live consumers stay on the old path: this file asserts that
-// `src/worker.js`, admin posters, Monitor and the weekly writer still do not import the new modules, and that those modules are not bundled.
+// AIR-816 (ADR 0244 node D8a, live poster switch): the SELECT-only canonical poster readers on the real migration chain.
+// Local sqlite only. No production D1/R2, no TMDB. Finds/Film/programme/watchlist paint through the bundled reader; Admin posters,
+// Monitor and the weekly writer stay off this path.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -41,17 +41,21 @@ async function tmdbDigest(tmdb){
  return anchorDigest(computeAnchors([{scheme:'tmdb',value:String(tmdb),trusted:1,conflicting:0,otherOwner:false,retired:false}]));
 }
 
-// ---- dormancy and live consumers unchanged ----
-assert.equal(bundledModules().includes('src/canonical-poster-read.js'),false);
-assert.equal(bundledModules().includes('src/canonical-typed-absence.js'),false);
-assert.equal(bundledModules().includes('src/canonical-poster-verdict.js'),false);
-const liveFiles=['src/worker.js','src/admin/posters.js','src/admin/health.js','src/monitor.js','src/discovery.js','src/catalog-poster-weekly.js','src/enrichment.js','src/canonical-catalog-reader.js','build.mjs'];
-for(const file of liveFiles){
+// ---- live switch: bundled, Worker paints, writer/Monitor/Admin queue stay off this path ----
+assert.equal(bundledModules().includes('src/canonical-poster-read.js'),true);
+assert.equal(bundledModules().includes('src/canonical-typed-absence.js'),true);
+assert.equal(bundledModules().includes('src/canonical-poster-verdict.js'),true);
+const worker=fs.readFileSync('src/worker.js','utf8');
+assert.match(worker,/CanonicalPosterRead/);
+assert.match(worker,/presentSurfacePosters/);
+assert.match(worker,/function catalogPosters\(metadata\)/);
+assert.match(worker,/source:'metadata_cache'/);
+const untouched=['src/admin/posters.js','src/admin/health.js','src/monitor.js','src/discovery.js','src/catalog-poster-weekly.js','src/enrichment.js'];
+for(const file of untouched){
  const text=fs.readFileSync(file,'utf8');
- assert.equal(/canonical-poster-read|canonical-typed-absence|canonical-poster-verdict/.test(text),false,file+' still does not import the inert poster readers');
+ assert.equal(/canonical-poster-read|canonical-typed-absence|canonical-poster-verdict/.test(text),false,file+' still does not import the canonical poster readers');
 }
-assert.match(fs.readFileSync('src/worker.js','utf8'),/function catalogPosters\(metadata\)/);
-assert.match(fs.readFileSync('src/worker.js','utf8'),/source:'metadata_cache'/);
+assert.equal(/canonical-poster-read|canonical-typed-absence|canonical-poster-verdict/.test(fs.readFileSync('src/canonical-catalog-reader.js','utf8')),false,'the catalog reader takes an injected posterReader, it does not import the modules');
 for(const sql of Object.values(POSTER_READ_STATEMENTS))assert.match(sql,/^\s*SELECT\b/i);
 
 // ---- typed absence: same rule as the drain, poster field ----

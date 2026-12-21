@@ -7,6 +7,7 @@
 //   a titles.json row; catalogReaderStill re-checks the marker after any read, so a move between the gate and the answer (to open or held) is refused.
 //   GET /api/programme and GET /api/watchlist no longer take their film title from it when the marker is open (AIR-937).
 // - catalogSurfaceTitles / applySurfaceTitles (AIR-937): the current title of a programme member, a Watchlist slot and a Finds entry. At an open marker those routes paint it onto the film objects they already return.
+// - applySurfacePosters (AIR-816 D8a): the same identity slots, then the injected canonical poster reader. A proven Film takes film_metadata.poster (https://) or null; unproven leaves the stored poster. No Letterboxd-cache or discovery_admission fallback.
 // - catalogFilmFactsById (AIR-939): year and trusted movie claims addressed only by film.id, with no spelling lookup and no copy onto another id. The caller fences the marker.
 // - catalogCanonicalFilmFromD1 (AIR-475): the film route's canonical fallback at `open` when Discovery holds no record: the typed TMDB claim, the redirect table, the
 //   tmdb_retirement_decision ledger and the Film's own metadata, localization and credits; film_rated_admission (readAdmissions) only fills a missing title or year. The marker generation is read again after the reads, so a move mid-read is refused.
@@ -404,12 +405,50 @@ function copyDisplay(display){
 // AIR-937 cutover. Paints catalogSurfaceTitles onto the film objects a route already returns. resolved copies the canonical value.
 // title_conflict keeps the candidates and chooses none. title_missing leaves original on the film and does not copy it into title
 // (the page labels it). unavailable clears the title. A displaced document title stays in aliases so the member remains searchable. unproven leaves the stored document title. Shows, people, plot and every other field stay.
-export async function applySurfaceTitles(env,films,titleReader){
+// AIR-816: optional posterReader(filmIds) returns the Map from readCanonicalPosters. Proven Films reuse the title identity pass (no second claim proof). Unproven leaves the stored poster.
+export async function applySurfaceTitles(env,films,titleReader,posterReader){
  const list=(Array.isArray(films)?films:[]).filter(film=>film&&typeof film==='object');
  if(!list.length)return list;
- const titles=await catalogSurfaceTitles(env,list.map((film,index)=>({key:String(index),id:film.id,tmdbId:film.tmdbId})),titleReader);
- list.forEach((film,index)=>{const slot=titles.get(String(index));if(slot)paintSurfaceTitle(film,slot.display||{});});
+ const items=list.map((film,index)=>({key:String(index),id:film.id,tmdbId:film.tmdbId}));
+ const titles=await catalogSurfaceTitles(env,items,titleReader);
+ const posters=typeof posterReader==='function'?await readSurfacePosters(titles,posterReader):null;
+ list.forEach((film,index)=>{
+  const slot=titles.get(String(index));
+  if(slot)paintSurfaceTitle(film,slot.display||{});
+  if(posters)paintSurfacePoster(film,slot,posters);
+ });
  return list;
+}
+// AIR-816 D8a. Same identity as catalogSurfaceTitles, then the injected canonical poster reader. Used by the film page, which does not paint titles here.
+export async function applySurfacePosters(env,films,posterReader){
+ if(typeof posterReader!=='function')throw failed('canonical_read_invalid');
+ const list=(Array.isArray(films)?films:[]).filter(film=>film&&typeof film==='object');
+ if(!list.length)return list;
+ const titles=await catalogSurfaceTitles(env,list.map((film,index)=>({key:String(index),id:film.id,tmdbId:film.tmdbId})),dummyTitleReader);
+ const posters=await readSurfacePosters(titles,posterReader);
+ list.forEach((film,index)=>paintSurfacePoster(film,titles.get(String(index)),posters));
+ return list;
+}
+async function dummyTitleReader(ids){
+ const titles=new Map();
+ for(const id of ids||[])titles.set(id,{value:'\u00a0',tier:'automatic',source:null});
+ return {titles};
+}
+async function readSurfacePosters(titles,posterReader){
+ const ids=[...new Set([...titles.values()].map(slot=>slot?.filmId).filter(Boolean))];
+ if(!ids.length)return new Map();
+ try{const answer=await posterReader(ids);if(answer instanceof Map)return answer;throw failed('canonical_read_invalid');}
+ catch(error){
+  if(error?.code==='film_person_generation_moved'||error?.code==='canonical_read_not_authoritative'||error?.code==='film_person_held')throw error;
+  const empty=new Map();
+  for(const id of ids)empty.set(id,{display:{poster:null,source:null}});
+  return empty;
+ }
+}
+function paintSurfacePoster(film,slot,posters){
+ if(!slot?.filmId)return;
+ const display=posters.get(slot.filmId)?.display;
+ film.poster=typeof display?.poster==='string'&&display.poster.startsWith('https://')?display.poster:null;
 }
 function keepDisplacedTitle(film,next){
  const kept=[];

@@ -163,3 +163,10 @@ export function scopedFilmAggregate(){
   +scopedImports(history,'FilmHistoryAggregate','const {sha256Hex}=Sha256Sync;\nconst {database}=FilmPersonAuthority;\nconst {readFilmAggregateIdentity,REQUEST_STATEMENT_BUDGET}=FilmAggregateResolver;\nconst {aliases:authorizedAliases,readRatings,countedDatabase}=FilmAggregate;',{transform:historyLoader,extra:exportedClasses(history)})+'\n'
   +scoped('src/catalog-film-aggregate.js','CatalogFilmAggregate');
 }
+
+// AIR-816 D8a live poster switch: scoped after FilmReadiness / FilmMetadataProvenance / CatalogEnrichmentPlan exist.
+export function scopedCanonicalPosters(){
+ return scopedImports('src/canonical-poster-verdict.js','CanonicalPosterVerdict','const {normalizeValue,valueDigest}=FilmMetadataProvenance;')+'\n'
+  +scopedImports('src/canonical-typed-absence.js','CanonicalTypedAbsence','const {anchorDigest,applicableSources,computeAnchors}=CatalogEnrichmentPlan;')+'\n'
+  +scopedImports('src/canonical-poster-read.js','CanonicalPosterRead','const {canonicalPosterVerdict,displayablePosterUrl}=CanonicalPosterVerdict;\nconst {typedPosterAbsence}=CanonicalTypedAbsence;\nconst {usableCoreField}=FilmReadiness;');
+}
