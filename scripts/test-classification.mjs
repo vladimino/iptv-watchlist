@@ -1147,6 +1147,9 @@ export const FILES={
  "personal-diary-cutover.mjs": {
   "suite": "core"
  },
+ "personal-diary-recovered-cutover.mjs": {
+  "suite": "core"
+ },
  "personal-diary-cutover-operator-bind.mjs": {
   "suite": "core"
  },

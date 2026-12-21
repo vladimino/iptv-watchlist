@@ -16,8 +16,24 @@
 // refuses document writers, and a live flip remains held until that Worker route exists.
 import {sectionDigest} from './personal-baseline.js';
 import {CONTROL_SEED,GUARD_SQL,controlItem,cursorItem,lookupItem,planDiaryBaseline,planDiaryDelta,refItem,verifyPackage,viewingItem} from './personal-diary-import.js';
+import {deltaFromVerifiedEvidence,loadRetainedCapture} from './personal-diary-recovery-delta.js';
+import {ACCEPTED_AIR_906} from './personal-diary-recovery-capture.js';
 
 export const SYNTHETIC=Symbol('stage-b-cutover-synthetic');
+export const RECOVERED_TEST=Symbol('stage-b-cutover-recovered-test-envelope');
+const acceptedFor=recovered=>{
+ const accepted=recovered?.accepted;
+ if(accepted===undefined)return ACCEPTED_AIR_906;
+ if(accepted?.[RECOVERED_TEST]!==true)throw refuse('recovered_envelope_refused');
+ return accepted;
+};
+const acceptedDigestOf=accepted=>sectionDigest({pins:accepted.pins,counts:accepted.counts});
+async function verifiedRecovered(recovered,captureSha256){
+ if(!recovered||!(recovered.bytes instanceof Uint8Array))throw refuse('recovered_input_required');
+ const accepted=acceptedFor(recovered);
+ const loaded=await loadRetainedCapture(recovered.bytes,captureSha256,accepted);
+ return {accepted,loaded};
+}
 const ISO=/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{3})?Z$/;
 const COMPAT="UPDATE ratings_domain_authority SET generation=generation+1 WHERE id=1 AND mode='d1' AND cutover='open' AND generation=?";
 const GEN_PIN=["UPDATE personal_guard SET ok=0 WHERE id=1 AND NOT EXISTS (SELECT 1 FROM ratings_domain_authority WHERE id=1 AND mode='d1' AND cutover='open' AND generation=?)"];
@@ -47,11 +63,16 @@ function pinsOf(approved){
  return {ratingsGeneration:Number(approved.ratingsGeneration),stages:{A:stageOf(st.A),C:stageOf(st.C)}};
 }
 
-export async function planDiaryCutover(basePlan,nextPlan,{approved,synthetic,baselinePackage,nextFreeze}={}){
- if(!basePlan?.digest||!nextPlan?.digest)throw refuse('plan_unverified');
+export async function planDiaryCutover(basePlan,nextPlan,{approved,synthetic,baselinePackage,nextFreeze,recovered}={}){
+ const isRecovered=recovered!==undefined&&recovered!==null;
+ if(isRecovered){
+  if(basePlan||baselinePackage)throw refuse('base_variant_mixed');
+  if(synthetic!==undefined)throw refuse('recovered_synthetic_refused');
+  if(!nextPlan?.digest)throw refuse('plan_unverified');
+ }else if(!basePlan?.digest||!nextPlan?.digest)throw refuse('plan_unverified');
  const pins=pinsOf(approved);
  if(synthetic!==undefined&&synthetic!==SYNTHETIC)throw refuse('synthetic_refused');
- if(synthetic!==SYNTHETIC&&!baselinePackage)throw refuse('package_required');
+ if(!isRecovered&&synthetic!==SYNTHETIC&&!baselinePackage)throw refuse('package_required');
  if(baselinePackage)await verifyPackage(baselinePackage,basePlan);
  if(synthetic!==SYNTHETIC){
   const frozen=Number(nextFreeze?.manifest?.freeze?.authority?.ratings?.generation);
@@ -61,34 +82,70 @@ export async function planDiaryCutover(basePlan,nextPlan,{approved,synthetic,bas
   if(regenerated.digest!==nextPlan.digest)throw refuse('plan_not_from_freeze');
   if(!approved.stages?.A||!approved.stages?.C)throw refuse('stage_image_required');
  }
- const delta=await planDiaryDelta(basePlan,nextPlan);
+ let recoveredBase=null,delta;
+ if(isRecovered){
+  const captureSha256=recovered.captureSha256;
+  const {accepted,loaded}=await verifiedRecovered(recovered,captureSha256);
+  delta=await deltaFromVerifiedEvidence(loaded.evidence,nextPlan,accepted);
+  const p=accepted.pins;
+  recoveredBase={kind:'recovered',captureSha256,acceptedDigest:await acceptedDigestOf(accepted),packageDigest:loaded.evidence.packageDigest,planDigest:p.planDigest,manifestId:p.manifestId,manifestDigest:p.manifestDigest,at:p.at,chunks:loaded.evidence.chunks,rows:loaded.evidence.rows,pendingRecovered:false,excludedRecovered:false};
+ }else delta=await planDiaryDelta(basePlan,nextPlan);
  if(!delta.safeForCatchUp)throw refuse('delta_blocked',JSON.stringify(delta.blockers.slice(0,8)));
  const plan={
-  tool:'personal-diary-cutover',version:1,readOnly:true,liveExecution:false,synthetic:synthetic===SYNTHETIC,
-  stage:'B',basePlanDigest:basePlan.digest,nextPlanDigest:nextPlan.digest,deltaDigest:delta.digest,
-  packageDigest:baselinePackage?.packageDigest??null,manifestDigest:baselinePackage?.manifestDigest??null,
+  tool:'personal-diary-cutover',version:isRecovered?2:1,readOnly:true,liveExecution:false,synthetic:synthetic===SYNTHETIC,
+  stage:'B',basePlanDigest:isRecovered?null:basePlan.digest,nextPlanDigest:nextPlan.digest,deltaDigest:delta.digest,
+  packageDigest:isRecovered?recoveredBase.packageDigest:(baselinePackage?.packageDigest??null),manifestDigest:isRecovered?recoveredBase.manifestDigest:(baselinePackage?.manifestDigest??null),
+  ...(isRecovered?{base:recoveredBase}:{}),
   freezeGeneration:synthetic===SYNTHETIC?null:Number(nextFreeze.manifest.freeze.authority.ratings.generation),
   freezeManifestDigest:synthetic===SYNTHETIC?null:await sectionDigest(nextFreeze.manifest),
   freezeStageB:synthetic===SYNTHETIC?null:nextFreeze.manifest.freeze.authority.stageB??null,
   approved:pins,rows:delta.rows,holdpoints:['scoped_freeze','quiet_generation','worker_i4_route','l3_flip'],
  };
  plan.digest=await sectionDigest(plan);
- return {plan,delta,basePlan,nextPlan,approved,baselinePackage:baselinePackage??null,nextFreeze:nextFreeze??null};
+ return {plan,delta,basePlan:basePlan??null,nextPlan,approved,baselinePackage:baselinePackage??null,nextFreeze:nextFreeze??null,...(isRecovered?{recovered:{bytes:recovered.bytes,captureSha256:recovered.captureSha256,...(recovered.accepted!==undefined?{accepted:recovered.accepted}:{})}}: {})};
 }
 
+const originalView=basePlan=>({kind:'original',viewings:basePlan.viewings,lookups:basePlan.lookups,refs:basePlan.refs,control:basePlan.control,cursor:basePlan.cursor});
+
 export async function assertBound(cutover){
- const {plan,basePlan,nextPlan}=cutover||{};
- if(!plan?.digest||basePlan?.digest!==plan.basePlanDigest||nextPlan?.digest!==plan.nextPlanDigest)throw refuse('plan_substituted');
- const again=await planDiaryDelta(basePlan,nextPlan);
- if(again.digest!==plan.deltaDigest)throw refuse('delta_substituted');
- cutover.delta=again;
- const copy={...plan};delete copy.digest;
- if(await sectionDigest(copy)!==plan.digest)throw refuse('cutover_digest_mismatch');
+ const {plan,nextPlan}=cutover||{};
+ if(!plan?.digest)throw refuse('plan_substituted');
+ const recoveredPlan=plan.base!==undefined;
+ let view;
+ if(recoveredPlan){
+  if(plan.base?.kind!=='recovered'||plan.version!==2||cutover.basePlan||cutover.baselinePackage||plan.basePlanDigest!==null)throw refuse('base_variant_mixed');
+  if(plan.synthetic!==false)throw refuse('recovered_synthetic_refused');
+  const copy={...plan};delete copy.digest;
+  if(await sectionDigest(copy)!==plan.digest)throw refuse('cutover_digest_mismatch');
+  if(!nextPlan?.digest||nextPlan.digest!==plan.nextPlanDigest)throw refuse('plan_substituted');
+  const {accepted,loaded}=await verifiedRecovered(cutover.recovered,plan.base.captureSha256);
+  const ev=loaded.evidence,p=accepted.pins;
+  if(await acceptedDigestOf(accepted)!==plan.base.acceptedDigest)throw refuse('envelope_substituted');
+  if(ev.packageDigest!==plan.base.packageDigest||ev.packageDigest!==plan.packageDigest||p.manifestDigest!==plan.base.manifestDigest||p.manifestDigest!==plan.manifestDigest||p.planDigest!==plan.base.planDigest||p.manifestId!==plan.base.manifestId||p.at!==plan.base.at||ev.chunks!==plan.base.chunks||ev.rows!==plan.base.rows)throw refuse('base_substituted');
+  if(plan.base.pendingRecovered!==false||plan.base.excludedRecovered!==false)throw refuse('base_substituted');
+  const again=await deltaFromVerifiedEvidence(ev,nextPlan,accepted);
+  if(again.digest!==plan.deltaDigest)throw refuse('delta_substituted');
+  cutover.delta=again;
+  const rows=ev.baselineRows;
+  view={kind:'recovered',viewings:rows.viewings,lookups:rows.lookups,refs:rows.refs,control:rows.control,cursor:rows.cursor};
+ }else{
+  if(cutover.recovered)throw refuse('base_variant_mixed');
+  const {basePlan}=cutover;
+  if(basePlan?.digest!==plan.basePlanDigest||nextPlan?.digest!==plan.nextPlanDigest)throw refuse('plan_substituted');
+  const again=await planDiaryDelta(basePlan,nextPlan);
+  if(again.digest!==plan.deltaDigest)throw refuse('delta_substituted');
+  cutover.delta=again;
+  const copy={...plan};delete copy.digest;
+  if(await sectionDigest(copy)!==plan.digest)throw refuse('cutover_digest_mismatch');
+  view=originalView(basePlan);
+ }
  if(plan.synthetic!==true&&plan.synthetic!==false)throw refuse('synthetic_refused');
  if(plan.synthetic!==true){
-  if(!cutover.baselinePackage)throw refuse('package_required');
-  await verifyPackage(cutover.baselinePackage,cutover.basePlan);
-  if(cutover.baselinePackage.packageDigest!==plan.packageDigest||cutover.baselinePackage.manifestDigest!==plan.manifestDigest)throw refuse('package_substituted');
+  if(!recoveredPlan){
+   if(!cutover.baselinePackage)throw refuse('package_required');
+   await verifyPackage(cutover.baselinePackage,cutover.basePlan);
+   if(cutover.baselinePackage.packageDigest!==plan.packageDigest||cutover.baselinePackage.manifestDigest!==plan.manifestDigest)throw refuse('package_substituted');
+  }
   if(!cutover.nextFreeze)throw refuse('freeze_required');
   if(await sectionDigest(cutover.nextFreeze.manifest)!==plan.freezeManifestDigest)throw refuse('freeze_substituted');
   const regenerated=await planDiaryBaseline(cutover.nextFreeze);
@@ -102,7 +159,7 @@ export async function assertBound(cutover){
  }
  if(Number(cutover.approved?.ratingsGeneration)!==Number(plan.approved.ratingsGeneration))throw refuse('generation_unpinned');
  if(plan.synthetic!==true&&same(pinsOf(cutover.approved))!==same(plan.approved))throw refuse('approved_image_mismatch');
- return true;
+ return view;
 }
 
 async function one(db,sql,params=[]){return (await db.prepare(sql).bind(...params).first())??null;}
@@ -175,8 +232,8 @@ const byRef=plan=>new Map(plan.refs.map(r=>[refKey(r),r]));
 
 export async function applyCatchUp(db,cutover,{at,onBatch}={}){
  if(typeof at!=='string'||!ISO.test(at))throw refuse('invalid_at');
- await assertBound(cutover);
- const {delta,nextPlan,basePlan,approved}=cutover;
+ const view=await assertBound(cutover);
+ const {delta,nextPlan,approved}=cutover;
  if(!delta?.safeForCatchUp)throw refuse('delta_blocked');
  await assertPreFlip(db);
  await assertGeneration(db,approved);
@@ -206,9 +263,9 @@ export async function applyCatchUp(db,cutover,{at,onBatch}={}){
   if(lost.length)throw refuse('film_missing',lost.slice(0,5).join(','));
  };
 
- const nextViewing=byViewing(nextPlan),baseViewing=byViewing(basePlan);
- const nextLookup=byLookup(nextPlan),baseLookup=byLookup(basePlan);
- const nextRef=byRef(nextPlan),baseRef=byRef(basePlan);
+ const nextViewing=byViewing(nextPlan),baseViewing=byViewing(view);
+ const nextLookup=byLookup(nextPlan),baseLookup=byLookup(view);
+ const nextRef=byRef(nextPlan),baseRef=byRef(view);
 
  const insertViewing=async key=>{
   const row=nextViewing.get(key);
@@ -306,7 +363,7 @@ export async function applyCatchUp(db,cutover,{at,onBatch}={}){
  }
  if(delta.detail.control.changed.includes('1')&&nextPlan.control){
   const next=nextPlan.control,want=controlItem(next).expect;
-  const prior=basePlan.control?{rev:2,dropped_refs:basePlan.control.droppedRefs,paused_until:basePlan.control.pausedUntil,paused_by:basePlan.control.pausedBy,legacy_link_json:basePlan.control.legacyLinkJson}:null;
+  const prior=view.control?{rev:2,dropped_refs:view.control.droppedRefs,paused_until:view.control.pausedUntil,paused_by:view.control.pausedBy,legacy_link_json:view.control.legacyLinkJson}:null;
   const live=await one(db,'SELECT * FROM personal_removal_control WHERE id=1');
   if(live&&eqContent(liveExpect(live,want),{dropped_refs:next.droppedRefs,paused_until:next.pausedUntil,paused_by:next.pausedBy,legacy_link_json:next.legacyLinkJson})){counts.replay++;}
   else if(!live||!prior||!eqContent(liveExpect(live,prior),prior))throw refuse('catchup_conflict','control');
@@ -324,7 +381,7 @@ export async function applyCatchUp(db,cutover,{at,onBatch}={}){
   else await touch([[it.sql,it.params(at)]],[{table:'personal_diary_cursor',key:{id:1},expect:dropRev(it.expect),preimage:null}]);
  }
  if(delta.detail.cursor.changed.includes('1')&&nextPlan.cursor){
-  const next=nextPlan.cursor,want=cursorItem(next).expect,prior=basePlan.cursor?cursorItem(basePlan.cursor).expect:null;
+  const next=nextPlan.cursor,want=cursorItem(next).expect,prior=view.cursor?cursorItem(view.cursor).expect:null;
   const live=await one(db,'SELECT * FROM personal_diary_cursor WHERE id=1');
   if(live&&eqContent(liveExpect(live,want),want))counts.replay++;
   else if(!live||!prior||!eqContent(liveExpect(live,prior),prior))throw refuse('catchup_conflict','cursor');

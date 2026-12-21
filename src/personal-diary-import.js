@@ -552,37 +552,51 @@ function diffRows(base,next,keyOf){
  for(const k of ['added','changed','removed'])out[k].sort(text);
  return out;
 }
-export async function planDiaryDelta(basePlan,nextPlan){
- await verifyPlan(basePlan);await verifyPlan(nextPlan);
+// The delta core. `base` is the imported side as plan-shaped rows; `next` is a later frozen plan the caller has verified
+// (`verifyPlan`) except when a recovered consumer has already projected both sides onto imported columns. A plan is one
+// source of `base` (`planDiaryDelta`); rows recovered from the I4 tables are another. Pending/excluded are compared only
+// when they were recovered (`pendingRecovered`); I4 does not store them, so a recovered base records that honestly and
+// does not invent keys. `extra` is merged into the delta header (recovered commitment), never into the original path.
+export async function diaryDeltaFromSides(base,next,{basePlanDigest,pendingRecovered=true,excludedRecovered=true,extra}={}){
  const rows={
-  viewings:diffRows(basePlan.viewings,nextPlan.viewings,r=>r.filmId+'|'+r.viewingKey),
-  lookups:diffRows(basePlan.lookups,nextPlan.lookups,r=>r.lid),
-  refs:diffRows(basePlan.refs,nextPlan.refs,r=>r.lid+'|'+r.eventKey),
-  control:diffRows(basePlan.control?[basePlan.control]:[],nextPlan.control?[nextPlan.control]:[],()=>'1'),
-  cursor:diffRows(basePlan.cursor?[basePlan.cursor]:[],nextPlan.cursor?[nextPlan.cursor]:[],()=>'1'),
-  pending:diffRows(basePlan.pending,nextPlan.pending,r=>r.kind+'|'+r.key),
-  excluded:diffRows(basePlan.excluded,nextPlan.excluded,r=>r.key+'|'+r.reason),
+  viewings:diffRows(base.viewings,next.viewings,r=>r.filmId+'|'+r.viewingKey),
+  lookups:diffRows(base.lookups,next.lookups,r=>r.lid),
+  refs:diffRows(base.refs,next.refs,r=>r.lid+'|'+r.eventKey),
+  control:diffRows(base.control?[base.control]:[],next.control?[next.control]:[],()=>'1'),
+  cursor:diffRows(base.cursor?[base.cursor]:[],next.cursor?[next.cursor]:[],()=>'1'),
  };
- const promoted=[];
- if(rows.pending.removed.length){
-  const still=[];
-  const imported=new Set(nextPlan.viewings.map(v=>v.sourceKey));
-  for(const key of rows.pending.removed){
-   const docKey=key.slice(key.indexOf('|')+1);
-   if(imported.has(docKey))promoted.push(key);
-   else still.push(key);
+ if(pendingRecovered){
+  rows.pending=diffRows(base.pending||[],next.pending||[],r=>r.kind+'|'+r.key);
+  const promoted=[];
+  if(rows.pending.removed.length){
+   const still=[];
+   const imported=new Set((next.viewings||[]).map(v=>v.sourceKey));
+   for(const key of rows.pending.removed){
+    const docKey=key.slice(key.indexOf('|')+1);
+    if(imported.has(docKey))promoted.push(key);
+    else still.push(key);
+   }
+   rows.pending.removed=still;
+   rows.pending.promoted=promoted;
   }
-  rows.pending.removed=still;
-  rows.pending.promoted=promoted;
- }
+ }else rows.pending={unchanged:0,added:[],changed:[],removed:[],unrecovered:true};
+ if(excludedRecovered)rows.excluded=diffRows(base.excluded||[],next.excluded||[],r=>r.key+'|'+r.reason);
+ else rows.excluded={unchanged:0,added:[],changed:[],removed:[],unrecovered:true};
  const blockers=[];
  for(const [name,d] of Object.entries(rows)){
   if(d.removed.length)blockers.push({table:name,reason:'removed_since_baseline',keys:d.removed.slice(0,20)});
  }
- const summary=Object.fromEntries(Object.entries(rows).map(([k,v])=>[k,{unchanged:v.unchanged,added:v.added.length,changed:v.changed.length,removed:v.removed.length,...(Array.isArray(v.promoted)?{promoted:v.promoted.length}:{})}]));
- const delta={tool:'personal-diary-delta',version:1,readOnly:true,liveExecution:false,basePlanDigest:basePlan.digest,nextPlanDigest:nextPlan.digest,
-  rows:summary,detail:rows,blockers,safeForCatchUp:blockers.length===0};
+ const summary=Object.fromEntries(Object.entries(rows).map(([k,v])=>[k,{unchanged:v.unchanged,added:v.added.length,changed:v.changed.length,removed:v.removed.length,...(Array.isArray(v.promoted)?{promoted:v.promoted.length}:{}),...(v.unrecovered?{unrecovered:true}:{})}]));
+ const delta={tool:'personal-diary-delta',version:1,readOnly:true,liveExecution:false,basePlanDigest,nextPlanDigest:next.digest,
+  rows:summary,detail:rows,blockers,safeForCatchUp:blockers.length===0,...(extra||{})};
  delta.digest=await sectionDigest(delta);
  return delta;
+}
+export async function planDiaryDelta(basePlan,nextPlan){
+ await verifyPlan(basePlan);await verifyPlan(nextPlan);
+ return diaryDeltaFromSides({
+  viewings:basePlan.viewings,lookups:basePlan.lookups,refs:basePlan.refs,control:basePlan.control,cursor:basePlan.cursor,
+  pending:basePlan.pending,excluded:basePlan.excluded,
+ },nextPlan,{basePlanDigest:basePlan.digest});
 }
 export {CHUNK_KINDS,CONTROL_SEED,viewingItem,lookupItem,refItem,controlItem,cursorItem};
