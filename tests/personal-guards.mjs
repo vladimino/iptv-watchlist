@@ -329,8 +329,8 @@ const historyStatement=(fingerprint)=>admissionGuardStatement(operationHistoryCo
  assert.equal((await put('letterboxd/facts/scans/films-list.json')).refused,true);
  assert.equal((await readOwned(w.env,'letterboxd/facts/films/tmdb-2.json')).value,null);
  assert.equal(generation(w.file),g0);
- let viewError;try{await projectView(w.env,[{factKey:'tmdb-3',links:{tmdb:'3'},rating:{value:4}}]);}catch(error){viewError=error;}
- assert.equal(viewError?.code,'ratings_domain_fence');
+ assert.deepEqual(await projectView(w.env,[{factKey:'tmdb-3',links:{tmdb:'3'},rating:{value:4}}]),{owned:true,changed:0},'AIR-905: projectView is retired while Stage A is open');
+ assert.equal(generation(w.file),g0);
  assert.ok((await put('letterboxd/diary/history.json')).saved);
  assert.ok((await put('enrichment/removal-rating-lookups.json')).saved);
  clearDiaryIdentity(w.file); // the seeded reservation rows are replaced through the real writer below
