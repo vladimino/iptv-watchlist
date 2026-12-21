@@ -33,6 +33,18 @@ const alive = pid => {
   try {return fs.readFileSync('/proc/' + pid + '/stat', 'utf8').split(') ')[1].split(' ')[0] !== 'Z';} catch {return true;}
 };
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+// AIR-992: the pid a fixture file records in its marker. `fs.writeFileSync` creates (truncates) the file before it writes the pid, so a poll on the file's mere existence can read an empty
+// marker: Number('') is 0 and `alive(0)` signals the caller's own process group, which is always true, so "the running file was stopped" failed under load although the runner had behaved
+// correctly. The wait is on a complete pid (digits only), never on existence; the bound is a generous poll count, not an expectation about elapsed time.
+async function startedPid(marker, label) {
+  let text = '';
+  for (let i = 0; i < 300; i++) {
+    try {text = fs.readFileSync(marker, 'utf8');} catch {text = '';}
+    if (/^[1-9][0-9]*$/.test(text)) return Number(text);
+    await sleep(100);
+  }
+  assert.fail(label + ': the file did not record a complete pid in its marker, got ' + JSON.stringify(text));
+}
 
 // 0. The bounded capture, directly, at its exact boundaries. Nothing is cut up to HEAD_LIMIT + TAIL_LIMIT characters; one more character
 // (however the stream was chunked, and also when it ends right after the tail was trimmed) keeps the beginning and the end and says how much
@@ -493,9 +505,7 @@ fs.unlinkSync(me);`;
     let stderr = '';
     child.stderr.on('data', chunk => {stderr += chunk;});
     const closed = new Promise(resolve => child.on('close', (code, signal) => resolve({code, signal})));
-    for (let i = 0; i < 100 && !fs.existsSync(marker); i++) await sleep(100);
-    assert.ok(fs.existsSync(marker), 'the file started');
-    const filePid = Number(fs.readFileSync(marker, 'utf8'));
+    const filePid = await startedPid(marker, 'the file started');
     child.kill('SIGTERM');
     const end = await closed;
     assert.equal(end.code, 143, stderr);
@@ -514,9 +524,7 @@ fs.unlinkSync(me);`;
     let stderr = '';
     child.stderr.on('data', chunk => {stderr += chunk;});
     const closed = new Promise(resolve => child.on('close', (code, sig) => resolve({code, sig})));
-    for (let i = 0; i < 100 && !fs.existsSync(marker); i++) await sleep(100);
-    assert.ok(fs.existsSync(marker), signal + ': the file started');
-    const filePid = Number(fs.readFileSync(marker, 'utf8'));
+    const filePid = await startedPid(marker, signal + ': the file started');
     child.kill(signal);
     const end = await closed;
     assert.equal(end.code, expected, `${signal}: ${stderr}`);
@@ -534,9 +542,7 @@ fs.unlinkSync(me);`;
     let stderr = '';
     child.stderr.on('data', chunk => {stderr += chunk;});
     const closed = new Promise(resolve => child.on('close', (code, sig) => resolve({code, sig})));
-    for (let i = 0; i < 100 && !fs.existsSync(marker); i++) await sleep(100);
-    assert.ok(fs.existsSync(marker), 'the stubborn file started');
-    const filePid = Number(fs.readFileSync(marker, 'utf8'));
+    const filePid = await startedPid(marker, 'the stubborn file started');
     child.kill('SIGTERM');
     await sleep(500);
     assert.ok(alive(filePid), 'the stubborn file survives SIGTERM');
