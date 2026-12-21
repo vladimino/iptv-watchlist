@@ -1059,7 +1059,7 @@ const retry=(file,over={})=>retryEpgProducerResults(envOf(file),{...params(over)
  assert.ok(!/\b(INSERT INTO|UPDATE|DELETE FROM)\b/.test(code_),'the driver writes through the store only');
  assert.ok(!/worker\.js/.test(code_),'no import from worker.js');
  const imports=[...text.matchAll(/from '(\.\/[^']+)'/g)].map(match=>match[1]).sort();
- assert.deepEqual(imports,['./canonical-dictionary-producer.js','./canonical-epg-person-producer.js','./canonical-epg-producer.js','./canonical-person-adapters.js','./canonical-person-mutation-producer.js','./canonical-producer-adapters.js','./canonical-producer-run.js','./canonical-producer-store.js']);
+ assert.deepEqual(imports,['./canonical-dictionary-producer.js','./canonical-epg-person-producer.js','./canonical-epg-producer.js','./canonical-person-adapters.js','./canonical-person-mutation-producer.js','./canonical-producer-adapters.js','./canonical-producer-required-children.js','./canonical-producer-run.js','./canonical-producer-store.js']);
  const importers=[];
  const walk=dir=>{for(const entry of fs.readdirSync(dir,{withFileTypes:true})){const full=path.join(dir,entry.name);if(entry.isDirectory())walk(full);else if(/\.(js|mjs)$/.test(entry.name)&&entry.name!=='canonical-producer-driver.js'&&fs.readFileSync(full,'utf8').includes('canonical-producer-driver'))importers.push(full.replace(/\\/g,'/'));}};
  walk('src');

@@ -24,6 +24,7 @@ import {
 import {
  DUE_LIMIT_MAX,SLICE_STATEMENT_CAP,commitPassComplete,commitResume,commitSlice,commitStop,commitStrike,dueResults,earlierLiveResults,epgRunForGeneration,liveCoverageObligations,liveMembershipCount,liveResult,liveRunResults,mintDictionaryRun,openEpgRun,settleResult,updateResult,
 } from './canonical-producer-store.js';
+import {emitEpgFilmCredits,planPersonUnitsForIdentity} from './canonical-producer-required-children.js';
 
 // The step lease of the EPG executor (`LEASE_MS` and `BOUNDARY_MARGIN_MS` of src/epg-orchestration.js; a test pins both numbers to that file).
 export const STEP_LEASE_MS=5*60000;
@@ -117,10 +118,11 @@ const errorResult=(error,extra={})=>({state:'error',code:codeOf(error),...extra}
 const LOCAL_IDENTITY=new Set(['producer_identity_unresolved','producer_identity_ambiguous','producer_identity_redirect_chain']);
 export async function buildEpgPlan(env,{runId,at,films=[],departed=[],persons=[],credits=[],personRows=[],identityRefused=[]}={}){
  const filmPlan=planEpgUnitsWithRefusals({runId,at,films,departed});
- const personPlan=planEpgPersonUnitsWithRefusals({runId,at,persons,credits,personRows});
+ const personPlan=planEpgPersonUnitsWithRefusals({runId,at,persons,credits:emitEpgFilmCredits()?credits:[],personRows});
  if(filmPlan.event!==personPlan.event)throw fail('film_person_run_mismatch');
- const units=[...filmPlan.units.map(unit=>({kind:'film_facts',id:unit.id,release:unit.release===true,input:unit.input})),...personPlan.units.map(unit=>({kind:unit.kind,id:unit.id,release:false,input:unit.input}))];
- const refused=[...filmPlan.refused,...personPlan.refused];
+ const personUnits=planPersonUnitsForIdentity({units:personPlan.units});
+ const units=[...filmPlan.units.map(unit=>({kind:'film_facts',id:unit.id,release:unit.release===true,input:unit.input})),...personUnits.map(unit=>({kind:unit.kind,id:unit.id,release:false,input:unit.input}))];
+ const refused=[...filmPlan.refused,...personPlan.refused.filter(item=>item.kind!=='film_credits'||emitEpgFilmCredits())];
  for(const item of Array.isArray(identityRefused)?identityRefused:[]){
   if(!plain(item)||typeof item.id!=='string'||!item.id||!LOCAL_IDENTITY.has(item.code))continue;
   refused.push({kind:'film_identity',id:item.id,code:item.code,source:{id:item.id,code:item.code}});

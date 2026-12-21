@@ -432,7 +432,7 @@ flowchart TD
     hourly["Hourly reconcileProducerChain<br/>same due function, same CAS,<br/>same identity proof helper"] --> rule
 ```
 
-Current repair-lite still applies `film_facts` and dependent person/**credits** (ADR 0266 decision 3). [ADR 0269](../adr/0269-c1-owns-automatic-film-credits-and-epg-credits-child-retires.md) (**Accepted**; not the figure above) drops `film_credits` from that child set at D8b retirement; Person units stay. Cadence is unchanged. Production retirement remains a separate owner GO.
+Current repair-lite still applies `film_facts` and dependent person/**credits** (ADR 0266 decision 3). The live required-child set is `src/canonical-producer-required-children.js` (`EPG_FILM_CREDITS_RETIRED=false`). [ADR 0269](../adr/0269-c1-owns-automatic-film-credits-and-epg-credits-child-retires.md) (**Accepted**; not the figure above) drops `film_credits` from that child set at D8b retirement by flipping that constant; Person units stay. Cadence is unchanged. Occupancy resolution is live in C1. Production retirement remains a separate owner GO.
 
 ```mermaid
 flowchart LR
