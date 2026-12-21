@@ -345,9 +345,38 @@ const throughTicks=(file,env,rows)=>{rows.forEach(([gen,counts,stop,state])=>tic
  tick(file,6,{counts:{units:4,steps:1,errors:0,failedStatements:0},end:T0+HOUR+5*60000});
  setRun(file,6);
  const second=await E.closeHourlyEpisodeProgress(env,{nowMs:T0+2*HOUR});
- assert.deepEqual([second.taken,second.delivered],[2,2],'hour 10 is replayed create-only; hour 11 is new');
+ assert.deepEqual([second.taken,second.delivered],[1,1],'hour 10 is already published and does not consume the cap; hour 11 is new');
  assert.deepEqual(events(file).map(e=>e.id),['ceep-4-hour-20261206t10','ceep-4-hour-20261206t11']);
  assert.deepEqual(JSON.parse(events(file)[1].details).counts,{units:4,filmSteps:1,errors:0,failedStatements:0});
+ const replay=await E.closeHourlyEpisodeProgress(env,{nowMs:T0+2*HOUR});
+ assert.deepEqual([replay.taken,replay.delivered],[0,0],'a replay of only published hours takes nothing');
+}
+{
+ const file=migratedEpisodeD1();const env=run(file);
+ setRun(file,1);
+ await E.openAdmission(env,{now:NOW});
+ for(let h=0;h<9;h++) tick(file,10+h,{counts:{units:h+1,steps:1,errors:0,failedStatements:0},end:T0+h*HOUR+2*60000});
+ setRun(file,18);
+ const first=await E.closeHourlyEpisodeProgress(env,{nowMs:T0+8*HOUR});
+ assert.deepEqual([first.taken,first.delivered,first.failed],[8,8,0],'the first eight completed hours mint; the ninth is still residual');
+ assert.equal(events(file).length,8);
+ const ninth=await E.closeHourlyEpisodeProgress(env,{nowMs:T0+9*HOUR});
+ assert.deepEqual([ninth.taken,ninth.delivered,ninth.failed],[1,1,0],'the 9th completed busy hour is owed; already-published hours do not consume EPISODE_DELIVERY_MAX');
+ assert.equal(events(file).at(-1).id,'ceep-2-hour-20261206t18');
+ assert.equal(JSON.parse(events(file).at(-1).details).counts.units,9);
+}
+{
+ const file=migratedEpisodeD1();const env=run(file);
+ setRun(file,1);
+ await E.openAdmission(env,{now:NOW});
+ for(let h=0;h<9;h++) tick(file,10+h,{counts:{units:1,steps:1,errors:0,failedStatements:0},end:T0+h*HOUR+2*60000});
+ setRun(file,18);
+ const burst=await E.closeHourlyEpisodeProgress(env,{nowMs:T0+9*HOUR});
+ assert.deepEqual([burst.taken,burst.delivered,burst.failed],[8,8,0],'catch-up of nine completed hours still bounds unpublished owed hours at EPISODE_DELIVERY_MAX');
+ assert.equal(events(file).length,8);
+ const rest=await E.closeHourlyEpisodeProgress(env,{nowMs:T0+9*HOUR});
+ assert.deepEqual([rest.taken,rest.delivered],[1,1],'the remaining owed hour publishes on the next invocation');
+ assert.equal(events(file).length,9);
 }
 {
  const file=migratedEpisodeD1();const env=run(file);
