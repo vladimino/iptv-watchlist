@@ -1782,8 +1782,17 @@ async function lidOnlyDeferredIds(env,ids){return typeof PredictionLidOnly==='un
 async function buildPredictionQueue(env,report,trigger,previous,capture=null,options={}){
  const pinned=await queuePin(env,report);
  // AIR-529: read BEFORE the programme and catalog are used, so an assignment landing during the rebuild leaves the stored signature older than the data and costs one more refresh, never a missed one.
- const showsSignature=await currentShowsSignature(pinned,report);
- const source=await consistentQueueReport(pinned,report);
+ // ADR 0267 decision 5 (review of AIR-976): the D1 source is resolved FIRST. A completed report carries the signature of the rows it merged (report and signature are one read). A same-run report that
+ // lost it (a copy) is NOT ranked on a signature read after it: the signature is read first and the programme is then reloaded, so the signature is the OLDER of the two (an assignment landing in
+ // between costs one more refresh, never a missed one). A reload that carries the pair wins; a reload that is not the pinned run leaves the basis unverifiable.
+ const attachedOf=document=>typeof document?.assignedShowsSignature==='string'&&document.assignedShowsSignature?document.assignedShowsSignature:null;
+ let source=await consistentQueueReport(pinned,report);
+ let showsSignature=await currentShowsSignature(pinned,source);
+ if(showsSignature.signature&&!attachedOf(source)){
+  let reloaded=null;try{reloaded=await loadJSON(pinned,'programme.json');}catch{reloaded=null;}
+  if(reloaded?.runId===pinned.epgPin.programmeRunId){source=reloaded;if(attachedOf(reloaded))showsSignature={signature:attachedOf(reloaded)};}
+  else showsSignature={unreadable:true};
+ }
  const [profile,storedIndex,catalog,sync]=await Promise.all([loadJSON(env,profileKey),loadJSON(env,ENRICHMENT_KEY+'view-index.json'),loadCatalogForQueue(pinned),loadJSON(env,'sync.json')]);
  const index=storedIndex;
  if(!profile)return null;

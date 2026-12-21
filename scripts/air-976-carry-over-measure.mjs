@@ -45,9 +45,10 @@ const current=PublishedEpg.findsPageQuery({programmeRunId:B,from,to,now,minRatin
 const OLD="s.programme_run_id=? AND s.start_ms>? AND s.start_ms<?";
 assert.ok(current.sql.includes(OLD),'page SQL shape changed');
 const restParams=current.params.slice(3);                       // [run, run, minRating, minProbability, limit] after the first run, from, to
-const pageSelect="SELECT s.film_id AS film_id FROM";
+const pageSelect="SELECT s.film_id AS film_id";
 assert.ok(current.sql.startsWith(pageSelect),'page SELECT shape changed');
-const withKeys=current.sql.replace(pageSelect,"SELECT s.film_id AS film_id, MAX(p.predicted_rating) AS k1, MAX(CAST(json_extract(p.display_json,'$.probability4Plus') AS REAL)) AS k2 FROM");
+// The shipped legacy page statement now selects its own sort keys (k1, k2), as the single-statement read of `readFindsPage` needs; older shapes get them added here.
+const withKeys=current.sql.includes(' AS k1')?current.sql:current.sql.replace(pageSelect+" FROM",pageSelect+", MAX(p.predicted_rating) AS k1, MAX(CAST(json_extract(p.display_json,'$.probability4Plus') AS REAL)) AS k2 FROM");
 const pageNew=carry=>({sql:withKeys.replace(OLD,EFFECTIVE('s')+' AND s.start_ms>? AND s.start_ms<?'),params:[...effectiveParams(carry),from,to,...restParams]});
 // ONE statement: the ordered page and its shows from one snapshot. The reader sorts the 'p' rows by (k1 desc, k2 desc, film_id).
 const combined=carry=>{const p=pageNew(carry);return {sql:`WITH page AS (${p.sql}) SELECT 'p' AS kind, film_id, k1, k2, NULL AS channel_id, NULL AS channel, NULL AS start_ms, NULL AS end_ms, NULL AS match_reason FROM page UNION ALL SELECT 's', s.film_id, NULL, NULL, s.channel_id, s.channel, s.start_ms, s.end_ms, s.match_reason FROM published_epg_show s WHERE ${EFFECTIVE('s')} AND s.basis='discovery' AND s.start_ms>? AND s.start_ms<? AND s.film_id IN (SELECT film_id FROM page)`,params:[...p.params,...effectiveParams(carry),from,to]};};

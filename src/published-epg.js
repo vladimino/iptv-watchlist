@@ -457,8 +457,8 @@ export function findsPageQuery(input={}){
  const floor=filmId
   ?"WHERE "+head+" AND s.start_ms>? AND s.start_ms<? AND s.basis='discovery'"+FINDS_GENERATION_MEMBER+FINDS_CURRENT_MEMBER+FINDS_CONSUMED
   :"JOIN prediction_pointer p ON p.film_id=s.film_id WHERE "+head+" AND s.start_ms>? AND s.start_ms<? AND s.basis='discovery'"+FINDS_GENERATION_MEMBER+FINDS_CURRENT_MEMBER+FINDS_CONSUMED+" AND p.predicted_rating>=? AND CAST(json_extract(p.display_json,'$.probability4Plus') AS REAL)>=? AND IFNULL(json_extract(p.display_json,'$.confidence'),'') NOT IN ('','low') AND json_extract(p.display_json,'$.stale') IS NOT 1";
- // With a carry run the legacy page also selects its two sort keys, so the combined statement of `readFindsPage` can order the page Films itself.
- const keys=carry&&!filmId?", MAX(p.predicted_rating) AS k1, MAX(CAST(json_extract(p.display_json,'$.probability4Plus') AS REAL)) AS k2":'';
+ // The legacy page also selects its two sort keys, so the combined statement of `readFindsPage` can order the page Films itself.
+ const keys=!filmId?", MAX(p.predicted_rating) AS k1, MAX(CAST(json_extract(p.display_json,'$.probability4Plus') AS REAL)) AS k2":'';
  let sql=`SELECT s.film_id AS film_id${keys} FROM published_epg_show s INDEXED BY published_epg_show_by_generation ${floor}`;
  if(channels){sql+=' AND EXISTS (SELECT 1 FROM json_each(?) ch WHERE s.channel=ch.value OR trim(s.channel)=ch.value)';params.push(JSON.stringify(channels));}
  if(genreNeedles){sql+=" AND EXISTS (SELECT 1 FROM discovery_admission a, json_each(CASE WHEN json_valid(a.payload_json) AND json_type(a.payload_json,'$.genres')='array' THEN json_extract(a.payload_json,'$.genres') ELSE '[]' END) g, json_each(?) n WHERE a.state='current' AND a.film_id=s.film_id AND (trim(CAST(g.value AS TEXT))=n.value OR lower(trim(CAST(g.value AS TEXT)))=n.value))";params.push(JSON.stringify(genreNeedles));}
@@ -478,14 +478,15 @@ export function findsPageQuery(input={}){
  params.push(limit);
  return {sql,params,limit,predictionAuthority:filmId?'film_id':'legacy',carryRunId:carry};
 }
-const FINDS_PAGE_SHOWS_SQL="SELECT film_id, channel_id, channel, start_ms, end_ms, match_reason FROM published_epg_show WHERE programme_run_id=? AND basis='discovery' AND start_ms>? AND start_ms<? AND film_id IN (SELECT value FROM json_each(?)) ORDER BY start_ms, channel_id, film_id";
 // ADR 0267 decision 1: with a carry run the page and its shows are ONE statement (the page is a CTE read once, the shows are its UNION ALL arm), so a replay chunk that takes a free address
 // between two statements cannot leave a page Film without its shows. The page rows come back tagged `p` and are ordered here by the key the page statement ordered by.
-const FINDS_SHOWS_EFFECTIVE="SELECT 's', s.film_id, NULL, NULL, s.channel_id, s.channel, s.start_ms, s.end_ms, s.match_reason FROM published_epg_show s WHERE "+effectiveRows('s')+" AND s.basis='discovery' AND s.start_ms>? AND s.start_ms<? AND s.film_id IN (SELECT film_id FROM page)";
+// The same single statement serves the pinned run ALONE (no carry run): a revalidation can delete and re-insert assigned rows of a run whose pin does not move, so even then the page and its shows
+// must come from one snapshot (the closing fence cannot see it). Without a carry run the shows arm is the plain `programme_run_id=?` read.
+const FINDS_SHOWS_ARM=head=>"SELECT 's', s.film_id, NULL, NULL, s.channel_id, s.channel, s.start_ms, s.end_ms, s.match_reason FROM published_epg_show s WHERE "+head+" AND s.basis='discovery' AND s.start_ms>? AND s.start_ms<? AND s.film_id IN (SELECT film_id FROM page)";
 function findsCombined(query,input){
- const legacy=query.predictionAuthority==='legacy';
- const sql=`WITH page AS (${query.sql}) SELECT 'p' AS kind, film_id, ${legacy?'k1, k2':'NULL AS k1, NULL AS k2'}, NULL AS channel_id, NULL AS channel, NULL AS start_ms, NULL AS end_ms, NULL AS match_reason FROM page UNION ALL ${FINDS_SHOWS_EFFECTIVE}`;
- return {sql,params:[...query.params,...effectiveParams(input.programmeRunId,query.carryRunId),Number(input.from),Number(input.to)]};
+ const legacy=query.predictionAuthority==='legacy',carry=query.carryRunId;
+ const sql=`WITH page AS (${query.sql}) SELECT 'p' AS kind, film_id, ${legacy?'k1, k2':'NULL AS k1, NULL AS k2'}, NULL AS channel_id, NULL AS channel, NULL AS start_ms, NULL AS end_ms, NULL AS match_reason FROM page UNION ALL ${FINDS_SHOWS_ARM(carry?effectiveRows('s'):'s.programme_run_id=?')}`;
+ return {sql,params:[...query.params,...(carry?effectiveParams(input.programmeRunId,carry):[input.programmeRunId]),Number(input.from),Number(input.to)]};
 }
 function splitFindsCombined(out,legacy){
  const text=(a,b)=>a<b?-1:a>b?1:0;
@@ -502,14 +503,8 @@ export async function readFindsPage(env,input){
  const query=findsPageQuery({...input,carryRunId:carry});
  let rows,shows=[];
  try{
-  if(carry){
-   const combined=findsCombined(query,input);
-   ({rows,shows}=splitFindsCombined(await many(database(env),combined.sql,combined.params),query.predictionAuthority==='legacy'));
-  }else{
-   rows=await many(database(env),query.sql,query.params);
-   const filmIds=rows.map(row=>String(row.film_id));
-   if(filmIds.length)shows=await many(database(env),FINDS_PAGE_SHOWS_SQL,[programmeRunId,Number(input.from),Number(input.to),JSON.stringify(filmIds)]);
-  }
+  const combined=findsCombined(query,{...input,programmeRunId});
+  ({rows,shows}=splitFindsCombined(await many(database(env),combined.sql,combined.params),query.predictionAuthority==='legacy'));
  }
  catch(error){throw failed('published_epg_unavailable',error);}
  const closed=await currentGeneration(env);

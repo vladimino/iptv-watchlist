@@ -1056,7 +1056,7 @@ async function resolvePagedDiscoveryChunk(env,report,limit,lease,checkpoint,sour
  }else if(replayResting)replayRun={...replayRun,skipped:true};
  // AIR-976 (ADR 0267 decision 2): the first actual replay lap of the pinned run ends the Finds carry-over. The durable write-once mark is written here, under the lease and the fences of this chunk,
  // only for a lap that really ran (not a resting slice, not a stale or refused one). A lap may span chunks, so `complete` is the end of the key space. An absent column writes nothing. A failed write fails the chunk like any other fenced write; the next lap marks the run.
- if(source.programmeRunId&&replayRun.complete===true&&!replayRun.skipped&&!replayRun.stale&&!replayRun.refused&&typeof DiscoveryAuthority.markRunReplayed==='function'){
+ if(source.programmeRunId&&typeof DiscoveryAuthority.replayLapEnded==='function'&&DiscoveryAuthority.replayLapEnded(replayRun)&&typeof DiscoveryAuthority.markRunReplayed==='function'){
   await inPhase('replay_mark',()=>guarded(()=>DiscoveryAuthority.markRunReplayed(env,{programmeRunId:source.programmeRunId},{lease})));
  }
  // AIR-848 (ADR 0248 decision 5): the NULL-to-survivor binder shares this cheap pass, the pinned run and the replay time slice. Inert (no field in the summary, no statement) unless the setting is on, the staged columns are present and
