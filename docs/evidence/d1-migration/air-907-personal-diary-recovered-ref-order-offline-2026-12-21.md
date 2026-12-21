@@ -12,6 +12,8 @@ Cause: `recoverDiaryCommitment` packaged `personal_removal_ref` in primary-key o
 
 `recoverDiaryCommitment(readback, pins, {refOrder})` reorders captured ref values into the overlapping `{lid, eventKey}` sequence of a later freeze. Extra later keys are ignored. Two or more refs on one lid without a witness is `recovery_ref_order_required`. Explicit primary-key order is `recovery_commitment_mismatch` against the accepted pin. The recovered cutover passes `nextPlan.refs` as that witness. Captured row values are unchanged.
 
+A later hasher revision treats captured keys missing from the later freeze as leftover baseline rows for G2 delta rather than `recovery_ref_order_incomplete`; see [AIR-907 recovered hasher incomplete overlap as delta](air-907-personal-diary-recovered-ref-delta-offline-2026-12-21.md).
+
 ## Proven
 
 `tests/personal-diary-recovered-cutover.mjs` on scratch D1 over the real migration chain:
