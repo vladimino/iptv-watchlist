@@ -225,9 +225,10 @@ export function aggregateAdmission(initial, steps, stop, final) {
   return {resolved, pending, terminal, error, counts, steps: steps.length, ...(finalStop ? {stop: finalStop} : {}), readback, observation: readback === 'unreadable' || partial || pending === null || gaugeUnknown ? 'partial' : 'complete'};
 }
 // AIR-697 (review of PR #1101): the continuation starts only from the actual outcome of the admission step that already ran: never after an error or a transport stop (the shared cooldown may be off or observing, so
-// the next due batch would meet the same upstream at once), and only when that step durably moved rows or, as a bounded explicit recovery, when the facts were missing at admission time (the early facts step failed)
-// and the effects drain has now succeeded. A check that was merely attempted proves nothing.
+// the next due batch would meet the same upstream at once), and only when that step durably moved rows. AIR-905 retired the bounded facts-missing recovery (`scan_facts` no longer runs before admission).
+// The `facts` and `effects` arguments stay on the call for historical summaries; they do not open the gate. A check that was merely attempted proves nothing.
 export function continuationGate(initial, facts, effects) {
+  void facts; void effects;
   if (!initial || typeof initial !== 'object') return {go: false, reason: 'admission_absent'};
   if (initial.error) return {go: false, reason: String(initial.error === true ? 'admission_failed' : initial.error).slice(0, 60)};
   const counts = initial.counts && typeof initial.counts === 'object' ? initial.counts : {};
@@ -235,12 +236,11 @@ export function continuationGate(initial, facts, effects) {
   if (!Number.isFinite(initial.pending)) return {go: false, reason: 'pending_unknown'};
   if (initial.pending === 0) return {go: false, reason: 'drained'};
   const durable = (Number(initial.resolved) || 0) + (Number(initial.terminal) || 0) + (Number(counts.moved) || 0) > 0;
-  const recovery = facts?.drained === false && effects?.drained === true;
   // ADR 0252 decision 5: an INITIAL admission step cut short by its resource envelope (`stopped: budget`, due rows remain, its cursor of offered ids) is incomplete, not a non-moving pass. The continuation starts from that
   // cursor, so the rows behind the offered ones are reached; the error, transport and unknown-pending gates above still win.
   const cursor = initial.stopped === 'budget' && Array.isArray(initial.cursor) && initial.cursor.length ? initial.cursor : null;
   if (cursor) return {go: true, cursor};
-  return durable || recovery ? {go: true} : {go: false, reason: 'no_progress'};
+  return durable ? {go: true} : {go: false, reason: 'no_progress'};
 }
 // AIR-783 / ADR 0240 decision 5 (class (a)): the D1 Event form of the two frozen slot payloads. The Event is built from the SAME fitted payload the
 // carrier freezes (FILM_CAP, fitPayload and their markers are unchanged, nothing is re-capped or re-fitted here): the film lists become typed references

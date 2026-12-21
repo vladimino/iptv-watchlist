@@ -21,26 +21,21 @@ function repo(over={}){
   recordAttempt:async(env,arg)=>{log.push(['attempt',arg.outcome,arg.code]);},admitNew:async()=>{log.push('admit');return {resolved:1,pending:0};},...over};
 }
 
-// 1. Complete scan: every page, repeat of page 1, one commit, then the facts of the new snapshot, then admission; order is drain -> commit -> drain(scan_facts) -> admit (AIR-697).
+// 1. Complete scan: every page, repeat of page 1, one commit, then admission. AIR-905: no pre-admission scan_facts drain.
 {
  const s=site({films:ids(7)}),r=repo();
  const out=await run(r,s);
  assert.equal(out.outcome,'committed');assert.equal(out.snapshotVersion,42);assert.equal(out.total,7);assert.equal(out.addedCount,1);
- assert.deepEqual(r.log.map(x=>Array.isArray(x)?x[0]:x),['drain','commit','drain','admit']);
+ assert.deepEqual(r.log.map(x=>Array.isArray(x)?x[0]:x),['drain','commit','admit']);
  assert.equal(s.calls.length,4,'three pages plus the repeat read of page 1');
  assert.equal(s.calls[0],s.calls[3]);
 }
-// 1a. AIR-697: the facts of the snapshot just promoted are applied BETWEEN the commit and the admission step (a new id needs its fact record for the identity check), and ONLY scan_facts is applied there.
+// 1a. AIR-905: S5a retired the AIR-697 pre-admission scan_facts drain. Admission follows the commit directly.
 {
  const s=site({films:ids(4)}),r=repo({drainEffects:async(env,arg)=>{r.log.push(arg&&arg.only?['drain',arg.only.join()]:'drain');return {drained:true};}});
  const out=await run(r,s);
  assert.equal(out.outcome,'committed');
- assert.deepEqual(r.log.map(x=>Array.isArray(x)?x.join(':'):x),['drain','commit:4:2026-11-21T1030','drain:scan_facts','admit']);
- // a failure of the facts drain never fails the phase nor skips admission (afterRecorded retries the same idempotent effect)
- const r2=repo({drainEffects:async(env,arg)=>{if(arg&&arg.only)throw new Error('d1');return {drained:true};}});
- const out2=await run(r2,site({films:ids(4)}));
- assert.equal(out2.outcome,'committed');assert.ok(r2.log.includes('admit'));
- // a no_change scan has no new facts to apply: no extra drain
+ assert.deepEqual(r.log.map(x=>Array.isArray(x)?x.join(':'):x),['drain','commit:4:2026-11-21T1030','admit']);
  const r3=repo({commitScan:async()=>({outcome:'no_change',version:42,lastSuccessAt:'2026-11-21T10:41:00.000Z',total:4,added:[],removed:[]}),drainEffects:async(env,arg)=>{r3.log.push(arg&&arg.only?'facts':'drain');return {drained:true};}});
  await run(r3,site({films:ids(4)}));
  assert.ok(!r3.log.includes('facts'));
@@ -88,10 +83,10 @@ function repo(over={}){
  const thrown=await W.watchlistPhase({repository:repo({admitNew:async()=>{throw new Error('d1');}}),fetchPage:async()=>null,parse:()=>null,firstUrl:'u',username:'me'}).continueAdmission(ctx);
  assert.deepEqual([thrown.more,thrown.reason,thrown.pending],[false,'admission_failed',null]);
  assert.deepEqual(await W.watchlistPhase({repository:{ready:async()=>({ready:true})},fetchPage:async()=>null,parse:()=>null,firstUrl:'u',username:'me'}).continueAdmission(ctx),{more:false,reason:'repository_absent',resolved:0,terminal:0,pending:null,counts:null});
- // the facts step of the run is diagnosable and never turns a committed snapshot into a failure
- const ok=await run(repo(),site({films:ids(3)}));assert.deepEqual(ok.facts,{drained:true});
+ // AIR-905: a committed snapshot no longer runs a facts drain; leftover `scan_facts` is the live effects drain
+ const ok=await run(repo(),site({films:ids(3)}));assert.equal(ok.facts,null);
  const held=await run(repo({drainEffects:async(c2,arg)=>arg&&arg.only?{drained:false,code:'effect_failed'}:{drained:true}}),site({films:ids(3)}));
- assert.equal(held.outcome,'committed');assert.deepEqual(held.facts,{drained:false,code:'effect_failed'});
+ assert.equal(held.outcome,'committed');assert.equal(held.facts,null);
 }
 // 1b. AIR-571 D2: in drain mode the effects are applied but no scan starts: nothing is fetched, nothing is committed, no attempt is recorded, and the outcome is an honest `disabled` / `draining`.
 {

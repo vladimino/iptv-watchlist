@@ -48,7 +48,7 @@ vm.runInContext(source.replace(/export \{[^}]+\};/g,'').replace('export default'
 const run=code=>vm.runInContext(code,context);
 const G=name=>run(name);
 
-// 1. The bundle has the ports and the control plane; the Watchlist phase and the three effect writers are the real ones.
+// 1. The bundle has the ports and the control plane; the Watchlist phase and the live effect writers are the real ones.
 assert.equal(typeof G('letterboxdPorts'),'function');
 const ports=G('letterboxdPorts')(env);
 assert.deepEqual(Object.keys(ports).sort(),['effects','handover','handoverGuards','mirror','ratings','reconcile','watchlist'],'every phase has a real adapter, the handover proof is read from live state and pinned at the commit, and the causal effects are read');
@@ -282,9 +282,9 @@ run('CanonicalRatedAdmission.ratedAdmissionWriterOpen=async()=>false');
  const r=await slot(T('2026-11-21T15:40:00Z'));
  assert.equal(rowOf('2026-11-21T1630').w,'no_change');
  assert.equal(db.sql('SELECT effects_drained_version AS v FROM watchlist_current')[0].v,1);
- assert.equal(db.sql("SELECT COUNT(*) AS n FROM watchlist_effect WHERE status='done'")[0].n,3);
+ assert.equal(db.sql("SELECT COUNT(*) AS n FROM watchlist_effect WHERE status='done'")[0].n,2,'live effects only: retention and removal_enqueue (scan_facts retired)');
  const docs=db.sql("SELECT key FROM ratings_document").map(r=>r.key);
- assert.ok(docs.some(k=>/watchlist/i.test(k)),'the real facts module wrote the watchlist scan summary into the ratings documents: '+docs.join(','));
+ assert.equal(docs.some(k=>/facts\/scans\/watchlist/i.test(k)),false,'scan_facts no longer writes the watchlist scan summary: '+docs.join(','));
 }
 // 5. Slot 3: a 1-for-1 replacement (f3 out, f9 in) is version 2 and the Event carries both. Its removal effect is applied IN THE SAME RUN (before phase 3): the REAL removal queue holds f3 with a reference to this slot's own
 // Event key, and the member-page lookup of f3 happens in that very slot (the accepted sequence), even though the Event object is only stored when the slot closes.
@@ -419,8 +419,7 @@ run('CanonicalRatedAdmission.ratedAdmissionWriterOpen=async()=>false');
  sqlRun("UPDATE watchlist_authority SET generation=generation-1;");
  assert.equal(snapshot(),before,'the route and the whole walk changed nothing');
 }
-// 8d. AIR-697: the incident shape on the REAL adapters. A snapshot adds a NEW id; the fact record of that id does not exist before the scan. After the phase run alone (afterRecorded NOT called yet) the real
-// facts store already holds it, so the admission step's identity check finds `own.factKey` for the new id instead of answering `not_now`/`unavailable` with no attempt until the next slot.
+// 8d. AIR-905 / AIR-697: a snapshot adds a NEW id with no Personal fact record. The phase still puts it on the admission ledger without `scan_facts` writing a factKey (Watchlist LID-first no longer skips on a missing Personal record).
 {
  list=['f0','f1','f2','f9','n1'];   // one addition, no removal
  context.__env=env;
@@ -428,35 +427,30 @@ run('CanonicalRatedAdmission.ratedAdmissionWriterOpen=async()=>false');
  assert.equal(before.factKey,null,'the new id has no fact record (no factKey) before the scan: the incident precondition');
  const out=await ports.watchlist.run({env,slotKey:'2026-11-23T1030',runId:'air697',epoch:1,now:()=>T('2026-11-23T10:40:00Z'),deadline:T('2026-11-23T15:00:00Z')});
  assert.equal(out.outcome,'committed');
+ assert.equal(out.facts,null,'scan_facts is retired: the phase carries no facts diagnostic');
  const after=await run("LetterboxdFacts.diaryLinks(__env,['n1']).then(m=>({has:m.has('n1'),factKey:m.get('n1')?.factKey||null}))");
- assert.ok(after.factKey,'right after the phase run, before the effects drain after the Event, the new id carries the factKey the identity check requires');
- assert.equal(db.sql("SELECT COUNT(*) AS n FROM watchlist_admission_pending WHERE lid='n1'")[0].n,1,'the new id is in the admission ledger');
- // the rest of the version follows the Event exactly as the Workflow does it; the facts effect already done is not applied twice
+ assert.equal(after.factKey,null,'scan_facts is retired: the phase does not write a Personal factKey');
+ assert.equal(db.sql("SELECT COUNT(*) AS n FROM watchlist_admission_pending WHERE lid='n1'")[0].n,1,'the new id is in the admission ledger without a Personal factKey');
  const rest=await ports.watchlist.afterRecorded({env,slotKey:'2026-11-23T1030',runId:'air697',epoch:1,now:()=>T('2026-11-23T10:41:00Z'),deadline:T('2026-11-23T15:00:00Z')});
  assert.equal(rest.drained,true);
  assert.equal(db.sql("SELECT COUNT(*) AS n FROM watchlist_effect WHERE status='pending'")[0].n,0);
 }
-// 9. Review (stale writer): the owner closes admission WHILE an effect's side effect is in flight. A new promotion leaves effects pending; then the real facts module is made to flip the mode between the effect's
-// entry and its commit. The commit goes through the fenced env, so the stale writer changes NOTHING (the ratings documents are byte-identical), no effect receipt is recorded, and the effect stays pending.
+// 9. AIR-905: `applyWatchlistScan` is not entered during a promotion. Live effects still drain after the Event; ratings documents are unchanged by the retired facts writer.
 {
  list=['f0','f1','f2','f8'];
  const docs=()=>JSON.stringify(db.sql("SELECT key,part,etag FROM ratings_document ORDER BY key,part"));
  const before=docs();
- let flipped=0;
- context.__flipMode=()=>{flipped++;const r=sqliteSync(['-bail',file],{input:"UPDATE letterboxd_sync_mode SET mode='switching', target='external', from_mode='cloudflare', epoch=epoch+1;"});if(r.status!==0)throw new Error(r.stderr);};
- run("(()=>{const original=LetterboxdFacts.applyWatchlistScan;LetterboxdFacts.applyWatchlistScan=async(e,a)=>{__flipMode();return original(e,a);};})()");
- // AIR-697: the facts of a new promotion are applied inside the phase run (before admission), so the stale writer is met there first.
+ let called=0;
+ run("(()=>{const original=LetterboxdFacts.applyWatchlistScan;LetterboxdFacts.applyWatchlistScan=async(e,a)=>{called++;return original(e,a);};})()");
  const promoted=await ports.watchlist.run({env,slotKey:'2026-11-23T0430',runId:'promote',epoch:1,now:()=>T('2026-11-23T03:40:00Z'),deadline:T('2026-11-23T09:00:00Z')});
- assert.equal(promoted.outcome,'committed','the promotion itself is committed; a stale facts effect never fails the phase');
- assert.equal(flipped,1,'the mode flipped between the facts effect entry and its commit');
- const pendingBefore=db.sql("SELECT COUNT(*) AS n FROM watchlist_effect WHERE status='pending'")[0].n;
- assert.ok(pendingBefore>=1,'the promotion left causal effects pending (the stale facts effect recorded no receipt)');
- assert.equal(docs(),before,'ZERO stale mutations inside the phase: no ratings document changed');
+ assert.equal(promoted.outcome,'committed','the promotion itself is committed without a facts write');
+ assert.equal(called,0,'scan_facts no longer calls applyWatchlistScan');
+ assert.equal(docs(),before,'retired scan_facts writes no ratings document');
  const drain=await ports.watchlist.afterRecorded({env,slotKey:'2026-11-23T0430',runId:'stale',epoch:1,now:()=>T('2026-11-23T03:50:00Z'),deadline:T('2026-11-23T09:00:00Z')});
- assert.equal(drain.drained,false,'the stale step applied nothing');
- assert.equal(docs(),before,'ZERO stale mutations: no ratings document changed');
- assert.equal(db.sql("SELECT COUNT(*) AS n FROM watchlist_effect WHERE status='pending'")[0].n,pendingBefore,'no receipt was recorded for the stale effect');
- assert.equal(db.sql('SELECT mode FROM letterboxd_sync_mode')[0].mode,'switching');
+ assert.equal(db.sql("SELECT COUNT(*) AS n FROM watchlist_effect WHERE effect='scan_facts' AND status='pending'")[0].n,0,'new promotions do not leave pending scan_facts');
+ assert.equal(drain.drained,false,'removal_enqueue still waits for the slot Event');
+ assert.deepEqual(db.sql("SELECT effect FROM watchlist_effect WHERE status='pending'").map(r=>r.effect),['removal_enqueue']);
+ assert.equal(docs(),before,'live drain writes no watchlist scan document');
 }
 // AIR-571 E (activation plan): the Worker dispatches the independent `:30` cron to the Letterboxd `ensure` and to nothing else. The cron itself is NOT in wrangler.jsonc (the three existing triggers stay), so this
 // dispatch is dormant until the owner's activation GO; with no mode row, or with the mode `external`, it creates nothing.

@@ -902,7 +902,9 @@ const LetterboxdDiaryIdentity=(()=>{
    }
    if(prior&&prior.reason===CLAIM_REASON){clear.push(lid);continue;} // the Ratings link is gone: nothing to claim
    if(prior&&prior.reason==='owner_dismissed'){settled.set(lid,'owner_dismissed');continue;} // settled by the owner: never checked again
-   if(!own.factKey){counts.skipped++;outcomes.set(lid,{checked:false,class:'not_now',reason:'unavailable',retryAt:null,attempts:prior?attempts:null,streak:Number(prior?.streak)||0,terminal:false});continue;}
+   // AIR-905 / ADR 0246 G5: Watchlist LID-first (S5a) must not wait for a Personal factKey that
+   // `scan_facts` used to create. Diary still skips when the Personal record is missing.
+   if(!own.factKey&&route!=='watchlist_admission'){counts.skipped++;outcomes.set(lid,{checked:false,class:'not_now',reason:'unavailable',retryAt:null,attempts:prior?attempts:null,streak:Number(prior?.streak)||0,terminal:false});continue;}
    // A bridge whose admission was confirmed but whose alias/record link did not commit (`link_failed` with its verified movie id) is completed locally:
    // no source request and no admission, whatever the source-attempt count. Only a confirmed admission ever writes this entry.
    if(prior&&prior.reason==='link_failed'&&TMDB.test(String(prior.tmdb||''))&&!(plainObj(prior?.admissionEnvelope)&&prior.admissionEnvelope.v===1)){

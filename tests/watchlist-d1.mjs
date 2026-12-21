@@ -56,7 +56,7 @@ const drain=async(made,at)=>{for(;;){const todo=await Watchlist.pendingEffects(m
  refuses(raw.file,"UPDATE watchlist_current SET last_success_at='2020-01-01T00:00:00.000Z',revision=revision+1 WHERE id=1",/watchlist_current_regress/);
  const first=(await Watchlist.pendingEffects(raw.db)).effects[0];
  await Watchlist.completeEffect(raw.db,{snapshotId:first.snapshotId,effect:first.effect,receipt:'r'},ctx());
- refuses(raw.file,"UPDATE watchlist_effect SET status='pending',done_at=NULL WHERE effect='scan_facts'",/watchlist_effect_regress|CHECK/);
+ refuses(raw.file,"UPDATE watchlist_effect SET status='pending',done_at=NULL WHERE effect='retention'",/watchlist_effect_regress|CHECK/);
 }
 
 // ===== 2. T16: the authority states =====
@@ -132,7 +132,7 @@ const drain=async(made,at)=>{for(;;){const todo=await Watchlist.pendingEffects(m
  assert.equal(read.ok,true);assert.equal(read.snapshot.version,1);assert.equal(read.snapshot.filmCount,395);assert.equal(read.snapshot.films[394].lid,'lb394');
  assert.equal(read.snapshot.films[0].ordinal,0);assert.equal(read.snapshot.stale,false);
  const c1=counts(made.file);
- assert.deepEqual(c1,{staging:1,snapshot:1,member:395,change:395,effect:3,pending:395});
+ assert.deepEqual(c1,{staging:1,snapshot:1,member:395,change:395,effect:2,pending:395});
  // T10: the identical ordered list writes no snapshot, member, change or effect row; it needs the effects drained first
  const early=await Watchlist.publishSnapshot(made.db,list(395),scan('s2'),ctx());
  assert.deepEqual([early.ok,early.reason],[false,'effects_pending'],'a no-op repairs first: it never advances success over undone effects');
@@ -236,20 +236,19 @@ const drain=async(made,at)=>{for(;;){const todo=await Watchlist.pendingEffects(m
  const v1=await publish(made,list(3),'s1');
  // the crash window: the pointer is switched and no effect ran. The rows are durable, pending, and named.
  let pending=await Watchlist.pendingEffects(made.db);
- assert.deepEqual(pending.effects.map(e=>[e.version,e.effect]),[[1,'scan_facts'],[1,'retention'],[1,'removal_enqueue']]);
+ assert.deepEqual(pending.effects.map(e=>[e.version,e.effect]),[[1,'retention'],[1,'removal_enqueue']]);
  assert.equal(current(made.file).effects_drained_version,0);
  // effects run in order inside a version
- assert.equal((await Watchlist.completeEffect(made.db,{snapshotId:v1.snapshotId,effect:'retention',receipt:'r'},ctx())).reason,'out_of_order');
- assert.equal((await Watchlist.completeEffect(made.db,{snapshotId:v1.snapshotId,effect:'scan_facts',receipt:'r1'},ctx())).drained,false);
+ assert.equal((await Watchlist.completeEffect(made.db,{snapshotId:v1.snapshotId,effect:'removal_enqueue',receipt:'r'},ctx())).reason,'out_of_order');
+ assert.equal((await Watchlist.completeEffect(made.db,{snapshotId:v1.snapshotId,effect:'retention',receipt:'r1'},ctx())).drained,false);
  // a second promotion cannot happen over undone effects of a no-op, but a CHANGED list may promote (membership is an observation)
  const v2=await publish(made,list(4),'s2');
  assert.equal(v2.version,2,'a changed complete scan is published even while older effects are pending');
  pending=await Watchlist.pendingEffects(made.db);
- assert.deepEqual(pending.effects.map(e=>[e.version,e.effect]),[[1,'retention'],[1,'removal_enqueue'],[2,'scan_facts'],[2,'retention'],[2,'removal_enqueue']],'oldest version first');
+ assert.deepEqual(pending.effects.map(e=>[e.version,e.effect]),[[1,'removal_enqueue'],[2,'retention'],[2,'removal_enqueue']],'oldest version first');
  // T19: the newer version's retention cannot run ahead of the older version's undone effect
- await Watchlist.completeEffect(made.db,{snapshotId:v1.snapshotId,effect:'retention',receipt:'r'},ctx());
- assert.equal((await Watchlist.completeEffect(made.db,{snapshotId:v2.snapshotId,effect:'scan_facts',receipt:'x'},ctx())).reason,'out_of_order');
  assert.equal((await Watchlist.completeEffect(made.db,{snapshotId:v2.snapshotId,effect:'retention',receipt:'x'},ctx())).reason,'out_of_order');
+ assert.equal((await Watchlist.completeEffect(made.db,{snapshotId:v2.snapshotId,effect:'removal_enqueue',receipt:'x'},ctx())).reason,'out_of_order');
  const last=await Watchlist.completeEffect(made.db,{snapshotId:v1.snapshotId,effect:'removal_enqueue',receipt:'r'},ctx());
  assert.deepEqual([last.ok,last.drained],[true,true]);
  assert.equal(current(made.file).effects_drained_version,1,'advances in the batch that marks the last effect of the version done');

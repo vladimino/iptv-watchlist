@@ -10,6 +10,11 @@ const LetterboxdFacts=(()=>{
  const recordKey=factKey=>FACTS_PREFIX+'films/'+factKey+'.json';
  const LID=/^[A-Za-z0-9_-]{1,80}$/,TMDB=/^[1-9]\d{0,11}$/,ISO=/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{3})?Z$/;
  const clone=value=>value==null?value:JSON.parse(JSON.stringify(value));
+ async function stageAAuthority(env){
+  if(typeof PersonalStageA==='undefined'||typeof PersonalStageA.stageAMarker!=='function')return {authority:'legacy'};
+  return PersonalStageA.stageAMarker(env);
+ }
+ function factsDb(env){return env&&typeof env.prepare==='function'?env:env?.DB;}
 
  class FactsError extends Error{constructor(code,message){super(message||code);this.code=code;}}
 
@@ -285,11 +290,32 @@ function recordRatingChange(record,incoming,effective){
   // `expectKey`: the record MUST be the lid's own `lb-<lid>`. A Ratings link that appeared since the admission (a movie alias on another record) is an `alias_conflict`, never a TMDB-linked record returned as the lid's.
   return linkFilm(env,{letterboxd:String(lid)},{expectKey:'lb-'+String(lid),noTmdb:true,extra});
  }
- async function resolveAlias(env,alias){return (await readJSON(env,FACTS_KEYS.links)).value?.[alias]||null;}
+ async function resolveAlias(env,alias){
+  const marker=await stageAAuthority(env);
+  if(marker.authority==='d1'){
+   const db=factsDb(env);
+   if(!db||typeof db.prepare!=='function')return null;
+   const m=/^(letterboxd|tmdb):(.+)$/.exec(String(alias||''));
+   if(!m)return null;
+   const row=await db.prepare("SELECT film_id FROM film_external_id WHERE scheme=? AND value=? AND trusted=1 AND conflicting=0").bind(m[1],m[2]).first();
+   return row?.film_id||null;
+  }
+  return (await readJSON(env,FACTS_KEYS.links)).value?.[alias]||null;
+ }
  // The effective confirmed rating for one Letterboxd id (ADR 0023, ADR 0077). The view index is not a source.
  // The winner is the greater of the stored rating and the films-list floor. Null and absence are not a rating.
  async function confirmedFilmRating(env,lid,cache){
   if(!LID.test(String(lid||'')))return null;
+  const marker=await stageAAuthority(env);
+  if(marker.authority==='d1'){
+   const db=factsDb(env);
+   if(!db||typeof db.prepare!=='function')return null;
+   const row=await db.prepare("SELECT pf.value AS rating, fl.value AS floor FROM film_external_id fe JOIN personal_fact pf ON pf.film_id=fe.film_id AND pf.kind='rating' LEFT JOIN personal_floor fl ON fl.film_id=fe.film_id AND fl.kind='rating' WHERE fe.scheme='letterboxd' AND fe.trusted=1 AND fe.conflicting=0 AND fe.value=?").bind(String(lid)).first();
+   if(!row||row.rating==null)return null;
+   const rating=Number(row.rating),floor=row.floor==null?null:Number(row.floor);
+   const winner=Number.isFinite(floor)&&floor>rating?floor:rating;
+   return Number.isFinite(winner)&&winner>=.5&&winner<=5&&winner*2%1===0?winner:null;
+  }
   const links=cache?cache.links:(await readJSON(env,FACTS_KEYS.links)).value;
   let key=links?.['letterboxd:'+lid]||null;if(!key)return null;
   let record=null;
@@ -425,6 +451,8 @@ function recordRatingChange(record,incoming,effective){
 
  // Ids that would put a second id of the same kind on a record are never written; they are listed for the identity review.
  async function noteConflict(env,links,reason){
+  const marker=await stageAAuthority(env);
+  if(marker.authority==='d1'||marker.authority==='unavailable')return;
   const id=aliasesOf(links).join(' '),now=new Date().toISOString();
   await casJSON(env,FACTS_KEYS.conflicts,{},current=>{const prior=current[id];current[id]={links:{letterboxd:links?.letterboxd??null,tmdb:links?.tmdb??null},reason,firstSeenAt:prior?.firstSeenAt||now,lastSeenAt:now,count:(prior?.count||0)+1};return current;});
  }
@@ -437,6 +465,9 @@ function recordRatingChange(record,incoming,effective){
  // record or are on the current watchlist (ADR-0024). Every step is idempotent, so a resumed stage repeats it safely.
  async function applyFilmsListScan(env,{scanId,observedAt,films,total},{watchlistFilms=[]}={}){
   if(!scanId||!films||typeof films!=='object')throw new FactsError('invalid_scan','Scan summary is incomplete');
+  const marker=await stageAAuthority(env);
+  if(marker.authority==='unavailable')throw new FactsError('stage_a_unavailable',marker.reason||'stage_not_open');
+  if(marker.authority==='d1')return {stored:false,written:0,carried:0,conflicts:0,outcomes:{},retired:true};
   const summary={schemaVersion:1,scanId,observedAt,total:total??Object.keys(films).length,films};
   return stagedScan(env,FACTS_KEYS.filmsList,summary,{watchlistFilms:contextFilms(watchlistFilms)},async(current,previous,context)=>{
    const watchlist=watchlistLinks(context.watchlistFilms);
@@ -608,6 +639,13 @@ function recordRatingChange(record,incoming,effective){
  // that already holds tmdb:<n> is reused; no record is ever merged here.
  // Movie ids already linked to a fact. A rated-archive identity check uses this so a second short code cannot claim the same movie.
  async function knownMovieIds(env){
+  const marker=await stageAAuthority(env);
+  if(marker.authority==='d1'){
+   const db=factsDb(env);
+   if(!db||typeof db.prepare!=='function')return [];
+   const rows=await db.prepare("SELECT value FROM film_external_id WHERE scheme='tmdb' AND trusted=1 AND conflicting=0").all();
+   return (rows.results||[]).map(row=>String(row.value));
+  }
   const {value}=await readJSON(env,FACTS_KEYS.links),ids=[];
   if(!value||typeof value!=='object')return ids;
   for(const alias of Object.keys(value)){const match=/^tmdb:([1-9]\d{0,11})$/.exec(alias);if(match)ids.push(match[1]);}
@@ -735,7 +773,25 @@ function recordRatingChange(record,incoming,effective){
   return {sql:'(EXISTS (SELECT 1 FROM ratings_document WHERE key=? AND instr(body,?)>0) OR EXISTS (SELECT 1 FROM ratings_document a JOIN ratings_document b ON b.key=a.key AND b.part=a.part+1 WHERE a.key=? AND instr(substr(a.body,-?)||substr(b.body,1,?),?)>0))',params:[DIARY_IDENTITY_KEY,needle,DIARY_IDENTITY_KEY,length-1,length-1,needle]};
  }
  // The movie id each lid's record already carries, from the link index and the record (one read of the index, one per lid).
+ async function diaryLinksFromClaims(env,lids){
+  const wanted=[...new Set((lids||[]).map(String))].filter(lid=>LID.test(lid));
+  const out=new Map();
+  for(const lid of wanted)out.set(lid,{factKey:null,tmdb:null});
+  const db=factsDb(env);
+  if(!wanted.length||!db||typeof db.prepare!=='function')return out;
+  const lidRows=await db.prepare("SELECT value, film_id FROM film_external_id WHERE scheme='letterboxd' AND trusted=1 AND conflicting=0 AND value IN ("+wanted.map(()=>'?').join(',')+")").bind(...wanted).all();
+  const films=[...new Set((lidRows.results||[]).map(row=>row.film_id))];
+  let movies={results:[]};
+  if(films.length)movies=await db.prepare("SELECT film_id, value FROM film_external_id WHERE scheme='tmdb' AND trusted=1 AND conflicting=0 AND film_id IN ("+films.map(()=>'?').join(',')+")").bind(...films).all();
+  const tmdbByFilm=new Map();
+  for(const row of movies.results||[])if(!tmdbByFilm.has(row.film_id))tmdbByFilm.set(row.film_id,String(row.value));
+  for(const row of lidRows.results||[])out.set(row.value,{factKey:row.film_id,tmdb:tmdbByFilm.get(row.film_id)||null});
+  return out;
+ }
  async function diaryLinks(env,lids){
+  const marker=await stageAAuthority(env);
+  if(marker.authority==='unavailable')throw new FactsError('stage_a_unavailable',marker.reason||'stage_not_open');
+  if(marker.authority==='d1')return diaryLinksFromClaims(env,lids);
   const {value:index}=await readJSON(env,FACTS_KEYS.links),out=new Map();
   for(const lid of lids||[]){
    if(!LID.test(String(lid)))continue;

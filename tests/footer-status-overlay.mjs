@@ -31,9 +31,10 @@ assert.ok(collection.includes('watchlistKnown?listed.size:null'),'collection wat
 assert.ok(collection.includes('footerPlainObject(index)'),'collection facts stay live from the index without programme/catalog');
 
 assert.ok(ratings.includes('export async function overlayFactView'),'RatingsD1 exposes overlayFactView');
-assert.equal(ratings.includes('personal_fact'),false,'overlayFactView stays on ratings_view; the G1 fence forbids that identifier here');
-assert.ok(ratings.includes('watched=1 OR rating_known=1 OR watchlist IS NOT NULL'),'overlayFactView pages fact-bearing rows only');
+assert.ok(ratings.includes('personal_fact'),'AIR-905: after Stage A open, overlayFactView pages personal_fact');
+assert.ok(ratings.includes('watched=1 OR rating_known=1 OR watchlist IS NOT NULL'),'pre-flip overlayFactView pages fact-bearing ratings_view rows');
 assert.ok(ratings.includes("WHERE alias_id>? ORDER BY alias_id LIMIT ?"),'overlayViewRows of every alias stays for the remaining whole-index readers');
 assert.equal((ratings.match(/watched=1 OR rating_known=1 OR watchlist IS NOT NULL/g)||[]).length,1);
+assert.ok(ratings.includes('stageAOpen'),'G5 skips leftover ratings_view readers when Stage A is open');
 
-console.log('Footer status overlay: pin failure stays 200, programme/watchlist are not re-pinned, live overlay is PK IN plus fact-bearing ratings_view, fixture seam keeps derivedViewIndex');
+console.log('Footer status overlay: pin failure stays 200, programme/watchlist are not re-pinned, live overlay is PK IN plus fact-bearing ratings_view (personal_fact after Stage A open), fixture seam keeps derivedViewIndex');

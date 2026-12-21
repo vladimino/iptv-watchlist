@@ -287,7 +287,7 @@ await run(db,params(57,56));
  sql(file,"INSERT INTO projection_run (projection,lease_id,lease_until,started_at,finished_at,outcome,summary_json) VALUES ('catalog_enrichment',NULL,NULL,'"+T+"','"+T+"','idle','{\"kept\":true}') ON CONFLICT(projection) DO UPDATE SET started_at='"+T+"', finished_at='"+T+"', outcome='idle', summary_json='{\"kept\":true}'");
  const old=Object.fromEntries(Object.keys(TABLES).map(table=>[table,columns(file,table)]));
  const before=image(file,old);
- assert.equal(before.watchlist_effect.length,3,'the real publish wrote its three effects');
+ assert.equal(before.watchlist_effect.length,2,'the real publish wrote its live effects (scan_facts retired)');
  assert.ok(before.watchlist_member.length===3&&before.canonical_producer_unit_result.length===1&&before.canonical_producer_outcome.length===1&&before.catalog_enrichment_tick.length===1);
  await run(db,params(57,56));
  assert.deepEqual(image(file,old),before,'every historical column of every seeded row is byte-equal after 0057');

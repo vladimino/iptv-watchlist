@@ -125,11 +125,9 @@ export function watchlistPhase({repository, fetchPage, parse, firstUrl, username
       let committed;
       try { committed = await repository.commitScan(ctx, {members: scanned.members, scan: {scanId: ctx.runId + ':watchlist', slotKey: ctx.slotKey, runId: ctx.runId, observedAt: at()}}); }
       catch (error) { return failed('error', String(error?.code || 'commit_failed').slice(0, 60)); }
-      // AIR-697 / ADR 0186 decision 1: the facts of the snapshot just promoted are applied BEFORE admission. The identity check of a new id needs its fact record (`own.factKey`); without it the check
-      // answers `not_now` with no attempt and the id would wait for the next slot. Only `scan_facts` is applied here; retention and the removal hand-over stay after the slot's Event (`afterRecorded`).
-      // A failure here is not fatal: the admission step then answers `not_now` for the ids that lack facts, and `afterRecorded` retries the same idempotent effect.
-      let facts = null;
-      if (committed.outcome === 'committed' && typeof repository.drainEffects === 'function') facts = await repository.drainEffects(ctx, {now: ctx.now(), only: ['scan_facts']}).catch(() => ({drained: false, code: 'effects_failed'}));
+      // AIR-905 / ADR 0246 G5: S5a (AIR-826) removed the pre-admission `scan_facts` drain. Identity is Film-domain
+      // claims (`diaryLinks` after Stage A open); a new Watchlist lid with no Personal factKey still takes the LID-first page check. Retention and the removal hand-over stay after the slot's Event.
+      const facts = null;
       // Admission of new ids is a separate, bounded, deduplicated step: its failure never undoes the committed snapshot (decision 5).
       let admission = null;
       if (typeof repository.admitNew === 'function') {
@@ -152,8 +150,7 @@ export function watchlistPhase({repository, fetchPage, parse, firstUrl, username
       const outcome = committed.outcome === 'committed' ? 'committed' : 'no_change';
       return {done: true, outcome, at: at(), snapshotVersion: committed.version ?? null, lastSuccessAt: committed.lastSuccessAt ?? at(), total: committed.total ?? scanned.total, baseline: committed.baseline === true,
         added, removed, addedCount: (committed.added || []).length, removedCount: (committed.removed || []).length, admission,
-        // AIR-697: the early facts step is diagnosable and never makes a committed snapshot a failure: `drained` false with its code means the ids without facts were deferred by admission and `afterRecorded` retries.
-        facts: facts ? {drained: facts.drained === true, ...(facts.code ? {code: String(facts.code).slice(0, 60)} : {})} : null};
+        facts};
     }
   };
 }
