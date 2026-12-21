@@ -652,6 +652,13 @@ export async function readMonitorFacts(env,{now}){
 export async function readPersonStatusInputs(env,{now}){
  const handle=db(env);
  const first=(sql,params=[])=>one(handle,sql,params);
+ // The production default (person scope absent, not activated or disabled) is decided by the scope row ALONE (src/person-enrichment-status.js `scopeVerdict` runs before any lane or progress fact), so that answer needs neither
+ // the lane nor the progress reads. Any other outcome of this read (a missing table, a failed read, an unusual value) falls through to the full read below, so the model output is unchanged.
+ try{
+  const scope=await first("SELECT activated,enabled,bootstrap_state FROM catalog_enrichment_scope WHERE scope='person'");
+  const known=['none','running','done'];
+  if(!scope||(known.includes(scope.bootstrap_state)&&(scope.activated===0||(scope.activated===1&&scope.enabled===0))))return {sharedLane:null,tickProgressAt:null};
+ }catch{/* full read below */}
  let control;
  try{control=await first('SELECT state FROM catalog_enrichment_control WHERE id=1');}
  catch(error){if(absentTable(error))return {sharedLane:{configured:false,reason:'schema_missing'},tickProgressAt:null};throw failed('film_person_unavailable',error);}
