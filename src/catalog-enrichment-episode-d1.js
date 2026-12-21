@@ -185,6 +185,8 @@ export function ticksHaveProgress(ticks){
  for(const t of ticks){
   const c=stopOf(t.counts_json);
   if(whole(c?.units)>0||whole(c?.steps)>0||whole(c?.errors)>0||whole(c?.failedStatements)>0)return true;
+  // ADR 0268 addendum (AIR-981 U4): a PROVEN committed Person unit is useful work. Attempts alone (guarded_out) and failed/deferred (counted only after a commit) add no other trigger.
+  if(whole(c?.personCommitted)>0&&PERSON_SUM_KEYS.every(key=>whole(c[key])!==null))return true;
  }
  return false;
 }
@@ -300,14 +302,25 @@ export function finalEventInput(row){
   details:{report:'final',episode:{lowerGen:row.lower_gen,closedThrough:row.closed_through},counts:{units:row.units,filmSteps:row.film_steps,errors:row.errors,failedStatements:row.failed_statements},
    stop:row.close_reason==='stopped'?'stopped':'quiescence',bySource:row.by_source_json?JSON.parse(row.by_source_json):null,provenance:stopOf(row.provenance_json)},refs:[],sources:[]};
 }
-export function progressEventInput(row,hourKey,frozen){
+// ADR 0268 addendum: the Person section of an hourly body, or null (no `person` key at all). Present ONLY when freezePersonHour proved every counter of the hour; one unknown counter drops the whole section, never a partial sum or a zero.
+export function personSection(person){
+ if(!person)return null;
+ const keys=[['attempted','personAttempted'],['committed','personCommitted'],['namesWritten','personNamesWritten'],['portraitsWritten','personPortraitsWritten'],['failed','personFailed'],['deferred','personDeferred']];
+ const out={};
+ for(const [name,key] of keys){
+  if(!Number.isInteger(person[key])||person[key]<0)return null;
+  out[name]=person[key];
+ }
+ return out;
+}
+export function progressEventInput(row,hourKey,frozen,person=null){
  const from=hourStartOf(hourKey);
  if(!from||!frozen)return null;
  const until=new Date(Date.parse(from)+HOUR_MS).toISOString();
  return {id:episodeHourEventId(row.lower_gen,hourKey),type:EPISODE_EVENT_TYPE,occurredAt:from,
   details:{report:'progress',episode:{lowerGen:row.lower_gen},hour:hourKey,from,until,
    counts:{units:frozen.units,filmSteps:frozen.film_steps,errors:frozen.errors,failedStatements:frozen.failed_statements},
-   bySource:frozen.by_source_json?JSON.parse(frozen.by_source_json):null},refs:[],sources:[]};
+   bySource:frozen.by_source_json?JSON.parse(frozen.by_source_json):null,...(personSection(person)?{person:personSection(person)}:{})},refs:[],sources:[]};
 }
 const HOUR_PRESENT_QUERY="SELECT attempt_gen,state,counts_json,finished_at FROM catalog_enrichment_tick WHERE attempt_gen>=? AND finished_at>=? AND finished_at<? AND finished_at IS NOT NULL AND state IN ('finished','stopped')";
 // GET /api/events presentation only (ADR 0107): fill unknown `counts` on already-stored transition/progress Events from the tick rows those payloads already name. SELECT-only; never writes or republishes.
@@ -399,7 +412,9 @@ export async function deliverEpisodes(env,{nowMs=Date.now(),limit=EPISODE_DELIVE
 // An hour of only idle zeros publishes nothing. No new column, scheduler or flag; the existing reconcile / drain delivery path calls this. Catch-up of missed completed hours is bounded per invocation by unpublished owed hours, not by how many hours already exist.
 // Reads: HOUR_TICKS_QUERY is a cheap distinct-hour + useful-work aggregate over the same attempt_gen range (no LIMIT, no finished_at window). Existence is bind-limited PK IN of ids derived from those hours (not NOT EXISTS / a journal scan). Full tick bodies are fetched only for the unpublished hours this invocation will mint.
 const HOUR_EPISODES_QUERY="SELECT lower_gen,closed_through,closed_at FROM catalog_enrichment_episode WHERE closed_through IS NULL UNION ALL SELECT lower_gen,closed_through,closed_at FROM catalog_enrichment_episode WHERE lower_gen=(SELECT MAX(lower_gen) FROM catalog_enrichment_episode WHERE closed_through IS NOT NULL)";
-const HOUR_TICKS_QUERY="SELECT substr(finished_at,1,4)||substr(finished_at,6,2)||substr(finished_at,9,2)||'t'||substr(finished_at,12,2) AS hour_key, MAX(CASE WHEN json_extract(counts_json,'$.units')>0 OR json_extract(counts_json,'$.steps')>0 OR json_extract(counts_json,'$.errors')>0 OR json_extract(counts_json,'$.failedStatements')>0 THEN 1 ELSE 0 END) AS useful FROM catalog_enrichment_tick WHERE attempt_gen>=? AND (? IS NULL OR attempt_gen<=?) AND finished_at IS NOT NULL AND state IN ('finished','stopped') GROUP BY 1 ORDER BY 1";
+// A Person commit is useful work only when the tick carries the FULL integer key set (same proof as freezePersonHour), so an hour never publishes Film zeros without a Person section. json_type guards a string/real 'x'>0.
+const PERSON_USEFUL_SQL=PERSON_SUM_KEYS.map(k=>`json_type(counts_json,'$.${k}')='integer'`).join(' AND ')+" AND json_extract(counts_json,'$.personCommitted')>0";
+const HOUR_TICKS_QUERY="SELECT substr(finished_at,1,4)||substr(finished_at,6,2)||substr(finished_at,9,2)||'t'||substr(finished_at,12,2) AS hour_key, MAX(CASE WHEN json_extract(counts_json,'$.units')>0 OR json_extract(counts_json,'$.steps')>0 OR json_extract(counts_json,'$.errors')>0 OR json_extract(counts_json,'$.failedStatements')>0 OR ("+PERSON_USEFUL_SQL+") THEN 1 ELSE 0 END) AS useful FROM catalog_enrichment_tick WHERE attempt_gen>=? AND (? IS NULL OR attempt_gen<=?) AND finished_at IS NOT NULL AND state IN ('finished','stopped') GROUP BY 1 ORDER BY 1";
 const HOUR_BODY_SQL=n=>"SELECT attempt_gen,state,counts_json,finished_at FROM catalog_enrichment_tick WHERE attempt_gen>=? AND (? IS NULL OR attempt_gen<=?) AND finished_at IS NOT NULL AND state IN ('finished','stopped') AND ("+Array.from({length:Math.max(1,n|0)},()=>'(finished_at>=? AND finished_at<?)').join(' OR ')+')';
 async function existingHourEventIds(handle,ids){
  const found=new Set();
@@ -470,7 +485,7 @@ export async function closeHourlyEpisodeProgress(env,{nowMs=Date.now(),limit=EPI
    const hourTicks=byHour.get(hour)||[];
    if(!ticksHaveProgress(hourTicks))continue;
    const frozen=freezeHour(hourTicks);
-   const input=progressEventInput(row,hour,frozen);
+   const input=progressEventInput(row,hour,frozen,freezePersonHour(hourTicks));
    if(!input)continue;
    stats.taken++;
    let ok=false;
