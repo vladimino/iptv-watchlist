@@ -164,6 +164,21 @@ assert.deepEqual(writes,[],'no R2 write');
 assert.ok(reads.length>0&&reads.every(text=>/^\s*(SELECT|WITH|PRAGMA)\b/i.test(text)),'only SELECTs reached D1');
 const metadata=await vm.runInContext('CanonicalCatalogReader.catalogMetadataFromD1',ctx)({DB:db},ctx.canonicalIdentityIds([programme,catalog,watchlist,index]),gate);
 const whole={report:programme,catalog,watchlist,index,metadata};
+// AIR-994: the footer asks the identity reader for the Letterboxd-keyed ids only; a `tmdb_<n>` id is never read from the metadata (footerIdentity takes it from the id), so the bridge every block
+// reads (catalogLidTmdb, over every id the blocks look up) is the same as with all ids asked, and the number of ids no longer grows with the catalog.
+{
+ const allIds=ctx.canonicalIdentityIds([programme,catalog,watchlist,index]),footerIds=ctx.footerMetadataIds([programme,catalog,watchlist,index]);
+ assert.ok(footerIds.length>0&&footerIds.length<allIds.length&&footerIds.every(id=>!/^tmdb_[1-9]\d*$/.test(id)),'only Letterboxd-keyed ids are asked: '+footerIds.length+' of '+allIds.length);
+ const read=ids=>vm.runInContext('CanonicalCatalogReader.catalogMetadataFromD1',ctx)({DB:db},ids,gate,{identityOnly:true});
+ const narrow=await read(footerIds),broad=await read(allIds);
+ const looked=[...allIds,...watchlistFilms.map(f=>f.id),...programmeFilms.map(f=>f.id),...Object.keys(catalog),...Object.keys(index)];
+ const bridge=records=>{const byLid=ctx.catalogLidTmdb({metadata:JSON.parse(JSON.stringify(records)),watchlist,programme,catalog});return Object.fromEntries(looked.map(id=>[id,byLid.get(String(id))??null]));};
+ assert.deepEqual(bridge(narrow),bridge(broad),'the Letterboxd-to-TMDB bridge is the same without the tmdb_ ids');
+ assert.ok(Object.values(bridge(narrow)).some(Boolean),'the bridge is not empty');
+ const wide={};for(let i=0;i<21000;i++)wide['tmdb_'+(100000+i)]={id:'tmdb_'+(100000+i),tmdbId:String(100000+i)};
+ assert.equal(ctx.canonicalIdentityIds([wide]).length,21000);
+ assert.equal(ctx.footerMetadataIds([wide,watchlist]).length,footerIds.filter(id=>watchlistFilms.some(f=>String(f.id)===id)).length,'21,000 catalog ids ask nothing of the reader beyond the Letterboxd ids');
+}
 assert.deepEqual(answer.body.collection,{...ctx.footerCollection(whole)},'collection');
 assert.deepEqual(answer.body.recommendations.newUnseen,{...ctx.footerNewUnseen({...whole,profile,freshness})},'new and interesting');
 const coverage=ctx.canonicalCoverageSummary(programme,catalog,index,profile,Date.now(),freshness,false);
