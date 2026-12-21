@@ -1,6 +1,8 @@
 // AIR-737 slice (b) / ADR 0247 (Accepted): the Catalog Enrichment episode as a D1 domain entity. Offline: the REAL migrations (through 0068) on scratch sqlite, the REAL shared publisher, the REAL Events authority marker,
 // the REAL acquireLease / reportTick / seal / delivery / reconcile. INERT: nothing here activates admission in production; `openAdmission` is called by the test only.
+// AIR-804 keep: owed warning/error/final is the episode delivered-mark columns, not absence of `event_record`.
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import {migrated,sql} from './prediction-d1-flow-lib.mjs';
 import {migratedEpisode,migratedEpisodeD1} from './catalog-enrichment-episode-lib.mjs';
 import {d1Standin} from './d1-standin.mjs';
@@ -427,4 +429,43 @@ const throughTicks=(file,env,rows)=>{rows.forEach(([gen,counts,stop,state])=>tic
  assert.deepEqual(untouched.counts,{units:10,filmSteps:2,errors:0,failedStatements:0},'known counts are not rewritten');
  assert.equal(sql(file,'SELECT COUNT(*) AS n FROM event_record')[0].n,0,'presentation writes no Event');
 }
-console.log('catalog-enrichment-episode-d1: ok');
+// ---- AIR-804 keep: owed work is the episode delivered marks, not absence of event_record (ADR 0240 decision 2) ----
+{
+ const src=fs.readFileSync('src/catalog-enrichment-episode-d1.js','utf8');
+ const owed=src.split('const OWED_WHERE=')[1].split('export const OWED_EPISODES_QUERY')[0];
+ const deliver=src.split('export async function deliverEpisodes')[1].split('export async function closeHourlyEpisodeProgress')[0];
+ assert.ok(!/FROM\s+event_record/i.test(owed),'OWED_WHERE never anti-joins event_record');
+ assert.ok(!/FROM\s+event_record/i.test(deliver),'deliverEpisodes never anti-joins event_record');
+ assert.ok(owed.includes('warning_delivered_at IS NULL')&&owed.includes('error_delivered_at IS NULL')&&owed.includes('final_delivered_at IS NULL'),'owed is the NULL delivered marks');
+ assert.ok(deliver.includes('attempts=attempts+1,next_attempt_at=?'),'a failed row still backs off on attempts and next_attempt_at');
+}
+{
+ const file=migratedEpisodeD1();const env=run(file);
+ await E.openAdmission(env,{now:NOW});
+ tick(file,1,{counts:{errors:1,units:2,steps:1,failedStatements:0}});setRun(file,1);
+ await E.sealEpisode(env,{now:NOW});
+ assert.equal(sql(file,'SELECT COUNT(*) AS n FROM event_record')[0].n,0);
+ const pending=await E.deliverEpisodes(env,{nowMs:T0+6*HOUR});
+ assert.ok(pending.taken>=1&&pending.delivered>=1,'a NULL delivered mark without an Event is owed');
+}
+{
+ const file=migratedEpisodeD1();const env=run(file);
+ await E.openAdmission(env,{now:NOW});
+ tick(file,1,{counts:{errors:1,units:2,steps:1,failedStatements:0}});setRun(file,1);
+ await E.sealEpisode(env,{now:NOW});
+ sql(file,`UPDATE catalog_enrichment_episode SET error_delivered_at='${NOW}',final_delivered_at='${NOW}' WHERE lower_gen=1`);
+ assert.equal(sql(file,'SELECT COUNT(*) AS n FROM event_record')[0].n,0,'no Event exists');
+ const stats=await E.deliverEpisodes(env,{nowMs:T0+6*HOUR});
+ assert.deepEqual(stats,{taken:0,delivered:0,failed:0},'a delivered mark without an Event is not owed');
+ assert.equal(sql(file,'SELECT COUNT(*) AS n FROM event_record')[0].n,0);
+}
+{
+ const file=migratedEpisodeD1();const env=run(file);
+ await E.openAdmission(env,{now:NOW});
+ tick(file,1,{counts:{units:0,steps:0,errors:0,failedStatements:0}});setRun(file,1);
+ await E.sealEpisode(env,{now:NOW});
+ assert.equal(sql(file,'SELECT COUNT(*) AS n FROM event_record')[0].n,0);
+ const stats=await E.deliverEpisodes(env,{nowMs:T0+6*HOUR});
+ assert.deepEqual(stats,{taken:0,delivered:0,failed:0},'a proven zero-work interval owes no final even with no Event');
+}
+console.log('catalog-enrichment-episode-d1: ok, AIR-804 keep');
