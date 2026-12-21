@@ -682,6 +682,17 @@ const journalFor=(f,{holder,over={},only=null}={})=>async({key,hash,schema,promp
  let n=0;const failing={prepare:sqlText=>({bind:(...a)=>({all:async()=>{if(++n>14)throw new Error('D1_ERROR boom');return w.db.prepare(sqlText).bind(...a).all();}})})};
  const broken=L.createInventory({...await options(w,{limits:{pageKeys:2}}),db:failing});await drain(broken.items);const rb=broken.report();
  assert.equal(rb.status,'read_failed');assert.ok(rb.cursor!==null||rb.pages===0);assert.equal(L.baselineCountsOf({reconcile:{films:0},loader:rb}).problem,'loader_incomplete');
+ {
+  const {BudgetExceeded}=await import('../scripts/events-d1-http-env.mjs');
+  const boom=new BudgetExceeded('seconds',7200,8414);
+  const keyed={prepare:sqlText=>({bind:(...a)=>({all:async()=>{if(L.KEY_STATEMENTS.includes(sqlText))throw boom;return w.db.prepare(sqlText).bind(...a).all();}})})};
+  const stopped=L.createInventory({...await options(w,{limits:{pageKeys:2}}),db:keyed});await drain(stopped.items);
+  assert.equal(stopped.report().status,'read_failed');assert.equal(stopped.report().reason,'budget_exceeded');
+  const nameless=Object.assign(new Error('events staging budget exceeded'),{name:'BudgetExceeded'});
+  const named={prepare:sqlText=>({bind:(...a)=>({all:async()=>{if(L.KEY_STATEMENTS.includes(sqlText))throw nameless;return w.db.prepare(sqlText).bind(...a).all();}})})};
+  const fallback=L.createInventory({...await options(w,{limits:{pageKeys:2}}),db:named});await drain(fallback.items);
+  assert.equal(fallback.report().reason,'budget_exceeded');
+ }
  // accounting: statements and returned bytes are counted, pin and control queries included
  const acc=L.createInventory(await options(w));await drain(acc.items);const wk=acc.report().work;assert.ok(wk.statements>0&&wk.sqlBytes>0&&wk.objectReads>0&&wk.objectBytes>0);
  assert.ok(wk.cacheHits>=1,'the repeated body of film:2 is served from the per-Film cache');

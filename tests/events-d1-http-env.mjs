@@ -25,12 +25,21 @@ const code=async p=>{try{await p;return null;}catch(error){return error.code||er
  const file=world();
  const {env,stats,fake}=connect(file,{requests:2});
  await env.DB.prepare('SELECT 1 AS n').first();await env.DB.prepare('SELECT 2 AS n').first();
- assert.equal(await code(env.DB.prepare('SELECT 3 AS n').first()),'BudgetExceeded');
+ {
+  try{await env.DB.prepare('SELECT 3 AS n').first();assert.fail('expected budget');}
+  catch(error){assert.equal(error.name,'BudgetExceeded');assert.equal(error.code,'budget_exceeded');assert.equal(error.what,'requests');}
+ }
  assert.equal(fake.log.requests,2,'the refused request was never sent');assert.equal(stats.requests,2);
  const e2=connect(file,{statements:2}).env;
- assert.equal(await code(e2.DB.batch([e2.DB.prepare('SELECT 1').bind(),e2.DB.prepare('SELECT 2').bind(),e2.DB.prepare('SELECT 3').bind()])),'BudgetExceeded');
+ {
+  try{await e2.DB.batch([e2.DB.prepare('SELECT 1').bind(),e2.DB.prepare('SELECT 2').bind(),e2.DB.prepare('SELECT 3').bind()]);assert.fail('expected budget');}
+  catch(error){assert.equal(error.code,'budget_exceeded');assert.equal(error.what,'statements');}
+ }
  const e3=connect(file,{boundValues:3});
- assert.equal(await code(e3.env.DB.prepare('SELECT ?,?,?,?').bind(1,2,3,4).first()),'BudgetExceeded');
+ {
+  try{await e3.env.DB.prepare('SELECT ?,?,?,?').bind(1,2,3,4).first();assert.fail('expected budget');}
+  catch(error){assert.equal(error.code,'budget_exceeded');assert.equal(error.what,'boundValues');}
+ }
  assert.equal(e3.fake.log.requests,0);
 }
 // a write of unknown outcome is never retried
@@ -95,7 +104,7 @@ const code=async p=>{try{await p;return null;}catch(error){return error.code||er
  // typed uncertain-write and budget errors survive the publisher unchanged
  const w2=world();const f2=fakeEndpoint(w2);
  const {env:e2}=createHttpD1Env({endpoint:'https://x.test/c',accountId:'a'.repeat(32),apiToken:'t',databaseId:'b'.repeat(36),fetchImpl:f2.fetchImpl,budget:{requests:3}});
- assert.equal(await code(Store.publishEvent(e2,{id:'slot-b',type:'watchlist',occurredAt:AT,details:{outcome:'ok'},refs:refs(1100,'b'),sources:[]},{stageBudget:60})),'BudgetExceeded');
+ assert.equal(await code(Store.publishEvent(e2,{id:'slot-b',type:'watchlist',occurredAt:AT,details:{outcome:'ok'},refs:refs(1100,'b'),sources:[]},{stageBudget:60})),'budget_exceeded');
  const w3=world();const f3=fakeEndpoint(w3);
  const {env:e3}=createHttpD1Env({endpoint:'https://x.test/c',accountId:'a'.repeat(32),apiToken:'t',databaseId:'b'.repeat(36),fetchImpl:f3.fetchImpl});
  await e3.DB.prepare('SELECT 1').first();f3.log.failWrites=1;
@@ -645,6 +654,37 @@ const code=async p=>{try{await p;return null;}catch(error){return error.code||er
   const h=mk(()=>resp(408,{success:false,errors:[{code:1,message:'x'}]}));
   const error=await attempt(()=>h.env.DB.prepare(LINEAGE).bind('',50).first());
   assert.ok(error);assert.notEqual(error.code,'write_uncertain');assert.equal(h.diagnostics.last.access,'read');assert.equal(h.diagnostics.last.outcome,'read_no_effect');
+ }
+}
+
+// wall-clock opt-out: seconds may be Infinity; quantity budgets and invalid seconds stay refused
+{
+ const file=world();
+ const dummy={endpoint:'https://x.test/c',accountId:'a'.repeat(32),apiToken:'t',databaseId:'b'.repeat(36),fetchImpl:async()=>({ok:true,status:200,json:async()=>({success:true,result:[]})})};
+ assert.throws(()=>createHttpD1Env({...dummy,budget:{seconds:0}}),/budget seconds must be a positive number/);
+ assert.throws(()=>createHttpD1Env({...dummy,budget:{seconds:NaN}}),/budget seconds must be a positive number/);
+ assert.throws(()=>createHttpD1Env({...dummy,budget:{seconds:-1}}),/budget seconds must be a positive number/);
+ assert.throws(()=>createHttpD1Env({...dummy,budget:{requests:Infinity}}),/budget requests must be a positive number/);
+ assert.throws(()=>createHttpD1Env({...dummy,budget:{statements:Infinity}}),/budget statements must be a positive number/);
+ const open=createHttpD1Env({...dummy,budget:{seconds:Infinity}});
+ assert.equal(open.limit.seconds,Infinity);
+ const typed=new BudgetExceeded('seconds',7200,8414);
+ assert.equal(typed.code,'budget_exceeded');assert.equal(typed.name,'BudgetExceeded');assert.equal(typed.what,'seconds');
+ const realNow=Date.now;
+ {
+  const {env,fake}=connect(file,{seconds:Infinity,requests:5});
+  Date.now=()=>realNow()+8*3600*1000;
+  try{await env.DB.prepare('SELECT 1 AS n').first();}finally{Date.now=realNow;}
+  assert.equal(fake.log.requests,1,'an eight-hour wall does not kill when seconds is Infinity');
+ }
+ {
+  const {env,fake}=connect(file,{seconds:1,requests:5});
+  Date.now=()=>realNow()+2000;
+  try{
+   try{await env.DB.prepare('SELECT 1 AS n').first();assert.fail('expected seconds budget');}
+   catch(error){assert.equal(error.code,'budget_exceeded');assert.equal(error.what,'seconds');assert.equal(error.name,'BudgetExceeded');}
+  }finally{Date.now=realNow;}
+  assert.equal(fake.log.requests,0,'the refused request was never sent');
  }
 }
 

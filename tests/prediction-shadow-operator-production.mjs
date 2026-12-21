@@ -255,6 +255,10 @@ function productionWorld() {
 
 {
   assert.equal(P.CORPUS_HTTP_READ_RETRIES, 4);
+  assert.equal(P.CORPUS_BUDGET.seconds, Infinity);
+  assert.equal(P.CORPUS_BUDGET.requests, 20000);
+  assert.equal(P.CORPUS_BUDGET.statements, 250000);
+  assert.ok(Number.isFinite(P.CORPUS_BUDGET.requests) && Number.isFinite(P.CORPUS_BUDGET.statements) && Number.isFinite(P.CORPUS_BUDGET.boundValues) && Number.isFinite(P.CORPUS_BUDGET.requestBytes));
   assert.match(fs.readFileSync('scripts/prediction-shadow-operator-production.mjs', 'utf8'), /retries:\s*CORPUS_HTTP_READ_RETRIES/);
   const world = productionWorld();
   const keys = await P.holderKeys(world.db);
