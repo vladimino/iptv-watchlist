@@ -119,7 +119,7 @@ exec(file, INDEX_DDL);
 {
   const {env} = counting(file);
   assert.equal((await respond(env, {q: 'clint'})).body.reason, 'person_search_index_unbuilt', 'tables without the readiness marker row');
-  exec(file, "INSERT INTO person_search_state (id,state) VALUES (1,'building')");
+  exec(file, "INSERT INTO person_search_state (id,state) VALUES (1,'closed')");
   const building = await respond(env, {q: 'clint'});
   assert.equal(building.body.detail, 'marker_not_open');
   assert.equal((await respond(env, {q: 'tmdb_person:191'})).http, 200, 'identity lookups still work while the index is building');
@@ -273,13 +273,14 @@ exec(file, "UPDATE person_search_state SET state='open'");
   exec(staleFile, `DELETE FROM person_search_term WHERE person_id='${H}' AND kind IN ('gram','token')`);
   assert.deepEqual(ids((await respond(stale.env, {q: 'gil dong'})).body), [], 'a MISSING term is invisible to a search (only the parity report sees it)');
   // index rows of a Person with no record, and of a redirect source, are lag and never a result
-  exec(staleFile, `INSERT INTO person_search_term (kind,term,person_id,name_id,src_mask) VALUES ('name','ghostname','person:ghost',0,1),('gram','gho','person:ghost',0,1),('name','ghostname','${SOURCE}',0,1),('gram','gho','${SOURCE}',0,1);
-    INSERT INTO person_search_sort (person_id,sort_key,unnamed,partial) VALUES ('person:ghost','ghostname',0,0),('${SOURCE}','ghostname',0,0);`);
+  exec(staleFile, `INSERT OR IGNORE INTO person (id,role_id,contract_version,updated_at) VALUES ('person:ghost','ghost',1,'2026-12-21T00:00:00Z');
+    INSERT INTO person_search_term (kind,term,person_id,name_id,src_mask) VALUES ('name','ghostname','person:ghost',0,1),('gram','gho','person:ghost',0,1),('name','ghostname','${SOURCE}',0,1),('gram','gho','${SOURCE}',0,1);
+    INSERT INTO person_search_sort (person_id,sort_key,unnamed,indexed_partial) VALUES ('person:ghost','ghostname',0,0),('${SOURCE}','ghostname',0,0);`);
   const ghosts = await respond(stale.env, {q: 'ghostname'});
   assert.deepEqual(ids(ghosts.body), [], 'a ghost and a redirect source are never results');
   assert.equal(ghosts.body.indexLag, 2);
   // a partial Person (more names than the builder indexes) is reported as such and is never called stale for a name the cut removed
-  exec(staleFile, `UPDATE person_search_sort SET partial=1 WHERE person_id='${Y}'`);
+  exec(staleFile, `UPDATE person_search_sort SET indexed_partial=1 WHERE person_id='${Y}'`);
   exec(staleFile, `INSERT INTO person_search_term (kind,term,person_id,name_id,src_mask) VALUES ('name','cut name',${"'" + Y + "'"},9,8),('gram','cut',${"'" + Y + "'"},9,8)`);
   const partial = await respond(stale.env, {q: 'cut name'});
   assert.equal(partial.body.items[0].indexed, 'partial');

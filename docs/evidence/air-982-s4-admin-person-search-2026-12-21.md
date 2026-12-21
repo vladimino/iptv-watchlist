@@ -19,4 +19,4 @@
 
 ## Open
 
-The physical index names, readiness marker and `partial` flag in `src/person-search-index-access.js` are provisional; S1 adapts that file and the test fixture. Sort rule for Persons named only by an original name and the `src_mask` bits are unspecified in the ADR. The programme-membership display fact is omitted (no snapshot read).
+The seam (`src/person-search-index-access.js`) and the test fixture use S1's staged schema (`migrations/staged/person-search-index.sql`) and the sort rule of `src/domain/person-search-index.js`; the staged migration is not numbered or applied, so on production the index is absent and Admin answers `person_search_index_unbuilt` until the owner-gated steps (S2, S3 backfill, marker `open`). The fixture's row builder is a test double that mirrors S1's builder shape; it does not import it. The programme-membership display fact is omitted (no snapshot read).

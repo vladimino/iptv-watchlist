@@ -168,7 +168,9 @@ console.log('PLANS ' + JSON.stringify(plans));
     });
     walk(dir);
   }
-  assert.deepEqual(importers, [], 'no runtime path names the Person search index yet');
-  for (const file of ['build.mjs', 'scripts/bundle-scope.mjs']) assert.ok(!/person-search-index/.test(fs.readFileSync(file, 'utf8')), file + ' does not scope the builder');
+  // AIR-982 S4: the read-only reader and its one index seam name the tables; the BUILDER (src/domain/person-search-index.js) is still imported by no runtime path.
+  assert.deepEqual(importers, ['src/person-search-index-access.js', 'src/person-search-reader.js'], 'only the S4 read seam and reader name the Person search index');
+  for (const file of importers) assert.ok(!/from '[^']*domain\/person-search-index\.js'/.test(fs.readFileSync(file, 'utf8')), file + ' does not import the builder');
+  for (const file of ['build.mjs', 'scripts/bundle-scope.mjs']) assert.ok(!/person-search-index\.js/.test(fs.readFileSync(file, 'utf8')), file + ' does not scope the builder');
 }
 console.log('person-search-index-schema: ok');

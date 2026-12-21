@@ -19,15 +19,10 @@ export const rows = (file, text) => sql(file, text);
 export const writeEnv = file => ({DB: d1Standin(file)});
 export const q = value => (value == null ? 'NULL' : "'" + String(value).replace(/'/g, "''") + "'");
 
-// The provisional index DDL (the seam's names). `state` is the one-row readiness marker.
-export const INDEX_DDL = `
-CREATE TABLE person_search_term (kind TEXT NOT NULL, term TEXT NOT NULL, person_id TEXT NOT NULL, name_id INTEGER NOT NULL, src_mask INTEGER NOT NULL, PRIMARY KEY (kind, term, person_id, name_id)) STRICT, WITHOUT ROWID;
-CREATE INDEX person_search_term_by_person ON person_search_term (person_id, kind, name_id);
-CREATE TABLE person_search_sort (person_id TEXT PRIMARY KEY, sort_key TEXT NOT NULL, unnamed INTEGER NOT NULL, partial INTEGER NOT NULL DEFAULT 0) STRICT, WITHOUT ROWID;
-CREATE INDEX person_search_sort_order ON person_search_sort (unnamed, sort_key, person_id);
-CREATE TABLE person_search_state (id INTEGER PRIMARY KEY CHECK (id = 1), state TEXT NOT NULL) STRICT;`;
+// The index DDL is S1's staged schema itself (migrations/staged/person-search-index.sql, applied here without its closed marker row). `person_search_state` is the one-row readiness marker.
+export const INDEX_DDL = fs.readFileSync(new URL('../../migrations/staged/person-search-index.sql', import.meta.url), 'utf8').replace(/^INSERT INTO person_search_state.*$/m, '');
 
-const grams = name => { const p = Array.from(name); const out = new Set(); for (let i = 0; i + 3 <= p.length; i += 1) out.add(p.slice(i, i + 3).join('')); return [...out]; };
+const grams = name => { const p = Array.from(name); const out = new Set(); for (let i = 0; i + 3 <= p.length; i += 1) { const g = p.slice(i, i + 3).join(''); if (!g.includes(' ')) out.add(g); } return [...out]; };
 const tokens = name => [...new Set(name.split(' '))].slice(0, 20);
 
 // The fixture builder's unit of one Person: a pure function of its authority read (the same S7 reader the production code uses).
@@ -48,7 +43,7 @@ export async function indexUnit(file, personId, {forceNames = null} = {}) {
 export const unitSql = unit => (unit.delete ? `DELETE FROM person_search_term WHERE person_id=${q(unit.personId)};DELETE FROM person_search_sort WHERE person_id=${q(unit.personId)};`
   : `DELETE FROM person_search_term WHERE person_id=${q(unit.personId)};DELETE FROM person_search_sort WHERE person_id=${q(unit.personId)};`
   + unit.termRows.map(([kind, term, nameId, mask]) => `INSERT INTO person_search_term (kind,term,person_id,name_id,src_mask) VALUES (${q(kind)},${q(term)},${q(unit.personId)},${nameId},${mask});`).join('')
-  + `INSERT INTO person_search_sort (person_id,sort_key,unnamed,partial) VALUES (${q(unit.personId)},${q(unit.sortKey)},${unit.unnamed},${unit.partial});`);
+  + `INSERT INTO person_search_sort (person_id,sort_key,unnamed,indexed_partial) VALUES (${q(unit.personId)},${q(unit.sortKey)},${unit.unnamed},${unit.partial});`);
 export const reindex = async (file, personIds) => { for (const id of personIds) exec(file, unitSql(await indexUnit(file, id))); };
 
 const sourceOf = id => (id.startsWith('person:tmdb') ? 'tmdb' : id.startsWith('person:role') ? 'role' : 'letterboxd');

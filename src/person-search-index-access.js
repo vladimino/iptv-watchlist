@@ -1,12 +1,12 @@
 // AIR-982 S4 (ADR 0270 decisions 3 and 4): the ONE narrow seam between the Person search reader and the Person-owned derived term index.
 //
 // The reader (src/person-search-reader.js) never writes SQL against the index itself: every statement it needs is built here, as {sql, params}, and every row it gets back is
-// normalized here to {pos, personId, nameId, term?, ...}. The physical names below are PROVISIONAL (ADR 0270 decision 3 leaves them and the migration number to S1); when S1 lands
-// with different names this file is the only place that changes, and tests/person-search-index-seam.mjs is the conformance contract the S1 schema must pass:
+// normalized here to {pos, personId, nameId, term?, ...}. The physical names below are those of S1's staged schema (migrations/staged/person-search-index.sql, not yet numbered or applied); a rename there changes only this file,
+// and tests/person-search-index-seam.mjs (run on that schema) is the conformance contract:
 //   term table   (kind, term, person_id, name_id, src_mask)  PRIMARY KEY (kind, term, person_id, name_id), WITHOUT ROWID
 //                kind 'name' (the verified normalized text), 'gram' (trigram candidate), 'token' (word, for queries whose every token is shorter than three characters)
 //   by-person    covering index (person_id, kind, name_id)
-//   sort table   one row per Person: (person_id, sort_key, unnamed, partial)   `partial` = 1 when the Person was `indexed_partial` (more than 64 names)
+//   sort table   one row per Person: (person_id, sort_key, unnamed, indexed_partial)   `partial` here = 1 when the Person was `indexed_partial` (more than 64 names)
 //   sort order   index (unnamed, sort_key, person_id)
 //   readiness    one-row marker of the same derived family: (id = 1, state) where only the reconciler sets state = 'open', on a parity report with no skipped range
 // An absent table, an absent marker row or a marker that is not `open` is the typed state `unbuilt`, never an error and never a fallback to another search path.
@@ -46,9 +46,9 @@ export const PersonSearchIndex = Object.freeze({
   gramPostings: (term, cap) => ({sql: "SELECT person_id FROM " + T.term + " WHERE kind='gram' AND term=? LIMIT ?", params: [term, cap]}),
   tokenPostings: (term, cap) => ({sql: "SELECT person_id FROM " + T.term + " WHERE kind='token' AND term>=? AND term<? LIMIT ?", params: [term, term + TOP, cap]}),
   // alphabetical walk of the sort rows, named first by (sort_key, person_id), then unnamed by person_id (direction reverses within each group)
-  sortNamed: (desc, pos, n) => ({sql: 'SELECT sort_key,person_id,partial FROM ' + T.sort + ' WHERE unnamed=0' + (pos ? ' AND (sort_key,person_id)' + (desc ? '<' : '>') + '(?,?)' : '') + ' ORDER BY sort_key' + (desc ? ' DESC' : '') + ',person_id' + (desc ? ' DESC' : '') + ' LIMIT ?', params: [...(pos || []), n], row: row => ({pos: [row.sort_key, row.person_id], personId: row.person_id, sortKey: row.sort_key, unnamed: 0, partial: Number(row.partial)})}),
-  sortUnnamed: (desc, pos, n) => ({sql: "SELECT person_id,partial FROM " + T.sort + " WHERE unnamed=1 AND sort_key=''" + (pos ? ' AND person_id' + (desc ? '<' : '>') + '?' : '') + ' ORDER BY person_id' + (desc ? ' DESC' : '') + ' LIMIT ?', params: [...(pos || []), n], row: row => ({pos: [row.person_id], personId: row.person_id, sortKey: '', unnamed: 1, partial: Number(row.partial)})}),
+  sortNamed: (desc, pos, n) => ({sql: 'SELECT sort_key,person_id,indexed_partial AS partial FROM ' + T.sort + ' WHERE unnamed=0' + (pos ? ' AND (sort_key,person_id)' + (desc ? '<' : '>') + '(?,?)' : '') + ' ORDER BY sort_key' + (desc ? ' DESC' : '') + ',person_id' + (desc ? ' DESC' : '') + ' LIMIT ?', params: [...(pos || []), n], row: row => ({pos: [row.sort_key, row.person_id], personId: row.person_id, sortKey: row.sort_key, unnamed: 0, partial: Number(row.partial)})}),
+  sortUnnamed: (desc, pos, n) => ({sql: "SELECT person_id,indexed_partial AS partial FROM " + T.sort + " WHERE unnamed=1 AND sort_key=''" + (pos ? ' AND person_id' + (desc ? '<' : '>') + '?' : '') + ' ORDER BY person_id' + (desc ? ' DESC' : '') + ' LIMIT ?', params: [...(pos || []), n], row: row => ({pos: [row.person_id], personId: row.person_id, sortKey: '', unnamed: 1, partial: Number(row.partial)})}),
   // per-candidate probes for a chunk of Persons: the indexed `name` rows (verification text and src_mask) and the sort row
   namesOf: ids => ({sql: 'SELECT person_id,name_id,term,src_mask FROM ' + T.term + ' INDEXED BY ' + T.byPerson + " WHERE person_id IN (" + placeholders(ids) + ") AND kind='name' ORDER BY person_id,name_id", params: ids}),
-  sortOf: ids => ({sql: 'SELECT person_id,sort_key,unnamed,partial FROM ' + T.sort + ' WHERE person_id IN (' + placeholders(ids) + ')', params: ids}),
+  sortOf: ids => ({sql: 'SELECT person_id,sort_key,unnamed,indexed_partial AS partial FROM ' + T.sort + ' WHERE person_id IN (' + placeholders(ids) + ')', params: ids}),
 });
