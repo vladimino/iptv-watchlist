@@ -3,7 +3,7 @@
 //   - reportTick: the terminal tick update and the first-positive pointer in ONE best-effort reporting batch, separate from the effects. A failed batch is an honest partial observation, never recovered from memory.
 //   - sealEpisode: ONE guarded batch. It refuses unless `projection_run.attempt_gen` is the generation it read and no lease is live, freezes the result from the ticks of [lower_gen, closed_through] (unknown stays NULL),
 //     and inserts the next open row at closed_through+1 unless admission is being stopped.
-//   - closeHourlyEpisodeProgress: create-only hourly progress Events from completed UTC hours that had useful work, computed from ticks (no new column, scheduler or flag). Silence on an empty hour. Residual of the close hour stays on the final.
+//   - closeHourlyEpisodeProgress: create-only hourly progress Events from completed UTC hours that had useful work, computed from ticks (no new column, scheduler or flag). Silence on an empty hour. Residual of the close hour stays on the final. EPISODE_DELIVERY_MAX bounds unpublished owed hours of this invocation; an existing create-only id is a replay and does not consume the cap.
 //   - deliverEpisodes: owed warning / error / final Events through `publishEvent` with a witness that marks the delivered column in the same batch; oldest due first, bounded, per-row backoff.
 import {database,many,one} from './film-person-authority.js';
 import {publishEvent} from './event-record-store.js';
@@ -11,7 +11,7 @@ import {readEventAuthority,eventRoute} from './event-authority.js';
 import {episodeProvenance} from './canonical-receipt-measure.js';
 
 export const EPISODE_EVENT_TYPE='catalog_enrichment';
-export const EPISODE_DELIVERY_MAX=8;
+export const EPISODE_DELIVERY_MAX=8; // unpublished owed Events of one invocation (hourly catch-up and owed rows); already-published create-only ids do not consume it
 export const EPISODE_RETRY_MS=3600000;
 const PROJECTION='catalog_enrichment';
 const ISO=/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
@@ -316,8 +316,8 @@ export async function deliverEpisodes(env,{nowMs=Date.now(),limit=EPISODE_DELIVE
 
 // ---- hourly progress (ADR 0268) ----
 // Create-only Events for each completed UTC hour that had useful work, computed from ticks of the open episode and of the latest sealed one.
-// The Event row is the witness: an existing id is never rebuilt. The current hour of an open episode, and the close hour of a sealed one, are residual and stay on the final (or wait until the hour completes).
-// An hour of only idle zeros publishes nothing. No new column, scheduler or flag; the existing reconcile / drain delivery path calls this.
+// The Event row is the witness: an existing id is never rebuilt and does not consume EPISODE_DELIVERY_MAX. The current hour of an open episode, and the close hour of a sealed one, are residual and stay on the final (or wait until the hour completes).
+// An hour of only idle zeros publishes nothing. No new column, scheduler or flag; the existing reconcile / drain delivery path calls this. Catch-up of missed completed hours is bounded per invocation by unpublished owed hours, not by how many hours already exist.
 const HOUR_EPISODES_QUERY="SELECT lower_gen,closed_through,closed_at FROM catalog_enrichment_episode WHERE closed_through IS NULL UNION ALL SELECT lower_gen,closed_through,closed_at FROM catalog_enrichment_episode WHERE lower_gen=(SELECT MAX(lower_gen) FROM catalog_enrichment_episode WHERE closed_through IS NOT NULL)";
 const HOUR_TICKS_QUERY="SELECT attempt_gen,state,counts_json,finished_at FROM catalog_enrichment_tick WHERE attempt_gen>=? AND (? IS NULL OR attempt_gen<=?) AND finished_at IS NOT NULL AND state IN ('finished','stopped')";
 export async function closeHourlyEpisodeProgress(env,{nowMs=Date.now(),limit=EPISODE_DELIVERY_MAX}={}){
@@ -351,13 +351,13 @@ export async function closeHourlyEpisodeProgress(env,{nowMs=Date.now(),limit=EPI
    if(stats.taken>=cap)return stats;
    const hourTicks=byHour.get(hour);
    if(!ticksHaveProgress(hourTicks))continue;
+   let existing=null;
+   try{existing=await one(handle,'SELECT id FROM event_record WHERE id=?',[episodeHourEventId(row.lower_gen,hour)]);}catch{stats.failed++;continue;}
+   if(existing)continue;
    const frozen=freezeHour(hourTicks);
    const input=progressEventInput(row,hour,frozen);
    if(!input)continue;
    stats.taken++;
-   let existing=null;
-   try{existing=await one(handle,'SELECT id FROM event_record WHERE id=?',[input.id]);}catch{stats.failed++;continue;}
-   if(existing){stats.delivered++;continue;}
    let ok=false;
    try{await publishEvent(env,input);ok=true;}
    catch{
