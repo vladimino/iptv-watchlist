@@ -30,6 +30,19 @@ export const ACCEPTED_ALTERNATES={
   token:{canonical:"AND substr(updated_at, 11, 1) = 'T' AND substr(updated_at, 12, 8)",observed:"AND substr(created_at, 11, 1) = 'T' AND substr(updated_at, 12, 8)"},
   reason:'one-token drift in the CHECK of updated_at observed in production on 27 Nov 2026 (docs/evidence/d1-migration/air-603-canonical-producer-chain-drift-2026-11-28.md)'},
 };
+// AIR-990: versions below a window's base are replayed only to reach the base state and are never snapshotted, so they run in ONE sqlite3 session (scratch file, no durability needed: synchronous=OFF, journal in memory) instead of one process and fsync per file.
+// Every version from the base on keeps its own session and snapshot, so the generated reference is byte-identical (the window tests compare it with the committed JSON).
+const stmts=text=>migrationStatements(text).map(sql=>sql+';').join('\n')+'\n';
+const replayTextsBelow=(file,items,base)=>{
+ const below=items.filter(item=>item.version<base);
+ if(below.length)sqlite(file,'PRAGMA synchronous=OFF;\nPRAGMA journal_mode=MEMORY;\nPRAGMA foreign_keys=ON;\n'+below.map(item=>stmts(item.text)).join(''));
+ return items.filter(item=>item.version>=base);
+};
+const replayBelow=(file,root,names,base)=>{
+ const items=names.map(name=>({name,version:Number(name.slice(0,4)),text:fs.readFileSync(path.join(root,'migrations',name),'utf8')}));
+ const rest=replayTextsBelow(file,items,base).map(item=>item.name);
+ return rest;
+};
 export function buildReference(root=ROOT){
  const directory=fs.mkdtempSync(path.join(os.tmpdir(),'air603-reference-'));
  try{
@@ -75,10 +88,9 @@ export function buildV56Reference(root=ROOT){
   const file=path.join(directory,'chain.sqlite');
   const names=fs.readdirSync(path.join(root,'migrations')).filter(name=>/^\d{4}_.*\.sql$/.test(name)&&Number(name.slice(0,4))<=57).sort();
   let previous=null;const data={format:1,window:'v56',baseVersion:56,endVersion:57,base:null,transient:[],acceptedAlternates:Object.fromEntries(Object.entries(V56_ACCEPTED_ALTERNATES).map(([name,{type,hash,canonicalHash,fromVersion,toVersion,reason}])=>[name,{type,hash,canonicalHash,fromVersion,toVersion,reason}])),steps:{}};
-  for(const name of names){
+  for(const name of replayBelow(file,root,names,56)){
    const version=Number(name.slice(0,4));
    sqlite(file,'PRAGMA foreign_keys=ON;\n'+migrationStatements(fs.readFileSync(path.join(root,'migrations',name),'utf8')).map(sql=>sql+';').join('\n')+'\n');
-   if(version<56)continue;
    const now=snapshot(file);
    if(version>56)for(const sql of migrationStatements(fs.readFileSync(path.join(root,'migrations',name),'utf8'))){
     const match=/^CREATE (?:TABLE|INDEX|TRIGGER)(?: IF NOT EXISTS)? "?([A-Za-z0-9_]+)"?/i.exec(sql);
@@ -117,7 +129,7 @@ const alternateHashes=root=>{
  try{
   const file=path.join(directory,'chain.sqlite');
   const out={};
-  for(const {version,text} of driftedMigrationTexts(root,67)){
+  for(const {version,text} of replayTextsBelow(file,driftedMigrationTexts(root,67),58)){
    sqlite(file,'PRAGMA foreign_keys=ON;\n'+migrationStatements(text).map(sql=>sql+';').join('\n')+'\n');
    if(version===58)out.hash=snapshot(file).get(V58_ALTERNATE_TABLE)[2];
    if(version===66&&snapshot(file).get(V58_ALTERNATE_TABLE)[2]!==out.hash)throw new Error('the drifted table changed before 0067');
@@ -135,10 +147,9 @@ export function buildV58Reference(root=ROOT){
   let previous=null;
   const data={format:1,window:'v58',baseVersion:58,endVersion:67,base:null,transient:[],acceptedAlternates:{[V58_ALTERNATE_TABLE]:{type:'table',hash:hashes.hash,derivedHash:hashes.derivedHash,derivedFromVersion:67,fromVersion:58,toVersion:67,
    reason:'AIR-603/AIR-719 one-token drift in the CHECK of updated_at (substr(created_at, 11, 1) for substr(updated_at, 11, 1)), confirmed by a read-only production observation on 6 Dec 2026; prepared, accepted only on an explicit owner decision recorded in the operator'}},steps:{}};
-  for(const name of names){
+  for(const name of replayBelow(file,root,names,58)){
    const version=Number(name.slice(0,4));
    sqlite(file,'PRAGMA foreign_keys=ON;\n'+migrationStatements(fs.readFileSync(path.join(root,'migrations',name),'utf8')).map(sql=>sql+';').join('\n')+'\n');
-   if(version<58)continue;
    const now=snapshot(file);
    if(version>58)for(const sql of migrationStatements(fs.readFileSync(path.join(root,'migrations',name),'utf8'))){
     const match=/^CREATE (?:TABLE|INDEX|TRIGGER)(?: IF NOT EXISTS)? "?([A-Za-z0-9_]+)"?/i.exec(sql);
@@ -168,10 +179,9 @@ export function buildV67Reference(root=ROOT){
   let previous=null;
   const data={format:1,window:'v67',baseVersion:67,endVersion:68,base:null,transient:[],acceptedAlternates:{[V58_ALTERNATE_TABLE]:{type:'table',derivedHash:hashes.derivedHash,fromVersion:67,toVersion:68,
    reason:'the AIR-873 prepared and owner-accepted (decision A, 6 Dec 2026) derived fingerprint of canonical_producer_chain after 0067, carried unchanged over 0068, which does not touch the table; no other object or hash is accepted'}},steps:{}};
-  for(const name of names){
+  for(const name of replayBelow(file,root,names,67)){
    const version=Number(name.slice(0,4));
    sqlite(file,'PRAGMA foreign_keys=ON;\n'+migrationStatements(fs.readFileSync(path.join(root,'migrations',name),'utf8')).map(sql=>sql+';').join('\n')+'\n');
-   if(version<67)continue;
    const now=snapshot(file);
    if(version>67)for(const sql of migrationStatements(fs.readFileSync(path.join(root,'migrations',name),'utf8'))){
     const match=/^CREATE (?:TABLE|INDEX|TRIGGER)(?: IF NOT EXISTS)? "?([A-Za-z0-9_]+)"?/i.exec(sql);
@@ -199,10 +209,9 @@ export function buildV68Reference(root=ROOT){
   let previous=null;
   const data={format:1,window:'v68',baseVersion:68,endVersion:69,base:null,transient:[],acceptedAlternates:{[V58_ALTERNATE_TABLE]:{type:'table',derivedHash:hashes.derivedHash,fromVersion:68,toVersion:69,
    reason:'the AIR-873 prepared and owner-accepted (decision A, 6 Dec 2026) derived fingerprint of canonical_producer_chain after 0067, carried unchanged over 0068 and 0069, which do not touch the table; no other object or hash is accepted'}},steps:{}};
-  for(const name of names){
+  for(const name of replayBelow(file,root,names,68)){
    const version=Number(name.slice(0,4));
    sqlite(file,'PRAGMA foreign_keys=ON;\n'+migrationStatements(fs.readFileSync(path.join(root,'migrations',name),'utf8')).map(sql=>sql+';').join('\n')+'\n');
-   if(version<68)continue;
    const now=snapshot(file);
    if(version>68)for(const sql of migrationStatements(fs.readFileSync(path.join(root,'migrations',name),'utf8'))){
     const match=/^CREATE (?:TABLE|INDEX|TRIGGER)(?: IF NOT EXISTS)? "?([A-Za-z0-9_]+)"?/i.exec(sql);
@@ -232,10 +241,9 @@ export function buildV69Reference(root=ROOT){
   let previous=null;
   const data={format:1,window:'v69',baseVersion:69,endVersion:70,base:null,transient:[],acceptedAlternates:{[V58_ALTERNATE_TABLE]:{type:'table',derivedHash:hashes.derivedHash,fromVersion:69,toVersion:70,
    reason:'the AIR-873 prepared and owner-accepted (decision A, 6 Dec 2026) derived fingerprint of canonical_producer_chain after 0067, carried unchanged over 0068, 0069 and 0070, which do not touch the table; no other object or hash is accepted'}},steps:{}};
-  for(const name of names){
+  for(const name of replayBelow(file,root,names,69)){
    const version=Number(name.slice(0,4));
    sqlite(file,'PRAGMA foreign_keys=ON;\n'+migrationStatements(fs.readFileSync(path.join(root,'migrations',name),'utf8')).map(sql=>sql+';').join('\n')+'\n');
-   if(version<69)continue;
    const now=snapshot(file);
    if(version>69)for(const sql of migrationStatements(fs.readFileSync(path.join(root,'migrations',name),'utf8'))){
     const match=/^CREATE (?:TABLE|INDEX|TRIGGER)(?: IF NOT EXISTS)? "?([A-Za-z0-9_]+)"?/i.exec(sql);
@@ -263,10 +271,9 @@ export function buildV70Reference(root=ROOT){
   let previous=null;
   const data={format:1,window:'v70',baseVersion:70,endVersion:71,base:null,transient:[],acceptedAlternates:{[V58_ALTERNATE_TABLE]:{type:'table',derivedHash:hashes.derivedHash,fromVersion:70,toVersion:71,
    reason:'the AIR-873 prepared and owner-accepted (decision A, 6 Dec 2026) derived fingerprint of canonical_producer_chain after 0067, carried unchanged over 0068, 0069, 0070 and 0071, which do not touch the table; no other object or hash is accepted'}},steps:{}};
-  for(const name of names){
+  for(const name of replayBelow(file,root,names,70)){
    const version=Number(name.slice(0,4));
    sqlite(file,'PRAGMA foreign_keys=ON;\n'+migrationStatements(fs.readFileSync(path.join(root,'migrations',name),'utf8')).map(sql=>sql+';').join('\n')+'\n');
-   if(version<70)continue;
    const now=snapshot(file);
    if(version>70)for(const sql of migrationStatements(fs.readFileSync(path.join(root,'migrations',name),'utf8'))){
     const match=/^CREATE (?:TABLE|INDEX|TRIGGER)(?: IF NOT EXISTS)? "?([A-Za-z0-9_]+)"?/i.exec(sql);
@@ -294,10 +301,9 @@ export function buildV71Reference(root=ROOT){
   let previous=null;
   const data={format:1,window:'v71',baseVersion:71,endVersion:72,base:null,transient:[],acceptedAlternates:{[V58_ALTERNATE_TABLE]:{type:'table',derivedHash:hashes.derivedHash,fromVersion:71,toVersion:72,
    reason:'the AIR-873 prepared and owner-accepted (decision A, 6 Dec 2026) derived fingerprint of canonical_producer_chain after 0067, carried unchanged over 0068, 0069, 0070, 0071 and 0072, which do not touch the table; no other object or hash is accepted'}},steps:{}};
-  for(const name of names){
+  for(const name of replayBelow(file,root,names,71)){
    const version=Number(name.slice(0,4));
    sqlite(file,'PRAGMA foreign_keys=ON;\n'+migrationStatements(fs.readFileSync(path.join(root,'migrations',name),'utf8')).map(sql=>sql+';').join('\n')+'\n');
-   if(version<71)continue;
    const now=snapshot(file);
    if(version>71)for(const sql of migrationStatements(fs.readFileSync(path.join(root,'migrations',name),'utf8'))){
     const match=/^CREATE (?:TABLE|INDEX|TRIGGER)(?: IF NOT EXISTS)? "?([A-Za-z0-9_]+)"?/i.exec(sql);
@@ -326,10 +332,9 @@ export function buildV73Reference(root=ROOT){
   let previous=null;
   const data={format:1,window:'v73',baseVersion:73,endVersion:74,base:null,transient:[],acceptedAlternates:{[V58_ALTERNATE_TABLE]:{type:'table',derivedHash:hashes.derivedHash,fromVersion:73,toVersion:74,
    reason:'the AIR-873 prepared and owner-accepted (decision A, 6 Dec 2026) derived fingerprint of canonical_producer_chain after 0067, carried unchanged over 0068, 0069, 0070, 0071, 0072, 0073 and 0074, which do not touch the table; no other object or hash is accepted'}},steps:{}};
-  for(const name of names){
+  for(const name of replayBelow(file,root,names,73)){
    const version=Number(name.slice(0,4));
    sqlite(file,'PRAGMA foreign_keys=ON;\n'+migrationStatements(fs.readFileSync(path.join(root,'migrations',name),'utf8')).map(sql=>sql+';').join('\n')+'\n');
-   if(version<73)continue;
    const now=snapshot(file);
    if(version>73)for(const sql of migrationStatements(fs.readFileSync(path.join(root,'migrations',name),'utf8'))){
     const match=/^CREATE (?:TABLE|INDEX|TRIGGER)(?: IF NOT EXISTS)? "?([A-Za-z0-9_]+)"?/i.exec(sql);
@@ -358,10 +363,9 @@ export function buildV74Reference(root=ROOT){
   let previous=null;
   const data={format:1,window:'v74',baseVersion:74,endVersion:75,base:null,transient:[],acceptedAlternates:{[V58_ALTERNATE_TABLE]:{type:'table',derivedHash:hashes.derivedHash,fromVersion:74,toVersion:75,
    reason:'the AIR-873 prepared and owner-accepted (decision A, 6 Dec 2026) derived fingerprint of canonical_producer_chain after 0067, carried unchanged over 0068, 0069, 0070, 0071, 0072, 0073, 0074 and 0075, which do not touch the table; no other object or hash is accepted'}},steps:{}};
-  for(const name of names){
+  for(const name of replayBelow(file,root,names,74)){
    const version=Number(name.slice(0,4));
    sqlite(file,'PRAGMA foreign_keys=ON;\n'+migrationStatements(fs.readFileSync(path.join(root,'migrations',name),'utf8')).map(sql=>sql+';').join('\n')+'\n');
-   if(version<74)continue;
    const now=snapshot(file);
    if(version>74)for(const sql of migrationStatements(fs.readFileSync(path.join(root,'migrations',name),'utf8'))){
     const match=/^CREATE (?:TABLE|INDEX|TRIGGER)(?: IF NOT EXISTS)? "?([A-Za-z0-9_]+)"?/i.exec(sql);
@@ -390,10 +394,9 @@ export function buildV75Reference(root=ROOT){
   let previous=null;
   const data={format:1,window:'v75',baseVersion:75,endVersion:76,base:null,transient:[],acceptedAlternates:{[V58_ALTERNATE_TABLE]:{type:'table',derivedHash:hashes.derivedHash,fromVersion:75,toVersion:76,
    reason:'the AIR-873 prepared and owner-accepted (decision A, 6 Dec 2026) derived fingerprint of canonical_producer_chain after 0067, carried unchanged over every later file through 0076, none of which rebuilds the table; no other object or hash is accepted'}},steps:{}};
-  for(const name of names){
+  for(const name of replayBelow(file,root,names,75)){
    const version=Number(name.slice(0,4));
    sqlite(file,'PRAGMA foreign_keys=ON;\n'+migrationStatements(fs.readFileSync(path.join(root,'migrations',name),'utf8')).map(sql=>sql+';').join('\n')+'\n');
-   if(version<75)continue;
    const now=snapshot(file);
    if(version>75)for(const sql of migrationStatements(fs.readFileSync(path.join(root,'migrations',name),'utf8'))){
     const match=/^CREATE (?:TABLE|INDEX|TRIGGER)(?: IF NOT EXISTS)? "?([A-Za-z0-9_]+)"?/i.exec(sql);
@@ -422,10 +425,9 @@ export function buildV76Reference(root=ROOT){
   let previous=null;
   const data={format:1,window:'v76',baseVersion:76,endVersion:77,base:null,transient:[],acceptedAlternates:{[V58_ALTERNATE_TABLE]:{type:'table',derivedHash:hashes.derivedHash,fromVersion:76,toVersion:77,
    reason:'the AIR-873 prepared and owner-accepted (decision A, 6 Dec 2026) derived fingerprint of canonical_producer_chain after 0067, carried unchanged through 0077, which only adds one partial index; no other object or hash is accepted'}},steps:{}};
-  for(const name of names){
+  for(const name of replayBelow(file,root,names,76)){
    const version=Number(name.slice(0,4));
    sqlite(file,'PRAGMA foreign_keys=ON;\n'+migrationStatements(fs.readFileSync(path.join(root,'migrations',name),'utf8')).map(sql=>sql+';').join('\n')+'\n');
-   if(version<76)continue;
    const now=snapshot(file);
    if(version>76)for(const sql of migrationStatements(fs.readFileSync(path.join(root,'migrations',name),'utf8'))){
     const match=/^CREATE (?:TABLE|INDEX|TRIGGER)(?: IF NOT EXISTS)? "?([A-Za-z0-9_]+)"?/i.exec(sql);
@@ -454,10 +456,9 @@ export function buildV77Reference(root=ROOT){
   let previous=null;
   const data={format:1,window:'v77',baseVersion:77,endVersion:78,base:null,transient:[],acceptedAlternates:{[V58_ALTERNATE_TABLE]:{type:'table',derivedHash:hashes.derivedHash,fromVersion:77,toVersion:78,
    reason:'the AIR-873 prepared and owner-accepted (decision A, 6 Dec 2026) derived fingerprint of canonical_producer_chain after 0067, carried unchanged through 0078, which only adds nullable film columns and one expression index; no other object or hash is accepted'}},steps:{}};
-  for(const name of names){
+  for(const name of replayBelow(file,root,names,77)){
    const version=Number(name.slice(0,4));
    sqlite(file,'PRAGMA foreign_keys=ON;\n'+migrationStatements(fs.readFileSync(path.join(root,'migrations',name),'utf8')).map(sql=>sql+';').join('\n')+'\n');
-   if(version<77)continue;
    const now=snapshot(file);
    if(version>77)for(const sql of migrationStatements(fs.readFileSync(path.join(root,'migrations',name),'utf8'))){
     const match=/^CREATE (?:TABLE|INDEX|TRIGGER)(?: IF NOT EXISTS)? "?([A-Za-z0-9_]+)"?/i.exec(sql);
@@ -529,10 +530,9 @@ export function buildV78Reference(root=ROOT){
   let previous=null;
   const data={format:1,window:'v78',baseVersion:78,endVersion:79,base:null,transient:[],acceptedAlternates:{[V58_ALTERNATE_TABLE]:{type:'table',derivedHash:hashes.derivedHash,fromVersion:78,toVersion:79,
    reason:'the AIR-873 prepared and owner-accepted (decision A, 6 Dec 2026) derived fingerprint of canonical_producer_chain after 0067, carried unchanged through 0079, which only adds an empty portrait table, one index and six triggers; no other object or hash is accepted'}},steps:{}};
-  for(const name of names){
+  for(const name of replayBelow(file,root,names,78)){
    const version=Number(name.slice(0,4));
    sqlite(file,'PRAGMA foreign_keys=ON;\n'+migrationStatements(fs.readFileSync(path.join(root,'migrations',name),'utf8')).map(sql=>sql+';').join('\n')+'\n');
-   if(version<78)continue;
    const now=snapshot(file);
    if(version>78)for(const sql of migrationStatements(fs.readFileSync(path.join(root,'migrations',name),'utf8'))){
     const match=/^CREATE (?:TABLE|INDEX|TRIGGER)(?: IF NOT EXISTS)? "?([A-Za-z0-9_]+)"?/i.exec(sql);
@@ -561,10 +561,9 @@ export function buildV79Reference(root=ROOT){
   let previous=null;
   const data={format:1,window:'v79',baseVersion:79,endVersion:80,base:null,transient:[],acceptedAlternates:{[V58_ALTERNATE_TABLE]:{type:'table',derivedHash:hashes.derivedHash,fromVersion:79,toVersion:80,
    reason:'the AIR-873 prepared and owner-accepted (decision A, 6 Dec 2026) derived fingerprint of canonical_producer_chain after 0067, carried unchanged through 0080, which only adds one credit rank index; no other object or hash is accepted'}},steps:{}};
-  for(const name of names){
+  for(const name of replayBelow(file,root,names,79)){
    const version=Number(name.slice(0,4));
    sqlite(file,'PRAGMA foreign_keys=ON;\n'+migrationStatements(fs.readFileSync(path.join(root,'migrations',name),'utf8')).map(sql=>sql+';').join('\n')+'\n');
-   if(version<79)continue;
    const now=snapshot(file);
    if(version>79)for(const sql of migrationStatements(fs.readFileSync(path.join(root,'migrations',name),'utf8'))){
     const match=/^CREATE (?:TABLE|INDEX|TRIGGER)(?: IF NOT EXISTS)? "?([A-Za-z0-9_]+)"?/i.exec(sql);
@@ -593,10 +592,9 @@ export function buildV80Reference(root=ROOT){
   let previous=null;
   const data={format:1,window:'v80',baseVersion:80,endVersion:81,base:null,transient:[],acceptedAlternates:{[V58_ALTERNATE_TABLE]:{type:'table',derivedHash:hashes.derivedHash,fromVersion:80,toVersion:81,
    reason:'the AIR-873 prepared and owner-accepted (decision A, 6 Dec 2026) derived fingerprint of canonical_producer_chain after 0067, carried unchanged through 0081, which only adds one partial index on published_epg_stage; no other object or hash is accepted'}},steps:{}};
-  for(const name of names){
+  for(const name of replayBelow(file,root,names,80)){
    const version=Number(name.slice(0,4));
    sqlite(file,'PRAGMA foreign_keys=ON;\n'+migrationStatements(fs.readFileSync(path.join(root,'migrations',name),'utf8')).map(sql=>sql+';').join('\n')+'\n');
-   if(version<80)continue;
    const now=snapshot(file);
    if(version>80)for(const sql of migrationStatements(fs.readFileSync(path.join(root,'migrations',name),'utf8'))){
     const match=/^CREATE (?:TABLE|INDEX|TRIGGER)(?: IF NOT EXISTS)? "?([A-Za-z0-9_]+)"?/i.exec(sql);
@@ -625,10 +623,9 @@ export function buildV81Reference(root=ROOT){
   let previous=null;
   const data={format:1,window:'v81',baseVersion:81,endVersion:82,base:null,transient:[],acceptedAlternates:{[V58_ALTERNATE_TABLE]:{type:'table',derivedHash:hashes.derivedHash,fromVersion:81,toVersion:82,
    reason:'the AIR-873 prepared and owner-accepted (decision A, 6 Dec 2026) derived fingerprint of canonical_producer_chain after 0067, carried unchanged through 0082, which only adds the Events write-admission carrier (two tables, two triggers); no other object or hash is accepted'}},steps:{}};
-  for(const name of names){
+  for(const name of replayBelow(file,root,names,81)){
    const version=Number(name.slice(0,4));
    sqlite(file,'PRAGMA foreign_keys=ON;\n'+migrationStatements(fs.readFileSync(path.join(root,'migrations',name),'utf8')).map(sql=>sql+';').join('\n')+'\n');
-   if(version<81)continue;
    const now=snapshot(file);
    if(version>81)for(const sql of migrationStatements(fs.readFileSync(path.join(root,'migrations',name),'utf8'))){
     const match=/^CREATE (?:TABLE|INDEX|TRIGGER)(?: IF NOT EXISTS)? "?([A-Za-z0-9_]+)"?/i.exec(sql);
@@ -657,10 +654,9 @@ export function buildV82Reference(root=ROOT){
   let previous=null;
   const data={format:1,window:'v82',baseVersion:82,endVersion:83,base:null,transient:[],acceptedAlternates:{[V58_ALTERNATE_TABLE]:{type:'table',derivedHash:hashes.derivedHash,fromVersion:82,toVersion:83,
    reason:'the AIR-873 prepared and owner-accepted (decision A, 6 Dec 2026) derived fingerprint of canonical_producer_chain after 0067, carried unchanged through 0083, which only widens the upstream_cooldown scope CHECK (rebuild with two triggers) and adds upstream_coordination.resource_isolation; no other object or hash is accepted'}},steps:{}};
-  for(const name of names){
+  for(const name of replayBelow(file,root,names,82)){
    const version=Number(name.slice(0,4));
    sqlite(file,'PRAGMA foreign_keys=ON;\n'+migrationStatements(fs.readFileSync(path.join(root,'migrations',name),'utf8')).map(sql=>sql+';').join('\n')+'\n');
-   if(version<82)continue;
    const now=snapshot(file);
    if(version>82)for(const sql of migrationStatements(fs.readFileSync(path.join(root,'migrations',name),'utf8'))){
     const match=/^CREATE (?:TABLE|INDEX|TRIGGER)(?: IF NOT EXISTS)? "?([A-Za-z0-9_]+)"?/i.exec(sql);
@@ -689,10 +685,9 @@ export function buildV83Reference(root=ROOT){
   let previous=null;
   const data={format:1,window:'v83',baseVersion:83,endVersion:86,base:null,transient:[],acceptedAlternates:{[V58_ALTERNATE_TABLE]:{type:'table',derivedHash:hashes.derivedHash,fromVersion:83,toVersion:86,
    reason:'the AIR-873 prepared and owner-accepted (decision A, 6 Dec 2026) derived fingerprint of canonical_producer_chain after 0067, carried unchanged through 0086, which adds the empty P8 witness and decision-history tables and rebuilds prediction_recovery_intent; no other object or hash is accepted'}},steps:{}};
-  for(const name of names){
+  for(const name of replayBelow(file,root,names,83)){
    const version=Number(name.slice(0,4));
    sqlite(file,'PRAGMA foreign_keys=ON;\n'+migrationStatements(fs.readFileSync(path.join(root,'migrations',name),'utf8')).map(sql=>sql+';').join('\n')+'\n');
-   if(version<83)continue;
    const now=snapshot(file);
    if(version>83)for(const sql of migrationStatements(fs.readFileSync(path.join(root,'migrations',name),'utf8'))){
     const match=/^CREATE (?:TABLE|INDEX|TRIGGER)(?: IF NOT EXISTS)? "?([A-Za-z0-9_]+)"?/i.exec(sql);
@@ -721,10 +716,9 @@ export function buildV86Reference(root=ROOT){
   let previous=null;
   const data={format:1,window:'v86',baseVersion:86,endVersion:87,base:null,transient:[],acceptedAlternates:{[V58_ALTERNATE_TABLE]:{type:'table',derivedHash:hashes.derivedHash,fromVersion:86,toVersion:87,
    reason:'the AIR-873 prepared and owner-accepted (decision A, 6 Dec 2026) derived fingerprint of canonical_producer_chain after 0067, carried unchanged through 0087, which drops the empty 0057 event_publication split and the three unused pub_mode columns; no other object or hash is accepted'}},steps:{}};
-  for(const name of names){
+  for(const name of replayBelow(file,root,names,86)){
    const version=Number(name.slice(0,4));
    sqlite(file,'PRAGMA foreign_keys=ON;\n'+migrationStatements(fs.readFileSync(path.join(root,'migrations',name),'utf8')).map(sql=>sql+';').join('\n')+'\n');
-   if(version<86)continue;
    const now=snapshot(file);
    if(version>86)for(const sql of migrationStatements(fs.readFileSync(path.join(root,'migrations',name),'utf8'))){
     const match=/^CREATE (?:TABLE|INDEX|TRIGGER)(?: IF NOT EXISTS)? "?([A-Za-z0-9_]+)"?/i.exec(sql);
@@ -753,10 +747,9 @@ export function buildV87Reference(root=ROOT){
   let previous=null;
   const data={format:1,window:'v87',baseVersion:87,endVersion:88,base:null,transient:[],acceptedAlternates:{[V58_ALTERNATE_TABLE]:{type:'table',derivedHash:hashes.derivedHash,fromVersion:87,toVersion:88,
    reason:'the AIR-873 prepared and owner-accepted (decision A, 6 Dec 2026) derived fingerprint of canonical_producer_chain after 0067, carried unchanged through 0088, which adds the inert Catalog Enrichment episode objects; no other object or hash is accepted'}},steps:{}};
-  for(const name of names){
+  for(const name of replayBelow(file,root,names,87)){
    const version=Number(name.slice(0,4));
    sqlite(file,'PRAGMA foreign_keys=ON;\n'+migrationStatements(fs.readFileSync(path.join(root,'migrations',name),'utf8')).map(sql=>sql+';').join('\n')+'\n');
-   if(version<87)continue;
    const now=snapshot(file);
    if(version>87)for(const sql of migrationStatements(fs.readFileSync(path.join(root,'migrations',name),'utf8'))){
     const match=/^CREATE (?:TABLE|INDEX|TRIGGER)(?: IF NOT EXISTS)? "?([A-Za-z0-9_]+)"?/i.exec(sql);
@@ -786,10 +779,9 @@ export function buildV88Reference(root=ROOT){
   let previous=null;
   const data={format:1,window:'v88',baseVersion:88,endVersion:89,base:null,transient:[],acceptedAlternates:{[V58_ALTERNATE_TABLE]:{type:'table',derivedHash:hashes.derivedHash,fromVersion:88,toVersion:89,
    reason:'the AIR-873 prepared and owner-accepted (decision A, 6 Dec 2026) derived fingerprint of canonical_producer_chain after 0067, carried unchanged through 0089, which adds nullable personal_sync_run.working_json; no other object or hash is accepted'}},steps:{}};
-  for(const name of names){
+  for(const name of replayBelow(file,root,names,88)){
    const version=Number(name.slice(0,4));
    sqlite(file,'PRAGMA foreign_keys=ON;\n'+migrationStatements(fs.readFileSync(path.join(root,'migrations',name),'utf8')).map(sql=>sql+';').join('\n')+'\n');
-   if(version<88)continue;
    const now=snapshot(file);
    if(version>88)for(const sql of migrationStatements(fs.readFileSync(path.join(root,'migrations',name),'utf8'))){
     const match=/^CREATE (?:TABLE|INDEX|TRIGGER)(?: IF NOT EXISTS)? "?([A-Za-z0-9_]+)"?/i.exec(sql);
@@ -818,10 +810,9 @@ export function buildV89Reference(root=ROOT){
   let previous=null;
   const data={format:1,window:'v89',baseVersion:89,endVersion:90,base:null,transient:[],acceptedAlternates:{[V58_ALTERNATE_TABLE]:{type:'table',derivedHash:hashes.derivedHash,fromVersion:89,toVersion:90,
    reason:'the AIR-873 prepared and owner-accepted (decision A, 6 Dec 2026) derived fingerprint of canonical_producer_chain after 0067, carried unchanged through 0090, which adds empty personal_import_chunk_candidates; no other object or hash is accepted'}},steps:{}};
-  for(const name of names){
+  for(const name of replayBelow(file,root,names,89)){
    const version=Number(name.slice(0,4));
    sqlite(file,'PRAGMA foreign_keys=ON;\n'+migrationStatements(fs.readFileSync(path.join(root,'migrations',name),'utf8')).map(sql=>sql+';').join('\n')+'\n');
-   if(version<89)continue;
    const now=snapshot(file);
    if(version>89)for(const sql of migrationStatements(fs.readFileSync(path.join(root,'migrations',name),'utf8'))){
     const match=/^CREATE (?:TABLE|INDEX|TRIGGER)(?: IF NOT EXISTS)? "?([A-Za-z0-9_]+)"?/i.exec(sql);
@@ -850,10 +841,9 @@ export function buildV90Reference(root=ROOT){
   let previous=null;
   const data={format:1,window:'v90',baseVersion:90,endVersion:91,base:null,transient:[],acceptedAlternates:{[V58_ALTERNATE_TABLE]:{type:'table',derivedHash:hashes.derivedHash,fromVersion:90,toVersion:91,
    reason:'the AIR-873 prepared and owner-accepted (decision A, 6 Dec 2026) derived fingerprint of canonical_producer_chain after 0067, carried unchanged through 0091, which adds nullable published_epg_generation.discovery_replayed_at; no other object or hash is accepted'}},steps:{}};
-  for(const name of names){
+  for(const name of replayBelow(file,root,names,90)){
    const version=Number(name.slice(0,4));
    sqlite(file,'PRAGMA foreign_keys=ON;\n'+migrationStatements(fs.readFileSync(path.join(root,'migrations',name),'utf8')).map(sql=>sql+';').join('\n')+'\n');
-   if(version<90)continue;
    const now=snapshot(file);
    if(version>90)for(const sql of migrationStatements(fs.readFileSync(path.join(root,'migrations',name),'utf8'))){
     const match=/^CREATE (?:TABLE|INDEX|TRIGGER)(?: IF NOT EXISTS)? "?([A-Za-z0-9_]+)"?/i.exec(sql);

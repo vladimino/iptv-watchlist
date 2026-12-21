@@ -106,7 +106,7 @@ export const sourcePinOf=(identity,mappingDigest,comparison=null)=>({loaderVersi
 function pinOf(pin){
  if(!plain(pin)||!plain(pin.identity)||typeof pin.mappingDigest!=='string'||!pin.mappingDigest||typeof pin.readMappingDigest!=='function'||typeof pin.comparison!=='string'||!pin.comparison)throw new LoaderError('pin_required','identity, mappingDigest, readMappingDigest and comparison');
  if(pin.identity.loaderVersion!==LOADER_VERSION||!plain(pin.identity.authority)||!plain(pin.identity.counts)||!plain(pin.identity.recovery))throw new LoaderError('pin_invalid','identity shape');
- return {identity:pin.identity,mappingDigest:pin.mappingDigest,readMappingDigest:pin.readMappingDigest,comparison:pin.comparison,digest:inventoryDigestOf(pin.identity,pin.mappingDigest,pin.comparison)};
+ return {identity:pin.identity,mappingDigest:pin.mappingDigest,readMappingDigest:pin.readMappingDigest,comparison:pin.comparison,digest:inventoryDigestOf(pin.identity,pin.mappingDigest,pin.comparison),mappingStartObserved:pin.mappingStartObserved===true};
 }
 // what moved between the pin and now
 async function observe(ctx){
@@ -655,12 +655,13 @@ const queueAgg=work=>db=>many(work,db,'SELECT count(*) AS n, min(seq) AS minSeq,
 const authorityNow=(work,db)=>many(work,db,'SELECT mode, generation, queue_generation AS queueGeneration FROM prediction_domain_authority WHERE id=1');
 export async function loadControlState({db,resolve,limits={},pin=null}){
  const lim=normalizeLimits(limits),work=newWork();
- // control state is a PINNED inventory taken under the SAME pin as the holder inventory: the identity (queue generation, authority, recovery revision) and the mapping observation (digest and its re-read) are mandatory
- // and the mapping is compared at the start and the end of the read
+ // control state is a PINNED inventory taken under the SAME pin as the holder inventory: the identity (queue generation, authority, recovery revision) and the mapping observation (digest and its re-read) are mandatory.
+ // After a successful pin remint (`mappingStartObserved`) the start check is that observation; otherwise the mapping is reminted at the start. The close remint always runs.
  const pinned=pinOf(pin),identity=pinned.identity;
  // digest inequality is `mapping_moved`; a throw from the re-read is `mapping_read_failed`, never movement
  const mappingNow=async()=>{try{return String(await pinned.readMappingDigest())!==pinned.mappingDigest?'mapping_moved':null;}catch{return 'mapping_read_failed';}};
- const startProblem=await mappingNow();
+ // a successful inventory pin already reminted; that observation is the start mapping check. Do not remint again here. The close remint still runs.
+ const startProblem=pinned.mappingStartObserved?null:await mappingNow();
  const accounting={mappingDigest:pinned.mappingDigest,queueDecodes:0,queueChunks:0,queueBytes:0,queueGeneration:null,retryRecords:0,recoveryRevision:null,intentRows:0,intentPages:0,cohortRows:0,statements:0,sqlBytes:0,controlBytes:0,problems:[],notInventoried:[...NOT_INVENTORIED]};
  const out={retry:null,recovery:null,accounting};
  if(startProblem){accounting.problems.push(startProblem);return out;}

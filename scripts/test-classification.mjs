@@ -1091,6 +1091,9 @@ export const FILES={
  "catalog-enrichment-due-head.mjs": {
   "suite": "core"
  },
+ "catalog-enrichment-signal-scan.mjs": {
+  "suite": "core"
+ },
  "catalog-enrichment-catchup-marked-preference.mjs": {
   "suite": "core"
  },
@@ -2254,6 +2257,15 @@ export const FILES={
   "note": "Representative W2 setup/batch/readback smoke of the wiring over the sqlite D1 stand-in behind a fake provider transport. Offline only; fixture tables are a labelled subset, not the production schema."
  },
  "migration-0060-film-search-index.mjs": {
+  "suite": "core"
+ },
+ "person-search-index-builder.mjs": {
+  "suite": "core"
+ },
+ "person-search-index-schema.mjs": {
+  "suite": "core"
+ },
+ "person-search-index-unit-batch.mjs": {
   "suite": "core"
  },
  "film-search-index-writer.mjs": {
