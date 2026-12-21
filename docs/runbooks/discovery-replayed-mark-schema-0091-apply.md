@@ -1,6 +1,6 @@
-# Discovery replayed-mark schema, migration 0091: numbered 21 Dec 2026, not applied (AIR-976)
+# Discovery replayed-mark schema, migration 0091: applied 21 Dec 2026 (AIR-976)
 
-**Status:** the Product Owner assigned 0091 on 21 Dec 2026 ([assignment](https://github.com/vladimino/iptv-watchlist/pull/1790#issuecomment-7912193706)). This page is the apply plan only. **The file is not applied.** Assignment, merge and deploy are not an apply GO. A deploy does not apply it. This page authorizes no production write, no backfill, no EPG, Discovery or Predictions run, no lease reset, no flag, Task, Access or cutover. The present schema state is read live before any apply.
+**Status:** the Product Owner assigned 0091 on 21 Dec 2026 ([assignment](https://github.com/vladimino/iptv-watchlist/pull/1790#issuecomment-7912193706)). **The file was applied once on 21 Dec 2026 at 14:05 UTC (v90 to v91). Do not re-apply.** See the [evidence](../evidence/d1-migration/air-976-0091-apply-2026-12-21.md). The rest of this page is the historical apply plan. This page authorizes no production write, no backfill, no EPG, Discovery or Predictions run, no lease reset, no flag, Task, Access or cutover. The present schema state is read live before any apply.
 
 Work item: [AIR-976](https://trello.com/c/BNpy4TFL). Contract: [ADR 0267](../adr/0267-finds-keep-the-last-replayed-discovery-slots-until-the-pinned-run-replays.md), Accepted (option A); code delivered in [PR 1790](https://github.com/vladimino/iptv-watchlist/pull/1790). Predecessor: migration 0090 (`personal_import_chunk_candidates`), applied to production D1 and independently confirmed. The Controller re-reads the live predecessor in the same session as any apply.
 
