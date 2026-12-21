@@ -10,7 +10,22 @@ function discoveryUserReadRefusal(error){
 // They are not a generation-copy 409, not a mirror fallback (ADR 0177 does not degrade Finds/view) and must not fall through to the outer `route_error` 502.
 function publishedEpgUserReadRefusal(error){
  if(error?.code==='published_epg_fence')return json({error:'published_epg_fence',retry:true},409);
- if(error?.code==='published_epg_unavailable')return json({error:'The catalog is not readable right now',code:error.code},503,{'Retry-After':'1'});
+ if(error?.code==='published_epg_unavailable'){
+  // AIR-993: the refusal names the class of its cause (fixed vocabulary, never a message), so a 503 is attributable without a repro.
+  try{
+   let cause=error.cause,depth=0,klass=error.cause?'other':'none';
+   while(cause&&depth++<4){
+    const text=String(cause?.message??cause);
+    if(/overloaded|too many requests|queued for too long/i.test(text)){klass='d1_overloaded';break;}
+    if(/timed? ?out|timeout|exceeded.*(time|limit)/i.test(text)){klass='timeout';break;}
+    if(/network connection lost|connection (lost|reset|closed)/i.test(text)){klass='connection';break;}
+    if(/no such (table|column)|syntax error|SQLITE_ERROR/i.test(text)){klass='structural';break;}
+    cause=cause.cause;
+   }
+   console.log(JSON.stringify({event:'published_epg_refusal_cause',class:klass,temporary:error.temporary===true}));
+  }catch{/* a log line is never part of the answer */}
+  return json({error:'The catalog is not readable right now',code:error.code},503,{'Retry-After':'1'});
+ }
  return null;
 }
 function ratingsViewUserReadRefusal(error){
