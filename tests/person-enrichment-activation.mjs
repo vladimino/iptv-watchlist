@@ -43,6 +43,8 @@ const isScopeInsert=statements=>/INSERT INTO catalog_enrichment_scope/.test(stat
 const isPage=statements=>/INSERT INTO enrichment_signal/.test(statements[0]?.text||'')||/UPDATE catalog_enrichment_scope SET bootstrap_cursor/.test(statements.at(-1)?.text||'');
 const controlRow=file=>rows(file,'SELECT state,generation,revision,updated_by FROM catalog_enrichment_control')[0]||null;
 const personScope=file=>rows(file,"SELECT scope,activated,enabled,cutoff_at,bootstrap_state,revision FROM catalog_enrichment_scope WHERE scope='person'")[0]||null;
+const leaseRow=file=>rows(file,"SELECT projection,lease_id,lease_until FROM projection_run WHERE projection='catalog_enrichment'")[0]||null;
+const LIVE_LEASE="INSERT INTO projection_run (projection,lease_id,lease_until,started_at) VALUES ('catalog_enrichment','lease-live-p001','2026-12-21T10:04:00.000Z','2026-12-21T09:59:00.000Z')";
 
 {
  const {file,env}=world();
@@ -90,11 +92,26 @@ const refused=async(label,{file,env},expected,over={})=>{
 }
 {
  const w=world();
- sql(w.file,"INSERT INTO projection_run (projection,lease_id,lease_until,started_at) VALUES ('catalog_enrichment','lease-live-p001','2026-12-21T10:04:00.000Z','2026-12-21T09:59:00.000Z')");
- const out=await refused('a live lease',w,['lease_held']);
- assert.deepEqual(out.facts.lease,{until:'2026-12-21T10:04:00.000Z'});
- sql(w.file,"UPDATE projection_run SET lease_until='2026-12-21T09:00:00.000Z' WHERE projection='catalog_enrichment'");
- assert.equal((await A.personActivationPreflight(w.env,{now:T})).ok,true,'an expired lease does not block');
+ sql(w.file,LIVE_LEASE);
+ const pre=await A.personActivationPreflight(w.env,{now:T});
+ assert.equal(pre.ok,true,'a live Film drain lease is not a preflight refusal');
+ assert.deepEqual(pre.facts.lease,{until:'2026-12-21T10:04:00.000Z'});
+ assert.equal(pre.problems.includes('lease_held'),false);
+ const leaseBefore=leaseRow(w.file);
+ const out=await A.activatePerson(w.env,op({pageSize:40}));
+ assert.equal(out.outcome,'activated',JSON.stringify(out.problems||out));
+ assert.deepEqual(out.effects,{scopeInserted:true,bootstrapRows:100,bootstrapPages:3});
+ assert.deepEqual(leaseRow(w.file),leaseBefore,'the Film drain lease is neither stolen nor released');
+ assert.equal(controlRow(w.file).state,'active');
+ assert.ok(controlRow(w.file).generation>1,'scope insert fences the previous Film drain generation without taking the lease');
+ assert.equal(controlRow(w.file).updated_by,'seed:film');
+}
+{
+ const w=world();
+ sql(w.file,"INSERT INTO projection_run (projection,lease_id,lease_until,started_at) VALUES ('catalog_enrichment','lease-expired-p001','2026-12-21T09:00:00.000Z','2026-12-21T08:55:00.000Z')");
+ const pre=await A.personActivationPreflight(w.env,{now:T});
+ assert.equal(pre.ok,true,'an expired lease does not block');
+ assert.equal(pre.facts.lease,null);
 }
 {
  const w=world();
@@ -173,8 +190,20 @@ const refused=async(label,{file,env},expected,over={})=>{
 {
  const {file}=world();
  const {env}=interleaved(file,{before:async(statements)=>{if(isScopeInsert(statements))sql(file,"INSERT INTO projection_run (projection,lease_id,lease_until,started_at) VALUES ('catalog_enrichment','lease-live-p002','2026-12-21T10:04:00.000Z','2026-12-21T09:59:00.000Z')");}});
- const out=await A.activatePerson(env,op());
- assert.deepEqual([out.outcome,out.problems],['refused',['scope_not_written']]);
+ const out=await A.activatePerson(env,op({pageSize:40}));
+ assert.equal(out.outcome,'activated','a Film drain lease appearing at insert does not refuse the person scope');
+ assert.deepEqual(out.effects,{scopeInserted:true,bootstrapRows:100,bootstrapPages:3});
+ assert.deepEqual(leaseRow(file),{projection:'catalog_enrichment',lease_id:'lease-live-p002',lease_until:'2026-12-21T10:04:00.000Z'},'the Film drain lease is left in place');
+}
+{
+ const {file}=world();
+ sql(file,LIVE_LEASE);
+ let pages=0;
+ const {env}=interleaved(file,{after:async(statements)=>{if(isPage(statements)&&++pages===1)sql(file,"UPDATE projection_run SET lease_until='2026-12-21T10:08:00.000Z' WHERE projection='catalog_enrichment'");}});
+ const out=await A.activatePerson(env,op({pageSize:40}));
+ assert.equal(out.outcome,'activated','a Film drain renewing its lease between bootstrap pages does not stop Person bootstrap');
+ assert.deepEqual(out.effects,{scopeInserted:true,bootstrapRows:100,bootstrapPages:3});
+ assert.deepEqual(leaseRow(file),{projection:'catalog_enrichment',lease_id:'lease-live-p001',lease_until:'2026-12-21T10:08:00.000Z'},'the operator does not steal a renewed Film drain lease');
 }
 {
  const {file}=world();

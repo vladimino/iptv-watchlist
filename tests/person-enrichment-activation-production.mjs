@@ -33,6 +33,8 @@ const A=(...a)=>['node','x',...a];
 const act=(over={})=>({by:'operator:AIR-765',go:GO,operatorSha256:SHA,...over});
 const stopped=async(promise,reason)=>{try{await promise;}catch(error){assert.equal(error.reason,reason,String(error.reason));return error;}assert.fail('expected '+reason);};
 const controlRow=file=>rows(file,'SELECT state,generation,revision,updated_by FROM catalog_enrichment_control')[0]||null;
+const leaseRow=file=>rows(file,"SELECT projection,lease_id,lease_until FROM projection_run WHERE projection='catalog_enrichment'")[0]||null;
+const LIVE_LEASE="INSERT INTO projection_run (projection,lease_id,lease_until,started_at) VALUES ('catalog_enrichment','lease-live-p001','2026-12-21T10:04:00.000Z','2026-12-21T09:59:00.000Z')";
 const snapshot=file=>JSON.stringify([rows(file,'SELECT * FROM catalog_enrichment_scope ORDER BY scope'),rows(file,'SELECT state,updated_by FROM catalog_enrichment_control'),rows(file,"SELECT subject,state FROM enrichment_signal WHERE kind='person_admitted' ORDER BY subject")]);
 
 {
@@ -87,6 +89,19 @@ const snapshot=file=>JSON.stringify([rows(file,'SELECT * FROM catalog_enrichment
  const legacy=world({canonical:false});
  const notCanon=await Op.execute('status',{binding:legacy.db,now:NOW,params:{}});
  assert.ok(notCanon.problems.includes('person_authority_not_canonical'));
+}
+{
+ const {file,db}=world();
+ sql(file,LIVE_LEASE);
+ const status=await Op.execute('status',{binding:db,now:NOW,params:{}});
+ assert.equal(status.decision,'ready','a live Film drain lease is not a blocked --status');
+ assert.deepEqual(status.facts.lease,{until:'2026-12-21T10:04:00.000Z'});
+ assert.equal(status.problems.includes('lease_held'),false);
+ const leaseBefore=leaseRow(file);
+ const out=await Op.execute('activate',{binding:db,now:NOW,ctx:{track(){}},params:act()});
+ assert.equal(out.outcome,'activated');
+ assert.deepEqual(leaseRow(file),leaseBefore,'--activate does not steal or release the Film drain lease');
+ assert.equal(controlRow(file).state,'active');
 }
 
 {
@@ -230,6 +245,20 @@ const production=(argv,file,options={})=>{const mock=rest(file,options);return O
  const again=await production(ARGV(),file);
  assert.deepEqual([again.exit,again.result.outcome,again.result.writeState],[0,'noop','none']);
  assert.equal(again.calls.some(c=>c.body&&JSON.parse(c.body).batch),false);
+}
+{
+ const {file}=world();
+ sql(file,LIVE_LEASE);
+ const leaseBefore=leaseRow(file);
+ const out=await production(ARGV(),file);
+ assert.equal(out.exit,0,JSON.stringify(out.result));
+ assert.equal(out.result.outcome,'activated');
+ assert.deepEqual(leaseRow(file),leaseBefore,'the REST --activate path leaves the Film drain lease untouched');
+ const posts=out.calls.filter(c=>c.method==='POST'&&c.body).map(c=>JSON.parse(c.body));
+ const batches=posts.filter(p=>p.batch);
+ for(const batch of batches)for(const item of batch.batch){
+  assert.equal(/projection_run/.test(item.sql),false,'operator SQL never names projection_run');
+ }
 }
 {
  const {file}=world();

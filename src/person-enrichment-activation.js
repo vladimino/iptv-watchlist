@@ -3,13 +3,16 @@
 // is not reachable from any route, flag or Scheduled Task, and it starts no production instance of its own.
 //   - FAIL CLOSED: `personActivationPreflight` is read-only. It refuses on an incomplete Person Enrichment schema (the
 //     person tables, emitters and the portrait source table), a Film/Person authority that is not actually `open`, a
-//     Canonical Person authority that is not `canonical`, a live drainer lease, a control row that is not `active`, and
-//     a person scope row that is not this operator's interrupted activation. Other Film scopes may already exist. A
-//     malformed input (impossible calendar instant, a missing GO link, a combined actor longer than the column) refuses
-//     before the database is read. There is no cutoff: every Person row is eligible.
-//   - THE APPROVED ENVELOPE (scope revision, Film/Person generation, Canonical Person generation, no live lease, control
-//     still `active`) is read once and asserted INSIDE every write that makes the activation true: the person-scope
-//     insert and every bootstrap page. A change at any boundary applies nothing and is reported, never adopted.
+//     Canonical Person authority that is not `canonical`, a control row that is not `active`, and a person scope row
+//     that is not this operator's interrupted activation. Other Film scopes may already exist. A live Catalog Enrichment
+//     Film drain lease is observed (`facts.lease`) and is not a refusal: person-scope insert and bootstrap proceed while
+//     control is `active`. This operator never takes, renews or releases that lease. A malformed input (impossible
+//     calendar instant, a missing GO link, a combined actor longer than the column) refuses before the database is
+//     read. There is no cutoff: every Person row is eligible.
+//   - THE APPROVED ENVELOPE (scope revision, Film/Person generation, Canonical Person generation, control still
+//     `active`) is read once and asserted INSIDE every write that makes the activation true: the person-scope insert
+//     and every bootstrap page. A change at any boundary applies nothing and is reported, never adopted. A live Film
+//     drain lease is not part of the envelope.
 //   - ORDER (no gap): (1) person scope row (live emitters on); (2) bootstrap of existing `person` rows into
 //     `person_admitted` with cause `bootstrap`; (3) the wake of already-runnable work; (4) readback. The shared control
 //     stays `active` (Film enrichment already runs); this operator never flips inactive→active and never pauses.
@@ -66,8 +69,9 @@ function validInput({by,at,goReference}){
 const scopeView=row=>({scope:row.scope,activated:Number(row.activated),enabled:Number(row.enabled),cutoffAt:row.cutoff_at??null,bootstrapState:row.bootstrap_state,revision:Number(row.revision)});
 const SCOPE_SQL='SELECT scope,activated,enabled,cutoff_at,bootstrap_state,bootstrap_cursor,revision,updated_at FROM catalog_enrichment_scope ORDER BY scope';
 const PERSON_SCOPE_SQL="SELECT scope,activated,enabled,cutoff_at,bootstrap_state,bootstrap_cursor,revision,updated_at FROM catalog_enrichment_scope WHERE scope='person'";
-// authority open at the generation read; Canonical Person canonical at its generation; no live drainer lease. Parameters: filmPerson generation, person generation, at.
-const READINESS=`EXISTS (SELECT 1 FROM film_person_authority WHERE id=1 AND mode='d1' AND cutover='open' AND generation=?) AND EXISTS (SELECT 1 FROM canonical_person_authority WHERE id=1 AND mode='canonical' AND generation=?) AND NOT EXISTS (SELECT 1 FROM projection_run WHERE projection='${LEASE_PROJECTION}' AND lease_id IS NOT NULL AND lease_until>?)`;
+// authority open at the generation read; Canonical Person canonical at its generation. A live Film drain lease is not a
+// write fence: insert and bootstrap must succeed while the shared control is `active`. Parameters: filmPerson generation, person generation.
+const READINESS=`EXISTS (SELECT 1 FROM film_person_authority WHERE id=1 AND mode='d1' AND cutover='open' AND generation=?) AND EXISTS (SELECT 1 FROM canonical_person_authority WHERE id=1 AND mode='canonical' AND generation=?)`;
 const INSERT_SCOPE=`INSERT INTO catalog_enrichment_scope (scope,activated,enabled,cutoff_at,bootstrap_state,bootstrap_cursor,revision,updated_at) SELECT 'person',1,1,NULL,'none',NULL,1,? WHERE ${READINESS} AND EXISTS (SELECT 1 FROM catalog_enrichment_control WHERE id=1 AND state='active' AND revision=?) AND NOT EXISTS (SELECT 1 FROM catalog_enrichment_scope WHERE scope='person')`;
 
 export async function personActivationPreflight(env,{now=new Date().toISOString()}={}){
@@ -95,7 +99,6 @@ export async function personActivationPreflight(env,{now=new Date().toISOString(
   }catch{facts.personAuthority={mode:'unreadable',generation:null};problems.push('person_authority_not_canonical');}
   const lease=await one(handle,'SELECT lease_id,lease_until FROM projection_run WHERE projection=?',[LEASE_PROJECTION]);
   facts.lease=lease?.lease_id&&lease.lease_until&&lease.lease_until>now?{until:lease.lease_until}:null;
-  if(facts.lease)problems.push('lease_held');
   const control=await readControl(env);
   facts.control={state:control.state,present:control.present,generation:control.generation,revision:control.revision};
   const scopes=await many(handle,SCOPE_SQL);
@@ -194,7 +197,7 @@ export async function activatePerson(env,{by,at,goReference,maxPages=BOOTSTRAP_M
 
  if(!preflight.facts.resume){
   let sendError=null;
-  try{await handle.batch([handle.prepare(INSERT_SCOPE).bind(at,filmPersonGeneration,personGeneration,at,before.revision)]);}catch(error){sendError=error;}
+  try{await handle.batch([handle.prepare(INSERT_SCOPE).bind(at,filmPersonGeneration,personGeneration,before.revision)]);}catch(error){sendError=error;}
   let own;
   try{own=await readPersonScope(env);}catch{return {outcome:'uncertain',effects:{...effects,scopeInserted:'unknown'},reason:'scope_outcome_unknown'};}
   if(!own){
@@ -211,7 +214,7 @@ export async function activatePerson(env,{by,at,goReference,maxPages=BOOTSTRAP_M
  }
 
  const pin={revision:approvedRevision};
- const extra={sql:READINESS,params:[filmPersonGeneration,personGeneration,at]};
+ const extra={sql:READINESS,params:[filmPersonGeneration,personGeneration]};
  const bootstrap=await runPersonBootstrap(env,{at,pageSize,maxPages,pin,extra});
  effects.bootstrapRows=bootstrap.rows;
  effects.bootstrapPages=bootstrap.committed;
