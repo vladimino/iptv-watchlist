@@ -63,6 +63,39 @@ function watchlistRefusal(error){
  return null;
 }
 
+// AIR-697 / ADR 0232 decisions 2 and 7: a proven-empty item queue must not invent a hop (AIR-970), but a pending
+// handoff, a source-ahead version or a due acknowledgement still needs receipts and targeted settlement. The
+// existing chunk path is the only writer today; this lease is the same Discovery fence those writes already use,
+// then it is released. Busy, a foreign holder, a window and the EPG pause leave the rows pending for the next tick.
+async function settleIdleWatchlistHandoff(env,summary,programmeRunId,now){
+ const owed=summary.sourceAhead===true||summary.pendingHandoff===true||(typeof summary.nextDue==='string'&&Number.isFinite(Date.parse(summary.nextDue))&&Date.parse(summary.nextDue)<=now);
+ if(!owed)return {ok:true,outcome:'idle'};
+ const record=typeof recordPendingReceipts==='function'?recordPendingReceipts:(typeof WatchlistDiscoveryAck!=='undefined'?WatchlistDiscoveryAck.recordPendingReceipts:null);
+ if(typeof DiscoveryAuthority?.acquireLease!=='function'||typeof record!=='function')return {ok:false,reason:'workflow_unavailable'};
+ let taken;
+ try{taken=await DiscoveryAuthority.acquireLease(env,{programmeRunId});}
+ catch(error){return watchlistRefusal(error)||{ok:false,reason:'continuation_unconfirmed'};}
+ if(!taken?.lease?.id)return {ok:true,outcome:'busy'};
+ try{
+  try{await record(env,{leaseId:taken.lease.id,programmeGeneration:programmeRunId,clock:()=>now});}catch{}
+  const settle=typeof settleReadyReceipts==='function'?settleReadyReceipts:(typeof WatchlistDiscoverySettle!=='undefined'?WatchlistDiscoverySettle.settleReadyReceipts:null);
+  if(typeof settle==='function'){
+   const normalize=typeof epgTitleParts==='function'?text=>epgTitleParts(text).normalizedTitle:undefined;
+   const binding=typeof AvailabilityBinding!=='undefined'?AvailabilityBinding:null;
+   const candidatesFor=typeof WatchlistDiscoveryCoverage!=='undefined'&&normalize?filmId=>WatchlistDiscoveryCoverage.lookupCoverage(env,{filmId,programmeGeneration:programmeRunId,normalize,binding}):null;
+   const assign=typeof DiscoveryAuthority.assignObservationSlots==='function'
+    ?(key,filmId)=>DiscoveryAuthority.assignObservationSlots(env,{observationKey:key,programmeRunId,expectedFilmId:filmId},{lease:taken.lease})
+    :async()=>({outcomes:{},skipped:[],reason:null});
+   try{await settle(env,{leaseId:taken.lease.id,programmeGeneration:programmeRunId,candidatesFor,binding,assign,clock:()=>now});}catch{}
+  }
+  const advance=typeof advanceHandoff==='function'?advanceHandoff:(typeof WatchlistDiscoveryAck!=='undefined'?WatchlistDiscoveryAck.advanceHandoff:null);
+  if(typeof advance==='function')try{await advance(env,{now});}catch{}
+  return {ok:true,outcome:'settled'};
+ }finally{
+  if(typeof DiscoveryAuthority.releaseLease==='function')try{await DiscoveryAuthority.releaseLease(env,taken.lease);}catch{}
+ }
+}
+
 async function ensureWatchlistDiscovery(env,nowMs){
  const now=Number.isFinite(nowMs)?nowMs:Date.now();
  const readSummary=typeof readHandoffSummary==='function'?readHandoffSummary:(typeof WatchlistDiscoveryAck!=='undefined'?WatchlistDiscoveryAck.readHandoffSummary:null);
@@ -98,7 +131,15 @@ async function ensureWatchlistDiscovery(env,nowMs){
  let status=null;
  try{status=typeof loadJSON==='function'?await loadJSON(env,'epg/discovery-status.json'):null;}catch{return {started:false,action:'fail_closed',reason:'watchlist_unreadable'};}
  const plan=classifyWatchlistWake({capture:'capture',sourceAhead:summary.sourceAhead===true,pendingHandoff:summary.pendingHandoff===true,watermark:summary.watermark,current:summary.current,nextDue:summary.nextDue,workflow:state.record,continuation:stored.record,status,now,published:admitted.programmeRunId});
- if(!['rearm','reconcile','attach'].includes(plan.action))return {started:false,...plan};
+ if(!['rearm','reconcile','attach'].includes(plan.action)){
+  if(plan.action==='idle'&&plan.reason==='queue_empty'){
+   let idle;
+   try{idle=await settleIdleWatchlistHandoff(env,summary,admitted.programmeRunId,now);}
+   catch(error){return watchlistRefusal(error)||{started:false,...plan};}
+   if(idle?.action==='fail_closed')return {started:false,...idle};
+  }
+  return {started:false,...plan};
+ }
  const workflow=state.record;
  if(plan.action==='reconcile'||plan.action==='attach'){
   return claimAdmittedInstance(env,{programmeRunId:admitted.programmeRunId,instanceId:plan.instanceId,series:plan.series,captureGeneration:summary.captureGeneration,workflowRevision:workflowRevisionOf(state.etag),continuationRevision:continuationRevisionOf(stored.etag),workflowRecord:workflow,recovery:workflow.recovery||null,now});
