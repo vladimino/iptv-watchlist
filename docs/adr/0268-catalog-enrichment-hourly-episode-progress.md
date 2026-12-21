@@ -64,16 +64,17 @@ After merge and deploy, the AIR-739 L3 admission GO is a separate operation. Nat
 
 ## Addendum 1 (AIR-981 U4): the hourly body may carry a Person section
 
-**Addendum status:** Proposed. The original decision above stays Accepted and unchanged.  
+**Addendum status:** Accepted (2026-12-21). The original decision above stays Accepted and unchanged.  
 **Selected option:** option 1 — extend the existing hourly progress report; no new Event type.  
-**Approval source (pending Controller finalisation):** Product Owner answered option 1 on 2026-12-21 (Madrid), recorded on the Trello card [AIR-981](https://trello.com/c/0DvMMxov). Per the ADR merge gate in `docs/process/agent-workflow.md` the Executor does not mark Accepted; the Delivery Controller records the decision date and the Controller PR comment as `Approval source` and flips the status in the ADR and the registry row.  
+**Decision date:** 2026-12-21 (Madrid)  
+**Approval source:** Product Owner accepted option 1 on 2026-12-21, recorded by the Delivery Controller in [PR #1845 comment](https://github.com/vladimino/iptv-watchlist/pull/1845#issuecomment-7925896272) (also answered on the Trello card [AIR-981](https://trello.com/c/0DvMMxov)). Acceptance authorises implementation, tests, documentation and ordinary delivery of the addendum scope; it authorises no production write, flag, Task or Access change.  
 **Amends:** decision 2 (what counts as useful work) and decision 3 (the body of a progress Event) of this record. ADR 0233/0247 (episode, final, transition) and ADR 0254 (no per-tick Event) are unchanged.
 
 **Decision.** *Extend the hourly body with a Person section.* The same `ceep-<lower>-hour-<YYYYMMDDtHH>` Event gains an optional `details.person` object, built from the PROVEN Person tick counters of that hour (`freezePersonHour`, AIR-981 U1b): `attempted`, `committed`, `namesWritten`, `portraitsWritten`, `failed`, `deferred`. There is one body per hour and generation; Person never produces a second Event and never a per-tick Event.
 
 1. **Written, not updated.** The writer cannot prove that a committed row differs from the stored one, so the wording is «обработано / записано» (processed / written names and portraits). «Обновлено», «изменено» and any changed-vs-unchanged claim are forbidden.
 2. **Proven or absent.** `person` is present only when at least one tick of the hour carried all Person keys and every counter is a whole number. A tick without the keys (scope off, lane not run, read error, older tick) contributes nothing and is never read as zero. One malformed counter drops the whole section. No `person` key at all otherwise: no «0», no «неизвестно». With the key absent the stored body is byte-identical to the pre-addendum Film body.
-3. **Silence rule.** Person work is *useful* when a tick stores `personCommitted > 0` (failed and deferred are counted only after a commit, so they add no separate trigger; `attempted` alone, e.g. guarded-out, is not work). A Person-only hour therefore publishes; an hour with only Person attempts or zero Person work and no Film work stays silent. Film triggers are unchanged.
+3. **Silence rule.** Person work is *useful* when a tick stores `personCommitted > 0` (the SQL trigger requires all six Person keys integer-typed, in parity with the JS check; failed and deferred are counted only after a commit, so they add no separate trigger; `attempted` alone, e.g. guarded-out, is not work). A Person-only hour therefore publishes; an hour with only Person attempts or zero Person work and no Film work stays silent. Film triggers are unchanged.
 4. **Display.** The UI shows the Person line only when `person` is present and valid. `failed` and `deferred` are shown only when greater than zero (consistent with the failure-visibility rule: positive counts are surfaced, a proven zero adds no line).
 5. **Create-only.** Existing progress Events are never rewritten; an hour published before this change keeps its body without Person. A late tick never rewrites a published hour (decision 3 unchanged).
 
