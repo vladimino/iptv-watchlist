@@ -33,7 +33,7 @@ const seeded=await Watchlist.publishSnapshot(d1Standin(populated),[film(1),film(
 assert.equal(seeded.ok,true);
 const snap=rows(populated,'SELECT snapshot_id FROM watchlist_snapshot')[0].snapshot_id;
 sqlite(populated,`
-UPDATE watchlist_effect SET status='done', receipt='kept', attempts=2, done_at='${T}' WHERE snapshot_id='${snap}' AND effect='scan_facts';
+INSERT INTO watchlist_effect (snapshot_id, effect, status, receipt, attempts, done_at) VALUES ('${snap}','scan_facts','done','kept',2,'${T}');
 UPDATE watchlist_membership_authority SET mode='sync', generation=1 WHERE id=1;
 INSERT INTO watchlist_effect (snapshot_id, effect, status, receipt, attempts, done_at) VALUES ('${snap}','membership','pending','resume',4,NULL);
 `);
