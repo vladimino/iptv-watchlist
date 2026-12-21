@@ -7,18 +7,16 @@ import * as PredictionD1 from '../src/prediction-d1.js';
 import * as PredictionAux from '../src/prediction-aux-d1.js';
 import {d1Standin} from './d1-standin.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
+import {migratedCopy} from './schema-template.mjs';
 
 const root=fs.mkdtempSync(path.join(os.tmpdir(),'iptv-prediction-flow-'));
 let databases=0;
 let LABEL_STARTS=false;
 export const labelStarts=(on=true)=>{LABEL_STARTS=on;};
 export const sql=(file,text)=>{const result=sqliteSync(['-json','-bail',file],{input:text+';',encoding:'utf8',maxBuffer:1<<28});if(result.status!==0)throw new Error(result.stderr);const out=(result.stdout||'').trim();return out?JSON.parse(out):[];};
+// AIR-987: a private copy of the run-level schema template (tests/schema-template.mjs); only the migration-chain tests replay the chain themselves.
 export function migrated(upTo=Infinity){
- const file=path.join(root,'flow-'+(databases++)+'.sqlite');
- const names=fs.readdirSync('migrations').filter(name=>/^\d{4}_.*\.sql$/.test(name)&&Number(name.slice(0,4))<=upTo).sort();
- const result=sqliteSync(['-bail',file],{input:'PRAGMA foreign_keys=ON;\n'+names.map(name=>fs.readFileSync('migrations/'+name,'utf8')).join('\n'),encoding:'utf8'});
- if(result.status!==0)throw new Error(result.stderr||'migration failed');
- return file;
+ return migratedCopy(path.join(root,'flow-'+(databases++)+'.sqlite'),upTo);
 }
 // `extra(n)` adds fields to film n (for example genres or a synopsis that fingerprint evidence cites).
 // AIR-553: `aux:'closed'` sets the marker to closed (ADR 0196); `aux:'d1'` goes r2 -> closed -> d1 (the only chain the schema allows) and flips the auxiliary-state marker (stage, sources, manifest, outbox in D1) and gives the Worker scope the PredictionAux module; `aux:'r2'` gives the module with the marker at r2

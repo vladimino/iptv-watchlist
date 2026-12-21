@@ -740,6 +740,13 @@ export const FILES={
  "d1-migration-window-v75.mjs": {
   "suite": "core"
  },
+ "schema-template-contract.mjs": {
+  "suite": "core"
+ },
+ "schema-template.mjs": {
+  "suite": "support",
+  "note": "AIR-987 library: run-level schema template (real migration chain replayed once per upTo, copied per test). Executing this file runs no check; tests/schema-template-contract.mjs does."
+ },
  "watchlist-discovery-receipts-0076.mjs": {
   "suite": "core"
  },

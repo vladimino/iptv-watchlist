@@ -20,6 +20,7 @@ import {createPredictionViewRead} from '../src/prediction-view-reader.js';
 import {sha256Hex as sha256HexOf} from '../src/sha256-sync.js';
 import {canonicalJson as canonicalJsonOf} from '../src/catalog-enrichment-plan.js';
 import {migrated as migratedFull,sql as sqlFull} from './prediction-d1-flow-lib.mjs';
+import {migratedCopyOf} from './schema-template.mjs';
 const PH=sha256HexOf('profile-p1'),OLDH=sha256HexOf('profile-old');
 
 // ---- 1. readFilmAdmission against a real schema (sqlite stand-in) ----
@@ -33,8 +34,7 @@ let databases=0;const seen=[];
 const chain=fs.readdirSync('migrations').filter(name=>/^\d{4}_.*\.sql$/.test(name)&&Number(name.slice(0,4))<=11).sort();
 const migrated=()=>{
  const file=path.join(root,'film-'+(databases++)+'.sqlite');
- const result=sqliteSync(['-bail',file],{input:'PRAGMA foreign_keys=ON;\n'+chain.map(name=>fs.readFileSync('migrations/'+name,'utf8')).join('\n'),encoding:'utf8'});
- if(result.status!==0)throw new Error(result.stderr||'migration failed');
+ migratedCopyOf(file,chain);
  return d1Standin(file,{onQuery:async text=>{seen.push(text);}});
 };
 const open=db=>db.sql("UPDATE discovery_authority SET mode='d1', cutover='open' WHERE id=1");

@@ -10,6 +10,7 @@ import {candidateOwedDay} from '../src/domain/epg-priority-pause.js';
 import {MemoryBucket} from './memory-bucket.mjs';
 import {d1Standin} from './d1-standin.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
+import {migratedCopyOf} from './schema-template.mjs';
 
 // The FULL migration chain, in order, as production applies it (not a prefix).
 const chain=fs.readdirSync('migrations').filter(name=>/^\d{4}_.*\.sql$/.test(name)).sort().map(name=>name.replace(/\.sql$/,''));
@@ -17,8 +18,7 @@ const root=fs.mkdtempSync(path.join(os.tmpdir(),'iptv-prior-generation-'));
 let databases=0;
 const migrated=()=>{
  const file=path.join(root,'p-'+(databases++)+'.sqlite');
- const result=sqliteSync(['-bail',file],{input:'PRAGMA foreign_keys=ON;\n'+chain.map(name=>fs.readFileSync('migrations/'+name+'.sql','utf8')).join('\n'),encoding:'utf8'});
- if(result.status!==0)throw new Error(result.stderr||'migration failed');
+ migratedCopyOf(file,chain);
  return d1Standin(file);
 };
 const evidenceSource=fs.readFileSync('src/discovery.js','utf8');
