@@ -9,7 +9,8 @@
 // DORMANT: merging it authorizes nothing. `--activate` is the one production write, and only a SEPARATE owner GO may
 // approve it. It enables no other scope, sets no flag, creates no Scheduled Task, starts no manual enrichment, no
 // bootstrap of its own outside `--activate`, no AI and no instance (the REST binding has no Workflow, so the wake is
-// `deferred`: the reconcile cron starts the work). There is no cutoff: every Person row is eligible.
+// `deferred`: the reconcile cron starts the work). There is no cutoff: every Person row is eligible. A live Film drain
+// lease is not a stop: `--activate` inserts and bootstraps while control is `active` and never takes that lease.
 //
 //   --status    (default) strictly read-only. The digests of the bytes that run, the schema and authority facts, the
 //               preflight verdict (`decision`: `ready`, `resume`, `already_active` or `blocked` with the problem codes),

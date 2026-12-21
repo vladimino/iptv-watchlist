@@ -309,7 +309,7 @@ Delivered by [AIR-759](https://trello.com/c/9KHB6NgO) under [ADR 0236](../../adr
 
 ## Person Enrichment (AIR-756, inert)
 
-Name enrichment attaches to the canonical Person id through the `enrich:pn:` receipt namespace and follows merge and split by a causal re-arm of `person_enrichment_state` (the Person's `plan_epoch`); a unit planned before a membership change writes nothing. See [Catalog Enrichment](catalog-enrichment.md#person-enrichment-air-756-inert). The dormant operator that inserts the `person` scope and bootstraps existing Person rows is documented there; production activation needs its own owner GO.
+Name enrichment attaches to the canonical Person id through the `enrich:pn:` receipt namespace and follows merge and split by a causal re-arm of `person_enrichment_state` (the Person's `plan_epoch`); a unit planned before a membership change writes nothing. See [Catalog Enrichment](catalog-enrichment.md#person-enrichment-air-756-inert). The dormant operator that inserts the `person` scope and bootstraps existing Person rows is documented there; production activation needs its own owner GO. A live Catalog Enrichment Film drain lease does not refuse that insert or bootstrap, and the operator never takes the lease.
 
 ## Owner decision persistence and settlement (AIR-756, inert)
 
