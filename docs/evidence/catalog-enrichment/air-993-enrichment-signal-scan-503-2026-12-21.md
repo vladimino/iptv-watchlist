@@ -1,0 +1,30 @@
+# AIR-993: Film-lane signal reads walked every pending Person signal and overloaded D1 (503)
+
+Date: 2026-12-21 (UTC). Read-only observation (Workers Observability, D1 Analytics, one aggregate `SELECT`); no production write.
+
+## Symptom
+
+Finds, view, available, started and events answered 503 on almost every request. `GET /api/enrichment/footer/status` answered 200 with placeholders («нет данных») for nearly every source.
+
+## Evidence
+
+- The 503 body is `published_epg_unavailable` (`user_read_refused`, 54 events in 3 h). `readAuthority` in `src/published-epg.js` wraps a D1 overload into that code. At the same time the Catalog Enrichment orchestration logged `d1_overloaded`, and the footer logged `footer_source_degraded` (class `failed`) for freshness, index, catalog and queue.
+- D1 Analytics for database `iptv`, 3 h window, top statements by rows read: the three `runnableSignals` selects (about 700, 560 and 560 calls) and the `mootPending`/`mootPresent` counts (about 490 calls) read about 205k rows per call, over 470M rows in total.
+- `enrichment_signal` held 201,919 pending `person_admitted` rows (32,352 consumed, 918 pending `person_changed`, no pending Film signal). They were created by the Person scope activation at 12:27 UTC on 2026-12-21.
+- The only index that serves `state='pending' ORDER BY armed_at` is `enrichment_signal_by_state (state, armed_at)`. `kind` is not in it, so every Film-lane read filtered the whole pending set one row at a time.
+
+## Fix
+
+The Film-lane reads address their own kinds through the primary key `(kind, subject, source, part)` (`INDEXED BY sqlite_autoindex_enrichment_signal_1`). The `others` select names the Film kinds (`anchor_changed`, `source_changed`, `protection_released`) instead of `NOT IN ('admitted','present')`, which also matched the Person kinds. Selection semantics and order are unchanged; no migration.
+
+Local measurement (SQLite, 202k pending `person_admitted` rows, one `present` row): the old `others` plan 383 ms, the new plan 4 ms. `tests/catalog-enrichment-signal-scan.mjs` asserts the plan of every Film-lane statement on the real migrated schema.
+
+## Not covered here
+
+- `Worker exceeded memory limit` twice today on `/api/programme`; whole-catalog reads (15,068 rows) from `/api/programme` and the footer.
+- A `published_epg_show` statement near 12M rows read per call.
+- 503 on 19-20 December, before the Person activation, belong to the earlier D1 load family tracked in AIR-946.
+
+## Acceptance still open
+
+After deploy: no `enrichment_signal` statement of this size in D1 Analytics, no `published_epg_unavailable` or `d1_overloaded` over a window of at least one hour, and no 503 on the five routes. Until then the card stays open.
