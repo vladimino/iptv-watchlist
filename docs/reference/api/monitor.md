@@ -12,7 +12,7 @@ A pure read of the stored monitor result: nothing is evaluated, written or sent.
 | `stored` | Whether a snapshot document exists |
 | `heartbeatAt`, `heartbeatAgeMs` | Time of the last saved snapshot and its age at read time. An external dead-man check can poll this |
 | `overall` | The worst stream state: `healthy`, `waiting`, `delayed` or `degraded`. A document stored before ADR 0206 may still hold the retired `needs_owner` until the next tick rewrites it; the read shows it as `degraded` |
-| `streams[]` | `epg`, `discovery`, `ratings`, `predictions`, `catalog_posters` (see [Catalog poster stream](#catalog-poster-stream)) and `canonical_producer` (see [Canonical Producer stream](#canonical-producer-stream)), each with `state`, a few non-private `facts` and its issues (`key`, `severity`, `critical`) |
+| `streams[]` | `epg`, `discovery`, `ratings`, `predictions`, `catalog_posters` (see [Catalog poster stream](#catalog-poster-stream)) `canonical_producer` (see [Canonical Producer stream](#canonical-producer-stream)) and `person_enrichment` (see [Person Enrichment stream](#person-enrichment-stream)), each with `state`, a few non-private `facts` and its issues (`key`, `severity`, `critical`) |
 | `openIssues[]` | Alertable issues with `key`, `severity` (always `degraded`), `critical` (a proven hard failure, see [Alert policy](#alert-policy)), `firstSeenAt`, `sendCount` |
 | `outbox`, `outboxOldestAt` | Number of undelivered notifications and the queue time of the oldest; a growing value means the channel is failing |
 | `cancelledUndelivered` | Alerts cancelled because their issue cleared before they were ever delivered |
@@ -33,7 +33,7 @@ A JSON `POST` to `MONITOR_WEBHOOK_URL` with only these fields: `source` (`iptv-m
 
 ## Issue keys
 
-`epg_stale`, `epg_failed`, `epg_authority`, `epg_resource_limit`, `discovery_stalled`, `discovery_unconfirmed`, `discovery_executor_stalled`, `discovery_generation_mismatch`, `discovery_quarantined`, `discovery_resource_limit`, `ratings_stalled`, `ratings_quarantined`, `ratings_failed_permanent`, `ratings_switch_open`, `ratings_resource_limit`, `predictions_no_progress`, `catalog_posters_unknown`, `catalog_posters_lost`, `canonical_producer_no_progress`, `canonical_producer_failed`, `canonical_producer_held_by_delivery` (never alerts), `catalog_posters_stalled`, `catalog_posters_overdue` (only once degraded), `catalog_posters_failed`, and `<stream>_unreadable` when a source cannot be read.
+`epg_stale`, `epg_failed`, `epg_authority`, `epg_resource_limit`, `discovery_stalled`, `discovery_unconfirmed`, `discovery_executor_stalled`, `discovery_generation_mismatch`, `discovery_quarantined`, `discovery_resource_limit`, `ratings_stalled`, `ratings_quarantined`, `ratings_failed_permanent`, `ratings_switch_open`, `ratings_resource_limit`, `predictions_no_progress`, `catalog_posters_unknown`, `catalog_posters_lost`, `canonical_producer_no_progress`, `canonical_producer_failed`, `canonical_producer_held_by_delivery` (never alerts), `person_enrichment_stuck`, `person_enrichment_failing`, `person_enrichment_unreadable`, `catalog_posters_stalled`, `catalog_posters_overdue` (only once degraded), `catalog_posters_failed`, and `<stream>_unreadable` when a source cannot be read.
 
 ## Thresholds
 
@@ -116,6 +116,32 @@ The Discovery stream reads the small Discovery records once through the shared r
 Only `degraded` raises an issue (`catalog_posters_<state>`; `catalog_posters_failed` is critical and alerts at once); `waiting`, `delayed`, `grace` and `healthy_idle` never alert. An empty due set, a no-poster verdict and a legitimate retry wait are not faults. The stream `facts` carry `state`, `detail`, `freshnessAt` (the newest of `lastScheduledAt`, `lastAttemptAt`, `lastCompletedAt`) and `nextExpectedAt`.
 
 **Detectability limit.** An idle daily firing writes nothing and is therefore not detectable. The Sunday sweep is monitored from its persisted weekly receipt, and daily firings only when an unfinished run was due. The constants (26 h grace, 2 h, 52 h, retry cap 6, outbox 8) live in the implementation and are measured on the first natural weeks, not proven. The stream is implemented and tested offline only; the cron it judges is not activated by this documentation.
+
+## Person Enrichment stream
+
+AIR-981 (U3). `person_enrichment` reports the Person lane of the shared Catalog Enrichment drain from the **same confirmed facts as the Events Person line and the footer**: the Monitor calls the one shared read model `PersonEnrichmentStatus.readPersonEnrichmentStatus` ([`src/person-enrichment-status.js`](../../../src/person-enrichment-status.js), [Person status read model](../domain/catalog-enrichment.md)) and judges its `state`/`reasonCode` with the pure `MonitorPolicy.evaluatePersonEnrichment`. Nothing is classified a second time in the Monitor. The stream is absent only when the status module is not part of the running Worker.
+
+**Facts (bounded, read-only D1, zero writes; `GET /api/monitor/status` still reads only the stored document).** The shared lane is the catalog read already made for the `catalog_enrichment` stream (control, drain lease, last tick), handed to the model and never re-read. The Person clock `tickProgressAt` is the newest strict-ISO `personProgressAt` (the proven counters of AIR-981 U1b) of the 48 most recent `finished`/`stopped` ticks: ONE added statement in `CatalogEnrichmentStore.readMonitorFacts` on `catalog_enrichment_tick_recent (started_at)`, `LIMIT 48`, parsed in the Worker (`facts.personProgressAt`: `null` = no tick carries it, `undefined` = the read failed; a malformed value is skipped and never counted as progress). The Person reads are the **shallow** ones of the model (scope primary key, the partial runnable index, one head row per cohort, the capped inbox); the unindexed `deep` reads (per-status counts, `MAX(updated_at)`, portrait coverage) never run in the Monitor, so a Person lane with due work and no tick clock is `unknown`/`progress_unread`, never a claimed stuck.
+
+**Verdict mapping.**
+
+| Model state (`reasonCode`) | Stream state | Issue key | Alerts? |
+|---|---|---|---|
+| `not_activated` (no `person` scope row: the production default; or not activated) | `waiting` | none | no |
+| `disabled` (scope activated, not enabled) | `waiting` | none | no |
+| `active`, `idle`, `bootstrapping` | `healthy` | none | no |
+| `waiting_film` (`lease_held`, `film_hold`): a live drain lease or a Film hold | `waiting` | none | no |
+| `paused` (shared control paused/inactive) | `delayed` | none | no |
+| `stale` (Person progress and oldest waiting work older than 2 h) | `delayed` (visible warning) | none | no |
+| `stuck` (`no_person_progress`: due work, free lease, no progress and oldest waiting work older than 6 h) | `degraded` | `person_enrichment_stuck` | after two snapshots |
+| `failing` (`retry_backoff`: all remaining work backed off after failures) | `degraded` | `person_enrichment_failing` | after two snapshots |
+| `unknown` / `schema_missing` (scope table absent, pre-0065) | `waiting` | none | no (neutral, like the Film stream's missing schema) |
+| `unknown` / `shared_lane_unreadable` | `delayed` | none | no (`catalog_enrichment_unreadable` already alerts for the same cause) |
+| `unknown`, any other reason (`state_unreadable`, `progress_unread`, `facts_invalid`, ...), or a read that throws | `degraded` | `person_enrichment_unreadable` (typed `reason`) | after two snapshots |
+
+Unreadable facts are visible and never green, and follow the convention of every other stream (a transient failed read must persist for a second snapshot before it alerts). A live lease or a Film hold alone, idle, a paused control, an absent or disabled scope and a stale lane never alert. None of these issues is `critical`.
+
+**Boundary.** If the Film lane wedges while holding the drain lease, the Person lane stays `waiting_film` by design: its own progress is blocked by the Film lane, and that failure is for the Film `catalog_enrichment` stream (`catalog_enrichment_run_abandoned`, `catalog_enrichment_no_progress`) to catch. The Person stream does not paper over it. The model's thresholds (2 h, 6 h) are the model's own tunables, not Monitor settings. `deltas` are never exposed (a receipt does not prove a change).
 
 ## Canonical Producer stream
 

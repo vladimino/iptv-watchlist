@@ -581,6 +581,17 @@ export async function seedAhead(env,{generation,leaseId,now,filmIds=[],limit=CAT
 // there is no owed set to count: the answer is a constant, not a scan, and it carries no number at all (`pending` null, `retired` true), so the Monitor never shows a zero that reads as "all delivered". `delivered_at`, the coverage and the tick history are untouched.
 const deliveryAggregate=async()=>({retired:true,publication:{retired:true}});
 
+// AIR-981 U3: -> the newest strict-ISO `personProgressAt` (key of src/person-enrichment-counters.js), `null` when no read tick carries one, `undefined` when the read failed. A malformed row or value is skipped, never read as progress.
+const PERSON_AT=/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z$/;
+function personProgressOf(rows){
+ if(!Array.isArray(rows))return undefined;
+ let newest=null;
+ for(const row of rows){
+  let at;try{at=JSON.parse(row?.counts_json)?.personProgressAt;}catch{continue;}
+  if(typeof at==='string'&&PERSON_AT.test(at)&&Number.isFinite(Date.parse(at))&&(newest===null||at>newest))newest=at;
+ }
+ return newest;
+}
 export async function readMonitorFacts(env,{now}){
  const handle=db(env);
  const iso=new Date(now).toISOString();
@@ -592,7 +603,7 @@ export async function readMonitorFacts(env,{now}){
  // AIR-811: the due and runnable counts use the SAME predicate as the pick (membership while the flag is off, the control predicate while it is on), so the Monitor never reports work the drainer will not take.
  const universal=await readUniversal(env);
  const memberClause=` AND ${justifiedFilms(universal.enabled)} AND NOT EXISTS (SELECT 1 FROM film_redirect r WHERE r.from_id=s.film_id)`;
- const [scopes,tick,progress,record,lease,due,transport,attention,repair,delivery,catchup]=await Promise.all([
+ const [scopes,tick,progress,record,lease,due,transport,attention,repair,delivery,catchup,personTicks]=await Promise.all([
   first('SELECT COUNT(*) AS n FROM catalog_enrichment_scope WHERE enabled=1'),
   first('SELECT tick_id,state,started_at,finished_at FROM catalog_enrichment_tick ORDER BY started_at DESC LIMIT 1'),
   first("SELECT MAX(started_at) AS at FROM catalog_enrichment_tick WHERE COALESCE(json_extract(counts_json,'$.units'),0)>0"),
@@ -604,6 +615,9 @@ export async function readMonitorFacts(env,{now}){
   many(handle,"SELECT source,COUNT(*) AS n,MIN(updated_at) AS oldest FROM catalog_enrichment_state WHERE status='deferred_repair' GROUP BY source"),
   deliveryAggregate(),
   readCatchup(env),
+  // AIR-981 U3: the Person success clock = the newest `personProgressAt` of the most recent finished/stopped ticks. ONE bounded read on `catalog_enrichment_tick_recent (started_at)`, LIMIT 48; a failed read is `undefined` (unknown),
+  // never an absent clock that reads as "no progress".
+  many(handle,"SELECT counts_json FROM catalog_enrichment_tick WHERE state IN ('finished','stopped') ORDER BY started_at DESC LIMIT 48").catch(()=>undefined),
  ]);
  let run=null;
  // the signals, the merged-away `present` rows and a due catch-up page are runnable work too: the same eligibility as the pick
@@ -612,7 +626,7 @@ export async function readMonitorFacts(env,{now}){
  const catchupDue=catchup.state==='open'&&(!catchup.nextAt||catchup.nextAt<=iso);
  try{const parsed=record?.summary_json?JSON.parse(record.summary_json):null;run=parsed&&typeof parsed==='object'?{phase:parsed.phase||null,at:parsed.at||null,wakeAt:parsed.wakeAt||null,instance:parsed.instance||null}:null;}catch{run=null;}
  return {configured:true,control:{state:control.state,generation:Number(control.generation)},enabledScopes:Number(scopes?.n??0),
-  lastTick:tick?{state:tick.state,startedAt:tick.started_at,finishedAt:tick.finished_at}:null,progressAt:progress?.at??null,run,leaseUntil:lease?.lease_until??null,
+  lastTick:tick?{state:tick.state,startedAt:tick.started_at,finishedAt:tick.finished_at}:null,progressAt:progress?.at??null,personProgressAt:personProgressOf(personTicks),run,leaseUntil:lease?.lease_until??null,
   due:{films:Number(due?.films??0),oldestDueSince:due?.oldest??null},
   // AIR-811: the other runnable work of the pick's eligibility (signals, merged-away `present` rows, a due catch-up page), shown beside the Film count and never judged here
   work:{signals:signals===null?null:signals.length,moot,catchup:catchupDue,oldestAt:[...(signals||[]).map(row=>row.armedAt),catchupDue?(catchup.passStartedAt||null):null].filter(Boolean).sort()[0]??null},

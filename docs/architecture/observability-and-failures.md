@@ -144,6 +144,10 @@ flowchart LR
     cross -->|"authority, proof-gated, relaunch,<br/>below threshold"| none
 ```
 
+### Person Enrichment stream (AIR-981 U3)
+
+The hourly Monitor judges the Person lane of the shared Catalog Enrichment drain from the one shared read-only status model (the same facts as the Events Person line and the footer), never from a second classification: honest waiting (a live lease, a Film hold, a pause, an absent or disabled scope) is not an alert; `stuck`, `failing` and an unreadable status are ordinary issues confirmed on a second snapshot. A Film lane wedged while holding the lease is the Film `catalog_enrichment` stream's to catch. Contract and verdict table: [Person Enrichment stream](../reference/api/monitor.md#person-enrichment-stream).
+
 ## Canonical Producer outcomes in the user Events Log (AIR-594)
 
 Beside the Monitor stream, the user-facing «События» journal carries one `canonical_producer` event per Producer outcome: a completed pass `P:g`, a recorded stop `(P, epoch)`, an in-flight pass superseded by a newer publication, or a held automatic retry ([ADR 0208](../adr/0208-producer-outcome-events-delivery-store.md), Accepted, option B). The outcome is a D1 row of `canonical_producer_outcome`, inserted last and asserted in the same batch as the transition, so a transition is never committed without its outcome. The hourly reconcile delivers pending rows create-only to the R2 journal after all its decisions; a refused put leaves the row pending and never blocks the Producer. When that outcome row's `pub_mode` is `2`, the same drain puts `events/pub/<id>.json` and commits the publication index ([ADR 0230](../adr/0230-events-publication-index-in-d1.md)); with the flag off and the column unset, the key stays `events/items/`. Rows are kept indefinitely. Until migration `0038` is applied (a separate owner GO) the schema probe proves the table absent and nothing is reported. See the [events reference](../reference/domain/events.md#canonical-producer-outcome-report-canonical_producer).
