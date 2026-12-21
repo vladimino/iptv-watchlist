@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import * as PublishedEpg from '../src/published-epg.js';
 import * as Authority from '../src/discovery-authority.js';
 import {d1Standin} from './d1-standin.mjs';
+import {candidateOwedDay} from '../src/domain/epg-priority-pause.js';
 import {flowWorld, migrated, sql} from './prediction-d1-flow-lib.mjs';
 import * as PredictionD1 from '../src/prediction-d1.js';
 
@@ -143,19 +144,32 @@ assert.deepEqual(stored().map(row => row.at), [null, 'first'], 'write-once: the 
 }
 
 // 9. The writer itself, under a real lease and fences. The priority table stays; the run must be certified (ADR 0175); repeats and off-pin calls write NOTHING, not even the generation counter.
-{
+// Both sides of the 16:55 Madrid arming instant (15:55:00Z in December). The Worker clock (Date.now) and the database clock (the SQLite 'now' the admission statement reads) are
+// pinned to the same instant, so the owed day is the one `candidateOwedDay` names for that instant and the test does not depend on the date it runs.
+for (const clockIso of ['2026-12-21T15:54:59.000Z', '2026-12-21T15:55:00.000Z']) {
+ const clockMs = Date.parse(clockIso);
+ const realNow = Date.now;
+ Date.now = () => clockMs;
+ try {
+ const owed = candidateOwedDay(clockMs);
+ assert.equal(owed, clockIso.startsWith('2026-12-21T15:54') ? '2026-12-20' : '2026-12-21', 'the arming instant moves the owed day: ' + clockIso);
+ const dbClock = sqlText => sqlText
+  .split("strftime('%s','now')").join(`'${Math.floor(clockMs / 1000)}'`)
+  .split("strftime('%f','now')").join("'00.000'");
  const file2 = withoutColumn(migrated());
  sql(file2, `INSERT INTO published_epg_generation (programme_run_id,phase,published_at,payload_sha256,created_at) VALUES (${q(A)},'published','2026-12-20T00:00:00Z','x','2026-12-20T00:00:00Z'),(${q(B)},'published','2026-12-20T15:00:00Z','x','2026-12-20T15:00:00Z')`);
  sql(file2, `UPDATE published_epg_authority SET mode='d1',cutover='open',programme_run_id=${q(B)},generation=2,watchlist_generation=2`);
  // The Discovery authority is bound to the run by the ledger hand-off before any replay runs; the writer ties the requested run to the lease and to that binding.
  sql(file2, `UPDATE discovery_authority SET mode='d1', cutover='open', programme_run_id=${q(B)}, published_programme_run_id=${q(B)} WHERE id=1`);
  const counter = () => Number(sql(file2, 'SELECT generation FROM discovery_authority')[0].generation);
- const env2 = {DB: d1Standin(file2), discoveryLease: null};
- // Before the certificate (ADR 0175) a Discovery lease for the run is refused while the priority pause is open: the writer cannot even be reached.
+ const env2 = {DB: d1Standin(file2, {rewrite: dbClock}), discoveryLease: null};
+ // The pause is armed for the owed day and the pointer names B for that same day; the certificate is the ONLY thing missing, so it is the only possible reason for the refusal.
+ sql(file2, `UPDATE published_epg_authority SET madrid_run_key=${q(owed)}, finalized_run_id=NULL; UPDATE discovery_epg_priority SET state='paused', owed_day_key=${q(owed)}, override_day_key=NULL`);
  const early = await Authority.acquireLease(env2, {programmeRunId: B});
- assert.ok(!early.lease, 'no lease before the run is certified');
+ assert.ok(!early.lease, 'no lease before the run is certified: ' + clockIso);
+ assert.equal(early.busy?.kind, 'epg_priority', 'refused by the pause, not by another reason: ' + clockIso);
  // The certify batch stamps the certificate and clears the pause for the run; the test states the same facts directly.
- sql(file2, `UPDATE published_epg_authority SET finalized_run_id=${q(B)}, madrid_run_key='2026-12-20'; UPDATE discovery_epg_priority SET state='clear', owed_day_key=NULL, override_day_key=NULL`);
+ sql(file2, `UPDATE published_epg_authority SET finalized_run_id=${q(B)}; UPDATE discovery_epg_priority SET state='clear', owed_day_key=NULL, override_day_key=NULL`);
  const taken = await Authority.acquireLease(env2, {programmeRunId: B});
  assert.ok(taken.lease, 'a certified run gets its lease');
  env2.discoveryLease = taken.lease;
@@ -184,6 +198,7 @@ assert.deepEqual(stored().map(row => row.at), [null, 'first'], 'write-once: the 
   assert.deepEqual({marked: again.marked, reason: again.reason, at: again.at, moved: again.moved}, {marked: false, reason: 'already_marked', at: '2026-12-20T16:00:00Z', moved: 0});
  }
  await assert.rejects(() => Authority.markRunReplayed({...env2, discoveryLease: null}, {programmeRunId: B}, {}), error => error.code === 'discovery_lease');
+ } finally { Date.now = realNow; }
 }
 
 // 10. Which passes may mark: only a lap that really ended.
@@ -222,6 +237,8 @@ for (const [name, result, expected] of [
  assert.equal(unpaired.status, 200, JSON.stringify(unpaired.data).slice(0, 300));
  const lastSignature = order.lastIndexOf('signature'), lastReport = order.lastIndexOf('report');
  assert.ok(lastSignature >= 0 && lastReport > lastSignature, 'the programme is read after the signature: ' + order.join(','));
+ assert.equal((await queueNow()).showsSignature, null, 'an unsigned reload leaves the basis unverifiable (null), never the foreign signature');
+ assert.notEqual((await queueNow()).showsSignature, 'other-snapshot-sig');
 }
 
 // 12. Acceptance matrix on a real C pin. A and B are marked, C is pinned and unmarked: C carries B (never A); consumed Films are excluded; a mark between resolution and read cannot split the read;

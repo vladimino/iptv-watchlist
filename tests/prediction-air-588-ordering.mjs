@@ -3,6 +3,7 @@
 import assert from 'node:assert/strict';
 import * as PredictionD1 from '../src/prediction-d1.js';
 import {flowWorld,sql} from './prediction-d1-flow-lib.mjs';
+const signed=(record,signature)=>{if(!record)return record;record={...record};if(typeof signature==='string')Object.defineProperty(record,'assignedShowsSignature',{value:signature,enumerable:false,configurable:true});return record;};
 
 const now=Date.now();
 const make=async({films=12}={})=>{
@@ -10,7 +11,7 @@ const make=async({films=12}={})=>{
  const state={signature:'s0',down:false,reads:0,onRead:null};
  w.ctx.PublishedEpg={
   currentGeneration:async()=>({authority:'d1',programmeRunId:'p1',phase:'published',fence:'d1:1:p1',generation:1}),
-  readDocumentAt:async(env,run,kind)=>w.records.get(kind==='watchlist'?'watchlist.json':'programme.json')??null,
+  readDocumentAt:async(env,run,kind)=>{const record=w.records.get(kind==='watchlist'?'watchlist.json':'programme.json')??null;if(kind==='watchlist')return record;state.reads++;if(state.onRead)await state.onRead(state.reads);return signed(record,state.down?null:state.signature);},
   assignedShowsSignature:async()=>{state.reads++;if(state.down)throw new Error('d1 down');const value=state.signature;if(state.onRead)await state.onRead(state.reads);return value;},
  };
  // Discovery assigned shows (now airing) to the first `n` films of the fixed generation p1.
@@ -121,12 +122,14 @@ const lanes=r=>r.data.films.map(f=>f.filmId+':'+f.lane);
 // 6. Review P1: the admission is decided on the snapshot each rebuild attempt actually uses, and a candidate that is not a verified ranking of the same generation is never published.
 const rebuiltLines=t=>t.w.logs.map(l=>{try{return JSON.parse(l);}catch{return null;}}).filter(l=>l?.event==='prediction_ordering_reconcile'&&l.outcome==='rebuilt').length;
 {
- // (a) the signature read fails DURING the build (it was readable and changed at admission): the candidate would store no signature, so nothing is written
- const t=await make();t.assign(4,'s1');t.release();const before=await t.queue();t.w.logs.length=0;
- const o=await t.ordering({hooks:{beforeBuild:()=>{t.state.down=true;}}});t.state.down=false;
- assert.equal(o.outcome,'skipped',JSON.stringify(o));assert.equal(o.reason,'candidate_unverified');
- const after=await t.queue();assert.equal(after.refreshedAt,before.refreshedAt,'no queue written');assert.equal(after.showsSignature,'s0','the stored signature is kept, not replaced by null');
- assert.equal(rebuiltLines(t),0,'no rebuilt line');
+ // (a) ADR 0267: the signature is taken WITH the completed read (one read, one pair), so a signature that moves after that read can neither be stored with the rebuilt order nor lost:
+ // the rebuild is ranked on the pair it read, and the next tick finds the newer signature (the accepted ADR 0204 lag).
+ const t=await make();t.assign(4,'s1');t.release();t.w.logs.length=0;
+ const o=await t.ordering({hooks:{beforeBuild:()=>{t.state.signature='s2';}}});
+ assert.equal(o.outcome,'rebuilt',JSON.stringify(o));
+ assert.equal((await t.queue()).showsSignature,'s1','the queue stores the signature that came with the report it ranked');
+ assert.equal(rebuiltLines(t),1);
+ const next=await t.ordering();assert.equal(next.outcome,'rebuilt','the next tick re-ranks on the signature that landed after the read');assert.equal((await t.queue()).showsSignature,'s2');
 }
 {
  // (b) another writer repairs the drift while the writer waits for a busy lease: the attempt re-admits on the fresh head and ends `current`, writing nothing

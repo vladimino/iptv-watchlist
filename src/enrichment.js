@@ -1790,7 +1790,7 @@ async function buildPredictionQueue(env,report,trigger,previous,capture=null,opt
  let showsSignature=await currentShowsSignature(pinned,source);
  if(showsSignature.signature&&!attachedOf(source)){
   let reloaded=null;try{reloaded=await loadJSON(pinned,'programme.json');}catch{reloaded=null;}
-  if(reloaded?.runId===pinned.epgPin.programmeRunId){source=reloaded;if(attachedOf(reloaded))showsSignature={signature:attachedOf(reloaded)};}
+  if(reloaded?.runId===pinned.epgPin.programmeRunId){source=reloaded;showsSignature=attachedOf(reloaded)?{signature:attachedOf(reloaded)}:{unreadable:true};}
   else showsSignature={unreadable:true};
  }
  const [profile,storedIndex,catalog,sync]=await Promise.all([loadJSON(env,profileKey),loadJSON(env,ENRICHMENT_KEY+'view-index.json'),loadCatalogForQueue(pinned),loadJSON(env,'sync.json')]);
