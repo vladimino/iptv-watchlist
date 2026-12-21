@@ -259,3 +259,25 @@ const emptyWf=json(await run('DiscoveryAuthority.readWorkflow(__env)'));
 const emptyRearm=json(await run('DiscoveryAuthority.rearmWatchlistDiscovery(__env,'+JSON.stringify({programmeRunId:RUN,continuationEtag:emptyCont.etag,workflowEtag:emptyWf.etag,continuationRecord:{...emptyCont.record,stage:'scheduled',reason:'watchlist_admission',programmeRunId:RUN,remainingChunks:1,retryAt:null,nextCatchUpAt:null},workflowRecord:{...emptyWf.record,ownerKind:'watchlist',phase:'starting',series:3,instanceId:owed,reason:null,chunksThisInstance:0,recovery:null},captureGeneration:dueSummary.captureGeneration,now:Date.now()})+')'));
 assert.equal(emptyRearm.saved,false,'the D1 batch refuses a proven-empty item queue');
 assert.equal(json(await run('DiscoveryAuthority.readContinuation(__env)')).record.remainingChunks,0,'a refused batch leaves remainingChunks at 0');
+// AIR-697: the same empty queue still records and settles a pending handoff. No Workflow hop (AIR-970).
+db.sql("UPDATE watchlist_effect SET status='done', receipt='drained', attempts=1, done_at='"+T+"' WHERE status='pending' AND effect<>'discovery_handoff'");
+db.sql("UPDATE watchlist_current SET effects_drained_version=version, revision=revision+1, updated_at='"+T+"' WHERE id=1");
+db.sql("UPDATE discovery_lease SET expires_at="+(NOW-1000)+" WHERE id=1");
+const idleAdd=await Watchlist.publishSnapshot(db,[
+ {id:'lb1',title:'Film',year:2000,url:'https://letterboxd.com/film/film/'},
+ {id:'lb9',title:'New Film',year:2026,url:'https://letterboxd.com/film/new-film/'}
+],{scanId:'idle-add',observedAt:T,runId:'run-idle-add',slotKey:SLOT},{now:NOW,epoch:3});
+assert.equal(idleAdd.ok,true,JSON.stringify(idleAdd));
+assert.equal(idleAdd.outcome,'committed',JSON.stringify(idleAdd));
+assert.equal(db.sql("SELECT status FROM watchlist_effect WHERE snapshot_id='"+idleAdd.snapshotId+"' AND effect='discovery_handoff'")[0].status,'pending');
+assert.equal(db.sql("SELECT COUNT(*) AS n FROM watchlist_discovery_ack WHERE lid='lb9'")[0].n,0,'the idle owner has not yet receipted the add');
+created.splice(0,created.length);
+const idleSettle=json(await run('ensureWatchlistDiscovery(__env,Date.now())'));
+assert.equal(idleSettle.started,false,JSON.stringify(idleSettle));
+assert.equal(idleSettle.action,'idle',JSON.stringify(idleSettle));
+assert.equal(idleSettle.reason,'queue_empty');
+assert.equal(created.length,0,'receipt recording does not invent a successor');
+assert.equal(json(await run('DiscoveryAuthority.readContinuation(__env)')).record.remainingChunks,0);
+assert.equal(json(await run('DiscoveryAuthority.readWorkflow(__env)')).record.phase,'stopped');
+assert.equal(db.sql("SELECT COUNT(*) AS n FROM watchlist_discovery_ack WHERE lid='lb9' AND watchlist_version="+idleAdd.version)[0].n,1,'the idle wake wrote the receipt');
+assert.equal(db.sql("SELECT status FROM watchlist_effect WHERE snapshot_id='"+idleAdd.snapshotId+"' AND effect='discovery_handoff'")[0].status,'done','fully receipted handoff advances without a hop');
