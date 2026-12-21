@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {reviewedWrite, replacesStored, upsertOverwrites, dimensionParams} from '../src/canonical-person-state.js';
 import {aiEligible, candidateOfFact, mayReplace, sufficient} from '../src/person-enrichment-plan.js';
 
-// AIR-766 / ADR 0236 S9 acceptance: dictionary is not a live Person authority. O5 demotion and the compatibility projection stay out of this change.
+// AIR-766 / ADR 0236 S9 acceptance: dictionary is not a live Person authority. The O3 compatibility projection stays (AIR-980 inventory: `person`/`film_person_credit` still have live consumers).
 const src = file => fs.readFileSync(file, 'utf8');
 assert.equal(fs.existsSync('data/person-names.json'), false);
 assert.doesNotMatch(src('build.mjs'), /person-names\.json|PERSON_NAME_DICTIONARY/);
@@ -11,7 +11,19 @@ assert.doesNotMatch(src('src/sources.js'), /\bPERSON_NAME_DICTIONARY\b|REVIEWED_
 assert.doesNotMatch(src('src/worker.js'), /applyReviewedPerson|Person names stay on the reviewed dictionary/);
 assert.doesNotMatch(src('src/admin/read.js'), /\bREVIEWED_PEOPLE\b/);
 assert.doesNotMatch(src('scripts/snapshot-store.mjs'), /person-names\.json/);
-assert.match(src('scripts/snapshot-store.mjs'), /Person dictionary overlay remains/);
+// AIR-980: the dead Person static-dictionary input channel (personNames / personNameIndex / personOverrides / facts.dictionary) and the refusal-only projection-retire stub are gone.
+for (const file of ['src/domain/film-person-reader.js', 'src/domain/film-person-backfill.js', 'src/enrichment-projection.js', 'src/admin/read.js', 'scripts/snapshot-store.mjs', 'scripts/lifecycle-parity.mjs']) {
+  assert.doesNotMatch(src(file), /personOverrides|personNameIndex|personOverridesFromSource|\bpersonNames:|store\.personNames|dictionary:null/, file);
+}
+// Film titles keep their reviewed dictionary (data/film-titles.json); the Person half of the lifecycle contract has no dictionary fact at all.
+const lifecycle = src('src/domain/film-person.js');
+const between = (from, to) => lifecycle.slice(lifecycle.indexOf(from), lifecycle.indexOf(to));
+for (const half of [between('function personLocalization(', 'function fingerprintState('), between('function personView(', 'function preferredTitle(')]) {
+  assert.ok(half.length > 100);
+  assert.doesNotMatch(half, /dictionary/i);
+}
+assert.doesNotMatch(src('src/person-dictionary-demotion.js'), /export async function retireCompatibilityProjection/);
+assert.doesNotMatch(src('scripts/person-dictionary-demotion-production.mjs'), /retire-projection'\]|retireCompatibilityProjection/);
 assert.doesNotMatch(src('src/canonical-person-shadow.js'), /person-names\.json|PERSON_NAME_DICTIONARY|REVIEWED_PEOPLE/);
 assert.match(src('src/canonical-person-shadow.js'), /stateShadowStatements|person_record/, 'O3 compatibility projection remains until the O5 operator is separately authorised to drop it');
 assert.match(src('src/person-dictionary-demotion.js'), /DORMANT/);

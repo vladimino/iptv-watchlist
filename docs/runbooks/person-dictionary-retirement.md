@@ -14,6 +14,10 @@
 
 Former dictionary **names** remain as a temporary historical display bridge (name policy rank 50, `sufficient=false`). Owner reviews, external provenance and identity are unchanged.
 
+## What AIR-980 removed (code only, 21 Dec 2026)
+
+Owner intent 21 Dec: no return to the dictionary is planned (an intent decision, not a production GO). Removed as proven-dead: the static Person-name input channel of the lifecycle contract (`personNames`, `personNameIndex`, `personOverrides`, `facts.dictionary`, dictionary alias seeds, `personOverridesFromSource`) and the `--retire-projection` command. Nothing here touches D1, R2, flags or Tasks. The stored historical bridge (name policy rank 50, `sufficient=false`), the owner-only write fences and the O3 projection are unchanged. A removal of the bridge or the projection needs a replacement of the live readers first; see the evidence page.
+
 ## What S9 must not do
 
 - Mass UPDATE or DELETE of `person_dimension` (or aliases/conflicts) on deploy.
@@ -29,13 +33,13 @@ Former dictionary **names** remain as a temporary historical display bridge (nam
 | R2 `people.json` | Frozen provisional Wikidata/Letterboxd name cache. Not a Person authority. Not deleted here. |
 | Owner-review overlay (`admin/owner-reviews.json` / D1 owner-review rows) | Owner decisions. Unchanged. |
 | `person_dimension` rows with `authority`/`source` `dictionary` | Stored until the O5 operator demotes them under a later owner GO. Reads map them to the historical bridge. |
-| O3 compatibility projection (`person` / `person_alias` / credits beside `person_record*`) | Kept. `--retire-projection` inventories and refuses: `person` is still the identity row. |
+| O3 compatibility projection (`person` / `person_alias` / credits beside `person_record*`) | Kept: `person` is the identity row for enrichment bootstrap and `PERSON_LIVE`, and `film_person_credit` is read by the producer, prediction input and catalog reads (inventory: [AIR-980 evidence](../evidence/film-person/air-980-person-dictionary-retirement-inventory-2026-12-21.md)). |
 
 ## O5 operator (inert until owner GO)
 
 | Part | Path | Role |
 | --- | --- | --- |
-| Demotion | `src/person-dictionary-demotion.js` | `demotionPreflight`, `dryRunDemotion`, `applyDemotion`, `retireCompatibilityProjection`. Dormant: nothing in `src`, `scripts` (except this operator) or the build imports it |
+| Demotion | `src/person-dictionary-demotion.js` | `demotionPreflight`, `dryRunDemotion`, `applyDemotion`. Dormant: nothing in `src`, `scripts` (except this operator) or the build imports it |
 | Production | `scripts/person-dictionary-demotion-production.mjs` | Thin REST wrapper. `--status` / `--dry-run` are read-only. `--demote` is the one write |
 | Tests | `tests/person-dictionary-demotion.mjs`, `tests/person-dictionary-demotion-production.mjs` | sqlite D1 stand-in; no production database |
 
@@ -58,7 +62,7 @@ What `--demote` does, when that GO exists:
 4. **Re-arm.** `person_changed` with cause `dictionary_demotion` only when the Person has no Wikidata/TMDB localization source. Owner-sufficient Persons are not in the allowlist.
 5. **Paging.** `--after` the printed cursor continues the same allowlist and GO. Never retry a `refused` / `uncertain` / lost answer blindly.
 
-`--retire-projection` always refuses (`projection_consumers_unreplaced`) and writes nothing: `person` remains the identity row for enrichment bootstrap and `PERSON_LIVE`. Dropping `canonical-person-shadow.js` would drop `person_record` writes, not the compatibility mirror. Live `people.json` is not deleted.
+The former `--retire-projection` command (a stub that only ever refused with `projection_consumers_unreplaced`) was removed by [AIR-980](https://trello.com/c/hWC41MdJ). `person` remains the identity row for enrichment bootstrap and `PERSON_LIVE`; dropping `canonical-person-shadow.js` would drop `person_record` writes, not the compatibility mirror. Live `people.json` is not deleted.
 
 A code revert of S9 or O5 does not restore `data/person-names.json` as a live authority and does not undo an O5 write. Restoration after a demotion needs a forward correction, not a deploy rollback.
 

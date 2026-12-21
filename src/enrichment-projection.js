@@ -185,8 +185,8 @@ export function archiveAdmissionsFromDocument(document){
  }
  return out;
 }
-export function enrichmentStore({watchlist=null,programme=null,metadata=null,titles=null,people=null,discoveredFilms=null,discoveryResolution=null,diaryHistory=null,tmdbRetirements=null,watchlistAdmissions=null,archiveAdmissions=null,filmTitles=[],personNames=[],personOverrides={}}={}){
- return {watchlist,programme,metadata,titles:titles||{},people:people||{},sync:{failures:[]},discoveredFilms:discoveredFilms||{},discoveryResolution:discoveryResolution||{},discoveryLatest:{items:[]},profile:null,diaryHistory,tmdbRetirements,watchlistAdmissions,archiveAdmissions,fingerprints:{},predictions:{},persistedSidecars:{},filmTitles,personNames,personOverrides};
+export function enrichmentStore({watchlist=null,programme=null,metadata=null,titles=null,people=null,discoveredFilms=null,discoveryResolution=null,diaryHistory=null,tmdbRetirements=null,watchlistAdmissions=null,archiveAdmissions=null,filmTitles=[]}={}){
+ return {watchlist,programme,metadata,titles:titles||{},people:people||{},sync:{failures:[]},discoveredFilms:discoveredFilms||{},discoveryResolution:discoveryResolution||{},discoveryLatest:{items:[]},profile:null,diaryHistory,tmdbRetirements,watchlistAdmissions,archiveAdmissions,fingerprints:{},predictions:{},persistedSidecars:{},filmTitles};
 }
 
 // One input per Film of the view and one per Person. A Film keeps only what the enrichment writer owns: fingerprint, prediction,

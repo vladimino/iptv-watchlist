@@ -213,7 +213,7 @@ function adminPersonRecord(person,people,clock,reviews){
  const original=person.original||cache?.original||null;
  const storedReviewed=cache?.status==='reviewed'&&cache.name?{status:'reviewed',value:cache.name,authority:cache.authority||null,source:cache.source||null}:null;
  const cacheName=storedReviewed?null:(cache?.name||(original&&typeof person.name==='string'&&person.name!==original?person.name:null));
- const view=personView({roleId,original,dictionary:null,cacheName,storedReviewed,now:clock});
+ const view=personView({roleId,original,cacheName,storedReviewed,now:clock});
  const stored=reviews?.[view?.id]||null;
  const subject=adminPersonSubject(view,stored,clock);
  if(!subject)return null;

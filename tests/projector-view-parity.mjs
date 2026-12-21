@@ -76,7 +76,7 @@ function makeStore(seed,{films=120,share=0.6,nullItem=false,admit=true,twoIds=fa
  return {watchlist:{updatedAt:T,films:watchlist},programme:{updatedAt:T,films:programme},metadata,discovered,archive,admissions,alt};
 }
 function storeOf(impl,raw){
- return impl.projection.enrichmentStore({watchlist:raw.watchlist,programme:raw.programme,metadata:raw.metadata,titles:{},people:{},discoveredFilms:raw.discovered,discoveryResolution:{},diaryHistory:null,tmdbRetirements:null,watchlistAdmissions:raw.admissions,archiveAdmissions:raw.archive,filmTitles:[],personNames:[],personOverrides:{}});
+ return impl.projection.enrichmentStore({watchlist:raw.watchlist,programme:raw.programme,metadata:raw.metadata,titles:{},people:{},discoveredFilms:raw.discovered,discoveryResolution:{},diaryHistory:null,tmdbRetirements:null,watchlistAdmissions:raw.admissions,archiveAdmissions:raw.archive,filmTitles:[]});
 }
 function run(impl,seed,options){
  try{

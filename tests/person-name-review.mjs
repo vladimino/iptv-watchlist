@@ -39,11 +39,11 @@ const snapshot=value=>JSON.stringify(value);
 const plain=value=>JSON.parse(JSON.stringify(value));
 const deepEqual=(actual,expected,message)=>assert.deepEqual(plain(actual),plain(expected),message);
 
-// Fixtures: the same human under two role ids, plus an unrelated person and a dictionary-reviewed one.
+// Fixtures: the same human under two role ids, plus an unrelated person and one with a provisional stored name (AIR-980: personView takes no static dictionary fact; a held former-dictionary value behaves as a provisional name).
 const actor=personView({roleId:'actor/chris-pratt',original:'Chris Pratt',cacheName:'Крис Пратт',now:NOW});
 const director=personView({roleId:'director/chris-pratt',original:'Chris Pratt',now:NOW});
 const other=personView({roleId:'actor/someone-else',original:'Someone Else',cacheName:'Кто-то Другой',now:NOW});
-const dictionary=personView({roleId:'actor/delia-enea',original:'Delia Enea',dictionary:{name:'Делия Энеа',status:'verified',source:'https://ru.wikipedia.org/wiki/Delia_Enea',aliases:['Делия Энея']},now:NOW});
+const dictionary=personView({roleId:'actor/delia-enea',original:'Delia Enea',cacheName:'Делия Энеа',now:NOW});
 const people=[actor,director,other,dictionary];
 assert.equal(actor.id,'person:actor/chris-pratt');
 assert.equal(actor.localization.status,'provisional');

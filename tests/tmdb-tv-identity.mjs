@@ -64,7 +64,7 @@ const store=()=>({
   {id:'1IUo',title:'The Odyssey',original:'The Odyssey',year:1997,tmdbId:'17266',url:'https://letterboxd.com/film/the-odyssey/'},
   {id:'zz01',title:'Other',original:'Other',tmdbId:'500',url:'https://letterboxd.com/film/other/'}
  ]},
- programme:null,metadata:{'1IUo':{tmdbId:'17266',title:'The Odyssey',original:'The Odyssey'}},titles:{'1IUo':{tmdbId:'17266',title:'Одиссей'}},people:{},filmTitles:[],personNames:[],personOverrides:{},sync:{failures:[]},
+ programme:null,metadata:{'1IUo':{tmdbId:'17266',title:'The Odyssey',original:'The Odyssey'}},titles:{'1IUo':{tmdbId:'17266',title:'Одиссей'}},people:{},filmTitles:[],sync:{failures:[]},
  discoveryResolution:{'c1':{status:'verified',tmdbId:'9687',filmId:'tmdb_9687'}},
  discoveredFilms:{tmdb_9687:{id:'tmdb_9687',tmdbId:'9687',title:'Movie 9687',original:'Movie 9687',discoveredAt:fresh,directors:[],actors:[]}},
  fingerprints:{'1IUo':{fingerprintSchemaVersion:1,invalidatedAt:null,generatedAt:fresh,fingerprintHash:'print-a'}},

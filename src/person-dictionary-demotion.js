@@ -16,9 +16,8 @@
 //   - RE-ARM. `person_changed` with cause `dictionary_demotion` is emitted only when the Person has no Wikidata/TMDB
 //     localization source after the write. Owner-sufficient Persons are not in the allowlist. An owner review is
 //     never demoted and never re-armed.
-//   - PROJECTION. `--retire-projection` inventories the O3 dual-write and refuses to drop it: `person` remains the
-//     identity row for enrichment bootstrap and `PERSON_LIVE`; dropping `canonical-person-shadow.js` would drop
-//     `person_record` writes, not the compatibility mirror. Permanent evidence, redirects and the ledger stay.
+//   - PROJECTION. AIR-980: the former `--retire-projection` refusal stub is removed. The O3 compatibility projection
+//     (`person` identity row, credits) is not touched here: it is dropped, if ever, by its own consumer replacement.
 //   Merging this module authorizes nothing.
 import {assertWritable,database,failed,many,one,readAuthority} from './film-person-authority.js';
 import {fenced} from './canonical-mutations.js';
@@ -254,23 +253,5 @@ export async function applyDemotion(env,{allowlist,go,by,at,after=null,maxPerson
   written,already,moved,remaining:remainingIds,rearmed,
   allowlistDigest:digest,
   facts:preflight.facts
- };
-}
-
-export async function retireCompatibilityProjection(env,{by,at,goReference}={}){
- const problems=timeProblems(at);
- if(typeof goReference!=='string'||!GO_REFERENCE.test(goReference))problems.push('go_reference_missing');
- if(typeof by!=='string'||!by||by.length>120)problems.push('invalid_operator');
- const preflight=await demotionPreflight(env,{now:at});
- if(problems.length)return {outcome:'refused',problems,writes:false,preflight};
- return {
-  outcome:'refused',
-  writes:false,
-  problems:['projection_consumers_unreplaced'],
-  reason:'person_table_still_identity_row',
-  compatibilityProjection:preflight.facts.compatibilityProjection,
-  peopleJson:preflight.facts.peopleJson,
-  preserved:{personRecord:preflight.facts.counts.personRecord,redirects:preflight.facts.counts.redirects,merges:preflight.facts.counts.merges},
-  preflight
  };
 }
