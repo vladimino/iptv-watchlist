@@ -182,7 +182,7 @@ assert.deepEqual([...seen].sort(),['active','bootstrapping','disabled','failing'
  assert.deepEqual(t.statements.filter(text=>SQL_WRITE.test(text)),[],'no writing statement');
  for(const key of ['deepStatus','deepProgress','deepPortrait'])assert.ok(!t.statements.some(text=>text===Model.QUERIES[key]),'the footer never runs the unbounded '+key+' scan');
  const tickReads=t.statements.filter(text=>/FROM catalog_enrichment_tick/.test(text)&&/personProgressAt|counts_json/.test(text));
- assert.ok(tickReads.length>=1&&tickReads.every(text=>/ORDER BY started_at DESC LIMIT (\?|20)/.test(text)),'the Person progress read is an index-ordered, bounded window');
+ assert.ok(tickReads.length>=1&&tickReads.every(text=>/ORDER BY started_at DESC LIMIT (\?|500)/.test(text)),'the Person progress read is an index-ordered, bounded window');
  const state=t.statements.filter(text=>/person_enrichment_state/.test(text));
  assert.ok(state.length>0&&state.every(text=>/^\s*SELECT/i.test(text)),'only SELECTs of the Person tables');
  assert.ok(state.some(text=>/SELECT part,COUNT\(\*\) n.*LIMIT/.test(text))&&state.some(text=>/ORDER BY COALESCE\(retry_at,''\),due_since LIMIT 1/.test(text)),'the shallow model queries are the exported ones');}

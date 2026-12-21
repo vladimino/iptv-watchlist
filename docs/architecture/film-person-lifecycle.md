@@ -602,3 +602,7 @@ The O3 preflight causal delta still reads the five singleton marker rows, includ
 ## Person name enrichment (AIR-756, inert)
 
 Person name enrichment is designed to run inside the existing Catalog Enrichment orchestrator: typed Person signals, a partial-index due selection per cohort and guarded outcomes. In this slice only the pure planner, stores and a producer with an injected atomic writer port exist; they are not in the Worker bundle and the drain is not wired. With the `person` scope off the runtime topology is unchanged, so no diagram changes; the contract and its deferred scope are in [Catalog Enrichment](../reference/domain/catalog-enrichment.md#person-enrichment-air-756-inert).
+
+## Person progress in the hourly Event (AIR-981 U4)
+
+The per-tick Person counters (`personAttempted`, `personCommitted`, `personNamesWritten`, `personPortraitsWritten`, `personFailed`, `personDeferred`) feed the optional `person` section of the hourly `catalog_enrichment` progress Event ([ADR 0268](../adr/0268-catalog-enrichment-hourly-episode-progress.md) Addendum 1, Proposed). Only proven counters appear («обработано/записано», never «обновлено»); an hour whose ticks carry no Person keys has no Person line; no schema, flag or per-tick Event.

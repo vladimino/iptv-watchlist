@@ -3340,6 +3340,11 @@ function epgPolicyDetails(event){
 const PRODUCER_RECOVERY_CLASSES=['transient','receipt','authority','terminal','fail_closed','exhausted'];
 // AIR-736: one episode report (ADR 0233). `filmSteps` is the sum of per-tick film steps, not distinct Films. A null counter is «неизвестно», never 0.
 // A transition's `counts` are the first-positive tick, not the episode freeze. `observation` names that tick when a counter is still unknown. No recovery is drawn from a counter.
+function personProgress(value){
+ if(!value||typeof value!=='object'||Array.isArray(value))return null;
+ const keys=['attempted','committed','namesWritten','portraitsWritten','failed','deferred'];
+ return keys.every(key=>Number.isInteger(value[key])&&value[key]>=0)?value:null;
+}
 function catalogEnrichmentEpisodeHTML(event){
  const int=v=>Number.isInteger(v)&&v>=0,counts=event.counts&&typeof event.counts==='object'&&!Array.isArray(event.counts)?event.counts:{},num=v=>int(v)?v.toLocaleString('ru'):'неизвестно';
  const observation=event.observation&&typeof event.observation==='object'&&!Array.isArray(event.observation)?event.observation:null;
@@ -3355,6 +3360,11 @@ function catalogEnrichmentEpisodeHTML(event){
   ?(!known?'Обогащение метаданных: прогресс за час не подтверждён':positive?'Обогащение метаданных: прогресс за час с предупреждением':'Обогащение метаданных: прогресс за час')
   :(stop==='stopped'||stop==='paused'||stop==='not_active'?'Обогащение метаданных: остановлено':!known?'Обогащение метаданных: итог не подтверждён':positive?'Обогащение метаданных: итог с предупреждением':'Обогащение метаданных: итог работы');
  const rows=[['Обработано единиц',num(counts.units)],['Обработок фильма',num(counts.filmSteps)],['Ошибки',num(counts.errors)]];
+ // ADR 0268 addendum: the Person section exists only on a progress body with every counter proven; «записано», never «обновлено» (a committed write is not proven to differ from the stored row).
+ const person=event.report==='progress'?personProgress(event.person):null;
+ // A Person-only hour (Film work proven zero) omits the Film rows; any non-zero or unknown Film counter keeps them.
+ if(person&&counts.units===0&&counts.filmSteps===0&&counts.errors===0&&counts.failedStatements===0)rows.length=0;
+ if(person){rows.push(['Персоны: обработано записей',num(person.committed)],['Персоны: записано имён',num(person.namesWritten)],['Персоны: записано портретов',num(person.portraitsWritten)]);if(person.failed>0)rows.push(['Персоны: ошибок',num(person.failed)]);if(person.deferred>0)rows.push(['Персоны: отложено',num(person.deferred)]);}
  const notes=[event.report==='progress'
   ?`<p class="event-note">«Обработок фильма» — сумма шагов за завершённый час UTC, не число разных фильмов и не итог эпизода.</p>`
   :event.report==='transition'
@@ -3364,6 +3374,7 @@ function catalogEnrichmentEpisodeHTML(event){
  if(int(counts.failedStatements))notes.push(`<p class="event-note">Неудачных SQL-операций: ${num(counts.failedStatements)}.${counts.failedStatements>0?` Это сумма за ${scope}, не число фильмов с ошибкой${int(counts.errors)&&counts.errors===0?'; ошибок обогащения нет':int(counts.errors)?'; ошибки обогащения указаны отдельно':'; число ошибок обогащения неизвестно'}`:' Это подтверждённый ноль, не неизвестное число'}.</p>`);
  else notes.push(`<p class="event-note">Неудачных SQL-операций: неизвестно.${observed('failedStatements')!=null?` Наблюдались неудачные SQL-операции: ${num(observed('failedStatements'))}. Это наблюдение по неполному шагу, не сумма за ${scope} и не число фильмов`:''}</p>`);
  if(counts.errors==null&&observed('errors')!=null)notes.push(`<p class="event-note">Наблюдались ошибки обогащения: ${num(observed('errors'))}. Это наблюдение по неполному шагу, не сумма за эпизод.</p>`);
+ if(person)notes.push('<p class="event-note">Персоны: это подтверждённые записи за час, не число изменённых Персон — запись могла совпасть с прежним значением.</p>');
  if(event.report==='progress')notes.push('<p class="event-note">Счётчики — дельта завершённого часа UTC, не накопленный итог эпизода. Итог эпизода — отдельное событие. Предупреждение и ошибка эпизода не повторяются здесь.</p>');
  if(event.report==='final'&&(positive||observed('failedStatements')!=null||observed('errors')!=null))notes.push('<p class="event-note">Предупреждение и ошибка этого эпизода — отдельные события. Этот итог хранит историческую сумму или наблюдение и не создаёт из них повтор или восстановление. Итог не сообщает, опубликовано ли отдельное событие.</p>');
  const tech=event.report==='progress'?[]:[`<p class="event-note">Причина остановки: ${stop?`<code>${stop}</code>${stops[stop]?` — ${stops[stop]}`:''}`:'не указана'}.</p>`];
@@ -3602,7 +3613,9 @@ function eventToastDetail(event){
     if(event.report==='progress'){
      const known=['units','filmSteps','errors','failedStatements'].every(key=>int(counts[key]));
      const head=!known?'прогресс за час не подтверждён':'прогресс за час';
-     return [head,int(counts.units)?`единиц: ${counts.units}`:'',sql,err].filter(Boolean).join(', ');
+     const person=personProgress(event.person);
+     const personText=person?`Персоны: обработано ${person.committed} (имён ${person.namesWritten}, портретов ${person.portraitsWritten})${person.failed>0?`, ошибок Персон: ${person.failed}`:''}${person.deferred>0?`, отложено: ${person.deferred}`:''}`:'';
+     return [head,int(counts.units)?`единиц: ${counts.units}`:'',sql,err,personText].filter(Boolean).join(', ');
     }
     const known=['units','filmSteps','errors','failedStatements'].every(key=>int(counts[key]));
     const head=event.stop==='stopped'||event.stop==='paused'||event.stop==='not_active'?'остановлено':!known?'итог не подтверждён':'итог работы';
