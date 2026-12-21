@@ -1,9 +1,9 @@
 // AIR-906 (ADR 0246 G2, Stage B). The create-only baseline IMPORT PACKAGE of Diary history, the removal queue
 // and the Diary cursor, built from one verified freeze (src/personal-diary-freeze.js), plus the readback
 // classifier, the chunk runner and the freeze-to-freeze DELTA planner that G3 consumes. OFFLINE and INERT:
-// nothing in the Worker imports this module and no script runs it against production; the only callers are tests
-// (scratch D1 over the real migration chain) and a future owner-approved L3 operator. Building a package
-// performs no I/O; running a chunk needs an explicit database handle and is exercised on scratch databases only.
+// nothing in the Worker imports this module. Callers are tests (scratch D1 over the real migration chain) and a
+// dormant owner-gated operator that still needs an exact L3 GO before any production write. Building a package
+// performs no I/O; running a chunk needs an explicit database handle.
 //
 // Create-only. Viewing, lookup, ref and cursor statements are plain INSERTs. `personal_removal_control` is
 // seeded by migration 0073, so its one statement is a compare-and-swap UPDATE that writes only while the row
