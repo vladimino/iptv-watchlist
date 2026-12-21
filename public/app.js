@@ -3336,7 +3336,7 @@ function epgPolicyDetails(event){
 // technical part (stop code, recovery, chain counts) is a closed group, so the compact feed stays short.
 const PRODUCER_RECOVERY_CLASSES=['transient','receipt','authority','terminal','fail_closed','exhausted'];
 // AIR-736: one episode report (ADR 0233). `filmSteps` is the sum of per-tick film steps, not distinct Films. A null counter is «неизвестно», never 0.
-// `observation` names a positive count from a partial note and is not the episode total. No recovery is drawn from a counter.
+// A transition's `counts` are the first-positive tick, not the episode freeze. `observation` names that tick when a counter is still unknown. No recovery is drawn from a counter.
 function catalogEnrichmentEpisodeHTML(event){
  const int=v=>Number.isInteger(v)&&v>=0,counts=event.counts&&typeof event.counts==='object'&&!Array.isArray(event.counts)?event.counts:{},num=v=>int(v)?v.toLocaleString('ru'):'неизвестно';
  const observation=event.observation&&typeof event.observation==='object'&&!Array.isArray(event.observation)?event.observation:null;
@@ -3354,8 +3354,10 @@ function catalogEnrichmentEpisodeHTML(event){
  const rows=[['Обработано единиц',num(counts.units)],['Обработок фильма',num(counts.filmSteps)],['Ошибки',num(counts.errors)]];
  const notes=[event.report==='progress'
   ?`<p class="event-note">«Обработок фильма» — сумма шагов за завершённый час UTC, не число разных фильмов и не итог эпизода.</p>`
+  :event.report==='transition'
+  ?`<p class="event-note">«Обработок фильма» — шаги тика первого наблюдения, не число разных фильмов и не итог эпизода.</p>`
   :`<p class="event-note">«Обработок фильма» — сумма шагов за эпизод, не число разных фильмов.</p>`];
- const scope=event.report==='progress'?'час':'эпизод';
+ const scope=event.report==='progress'?'час':event.report==='transition'?'первое наблюдение':'эпизод';
  if(int(counts.failedStatements))notes.push(`<p class="event-note">Неудачных SQL-операций: ${num(counts.failedStatements)}.${counts.failedStatements>0?` Это сумма за ${scope}, не число фильмов с ошибкой${int(counts.errors)&&counts.errors===0?'; ошибок обогащения нет':int(counts.errors)?'; ошибки обогащения указаны отдельно':'; число ошибок обогащения неизвестно'}`:' Это подтверждённый ноль, не неизвестное число'}.</p>`);
  else notes.push(`<p class="event-note">Неудачных SQL-операций: неизвестно.${observed('failedStatements')!=null?` Наблюдались неудачные SQL-операции: ${num(observed('failedStatements'))}. Это наблюдение по неполному шагу, не сумма за ${scope} и не число фильмов`:''}</p>`);
  if(counts.errors==null&&observed('errors')!=null)notes.push(`<p class="event-note">Наблюдались ошибки обогащения: ${num(observed('errors'))}. Это наблюдение по неполному шагу, не сумма за эпизод.</p>`);

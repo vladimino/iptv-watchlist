@@ -10,12 +10,15 @@ import * as EventAuthority from '../src/event-authority.js';
 import * as EventRecordReader from '../src/event-record-reader.js';
 import * as EventLegacyShape from '../src/event-legacy-shape.js';
 import * as EventRecordStore from '../src/event-record-store.js';
+import * as CatalogEnrichmentEpisodeD1 from '../src/catalog-enrichment-episode-d1.js';
+import {migratedEpisodeD1} from './catalog-enrichment-episode-lib.mjs';
 import {installCarrier} from './support/event-carrier.mjs';
 
 const context=loadWorker();
 context.EventAuthority=EventAuthority;
 context.EventRecordReader=EventRecordReader;
 context.EventLegacyShape=EventLegacyShape;
+context.CatalogEnrichmentEpisodeD1=CatalogEnrichmentEpisodeD1;
 const calls=[];
 context.RunRecordEventVisibilityD1={
  async flushEpgRunEventD1(env,run){calls.push('epg');return {outcome:'acknowledged'};},
@@ -118,5 +121,20 @@ const guard=async env=>{context.__env=env;try{await call("legacyJournalEffect(__
  assert.equal(await write(),'written');
  rows=sql(file,'SELECT writer FROM event_write_inflight');assert.equal(rows.length,1,'only the unresolved one remains; the settled write released its own token');
  context.commitPublishedPayload=saved.commit;context.discoveryNewMode=saved.mode;
+}
+// GET /api/events fills unknown Catalog Enrichment transition counts from the named tick (SELECT-only).
+{
+ const page=async(env,cursor=null,after=null)=>{context.__env=env;context.__cursor=cursor;context.__after=after;try{return await call('eventPage(__env,__cursor,__after)');}catch(error){return {error:error.code||error.message};}};
+ const file=migratedEpisodeD1();
+ const env={DB:d1Standin(file),BUCKET:bucket()};
+ sql(file,"INSERT INTO catalog_enrichment_tick (tick_id,started_at,finished_at,state,counts_json,attempt_gen) VALUES ('t-g848','2026-12-21T09:25:27.000Z','2026-12-21T09:25:27.000Z','stopped','{\"units\":9,\"steps\":2,\"errors\":1,\"failedStatements\":0,\"stop\":\"error\"}',848)");
+ await EventRecordStore.publishEvent(env,{id:'ceep-847-enrichment_error-1',type:'catalog_enrichment',occurredAt:'2026-12-21T09:25:27.000Z',details:{report:'transition',transition:'enrichment_error',episode:{lowerGen:847},counts:{units:null,filmSteps:null,errors:null,failedStatements:null},observation:{errors:1,generation:848}},refs:[],sources:[]});
+ const before=sql(file,"SELECT details FROM event_record WHERE id='ceep-847-enrichment_error-1'")[0].details;
+ assert.match(before,/"units":null/);
+ const served=await page(env);
+ assert.ok(!served.error,String(served.error));
+ const card=served.events.find(event=>event.id==='ceep-847-enrichment_error-1');
+ assert.deepEqual(card.counts,{units:9,filmSteps:2,errors:1,failedStatements:0});
+ assert.match(sql(file,"SELECT details FROM event_record WHERE id='ceep-847-enrichment_error-1'")[0].details,/"units":null/,'the stored Event is not rewritten');
 }
 console.log('worker events route: ok');
