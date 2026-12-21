@@ -1124,7 +1124,8 @@ function projectCatalogObject(catalog,options){
 function programmeCatalogProjection(entries){
  const wanted=new Set();
  for(const entry of entries||[])if(entry?.tmdbId!=null)wanted.add(String(entry.tmdbId));
- return {project:film=>film&&typeof film==='object'&&film.tmdbId!=null&&wanted.has(String(film.tmdbId))?film:undefined};
+ // AIR-993: the same ids also narrow the Discovery statement (`onlyTmdbIds`), so the read is the programme's own films and not the whole current catalog.
+ return {project:film=>film&&typeof film==='object'&&film.tmdbId!=null&&wanted.has(String(film.tmdbId))?film:undefined,onlyTmdbIds:[...wanted]};
 }
 // AIR-903. GET /api/catalog/available must not page `ratings_view`
 // (`alias_id>? ORDER BY alias_id LIMIT 300`). Production is DORMANT_SEAM (`PredictionViewRead.select`
