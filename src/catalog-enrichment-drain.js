@@ -14,6 +14,7 @@ import {processFilm,CODE_VERSION} from './catalog-enrichment-producer.js';
 import {scopeOn as personScopeOn,consumeSignals as consumePersonSignals,peekDue as peekPersonDue,settleNameReceipts as settlePersonReceipts,runUnit as runPersonUnit,unitKey as personUnitKey,aiPage as personAiPage,runAi as runPersonAi} from './person-enrichment-lane.js';
 import {rearmRechecks as rearmPersonRechecks,nextWake as nextPersonWake,hasRunnable as hasPersonRunnable,metrics as personMetrics} from './person-enrichment-store.js';
 import {nextLane,pickInLane} from './person-enrichment-plan.js';
+import {initPersonTick,tallyPersonUnit,tallyPersonAi} from './person-enrichment-counters.js';
 import {addCounts as addProvenance,emptyCounts as emptyProvenanceCounts} from './film-metadata-provenance.js';
 
 // Engineering-owned defaults (ADR 0219 decision 6), one module, reported in each run's outbox entry. The statement budget is the ADR 0094 guard, not a provider limit; a handover happens at HANDOVER_AT, half the documented
@@ -569,6 +570,7 @@ export async function drain(rawEnv,{runId,clock=()=>new Date().toISOString(),too
    try{
     personScope=await personScopeOn(env);
     if(personScope&&!addressedDue.length){
+     initPersonTick(counts); // AIR-981: the proven Person counters exist only in a tick whose lane ran
      const room=()=>counter.statements+budget.reserve<budget.statements&&counter.statements<budget.handoverAt;
      const signals=await consumePersonSignals(env,{scope:personScope,generation,leaseId,now:clock(),canStart:room});
      counts.personSignals+=signals;consumed+=signals;
@@ -613,14 +615,15 @@ export async function drain(rawEnv,{runId,clock=()=>new Date().toISOString(),too
       const page=await personAiPage(env,{now:clock(),after:aiAfter});
       aiAfter=page.next;if(page.next===null)aiSettled=true;
       const ran=await runPersonAi(env,{persons:page.persons,aiRunner:personAi,generation,leaseId,now:clock()});
-      if(ran.ran){counts.personAi+=ran.results.length;addPersonCost(ran.cost);progressed=true;}
+      if(ran.ran){counts.personAi+=ran.results.length;addPersonCost(ran.cost);progressed=true;tallyPersonAi(counts,{ran,at:clock()});}
       if(ran.settled>0)progressed=true;
       counts.steps++;
       if(progressed){counts.personUnits++;if(klass==='live')counts.committedLive++;else counts.committedBackground++;}
      }else{
       const result=await runPersonUnit(env,{work:personPick,generation,leaseId,now:clock(),fetchImpl,coordinator,aiRunner:typeof personAi==='function'?personAi:null});
       counts.steps++;
-      if(personPick.source==='ai'&&result.ran){counts.personAi+=result.results?.length||0;addPersonCost(result.cost);}
+      if(personPick.source==='ai'&&result.ran){counts.personAi+=result.results?.length||0;addPersonCost(result.cost);tallyPersonAi(counts,{ran:result,at:clock()});}
+      else if(personPick.source!=='ai')tallyPersonUnit(counts,{work:personPick,result,at:clock()});
       progressed=personPick.source==='ai'?(result.ran===true&&result.results?.some(item=>item.status==='applied'))||result.settled>0:result.recorded===true||result.status==='applied';
       if(progressed){counts.personUnits++;if(klass==='live')counts.committedLive++;else counts.committedBackground++;}
       else personSkip.add(personUnitKey(personPick));
