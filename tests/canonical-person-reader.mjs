@@ -210,7 +210,7 @@ const walk = async (env, input) => {
   assert.deepEqual(plain(ai.name.evidence), {kind: 'ru_translation', model: '@cf/test/model', promptVersion: '2026-12-05', inputDigest: 'in:1', confidence: 'high', quality: 'shape_only'}, 'the provenance is kept in the read contract');
   assert.ok(ai.aliases.some(item => item.value === 'Клинт Иствуд' && item.type === 'unverified'));
   assert.ok(ai.aliases.some(item => item.value === 'Clint Eastwood Jr' && !item.preferred));
-  // AIR-980: a Person whose only name is a stored dictionary-era row (reviewed, then the demoted provisional shape of the O5 operator) reads as the `missing` (pending enrichment) state, never blank or a crash; the value stays a searchable alias.
+  // AIR-980: a Person whose only name is a stored dictionary-era row (reviewed, then the demoted provisional shape the earlier O5 operation wrote) reads as the `missing` (pending enrichment) state, never blank or a crash; the value stays a searchable alias.
   for (const [label, update] of [['reviewed', ''], ['demoted', `UPDATE person_dimension SET status='provisional',authority=NULL,provenance_json='{"authority":"bridge","demotedFrom":"dictionary"}' WHERE person_id='${LA}' AND dimension='localization';`]]) {
     if (update) exec(file, update);
     const dictOnly = await Reader.readCanonicalPerson(env, LA);
@@ -627,7 +627,7 @@ const walk = async (env, input) => {
   const walkEnrichment = dir => { for (const entry of fs.readdirSync(dir, {withFileTypes: true})) { const full = path.join(dir, entry.name); if (entry.isDirectory()) walkEnrichment(full); else if (/\.(js|mjs)$/.test(entry.name) && !/^person-enrichment-[a-z]+\.js$/.test(entry.name) && /person-enrichment-(plan|store|producer|ai|sources)/.test(fs.readFileSync(full, 'utf8'))) enrichmentImporters.push(full); } };
   walkEnrichment('src');
   // the ONE Worker integration point is the Catalog Enrichment drain, which runs the Person lane only while the `person` scope row is on (default off; see tests/person-enrichment-lane.mjs)
-  // AIR-767 O5: the dormant dictionary-demotion operator also imports person-enrichment-store (emitStatement). It is not bundled and the Worker does not import it.
+  // AIR-980: the O5 dictionary-demotion operator that also imported person-enrichment-store is deleted; the drain is the only importer.
   assert.deepEqual(enrichmentImporters.slice().sort(), ['src/catalog-enrichment-drain.js'].sort(), 'only the Catalog Enrichment drain imports the Person Enrichment modules');
   // AIR-756: they are bundled as scopes in front of the drain, which is their only caller (the lane is a no-op while the `person` scope row is off)
   for (const name of ['store', 'producer', 'writer', 'lane', 'plan', 'sources', 'ai']) assert.ok(build.includes("'src/person-enrichment-" + name + ".js'"), 'the build scopes person-enrichment-' + name);

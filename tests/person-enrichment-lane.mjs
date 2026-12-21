@@ -162,6 +162,38 @@ const states=file=>rows(file,"SELECT part,source,status,reason FROM person_enric
  assert.deepEqual(rows(w.file,`SELECT status,source,value FROM person_dimension WHERE person_id='${PID}' AND dimension='localization'`),[{status:'provisional',source:'dictionary',value:'Старое словарное имя'}],'the demoted row is kept, not rewritten');
 }
 
+// AIR-980: a Person that ALREADY finished its enrichment (external lookups terminal, the AI row answered with a final null) and holds only a demoted dictionary-era row. Removing the bridge changes no typed state, so nothing re-runs by itself:
+// the AI row stays answered, no lookup is repeated, no name appears. Only the durable external recheck (complete 30 d) reopens the lookups; the answered AI row is never reopened by a recheck.
+{
+ const w=await world();
+ sqlite(w.file,"UPDATE enrichment_signal SET cause_ref='bootstrap' WHERE kind='person_admitted'");
+ const noName=async url=>{if(String(url).startsWith('https://api.themoviedb.org/3/person/62'))return res({id:62,name:'Song',translations:{translations:[]},also_known_as:[],external_ids:{}});throw new Error('unexpected '+url);};
+ let asked=0;const nullRunner=async(model,body)=>{asked++;const ids=[...body.messages[1].content.matchAll(/"id":"([^"]+)"/g)].map(m=>m[1]);return {response:JSON.stringify(ids.map(id=>({id,ru:null,confidence:'high'}))),usage:{prompt_tokens:100,completion_tokens:20}};};
+ await run(w,noName,{personAi:nullRunner});
+ assert.ok(asked>=1,'the first pass asked the model once');
+ const stateOf=()=>states(w.file).map(r=>r.part+':'+r.source+':'+r.status).join(',');
+ const terminal=stateOf();
+ assert.ok(/name:ai:complete/.test(terminal)&&/name:tmdb:complete/.test(terminal),'external lookups and the AI row are terminal: '+terminal);
+ assert.equal(names(w.file).length,0,'no name was found: the Person is still unnamed');
+ // the earlier O5 operation left a demoted dictionary-era row; the bridge removal is a code change only
+ assert.equal(sqlite(w.file,`INSERT INTO person_dimension (person_id,dimension,status,source,value,authority,provenance_json,updated_at) VALUES ('${PID}','localization','provisional','dictionary','Старое словарное имя',NULL,'{"authority":"bridge","demotedFrom":"dictionary"}','${T}');`).status,0);
+ assert.equal((await readPersonForEnrichment(w.env,PID)).effective,null,'with the bridge gone the Person reads as having no stored display');
+ // a name now exists upstream and a runner would answer; the next ordinary run still does nothing for this Person
+ const nowNamed=async url=>{if(String(url).startsWith('https://api.themoviedb.org/3/person/62'))return res(TMDB);throw new Error('unexpected '+url);};
+ const calls=[];const spy=async(url,init)=>{calls.push(String(url));return nowNamed(url,init);};
+ const namingRunner=async(model,body)=>{asked++;const ids=[...body.messages[1].content.matchAll(/"id":"([^"]+)"/g)].map(m=>m[1]);return {response:JSON.stringify(ids.map(id=>({id,ru:'Сон Кан Хо',confidence:'high'}))),usage:{prompt_tokens:100,completion_tokens:20}};};
+ const askedBefore=asked;
+ await run(w,spy,{personAi:namingRunner});
+ assert.equal(calls.length,0,'STUCK: no lookup is repeated before its recheck time');assert.equal(asked,askedBefore,'STUCK: the answered AI row (answeredDigest equals inputDigest) is not asked again');
+ assert.equal(names(w.file).length,0);assert.equal(stateOf(),terminal);
+ // after the 30-day external recheck the lookups reopen, the TMDB name is written; the AI row is not reopened by a recheck
+ const later=()=>new Date(Date.parse(T)+31*86400e3+(tick++)*1000).toISOString();
+ await run(w,spy,{personAi:namingRunner,clock:later});
+ assert.ok(calls.length>=1,'the recheck reopens the external lookup');
+ assert.ok(names(w.file).some(r=>r.source==='tmdb'&&r.value==='Брюс Вилис'),'the recheck writes the external name');
+ assert.equal(asked,askedBefore,'the answered AI row is never reopened by a recheck');
+}
+
 // P1.1: production-shaped provider requests. TMDB carries the read-access Bearer token, Wikidata the identifying User-Agent, both through the shared upstream cooldown coordinator under a timeout signal; an enforced cooldown is a wait
 // that sends nothing and counts no failure.
 {

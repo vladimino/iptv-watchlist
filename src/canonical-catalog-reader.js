@@ -741,7 +741,7 @@ export async function catalogTitlesFromD1(env,films,gate){
 }
 
 const PEOPLE_MODE=`(SELECT mode FROM canonical_person_authority WHERE id=1)`;
-const PEOPLE_SQL=`SELECT p.role_id AS role_id,d.value AS value,d.status AS status,d.authority AS authority FROM person_dimension d INNER JOIN person p ON p.id=d.person_id WHERE d.dimension='localization' AND d.status IN ('provisional','reviewed') AND d.value IS NOT NULL AND d.value<>'' AND p.id IN (SELECT value FROM json_each(?)) ORDER BY p.role_id, CASE d.status WHEN 'reviewed' THEN 0 ELSE 1 END LIMIT CASE WHEN ${PEOPLE_MODE} IS NOT 'canonical' THEN ? ELSE 0 END`;
+const PEOPLE_SQL=`SELECT p.role_id AS role_id,d.value AS value,d.status AS status,d.authority AS authority FROM person_dimension d INNER JOIN person p ON p.id=d.person_id WHERE d.dimension='localization' AND d.status IN ('provisional','reviewed') AND COALESCE(d.source,'')<>'dictionary' AND COALESCE(d.authority,'')<>'dictionary' AND d.value IS NOT NULL AND d.value<>'' AND p.id IN (SELECT value FROM json_each(?)) ORDER BY p.role_id, CASE d.status WHEN 'reviewed' THEN 0 ELSE 1 END LIMIT CASE WHEN ${PEOPLE_MODE} IS NOT 'canonical' THEN ? ELSE 0 END`;
 // Canonical dictionary rows: follow a retired id (at most eight redirects) to the current holder and return that holder's name facts.
 // The anchor LIMIT is 0 unless the mode is canonical, so a legacy read does not walk person_redirect or person_record.
 const PEOPLE_HOP=`WITH RECURSIVE hop(person_id,cur,n) AS (SELECT value,value,0 FROM json_each(?) WHERE ${PEOPLE_MODE}='canonical' UNION ALL SELECT h.person_id,r.to_person_id,h.n+1 FROM hop h INNER JOIN person_redirect r ON r.from_id=h.cur WHERE h.n<8)`;

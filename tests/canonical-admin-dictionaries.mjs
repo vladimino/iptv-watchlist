@@ -233,4 +233,20 @@ async function preview(env,films){
  assert.equal(heat.h95.original,'Heat');
 }
 
+// AIR-980: a dictionary-era Person name (reviewed or demoted) is no name in the legacy-mode admin snapshot either; an owner or automatic name still is.
+{
+ const reader=await import('../src/canonical-catalog-reader.js');
+ const file=database('open');
+ const add=id=>`INSERT INTO person (id,role_id,contract_version,updated_at) VALUES ('person:${id}','${id}',1,'${T}');`;
+ sqlite(file,add('actor/dict-reviewed')+add('actor/dict-demoted')+add('actor/owner-named')
+  +`INSERT INTO person_dimension (person_id,dimension,status,source,provenance_json,value,authority,updated_at) VALUES
+ ('person:actor/dict-reviewed','localization','reviewed','dictionary',NULL,'Словарь А','dictionary','${T}'),
+ ('person:actor/dict-demoted','localization','provisional','dictionary','{"authority":"bridge","demotedFrom":"dictionary"}','Словарь Б',NULL,'${T}'),
+ ('person:actor/owner-named','localization','reviewed','owner',NULL,'Владелец','owner','${T}');`);
+ const env={DB:standin(file,'open')};
+ const names=await reader.catalogPeopleFromD1(env,['actor/dict-reviewed','actor/dict-demoted','actor/owner-named'],await reader.catalogReaderGate(env));
+ assert.equal(names['actor/dict-reviewed'],undefined);assert.equal(names['actor/dict-demoted'],undefined);
+ assert.equal(names['actor/owner-named'].name,'Владелец');
+}
+
 console.log('canonical-admin-dictionaries: admin snapshot/health/limbo/archive refuse prepared (ADR 0162), read bounded D1 at open, STOP on held/unreadable/generation move, and preserve original title, reviewed Person names and D1 skew');
