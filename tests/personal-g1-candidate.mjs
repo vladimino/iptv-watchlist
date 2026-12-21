@@ -255,7 +255,8 @@ let measured=null;
  assert.ok(readers['src/watchlist-d1.js'].every(name=>name.startsWith('watchlist_listing_')),'the publisher reads only the I7 objects');
  const build=fs.readFileSync('build.mjs','utf8');
  assert.match(build,/personal-facts\.js/,'Stage A facts are bundled and stay inert until the marker is open');
- assert.ok(!/personal-(control|diary|reassignment)/.test(build),'the build does not bundle the other Personal writers');
+ assert.match(build,/personal-control\.js/,'Stage C control is bundled and stays inert until the marker is open');
+ assert.ok(!/personal-(diary|reassignment)/.test(build),'the build does not bundle the Stage B diary or reassignment writers');
  // The ratings writer on the G1 schema: personal_stage now exists (probe present) but holds NO row, so every slice fence passes and the legacy
  // ratings-owned writes keep their effect; no stage is opened, no flip is recorded. A hypothetical flipped stage (negative control, scratch only) would abort.
  const {sliceFenceStatement}=await import('../src/ratings-d1.js');
@@ -295,7 +296,8 @@ let measured=null;
  assert.deepEqual(rows(made,"SELECT name FROM sqlite_master WHERE type='table' AND name LIKE 'personal%authority%'"),[]);
  // Dormant authority and active legacy behaviour (no assertion on the retained runtime cap constants: the accepted AIR-826 implementation may change them):
  // the Worker bundle never imports the Personal control module, no Personal authority marker or stage row exists and the legacy ratings authority is untouched.
- assert.equal(/personal-control|personal-diary/.test(fs.readFileSync('build.mjs','utf8')),false,'build.mjs does not bundle the dormant Personal control or diary modules');
+ assert.match(fs.readFileSync('build.mjs','utf8'),/personal-control\.js/,'build.mjs bundles the Stage C control module');
+ assert.equal(/personal-diary/.test(fs.readFileSync('build.mjs','utf8')),false,'build.mjs does not bundle the Stage B diary module');
  assert.equal(count(made,'personal_stage'),0);
  assert.deepEqual(rows(made,'SELECT mode,cutover,generation FROM ratings_domain_authority'),ratingsBefore,'the legacy ratings authority is unchanged by the admitted file');
 }

@@ -313,6 +313,12 @@ const LetterboxdDiaryIdentity=(()=>{
   // AIR-599 (fifth review of PR #1009): the env an EFFECT commits through carries its reservation (`effectGuard`): every Ratings or canonical batch of the effect asserts that the shared check document still holds this check
   // id, so an effect whose reservation was released, taken over or voided by an owner action (also after the reservation expired) is refused at commit. No reservation, no effect.
   const guarded=lid=>{const guard=mine.has(lid)?LetterboxdFacts.reservationGuard(mine.get(lid)):null;return guard?{...env,effectGuard:guard}:null;};
+  const effectEnv=async lid=>{
+   const held=guarded(lid);if(!held)return null;
+   const db=env&&typeof env.prepare==='function'?env:env?.DB;
+   if(db&&typeof PersonalGuards!=='undefined'&&typeof PersonalGuards.stageCReservationGuard==='function')held.effectGuard=await PersonalGuards.stageCReservationGuard(db,held.effectGuard);
+   return held;
+  };
   // A local effect (a trusted-bridge link, a link repair) needs no lease budget, but never starts once the reservation window is spent.
   const late=()=>clock()>=now+RESERVATION_MS-15000;
   // The ledger-row token guards of the items whose budget a write applies (each once): a seed read before an owner action is never installed after it.
@@ -383,7 +389,7 @@ const LetterboxdDiaryIdentity=(()=>{
    if(tv)return;
    try{
     if(late()||!guarded(id))return;
-    await LetterboxdFacts.bridgeDiaryFilm(guarded(id),{lid:id,tmdb});
+    await LetterboxdFacts.bridgeDiaryFilm(await effectEnv(id),{lid:id,tmdb});
    }catch{/* Personal Ratings is independent of the verified lid claim */}
   };
   // `root` (AIR-618): the page-check digest of a check THIS step performed and verified for this pair, handed over with the link; the other callers of `handoff` made no check here and pass none (rootless).
@@ -449,7 +455,7 @@ const LetterboxdDiaryIdentity=(()=>{
    if(!(await intendLidOnly(item,proof.proofDigest))){release(item);counts.deferred++;return;}
    let admitted;
    try{
-    admitted=await LetterboxdAdmissionD1.admitVerifiedLidOnly(guarded(lid),{lid,route,finalize,...(lidIntentOf(prior)===proof.proofDigest?{intent:{proofDigest:proof.proofDigest}}:{}),reacquire:async()=>{try{return {ok:true,proof,links:await LetterboxdFacts.linksObservation(env,lid)};}catch{return {ok:false,reason:'source_unavailable'};}},now:()=>iso(clock())});
+    admitted=await LetterboxdAdmissionD1.admitVerifiedLidOnly(await effectEnv(lid),{lid,route,finalize,...(lidIntentOf(prior)===proof.proofDigest?{intent:{proofDigest:proof.proofDigest}}:{}),reacquire:async()=>{try{return {ok:true,proof,links:await LetterboxdFacts.linksObservation(env,lid)};}catch{return {ok:false,reason:'source_unavailable'};}},now:()=>iso(clock())});
    }catch(error){record(item,error?.code==='admission_identity_held'||error?.reason?'admission_held':ADMISSION_NOT_NOW[error?.code]||'deferred');return;}
    if((admitted.outcome==='admitted_lid_only'||admitted.outcome==='present_lid_only')&&typeof admitted.id==='string'){
     counts.verified++;settled.set(lid,'lid_only');clear.push(lid);
@@ -477,7 +483,7 @@ const LetterboxdDiaryIdentity=(()=>{
   const resolveAtD1Unified=async(item,prior)=>{
    const lid=item.lid,intended=intentOf(prior),slug=item.slug||prior?.slug||null;
    const tagged=plainObj(prior?.admissionEnvelope)&&prior.admissionEnvelope.v===1?prior.admissionEnvelope:null;
-   const envU=late()?null:guarded(lid);
+   const envU=late()?null:await effectEnv(lid);
    if(!envU){defer(item,prior);return;}
    // the ACTUAL returned envelope, tagged verbatim — never reconstructed from mutable entry fields
    const persistEnvelope=(pair,evidence,source,reason='deferred')=>record(item,reason,{admissionEnvelope:{v:1,pair,evidence,source:source??null}});
@@ -596,7 +602,7 @@ const LetterboxdDiaryIdentity=(()=>{
     outcomes.set(lid,{checked:false,class:'not_now',reason:'in_flight',retryAt:null,attempts:Number(prior?.attempts)||0,streak:Number(prior?.streak)||0,terminal:false});
     return;
    }
-   const envU=late()?null:guarded(lid);
+   const envU=late()?null:await effectEnv(lid);
    if(source.firstSeenSnapshotId==null||source.firstSeenVersion==null||source.queuedAt==null||!Array.isArray(item.guard)){
     // The current ledger occurrence or row guard/token is unavailable on this offer (fresh AND replay): defer
     // UNCHANGED before any admission effect — an exact tagged proof stays retained, never replayed beside a
@@ -763,7 +769,7 @@ const LetterboxdDiaryIdentity=(()=>{
    // no fetch; a live attempt waits (the entry, the intent, is kept); anything else falls through to the ordinary check, whose result is compared to the intent before it changes anything.
    if(lidIntent&&!intended){
     if(late()||!guarded(lid)){defer(item,prior);return;}
-    const recovered=await LetterboxdAdmissionD1.admitVerifiedLidOnly(guarded(lid),{lid,route,settleOnly:true,intent:{proofDigest:lidIntent},now:()=>iso(clock())}).catch(error=>({outcome:'deferred',reason:error&&error.code||'admission_unavailable'}));
+    const recovered=await LetterboxdAdmissionD1.admitVerifiedLidOnly(await effectEnv(lid),{lid,route,settleOnly:true,intent:{proofDigest:lidIntent},now:()=>iso(clock())}).catch(error=>({outcome:'deferred',reason:error&&error.code||'admission_unavailable'}));
     if(recovered.outcome==='present_lid_only'&&recovered.ownReplay===true&&typeof recovered.id==='string'){
      counts.verified++;settled.set(lid,'lid_only');clear.push(lid);
      lidOwned.set(lid,{filmId:recovered.id,proofDigest:lidIntent,requestId:recovered.requestId||null,replay:true});
@@ -811,15 +817,15 @@ const LetterboxdDiaryIdentity=(()=>{
    };
    let out;
    try{
-    const effectEnv=late()?null:guarded(lid);
-    if(!effectEnv){defer(item,prior);return;}
-    out=await LetterboxdAdmissionD1.admitVerifiedFilm(effectEnv,{kind:'lid',lid,intent:intended?{tmdb:intended}:null,evidenceDue:intended!==null&&dueOf(prior),pendingEvidence:prior?.pendingEvidence||null,reacquire,finalize,now:()=>iso(clock())});
+    const effectHeld=late()?null:await effectEnv(lid);
+    if(!effectHeld){defer(item,prior);return;}
+    out=await LetterboxdAdmissionD1.admitVerifiedFilm(effectHeld,{kind:'lid',lid,intent:intended?{tmdb:intended}:null,evidenceDue:intended!==null&&dueOf(prior),pendingEvidence:prior?.pendingEvidence||null,reacquire,finalize,now:()=>iso(clock())});
    }catch(error){record(item,error?.code==='admission_identity_held'||error?.reason?'admission_held':ADMISSION_NOT_NOW[error?.code]||'deferred');return;}
    const tmdb=verdict?String(verdict.tmdb):intended;
    switch(out.outcome){
     case 'admitted':case 'present':{
      if(!tmdb){record(item,'deferred');return;}
-     const linked=await LetterboxdFacts.bridgeDiaryFilm(guarded(lid),{lid,tmdb}).catch(()=>({state:'error'}));
+     const linked=await LetterboxdFacts.bridgeDiaryFilm(await effectEnv(lid),{lid,tmdb}).catch(()=>({state:'error'}));
      if(linked.state==='linked'){counts.verified++;settled.set(lid,'verified');handoff(lid,tmdb,verdict?(out.evidenceRoot||checkedRoot||checkedDigest):null);labels.set(lid,verdict?label(verdict):{title:null,year:null,tmdb});return;}
      record(item,linked.state==='conflict'?'link_conflict':'link_failed',linked.state==='conflict'?{}:{tmdb});
      return;
@@ -904,7 +910,7 @@ const LetterboxdDiaryIdentity=(()=>{
     if(!(await take(item,prior)))continue;
     try{
      if(late()||!guarded(lid))throw Object.assign(new Error('late'),{code:'late'});
-     const linked=await LetterboxdFacts.bridgeDiaryFilm(guarded(lid),{lid,tmdb:String(prior.tmdb)});
+     const linked=await LetterboxdFacts.bridgeDiaryFilm(await effectEnv(lid),{lid,tmdb:String(prior.tmdb)});
      if(linked.state==='linked'){counts.repaired++;settled.set(lid,'linked');handoff(lid,prior.tmdb);}
      else record(item,'link_conflict');
     }catch{counts.skipped++;}
@@ -946,7 +952,7 @@ const LetterboxdDiaryIdentity=(()=>{
     if(!(await intend(item,bridge.tmdb))){release(item);counts.deferred++;continue;}
     try{
      if(late()||!guarded(lid))throw Object.assign(new Error('late'),{code:'late'});
-     const linked=await LetterboxdFacts.bridgeDiaryFilm(guarded(lid),{lid,tmdb:bridge.tmdb});
+     const linked=await LetterboxdFacts.bridgeDiaryFilm(await effectEnv(lid),{lid,tmdb:bridge.tmdb});
      if(linked.state==='linked'){counts.bridged++;settled.set(lid,'linked');handoff(lid,bridge.tmdb);const known=await CanonicalCatalogReader.catalogTitlesFromD1(env,[{id:'tmdb_'+bridge.tmdb,tmdbId:bridge.tmdb}],gate).catch(()=>({}));const title=known['tmdb_'+bridge.tmdb]?.title||null;labels.set(lid,{title,year:null,tmdb:bridge.tmdb});continue;}
      record(item,'link_conflict');continue;
     }catch{defer(item,prior);continue;}
@@ -968,18 +974,18 @@ const LetterboxdDiaryIdentity=(()=>{
      if(remaining()<WRITE_RESERVE_MS)throw Object.assign(new Error('budget'),{code:'budget'});
      if(!(await intend(item,outcome.verdict.tmdb)))throw Object.assign(new Error('intent_unwritten'),{code:'intent_unwritten'});
      {
-     const admitted=await writeReceipt(guarded(lid)||(()=>{throw Object.assign(new Error('late'),{code:'late'});})(),item,outcome.verdict,clock,outcome.pageDigest);
+     const admitted=await writeReceipt(await effectEnv(lid)||(()=>{throw Object.assign(new Error('late'),{code:'late'});})(),item,outcome.verdict,clock,outcome.pageDigest);
      if(admitted==='conflict'||admitted==='other_code')throw Object.assign(new Error('admission_conflict'),{code:'admission_conflict'});
      const receiptKey='tmdb_'+outcome.verdict.tmdb,{value:receipts}=await LetterboxdFacts.readAdmissionReceipts(env);
      const receipt=receipts?.films?.[receiptKey];
      if(!receipt)throw new Error('receipt_missing');
-     const admission=await CanonicalRatedAdmission.applyRatedAdmissionRetention(guarded(lid),{event:'diary:'+lid,admissions:[{receiptKey,receipt}]});
+     const admission=await CanonicalRatedAdmission.applyRatedAdmissionRetention(await effectEnv(lid),{event:'diary:'+lid,admissions:[{receiptKey,receipt}]});
      confirmed=admissionConfirmed(admission);
      if(!confirmed)outcome={state:'pending',reason:admission?.state==='skipped'?'admission_skipped':'admission_not_confirmed'};
      }
     }catch(error){outcome={state:'pending',reason:error?.code==='admission_identity_held'||error?.reason?'admission_held':ADMISSION_NOT_NOW[error?.code]||error?.code||(error?.message==='receipt_missing'?'receipt_missing':'admission_failed')};}
     if(confirmed){
-     const linked=await LetterboxdFacts.bridgeDiaryFilm(guarded(lid),{lid,tmdb:outcome.verdict.tmdb}).catch(()=>({state:'error'}));
+     const linked=await LetterboxdFacts.bridgeDiaryFilm(await effectEnv(lid),{lid,tmdb:outcome.verdict.tmdb}).catch(()=>({state:'error'}));
      if(linked.state==='linked'){counts.verified++;settled.set(lid,'verified');handoff(lid,outcome.verdict.tmdb,outcome.commonRoot||outcome.pageDigest);labels.set(lid,label(outcome.verdict));continue;}
      outcome={state:'pending',reason:linked.state==='conflict'?'link_conflict':'link_failed',...(linked.state==='conflict'?{}:{tmdb:outcome.verdict.tmdb})};
     }

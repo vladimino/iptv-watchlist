@@ -3,7 +3,7 @@
 // A recorded flip that is not open fails closed and does not fall back to documents. Stages B and C are untouched.
 import {database} from './film-person-authority.js';
 import {writeObservation,publishFloor,rowObservation} from './personal-facts.js';
-import {guardsFromEnv} from './personal-guards.js';
+import {guardsFromEnv,stageCReservationGuard} from './personal-guards.js';
 
 const STAGE_SQL="SELECT state,generation,flip_generation AS flip FROM personal_stage WHERE stage='A'";
 const CLAIM_SQL="SELECT film_id AS filmId,trusted,conflicting FROM film_external_id WHERE scheme=? AND value=?";
@@ -63,7 +63,8 @@ export async function writeObservations(env,{factKey,links,observations,floors,e
  const sourceKey=links?.letterboxd?'letterboxd:'+links.letterboxd:'tmdb:'+links.tmdb;
  const ownerGuard=(scheme,value)=>['UPDATE personal_guard SET ok=CASE WHEN EXISTS (SELECT 1 FROM film_external_id WHERE film_id=? AND scheme=? AND value=? AND trusted=1 AND conflicting=0) THEN 1 ELSE 0 END WHERE id=1',[filmId,scheme,String(value)]];
  const ownerGuards=[...(links?.letterboxd?[ownerGuard('letterboxd',links.letterboxd)]:[]),...(links?.tmdb!=null?[ownerGuard('tmdb',links.tmdb)]:[])];
- const guards=[...guardsFromEnv(env),...ownerGuards,...(extra||[])];
+ const envGuards=guardsFromEnv(env.effectGuard?{...env,effectGuard:await stageCReservationGuard(database(env),env.effectGuard)}:env);
+ const guards=[...envGuards,...ownerGuards,...(extra||[])];
  if(!personal.length){
   if(watchlist.length)return {handled:false};
   if(!record.links.letterboxd&&record.links.tmdb==null)return {handled:false};

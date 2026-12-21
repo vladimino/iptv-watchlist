@@ -9,8 +9,7 @@
 //  E  baseline chunk: intent before effects, per-item application separate from the terminal receipt (a real I1 fact write between them), seal refusals (planned items, moved history),
 //     counts asserted by trigger, replay, and receipt immutability
 //  F  executor switch retained transitions, run lease ownership/expiry/finish/unknown-close, epoch fences, and the orchestration budget (consecutive/total caps, progress reset, quarantine clear)
-//  G  dormancy: nothing imports the I5b module, the Worker bundle holds none of the I5b writers, the chain and schema version are untouched, the staged SQL adds only personal_* objects.
-//     AIR-912's I5a rows-form reservation in personal-guards.js names personal_diary_identity; that table string is therefore in the bundle, the writers are not.
+//  G  activation: the Worker bundles the I5b module and the Stage C route, inert until C is open; import/cutover operators stay out; the numbered chain is unchanged.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import {spawnSync} from 'node:child_process';
@@ -653,16 +652,18 @@ const HOUR=3600000,MINUTE=60000;
  assert.deepEqual(one(after,'SELECT version FROM schema_contract WHERE id=1'),one(before,'SELECT version FROM schema_contract WHERE id=1'),'the staged apply raises no schema version');
  const stagedSql=STAGED_SQL.replace(/--.*$/gm,'');
  assert.ok(!/schema_contract|ratings_document|ratings_view|canonical_write_receipt/.test(stagedSql),'the staged SQL names no existing authority table');
- const FORBIDDEN=/personal-control|personal_diary_identity|personal_rated_candidate|personal_rated_archive|personal_import_|personal_documents_manifest|personal_sync_run|personal_executor|personal_orchestration/;
- for(const file of fs.readdirSync('src').filter(name=>name.endsWith('.js')&&!/^personal-/.test(name)))
-  assert.ok(!FORBIDDEN.test(fs.readFileSync('src/'+file,'utf8')),file+' does not import the Stage C control module');
- for(const file of ['build.mjs','scripts/bundle-scope.mjs','src/worker.js'])
-  assert.ok(!FORBIDDEN.test(fs.readFileSync(file,'utf8')),file);
+ const importers=fs.readdirSync('src').filter(name=>name.endsWith('.js')&&!/^personal-/.test(name)&&/from '\.\/personal-control\.js'|from \"\.\/personal-control\.js\"/.test(fs.readFileSync('src/'+name,'utf8')));
+ assert.deepEqual(importers,[],'no non-Personal module imports personal-control.js; the Worker route is bundled by build.mjs');
+ assert.match(fs.readFileSync('build.mjs','utf8'),/personal-control\.js/);
+ assert.match(fs.readFileSync('build.mjs','utf8'),/personal-stage-c-route\.js/);
+ assert.ok(!/personal-control-cutover|personal-control-import|personal-control-freeze/.test(fs.readFileSync('build.mjs','utf8')));
  const built=spawnSync(process.execPath,['build.mjs'],{encoding:'utf8'});
  assert.equal(built.status,0,built.stderr);
  const bundle=fs.readFileSync('dist/server/index.js','utf8');
  assert.ok(bundle.includes('personal_diary_identity'),'the I5a rows-form reservation names personal_diary_identity');
- for(const name of ['personal_diary_backlog','personal_rated_archive','personal_rated_candidate','personal_import_intent','personal_import_chunk_item','personal_import_receipt','personal_documents_manifest','personal_sync_run','personal_executor','personal_orchestration','PersonalControlError','reserveDiaryCheck','sealImportChunk','applyRatedTerminal','recordOrchestrationFailure'])
+ for(const name of ['personal_sync_run','personal_executor','personal_orchestration','PersonalStageC','working_json'])
+  assert.ok(bundle.includes(name),'the bundle contains '+name);
+ for(const name of ['personal-control-cutover','personal-control-import','personal-control-freeze'])
   assert.ok(!bundle.includes(name),'the bundle does not contain '+name);
  assert.deepEqual(fs.readdirSync('migrations').filter(name=>/personal/i.test(name)),['0073_personal_facts_g1_candidate.sql'],'the numbered G1 file is the only Personal migration; the staged carriers are retired');
 }

@@ -1,6 +1,6 @@
 # Personal G3 Stage C: delta catch-up, parity and the atomic flip (ADR 0246, AIR-912)
 
-**Status: prepared offline. Nothing here has run against production, and this page authorizes none of it.** Legacy control documents stay the only Stage C authority until a separate owner L3 GO names this flip. Stages A and B are pinned and never updated; A may already be open. Natural acceptance of the I5b writers is not this preparation.
+**Status: the G3 flip procedure on this page is historical preparation. This page does not authorize a flip, an import, or a schema apply.** After Stage C is open, the Worker route in `src/personal-stage-c-route.js` writes the I5b control rows and does not write the fenced legacy documents. The staged `working_json` column and the staged `personal_import_chunk_candidates` table are not applied by a deploy: numbering and production apply need their own owner GOs. Stages A and B are not updated by this route.
 
 Contract: [ADR 0246](../adr/0246-personal-facts-are-d1-native-relational-facts-by-film-id.md) decisions 6.1 C, 6.2–6.4, 10 and 14. The delta rules are [G2 §6](personal-control-import.md#6-delta-to-g3-verified-nothing-applied). The G2 import this catch-up sits on is [AIR-911](personal-control-import.md) (code-only; the live import is a later holdpoint of this card, not executed here).
 

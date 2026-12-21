@@ -206,6 +206,14 @@ async function readParts(db,key){
  return {value,etag,text,parts:rows.length};
 }
 
+function stageC(){return typeof PersonalStageC!=='undefined'?PersonalStageC:null;}
+async function stageCRead(env,key,admission){
+ const route=stageC();
+ if(!route||typeof route.readOwned!=='function')return null;
+ const owned=await route.readOwned(env,key,{admission});
+ return owned&&owned.handled?owned:null;
+}
+
 export async function readOwned(env,key,{admission=false}={}){
  if(!ownsKey(key,admission))return {owned:false};
  const db=database(env);
@@ -213,6 +221,8 @@ export async function readOwned(env,key,{admission=false}={}){
  // A held marker is not authority and is not a reason to read R2 (ADR 0162); an uninstalled domain is the local stand-in.
  if(authority.tables&&!authority.ready)throw failed('ratings_domain_not_authoritative');
  if(!authority.ready)return {owned:false};
+ const routed=await stageCRead(env,key,admission);
+ if(routed)return {owned:true,value:routed.value,etag:routed.etag};
  const document=await readParts(db,key);
  return {owned:true,value:document.value,etag:document.etag};
 }
@@ -224,6 +234,11 @@ export async function observeOwned(env,key,{admission=false}={}){
  const authority=await readRatingsAuthority(db,env);
  if(authority.tables&&!authority.ready)throw failed('ratings_domain_not_authoritative');
  if(!authority.ready)return {owned:false};
+ const route=stageC();
+ if(route&&typeof route.observeOwned==='function'){
+  const observed=await route.observeOwned(env,key,{admission});
+  if(observed&&observed.handled)return {owned:true,value:observed.value,fence:observed.fence};
+ }
  const document=await readParts(db,key);
  return {owned:true,value:document.value,fence:{key,parts:document.parts,etag:document.etag}};
 }
@@ -257,11 +272,23 @@ function writeStatements(key,text,etag,now,previousEtag,mode){
 // reconstructed check document, boundary-safe across its parts). Every Ratings commit made through it asserts that in its own batch, so an effect whose reservation was released, taken over or voided by an owner action
 // is refused at commit, not merely not started. Internal code only, never request input.
 const RESERVATION_SQL=/^\(EXISTS \(SELECT 1 FROM ratings_document WHERE key=\? AND instr\(body,\?\)>0\) OR EXISTS \(SELECT 1 FROM ratings_document a JOIN ratings_document b /;
-function effectGuardStatements(env){
- const guard=env?.effectGuard;
+function rowsReservationSql(){return typeof PersonalGuards!=='undefined'?PersonalGuards.RESERVATION_ROWS_SQL:null;}
+function effectGuardStatements(env,guard=env?.effectGuard){
  if(guard===undefined||guard===null)return [];
- if(typeof guard.sql!=='string'||!RESERVATION_SQL.test(guard.sql)||!Array.isArray(guard.params)||guard.params.length!==6)throw failed('ratings_domain_fence');
+ if(typeof guard.sql!=='string'||!Array.isArray(guard.params))throw failed('ratings_domain_fence');
+ const rowsSql=rowsReservationSql();
+ if(rowsSql&&guard.sql===rowsSql){
+  if(guard.params.length!==1)throw failed('ratings_domain_fence');
+  return [["UPDATE ratings_domain_cas SET ok=CASE WHEN "+guard.sql+" THEN 1 ELSE 0 END WHERE id=1",guard.params]];
+ }
+ if(!RESERVATION_SQL.test(guard.sql)||guard.params.length!==6)throw failed('ratings_domain_fence');
  return [["UPDATE ratings_domain_cas SET ok=CASE WHEN "+guard.sql+" THEN 1 ELSE 0 END WHERE id=1",guard.params]];
+}
+async function resolvedEffectGuard(env){
+ const guard=env?.effectGuard;
+ if(guard===undefined||guard===null)return null;
+ if(typeof PersonalGuards!=='undefined'&&typeof PersonalGuards.stageCReservationGuard==='function')return PersonalGuards.stageCReservationGuard(database(env),guard);
+ return guard;
 }
 // ADR 0222 / PR #1018 review: an env may carry `admissionGuards`, the operation-history assertions (`guard.statement` of the Letterboxd admission coordinator) of the identity the caller observed. Every Ratings commit made through it
 // asserts them in its own batch, so an irreversible effect (a link, a fact, a claim) planned against a history that has since moved is refused whole, never half done. Internal code only, never request input; only that
@@ -279,7 +306,20 @@ function admissionGuardStatements(env){
   return [item[0],item[1]];
  });
 }
-function epochFence(env){return [...epochFenceBase(env),...effectGuardStatements(env),...admissionGuardStatements(env)];}
+function epochFence(env,guard){return [...epochFenceBase(env),...effectGuardStatements(env,guard===undefined?env?.effectGuard:guard),...admissionGuardStatements(env)];}
+async function resolvedEpochFence(env){
+ const guard=await resolvedEffectGuard(env);
+ const fence=env?.ratingsFence;
+ const route=stageC();
+ if(route&&fence&&fence.guard===undefined&&typeof route.executorFenceStatements==='function'){
+  const moved=await route.executorFenceStatements(env,fence);
+  if(moved){
+   const rest=epochFenceBase({...env,ratingsFence:{...fence,key:fence.key,etag:fence.etag}}).slice(1);
+   return [...moved,...rest,...effectGuardStatements(env,guard),...admissionGuardStatements(env)];
+  }
+ }
+ return [...epochFenceBase(env),...effectGuardStatements(env,guard),...admissionGuardStatements(env)];
+}
 function epochFenceBase(env){
  const fence=env?.ratingsFence;
  if(!fence)return [];
@@ -313,10 +353,15 @@ export async function putOwned(env,key,previousEtag,value,{extra=[],admission=fa
  if(admission===true&&new TextEncoder().encode(text).length>ADMISSION_DOCUMENT_BYTES)throw failed('admission_document_too_large');
  const etag=await digest(text);
  const now=new Date().toISOString();
+ const route=stageC();
+ if(route&&typeof route.putOwned==='function'){
+  const routed=await route.putOwned(env,key,previousEtag,value,{extra,admission,guards:await resolvedEpochFence(env)});
+  if(routed&&routed.handled)return {owned:true,saved:routed.saved??null,...(routed.refused?{refused:true}:{}),...(routed.committed?{committed:true}:{})};
+ }
  const statements=writeStatements(key,text,etag,now,previousEtag,mode);
  const bump=statements.pop();
  const slice=await sliceFenceStatements(gate.db,sliceStageOfKey(key,admission));
- try{await fenced(gate.db,[...statements,...slice,...(extra||[]),...epochFence(env),bump]);}
+ try{await fenced(gate.db,[...statements,...slice,...(extra||[]),...(await resolvedEpochFence(env)),bump]);}
  catch(error){
   if(error.code==='ratings_domain_fence')return {owned:true,saved:null,refused:true};
   throw error;
@@ -334,7 +379,8 @@ export async function casOwned(env,key,empty,apply,{extra:callerExtra=[],admissi
  const gate=await requireOpen(env);
  if(!gate.open)return {owned:false};
  for(let attempt=0;attempt<5;attempt++){
-  const current=await readParts(gate.db,key);
+  const current=await readOwned(env,key,{admission});
+  if(!current.owned)throw failed('ratings_domain_not_authoritative');
   const base=current.value??clone(empty);
   const next=await apply(clone(base),current.etag);
   if(next==null)return {owned:true,result:{value:base,changed:false}};
@@ -344,7 +390,7 @@ export async function casOwned(env,key,empty,apply,{extra:callerExtra=[],admissi
   if(saved.saved)return {owned:true,result:{value:next,changed:true}};
   // A refused batch whose document did not move was refused by an operation-history assertion: retrying cannot help, the caller replans (only for a caller that passed such assertions).
   if(saved.refused&&Array.isArray(env?.admissionGuards)&&env.admissionGuards.length){
-   const after=await readParts(gate.db,key);
+   const after=await readOwned(env,key,{admission});
    if((after.etag??null)===(current.etag??null))throw failed('ratings_domain_fence');
   }
  }
@@ -394,7 +440,7 @@ export async function projectView(env,records,{extra=[]}={}){
  const statements=await viewWrites(gate.db,records);
  if(!statements.length)return {owned:true,changed:0};
  const slice=await sliceFenceStatements(gate.db,'A');
- const batch=[["UPDATE ratings_domain_authority SET generation=generation WHERE id=1 AND mode='d1' AND cutover='open'",[]],[FENCE_SQL,[]],...slice,...epochFence(env),...(extra||[]),...statements,["UPDATE ratings_domain_authority SET generation=generation+1 WHERE id=1 AND mode='d1' AND cutover='open'",[]]];
+ const batch=[["UPDATE ratings_domain_authority SET generation=generation WHERE id=1 AND mode='d1' AND cutover='open'",[]],[FENCE_SQL,[]],...slice,...(await resolvedEpochFence(env)),...(extra||[]),...statements,["UPDATE ratings_domain_authority SET generation=generation+1 WHERE id=1 AND mode='d1' AND cutover='open'",[]]];
  await fenced(gate.db,batch);
  return {owned:true,changed:statements.length};
 }
@@ -509,6 +555,11 @@ export async function listAdmissionArchives(env,limit){
  const db=database(env);
  const authority=await readRatingsAuthority(db,env);
  if(!authority.tables||!authority.ready)throw failed('ratings_domain_not_authoritative');
+ const route=stageC();
+ if(route&&typeof route.listAdmissionArchives==='function'){
+  const listed=await route.listAdmissionArchives(env,limit);
+  if(listed&&listed.handled)return {shas:listed.shas,truncated:listed.truncated};
+ }
  const rows=await many(db,"SELECT key FROM ratings_document WHERE part=0 AND key LIKE 'letterboxd/imports/%/rated-candidates.json' ORDER BY key LIMIT ?",[limit+1]);
  const shas=rows.map(row=>row.key).filter(admissionDocumentKey).map(key=>key.split('/')[2]);
  return {shas:shas.slice(0,limit),truncated:shas.length>limit};
@@ -538,6 +589,8 @@ export async function readRatingsRun(env){
  const db=database(env);
  const authority=await readRatingsAuthority(db,env);
  if(!authority.tables||authority.mode!=='d1')return {source:'r2',value:null,generation:authority.generation||0};
+ const routed=await stageCRead(env,'letterboxd/ratings/run.json',false);
+ if(routed)return {source:'d1',value:routed.value,generation:authority.generation};
  const document=await readParts(db,'letterboxd/ratings/run.json');
  return {source:'d1',value:document.value,generation:authority.generation};
 }

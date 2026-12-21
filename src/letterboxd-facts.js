@@ -915,6 +915,9 @@ function recordRatingChange(record,incoming,effective){
  // Commit: intent (with the projection's before-image) before any write, idempotent fact writes, receipt after read-back.
  async function commitBaselineChunk(env,body){
   const {origin,chunk,items}=validateBaselineRequest(body),hash=await itemsHash(items),sha=origin.archiveSha256;
+  const stageC=typeof PersonalStageC!=='undefined'?await PersonalStageC.stageCMarker(env):{authority:'legacy'};
+  if(stageC.authority==='unavailable')throw new FactsError('admission_unavailable','Stage C is not open');
+  if(stageC.authority==='d1')return commitBaselineChunkRows(env,{origin,chunk,items,hash,sha});
   const {value:receipt}=await readJSON(env,importKey(sha,chunk,'receipt'));
   if(receipt){
    if(receipt.itemsHash!==hash)throw new FactsError('chunk_conflict','This chunk was committed with other items');
@@ -924,10 +927,14 @@ function recordRatingChange(record,incoming,effective){
   const {value:view}=await readJSON(env,FACTS_KEYS.viewIndex);
   const before={};for(const item of items)for(const id of projectionIds({letterboxd:item.lid,tmdb:item.tmdb})){const entry=view?.[id]||{};before[id]=Object.fromEntries(Object.values(VIEW_FIELDS).filter(field=>Object.hasOwn(entry,field)).map(field=>[field,entry[field]]));}
   let intent=null;
-  await casJSON(env,importKey(sha,chunk,'intent'),null,current=>{
+  const opened=await casJSON(env,importKey(sha,chunk,'intent'),null,current=>{
    if(current){if(current.itemsHash!==hash)throw new FactsError('chunk_conflict','This chunk was opened with other items');intent=current;return null;}
    intent={schemaVersion:1,archiveSha256:sha,chunk,itemsHash:hash,origin,films:items.map(item=>item.lid),viewBefore:before,openedAt:new Date().toISOString()};return intent;
   });
+  if(opened&&opened.refused===true)throw new FactsError('admission_not_settled','The chunk intent was refused');
+  const storedIntent=intent||(await readJSON(env,importKey(sha,chunk,'intent'))).value;
+  if(!storedIntent||storedIntent.itemsHash!==hash)throw new FactsError('admission_not_settled','The chunk intent was not stored');
+  intent=storedIntent;
   const counts={},films=[],records=[];let conflicts=0;
   for(const item of items){
    const links={letterboxd:item.lid,tmdb:item.tmdb};
@@ -972,6 +979,113 @@ function recordRatingChange(record,incoming,effective){
   // After the receipt: a claim is never written for a chunk whose commit could still fail.
   await ensureChunkClaims(env,items,films);
   return {...next,replay:false};
+ }
+
+ // After Stage C is open the chunk intent, per-item application and receipt are I5b rows. The live document CAS is not used.
+ async function filmIdOf(env,links){
+  const db=env&&typeof env.prepare==='function'?env:env?.DB;
+  if(!db||typeof db.prepare!=='function')throw new FactsError('admission_unavailable','Stage C has no database binding');
+  const claim=async(scheme,value)=>{
+   if(value==null||value==='')return [];
+   return (await db.prepare('SELECT film_id AS filmId,trusted,conflicting FROM film_external_id WHERE scheme=? AND value=?').bind(scheme,String(value)).all()).results||[];
+  };
+  const owner=rows=>{
+   const own=rows.filter(row=>Number(row.trusted)===1&&Number(row.conflicting)===0);
+   if(rows.some(row=>!(Number(row.trusted)===1&&Number(row.conflicting)===0&&row.filmId===own[0]?.filmId)))return {conflict:true};
+   if(own.length!==1)return {conflict:rows.length>0};
+   return {filmId:own[0].filmId};
+  };
+  const lid=owner(links?.letterboxd?await claim('letterboxd',links.letterboxd):[]);
+  const movie=owner(links?.tmdb!=null?await claim('tmdb',links.tmdb):[]);
+  if(lid.conflict||movie.conflict)return null;
+  if(lid.filmId&&movie.filmId&&lid.filmId!==movie.filmId)return null;
+  return lid.filmId||movie.filmId||null;
+ }
+ async function commitBaselineChunkRows(env,{origin,chunk,items,hash,sha}){
+  if(typeof PersonalControl==='undefined'||typeof PersonalControl.openImportChunk!=='function')throw new FactsError('admission_unavailable','Stage C writers are not loaded');
+  if(typeof PersonalStageA==='undefined'||(await PersonalStageA.stageAMarker(env)).authority!=='d1')throw new FactsError('admission_unavailable','Stage A is not the open fact authority');
+  const manifest=await readJSON(env,'letterboxd/imports/documents-manifest.json');
+  const manifestId=manifest.value&&typeof manifest.value.manifestId==='string'?manifest.value.manifestId:null;
+  if(!manifestId)throw new FactsError('admission_unavailable','The Stage C documents manifest is absent');
+  let opened;
+  try{
+   opened=await PersonalControl.openImportChunk(env,{archiveSha:sha,chunk,originGeneratedAt:origin.generatedAt,originGeneratedSource:origin.generatedAtSource,items});
+  }catch(error){
+   if(error&&error.code==='chunk_conflict')throw new FactsError('chunk_conflict','This chunk was opened with other items');
+   throw error;
+  }
+  if(opened.outcome==='sealed'){
+   const stored=await PersonalControl.readImportChunk(env,sha,chunk);
+   const receipt=await receiptView(env,sha,chunk,stored,hash);
+   await ensureChunkClaims(env,items,(receipt.entries||[]).map(entry=>({lid:entry.lid,factKey:entry.factKey||null,conflict:!!entry.conflict})));
+   return {...receipt,replay:true};
+  }
+  const stored=await PersonalControl.readImportChunk(env,sha,chunk);
+  const byLid=new Map((stored.items||[]).map(row=>[row.lid,row]));
+  const counts={},films=[],records=[];let conflicts=0;
+  for(const item of items){
+   const row=byLid.get(item.lid);
+   if(row&&row.state!=='planned'){
+    if(row.state==='conflict'){conflicts++;films.push({lid:item.lid,factKey:null,conflict:true});}
+    else films.push({lid:item.lid,factKey:item.tmdb!=null?'tmdb-'+item.tmdb:'lb-'+item.lid,filmId:row.film_id||null,relational:true,conflict:false});
+    continue;
+   }
+   const links={letterboxd:item.lid,tmdb:item.tmdb};
+   const facts={...item.facts},effectiveOn={...(item.effectiveOn||{})};
+   delete facts.watchlist;delete effectiveOn.watchlist;
+   if(!Object.keys(facts).length){
+    const recorded=await PersonalControl.recordChunkItemApplication(env,{archiveSha:sha,chunk,lid:item.lid,state:'applied',outcome:'not_applied',facts:[]});
+    if(recorded.outcome!=='recorded'&&recorded.outcome!=='already_applied')throw new FactsError('admission_not_settled','The watchlist-only item was not recorded');
+    continue;
+   }
+   const factKey=plannedKey((await readJSON(env,FACTS_KEYS.links)).value||{},links);
+   const filmId=factKey?await filmIdOf(env,links):null;
+   if(!factKey||!filmId){
+    const recorded=await PersonalControl.recordChunkItemApplication(env,{archiveSha:sha,chunk,lid:item.lid,state:'conflict',outcome:'alias_conflict',facts:[]});
+    if(recorded.outcome!=='recorded'&&recorded.outcome!=='already_conflict')throw new FactsError('admission_not_settled','The conflict item was not recorded');
+    conflicts++;films.push({lid:item.lid,factKey:null,conflict:true});continue;
+   }
+   const observations=[];
+   for(const fact of ['rating','watched'])if(fact in facts)observations.push({fact,observation:await observation({factKey:filmId,fact,value:facts[fact],observedAt:origin.generatedAt,source:'letterboxd_export',sourceRef:origin.archiveSha256,effectiveOn:effectiveOn[fact]??null})});
+   const floors=await floorsFor(env,item.lid,factKey);
+   const result=await recordObservations(env,factKey,links,observations,{floors,archive:true});
+   tally(counts,result.outcomes);if(!result.relational)records.push(result.record);
+   const appliedFacts=result.outcomes.filter(entry=>entry.fact==='rating'||entry.fact==='watched').map(entry=>({kind:entry.fact,observationId:observations.find(item=>item.fact===entry.fact).observation.observationId,outcome:entry.outcome}));
+   const recorded=await PersonalControl.recordChunkItemApplication(env,{archiveSha:sha,chunk,lid:item.lid,state:'applied',filmId:result.filmId||filmId,facts:appliedFacts});
+   if(recorded.outcome!=='recorded'&&recorded.outcome!=='already_applied')throw new FactsError('admission_not_settled','The chunk item was not recorded: '+(recorded.reason||recorded.outcome));
+   films.push({lid:item.lid,factKey:result.factKey,filmId:result.filmId||filmId,relational:result.relational===true,observations:observations.map(({fact,observation:o})=>({fact,observationId:o.observationId,observation:o})),outcomes:result.outcomes});
+  }
+  await projectRecords(env,records);
+  for(const film of films.filter(film=>!film.conflict&&film.outcomes)){
+   for(const {fact,outcome} of film.outcomes){
+    if(outcome!=='new'&&outcome!=='replaces')continue;
+    const mine=film.observations.find(item=>item.fact===fact);
+    if(typeof PersonalStageA==='undefined'||!film.filmId)throw new FactsError('readback_failed','Fact '+fact+' has no relational readback');
+    let current;
+    try{current=await PersonalStageA.readCommittedFact(env,film.filmId,fact);}
+    catch(error){if(error&&error.code==='stage_a_unavailable')throw new FactsError('readback_failed','Stage A is not the open authority for '+fact);throw error;}
+    if(!current||current.observationId!==mine.observationId&&compareObservations(current,mine.observation)<=0)throw new FactsError('readback_failed','Fact '+fact+' is not current after commit');
+   }
+  }
+  let sealed;
+  try{sealed=await PersonalControl.sealImportChunk(env,{archiveSha:sha,chunk,manifestId});}
+  catch(error){
+   if(error&&error.code==='chunk_conflict')throw new FactsError('chunk_conflict','This chunk was committed with other items');
+   throw error;
+  }
+  if(sealed.outcome==='refused')throw new FactsError('admission_not_settled','The chunk receipt was refused: '+(sealed.reason||'refused'));
+  if(sealed.outcome!=='sealed'&&sealed.outcome!=='already')throw new FactsError('admission_not_settled','The chunk receipt was not stored');
+  const receipt=await receiptView(env,sha,chunk,await PersonalControl.readImportChunk(env,sha,chunk),hash,{origin,counts,films,conflicts});
+  await ensureChunkClaims(env,items,films);
+  return {...receipt,replay:sealed.outcome==='already'};
+ }
+ async function receiptView(env,sha,chunk,stored,hash,extra={}){
+  const receipt=stored.receipt;
+  if(!receipt)throw new FactsError('admission_not_settled','The chunk receipt is absent');
+  if(receipt.items_hash!==hash)throw new FactsError('chunk_conflict','This chunk was committed with other items');
+  const liveHash=hash;
+  const entries=(stored.items||[]).map(item=>({lid:item.lid,conflict:item.state==='conflict',filmId:item.film_id||null,factKey:item.tmdb?'tmdb-'+item.tmdb:'lb-'+item.lid}));
+  return {schemaVersion:1,archiveSha256:sha,chunk,itemsHash:liveHash,origin:extra.origin||{generatedAt:stored.intent?.origin_generated_at,generatedAtSource:stored.intent?.origin_generated_source,archiveSha256:sha},committedAt:receipt.committed_at,films:Number(receipt.item_count),conflicts:Number(receipt.conflict_count),outcomes:extra.counts||{},entries,viewBefore:null,replay:false};
  }
 
  return {linkAttachedPair,completeAttachedLink,validValue,FACTS_KEYS,DIARY_IDENTITY_KEY,reservationGuard,DIARY_IDENTITY_CAP,DIARY_BACKLOG_CAP,readDiaryIdentityVersioned,readDiaryBacklog,ownerAction,reprojectDiaryFilm,diaryLinks,tmdbForLids,bridgeDiaryFilm,admitDiaryFilm,readAdmissionReceipts,readDiaryIdentity,updateDiaryIdentity,applyDiaryEvidence,planDiaryChanges,confirmDiaryEffects,validateBaselineRequest,previewBaselineChunk,plannedKey,commitBaselineChunk,SOURCE_RANK,FACT_NAMES,recordKey,FactsError,factKeyFor,aliasesOf,projectionIds,emptyRecord,observation,compareObservations,applyObservation,overlay,mergeRatingHistories,summaryObservations,linkFilm,resolveAlias,confirmedFilmRating,recordObservations,projectRecords,applyFilmsListScan,applyWatchlistScan,recordFilmFacts,knownMovieIds,linkTmdbOnly,linksObservation,linkLidOnly,recordOwnerWatchedMark};

@@ -1112,6 +1112,9 @@ export const FILES={
  "personal-baseline-retention.mjs": {
   "suite": "core"
  },
+ "personal-stage-c-route.mjs": {
+  "suite": "core"
+ },
  "personal-stage-a-cutover.mjs": {
   "suite": "core"
  },

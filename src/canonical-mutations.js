@@ -154,6 +154,7 @@ async function letterboxdEpochMoved(db,gate){
  try{const row=await one(db,"SELECT 1 AS ok FROM letterboxd_sync_mode WHERE id=1 AND mode='cloudflare' AND epoch=?",[fence.epoch]);return !row;}catch{return false;}
 }
 const RESERVATION_SQL=/^\(EXISTS \(SELECT 1 FROM ratings_document WHERE key=\? AND instr\(body,\?\)>0\) OR EXISTS \(SELECT 1 FROM ratings_document a JOIN ratings_document b /;
+function rowsReservationSql(){return typeof PersonalGuards!=='undefined'?PersonalGuards.RESERVATION_ROWS_SQL:null;}
 // AIR-664: the authority pins an OPERATION froze at its approval (Film/Person generation, schema contract version, owner-review generation and writes). The operation binds them with bindApprovedPins and the
 // fixed statements below are asserted in the SAME batch as every statement the gate heads: the marker generation the writer read fresh proves no approved generation. The caller supplies values, never SQL.
 const APPROVED_WRITES=['open','held'];
@@ -216,7 +217,11 @@ function head(gate,entities){
  if(gate.producerFence)out.push(...fenceStatements(gate.producerFence));
  if(gate.effectGuard){
   const guard=gate.effectGuard;
-  if(typeof guard.sql!=='string'||!RESERVATION_SQL.test(guard.sql)||!Array.isArray(guard.params)||guard.params.length!==6)throw failed('film_person_invalid');
+  if(typeof guard.sql!=='string'||!Array.isArray(guard.params))throw failed('film_person_invalid');
+  const rowsSql=rowsReservationSql();
+  if(rowsSql&&guard.sql===rowsSql){
+   if(guard.params.length!==1)throw failed('film_person_invalid');
+  }else if(!RESERVATION_SQL.test(guard.sql)||guard.params.length!==6)throw failed('film_person_invalid');
   out.push([assertSql(guard.sql),guard.params]);
  }
  for(const entity of entities)out.push([REVISION,[entity.kind,entity.id,entity.expected]]);
