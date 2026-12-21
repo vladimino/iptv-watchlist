@@ -341,11 +341,13 @@ const historyStatement=(fingerprint)=>admissionGuardStatement(operationHistoryCo
  assert.equal((await put('letterboxd/diary/history.json',{x:2})).refused,true);
  assert.equal((await put('letterboxd/diary/state.json')).refused,true);
  assert.ok((await put('letterboxd/ratings/executor.json')).saved);
- // C flips: C keys and the admission documents refuse; an old writer cannot reopen retired keys
+ // C flips: C-key writes refuse; G5 does not serve leftover C documents (readOwned fails closed, no ratings_document fallback)
  stage('C');
- assert.equal((await put('letterboxd/facts/scans/diary-identity.json',{x:2})).refused,true);
- assert.equal((await put('letterboxd/ratings/run.json',{x:2})).refused,true);
- assert.equal((await put('letterboxd/imports/'+'b'.repeat(64)+'/rated-candidates.json',{x:1},{admission:true})).refused,true);
+ await rejects(readOwned(w.env,'letterboxd/facts/scans/diary-identity.json'),'ratings_domain_unavailable');
+ await rejects(readOwned(w.env,'letterboxd/ratings/run.json'),'ratings_domain_unavailable');
+ assert.equal((await putOwned(w.env,'letterboxd/facts/scans/diary-identity.json',null,{x:2})).refused,true);
+ assert.equal((await putOwned(w.env,'letterboxd/ratings/run.json',null,{x:2})).refused,true);
+ assert.equal((await putOwned(w.env,'letterboxd/imports/'+'b'.repeat(64)+'/rated-candidates.json',null,{x:1},{admission:true})).refused,true);
  // P1.1: a recorded flip never permits the legacy writer again, in any later marker state (roll-forward only)
  sql(w.file,`UPDATE personal_stage SET state='held' WHERE stage='A';`);
  assert.equal((await put('letterboxd/facts/films/tmdb-4.json')).refused,true);
