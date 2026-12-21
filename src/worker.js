@@ -1000,6 +1000,19 @@ async function catalogFilmRoute(env,tmdbId){
  }catch(error){const refused=titleReadRefusal(error);if(refused)return refused;throw error;}
  return json({status:'found',programmeRunId:responseRunId,generatedAt:new Date(now).toISOString(),...(degraded.length?{degraded}:{}),...(aggregate?{aggregate}:{}),film:page});
 }
+// Film page: reuse film.id already proven by catalogMetadataFromD1. No second catalogReaderGate / catalogSurfaceTitles.
+// Lives next to catalogFilmRoute, not between presentRatingsEvents and presentEventFilmTitles (ratings-film-labels pin).
+async function paintCanonicalFilmPagePoster(env,page,resolvedFilmIds){
+ const reader=canonicalPosterReader(env);
+ if(!reader||!page)return;
+ const filmId=resolvedFilmIds instanceof Map?(resolvedFilmIds.get(String(page.id))||(page.tmdbId!=null?resolvedFilmIds.get('tmdb_'+String(page.tmdbId)):null)):null;
+ if(!filmId)return;
+ try{
+  const posters=await reader([filmId]);
+  const display=posters instanceof Map?posters.get(filmId)?.display:null;
+  page.poster=typeof display?.poster==='string'&&display.poster.startsWith('https://')?display.poster:null;
+ }catch{page.poster=null;}
+}
 // The owner's watched mark on a Finds card (ADR-0032): one verified film of the published catalog copy, named by its TMDB id only.
 // It writes the owner's `watched` fact through the fact records and nothing else. It has no switch: the former
 // FINDS_WATCHED_MARK (ADR 0042) and LETTERBOXD_FACTS (ADR 0055) are retired, and a stale binding of either is inert. The request guard is
@@ -1971,18 +1984,6 @@ async function presentSurfaceTitles(env,films){
  const model=typeof CanonicalReadModel==='undefined'?null:CanonicalReadModel;
  if(!model||typeof model.displayTitles!=='function')return;
  await CanonicalCatalogReader.applySurfaceTitles(env,films,ids=>canonicalDisplayTitles(env,ids),canonicalPosterReader(env));
-}
-// Film page: reuse film.id already proven by catalogMetadataFromD1. No second catalogReaderGate / catalogSurfaceTitles.
-async function paintCanonicalFilmPagePoster(env,page,resolvedFilmIds){
- const reader=canonicalPosterReader(env);
- if(!reader||!page)return;
- const filmId=resolvedFilmIds instanceof Map?(resolvedFilmIds.get(String(page.id))||(page.tmdbId!=null?resolvedFilmIds.get('tmdb_'+String(page.tmdbId)):null)):null;
- if(!filmId)return;
- try{
-  const posters=await reader([filmId]);
-  const display=posters instanceof Map?posters.get(filmId)?.display:null;
-  page.poster=typeof display?.poster==='string'&&display.poster.startsWith('https://')?display.poster:null;
- }catch{page.poster=null;}
 }
 function recountCanonicalPosterCoverage(answer){
  if(!answer||!Array.isArray(answer.films)||!answer.posterCoverage)return;
