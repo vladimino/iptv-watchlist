@@ -46,6 +46,17 @@ async function startedPid(marker, label) {
   assert.fail(label + ': the file did not record a complete pid in its marker, got ' + JSON.stringify(text));
 }
 
+// AIR-992 guard: a marker that exists but is still empty (created, not yet written) must not be read as pid 0. The child opens the marker, holds it empty for 300 ms (a real child-process
+// wait that cannot be injected; startedPid waits for the content, not for the time, so the margin is unbounded) and only then writes its pid.
+{
+  const marker = path.join(root, 'late-pid-marker');
+  const child = spawn(process.execPath, ['-e', "const fs=require('fs');const fd=fs.openSync(process.argv[1],'w');Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,300);fs.writeSync(fd,String(process.pid));fs.closeSync(fd);setInterval(()=>{},1000)", marker], {stdio: 'ignore'});
+  while (!fs.existsSync(marker)) await sleep(10);
+  assert.equal(fs.readFileSync(marker, 'utf8'), '', 'the marker exists and is still empty');
+  assert.equal(await startedPid(marker, 'late marker'), child.pid, 'startedPid returns the real pid, never 0');
+  child.kill('SIGKILL');
+}
+
 // 0. The bounded capture, directly, at its exact boundaries. Nothing is cut up to HEAD_LIMIT + TAIL_LIMIT characters; one more character
 // (however the stream was chunked, and also when it ends right after the tail was trimmed) keeps the beginning and the end and says how much
 // is missing.
@@ -224,7 +235,7 @@ setInterval(() => {}, 1000);`,
     const result = await run(['--dir', dir, '--jobs', '2', '--timeout-ms', '800']);
     assert.equal(result.code, 1);
     assert.match(result.stderr, /FAIL a-hang\.mjs \([\d.]+s\): timed out after 800ms/);
-    const pid = Number(fs.readFileSync(pidFile, 'utf8'));
+    const pid = await startedPid(pidFile, 'the hung file recorded its grandchild');
     await sleep(300);
     assert.equal(alive(pid), false, 'the grandchild of a timed-out file is not left running');
   }

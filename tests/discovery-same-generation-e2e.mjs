@@ -324,7 +324,7 @@ const snapshotRead=/published_epg_generation WHERE programme_run_id=\(SELECT/;
   const state=await r.context.readWorkflowState(r.env),was=wfRow(r.file);
   r.hook.fn=statements=>{if(statements.some(item=>snapshotRead.test(item.text)))throw new Error('snapshot unavailable');};
   const done=await r.context.reconcileInterruptedCompletion(r.env,state.record,state,RUN,'complete');r.hook.fn=null;
-  assert.deepEqual(wfRow(r.file),was,'reconcile armed='+armed+' '+JSON.stringify(done));assert.notEqual(done?.reason,'started');
+  assert.deepEqual(wfRow(r.file),was,'reconcile armed='+armed+' '+JSON.stringify(done));assert.equal(done?.reason,'write_conflict','the snapshot outage defers with a write_conflict, armed or not (an early null would not): '+JSON.stringify(done));
  }
 }
 // (d) The same owner changes the recovery (attempts) between the gate's first read and its snapshot: the refusal is derived from the evaluated revision, so the newer attempt
