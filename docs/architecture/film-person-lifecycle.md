@@ -630,3 +630,7 @@ flowchart LR
 ```
 
 The shaded nodes are the Proposed target. The search read is index-driven and bounded; the detail and the filmography read the authority tables through the S7 reader and keep working while the index is unbackfilled; a name query then answers a typed `unavailable`, never a programme fallback.
+
+## Person progress in the hourly Event (AIR-981 U4)
+
+The per-tick Person counters (`personAttempted`, `personCommitted`, `personNamesWritten`, `personPortraitsWritten`, `personFailed`, `personDeferred`) feed the optional `person` section of the hourly `catalog_enrichment` progress Event ([ADR 0268](../adr/0268-catalog-enrichment-hourly-episode-progress.md) Addendum 1, Proposed). Only proven counters appear («обработано/записано», never «обновлено»); an hour whose ticks carry no Person keys has no Person line; no schema, flag or per-tick Event.

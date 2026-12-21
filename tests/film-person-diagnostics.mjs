@@ -29,8 +29,7 @@ const store={
  metadata:{'28nq':{id:'28nq',tmdbId:'1656',original:'The Legend of Zorro',metadataAt:FRESH,peopleVersion:1,peopleNamesVersion:2,synopsis:'Text',synopsisFetchedAt:FRESH,directors:[],actors:[{id:provisional.id,name:'Original',original:'Original'}]},abc:{id:'abc',original:'Untitled',metadataAt:FRESH,peopleVersion:1,peopleNamesVersion:2,synopsis:'Text',synopsisFetchedAt:FRESH}},
  people:{[provisional.id]:{name:'Cached',original:'Original'}},
  filmTitles:[zorro],
- personNames:names,
- personOverrides:{},
+
  discoveryLatest:{items:[{key:'news|2024',title:'News'},{key:'duel|2005',title:'Duel'}]},
  discoveryResolution:{'news|2024':{status:'excluded_nonfilm',reason:'show_label'},'duel|2005':{status:'verified',conflictingTmdbIds:['20','10']}},
  discoveredFilms:{tmdb_1656:{id:'tmdb_1656',tmdbId:'1656',title:'The Legend of Zorro',original:'The Legend of Zorro',discoveredAt:FRESH,synopsis:'Overview',directors:[],actors:[]},tmdb_999:{id:'tmdb_999',tmdbId:'999',title:'Heat',original:'Heat',discoveredAt:FRESH,synopsis:'Overview',directors:[],actors:[{id:'actor/chris-pratt',name:'Chris Pratt',original:'Chris Pratt'}]}},
@@ -93,7 +92,7 @@ assert.equal(linkedStored.found,true);
 assert.equal(linkedStored.entity.id,'film:28nq');
 assert.equal(JSON.stringify(linkedStored),JSON.stringify(linkedLifecycle));
 assert.equal(JSON.stringify(linkedStored),JSON.stringify(film));
-const ambiguousStore={programme:{films:[{id:'28nq',tmdbId:'1656',original:'The Legend of Zorro',title:'The Legend of Zorro'}]},metadata:{'28nq':{tmdbId:'1656',metadataAt:FRESH,peopleVersion:1,peopleNamesVersion:2,synopsis:'Text',synopsisFetchedAt:FRESH}},discoveredFilms:{tmdb_1656:{id:'tmdb_1656',tmdbId:'1656',original:'The Legend of Zorro',title:'The Legend of Zorro',discoveredAt:FRESH,synopsis:'Overview'}},discoveryResolution:{'heat|1995':{status:'ambiguous',tmdbId:'1656',filmId:'tmdb_1656',retryAt:new Date(NOW+DAY).toISOString()}},filmTitles:[],personNames:[]};
+const ambiguousStore={programme:{films:[{id:'28nq',tmdbId:'1656',original:'The Legend of Zorro',title:'The Legend of Zorro'}]},metadata:{'28nq':{tmdbId:'1656',metadataAt:FRESH,peopleVersion:1,peopleNamesVersion:2,synopsis:'Text',synopsisFetchedAt:FRESH}},discoveredFilms:{tmdb_1656:{id:'tmdb_1656',tmdbId:'1656',original:'The Legend of Zorro',title:'The Legend of Zorro',discoveredAt:FRESH,synopsis:'Overview'}},discoveryResolution:{'heat|1995':{status:'ambiguous',tmdbId:'1656',filmId:'tmdb_1656',retryAt:new Date(NOW+DAY).toISOString()}},filmTitles:[]};
 const ambiguousView=readLifecycle(ambiguousStore,NOW);
 const ambiguousStored=diagnoseFilm(ambiguousStore,'tmdb_1656',NOW);
 const ambiguousLifecycle=diagnoseFilm(ambiguousStore,'film:tmdb:1656',NOW);

@@ -39,7 +39,7 @@ const store=()=>({
   {id:'badurl',title:'Bad URL',original:'Bad URL',url:'https://www.themoviedb.org/movie/7'}
  ]},
  programme:null,
- metadata:{},titles:{},people:{},filmTitles:[],personNames:[],personOverrides:{},sync:{failures:[]},
+ metadata:{},titles:{},people:{},filmTitles:[],sync:{failures:[]},
  discoveryResolution:{},
  discoveredFilms:{tmdb_50:{id:'tmdb_50',tmdbId:'50',title:'Catalog Only',original:'Catalog Only',discoveredAt:fresh,synopsis:'Overview',url:'https://letterboxd.com/film/catalog-only/',directors:[],actors:[]}},
  fingerprints:{'28nq':{fingerprintSchemaVersion:1,invalidatedAt:null,generatedAt:fresh,fingerprintHash:'print-a'}},

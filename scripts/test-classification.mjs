@@ -338,6 +338,9 @@ export const FILES={
  "canonical-letterboxd-claim.mjs": {
   "suite": "core"
  },
+ "ci-telemetry.mjs": {
+  "suite": "core"
+ },
  "claim-ledger-veto.mjs": {
   "suite": "core"
  },
@@ -642,6 +645,9 @@ export const FILES={
   "suite": "core"
  },
  "person-enrichment-status.mjs": {
+  "suite": "core"
+ },
+ "person-enrichment-monitor.mjs": {
   "suite": "core"
  },
  "person-enrichment-producer.mjs": {

@@ -86,10 +86,9 @@ function world(){
   now:()=>NOW,
   deps:{binding:spy}
  });
- assert.equal(wrong.exit,3);
- assert.equal(wrong.result.outcome,'refused');
- assert.equal(wrong.result.writes,false);
+ assert.notEqual(wrong.exit,0,'AIR-980: --retire-projection is no longer a command');
  assert.equal(writes.length,0);
+ assert.equal(Op.COMMANDS.includes('retire-projection'),false);
  const run=await Op.runPersonDictionaryDemotionProduction({
   argv:A('--demote','--target',PRODUCTION_DATABASE_NAME,'--by','operator:AIR-767','--go',GO,'--confirm','demote','--operator-sha256',SHA,'--allowlist-digest',dry.allowlistDigest,'--allowlist-file',allowPath),
   now:()=>NOW,

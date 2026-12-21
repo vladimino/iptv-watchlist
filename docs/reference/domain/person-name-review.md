@@ -23,7 +23,7 @@ A name review is **not** a canonical Person merge, a general alias editor, a bul
 | `personId`, `roleId`, `original` | Copied from the record; shown, never edited here |
 | `version` | Compare-and-set token of this record, see below |
 | `preferred` | `value`, `status` (`missing` / `provisional` / `reviewed`), `source`, `authority`, `reviewedAt` (only when reviewed), `basis` |
-| `options[]` | Selectable texts in display order: `value`, `origin` (`preferred`, `alias`, `original`), `provenance`, `preferred` flag. Duplicate texts collapse to their first occurrence. `personView` seeds the original credit and the dictionary/Wikidata names as `kind: name` aliases |
+| `options[]` | Selectable texts in display order: `value`, `origin` (`preferred`, `alias`, `original`), `provenance`, `preferred` flag. Duplicate texts collapse to their first occurrence. `personView` seeds the original credit and the provisional Wikidata/Letterboxd cache name as `kind: name` aliases (no dictionary alias: [AIR-980](https://trello.com/c/hWC41MdJ) removed that input) |
 | `reviews[]` | The audit trail stored on the record as `nameReviews`: the record's own commands (`linkedFrom: null`, with `nameChanged` and the `records` a link touched) and the entries a link from another record wrote onto it (`linkedFrom: <that id>`) |
 | `heldConflicts` | Count of `localizationConflicts`, the later values held back by reviewed precedence |
 | `roleLinks[]` | Links to other role records recorded by earlier reviews, sorted by id |
