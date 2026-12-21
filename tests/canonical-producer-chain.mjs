@@ -830,15 +830,15 @@ async function stopIdentityFailClosed(env){
   assert.equal(raced,true);assert.notEqual(result.state,'complete');
   assert.equal(one(file,'SELECT COUNT(*) FROM watchlist_film'),0);
  }
- // 4b. The credits write (a later unit; film_facts already applied) carries the same proof: a claim that changes right before the credit batch blocks it.
+ // 4b. After ADR 0269 Recovery step 2, EPG does not emit film_credits. Identity proof on Film writes is the film_facts batch (cases 1–4). A later credit batch is not reached.
  {
   const {file,result,raced}=await race('claim changes before credits',{sources:['racel6'],
    films:f=>{addFilm(f,'film:tmdb:77');addClaim(f,'film:tmdb:77','racel6');},
    trigger:/INSERT INTO film_person_credit /,
    change:f=>{addFilm(f,'film:tmdb:78');addClaim(f,'film:tmdb:78','racel6',0,1);}});
-  assert.equal(raced,true,'the credit batch was reached');
-  assert.notEqual(result.state,'complete');
-  assert.equal(one(file,'SELECT COUNT(*) FROM film_person_credit'),0,'no credit written under a changed claim');
+  assert.equal(raced,false,'EPG film_credits is not emitted');
+  assert.equal(result.state,'complete');
+  assert.equal(one(file,'SELECT COUNT(*) FROM film_person_credit'),0,'no EPG credit write');
  }
  // 5. Control: with no change the same pass completes and writes the owner (so the guards above are what blocked it).
  {
