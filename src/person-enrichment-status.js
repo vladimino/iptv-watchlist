@@ -45,7 +45,7 @@ const unreadableProgress=()=>({read:'unread',at:null});
 
 // The SQL of the shallow read, exported so a test can assert the query plans.
 export const QUERIES=Object.freeze({
- scope:"SELECT activated,enabled,bootstrap_state,bootstrap_cursor FROM catalog_enrichment_scope WHERE scope='person'",
+ scope:"SELECT activated,enabled,bootstrap_state,bootstrap_cursor,updated_at FROM catalog_enrichment_scope WHERE scope='person'",
  backlog:"SELECT part,COUNT(*) n,SUM(CASE WHEN failures>0 THEN 1 ELSE 0 END) f FROM (SELECT part,failures FROM person_enrichment_state WHERE part<>'person' AND status IN ('due','deferred_repair') LIMIT ?) GROUP BY part",
  head:"SELECT due_since,retry_at FROM person_enrichment_state WHERE cohort=? AND part<>'person' AND status IN ('due','deferred_repair') ORDER BY COALESCE(retry_at,''),due_since LIMIT 1",
  signals:"SELECT COUNT(*) n,MIN(armed_at) oldest FROM (SELECT armed_at FROM enrichment_signal WHERE state='pending' AND kind IN ('person_admitted','person_changed') AND acked_version<version ORDER BY armed_at LIMIT ?)",
@@ -57,22 +57,25 @@ export const QUERIES=Object.freeze({
 const emptyFacts=now=>({now,scope:{read:'unreadable'},state:{read:'unread'},backlog:{total:null,capped:false,name:{backlog:null,failing:null},portrait:{backlog:null,failing:null}},head:{dueNow:null,oldestDueAt:null,nextRetryAt:null},signals:{pending:null,oldestAt:null,capped:false,read:'unread'},lastProgressAt:null,progress:unreadableProgress(),deep:null,deepRead:null,shared:null});
 
 // -> facts. A read problem is carried in the facts (never thrown); an unusable `now` is `facts.now===null` and reads nothing.
-export async function readFacts(env,{now,sharedLane=null,deep=false}={}){
+export async function readFacts(env,{now,sharedLane=null,deep=false,tickProgressAt=null}={}){
  let at=null;
  try{at=new Date(now).toISOString();}catch{at=null;}
  const facts=emptyFacts(at);
  facts.shared=normalizeShared(sharedLane);
+ facts.tickProgressAt=tickProgressAt;
  if(at===null){facts.scope={read:'unreadable',reason:'now_unreadable'};return facts;}
  let handle;
  try{handle=database(env);}catch{handle=null;}
  if(!handle){facts.scope={read:'unreadable',reason:'no_database'};return facts;}
  try{
   const row=await readOne(handle,QUERIES.scope);
-  facts.scope=row?{read:'ok',present:true,activated:row.activated,enabled:row.enabled,bootstrapState:row.bootstrap_state,cursor:row.bootstrap_cursor??null}:{read:'ok',present:false,activated:0,enabled:0,bootstrapState:'none',cursor:null};
+  facts.scope=row?{read:'ok',present:true,activated:row.activated,enabled:row.enabled,bootstrapState:row.bootstrap_state,cursor:row.bootstrap_cursor??null,updatedAt:ms(row.updated_at)!==null?row.updated_at:null}:{read:'ok',present:false,activated:0,enabled:0,bootstrapState:'none',cursor:null};
  }catch(error){facts.scope=absent(error)?{read:'missing_schema'}:{read:'unreadable',reason:'scope_read_failed'};return facts;}
  // a scope that is absent or off needs no further read: the honest answer is its own state
  if(!facts.scope.present||facts.scope.activated!==1||facts.scope.enabled!==1||!BOOTSTRAP.has(facts.scope.bootstrapState))return facts;
  try{
+  // the two reads are not atomic: a contradiction between them is read ONCE more before it is reported
+  for(let attempt=0;attempt<2;attempt++){
   const rows=await readAll(handle,QUERIES.backlog,[CAP+1]);
   for(const r of rows)need(PARTS.has(r.part)&&isCount(r.n)&&isCount(r.f));
   const part=name=>{const r=rows.find(x=>x.part===name);return {backlog:r?r.n:0,failing:r?r.f:0};};
@@ -88,6 +91,9 @@ export async function readFacts(env,{now,sharedLane=null,deep=false}={}){
    else if(nextRetryAt===null||h.retry_at<nextRetryAt)nextRetryAt=h.retry_at;
   }
   facts.head={dueNow,oldestDueAt,nextRetryAt};
+  const t=facts.backlog.total;
+  if(!((t>0&&dueNow===false&&nextRetryAt===null)||(dueNow===true&&t===0)))break;
+  }
   facts.state={read:'ok'};
  }catch(error){facts.state={read:absent(error)?'missing_schema':'unreadable'};return facts;}
  try{
@@ -182,16 +188,26 @@ export function classify(facts,thresholds=THRESHOLDS){
  if(!work&&b.total>0&&failingRows>0)return result('failing','retry_backoff');
  if(lane.bad)return unknown('shared_lane_unreadable');
  if(!work)return result('idle',b.total>0?'backoff_wait':'no_work');
- // progress: unread (shallow, or an empty table) is unknown evidence, a failed or malformed read is refused
+ // progress. Preferred source: the success clock `tickProgressAt` (the Person progress of the drain ticks, strict ISO). Otherwise the row activity `MAX(updated_at)` of a deep read, which also moves on retries and admissions.
+ // A small clock skew is tolerated; a failed or malformed read is refused, and "unread" is unknown evidence, never health.
+ const SKEW=5000,tick=facts.tickProgressAt;
  const pr=facts.progress,at=facts.lastProgressAt;
- if(!pr||!['unread','ok','failed'].includes(pr.read))return unknown('progress_unread');
- if(pr.read==='failed')return unknown('progress_unread');
- let age=null;
- if(at!==null&&at!==undefined){
-  const t=ms(at);
+ let age=null,progressRead=false;
+ if(tick!==null&&tick!==undefined){
+  const t=ms(tick);
   if(t===null)return unknown('progress_unread');
-  if(t>now)return unknown('progress_future');
-  age=now-t;
+  if(t>now+SKEW)return unknown('progress_future');
+  age=Math.max(0,now-t);progressRead=true;
+ }else{
+  if(!pr||!['unread','ok','failed'].includes(pr.read))return unknown('progress_unread');
+  if(pr.read==='failed')return unknown('progress_unread');
+  progressRead=pr.read==='ok';
+  if(at!==null&&at!==undefined){
+   const t=ms(at);
+   if(t===null)return unknown('progress_unread');
+   if(t>now+SKEW)return unknown('progress_future');
+   age=Math.max(0,now-t);
+  }
  }
  if(lane.leaseLive||lane.holdActive){
   // an honest Film wait (a held slot, a Film hold or a normal lease) is never a failure; recent Person progress under the lease is simply active
@@ -205,9 +221,10 @@ export function classify(facts,thresholds=THRESHOLDS){
   if(failingRows>0&&age>thresholds.activeMs)return result('failing','retry_backoff');
   return result(bootstrapOpen?'bootstrapping':'active',age<=thresholds.activeMs?'progressing':'between_runs');
  }
- // Person progress was not read (shallow): never claim stuck from missing evidence
- const oldest=ms(h.oldestDueAt);
- if(oldest!==null&&now-oldest>thresholds.stuckMs)return unknown('progress_unread');
+ // No Person progress evidence (not read, or none ever): bound the wait by the OLDEST evidence of waiting work: the oldest due row, the oldest pending signal and, for a running bootstrap with nothing else, the scope row's own
+ // timestamp (the activation: its cursor writes do not move it). Older than the stuck threshold is `stuck` when the progress read was ok (no progress at all), `unknown` when it was not read.
+ const waits=[h.oldestDueAt,sg.oldestAt,bootstrapOpen?facts.scope.updatedAt:null].map(ms).filter(t=>t!==null);
+ if(waits.length&&now-Math.min(...waits)>thresholds.stuckMs)return progressRead?result('stuck','no_person_progress'):unknown('progress_unread');
  return result(bootstrapOpen?'bootstrapping':'active','work_pending');
 }
 
@@ -242,7 +259,7 @@ export function present(facts,verdict=classify(facts)){
   deltas:{known:false},
  };
 }
-export async function readPersonEnrichmentStatus(env,{now,sharedLane=null,deep=false}={}){
- const facts=await readFacts(env,{now,sharedLane,deep});
+export async function readPersonEnrichmentStatus(env,{now,sharedLane=null,deep=false,tickProgressAt=null}={}){
+ const facts=await readFacts(env,{now,sharedLane,deep,tickProgressAt});
  return present(facts);
 }

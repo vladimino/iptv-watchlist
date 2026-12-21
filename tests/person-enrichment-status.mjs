@@ -167,6 +167,33 @@ for(const deep of [{},{names:null},'x',[],{names:{},portraits:{}}]){const f=base
  r=await run({scope:{activated:null,enabled:null,bootstrap_state:null}},false);assert.equal(r.state,'unknown');
  r=await run({deepProgress:{at:'garbage'}});assert.equal(r.reasonCode,'progress_unread');
  r=await run({signals:{n:0,oldest:'garbage'}},false);assert.equal(r.inbox.oldestAt,null);}
+// work with no progress evidence is bounded by the oldest evidence of waiting
+{const OLD=T(-300*24*H);
+ const sig=(over={})=>{const f=base();f.head.dueNow=false;f.backlog={total:0,capped:false,name:{backlog:0,failing:0},portrait:{backlog:0,failing:0}};f.signals={pending:3,oldestAt:OLD,capped:false,read:'ok'};f.lastProgressAt=null;f.progress={read:'ok',at:null};return Object.assign(f,over);};
+ assert.deepEqual(Status.classify(sig()),{state:'stuck',reasonCode:'no_person_progress'});
+ assert.deepEqual(Status.classify(sig({progress:{read:'unread',at:null}})),{state:'unknown',reasonCode:'progress_unread'});
+ assert.deepEqual(Status.classify(sig({signals:{pending:3,oldestAt:T(-MIN),capped:false,read:'ok'}})),{state:'active',reasonCode:'work_pending'});
+ const boot=(updatedAt,over={})=>{const f=sig({signals:{pending:0,oldestAt:null,capped:false,read:'ok'},...over});f.scope={...f.scope,bootstrapState:'running',updatedAt};return f;};
+ assert.deepEqual(Status.classify(boot(OLD)),{state:'stuck',reasonCode:'no_person_progress'});
+ assert.deepEqual(Status.classify(boot(T(-MIN))),{state:'bootstrapping',reasonCode:'work_pending'});
+ assert.deepEqual(Status.classify(boot(null)),{state:'bootstrapping',reasonCode:'work_pending'},'no timestamp: the documented remaining gap');
+ // the tick success clock is preferred over row activity
+ const tk=(tick,over={})=>({...base(),lastProgressAt:T(-8*H),progress:{read:'ok',at:T(-8*H)},tickProgressAt:tick,...over});
+ assert.equal(Status.classify(tk(T(-MIN))).state,'active');
+ assert.equal(Status.classify(tk(T(-3*H))).state,'stale');
+ assert.equal(Status.classify(tk(T(-8*H))).state,'stuck');
+ assert.equal(Status.classify(tk('garbage')).reasonCode,'progress_unread');
+ assert.equal(Status.classify(tk(T(60000))).reasonCode,'progress_future');
+ assert.equal(Status.classify(tk(T(3000))).state,'active','small skew tolerated');
+ assert.equal(Status.classify({...base(),lastProgressAt:T(3000),progress:{read:'ok',at:T(3000)}}).state,'active');
+ assert.equal(Status.classify(tk(T(-MIN),{progress:{read:'failed',at:null},lastProgressAt:null})).state,'active','a valid tick clock needs no row progress');}
+// the non-atomic backlog/head reads are repeated once on a contradiction
+{let calls=0;const g={scope:{activated:1,enabled:1,bootstrap_state:'done',bootstrap_cursor:null,updated_at:T(-H)},head:{due_since:T(-MIN),retry_at:null},signals:{n:0,oldest:null}};
+ const kind=t=>Object.entries(Status.QUERIES).find(([,v])=>v===t)?.[0];
+ const env={prepare:t=>({bind:()=>({first:async()=>g[kind(t)],all:async()=>({results:kind(t)==='backlog'?(++calls===1?[]:[{part:'name',n:2,f:0}]):[]})})})};
+ const r=await Status.readPersonEnrichmentStatus(env,{now:NOW,sharedLane:lane()});assert.deepEqual([r.state,r.names.backlog,calls],['active',2,2]);}
+// inbox.oldestAt is only ever strict ISO or null
+for(const bad of ['garbage',5,{},'2026-12-21'])assert.equal(Status.present({...base(),signals:{pending:1,oldestAt:bad,capped:false}}).inbox.oldestAt,null);
 // bad `now` into the reader: never throws, reads nothing, unknown
 for(const bad of [undefined,'garbage',NaN,{},null+'x'])assert.deepEqual((({state,reasonCode,readable})=>({state,reasonCode,readable}))(await Status.readPersonEnrichmentStatus({DB:d1Standin(world())},{now:bad,sharedLane:lane()})),{state:'unknown',reasonCode:'now_unreadable',readable:false});
 // each sub-read failing in turn
