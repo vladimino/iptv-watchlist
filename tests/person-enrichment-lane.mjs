@@ -146,6 +146,22 @@ const states=file=>rows(file,"SELECT part,source,status,reason FROM person_enric
  assert.equal(Lane.COHORT_CLASS.history,'background');
 }
 
+// AIR-980: a Person whose only stored name is a demoted dictionary-era row (the retired historical bridge) is no named Person: the production reader gives no stored display, the drain still plans it, the external name is
+// written and then wins; the demoted row itself is kept untouched.
+{
+ const w=await world();
+ const demoted=`INSERT INTO person_dimension (person_id,dimension,status,source,value,authority,provenance_json,updated_at) VALUES ('${PID}','localization','provisional','dictionary','Старое словарное имя',NULL,'{"authority":"bridge","demotedFrom":"dictionary"}','${T}')`;
+ assert.equal(sqlite(w.file,demoted+';').status,0);
+ const before=await readPersonForEnrichment(w.env,PID);
+ assert.equal(before.effective,null,'a demoted dictionary row is no stored display');
+ const result=await run(w,upstream());
+ assert.equal(result.counts.personErrors,0,String(result.counts.lastError));
+ assert.ok(names(w.file).some(r=>r.source==='tmdb'&&r.value==='Брюс Вилис'),'the Person is selected and its external name is written');
+ const after=await readPersonForEnrichment(w.env,PID);
+ assert.equal(after.effective?.value,'Брюс Вилис');
+ assert.deepEqual(rows(w.file,`SELECT status,source,value FROM person_dimension WHERE person_id='${PID}' AND dimension='localization'`),[{status:'provisional',source:'dictionary',value:'Старое словарное имя'}],'the demoted row is kept, not rewritten');
+}
+
 // P1.1: production-shaped provider requests. TMDB carries the read-access Bearer token, Wikidata the identifying User-Agent, both through the shared upstream cooldown coordinator under a timeout signal; an enforced cooldown is a wait
 // that sends nothing and counts no failure.
 {

@@ -37,7 +37,7 @@ const evidence = (value, extra = {kind: 'ru_label', proof: {key: 'Q42', response
   assert.equal(Model.preferredName(all.filter(item => item !== owner)).value, 'Википедия', 'then the Wikidata ru label');
   assert.equal(Model.preferredName([dict, ai, aka, tmdbTr]).value, 'ТМДБ', 'then the TMDB ru translation');
   assert.equal(Model.preferredName([dict, ai, aka]).value, 'Прозвище', 'then a TMDB Cyrillic AKA');
-  assert.equal(Model.preferredName([dict, ai]).value, 'Модель', 'a validated provisional AI value outranks the historical bridge');
+  assert.equal(Model.preferredName([dict, ai]).value, 'Модель', 'a validated provisional AI value is the best name left once a dictionary-era row is no name (AIR-980)');
   assert.equal(Model.preferredName([dict, ai]).status, 'provisional');
   // the evidence and the source version travel with the name
   assert.deepEqual(plain(Model.preferredName([dict, ai]).evidence), {kind: 'ru_translation', model: '@cf/test/model', promptVersion: 'v1', inputDigest: 'in:1', confidence: 'high', quality: 'shape_only'});
@@ -50,7 +50,7 @@ const evidence = (value, extra = {kind: 'ru_label', proof: {key: 'Q42', response
     {...ai, origin: 'source', value: 'Неверный Latin x', provenance: null}, {...ai, value: 'Latin only', provenance: {...VALIDATED, acceptedValue: 'Latin only'}}, {...ai, origin: 'source', provenance: {model: 'fake', promptVersion: 'fake'}, value: 'Брюс Уиллис'}];
   for (const raw of badAi) {
     assert.equal(Model.preferredName([raw]).status, 'missing', 'an ai row without the validated, value-bound proof is not a name');
-    assert.equal(Model.preferredName([dict, raw]).value, 'Словарь', 'and never outranks the historical bridge');
+    assert.equal(Model.preferredName([dict, raw]).value, null, 'and a dictionary-era row is no fallback name (AIR-980)');
     assert.equal(Model.projectAliases({aliases: [], facts: [raw], preferred: Model.preferredName([raw])})[0].type, 'unverified', 'it stays a searchable alias');
   }
   assert.equal(Model.preferredName([{...ai, origin: 'source', status: null}]).status, 'provisional', 'a validated ai source row is admitted too');
@@ -60,11 +60,12 @@ const evidence = (value, extra = {kind: 'ru_label', proof: {key: 'Q42', response
     {...wiki, source: 'tmdb_translation'}, {...wiki, source: 'legacy'}, {...wiki, source: 'epg'}, {...f('x', null, 'wikidata', null, 'Только язык', 'source', AT, 'ru')}, {...wiki, value: 'English', language: 'ru'}];
   for (const raw of badExternal) {
     assert.equal(Model.preferredName([raw]).status, 'missing', 'an external fact without kind, language and identity proof is not a name: ' + JSON.stringify(raw.provenance) + ' ' + raw.source);
-    assert.equal(Model.preferredName([dict, raw]).value, 'Словарь');
+    assert.equal(Model.preferredName([dict, raw]).value, null);
   }
   assert.equal(Model.projectAliases({aliases: [], facts: [badExternal[0]], preferred: Model.preferredName([badExternal[0]])})[0].type, 'unverified');
   // the shared leaf itself: the ranking, displayability and sufficiency the Person Enrichment writer consumes too
-  assert.deepEqual(['owner', 'wikidata_ru_label', 'tmdb_ru_translation', 'tmdb_aka', 'ai', 'bridge', 'missing'].map(tier => Policy.RANK[tier]), [100, 90, 80, 70, 60, 50, 0]);
+  assert.deepEqual(['owner', 'wikidata_ru_label', 'tmdb_ru_translation', 'tmdb_aka', 'ai', 'missing'].map(tier => Policy.RANK[tier]), [100, 90, 80, 70, 60, 0]);
+  assert.equal(Policy.RANK.bridge, undefined, 'AIR-980: the historical bridge tier is retired');
   const cand = (source, kind, value, extra = {}) => ({source, kind, value, ...extra});
   assert.equal(Policy.rankOf(cand('ai', 'ru_translation', 'Имя')), 0, 'an AI candidate without the validated flag is missing');
   assert.equal(Policy.rankOf(cand('ai', 'ru_translation', 'Имя', {validated: true})), 60);
@@ -75,7 +76,16 @@ const evidence = (value, extra = {kind: 'ru_label', proof: {key: 'Q42', response
   assert.equal(Policy.candidateOfFact({...wiki, provenance: {kind: 'ru_label'}}), null);
   assert.deepEqual(plain(Policy.candidateOfFact(wiki)), {value: 'Википедия', recordId: 'r2', observedAt: AT, source: 'wikidata', kind: 'ru_label'});
   assert.ok(!/^\s*import\b/m.test(fs.readFileSync('src/domain/person-name-policy.js', 'utf8')), 'the shared policy is a pure leaf with no imports');
-  assert.equal(Model.preferredName([dict]).status, 'historical', 'a historical bridge value is a temporary display value');
+  // AIR-980: the stored dictionary-era name (reviewed or demoted provisional) is no name authority: a Person with only such a row is `missing` (the pending-enrichment state), never blank or a crash, and its value stays a searchable alias.
+  const demoted = {...f('r7', 'provisional', 'dictionary', null, 'Демот'), provenance: {authority: 'bridge', demotedFrom: 'dictionary'}};
+  for (const row of [dict, demoted, {...dict, origin: 'source', status: null}]) {
+    assert.equal(Policy.candidateOfFact(row), null, 'a dictionary-era row maps to no candidate');
+    const name = Model.preferredName([row], 'Original Name');
+    assert.deepEqual(plain(name), {value: null, status: 'missing', tier: 'missing', source: null, authority: null, recordId: null, sourceVersion: null, evidence: null, original: 'Original Name', conflicts: [], signal: null});
+    assert.equal(Model.topNameFact([row]), null, 'the enrichment writer sees no stored display, so it may replace it');
+    assert.equal(Model.projectAliases({aliases: [], facts: [row], preferred: name})[0].type, 'unverified', 'the value stays searchable');
+  }
+  assert.equal(Model.preferredName([dict, demoted, owner]).value, 'Владелец', 'owner still wins beside dictionary-era rows');
   assert.deepEqual(plain(Model.preferredName([], 'Hong Gil-dong')), {value: null, status: 'missing', tier: 'missing', source: null, authority: null, recordId: null, sourceVersion: null, evidence: null, original: 'Hong Gil-dong', conflicts: [], signal: null});
   assert.equal(Model.preferredName([{...ai, value: '  '}, f('r', 'rejected', 'x', null, 'Нет')]).status, 'missing', 'an empty or unaccepted value is no name');
   for (let i = 0; i < 6; i++) { const shuffled = [...all].sort(() => Math.random() - 0.5); assert.deepEqual(plain(Model.preferredName(shuffled)), plain(Model.preferredName(all))); }
@@ -92,7 +102,7 @@ const evidence = (value, extra = {kind: 'ru_label', proof: {key: 'Q42', response
   // Unsupported values are never a Russian-first name: an unlisted source, a listed source without value-bound evidence, English text, a bare reviewed value.
   const unverified = [f('a', null, 'legacy', null, 'English name', 'source', AT, 'ru'), f('b', null, 'wikidata', null, 'Без доказательства', 'source', AT, null), f('c', 'reviewed', 'wikidata', null, 'Просто проверено'), f('d', 'provisional', 'ai', null, 'Latin only'), f('e', 'provisional', 'wikidata', null, 'Кэш', 'dimension', AT, null)];
   assert.equal(Model.preferredName(unverified).status, 'missing');
-  assert.equal(Model.preferredName([...unverified, dict]).value, 'Словарь', 'unverified candidates never outrank the historical bridge');
+  assert.equal(Model.preferredName([...unverified, dict]).status, 'missing', 'unverified candidates and a dictionary-era row are no name');
   assert.equal(Model.preferredName([...unverified, ai]).value, 'Модель', 'nor validated AI');
   const aliases = Model.projectAliases({aliases: [{value: 'Clint Eastwood', kind: 'name', recordId: 'r1', type: 'credit'}, {value: 'clint  eastwood', kind: 'name', recordId: 'r2', type: 'credit'}], facts: [owner, unverified[0]], preferred: Model.preferredName([owner])});
   assert.equal(aliases.length, 3);
@@ -183,7 +193,7 @@ const walk = async (env, input) => {
   assert.equal((await Reader.resolvePersonByKey(env, {scheme: 'tmdb_person', value: '190'})).state, 'ambiguous', 'the resolution says the same');
   assert.deepEqual(plain(bare.partial), {records: false, externalIds: false, aliases: false, formerIds: false});
   assert.equal(bare.aliasCursor, null);
-  // REAL legacy rows: a cached Wikidata candidate without value-bound language evidence is no name (it stays a searchable unverified alias); an AI value is provisional; the dictionary stays historical
+  // REAL legacy rows: a cached Wikidata candidate without value-bound language evidence is no name (it stays a searchable unverified alias); an AI value is provisional; a dictionary-era row is no name any more (AIR-980)
   exec(file, `
   INSERT INTO person_dimension (person_id,dimension,status,source,value,authority,updated_at) VALUES ('${TA}','localization','provisional','ai','Клинт Иствуд (ИИ)',NULL,'${AT}'),('${LA}','localization','reviewed','dictionary','Клинт Иствуд (словарь)','dictionary','${AT}');
   INSERT INTO person_localization_source (person_id,source,value,source_version,provenance_json,request_id,observed_at,updated_at) VALUES ('${TA}','wikidata','Клинт Иствуд','v1','{}','req-1','${AT}','${AT}'),('${TA}','legacy','Clint Eastwood Jr','v1','{}','req-2','${AT}','${AT}');`);
@@ -200,7 +210,14 @@ const walk = async (env, input) => {
   assert.deepEqual(plain(ai.name.evidence), {kind: 'ru_translation', model: '@cf/test/model', promptVersion: '2026-12-05', inputDigest: 'in:1', confidence: 'high', quality: 'shape_only'}, 'the provenance is kept in the read contract');
   assert.ok(ai.aliases.some(item => item.value === 'Клинт Иствуд' && item.type === 'unverified'));
   assert.ok(ai.aliases.some(item => item.value === 'Clint Eastwood Jr' && !item.preferred));
-  assert.equal((await Reader.readCanonicalPerson(env, LA)).name.status, 'historical');
+  // AIR-980: a Person whose only name is a stored dictionary-era row (reviewed, then the demoted provisional shape of the O5 operator) reads as the `missing` (pending enrichment) state, never blank or a crash; the value stays a searchable alias.
+  for (const [label, update] of [['reviewed', ''], ['demoted', `UPDATE person_dimension SET status='provisional',authority=NULL,provenance_json='{"authority":"bridge","demotedFrom":"dictionary"}' WHERE person_id='${LA}' AND dimension='localization';`]]) {
+    if (update) exec(file, update);
+    const dictOnly = await Reader.readCanonicalPerson(env, LA);
+    assert.deepEqual([dictOnly.found, dictOnly.name.value, dictOnly.name.status, dictOnly.name.tier], [true, null, 'missing', 'missing'], label + ' dictionary row: no display name');
+    assert.ok(dictOnly.aliases.some(item => item.value === 'Клинт Иствуд (словарь)' && item.type === 'unverified' && !item.preferred), label + ' dictionary row stays a searchable alias');
+    assert.equal(sql(file, `SELECT COUNT(*) n FROM person_dimension WHERE person_id='${LA}' AND dimension='localization' AND value='Клинт Иствуд (словарь)'`)[0].n, 1, 'the stored row is kept');
+  }
   // language evidence WITHOUT the identity-verified response proof is not external
   exec(file, `UPDATE person_localization_source SET provenance_json='${evidence('Клинт Иствуд', {})}' WHERE person_id='${TA}' AND source='wikidata';`);
   assert.equal((await Reader.readCanonicalPerson(env, TA)).name.status, 'provisional', 'a language flag alone is not external; the validated AI value stays');
@@ -596,7 +613,7 @@ const walk = async (env, input) => {
   const walkDir = dir => { for (const entry of fs.readdirSync(dir, {withFileTypes: true})) { const full = path.join(dir, entry.name); if (entry.isDirectory()) walkDir(full); else if (/\.(js|mjs)$/.test(entry.name) && !/canonical-person-reader\.js$|canonical-person-read-model\.js$|person-name-policy\.js$|^person-enrichment-[a-z]+\.js$/.test(entry.name) && /canonical-person-read(er|-model)|person-name-policy/.test(fs.readFileSync(full, 'utf8'))) importers.push(full); } };
   walkDir('src');
   // The shared credit selection derives its canonical names through the pure name policy. The catalog reader also imports S7 for the identity route.
-  const policyOnly = ['src/film-aggregate.js', 'src/prediction-model-input.js', 'src/person-dictionary-demotion.js'];
+  const policyOnly = ['src/film-aggregate.js', 'src/prediction-model-input.js'];
   const importLines = file => fs.readFileSync(file, 'utf8').split('\n').filter(line => /^\s*import\s/.test(line)).join('\n');
   for (const file of policyOnly) assert.ok(!/canonical-person-reader/.test(importLines(file)), file + ' imports only the pure read model, not the reader');
   assert.match(importLines('src/canonical-catalog-reader.js'), /canonical-person-reader/, 'the catalog reader imports S7');
@@ -611,8 +628,7 @@ const walk = async (env, input) => {
   walkEnrichment('src');
   // the ONE Worker integration point is the Catalog Enrichment drain, which runs the Person lane only while the `person` scope row is on (default off; see tests/person-enrichment-lane.mjs)
   // AIR-767 O5: the dormant dictionary-demotion operator also imports person-enrichment-store (emitStatement). It is not bundled and the Worker does not import it.
-  assert.deepEqual(enrichmentImporters.slice().sort(), ['src/catalog-enrichment-drain.js', 'src/person-dictionary-demotion.js'].sort(), 'only the Catalog Enrichment drain and the dormant O5 operator import the Person Enrichment modules');
-  assert.doesNotMatch(build, /person-dictionary-demotion/, 'the dormant O5 operator is not bundled');
+  assert.deepEqual(enrichmentImporters.slice().sort(), ['src/catalog-enrichment-drain.js'].sort(), 'only the Catalog Enrichment drain imports the Person Enrichment modules');
   // AIR-756: they are bundled as scopes in front of the drain, which is their only caller (the lane is a no-op while the `person` scope row is off)
   for (const name of ['store', 'producer', 'writer', 'lane', 'plan', 'sources', 'ai']) assert.ok(build.includes("'src/person-enrichment-" + name + ".js'"), 'the build scopes person-enrichment-' + name);
   assert.ok(build.indexOf("'src/person-enrichment-lane.js'") < build.indexOf("'src/catalog-enrichment-drain.js'"), 'the lane is scoped before the drain that calls it');

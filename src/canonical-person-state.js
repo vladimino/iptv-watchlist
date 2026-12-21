@@ -49,7 +49,7 @@ export function reviewedWrite(state){
  return authority==='owner';
 }
 
-// May this incoming state replace the stored reviewed one? Only an owner review replaces a reviewed Person name. Dictionary is not a Person write authority (AIR-766 / ADR 0236 S9); stored dictionary rows stay a display bridge until the dormant O5 operator (AIR-767) demotes them under a later owner GO.
+// May this incoming state replace the stored reviewed one? Only an owner review replaces a reviewed Person name. Dictionary is not a Person write authority (AIR-766 / ADR 0236 S9); stored dictionary rows are no display name (AIR-980) and stay as evidence until the dormant O5 operator (AIR-767) demotes them under a later owner GO.
 export function replacesStored(stored,incoming){
  if(stored?.authority==='owner')return incoming?.status==='reviewed'&&incoming?.provenance?.authority==='owner';
  return reviewedWrite(incoming);

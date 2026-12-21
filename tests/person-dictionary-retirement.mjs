@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import assert from 'node:assert/strict';
 import {reviewedWrite, replacesStored, upsertOverwrites, dimensionParams} from '../src/canonical-person-state.js';
-import {aiEligible, candidateOfFact, mayReplace, sufficient} from '../src/person-enrichment-plan.js';
+import {aiEligible, candidateOfFact, mayReplace, RANK} from '../src/person-enrichment-plan.js';
 
 // AIR-766 / ADR 0236 S9 acceptance: dictionary is not a live Person authority. The O3 compatibility projection stays (AIR-980 inventory: `person`/`film_person_credit` still have live consumers).
 const src = file => fs.readFileSync(file, 'utf8');
@@ -22,12 +22,11 @@ for (const half of [between('function personLocalization(', 'function fingerprin
   assert.ok(half.length > 100);
   assert.doesNotMatch(half, /dictionary/i);
 }
-assert.doesNotMatch(src('src/person-dictionary-demotion.js'), /export async function retireCompatibilityProjection/);
-assert.doesNotMatch(src('scripts/person-dictionary-demotion-production.mjs'), /retire-projection'\]|retireCompatibilityProjection/);
+// AIR-980: the dormant O5 demotion operator is deleted and must not return (no reimport of the operator, its wrapper or its cause).
+for (const gone of ['src/person-dictionary-demotion.js', 'scripts/person-dictionary-demotion-production.mjs', 'tests/person-dictionary-demotion.mjs', 'tests/person-dictionary-demotion-production.mjs']) assert.equal(fs.existsSync(gone), false, gone + ' is retired');
+for (const file of fs.readdirSync('src').map(name => 'src/' + name).concat(fs.readdirSync('scripts').map(name => 'scripts/' + name), ['build.mjs', 'package.json'])) if (fs.statSync(file).isFile()) assert.doesNotMatch(fs.readFileSync(file, 'utf8'), /person-dictionary-demotion|dictionary_demotion/, file + ' must not reference the retired O5 operator');
 assert.doesNotMatch(src('src/canonical-person-shadow.js'), /person-names\.json|PERSON_NAME_DICTIONARY|REVIEWED_PEOPLE/);
-assert.match(src('src/canonical-person-shadow.js'), /stateShadowStatements|person_record/, 'O3 compatibility projection remains until the O5 operator is separately authorised to drop it');
-assert.match(src('src/person-dictionary-demotion.js'), /DORMANT/);
-assert.doesNotMatch(src('build.mjs'), /person-dictionary-demotion/);
+assert.match(src('src/canonical-person-shadow.js'), /stateShadowStatements|person_record/, 'O3 compatibility projection remains (AIR-980: its replacement is the separate AIR-964 work)');
 assert.doesNotMatch(src('src/canonical-person-state.js'), /UPDATE person_dimension SET.*dictionary|person_changed/);
 assert.match(src('src/canonical-dictionary-producer.js'), /writeFilmFacts/, 'Film-title dictionary is out of scope');
 assert.doesNotMatch(src('src/canonical-dictionary-producer.js'), /person-names\.json/);
@@ -40,9 +39,10 @@ assert.equal(upsertOverwrites({status: 'reviewed', authority: 'dictionary', valu
 assert.equal(upsertOverwrites({status: 'reviewed', authority: 'owner', value: 'Own'}, dimensionParams('person:x', loc({value: 'Own2'}), 'localization')), true);
 
 const bridgeFact = {origin: 'dimension', status: 'reviewed', authority: 'dictionary', source: 'dictionary', value: 'Крис Прэтт', recordId: 'person:actor/x'};
-const bridge = candidateOfFact(bridgeFact);
-assert.equal(bridge.source, 'bridge');
-assert.equal(sufficient(bridge), false);
+// AIR-980: the stored historical bridge is retired; a dictionary-era row is no name and stays eligible for enrichment.
+assert.equal(candidateOfFact(bridgeFact), null);
+assert.equal(candidateOfFact({...bridgeFact, status: 'provisional', authority: null, provenance: {authority: 'bridge', demotedFrom: 'dictionary'}}), null);
+assert.equal(RANK.bridge, undefined);
 const ai = {value: 'Крис Прэтт', source: 'ai', kind: 'ru_translation', validated: true};
 assert.equal(mayReplace(bridgeFact, ai), true);
 const history = {cohort: 'history', keys: {tmdb_person: null, wikidata: null}, lookups: {}, original: 'Chris Pratt', inputDigest: 'd'};
@@ -51,4 +51,4 @@ const ownerFact = {origin: 'dimension', status: 'reviewed', authority: 'owner', 
 assert.equal(candidateOfFact(ownerFact).source, 'owner');
 assert.equal(aiEligible({...history, effectiveFact: ownerFact}).reason, 'sufficient_name');
 
-console.log('Person dictionary retirement: build/runtime/admin/offline inputs gone; owner-only privilege; bridge still displayable; O5 projection kept.');
+console.log('Person dictionary retirement: build/runtime/admin/offline inputs gone; owner-only privilege; dictionary-era rows are no name (AIR-980 bridge retired); O5 operator deleted; O3 projection kept.');

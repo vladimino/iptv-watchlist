@@ -189,7 +189,7 @@ const aiFacts=async(over={})=>{
  const again=await stepAi(env,{persons:[await aiFacts({original:'宋康昊'})],deps:{aiRunner:reply,commit:portOf(file)},generation:7,leaseId:LEASE,now:AT});
  assert.deepEqual(again.written,['person:tmdb_actor/62']);assert.equal(effects(file).length,2);
 }
-// a validated AI answer replaces only a bridge/missing display (an owner or credible name is never sent to AI) and carries model, prompt version, digest and the shape-only quality label
+// a validated AI answer replaces only a missing display (a dictionary-era stored row is no display since AIR-980) (an owner or credible name is never sent to AI) and carries model, prompt version, digest and the shape-only quality label
 {
  const file=world();const env=await prime(file);let seen;
  const aiRunner=async()=>({response:JSON.stringify([{id:'person:tmdb_actor/62',ru:'Сон Кан Хо',confidence:'high'}]),usage:{prompt_tokens:10,completion_tokens:5}});

@@ -11,7 +11,6 @@ const CLASSES = {
   shadowed: ['src/canonical-mutations.js', 'src/canonical-person-state.js'],
   'S2 membership writer (splits mint a legacy Person for a new holder; ADR 0236 decision 7)': ['src/canonical-person-membership.js'],
   'operator script (offline or owner-run; guarded when the person schema exists)': ['scripts/tmdb-watchlist-credits.mjs', 'scripts/local-d1.mjs', 'scripts/epg-producer-m2b-synthetic.mjs'],
-  'O5 dictionary demotion (AIR-767; dormant GO-gated; retains person_alias provenance, does not mint identity; Worker does not import it)': ['src/person-dictionary-demotion.js'],
 };
 const known = new Map(Object.entries(CLASSES).flatMap(([name, files]) => files.map(file => [file, name])));
 

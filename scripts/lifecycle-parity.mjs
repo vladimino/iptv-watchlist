@@ -8,7 +8,6 @@ import {fileURLToPath} from 'node:url';
 import {ExportError} from './migration-export.mjs';
 import {loadLifecycleSnapshot,SnapshotError} from './snapshot-store.mjs';
 
-
 const root=path.resolve(fileURLToPath(new URL('..',import.meta.url)));
 const fail=(message,exitCode=1)=>{console.error(message);process.exit(exitCode);};
 

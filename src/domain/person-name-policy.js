@@ -1,6 +1,6 @@
 // AIR-758 (S7) / ADR 0236 decisions 6 and 7: the ONE pure normalized name policy of the Canonical Person, shared by the writers (card S5, AIR-756) and the dormant S7 reader.
 // Pure leaf: no I/O, no clock, no storage, no imports. It owns three things and nothing else:
-//   1. the ranking: owner > Wikidata ru label > TMDB ru translation > TMDB Cyrillic AKA > validated provisional AI > historical bridge > missing;
+//   1. the ranking: owner > Wikidata ru label > TMDB ru translation > TMDB Cyrillic AKA > validated provisional AI > missing (AIR-980: the stored dictionary-era `historical bridge` is retired; it is no name);
 //   2. the eligibility of a candidate to be a DISPLAY name (`displayable`) and to stop further work (`sufficient`);
 //   3. the concrete mapping from a PERSISTED fact (a person_dimension or person_localization_source row with its provenance) to a normalized candidate: `candidateOfFact`.
 // A fact that does not meet its tier's proof is NOT a name and not an error: it maps to no candidate and stays a searchable alias (`unverified`). There is no second validator and the reader has no model validator.
@@ -12,8 +12,8 @@
 //     `proof: {key, responseDigest}` (the verified external key that was queried and the digest of the response that carried the value). A bare `source: 'wikidata'` with a language flag is not external.
 //   - AI: the stored `provenance` carries `validated: true`, `kind: 'ru_translation'`, `model`, `promptVersion`, `inputDigest` and `acceptedValue` equal to the stored value (the proof of the AI module's
 //     item-by-item validation, bound to the exact value and the exact input) AND the value has a Russian letter. `model` and `promptVersion` alone are not proof. The proof's `quality` (today `shape_only`) is kept as evidence and is no claim of semantic accuracy.
-//   - OWNER: `person_dimension` status `reviewed` with authority `owner`. HISTORICAL BRIDGE: a dictionary value (reviewed or provisional).
-export const RANK = Object.freeze({owner: 100, wikidata_ru_label: 90, tmdb_ru_translation: 80, tmdb_aka: 70, ai: 60, bridge: 50, missing: 0});
+//   - OWNER: `person_dimension` status `reviewed` with authority `owner`. A dictionary-era value (reviewed or demoted provisional, `source`/`authority` `dictionary`) is NOT a name: it maps to no candidate and stays a searchable `unverified` alias (AIR-980).
+export const RANK = Object.freeze({owner: 100, wikidata_ru_label: 90, tmdb_ru_translation: 80, tmdb_aka: 70, ai: 60, missing: 0});
 export const EVIDENCE_KEYS = Object.freeze(['kind', 'model', 'promptVersion', 'inputDigest', 'confidence', 'quality', 'language', 'languageBasis', 'proof']);
 const RUSSIAN_LETTER = /[а-яё]/i;
 const CYRILLIC = /[Ѐ-ӿ]/;
@@ -21,7 +21,7 @@ export const hasCyrillic = text => CYRILLIC.test(String(text ?? ''));
 export const clean = text => String(text ?? '').normalize('NFC').replace(/\s+/g, ' ').trim();
 const present = value => typeof value === 'string' && value.trim().length > 0;
 
-// A normalized candidate: {value, source: 'owner'|'wikidata'|'tmdb'|'ai'|'bridge', kind, validated?}. Unknown sources and kinds are `missing` and can never be a display name.
+// A normalized candidate: {value, source: 'owner'|'wikidata'|'tmdb'|'ai', kind, validated?}. Unknown sources and kinds are `missing` and can never be a display name.
 export function tierOf(candidate) {
   const {source, kind} = candidate || {};
   if (source === 'owner') return 'owner';
@@ -29,19 +29,18 @@ export function tierOf(candidate) {
   if (source === 'tmdb' && kind === 'ru_translation') return 'tmdb_ru_translation';
   if (source === 'tmdb' && kind === 'aka') return 'tmdb_aka';
   if (source === 'ai' && kind === 'ru_translation' && candidate.validated === true) return 'ai';
-  if (source === 'bridge' && kind === 'bridge') return 'bridge';
   return 'missing';
 }
 export const rankOf = candidate => RANK[tierOf(candidate)];
-// Owner and bridge values are kept as they are; every automatic tier needs Russian script.
+// Owner values are kept as they are; every automatic tier needs Russian script.
 export function displayable(candidate) {
   const tier = tierOf(candidate);
   if (tier === 'missing') return false;
   const value = clean(candidate.value);
   if (!value) return false;
-  return tier === 'owner' || tier === 'bridge' || hasCyrillic(value);
+  return tier === 'owner' || hasCyrillic(value);
 }
-// SUFFICIENT: an owner name or a credible external tier. AI and the historical bridge never stop a later external lookup or the AI fallback.
+// SUFFICIENT: an owner name or a credible external tier. AI never stops a later external lookup or the AI fallback.
 export function sufficient(candidate) {
   if (!displayable(candidate)) return false;
   const tier = tierOf(candidate);
@@ -72,10 +71,10 @@ export function candidateOfFact(fact) {
   const base = {value: fact.value, recordId: fact.recordId, observedAt: fact.observedAt ?? null};
   if (fact.origin === 'dimension' && fact.status === 'reviewed') {
     if (fact.authority === 'owner') return {...base, source: 'owner', kind: 'owner'};
-    return fact.authority === 'dictionary' || fact.source === 'dictionary' ? {...base, source: 'bridge', kind: 'bridge'} : null;
+    return null;
   }
   if (fact.origin === 'dimension' && fact.status !== 'provisional') return null;
-  if (fact.source === 'dictionary') return fact.origin === 'dimension' ? {...base, source: 'bridge', kind: 'bridge'} : null;
+  // A dictionary-era row (reviewed or demoted) has no name tier any more (AIR-980): it falls through to null.
   // An AI result is a Person-level fact over a SCOPE of member records (ADR 0236 decision 1). After a split a scope that spans Persons is the name of none of them: `scopeSpans` is set by the reader.
   if (fact.source === 'ai') return fact.scopeSpans !== true && validatedAiProof(fact) ? {...base, source: 'ai', kind: 'ru_translation', validated: true} : null;
   if (fact.source === 'wikidata' || fact.source === 'tmdb') return verifiedExternalProof(fact) ? {...base, source: fact.source, kind: fact.provenance.kind} : null;
