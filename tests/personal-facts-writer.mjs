@@ -253,16 +253,16 @@ const W=(value,at,source,extra)=>obs(KEY,'watched',value,at,source,extra);
 
 // ---- F  guards ----
 {
- // the compat generation bump rides in the same batch as every write, and only a write
+ // AIR-915: default writes do not bump the legacy generation; an explicit leftover bump still does
  const {file,env}=world();
  assert.equal(generation(file),0);
  await write(env,'film:a','rating',await R(4,'2026-12-01T10:00:00.000Z','owner',{sourceRef:'a'}));
- assert.equal(generation(file),1);
+ assert.equal(generation(file),0);
  await write(env,'film:b','watched',await W(true,'2026-12-01T10:00:00.000Z','owner',{sourceRef:'b'}));
- assert.equal(generation(file),2);
- const noBump=world();
- await write(noBump.env,'film:a','rating',await R(4,'2026-12-01T10:00:00.000Z','owner',{sourceRef:'a'}),{compatBump:false});
- assert.equal(generation(noBump.file),0);
+ assert.equal(generation(file),0);
+ const leftover=world();
+ await write(leftover.env,'film:a','rating',await R(4,'2026-12-01T10:00:00.000Z','owner',{sourceRef:'a'}),{compatBump:true});
+ assert.equal(generation(leftover.file),1);
 }
 {
  // a stale rev: a concurrent writer commits between our read and our batch. The guard refuses the batch, the retry decides again on the new effective state.
@@ -314,7 +314,7 @@ const W=(value,at,source,extra)=>obs(KEY,'watched',value,at,source,extra);
  const db={prepare:sql=>inner.prepare(sql),async batch(list){const result=await inner.batch(list);if(lost&&list.some(item=>/personal_guard/.test(item.text))){lost=false;throw new Error('D1_ERROR: Network connection lost');}return result;}};
  const out=await write({DB:db},'film:a','rating',mine);
  assert.deepEqual([out.outcome,out.written,out.replay],['unchanged',false,true]);
- assert.equal(factRow(w.file,'film:a','rating').rev,1);assert.equal(history(w.file,'film:a').length,1);assert.equal(generation(w.file),1);
+ assert.equal(factRow(w.file,'film:a','rating').rev,1);assert.equal(history(w.file,'film:a').length,1);assert.equal(generation(w.file),0);
  // a failure that really lost the write is retried and committed
  const w2=world();const inner2=d1Standin(w2.file);let fail=true;
  const db2={prepare:sql=>inner2.prepare(sql),async batch(list){if(fail&&list.some(item=>/personal_guard/.test(item.text))){fail=false;throw new Error('D1_ERROR: Network connection lost');}return inner2.batch(list);}};

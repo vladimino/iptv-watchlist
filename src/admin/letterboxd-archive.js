@@ -201,6 +201,11 @@ async function lbaCompare(env,parsed,origin){
  let archiveFacts=null;
  if(typeof PersonalStageA!=='undefined'&&PersonalStageA.previewArchiveFacts)archiveFacts=await PersonalStageA.previewArchiveFacts(env,items.filter(item=>item.state==='compared').map(item=>({letterboxd:item.lid,tmdb:item.tmdb})));
  const stageOpen=archiveFacts&&archiveFacts.authority==='d1';
+ let personalPreview=null;
+ if(stageOpen&&typeof PersonalConsumerExits!=='undefined'&&typeof PersonalConsumerExits.capturePreview==='function'){
+  const filmIds=[...new Set(Object.values(archiveFacts.byKey||{}).map(item=>item&&item.filmId).filter(Boolean))];
+  personalPreview=await PersonalConsumerExits.capturePreview(env,filmIds);
+ }
  if(archiveFacts&&archiveFacts.authority==='unavailable'){for(const item of items)if(item.state==='compared'){item.state='unverified';item.reason=archiveFacts.reason||'stage_a_unavailable';}}
  // Which films have a record: a record key exists only behind a link index alias, so a film none of whose aliases is in
  // the index has no record to read and meets only the scan summaries.
@@ -279,7 +284,13 @@ async function lbaCompare(env,parsed,origin){
  const again=await Promise.all(fenced.map(key=>lbaVersion(env,key)));
  const changed=fenced.filter((key,i)=>first.get(key)!==again[i]);
  // ADR 0162: a held cutover is refused like a broken marker; its documents are not read from R2.
- if(ratingsGate.error||ratingsGate.held)changed.push('ratings_domain_unavailable');
+ if(stageOpen&&personalPreview!=null&&typeof PersonalConsumerExits!=='undefined'&&typeof PersonalConsumerExits.checkPreviewToken==='function'){
+  if(personalPreview.state!=='captured')changed.push('personal_preview_unavailable');
+  else{
+   const check=await PersonalConsumerExits.checkPreviewToken(env,personalPreview);
+   if(check.status!=='stable')changed.push(...(Array.isArray(check.changed)&&check.changed.length?check.changed:['personal_facts_revision']));
+  }
+ }else if(ratingsGate.error||ratingsGate.held)changed.push('ratings_domain_unavailable');
  else if(ratingsGate.ready){
   const later=await lbaRatingsGate(env);
   if(later.error||!later.ready||later.generation!==ratingsGate.generation)changed.push('ratings_domain_generation');

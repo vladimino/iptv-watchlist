@@ -1128,6 +1128,9 @@ export const FILES={
  "personal-consumer-exits.mjs": {
   "suite": "core"
  },
+ "personal-g5-final.mjs": {
+  "suite": "core"
+ },
  "personal-baseline.mjs": {
   "suite": "core"
  },

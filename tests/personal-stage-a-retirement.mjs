@@ -27,7 +27,7 @@ const AT=STAMP;
  assert.ok(facts.includes("authority==='d1')return {stored:false,written:0,carried:0,conflicts:0,outcomes:{},retired:true}"));
  const ratings=fs.readFileSync('src/ratings-d1.js','utf8');
  assert.ok(ratings.includes('DROP')===false);
- assert.ok(fs.readFileSync('src/personal-stage-a-route.js','utf8').includes('compatBump:true'),'compat bump stays until AIR-915');
+ assert.equal(fs.readFileSync('src/personal-stage-a-route.js','utf8').includes('compatBump:true'),false,'AIR-915 retired the Stage A route compat bump');
 }
 
 {
@@ -73,4 +73,4 @@ const AT=STAMP;
  assert.doesNotMatch(legacy.sql,/personal_fact/);
 }
 
-console.log('personal-stage-a-retirement: leftover A readers/writers skip after Stage A open; scan_facts retired; compat bump kept');
+console.log('personal-stage-a-retirement: leftover A readers/writers skip after Stage A open; scan_facts retired; compat bump retired at AIR-915');

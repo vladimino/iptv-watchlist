@@ -211,13 +211,13 @@ const historyStatement=(fingerprint)=>admissionGuardStatement(operationHistoryCo
  const env={ratingsFence:{guard:[FENCE_GUARD_SQL,[3]]},effectGuard:reservationGuard('check-live-01'),admissionGuards:[historyStatement({count:1,applied:1})],producerFence:{kind:'letterboxd',epoch:3}};
  const ok=await writeObservation(w.env,{filmId:'film:a',kind:'rating',observation:await obs('lb-m','rating',4,'2026-12-06T10:00:00.000Z','letterboxd_export'),sourceKey:'lb-m',guards:guardsFromEnv(env),now});
  assert.equal(ok.outcome,'new');
- assert.equal(generation(w.file),1); // the compat bump rode in the same batch
+ assert.equal(generation(w.file),0); // AIR-915: a fact write no longer bumps the legacy generation
  // one guard goes stale (the epoch): the whole batch refuses, no fact, no history, no bump
  seedSyncMode(w.file,{epoch:4,revision:8});
  await rejects(writeObservation(w.env,{filmId:'film:a',kind:'rating',observation:await obs('lb-m','rating',5,'2026-12-06T11:00:00.000Z','letterboxd_export'),sourceKey:'lb-m',guards:guardsFromEnv(env),now,attempts:2}),'write_contention');
  assert.equal(factRow(w.file,'film:a','rating').value,4);
  assert.equal(history(w.file,'film:a').length,1);
- assert.equal(generation(w.file),1);
+ assert.equal(generation(w.file),0);
 }
 
 // ---- G  concurrency on separate connections (two stand-ins, one file) ----
@@ -273,7 +273,7 @@ const historyStatement=(fingerprint)=>admissionGuardStatement(operationHistoryCo
  assert.equal(first.replay,true);
  assert.equal(first.written,false);
  assert.equal(history(w.file,'film:a').length,1);
- assert.equal(generation(w.file),1); // the committed batch bumped once; the retry wrote nothing
+ assert.equal(generation(w.file),0); // AIR-915: the committed batch no longer bumps; the retry wrote nothing
  const again=await writeObservation(env,{filmId:'film:a',kind:'rating',observation:await obs('lb-l','rating',4,'2026-12-06T10:00:00.000Z','letterboxd_export'),sourceKey:'lb-l',guards,now});
  assert.equal(again.outcome,'unchanged');
  assert.equal(again.written,false);

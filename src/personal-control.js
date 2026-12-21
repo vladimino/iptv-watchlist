@@ -66,9 +66,9 @@ export const stageCAssertion=marker=>['UPDATE personal_guard SET ok=CASE WHEN '+
 // A revision assertion as a guard statement (the I1 guardStatement pattern): the batch aborts whole unless the row still stands at the revision read, so a lost update can never commit silently as zero rows.
 const revGuard=(table,cond,params)=>['UPDATE personal_guard SET ok=CASE WHEN EXISTS (SELECT 1 FROM '+table+' WHERE '+cond+') THEN 1 ELSE 0 END WHERE id=1',params];
 const countGuard=(table,op,cap)=>['UPDATE personal_guard SET ok=CASE WHEN (SELECT COUNT(*) FROM '+table+')'+op+cap+' THEN 1 ELSE 0 END WHERE id=1',[]];
-// ADR 0246 decision 6.3: the legacy generation is kept while consumers pin it, so every control write also bumps it, in the same batch, with the exact statement of the legacy writers.
+// AIR-915 / ADR 0246 G5: live control writers no longer bump the legacy generation. Opt-in `compatBump:true` remains for tests of the retired path.
 const COMPAT_BUMP_SQL="UPDATE ratings_domain_authority SET generation=generation+1 WHERE id=1 AND mode='d1' AND cutover='open'";
-const compat=enabled=>enabled?[[COMPAT_BUMP_SQL,[]]]:[];
+const compat=enabled=>enabled===true?[[COMPAT_BUMP_SQL,[]]]:[];
 const openMarker=row=>{const marker=markerState(row);if(!marker.open)throw refuse(marker.reason,marker.detail);return marker;};
 
 // The operation-history condition, verbatim SQL of `operationHistoryCondition` (the canonical receipts module): the history of one key still has the observed fingerprint {count, applied} and nothing is unresolved under it.
@@ -183,7 +183,7 @@ export async function diaryReservationHolds(env,lid,checkId,generation){
 // Reserve one exclusive source check. The retained semantics: at most one live reservation per id (a live holder is `in_flight`, never stolen; an expired one is free), binding every later write of
 // the holder to the entry revision read here, and an id without an entry enters only under the retained cap of 200 (above it the caller backlogs the id). A lost response replayed with the same check
 // id answers `already_reserved`.
-export async function reserveDiaryCheck(env,{lid,slug=null,checkId,now=nowIso,until=null,compatBump=true}={}){
+export async function reserveDiaryCheck(env,{lid,slug=null,checkId,now=nowIso,until=null,compatBump=false}={}){
  checkLid(lid);checkSlug(slug);checkCheckId(checkId);
  const db=handle(env),at=now(),atMs=isoMs(at),untilIso=until?toIso(isoMs(until)):toIso(atMs+RESERVATION_MS);
  return transact(db,()=>diaryRead(db,lid),state=>{
@@ -202,7 +202,7 @@ export async function reserveDiaryCheck(env,{lid,slug=null,checkId,now=nowIso,un
  });
 }
 // Release the caller's reservation without charging anything (the retained step's deferred paths). Idempotent: a reservation already gone answers `already_released`, another holder's answers `not_owner`.
-export async function releaseDiaryReservation(env,{lid,checkId,now=nowIso,compatBump=true}={}){
+export async function releaseDiaryReservation(env,{lid,checkId,now=nowIso,compatBump=false}={}){
  checkLid(lid);checkCheckId(checkId);
  const db=handle(env),at=now();
  return transact(db,()=>diaryRead(db,lid),state=>{
@@ -215,7 +215,7 @@ export async function releaseDiaryReservation(env,{lid,checkId,now=nowIso,compat
 // Settle one reserved check from its retained class. Only `gone` and `definite` charge an attempt (transport keeps the place and raises the streak, `not_now` charges nothing, `settled` closes);
 // the retry budgets are independent per id and never re-derived from timestamps. The write is bound to the reservation and the revision read: an owner action or another holder in between answers
 // `entry_changed` and writes nothing. At the cap a charged answer writes nothing (`at_cap`): the entry already stands at the terminal `needs_owner_review` the reader derives.
-export async function settleDiaryCheck(env,{lid,checkId,reason,now=nowIso,cooldownUntil=null,tmdb=null,compatBump=true}={}){
+export async function settleDiaryCheck(env,{lid,checkId,reason,now=nowIso,cooldownUntil=null,tmdb=null,compatBump=false}={}){
  checkLid(lid);checkCheckId(checkId);checkTmdb(tmdb);
  if(typeof reason!=='string'||!reason.length)throw refuse('invalid_reason');
  const db=handle(env),at=now(),atMs=isoMs(at),cls=diaryClassOf(reason),short=reason.slice(0,64);
@@ -240,7 +240,7 @@ export async function settleDiaryCheck(env,{lid,checkId,reason,now=nowIso,cooldo
  });
 }
 // Queue an id the full identity table could not take (the retained backlog: an id already queued keeps its record; an id with an entry is never queued).
-export async function enqueueDiaryBacklog(env,{lid,slug=null,queuedAt,attempts=0,now=nowIso,compatBump=true}={}){
+export async function enqueueDiaryBacklog(env,{lid,slug=null,queuedAt,attempts=0,now=nowIso,compatBump=false}={}){
  checkLid(lid);checkSlug(slug);checkIso(queuedAt,'queuedAt');
  if(!Number.isInteger(attempts)||attempts<0)throw refuse('invalid_attempts');
  const db=handle(env),at=now();
@@ -257,7 +257,7 @@ export async function enqueueDiaryBacklog(env,{lid,slug=null,queuedAt,attempts=0
 }
 // The owner's requeue/dismiss of one id, in whichever table holds it, compare-and-swap on the revision read. A live reservation refuses the whole action (`check_in_flight`: an effect of that check
 // may still land); a moved document answers `stale_revision` and writes nothing.
-export async function ownerDiaryAction(env,{action,lid,expectedRev,by,why=null,now=nowIso,compatBump=true}={}){
+export async function ownerDiaryAction(env,{action,lid,expectedRev,by,why=null,now=nowIso,compatBump=false}={}){
  checkLid(lid);
  if(!['requeue','dismiss'].includes(action))throw refuse('invalid_action',action);
  if(typeof by!=='string'||!by.length||by.length>100)throw refuse('invalid_actor');
@@ -294,7 +294,7 @@ export async function dueDiaryEntries(env,{now=nowIso,limit=50}={}){
 // ---- rated candidates ----
 // Register the planned candidates of one archive (the caller's admission plan decides keep/skip, as today; this writer only installs new codes, idempotently). The archive head row is created with
 // the call and its `revision` rises by one inside the same batch that adds rows, so two committed registrations are ordered whatever the response order.
-export async function registerRatedCandidates(env,{archiveSha,generatedAt,chunk=null,now=nowIso,candidates,compatBump=true}={}){
+export async function registerRatedCandidates(env,{archiveSha,generatedAt,chunk=null,now=nowIso,candidates,compatBump=false}={}){
  checkSha(archiveSha);checkIso(generatedAt,'generatedAt');
  if(chunk!==null&&(!Number.isInteger(chunk)||chunk<0))throw refuse('invalid_chunk');
  if(!Array.isArray(candidates)||candidates.length>1000)throw refuse('invalid_candidates');
@@ -350,7 +350,7 @@ function assertHistoryScope(assertion,code,owned=null){
 // only a source review answer (`answerClass:'source'`, the recovering path's `page.review`/`detail.review`) charges, and only an `admitting` row is eligible.
 // Below the cap the charge commits alone. The answer that reaches the cap writes the counter and the terminal `needs_review` together, in the same batch as the
 // history and validated-manifest assertions — a cap answer without them is refused whole and the counter stands (the retained charge-and-disposition atomicity).
-export async function chargeRatedSourceAttempt(env,{archiveSha,code,expectedRev,reason,answerClass,terminalReason=null,history=null,manifestId=null,now=nowIso,compatBump=true}={}){
+export async function chargeRatedSourceAttempt(env,{archiveSha,code,expectedRev,reason,answerClass,terminalReason=null,history=null,manifestId=null,now=nowIso,compatBump=false}={}){
  checkSha(archiveSha);checkText(code,80,'code');checkLid(code);
  if(typeof reason!=='string'||!reason.length)throw refuse('invalid_reason');
  if(!['source','stop'].includes(answerClass))throw refuse('invalid_answer_class',String(answerClass));
@@ -395,7 +395,7 @@ export async function chargeRatedSourceAttempt(env,{archiveSha,code,expectedRev,
 // with this receipt. The write loop is a bounded CAS replan only; the canonical receipt protocol's own attempt accounting (`RETRY_POLICY`) lives in its rows.
 // `ownedAttempt`, when given, is the caller's live reconciled attempt for the key (request id, attempt number, deadline): the batch asserts it still holds
 // (pending, inside its window), and its receipt is excluded from the history condition's unresolved term — every other fingerprint term stands.
-export async function applyRatedTerminal(env,{archiveSha,code,expectedRev,state:targetState,reason=null,tmdb=null,intendedTmdb=null,filmId=null,kind=null,proofDigest=null,filmPath=null,history=null,manifestId=null,ownedAttempt=null,now=nowIso,attempts=RECEIPT_MAX_ATTEMPTS,compatBump=true}={}){
+export async function applyRatedTerminal(env,{archiveSha,code,expectedRev,state:targetState,reason=null,tmdb=null,intendedTmdb=null,filmId=null,kind=null,proofDigest=null,filmPath=null,history=null,manifestId=null,ownedAttempt=null,now=nowIso,attempts=RECEIPT_MAX_ATTEMPTS,compatBump=false}={}){
  checkSha(archiveSha);checkText(code,80,'code');checkLid(code);
  if(!['verified','needs_review','removed'].includes(targetState))throw refuse('invalid_terminal_state',targetState);
  checkText(reason,200,'reason');checkTmdb(tmdb);checkTmdb(intendedTmdb);checkFilmId(filmId);
@@ -455,7 +455,7 @@ async function sha256Hex(text){
 const listedKeysSorted=keys=>[...keys].sort((a,b)=>a<b?-1:a>b?1:0);
 // Publish the complete-import manifest: the listed document keys as rows, in the canonical sorted order the legacy inventory signs, with the inventory SHA-256 over that order. The manifest itself is
 // never listed. A replay of the same manifest answers `already`; a different one under the same id answers `manifest_conflict` and writes nothing.
-export async function publishDocumentsManifest(env,{manifestId='documents-manifest',schemaVersion=1,complete=true,keys,now=nowIso,compatBump=true}={}){
+export async function publishDocumentsManifest(env,{manifestId='documents-manifest',schemaVersion=1,complete=true,keys,now=nowIso,compatBump=false}={}){
  checkText(manifestId,200,'manifestId');
  if(!Number.isInteger(schemaVersion)||schemaVersion<1)throw refuse('invalid_manifest','schemaVersion');
  if(!Array.isArray(keys))throw refuse('invalid_manifest','keys');
@@ -569,7 +569,7 @@ function normalizeChunkItem(item){
 // chunk answers `sealed` from the stored receipt plus matching origin/`items_hash` (the legacy envelope) before
 // `sameItems`: G2 create-only import reconstructs `planned_json`/`item_digest` from receipt entries and cannot
 // reproduce live tmdb/identity/admit; a different origin or `items_hash` is still `chunk_conflict`.
-export async function openImportChunk(env,{archiveSha,chunk,originGeneratedAt,originGeneratedSource,items,now=nowIso,compatBump=true}={}){
+export async function openImportChunk(env,{archiveSha,chunk,originGeneratedAt,originGeneratedSource,items,now=nowIso,compatBump=false}={}){
  checkSha(archiveSha);checkIso(originGeneratedAt,'originGeneratedAt');
  if(!Number.isInteger(chunk)||chunk<0||chunk>10000)throw refuse('invalid_chunk');
  if(!['archive_name','owner_declared'].includes(originGeneratedSource))throw refuse('invalid_origin','generatedAtSource');
@@ -616,7 +616,7 @@ export async function openImportChunk(env,{archiveSha,chunk,originGeneratedAt,or
 // behind the effective state). A `conflict` item is terminal per item and never carries facts; a watchlist-only item
 // has no relational fact and records an explicit outcome with no fact rows. No receipt exists yet: nothing here
 // claims atomicity with the terminal seal.
-export async function recordChunkItemApplication(env,{archiveSha,chunk,lid,state:itemState='applied',outcome=null,facts=[],filmId=null,verdict=null,now=nowIso,compatBump=true}={}){
+export async function recordChunkItemApplication(env,{archiveSha,chunk,lid,state:itemState='applied',outcome=null,facts=[],filmId=null,verdict=null,now=nowIso,compatBump=false}={}){
  checkSha(archiveSha);checkLid(lid);
  if(!['applied','conflict'].includes(itemState))throw refuse('invalid_item_state',itemState);
  if(itemState==='conflict'&&facts.length)throw refuse('invalid_items','a conflict carries no facts');
@@ -753,7 +753,7 @@ export async function recordChunkItemApplication(env,{archiveSha,chunk,lid,state
 // documents-manifest pin (when named) and every observed operation-history assertion; the receipt asserts its items rather than containing them —
 // every item applied or conflict, every applied item's stored fact rows exactly its planned relational facts — so a receipt that would claim an
 // unwritten or unproven effect is refused whole, as is a moved history. A replay after commit answers `already` from the intent's own hash.
-export async function sealImportChunk(env,{archiveSha,chunk,historyAssertions=[],manifestId=null,now=nowIso,attempts=RECEIPT_MAX_ATTEMPTS,compatBump=true}={}){
+export async function sealImportChunk(env,{archiveSha,chunk,historyAssertions=[],manifestId=null,now=nowIso,attempts=RECEIPT_MAX_ATTEMPTS,compatBump=false}={}){
  checkSha(archiveSha);
  if(!Number.isInteger(chunk)||chunk<0||chunk>10000)throw refuse('invalid_chunk');
  if(!Array.isArray(historyAssertions))throw refuse('invalid_history_scope');
@@ -864,7 +864,7 @@ async function authorityRow(db,sql,params){
 const executorEpochGuard=epoch=>['UPDATE personal_guard SET ok=CASE WHEN ((NOT EXISTS (SELECT 1 FROM personal_executor WHERE id=1) AND ?=0) OR EXISTS (SELECT 1 FROM personal_executor WHERE id=1 AND epoch=? AND mode=\'external\')) THEN 1 ELSE 0 END WHERE id=1',[epoch,epoch]];
 // The owner's executor mode switch, retained transitions (ADR 0089/0090): `close_admission` opens a switch at epoch+1 (the retired `cloudflare` executor can no longer be entered), `complete`
 // lands on the target at the same epoch only with a verified drain — an unverified attempt records its drain state and refuses, exactly as the document form does.
-export async function switchExecutor(env,{action,target=null,expectedRev,drain=null,now=nowIso,compatBump=true}={}){
+export async function switchExecutor(env,{action,target=null,expectedRev,drain=null,now=nowIso,compatBump=false}={}){
  if(!['close_admission','complete'].includes(action))throw refuse('invalid_action',action);
  if(!Number.isInteger(expectedRev)||expectedRev<0)throw refuse('invalid_revision');
  const db=handle(env),at=now();
@@ -913,7 +913,7 @@ export async function currentRun(env){
  openMarker(out[0].results?.[0]??null);return first([out[1]]);
 }
 // Start one run under the executor epoch read (an absent executor row is epoch 0). A stale epoch fences the whole write; a replayed start answers `already_run`.
-export async function startRun(env,{runId,trigger=null,epoch,now=nowIso,publicationMode=null,compatBump=true}={}){
+export async function startRun(env,{runId,trigger=null,epoch,now=nowIso,publicationMode=null,compatBump=false}={}){
  checkText(runId,80,'runId');checkText(trigger,40,'trigger');
  if(!Number.isInteger(epoch)||epoch<0)throw refuse('invalid_epoch');
  if(publicationMode!==null&&publicationMode!==2)throw refuse('invalid_publication_mode');
@@ -929,7 +929,7 @@ export async function startRun(env,{runId,trigger=null,epoch,now=nowIso,publicat
 }
 // Acquire the one step lease of a run (the retained `lease.step` compare-and-swap): a live lease answers `busy` with its expiry, an expired one is free, the owner's own replay answers
 // `already_owner`, and every later write of the step is bound to this revision and epoch.
-export async function acquireRunLease(env,{runId,stepId,epoch,leaseMs=RUN_LEASE_MS,now=nowIso,compatBump=true}={}){
+export async function acquireRunLease(env,{runId,stepId,epoch,leaseMs=RUN_LEASE_MS,now=nowIso,compatBump=false}={}){
  checkText(runId,80,'runId');checkText(stepId,80,'stepId');
  if(!Number.isInteger(epoch)||epoch<0)throw refuse('invalid_epoch');
  if(!Number.isInteger(leaseMs)||leaseMs<=0)throw refuse('invalid_lease');
@@ -963,7 +963,7 @@ function runPatch(row,patch){
 }
 // The only writes a step makes to its run record (the retained lease-owner rule): the lease must still be this step's and unexpired, the revision and the executor epoch must still hold, or the
 // write is refused whole (`not_owner` / `lease_lost` / `epoch_fence`) and the step replans. Release and finish are the same guarded shape with the lease cleared.
-export async function writeRunRecord(env,{runId,stepId,epoch,patch={},now=nowIso,compatBump=true}={}){
+export async function writeRunRecord(env,{runId,stepId,epoch,patch={},now=nowIso,compatBump=false}={}){
  checkText(runId,80,'runId');checkText(stepId,80,'stepId');runPatch({},patch);
  const db=handle(env);
  return transact(db,()=>runRead(db,runId),state=>{
@@ -976,7 +976,7 @@ export async function writeRunRecord(env,{runId,stepId,epoch,patch={},now=nowIso
   return {batch:[stageCAssertion(marker),executorEpochGuard(epoch),revGuard('personal_sync_run','run_id=? AND rev=?',[runId,Number(run.rev)]),['UPDATE personal_sync_run SET '+[...sets,'updated_at=?','rev=rev+1'].join(',')+' WHERE run_id=? AND rev=? AND lease_step=? AND epoch=?',[...params,atNow,runId,Number(run.rev),stepId,epoch]],...compat(compatBump)],value:{outcome:'written',rev:Number(run.rev)+1}};
  });
 }
-export async function releaseRunLease(env,{runId,stepId,epoch,patch={},now=nowIso,compatBump=true}={}){
+export async function releaseRunLease(env,{runId,stepId,epoch,patch={},now=nowIso,compatBump=false}={}){
  checkText(runId,80,'runId');checkText(stepId,80,'stepId');runPatch({},patch);
  const db=handle(env);
  return transact(db,()=>runRead(db,runId),state=>{
@@ -991,7 +991,7 @@ export async function releaseRunLease(env,{runId,stepId,epoch,patch={},now=nowIs
   return {batch:[stageCAssertion(marker),executorEpochGuard(epoch),revGuard('personal_sync_run','run_id=? AND rev=?',[runId,Number(run.rev)]),['UPDATE personal_sync_run SET '+setSql+' WHERE run_id=? AND rev=? AND lease_step=? AND epoch=?',[...params,atNow,runId,Number(run.rev),stepId,epoch]],...compat(compatBump)],value:{outcome:'released',rev:Number(run.rev)+1}};
  });
 }
-export async function finishRun(env,{runId,stepId,epoch,state='finished',outcome=null,cause=null,now=nowIso,compatBump=true}={}){
+export async function finishRun(env,{runId,stepId,epoch,state='finished',outcome=null,cause=null,now=nowIso,compatBump=false}={}){
  checkText(runId,80,'runId');checkText(stepId,80,'stepId');
  if(!['finished','error'].includes(state))throw refuse('invalid_run_state',state);
  checkText(outcome,200,'outcome');checkText(cause,200,'cause');
@@ -1007,7 +1007,7 @@ export async function finishRun(env,{runId,stepId,epoch,state='finished',outcome
  });
 }
 // Close a run whose step never reported (the retained interrupted close): revision compare-and-swap only, the cause and interrupted phase recorded, state `unknown` — never a success.
-export async function closeRunUnknown(env,{runId,expectedRev,cause,interruptedPhase=null,isolation=null,now=nowIso,compatBump=true}={}){
+export async function closeRunUnknown(env,{runId,expectedRev,cause,interruptedPhase=null,isolation=null,now=nowIso,compatBump=false}={}){
  checkText(runId,80,'runId');checkText(cause,200,'cause');checkText(interruptedPhase,40,'interruptedPhase');
  const isolationJson=isolation===null||isolation===undefined?null:JSON.stringify(isolation);
  if(isolationJson&&isolationJson.length>4000)throw refuse('invalid_isolation');
@@ -1038,7 +1038,7 @@ function orchWriteBatch(state,marker,{sets,params,insertRow,at,compatBump}){
 }
 // Charge one failure against the retained orchestration budget (consecutive 5 / total 12, cooldowns and quarantine scopes decided by the shared policy code, never re-derived here). The budget,
 // cooldown and quarantine land in the one control row; `failureClass` refuses an unknown code before anything is written.
-export async function recordOrchestrationFailure(env,{expectedRev,code,phase=null,checkpoint=null,now=nowIso,random,compatBump=true}={}){
+export async function recordOrchestrationFailure(env,{expectedRev,code,phase=null,checkpoint=null,now=nowIso,random,compatBump=false}={}){
  if(!Number.isInteger(expectedRev)||expectedRev<0)throw refuse('invalid_revision');
  failureClass(code); // typed refusal of an unknown code, before any read or write
  const db=handle(env),at=now(),nowMs=isoMs(at);
@@ -1058,7 +1058,7 @@ export async function recordOrchestrationFailure(env,{expectedRev,code,phase=nul
  });
 }
 // Durable progress resets only the consecutive counter (the retained policy rule); total resets with a new run key through `clearOrchestrationQuarantine`/the workflow's own record.
-export async function recordOrchestrationProgress(env,{expectedRev,now=nowIso,compatBump=true}={}){
+export async function recordOrchestrationProgress(env,{expectedRev,now=nowIso,compatBump=false}={}){
  if(!Number.isInteger(expectedRev)||expectedRev<0)throw refuse('invalid_revision');
  const db=handle(env),at=now();
  return transact(db,()=>orchRead(db),state=>{
@@ -1072,7 +1072,7 @@ export async function recordOrchestrationProgress(env,{expectedRev,now=nowIso,co
 }
 // The owner's quarantine clear of the control record (the retained explicit action that runs no step): quarantine, failure record and cooldown clear and the budget empties, in one revision-guarded
 // write. Clearing a run's isolation is a lease-owner run write (`writeRunRecord` patch `isolation: null`); the two never silently stand for each other.
-export async function clearOrchestrationQuarantine(env,{expectedRev,now=nowIso,compatBump=true}={}){
+export async function clearOrchestrationQuarantine(env,{expectedRev,now=nowIso,compatBump=false}={}){
  if(!Number.isInteger(expectedRev)||expectedRev<0)throw refuse('invalid_revision');
  const db=handle(env),at=now(),empty=emptyBudget();
  return transact(db,()=>orchRead(db),state=>{

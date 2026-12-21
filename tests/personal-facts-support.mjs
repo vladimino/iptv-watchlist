@@ -34,10 +34,10 @@ export const claimSql=(id,scheme,value,{trusted=1,conflicting=0}={})=>`INSERT IN
 export const markerSql=(stage,{state='open',generation=1,flip=1}={})=>`INSERT INTO personal_stage (stage,state,generation,flip_generation,updated_at) VALUES ('${stage}','${state}',${generation},${flip===null?'NULL':flip},'${STAMP}');`;
 
 // A world: a copy of the "after" schema with the given Films, the ratings authority at d1/open (so the compat bump is observable) and Stage A open, unless said otherwise.
-export function world({films=['film:a','film:b'],stageA=true,stageB=false,template=after,ratingsD1=true}={}){
+export function world({films=['film:a','film:b'],stageA=true,stageB=false,stageC=false,template=after,ratingsD1=true}={}){
  const file=path.join(root,'w-'+(counter++)+'.sqlite');
  fs.copyFileSync(template,file);
- if(template!==before)sql(file,films.map(filmSql).join('\n')+(stageA?markerSql('A'):'')+(stageB?markerSql('B'):'')+(ratingsD1?"UPDATE ratings_domain_authority SET mode='d1',cutover='open',generation=0 WHERE id=1;":''));
+ if(template!==before)sql(file,films.map(filmSql).join('\n')+(stageA?markerSql('A'):'')+(stageB?markerSql('B'):'')+(stageC?markerSql('C'):'')+(ratingsD1?"UPDATE ratings_domain_authority SET mode='d1',cutover='open',generation=0 WHERE id=1;":''));
  else if(films.length)sql(file,films.map(filmSql).join('\n'));
  return {file,env:{DB:d1Standin(file)}};
 }
