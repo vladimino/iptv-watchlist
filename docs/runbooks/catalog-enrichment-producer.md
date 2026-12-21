@@ -144,7 +144,7 @@ Exit 0 is only `applied`/`opened`/`reopened` (or the exact idempotent `noop`/`al
 
 ## D7 end-to-end SLA proof (AIR-815)
 
-D7 is **proof, not an operation**. It adds no flag, catch-up pass, census or forced Sync. Offline: `tests/catalog-enrichment-d7-sla.mjs` ([evidence](../evidence/catalog-enrichment/air-815-d7-sla-offline-2026-12-21.md)). Natural acceptance is an L0 observation of ordinary Letterboxd slots ([evidence](../evidence/catalog-enrichment/air-815-d7-natural-acceptance-2026-12-21.md)); do not run Sync, Catalog Enrichment, or Watchlist writes to clear it. AIR-697 stays a separate card and is not marked Done from partial D7 evidence.
+D7 is **proof, not an operation**. It adds no flag, catch-up pass, census or forced Sync. Offline: `tests/catalog-enrichment-d7-sla.mjs` ([evidence](../evidence/catalog-enrichment/air-815-d7-sla-offline-2026-12-21.md)). Natural acceptance is an L0 observation of ordinary Letterboxd slots ([evidence](../evidence/catalog-enrichment/air-815-d7-natural-acceptance-2026-12-21.md)); do not run Sync, Catalog Enrichment, or Watchlist writes to clear it. After the 16:30 miss, Person is deferred while Watchlist first-core is outstanding, including a future `retry_at` ([22:30 evidence](../evidence/catalog-enrichment/air-815-d7-c1-backoff-2026-12-21.md)); that still does not authorize a forced Sync. AIR-697 stays a separate card and is not marked Done from partial D7 evidence.
 
 `--status` remains the read-only operator for D6 control and catch-up. Handoff capability is wake `capture` plus an installed watermark equal to (or behind) `watchlist_current.version`, not `schema_contract.version`.
 

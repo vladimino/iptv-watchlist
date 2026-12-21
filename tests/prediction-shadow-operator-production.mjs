@@ -100,7 +100,12 @@ async function fixtureCycle(world, {allowWrite = false} = {}) {
   assert.equal(inert.wrote, false);
   assert.equal(inert.problem, 'inert');
   await assert.rejects(() => P.runProduction({args: P.parseArgs(['--commit', '--target', 'iptv']), db: {}, readObject: async () => null}), /l3_go_required/);
+  await assert.rejects(() => P.runProduction({args: P.parseArgs(['--commit', '--target', 'iptv', '--confirm', 'shadow-write']), db: {}, readObject: async () => null}), /l3_go_required/);
   await assert.rejects(() => P.runProduction({args: P.parseArgs(['--review']), db: {}, readObject: async () => null}), /target_required/);
+  assert.deepEqual(P.JOURNAL_LIMITS_DEFAULT, {pageLimit: 50, maxPages: 20});
+  assert.deepEqual(P.journalLimitsOf(P.parseArgs(['--commit', '--target', 'iptv', '--confirm', 'shadow-write', '--binding-digest', 'a'.repeat(64)])), {pageLimit: 50, maxPages: 20});
+  assert.deepEqual(P.journalLimitsOf(P.parseArgs(['--commit', '--page-limit', '10'])), {pageLimit: 50, maxPages: 20});
+  assert.deepEqual(P.journalLimitsOf(P.parseArgs(['--review', '--page-limit', '10', '--max-pages', '3'])), {pageLimit: 10, maxPages: 3});
 }
 
 {
@@ -112,7 +117,7 @@ async function fixtureCycle(world, {allowWrite = false} = {}) {
   const refused = P.gatedDb(world.relDb, {allowWrite: false});
   await assert.rejects(() => refused.prepare('INSERT INTO film_prediction_pointer(film_id) VALUES (?)').bind('film:1').run(), /write_refused/);
   const commit = await P.runProduction({
-    args: P.parseArgs(['--commit', '--target', 'iptv', '--confirm', 'shadow-write', '--binding-digest', 'a'.repeat(64), '--page-limit', '50', '--max-pages', '20']),
+    args: P.parseArgs(['--commit', '--target', 'iptv', '--confirm', 'shadow-write', '--binding-digest', 'a'.repeat(64)]),
     db: world.relDb,
     readObject: world.readObject,
     mapping,
@@ -147,6 +152,10 @@ async function fixtureCycle(world, {allowWrite = false} = {}) {
   assert.match(source, /runOfflineCycle/);
   assert.doesNotMatch(source, /INSERT INTO film_prediction_/);
   assert.doesNotMatch(source, /importHistorical|planHistoricalImport/);
+  assert.match(source, /stop\('l3_go_required', '--confirm shadow-write'\)/);
+  assert.match(source, /stop\('l3_go_required', '--binding-digest'\)/);
+  assert.doesNotMatch(source, /stop\('l3_go_required', '--page-limit'\)/);
+  assert.doesNotMatch(source, /stop\('l3_go_required', '--max-pages'\)/);
   assert.ok(!fs.readFileSync('build.mjs', 'utf8').includes('prediction-shadow-operator-production'));
   const root = path.resolve(import.meta.dirname, '..');
   const importers = [];
@@ -175,6 +184,13 @@ async function fixtureCycle(world, {allowWrite = false} = {}) {
   assert.equal(cli.status, 2);
   assert.match(cli.stderr, /target_required/);
   assert.doesNotMatch(cli.stderr + cli.stdout, /D1_|CLOUDFLARE|credential/i);
+  const commitCli = spawnSync(process.execPath, ['scripts/prediction-shadow-operator-production.mjs', '--commit', '--target', 'iptv', '--confirm', 'shadow-write', '--binding-digest', 'a'.repeat(64)], {
+    encoding: 'utf8',
+    env: {PATH: process.env.PATH},
+  });
+  assert.equal(commitCli.status, 2);
+  assert.doesNotMatch(commitCli.stderr, /l3_go_required/);
+  assert.match(commitCli.stderr, /D1_BACKFILL_ACCOUNT_ID must be the 32-character account id/);
 }
 
 function productionWorld() {
@@ -226,7 +242,7 @@ function productionWorld() {
   assert.deepEqual(await P.retryKeys(world.db), ['tmdb_3']);
   const holderOnly = await P.loadMapping(world.db, keys);
   assert.equal(holderOnly.byKey.tmdb_3, undefined);
-  const reviewArgs = P.parseArgs(['--review', '--target', 'iptv', '--confirm', 'review', '--page-limit', '50', '--max-pages', '20']);
+  const reviewArgs = P.parseArgs(['--review', '--target', 'iptv', '--confirm', 'review']);
   const blocked = await P.runProduction({args: reviewArgs, db: world.db, readObject: world.readObject, mapping: holderOnly});
   assert.equal(blocked.wrote, false);
   assert.equal(blocked.result.problem, 'retry_mapping_unresolved', JSON.stringify({problem: blocked.result.problem, dry: blocked.result.dry, control: blocked.result.control, review: blocked.result.review && blocked.result.review.ok}));
@@ -242,7 +258,7 @@ function productionWorld() {
   assert.ok((reviewed.result.control.controlOnly || []).includes('film:3'), JSON.stringify(reviewed.result.control));
   assert.equal(sql(world.file, 'SELECT COUNT(*) n FROM film_prediction_pointer')[0].n, 0);
   const commit = await P.runProduction({
-    args: P.parseArgs(['--commit', '--target', 'iptv', '--confirm', 'shadow-write', '--binding-digest', reviewed.result.review.operation.digest, '--page-limit', '50', '--max-pages', '20']),
+    args: P.parseArgs(['--commit', '--target', 'iptv', '--confirm', 'shadow-write', '--binding-digest', reviewed.result.review.operation.digest]),
     db: world.db,
     readObject: world.readObject,
     mapping: holderOnly,

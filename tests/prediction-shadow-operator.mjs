@@ -125,9 +125,11 @@ assert.equal(moved.problem, 'mapping_moved');
 assert.equal(pointers(), 0);
 {
  let n = 0;
+ // after a successful pin remint, control-start does not remint: the next call is the close remint
  const readFailed = await OP.runOfflineCycle({...ctx, operation: reviewed.review.operation, commit: true, consume: true, readMappingDigest: async () => { if(++n === 1) return MAPPING; throw new Error('mapping remint failed'); }});
  assert.equal(readFailed.problem, 'control_unproven', JSON.stringify({problem: readFailed.problem, control: readFailed.control}));
  assert.deepEqual(readFailed.control.codes, ['mapping_read_failed']);
+ assert.equal(n, 2, 'pin remint then close remint; no control-start remint');
  assert.equal(readFailed.wrote, false);
  assert.equal(readFailed.receipt, null);
  assert.equal(pointers(), 0);
@@ -152,8 +154,10 @@ assert.equal(substituted.problem, 'checkpoint_kind', JSON.stringify(substituted)
 assert.equal(pointers(), 0, 'a read-only checkpoint cannot resume an import');
 assert.equal(ackCount(), 0);
 
-const committed = await OP.runOfflineCycle({...ctx, operation: reviewed.review.operation, commit: true, consume: true, maxPages: 1, loaderLimits: {pageKeys: 1}});
+let remints = 0;
+const committed = await OP.runOfflineCycle({...ctx, operation: reviewed.review.operation, commit: true, consume: true, maxPages: 1, loaderLimits: {pageKeys: 1}, readMappingDigest: async () => { remints++; return MAPPING; }});
 assert.equal(committed.phase, 'holdpoint', JSON.stringify({problem: committed.problem, costs: committed.costs}));
+assert.equal(remints, 3, 'pin, control close, inventory opening; no control-start remint');
 assert.equal(committed.receipt, null);
 assert.equal(ackCount(), 0);
 assert.equal(pointers(), 1, 'one page writes one Film and does not certify the corpus');
