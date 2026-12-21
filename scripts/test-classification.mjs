@@ -2925,6 +2925,9 @@ export const FILES={
  "persist-watchlist-tail.mjs": {
   "suite": "core"
  },
+ "person-dictionary-retirement.mjs": {
+  "suite": "core"
+ },
  "person-identity-projection.mjs": {
   "suite": "core"
  },

@@ -28,7 +28,7 @@ function personParity(store,people){
   if(!view)continue;
   const legacy=legacyPersonName(context,person),lifecycle=lifecyclePersonName(view);
   if(legacy!==lifecycle)mismatches.push({id:person.id,field:'name',legacy,lifecycle});
-  const legacyReviewed=!!(context.personOverrides?.[person.id]?.name||context.personNameIndex?.[person.id]?.status==='verified');
+  const legacyReviewed=false;
   const lifecycleReviewed=view.localization?.status==='reviewed';
   if(legacyReviewed!==lifecycleReviewed)mismatches.push({id:person.id,field:'reviewed',legacy:legacyReviewed,lifecycle:lifecycleReviewed});
  }

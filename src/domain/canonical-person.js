@@ -104,33 +104,6 @@ export function filmVerified(film) {
   return values.size === 1 || (values.size === 0 && typeof film.canonicalIdentity === 'string' && /^tmdb(_tv)?:\d+$/.test(film.canonicalIdentity));
 }
 
-// Applies the verified entries of data/person-names.json to records, as an offline projection: a verified dictionary name
-// becomes a reviewed localization unless the record already holds an owner review, which keeps its name and holds the
-// dictionary value as a conflict (reviewed precedence, AIR-126). A dictionary entry for a record not supplied adds nothing.
-// Returns new records; the inputs are not changed.
-export function withVerifiedNames(persons, dictionary) {
-  const entries = new Map();
-  for (const entry of Array.isArray(dictionary) ? dictionary : []) {
-    if (entry?.status !== 'verified' || typeof entry.id !== 'string' || typeof entry.name !== 'string' || !entry.name.trim()) continue;
-    entries.set('person:' + entry.id, entry);
-  }
-  return (Array.isArray(persons) ? persons : []).map(person => {
-    const entry = entries.get(person?.id);
-    if (!entry) return person;
-    const value = entry.name.trim();
-    const aliases = [...(person.aliases || [])];
-    for (const alias of entry.aliases || []) if (typeof alias === 'string' && alias.trim() && !aliases.some(item => item?.kind === 'name' && item.value === alias.trim())) aliases.push({kind: 'name', value: alias.trim(), provenance: {source: 'dictionary'}});
-    const current = person.localization;
-    if (current?.status === 'reviewed' && current.provenance?.authority === 'owner') {
-      if (current.value === value) return {...person, aliases};
-      const held = (person.localizationConflicts || []).some(item => item?.value === value) ? person.localizationConflicts : [...(person.localizationConflicts || []), {value, source: 'dictionary', reason: 'owner_kept'}];
-      return {...person, aliases, localizationConflicts: held};
-    }
-    if (current?.value && current.value !== value && !aliases.some(item => item?.kind === 'name' && item.value === current.value)) aliases.push({kind: 'name', value: current.value, provenance: {source: current.source || null}});
-    return {...person, aliases, localization: {status: 'reviewed', value, source: 'dictionary', provenance: {authority: 'dictionary', basis: entry.verification_basis || null}}};
-  });
-}
-
 function unionFind() {
   const parent = new Map();
   const find = node => {

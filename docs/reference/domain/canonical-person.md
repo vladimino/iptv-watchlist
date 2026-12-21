@@ -26,10 +26,7 @@ One human is therefore stored once per role and once per source. Watchlist Films
 | `films` | Lifecycle view Films, or `{id, verified}` | `filmVerified(film)`: exactly one trusted, non-conflicting `tmdb` or `tmdb_tv` identity, or a `tmdb:`/`tmdb_tv:` canonical identity, and not rejected |
 | `decisions` | `{personIds: [a, b], verdict: 'same' \| 'different', at, basis}` | The owner's decisions. The [AIR-126](person-name-review.md) `roleLinks` on a record count as `same` decisions with their own time |
 
-`withVerifiedNames(persons, dictionary)` projects the `verified` entries of `data/person-names.json` onto the records first, offline:
-- A verified name becomes a `reviewed` localization with `authority: dictionary`. The replaced name stays a name alias.
-- A record whose name the owner reviewed keeps it. The dictionary value is held in `localizationConflicts` with reason `owner_kept`, as in AIR-126.
-- `provisional` entries change nothing. The function returns new records.
+The static Person-name dictionary (`data/person-names.json`, `withVerifiedNames`) is **retired** ([AIR-766](https://trello.com/c/cocZEyqV), [ADR 0236](../../adr/0236-canonical-person-lifecycle-and-person-enrichment.md) S9). Callers pass the records they already have. Former dictionary values that remain stored until O5 map to the historical display bridge of the [name policy](../../../src/domain/person-name-policy.js); they are not a live Person authority. Owner review is the only reviewed Person write.
 
 ## Accepted names
 
@@ -83,7 +80,7 @@ Pairs with evidence that do not join become **candidates**, never links:
 | `memberIds`, `roles` | Every member record, kept as is, and the roles of the records and their credits |
 | `externalIds` | `letterboxd_person` and `tmdb_person` keys with the records that carry them |
 | `original` | The first original credit text, Letterboxd records first |
-| `preferred` | The highest-ranked localization of any member: owner review, then other reviewed (dictionary), then provisional. Ties go to Letterboxd before TMDB, then to id order. `status: missing` with `value: null` when no member has one |
+| `preferred` | The highest-ranked localization of any member: owner review, then other reviewed names, then provisional (including a former dictionary value treated as a historical bridge). Ties go to Letterboxd before TMDB, then to id order. `status: missing` with `value: null` when no member has one |
 | `nameConflicts` | Other names of the same rank that differ after folding. They are kept, never dropped |
 | `aliases` | Every other accepted or held name of every member, with the records and origins it came from |
 | `links` | Why the members are one human: `same_key` (the key), `owner` (time, decision or role link, reason), `co_credit` (records, Films, roles and folded names) |
@@ -96,7 +93,7 @@ Pairs with evidence that do not join become **candidates**, never links:
 - **Non-destructive.** Every member record, name and key stays in the output. A later owner `different` splits a join, and each part gets back its own id and data.
 - **Deterministic.** The same input in any order gives the same output, including owner entries of one verdict at one time and conflicting copies of one record.
 - **Evidence or owner.** A name never joins two keys on its own; only a verified Film or the owner does ([ADR 0009](../../adr/0009-canonical-film-person-identity.md)).
-- **Reviewed precedence.** An owner review is never replaced by a dictionary or automatic name, and a reviewed name never by a provisional one.
+- **Reviewed precedence.** An owner review is never replaced by an automatic name or a former dictionary fact. Dictionary is not a Person write authority ([AIR-766](https://trello.com/c/cocZEyqV)).
 
 ## Not in this contract
 

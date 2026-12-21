@@ -3,14 +3,15 @@ import vm from 'node:vm';
 import assert from 'node:assert/strict';
 
 const titles=JSON.parse(fs.readFileSync('data/film-titles.json','utf8'));
-const names=JSON.parse(fs.readFileSync('data/person-names.json','utf8'));
+const names=JSON.parse(fs.readFileSync('tests/fixtures/person-names-sample.json','utf8'));
 const dictionaryTitle=titles.find(film=>film.id==='28nq').title;
 const verified=names.find(person=>person.status==='verified');
 const provisional=names.find(person=>person.id==='actor/delia-enea');
 const source='https://www.wikidata.org/wiki/Q1';
 const ctx=vm.createContext({FILM_TITLE_DICTIONARY:titles,PERSON_NAME_DICTIONARY:names,Date,Map,Set,JSON,Object,URL,URLSearchParams,AbortSignal,structuredClone,fetch:async()=>({ok:true,json:async()=>({results:{bindings:[]}})}),Response,Request});
 vm.runInContext(fs.readFileSync('src/domain/film-person.js','utf8')+'\n'+fs.readFileSync('src/sources.js','utf8'),ctx);
-const {applyCachedTitle,applyCachedPersonName,applyReviewedPerson,applyReviewedTitle,reviewedPeople,metadataLocalizationMode,localizeFilmTitles,localizePeople,applyEpgLocalization,presentLocalized}=ctx;
+const {applyCachedTitle,applyCachedPersonName,applyReviewedTitle,reviewedPeople,metadataLocalizationMode,localizeFilmTitles,localizePeople,applyEpgLocalization,presentLocalized}=ctx;
+assert.equal(typeof ctx.applyReviewedPerson,'undefined');
 
 // LIFECYCLE_LOCALIZATION selects the metadata sync's localization only, default off; the retired path tokens are inert.
 assert.equal(metadataLocalizationMode({}),'off');
@@ -59,41 +60,10 @@ assert.equal(kept.nameVerificationBasis,'owner');
 assert.equal(kept.aliases.includes('Автоматическое'),true);
 
 const ownerPerson={id:verified.id,name:'Своё имя',original:verified.original,nameStatus:'verified',nameAuthority:'owner',aliases:[]};
-applyReviewedPerson(ownerPerson,'on');
+applyCachedPersonName(ownerPerson,{name:verified.name,original:verified.original},'on');
 assert.equal(ownerPerson.name,'Своё имя');
 assert.equal(ownerPerson.nameStatus,'verified');
-assert.equal(ownerPerson.nameConflicts.length,1);
-assert.equal(ownerPerson.nameConflicts[0].value,verified.name);
-assert.equal(ownerPerson.nameConflicts[0].reason,'owner_kept');
 assert.equal(ownerPerson.aliases.includes(verified.name),true);
-const ownerPersonJson=JSON.stringify(ownerPerson);
-applyReviewedPerson(ownerPerson,'on');
-assert.equal(JSON.stringify(ownerPerson),ownerPersonJson);
-const replacedPerson={id:verified.id,name:'Своё имя',original:verified.original,nameStatus:'verified',aliases:[]};
-applyReviewedPerson(replacedPerson);
-assert.equal(replacedPerson.name,verified.name);
-const priorPerson={id:verified.id,name:'Старое словарное',original:verified.original,nameStatus:'verified',nameVerificationBasis:verified.verification_basis,nameSource:verified.source_url??null,aliases:[]};
-applyReviewedPerson(priorPerson,'on');
-assert.equal(priorPerson.name,verified.name);
-assert.equal(priorPerson.nameConflicts,undefined);
-assert.equal(priorPerson.aliases.includes('Старое словарное'),true);
-const unknownPerson={id:verified.id,name:'Чужое имя',original:verified.original,nameStatus:'verified',aliases:[]};
-applyReviewedPerson(unknownPerson,'on');
-assert.equal(unknownPerson.name,'Чужое имя');
-assert.equal(unknownPerson.nameConflicts.length,1);
-assert.equal(unknownPerson.nameConflicts[0].reason,'unresolved');
-assert.equal(unknownPerson.nameConflicts[0].authority,'unknown');
-applyReviewedPerson(unknownPerson,'on');
-assert.equal(unknownPerson.nameConflicts.length,1);
-
-const transcribed={id:provisional.id,name:provisional.original,original:provisional.original};
-applyReviewedPerson(transcribed,'on');
-assert.equal(transcribed.name,provisional.name);
-assert.equal(transcribed.nameStatus,'provisional');
-const missingPerson={id:provisional.id,name:provisional.original,original:provisional.original};
-applyReviewedPerson(missingPerson);
-assert.equal(missingPerson.name,provisional.name);
-assert.equal(missingPerson.nameStatus,'provisional');
 
 const ownerFilm={id:'28nq',tmdbId:'1656',title:'Своё',titleRu:'Своё',titleStatus:'verified',titleAuthority:'owner',original:'The Legend of Zorro',aliases:[]};
 applyReviewedTitle(ownerFilm,'on');
@@ -134,39 +104,6 @@ const draftFilm={id:'28nq',tmdbId:'1656',title:'Черновик',titleRu:'Че�
 applyReviewedTitle(draftFilm,'on');
 assert.equal(draftFilm.title,dictionaryTitle);
 assert.equal(draftFilm.titleStatus,'verified');
-
-const ownerReviewedPerson={id:verified.id,name:'Своё reviewed',original:verified.original,nameStatus:'reviewed',nameAuthority:'owner',aliases:[]};
-applyReviewedPerson(ownerReviewedPerson,'on');
-assert.equal(ownerReviewedPerson.name,'Своё reviewed');
-assert.equal(ownerReviewedPerson.nameStatus,'reviewed');
-assert.equal(ownerReviewedPerson.nameAuthority,'owner');
-assert.equal(ownerReviewedPerson.nameConflicts.length,1);
-assert.equal(ownerReviewedPerson.nameConflicts[0].value,verified.name);
-assert.equal(ownerReviewedPerson.nameConflicts[0].reason,'owner_kept');
-assert.equal(ownerReviewedPerson.nameConflicts[0].authority,'owner');
-assert.equal(ownerReviewedPerson.aliases.includes(verified.name),true);
-const ownerReviewedPersonJson=JSON.stringify(ownerReviewedPerson);
-applyReviewedPerson(ownerReviewedPerson,'on');
-assert.equal(JSON.stringify(ownerReviewedPerson),ownerReviewedPersonJson);
-const dictionaryReviewedPerson={id:verified.id,name:'Старое reviewed',original:verified.original,nameStatus:'reviewed',nameAuthority:'dictionary',aliases:[]};
-applyReviewedPerson(dictionaryReviewedPerson,'on');
-assert.equal(dictionaryReviewedPerson.name,verified.name);
-assert.equal(dictionaryReviewedPerson.nameConflicts,undefined);
-assert.equal(dictionaryReviewedPerson.aliases.includes('Старое reviewed'),true);
-const basisReviewedPerson={id:verified.id,name:'Старое основание',original:verified.original,nameStatus:'reviewed',nameVerificationBasis:verified.verification_basis,nameSource:verified.source_url??null,aliases:[]};
-applyReviewedPerson(basisReviewedPerson,'on');
-assert.equal(basisReviewedPerson.name,verified.name);
-assert.equal(basisReviewedPerson.nameConflicts,undefined);
-assert.equal(basisReviewedPerson.aliases.includes('Старое основание'),true);
-const unknownReviewedPerson={id:verified.id,name:'Чужое reviewed',original:verified.original,nameStatus:'reviewed',aliases:[]};
-applyReviewedPerson(unknownReviewedPerson,'on');
-assert.equal(unknownReviewedPerson.name,'Чужое reviewed');
-assert.equal(unknownReviewedPerson.nameStatus,'reviewed');
-assert.equal(unknownReviewedPerson.nameConflicts.length,1);
-assert.equal(unknownReviewedPerson.nameConflicts[0].reason,'unresolved');
-assert.equal(unknownReviewedPerson.nameConflicts[0].authority,'unknown');
-applyReviewedPerson(unknownReviewedPerson,'on');
-assert.equal(unknownReviewedPerson.nameConflicts.length,1);
 
 const ownerReviewedFilm={id:'28nq',tmdbId:'1656',title:'Своё reviewed',titleRu:'Своё reviewed',titleStatus:'reviewed',titleAuthority:'owner',original:'The Legend of Zorro',aliases:[]};
 applyReviewedTitle(ownerReviewedFilm,'on');
@@ -291,23 +228,23 @@ assertUnits(statusCount);
 const cachePerson={id:verified.id,name:'Своё имя',original:verified.original,nameStatus:'verified',nameAuthority:'owner',aliases:[]};
 const cacheCount=await localizePeople([{id:'one',tmdbId:'1',title:'English',directors:[],actors:[cachePerson]}],{},'shadow');
 assert.equal(cacheCount.films.compared,1);
-assert.equal(cacheCount.cache.compared,1);
-assert.equal(cacheCount.cache.mismatched,1);
+assert.equal(cacheCount.cache.compared,0);
+assert.equal(cacheCount.cache.mismatched,0);
 assert.equal(cacheCount.people.compared,1);
-assert.equal(cacheCount.people.mismatched,1);
-assert.equal(cacheCount.people.displayed,1);
+assert.equal(cacheCount.people.mismatched,0);
+assert.equal(cacheCount.people.displayed,0);
 assertUnits(cacheCount);
-// Owner-authored names survive the EPG commit and the reads with an owner_kept conflict; the legacy overwrite is gone.
+// Owner-authored names survive the EPG commit and the reads; a cached automatic name is held as an alias, not applied.
 const actorSamples=names.filter(person=>person.status==='verified').slice(0,3);
 const actors=actorSamples.map(person=>({id:person.id,name:'Owner '+person.id,original:person.original,nameStatus:'verified',nameAuthority:'owner',aliases:[]}));
 const many={id:'many',tmdbId:'9',title:'English',original:'English',aliases:[],directors:[],actors};
 const stored={};for(const actor of actors)stored[actor.id]={name:'Кэш '+actor.id};
 const manyEpg=structuredClone(many);
 applyEpgLocalization([manyEpg],stored);
-for(const [i,actor] of manyEpg.actors.entries()){assert.equal(actor.name,'Owner '+actorSamples[i].id);assert.equal(actor.nameConflicts.length,1);assert.equal(actor.nameConflicts[0].reason,'owner_kept');assert.equal(actor.aliases.includes(actorSamples[i].name),true);}
+for(const [i,actor] of manyEpg.actors.entries()){assert.equal(actor.name,'Owner '+actorSamples[i].id);assert.equal(actor.nameConflicts,undefined);assert.equal(actor.aliases.includes('Кэш '+actorSamples[i].id),true);}
 const peoplePayload={films:[{id:'fresh',tmdbId:'1',title:'English',original:'English',aliases:[],directors:[],actors:structuredClone(actors)}],people:{directors:[],actors:structuredClone(actors)}};
 const peopleRead=presentLocalized(structuredClone(peoplePayload),{});
-for(const list of [peopleRead.films[0].actors,peopleRead.people.actors])for(const [i,actor] of list.entries()){assert.equal(actor.name,'Owner '+actorSamples[i].id);assert.equal(actor.nameConflicts[0].reason,'owner_kept');assert.equal(actor.nameConflicts[0].authority,'owner');}
+for(const list of [peopleRead.films[0].actors,peopleRead.people.actors])for(const actor of list){assert.equal(actor.name.startsWith('Owner '),true);assert.equal(actor.nameConflicts,undefined);}
 
 vm.runInContext(fs.readFileSync('src/worker.js','utf8').replace('export default','globalThis.worker='),ctx);
 const run={};
@@ -354,8 +291,7 @@ function ownerChecks(body){
  assert.equal(film.titleConflicts[0].value,dictionaryTitle);
  assert.equal(film.aliases.includes(dictionaryTitle),true);
  assert.equal(film.actors[0].name,'Своё имя');
- assert.equal(film.actors[0].nameConflicts[0].reason,'owner_kept');
- assert.equal(film.actors[0].aliases.includes(verified.name),true);
+ assert.equal(film.actors[0].nameConflicts,undefined);
 }
 // The published generation is read as pinned: its identity and timestamp are returned unchanged under every flag.
 const ownerProgramme=await sameForEveryFlag('/api/programme',ownerPayload,null,body=>{ownerChecks(body);assert.equal(body.runId,generation.runId);assert.equal(body.updatedAt,generation.updatedAt);assert.equal(body.watchlistCount,1);});
