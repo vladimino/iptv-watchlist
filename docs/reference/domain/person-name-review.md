@@ -113,3 +113,7 @@ Identity, external ids, the role id and other records are not part of it: a link
 ## Automatic name sources (AIR-756, inert)
 
 The automatic Person name path of [Catalog Enrichment](catalog-enrichment.md#person-enrichment-air-756-inert) ranks sources owner > Wikidata ru label > TMDB ru translation > TMDB Cyrillic AKA > validated provisional AI > historical bridge (the static dictionary, no longer an authority) > missing, through one shared contract. Stored dictionary `person_dimension` rows stay a display bridge until the dormant O5 operator ([AIR-767](https://trello.com/c/Gd9DPm5m)) demotes them under a later owner GO; this review contract does not run that rewrite. An owner decision made here is never replaced by an automatic value; an AI name is provisional, carries its model and prompt version, and is replaced by any credible external name.
+
+## Review of a non-programme canonical Person (Accepted target, AIR-982)
+
+[ADR 0270](../adr/0270-canonical-person-search-detail-and-owner-editor-in-admin.md) (**Accepted** 2026-12-21) re-bases the review subject on the S7 canonical read so a Person outside the programme can be reviewed (today `missing_person`), writing through the existing owner-authority Person state writer and the receipted owner command contract; the snapshot-bound overlay is retired for canonical mode with a per-entry disposition. Not delivered.
