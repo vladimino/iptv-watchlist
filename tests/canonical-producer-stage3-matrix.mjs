@@ -22,7 +22,9 @@ const ms=Date.parse(AT);
  assert.equal(Number(r.identity_restarts),0);
 }
 await nonFunctional('canonical-producer-stage3-long-walk',async()=>{
- const world=producerWorld();
+ // The walk length follows the amount of work per film, which the producer reduces over time (film_credits retirement took the 40-film walk from 66 to 53 epochs), so the fixture
+ // is sized with margin over the former epoch cap rather than tuned to today's work per film.
+ const world=producerWorld({count:80});
  const out=await driveChain(world,{generation:10,limitCalls:1800});
  assert.equal(out.last.state,'complete',JSON.stringify(out.last));
  const r=row(world);

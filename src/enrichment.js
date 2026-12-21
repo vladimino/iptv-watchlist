@@ -2808,6 +2808,12 @@ function canonicalIdentityIds(values){
  }
  return [...ids];
 }
+// AIR-994. The ids the footer asks the canonical Film/Person reader to identify. The footer reads the metadata only through catalogLidTmdb, which bridges a Letterboxd id to a TMDB id (and honours a blocked
+// identity); every consumer resolves a `tmdb_<n>` id from the id itself (footerIdentity, catalogMatchedTmdb) and never reads its metadata record. A `tmdb_<n>` id adds nothing but the alias of a Letterboxd id that
+// is itself asked (and is resolved by its own claim), so it is not requested: the set is bounded by the Letterboxd-keyed records, not by the whole catalog (the legacy index adds every Personal key on top of 18,800
+// catalog ids, which crossed TITLE_READ_MAX_FILMS at ~20,400 unique ids while the same data answered 200 on the film_id route).
+const FOOTER_TMDB_KEY=/^tmdb_[1-9]\d*$/;
+function footerMetadataIds(values){return canonicalIdentityIds(values).filter(id=>!FOOTER_TMDB_KEY.test(id));}
 // AIR-519. The footer reads the four large documents (view index, catalog, programme, watchlist) one after another and keeps of each only the fields its
 // blocks read, so at most one of them is held whole at a time. Read together and kept whole they were about 60 MB of heap per request; overlapping
 // requests of the same isolate then exceeded the Worker memory limit. A projection keeps every value it copies unchanged: the counts are the same.
@@ -2957,7 +2963,7 @@ async function footerStatus(env){
  if(canonicalIndex)index=await guard('index',()=>canonicalFooterIndex(env,viewScope,[report,catalog,watchlist]));
  let metadata=filmPersonRefused?null:metadataR2;
  if(filmPersonGate?.mode==='d1'){
-  try{metadata=footerMetadataProjection(await CanonicalCatalogReader.catalogMetadataFromD1(env,canonicalIdentityIds([report,catalog,watchlist,index]),filmPersonGate,{identityOnly:true}));}
+  try{metadata=footerMetadataProjection(await CanonicalCatalogReader.catalogMetadataFromD1(env,footerMetadataIds([report,catalog,watchlist,index]),filmPersonGate,{identityOnly:true}));}
   catch(error){
    if(error?.temporary===true&&['film_person_unavailable','canonical_read_unavailable'].includes(error?.code)){metadata=null;if(!degraded.includes('metadata'))degraded.push('metadata');}
    else throw error;
