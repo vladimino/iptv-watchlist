@@ -42,7 +42,7 @@ These pages describe maintained operational boundaries under [authorization leve
 - [Predictions P8 schema, migrations 0084–0086: applied 20 Dec 2026 (AIR-926)](prediction-shadow-schema-0084-0086-apply.md)
 - [Events publication split retirement, migration 0087: applied 20 Dec 2026 (AIR-800)](events-split-retirement-apply.md)
 - [Catalog Enrichment episode schema, migration 0088: applied 20 Dec 2026 (AIR-738; ADR 0247). Do not re-apply. AIR-739 owner product acceptance 21 Dec 2026; this package does not activate reporting](catalog-enrichment-episode-0088-apply.md)
-- [Discovery replayed-mark schema, migration 0091: numbered 21 Dec 2026, not applied (AIR-976; ADR 0267 Accepted). A deploy does not apply it. Apply needs a separate owner GO](discovery-replayed-mark-schema-0091-apply.md)
+- [Discovery replayed-mark schema, migration 0091: applied 21 Dec 2026 (v91, AIR-976; ADR 0267 Accepted). Do not re-apply](discovery-replayed-mark-schema-0091-apply.md)
 - [Personal Stage C schema, migrations 0089 and 0090: numbered 21 Dec 2026, not applied (AIR-913). A deploy does not apply them. Apply needs a separate owner GO](personal-stage-c-schema-0089-0090-apply.md)
 - [Catalog Enrichment episode admission: dormant L3 operator, hourly progress after the first open row (AIR-739; ADR 0268 Accepted). Merge authorizes no insert](catalog-enrichment-episode-admission.md)
 - [Catalog Enrichment repair index, migration 0077: applied 14 Dec 2026 20:13:06 UTC (AIR-946 O2b; no repeat)](catalog-enrichment-repair-index-0077-apply.md)
