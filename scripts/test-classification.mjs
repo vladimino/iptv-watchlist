@@ -254,6 +254,12 @@ export const FILES={
  "discovery-catalog-read-log.mjs": {
   "suite": "core"
  },
+ "finds-carry-over-replay.mjs": {
+  "suite": "core"
+ },
+ "finds-carry-over.mjs": {
+  "suite": "core"
+ },
  "letterboxd-admission-callers.mjs": {
   "suite": "core"
  },

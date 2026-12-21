@@ -8,6 +8,7 @@ import * as PredictionD1 from '../src/prediction-d1.js';
 import {flowWorld,sql,migrated} from './prediction-d1-flow-lib.mjs';
 import {d1Standin} from './d1-standin.mjs';
 import {nonFunctional} from './suite-gate.mjs';
+const signed=(record,signature)=>{if(!record)return record;record={...record};if(typeof signature==='string')Object.defineProperty(record,'assignedShowsSignature',{value:signature,enumerable:false,configurable:true});return record;};
 
 // 1. The signature: exact content, not an aggregate.
 {
@@ -29,14 +30,14 @@ import {nonFunctional} from './suite-gate.mjs';
  for(let at=0;at<8;at++)ins('small','tmdb_'+at,at,'discovery');
  let queries=0;const counted=d1Standin(file,{onQuery:()=>{queries++;}});
  const small=await PublishedEpg.assignedShowsSignature({DB:counted},'small');
- assert.match(small,/^8:/);assert.equal(queries,1,'one statement per signature read');
+ assert.match(small,/^8:/);assert.equal(queries,2,'one column probe (ADR 0267: the carry-over mark may be absent) and one statement per signature read');
 }
 async function signatureScale(){
  const made=migrated();const file=made.file||made;
  for(let at=0;at<3600;at+=100){sql(file,"INSERT INTO published_epg_show (programme_run_id, film_id, channel_id, start_ms, end_ms, channel, epg_title, basis, match_reason) VALUES "+Array.from({length:100},(_,i)=>"('big','tmdb_"+(at+i)+"','c',"+(at+i)+",NULL,'C',NULL,'discovery','k')").join(','));}
  let queries=0;const counted=d1Standin(file,{onQuery:()=>{queries++;}});
  const t0=performance.now();const big=await PublishedEpg.assignedShowsSignature({DB:counted},'big');const ms=performance.now()-t0;
- assert.match(big,/^3600:/);assert.equal(queries,1,'one statement per signature read');
+ assert.match(big,/^3600:/);assert.equal(queries,2,'one column probe (ADR 0267: the carry-over mark may be absent) and one statement per signature read');
  const t1=performance.now();for(let i=0;i<5;i++)await PublishedEpg.assignedShowsSignature({DB:counted},'big');
  console.log('signature of 3,600 assigned shows:',ms.toFixed(1),'ms (first),',((performance.now()-t1)/5).toFixed(1),'ms (mean of 5 repeats), 1 statement, rows read',3600);
  sql(file,"DELETE FROM published_epg_show WHERE programme_run_id='big' AND film_id='tmdb_7'");sql(file,"INSERT INTO published_epg_show (programme_run_id, film_id, channel_id, start_ms, end_ms, channel, epg_title, basis, match_reason) VALUES ('big','tmdb_9999','c',7,NULL,'C',NULL,'discovery','k')");
@@ -51,7 +52,7 @@ const {file,records,ctx}=w;const api=async(...args)=>{const r=await w.api(...arg
 let signature='s0',mode='ok',reads=0;
 ctx.PublishedEpg={
  currentGeneration:async()=>({authority:'d1',programmeRunId:'p1',phase:'published',fence:'d1:1:p1',generation:1}),
- readDocumentAt:async(env,run,kind)=>records.get(kind==='watchlist'?'watchlist.json':'programme.json')??null,
+ readDocumentAt:async(env,run,kind)=>{const record=records.get(kind==='watchlist'?'watchlist.json':'programme.json')??null;return kind==='watchlist'?record:signed(record,mode==='down'?null:signature);},
  assignedShowsSignature:async()=>{reads++;if(mode==='down')throw new Error('d1 down');return signature;},
 };
 // The completed programme: `catalogFilms` with the assigned shows of the first `n` films at this instant (what the completed read returns after Discovery inserted the rows).
@@ -99,8 +100,10 @@ const ordering=async(options={})=>{release();const r=await ctx.reconcilePredicti
  const original=ctx.PublishedEpg.assignedShowsSignature;
  // the assignment lands right after the build's own signature read (armed by the writer's beforeBuild hook)
  ctx.PublishedEpg.assignedShowsSignature=async(...args)=>{const value=await original(...args);if(armed){armed=false;signature='racing-new';}return value;};
- const o=await ordering({hooks:{beforeBuild:()=>{armed=true;}}});assert.equal(o.outcome,'rebuilt');assert.equal(queue().showsSignature,'racing-old','ranked on what the rebuild read');
+  const o=await ordering({hooks:{beforeBuild:()=>{armed=true;}}});assert.equal(o.outcome,'rebuilt');assert.equal(queue().showsSignature,'racing-old','ranked on what the rebuild read');
  ctx.PublishedEpg.assignedShowsSignature=original;
+ // The completed read carries its own signature, taken with the rows (ADR 0267): the assignment that lands after that read is the one the next tick must find.
+ signature='racing-new';
  const again=await ordering();assert.equal(again.outcome,'rebuilt');assert.equal(queue().showsSignature,'racing-new','the next tick ranks on the signature that landed during the rebuild');}
 
 // Another run id is the existing rollover path (`priorityRefreshDue`): the same-generation check stays silent about it.
@@ -114,7 +117,7 @@ await batchCatalog(40,36,[38,40]);
  const e=await flowWorld({films:1,extra:()=>({shows:[{start:now-10*86400000}]})});
  let sig='e0';e.ctx.PublishedEpg={
   currentGeneration:async()=>({authority:'d1',programmeRunId:'p1',phase:'published',fence:'d1:1:p1',generation:1}),
-  readDocumentAt:async(env,run,kind)=>e.records.get(kind==='watchlist'?'watchlist.json':'programme.json')??null,
+  readDocumentAt:async(env,run,kind)=>{const record=e.records.get(kind==='watchlist'?'watchlist.json':'programme.json')??null;return kind==='watchlist'?record:signed(record,sig);},
   assignedShowsSignature:async()=>sig,
  };
  e.records.set('programme.json',{runId:'p1',films:[],catalogFilms:[]});e.records.set('sync.json',{runId:'p1',stage:'complete'});
@@ -150,7 +153,7 @@ await batchCatalog(40,36,[38,40]);
   const c=await flowWorld({films:4});
   c.ctx.PublishedEpg={
    currentGeneration:async()=>({authority:'d1',programmeRunId:'p1',phase:'published',fence:'d1:1:p1',generation:1}),
-   readDocumentAt:async(env,run,kind)=>c.records.get(kind==='watchlist'?'watchlist.json':'programme.json')??null,
+   readDocumentAt:async(env,run,kind)=>{const record=c.records.get(kind==='watchlist'?'watchlist.json':'programme.json')??null;return kind==='watchlist'?record:signed(record,'w0');},
    assignedShowsSignature:async()=>'w0',
   };
   // R is the instant of the second rebuild (T0+1h, exactly at the first edge, by a reconcile). tmdb 1: first airing T0+25h (cold; hot from T0+1h+1ms). tmdb 2: airing T0-71h (hot; cold from T0+1h+1ms).
@@ -215,15 +218,19 @@ await batchCatalog(40,36,[38,40]);
   const state={calls:0,sig:['s0','s0'],mutate:null,down:false};
   e.ctx.PublishedEpg={
    currentGeneration:async()=>({authority:'d1',programmeRunId:'p1',phase:'published',fence:'d1:1:p1',generation:1}),
-   readDocumentAt:async(env,run,kind)=>e.records.get(kind==='watchlist'?'watchlist.json':'programme.json')??null,
-   assignedShowsSignature:async()=>{const n=state.calls++;if(n===1&&state.down)throw new Error('d1 down');const value=state.signature??state.sig[Math.min(n,state.sig.length-1)];if(n===0&&state.mutate)await state.mutate();return value;},
+   readDocumentAt:async(env,run,kind)=>{const record=e.records.get(kind==='watchlist'?'watchlist.json':'programme.json')??null;if(kind==='watchlist')return record;const n=state.calls++;const value=state.down&&n>=1?null:(state.signature??state.sig[Math.min(n,state.sig.length-1)]);return signed(record,value);},
+   assignedShowsSignature:async()=>{const n=state.calls++;if(n>=1&&state.down)throw new Error('d1 down');const value=state.signature??state.sig[Math.min(n,state.sig.length-1)];if(n===0&&state.mutate)await state.mutate();return value;},
   };
+  // The completed read now carries the signature taken with it (ADR 0267), BEFORE the queue is opened: the concurrent writer of this race lands right after the preflight opens the queue,
+  // which is the window the old signature read sat in.
+  const openQueue=e.ctx.PredictionD1.openQueue;state.fired=false;state.opens=0;
+  e.ctx.PredictionD1={...e.ctx.PredictionD1,openQueue:async(...args)=>{const head=await openQueue(...args);if(state.mutate&&!state.fired&&++state.opens>=1){state.fired=true;await state.mutate();}return head;}};
   e.records.set('programme.json',{runId:'p1',films:[],catalogFilms:[]});e.records.set('sync.json',{runId:'p1',stage:'complete'});
   assert.equal((await e.api('queue/reconcile',{})).status,200);
   const b={scope:'watchlist_all',mode:'queued',trigger:'manual',manifestSize:3,capacity:{remainingPercent:100}};
   const read=async()=>(await PredictionD1.openQueue(e.env));
   const edit=async fn=>{const head=await read();fn(head.queue);assert.ok(await PredictionD1.writeQueue(e.env,head,head.queue),'the concurrent writer committed');};
-  const start=async()=>{state.calls=0;const r=await e.api('batch/start',b);if(r.data?.runId&&r.data.status==='running')await e.api('complete',{runId:r.data.runId,reason:'manifest_spent'});return r;};
+  const start=async()=>{state.calls=0;state.fired=false;state.opens=0;const r=await e.api('batch/start',b);if(r.data?.runId&&r.data.status==='running')await e.api('complete',{runId:r.data.runId,reason:'manifest_spent'});return r;};
   const rankHot=(q,id)=>{q.priority[id]={...(q.priority[id]||{}),hot:true,rank:1};q.coldPending=q.coldPending.filter(x=>x!==id);q.hotPending=[id,...q.hotPending.filter(x=>x!==id)];};
   return {e,state,read,edit,start,rankHot};
  };

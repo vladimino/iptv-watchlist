@@ -87,7 +87,7 @@ Required tests (offline, real schema): pin B with 0 to N discovery slots while A
 ## Evidence
 
 - **Original decision:** [AIR-976 registration comment, 20 Dec 2026 17:28 Madrid](https://trello.com/c/BNpy4TFL).
-- **Implementation:** not started. Offline read-cost measurement: [evidence](../evidence/discovery/air-976-carry-over-read-cost-2026-12-20.md), `scripts/air-976-carry-over-measure.mjs`.
+- **Implementation:** [PR #1790](https://github.com/vladimino/iptv-watchlist/pull/1790) (code dormant until the staged column is applied). Offline read-cost measurement: [evidence](../evidence/discovery/air-976-carry-over-read-cost-2026-12-20.md), `scripts/air-976-carry-over-measure.mjs`.
 - **Dated verification:** [20 Dec 2026 observation](../evidence/discovery/air-976-pin-empties-finds-2026-12-20.md) (generation 543 to 544).
 - **Uncertainty:** the replay duration distribution; D1 (not local SQLite) read cost of the carry-over statements; whether removed broadcasts are frequent enough to matter in practice.
 

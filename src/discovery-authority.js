@@ -2021,6 +2021,39 @@ export async function replayUnassignedSlots(env,spec={},context={}){
  result.after=cursor;
  return result;
 }
+// AIR-976 / ADR 0267 decision 2. The durable, write-once mark that the pinned run has completed its own first actual Discovery replay lap. Written by the Discovery cheap pass under its lease
+// and fences, only for the run the published authority points at (`d1`, `open`) AND the run the lease and the Discovery authority are bound to, and only once: `discovery_replayed_at IS NULL` keeps the
+// first value. A repeat, an off-pin call, an uncertified run (the ADR 0175 certificate, when its column exists) or an absent column is decided by READS and writes nothing at all, not even the generation
+// fence; only the real transition runs the atomic fence batch. It never clears the mark and writes nothing else.
+export const REPLAYED_MARK_PRESENT_SQL="SELECT (SELECT COUNT(*) FROM pragma_table_info('published_epg_generation') WHERE name='discovery_replayed_at') AS mark, (SELECT COUNT(*) FROM pragma_table_info('published_epg_authority') WHERE name='finalized_run_id') AS cert";
+export const REPLAYED_STATE_SQL="SELECT g.discovery_replayed_at AS at, e.mode AS mode, e.cutover AS cutover, e.programme_run_id AS pinned, l.programme_run_id AS lease_run, a.programme_run_id AS authority_run FROM published_epg_generation g LEFT JOIN published_epg_authority e ON e.id=1 LEFT JOIN discovery_lease l ON l.id=1 LEFT JOIN discovery_authority a ON a.id=1 WHERE g.programme_run_id=?";
+export const REPLAYED_MARK_SQL="UPDATE published_epg_generation SET discovery_replayed_at=? WHERE programme_run_id=? AND discovery_replayed_at IS NULL AND programme_run_id=(SELECT programme_run_id FROM published_epg_authority WHERE id=1 AND mode='d1' AND cutover='open')";
+// The replay lap of a chunk ended for real: the end of the key space, not a resting slice, not a stale or refused pass.
+export function replayLapEnded(result){return !!result&&result.complete===true&&result.skipped!==true&&result.stale!==true&&result.refused!==true;}
+export async function markRunReplayed(env,spec={},context={}){
+ const lease=context.lease||leaseOf(env);
+ if(!lease)throw failed('discovery_lease');
+ const run=spec.programmeRunId;
+ if(!run)return {marked:false,reason:'no_run'};
+ const db=database(env);
+ const probe=await one(db,REPLAYED_MARK_PRESENT_SQL);
+ if(Number(probe?.mark)!==1)return {marked:false,reason:'column_absent'};
+ const state=await one(db,REPLAYED_STATE_SQL,[run]);
+ if(!state)return {marked:false,reason:'no_run'};
+ if(state.mode!=='d1'||state.cutover!=='open'||state.pinned!==run)return {marked:false,reason:'not_pinned'};
+ if(state.lease_run!==run||state.authority_run!==run)return {marked:false,reason:'lease_run'};
+ if(Number(probe.cert)===1){
+  const cert=await one(db,'SELECT finalized_run_id AS id FROM published_epg_authority WHERE id=1');
+  if(cert?.id!==run)return {marked:false,reason:'not_certified'};
+ }
+ if(state.at)return {marked:false,reason:'already_marked',at:state.at};
+ const gate=await readAuthority(env);
+ assertOpen(gate);
+ const stamp=typeof spec.at==='string'&&Number.isFinite(Date.parse(spec.at))?spec.at:new Date().toISOString();
+ await commit(db,[fence(gate,lease,' AND programme_run_id IS (SELECT programme_run_id FROM discovery_lease WHERE id=1) AND programme_run_id=?',[run]),[FENCE_SQL,[]],[REPLAYED_MARK_SQL,[stamp,run]]]);
+ const stored=await one(db,'SELECT discovery_replayed_at AS at FROM published_epg_generation WHERE programme_run_id=?',[run]);
+ return {marked:stored?.at===stamp,at:stored?.at??null,reason:stored?.at===stamp?null:'not_marked'};
+}
 // AIR-848 / ADR 0248 decisions 4, 5 and 12. The late attachment: rows the published run holds with typed references and NO canonical Film (`canonical_film_id IS NULL`) are attached when the shared resolver now settles
 // their reference tuple. It runs in the existing cheap pass on the run the published authority points at, pages by keyset over the partial unbound indexes (a TMDB phase, then a Letterboxd-only phase) and writes
 // ONLY `canonical_film_id = survivor WHERE canonical_film_id IS NULL`: never a reassignment, never an unbind (no NULL is ever written), never a slot, decision, title or Film. Each statement carries the plan of its tuple
