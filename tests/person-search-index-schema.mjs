@@ -164,11 +164,13 @@ console.log('PLANS ' + JSON.stringify(plans));
     const walk = path => fs.readdirSync(path, {withFileTypes: true}).forEach(entry => {
       const file = path + '/' + entry.name;
       if (entry.isDirectory()) return walk(file);
-      if (/\.(m?js|html)$/.test(entry.name) && file !== 'src/domain/person-search-index.js' && /person-search-index|person_search_(term|sort|state)/.test(fs.readFileSync(file, 'utf8'))) importers.push(file);
+      if (/\.(m?js|html)$/.test(entry.name) && file !== 'src/domain/person-search-index.js' && file !== 'src/person-search-index-writer.js' && /person-search-index|person_search_(term|sort|state)/.test(fs.readFileSync(file, 'utf8'))) importers.push(file);
     });
     walk(dir);
   }
-  assert.deepEqual(importers, [], 'no runtime path names the Person search index yet');
-  for (const file of ['build.mjs', 'scripts/bundle-scope.mjs']) assert.ok(!/person-search-index/.test(fs.readFileSync(file, 'utf8')), file + ' does not scope the builder');
+  // AIR-982 S2: the WRITERS name the seam (the closed list is tests/person-search-writer-inventory.mjs); no reader, route or page names the index yet (S4 onward).
+  assert.deepEqual(importers.sort(), ['src/canonical-mutations.js', 'src/canonical-person-membership.js', 'src/canonical-person-state.js', 'src/canonical-person-store.js', 'src/localization-sources.js', 'src/person-dictionary-demotion.js', 'src/person-enrichment-writer.js'], 'only the Person writers name the Person search index seam; no reader or route does yet');
+  // AIR-982 S2: the bundle scopes the builder and the writer seam for the Worker writers (and nothing else of the family: no reader module exists yet).
+  for (const file of ['build.mjs', 'scripts/bundle-scope.mjs']) assert.deepEqual([...new Set(fs.readFileSync(file, 'utf8').match(/src\/(?:domain\/)?person-search-[\w-]+\.js/g))].sort(), ['src/domain/person-search-index.js', 'src/person-search-index-writer.js'], file + ' scopes only the builder and the writer seam');
 }
 console.log('person-search-index-schema: ok');

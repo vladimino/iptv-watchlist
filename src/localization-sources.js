@@ -7,7 +7,8 @@
 //   person_dimension, whose single effective value and owner_review_entry stay the authority of their own domains.
 // - resolveLocalization is pure. The loaders only read. compareLocalization classifies what the existing R2 path produced against the
 //   resolved value (compare-only: it changes nothing and has no caller yet). AIR-372 consumes resolveLocalization/readLocalization.
-import {assertWritable,database,failed,many,readAuthority} from './film-person-authority.js';
+import {assertWritable,database,failed,many,one,readAuthority} from './film-person-authority.js';
+import {personSearchIndexPresent,planPersonSearchMaintenance} from './person-search-index-writer.js';
 import {fenced} from './canonical-mutations.js';
 import {planFilmSearchIndexUnit} from './film-search-index-unit.js';
 import {LOCALIZATION_SOURCE_CAP,LOCALIZATION_READ_CHUNK,AUTOMATIC_SOURCE_ORDER,POLICY_FIXED_ORDER,POLICY_FILM_RUSSIAN_FIRST,declaredLanguage,OWNER_PROJECTION,isOwnerProjection,resolveLocalization,resolveFilmTitle,ownerCandidatesFromEntries,localizationInputsFromRows,loadLocalizationInputs,readLocalization,compareLocalization,TABLE,checkAutomatic,instant,parse,present,stable} from './localization-resolution.js';
@@ -59,6 +60,13 @@ export async function recordLocalizationSources(env,input){
  // AIR-808 S3.2c: a Film's automatic source can change its effective title, so the derived search index unit is replaced in THIS batch (the owner evidence proof rides with it; a Person has
  // no index). Inert while the maintenance gate is closed or the index tables are absent. The source rows written here, as bound (`provenanceJson` is the stored text), overlay the stored rows of the resolution.
  const index=spec.entity==='film'?await planFilmSearchIndexUnit(env,{id,assertSql:fenced.assertSql,localization:{sources:write.map(item=>({source:item.source,value:item.value,sourceVersion:item.sourceVersion,provenanceJson:item.provenance,observedAt:item.observedAt}))}}):null;
- await fenced.commit(env,gate,statements,entities,tail,index?index.statements:[]);
+ // AIR-982 S2 (ADR 0270 decision 3): a PERSON's automatic source row is a name input of the Person that holds the record, so its search unit is replaced in this same batch (inert while the index tables are
+ // absent; a record that no Person holds yet has no unit). The rows are applied as bound, with the writer's own newer-observation guard.
+ let people=null;
+ if(spec.entity==='person'){
+  const holder=(await personSearchIndexPresent(db))?await one(db,'SELECT person_id FROM person_record WHERE record_id=?',[id]):null;
+  if(holder)people=await planPersonSearchMaintenance(db,{assertSql:fenced.assertSql,personIds:[holder.person_id],apply:world=>{for(const item of write)world.upsertSource(id,{source:item.source,value:item.value,source_version:item.sourceVersion,provenance_json:item.provenance,observed_at:item.observedAt},{newerOnly:true});}});
+ }
+ await fenced.commit(env,gate,statements,entities,tail,index?index.statements:(people?people.statements:[]));
  return {id,revision:expected+1,written:write.map(item=>item.source),skipped};
 }

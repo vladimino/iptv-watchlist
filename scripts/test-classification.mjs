@@ -2265,6 +2265,21 @@ export const FILES={
  "person-search-index-unit-batch.mjs": {
   "suite": "core"
  },
+ "person-search-index-writers.mjs": {
+  "suite": "core"
+ },
+ "person-search-index-enrichment.mjs": {
+  "suite": "core"
+ },
+ "person-search-index-demotion.mjs": {
+  "suite": "core"
+ },
+ "person-search-index-writer-bytes.mjs": {
+  "suite": "core"
+ },
+ "person-search-writer-inventory.mjs": {
+  "suite": "core"
+ },
  "film-search-index-writer.mjs": {
   "suite": "core"
  },
