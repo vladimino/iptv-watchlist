@@ -91,7 +91,7 @@ These pages describe maintained operational boundaries under [authorization leve
 - [Letterboxd Sync: slots, observation, activation order and rollback (live since 22 and 23 November 2026; owner approval required for every production step)](letterboxd-sync.md)
 - [Letterboxd Sync activation runbook: holdpoints B to F, preflight, the activation deployment and rollback (performed on 22 and 23 November 2026; the record of the plan and its receipts, not a plan to repeat)](letterboxd-activation.md)
 - [Catalog Enrichment Producer: operations and their gates, preflight, reading the state, pause, owner retry and rollback; D6 universal activation (AIR-814, delivered) and D7 SLA proof (AIR-815, natural acceptance open)](catalog-enrichment-producer.md)
-- [Credits parity census: dormant production reader, pins, GO envelope and AIR-897 handoff (AIR-817 D8b; merging authorizes nothing)](catalog-credits-census.md)
+- [Credits census: dormant production reader, pins, GO envelope and AIR-897 O2-with-gaps (AIR-817 D8b; ADR 0269 Accepted; merging authorizes no production census or retirement)](catalog-credits-census.md)
 - [Letterboxd Diary viewing history: activation, observation and rollback (owner approval required to switch on)](letterboxd-diary-history.md)
 - [Finds display-only title exclusion: build, placement and switch (owner approval required)](finds-display-exclusion.md)
 - [Immutable prediction versions: the writer and the completed historical materialization](prediction-versions.md)
