@@ -2,8 +2,8 @@
 // current-anchor coverage the Catalog Enrichment drain and the Watchlist settle already compute (ADR 0244 decision 7). The drain and settle
 // keep their own closures unchanged; this module is the consumer-side equivalent, under the same tests.
 //
-// DORMANT: nothing in the Worker bundle imports this file. No D1 statement, no R2, no write. A missing, stale, unsupported or unreadable
-// coverage note is `{unavailable:true}` or `{typed:false}`; it is never a guessed absence.
+// Bundled for the AIR-816 live poster switch. No D1 statement, no R2, no write. A missing, stale, unsupported or unreadable
+// coverage note is `{unavailable:true}` or `{typed:false}`; it is never a guessed absence. The drain and settle keep their own closures.
 //
 // A raw NULL of a core field is typed absence only when EVERY applicable core source of the CURRENT anchors settled terminally
 // (`complete` or `complete_with_gaps`) under the CURRENT anchor digest AND reported that field `absent`. Wikidata is excluded, as in the drain.
