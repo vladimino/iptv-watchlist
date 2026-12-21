@@ -195,8 +195,9 @@ assert.equal(legacy.posterFor({a:{id:'tt',tmdbId:'603',poster:'https://x/1.jpg'}
 const MODULE='canonical-poster-verdict';
 assert.equal(bundledModules().includes('src/'+MODULE+'.js'),false,'the module is not in the Worker script (build.mjs and scripts/bundle-scope.mjs name no path to it)');
 const walk=dir=>fs.readdirSync(dir,{withFileTypes:true}).flatMap(entry=>entry.isDirectory()?walk(path.join(dir,entry.name)):[path.join(dir,entry.name)]);
-const referencing=[...walk('src'),...walk('public'),'build.mjs','wrangler.toml','wrangler.jsonc','package.json',...walk('scripts')].filter(file=>file!==path.join('src',MODULE+'.js')&&fs.existsSync(file)&&fs.statSync(file).isFile()&&/canonical-poster-verdict(\.js)?['"`]/.test(fs.readFileSync(file,'utf8')));
-assert.deepEqual(referencing,[],'no source, bundle script, route, Workflow or scheduled path mentions the module');
+const allowed=new Set([path.join('src',MODULE+'.js'),path.join('src','canonical-poster-read.js')]);
+const referencing=[...walk('src'),...walk('public'),'build.mjs','wrangler.toml','wrangler.jsonc','package.json',...walk('scripts')].filter(file=>!allowed.has(file)&&fs.existsSync(file)&&fs.statSync(file).isFile()&&/canonical-poster-verdict(\.js)?['"`]/.test(fs.readFileSync(file,'utf8')));
+assert.deepEqual(referencing,[],'no live source, bundle script, route, Workflow or scheduled path mentions the module; the unbundled AIR-816 reader may import it');
 const code=fs.readFileSync('src/'+MODULE+'.js','utf8').split('\n').filter(line=>!line.trim().startsWith('//')).join('\n');
 assert.deepEqual([...code.matchAll(/^import .* from '([^']+)';$/gm)].map(match=>match[1]),['./film-metadata-provenance.js'],'the only import is the shared value derivation');
 for(const token of [/\benv\b/,/\bfetch\s*\(/,/Date\.now/,/new Date\(\)/,/\bBUCKET\b/,/\.prepare\(/,/\.put\(/,/\bdatabase\b/,/\bsetTimeout\b/,/\bawait\b/])assert.doesNotMatch(code,token,'pure module: no '+token);

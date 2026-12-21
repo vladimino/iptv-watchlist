@@ -1310,6 +1310,9 @@ export const FILES={
  "canonical-poster-verdict.mjs": {
   "suite": "core"
  },
+ "canonical-poster-read.mjs": {
+  "suite": "core"
+ },
  "film-history-aggregate.mjs": {
   "suite": "core"
  },
