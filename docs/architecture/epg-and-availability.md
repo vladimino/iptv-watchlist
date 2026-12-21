@@ -256,20 +256,17 @@ flowchart TD
 
 ## Accepted target: EPG supplies availability and priority only ([ADR 0244](../adr/0244-universal-film-enrichment-lifecycle-and-receipt-measured-provenance-accounting.md), Accepted; not current behavior)
 
-The EPG Producer's Film metadata input (`filmFactsOf` `metadata` and `sync`), the legacy `metadata_sync` stage and the R2 `metadata.json`, `titles.json` and `people.json` mirrors retire after C1 **parity**, each by its own owner-gated slice (D8c / [AIR-818](https://trello.com/c/FRFgtI1w); ADR 0244 unchanged). The credits input retires after C1 **lifecycle coverage** under [ADR 0269](../adr/0269-c1-owns-automatic-film-credits-and-epg-credits-child-retires.md) (**Accepted**; production retirement remains a separate owner GO), not pair-parity. The D8b credits census production reader is dormant ([AIR-817](https://trello.com/c/Rqg2B3EJ)); the one `observed` census is [AIR-897](https://trello.com/c/vdnOqIlv) **O2 with gaps**, not pair-parity PASS, and is not a retirement GO.
+The EPG Producer's Film metadata input (`filmFactsOf` `metadata` and `sync`), the legacy `metadata_sync` stage and the R2 `metadata.json`, `titles.json` and `people.json` mirrors retire after C1 **parity**, each by its own owner-gated slice (D8c / [AIR-818](https://trello.com/c/FRFgtI1w); ADR 0244 unchanged). The credits input retires after C1 **lifecycle coverage** under [ADR 0269](../adr/0269-c1-owns-automatic-film-credits-and-epg-credits-child-retires.md) (**Accepted**), not pair-parity. The D8b credits census production reader is dormant ([AIR-817](https://trello.com/c/Rqg2B3EJ)); the one `observed` census is [AIR-897](https://trello.com/c/vdnOqIlv) **O2 with gaps**, not pair-parity PASS.
 
-[ADR 0269](../adr/0269-c1-owns-automatic-film-credits-and-epg-credits-child-retires.md) (**Accepted**) makes Catalog Enrichment the sole automatic Film-credits writer and drops `film_credits` from `epg_commit.requires` and identity repair-lite in one production slice. Occupancy resolution (Decision 4) is current C1 runtime: mixed extras are visible and resolvable, not a write freeze. EPG `film_credits` emission and `epg_commit.requires` remain live until the production GO (`EPG_FILM_CREDITS_RETIRED` in `src/canonical-producer-required-children.js`, not a feature flag). Person units stay. Metadata D8c remains [AIR-818](https://trello.com/c/FRFgtI1w).
+[ADR 0269](../adr/0269-c1-owns-automatic-film-credits-and-epg-credits-child-retires.md) (**Accepted**) makes Catalog Enrichment the sole automatic Film-credits writer. Occupancy resolution (Decision 4) is current C1 runtime: mixed extras are visible and resolvable, not a write freeze. EPG `film_credits` is not emitted and is not in `epg_commit.requires` (`EPG_FILM_CREDITS_RETIRED` in `src/canonical-producer-required-children.js`, not a feature flag). Person units stay. Stored extras stay add-only. Metadata D8c remains [AIR-818](https://trello.com/c/FRFgtI1w).
 
 ```mermaid
 flowchart TD
   epg["EPG Producer"] --> avail["availability and title alias"]
   epg --> facts["film_facts metadata until D8c"]
   epg --> person["person_mutation and person_state"]
-  epg -.->|film_credits retires| cred["film_credits child"]
-  c1["C1 credits"] --> store[("film_person_credit")]
-  cred -.-> store
-  classDef proposed fill:#fff3de,stroke:#a56c2b,color:#42300e
-  class cred,c1,store proposed
+  epg -.->|not emitted| cred["retired film_credits child"]
+  c1["C1 credits"] --> store[("film_person_credit add-only")]
 ```
 
 ## Target: availability related to `film.id` at write, read by `film.id` ([ADR 0248](../adr/0248-availability-is-the-published-generation-related-to-film-id-at-write-and-read-by-film-id.md), Accepted; the inert E1a/E1b writers and the dormant E1c reader exist, parity and consumer cutovers are not implemented)

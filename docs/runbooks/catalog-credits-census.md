@@ -1,6 +1,6 @@
 # Credits census (AIR-817 D8b)
 
-**Status:** dormant production reader in the repository. Merging and deploying it authorizes **no** production census and **no** EPG credits retirement. The one production census is already on [AIR-897](https://trello.com/c/vdnOqIlv) as **O2 with gaps**, not pair-parity PASS. There is no second sweep. [ADR 0269](../adr/0269-c1-owns-automatic-film-credits-and-epg-credits-child-retires.md) (**Accepted**) retires the EPG `film_credits` child by C1 lifecycle transfer after a separate production GO. `claims.liveParity` / `claims.retirementReady` stay false.
+**Status:** dormant production reader in the repository. Merging and deploying it authorizes **no** production census. The one production census is already on [AIR-897](https://trello.com/c/vdnOqIlv) as **O2 with gaps**, not pair-parity PASS. There is no second sweep. [ADR 0269](../adr/0269-c1-owns-automatic-film-credits-and-epg-credits-child-retires.md) (**Accepted**) retires the EPG `film_credits` child by C1 lifecycle transfer. Recovery step 2 is the `EPG_FILM_CREDITS_RETIRED=true` constant flip (owner GO 21 Dec 2026 ~18:26 Europe/Madrid), not a census GO. `claims.liveParity` / `claims.retirementReady` stay false.
 
 Work item: [AIR-817](https://trello.com/c/Rqg2B3EJ). Contract: [ADR 0244](../adr/0244-universal-film-enrichment-lifecycle-and-receipt-measured-provenance-accounting.md) D8b as amended by ADR 0269. Engine: [AIR-962](../evidence/catalog-enrichment/air-962-credits-parity-census-offline-2026-12-16.md). Envelope evidence: [AIR-817 D8b offline](../evidence/catalog-enrichment/air-817-d8b-production-envelope-offline-2026-12-21.md). Domain: [catalog enrichment](../reference/domain/catalog-enrichment.md#credits-parity-census-d8b-air-962-engine-and-air-817-production-envelope-not-runtime).
 
@@ -66,10 +66,10 @@ Read live in the same session as the GO, never from this page:
 ## After a successful observed report
 
 1. Put the sanitized aggregate JSON on [AIR-897](https://trello.com/c/vdnOqIlv). That is not a second census.
-2. EPG credits retirement (`film_credits` / the EPG credits input) is a later owner GO on AIR-817. An `observed` report is not automatically sufficient for that GO.
+2. EPG credits retirement is the AIR-817 Recovery step 2 constant flip (`EPG_FILM_CREDITS_RETIRED`), not a census GO. An `observed` report is not a retirement gate. `claims.liveParity` / `claims.retirementReady` stay false.
 
 ## Out of scope
 
-No production census in this delivery. No EPG credits retirement. No second sweep. No schema, flag, Task, Access, Worker route or writer change. No merge of this PR is a census GO.
+No production census in this delivery. No second sweep. No schema, flag, Task, Access or Worker route. The EPG `film_credits` writer retirement is the separate Recovery step 2 code flip, not this census. No merge of this runbook is a census GO.
 
 Offline proof: `tests/catalog-credits-census.mjs`, `tests/catalog-credits-census-production.mjs`.

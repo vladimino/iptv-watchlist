@@ -15,7 +15,7 @@ import {AT,P,one,rows,sqlite,producerFixture,producerWorld,driveChain,runRow} fr
  assert.notEqual(one(file,'SELECT release_pin FROM canonical_producer_chain'),null,'the first invocation pinned the releases (and its hand-off won the CAS)');
  let r=runRow(file);
  assert.equal(r.pass_state,'passed');assert.equal(r.done,r.unit_count,'every unit has a durable outcome');
- assert.ok(r.n_failed>=1,'the over-cap Film is a durable planner refusal');
+ assert.ok(r.n_failed>=1,'the malformed Person is a durable planner refusal');
  assert.equal(Number(one(file,"SELECT COUNT(*) FROM film WHERE id NOT LIKE 'film:tmdb:%'")),0,'no shadow Film');
  assert.equal(one(file,"SELECT group_concat(film_id) FROM watchlist_film"),'film:tmdb:999','sync/1: the Producer wrote no membership');
  // The next publication (a NEW programme run, as production publishes): cheap no-ops first, then the last films with changed credits (expensive), and the live refusals of

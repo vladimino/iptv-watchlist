@@ -206,14 +206,14 @@ async function workflow(file,env,nonce){
   assert.equal(raced,true);assert.notEqual(result.state,'complete');
   assert.equal(Number(one(file,'SELECT COUNT(*) FROM watchlist_film')),0);assert.equal(applied(file,'film:tmdb:603'),0);
  }
- // 4.6 the proof is part of EVERY write to the target: the credits batch carries it as well
+ // 4.6 After ADR 0269 Recovery step 2, EPG does not emit film_credits. Identity proof on Film writes is the film_facts batch (4.1–4.5). A later credit batch is not reached.
  {
   const file=database();survivorFixture(file);
   sqlite(file,"INSERT INTO published_epg_generation (programme_run_id,phase,published_at,payload_sha256,created_at) VALUES ('run-p','published','"+AT+"','"+'f'.repeat(64)+"','"+AT+"');INSERT INTO published_epg_document (programme_run_id,kind,ordinal,payload_json) VALUES ('run-p','programme',0,'{\"films\":[]}'),('run-p','watchlist',0,'{\"films\":[{\"id\":\"tmdb_603\",\"title\":\"T\",\"directors\":[{\"id\":\"p1\",\"name\":\"Dir\"}]}]}');INSERT INTO published_epg_member (programme_run_id,kind,ordinal,film_id) VALUES ('run-p','watchlist',0,'tmdb_603');");
   let raced=false;
   const env=envOf(file,{onBatch:async statements=>{if(!raced&&statements.some(item=>/INSERT INTO film_person_credit /.test(item.text))){raced=true;addFilm(file,'film:lbx7');addMovie(file,'film:lbx7','603',0,0);}}});
   const result=await workflow(file,env,'32323232-3232-3232-3232-323232323232');
-  assert.equal(raced,true,'the credit batch was reached');assert.notEqual(result.state,'complete');
+  assert.equal(raced,false,'EPG film_credits is not emitted');assert.equal(result.state,'complete');
   assert.equal(Number(one(file,'SELECT COUNT(*) FROM film_person_credit')),0);
  }
  // 4.7 control: the same pass without a change completes (so the proofs above are what blocked it)

@@ -432,15 +432,13 @@ flowchart TD
     hourly["Hourly reconcileProducerChain<br/>same due function, same CAS,<br/>same identity proof helper"] --> rule
 ```
 
-Current repair-lite still applies `film_facts` and dependent person/**credits** (ADR 0266 decision 3). The live required-child set is `src/canonical-producer-required-children.js` (`EPG_FILM_CREDITS_RETIRED=false`). [ADR 0269](../adr/0269-c1-owns-automatic-film-credits-and-epg-credits-child-retires.md) (**Accepted**; not the figure above) drops `film_credits` from that child set at D8b retirement by flipping that constant; Person units stay. Cadence is unchanged. Occupancy resolution is live in C1. Production retirement remains a separate owner GO.
+Repair-lite applies `film_facts` and dependent **person** units (ADR 0266 decision 3 as amended by [ADR 0269](../adr/0269-c1-owns-automatic-film-credits-and-epg-credits-child-retires.md)). The live required-child set is `src/canonical-producer-required-children.js` (`EPG_FILM_CREDITS_RETIRED=true`): `film_facts`, `person_mutation`, `person_state`. A missing `film_credits` unit does not block identity settle. Person units stay. Cadence is unchanged. Occupancy resolution is live in C1.
 
 ```mermaid
 flowchart LR
-    repair["repair-lite after D8b GO"] --> facts["film_facts"]
+    repair["repair-lite"] --> facts["film_facts"]
     repair --> pers["person units"]
-    repair -.->|film_credits not required| cred["film_credits"]
-    classDef proposed fill:#fff3de,stroke:#a56c2b,color:#42300e
-    class repair,cred proposed
+    repair -.->|not required| cred["retired film_credits"]
 ```
 
 The streak is accounted **inside the epoch-creating CAS** (restart adds one without credit; credit needs progress of the same generation and pass; a handoff only resets on credit), so no path skips it and `owner_epoch` is a fencing identity, not a budget. Details and the contract: [Canonical Producer chain and recovery](../adr/0238-canonical-producer-fast-recovery-on-the-existing-tick-and-unbounded-epoch-identity.md) and the [Scheduled Task contract](../reference/scheduled-tasks.md), which is **unchanged** (this path is Worker cron, not a Scheduled Task).

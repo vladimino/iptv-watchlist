@@ -68,7 +68,7 @@ for(const lose of [0,3]){
  assert.equal(out.last.state,'complete',JSON.stringify(out.last));
  assert.ok(!out.reasons.has('producer_no_progress'),'no epoch of a stable plan stops producer_no_progress');
  const failed=Number(one(world.file,"SELECT n_failed FROM canonical_producer_run WHERE run_key='epg:run-p:10'"));
- if(lose===0)assert.ok(failed>=1,'the planner refusal is a failed-only consumption that still hands off');
+ if(lose===0)assert.ok(failed>=1,'the person_mutation planner refusal is a failed-only consumption that still hands off');
 }
 // unknown plan: a boundary that no longer has the time for ONE operation reads nothing and stops transient (never a within-plan hand-off)
 {

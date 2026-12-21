@@ -299,7 +299,7 @@ for(const stage of ['legacy','r2','prepared']){
  const unknown=await runEpgProducerPass(envOf(unknownFile),params({film:scripted({[ID(2)]:()=>FAIL('totally_new_code')})}));
  assert.deepEqual([unknown.state,unknown.code],['stopped','unclassified']);
 }
-// 8b. Planner refusals: a malformed Film unit and a credit list with a duplicated credit are per-unit results (a long list is not refused, ADR 0249); the rest of the plan survives.
+// 8b. Planner refusals: a malformed Film unit is a per-unit result (a long list is not refused, ADR 0249). After ADR 0269 Recovery step 2, duplicated credits are not an EPG film_credits unit.
 {
  const file=database('open'),film=scripted(),person=scripted();
  const credits=[{filmId:ID(2),credits:[...Array.from({length:3},(_,i)=>({personId:'person:tmdb:'+i,role:'actor'})),{personId:'person:tmdb:0',role:'actor'}]},{filmId:ID(3),credits:[{personId:'person:tmdb:1',role:'director'}]}];
@@ -307,11 +307,23 @@ for(const stage of ['legacy','r2','prepared']){
  const out=await runEpgProducerPass(envOf(file),params({film,films:input,credits,appliers:{film:film.apply,person:person.apply}}));
  assert.equal(out.state,'complete');
  const list=results(file);
- assert.deepEqual(list.map(row=>[row.kind,row.unit_id,row.state,row.code]),[['film_credits',ID(2),'refused_permanent','film_person_invalid'],['film_facts',ID(1),'refused_permanent','film_person_invalid']].sort((a,b)=>a[0]<b[0]?-1:a[0]>b[0]?1:a[1]<b[1]?-1:1));
+ assert.deepEqual(list.map(row=>[row.kind,row.unit_id,row.state,row.code]),[['film_facts',ID(1),'refused_permanent','film_person_invalid']]);
  assert.equal(film.log.includes(ID(1)),false,'a refused unit is never applied');
- assert.deepEqual(person.log,[ID(3)],'the credit unit that is fine survives');
- assert.equal(out.counts.failed,2);
+ assert.equal(list.some(row=>row.kind==='film_credits'),false,'EPG film_credits is not emitted');
+ assert.deepEqual(person.log,[],'no EPG credit unit is applied');
+ assert.equal(out.counts.failed,1);
  assert.equal(await S.liveMembershipCount(envOf(file)),1,'only the film_facts result affects membership');
+}
+// 8c. Person units remain on the EPG pass; credits in the source do not emit film_credits.
+{
+ const file=database('open'),film=scripted(),person=scripted();
+ const pid='person:tmdb:1';
+ const personRows=[{id:pid,roleId:'director/tmdb:1',contractVersion:1}];
+ const credits=[{filmId:ID(0),credits:[{personId:pid,role:'director'}]}];
+ const out=await runEpgProducerPass(envOf(file),params({film,films:films(1),personRows,credits,appliers:{film:film.apply,person:person.apply}}));
+ assert.equal(out.state,'complete');
+ assert.equal(results(file).some(row=>row.kind==='film_credits'),false,'EPG film_credits is not emitted');
+ assert.deepEqual(person.log,[pid],'Person units still apply');
 }
 
 // 9. A plan change under the same run: replay from the start (pass_no + 1), the full plan revisited.
