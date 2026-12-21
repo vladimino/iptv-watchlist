@@ -15,7 +15,8 @@
 //                growth is judged by the V1 consumed-projection recheck (the same digests as adjudicateAgainstProof), not as `moved`.
 //                Person revision, authority/owner markers and count movement stay fail-closed. Revalidates the whole copy (O2 validation
 //                and the S8 legacy/shadow checks), replays the real S7 reader and resolves every key of the delta closure (old AND new
-//                side of each refresh, every touched key) against S8, and grounds that closure live with complete observation, keeping
+//                side of each refresh, every touched key) against S8, and live-grounds a V1-style witness sample of that closure
+//                (`selectWitnesses`, default 3 per class) with complete observation, keeping
 //                prior successful observations across rounds when the local answer is unchanged. A covered fence that moved meanwhile is
 //                followed again (bounded rounds). A STOP carries stopEvidence (phase, round, movedPersons/movedFilms, statements by
 //                readFence vs refreshClosure vs ground). It writes a plan naming the validated watermark: the Person/Film revision
@@ -42,13 +43,13 @@ import {createD1Adapter} from './d1-adapter.mjs';
 import {createPublishedBinding,normalize,OperatorStop,PRODUCTION_ACCOUNT_ID,PRODUCTION_DATABASE_ID,PRODUCTION_DATABASE_NAME,productionTarget,trackProductionWrites} from './published-epg-production.mjs';
 import {accountedFetch,exactBinding} from './identity-evidence-writer-production.mjs';
 import {pacedFetch,readFacts,readSnapshot,runValidation} from './canonical-person-o2-production.mjs';
-import {EXTRACT_TABLES,counted,coveredFenceMoved,fenceDiff,filmsWithChangedProjection,ground,loadO2State,personRelevantMigrationFiles,readFence,readLegacyInput,readOnlyFetch,replayHolder} from './canonical-person-v1-parity.mjs';
+import {DEFAULT_WITNESSES_PER_CLASS,EXTRACT_TABLES,counted,coveredFenceMoved,fenceDiff,filmsWithChangedProjection,ground,holdersOf,loadO2State,personRelevantMigrationFiles,readFence,readLegacyInput,readOnlyFetch,replayHolder,selectWitnesses} from './canonical-person-v1-parity.mjs';
 import {RetainedRefusal,currentCompatibility,discardWorkingCopy,openWorkingCopy,refreshWorkingCopy} from './canonical-person-v1-retained.mjs';
 import {d1Standin} from '../tests/d1-standin.mjs';
 import {nativeKeyOf,stableJson,validKey} from '../src/canonical-person-key.js';
 import {fenced} from '../src/canonical-mutations.js';
-import {resolvePersonByKey} from '../src/canonical-person-reader.js';
-import {claimMapOf,membershipDigest,RECONCILIATION_CLAIMS_SQL,snapshotDigest} from '../src/domain/canonical-person-reconciliation.js';
+import {PERSON_ALIAS_CAP,PERSON_KEY_CAP,PERSON_RECORD_CAP,PERSON_REDIRECT_CAP,resolvePersonByKey} from '../src/canonical-person-reader.js';
+import {claimMapOf,deriveClaims,membershipDigest,RECONCILIATION_CLAIMS_SQL,snapshotDigest} from '../src/domain/canonical-person-reconciliation.js';
 import {compareParity} from '../src/domain/canonical-person-parity.js';
 
 const ROOT=path.resolve(fileURLToPath(new URL('..',import.meta.url)));
@@ -225,8 +226,51 @@ async function holderCounts(db,holders){
  }
  return counts;
 }
-const keyClass=token=>/^(tmdb_person|letterboxd_person):/.test(token)?'native_key':'bridge_key';
 const tokenKey=token=>{const at=token.indexOf(':');return {scheme:token.slice(0,at),value:token.slice(at+1)};};
+const closureIsEmpty=closure=>closure.holders.length===0&&closure.formerIds.length===0&&closure.keys.length===0;
+// Live grounding of O3 is the V1 sample rule, not a census of the closure. The candidate pool is restricted to the
+// current closure (holders, their former ids, valid keys). Missing shapes are reported and not invented beyond
+// `selectWitnesses` itself. An empty closure keeps the retained V1 grounding; a non-empty closure with no selected
+// witness cannot pass.
+export async function selectClosureWitnesses(db,closure,{now=()=>new Date().toISOString(),perClass=DEFAULT_WITNESSES_PER_CLASS}={}){
+ if(closureIsEmpty(closure))return {selected:[],coverage:{},missingShapes:[],perClass};
+ const snap=await readSnapshot(db,{now});
+ const holderSet=new Set(closure.holders);
+ const keySet=new Set(closure.keys.filter(token=>{const key=tokenKey(token);return validKey(key.scheme,key.value);}));
+ const membership={};
+ for(const [recordId,holder] of Object.entries(snap.membership))if(holderSet.has(holder))membership[recordId]=holder;
+ const filmCounts=new Map(),aliasCounts=new Map(),keyCounts=new Map(),capped=[];
+ const perHolder=new Map();
+ for(const credit of snap.input.credits){
+  const holder=snap.membership[credit.personId]??credit.personId;
+  if(!holderSet.has(holder))continue;
+  if(!perHolder.has(holder))perHolder.set(holder,new Set());
+  perHolder.get(holder).add(credit.filmId);
+ }
+ for(const [holder,films] of perHolder)filmCounts.set(holder,films.size);
+ for(const person of snap.input.persons){
+  const holder=snap.membership[person.id]??person.id;
+  if(!holderSet.has(holder))continue;
+  aliasCounts.set(holder,(aliasCounts.get(holder)??0)+(person.aliases?.length??0));
+ }
+ for(const row of snap.input.externalIds){
+  const holder=snap.membership[row.recordId]??row.recordId;
+  if(!holderSet.has(holder))continue;
+  keyCounts.set(holder,(keyCounts.get(holder)??0)+1);
+ }
+ const redirects=closure.formerIds.map(row=>({fromId:row.fromId,toId:row.toId}));
+ const formerCounts=new Map();
+ for(const row of redirects)formerCounts.set(row.toId,(formerCounts.get(row.toId)??0)+1);
+ const cohort=holdersOf(membership);
+ for(const id of cohort.all)if(cohort.sizes.get(id)>PERSON_RECORD_CAP||(keyCounts.get(id)??0)>PERSON_KEY_CAP||(formerCounts.get(id)??0)>PERSON_REDIRECT_CAP||(aliasCounts.get(id)??0)>PERSON_ALIAS_CAP)capped.push(id);
+ const claims={};
+ for(const [token,holder] of Object.entries(snap.storedClaims))if(keySet.has(token))claims[token]=holder;
+ const competing=deriveClaims(snap.input,snap.membership).competing.filter(item=>keySet.has(item.key));
+ const plan=selectWitnesses({membership,filmCounts,aliasCounts,capped,redirects,claims,competing,perClass});
+ const allowed=new Set([...closure.holders,...redirects.map(row=>row.fromId),...keySet]);
+ const selected=plan.selected.filter(witness=>witness.class==='unknown_key'||allowed.has(witness.id));
+ return {selected,coverage:plan.coverage,missingShapes:plan.missingShapes,perClass};
+}
 
 // ---- the scoped S8 comparison: the whole working copy for every non-reader check, the reader on the closure ----
 // The legacy/shadow checks of compareParity (grouping, credits, aliases, redirects, claims parity, lossless facts against the O2 facts) run over the whole copy (local, no
@@ -280,8 +324,9 @@ function o3StructuralFailures(checked){
 // ---- preflight (read-only on production) ----
 // `statementBudget` is the approved envelope of LOGICAL production statements for the whole preflight (fences, closure refreshes, whole-table reads, grounding), enforced at the
 // binding BEFORE each statement, exactly as the V1 runner enforces its envelope: exhausting it is `o3_budget_exhausted` (or the refresh's `reconcile_budget_exhausted`), a cost
-// stop, never an integrity finding. There is no entity-count threshold: the whole required closure is processed or the budget stops it.
-export async function preflight({live,retained,o2,workDir,statementBudget,consumers=CONSUMERS,maxRounds=DEFAULT_MAX_ROUNDS,now=()=>new Date().toISOString(),sleep,progress=()=>{},replay=replayHolder,resolveKey=resolvePersonByKey,pins={}}){
+// stop, never an integrity finding. There is no entity-count threshold: the whole required closure is validated and replayed locally, the live grounding is a V1-style sample
+// of that closure, or the budget stops the run.
+export async function preflight({live,retained,o2,workDir,statementBudget,consumers=CONSUMERS,maxRounds=DEFAULT_MAX_ROUNDS,now=()=>new Date().toISOString(),sleep,progress=()=>{},replay=replayHolder,resolveKey=resolvePersonByKey,selectWitnessesForClosure=selectClosureWitnesses,pins={}}){
  if(!Number.isSafeInteger(statementBudget)||statementBudget<1)throw stop('o3_budget_required');
  const prod=counted(live);
  const trail={phase:'readFence',round:0,movedPersons:0,movedFilms:0};
@@ -314,7 +359,7 @@ export async function preflight({live,retained,o2,workDir,statementBudget,consum
    const touched={persons:new Set(),films:new Set()};
    const beforeFile=path.join(working.workDir,'before-refresh.sqlite');
    const rounds=[];
-   let validation,closure,parity,grounded;
+   let validation,closure,parity,grounded,sample;
    let prior=new Map();
    for(let round=1;;round++){
     trail.round=round;
@@ -351,15 +396,12 @@ export async function preflight({live,retained,o2,workDir,statementBudget,consum
     parity=await scopedParity({db:working.db,o2,closure,replay,resolveKey,now});
     const counts=await holderCounts(working.db,closure.holders);
     for(const row of closure.formerIds)counts.set(row.fromId,counts.get(row.toId)??{});
-    const witnesses=[
-     ...closure.holders.map(id=>({class:(counts.get(id)?.films??0)>0?'merged':'singleton',id})),
-     ...closure.formerIds.map(row=>({class:'former_id',id:row.fromId})),
-     ...closure.keys.filter(token=>{const key=tokenKey(token);return validKey(key.scheme,key.value);}).map(token=>({class:keyClass(token),id:token})),
-    ];
+    sample=closureIsEmpty(closure)?{selected:[],coverage:{},missingShapes:[],perClass:DEFAULT_WITNESSES_PER_CLASS}:await selectWitnessesForClosure(working.db,closure,{now,perClass:DEFAULT_WITNESSES_PER_CLASS});
+    if(!closureIsEmpty(closure)&&sample.selected.length===0)throw stop('o3_grounding_failed',{reason:'empty_sample',missingShapes:sample.missingShapes??[]});
     setPhase('ground');
-    grounded=witnesses.length?await ground({live:prod.binding,replica:working.db,witnesses,counts,sleep,progress,prior,pass:round}):null;
+    grounded=sample.selected.length?await ground({live:prod.binding,replica:working.db,witnesses:sample.selected,counts,sleep,progress,prior,pass:round}):null;
     if(grounded)prior=new Map(grounded.records.map(record=>[record.key,record]));
-    if(grounded&&(grounded.failures.length||grounded.observed.observed!==grounded.observed.attempted))
+    if(grounded&&(grounded.failures.length||grounded.observed.observed!==grounded.observed.attempted||grounded.observed.attempted===0))
      throw stop('o3_grounding_failed',{failures:grounded.failures.slice(0,20).map(({class:c,id,call,reason})=>({class:c,id,call,reason})),count:grounded.failures.length,attempted:grounded.observed.attempted,observed:grounded.observed.observed});
     setPhase('readFence');
     const closing=await readFence(prod.binding,{now});
@@ -389,7 +431,7 @@ export async function preflight({live,retained,o2,workDir,statementBudget,consum
     validated:{at:fence.at,fingerprint:fingerprintOf(fence),personDigest:fence.personDigest,filmDigest:fence.filmDigest,markersDigest:fence.markersDigest,countsDigest:fence.countsDigest,markers:fence.markers,counts:fence.counts},
     delta:{rounds,touchedPersons:touched.persons.size,touchedFilms:touched.films.size,holders:closure.holders,keys:closure.keys,retired:closure.retired,formerIds:closure.formerIds.length},
     validation,parity,
-    grounding:grounded?{calls:grounded.observed.attempted,observed:grounded.observed.observed,failures:0,complete:true,recordsSha256:sha256(stableJson(grounded.records))}:{calls:0,observed:0,failures:0,complete:true,note:'empty closure: nothing moved since the retained V1, its grounding stands'},
+    grounding:grounded?{calls:grounded.observed.attempted,observed:grounded.observed.observed,failures:0,complete:true,recordsSha256:sha256(stableJson(grounded.records)),sample:true,perClass:sample?.perClass??DEFAULT_WITNESSES_PER_CLASS,coverage:sample?.coverage??{},missingShapes:sample?.missingShapes??[],witnesses:sample?.selected??[]}:{calls:0,observed:0,failures:0,complete:true,note:'empty closure: nothing moved since the retained V1, its grounding stands'},
     budget:{limit:statementBudget,spent:budget.spent()},
     consumers:consumerReadiness(consumers),
    };
