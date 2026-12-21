@@ -58,7 +58,6 @@ export const FILM_SEARCH_SORTS=Object.freeze({relevance:'available',alphabetical
 export const FILM_SEARCH_FILTERS=Object.freeze({watchlist:'available',year:'available',runtime:'available',genre:'available',available:'unavailable',rated:'unavailable',watched:'unavailable',has_prediction:'unavailable'});
 const FACETS=Object.freeze({watchlist:'available',year:'available',runtime:'available',genre:'available',availability:'unavailable',rated:'unavailable',watched:'unavailable',prediction:'unavailable'});
 const UNAVAILABLE_FILTER_PARAMS=Object.freeze({available:'availability',rated:'rated',watched:'watched',has_prediction:'prediction'});
-const PARAMS=new Set(['q','limit','sort','direction','cursor','watchlist','year_min','year_max','runtime_min','runtime_max','genre',...Object.keys(UNAVAILABLE_FILTER_PARAMS)]);
 const SCHEMA_OBJECTS=['film_search_term','film_search_term_by_film','film_search_sort','film_search_sort_order'];
 const SCHEMA_PIN_SQL="SELECT (SELECT 1 FROM film_search_term INDEXED BY film_search_term_by_film LIMIT 1) AS term,(SELECT 1 FROM film_search_sort INDEXED BY film_search_sort_order LIMIT 1) AS sort";
 const NO_SUCH_SCHEMA=/no such (table|index)/i;
@@ -116,10 +115,9 @@ const bool=(value,code)=>{
  throw bad('invalid_request',code);
 };
 
-// Accepts a URLSearchParams-like or a plain object; unknown parameters are refused (400), never ignored.
+// Accepts a URLSearchParams-like or a plain object. Unknown parameters (UTM keys and any other unrecognized name) are ignored: they are not validated, not bound into the query digest or cursor, and never reach SQL, plan selection or the work budget. Known parameters stay strictly validated. Write and control APIs keep their own contracts.
 export function parseFilmSearchRequest(input={}){
  const source=typeof input?.entries==='function'&&typeof input.get==='function'?Object.fromEntries(input.entries()):input||{};
- for(const key of Object.keys(source))if(!PARAMS.has(key))throw bad('invalid_request','unknown_parameter');
  const rawQuery=source.q==null?'':source.q;
  if(typeof rawQuery!=='string')throw bad('invalid_request','invalid_query');
  if(charCount(rawQuery)>FILM_SEARCH_QUERY_MAX_CHARS)throw bad('invalid_request','query_too_long');
