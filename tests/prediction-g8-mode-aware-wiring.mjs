@@ -23,6 +23,7 @@ import {sqliteSync} from './sqlite-session.mjs';
 import {migrated,sql} from './prediction-d1-flow-lib.mjs';
 import * as P0 from './prediction-p0/index.mjs';
 import {loadBundle} from './prediction-p17e-bundle-lib.mjs';
+import {workerBundle} from './worker-bundle.mjs';
 
 const AT='2026-12-19T12:00:00.000Z';
 const q=value=>value==null?'NULL':typeof value==='number'?String(value):"'"+String(value).replace(/'/g,"''")+"'";
@@ -478,18 +479,17 @@ async function fillUnknownCurrentBasis(w,filmId,basis,{ready}){
 
 // ---- 8. bundled regression: the built Worker carries the wired P3 reader -----------------------------------------------------------------------
 {
- const built=spawnSync(process.execPath,['build.mjs'],{encoding:'utf8'});
- assert.equal(built.status,0,built.stderr);
+ const WB=workerBundle();
  const bundle=loadBundle('dormant');
  assert.equal(typeof bundle.world.PredictionModelInput,'undefined');
- const text=fs.readFileSync('dist/server/index.js','utf8');
+ const text=fs.readFileSync(WB.index,'utf8');
  assert.equal(text.includes('canonical_signature_unresolved'),false,'the bundled reader no longer fail-closes every canonical Film');
  assert.equal(text.includes('legacyCompatibleCredits'),true);
  assert.equal(text.includes('compareBasisProof'),true);
  const w=world(),id=await seedCast(w,101);
  w.mode('canonical');
  const context=vm.createContext({console,TextEncoder,TextDecoder,URL,URLSearchParams,crypto:webcrypto,structuredClone,Response,Request,Headers});
- vm.runInContext(text.replace(/^export default /m,'globalThis.__worker=').replace(/^export\s+/gm,'')+'\n;globalThis.PredictionModelInput=PredictionModelInput;',context,{filename:'dist/server/index.js'});
+ vm.runInContext(text.replace(/^export default /m,'globalThis.__worker=').replace(/^export\s+/gm,'')+'\n;globalThis.PredictionModelInput=PredictionModelInput;',context,{filename:WB.index});
  const bundled=await context.PredictionModelInput.readModelInputs(w.env,[id]);
  const local=await w.read(id);
  assert.equal(bundled.get(id).state,'ready');

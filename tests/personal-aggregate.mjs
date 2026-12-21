@@ -24,6 +24,7 @@ import {readPersonalAggregate,readPersonalAggregateSection,personalSectionFromRe
 import {readFilms} from '../src/personal-facts.js';
 import {readFilmAggregate,countedDatabase} from '../src/film-aggregate.js';
 import {createStatementBudget} from '../src/film-aggregate-resolver.js';
+import {workerBundle} from './worker-bundle.mjs';
 
 const tick=clock();
 const KEY='lb-x',SRC='letterboxd:lidA';
@@ -232,8 +233,8 @@ const write=(env,filmId,kind,observation)=>writeObservation(env,{filmId,kind,obs
  }
  for(const file of ['scripts/bundle-scope.mjs','src/worker.js'])assert.ok(!/personal-aggregate|readPersonalAggregate/.test(fs.readFileSync(file,'utf8')),file);
  assert.match(fs.readFileSync('build.mjs','utf8'),/personal-aggregate\.js/);
- const built=spawnSync(process.execPath,['build.mjs'],{encoding:'utf8'});assert.equal(built.status,0,built.stderr);
- const bundle=fs.readFileSync('dist/server/index.js','utf8');
+ const WB=workerBundle();
+ const bundle=fs.readFileSync(WB.index,'utf8');
  for(const name of ['readPersonalAggregateSection','personalSectionFromRead'])assert.ok(bundle.includes(name),'the Stage A aggregate exit is in the bundle: '+name);
  // The live personal section file is untouched in shape: source still ratings_view.
  const live=fs.readFileSync('src/film-aggregate.js','utf8');

@@ -14,14 +14,14 @@ import {d1Standin} from './d1-standin.mjs';
 import {makeBucket,diaryPage,diaryRow} from './ratings-harness.mjs';
 import {POST_G1_CAPTURE_SQL} from './personal-g1-numbered.mjs';
 import {evaluateLetterboxd} from '../src/domain/monitor-policy.js';
+import {workerBundle} from './worker-bundle.mjs';
 
 const T=s=>Date.parse(s);
 const root=fs.mkdtempSync(path.join(process.env.TMPDIR||os.tmpdir(),'iptv-lbbundle-'));
 process.on('exit',()=>{try{fs.rmSync(root,{recursive:true,force:true});}catch{/* best effort */}});
 // Build into a private copy of the worker bundle: the same build script, its own output directory is not configurable, so build in place (atomic) and read the result.
-const built=spawnSync(process.execPath,['build.mjs'],{encoding:'utf8',maxBuffer:1<<26});
-assert.equal(built.status,0,built.stderr);
-const source=fs.readFileSync('dist/server/index.js','utf8');
+const WB=workerBundle();
+const source=fs.readFileSync(WB.index,'utf8');
 
 const chain=fs.readdirSync('migrations').filter(name=>/^\d{4}_.*\.sql$/.test(name)).sort().map(name=>fs.readFileSync('migrations/'+name,'utf8')).join('\n')+'\n'+POST_G1_CAPTURE_SQL;
 // AIR-558: the facts reader's view-index version token (viewIndexD1Version) reads both domain markers, so the stand-in runs the prediction domain in d1 as production does.

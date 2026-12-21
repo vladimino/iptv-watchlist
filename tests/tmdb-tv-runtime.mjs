@@ -9,8 +9,9 @@ import fs from 'node:fs';
 import vm from 'node:vm';
 import {MemoryBucket} from './memory-bucket.mjs';
 import {CONFIRMED_RETIREMENTS,RETIREMENTS_KEY} from '../scripts/tmdb-tv-identity-plan.mjs';
+import {workerBundle} from './worker-bundle.mjs';
 
-assert.equal(spawnSync(process.execPath,['build.mjs'],{stdio:'ignore'}).status,0);
+const WB=workerBundle();
 const logs=[],pages=new Map();
 let fetched=[];
 const context=vm.createContext({
@@ -23,7 +24,7 @@ const context=vm.createContext({
   return new Response(JSON.stringify({results:{bindings:[]}}),{status:200,headers:{'content-type':'application/json'}});
  }
 });
-vm.runInContext(fs.readFileSync('dist/server/index.js','utf8').replace(/export \{[^}]+\};/g,'').replace(/^export default \{/m,'globalThis.worker={').replace(/^export const /gm,'const ')+'\nglobalThis.api={parseFilm,metadataSync,TMDB_RETIREMENTS_KEY};',context);
+vm.runInContext(fs.readFileSync(WB.index,'utf8').replace(/export \{[^}]+\};/g,'').replace(/^export default \{/m,'globalThis.worker={').replace(/^export const /gm,'const ')+'\nglobalThis.api={parseFilm,metadataSync,TMDB_RETIREMENTS_KEY};',context);
 const api=context.api;
 assert.equal(api.TMDB_RETIREMENTS_KEY,RETIREMENTS_KEY);
 const plain=value=>JSON.parse(JSON.stringify(value));

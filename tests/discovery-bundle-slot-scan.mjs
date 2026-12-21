@@ -13,9 +13,10 @@ import {MemoryBucket} from './memory-bucket.mjs';
 import {d1Standin} from './d1-standin.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
 import {migratedCopyOf} from './schema-template.mjs';
+import {workerBundle} from './worker-bundle.mjs';
 
-execFileSync(process.execPath,['build.mjs'],{stdio:'inherit'});
-const bundle=fs.readFileSync('dist/server/index.js','utf8');
+const WB=workerBundle();
+const bundle=fs.readFileSync(WB.index,'utf8');
 const start=bundle.indexOf('const OrchestrationPolicy=');
 const end=bundle.indexOf('const LocalizationSources=');
 assert.ok(start>0&&end>start,'the built Worker contains the Discovery authority scope');

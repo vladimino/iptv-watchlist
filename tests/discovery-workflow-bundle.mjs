@@ -3,6 +3,7 @@
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
 import fs from 'node:fs';
+import {workerBundle} from './worker-bundle.mjs';
 
 const ci=fs.readFileSync('.github/workflows/ci.yml','utf8');
 assert.equal(ci.match(/wranglerVersion:\s*"([^"]+)"/)?.[1],'4.151.1');
@@ -19,11 +20,11 @@ assert.match(script,/4\.151\.1/);
 assert.doesNotMatch(script,/--message/);
 const pkg=JSON.parse(fs.readFileSync('package.json','utf8'));
 assert.equal(pkg.devDependencies.wrangler,'4.151.1');
-execFileSync(process.execPath,['build.mjs'],{stdio:'inherit'});
-assert.equal(fs.existsSync('dist/server/workflow-entry.js'),true);
-assert.match(fs.readFileSync('dist/server/workflow-entry.js','utf8'),/export class DiscoveryWorkflow extends WorkflowEntrypoint/);
-assert.match(fs.readFileSync('dist/server/index.js','utf8'),/message==='wall_budget'/);
-assert.doesNotMatch(fs.readFileSync('dist/server/index.js','utf8'),/cloudflare:workers/);
+const WB=workerBundle();
+assert.equal(fs.existsSync(WB.workflow),true);
+assert.match(fs.readFileSync(WB.workflow,'utf8'),/export class DiscoveryWorkflow extends WorkflowEntrypoint/);
+assert.match(fs.readFileSync(WB.index,'utf8'),/message==='wall_budget'/);
+assert.doesNotMatch(fs.readFileSync(WB.index,'utf8'),/cloudflare:workers/);
 const wrangler=JSON.parse(fs.readFileSync('wrangler.jsonc','utf8'));
 assert.equal(wrangler.workflows[0].schedules,undefined);
 assert.equal(JSON.stringify(wrangler).includes('schedules'),false);
