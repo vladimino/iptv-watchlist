@@ -14,6 +14,7 @@ import {composeWatchlist} from '../src/domain/watchlist-composition.js';
 import {MemoryBucket} from './memory-bucket.mjs';
 import {d1Standin} from './d1-standin.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
+import {workerBundle} from './worker-bundle.mjs';
 
 const root=fs.mkdtempSync(path.join(os.tmpdir(),'iptv-air697-clock-'));
 process.on('exit',()=>{try{fs.rmSync(root,{recursive:true,force:true});}catch{/* best effort */}});
@@ -62,8 +63,8 @@ const showRows=()=>sql("SELECT COUNT(*) AS n FROM published_epg_show")[0].n;
 await Authority.releaseLease(env,env.discoveryLease);
 let clock=Date.parse('2026-11-29T19:58:00Z');
 const ClockDate=class extends Date{constructor(...args){super(...(args.length?args:[clock]));}static now(){return clock;}};
-const built=spawnSync(process.execPath,['build.mjs'],{encoding:'utf8',maxBuffer:1<<26});assert.equal(built.status,0,built.stderr);
-const source=fs.readFileSync('dist/server/index.js','utf8');
+const WB=workerBundle();
+const source=fs.readFileSync(WB.index,'utf8');
 const created=[];
 const binding={async create(request){created.push(request);return {id:request.id};},async get(){return {status:async()=>({status:'complete'})};}};
 const world={DB:env.DB,BUCKET:env.BUCKET,DISCOVERY_WORKFLOW:binding,TMDB_API_READ_ACCESS_TOKEN:'t',LETTERBOXD_USERNAME:'tester'};

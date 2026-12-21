@@ -12,7 +12,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import {spawnSync} from 'node:child_process';
+import {workerBundle} from './worker-bundle.mjs';
 import {pathToFileURL} from 'node:url';
 import {webcrypto} from 'node:crypto';
 import {d1Standin} from './d1-standin.mjs';
@@ -29,21 +29,16 @@ const encode=value=>Buffer.from(typeof value==='string'?value:JSON.stringify(val
 export const root=fs.mkdtempSync(path.join(os.tmpdir(),'iptv-get-audit-'));
 process.on('exit',()=>{try{fs.rmSync(root,{recursive:true,force:true});}catch{}});
 
-// ---- the production bundle, built into a directory of this test's own ----
+// ---- the production bundle: built once per run and shared read-only; the seeded variant is this test's own file ----
 // `seeded` is the same bundle with a non-empty personal-ratings seed: the repository ships an empty seed ("replace it only in a private build"). A scenario with
 // `seeded: true` runs against it so a GET that used to persist that seed still has a seed to overlay.
 export async function loadBundle(){
- // `build.mjs` writes `dist` relative to its working directory: run it in a directory whose entries are links to the repository's, so the bundle is built from
- // the real sources into a `dist` of this test's own and no other test sees it change.
- const work=path.join(root,'build');fs.mkdirSync(work);
- for(const entry of fs.readdirSync('.'))if(!['dist','.git','node_modules','docs','tests','.claude'].includes(entry))fs.symlinkSync(path.resolve(entry),path.join(work,entry));
- const built=spawnSync(process.execPath,['build.mjs'],{cwd:work,encoding:'utf8'});
- if(built.status!==0)throw new Error('build failed: '+built.stderr);
- const out=path.join(work,'dist');
- const file=path.join(out,'server/index.js'),source=fs.readFileSync(file,'utf8');
+ // AIR-989: the bundle is built once per run into a verified run root and shared read-only (tests/worker-bundle.mjs); this test's own seeded variant is written into its own `root`.
+ const shared=workerBundle();
+ const file=shared.index,source=fs.readFileSync(file,'utf8');
  const marker='const INITIAL_PERSONAL_RATINGS={};';
  if(!source.includes(marker))throw new Error('the ratings seed is not an empty literal in the bundle any more; update the harness');
- const seededFile=path.join(out,'server/index.seeded.js');
+ const seededFile=path.join(root,'index.seeded.js');
  fs.writeFileSync(seededFile,source.replace(marker,'const INITIAL_PERSONAL_RATINGS={"w1":4};'));
  return {worker:(await import(pathToFileURL(file).href)).default,seeded:{worker:(await import(pathToFileURL(seededFile).href)).default},source};
 }

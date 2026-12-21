@@ -996,6 +996,13 @@ export const FILES={
  "letterboxd-slot-event-route.mjs": {
   "suite": "core"
  },
+ "worker-bundle-contract.mjs": {
+  "suite": "core"
+ },
+ "worker-bundle.mjs": {
+  "suite": "support",
+  "note": "AIR-989 library: the built Worker bundle (build.mjs) built once per run into a verified run root and reused read-only. Executing this file runs no check; tests/worker-bundle-contract.mjs does."
+ },
  "worker-events-route.mjs": {
   "suite": "core"
  },

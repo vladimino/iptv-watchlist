@@ -20,9 +20,10 @@ import {admissionStep} from '../src/letterboxd-sync-admission.js';
 import {admitWatchlistItem} from '../src/watchlist-admission-unified.js';
 import {d1Standin} from './d1-standin.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
+import {workerBundle} from './worker-bundle.mjs';
 
-execFileSync(process.execPath, ['build.mjs'], {stdio: 'ignore'});
-const bundle = fs.readFileSync('dist/server/index.js', 'utf8');
+const WB=workerBundle();
+const bundle = fs.readFileSync(WB.index, 'utf8');
 const sandbox = {URL, URLSearchParams, Date, Map, Set, JSON, Object, Number, Promise, Intl, Response, Request, Headers,
   console: {...console, log: line => { globalThis.__logCapture?.(line); }}, crypto: webcrypto, atob, btoa, encodeURIComponent, decodeURIComponent,
   TextEncoder, TextDecoder, Uint8Array, AbortSignal, structuredClone, setTimeout, clearTimeout, ASSETS: {},

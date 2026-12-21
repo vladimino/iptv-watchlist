@@ -16,6 +16,7 @@ import {
  setRemovalLegacyScan,readRemovalControl,viewingRowToEntry,STAGE_B
 } from '../src/personal-diary.js';
 import {mergePersonalRows,splitPersonalRows} from '../src/personal-reassignment.js';
+import {workerBundle} from './worker-bundle.mjs';
 
 const rejects=async(promise,code,detail=undefined)=>{await assert.rejects(promise,error=>{assert.ok(error instanceof PersonalFactsError,error);assert.equal(error.code,code,error.message);if(detail!==undefined)assert.equal(error.detail,detail);return true;});};
 // A baseline (G2) world: Stage B pinned pre-flip at generation 1, never opened; ordinary writers stay closed.
@@ -478,8 +479,8 @@ const T='2026-12-06T10:00:00.000Z';
  assert.match(fs.readFileSync('build.mjs','utf8'),/personal-diary\.js/);
  assert.match(fs.readFileSync('build.mjs','utf8'),/personal-stage-b-route\.js/);
  for(const file of ['scripts/bundle-scope.mjs','src/worker.js'])assert.ok(!/personal-diary-cutover|personal-diary-import|personal-diary-freeze/.test(fs.readFileSync(file,'utf8')),file);
- const built=spawnSync(process.execPath,['build.mjs'],{encoding:'utf8'});assert.equal(built.status,0,built.stderr);
- const bundle=fs.readFileSync('dist/server/index.js','utf8');
+ const WB=workerBundle();
+ const bundle=fs.readFileSync(WB.index,'utf8');
  for(const name of ['personal_viewing','personal_removal_lookup','personal_removal_ref','personal_removal_control','personal_diary_cursor','PersonalStageB'])assert.ok(bundle.includes(name),'the bundle contains '+name);
  for(const name of ['personal-diary-cutover','personal-diary-cutover-production','flipStageB'])assert.ok(!bundle.includes(name),'the bundle does not contain '+name);
 }

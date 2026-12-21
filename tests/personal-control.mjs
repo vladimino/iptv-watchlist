@@ -23,6 +23,7 @@ import {
  finishRun,closeRunUnknown,readOrchestration,recordOrchestrationFailure,recordOrchestrationProgress,clearOrchestrationQuarantine,
 } from '../src/personal-control.js';
 import {writeObservation,observe} from '../src/personal-facts.js';
+import {workerBundle} from './worker-bundle.mjs';
 
 const rejects=async(promise,code,detail)=>{await assert.rejects(promise,error=>{assert.ok(error instanceof PersonalControlError,String(error));assert.equal(error.code,code);if(detail!==undefined)assert.equal(error.detail,detail);return true;});};
 const HOUR=3600000,MINUTE=60000;
@@ -657,9 +658,8 @@ const HOUR=3600000,MINUTE=60000;
  assert.match(fs.readFileSync('build.mjs','utf8'),/personal-control\.js/);
  assert.match(fs.readFileSync('build.mjs','utf8'),/personal-stage-c-route\.js/);
  assert.ok(!/personal-control-cutover|personal-control-import|personal-control-freeze/.test(fs.readFileSync('build.mjs','utf8')));
- const built=spawnSync(process.execPath,['build.mjs'],{encoding:'utf8'});
- assert.equal(built.status,0,built.stderr);
- const bundle=fs.readFileSync('dist/server/index.js','utf8');
+ const WB=workerBundle();
+ const bundle=fs.readFileSync(WB.index,'utf8');
  assert.ok(bundle.includes('personal_diary_identity'),'the I5a rows-form reservation names personal_diary_identity');
  for(const name of ['personal_sync_run','personal_executor','personal_orchestration','PersonalStageC','working_json'])
   assert.ok(bundle.includes(name),'the bundle contains '+name);

@@ -26,6 +26,7 @@ import {admitVerifiedLidOnly} from '../src/letterboxd-admission-d1.js';
 import {planIdentityEvidence} from '../src/identity-evidence.js';
 import {lidOnlyProofDigest} from '../src/domain/letterboxd-lid-only-digest.js';
 
+import {workerBundle} from './worker-bundle.mjs';
 const root=fs.mkdtempSync(path.join(os.tmpdir(),'iptv-film-index-unit-'));
 const chain=fs.readdirSync('migrations').filter(name=>/^\d{4}_.*\.sql$/.test(name)).sort();
 const sqlite=(file,text)=>{const r=sqliteSync(['-bail',file],{input:'PRAGMA foreign_keys=ON;\n'+text,encoding:'utf8',maxBuffer:1<<26});if(r.status!==0)throw new Error(r.stderr);};
@@ -346,7 +347,7 @@ for(const owner of ['d1','r2'])for(const name of Object.keys(allCalls)){
  const files=[...walk('src'),...walk('public'),'build.mjs','scripts/bundle-scope.mjs'].filter(file=>/\.(m?js|html)$/.test(file));
  assert.deepEqual(files.filter(file=>names.test(fs.readFileSync(file,'utf8'))),[],'no source, build script or page names the retired maintenance gate or its test slot');
  assert.equal(fs.existsSync('tests/film-search-index-offline-mode.mjs'),false,'the offline test mode file is gone');
- const built=path.resolve('dist/server/index.js');
- if(fs.existsSync(built))assert.equal(names.test(fs.readFileSync(built,'utf8')),false,'the built Worker carries no maintenance gate or slot');
+ const built=workerBundle().index;
+ assert.equal(names.test(fs.readFileSync(built,'utf8')),false,'the built Worker carries no maintenance gate or slot');
 }
 console.log('film-search-index-schema-states: ok');

@@ -19,9 +19,10 @@ import {d1Standin} from './d1-standin.mjs';
 import {lidOnlyProofDigest} from '../src/domain/letterboxd-lid-only-digest.js';
 import {attachRoot} from '../src/domain/letterboxd-attach-root.js';
 import {POST_G1_CAPTURE_SQL} from './personal-g1-numbered.mjs';
+import {workerBundle} from './worker-bundle.mjs';
 
-execFileSync(process.execPath,['build.mjs'],{stdio:'ignore'});
-const bundle=fs.readFileSync('dist/server/index.js','utf8');
+const WB=workerBundle();
+const bundle=fs.readFileSync(WB.index,'utf8');
 const root=fs.mkdtempSync(path.join(process.env.TMPDIR||os.tmpdir(),'iptv-admission-callers-'));
 process.on('exit',()=>{try{fs.rmSync(root,{recursive:true,force:true});}catch{/* best effort */}});
 const sqlite=(file,text)=>{const r=sqliteSync(['-bail',file],{input:'PRAGMA foreign_keys=ON;\n'+text,encoding:'utf8',maxBuffer:1<<26});if(r.status!==0)throw new Error(r.stderr);};
