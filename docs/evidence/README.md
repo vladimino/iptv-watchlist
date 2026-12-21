@@ -6,6 +6,7 @@ This is the canonical GitHub folder index; `index.md` is a compatibility link. *
 
 | Area | Reports and decisions |
 | --- | --- |
+| [AIR-992: root cause and fix of two core flakes](ci/air-992-flake-rca-2026-12-21.md) | 21 Dec 2026, offline, local only: `discovery-same-generation-e2e.mjs` (armed-reconcile checkpoint `at` built from two separate `Date.now()` calls, so `sameCheckpoint` failed on a millisecond tick) and `run-tests-runner.mjs` (marker polled on existence, read empty under load, `alive(0)` always true); both fixed in the tests with parallel-run counts before and after. No runtime change, no production operation. |
 | AIR-983: repair of the red nightly (four stale tests fixed at the cause; two deferred files remain red) | [ci/air-983-nightly-repair-2026-12-21.md](ci/air-983-nightly-repair-2026-12-21.md) |
 | [AIR-994: footer legacy-route 503 at 18,800 catalog rows](air-994-footer-metadata-id-cap-2026-12-21.md) | 21 Dec 2026, offline: over-collected `tmdb_<n>` ids in the footer identity ask, fix and equivalence test; production headroom not measured (gap recorded) |
 | [AIR-983: legacy footer reads the Finds overlay authority once per request](ci/air-983-footer-reads-once-2026-12-21.md) | 21 Dec 2026, offline measurement with the footer memory profile: legacy route 1,453 to 599 D1 invocations at 9,300 rows (limit 1,000); runtime change of three files, reads only. |
