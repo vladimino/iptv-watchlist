@@ -13,12 +13,6 @@ const fileId=key=>createHash('sha256').update(Buffer.from(key,'utf8')).digest('h
 
 export class SnapshotError extends Error{constructor(message,exitCode=1){super(message);this.name='SnapshotError';this.exitCode=exitCode;}}
 
-export function personOverridesFromSource(source){
- const text=String(source);
- if(/\bPERSON_NAME_DICTIONARY\b/.test(text)||/\bREVIEWED_PEOPLE\b/.test(text)||/REVIEWED_PEOPLE\['actor\/chris-pratt'\]=/.test(text))throw new SnapshotError('Person dictionary overlay remains in sources.js');
- return {};
-}
-
 export async function loadLifecycleSnapshot(directory,{asOf}={}){
  const absolute=path.resolve(directory);
  if(absolute===root||absolute.startsWith(root+path.sep))throw new SnapshotError('Snapshot directory must be outside the Git repository',2);
@@ -93,9 +87,7 @@ export async function loadLifecycleSnapshot(directory,{asOf}={}){
   // Optional (ADR 0057): null while absent, and the reader then applies no retirement.
   tmdbRetirements:loadedNamed['identity/tmdb-retirements.json']??null,
   fingerprints,predictions,persistedSidecars,
-  filmTitles:JSON.parse(await readFile(path.join(root,'data/film-titles.json'),'utf8')),
-  personNames:[],
-  personOverrides:{}
+  filmTitles:JSON.parse(await readFile(path.join(root,'data/film-titles.json'),'utf8'))
  };
  return {store,now,finishedAt:manifest.finishedAt||null,loaded,manifest:{schemaVersion:1,status:manifest.status,objects:manifest.objects.length,aggregateSha256:manifest.totals?.aggregateSha256??null},historical:!production,production,source:production?manifest.source:null,baselineIdentity:production?manifest.baselineIdentity??null:null};
 }

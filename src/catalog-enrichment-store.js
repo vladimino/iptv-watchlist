@@ -581,6 +581,25 @@ export async function seedAhead(env,{generation,leaseId,now,filmIds=[],limit=CAT
 // there is no owed set to count: the answer is a constant, not a scan, and it carries no number at all (`pending` null, `retired` true), so the Monitor never shows a zero that reads as "all delivered". `delivered_at`, the coverage and the tick history are untouched.
 const deliveryAggregate=async()=>({retired:true,publication:{retired:true}});
 
+// AIR-981 U3: the Person success clock `tickProgressAt` of the shared status model (src/person-enrichment-status.js), reusable by the Monitor and the footer.
+// -> `readPersonProgressAt(env,{now})`: the newest strict-ISO `personProgressAt` (key of src/person-enrichment-counters.js) over a TIME window, `null` when no tick in the window carries one, `undefined` when the read failed (unknown, never "no progress").
+// ONE statement on `catalog_enrichment_tick_recent (started_at)`: the time predicate bounds the range scan (so the `state` filter never walks old or unbounded rows) and `LIMIT PERSON_PROGRESS_ROWS` caps it.
+// The window (8 h) is the model's stuck threshold (6 h) plus a 2 h margin, so a success that still matters is always inside it. If more than the row cap of ticks fall in the window the oldest are dropped (only a tick spacing under ~1 min can do that).
+// Only `finished`/`stopped` ticks are read: a tick left in `started` after a crash has no counts written yet (they are written at the terminal transition), so it carries no progress to count. A malformed row or value is skipped, never progress.
+export const PERSON_PROGRESS_WINDOW_MS=8*3600000,PERSON_PROGRESS_ROWS=500;
+const PERSON_AT=/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z$/;
+export const PERSON_PROGRESS_SQL="SELECT counts_json FROM catalog_enrichment_tick WHERE started_at>=? AND state IN ('finished','stopped') ORDER BY started_at DESC LIMIT "+PERSON_PROGRESS_ROWS;
+export async function readPersonProgressAt(env,{now}){
+ let rows;
+ try{rows=await many(db(env),PERSON_PROGRESS_SQL,[new Date(now-PERSON_PROGRESS_WINDOW_MS).toISOString()]);}catch{return undefined;}
+ if(!Array.isArray(rows))return undefined;
+ let newest=null;
+ for(const row of rows){
+  let at;try{at=JSON.parse(row?.counts_json)?.personProgressAt;}catch{continue;}
+  if(typeof at==='string'&&PERSON_AT.test(at)&&Number.isFinite(Date.parse(at))&&(newest===null||at>newest))newest=at;
+ }
+ return newest;
+}
 export async function readMonitorFacts(env,{now}){
  const handle=db(env);
  const iso=new Date(now).toISOString();
@@ -592,7 +611,7 @@ export async function readMonitorFacts(env,{now}){
  // AIR-811: the due and runnable counts use the SAME predicate as the pick (membership while the flag is off, the control predicate while it is on), so the Monitor never reports work the drainer will not take.
  const universal=await readUniversal(env);
  const memberClause=` AND ${justifiedFilms(universal.enabled)} AND NOT EXISTS (SELECT 1 FROM film_redirect r WHERE r.from_id=s.film_id)`;
- const [scopes,tick,progress,record,lease,due,transport,attention,repair,delivery,catchup]=await Promise.all([
+ const [scopes,tick,progress,record,lease,due,transport,attention,repair,delivery,catchup,personTicks]=await Promise.all([
   first('SELECT COUNT(*) AS n FROM catalog_enrichment_scope WHERE enabled=1'),
   first('SELECT tick_id,state,started_at,finished_at FROM catalog_enrichment_tick ORDER BY started_at DESC LIMIT 1'),
   first("SELECT MAX(started_at) AS at FROM catalog_enrichment_tick WHERE COALESCE(json_extract(counts_json,'$.units'),0)>0"),
@@ -604,6 +623,7 @@ export async function readMonitorFacts(env,{now}){
   many(handle,"SELECT source,COUNT(*) AS n,MIN(updated_at) AS oldest FROM catalog_enrichment_state WHERE status='deferred_repair' GROUP BY source"),
   deliveryAggregate(),
   readCatchup(env),
+  readPersonProgressAt(env,{now}),
  ]);
  let run=null;
  // the signals, the merged-away `present` rows and a due catch-up page are runnable work too: the same eligibility as the pick
@@ -612,7 +632,7 @@ export async function readMonitorFacts(env,{now}){
  const catchupDue=catchup.state==='open'&&(!catchup.nextAt||catchup.nextAt<=iso);
  try{const parsed=record?.summary_json?JSON.parse(record.summary_json):null;run=parsed&&typeof parsed==='object'?{phase:parsed.phase||null,at:parsed.at||null,wakeAt:parsed.wakeAt||null,instance:parsed.instance||null}:null;}catch{run=null;}
  return {configured:true,control:{state:control.state,generation:Number(control.generation)},enabledScopes:Number(scopes?.n??0),
-  lastTick:tick?{state:tick.state,startedAt:tick.started_at,finishedAt:tick.finished_at}:null,progressAt:progress?.at??null,run,leaseUntil:lease?.lease_until??null,
+  lastTick:tick?{state:tick.state,startedAt:tick.started_at,finishedAt:tick.finished_at}:null,progressAt:progress?.at??null,personProgressAt:personTicks,run,leaseUntil:lease?.lease_until??null,
   due:{films:Number(due?.films??0),oldestDueSince:due?.oldest??null},
   // AIR-811: the other runnable work of the pick's eligibility (signals, merged-away `present` rows, a due catch-up page), shown beside the Film count and never judged here
   work:{signals:signals===null?null:signals.length,moot,catchup:catchupDue,oldestAt:[...(signals||[]).map(row=>row.armedAt),catchupDue?(catchup.passStartedAt||null):null].filter(Boolean).sort()[0]??null},
@@ -625,6 +645,33 @@ export async function readMonitorFacts(env,{now}){
   delivery:{pending:null,retired:true,oldestAt:null,
    // the Events publication fact receives `{retired:true}` for this carrier (no count, no scan of the tick history)
    ...(delivery?.publication?{publication:delivery.publication}:{})}};
+}
+
+// AIR-981 U2: the SHARED LANE input of the Person status model for the footer (the `readMonitorFacts` shape: `configured`, `control.state`, `leaseUntil`, `lastTick.startedAt`; `{configured:false}` when the schema or the control row
+// is absent; no Film hold), from three bounded read-only statements, plus `tickProgressAt` from the ONE shared time-window reader `readPersonProgressAt` above (`undefined`, a failed read, is passed on as null: the model says unknown).
+export async function readPersonStatusInputs(env,{now}){
+ const handle=db(env);
+ const first=(sql,params=[])=>one(handle,sql,params);
+ // The production default (person scope absent, not activated or disabled) is decided by the scope row ALONE (src/person-enrichment-status.js `scopeVerdict` runs before any lane or progress fact), so that answer needs neither
+ // the lane nor the progress reads. Any other outcome of this read (a missing table, a failed read, an unusual value) falls through to the full read below, so the model output is unchanged.
+ try{
+  const scope=await first("SELECT activated,enabled,bootstrap_state FROM catalog_enrichment_scope WHERE scope='person'");
+  const known=['none','running','done'];
+  if(!scope||(known.includes(scope.bootstrap_state)&&(scope.activated===0||(scope.activated===1&&scope.enabled===0))))return {sharedLane:null,tickProgressAt:null};
+ }catch{/* full read below */}
+ let control;
+ try{control=await first('SELECT state FROM catalog_enrichment_control WHERE id=1');}
+ catch(error){if(absentTable(error))return {sharedLane:{configured:false,reason:'schema_missing'},tickProgressAt:null};throw failed('film_person_unavailable',error);}
+ if(!control)return {sharedLane:{configured:false,reason:'no_control'},tickProgressAt:null};
+ let lease,tick;
+ try{
+  [lease,tick]=await Promise.all([
+   first("SELECT lease_until FROM projection_run WHERE projection='catalog_enrichment' AND lease_id IS NOT NULL"),
+   first('SELECT started_at FROM catalog_enrichment_tick ORDER BY started_at DESC LIMIT 1'),
+  ]);
+ }catch(error){throw failed('film_person_unavailable',error);}
+ const progress=await readPersonProgressAt(env,{now:Date.parse(now)});
+ return {sharedLane:{configured:true,control:{state:control.state},leaseUntil:lease?.lease_until??null,lastTick:tick?{startedAt:tick.started_at}:null},tickProgressAt:progress===undefined?null:progress};
 }
 
 // ---- the run outbox (ADR 0211 decision 5 as amended by ADR 0219, ADR 0233 and ADR 0247; AIR-927) ----

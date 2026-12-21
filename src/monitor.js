@@ -168,6 +168,13 @@ const Monitor=(()=>{
   if(typeof CatalogEnrichmentStore==='undefined'||!env?.DB)return null;
   return CatalogEnrichmentStore.readMonitorFacts(env,{now});
  });
+ // AIR-981 U3: the Person Enrichment status from the SAME shared read model as Events and the footer (`PersonEnrichmentStatus.readPersonEnrichmentStatus`), SHALLOW only (index-bounded; `deep` is an unindexed scan and never runs here).
+// The shared lane is the catalog read above, handed in and never re-read; `tickProgressAt` is its bounded `personProgressAt`. Zero writes. Null when the module is not bundled, {error:true} when the read throws.
+const personEnrichmentFacts=(env,now,catalogEnrichment)=>guarded(async()=>{
+ if(typeof PersonEnrichmentStatus==='undefined'||!env?.DB)return null;
+ const lane=catalogEnrichment&&!catalogEnrichment.error?catalogEnrichment:null;
+ return PersonEnrichmentStatus.readPersonEnrichmentStatus(env,{now,sharedLane:lane,tickProgressAt:typeof lane?.personProgressAt==='string'?lane.personProgressAt:null});
+});
  // AIR-718 / ADR 0230: the Events publication index as a read-only VISIBILITY fact (head seq, readability, pending by the D1 outbox carriers). It is stored and shown beside
  // the streams, never as a stream: no state, issue, alert or Telegram message reads it, and the schema absent is the inert `{active:false}`. A read that throws is `readable:false`.
  // The catalog tick carrier is RETIRED (AIR-927): the catalog read hands `delivery.publication` as `{retired:true}`, which the fact lists in `pending.retired`; nothing is counted or scanned for it.
@@ -178,8 +185,8 @@ const Monitor=(()=>{
  async function collect(env,now,state){
   const epg=await epgFacts(env,now,state?.epgSeen||null);
   const [discovery,ratings,predictions,catalogPosters,letterboxd,canonicalProducer,catalogEnrichment]=await Promise.all([discoveryFacts(env,now,epg?.publishedRunId||null),ratingsFacts(env,now),predictionFacts(env,now,state?.predictions||null),catalogPosterFacts(env,now,state),letterboxdFacts(env,now),canonicalProducerFacts(env,now,state?.canonicalProducer||null),catalogEnrichmentFacts(env,now)]);
-  const eventPublication=await eventPublicationFacts(env,catalogEnrichment);
-  return {epg,discovery,ratings,predictions,...(catalogPosters===null?{}:{catalogPosters}),...(letterboxd?.mode==='external'?{letterboxdExternal:true}:letterboxd===null?{}:{letterboxd}),...(canonicalProducer===null?{}:{canonicalProducer}),...(catalogEnrichment===null?{}:{catalogEnrichment}),...(eventPublication===null?{}:{eventPublication})};
+  const [eventPublication,personEnrichment]=await Promise.all([eventPublicationFacts(env,catalogEnrichment),personEnrichmentFacts(env,now,catalogEnrichment)]);
+  return {epg,discovery,ratings,predictions,...(catalogPosters===null?{}:{catalogPosters}),...(letterboxd?.mode==='external'?{letterboxdExternal:true}:letterboxd===null?{}:{letterboxd}),...(canonicalProducer===null?{}:{canonicalProducer}),...(catalogEnrichment===null?{}:{catalogEnrichment}),...(eventPublication===null?{}:{eventPublication}),...(personEnrichment===null?{}:{personEnrichment})};
  }
 
  // ---- delivery: one transport chosen by deliberate configuration. `MONITOR_TRANSPORT` absent or `webhook` is the generic JSON webhook

@@ -605,6 +605,38 @@ export function evaluateCatalogEnrichment(facts, now) {
   return out(issues.length ? 'degraded' : (typed.due > 0 ? 'waiting' : 'healthy'), issues.length ? 'attention' : (facts.run?.phase === 'parked' ? 'parked' : 'current'), issues, {...typed, run: facts.run?.phase ?? null, owner, repair: facts.repair || [], transport: facts.transport || {}});
 }
 
+// ---- Person Enrichment (AIR-981 U3). Judged ONLY from the shared status read model (`PersonEnrichmentStatus.readPersonEnrichmentStatus`, the same facts as Events and the footer); nothing is re-derived here. Mapping:
+//   disabled, not_activated (production default: no person scope)  -> waiting, no issue
+//   active, idle, bootstrapping                                    -> healthy, no issue
+//   waiting_film (normal lease, Film slot/hold)                    -> waiting, no issue (an honest wait is never an alert; a Film lane wedged while holding the lease is the Film stream's to catch)
+//   paused (owner control)                                         -> delayed, no issue
+//   stale                                                          -> delayed (visible warning), no issue
+//   stuck                                                          -> degraded, `person_enrichment_stuck` (ordinary: confirmed on the second snapshot)
+//   failing (all remaining work backed off after failures)         -> degraded, `person_enrichment_failing` (ordinary)
+//   unknown / schema_missing (pre-0065 schema)                     -> waiting, no issue (neutral, like the Film stream's missing schema)
+//   unknown / shared_lane_unreadable                               -> delayed, no issue (`catalog_enrichment_unreadable` already alerts for the same cause)
+//   unknown, any other reason, or an unreadable read               -> degraded, `person_enrichment_unreadable` with the typed reason (every stream: unreadable facts are never green and alert after two snapshots)
+export function evaluatePersonEnrichment(facts, now) {
+  const out = (state, status, issues, extra = {}) => ({stream: 'person_enrichment', state, issues, facts: {status, ...extra}});
+  if (!facts || facts.error || typeof facts.state !== 'string') return unreadable('person_enrichment', 'Person Enrichment');
+  const code = String(facts.reasonCode || '').replace(/[^a-z_]/g, '').slice(0, 40);
+  const typed = {reason: code || null, nameBacklog: facts.names?.backlog ?? null, portraitBacklog: facts.portraits?.backlog ?? null, capped: facts.bounds?.capped === true, lastProgressAt: facts.lastProgressAt ?? null, oldestDueAt: facts.oldestDueAt ?? null, nextRetryAt: facts.nextRetryAt ?? null, inbox: facts.inbox?.pending ?? null};
+  switch (facts.state) {
+    case 'disabled': case 'not_activated': return out('waiting', facts.state, [], typed);
+    case 'active': case 'idle': case 'bootstrapping': return out('healthy', facts.state, [], typed);
+    case 'waiting_film': return out('waiting', 'waiting_film', [], typed);
+    case 'paused': return out('delayed', 'paused', [], typed);
+    case 'stale': return out('delayed', 'stale', [], typed);
+    case 'stuck': return out('degraded', 'stuck', [issue('person_enrichment_stuck', 'degraded', 'person_enrichment', 'Person Enrichment has due work, a free lease and no Person progress (' + code + ')', metrics({reason: code, nameBacklog: typed.nameBacklog, portraitBacklog: typed.portraitBacklog, lastProgressAt: typed.lastProgressAt, oldestDueAt: typed.oldestDueAt}))], typed);
+    case 'failing': return out('degraded', 'failing', [issue('person_enrichment_failing', 'degraded', 'person_enrichment', 'All remaining Person Enrichment work is backed off after failures', metrics({reason: code, nameFailing: facts.names?.failing ?? null, portraitFailing: facts.portraits?.failing ?? null, nextRetryAt: typed.nextRetryAt}))], typed);
+    case 'unknown':
+      if (code === 'schema_missing') return out('waiting', 'schema_missing', [], typed);
+      if (code === 'shared_lane_unreadable') return out('delayed', 'unknown', [], typed);
+      return out('degraded', 'unknown', [issue('person_enrichment_unreadable', 'degraded', 'person_enrichment', 'The Person Enrichment status could not be confirmed (' + (code || 'unknown') + ')', metrics({reason: code}))], typed);
+    default: return unreadable('person_enrichment', 'Person Enrichment');
+  }
+}
+
 // All four streams (plus catalog posters, Letterboxd Sync and the canonical Producer when their facts are supplied) and the overall state. A stream that is `delayed` or `waiting` is recorded but never alerts.
 export function evaluateAll(facts, previous, now, helpers) {
   // The last CONFIRMED selection is kept through uncertainty (absent facts, an unreadable model, `switching`): the persisted monitor document says the daily evaluator was superseded, and only a confirmed `external` ends that.
@@ -629,6 +661,7 @@ export function evaluateAll(facts, previous, now, helpers) {
     ...letterboxdStream,
     ...(facts.canonicalProducer === undefined ? [] : [evaluateCanonicalProducer(facts.canonicalProducer, now, previous?.canonicalProducer?.open ?? null)]),
     ...(facts.catalogEnrichment === undefined ? [] : [evaluateCatalogEnrichment(facts.catalogEnrichment, now)]),
+    ...(facts.personEnrichment === undefined ? [] : [evaluatePersonEnrichment(facts.personEnrichment, now)]),
   ];
   // The legacy Ratings issue is held, never inferred healthy, while the authoritative mode cannot be established (unreadable or switching): a vanished legacy key is not a recovery.
   if (authorityUnconfirmed) {

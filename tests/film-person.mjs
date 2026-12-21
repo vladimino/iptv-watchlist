@@ -321,25 +321,25 @@ assert.equal(staleGeneration.availableUntil,null);
 const currentEmpty=availabilityProjection({shows:[],showsProgrammeRunId:'run-b',publishedProgrammeRunId:'run-b',epgLastAiring:NOW,now:NOW});
 assert.equal(currentEmpty.hot,false);
 
+// AIR-980: the static Person dictionary input channel is gone. A `dictionary` fact handed to personView is ignored; the name comes from a stored reviewed row,
+// the provisional Wikidata/Letterboxd cache, or is missing. No Person view carries source `dictionary` or a dictionary alias.
 const provisionalPeople=names.filter(person=>person.status==='provisional');
 assert.deepEqual(provisionalPeople.map(person=>person.id).sort(),['actor/delia-enea','actor/lee-chung-hee']);
-for(const record of provisionalPeople){
- const view=personView({roleId:record.id,original:'Original',dictionary:record,now:NOW});
- assert.equal(view.localization.status,'provisional',record.id);
- assert.equal(view.localization.sourceVersion,'provisional_transcription',record.id);
- assert.equal(view.localization.nextAction,'keep_provisional',record.id);
+for(const record of [...names,{id:'actor/chris-pratt',name:'Крис Прэтт',aliases:['Крис Пратт'],status:'verified'}]){
+ const bare=personView({roleId:record.id,original:'Original',dictionary:record,now:NOW});
+ assert.equal(bare.localization.status,'missing',record.id);
+ assert.equal(bare.localization.source,null,record.id);
+ assert.equal(bare.localization.nextAction,'lookup_wikidata_name',record.id);
+ assert.equal(bare.aliases.some(alias=>alias.provenance?.source==='dictionary'),false,record.id);
+ const cached=personView({roleId:record.id,original:'Original',dictionary:record,cacheName:'Кэш Имя',now:NOW});
+ assert.equal(cached.localization.source,'wikidata',record.id);
+ assert.equal(cached.localization.value,'Кэш Имя',record.id);
 }
-assert.equal(names.some(person=>person.id==='actor/chris-pratt'),false);
-const verified=names.find(person=>person.status==='verified');
-assert.equal(personView({roleId:verified.id,original:'Original',dictionary:verified,now:NOW}).localization.status,'provisional','S9: a former dictionary fact is a historical bridge, not reviewed');
-const override={name:'Крис Прэтт',aliases:['Крис Пратт'],status:'verified',source:'https://ru.wikipedia.org/wiki/Прэтт,_Крис'};
-const actor=personView({roleId:'actor/chris-pratt',original:'Chris Pratt',dictionary:override,cacheName:'Крис Пратт',now:NOW});
-const director=personView({roleId:'director/chris-pratt',original:'Chris Pratt',dictionary:override,now:NOW});
+const actor=personView({roleId:'actor/chris-pratt',original:'Chris Pratt',cacheName:'Крис Пратт',now:NOW});
+const director=personView({roleId:'director/chris-pratt',original:'Chris Pratt',now:NOW});
 assert.equal(actor.localization.status,'provisional');
-assert.equal(actor.localization.source,'dictionary');
-assert.equal(actor.localization.value,'Крис Прэтт');
+assert.equal(actor.localization.source,'wikidata');
 assert.equal(actor.identity.provenance.dedupe,'deferred');
-assert.equal(actor.aliases.some(alias=>alias.value==='Крис Пратт'&&alias.provenance.source==='dictionary'),true);
 assert.notEqual(actor.id,director.id);
 // One shared rule turns every stored spelling of a Film id into the canonical id; it never mints an id.
 assert.equal(canonicalFilmId('tmdb_1656'),'film:tmdb:1656');
@@ -366,7 +366,6 @@ assert.equal(wikidataName.localization.source,'wikidata');
 const unnamed=personView({roleId:'actor/someone',original:'Someone',now:NOW});
 assert.equal(unnamed.localization.status,'missing');
 assert.equal(unnamed.localization.nextAction,'lookup_wikidata_name');
-assert.equal(personView({roleId:verified.id,dictionary:verified,now:NOW}).localization.status,'provisional');
 
 const history=[{score:1}];
 const tmdbFirst=filmView({tmdbId:'1656',now:NOW,decision:{status:'verified'},title:{original:'The Legend of Zorro'},metadata:{present:false},fingerprint:{present:true,schemaVersion:1},prediction:{present:true,tasteProfileVersion:3,tasteProfileHash:'profile-a',fingerprintHash:'print-a',fingerprintSchemaVersion:1,predictionPromptVersion:1},profile:{version:3,profileHash:'profile-a'},currentFingerprintHash:'print-a',predictionHistory:history});

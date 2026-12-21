@@ -6,9 +6,8 @@ import {readFile} from 'node:fs/promises';
 import vm from 'node:vm';
 import {fileURLToPath} from 'node:url';
 import {ExportError} from './migration-export.mjs';
-import {loadLifecycleSnapshot,personOverridesFromSource,SnapshotError} from './snapshot-store.mjs';
+import {loadLifecycleSnapshot,SnapshotError} from './snapshot-store.mjs';
 
-export {personOverridesFromSource};
 
 const root=path.resolve(fileURLToPath(new URL('..',import.meta.url)));
 const fail=(message,exitCode=1)=>{console.error(message);process.exit(exitCode);};
