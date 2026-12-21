@@ -34,9 +34,10 @@ for(const name of M.MATERIAL_FIELDS)assert.ok(M.FIELD_SOURCES[name],'mapping for
 { const adr=fs.readFileSync(fs.readdirSync('docs/adr').filter(f=>f.startsWith('0245-')).map(f=>'docs/adr/'+f)[0],'utf8');
  const table=adr.slice(adr.indexOf('**Material fields.**'),adr.indexOf('**Input basis.**')).toLowerCase();
  for(const word of ['genres','year','runtime','synopsis','directors','actors','original title','localized display title','poster','source urls','search aliases','availability'])assert.ok(table.includes(word),'ADR table mentions '+word); }
-const SHAPE=['id','letterboxdUri','tmdbUri','title','original','year','genres','synopsis','directors','actors','runtime'];
+const SHAPE=[...M.MODEL_METADATA_SHAPE];
 { const legacy=fs.readFileSync('src/enrichment.js','utf8').split('\n').find(line=>line.startsWith('function modelMetadata('));
  assert.ok(legacy);for(const key of SHAPE)assert.ok(legacy.includes(key+':'),'legacy shape has '+key); }
+assert.deepEqual([...M.MODEL_METADATA_SHAPE],SHAPE);
 
 // ---- 2. a real, open-marker world ---------------------------------------------------------------------------------------------------------------------------------------------------------
 const root=fs.mkdtempSync(path.join(os.tmpdir(),'iptv-model-input-'));
@@ -551,10 +552,11 @@ const one=async(w,id)=>(await read(w,[id])).get(id);
  for(let n=100;n<130;n++)await w.film(n);
  w.calls.length=0;await read(w,more);assert.equal(w.calls.length,ten,'thirty more Films in the catalog add no statement');
  w.calls.length=0;await read(w,ids);
- const FORBIDDEN=/^(film_show|film_generation|programme_generation|published_generation|published_film_show|film_epg_last_airing|watchlist_film|watchlist_film_fence|discovery_.*|candidate_.*|rating.*|personal_.*|prediction_(?!basis).*|film_prediction.*|film_alias)$/;
+ const FORBIDDEN=/^(film_show|film_generation|programme_generation|published_generation|published_film_show|film_epg_last_airing|watchlist_film|watchlist_film_fence|discovery_.*|candidate_.*|rating.*|personal_.*|prediction_(?!basis).*|film_prediction.*|film_alias|catalog_enrichment_state)$/;
  for(const text of w.calls){
-  for(const table of [...text.matchAll(/\b(?:FROM|JOIN)\s+([a-z_]+)/gi)].map(m=>m[1].toLowerCase()))assert.equal(FORBIDDEN.test(table),false,'no availability, Watchlist, alias, discovery, ratings or prediction table: '+table);
+  for(const table of [...text.matchAll(/\b(?:FROM|JOIN)\s+([a-z_]+)/gi)].map(m=>m[1].toLowerCase()))assert.equal(FORBIDDEN.test(table),false,'no availability, Watchlist, alias, discovery, ratings, prediction or enrichment-settlement table: '+table);
   assert.equal(/programme|published_epg|film_show|epg_|rating|admission|candidate_show/i.test(text),false,'no programme, admission, ratings or EPG read: '+text.slice(0,80));
+  assert.equal(/catalog_enrichment_state/.test(text),false,'X2 does not consume catalog_enrichment_state (G6/G7; no D8b duplicate)');
  }
  // query plans of the addressed statements and of the identity seam: every real table by index or key, never a scan
  const json=q('["film:tmdb:61"]');
@@ -683,6 +685,38 @@ const one=async(w,id)=>(await read(w,[id])).get(id);
  assert.equal(got.get(mismatchId).coverage.material.unknown.includes('runtime'),true);
  for(const key of ['year','runtime','synopsis','genres'])assert.equal(got.get(boundId).modelMetadata[key]!=null,true);
  assert.equal(JSON.stringify(got.get(boundId).modelMetadata).replace(boundId,'X').replace(/974/g,'N'),JSON.stringify(got.get(looseId).modelMetadata).replace(looseId,'X').replace(/975/g,'N'),'bound and unproven give the same model input: only the proof differs');
+}
+
+// ---- 11c. AIR-897 X2: field-by-field canonical source contract against delivered P3 / D6 / G2; gaps linked to Enrichment, no whole-document fallback, no D6/D8b duplicate ----
+{
+ assert.deepEqual(Object.keys(M.FIELD_COVERAGE).sort(),[...SHAPE].sort(),'every modelMetadata shape key has a coverage row');
+ for(const key of SHAPE){
+  const row=M.FIELD_COVERAGE[key];
+  assert.equal(row.shape,key,key);
+  assert.equal(typeof row.source,'string');assert.ok(row.source.length>8,key+' names a canonical source');
+  assert.equal(typeof row.writers,'string');assert.ok(Array.isArray(row.states)&&row.states.length,key+' typed states');
+  assert.equal(row.reader,'pass',key+': the P3 reader is proven; population is not inferred from the interface');
+  assert.ok(row.disposition==='pass'||row.disposition==='gap',key);
+  if(row.disposition==='gap')assert.ok(row.enrichmentGap&&/AIR-(933|817)/.test(row.enrichmentGap),key+' gap is linked to existing Enrichment work');
+  else assert.equal(row.enrichmentGap,null,key+' pass has no open Enrichment gap');
+ }
+ assert.equal(M.FIELD_COVERAGE.original.material,true);
+ assert.equal(M.FIELD_COVERAGE.original.disposition,'gap');
+ assert.equal(M.FIELD_COVERAGE.directors.disposition,'gap');
+ assert.equal(M.FIELD_COVERAGE.actors.disposition,'gap');
+ for(const key of ['id','title','year','runtime','synopsis','genres','letterboxdUri','tmdbUri'])assert.equal(M.FIELD_COVERAGE[key].disposition,'pass',key);
+ assert.equal(M.FIELD_COVERAGE.year.material,true);
+ assert.equal(M.FIELD_COVERAGE.title.material,false);
+ assert.deepEqual([...M.WHOLE_DOCUMENT_FALLBACKS],['programme.json','watchlist.json','admission payload']);
+ assert.deepEqual([...M.X2_NOT_CONSUMED],['catalog_enrichment_state']);
+ const adapter=fs.readFileSync('src/prediction-model-input.js','utf8');
+ for(const name of M.WHOLE_DOCUMENT_FALLBACKS)assert.equal(adapter.includes("'"+name+"'")||adapter.includes('"'+name+'"'),true,'the forbidden document is named as a fallback, not used as a source: '+name);
+ assert.equal(/loadJSON|readJSON|programme\.json|watchlist\.json/.test(adapter.replace(/WHOLE_DOCUMENT_FALLBACKS[\s\S]*?;/,'')),false,'no whole-document JSON read in the adapter');
+ const statements=Object.values(M.READ_STATEMENTS).join('\n');
+ for(const table of M.X2_NOT_CONSUMED)assert.equal(statements.includes(table),false,'READ_STATEMENTS do not read '+table);
+ assert.deepEqual(M.KNOWN_GAPS.map(g=>g.id),['G1','G2','G3','G4','G5','G6','G7']);
+ assert.ok(/AIR-817 production census is O2 with gaps/.test(M.KNOWN_GAPS.find(g=>g.id==='G6').text));
+ assert.ok(/not a duplicate D6\/D8b/.test(M.KNOWN_GAPS.find(g=>g.id==='G7').text));
 }
 
 // ---- 12. dormant, read-only, no R2 ---------------------------------------------------------------------------------------------------------------------------------------------------------
