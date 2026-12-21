@@ -2,7 +2,7 @@
 
 21 Dec 2026, 21:37 Madrid (20:37 UTC). Read-only evidence from `scripts/ci-telemetry.mjs` ([method](../../process/ci-telemetry.md)), produced by `node scripts/ci-telemetry.mjs --logs 20` against `ci.yml` on `vladimino/iptv-watchlist` (GitHub REST). No CI, hook, workflow, classification, weight, flag, Task or production change. The tool is informational; the triggers below are not gates.
 
-## Result against the return criteria (AIR-669 baseline, section 6, [pull request 1844](https://github.com/vladimino/iptv-watchlist/pull/1844))
+## Result against the return criteria (AIR-669 baseline, section 6, [evidence file](air-669-tia-baseline-2026-12-21.md))
 
 - **R1:** mean per-run max shard **441 s** over 20 core runs (threshold above 600 s; AIR-669 baseline 432 s); median pull request feedback **487 s (8m07s)** over 15 pull request runs (threshold above 12 minutes). Not triggered.
 - **R2:** mean per-run sum of the three shards **1115 s** (median 1132, max 1299; threshold above 1600 s; AIR-669 baseline 1133 s). Not triggered.

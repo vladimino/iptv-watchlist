@@ -25,7 +25,7 @@ Options: `--repo owner/name` (default: the `origin` remote), `--window N` (defau
 
 ## Informational return-to-TIA triggers
 
-The report prints the return criteria R1 and R2 of the CI baseline (the AIR-669 CI baseline, section 6, [pull request 1844](https://github.com/vladimino/iptv-watchlist/pull/1844)) with their current value:
+The report prints the return criteria R1 and R2 of the CI baseline (the AIR-669 CI baseline, section 6, [evidence file](../evidence/ci/air-669-tia-baseline-2026-12-21.md)) with their current value:
 
 | Trigger | Computed as | Threshold |
 | --- | --- | --- |
