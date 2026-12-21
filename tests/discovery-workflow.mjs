@@ -1551,7 +1551,7 @@ assert.equal(rolledBack.reason,'authority_not_ready');assert.equal(creates.lengt
  const cleared={...workflow,phase:'running',recovery:attempts4,updatedAt:new Date().toISOString()};
  db.sql("UPDATE discovery_workflow SET payload_json="+quote(JSON.stringify(cleared))+" WHERE id=1");
  env.EPG_CHECKPOINT_DB_OPTIONAL='standin';
- await new Promise(resolve=>setTimeout(resolve,2100));
+ // AIR-988: a 2100 ms real wait stood here (AIR-744). It guarded no time-dependent assertion: every expiry in this block is a stored absolute value (dueAt, lease expires_at=0, projector window), not a delay; removed, see docs/evidence/ci/air-988.
  const before=creates.length;
  const readmitted=await call('reconcileDiscoveryWorkflowAttempt')(env,{scheduled:false,now:Date.now()});
  const readmittedRow=JSON.parse(db.sql('SELECT payload_json FROM discovery_workflow WHERE id=1')[0].payload_json);

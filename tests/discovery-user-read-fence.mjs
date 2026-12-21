@@ -13,6 +13,7 @@ import {scoped,scopedEpgPriority,scopedDiscoveryAuthority,loadDiscoveryAuthority
 import {sqliteSync} from './sqlite-session.mjs';
 import {nonFunctional} from './suite-gate.mjs';
 import {installViewIndexFixture} from './view-index-fixture.mjs';
+import {migratedCopyOf} from './schema-template.mjs';
 
 const root=fs.mkdtempSync(path.join(os.tmpdir(),'iptv-user-read-fence-'));
 let databases=0;
@@ -23,8 +24,7 @@ const ORIGIN='https://iptv.vladimino.workers.dev';
 const now=Date.now(),hour=3600000;
 function migrated(options={}){
  const file=path.join(root,'u-'+(databases++)+'.sqlite');
- const result=sqliteSync(['-bail',file],{input:'PRAGMA foreign_keys=ON;\n'+names.map(name=>fs.readFileSync('migrations/'+name,'utf8')).join('\n'),encoding:'utf8'});
- if(result.status!==0)throw new Error(result.stderr||'migration failed');
+ migratedCopyOf(file,names);
  return {file,db:d1Standin(file,options)};
 }
 const film=(n,extra={})=>({id:'tmdb_'+n,tmdbId:String(n),canonicalIdentity:'tmdb:'+n,title:'Film '+n,original:'Film '+n,year:2000,runtime:100,genres:[],poster:null,url:null,directors:[],actors:[],shows:[{channelId:'c1',channel:'One',start:now-hour,end:now+hour}],showsProgrammeRunId:RUN,...extra});

@@ -14,14 +14,14 @@ import {d1Standin} from './d1-standin.mjs';
 import {scoped,scopedEpgPriority,scopedDiscoveryAuthority,loadDiscoveryAuthority} from '../scripts/bundle-scope.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
 import {standins, strict} from './local-standins.mjs';
+import {migratedCopyOf} from './schema-template.mjs';
 
 const root=fs.mkdtempSync(path.join(os.tmpdir(),'iptv-catalog-watched-'));let databases=0;
 const names=fs.readdirSync('migrations').filter(name=>/^\d{4}_.*\.sql$/.test(name)).sort();
 const lit=value=>"'"+String(value).replace(/'/g,"''")+"'";
 function migrated(options={}){
  const file=path.join(root,'w-'+(databases++)+'.sqlite');
- const result=sqliteSync(['-bail',file],{input:'PRAGMA foreign_keys=ON;\n'+names.map(name=>fs.readFileSync('migrations/'+name,'utf8')).join('\n'),encoding:'utf8'});
- if(result.status!==0)throw new Error(result.stderr||'migration failed');
+ migratedCopyOf(file,names);
  return d1Standin(file,options);
 }
 const G1='11111111-1111-4111-8111-111111111111',G2='22222222-2222-4222-8222-222222222222',ORIGIN='https://iptv.vladimino.workers.dev',hour=3600000,now=Date.now();

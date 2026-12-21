@@ -13,6 +13,7 @@ import {EXEMPT_REASONS,FENCED_WRITERS,FENCE_GATE_TRIGGER,FENCE_SCHEMA,FENCE_TRIG
 import {MemoryBucket} from './memory-bucket.mjs';
 import {d1Standin} from './d1-standin.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
+import {migratedCopyOf} from './schema-template.mjs';
 
 const files=fs.readdirSync('migrations').filter(name=>/^\d{4}_.*\.sql$/.test(name)).sort();
 const FENCE_FILE='0056_identity_evidence_commit_witness_fence.sql';
@@ -30,8 +31,7 @@ const rejects=(promise,pattern)=>assert.rejects(promise,error=>{assert.match(Str
 
 async function world(extra=0,role='epg'){
  const file=path.join(root,'w-'+(databases++)+'.sqlite');
- const result=sqliteSync(['-bail',file],{input:'PRAGMA foreign_keys=ON;\n'+files.map(name=>fs.readFileSync('migrations/'+name,'utf8')).join('\n'),encoding:'utf8'});
- if(result.status!==0)throw new Error(result.stderr||'migration failed');
+ migratedCopyOf(file,files);
  sql(file,"UPDATE discovery_authority SET mode='d1', cutover='open' WHERE id=1");
  const env={DB:d1Standin(file),BUCKET:new MemoryBucket(),discoveryLease:null};
  const taken=await Authority.acquireLease(env,{programmeRunId:null,role});
