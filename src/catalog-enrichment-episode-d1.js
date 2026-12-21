@@ -149,6 +149,25 @@ export function freezeHour(ticks){
  }
  return result;
 }
+// AIR-981 U1b: the PROVEN Person counters of the ticks of an hour (src/person-enrichment-counters.js). Kept apart from `freezeHour`, whose Film result is unchanged. A tick without the keys (scope off, lane not run, read error,
+// or a tick written before this key existed) contributes nothing and is never read as 0; no tick with the keys => null (no Person line). A malformed value in a present key makes that key unknown (absent), never a partial sum.
+const PERSON_SUM_KEYS=['personAttempted','personCommitted','personNamesWritten','personPortraitsWritten','personFailed','personDeferred'];
+export function freezePersonHour(ticks){
+ const observed=[];
+ for(const t of ticks||[]){
+  const c=['finished','stopped'].includes(t?.state)?stopOf(t.counts_json):null;
+  if(c&&PERSON_SUM_KEYS.every(key=>c[key]!==undefined))observed.push(c);
+ }
+ if(!observed.length)return null;
+ const out={ticks:observed.length};
+ for(const key of PERSON_SUM_KEYS){
+  const values=observed.map(c=>whole(c[key]));
+  if(values.every(v=>v!==null))out[key]=values.reduce((a,b)=>a+b,0);
+ }
+ const at=observed.map(c=>c.personProgressAt).filter(v=>typeof v==='string'&&ISO.test(v)).sort().pop();
+ if(at)out.personProgressAt=at;
+ return out;
+}
 export const HOUR_MS=3600000;
 export const HOUR_KEY=/^(\d{4})(\d{2})(\d{2})t(\d{2})$/;
 export function hourKeyOf(iso){
