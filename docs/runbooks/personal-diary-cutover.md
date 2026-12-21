@@ -1,6 +1,6 @@
 # Personal G3 Stage B: delta catch-up, parity and the atomic flip (ADR 0246, AIR-907)
 
-**Status: offline preparation only. This page does not authorize a freeze, catch-up, flip, import, or schema apply.** The Worker does not import `src/personal-diary.js` (it loads the retained Diary through Node `fs`/`vm` and is not bundled). A live Stage B flip is therefore held until a later delivery installs the Worker I4 route: after a recorded flip the existing B slice fence refuses document writers, and serving or writing the I4 rows from the Worker is not this package. Stages A and C are not updated. Stage C reservation documents stay under their previous authority.
+**Status: offline preparation only. This page does not authorize a freeze, catch-up, flip, import, or schema apply.** The Worker bundles `src/personal-diary.js` and `src/personal-stage-b-route.js`. Until a Stage B flip is recorded the Diary documents remain the authority and the route returns not-handled. After B is open at its flip generation, Ratings reads and writes of `letterboxd/diary/history.json`, `letterboxd/diary/state.json` and `enrichment/removal-rating-lookups.json` use the I4 rows and do not fall back to the fenced documents. A recorded flip that is not open fails closed. A deploy of this route does not freeze, catch up, flip, or write production data. Stages A and C are not updated. Stage C reservation documents stay under their previous authority. The offline cutover, freeze and import operators stay unbundled.
 
 Contract: [ADR 0246](../adr/0246-personal-facts-are-d1-native-relational-facts-by-film-id.md) decisions 6.1 B, 6.2–6.4 and 14. The delta rules are [G2 Stage B](personal-diary-import.md). The G2 import this catch-up sits on is AIR-906 (accepted; live catch-up and flip need their own exact owner GO). Freeze files from that run are not reconstructed here.
 
@@ -38,7 +38,7 @@ Accepted AIR-906 later-delta evidence (history, not a live claim for a new freez
 
 - The new freeze is its own L0 read GO.
 - Catch-up is one L3 GO naming the baseline pins (the exact cutover `--expect` digest and the Stage B `closureDigest` from `--print-pins` on the delivered checkout), the later plan digest, the ratings generation, and the A/C image.
-- The flip is a separate L3 GO, and only after the Worker I4 route exists. This package does not install that route.
+- The flip is a separate L3 GO. The Worker I4 route is inert until that flip; this page still does not authorize the flip.
 - Before the flip, a failed catch-up leaves the legacy documents authoritative. After a recorded flip the marker is roll-forward only: a held or mismatched generation is `unavailable`, not a return to the documents. Code revert does not undo the row.
 - G4 observes a natural writer on the new authority. This page does not. AIR-908 is not started here.
 

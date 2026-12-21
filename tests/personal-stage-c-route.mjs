@@ -34,7 +34,9 @@ function documentBody(file,key){
  const built=fs.readFileSync('build.mjs','utf8');
  assert.match(built,/personal-control\.js/);
  assert.match(built,/personal-stage-c-route\.js/);
- assert.equal(/personal-diary\.js/.test(built),false);
+ assert.match(built,/personal-diary\.js/);
+ assert.match(built,/personal-stage-b-route\.js/);
+ assert.equal(/personal-diary-cutover/.test(built),false);
 }
 
 // Before the flip the route stays out of the way and the document writer still owns run.json.

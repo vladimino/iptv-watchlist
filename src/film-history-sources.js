@@ -13,6 +13,7 @@ import {countedDatabase} from './film-aggregate.js';
 import {readRatingsAuthority} from './ratings-d1.js';
 import {readPredictionAuthority} from './prediction-d1.js';
 import {HISTORY_SOURCE_LIMITS} from './film-history-aggregate.js';
+import {stageBMarker,readOwned as readStageBOwned} from './personal-stage-b-route.js';
 
 export const HISTORY_SOURCE_KEYS={
  legacyLog:'enrichment/diagnostics/rating-observations.json',
@@ -106,7 +107,12 @@ export function createFilmHistorySources(env,{predictionRead=null}={}){
  const ceiling=historyRequestByteCeiling();
  const admit=bytes=>{if(!integer(bytes)||acceptedBytes+bytes>ceiling)return false;acceptedBytes+=bytes;return true;};
  const dbOf=budget=>{if(!budget||typeof budget.take!=='function')throw budgetError();return countedDatabase(env.DB,budget);};
- let ratingsCache=null,predictionCache=null,ratingsMeta=null;
+ let ratingsCache=null,predictionCache=null,ratingsMeta=null,stageBCache=null;
+ const diaryMarker=async db=>{
+  if(stageBCache)return stageBCache;
+  stageBCache=await stageBMarker({DB:db||env?.DB});
+  return stageBCache;
+ };
  const ratingsAuthority=async(budget,reuse)=>{
   if(reuse&&ratingsCache)return ratingsCache;
   if(!env?.DB)return {db:null,authority:await readRatingsAuthority(null,env)};
@@ -205,6 +211,24 @@ export function createFilmHistorySources(env,{predictionRead=null}={}){
    }));
   }
   return ratingsMeta.get(key)||{parts:0,bytes:0,etagMin:null,etagMax:null,etags:0,contiguous:false};
+ }
+ async function diaryOwnedDocument(kind,key,budget,limits,project){
+  const {db,authority}=await ratingsAuthority(budget,true);
+  if(authority.tables&&!authority.ready)throw domainError('ratings_domain_not_authoritative');
+  const marker=await diaryMarker(db);
+  if(marker.authority==='legacy')return ratingsDocument(kind,key,budget,limits,project);
+  if(marker.authority!=='d1')throw domainError('ratings_domain_unavailable');
+  const owned=await readStageBOwned({DB:db||env?.DB},key);
+  const generation=authority.generation;
+  if(owned.value==null)return {status:'missing',token:absence(kind,'ratings',generation),bytes:0,scanned:0,value:null};
+  const text=JSON.stringify(owned.value);
+  const bytes=utf8(text);
+  const token='d1:'+(owned.etag||'none')+':'+generation+':1:'+bytes;
+  if(bytes>limits.maxBytes||!admit(bytes))return {status:'over_cap',token,bytes,scanned:0};
+  const projected=project(text,limits.maxScanned);
+  if(projected.invalid)return unreadable(token);
+  if(projected.over||projected.scanned>limits.maxScanned)return {status:'over_cap',token,bytes,scanned:projected.scanned};
+  return {status:'recorded',token,bytes,scanned:projected.scanned,value:projected.value};
  }
  async function ratingsDocument(kind,key,budget,limits,project){
   const {db,authority}=await ratingsAuthority(budget,true);
@@ -356,8 +380,8 @@ export function createFilmHistorySources(env,{predictionRead=null}={}){
    const token=sha256Hex(JSON.stringify({generation:authority.profileGeneration,version:row.version,profileHash:row.profileHash,contentSha256:row.contentSha256,etag:opened.token,bytes:opened.bytes}));
    return {status:'recorded',token,bytes,scanned:1,value:{...parsed,version:row.version,profileHash:row.profileHash}};
   });},
-  async diaryHistory({lids},{budget,limits}){return paid(()=>ratingsDocument('diaryHistory',HISTORY_SOURCE_KEYS.diaryHistory,budget,limits,(text,max)=>projectDiary(text,lids,max)));},
-  async diaryState(_args,{budget,limits}){return paid(()=>ratingsDocument('diaryState',HISTORY_SOURCE_KEYS.diaryState,budget,limits,text=>{try{return {scanned:1,value:JSON.parse(text)};}catch{return {invalid:true};}}));},
+  async diaryHistory({lids},{budget,limits}){return paid(()=>diaryOwnedDocument('diaryHistory',HISTORY_SOURCE_KEYS.diaryHistory,budget,limits,(text,max)=>projectDiary(text,lids,max)));},
+  async diaryState(_args,{budget,limits}){return paid(()=>diaryOwnedDocument('diaryState',HISTORY_SOURCE_KEYS.diaryState,budget,limits,text=>{try{return {scanned:1,value:JSON.parse(text)};}catch{return {invalid:true};}}));},
   async predictionVersion({record},{limits}){return paid(async()=>{
    const key=record?.r2Key;
    if(typeof key!=='string'||!key)return unreadable('unreadable:version:pointer');
@@ -373,7 +397,7 @@ export function createFilmHistorySources(env,{predictionRead=null}={}){
   async recheck(list,{budget,limits}){return paid(async()=>{
    // One fresh prediction-authority read for this phase, then reused for every alias and the profile. The ratings marker is not read again here:
    // readRatings re-reads mode, cutover and generation in its after-statement, which runs after this phase and fails the history when that marker moved.
-   predictionCache=null;ratingsMeta=null;
+   predictionCache=null;ratingsMeta=null;stageBCache=null;
    // The old prediction authority is read only when a legacy prediction or profile item needs it: a film_id request never depends on it.
    if(env?.DB&&list.some(item=>item.source==='predictions'||item.source==='profile'))await predictionAuthority(budget,true);
    // On the relational route an ordinary Personal read failure is that item's typed unreadable token, never a failure of the Predictions readback; a budget refusal always propagates.
@@ -414,6 +438,14 @@ export function createFilmHistorySources(env,{predictionRead=null}={}){
       const {db,authority}=await ratingsAuthority(budget,true);
       if(authority.tables&&!authority.ready)throw domainError('ratings_domain_not_authoritative');
       if(!authority.ready)return sameObject(item.source,key,item);
+      const marker=await diaryMarker(db);
+      if(marker.authority==='unavailable')throw domainError('ratings_domain_unavailable');
+      if(marker.authority==='d1'){
+       const owned=await readStageBOwned({DB:db},key);
+       if(owned.value==null)return {status:'missing',token:absence(item.source,'ratings',authority.generation),bytes:0,scanned:0};
+       const bytes=utf8(JSON.stringify(owned.value));
+       return {status:'recorded',token:'d1:'+(owned.etag||'none')+':'+authority.generation+':1:'+bytes,bytes:0,scanned:1};
+      }
       const meta=await ratingsFacts(db,key);
       if(!meta.parts)return {status:'missing',token:absence(item.source,'ratings',authority.generation),bytes:0,scanned:0};
       if(meta.etags!==1||meta.etagMin!==meta.etagMax||!etagOf(meta.etagMin)||!meta.contiguous)return unreadable('unreadable:ratings:measure');

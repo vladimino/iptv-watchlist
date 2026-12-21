@@ -347,6 +347,6 @@ const LetterboxdDiary=(()=>{
   if(filmId!=null)body.film={filmId,...(films[filmId]||{viewingCount:0,viewingCountExact:true,lastWatchedAt:null,rewatches:0,rewatchesExact:true}),entries:entries.filter(entry=>entry.identity?.value===filmId).sort((a,b)=>a.watchedDate<b.watchedDate?1:a.watchedDate>b.watchedDate?-1:0)};
   return body;
  }
- return {KEYS,enabled,pageUrl,parsePage,keyRows,mergeRows,summarize,ratingEvidence,syncHistory,readHistory,loadHistory:env=>loadJSON(env,KEYS.history),
+ return {KEYS,enabled,pageUrl,parsePage,keyRows,dayGroups,mergeRows,summarize,ratingEvidence,syncHistory,readHistory,loadHistory:env=>loadJSON(env,KEYS.history),
   cursorMigrated,joinProgress,mergeCursor,readCursor,putCursor,emptyState};
 })();
