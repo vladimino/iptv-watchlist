@@ -111,7 +111,55 @@ for(const [label,opts] of [['null',{}],['non-object',{sharedLane:'x'}],['control
 s=await read(world({rows:[{status:'deferred_repair',failures:3,retry:T(20*MIN)}]}));assert.equal(s.state,'failing','person-only failing may stay without the lane');
 s=await read(world({scope:'off'}));assert.equal(s.state,'disabled');
 s=await read(world({rows:due(2)}),{sharedLane:lane({filmHold:true})});assert.equal(s.state,'waiting_film','a hold object/flag without until is active');
-// -- classify is pure and total
-assert.equal(Status.classify({now:NOW,scope:{read:'ok',present:true,activated:1,enabled:1,bootstrapState:'done'},state:{read:'ok'},backlog:{total:0,name:{failing:0},portrait:{failing:0}},head:{},signals:{pending:0},shared:null}).reasonCode,'shared_lane_unreadable');
+// -- the validation gate: table-driven. Base facts judge to active/progressing; every verdict-relevant field replaced by an invalid value must give `unknown`.
+const base=()=>({now:NOW,scope:{read:'ok',present:true,activated:1,enabled:1,bootstrapState:'done',cursor:null},state:{read:'ok'},
+ backlog:{total:2,capped:false,name:{backlog:1,failing:0},portrait:{backlog:1,failing:0}},head:{dueNow:true,oldestDueAt:T(-MIN),nextRetryAt:null},signals:{pending:0,oldestAt:null,capped:false,read:'ok'},
+ lastProgressAt:T(-MIN),progress:{read:'ok',at:T(-MIN)},shared:{configured:true,controlState:'active',leaseUntil:null,filmHold:null,lastTickAt:null}});
+assert.deepEqual(Status.classify(base()),{state:'active',reasonCode:'progressing'});
+const set=(obj,path,value)=>{const parts=path.split('.');let o=obj;for(const k of parts.slice(0,-1)){if(o[k]===null||typeof o[k]!=='object')return false;o=o[k];}o[parts.at(-1)]=value;return true;};
+const BAD=[undefined,null,NaN,'garbage',-1,1.5,{},[],'2026-13-45T99:00:00.000Z',Infinity];
+const ISO_PATHS={'head.oldestDueAt':[undefined,null],'head.nextRetryAt':[undefined,null],'shared.leaseUntil':[undefined,null],'shared.filmHold':[undefined,null],'lastProgressAt':[undefined,null],'signals.pending':[null],'signals.capped':[undefined],'backlog.capped':[undefined],'shared.configured':[undefined]};
+const PATHS=['now','scope.read','scope.present','scope.activated','scope.enabled','scope.bootstrapState','state.read','backlog.total','backlog.capped','backlog.name.backlog','backlog.name.failing','backlog.portrait.backlog','backlog.portrait.failing','head.dueNow','head.oldestDueAt','head.nextRetryAt','signals.pending','signals.capped','shared.configured','shared.controlState','shared.leaseUntil','shared.filmHold','lastProgressAt','progress.read'];
+for(const path of PATHS)for(const bad of BAD){
+ if((ISO_PATHS[path]||[]).some(v=>Object.is(v,bad)))continue;
+ // a typed non-boolean for a boolean-or-absent flag and the rest: all must be refused
+ const f=base();set(f,path,bad);const v=Status.classify(f);
+ assert.equal(v.state,'unknown',`${path}=${String(bad)} -> ${v.state}/${v.reasonCode}`);
+ const m=Status.present(f);
+ for(const n of [m.names.backlog,m.names.failing,m.portraits.backlog,m.portraits.failing,m.inbox.pending])assert.ok(n===null||Number.isInteger(n)&&n>=0,'sanitized count at '+path);
+ if(path.startsWith('backlog.')&&!path.endsWith('capped'))assert.ok(m.names.backlog===null||m.names.backlog===(path==='backlog.name.backlog'?null:1),'no garbage shown as a count');
+}
+// invalid filmHold shapes
+for(const hold of ['yes',1,{},{until:'garbage'},[],'true'])assert.equal(Status.classify({...base(),shared:{...base().shared,filmHold:hold}}).state,'unknown','hold '+JSON.stringify(hold));
+const noProg={lastProgressAt:null,progress:{read:'ok',at:null}};
+assert.equal(Status.classify({...base(),...noProg,shared:{...base().shared,filmHold:true}}).state,'waiting_film');
+assert.equal(Status.classify({...base(),...noProg,shared:{...base().shared,filmHold:{until:T(MIN)}}}).state,'waiting_film');
+assert.equal(Status.classify({...base(),shared:{...base().shared,filmHold:{until:T(MIN)}}}).reasonCode,'progressing');
+for(const c of ['ACTIVE','stopped',1,null])assert.equal(Status.classify({...base(),shared:{...base().shared,controlState:c}}).reasonCode,'shared_lane_unreadable');
+assert.equal(Status.classify({...base(),shared:null}).reasonCode,'shared_lane_unreadable');
+// future progress is never "progressing"
+assert.deepEqual(Status.classify({...base(),lastProgressAt:T(5*MIN),progress:{read:'ok',at:T(5*MIN)}}),{state:'unknown',reasonCode:'progress_future'});
+assert.equal(Status.classify({...base(),progress:{read:'failed',at:null},lastProgressAt:null}).reasonCode,'progress_unread');
+assert.equal(Status.classify({...base(),progress:{read:'ok',at:null},lastProgressAt:null}).reasonCode,'work_pending');
+// states decided from Person facts alone bypass a bad lane or progress
+{const f=base();f.head.dueNow=false;f.backlog.name.failing=1;f.shared=null;f.progress={read:'failed'};assert.deepEqual(Status.classify(f),{state:'failing',reasonCode:'retry_backoff'});}
+{const f=base();f.shared=null;f.scope.enabled=0;assert.equal(Status.classify(f).state,'disabled');f.scope.activated=0;assert.equal(Status.classify(f).state,'not_activated');}
+// bad `now` into the reader: never throws, reads nothing, unknown
+for(const bad of [undefined,'garbage',NaN,{},null+'x'])assert.deepEqual((({state,reasonCode,readable})=>({state,reasonCode,readable}))(await Status.readPersonEnrichmentStatus({DB:d1Standin(world())},{now:bad,sharedLane:lane()})),{state:'unknown',reasonCode:'now_unreadable',readable:false});
+// each sub-read failing in turn
+{const failOn=(re,opts={})=>{const file=world({rows:[...due(4),{person:3,part:'name',source:'ai',status:'complete'}]});return Status.readPersonEnrichmentStatus({DB:d1Standin(file,{onQuery:async t=>{if(re.test(t))throw new Error('D1_ERROR: boom');}})},{now:NOW,sharedLane:lane(),deep:true,...opts});};
+ const okS=await read(world({rows:[...due(4),{person:3,part:'name',source:'ai',status:'complete'}]}),{sharedLane:lane(),deep:true});
+ assert.equal(okS.state,'active');assert.equal(okS.bounds.deep,true);
+ for(const [label,re] of [['scope',/FROM catalog_enrichment_scope/],['backlog',/GROUP BY part\b/],['head',/ORDER BY COALESCE\(retry_at/],['signals',/FROM enrichment_signal/]]){
+  const r=await failOn(re);if(label==='signals'){assert.equal(r.inbox.pending,null);assert.equal(r.state,'active','known work is still judged');}else assert.equal(r.state,'unknown',label);if(label!=='signals')assert.ok(![r.names.backlog,r.portraits.backlog,r.names.failing].includes(0),label+': no fake zero');}
+ let r=await failOn(/GROUP BY part,status/);assert.equal(r.bounds.deep,false);assert.equal(r.bounds.failingLowerBound,true);assert.equal(r.names.complete,null);assert.equal(r.names.gaps,null);
+ r=await failOn(/MAX\(updated_at\)/);assert.deepEqual([r.state,r.reasonCode,r.bounds.deep,r.lastProgressAt],['unknown','progress_unread',false,null]);
+ r=await failOn(/person_portrait_source/);assert.equal(r.bounds.deep,false);assert.equal(r.portraits.presentPersons,null);assert.equal(r.state,'active');
+}
+// a stored instant that is garbage is refused, not read as a backoff
+{const f=world({rows:due(2)});exec(f,"PRAGMA ignore_check_constraints=ON;UPDATE person_enrichment_state SET retry_at='garbage-instant-garbage1' WHERE part<>'person';");
+ s=await read(f,{sharedLane:lane()});assert.notEqual(s.state,'failing');assert.equal(s.state,'unknown');}
+// the inbox cap is exposed
+assert.equal((await read(world(),{sharedLane:lane()})).inbox.capped,false);
 for(const st of Status.STATES)assert.equal(typeof st,'string');
 console.log('person-enrichment-status ok');
