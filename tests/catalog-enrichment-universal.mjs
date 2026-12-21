@@ -6,7 +6,7 @@
 //  D  O-1b: the three-valued class (all nine combinations), a known pending occurrence is a positive fact, unknown stays live, the stored cohort is not an input
 //  E  `dueFilms`/`earliestWake`/Monitor use the SAME predicate; paused consumes nothing; O-2a addressed selection by film_id behind a larger backlog, and every negative (availability-only, credits-only, backed off, typed blocked, held)
 //  F  the three outcomes of the ADR 0232 occurrence reader (absent, malformed or unreadable = unknown, present) incl. capture off and truncation
-//  G  the real drain loop: universal consumption end to end, flag off = legacy, addressed first and work-conserving afterwards, old Worker acknowledgement without effect found by the catch-up
+//  G  the real drain loop: universal consumption end to end, flag off = legacy, addressed first and work-conserving afterwards, Person inbox deferred while addressed Watchlist core is due (AIR-815), old Worker acknowledgement without effect found by the catch-up
 //  H  the catch-up: keyset pages, un-hold, seed, reopen of a missing part, exit proof, residual restarts, live tail, trigger witness, reactivation, guards
 //  I  rollback and recovery order
 //  J  the usable-core predicate (fixtures a to e of the D0 report, section 5)
@@ -719,6 +719,44 @@ const enriched=file=>rows(file,'SELECT film_id FROM film_metadata ORDER BY updat
  const upB=upstream({onFilm:id=>{if(!orderB.includes(id))orderB.push(id);}});
  await drain(b,upB,{budget,maxFilms:1});
  assert.notEqual(orderB[0],127,'without addressed selection the obligation waits behind the backlog');
+
+ // AIR-815: Person inbox must not consume the Workflow step slice while an addressed Watchlist core is due. Production ticks of the 16:30 Madrid 21 Dec 2026 Sync spent 50–150 Person signals per 1500-statement handover, then
+ // handed over after a `replan` or a one-unit partial, so a new Watchlist Film missed the ten-minute metadata ceiling. Person signals stay pending.
+ {
+  const p=world();
+  sql(p.file,[121,122,123,124,125,126].map(tmdbFilm).join('')+tmdbFilm(128));
+  const pl=await lease(p);
+  for(const signal of await S.runnableSignals(p.env,{now:clock(),limit:100}))await S.consumeSignal(p.env,{signal,generation:generationOf(p.file),leaseId:pl,now:clock()});
+  await S.releaseLease(p.env,{leaseId:pl,now:clock()});
+  sql(p.file,"UPDATE catalog_enrichment_state SET due_since='2026-12-01T00:00:00.000Z' WHERE film_id<>'film:tmdb:128';UPDATE catalog_enrichment_state SET due_since='2026-12-04T00:00:00.000Z' WHERE film_id='film:tmdb:128';");
+  sql(p.file,`INSERT INTO catalog_enrichment_scope (scope,activated,enabled,revision,updated_at) VALUES ('person',1,1,1,'${T}');`);
+  sql(p.file,[...Array(80)].map((_,i)=>`INSERT INTO person (id,role_id,contract_version,updated_at) VALUES ('person:tmdb_actor/${2000+i}','tmdb_actor/${2000+i}',1,'${T}');`).join(''));
+  const pendingBefore=rows(p.file,"SELECT COUNT(*) AS n FROM enrichment_signal WHERE kind='person_admitted' AND state='pending'")[0].n;
+  assert.ok(pendingBefore>=80,'the Person inbox is armed');
+  const orderP=[];
+  const upP=upstream({onFilm:id=>{if(!orderP.includes(id))orderP.push(id);}});
+  const handoffP=async()=>({ok:true,present:true,films:[{filmId:'film:tmdb:128',dueAt:'2026-12-05T09:00:00.000Z'}],complete:true,unresolved:0});
+  // Production Workflow steps use handoverAt 1500; fifty Person consumes already fill that slice. This stand-in is tighter so the same starvation is visible on scratch SQLite.
+  const tight={...D.BUDGET,window:3,statements:2500,handoverAt:400,reserve:1000,stepEstimate:150};
+  const firstP=await drain(p,upP,{budget:tight,maxFilms:1,handoff:handoffP});
+  assert.ok(firstP.counts.addressed>=1,'an addressed Film is picked in the same slice');
+  assert.equal(firstP.counts.personErrors,0,'the Person lane was skipped, not failed, while the obligation was due');
+  assert.equal(orderP[0],128,'the Watchlist Film is fetched before the Person inbox and before the earlier-due backlog');
+  assert.ok(upP.calls.some(url=>/movie\/128/.test(url)),'core is fetched in this Workflow step slice, not starved by Person signals');
+  assert.ok(rows(p.file,"SELECT film_id FROM film_metadata WHERE film_id='film:tmdb:128'").length>=1,'usable core is written before Person drain resumes');
+ }
+ // the same Person inbox still runs when no Watchlist obligation is due
+ {
+  const q=world();
+  sql(q.file,tmdbFilm(141));
+  const ql=await lease(q);
+  for(const signal of await S.runnableSignals(q.env,{now:clock(),limit:100}))await S.consumeSignal(q.env,{signal,generation:generationOf(q.file),leaseId:ql,now:clock()});
+  await S.releaseLease(q.env,{leaseId:ql,now:clock()});
+  sql(q.file,`INSERT INTO catalog_enrichment_scope (scope,activated,enabled,revision,updated_at) VALUES ('person',1,1,1,'${T}');`);
+  sql(q.file,[...Array(12)].map((_,i)=>`INSERT INTO person (id,role_id,contract_version,updated_at) VALUES ('person:tmdb_actor/${2100+i}','tmdb_actor/${2100+i}',1,'${T}');`).join(''));
+  const firstQ=await drain(q,upstream(),{maxFilms:1});
+  assert.ok(firstQ.counts.personSignals>=1,'Person signals still consume without an addressed Film');
+ }
 
  // a paused control consumes nothing in the loop
  const pz=world();
