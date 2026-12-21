@@ -156,7 +156,7 @@ assert.deepEqual(rows("SELECT film_id FROM watchlist_film WHERE film_id='film:tm
 assert.deepEqual(rows("SELECT subject_value,object_value,route FROM film_identity_evidence WHERE subject_value='21io'"), [{subject_value: '21io', object_value: '6950', route: 'watchlist_admission'}], 'the proof evidence names the existing movie');
 
 
-// The persisted slot summary (ADR 0207 decision 4b) is the AGGREGATE of every admission step of the run, plus the early facts diagnostic; the Event payload keeps its contract.
+// The persisted slot summary (ADR 0207 decision 4b) is the AGGREGATE of every admission step of the run; AIR-905 retired the early facts diagnostic. The Event payload keeps its contract.
 const summaryOf = key => JSON.parse(rows("SELECT watchlist_summary AS s FROM letterboxd_slot WHERE slot_key='" + key + "'")[0].s);
 {
   const sum = summaryOf(multi.started.slot);
@@ -164,7 +164,7 @@ const summaryOf = key => JSON.parse(rows("SELECT watchlist_summary AS s FROM let
   assert.deepEqual([sum.admission.counts.checked, sum.admission.counts.moved, sum.admission.counts.resolved, sum.admission.counts.transport], [5, 5, 5, 0], 'the counters are summed over both steps, not the first step\'s');
   assert.deepEqual([sum.admission.readback, sum.admission.observation], ['ledger', 'complete'], 'pending and the gauges are the final authoritative read of the ledger');
   assert.deepEqual(JSON.parse(JSON.stringify(sum.admission)), {resolved: 5, pending: 0, terminal: 0, error: null, counts: {moved: 5, checked: 5, transport: 0, notNow: 0, gone: 0, definite: 0, atCap: 0, capRefused: 0, backlogFull: 0, resolved: 5, overdue: 0, overdueUnknown: 0, rowChanged: 0}, steps: 1, stop: 'drained', readback: 'ledger', observation: 'complete'}, 'the exact persisted aggregate of the real five-id slot');
-  assert.deepEqual(sum.facts, {drained: true});
+  assert.equal(sum.facts, null, 'AIR-905: scan_facts retired; the slot summary carries no facts diagnostic');
   const event = JSON.parse(rows("SELECT payload_json AS p FROM letterboxd_slot_event WHERE slot_key='" + multi.started.slot + "' AND type='watchlist'")[0].p);
   assert.ok(!('admission' in event) && !('facts' in event), 'the Event payload is unchanged');
 }

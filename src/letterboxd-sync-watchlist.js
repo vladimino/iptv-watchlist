@@ -126,7 +126,7 @@ export function watchlistPhase({repository, fetchPage, parse, firstUrl, username
       try { committed = await repository.commitScan(ctx, {members: scanned.members, scan: {scanId: ctx.runId + ':watchlist', slotKey: ctx.slotKey, runId: ctx.runId, observedAt: at()}}); }
       catch (error) { return failed('error', String(error?.code || 'commit_failed').slice(0, 60)); }
       // AIR-905 / ADR 0246 G5: S5a (AIR-826) removed the pre-admission `scan_facts` drain. Identity is Film-domain
-      // claims (`diaryLinks` after Stage A open). Retention and the removal hand-over stay after the slot's Event.
+      // claims (`diaryLinks` after Stage A open); a new Watchlist lid with no Personal factKey still takes the LID-first page check. Retention and the removal hand-over stay after the slot's Event.
       const facts = null;
       // Admission of new ids is a separate, bounded, deduplicated step: its failure never undoes the committed snapshot (decision 5).
       let admission = null;

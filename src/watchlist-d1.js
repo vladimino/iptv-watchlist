@@ -514,7 +514,7 @@ export async function publishSnapshot(source,films,scan,ctx={}){
 
  const count=normalized.length,version=pointer.version+1;
  // ADR 0203: the effect set of this promotion is decided by the membership marker READ NOW and re-asserted INSIDE the promotion batch, so a switch that lands between this read and the commit aborts the batch whole
- // (a promotion can never carry the old effect set after the switch, nor the new one before it). An absent marker table (schema below 37) is the legacy three effects with no extra statement.
+ // (a promotion can never carry the old effect set after the switch, nor the new one before it). An absent marker table (schema below 37) is the live effects with no extra statement.
  const marker=await readMembershipAuthority(db);
  if(!marker.ok)return {ok:false,reason:'unavailable'};
  const effectsFor=marker.present&&marker.mode==='sync'?[...EFFECTS,MEMBERSHIP_EFFECT]:EFFECTS;

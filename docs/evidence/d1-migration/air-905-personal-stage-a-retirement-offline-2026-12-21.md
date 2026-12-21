@@ -15,6 +15,7 @@ After Stage A is open at its flip generation:
 - `LetterboxdFacts.diaryLinks` / `resolveAlias` / `knownMovieIds` / `confirmedFilmRating` read Film claims, not `links.json`.
 - `noteConflict` is a no-op; `applyFilmsListScan` returns `retired:true`.
 - New Watchlist promotions enqueue `retention` and `removal_enqueue` (plus `membership` in sync mode). `scan_facts` is not inserted. Leftover pending `scan_facts` complete with `facts:retired:<snapshotId>` and do not call `applyWatchlistScan`. The pre-admission `drainEffects({only:['scan_facts']})` is removed (S5a, AIR-826).
+- Watchlist identity no longer skips a new lid for a missing Personal `factKey` (`src/letterboxd-diary-identity.js`). S5a LID-first page check proceeds without a `scan_facts` link record. Diary still skips when the Personal record is missing.
 
 Kept until AIR-915: lineage, history, retained proofs, Stages B/C, `ratings_domain_authority.generation` compat bump. Physical DROP of `ratings_view` / `ratings_document` and deletion of shared R2 objects is a separate exact owner GO.
 

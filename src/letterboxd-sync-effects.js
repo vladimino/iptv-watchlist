@@ -1,4 +1,4 @@
-// AIR-570 / ADR 0186 decision 1. The three CAUSAL effect writers of a promoted Watchlist snapshot: `scan_facts`, `retention` and `removal_enqueue`. Each is applied by the Letterboxd Sync
+// AIR-570 / ADR 0186 decision 1. The live causal effect writers of a promoted Watchlist snapshot: `retention` and `removal_enqueue`, plus leftover `scan_facts` (AIR-905 retired no-op). Each is applied by the Letterboxd Sync
 // (never by the EPG), idempotent through its own key, and returns a receipt string; `null` means "not applied", which holds the drain (the effect stays pending and is counted).
 // All collaborators are injected: the Watchlist repository (`readSnapshot`, `snapshotIdOfVersion`, `readChanges`), the facts module, the rated-admission retention surface, the removal-queue
 // enqueue, the metadata-cache TMDB lookup and the check that the slot's `watchlist` Event object exists. The Worker supplies the real ones (src/worker.js `letterboxdPorts`).
