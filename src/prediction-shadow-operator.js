@@ -111,7 +111,7 @@ async function inventoryPin(ctx){
  if(observed !== ctx.mappingDigest) return {moved: true, observed};
  const identity = await L.readInventoryIdentity(ctx.legacyDb);
  const sourcePin = L.sourcePinOf(identity, ctx.mappingDigest, ctx.compatibility.pin);
- const pin = {identity, mappingDigest: ctx.mappingDigest, readMappingDigest: ctx.readMappingDigest, comparison: ctx.compatibility.pin};
+ const pin = {identity, mappingDigest: ctx.mappingDigest, readMappingDigest: ctx.readMappingDigest, comparison: ctx.compatibility.pin, mappingStartObserved: true};
  return {identity, sourcePin, pin};
 }
 
