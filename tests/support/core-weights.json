@@ -221,6 +221,8 @@
  "migration-0090-personal-import-chunk-candidates.mjs": 8,
  "d1-migration-window-v88.mjs": 22,
  "d1-migration-window-v89.mjs": 22,
+ "d1-migration-window-v90.mjs": 22,
+ "migration-0091-discovery-replayed-mark.mjs": 8,
  "prediction-shadow-ack-candidate.mjs": 7,
  "event-authority.mjs": 7,
  "events-history-command-deadline.mjs": 2,

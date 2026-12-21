@@ -769,6 +769,14 @@ export const FILES={
   "suite": "core",
   "note": "AIR-913. The shared operator window v89 to v90 for numbered 0090 (empty personal_import_chunk_candidates, assigned, not applied; 0089 must already be applied): pins and reference, status, one apply that leaves the table empty, refusals before any write, atomicity, and a lost response that still landed."
  },
+ "d1-migration-window-v90.mjs": {
+  "suite": "core",
+  "note": "AIR-976. The shared operator window v90 to v91 for numbered 0091 (nullable published_epg_generation.discovery_replayed_at, assigned, not applied; 0090 must already be applied): pins and reference, status, one atomic apply that preserves a populated generation table and writes no mark, refusals before any write, a natural Discovery mark read back after landing, lost-response classification."
+ },
+ "migration-0091-discovery-replayed-mark.mjs": {
+  "suite": "core",
+  "note": "AIR-976. Numbered 0091 nullable published_epg_generation.discovery_replayed_at: staged carrier equality, refusals (wrong predecessor, partial schema, repeat, missing trigger or table), populated v90 preserved with every index and trigger unchanged, the delivered Finds reader on both schemas, no backfill, no downgrade. Assignment is not an apply GO."
+ },
  "events-d1-http-env.mjs": {
   "suite": "core",
   "note": "AIR-948 CI-3: retain. world() is about 31 ms per call on a cached migration; the limited D1 stand-in calls now use the persistent SQLite helper through an explicit limit tuple (36 s to 10 s). Every assertion is unchanged."

@@ -15,6 +15,8 @@ import {migrated,sql} from '../tests/prediction-d1-flow-lib.mjs';
 const hour=3600000,now=Date.now(),from=now-72*hour,to=now+24*hour,SLOTS=7000,FILMS=5000;
 const A='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',B='bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',C='cccccccc-cccc-4ccc-8ccc-cccccccccccc';
 const file=migrated(),q=v=>"'"+String(v).replace(/'/g,"''")+"'";
+// Migration 0091 now adds the column to the real chain. This measurement states the contract on both sides, so it starts from the pre-column schema (v90 shape) and adds the column itself in section 4.
+if(Number(sql(file,"SELECT COUNT(*) AS n FROM pragma_table_info('published_epg_generation') WHERE name='discovery_replayed_at'")[0].n)===1)sql(file,'ALTER TABLE published_epg_generation DROP COLUMN discovery_replayed_at');
 sql(file,`INSERT INTO published_epg_generation (programme_run_id,phase,published_at,payload_sha256,created_at) VALUES (${q(A)},'published','2026-12-20T00:00:00Z','x','2026-12-20T00:00:00Z'),(${q(B)},'published','2026-12-20T15:00:00Z','x','2026-12-20T15:00:00Z')`);
 sql(file,`UPDATE published_epg_authority SET mode='d1',cutover='open',programme_run_id=${q(B)},generation=2,watchlist_generation=2`);
 const address=n=>({channel:n%60,start:from+Math.floor((n*7919)%(96*60))*60000+n});
