@@ -29,6 +29,27 @@ const control=(file,state)=>{
 const record=(file,phase)=>sql(file,`INSERT INTO projection_run (projection,summary_json) VALUES ('catalog_enrichment_run','${JSON.stringify({phase,instance:null,seq:1,wakeAt:null,successor:null,at:iso(T0)})}') ON CONFLICT(projection) DO UPDATE SET summary_json=excluded.summary_json`);
 const episodes=file=>sql(file,'SELECT * FROM catalog_enrichment_episode ORDER BY lower_gen');
 const events=file=>sql(file,'SELECT id,occurred_at,details FROM event_record ORDER BY seq');
+const DIGEST='a'.repeat(64);
+const bulkBusyTicks=(file,{lower,hours,perHour,t0=T0,unitsOf=h=>h+1}={})=>{
+ const rows=[];
+ let gen=lower;
+ for(let h=0;h<hours;h++){
+  const body=JSON.stringify({units:unitsOf(h),steps:1,errors:0,failedStatements:0,bySource:SOURCE,stop:'idle'}).replace(/'/g,"''");
+  for(let t=0;t<perHour;t++){
+   const end=t0+h*HOUR+(t+1)*40000;
+   rows.push(`('t-g${gen}','${iso(end-1000)}','${iso(end)}','finished','${body}',${gen})`);
+   gen++;
+  }
+ }
+ sql(file,`INSERT INTO catalog_enrichment_tick (tick_id,started_at,finished_at,state,counts_json,attempt_gen) VALUES ${rows.join(',')}`);
+ return gen-1;
+};
+const archiveHourWitness=(file,lower,hourKey,seq)=>{
+ const id=E.episodeHourEventId(lower,hourKey);
+ const at=E.hourStartOf(hourKey);
+ const key=String(9999999999999-Date.parse(at)).padStart(13,'0')+'1'+id;
+ sql(file,`INSERT INTO event_record (seq,id,type,origin,origin_rank,occurred_at,published_at,sort_key,gen,rev,rev_digest,details,child_count,source_count) VALUES (${seq},'${id}','catalog_enrichment','archive',0,'${at}','${at}','${key}','${DIGEST}',0,'${DIGEST}','{}',0,0)`);
+};
 const NOW=iso(T0+5*HOUR);
 const throughTicks=(file,env,rows)=>{rows.forEach(([gen,counts,stop,state])=>tick(file,gen,{counts,stop,state}));return env;};
 
@@ -433,7 +454,7 @@ const throughTicks=(file,env,rows)=>{rows.forEach(([gen,counts,stop,state])=>tic
 {
  const src=fs.readFileSync('src/catalog-enrichment-episode-d1.js','utf8');
  const owed=src.split('const OWED_WHERE=')[1].split('export const OWED_EPISODES_QUERY')[0];
- const deliver=src.split('export async function deliverEpisodes')[1].split('export async function closeHourlyEpisodeProgress')[0];
+ const deliver=src.split('export async function deliverEpisodes')[1].split('// ---- hourly progress (ADR 0268)')[0];
  assert.ok(!/FROM\s+event_record/i.test(owed),'OWED_WHERE never anti-joins event_record');
  assert.ok(!/FROM\s+event_record/i.test(deliver),'deliverEpisodes never anti-joins event_record');
  assert.ok(owed.includes('warning_delivered_at IS NULL')&&owed.includes('error_delivered_at IS NULL')&&owed.includes('final_delivered_at IS NULL'),'owed is the NULL delivered marks');
@@ -468,4 +489,92 @@ const throughTicks=(file,env,rows)=>{rows.forEach(([gen,counts,stop,state])=>tic
  const stats=await E.deliverEpisodes(env,{nowMs:T0+6*HOUR});
  assert.deepEqual(stats,{taken:0,delivered:0,failed:0},'a proven zero-work interval owes no final even with no Event');
 }
-console.log('catalog-enrichment-episode-d1: ok, AIR-804 keep');
+// ---- AIR-805 bounded reads: long episode, already-delivered hours, last-hour gap still publishes; IN chunks; payload bound ----
+{
+ const src=fs.readFileSync('src/catalog-enrichment-episode-d1.js','utf8');
+ const ticksQuery=src.split('const HOUR_TICKS_QUERY=')[1].split(';')[0];
+ const hourly=src.split('// ---- hourly progress (ADR 0268)')[1];
+ assert.ok(!/\bLIMIT\b/.test(ticksQuery),'HOUR_TICKS_QUERY has no LIMIT that would drop old unpublished hours');
+ assert.ok(!/finished_at\s*>=/.test(ticksQuery),'HOUR_TICKS_QUERY has no finished_at window that would drop old unpublished hours');
+ assert.ok(/GROUP BY/.test(ticksQuery),'HOUR_TICKS_QUERY is the cheap distinct-hour aggregate');
+ assert.ok(!/NOT EXISTS\s*\(\s*SELECT[\s\S]*FROM\s+event_record/i.test(hourly),'hourly owed work is not an event_record anti-join');
+ assert.ok(/id IN \(/.test(hourly),'existence is bind-limited id IN of derived hour ids');
+ assert.equal(E.EPISODE_HOUR_ID_CHUNK,90);
+ assert.ok(E.EPISODE_HOUR_ID_CHUNK<100,'chunk stays under the D1 bind budget');
+}
+{
+ const file=migratedEpisodeD1();
+ setRun(file,1);
+ await E.openAdmission(run(file),{now:iso(T0)});
+ const lower=2,completed=48,residual=1,perHour=79;
+ const last=bulkBusyTicks(file,{lower,hours:completed+residual,perHour});
+ setRun(file,last);
+ for(let h=0;h<completed-1;h++) archiveHourWitness(file,lower,E.hourKeyOf(iso(T0+h*HOUR)),1000+h);
+ const queries=[];
+ const rowStats={read:0,written:0};
+ const env={DB:d1Standin(file,{onQuery:text=>queries.push(text),rowStats,maxBinds:100})};
+ const stats=await E.closeHourlyEpisodeProgress(env,{nowMs:T0+completed*HOUR});
+ assert.deepEqual([stats.taken,stats.delivered,stats.failed],[1,1,0],'the last-hour gap is reachable; already-published hours do not consume the cap');
+ assert.equal(events(file).filter(e=>e.id.startsWith('ceep-2-hour-')).at(-1).id,'ceep-2-hour-20261208t09');
+ const live=events(file).find(e=>e.id==='ceep-2-hour-20261208t09');
+ assert.equal(JSON.parse(live.details).hour,'20261208t09');
+ assert.equal(JSON.parse(live.details).counts.units,79*48,'body is the last unpublished hour, not a truncated recent window');
+ const ins=queries.filter(text=>/FROM event_record WHERE id IN \(/.test(text));
+ assert.equal(ins.length,1,'48 candidate hours are one bind-limited IN, not 48 sequential seeks');
+ assert.equal((ins[0].match(/ceep-2-hour-/g)||[]).length,completed);
+ const point=queries.filter(text=>/FROM event_record WHERE id=/.test(text)&&!/IN \(/.test(text));
+ assert.equal(point.length,0,'the existence walk is not SELECT id=?');
+ const agg=queries.filter(text=>/AS hour_key/.test(text));
+ assert.equal(agg.length,1);
+ assert.ok(!/\bLIMIT\b/.test(agg[0]));
+ const body=queries.filter(text=>/FROM catalog_enrichment_tick/.test(text)&&/finished_at>=/.test(text));
+ assert.equal(body.length,1,'full tick rows are fetched once, only for hours this invocation will mint');
+ assert.equal((body[0].match(/finished_at>=/g)||[]).length,1);
+ const tickRows=sql(file,"SELECT COUNT(*) AS n FROM catalog_enrichment_tick WHERE attempt_gen>=2")[0].n;
+ assert.equal(tickRows,(completed+residual)*perHour);
+ assert.ok(rowStats.read<tickRows,'the helper does not return every tick row of the open episode');
+}
+{
+ const file=migratedEpisodeD1();const env=run(file);
+ setRun(file,1);await E.openAdmission(env,{now:iso(T0)});
+ const lower=2;
+ bulkBusyTicks(file,{lower,hours:10,perHour:2});
+ setRun(file,2+10*2-1);
+ for(let h=1;h<10;h++) archiveHourWitness(file,lower,E.hourKeyOf(iso(T0+h*HOUR)),2000+h);
+ const start=await E.closeHourlyEpisodeProgress(env,{nowMs:T0+10*HOUR});
+ assert.deepEqual([start.taken,start.delivered],[1,1],'a gap at the start of the candidate list still publishes');
+ assert.ok(events(file).some(e=>e.id==='ceep-2-hour-20261206t10'));
+ assert.equal(JSON.parse(events(file).find(e=>e.id==='ceep-2-hour-20261206t10').details).hour,'20261206t10');
+}
+{
+ const file=migratedEpisodeD1();const env=run(file);
+ setRun(file,1);await E.openAdmission(env,{now:iso(T0)});
+ const lower=2;
+ bulkBusyTicks(file,{lower,hours:10,perHour:2});
+ setRun(file,2+10*2-1);
+ for(let h=0;h<10;h++){if(h===5)continue;archiveHourWitness(file,lower,E.hourKeyOf(iso(T0+h*HOUR)),3000+h);}
+ const mid=await E.closeHourlyEpisodeProgress(env,{nowMs:T0+10*HOUR});
+ assert.deepEqual([mid.taken,mid.delivered],[1,1],'a gap in the middle of already-delivered hours still publishes');
+ assert.ok(events(file).some(e=>e.id==='ceep-2-hour-20261206t15'));
+ assert.equal(JSON.parse(events(file).find(e=>e.id==='ceep-2-hour-20261206t15').details).hour,'20261206t15');
+}
+{
+ const file=migratedEpisodeD1();
+ setRun(file,1);await E.openAdmission(run(file),{now:iso(T0)});
+ const hours=E.EPISODE_HOUR_ID_CHUNK+1;
+ bulkBusyTicks(file,{lower:2,hours,perHour:1});
+ setRun(file,2+hours-1);
+ const queries=[];
+ const env={DB:d1Standin(file,{onQuery:text=>queries.push(text),maxBinds:100})};
+ const burst=await E.closeHourlyEpisodeProgress(env,{nowMs:T0+hours*HOUR});
+ assert.deepEqual([burst.taken,burst.delivered,burst.failed],[8,8,0],'publication cap is still EPISODE_DELIVERY_MAX unpublished hours');
+ assert.equal(events(file).filter(e=>e.id.startsWith('ceep-2-hour-')).length,8);
+ assert.equal(events(file)[0].id,'ceep-2-hour-20261206t10');
+ assert.equal(events(file).at(-1).id,'ceep-2-hour-20261206t17');
+ const ins=queries.filter(text=>/FROM event_record WHERE id IN \(/.test(text));
+ assert.equal(ins.length,Math.ceil(hours/E.EPISODE_HOUR_ID_CHUNK),'existence checks chunk at EPISODE_HOUR_ID_CHUNK');
+ const rest=await E.closeHourlyEpisodeProgress(run(file),{nowMs:T0+hours*HOUR});
+ assert.deepEqual([rest.taken,rest.delivered],[8,8],'the next invocation mints the next eight unpublished hours; old hours were not truncated');
+ assert.equal(events(file).filter(e=>e.id.startsWith('ceep-2-hour-')).length,16);
+}
+console.log('catalog-enrichment-episode-d1: ok, AIR-804 keep, AIR-805 bounded reads');
