@@ -5,7 +5,7 @@
 **Recorded at:** 2026-12-21
 **Approval source:** not documented — this record stays **Proposed** until an explicit, ADR-specific Product Owner decision is recorded on the pull request that carries it. Concept approval of C + C-gap is not final ADR acceptance.
 **Related work:** [AIR-817](https://trello.com/c/Rqg2B3EJ) (D8b); neighbours that stay independent: [AIR-818](https://trello.com/c/FRFgtI1w) (D8c metadata), [AIR-897](https://trello.com/c/vdnOqIlv) (predictions O2/X2), [AIR-711](https://trello.com/c/f4Q3DTBX) (Stage 1 held)
-**Supersedes:** None. It **amends** the D8b credits-retirement criterion of [ADR 0244](0244-universal-film-enrichment-lifecycle-and-receipt-measured-provenance-accounting.md); the required-child set of [ADR 0228](0228-per-film-identity-isolation-in-the-canonical-producer-pass.md) decisions 9 and 11 and [ADR 0266](0266-producer-identity-quarantine-and-same-generation-repair.md) decision 3; the repair-lite plan shape of [ADR 0238](0238-canonical-producer-fast-recovery-on-the-existing-tick-and-unbounded-epoch-identity.md) as qualified by 0266; and the mixed-occupancy reading of the Catalog Enrichment `creditSource` freeze (ADR 0211 / 0219 “source never reopened”) so that stored extras of another namespace are not a write freeze.
+**Supersedes:** None. It **amends** the D8b credits-retirement criterion of [ADR 0244](0244-universal-film-enrichment-lifecycle-and-receipt-measured-provenance-accounting.md); the required-child set of [ADR 0228](0228-per-film-identity-isolation-in-the-canonical-producer-pass.md) decisions 9 and 11 and [ADR 0266](0266-producer-identity-quarantine-and-same-generation-repair.md) decision 3; the repair-lite plan shape of [ADR 0238](0238-canonical-producer-fast-recovery-on-the-existing-tick-and-unbounded-epoch-identity.md) as qualified by 0266; and [ADR 0211](0211-catalog-enrichment-producer.md) decision 2 mixed-occupancy freeze (“both namespaces → no credits written”; source never reopened for extras of another namespace). ADR 0219’s one-namespace **write** rule is unchanged.
 **Superseded by:** None
 
 ## Context
@@ -77,18 +77,17 @@ ADR 0228 decisions 9 and 11 (“every required write (`film_facts`, credits, per
 3. C1 **upserts missing pairs of the chosen source** add-only. Stored pairs of the other namespace remain extras. Nothing is deleted.
 4. Census reporting: mixed occupancy plus **no** current C1 plan of one source stays `typed_gap:credits_other_namespace`. Once C1 holds a current (or resumable) plan of the chosen source, other-namespace pairs are extra counts on that plan, not a write freeze.
 
-This amends the occupancy reading of “the credit source is fixed when credits is first planned and never reopened” only for mixed stored extras. It does not reopen a current single-source plan without an anchor/applicability change.
+This amends [ADR 0211](0211-catalog-enrichment-producer.md) decision 2 occupancy freeze only for mixed stored extras. It does not reopen a current single-source plan without an anchor/applicability change. ADR 0219’s one-namespace write rule stays.
 
 ```mermaid
 flowchart TD
     stored["Stored film_person_credit rows"] --> mix{"Both namespaces present?"}
     mix -->|"no"| choose["Applicable source from anchors"]
-    mix -->|"yes"| vis["typed_gap visible"]
+    mix -->|"yes"| vis["typed_gap visible until one-source plan"]
     vis --> choose
     choose --> plan["C1 expected set of one source"]
     plan --> write["Add-only upsert of missing pairs"]
-    write --> extras["Other-namespace extras kept"]
-    extras --> vis
+    write --> extras["extras on that plan not a freeze"]
 ```
 
 ### 5. No residual class loses a further enrichment path

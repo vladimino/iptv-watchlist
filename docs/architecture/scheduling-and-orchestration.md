@@ -428,12 +428,20 @@ flowchart TD
     snap -->|"systemic-ok snapshot"| create
     repair --> probe["probe live film_identity"]
     probe -->|"none resolved"| idle
-    probe -->|"at least one target"| lite["repair-lite: film_facts and person units;<br/>film_credits not required"]
-    lite --> create
+    probe -->|"at least one target"| create
     hourly["Hourly reconcileProducerChain<br/>same due function, same CAS,<br/>same identity proof helper"] --> rule
 ```
 
-[ADR 0269](../adr/0269-c1-owns-automatic-film-credits-and-epg-credits-child-retires.md) (**Proposed**) would drop `film_credits` from that repair-lite child set at D8b retirement; Person units stay. The ticks, lease and cadence above are unchanged. Current runtime still requires the credits child until that production GO.
+Current repair-lite still applies `film_facts` and dependent person/**credits** (ADR 0266 decision 3). [ADR 0269](../adr/0269-c1-owns-automatic-film-credits-and-epg-credits-child-retires.md) (**Proposed**, not the figure above) would drop `film_credits` from that child set at D8b retirement; Person units stay. Cadence is unchanged.
+
+```mermaid
+flowchart LR
+    repair["repair-lite after D8b GO"] --> facts["film_facts"]
+    repair --> pers["person units"]
+    repair -.->|film_credits not required| cred["film_credits"]
+    classDef proposed fill:#fff3de,stroke:#a56c2b,color:#42300e
+    class repair,cred proposed
+```
 
 The streak is accounted **inside the epoch-creating CAS** (restart adds one without credit; credit needs progress of the same generation and pass; a handoff only resets on credit), so no path skips it and `owner_epoch` is a fencing identity, not a budget. Details and the contract: [Canonical Producer chain and recovery](../adr/0238-canonical-producer-fast-recovery-on-the-existing-tick-and-unbounded-epoch-identity.md) and the [Scheduled Task contract](../reference/scheduled-tasks.md), which is **unchanged** (this path is Worker cron, not a Scheduled Task).
 
