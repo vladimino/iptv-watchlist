@@ -778,6 +778,15 @@ const journalFor=(f,{holder,over={},only=null}={})=>async({key,hash,schema,promp
   let calls=0;const late=await L.loadControlState({db:w.db,resolve,pin:await pinOf(w,MAPPING,()=>++calls>1?'moved-late':MAPPING)});assert.ok(late.accounting.problems.includes('mapping_moved'),'re-read at the end');
   const startThrow=await L.loadControlState({db:w.db,resolve,pin:await pinOf(w,MAPPING,()=>{throw new Error('mapping remint failed');})});
   assert.deepEqual(startThrow.accounting.problems,['mapping_read_failed']);assert.equal(startThrow.retry,null);assert.equal(startThrow.recovery,null);assert.ok(!startThrow.accounting.problems.includes('mapping_moved'));
+  // a successful inventory pin already reminted: skip the control-start remint, keep the close remint
+  let skipCalls=0;const skippedStart=await L.loadControlState({db:w.db,resolve,pin:{...(await pinOf(w,MAPPING,()=>{skipCalls++;return MAPPING;})),mappingStartObserved:true}});
+  assert.equal(skipCalls,1,'close remint only');assert.ok(skippedStart.retry&&skippedStart.retry.mapped.length>0,'start skip still reads control');
+  let bothCalls=0;await L.loadControlState({db:w.db,resolve,pin:await pinOf(w,MAPPING,()=>{bothCalls++;return MAPPING;})});
+  assert.equal(bothCalls,2,'start and close remints without the pin observation');
+  const skipThenCloseThrow=await L.loadControlState({db:w.db,resolve,pin:{...(await pinOf(w,MAPPING,()=>{throw new Error('mapping remint failed');})),mappingStartObserved:true}});
+  assert.ok(skipThenCloseThrow.accounting.problems.includes('mapping_read_failed'),'close remint throw after skipped start');
+  assert.ok(skipThenCloseThrow.retry&&skipThenCloseThrow.retry.withdrawn==='mapping_read_failed','control was read then withdrawn');
+  assert.equal(skipThenCloseThrow.retry.mapped.length,0);
   // P1.4c: a failed CLOSING observation withdraws every certified mapping (raw facts stay for diagnosis); the inventory and the mapping validity are distinct
   const clean=await L.loadControlState({db:w.db,resolve,pin});assert.ok(clean.retry.mapped.length>0&&clean.recovery.intents.mapped.length>0,'the unmoved read certifies mappings');
   assert.equal(late.retry.mapped.length,0);assert.equal(late.retry.mappingResolved,false);assert.equal(late.retry.complete,false);assert.equal(late.retry.withdrawn,'mapping_moved');assert.ok(late.retry.facts.length>0,'raw facts stay');assert.ok(late.retry.withdrawnMapped.length>0);
