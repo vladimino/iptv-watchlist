@@ -229,21 +229,12 @@ export async function processFilm(env,{filmId,leaseId,generation,now,tools,fetch
  const choice=Plan.creditSource(context.credits.map(item=>item.person_id),applicable,{publishedSource});
  let gapSettled=0;
  if(choice.source&&(!onlyParts||onlyParts.includes('credits'))){
-  const occupancy=[...byKey.values()].filter(row=>row.part==='credits'&&row.status==='complete_with_gaps'&&row.reason==='credits_other_namespace'&&applicable.includes(row.source));
+  const occupancy=[...byKey.values()].filter(row=>row.part==='credits'&&row.source===choice.source&&row.status==='complete_with_gaps'&&row.reason==='credits_other_namespace');
   for(const row of occupancy){
-   const next=row.source===choice.source
-    ?{...row,status:'due',reason:null,gaps:null,failures:0,transportStreak:0,pendingSince:null,retryAt:null,dueSince:now}
-    :{...row,status:'not_applicable',reason:'other_credit_source',retryAt:null};
+   const next={...row,status:'due',reason:null,gaps:null,failures:0,transportStreak:0,pendingSince:null,retryAt:null,dueSince:now};
    await putRow(env,ctx,next,{expectEpoch:row.refreshEpoch});byKey.set(key(row),next);
   }
   if(occupancy.length)dueRows=dueNow();
-  // the other credit source is typed before any fetch: a due sibling must not become an upstream request (ADR 0269 Decision 4, one-namespace write)
-  const other=[...byKey.values()].filter(row=>row.part==='credits'&&row.source!==choice.source&&['due','deferred_repair'].includes(row.status));
-  for(const row of other){
-   const next={...row,status:'not_applicable',reason:'other_credit_source',retryAt:null};
-   await putRow(env,ctx,next,{expectEpoch:row.refreshEpoch});byKey.set(key(row),next);
-  }
-  if(other.length)dueRows=dueNow();
  }
  {
   const actionable=dueRows.filter(row=>row.part==='credits');
@@ -269,14 +260,23 @@ export async function processFilm(env,{filmId,leaseId,generation,now,tools,fetch
  }
  report.gapSettled=gapSettled;
  const resumeRows=dueRows.filter(row=>row.part==='credits'&&plans[row.source]&&plans[row.source].rows.includes(row));
- const toFetch=[...new Set(dueRows.filter(row=>!resumeRows.includes(row)).map(row=>row.source))];
+ const otherCreditRow=item=>item.part==='credits'&&choice.source&&item.source!==choice.source&&(['due','deferred_repair'].includes(item.status)||(item.status==='complete_with_gaps'&&item.reason==='credits_other_namespace'));
+ const typeOtherCreditSource=async()=>{
+  if(!(choice.source&&(!onlyParts||onlyParts.includes('credits'))))return;
+  for(const row of [...byKey.values()].filter(otherCreditRow))await putRow(env,ctx,{...row,status:'not_applicable',reason:'other_credit_source',retryAt:null},{expectEpoch:row.refreshEpoch});
+ };
+ // ADR 0269 Decision 4: a due credits sibling of the non-chosen source must not become an upstream request. Leave the row due until typeOtherCreditSource, which is epoch- and identity-fenced (after fetch, or on idle when nothing is fetched).
+ const toFetch=[...new Set(dueRows.filter(row=>!resumeRows.includes(row)&&!(choice.source&&row.part==='credits'&&row.source!==choice.source)).map(row=>row.source))];
  // A recorded Letterboxd agreement is required for credits writes. A published plan must not skip that check: without a fetch the gate stays closed, pending_since is never set, and the due credits rows remain immediately runnable.
  const agreementNeeded=!!context.anchors.letterboxd&&known.agreedAnchorDigest!==digest;
  if(agreementNeeded&&dueRows.some(row=>row.part==='credits')){
   const lbBackoff=[...byKey.values()].some(row=>row.source==='letterboxd'&&row.part!=='film'&&row.retryAt&&row.retryAt>now);
   if(!lbBackoff&&!toFetch.includes('letterboxd'))toFetch.push('letterboxd');
  }
- if(!toFetch.length&&!resumeRows.length)return {state:'idle',gapSettled};
+ if(!toFetch.length&&!resumeRows.length){
+  await typeOtherCreditSource();
+  return {state:'idle',gapSettled};
+ }
  // waiting for a progressing publication: recheck the hold before any upstream request, so the wait repeats no probe
  if(toFetch.length&&(known.writeWaitSince||budget?.holdSuspected)&&budget&&typeof budget.writesHeld==='function'&&await budget.writesHeld())return partial(report,'held');
  report.fetched=[...toFetch];
@@ -546,7 +546,7 @@ export async function processFilm(env,{filmId,leaseId,generation,now,tools,fetch
   const row=source&&rowOf('credits',source);
   if(row&&['due','deferred_repair'].includes(row.status))await putRow(env,ctx,{...Plan.afterOutcome(row,{type:'repairable',signature:'unreadable_credits',responseDigest:await sha({source,reason:'unreadable_credits'})},now),reason:'unreadable_credits'},{expectEpoch:row.refreshEpoch});}
  // the credit source is fixed by the first plan and never reopened for another source: the other applicable sources have no credits to give
- if(choice.source&&(!onlyParts||onlyParts.includes('credits')))for(const row of [...byKey.values()].filter(item=>item.part==='credits'&&item.source!==choice.source&&['due','deferred_repair'].includes(item.status)))await putRow(env,ctx,{...row,status:'not_applicable',reason:'other_credit_source',retryAt:null},{expectEpoch:row.refreshEpoch});
+ await typeOtherCreditSource();
  if(creditsDue&&choice.source){
   // The expected set comes from a FRESH complete response, or - when persisted chunk rows already hold it - from D1 alone (a resume makes no upstream request).
   const fresh=answers[choice.source]?.status==='ok'&&answers[choice.source].credits.status==='ok'?answers[choice.source].credits.items:null;
