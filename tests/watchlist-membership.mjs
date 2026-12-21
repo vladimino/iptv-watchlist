@@ -60,7 +60,7 @@ const drainOne=async(made,writer)=>{const {next,receipt}=await runMembership(mad
  {
   const old={env:{DB:d1Standin(v36)}};
   await Watchlist.publishSnapshot(old.env,list(1,2),{scanId:'s0',observedAt:T,runId:'r0',slotKey:'x'},{now:NOW});
-  assert.deepEqual(rows(v36,'SELECT effect FROM watchlist_effect ORDER BY effect').map(r=>r.effect),['removal_enqueue','retention','scan_facts'],'schema 36 publishes exactly three effects, without any marker');
+  assert.deepEqual(rows(v36,'SELECT effect FROM watchlist_effect ORDER BY effect').map(r=>r.effect),['removal_enqueue','retention'],'schema 36 with the G5 publisher: live effects only, without any marker');
   const first=(await Watchlist.pendingEffects(old.env)).effects[0];
   assert.equal((await Watchlist.completeEffect(old.env,{snapshotId:first.snapshotId,effect:first.effect,receipt:'kept'},{now:NOW})).ok,true);
   const before=rows(v36,'SELECT * FROM watchlist_effect ORDER BY effect');
@@ -80,7 +80,7 @@ const drainOne=async(made,writer)=>{const {next,receipt}=await runMembership(mad
  await publish(made,list(1));
  const firstEffect=(await Watchlist.pendingEffects(made.env)).effects[0];
  assert.equal((await Watchlist.completeEffect(made.env,{snapshotId:firstEffect.snapshotId,effect:firstEffect.effect,receipt:'r'},{now:NOW,guards:[GUARD]})).ok,true);
- refuses(made.file,"UPDATE watchlist_effect SET status='pending',done_at=NULL WHERE effect='scan_facts'",/watchlist_effect_regress|CHECK/);
+ refuses(made.file,"UPDATE watchlist_effect SET status='pending',done_at=NULL WHERE effect='retention'",/watchlist_effect_regress|CHECK/);
  sqlite(made.file,"INSERT INTO film (id,contract_version,original_title,updated_at) VALUES ('film:z',1,'z','"+T+"');INSERT INTO watchlist_film_fence (film_id,version,member,updated_at) VALUES ('film:z',3,1,'"+T+"');");
  refuses(made.file,"UPDATE watchlist_film_fence SET version=2 WHERE film_id='film:z'",/watchlist_film_fence_regress/);
 }
@@ -89,14 +89,14 @@ const drainOne=async(made,writer)=>{const {next,receipt}=await runMembership(mad
 {
  const legacy=open('producer');
  await publish(legacy,list(1,2));
- assert.deepEqual(effectsOf(legacy.file),['1:removal_enqueue:pending','1:retention:pending','1:scan_facts:pending'],'producer mode: the legacy three effects and no membership effect');
+ assert.deepEqual(effectsOf(legacy.file),['1:removal_enqueue:pending','1:retention:pending'],'producer mode: the live two effects and no membership effect');
  const sync=open('sync');
  await publish(sync,list(1,2));
- assert.deepEqual(effectsOf(sync.file),['1:membership:pending','1:removal_enqueue:pending','1:retention:pending','1:scan_facts:pending'],'sync mode: four effects');
- // order: membership is last; it cannot complete before the three
+ assert.deepEqual(effectsOf(sync.file),['1:membership:pending','1:removal_enqueue:pending','1:retention:pending'],'sync mode: three live effects');
+ // order: membership is last; it cannot complete before the live pair
  const snapshotId=rows(sync.file,'SELECT snapshot_id FROM watchlist_snapshot')[0].snapshot_id;
  assert.deepEqual((await Watchlist.completeEffect(sync.env,{snapshotId,effect:'membership',receipt:'x'},{now:NOW,guards:[GUARD]})),{ok:false,reason:'out_of_order'});
- assert.deepEqual((await Watchlist.pendingEffects(sync.env)).effects.map(item=>item.effect),['scan_facts','retention','removal_enqueue','membership'],'drain order');
+ assert.deepEqual((await Watchlist.pendingEffects(sync.env)).effects.map(item=>item.effect),['retention','removal_enqueue','membership'],'drain order');
  // the switch lands between the promotion's marker read and its batch: the batch is refused whole
  const raced=open('producer',{onBatch:async statements=>{if(statements.some(item=>/INSERT INTO watchlist_snapshot/.test(item.text)))sqlite(raced.file,"UPDATE watchlist_membership_authority SET mode='sync',generation=1 WHERE id=1;");}});
  const out=await Watchlist.publishSnapshot(raced.env,list(1),{scanId:'race',observedAt:T,runId:'rr',slotKey:'x'},{now:NOW});
@@ -113,7 +113,7 @@ const drainOne=async(made,writer)=>{const {next,receipt}=await runMembership(mad
  assert.deepEqual(await Watchlist.activateMembershipSync(made.env,{expectedGeneration:0,version:1,now:NOW},{guards:[GUARD]}),{ok:false,reason:'conflict'},'refused without a baseline proof');
  assert.deepEqual(await Watchlist.recordMembershipBaseline(made.env,{version:1,now:NOW},{guards:[GUARD]}),{ok:false,reason:'conflict'},'refused while the effects of the version are not drained');
  await completeLegacy(made);
- for(const effect of ['scan_facts','retention','removal_enqueue']){const todo=await Watchlist.pendingEffects(made.env);assert.equal(todo.effects.length>0,false,'all three completed by completeLegacy: '+effect);break;}
+ for(const effect of ['retention','removal_enqueue']){const todo=await Watchlist.pendingEffects(made.env);assert.equal(todo.effects.length>0,false,'live effects completed by completeLegacy: '+effect);break;}
  assert.equal(current(made.file).effects_drained_version,1);
  assert.deepEqual(await Watchlist.recordMembershipBaseline(made.env,{version:2,now:NOW},{guards:[GUARD]}),{ok:false,reason:'conflict'},'a baseline names the exact current version');
  assert.deepEqual(await Watchlist.recordMembershipBaseline(made.env,{version:1,now:NOW},{guards:[GUARD]}),{ok:true});
@@ -495,12 +495,12 @@ const drainOne=async(made,writer)=>{const {next,receipt}=await runMembership(mad
  executed.length=0;
  const first=await phase.run(slot(1));
  assert.equal(first.outcome,'committed');assert.equal(first.removedCount,1001);assert.equal(first.addedCount,40);assert.equal(first.removed.length,1001,'the slot Event keeps every removed film');
- // AIR-697: the facts of the new snapshot are applied inside the phase, before admission; nothing else is (retention and the removal hand-over wait for the slot Event)
- assert.deepEqual(executed,['scan_facts'],'only scan_facts ran inside the phase');
+ // AIR-905: no pre-admission scan_facts; retention and the removal hand-over wait for the slot Event
+ assert.deepEqual(executed,[],'no causal effect ran inside the phase');
  executed.length=0;
  const drained=await phase.afterRecorded(slot(1));
  assert.deepEqual(drained,{drained:true},'the post-commit drain completes the whole version, zero faults');
- assert.deepEqual(executed,['retention','removal_enqueue','membership'],'the rest of the version after the Event: scan_facts already ran in the phase, the membership effect adds exactly one call per version to the eight-call allowance');
+ assert.deepEqual(executed,['retention','removal_enqueue','membership'],'the live effects of the version after the Event; the membership effect adds exactly one call per version to the eight-call allowance');
  assert.equal(current(made.file).effects_drained_version,current(made.file).version);
  // the NEXT natural slot is not starved: its pre-scan drain is complete, the scan runs and nothing changed
  const second=await phase.run(slot(2));

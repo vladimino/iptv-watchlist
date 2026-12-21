@@ -489,7 +489,7 @@ const wrap=(env,mutate)=>({prepare:sql=>env.db.prepare(sql),batch:async statemen
  await injected('the marker is released',"UPDATE watchlist_authority SET writes='open'");
  await injected('the marker is reverted',"UPDATE watchlist_authority SET mode='epg'");
  await injected('the publication is uncertified',"UPDATE published_epg_authority SET finalized_run_id=NULL");
- await injected('a causal effect reopens',"DROP TRIGGER watchlist_effect_monotonic;UPDATE watchlist_effect SET status='pending', receipt=NULL, done_at=NULL WHERE snapshot_id='snap-2' AND effect='scan_facts'");
+ await injected('a causal effect reopens',"DROP TRIGGER watchlist_effect_monotonic;UPDATE watchlist_effect SET status='pending', receipt=NULL, done_at=NULL WHERE snapshot_id='snap-2' AND effect='retention'");
  // ---- P2: a failure after successful staging is not "no writes"; a failure of the first batch is
  {
   const {e,snap2}=await setup();await run(e,'hold-rollback',{generation:2,...snap2});

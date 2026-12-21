@@ -408,15 +408,16 @@ export async function readSealedDocumentAt(env,programmeRunId,kind,generation){
 // channel-scoped window shows (a ready archive outranks a repeat), not “has a show in that half
 // of the window”. D1 returns the page of film_ids; identity SEARCH of those ids is a later
 // statement. `findsTitleSuppressor` is the only post-LIMIT uniqueness step. Cross-domain reads of
-// `prediction_pointer` / `discovery_admission` / `ratings_view` / `film_external_id` /
+// `prediction_pointer` / `discovery_admission` / `ratings_view` / `personal_fact` / `film_external_id` /
 // `watchlist_member` do not change those domains' authority. The GET does not dump the Watchlist
 // snapshot or the published watchlist JSON. Membership is indexed EXISTS before LIMIT:
 // generation `published_epg_member` by `film_id` and by trusted lid↔TMDB claims (ADR 0142 d4:
 // members are Watchlist lids, discovery shows are `tmdb_<n>`); current snapshot
 // (`watchlist_current` ⋈ `watchlist_member.lid`) through the same claims when the Watchlist
-// marker is `d1` (ADR 0186, not a `readCurrent` dump); `ratings_view` consumed/watchlist facts
-// as a PK lookup on the show `film_id` plus an indexed lid EXISTS (trusted TMDB claim of that
-// show, then `ratings_view.alias_id=lid.value`). Never `FROM ratings_view` with
+// marker is `d1` (ADR 0186, not a `readCurrent` dump); consumed facts as a PK lookup on the show
+// `film_id` plus an indexed claim EXISTS. Until Stage A is open that is `ratings_view`
+// (watched / rating / watchlist). AIR-905 (G5) switches to `personal_fact` (watched=1 or a
+// known rating; membership is the Watchlist EXISTS, not a Personal watchlist flag). Never `FROM ratings_view` with
 // `alias_id=s.film_id OR EXISTS (...)`: that nested-loop scan of every fact row per window show
 // is the live wrap of a D1 ~30s timeout as `published_epg_unavailable` after `pinWatchlistForFinds`
 // (Worker 1552 / #1766).
@@ -435,6 +436,16 @@ const FINDS_GENERATION_MEMBER=" AND s.film_id NOT IN (SELECT film_id FROM publis
 const FINDS_CURRENT_MEMBER=" AND NOT EXISTS (SELECT 1 FROM watchlist_authority a JOIN watchlist_current c ON c.id=1 AND a.id=1 AND a.mode='d1' JOIN film_external_id tmdb ON "+FINDS_TMDB_CLAIM+" JOIN film_external_id lid ON "+FINDS_LID_ON_TMDB+" JOIN watchlist_member w ON w.snapshot_id=c.snapshot_id AND w.lid=lid.value)";
 const FINDS_FACT="(r.watched=1 OR r.actual_rating IS NOT NULL OR r.watchlist IS NOT NULL)";
 const FINDS_CONSUMED=" AND NOT EXISTS (SELECT 1 FROM ratings_view r WHERE r.alias_id=s.film_id AND "+FINDS_FACT+") AND NOT EXISTS (SELECT 1 FROM film_external_id tmdb JOIN film_external_id lid ON "+FINDS_LID_ON_TMDB+" JOIN ratings_view r ON r.alias_id=lid.value AND "+FINDS_FACT+" WHERE "+FINDS_TMDB_CLAIM+")";
+const FINDS_PERSONAL_CONSUMED="((pf.kind='watched' AND CAST(pf.value AS INTEGER)=1) OR (pf.kind='rating' AND pf.value IS NOT NULL))";
+const FINDS_CONSUMED_PERSONAL=" AND NOT EXISTS (SELECT 1 FROM personal_fact pf WHERE pf.film_id=s.film_id AND "+FINDS_PERSONAL_CONSUMED+") AND NOT EXISTS (SELECT 1 FROM film_external_id tmdb JOIN personal_fact pf ON pf.film_id=tmdb.film_id AND "+FINDS_PERSONAL_CONSUMED+" WHERE "+FINDS_TMDB_CLAIM+")";
+async function stageAFactsOpen(env){
+ const db=database(env);
+ if(!db)return false;
+ try{
+  const row=await one(db,"SELECT state,generation,flip_generation AS flip FROM personal_stage WHERE stage='A'");
+  return !!(row&&row.flip!=null&&row.state==='open'&&Number(row.generation)===Number(row.flip));
+ }catch{return false;}
+}
 function findsAdmissionJsonEach(field,params,needles){
  params.push(JSON.stringify(needles));
  return ` AND EXISTS (SELECT 1 FROM discovery_admission a, json_each(CASE WHEN json_valid(a.payload_json) AND json_type(a.payload_json,'$.${field}')='array' THEN json_extract(a.payload_json,'$.${field}') ELSE '[]' END) p, json_each(?) n WHERE a.state='current' AND a.film_id=s.film_id AND (trim(IFNULL(json_extract(p.value,'$.id'),CAST(p.value AS TEXT)))=n.value OR trim(IFNULL(json_extract(p.value,'$.id'),CAST(p.value AS TEXT)))='person:'||n.value OR 'person:'||trim(IFNULL(json_extract(p.value,'$.id'),CAST(p.value AS TEXT)))=n.value OR trim(CAST(p.value AS TEXT))=n.value))`;
@@ -451,12 +462,13 @@ export function findsPageQuery(input={}){
  const period=input.period==='archive'||input.period==='soon'?input.period:'all';
  const lastChanceOnly=input.lastChanceOnly===true;
  const filmId=input.predictionAuthority==='film_id';
+ const consumed=input.personalFacts===true?FINDS_CONSUMED_PERSONAL:FINDS_CONSUMED;
  const carry=typeof input.carryRunId==='string'&&input.carryRunId&&input.carryRunId!==programmeRunId?input.carryRunId:null;
  const head=carry?effectiveRows('s'):'s.programme_run_id=?',lead=carry?effectiveParams(programmeRunId,carry):[programmeRunId];
  const params=filmId?[...lead,from,to,programmeRunId,programmeRunId]:[...lead,from,to,programmeRunId,programmeRunId,minRating,minProbability];
  const floor=filmId
-  ?"WHERE "+head+" AND s.start_ms>? AND s.start_ms<? AND s.basis='discovery'"+FINDS_GENERATION_MEMBER+FINDS_CURRENT_MEMBER+FINDS_CONSUMED
-  :"JOIN prediction_pointer p ON p.film_id=s.film_id WHERE "+head+" AND s.start_ms>? AND s.start_ms<? AND s.basis='discovery'"+FINDS_GENERATION_MEMBER+FINDS_CURRENT_MEMBER+FINDS_CONSUMED+" AND p.predicted_rating>=? AND CAST(json_extract(p.display_json,'$.probability4Plus') AS REAL)>=? AND IFNULL(json_extract(p.display_json,'$.confidence'),'') NOT IN ('','low') AND json_extract(p.display_json,'$.stale') IS NOT 1";
+  ?"WHERE "+head+" AND s.start_ms>? AND s.start_ms<? AND s.basis='discovery'"+FINDS_GENERATION_MEMBER+FINDS_CURRENT_MEMBER+consumed
+  :"JOIN prediction_pointer p ON p.film_id=s.film_id WHERE "+head+" AND s.start_ms>? AND s.start_ms<? AND s.basis='discovery'"+FINDS_GENERATION_MEMBER+FINDS_CURRENT_MEMBER+consumed+" AND p.predicted_rating>=? AND CAST(json_extract(p.display_json,'$.probability4Plus') AS REAL)>=? AND IFNULL(json_extract(p.display_json,'$.confidence'),'') NOT IN ('','low') AND json_extract(p.display_json,'$.stale') IS NOT 1";
  // The legacy page also selects its two sort keys, so the combined statement of `readFindsPage` can order the page Films itself.
  const keys=!filmId?", MAX(p.predicted_rating) AS k1, MAX(CAST(json_extract(p.display_json,'$.probability4Plus') AS REAL)) AS k2":'';
  let sql=`SELECT s.film_id AS film_id${keys} FROM published_epg_show s INDEXED BY published_epg_show_by_generation ${floor}`;
@@ -500,7 +512,8 @@ export async function readFindsPage(env,input){
  const opened=await currentGeneration(env);
  if(!opened||opened.programmeRunId!==programmeRunId||opened.generation!==generation)throw failed('published_epg_fence');
  const carry=await resolveCarryOver(env,programmeRunId);
- const query=findsPageQuery({...input,carryRunId:carry});
+ const personalFacts=input?.personalFacts===true||await stageAFactsOpen(env);
+ const query=findsPageQuery({...input,carryRunId:carry,personalFacts});
  let rows,shows=[];
  try{
   const combined=findsCombined(query,{...input,programmeRunId});

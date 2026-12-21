@@ -73,6 +73,22 @@ async function sliceFenceStatements(db,stage){
  if(!present.length)return [];
  return [sliceFenceStatement(stage)];
 }
+// AIR-905 / ADR 0246 G5: leftover `ratings_view` readers and the projection writer succeed until this
+// predicate. After Stage A is open at its flip generation they skip the table; I2 / `personal_fact` serve.
+async function stageAOpen(db){
+ if(!db)return false;
+ try{
+  const present=await many(db,"SELECT name FROM sqlite_master WHERE type='table' AND name='personal_stage'");
+  if(!present.length)return false;
+  const row=await one(db,"SELECT state,generation,flip_generation AS flip FROM personal_stage WHERE stage='A'");
+  return !!(row&&row.flip!=null&&row.state==='open'&&Number(row.generation)===Number(row.flip));
+ }catch{return false;}
+}
+function stripPersonalFields(item){
+ const copy=item&&typeof item==='object'&&!Array.isArray(item)?{...item}:{};
+ delete copy.actualRating;delete copy.watched;delete copy.watchlist;
+ return copy;
+}
 
 
 export function ratingsMutableKey(key){
@@ -456,6 +472,7 @@ async function viewWrites(db,records){
 export async function projectView(env,records,{extra=[]}={}){
  const gate=await requireOpen(env,'d1');
  if(!gate.open)return {owned:false,changed:0};
+ if(await stageAOpen(gate.db))return {owned:true,changed:0};
  const statements=await viewWrites(gate.db,records);
  if(!statements.length)return {owned:true,changed:0};
  const slice=await sliceFenceStatements(gate.db,'A');
@@ -501,11 +518,45 @@ function applyRatingsViewRow(item,row){
  else delete next.actualRating;
  return next;
 }
+const PERSONAL_FACT_IDS_SQL="SELECT DISTINCT film_id FROM personal_fact WHERE film_id>? AND ((kind='watched' AND CAST(value AS INTEGER)=1) OR (kind='rating' AND value IS NOT NULL)) ORDER BY film_id LIMIT ?";
+async function overlayFactViewFromPersonal(db,index){
+ const next={...(index&&typeof index==='object'&&!Array.isArray(index)?index:{})};
+ let after='',total=0;
+ for(;;){
+  const page=await many(db,PERSONAL_FACT_IDS_SQL,[after,RATINGS_OVERLAY_PAGE]);
+  total+=page.length;
+  if(total>RATINGS_OVERLAY_ROWS)throw failed('ratings_domain_unavailable');
+  if(!page.length)return next;
+  const ids=page.map(row=>row.film_id);
+  const facts=await many(db,'SELECT film_id, kind, value FROM personal_fact WHERE film_id IN ('+ids.map(()=>'?').join(',')+') AND kind IN (\'watched\',\'rating\')',[...ids]);
+  const claims=await many(db,"SELECT film_id, scheme, value FROM film_external_id WHERE trusted=1 AND conflicting=0 AND scheme IN ('tmdb','letterboxd') AND film_id IN ("+ids.map(()=>'?').join(',')+")",[...ids]);
+  const byFilm=new Map();
+  for(const row of facts){
+   const item=byFilm.get(row.film_id)||{watched:undefined,actualRating:undefined};
+   if(row.kind==='watched'&&(Number(row.value)===1||Number(row.value)===0))item.watched=Number(row.value)===1;
+   if(row.kind==='rating'&&row.value!=null)item.actualRating=Number(row.value);
+   byFilm.set(row.film_id,item);
+  }
+  for(const claim of claims){
+   const item=byFilm.get(claim.film_id);
+   if(!item)continue;
+   const alias=claim.scheme==='tmdb'?'tmdb_'+claim.value:claim.value;
+   const copy={...(next[alias]||{})};
+   if(item.watched===true||item.watched===false)copy.watched=item.watched;else delete copy.watched;
+   if(item.actualRating!=null)copy.actualRating=item.actualRating;else delete copy.actualRating;
+   delete copy.watchlist;
+   next[alias]=copy;
+  }
+  if(page.length<RATINGS_OVERLAY_PAGE)return next;
+  after=page[page.length-1].film_id;
+ }
+}
 export async function overlayFactView(env,index){
  const db=database(env);
  const authority=await readRatingsAuthority(db,env);
  if(authority.tables&&!authority.ready)throw failed('ratings_domain_not_authoritative');
  if(!authority.ready)return index;
+ if(await stageAOpen(db))return overlayFactViewFromPersonal(db,index);
  const rows=await overlayFactRows(db);
  const next={...(index&&typeof index==='object'&&!Array.isArray(index)?index:{})};
  for(const row of rows)next[row.alias_id]=applyRatingsViewRow(next[row.alias_id],row);
@@ -515,6 +566,7 @@ export async function overlayFactView(env,index){
 // with another `fact_key` or a stale value is NOT complete. Read only; the repair, when needed, is the existing projection (`projectView`) under the caller's guards.
 export async function viewComplete(env,records){
  const db=database(env);
+ if(await stageAOpen(db))return true;
  return (await viewWrites(db,records)).length===0;
 }
 
@@ -524,14 +576,11 @@ export async function overlayView(env,index){
  // ADR 0162: a held cutover refuses instead of serving the R2 view index's facts; only the uninstalled local domain keeps them.
  if(authority.tables&&!authority.ready)throw failed('ratings_domain_not_authoritative');
  if(!authority.ready)return index;
- const rows=await overlayViewRows(db);
  const base=index&&typeof index==='object'&&!Array.isArray(index)?index:{};
  const next={};
- for(const [id,item] of Object.entries(base)){
-  const copy=item&&typeof item==='object'&&!Array.isArray(item)?{...item}:{};
-  delete copy.actualRating;delete copy.watched;delete copy.watchlist;
-  next[id]=copy;
- }
+ for(const [id,item] of Object.entries(base))next[id]=stripPersonalFields(item);
+ if(await stageAOpen(db))return next;
+ const rows=await overlayViewRows(db);
  for(const row of rows){
   const item={...(next[row.alias_id]||{})};
   if(row.watched===0||row.watched===1||row.watched==='0'||row.watched==='1')item.watched=Number(row.watched)===1;
@@ -555,11 +604,12 @@ export async function viewItems(env,ids,base){
  if(!authority.ready)return base;
  const list=[...new Set(ids)].filter(id=>typeof id==='string'&&id);
  if(!list.length)return base;
+ const next={...(base||{})};
+ for(const id of list)next[id]=stripPersonalFields(next[id]);
+ if(await stageAOpen(db))return next;
  let rows;
  try{rows=await many(db,'SELECT alias_id, watched, actual_rating, watchlist, rating_known FROM ratings_view WHERE alias_id IN ('+list.map(()=>'?').join(',')+')',list);}
  catch(error){throw failed('ratings_domain_unavailable',error);}
- const next={...(base||{})};
- for(const id of list){const copy=next[id]&&typeof next[id]==='object'&&!Array.isArray(next[id])?{...next[id]}:{};delete copy.actualRating;delete copy.watched;delete copy.watchlist;next[id]=copy;}
  for(const row of rows){
   const item=next[row.alias_id];
   if(row.watched===0||row.watched===1||row.watched==='0'||row.watched==='1')item.watched=Number(row.watched)===1;

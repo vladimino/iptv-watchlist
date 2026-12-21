@@ -9,20 +9,15 @@ export function effectWriters(deps) {
   const {repository, facts, retention, removal, tmdbOf, removalRef, fenceEnv = env => env} = deps;
   // Every authoritative write below goes through the Letterboxd epoch-fenced env (see `fencedEnv`); reads keep the plain env.
   const writeEnv = ctx => fenceEnv(ctx.env, ctx.epoch);
-  // The TMDB ids only enrich: a cache outage must not hold the facts (identity stays a Film fact, the facts module links by Letterboxd id), but it does hold retention, which needs them.
-  const tmdbForFacts = (env, lids) => tmdbOf(env, lids).catch(() => new Map());
   const snapshotOf = async (ctx, effect) => {
     const read = await repository.readSnapshot(ctx.env, effect.snapshotId);
     return read.ok ? read.snapshot : null;
   };
   return {
-    // The facts of the scan: one observation of every listed film (ADR 0024), keyed by the scan id of the snapshot so a replay is the same scan.
+    // AIR-905 / ADR 0246 G5: leftover pending `scan_facts` complete without a Personal write. New promotions
+    // no longer enqueue the effect (S5a AIR-826). The retired writer does not call the facts module.
     async scan_facts(ctx, effect) {
-      const snapshot = await snapshotOf(ctx, effect);
-      if (!snapshot) return null;
-      const tmdb = await tmdbForFacts(ctx.env, snapshot.films.map(film => film.lid));
-      await facts.applyWatchlistScan(writeEnv(ctx), {scanId: snapshot.scanId, observedAt: snapshot.observedAt, films: snapshot.films.map(film => ({id: film.lid, tmdbId: tmdb.get(film.lid) ?? null}))});
-      return 'facts:' + snapshot.scanId;
+      return 'facts:retired:' + String(effect?.snapshotId || 'none');
     },
     // Retention transitions (ADR 0173): the listed films are `watchlist: true`, the departed ones `watchlist: false`, from the durable change rows, never from a membership diff.
     // With the canonical rated-admission writer closed the transition is skipped, exactly as the EPG scan did (`facts_only`); the receipt says so.

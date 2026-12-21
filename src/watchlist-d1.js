@@ -17,10 +17,13 @@ const FENCE='UPDATE watchlist_cas SET ok=changes() WHERE id=1';
 const LEDGER_REFS="SELECT first_seen_snapshot_id FROM watchlist_admission_pending WHERE state IN ('pending','terminal')";
 const TABLES=['watchlist_authority','watchlist_cas','watchlist_current','watchlist_staging','watchlist_snapshot','watchlist_member','watchlist_change','watchlist_effect','watchlist_admission_pending'];
 export const SCHEMA_VERSION=31;
-export const EFFECTS=['scan_facts','retention','removal_enqueue'];
-// ADR 0203 (AIR-582): the fourth, OPTIONAL causal effect. It exists only for a snapshot promoted while the membership marker (schema 37) says `sync`; below that state every promotion has exactly the three effects above.
+// AIR-905 / ADR 0246 G5 (S5a AIR-826 Done): new promotions no longer enqueue `scan_facts`.
+// Leftover pending rows still drain first (`RETIRED_EFFECTS` stay in ALL_EFFECTS and in the order CASE).
+export const RETIRED_EFFECTS=['scan_facts'];
+export const EFFECTS=['retention','removal_enqueue'];
+// ADR 0203 (AIR-582): the fourth, OPTIONAL causal effect. It exists only for a snapshot promoted while the membership marker (schema 37) says `sync`; below that state every promotion has exactly the live effects above.
 export const MEMBERSHIP_EFFECT='membership';
-export const ALL_EFFECTS=[...EFFECTS,MEMBERSHIP_EFFECT];
+export const ALL_EFFECTS=[...RETIRED_EFFECTS,...EFFECTS,MEMBERSHIP_EFFECT];
 // ADR 0232: one retention row per captured promotion. It is not an ordinary effect. A proven schema below 58, or mode off, writes nothing.
 export const HANDOFF_EFFECT='discovery_handoff';
 const ORDINARY_PENDING="status='pending' AND effect<>'"+HANDOFF_EFFECT+"'";
@@ -514,7 +517,7 @@ export async function publishSnapshot(source,films,scan,ctx={}){
  // (a promotion can never carry the old effect set after the switch, nor the new one before it). An absent marker table (schema below 37) is the legacy three effects with no extra statement.
  const marker=await readMembershipAuthority(db);
  if(!marker.ok)return {ok:false,reason:'unavailable'};
- const effectsFor=marker.present&&marker.mode==='sync'?ALL_EFFECTS:EFFECTS;
+ const effectsFor=marker.present&&marker.mode==='sync'?[...EFFECTS,MEMBERSHIP_EFFECT]:EFFECTS;
  const markerGuard=marker.present?[[GUARD("(SELECT COUNT(*) FROM watchlist_membership_authority WHERE id=1 AND mode=? AND generation=?)"),[marker.mode,marker.generation]]]:[];
  const wake=await readDiscoveryWake(source);
  if(!wake.ok)return {ok:false,reason:'unavailable'};

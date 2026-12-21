@@ -240,4 +240,12 @@ assert.match(scalePlan.stdout,/SEARCH r USING|USING INTEGER PRIMARY KEY/i,scaleP
 const scalePage=await PublishedEpg.readFindsPage({DB:d1Standin(scaleFile)},{programmeRunId:G1,generation:1,from,to,now,minRating:4,minProbability:.7,limit:16});
 assert.equal(scalePage.tmdbIds.length,16);
 
+const personalQuery=PublishedEpg.findsPageQuery({programmeRunId:G1,from,to,now,minRating:4,minProbability:.7,limit:16,personalFacts:true});
+assert.match(personalQuery.sql,/personal_fact/);
+assert.doesNotMatch(personalQuery.sql,/ratings_view/);
+assert.doesNotMatch(personalQuery.sql,/r\.watchlist IS NOT NULL/);
+const personalPlan=sqliteSync([file],{input:'EXPLAIN QUERY PLAN '+bind(personalQuery.sql,personalQuery.params)+';\n',encoding:'utf8'});
+assert.equal(personalPlan.status,0,personalPlan.stderr);
+assert.doesNotMatch(personalPlan.stdout,/SCAN personal_fact/i,personalPlan.stdout);
+
 console.log('published-epg-finds-page ok');
