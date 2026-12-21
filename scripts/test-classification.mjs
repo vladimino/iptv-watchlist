@@ -1123,6 +1123,9 @@ export const FILES={
  "personal-stage-c-route.mjs": {
   "suite": "core"
  },
+ "personal-stage-b-route.mjs": {
+  "suite": "core"
+ },
  "personal-stage-a-cutover.mjs": {
   "suite": "core"
  },

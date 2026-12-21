@@ -1,15 +1,16 @@
 // AIR-839 (ADR 0246 node I4). Stage B of Personal: Diary viewings keyed by `(film_id, viewing_key)`, the Diary
-// cursor and the removal-rating lookup queue. OFFLINE and INERT like src/personal-facts.js: nothing in the Worker
-// imports this module, the schema lives in the I1+I4 section of migrations/0073_personal_facts_g1_candidate.sql (the Stage B objects,
-// unnumbered, applied by nothing) and `ratings_document` / `ratings_view` are neither read nor written here.
+// cursor and the removal-rating lookup queue. The Worker bundles this module after stripping the Node fs/vm loader
+// and binding LetterboxdDiary. The retained document callers reach I4 rows through src/personal-stage-b-route.js.
+// The schema lives in the I1+I4 section of migrations/0073_personal_facts_g1_candidate.sql. `ratings_document` /
+// `ratings_view` are neither read nor written here.
 // Stage B opens only through its `personal_stage` row ('B', open at its flip generation); before that every writer
 // refuses `stage_not_open` and no legacy document is touched as a fallback (ADR 0246 decision 6.2d).
 //
 // The Diary MERGE RULES are not rewritten: `keyRows`, `dayGroups`, `mergeRows`, `mergeCursor` and `joinProgress`
-// are loaded UNCHANGED from src/letterboxd-diary.js (the one exported seam the loader needs, `dayGroups`, is added
-// to that closure's return value by the loader below, in this module only) and run on one transient legacy entry at
-// a time; this module only translates the decided entry to and from its relational row. Facts are written through
-// the one fact writer of src/personal-facts.js by the CALLER (see `applyDiaryPage`): a viewing never derives a fact.
+// are loaded UNCHANGED from src/letterboxd-diary.js (`dayGroups` is exported by that closure) and run on one
+// transient legacy entry at a time; this module only translates the decided entry to and from its relational row.
+// Facts are written through the one fact writer of src/personal-facts.js by the CALLER (see `applyDiaryPage`): a
+// viewing never derives a fact.
 import fs from 'node:fs';
 import vm from 'node:vm';
 import {database} from './film-person-authority.js';

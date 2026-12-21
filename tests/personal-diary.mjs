@@ -470,13 +470,17 @@ const T='2026-12-06T10:00:00.000Z';
  assert.match(viewPlan,/SEARCH personal_viewing USING (INDEX|PRIMARY KEY|COVERING INDEX) /);
  const duePlan=plan(w.file,`SELECT lid FROM personal_removal_lookup WHERE state='pending' AND attempts<3 AND next_attempt_at<='${T}' ORDER BY enqueued_at,lid`).join(' | ');
  assert.match(duePlan,/USING INDEX personal_removal_lookup_due/);
- // dormancy: the real bundle holds none of Stage B, and no live source imports the module
- for(const file of fs.readdirSync('src').filter(name=>name.endsWith('.js')&&!/^personal-/.test(name))){
-  assert.ok(!/personal-diary|personal_viewing|personal_removal/.test(fs.readFileSync('src/'+file,'utf8')),file+' does not import the Diary module');
+ // Worker I4 route: the bundle carries the Diary readers and writers, stays inert until Stage B is open,
+ // and still does not import the offline cutover, freeze or import operators.
+ for(const file of fs.readdirSync('src').filter(name=>name.endsWith('.js')&&!/^personal-/.test(name)&&name!=='ratings-d1.js'&&name!=='film-history-sources.js')){
+  assert.ok(!/personal-diary\.js|personal-stage-b-route/.test(fs.readFileSync('src/'+file,'utf8')),file+' does not import the Diary route');
  }
- for(const file of ['build.mjs','scripts/bundle-scope.mjs','src/worker.js'])assert.ok(!/personal-diary|personal_viewing|personal_removal|personal_diary_cursor/.test(fs.readFileSync(file,'utf8')),file);
+ assert.match(fs.readFileSync('build.mjs','utf8'),/personal-diary\.js/);
+ assert.match(fs.readFileSync('build.mjs','utf8'),/personal-stage-b-route\.js/);
+ for(const file of ['scripts/bundle-scope.mjs','src/worker.js'])assert.ok(!/personal-diary-cutover|personal-diary-import|personal-diary-freeze/.test(fs.readFileSync(file,'utf8')),file);
  const built=spawnSync(process.execPath,['build.mjs'],{encoding:'utf8'});assert.equal(built.status,0,built.stderr);
  const bundle=fs.readFileSync('dist/server/index.js','utf8');
- for(const name of ['personal_viewing','personal_removal_lookup','personal_removal_ref','personal_removal_control','personal_diary_cursor','applyDiaryViewings','applyDiaryPage','commitDiaryCursor','enqueueRemovalLookups','personal_viewing_holder_needs_ledger'])assert.ok(!bundle.includes(name),'the bundle does not contain '+name);
+ for(const name of ['personal_viewing','personal_removal_lookup','personal_removal_ref','personal_removal_control','personal_diary_cursor','PersonalStageB'])assert.ok(bundle.includes(name),'the bundle contains '+name);
+ for(const name of ['personal-diary-cutover','personal-diary-cutover-production','flipStageB'])assert.ok(!bundle.includes(name),'the bundle does not contain '+name);
 }
 console.log('personal-diary: ok');

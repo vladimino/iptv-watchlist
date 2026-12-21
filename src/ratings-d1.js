@@ -207,10 +207,17 @@ async function readParts(db,key){
 }
 
 function stageC(){return typeof PersonalStageC!=='undefined'?PersonalStageC:null;}
+function stageB(){return typeof PersonalStageB!=='undefined'?PersonalStageB:null;}
 async function stageCRead(env,key,admission){
  const route=stageC();
  if(!route||typeof route.readOwned!=='function')return null;
  const owned=await route.readOwned(env,key,{admission});
+ return owned&&owned.handled?owned:null;
+}
+async function stageBRead(env,key){
+ const route=stageB();
+ if(!route||typeof route.readOwned!=='function')return null;
+ const owned=await route.readOwned(env,key);
  return owned&&owned.handled?owned:null;
 }
 
@@ -221,6 +228,8 @@ export async function readOwned(env,key,{admission=false}={}){
  // A held marker is not authority and is not a reason to read R2 (ADR 0162); an uninstalled domain is the local stand-in.
  if(authority.tables&&!authority.ready)throw failed('ratings_domain_not_authoritative');
  if(!authority.ready)return {owned:false};
+ const routedB=await stageBRead(env,key);
+ if(routedB)return {owned:true,value:routedB.value,etag:routedB.etag};
  const routed=await stageCRead(env,key,admission);
  if(routed)return {owned:true,value:routed.value,etag:routed.etag};
  const document=await readParts(db,key);
@@ -234,6 +243,11 @@ export async function observeOwned(env,key,{admission=false}={}){
  const authority=await readRatingsAuthority(db,env);
  if(authority.tables&&!authority.ready)throw failed('ratings_domain_not_authoritative');
  if(!authority.ready)return {owned:false};
+ const routeB=stageB();
+ if(routeB&&typeof routeB.observeOwned==='function'){
+  const observed=await routeB.observeOwned(env,key);
+  if(observed&&observed.handled)return {owned:true,value:observed.value,fence:observed.fence};
+ }
  const route=stageC();
  if(route&&typeof route.observeOwned==='function'){
   const observed=await route.observeOwned(env,key,{admission});
@@ -353,6 +367,11 @@ export async function putOwned(env,key,previousEtag,value,{extra=[],admission=fa
  if(admission===true&&new TextEncoder().encode(text).length>ADMISSION_DOCUMENT_BYTES)throw failed('admission_document_too_large');
  const etag=await digest(text);
  const now=new Date().toISOString();
+ const routeB=stageB();
+ if(routeB&&typeof routeB.putOwned==='function'){
+  const routed=await routeB.putOwned(env,key,previousEtag,value,{extra,guards:await resolvedEpochFence(env)});
+  if(routed&&routed.handled)return {owned:true,saved:routed.saved??null,...(routed.refused?{refused:true}:{}),...(routed.committed?{committed:true}:{})};
+ }
  const route=stageC();
  if(route&&typeof route.putOwned==='function'){
   const routed=await route.putOwned(env,key,previousEtag,value,{extra,admission,guards:await resolvedEpochFence(env)});
