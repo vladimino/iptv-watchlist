@@ -1120,6 +1120,6 @@ Migration `0065_person_enrichment.sql` ([AIR-756](https://trello.com/b/HODRHtcO/
 
 **D1 expression depth.** D1 refuses an expression tree deeper than 100 (`Expression tree is too large (maximum depth 100)`, `SQLITE_ERROR`); the sqlite3 CLI behind `tests/d1-standin.mjs` allows 1000. A fenced-batch assertion must not wrap a recursive reduction inside its `CASE` select. The claim-ledger veto of the unified admission commit is its own statement with the reduction hoisted to `WITH` (`claimLedgerGuardStatement`, [AIR-826](../../evidence/letterboxd/air-826-d1-expression-depth-2026-12-12.md)). Tests of such statements use `d1Standin(file,{exprDepth:100})`.
 
-## Person search term tables (Proposed, AIR-982; no migration number reserved)
+## Person search term tables (Accepted, AIR-982; no migration number reserved)
 
-[ADR 0270](../adr/0270-canonical-person-search-detail-and-owner-editor-in-admin.md) (**Proposed**) specifies a derived, droppable Person term and sort table pair. No schema is created or applied by the record; the migration number is assigned by the owner at delivery time and verified against `main`.
+[ADR 0270](../adr/0270-canonical-person-search-detail-and-owner-editor-in-admin.md) (**Accepted** 2026-12-21) specifies a derived, droppable Person term and sort table pair. No schema is created or applied by the record; the migration number is assigned by the owner at delivery time and verified against `main`.

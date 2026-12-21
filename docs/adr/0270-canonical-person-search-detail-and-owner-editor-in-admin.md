@@ -1,12 +1,13 @@
 # ADR 0270: One canonical Person search and read contract over every admitted Person, with a Person-owned derived term index, Admin routes over the shared reader, and the owner editor on the canonical Person (merge and undo included)
 
-**Status:** Proposed  
-**Original decision date:** Direction recorded by the Product Owner on 2026-12-21 (Concept A; merge from Admin in scope; undo of a merge as an exact-ledger split). The ADR itself is not decided; final acceptance is the Product Owner's.  
+**Status:** Accepted  
+**Original decision date:** 2026-12-21 (Product Owner). Selected option: **Concept A (Person-owned derived search index) plus the owner editor including merge and undo of a merge with restoration of the prior Person id**, accepted at design HEAD `0a2614685290c055bdf10260318017eb9ebc7302`, including the narrow amendment of ADR 0236 decision 1  
 **Recorded at:** 2026-12-21, from `main` `4febb5ed`; code claims re-verified against `main` `5a5a033f`  
-**Approval source:** not documented for the ADR as a whole (Proposed; the Controller records the owner's final decision on the PR). Recorded input, not acceptance: the Product Owner confirmed on 2026-12-21, via the coordinator session (AskUserQuestion), the narrow amendment of ADR 0236 decision 1 in decision 7 (a merged-away Person id may return only through the exact undo of that merge); the Controller's PR comment is the durable link. The `Amended by` line on ADR 0236 and its register row are added **on acceptance** of this record, not before.  
+**Approval source:** [Product Owner decision recorded by the Controller, 2026-12-21](https://github.com/vladimino/iptv-watchlist/pull/1842#issuecomment-7926648754)  
 **Related work:** [AIR-982](https://trello.com/c/vgbkePXK); builds on [ADR 0236](0236-canonical-person-lifecycle-and-person-enrichment.md) (Accepted) and [ADR 0242](0242-native-person-key-is-role-neutral-identity.md) (Accepted); mirrors [ADR 0243](0243-canonical-film-search-and-read-contract.md) (Accepted); inputs: the dormant owner command contract of AIR-765 and the S7 reader of AIR-758. Out of scope: AIR-868 (cross-domain Admin ADR), AIR-980, AIR-981, any public Person page.  
-**Supersedes:** None. It amends ADR 0236 decision 1 narrowly (decision 7, on acceptance only) and no other Accepted record.  
+**Supersedes:** None. It amends ADR 0236 decision 1 narrowly (decision 7) and no other Accepted record.  
 **Superseded by:** None
+**Amends:** [ADR 0236](0236-canonical-person-lifecycle-and-person-enrichment.md) decision 1, narrowly (decision 7): a merged-away Person id may return only through the exact undo of that merge
 
 ## Context
 

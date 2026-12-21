@@ -224,6 +224,6 @@ flowchart TD
     class terms,writers,owner,rec,out,perm,browse,slug,alpha,rel,sortrows future
 ```
 
-## Admin canonical Person search and detail (Proposed target, AIR-982)
+## Admin canonical Person search and detail (Accepted target, AIR-982)
 
-[ADR 0270](../adr/0270-canonical-person-search-detail-and-owner-editor-in-admin.md) (**Proposed**) moves Admin Person name search, detail, paginated filmography and the owner editor from the pinned programme snapshot to the shared canonical Person reader, as Film did in ADR 0243. The Admin queues, health and programme-subject views keep the pinned snapshot until their own card. Not delivered; no route, schema or UI exists yet. See the [lifecycle diagram](film-person-lifecycle.md#canonical-person-search-detail-and-owner-editor-in-admin-proposed-target-air-982).
+[ADR 0270](../adr/0270-canonical-person-search-detail-and-owner-editor-in-admin.md) (**Accepted** 2026-12-21) moves Admin Person name search, detail, paginated filmography and the owner editor from the pinned programme snapshot to the shared canonical Person reader, as Film did in ADR 0243. The Admin queues, health and programme-subject views keep the pinned snapshot until their own card. Not delivered; no route, schema or UI exists yet. See the [lifecycle diagram](film-person-lifecycle.md#canonical-person-search-detail-and-owner-editor-in-admin-accepted-target-air-982).

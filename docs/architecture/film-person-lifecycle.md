@@ -603,9 +603,9 @@ The O3 preflight causal delta still reads the five singleton marker rows, includ
 
 Person name enrichment is designed to run inside the existing Catalog Enrichment orchestrator: typed Person signals, a partial-index due selection per cohort and guarded outcomes. In this slice only the pure planner, stores and a producer with an injected atomic writer port exist; they are not in the Worker bundle and the drain is not wired. With the `person` scope off the runtime topology is unchanged, so no diagram changes; the contract and its deferred scope are in [Catalog Enrichment](../reference/domain/catalog-enrichment.md#person-enrichment-air-756-inert).
 
-## Canonical Person search, detail and owner editor in Admin (Proposed target, AIR-982)
+## Canonical Person search, detail and owner editor in Admin (Accepted target, AIR-982)
 
-[ADR 0270](../adr/0270-canonical-person-search-detail-and-owner-editor-in-admin.md) (**Proposed**; a target, not delivered runtime behavior, no schema applied, nothing activated) specifies one Person-owned derived term index, one shared Person read contract over the S7 reader, Admin routes over it, and the owner editor on the canonical Person, merge and undo included. The Film index tables are not touched. Production activation (migration apply, Person Enrichment scope, writer route, backfill execution, route enable, deploy) is a separate operation-specific owner GO per step.
+[ADR 0270](../adr/0270-canonical-person-search-detail-and-owner-editor-in-admin.md) (**Accepted** 2026-12-21; a target, not delivered runtime behavior, no schema applied, nothing activated) specifies one Person-owned derived term index, one shared Person read contract over the S7 reader, Admin routes over it, and the owner editor on the canonical Person, merge and undo included. The Film index tables are not touched. Production activation (migration apply, Person Enrichment scope, writer route, backfill execution, route enable, deploy) is a separate operation-specific owner GO per step.
 
 ```mermaid
 flowchart LR
@@ -629,7 +629,7 @@ flowchart LR
     class unit,reader,admin,owner,recon future
 ```
 
-The shaded nodes are the Proposed target. The search read is index-driven and bounded; the detail and the filmography read the authority tables through the S7 reader and keep working while the index is unbackfilled; a name query then answers a typed `unavailable`, never a programme fallback.
+The shaded nodes are the Accepted, undelivered target. The search read is index-driven and bounded; the detail and the filmography read the authority tables through the S7 reader and keep working while the index is unbackfilled; a name query then answers a typed `unavailable`, never a programme fallback.
 
 ## Person progress in the hourly Event (AIR-981 U4)
 
