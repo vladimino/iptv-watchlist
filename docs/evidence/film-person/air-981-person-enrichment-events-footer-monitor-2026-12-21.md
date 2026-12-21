@@ -15,7 +15,7 @@
 
 ## Proven by tests
 
-- State decision table: 4,536 cells of the model, each with its expected state and reason code.
+- State decisions: `tests/person-enrichment-status.mjs` covers the listed state cases and the PATHS×BAD invalid-input substitution. A larger 4,536-cell exhaustive table was run only as an external reviewer probe, not committed, and is not reproducible from the repo.
 - Parity: `tests/person-enrichment-parity.mjs` runs the Monitor lane path and the footer path on the same migrated sqlite worlds (24 scenarios: scope absent / not activated / disabled; control none / inactive / active / paused; lease live / expired / exactly at now; bootstrap running / none / done; fresh / stale / stuck progress; no tick clock; tick outside the 8 h window; tick left in `started`; failing / backoff; paused+stuck; lease+stuck) and asserts identical model output (the `at` clocks excluded).
 - Golden Film output: the Film verdicts and the hourly Film result are identical with and without the Person sections.
 - Footer default: with the person scope absent, not activated or disabled the footer answers from the scope row alone (two statements), with the same model state as the full read.
