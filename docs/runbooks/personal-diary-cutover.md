@@ -43,6 +43,7 @@ Accepted AIR-906 later-delta evidence (history, not a live claim for a new freez
 - The flip is a separate L3 GO. The Worker I4 route is inert until that flip; this page still does not authorize the flip.
 - Before the flip, a failed catch-up leaves the legacy documents authoritative. After a recorded flip the marker is roll-forward only: a held or mismatched generation is `unavailable`, not a return to the documents. Code revert does not undo the row.
 - G4 observes a natural writer on the new authority. This page does not. AIR-908 is not started here.
+- G5 (AIR-909) is code only: after a recorded flip no B key falls back to `ratings_document`, even without the route, and the seed relational queue is version 2. It deletes no row or R2 object. The freeze, import, recovery and catch-up operators stay and refuse after the flip (`freeze_unstable`, `stage_b_flipped`, `catchup_after_flip`, `recovery_precondition`).
 
 ## Stop rules
 
