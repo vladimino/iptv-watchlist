@@ -755,6 +755,14 @@ export const FILES={
   "suite": "core",
   "note": "AIR-738. The shared operator window v87 to v88 for numbered 0088 (inert Catalog Enrichment episode schema, assigned, not applied): pins and reference, status, one apply that writes no episode row, concurrent ticks as a fact not a stop, refusals before any write, atomicity, a lost response that still landed, and an unreadable landing. AIR-739 is not this window."
  },
+ "d1-migration-window-v88.mjs": {
+  "suite": "core",
+  "note": "AIR-913. The shared operator window v88 to v89 for numbered 0089 (nullable personal_sync_run.working_json, assigned, not applied): pins and reference, status, one apply that preserves the sync-run row and writes no payload, refusals before any write, atomicity, a lost response that still landed, and an unreadable landing."
+ },
+ "d1-migration-window-v89.mjs": {
+  "suite": "core",
+  "note": "AIR-913. The shared operator window v89 to v90 for numbered 0090 (empty personal_import_chunk_candidates, assigned, not applied; 0089 must already be applied): pins and reference, status, one apply that leaves the table empty, refusals before any write, atomicity, and a lost response that still landed."
+ },
  "events-d1-http-env.mjs": {
   "suite": "core",
   "note": "AIR-948 CI-3: retain. world() is about 31 ms per call on a cached migration; the limited D1 stand-in calls now use the persistent SQLite helper through an explicit limit tuple (36 s to 10 s). Every assertion is unchanged."
@@ -1210,6 +1218,14 @@ export const FILES={
  "migration-0088-catalog-enrichment-episode.mjs": {
   "suite": "core",
   "note": "AIR-738. Numbered 0088 inert Catalog Enrichment episode schema: staged carrier equality, refusals, inert apply, closed constraints, open-once, sealed and keep triggers, owed index SEARCH. Assignment is not an apply GO."
+ },
+ "migration-0089-personal-sync-run-working.mjs": {
+  "suite": "core",
+  "note": "AIR-913. Numbered 0089 nullable personal_sync_run.working_json: staged carrier equality, refusals, inert apply, preserved row, CHECK, no downgrade. Assignment is not an apply GO."
+ },
+ "migration-0090-personal-import-chunk-candidates.mjs": {
+  "suite": "core",
+  "note": "AIR-913. Numbered 0090 empty personal_import_chunk_candidates: staged carrier equality, refusals including a version 89 database without working_json, inert empty apply, CHECK, write-once key, no downgrade. Assignment is not an apply GO."
  },
  "staged-watchlist-discovery-receipts.mjs": {
   "suite": "core"

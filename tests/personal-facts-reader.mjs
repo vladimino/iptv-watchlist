@@ -206,7 +206,7 @@ const claim=(scheme,value)=>({scheme,value});
  assert.ok(bundle.includes("UPDATE ratings_domain_cas SET ok=CASE WHEN NOT EXISTS (SELECT 1 FROM personal_stage WHERE stage=? AND flip_generation IS NOT NULL) THEN 1 ELSE 0 END WHERE id=1"),'the bundle carries only the slice fence statement for personal_stage');
  // the retained comparator is still in the bundle exactly where it was (the module reads it, it does not copy or move it)
  assert.ok(bundle.includes('function compareObservations(a,b)')&&bundle.includes('function applyObservation(record,fact,incoming'));
- assert.deepEqual(fs.readdirSync('migrations').filter(name=>/personal/i.test(name)),['0073_personal_facts_g1_candidate.sql'],'the numbered G1 file is the only Personal migration; the staged carriers are retired');
+ assert.deepEqual(fs.readdirSync('migrations').filter(name=>/personal/i.test(name)).sort(),['0073_personal_facts_g1_candidate.sql','0089_personal_sync_run_working.sql','0090_personal_import_chunk_candidates.sql'],'the numbered Personal migrations are G1 plus the Stage C carriers 0089 and 0090');
  // the staged apply raises no schema version and reserves no number; it touches no existing authority
  assert.deepEqual(one(after,'SELECT version FROM schema_contract WHERE id=1'),one(before,'SELECT version FROM schema_contract WHERE id=1'));
  assert.ok(!/schema_contract|ratings_document|ratings_view/.test(STAGED_SQL.replace(/--.*$/gm,'')),'the staged SQL names no existing authority table');
