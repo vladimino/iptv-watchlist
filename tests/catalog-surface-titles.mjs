@@ -211,6 +211,8 @@ assert.equal(applied.get('missing').display.title.value,'Владелец 104','
  const reader=fs.readFileSync('src/canonical-catalog-reader.js','utf8');
  const app=fs.readFileSync('public/app.js','utf8');
  assert.equal((worker.match(/await presentSurfaceTitles\(env,/g)||[]).length,3,'programme, Watchlist and Finds each paint once');
+ assert.equal((worker.match(/await presentSurfacePosters\(env,/g)||[]).length,0,'the film page does not add a second identity pass');
+ assert.match(worker,/paintCanonicalFilmPagePoster/);
  assert.equal((worker.match(/await localizedTitleStore\(env,pinned,gate,/g)||[]).length,2,'the local stand-in still reads the provisional title store');
  assert.equal((worker.match(/title:film\.title\|\|null/g)||[]).length,2,'the Finds entry and the catalog film page still start from the record title');
  assert.match(worker,/const findsTitleKey=/);

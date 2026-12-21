@@ -26,10 +26,10 @@ const MUTANTS=[
  ['the guard never keeps a reviewed value',"if(!stored||stored.status!=='reviewed'||replacesStored(stored,entity.localization))return entity;","return entity;"],
  ['the guard keeps nothing for an owner value',"const reason=stored.authority==='owner'?'owner_kept':'reviewed_kept';","const reason='reviewed_kept';"],
  ['a dictionary review replaces an owner value',"if(stored?.authority==='owner')return incoming?.status==='reviewed'&&incoming?.provenance?.authority==='owner';","if(stored?.authority==='owner')return incoming?.status==='reviewed';"],
- ['an automatic value replaces a reviewed one',"return authority==='dictionary'||authority==='owner'||state.source==='dictionary';","return true;"],
- ['the in-batch upsert guard overwrites a reviewed value',"WHERE person_dimension.status<>'reviewed' OR (person_dimension.authority='owner' AND excluded.status='reviewed' AND excluded.authority='owner') OR (COALESCE(person_dimension.authority,'')<>'owner' AND excluded.status='reviewed' AND (excluded.authority IN ('dictionary','owner') OR excluded.source='dictionary'))`;","WHERE 1`;"],
- ['the in-batch upsert guard lets any reviewed state replace an owner',"(person_dimension.authority='owner' AND excluded.status='reviewed' AND excluded.authority='owner')","(person_dimension.authority='owner' AND excluded.status='reviewed')"],
- ['the held-value statements are not run',"for(const item of heldStatements(id,guarded.localization))statements.push(item);",""],
+ ['an automatic value replaces a reviewed one',"return authority==='owner';","return true;"],
+ ['the in-batch upsert guard overwrites a reviewed value',"WHERE person_dimension.status<>'reviewed' OR (excluded.status='reviewed' AND excluded.authority='owner')`;","WHERE 1`;"],
+ ['the in-batch upsert guard lets any reviewed state replace a reviewed value',"(excluded.status='reviewed' AND excluded.authority='owner')","(excluded.status='reviewed')"],
+ ['the held-value statements are not run',"for(const item of heldStatements(id,holdSource))statements.push(item);",""],
  ['the domain conflicts of the input are dropped',"  statements.push([CONFLICT_INSERT,row]);\n }\n return out;","  void row;\n }\n return out;"],
  // the rows equal the projector's
  ['the conflict id is not the projector\'s',"return [kind+':'+id+':'+JSON.stringify({reason:conflict.reason,","return [kind+'/'+id+':'+JSON.stringify({reason:conflict.reason,"],
@@ -59,7 +59,7 @@ const SECTIONS={
  "a dictionary review replaces an owner value": "1,4",
  "an automatic value replaces a reviewed one": "1,4",
  "the in-batch upsert guard overwrites a reviewed value": "5",
- "the in-batch upsert guard lets any reviewed state replace an owner": "5",
+ "the in-batch upsert guard lets any reviewed state replace a reviewed value": "3,5",
  "the held-value statements are not run": "5",
  "the domain conflicts of the input are dropped": "3",
  "the conflict id is not the projector's": "6",
@@ -70,7 +70,7 @@ const SECTIONS={
  "a replay ignores the stored conflicts": "5",
  "a replay ignores the stored localization row": "4",
  "a replay of conflicts is never recognised": "6",
- "the held reason ignores the NULL logic": "3"
+ "the held reason ignores the NULL logic": "1"
 };
 for(const [name] of MUTANTS)assert.equal(typeof SECTIONS[name],'string','every mutant names the sections that must kill it: '+name);
 for(const [name,from] of MUTANTS)assert.equal(source.split(from).length,2,'the mutation text of "'+name+'" must occur exactly once in '+FILE);

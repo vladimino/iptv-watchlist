@@ -58,7 +58,9 @@ assert.equal(overridden.stdout,first.stdout);
 
 const source=fs.readFileSync('src/sources.js','utf8');
 const overrides=personOverridesFromSource(source);
-assert.match(source,/REVIEWED_PEOPLE\['actor\/chris-pratt'\]=/);
+assert.doesNotMatch(source,/REVIEWED_PEOPLE\['actor\/chris-pratt'\]=/);
+assert.doesNotMatch(source,/\bPERSON_NAME_DICTIONARY\b/);
+assert.deepEqual(overrides,{});
 const domain=fs.readFileSync('src/domain/film-person.js','utf8');
 const reader=fs.readFileSync('src/domain/film-person-reader.js','utf8');
 const backfill=fs.readFileSync('src/domain/film-person-backfill.js','utf8');
@@ -66,9 +68,8 @@ const context=vm.createContext({Date,Map,Set,JSON,Object,encodeURIComponent});
 vm.runInContext(domain+'\n'+reader+'\n'+backfill+'\nglobalThis.api={backfillLifecycle};',context);
 const reviewed=context.api.backfillLifecycle({programme:bodies['programme.json'],watchlist:bodies['watchlist.json'],filmTitles:[],personNames:[],personOverrides:overrides},Date.parse('2026-10-19T01:00:00.000Z'));
 const person=reviewed.sidecars['people.lifecycle.json']['actor/chris-pratt'];
-assert.equal(person.localization.status,'reviewed');
-assert.equal(person.localization.value,overrides['actor/chris-pratt'].name);
-assert.equal(person.localization.value==='Stored Other',false);
+assert.notEqual(person.localization.status,'reviewed');
+assert.notEqual(person.localization.value,'Крис Прэтт');
 
 function refuse(name,mutate){
  const dir=path.join(root,name);

@@ -1,4 +1,4 @@
-// AIR-961 (ADR 0244 node D8a-pre): offline parity and regression fixtures for the dormant canonical poster verdict (src/canonical-poster-verdict.js).
+// AIR-961 (ADR 0244 node D8a-pre): offline parity and regression fixtures for the canonical poster verdict (src/canonical-poster-verdict.js).
 // Local only: no Worker, D1, R2, TMDB or Cloudflare access, no production read. The legacy code is the REAL code loaded in a vm (src/discovery.js and src/worker.js, as tests/catalog-posters.mjs does), so a parity row
 // compares the shipped parser and verdict, not a copy. The canonical facts are SYNTHETIC rows in the real column shapes: this proves the contract of the verdict, it is not a proof on the real schema or on live data,
 // and it claims no live parity and switches no reader (AIR-816 owns that after D6).
@@ -191,13 +191,13 @@ assert.deepEqual([borrowed.poster,borrowed.source],['https://cache.example/p.jpg
 assert.equal(canonicalPosterVerdict(base(null)).value,null,'the canonical verdict has no fallback input and returns no borrowed value');
 assert.equal(legacy.posterFor({a:{id:'tt',tmdbId:'603',poster:'https://x/1.jpg'},b:{id:'uu',tmdbId:'603',poster:'https://x/2.jpg'}})({id:'zz',tmdbId:'603',poster:null}).poster,null,'legacy conflicting cache yields no poster (kept)');
 
-// ---- 7. Dormancy: unreachable from every runtime path, and no old path changed -----------------------------------------------------------------------------------------------------------------------
+// ---- 7. Purity: still no I/O, and only the poster reader plus the bundle helper name it -----------------------------------------------------------------------------------------------------------------------
 const MODULE='canonical-poster-verdict';
-assert.equal(bundledModules().includes('src/'+MODULE+'.js'),false,'the module is not in the Worker script (build.mjs and scripts/bundle-scope.mjs name no path to it)');
+assert.equal(bundledModules().includes('src/'+MODULE+'.js'),true,'AIR-816 bundles the verdict through scopedCanonicalPosters');
 const walk=dir=>fs.readdirSync(dir,{withFileTypes:true}).flatMap(entry=>entry.isDirectory()?walk(path.join(dir,entry.name)):[path.join(dir,entry.name)]);
-const allowed=new Set([path.join('src',MODULE+'.js'),path.join('src','canonical-poster-read.js')]);
+const allowed=new Set([path.join('src',MODULE+'.js'),path.join('src','canonical-poster-read.js'),path.join('scripts','bundle-scope.mjs')]);
 const referencing=[...walk('src'),...walk('public'),'build.mjs','wrangler.toml','wrangler.jsonc','package.json',...walk('scripts')].filter(file=>!allowed.has(file)&&fs.existsSync(file)&&fs.statSync(file).isFile()&&/canonical-poster-verdict(\.js)?['"`]/.test(fs.readFileSync(file,'utf8')));
-assert.deepEqual(referencing,[],'no live source, bundle script, route, Workflow or scheduled path mentions the module; the unbundled AIR-816 reader may import it');
+assert.deepEqual(referencing,[],'only the poster reader and the bundle helper name the verdict module');
 const code=fs.readFileSync('src/'+MODULE+'.js','utf8').split('\n').filter(line=>!line.trim().startsWith('//')).join('\n');
 assert.deepEqual([...code.matchAll(/^import .* from '([^']+)';$/gm)].map(match=>match[1]),['./film-metadata-provenance.js'],'the only import is the shared value derivation');
 for(const token of [/\benv\b/,/\bfetch\s*\(/,/Date\.now/,/new Date\(\)/,/\bBUCKET\b/,/\.prepare\(/,/\.put\(/,/\bdatabase\b/,/\bsetTimeout\b/,/\bawait\b/])assert.doesNotMatch(code,token,'pure module: no '+token);

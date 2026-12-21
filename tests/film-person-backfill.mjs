@@ -16,7 +16,7 @@ const {backfillLifecycle,reconcileSidecars}=ctx.api;
 const NOW=Date.parse('2026-10-20T12:00:00.000Z');
 const FRESH=new Date(NOW-2*86400000).toISOString();
 const titles=JSON.parse(fs.readFileSync('data/film-titles.json','utf8'));
-const names=JSON.parse(fs.readFileSync('data/person-names.json','utf8'));
+const names=JSON.parse(fs.readFileSync('tests/fixtures/person-names-sample.json','utf8'));
 const zorro=titles.find(film=>film.id==='28nq');
 const delia=names.find(person=>person.id==='actor/delia-enea');
 assert.equal(zorro.status,'verified');

@@ -1376,6 +1376,9 @@ export const FILES={
  "canonical-poster-read.mjs": {
   "suite": "core"
  },
+ "canonical-poster-surface.mjs": {
+  "suite": "core"
+ },
  "film-history-aggregate.mjs": {
   "suite": "core"
  },
@@ -2920,6 +2923,9 @@ export const FILES={
   "suite": "core"
  },
  "persist-watchlist-tail.mjs": {
+  "suite": "core"
+ },
+ "person-dictionary-retirement.mjs": {
   "suite": "core"
  },
  "person-identity-projection.mjs": {

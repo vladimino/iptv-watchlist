@@ -141,7 +141,7 @@ assert.equal(r.body.items.length,1);
 const sol=r.body.items[0];
 assert.equal(sol.id,'person:actor/mira-sol');assert.equal(sol.roleId,'actor/mira-sol');assert.equal(sol.preferred,'Мира Соль');assert.equal(sol.localization.status,'provisional');assert.equal(sol.original,'Mira Sol');
 assert.ok(sol.aliases.some(alias=>alias.value==='Mira Sol'&&alias.provenance.source==='letterboxd'));
-r=await call('/api/admin/people?q=brewer');assert.equal(r.body.items[0].localization.status,'reviewed');assert.equal(r.body.items[0].preferred,'Алекс Брюэр');
+r=await call('/api/admin/people?q=brewer');assert.equal(r.body.items[0].localization.status,'provisional');assert.equal(r.body.items[0].preferred,'Алекс Брюэр');
 r=await call('/api/admin/people?queue=localization-missing');assert.deepEqual(r.body.items.map(item=>item.id),['person:actor/no-name']);
 assert.deepEqual(r.body.items[0].localizationConflicts,[{value:'Безымянный',source:'dictionary',reason:'unresolved',authority:'unknown'}]);
 r=await call('/api/admin/people/person:actor/mira-sol');assert.equal(r.status,200);assert.equal(r.body.kind,'person');assert.equal(r.body.item.id,'person:actor/mira-sol');
@@ -226,7 +226,7 @@ r=await call('/api/admin/films?queue=localization-missing&limit=1');assert.equal
 r=await call('/api/admin/films?queue=localization-missing&limit=1&pin='+encodeURIComponent(r.body.pin)+'&cursor='+encodeURIComponent(r.body.nextCursor));assert.equal(r.status,200,'the pin matches on versions, not clocks');
 seed();records.delete('titles.json');records.delete('people.json');
 r=await call('/api/admin/films?queue=localization-missing');assert.equal(r.status,200);assert.deepEqual(r.body.snapshot.skewReasons,['dictionary_missing']);assert.equal(r.body.snapshot.titlesUpdatedAt,null);
-r=await call('/api/admin/people?q=sol');assert.equal(r.body.items[0].localization.status,'missing','no dictionary, no cache name');
+r=await call('/api/admin/people?q=sol');assert.equal(r.body.items[0].localization.status,'provisional','credit display name is a historical bridge when people.json is absent');
 const absent=r.body.pin.split('|').map(decodeURIComponent);assert.equal(absent[4],'');assert.equal(absent[5],'','absent dictionaries carry empty versions in the pin');assert.equal(absent[6],'reviews-0','the review object is still present');
 r=await call('/api/admin/people?q=sol&pin='+encodeURIComponent(r.body.pin));assert.equal(r.status,200);
 seed();records.set('titles.json',{updatedAt:iso(-1),q2:records.get('titles.json').q2});
