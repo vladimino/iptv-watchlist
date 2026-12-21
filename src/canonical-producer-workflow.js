@@ -17,6 +17,7 @@ import {epgRunForGeneration,liveFilmIdentityResults,settleResult,unitResultColum
 import {recoveryTransitionEvent,streakNoticeEvent,claimEvent,epochEndEvent,emitTelemetry,newProgress,noteSlice} from './canonical-producer-telemetry.js';
 import {drainOutcomes,outcomeId,readOutcomeSchema,readOutcomeSchemaDetail} from './canonical-producer-events.js';
 import {composeOwedPass,owedRetryBindings} from './canonical-producer-owed-stage.js';
+import {childKindBlocksIdentitySettle,emitEpgFilmCredits,planPersonUnitsForIdentity} from './canonical-producer-required-children.js';
 
 const iso=ms=>new Date(ms).toISOString();
 // Failures of a stop write that prove nothing was written and that a retry cannot cure (the route refusals of `writerRoute`, thrown before any batch, and the batch rollbacks that `refuse` maps in `commit`). `producer_store_missing` is deliberately NOT here: `readChain` also throws it AFTER a committed stop, so by code alone it is not proof of no write. A lost CAS is not here either: it is read back and retried.
@@ -487,13 +488,13 @@ async function runIdentityRepair(env,{snap,fence,at,P,epoch,chain,noteEnd,stopWi
  const persons=planned.persons.filter(item=>credited.has(item.id));
  const personRows=planned.personRows.filter(item=>credited.has(item.id));
  const filmPlan=planEpgUnitsWithRefusals({runId:snap.label,at,films,departed:[]});
- const personPlan=planEpgPersonUnitsWithRefusals({runId:snap.label,at,persons,credits,personRows});
+ const personPlan=planEpgPersonUnitsWithRefusals({runId:snap.label,at,persons,credits:emitEpgFilmCredits()?credits:[],personRows});
  const units=[
   ...filmPlan.units.map(unit=>({kind:'film_facts',id:unit.id,release:unit.release===true,input:unit.input,event:filmPlan.event})),
-  ...personPlan.units.map(unit=>({kind:unit.kind,id:unit.id,input:unit.input,event:personPlan.event})),
+  ...planPersonUnitsForIdentity({units:personPlan.units}).map(unit=>({kind:unit.kind,id:unit.id,input:unit.input,event:personPlan.event})),
  ];
  const blocked=new Set();
- const blockChild=unit=>{for(const id of repairFilmTargets(unit,credits,targets))blocked.add(id);};
+ const blockChild=unit=>{if(!childKindBlocksIdentitySettle(unit.kind))return;for(const id of repairFilmTargets(unit,credits,targets))blocked.add(id);};
  for(const unit of [...(filmPlan.refused||[]),...(personPlan.refused||[])]){
   if(classifyProducerError(unit.code).action==='stop')return stopWithReadback(env,unit.code||'unclassified');
   blockChild(unit);

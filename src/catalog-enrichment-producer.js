@@ -209,12 +209,33 @@ export async function processFilm(env,{filmId,leaseId,generation,now,tools,fetch
  if(clearMarker){filmRow={...filmRow,reason:null,retryAt:null,transportStreak:0};await putRow(env,ctx,filmRow,{expectEpoch:filmRow.planEpoch});writeWait.filmRow=filmRow;}
  const rowOf=(part,source,slot=0)=>byKey.get([part,source,slot].join('|'));
  // The sources that have due work now. A row whose retry is in the future is not asked again; it counts as pending (transport) for the precedence rule.
- let dueRows=[...byKey.values()].filter(row=>row.part!=='film'&&(!onlyParts||onlyParts.includes(row.part))&&applicable.includes(row.source)&&['due','deferred_repair'].includes(row.status)&&(!row.retryAt||row.retryAt<=now));
- // AIR-814 (ADR 0211 decision 2, the credits rule): the credit choice is LOCAL (the Film's own credits and its applicable sources), so it is made BEFORE any fetch. A Film with credits in both namespaces, or in one namespace
- // whose source is not applicable, writes no credits: its actionable `credits` rows are settled here by that accepted outcome and leave the fetch and resume work, so the Film is neither fetched for credits it can never write nor
- // revisited by every pass. Only the due credits rows of THIS step (an addressed step restricted to other parts has none) change; completed, held and needs_attention rows are never rewritten; no row is created.
- const choice=Plan.creditSource(context.credits.map(item=>item.person_id),applicable);
+ const dueNow=()=>[...byKey.values()].filter(row=>row.part!=='film'&&(!onlyParts||onlyParts.includes(row.part))&&applicable.includes(row.source)&&['due','deferred_repair'].includes(row.status)&&(!row.retryAt||row.retryAt<=now));
+ let dueRows=dueNow();
+ // A credits chunk row that already holds its persisted expected set is RESUMED from D1: completing persisted units never makes an upstream request.
+ // A PUBLISHED credits plan: every slot 0..total-1 of ONE source holds the same expected-set digest and the same total. A partial or mixed set of chunk rows (a crash, an old slot) is NOT a plan and is never resumed:
+ // it is replaced by a fresh fetch. Only the due rows of a published plan are resumed from D1.
+ const publishedPlan=source=>{
+  const rows=[...byKey.values()].filter(row=>row.part==='credits'&&row.source===source&&row.status!=='not_applicable'&&row.expected&&Array.isArray(row.expected.items));
+  if(!rows.length)return null;
+  const total=rows[0].expected.total,digest=rows[0].expected.digest;
+  if(!Number.isInteger(total)||total<1||rows.length!==total||!rows.every(row=>row.expected.total===total&&row.expected.digest===digest))return null;
+  const slots=new Set(rows.map(row=>row.slot));
+  for(let i=0;i<total;i++)if(!slots.has(i))return null;
+  return {total,digest,rows:rows.sort((a,b)=>a.slot-b.slot)};
+ };
+ const plans=Object.fromEntries(Plan.SOURCES.map(source=>[source,publishedPlan(source)]));
+ // AIR-817 (ADR 0269 Decision 4): credit choice is LOCAL and made BEFORE any fetch. Mixed occupancy is visible, not a write freeze: applicable anchors and any published C1 expected set choose the source; extras of the other namespace stay. A single namespace whose source is not applicable still writes nothing. Only the credits rows of THIS step change; held and needs_attention rows are never rewritten; no row is created.
+ const publishedSource=['letterboxd','tmdb'].find(source=>plans[source]&&applicable.includes(source))||null;
+ const choice=Plan.creditSource(context.credits.map(item=>item.person_id),applicable,{publishedSource});
  let gapSettled=0;
+ if(choice.source&&(!onlyParts||onlyParts.includes('credits'))){
+  const occupancy=[...byKey.values()].filter(row=>row.part==='credits'&&row.source===choice.source&&row.status==='complete_with_gaps'&&row.reason==='credits_other_namespace');
+  for(const row of occupancy){
+   const next={...row,status:'due',reason:null,gaps:null,failures:0,transportStreak:0,pendingSince:null,retryAt:null,dueSince:now};
+   await putRow(env,ctx,next,{expectEpoch:row.refreshEpoch});byKey.set(key(row),next);
+  }
+  if(occupancy.length)dueRows=dueNow();
+ }
  {
   const actionable=dueRows.filter(row=>row.part==='credits');
   const spaces=new Set(context.credits.map(item=>Plan.namespaceOf(item.person_id)).filter(Boolean));
@@ -238,28 +259,24 @@ export async function processFilm(env,{filmId,leaseId,generation,now,tools,fetch
   }
  }
  report.gapSettled=gapSettled;
- // A credits chunk row that already holds its persisted expected set is RESUMED from D1: completing persisted units never makes an upstream request.
- // A PUBLISHED credits plan: every slot 0..total-1 of ONE source holds the same expected-set digest and the same total. A partial or mixed set of chunk rows (a crash, an old slot) is NOT a plan and is never resumed:
- // it is replaced by a fresh fetch. Only the due rows of a published plan are resumed from D1.
- const publishedPlan=source=>{
-  const rows=[...byKey.values()].filter(row=>row.part==='credits'&&row.source===source&&row.status!=='not_applicable'&&row.expected&&Array.isArray(row.expected.items));
-  if(!rows.length)return null;
-  const total=rows[0].expected.total,digest=rows[0].expected.digest;
-  if(!Number.isInteger(total)||total<1||rows.length!==total||!rows.every(row=>row.expected.total===total&&row.expected.digest===digest))return null;
-  const slots=new Set(rows.map(row=>row.slot));
-  for(let i=0;i<total;i++)if(!slots.has(i))return null;
-  return {total,digest,rows:rows.sort((a,b)=>a.slot-b.slot)};
- };
- const plans=Object.fromEntries(Plan.SOURCES.map(source=>[source,publishedPlan(source)]));
  const resumeRows=dueRows.filter(row=>row.part==='credits'&&plans[row.source]&&plans[row.source].rows.includes(row));
- const toFetch=[...new Set(dueRows.filter(row=>!resumeRows.includes(row)).map(row=>row.source))];
+ const otherCreditRow=item=>item.part==='credits'&&choice.source&&item.source!==choice.source&&(['due','deferred_repair'].includes(item.status)||(item.status==='complete_with_gaps'&&item.reason==='credits_other_namespace'));
+ const typeOtherCreditSource=async()=>{
+  if(!(choice.source&&(!onlyParts||onlyParts.includes('credits'))))return;
+  for(const row of [...byKey.values()].filter(otherCreditRow))await putRow(env,ctx,{...row,status:'not_applicable',reason:'other_credit_source',retryAt:null},{expectEpoch:row.refreshEpoch});
+ };
+ // ADR 0269 Decision 4: a due credits sibling of the non-chosen source must not become an upstream request. Leave the row due until typeOtherCreditSource, which is epoch- and identity-fenced (after fetch, or on idle when nothing is fetched).
+ const toFetch=[...new Set(dueRows.filter(row=>!resumeRows.includes(row)&&!(choice.source&&row.part==='credits'&&row.source!==choice.source)).map(row=>row.source))];
  // A recorded Letterboxd agreement is required for credits writes. A published plan must not skip that check: without a fetch the gate stays closed, pending_since is never set, and the due credits rows remain immediately runnable.
  const agreementNeeded=!!context.anchors.letterboxd&&known.agreedAnchorDigest!==digest;
  if(agreementNeeded&&dueRows.some(row=>row.part==='credits')){
   const lbBackoff=[...byKey.values()].some(row=>row.source==='letterboxd'&&row.part!=='film'&&row.retryAt&&row.retryAt>now);
   if(!lbBackoff&&!toFetch.includes('letterboxd'))toFetch.push('letterboxd');
  }
- if(!toFetch.length&&!resumeRows.length)return {state:'idle',gapSettled};
+ if(!toFetch.length&&!resumeRows.length){
+  await typeOtherCreditSource();
+  return {state:'idle',gapSettled};
+ }
  // waiting for a progressing publication: recheck the hold before any upstream request, so the wait repeats no probe
  if(toFetch.length&&(known.writeWaitSince||budget?.holdSuspected)&&budget&&typeof budget.writesHeld==='function'&&await budget.writesHeld())return partial(report,'held');
  report.fetched=[...toFetch];
@@ -529,7 +546,7 @@ export async function processFilm(env,{filmId,leaseId,generation,now,tools,fetch
   const row=source&&rowOf('credits',source);
   if(row&&['due','deferred_repair'].includes(row.status))await putRow(env,ctx,{...Plan.afterOutcome(row,{type:'repairable',signature:'unreadable_credits',responseDigest:await sha({source,reason:'unreadable_credits'})},now),reason:'unreadable_credits'},{expectEpoch:row.refreshEpoch});}
  // the credit source is fixed by the first plan and never reopened for another source: the other applicable sources have no credits to give
- if(choice.source)for(const row of [...byKey.values()].filter(item=>item.part==='credits'&&item.source!==choice.source&&['due','deferred_repair'].includes(item.status)))await putRow(env,ctx,{...row,status:'not_applicable',reason:'other_credit_source',retryAt:null},{expectEpoch:row.refreshEpoch});
+ await typeOtherCreditSource();
  if(creditsDue&&choice.source){
   // The expected set comes from a FRESH complete response, or - when persisted chunk rows already hold it - from D1 alone (a resume makes no upstream request).
   const fresh=answers[choice.source]?.status==='ok'&&answers[choice.source].credits.status==='ok'?answers[choice.source].credits.items:null;

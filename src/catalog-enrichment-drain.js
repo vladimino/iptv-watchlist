@@ -6,7 +6,7 @@
 // There are NO throughput quotas here (no 2-Film bound, no tick deadline): the only budgets are safety budgets: statements (failing and replayed calls included), steps and the lease. A local stop never counts toward the
 // 72 h fallback and sets no cooldown: the producer step handles outcomes, this module only schedules.
 import {createGateReuse,database,many,one} from './film-person-authority.js';
-import {ANCHOR_WHERE,DISAGREES,LOCKED_CORE,RUNNABLE_PART_WHERE,UNIVERSAL_SQL,acquireLease,catchupMarkedPreference,catchupStep,consumeSignal,justifiedFilms,mootPending,mootPresent,readCatchup,readControl,readUniversal,releaseLease,renewLease,runnableSignals,seedAhead} from './catalog-enrichment-store.js';
+import {ANCHOR_WHERE,DISAGREES,LOCKED_CORE,OCCUPANCY_PART_WHERE,RUNNABLE_PART_WHERE,UNIVERSAL_SQL,acquireLease,catchupMarkedPreference,catchupStep,consumeSignal,justifiedFilms,mootPending,mootPresent,readCatchup,readControl,readUniversal,releaseLease,renewLease,runnableSignals,seedAhead} from './catalog-enrichment-store.js';
 import {anchorDigest,applicableSources,computeAnchors,nextClass,priorityClass,universalPriorityClass} from './catalog-enrichment-plan.js';
 import {usableCoreField,usableCoreReadiness} from './film-readiness.js';
 import {reportTick,admissionOpen} from './catalog-enrichment-episode-d1.js';
@@ -286,8 +286,7 @@ export async function readAllOccurrences(reader,{limit=BUDGET.window,source=null
  return {state:'present',films:new Set(ordered.map(item=>item.filmId)),ordered,complete:ended&&clean&&start===null&&!failed,next:ended?null:after,clean:clean&&!failed,lookup};
 }
 
-// Due Films, by INDEXED PAGING. Per cohort a pick pages through the two partial indexes of migration 0047 (the runnable part rows, and the Films that still need their anchor check) in index order with a keyset cursor over
-// (run-after time, due since, Film, part, source, slot). A page reads at most `window` index rows; the rows read ARE the examined work (reported exactly), whatever the filters then do to them, so a head of blocked rows, of
+// Due Films, by INDEXED PAGING. Per cohort a pick pages the two partial indexes of migration 0047 (runnable part rows, and Films that still need their anchor check) plus the occupancy-gap credits stream of ADR 0269 Decision 4 (not in those indexes; 405 terminals at the 21 Dec 2026 census, no new migration in this slice) in index/keyset order over (run-after time, due since, Film, part, source, slot). A page reads at most `window` index rows; the rows read ARE the examined work (reported exactly), whatever the filters then do to them, so a head of blocked rows, of
 // repeated slots of one Film or of Films skipped in this run can neither hide the rows behind it nor make the work unbounded: paging goes on (at most MAX_PAGES pages per stream) until `window` distinct runnable Films are found.
 // A backed-off item has its run-after time in the future, so it is not in the scanned range at all. The authoritative facts are read only for the Films found. Rows held back by an owner lock or an identity disagreement are
 // returned in `blocked` so the drainer can defer them DURABLY (they then leave the head). -> {live, background, blocked, examined:{live,history}, pages, preferMarked}, oldest first within a class except the temporary catch-up marked preference.
@@ -296,8 +295,10 @@ export const MAX_PAGES=4;
 export const ADDRESSED_PARTS=Object.freeze(['core']);
 const STREAMS=Object.freeze({
  runnable:{where:RUNNABLE_PART_WHERE,key:'COALESCE(s.retry_at,\'\'),s.due_since,s.film_id,s.part,s.source,s.slot',cursor:['','','','','',0],extra:`, ${LOCKED_CORE} AS locked, ${DISAGREES} AS disagree`},
+ occupancy:{where:OCCUPANCY_PART_WHERE,key:'COALESCE(s.retry_at,\'\'),s.due_since,s.film_id,s.part,s.source,s.slot',cursor:['','','','','',0],extra:`, ${LOCKED_CORE} AS locked, ${DISAGREES} AS disagree`},
  anchor:{where:ANCHOR_WHERE,key:'COALESCE(s.retry_at,\'\'),s.due_since,s.film_id',cursor:['','',''],extra:', 0 AS locked, 0 AS disagree'},
 });
+const streamName=stream=>stream===STREAMS.anchor?'anchor':stream===STREAMS.occupancy?'occupancy':'runnable';
 const byDueSince=(a,b)=>a.dueSince<b.dueSince?-1:a.dueSince>b.dueSince?1:a.filmId<b.filmId?-1:1;
 function orderDueEntries(entries,preferMarked){
  if(!preferMarked)return [...entries].sort(byDueSince);
@@ -311,7 +312,7 @@ export async function dueFilms(env,{now,window=BUDGET.window,skip=new Set(),addr
  let pages=0,incomplete=false;
  for(const cohort of ['live','history']){
   for(const stream of Object.values(STREAMS)){
-   const cursorKey=cohort+':'+(stream===STREAMS.runnable?'runnable':'anchor');
+   const cursorKey=cohort+':'+streamName(stream);
    const fromAnchor=stream===STREAMS.anchor;
    let cursor=cursors?.get(cursorKey)||stream.cursor,found=0,exhausted=false;
    for(let page=0;page<maxPages&&found<window;page++){
@@ -334,7 +335,7 @@ export async function dueFilms(env,{now,window=BUDGET.window,skip=new Set(),addr
     }
     if(rows.length<window){exhausted=true;break;} // the index range is exhausted
     const last=rows[rows.length-1];
-    cursor=stream===STREAMS.runnable?[last.ra,last.due_since,last.film_id,last.part,last.source,Number(last.slot)]:[last.ra,last.due_since,last.film_id];
+    cursor=stream===STREAMS.anchor?[last.ra,last.due_since,last.film_id]:[last.ra,last.due_since,last.film_id,last.part,last.source,Number(last.slot)];
    }
    if(!exhausted&&found===0){incomplete=true;cursors?.set(cursorKey,cursor);}else cursors?.delete(cursorKey);
   }

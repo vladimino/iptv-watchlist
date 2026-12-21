@@ -3,7 +3,7 @@
 //   - reportTick: the terminal tick update and the first-positive pointer in ONE best-effort reporting batch, separate from the effects. A failed batch is an honest partial observation, never recovered from memory.
 //   - sealEpisode: ONE guarded batch. It refuses unless `projection_run.attempt_gen` is the generation it read and no lease is live, freezes the result from the ticks of [lower_gen, closed_through] (unknown stays NULL),
 //     and inserts the next open row at closed_through+1 unless admission is being stopped.
-//   - closeHourlyEpisodeProgress: create-only hourly progress Events from completed UTC hours that had useful work, computed from ticks (no new column, scheduler or flag). Silence on an empty hour. Residual of the close hour stays on the final. EPISODE_DELIVERY_MAX bounds unpublished owed hours of this invocation; an existing create-only id is a replay and does not consume the cap.
+//   - closeHourlyEpisodeProgress: create-only hourly progress Events from completed UTC hours that had useful work, computed from ticks (no new column, scheduler or flag). Silence on an empty hour. Residual of the close hour stays on the final. EPISODE_DELIVERY_MAX bounds unpublished owed hours of this invocation; an existing create-only id is a replay and does not consume the cap. Candidate hours are a cheap distinct-hour aggregate over the episode generation range (oldest first, no LIMIT / finished_at window). Existence is bind-limited PK IN of ids derived from those hours, not an anti-join. Full tick bodies are read only for the unpublished hours this invocation will mint.
 //   - deliverEpisodes: owed warning / error / final Events through `publishEvent` with a witness that marks the delivered column in the same batch; oldest due first, bounded, per-row backoff.
 // AIR-804 keep: the episode transport ack (`warning_delivered_at` / `error_delivered_at` / `final_delivered_at`, `attempts`, `next_attempt_at`) stays. Owed work is those NULL marks (and the owed index / backoff), not absence of `event_record` (ADR 0240 decision 2, class (c)). Tick `delivered_at` / `delivery_attempts` are leftover unused after AIR-927; no DROP here.
 import {database,many,one} from './film-person-authority.js';
@@ -13,6 +13,7 @@ import {episodeProvenance} from './canonical-receipt-measure.js';
 
 export const EPISODE_EVENT_TYPE='catalog_enrichment';
 export const EPISODE_DELIVERY_MAX=8; // unpublished owed Events of one invocation (hourly catch-up and owed rows); already-published create-only ids do not consume it
+export const EPISODE_HOUR_ID_CHUNK=90; // D1 allows 100 bound parameters; PK IN of derived hour ids, not a journal scan
 export const EPISODE_RETRY_MS=3600000;
 const PROJECTION='catalog_enrichment';
 const ISO=/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
@@ -377,8 +378,19 @@ export async function deliverEpisodes(env,{nowMs=Date.now(),limit=EPISODE_DELIVE
 // Create-only Events for each completed UTC hour that had useful work, computed from ticks of the open episode and of the latest sealed one.
 // The Event row is the witness: an existing id is never rebuilt and does not consume EPISODE_DELIVERY_MAX. The current hour of an open episode, and the close hour of a sealed one, are residual and stay on the final (or wait until the hour completes).
 // An hour of only idle zeros publishes nothing. No new column, scheduler or flag; the existing reconcile / drain delivery path calls this. Catch-up of missed completed hours is bounded per invocation by unpublished owed hours, not by how many hours already exist.
+// Reads: HOUR_TICKS_QUERY is a cheap distinct-hour + useful-work aggregate over the same attempt_gen range (no LIMIT, no finished_at window). Existence is bind-limited PK IN of ids derived from those hours (not NOT EXISTS / a journal scan). Full tick bodies are fetched only for the unpublished hours this invocation will mint.
 const HOUR_EPISODES_QUERY="SELECT lower_gen,closed_through,closed_at FROM catalog_enrichment_episode WHERE closed_through IS NULL UNION ALL SELECT lower_gen,closed_through,closed_at FROM catalog_enrichment_episode WHERE lower_gen=(SELECT MAX(lower_gen) FROM catalog_enrichment_episode WHERE closed_through IS NOT NULL)";
-const HOUR_TICKS_QUERY="SELECT attempt_gen,state,counts_json,finished_at FROM catalog_enrichment_tick WHERE attempt_gen>=? AND (? IS NULL OR attempt_gen<=?) AND finished_at IS NOT NULL AND state IN ('finished','stopped')";
+const HOUR_TICKS_QUERY="SELECT substr(finished_at,1,4)||substr(finished_at,6,2)||substr(finished_at,9,2)||'t'||substr(finished_at,12,2) AS hour_key, MAX(CASE WHEN json_extract(counts_json,'$.units')>0 OR json_extract(counts_json,'$.steps')>0 OR json_extract(counts_json,'$.errors')>0 OR json_extract(counts_json,'$.failedStatements')>0 THEN 1 ELSE 0 END) AS useful FROM catalog_enrichment_tick WHERE attempt_gen>=? AND (? IS NULL OR attempt_gen<=?) AND finished_at IS NOT NULL AND state IN ('finished','stopped') GROUP BY 1 ORDER BY 1";
+const HOUR_BODY_SQL=n=>"SELECT attempt_gen,state,counts_json,finished_at FROM catalog_enrichment_tick WHERE attempt_gen>=? AND (? IS NULL OR attempt_gen<=?) AND finished_at IS NOT NULL AND state IN ('finished','stopped') AND ("+Array.from({length:Math.max(1,n|0)},()=>'(finished_at>=? AND finished_at<?)').join(' OR ')+')';
+async function existingHourEventIds(handle,ids){
+ const found=new Set();
+ for(let i=0;i<ids.length;i+=EPISODE_HOUR_ID_CHUNK){
+  const chunk=ids.slice(i,i+EPISODE_HOUR_ID_CHUNK);
+  const rows=await many(handle,'SELECT id FROM event_record WHERE id IN ('+chunk.map(()=>'?').join(',')+')',chunk);
+  for(const row of rows)if(row?.id)found.add(row.id);
+ }
+ return found;
+}
 export async function closeHourlyEpisodeProgress(env,{nowMs=Date.now(),limit=EPISODE_DELIVERY_MAX}={}){
  const stats={taken:0,delivered:0,failed:0};
  const handle=database(env);
@@ -396,23 +408,48 @@ export async function closeHourlyEpisodeProgress(env,{nowMs=Date.now(),limit=EPI
  }catch{return {...stats,skipped:'unavailable'};}
  const cap=Math.max(1,Math.min(EPISODE_DELIVERY_MAX,Number(limit)||EPISODE_DELIVERY_MAX));
  for(const row of rows){
+  if(stats.taken>=cap)return stats;
   const residual=row.closed_at?hourKeyOf(row.closed_at):currentHour;
+  let hours;
+  try{hours=await many(handle,HOUR_TICKS_QUERY,[row.lower_gen,row.closed_through,row.closed_through]);}catch{stats.failed++;continue;}
+  const candidates=[];
+  for(const item of hours){
+   const key=item.hour_key;
+   if(!HOUR_KEY.test(String(key||''))||(residual&&key>=residual))continue;
+   if(Number(item.useful)>0)candidates.push(key);
+  }
+  if(!candidates.length)continue;
+  let existing;
+  try{existing=await existingHourEventIds(handle,candidates.map(hour=>episodeHourEventId(row.lower_gen,hour)));}catch{stats.failed++;continue;}
+  const remaining=cap-stats.taken;
+  const unpublished=[];
+  for(const hour of candidates){
+   if(existing.has(episodeHourEventId(row.lower_gen,hour)))continue;
+   unpublished.push(hour);
+   if(unpublished.length>=remaining)break;
+  }
+  if(!unpublished.length)continue;
   let ticks;
-  try{ticks=await many(handle,HOUR_TICKS_QUERY,[row.lower_gen,row.closed_through,row.closed_through]);}catch{stats.failed++;continue;}
-  const byHour=new Map();
+  try{
+   const windows=[];
+   for(const hour of unpublished){
+    const from=hourStartOf(hour);
+    if(!from)continue;
+    windows.push(from,new Date(Date.parse(from)+HOUR_MS).toISOString());
+   }
+   if(!windows.length)continue;
+   ticks=await many(handle,HOUR_BODY_SQL(windows.length/2),[row.lower_gen,row.closed_through,row.closed_through,...windows]);
+  }catch{stats.failed++;continue;}
+  const byHour=new Map(unpublished.map(hour=>[hour,[]]));
   for(const tick of ticks){
    const key=hourKeyOf(tick.finished_at);
-   if(!key||(residual&&key>=residual))continue;
    const list=byHour.get(key);
-   if(list)list.push(tick);else byHour.set(key,[tick]);
+   if(list)list.push(tick);
   }
-  for(const hour of [...byHour.keys()].sort()){
+  for(const hour of unpublished){
    if(stats.taken>=cap)return stats;
-   const hourTicks=byHour.get(hour);
+   const hourTicks=byHour.get(hour)||[];
    if(!ticksHaveProgress(hourTicks))continue;
-   let existing=null;
-   try{existing=await one(handle,'SELECT id FROM event_record WHERE id=?',[episodeHourEventId(row.lower_gen,hour)]);}catch{stats.failed++;continue;}
-   if(existing)continue;
    const frozen=freezeHour(hourTicks);
    const input=progressEventInput(row,hour,frozen);
    if(!input)continue;

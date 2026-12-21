@@ -207,7 +207,7 @@ export async function classifyFilm({filmRow,slots,credits,anchors=[],resolve}){
  if(typeof filmRow.anchor_digest!=='string'||!filmRow.anchor_digest)return done('plan_unproven','anchor_digest_not_recorded');
  if(filmRow.anchor_digest!==await Plan.anchorDigest(now))return done('plan_stale','anchor_set_changed');
  if([...applicable.value].sort().join()!==[...applicableNow].sort().join())return done('plan_stale','applicability_changed');
- if(Plan.creditSource(credits.map(row=>row.person_id),applicableNow).source!==source)return done('plan_unproven','credit_source_not_rederivable');   // fixed at first planning; the stored namespaces no longer prove it
+ if(Plan.creditSource(credits.map(row=>row.person_id),applicableNow,{publishedSource:source}).source!==source)return done('plan_unproven','credit_source_not_rederivable');   // ADR 0269 Decision 4: mixed extras keep the published plan source
  if(!out.plan.sourceVersionPresent)return done('plan_unproven','source_version_absent');
  if(siblingPending)return done('plan_unproven','sibling_pending');
  return done('plan_current');
