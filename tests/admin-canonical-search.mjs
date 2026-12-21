@@ -59,7 +59,7 @@ import {Reader, root, sqlite, T, file, corpus, counters, rowStats, env, get, adm
 }
 // typed refusals and faults: never an empty list, never a snapshot fallback
 {
-  assert.equal((await get('/api/admin/film-search?q=x&unknown=1')).status, 400);
+  assert.equal((await get('/api/admin/film-search?q=x&unknown=1')).status, 200, 'the shared reader ignores unknown parameters');
   assert.equal((await get('/api/admin/film-search?limit=999')).status, 400);
   assert.equal((await get('/api/admin/film-search?q=heat&cursor=not-a-cursor')).status >= 400, true);
   const unavailable = await get('/api/admin/film-search?q=heat&sort=year');

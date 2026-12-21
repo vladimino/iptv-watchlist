@@ -191,7 +191,16 @@ const same = (actual, expected, label) => assert.deepEqual(actual, expected, lab
   assert.equal(parse({q: 'fog', direction: 'desc'}).reason, 'direction_not_supported');
   assert.equal(parse({direction: 'sideways'}).reason, 'invalid_direction');
   assert.equal(parse({sort: 'relevance'}).reason, 'sort_requires_query', 'relevance is meaningless without text');
-  assert.equal(parse({bogus: 1}).reason, 'unknown_parameter');
+  const fog = parse({q: 'fog'});
+  assert.equal(fog.mode, 'text');
+  assert.equal(parse({bogus: 1}).mode, parse({}).mode, 'an unknown key is ignored, never unknown_parameter');
+  assert.equal(parse({q: 'fog', utm_source: 'chatgpt.com', utm_medium: 'email', utm_campaign: 'x'}).sort, fog.sort);
+  assert.deepEqual(parse({q: 'fog', utm_source: 'chatgpt.com'}).filters, fog.filters);
+  assert.equal(Reader.queryDigest(parse({q: 'fog', utm_source: 'chatgpt.com', extra: '1'})), Reader.queryDigest(fog), 'ignored keys are not part of the digest');
+  assert.equal(parse(new URLSearchParams('q=fog&limit=5&utm_source=chatgpt.com')).limit, 5);
+  assert.equal(parse({q: 'fog', foo: 'bar', limit: 0}).reason, 'invalid_limit', 'a bad known value is still refused beside an ignored key');
+  assert.equal(parse({q: 'fog', unknown: '1', watchlist: 'maybe'}).reason, 'invalid_watchlist');
+  assert.deepEqual(parse({sort: 'predicted_rating', rated: 'true', utm_source: 'x'}).refused, [{kind: 'sort', facet: 'predicted_rating', capability: 'unavailable'}, {kind: 'filter', facet: 'rated', capability: 'unavailable'}], 'typed unavailable stays refused beside ignored keys');
   assert.equal(parse({watchlist: 'maybe'}).reason, 'invalid_watchlist');
   assert.equal(parse({year_min: 'x'}).reason, 'invalid_year');
   assert.equal(parse({q: 'fog'}).sort, 'relevance');
@@ -434,6 +443,7 @@ console.log(`film-search-reader alphabetical: ${alphaChecks} traversals equal th
   assert.equal(payload.g, 7);
   assert.equal(payload.qd, Reader.queryDigest(Reader.parseFilmSearchRequest({q: 'night'})));
   assert.equal(await code(run({q: 'night', limit: 5, cursor})), null, 'the same request continues');
+  assert.equal(await code(run({q: 'night', limit: 5, cursor, utm_source: 'chatgpt.com'})), null, 'an ignored UTM key does not mismatch a cursor issued without it');
   assert.equal(await code(run({q: 'night', limit: 10, cursor})), null, 'the page size is not part of the position');
   assert.equal(await code(run({q: 'day', limit: 5, cursor})), '400:cursor_mismatch:query_digest', 'another query');
   assert.equal(await code(run({q: 'night', watchlist: 'true', limit: 5, cursor})), '400:cursor_mismatch:query_digest', 'another filter set');
@@ -466,6 +476,35 @@ console.log(`film-search-reader alphabetical: ${alphaChecks} traversals equal th
   const fromUnnamed = await run({limit: 50, cursor: Reader.encodeFilmSearchCursor({v: 1, s: 'alphabetical', d: 'asc', ph: 1, k: ['film:u1'], dr: null, qd: Reader.queryDigest(Reader.parseFilmSearchRequest({})), x: null, g: 7})});
   same(fromUnnamed.body.items.map(i => i.filmId), ['film:u2'], 'the unnamed phase continues strictly after its position');
   assert.ok(fromNamed.body.items.length > 0);
+}
+
+// ---- unknown query parameters are ignored: same page, cursor, plan and logical work ----------------------------------------------
+{
+  const ids = response => response.body.items.filter(item => item.kind !== 'identity').map(item => item.filmId);
+  const clean = await run({q: 'night', limit: 5});
+  const utm = await run({q: 'night', limit: 5, utm_source: 'chatgpt.com', utm_medium: 'email'});
+  const extra = await run({q: 'night', limit: 5, foo: 'bar'});
+  same(ids(utm), ids(clean), 'UTM keys do not change the page');
+  same(ids(extra), ids(clean), 'an arbitrary unknown key does not change the page');
+  assert.equal(utm.body.work.driverRows, clean.body.work.driverRows, 'ignored keys do not change raw driver rows');
+  assert.equal(utm.body.work.statements, clean.body.work.statements, 'ignored keys do not change statement count');
+  assert.equal(utm.body.work.plan, clean.body.work.plan);
+  assert.equal(utm.body.next, clean.body.next, 'the cursor is identical when only ignored keys differ');
+  assert.ok(clean.body.next);
+  const continuedUtm = await run({q: 'night', limit: 5, cursor: clean.body.next, utm_campaign: 'other'});
+  const continuedClean = await run({q: 'night', limit: 5, cursor: utm.body.next});
+  same(ids(continuedUtm), ids(continuedClean), 'a cursor issued with UTM continues without it, and a cursor issued without UTM continues with another ignored key');
+  const withUtm = await drain({q: 'fog', utm_source: 'chatgpt.com'}, {limit: 7});
+  const without = await drain({q: 'fog'}, {limit: 7});
+  same(withUtm.ids, without.ids, 'a full traversal with UTM equals the same query without it');
+  const refused = await run({q: 'fog', sort: 'year', utm_source: 'x'});
+  assert.equal(refused.http, 200);
+  assert.deepEqual(refused.body.items, [], 'unavailable stays empty beside an ignored key');
+  assert.ok(refused.body.unavailable.some(item => item.facet === 'year' && item.capability === 'unavailable'));
+  const heldWas = authorityState;
+  authorityState = 'held';
+  assert.equal(await code(run({q: 'night', utm_source: 'chatgpt.com'})), '503:unavailable:film_person_held', 'a held authority is unchanged beside an ignored key');
+  authorityState = heldWas;
 }
 
 // ---- typed capability: unavailable facets are refused, never dropped or approximated ------------------------------------------------------------------------------
