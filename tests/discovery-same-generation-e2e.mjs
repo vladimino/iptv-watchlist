@@ -91,7 +91,14 @@ const GEN=RUN,ownId='discovery_'+RUN.replace(/[^0-9A-Za-z]/g,'').slice(0,32)+'_0
 const iso=ms=>new Date(ms).toISOString();
 const PRIOR='prior-run',STATUS_HOP='status-hop-1',DEAD_HOP='dead-hop-1';
 const OWNER={instanceId:ownId,series:0};
-const sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+// AIR-988: no wall-clock waits. `idle` yields whole event-loop turns (a bound that does not depend on elapsed time). "Time passes" for the host-side Authority (which reads Date.now())
+// and for the Worker context (SteppedDate) is one shared virtual skew, applied only inside scenario 17 and always reset: leases are 60 s and the skew is 61 s.
+const hostClock={ms:0};
+Date.now=()=>realNow()+hostClock.ms;
+const skew=ms=>{hostClock.ms=ms;clock.offset=ms;};
+const idle=async turns=>{for(let i=0;i<turns;i++)await new Promise(resolve=>setImmediate(resolve));};
+const expiryOf=file=>Number(sql(file,'SELECT expires_at AS e FROM discovery_lease WHERE id=1')[0].e);
+const elapse=()=>skew(61000);
 const lit=value=>"'"+String(value).replace(/'/g,"''")+"'";
 const decisions=file=>Number(sql(file,'SELECT COUNT(*) AS n FROM discovery_decision')[0].n);
 async function seedSame(w,{status={},workflow={},continuation={}}={}){
@@ -532,7 +539,7 @@ const canonicalCounts=file=>JSON.stringify(['film','film_external_id','canonical
  sql(w.file,`INSERT INTO discovery_admission (film_id,tmdb_id,media_kind,canonical_identity,observation_key,programme_run_id,generation,state,payload_json) VALUES ('tmdb_303','303','movie','tmdb:303','film y|2003',${lit(RUN)},1,'current',${lit(admissionPayload('tmdb_303',303,'Film Three'))})`);
  const e3={id:'tmdb_303',tmdbId:'303',canonicalIdentity:'tmdb:303',title:'Film Three'};
  let arrived=0,release;const together=new Promise(resolve=>{release=resolve;});
- const contender=()=>admitDiscoveryFilms(envFor({onBatch:async statements=>{if(arrived<2&&statements.some(item=>/INSERT[^;]*INTO canonical_write_receipt/.test(item.text))){arrived++;if(arrived>=2)release();await Promise.race([together,sleep(2000)]);}}}),{films:{tmdb_303:e3},written:['tmdb_303'],now:SOON,routeSkipMs:0,sweepLimit:0,localizationLimit:0});
+ const contender=()=>admitDiscoveryFilms(envFor({onBatch:async statements=>{if(arrived<2&&statements.some(item=>/INSERT[^;]*INTO canonical_write_receipt/.test(item.text))){arrived++;if(arrived>=2)release();await Promise.race([together,idle(2000)]);}}}),{films:{tmdb_303:e3},written:['tmdb_303'],now:SOON,routeSkipMs:0,sweepLimit:0,localizationLimit:0});
  const settledBoth=await Promise.allSettled([contender(),contender()]);
  assert.equal(arrived,2,'both contenders reached the pending-receipt reservation before either committed');
  assert.equal(count(w.file,'film','id='+lit('film:tmdb:303')),1,'one Film under receipt contention, before any further call: '+JSON.stringify(settledBoth));
@@ -577,7 +584,7 @@ for(const moved of [false,true]){
  const created=await admitDiscoveryFilms({DB:d1Standin(w.file)},{...base,localizationLimit:0});assert.equal(created.applied,1,JSON.stringify(created));
  assert.equal(count(w.file,'film_localization_source',"source='discovery'"),0,'the obligation is open before the race');
  let arrived=0,release;const together=new Promise(resolve=>{release=resolve;});
- const racer=()=>admitDiscoveryFilms({DB:d1Standin(w.file,{onBatch:async statements=>{if(arrived<2&&statements.some(item=>/INSERT[^;]*INTO canonical_write_receipt/.test(item.text))){arrived++;if(arrived>=2)release();await Promise.race([together,sleep(2000)]);}}})},{...base,films:{},written:[],localizationLimit:1});
+ const racer=()=>admitDiscoveryFilms({DB:d1Standin(w.file,{onBatch:async statements=>{if(arrived<2&&statements.some(item=>/INSERT[^;]*INTO canonical_write_receipt/.test(item.text))){arrived++;if(arrived>=2)release();await Promise.race([together,idle(2000)]);}}})},{...base,films:{},written:[],localizationLimit:1});
  const both=await Promise.allSettled([racer(),racer()]);
  assert.equal(arrived,2,'both callers reached the receipt reservation of the localization write behind the barrier: '+JSON.stringify(both));
  assert.equal(count(w.file,'film_localization_source',"source='discovery' AND film_id="+lit('film:tmdb:101')+" AND value="+lit('Фильм Р')),1,'the obligation settled exactly once, neither lost nor duplicated');
@@ -692,26 +699,29 @@ const OLD_STATUS={programmeRunId:RUN,hopId:'old-owner-hop',startedAt:iso(Date.no
 {
  // (a) lands after wall-clock expiry, before any takeover
  const w=await world({durations:[90,96],decision:null});await seedSame(w);
- const prep=delayedOld(w,{during:async()=>{await sleep(500);assert.ok(Number(sql(w.file,'SELECT expires_at AS e FROM discovery_lease WHERE id=1')[0].e)<Date.now(),'the lease has expired by wall clock while the batch is held');}});
+ const prep=delayedOld(w,{during:async()=>{assert.ok(expiryOf(w.file)>Date.now(),'time not advanced: the lease is still held while the batch is prepared');elapse();assert.ok(expiryOf(w.file)<Date.now(),'time advanced: the lease has expired while the batch is held');}});
  const L1=(await Authority.acquireLease(prep.env,{programmeRunId:RUN})).lease;prep.env.discoveryLease=L1;
- sql(w.file,`UPDATE discovery_lease SET expires_at=${Date.now()+300} WHERE id=1`);
+ sql(w.file,`UPDATE discovery_lease SET expires_at=${Date.now()+60000} WHERE id=1`);
  await Authority.routeWrite(prep.env,'epg/discovery-status.json',OLD_STATUS,{lease:L1});
  assert.equal(prep.state.arrived,true);
  assert.equal(JSON.parse(sql(w.file,'SELECT payload_json AS p FROM discovery_status WHERE id=1')[0].p).hopId,'old-owner-hop','the prepared batch landed after expiry, before the takeover');
  const trace={};await w.advance_with({recoverInterrupted:true,recoveryOwner:OWNER,trace});
  assert.equal(trace.interruptedRecovery.proof,'same_generation_unfinished',JSON.stringify(trace.interruptedRecovery));
  assert.equal(trace.interruptedRecovery.identity?.statusHop,'old-owner-hop','the fresh proof observed the landed batch');assert.ok(decisions(w.file)>0);
+ skew(0);
 }
 {
  // (b) the same prepared batch, with a real successor acquisition inside the barrier: rollback
  const w=await world({durations:[90,96],decision:null});await seedSame(w);
  const succ={DB:d1Standin(w.file),BUCKET:w.env.BUCKET,discoveryLease:null};
- const prep=delayedOld(w,{during:async()=>{await sleep(500);const taken=await Authority.acquireLease(succ,{programmeRunId:RUN});assert.ok(taken.lease,'the successor took over');}});
+ const seen={};// observed inside the barrier, asserted outside it: an assertion thrown inside would reject routeWrite and satisfy the `assert.rejects` below for the wrong reason
+ const prep=delayedOld(w,{during:async()=>{seen.early=await Authority.acquireLease(succ,{programmeRunId:RUN});elapse();seen.taken=await Authority.acquireLease(succ,{programmeRunId:RUN});}});
  const L1=(await Authority.acquireLease(prep.env,{programmeRunId:RUN})).lease;prep.env.discoveryLease=L1;
- sql(w.file,`UPDATE discovery_lease SET expires_at=${Date.now()+300} WHERE id=1`);
+ sql(w.file,`UPDATE discovery_lease SET expires_at=${Date.now()+60000} WHERE id=1`);
  const before=JSON.stringify(sql(w.file,'SELECT payload_json FROM discovery_status WHERE id=1'));
  await assert.rejects(Authority.routeWrite(prep.env,'epg/discovery-status.json',OLD_STATUS,{lease:L1}));
- assert.equal(prep.state.arrived,true);assert.equal(JSON.stringify(sql(w.file,'SELECT payload_json FROM discovery_status WHERE id=1')),before,'the prepared batch rolled back after the takeover');
+ assert.equal(prep.state.arrived,true);assert.ok(!seen.early?.lease,'time not advanced: the live lease refuses the successor: '+JSON.stringify(seen.early));assert.ok(seen.taken?.lease,'time advanced: the successor took over: '+JSON.stringify(seen.taken));assert.equal(JSON.stringify(sql(w.file,'SELECT payload_json FROM discovery_status WHERE id=1')),before,'the prepared batch rolled back after the takeover');
+ skew(0);
 }
 for(const kind of ['continuation','workflow']){
  // (c) the old owner's real CAS wins before the opening: the pinned opening loses, nothing opens; the next pass admits lawfully. After the opening the old revision loses.
