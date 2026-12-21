@@ -13,7 +13,6 @@ const STATEMENT_CAP=900;
 const VIEWING_COLUMNS='film_id,viewing_key,key_basis,viewing_id,watched_date,viewings,viewings_certain,rating_at_entry,ratings_at_entry_json,rewatch,rewatch_rows,rewatch_unknown_rows,identity_lid,aliases_json,changes_json,first_observed_at,observed_at,page,rev,updated_at';
 const CURSOR_COLUMNS='id,rev,newest_watched_date,oldest_watched_date,reached_end,resume_page,window_recent,last_attempt_at,last_success_at,last_failure_at,last_outcome,stop_reason,counts_json,writer_run_id,writer_step,updated_at';
 const LOOKUP_COLUMNS='lid,film_id,url,state,attempts,enqueued_at,next_attempt_at,last_attempt_at,last_result,last_error,rating,checked_at,claim_token,claim_at,legacy,legacy_link_json,rev,updated_at';
-const COMPAT_BUMP="UPDATE ratings_domain_authority SET generation=generation+1 WHERE id=1 AND mode='d1' AND cutover='open'";
 const STAGE_OPEN="EXISTS (SELECT 1 FROM personal_stage WHERE stage='B' AND state='open' AND generation=flip_generation)";
 const FILM_ID=/^film:[^\s]{1,190}$/;
 const LID=/^[A-Za-z0-9_-]{1,80}$/;
@@ -194,7 +193,7 @@ async function writeHistory(db,previousEtag,value,guards){
   statements.push(['UPDATE ratings_domain_cas SET ok=changes() WHERE id=1',[]]);
  }
  if(statements.length>STATEMENT_CAP)throw failed('ratings_domain_unavailable');
- statements.push(...guards,[COMPAT_BUMP,[]]);
+ statements.push(...guards);
  try{await fenced(db,statements);}
  catch(error){if(error.code==='ratings_domain_fence')return {saved:null,refused:true};throw error;}
  const stored=await readHistory(db);
@@ -244,7 +243,7 @@ async function writeCursor(db,previousEtag,value,guards){
   statements.push(['UPDATE personal_diary_cursor SET rev=rev+1,newest_watched_date=?,oldest_watched_date=?,reached_end=?,resume_page=?,window_recent=?,last_attempt_at=?,last_success_at=?,last_failure_at=?,last_outcome=?,stop_reason=?,counts_json=?,writer_run_id=?,writer_step=?,updated_at=? WHERE id=1 AND rev=?',[...cols,now,current.rev]]);
   statements.push(['UPDATE ratings_domain_cas SET ok=changes() WHERE id=1',[]]);
  }
- statements.push(...guards,[COMPAT_BUMP,[]]);
+ statements.push(...guards);
  try{await fenced(db,statements);}
  catch(error){if(error.code==='ratings_domain_fence')return {saved:null,refused:true};throw error;}
  const stored=await readCursor(db);
@@ -414,7 +413,7 @@ async function writeQueue(db,previousEtag,value,guards){
   statements.push(['UPDATE ratings_domain_cas SET ok=changes() WHERE id=1',[]]);
  }
  if(statements.length>STATEMENT_CAP)throw failed('ratings_domain_unavailable');
- statements.push(...guards,[COMPAT_BUMP,[]]);
+ statements.push(...guards);
  try{await fenced(db,statements);}
  catch(error){if(error.code==='ratings_domain_fence')return {saved:null,refused:true};throw error;}
  const stored=await readQueue(db);

@@ -73,14 +73,14 @@ export async function writeObservations(env,{factKey,links,observations,floors,e
  }
  const outcomes=[];
  for(const item of personal){
-  const written=await writeObservation(env,{filmId,kind:item.fact,observation:item.observation,sourceKey,compatBump:true,guards});
+  const written=await writeObservation(env,{filmId,kind:item.fact,observation:item.observation,sourceKey,guards});
   outcomes.push({fact:item.fact,outcome:written.outcome,observationId:item.observation.observationId});
  }
  // An archive import does not publish a legacy scan floor into the open stage. Scan producers call this without `archive` and keep their floor write.
  if(!archive){
   for(const [kind,floor] of Object.entries(floors||{})){
    if((kind!=='rating'&&kind!=='watched')||!floor)continue;
-   await publishFloor(env,{filmId,kind,observation:floor,sourceKey,compatBump:true,guards});
+   await publishFloor(env,{filmId,kind,observation:floor,sourceKey,guards});
   }
  }
  return {handled:true,result:{factKey,filmId,record,outcomes,relational:true}};

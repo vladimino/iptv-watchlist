@@ -30,13 +30,13 @@ function documentBody(file,key){
 }
 async function code(run){try{await run();return null;}catch(error){return error?.code??String(error);}}
 
-// The retirement is a predicate in the existing paths, not a deletion: the route, the slice fence and the compat bump stay.
+// The retirement is a predicate in the existing paths, not a deletion: the route and the slice fence stay.
 {
  const ratings=fs.readFileSync('src/ratings-d1.js','utf8');
  assert.match(ratings,/async function bDocumentsRetired\(env\)/);
  assert.equal(/DROP TABLE|DELETE FROM ratings_document WHERE key IN/.test(ratings),false,'no physical deletion here');
  assert.ok(ratings.includes("'letterboxd/diary/history.json':'B'"),'the B slice fence stays');
- assert.ok(fs.readFileSync('src/personal-stage-b-route.js','utf8').includes('COMPAT_BUMP'),'the compat bump stays until AIR-915');
+ assert.equal(fs.readFileSync('src/personal-stage-b-route.js','utf8').includes('COMPAT_BUMP'),false,'AIR-915 retired the Stage B route compat bump');
 }
 
 // Before any B flip and without the route the document writer still owns the B keys (pre-flip legacy branch kept).

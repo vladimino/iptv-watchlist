@@ -42,9 +42,17 @@ async function derivedViewIndex(env,{ratingsOnly=false,moodFacet=canonicalMoodFa
 }
 // AIR-921 (ADR 0245 P17e): the whole legacy prediction index is a reader of the OLD authority: `legacyPredictionRoute` (src/enrichment.js) pins the route seam around it.
 // A version token for the D1 view index, in place of the raw object's ETag in pins and displayed versions: it changes whenever either domain commits.
+// AIR-915 / ADR 0246 G5: after Stage A is open, overlayView already strips personal fields, so leftover `r` is not a Personal change token (COUNT+SUM(rev) collides under reassignment). Drop `r` rather than invent a sequence.
 async function viewIndexD1Version(env){
  const [prediction,ratings]=await Promise.all([PredictionD1.readPredictionAuthority(env?.DB??null,env),RatingsD1.readRatingsAuthority(env?.DB??null,env)]);
- return 'd1:p'+prediction.generation+'.q'+prediction.queueGeneration+'.r'+ratings.generation;
+ const token='d1:p'+prediction.generation+'.q'+prediction.queueGeneration;
+ if(typeof PersonalStageA!=='undefined'&&typeof PersonalStageA.stageAMarker==='function'){
+  try{
+   const marker=await PersonalStageA.stageAMarker(env);
+   if(marker?.authority==='d1')return token;
+  }catch{/* a failed marker read keeps the leftover r segment */}
+ }
+ return token+'.r'+ratings.generation;
 }
 // AIR-921 (ADR 0245 P17e): the route-seamed Predictions facade factory of the Film aggregate, readiness and history readers (src/film-prediction-wiring.js). Undefined only in an offline world
 // that loads this file without the bundle's wiring; there the readers keep their legacy read, as before.
@@ -3790,10 +3798,23 @@ async function letterboxdTmdbOf(env,lids){
 // The EVIDENCE the owner's mode switch needs before the Letterboxd writer is admitted (O5): read from the live state, never asserted. Ratings is closed (its own mode is neither `cloudflare` nor
 // `switching`) and drained (no step lease live, no instance live), the legacy Ratings start/step gate (`externalGate`) answers `external_writer_fenced` (that happens while the Letterboxd mode is
 // `switching`, which `complete` requires), the Watchlist authority is an open `d1` and the three phase ports exist. Any unreadable piece is false.
-// AIR-571 D. The facts a handover proof rests on, read as ONE unit: the Watchlist marker (state, writes, generation), the Ratings domain authority (mode, cutover, generation: every authoritative Ratings commit bumps it)
-// and the stored etags (absence included) of the Ratings mode, control and run documents. null = any of them could not be read.
+// AIR-571 D / AIR-915. The facts a handover proof rests on, read as ONE unit via PersonalConsumerExits when bundled:
+// Watchlist marker, Ratings domain authority, and either the three control-document etags (pre-C) or I5b revs (C open).
+// Live Personal writers no longer bump ratings generation. null = any required segment could not be read.
 async function letterboxdHandoverFacts(env){
  try{
+  if(typeof PersonalConsumerExits!=='undefined'&&typeof PersonalConsumerExits.readHandoverStatus==='function'){
+   const status=await PersonalConsumerExits.readHandoverStatus(env);
+   if(!status.ok||!status.evidence||!status.watchlist||!status.ratings)return null;
+   return {
+    watchlist:{state:status.watchlist.mode,writes:status.watchlist.writes,generation:status.watchlist.generation},
+    ratings:{mode:status.ratings.mode,cutover:status.ratings.cutover,generation:status.ratings.generation},
+    keys:status.evidence.keys||[],
+    etags:status.evidence.etags||[],
+    pin:status.evidence,
+    personal:status.personal,
+   };
+  }
   const db=WatchlistD1.bindingOf(env);
   if(!db||typeof db.prepare!=='function')return null;
   const authority=await WatchlistD1.readAuthority(env);
@@ -3828,12 +3849,17 @@ async function letterboxdHandover(env,now=Date.now()){
  Object.defineProperty(proof,'evidence',{value:before,enumerable:false});
  return proof;
 }
-// AIR-571 D. The pins of the proof, built from the evidence the proof itself captured (never from a new read): the Watchlist authority is `d1`/`open` at the generation read, the Ratings domain authority is `d1`/`open`
-// at the generation read (so a Ratings commit after the proof aborts the completion) and the Ratings mode, control and run documents have the stored etags that were read. They are asserted in the SAME batch that
-// writes the mode row. null = no evidence: the proof stays unprotected and the handover is refused.
+// AIR-571 D / AIR-915. The pins of the proof, built from the evidence the proof itself captured (never from a new read).
+// Pre-C: Watchlist generation, Ratings generation, and the three control-document etags. After C open: Watchlist generation,
+// ratings d1/open without generation, and I5b executor/orchestration/current-run revs. They are asserted in the SAME batch
+// that writes the mode row. null = no evidence: the proof stays unprotected and the handover is refused.
 async function letterboxdHandoverGuards(env,handover){
  const facts=handover?.evidence;
  if(!facts||facts.watchlist.state!=='d1'||facts.watchlist.writes!=='open')return null;
+ if(typeof PersonalConsumerExits!=='undefined'&&typeof PersonalConsumerExits.combinedFenceStatements==='function'&&facts.pin){
+  const personalGeneration=facts.personal?.state==='open'&&Number.isInteger(facts.personal.generation)?facts.personal.generation:null;
+  return PersonalConsumerExits.combinedFenceStatements(facts.pin,personalGeneration);
+ }
  const expression="(SELECT COUNT(*) FROM watchlist_authority WHERE id=1 AND mode='d1' AND writes='open' AND generation=?)=1 AND (SELECT COUNT(*) FROM ratings_domain_authority WHERE id=1 AND mode='d1' AND cutover='open' AND generation=?)=1"+facts.keys.map(()=>" AND COALESCE((SELECT etag FROM ratings_document WHERE key=? AND part=0),'')=?").join('');
  const params=[facts.watchlist.generation,facts.ratings.generation,...facts.keys.flatMap((key,index)=>[key,facts.etags[index]])];
  return [["INSERT INTO letterboxd_sync_fence (id, ok) SELECT 1, CASE WHEN "+expression+" THEN 1 ELSE 0 END WHERE true ON CONFLICT (id) DO UPDATE SET ok = excluded.ok",params]];

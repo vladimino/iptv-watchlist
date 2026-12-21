@@ -1,16 +1,16 @@
-// AIR-843 (ADR 0246 node I6b, reworked after independent review P1.1-P1.4): the consumer exits for the legacy
-// ratings generation pin, OFFLINE and INERT. Synthetic worlds only, on the REAL migration chain plus the STAGED
-// Personal schema (scratch SQLite files via the AIR-836 support harness; nothing is applied anywhere). Covered:
+// AIR-843 (ADR 0246 node I6b) adopted at AIR-915 G5. Synthetic worlds only, on the REAL migration chain plus the
+// STAGED Personal schema (scratch SQLite files via the AIR-836 support harness; nothing is applied anywhere). Covered:
 //  A  typed unavailable: no schema, no binding, closed/held/moved markers; preview capture never falls back
-//  B  handover status preserves the FULL live proof (Watchlist + Ratings + control etags) and the composed fence
-//     refuses on watchlist drift, compat-generation drift (a fact write), etag drift and Stage A marker drift
+//  B  handover status preserves the pre-C live proof (Watchlist + Ratings + control etags); a fact write does not
+//     trip the fence after G5; an explicit leftover bump still does; etag and Stage A marker drift still refuse
+//  B2 after C open: skip ratings_document, pin I5b revs, ratings d1/open without generation; fact writes do not
+//     trip; an executor rev change does
 //  C  ZIP preview: one-batch coherent capture, outcomes decided on the captured rows with the retained comparator
-//     and proven equal to the AIR-836 writer's outcomes (new/replaces/older/unchanged, clear rating, floor
-//     dominance), token bound to the captured rows, drift on fact/floor commits, typed unavailable on read failure
+//     and proven equal to the AIR-836 writer's outcomes, token bound to the captured rows, drift on fact/floor
+//     commits, typed unavailable on read failure
 //  D  no version-token segment (COUNT+SUM(rev) collides under reassignment: regression with a real merge), and
 //     the read-only operator report from scripts/ (the database file is byte-identical after every read)
-//  E  inventory completeness over src/ and scripts/ (readable data in scripts/, no obfuscated paths in src/),
-//     and dormancy in the real Worker bundle
+//  E  inventory completeness over src/ and scripts/, and the Worker bundle wires the seam
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -22,6 +22,7 @@ import {mergePersonalRows} from '../src/personal-reassignment.js';
 import * as exits from '../src/personal-consumer-exits.js';
 import {CONSUMER_INVENTORY,operatorReport} from '../scripts/personal-consumer-inventory.mjs';
 import {migrationFiles,migrationHead} from './migration-head.mjs';
+import {CONTROL_SQL} from './personal-g1-numbered.mjs';
 
 const {readStageStatus,readHandoverStatus,sameHandoverEvidence,combinedFenceStatements,HANDOVER_KEYS,archivePreviewObservation,capturePreview,previewOutcomes,checkPreviewToken}=exits;
 const KEY='lb-x',SRC='letterboxd:x';
@@ -102,9 +103,13 @@ const arch=(value,at,ref='sha-x')=>archivePreviewObservation({factKey:KEY,fact:'
  await assert.rejects(applyFence(w,evidence));
  await assert.rejects(applyFence(w,evidence,1));
  sql(w.file,`UPDATE ratings_document SET etag='etag-1' WHERE key='${HANDOVER_KEYS[1]}';`);
- // fact-write drift refuses through the compat generation pin, exactly as the live fence refuses
+ // AIR-915: a fact write does not bump and does not trip the pre-C fence; an explicit leftover bump still does
  await write(w.env,'film:a','rating',await R(4,'2026-12-01T10:00:00.000Z','owner',{sourceRef:'b1'}));
- assert.equal(generation(w.file),8,'the fact write bumped the compat generation');
+ assert.equal(generation(w.file),7,'a fact write does not bump after G5');
+ await applyFence(w,evidence,1);
+ assert.equal(one(w.file,'SELECT ok FROM letterboxd_sync_fence WHERE id=1').ok,1);
+ await write(w.env,'film:a','rating',await R(4.5,'2026-12-02T10:00:00.000Z','owner',{sourceRef:'b1b'}),{compatBump:true});
+ assert.equal(generation(w.file),8,'explicit compatBump:true still bumps');
  await assert.rejects(applyFence(w,evidence,1));
  const fresh=await readHandoverStatus(w.env);
  assert.ok(sameHandoverEvidence(fresh.evidence,{...evidence,ratingsGeneration:8}));
@@ -121,6 +126,39 @@ const arch=(value,at,ref='sha-x')=>archivePreviewObservation({factKey:KEY,fact:'
  assert.equal(combinedFenceStatements({...evidence,keys:['x','y','z']}),null);
  assert.equal(combinedFenceStatements({...evidence,etags:['a']}),null);
  assert.equal(combinedFenceStatements(evidence,'1'),null);
+}
+
+// ---- B2  after C open: I5b revs, no document etags, fact writes do not trip ----
+{
+ const w=world({stageC:true});
+ sql(w.file,CONTROL_SQL);
+ seedWatchlist(w.file);
+ sql(w.file,"UPDATE ratings_domain_authority SET generation=7 WHERE id=1;");
+ sql(w.file,"INSERT INTO personal_executor (id,mode,from_mode,target_mode,epoch,rev) VALUES (1,'external',NULL,NULL,0,1);");
+ const status=await readHandoverStatus(w.env);
+ assert.equal(status.ok,true);
+ assert.equal(status.etags,null);
+ assert.deepEqual(status.keys,[]);
+ assert.deepEqual(status.control,{executorRev:1,orchestrationRev:0,runId:'',runRev:0});
+ assert.equal(status.personalC.state,'open');
+ assert.ok(status.evidence.control);
+ assert.equal(status.evidence.ratingsGeneration,undefined);
+ const applyFence=async(ww,evidence,personalGeneration=null)=>{
+  const statements=combinedFenceStatements(evidence,personalGeneration);
+  assert.ok(statements);
+  await ww.env.DB.batch(statements.map(([text,params])=>ww.env.DB.prepare(text).bind(...params)));
+ };
+ await applyFence(w,status.evidence,1);
+ assert.equal(one(w.file,'SELECT ok FROM letterboxd_sync_fence WHERE id=1').ok,1);
+ await write(w.env,'film:a','rating',await R(4,'2026-12-01T10:00:00.000Z','owner',{sourceRef:'c-open'}));
+ assert.equal(generation(w.file),7,'a fact write does not move ratings generation');
+ await applyFence(w,status.evidence,1);
+ assert.equal(one(w.file,'SELECT ok FROM letterboxd_sync_fence WHERE id=1').ok,1,'a fact write does not trip the C-open fence');
+ sql(w.file,'UPDATE personal_executor SET rev=rev+1 WHERE id=1;');
+ await assert.rejects(applyFence(w,status.evidence,1),'an I5b executor rev change trips the fence');
+ const fresh=await readHandoverStatus(w.env);
+ assert.equal(fresh.control.executorRev,2);
+ await applyFence(w,fresh.evidence,1);
 }
 
 // ---- C  coherent capture, outcome parity with the writer, token bound to captured rows ----
@@ -243,15 +281,15 @@ const arch=(value,at,ref='sha-x')=>archivePreviewObservation({factKey:KEY,fact:'
  assert.equal(factRow(w.file,'film:y','rating').value,4,'the fact moved to the survivor');
  assert.equal(rows(w.file,"SELECT * FROM personal_fact WHERE film_id='film:x'").length,0);
  const versionEntry=CONSUMER_INVENTORY.find(entry=>entry.consumer.includes('viewIndexD1Version'));
- assert.equal(versionEntry.disposition,'retained-compat','the view-index pin stays retained-compat until a real exit exists');
+ assert.equal(versionEntry.disposition,'retired-g5','after A open the leftover r segment is omitted; COUNT+SUM(rev) is still not a token');
  // every read seam leaves the database byte-identical
  const beforeHash=sha(w.file);
  const report=await operatorReport(w.env);
  assert.equal(report.stages.A.state,'open');assert.equal(report.stages.B.state,'unavailable');assert.equal(report.stages.C.state,'unavailable');
- assert.equal(report.compat.state,'observed');assert.equal(report.compat.generation,1,'only the reassignment merge bumped the legacy generation');
- assert.equal(report.exits.bumpRequired,true);
+ assert.equal(report.compat.state,'observed');assert.equal(report.compat.generation,0,'G5 writers no longer bump the legacy generation');
+ assert.equal(report.exits.bumpRequired,false);
  assert.equal(report.exits.total,CONSUMER_INVENTORY.length);
- assert.deepEqual(report.exits.byDisposition,{'ported-i6b':6,'i6a':5,'retained-compat':26,'bump-producer':8});
+ assert.deepEqual(report.exits.byDisposition,{'adopted-g5':4,'retired-g5':3,'i6a':5,'retained-compat':25,'ported-i6b':2,'historical-flip':3});
  const capture=await capturePreview(w.env,['film:y']);
  previewOutcomes(capture,[]);
  await checkPreviewToken(w.env,capture);
@@ -277,17 +315,19 @@ const arch=(value,at,ref='sha-x')=>archivePreviewObservation({factKey:KEY,fact:'
   assert.ok(fs.existsSync(entry.file),entry.file+' exists');
   if(!entry.indirect)assert.ok(/ratings_domain_authority/.test(fs.readFileSync(entry.file,'utf8')),entry.file+' names the legacy marker');
  }
- assert.equal(CONSUMER_INVENTORY.length,45);
+ assert.equal(CONSUMER_INVENTORY.length,42);
  assert.equal(CONSUMER_INVENTORY.filter(entry=>entry.indirect).length,1,'only the archive preview reaches the marker indirectly, through ratingsGate');
- // no path literals banned by the src dormancy scans appear in the src seam (the inventory data lives in scripts/)
+ // no path literals banned by the src inventory scans appear in the src seam (the inventory data lives in scripts/)
  const seam=fs.readFileSync('src/personal-consumer-exits.js','utf8');
  for(const banned of ['canonical-letterboxd-claim','letterboxd-admission-documents-import','letterboxd-admission-cutover-production','letterboxd-admission-freeze-audit','film-aggregate','personal-claim-planner','personal-aggregate'])
   assert.ok(!seam.includes(banned),'the src seam does not name '+banned+' (inventory data lives in scripts/)');
- for(const file of ['build.mjs','scripts/bundle-scope.mjs','src/worker.js','src/ratings-d1.js'])
-  assert.ok(!/personal-consumer-exits|capturePreview|combinedFenceStatements|previewOutcomes/.test(fs.readFileSync(file,'utf8')),file+' does not wire the inert seam');
+ assert.ok(/personal-consumer-exits/.test(fs.readFileSync('build.mjs','utf8')),'the bundle includes the G5 seam');
+ assert.ok(/PersonalConsumerExits/.test(fs.readFileSync('src/worker.js','utf8')),'handover wires the G5 seam');
+ assert.ok(/PersonalConsumerExits/.test(fs.readFileSync('src/admin/letterboxd-archive.js','utf8')),'ZIP wires the G5 seam');
+ assert.ok(!/personal-consumer-exits|capturePreview|combinedFenceStatements|previewOutcomes/.test(fs.readFileSync('src/ratings-d1.js','utf8')),'ratings-d1.js does not import the seam');
  const bundle=fs.readFileSync('dist/server/index.js','utf8');
- for(const name of ['capturePreview','previewOutcomes','combinedFenceStatements','personal_facts_revision','personal_stage_unavailable'])
-  assert.ok(!bundle.includes(name),'the bundle does not contain '+name);
+ for(const name of ['capturePreview','previewOutcomes','combinedFenceStatements','personal_facts_revision'])
+  assert.ok(bundle.includes(name),'the bundle contains '+name);
  assert.deepEqual(migrationFiles().filter(name=>/personal/i.test(name)),['0073_personal_facts_g1_candidate.sql','0089_personal_sync_run_working.sql','0090_personal_import_chunk_candidates.sql'],'the Personal schema is the numbered G1 file plus the Stage C carriers 0089 and 0090');
  assert.equal(migrationHead(),Number(ACTIVE.at(-1).slice(0,4)),'the migration head is the active chain only');
 }

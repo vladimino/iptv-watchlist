@@ -18,7 +18,6 @@ const CHUNK_CANDIDATES=/^letterboxd\/imports\/[0-9a-f]{64}\/chunks\/\d{1,6}\.can
 const RUN_COLS='run_id,trigger,state,phase,epoch,lease_step,lease_expires_at,publication_mode,diary_pages_read,checkpoint_diary_next_page,checkpoint_diary_mode,outcome,cause,interrupted_phase,isolation_json,last_error_at,last_error_phase,last_error_message,started_at,updated_at,finished_at,closed_at,rev';
 const ENTRY_COLS='lid,slug,tmdb,reason,class,attempts,streak,queued_at,next_attempt_at,last_attempt_at,route,requeued_by,requeued_at,requeued_why,check_id,reservation_check_id,reservation_until,rev,updated_at';
 const WORKING_MAX=1500000;
-const COMPAT_BUMP="UPDATE ratings_domain_authority SET generation=generation+1 WHERE id=1 AND mode='d1' AND cutover='open'";
 const STAGE_OPEN="EXISTS (SELECT 1 FROM personal_stage WHERE stage='C' AND state='open' AND generation=flip_generation)";
 
 function failed(code,cause){const error=new Error(code);error.code=code;if(cause)error.cause=cause;return error;}
@@ -189,7 +188,7 @@ async function writeRun(db,previous,value,guards){
    statements.push(['UPDATE ratings_domain_cas SET ok=changes() WHERE id=1',[]]);
   }
  }
- statements.push(...guards,[COMPAT_BUMP,[]]);
+ statements.push(...guards);
  try{await fenced(db,statements);}
  catch(error){if(error.code==='ratings_domain_fence')return {saved:null,refused:true};throw error;}
  const stored=await readRun(db);
@@ -228,7 +227,7 @@ async function writeExecutor(db,previous,value,guards){
    [value.mode,from,target,value.epoch,drain,iso24(value.drainCheckedAt),iso24(value.changedAt),iso24(value.completedAt),previous.rev]]);
   statements.push(['UPDATE ratings_domain_cas SET ok=changes() WHERE id=1',[]]);
  }
- statements.push(...guards,[COMPAT_BUMP,[]]);
+ statements.push(...guards);
  try{await fenced(db,statements);}
  catch(error){if(error.code==='ratings_domain_fence')return {saved:null,refused:true};throw error;}
  const stored=await readExecutor(db);
@@ -263,7 +262,7 @@ async function writeOrch(db,previous,value,guards){
   statements.push(['UPDATE personal_orchestration SET run_key=?,series=?,instance_id=?,epoch=?,phase=?,run_id=?,checkpoint_json=?,budget_consecutive=?,budget_total=?,budget_fingerprint=?,budget_last_failure_at=?,cooldown_until=?,quarantine_json=?,failure_json=?,last_durable_progress_at=?,next_wake_at=?,last_step=?,done_at=?,updated_at=?,rev=rev+1 WHERE id=1 AND rev=?',[...params,previous.rev]]);
   statements.push(['UPDATE ratings_domain_cas SET ok=changes() WHERE id=1',[]]);
  }
- statements.push(...guards,[COMPAT_BUMP,[]]);
+ statements.push(...guards);
  try{await fenced(db,statements);}
  catch(error){if(error.code==='ratings_domain_fence')return {saved:null,refused:true};throw error;}
  const stored=await readOrch(db);
@@ -369,7 +368,7 @@ async function writeDiary(db,previous,value,guards){
   }
  }
  if(statements.length>900)throw failed('ratings_domain_unavailable');
- statements.push(...guards,[COMPAT_BUMP,[]]);
+ statements.push(...guards);
  try{await fenced(db,statements);}
  catch(error){if(error.code==='ratings_domain_fence')return {saved:null,refused:true};throw error;}
  const stored=await readDiary(db);
@@ -445,7 +444,7 @@ async function writeRated(db,sha,previous,value,guards){
  }
  for(const code of before.keys())if(!Object.hasOwn(value.candidates,code))throw failed('ratings_domain_unavailable');
  if(statements.length>900)throw failed('ratings_domain_unavailable');
- statements.push(...guards,[COMPAT_BUMP,[]]);
+ statements.push(...guards);
  try{await fenced(db,statements);}
  catch(error){if(error.code==='ratings_domain_fence')return {saved:null,refused:true};throw error;}
  const stored=await readRated(db,sha);
@@ -511,7 +510,7 @@ async function writeChunkCandidates(db,key,previousEtag,value,guards){
  const now=new Date().toISOString();
  const statements=[['UPDATE ratings_domain_cas SET ok=CASE WHEN '+STAGE_OPEN+' THEN 1 ELSE 0 END WHERE id=1',[]],
   ['INSERT INTO personal_import_chunk_candidates (archive_sha256,chunk_no,items_hash,body_json,committed_at) VALUES (?,?,?,?,?)',[match[1],Number(match[2]),value.itemsHash,body,iso24(value.committedAt)||now]]];
- statements.push(...guards,[COMPAT_BUMP,[]]);
+ statements.push(...guards);
  try{await fenced(db,statements);}
  catch(error){if(error.code==='ratings_domain_fence')return {saved:null,refused:true};throw error;}
  const stored=await readChunkCandidates(db,key);

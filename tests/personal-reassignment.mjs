@@ -86,7 +86,7 @@ async function scenario({survivorRating=null}={}){
  assert.deepEqual(items.filter(i=>i.item_kind==='fact'),[{item_kind:'fact',item_key:'rating',moved_rev:2},{item_kind:'fact',item_key:'watched',moved_rev:1}]);
  assert.equal(items.filter(i=>i.item_kind==='history').length,2);assert.equal(items.filter(i=>i.item_kind==='lineage').length,1);assert.equal(items.filter(i=>i.item_kind==='source_observation').length,1);assert.equal(items.filter(i=>i.item_kind==='floor').length,1);
  assert.equal(one(w.file,'SELECT COUNT(*) AS n FROM personal_displaced').n,0);
- assert.equal(generation(w.file),preGen+1,'the legacy generation moves with the batch');
+ assert.equal(generation(w.file),preGen,'AIR-915: a merge does not bump the legacy generation');
  // the reader sees the survivor's facts, and the merged-away Film has none
  const survivor=await readFilm(w.env,'film:two'),gone=await readFilm(w.env,'film:one');
  assert.deepEqual([survivor.rating,survivor.watched,survivor.consumed],[{state:'known',value:4.5},{state:'known',value:true},true]);

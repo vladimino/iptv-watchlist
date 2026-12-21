@@ -2,7 +2,7 @@
 // executor mode and orchestration control — OFFLINE and INERT, on the REAL migration chain plus the two staged Personal schemas. Covered:
 //  A  routing and the proven inert state: absent control schema answers `doc`/refuses typed, a held or generation-mismatched C marker is never rows
 //  B  Diary identity: exclusive reservation (concurrent loser, lost-response replay, expiry takeover), retained charging classes and backoffs, the attempt cap, entry-changed on owner action,
-//     backlog move and overlap triggers, the retained caps, and the compat generation bump on commits only
+//     backlog move and overlap triggers, the retained caps, and (AIR-915) no live compat generation bump on commits
 //  C  rated candidates: registration idempotence and archive revision, the charge-and-terminal atomicity at the budget of 6, terminal disposition under the operation-history fingerprint
 //     (moved history and unresolved receipts refuse whole), replay, the documents-manifest gate, and the receipt budget of 5 write attempts under a concurrent bumper
 //  D  the documents-manifest: sorted canonical keys, inventory digest, replay/conflict, incomplete and tampered manifests fail closed

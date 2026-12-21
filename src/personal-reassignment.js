@@ -18,7 +18,6 @@ const message=error=>String(error?.cause?.message??error?.message??error);
 const nowIso=()=>new Date().toISOString();
 const handle=env=>{const db=database(env);if(!db||typeof db.prepare!=='function'||typeof db.batch!=='function')throw refuse('personal_unavailable','no database binding');return db;};
 const run=(db,statements)=>db.batch(statements.map(([sql,params])=>db.prepare(sql).bind(...params)));
-const COMPAT_BUMP_SQL="UPDATE ratings_domain_authority SET generation=generation+1 WHERE id=1 AND mode='d1' AND cutover='open'";
 const FACT_COLUMNS='film_id,kind,value,observed_at,source,source_ref,source_key,ingested_at,observation_id,effective_on,rev,updated_at';
 const FLOOR_COLUMNS='film_id,kind,value,observed_at,source,source_ref,source_key,observation_id,updated_at';
 const VIEWING_COLUMNS='film_id,viewing_key,key_basis,viewing_id,watched_date,viewings,viewings_certain,rating_at_entry,ratings_at_entry_json,rewatch,rewatch_rows,rewatch_unknown_rows,identity_lid,aliases_json,changes_json,first_observed_at,observed_at,page,rev,updated_at';
@@ -177,7 +176,6 @@ export async function mergePersonalRows(env,{reassignmentId,fromFilmId,toFilmId,
  statements.push(['UPDATE personal_lineage SET film_id=? WHERE film_id=?',[to,from]]);
  statements.push(["INSERT INTO personal_reassignment_item (reassignment_id,item_kind,item_key,moved_rev,snapshot_json) SELECT ?,'source_observation',source_key||'|'||kind||'|'||observation_id,NULL,NULL FROM personal_source_observation WHERE film_id=? AND status IN ('attributed','duplicate')",[reassignmentId,from]]);
  statements.push(["UPDATE personal_source_observation SET film_id=? WHERE film_id=? AND status IN ('attributed','duplicate')",[to,from]]);
- statements.push([COMPAT_BUMP_SQL,[]]);
  try{await run(db,statements);}catch(error){throw mapped(error,reassignmentId);}
  return {outcome:'merged',reassignmentId,...counts,viewingsMoved,viewingsDisplaced,history:sides.history,lineage:sides.lineage,observations:sides.observations};
 }
@@ -318,7 +316,6 @@ export async function splitPersonalRows(env,{reassignmentId,reverses,stage='A',n
   statements.push(['UPDATE '+table+' SET '+column+'=? WHERE '+column+'=? AND '+keyExpr+' IN (SELECT item_key FROM personal_reassignment_item WHERE reassignment_id=? AND item_kind=?)',[from,to,reverses,itemKind]]);
  }
  statements.push(["UPDATE personal_reassignment SET state='reversed' WHERE reassignment_id=? AND state='applied'",[reverses]]);
- statements.push([COMPAT_BUMP_SQL,[]]);
  try{await run(db,statements);}catch(error){throw mapped(error,reassignmentId);}
  return {outcome:'split',reassignmentId,reverses,keptPostMergeWrites:kept,reconciled:Object.keys(reconcile)};
 }

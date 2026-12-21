@@ -126,7 +126,7 @@ function extraGuards(list){
 const HISTORY_SQL='INSERT INTO personal_rating_history (event_id,origin_film_id,film_id,entry_kind,occurrence,recorded_at,value,observed_at,source,source_ref,observation_id,prev_present,prev_value,prev_observed_at,prev_source,prev_observation_id) '
  +"SELECT ?||'|a|'||?||'|'||n,?,?,?,n,?,?,?,?,?,?,?,?,?,?,? FROM (SELECT COUNT(*) AS n FROM personal_rating_history WHERE origin_film_id=? AND entry_kind<>'rolled_back' AND observation_id=?)";
 export const historyStatement=(filmId,entry,recordedAt)=>[HISTORY_SQL,[filmId,entry.observationId,filmId,filmId,entry.kind,recordedAt,entry.value,entry.observedAt,entry.source,entry.sourceRef??null,entry.observationId,entry.previous?1:0,entry.previous?entry.previous.value:null,entry.previous?.observedAt??null,entry.previous?.source??null,entry.previous?.observationId??null,filmId,entry.observationId]];
-// ADR 0246 decision 6.3: the legacy generation is kept while consumers pin it, so every new write also bumps it, in the same batch, with the exact statement of the legacy writers.
+// AIR-915 / ADR 0246 G5: live writers no longer bump the legacy generation. The statement remains only for an explicit `compatBump:true` opt-in (tests of the retired path). G3 cutover packages still carry their one-time flip bump.
 const COMPAT_BUMP_SQL="UPDATE ratings_domain_authority SET generation=generation+1 WHERE id=1 AND mode='d1' AND cutover='open'";
 
 function batch({stage,marker,state,kind,filmId,incoming,sourceKey,decision,floorMode,now,guards,compatBump}){
@@ -151,7 +151,7 @@ function batch({stage,marker,state,kind,filmId,incoming,sourceKey,decision,floor
 // retry may re-decide the fact against a moved row or floor, but a marker that has moved to another generation is a new
 // authority admission the caller never made, so it refuses (`marker_generation_moved`) instead of silently re-admitting the
 // write at the new generation; row/floor contention within the pinned generation retries as before. A batch whose answer was lost is re-read: when the decision is then "the same observation is already effective", the write landed and the result is a replay.
-async function apply(env,{filmId,kind,observation,sourceKey,stage='A',now=nowIso,guards,compatBump=true,attempts=WRITE_ATTEMPTS},floorMode){
+async function apply(env,{filmId,kind,observation,sourceKey,stage='A',now=nowIso,guards,compatBump=false,attempts=WRITE_ATTEMPTS},floorMode){
  checkFilm(filmId);checkSourceKey(sourceKey);checkObservation(kind,observation);
  const db=handle(env);
  const extra=extraGuards(guards);

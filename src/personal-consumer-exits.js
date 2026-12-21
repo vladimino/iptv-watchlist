@@ -1,31 +1,26 @@
-// AIR-843 (ADR 0246 decisions 6.3 and 14, node I6b). Consumer-exit seams for the consumers that pin the legacy
-// ratings generation, reading the NEW authority (`personal_stage` / `personal_fact` / `personal_floor` of the staged
-// schema) WITHOUT dropping any guarantee the live consumers hold today. OFFLINE and INERT: nothing in the Worker
-// bundle imports this module, no live handover, preview or operator path calls it, and the compat generation bump in
-// every new fact write (AIR-836) stays until the retirements of G5. The consumer inventory with per-consumer
-// dispositions lives in scripts/personal-consumer-inventory.mjs (offline data; keeping path literals out of src/
-// keeps the dormancy text scans over src/ at full strength).
+// AIR-843 (ADR 0246 decisions 6.3 and 14, node I6b) adopted at AIR-915 G5. Consumer-exit seams for the
+// consumers that used to pin the legacy ratings generation, reading the NEW authority (`personal_stage` /
+// `personal_fact` / `personal_floor`). The Worker bundle now imports this module: handover uses I5b revs
+// after Stage C is open, ZIP uses capturePreview/checkPreviewToken after Stage A is open, and the view-index
+// token drops the leftover `r` segment after Stage A is open (COUNT+SUM(rev) is still not a token). Live
+// writers no longer bump `ratings_domain_authority.generation`; a fact write must not trip the handover fence.
+// The consumer inventory lives in scripts/personal-consumer-inventory.mjs (offline data; keeping path
+// literals out of src/ keeps the inventory text scans over src/ at full strength).
 //
-// What lives here, honestly scoped (independent review P1.1-P1.3):
-//  - Handover status and fence: `readHandoverStatus` reads the FULL live proof (Watchlist authority, Ratings
-//    authority, the mode/control/run document etags) plus the Stage A marker as an additional segment, and
-//    `combinedFenceStatements` reasserts the complete live expression (Watchlist pin + compat generation pin +
-//    the three etags) in the same `letterboxd_sync_fence` statement shape, with the Stage A marker pin composed
-//    in when the caller captured one (the A-open world). The Stage A pin is a fragment: it does not replace the
-//    etags or the compat pin, whose retirement waits for the Stage C control rows (I5b) and G5. A fact write in
-//    the A-open world still moves the compat generation, so the composed fence refuses on fact drift exactly as
-//    the live fence does; a control-document write moves its etag and refuses likewise.
+// What lives here, honestly scoped (independent review P1.1-P1.3, G5 adoption):
+//  - Handover status and fence: before Stage C is open, `readHandoverStatus` still reads the live proof
+//    (Watchlist authority, Ratings authority, the mode/control/run document etags) plus the Stage A marker.
+//    After C is open it skips `ratings_document`, pins I5b executor/orchestration/sync_run revs, and asserts
+//    ratings `d1`/`open` without the generation. `combinedFenceStatements` matches that evidence. A control
+//    write moves a rev (or etag, pre-C) and refuses; a fact write does not.
 //  - ZIP preview: `capturePreview` reads the marker and the previewed Films' fact and floor rows in ONE D1 batch
-//    (the same batch discipline the AIR-836 writer's state read uses) and returns those very rows;
-//    `previewOutcomes` decides archive observations against the captured rows with the retained comparator (no
-//    second ordering code), and `checkPreviewToken` re-captures and compares marker triple and a canonical digest
-//    of the captured rows. Identity/coverage resolution and the preview's other fences stay the caller's, as in
-//    the live preview; this seam replaces only the generation fence and adds the outcome-parity decision. Every
-//    read failure answers typed unavailable, never a throw and never a legacy fallback.
+//    and returns those very rows; `previewOutcomes` decides archive observations against the captured rows with
+//    the retained comparator, and `checkPreviewToken` re-captures and compares marker triple and a canonical
+//    digest. Identity/coverage resolution and the preview's other fences stay the caller's. Every read failure
+//    answers typed unavailable, never a throw and never a legacy fallback.
 //  - No version-token segment: a COUNT/SUM(rev) aggregate over `personal_fact` is NOT a change token (a merge
-//    into an empty survivor moves a fact preserving its rev; a floor-only commit moves no fact rev), so the
-//    view-index token keeps pinning the compat generation. Its exit is recorded in the inventory as retained-compat
-//    until a real, proven token exists.
+//    into an empty survivor moves a fact preserving its rev; a floor-only commit moves no fact rev). After Stage
+//    A is open the view-index token omits leftover `r` rather than inventing a sequence.
 import {database} from './film-person-authority.js';
 import {markerState,STAGE_OPEN_SQL,rowObservation,applyObservation,compareObservations,observe,PersonalFactsError} from './personal-facts.js';
 
@@ -55,15 +50,13 @@ export async function readStageStatus(env,{stage='A'}={}){
  return {stage,state:'open',reason:null,generation:marker.generation,flipGeneration:Number(row.flip_generation)};
 }
 
-// The full handover status: every segment the live proof reads (Watchlist authority, Ratings authority, the three
-// control document etags) PRESERVED, plus the Stage A marker. `ok` is the live proof's core conjunction over the
-// legacy segments (both authorities d1/open, etags readable); the Stage A segment is reported alongside and is
-// composed into the fence by the caller in the A-open world. Any unreadable legacy segment stays null and `ok`
-// false, exactly as the live proof refuses on an unreadable piece. `evidence` is the fence input captured from
-// this read (null unless `ok`): {watchlistGeneration, ratingsGeneration, keys, etags}.
+// The full handover status. Before Stage C is open: Watchlist authority, Ratings authority, the three control
+// document etags, plus the Stage A marker. After C is open: skip `ratings_document`, pin I5b revs, and treat
+// ratings as d1/open without pinning generation. `ok` is the core conjunction over the segments that world uses.
+// Any unreadable required segment stays null and `ok` false. `evidence` is the fence input (null unless `ok`).
 export async function readHandoverStatus(env){
  const db=database(env);
- let watchlist=null,ratings=null,etags=null;
+ let watchlist=null,ratings=null,etags=null,control=null;
  if(db&&typeof db.prepare==='function'){
   try{
    const row=await db.prepare('SELECT mode,writes,generation FROM watchlist_authority WHERE id=1').bind().first();
@@ -73,32 +66,65 @@ export async function readHandoverStatus(env){
    const row=await db.prepare('SELECT mode,cutover,generation FROM ratings_domain_authority WHERE id=1').bind().first();
    if(row&&Number.isInteger(Number(row.generation)))ratings={mode:row.mode,cutover:row.cutover,generation:Number(row.generation)};
   }catch{/* an unreadable segment stays null */}
+ }
+ const personal=await readStageStatus(env,{stage:'A'});
+ const personalC=await readStageStatus(env,{stage:'C'});
+ if(personalC.state==='open'){
+  if(db&&typeof db.prepare==='function'){
+   try{
+    const exec=await db.prepare('SELECT rev FROM personal_executor WHERE id=1').bind().first();
+    const orch=await db.prepare('SELECT rev FROM personal_orchestration WHERE id=1').bind().first();
+    const run=await db.prepare('SELECT run_id AS runId, rev FROM personal_sync_run ORDER BY started_at DESC, run_id DESC LIMIT 1').bind().first();
+    control={
+     executorRev:exec&&Number.isInteger(Number(exec.rev))?Number(exec.rev):0,
+     orchestrationRev:orch&&Number.isInteger(Number(orch.rev))?Number(orch.rev):0,
+     runId:typeof run?.runId==='string'?run.runId:'',
+     runRev:run&&Number.isInteger(Number(run.rev))?Number(run.rev):0,
+    };
+   }catch{control=null;}
+  }
+  const ok=watchlist?.mode==='d1'&&watchlist?.writes==='open'&&ratings?.mode==='d1'&&ratings?.cutover==='open'&&control!==null;
+  const evidence=ok?{watchlistGeneration:watchlist.generation,control:{...control}}:null;
+  return {watchlist,ratings,keys:[],etags:null,control,personal,personalC,ok,evidence};
+ }
+ if(db&&typeof db.prepare==='function'){
   try{
    const read=await db.prepare('SELECT key,etag FROM ratings_document WHERE part=0 AND key IN (?,?,?)').bind(...HANDOVER_KEYS).all();
    const byKey=new Map((read.results||[]).map(row=>[row.key,row.etag]));
    etags=HANDOVER_KEYS.map(key=>byKey.get(key)??'');
   }catch{/* an unreadable segment stays null */}
  }
- const personal=await readStageStatus(env,{stage:'A'});
  const ok=watchlist?.mode==='d1'&&watchlist?.writes==='open'&&ratings?.mode==='d1'&&ratings?.cutover==='open'&&etags!==null;
  const evidence=ok?{watchlistGeneration:watchlist.generation,ratingsGeneration:ratings.generation,keys:[...HANDOVER_KEYS],etags}:null;
- return {watchlist,ratings,keys:[...HANDOVER_KEYS],etags,personal,ok,evidence};
+ return {watchlist,ratings,keys:[...HANDOVER_KEYS],etags,control:null,personal,personalC,ok,evidence};
 }
 
 // Before/after equality of two captured evidences, the live proof's `sameFacts` discipline over the fence inputs.
 export const sameHandoverEvidence=(a,b)=>!!a&&!!b&&JSON.stringify(a)===JSON.stringify(b);
 
-// The composed combined fence: the complete live expression (Watchlist generation pin AND compat Ratings
-// generation pin AND the three document etag pins, verbatim) in the one `letterboxd_sync_fence` upsert shape,
-// with the Stage A marker pin (the AIR-836 predicate at the captured generation) composed in when
-// `personalGeneration` is given. Nothing the live fence refuses is accepted here: a control-document write
-// (etag moved), a fact write (compat generation bumped) or a marker move each trip the fence CHECK in the same
-// statement. Null evidence mirrors the live refusal: no proof, no unprotected transition.
+// The composed combined fence. Pre-C: Watchlist generation pin AND compat Ratings generation pin AND the three
+// document etag pins, with the Stage A marker pin composed in when `personalGeneration` is given. After C:
+// Watchlist generation, ratings d1/open without generation, and I5b executor/orchestration/current-run revs.
+// A fact write does not trip either shape after G5 (no live bump). Null evidence: no proof, no unprotected transition.
 export function combinedFenceStatements(evidence,personalGeneration=null){
- if(!evidence||!Number.isInteger(evidence.watchlistGeneration)||!Number.isInteger(evidence.ratingsGeneration))return null;
+ if(!evidence||!Number.isInteger(evidence.watchlistGeneration))return null;
+ if(personalGeneration!==null&&!Number.isInteger(personalGeneration))return null;
+ if(evidence.control){
+  const c=evidence.control;
+  if(!Number.isInteger(c.executorRev)||!Number.isInteger(c.orchestrationRev)||!Number.isInteger(c.runRev)||typeof c.runId!=='string')return null;
+  let expression="(SELECT COUNT(*) FROM watchlist_authority WHERE id=1 AND mode='d1' AND writes='open' AND generation=?)=1"
+   +" AND (SELECT COUNT(*) FROM ratings_domain_authority WHERE id=1 AND mode='d1' AND cutover='open')=1"
+   +" AND COALESCE((SELECT rev FROM personal_executor WHERE id=1),0)=?"
+   +" AND COALESCE((SELECT rev FROM personal_orchestration WHERE id=1),0)=?"
+   +" AND COALESCE((SELECT run_id FROM personal_sync_run ORDER BY started_at DESC, run_id DESC LIMIT 1),'')=?"
+   +" AND COALESCE((SELECT rev FROM personal_sync_run ORDER BY started_at DESC, run_id DESC LIMIT 1),0)=?";
+  const params=[evidence.watchlistGeneration,c.executorRev,c.orchestrationRev,c.runId,c.runRev];
+  if(personalGeneration!==null){expression+=" AND "+STAGE_OPEN_SQL;params.push('A',personalGeneration);}
+  return [["INSERT INTO letterboxd_sync_fence (id, ok) SELECT 1, CASE WHEN "+expression+" THEN 1 ELSE 0 END WHERE true ON CONFLICT (id) DO UPDATE SET ok = excluded.ok",params]];
+ }
+ if(!Number.isInteger(evidence.ratingsGeneration))return null;
  if(!Array.isArray(evidence.keys)||evidence.keys.length!==HANDOVER_KEYS.length||evidence.keys.some((key,index)=>key!==HANDOVER_KEYS[index]))return null;
  if(!Array.isArray(evidence.etags)||evidence.etags.length!==HANDOVER_KEYS.length||evidence.etags.some(etag=>typeof etag!=='string'))return null;
- if(personalGeneration!==null&&!Number.isInteger(personalGeneration))return null;
  let expression="(SELECT COUNT(*) FROM watchlist_authority WHERE id=1 AND mode='d1' AND writes='open' AND generation=?)=1"
   +" AND (SELECT COUNT(*) FROM ratings_domain_authority WHERE id=1 AND mode='d1' AND cutover='open' AND generation=?)=1"
   +evidence.keys.map(()=> " AND COALESCE((SELECT etag FROM ratings_document WHERE key=? AND part=0),'')=?").join('');
