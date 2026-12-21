@@ -58,7 +58,10 @@ const LetterboxdRatings=(()=>{
   const authority=await authorityState(env);
   if(authority!=='open')return {supported:false,authority,queueV2:false,cursorV2:false,queue:null,cursor:null};
   const [queue,cursor]=await Promise.all([read(env,REMOVAL_LOOKUP_KEY),read(env,LetterboxdDiary.KEYS.state)]);
-  const queueV2=removalQueueV2(queue.value),cursorV2=LetterboxdDiary.cursorMigrated(cursor.value);
+  // AIR-909 / ADR 0246 B G5: once Stage B is open the queue and cursor are I4 rows, which have no version-1 form. The
+  // document version guard is replaced by that schema; an absent cursor row is a Diary that has not run, not a version 1 cursor.
+  const rows=typeof PersonalStageB!=='undefined'&&typeof PersonalStageB.stageBMarker==='function'&&(await PersonalStageB.stageBMarker(env)).authority==='d1';
+  const queueV2=rows||removalQueueV2(queue.value),cursorV2=rows||LetterboxdDiary.cursorMigrated(cursor.value);
   return {supported:queueV2&&cursorV2,authority,queueV2,cursorV2,queue:queue.value,cursor:cursor.value};
  }
  const storageOf=state=>({supported:state.supported,authority:state.authority,queueV2:state.queueV2,cursorV2:state.cursorV2});

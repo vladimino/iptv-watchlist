@@ -11,7 +11,7 @@
 // once that marker is open: watched, actualRating and watchlist are replaced
 // from ratings_view. A film-record compare-and-swap writes that projection in
 // the same batch. After a recorded Stage C flip, control keys have no ratings_document
-// fallback. Archive ZIP bytes, HTML snapshots, verified-films and owner-action receipts stay in R2.
+// fallback; after a recorded Stage B flip, neither have the Diary history, cursor and removal-queue keys. Archive ZIP bytes, HTML snapshots, verified-films and owner-action receipts stay in R2.
 // This module does not import. The Worker bundle wraps it.
 
 export const DOCUMENT_BYTES=60000;
@@ -230,24 +230,40 @@ async function stageCRead(env,key,admission){
  const owned=await route.readOwned(env,key,{admission});
  return owned&&owned.handled?owned:null;
 }
-async function cDocumentsRetired(env){
- const route=stageC();
- if(route&&typeof route.stageCDocumentsRetired==='function')return route.stageCDocumentsRetired(env);
+async function flipRecorded(env,stage){
  const db=database(env);
  if(!db)return false;
  try{
   const present=await many(db,"SELECT name FROM sqlite_master WHERE type='table' AND name='personal_stage'");
   if(!present.length)return false;
-  const row=await one(db,"SELECT flip_generation AS flip FROM personal_stage WHERE stage='C'");
+  const row=await one(db,'SELECT flip_generation AS flip FROM personal_stage WHERE stage=?',[stage]);
   return !!(row&&row.flip!=null);
  }catch(error){
   if(/no such table/i.test(String(error?.message||error)))return false;
   return true;
  }
 }
-async function refuseRetiredCDocuments(env,key,admission){
- if(sliceStageOfKey(key,admission)!=='C')return;
- if(await cDocumentsRetired(env))throw failed('ratings_domain_unavailable');
+async function cDocumentsRetired(env){
+ const route=stageC();
+ if(route&&typeof route.stageCDocumentsRetired==='function')return route.stageCDocumentsRetired(env);
+ return flipRecorded(env,'C');
+}
+// AIR-909 / ADR 0246 B G5: after a recorded Stage B flip the Diary history, cursor and removal-queue keys have no
+// ratings_document read or write. A wired Stage B route already answers or fails closed for every B key, so the probe
+// only runs where that route is absent.
+async function bDocumentsRetired(env){
+ const route=stageB();
+ if(route&&typeof route.readOwned==='function')return false;
+ return flipRecorded(env,'B');
+}
+async function retiredDocuments(env,key,admission){
+ const slice=sliceStageOfKey(key,admission);
+ if(slice==='C')return cDocumentsRetired(env);
+ if(slice==='B')return bDocumentsRetired(env);
+ return false;
+}
+async function refuseRetiredDocuments(env,key,admission){
+ if(await retiredDocuments(env,key,admission))throw failed('ratings_domain_unavailable');
 }
 async function stageBRead(env,key){
  const route=stageB();
@@ -267,7 +283,7 @@ export async function readOwned(env,key,{admission=false}={}){
  if(routedB)return {owned:true,value:routedB.value,etag:routedB.etag};
  const routed=await stageCRead(env,key,admission);
  if(routed)return {owned:true,value:routed.value,etag:routed.etag};
- await refuseRetiredCDocuments(env,key,admission);
+ await refuseRetiredDocuments(env,key,admission);
  const document=await readParts(db,key);
  return {owned:true,value:document.value,etag:document.etag};
 }
@@ -289,7 +305,7 @@ export async function observeOwned(env,key,{admission=false}={}){
   const observed=await route.observeOwned(env,key,{admission});
   if(observed&&observed.handled)return {owned:true,value:observed.value,fence:observed.fence};
  }
- await refuseRetiredCDocuments(env,key,admission);
+ await refuseRetiredDocuments(env,key,admission);
  const document=await readParts(db,key);
  return {owned:true,value:document.value,fence:{key,parts:document.parts,etag:document.etag}};
 }
@@ -414,7 +430,7 @@ export async function putOwned(env,key,previousEtag,value,{extra=[],admission=fa
   const routed=await route.putOwned(env,key,previousEtag,value,{extra,admission,guards:await resolvedEpochFence(env)});
   if(routed&&routed.handled)return {owned:true,saved:routed.saved??null,...(routed.refused?{refused:true}:{}),...(routed.committed?{committed:true}:{})};
  }
- if(sliceStageOfKey(key,admission)==='C'&&await cDocumentsRetired(env))return {owned:true,saved:null,refused:true};
+ if(await retiredDocuments(env,key,admission))return {owned:true,saved:null,refused:true};
  const statements=writeStatements(key,text,etag,now,previousEtag,mode);
  const bump=statements.pop();
  const slice=await sliceFenceStatements(gate.db,sliceStageOfKey(key,admission));

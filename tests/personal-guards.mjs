@@ -336,10 +336,12 @@ const historyStatement=(fingerprint)=>admissionGuardStatement(operationHistoryCo
  clearDiaryIdentity(w.file); // the seeded reservation rows are replaced through the real writer below
  assert.ok((await put('letterboxd/facts/scans/diary-identity.json')).saved);
  assert.ok((await put('letterboxd/ratings/run.json')).saved);
- // B flips: B keys refuse too, C still commits
+ // B flips: B-key writes refuse; B G5 (AIR-909) does not serve leftover B documents either; C still commits
  stage('B');
- assert.equal((await put('letterboxd/diary/history.json',{x:2})).refused,true);
- assert.equal((await put('letterboxd/diary/state.json')).refused,true);
+ await rejects(readOwned(w.env,'letterboxd/diary/history.json'),'ratings_domain_unavailable');
+ assert.equal((await putOwned(w.env,'letterboxd/diary/history.json',null,{x:2})).refused,true);
+ assert.equal((await putOwned(w.env,'letterboxd/diary/state.json',null,{x:1})).refused,true);
+ assert.equal((await putOwned(w.env,'enrichment/removal-rating-lookups.json',null,{x:1})).refused,true);
  assert.ok((await put('letterboxd/ratings/executor.json')).saved);
  // C flips: C-key writes refuse; G5 does not serve leftover C documents (readOwned fails closed, no ratings_document fallback)
  stage('C');

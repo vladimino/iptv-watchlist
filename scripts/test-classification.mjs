@@ -1158,6 +1158,9 @@ export const FILES={
  "personal-stage-a-retirement.mjs": {
   "suite": "core"
  },
+ "personal-stage-b-retirement.mjs": {
+  "suite": "core"
+ },
  "personal-diary.mjs": {
   "suite": "core"
  },

@@ -300,8 +300,10 @@ async function readQueue(db){
  if(control.paused_until)value.pausedUntil=control.paused_until;
  if(control.paused_by)value.pausedBy=control.paused_by;
  if(control.legacy_link_json)value.legacyLink=parseJson(control.legacy_link_json);
+ // An untouched control row is an empty queue with no etag yet. The rows have no version-1 form, so it reads as an
+ // empty version 2 queue: an enqueue keeps its event reference instead of taking the retired version-1 path.
  const seed=Number(control.rev)===1&&Number(control.dropped_refs)===0&&!control.paused_until&&!control.paused_by&&!control.legacy_link_json&&!lookups.length;
- return {value:seed?null:value,etag:seed?null:await digest(JSON.stringify(value)),control,lookups,refs};
+ return {value,etag:seed?null:await digest(JSON.stringify(value)),control,lookups,refs};
 }
 function jsonCap(value){
  if(value==null)return null;
