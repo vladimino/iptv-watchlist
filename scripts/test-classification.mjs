@@ -2256,6 +2256,15 @@ export const FILES={
  "migration-0060-film-search-index.mjs": {
   "suite": "core"
  },
+ "person-search-index-builder.mjs": {
+  "suite": "core"
+ },
+ "person-search-index-schema.mjs": {
+  "suite": "core"
+ },
+ "person-search-index-unit-batch.mjs": {
+  "suite": "core"
+ },
  "film-search-index-writer.mjs": {
   "suite": "core"
  },
