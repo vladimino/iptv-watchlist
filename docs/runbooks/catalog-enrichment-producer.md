@@ -10,6 +10,7 @@ Operational reference for the [Catalog Enrichment Producer](../reference/domain/
 | Apply `migrations/0050_discovery_enrichment_scope.sql` (Discovery scope intake) | Separate owner production operation ([AIR-685](https://trello.com/c/kfks9T3n)) with its own readback, after 0047; a deploy never applies it, and the code before the apply is the former code |
 | Activate the Discovery scope (C3c-A) | Separate owner production operation: sets `activated` and `enabled` in one batch only after `CatalogEnrichmentDiscovery.activationPreflight` reports no problem (schema applied, no `loading` transfer, no staged signal) and a compatible version is deployed; the cutoff is that activation, there is no bootstrap |
 | Activate the control and the rated scope (C2, [AIR-607](https://trello.com/c/Daq02gYy)) | Owner production operation under an exact owner GO that names the cutoff, run with `activateRated` of `src/catalog-enrichment-activation.js` (below). Not reachable from the admin route, and no other scope is enabled by it |
+| Activate the Person scope (O4, [ADR 0236](../adr/0236-canonical-person-lifecycle-and-person-enrichment.md)) | Owner production operation under an exact owner GO, run with `activatePerson` of `src/person-enrichment-activation.js` (below). Not reachable from the admin route. Merging the dormant operator authorizes nothing; `--activate` is a later GO. There is no cutoff. The shared control stays `active` |
 | Pause, resume | Owner, through `POST /api/admin/settings/catalog-enrichment` |
 | Retry a blocked or deferred part | Owner, through the same route, on the rows the owner saw |
 | Deliver the reconcile cron expression (`CatalogEnrichmentRunner.CRON`, `11-59/15 * * * *`) | The AIR-607 `wrangler.jsonc` change, merged and deployed only under the owner's GO and **before** the activation; idle while the control is not `active` |
@@ -149,3 +150,27 @@ D7 is **proof, not an operation**. It adds no flag, catch-up pass, census or for
 ## Person Enrichment (AIR-756 names, AIR-757 portrait; inert)
 
 Nothing to operate yet: migration 0065 is applied (AIR-873) and the Person lane (names and, since AIR-757, the primary portrait part) is wired into the Worker bundle, but no `person` scope row exists in production, so the lane answers off, reads no Person and writes nothing. The portrait source table is applied migration 0079 (`migrations/0079_person_portrait_source.sql`, [evidence](../evidence/d1-migration/air-898-0079-apply-2026-12-15.md), [independent acceptance PASS](https://trello.com/c/8cr7NpCI#comment-6b213508664a72cefb75c6ff)). The operator readback found it empty, so the reader reports the proven absent portrait and merge/split have no portrait row to move. The person scope row is still absent, so the lane stays off. Activation (the person scope row, bootstrap and the model choice re-check against the [model lifecycle evidence](../evidence/film-person/2026-12-05-workers-ai-model-lifecycle.md)) is the separate owner-gated operation AIR-765, after O3. The portrait schema apply is AIR-898, migration 0079, and is not part of that activation. Before it, re-read the live scope, control and flags. Portrait answers are remembered per record (`present`/`absent`/`unusable` with captured license/attribution; an unsupported Commons license is `unusable` and is never displayed) and a transient provider failure never removes a usable portrait; negative answers (HTTP 404, missing entity) stay bound to the requested key and its carrier record. Coverage is reported at two labelled levels in the tick Event's `person.portrait`: effective per-Person classes plus the raw source-row counts under `sources`.
+
+### Activating the Person scope (O4)
+
+The operator is `activatePerson(env, {by, at, goReference}, deps?)` in `src/person-enrichment-activation.js`. It is delivered dormant: no route, Worker module, flag or Scheduled Task calls it, and a deploy never runs it. It is executed once, by the owner's production operation, with the exact GO. There is no cutoff.
+
+**Preflight (`personActivationPreflight`, read-only).** It refuses (`refused`, nothing written) on: `schema_not_applied` (schema below 79, or a missing Person Enrichment table/trigger including `person_portrait_source`); `film_person_marker_not_open`; `person_authority_not_canonical` (Canonical Person mode is not `canonical`); `lease_held`; `control_not_active` (the shared control must already be `active`; this operator never flips inactive→active); `scope_already_present` (a person scope that is not this operator's interrupted activation). Other Film scopes and staged Film signals are allowed.
+
+**Order.** (1) person scope row (live emitters on, `cutoff_at` NULL); (2) bootstrap of existing `person` rows into `person_admitted` with cause `bootstrap`, `ON CONFLICT DO NOTHING`; (3) wake of already-runnable work through `hasRunnable` then `kick`; (4) readback. Every write asserts Film/Person `open` at the preflight generation, Canonical Person `canonical` at its generation, no live drainer lease, and the person-scope pin. Outcomes: `refused`, `stopped` (partial; the same call resumes), `uncertain`, `activated`, `noop`.
+
+**Operator commands.** Load the owner's credential file into the command only and add `NODE_USE_ENV_PROXY=1` behind a proxy. `--status` is strictly read-only (no write, no bookmark). Its exit 0 is a successful observation, never an authorization to execute.
+
+```bash
+set -a; . ~/.config/iptv/d1-backfill.env; set +a; NODE_USE_ENV_PROXY=1 node scripts/person-enrichment-activation-production.mjs --status --target iptv
+```
+
+`--activate` is the one production write, and only a separate owner GO may approve it. This page does not authorize it.
+
+```bash
+set -a; . ~/.config/iptv/d1-backfill.env; set +a; NODE_USE_ENV_PROXY=1 node scripts/person-enrichment-activation-production.mjs --activate --target iptv --by <operator id> --go <HTTPS link of the recorded owner GO> --confirm activate --operator-sha256 <digest printed by --status>
+```
+
+Exit 0 is only `activated` or `noop`. Exit 3 is `refused`, `stopped` or `uncertain`, always with `retry: false`. A REST binding has no Workflow, so the wake is `deferred` and the existing reconcile cron starts the work. Pause through `POST /api/admin/settings/catalog-enrichment`. A code revert changes neither the control row nor the person scope row.
+
+**Not part of this operation.** It enables no other scope, sets no flag, creates no Scheduled Task, runs no AI, starts no instance of its own, and does not apply a D1 migration. The Person HTML page is a later delivery.

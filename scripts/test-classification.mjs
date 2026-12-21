@@ -1281,6 +1281,12 @@ export const FILES={
  "catalog-enrichment-activation-production.mjs": {
   "suite": "core"
  },
+ "person-enrichment-activation.mjs": {
+  "suite": "core"
+ },
+ "person-enrichment-activation-production.mjs": {
+  "suite": "core"
+ },
  "upstream-cooldown.mjs": {
   "suite": "core"
  },
