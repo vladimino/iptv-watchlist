@@ -30,3 +30,7 @@ Local measurement (SQLite, 202k pending `person_admitted` rows, one `present` ro
 ## Acceptance still open
 
 After deploy: no `enrichment_signal` statement of this size in D1 Analytics, no `published_epg_unavailable` or `d1_overloaded` over a window of at least one hour, and no 503 on the five routes. Until then the card stays open.
+
+## Follow-up (2026-12-21, after the first deploy)
+
+The signal-scan fix removed the ~205k-row statements, but `view` and `available` kept answering 503. The new `published_epg_refusal_cause` line (PR 1868) named the cause of every refusal: `d1_overloaded`, temporary, in the `catalog` stage of `available`. The heaviest remaining statement was the whole-catalog read `SELECT film_id, payload_json ... FROM discovery_admission WHERE state='current'` (about 15k rows per call, about 320 ms, about 19 a minute) issued by `GET /api/programme` and `GET /api/enrichment/footer/status`, which also fits a 28 s `programme`. Both callers passed a `project` function without the option that lets Discovery narrow the statement. `programme` now passes its own TMDB ids (`onlyTmdbIds`) and the footer its field list (`fields`), so the filtered or projected statement runs; the films returned are unchanged (`tests/catalog-read-programme-footer-narrow.mjs`). This is a hypothesis supported by the cause class and the statement load, not yet proven: acceptance stays open on production readback.

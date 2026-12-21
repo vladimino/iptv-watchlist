@@ -1101,6 +1101,9 @@ export const FILES={
  "catalog-enrichment-signal-scan.mjs": {
   "suite": "core"
  },
+ "catalog-read-programme-footer-narrow.mjs": {
+  "suite": "core"
+ },
  "catalog-enrichment-catchup-marked-preference.mjs": {
   "suite": "core"
  },
