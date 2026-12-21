@@ -1,9 +1,9 @@
 # ADR 0269: Catalog Enrichment owns automatic Film credits; the EPG `film_credits` child retires by lifecycle transfer, not census pair-parity
 
-**Status:** Proposed
-**Original decision date:** 2026-12-21 (Europe/Madrid; Product Owner concept C + C-gap on [AIR-817](https://trello.com/c/Rqg2B3EJ#comment-6b29368d94a678753d4502cb))
+**Status:** Accepted
+**Original decision date:** 2026-12-21 (Europe/Madrid; Product Owner concept C + C-gap on [AIR-817](https://trello.com/c/Rqg2B3EJ#comment-6b29368d94a678753d4502cb); final ADR acceptance option C + C-gap ~16:49 Europe/Madrid)
 **Recorded at:** 2026-12-21
-**Approval source:** not documented — this record stays **Proposed** until an explicit, ADR-specific Product Owner decision is recorded on the pull request that carries it. Concept approval of C + C-gap is not final ADR acceptance.
+**Approval source:** [Product Owner Accepted, option C + C-gap, 21 December 2026 ~16:49 Europe/Madrid](https://github.com/vladimino/iptv-watchlist/pull/1827#issuecomment-7917877290). Authorizes the agreed documentation and the accepted implementation of occupancy resolution and the required-child helper; it authorizes no production retirement, writer switch, census, flag, Task, Access or D1/R2 write.
 **Related work:** [AIR-817](https://trello.com/c/Rqg2B3EJ) (D8b); neighbours that stay independent: [AIR-818](https://trello.com/c/FRFgtI1w) (D8c metadata), [AIR-897](https://trello.com/c/vdnOqIlv) (predictions O2/X2), [AIR-711](https://trello.com/c/f4Q3DTBX) (Stage 1 held)
 **Supersedes:** None. It **amends** the D8b credits-retirement criterion of [ADR 0244](0244-universal-film-enrichment-lifecycle-and-receipt-measured-provenance-accounting.md); the required-child set of [ADR 0228](0228-per-film-identity-isolation-in-the-canonical-producer-pass.md) decisions 9 and 11 and [ADR 0266](0266-producer-identity-quarantine-and-same-generation-repair.md) decision 3; the repair-lite plan shape of [ADR 0238](0238-canonical-producer-fast-recovery-on-the-existing-tick-and-unbounded-epoch-identity.md) as qualified by 0266; and [ADR 0211](0211-catalog-enrichment-producer.md) decision 2 mixed-occupancy freeze (“both namespaces → no credits written”; source never reopened for extras of another namespace). ADR 0219’s one-namespace **write** rule is unchanged.
 **Superseded by:** None
@@ -129,7 +129,7 @@ flowchart TD
 - Person-unit retirement, a second credits store, DELETE of extras, a new flag, queue, scheduler or Trello card.
 - AIR-711 Stage 1, migration 0060, `repaired` Events.
 - Predictions X2 / G6 / G7 closure; AIR-897 receives O2-with-gaps only.
-- Any production census, writer disable, merge of this Proposed record, or production retirement GO.
+- Any production census, writer disable, or production retirement GO.
 
 ## Alternatives considered
 
@@ -146,7 +146,7 @@ flowchart TD
 - C1 becomes the automatic credits lifecycle, including Films that today sit in `typed_gap` because extras froze `creditSource`.
 - EPG keeps availability, `film_facts` (until AIR-818) and Person units. Identity isolation and repair-lite continue without a credits child.
 - AIR-897 consumes the existing census as O2 with gaps. Predictions must not treat that report as credits-complete.
-- Implementation after Accepted needs no extra Implementation GO (AGENTS.md). Production retirement of EPG `film_credits` emission remains a separate owner GO. This Proposed record authorizes neither.
+- Implementation after Accepted needs no extra Implementation GO (AGENTS.md). Production retirement of EPG `film_credits` emission remains a separate owner GO. This Accepted record authorizes the implementation slice, not that GO.
 - Occupancy resolution changes planner behaviour; it must be proven offline against mixed-namespace fixtures before the production retirement GO.
 
 ## Recovery and migration boundary
@@ -163,12 +163,11 @@ Code rollback after step 2 restores EPG emission only for new passes; stored C1 
 ## Evidence
 
 - **Original decision:** owner C + C-gap on [AIR-817](https://trello.com/c/Rqg2B3EJ#comment-6b29368d94a678753d4502cb); concept inventory [AIR-817 comment](https://trello.com/c/Rqg2B3EJ#comment-6b2934d49956d19a5d5f211e).
-- **Implementation:** none. This record is Proposed and docs-only.
+- **Implementation:** none in this docs-only PR. Occupancy resolution and the required-child helper remain a later AIR-817 code slice.
 - **Dated verification:** one production census 21 Dec 2026 01:53–02:04 Europe/Madrid, checkout `2ece1f9f`, catch-up closed; engine pins [AIR-817 D8b envelope](../evidence/catalog-enrichment/air-817-d8b-production-envelope-offline-2026-12-21.md); offline engine [AIR-962](../evidence/catalog-enrichment/air-962-credits-parity-census-offline-2026-12-16.md); residual-path note [AIR-817 D8b lifecycle transfer](../evidence/catalog-enrichment/air-817-d8b-lifecycle-transfer-2026-12-21.md). Wiring read from `src/canonical-producers.js` (`epg_commit.requires`), `src/canonical-producer-workflow.js` (repair-lite), `src/canonical-producer-store.js` (`COVERAGE_KINDS`), `src/catalog-enrichment-plan.js` (`creditSource`).
 - **Uncertainty:** live residual counts after the 21 Dec census (no second walk); whether any of the 7 untyped outcomes already match a closed-vocabulary synonym in code not exercised by the census; in-flight `film_credits` receipts at the future retirement instant.
 
 ## Follow-ups
 
-- Independent review of this Proposed record; Product Owner ADR disposition on the PR (Accepted or Rejected). Merge is blocked while Proposed.
-- After Accepted: AIR-817 implementation of Decisions 3–5, then a separate production retirement GO.
+- AIR-817 implementation of Decisions 3–5 (occupancy resolution and required-child helper), then a separate production retirement GO.
 - AIR-818 D8c metadata; AIR-897 O2-with-gaps (not PASS); AIR-711 remains held.

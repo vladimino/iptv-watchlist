@@ -1,6 +1,6 @@
 # AIR-817 D8b: lifecycle-transfer residual paths (21 Dec 2026)
 
-Dated contract note for [ADR 0269](../../adr/0269-c1-owns-automatic-film-credits-and-epg-credits-child-retires.md) (**Proposed**). Not a second census. Not a parity PASS. Not a production retirement GO.
+Dated contract note for [ADR 0269](../../adr/0269-c1-owns-automatic-film-credits-and-epg-credits-child-retires.md) (**Accepted**). Not a second census. Not a parity PASS. Not a production retirement GO.
 
 ## Source
 
