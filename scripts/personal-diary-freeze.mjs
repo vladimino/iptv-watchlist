@@ -3,7 +3,8 @@
 //   node scripts/personal-diary-freeze.mjs <raw.json> --id <manifest id> --at <ISO instant>   assembles the manifest-pinned bundle
 // <raw.json> is the saved output of `collectFreezeRaw` ({pins:{before,after}, documents, claims}); the assembler refuses an unstable pin set
 // and any rows that do not equal the inventory. The bundle goes to stdout.
-// Producing <raw.json> from production is a separate owner-gated operation (see docs/runbooks/personal-diary-import.md).
+// Producing <raw.json> from production is a separate owner-gated operation: the dormant named operator
+// `scripts/personal-diary-production.mjs --freeze` (see docs/runbooks/personal-diary-import.md). This CLI stays offline.
 import fs from 'node:fs';
 import {FREEZE_READS,assembleFreezeBundle,isReadOnlyStatement} from '../src/personal-diary-freeze.js';
 
