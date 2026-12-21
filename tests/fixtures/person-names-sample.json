@@ -1,0 +1,5 @@
+[
+  {"id":"actor/sample-verified","original":"Sample Person","name":"Образец","aliases":["Образец А."],"status":"verified","verification_basis":"user_supplied","source_url":"https://example.invalid/sample-person"},
+  {"id":"actor/delia-enea","original":"Delia Enea","name":"Делия Энеа","aliases":["Делия Энея"],"status":"provisional","verification_basis":"provisional_transcription","source_url":null},
+  {"id":"actor/lee-chung-hee","original":"Lee Chung-hee","name":"Ли Чун Хи","aliases":[],"status":"provisional","verification_basis":"provisional_transcription","source_url":null}
+]

@@ -25,7 +25,7 @@ const NOW=Date.parse('2026-10-20T12:00:00.000Z');
 const DAY=86400000;
 const FRESH=new Date(NOW-29*DAY).toISOString();
 const titles=JSON.parse(fs.readFileSync('data/film-titles.json','utf8'));
-const names=JSON.parse(fs.readFileSync('data/person-names.json','utf8'));
+const names=JSON.parse(fs.readFileSync('tests/fixtures/person-names-sample.json','utf8'));
 const zorro=titles.find(film=>film.id==='28nq');
 assert.equal(zorro.title,'Легенда Зорро');
 assert.equal(String(zorro.tmdbId),'1656');
@@ -322,7 +322,7 @@ const currentEmpty=availabilityProjection({shows:[],showsProgrammeRunId:'run-b',
 assert.equal(currentEmpty.hot,false);
 
 const provisionalPeople=names.filter(person=>person.status==='provisional');
-assert.deepEqual(provisionalPeople.map(person=>person.id).sort(),['actor/delia-enea','actor/lee-chung-hee','actor/leonardo-orsolini','actor/luca-papp']);
+assert.deepEqual(provisionalPeople.map(person=>person.id).sort(),['actor/delia-enea','actor/lee-chung-hee']);
 for(const record of provisionalPeople){
  const view=personView({roleId:record.id,original:'Original',dictionary:record,now:NOW});
  assert.equal(view.localization.status,'provisional',record.id);
@@ -331,11 +331,12 @@ for(const record of provisionalPeople){
 }
 assert.equal(names.some(person=>person.id==='actor/chris-pratt'),false);
 const verified=names.find(person=>person.status==='verified');
-assert.equal(personView({roleId:verified.id,original:'Original',dictionary:verified,now:NOW}).localization.status,'reviewed');
+assert.equal(personView({roleId:verified.id,original:'Original',dictionary:verified,now:NOW}).localization.status,'provisional','S9: a former dictionary fact is a historical bridge, not reviewed');
 const override={name:'Крис Прэтт',aliases:['Крис Пратт'],status:'verified',source:'https://ru.wikipedia.org/wiki/Прэтт,_Крис'};
 const actor=personView({roleId:'actor/chris-pratt',original:'Chris Pratt',dictionary:override,cacheName:'Крис Пратт',now:NOW});
 const director=personView({roleId:'director/chris-pratt',original:'Chris Pratt',dictionary:override,now:NOW});
-assert.equal(actor.localization.status,'reviewed');
+assert.equal(actor.localization.status,'provisional');
+assert.equal(actor.localization.source,'dictionary');
 assert.equal(actor.localization.value,'Крис Прэтт');
 assert.equal(actor.identity.provenance.dedupe,'deferred');
 assert.equal(actor.aliases.some(alias=>alias.value==='Крис Пратт'&&alias.provenance.source==='dictionary'),true);
@@ -354,16 +355,18 @@ assert.equal(localPersonId('role/Chris Pratt'),'person:role/Chris Pratt');
 assert.equal(localPersonId('tmdb_actor/10'),'person:tmdb_actor/10');
 assert.equal(localPersonId('tmdb_director/10'),'person:tmdb_director/10');
 assert.equal(localPersonId('Chris Pratt'),null);
-const kept=applyAutomaticLocalization(actor,{status:'provisional',value:'Крис Пратт',source:'wikidata',provenance:{source:'wikidata'}},NOW,'name');
+const ownerNamed=applyReviewedLocalization(personView({roleId:'actor/chris-pratt',original:'Chris Pratt',now:NOW}),{authority:'owner',value:'Крис Прэтт',source:'owner'},NOW,'name');
+const kept=applyAutomaticLocalization(ownerNamed,{status:'provisional',value:'Крис Пратт',source:'wikidata',provenance:{source:'wikidata'}},NOW,'name');
 assert.equal(kept.localization.value,'Крис Прэтт');
 assert.equal(kept.localization.status,'reviewed');
+assert.equal(applyReviewedLocalization(actor,{authority:'dictionary',value:'Словарь',source:'dictionary'},NOW,'name').localizationConflicts[0].reason,'untrusted_authority');
 const wikidataName=personView({roleId:'actor/someone',original:'Someone',cacheName:'Кто-то',now:NOW});
 assert.equal(wikidataName.localization.status,'provisional');
 assert.equal(wikidataName.localization.source,'wikidata');
 const unnamed=personView({roleId:'actor/someone',original:'Someone',now:NOW});
 assert.equal(unnamed.localization.status,'missing');
 assert.equal(unnamed.localization.nextAction,'lookup_wikidata_name');
-assert.equal(personView({roleId:verified.id,dictionary:verified,now:NOW}).localization.status,'reviewed');
+assert.equal(personView({roleId:verified.id,dictionary:verified,now:NOW}).localization.status,'provisional');
 
 const history=[{score:1}];
 const tmdbFirst=filmView({tmdbId:'1656',now:NOW,decision:{status:'verified'},title:{original:'The Legend of Zorro'},metadata:{present:false},fingerprint:{present:true,schemaVersion:1},prediction:{present:true,tasteProfileVersion:3,tasteProfileHash:'profile-a',fingerprintHash:'print-a',fingerprintSchemaVersion:1,predictionPromptVersion:1},profile:{version:3,profileHash:'profile-a'},currentFingerprintHash:'print-a',predictionHistory:history});

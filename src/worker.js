@@ -1964,11 +1964,9 @@ function canonicalDisplayTitles(env,ids){
  if(!model||typeof model.displayTitles!=='function'){const error=new Error('canonical_read_not_authoritative');error.code='canonical_read_not_authoritative';throw error;}
  return CanonicalReadModel.displayTitles(env,ids);
 }
-// AIR-937. Person names stay on the reviewed dictionary and the owner-review overlay. Film titles are not taken from either: at an open marker they come from applySurfaceTitles.
+// AIR-766 / ADR 0236 S9. Person names are no longer overlaid from a static dictionary. Film titles are not taken from the Person overlay: at an open marker they come from applySurfaceTitles. The owner-review overlay remains the only presentation overlay for Person names.
 function overlaySurfacePeople(data,reviews){
- if(!data||typeof applyReviewedPerson!=='function')return data;
- for(const film of data.films||[])for(const key of ['actors','directors'])for(const person of film[key]||[])applyReviewedPerson(person,'on');
- for(const key of ['actors','directors']){for(const person of data.people?.[key]||[])applyReviewedPerson(person,'on');data.people?.[key]?.sort((a,b)=>(a.name||'').localeCompare(b.name||'','ru'));}
+ if(!data)return data;
  if(typeof overlayOwnerPersonNames==='function')overlayOwnerPersonNames(data,reviews);
  return data;
 }

@@ -210,9 +210,10 @@ function adminPersonRecord(person,people,clock,reviews){
  const roleId=typeof person?.id==='string'?person.id:'';
  if(!roleId)return null;
  const cache=people?.[roleId]&&typeof people[roleId]==='object'?people[roleId]:null;
- const reviewedCache=cache?.status==='reviewed'&&cache.name;
- const dictionary=REVIEWED_PEOPLE[roleId]||(reviewedCache?{name:cache.name,status:'verified',source:cache.authority||'d1'}:null);
- const view=personView({roleId,original:person.original||cache?.original||null,dictionary,cacheName:reviewedCache?null:(cache?.name||null),now:clock});
+ const original=person.original||cache?.original||null;
+ const storedReviewed=cache?.status==='reviewed'&&cache.name?{status:'reviewed',value:cache.name,authority:cache.authority||null,source:cache.source||null}:null;
+ const cacheName=storedReviewed?null:(cache?.name||(original&&typeof person.name==='string'&&person.name!==original?person.name:null));
+ const view=personView({roleId,original,dictionary:null,cacheName,storedReviewed,now:clock});
  const stored=reviews?.[view?.id]||null;
  const subject=adminPersonSubject(view,stored,clock);
  if(!subject)return null;

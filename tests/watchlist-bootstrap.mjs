@@ -176,8 +176,7 @@ const counts=file=>rows(file,"SELECT (SELECT COUNT(*) FROM watchlist_staging) AS
 {
  // The real presentLocalized of src/sources.js (the function GET /api/watchlist applies), loaded the way tests/film-person-localize.mjs loads it.
  const titles=JSON.parse(fs.readFileSync('data/film-titles.json','utf8'));
- const names=JSON.parse(fs.readFileSync('data/person-names.json','utf8'));
- const context=vm.createContext({FILM_TITLE_DICTIONARY:titles,PERSON_NAME_DICTIONARY:names,Date,Map,Set,JSON,Object,URL,URLSearchParams,AbortSignal,structuredClone,fetch:async()=>({ok:true,json:async()=>({results:{bindings:[]}})})});
+ const context=vm.createContext({FILM_TITLE_DICTIONARY:titles,Date,Map,Set,JSON,Object,URL,URLSearchParams,AbortSignal,structuredClone,fetch:async()=>({ok:true,json:async()=>({results:{bindings:[]}})})});
  vm.runInContext(fs.readFileSync('src/domain/film-person.js','utf8')+'\n'+fs.readFileSync('src/sources.js','utf8'),context);
  const reviewed=titles.find(film=>film.id==='28nq');
  // A published generation whose stored title differs from the title the route presents (a reviewed title applied after publication, no new generation).

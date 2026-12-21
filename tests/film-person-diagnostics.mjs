@@ -19,7 +19,7 @@ const NOW=Date.parse('2026-10-20T12:00:00.000Z');
 const DAY=86400000;
 const FRESH=new Date(NOW-2*DAY).toISOString();
 const titles=JSON.parse(fs.readFileSync('data/film-titles.json','utf8'));
-const names=JSON.parse(fs.readFileSync('data/person-names.json','utf8'));
+const names=JSON.parse(fs.readFileSync('tests/fixtures/person-names-sample.json','utf8'));
 const zorro=titles.find(film=>film.id==='28nq');
 const provisional=names.find(person=>person.status==='provisional');
 const history=[{score:1,replacedAt:'2026-10-01T00:00:00.000Z'}];
@@ -30,7 +30,7 @@ const store={
  people:{[provisional.id]:{name:'Cached',original:'Original'}},
  filmTitles:[zorro],
  personNames:names,
- personOverrides:{'actor/chris-pratt':{name:'Reviewed override',aliases:['Alias'],status:'verified',source:'https://example.invalid/person'}},
+ personOverrides:{},
  discoveryLatest:{items:[{key:'news|2024',title:'News'},{key:'duel|2005',title:'Duel'}]},
  discoveryResolution:{'news|2024':{status:'excluded_nonfilm',reason:'show_label'},'duel|2005':{status:'verified',conflictingTmdbIds:['20','10']}},
  discoveredFilms:{tmdb_1656:{id:'tmdb_1656',tmdbId:'1656',title:'The Legend of Zorro',original:'The Legend of Zorro',discoveredAt:FRESH,synopsis:'Overview',directors:[],actors:[]},tmdb_999:{id:'tmdb_999',tmdbId:'999',title:'Heat',original:'Heat',discoveredAt:FRESH,synopsis:'Overview',directors:[],actors:[{id:'actor/chris-pratt',name:'Chris Pratt',original:'Chris Pratt'}]}},
@@ -79,7 +79,7 @@ assert.equal(counts.films.prediction.current,1);
 assert.equal(counts.films.hot,view.films.filter(item=>item.availability&&item.availability.hot).length);
 assert.equal(counts.people.total,view.people.length);
 assert.equal(counts.people.localization.provisional,1);
-assert.equal(counts.people.localization.reviewed,1);
+assert.equal(counts.people.localization.reviewed||0,0);
 assert.equal(counts.candidates.total,view.candidates.length);
 assert.equal(counts.candidates.excluded,1);
 assert.equal(counts.conflicts,view.conflicts.length);
@@ -111,7 +111,7 @@ assert.equal(ambiguousCounts.parity.extra,1);
 assert.equal(JSON.stringify(ambiguousCounts).includes('tmdb_1656'),false);
 assert.equal(JSON.stringify(ambiguousCounts).includes('28nq'),false);
 assert.equal(counts.films.nextAction.retry_metadata,1);
-assert.equal(counts.people.nextAction.keep_reviewed>=1,true);
+assert.equal(counts.people.nextAction.keep_provisional>=1,true);
 assert.equal(JSON.stringify(counts).includes('predictedRating'),false);
 assert.equal(JSON.stringify(counts).includes(provisional.name),false);
 const presented=presentDiagnosis(film);

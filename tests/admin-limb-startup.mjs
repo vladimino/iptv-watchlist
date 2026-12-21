@@ -14,7 +14,7 @@ const built = spawnSync(process.execPath, ['build.mjs'], {encoding: 'utf8'});
 assert.equal(built.status, 0, built.stderr);
 const bundleText = fs.readFileSync('dist/server/index.js', 'utf8');
 const start = bundleText.indexOf('const ASSETS=') + 'const ASSETS='.length;
-const end = bundleText.indexOf(';\nconst PERSON_NAME_DICTIONARY');
+const end = bundleText.indexOf(';\nconst FILM_TITLE_DICTIONARY');
 assert.ok(start >= 'const ASSETS='.length && end > start, 'the served assets are in the built Worker');
 const ASSETS = JSON.parse(bundleText.slice(start, end));
 const returnHome = ASSETS['/return-home.js'].body;

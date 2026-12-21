@@ -159,7 +159,13 @@ function titleLocalization(facts={}){
 }
 function personLocalization(facts={}){
  const now=facts.now??null,record=facts.dictionary;
- if(record?.status==='verified'||record?.nameStatus==='verified')return dimensionState('localization',{status:'reviewed',updatedAt:now,source:record.source||'dictionary',sourceVersion:'verified',value:record.name,provenance:{value:record.name,sources:record.source?[record.source]:record.sources||null},nextAction:'keep_reviewed'});
+ // Stored D1 reviewed localization (owner or an existing reviewed row) is not the retired static dictionary.
+ if(facts.storedReviewed?.status==='reviewed'&&facts.storedReviewed.value){
+  const authority=facts.storedReviewed.authority||null;
+  return dimensionState('localization',{status:'reviewed',updatedAt:now,source:facts.storedReviewed.source||authority||'d1',sourceVersion:facts.storedReviewed.sourceVersion||authority,value:facts.storedReviewed.value,provenance:{...(authority?{authority}:{}),value:facts.storedReviewed.value},nextAction:'keep_reviewed'});
+ }
+ // AIR-766 / ADR 0236 S9: a former dictionary fact is a historical display bridge (provisional, source dictionary), not a reviewed Person authority. Owner review is the only reviewed Person write.
+ if(record?.status==='verified'||record?.nameStatus==='verified')return dimensionState('localization',{status:'provisional',updatedAt:now,source:'dictionary',sourceVersion:'verified',value:record.name,provenance:{value:record.name,sources:record.source?[record.source]:record.sources||null},nextAction:'keep_provisional'});
  if(record&&(record.status==='provisional'||record.nameStatus==='provisional'))return dimensionState('localization',{status:'provisional',updatedAt:now,source:'dictionary',sourceVersion:record.verification_basis||record.nameVerificationBasis||'provisional',value:record.name,provenance:{value:record.name,basis:record.verification_basis||record.nameVerificationBasis||null},nextAction:'keep_provisional'});
  if(facts.cacheName&&facts.cacheName!==facts.original)return dimensionState('localization',{status:'provisional',updatedAt:now,source:'wikidata',sourceVersion:'provisional',value:facts.cacheName,provenance:{value:facts.cacheName},nextAction:'keep_provisional'});
  return dimensionState('localization',{status:'missing',updatedAt:now,source:null,nextAction:'lookup_wikidata_name'});
@@ -247,7 +253,9 @@ function applyAutomaticLocalization(entity,incoming,at,kind='title'){
  return {...entity,localization:moved.state,aliases:mergeAliases(entity.aliases,previous)};
 }
 function applyReviewedLocalization(entity,incoming,at,kind='title'){
- if(incoming?.authority!=='dictionary'&&incoming?.authority!=='owner')return holdLocalization(entity,incoming,at,kind,'untrusted_authority');
+ if(kind==='name'){
+  if(incoming?.authority!=='owner')return holdLocalization(entity,incoming,at,kind,'untrusted_authority');
+ }else if(incoming?.authority!=='dictionary'&&incoming?.authority!=='owner')return holdLocalization(entity,incoming,at,kind,'untrusted_authority');
  const moved=transition(entity.localization,'reviewed',{updatedAt:at,source:incoming.source||incoming.authority,sourceVersion:incoming.authority,provenance:{...(incoming.provenance||{}),authority:incoming.authority},value:incoming.value,nextAction:'keep_reviewed'});
  if(!moved.ok)return entity;
  const previous=entity.localization.value&&entity.localization.value!==incoming.value?[{kind,value:entity.localization.value,provenance:entity.localization.provenance}]:[];

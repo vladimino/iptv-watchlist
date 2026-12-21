@@ -314,12 +314,11 @@ function nameReviewHoldPrior(next,prior,at){
  return reconcilePersonName(next,{status:prior.status,value:prior.value,source:prior.source||null,authority:prior.provenance?.authority||null,provenance:prior.provenance||null},at);
 }
 // Reviewed precedence for later inputs. The owner's reviewed name is kept against any later value,
-// automatic or dictionary: the incoming value is held in localizationConflicts with reason
-// `owner_kept` (the vocabulary src/sources.js already uses) and kept as an alias. The same value
-// and source are not appended again: a read may reconcile the record it just loaded, and a second
-// `owner_kept` would move the token away from the audit's `after`. A record the owner has not
-// reviewed follows the lifecycle contract: a reviewed dictionary value promotes or replaces, an
-// automatic value stays provisional and cannot touch a reviewed name.
+// automatic or a former dictionary fact: the incoming value is held in localizationConflicts with reason
+// `owner_kept` and kept as an alias. The same value and source are not appended again: a read may
+// reconcile the record it just loaded, and a second `owner_kept` would move the token away from the
+// audit's `after`. AIR-766 / ADR 0236 S9: dictionary is not a Person write authority. Only an owner
+// review promotes a name to reviewed; a dictionary incoming is held as untrusted.
 function reconcilePersonName(person,incoming,at){
  if(!person?.localization)return person;
  const current=person.localization;
@@ -329,6 +328,6 @@ function reconcilePersonName(person,incoming,at){
   if((person.localizationConflicts||[]).some(item=>item&&item.reason==='owner_kept'&&item.value===incoming.value&&(item.source||null)===source))return person;
   return holdLocalization(person,incoming,at,'name','owner_kept');
  }
- if(incoming?.status==='reviewed'&&(incoming.authority==='dictionary'||incoming.authority===NAME_REVIEW_AUTHORITY))return applyReviewedLocalization(person,incoming,at,'name');
+ if(incoming?.status==='reviewed'&&incoming.authority===NAME_REVIEW_AUTHORITY)return applyReviewedLocalization(person,incoming,at,'name');
  return applyAutomaticLocalization(person,incoming,at,'name');
 }
