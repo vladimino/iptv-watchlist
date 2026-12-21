@@ -4,7 +4,7 @@
 
 Card: https://trello.com/c/tUbTyFQe. Contract: [ADR 0244](../../adr/0244-universal-film-enrichment-lifecycle-and-receipt-measured-provenance-accounting.md) node D7; clock [ADR 0232](../../adr/0232-watchlist-discovery-handoff-and-acknowledgement.md) decision 6 (`SETTLE_CEILING_MS=600000` from `letterboxd_slot.closed_at`). Prerequisites AIR-814 and AIR-743 are Done on the board. AIR-697 stays Приостановлено.
 
-**Verdict: offline PASS.** The numbered chain including `migrations/0076_watchlist_discovery_receipts.sql` settles the three ADR 0244 Film cases inside ten minutes from Sync close, with K ≤ 5, typed absences, unknown ≠ absent, ceiling breach, and background fairness. Natural production acceptance is a separate observation and is **not PASS** ([natural evidence](air-815-d7-natural-acceptance-2026-12-21.md)).
+**Verdict: offline PASS.** The numbered chain including `migrations/0076_watchlist_discovery_receipts.sql` settles the three ADR 0244 Film cases inside ten minutes from Sync close, with K ≤ 5, a large live backlog whose Watchlist obligation is addressed by `film_id`, a seeded no-fact backlog that stays background, typed absences, unknown ≠ absent, ceiling breach, and background fairness. Natural production acceptance is a separate observation and is **not PASS** ([natural evidence](air-815-d7-natural-acceptance-2026-12-21.md)).
 
 ## What the test proves
 
@@ -18,6 +18,8 @@ Card: https://trello.com/c/tUbTyFQe. Contract: [ADR 0244](../../adr/0244-univers
 | New Film | First settle is `identity_unresolved`. After admission (trusted lid + usable core), settle is `settled`/`ready` at +120 s. |
 | Serving | Settled lids are absent from `readServingReadout.films`. |
 | K per Sync | Twelve ready adds; one settler call records exactly `SETTLE_SLICE` (5) settlements. |
+| Large live backlog | Eight earlier-due live Films fill a window of 3. The later-due un-enriched Watchlist Film is absent from the ordinary pick and is addressed by `film_id`. Without the occurrence summary the same Film stays behind FIFO. |
+| Seeded no-fact backlog | Six Films with no Watchlist, rated, occurrence or EPG fact classify as `background` (`personal=false`, `available=false`) and are not addressed. |
 | Availability-only | Ready core waiting only for coverage is `coverage_pending` and is not an addressed Film. |
 | Typed absence | `decideSettlement` reason `typed_absence`; `usableCoreReadiness` state `typed_absence`. Not success. |
 | Unknown ≠ absent | No coverage → `coverage_pending`; empty lookup without `absentProven` stays pending; only proven coverage absence settles `servingState:'absent'`. |

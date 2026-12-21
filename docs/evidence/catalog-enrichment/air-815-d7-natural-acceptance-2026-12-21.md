@@ -1,6 +1,6 @@
 # AIR-815 D7: natural-acceptance observation (not PASS)
 
-21 Dec 2026, 00:56 Madrid (23:56 UTC 20 Dec). Authorized Cloudflare D1 `SELECT` (`rows_written` 0 on every statement) and Workers deployments read. No production write, flag, Scheduled Task, Access change, census, forced Catalog Enrichment run, or Letterboxd Sync. `GET /api/watchlist` was not used.
+21 Dec 2026, 00:56 Madrid (23:56 UTC 20 Dec), re-read 01:02 Madrid (00:02 UTC). Authorized Cloudflare D1 `SELECT` (`rows_written` 0 on every statement) and Workers deployments read. No production write, flag, Scheduled Task, Access change, census, forced Catalog Enrichment run, or Letterboxd Sync. `GET /api/watchlist` was not used. The 01:02 Madrid re-read matched the pins below: still zero `settled` acks, `MNfO` still pending `identity_unresolved` with `breach=ceiling`, latest slots unchanged. Next ordinary slots are 04:30 / 10:30 / 16:30 / 22:30 Madrid.
 
 Card: https://trello.com/c/tUbTyFQe. Clock: [ADR 0232](../../adr/0232-watchlist-discovery-handoff-and-acknowledgement.md) decision 6 from `letterboxd_slot.closed_at`. Offline SLA: [AIR-815 D7 offline](air-815-d7-sla-offline-2026-12-21.md). Related: [AIR-743](https://trello.com/c/4WmOiVM0) Done, [AIR-814](https://trello.com/c/qW7SvUlp) Done, [AIR-697](https://trello.com/c/hgcBWBXg) stays Приостановлено, [AIR-960 S12](../architecture/air-960-s12-natural-acceptance-2026-12-20.md) already recorded the same pending lids.
 

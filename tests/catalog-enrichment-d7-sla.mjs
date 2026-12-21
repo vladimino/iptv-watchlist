@@ -235,4 +235,40 @@ assert.equal(nextClass({hasLive:true,hasBackground:true,committedLive:7,committe
 assert.equal(nextClass({hasLive:true,hasBackground:true,committedLive:0,committedBackground:0}),'live');
 assert.equal(nextClass({hasLive:false,hasBackground:true,committedLive:0,committedBackground:0}),'background');
 
-console.log('catalog-enrichment D7 SLA: numbered-chain handoff, three Film cases inside 10 min, K≤5, synthetic backlog, typed absence, unknown≠absent, ceiling breach, fairness');
+// ---- J. Large live backlog: O-2a addresses the later-due Watchlist obligation by film_id; FIFO window misses it ----
+{
+ const {file,db}=await world();
+ const EARLY='2026-12-21T09:00:00.000Z';
+ const LATE='2026-12-21T09:50:00.000Z';
+ for(let i=101;i<=108;i++){
+  addFilm(file,i,{ready:false,core:false});
+  sqlite(file,coreRow('film:tmdb_'+i,'due')+`UPDATE catalog_enrichment_state SET due_since='${EARLY}' WHERE film_id='film:tmdb_${i}'; INSERT INTO watchlist_film (film_id, updated_at) VALUES ('film:tmdb_${i}','${CLOSED}');`);
+ }
+ addFilm(file,2,{ready:false,core:false});
+ sqlite(file,coreRow('film:tmdb_2','due')+`UPDATE catalog_enrichment_state SET due_since='${LATE}' WHERE film_id='film:tmdb_2'; INSERT INTO watchlist_film (film_id, updated_at) VALUES ('film:tmdb_2','${CLOSED}');`);
+ const occurrences={state:'present',complete:true,films:new Set(['film:tmdb_2']),ordered:[{filmId:'film:tmdb_2',dueAt:LATE}]};
+ const picked=await Drain.dueFilms(db,{now:CLOSED,window:3,universal:true,occurrences});
+ const ordinary=[...picked.live,...picked.background].map(item=>item.filmId);
+ assert.ok(ordinary.length>=1&&ordinary.length<=3,'the ordinary window is a bounded part of the live backlog');
+ assert.equal(ordinary.includes('film:tmdb_2'),false,'the Watchlist obligation sits behind the ordinary window');
+ assert.deepEqual(picked.addressed.map(item=>item.filmId),['film:tmdb_2'],'O-2a selects the unfinished core obligation by film_id behind the backlog');
+ const fifo=await Drain.dueFilms(db,{now:CLOSED,window:3,universal:true,occurrences:{state:'absent'}});
+ assert.deepEqual(fifo.addressed,[],'without the occurrence summary nothing is addressed');
+ assert.equal([...fifo.live,...fifo.background].some(item=>item.filmId==='film:tmdb_2'),false,'without O-2a the later-due obligation waits behind the live FIFO window');
+}
+
+// ---- K. Seeded no-fact backlog stays background and is not an O-2a addressed obligation ----
+{
+ const {file,db}=await world();
+ for(let i=201;i<=206;i++){
+  addFilm(file,i,{ready:false,core:false});
+  sqlite(file,coreRow('film:tmdb_'+i,'due'));
+ }
+ const picked=await Drain.dueFilms(db,{now:CLOSED,window:10,universal:true,occurrences:{state:'present',complete:true,films:new Set(),ordered:[]}});
+ assert.equal(picked.addressed.length,0,'no-fact Films are not Watchlist readiness obligations');
+ assert.ok(picked.background.length>=6,'authoritative no-fact Films stay background: '+JSON.stringify(picked.background.map(item=>item.filmId)));
+ assert.equal(picked.live.some(item=>String(item.filmId).startsWith('film:tmdb_20')),false,'no-fact Films are not live');
+ assert.ok(picked.background.every(item=>item.personal===false&&item.available===false));
+}
+
+console.log('catalog-enrichment D7 SLA: numbered-chain handoff, three Film cases inside 10 min, K≤5, live backlog O-2a, no-fact background, typed absence, unknown≠absent, ceiling breach, fairness');
