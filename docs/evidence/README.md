@@ -6,6 +6,7 @@ This is the canonical GitHub folder index; `index.md` is a compatibility link. *
 
 | Area | Reports and decisions |
 | --- | --- |
+| AIR-983: repair of the red nightly (four stale tests fixed at the cause; two deferred files remain red) | [ci/air-983-nightly-repair-2026-12-21.md](ci/air-983-nightly-repair-2026-12-21.md) |
 | [AIR-994: footer legacy-route 503 at 18,800 catalog rows](air-994-footer-metadata-id-cap-2026-12-21.md) | 21 Dec 2026, offline: over-collected `tmdb_<n>` ids in the footer identity ask, fix and equivalence test; production headroom not measured (gap recorded) |
 | [AIR-983: legacy footer reads the Finds overlay authority once per request](ci/air-983-footer-reads-once-2026-12-21.md) | 21 Dec 2026, offline measurement with the footer memory profile: legacy route 1,453 to 599 D1 invocations at 9,300 rows (limit 1,000); runtime change of three files, reads only. |
 | [AIR-990: D1 migration-window test family, scaffolding inventory and reference-generator fix](ci/air-990-d1-migration-window-2026-12-21.md) | 21 Dec 2026, offline: 22 window tests re-measured after AIR-987; the cost is the reference generator's per-file chain replay, not test scaffolding; the pre-base prefix now replays in one sqlite session (about 3 s per file, all 22 references byte-identical); test files unchanged; four one-off mutants fail. |

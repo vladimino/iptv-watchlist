@@ -22,7 +22,7 @@ const READER=[
  ['the marker is re-read after the read'," await catalogReaderStill(env,gate);\n return out;\n}\n\nconst PEOPLE_MODE"," return out;\n}\n\nconst PEOPLE_MODE"],
  ['the re-read compares the generation',"||again.generation!==gate.generation)throw failed('film_person_generation_moved');\n}\n\n// films:","){throw failed('film_person_generation_moved');}\n}\n\n// films:"],
  ['a failing read is typed and closed',"try{rows.push(...await many(db,TITLE_SQL,[JSON.stringify(chunk),chunk.length]));}\n   catch(error){throw failed('canonical_read_unavailable',error);}\n","try{rows.push(...await many(db,TITLE_SQL,[JSON.stringify(chunk),chunk.length]));}\n   catch(error){throw error;}\n"],
- ['an unreadable provenance is closed',"catch{throw failed('canonical_read_unavailable');}\n   const tmdb","catch{}\n   const tmdb"],
+ ['an unreadable provenance is closed',"provenance.sources:null;}catch{throw failed('canonical_read_unavailable');}","provenance.sources:null;}catch{}"],
 ];
 const WORKER=[
  ['/api/programme reads the marker first',"const gate=await titleReadGate(env);\n    const pinned=await pinEpg(env);\n    const data=","const gate=null;\n    const pinned=await pinEpg(env);\n    const data="],
