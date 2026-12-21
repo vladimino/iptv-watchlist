@@ -12,6 +12,7 @@ import * as Authority from '../src/discovery-authority.js';
 import * as Publication from '../src/event-publication.js';
 import {d1Standin} from './d1-standin.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
+import {migratedCopyOf} from './schema-template.mjs';
 
 const records=new Map(),etags=new Map();let revision=0,puts=[];
 const bucket={
@@ -52,8 +53,7 @@ const BASE=Date.UTC(2026,10,11,10),HOUR=3600000;
 let databases=0;
 const migrate=(publication=false)=>{
  const file=path.join(root,'d1-'+(databases++)+'.sqlite');
- const result=sqliteSync(['-bail',file],{input:'PRAGMA foreign_keys=ON;\n'+chain.map(name=>fs.readFileSync('migrations/'+name+'.sql','utf8')).join('\n'),encoding:'utf8'});
- if(result.status!==0)throw new Error(result.stderr||'migration failed');
+ migratedCopyOf(file,chain);
  const db=d1Standin(file);if(publication)for(const statement of [Publication.PUBLICATION_TABLE_SQL,Publication.PUBLICATION_INDEX_SQL])db.sql(statement);db.sql("UPDATE discovery_authority SET mode='d1', cutover='open' WHERE id=1");return db;
 };
 const withDb=(db,options={})=>({...env,DB:db,...options});

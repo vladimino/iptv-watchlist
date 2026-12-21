@@ -740,6 +740,13 @@ export const FILES={
  "d1-migration-window-v75.mjs": {
   "suite": "core"
  },
+ "schema-template-contract.mjs": {
+  "suite": "core"
+ },
+ "schema-template.mjs": {
+  "suite": "support",
+  "note": "AIR-987 library: run-level schema template (real migration chain replayed once per upTo, copied per test). Executing this file runs no check; tests/schema-template-contract.mjs does."
+ },
  "watchlist-discovery-receipts-0076.mjs": {
   "suite": "core"
  },
@@ -1082,6 +1089,9 @@ export const FILES={
   "suite": "core"
  },
  "catalog-enrichment-due-head.mjs": {
+  "suite": "core"
+ },
+ "catalog-enrichment-signal-scan.mjs": {
   "suite": "core"
  },
  "catalog-enrichment-catchup-marked-preference.mjs": {
@@ -2249,6 +2259,15 @@ export const FILES={
  "migration-0060-film-search-index.mjs": {
   "suite": "core"
  },
+ "person-search-index-builder.mjs": {
+  "suite": "core"
+ },
+ "person-search-index-schema.mjs": {
+  "suite": "core"
+ },
+ "person-search-index-unit-batch.mjs": {
+  "suite": "core"
+ },
  "film-search-index-writer.mjs": {
   "suite": "core"
  },
@@ -2669,6 +2688,9 @@ export const FILES={
   "note": "Evidence completeness, the budget stop at 11,096 entries, cursor and the encoded byte boundary stay in core. The 15,000-row noise and the repeated 2 MiB continuation run nightly."
  },
  "identity-work-route-budget.mjs": {
+  "suite": "core"
+ },
+ "identity-work-route-queries.mjs": {
   "suite": "core"
  },
  "identity-work-inventory.mjs": {

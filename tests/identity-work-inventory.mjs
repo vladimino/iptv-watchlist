@@ -116,6 +116,11 @@ assert.deepEqual(['unknown_type', 'unknown_disposition', 'unknown_include', 'inv
   const start = W.encodeCursor({...base, lane: 'letterboxd_rated_candidate', sha: null, after: '', etag: null});
   assert.equal(W.decodeCursor(start, {key: query.key, limit: 2}).cursor.sha, null);
   assert.equal(W.decodeCursor(W.encodeCursor({...base, lane: 'letterboxd_rated_candidate', sha: 'zz', after: '', etag: null}), {key: query.key, limit: 2}).error, 'stale_cursor');
+  // The one-request hint of the archive evidence continuation: absent or exactly 1, never another value, and absent when not set.
+  const hinted = W.encodeCursor({...base, lane: 'letterboxd_rated_candidate', sha: SHA_A, after: 'Bb2', etag: 'e1', groupSize: 1});
+  assert.deepEqual(W.decodeCursor(hinted, {key: query.key, limit: 2}).cursor, {lane: 'letterboxd_rated_candidate', sha: SHA_A, after: 'Bb2', etag: 'e1', groupSize: 1});
+  assert.equal('groupSize' in W.decodeCursor(cand, {key: query.key, limit: 2}).cursor, false);
+  for (const bad of [0, 2, 50, -1, '1', null, true, 1.5]) assert.equal(W.decodeCursor(W.encodeCursor({...base, lane: 'letterboxd_rated_candidate', sha: SHA_A, after: 'Bb2', etag: 'e1', groupSize: bad}), {key: query.key, limit: 2}).error, 'stale_cursor', 'groupSize ' + String(bad));
   const lane = ['a', 'b', 'c', 'd', 'e'].map(key => ({key}));
   const one = W.pageMemoryLane(lane, W.START, 2);
   assert.deepEqual([one.rows.map(row => row.key), one.exhausted, one.last], [['a', 'b'], false, {index: 1, id: 'b', total: 5}]);

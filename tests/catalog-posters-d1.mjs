@@ -12,14 +12,14 @@ import {d1Standin} from './d1-standin.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
 import {scoped,scopedImports} from '../scripts/bundle-scope.mjs';
 import {runPosterSweep} from '../src/admin/posters-run.js';
+import {migratedCopyOf} from './schema-template.mjs';
 
 const root=fs.mkdtempSync(path.join(os.tmpdir(),'iptv-poster-d1-'));
 const chain=['0001_schema_v1','0002_generation_stage','0003_candidate_show_identity','0004_projection_state','0005_film_sync_state','0006_metadata_cache','0007_prediction_authority','0008_published_epg_authority','0009_owner_review_authority','0010_ratings_authority','0011_discovery_authority'].map(name=>name+'.sql');
 let databases=0;
 const migrated=()=>{
  const file=path.join(root,'posters-'+(databases++)+'.sqlite');
- const result=sqliteSync(['-bail',file],{input:'PRAGMA foreign_keys=ON;\n'+chain.map(name=>fs.readFileSync('migrations/'+name,'utf8')).join('\n'),encoding:'utf8'});
- if(result.status!==0)throw new Error(result.stderr||'migration failed');
+ migratedCopyOf(file,chain);
  const db=d1Standin(file);
  db.sql("UPDATE discovery_authority SET mode='d1', cutover='open' WHERE id=1");
  return db;

@@ -427,10 +427,22 @@ const window = {
     },
   },
 };
+// AIR-988: the page's timers are virtual. The debounce (ADMIN_DEBOUNCE_MS = 200) is crossed by advancing this clock, never by a real wait.
+const virtualTimers = {now: 0, seq: 0, pending: new Map()};
+const virtualSetTimeout = (fn, ms = 0) => {const id = ++virtualTimers.seq; virtualTimers.pending.set(id, {at: virtualTimers.now + Number(ms || 0), fn}); return id;};
+const virtualClearTimeout = id => {virtualTimers.pending.delete(id);};
+const elapse = ms => {
+  virtualTimers.now += ms;
+  for (;;) {
+    const due = [...virtualTimers.pending.entries()].filter(([, timer]) => timer.at <= virtualTimers.now).sort((a, b) => a[1].at - b[1].at || a[0] - b[0])[0];
+    if (!due) return;
+    virtualTimers.pending.delete(due[0]); due[1].fn();
+  }
+};
 const ctx = vm.createContext({
   URL, URLSearchParams, document, window, history: window.history, fetch: fakeFetch, crypto: webcrypto,
   Array, Object, String, Number, Boolean, Math, JSON, Map, Set, Error, Promise, Date, Intl, RegExp,
-  setTimeout, clearTimeout, AbortController, console,
+  setTimeout: virtualSetTimeout, clearTimeout: virtualClearTimeout, AbortController, console,
 });
 vm.runInContext(bundle, ctx);
 const run = code => vm.runInContext(code, ctx);
@@ -502,7 +514,9 @@ document.activeElement = searchNode;
 run('onAdminSearch()');
 assert.equal(url().searchParams.get('q'), 'одинаковый');
 assert.deepEqual(requests, [], 'debounced');
-await new Promise(resolve => setTimeout(resolve, 260));
+elapse(199); await settle();
+assert.deepEqual(requests, [], 'time advanced but not past the debounce: still held');
+elapse(61);
 await settle();
 assert.deepEqual(requests.map(request => request.path.split('?')[0]).sort(), ['/api/admin/film-search', '/api/admin/people']);
 assert.ok(requests.some(request => request.path.startsWith('/api/admin/film-search') && !request.path.includes('pin=')), 'catalogue Film search does not send the snapshot pin');
@@ -555,7 +569,9 @@ assert.equal(url().searchParams.get('kind'), null);
 assert.equal(detail.hidden, true);
 assert.equal(detail.innerHTML, '');
 assert.equal(requests.length, readsBeforeClear, 'the card is cleared before the debounced read');
-await new Promise(resolve => setTimeout(resolve, 260));
+elapse(199); await settle();
+assert.equal(requests.length, readsBeforeClear, 'time advanced but not past the debounce: still no read');
+elapse(61);
 await settle();
 assert.equal(detail.hidden, true);
 assert.equal(url().searchParams.get('id'), null);
@@ -614,7 +630,7 @@ searchNode.value = 'неттакого';
 run('onAdminSearch()');
 assert.equal(detail.hidden, true, 'the card is gone before the empty read');
 assert.equal(url().searchParams.get('id'), null);
-await new Promise(resolve => setTimeout(resolve, 260));
+elapse(260);
 await settle();
 assert.match(results.innerHTML, /Совпадений нет: обход завершён/);
 assert.equal(detail.hidden, true);
@@ -628,7 +644,7 @@ searchNode.value = 'маяк';
 run('onAdminSearch()');
 assert.equal(detail.hidden, true);
 assert.equal(detail.innerHTML, '');
-await new Promise(resolve => setTimeout(resolve, 260));
+elapse(260);
 await settle();
 assert.equal(error.hidden, true, 'a missing programme does not hide canonical Film results');
 assert.match(results.innerHTML, /Маяк/);
@@ -660,7 +676,7 @@ await settle();
 assert.equal(detail.hidden, true, 'the late answer does not put the old card back');
 assert.equal(detail.innerHTML, '');
 assert.equal(url().searchParams.get('id'), null);
-await new Promise(resolve => setTimeout(resolve, 260));
+elapse(260);
 await settle();
 assert.equal(url().searchParams.get('q'), 'маяк');
 assert.equal(url().searchParams.get('id'), null);
