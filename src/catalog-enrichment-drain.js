@@ -558,11 +558,17 @@ export async function drain(rawEnv,{runId,clock=()=>new Date().toISOString(),too
      }
     }catch{/* the catch-up never blocks ordinary work: it resumes from its durable cursor */}
    }
-   // AIR-756: the Person lane inside this same lease, generation and budget. Scope off (the default) is ONE read and nothing else; a lane failure never blocks Film work.
+   // AIR-815 / ADR 0244 O-2a: probe addressed Watchlist core AFTER Film inbox/catch-up (those writes can seed `check_anchors`) and BEFORE the Person inbox. An enabled Person lane otherwise consumes the Workflow step slice
+   // (`handoverAt` 1500) on Person signals before a new Watchlist Film can fetch core. Person signals stay durable and run on the next iteration that has no addressed Film. Scope off is still ONE read and nothing else;
+   // a lane failure never blocks Film work.
+   let addressedDue=[];
+   if(universal&&occurrences?.state==='present'){
+    try{addressedDue=await addressedFilms(handle,{now:clock(),occurrences,skip:new Set([...skip,...addressedSkip]),limit:budget.window||BUDGET.window});}catch{addressedDue=[];}
+   }
    let personPicks={live:null,background:null},personScope=null;
    try{
     personScope=await personScopeOn(env);
-    if(personScope){
+    if(personScope&&!addressedDue.length){
      const room=()=>counter.statements+budget.reserve<budget.statements&&counter.statements<budget.handoverAt;
      const signals=await consumePersonSignals(env,{scope:personScope,generation,leaseId,now:clock(),canStart:room});
      counts.personSignals+=signals;consumed+=signals;
