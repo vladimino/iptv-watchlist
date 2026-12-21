@@ -158,15 +158,12 @@ function titleLocalization(facts={}){
  return dimensionState('localization',{status:'missing',updatedAt:now,source:null,nextAction:tmdbId?'lookup_wikidata_title':'none'});
 }
 function personLocalization(facts={}){
- const now=facts.now??null,record=facts.dictionary;
- // Stored D1 reviewed localization (owner or an existing reviewed row) is not the retired static dictionary.
+ const now=facts.now??null;
+ // Stored D1 reviewed localization (owner or an existing reviewed row), else the provisional Wikidata/Letterboxd cache name, else missing. AIR-980: no static name-list input.
  if(facts.storedReviewed?.status==='reviewed'&&facts.storedReviewed.value){
   const authority=facts.storedReviewed.authority||null;
   return dimensionState('localization',{status:'reviewed',updatedAt:now,source:facts.storedReviewed.source||authority||'d1',sourceVersion:facts.storedReviewed.sourceVersion||authority,value:facts.storedReviewed.value,provenance:{...(authority?{authority}:{}),value:facts.storedReviewed.value},nextAction:'keep_reviewed'});
  }
- // AIR-766 / ADR 0236 S9: a former dictionary fact is a historical display bridge (provisional, source dictionary), not a reviewed Person authority. Owner review is the only reviewed Person write.
- if(record?.status==='verified'||record?.nameStatus==='verified')return dimensionState('localization',{status:'provisional',updatedAt:now,source:'dictionary',sourceVersion:'verified',value:record.name,provenance:{value:record.name,sources:record.source?[record.source]:record.sources||null},nextAction:'keep_provisional'});
- if(record&&(record.status==='provisional'||record.nameStatus==='provisional'))return dimensionState('localization',{status:'provisional',updatedAt:now,source:'dictionary',sourceVersion:record.verification_basis||record.nameVerificationBasis||'provisional',value:record.name,provenance:{value:record.name,basis:record.verification_basis||record.nameVerificationBasis||null},nextAction:'keep_provisional'});
  if(facts.cacheName&&facts.cacheName!==facts.original)return dimensionState('localization',{status:'provisional',updatedAt:now,source:'wikidata',sourceVersion:'provisional',value:facts.cacheName,provenance:{value:facts.cacheName},nextAction:'keep_provisional'});
  return dimensionState('localization',{status:'missing',updatedAt:now,source:null,nextAction:'lookup_wikidata_name'});
 }
@@ -225,7 +222,6 @@ function personView(facts){
  const now=facts.now??null,localization=personLocalization({...facts,now});
  const seeds=[];
  if(facts.original)seeds.push({kind:'name',value:facts.original,provenance:{source:'letterboxd'}});
- for(const value of facts.dictionary?.aliases||[])if(value&&value!==localization.value)seeds.push({kind:'name',value,provenance:{source:'dictionary'}});
  if(facts.cacheName&&facts.cacheName!==localization.value)seeds.push({kind:'name',value:facts.cacheName,provenance:{source:'wikidata'}});
  return {contractVersion:DOMAIN_CONTRACT_VERSION,id,roleId:facts.roleId,externalIds:[{scheme:'letterboxd-role',value:facts.roleId,conflicting:false,provenance:{source:'letterboxd'}}],original:facts.original||null,aliases:mergeAliases([],seeds),localizationConflicts:[],identity:dimensionState('identity',{status:'resolved',updatedAt:now,source:'letterboxd',sourceVersion:facts.roleId,provenance:{scope:'role',dedupe:'deferred'},nextAction:'stop'}),localization};
 }

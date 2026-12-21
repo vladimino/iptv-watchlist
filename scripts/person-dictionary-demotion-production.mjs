@@ -1,13 +1,12 @@
 #!/usr/bin/env node
 // Owner-only production operator of Canonical Person O5 dictionary demotion (ADR 0236).
-// THIN: it adds no demotion SQL. It runs `demotionPreflight`, `dryRunDemotion`, `applyDemotion` and
-// `retireCompatibilityProjection` of src/person-dictionary-demotion.js over the existing strict D1 REST adapter
+// THIN: it adds no demotion SQL. It runs `demotionPreflight`, `dryRunDemotion` and `applyDemotion`
+// of src/person-dictionary-demotion.js over the existing strict D1 REST adapter
 // pattern of scripts/person-enrichment-activation-production.mjs: pinned account and database `iptv`, the owner's
 // `D1_BACKFILL_*` credentials from the environment (never printed), zero retries, one atomic D1 batch per Person of
 // the module, strict reads, a Time Travel bookmark before and after a write, no blind re-run.
 // DORMANT: merging it authorizes nothing. `--demote` is the one production write, and only a SEPARATE owner GO may
-// approve it. `--retire-projection` never writes: live `person` rows remain the identity row for enrichment
-// bootstrap. `people.json` is not deleted. No flag, Scheduled Task, AI, TMDB or R2 call.
+// approve it. `people.json` is not deleted. No flag, Scheduled Task, AI, TMDB or R2 call.
 //
 //   --status    (default) strictly read-only. Operator digest, preflight verdict, counts. No write.
 //   --dry-run   --target iptv [--limit N] [--after person:…]
@@ -19,21 +18,18 @@
 //               and the file. A repeated call is allowed ONLY after a confirmed `stopped` page, with the same
 //               allowlist and GO: pass `--after` the printed cursor. `refused`, `uncertain` and a lost response
 //               end the run: never retry blindly.
-//   --retire-projection  --target iptv --by <operator id> --go <HTTPS> --confirm retire-projection
-//               --operator-sha256 <64 hex>
-//               Always refuses the drop (`projection_consumers_unreplaced`). Writes nothing.
 import {createHash} from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import {fileURLToPath,pathToFileURL} from 'node:url';
 import {createD1Adapter} from './d1-adapter.mjs';
 import {createPublishedBinding,normalize,OperatorStop,PRODUCTION_ACCOUNT_ID,PRODUCTION_DATABASE_ID,PRODUCTION_DATABASE_NAME,productionTarget,readBookmark,trackProductionWrites} from './published-epg-production.mjs';
-import {allowlistDigest,applyDemotion,demotionPreflight,dryRunDemotion,PAGE_DEFAULT,PAGE_MAX,retireCompatibilityProjection} from '../src/person-dictionary-demotion.js';
+import {allowlistDigest,applyDemotion,demotionPreflight,dryRunDemotion,PAGE_DEFAULT,PAGE_MAX} from '../src/person-dictionary-demotion.js';
 
 export const OPERATOR_PATH=fileURLToPath(import.meta.url);
 const ROOT=path.resolve(path.dirname(OPERATOR_PATH),'..');
 export const PINNED_FILES=Object.freeze(['scripts/person-dictionary-demotion-production.mjs','src/person-dictionary-demotion.js']);
-export const COMMANDS=['status','dry-run','demote','retire-projection'];
+export const COMMANDS=['status','dry-run','demote'];
 const OPTIONS={'--target':'target','--by':'by','--go':'go','--confirm':'confirm','--operator-sha256':'operatorSha256','--allowlist-digest':'allowlistDigest','--allowlist-file':'allowlistFile','--after':'after','--limit':'limit','--max-persons':'maxPersons'};
 const sha256=value=>createHash('sha256').update(value).digest('hex');
 export const fileDigests=()=>PINNED_FILES.map(file=>({file,sha256:sha256(fs.readFileSync(path.join(ROOT,file)))}));
@@ -68,12 +64,6 @@ export async function execute(command,{binding,now,ctx={},params={}}){
   const result=await dryRunDemotion(binding,{limit,after:params.after||null});
   const verdict=decide({preflight:result.preflight});
   return {operation:'dry-run',writes:false,writeState:'none',at,operatorSha256:operatorSha256(),files:fileDigests(),decision:verdict.decision,problems:verdict.problems,...result};
- }
- if(command==='retire-projection'){
-  if(params.operatorSha256!==operatorSha256())throw new OperatorStop('operator_digest_mismatch',3);
-  if(ctx.track)ctx.track('none');
-  const result=await retireCompatibilityProjection(binding,{by:params.by,at,goReference:params.go});
-  return {operation:'retire-projection',at,operatorSha256:operatorSha256(),...result};
  }
  if(command!=='demote')throw new OperatorStop('usage',2);
  if(params.operatorSha256!==operatorSha256())throw new OperatorStop('operator_digest_mismatch',3);
@@ -118,14 +108,6 @@ export function parseArgs(argv){
    parsed.limit=n;
   }
   return {command,params:{...(parsed.limit!=null?{limit:parsed.limit}:{}),...(parsed.after?{after:parsed.after}:{})}};
- }
- if(command==='retire-projection'){
-  if(parsed.confirm!=='retire-projection')throw new OperatorStop('confirm',2);
-  if(!/^[A-Za-z0-9._:@+-]{1,120}$/.test(parsed.by||''))throw new OperatorStop('usage',2);
-  if(!/^https:\/\/[^\s]{8,300}$/.test(parsed.go||''))throw new OperatorStop('go_reference_required',2);
-  if(!/^[0-9a-f]{64}$/.test(parsed.operatorSha256||''))throw new OperatorStop('usage',2);
-  if(parsed.allowlistDigest||parsed.allowlistFile||parsed.after||parsed.limit||parsed.maxPersons)throw new OperatorStop('usage',2);
-  return {command,params:{by:parsed.by,go:parsed.go,operatorSha256:parsed.operatorSha256}};
  }
  if(parsed.confirm!=='demote')throw new OperatorStop('confirm',2);
  if(!/^[A-Za-z0-9._:@+-]{1,120}$/.test(parsed.by||''))throw new OperatorStop('usage',2);

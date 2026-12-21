@@ -163,12 +163,7 @@ const snapshot=file=>JSON.stringify([
  assert.equal(rows(file,"SELECT status FROM person_dimension WHERE person_id='person:p0004' AND dimension='localization'")[0].status,'reviewed');
 }
 
-{
- const {env}=world();
- const out=await D.retireCompatibilityProjection(env,{by:'operator:AIR-767',at:T,goReference:GO});
- assert.equal(out.outcome,'refused');
- assert.equal(out.writes,false);
- assert.deepEqual(out.problems,['projection_consumers_unreplaced']);
-}
+// AIR-980: the refusal-only retireCompatibilityProjection stub is gone; the compatibility projection is not an operator concern.
+assert.equal(D.retireCompatibilityProjection,undefined);
 
 console.log('person dictionary demotion operator: ok');
