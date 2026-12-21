@@ -258,4 +258,6 @@ Person names are enriched inside this orchestrator, never by a separate Workflow
 
 Admin posters GET remains the writer-facing hydration queue. Monitor and the weekly checkpoint stay on `epg/catalog-poster-weekly.json`. Retiring those writers, deleting R2 objects, deciding TTL, canonical negatives and the ADR 0240 outbox disposition stay behind a separate owner GO. Evidence: [AIR-816 live poster switch](../../evidence/catalog-enrichment/air-816-d8a-live-poster-switch-2026-12-21.md).
 
+## Person progress in the hourly Event (AIR-981 U4)
 
+The per-tick Person counters (`personAttempted`, `personCommitted`, `personNamesWritten`, `personPortraitsWritten`, `personFailed`, `personDeferred`) feed the optional `person` section of the hourly `catalog_enrichment` progress Event ([ADR 0268](../../adr/0268-catalog-enrichment-hourly-episode-progress.md) Addendum 1, Proposed). Only proven counters appear («обработано/записано», never «обновлено»); an hour whose ticks carry no Person keys has no Person line; no schema, flag or per-tick Event.

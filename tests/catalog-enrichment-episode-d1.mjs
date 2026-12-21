@@ -577,4 +577,63 @@ const throughTicks=(file,env,rows)=>{rows.forEach(([gen,counts,stop,state])=>tic
  assert.deepEqual([rest.taken,rest.delivered],[8,8],'the next invocation mints the next eight unpublished hours; old hours were not truncated');
  assert.equal(events(file).filter(e=>e.id.startsWith('ceep-2-hour-')).length,16);
 }
+// ---- AIR-981 U4 / ADR 0268 addendum: the Person section of the hourly body ----
+{
+ const film={units:0,steps:0,errors:0,failedStatements:0};
+ const P=(over={})=>({personAttempted:3,personCommitted:2,personNamesWritten:1,personPortraitsWritten:1,personFailed:0,personDeferred:0,personProgressAt:iso(T0+60000),...over});
+ // Film-only hour with no Person keys: body byte-identical to the pre-addendum shape (no `person` key at all).
+ {
+  const file=migratedEpisodeD1();const env=run(file);setRun(file,1);await E.openAdmission(env,{now:NOW});
+  tick(file,2,{counts:{units:3,steps:1,errors:0,failedStatements:0},end:T0+2*60000});setRun(file,2);
+  await E.closeHourlyEpisodeProgress(env,{nowMs:T0+2*HOUR});
+  const body=JSON.parse(events(file)[0].details);
+  assert.equal('person' in body,false);
+  assert.deepEqual(Object.keys(body),['report','episode','hour','from','until','counts','bySource']);
+ }
+ // Person-only hour publishes with a Person section; mixed hour carries both in ONE body; replay mints nothing.
+ {
+  const file=migratedEpisodeD1();const env=run(file);setRun(file,1);await E.openAdmission(env,{now:NOW});
+  tick(file,2,{counts:{...film,...P()},end:T0+2*60000});
+  tick(file,3,{counts:{units:4,steps:2,errors:0,failedStatements:0,...P({personAttempted:1,personCommitted:1,personNamesWritten:1,personPortraitsWritten:0,personFailed:1})},end:T0+HOUR+2*60000});
+  setRun(file,3);
+  const stats=await E.closeHourlyEpisodeProgress(env,{nowMs:T0+3*HOUR});
+  assert.deepEqual([stats.taken,stats.delivered,stats.failed],[2,2,0]);
+  const [a,b]=events(file).map(e=>JSON.parse(e.details));
+  assert.deepEqual(a.person,{attempted:3,committed:2,namesWritten:1,portraitsWritten:1,failed:0,deferred:0});
+  assert.deepEqual(a.counts,{units:0,filmSteps:0,errors:0,failedStatements:0});
+  assert.deepEqual(b.person,{attempted:1,committed:1,namesWritten:1,portraitsWritten:0,failed:1,deferred:0});
+  assert.equal(b.counts.units,4);
+  assert.equal(events(file).length,2,'one body per hour');
+  const before=events(file).map(e=>e.details);
+  const replay=await E.closeHourlyEpisodeProgress(env,{nowMs:T0+3*HOUR});
+  assert.deepEqual([replay.taken,replay.delivered],[0,0]);
+  assert.deepEqual(events(file).map(e=>e.details),before,'a replay never rewrites a body');
+ }
+ // Silence: Person keys present but zero commits (attempted only) and an all-zero Film hour publish nothing; lane-skipped tick (no keys) adds no Person line.
+ {
+  const file=migratedEpisodeD1();const env=run(file);setRun(file,1);await E.openAdmission(env,{now:NOW});
+  tick(file,2,{counts:{...film,...P({personCommitted:0,personNamesWritten:0,personPortraitsWritten:0})},end:T0+2*60000});
+  tick(file,3,{counts:{units:1,steps:1,errors:0,failedStatements:0},end:T0+HOUR+2*60000});
+  tick(file,4,{counts:{...film},end:T0+2*HOUR+2*60000});
+  setRun(file,4);
+  await E.closeHourlyEpisodeProgress(env,{nowMs:T0+4*HOUR});
+  assert.deepEqual(events(file).map(e=>e.id),['ceep-2-hour-20261206t11'],'attempt-only and idle hours are silent');
+  assert.equal('person' in JSON.parse(events(file)[0].details),false,'a tick without Person keys is never a zero Person line');
+ }
+ // A malformed counter drops the whole section; a hour mixing a keyed and an unkeyed tick sums only the keyed one.
+ {
+  const file=migratedEpisodeD1();const env=run(file);setRun(file,1);await E.openAdmission(env,{now:NOW});
+  tick(file,2,{counts:{units:1,steps:1,errors:0,failedStatements:0,...P({personFailed:'x'})},end:T0+2*60000});
+  tick(file,3,{counts:{units:1,steps:1,errors:0,failedStatements:0,...P()},end:T0+HOUR+2*60000});
+  tick(file,4,{counts:{units:1,steps:1,errors:0,failedStatements:0},end:T0+HOUR+3*60000});
+  setRun(file,4);
+  await E.closeHourlyEpisodeProgress(env,{nowMs:T0+3*HOUR});
+  const [a,b]=events(file).map(e=>JSON.parse(e.details));
+  assert.equal('person' in a,false);
+  assert.equal(b.person.committed,2);
+ }
+ assert.equal(E.personSection(null),null);
+ assert.equal(E.ticksHaveProgress([{counts_json:JSON.stringify({personCommitted:0,personAttempted:2})}]),false);
+ assert.equal(E.ticksHaveProgress([{counts_json:JSON.stringify({personCommitted:1})}]),true);
+}
 console.log('catalog-enrichment-episode-d1: ok, AIR-804 keep, AIR-805 bounded reads');

@@ -183,4 +183,24 @@ assert.equal(run(`eventToastDetail(${JSON.stringify(make())})`), 'обработ
   assert.equal(await live.loadEvents(false, {quiet: true}), true);
   assert.equal(region.children.length, 2, 'a repeated poll does not toast again');
 }
+// ADR 0268 addendum: the Person section of an hourly progress card.
+{
+  const base = {id: 'ceep-1-hour-20261206t10', type: 'catalog_enrichment', report: 'progress', at: '2026-12-06T10:00:00.000Z', hour: '20261206t10', episode: {lowerGen: 1},
+    counts: {units: 0, filmSteps: 0, errors: 0, failedStatements: 0}};
+  const person = {attempted: 5, committed: 4, namesWritten: 3, portraitsWritten: 1, failed: 0, deferred: 0};
+  const out = html({...base, person});
+  assert.match(out, /<dt>Персоны: обработано записей<\/dt><dd>4<\/dd>/);
+  assert.match(out, /<dt>Персоны: записано имён<\/dt><dd>3<\/dd>/);
+  assert.match(out, /<dt>Персоны: записано портретов<\/dt><dd>1<\/dd>/);
+  assert.doesNotMatch(out, /Персоны: ошибок|Персоны: отложено|обновлен|изменен/);
+  assert.match(out, /не число изменённых Персон/);
+  const bad = html({...base, person: {...person, failed: 2, deferred: 1}});
+  assert.match(bad, /<dt>Персоны: ошибок<\/dt><dd>2<\/dd>/);
+  assert.match(bad, /<dt>Персоны: отложено<\/dt><dd>1<\/dd>/);
+  assert.doesNotMatch(html(base), /Персон/, 'no proven Person facts: no Person line, no zero');
+  assert.doesNotMatch(html({...base, person: {committed: 4}}), /Персон/, 'a partial section is not drawn');
+  const compact = run(`eventToastDetail(${JSON.stringify({...base, person: {...person, failed: 2}})})`);
+  assert.match(compact, /Персоны: обработано 4 \(имён 3, портретов 1\), ошибок Персон: 2/);
+  assert.doesNotMatch(run(`eventToastDetail(${JSON.stringify(base)})`), /Персон/);
+}
 console.log('catalog-enrichment-events-ui: ok');
