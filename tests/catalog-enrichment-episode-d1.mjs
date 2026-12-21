@@ -138,7 +138,8 @@ const throughTicks=(file,env,rows)=>{rows.forEach(([gen,counts,stop,state])=>tic
  const [warning,error,final]=events(file).map(e=>JSON.parse(e.details));
  assert.deepEqual([warning.report,warning.transition,warning.observation],['transition','sql_warning',{failedStatements:2,generation:5}],'the real positive observation of the first tick, in the reader shape');
  assert.deepEqual([error.transition,error.observation],['enrichment_error',{errors:1,generation:6}]);
- assert.deepEqual(warning.counts,{units:null,filmSteps:null,errors:null,failedStatements:null},'a transition does not claim totals that are not frozen yet');
+ assert.deepEqual(warning.counts,{units:25,filmSteps:2,errors:0,failedStatements:2},'a transition carries the first-positive tick, not the episode freeze');
+ assert.deepEqual(error.counts,{units:28,filmSteps:2,errors:1,failedStatements:0});
  assert.deepEqual([final.report,final.counts],['final',{units:104,filmSteps:12,errors:1,failedStatements:2}]);
  assert.deepEqual(events(file).map(e=>e.occurred_at).slice(0,2),[iso(T0+5*60000),iso(T0+6*60000)],'a transition occurs when its own first tick ended');
  assert.deepEqual((await E.deliverEpisodes(env,{nowMs:T0+7*HOUR})).delivered,0);
@@ -399,5 +400,31 @@ const throughTicks=(file,env,rows)=>{rows.forEach(([gen,counts,stop,state])=>tic
  assert.equal(E.episodeHourEventId(4,'20261206t10'),'ceep-4-hour-20261206t10');
  assert.equal(E.ticksHaveProgress([{counts_json:JSON.stringify({units:0,steps:0,errors:0,failedStatements:0})}]),false);
  assert.equal(E.ticksHaveProgress([{counts_json:JSON.stringify({units:1})}]),true);
+}
+// A completed hour whose only useful tick stopped with `error` still publishes that tick's stored counters (not all-unknown).
+{
+ const file=migratedEpisodeD1();const env=run(file);
+ setRun(file,1);await E.openAdmission(env,{now:NOW});
+ tick(file,2,{counts:{units:3,steps:1,errors:1,failedStatements:0},stop:'error',state:'stopped',end:T0+2*60000});
+ setRun(file,2);
+ const stats=await E.closeHourlyEpisodeProgress(env,{nowMs:T0+HOUR});
+ assert.deepEqual([stats.taken,stats.delivered],[1,1]);
+ assert.deepEqual(JSON.parse(events(file)[0].details).counts,{units:3,filmSteps:1,errors:1,failedStatements:0},'stop=error is not a missing hour total');
+}
+// GET presentation fills already-stored null transition/progress counts from the named ticks; it writes nothing.
+{
+ const file=migratedEpisodeD1();const env=run(file);
+ setRun(file,1);await E.openAdmission(env,{now:NOW});
+ tick(file,2,{counts:{units:7,steps:3,errors:1,failedStatements:4},stop:'error',state:'stopped',end:T0+2*60000});
+ const warning={type:'catalog_enrichment',report:'transition',transition:'sql_warning',counts:{units:null,filmSteps:null,errors:null,failedStatements:null},observation:{failedStatements:4,generation:2},episode:{lowerGen:2}};
+ const error={type:'catalog_enrichment',report:'transition',transition:'enrichment_error',counts:{units:null,filmSteps:null,errors:null,failedStatements:null},observation:{errors:1,generation:2},episode:{lowerGen:2}};
+ const progress={type:'catalog_enrichment',report:'progress',hour:'20261206t10',from:'2026-12-06T10:00:00.000Z',until:'2026-12-06T11:00:00.000Z',episode:{lowerGen:2},counts:{units:null,filmSteps:null,errors:null,failedStatements:null}};
+ const untouched={type:'catalog_enrichment',report:'final',counts:{units:10,filmSteps:2,errors:0,failedStatements:0}};
+ await E.presentEpisodeEventCounts(env,[warning,error,progress,untouched]);
+ assert.deepEqual(warning.counts,{units:7,filmSteps:3,errors:1,failedStatements:4});
+ assert.deepEqual(error.counts,{units:7,filmSteps:3,errors:1,failedStatements:4});
+ assert.deepEqual(progress.counts,{units:7,filmSteps:3,errors:1,failedStatements:4});
+ assert.deepEqual(untouched.counts,{units:10,filmSteps:2,errors:0,failedStatements:0},'known counts are not rewritten');
+ assert.equal(sql(file,'SELECT COUNT(*) AS n FROM event_record')[0].n,0,'presentation writes no Event');
 }
 console.log('catalog-enrichment-episode-d1: ok');

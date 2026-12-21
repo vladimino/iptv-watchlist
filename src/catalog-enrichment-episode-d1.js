@@ -122,7 +122,8 @@ export function freezeHour(ticks){
  let complete=true;
  for(const t of [...ticks].sort((a,b)=>a.attempt_gen-b.attempt_gen)){
   const counts=t&&['finished','stopped'].includes(t.state)?stopOf(t.counts_json):null;
-  if(!counts||counts.stop==='error'||counts.stop===undefined){complete=false;parsed.push(null);continue;}
+  // stop=error still stores observed counters on the tick; omitting them made a busy hour's progress Event all-unknown («неизвестно»).
+  if(!counts||counts.stop===undefined){complete=false;parsed.push(null);continue;}
   parsed.push(counts);
  }
  const result={units:null,film_steps:null,errors:null,failed_statements:null,by_source_json:null,complete};
@@ -245,16 +246,33 @@ export async function stopAdmission(env,{now}){
 const COLUMN={sql_warning:'warning_delivered_at',enrichment_error:'error_delivered_at',final:'final_delivered_at'};
 export const episodeEventId=(lower,kind)=>kind==='final'?`ceep-${lower}-final`:`ceep-${lower}-${kind}-1`;
 const UNKNOWN_COUNTS={units:null,filmSteps:null,errors:null,failedStatements:null};
+const COUNT_KEYS=['units','filmSteps','errors','failedStatements'];
 const zeroWork=row=>row.units===0&&row.film_steps===0&&row.errors===0&&row.failed_statements===0;
-// A transition carries the REAL observation of the first tick that stored a positive count, and its occurrence is that tick's own end. The episode totals are not frozen yet when a transition is delivered, so they are unknown;
-// the AIR-736 reader shows the positive observation as an observation, never as the total.
-export function transitionEventInput(row,kind,tick){
+const unknownCount=value=>!Number.isInteger(value)||value<0;
+export function countsNeedFill(counts){
+ if(!counts||typeof counts!=='object'||Array.isArray(counts))return true;
+ return COUNT_KEYS.some(key=>unknownCount(counts[key]));
+}
+// The first-positive tick's own stored counters (units, steps→filmSteps, errors, failedStatements). Not the episode freeze.
+export function countsOfTick(tick){
  const counts=stopOf(tick?.counts_json);
+ if(!counts)return {...UNKNOWN_COUNTS};
+ return {units:whole(counts.units),filmSteps:whole(counts.steps),errors:whole(counts.errors),failedStatements:whole(counts.failedStatements)};
+}
+function mergeKnownCounts(target,from){
+ const out=target&&typeof target==='object'&&!Array.isArray(target)?{...target}:{...UNKNOWN_COUNTS};
+ for(const key of COUNT_KEYS)if(unknownCount(out[key])&&!unknownCount(from?.[key]))out[key]=from[key];
+ return out;
+}
+// A transition carries the REAL observation of the first tick that stored a positive count, and its occurrence is that tick's own end.
+// `counts` are that tick's stored counters (NULL only when the tick did not store the key). They are not the episode freeze; the freeze stays on the final.
+export function transitionEventInput(row,kind,tick){
+ const stored=stopOf(tick?.counts_json);
  const key=kind==='sql_warning'?'failedStatements':'errors';
- const value=whole(counts?.[key]);
+ const value=whole(stored?.[key]);
  if(!(value>0)||typeof tick?.finished_at!=='string'||!ISO.test(tick.finished_at))return null;
  return {id:episodeEventId(row.lower_gen,kind),type:EPISODE_EVENT_TYPE,occurredAt:tick.finished_at,
-  details:{report:'transition',transition:kind,episode:{lowerGen:row.lower_gen},counts:UNKNOWN_COUNTS,observation:{[key]:value,generation:tick.attempt_gen}},refs:[],sources:[]};
+  details:{report:'transition',transition:kind,episode:{lowerGen:row.lower_gen},counts:countsOfTick(tick),observation:{[key]:value,generation:tick.attempt_gen}},refs:[],sources:[]};
 }
 export function finalEventInput(row){
  return {id:episodeEventId(row.lower_gen,'final'),type:EPISODE_EVENT_TYPE,occurredAt:row.closed_at,
@@ -269,6 +287,45 @@ export function progressEventInput(row,hourKey,frozen){
   details:{report:'progress',episode:{lowerGen:row.lower_gen},hour:hourKey,from,until,
    counts:{units:frozen.units,filmSteps:frozen.film_steps,errors:frozen.errors,failedStatements:frozen.failed_statements},
    bySource:frozen.by_source_json?JSON.parse(frozen.by_source_json):null},refs:[],sources:[]};
+}
+const HOUR_PRESENT_QUERY="SELECT attempt_gen,state,counts_json,finished_at FROM catalog_enrichment_tick WHERE attempt_gen>=? AND finished_at>=? AND finished_at<? AND finished_at IS NOT NULL AND state IN ('finished','stopped')";
+// GET /api/events presentation only (ADR 0107): fill unknown `counts` on already-stored transition/progress Events from the tick rows those payloads already name. SELECT-only; never writes or republishes.
+export async function presentEpisodeEventCounts(env,events){
+ if(!Array.isArray(events)||!events.length)return;
+ const transitions=[],hours=[];
+ for(const event of events){
+  if(event?.type!==EPISODE_EVENT_TYPE||!countsNeedFill(event.counts))continue;
+  if(event.report==='transition'){
+   const gen=Number(event.observation?.generation);
+   if(Number.isInteger(gen)&&gen>=1)transitions.push({event,gen});
+  }else if(event.report==='progress'){
+   const lower=Number(event.episode?.lowerGen);
+   const from=typeof event.from==='string'&&ISO.test(event.from)?event.from:hourStartOf(event.hour);
+   const until=typeof event.until==='string'&&ISO.test(event.until)?event.until:(from?new Date(Date.parse(from)+HOUR_MS).toISOString():null);
+   if(Number.isInteger(lower)&&lower>=1&&from&&until)hours.push({event,lower,from,until,hour:event.hour});
+  }
+ }
+ if(!transitions.length&&!hours.length)return;
+ try{
+  const handle=database(env);
+  if(!handle||await episodeSchema(handle)!=='active')return;
+  if(transitions.length){
+   const unique=[...new Set(transitions.map(item=>item.gen))];
+   const rows=await many(handle,'SELECT attempt_gen,counts_json FROM catalog_enrichment_tick WHERE attempt_gen IN ('+unique.map(()=>'?').join(',')+')',unique);
+   const byGen=new Map((rows||[]).map(row=>[Number(row.attempt_gen),row]));
+   for(const item of transitions){
+    const tick=byGen.get(item.gen);
+    if(!tick)continue;
+    item.event.counts=mergeKnownCounts(item.event.counts,countsOfTick(tick));
+   }
+  }
+  for(const item of hours){
+   let ticks;
+   try{ticks=await many(handle,HOUR_PRESENT_QUERY,[item.lower,item.from,item.until]);}catch{continue;}
+   const frozen=freezeHour((ticks||[]).filter(tick=>!item.hour||hourKeyOf(tick.finished_at)===item.hour));
+   item.event.counts=mergeKnownCounts(item.event.counts,{units:frozen.units,filmSteps:frozen.film_steps,errors:frozen.errors,failedStatements:frozen.failed_statements});
+  }
+ }catch{/* presentation: leave the stored counts */}
 }
 // The owed predicate, the same text as the partial index of the staged episode schema: a proven zero-work interval owes no final (its row stays as history).
 const OWED_WHERE="((first_warning_gen IS NOT NULL AND warning_delivered_at IS NULL) OR (first_error_gen IS NOT NULL AND error_delivered_at IS NULL) OR (closed_through IS NOT NULL AND final_delivered_at IS NULL AND NOT (units IS 0 AND film_steps IS 0 AND errors IS 0 AND failed_statements IS 0)))";

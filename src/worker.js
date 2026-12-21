@@ -2013,6 +2013,8 @@ async function eventPage(env,cursor,after){
  }
  shapeListedEvents(page.events);
  await presentRatingsEvents(env,page.events);await presentEventFilmTitles(env,page.events);
+ // Presentation only: fill unknown Catalog Enrichment episode counts from the tick rows the payload already names. SELECT-only; stored Events are not rewritten.
+ if(typeof CatalogEnrichmentEpisodeD1!=='undefined'&&typeof CatalogEnrichmentEpisodeD1.presentEpisodeEventCounts==='function')await CatalogEnrichmentEpisodeD1.presentEpisodeEventCounts(env,page.events);
  return page;
 }
 // AIR-797 / ADR 0240 decision 10: `events/bootstrap.json` is retired. GET /api/events and POST /api/events/bootstrap never create a bootstrap or a recovered Event.
