@@ -12,7 +12,7 @@
 // work rows (the Person `lastProgressAt`: there is no index on `updated_at`) and the portrait coverage of `person_portrait_source`. Without `deep` those fields are `null` (unknown), never 0.
 // DELTAS: no per-Person added/updated/unchanged figure is exposed. A receipt records that a write happened, not whether it changed anything, and `person_enrichment_state` has no changed-vs-unchanged column, so `deltas` is
 // always `{known:false}`.
-import {database,many,one} from './film-person-authority.js';
+import {database} from './film-person-authority.js';
 
 export const CAP=10000;
 // Documented, tunable judgement thresholds (milliseconds). `stuck` needs due work + a free lease + no Person progress for STUCK_MS.
@@ -24,6 +24,23 @@ const ms=value=>{if(typeof value!=='string'||!ISO.test(value))return null;const 
 const isCount=value=>Number.isInteger(value)&&value>=0;
 const cnt=value=>isCount(value)?value:null;
 const optIso=value=>value===null||value===undefined||ms(value)!==null;
+// Strict readers: a missing `results`, a non-object row or any malformed value THROWS, so the sub-read is marked failed (null, never 0).
+const binding=db=>typeof db?.prepare==='function';
+async function readAll(db,sql,params=[]){
+ const out=binding(db)?(await db.prepare(sql).bind(...params).all())?.results:await db.all(sql,params);
+ if(!Array.isArray(out)||!out.every(row=>row!==null&&typeof row==='object'&&!Array.isArray(row)))throw new Error('malformed_rows');
+ return out;
+}
+async function readOne(db,sql,params=[]){
+ const row=binding(db)?await db.prepare(sql).bind(...params).first():await db.get(sql,params);
+ if(row===null||row===undefined)return null;
+ if(typeof row!=='object'||Array.isArray(row))throw new Error('malformed_row');
+ return row;
+}
+const need=(condition)=>{if(!condition)throw new Error('malformed_value');};
+const PARTS=new Set(['name','portrait']);
+const STATUSES=new Set(['active','due','complete','complete_with_gaps','not_applicable','needs_attention','deferred_repair']);
+const CLASSES=new Set(['present','absent','unusable']);
 const unreadableProgress=()=>({read:'unread',at:null});
 
 // The SQL of the shallow read, exported so a test can assert the query plans.
@@ -50,22 +67,23 @@ export async function readFacts(env,{now,sharedLane=null,deep=false}={}){
  try{handle=database(env);}catch{handle=null;}
  if(!handle){facts.scope={read:'unreadable',reason:'no_database'};return facts;}
  try{
-  const row=await one(handle,QUERIES.scope);
-  facts.scope=row?{read:'ok',present:true,activated:Number(row.activated),enabled:Number(row.enabled),bootstrapState:row.bootstrap_state,cursor:row.bootstrap_cursor??null}:{read:'ok',present:false,activated:0,enabled:0,bootstrapState:'none',cursor:null};
+  const row=await readOne(handle,QUERIES.scope);
+  facts.scope=row?{read:'ok',present:true,activated:row.activated,enabled:row.enabled,bootstrapState:row.bootstrap_state,cursor:row.bootstrap_cursor??null}:{read:'ok',present:false,activated:0,enabled:0,bootstrapState:'none',cursor:null};
  }catch(error){facts.scope=absent(error)?{read:'missing_schema'}:{read:'unreadable',reason:'scope_read_failed'};return facts;}
  // a scope that is absent or off needs no further read: the honest answer is its own state
- if(!facts.scope.present||!facts.scope.activated||!facts.scope.enabled)return facts;
+ if(!facts.scope.present||facts.scope.activated!==1||facts.scope.enabled!==1||!BOOTSTRAP.has(facts.scope.bootstrapState))return facts;
  try{
-  const rows=await many(handle,QUERIES.backlog,[CAP+1]);
-  const part=name=>{const r=rows.find(x=>x.part===name);return {backlog:Number(r?.n??0),failing:Number(r?.f??0)};};
-  const total=rows.reduce((sum,x)=>sum+Number(x.n),0);
+  const rows=await readAll(handle,QUERIES.backlog,[CAP+1]);
+  for(const r of rows)need(PARTS.has(r.part)&&isCount(r.n)&&isCount(r.f));
+  const part=name=>{const r=rows.find(x=>x.part===name);return {backlog:r?r.n:0,failing:r?r.f:0};};
+  const total=rows.reduce((sum,x)=>sum+x.n,0);
   facts.backlog={total:Math.min(total,CAP),capped:total>CAP,name:part('name'),portrait:part('portrait')};
   let dueNow=false,oldestDueAt=null,nextRetryAt=null;
   for(const cohort of ['live','new','history']){
-   const h=await one(handle,QUERIES.head,[cohort]);
+   const h=await readOne(handle,QUERIES.head,[cohort]);
    if(!h)continue;
    // a stored instant that is not a strict ISO time is a corrupt fact, carried as is for the gate to refuse
-   if(ms(h.retry_at??null)===null&&h.retry_at!=null||ms(h.due_since)===null){dueNow=null;oldestDueAt=h.due_since;break;}
+   if(ms(h.due_since)===null||(h.retry_at!==null&&h.retry_at!==undefined&&ms(h.retry_at)===null)){dueNow=null;oldestDueAt=h.due_since;break;}
    if(!h.retry_at||h.retry_at<=at){dueNow=true;if(oldestDueAt===null||h.due_since<oldestDueAt)oldestDueAt=h.due_since;}
    else if(nextRetryAt===null||h.retry_at<nextRetryAt)nextRetryAt=h.retry_at;
   }
@@ -73,8 +91,9 @@ export async function readFacts(env,{now,sharedLane=null,deep=false}={}){
   facts.state={read:'ok'};
  }catch(error){facts.state={read:absent(error)?'missing_schema':'unreadable'};return facts;}
  try{
-  const s=await one(handle,QUERIES.signals,[CAP+1]);
-  facts.signals={pending:Math.min(Number(s?.n??0),CAP),oldestAt:s?.oldest??null,capped:Number(s?.n??0)>CAP,read:'ok'};
+  const s=await readOne(handle,QUERIES.signals,[CAP+1]);
+  need(s&&isCount(s.n));
+  facts.signals={pending:Math.min(s.n,CAP),oldestAt:ms(s.oldest)!==null?s.oldest:null,capped:s.n>CAP,read:'ok'};
  }catch{facts.signals={pending:null,oldestAt:null,capped:false,read:'unreadable'};}
  if(deep)await readDeep(handle,facts);
  return facts;
@@ -84,16 +103,18 @@ async function readDeep(handle,facts){
  const deepRead={status:false,progress:false,portrait:false};
  const deep={names:{complete:null,gaps:null,attention:null},portraits:{complete:null,attention:null,presentPersons:null,absentPersons:null,unusablePersons:null}};
  try{
-  const rows=await many(handle,QUERIES.deepStatus,[]);
-  const by=(part,statuses)=>statuses.reduce((sum,status)=>sum+Number(rows.find(r=>r.part===part&&r.status===status)?.n??0),0);
+  const rows=await readAll(handle,QUERIES.deepStatus,[]);
+  for(const r of rows)need(PARTS.has(r.part)&&STATUSES.has(r.status)&&isCount(r.n));
+  const by=(part,statuses)=>statuses.reduce((sum,status)=>sum+(rows.find(r=>r.part===part&&r.status===status)?.n??0),0);
   deep.names={complete:by('name',['complete']),gaps:by('name',['complete_with_gaps']),attention:by('name',['needs_attention'])};
   deep.portraits={...deep.portraits,complete:by('portrait',['complete','complete_with_gaps']),attention:by('portrait',['needs_attention'])};
   deepRead.status=true;
  }catch{/* stays null */}
- try{const r=await one(handle,QUERIES.deepProgress);facts.lastProgressAt=r?.at??null;facts.progress={read:'ok',at:facts.lastProgressAt};deepRead.progress=true;}catch{facts.progress={read:'failed',at:null};}
+ try{const r=await readOne(handle,QUERIES.deepProgress);need(r===null||r.at===null||ms(r.at)!==null);facts.lastProgressAt=r?.at??null;facts.progress={read:'ok',at:facts.lastProgressAt};deepRead.progress=true;}catch{facts.progress={read:'failed',at:null};}
  try{
-  const rows=await many(handle,QUERIES.deepPortrait,[]);
-  const get=c=>Number(rows.find(r=>r.cls===c)?.n??0);
+  const rows=await readAll(handle,QUERIES.deepPortrait,[]);
+  for(const r of rows)need(CLASSES.has(r.cls)&&isCount(r.n));
+  const get=c=>rows.find(r=>r.cls===c)?.n??0;
   deep.portraits={...deep.portraits,presentPersons:get('present'),absentPersons:get('absent'),unusablePersons:get('unusable')};
   deepRead.portrait=true;
  }catch{/* a schema without the portrait table, or a failed read: unknown, never 0 */}
@@ -147,16 +168,19 @@ export function classify(facts,thresholds=THRESHOLDS){
  const counts=[b?.total,b?.name?.backlog,b?.name?.failing,b?.portrait?.backlog,b?.portrait?.failing];
  if(!counts.every(isCount)||typeof h?.dueNow!=='boolean'||!optIso(h.oldestDueAt)||!optIso(h.nextRetryAt)||(b.capped!==undefined&&typeof b.capped!=='boolean'))return unknown('facts_invalid');
  if(sg===null||typeof sg!=='object'||!(sg.pending===null||isCount(sg.pending))||(sg.capped!==undefined&&typeof sg.capped!=='boolean'))return unknown('facts_invalid');
+ // rows can complete between the reads: a contradiction between the counts and the head is unknown, never idle or a healthy backlog 0
+ if((b.total>0&&!h.dueNow&&h.nextRetryAt===null)||(h.dueNow&&b.total===0))return unknown('facts_invalid');
  const signals=sg.pending;
  const bootstrapOpen=facts.scope.bootstrapState!=='done';
  const failingRows=b.name.failing+b.portrait.failing;
  const work=h.dueNow||signals>0||bootstrapOpen;
  if(!work&&signals===null)return unknown('signals_unreadable');
+ const lane=laneVerdict(facts.shared,now);
+ // a VALID paused/inactive control wins over every other lane-dependent verdict, including a backed-off failing
+ if(!lane.bad&&lane.paused)return result('paused','control_'+lane.control);
  // decided from validated Person facts alone: allowed without a valid lane
  if(!work&&b.total>0&&failingRows>0)return result('failing','retry_backoff');
- const lane=laneVerdict(facts.shared,now);
  if(lane.bad)return unknown('shared_lane_unreadable');
- if(lane.paused)return result('paused','control_'+lane.control);
  if(!work)return result('idle',b.total>0?'backoff_wait':'no_work');
  // progress: unread (shallow, or an empty table) is unknown evidence, a failed or malformed read is refused
  const pr=facts.progress,at=facts.lastProgressAt;
@@ -189,25 +213,30 @@ export function classify(facts,thresholds=THRESHOLDS){
 
 // ---- the read model ----
 export function present(facts,verdict=classify(facts)){
- const d=facts.deep,dr=facts.deepRead;
- const known=facts.state?.read==='ok';
+ const d=facts.deep&&typeof facts.deep==='object'?facts.deep:null,dr=facts.deepRead&&typeof facts.deepRead==='object'?facts.deepRead:null;
+ const dn=d?.names,dp=d?.portraits;
+ // contradictory facts (`facts_invalid`) show no Person count at all
+ const known=facts.state?.read==='ok'&&verdict.reasonCode!=='facts_invalid';
  const nm=facts.backlog?.name,pt=facts.backlog?.portrait;
- const statusOk=Boolean(d&&dr?.status),allDeep=Boolean(d&&dr?.status&&dr?.progress&&dr?.portrait);
+ const statusOk=dr?.status===true&&cnt(dn?.attention)!==null&&cnt(dp?.attention)!==null;
+ const portraitOk=dr?.portrait===true;
+ const allDeep=statusOk&&portraitOk&&dr?.progress===true;
  // failing = backed-off rows (index-bounded) plus, when the deep status read succeeded, rows that need attention; otherwise a lower bound
- const failName=known?cnt(nm?.failing)===null?null:nm.failing+(statusOk?d.names.attention:0):null;
- const failPortrait=known?cnt(pt?.failing)===null?null:pt.failing+(statusOk?d.portraits.attention:0):null;
+ const failName=known&&cnt(nm?.failing)!==null?nm.failing+(statusOk?dn.attention:0):null;
+ const failPortrait=known&&cnt(pt?.failing)!==null?pt.failing+(statusOk?dp.attention:0):null;
  const progressOk=facts.progress?.read==='ok'&&ms(facts.lastProgressAt)!==null;
+ const iso=value=>ms(value)!==null?value:null;
  return {
   state:verdict.state,reasonCode:verdict.reasonCode,
   readable:verdict.state!=='unknown',
-  names:{backlog:known?cnt(nm?.backlog):null,complete:statusOk?d.names.complete:null,gaps:statusOk?d.names.gaps:null,failing:failName},
-  portraits:{backlog:known?cnt(pt?.backlog):null,presentPersons:d?.portraits.presentPersons??null,absentPersons:d?.portraits.absentPersons??null,unusablePersons:d?.portraits.unusablePersons??null,failing:failPortrait},
+  names:{backlog:known?cnt(nm?.backlog):null,complete:statusOk?cnt(dn.complete):null,gaps:statusOk?cnt(dn.gaps):null,failing:cnt(failName)},
+  portraits:{backlog:known?cnt(pt?.backlog):null,presentPersons:portraitOk?cnt(dp?.presentPersons):null,absentPersons:portraitOk?cnt(dp?.absentPersons):null,unusablePersons:portraitOk?cnt(dp?.unusablePersons):null,failing:cnt(failPortrait)},
   // capped: names.backlog and portraits.backlog are LOWER BOUNDS (the capped subquery has no ORDER BY, so the per-part split is arbitrary)
-  bounds:{cap:CAP,capped:Boolean(facts.backlog?.capped),lowerBound:Boolean(facts.backlog?.capped),failingLowerBound:Boolean(facts.backlog?.capped)||!statusOk,deep:allDeep},
+  bounds:{cap:CAP,capped:facts.backlog?.capped===true,lowerBound:facts.backlog?.capped===true,failingLowerBound:facts.backlog?.capped===true||!statusOk,deep:allDeep},
   lastProgressAt:progressOk?facts.lastProgressAt:null,
-  oldestDueAt:known&&ms(facts.head?.oldestDueAt)!==null?facts.head.oldestDueAt:null,
-  nextRetryAt:known&&ms(facts.head?.nextRetryAt)!==null?facts.head.nextRetryAt:null,
-  inbox:{pending:cnt(facts.signals?.pending),oldestAt:facts.signals?.oldestAt??null,capped:facts.signals?.capped===true},
+  oldestDueAt:known?iso(facts.head?.oldestDueAt):null,
+  nextRetryAt:known?iso(facts.head?.nextRetryAt):null,
+  inbox:{pending:cnt(facts.signals?.pending),oldestAt:iso(facts.signals?.oldestAt),capped:facts.signals?.capped===true},
   bootstrap:{state:facts.scope?.read==='ok'&&BOOTSTRAP.has(facts.scope.bootstrapState)?facts.scope.bootstrapState:null,cursor:facts.scope?.cursor??null},
   sharedLane:{leaseUntil:facts.shared?.leaseUntil??null,filmHold:facts.shared?.filmHold??null,lastTickAt:facts.shared?.lastTickAt??null},
   deltas:{known:false},

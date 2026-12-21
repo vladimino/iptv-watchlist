@@ -142,8 +142,31 @@ assert.deepEqual(Status.classify({...base(),lastProgressAt:T(5*MIN),progress:{re
 assert.equal(Status.classify({...base(),progress:{read:'failed',at:null},lastProgressAt:null}).reasonCode,'progress_unread');
 assert.equal(Status.classify({...base(),progress:{read:'ok',at:null},lastProgressAt:null}).reasonCode,'work_pending');
 // states decided from Person facts alone bypass a bad lane or progress
-{const f=base();f.head.dueNow=false;f.backlog.name.failing=1;f.shared=null;f.progress={read:'failed'};assert.deepEqual(Status.classify(f),{state:'failing',reasonCode:'retry_backoff'});}
+{const f=base();f.head.dueNow=false;f.head.nextRetryAt=T(10*MIN);f.backlog.name.failing=1;f.shared=null;f.progress={read:'failed'};assert.deepEqual(Status.classify(f),{state:'failing',reasonCode:'retry_backoff'});}
 {const f=base();f.shared=null;f.scope.enabled=0;assert.equal(Status.classify(f).state,'disabled');f.scope.activated=0;assert.equal(Status.classify(f).state,'not_activated');}
+// cross-fact contradictions are unknown (rows can complete between the reads)
+{const f=base();f.head.dueNow=false;assert.deepEqual(Status.classify(f),{state:'unknown',reasonCode:'facts_invalid'});
+ const g=base();g.backlog={total:0,capped:false,name:{backlog:0,failing:0},portrait:{backlog:0,failing:0}};assert.equal(Status.classify(g).reasonCode,'facts_invalid');}
+// a VALID paused control wins over failing; an invalid lane is unknown first
+for(const c of ['paused','inactive']){const f=base();f.head.dueNow=false;f.head.nextRetryAt=T(10*MIN);f.backlog.name.failing=1;f.shared.controlState=c;assert.deepEqual(Status.classify(f),{state:'paused',reasonCode:'control_'+c});}
+// malformed deep facts do not throw in present()
+for(const deep of [{},{names:null},'x',[],{names:{},portraits:{}}]){const f=base();f.deep=deep;f.deepRead={status:true,progress:true,portrait:true};const m=Status.present(f);assert.equal(m.names.complete,null);assert.equal(m.bounds.deep,false);}
+// malformed rows from the reader: that sub-read fails, never 0
+{const std=(over={})=>{const g={scope:{activated:1,enabled:1,bootstrap_state:'done',bootstrap_cursor:null},backlog:[{part:'name',n:2,f:0}],head:{due_since:T(-MIN),retry_at:null},signals:{n:0,oldest:null},deepStatus:[{part:'name',status:'complete',n:4}],deepProgress:{at:T(-MIN)},deepPortrait:[{cls:'present',n:1}],...over};
+  const kind=text=>Object.entries(Status.QUERIES).find(([,v])=>v===text)?.[0];
+  return {prepare:text=>({bind:()=>({first:async()=>{const v=g[kind(text)];return Array.isArray(v)?v[0]:v;},all:async()=>{const v=g[kind(text)];return typeof v==='function'?v():{results:v};}})})};};
+ const run=(over,deep=true)=>Status.readPersonEnrichmentStatus(std(over),{now:NOW,sharedLane:lane(),deep});
+ let r=await run({});assert.deepEqual([r.state,r.bounds.deep,r.names.complete],['active',true,4]);
+ r=await run({deepPortrait:()=>({})});assert.deepEqual([r.portraits.presentPersons,r.portraits.absentPersons,r.bounds.deep],[null,null,false]);
+ r=await run({deepPortrait:[{cls:'present',n:null}]});assert.deepEqual([r.portraits.presentPersons,r.bounds.deep],[null,false]);
+ r=await run({deepStatus:[{part:'name',status:'complete',n:'abc'}]});assert.deepEqual([r.names.complete,r.names.gaps,r.bounds.deep,r.bounds.failingLowerBound],[null,null,false,true]);
+ r=await run({deepStatus:()=>({})});assert.deepEqual([r.names.complete,r.names.gaps],[null,null]);
+ r=await run({backlog:()=>({})});assert.deepEqual([r.state,r.names.backlog],['unknown',null]);
+ r=await run({backlog:[{part:'name',n:null,f:null}]});assert.deepEqual([r.state,r.names.backlog],['unknown',null]);
+ r=await run({signals:{n:'x',oldest:null}},false);assert.equal(r.inbox.pending,null);
+ r=await run({scope:{activated:null,enabled:null,bootstrap_state:null}},false);assert.equal(r.state,'unknown');
+ r=await run({deepProgress:{at:'garbage'}});assert.equal(r.reasonCode,'progress_unread');
+ r=await run({signals:{n:0,oldest:'garbage'}},false);assert.equal(r.inbox.oldestAt,null);}
 // bad `now` into the reader: never throws, reads nothing, unknown
 for(const bad of [undefined,'garbage',NaN,{},null+'x'])assert.deepEqual((({state,reasonCode,readable})=>({state,reasonCode,readable}))(await Status.readPersonEnrichmentStatus({DB:d1Standin(world())},{now:bad,sharedLane:lane()})),{state:'unknown',reasonCode:'now_unreadable',readable:false});
 // each sub-read failing in turn
