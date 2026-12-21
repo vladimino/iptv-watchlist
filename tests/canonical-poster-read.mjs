@@ -88,6 +88,42 @@ for(const sql of Object.values(POSTER_READ_STATEMENTS))assert.match(sql,/^\s*SEL
  assert.equal(got.verdict.state,'present');
  assert.equal(got.display.poster,URL1);
 }
+// Batch identity is order-independent. Production merge deletes the retired film row; redirect is followed first either way.
+{
+ const w=world();
+ w.exec(film('film:tmdb:1','1')+meta('film:tmdb:1',URL1)+`INSERT INTO film_redirect (from_id,to_film_id,at) VALUES ('film:tmdb:2','film:tmdb:1','${T}');`);
+ for(const ids of [['film:tmdb:1','film:tmdb:2'],['film:tmdb:2','film:tmdb:1']]){
+  const got=await readCanonicalPosters(w.db,ids);
+  const survivor=got.get('film:tmdb:1'),redirected=got.get('film:tmdb:2');
+  assert.equal(survivor.identity.verdict,'found',ids.join(','));
+  assert.equal(redirected.identity.verdict,'redirected',ids.join(','));
+  assert.equal(redirected.identity.survivor,'film:tmdb:1',ids.join(','));
+  assert.equal(redirected.identity.filmId,'film:tmdb:1',ids.join(','));
+  assert.equal(survivor.verdict.state,'present',ids.join(','));
+  assert.equal(redirected.verdict.state,'present',ids.join(','));
+  assert.equal(survivor.display.poster,URL1,ids.join(','));
+  assert.equal(redirected.display.poster,URL1,ids.join(','));
+ }
+}
+// A later hop must still land on a survivor or intermediate that another requested Film already resolved.
+{
+ const w=world();
+ w.exec(film('film:tmdb:1','1')+film('film:tmdb:2','2')+film('film:tmdb:3','3')+meta('film:tmdb:1',URL1)+`INSERT INTO film_redirect (from_id,to_film_id,at) VALUES ('film:tmdb:2','film:tmdb:1','${T}');INSERT INTO film_redirect (from_id,to_film_id,at) VALUES ('film:tmdb:3','film:tmdb:2','${T}');`);
+ for(const ids of [['film:tmdb:1','film:tmdb:3'],['film:tmdb:3','film:tmdb:1'],['film:tmdb:2','film:tmdb:3'],['film:tmdb:3','film:tmdb:2']]){
+  const got=await readCanonicalPosters(w.db,ids);
+  for(const id of ids){
+   const row=got.get(id);
+   assert.equal(row.identity.filmId,'film:tmdb:1',ids.join(',')+' '+id);
+   assert.equal(row.verdict.state,'present',ids.join(',')+' '+id);
+   assert.equal(row.display.poster,URL1,ids.join(',')+' '+id);
+   if(id==='film:tmdb:1')assert.equal(row.identity.verdict,'found',ids.join(',')+' '+id);
+   else{
+    assert.equal(row.identity.verdict,'redirected',ids.join(',')+' '+id);
+    assert.equal(row.identity.survivor,'film:tmdb:1',ids.join(',')+' '+id);
+   }
+  }
+ }
+}
 {
  const w=world();
  const digest=await tmdbDigest('7');

@@ -17,7 +17,7 @@
 
 ## Offline proof
 
-`tests/canonical-poster-read.mjs` (core): bound present poster; redirect to survivor; typed absence → `missing`; raw NULL without coverage → `unknown`; non-https value keeps readiness and display unreconciled; absent identity; redirect cycle; failed metadata read → unknown; supplied negative hold; every stand-in statement is SELECT and row counts do not change; request cap; coverage counts. `tests/canonical-poster-verdict.mjs` still passes; its dormancy check allows only the unbundled reader to import the verdict.
+`tests/canonical-poster-read.mjs` (core): bound present poster; redirect to survivor, including a batch of survivor plus redirected id in both request orders and a later hop onto a survivor or intermediate already resolved for another requested Film; typed absence → `missing`; raw NULL without coverage → `unknown`; non-https value keeps readiness and display unreconciled; absent identity; redirect cycle; failed metadata read → unknown; supplied negative hold; every stand-in statement is SELECT and row counts do not change; request cap; coverage counts. `tests/canonical-poster-verdict.mjs` still passes; its dormancy check allows only the unbundled reader to import the verdict.
 
 ## Still open on AIR-816 (not decided here)
 

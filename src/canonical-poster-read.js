@@ -78,10 +78,13 @@ function groupBy(rows,key){
 
 async function resolveIdentities(db,requested){
  const identity=new Map();
- let frontier=[...requested];
  const hops=new Map(requested.map(id=>[id,0]));
  const path=new Map(requested.map(id=>[id,[id]]));
- while(frontier.length){
+ // Follow every unresolved request independently. A later hop must not be dropped because another requested Film already resolved that
+ // intermediate or survivor id: identity is per requested id, not per batch-local "already seen" survivor.
+ while(requested.some(id=>!identity.has(id))){
+  const unresolved=requested.filter(id=>!identity.has(id));
+  const frontier=[...new Set(unresolved.map(root=>path.get(root).at(-1)))];
   const films=await readAll(db,FILM_SQL,frontier);
   const redirects=await readAll(db,REDIRECT_SQL,frontier);
   if(!films.ok||!redirects.ok){
@@ -90,37 +93,22 @@ async function resolveIdentities(db,requested){
   }
   const present=new Set(films.rows.map(row=>row.id));
   const next=new Map(redirects.rows.map(row=>[row.from_id,row.to_film_id]));
-  const follow=[];
-  for(const id of frontier){
-   const roots=requested.filter(root=>path.get(root).at(-1)===id);
+  for(const root of unresolved){
+   const id=path.get(root).at(-1);
    const target=next.get(id);
    if(target){
-    for(const root of roots){
-     const chain=path.get(root);
-     if(chain.includes(target)||hops.get(root)>=POSTER_REDIRECT_HOPS){identity.set(root,{verdict:'cycle'});continue;}
-     hops.set(root,hops.get(root)+1);
-     chain.push(target);
-     path.set(root,chain);
-     follow.push(target);
-    }
+    const chain=path.get(root);
+    if(chain.includes(target)||hops.get(root)>=POSTER_REDIRECT_HOPS){identity.set(root,{verdict:'cycle'});continue;}
+    hops.set(root,hops.get(root)+1);
+    chain.push(target);
     continue;
    }
-   for(const root of roots){
-    if(identity.has(root))continue;
-    if(!present.has(id))identity.set(root,{verdict:path.get(root).length>1?'retired':'absent'});
-    else if(path.get(root).length>1)identity.set(root,{verdict:'redirected',survivor:id,filmId:id});
-    else identity.set(root,{verdict:'found',filmId:id});
-   }
+   if(!present.has(id))identity.set(root,{verdict:path.get(root).length>1?'retired':'absent'});
+   else if(path.get(root).length>1)identity.set(root,{verdict:'redirected',survivor:id,filmId:id});
+   else identity.set(root,{verdict:'found',filmId:id});
   }
-  frontier=[...new Set(follow.filter(id=>!identityHasSurvivor(identity,id)))];
  }
- for(const id of requested)if(!identity.has(id))identity.set(id,{verdict:'unavailable'});
  return identity;
-}
-
-function identityHasSurvivor(identity,id){
- for(const value of identity.values())if(value.filmId===id||value.survivor===id)return true;
- return false;
 }
 
 function factRow(ok,row,shape){
