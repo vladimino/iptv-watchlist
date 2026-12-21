@@ -8,6 +8,7 @@
 **Supersedes:** None. It amends ADR 0231, ADR 0219 decisions 3, 6 and 11 and ADR 0232 decision 6 (one predicate) as listed in the clause table; ADR 0211 is retained; ADR 0236 as amended by ADR 0242 is preserved. ADR 0236 is preserved unchanged.
 **Superseded by:** None
 **Amended by ADR 0264:** [ADR 0264](0264-lid-first-pending-survives-leave-and-watchlist-add-keeps-personal-enrichment.md) (**Accepted** 2026-12-20, option A; [Approval source](https://github.com/vladimino/iptv-watchlist/pull/1758#issuecomment-7885976942)) amends decision 5 `personal` only: a Watchlist add observation keeps `personal=true` / live enrichment after leave until core is usable. O-1b, O-2a and the rest of this record stay. Status remains **Accepted**. AIR-974 implements the amendment.
+**Amended by ADR 0269 (Proposed):** [ADR 0269](0269-c1-owns-automatic-film-credits-and-epg-credits-child-retires.md) (AIR-817; owner concept C + C-gap) would replace the D8b credits-parity gate with C1 lifecycle transfer and EPG `film_credits` child retirement. This record stays **Accepted**; the D8b writer-table sentence is unchanged until 0269 is Accepted. Metadata D8c stays AIR-818.
 
 ## Context
 

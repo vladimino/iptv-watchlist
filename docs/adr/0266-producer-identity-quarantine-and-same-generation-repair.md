@@ -7,6 +7,7 @@
 **Related work:** [AIR-978](https://trello.com/c/2APDTBIj); Stage 0 reader floor [AIR-708](https://trello.com/c/lAym8DY5); Accepted design [ADR 0228](0228-per-film-identity-isolation-in-the-canonical-producer-pass.md) ([AIR-699](https://trello.com/c/P8EgUwlJ)). Related, not mixed: [AIR-975](https://trello.com/c/N5U8HWb9) S8c, [AIR-977](https://trello.com/c/ars3pDTC). [AIR-711](https://trello.com/c/f4Q3DTBX) Stage 1 stays **Приостановлено** — this record does not resume it.  
 **Supersedes:** None. It **qualifies** [ADR 0228](0228-per-film-identity-isolation-in-the-canonical-producer-pass.md) (isolation, quarantine and same-generation retry on the already-delivered Stage 0 reader floor, without Stage M / migration 0060 / `repaired` Events), [ADR 0226](0226-proof-gated-restart-of-identity-unresolved-producer-stop.md) decision 2 (the snapshot proof of a historical `fail_closed` restart) and [ADR 0265](0265-producer-identity-restart-on-the-two-minute-tick.md) (the same proof on the two-minute tick).  
 **Superseded by:** None
+**Amended by ADR 0269 (Proposed):** [ADR 0269](0269-c1-owns-automatic-film-credits-and-epg-credits-child-retires.md) (AIR-817) would drop `film_credits` from decision 3 repair-lite required children at D8b retirement (`film_facts` and person units remain). This record stays **Accepted** until 0269 is Accepted. Metadata D8c stays AIR-818.
 
 ## Context
 

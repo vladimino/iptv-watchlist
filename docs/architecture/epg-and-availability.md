@@ -254,7 +254,21 @@ flowchart TD
 
 ## Accepted target: EPG supplies availability and priority only ([ADR 0244](../adr/0244-universal-film-enrichment-lifecycle-and-receipt-measured-provenance-accounting.md), Accepted; not current behavior)
 
-The EPG Producer's Film metadata input (`filmFactsOf` `metadata` and `sync`), its credits input, the legacy `metadata_sync` stage and the R2 `metadata.json`, `titles.json` and `people.json` mirrors retire after C1 parity, each by its own owner-gated slice. The D8b credits census production reader is dormant ([AIR-817](https://trello.com/c/Rqg2B3EJ)); an `observed` run is not retirement, and the sanitized report must land on [AIR-897](https://trello.com/c/vdnOqIlv) before any credits-input retirement GO.
+The EPG Producer's Film metadata input (`filmFactsOf` `metadata` and `sync`), its credits input, the legacy `metadata_sync` stage and the R2 `metadata.json`, `titles.json` and `people.json` mirrors retire after C1 coverage, each by its own owner-gated slice. The D8b credits census production reader is dormant ([AIR-817](https://trello.com/c/Rqg2B3EJ)); the one `observed` census is [AIR-897](https://trello.com/c/vdnOqIlv) **O2 with gaps**, not pair-parity PASS, and is not a retirement GO.
+
+[ADR 0269](../adr/0269-c1-owns-automatic-film-credits-and-epg-credits-child-retires.md) (**Proposed**, not current behavior) would make Catalog Enrichment the sole automatic Film-credits writer and drop `film_credits` from `epg_commit.requires` and identity repair-lite in one slice. Person units stay. Metadata D8c remains [AIR-818](https://trello.com/c/FRFgtI1w). Mixed-namespace extras stay visible; C1 still plans one applicable source. Production retirement stays a separate owner GO.
+
+```mermaid
+flowchart TD
+  epg["EPG Producer"] --> avail["availability and title alias"]
+  epg --> facts["film_facts metadata until D8c"]
+  epg --> person["person_mutation and person_state"]
+  epg -.->|film_credits retires| cred["film_credits child"]
+  c1["C1 credits"] --> store[("film_person_credit")]
+  cred -.-> store
+  classDef proposed fill:#fff3de,stroke:#a56c2b,color:#42300e
+  class cred,c1,store proposed
+```
 
 ## Target: availability related to `film.id` at write, read by `film.id` ([ADR 0248](../adr/0248-availability-is-the-published-generation-related-to-film-id-at-write-and-read-by-film-id.md), Accepted; the inert E1a/E1b writers and the dormant E1c reader exist, parity and consumer cutovers are not implemented)
 
