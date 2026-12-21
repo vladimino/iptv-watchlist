@@ -644,6 +644,9 @@ export const FILES={
  "person-enrichment-status.mjs": {
   "suite": "core"
  },
+ "footer-person-enrichment.mjs": {
+  "suite": "core"
+ },
  "person-enrichment-producer.mjs": {
   "suite": "core"
  },

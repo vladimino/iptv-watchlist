@@ -627,6 +627,40 @@ export async function readMonitorFacts(env,{now}){
    ...(delivery?.publication?{publication:delivery.publication}:{})}};
 }
 
+// AIR-981 U2: the two INPUTS the footer gives the shared Person status model (src/person-enrichment-status.js), from BOUNDED, READ-ONLY statements and nothing else:
+//   sharedLane      the `readMonitorFacts` shape the model reads (`configured`, `control.state`, `leaseUntil`, `lastTick.startedAt`); `{configured:false}` when the schema or the control row is absent. No Film hold is read.
+//   tickProgressAt  the newest `personProgressAt` of the finished or stopped ticks of the last PERSON_PROGRESS_WINDOW_MS (the model's stuck threshold of 6 h plus a 2 h margin: a TIME window, never a tick count, so Film-only ticks cannot push an older Person success out),
+//                   by a range on the `catalog_enrichment_tick_recent (started_at)` index and `json_extract(counts_json,'$.personProgressAt') IS NOT NULL`, newest first, LIMIT PERSON_PROGRESS_ROWS.
+//                   A tick without the key, a malformed value or a window without any tick yields null (unknown evidence, never "no progress"), which the model judges itself.
+export const PERSON_PROGRESS_WINDOW_MS=8*3600000;
+export const PERSON_PROGRESS_ROWS=20;
+const PERSON_INSTANT=/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z$/;
+export async function readPersonStatusInputs(env,{now}){
+ const since=new Date(Date.parse(now)-PERSON_PROGRESS_WINDOW_MS).toISOString();
+ const handle=db(env);
+ const first=(sql,params=[])=>one(handle,sql,params);
+ let control;
+ try{control=await first('SELECT state FROM catalog_enrichment_control WHERE id=1');}
+ catch(error){if(absentTable(error))return {sharedLane:{configured:false,reason:'schema_missing'},tickProgressAt:null};throw failed('film_person_unavailable',error);}
+ if(!control)return {sharedLane:{configured:false,reason:'no_control'},tickProgressAt:null};
+ let lease,tick,ticks;
+ try{
+  [lease,tick,ticks]=await Promise.all([
+   first("SELECT lease_until FROM projection_run WHERE projection='catalog_enrichment' AND lease_id IS NOT NULL"),
+   first('SELECT started_at FROM catalog_enrichment_tick ORDER BY started_at DESC LIMIT 1'),
+   many(handle,"SELECT counts_json FROM catalog_enrichment_tick WHERE started_at>=? AND state IN ('finished','stopped') AND json_extract(counts_json,'$.personProgressAt') IS NOT NULL ORDER BY started_at DESC LIMIT ?",[since,PERSON_PROGRESS_ROWS]),
+  ]);
+ }catch(error){throw failed('film_person_unavailable',error);}
+ let progress=null;
+ for(const row of ticks){
+  let counts=null;
+  try{counts=JSON.parse(row.counts_json);}catch{counts=null;}
+  const at=counts&&typeof counts==='object'?counts.personProgressAt:undefined;
+  if(typeof at==='string'&&PERSON_INSTANT.test(at)&&Number.isFinite(Date.parse(at))&&(progress===null||Date.parse(at)>Date.parse(progress)))progress=at;
+ }
+ return {sharedLane:{configured:true,control:{state:control.state},leaseUntil:lease?.lease_until??null,lastTick:tick?{startedAt:tick.started_at}:null},tickProgressAt:progress};
+}
+
 // ---- the run outbox (ADR 0211 decision 5 as amended by ADR 0219, ADR 0233 and ADR 0247; AIR-927) ----
 // One row of `catalog_enrichment_tick` per run: `started`, then `finished` or `stopped` with its counts. The row is INTERNAL DIAGNOSTICS and the input of the episode report. Since AIR-927 it is no longer a journal obligation: nothing
 // publishes a per-tick Event, nothing retries one, and a tick that was undelivered or outside every episode is not owed either. Only the episode report (src/catalog-enrichment-episode-d1.js) reaches the Events Log as type
