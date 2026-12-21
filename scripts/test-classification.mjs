@@ -2244,6 +2244,30 @@ export const FILES={
   "suite": "core",
   "note": "The offline S5b measurement kit (emit/verify/summarize over read-only statements) on the sqlite stand-in. It asserts statement shapes, stop rules and summary arithmetic; it measures nothing on D1 and authorizes no production read."
  },
+ "person-search-long-names.mjs": {
+  "suite": "core",
+  "note": "AIR-982 S4: names past the 120-character cut verified against the full name, the 20-distinct-word cap, and parity of the test builder double with the S1 builder."
+ },
+ "person-search-reader.mjs": {
+  "suite": "core",
+  "note": "AIR-982 S4: person-search/1 reader on the real migration chain with an in-test index; typed unavailable/ambiguous/stale states, cursors, bounded workload."
+ },
+ "person-search-index-seam.mjs": {
+  "suite": "core",
+  "note": "AIR-982 S4: the single physical-index seam: SELECT only, parameter counts and EXPLAIN plans (no term-table scan)."
+ },
+ "person-detail-route.mjs": {
+  "suite": "core",
+  "note": "AIR-982 S4: Person detail and paginated filmography with NO index installed; redirect/merge/split typed states, zero writes."
+ },
+ "admin-person-routes.mjs": {
+  "suite": "core",
+  "note": "AIR-982 S4: Admin Person routes via src/admin/read.js with the real modules: no snapshot, R2 or network traffic."
+ },
+ "admin-person-bundle.mjs": {
+  "suite": "core",
+  "note": "AIR-982 S4: the same routes through the built Worker bundle; zero D1/R2/fetch effects."
+ },
  "film-search-reader.mjs": {
   "suite": "core"
  },

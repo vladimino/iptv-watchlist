@@ -317,7 +317,7 @@ const run=(file,sql)=>sqlite(file,sql);
  const importers=[];
  const walk=dir=>{for(const entry of fs.readdirSync(dir,{withFileTypes:true})){const full=path.join(dir,entry.name);if(entry.isDirectory())walk(full);else if(/\.(js|mjs)$/.test(entry.name)&&fs.readFileSync(full,'utf8').includes('canonical-read-model'))importers.push(full);}};
  walk('src');
- assert.deepEqual(importers,['src/film-detail-route.js','src/film-search-reader.js','src/prediction-model-input.js','src/ratings-film-labels.js'],'only the dark detail route contract (AIR-879), the dark unrouted Film search reader (AIR-809), the dormant prediction model-input adapter (AIR-833) and the Ratings bridge (AIR-939) import the read model, for the shared canonical identity and display-title resolution');
+ assert.deepEqual(importers,['src/film-detail-route.js','src/film-search-reader.js','src/person-detail-route.js','src/prediction-model-input.js','src/ratings-film-labels.js'],'only the dark detail route contract (AIR-879), the dark unrouted Film search reader (AIR-809), the dormant prediction model-input adapter (AIR-833) and the Ratings bridge (AIR-939) import the read model, for the shared canonical identity and display-title resolution');
  for(const file of ['package.json','wrangler.jsonc','wrangler.toml'])if(fs.existsSync(file))assert.ok(!fs.readFileSync(file,'utf8').includes('canonical-read-model'),file+' does not bundle it');
  assert.equal(fs.readFileSync('build.mjs','utf8').split("scopedImports('src/canonical-read-model.js','CanonicalReadModel'").length,2,'build.mjs scopes it exactly once (AIR-721: the shared display-title responsibility of the Events titles)');
  const consumers=fs.readFileSync('src/worker.js','utf8').split('\n').filter(line=>/CanonicalReadModel\./.test(line));

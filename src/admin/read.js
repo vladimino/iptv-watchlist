@@ -399,6 +399,20 @@ async function adminCanonicalDetail(env,segment,heldPin){
  }
  return json(body,verdict.apiStatus);
 }
+// AIR-982 S4 (ADR 0270 decision 5): Admin Person search, detail and paginated filmography over the shared `person-search/1` reader and the S7 canonical Person reader. Like the Film routes these never call
+// adminLoadSnapshot, add no resolver, index or cache, write nothing and call no provider. Every route requires the Person authority mode `canonical`: any other mode is a typed `unavailable` /
+// `person_authority_legacy`, never a programme fallback. The legacy `people` routes below stay for the queues, health and programme-subject views.
+async function adminPersonSearch(env,url){
+ if(typeof PersonSearchReader==='undefined'||typeof PersonSearchReader.personSearchResponse!=='function')return json({contract:'person-search/1',error:{code:'unavailable',reason:'reader_unloaded'}},503);
+ const answered=await PersonSearchReader.personSearchResponse(env,Object.fromEntries(url.searchParams.entries()),{requireCanonical:true});
+ return json(answered.body,answered.http);
+}
+async function adminPersonDetail(env,segment,url,filmography){
+ if(typeof PersonDetailRoute==='undefined')return json({contract:filmography?'admin-person-filmography/1':'admin-person-detail/1',verdict:'unavailable',reason:'route_unloaded'},503);
+ const verdict=filmography?await PersonDetailRoute.personFilmographyResponse(env,segment,url.searchParams,{requireCanonical:true}):await PersonDetailRoute.personDetailVerdict(env,segment,{requireCanonical:true});
+ const {apiStatus,...body}=verdict;
+ return json(body,apiStatus);
+}
 async function adminReadRoute(request,env,url){
  if(request.method!=='GET')return adminError('method_not_allowed',405);
  const rest=url.pathname.slice('/api/admin/'.length);
@@ -413,6 +427,17 @@ async function adminReadRoute(request,env,url){
   if(url.searchParams.has('pin')){heldPin=adminDecodePin(url.searchParams.get('pin'));if(!heldPin)heldPin=false;}
   try{return await adminCanonicalDetail(env,segment,heldPin);}
   catch(error){return json({contract:'admin-film-detail/1',verdict:{verdict:'unavailable',reason:'canonical_read_unavailable'}},503);}
+ }
+ if(rest==='person-search'){
+  try{return await adminPersonSearch(env,url);}
+  catch(error){return json({contract:'person-search/1',error:{code:'unavailable',reason:'person_search_unavailable'}},503);}
+ }
+ if(rest.startsWith('person-id/')){
+  const parts=rest.slice('person-id/'.length).split('/');
+  const filmography=parts.length===2&&parts[1]==='filmography';
+  if(!parts[0]||(parts.length!==1&&!filmography))return adminError('not_found',404);
+  try{return await adminPersonDetail(env,parts[0],url,filmography);}
+  catch(error){return json({contract:filmography?'admin-person-filmography/1':'admin-person-detail/1',verdict:'unavailable',reason:'person_read_unavailable'},503);}
  }
  let kind=null,id=null,overview=false;
  if(rest==='overview')overview=true;
