@@ -21,7 +21,7 @@ Owner's standing brief for this command: take the card, run it as a pipeline (ea
 ## 1. Preflight (stop conditions)
 
 1. Card list `Приостановлено` = explicit hold: do not start or resume; report and stop.
-2. Check prerequisites (bare Trello card URLs in the checklist): each must be Done, otherwise report which is open and stop unless the card text says the dependency is false.
+2. Check prerequisites (bare Trello card URLs in the checklist): each must be Done, otherwise report which is open and stop and ask the owner.
 3. Make sure the repo `vladimino/iptv-watchlist` is in the session (`add_repo` with `access: push` if missing, then one `git clone --depth 1`, then `register_repo_root`). Run `find . -maxdepth 1 -name '*:*'` before cloning, as the tool instructs.
 4. Read `AGENTS.md` (the live rules). Do not rely on remembered AIR numbers; read live card, live `main` and live GitHub state.
 5. `gh pr create`/`gh pr view` use GraphQL and are blocked in this environment. Use `gh api repos/vladimino/iptv-watchlist/...` REST only.
@@ -45,18 +45,21 @@ Owner's standing brief for this command: take the card, run it as a pipeline (ea
 - Each PR gets a **new** reviewer subagent (general-purpose) that has not seen your conclusions or the executor's reasoning. Give it only: PR number, exact head SHA, the intent of the unit, the contracts to check, instructions to clone separately, check out the exact SHA, run the tests, and report `APPROVE` or `CHANGES REQUIRED`. Read-only toward GitHub and production.
 - Tell reviewers to be **adversarial with their own probes** (fuzz every input, wrong shapes, throwing sub-reads, decision tables over the cross product of states, golden comparisons of existing output against `origin/main`, real browser QA at 1280 and 390 px with Playwright, no screenshots saved) and to call something **blocking only if it is a reproducible production-reachable failure or a contract violation**, with file:line and a repro. This is what makes the review loop converge.
 - A recurring bug class means fix the class, not the case: send the executor a structural requirement (single validation gate, table-driven negative tests) and keep the reviewer's probe scripts as the acceptance check.
-- Findings go back to the same executor via `SendMessage` (fixes on the same branch, no force-push). Every new head gets a fresh reviewer; for a docs-only delta your own check of the diff is enough.
-- Merge only an exact head that has an `APPROVE` on that head (or a docs-only delta you verified).
+- Findings go back to the same executor via `SendMessage` (fixes on the same branch, no force-push). Every new head gets a fresh reviewer; for a typo-level docs-only delta (no ADR, no Mermaid) your own check of the diff is enough; ADR or Mermaid changes always get an independent review and rendered QA (see the `github-mermaid-qa` skill).
+- Merge only an exact head that has an `APPROVE` on that head (or a typo-level docs-only delta you verified).
 
 ## 5. Merge and delivery
 
-- Merge gate is technical only: reviewer APPROVE on the exact head, `Test and build`, `Test shard 2 of 3`, `Test shard 3 of 3` green on that SHA, `mergeable_state` clean (`gh api repos/vladimino/iptv-watchlist/pulls/N`), no unresolved blocking threads. Merge with `gh api -X PUT repos/vladimino/iptv-watchlist/pulls/N/merge -f merge_method=squash -f sha=<head>`.
+- Merge gate is technical only: reviewer APPROVE on the exact head, `Test and build`, `Test shard 2 of 3`, `Test shard 3 of 3` green on that SHA, `mergeable_state` clean (`gh api repos/vladimino/iptv-watchlist/pulls/N`), no unresolved blocking threads, and re-read the live card list right before merging (not `Приостановлено`). Merge with `gh api -X PUT repos/vladimino/iptv-watchlist/pulls/N/merge -f merge_method=squash -f sha=<head>`.
 - **ADR merge gate is the one owner gate that remains.** A PR that adds or edits `docs/adr/NNNN-*.md` or its registry row must not merge while any affected ADR is `Proposed`. Show the owner a five-line summary of the ADR text and ask for "принимаю". Then post the Controller comment on the PR (decision, option, date 2026-MM-DD Madrid, owner's words), have the executor flip the ADR and registry row to Accepted with that comment URL as `Approval source` and fill `ADR owner decision:` in the PR body, and verify the status on the latest head before merge.
 - After merge, wait for the post-merge `CI/CD` run on `main` (3 test jobs and `Deploy to Cloudflare`). Runs of intermediate commits are often **cancelled by the next merge queue run**; that is not a failure. Confirm the deploy on the latest main commit, which contains all earlier merges.
+- Numbered D1 migrations: merge the file only, never apply it; applying needs its own owner approval.
 - Merge conflicts: merge `main` into the branch (never force-push or rewrite history).
 - Never: create or run Scheduled Tasks, production writes, flags, Access, manual syncs or producer runs, D1/R2 writes. Read-only production observation only through the sanctioned tools (see the `cloudflare-access-read`, `cloudflare-observability-read` skills).
 
 ## 6. Closing the card
+
+This session acts as the owner-delegated Delivery Controller by this command, so moving and closing the card here is allowed (the generic `trello` skill says a developer never does). Call shapes for moving a card and `mark_done` are not in the `trello` skill: read the `trelloWriteCard` tool schema first (load it with ToolSearch), then read the card back after the write.
 
 - After all units are merged and deployed: write one dated Russian handoff comment on the card (Madrid time with zone, UTC in parentheses only where it matters) with PRs, commits, CI/deploy evidence, what is proven and what is not.
 - If any acceptance criterion depends on natural production behaviour (a future run, an activation that is a separate owner decision, owner visual check), move the card to `Верификация` with the unproven criterion, expected trigger and evidence source. Do not mark it done.
