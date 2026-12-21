@@ -18,9 +18,10 @@ import {planIdentityEvidence} from '../src/identity-evidence.js';
 import {classifyDiaryCheck} from '../src/letterboxd-diary-admission.js';
 import {d1Standin} from './d1-standin.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
+import {workerBundle} from './worker-bundle.mjs';
 
-execFileSync(process.execPath, ['build.mjs'], {stdio: 'ignore'});
-const bundle = fs.readFileSync('dist/server/index.js', 'utf8');
+const WB=workerBundle();
+const bundle = fs.readFileSync(WB.index, 'utf8');
 const tools = loadPageTools();
 const sandbox = {URL, URLSearchParams, Date, Map, Set, JSON, Object, Number, Promise, Intl, Response, Request, Headers,
   console: {...console, log: () => {}}, crypto: webcrypto, atob, btoa, encodeURIComponent, decodeURIComponent,

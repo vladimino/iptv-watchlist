@@ -7,14 +7,15 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import vm from 'node:vm';
 import {spawnSync} from 'node:child_process';
+import {workerBundle} from './worker-bundle.mjs';
 
 export const plain=value=>value===undefined?undefined:JSON.parse(JSON.stringify(value));
 
 export function loadBundledFilmScopes({build=true}={}){
- if(build){const built=spawnSync(process.execPath,['build.mjs'],{encoding:'utf8'});if(built.status!==0)throw new Error(built.stderr);}
- const text=fs.readFileSync('dist/server/index.js','utf8');
+ const WB=workerBundle();
+ const text=fs.readFileSync(WB.index,'utf8');
  const world=vm.createContext({console,TextEncoder,TextDecoder,URL,URLSearchParams,crypto:crypto.webcrypto,structuredClone,Response,Request,Headers,AbortController,setTimeout,clearTimeout});
  const script=text.replace(/^export default /m,'globalThis.__worker=').replace(/^export\s+/gm,'');
- vm.runInContext(script+'\n;globalThis.__scopes={Sha256Sync,ClaimLedgerVeto,IdentityEvidenceVocabulary,FilmAggregateResolver,FilmAggregate,FilmReadiness,FilmDimensionParity,FilmReadinessReader,FilmReadinessComposition,FilmReadinessBinding,FilmAggregateRoute,FilmHistoryAggregate,FilmHistorySources,predictionFreshness,predictionVerdictRule,fingerprintRegistryDigests};',world,{filename:'dist/server/index.js'});
+ vm.runInContext(script+'\n;globalThis.__scopes={Sha256Sync,ClaimLedgerVeto,IdentityEvidenceVocabulary,FilmAggregateResolver,FilmAggregate,FilmReadiness,FilmDimensionParity,FilmReadinessReader,FilmReadinessComposition,FilmReadinessBinding,FilmAggregateRoute,FilmHistoryAggregate,FilmHistorySources,predictionFreshness,predictionVerdictRule,fingerprintRegistryDigests};',world,{filename:WB.index});
  return {text,worker:world.__worker,...world.__scopes};
 }

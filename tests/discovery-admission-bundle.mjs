@@ -8,11 +8,11 @@ import path from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {d1Standin} from './d1-standin.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
+import {workerBundle} from './worker-bundle.mjs';
 
 assert.equal(typeof globalThis.policyExcludedPresentedFilm,'undefined');
-const built=spawnSync(process.execPath,['build.mjs'],{encoding:'utf8'});
-assert.equal(built.status,0,built.stderr);
-const bundle=fs.readFileSync('dist/server/index.js','utf8');
+const WB=workerBundle();
+const bundle=fs.readFileSync(WB.index,'utf8');
 assert.equal(bundle.includes('globalThis.policyExcludedPresentedFilm'),false);
 assert.equal(bundle.includes('const presentedFilmPolicy=policyExcludedPresentedFilm'),true);
 const root=fs.mkdtempSync(path.join(os.tmpdir(),'iptv-admission-bundle-'));

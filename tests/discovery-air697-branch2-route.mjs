@@ -15,6 +15,7 @@ import * as Watchlist from '../src/watchlist-d1.js';
 import * as Authority from '../src/discovery-authority.js';
 import {admissionBounds} from '../src/domain/epg-priority-pause.js';
 import {POST_G1_CAPTURE_SQL} from './personal-g1-numbered.mjs';
+import {workerBundle} from './worker-bundle.mjs';
 
 const bundle=await loadBundle(),scenario=await buildScenario('d1');
 const OPEN="UPDATE film_person_baseline SET state='loading',reference='t' WHERE id=1;UPDATE film_person_baseline SET state='verified' WHERE id=1;UPDATE film_person_authority SET mode='prepared',generation=1 WHERE id=1;UPDATE film_person_authority SET mode='d1',generation=2 WHERE id=1;";
@@ -79,9 +80,8 @@ assert.equal(fresh.scheduleKnown,false,'unknown, not an empty availability fact'
 assert.equal(before.mutations,0,'D1 batch mutations on the route: '+before.mutations);
 assert.equal(before.puts+before.deletes,0,'R2 put/delete on the route: '+before.puts+'/'+before.deletes);
 
-const built=spawnSync(process.execPath,['build.mjs'],{encoding:'utf8',maxBuffer:1<<26});
-assert.equal(built.status,0,built.stderr);
-const source=fs.readFileSync('dist/server/index.js','utf8');
+const WB=workerBundle();
+const source=fs.readFileSync(WB.index,'utf8');
 let clock=Date.parse('2026-11-29T20:02:00Z');
 const ClockDate=class extends Date{constructor(...args){super(...(args.length?args:[clock]));}static now(){return clock;}};
 const created=[];

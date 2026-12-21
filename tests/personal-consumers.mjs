@@ -20,6 +20,7 @@ import {writeObservation,recordSourceObservation,settleSourceObservation,readFil
 import {readPersonalConsumerAuthority,readPersonalConsumerTerms,consumerBucket,consumerConsumed,findsPersonalExclusions,readFindsPersonalExclusions,personalFieldsOf,applyFilmPagePersonal,personalViewEntry,attachPersonalToEntries,footerPersonalCounts,readFooterPersonalCounts,diagnosticsRatingDisposition,stageAuthority} from '../src/personal-consumers.js';
 
 import {LISTING_SQL} from './personal-g1-numbered.mjs';
+import {workerBundle} from './worker-bundle.mjs';
 const tick=clock();
 const R=(value,at,source,extra)=>obs('lb-x','rating',value,at,source,extra);
 const W=(value,at,source,extra)=>obs('lb-x','watched',value,at,source,extra);
@@ -230,9 +231,8 @@ const item=(key,filmId,sourceKeys=[])=>({key,filmId,sourceKeys});
 // ---- D  adoption ----
 {
  assert.ok(fs.readFileSync('build.mjs','utf8').includes('personal-consumers.js'),'the build names the consumer module');
- const built=spawnSync(process.execPath,['build.mjs'],{encoding:'utf8'});
- assert.equal(built.status,0,built.stderr);
- const bundle=fs.readFileSync('dist/server/index.js','utf8');
+ const WB=workerBundle();
+ const bundle=fs.readFileSync(WB.index,'utf8');
  for(const name of ['readPersonalConsumerAuthority','readPersonalConsumerTerms','findsPersonalExclusions','readFindsPersonalExclusions','applyFilmPagePersonal','personalViewEntry','attachPersonalToEntries','footerPersonalCounts','readFooterPersonalCounts','diagnosticsRatingDisposition','consumerBucket'])
   assert.ok(bundle.includes(name),'the bundle contains '+name);
  // the legacy authority and schema version are untouched by importing and reading

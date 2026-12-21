@@ -9,10 +9,10 @@ import assert from 'node:assert/strict';
 import {webcrypto} from 'node:crypto';
 import {spawnSync} from 'node:child_process';
 import {pathToFileURL} from 'node:url';
+import {workerBundle} from './worker-bundle.mjs';
 
-const built=spawnSync(process.execPath,['build.mjs'],{encoding:'utf8'});
-assert.equal(built.status,0,built.stderr);
-const bundle=fs.readFileSync('dist/server/index.js','utf8');
+const WB=workerBundle();
+const bundle=fs.readFileSync(WB.index,'utf8');
 
 // ---- (2) absence ----
 for(const file of ['src/letterboxd-reverse-resolve.js','src/letterboxd-reverse-transport.js','src/letterboxd-reverse-verification.js','src/admin/letterboxd-reverse-verification.js'])
@@ -42,7 +42,7 @@ globalThis.fetch=async(input)=>{
  throw new Error('unexpected upstream request '+url);
 };
 try{
- const worker=(await import(pathToFileURL(path.resolve('dist/server/index.js')).href+'?retirement='+process.pid)).default;
+ const worker=(await import(pathToFileURL(WB.index).href+'?retirement='+process.pid)).default;
  const env={MCP_ACCESS_TEAM_DOMAIN:TEAM,MCP_ACCESS_AUD:'a1'.repeat(32),ADMIN_ACCESS_AUD:AUD,ADMIN_OWNER_EMAIL:'owner@example.test',DB:recorder('DB'),BUCKET:recorder('BUCKET')};
  const call=async(method,pathname)=>{
   const body=method==='POST'?JSON.stringify({action:'preview',phase:'phase1',ids:['27205']}):undefined;

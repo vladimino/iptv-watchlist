@@ -6,6 +6,7 @@ This is the canonical GitHub folder index; `index.md` is a compatibility link. *
 
 | Area | Reports and decisions |
 | --- | --- |
+| [AIR-989: Worker bundle built once per run](ci/air-989-bundle-once-2026-12-21.md) | 21 Dec 2026, offline: `tests/worker-bundle.mjs` builds `build.mjs` once into a verified run root (AIR-987 location rules) and 43 test files and three loader libraries reuse it read-only; contract test proves byte equality with a fresh build. CPU saving about 12 s of 979 s summed shard time (about 1.2%), low end of the audit estimate. |
 | [AIR-992: root cause and fix of two core flakes](ci/air-992-flake-rca-2026-12-21.md) | 21 Dec 2026, offline, local only: `discovery-same-generation-e2e.mjs` (armed-reconcile checkpoint `at` built from two separate `Date.now()` calls, so `sameCheckpoint` failed on a millisecond tick) and `run-tests-runner.mjs` (marker polled on existence, read empty under load, `alive(0)` always true); both fixed in the tests with parallel-run counts before and after. No runtime change, no production operation. |
 | AIR-983: repair of the red nightly (four stale tests fixed at the cause; two deferred files remain red) | [ci/air-983-nightly-repair-2026-12-21.md](ci/air-983-nightly-repair-2026-12-21.md) |
 | [AIR-994: footer legacy-route 503 at 18,800 catalog rows](air-994-footer-metadata-id-cap-2026-12-21.md) | 21 Dec 2026, offline: over-collected `tmdb_<n>` ids in the footer identity ask, fix and equivalence test; production headroom not measured (gap recorded) |

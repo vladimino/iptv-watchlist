@@ -43,14 +43,26 @@ export function verifiedSharedRoot(env=process.env){
  if(real!==tmpReal||!path.basename(real).startsWith('iptv-run-'))return null;
  return ownedByRunner(real)?real:null;
 }
-function cacheDir(env){
- const shared=verifiedSharedRoot(env);
- if(shared)return fs.mkdirSync(path.join(shared,'schema-templates'),{recursive:true,mode:0o700}),path.join(shared,'schema-templates');
+function privateDir(){
  if(!privateRoot){
   privateRoot=fs.mkdtempSync(path.join(os.tmpdir(),'iptv-schema-private-'));
   process.on('exit',()=>{try{fs.rmSync(privateRoot,{recursive:true,force:true});}catch{/* best effort */}});
  }
  return ownedByRunner(privateRoot)?privateRoot:null;
+}
+function cacheDir(env){
+ const shared=verifiedSharedRoot(env);
+ if(shared)return fs.mkdirSync(path.join(shared,'schema-templates'),{recursive:true,mode:0o700}),path.join(shared,'schema-templates');
+ return privateDir();
+}
+// AIR-989: the same run-level cache location for another artefact family (tests/worker-bundle.mjs): `<verified run root>/<family>`, else `<private 0700 dir>/<family>`, else null.
+export function runCacheDir(family,env=process.env){
+ const shared=verifiedSharedRoot(env);
+ const base=shared||privateDir();
+ if(!base)return null;
+ const dir=path.join(base,family);
+ fs.mkdirSync(dir,{recursive:true,mode:0o700});
+ return ownedByRunner(dir)?dir:null;
 }
 function publishedOk(file){
  const named=Number(path.basename(file).split('-').pop().replace(/\.sqlite$/,''));
