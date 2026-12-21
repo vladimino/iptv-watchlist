@@ -2931,6 +2931,12 @@ export const FILES={
  "persist-watchlist-tail.mjs": {
   "suite": "core"
  },
+ "person-dictionary-demotion.mjs": {
+  "suite": "core"
+ },
+ "person-dictionary-demotion-production.mjs": {
+  "suite": "core"
+ },
  "person-dictionary-retirement.mjs": {
   "suite": "core"
  },

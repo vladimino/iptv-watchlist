@@ -26,7 +26,7 @@ One human is therefore stored once per role and once per source. Watchlist Films
 | `films` | Lifecycle view Films, or `{id, verified}` | `filmVerified(film)`: exactly one trusted, non-conflicting `tmdb` or `tmdb_tv` identity, or a `tmdb:`/`tmdb_tv:` canonical identity, and not rejected |
 | `decisions` | `{personIds: [a, b], verdict: 'same' \| 'different', at, basis}` | The owner's decisions. The [AIR-126](person-name-review.md) `roleLinks` on a record count as `same` decisions with their own time |
 
-The static Person-name dictionary (`data/person-names.json`, `withVerifiedNames`) is **retired** ([AIR-766](https://trello.com/c/cocZEyqV), [ADR 0236](../../adr/0236-canonical-person-lifecycle-and-person-enrichment.md) S9). Callers pass the records they already have. Former dictionary values that remain stored until O5 map to the historical display bridge of the [name policy](../../../src/domain/person-name-policy.js); they are not a live Person authority. Owner review is the only reviewed Person write.
+The static Person-name dictionary (`data/person-names.json`, `withVerifiedNames`) is **retired** ([AIR-766](https://trello.com/c/cocZEyqV), [ADR 0236](../../adr/0236-canonical-person-lifecycle-and-person-enrichment.md) S9). Callers pass the records they already have. Former dictionary values that remain stored map to the historical display bridge of the [name policy](../../../src/domain/person-name-policy.js); they are not a live Person authority. The dormant O5 operator ([AIR-767](https://trello.com/c/Gd9DPm5m), `src/person-dictionary-demotion.js`) rewrites those rows to the bridge shape and re-arms dictionary-only Persons under a later owner GO; a deploy never runs it. Owner review is the only reviewed Person write.
 
 ## Accepted names
 
