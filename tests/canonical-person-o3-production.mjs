@@ -238,6 +238,17 @@ const bypass = (copy, tables, body) => { const triggers = sql(copy, `SELECT name
   assert.ok(out.plan.parity.readerHolders >= 1 && out.plan.parity.keyProbes >= 1);
   assert.equal(out.plan.grounding.complete, true);
   assert.equal(out.plan.grounding.calls, out.plan.grounding.observed);
+  assert.equal(out.plan.grounding.sample, true);
+  assert.ok(out.plan.grounding.calls > 0);
+  assert.equal(out.plan.grounding.perClass, 3);
+  assert.ok(out.plan.grounding.witnesses.length > 0);
+  const allowed = new Set([...out.plan.delta.holders, ...out.plan.delta.keys]);
+  for (const witness of out.plan.grounding.witnesses) {
+    if (witness.class === 'unknown_key') continue;
+    if (witness.class === 'former_id') continue;
+    assert.ok(allowed.has(witness.id), 'live sample stays inside the O3 closure: ' + JSON.stringify(witness));
+  }
+  for (const [name, row] of Object.entries(out.plan.grounding.coverage)) assert.ok(row.selected <= (name === 'unknown_key' ? 1 : 3), name + ' ' + JSON.stringify(row));
   const claimsBefore = claims(copy);
   const fingerprint = await O3.readFingerprint(d1Standin(copy));
   assert.deepEqual(fingerprint, out.plan.validated.fingerprint);
@@ -297,7 +308,7 @@ const bypass = (copy, tables, body) => { const triggers = sql(copy, `SELECT name
   assert.ok(oldSide.ids.has(holder) && !newSide.ids.has(holder));
   const acc = {ids: new Set([...oldSide.ids, ...newSide.ids]), keys: new Set([...oldSide.keys, ...newSide.keys])};
   const closure = await O3.currentClosure(d1Standin(after), acc, {});
-  assert.ok(closure.holders.includes(holder), 'the holder whose filmography changed without a Person revision is replayed and grounded');
+  assert.ok(closure.holders.includes(holder), 'the holder whose filmography changed without a Person revision is in the closure and locally replayed');
   assert.ok(closure.keys.includes('imdb:nm0000999') || closure.keys.some(token => token.startsWith('tmdb_person:700')), JSON.stringify(closure.keys));
   // the same removal through the real Film writer is reported against the pinned O2 facts and does not stop O3, and preflight does not write the credit back
   const copy = world();
@@ -372,7 +383,7 @@ const bypass = (copy, tables, body) => { const triggers = sql(copy, `SELECT name
   assert.equal(sql(source, `SELECT COUNT(*) n FROM person_record WHERE person_id='${holder}'`)[0].n, recordsBefore);
 }
 {
-  // a key that becomes competing has no claim before (unknown to the retained copy) and none after: it is still probed and grounded
+  // a key that becomes competing has no claim before (unknown to the retained copy) and none after: it is still probed locally; live grounding is a sample of the closure
   const copy = world();
   await writeEvidence(copy, holderOf(copy, TA(600)), TA(600), 'nm0000555');
   await writeEvidence(copy, holderOf(copy, TA(601)), TA(601), 'nm0000555');
@@ -411,12 +422,15 @@ const bypass = (copy, tables, body) => { const triggers = sql(copy, `SELECT name
 
 // ---- P1.4: the work is bounded by the approved statement envelope, not by an entity count ----
 {
-  // a legitimate delta with more than 60 witnesses is processed whole
+  // a legitimate delta with more than 60 keys is processed whole locally; live grounding is a V1-style sample, not a census of those keys
   const copy = world();
   for (let batch = 0; batch < 14; batch++) await writeEvidence(copy, holderOf(copy, TA(700)), TA(700), Array.from({length: 5}, (_, index) => 'nm07' + String(batch * 5 + index).padStart(5, '0')));
   const out = await plan(copy);
   assert.ok(out.plan.delta.keys.length > 60);
-  assert.ok(out.plan.grounding.calls > 60);
+  assert.ok(out.plan.parity.keyProbes > 60, 'every closure key is still resolved locally');
+  assert.ok(out.plan.grounding.calls > 0);
+  assert.ok(out.plan.grounding.calls < 60, 'live grounding is a sample, not the former full-closure census: ' + out.plan.grounding.calls);
+  assert.equal(out.plan.grounding.sample, true);
   measured.seventyKeys = {statements: out.plan.budget.spent, holders: out.plan.delta.holders.length, keys: out.plan.delta.keys.length, calls: out.plan.grounding.calls};
   assert.equal(out.plan.grounding.complete, true);
   // the same work under a smaller envelope stops as a budget stop, before the statement that would exceed it
@@ -432,6 +446,13 @@ const bypass = (copy, tables, body) => { const triggers = sql(copy, `SELECT name
   assert.deepEqual(Object.keys(stopped.stopEvidence.statements).sort(), ['ground', 'readFence', 'refreshClosure']);
   assert.equal((stopped.stopEvidence.statements.readFence ?? 0) + (stopped.stopEvidence.statements.refreshClosure ?? 0) + (stopped.stopEvidence.statements.ground ?? 0), live.counts.statements);
   await reason(O3.preflight({live: d1Standin(copy), retained: retained(), o2, workDir: path.join(tmp('wc'), 'wc'), now}), 'o3_budget_required');
+}
+{
+  // a non-empty closure whose live sample is empty cannot pass; local replay of the closure is not a substitute for live grounding
+  const copy = world();
+  await writeEvidence(copy, holderOf(copy, TA(600)), TA(600), 'nm0000601');
+  const stopped = await reason(plan(copy, {selectWitnessesForClosure: async () => ({selected: [], coverage: {}, missingShapes: ['singleton'], perClass: 3})}), 'o3_grounding_failed');
+  assert.equal(stopped.details.reason, 'empty_sample');
 }
 {
   // movement that keeps arriving inside the refresh is a budget stop, never an integrity finding
