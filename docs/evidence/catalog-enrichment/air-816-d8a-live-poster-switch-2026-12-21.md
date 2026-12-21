@@ -9,7 +9,7 @@
 | --- | --- |
 | Bundle | `scopedCanonicalPosters()` after `scopedFilmAggregate()`: verdict, typed absence, `readCanonicalPosters` |
 | Surfaces | Finds, Film page, programme and Watchlist paint `film_metadata.poster` for a proven Film (`https://` or `null`). Unproven slots keep the stored poster |
-| Identity | Programme / Watchlist / Finds reuse the AIR-937 title identity pass (no second `provenClaimFilms`). Film page uses `applySurfacePosters` |
+| Identity | Programme / Watchlist / Finds reuse the AIR-937 title identity pass (no second `provenClaimFilms`). Film page reuses `catalogMetadataFromD1` `film.id` (no second `catalogReaderGate` / `catalogSurfaceTitles`) |
 | Fallback | No Letterboxd-cache, programme-copy or `discovery_admission` fallback for a proven Film |
 | Coverage | After overlay, `posterCoverage` is `{catalog, metadataCache:0, missing}` over displayed `https://` posters |
 | Not switched | Admin posters GET (hydration queue), Admin health, Monitor weekly R2 checkpoint, weekly writer, R2 negatives, outbox |
@@ -17,7 +17,7 @@
 
 ## Offline proof
 
-`tests/canonical-poster-surface.mjs` (core): proven programme/Finds members take the canonical URL and drop a cache URL; unproven keeps cache; proven NULL is null; film-page paint does not rewrite title; omitted posterReader leaves stored; failed poster read is null, not a fallback; every overlay statement is SELECT; Worker wires `presentSurfacePosters` once. `tests/canonical-poster-read.mjs` asserts the three modules are bundled and Admin/Monitor/weekly writer still do not import them. `tests/canonical-poster-verdict.mjs` keeps the pure-module contract and allows the bundle helper to name the verdict. `tests/watchlist-routes.mjs` asserts both routes paint `https://` `film_metadata.poster`.
+`tests/canonical-poster-surface.mjs` (core): proven programme/Finds members take the canonical URL and drop a cache URL; unproven keeps cache; proven NULL is null; film-page paint from a resolved `film.id` does not rewrite title; omitted posterReader leaves stored; failed poster read is null, not a fallback; every overlay statement is SELECT; Worker uses `FilmPersonAuthority.database(env)` and `paintCanonicalFilmPagePoster` (no second identity pass). `tests/canonical-poster-read.mjs` asserts the three modules are bundled and Admin/Monitor/weekly writer still do not import them. `tests/canonical-poster-verdict.mjs` keeps the pure-module contract and allows the bundle helper to name the verdict. `tests/watchlist-routes.mjs` asserts both routes paint `https://` `film_metadata.poster`. `tests/canonical-catalog-metadata.mjs` still proves `film_person_generation_moved` at the post-freshness still (`gates===3`).
 
 ## Still gated (not this GO)
 

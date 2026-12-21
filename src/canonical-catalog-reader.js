@@ -7,7 +7,7 @@
 //   a titles.json row; catalogReaderStill re-checks the marker after any read, so a move between the gate and the answer (to open or held) is refused.
 //   GET /api/programme and GET /api/watchlist no longer take their film title from it when the marker is open (AIR-937).
 // - catalogSurfaceTitles / applySurfaceTitles (AIR-937): the current title of a programme member, a Watchlist slot and a Finds entry. At an open marker those routes paint it onto the film objects they already return.
-// - applySurfacePosters (AIR-816 D8a): the same identity slots, then the injected canonical poster reader. A proven Film takes film_metadata.poster (https://) or null; unproven leaves the stored poster. No Letterboxd-cache or discovery_admission fallback.
+// - applySurfaceTitles posterReader (AIR-816 D8a): the same identity slots, then the injected canonical poster reader. A proven Film takes film_metadata.poster (https://) or null; unproven leaves the stored poster. The Film page reuses catalogMetadataFromD1's resolved film.id instead of a second claim proof. No Letterboxd-cache or discovery_admission fallback.
 // - catalogFilmFactsById (AIR-939): year and trusted movie claims addressed only by film.id, with no spelling lookup and no copy onto another id. The caller fences the marker.
 // - catalogCanonicalFilmFromD1 (AIR-475): the film route's canonical fallback at `open` when Discovery holds no record: the typed TMDB claim, the redirect table, the
 //   tmdb_retirement_decision ledger and the Film's own metadata, localization and credits; film_rated_admission (readAdmissions) only fills a missing title or year. The marker generation is read again after the reads, so a move mid-read is refused.
@@ -418,21 +418,6 @@ export async function applySurfaceTitles(env,films,titleReader,posterReader){
   if(posters)paintSurfacePoster(film,slot,posters);
  });
  return list;
-}
-// AIR-816 D8a. Same identity as catalogSurfaceTitles, then the injected canonical poster reader. Used by the film page, which does not paint titles here.
-export async function applySurfacePosters(env,films,posterReader){
- if(typeof posterReader!=='function')throw failed('canonical_read_invalid');
- const list=(Array.isArray(films)?films:[]).filter(film=>film&&typeof film==='object');
- if(!list.length)return list;
- const titles=await catalogSurfaceTitles(env,list.map((film,index)=>({key:String(index),id:film.id,tmdbId:film.tmdbId})),dummyTitleReader);
- const posters=await readSurfacePosters(titles,posterReader);
- list.forEach((film,index)=>paintSurfacePoster(film,titles.get(String(index)),posters));
- return list;
-}
-async function dummyTitleReader(ids){
- const titles=new Map();
- for(const id of ids||[])titles.set(id,{value:'\u00a0',tier:'automatic',source:null});
- return {titles};
 }
 async function readSurfacePosters(titles,posterReader){
  const ids=[...new Set([...titles.values()].map(slot=>slot?.filmId).filter(Boolean))];

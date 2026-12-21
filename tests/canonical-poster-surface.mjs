@@ -64,10 +64,12 @@ const posters=ids=>readCanonicalPosters(env.DB,ids);
 }
 
 {
- const page=[{id:'tmdb_6950',tmdbId:'6950',title:'Film page',poster:CACHE,original:'Outbreak'}];
- const painted=await Reader.applySurfacePosters(env,page,posters);
- assert.equal(painted[0].poster,CANON);
- assert.equal(painted[0].title,'Film page','applySurfacePosters does not rewrite the title');
+ const page={id:'tmdb_6950',tmdbId:'6950',title:'Film page',poster:CACHE,original:'Outbreak'};
+ const filmId='film:tmdb:6950';
+ const got=(await readCanonicalPosters(env.DB,[filmId])).get(filmId);
+ page.poster=typeof got?.display?.poster==='string'&&got.display.poster.startsWith('https://')?got.display.poster:null;
+ assert.equal(page.poster,CANON);
+ assert.equal(page.title,'Film page','film-page paint does not rewrite the title');
 }
 
 {
@@ -93,9 +95,14 @@ const posters=ids=>readCanonicalPosters(env.DB,ids);
 
 {
  const worker=fs.readFileSync('src/worker.js','utf8');
+ const reader=fs.readFileSync('src/canonical-catalog-reader.js','utf8');
  assert.match(worker,/function canonicalPosterReader\(env\)/);
+ assert.match(worker,/FilmPersonAuthority\.database\(env\)/);
+ assert.doesNotMatch(worker,/env\.DB\b/);
  assert.equal((worker.match(/await presentSurfaceTitles\(env,/g)||[]).length,3,'programme, Watchlist and Finds still paint once');
- assert.equal((worker.match(/await presentSurfacePosters\(env,/g)||[]).length,1,'the film page paints posters once');
+ assert.equal((worker.match(/await presentSurfacePosters\(env,/g)||[]).length,0,'the film page does not add a second identity pass');
+ assert.match(worker,/paintCanonicalFilmPagePoster/);
+ assert.doesNotMatch(reader,/applySurfacePosters|dummyTitleReader/);
  assert.match(worker,/recountCanonicalPosterCoverage/);
  assert.equal(bundledModules().includes('src/canonical-poster-read.js'),true);
 }

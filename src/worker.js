@@ -402,7 +402,9 @@ async function catalogMetadataRead(env,ids){
  if(typeof CanonicalCatalogReader==='undefined')return {gate:null,records:(await loadJSON(env,'metadata.json'))||{}};
  const gate=await CanonicalCatalogReader.catalogReaderGate(env);
  if(gate.mode!=='d1')return {gate,records:(await loadJSON(env,'metadata.json'))||{}};
- return {gate,records:await CanonicalCatalogReader.catalogMetadataFromD1(env,ids,gate)};
+ const resolvedFilmIds=new Map();
+ const records=await CanonicalCatalogReader.catalogMetadataFromD1(env,ids,gate,{resolvedFilmIds});
+ return {gate,records,resolvedFilmIds};
 }
 async function catalogMetadataFinish(env,gate){
  if(gate)await CanonicalCatalogReader.catalogReaderStill(env,gate);
@@ -879,10 +881,10 @@ async function catalogFilmRoute(env,tmdbId){
   }),
   optional('profile',()=>loadJSON(env,profileKey)),
  ]);
- let metadata=null,metaGate=null;
+ let metadata=null,metaGate=null,metaFilmIds=null;
  try{
   const read=await catalogMetadataRead(env,catalogBridgeIds({film:found.film,watchlist,programme,index}));
-  metadata=read.records;metaGate=read.gate;
+  metadata=read.records;metaGate=read.gate;metaFilmIds=read.resolvedFilmIds||null;
  }
  catch(error){
   const refused=isTemporaryReadFault(error)?null:titleReadRefusal(error);
@@ -961,10 +963,7 @@ async function catalogFilmRoute(env,tmdbId){
  else if(!found.film.personReader&&personBefore?.kind!=='standin')found.film.personReader={state:'unavailable'};
  try{page=catalogFilmPage({film:found.film,alias,programmeRunId:runId,completedOnly:publication?.authority==='d1'&&!!pinnedRunId,index:facts,profile:freshness?profile:null,metadata,watchlist,programme,freshness:freshness||{indexed:()=>false},now});}
  catch(error){if(viewPredictionRefusal(error))return json({status:'unavailable',error:'The catalog is not readable right now',reason:error.code},503);throw error;}
- try{
-  const posterGate=await titleReadGate(env);
-  if(posterGate?.mode==='d1')await presentSurfacePosters(env,[page]);
- }catch(error){const refused=titleReadRefusal(error);if(refused)return refused;throw error;}
+ if(metaGate?.mode==='d1')await paintCanonicalFilmPagePoster(env,page,metaFilmIds);
  if(aggregateActive){
   page=aggregate?CatalogFilmAggregate.applyProvedFacts(page,aggregate,{profile,freshness:freshness||{indexed:()=>false}}):CatalogFilmAggregate.withholdUnproved(page);
   if(page.showsFromAggregate){
@@ -1961,8 +1960,11 @@ function overlaySurfacePeople(data,reviews){
  return data;
 }
 function canonicalPosterReader(env){
- if(typeof CanonicalPosterRead==='undefined'||typeof CanonicalPosterRead.readCanonicalPosters!=='function'||!env?.DB)return;
- return ids=>CanonicalPosterRead.readCanonicalPosters(env.DB,ids);
+ if(typeof CanonicalPosterRead==='undefined'||typeof CanonicalPosterRead.readCanonicalPosters!=='function')return;
+ if(typeof FilmPersonAuthority==='undefined'||typeof FilmPersonAuthority.database!=='function')return;
+ const db=FilmPersonAuthority.database(env);
+ if(!db)return;
+ return ids=>CanonicalPosterRead.readCanonicalPosters(db,ids);
 }
 async function presentSurfaceTitles(env,films){
  if(!Array.isArray(films)||!films.length||typeof CanonicalCatalogReader==='undefined'||typeof CanonicalCatalogReader.applySurfaceTitles!=='function')return;
@@ -1970,11 +1972,17 @@ async function presentSurfaceTitles(env,films){
  if(!model||typeof model.displayTitles!=='function')return;
  await CanonicalCatalogReader.applySurfaceTitles(env,films,ids=>canonicalDisplayTitles(env,ids),canonicalPosterReader(env));
 }
-async function presentSurfacePosters(env,films){
- if(!Array.isArray(films)||!films.length||typeof CanonicalCatalogReader==='undefined'||typeof CanonicalCatalogReader.applySurfacePosters!=='function')return;
+// Film page: reuse film.id already proven by catalogMetadataFromD1. No second catalogReaderGate / catalogSurfaceTitles.
+async function paintCanonicalFilmPagePoster(env,page,resolvedFilmIds){
  const reader=canonicalPosterReader(env);
- if(!reader)return;
- await CanonicalCatalogReader.applySurfacePosters(env,films,reader);
+ if(!reader||!page)return;
+ const filmId=resolvedFilmIds instanceof Map?(resolvedFilmIds.get(String(page.id))||(page.tmdbId!=null?resolvedFilmIds.get('tmdb_'+String(page.tmdbId)):null)):null;
+ if(!filmId)return;
+ try{
+  const posters=await reader([filmId]);
+  const display=posters instanceof Map?posters.get(filmId)?.display:null;
+  page.poster=typeof display?.poster==='string'&&display.poster.startsWith('https://')?display.poster:null;
+ }catch{page.poster=null;}
 }
 function recountCanonicalPosterCoverage(answer){
  if(!answer||!Array.isArray(answer.films)||!answer.posterCoverage)return;
