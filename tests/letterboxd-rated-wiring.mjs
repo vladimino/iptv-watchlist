@@ -21,6 +21,7 @@ import {planIdentityEvidence} from '../src/identity-evidence.js';
 import {admitRatedArchiveUnified} from '../src/letterboxd-rated-archive-unified.js';
 import {loadPageTools} from '../scripts/letterboxd-identity-resolve.mjs';
 
+import {workerBundle} from './worker-bundle.mjs';
 const tools = loadPageTools();
 const root = fs.mkdtempSync(path.join(process.env.TMPDIR || os.tmpdir(), 'iptv-rated-wiring-'));
 process.on('exit', () => {try {fs.rmSync(root, {recursive: true, force: true});} catch {}});
@@ -74,8 +75,8 @@ const atNow = () => new Date().toISOString();
 
 // the real bundle scope chain (build.mjs text) up to the d1 coordinator, then the Letterboxd modules + wiring
 const bundle = fs.readFileSync('build.mjs', 'utf8');
-const built = fs.existsSync('dist/server/index.js') ? fs.readFileSync('dist/server/index.js', 'utf8') : null;
-assert.ok(built, 'dist bundle exists (run npm run build first)');
+const built = fs.readFileSync(workerBundle().index, 'utf8');
+assert.ok(built, 'the built Worker bundle exists');
 const start = built.indexOf('const OrchestrationPolicy=(()=>{');
 const begin = built.indexOf('const LetterboxdAdmissionD1=(()=>{');
 const end = built.indexOf('\n})();', begin) + '\n})();'.length;

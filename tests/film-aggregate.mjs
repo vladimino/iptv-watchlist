@@ -22,6 +22,7 @@ import {beginPredictionEvidence,finishPredictionEvidence,PREDICTION_EVIDENCE_SQL
 import {predictionEvidence,authorizedStorageIds} from '../src/film-readiness.js';
 import {predictionFacts} from '../src/domain/film-dimension-parity.js';
 
+import {workerBundle} from './worker-bundle.mjs';
 const root=fs.mkdtempSync(path.join(os.tmpdir(),'iptv-film-aggregate-v1-'));
 const chain=fs.readdirSync('migrations').filter(name=>/^\d{4}_.*\.sql$/.test(name)).sort();
 const sqlite=(file,text)=>{const r=sqliteSync(['-bail',file],{input:'PRAGMA foreign_keys=ON;\n'+text,encoding:'utf8',maxBuffer:1<<26});if(r.status!==0)throw new Error(r.stderr);};
@@ -649,8 +650,8 @@ function world({lids=['l5'],links=null,records=true}={}){
  assert.equal(worker.split('handleFilmAggregateRoute(').length-1,1,'one registration of the route handler');
  assert.ok(worker.includes("if(url.pathname==='"+FILM_AGGREGATE_ROUTE+"')return await filmAggregateInternalRoute(request,env);"),'the exact path, nothing broader');
  assert.ok(!worker.includes('handleFilmAggregateRequest')&&!worker.includes('readFilmAggregate'),'the router never calls the readiness-less handler');
- if(fs.existsSync('dist/server/index.js')){
-  const bundle=fs.readFileSync('dist/server/index.js','utf8');
+ {
+  const bundle=fs.readFileSync(workerBundle().index,'utf8');
   assert.equal(count(bundle),count(fs.readFileSync('src/film-aggregate.js','utf8'))+1,'the built bundle holds the route string in the aggregate scope and in the one dispatch');
  }
 }

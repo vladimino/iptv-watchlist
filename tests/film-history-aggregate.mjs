@@ -17,6 +17,7 @@ import {
 } from '../src/film-history-aggregate.js';
 import {readFilmAggregate} from '../src/film-aggregate.js';
 
+import {workerBundle} from './worker-bundle.mjs';
 const root=fs.mkdtempSync(path.join(os.tmpdir(),'iptv-film-history-aggregate-'));
 const chain=fs.readdirSync('migrations').filter(name=>/^\d{4}_.*\.sql$/.test(name)).sort();
 const sqlite=(file,text)=>{const r=sqliteSync(['-bail',file],{input:'PRAGMA foreign_keys=ON;\n'+text,encoding:'utf8',maxBuffer:1<<26});if(r.status!==0)throw new Error(r.stderr);};
@@ -742,7 +743,7 @@ const changed=(out,reason)=>{assert.equal(out.http,409,JSON.stringify(out.body).
  const worker=fs.readFileSync('src/worker.js','utf8');
  assert.ok(!worker.includes('film-history-aggregate')&&!worker.includes(FILM_HISTORY_AGGREGATE_CONTRACT),'the Worker routes no multi-alias history');
  // AIR-648 scopes the reader into the bundle (build.mjs, scopedFilmAggregate) without calling it: the contract string occurs only inside that scope, never in a router.
- if(fs.existsSync('dist/server/index.js')){const count=text=>text.split(FILM_HISTORY_AGGREGATE_CONTRACT).length-1;assert.equal(count(fs.readFileSync('dist/server/index.js','utf8')),count(fs.readFileSync('src/film-history-aggregate.js','utf8')),'the built bundle holds the reader only as an unrouted scope');}
+ {const count=text=>text.split(FILM_HISTORY_AGGREGATE_CONTRACT).length-1;assert.equal(count(fs.readFileSync(workerBundle().index,'utf8')),count(fs.readFileSync('src/film-history-aggregate.js','utf8')),'the built bundle holds the reader only as an unrouted scope');}
  // The aggregate's own `history` section is unchanged: still `limited`/`unavailable`, never `present` (decision 6a until the consumer migration is accepted).
  const aggregate=await readFilmAggregate(env(world({lids:['l5']})),'tmdb_5');
  assert.deepEqual([aggregate.body.history.status,aggregate.body.history.reason,aggregate.body.history.href],['limited','history_migration_pending','/api/enrichment/history?filmId=tmdb_5']);
