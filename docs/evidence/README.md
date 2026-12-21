@@ -600,6 +600,7 @@ This is the canonical GitHub folder index; `index.md` is a compatibility link. *
 | AIR-708 Canonical Producer reader floor for per-film identity repair | [d1-migration/air-708-reader-floor-2026-11-29.md](d1-migration/air-708-reader-floor-2026-11-29.md) | 29 Nov 2026, offline. Coverage predicate, retry/sweep exclusion, derived repair states, repaired/unknown event rendering. No migration and no repair writer. |
 | AIR-349 monitor production activation (steps 4 to 6) | [monitoring/monitor-activation-air-349-2026-11-07.md](monitoring/monitor-activation-air-349-2026-11-07.md) |
 | AIR-366 monitor `dry` mode removal and pre-merge gate | [monitoring/dry-removal-air-366-2026-11-07.md](monitoring/dry-removal-air-366-2026-11-07.md) |
+| AIR-984: CI timing and flake telemetry, baseline refresh and R1/R2 triggers | [ci/air-984-ci-telemetry-2026-12-21.md](ci/air-984-ci-telemetry-2026-12-21.md) |
 | AIR-378 test runner profile, isolation audit and parallel timings | [ci/test-runner-air-378-2026-11-07.md](ci/test-runner-air-378-2026-11-07.md) |
 | AIR-408 full test suite back to two or three minutes: persistent sqlite session, uncleared timer, jobs 6 | [ci/test-suite-air-408-2026-11-10.md](ci/test-suite-air-408-2026-11-10.md) |
 | AIR-418 full test suite under 180 s again: slow `sqlite3 -json` on large values, `generation-stage` in three files | [ci/test-suite-air-418-2026-11-10.md](ci/test-suite-air-418-2026-11-10.md) |
