@@ -338,6 +338,9 @@ export const FILES={
  "canonical-letterboxd-claim.mjs": {
   "suite": "core"
  },
+ "ci-telemetry.mjs": {
+  "suite": "core"
+ },
  "claim-ledger-veto.mjs": {
   "suite": "core"
  },
