@@ -585,4 +585,4 @@ export async function planDiaryDelta(basePlan,nextPlan){
  delta.digest=await sectionDigest(delta);
  return delta;
 }
-export {CHUNK_KINDS,CONTROL_SEED};
+export {CHUNK_KINDS,CONTROL_SEED,viewingItem,lookupItem,refItem,controlItem,cursorItem};
