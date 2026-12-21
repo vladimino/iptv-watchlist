@@ -26,12 +26,12 @@ Budget: 800 D1 queries per read. It is derived from the provider limit, not from
 
 | Request | D1 queries |
 | --- | --- |
-| `type=letterboxd_rated_candidate&archive=<sha>&limit=25` (candidate lane: registry 2, archive list 10, document 10, admissions 1) | 23 |
-| `type=film&limit=25` (Film lane alone) | 3 |
-| `limit=25` (all lanes, the biggest request of the route in this world) | 36 |
-| all lanes with a full Discovery observation index (36 + `ceil(3000 / 80)` = 36 + 38, the 38 an extrapolation from `OBSERVATION_INDEX_MAX_ITEMS` and `SHOW_READ_CHUNK` read from the code, not measured) | 74 (estimate) |
+| `type=letterboxd_rated_candidate&archive=<sha>&limit=25` (candidate lane: registry 2, archive list 14, document 14, admissions 1) | 31 |
+| `type=film&limit=25` (Film lane alone) | 2 |
+| `limit=25` (all lanes, the biggest request of the route in this world) | 47 |
+| all lanes with a full Discovery observation index (47 + `ceil(3000 / 80)` = 47 + 38, the 38 an extrapolation from `OBSERVATION_INDEX_MAX_ITEMS` and `SHOW_READ_CHUNK` read from the code, not measured) | 85 (estimate) |
 
-So the estimate for this fixture plus the observation-index extrapolation is 74 queries against the reserve of 200, and with an evidence read of up to 800 the invocation stays under 1 000 (74 + 800 = 874). The all-lanes request covers all five lanes (Film, EPG observation, Watchlist admission, diary, candidate) and reaches a `read_whole` candidate page. It is a measured scenario, not a universal bound: the audit world holds no Discovery observations (the last row is extrapolated) and the other variable reads of the route (the Limbo issue reads, the Watchlist admission page, the diary document) are not shown bounded by it. 200 remains a margin, not a product limit, and the activation change must repeat the measurement on the wired route. `tests/identity-work-route-budget.mjs` measures the candidate-lane functions alone and agrees (23).
+So the estimate for this fixture plus the observation-index extrapolation is 85 queries (47 measured + 38 derived from code constants) against the reserve of 200, and with an evidence read of up to 800 the invocation stays under 1 000 (85 + 800 = 885). The all-lanes request covers all five lanes (Film, EPG observation, Watchlist admission, diary, candidate) and reaches a `read_whole` candidate page. The figures are measured on the bundle as of the merge of main into this branch (2026-12-21); `tests/identity-work-route-queries.mjs` pins 31, 2, 47 and the 38 extrapolation, so a later change fails the test and forces this table to be updated. It is a measured scenario, not a universal bound: the audit world holds no Discovery observations (the last row is extrapolated) and the other variable reads of the route (the Limbo issue reads, the Watchlist admission page, the diary document) are not shown bounded by it. 200 remains a margin, not a product limit, and the activation change must repeat the measurement on the wired route. `tests/identity-work-route-budget.mjs` measures the candidate-lane functions alone and reports its own figure (candidate lane: registry 2, archive list 14, document 14, admissions 1, total 31).
 
 Fixture (offline, `maxBinds` 100): every code has its own surviving Film with its own trusted movie, half of the admissions name a Film that does not exist, every third code has a second live row naming another Film, every fourth code reaches its Film through a redirect. Writes are 0 in every case.
 

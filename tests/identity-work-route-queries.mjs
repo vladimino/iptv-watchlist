@@ -41,6 +41,11 @@ const measure = async path => {
 const candidateLane = await measure('/api/admin/identity-work?type=letterboxd_rated_candidate&archive=' + SHA + '&limit=25');
 const allLanes = await measure('/api/admin/identity-work?limit=25');
 const limboOnly = await measure('/api/admin/identity-work?type=film&limit=25');
+// The documented figures are pinned: a change on main that moves them fails here and forces a doc update
+// (docs/reference/domain/identity-work-inventory.md, docs/evidence/letterboxd/air-623-archive-evidence-readiness-2026-12-01.md).
+assert.equal(candidateLane.queries, 31, 'documented candidate lane figure');
+assert.equal(limboOnly.queries, 2, 'documented film lane figure');
+assert.equal(allLanes.queries, 47, 'documented all-lanes figure');
 assert.equal(candidateLane.body.coverage.letterboxd_rated_candidate.page.state, 'read_whole');
 assert.equal(candidateLane.body.rows.length, 25);
 // The all-lanes request has to reach the candidate document too, and cover every lane the route has, or its count would not include them.
@@ -61,6 +66,8 @@ const fullIndex = Math.ceil(OBSERVATION_INDEX_MAX_ITEMS / chunk);
 const estimateAllLanes = allLanes.queries + fullIndex;
 console.log('estimate for the whole route: ' + allLanes.queries + ' measured on this fixture + ' + fullIndex + ' extrapolated for a full observation index (' + OBSERVATION_INDEX_MAX_ITEMS + ' / ' + chunk + ') = ' + estimateAllLanes + ' against a reserve of ' + ROUTE_QUERY_RESERVE);
 // The reserve has to cover the biggest request of the route, with the evidence read on top.
+assert.equal(fullIndex, 38, 'documented extrapolation');
+assert.equal(estimateAllLanes, 85, 'documented estimate');
 assert.equal(estimateAllLanes < ROUTE_QUERY_RESERVE, true);
 assert.equal(estimateAllLanes + REQUEST_BUDGET.queries < 1000, true);
 assert.equal(REQUEST_BUDGET.queries + ROUTE_QUERY_RESERVE, 1000);

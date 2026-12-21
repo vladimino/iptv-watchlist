@@ -205,6 +205,14 @@ const ok = (rows, next, pin = 'P1') => ({status: 200, body: {pin, snapshot: {}, 
     await more(view); await more(view);
     assert.match(coverageOf(view), /у 5 проверенных кандидатов/); assert.match(coverageOf(view), /ошибка чтения хранилища: 3/); assert.match(coverageOf(view), /значение вне схемы: 2/);
   }
+  // a later page response WITHOUT the candidate lane keeps the earlier-pages warning
+  {
+    const noLane = {status: 200, body: {pin: 'P1', snapshot: {}, rows: [row({key: 'lbc:' + SHA + ':Bb2', shortCode: 'Bb2'})], nextCursor: null, coverage: {film: {state: 'partial'}}}};
+    const view = await runController([evPage([row()], 'n1', degradedEv(3)), noLane]);
+    await more(view);
+    assert.match(coverageOf(view), /Раньше в этом списке/); assert.match(coverageOf(view), /у 3 проверенных кандидатов/);
+    assert.match(view.nodes['iw-verdict'].textContent, /Покрытие частичное/);
+  }
   // a new query (first page) starts clean; so does a reload after a stale read
   {
     const view = await runController([evPage([row()], 'n1', degradedEv(3)), evPage([row()], null, cleanEv)]);

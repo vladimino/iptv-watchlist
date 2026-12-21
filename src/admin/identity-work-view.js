@@ -30,11 +30,10 @@ function iwEvidenceRecord(history,evidence){
  if(left)next.pages+=1;
  return next;
 }
-// The coverage shown for the page just loaded, with what the pages before it left behind. The candidate lane is only touched when it is there.
+// The coverage shown for the page just loaded, with what the pages before it left behind. The warning survives a page whose response has no candidate lane: the lane is then made up of the earlier note alone.
 function iwWithEarlier(coverage,history){
  if(!history||!(history.unreadable>0||history.blocked.length))return coverage;
- const lane=coverage?.letterboxd_rated_candidate;
- if(!lane)return coverage;
+ const lane=coverage?.letterboxd_rated_candidate||{};
  return {...coverage,letterboxd_rated_candidate:{...lane,page:{...(lane.page||{}),evidence:{...(lane.page?.evidence||{}),earlier:{pages:history.pages,unreadable:history.unreadable,verified:history.verified,byReason:history.byReason,blocked:history.blocked}}}}};
 }
 const IW_ENUMERATION_TEXT={listing_truncated:'листинг префиксов обрезан на 1000',unindexed_archives:'есть архивы, которых нет в реестре',registry_orphans:'в реестре есть архивы, которых нет в хранилище',listing_unavailable:'листинг префиксов не прочитан',registry_unreadable:'реестр не читается',registry_invalid:'реестр неизвестного формата',registry_oversized:'реестр больше допустимого'};
