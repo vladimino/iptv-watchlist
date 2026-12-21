@@ -34,7 +34,7 @@ Owner concept direction (21 Dec 2026, Europe/Madrid): option **C** (transfer Fil
 
 After the production retirement named in Recovery, C1 is the only automatic writer of `film_person_credit`. The EPG Producer no longer emits `film_credits` units. Existing rows are preserved (add-only; no DELETE, no renumber, no second credits table). Person fairness stays the existing C1 credits drain, not a new queue.
 
-Until that production GO, both writers remain add-only. Occupancy resolution (Decision 4) may go live in the implementation slice without retiring EPG emission.
+Until Recovery step 2, both writers remain add-only. Occupancy resolution (Decision 4) may go live in the implementation slice without retiring EPG emission. Current runtime: Recovery step 2 has set `EPG_FILM_CREDITS_RETIRED=true`; C1 is the only automatic writer.
 
 ### 2. D8b criterion is lifecycle transfer, not census pair-parity (amends ADR 0244)
 
@@ -146,7 +146,7 @@ flowchart TD
 - C1 becomes the automatic credits lifecycle, including Films that today sit in `typed_gap` because extras froze `creditSource`.
 - EPG keeps availability, `film_facts` (until AIR-818) and Person units. Identity isolation and repair-lite continue without a credits child.
 - AIR-897 consumes the existing census as O2 with gaps. Predictions must not treat that report as credits-complete.
-- Implementation after Accepted needs no extra Implementation GO (AGENTS.md). Production retirement of EPG `film_credits` emission remains a separate owner GO. This Accepted record authorizes the implementation slice, not that GO.
+- Implementation after Accepted needs no extra Implementation GO (AGENTS.md). Production retirement of EPG `film_credits` emission remained a separate owner GO. This Accepted record authorized the implementation slice, not that GO. Owner GO 21 Dec 2026 ~18:26 Europe/Madrid authorized Recovery step 2.
 - Occupancy resolution changes planner behaviour; it must be proven offline against mixed-namespace fixtures before the production retirement GO.
 
 ## Recovery and migration boundary
@@ -155,19 +155,18 @@ Docs only in the pull request that introduces this record. Reverting the docs re
 
 After Accepted:
 
-1. **Implementation (AIR-817, authorized by Accepted ADR).** Occupancy resolution (Decision 4) and the new required-child helper with tests. EPG `film_credits` still emitted and still listed in `epg_commit.requires` until step 2. No new flag.
-2. **Production retirement (separate owner GO, same card).** One activation removes `film_credits` from `epg_commit.requires`, from repair-lite/settlement required children, and from `peopleOf` emission together. Dual writer ends. Stored credits stay.
+1. **Implementation (AIR-817, authorized by Accepted ADR).** Occupancy resolution (Decision 4) and the new required-child helper with tests. EPG `film_credits` still emitted and still listed in `epg_commit.requires` until step 2. No new flag. Delivered on [PR #1832](https://github.com/vladimino/iptv-watchlist/pull/1832) (`6629b923`).
+2. **Production retirement (separate owner GO, same card).** One activation removes `film_credits` from `epg_commit.requires`, from repair-lite/settlement required children, and from `peopleOf` emission together by flipping `EPG_FILM_CREDITS_RETIRED`. Dual writer ends. Stored credits stay. Owner GO 21 Dec 2026 ~18:26 Europe/Madrid.
 
 Code rollback after step 2 restores EPG emission only for new passes; stored C1 writes remain. No D1 apply, flag, Task, Access or census is authorized by this record.
 
 ## Evidence
 
 - **Original decision:** owner C + C-gap on [AIR-817](https://trello.com/c/Rqg2B3EJ#comment-6b29368d94a678753d4502cb); concept inventory [AIR-817 comment](https://trello.com/c/Rqg2B3EJ#comment-6b2934d49956d19a5d5f211e).
-- **Implementation:** occupancy resolution (Decision 4) and the required-child helper (`src/canonical-producer-required-children.js`) are the AIR-817 code slice. EPG `film_credits` is still emitted and still listed in `epg_commit.requires` until Recovery step 2. Offline proof: [AIR-817 occupancy-resolution helper](../evidence/catalog-enrichment/air-817-occupancy-resolution-helper-offline-2026-12-21.md).
+- **Implementation:** occupancy resolution (Decision 4) and the required-child helper (`src/canonical-producer-required-children.js`) are the AIR-817 code slice. Offline proof: [AIR-817 occupancy-resolution helper](../evidence/catalog-enrichment/air-817-occupancy-resolution-helper-offline-2026-12-21.md). Recovery step 2 flips `EPG_FILM_CREDITS_RETIRED` so `film_credits` leaves `epg_commit.requires`, repair-lite/settlement and `peopleOf` emission together. Offline proof: [AIR-817 EPG film_credits retirement](../evidence/catalog-enrichment/air-817-epg-film-credits-retirement-offline-2026-12-21.md).
 - **Dated verification:** one production census 21 Dec 2026 01:53–02:04 Europe/Madrid, checkout `2ece1f9f`, catch-up closed; engine pins [AIR-817 D8b envelope](../evidence/catalog-enrichment/air-817-d8b-production-envelope-offline-2026-12-21.md); offline engine [AIR-962](../evidence/catalog-enrichment/air-962-credits-parity-census-offline-2026-12-16.md); residual-path note [AIR-817 D8b lifecycle transfer](../evidence/catalog-enrichment/air-817-d8b-lifecycle-transfer-2026-12-21.md). Wiring read from `src/canonical-producers.js` (`epg_commit.requires`), `src/canonical-producer-workflow.js` (repair-lite), `src/canonical-producer-store.js` (`COVERAGE_KINDS`), `src/catalog-enrichment-plan.js` (`creditSource`).
 - **Uncertainty:** live residual counts after the 21 Dec census (no second walk); whether any of the 7 untyped outcomes already match a closed-vocabulary synonym in code not exercised by the census; in-flight `film_credits` receipts at the future retirement instant.
 
 ## Follow-ups
 
-- AIR-817 production retirement GO (Recovery step 2): flip `EPG_FILM_CREDITS_RETIRED` so `film_credits` leaves `epg_commit.requires`, repair-lite/settlement and `peopleOf` emission together.
 - AIR-818 D8c metadata; AIR-897 O2-with-gaps (not PASS); AIR-711 remains held.

@@ -422,27 +422,23 @@ flowchart LR
 
 > **AIR-811 update (D5a, inert).** The universal consumer, the three-valued priority, addressed selection by `film_id` and the catch-up control are in the code but dormant while `universal_enabled` is off. Migration 0071 was applied on 8 Dec 2026 under AIR-813 (flag off, catch-up empty); setting the flag and running the bounded catch-up is the separate prepared D6 operation (AIR-814). The diagram above is unchanged; see [catalog enrichment](../reference/domain/catalog-enrichment.md#delivered-inert-universal-consumer-priority-and-catch-up-control-air-811-adr-0244-node-d5a).
 
-> **AIR-817 update (D8b).** Occupancy resolution (ADR 0269 Decision 4) is live in C1: mixed extras are visible and resolvable, not a write freeze. The required-child helper exists with `EPG_FILM_CREDITS_RETIRED=false`, so EPG `film_credits` is still emitted and still required. The one credits census engine (AIR-962) has a dormant SELECT-only paced production reader. The one production census is AIR-897 **O2 with gaps**, not pair-parity PASS. [ADR 0269](../adr/0269-c1-owns-automatic-film-credits-and-epg-credits-child-retires.md) (**Accepted**) transfers automatic Film credits to C1 and retires the EPG `film_credits` child by lifecycle coverage, not census parity. Person units stay. Metadata retirement remains AIR-818. Production retirement stays a separate GO.
+> **AIR-817 update (D8b).** Occupancy resolution (ADR 0269 Decision 4) is live in C1: mixed extras are visible and resolvable, not a write freeze. The required-child helper has `EPG_FILM_CREDITS_RETIRED=true`, so EPG `film_credits` is not emitted and is not required. The one credits census engine (AIR-962) has a dormant SELECT-only paced production reader. The one production census is AIR-897 **O2 with gaps**, not pair-parity PASS. [ADR 0269](../adr/0269-c1-owns-automatic-film-credits-and-epg-credits-child-retires.md) (**Accepted**) transfers automatic Film credits to C1 and retires the EPG `film_credits` child by lifecycle coverage, not census parity. Person units stay. Metadata retirement remains AIR-818.
 
 ```mermaid
 flowchart LR
   c1["C1 credits unit"] --> store[("film_person_credit add-only")]
-  epgCred["EPG peopleOf film_credits"] -.->|retires after D8b GO| store
+  epgCred["EPG peopleOf film_credits"] -.->|retired| store
   epgPerson["EPG person_mutation and person_state"] --> person[("person")]
   epgMeta["EPG film_facts metadata"] -.->|D8c AIR-818| meta[("film_metadata")]
   avail["EPG availability"] --> facts["film_facts remaining"]
-  classDef proposed fill:#fff3de,stroke:#a56c2b,color:#42300e
-  class store,c1,epgCred proposed
 ```
 
 ```mermaid
 flowchart TD
   id["film_identity obligation"] --> facts["required: film_facts"]
   id --> pers["required: person units"]
-  id -.->|not required after D8b| cred["film_credits"]
+  id -.->|not required| cred["retired film_credits"]
   cred --> c1["C1 drain; typed gap stays visible"]
-  classDef proposed fill:#fff3de,stroke:#a56c2b,color:#42300e
-  class cred,c1 proposed
 ```
 
 > **AIR-727 update (D3, inert).** The measured-provenance half of the diagram is now code: `writeFilmFacts` writes the final plan's counts, the witness and the attribution into the receipt's applied UPDATE for the scoped operations, the exact settle is enabled (capability-gated, unreachable from today's digest-only readbacks), and the lifetime reports are receipt-derived reads while each EPG freeze is a payload stored by SQL in the terminal outcome's own batch on the existing immutable outcome row (staged additive schema, not applied; payload-less outcomes stay unknown) with late commits visible only as live residual ([schema contract](../reference/data/d1-schema.md#receipt-effect-measurement-schema-v63-adr-0244-part-t-accepted-not-applied)). The gate stays `off` until D4, so enforcement (`require`) is still the target, and the universal lifecycle above remains the accepted target, not current behaviour. The diagram is unchanged.

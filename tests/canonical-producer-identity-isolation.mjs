@@ -126,6 +126,28 @@ const identityRows=file=>rows(file,"SELECT unit_id,state,code,kind FROM canonica
  const created=[];
  const env={...envOf(file),PRODUCER_WORKFLOW:{create:async({id})=>{created.push(id);}}};
  const launched=await Chain.launchChain(env,{programmeRunId:P,generation:G,at:AT,nowMs:Date.parse(AT)});
+ assert.equal((await runEpoch(env,launched.epoch||1,'crd')).state,'complete');
+ addFilm(file,'film:tmdb:90');addClaim(file,'film:tmdb:90',MNFO);
+ sqlite(file,"INSERT INTO person (id,role_id,contract_version,updated_at) VALUES ('person:tmdb:1','director/tmdb:1',1,'"+AT+"')");
+ created.length=0;
+ const repair=await reconcileProducerRecovery(env,{now:Date.parse(AT)+240000,hold:false});
+ assert.deepEqual([repair.action,repair.result,repair.epoch],['identity_repair','pending',2],JSON.stringify(repair));
+ const second=await runEpoch(env,2,'crf');
+ assert.equal(second.state,'complete');
+ assert.equal(second.repair,true);
+ assert.equal(one(file,'SELECT owner_state FROM canonical_producer_chain'),'complete');
+ assert.equal(identityRows(file)[0].state,'settled','facts and Person units settle identity without a film_credits child');
+ assert.equal(one(file,"SELECT COUNT(*) FROM canonical_producer_unit_result WHERE kind='film_credits'"),0,'repair-lite does not emit film_credits');
+ assert.equal((await readCanonicalFreshness(env,{publishedGeneration:P+':'+G})).freshness,'current');
+}
+
+{
+ const file=database();syncOwned(file);receipts(file);
+ addFilm(file,'film:tmdb:70');addClaim(file,'film:tmdb:70','healthy');
+ publish(file,['healthy',MNFO],{films:[{id:'healthy',title:'Healthy'},{id:MNFO,title:'The Get Out 2026',directors:[{id:'tmdb:1',name:'Director'}]}]});
+ const created=[];
+ const env={...envOf(file),PRODUCER_WORKFLOW:{create:async({id})=>{created.push(id);}}};
+ const launched=await Chain.launchChain(env,{programmeRunId:P,generation:G,at:AT,nowMs:Date.parse(AT)});
  assert.equal((await runEpoch(env,launched.epoch||1,'chd')).state,'complete');
  assert.equal(identityRows(file)[0].state,'refused_recoverable');
  addFilm(file,'film:tmdb:90');addClaim(file,'film:tmdb:90',MNFO);
