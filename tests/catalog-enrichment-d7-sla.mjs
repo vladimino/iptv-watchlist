@@ -53,7 +53,8 @@ const openAuthorities=file=>{
 const recordAll=async db=>{
  let cursor=null,last,total=0;
  for(let pass=0;pass<40;pass++){
-  last=await Ack.recordPendingReceipts(db,{leaseId:LEASE,programmeGeneration:PROG,afterVersion:cursor?.version??null,afterKind:cursor?.kind??'',afterLid:cursor?.lid??''});
+  // Frozen CLOSED clock: wall Date.now() after the fixture slot stamps due_at later than settle's injected clock.
+  last=await Ack.recordPendingReceipts(db,{leaseId:LEASE,programmeGeneration:PROG,afterVersion:cursor?.version??null,afterKind:cursor?.kind??'',afterLid:cursor?.lid??'',clock:()=>CLOSED_MS});
   total+=last.recorded||0;
   cursor=last.resumeAfter||null;
   if(!last.ok||last.recorded||!last.resumeAfter)break;
