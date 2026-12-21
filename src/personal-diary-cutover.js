@@ -28,10 +28,10 @@ const acceptedFor=recovered=>{
  return accepted;
 };
 const acceptedDigestOf=accepted=>sectionDigest({pins:accepted.pins,counts:accepted.counts});
-async function verifiedRecovered(recovered,captureSha256){
+async function verifiedRecovered(recovered,captureSha256,{refOrder}={}){
  if(!recovered||!(recovered.bytes instanceof Uint8Array))throw refuse('recovered_input_required');
  const accepted=acceptedFor(recovered);
- const loaded=await loadRetainedCapture(recovered.bytes,captureSha256,accepted);
+ const loaded=await loadRetainedCapture(recovered.bytes,captureSha256,accepted,{refOrder});
  return {accepted,loaded};
 }
 const ISO=/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{3})?Z$/;
@@ -85,7 +85,7 @@ export async function planDiaryCutover(basePlan,nextPlan,{approved,synthetic,bas
  let recoveredBase=null,delta;
  if(isRecovered){
   const captureSha256=recovered.captureSha256;
-  const {accepted,loaded}=await verifiedRecovered(recovered,captureSha256);
+  const {accepted,loaded}=await verifiedRecovered(recovered,captureSha256,{refOrder:nextPlan.refs});
   delta=await deltaFromVerifiedEvidence(loaded.evidence,nextPlan,accepted);
   const p=accepted.pins;
   recoveredBase={kind:'recovered',captureSha256,acceptedDigest:await acceptedDigestOf(accepted),packageDigest:loaded.evidence.packageDigest,planDigest:p.planDigest,manifestId:p.manifestId,manifestDigest:p.manifestDigest,at:p.at,chunks:loaded.evidence.chunks,rows:loaded.evidence.rows,pendingRecovered:false,excludedRecovered:false};
@@ -118,7 +118,7 @@ export async function assertBound(cutover){
   const copy={...plan};delete copy.digest;
   if(await sectionDigest(copy)!==plan.digest)throw refuse('cutover_digest_mismatch');
   if(!nextPlan?.digest||nextPlan.digest!==plan.nextPlanDigest)throw refuse('plan_substituted');
-  const {accepted,loaded}=await verifiedRecovered(cutover.recovered,plan.base.captureSha256);
+  const {accepted,loaded}=await verifiedRecovered(cutover.recovered,plan.base.captureSha256,{refOrder:nextPlan.refs});
   const ev=loaded.evidence,p=accepted.pins;
   if(await acceptedDigestOf(accepted)!==plan.base.acceptedDigest)throw refuse('envelope_substituted');
   if(ev.packageDigest!==plan.base.packageDigest||ev.packageDigest!==plan.packageDigest||p.manifestDigest!==plan.base.manifestDigest||p.manifestDigest!==plan.manifestDigest||p.planDigest!==plan.base.planDigest||p.manifestId!==plan.base.manifestId||p.at!==plan.base.at||ev.chunks!==plan.base.chunks||ev.rows!==plan.base.rows)throw refuse('base_substituted');

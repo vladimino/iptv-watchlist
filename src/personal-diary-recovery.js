@@ -11,6 +11,12 @@
 // malformed entries stay in the plan only). A matching packageDigest does not recreate them. Nothing here fabricates AIR-906 `plan.json` /
 // `package.json`, and `verifyPlan`/`verifyPackage` are untouched. The result is a typed `recovered_baseline_evidence` value. It reads no database:
 // the caller supplies the readback rows.
+//
+// Ref order. `personal_removal_ref` has no document-array column: capture SELECT and the table PK are `(lid, event_key)`. The accepted package
+// emitted refs in planner order (`planLookup` keeps each lookup's document array, `importSections` groups by lid). Recovery therefore takes an
+// external overlapping order witness — a later freeze whose overlapping ref keys still follow those arrays — and reorders captured VALUES into
+// that order before packaging. Primary-key order is not the package order. Extra later keys in the witness are ignored; a captured key missing
+// from the witness is `recovery_ref_order_incomplete`. Two or more refs on one lid without a witness is `recovery_ref_order_required`.
 import {canonicalJson,sectionDigest} from './personal-baseline.js';
 import {DOCUMENT_KEYS} from './personal-diary-freeze.js';
 import {assembleChunks,importSections,packageCommitment,PersonalDiaryImportError} from './personal-diary-import.js';
@@ -85,6 +91,33 @@ export const projectCursor=r=>r?{newestWatchedDate:nul(r.newestWatchedDate),olde
  lastFailureAt:nul(r.lastFailureAt),lastOutcome:nul(r.lastOutcome),stopReason:nul(r.stopReason),countsJson:nul(r.countsJson),
  writerRunId:nul(r.writerRunId),writerStep:nul(r.writerStep)}:null;
 
+export function orderCapturedRefs(captured,witness){
+ if(!Array.isArray(witness))throw refuse('recovery_ref_order_invalid','refOrder');
+ const byKey=new Map();
+ for(const r of captured){
+  const k=r.lid+'|'+r.eventKey;
+  if(byKey.has(k))throw refuse('recovery_readback_invalid','personal_removal_ref: duplicate key');
+  byKey.set(k,r);
+ }
+ const ordered=[],seen=new Set();
+ for(const w of witness){
+  if(!w||typeof w!=='object'||typeof w.lid!=='string'||typeof w.eventKey!=='string')throw refuse('recovery_ref_order_invalid','entry');
+  const k=w.lid+'|'+w.eventKey;
+  const row=byKey.get(k);
+  if(!row)continue;
+  if(seen.has(k))throw refuse('recovery_ref_order_invalid','duplicate');
+  ordered.push(row);
+  seen.add(k);
+ }
+ if(seen.size!==byKey.size)throw refuse('recovery_ref_order_incomplete',JSON.stringify({captured:byKey.size,overlapping:seen.size}));
+ return ordered;
+}
+const refKeyCount=refs=>{
+ const n=new Map();
+ for(const r of refs)n.set(r.lid,(n.get(r.lid)||0)+1);
+ return n;
+};
+
 const viewingRow=r=>({filmId:r.film_id,viewingKey:r.viewing_key,keyBasis:r.key_basis,viewingId:nul(r.viewing_id),watchedDate:nul(r.watched_date),
  viewings:Number(r.viewings),viewingsCertain:Number(r.viewings_certain),ratingAtEntry:num(r.rating_at_entry),ratingsAtEntryJson:r.ratings_at_entry_json,
  rewatch:r.rewatch,rewatchRows:num(r.rewatch_rows),rewatchUnknownRows:num(r.rewatch_unknown_rows),identityLid:nul(r.identity_lid),
@@ -101,14 +134,19 @@ const cursorRow=r=>({newestWatchedDate:nul(r.newest_watched_date),oldestWatchedD
  lastFailureAt:nul(r.last_failure_at),lastOutcome:nul(r.last_outcome),stopReason:nul(r.stop_reason),countsJson:nul(r.counts_json),
  writerRunId:nul(r.writer_run_id),writerStep:nul(r.writer_step)});
 
-export async function recoverDiaryCommitment(readback,pins){
+export async function recoverDiaryCommitment(readback,pins,{refOrder}={}){
  checkPins(pins);
  const tables=checkRows(readback);
  checkUntouched(tables,pins);
+ const capturedRefs=tables.personal_removal_ref.map(refRow);
+ let refs;
+ if(refOrder!==undefined)refs=orderCapturedRefs(capturedRefs,refOrder);
+ else if([...refKeyCount(capturedRefs).values()].some(n=>n>=2))throw refuse('recovery_ref_order_required','document array order of overlapping refs');
+ else refs=capturedRefs.sort((a,b)=>text(a.lid,b.lid)||text(a.eventKey,b.eventKey));
  const rows={
   viewings:tables.personal_viewing.map(viewingRow).sort((a,b)=>text(a.viewingKey,b.viewingKey)),
   lookups:tables.personal_removal_lookup.map(lookupRow).sort((a,b)=>text(a.lid,b.lid)),
-  refs:tables.personal_removal_ref.map(refRow).sort((a,b)=>text(a.lid,b.lid)||text(a.eventKey,b.eventKey)),
+  refs,
   control:tables.personal_removal_control[0]?controlRow(tables.personal_removal_control[0]):null,
   cursor:tables.personal_diary_cursor[0]?cursorRow(tables.personal_diary_cursor[0]):null,
  };
