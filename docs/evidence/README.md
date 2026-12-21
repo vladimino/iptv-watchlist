@@ -682,4 +682,5 @@ This is the canonical GitHub folder index; `index.md` is a compatibility link. *
 
 | AIR-948 CI-3: historical v58 to v67 migration rehearsal removed by owner decision, retained dependencies shown | [ci/air-948-ci-3-v58-rehearsal-removed-2026-12-16.md](ci/air-948-ci-3-v58-rehearsal-removed-2026-12-16.md) |
 | AIR-948 CI-3: Person V1 re-disposition, all five files retained with measured section costs | [ci/air-948-ci-3-person-v1-disposition-2026-12-18.md](ci/air-948-ci-3-person-v1-disposition-2026-12-18.md) |
+| AIR-669 TIA baseline and follow-up plan: refreshed core CI shard times, nightly 10 of 10 red, measured setup time, static-selection proof of concept and limitations | [ci/air-669-tia-baseline-2026-12-21.md](ci/air-669-tia-baseline-2026-12-21.md) |
 See [current reference](../reference/README.md), [architectural decisions](../adr/README.md) and [operator runbooks](../runbooks/README.md). No production operations were performed for this registry.
