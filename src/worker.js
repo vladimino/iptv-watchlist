@@ -1753,6 +1753,8 @@ function withRemovalRatings(event,ratings,observedAt){
 async function enrichRecentRemovalRatings(env,ratings,observedAt){
  const source=ratings instanceof Map?Object.fromEntries(ratings):ratings||{};
  if(!Object.values(source).some(value=>confirmedHalfStar(value)!=null))return;
+ // ADR 0246 G5: after a recorded Stage C flip, Personal no longer patches ratings onto Events. Events remain an independent authority.
+ if(typeof PersonalStageC!=='undefined'&&typeof PersonalStageC.stageCDocumentsRetired==='function'&&await PersonalStageC.stageCDocumentsRetired(env))return;
  // AIR-720: a best-effort mutation with no durable witness. `d1` runs the delivered recent-window form against the D1 feed (each Event one checked revision); an unreadable marker does nothing (the next
  // ratings step finds the Event still unrated); `legacy` is the R2 scan below, whose writes take the fresh precheck.
  const route=await eventsRoute(env);
@@ -2471,6 +2473,7 @@ async function persistScan(env,run,report){
 const REMOVAL_PUBLICATION_PROBES=25;
 async function storedRemovalRatings(env,event){
  if(event?.type!=='watchlist'||!Array.isArray(event.removed)||typeof LetterboxdFacts==='undefined')return {event,probed:0,rated:0};
+ if(typeof PersonalStageC!=='undefined'&&typeof PersonalStageC.stageCDocumentsRetired==='function'&&await PersonalStageC.stageCDocumentsRetired(env))return {event,probed:0,rated:0};
  const ids=[...new Set(event.removed.filter(film=>film&&!removalRating(film)).map(film=>String(film.id??'')).filter(Boolean))].slice(0,REMOVAL_PUBLICATION_PROBES);
  if(!ids.length)return {event,probed:0,rated:0};
  try{

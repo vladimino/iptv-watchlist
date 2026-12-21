@@ -768,14 +768,13 @@ const file=fresh('d1'),env=world(file);
   assert.deepEqual(puts.filter(key=>key===CAND),[],'no R2 put of the candidate document after the marker moved '+(toD1?'(d1)':'(closed)'));
   assert.equal(rows(f,"SELECT COUNT(*) AS n FROM ratings_document WHERE key="+sqlText(CAND))[0].n,0,'and the write was not switched to D1');
  }
- // the registry projection is a legacy R2 write too: the marker moves after the candidate write and before the registry PUT -> the candidate document stands, the registry is not written
+ // ADR 0246 G5: candidate writers no longer write the retired registry projection
  {
   const f=fresh('r2');r2.clear();puts.length=0;
-  const mover=markerMover(f,3);
-  const saved=await Candidates.registerCandidates(mover.env,{sha:SHAP,generatedAt:'2026-11-20T10:00:00.000Z',chunk:0,rows:rowsOf('lg2')});
-  assert.equal(mover.moved(),true);assert.equal(saved.changed,true,'the primary write stands');
+  const saved=await Candidates.registerCandidates(world(f),{sha:SHAP,generatedAt:'2026-11-20T10:00:00.000Z',chunk:0,rows:rowsOf('lg2')});
+  assert.equal(saved.changed,true,'the primary write stands');
   assert.ok(puts.includes(CAND),'the candidate document was written at r2');
-  assert.equal(puts.includes(REGISTRY_KEY),false,'the derived registry projection was refused by its own fresh guard');
+  assert.equal(puts.includes(REGISTRY_KEY),false,'candidate writers do not put letterboxd/imports/registry.json');
  }
  // the inferred chunk intent (a chunk WITHOUT an admit item, which the closed check at the top does not cover): its R2 PUT is guarded too
  {
