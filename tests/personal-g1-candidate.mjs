@@ -256,7 +256,8 @@ let measured=null;
  const build=fs.readFileSync('build.mjs','utf8');
  assert.match(build,/personal-facts\.js/,'Stage A facts are bundled and stay inert until the marker is open');
  assert.match(build,/personal-control\.js/,'Stage C control is bundled and stays inert until the marker is open');
- assert.ok(!/personal-(diary|reassignment)/.test(build),'the build does not bundle the Stage B diary or reassignment writers');
+ assert.match(build,/personal-diary\.js/,'Stage B diary readers and writers are bundled and stay inert until the marker is open');
+ assert.ok(!/personal-reassignment/.test(build),'the build does not bundle the reassignment writers');
  // The ratings writer on the G1 schema: personal_stage now exists (probe present) but holds NO row, so every slice fence passes and the legacy
  // ratings-owned writes keep their effect; no stage is opened, no flip is recorded. A hypothetical flipped stage (negative control, scratch only) would abort.
  const {sliceFenceStatement}=await import('../src/ratings-d1.js');
@@ -297,7 +298,8 @@ let measured=null;
  // Dormant authority and active legacy behaviour (no assertion on the retained runtime cap constants: the accepted AIR-826 implementation may change them):
  // the Worker bundle never imports the Personal control module, no Personal authority marker or stage row exists and the legacy ratings authority is untouched.
  assert.match(fs.readFileSync('build.mjs','utf8'),/personal-control\.js/,'build.mjs bundles the Stage C control module');
- assert.equal(/personal-diary/.test(fs.readFileSync('build.mjs','utf8')),false,'build.mjs does not bundle the Stage B diary module');
+ assert.match(fs.readFileSync('build.mjs','utf8'),/personal-diary\.js/,'build.mjs bundles the Stage B diary module');
+ assert.ok(!/personal-diary-cutover/.test(fs.readFileSync('build.mjs','utf8')),'build.mjs does not bundle the Stage B cutover operator');
  assert.equal(count(made,'personal_stage'),0);
  assert.deepEqual(rows(made,'SELECT mode,cutover,generation FROM ratings_domain_authority'),ratingsBefore,'the legacy ratings authority is unchanged by the admitted file');
 }
