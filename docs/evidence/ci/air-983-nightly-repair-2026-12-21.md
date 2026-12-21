@@ -13,21 +13,9 @@
 | `catalog-available-retention.mjs` | performance | **owner-deferred** (AIR-948, 16 Dec) | `released marks the composed maps` (line 33) fails exactly as recorded then; the file is classified as a stale instrumentation seam. | Not touched. |
 | `prediction-p17e-profile.mjs` | performance | deferred file, **new earlier failure** | The deferred failure was a V8 out-of-memory in the later `--max-old-space-size=70` health step. The first step now fails before it: legacy footer at 9,300 Discovery rows takes 1,455 D1 invocations against the asserted bound of 1,000 (`prediction-p17e-profile.mjs:57`), a runtime measurement, not a stale test. | Not changed; see the owner decision below. |
 
-## Owner decision: `prediction-p17e-profile.mjs` repaired at the cause (runtime change, minimal)
+## Open item for the owner (runtime, not repaired here)
 
-Owner decision of 21 Dec 2026 (relayed by the Coordinator): fix the legacy footer at the cause, keep the assertion at 1,000 D1 invocations. Cause, measured with `scripts/footer-memory-profile.mjs` (`--route legacy`, built bundle): the Finds overlay in `overlayFindsRatings` (`src/worker.js`) walks the ids in chunks of `FINDS_RATINGS_IN` (80) and each chunk of `RatingsD1.viewItems` repeated the ratings authority reads (`schema_contract`, `sqlite_master`, `ratings_domain_authority`; plus the AIR-905 Stage A probe `stageAOpen`: `sqlite_master`, `personal_stage`) and each chunk of `PredictionD1.projectItems` repeated the prediction marker batch of three. Pre-AIR-905 `b3219395` was already 1,160; `42f713ea` (AIR-905) added about 290 (two per chunk).
-
-Fix: an optional per-request `shared` object (default parameter, so `viewItems.length` stays 3 and `projectItems.length` 4) caches the authority verdict (and the Stage A probe) after the first chunk; `overlayFindsRatings` creates one per loop. The verdict is read once per overlay instead of per chunk, inside the same request; each chunk still reads its own rows, and a refusal on the first chunk aborts the loop as before. Focused proof: `tests/ratings-d1.mjs` counts the prepared statements (first chunk reads authority and probe; each later chunk costs exactly one `ratings_view` read).
-
-| Legacy footer, built bundle | 9,300 Discovery rows | 18,800 rows |
-| --- | --- | --- |
-| before (`origin/main` `f9a22d02`) | 1,453 invocations | 2,391 |
-| after `viewItems` shared only | 742 | 1,126 |
-| after both (`viewItems` and `projectItems`) | **599** (625 statements) | **873** |
-
-`film_id` route unchanged: 286 and 354 invocations. Assertion stays at 1,000.
-
-**Second, independent cause (not fixed, needs a decision).** At 18,800 rows the legacy footer answers 503 `storage_unavailable` (`canonical_read_unavailable`) with and without this fix, and already did on `b3219395`: `catalogMetadataFromD1` is called with `canonicalIdentityIds([report,catalog,watchlist,index])` (`src/enrichment.js:2960`) and the unique id set exceeds `TITLE_READ_MAX_FILMS` (20,000) on the legacy route, while the `film_id` route answers 200 with 19,281 members. `prediction-p17e-profile.mjs` asserts a 200 and no degraded block at 18,800 rows on both routes, so the file stays red until the id set is deduplicated or bounded differently, or the cap or the test's scale is changed. Which one is a product and limits trade-off (the cap is a deliberate bound), so it was not chosen here. The test's own comment calls these about 21,000 candidates "inside" the 20,000 caps, which is contradictory.
+`GET /api/enrichment/footer/status` on the legacy route reads ratings facts and prediction rows in about 144 chunks (`FINDS_RATINGS_IN`, `viewItems` in `src/ratings-d1.js`). Each chunk repeats the ratings authority reads (`schema_contract`, `sqlite_master`, `ratings_domain_authority`, a three-statement batch) and the Personal Stage A probe (`stageAOpen`: two statements). Measured with `scripts/footer-memory-profile.mjs` (9,300 rows, `--route legacy`, built bundle): `b3219395` (20 Dec) 1,160; `c46d3405` 1,160; `ff9c0239` 1,162; `42f713ea` (AIR-905, 21 Dec) **1,453**; `f9a22d02` 1,453. So the bound was already exceeded on 20 Dec and AIR-905 added about 290 invocations (two per chunk). Earlier history is not available in this shallow clone, so the first crossing before 20 Dec was not located. The `film_id` route and production data volume were not examined here. A fix (read the authority once per request instead of per chunk) touches a runtime read path and fences, so it is a separate decision, together with the earlier owner deferral of this file. This note makes no claim about production behaviour.
 
 ## Acceptance
 

@@ -1186,12 +1186,10 @@ export function decidePredictionWorkKey({queueId,authorized,facts,coverage,retri
 // AIR-475 (review of the production acceptance fix): the forecast and fingerprint of ONE film (or two spellings of it) from the D1 pointer and fingerprint rows, with no dependence on the R2 view index
 // holding the key. `base` is {id: entry} for exactly `ids` (an entry may be empty); the answer is the same shape with the D1 facts laid over each, or `base` unchanged while the domain is not d1. Two
 // indexed statements, no scan; nothing is written. A film with no D1 row simply has no forecast: it is never filled from a mirror or from another id.
-// `shared` (optional, one request's loop over chunks of ids): the marker is read once by the first chunk and reused by the next ones (one batch of three statements per chunk saved). A default
-// parameter keeps `length` 4.
-export async function projectItems(env,ids,base,moodFacet,shared={}){
+export async function projectItems(env,ids,base,moodFacet){
  const direct=!!env&&typeof env.prepare==='function'&&env.BUCKET==null;
  const db=direct?env:(env?.DB??null);
- const authority=await (shared.authority??=readPredictionAuthority(db,direct?undefined:env));
+ const authority=await readPredictionAuthority(db,direct?undefined:env);
  if(authority.mode!=='d1')return base;
  const list=[...new Set(ids)].filter(id=>typeof id==='string'&&id);
  if(!list.length)return base;

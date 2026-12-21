@@ -139,18 +139,6 @@ const docs=[{key:'letterboxd/facts/films/lb-abc.json',text:filmText},{key:'lette
  db.sql("UPDATE ratings_domain_authority SET mode='d1', cutover='open'");
  const served=(await viewItems(env,['abc'],structuredClone(stale))).abc;
  assert.deepEqual([served.actualRating,served.watched],[null,true],'open: the D1 view replaces the stale R2 rating and mark');
- // AIR-983: one request's chunked overlay (the Finds loop) reads the authority verdict and the Stage A probe once; later chunks cost the one ratings_view read each.
- {
-  let prepared=0;
-  const counting={DB:new Proxy(env.DB,{get(target,prop){const value=Reflect.get(target,prop,target);if(prop==='prepare')return sql=>{prepared++;return value.call(target,sql);};return typeof value==='function'?value.bind(target):value;}})};
-  const shared={};let facts={};
-  prepared=0;facts=await viewItems(counting,['abc'],facts,shared);const first=prepared;
-  prepared=0;facts=await viewItems(counting,['tmdb_5'],facts,shared);facts=await viewItems(counting,['other'],facts,shared);
-  assert.ok(first>2,'the first chunk reads the authority and the Stage A probe: '+first);
-  assert.equal(prepared,2,'each later chunk costs exactly its one ratings_view read: '+prepared);
-  assert.equal(viewItems.length,3,'the overlay seam still sees an arity of 3');
-  assert.equal(facts.abc.watched,true);
- }
  // The uninstalled local domain (no binding, or no ratings tables without RATINGS_DB_REQUIRED) keeps its input; production refuses it.
  assert.deepEqual(await overlayView({},structuredClone(stale)),stale);
  assert.deepEqual(await viewItems({},['abc'],structuredClone(stale)),stale);
