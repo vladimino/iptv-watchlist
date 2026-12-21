@@ -215,16 +215,19 @@ export function classify(facts,thresholds=THRESHOLDS){
   return result('waiting_film',lane.holdActive?'film_hold':'lease_held');
  }
  // work is due and the lease is free
+ // The oldest evidence of waiting work: the oldest due row, the oldest pending signal and, for a running bootstrap, the scope row's `updated_at` (the last bootstrap page in production). A quiet Person lane that
+ // just received work is NOT stuck: stuck/stale need BOTH the last success AND the oldest waiting work older than the threshold. No waiting evidence at all never claims stuck or stale.
+ const waits=[h.oldestDueAt,sg.oldestAt,bootstrapOpen?facts.scope.updatedAt:null].map(ms).filter(t=>t!==null);
+ const waitAge=waits.length?now-Math.min(...waits):null;
  if(age!==null){
-  if(age>thresholds.stuckMs)return result('stuck','no_person_progress');
-  if(age>thresholds.staleMs)return result('stale','person_progress_old');
-  if(failingRows>0&&age>thresholds.activeMs)return result('failing','retry_backoff');
-  return result(bootstrapOpen?'bootstrapping':'active',age<=thresholds.activeMs?'progressing':'between_runs');
+  if(waitAge!==null&&age>thresholds.stuckMs&&waitAge>thresholds.stuckMs)return result('stuck','no_person_progress');
+  if(waitAge!==null&&age>thresholds.staleMs&&waitAge>thresholds.staleMs)return result('stale','person_progress_old');
+  if(failingRows>0&&age>thresholds.activeMs&&waitAge!==null&&waitAge>thresholds.activeMs)return result('failing','retry_backoff');
+  return result(bootstrapOpen?'bootstrapping':'active',age<=thresholds.activeMs?'progressing':age>thresholds.staleMs?'work_pending':'between_runs');
  }
  // No Person progress evidence (not read, or none ever): bound the wait by the OLDEST evidence of waiting work: the oldest due row, the oldest pending signal and, for a running bootstrap with nothing else, the scope row's own
  // timestamp (the activation: its cursor writes do not move it). Older than the stuck threshold is `stuck` when the progress read was ok (no progress at all), `unknown` when it was not read.
- const waits=[h.oldestDueAt,sg.oldestAt,bootstrapOpen?facts.scope.updatedAt:null].map(ms).filter(t=>t!==null);
- if(waits.length&&now-Math.min(...waits)>thresholds.stuckMs)return progressRead?result('stuck','no_person_progress'):unknown('progress_unread');
+ if(waitAge!==null&&waitAge>thresholds.stuckMs)return progressRead?result('stuck','no_person_progress'):unknown('progress_unread');
  return result(bootstrapOpen?'bootstrapping':'active','work_pending');
 }
 

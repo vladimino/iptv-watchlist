@@ -55,7 +55,7 @@ s=await read(world({rows:[...due(4),{person:1,part:'name',source:'ai',status:'co
 assert.deepEqual([s.state,s.reasonCode,s.names.complete,s.lastProgressAt],['active','progressing',1,T(-MIN)]);
 // healthy does not need backlog 0: backlog with recent progress is active
 // -- stale / stuck from deep progress, only with due work and a free lease
-const aged=ageMs=>[...due(2).map(r=>({...r,updated:T(-ageMs)})),{person:3,part:'name',source:'ai',status:'complete',updated:T(-ageMs)}];
+const aged=ageMs=>[...due(2).map(r=>({...r,updated:T(-ageMs),due:T(-ageMs)})),{person:3,part:'name',source:'ai',status:'complete',updated:T(-ageMs)}];
 s=await read(world({rows:aged(3*H)}),{sharedLane:lane(),deep:true});assert.deepEqual([s.state,s.reasonCode],['stale','person_progress_old']);
 s=await read(world({rows:aged(8*H)}),{sharedLane:lane(),deep:true});assert.deepEqual([s.state,s.reasonCode],['stuck','no_person_progress']);
 s=await read(world({rows:aged(8*H)}),{sharedLane:lane({leaseUntil:T(MIN)}),deep:true});assert.equal(s.state,'waiting_film','a live lease is never stuck');
@@ -178,7 +178,7 @@ for(const deep of [{},{names:null},'x',[],{names:{},portraits:{}}]){const f=base
  assert.deepEqual(Status.classify(boot(T(-MIN))),{state:'bootstrapping',reasonCode:'work_pending'});
  assert.deepEqual(Status.classify(boot(null)),{state:'bootstrapping',reasonCode:'work_pending'},'no timestamp: the documented remaining gap');
  // the tick success clock is preferred over row activity
- const tk=(tick,over={})=>({...base(),lastProgressAt:T(-8*H),progress:{read:'ok',at:T(-8*H)},tickProgressAt:tick,...over});
+ const tk=(tick,over={})=>({...base(),head:{dueNow:true,oldestDueAt:T(-9*H),nextRetryAt:null},lastProgressAt:T(-8*H),progress:{read:'ok',at:T(-8*H)},tickProgressAt:tick,...over});
  assert.equal(Status.classify(tk(T(-MIN))).state,'active');
  assert.equal(Status.classify(tk(T(-3*H))).state,'stale');
  assert.equal(Status.classify(tk(T(-8*H))).state,'stuck');
@@ -187,6 +187,18 @@ for(const deep of [{},{names:null},'x',[],{names:{},portraits:{}}]){const f=base
  assert.equal(Status.classify(tk(T(3000))).state,'active','small skew tolerated');
  assert.equal(Status.classify({...base(),lastProgressAt:T(3000),progress:{read:'ok',at:T(3000)}}).state,'active');
  assert.equal(Status.classify(tk(T(-MIN),{progress:{read:'failed',at:null},lastProgressAt:null})).state,'active','a valid tick clock needs no row progress');}
+// a quiet Person lane that just received work is not stuck
+{const quiet=(over={})=>({...base(),lastProgressAt:T(-48*H),progress:{read:'ok',at:T(-48*H)},tickProgressAt:T(-48*H),...over});
+ const fresh=quiet();fresh.head.oldestDueAt=T(-MIN);assert.deepEqual(Status.classify(fresh),{state:'active',reasonCode:'work_pending'});
+ const sigOnly=quiet();sigOnly.head={dueNow:false,oldestDueAt:null,nextRetryAt:null};sigOnly.backlog={total:0,capped:false,name:{backlog:0,failing:0},portrait:{backlog:0,failing:0}};sigOnly.signals={pending:1,oldestAt:T(-MIN),capped:false,read:'ok'};
+ assert.deepEqual(Status.classify(sigOnly),{state:'active',reasonCode:'work_pending'});
+ const oldWork=quiet();oldWork.head.oldestDueAt=T(-8*H);assert.deepEqual(Status.classify(oldWork),{state:'stuck',reasonCode:'no_person_progress'});
+ const oldWaitFreshTick=quiet({tickProgressAt:T(-MIN)});oldWaitFreshTick.head.oldestDueAt=T(-8*H);assert.equal(Status.classify(oldWaitFreshTick).state,'active');
+ const staleBoth=quiet({tickProgressAt:T(-3*H)});staleBoth.head.oldestDueAt=T(-3*H);assert.equal(Status.classify(staleBoth).state,'stale');
+ // retry churn: rows keep updating but the success clock and the work are old -> stuck (the success clock wins by design)
+ const churn=quiet({lastProgressAt:T(-MIN),progress:{read:'ok',at:T(-MIN)}});churn.head.oldestDueAt=T(-8*H);assert.equal(Status.classify(churn).state,'stuck');
+ // no waiting evidence at all never claims stuck/stale
+ const none=quiet();none.head.oldestDueAt=null;assert.equal(Status.classify(none).state,'active');}
 // the non-atomic backlog/head reads are repeated once on a contradiction
 {let calls=0;const g={scope:{activated:1,enabled:1,bootstrap_state:'done',bootstrap_cursor:null,updated_at:T(-H)},head:{due_since:T(-MIN),retry_at:null},signals:{n:0,oldest:null}};
  const kind=t=>Object.entries(Status.QUERIES).find(([,v])=>v===t)?.[0];
