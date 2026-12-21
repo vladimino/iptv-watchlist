@@ -3651,7 +3651,7 @@ function validToastEvent(event){return !!event&&typeof event==='object'&&typeof 
 // several refreshes instead of being dropped. Journal paging and type search only observe the archive: they never mark a record as seen, so they cannot hide a pending gap.
 let toastPending=[],toastGapGen=new Map(),toastHeadStart=null;
 // `toastHeadStart` is the first-page cursor whose newest-gap scan left a continuation in `toastPending`: while that continuation is outstanding an unchanged cursor is not read again ahead of it
-// (the same prefix); once nothing is outstanding the next refresh probes the head again, because a stable cursor does not prove the legacy rows below an indexed prefix are unchanged. The five-request total is shared: the legacy streams (that scan, then each pending cursor) split what is left, half of it is kept for the seq catch-up
+// (the same prefix). After the D1 Events feed an all-indexed first page is not a legacy gap: imported archive below it is history, and new live rows are announced only by seq catch-up. A first page that still carries unseen no-seq rows keeps the legacy scan. The five-request total is shared: the legacy streams (that scan, then each pending cursor) split what is left, half of it is kept for the seq catch-up
 // when the head is ahead of the watermark, and what a stream does not use flows to the next one, so neither side can starve the other on an unchanged feed.
 // An owed gap remembers its floor: the refresh generation that preceded it. Only a record seen at or before that floor is the gap's boundary; a record announced since (the newer
 // prefix) is skipped, so a rejected cursor can be rebased onto the merged feed without losing the unseen middle or announcing the archive.
@@ -3660,13 +3660,19 @@ function publicationHead(data){
  if(!data||typeof data.head!=='object'||data.head===null||!Object.hasOwn(data.head,'seq'))return null;
  const seq=data.head.seq;
  if(seq==null)return 0;
- return Number.isInteger(seq)&&seq>=0?seq:null;
+ const n=typeof seq==='number'?seq:Number(seq);
+ return Number.isInteger(n)&&n>=0?n:null;
+}
+function eventSeq(event){
+ if(!event||typeof event!=='object')return null;
+ const n=typeof event.seq==='number'?event.seq:typeof event.seq==='string'&&event.seq!==''?Number(event.seq):NaN;
+ return Number.isInteger(n)&&n>=0?n:null;
 }
 async function toastScan(events,cursor,budget,signal,skipIndexed,floor=Infinity){
  const found=[];
  for(;;){
   for(const event of events){
-   if(skipIndexed&&Number.isInteger(event?.seq))continue;
+   if(skipIndexed&&eventSeq(event)!==null)continue;
    if(validToastEvent(event)&&toastSeen.has(event.id)){
     const stopGen=toastSeenGen.get(event.id)||0;
     if(stopGen<=floor)return {events:found,pending:null,stopGen};
@@ -3699,7 +3705,7 @@ async function toastCatchUp(head,budget,signal){
   let advanced=after,readable=0;
   for(const event of next.events){
    if(!validToastEvent(event))continue;
-   if(Number.isInteger(event.seq))advanced=event.seq;
+   const seq=eventSeq(event);if(seq!==null)advanced=seq;
    readable++;
    found.push(event);
   }
@@ -3711,11 +3717,11 @@ async function toastCatchUp(head,budget,signal){
 }
 async function toastPlan(data,more,signal){
  const head=publicationHead(data);
- if(more||!toastBaselined)return {events:more?[]:data.events,pending:toastPending,gens:toastGapGen,headStart:toastHeadStart,seqReady:head!==null,seq:head===null?toastSeq:head,archiveThrough:null};
+ if(more||!toastBaselined)return {events:more?[]:data.events,pending:toastPending,gens:toastGapGen,headStart:toastHeadStart,seqReady:head!==null,seq:head===null?toastSeq:head,archiveThrough:more?null:head};
  let budget={left:TOAST_GAP_MAX_PAGES-1};const events=[],pending=[],gens=new Map(),followed=new Set(),newFloor=toastGen;
  const indexActive=head!==null||toastSeqReady;
- const legacy=indexActive?data.events.filter(event=>!Number.isInteger(event?.seq)):data.events;
- // The boundary is legacy-only: an indexed id seen earlier says nothing about the legacy rows below it.
+ const legacy=indexActive?data.events.filter(event=>eventSeq(event)===null):data.events;
+ // After D1, new publications are live rows with seq. An all-indexed first page is not a legacy gap: walking its cursor would replay imported archive. Unseen no-seq rows still on the first page keep the id-boundary scan.
  const seenAt=event=>validToastEvent(event)&&toastSeen.has(event.id)?(toastSeenGen.get(event.id)||0):null;
  const pageSeen=legacy.some(event=>seenAt(event)!==null);
  const owe=(cursor,floor)=>{pending.push(cursor);gens.set(cursor,Math.min(gens.get(cursor)??Infinity,floor));};
@@ -3730,7 +3736,7 @@ async function toastPlan(data,more,signal){
   if(again.pending)owe(again.pending,floor);
  };
  const catchNeeded=head!==null&&toastSeqReady&&head>toastSeq,reserve=catchNeeded?Math.floor(budget.left/2):0;
- const runHead=!!data.cursor&&!pageSeen&&data.cursor!==toastHeadStart;
+ const runHead=!!data.cursor&&!pageSeen&&data.cursor!==toastHeadStart&&legacy.length>0;
  const todo=toastPending.filter(cursor=>!(runHead&&cursor===data.cursor));
  let streams=(runHead?1:0)+todo.length,headStart=toastHeadStart;
  const share=()=>Math.max(0,Math.ceil((budget.left-reserve)/Math.max(1,streams--)));
@@ -3738,18 +3744,17 @@ async function toastPlan(data,more,signal){
  if(runHead){
   followed.add(data.cursor);
   await within(async()=>{const first=await toastScan(legacy,data.cursor,budget,signal,indexActive);if(first.stopGen!==undefined)firstStop=first.stopGen;if(!first.rejected)headStart=data.cursor;await settle(first,newFloor);});
- }else{events.push(...legacy);if(!data.cursor||pageSeen)headStart=null;}
+ }else{events.push(...legacy);if(!data.cursor||pageSeen||!legacy.length)headStart=null;}
  for(const cursor of todo){
   if(followed.has(cursor))continue;
   const floor=toastGapGen.get(cursor)??Infinity;
   await within(async()=>settle(await toastScan([],cursor,budget,signal,indexActive,floor),floor));
  }
- // A stable cursor proves nothing about the legacy rows below an indexed prefix, so the prefix is only skipped while a continuation is outstanding; once everything settled it is probed again.
  if(!pending.length)headStart=null;
- if(head!==null&&!toastSeqReady)return {events:[...events,...data.events.filter(event=>Number.isInteger(event?.seq))],pending,gens,headStart,seqReady:true,seq:head,archiveThrough:head};
+ if(head!==null&&!toastSeqReady)return {events:[...events,...data.events.filter(event=>eventSeq(event)!==null)],pending,gens,headStart,seqReady:true,seq:head,archiveThrough:head};
  if(head!==null&&toastSeqReady){
   const caught=await toastCatchUp(head,budget,signal);
-  events.push(...caught.events,...data.events.filter(event=>Number.isInteger(event?.seq)&&event.seq<=toastSeq));
+  events.push(...caught.events,...data.events.filter(event=>{const seq=eventSeq(event);return seq!==null&&seq<=toastSeq;}));
   return {events,pending,gens,headStart,seqReady:true,seq:caught.seq,archiveThrough:toastSeq};
  }
  return {events,pending,gens,headStart,seqReady:false,seq:toastSeq,archiveThrough:null};
@@ -3760,7 +3765,7 @@ function noteEventsForToasts(events,archiveThrough=null){
  for(const event of events){
   if(!validToastEvent(event)||toastSeen.has(event.id))continue;
   toastSeen.add(event.id);toastSeenGen.set(event.id,gen);
-  const archive=archiveThrough!==null&&Number.isInteger(event.seq)&&event.seq<=archiveThrough;
+  const seq=eventSeq(event),archive=archiveThrough!==null&&seq!==null&&seq<=archiveThrough;
   if(toastBaselined&&KNOWN_EVENT_TYPES.has(event.type)&&!archive)fresh.push(event);
  }
  toastBaselined=true;
