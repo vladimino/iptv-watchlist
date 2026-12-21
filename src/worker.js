@@ -2469,7 +2469,7 @@ async function persistScan(env,run,report){
 // `LetterboxdFacts.confirmedFilmRating` the removal queue uses, ADR 0077): no Diary, no Letterboxd request, no wait, no lookup, and the EPG
 // publication never depends on it. At most REMOVAL_PUBLICATION_PROBES films are probed (one record read each, after one read of the link
 // index and the films-list floor); a film not probed or without a confirmed rating stays unrated, and a failed read leaves the event exactly as
-// it was. A null or absent rating is never read as "watched". A later rating still arrives through `settleRemovalRefs` on the same key.
+// it was. A null or absent rating is never read as "watched". Before a recorded Stage C flip a later rating still arrives through `settleRemovalRefs` on the same key; after that flip Personal does not copy ratings onto Events.
 const REMOVAL_PUBLICATION_PROBES=25;
 async function storedRemovalRatings(env,event){
  if(event?.type!=='watchlist'||!Array.isArray(event.removed)||typeof LetterboxdFacts==='undefined')return {event,probed:0,rated:0};
