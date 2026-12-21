@@ -14,6 +14,7 @@ import {d1Standin} from './d1-standin.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
 import {admitDiscoveryFilms,discoveryAdmissionRegistry,DISCOVERY_ORIGIN} from '../src/canonical-discovery-admission-producer.js';
 import {reconcileReceipts} from '../src/canonical-receipts.js';
+import {migratedCopyOf} from './schema-template.mjs';
 
 const verified=extra=>({status:'verified',filmId:'member-1',tmdbId:'101',identitySource:'tmdb_detail',anchor:[90],evidenceKey:'film r|2001|90|c:1',...extra});
 
@@ -23,8 +24,7 @@ const chain=fs.readdirSync('migrations').filter(name=>/^\d{4}_.*\.sql$/.test(nam
 let databases=0;
 const migrated=()=>{
  const file=path.join(root,'r-'+(databases++)+'.sqlite');
- const result=sqliteSync(['-bail',file],{input:'PRAGMA foreign_keys=ON;\n'+chain.map(name=>fs.readFileSync('migrations/'+name+'.sql','utf8')).join('\n'),encoding:'utf8'});
- if(result.status!==0)throw new Error(result.stderr||'migration failed');
+ migratedCopyOf(file,chain);
  return file;
 };
 const sql=(file,text)=>{const result=sqliteSync(['-json','-bail',file],{input:text+';',encoding:'utf8',maxBuffer:1<<28});if(result.status!==0)throw new Error(result.stderr);const out=result.stdout.trim();return out?JSON.parse(out):[];};

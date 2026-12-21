@@ -11,6 +11,7 @@ import {evidenceKeyOf,normalizeEvidence} from '../src/identity-evidence.js';
 import {MemoryBucket} from './memory-bucket.mjs';
 import {d1Standin} from './d1-standin.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
+import {migratedCopyOf} from './schema-template.mjs';
 
 const WRITER='discovery_decision';
 const files=fs.readdirSync('migrations').filter(name=>/^\d{4}_.*\.sql$/.test(name)).sort();
@@ -31,8 +32,7 @@ const CHECKED='2026-11-20T10:00:00.000Z',CHECKED_LATER='2026-11-21T11:30:00.000Z
 // A Discovery world at d1/open with one active observation per key and the lease of the programme run; the chain is complete up to 0041 (no control tables) or 0042.
 async function world(chain,{keys=KEYS}={}){
  const file=path.join(root,'w-'+(databases++)+'.sqlite');
- const result=sqliteSync(['-bail',file],{input:'PRAGMA foreign_keys=ON;\n'+chain.map(name=>fs.readFileSync('migrations/'+name,'utf8')).join('\n'),encoding:'utf8'});
- if(result.status!==0)throw new Error(result.stderr||'migration failed');
+ migratedCopyOf(file,chain);
  sql(file,"UPDATE discovery_authority SET mode='d1', cutover='open' WHERE id=1");
  const env={DB:d1Standin(file),BUCKET:new MemoryBucket(),discoveryLease:null};
  const taken=await Authority.acquireLease(env,{programmeRunId:null,role:'epg'});
