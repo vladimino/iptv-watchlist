@@ -1,6 +1,6 @@
-# Person dictionary retirement (S9) and O5 demotion plan
+# Person dictionary retirement (S9) and O5 demotion operator
 
-[AIR-766](https://trello.com/c/cocZEyqV) / [ADR 0236](../adr/0236-canonical-person-lifecycle-and-person-enrichment.md) §10 and §11.9. **This page is not an executable production operation.** Deploying S9 deletes no live D1 rows, does not drop the O3 compatibility projection, and does not re-arm enrichment. O5 ([AIR-767](https://trello.com/c/Gd9DPm5m)) is a separate owner-gated cutover.
+[AIR-766](https://trello.com/c/cocZEyqV) / [AIR-767](https://trello.com/c/Gd9DPm5m) / [ADR 0236](../adr/0236-canonical-person-lifecycle-and-person-enrichment.md) §10 and §11.9. **Delivering this code deletes nothing and authorizes nothing.** Deploying S9 or the O5 operator writes no live D1 rows, does not drop the O3 compatibility projection, does not re-arm enrichment, and does not delete R2 `people.json`. The production demotion is a separate L3 operation under an exact owner GO that names the allowlist digest.
 
 ## What S9 already removed (code; this deploy)
 
@@ -28,27 +28,46 @@ Former dictionary **names** remain as a temporary historical display bridge (nam
 | --- | --- |
 | R2 `people.json` | Frozen provisional Wikidata/Letterboxd name cache. Not a Person authority. Not deleted here. |
 | Owner-review overlay (`admin/owner-reviews.json` / D1 owner-review rows) | Owner decisions. Unchanged. |
-| `person_dimension` rows with `authority`/`source` `dictionary` | Stored until O5. Reads map them to the historical bridge. |
-| O3 compatibility projection (`person` / `person_alias` / credits beside `person_record*`) | Kept until O5. |
+| `person_dimension` rows with `authority`/`source` `dictionary` | Stored until the O5 operator demotes them under a later owner GO. Reads map them to the historical bridge. |
+| O3 compatibility projection (`person` / `person_alias` / credits beside `person_record*`) | Kept. `--retire-projection` inventories and refuses: `person` is still the identity row. |
 
-## O5 demotion plan (inert; owner GO required)
+## O5 operator (inert until owner GO)
 
-Separate card [AIR-767](https://trello.com/c/Gd9DPm5m). Suggested bounded steps, none of which this deploy runs:
+| Part | Path | Role |
+| --- | --- | --- |
+| Demotion | `src/person-dictionary-demotion.js` | `demotionPreflight`, `dryRunDemotion`, `applyDemotion`, `retireCompatibilityProjection`. Dormant: nothing in `src`, `scripts` (except this operator) or the build imports it |
+| Production | `scripts/person-dictionary-demotion-production.mjs` | Thin REST wrapper. `--status` / `--dry-run` are read-only. `--demote` is the one write |
+| Tests | `tests/person-dictionary-demotion.mjs`, `tests/person-dictionary-demotion-production.mjs` | sqlite D1 stand-in; no production database |
 
-1. **Preflight (read-only).** Count `person_dimension` localization rows with `authority='dictionary'` or `source='dictionary'`, by status. Confirm no live writer still stamps dictionary (S9 tests). Confirm Person enrichment scope is on (O4).
-2. **Allowlist.** Exact row set (person_id, dimension, row digest). No unbounded `UPDATE … WHERE authority='dictionary'` from a Worker deploy.
-3. **Demote, do not delete.** Rewrite those rows to the historical-bridge shape the name policy already understands (provisional, source dictionary, no reviewed privilege). Keep values and aliases. Do not fabricate owner or external proof.
-4. **Re-arm.** Emit `person_changed` (or the existing enrichment signal) only for Persons whose effective name after demotion is insufficient, so AI/external lookup may run. Do not re-arm owner-sufficient Persons.
-5. **Projection.** After demotion is accepted, retire the legacy `person` compatibility projection as authority under its own holdpoint. Dropping it is not a rollback of S9.
-6. **Evidence.** Dated readback of counts, a sample of demoted rows, and enrichment re-arm volume. Code revert is not a data rollback.
+```
+set -a; . ~/.config/iptv/d1-backfill.env; set +a; NODE_USE_ENV_PROXY=1 node scripts/person-dictionary-demotion-production.mjs --status --target iptv
+set -a; . ~/.config/iptv/d1-backfill.env; set +a; NODE_USE_ENV_PROXY=1 node scripts/person-dictionary-demotion-production.mjs --dry-run --target iptv
+```
 
-A code revert of S9 does not restore `data/person-names.json` as a live authority and does not undo an O5 write that has not happened.
+`--demote` (later owner GO only):
+
+```
+set -a; . ~/.config/iptv/d1-backfill.env; set +a; NODE_USE_ENV_PROXY=1 node scripts/person-dictionary-demotion-production.mjs --demote --target iptv --by <operator id> --go <HTTPS link of the recorded owner GO> --confirm demote --operator-sha256 <digest printed by --status> --allowlist-digest <digest printed by --dry-run> --allowlist-file <json>
+```
+
+What `--demote` does, when that GO exists:
+
+1. **Preflight.** Schema ≥ 79, Film/Person `open`, Canonical Person `canonical`, Person scope enabled with bootstrap `done`, control `active`.
+2. **Exact allowlist.** `[{id, dimension, rowDigest}]` from the dry run. A GO for another digest is `demote_go_mismatch` and writes nothing.
+3. **Demote, do not delete.** Eligible `person_dimension` localization rows become `provisional` / `source: dictionary` / provenance `demotedFrom: dictionary`. Values and aliases stay. Owner, identity, external `person_localization_source`, `person_record`, redirects and the merge ledger are not rewritten.
+4. **Re-arm.** `person_changed` with cause `dictionary_demotion` only when the Person has no Wikidata/TMDB localization source. Owner-sufficient Persons are not in the allowlist.
+5. **Paging.** `--after` the printed cursor continues the same allowlist and GO. Never retry a `refused` / `uncertain` / lost answer blindly.
+
+`--retire-projection` always refuses (`projection_consumers_unreplaced`) and writes nothing: `person` remains the identity row for enrichment bootstrap and `PERSON_LIVE`. Dropping `canonical-person-shadow.js` would drop `person_record` writes, not the compatibility mirror. Live `people.json` is not deleted.
+
+A code revert of S9 or O5 does not restore `data/person-names.json` as a live authority and does not undo an O5 write. Restoration after a demotion needs a forward correction, not a deploy rollback.
 
 ## Holdpoint of the separate O5 operation
 
 Proved from live evidence before the owner GO, not by this runbook:
 
 - S9 is merged and deployed; retirement tests green on that HEAD.
-- O3 membership is authoritative; O4 Person scope is enabled.
-- Preflight counts and allowlist digest recorded.
+- O3 membership is authoritative; O4 Person scope is enabled (`activated=1`, `enabled=1`, `bootstrapState=done`).
+- `--status` / `--dry-run` counts and allowlist digest recorded on the exact operator SHA.
 - No concurrent Person writer that still treats dictionary as reviewed.
+- The GO names that allowlist digest. No widening, no `people.json` delete, no shadow drop.
