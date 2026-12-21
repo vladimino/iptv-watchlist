@@ -581,9 +581,17 @@ export async function seedAhead(env,{generation,leaseId,now,filmIds=[],limit=CAT
 // there is no owed set to count: the answer is a constant, not a scan, and it carries no number at all (`pending` null, `retired` true), so the Monitor never shows a zero that reads as "all delivered". `delivered_at`, the coverage and the tick history are untouched.
 const deliveryAggregate=async()=>({retired:true,publication:{retired:true}});
 
-// AIR-981 U3: -> the newest strict-ISO `personProgressAt` (key of src/person-enrichment-counters.js), `null` when no read tick carries one, `undefined` when the read failed. A malformed row or value is skipped, never read as progress.
+// AIR-981 U3: the Person success clock `tickProgressAt` of the shared status model (src/person-enrichment-status.js), reusable by the Monitor and the footer.
+// -> `readPersonProgressAt(env,{now})`: the newest strict-ISO `personProgressAt` (key of src/person-enrichment-counters.js) over a TIME window, `null` when no tick in the window carries one, `undefined` when the read failed (unknown, never "no progress").
+// ONE statement on `catalog_enrichment_tick_recent (started_at)`: the time predicate bounds the range scan (so the `state` filter never walks old or unbounded rows) and `LIMIT PERSON_PROGRESS_ROWS` caps it.
+// The window (8 h) is the model's stuck threshold (6 h) plus a 2 h margin, so a success that still matters is always inside it. If more than the row cap of ticks fall in the window the oldest are dropped (only a tick spacing under ~1 min can do that).
+// Only `finished`/`stopped` ticks are read: a tick left in `started` after a crash has no counts written yet (they are written at the terminal transition), so it carries no progress to count. A malformed row or value is skipped, never progress.
+export const PERSON_PROGRESS_WINDOW_MS=8*3600000,PERSON_PROGRESS_ROWS=500;
 const PERSON_AT=/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z$/;
-function personProgressOf(rows){
+export const PERSON_PROGRESS_SQL="SELECT counts_json FROM catalog_enrichment_tick WHERE started_at>=? AND state IN ('finished','stopped') ORDER BY started_at DESC LIMIT "+PERSON_PROGRESS_ROWS;
+export async function readPersonProgressAt(env,{now}){
+ let rows;
+ try{rows=await many(db(env),PERSON_PROGRESS_SQL,[new Date(now-PERSON_PROGRESS_WINDOW_MS).toISOString()]);}catch{return undefined;}
  if(!Array.isArray(rows))return undefined;
  let newest=null;
  for(const row of rows){
@@ -615,9 +623,7 @@ export async function readMonitorFacts(env,{now}){
   many(handle,"SELECT source,COUNT(*) AS n,MIN(updated_at) AS oldest FROM catalog_enrichment_state WHERE status='deferred_repair' GROUP BY source"),
   deliveryAggregate(),
   readCatchup(env),
-  // AIR-981 U3: the Person success clock = the newest `personProgressAt` of the most recent finished/stopped ticks. ONE bounded read on `catalog_enrichment_tick_recent (started_at)`, LIMIT 48; a failed read is `undefined` (unknown),
-  // never an absent clock that reads as "no progress".
-  many(handle,"SELECT counts_json FROM catalog_enrichment_tick WHERE state IN ('finished','stopped') ORDER BY started_at DESC LIMIT 48").catch(()=>undefined),
+  readPersonProgressAt(env,{now}),
  ]);
  let run=null;
  // the signals, the merged-away `present` rows and a due catch-up page are runnable work too: the same eligibility as the pick
@@ -626,7 +632,7 @@ export async function readMonitorFacts(env,{now}){
  const catchupDue=catchup.state==='open'&&(!catchup.nextAt||catchup.nextAt<=iso);
  try{const parsed=record?.summary_json?JSON.parse(record.summary_json):null;run=parsed&&typeof parsed==='object'?{phase:parsed.phase||null,at:parsed.at||null,wakeAt:parsed.wakeAt||null,instance:parsed.instance||null}:null;}catch{run=null;}
  return {configured:true,control:{state:control.state,generation:Number(control.generation)},enabledScopes:Number(scopes?.n??0),
-  lastTick:tick?{state:tick.state,startedAt:tick.started_at,finishedAt:tick.finished_at}:null,progressAt:progress?.at??null,personProgressAt:personProgressOf(personTicks),run,leaseUntil:lease?.lease_until??null,
+  lastTick:tick?{state:tick.state,startedAt:tick.started_at,finishedAt:tick.finished_at}:null,progressAt:progress?.at??null,personProgressAt:personTicks,run,leaseUntil:lease?.lease_until??null,
   due:{films:Number(due?.films??0),oldestDueSince:due?.oldest??null},
   // AIR-811: the other runnable work of the pick's eligibility (signals, merged-away `present` rows, a due catch-up page), shown beside the Film count and never judged here
   work:{signals:signals===null?null:signals.length,moot,catchup:catchupDue,oldestAt:[...(signals||[]).map(row=>row.armedAt),catchupDue?(catchup.passStartedAt||null):null].filter(Boolean).sort()[0]??null},

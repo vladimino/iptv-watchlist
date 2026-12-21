@@ -8,7 +8,7 @@ import {sqliteSync} from './sqlite-session.mjs';
 import {d1Standin} from './d1-standin.mjs';
 import * as P from '../src/domain/monitor-policy.js';
 import {dailyDue} from '../src/domain/orchestration-policy.js';
-import {readMonitorFacts} from '../src/catalog-enrichment-store.js';
+import {readMonitorFacts,readPersonProgressAt,PERSON_PROGRESS_SQL} from '../src/catalog-enrichment-store.js';
 import * as Status from '../src/person-enrichment-status.js';
 
 const MIN=60000,H=3600000;
@@ -68,7 +68,7 @@ r=await run({bootstrap:'running',persons:due(2),ticks:[tick(T(-10*MIN),T(-10*MIN
 // -- stale: a visible warning (delayed), not an alert
 r=await run({persons:due(2,3*H),ticks:[tick(T(-3*H),T(-3*H))]});assert.deepEqual([r.person.state,r.verdict.state,r.verdict.facts.status,keys(r.verdict)],['stale','delayed','stale',[]]);
 // -- stuck: due work, free lease, no Person progress for 6 h+ -> ordinary alert issue, typed
-r=await run({persons:due(2,9*H),ticks:[tick(T(-9*H),T(-9*H))]});
+r=await run({persons:due(2,9*H),ticks:[tick(T(-7*H),T(-7*H))]});
 assert.deepEqual([r.person.state,r.verdict.state,keys(r.verdict)],['stuck','degraded',['person_enrichment_stuck']]);
 assert.equal(r.verdict.issues[0].metrics.reason,'no_person_progress');assert.ok(!r.verdict.issues[0].critical,'ordinary: confirmed on the second snapshot');
 // no Person tick clock at all and old work: progress was NOT proven absent by a deep read -> unknown, never a false stuck
@@ -90,7 +90,7 @@ r=await run({persons:[{status:'due',retry:T(20*MIN)}]});assert.deepEqual([r.pers
  assert.deepEqual(keys(P.evaluatePersonEnrichment(null,NOW_MS)),['person_enrichment_unreadable']);assert.deepEqual(keys(P.evaluatePersonEnrichment({error:true},NOW_MS)),['person_enrichment_unreadable']);
  assert.deepEqual(keys(P.evaluatePersonEnrichment({state:'bogus'},NOW_MS)),['person_enrichment_unreadable'],'an unmapped state is unreadable, never green');}
 // a failed tick read is unknown progress, never "no progress": the facts carry `undefined` and the model reads it as unread
-{const file=world({persons:due(2,9*H)});const env={DB:d1Standin(file,{onQuery:async t=>{if(/FROM catalog_enrichment_tick WHERE state IN/.test(t))throw new Error('D1_ERROR: boom');}})};
+{const file=world({persons:due(2,9*H)});const env={DB:d1Standin(file,{onQuery:async t=>{if(/FROM catalog_enrichment_tick WHERE started_at/.test(t))throw new Error('D1_ERROR: boom');}})};
  const catalog=await readMonitorFacts(env,{now:NOW_MS});assert.equal(catalog.personProgressAt,undefined);
  const v=await judge(env);assert.notEqual(v.person.state,'stuck');}
 
@@ -105,7 +105,7 @@ assert.notEqual(r.person.state,'active','Film units are not Person progress');
  assert.deepEqual(P.evaluateCatalogEnrichment(film,NOW_MS),P.evaluateCatalogEnrichment(filmOnly,NOW_MS),'golden: the Film verdict is byte-identical with and without the Person clock');
  const common={epg:{authority:'d1',publishedRunId:'r',publishedAt:T(-H),runError:false,resourceLimit:false,stage:'complete'},discovery:{error:true},ratings:{error:true},predictions:{error:true},catalogEnrichment:film};
  const without=P.evaluateAll(common,null,NOW_MS,{dailyDue});assert.ok(!without.streams.some(s=>s.stream==='person_enrichment'),'absent facts add no stream');
- const stuck=(await run({persons:due(2,9*H),ticks:[tick(T(-9*H),T(-9*H))]})).person;
+ const stuck=(await run({persons:due(2,9*H),ticks:[tick(T(-7*H),T(-7*H))]})).person;
  const withPerson=P.evaluateAll({...common,personEnrichment:stuck},null,NOW_MS,{dailyDue});
  assert.deepEqual(withPerson.streams.find(s=>s.stream==='catalog_enrichment'),without.streams.find(s=>s.stream==='catalog_enrichment'),'Film stream unchanged');
  assert.ok(withPerson.issues.some(i=>i.key==='person_enrichment_stuck'));
@@ -120,5 +120,18 @@ assert.notEqual(r.person.state,'active','Film units are not Person progress');
  assert.equal(rows(file,tables)[0].n,before,'the Monitor path writes nothing');
  assert.ok(seen.length>0&&seen.every(t=>/^\s*(SELECT|WITH)\b/i.test(t)),'every statement is read-only');
  assert.ok(!seen.some(t=>/GROUP BY part,status|MAX\(updated_at\)|person_portrait_source/.test(t)),'shallow only: no unindexed deep scan');
- assert.ok(seen.filter(t=>/FROM catalog_enrichment_tick WHERE state IN/.test(t)).every(t=>/LIMIT 48/.test(t)),'the tick read is bounded');}
+ assert.ok(seen.filter(t=>/FROM catalog_enrichment_tick WHERE started_at/.test(t)).every(t=>/LIMIT 500/.test(t)&&/started_at>=/.test(t)),'the tick read is bounded');}
+// -- the success clock is a TIME window (8 h), not a tick count: a success 3 h ago stays visible after hundreds of Film-only ticks
+{r=await run({persons:due(2,8*H),ticks:[tick(T(-3*H),T(-3*H)),...Array.from({length:120},(_,i)=>tick(T(-2*H+i*MIN),null))]});
+ assert.equal(r.catalog.personProgressAt,T(-3*H));
+ assert.deepEqual([r.person.state,keys(r.verdict)],['stale',[]],'success 3h ago behind >48 Film-only ticks, work 8h old: no alert');}
+r=await run({persons:due(2,8*H),ticks:[tick(T(-7*H),T(-7*H))]});assert.deepEqual([r.person.state,keys(r.verdict)],['stuck',['person_enrichment_stuck']],'success 7h ago, work 8h old: stuck');
+// a success older than the window is outside it: null clock, old work => progress_unread (documented: the window covers the 6 h stuck threshold plus a margin)
+r=await run({persons:due(2,9*H),ticks:[tick(T(-9*H),T(-9*H))]});assert.equal(r.catalog.personProgressAt,null);assert.deepEqual([r.person.reasonCode,keys(r.verdict)],['progress_unread',['person_enrichment_unreadable']]);
+// a tick left in `started` is excluded (no counts are written until the terminal transition)
+r=await run({persons:due(2,9*H),ticks:[{...tick(T(-10*MIN),T(-10*MIN)),state:'started'}]});assert.equal(r.catalog.personProgressAt,null);
+// the helper is reusable on its own and its plan is the bounded index range
+{const file=world({ticks:[tick(T(-2*H),T(-2*H))]});assert.equal(await readPersonProgressAt({DB:d1Standin(file)},{now:NOW_MS}),T(-2*H));
+ const plan=(await d1Standin(file).prepare("EXPLAIN QUERY PLAN "+PERSON_PROGRESS_SQL).bind(T(-8*H)).all()).results.map(x=>x.detail).join(' ');
+ assert.match(plan,/catalog_enrichment_tick_recent/);assert.match(plan,/started_at>\?/);}
 console.log('person enrichment monitor: ok');
