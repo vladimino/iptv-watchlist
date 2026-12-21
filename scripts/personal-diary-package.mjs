@@ -1,6 +1,7 @@
 // AIR-906 (ADR 0246 G2, Stage B): the OFFLINE package builder. Reads one frozen local bundle (the output of the freeze assembler),
 // plans it, and prints the create-only import package JSON. Reads one file, writes only to stdout, performs no network or
-// database access and never executes an import: running a package is a separate owner-approved L3 operation.
+// database access and never executes an import: running a package is the dormant named operator
+// `scripts/personal-diary-production.mjs --import-apply`, and only under an exact owner L3 GO.
 //   node scripts/personal-diary-package.mjs <bundle.json> --at <ISO instant> [--chunk-statements N] > package.json
 import fs from 'node:fs';
 import {manifestDigest} from '../src/personal-diary-freeze.js';

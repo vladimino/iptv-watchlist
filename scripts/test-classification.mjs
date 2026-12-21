@@ -1029,6 +1029,9 @@ export const FILES={
  "catalog-credits-census.mjs": {
   "suite": "core"
  },
+ "catalog-credits-census-production.mjs": {
+  "suite": "core"
+ },
  "catalog-enrichment-credits-namespace.mjs": {
   "suite": "core"
  },
@@ -1125,6 +1128,9 @@ export const FILES={
   "suite": "core"
  },
  "personal-diary-import.mjs": {
+  "suite": "core"
+ },
+ "personal-diary-production.mjs": {
   "suite": "core"
  },
  "personal-guards.mjs": {
