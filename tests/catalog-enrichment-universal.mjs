@@ -6,7 +6,7 @@
 //  D  O-1b: the three-valued class (all nine combinations), a known pending occurrence is a positive fact, unknown stays live, the stored cohort is not an input
 //  E  `dueFilms`/`earliestWake`/Monitor use the SAME predicate; paused consumes nothing; O-2a addressed selection by film_id behind a larger backlog, and every negative (availability-only, credits-only, backed off, typed blocked, held)
 //  F  the three outcomes of the ADR 0232 occurrence reader (absent, malformed or unreadable = unknown, present) incl. capture off and truncation
-//  G  the real drain loop: universal consumption end to end, flag off = legacy, addressed first and work-conserving afterwards, Person inbox deferred while addressed Watchlist core is due (AIR-815), old Worker acknowledgement without effect found by the catch-up
+//  G  the real drain loop: universal consumption end to end, flag off = legacy, addressed first and work-conserving afterwards, Person inbox deferred while Watchlist first-core is outstanding including backoff (AIR-815), old Worker acknowledgement without effect found by the catch-up
 //  H  the catch-up: keyset pages, un-hold, seed, reopen of a missing part, exit proof, residual restarts, live tail, trigger witness, reactivation, guards
 //  I  rollback and recovery order
 //  J  the usable-core predicate (fixtures a to e of the D0 report, section 5)
@@ -393,6 +393,12 @@ const faulty=(env,pattern)=>({DB:new Proxy(env.DB,{get(target,prop){if(prop==='p
  // addressed: ONLY due unfinished identity or core work; in occurrence order; none of the negatives
  assert.deepEqual(picked.addressed.map(item=>item.filmId),['film:tmdb:300','film:tmdb:301'],'a due core item and a new Film behind its anchor row are addressed by film_id');
  assert.ok(picked.addressed.every(item=>item.personal===true),'a known unsettled occurrence is a positive fact');
+ {
+  const outstanding=await D.outstandingWatchlistCore(w.env,{now:clock(),occurrences});
+  assert.ok(outstanding.some(item=>item.filmId==='film:tmdb:304'),'Person skip still sees a backed-off Watchlist core as outstanding');
+  assert.equal(outstanding.some(item=>item.filmId==='film:tmdb:302'),false,'availability-only pending (usable core already present) is not outstanding');
+  assert.equal(picked.addressed.some(item=>item.filmId==='film:tmdb:304'),false,'the pick still excludes the backed-off Film');
+ }
  // B: terminal core is not readiness. A terminal-but-EMPTY core with another source's core still due stays an obligation; a Film with usable fields and a terminal core earns no precedence for another due core
  {
   const x=world();
@@ -744,6 +750,25 @@ const enriched=file=>rows(file,'SELECT film_id FROM film_metadata ORDER BY updat
   assert.equal(orderP[0],128,'the Watchlist Film is fetched before the Person inbox and before the earlier-due backlog');
   assert.ok(upP.calls.some(url=>/movie\/128/.test(url)),'core is fetched in this Workflow step slice, not starved by Person signals');
   assert.ok(rows(p.file,"SELECT film_id FROM film_metadata WHERE film_id='film:tmdb:128'").length>=1,'usable core is written before Person drain resumes');
+ }
+ // AIR-815 22:30: a Watchlist core with retry_at in the future is not currently addressed, but Person must still stay pending (g1369: personSignals=150 during backoff, then error_backoff, no core).
+ {
+  const b=world();
+  sql(b.file,tmdbFilm(129)+filmRow('film:tmdb:129',{reason:null,retry:FUTURE})+partRow('film:tmdb:129',{retry:FUTURE})+"DELETE FROM enrichment_signal WHERE kind<>'person_admitted';");
+  sql(b.file,`INSERT INTO catalog_enrichment_scope (scope,activated,enabled,revision,updated_at) VALUES ('person',1,1,1,'${T}');`);
+  sql(b.file,[...Array(80)].map((_,i)=>`INSERT INTO person (id,role_id,contract_version,updated_at) VALUES ('person:tmdb_actor/${2200+i}','tmdb_actor/${2200+i}',1,'${T}');`).join(''));
+  const pendingBefore=rows(b.file,"SELECT COUNT(*) AS n FROM enrichment_signal WHERE kind='person_admitted' AND state='pending'")[0].n;
+  assert.ok(pendingBefore>=80,'the Person inbox is armed during backoff');
+  const orderB=[];
+  const upB=upstream({onFilm:id=>{if(!orderB.includes(id))orderB.push(id);}});
+  const handoffB=async()=>({ok:true,present:true,films:[{filmId:'film:tmdb:129',dueAt:'2026-12-05T09:00:00.000Z'}],complete:true,unresolved:0});
+  const tightB={...D.BUDGET,window:3,statements:2500,handoverAt:400,reserve:1000,stepEstimate:150};
+  const firstB=await drain(b,upB,{budget:tightB,maxFilms:1,handoff:handoffB});
+  assert.equal(firstB.counts.personSignals,0,'Person inbox stays pending while Watchlist core is backed off');
+  assert.equal(firstB.counts.personErrors,0,'the Person lane was skipped, not failed, during backoff');
+  assert.equal(firstB.counts.addressed,0,'the pick does not fetch a backed-off Film');
+  assert.equal(upB.calls.filter(url=>/movie\/129/.test(url)).length,0,'core is not fetched while retry_at is in the future');
+  assert.ok(['idle','parked','handover'].includes(firstB.stop),'backoff parks or hands over, it does not donate the slice to Person: '+firstB.stop);
  }
  // the same Person inbox still runs when no Watchlist obligation is due
  {

@@ -180,14 +180,16 @@ export async function relevanceFacts(env,filmIds,{universal=false,occurrences=nu
 // already earned a terminal core with usable fields is READY: a refresh, another source's due core row, credits and localization earn no precedence (the ordinary service still works them), and neither does an occurrence pending solely
 // for availability. Backed-off rows, typed blockers (an identity disagreement, an owner lock) and redirected Films are not
 // addressed either. Ordered by the occurrence's due time, then Film. Bounded by the page. -> [{filmId, personal:true, available:null, addressed:true}]
-export async function addressedFilms(env,{now,occurrences,skip=new Set(),limit=BUDGET.window}){
+// `ignoreRetry`: Person-lane deferral (AIR-815 22:30) still treats a future `retry_at` as an outstanding Watchlist core obligation. The pick keeps `ignoreRetry` off, so a backed-off Film is not fetched.
+export async function addressedFilms(env,{now,occurrences,skip=new Set(),limit=BUDGET.window,ignoreRetry=false}){
  if(occurrences?.state!=='present'||!occurrences.ordered?.length)return [];
  const handle=database(env);
  const ids=occurrences.ordered.map(item=>item.filmId).filter(id=>!skip.has(id));
  if(!ids.length)return [];
  let rows;
  try{
-  rows=await many(handle,`SELECT DISTINCT s.film_id AS film_id FROM catalog_enrichment_state s WHERE s.film_id IN (SELECT value FROM json_each(?)) AND s.held=0 AND COALESCE(s.retry_at,'')<=? AND ((s.part='film' AND s.status='active' AND s.reason='check_anchors') OR (s.part='core' AND s.status IN ('due','deferred_repair') AND NOT ${LOCKED_CORE})) AND NOT ${DISAGREES} AND NOT EXISTS (SELECT 1 FROM film_redirect r WHERE r.from_id=s.film_id)`,[JSON.stringify(ids),now]);
+  const retrySql=ignoreRetry?'':'AND COALESCE(s.retry_at,\'\')<=?';
+  rows=await many(handle,`SELECT DISTINCT s.film_id AS film_id FROM catalog_enrichment_state s WHERE s.film_id IN (SELECT value FROM json_each(?)) AND s.held=0 ${retrySql} AND ((s.part='film' AND s.status='active' AND s.reason='check_anchors') OR (s.part='core' AND s.status IN ('due','deferred_repair') AND NOT ${LOCKED_CORE})) AND NOT ${DISAGREES} AND NOT EXISTS (SELECT 1 FROM film_redirect r WHERE r.from_id=s.film_id)`,ignoreRetry?[JSON.stringify(ids)]:[JSON.stringify(ids),now]);
  }catch{return [];}
  // Readiness is the ONE canonical derivation (ADR 0244 decision 7, `usableCoreReadiness`), evaluated per candidate from indexed facts keyed by `film.id`: a stable alias, the `core` rows across sources and the usable fields. A terminal
  // core row alone is not readiness: terminal-but-empty metadata with another core still due stays an obligation, while a ready Film with only a refresh or another source's due core row earns no precedence. An unreadable fact is unsettled
@@ -248,6 +250,13 @@ export async function addressedFilms(env,{now,occurrences,skip=new Set(),limit=B
   }catch{return [];}
  }
  return occurrences.ordered.filter(item=>due.has(item.filmId)&&!skip.has(item.filmId)).slice(0,limit).map(item=>({filmId:item.filmId,dueSince:item.dueAt??now,personal:true,available:null,addressed:true}));
+}
+// AIR-815 (22:30 Madrid 21 Dec 2026): Person skip must hold while a Watchlist occurrence's FIRST core is outstanding, not only while that core is currently runnable. `#1836` keyed the skip on `addressedFilms` (`retry_at<=now`).
+// After a `processFilm` error the Film is deferred (1/5/15 min); the skip then opened and the Person inbox consumed the 1500-statement slice (`g1369` personSignals=150, addressed=1, error_backoff). A future `retry_at` stays an
+// obligation here; availability-only pending (usable core already present) does not. The pick still uses `addressedFilms` and will not fetch a backed-off row. A listed occurrence with no enrichment row is not treated as outstanding:
+// that would hold Person and the idle proof over every pending ack that is not C1 work (the oversized occurrence walk). -> same shape as addressedFilms.
+export async function outstandingWatchlistCore(env,{now,occurrences,limit=BUDGET.window}){
+ try{return (await addressedFilms(env,{now,occurrences,skip:new Set(),limit,ignoreRetry:true})).map(item=>({...item,missing:false}));}catch{return [];}
 }
 // The occurrence reader is injected (the Worker bundle cannot import the ADR 0232 module here): `registerOccurrenceReader` is called ONCE by the Worker at load, so every caller (the drain, the wake, the safety net) reads
 // the same capability; a drain option overrides it for a test. The reader receives the CALLER'S handle as its second argument, so a read made inside a run is charged to that run's statement accounting.
@@ -405,7 +414,7 @@ export async function deferBlocked(env,{blocked,leaseId,generation,now}){
 }
 // The earliest time a deferred item becomes runnable again, or null: the due time of a parked run.
 // `aiOn`: whether the AI step is configured (an injected runner, or the Worker's own `env.AI` binding by default); an AI retry row is only runnable then.
-export async function earliestWake(env,{now,universal=false,strict=false,aiOn=typeof env?.AI?.run==='function'}){
+export async function earliestWake(env,{now,universal=false,strict=false,aiOn=typeof env?.AI?.run==='function',reader=undefined}){
  // AIR-811: the SAME eligibility as the pick, with the retry reversed: a due row (part or anchor-check) that is not held, not locked, not blocked and not redirected and whose retry is in the future, and a runnable signal that
  // is waiting for its retry. Nothing that can never run is a wake time (a held, locked, disagreeing or `owner_blocked` row, a signal of a merged-away Film or of a disabled scope).
  const justified=justifiedFilms(universal),handle=database(env);
@@ -416,9 +425,16 @@ export async function earliestWake(env,{now,universal=false,strict=false,aiOn=ty
  // an open catch-up that is waiting between passes is a due time too (the parked run wakes for it); an absent table or row is nothing.
  let pass=null;
  if(universal){try{pass=await one(handle,"SELECT next_at AS at FROM catalog_enrichment_catchup WHERE id=1 AND closed_at IS NULL AND next_at IS NOT NULL AND next_at>?",[now]);}catch(error){if(strict)throw error;pass=null;}}
- // the Person lane (AIR-756): a backed-off retry or a recheck of a finished unit; scope off or an absent table is nothing
- let personWake=null;
- try{personWake=await nextPersonWake(env,{now,aiOn});}catch(error){if(strict)throw error;personWake=null;}
+ // the Person lane (AIR-756): a backed-off retry or a recheck of a finished unit; scope off or an absent table is nothing.
+ // AIR-815 22:30: while a Watchlist first-core obligation is outstanding (including backoff), Person is not a wake reason — otherwise park recheck sees Person runnable, cancels the park, and the inbox eats the next slice.
+ let personWake=null,deferPerson=false;
+ if(universal){
+  try{
+   const occurrences=await readAllOccurrences(reader===undefined?registeredReader:reader,{limit:BUDGET.window,source:env});
+   if((await outstandingWatchlistCore(env,{now,occurrences})).length)deferPerson=true;
+  }catch(error){if(strict)throw error;}
+ }
+ try{if(!deferPerson)personWake=await nextPersonWake(env,{now,aiOn});}catch(error){if(strict)throw error;personWake=null;}
  const times=[part?.at,anchor?.at,signal,pass?.at,personWake].filter(Boolean).sort();
  return times[0]??null;
 }
@@ -436,8 +452,13 @@ export async function hasRunnableWork(env,{now,reader=undefined,state=null,aiOn=
   const catchup=await readCatchup(env);
   if(catchup.state==='open'&&(!catchup.nextAt||catchup.nextAt<=now))return true;
  }
- if(await hasPersonRunnable(env,{now,aiOn}))return true; // scope off or a pre-0065 schema reads false inside the store; any other failure makes the proof unknown, as for the Film side
  const occurrences=universal?await readAllOccurrences(reader===undefined?registeredReader:reader,{limit:BUDGET.window,source:env}):null;
+ let outstanding=[];
+ if(universal&&occurrences?.state==='present'){
+  try{outstanding=await outstandingWatchlistCore(env,{now,occurrences});}catch{outstanding=[];}
+ }
+ // Person is not a reason to stay runnable while a Watchlist first-core obligation exists (including backoff); otherwise park recheck cancels a backoff park and the inbox eats the next slice
+ if(!outstanding.length&&await hasPersonRunnable(env,{now,aiOn}))return true; // scope off or a pre-0065 schema reads false inside the store; any other failure makes the proof unknown, as for the Film side
  const due=await dueFilms(env,{now,universal,occurrences});
  // The leased drain always performs the version wake. Only probe it here if it could change the decision.
  return due.live.length+due.background.length+due.addressed.length>0||due.incomplete||repairPending(env);
@@ -457,7 +478,7 @@ export async function idleProof(env,{now,reader=undefined,scheduling=false}){
  }
  try{
   // STRICT: a failed future-retry read is unknown, never "nothing deferred" (the scheduling callers keep their best-effort reads)
-  if(await earliestWake(env,{now,universal:state.enabled,strict:true}))return 'held';
+  if(await earliestWake(env,{now,universal:state.enabled,strict:true,reader}))return 'held';
   return 'idle';
  }catch{return 'unknown';}
 }
@@ -559,17 +580,17 @@ export async function drain(rawEnv,{runId,clock=()=>new Date().toISOString(),too
      }
     }catch{/* the catch-up never blocks ordinary work: it resumes from its durable cursor */}
    }
-   // AIR-815 / ADR 0244 O-2a: probe addressed Watchlist core AFTER Film inbox/catch-up (those writes can seed `check_anchors`) and BEFORE the Person inbox. An enabled Person lane otherwise consumes the Workflow step slice
-   // (`handoverAt` 1500) on Person signals before a new Watchlist Film can fetch core. Person signals stay durable and run on the next iteration that has no addressed Film. Scope off is still ONE read and nothing else;
-   // a lane failure never blocks Film work.
-   let addressedDue=[];
+   // AIR-815 / ADR 0244 O-2a: probe outstanding Watchlist first-core AFTER Film inbox/catch-up and BEFORE the Person inbox. `#1836` used currently-runnable `addressedFilms` (`retry_at<=now`); a deferred Watchlist Film then
+   // opened the Person inbox (`g1369` personSignals=150 during backoff). Person signals stay durable. The pick still uses `addressedFilms` and will not fetch a backed-off row. Scope off is still ONE read; a lane failure never
+   // blocks Film work. In-run skip/addressedSkip do not reopen Person: a failed pick must not donate the rest of the slice to the inbox.
+   let outstanding=[];
    if(universal&&occurrences?.state==='present'){
-    try{addressedDue=await addressedFilms(handle,{now:clock(),occurrences,skip:new Set([...skip,...addressedSkip]),limit:budget.window||BUDGET.window});}catch{addressedDue=[];}
+    try{outstanding=await outstandingWatchlistCore(handle,{now:clock(),occurrences,limit:budget.window||BUDGET.window});}catch{outstanding=[];}
    }
    let personPicks={live:null,background:null},personScope=null;
    try{
     personScope=await personScopeOn(env);
-    if(personScope&&!addressedDue.length){
+    if(personScope&&!outstanding.length){
      initPersonTick(counts); // AIR-981: the proven Person counters exist only in a tick whose lane ran
      const room=()=>counter.statements+budget.reserve<budget.statements&&counter.statements<budget.handoverAt;
      const signals=await consumePersonSignals(env,{scope:personScope,generation,leaseId,now:clock(),canStart:room});
@@ -600,7 +621,7 @@ export async function drain(rawEnv,{runId,clock=()=>new Date().toISOString(),too
     if(consumed||caught)continue; // new work may have become due by the signals just consumed, or by the catch-up page just written
     // progress without a pick is still progress: rows were deferred out of the head, or a stream stopped at its page budget and continues from its cursor; both are bounded by the statement budget, which hands over
     if(cleared>0||due.incomplete||occurrencesMore)continue;
-    const wakeAt=await earliestWake(env,{now:clock(),universal,aiOn:typeof personAi==='function'});
+    const wakeAt=await earliestWake(env,{now:clock(),universal,aiOn:typeof personAi==='function',reader:handoff!==null?handoff:undefined});
     return wakeAt?finish('parked',{wakeAt}):finish('idle');
    }
    if(counts.films>=maxFilms)return finish('handover');
