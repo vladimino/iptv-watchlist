@@ -45,6 +45,9 @@ async function gate(env) {
   return {authority: {mode: schema.mode, generation: schema.generation}};
 }
 
+// AIR-982 S4: the same gate for the Admin Person search and detail routes ({authority:{mode,generation}}; throws the typed `canonical_person_schema` / `film_person_held`). The reader reports the mode; the ROUTE branches on it.
+export const readPersonGate = env => gate(env);
+
 // Resolves a requested id to the Person that holds it now, with its member record ids (the membership the cursors are bound to). {found:false} when no record belongs to it.
 async function locate(db, env, requested) {
   const resolved = await resolvePersonId(env, requested);
