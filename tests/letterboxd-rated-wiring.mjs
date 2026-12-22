@@ -119,6 +119,18 @@ const claimsOf = (file, filmId) => rows(file, "SELECT scheme,value,trusted,confl
   assert.ok(out.rating && (out.rating.watched !== undefined || Object.keys(out.rating).length > 0), 'rating tail ran: ' + JSON.stringify(out.rating));
 }
 
+// ===== 1b. ADR 0276 (AIR-815): a movie page with no year, export with no year, TMDB release_date "" -> admitted by the step =====
+{
+  const file = fresh(), env = world(file);
+  setDocD1(file, KEY, candidateDoc('wr0y', 'Wired Unreleased', null));
+  add('wr0y', 'wired-unreleased', '910100', 'Wired Unreleased', 2001, pageHtml('wr0y', 'wired-unreleased', '910100', 'Wired Unreleased', 2001).replace('Wired Unreleased (2001)', 'Wired Unreleased').replace(/<script type="application\/ld\+json">[\s\S]*?<\/script>/, '<script type="application/ld+json">{"@type":"Movie","name":"Wired Unreleased"}</script>'));
+  movies.set('910100', JSON.stringify({id: 910100, title: 'Wired Unreleased', original_title: 'Wired Unreleased', release_date: '', status: 'Planned'}));
+  const out = await Candidates.identityStep(env, {sha: SHA, fetchImpl});
+  assert.equal(out.verified, true, JSON.stringify(out));
+  assert.deepEqual(rows(file, "SELECT film_id,year FROM film_rated_admission WHERE source_code='wr0y'"), [{film_id: 'film:tmdb:910100', year: null}]);
+  assert.deepEqual([getDocD1(file, KEY).candidates.wr0y.state], ['verified']);
+}
+
 // ===== 2. lost reply: unified commit landed, process dies before the rating tail -> read-first predicate finishes, no fetch =====
 {
   const file = fresh(), env = world(file);

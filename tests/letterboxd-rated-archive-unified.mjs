@@ -167,6 +167,21 @@ const admit=(env,over={},options=fenced)=>admitRatedArchiveUnified(env,{item:ite
  assert.equal(snapshot(f.file),before,'replay writes nothing: one Film, two claims, two receipts, one evidence row');
 }
 
+// ===== 4b. ADR 0276 (AIR-815): a movie page without a year (the real page minus its years) admits with the year unknown; two years stay refused =====
+{
+ const strip=html=>html.replace(/(<meta[^>]*property="og:title"[^>]*content="[^"]*?) \(\d{4}\)"/,'$1"').replace(/"releasedEvent"\s*:\s*\[[\s\S]*?\],?/,'').replace(/,(\s*})/g,'$1');
+ const bare=strip(REAL);
+ const check=checkOf({fetched:{html:bare,landing:LANDING},detail:{detail:{...DETAIL,release_date:''}}});
+ const verdict=await classify(itemOf(),check);
+ assert.deepEqual([verdict.state,verdict.year,verdict.tmdb],['verified',null,'10750'],JSON.stringify(verdict));
+ assert.equal((await classify(itemOf(),checkOf({fetched:{html:bare,landing:LANDING},detail:{detail:{...DETAIL,title:'Other',original_title:'Other'}}}))).reason,'detail_title_mismatch');
+ assert.notEqual((await classify()).proofDigest,verdict.proofDigest);
+ const f=fresh();
+ const out=await admit(f.env,{check});
+ assert.deepEqual([out.outcome,out.id],['admitted',FID],JSON.stringify(out));
+ assert.deepEqual(rows(f.file,'SELECT year FROM film_rated_admission'),[{year:null}]);
+}
+
 // ===== 5. existing owners of any id spelling are reused, by either claim =====
 {
  const f=fresh();seedFilm(f.file,'film:slug-matrix',[['tmdb','10750']],{identity:'tmdb:10750'});

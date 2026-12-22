@@ -117,11 +117,9 @@ assert.equal(validatedRetryExpected({candidates: retryRows}, ['103U'], {}).ok, f
     const out = check(['900001'], ['movie'], detail);
     assert.deepEqual([out.state, out.outcome, out.retryClass, out.admits], [state, outcome, 'definite', false], label);
   }
-  // the movie path's page evidence is mandatory: a non-empty title and exactly one page year, no caller fallback, refused before TMDB is asked (the live `verifyPage` reasons)
+  // the movie path's page evidence is mandatory: a non-empty title and no contradicting years (ADR 0276), no caller fallback, refused before TMDB is asked (the live `verifyPage` reasons)
   for (const [label, evidence, outcome] of [
-    ['no year', {...evidenceOf(['900001'], ['movie']), years: []}, 'page_year_missing'],
     ['two years', {...evidenceOf(['900001'], ['movie']), years: [2020, 2021]}, 'page_year_inconsistent'],
-    ['years absent', {...evidenceOf(['900001'], ['movie']), years: undefined}, 'page_year_missing'],
     ['no title', {...evidenceOf(['900001'], ['movie']), title: null}, 'title_missing'],
     ['empty title', {...evidenceOf(['900001'], ['movie']), title: ''}, 'title_missing'],
   ]) {
@@ -129,6 +127,16 @@ assert.equal(validatedRetryExpected({candidates: retryRows}, ['103U'], {}).ok, f
       const out = tmdbCheckState({fetched: {html: markup(['900001'], ['movie'])}, evidence, detail, title: 'Invented Alpha', year: 2001});
       assert.deepEqual([out.state, out.outcome, out.retryClass, out.admits], ['page_refused', outcome, 'definite', false], label + ': a caller fallback never makes it admit');
     }
+  }
+  // ADR 0276: a movie page without a year admits on an agreeing title; the TMDB release year is not compared. A TV page still needs its year.
+  for (const years of [[], undefined]) {
+    const evidence = {...evidenceOf(['900001'], ['movie']), years};
+    const fetched = {html: markup(['900001'], ['movie'])};
+    assert.equal(tmdbCheckState({fetched, evidence}).state, 'page_movie');
+    for (const release_date of ['', '2031-01-01']) assert.equal(tmdbCheckState({fetched, evidence, detail: {detail: {...movie, release_date}}}).state, 'tmdb_movie');
+    assert.equal(tmdbCheckState({fetched, evidence, detail: {detail: {...movie, title: 'Other', original_title: 'Other'}}}).outcome, 'detail_title_mismatch');
+    const tv = tmdbCheckState({fetched: {html: markup(['900001'], ['tv'])}, evidence: {...evidenceOf(['900001'], ['tv']), years}});
+    assert.deepEqual([tv.state, tv.outcome, tv.admits], ['page_refused', 'page_year_missing', false]);
   }
   // the transport answers of TMDB keep their established class and their cooldown information
   for (const [label, detail, outcome, extra] of [

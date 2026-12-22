@@ -27,7 +27,7 @@
 // named by the checker's closed classifier. `ctx` is S2's hold attempt ({requestId, attempt}), used only to bind a typed
 // refusal row to THIS hold's own attempt. No verdict is trusted from the caller: `classifyWatchlistCheck` re-proves the
 // check from the raw answers with the existing typed composition (`tmdbCheckState`: complete page, exactly one movie id
-// of type `movie`, page title and exactly one page year, an agreeing TMDB movie document) plus this slice's own-reference
+// of type `movie`, page title and no contradicting page years (a movie page may show none, ADR 0276), an agreeing TMDB movie document) plus this slice's own-reference
 // ties over EVERY present observation (legacy and real-markup alike): the landing is the item slug's page; a present
 // shortlink, page code field, canonical path or `og:url` that disagrees, conflicts or cannot be read refuses; when the
 // page names no code of its own, the captured follow's explicit code is the only tie and it must name this item
@@ -154,7 +154,7 @@ export async function classifyWatchlistCheck(item,check,{tools,now}={}){
   try{evidence=pageEvidence(fetched.html,landing,tools);}
   catch{evidence=null;}
  }
- // The one typed composition of the accepted check: complete page, exactly one movie id, title + exactly one year, and
+ // The one typed composition of the accepted check: complete page, exactly one movie id, title + at most one year (ADR 0276), and
  // an agreeing TMDB movie document — the same states the live Watchlist check composes.
  const seen=tmdbCheckState({fetched,evidence,detail:check.detail});
  const until=untilOf(seen,fetched,check.detail);
@@ -194,10 +194,11 @@ export async function classifyWatchlistCheck(item,check,{tools,now}={}){
  if(typeof observedAt!=='string'||!Number.isFinite(Date.parse(observedAt)))return unresolved('invalid_observation_time');
  // The one common attach root, computed here from the raw answers — never a caller-supplied digest, never a legacy
  // fallback. The legacy page-check digest of the same check is kept as route lineage only (below).
- const root=await attachRoot({lid:source.lid,slug:source.slug,path:evidence.path,tmdb,title:evidence.title,year:evidence.years[0],finalUrl:String(fetched.landing?.href??fetched.landing),detail:check.detail?.detail,scheme});
+ const year=evidence.years[0]??null;
+ const root=await attachRoot({lid:source.lid,slug:source.slug,path:evidence.path,tmdb,title:evidence.title,year,finalUrl:String(fetched.landing?.href??fetched.landing),detail:check.detail?.detail,scheme});
  if(!root)return unresolved('proof_root_unavailable',{tmdb});
- const legacyDigest=await sha256Hex({lid:source.lid,slug:source.slug,path:evidence.path,tmdb,title:evidence.title,year:evidence.years[0],source:'letterboxd_diary_page'});
- return {state:'verified',tmdb,scheme,lid:source.lid,slug:source.slug,title:evidence.title,year:evidence.years[0],path:evidence.path,proofDigest:root.root,legacyDigest,observedAt};
+ const legacyDigest=await sha256Hex({lid:source.lid,slug:source.slug,path:evidence.path,tmdb,title:evidence.title,year,source:'letterboxd_diary_page'});
+ return {state:'verified',tmdb,scheme,lid:source.lid,slug:source.slug,title:evidence.title,year,path:evidence.path,proofDigest:root.root,legacyDigest,observedAt};
 }
 
 // The positive page check of a verified Watchlist relation: exactly the `same_work(letterboxd_lid, tmdb_movie)` row S2's

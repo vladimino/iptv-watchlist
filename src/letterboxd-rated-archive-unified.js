@@ -31,7 +31,7 @@
 //   - the item names its own code (the archive candidate's boxd.it code) and its archive digest; the digest
 //     is the evidence row's source scope, so archive provenance survives the admission;
 //   - the follow answer is a complete film page naming exactly one TMDB movie id of type `movie`, with a
-//     page title and exactly one page year (the existing typed check states of the rated-admission domain);
+//     page title and no contradicting page years, a movie page may show none (ADR 0276; the existing typed check states of the rated-admission domain);
 //   - every code AND path the page itself names agrees with this item and its landing, and present-but-
 //     unreadable evidence refuses (the parser distinguishes a present invalid or conflicting field from
 //     absence; this proof keeps that distinction): a present shortlink or page code field naming another
@@ -154,12 +154,13 @@ export async function classifyRatedArchiveCheck(item,check,{tools,now}={}){
  const observedAt=check.observedAt??clockOf(now)();
  if(typeof observedAt!=='string'||!Number.isFinite(Date.parse(observedAt)))return {state:'refused',reason:'invalid_observation_time',retryClass:'transport'};
  const slug=String(evidence.path||'').replace(/^\/film\/|\/$/g,'');
- const root=await attachRoot({lid:item.code,slug,path:evidence.path,tmdb,title:evidence.title,year:evidence.years[0],finalUrl:String(fetched.landing?.href??fetched.landing),detail:check.detail?.detail,scheme});
+ const year=evidence.years[0]??null;
+ const root=await attachRoot({lid:item.code,slug,path:evidence.path,tmdb,title:evidence.title,year,finalUrl:String(fetched.landing?.href??fetched.landing),detail:check.detail?.detail,scheme});
  if(!root)return bad('proof_root_unavailable',{tmdb});
  // The live step's legacy digest of the same check, kept as route provenance on the evidence row only
  // (replay compatibility with rows the old writer recorded; the root above is the proof).
- const legacyDigest=await sha256Hex({code:item.code,path:evidence.path,tmdb,title:evidence.title,year:evidence.years[0],source:'letterboxd_rated_archive_page'});
- return {state:'verified',code:item.code,archiveSha256:item.archiveSha256,tmdb,scheme,title:evidence.title,year:evidence.years[0],path:evidence.path,slug,proofDigest:root.root,legacyDigest,observedAt};
+ const legacyDigest=await sha256Hex({code:item.code,path:evidence.path,tmdb,title:evidence.title,year,source:'letterboxd_rated_archive_page'});
+ return {state:'verified',code:item.code,archiveSha256:item.archiveSha256,tmdb,scheme,title:evidence.title,year,path:evidence.path,slug,proofDigest:root.root,legacyDigest,observedAt};
 }
 
 // The root this check records under: the ONE common attach root, unless a legacy row of the same source

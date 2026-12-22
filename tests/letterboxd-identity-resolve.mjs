@@ -50,6 +50,9 @@ const films=[
  ['Zq20','unmatched','No Year Export',null,null,{title:'No Year Export',year:2020,tmdb:'900020'}],
  ['Zq21','unmatched','Mixed Years',2021,null,{title:'Mixed Years',year:2021,ogYear:2021,ldYear:2022,tmdb:'900021'}],
  ['Zq22','unmatched','Wrong Canonical',2022,null,{title:'Wrong Canonical',year:2022,tmdb:'900022',canonical:'another-film'}],
+ // ADR 0276: a page without a year, with and without an export year
+ ['Zq23','unmatched','Unreleased Sequel',null,null,{title:'Unreleased Sequel',tmdb:'900023'}],
+ ['Zq24','unmatched','Announced Since',2024,null,{title:'Announced Since',tmdb:'900024'}],
 ];
 const slugOf=code=>'invented-'+code.toLowerCase();
 const ledgerRows=[
@@ -169,9 +172,10 @@ expect('Zq19','owner_review',['not_found']);
 expect('Zq20','owner_review',['export_year_missing']);
 expect('Zq21','owner_review',['page_year_inconsistent']);
 expect('Zq22','conflict',['canonical_mismatch']);
+expect('Zq23','accepted',[]);expect('Zq24','accepted',[]);
 assert.ok(!rows.has('Zq14')&&!rows.has('Zq00')&&!rows.has('../x'));
 for(const row of rows.values())if(row.decision!=='accepted')assert.equal(row.tmdbId,null);
-assert.equal(report.final,true);assert.equal(report.byDecision.accepted,1);
+assert.equal(report.final,true);assert.equal(report.byDecision.accepted,3);
 assert.equal(report.byGroup.candidate.accepted,1);
 // Rate and concurrency: one request at a time, request starts at least a second apart, every hop counted.
 assert.equal(net.maxInflight,1);

@@ -43,7 +43,8 @@ export async function attachRoot({lid, slug, path, tmdb, title, year, finalUrl, 
   if (scheme !== 'tmdb' && scheme !== 'tmdb_tv') return null;
   if (path !== '/film/' + slug + '/') return null;
   if (typeof title !== 'string' || !title.trim() || title !== title.trim()) return null;
-  if (!Number.isInteger(year) || year < 1800 || year > 2200) return null;
+  // ADR 0276: `null` is the unknown year of a movie page that shows none; it is hashed as `null`, so no root of a yeared page changes. A TV proof keeps its year.
+  if (!(year === null && scheme === 'tmdb') && (!Number.isInteger(year) || year < 1800 || year > 2200)) return null;
   const source = normalizeFilmUrl(finalUrl);
   if (!source || source !== 'https://letterboxd.com' + path) return null;
   if (String(detail?.id) !== String(tmdb)) return null;

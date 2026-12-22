@@ -349,18 +349,19 @@ function detailTvState(result, tmdbId, title, year) {
 }
 
 // The one composition of a check: the final state is admitting (`tmdb_movie` or, for a Letterboxd-first TV proof, `tmdb_tv_verified`) only when the page names one TMDB id of that kind, the page carries the evidence the existing path requires, AND the TMDB document for that id
-// agrees. The path's page evidence is the one `LetterboxdDiaryIdentity.verifyPage` already demands: a non-empty title and exactly one page year (`title_missing`, `page_year_inconsistent`, `page_year_missing`, the
-// existing reasons, `definite`). Only a lid-only admission may omit the year (ADR 0217 decision 2), and that is not this function. There is no caller fallback: a title or year the page did not show is never evidence of
+// agrees. The path's page evidence is the one `LetterboxdDiaryIdentity.verifyPage` already demands: a non-empty title and no contradicting page years (`title_missing`, `page_year_inconsistent`, `definite`). A movie page
+// may show no year (ADR 0276; a lid-only admission may too, ADR 0217 decision 2); a TV page still needs exactly one (`page_year_missing`). There is no caller fallback: a title or year the page did not show is never evidence of
 // agreement. Such a page is `page_refused` before TMDB is asked, as in the live check; while the document has not been fetched (`detail` undefined) a page that passes is the non-admitting `page_movie` or `page_tv`.
 export function tmdbCheckState({fetched, evidence, detail}) {
   const page = pageTmdbObservation(fetched, evidence);
   if (page.state !== 'page_movie' && page.state !== 'page_tv') return page;
   const years = Array.isArray(evidence.years) ? evidence.years : [];
-  const refusal = !evidence.title ? 'title_missing' : years.length !== 1 ? (years.length ? 'page_year_inconsistent' : 'page_year_missing') : null;
+  // ADR 0276: a MOVIE page may show no year (an unreleased film); the year then stays unknown and the TMDB document must still agree on the title. A TV page keeps the one-year demand.
+  const refusal = !evidence.title ? 'title_missing' : years.length > 1 ? 'page_year_inconsistent' : !years.length && page.state === 'page_tv' ? 'page_year_missing' : null;
   if (refusal) return {state: 'page_refused', outcome: refusal, retryClass: 'definite', admits: false, tmdbId: page.tmdbId, scheme: page.scheme};
   if (detail === undefined) return page;
-  if (page.state === 'page_tv') return {...detailTvState(detail, page.tmdbId, evidence.title, years[0]), tmdbId: page.tmdbId, scheme: 'tmdb_tv'};
-  return {...detailTmdbState(detail, page.tmdbId, evidence.title, years[0]), tmdbId: page.tmdbId, scheme: 'tmdb'};
+  if (page.state === 'page_tv') return {...detailTvState(detail, page.tmdbId, evidence.title, years[0] ?? null), tmdbId: page.tmdbId, scheme: 'tmdb_tv'};
+  return {...detailTmdbState(detail, page.tmdbId, evidence.title, years[0] ?? null), tmdbId: page.tmdbId, scheme: 'tmdb'};
 }
 
 // The Film id is the verified movie id. No watchlist field is stored.
