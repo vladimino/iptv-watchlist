@@ -12,7 +12,7 @@ sqlite(file, "INSERT INTO film_redirect (from_id,to_film_id,at) VALUES ('film:ol
 for (const domain of ['src/domain/film-person.js', 'src/domain/film-title-review.js']) vm.runInContext(fs.readFileSync(domain, 'utf8'), adminContext);
 const route = vm.runInContext('adminReadRoute', adminContext);
 const read = fs => fs;
-const client = ['src/admin/client.js', 'src/admin/film-title-client.js', 'src/admin/film-metadata-client.js'].map(f => fs.readFileSync(f, 'utf8')).join('\n');
+const client = ['src/admin/client.js', 'src/admin/film-title-client.js', 'src/admin/film-metadata-client.js', 'src/admin/person-client.js', 'src/admin/person-view.js'].map(f => fs.readFileSync(f, 'utf8')).join('\n');
 const page = fs.readFileSync('public/return-home.js', 'utf8') + '\n' + fs.readFileSync('public/admin.js', 'utf8').replace(/\nstartAdmin\(\);\s*$/, '\n');
 
 const loose = () => new Proxy(function () {}, {get: (t, key) => (key === 'hidden' || key === 'disabled' ? false : key === 'classList' ? {add() {}, remove() {}, toggle() {}, contains: () => false} : key === 'style' ? {} : key === 'dataset' ? {} : key === 'textContent' || key === 'value' || key === 'innerHTML' ? '' : () => null), set: () => true, apply: () => null});

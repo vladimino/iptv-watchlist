@@ -12,7 +12,7 @@ const rows = real.body.items.filter(item => item.kind !== 'identity');
 assert.ok(rows.length >= 3, 'the fixture corpus supplies real Film rows');
 const env = (items, next) => ({contract: 'film-search/1', items, next: next || null, unavailable: [], workBound: false, indexLag: null, work: {}});
 
-const client = fs.readFileSync('src/admin/client.js', 'utf8');
+const client = ['src/admin/client.js', 'src/admin/person-client.js', 'src/admin/person-view.js'].map(f => fs.readFileSync(f, 'utf8')).join('\n');
 const page = fs.readFileSync('public/return-home.js', 'utf8') + '\n' + fs.readFileSync('public/admin.js', 'utf8').replace(/\nstartAdmin\(\);\s*$/, '\n');
 assert.notEqual(page.trim().slice(-12), 'startAdmin();', 'the page start is not run by the test');
 

@@ -8,6 +8,7 @@
 **Supersedes:** None. It amends ADR 0236 decision 1 narrowly (decision 7) and no other Accepted record.  
 **Superseded by:** None
 **Amends:** [ADR 0236](0236-canonical-person-lifecycle-and-person-enrichment.md) decision 1, narrowly (decision 7): a merged-away Person id may return only through the exact undo of that merge
+**Extended by ADR 0271:** [ADR 0271](0271-person-catalog-public-read-contract-and-person-pages.md) (Accepted 2026-12-22) adds the public Person catalog and page that this record keeps out of its scope
 
 ## Context
 
@@ -233,7 +234,7 @@ Concepts B, C and D of the Concept Review table above, evaluated in the AIR-982 
 ## Evidence
 
 - **Original decision:** Product Owner direction relayed in the AIR-982 coordination session on 2026-12-21 (Concept A; merge in scope; undo as exact reversal); the Controller records the final ADR decision on the PR.
-- **Implementation:** S4 (AIR-982) delivers the shared `person-search/1` reader, `admin-person-detail/1`, `admin-person-filmography/1` and their Admin routes over a narrow index seam aligned with S1 (`src/person-search-index-access.js`); the seam uses the S1 staged schema. Evidence: [AIR-982 S4](../evidence/air-982-s4-admin-person-search-2026-12-21.md). S5 UI and S6 owner editor are not delivered.
+- **Implementation:** S4 (AIR-982) delivers the shared `person-search/1` reader, `admin-person-detail/1`, `admin-person-filmography/1` and their Admin routes over a narrow index seam aligned with S1 (`src/person-search-index-access.js`); the seam uses the S1 staged schema. Evidence: [AIR-982 S4](../evidence/air-982-s4-admin-person-search-2026-12-21.md). S5 (AIR-982) delivers the read-only Admin Person UI over those routes ([evidence](../evidence/air-982-s5-admin-person-ui-2026-12-22.md)). S6 owner editor is not delivered.
 - **Dated verification:** code read at `main` `4febb5ed` (`src/canonical-person-reader.js`, `src/canonical-person-state.js`, `src/canonical-person-owner*.js`, `src/admin/read.js`, `src/admin/person-name-route.js`, migration 0058); the concept brief of AIR-982. No production state read.
 - **Uncertainty:** live `canonical_person_authority.mode`, the Person Enrichment scope and the writer route state were not read; the catalog size and name skew of Persons are not measured; the unit-size caps are provisional and the 8 897-row maximum unit against the actual D1 batch limits is unproven; whether one fenced statement can carry the owner alias safely is to be proven in S6a.
 
