@@ -7,7 +7,7 @@ import {sqliteSync} from './sqlite-session.mjs';
 import {d1Standin} from './d1-standin.mjs';
 import * as P from '../src/domain/monitor-policy.js';
 import {dailyDue} from '../src/domain/orchestration-policy.js';
-import {readMonitorFacts} from '../src/catalog-enrichment-store.js';
+import {readMonitorFacts,totalStopSql,justifiedFilms} from '../src/catalog-enrichment-store.js';
 import {drain} from '../src/catalog-enrichment-drain.js';
 
 const MIN=60000,HOUR=3600000;
@@ -110,8 +110,8 @@ const base=(over={})=>({configured:true,control:{state:'active',generation:3},en
  assert.deepEqual(await readMonitorFacts(env,{now:NOW}),{configured:false,reason:'no_control'});
  const T0=ago(HOUR),T=ago(HOUR);
  sql(file,`INSERT INTO film (id,contract_version,canonical_identity,original_title,updated_at) VALUES ('film:a',2,NULL,'A','${T}'),('film:b',2,NULL,'B','${T}'),('film:c',2,NULL,'C','${T}');
-  INSERT INTO catalog_enrichment_control (id,state,generation,revision,updated_at,updated_by) VALUES (1,'inactive',0,1,'${T}','owner');UPDATE catalog_enrichment_control SET state='active',generation=1,revision=2;
-  INSERT INTO catalog_enrichment_scope (scope,activated,enabled,revision,updated_at) VALUES ('rated',1,1,1,'${T}');
+  INSERT INTO catalog_enrichment_control (id,state,generation,revision,updated_at,updated_by) VALUES (1,'inactive',0,1,'${ago(9*HOUR)}','owner');UPDATE catalog_enrichment_control SET state='active',generation=1,revision=2;
+  INSERT INTO catalog_enrichment_scope (scope,activated,enabled,revision,updated_at) VALUES ('rated',1,1,1,'${ago(9*HOUR)}');
   INSERT INTO catalog_enrichment_member VALUES ('film:a','rated','${T}','k1'),('film:b','rated','${T}','k2'),('film:c','rated','${T}','k3');
   INSERT INTO catalog_enrichment_state (film_id,part,source,slot,status,due_since,pending_since,retry_at,updated_at) VALUES
    ('film:a','core','tmdb',0,'due','${ago(3*HOUR)}','${ago(26*HOUR)}',NULL,'${T}'),
@@ -162,30 +162,43 @@ const base=(over={})=>({configured:true,control:{state:'active',generation:3},en
  let runs=0;
  const hour=async(w,h,failing)=>{let k=0;const at=T0+h*HOUR;await drain(w.env,{runId:'mon-'+(runs++),clock:()=>new Date(at+(k++)).toISOString(),tools:{},fetchImpl:async url=>answer(url,failing)});};
  const judge=async(w,h)=>P.evaluateCatalogEnrichment(await readMonitorFacts(w.env,{now:T0+h*HOUR+10*MIN}),T0+h*HOUR+10*MIN);
+ const films=n=>Array.from({length:n},(_,i)=>100+i);
  for(const status of [503,401]){
-  const w=world([100,101,102]);
+  const w=world(films(12));
   for(let h=0;h<=72;h++){
    await hour(w,h,()=>status);
    if(h===2)assert.deepEqual(keys(await judge(w,h)),[],status+': not yet a day');
    if([26,48,72].includes(h)){
-    const judged=await judge(w,h),facts=await readMonitorFacts(w.env,{now:T0+h*HOUR+10*MIN});
-    assert.deepEqual([facts.due.films,facts.progressAt,keys(judged),judged.state],[0,null,['catalog_enrichment_no_progress'],'degraded'],status+' at '+h+' h: nothing is due and it still alerts');
+    const facts=await readMonitorFacts(w.env,{now:T0+h*HOUR+10*MIN}),judged=await judge(w,h);
+    assert.deepEqual([facts.due.films,facts.progressAt,facts.totalStop,keys(judged),judged.state],[0,null,{films:12},['catalog_enrichment_no_progress'],'degraded'],status+' at '+h+' h: nothing is due and it still alerts');
+    assert.equal(judged.issues[0].message,'Catalog Enrichment committed nothing in the last 24 h and 12 Film(s) have unfinished failed work','no age is claimed for any failure');
    }
   }
+  // Person commits are committed work: the newest tick holds only Person units
+  const newest="(SELECT tick_id FROM catalog_enrichment_tick ORDER BY started_at DESC LIMIT 1)";
+  sql(w.file,`UPDATE catalog_enrichment_tick SET counts_json=json_set(counts_json,'$.personUnits',500) WHERE tick_id=${newest}`);
+  assert.deepEqual(keys(await judge(w,72)),[],'Person commits: not a total stop');
+  sql(w.file,`UPDATE catalog_enrichment_tick SET counts_json=json_set(counts_json,'$.personUnits',0) WHERE tick_id=${newest}`);
+  // a pause is silent, and a resume restarts the day
   sql(w.file,"UPDATE catalog_enrichment_control SET state='paused',generation=generation+1,revision=revision+1");
   assert.deepEqual(keys(await judge(w,72)),[],'paused is silent');
+  sql(w.file,`UPDATE catalog_enrichment_control SET state='active',generation=generation+1,revision=revision+1,updated_at='${new Date(T0+100*HOUR).toISOString()}'`);
+  assert.deepEqual(keys(await judge(w,101)),[],'resumed after a long pause, before any commit: silent');
+  assert.deepEqual(keys(await judge(w,104)),['catalog_enrichment_no_progress'],'due work still uncommitted past the producer window after the resume');
+  assert.deepEqual(keys(await judge(w,125)),['catalog_enrichment_no_progress'],'a day after the resume with still nothing committed');
+  assert.equal((await readMonitorFacts(w.env,{now:T0+125*HOUR+10*MIN})).totalStop.films,12);
  }
- // one Film keeps failing while others commit: silent. Once the catalogue goes idle for a day it alerts, a stated limit of the rule.
- const w=world([100,101,102]),one=id=>id===102?503:null;
- const late=103;
- sql(w.file,`INSERT INTO film (id,contract_version,canonical_identity,original_title,updated_at) VALUES ('film:tmdb:${late}',2,NULL,'late','${T}');INSERT INTO film_external_id VALUES ('film:tmdb:${late}','tmdb','${late}',1,0,NULL);DELETE FROM enrichment_signal WHERE subject='tmdb:${late}';`);
- for(let h=0;h<=20;h++)await hour(w,h,one);
- sql(w.file,`INSERT INTO enrichment_signal (kind,subject,source,part,version,state,armed_at) VALUES ('admitted','tmdb:${late}','rated','',1,'pending','${new Date(T0+21*HOUR).toISOString()}')`);
- for(let h=21;h<=30;h++)await hour(w,h,one);
- assert.deepEqual(keys(await judge(w,30)),[],'another Film committed within the window: one failing Film is silent');
- for(let h=31;h<=50;h++)await hour(w,h,one);
- assert.deepEqual(keys(await judge(w,50)),['catalog_enrichment_no_progress'],'an idle catalogue with a stubborn item alerts after a day without a commit');
- sql(w.file,`UPDATE catalog_enrichment_tick SET counts_json=json_set(counts_json,'$.units',1) WHERE tick_id=(SELECT tick_id FROM catalog_enrichment_tick ORDER BY started_at DESC LIMIT 1)`);
- assert.deepEqual(keys(await judge(w,50)),[],'any commit inside the window silences it');
+ // the Films bound: one stubborn item (or nine) on an idle catalogue is silent, ten are a stop
+ for(const [n,expected] of [[1,[]],[9,[]],[10,['catalog_enrichment_no_progress']]]){
+  const w=world(films(n));
+  for(let h=0;h<=30;h++)await hour(w,h,()=>503);
+  assert.deepEqual(keys(await judge(w,30)),expected,n+' failing Film(s)');
+ }
+ // the failed-work SELECT reads the two partial indexes, never the whole state table
+ for(const universal of [false,true]){
+  const plan=sqliteSync([migrated()],{input:'EXPLAIN QUERY PLAN '+totalStopSql(' AND '+justifiedFilms(universal))+';',encoding:'utf8'}).stdout;
+  assert.match(plan,/(SCAN|SEARCH) s USING (COVERING )?INDEX catalog_enrichment_state_runnable/,plan);
+  assert.match(plan,/(SCAN|SEARCH) s USING (COVERING )?INDEX catalog_enrichment_state_anchor/,plan);
+ }
 }
 console.log('catalog enrichment monitor: ok');

@@ -30,7 +30,7 @@ export const THRESHOLDS = Object.freeze({
   switchStuckMs: 2 * HOUR,            // a mode switch that stays open
   producerNoProgressMs: 2 * HOUR,     // AIR-572: the canonical Producer has no DURABLE progress for this long after publication or its last progress
   enrichmentRunAbandonedMs: 10 * MIN, // ADR 0219: a run whose record and lease are both older than TWICE the five-minute drainer lease TTL is abandoned (derived from the lease, not an alert gate of its own)
-  enrichmentTotalStopMs: 24 * HOUR,   // ADR 0211 Addendum 1: attempted work older than this with no committed Catalog Enrichment unit for as long is a total stop
+  enrichmentTotalStopFilms: 10,       // ADR 0211 Addendum 1: a total stop (no unit of either lane for 24 h, the reader's window) needs at least this many Films with unfinished failed work
   producerClockFreshMs: 90 * MIN,     // AIR-593: a reader trusts the Monitor's stored Producer clock for this long (hourly tick + slack); must stay below producerNoProgressMs
 });
 export const ALERT_POLICY = Object.freeze({
@@ -581,13 +581,14 @@ export function evaluateCatalogEnrichment(facts, now) {
   const owed = typed.due + ownedExtra;
   const ages = [time(facts.due?.oldestDueSince), time(facts.work?.oldestAt), ownedExtra > 0 && typed.due === 0 ? time(facts.run?.at) : null].filter(value => value !== null);
   const oldest = ages.length ? Math.min(...ages) : null, progress = time(facts.progressAt);
-  // A total stop with every retry in the future leaves nothing due, so it is judged from the attempted, unfinished work too (ADR 0211 Addendum 1).
-  const failingSince = time(facts.unfinished?.since);
-  const totalStop = (facts.unfinished?.films ?? 0) > 0 && failingSince !== null && now - failingSince > THRESHOLDS.enrichmentTotalStopMs && (progress === null || now - progress > THRESHOLDS.enrichmentTotalStopMs);
-  if (owed > 0 && oldest !== null && now - oldest > THRESHOLDS.producerNoProgressMs && (progress === null || now - progress > THRESHOLDS.producerNoProgressMs)) {
+  // A total stop with every retry in the future leaves nothing due, so it is judged from the failed work too (ADR 0211 Addendum 1). A control change (a resume) restarts the day.
+  const controlAt = time(facts.controlAt);
+  const totalStop = (facts.totalStop?.films ?? 0) >= THRESHOLDS.enrichmentTotalStopFilms && (controlAt === null || now - controlAt > 24 * HOUR);
+  const resumed = controlAt !== null && now - controlAt <= THRESHOLDS.producerNoProgressMs; // work that waited through a pause is not overdue before the drainer had a window to run
+  if (!resumed && owed > 0 && oldest !== null && now - oldest > THRESHOLDS.producerNoProgressMs && (progress === null || now - progress > THRESHOLDS.producerNoProgressMs)) {
     issues.push(issue('catalog_enrichment_no_progress', 'degraded', 'catalog_enrichment', (typed.due > 0 ? typed.due + ' Film(s) have' : 'Runnable work (' + ownedExtra + ' signal, merged-away or catch-up item(s)) has') + ' due Catalog Enrichment work and no unit was committed for ' + hours(progress === null ? now - oldest : now - progress) + ' h', {metrics: {due: typed.due, work: ownedExtra}}));
   } else if (totalStop) {
-    issues.push(issue('catalog_enrichment_no_progress', 'degraded', 'catalog_enrichment', 'Catalog Enrichment has committed nothing for ' + (progress === null ? 'as long as it has records' : hours(now - progress) + ' h') + ' while ' + facts.unfinished.films + ' Film(s) have failed work waiting for ' + hours(now - failingSince) + ' h', {metrics: {due: typed.due, work: ownedExtra, unfinished: facts.unfinished.films}}));
+    issues.push(issue('catalog_enrichment_no_progress', 'degraded', 'catalog_enrichment', 'Catalog Enrichment committed nothing in the last 24 h and ' + facts.totalStop.films + ' Film(s) have unfinished failed work', {metrics: {due: typed.due, work: ownedExtra, failing: facts.totalStop.films}}));
   }
   // AIR-811: an unknown capability (a partial staged schema or an unreadable control) is reported, never read as healthy or as the old behaviour: nothing runs while it lasts.
   if (facts.universal && (facts.universal.schema === 'malformed' || facts.universal.schema === 'unavailable')) {

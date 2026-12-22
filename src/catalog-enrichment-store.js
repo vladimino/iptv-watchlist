@@ -600,18 +600,33 @@ export async function readPersonProgressAt(env,{now}){
  }
  return newest;
 }
+// ADR 0211 Addendum 1: the facts of a total stop, read only when needed. null = a unit of either lane was committed inside the window; else the number of Films with an unfinished, recorded failure (whatever its retry time;
+// owner-blocked, locked and disagreeing items excluded). One UNION ALL arm per partial index, named: left to itself the planner drives from the membership list instead.
+export const TOTAL_STOP_WINDOW_MS=24*3600000;
+export const totalStopSql=memberClause=>{
+ const arm=(index,where)=>`SELECT s.film_id AS film_id FROM catalog_enrichment_state s INDEXED BY ${index} WHERE ${where} AND (s.failure_class IS NOT NULL OR s.pending_since IS NOT NULL OR s.transport_streak>0) AND COALESCE(s.reason,'')<>'owner_blocked'${memberClause} AND NOT ${LOCKED_CORE} AND NOT ${DISAGREES}`;
+ return `SELECT COUNT(DISTINCT film_id) AS films FROM (${arm('catalog_enrichment_state_runnable',RUNNABLE_PART_WHERE)} UNION ALL ${arm('catalog_enrichment_state_anchor',ANCHOR_WHERE)})`;
+};
+async function readTotalStop(handle,{now,memberClause,progressAt}){
+ const from=new Date(now-TOTAL_STOP_WINDOW_MS).toISOString();
+ if(progressAt!==null&&progressAt>=from)return null;
+ const committed=await one(handle,"SELECT 1 AS found FROM catalog_enrichment_tick WHERE (COALESCE(json_extract(counts_json,'$.units'),0)>0 OR COALESCE(json_extract(counts_json,'$.personUnits'),0)>0) AND started_at>=? LIMIT 1",[from]);
+ if(committed)return null;
+ return {films:Number((await one(handle,totalStopSql(memberClause)))?.films??0)};
+}
+
 export async function readMonitorFacts(env,{now}){
  const handle=db(env);
  const iso=new Date(now).toISOString();
  const first=(sql,params=[])=>one(handle,sql,params);
  let control;
- try{control=await first('SELECT state,generation FROM catalog_enrichment_control WHERE id=1');}
+ try{control=await first('SELECT state,generation,updated_at FROM catalog_enrichment_control WHERE id=1');}
  catch(error){if(absentTable(error))return {configured:false,reason:'schema_missing'};throw failed('film_person_unavailable',error);}
  if(!control)return {configured:false,reason:'no_control'};
  // AIR-811: the due and runnable counts use the SAME predicate as the pick (membership while the flag is off, the control predicate while it is on), so the Monitor never reports work the drainer will not take.
  const universal=await readUniversal(env);
  const memberClause=` AND ${justifiedFilms(universal.enabled)} AND NOT EXISTS (SELECT 1 FROM film_redirect r WHERE r.from_id=s.film_id)`;
- const [scopes,tick,progress,record,lease,due,transport,attention,repair,delivery,catchup,personTicks,unfinished]=await Promise.all([
+ const [scopes,tick,progress,record,lease,due,transport,attention,repair,delivery,catchup,personTicks]=await Promise.all([
   first('SELECT COUNT(*) AS n FROM catalog_enrichment_scope WHERE enabled=1'),
   first('SELECT tick_id,state,started_at,finished_at FROM catalog_enrichment_tick ORDER BY started_at DESC LIMIT 1'),
   first("SELECT MAX(started_at) AS at FROM catalog_enrichment_tick WHERE COALESCE(json_extract(counts_json,'$.units'),0)>0"),
@@ -624,9 +639,8 @@ export async function readMonitorFacts(env,{now}){
   deliveryAggregate(),
   readCatchup(env),
   readPersonProgressAt(env,{now}),
-  // ADR 0211 Addendum 1: work the drainer attempted and could not finish (a failure is recorded), whatever its retry time, so a total stop is seen while every retry lies in the future. Owner-blocked items are not part of it.
-  first(`SELECT COUNT(DISTINCT s.film_id) AS films,MIN(COALESCE(s.pending_since,s.due_since)) AS since FROM catalog_enrichment_state s WHERE ((${RUNNABLE_PART_WHERE}) OR (${ANCHOR_WHERE})) AND (s.failure_class IS NOT NULL OR s.pending_since IS NOT NULL OR s.transport_streak>0) AND COALESCE(s.reason,'')<>'owner_blocked'${memberClause} AND NOT ${LOCKED_CORE} AND NOT ${DISAGREES}`),
  ]);
+ const totalStop=await readTotalStop(handle,{now:Date.parse(iso),memberClause,progressAt:progress?.at??null});
  let run=null;
  // the signals, the merged-away `present` rows and a due catch-up page are runnable work too: the same eligibility as the pick
  let signals=null;try{signals=await runnableSignals(env,{now:iso,limit:50,universal:universal.enabled});}catch{signals=null;}
@@ -636,7 +650,7 @@ export async function readMonitorFacts(env,{now}){
  return {configured:true,control:{state:control.state,generation:Number(control.generation)},enabledScopes:Number(scopes?.n??0),
   lastTick:tick?{state:tick.state,startedAt:tick.started_at,finishedAt:tick.finished_at}:null,progressAt:progress?.at??null,personProgressAt:personTicks,run,leaseUntil:lease?.lease_until??null,
   due:{films:Number(due?.films??0),oldestDueSince:due?.oldest??null},
-  unfinished:{films:Number(unfinished?.films??0),since:unfinished?.since??null},
+  controlAt:control.updated_at??null,totalStop,
   // AIR-811: the other runnable work of the pick's eligibility (signals, merged-away `present` rows, a due catch-up page), shown beside the Film count and never judged here
   work:{signals:signals===null?null:signals.length,moot,catchup:catchupDue,oldestAt:[...(signals||[]).map(row=>row.armedAt),catchupDue?(catchup.passStartedAt||null):null].filter(Boolean).sort()[0]??null},
   // AIR-811: shown, never judged here: the universal flag state and the catch-up row (state, pass, last residual), read from the same tables the pick uses
