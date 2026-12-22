@@ -1108,6 +1108,9 @@ export const FILES={
  "catalog-read-programme-footer-narrow.mjs": {
   "suite": "core"
  },
+ "published-epg-finds-member-plan.mjs": {
+  "suite": "core"
+ },
  "catalog-enrichment-catchup-marked-preference.mjs": {
   "suite": "core"
  },
@@ -2339,6 +2342,10 @@ export const FILES={
  },
  "person-search-index-writer-bytes.mjs": {
   "suite": "core"
+ },
+ "person-search-index-reconciler.mjs": {
+  "suite": "core",
+  "note": "AIR-982 S3: read-only Person search index reconciler/backfill planner on scratch SQLite with the staged schema: fresh backfill, resume, idempotent re-run, drift repair, retired sources, strays, gate, marker never opened, batch bounds."
  },
  "person-search-writer-inventory.mjs": {
   "suite": "core"
