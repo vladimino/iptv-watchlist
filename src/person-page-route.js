@@ -9,9 +9,8 @@
 // - The Person, its films and their order come from the S7 reader; the facts from src/person-film-facts.js. A mark that cannot be read is its typed `unavailable`/null on a normal answer; a FILTER whose
 //   authority cannot be read refuses the request, because an empty list would be a false statement.
 // - Unfiltered, the programme marks are read for the Films of the page only. With `programme=1` the whole pinned window decides (ADR 0271 decision 3), and it refuses when that window cannot be read.
-import {createGateReuse,database,failed,many,one,readAuthority,readServedMarker} from './film-person-authority.js';
-import {readPersonSchema} from './canonical-person-key.js';
-import {readCanonicalPerson} from './canonical-person-reader.js';
+import {database,many,one} from './film-person-authority.js';
+import {openPersonGate,readCanonicalPerson} from './canonical-person-reader.js';
 import {PERSON_FILM_ID_SQL,readPersonFilmsByYear} from './person-filmography-reader.js';
 import {displayTitles as canonicalDisplayTitles} from './canonical-read-model.js';
 import {personFaultReason,resolvePersonInput} from './person-search-reader.js';
@@ -34,19 +33,14 @@ function refusalOf(contract,error){
 }
 const text=value=>typeof value==='string'&&value.trim()?value:null;
 
-// The Person gate of one request: the refusals of the shared reader gate (schema ready, marker not held), then canonical mode. The schema facts and the Film/Person marker are independent, so they are read
-// together. `opening` is awaited BEFORE any content read and `still` runs AFTER the last one; no content read ever runs beside a fence. `env` carries one request-scoped schema reuse, so the closing read
-// repeats only the authority rows (the installed objects only move forward).
-const gatedEnv=env=>({...env,gateReuse:createGateReuse()});
-async function gateRows(env,marker){
- const [schema,read]=await Promise.all([readPersonSchema(env),marker(env).then(value=>({value}),error=>({error}))]);
- if(schema.verdict!=='ready')throw failed('canonical_person_schema');
- if(read.error)throw read.error;
- if(read.value.state==='held')throw failed('film_person_held');
- if(schema.mode!=='canonical')throw refuse('unavailable','person_authority_legacy');
- return {generation:schema.generation,marker:read.value.state+'/'+read.value.generation};
+// The one Person gate of the shared reader (openPersonGate), then canonical mode. It is awaited BEFORE any content read; `still` runs AFTER the last one, and no content read ever runs beside a fence.
+async function opening(rawEnv){
+ const gate=await openPersonGate(rawEnv);
+ if(gate.authority.mode!=='canonical')throw refuse('unavailable','person_authority_legacy');
+ return gate;
 }
-const opening=env=>gateRows(env,readAuthority);
+// The closing fence: one Person authority and one Film/Person marker through the whole answer.
+async function still(gate){if(!await gate.unmoved())throw refuse('unavailable','person_authority_moved');}
 // Segment -> {personId, requestedId, redirected}. A role id is a record id: it answers `redirected` when another Person id holds that record now.
 async function identify(env,segment){
  const parsed=personDetailEntry(segment);
@@ -56,20 +50,15 @@ async function identify(env,segment){
  if(found.verdict==='unknown')throw refuse('absent','person_has_no_record');
  throw refuse(found.verdict==='invalid'?'invalid':'unavailable',found.reason||'person_read_unavailable');
 }
-// The closing fence: one Person authority and one Film/Person marker through the whole answer.
-async function still(env,before){
- const after=await gateRows(env,readServedMarker);
- if(after.generation!==before.generation||after.marker!==before.marker)throw refuse('unavailable','person_authority_moved');
-}
 // The identity alone, for the HTML document (src/person-document-route.js): {verdict, requestedId?, personId?, reason?}, never throws. No name, credit or fact is read.
 // Both outcomes that change an HTTP status, `absent` and `redirected`, are proven under one unmoved Person authority.
 export async function personPageIdentity(rawEnv,segment){
  try{
-  const env=gatedEnv(rawEnv),authority=await opening(env);
+  const gate=await opening(rawEnv),env=gate.env;
   let answer;
   try{const who=await identify(env,segment);answer={verdict:who.redirected?'redirected':'found',requestedId:who.requestedId,personId:who.personId};}
   catch(error){if(!(error instanceof Refusal))throw error;answer={verdict:error.verdict,reason:error.reason};}
-  await still(env,authority);
+  await still(gate);
   return answer;
  }catch(error){return {verdict:'unavailable',reason:error instanceof Refusal?error.reason:personFaultReason(error)};}
 }
@@ -96,10 +85,10 @@ function portraitOf(portrait){
 export async function personPageDetail(rawEnv,segment){
  const contract=PERSON_PAGE_DETAIL_CONTRACT;
  try{
-  const env=gatedEnv(rawEnv),authority=await opening(env),who=await identify(env,segment);
+  const gate=await opening(rawEnv),env=gate.env,who=await identify(env,segment);
   const [person,counts]=await Promise.all([readCanonicalPerson(env,who.personId,{portraitOptional:true}),counters(env,who.personId)]);
   if(!person.found||person.id!==who.personId)throw refuse('unavailable','person_moved');
-  await still(env,authority);
+  await still(gate);
   return reply(contract,who.redirected?'redirected':'found',head(who,{person:{personId:person.id,name:text(person.name.value),originalName:text(person.name.original),roles:person.roles,counters:counts,portrait:portraitOf(person.portrait)}}));
  }catch(error){return refusalOf(contract,error);}
 }
@@ -161,7 +150,7 @@ async function filmsOf(env,page,{authorities,programme,nowMs,predictions}){
 export async function personPageFilmography(rawEnv,segment,params,{predictions=null,nowMs=Date.now()}={}){
  const contract=PERSON_PAGE_FILMOGRAPHY_CONTRACT;
  try{
-  const query=parseFilmographyQuery(params),env=gatedEnv(rawEnv),authority=await opening(env);
+  const query=parseFilmographyQuery(params),gate=await opening(rawEnv),env=gate.env;
   // The fact authorities open here, before any fact is read, beside the identity they do not depend on (the read never throws).
   const factsOpen=readFactAuthorities(env);
   let who;
@@ -172,7 +161,7 @@ export async function personPageFilmography(rawEnv,segment,params,{predictions=n
   if(!page.found||page.moved||page.id!==who.personId)throw refuse('unavailable','person_moved');
   const {films,programme}=await filmsOf(env,page.films,{...facts,nowMs,predictions});
   // Both closing fences run after the last content read; they do not depend on each other.
-  const [factsNow,person]=await Promise.all([readFactAuthorities(env),still(env,authority).then(()=>null,error=>error)]);
+  const [factsNow,person]=await Promise.all([readFactAuthorities(env),still(gate).then(()=>null,error=>error)]);
   if(!sameFactAuthorities(facts.authorities,factsNow))throw refuse('unavailable','film_facts_moved');
   if(person)throw person;
   return reply(contract,who.redirected?'redirected':'found',head(who,{order:query.order,films,...(page.nextCursor?{next:page.nextCursor}:{}),programme:programmeState(programme)}));

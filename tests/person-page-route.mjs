@@ -195,6 +195,7 @@ for(const params of [{},{status:'unmarked'},{watchlist:'1'}]){const answer=await
  const held={DB:d1Standin(copy('held',"UPDATE film_person_authority SET cutover='held',generation=3 WHERE id=1;"))};
  assert.deepEqual([(await detail(held,SURVIVOR)).body.reason,(await list(held,SURVIVOR)).status],['film_person_held',503]);
  assert.equal((await detail({},SURVIVOR)).status,503);
+ assert.equal((await detail({DB:d1Standin(copy('partial','DROP TRIGGER person_key_claim_evidence;'))},SURVIVOR)).body.reason,'canonical_person_schema');
 }
 
 // ---- fences: a write in the middle of a request never yields a mixed answer ----
@@ -205,6 +206,9 @@ for(const params of [{},{status:'unmarked'},{watchlist:'1'}]){const answer=await
  await refusedBy(during('mid-member',PAGE,`INSERT INTO person (id,role_id,contract_version,updated_at) VALUES ('person:tmdb_actor/999','tmdb_actor/999',1,'${AT}');INSERT INTO person_record (record_id,person_id,source,created_at,updated_at) VALUES ('person:tmdb_actor/999',${q(SURVIVOR)},'tmdb','${AT}','${AT}');`),'person_moved',world=>list(world,SURVIVOR));
  await refusedBy(during('mid-authority',PAGE,flip),'person_authority_moved',world=>list(world,SURVIVOR));
  await refusedBy(during('mid-detail',/(FROM|JOIN) person_portrait_source/,flip),'person_authority_moved',world=>detail(world,SURVIVOR));
+ // Held and reopened between the two gates: the generation alone tells.
+ const reopen="UPDATE film_person_authority SET cutover='held',generation=generation+1 WHERE id=1;UPDATE film_person_authority SET cutover='open',generation=generation+1 WHERE id=1;";
+ await refusedBy(during('mid-marker',/(FROM|JOIN) person_portrait_source/,reopen),'person_authority_moved',world=>detail(world,SURVIVOR));
  await refusedBy(during('mid-facts',PAGE,stage),'film_facts_moved',world=>list(world,SURVIVOR));
  const counted=during('mid-counters',/COUNT\(\*\) AS films/,stage),answer=await detail(counted.env,SURVIVOR);
  assert.ok(counted.fired());assert.deepEqual([answer.status,answer.body.person.counters],[200,{films:N,watched:null}],'a count over a moved authority is unknown');
@@ -266,7 +270,7 @@ for(const params of [{},{status:'unmarked'},{watchlist:'1'}]){const answer=await
  }
  const page=rounds(file),header=rounds(file);
  assert.equal((await list(page.env,SURVIVOR)).status,200);assert.equal((await detail(header.env,SURVIVOR)).status,200);
- assert.deepEqual([header.seen.rounds,page.seen.rounds],[12,18],'sequential round trips of the detail and of a filmography page');
+ assert.deepEqual([header.seen.rounds,page.seen.rounds],[11,18],'sequential round trips of the detail and of a filmography page');
 }
 
 // ---- the built Worker: dispatch, statuses, HEAD, methods; at the legacy prediction route the marks stay `unavailable` ----

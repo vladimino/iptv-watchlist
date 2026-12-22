@@ -22,7 +22,7 @@
 //
 // Canonical Films. The shadow credits are written against canonical film ids. The legacy Film merge moves only `film_person_credit`, so a shadow credit can still name a RETIRED Film. The reader never serves a
 // retired id as a second Film and never guesses its survivor's roles: a page that meets one fails closed with `person_filmography_noncanonical` (the invariant is coordinated with the Film merge and S4, not repaired on GET).
-import {database,failed,many,one,readAuthority} from './film-person-authority.js';
+import {createGateReuse,database,failed,many,one,readAuthority,readServedMarker} from './film-person-authority.js';
 import {externalIdProjection,holderSql,nativeKeyOf,readPersonSchema,resolvePersonId,SCHEMES,validKey} from './canonical-person-key.js';
 import {declaredLanguage} from './localization-sources.js';
 import {decodeCursor,encodeCursor,effectivePortrait,mergeFilmIds,membershipDigest,nameFactOf,originalName,pageLimit,PAGE_MAX_LIMIT,preferredName,projectAliases,ROLES,topNameFact} from './domain/canonical-person-read-model.js';
@@ -37,16 +37,27 @@ const idOf = value => { if (typeof value !== 'string' || !PERSON_ID.test(value) 
 const bound = (rows, cap) => ({rows: rows.slice(0, cap), truncated: rows.length > cap});
 
 // The gate of every read: the Person schema is complete and the Film/Person marker is open. A held marker is the fail-closed gate of ADR 0162 and is refused, never read through.
-async function gate(env) {
-  const schema = await readPersonSchema(env);
+// The two reads are independent, so they run together; the schema refusal still comes first. `readMarker` is `readServedMarker` only for the closing read of `openPersonGate`.
+async function gate(env, readMarker = readAuthority) {
+  const [schema, marker] = await Promise.all([readPersonSchema(env), readMarker(env).then(value => ({value}), error => ({error}))]);
   if (schema.verdict !== 'ready') throw failed('canonical_person_schema');
-  const marker = await readAuthority(env);
-  if (marker.state === 'held') throw failed('film_person_held');
-  return {authority: {mode: schema.mode, generation: schema.generation}};
+  if (marker.error) throw marker.error;
+  if (marker.value.state === 'held') throw failed('film_person_held');
+  return {authority: {mode: schema.mode, generation: schema.generation}, marker: marker.value.state + '/' + marker.value.generation};
 }
 
 // AIR-982 S4: the same gate for the Admin Person search and detail routes ({authority:{mode,generation}}; throws the typed `canonical_person_schema` / `film_person_held`). The reader reports the mode; the ROUTE branches on it.
-export const readPersonGate = env => gate(env);
+export const readPersonGate = async env => ({authority: (await gate(env)).authority});
+
+// AIR-997: the same gate held around ONE request. Await it before the first content read and `unmoved()` after the last one. `env` carries a request-scoped schema reuse for the reads in between, so the gates
+// they take and the closing read repeat only the authority rows (the installed objects only move forward). `unmoved()` throws the refusals of the gate, and answers false when an authority or the marker moved (a mode never changes without its generation).
+export async function openPersonGate(env) {
+  const scoped = {...env, gateReuse: createGateReuse()}, before = await gate(scoped);
+  return {env: scoped, authority: before.authority, unmoved: async () => {
+    const after = await gate(scoped, readServedMarker);
+    return after.authority.generation === before.authority.generation && after.marker === before.marker;
+  }};
+}
 
 // Resolves a requested id to the Person that holds it now, with its member record ids (the membership the cursors are bound to). {found:false} when no record belongs to it.
 async function locate(db, env, requested) {

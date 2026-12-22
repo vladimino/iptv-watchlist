@@ -50,7 +50,7 @@ A D1 call is one statement or one batch; many run at the same time. The number t
 | `/person/<id>` document, found | 10 | 10 | 8 | 5 |
 | `/person/<id>` document, redirect | 11 | 11 | 9 | 6 |
 | `/person/<id>` document, absent | 11 | 11 | 9 | 6 |
-| detail | 33 | 19 | 30 | 12 |
+| detail | 33 | 19 | 30 | 11 |
 | filmography page | 52 | 31 | 46 | 18 |
 
 "Before" is `56b53260`. The opening fence still ends before the first content read and the closing fence starts after the last one.

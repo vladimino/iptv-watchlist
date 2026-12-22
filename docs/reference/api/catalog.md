@@ -427,7 +427,7 @@ In canonical authority the section is the bounded cast selection of the embedded
 - **`watched.coverage`** covers all personal facts of the Film, the rating included. `rating.state` `none` means "no rating" only with coverage `complete`; with `partial` or `conflict` the rating is unknown. The same holds for `unmarked`.
 - **`watchlist`** is membership in `watchlist_film`; a handoff that is not settled yet is not reported.
 - **`prediction`** comes from the scoped view reader and its currency rule. At the `legacy` prediction route every mark is `unavailable`; the legacy index is never substituted.
-- **Cost:** 12 sequential D1 round trips for the detail and 18 for a filmography page without predictions ([evidence](../../evidence/film-person/air-997-person-page-reads-2026-12-22.md)); independent reads run together, never beside a fence.
+- **Cost:** 11 sequential D1 round trips for the detail and 18 for a filmography page without predictions ([evidence](../../evidence/film-person/air-997-person-page-reads-2026-12-22.md)); independent reads run together, never beside a fence.
 - **Other reasons** (503): `person_authority_legacy`, `person_authority_moved`, `person_moved`, `film_facts_moved`, `person_cursor_stale`, `film_person_held` and the other Film/Person authority codes. 404 is `person_has_no_record`; 400 also covers `invalid_person_segment` and `person_cursor_invalid`.
 
 `src/person-film-facts.js` owns the watched, Watchlist and programme facts for these reads and for the coming catalog list; its header describes the interface.
