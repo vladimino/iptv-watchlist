@@ -16,7 +16,9 @@ The film page (`/film/<id>`) shows this chronology in its **История** sec
 - shows a `diary_viewing` date, and a `letterboxd_diary` rating observation's `observedAt`, as a calendar day without a time of day;
 - shows `ratingAtEntry` only on its Diary event and the summary rating only from `current.rating`;
 - shows a `legacy_rating` as what that check saw, never as proof of a change: an arrow only between two different values; a repeated value as recorded again; a value after none as recorded with no earlier data; none after a value as not found at that check (never removed or unwatched); none on both sides as no rating recorded at that check;
-- lists `notes` as «Ограничения данных».
+- names a withdrawn part of a partly read history («Оценки и просмотры сейчас не прочитаны, прогнозы показаны.» for `history.personal`, «Прогнозы сейчас не прочитаны, оценки и просмотры показаны.» for `history.predictions`), keeps the events of the other part, and says «неизвестно» in the summary for the withdrawn values, never "not stored" or "no entries";
+- lists `notes` as «Ограничения данных»;
+- shows no reason or note code: each one has Russian text in `HISTORY_NOTES` (`public/app.js`), and a code without its own text gets one generic sentence. `tests/film-timeline.mjs` scans the readers for their codes, so a new code needs its text.
 
 An invalid id, an error status or an unreadable answer stays inside the section; the rest of the film page is unaffected.
 
