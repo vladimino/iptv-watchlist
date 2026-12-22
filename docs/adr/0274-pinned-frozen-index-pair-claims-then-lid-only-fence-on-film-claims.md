@@ -5,7 +5,7 @@
 **Recorded at:** 2026-12-22  
 **Approval source:** https://github.com/vladimino/iptv-watchlist/pull/1937#issuecomment-7967660907  
 **Related work:** [AIR-996](https://trello.com/c/gGJNCd75)  
-**Supersedes:** None. Amends [ADR 0217](0217-source-independent-film-admission.md) decision 5b (the clause that requires a positive observation of `letterboxd/facts/links.json`), and adds one bounded exception to the proof of a `letterboxd` claim of [ADR 0184](0184-durable-letterboxd-external-id-claim-from-the-ratings-alias-bridge.md) and [ADR 0246](0246-personal-facts-are-d1-native-relational-facts-by-film-id.md).  
+**Supersedes:** None. Amends [ADR 0217](0217-source-independent-film-admission.md) decision 5b (the clause that requires a positive observation of `letterboxd/facts/links.json`), and adds one bounded exception to the proof of a `letterboxd` claim of [ADR 0184](0184-ratings-confirmed-letterboxd-claim-on-existing-film.md) and [ADR 0246](0246-personal-facts-are-d1-native-relational-facts-by-film-id.md).  
 **Superseded by:** None
 
 ## Context
