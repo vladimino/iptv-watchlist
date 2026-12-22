@@ -40,8 +40,20 @@ The card states that runtime no longer depends on the frozen Personal keys. That
 
 ## Guard rehearsal
 
-The SQL block of the deletion plan was run on in-memory SQLite with the five table definitions taken from the migrations and synthetic rows (production view aggregates replaced by the synthetic ones, same number types). Matching data committed and left `links.json`; a changed document etag, view rating or stage generation aborted on the `CHECK` constraint and deleted nothing. Not D1: transactional behaviour there still needs the scratch-D1 rehearsal. An earlier stand-in run missed that `actual_rating` is `REAL`, so its expected value was wrong and the guard would always have aborted.
+The SQL block of the deletion plan was run on in-memory SQLite with the five table definitions taken from the migrations and synthetic rows (production view aggregates replaced by the synthetic ones, same number types). Matching data committed and left `links.json`; a changed document etag, view rating or stage generation aborted on the `CHECK` constraint and deleted nothing. An earlier stand-in run missed that `actual_rating` is `REAL`, so its expected value was wrong and the guard would always have aborted.
+
+The block was then run verbatim, pinned values included, as one `DB.batch` on a local workerd D1 (Miniflare) with the full migration chain, the ten pinned document etags and 4547 synthetic view rows that reproduce the pinned aggregates. Each case used a fresh database:
+
+| Case | Result |
+| --- | --- |
+| Matching data | committed; changes 1, 1, 1, 10, 4547; `links.json`, `watchlist.json`, a film record and a near-name key stayed |
+| Stage C held; Stage A generation moved; Ratings held | aborted on `CHECK`, nothing deleted |
+| Document etag changed; extra part; document missing | aborted on `CHECK`, nothing deleted |
+| One view rating changed; one view row added | aborted on `CHECK`, nothing deleted |
+| Extra failing statement after both `DELETE`s | aborted, both deletes rolled back |
+
+The script was a throwaway and is not committed. Local workerd is not the Cloudflare REST endpoint; for that transport see [AIR-603](air-603-d1-rest-batch-atomicity-scratch-2026-11-27.md).
 
 ## Limits
 
-Static trace only, then an independent review that moved `watchlist.json` out of slice 1; no scratch-D1 rehearsal of the deletion. Operator scripts were traced, not executed. No before-image was taken.
+Static trace only, then an independent review that moved `watchlist.json` out of slice 1; the deletion was not rehearsed on a remote D1. Operator scripts were traced, not executed. No before-image was taken.
