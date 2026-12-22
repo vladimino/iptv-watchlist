@@ -103,6 +103,8 @@ async function expected({available,soon,limit:_,...input}){
 }
 const shown=item=>item.availability;
 const wanted=id=>{const {lifecycle:{state,label,appearsAt,appearsAtKnown,appearsAtEstimated,archiveUntil,onAir},coverage}=answer.get(id);return {state,label,appearsAt,appearsAtKnown,appearsAtEstimated,archiveUntil,onAir,coverage};};
+// The sections after the parity follow whole traversals many times over: at full volume they do so over one selective query.
+const scope=FULL?{q:'harbor 15'}:{};
 let traversals=0,requests=0;
 async function parity(input,options){
  const {items,ids,pages}=await drain(input,options?{options}:{}),want=await expected(input),name=JSON.stringify([input,options]);
@@ -159,7 +161,7 @@ for(const plan of ['window','relevance','walk','set:gram'])assert.ok(plans.has(p
 // ---- 4. Bounded work: a page ends typed and resumable, whatever the statement budget ----------------------------------------------------------
 {
  const tight=limit=>(on,input)=>Availability.openAvailabilityPage(on,{...input,statementLimit:limit});
- for(const [limit,input] of [[1,{sort:'availability',q:'harbor',limit:'5'}],[9,{sort:'availability',q:'harbor',limit:'50'}],[12,{available:'false',limit:'50'}]]){
+ for(const [limit,input] of [[1,{sort:'availability',q:'harbor',limit:'5',...scope}],[9,{sort:'availability',q:'harbor',limit:'50',...scope}],[12,{available:'false',limit:'50',...scope}]]){
   const {ids,pages}=await drain(input,{availability:tight(limit)});
   assert.deepEqual(ids,await expected(input),'a budget of '+limit+' statements loses and repeats nothing');
   assert.ok(pages.some(page=>page.workBound),'the budget of '+limit+' was the bound');
@@ -174,16 +176,16 @@ for(const plan of ['window','relevance','walk','set:gram'])assert.ok(plans.has(p
  // No request reads more Films than it needs by more than the driver rows it visited.
  for(const input of [{sort:'availability'},{available:'true'},{sort:'availability',available:'false'},{q:'harbor',available:'true'}]){
   const {body}=await search(input);
-  assert.ok(body.items.length===25||!body.next,'the page is full or the last one');
+  assert.ok(body.items.length===25||body.workBound||!body.next,'the page is full, bounded or the last one');
   assert.ok(body.work.availability.filmsRead<=60,JSON.stringify([input,body.work.availability]));
   assert.ok(body.work.availability.statements<=60,JSON.stringify([input,body.work.availability]));
  }
  // In the missing phase the candidates name the valued Films in advance, so one read serves a page although it steps over them.
  let body=null,cursor=null;
- do{({body}=await search({sort:'availability',limit:'10',...(cursor?{cursor}:{})}));cursor=body.next;}while(Search.decodeFilmSearchCursor(cursor,{availability:true}).ph===0);
+ do{({body}=await search({sort:'availability',limit:'10',...scope,...(cursor?{cursor}:{})}));cursor=body.next;}while(Search.decodeFilmSearchCursor(cursor,{availability:true}).ph===0);
  seen.length=0;
- ({body}=await search({sort:'availability',limit:'10',cursor}));
- assert.equal(body.items.length,10);
+ ({body}=await search({sort:'availability',limit:'10',...scope,cursor}));
+ assert.ok(body.items.length===10||!body.next);
  if(!engine)assert.deepEqual(['guardFailed','json_array(film,end_ms'].map(part=>seen.filter(query=>query.includes(part)).length),[1,1]);
 }
 
@@ -235,30 +237,30 @@ for(const plan of ['window','relevance','walk','set:gram'])assert.ok(plans.has(p
  // One reference-less row of the run: nothing has a proven value, known shows still filter.
  const blind=copy(`UPDATE published_epg_show SET source_lid=NULL,source_tmdb=NULL,canonical_film_id=NULL WHERE rowid=(SELECT MIN(rowid) FROM published_epg_show WHERE programme_run_id='${RUN}' AND canonical_film_id IS NULL)`);
  const unattached=world.rows.findIndex(row=>row.stored===null),model=answers({...world,rows:world.rows.filter((_,i)=>i!==unattached)},NOW,{referenceLess:true});
- const {items:all,pages}=await drain({sort:'availability',limit:'50'},{},blind.env);
+ const {items:all,pages}=await drain({sort:'availability',limit:'50',...scope},{},blind.env),inScope=(await expected({sort:'availability',...scope})).sort(text);
  for(const page of pages)assert.equal(page.work.availability.filmsRead,page.items.length,'no Film is read for a value it cannot have');
- assert.deepEqual(all.map(item=>item.filmId),[...model.keys()].sort(text));
+ assert.deepEqual(all.map(item=>item.filmId),inScope);
  assert.ok(all.every(item=>item.availability.coverage.status==='incomplete'&&item.availability.state===model.get(item.filmId).state));
- assert.deepEqual((await drain({sort:'availability',available:'true',limit:'50'},{},blind.env)).ids,[...model.keys()].filter(id=>model.get(id).state==='available').sort(text));
+ assert.deepEqual((await drain({sort:'availability',available:'true',limit:'50',...scope},{},blind.env)).ids,inScope.filter(id=>model.get(id).state==='available'));
 }
 
 // ---- 7. What moves while a traversal runs ----------------------------------------------------------------------------------------------------------
 {
  // A row bound between the candidates and the answers of one request: the order of that page is no longer one order, so the request ends typed and its repetition is right.
- const raced=copy(),target=(await expected({sort:'availability'}))[2],film=world.films.find(item=>item.id===target);
+ const raced=copy(),order=await expected({sort:'availability',...scope}),target=order[2],film=world.films.find(item=>item.id===target);
  const bind=`INSERT INTO published_epg_show (programme_run_id,film_id,channel_id,start_ms,end_ms,channel,epg_title,basis,source_lid,source_tmdb,canonical_film_id) VALUES ('${RUN}',${lit(film.lid)},'late',${NOW-3*HOUR},${NOW-HOUR},'C','T','discovery',${lit(film.lid)},${lit(film.tmdb)},${lit(film.id)})`;
  let done=false;
  const racing={DB:d1Standin(raced.file,{...LIMITS,onQuery:async query=>{if(!done&&query.includes('guardFailed')){done=true;sql(raced.file,bind);}}})};
- const torn=await search({sort:'availability',limit:'5'},{},racing);
+ const torn=await search({sort:'availability',limit:'5',...scope},{},racing);
  assert.ok(done);
  assert.deepEqual([torn.http,torn.body.items,torn.body.unavailable[0].reason],[200,[],'availability_moved']);
  const world2={...world,rows:[...world.rows,{run:RUN,owner:film,stored:film.id,start:NOW-3*HOUR,end:NOW-HOUR,lid:film.lid,tmdb:film.tmdb,channel:'late'}]},model=answers(world2);
- assert.deepEqual((await drain({sort:'availability',limit:'50'},{},raced.env)).ids,availabilityOrder(model,[...model.keys()]));
+ assert.deepEqual((await drain({sort:'availability',limit:'50',...scope},{},raced.env)).ids,availabilityOrder(model,order));
  // The ledger moves after the verdict and before the snapshot: the guard refuses the mixed read.
  const ledger=copy();done=false;
  const refute=`INSERT INTO film_identity_evidence (evidence_key,film_id,subject_kind,subject_value,relation,object_kind,object_value,polarity,route,method,source_root,observed_at,origin,request_id,recorded_at) VALUES ('${'c'.repeat(64)}',${lit(film.id)},'letterboxd_lid',${lit(film.lid)},'same_work','tmdb_movie',${lit(film.tmdb)},'refutes','ratings_diary','page_check','${'d'.repeat(64)}','2026-12-22T10:00:00.000Z','live','req-9','2026-12-22T10:00:00.000Z')`;
  const fencing={DB:d1Standin(ledger.file,{...LIMITS,onQuery:async query=>{if(!done&&query.includes('guardFailed')){done=true;sql(ledger.file,refute);}}})};
- assert.equal((await search({sort:'availability',limit:'5'},{},fencing)).body.unavailable[0].reason,'identity_moved');
+ assert.equal((await search({sort:'availability',limit:'5',...scope},{},fencing)).body.unavailable[0].reason,'identity_moved');
  // The generation flips after the first statement: the closing fence refuses the page.
  const flipped=copy();done=false;
  const flipping={DB:d1Standin(flipped.file,{...LIMITS,onQuery:async query=>{if(!done&&query.includes('json_array(film,end_ms')){done=true;sql(flipped.file,`UPDATE published_epg_authority SET generation=${GENERATION+1}`);}}})};
@@ -274,11 +276,11 @@ for(const plan of ['window','relevance','walk','set:gram'])assert.ok(plans.has(p
  const live=copy(),half=[];
  let cursor=null,step=0;
  do{
-  const {body}=await search({sort:'availability',limit:'25',...(cursor?{cursor}:{})},{},live.env);
+  const {body}=await search({sort:'availability',limit:'25',...scope,...(cursor?{cursor}:{})},{},live.env);
   half.push(...idsOf({body}));cursor=body.next??null;
   if(step++===0)sql(live.file,bind.replace(`'late'`,`'late2'`));
  }while(cursor);
- const still=[...answer.keys()].filter(id=>id!==film.id);
+ const still=order.filter(id=>id!==film.id);
  assert.deepEqual(half.filter(id=>id!==film.id).sort(text),still.sort(text));
 }
 

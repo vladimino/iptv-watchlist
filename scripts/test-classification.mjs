@@ -2343,6 +2343,9 @@ export const FILES={
   "suite": "core",
   "note": "AIR-982 S4: the same routes through the built Worker bundle; zero D1/R2/fetch effects."
  },
+ "film-search-availability.mjs": {
+  "suite": "core"
+ },
  "film-search-reader.mjs": {
   "suite": "core"
  },

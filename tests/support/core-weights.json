@@ -94,6 +94,7 @@
  "d1-migration-window-v76.mjs": 16,
  "view-index-d1-export.mjs": 16,
  "canonical-letterboxd-claim.mjs": 16,
+ "film-search-availability.mjs": 16,
  "catalog-film.mjs": 15,
  "prediction-manifest-size.mjs": 15,
  "canonical-person-reconciliation.mjs": 15,
