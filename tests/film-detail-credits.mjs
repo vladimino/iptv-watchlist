@@ -3,7 +3,10 @@
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import {pathToFileURL} from 'node:url';
 import {d1Standin} from './d1-standin.mjs';
+import {credits as assertShape} from './support/person-catalog-shapes.mjs';
+import {workerBundle} from './worker-bundle.mjs';
 import {migrated} from './prediction-d1-flow-lib.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
 import {catalogEmbeddedCast} from '../src/canonical-catalog-reader.js';
@@ -60,6 +63,8 @@ const file = world(cast);
   const result = await read(env(file));
   const credits = result.sections.credits;
   assert.deepEqual([result.verdict, credits.state, credits.authority], ['found', 'resolved', 'legacy']);
+  assertShape(credits); // the frozen shape (ADR 0271) accepts the real legacy answer
+  assert.deepEqual(Object.keys(credits.people[0].name).sort(), ['held', 'rejected', 'source', 'tier', 'value']);
   assert.equal(credits.people.length, 206 - 20, 'the legacy read keeps every stored named credit (uncapped, as today)');
   assert.ok(credits.people.every(item => item.name.value && !('portrait' in item)));
   const first = credits.people.find(item => item.personId === pid(1));
@@ -77,6 +82,7 @@ mode(file, 'canonical');
   const result = await read(env(file, {onQuery: async text => { seen.push(text); }}));
   const credits = result.sections.credits;
   assert.deepEqual([credits.state, credits.authority], ['resolved', 'canonical']);
+  assertShape(credits);
   assert.equal(FILM_CREDITS_ROLE_CAP, 200);
   assert.match(fs.readFileSync('src/canonical-catalog-reader.js', 'utf8'), /const CAST_CAP=200;/, 'the same bound as the embedded cast');
   const actors = credits.people.filter(item => item.role === 'actor'), directors = credits.people.filter(item => item.role === 'director');
@@ -131,9 +137,9 @@ mode(file, 'canonical');
 
 // ---- the built Worker serves the same shape (bundle wiring) ----
 {
-  const built = fs.readFileSync('dist/server/index.js', 'utf8');
-  assert.ok(built.includes('catalogFilmCredits'), 'build.mjs was run');
-  const {default: worker} = await import('../dist/server/index.js');
+  const bundle = workerBundle().index;
+  assert.ok(fs.readFileSync(bundle, 'utf8').includes('catalogFilmCredits'), 'the bundle carries the credits reader');
+  const {default: worker} = await import(pathToFileURL(bundle).href);
   const response = await worker.fetch(new Request('https://iptv.vladimino.workers.dev/api/catalog/film-id/tmdb_400'), {...env(file), BUCKET: {async get() { return null; }, async put() { throw new Error('a read must not write'); }, async list() { return {objects: [], truncated: false}; }}}, {waitUntil() {}});
   const body = await response.json();
   assert.deepEqual([response.status, body.contract, body.sections.credits.authority, body.sections.credits.people.length], [200, 'film-detail/1', 'canonical', 181]);

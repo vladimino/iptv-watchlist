@@ -1,0 +1,27 @@
+{
+ "contract": "person-detail/1",
+ "verdict": "redirected",
+ "requestedId": "person:actor/7",
+ "personId": "person:actor/1",
+ "person": {
+  "personId": "person:actor/1",
+  "name": "Анна Пример",
+  "originalName": "Anna Example",
+  "roles": [
+   "actor",
+   "director"
+  ],
+  "counters": {
+   "films": 12,
+   "watched": 3
+  },
+  "portrait": {
+   "status": "present",
+   "reference": "https://image.tmdb.org/t/p/w500/abc123.jpg",
+   "source": "tmdb",
+   "license": "TMDB API Terms of Use",
+   "attribution": "TMDB",
+   "licenseUrl": "https://www.themoviedb.org/api-terms-of-use"
+  }
+ }
+}
