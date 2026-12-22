@@ -402,6 +402,33 @@ export async function readCompletedProgramme(env,programmeRunId){
  if(programme&&typeof programme==='object'){const signature=await showsSignatureOf(rows);Object.defineProperty(programme,'assignedShowsSignature',{value:signature,enumerable:false,configurable:true,writable:true});}
  return programme;
 }
+// AIR-867 (audit F8). The completed read of a few storage keys: the shows of `filmIds` (a member's Letterboxd id or a catalog key `tmdb_<n>`) as `readCompletedProgramme` would hold them, without
+// the programme document and without the assigned rows of the other Films. The same effective set (ADR 0267): every row of the pinned run, plus the carried discovery rows while a carry-over is on.
+// One statement driven by the id list (CROSS JOIN pins the primary-key seek per id), fenced like `readDocumentAt`. This is not the by-film availability reader of ADR 0248: it uses no
+// `canonical_film_id`, decides no identity and leaves with the other storage-key readers when the watchlist composition moves to that reader. -> Map filmId -> shows (start, then channel).
+const KEYED_SHOWS_COLUMNS='s.film_id, s.channel_id, s.channel, s.start_ms, s.end_ms, s.epg_title, s.basis, s.match_reason';
+const KEYED_SHOWS_SQL='SELECT '+KEYED_SHOWS_COLUMNS+' FROM json_each(?) k CROSS JOIN published_epg_show s WHERE s.programme_run_id=? AND s.film_id=k.value ORDER BY s.start_ms, s.channel_id, s.film_id';
+const KEYED_EFFECTIVE_SQL='SELECT '+KEYED_SHOWS_COLUMNS+' FROM json_each(?) k CROSS JOIN published_epg_show s WHERE '+effectiveRows('s')+" AND s.film_id=k.value AND (s.programme_run_id=? OR s.basis='discovery') ORDER BY s.start_ms, s.channel_id, s.film_id";
+export async function readKeyedShowsAt(env,programmeRunId,generation,filmIds){
+ const ids=[...new Set([...(filmIds||[])].map(String))];
+ const shows=new Map();
+ if(!ids.length)return shows;
+ const fence=async()=>{const live=await currentGeneration(env);if(!live||live.programmeRunId!==programmeRunId||live.generation!==generation)throw failed('published_epg_fence');};
+ await fence();
+ const carry=await resolveCarryOver(env,programmeRunId),keys=JSON.stringify(ids);
+ let rows;
+ try{rows=carry?await many(database(env),KEYED_EFFECTIVE_SQL,[keys,...effectiveParams(programmeRunId,carry),programmeRunId]):await many(database(env),KEYED_SHOWS_SQL,[keys,programmeRunId]);}
+ catch(error){throw failed('published_epg_unavailable',error);}
+ await fence();
+ for(const row of rows){
+  const id=String(row.film_id);
+  if(!shows.has(id))shows.set(id,[]);
+  shows.get(id).push({channelId:row.channel_id,channel:row.channel??null,start:Number(row.start_ms),end:row.end_ms==null?null:Number(row.end_ms),epgTitle:row.epg_title??null,basis:row.basis??null,matchReason:row.match_reason??null});
+ }
+ // The completed read orders channels with localeCompare, not with SQLite's binary collation.
+ for(const list of shows.values())list.sort((a,b)=>a.start-b.start||String(a.channelId).localeCompare(String(b.channelId)));
+ return shows;
+}
 async function readDocumentCompleted(env,programmeRunId,kind){
  return kind==='programme'?readCompletedProgramme(env,programmeRunId):readDocument(env,programmeRunId,kind);
 }

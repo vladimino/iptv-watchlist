@@ -247,7 +247,7 @@ const write=(env,filmId,kind,observation)=>writeObservation(env,{filmId,kind,obs
  assert.equal(got.frozen,0,'after the flip no statement names a frozen ratings table');
  assert.deepEqual([got.personal.source,got.personal.status],[PERSONAL_AGGREGATE_SOURCE,'present']);
  assert.deepEqual([got.predictions.status,got.predictions.current.map(item=>item.predictedRating),got.predictions.coverage.status,got.predictions.coverage.basis],['present',[3.5],'complete','film_claims']);
- assert.equal(got.history.status,'limited','the legacy history link needs the claims only');
+ assert.deepEqual([got.history.status,got.history.reason,got.history.href],['limited','history_on_demand','/api/enrichment/history?filmId=film%3Afive'],'the pointer names the canonical survivor');
  // Two current values under two keys of the Film stay a conflict.
  pointer('tmdb_5',2);
  assert.equal((await read('tmdb_5')).predictions.status,'conflict');
@@ -256,12 +256,12 @@ const write=(env,filmId,kind,observation)=>writeObservation(env,{filmId,kind,obs
  assert.deepEqual([got.predictions.status,got.predictions.reason],['absent','none'],'no pointer under any claimed key is a proved absence');
  // More aliases than the resolver reads: nothing negative is stated.
  got=await read('tmdb_6');
- assert.deepEqual([got.frozen,got.predictions.status,got.predictions.coverage.status,got.predictions.coverage.reason,got.history.status],[0,'partial','incomplete','discovery_cap','unavailable']);
+ assert.deepEqual([got.frozen,got.predictions.status,got.predictions.coverage.status,got.predictions.coverage.reason,got.history.status,got.history.reason,got.history.survivor],[0,'partial','incomplete','discovery_cap','limited','history_on_demand','film:many'],'the history pointer (AIR-651) states nothing and depends on no coverage');
  // A held stage, and a marker that cannot be read, lose the Personal section only.
  pointer('l5',3.5);
  sql(file,"UPDATE personal_stage SET state='held' WHERE stage='A'");
  got=await read('tmdb_5');
- assert.deepEqual([got.frozen,got.personal.status,got.personal.reason,got.predictions.status],[0,'unavailable','stage_not_open','present']);
+ assert.deepEqual([got.frozen,got.personal.status,got.personal.reason,got.predictions.status,got.history.status],[0,'unavailable','stage_not_open','present','limited']);
  sql(file,"UPDATE personal_stage SET state='open' WHERE stage='A'");
  got=await read('tmdb_5',{onQuery:text=>{if(/personal_stage/.test(text))throw new Error('D1_ERROR: network');}});
  assert.deepEqual([got.frozen,got.personal.status,got.predictions.status],[0,'unavailable','present']);

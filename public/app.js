@@ -1480,17 +1480,34 @@ const HISTORY_NOTES={
  source_unreadable:'Один из источников истории не прочитан.',
  ratings_facts_unproven:'Факты оценки не подтверждены.',
  version_unverified:'Версия одного из прогнозов не подтверждена.',
- no_authorized_alias:'Нет подтверждённого алиаса — история не собрана.',
  history_too_large:'История слишком большая и не отдана целиком.',
  over_cap:'Источник больше допустимого размера и не прочитан.',
  history_source_over_cap:'Источник больше допустимого размера и не прочитан.',
  budget_exceeded:'Запрос истории не уложился в бюджет чтения.',
- generation_moved:'История сдвинулась во время чтения.',
+ generation_moved:'Данные изменились во время чтения. Попробуй ещё раз.',
  history_source_unavailable:'Источник истории недоступен.',
  prediction_unavailable:'Прогнозы сейчас недоступны.',
  ratings_unavailable:'Оценки сейчас недоступны.',
- no_authorized_alias:'Нет подтверждённого алиаса — история не собрана.',
- source_recheck_missing:'Проверка источников недоступна.'};
+ no_authorized_alias:'У фильма нет подтверждённого идентификатора Letterboxd или TMDB, под которым хранятся эти записи.',
+ source_recheck_missing:'Проверка источников недоступна.',
+ personal_unavailable:'Оценки сейчас недоступны.',
+ ratings_held:'Хранилище оценок временно закрыто для чтения.',
+ ratings_document_malformed:'Записи оценок не читаются.',
+ ratings_document_cyclic:'Записи оценок не читаются.',
+ ratings_evidence_unavailable:'Записи оценок не читаются.',
+ stage_not_open:'Хранилище оценок временно закрыто для чтения.',
+ marker_generation_mismatch:'Хранилище оценок временно закрыто для чтения.',
+ diary_history_invalid:'История Diary не читается — просмотры не показаны.',
+ diary_history_over_cap:'История Diary больше допустимого размера и не прочитана.',
+ diary_lid_not_authorized:'Часть записей Diary относится к другому идентификатору Letterboxd и не показана.',
+ prediction_current_in_several_storage_ids:'Текущий прогноз сохранён под несколькими идентификаторами фильма.',
+ profile_match_unknown:'Неизвестно, сделан ли прогноз для текущей модели вкуса.',
+ identity_bridge_conflict:'Идентификаторы фильма расходятся — часть записей могла не попасть в историю.',
+ identity_bridge_retired:'Один из идентификаторов фильма больше не используется — часть записей могла не попасть в историю.',
+ identity_bridge_unavailable:'Связь идентификаторов фильма не проверена — часть записей могла не попасть в историю.'};
+const HISTORY_NOTE_UNKNOWN='Часть данных истории не удалось прочитать или проверить.';
+// A reason or note code never reaches the page: a code may carry a detail after a colon, and one without its own text gets the generic sentence.
+function historyNoteText(code){const key=String(code??'').split(':')[0];return Object.hasOwn(HISTORY_NOTES,key)?HISTORY_NOTES[key]:HISTORY_NOTE_UNKNOWN;}
 function viewingWord(n){return n%10===1&&n%100!==11?'просмотр':n%10>=2&&n%10<=4&&(n%100<12||n%100>14)?'просмотра':'просмотров';}
 const historyRating=value=>Number.isFinite(value)?Number(value).toFixed(1):'без оценки';
 // An instant in Madrid time; a Diary calendar day as written, never shifted by a time zone.
@@ -1501,7 +1518,7 @@ const historyObserved=(value,source)=>source==='letterboxd_diary'&&typeof value=
 const historySource=value=>value==null?'источник неизвестен':escapeHTML(HISTORY_SOURCES[value]||value);
 function historyPredictionEvent(event,current){
  const chance=Number.isFinite(event.probability4Plus)?`шанс 4.0+ ${Math.round(event.probability4Plus*100)}%`:'',confidence=confidenceText(event.confidence);
- const version={linked:'версия подтверждена',none:'без неизменяемой версии',missing:'версия не найдена',mismatch:'версия не совпадает',invalid:'неверная ссылка на версию'}[event.version?.status]||'';
+ const version={linked:'версия подтверждена',none:'без неизменяемой версии',missing:'версия не найдена',mismatch:'версия не совпадает',invalid:'неверная ссылка на версию',unreadable:'версия не прочитана',unchecked:'версия не проверена'}[event.version?.status]||'';
  const signals=(Array.isArray(event.matchSignals)?event.matchSignals:[]).filter(item=>typeof item==='string'&&item.trim());
  const moods=(Array.isArray(event.moodLabels)?event.moodLabels:[]).map(item=>MOOD_LABELS[item]||item);
  const lineage=[event.tasteProfileVersion!=null?`модель вкуса v${event.tasteProfileVersion}`:'',event.fingerprintSchemaVersion!=null?`отпечаток v${event.fingerprintSchemaVersion}`:'',event.predictionPromptVersion!=null?`промпт v${event.predictionPromptVersion}`:'',event.trigger==='scheduled'?'по расписанию':event.trigger==='manual'?'вручную':''].filter(Boolean);
@@ -1509,7 +1526,7 @@ function historyPredictionEvent(event,current){
   +(signals.length?`<p><span class="history-label">Совпадает со вкусом</span> ${signals.map(escapeHTML).join(', ')}</p>`:'')
   +(typeof event.mainRisk==='string'&&event.mainRisk.trim()?`<p><span class="history-label">Основной риск</span> ${escapeHTML(event.mainRisk.trim())}</p>`:'')
   +(moods.length?`<p><span class="history-label">Настроение</span> ${moods.map(escapeHTML).join(', ')}</p>`:'')
-  +`<p class="history-meta">${[...lineage.map(escapeHTML),version?`<span class="${['missing','mismatch','invalid'].includes(event.version?.status)?'history-warn':''}">${version}</span>`:'',event.replacedAt?`заменён ${historyInstant(event.replacedAt)}`:'',current&&current.matchesCurrentProfile===false?'<span class="history-warn">сделан для прежней модели вкуса</span>':''].filter(Boolean).join(' · ')}</p>`
+  +`<p class="history-meta">${[...lineage.map(escapeHTML),version?`<span class="${['missing','mismatch','invalid','unreadable','unchecked'].includes(event.version?.status)?'history-warn':''}">${version}</span>`:'',event.replacedAt?`заменён ${historyInstant(event.replacedAt)}`:'',current&&current.matchesCurrentProfile===false?'<span class="history-warn">сделан для прежней модели вкуса</span>':''].filter(Boolean).join(' · ')}</p>`
   +(Array.isArray(event.missingFields)&&event.missingFields.length?`<p class="history-meta">Не сохранено в этой версии: ${event.missingFields.map(escapeHTML).join(', ')}</p>`:'');
 }
 function historyRatingEvent(event){
@@ -1580,12 +1597,26 @@ function historyPayload(page){
  if(!page||typeof page!=='object')return null;
  if(page.history&&typeof page.history==='object'){
   const history=page.history,diary=(history.sources?.diaryHistory||[])[0]||null;
-  const snapshot={sources:{diary:{status:diary,link:null}}};
-  if(!Array.isArray(history.events)||!history.page)return {events:[],page:null,current:history.current||{},notes:Array.isArray(history.notes)?history.notes:[],partial:true,degraded:true,reason:history.reason||history.status||'unavailable',snapshot,identity:page.identity||null};
-  return {events:history.events,page:history.page,current:history.current||{},notes:Array.isArray(history.notes)?history.notes:[],partial:history.status!=='present'||!!history.partial,degraded:false,reason:history.reason||null,snapshot,identity:page.identity||null};
+  const snapshot={sources:{diary:{status:diary,link:null}}},parts={personal:history.personal||null,predictions:history.predictions||null};
+  if(!Array.isArray(history.events)||!history.page)return {events:[],page:null,current:history.current||{},notes:Array.isArray(history.notes)?history.notes:[],partial:true,degraded:true,reason:history.reason||history.status||'unavailable',snapshot,...parts,identity:page.identity||null};
+  return {events:history.events,page:history.page,current:history.current||{},notes:Array.isArray(history.notes)?history.notes:[],partial:history.status!=='present'||!!history.partial,degraded:false,reason:history.reason||null,snapshot,...parts,identity:page.identity||null};
  }
  if(Array.isArray(page.events)&&page.page)return {...page,reason:null,degraded:false};
  return null;
+}
+// The Personal part (ratings, legacy log, Diary) and the Predictions part are read independently; a part the route withdrew carries a status other than `read` and its reason.
+const historyWithdrawn=part=>!!part&&typeof part==='object'&&part.status!=='read';
+// What was not read, what is shown instead, and why. The other part is called shown only when it has events on this page.
+function historyWithdrawnText(data,events){
+ const personal=historyWithdrawn(data.personal),predictions=historyWithdrawn(data.predictions);
+ if(!personal&&!predictions)return '';
+ const part=personal?data.personal:data.predictions,now=part.reason==='no_authorized_alias'?'':' сейчас';
+ const forecasts=events.some(event=>event.type==='prediction'),facts=events.some(event=>event.type!=='prediction'),diary=data.snapshot?.sources?.diary?.status==='recorded';
+ const head=personal&&predictions?'Оценки, просмотры и прогнозы'+now+' не прочитаны.'
+  :personal?'Оценки и просмотры'+now+' не прочитаны'+(forecasts?', прогнозы показаны.':'.')
+  :'Прогнозы'+now+' не прочитаны'+(facts?diary?', оценки и просмотры показаны.':', оценки показаны.':'.');
+ // These two reasons say the same as the sentence above.
+ return head+(['prediction_unavailable','ratings_unavailable','personal_unavailable'].includes(part.reason)?'':' '+historyNoteText(part.reason));
 }
 function historyValueText(field,read){
  if(!historyTyped(field))return null;
@@ -1596,27 +1627,29 @@ function historyValueText(field,read){
  return text+(field.status==='partial'?' · не полностью подтверждён':'');
 }
 function historySummary(data,events){
- const current=data.current||{},legacyPrediction=events.find(event=>event.type==='prediction'&&event.position==='current'),diary=current.diary,source=data.snapshot?.sources?.diary;
- const typedForecast=historyValueText(current.prediction,item=>{const rating=item.value?.predictedRating,chance=item.value?.probability4Plus,confidence=item.value?.confidence;return [Number.isFinite(rating)?Number(rating).toFixed(1):'',Number.isFinite(chance)?`шанс ${Math.round(chance*100)}%`:'',confidence?`уверенность ${confidence}`:'',item.storageId?`(${item.storageId})`:''].filter(Boolean).join(' ');});
- const forecast=typedForecast!=null?escapeHTML(typedForecast):legacyPrediction&&Number.isFinite(legacyPrediction.predictedRating)?`${Number(legacyPrediction.predictedRating).toFixed(1)}${legacyPrediction.generatedAt?` · ${historyInstant(legacyPrediction.generatedAt)}`:''}`:'не сохранён';
+ const current=data.current||{},noPersonal=historyWithdrawn(data.personal),noPredictions=historyWithdrawn(data.predictions),legacyPrediction=events.find(event=>event.type==='prediction'&&event.position==='current'),diary=current.diary,source=data.snapshot?.sources?.diary;
+ const typedForecast=historyValueText(current.prediction,item=>{const rating=item.value?.predictedRating,chance=item.value?.probability4Plus,confidence=item.value?.confidence;return [Number.isFinite(rating)?Number(rating).toFixed(1):'',Number.isFinite(chance)?`шанс ${Math.round(chance*100)}%`:'',confidenceText(confidence)?`уверенность ${confidenceText(confidence)}`:'',item.storageId?`(${item.storageId})`:''].filter(Boolean).join(' ');});
+ // A withdrawn part is unknown, never "none": not "not stored", not "no observations", not "no entries".
+ const forecast=noPredictions?'неизвестно: прогнозы не прочитаны':typedForecast!=null?escapeHTML(typedForecast):legacyPrediction&&Number.isFinite(legacyPrediction.predictedRating)?`${Number(legacyPrediction.predictedRating).toFixed(1)}${legacyPrediction.generatedAt?` · ${historyInstant(legacyPrediction.generatedAt)}`:''}`:'не сохранён';
  const typedRating=historyValueText(current.rating,item=>`${historyRating(item.value)} · ${historySource(item.provenance?.source)}${item.provenance?.observedAt?` · ${item.provenance.source==='letterboxd_diary'?'дата просмотра':'замечена'} ${historyObserved(item.provenance.observedAt,item.provenance.source)}`:''}`);
- const rating=typedRating!=null?typedRating:current.rating&&current.rating.value!==undefined?`${historyRating(current.rating.value)} · ${historySource(current.rating.source)}${current.rating.observedAt?` · ${current.rating.source==='letterboxd_diary'?'дата просмотра':'замечена'} ${historyObserved(current.rating.observedAt,current.rating.source)}`:''}`:'наблюдений нет';
+ const rating=noPersonal?'неизвестно: оценки не прочитаны':typedRating!=null?typedRating:current.rating&&current.rating.value!==undefined?`${historyRating(current.rating.value)} · ${historySource(current.rating.source)}${current.rating.observedAt?` · ${current.rating.source==='letterboxd_diary'?'дата просмотра':'замечена'} ${historyObserved(current.rating.observedAt,current.rating.source)}`:''}`:'наблюдений нет';
  const viewings=events.filter(event=>event.type==='diary_viewing');
  const diaryLower=!diary&&viewings.length&&(!!data.partial||!!data.truncated||viewings.some(event=>event.viewingsCertain!==true)||viewings.some(event=>event.rewatch==='unknown'));
  const diaryFromEvents=!diary&&viewings.length?{viewingCount:viewings.reduce((n,event)=>n+(Number.isInteger(event.viewings)?event.viewings:1),0),viewingCountExact:!diaryLower,lastWatchedAt:viewings.map(event=>event.watchedDate).filter(Boolean).sort().at(-1)||null,rewatches:viewings.reduce((n,event)=>n+(Number.isInteger(event.rewatchRows)?event.rewatchRows:0),0),rewatchesExact:!diaryLower&&viewings.every(event=>event.rewatch!=='unknown')}:null;
  const diaryShown=diary||diaryFromEvents;
- const diaryText=diaryShown?(diaryShown.viewingCount?`${diaryShown.viewingCount}${diaryShown.viewingCountExact?'':'+'} ${viewingWord(diaryShown.viewingCount)}${diaryShown.lastWatchedAt?` · последний ${historyDay(diaryShown.lastWatchedAt)}`:''}${diaryShown.rewatches||!diaryShown.rewatchesExact?` · пересмотров ${diaryShown.rewatches}${diaryShown.rewatchesExact?'':'+'}`:''}`:'записей нет')
-  :source?.status==='missing'?'история Diary не сохранена':source?.status==='unreadable'?'история Diary не читается':source?.link?.status==='ambiguous'?'не показан: идентификаторы расходятся':source?.link?.status==='unlinked'?'не привязан к фильму':'нет данных';
+ const diaryText=noPersonal?'неизвестно: просмотры не прочитаны':diaryShown?(diaryShown.viewingCount?`${diaryShown.viewingCount}${diaryShown.viewingCountExact?'':'+'} ${viewingWord(diaryShown.viewingCount)}${diaryShown.lastWatchedAt?` · последний ${historyDay(diaryShown.lastWatchedAt)}`:''}${diaryShown.rewatches||!diaryShown.rewatchesExact?` · пересмотров ${diaryShown.rewatches}${diaryShown.rewatchesExact?'':'+'}`:''}`:'записей нет')
+  :source?.status==='missing'?'история Diary не сохранена':source?.status==='unreadable'||source?.status==='invalid'?'история Diary не читается':source?.link?.status==='ambiguous'?'не показан: идентификаторы расходятся':source?.link?.status==='unlinked'?'не привязан к фильму':'нет данных';
  return `<dl class="history-summary"><div><dt>Прогноз</dt><dd>${forecast}</dd></div><div><dt>Оценка</dt><dd>${rating}</dd></div><div><dt>Diary</dt><dd>${diaryText}</dd></div></dl>`;
 }
 function filmHistoryBody(){
  const {events,data}=filmHistory,current=data.current||{},currentIds=historyCurrentIds(events,current);
  const items=events.map(event=>historyEventHTML(event,currentIds,current)).filter(Boolean),hidden=Math.max(0,items.length-FILM_HISTORY_VISIBLE);
- const notes=(Array.isArray(data.notes)?data.notes:[]).map(note=>`<li>${escapeHTML(HISTORY_NOTES[note]||note)}</li>`).join('');
+ const notes=[...new Set((Array.isArray(data.notes)?data.notes:[]).map(historyNoteText))].map(note=>`<li>${escapeHTML(note)}</li>`).join('');
+ const withdrawn=historyWithdrawnText(data,events);
  const list=!items.length?(data.partial?'<p class="history-warn" role="status">На этой странице нет событий: история неполная.</p>':'<p class="film-missing">Событий в истории нет</p>')
   :`${hidden?`<details class="history-earlier"><summary>Ранние события · ${hidden}</summary><ol class="history-list">${items.slice(0,hidden).join('')}</ol></details>`:''}<ol class="history-list"${hidden?` start="${hidden+1}"`:''}>${items.slice(hidden).join('')}</ol>`;
  return historySummary(data,events)
-  +(data.partial?'<p class="history-warn" role="status">История неполная: часть источников или версий не прочитана.'+(data.reason?` ${escapeHTML(HISTORY_NOTES[data.reason]||data.reason)}`:'' )+'</p>':'')
+  +(data.partial?'<p class="history-warn" role="status">'+(withdrawn?escapeHTML('История неполная. '+withdrawn):'История неполная: часть источников или версий не прочитана.'+(data.reason?' '+escapeHTML(historyNoteText(data.reason)):''))+'</p>':'')
   +(filmHistory.truncated?'<p class="history-warn" role="status">Показана только начальная часть длинной истории.</p>':'')
   +list+(notes?`<details class="history-notes"><summary>Ограничения данных</summary><ul>${notes}</ul></details>`:'');
 }
@@ -1631,7 +1664,7 @@ function filmHistorySection(film){
  if(!valid)return `<section class="film-section film-history" aria-label="История">${head}<p class="film-missing">История недоступна для этого идентификатора</p></section>`;
  if(!mine||filmHistory.status==='idle')return `<section class="film-section film-history" aria-label="История">${head}<p class="film-missing">Прогнозы, изменения оценки и просмотры из Diary в одной хронологии.</p><button type="button" class="history-action" data-history-action="open">Показать историю</button></section>`;
  if(filmHistory.status==='loading')return `<section class="film-section film-history" aria-label="История" aria-busy="true">${head}<p class="film-missing" role="status">Загружаем историю…</p></section>`;
- if(filmHistory.status==='error')return `<section class="film-section film-history" aria-label="История">${head}<p class="film-missing" role="alert">${filmHistory.error==='history_changed'?'История менялась между страницами.':filmHistory.error==='degraded'?`История не собрана. ${escapeHTML(HISTORY_NOTES[filmHistory.reason]||filmHistory.reason||'')}`:filmHistory.error===503?'История сейчас недоступна: идентичность фильма не подтверждена.':filmHistory.error===400||filmHistory.error===404?'История для этого фильма недоступна.':'Не удалось загрузить историю.'}</p><button type="button" class="history-action" data-history-action="open">Повторить</button></section>`;
+ if(filmHistory.status==='error')return `<section class="film-section film-history" aria-label="История">${head}<p class="film-missing" role="alert">${filmHistory.error==='history_changed'?'История менялась между страницами.':filmHistory.error==='degraded'?`История не собрана. ${escapeHTML(historyNoteText(filmHistory.reason))}`:filmHistory.error===503?'История сейчас недоступна: идентичность фильма не подтверждена.':filmHistory.error===400||filmHistory.error===404?'История для этого фильма недоступна.':'Не удалось загрузить историю.'}</p><button type="button" class="history-action" data-history-action="open">Повторить</button></section>`;
  return `<section class="film-section film-history" aria-label="История">${head}${filmHistoryBody()}<button type="button" class="history-action" data-history-action="close">Скрыть историю</button></section>`;
 }
 function renderFilmHistory(){const film=currentFilm();if(film)setFilmHtml('film-screen-history',filmHistorySection(film));}
@@ -1655,7 +1688,7 @@ async function loadFilmHistory(filmId){
     if(token!==filmHistory.token)return;
     if(!page)throw {status:null};
     if(page.degraded)throw {status:'degraded',reason:page.reason};
-    data=data?{...data,notes:page.notes,partial:data.partial||page.partial,reason:page.reason||data.reason}:page;
+    data=data?{...data,notes:page.notes,personal:page.personal||data.personal,predictions:page.predictions||data.predictions,partial:data.partial||page.partial,reason:page.reason||data.reason}:page;
     for(const event of page.events)if(event&&typeof event.identity==='string'&&!seen.has(event.identity))seen.set(event.identity,event);
     cursor=page.page.nextCursor||null;pages++;
    }while(cursor&&pages<FILM_HISTORY_MAX_PAGES);

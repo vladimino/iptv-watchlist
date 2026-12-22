@@ -1,6 +1,6 @@
 // AIR-650 / ADR 0216 (Accepted), delivery graph step 6, decision 6a: the multi-alias Film history reader and its cursor contract.
 // Bundled. GET /api/enrichment/history calls this reader only while the Film/Person marker is open (AIR-651). Before open the legacy route remains.
-// A held marker is 503 with no legacy fallback. The aggregate `history` section stays limited or unavailable. This module reads and writes nothing of its own:
+// A held marker is 503 with no legacy fallback. The aggregate `history` section is only a typed `limited` pointer to this route (`history_on_demand`) and reads none of its sources. This module reads and writes nothing of its own:
 // the D1 reads are the AIR-646 resolver and the rating facts of the Film (single plain SELECTs behind the counted binding); every other source
 // is an injected reader that the activation card wires to the owning domain, under the contract below.
 //
@@ -25,10 +25,15 @@
 //   bytes, scanned  what the reader read and examined; they must not exceed `limits` (the reader stops before materializing past them and answers
 //           `over_cap`; the reader here re-checks what was reported). A reader filters at the source with `args` (the authorized ids), so unrelated
 //           entries of a shared document are never materialized.
-//   budget  the request's counted 40-statement budget object; a D1-backed reader charges it and throws {code:'budget_exceeded'} when it cannot pay.
+//   budget  the request's counted statement budget object (REQUEST_STATEMENT_BUDGET); a D1-backed reader charges it and throws {code:'budget_exceeded'} when it cannot pay.
 // `recheck(list, {budget, limits})` is REQUIRED and is a source read like the others: it re-reads the token and status (or absence predicate) of every item
 // of `list` after all reads (E1) and answers {tokens:[{source,key,status,token}], bytes, scanned}; the reader compares them with what it read. It charges the
 // same counted budget and answers within `limits.recheck`; a budget error is the typed `budget_exceeded`, never a "move". The shared ratings fence runs after it.
+// Independence of the two parts (AIR-651), on both prediction routes. The Predictions part (route, bundles or the canonical Film's bundle, profile) and the Personal part (rating facts, legacy log, Diary) fail on
+// their own: a part that is unavailable, held, over its cap or breaks the contract is withdrawn whole and typed (`personal` / `predictions` with its reason), the other part stays with what it proved, and the
+// history is `partial`. A withdrawn part is never an empty or negative fact: without the Personal part the coverage is incomplete, so a legacy current prediction is `partial` or `unknown`, never `absent`; without the
+// Predictions part `current.prediction` is `unknown`. Both parts withdrawn is `unavailable`. What stays a refusal of the whole history: the shared statement budget, the event bound, a missing recheck, a Predictions
+// readback that does not hold, and on the `legacy` route a ratings generation that moves DURING the read (decision 6b binds the coverage token into the fence of the legacy predictions).
 // The per-source limits are CONTRACTUAL obligations of the adapters the activation card wires (AIR-651): this module checks what an adapter reports against
 // them, it does not prove that an adapter really stopped before materializing.
 import {sha256Hex} from './sha256-sync.js';
@@ -249,7 +254,7 @@ export function buildAliasHistory({lids=[],movies=[],bundles={},filmBundle=null,
  const relationalCurrent=()=>{
   const bundle=filmBundle.bundle;
   if(filmBundle.status==='missing')return {status:'absent',values:[]};
-  if(!isObject(bundle))return {status:'unknown',reason:'prediction_source_'+filmBundle.status,values:[]};
+  if(!isObject(bundle))return {status:'unknown',reason:filmBundle.reason??'prediction_source_'+filmBundle.status,values:[]};
   if(bundle.state==='conflict')return {status:'conflict',reason:bundle.conflict??'conflict',currentGeneration:bundle.currentGeneration??null,values:[]};
   if(bundle.state==='absent'||!bundle.current)return {status:'absent',values:[]};
   const record=bundle.current;
@@ -292,7 +297,7 @@ const SHAPES={
 const VERSION_STATUSES=['linked','missing','mismatch','invalid','unreadable','none'];
 const READERS={predictions:'predictionBundle',filmPredictions:'predictionByFilm',legacyLog:'legacyLog',profile:'profile',diaryHistory:'diaryHistory',diaryState:'diaryState'};
 // One source answer, checked against the contract. A broken contract (no usable token, no counts, counts over the limits, an unknown status) is a typed
-// failure of the whole history, never an empty source. A recorded value of the wrong shape is `invalid`.
+// failure of the part the source belongs to, never an empty source. A recorded value of the wrong shape is `invalid`.
 function accepted(source,result,limits){
  if(!isObject(result))throw new SourceFailure('history_source_unavailable',source);
  const {status,token,bytes,scanned}=result;
@@ -322,80 +327,128 @@ async function readRatingFacts(env,budget,resolution,set){
  return ratings.state==='open'?{state:'open',coverage:ratings.coverage,reached:factsFromEvidence(set.seeds,ratings.evidence),after:ratings.after}:ratings;
 }
 
-// The token readback of the recheck must name exactly the objects that were read, with the same status and token, within its limits.
+// The sources of the Personal part. Every other consumed object (route, bundles, profile, version evidence) belongs to the Predictions part.
+const PERSONAL_SOURCES=new Set(['legacyLog','diaryHistory','diaryState']);
+const personalItem=item=>PERSONAL_SOURCES.has(item?.source);
+// Reads one part of the history. A failure of its own withdraws what the part consumed (its tokens leave the list) and is returned typed; the shared budget is not a part's failure and propagates.
+async function readPart(list,run){
+ const mark=list.length;
+ try{await run();return null;}
+ catch(error){
+  if(reasonOf(error)==='budget_exceeded')throw error;
+  list.length=mark;
+  return reasonOf(error);
+ }
+}
+const consume=(list,sources,budget)=>async(source,key,args)=>{
+ const limits=HISTORY_SOURCE_LIMITS[source];
+ const result=accepted(source,await sources[READERS[source]](args,{budget,limits}),limits);
+ list.push({source,key,status:result.status,token:result.token});
+ return result;
+};
+const withdrawnCoverage=reason=>({status:'incomplete',reason,token:'personal_unavailable:'+reason});
+const coverageDigest=coverage=>digestOf({status:coverage.status,reason:coverage.reason??null,token:coverage.token});
+const sourcesDigest=list=>digestOf(list.map(item=>[item.source,item.key,item.status,item.token]).sort((a,b)=>JSON.stringify(a)<JSON.stringify(b)?-1:1));
+// A Predictions part without an authorized storage id was never readable (`unknown`); any other withdrawal is `unavailable`.
+const withdrawnPredictions=reason=>({status:reason==='no_authorized_alias'?'unknown':'unavailable',reason});
+const bothWithdrawn=(predictions,personal)=>unavailableHistory(predictions==='no_authorized_alias'?personal:predictions,{predictions:withdrawnPredictions(predictions),personal:{status:'unavailable',reason:personal}});
+
+// The token readback of the recheck must name exactly the objects that were read, with the same status and token, within its limits. The two parts are compared apart.
 function readbackMatches(expected,readback,limits){
  if(!isObject(readback)||!Array.isArray(readback.tokens)||!nonNegative(readback.bytes)||!nonNegative(readback.scanned))throw new SourceFailure('history_source_unavailable','recheck');
  if(readback.bytes>limits.maxBytes||readback.scanned>limits.maxScanned)throw new SourceFailure('history_source_over_cap','recheck');
  const flat=list=>list.map(item=>JSON.stringify([item?.source,item?.key,item?.status,item?.token])).sort();
- return JSON.stringify(flat(expected))===JSON.stringify(flat(readback.tokens));
+ const same=pick=>JSON.stringify(flat(expected.filter(pick)))===JSON.stringify(flat(readback.tokens.filter(pick)));
+ return {predictions:same(item=>!personalItem(item)),personal:same(personalItem)};
 }
 
 // The sections reader. `sources`: predictionBundle({storageId}), legacyLog({storageIds}), profile({}), diaryHistory({lids}), diaryState({}),
 // predictionVersion({storageId, record}) (page events only, optional) and recheck(list, {budget, limits}) (required); see the source contract above.
 async function readHistorySection(env,resolution,budget,sources,page){
  const set=authorizedAliases(resolution);
- // A cursor of another canonical survivor never applies, whatever else this request can or cannot read; a Film without an authorized alias never issued one.
+ // A cursor of another canonical survivor never applies, whatever else this request can or cannot read.
  if(page.cursor&&page.cursor.bound.survivor!==short(digestOf(resolution.filmId)))return {history:{status:'changed',reason:'identity_moved'}};
  // The Predictions route (P17a). A source set without `predictionRoute` (the default) is the legacy per-alias read below, unchanged. With the route `film_id` the canonical Film's predictions are
  // read and fenced on their own (route token + source tokens), whatever the aliases or the ratings evidence are; those only decide the Personal part.
- let route={route:'legacy'};
+ // A route that cannot be read withdraws the Predictions part, never a fallback to another authority.
+ let route={route:'legacy'},routeFailure=null;
  if(sources?.routed===true&&typeof sources.predictionRoute==='function'){
   try{route=await sources.predictionRoute({budget});}
-  catch(error){return unavailableHistory(reasonOf(error));}
-  if(!isObject(route)||route.problem||(route.route!=='film_id'&&route.route!=='legacy'))return unavailableHistory('prediction_unavailable');
+  catch(error){if(reasonOf(error)==='budget_exceeded')return unavailableHistory('budget_exceeded');routeFailure=reasonOf(error);}
+  if(!routeFailure&&(!isObject(route)||route.problem||(route.route!=='film_id'&&route.route!=='legacy')||route.route==='film_id'&&!(typeof route.token==='string'&&route.token.length)))routeFailure='prediction_unavailable';
  }
- if(route.route==='film_id'&&typeof route.token==='string'&&route.token.length)return readRelationalHistory(env,resolution,budget,sources,page,set,route);
- if(route.route==='film_id')return unavailableHistory('prediction_unavailable');
- if(!set.storageIds.length){
-  if(page.cursor)return {history:{status:'changed',reason:'alias_set_changed'}};
-  return {history:{status:'unknown',reason:'no_authorized_alias',token:null,tokenStatus:'unavailable'}};
+ if(typeof sources?.recheck!=='function'){
+  if(!routeFailure&&route.route==='legacy'&&!set.storageIds.length)return withoutAlias(page);
+  return unavailableHistory('source_recheck_missing');
  }
- if(typeof sources?.recheck!=='function')return unavailableHistory('source_recheck_missing');
- const ratings=await readRatingFacts(env,budget,resolution,set);
- if(ratings.state!=='open')return unavailableHistory(ratings.state==='budget'?'budget_exceeded':ratings.reason);
- // The ratings fence reservation is consumed on every path: the E1 after-read below, or, when the history fails first, a best-effort read in `finally`.
+ const read=await readRatingFacts(env,budget,resolution,set);
+ if(read?.state==='budget')return unavailableHistory('budget_exceeded');
+ const byFilm=!!routeFailure||route.route==='film_id';
+ // The legacy bundles are keyed by alias, and before a Stage A flip the rating documents are too: without an alias neither part has a source.
+ if(!byFilm&&!read)return withoutAlias(page);
+ const ratings=read?.state==='open'?read:null,personalProblem=ratings?null:read?read.reason:'no_authorized_alias';
+ // The ratings fence reservation is consumed on every path: the E1 after-read of the reader, or, when the history fails first, a best-effort read in `finally`. A failed fence read is typed (`fence.failure`); a
+ // shared budget refusal stays a budget error.
  let consumed=false;
- const fence=async()=>{consumed=true;return ratings.after();};
+ const fence=async()=>{
+  consumed=true;
+  if(!ratings)return true;
+  try{return await ratings.after();}
+  catch(error){if(reasonOf(error)==='budget_exceeded')throw error;fence.failure=reasonOf(error);return false;}
+ };
  try{
-  return await readOpenHistory(resolution,budget,sources,page,set,ratings,fence,route);
+  return byFilm?await readRelationalOpen(resolution,budget,sources,page,set,ratings,personalProblem,fence,route,routeFailure)
+   :await readOpenHistory(resolution,budget,sources,page,set,ratings,personalProblem,fence,route);
  }catch(error){
   return unavailableHistory(reasonOf(error),{source:error?.source??null});
  }finally{
-  if(!consumed){try{await ratings.after();}catch{/* the reservation is spent; nothing more to do */}}
+  if(ratings&&!consumed){try{await ratings.after();}catch{/* the reservation is spent; nothing more to do */}}
  }
 }
+function withoutAlias(page){
+ if(page.cursor)return {history:{status:'changed',reason:'alias_set_changed'}};
+ return {history:{status:'unknown',reason:'no_authorized_alias',token:null,tokenStatus:'unavailable'}};
+}
 
-async function readOpenHistory(resolution,budget,sources,page,set,ratings,fence,route={route:'legacy'}){
- const coverage=ratings.coverage,complete=coverage.status==='complete';
- const list=[];
+async function readOpenHistory(resolution,budget,sources,page,set,ratings,personalProblem,fence,route){
+ const list=[],take=consume(list,sources,budget);
  // An injected route reader (with a token) pins the legacy route as well: the readback below reads it again and a move is `generation_moved`, never a legacy answer served as current.
  if(typeof route.token==='string'&&route.token.length)list.push({source:'predictionRoute',key:'route',status:'recorded',token:route.route+':'+route.token});
- const take=async(source,key,args)=>{
-  const limits=HISTORY_SOURCE_LIMITS[source];
-  const result=accepted(source,await sources[READERS[source]](args,{budget,limits}),limits);
-  list.push({source,key,status:result.status,token:result.token});
-  return result;
- };
- const bundles={};let predictionsProved=true;
- for(const storageId of set.storageIds){
-  const result=await take('predictions',storageId,{storageId});
-  bundles[storageId]=result.status==='recorded'?result.value:null;
-  if(result.status==='unreadable'||result.status==='invalid')predictionsProved=false;
- }
+ let bundles={},predictionsProved=true,profile={value:null};
+ const predictionFailure=!set.storageIds.length?'no_authorized_alias':await readPart(list,async()=>{
+  for(const storageId of set.storageIds){
+   const result=await take('predictions',storageId,{storageId});
+   bundles[storageId]=result.status==='recorded'?result.value:null;
+   if(result.status==='unreadable'||result.status==='invalid')predictionsProved=false;
+  }
+  profile=await take('profile','profile',{});
+ });
+ if(predictionFailure){bundles={};predictionsProved=false;profile={value:null};}
  // The rating facts of the one ratings read, never a second read.
- const reached=ratings.reached;
- const legacyLog=await take('legacyLog','rating-observations',{storageIds:set.storageIds});
- const profile=await take('profile','profile',{});
- const diaryHistory=await take('diaryHistory','history',{lids:set.lids});
- const diaryState=await take('diaryState','state',{});
+ let reached={facts:[],proven:true},legacyLog={value:null},diaryHistory={status:'missing',value:null},diaryState={status:'missing',value:null};
+ const personalFailure=ratings?await readPart(list,async()=>{
+  legacyLog=await take('legacyLog','rating-observations',{storageIds:set.storageIds});
+  diaryHistory=await take('diaryHistory','history',{lids:set.lids});
+  diaryState=await take('diaryState','state',{});
+ }):personalProblem;
+ let personalOn=!personalFailure,personal=personalOn?null:{status:'unavailable',reason:personalFailure};
+ if(predictionFailure&&!personalOn)return bothWithdrawn(predictionFailure,personalFailure);
+ if(personalOn)reached=ratings.reached;
+ // Coverage is a claim of the ratings evidence: with the Personal part withdrawn it is incomplete, and no legacy current value is certified by it.
+ let coverage=personalOn?ratings.coverage:withdrawnCoverage(personalFailure);
 
  const candidateLids=reached.facts.map(item=>item.record.links?.letterboxd).filter(lid=>typeof lid==='string'&&/^[A-Za-z0-9_-]{1,80}$/.test(lid));
- const built=buildAliasHistory({lids:set.lids,movies:set.movies,bundles,facts:reached.facts,legacyLog:legacyLog.value,diary:{history:diaryHistory.value},profile:profile.value,coverageComplete:complete,candidateLids,
-  proof:{predictions:predictionsProved,ratings:reached.proven}});
- if(diaryHistory.status!=='recorded')built.notes.push('diary_history_'+diaryHistory.status);
- const state=diaryState.value,diaryComplete=diaryHistory.status==='recorded'&&diaryState.status==='recorded'&&state.lastOutcome==='complete'&&state.coverage?.reachedEnd===true&&!state.resumePage;
- if(!diaryComplete)built.notes.push('diary_coverage_partial');
- built.notes.sort();
+ const state=diaryState.value,diaryComplete=personalOn&&diaryHistory.status==='recorded'&&diaryState.status==='recorded'&&state.lastOutcome==='complete'&&state.coverage?.reachedEnd===true&&!state.resumePage;
+ const build=()=>{
+  const out=buildAliasHistory({lids:set.lids,movies:set.movies,bundles,facts:personalOn?reached.facts:[],legacyLog:personalOn?legacyLog.value:null,diary:personalOn?{history:diaryHistory.value}:null,profile:profile.value,
+   coverageComplete:coverage.status==='complete',candidateLids:personalOn?candidateLids:[],proof:{predictions:predictionsProved,ratings:personalOn&&reached.proven}});
+  if(predictionFailure)out.current.prediction={status:'unknown',reason:predictionFailure,values:[]};
+  if(personalOn&&diaryHistory.status!=='recorded')out.notes.push('diary_history_'+diaryHistory.status);
+  if(personalOn&&!diaryComplete)out.notes.push('diary_coverage_partial');
+  out.notes.sort();
+  return out;
+ };
+ let built=build();
 
  // The tokens. Fact records are bound through the coverage token (their etags are in it), so a changed record is `coverage_changed`; the sources digest
  // holds the objects the caller read. Version evidence is page-local and is deliberately not part of the cursor binding (below).
@@ -403,15 +456,15 @@ async function readOpenHistory(resolution,budget,sources,page,set,ratings,fence,
   survivor:digestOf(resolution.filmId),
   aliases:digestOf({lids:[...set.lids].sort(),movies:[...set.movies].sort()}),
   identity:resolution.fence.digest,
-  coverage:digestOf({status:coverage.status,reason:coverage.reason??null,token:coverage.token}),
-  sources:digestOf(list.map(item=>[item.source,item.key,item.status,item.token]).sort((a,b)=>JSON.stringify(a)<JSON.stringify(b)?-1:1)),
+  coverage:coverageDigest(coverage),
+  sources:sourcesDigest(list),
  };
  if(page.cursor){
   const moved=historyCursorMismatch(page.cursor,tokens);
   if(moved)return {history:{status:'changed',reason:moved}};
   if(page.offset>built.events.length)return {history:{status:'invalid_cursor'}};
  }
- const slice=built.events.slice(page.offset,page.offset+page.limit);
+ let slice=built.events.slice(page.offset,page.offset+page.limit);
  // Immutable-version verification of the events on this page, BEFORE the fences so a version reader that moves a source is caught. It is page-local:
  // it proves that this page's pointers resolved to bodies of the recorded hash at this read, and is not a cursor-wide proof (the pointers themselves are
  // part of the bundle token the cursor binds, the bodies are immutable by hash and are not read to paginate).
@@ -431,17 +484,24 @@ async function readOpenHistory(resolution,budget,sources,page,set,ratings,fence,
   let checked=null;
   if(typeof sources.predictionVersion==='function'){
    const limits=HISTORY_SOURCE_LIMITS.predictionVersion;
-   const result=await sources.predictionVersion({storageId:held.storageId,record},{budget,limits});
-   if(!isObject(result)||typeof result.status!=='string'||typeof result.token!=='string'||!result.token.length||!nonNegative(result.bytes)||!nonNegative(result.scanned))
-    throw new SourceFailure('history_source_unavailable','predictionVersion');
-   if(result.status==='over_cap'||result.bytes>limits.maxBytes||result.scanned>limits.maxScanned)throw new SourceFailure('history_source_over_cap','predictionVersion');
-   if(!VERSION_STATUSES.includes(result.status))throw new SourceFailure('history_source_unavailable','predictionVersion');
-   // Only `linked` certifies a pointer, and only when the answer names BOTH of the record's own fields.
-   const named=result.r2Key===record.r2Key&&result.contentSha256===record.contentSha256;
-   checked={...result,status:result.status==='linked'&&!named?'invalid':result.status};
-   checks.push({source:'predictionVersion',key:record.r2Key,status:result.status,token:result.token});
+   // A version reader that fails, breaks its contract or is over its cap proves nothing about this one pointer: the event stays (its record comes from the bundle) with an `unreadable` version, and no other fact of
+   // the history is hidden. The shared budget propagates.
+   try{
+    const result=await sources.predictionVersion({storageId:held.storageId,record},{budget,limits});
+    if(!isObject(result)||typeof result.status!=='string'||typeof result.token!=='string'||!result.token.length||!nonNegative(result.bytes)||!nonNegative(result.scanned))
+     throw new SourceFailure('history_source_unavailable','predictionVersion');
+    if(result.status==='over_cap'||result.bytes>limits.maxBytes||result.scanned>limits.maxScanned)throw new SourceFailure('history_source_over_cap','predictionVersion');
+    if(!VERSION_STATUSES.includes(result.status))throw new SourceFailure('history_source_unavailable','predictionVersion');
+    // Only `linked` certifies a pointer, and only when the answer names BOTH of the record's own fields.
+    const named=result.r2Key===record.r2Key&&result.contentSha256===record.contentSha256;
+    checked={...result,status:result.status==='linked'&&!named?'invalid':result.status};
+    checks.push({source:'predictionVersion',key:record.r2Key,status:result.status,token:result.token});
+   }catch(error){
+    if(reasonOf(error)==='budget_exceeded')throw error;
+    checked={status:'unreadable',reason:reasonOf(error),r2Key:record.r2Key,contentSha256:record.contentSha256};
+   }
   }
-  event.version=checked?{status:checked.status,r2Key:checked.r2Key??null,contentSha256:checked.contentSha256??null}
+  event.version=checked?{status:checked.status,...(checked.reason?{reason:checked.reason}:{}),r2Key:checked.r2Key??null,contentSha256:checked.contentSha256??null}
    :{status:'unchecked',r2Key:legacy.historyValue(record,'r2Key'),contentSha256:legacy.historyValue(record,'contentSha256')};
   if(event.version.status!=='linked')versionProblem=true;
  }
@@ -450,20 +510,42 @@ async function readOpenHistory(resolution,budget,sources,page,set,ratings,fence,
  // typed `budget_exceeded` (it propagates), never a "move"; a readback that differs from what was read is `generation_moved`.
  const expected=plain([...list,...checks]);
  const readback=await sources.recheck(expected,{budget,limits:HISTORY_SOURCE_LIMITS.recheck});
- const same=readbackMatches(expected,readback,HISTORY_SOURCE_LIMITS.recheck);
+ const held=readbackMatches(expected,readback,HISTORY_SOURCE_LIMITS.recheck);
  const ratingsHeld=await fence();
- if(!same||!ratingsHeld)return unavailableHistory('generation_moved');
+ if(!held.predictions)return unavailableHistory('generation_moved');
+ // Decision 6b: the coverage token is part of the fence of the legacy predictions, so a ratings generation that moves during the read refuses the page. A Personal part that was already withdrawn claims no coverage.
+ if(personalOn&&!ratingsHeld)return unavailableHistory(fence.failure||'generation_moved');
+ let shown=list;
+ if(personalOn&&!held.personal){
+  // A Personal document moved: only the Personal facts are withdrawn, as on the film_id route. The event set changes, so a cursor bound to the order before it is neither accepted nor reissued.
+  if(page.cursor)return {history:{status:'changed',reason:'source_changed'}};
+  if(predictionFailure)return bothWithdrawn(predictionFailure,'generation_moved');
+  personalOn=false;personal={status:'unavailable',reason:'generation_moved'};
+  coverage=withdrawnCoverage('generation_moved');
+  shown=list.filter(item=>!personalItem(item));
+  tokens.coverage=coverageDigest(coverage);tokens.sources=sourcesDigest(shown);
+  const verified=new Map(slice.filter(event=>event.version).map(event=>[event.identity,event.version]));
+  built=build();
+  slice=built.events.slice(page.offset,page.offset+page.limit);
+  // No version is read after the fence: an event that enters the page only now is `unchecked`.
+  for(const event of slice){
+   const record=built.records.get(event.identity)?.record;
+   if(!record||record.r2Key==null&&record.contentSha256==null)continue;
+   event.version=verified.get(event.identity)??{status:'unchecked',r2Key:legacy.historyValue(record,'r2Key'),contentSha256:legacy.historyValue(record,'contentSha256')};
+  }
+ }
 
- const unreadable=list.some(item=>item.status==='unreadable'||item.status==='invalid');
+ const complete=coverage.status==='complete';
+ const unreadable=shown.some(item=>item.status==='unreadable'||item.status==='invalid');
  const next=page.offset+page.limit<built.events.length?encodeHistoryCursor(page.offset+page.limit,tokens):null;
- const status=complete&&!unreadable&&diaryComplete&&reached.proven&&!versionProblem?'present':'partial';
- const reason=status==='present'?undefined:!complete?'coverage_incomplete':unreadable?'source_unreadable':!reached.proven?'ratings_facts_unproven':!diaryComplete?'diary_coverage_partial':'version_unverified';
+ const status=!personal&&!predictionFailure&&complete&&!unreadable&&diaryComplete&&reached.proven&&!versionProblem?'present':'partial';
+ const reason=status==='present'?undefined:personal?personal.reason:predictionFailure?predictionFailure:!complete?'coverage_incomplete':unreadable?'source_unreadable':!reached.proven?'ratings_facts_unproven':!diaryComplete?'diary_coverage_partial':'version_unverified';
  return {history:{
-  status,...(reason?{reason}:{}),
+  status,...(reason?{reason}:{}),...(personal?{personal}:{}),...(predictionFailure?{predictions:withdrawnPredictions(predictionFailure)}:{}),
   aliases:{lids:[...set.lids].sort(),movies:[...set.movies].sort(),storageIds:set.storageIds},
   coverage:{status:coverage.status,...(coverage.reason?{reason:coverage.reason}:{}),token:tokens.coverage},
   tokens,
-  sources:Object.fromEntries(['predictions','legacyLog','profile','diaryHistory','diaryState'].map(name=>[name,list.filter(item=>item.source===name).map(item=>item.status).sort()])),
+  sources:Object.fromEntries(['predictions','legacyLog','profile','diaryHistory','diaryState'].map(name=>[name,shown.filter(item=>item.source===name).map(item=>item.status).sort()])),
   current:built.current,partial:status!=='present',notes:built.notes,events:slice,
   page:{limit:page.limit,offset:page.offset,total:built.events.length,nextCursor:next},
  }};
@@ -472,7 +554,6 @@ async function readOpenHistory(resolution,budget,sources,page,set,ratings,fence,
 
 // The canonical-Film predictions of a history whose route is `film_id`. Personal evidence (ratings facts, the legacy log, the Diary) stays an independent part: it needs aliases and an open ratings read, and a Film
 // without them still answers its Predictions substate (present, absent, conflict, unknown as proved) with its own fenced history. Personal facts are never manufactured.
-const personalItem=item=>item.source!=='filmPredictions'&&item.source!=='predictionRoute';
 function relationalReadback(expected,readback,limits){
  if(!isObject(readback)||!Array.isArray(readback.tokens)||!nonNegative(readback.bytes)||!nonNegative(readback.scanned))throw new SourceFailure('history_source_unavailable','recheck');
  if(readback.bytes>limits.maxBytes||readback.scanned>limits.maxScanned)throw new SourceFailure('history_source_over_cap','recheck');
@@ -482,72 +563,34 @@ function relationalReadback(expected,readback,limits){
  const same=pick=>JSON.stringify(flat(expected.filter(pick)))===JSON.stringify(flat(readback.tokens.filter(pick)));
  return {predictions:same(item=>!personalItem(item)),personal:same(personalItem)};
 }
-async function readRelationalHistory(env,resolution,budget,sources,page,set,route){
- if(typeof sources?.recheck!=='function')return unavailableHistory('source_recheck_missing');
- let ratings=null,personalProblem=null;
- const read=await readRatingFacts(env,budget,resolution,set);
- // The empty alias set is part of the cursor's alias digest: a stable history without an alias pages on, an alias change is refused by the same comparison as for any other set.
- if(!read)personalProblem='no_authorized_alias';
- else if(read.state==='budget')return unavailableHistory('budget_exceeded');
- else if(read.state==='open')ratings=read;
- else personalProblem=read.reason;
- let consumed=false;
- // The final ratings statement can fail like any Personal read: a non-budget failure is a withdrawn Personal part (`fenceFailure`), a shared budget refusal stays a typed budget error.
- const fenceState={failure:null};
- const fence=async()=>{
-  consumed=true;
-  if(!ratings)return true;
-  try{return await ratings.after();}
-  catch(error){if(reasonOf(error)==='budget_exceeded')throw error;fenceState.failure=reasonOf(error);return false;}
- };
- try{
-  return await readRelationalOpen(resolution,budget,sources,page,set,ratings,personalProblem,fence,route,fenceState);
- }catch(error){
-  return unavailableHistory(reasonOf(error),{source:error?.source??null});
- }finally{
-  if(ratings&&!consumed){try{await ratings.after();}catch{/* the reservation is spent; nothing more to do */}}
- }
-}
-async function readRelationalOpen(resolution,budget,sources,page,set,ratings,personalProblem,fence,route,fenceState){
- let coverage=ratings?ratings.coverage:{status:'incomplete',reason:personalProblem,token:'personal_unavailable:'+personalProblem};
- const list=[{source:'predictionRoute',key:'route',status:'recorded',token:route.route+':'+route.token}];
- const take=async(source,key,args)=>{
-  const limits=HISTORY_SOURCE_LIMITS[source];
-  const result=accepted(source,await sources[READERS[source]](args,{budget,limits}),limits);
-  list.push({source,key,status:result.status,token:result.token});
-  return result;
- };
- const prediction=await take('filmPredictions',resolution.filmId,{filmId:resolution.filmId});
- const predictionsProved=prediction.status!=='unreadable'&&prediction.status!=='invalid';
+async function readRelationalOpen(resolution,budget,sources,page,set,ratings,personalProblem,fence,route,routeFailure=null){
+ const list=routeFailure?[]:[{source:'predictionRoute',key:'route',status:'recorded',token:route.route+':'+route.token}];
+ const take=consume(list,sources,budget);
+ // The Predictions part: an unreadable route (nothing is read under it) or a source that failed or is over its cap is withdrawn typed; the proven Personal part stays.
+ let prediction={status:'unavailable',value:null};
+ const predictionFailure=routeFailure??await readPart(list,async()=>{prediction=await take('filmPredictions',resolution.filmId,{filmId:resolution.filmId});});
+ const predictionsProved=!predictionFailure&&prediction.status!=='unreadable'&&prediction.status!=='invalid';
  let reached={facts:[],proven:true},legacyLog={value:null},diaryHistory={status:'missing',value:null},diaryState={status:'missing',value:null};
  // A Personal source that cannot be read (a failed or over-cap document, the ratings authority moving during the read) withdraws only the Personal part, typed; the independently proven Predictions stay.
- // A budget refusal is shared by the whole request: it stays a typed budget error.
- let personalFailure=null;
- if(ratings){
-  const marks=list.length;
-  try{
-   reached=ratings.reached;
-   legacyLog=await take('legacyLog','rating-observations',{storageIds:set.storageIds});
-   diaryHistory=await take('diaryHistory','history',{lids:set.lids});
-   diaryState=await take('diaryState','state',{});
-  }catch(error){
-   if(reasonOf(error)==='budget_exceeded')throw error;
-   personalFailure=reasonOf(error);
-   list.length=marks;
-   reached={facts:[],proven:true};legacyLog={value:null};diaryHistory={status:'missing',value:null};diaryState={status:'missing',value:null};
-  }
- }
- const personalOn=!!ratings&&!personalFailure;
- if(personalFailure)coverage={status:'incomplete',reason:personalFailure,token:'personal_unavailable:'+personalFailure};
+ // The empty alias set is part of the cursor's alias digest: a stable history without an alias pages on, an alias change is refused by the same comparison as for any other set.
+ const personalFailure=ratings?await readPart(list,async()=>{
+  legacyLog=await take('legacyLog','rating-observations',{storageIds:set.storageIds});
+  diaryHistory=await take('diaryHistory','history',{lids:set.lids});
+  diaryState=await take('diaryState','state',{});
+ }):personalProblem;
+ const personalOn=!personalFailure;
+ if(predictionFailure&&!personalOn)return bothWithdrawn(predictionFailure,personalFailure);
+ if(personalOn)reached=ratings.reached;
+ let coverage=personalOn?ratings.coverage:withdrawnCoverage(personalFailure);
  let complete=coverage.status==='complete';
  const candidateLids=reached.facts.map(item=>item.record.links?.letterboxd).filter(lid=>typeof lid==='string'&&/^[A-Za-z0-9_-]{1,80}$/.test(lid));
- const filmBundle={filmId:resolution.filmId,status:prediction.status,bundle:prediction.status==='recorded'?prediction.value:null};
+ const filmBundle={filmId:resolution.filmId,status:prediction.status,bundle:prediction.status==='recorded'?prediction.value:null,...(predictionFailure?{reason:predictionFailure}:{})};
  const build=withPersonal=>buildAliasHistory({lids:set.lids,movies:set.movies,filmBundle,facts:withPersonal?reached.facts:[],legacyLog:withPersonal?legacyLog.value:null,
   diary:withPersonal?{history:diaryHistory.value}:null,profile:null,coverageComplete:withPersonal&&complete,candidateLids:withPersonal?candidateLids:[],
   proof:{predictions:predictionsProved,ratings:withPersonal&&reached.proven}});
  let built=build(personalOn);
  if(personalOn&&diaryHistory.status!=='recorded')built.notes.push('diary_history_'+diaryHistory.status);
- const state=diaryState.value,diaryComplete=!!ratings&&diaryHistory.status==='recorded'&&diaryState.status==='recorded'&&state.lastOutcome==='complete'&&state.coverage?.reachedEnd===true&&!state.resumePage;
+ const state=diaryState.value,diaryComplete=personalOn&&diaryHistory.status==='recorded'&&diaryState.status==='recorded'&&state.lastOutcome==='complete'&&state.coverage?.reachedEnd===true&&!state.resumePage;
  if(personalOn&&!diaryComplete)built.notes.push('diary_coverage_partial');
  built.notes.push('profile_match_unknown');
  built.notes.sort();
@@ -555,8 +598,8 @@ async function readRelationalOpen(resolution,budget,sources,page,set,ratings,per
   survivor:digestOf(resolution.filmId),
   aliases:digestOf({lids:[...set.lids].sort(),movies:[...set.movies].sort()}),
   identity:resolution.fence.digest,
-  coverage:digestOf({status:coverage.status,reason:coverage.reason??null,token:coverage.token}),
-  sources:digestOf(list.map(item=>[item.source,item.key,item.status,item.token]).sort((a,b)=>JSON.stringify(a)<JSON.stringify(b)?-1:1)),
+  coverage:coverageDigest(coverage),
+  sources:sourcesDigest(list),
  };
  if(page.cursor){
   const moved=historyCursorMismatch(page.cursor,tokens);
@@ -568,7 +611,8 @@ async function readRelationalOpen(resolution,budget,sources,page,set,ratings,per
  // ONE readback allowance for the whole recheck: the Predictions portion is read first with the full allowance and the Personal part gets only what is left of it (never a second full ceiling).
  // A failing Personal readback withdraws only that part; a shared budget refusal stays typed.
  const expectedPredictions=expected.filter(item=>!personalItem(item));
- const predictionReadback=await sources.recheck(expectedPredictions,{budget,limits:HISTORY_SOURCE_LIMITS.recheck});
+ // Without a readable route there is nothing of the Predictions part to read back.
+ const predictionReadback=expectedPredictions.length?await sources.recheck(expectedPredictions,{budget,limits:HISTORY_SOURCE_LIMITS.recheck}):{tokens:[],bytes:0,scanned:0};
  const predictionsHeld=relationalReadback(expectedPredictions,predictionReadback,HISTORY_SOURCE_LIMITS.recheck).predictions;
  let personalHeld=true,personalWithdrawnBy=null;
  const expectedPersonal=expected.filter(personalItem);
@@ -581,35 +625,35 @@ async function readRelationalOpen(resolution,budget,sources,page,set,ratings,per
  }
  const ratingsHeld=await fence();
  if(!predictionsHeld)return unavailableHistory('generation_moved');
- let personal=personalOn?{status:'read'}:{status:'unavailable',reason:personalFailure||personalProblem};
+ let personal=personalOn?{status:'read'}:{status:'unavailable',reason:personalFailure};
  let listShown=list;
  if(personalOn&&(!personalHeld||!ratingsHeld)){
   // The Personal facts are withdrawn at the final fence: the event set changes, so a cursor bound to the pre-withdrawal order is never reissued or accepted.
   if(page.cursor)return {history:{status:'changed',reason:'source_changed'}};
-  const why=personalWithdrawnBy||fenceState.failure||'generation_moved';
+  const why=personalWithdrawnBy||fence.failure||'generation_moved';
+  if(predictionFailure)return bothWithdrawn(predictionFailure,why);
   personal={status:'unavailable',reason:why};
   built=build(false);
   built.notes.push('profile_match_unknown');built.notes.sort();
   // The public coverage, the token and the source claims all state the same withdrawn Personal part.
-  coverage={status:'incomplete',reason:why,token:'personal_unavailable:'+why};
+  coverage=withdrawnCoverage(why);
   complete=false;
   listShown=list.filter(item=>!personalItem(item));
-  tokens.coverage=digestOf({status:'incomplete',reason:why,token:coverage.token});
-  tokens.sources=digestOf(listShown.map(item=>[item.source,item.key,item.status,item.token]).sort((a,b)=>JSON.stringify(a)<JSON.stringify(b)?-1:1));
+  tokens.coverage=coverageDigest(coverage);tokens.sources=sourcesDigest(listShown);
  }
  const personalReadable=personal.status==='read';
  const slice=built.events.slice(page.offset,page.offset+page.limit);
  const unreadable=list.some(item=>(item.source==='filmPredictions'||personalReadable)&&(item.status==='unreadable'||item.status==='invalid'));
  const next=page.offset+page.limit<built.events.length?encodeHistoryCursor(page.offset+page.limit,tokens):null;
- const status=personalReadable&&complete&&!unreadable&&diaryComplete&&reached.proven?'present':'partial';
- const reason=status==='present'?undefined:!personalReadable?personal.reason:!complete?'coverage_incomplete':unreadable?'source_unreadable':!reached.proven?'ratings_facts_unproven':'diary_coverage_partial';
+ const status=personalReadable&&!predictionFailure&&complete&&!unreadable&&diaryComplete&&reached.proven?'present':'partial';
+ const reason=status==='present'?undefined:!personalReadable?personal.reason:predictionFailure?predictionFailure:!complete?'coverage_incomplete':unreadable?'source_unreadable':!reached.proven?'ratings_facts_unproven':'diary_coverage_partial';
  return {history:{
-  status,...(reason?{reason}:{}),personal,
+  status,...(reason?{reason}:{}),personal,...(predictionFailure?{predictions:withdrawnPredictions(predictionFailure)}:{}),
   aliases:{lids:[...set.lids].sort(),movies:[...set.movies].sort(),storageIds:set.storageIds},
   coverage:{status:coverage.status,...(coverage.reason?{reason:coverage.reason}:{}),token:tokens.coverage},
   tokens,
   sources:Object.fromEntries(['filmPredictions','legacyLog','diaryHistory','diaryState'].map(name=>[name,listShown.filter(item=>item.source===name).map(item=>item.status).sort()])),
-  route:{route:route.route,token:route.token},
+  route:routeFailure?{route:null,problem:routeFailure}:{route:route.route,token:route.token},
   current:built.current,partial:status!=='present',notes:built.notes,events:slice,
   page:{limit:page.limit,offset:page.offset,total:built.events.length,nextCursor:next},
  }};

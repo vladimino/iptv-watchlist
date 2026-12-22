@@ -836,4 +836,72 @@ const OCC = {firstSeenSnapshotId: 'snap-9', firstSeenVersion: 4, queuedAt: STAMP
   }
 }
 
+// ===== 25. AIR-1008: the same step after the Stage C flip, when an entry is a row and a read returns its stored columns, not the text this step wrote =====
+{
+  // both stages, as in production: the links are the canonical claims (A), the check document is the rows (C)
+  const FLIP = ['A', 'C'].map(stage => "INSERT INTO personal_stage (stage,state,generation,flip_generation,updated_at) VALUES ('" + stage + "','open',1,1,'" + STAMP + "');").join('');
+  const flipped = () => {const f = fresh(); sqlite(f.file, FLIP); return f;};
+  const entryRows = f => rows(f.file, 'SELECT lid,reason,class,attempts,next_attempt_at,reservation_check_id FROM personal_diary_identity ORDER BY lid');
+  const stuck = (lid, slug) => "INSERT INTO personal_diary_identity (lid,slug,reason,class,attempts,streak,queued_at,next_attempt_at,route,reservation_check_id,reservation_until,rev,updated_at) VALUES ('" + lid + "','" + slug
+    + "','checking','not_now',0,0,'" + STAMP + "','" + STAMP + "','watchlist_admission','left-over-check','2026-12-07T09:05:00.000Z',1,'" + STAMP + "');";
+  for (const route of ['watchlist_admission', 'ratings_diary']) {
+    // (a) a verified page settles: its entry is removed, although it was the only one
+    resetNet();
+    const f = flipped();
+    await Facts.applyDiaryEvidence(f.env, [{lid: 'W25a', watchedDate: '2026-12-07', rating: 4, ratingState: 'rated', sourceRef: 'diary:viewing:25'}]);
+    add('W25a', 'fixture-w25a-2025', '900251', 'Fixture W25a', 2025);
+    const out = await Identity.resolve(f.env, [{lid: 'W25a', slug: 'fixture-w25a-2025', ...OCC}], opts(NOW, {route}));
+    assert.equal(out.counts.verified, 1, route + ': ' + JSON.stringify(out.counts));
+    assert.equal(out.outcomes.get('W25a')?.class, 'settled', JSON.stringify(out.outcomes.get('W25a')));
+    assert.equal(out.counts.entryChanged ?? 0, 0, 'nobody else touched the entry');
+    assert.deepEqual(entryRows(f), [], route + ': the settled id leaves no `checking` row');
+    // (b) a failed check stores its reason and its backoff and gives the reservation back
+    const failed = await Identity.resolve(f.env, [{lid: 'W25b', slug: 'fixture-w25b-2025', ...OCC}], opts(NOW, {route: 'watchlist_admission'}));
+    const outcome = failed.outcomes.get('W25b');
+    assert.notEqual(outcome?.reason, 'entry_changed', JSON.stringify(outcome));
+    const [row] = entryRows(f);
+    assert.equal(row?.lid, 'W25b'); assert.equal(row.reason, outcome.reason, 'the stored reason is the answer of the check'); assert.notEqual(row.reason, 'checking');
+    assert.equal(row.attempts, outcome.attempts); assert.equal(row.next_attempt_at, outcome.retryAt); assert.equal(row.reservation_check_id, null);
+  }
+  // (c) an entry another writer changed during the check is still protected
+  {
+    resetNet();
+    const f = flipped();
+    add('W25c', 'fixture-w25c-2025', '900253', 'Fixture W25c', 2025);
+    hook = async () => {hook = null; sqlite(f.file, "UPDATE personal_diary_identity SET reservation_check_id='takeover-check',rev=rev+1 WHERE lid='W25c';");};
+    const out = await Identity.resolve(f.env, [{lid: 'W25c', slug: 'fixture-w25c-2025', ...OCC}], opts());
+    assert.equal(out.counts.verified, 0, JSON.stringify(out.counts));
+    assert.equal(entryRows(f)[0]?.reservation_check_id, 'takeover-check');
+    assert.deepEqual(filmRows(f), []);
+  }
+  // (d) the rows the defect left behind: the Film is admitted, no Diary fact exists, the reservation has expired. The Watchlist step serves only what it was offered; the next Diary step removes them
+  {
+    resetNet();
+    const f = flipped();
+    seedFilm(f.file, 'film:tmdb:900254', [['letterboxd', 'W25d'], ['tmdb', '900254']]);
+    sqlite(f.file, stuck('W25d', 'fixture-w25d-2025'));
+    add('W25e', 'fixture-w25e-2025', '900255', 'Fixture W25e', 2025);
+    const out = await Identity.resolve(f.env, [{lid: 'W25e', slug: 'fixture-w25e-2025', ...OCC}], opts());
+    assert.equal(out.outcomes.get('W25e')?.class, 'settled');
+    assert.deepEqual(entryRows(f).map(row => row.lid), ['W25d'], 'its own entry is settled, the left-over one is not touched');
+    const before = calls.length, diary = await Identity.resolve(f.env, [], opts(NOW, {route: 'ratings_diary'}));
+    assert.equal(calls.length, before, 'no source request');
+    assert.deepEqual(entryRows(f), [], 'the left-over row is gone: ' + JSON.stringify(diary.counts));
+  }
+}
+
+// ===== 26. AIR-1008: after the Stage C flip a queued id becomes an entry and is checked =====
+{
+  resetNet();
+  const f = fresh();
+  sqlite(f.file, ['A', 'C'].map(stage => "INSERT INTO personal_stage (stage,state,generation,flip_generation,updated_at) VALUES ('" + stage + "','open',1,1,'" + STAMP + "');").join(''));
+  await Facts.updateDiaryIdentity(f.env, {backlogAdd: {W26a: {slug: 'fixture-w26a-2026', queuedAt: STAMP}}});
+  await Facts.applyDiaryEvidence(f.env, [{lid: 'W26a', watchedDate: '2026-12-07', rating: 4, ratingState: 'rated', sourceRef: 'diary:viewing:26'}]);
+  add('W26a', 'fixture-w26a-2026', '900261', 'Fixture W26a', 2026);
+  const out = await Identity.resolve(f.env, [], opts(NOW, {route: 'ratings_diary'}));
+  assert.equal(out.counts.verified, 1, JSON.stringify(out.counts));
+  assert.equal(out.counts.entryChanged ?? 0, 0);
+  assert.deepEqual(rows(f.file, 'SELECT lid FROM personal_diary_backlog UNION ALL SELECT lid FROM personal_diary_identity'), []);
+}
+
 console.log('letterboxd-watchlist-unified-wiring: ok');
