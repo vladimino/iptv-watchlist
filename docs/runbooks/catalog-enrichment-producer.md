@@ -159,6 +159,8 @@ Nothing to operate yet: migration 0065 is applied (AIR-873) and the Person lane 
 
 **Remove the demoted priority after natural acceptance.** It is temporary: once the demoted Persons have names (or typed absences), delete the `demoted*` path of the drain, lane and store. Until then every step with Person work reads the whole `person_changed` range once, also when nothing demoted is left, and a demoted Person the model never answers is retried about every 6 h ahead of history.
 
+A tick with `films: 0`, high `personUnits` and Film work due is the defect fixed for AIR-816 (live Person units taking the step from background Films). `lastError` `film_person_unavailable@core` is the store's wrapper of a D1 failure: read the `catalog_enrichment_film_failed` log line, whose `class` (for example `d1_overloaded`) names the cause.
+
 ### Activating the Person scope (O4)
 
 The operator is `activatePerson(env, {by, at, goReference}, deps?)` in `src/person-enrichment-activation.js`. It is delivered dormant: no route, Worker module, flag or Scheduled Task calls it, and a deploy never runs it. It is executed once, by the owner's production operation, with the exact GO. There is no cutoff.
