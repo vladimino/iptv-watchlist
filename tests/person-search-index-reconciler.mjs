@@ -63,7 +63,7 @@ const walk = async (file, {limit = 2, withStatements = true, after = ''} = {}) =
   const pages = [];
   let cursor = after;
   for (;;) {
-    const page = await planPersonSearchBackfillPage(d1Standin(file), {after: cursor, limit, withStatements});
+    const page = await planPersonSearchBackfillPage(d1Standin(file), {after: cursor, limit, withStatements, globalPins: true});
     pages.push(page);
     if (page.reachedEnd) return pages;
     cursor = page.cursor;
@@ -235,14 +235,18 @@ const file = stage(await legacy());
   assert.ok(reasons(aggregatePersonSearchParity({pages: [], strayPages: stray})).length > 0);
   // a Person write between two pages moves the pins and the pass is not stable
   const moved = copyOf(file);
-  const first = await planPersonSearchBackfillPage(d1Standin(moved), {limit: 3});
+  const first = await planPersonSearchBackfillPage(d1Standin(moved), {limit: 3, globalPins: true});
   await seed(moved, P7, ['Late Arrival']);
   const rest = [];
   let cursor = first.cursor;
-  for (;;) { const page = await planPersonSearchBackfillPage(d1Standin(moved), {after: cursor, limit: 3}); rest.push(page); if (page.reachedEnd) break; cursor = page.cursor; }
+  for (;;) { const page = await planPersonSearchBackfillPage(d1Standin(moved), {after: cursor, limit: 3, globalPins: true}); rest.push(page); if (page.reachedEnd) break; cursor = page.cursor; }
   const unstable = aggregatePersonSearchParity({pages: [first, ...rest], strayPages: await strays(moved)});
   assert.equal(unstable.pinsStable, false);
   assert.ok(evaluatePersonSearchActivationGate({...unstable, pins: {...unstable.pins, authorityMode: 'canonical'}}).reasons.includes('pins_moved'));
+  // a page planned without the global pins (the operator's) proves nothing about movement: an aggregate over it fails closed
+  const bare = await planPersonSearchBackfillPage(d1Standin(moved), {limit: 50});
+  assert.deepEqual([bare.pins, bare.pinsStable, bare.marker], [{start: null, end: null}, null, 'closed']);
+  assert.equal(aggregatePersonSearchParity({pages: [bare], strayPages: await strays(moved)}).pinsStable, false);
   // the writers keep the unit of the late Person exact on their own (S2), so the plan finds nothing else to do
   assert.equal(rest.reduce((n, page) => n + page.actions.length, 0), 0);
   // the planner is read only: every statement it issues is a SELECT, and the marker is untouched
