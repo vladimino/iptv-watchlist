@@ -49,7 +49,8 @@ const CREDITS='film_person_credit_record c WHERE c.person_id=s.person_id';
 const drivenBy=(films,params)=>({from:'(SELECT DISTINCT c.person_id FROM ('+films+') f CROSS JOIN film_person_credit_record c ON c.film_id=f.film_id) k CROSS JOIN '+SORT+' s ON s.person_id=k.person_id',params});
 // The Persons one request may answer with, as FROM and WHERE over the sort rows `s` (or over bare ids, for an id query that reads no index). `ids` (at most the reader's set bound) are Persons already chosen by the
 // text; their facts are probed per credit. Without them the personal facts are read once as a set, because the statement visits many Persons.
-function candidates({filters,ids=null,indexed=true},programmeIds){
+// `counted`: the statement computes the watched count itself and keeps the Persons above zero, so the filter is not probed twice.
+function candidates({filters,ids=null,indexed=true,counted=false},programmeIds){
  const where=[],params=[],json=programmeIds===null?null:JSON.stringify(programmeIds);
  let source=null;
  if(ids)source={from:indexed?'json_each(?) j CROSS JOIN '+SORT+' s ON s.person_id=j.value':'(SELECT value AS person_id FROM json_each(?)) s',params:[JSON.stringify(ids)]};
@@ -60,14 +61,14 @@ function candidates({filters,ids=null,indexed=true},programmeIds){
  for(const role of filters.role==='both'?['actor','director']:filters.role?[filters.role]:[])where.push("EXISTS (SELECT 1 FROM "+CREDITS+" AND c.role='"+role+"')");
  if(filters.programme&&ids){where.push('EXISTS (SELECT 1 FROM '+CREDITS+' AND '+filmInJsonSql('c.film_id')+')');params.push(json);}
  if(filters.watchlist&&(ids||filters.programme))where.push('EXISTS (SELECT 1 FROM '+CREDITS+' AND '+watchlistFilmSql('c.film_id')+')');
- if(filters.watched)where.push('EXISTS (SELECT 1 FROM '+CREDITS+' AND '+watchedCredit(ids)+')');
+ if(filters.watched&&!counted)where.push('EXISTS (SELECT 1 FROM '+CREDITS+' AND '+watchedCredit(ids)+')');
  return {from:source.from,where:where.length?where.join(' AND '):'1',params:[...source.params,...params]};
 }
 const watchedCredit=ids=>ids?watchedFilmSql('c.film_id'):'c.film_id IN ('+WATCHED_FILM_IDS_SQL+')';
 const filmCount=(kind,ids)=>'(SELECT COUNT(DISTINCT c.film_id) FROM '+CREDITS+(kind==='watched'?' AND '+watchedCredit(ids):'')+')';
 
 // One page of a set. `after` is the last key of the page before: [sort_key, person_id] for names, [count, sort_key, person_id] for a count order (ties are always А-Я, then id).
-export function catalogPageStatement({order,direction,after=null,limit},set,ids=null){
+export function catalogPageStatement({order,direction,after=null,limit,positive=false},set,ids=null){
  const desc=direction==='desc';
  if(order==='name'){
   const way=desc?' DESC':'';
@@ -75,7 +76,8 @@ export function catalogPageStatement({order,direction,after=null,limit},set,ids=
  }
  // LIMIT -1 OFFSET 0 keeps the count computed once per Person: a flattened subquery would repeat it in the key test and in the order.
  const counted='SELECT s.person_id AS person_id,s.sort_key AS sort_key,'+filmCount(order,ids)+' AS n FROM '+set.from+' WHERE '+set.where+' LIMIT -1 OFFSET 0';
- return {sql:'SELECT person_id,sort_key,n FROM ('+counted+')'+(after?' WHERE n'+(desc?'<':'>')+'? OR (n=? AND (sort_key,person_id)>(?,?))':'')+' ORDER BY n'+(desc?' DESC':'')+',sort_key,person_id LIMIT ?',params:[...set.params,...(after?[after[0],...after]:[]),limit]};
+ // The first page counts the set it has just computed; a second statement would probe every filter again.
+ return {sql:'SELECT person_id,sort_key,n'+(after?'':',COUNT(*) OVER () AS total')+' FROM ('+counted+') WHERE n>='+(positive?1:0)+(after?' AND (n'+(desc?'<':'>')+'? OR (n=? AND (sort_key,person_id)>(?,?)))':'')+' ORDER BY n'+(desc?' DESC':'')+',sort_key,person_id LIMIT ?',params:[...set.params,...(after?[after[0],...after]:[]),limit]};
 }
 export const catalogTotalStatement=set=>({sql:'SELECT COUNT(*) AS total FROM '+set.from+' WHERE '+set.where,params:set.params});
 export const catalogCandidates=candidates;
@@ -172,15 +174,17 @@ async function ordered(ctx,request,facts){
   if(!found)throw refuse(422,'sort_unavailable','query_too_broad');
   ids=found.map(item=>item.personId);filters={};
  }
- const set=candidates({filters,ids},programmeIds);
- const statements=[catalogPageStatement({order:request.order,direction:request.direction,after:cursor?.k??null,limit:request.limit+1},set,ids)];
- if(!cursor&&!ids)statements.push(catalogTotalStatement(set));
+ const positive=!!filters.watched&&request.order==='watched';
+ const set=candidates({filters,ids,counted:positive},programmeIds);
+ const statements=[catalogPageStatement({order:request.order,direction:request.direction,after:cursor?.k??null,limit:request.limit+1,positive},set,ids)];
+ const named=request.order==='name';
+ if(!cursor&&named)statements.push(catalogTotalStatement(set));
  const [rows,totals]=await personSearchReads(ctx,statements,'probeStatements');
  const page=rows.slice(0,request.limit),last=page[page.length-1];
  const byId=await hydratePersonCards(ctx,page.map(row=>row.person_id));
  const people=page.map(row=>byId.get(row.person_id)).filter(Boolean).map(card=>({personId:card.personId,name:card.name.value,originalName:card.original,roles:card.roles}));
- const next=rows.length>request.limit?encodePersonSearchCursor({v:1,s:request.order,d:request.direction,k:[...(request.order==='name'?[]:[Number(last.n)]),last.sort_key,last.person_id],qd:digest,g:generation}):null;
- return {people,next,total:totals?Number(totals[0].total):null,generation};
+ const next=rows.length>request.limit?encodePersonSearchCursor({v:1,s:request.order,d:request.direction,k:[...(named?[]:[Number(last.n)]),last.sort_key,last.person_id],qd:digest,g:generation}):null;
+ return {people,next,total:cursor||ids?null:Number((named?totals:rows)[0]?.total??0),generation};
 }
 
 async function catalog(env,input,deps){

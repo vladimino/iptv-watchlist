@@ -61,6 +61,15 @@ const idsOf = body => body.items.map(item => item.personId);
   assert.deepEqual(shown({sort: 'films'}), ['films', 'desc', 'browse']);
   assert.deepEqual(shown({sort: 'watched', dir: 'asc'}), ['watched', 'asc', 'browse']);
   assert.equal(parse(new URLSearchParams('limit=50&unknown=1')).limit, 50);
+  // The exact query strings the /people screen builds (public/person-catalog.js `requestPath`): defaults are left out, the text is trimmed and form-encoded, `limit` is never sent.
+  for (const [search, order, direction, filters = {}] of [
+    ['', 'name', 'asc'], ['sort=name&dir=desc', 'name', 'desc'], ['sort=films', 'films', 'desc'], ['sort=films&dir=asc', 'films', 'asc'], ['sort=watched', 'watched', 'desc'], ['sort=watched&dir=asc', 'watched', 'asc'],
+    ['role=actor&watched=1&watchlist=1&programme=1&sort=watched', 'watched', 'desc', {role: 'actor', watched: true, watchlist: true, programme: true}], ['role=director', 'name', 'asc', {role: 'director'}], ['role=both&programme=1', 'name', 'asc', {role: 'both', programme: true}],
+    ['q=%D0%BA%D0%BB%D0%B8%D0%BD%D1%82+%D0%B8%D1%81%D1%82%D0%B2%D1%83%D0%B4', 'relevance', 'asc'], ['q=%D0%BA%D0%BB%D0%B8%D0%BD%D1%82+%D0%B8%D1%81%D1%82%D0%B2%D1%83%D0%B4&watchlist=1&sort=name', 'name', 'asc', {watchlist: true}], ['q=clint&sort=name&dir=desc', 'name', 'desc'], ['q=clint&sort=films', 'films', 'desc']]) {
+    const request = parse(Object.fromEntries(new URL('https://x/api/catalog/persons?' + search).searchParams.entries()));
+    assert.deepEqual([request.order, request.direction, request.filters, request.limit, request.mode], [order, direction, {role: null, watched: false, watchlist: false, programme: false, ...filters}, 25, search.startsWith('q=') ? 'text' : 'browse'], search);
+  }
+  assert.deepEqual(refusal(await ask({q: Array.from({length: 60}, (_, i) => 'w' + i).join(' ')})).slice(0, 2), [400, 'invalid_request'], 'a query with too many words');
   for (const [input, reason] of [[{role: 'writer'}, 'invalid_role'], [{watched: '0'}, 'invalid_watched'], [{watchlist: 'true'}, 'invalid_watchlist'], [{programme: '2'}, 'invalid_programme'], [{sort: 'alphabetical'}, 'invalid_sort'], [{dir: 'up'}, 'invalid_direction'], [{sort: 'films', dir: 'up'}, 'invalid_direction'],
     [{sort: 'relevance'}, 'sort_requires_query'], [{q: 'a', dir: 'desc'}, 'direction_not_supported'], [{limit: '51'}, 'invalid_limit'], [{q: 'a'.repeat(201)}, 'query_too_long']]) {
     assert.deepEqual(refusal(await ask(input)), [400, 'invalid_request', reason], JSON.stringify(input));
@@ -259,7 +268,36 @@ for (const [preferred, original] of [[null, null], ['', ' '], ['!!!', null], [' 
   assert.deepEqual(refusal(await Catalog.personCatalogResponse({}, {})).slice(0, 2), [503, 'unavailable'], 'no database');
 }
 
-// ---- 11. reads only, and every plan is indexed ----
+// ---- 11. the published programme through its real reader: `available` and `soon` count, an expired show does not ----
+const NOW = Date.parse(AT), H = 3600000;
+{
+  const show = (n, start) => `INSERT INTO published_epg_show (programme_run_id,film_id,channel_id,start_ms,end_ms,channel,epg_title,basis,source_tmdb,canonical_film_id) VALUES ('run-1','tmdb_${n}','c1',${start},${start + 2 * H},'C','T','title_year','${n}',${q(F(n))});`;
+  exec(file, "UPDATE published_epg_authority SET mode='d1',cutover='open',programme_run_id='run-1',generation=5;" + [1, 2, 5].map(n => `INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting) VALUES (${q(F(n))},'tmdb','${n}',1,0);`).join('') + show(1, NOW - 4 * H) + show(2, NOW + 3 * H) + show(5, NOW - 200 * H));
+  const {body} = await ask({programme: '1', limit: '50'}, {programme: undefined, now: () => NOW});
+  const on = new Set([F(1), F(2)]), off = F(5);
+  const want = stored().filter(person => [...person.films].some(id => on.has(id)));
+  assert.deepEqual([body.programme, idsOf(body).sort()], [{state: 'complete'}, want.map(person => person.id).sort()]);
+  assert.ok(stored().some(person => person.films.has(off) && !want.some(item => item.id === person.id)), 'somebody has only the expired Film');
+}
+
+// ---- 12. the built Worker serves the route (bundle wiring) ----
+{
+  const {default: worker} = await import('../dist/server/index.js');
+  const BUCKET = {async get() { return null; }, async put() { throw new Error('a read must not write'); }, async list() { return {objects: [], truncated: false}; }};
+  const call = async (search, method = 'GET', env = {DB: d1Standin(file), BUCKET}) => worker.fetch(new Request('https://iptv.vladimino.workers.dev/api/catalog/persons' + search, {method}), env, {waitUntil() {}});
+  for (const search of ['', '?q=%D0%B8%D1%81%D1%82%D0%B2%D1%83%D0%B4', '?role=director&watched=1&watchlist=1&sort=watched', '?q=common&sort=films']) {
+    const response = await call(search), body = await response.json();
+    frozenList(body);
+    assert.deepEqual([response.status, body.state, body.items.length > 0], [200, 'ok', true], search);
+    assert.deepEqual(body, (await Catalog.personCatalogResponse(counting(file).env, new URLSearchParams(search))).body, 'the bundle answers what the module answers');
+  }
+  const wrong = await call('?sort=age');
+  assert.deepEqual([wrong.status, (await wrong.json()).error], [400, {code: 'invalid_request', reason: 'invalid_sort'}], 'the typed error class survives the bundle');
+  const head = await call('?sort=age', 'HEAD');
+  assert.deepEqual([head.status, await head.text(), head.headers.get('Cache-Control')], [400, '', 'no-store']);
+}
+
+// ---- 13. reads only, and every plan is indexed ----
 {
   // Every statement, those of a read batch included, under the D1 limits on bound parameters, compound SELECTs and expression depth.
   const statements = [], stats = {read: 0, written: 0};
