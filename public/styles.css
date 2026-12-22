@@ -166,6 +166,7 @@ html.film-screen .status-footer,html.events-screen .status-footer{margin-top:28p
 .film-people-names{margin:0;line-height:1.9}
 #film-people-title:focus{outline:none}
 .credit-name{color:#d3dfc8;overflow-wrap:anywhere}
+.credit-item{display:inline-block;max-width:100%}
 .credit-filter{min-height:24px;padding:0 8px;border:1px solid #465044;border-radius:999px;background:none;color:var(--muted);font-size:12px;line-height:1.5;vertical-align:baseline}
 .credit-filter:hover{border-color:var(--lime);color:var(--lime)}
 .credit-link:focus-visible{outline:2px solid var(--lime);outline-offset:3px;border-radius:2px}

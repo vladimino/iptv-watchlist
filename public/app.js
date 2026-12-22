@@ -1747,12 +1747,12 @@ function creditFilterable(key,id){
  return creditFilterIds.get(list).has(id);
 }
 function creditFilter(person,key){return creditFilterable(key,person.id)?`<button type="button" class="credit-filter" data-credit-kind="${key}" data-credit-id="${escapeHTML(person.id)}" aria-label="Показать фильмы программы с ${escapeHTML(creditName(person))}">Фильтр</button>`:'';}
-// ADR 0271 decision 1: a name with a canonical Person id opens the Person; without one it is plain text. Filtering is the control beside it, kept on the line of its name.
+// ADR 0271 decision 1: a name with a canonical Person id opens the Person; without one it is plain text. Filtering is the control beside it; the two wrap as one item.
 function creditLinks(people,key){
- return namedCredits(people).map(person=>{
+ return namedCredits(people).map((person,index,all)=>{
   const name=escapeHTML(creditName(person)),href=person.holder&&typeof PersonCard!=='undefined'?PersonCard.href(person.holder):null,filter=creditFilter(person,key);
-  return (href?`<a class="credit-link" data-person-link href="${escapeHTML(href)}">${name}</a>`:`<span class="credit-name">${name}</span>`)+(filter?'&nbsp;'+filter:'');
- }).join(', ');
+  return '<span class="credit-item">'+(href?`<a class="credit-link" data-person-link href="${escapeHTML(href)}">${name}</a>`:`<span class="credit-name">${name}</span>`)+(filter?' '+filter:'')+(index<all.length-1?',':'')+'</span>';
+ }).join(' ');
 }
 function credits(film){
  const row=(label,people,key)=>people.length?`<p><span class="credit-label">${label}</span> ${creditLinks(people,key)}</p>`:'';
