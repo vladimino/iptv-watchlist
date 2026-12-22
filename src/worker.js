@@ -4128,6 +4128,12 @@ async function routeRequest(request,env,execution){
    if(request.method==='HEAD')return new Response(null,{status:answered.http,headers:{'Cache-Control':'no-store'}});
    return json(answered.body,answered.http);
   }
+  // AIR-997 (ADR 0271): the user catalog of Persons, `person-catalog/1`. A read route that writes nothing (ADR 0107); while the Person index is unbuilt it answers the typed 503.
+  if(url.pathname==='/api/catalog/persons'&&(request.method==='GET'||request.method==='HEAD')){
+   const answered=await PersonCatalogReader.personCatalogResponse(env,Object.fromEntries(url.searchParams.entries()));
+   if(request.method==='HEAD')return new Response(null,{status:answered.http,headers:{'Cache-Control':'no-store'}});
+   return json(answered.body,answered.http);
+  }
   {const typed=/^\/api\/catalog\/film-id\/([^/]+)$/.exec(url.pathname);if(typed&&(request.method==='GET'||request.method==='HEAD')){if(typeof FilmDetailRoute==='undefined'||typeof FilmDetailRoute.filmDetailVerdict!=='function')return json({contract:'film-detail/1',verdict:'unavailable',reason:'route_unloaded'},503);const verdict=await FilmDetailRoute.filmDetailVerdict(env,typed[1]);if(request.method==='HEAD')return new Response(null,{status:verdict.apiStatus,headers:{'Cache-Control':'no-store'}});return json(verdict,verdict.apiStatus);}}
   {const permanent=/^\/api\/catalog\/film\/([^/]+)$/.exec(url.pathname);if(permanent&&request.method==='GET'){let id;try{id=decodeURIComponent(permanent[1]);}catch{id='';}return await catalogFilmRoute(env,id);}}
   if(url.pathname==='/api/catalog/watched')return await catalogWatchedRoute(request,env,url);

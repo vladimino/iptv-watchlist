@@ -330,7 +330,7 @@ Name enrichment attaches to the canonical Person id through the `enrich:pn:` rec
 
 ## Public catalog and Person page (Accepted target, AIR-1001)
 
-[ADR 0271](../../adr/0271-person-catalog-public-read-contract-and-person-pages.md) (**Accepted**; the consumer [list screen](../api/catalog.md#person-list-screen) and [Person page](../api/catalog.md#person-page) are in the code, their reads are not) describes a public catalog of every admitted Person with a usable name and a permanent role-neutral page:
+[ADR 0271](../../adr/0271-person-catalog-public-read-contract-and-person-pages.md) (**Accepted**; the consumer [list screen](../api/catalog.md#person-list-screen) and [Person page](../api/catalog.md#person-page) are in the code; the [list route](../api/catalog.md#person-list-route-air-997) is implemented and answers `person_search_index_unbuilt` until the Person index is open, the Person page's reads are not) describes a public catalog of every admitted Person with a usable name and a permanent role-neutral page:
 
 - the population is the ADR 0270 searchable collection without unnamed Persons (hidden from the catalog and search, still reachable by direct link); identity, redirects, names and portraits are read only through the shared readers above;
 - the reverse filmography is additionally ordered by film year (unknown year last) and filtered by role, watched or «без отметки о просмотре» (watched means a `true` watched fact or a stored rating), Watchlist and current programme before `LIMIT`, over the Person's own credits only; `readPersonFilmography` today orders by film id and is extended, not copied;
