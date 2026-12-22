@@ -86,7 +86,7 @@ const dynamicListed = new Map(DYNAMIC_INVENTORY.map(([file, expr, verb, count]) 
 for (const [key, count] of foundDynamic) assert.equal(dynamicListed.get(key), count, 'unlisted template-table write: ' + key);
 for (const [key, count] of dynamicListed) assert.equal(foundDynamic.get(key), count, 'listed template-table write disappeared or changed: ' + key);
 
-const code = text => text.replace(/\/\/.*$/gm, '').replace(/export\s+(?:async\s+)?function\s+\w+/g, '');
+const code = text => text.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '').replace(/export\s+(?:async\s+)?function\s+\w+/g, '');
 const SEAM_CALL = /planPersonSearchMaintenance\(/;
 const SEAM_IMPORT = /person-search-index-writer|PersonSearchIndexWriter/;
 for (const [file, table, verb, , disposition] of [...INVENTORY, ...DYNAMIC_INVENTORY]) {

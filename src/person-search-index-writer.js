@@ -216,7 +216,7 @@ export function planPersonSearchUnit(image, assertSql) {
 // Read only. The maintenance of one writer batch: `apply(world)` is the writer's delta over the stored image of `personIds` (members, dimension, source and alias rows) and returns nothing. Returns
 // null when the index is absent (the writer is byte for byte what it was), else {statements, units, persons}: the statements for the writer's fenced batch, and the number of rewritten units.
 // `fenceUnchanged` (default true): a loaded Person whose modelled image did not change is still PROVEN unchanged inside the batch (the input fence alone, no unit rewrite), so a delta the model missed rolls the batch
-// back instead of leaving a stale unit. The set-based credit paths read many Persons of which few change; they pass false (an unchanged Person costs nothing, a stale unit is repaired by the S3 reconciler).
+// back instead of leaving a stale unit.
 export async function planPersonSearchMaintenance(db, {assertSql, personIds, apply, present = null, fenceUnchanged = true}) {
   if (typeof assertSql !== 'function') throw new TypeError('person_search_index_assert_sql');
   if (typeof apply !== 'function') throw new TypeError('person_search_index_apply');
