@@ -84,8 +84,9 @@ export function createStatementBudget(limit=REQUEST_STATEMENT_BUDGET){
 const LIST='(SELECT value FROM json_each(?))';
 const capped=(columns,from,inner=columns)=>'(SELECT json_group_array(json_array('+columns+')) FROM (SELECT '+inner+' FROM '+from+' LIMIT ?))';
 const DECISION='seq,film_id,kind,movie_id,tv_id,supersedes_seq';
+const MARKER="(SELECT json_object('rows',COUNT(*),'mode',MAX(mode),'cutover',MAX(cutover),'generation',MAX(generation)) FROM film_person_authority WHERE id=1) AS marker";
 export const IDENTITY_SNAPSHOT_SQL='SELECT '
- +"(SELECT json_object('rows',COUNT(*),'mode',MAX(mode),'cutover',MAX(cutover),'generation',MAX(generation)) FROM film_person_authority WHERE id=1) AS marker,"
+ +MARKER+','
  +'(SELECT json_group_array(id) FROM film WHERE id IN '+LIST+') AS films,'
  +'(SELECT json_group_array(json_array(from_id,to_film_id)) FROM film_redirect WHERE from_id IN '+LIST+') AS redirects,'
  +"(SELECT json_group_array(json_array(id,revision)) FROM canonical_revision WHERE kind='film' AND id IN "+LIST+') AS revisions,'
@@ -167,14 +168,15 @@ function parseSnapshot(rows,keys,ledger){
    if(!Array.isArray(value))throw new ReadFailed();
    return value;
   };
-  const byText=(a,b)=>JSON.stringify(a)<JSON.stringify(b)?-1:JSON.stringify(a)>JSON.stringify(b)?1:0;
+  const byText=(a,b)=>{const x=JSON.stringify(a),y=JSON.stringify(b);return x<y?-1:x>y?1:0;};
   const decisions=new Map();
   const ownedRows=parseColumn(row.owned),claimedRows=parseColumn(row.claimed),decisionRows=parseColumn(row.decisions_by_movie);
   for(const d of decisionRows.map(decision))decisions.set(d.seq,d);
   // One extra row in any capped column proves an overflow; the physical claim rows are counted once (a row read both by Film and by pair is one row).
-  const physical=new Set([...ownedRows,...claimedRows].map(r=>JSON.stringify([String(r[0]),String(r[1]),String(r[2])])));
+  // Together at most the cap means the distinct rows are too, so they are counted only beyond it.
+  const physical=()=>new Set([...ownedRows,...claimedRows].map(r=>JSON.stringify([String(r[0]),String(r[1]),String(r[2])]))).size;
   const ledgerRows=ledger?ledgerColumn().map(ledgerRow).sort((a,b)=>a.seq-b.seq):null;
-  const overflow=ownedRows.length>=ROW_LIMIT||claimedRows.length>=ROW_LIMIT||decisionRows.length>=ROW_LIMIT||physical.size>IDENTITY_MAX_CLAIM_ROWS||(ledgerRows!==null&&ledgerRows.length>IDENTITY_MAX_LEDGER_ROWS);
+  const overflow=ownedRows.length>=ROW_LIMIT||claimedRows.length>=ROW_LIMIT||decisionRows.length>=ROW_LIMIT||(ownedRows.length+claimedRows.length>IDENTITY_MAX_CLAIM_ROWS&&physical()>IDENTITY_MAX_CLAIM_ROWS)||(ledgerRows!==null&&ledgerRows.length>IDENTITY_MAX_LEDGER_ROWS);
   return {
    marker:{rows:Number(marker?.rows),mode:marker?.mode??null,cutover:marker?.cutover??null,generation:marker?.generation==null?null:Number(marker.generation)},
    films:parseColumn(row.films).map(String).sort(),
@@ -456,6 +458,60 @@ export function heldIdentityRead(resolution){
    const {result}=step,found=result.verdict==='found'||result.verdict==='redirected';
    return {...(found?{...result,http:200,requested}:failure(result.verdict,result.reason)),capture:{digest:identityDigest(keys,snapshot),generation:fence.generation}};
   },
+ };
+}
+
+// AIR-997 (ADR 0248, amendment of 22 December 2026): the identity read-set of a WHOLE SET of stored Films, captured set-wise, for a reader whose set is far beyond the per-request caps of a
+// resolution (the availability window). `identitySetSpecs` gives the statements, to run in ONE D1 batch (one transaction, so one snapshot) together with the reader's own rows; `identityOfSet`
+// gives the verdict of each stored Film from those answers. The verdict is a resolution, not a second evaluator: the same rounds as resolveFilmIdentity, with the pair veto, where a round cuts its key set from the
+// capture instead of querying it. parseSnapshot, evaluate and every per-Film cap (claim rows, ledger rows, Films, hops, rounds) are the ones above, so a Film over a cap is `identity_fanout` here too.
+// `stored` is a SELECT of the stored Film ids (one column) and `params` its binds; no id is ever bound. The capture holds every key `evaluate` can ask for: the redirect chain of each stored Film one hop past the
+// cap, the claims of every Film met on it, every row that claims one of those values, all claims of those competing Films, the whole retirement ledger and the pair ledger of every (lid, movie) pair of a met Film.
+// `own` adds the reader's own columns to the second statement, the row of every Film met (alias `f`), so it needs no second walk.
+// Each statement returns at most `rowMax`+1 rows: a longer answer is not a capture and the caller must refuse it.
+const SET_CLAIM=a=>`${a}.film_id AS film,${a}.scheme AS scheme,${a}.value AS value,${a}.trusted AS trusted,${a}.conflicting AS conflicting`;
+export function identitySetSpecs(stored,params,rowMax,own={columns:'',join:''}){
+ const met='WITH RECURSIVE stored(id) AS ('+stored+'),'
+  +'chain(cur,d) AS (SELECT id,0 FROM stored UNION SELECT r.to_film_id,c.d+1 FROM chain c CROSS JOIN film_redirect r ON r.from_id=c.cur WHERE c.d<='+IDENTITY_MAX_REDIRECT_HOPS+'),'
+  +'met(film_id) AS MATERIALIZED (SELECT DISTINCT cur FROM chain)';
+ const spec=body=>['SELECT * FROM ('+met+body+') LIMIT ?',[...params,rowMax+1],'many'];
+ return [
+  ['SELECT '+MARKER,[],'one'],
+  spec(' SELECT f.id AS film'+own.columns+' FROM met CROSS JOIN film f ON f.id=met.film_id'+own.join),
+  spec(' SELECT r.from_id AS source,r.to_film_id AS target FROM met CROSS JOIN film_redirect r ON r.from_id=met.film_id'),
+  spec(',own AS MATERIALIZED (SELECT DISTINCT '+SET_CLAIM('o')+' FROM met CROSS JOIN film_external_id e ON e.film_id=met.film_id CROSS JOIN film_external_id o ON o.scheme=e.scheme AND o.value=e.value)'
+   +' SELECT * FROM own UNION SELECT '+SET_CLAIM('x')+' FROM (SELECT DISTINCT film FROM own WHERE film NOT IN (SELECT film_id FROM met)) rival CROSS JOIN film_external_id x ON x.film_id=rival.film'),
+  ['SELECT '+DECISION+' FROM tmdb_retirement_decision LIMIT ?',[rowMax+1],'many'],
+  spec(" SELECT e.seq,e.evidence_key,e.polarity,e.route,e.method,e.source_root,e.scope_evidence_key,e.supersedes_key,e.origin,l.value AS lid,t.value AS tmdb,e.source_scope FROM met"
+   +" CROSS JOIN film_external_id l ON l.film_id=met.film_id AND l.scheme='letterboxd' CROSS JOIN film_external_id t ON t.film_id=met.film_id AND t.scheme='tmdb'"
+   +" CROSS JOIN film_identity_evidence e ON e.subject_kind='letterboxd_lid' AND e.subject_value=l.value AND e.relation='same_work' AND e.object_kind='tmdb_movie' AND e.object_value=t.value"),
+ ];
+}
+export const IDENTITY_SET_STATEMENTS=6;
+export function identityOfSet([markerRow,films,redirects,claims,decisions,ledger],generation){
+ const index=(rows,keyOf,tuple)=>{const map=new Map();for(const row of rows){const key=keyOf(row),list=map.get(key),value=tuple(row);if(list)list.push(value);else map.set(key,[value]);}return map;};
+ const claim=r=>[r.film,r.scheme,r.value,r.trusted,r.conflicting];
+ const marker=typeof markerRow?.marker==='string'?JSON.parse(markerRow.marker):null;
+ const present=new Set(films.map(r=>r.film)),target=new Map(redirects.map(r=>[r.source,r.target]));
+ const byFilm=index(claims,r=>r.film,claim),byPair=index(claims,r=>pairKey(r.scheme,r.value),claim);
+ const byMovie=index(decisions,r=>String(r.movie_id),r=>DECISION.split(',').map(name=>r[name]));
+ const byLedgerPair=index(ledger,r=>ledgerPairKey(r.lid,r.tmdb),r=>LEDGER_COLUMNS.split(',').map(name=>r[name]));
+ // The capped columns of the one-statement snapshot: at most cap + 1 rows, so parseSnapshot sees the same overflow.
+ const cut=(map,keys)=>{const out=[];for(const key of keys)for(const row of map.get(key)||[]){out.push(row);if(out.length===ROW_LIMIT)return out;}return out;};
+ const snapshot=keys=>parseSnapshot([{
+  marker,films:[...keys.films].filter(id=>present.has(id)),redirects:[...keys.films].filter(id=>target.has(id)).map(id=>[id,target.get(id)]),revisions:[],
+  owned:cut(byFilm,keys.films),claimed:cut(byPair,keys.pairs),decisions_by_movie:cut(byMovie,keys.movies),ledger:cut(byLedgerPair,keys.ledger),
+ }],keys,true);
+ return filmId=>{
+  const request={scheme:'film',value:filmId},keys=requestKeys(request),failure=(verdict,reason)=>({verdict,reason,http:HTTP[verdict],requested:request});
+  for(let round=0;round<IDENTITY_MAX_ROUNDS;round++){
+   let step;
+   try{step=evaluate(request,keys,snapshot(keys),generation);}catch{return failure('unavailable','canonical_read_unavailable');}
+   if(!step.need){const {result}=step;return result.filmId?{...result,http:200,requested:request}:failure(result.verdict,result.reason);}
+   merge(keys,step.need);
+   if(keysOverflow(keys))break;
+  }
+  return failure('conflict','identity_fanout');
  };
 }
 
