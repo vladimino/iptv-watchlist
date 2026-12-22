@@ -167,7 +167,7 @@ export function scopedFilmAggregate(){
   +scopedImports('src/film-readiness-composition.js','FilmReadinessComposition','const {readFilmAggregate,readSections,countedDatabase,aliases}=FilmAggregate;\nconst {database}=FilmPersonAuthority;\nconst {readFilmAggregateIdentity,REQUEST_STATEMENT_BUDGET}=FilmAggregateResolver;\nconst {deriveReadiness,predictionEvidence}=FilmReadiness;\nconst {beginPredictionEvidence,finishPredictionEvidence}=FilmReadinessReader;')+'\n'
   +scoped('src/film-readiness-binding.js','FilmReadinessBinding')+'\n'
   +scopedImports('src/film-aggregate-route.js','FilmAggregateRoute','const {handleFilmAggregateRequest}=FilmAggregate;\nconst {readFilmReadiness}=FilmReadinessComposition;\nconst {workerPredictionReader}=FilmReadinessBinding;')+'\n'
-  +scopedImports(history,'FilmHistoryAggregate','const {sha256Hex}=Sha256Sync;\nconst {database}=FilmPersonAuthority;\nconst {readFilmAggregateIdentity,REQUEST_STATEMENT_BUDGET}=FilmAggregateResolver;\nconst {aliases:authorizedAliases,readRatings,countedDatabase}=FilmAggregate;',{transform:historyLoader,extra:exportedClasses(history)})+'\n'
+  +scopedImports(history,'FilmHistoryAggregate','const {sha256Hex}=Sha256Sync;\nconst {database}=FilmPersonAuthority;\nconst {readFilmAggregateIdentity,REQUEST_STATEMENT_BUDGET}=FilmAggregateResolver;\nconst {aliases:authorizedAliases,readRatings,countedDatabase,fenceOf}=FilmAggregate;\n// The Personal scopes follow this one in the bundle, so the reader is bound when it is called.\nconst readPersonalRatingHistory=(...args)=>PersonalRatingHistory.readPersonalRatingHistory(...args);',{transform:historyLoader,extra:exportedClasses(history)})+'\n'
   +scoped('src/catalog-film-aggregate.js','CatalogFilmAggregate');
 }
 
