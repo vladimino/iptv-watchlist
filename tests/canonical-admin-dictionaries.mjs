@@ -72,6 +72,7 @@ vm.runInContext(fs.readFileSync('src/admin/owner-reviews.js','utf8'),ctx);
 vm.runInContext(fs.readFileSync('src/admin/read.js','utf8'),ctx);
 vm.runInContext(scoped('src/domain/data-health.js','DataHealth'),ctx);
 vm.runInContext(fs.readFileSync('src/admin/health.js','utf8'),ctx);
+vm.runInContext(fs.readFileSync('src/admin/posters.js','utf8'),ctx);
 vm.runInContext(scoped('src/domain/discovery-observation-index.js','DiscoveryIndex'),ctx);
 vm.runInContext(scoped('src/domain/limbo-inventory.js','LimboInventory'),ctx);
 vm.runInContext(fs.readFileSync('src/admin/limbo.js','utf8'),ctx);

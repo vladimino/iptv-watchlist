@@ -33,7 +33,7 @@ A JSON `POST` to `MONITOR_WEBHOOK_URL` with only these fields: `source` (`iptv-m
 
 ## Issue keys
 
-`epg_stale`, `epg_failed`, `epg_authority`, `epg_resource_limit`, `discovery_stalled`, `discovery_unconfirmed`, `discovery_executor_stalled`, `discovery_generation_mismatch`, `discovery_quarantined`, `discovery_resource_limit`, `ratings_stalled`, `ratings_quarantined`, `ratings_failed_permanent`, `ratings_switch_open`, `ratings_resource_limit`, `predictions_no_progress`, `catalog_posters_unknown`, `catalog_posters_lost`, `canonical_producer_no_progress`, `canonical_producer_failed`, `canonical_producer_held_by_delivery` (never alerts), `person_enrichment_stuck`, `person_enrichment_failing`, `person_enrichment_unreadable`, `catalog_posters_stalled`, `catalog_posters_overdue` (only once degraded), `catalog_posters_failed`, and `<stream>_unreadable` when a source cannot be read.
+`epg_stale`, `epg_failed`, `epg_authority`, `epg_resource_limit`, `discovery_stalled`, `discovery_unconfirmed`, `discovery_executor_stalled`, `discovery_generation_mismatch`, `discovery_quarantined`, `discovery_resource_limit`, `ratings_stalled`, `ratings_quarantined`, `ratings_failed_permanent`, `ratings_switch_open`, `ratings_resource_limit`, `predictions_no_progress`, `canonical_producer_no_progress`, `canonical_producer_failed`, `canonical_producer_held_by_delivery` (never alerts), `person_enrichment_stuck`, `person_enrichment_failing`, `person_enrichment_unreadable`, `catalog_posters_unreadable`, and `<stream>_unreadable` when a source cannot be read.
 
 ## Thresholds
 
@@ -44,7 +44,7 @@ EPG: delayed 2 hours and degraded 5 hours after the Madrid 17:00 due time withou
 [ADR 0206](../../adr/0206-monitor-four-states-one-reminder-interval.md) (superseding ADR 0095 decisions 4 and 5 in part):
 
 - Only `degraded` issues alert; `waiting` and `delayed` never do.
-- A **critical** issue (`critical: true`) is a proven hard failure: `epg_authority`, `discovery_quarantined`, `ratings_quarantined`, `ratings_failed_permanent`, `letterboxd_quarantined`, `catalog_posters_failed` and a `blocked` `canonical_producer_failed`. It alerts on its first snapshot.
+- A **critical** issue (`critical: true`) is a proven hard failure: `epg_authority`, `discovery_quarantined`, `ratings_quarantined`, `ratings_failed_permanent`, `letterboxd_quarantined` and a `blocked` `canonical_producer_failed`. It alerts on its first snapshot.
 - An ordinary issue alerts after two consecutive snapshots, or one for `predictions_no_progress`, `canonical_producer_no_progress` and `canonical_producer_failed`.
 - Every open issue sends at most one `REMINDER` per 6 hours after its last delivered message, critical or not. A message delivered late (failing channel, 429 hold) is settled at the tick that delivered it: `lastSentAt` is that tick and the send counts on that tick's UTC day, not on the day it was queued.
 - An issue that turns from ordinary to critical sends one `ESCALATION` inside that interval; critical to ordinary sends nothing.
@@ -94,28 +94,16 @@ The Discovery stream reads the small Discovery records once through the shared r
 
 ## Catalog poster stream
 
-`catalog_posters` judges the automatic weekly poster retry ([ADR 0179](../../adr/0179-weekly-automatic-catalog-poster-retry.md), [operating procedure](../../runbooks/catalog-poster-hydration.md#weekly-automatic-retry)). It is evaluated by the same hourly `Monitor.run` and reuses the alert deduplication, cooldown, recovery and transport of the other streams. The stream is absent from the snapshot only when the poster module is not part of the running Worker; when its facts cannot be read the stream reads `unreadable` like any other.
+`catalog_posters` is the canonical poster coverage of the catalogue (AIR-816, [ADR 0244](../../adr/0244-universal-film-enrichment-lifecycle-and-receipt-measured-provenance-accounting.md) node D8a), the same derivation as [`GET /api/admin/posters`](admin.md#poster-coverage). It is evaluated by the hourly `Monitor.run` and by `GET /api/monitor/status`, from D1 SELECTs only: one aggregate over `film` and `film_metadata`, then the exact facts of the Films without a displayable poster, in chunks. It reads no R2 poster object, calls no TMDB and writes nothing.
 
-**Fact source.** One read of the poster checkpoint `epg/catalog-poster-weekly.json` plus the Monitor's own state document. No TMDB request, no domain write, no repair. The checkpoint is the single source that the Monitor, the footer source `posters` and the Events Log type `catalog_posters` all derive from, so they cannot disagree. AIR-816 D8a does not switch this stream: an unbounded D1 census is rejected, so Monitor stays on the weekly R2 checkpoint until writer retirement.
+| State | When | Facts |
+| --- | --- | --- |
+| `healthy` | the coverage was read | `state: "read"`, `films`, `withPoster`, `awaitingCore`, `noPosterAtSource`, `unproved` |
+| `degraded`, issue `catalog_posters_unreadable` | the coverage could not be read | `state: "unreadable"`, `detail` (the problem code), every number `null` |
 
-**Two write-once markers** in `monitor/state.json`, written only by `Monitor.run` (never by a GET) and never cleared: `catalogPostersBaselineAt` is set the first time the stream is evaluated and no checkpoint exists; `catalogPostersSeenAt` is set the first time a **valid** checkpoint is read. They make the bootstrap grace a one-time allowance: after `catalogPostersSeenAt` an absent checkpoint is `lost`, not a new grace. If the Monitor's own state document is lost as well, the stream falls back to bootstrap grace once (an accepted residual risk).
+The numbers are facts, not a verdict: a Film that waits for its core metadata is the work of the Catalog Enrichment stream, a settled absence is a normal answer, and unproved Films are shown and escalated in Admin health. The stream is absent only when the reader is not part of the running Worker.
 
-**Predicates.** The first true row wins. `now` is the Monitor clock, `W` the start of the current week (Sunday 00:00 UTC), `D` the `nextRetryAt` of a pending run. The poster cron fires daily at 03:24 UTC; the sweep starts on the first firing of a new week.
-
-| Order | Domain state | Predicate | Monitor status |
-| --- | --- | --- | --- |
-| 1 | `unknown` | checkpoint unreadable, corrupt, wrong `schemaVersion` or incomplete for its status; or the Monitor is off | `degraded` |
-| 1a | `lost` | no checkpoint and `catalogPostersSeenAt` is set | `degraded` |
-| 2 | `failed` | `status=failed`, or `retryAttempts` at the cap of 6, or `rateLimitStreak` of 2 or more | `degraded`, `critical: true` |
-| 3 | `stalled` | the outbox holds 8 undelivered entries, or an undelivered entry is older than 52 h; or `status=running` and `now - lastAttemptAt` is above 2 h; or `status=pending` and `now > D + 26 h` | `degraded` |
-| 4 | `grace` | no checkpoint, no `SeenAt`, and `now` is not later than the first 03:24 UTC after the baseline plus 26 h | `healthy` |
-| 5 | `overdue` | no checkpoint after that grace; or the checkpoint's `weekStart` is older than `W` and `now > W + 03:24 UTC + 26 h` | `delayed`, and `degraded` once 2 h more have passed |
-| 6 | `waiting` | `status=pending` (retry scheduled) or `status=running` (in progress), not stalled | `waiting` |
-| 7 | `healthy_idle` | `status=completed` with a receipt for the current week, or for the previous week before the current week's grace expires; includes zero due films and normal 90-day holds | `healthy` |
-
-Only `degraded` raises an issue (`catalog_posters_<state>`; `catalog_posters_failed` is critical and alerts at once); `waiting`, `delayed`, `grace` and `healthy_idle` never alert. An empty due set, a no-poster verdict and a legitimate retry wait are not faults. The stream `facts` carry `state`, `detail`, `freshnessAt` (the newest of `lastScheduledAt`, `lastAttemptAt`, `lastCompletedAt`) and `nextExpectedAt`.
-
-**Detectability limit.** An idle daily firing writes nothing and is therefore not detectable. The Sunday sweep is monitored from its persisted weekly receipt, and daily firings only when an unfinished run was due. The constants (26 h grace, 2 h, 52 h, retry cap 6, outbox 8) live in the implementation and are measured on the first natural weeks, not proven. The stream is implemented and tested offline only; the cron it judges is not activated by this documentation.
+**Retired.** Until AIR-816 the stream judged the weekly retry checkpoint `epg/catalog-poster-weekly.json` ([ADR 0179](../../adr/0179-weekly-automatic-catalog-poster-retry.md)). Its issues `catalog_posters_unknown`, `catalog_posters_lost`, `catalog_posters_failed`, `catalog_posters_stalled` and `catalog_posters_overdue` close without a recovery message, because the new facts say nothing about that writer. The Monitor no longer alerts on the weekly writer; the footer source `posters` and the Events Log still show it. The two markers `catalogPostersBaselineAt` and `catalogPostersSeenAt` in `monitor/state.json` are carried unchanged for that footer row and are no longer set.
 
 ## Person Enrichment stream
 

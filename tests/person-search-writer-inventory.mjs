@@ -51,6 +51,7 @@ const INVENTORY = [
 const DYNAMIC_INVENTORY = [
   ['src/localization-sources.js', 'spec.table', 'INSERT INTO', 1, covered('tests/person-search-index-writers.mjs')],
   ['scripts/canonical-person-v1-scale-measure.mjs', 'table', 'INSERT INTO', 1, SCRIPT],
+  ['scripts/air-854-availability-providers-workerd.mjs', 'table', 'INSERT INTO', 1, SCRIPT], // reaches no Person table
   ['scripts/film-search-r2-harness.mjs', 'tableName', 'INSERT INTO', 1, SCRIPT],
   ['scripts/film-search-r2-harness.mjs', 'name', 'UPDATE', 1, SCRIPT],
 ];
