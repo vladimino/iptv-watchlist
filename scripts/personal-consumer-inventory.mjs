@@ -26,6 +26,7 @@ export const CONSUMER_INVENTORY=Object.freeze([
  {file:'src/personal-claim-planner.js',consumer:'names the legacy marker only to state the exit (no generation pin is read)',disposition:'i6a',exit:'AIR-842 delivered the planner; nothing to retire here'},
  {file:'src/letterboxd-claim-backfill.js',consumer:'claim backfill gate',disposition:'i6a',exit:'AIR-842'},
  {file:'src/film-aggregate.js',consumer:'RATINGS_HEAD_SQL / RATINGS_AFTER_SQL consistency probes',disposition:'i6a',exit:'AIR-842 aggregate reads Personal rows in one batch'},
+ {file:'src/personal-rating-history.js',consumer:'Film history capture and after-read: the ratings authority row (mode, cutover, generation) is one fence column beside the relational rating rows (AIR-996)',disposition:'retained-compat',exit:'retires when the Diary of the same history no longer depends on ratings_domain_authority; the rating rows themselves never do'},
  {file:'src/prediction-d1.js',consumer:'cross-domain generation pin in the prediction batch',disposition:'retained-compat',exit:'the prediction domain\'s own exit; the bump outlives it until G5'},
  {file:'src/letterboxd-admission-documents-import.js',consumer:'legacy admission import bump',disposition:'retained-compat',exit:'retires with the legacy writers at G5'},
  {file:'src/personal-facts.js',consumer:'compat bump of the new fact writer',disposition:'retired-g5',exit:'default writes do not bump; explicit compatBump:true remains only for tests of the retired path'},
