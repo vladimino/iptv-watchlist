@@ -24,7 +24,7 @@ Production evidence (ticks from 9 Dec):
 - The two groups of the retry offset fit the two paths: 1 to 4 s after the start for a skip, 16 to 19 s for the 15 s timeout.
 - The two Films with only `credits/letterboxd` due (`film:28dg`, `film:28nq`) failed in a run that sent no request at all, as a skip does.
 
-**Since 22 Dec 03:54 UTC the throw is hidden, not gone.** Commit `032f56c` (AIR-815) catches any throw of a fetcher and records `network_error`. No bare error follows it. But a Letterboxd cooldown set at 09:31 UTC shows as `requests` 3, `transport` 3, `cooldownSkips` 0 in runs that sent 0 requests: the end of the cooldown is lost, so the Films are retried by the ordinary ladder (at once for a Watchlist first core) inside it.
+**On current `main` the throw is hidden, not gone.** Commit `032f56c` (AIR-815, 22 Dec 03:54 UTC) catches any throw of a fetcher and records `network_error`. No bare error follows it. But a Letterboxd cooldown set at 09:31 UTC shows as `requests` 3, `transport` 3, `cooldownSkips` 0 in runs that sent 0 requests: the end of the cooldown is lost, so the Films are retried by the ordinary ladder (at once for a Watchlist first core) inside it.
 
 Reproduced offline on real TMDB documents (not committed) of 18 Films: 13 that failed once in production, two that failed more often and three others:
 
