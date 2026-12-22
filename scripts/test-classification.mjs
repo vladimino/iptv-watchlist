@@ -2613,6 +2613,9 @@ export const FILES={
  "film-prediction-admission-provider.mjs": {
   "suite": "core"
  },
+ "film-prediction-availability-provider.mjs": {
+  "suite": "core"
+ },
  "film-prediction-bounded-admission-order.mjs": {
   "suite": "core"
  },
