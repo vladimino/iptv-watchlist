@@ -253,13 +253,19 @@ export async function recordPersonState(env,input){
  const entities=[{kind:'person',id,expected}];
  const statements=fenced.head(gate,entities);
  for(const item of plan.statements)statements.push(item);
+ // AIR-982 S6a: an owner name write pins the HOLDER Person the owner saw. The carrier record revision alone does not move when a merge, split or detach moves the record, so the holder revision and the record's membership are asserted inside the same batch.
+ const holder=input.holder;
+ if(holder!==undefined){
+  if(!plain(holder)||typeof holder.personId!=='string'||!Number.isSafeInteger(holder.expectedRevision))throw failed('film_person_invalid');
+  statements.push([fenced.assertSql("COALESCE((SELECT revision FROM canonical_revision WHERE kind='person' AND id=?),0)=? AND EXISTS (SELECT 1 FROM person_record WHERE record_id=? AND person_id=?)"),[holder.personId,holder.expectedRevision,id,holder.personId]]);
+ }
  // AIR-755: the alias and held-value rows are legacy evidence; the same batch mirrors them and revises the current holder.
  const planned=shadowPlan.state==='ready'?await plannedHolderOf(env,shadowPlan,id,{externalIds:[],aliases:[]}):null;
  const shadow=await stateShadowStatements(env,{assertSql:fenced.assertSql,BUMP:fenced.BUMP},shadowPlan,{id,at,planned});
  statements.push(...shadow);
  statements.push([fenced.BUMP,['person',id,at]]);
  const index=await planStateSearchIndex(db,{id,stored,plan,planned,at});
- await fenced.commit(env,gate,statements,entities,tail,index?index.statements:[],fenced.MUTATION_STATEMENT_CAP+shadow.length);
+ await fenced.commit(env,gate,statements,entities,tail,index?index.statements:[],fenced.MUTATION_STATEMENT_CAP+shadow.length+(holder!==undefined?1:0));
  return {id,revision:expected+1,already:false,requestId};
 }
 

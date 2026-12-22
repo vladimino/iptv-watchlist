@@ -272,7 +272,18 @@ async function writeName(env, input, id, preview, at) {
   const person = input.action === 'prefer'
     ? {localization: {status: 'reviewed', source: 'owner', sourceVersion: 'owner_editor', provenance, value: input.value, updatedAt: at, attempts: 0, nextAction: 'none'}}
     : {aliases: [{kind: 'name', value: input.value, provenance}]};
-  const written = await recordPersonState(env, {id: preview.effects.carrier.recordId, expectedRevision: preview.effects.carrier.revision, at, requestId: id, person});
+  let written;
+  try {
+    written = await recordPersonState(env, {id: preview.effects.carrier.recordId, expectedRevision: preview.effects.carrier.revision, at, requestId: id, person, holder: {personId: input.personId, expectedRevision: input.revision}});
+  } catch (error) {
+    // The fence of the batch refused: the holder moved or the carrier changed after the check. A concurrent confirm of this very command is a replay; anything else is stale, and nothing was written.
+    if (/revision_conflict|precondition|fence/.test(String(error?.code || ''))) {
+      const stored = await storedNameCommand(env, input, id);
+      if (stored && stored.previewDigest === preview.digest) return {state: 'replayed', already: true};
+      throw failed('person_owner_decision_stale');
+    }
+    throw error;
+  }
   return {state: written.already ? 'noop' : 'applied', revisions: {[preview.effects.carrier.recordId]: written.revision}};
 }
 

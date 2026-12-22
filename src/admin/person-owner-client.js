@@ -18,7 +18,12 @@ async function adminOwnerCall(person, payload, deps) {
 function adminPersonOwnerMount(host, person, deps) {
   const state = {phase: 'idle', draft: {value: ''}, ...(deps.initial || {})};
   const slot = () => host.querySelector('[data-owner-editor]');
-  const paint = () => { const node = slot(); if (node) node.outerHTML = adminPersonOwnerEditor(person, state); };
+  // After a paint the focus moves to the panel that now needs the owner (preview with its confirm button, result, refusal), so a keyboard or screen-reader owner lands on it.
+  const paint = () => {
+    const node = slot();
+    if (node) node.outerHTML = adminPersonOwnerEditor(person, state);
+    if (state.phase !== 'idle' && state.phase !== 'busy') { const panel = host.querySelector('[data-owner-state]'); if (panel && typeof panel.focus === 'function') panel.focus(); }
+  };
   const read = () => { const field = host.querySelector('[data-owner-value]'); if (field && typeof field.value === 'string') state.draft.value = field.value; return state.draft.value; };
   async function preview(input) {
     state.phase = 'busy'; paint();

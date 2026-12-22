@@ -8,6 +8,8 @@ import {pathToFileURL} from 'node:url';
 import crypto from 'node:crypto';
 import {ownerWorld, TA, TD, LA, S, Y, IMDB, T, exec, rows, rev, writeEnv} from './support/person-owner-fixture.mjs';
 import {counting} from './support/person-search-fixture.mjs';
+import {d1Standin} from './d1-standin.mjs';
+import * as Members from '../src/canonical-person-membership.js';
 import {overlayDisposition, OVERLAY_DISPOSITIONS} from '../src/canonical-person-owner-overlay.js';
 
 const M = await import(process.env.OWNER_PREVIEW_SOURCE ? pathToFileURL(path.resolve(process.env.OWNER_PREVIEW_SOURCE)).href : '../src/canonical-person-owner-preview.js');
@@ -222,5 +224,41 @@ if (on(10)) {
   assert.equal(overlayDisposition({}, canonical).localization.disposition, 'none');
   assert.equal(overlayDisposition(null, null).decisions.count, 0);
   for (const [field, list] of Object.entries(OVERLAY_DISPOSITIONS)) assert.ok(list.length > 0, field);
+}
+
+// ---- 11. the holder is fenced INSIDE the name batch (a split or merge between the check and the write) ----
+if (on(11)) {
+  for (const mover of ['split', 'merge', 'bump', 'rename']) {
+    for (const action of ['prefer', 'add_alias']) {
+      const file = await ownerWorld({index: true});
+      const plain = writeEnv(file);
+      const input = withRev(file, action === 'prefer' ? PREFER : ALIAS);
+      const preview = await M.previewOwnerCommand(plain, input);
+      let moved = false;
+      const env = {DB: d1Standin(file, {onBatch: async () => {
+        if (moved) return; moved = true;
+        if (mover === 'split') await Members.splitPerson(plain, {splitId: 'race-split', personId: TA, expectedRevision: rev(file, TA), separate: [LA], basis: 'split', at: T});
+        else if (mover === 'merge') exec(file, `UPDATE person_record SET person_id='${Y}' WHERE record_id='${LA}'; UPDATE canonical_revision SET revision=revision+1 WHERE kind='person' AND id='${TA}';`); // what a merge does to the carrier's membership and the holder revision, without touching the carrier record revision
+        else if (mover === 'bump') exec(file, `UPDATE canonical_revision SET revision=revision+1 WHERE kind='person' AND id='${TA}';`); // only the holder revision moves (a merge into this Person): the carrier record and its revision are untouched
+        else { const other = withRev(file, {...ALIAS, value: 'Гонка'}); await M.confirmOwnerCommand(plain, {input: other, digest: (await M.previewOwnerCommand(plain, other)).digest, now: () => T}); }
+      }})};
+      const before = rows(file, 'SELECT COUNT(*) n FROM person_alias')[0].n + '/' + rows(file, "SELECT COUNT(*) n FROM person_dimension WHERE authority='owner'")[0].n;
+      const result = await code(M.confirmOwnerCommand(env, {input, digest: preview.digest, now: () => T}));
+      assert.equal(moved, true, 'the interleaved write ran');
+      assert.equal(result, 'person_owner_decision_stale', mover + '/' + action + ': a typed stale refusal, not a raw revision conflict');
+      const owner = rows(file, "SELECT COUNT(*) n FROM person_dimension WHERE authority='owner'")[0].n;
+      assert.equal(owner, mover === 'rename' && action === 'prefer' ? 0 : before.split('/')[1] * 1, mover + '/' + action + ': the name did not land');
+      assert.equal(rows(file, `SELECT COUNT(*) n FROM person_alias WHERE value='${input.value}'`)[0].n, 0, 'the variant did not land');
+    }
+  }
+  // a concurrent second confirm of the very same command is a recognised replay
+  const file = await ownerWorld({index: true});
+  const plain = writeEnv(file);
+  const input = withRev(file, PREFER);
+  const preview = await M.previewOwnerCommand(plain, input);
+  let once = false;
+  const env = {DB: d1Standin(file, {onBatch: async () => { if (once) return; once = true; await M.confirmOwnerCommand(plain, {input, digest: preview.digest, now: () => T}); }})};
+  const second = await M.confirmOwnerCommand(env, {input, digest: preview.digest, now: () => T});
+  assert.equal(second.state, 'replayed', 'a concurrent second confirm is a replay');
 }
 console.log('person-owner-preview: ok' + (only ? ' (sections ' + [...only].join(',') + ')' : ''));

@@ -26,6 +26,7 @@ const MUTANTS = [
   ['the detach bound is never measured', "const bound = checkUnitBound(read.index ? read.index.statements : null, read.index ? read.index.units : 0);", "const bound = {state: 'inert', units: 0};", '7'],
   ['the unit bound never refuses', "if (measured.statements > limit.statements || measured.bytes > limit.bytes) {", "if (false) {", '8'],
   ['the byte bound never refuses', "measured.statements > limit.statements || measured.bytes > limit.bytes", "measured.statements > limit.statements", '8'],
+  ['the name batch does not fence the holder', "person, holder: {personId: input.personId, expectedRevision: input.revision}});", "person});", '11'],
   ['the legacy mode is not refused', "if (schema.mode !== 'canonical') throw failed('person_authority_legacy');", "", '9'],
   ['detach keeps nothing', "|| have.size <= input.recordIds.length) throw failed('person_owner_decision_state');", ") throw failed('person_owner_decision_state');", '9'],
   ['unknown input fields are accepted', "const only = (raw, keys) => { for (const key of Object.keys(raw)) if (!keys.includes(key)) throw invalid(); };", "const only = () => {};", '1,9'],
