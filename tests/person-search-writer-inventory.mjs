@@ -120,7 +120,10 @@ assert.deepEqual(ALL.filter(entry => entry[4].disposition === 'exempt' && entry[
   'src/canonical-person-state.js person_dimension DELETE FROM', 'src/person-dictionary-demotion.js person_alias INSERT INTO', 'src/person-dictionary-demotion.js person_alias UPDATE',
 ]);
 // The seam alone writes the derived tables (S3's reconciler will go through it or its builder), and the index keeps its inert, marker-free writer contract.
-for (const file of files.filter(f => f.startsWith('src/') && f !== 'src/person-search-index-writer.js' && f !== 'src/domain/person-search-index.js')) {
+// AIR-982: the owner-only operator writes no unit SQL of its own (it executes the seam's planned statements); its one write of the family is the statement that opens the readiness marker.
+const OPERATOR = 'src/person-search-index-operator.js';
+assert.deepEqual(fs.readFileSync(OPERATOR, 'utf8').replace(/\/\/.*$/gm, '').match(/(INSERT\s+INTO|DELETE\s+FROM|UPDATE|REPLACE\s+INTO)\s+person_search_\w+/gi), ['UPDATE person_search_state'], OPERATOR + ' writes only the marker');
+for (const file of files.filter(f => f.startsWith('src/') && f !== OPERATOR && f !== 'src/person-search-index-writer.js' && f !== 'src/domain/person-search-index.js')) {
   assert.equal(/(INSERT\s+INTO|DELETE\s+FROM|UPDATE|REPLACE\s+INTO)\s+person_search_(term|sort|state)/i.test(fs.readFileSync(file, 'utf8')), false, file + ' writes a derived index table outside the seam');
 }
 assert.equal(/(FROM|INTO|UPDATE|JOIN)\s+person_search_state/i.test(fs.readFileSync('src/person-search-index-writer.js', 'utf8').replace(/\/\/.*$/gm, '')), false, 'a writer never consults the reader marker (ADR 0270: the marker gates the reader)');

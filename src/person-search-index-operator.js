@@ -160,7 +160,7 @@ async function parity(env, db, context, args, {limit, pages, now}) {
   let passId = args.passId, pass, etag = null;
   if (passId === undefined) {
     passId = crypto.randomUUID();
-    pass = {version: 1, pins: await readPersonSearchPins(db), pinsStable: true, persons: {cursor: '', reachedEnd: false, counts: zero(COUNTS)}, strays: {cursor: '', reachedEnd: false, count: 0}, units: null, completedAt: null};
+    pass = {version: 1, pins: await readPersonSearchPins(db), pinsStable: true, persons: {cursor: '', reachedEnd: false, counts: zero(COUNTS)}, strays: {cursor: '', reachedEnd: false, count: 0}, units: await unitCount(db), completedAt: null};
   } else {
     if (!validPassId(passId)) return refuse(400, 'parity', 'invalid_pass_id');
     const stored = await readPass(env, passId);
@@ -189,8 +189,9 @@ async function parity(env, db, context, args, {limit, pages, now}) {
     done += 1;
   }
   if (pass.pinsStable && pass.persons.reachedEnd && pass.strays.reachedEnd && !pass.completedAt) {
-    pass.units = await unitCount(db);
-    pass.completedAt = new Date(now()).toISOString();
+    // The number of sort rows is a pin of the pass too: derived rows removed or added while it ran (no Person write does that without moving a pin) end it.
+    pass.pinsStable = await unitCount(db) === pass.units;
+    if (pass.pinsStable) pass.completedAt = new Date(now()).toISOString();
   }
   const saved = await env.BUCKET.put(passKey(passId), JSON.stringify(pass), {httpMetadata: {contentType: 'application/json'}, onlyIf: etag ? {etagMatches: etag} : {etagDoesNotMatch: '*'}});
   if (!saved) return refuse(409, 'parity', 'pass_changed_concurrently', {passId});

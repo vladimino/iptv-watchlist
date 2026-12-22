@@ -67,7 +67,7 @@ Rollback: `DELETE FROM person_search_term; DELETE FROM person_search_sort;` with
 
 `{"mode":"parity","pages":20}` returns a `passId`; repeat `{"mode":"parity","passId":"<id>","pages":20}` until `complete: true`. The Worker holds the position and the sums in the R2 checkpoint, so a caller cannot skip a range or supply a count; concurrent calls of one pass cannot both advance it (`pass_changed_concurrently`). `gate.ok: true` requires both walks complete from the first key, `missing = stale = extra = unavailable = strays = 0`, schema `present`, authority `canonical` and identical pins throughout.
 
-The pins are the Person count, record count, sum of Person revisions, authority generation and marker. **Any Person write during the pass ends it** (`pins_moved`, start again), so the pass needs a window without Person writers (admission and Person Enrichment). If differences remain, run step 3 again and start a new pass.
+The pins are the Person count, record count, sum of Person revisions, authority generation and marker. **Any Person write during the pass ends it** (`pins_moved`, start again), so the pass needs a window without Person writers (admission and Person Enrichment). The number of sort rows is compared between the start and the end of the pass; a manual edit of term rows during or after a pass is not detected, so none is allowed in that window. If differences remain, run step 3 again and start a new pass.
 
 A stray (index rows whose Person row is gone) cannot be created while D1 enforces the foreign keys and `apply` does not remove one: a non-zero `strays` is a stop.
 

@@ -57,6 +57,7 @@ const HARNESSES=[
  harness('film-person-e6-measure-mutation',([name,from],scope)=>({name,file:'scripts/'+scope.FILE,anchors:[from]}),{consts:['FILE']}),
  harness('letterboxd-diary-identity-mutation',FIXED('src/letterboxd-diary-identity.js'),{rule:'present'}),
  harness('person-owner-preview-mutation',([name,from,,,file],scope)=>({name,file:file||scope.FILE,anchors:[from]}),{consts:['FILE']}),
+ harness('person-search-index-operator-mutation',FIXED('src/person-search-index-operator.js')),
 ];
 // Runner files that hold no mutant list of their own and import a covered harness.
 const DELEGATES={

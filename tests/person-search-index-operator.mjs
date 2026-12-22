@@ -311,6 +311,13 @@ const ready = copy(base);
   const walked = await run(env, {mode: 'parity', limit: 50});
   await addAlias(file, P6, 'Stray Phase Alias');
   assert.equal((await run(env, {mode: 'parity', passId: walked.body.passId, limit: 50})).body.reason, 'pins_moved');
+  // derived rows removed while a pass runs (no pin of the authority moves) end it at completion
+  const held = await run(env, {mode: 'parity', limit: 2});
+  exec(file, 'DELETE FROM person_search_term; DELETE FROM person_search_sort;');
+  let ended = await run(env, {mode: 'parity', passId: held.body.passId, limit: 50, pages: 20});
+  assert.deepEqual([ended.status, ended.body.reason], [409, 'pins_moved']);
+  assert.ok((await open(env, held.body.passId)).body.gate.includes('pins_moved'));
+  await applyAll(env);
   const start = await run(env, {mode: 'parity', limit: 2});
   const get = env.BUCKET.get;
   let waiting = [];

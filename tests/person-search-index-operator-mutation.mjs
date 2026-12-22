@@ -28,6 +28,7 @@ const MUTANTS = [
   ['a moved pin during the Person walk is ignored', "pass.pinsStable = page.pinsStable && same(page.pins.start, pass.pins);", "pass.pinsStable = true;"],
   ['a moved pin during the stray walk is ignored', "pass.pinsStable = await pinned();", "pass.pinsStable = true;"],
   ['the checkpoint write is unconditional', "onlyIf: etag ? {etagMatches: etag} : {etagDoesNotMatch: '*'}", "onlyIf: {}"],
+  ['derived rows removed during a pass are accepted', "pass.pinsStable = await unitCount(db) === pass.units;", "pass.pinsStable = true;"],
   ['the gate assumes a complete Person walk', "reachedEnd: pass.persons.reachedEnd}],", "reachedEnd: true}],"],
   ['the gate assumes a complete stray walk', "reachedEnd: pass.strays.reachedEnd, strays", "reachedEnd: true, strays"],
   ['the gate ignores the differences', "pages: [{...walk, ...pass.persons.counts,", "pages: [{...walk, ...zero(COUNTS),"],
