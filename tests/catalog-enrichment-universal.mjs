@@ -819,6 +819,41 @@ const enriched=file=>rows(file,'SELECT film_id FROM film_metadata ORDER BY updat
   assert.ok(blows>=5,'TMDB is asked on every tick while the throw persists');
   console.log('AIR-815 D7 persistent core-fetch throw: retry_at stayed at now across 5 ticks, blows='+blows+' film:tmdb:1280608');
  }
+ // AIR-815 16:30 22 Dec 2026: dual-anchor Watchlist first-core (snm0 / film:tmdb:755679). #1877 retried Letterboxd immediately; ADR 0211 still withheld TMDB fill for 72 h, so film_metadata never wrote inside ten minutes.
+ {
+  const CLOSED_MS=Date.parse('2026-12-22T15:32:08.723Z');
+  const CEILING_MS=10*60*1000;
+  let nowMs=CLOSED_MS;
+  const slaClock=()=>new Date(nowMs).toISOString();
+  const dual=id=>tmdbFilm(id)+`INSERT INTO film_external_id VALUES ('film:tmdb:${id}','letterboxd','snm0',1,0,NULL);`;
+  const impl=async url=>{
+   url=String(url);
+   if(url.startsWith('https://boxd.it/')||url.startsWith('https://letterboxd.com/'))return res(503);
+   if(url.startsWith('https://api.themoviedb.org/')){const id=Number(/movie\/(\d+)/.exec(url)[1]);return res(200,JSON.stringify(movie(id)));}
+   if(url.startsWith('https://query.wikidata.org/'))return res(200,JSON.stringify({results:{bindings:[]}}));
+   throw new Error('unexpected '+url);
+  };
+  const slaTools={parseFilm:()=>{throw new Error('letterboxd page not expected on 503');}};
+  {
+   const w=world();
+   sql(w.file,dual(755679));
+   const handoff=async()=>({ok:true,present:true,films:[{filmId:'film:tmdb:755679',dueAt:new Date(CLOSED_MS).toISOString()}],complete:true,unresolved:0});
+   assert.ok(nowMs-CLOSED_MS<CEILING_MS,'still inside the 10-minute fixture clock');
+   await D.drain(w.env,{runId:'sla-core-tmdb-fill-'+(tick++),clock:slaClock,tools:slaTools,fetchImpl:impl,handoff});
+   assert.equal(rows(w.file,"SELECT film_id FROM film_metadata WHERE film_id='film:tmdb:755679'").length,1,'Watchlist first-core writes film_metadata from TMDB while Letterboxd is 503, inside the 10-minute fixture clock');
+   assert.ok(nowMs-CLOSED_MS<CEILING_MS,'the TMDB fill is inside the fixture clock');
+   const lb=rows(w.file,"SELECT status,pending_since FROM catalog_enrichment_state WHERE film_id='film:tmdb:755679' AND part='core' AND source='letterboxd'")[0];
+   assert.ok(lb?.pending_since,'Letterboxd core stays pending transport');
+   assert.notEqual(lb.status,'complete','Letterboxd is not settled from a 503');
+   console.log('AIR-815 D7 first-core TMDB fill: dual-anchor Letterboxd 503, film_metadata from TMDB at T+'+Math.round((nowMs-CLOSED_MS)/1000)+'s film:tmdb:755679');
+  }
+  {
+   const w=world();
+   sql(w.file,dual(755680));
+   await D.drain(w.env,{runId:'sla-core-tmdb-wait-'+(tick++),clock:slaClock,tools:slaTools,fetchImpl:impl});
+   assert.equal(rows(w.file,"SELECT film_id FROM film_metadata WHERE film_id='film:tmdb:755680'").length,0,'an ordinary dual-anchor Film still waits 72 h for Letterboxd');
+  }
+ }
  {
   const w=world();
   sql(w.file,tmdbFilm(55)+filmRow('film:tmdb:55',{reason:null})+partRow('film:tmdb:55'));
