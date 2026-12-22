@@ -69,7 +69,7 @@ const PersonPage=(()=>{
  function filmHTML(film){
   const title=titleView(film),original=text(film.originalTitle),href=CatalogSearch.filmLink(film.filmId),poster=CatalogSearch.posterSrc(film.poster);
   const label=`<span>${esc(title.text)}</span>${title.note?`<span class="title-note">${esc(title.note)}</span>`:''}`;
-  const roles=(film.roles||[]).map(role=>ROLE_TEXT[role]).filter(Boolean).map((role,index)=>index?role.toLowerCase():role).join(', ');
+  const roles=film.roles.map(role=>ROLE_TEXT[role]).filter(Boolean).map((role,index)=>index?role.toLowerCase():role).join(', ');
   const tag=(value,kind='')=>`<span class="catalog-tag${kind}">${esc(value)}</span>`;
   const programme=PROGRAMME_TEXT[film.programme],prediction=predictionView(film.prediction);
   const tags=[programme?`<span class="catalog-tag person-film-now" title="В текущей программе">${programme}</span>`:'',tag(watchedText(film.watched)),
@@ -121,7 +121,7 @@ const PersonPage=(()=>{
   part('portrait').hidden=!found&&state!=='loading';
   part('name').textContent=name;
   part('original').textContent=original===name?'':original;
-  part('roles').textContent=found?(person.roles||[]).map(role=>ROLE_TEXT[role]).filter(Boolean).join(' · '):'';
+  part('roles').textContent=found?person.roles.map(role=>ROLE_TEXT[role]).filter(Boolean).join(' · '):'';
   part('counters').textContent=found?`Фильмов в каталоге: ${count(person.counters?.films)} · Просмотрено: ${count(person.counters?.watched)}`:'';
   part('attribution').innerHTML=found?PersonCard.attribution(person.portrait):'';
   part('state').textContent=found?'':STATE[state][1];
@@ -165,7 +165,7 @@ const PersonPage=(()=>{
  async function loadHeader(current,page){
   const body=await read(detailPath(current.personId),'person-detail/1',current.pageAbort.signal);
   if(model!==current||page!==current.page)return false;
-  if(answered(body)&&body.person&&text(body.personId)){
+  if(answered(body)&&Array.isArray(body.person?.roles)&&text(body.personId)&&PersonCard.href(body.personId)){
    current.state='found';current.person=body.person;
    if(body.personId!==current.personId){current.personId=body.personId;current.context.replace(pageHref(current.personId,current.filters));}
   }else current.state=body?.verdict==='absent'||body?.verdict==='invalid'?body.verdict:'unavailable';
@@ -195,7 +195,7 @@ const PersonPage=(()=>{
    if(model===current&&!current.loading&&!current.failure)part('heading').focus();
    return;
   }
-  const usable=answered(body)&&Array.isArray(body.films);
+  const usable=answered(body)&&Array.isArray(body.films)&&body.films.every(film=>text(film?.filmId)&&Array.isArray(film.roles));
   // The Person was merged between the two reads: read the page again, once.
   if(usable&&body.personId!==current.personId&&!current.moved){current.moved=true;return loadPage();}
   if(!usable||body.personId!==current.personId){
@@ -236,6 +236,8 @@ const PersonPage=(()=>{
   }
  }
  function onChange(event){if(model&&event.target===part('order'))setFilters({order:event.target.value==='old'?'old':'new'});}
+ // Followed while the page is shown: on Back a browser may already have moved the page when hide() runs.
+ function onScroll(){model.scroll=window.scrollY||0;}
  // `error` does not bubble. The placeholder of the same box stays.
  function onImageError(event){const image=event.target;if(image?.parentElement?.classList?.contains('person-film-poster'))image.remove();}
 
@@ -247,14 +249,15 @@ const PersonPage=(()=>{
   }
   const personId=text(context.personId)?context.personId:null,filters=readFilters(context.url.search);
   const memory=context.navigation==='pop'&&personId!==null?remembered.get(pageHref(personId,filters)):null;
-  model={root,context,personId,filters,state:'loading',person:null,list:noFilms(),loading:'',failure:'',notice:'',moved:false,page:0,run:0};
+  model={root,context,personId,filters,state:'loading',person:null,list:noFilms(),loading:'',failure:'',notice:'',moved:false,page:0,run:0,scroll:0};
   root.innerHTML=SHELL;
+  window.addEventListener('scroll',onScroll,{passive:true});
   paintFilters();
   if(memory){
    Object.assign(model,{state:'found',person:memory.person,list:memory.list,header:Promise.resolve(true)});
    paintHeader();paintFilms();
    if(!focusFilm(memory.focus))part('name').focus({preventScroll:true});
-   window.scrollTo(0,memory.scroll);
+   model.scroll=memory.scroll;window.scrollTo(0,memory.scroll);
    return;
   }
   if(personId===null){model.state='invalid';paintHeader();}else loadPage();
@@ -266,10 +269,10 @@ const PersonPage=(()=>{
   if(model.state==='found'&&model.list.loaded&&model.loading!=='first'){
    const key=pageHref(model.personId,model.filters),active=document.activeElement;
    remembered.delete(key);
-   remembered.set(key,{person:model.person,list:model.list,scroll:window.scrollY||0,focus:model.root.contains(active)?active.dataset?.filmId:undefined});
+   remembered.set(key,{person:model.person,list:model.list,scroll:model.scroll,focus:model.root.contains(active)?active.dataset?.filmId:undefined});
    if(remembered.size>REMEMBERED_MAX)remembered.delete(remembered.keys().next().value);
   }
-  model.pageAbort?.abort();model.filmsAbort?.abort();
+  model.pageAbort?.abort();model.filmsAbort?.abort();window.removeEventListener('scroll',onScroll);
   model=null;
  }
  return {show,hide,readFilters,query,titleView,watchedText,ratingText,predictionView,filmHTML,filmsHTML};

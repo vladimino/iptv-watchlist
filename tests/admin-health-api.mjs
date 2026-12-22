@@ -13,7 +13,7 @@ assert.doesNotMatch(source,/loadJSON|saveJSON|recoverStopEvents|enrichmentView|B
 assert.match(fs.readFileSync('src/worker.js','utf8'),/url\.pathname==='\/api\/admin\/health'\)return await adminHealthRoute\(request,env,url\)/);
 const build=fs.readFileSync('build.mjs','utf8');
 assert.match(build,/scoped\('src\/domain\/data-health\.js','DataHealth'\)/);
-assert.ok(build.indexOf("src/admin/read.js")<build.indexOf("src/admin/health.js")&&build.indexOf("src/admin/health.js")<build.indexOf("src/worker.js','utf8'));"),'read, health, then the Worker entry');
+assert.ok(build.indexOf("src/admin/read.js")<build.indexOf("src/admin/health.js")&&build.indexOf("src/admin/health.js")<build.indexOf("src/worker.js','utf8'),\n].join("),'read, health, then the Worker entry');
 
 const records=new Map(),etags=new Map(),uploaded=new Map();
 let gets=[],puts=[],lists=0,fetches=[];

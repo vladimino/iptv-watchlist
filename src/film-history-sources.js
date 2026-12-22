@@ -396,7 +396,7 @@ export function createFilmHistorySources(env,{predictionRead=null}={}){
   });},
   async recheck(list,{budget,limits}){return paid(async()=>{
    // One fresh prediction-authority read for this phase, then reused for every alias and the profile. The ratings marker is not read again here:
-   // readRatings re-reads mode, cutover and generation in its after-statement, which runs after this phase and fails the history when that marker moved.
+   // the ratings fence of the history (the relational rows, or readRatings before a Stage A flip) re-reads mode, cutover and generation after this phase and fails when that marker moved.
    predictionCache=null;ratingsMeta=null;stageBCache=null;
    // The old prediction authority is read only when a legacy prediction or profile item needs it: a film_id request never depends on it.
    if(env?.DB&&list.some(item=>item.source==='predictions'||item.source==='profile'))await predictionAuthority(budget,true);

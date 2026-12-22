@@ -46,7 +46,7 @@ class Node{
 
 // ---- the page under test: requests wait until the test answers them ---------------------------------------------------------------------
 function open(){
- const document={activeElement:null,addEventListener(){}},window={scrollY:0,scrollTo:(x,y)=>{window.scrollY=y;}};
+ const document={activeElement:null,addEventListener(){}},window={scrollY:0,scrollTo:(x,y)=>{window.scrollY=y;window.onscroll?.();},addEventListener:(type,listener)=>{window.onscroll=listener;},removeEventListener:(type,listener)=>{assert.equal(listener,window.onscroll);window.onscroll=null;}};
  const pending=[],replaced=[],root=new Node(document,'section');
  const fetch=(path,{signal})=>new Promise((resolve,reject)=>{
   assert.ok(path.startsWith('/api/catalog/person/'),path);
@@ -141,7 +141,9 @@ for(const [body,options,name,reload] of [
  [failed('person_id_invalid','person-detail/1','invalid'),{status:400},'Персона не найдена',false],
  [failed('authority_unreadable','person-detail/1'),{status:503},'Персона временно недоступна',true],
  [{error:'not found'},{status:404,check:false},'Персона временно недоступна',true],
- [new Error('offline'),{},'Персона временно недоступна',true]
+ [new Error('offline'),{},'Персона временно недоступна',true],
+ [{...fixture('detail-redirected'),personId:'person:\ud800'},{},'Персона временно недоступна',true],
+ [{...found,person:null},{check:false},'Персона временно недоступна',true]
 ]){
  const page=open();page.show(HREF);
  await page.answer(API,body,options);await page.answer(LIST,list([film('a')]));
@@ -166,6 +168,12 @@ for(const [body,options,name,reload] of [
  assert.deepEqual(page.replaced,[HREF+'?role=actor']);assert.deepEqual(page.films(),['film:a']);
  page.action('more').fire('click');
  assert.equal(page.pending[0].path,LIST+'?role=actor&cursor=c1','the survivor is asked from now on');
+}
+// A row that is no film never leaves the page on «Загружаем».
+for(const films of [[null],[{...film('a'),roles:null}]]){
+ const page=open();page.show(HREF);
+ await page.answer(API,found);await page.answer(LIST,list(films),{check:false});
+ assert.match(page.text('status'),/не загрузилась/);assert.equal(page.action('retry').hidden,false);
 }
 // A merge between the two reads: the page is read again once, then it is an error with a retry.
 {
@@ -245,7 +253,7 @@ for(const reason of ['person_cursor_stale','person_cursor_invalid']){
 {
  const page=await opened([film('a')],{next:'c1'});
  page.action('more').fire('click');await page.answer(/cursor=c1/,list([film('b')]));
- page.window.scrollY=700;page.Page.hide();page.root.innerHTML='';page.window.scrollY=0;
+ page.window.scrollTo(0,700);page.window.scrollY=5;page.Page.hide();page.root.innerHTML='';page.window.scrollY=0;
  page.show(HREF,'pop');
  assert.equal(page.pending.length,0,'Back reads nothing');assert.deepEqual(page.films(),['film:a','film:b']);
  assert.equal(page.window.scrollY,700);assert.equal(page.document.activeElement.dataset.filmId,'film:b');
