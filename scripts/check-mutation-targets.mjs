@@ -28,6 +28,7 @@ const targets=file=>harness(file,([name,from],scope,group)=>({name,file:group.so
 
 const HARNESSES=[
  harness('admin-person-merge-mutation',PATH_FIRST),
+ harness('admin-person-queue-mutation',PATH_FIRST),
  targets('canonical-catalog-reader-mutation'),
  targets('canonical-catalog-titles-mutation'),
  harness('canonical-dictionary-producer-mutation',SRC),
@@ -57,6 +58,7 @@ const HARNESSES=[
  harness('film-person-e6-measure-mutation',([name,from],scope)=>({name,file:'scripts/'+scope.FILE,anchors:[from]}),{consts:['FILE']}),
  harness('letterboxd-diary-identity-mutation',FIXED('src/letterboxd-diary-identity.js'),{rule:'present'}),
  harness('person-owner-preview-mutation',([name,from,,,file],scope)=>({name,file:file||scope.FILE,anchors:[from]}),{consts:['FILE']}),
+ harness('person-search-index-operator-mutation',FIXED('src/person-search-index-operator.js')),
 ];
 // Runner files that hold no mutant list of their own and import a covered harness.
 const DELEGATES={
@@ -156,7 +158,7 @@ async function validate(root=ROOT,registry=REGISTRY){
    if(!rule.own.test(source))throw new Error('its own anchor rule is no longer "'+rule.text+'"; align the rule of its row with the harness');
    for(const {name,file,anchors:texts,mutate} of declaredMutants(source,spec,read)){
     const label=spec.path+': mutant '+JSON.stringify(name)+' in '+file+': ';
-    if(typeof name!=='string'||typeof file!=='string'||!/^(?:src|scripts|migrations)\/[\w./-]+$/.test(file)||file.includes('..')){errors.push(label+'malformed entry; its shape does not match its row in '+WHERE+'.');continue;}
+    if(typeof name!=='string'||typeof file!=='string'||!/^(?:src|scripts|migrations|public)\/[\w./-]+$/.test(file)||file.includes('..')){errors.push(label+'malformed entry; its shape does not match its row in '+WHERE+'.');continue;}
     // The harness must still name the file it mutates, or this check would read another one.
     if(!source.includes(path.basename(file))){errors.push(label+'the harness no longer names this file; update its row in '+WHERE+'.');continue;}
     try{

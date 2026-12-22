@@ -1,5 +1,5 @@
-// AIR-982 S1 (ADR 0270 decision 3): the staged, unnumbered Person search index schema on the REAL chain, plus the D1 query-plan fixture.
-// Offline scratch sqlite only. The staged file reserves no number and writes no version; it is applied here on top of the complete numbered chain.
+// AIR-982 S1 (ADR 0270 decision 3): the staged carrier of the Person search index schema on the REAL chain, plus the D1 query-plan fixture.
+// Offline scratch sqlite only. The staged file writes no version; it is applied here on top of the chain up to 91, the predecessor of its numbered admission 0092.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import {migrated, sql} from './prediction-d1-flow-lib.mjs';
@@ -16,14 +16,14 @@ let copies = 0;
 const copyOf = file => { const target = file.replace(/\.sqlite$/, '-c' + (copies++) + '.sqlite'); fs.copyFileSync(file, target); return target; };
 const plan = (file, query) => { const r = run(file, 'EXPLAIN QUERY PLAN ' + query + ';'); if (r.status !== 0) throw new Error(r.stderr); return String(r.stdout).split('\n').map(l => l.replace(/^[|`\\\-\s]+/, '')).filter(l => l && l !== 'QUERY PLAN').join(' ; '); };
 
-// ---- Staged discipline: no number, no version, no trigger, no pattern, nothing in the numbered chain ----------------------------
+// ---- Staged discipline: no version, no trigger, no pattern; numbered once, as 0092 (tests/migration-0092-person-search-index.mjs) ----------------------------
 assert.ok(!/schema_contract/.test(STAGED.replace(/^--.*$/gm, '')), 'the staged file writes no schema_contract row');
 assert.ok(!/CREATE\s+TRIGGER|\bGLOB\b|\bLIKE\b/i.test(STAGED.replace(/^--.*$/gm, '')), 'no trigger, no pattern');
-assert.ok(/STAGED, UNNUMBERED, NOT APPLIED/.test(STAGED) && /reserves NO number/.test(STAGED));
-assert.deepEqual(fs.readdirSync('migrations').filter(n => /person_search|person-search/.test(n)), [], 'no numbered file');
+assert.ok(/STAGED CARRIER/.test(STAGED) && /0092_person_search_index\.sql/.test(STAGED));
+assert.deepEqual(fs.readdirSync('migrations').filter(n => /person_search|person-search/.test(n)), ['0092_person_search_index.sql'], 'one numbered admission of this carrier');
 
 // ---- Inert, additive apply on the complete chain ------------------------------------------------------------------------------
-const chain = migrated();
+const chain = migrated(91);
 const versionBefore = sql(chain, 'SELECT version FROM schema_contract WHERE id=1')[0].version;
 exec(chain, "INSERT INTO person (id,role_id,contract_version,updated_at) VALUES ('person:p1','role:p1',1,'2026-12-21T00:00:00.000Z'),('person:p2','role:p2',1,'2026-12-21T00:00:00.000Z')");
 const before = names(chain);
@@ -168,10 +168,11 @@ console.log('PLANS ' + JSON.stringify(plans));
     });
     walk(dir);
   }
-  // AIR-982 S3: the read-only reconciler/backfill planner names the tables (SELECT only, imported by nothing; tests/person-search-index-reconciler.mjs).
+  // AIR-982 S3: the read-only reconciler/backfill planner names the tables (SELECT only; tests/person-search-index-reconciler.mjs). Its one importer is the owner-only operator, which runs on an explicit MCP
+  // call and is the one place outside the writers that executes unit statements and opens the marker (tests/person-search-index-operator.mjs).
   // AIR-982 S2 + S4: the WRITERS name the seam (the closed list is tests/person-search-writer-inventory.mjs), and the read-only reader with its one index seam name the tables; the BUILDER
   // (src/domain/person-search-index.js) is imported only by the writer seam (the reader never builds a unit).
-  assert.deepEqual(importers.sort(), ['src/canonical-mutations.js', 'src/canonical-person-membership.js', 'src/canonical-person-owner-preview.js', 'src/canonical-person-state.js', 'src/canonical-person-store.js', 'src/localization-sources.js', 'src/person-dictionary-demotion.js', 'src/person-enrichment-writer.js', 'src/person-search-index-access.js', 'src/person-search-index-reconciler.js', 'src/person-search-reader.js'], 'only the Person writers (through the seam), the S3 read-only planner (dormant, no entry point) and the S4 read seam and reader name the Person search index');
+  assert.deepEqual(importers.sort(), ['src/canonical-mutations.js', 'src/canonical-person-membership.js', 'src/canonical-person-owner-preview.js', 'src/canonical-person-state.js', 'src/canonical-person-store.js', 'src/localization-sources.js', 'src/person-dictionary-demotion.js', 'src/person-enrichment-writer.js', 'src/person-search-index-access.js', 'src/person-search-index-operator.js', 'src/person-search-index-reconciler.js', 'src/person-search-reader.js'], 'only the Person writers (through the seam), the S3 read-only planner, the owner-only operator and the S4 read seam and reader name the Person search index');
   for (const file of importers.filter(f => f === 'src/person-search-index-access.js' || f === 'src/person-search-reader.js')) assert.ok(!/from '[^']*domain\/person-search-index\.js'/.test(fs.readFileSync(file, 'utf8')), file + ' does not import the builder');
   // The bundle scopes the builder and the writer seam for the Worker writers, and nothing else of the builder family.
   for (const file of ['build.mjs', 'scripts/bundle-scope.mjs']) assert.deepEqual([...new Set(fs.readFileSync(file, 'utf8').match(/src\/(?:domain\/)?person-search-index(?:-writer)?\.js/g))].sort(), ['src/domain/person-search-index.js', 'src/person-search-index-writer.js'], file + ' scopes only the builder and the writer seam');

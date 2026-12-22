@@ -6,7 +6,7 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
-import {buildWorld, variant, adminRoute, FILMS, Y, H, K, N, RET, ZA, ZB, PORTRAIT} from './support/admin-person-ui-fixture.mjs';
+import {buildWorld, variant, adminRoute, FILMS, TA, Y, H, K, N, RET, ZA, ZB, PORTRAIT} from './support/admin-person-ui-fixture.mjs';
 import {exec, AT} from './support/person-search-fixture.mjs';
 
 const {file, SURVIVOR, SOURCE, CSURV, ZSURV} = await buildWorld();
@@ -16,8 +16,11 @@ const allMarkup = [];
 const enc = encodeURIComponent;
 const FILM_SEARCH = {contract: 'film-search/1', items: [], next: null, unavailable: [], workBound: false, indexLag: 0, work: {}};
 
-const sources = ['src/admin/client.js', 'src/admin/person-client.js', 'src/admin/person-view.js', 'src/admin/person-owner-view.js', 'src/admin/person-owner-client.js', 'src/admin/person-merge-view.js', 'src/admin/person-merge-client.js', 'src/admin/person-name-client.js'].map(f => fs.readFileSync(f, 'utf8')).join('\n');
-const page = fs.readFileSync('public/return-home.js', 'utf8') + '\n' + fs.readFileSync('public/admin.js', 'utf8').replace(/\nstartAdmin\(\);\s*$/, '\n');
+// PERSONPAGE_SOURCE_MAP points a source at a mutant (tests/admin-person-queue-mutation.mjs).
+const mutants = JSON.parse(process.env.PERSONPAGE_SOURCE_MAP || '{}');
+const source = file => mutants[file] ?? file;
+const sources = ['src/admin/client.js', 'src/admin/person-client.js', 'src/admin/person-view.js', 'src/admin/person-owner-view.js', 'src/admin/person-owner-client.js', 'src/admin/person-merge-view.js', 'src/admin/person-merge-client.js', 'src/admin/person-name-client.js'].map(f => fs.readFileSync(source(f), 'utf8')).join('\n');
+const page = fs.readFileSync('public/return-home.js', 'utf8') + '\n' + fs.readFileSync(source('public/admin.js'), 'utf8').replace(/\nstartAdmin\(\);\s*$/, '\n');
 
 // ---- a string-backed DOM: only what the Person group and the Person card touch ----
 let results = '', detailBody = '', detailHidden = true;
@@ -30,7 +33,7 @@ const region = (read, write, pattern) => (pattern.test(read()) ? {get outerHTML(
 const location = {href: 'https://admin.test/admin'};
 const search = {value: '', addEventListener() {}, focus() {}, setAttribute() {}, form: {addEventListener() {}}};
 const resultsNode = {get innerHTML() { return results; }, set innerHTML(value) { results = String(value); }, hidden: false, closest: () => null, addEventListener() {}, querySelector: () => null};
-const detailNode = {get innerHTML() { return detailBody; }, set innerHTML(value) { detailBody = String(value); }};
+const detailNode = {get innerHTML() { return detailBody; }, set innerHTML(value) { detailBody = String(value); }, querySelector: () => null};
 const detailWrap = {get hidden() { return detailHidden; }, set hidden(value) { detailHidden = Boolean(value); }, addEventListener() {}};
 const document = {
   title: '', documentElement: {classList: {toggle() {}}},
@@ -57,13 +60,14 @@ const document = {
 };
 const history = {replaceState(_s, _t, url) { location.href = new URL(url, location.href).href; }, pushState(_s, _t, url) { location.href = new URL(url, location.href).href; }};
 Object.defineProperty(location, 'search', {get: () => new URL(location.href).search});
+let queueWorld = false;
 let fetchRoute = (url, init) => live.handle(url, init);
 const fetchImpl = async (input, init = {}) => {
   const url = new URL(String(input), 'https://admin.test');
   requests.push({method: init.method || 'GET', path: url.pathname + url.search});
   if (url.pathname === '/api/admin/film-search') return new Response(JSON.stringify(FILM_SEARCH), {status: 200});
-  if (url.pathname === '/api/admin/overview') return new Response(JSON.stringify({error: 'programme_unavailable'}), {status: 503});
-  if (!url.pathname.startsWith('/api/admin/person-')) throw new Error('unexpected request ' + url.pathname);
+  if (url.pathname === '/api/admin/overview' && !url.search && !queueWorld) return new Response(JSON.stringify({error: 'programme_unavailable'}), {status: 503});
+  if (!url.pathname.startsWith('/api/admin/person-') && !url.pathname.startsWith('/api/admin/people') && url.pathname !== '/api/admin/overview' && url.pathname !== '/api/admin/films') throw new Error('unexpected request ' + url.pathname);
   return fetchRoute(url, init);
 };
 const window = {location, history, addEventListener() {}, matchMedia: null};
@@ -404,5 +408,45 @@ await open('?kind=person&id=' + enc(SURVIVOR));
   }
   // no programme scan and no legacy cache in the UI path
   for (const file of ['src/admin/person-client.js', 'src/admin/person-view.js']) assert.doesNotMatch(fs.readFileSync(file, 'utf8'), /\/api\/admin\/people|adminLoadSnapshot|programme\.json|localStorage|sessionStorage|caches\.|method:\s*'(POST|PUT|PATCH|DELETE)'/, file);
+}
+// ================= 9. a quality queue (AIR-982): canonical mode opens the canonical Person card, never the retired snapshot name form; legacy keeps the form =================
+{
+  const person = {id: 'tmdb_actor/190', name: 'Clint Eastwood', original: 'Clint Eastwood'};
+  const programme = {films: [], people: {directors: [], actors: [person]}};
+  const queued = '?queue=localization-missing&kind=person&id=' + enc(TA);
+  queueWorld = true;
+  const canonical = adminRoute(file, {programme});
+  fetchRoute = (url, init) => canonical.handle(url, init);
+  await open(queued);
+  assert.deepEqual(ids(group()), [TA], 'the queue group is unchanged');
+  let html = card();
+  assert.doesNotMatch(html, /admin-name-form/, 'the retired snapshot name form is not rendered');
+  assert.match(html, /data-admin-person-detail="found"/);
+  assert.match(html, /data-owner-editor/);
+  assert.match(html, /data-merge-editor/);
+  assert.match(html, /Клинт Иствуд/);
+  assert.doesNotMatch(html, /queue=/, 'a link of the canonical card leaves the queue: a queue reads film and person ids of the snapshot only');
+  // the link to another holder of a key leaves the queue too
+  const held = vm.runInContext('adminLive.personFilms', context);
+  const other = {...held, detail: {...held.detail, person: {...held.detail.person, externalIds: [{scheme: 'wikidata', value: 'Q1', holder: 'other', holderPersonId: Y, assertions: []}]}}};
+  const panel = call('adminPersonDetailPanel', other, {q: '', kind: 'person', id: TA, queue: 'localization-missing', sort: ''});
+  assert.match(panel, new RegExp('data-admin-id="' + Y.replace(/[/]/g, '\\/') + '"'));
+  assert.doesNotMatch(panel, /queue=/);
+  const link = {getAttribute: name => (name === 'data-admin-kind' ? 'film' : FILMS[0]), closest: selector => (selector === '[data-admin-person-detail]' ? {} : null)};
+  const target = {closest: selector => (selector === '[data-admin-id]' ? link : selector === '[data-admin-person-detail]' ? {} : null)};
+  await call('onAdminDetailClick', {target, button: 0, preventDefault() {}});
+  assert.equal(new URL(location.href).searchParams.get('queue'), null, 'the click drops the queue');
+  assert.equal(new URL(location.href).searchParams.get('id'), FILMS[0]);
+
+  const legacy = adminRoute(variant(file, 'queue-legacy', "UPDATE canonical_person_authority SET mode='legacy',generation=2 WHERE id=1;"), {programme});
+  fetchRoute = (url, init) => legacy.handle(url, init);
+  const before = requests.length;
+  await open(queued);
+  html = card();
+  assert.match(html, /id="admin-name-form"/, 'legacy mode keeps the snapshot name form');
+  assert.doesNotMatch(html, /data-admin-person-detail=/);
+  assert.equal(requests.slice(before).some(item => item.path.startsWith('/api/admin/person-id/')), false, 'legacy asks no canonical read');
+  fetchRoute = (url, init) => live.handle(url, init);
+  queueWorld = false;
 }
 console.log('admin-person-page: ok');

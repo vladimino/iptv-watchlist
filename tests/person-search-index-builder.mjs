@@ -1,6 +1,7 @@
 // AIR-982 S1 (ADR 0270 decision 3): the pure Person search index builder. Offline, no storage.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import {createHash} from 'node:crypto';
 import * as P from '../src/domain/person-search-index.js';
 import {normalizeFilmSearchText} from '../src/domain/film-search.js';
 
@@ -132,5 +133,12 @@ assert.equal(build({aliases: [{recordId: 'r', kind: 'name', value: 'Solo', sourc
   assert.equal(empty.length, 3, 'an unnamed Person is a sort row alone');
   assert.deepEqual(empty[2].params, [ID, '', 1, 0]);
   assert.throws(() => P.planPersonSearchReplace({personId: 'person:' + 'x'.repeat(2000001), terms: [], sort: {sortKey: '', unnamed: 1, indexedPartial: 0}}), /person_search_index_row_too_large/);
+}
+// The stored rows are a contract: a parity pass pins PERSON_SEARCH_BUILDER_VERSION, so any change of this output needs a new version and its digest here.
+{
+  const golden = build({preferredName: 'Фёдор Бондарчук-Мл.', originalName: 'Fedor Bondarchuk Jr.', nameFacts: [{value: 'Фёдор Сергеевич Бондарчук', tier: 'owner'}, {value: 'Fiodor Bondartchouk', tier: 'ai'}],
+    aliases: [{recordId: 'r2', kind: 'alias', value: '봉준호', source: 'tmdb'}, {recordId: 'r1', kind: 'alias', value: 'Ян ' + 'о'.repeat(130), source: 'letterboxd'}]});
+  const DIGESTS = {1: 'ca20f64c68380e9849984d83c856bf59b8fd6f62fdf77fa59ff9a3874672b34f'};
+  assert.equal(createHash('sha256').update(JSON.stringify(golden)).digest('hex'), DIGESTS[P.PERSON_SEARCH_BUILDER_VERSION]);
 }
 console.log('person-search-index-builder: ok');

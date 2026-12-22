@@ -5,9 +5,11 @@ import fs from 'node:fs';
 import vm from 'node:vm';
 import {scoped} from '../scripts/bundle-scope.mjs';
 import {credits as frozen,fixture} from './support/person-catalog-shapes.mjs';
+import {FILM_SECTIONS_QUERY} from './support/film-page-sections-fixture.mjs';
 
 const read=name=>fs.readFileSync('public/'+name,'utf8');
 const source=scoped('src/domain/film-availability.js','FilmAvailability')+'\n'+scoped('src/domain/film-search.js','FilmSearch')+'\n'+read('return-home.js')+read('person-card.js')+'\n'+read('app.js').replace(/init\(\);\s*$/,'');
+const DETAIL='/api/catalog/film-id/tmdb_7'+FILM_SECTIONS_QUERY;
 const settle=async()=>{for(let i=0;i<6;i++)await new Promise(resolve=>setImmediate(resolve));};
 
 // A browser keeps the scroll of an entry at the moment another entry replaces it, and gives it back after popstate.
@@ -42,7 +44,7 @@ const stateOf=(html,key)=>/data-people-state="(\w+)"/.exec(block(html,key))[1];
 async function page(credits,setup=()=>{},{check=true}={}){
  if(check)frozen(credits);
  const w=world();setup(w);
- w.answers.set('/api/catalog/film-id/tmdb_7',async()=>answer(credits));
+ w.answers.set(DETAIL,async()=>answer(credits));
  w.run("openFilm('tmdb_7')");await settle();
  return w;
 }
@@ -77,7 +79,7 @@ for(const authority of ['canonical','legacy']){
  assert.match(text(block(html,'actors')),/Ещё 2 без имени Показаны не все участники$/);
  assert.match(html,/<button type="button" class="credit-filter" data-credit-kind="actors" data-credit-id="actor\/1" aria-label="Показать фильмы программы с Анна Пример">Фильтр<\/button>/,'the filter uses the role id');
  assert.doesNotMatch(html,/data-people-retry/);
- assert.equal(w.fetches.filter(url=>url.includes('person')).length,0,'no request per person');
+ assert.equal(w.fetches.filter(url=>url.split('?')[0].includes('person')).length,0,'no request per person');
 }
 {
  const w=await page(section([],role('empty'),role('empty'))),html=w.people();
@@ -104,7 +106,6 @@ for(const authority of ['canonical','legacy']){
 const overlays={
  programme:w=>w.run(watchlistRow),
  finds:w=>w.run("films=[];findsSource={films:[{id:'tmdb_7',tmdbId:'7',canonicalIdentity:'tmdb:7',title:'Строка',directors:[{id:'director/99',name:'Из строки'}],actors:[{id:'actor/98',name:'Старый актёр',holder:'person:actor/98'},{id:'actor/97',name:' '}],shows:[]}],programmeRunId:'R1',ready:true};findsFresh=()=>true"),
- catalog:w=>w.run("films=[];catalogFilmReads.set('7',{state:'found',film:{id:'tmdb_7',tmdbId:'7',canonicalIdentity:'tmdb:7',title:'Строка',directors:[{id:'director/99',name:'Из строки'}],actors:[{id:'actor/98',name:'Старый актёр',holder:'person:actor/98'},{id:'actor/97',name:' '}],shows:[]},programmeRunId:'R1',at:Date.now()})"),
 };
 for(const [name,setup] of Object.entries(overlays)){
  const w=await page(fixture('film-credits-canonical'),setup);
@@ -129,7 +130,7 @@ for(const [name,setup] of Object.entries(overlays)){
  const w=await page(fixture('film-credits-unavailable'));
  assert.equal(text(w.people()),'Люди Сведения о людях недоступны Повторить');
  let release;const gate=()=>new Promise(resolve=>{release=resolve;});
- w.answers.set('/api/catalog/film-id/tmdb_7',gate);
+ w.answers.set(DETAIL,gate);
  w.click('[data-people-retry]',{});
  assert.match(w.people(),/data-people-state="loading"/);assert.doesNotMatch(w.people(),/Повторить|неизвест/);
  assert.equal(w.document.activeElement.id,'film-people-title','the keyboard stays at the block');

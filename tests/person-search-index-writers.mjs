@@ -21,8 +21,8 @@ const AT = '2026-12-05T10:00:00.000Z', AT2 = '2026-12-06T10:00:00.000Z';
 const TA = 'person:tmdb_actor/190', TD = 'person:tmdb_director/190', LA = 'person:actor/clint-eastwood', LD = 'person:director/clint-eastwood';
 const STAGED = fs.readFileSync('migrations/staged/person-search-index.sql', 'utf8');
 const exec = (file, text) => { const result = sqliteSync(['-bail', file], {input: 'PRAGMA foreign_keys=ON;\n' + text, encoding: 'utf8', maxBuffer: 1 << 28}); if (result.status !== 0) throw new Error(result.stderr); };
-const chain = migrated();
-const staged = migrated();
+const chain = migrated(91);
+const staged = migrated(91);
 exec(staged, STAGED);
 let copies = 0;
 const copyOf = file => { const target = file.replace(/\.sqlite$/, '-w' + (copies++) + '.sqlite'); fs.copyFileSync(file, target); return target; };
@@ -232,5 +232,50 @@ const merge = (file, ids, extra = {}) => Members.mergePersons(envOf(file), {merg
   const good = await planPersonSearchMaintenance(db, {assertSql: fenced.assertSql, personIds: [TA], apply: w => w.upsertAlias(TA, {kind: 'name', value: 'Dirty Harry', source: 'tmdb', type: 'credit', observed_at: AT})});
   await db.batch([db.prepare("INSERT INTO person_record_alias (record_id,person_id,kind,value,source,language,type,observed_at,provenance_json) VALUES (?,?,?,?,?,?,?,?,?)").bind(TA, TA, 'name', 'Dirty Harry', 'tmdb', null, 'credit', AT, null), ...good.statements.map(([text, params]) => db.prepare(text).bind(...params))].map(item => item));
   await report(file, [TA]);
+}
+// ---- 7. a legacy Person WITHOUT a record that already holds a localization row and a source: admission makes them name inputs, and the unit includes them ----
+{
+  const identity = {dimension: 'identity', status: 'resolved', updatedAt: AT, source: 'letterboxd', sourceVersion: 'director/1', provenance: {scope: 'role'}, nextAction: 'stop'};
+  const localization = {dimension: 'localization', status: 'provisional', updatedAt: AT2, source: 'wikidata', sourceVersion: 'provisional', provenance: {value: 'Новое'}, value: 'Новое', nextAction: 'keep_provisional'};
+  const calls = {
+    state: (file, id) => recordPersonState(envOf(file), {id, expectedRevision: rev(file, 'person', id), at: AT2, requestId: 'held', person: {identity, localization}}),
+    mutate: (file, id) => mutatePerson(envOf(file), {id, expectedRevision: rev(file, 'person', id), at: AT2, person: {contractVersion: 1, roleId: id.slice(7), externalIds: [], aliases: []}}),
+    credit: (file, id) => mutateFilm(envOf(file), {id: 'film:tmdb:2', expectedRevision: rev(file, 'film', 'film:tmdb:2'), at: AT2, film: {contractVersion: 1, canonicalIdentity: null}, credits: {upsert: [{personId: id, role: 'director'}]}}),
+    // the record write itself admits the legacy Person under its own id
+    evidence: (file, id) => Store.writeRecordEvidence(envOf(file), {at: AT2, personId: id, expectedRevision: rev(file, 'person', id), records: [{recordId: id, source: 'letterboxd', externalIds: [ev(id)], aliases: []}]}),
+  };
+  for (const [name, call] of Object.entries(calls)) {
+    const file = world();
+    exec(file, `INSERT INTO person_dimension (person_id,dimension,status,source,source_version,provenance_json,value,authority,attempts,next_action,updated_at) VALUES ('${LD}','localization','reviewed','dictionary','dictionary','{"authority":"dictionary","value":"Словарь"}','Словарь','dictionary',0,'keep','${AT}');
+      INSERT INTO person_localization_source (person_id,source,value,source_version,provenance_json,observed_at,request_id,updated_at) VALUES ('${LD}','wikidata','Источник','wd:1','{"kind":"ru_label"}','${AT}','held','${AT}');`);
+    await call(file, LD);
+    await report(file, [LD]);
+    assert.ok(count(file, 'person_search_term', `person_id='${LD}' AND kind='name' AND term='словарь'`), name + ': the held reviewed name is indexed');
+  }
+}
+
+// ---- 8. the owner writes a name over a stored reviewed row that is not the owner's: written, and the replaced value held, exactly as the SQL HOLD does ----
+for (const [authority, sourceName] of [['dictionary', 'dictionary'], ['bridge', 'bridge']]) {
+  const file = world();
+  await seed(file, [TA]);
+  exec(file, `INSERT INTO person_dimension (person_id,dimension,status,source,source_version,provenance_json,value,authority,attempts,next_action,updated_at) VALUES ('${TA}','localization','reviewed','${sourceName}','${sourceName}','{"authority":"${authority}","value":"Словарь"}','Словарь','${authority}',0,'keep','${AT}');`);
+  const identity = {dimension: 'identity', status: 'resolved', updatedAt: AT, source: 'tmdb', sourceVersion: 'actor/1', provenance: {scope: 'role'}, nextAction: 'stop'};
+  const localization = {dimension: 'localization', status: 'reviewed', updatedAt: AT2, source: 'owner', sourceVersion: 'owner', provenance: {authority: 'owner', value: 'Владелец'}, value: 'Владелец', nextAction: 'keep'};
+  await recordPersonState(envOf(file), {id: TA, expectedRevision: rev(file, 'person', TA), at: AT2, requestId: 'owner-over-' + authority, person: {identity, localization}});
+  assert.equal(count(file, 'person_dimension', `person_id='${TA}' AND dimension='localization' AND authority='owner' AND value='Владелец'`), 1, 'the owner value is stored over ' + authority);
+  await report(file, [TA]);
+}
+// ---- 9. legacy aliases the mirror reads by SQLite rules: a non-string or duplicate `$.source`, and lengths in code points ----
+{
+  const file = world();
+  const astral = '\u{20000}'.repeat(200);
+  const aliases = [['Number', '{"source":7}'], ['Flag', '{"source":true}'], ['Object', '{"source":{"a":1}}'], ['Twice', '{"source":"first","source":"second"}'], [astral, '{"source":"wikidata"}'], ['Empty', '{"source":""}']];
+  exec(file, aliases.map(([value, provenance]) => `INSERT INTO person_alias (person_id,kind,value,provenance_json) VALUES ('${LD}','name','${value}','${provenance}');`).join('\n'));
+  await mutateFilm(envOf(file), {id: 'film:tmdb:2', expectedRevision: rev(file, 'film', 'film:tmdb:2'), at: AT2, film: {contractVersion: 1, canonicalIdentity: null}, credits: {upsert: [{personId: LD, role: 'director'}]}});
+  assert.equal(count(file, 'person_record_alias', `record_id='${LD}'`), aliases.length, 'every legacy alias is mirrored, the 200 code point one too');
+  await report(file, [LD]);
+  // the state writer reads the same rows through the same SQL, with its own new alias beside them
+  await recordPersonState(envOf(file), {id: LD, expectedRevision: rev(file, 'person', LD), at: AT2, requestId: 'mirror', person: {identity: {dimension: 'identity', status: 'resolved', updatedAt: AT, source: 'letterboxd', sourceVersion: 'director/1', provenance: {scope: 'role'}, nextAction: 'stop'}, aliases: [{kind: 'name', value: 'Мой вариант', provenance: {authority: 'owner'}}]}});
+  await report(file, [LD]);
 }
 console.log('person-search-index-writers: ok');
