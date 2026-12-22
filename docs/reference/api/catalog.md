@@ -382,7 +382,7 @@ The matching detail-route contract (S6, [AIR-879](https://trello.com/c/fq8OS7A9)
 
 ## Person catalog reads (Accepted target, AIR-1001)
 
-[ADR 0271](../../adr/0271-person-catalog-public-read-contract-and-person-pages.md) is **Accepted**; the `/api/catalog/person*` routes do not exist. The credits extension of the existing film-id route is implemented ([Film detail credits](#film-detail-credits-air-997)). Of the pages, the [shell](#person-screens-shell), the [list screen](#person-list-screen) and the [Person page](#person-page) exist. All are Access-protected GET/HEAD with no writes and no provider call ([read side effects](read-side-effects.md)).
+[ADR 0271](../../adr/0271-person-catalog-public-read-contract-and-person-pages.md) is **Accepted**. `GET`/`HEAD /api/catalog/persons` is implemented ([Person list route](#person-list-route-air-997)); `GET /api/catalog/person/<id>` and its `/filmography` are implemented ([Person page reads](#person-page-reads-air-997)). The credits extension of the existing film-id route is implemented ([Film detail credits](#film-detail-credits-air-997)). Of the pages, the [shell](#person-screens-shell), the [list screen](#person-list-screen) and the [Person page](#person-page) exist. All are Access-protected GET/HEAD with no writes and no provider call ([read side effects](read-side-effects.md)).
 
 | Route | Query | Answer |
 | --- | --- | --- |
@@ -391,7 +391,23 @@ The matching detail-route contract (S6, [AIR-879](https://trello.com/c/fq8OS7A9)
 | `GET /api/catalog/person/<id>/filmography` | `role`, `status=watched\|unmarked`, `watchlist=1`, `programme=1`, `order=new\|old`, `limit`, `cursor` | One row per Film with all roles, title, year, poster, watched, rating, prediction with freshness, Watchlist, «Архив»/«Скоро», coverage |
 | `GET /api/catalog/film-id/<segment>` (existing route) | none | `sections.credits` extended: the shared bounded canonical cast (at most 200 per role) with canonical `personId`, filter role id, name, original name, portrait, unnamed count and partial flag; no Person links or portraits outside canonical person authority. Verdicts unchanged, including `retired` 410 and `conflict`/`unverified`/`cycle` 409 |
 
-Persons without a usable name are excluded from the list, search and totals; `GET /api/catalog/person/<id>` still answers `found` for them. Filters and sort apply before `LIMIT`; filter groups combine with AND; presence filters cover every role. "Watched" is a `true` watched fact or a stored rating; `unmarked` is everything else and does not mean unwatched. `programme` is the «Все показы» set of [programme filters](../domain/programme-filters.md) (ADR 0114 `available` or `soon`). Errors: `person_search_index_unbuilt`, `sort_unavailable` (`query_too_broad`), `400 invalid_cursor`, `400 cursor_mismatch`, `409 stale_cursor` (authority generation moved), and an unavailable authority for a filter or count sort that needs it; the filmography cursor keeps `person_cursor_invalid` and `person_cursor_stale`. A filtered text search may return a short or empty page with `next`. The Film page already makes the film-id read, so no request is added and programme and Watchlist payloads do not grow. `<id>` and `<segment>` are one percent-encoded path segment (ids may contain `/`), decoded once. Counter and filter semantics are fixed in the ADR.
+Persons without a usable name are excluded from the list, search and totals; `GET /api/catalog/person/<id>` still answers `found` for them. Filters and sort apply before `LIMIT`; filter groups combine with AND; presence filters cover every role. "Watched" is a `true` watched fact or a stored rating; `unmarked` is everything else and does not mean unwatched. `programme` is the «Все показы» set of [programme filters](../domain/programme-filters.md) (ADR 0114 `available` or `soon`); on the list route it does not answer at production size ([known limitation](#person-list-route-air-997)). Errors: `person_search_index_unbuilt`, `sort_unavailable` (`query_too_broad`), `400 invalid_cursor`, `400 cursor_mismatch`, `409 stale_cursor` (authority generation moved), and an unavailable authority for a filter or count sort that needs it; the filmography cursor keeps `person_cursor_invalid` and `person_cursor_stale`. A filtered text search may return a short or empty page with `next`. The Film page already makes the film-id read, so no request is added and programme and Watchlist payloads do not grow. `<id>` and `<segment>` are one percent-encoded path segment (ids may contain `/`), decoded once. Counter and filter semantics are fixed in the ADR.
+
+### Person list route (AIR-997)
+
+`GET`/`HEAD /api/catalog/persons` is `src/person-catalog-reader.js` over the shared Person search reader and index of ADR 0270 (`src/person-search-reader.js`) and the shared per-Film facts (`src/person-film-facts.js`). It never matches text itself.
+
+- **While the Person index is absent or not `open`** every browse, text and count request answers 503 `person_search_index_unbuilt`. A query that is a Person id or an external key reads no index and still answers.
+- **Parameters.** `role`, `watched`, `watchlist`, `programme`, `sort`, `dir`, `limit`, `q`, `cursor`; an empty value is an absent one, unknown parameters are ignored, any other value is 400 `invalid_request` with `reason` `invalid_role`, `invalid_watched`, `invalid_watchlist`, `invalid_programme`, `invalid_sort`, `invalid_direction` or `invalid_limit`, or the search reader's `query_too_long`, `query_too_many_tokens`, `sort_requires_query`, `direction_not_supported` (relevance has no `desc`).
+- **Defaults.** `sort=relevance` with a text query, otherwise `name`; `dir=desc` for `films` and `watched`, otherwise `asc`. Equal counts are always ordered by name, then id.
+- **Known limitation: `programme=1` does not answer at production size.** The availability window reader behind it fits its default budget (40 statements) up to about 130 window Films; the recorded production window has 6,453. Above the budget every request with the filter is 503 `unavailable`, `budget_exceeded`, never an empty list or a partial total. The remedy needs its own decision under ADR 0271. Requests without the filter do not read the window ([measurement](../../evidence/film-person/air-997-person-catalog-list-cost-2026-12-22.md#the-programme-filter-does-not-answer-at-production-size)).
+- **A text that is empty after the search fold** (`!!!`) matches nobody: an empty list with `total` 0. Blank text is no text. Facts named by its filters are still read, so it can be 503.
+- **Count sorts with text** need the complete match set of the shared reader (at most 500 index candidates, counted before the filters); otherwise 422 `sort_unavailable`, `query_too_broad`.
+- **Id and key queries** answer at most one Person, with the filters applied; a retired id answers with the survivor, an unknown one with an empty list. A key that several Persons hold is 503 `unavailable`, `key_ambiguous`. They and text queries have no `total`.
+- **Cursor.** Bound to the text, filters, sort and direction (`cursor_mismatch`) and to the Person authority generation (`stale_cursor`). A merge or split does not move that generation: the walk then continues over the live order, and a retired Person is not listed.
+- **Failures.** A filter or sort whose facts cannot be read, or whose authority moves during the read, is 503 `unavailable`. Otherwise an unreadable or moved personal authority only makes `counters.watched` `null`, and unreadable portraits have `status:'unavailable'`. A programme read that is incomplete, but within its budget, still filters and says `programme.state` `incomplete`.
+
+Measured cost: [AIR-997 evidence](../../evidence/film-person/air-997-person-catalog-list-cost-2026-12-22.md).
 
 ### Film detail credits (AIR-997)
 
@@ -438,6 +454,22 @@ In canonical authority the section is the bounded cast selection of the embedded
 - **Freshness** is `current`, `compatible`, `stale` or `unknown` and never hides the prediction. It uses the version, hash and lineage of the active profile row in D1; the profile body in R2 is not needed. Without genres only an exact match is decided, the rest is `genres_unavailable`.
 
 **Failures.** The identity alone decides 404, 409 and 410. A failed batch is `503` `film_page_read_unavailable` and an identity that moved is `503` `identity_moved`; there is no saved copy and no fallback. A domain that is closed, held or malformed is `unavailable` in its own section with HTTP 200, and logs `{event: "film_section_refused", section, state, reason}` without an id. Because the batch is one transaction, a missing table or column of any requested domain fails the whole answer.
+
+### Person page reads (AIR-997)
+
+`src/person-page-route.js` serves `GET`/`HEAD /api/catalog/person/<segment>` and `/filmography` in the frozen shapes below; status from the verdict, `Cache-Control: no-store`, a `HEAD` has no body. `<segment>` is a canonical Person id or a role id; a source key such as `tmdb_person:…` is `invalid`. Only `canonical` person authority is served. The Person search index is not read, so an unnamed Person opens too. Rows read and plans: [evidence](../../evidence/film-person/air-997-person-page-reads-2026-12-22.md).
+
+- **Filmography query:** `role=actor|director`, `status=watched|unmarked`, `watchlist=1`, `programme=1`, `order=new|old` (default `new`), `limit` 1 to 50 (default 25), `cursor`. An empty value means absent; any other value is 400 `invalid_<parameter>`. The cursor is bound to the survivor, its membership and the whole query except `limit`, not to the id in the URL: the `next` of a `redirected` answer continues at the survivor's URL with the same filters and order, without a gap or a stale error.
+- **A mark that cannot be read** is `unavailable` or `null` on a normal 200. **A filter whose authority cannot be read** refuses the request with 503: an empty list would be a false statement.
+- **`programme=1` answers 503 `programme_unavailable` at production size.** It needs the whole pinned window, which does not fit the statement budget of `readAvailabilityWindow` (same evidence). Without the filter the «Архив»/«Скоро» marks are read for the Films of the page and are complete.
+- **Counters** cover all roles. `watched` is `null` when Personal Stage A is not open; both are `null` when a credit names a retired Film. The filmography of such a Person is 503 `person_filmography_noncanonical`.
+- **`watched.coverage`** covers all personal facts of the Film, the rating included. `rating.state` `none` means "no rating" only with coverage `complete`; with `partial` or `conflict` the rating is unknown. The same holds for `unmarked`.
+- **`watchlist`** is membership in `watchlist_film`; a handoff that is not settled yet is not reported.
+- **`prediction`** comes from the scoped view reader and its currency rule. At the `legacy` prediction route every mark is `unavailable`; the legacy index is never substituted.
+- **Cost:** 11 sequential D1 round trips for the detail and 18 for a filmography page without predictions ([evidence](../../evidence/film-person/air-997-person-page-reads-2026-12-22.md)); independent reads run together, never beside a fence.
+- **Other reasons** (503): `person_authority_legacy`, `person_authority_moved`, `person_moved`, `film_facts_moved`, `person_cursor_stale`, `film_person_held` and the other Film/Person authority codes. 404 is `person_has_no_record`; 400 also covers `invalid_person_segment` and `person_cursor_invalid`.
+
+`src/person-film-facts.js` owns the watched, Watchlist and programme facts for these reads and for the coming catalog list; its header describes the interface.
 
 ### Frozen response shapes
 
@@ -492,7 +524,7 @@ The Film detail `sections.credits` shape is delivered and specified under [Film 
 
 ### Person screens shell
 
-`GET`/`HEAD /people` and `/person/<segment>` serve the programme document (200; `src/person-document-route.js` owns the Person document status and redirect). No navigation entry and no existing name link points at them. `public/person-card.js` is the shared card and portrait renderer: a fixed 2:3 box with «Нет фото» for a missing, loading, broken or unusable portrait; a link carries `data-person-link`. `public/person-catalog.js` and `public/person-page.js` expose `show(root, context)` and `hide()`, called by the route hook of `public/app.js`; the context is described in `person-catalog.js`. A page without a module keeps the static unavailable text. A Person id that cannot be percent-encoded (a lone surrogate) has no address: its card is not a link.
+`GET`/`HEAD /people` and `/person/<segment>` serve the programme document (`/people` is 200; `src/person-document-route.js` owns the Person document status and redirect: 302 to `/person/<survivor>` with the query kept for a retired id, 404 with the same shell for a proven absence, 200 for everything else, a failed read, a non-canonical authority and a malformed segment included; 8 `SELECT` statements in 5 sequential D1 round trips when found, 9 in 6 for a redirect or an absence). No navigation entry and no existing name link points at them. `public/person-card.js` is the shared card and portrait renderer: a fixed 2:3 box with «Нет фото» for a missing, loading, broken or unusable portrait; a link carries `data-person-link`. `public/person-catalog.js` and `public/person-page.js` expose `show(root, context)` and `hide()`, called by the route hook of `public/app.js`; the context is described in `person-catalog.js`. A page without a module keeps the static unavailable text. A Person id that cannot be percent-encoded (a lone surrogate) has no address: its card is not a link.
 
 ### Person list screen
 
@@ -515,7 +547,7 @@ Nothing but a click retries a failure. Back and Forward restore the loaded pages
 
 ### Person page
 
-`public/person-page.js` ([AIR-999](https://trello.com/c/mrVBCvQD)) reads `GET /api/catalog/person/<id>` and `GET /api/catalog/person/<id>/filmography` in parallel; `<id>` is `encodeURIComponent` of the decoded id. Until those routes exist it shows «Персона временно недоступна».
+`public/person-page.js` ([AIR-999](https://trello.com/c/mrVBCvQD)) reads `GET /api/catalog/person/<id>` and `GET /api/catalog/person/<id>/filmography` in parallel; `<id>` is `encodeURIComponent` of the decoded id. Both are served by the [Person page reads](#person-page-reads-air-997).
 
 | Subject | Behaviour |
 | --- | --- |

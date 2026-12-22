@@ -1,0 +1,318 @@
+// AIR-997 (ADR 0271 decisions 2, 3, 5, 7): the public Person detail and filmography over the REAL migration chain (sqlite D1 stand-in), every answer checked by the frozen-shape validator.
+// The Person search index is never installed here. Synthetic data only: no network, no provider, no write.
+import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import {pathToFileURL} from 'node:url';
+import {d1Standin} from './d1-standin.mjs';
+import {workerBundle} from './worker-bundle.mjs';
+import * as Shape from './support/person-catalog-shapes.mjs';
+import {world,canonize,seedPerson,ownerName,credit,exec,rows,merge,counting,rev,writeEnv,AT,q} from './support/person-search-fixture.mjs';
+import {filmPredictionMarks,personPageDetail,personPageFilmography} from '../src/person-page-route.js';
+import {readPersonGate} from '../src/canonical-person-reader.js';
+import {personDocumentStatus} from '../src/person-document-route.js';
+import {personFilmsByYearSql} from '../src/person-filmography-reader.js';
+import {createPredictionViewRead} from '../src/prediction-view-reader.js';
+import * as Members from '../src/canonical-person-membership.js';
+import * as Facts from '../src/person-film-facts.js';
+
+globalThis.fetch=()=>{throw new Error('network is forbidden for the Person routes');};
+const NOW=Date.parse('2026-12-22T10:00:00.000Z'),H=3600000;
+const TA='person:tmdb_actor/190',TD='person:tmdb_director/190',ROLE='person:tmdb_actor/555',BARE='person:tmdb_actor/700',NONE='person:tmdb_actor/701',UNUSABLE='person:tmdb_actor/702',RET='person:tmdb_actor/703',XA='person:tmdb_actor/810',XD='person:actor/zed-split';
+const N=60,id=n=>'film:tmdb:'+(1000+n),F=Array.from({length:N},(_,n)=>id(n));
+const file=world();
+for(const [person,names] of [[TA,['Clint Eastwood']],[TD,['Clint Eastwood']],[ROLE,['Lone Actor']],[XA,['Zed Split']],[XD,['Zed Split']],[BARE,[]],[NONE,['No Films']],[UNUSABLE,['Bad Portrait']],[RET,['Retired Credit']]])await seedPerson(file,person,names);
+ownerName(file,TA,'Клинт Иствуд');
+// Films 0..56 have the years 1970..2026 (two of 1990), 57..59 have no year. Every Film has one trusted TMDB claim.
+const yearOf=n=>n>=57?null:n===21?1990:1970+n;
+exec(file,F.map((film,n)=>`INSERT INTO film (id,contract_version,canonical_identity,original_title,updated_at) VALUES (${q(film)},1,${q('tmdb:'+(1000+n))},${q(n===9?null:'Original '+n)},'${AT}');`
+ +`INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting) VALUES (${q(film)},'tmdb','${1000+n}',1,0);`
+ +`INSERT INTO canonical_revision (kind,id,revision,updated_at) VALUES ('film',${q(film)},1,'${AT}');`
+ +(n===58?'':`INSERT INTO film_metadata (film_id,schema_version,year,runtime,synopsis,poster,url,genres_json,people_version,payload_json,r2_key,content_sha256,updated_at) VALUES (${q(film)},1,${yearOf(n)??'NULL'},100,NULL,${n?q('https://image.tmdb.org/t/p/w342/'+n+'.jpg'):'NULL'},NULL,'["Drama"]',NULL,'{}',NULL,NULL,'${AT}');`)).join('\n'));
+exec(file,`INSERT INTO film_dimension (film_id,dimension,status,source,source_version,provenance_json,value,authority,updated_at) VALUES (${q(F[56])},'localization','provisional','wikidata','p','{"sources":[]}','Последний фильм','automatic','${AT}');
+ INSERT INTO film (id,contract_version,updated_at) VALUES ('film:r/gone',1,'${AT}');INSERT INTO film_redirect (from_id,to_film_id,at) VALUES ('film:r/gone',${q(F[0])},'${AT}');`);
+// The human directs 0..39 (odd ones twice) and acts in 30..59: 30..39 carry both roles.
+exec(file,[...F.slice(0,40).map((film,n)=>credit(TD,TD,film,'director',0)+(n%2?credit(TD,TD,film,'director',1):'')),...F.slice(30).map(film=>credit(TA,TA,film,'actor')),
+ credit(ROLE,ROLE,F[3],'actor'),...[2,3,4].map(n=>credit(XA,XA,F[n],'actor')),...[2,3].map(n=>credit(XD,XD,F[n],'actor')),credit(BARE,BARE,F[4],'actor'),credit(RET,RET,'film:r/gone','actor'),credit(RET,RET,F[8],'actor')].join('\n'));
+const portrait=(person,status,reference)=>`INSERT INTO person_portrait_source (record_id,person_id,source,status,reference,license,license_url,attribution,observed_at,updated_at) VALUES (${q(person)},${q(person)},'tmdb','${status}',${q(reference)},'TMDB API Terms of Use','https://www.themoviedb.org/api-terms-of-use','TMDB','${AT}','${AT}');`;
+exec(file,portrait(TA,'present','https://image.tmdb.org/t/p/w500/clint.jpg')+portrait(UNUSABLE,'unusable',null));
+// Personal: 50 watched, 51 only rated, 52 explicitly not watched but rated, 53 explicitly not watched, 54 an open source observation (partial), 55 an open conflict beside a stored watched fact.
+const sha=text=>crypto.createHash('sha256').update(text).digest('hex');
+const fact=(n,kind,value)=>`INSERT INTO personal_fact (film_id,kind,value,observed_at,source,source_key,observation_id,rev,updated_at) VALUES (${q(F[n])},'${kind}',${value},'${AT}','owner','k${n}','${sha(kind+n)}',1,'${AT}');`;
+const open=(n,status)=>`INSERT INTO personal_source_observation (source_key,kind,observation_id,claimed_scheme,claimed_value,status,reason,value,observed_at,source,recorded_at) VALUES ('s${n}','watched','${sha('o'+n)}','tmdb','${1000+n}','${status}',${status==='conflict'?"'x'":'NULL'},1,'${AT}','letterboxd_films_list','${AT}');`;
+exec(file,`INSERT OR REPLACE INTO personal_stage (stage,state,generation,flip_generation,updated_at) VALUES ('A','open',3,3,'${AT}');`
+ +fact(50,'watched',1)+fact(51,'rating',4.5)+fact(52,'watched',0)+fact(52,'rating',3)+fact(53,'watched',0)+open(54,'pending')+fact(55,'watched',1)+open(55,'conflict'));
+exec(file,`INSERT INTO watchlist_film (film_id,updated_at) VALUES (${q(F[50])},'${AT}'),(${q(F[10])},'${AT}');`);
+// Programme: 40 ended two hours ago (archive), 41 starts in three hours (soon), 42 ended long before the window.
+const show=(n,start)=>`INSERT INTO published_epg_show (programme_run_id,film_id,channel_id,start_ms,end_ms,channel,epg_title,basis,match_reason,source_lid,source_tmdb,canonical_film_id) VALUES ('run-1','tmdb_${1000+n}','c1',${start},${start+2*H},'C','T','title_year',NULL,NULL,'${1000+n}',${q(F[n])});`;
+exec(file,"UPDATE published_epg_authority SET mode='d1',cutover='open',programme_run_id='run-1',generation=5;"+show(40,NOW-4*H)+show(41,NOW+3*H)+show(42,NOW-200*H));
+await merge(file,[TA,TD]);
+const SURVIVOR=rows(file,`SELECT person_id FROM person_record WHERE record_id='${TA}'`)[0].person_id,SOURCE=SURVIVOR===TA?TD:TA;
+canonize(file);
+
+// The documented cost of the `/person/<id>` document (docs/reference/api/catalog.md): [statements, sequential round trips].
+const DOCUMENT={found:[8,5],redirected:[9,6],absent:[9,6]};
+const seg=encodeURIComponent,copy=(name,sql='')=>{const next=file.replace(/\.sqlite$/,'-'+name+'.sqlite');fs.copyFileSync(file,next);if(sql)exec(next,sql);return next;};
+const detail=async(env,person)=>{const answer=await personPageDetail(env,seg(person));Shape.detail(answer.body);return answer;};
+const list=async(env,person,params={},deps={})=>{const answer=await personPageFilmography(env,seg(person),new URLSearchParams(params),{nowMs:NOW,...deps});Shape.filmography(answer.body);return answer;};
+const walk=async(env,person,params={})=>{const films=[];let next=null,pages=0;do{const {status,body}=await list(env,person,{...params,...(next?{cursor:next}:{})});assert.equal(status,200,body.reason);films.push(...body.films);next=body.next??null;assert.ok(++pages<40);}while(next);return {films,pages};};
+const ids=films=>films.map(film=>film.filmId);
+const broken=(source,from,to='no_such_table')=>({DB:d1Standin(source,{rewrite:text=>text.replaceAll(from,to)})});
+// Sequential D1 round trips: every statement or batch issued before the shared timer fires belongs to one round, so concurrent reads count once and a chain of awaits counts each step.
+const rounds=source=>{
+ const seen={rounds:0,statements:0};let open=null;
+ const join=()=>open??=new Promise(resolve=>{seen.rounds++;setTimeout(()=>{open=null;resolve();},12);});
+ return {seen,env:{DB:d1Standin(source,{onQuery:()=>{seen.statements++;return join();},onBatch:list=>{seen.statements+=list.length;return join();}})}};
+};
+// Runs `act` once, right before the first statement (or batch) that matches: a writer that lands in the middle of a request.
+const during=(name,match,sql)=>{
+ const target=copy(name);let done=false;
+ const act=texts=>{if(!done&&texts.some(text=>match.test(text))){done=true;exec(target,sql);}};
+ return {env:{DB:d1Standin(target,{onQuery:text=>act([text]),onBatch:batch=>act(batch.map(item=>item.text))})},fired:()=>done};
+};
+const forge=(token,change)=>Buffer.from(JSON.stringify({...JSON.parse(Buffer.from(token,'base64url')),...change})).toString('base64url');
+const before=sha(fs.readFileSync(file));
+const {env,seen,stats}=counting(file);
+
+// ---- detail ----
+{
+ const {status,body}=await detail(env,SURVIVOR);
+ assert.deepEqual([status,body.verdict,body.personId],[200,'found',SURVIVOR]);
+ assert.deepEqual([body.person.name,body.person.originalName,[...body.person.roles].sort()],['Клинт Иствуд','Clint Eastwood',['actor','director']]);
+ assert.deepEqual(body.person.counters,{films:N,watched:4},'distinct Films in any role; a rating counts, also beside an explicit false; an explicit false alone does not');
+ assert.deepEqual([body.person.portrait.status,body.person.portrait.reference],['present','https://image.tmdb.org/t/p/w500/clint.jpg']);
+ const moved=await detail(env,SOURCE);
+ assert.deepEqual([moved.status,moved.body.verdict,moved.body.requestedId,moved.body.personId],[200,'redirected',SOURCE,SURVIVOR]);
+ const unnamed=(await detail(env,BARE)).body;
+ assert.deepEqual([unnamed.verdict,unnamed.person.name,unnamed.person.originalName,unnamed.person.portrait.status],['found',null,null,'absent'],'an unnamed Person opens by direct link');
+ assert.deepEqual((await detail(env,NONE)).body.person.counters,{films:0,watched:0},'a known zero is 0');
+ const unusable=(await detail(env,UNUSABLE)).body.person.portrait;
+ assert.deepEqual([unusable.status,unusable.reference],['unusable',null]);
+ const absent=await detail(env,'person:tmdb_actor/424242');
+ assert.deepEqual([absent.status,absent.body.reason],[404,'person_has_no_record']);
+ for(const bad of ['Clint','tmdb_person:190','x'.repeat(1100)])assert.equal((await detail(env,bad)).status,400,bad);
+ assert.equal((await personPageDetail(env,'%E0%A4%A')).status,400);
+ assert.deepEqual((await detail(env,RET)).body.person.counters,{films:null,watched:null},'a credit of a retired Film makes the distinct count unknown');
+}
+
+// ---- filmography: complete, one row per Film, year order both ways, unknown year last ----
+{
+ const {films,pages}=await walk(env,SURVIVOR,{limit:'7'});
+ assert.ok(pages>8);
+ const byYear=sign=>[...F.slice(0,57)].sort((a,b)=>sign*(yearOf(F.indexOf(a))-yearOf(F.indexOf(b)))||(a<b?-1:1));
+ assert.deepEqual(ids(films),[...byYear(-1),...F.slice(57)],'every distinct Film once, new to old, no year last');
+ const old=await walk(env,SURVIVOR,{limit:'9',order:'old'});
+ assert.deepEqual(ids(old.films),[...byYear(1),...F.slice(57)],'old to new, no year still last');
+ const row=n=>films.find(film=>film.filmId===F[n]);
+ assert.deepEqual([row(35).roles,row(1).roles,row(45).roles],[['director','actor'],['director'],['actor']],'both roles on one row, duplicate credits collapsed');
+ assert.deepEqual([row(56).title,row(56).titleState,row(5).title,row(5).titleState,row(5).originalTitle,row(9).originalTitle],['Последний фильм','resolved',null,'title_missing','Original 5',null]);
+ assert.deepEqual([row(58).year,row(58).poster,row(0).poster],[null,null,null]);
+ assert.deepEqual([50,51,52,53,54,55].map(n=>[row(n).watched.mark,row(n).watched.coverage,row(n).rating.value]),
+  [['watched','complete',null],['watched','complete',4.5],['watched','complete',3],['unmarked','complete',null],['unmarked','partial',null],['watched','conflict',null]]);
+ assert.deepEqual([row(50).watchlist,row(51).watchlist],[true,false]);
+ assert.deepEqual([row(40).programme,row(41).programme,row(42).programme,row(43).programme],['archive','soon',null,null]);
+ assert.equal((await list(env,SURVIVOR)).body.programme.state,'complete','the marks of a page are a complete read of its Films');
+ assert.ok(films.every(film=>film.prediction.state==='unavailable'),'no prediction route: typed, never a substitute');
+ const redirected=(await list(env,SOURCE,{limit:'2'})).body;
+ assert.deepEqual([redirected.verdict,redirected.requestedId,redirected.personId],['redirected',SOURCE,SURVIVOR]);
+ // The screen replaces the address on a redirect and sends the retired id's `next` to the survivor: the walk goes on with no gap, repeat or stale error, filtered or not.
+ for(const params of [{},{role:'actor',order:'old',status:'unmarked'}]){
+  const start=await list(env,SOURCE,{limit:'7',...params});assert.deepEqual([start.status,start.body.verdict],[200,'redirected']);
+  const second=await list(env,SURVIVOR,{limit:'7',...params,cursor:start.body.next});
+  assert.deepEqual([second.status,second.body.verdict,second.body.reason],[200,'found',undefined]);
+  const joined=[...start.body.films,...second.body.films];
+  for(let next=second.body.next;next;){const {status,body}=await list(env,SURVIVOR,{limit:'7',...params,cursor:next});assert.equal(status,200);joined.push(...body.films);next=body.next;}
+  assert.deepEqual(ids(joined),ids((await walk(env,SURVIVOR,params)).films));
+ }
+ const none=(await list(env,NONE)).body;
+ assert.deepEqual([none.films,none.programme.state],[[],'complete']);
+}
+
+// ---- filters before LIMIT over the whole filmography, combined with AND ----
+{
+ const set=async params=>ids((await walk(env,SURVIVOR,{limit:'3',...params})).films).sort();
+ assert.deepEqual(await set({role:'actor'}),F.slice(30));
+ assert.deepEqual((await walk(env,SURVIVOR,{role:'actor'})).films.find(film=>film.filmId===F[35]).roles,['director','actor'],'a role filter keeps every role of the row');
+ const watched=[50,51,52,55].map(n=>F[n]);
+ assert.deepEqual(await set({status:'watched'}),watched);
+ assert.deepEqual(await set({status:'unmarked'}),F.filter(film=>!watched.includes(film)),'unmarked is the exact complement');
+ assert.deepEqual(await set({watchlist:'1'}),[F[10],F[50]]);
+ assert.deepEqual(await set({programme:'1'}),[F[40],F[41]]);
+ assert.deepEqual(await set({watchlist:'1',status:'watched'}),[F[50]]);
+ assert.deepEqual(await set({watchlist:'1',status:'watched',role:'director'}),[]);
+ for(const [params,reason] of [[{role:'both'},'invalid_role'],[{status:'no'},'invalid_status'],[{watchlist:'yes'},'invalid_watchlist'],[{order:'x'},'invalid_order'],[{limit:'51'},'invalid_limit'],[{limit:'0'},'invalid_limit']]){
+  const answer=await list(env,SURVIVOR,params);assert.deepEqual([answer.status,answer.body.reason],[400,reason]);
+ }
+}
+
+// ---- cursors ----
+{
+ const next=(await list(env,SURVIVOR,{limit:'5'})).body.next;
+ for(const [person,params] of [[SURVIVOR,{order:'old'}],[SURVIVOR,{role:'actor'}],[SURVIVOR,{status:'watched'}],[ROLE,{}]]){
+  const answer=await list(env,person,{...params,cursor:next});assert.deepEqual([answer.status,answer.body.reason],[400,'person_cursor_invalid'],JSON.stringify(params));
+ }
+ assert.equal((await list(env,SURVIVOR,{cursor:'garbage!'})).body.reason,'person_cursor_invalid');
+ for(const p of ['nobody','person:','person:'+'x'.repeat(400),'person:tmdb_actor/424242']){const forged=await list(env,SURVIVOR,{limit:'5',cursor:forge(next,{p})});assert.deepEqual([forged.status,forged.body.reason],[400,'person_cursor_invalid'],p.slice(0,30));}
+ const gone=await list(env,'person:tmdb_actor/424242',{limit:'5',cursor:next});
+ assert.deepEqual([gone.status,gone.body.reason],[503,'person_cursor_stale'],'a walk whose Person is gone is stale, not a proven absence');
+ assert.equal((await list(env,'person:tmdb_actor/424242')).status,404);
+ // Two Persons merge between two pages: the cursor is stale under the survivor id and under the retired one.
+ const walks=[XA,XD].map(async person=>[person,(await list(env,person,{limit:'1'})).body.next]),later=copy('merged');
+ await Members.mergePersons(writeEnv(later),{mergeId:'m:later',personIds:[XA,XD],expectedRevisions:{[XA]:rev(later,XA),[XD]:rev(later,XD)},basis:'co_credit',evidence:{films:[F[2]],names:['zed split']},at:AT});
+ for(const [person,cursor] of await Promise.all(walks)){
+  const stale=await list({DB:d1Standin(later)},person,{cursor});
+  assert.deepEqual([stale.status,stale.body.reason],[503,'person_cursor_stale'],person);
+ }
+}
+
+// ---- a retired Film among the credits is refused, never served or dropped ----
+for(const params of [{},{status:'unmarked'},{watchlist:'1'}]){const answer=await list(env,RET,params);assert.deepEqual([answer.status,answer.body.reason],[503,'person_filmography_noncanonical'],JSON.stringify(params));}
+
+// ---- partial domain failures: a mark is typed, a filter over the unreadable domain refuses ----
+{
+ const closed={DB:d1Standin(copy('closed',"UPDATE personal_stage SET state='held' WHERE stage='A';"))};
+ assert.deepEqual((await detail(closed,SURVIVOR)).body.person.counters,{films:N,watched:null},'unknown is null, never 0');
+ const page=(await list(closed,SURVIVOR)).body;
+ assert.ok(page.films.every(film=>film.watched.mark==='unavailable'&&film.rating.state==='unavailable'&&typeof film.watchlist==='boolean'));
+ for(const status of ['watched','unmarked'])assert.equal((await list(closed,SURVIVOR,{status})).status,503);
+ assert.equal((await list(closed,SURVIVOR,{watchlist:'1'})).status,200,'another domain still filters');
+ const unlisted=broken(file,'watchlist_membership_authority');
+ assert.ok((await list(unlisted,SURVIVOR)).body.films.every(film=>film.watchlist===null));
+ assert.equal((await list(unlisted,SURVIVOR,{watchlist:'1'})).body.reason,'watchlist_unavailable');
+ // The membership read alone fails while its marker is readable: null, never false.
+ const lost=(await list(broken(file,'FROM watchlist_film WHERE film_id IN','FROM no_such_table WHERE film_id IN'),SURVIVOR,{limit:'50'})).body;
+ assert.ok(lost.films.length===50&&lost.films.every(film=>film.watchlist===null),'a failed Watchlist read is unknown');
+ const dark={DB:d1Standin(copy('dark',"UPDATE published_epg_authority SET cutover='held';"))};
+ const unmarked=(await list(dark,SURVIVOR)).body;
+ assert.equal(unmarked.programme.state,'incomplete');assert.ok(unmarked.films.every(film=>film.programme===null));
+ const refused=await list(dark,SURVIVOR,{programme:'1'});
+ assert.deepEqual([refused.status,refused.body.reason],[503,'programme_unavailable']);
+ // One row without a reference: the known members are still served, the coverage says incomplete.
+ const gap={DB:d1Standin(copy('gap',`INSERT INTO published_epg_show (programme_run_id,film_id,channel_id,start_ms,end_ms,channel,epg_title,basis) VALUES ('run-1','X','c9',${NOW},${NOW+H},'C','T','title_year');`))};
+ const known=(await list(gap,SURVIVOR,{programme:'1'})).body;
+ assert.deepEqual([known.programme.state,ids(known.films).sort()],['incomplete',[F[40],F[41]]]);
+ assert.equal((await detail(broken(file,'p.license_url','p.no_such_column'),SURVIVOR)).body.person.portrait.status,'unavailable');
+ assert.equal((await detail({DB:d1Standin(copy('legacy',"UPDATE canonical_person_authority SET mode='legacy',generation=2 WHERE id=1;"))},SURVIVOR)).body.reason,'person_authority_legacy');
+ const held={DB:d1Standin(copy('held',"UPDATE film_person_authority SET cutover='held',generation=3 WHERE id=1;"))};
+ assert.deepEqual([(await detail(held,SURVIVOR)).body.reason,(await list(held,SURVIVOR)).status],['film_person_held',503]);
+ assert.equal((await detail({},SURVIVOR)).status,503);
+ assert.equal((await detail({DB:d1Standin(copy('partial','DROP TRIGGER person_key_claim_evidence;'))},SURVIVOR)).body.reason,'canonical_person_schema');
+}
+
+// ---- fences: a write in the middle of a request never yields a mixed answer ----
+{
+ const refusedBy=async(world,reason,ask)=>{const answer=await ask(world.env);assert.ok(world.fired(),reason+' hook ran');assert.deepEqual([answer.status,answer.body.reason],[503,reason]);};
+ const PAGE=/ORDER BY m\.year IS NULL/,flip="UPDATE canonical_person_authority SET mode='legacy',generation=generation+1 WHERE id=1;UPDATE canonical_person_authority SET mode='canonical',generation=generation+1 WHERE id=1;";
+ const stage="INSERT OR REPLACE INTO personal_stage (stage,state,generation,flip_generation,updated_at) VALUES ('A','open',4,4,'"+AT+"');";
+ await refusedBy(during('mid-member',PAGE,`INSERT INTO person (id,role_id,contract_version,updated_at) VALUES ('person:tmdb_actor/999','tmdb_actor/999',1,'${AT}');INSERT INTO person_record (record_id,person_id,source,created_at,updated_at) VALUES ('person:tmdb_actor/999',${q(SURVIVOR)},'tmdb','${AT}','${AT}');`),'person_moved',world=>list(world,SURVIVOR));
+ await refusedBy(during('mid-authority',PAGE,flip),'person_authority_moved',world=>list(world,SURVIVOR));
+ await refusedBy(during('mid-detail',/(FROM|JOIN) person_portrait_source/,flip),'person_authority_moved',world=>detail(world,SURVIVOR));
+ // The marker read itself fails, at the opening gate (shared with the Admin routes) or at the closing one: never read as open.
+ const deaf=from=>{let reads=0;return {DB:d1Standin(file,{onQuery:text=>{if(/FROM film_person_authority\b/.test(text)&&++reads>=from)throw new Error('D1 is down');}}),reads:()=>reads};};
+ await assert.rejects(readPersonGate(deaf(1)),{code:'film_person_unavailable'});
+ const healthy=deaf(Infinity);assert.equal((await detail(healthy,SURVIVOR)).status,200);
+ for(const from of [1,healthy.reads()]){
+  const world=deaf(from),answer=await detail(world,SURVIVOR);
+  assert.ok(from>0&&world.reads()>=from);assert.deepEqual([answer.status,answer.body.reason],[503,'film_person_unavailable'],'marker read '+from);
+ }
+ // Held and reopened between the two gates: the generation alone tells.
+ const reopen="UPDATE film_person_authority SET cutover='held',generation=generation+1 WHERE id=1;UPDATE film_person_authority SET cutover='open',generation=generation+1 WHERE id=1;";
+ await refusedBy(during('mid-marker',/(FROM|JOIN) person_portrait_source/,reopen),'person_authority_moved',world=>detail(world,SURVIVOR));
+ await refusedBy(during('mid-facts',PAGE,stage),'film_facts_moved',world=>list(world,SURVIVOR));
+ const counted=during('mid-counters',/COUNT\(\*\) AS films/,stage),answer=await detail(counted.env,SURVIVOR);
+ assert.ok(counted.fired());assert.deepEqual([answer.status,answer.body.person.counters],[200,{films:N,watched:null}],'a count over a moved authority is unknown');
+ // The document: neither an absence nor a redirect survives a moved authority.
+ for(const person of ['person:tmdb_actor/424242',SOURCE]){
+  const world=during('mid-doc-'+person.length,/FROM person_redirect/,flip),status=await personDocumentStatus(world.env,seg(person),new URL('https://x.test/person/x'));
+  assert.ok(world.fired());assert.deepEqual(status,{status:200,location:null});
+ }
+}
+
+// ---- predictions through the existing scoped reader: current, stale, none, unreadable ----
+{
+ const prediction=version=>({predictedRating:4,probability4Plus:0.7,confidence:'high',tasteProfileVersion:version});
+ const known={[F[56]]:{state:'present',versionId:'v1',prediction:prediction(2)},[F[55]]:{state:'present',versionId:'v2',prediction:prediction(1)},[F[54]]:{state:'conflict'}};
+ const viewFacts=async wanted=>({route:'film_id',token:'t',films:Object.fromEntries(wanted.map(film=>[film,known[film]||{state:'absent'}]))});
+ const provider={coverage:'canonical',ready:true,revision:'r1',deniesPrediction:()=>false,deniesFingerprint:()=>false,materiallyStale:()=>false};provider.observe=async()=>provider;
+ const reader=recovery=>createPredictionViewRead({facadeFor:()=>({route:async()=>({route:'film_id',token:'t'}),viewFacts}),recoveryFor:async()=>recovery});
+ const freshnessOf=async()=>({indexed:item=>item.prediction.tasteProfileVersion===2});
+ const marks=async(recovery=provider)=>(await list(env,SURVIVOR,{limit:'4'},{predictions:async films=>filmPredictionMarks(env,films,{scope:await reader(recovery).select(env),freshnessOf})})).body.films.map(film=>film.prediction);
+ const served=await marks();
+ assert.deepEqual(served.map(item=>item.state),['current','stale','unavailable','none']);
+ assert.deepEqual(served[1],{state:'stale',predictedRating:4,probability4Plus:0.7,confidence:'high'},'a stale value is shown and says it is stale');
+ assert.ok((await marks({coverage:'legacy'})).every(item=>item.state==='unavailable'),'an unproven currency is never presented as current or stale');
+ assert.equal(await filmPredictionMarks(env,[{filmId:F[0],genres:[]}],{scope:null,freshnessOf}),null);
+ // An answer that names another Film is not this Film's prediction, whatever it says.
+ for(const state of ['present','absent'])for(const [filmId,expected] of [[F[0],state==='present'?'current':'none'],[F[1],'unavailable']]){
+  const scope={read:async keys=>({byKey:Object.fromEntries(keys.map(key=>[key,{state,filmId,entry:{prediction:prediction(2)}}]))}),recovery:async()=>provider,still:async()=>{}};
+  assert.equal((await filmPredictionMarks(env,[{filmId:F[0],genres:[]}],{scope,freshnessOf})).get(F[0]).state,expected,state+' '+filmId);
+ }
+}
+
+// ---- the shared facts module used as sets and counts (the Person list) ----
+{
+ const column=sql=>rows(file,sql).map(row=>row.film_id).sort();
+ assert.deepEqual(column(Facts.WATCHED_FILM_IDS_SQL),[50,51,52,55].map(n=>F[n]));
+ assert.deepEqual(column(Facts.WATCHLIST_FILM_IDS_SQL),[F[10],F[50]]);
+ assert.deepEqual(column(Facts.JSON_FILM_IDS_SQL.replace('?',q(JSON.stringify([F[1],F[1]])))),[F[1]]);
+ const programme=await Facts.readProgrammeSet(env,{nowMs:NOW});
+ assert.deepEqual([programme.state,[...programme.filmIds].sort()],['complete',[F[40],F[41]]]);
+ const tight=await Facts.readProgrammeSet(env,{nowMs:NOW,requestMax:1});
+ assert.deepEqual([tight.state,tight.reason,tight.filmIds.length],['incomplete','window_truncated',1]);
+ assert.deepEqual([(await Facts.readProgrammeSet(env,{nowMs:NOW,budgetLimit:5})).state,(await Facts.readProgrammeSet({},{nowMs:NOW})).state],['unavailable','unavailable']);
+ assert.equal((await Facts.readProgrammeMarks(env,Array.from({length:51},(_,n)=>id(n)),{nowMs:NOW})).state,'unavailable');
+}
+
+// ---- the document status: only a proven identity changes it, every failed read is the 200 shell; the read is bounded ----
+{
+ const url=new URL('https://x.test/person/x?a=1'),status=(world,person)=>personDocumentStatus(world,seg(person),url),shell={status:200,location:null},ABSENT='person:tmdb_actor/424242';
+ assert.deepEqual(await status(env,ABSENT),{status:404,location:null});
+ const legacy={DB:d1Standin(copy('doc-legacy',"UPDATE canonical_person_authority SET mode='legacy',generation=2 WHERE id=1;"))},held={DB:d1Standin(copy('doc-held',"UPDATE film_person_authority SET cutover='held',generation=3 WHERE id=1;"))};
+ for(const world of [{},legacy,held,broken(file,'person_redirect'),broken(file,'person_record')])for(const person of [ABSENT,SOURCE])assert.deepEqual(await status(world,person),shell,'unknown is never absence or a redirect');
+ // Its cost for each outcome: [statements, sequential round trips].
+ for(const [person,code,expected] of [[SURVIVOR,200,DOCUMENT.found],[SOURCE,302,DOCUMENT.redirected],[ABSENT,404,DOCUMENT.absent]]){
+  const measured=counting(file),trips=rounds(file);
+  assert.equal((await status(measured.env,person)).status,code);await status(trips.env,person);
+  assert.deepEqual([measured.seen.statements.length,trips.seen.rounds],expected,String(code));
+  assert.equal(measured.stats.written,0);
+  assert.equal(measured.seen.statements.some(statement=>/(FROM|JOIN) (film_person_credit|personal_|film_metadata|person_dimension)/.test(statement)),false);
+ }
+ const page=rounds(file),header=rounds(file);
+ assert.equal((await list(page.env,SURVIVOR)).status,200);assert.equal((await detail(header.env,SURVIVOR)).status,200);
+ assert.deepEqual([header.seen.rounds,page.seen.rounds],[11,18],'sequential round trips of the detail and of a filmography page');
+}
+
+// ---- the built Worker: dispatch, statuses, HEAD, methods; at the legacy prediction route the marks stay `unavailable` ----
+{
+ const worker=(await import(pathToFileURL(workerBundle().index))).default;
+ const store={get:async()=>null,head:async()=>null,list:async()=>({objects:[],truncated:false})};
+ const world={...env,IPTV_DATA:store,BUCKET:store,R2:store};
+ const ask=(path,method='GET')=>worker.fetch(new Request('https://x.test'+path,{method}),world,{waitUntil(){}});
+ const base='/api/catalog/person/'+seg(SURVIVOR);
+ const page=await ask(base),body=await page.json();Shape.detail(body);
+ assert.deepEqual([page.status,page.headers.get('cache-control'),body.verdict,body.person.counters.films],[200,'no-store','found',N]);
+ const films=await ask(base+'/filmography?limit=3&role=actor'),filmBody=await films.json();Shape.filmography(filmBody);
+ assert.deepEqual([films.status,filmBody.films.length,filmBody.films[0].prediction.state],[200,3,'unavailable']);
+ assert.equal((await ask(base+'/filmography?role=x')).status,400);
+ assert.equal((await ask('/api/catalog/person/person%3Atmdb_actor%2F424242')).status,404);
+ const head=await ask(base,'HEAD');assert.deepEqual([head.status,await head.text()],[200,'']);
+ const doc=await ask('/person/'+seg(SOURCE)+'?role=actor&order=old');
+ assert.deepEqual([doc.status,doc.headers.get('location'),doc.headers.get('cache-control')],[302,'/person/'+seg(SURVIVOR)+'?role=actor&order=old','no-store']);
+ const shell=await (await ask('/')).text(),missing=await ask('/person/person%3Atmdb_actor%2F424242');
+ assert.deepEqual([missing.status,await missing.text()===shell],[404,true],'a proven absence is a 404 of the same shell');
+ for(const path of [seg(SURVIVOR),seg(BARE),'bad%zz'])assert.equal((await ask('/person/'+path)).status,200,path);
+ assert.equal((await ask('/person/'+seg(SOURCE),'HEAD')).status,302);
+}
+
+// ---- the page walks this Person's covering credit index; no statement writes; nothing reads the search index ----
+{
+ const query=personFilmsByYearSql({role:'actor',filters:[{sql:Facts.watchedFilmSql('f.id')},{sql:Facts.watchlistFilmSql('f.id')},{sql:Facts.filmInJsonSql('f.id'),params:['[]']}],after:{year:1990,filmId:F[1]},limit:25});
+ const plan=(await d1Standin(file).prepare('EXPLAIN QUERY PLAN '+query.sql).bind(SURVIVOR,...query.params).all()).results.map(row=>row.detail).join('\n');
+ assert.match(plan,/SEARCH film_person_credit_record USING COVERING INDEX film_person_credit_record_by_person \(person_id=\?\)/);
+ assert.doesNotMatch(plan,/SCAN (film_person_credit_record|film_metadata|m|personal_fact|x|watchlist_film|w|film_redirect|r)\b/);
+ assert.equal(stats.written,0);
+ assert.ok(seen.statements.every(statement=>/^\s*(SELECT|WITH)/i.test(statement)));
+ assert.equal(seen.statements.some(statement=>/person_search_/.test(statement)),false);
+ assert.equal(sha(fs.readFileSync(file)),before,'the reads left the database byte for byte unchanged');
+}
+console.log('person-page-route: PASS');
