@@ -361,6 +361,28 @@ await open('?kind=person&id=' + enc(SURVIVOR));
   assert.equal(vm.runInContext('adminLive.next.person', context), null);
 }
 
+
+// ================= 8b. hostile text is escaped; look-alike portrait hosts never become <img> =================
+{
+  const evil = '<img src=x onerror=alert(1)>"\'&';
+  const real = (await fetchJson('/api/admin/person-id/' + enc(SURVIVOR))).body;
+  const hostile = value => (Array.isArray(value) ? value.map(hostile) : value && typeof value === 'object' ? Object.fromEntries(Object.entries(value).map(([k, v]) => [k, hostile(v)])) : typeof value === 'string' && !/^(admin-|person:|https:|tmdb|wikidata|canonical|legacy|found|ok|actor|director)/.test(value) ? evil : value);
+  const body = reference => { const copy = hostile(JSON.parse(JSON.stringify(real))); copy.person.personId = real.person.personId; copy.person.records = real.person.records; copy.portrait = {...hostile(real.portrait), reference, status: real.portrait.status, source: evil}; return copy; };
+  const render = reference => record(call('adminPersonDetailPanel', {detail: call('adminPersonDetailView', {ok: true, status: 200, error: null, body: body(reference)}), films: null}, {q: '', kind: 'person', id: 'x', queue: '', sort: ''}));
+  const html = render('https://image.tmdb.org/t/p/w500/a.jpg');
+  assert.doesNotMatch(html, /<img src=x|onerror=alert\(1\)>|"onerror/i, 'a hostile name, alias, key and portrait source never become markup');
+  assert.ok((html.match(/&lt;img src=x onerror=alert\(1\)&gt;/g) || []).length >= 4, 'the hostile text is shown escaped in several fields');
+  assert.equal((html.match(/<img\b/g) || []).length, 1, 'only the one portrait image');
+  assert.match(html, /<img src="https:\/\/image\.tmdb\.org\/t\/p\/w500\/a\.jpg" alt="Портрет: &lt;img/);
+  for (const bad of ['https://image.tmdb.org.evil.com/x.jpg', 'https://image.tmdb.org@evil.com/x.jpg', 'https://image.tmdb.org:444/x.jpg', 'https://user:pw@image.tmdb.org/x.jpg', 'HTTPS://image.tmdb.org/x.jpg', '//evil.com/x.jpg', 'http://image.tmdb.org/x.jpg', 'https://image.tmdb.org', 'https://commons.wikimedia.org/wiki/File:X.jpg', 'https://evil.com/https://image.tmdb.org/x.jpg', 'https://image.tmdb.org/x"onerror=1']) {
+    assert.equal(call('adminPersonPortraitUrl', bad), null, bad);
+    const out = render(bad);
+    assert.equal((out.match(/<img\b/g) || []).length, 0, 'text branch, no image: ' + bad);
+    assert.match(out, /Портрет записан, но адрес не показан/);
+  }
+  assert.equal(call('adminPersonPortraitUrl', 'https://upload.wikimedia.org/wikipedia/commons/a/a.jpg'), 'https://upload.wikimedia.org/wikipedia/commons/a/a.jpg');
+}
+
 // ================= 9. the whole UI is read-only, GET-only, snapshot-free and offline =================
 {
   for (const html of allMarkup) {

@@ -37,7 +37,8 @@ const ADMIN_PERSON_NAME_STATE_TEXT = {name_missing: 'нет имени', name_co
 const ADMIN_PERSON_TIER_TEXT = {owner: 'решение владельца', external: 'внешний источник', ai: 'черновое имя (ИИ)', historical_bridge: 'историческое имя'};
 const ADMIN_PERSON_MATCH_TEXT = {preferred: 'имя', name_fact: 'имя', original: 'оригинальное имя', alias: 'альтернативное имя'};
 const ADMIN_PERSON_UNAFFECTED_TEXT = {id: 'id человека', key: 'внешний ключ', roleId: 'roleId', detail: 'карточка', filmography: 'фильмография'};
-const ADMIN_PERSON_PORTRAIT_HOSTS = ['https://image.tmdb.org/', 'https://upload.wikimedia.org/', 'https://commons.wikimedia.org/'];
+// Image bytes only: commons.wikimedia.org serves file pages, not images, so it stays a text reference.
+const ADMIN_PERSON_PORTRAIT_HOSTS = ['image.tmdb.org', 'upload.wikimedia.org'];
 const ADMIN_PERSON_SCHEME_TEXT = {tmdb_person: 'TMDB', letterboxd_person: 'Letterboxd', wikidata: 'Wikidata'};
 
 function adminPersonReason(reason) {
@@ -110,7 +111,11 @@ function adminPersonGroup(group, next, state) {
 
 // ---- the Person card ---------------------------------------------------------------------------------------------------------------------------------
 function adminPersonPortraitUrl(reference) {
-  return typeof reference === 'string' && ADMIN_PERSON_PORTRAIT_HOSTS.some(prefix => reference.startsWith(prefix)) && !/[\s"'<>]/.test(reference) ? reference : null;
+  if (typeof reference !== 'string' || /[\s"'<>\\]/.test(reference) || !/^https:\/\//.test(reference)) return null;
+  let url;
+  try { url = new URL(reference); } catch (error) { return null; }
+  if (url.protocol !== 'https:' || url.username || url.password || url.port || url.pathname === '/' || !ADMIN_PERSON_PORTRAIT_HOSTS.includes(url.hostname)) return null;
+  return reference;
 }
 function adminPersonPortrait(portrait, name, enrichment) {
   const rows = enrichment && Array.isArray(enrichment.portrait) ? enrichment.portrait : [];

@@ -25,6 +25,8 @@ Search: found, redirected (with the requested id), ambiguous (no competing ids),
 
 1. No screenshots in the repository (repository rule above).
 2. Owner name editing: the snapshot name form remains reachable only from quality queues; the catalogue default card is read-only until S6a re-bases the editor on the canonical Person.
-3. The portrait is shown with `<img>` only for a stored `https` reference on image.tmdb.org or wikimedia hosts (no referrer); any other reference is shown as text.
+3. The portrait is shown with `<img>` only for a stored `https` reference on image.tmdb.org or upload.wikimedia.org (exact host, no credentials or port, no referrer; commons.wikimedia.org serves file pages and stays text); any other reference is shown as text.
 4. The role filter of the filmography route is not exposed in the UI.
 5. The page does not show the programme-membership fact (S4 deviation 4).
+
+Review follow-up: hostile-text escaping and look-alike portrait host tests added; portrait host check now parses the URL (https, exact host, no credentials or port, non-root path); commons.wikimedia.org dropped from image hosts. Mutation checks (removing the escape on the name, portrait source, alias, alt text; weakening the host or protocol check) each fail `admin-person-page.mjs`. The stale-filmography state was rendered at 390 px in the QA run (state 21, mobile).
