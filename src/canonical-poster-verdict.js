@@ -1,6 +1,6 @@
 // AIR-961 (ADR 0244 node D8a-pre, reused by AIR-816): the PURE canonical poster verdict. No D1 statement, no R2, no network, no clock, no write.
 // AIR-816 bundles `src/canonical-poster-read.js`, which imports this module, and paints Finds, the Film page, programme and Watchlist at an open marker.
-// The weekly writer, the R2 negatives index, the Admin posters queue and Monitor still use the legacy paths until retirement. It is NOT a second read
+// The weekly writer, the R2 negatives index and the footer row still use the legacy paths until retirement; Admin and Monitor read the canonical coverage. It is NOT a second read
 // model and adds no SQL authority: it takes facts in the REAL row shapes the existing bounded readers produce for ONE canonical `film.id`, and reuses the shared derivations `normalizeValue` and `valueDigest`
 // (src/film-metadata-provenance.js). The cutover (AIR-816, after D6) decides which reader feeds it.
 //
