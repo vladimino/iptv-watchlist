@@ -87,7 +87,7 @@ The offline reconciliation command, which only reports and never writes, may kee
 
 ## Owner watched mark
 
-The owner marks a verified catalog film as watched, or revokes the mark, from a Finds card ([catalog API](../api/catalog.md#owner-watched-mark), [ADR-0032](../../adr/0032-owner-watched-mark-by-tmdb-identity.md)). The film is named by its TMDB id only. A title, year or Letterboxd id is never used.
+The owner marks a canonical Film as watched, or revokes the mark, from a Finds card ([catalog API](../api/catalog.md#owner-watched-mark), [ADR-0032](../../adr/0032-owner-watched-mark-by-tmdb-identity.md) and its amendment of 2026-12-22). The route accepts a TMDB movie id only while the canonical Film store knows it; no Discovery catalog or programme publication is read. The film is named by its TMDB id only. A title, year or Letterboxd id is never used.
 
 - **Record.** The writer reads the link index alias `tmdb:<n>`. If the alias points at a record (`tmdb-<n>`, or an `lb-<lid>` record that carries this TMDB link), the mark goes there, following one redirect or fence. Otherwise the writer adds `tmdb:<n>` → `tmdb-<n>` to the index and creates that record with `links: {"letterboxd": null, "tmdb": "<n>"}`. It never merges records and never adds a Letterboxd alias.
 - **Fact.** Only `watched` is written, with `source: owner` and `observedAt` set to Worker time. Rating and watchlist are untouched. A value equal to the current effective value is `unchanged` and writes nothing. The effective value is the greater of the stored value and, for a record with a Letterboxd id, the films-list scan summary.

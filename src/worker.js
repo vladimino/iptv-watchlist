@@ -1076,12 +1076,13 @@ async function paintCanonicalFilmPagePoster(env,page,resolvedFilmIds){
   page.poster=typeof display?.poster==='string'&&display.poster.startsWith('https://')?display.poster:null;
  }catch{page.poster=null;}
 }
-// The owner's watched mark on a Finds card (ADR-0032): one verified film of the published catalog copy, named by its TMDB id only.
+// The owner's watched mark on a Finds card (ADR-0032 and its 2026-12-22 amendment): one canonical Film, named by its TMDB movie id only.
 // It writes the owner's `watched` fact through the fact records and nothing else. It has no switch: the former
 // FINDS_WATCHED_MARK (ADR 0042) and LETTERBOXD_FACTS (ADR 0055) are retired, and a stale binding of either is inert. The request guard is
 // stricter than the shared one: a same-origin Origin is required, the body must be JSON and hold exactly `tmdbId` and `watched`;
 // a title, year or Letterboxd id is never read.
 const FINDS_WATCHED_TMDB=/^[1-9]\d{0,11}$/;
+const WATCHED_READ_FAULTS=['film_person_held','film_person_unavailable','film_person_generation_moved','canonical_read_unavailable','canonical_read_not_authoritative'];
 async function catalogWatchedRoute(request,env,url){
  if(request.method!=='POST')return json({error:'Method not allowed'},405);
  if(request.headers.get('Origin')!==url.origin)return json({error:'Origin not allowed'},403);
@@ -1091,41 +1092,15 @@ async function catalogWatchedRoute(request,env,url){
  let body;try{body=JSON.parse(text);}catch{return json({error:'Invalid JSON'},400);}
  const keys=body&&typeof body==='object'&&!Array.isArray(body)?Object.keys(body).sort():[];
  if(keys.join()!=='tmdbId,watched'||typeof body.tmdbId!=='string'||!FINDS_WATCHED_TMDB.test(body.tmdbId)||typeof body.watched!=='boolean')return json({error:'Expected exactly tmdbId (digits) and watched (boolean)',code:'invalid_request'},400);
- // The same pinned, authority-aware read as GET /api/catalog/available (`catalogGenerationCopy`): with Discovery on D1 the generation
- // catalog is D1-owned and there is no R2 copy. Anything that stops the catalog from being read is unavailability (503, its own
- // code), never `film_not_in_catalog`; only a catalog that was read and does not hold the verified film is that 409.
- const unavailable=(code,error='The catalog is not readable right now')=>json({error,code},503);
- const publication=await epgPublication(env);
- const runId=publication.phase==='published'&&publication.programmeRunId?publication.programmeRunId:null;
- if(!runId)return unavailable('catalog_not_published','No published catalog generation');
- // The Discovery authority the verdict is read under, captured before the read: mode, cutover, generation, programme run and transfer.
- const discoveryState=gate=>gate?[gate.mode,gate.cutover,gate.generation,gate.programmeRunId,gate.transfer,gate.ready].join('|'):'none';
- let catalog,opened=null;
+ // AIR-865 (ADR 0032 amendment): the admission check is the canonical Film store only. No Discovery catalog, publication or pin is read. Anything that stops the store from
+ // answering is unavailability (503, its own code), never `film_not_in_catalog`; an unknown, contested, redirected or retired movie id is that 409 (the client's code).
+ const unavailable=code=>json({error:'The film store is not readable right now',code},503);
+ let verdict;
  try{
-  if(typeof DiscoveryAuthority!=='undefined'){
-   opened=await DiscoveryAuthority.readAuthority(env);
-   if(opened.ready&&opened.transfer==='loading'){const error=new Error('discovery_incomplete');error.code='discovery_incomplete';throw error;}
-  }
-  // AIR-865: one Film, so one keyed read. `onlyTmdbIds` narrows the same pinned `routeRead` statement to this TMDB id through the
-  // (media_kind, tmdb_id) index: the pin, the programme match, the closing fence and the row identity check are the whole-catalog ones.
-  catalog=await catalogGenerationCopy(env,publication,runId,'discovered-films.json',{onlyTmdbIds:[body.tmdbId]});
- }
- catch(error){return unavailable(['discovery_fence','discovery_incomplete','discovery_unavailable','discovery_not_authoritative'].includes(error?.code)?error.code:'catalog_read_failed');}
- if(!catalog||typeof catalog!=='object'||Array.isArray(catalog))return unavailable('catalog_generation_unavailable','The catalog copy of the published generation is not in place');
- const film=Object.values(catalog).find(item=>item&&String(item.tmdbId)===body.tmdbId&&item.canonicalIdentity==='tmdb:'+body.tmdbId);
- if(!film)return json({error:'Film is not a verified record of the published catalog',code:'film_not_in_catalog'},409);
- // Fence: the verdict above holds only while the publication and the Discovery authority are still the ones it was read under.
- try{
-  const again=await epgPublicationReadOnly(env);
-  if(again.programmeRunId!==runId||again.phase!==publication.phase||again.fence!==publication.fence||again.authority!==publication.authority)return unavailable('catalog_generation_changed','The published generation changed; try again');
-  if(typeof DiscoveryAuthority!=='undefined'){
-   // Immediately before the write the authority must still be the one the catalog was read under: same mode and cutover (a D1 to R2
-   // switch is a change), same generation, same published run, not held and not loading. The R2-owned path (not ready: the explicit local stand-in only, ADR 0162) stays R2.
-   const gate=await DiscoveryAuthority.readAuthority(env);
-   if(gate.ready&&gate.transfer==='loading')return unavailable('discovery_incomplete');
-   if(discoveryState(gate)!==discoveryState(opened)||gate.ready&&gate.programmeRunId!==runId)return unavailable('catalog_generation_changed','The published generation changed; try again');
-  }
- }catch{return unavailable('catalog_read_failed');}
+  if(typeof CanonicalCatalogReader==='undefined')return unavailable('canonical_read_unavailable');
+  verdict=await CanonicalCatalogReader.catalogCanonicalFilmFromD1(env,body.tmdbId,{identityOnly:true});
+ }catch(error){return unavailable(WATCHED_READ_FAULTS.includes(error?.code)?error.code:'canonical_read_unavailable');}
+ if(verdict.state!=='found')return json({error:'Film is not a canonical Film',code:'film_not_in_catalog'},409);
  try{
   const result=await LetterboxdFacts.recordOwnerWatchedMark(env,body.tmdbId,body.watched,{observedAt:new Date().toISOString()});
   return json({outcome:result.outcome,watched:result.watched});

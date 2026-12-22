@@ -11,6 +11,7 @@
 
 **Supersedes:** [ADR-0023](0023-letterboxd-user-facts.md) in part: the boundary that every fact record carries a Letterboxd id. This record allows one owner-only writer to create a record with only a trusted TMDB alias.  
 **Superseded by:** [ADR-0042](0042-retire-finds-watched-mark-switch.md) (Accepted) in part: the mark's own switch in decision 6 is retired; [ADR 0055](0055-retire-letterboxd-facts-switch.md) (Proposed) in part: the `LETTERBOXD_FACTS` gate of decision 6 is retired; every other guard stays
+**Amended:** [2026-12-22](#amendment-2026-12-22-the-canonical-film-is-the-admission-check): the canonical Film replaces the published catalog record as the admission check of decision 2.
 
 ## Context
 
@@ -136,3 +137,20 @@ Today's facts code cannot record that statement. `linkFilm` refuses a record wit
 - [AIR-214](https://trello.com/c/dX5YZlFY): route, switch, UI, tests above, API reference, flag register and contract update.
 - [AIR-215](https://trello.com/c/MC9Ku87Z): rollout under its own owner approvals.
 - The convergence migration for `alias_conflict` pairs remains a separate task.
+
+## Amendment 2026-12-22: the canonical Film is the admission check
+
+**Approval source:** APPROVAL_LINK
+
+**Decision (owner, 2026-12-22).** The route accepts a `tmdbId` exactly when the canonical Film store knows that movie. This replaces the requirement of decision 2 for a verified record in the published generation's catalog copy.
+
+**Why.** The mark states a personal fact about a film. Since the canonical Film became the identity of a film ([ADR 0099](0099-canonical-film-person-d1-authority.md)), tying that fact to the Discovery catalog and the programme publication adds a second identity check, and lets an unrelated catalog or publication state refuse the owner's statement.
+
+**What changes.**
+
+- *Known.* The Film/Person marker is `open`; no unsuperseded retirement of the movie id; every `tmdb` claim of the id is the one owner's trusted, non-conflicting row; that Film is not a redirect source. The marker is checked again after the reads.
+- *Refusals.* Unknown, contested, redirected and retired ids answer `409 film_not_in_catalog` (same code, so the client is unchanged). A store that cannot be read, or a marker that is not open or moved, answers a typed `503`. Nothing is written on any refusal.
+- *No longer read.* The Discovery catalog, the programme publication, the Discovery authority and their pins. The mark no longer requires a published generation, and a film that left the catalog can be marked.
+- *Specification cases.* Case 93 now reads: a TMDB id the canonical Film store does not know as one Film answers `409 film_not_in_catalog`. Case 95 still holds. The rejected alternative "allow marking any TMDB id" stays rejected: only a canonical Film is accepted.
+
+**Unchanged.** The request shape and guards, the owner fact, its merge order and projection (decisions 1 and 3 to 5), and the shared degraded-mode write fence.
