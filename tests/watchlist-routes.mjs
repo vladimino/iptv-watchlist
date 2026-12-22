@@ -344,7 +344,7 @@ async function call(pathname,made,{fail=null,failBatch=null,message='D1 DB is ov
  const cases={
   'one catalog slot':[{},'',1],
   'a sealed placeholder':[{placeholder:true},'',1],
-  'several slots, equal starts and an unknown end':[{},row(RUN2,'tmdb_90','b',later,later+3600000)+row(RUN2,'tmdb_90','a',later,later+3600000)+row(RUN2,'tmdb_90','c',later+1,null),4],
+  'several slots, equal starts and an unknown end':[{},row(RUN2,'tmdb_90','b',later,later+3600000)+row(RUN2,'tmdb_90','a',later,later+3600000)+row(RUN2,'tmdb_90','c',later+1,null)+row(RUN2,'tmdb_90','B',later,later+3600000),5],
   'no slot':[{slot:false},'',0],
   'only the rows of other Films':[{slot:false},row(RUN2,'tmdb_900','a',later,later+3600000)+row(RUN2,'tmdb_9','a',later+1,later+3600000)+row(OLD,'tmdb_90','a',later+2,later+3600000),0],
   'another member of the generation holds the id':[{owner:sealed},row(RUN2,'old1','a',later,later+3600000),2],

@@ -403,6 +403,8 @@ export async function readKeyedShowsAt(env,programmeRunId,generation,filmIds){
   if(!shows.has(id))shows.set(id,[]);
   shows.get(id).push({channelId:row.channel_id,channel:row.channel??null,start:Number(row.start_ms),end:row.end_ms==null?null:Number(row.end_ms),epgTitle:row.epg_title??null,basis:row.basis??null,matchReason:row.match_reason??null});
  }
+ // The completed read orders channels with localeCompare, not with SQLite's binary collation.
+ for(const list of shows.values())list.sort((a,b)=>a.start-b.start||String(a.channelId).localeCompare(String(b.channelId)));
  return shows;
 }
 async function readDocumentCompleted(env,programmeRunId,kind){

@@ -2273,7 +2273,7 @@ async function epgSnapshotPin(env){
  return {films:out.films,observedAt:out.pin.watchlistObservedAt,run:{version:out.pin.watchlistVersion,snapshotId:out.pin.watchlistSnapshotId,lastSuccessAt:out.pin.watchlistLastSuccessAt,listSha256:out.pin.watchlistListSha256,...(out.warning?{warning:out.warning}:{})}};
 }
 // AIR-867 (audit F8): the part of the completed programme that `composeWatchlist` can use for these TMDB movie ids, read by key instead of decoding the whole programme: the members of the
-// generation that hold the id (their ids come from the watchlist part of the same generation, which carries the same records) and the catalog key `tmdb_<n>` when it is not itself a member.
+// generation that hold the id (their ids come from the watchlist part of the same generation, which holds the same ids and TMDB ids) and the catalog key `tmdb_<n>` when it is not itself a member.
 function watchlistProgrammeReader(pinned,document){
  const films=(document?.films||[]).filter(film=>film&&film.id!=null),members=new Set(films.map(film=>String(film.id)));
  return async ids=>{
