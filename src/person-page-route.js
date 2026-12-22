@@ -51,6 +51,18 @@ async function still(env,before){
  const after=await gateOf(env);
  if(after.generation!==before.generation)throw refuse('unavailable','person_authority_moved');
 }
+// The identity alone, for the HTML document (src/person-document-route.js): {verdict, requestedId?, personId?, reason?}, never throws. No name, credit or fact is read.
+// Both outcomes that change an HTTP status, `absent` and `redirected`, are proven under one unmoved Person authority.
+export async function personPageIdentity(env,segment){
+ try{
+  const authority=await gateOf(env);
+  let answer;
+  try{const who=await identify(env,segment);answer={verdict:who.redirected?'redirected':'found',requestedId:who.requestedId,personId:who.personId};}
+  catch(error){if(!(error instanceof Refusal))throw error;answer={verdict:error.verdict,reason:error.reason};}
+  await still(env,authority);
+  return answer;
+ }catch(error){return {verdict:'unavailable',reason:error instanceof Refusal?error.reason:personFaultReason(error)};}
+}
 const head=(person,rest)=>person.redirected?{requestedId:person.requestedId,personId:person.personId,...rest}:{personId:person.personId,...rest};
 
 // ---- detail ----

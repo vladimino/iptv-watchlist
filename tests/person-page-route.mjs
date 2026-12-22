@@ -3,10 +3,13 @@
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import {pathToFileURL} from 'node:url';
 import {d1Standin} from './d1-standin.mjs';
+import {workerBundle} from './worker-bundle.mjs';
 import * as Shape from './support/person-catalog-shapes.mjs';
 import {world,canonize,seedPerson,ownerName,credit,exec,rows,merge,counting,rev,writeEnv,AT,q} from './support/person-search-fixture.mjs';
 import {filmPredictionMarks,personPageDetail,personPageFilmography} from '../src/person-page-route.js';
+import {personDocumentStatus} from '../src/person-document-route.js';
 import {personFilmsByYearSql} from '../src/canonical-person-reader.js';
 import {createPredictionViewRead} from '../src/prediction-view-reader.js';
 import * as Members from '../src/canonical-person-membership.js';
@@ -194,9 +197,20 @@ for(const params of [{},{status:'unmarked'},{watchlist:'1'}]){const answer=await
  assert.equal((await Facts.readProgrammeMarks(env,Array.from({length:51},(_,n)=>id(n)),{nowMs:NOW})).state,'unavailable');
 }
 
+// ---- the document status: only a proven identity changes it, every failed read is the 200 shell; the read is bounded ----
+{
+ const url=new URL('https://x.test/person/x?a=1'),status=(world,person)=>personDocumentStatus(world,seg(person),url),shell={status:200,location:null},ABSENT='person:tmdb_actor/424242';
+ assert.deepEqual(await status(env,ABSENT),{status:404,location:null});
+ const legacy={DB:d1Standin(copy('doc-legacy',"UPDATE canonical_person_authority SET mode='legacy',generation=2 WHERE id=1;"))},held={DB:d1Standin(copy('doc-held',"UPDATE film_person_authority SET cutover='held',generation=3 WHERE id=1;"))};
+ for(const world of [{},legacy,held,broken(file,'person_redirect'),broken(file,'person_record')])for(const person of [ABSENT,SOURCE])assert.deepEqual(await status(world,person),shell,'unknown is never absence or a redirect');
+ const measured=counting(file);await status(measured.env,SURVIVOR);
+ assert.ok(measured.seen.statements.length<=10&&measured.stats.written===0,String(measured.seen.statements.length));
+ assert.equal(measured.seen.statements.some(statement=>/(FROM|JOIN) (film_person_credit|personal_|film_metadata|person_dimension)/.test(statement)),false);
+}
+
 // ---- the built Worker: dispatch, statuses, HEAD, methods; at the legacy prediction route the marks stay `unavailable` ----
 {
- const worker=(await import('../dist/server/index.js')).default;
+ const worker=(await import(pathToFileURL(workerBundle().index))).default;
  const store={get:async()=>null,head:async()=>null,list:async()=>({objects:[],truncated:false})};
  const world={...env,IPTV_DATA:store,BUCKET:store,R2:store};
  const ask=(path,method='GET')=>worker.fetch(new Request('https://x.test'+path,{method}),world,{waitUntil(){}});
@@ -208,6 +222,12 @@ for(const params of [{},{status:'unmarked'},{watchlist:'1'}]){const answer=await
  assert.equal((await ask(base+'/filmography?role=x')).status,400);
  assert.equal((await ask('/api/catalog/person/person%3Atmdb_actor%2F424242')).status,404);
  const head=await ask(base,'HEAD');assert.deepEqual([head.status,await head.text()],[200,'']);
+ const doc=await ask('/person/'+seg(SOURCE)+'?role=actor&order=old');
+ assert.deepEqual([doc.status,doc.headers.get('location'),doc.headers.get('cache-control')],[302,'/person/'+seg(SURVIVOR)+'?role=actor&order=old','no-store']);
+ const shell=await (await ask('/')).text(),missing=await ask('/person/person%3Atmdb_actor%2F424242');
+ assert.deepEqual([missing.status,await missing.text()===shell],[404,true],'a proven absence is a 404 of the same shell');
+ for(const path of [seg(SURVIVOR),seg(BARE),'bad%zz'])assert.equal((await ask('/person/'+path)).status,200,path);
+ assert.equal((await ask('/person/'+seg(SOURCE),'HEAD')).status,302);
 }
 
 // ---- the page walks this Person's covering credit index; no statement writes; nothing reads the search index ----
