@@ -99,7 +99,15 @@ const {env,seen,stats}=counting(file);
  assert.ok(films.every(film=>film.prediction.state==='unavailable'),'no prediction route: typed, never a substitute');
  const redirected=(await list(env,SOURCE,{limit:'2'})).body;
  assert.deepEqual([redirected.verdict,redirected.requestedId,redirected.personId],['redirected',SOURCE,SURVIVOR]);
- assert.deepEqual(ids((await list(env,SURVIVOR,{limit:'2',cursor:redirected.next})).body.films),ids(films).slice(2,4),'the page may continue under the survivor id');
+ // The screen replaces the address on a redirect and sends the retired id's `next` to the survivor: the walk goes on with no gap, repeat or stale error, filtered or not.
+ for(const params of [{},{role:'actor',order:'old',status:'unmarked'}]){
+  const start=await list(env,SOURCE,{limit:'7',...params});assert.deepEqual([start.status,start.body.verdict],[200,'redirected']);
+  const second=await list(env,SURVIVOR,{limit:'7',...params,cursor:start.body.next});
+  assert.deepEqual([second.status,second.body.verdict,second.body.reason],[200,'found',undefined]);
+  const joined=[...start.body.films,...second.body.films];
+  for(let next=second.body.next;next;){const {status,body}=await list(env,SURVIVOR,{limit:'7',...params,cursor:next});assert.equal(status,200);joined.push(...body.films);next=body.next;}
+  assert.deepEqual(ids(joined),ids((await walk(env,SURVIVOR,params)).films));
+ }
  const none=(await list(env,NONE)).body;
  assert.deepEqual([none.films,none.programme.state],[[],'complete']);
 }
