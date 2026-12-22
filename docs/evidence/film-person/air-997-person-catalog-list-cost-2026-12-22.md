@@ -6,45 +6,58 @@ Offline measurement only; no production call. It measures the delivered statemen
 
 - Local D1 through `miniflare` (workerd SQLite) over the real migration chain plus the staged `person-search-index.sql`. `rows read` is the sum of D1 `rows_read` over **every** statement of one request (gates, index verdict, authorities, page, total, hydration, counters, portraits). Time is the median over 5 runs of the summed D1 statement duration on one shared container. It is **not** a production latency.
 - Synthetic data at the scale of the estimate: 57,803 persons, 57,225 named; 116,600 credit rows on 15,400 films, heaviest holder 1,734 credits; 623,579 index term rows; 4,000 watched and 8,000 rating facts (9,857 distinct films); 2,000 Watchlist films.
-- The programme set is a list of 2,000 film ids handed to the reader. The cost of the availability window reader itself is **not** included (the estimate has 9,601 rows for its driver selection).
+- The programme set is a list of 2,000 film ids handed to the reader, in place of the availability window reader. That reader does **not** answer at this size: see [the programme filter](#the-programme-filter-does-not-answer-at-production-size).
 - No `ANALYZE` statistics. The scripts are not committed; the plans below identify the query shape. The page size is 25.
 
 ## Results
 
 | Request | Total | First page, rows read | ms | Second page, rows read | ms |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| name | 57,225 | 59,929 | 7 | 2,731 | 3 |
-| name, director | 10,620 | 70,796 | 73 | 2,870 | 4 |
-| name, both roles | 8,259 | 123,009 | 105 | 3,153 | 5 |
-| name, watched | 44,860 | 166,689 | 120 | 14,764 | 9 |
-| name, Watchlist | 12,953 | 80,030 | 120 | 47,778 | 64 |
-| name, programme | 12,905 | 79,577 | 123 | 47,565 | 64 |
-| name, all three filters, both roles | 1,135 | 158,200 | 220 | 84,549 | 114 |
-| films | 57,225 | 411,016 | 151 | 290,621 | 118 |
-| films, actor | 54,360 | 451,840 | 187 | 337,175 | 167 |
-| films, watched | 44,860 | 441,609 | 213 | 345,944 | 179 |
-| **films, watched, actor (worst)** | 43,284 | **484,672** | 231 | 392,159 | 207 |
-| films, all three filters, both roles | 1,135 | 95,883 | 127 | 87,614 | 125 |
-| watched | 57,225 | 422,994 | 214 | 302,616 | 183 |
-| watched, actor | 54,360 | 463,818 | 246 | 349,170 | 239 |
-| watched, watched filter, actor | 43,284 | 430,590 | 246 | 338,094 | 208 |
-| watched, programme | 12,905 | 142,735 | 137 | 111,023 | 125 |
-| watched, all three filters, both roles | 1,135 | 94,197 | 125 | 85,995 | 121 |
-| text query, relevance | none | 4,020 to 5,684 | 5 to 7 | 4,004 to 4,050 | 4 to 7 |
-| broad text, all three filters, both roles | none | 11,136 | 9 | 13,760 | 8 |
-| broad text, count sort | none | 422 `query_too_broad` after 1,543 to 2,545 | 1 | | |
+| name | 57,225 | 61,975 | 6 | 4,777 | 3 |
+| name, director | 10,620 | 72,842 | 72 | 4,916 | 5 |
+| name, both roles | 8,259 | 125,055 | 98 | 5,199 | 4 |
+| name, watched | 44,860 | 168,735 | 121 | 16,810 | 10 |
+| name, Watchlist | 12,953 | 82,076 | 111 | 49,824 | 56 |
+| name, programme ¹ | 12,905 | 81,623 | 108 | 49,611 | 58 |
+| name, all three filters, both roles ¹ | 1,135 | 160,246 | 195 | 86,595 | 103 |
+| films | 57,225 | 413,062 | 144 | 292,667 | 113 |
+| films, actor | 54,360 | 453,886 | 168 | 339,221 | 142 |
+| films, watched | 44,860 | 443,655 | 186 | 347,990 | 158 |
+| **films, watched, actor (worst)** | 43,284 | **486,718** | 209 | 394,205 | 182 |
+| films, all three filters, both roles ¹ | 1,135 | 97,929 | 100 | 89,660 | 96 |
+| watched | 57,225 | 425,040 | 187 | 304,662 | 154 |
+| watched, actor | 54,360 | 465,864 | 213 | 351,216 | 191 |
+| watched, watched filter, actor | 43,284 | 432,636 | 218 | 340,140 | 186 |
+| watched, programme ¹ | 12,905 | 144,781 | 127 | 113,069 | 116 |
+| watched, all three filters, both roles ¹ | 1,135 | 96,243 | 97 | 88,041 | 118 |
+| text query, relevance | none | 6,066 to 7,730 | 3 to 5 | 6,050 to 6,096 | 3 to 4 |
+| broad text, all three filters, both roles ¹ | none | 13,182 | 10 | 15,806 | 10 |
+| broad text, count sort | none | 422 `query_too_broad` after 2,566 to 3,568 | 1 to 2 | | |
 
-A browse or count request runs 21 or 22 statements in 17 round trips; a text query ran up to 41 statements in 35 round trips.
+¹ With a programme set handed to the reader. These rows are the cost of the Person statements only; they do not show that the filter answers at this size (next section).
+
+A browse or count request runs 23 or 24 statements in 19 round trips; a text query ran up to 43 statements in 37 round trips.
+
+## The programme filter does not answer at production size
+
+`programme=1` takes its Films from `readAvailabilityWindow`, whose default budget is 40 statements and 5,000 rows, with at most 16 Films resolved per capture. Offline, with one show per Film and the real reader:
+
+| Films in the window | Answer of `programme=1` |
+| --- | --- |
+| 100, 120, 130 | 200, `programme.state` `complete` |
+| 140, 150, 200, 1,000 | 503 `unavailable`, `budget_exceeded` |
+
+The recorded production window held 14,158 rows of 6,453 stored Films ([AIR-851/852, Limits](../availability-e3-acceptance-e4-parity-air-851-852-2026-12-22.md#limits)), about 50 times the size that answers. On such a window the filter is a 503 in every order and with every text. Raising the budget is not a remedy: the independent review of PR #1908 counted 2,054 statements for a window of that size, then met `SQLITE_TOOBIG` and the 5,000-row cap. Another way to read the window needs its own decision under ADR 0271. A list without the filter does not read the window and is not affected.
 
 ## Comparison with the estimate
 
 | Claim of the estimate | Measured on the delivered route |
 | --- | --- |
-| Costliest first page about 488k rows (watched-count sort plus total) | That request reads 423k. The costliest combination measured is the film-count sort with the watched and actor filters, 485k |
-| Film-count sort page 402k, plus 57k for the total | 411k with the total |
-| Watched filter page 192k, plus 141k for the total | 167k with the total; later pages 15k |
-| Watchlist or programme page 53k, plus 32k for the total | 80k with the total |
-| No persisted counter is justified | Unchanged: the worst first page stays under the estimate |
+| Costliest first page about 488k rows (watched-count sort plus total) | That request reads 425k. The costliest combination measured is the film-count sort with the watched and actor filters, 487k |
+| Film-count sort page 402k, plus 57k for the total | 413k with the total |
+| Watched filter page 192k, plus 141k for the total | 169k with the total; later pages 17k |
+| Watchlist or programme page 53k, plus 32k for the total | 82k with the total; for the programme, with the set already read |
+| No persisted counter is justified | Unchanged: the worst first page stays at the estimate |
 
 The differences come from three choices: a per-Person correlated count over the covering credit index in place of a grouped join; a name page with the watched filter walks the name order and stops at the page; a count sort takes the total from the set it has already computed (`COUNT(*) OVER ()`).
 
@@ -100,4 +113,4 @@ USE TEMP B-TREE FOR ORDER BY
 
 ## Not proven here
 
-Live D1 latency, billing or concurrency; real distributions of credits and facts; the availability window reader on a production window; the route against production, where the Person index is not applied and the answer is 503 `person_search_index_unbuilt`.
+Live D1 latency, billing or concurrency; real distributions of credits and facts; any programme-filtered answer on a production window; the route against production, where the Person index is not applied and the answer is 503 `person_search_index_unbuilt`.
