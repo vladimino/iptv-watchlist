@@ -140,7 +140,7 @@ Today's facts code cannot record that statement. `linkFilm` refuses a record wit
 
 ## Amendment 2026-12-22: the canonical Film is the admission check
 
-**Approval source:** APPROVAL_LINK
+**Approval source:** https://github.com/vladimino/iptv-watchlist/pull/1939#issuecomment-7967361810
 
 **Decision (owner, 2026-12-22).** The route accepts a `tmdbId` exactly when the canonical Film store knows that movie. This replaces the requirement of decision 2 for a verified record in the published generation's catalog copy.
 
