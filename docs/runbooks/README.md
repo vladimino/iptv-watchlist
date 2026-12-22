@@ -64,7 +64,6 @@ These pages describe maintained operational boundaries under [authorization leve
 - [FilmAggregateV1 internal route: pre-activation gates, read-only preflight, activation plan, smoke, stop conditions and rollback (AIR-648; dormant, every live step needs its own owner GO)](film-aggregate-activation.md)
 - [Historical inferred Letterboxd claims: H2/H3 executable contract (AIR-930, ADR 0255; dormant, every live step needs its own owner GO)](historical-inferred-claims.md)
 - [Unified Film admission S9: stored-fact reconciliation method (AIR-950, read-only; the production pass is not started by this page)](film-admission-historical-reconcile.md)
-- [Permanent film page aggregate consumer: switch plan, smoke, stop conditions and rollback (AIR-649; dormant, the switch needs its own owner GO)](film-page-aggregate-consumer-switch.md)
 - [Lid re-check intent and attach writer, migrations 0051 and 0052: prerequisites, window, readback, writer activation and forward-only rollback (prepared, not applied; each apply and the activation need their own owner GO)](lid-recheck-intent-0051-0052-apply.md)
 - [TMDB retirement ledger movie index, migration 0040: prerequisites, window, readback and forward-only rollback (**applied 28 Nov 2026** within the AIR-603 window, see [the evidence](../evidence/d1-migration/air-603-window-apply-2026-11-28.md); the page keeps the preparation)](retirement-movie-index-0040-apply.md)
 - [Canonical Producer repair outcome, formerly 0060: historical procedure, **on hold**, not executable (AIR-770)](producer-outcome-repair-0060-apply.md)

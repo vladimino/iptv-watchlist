@@ -53,7 +53,7 @@ const window={
 const live=vm.createContext({Date,Intl,Set,Map,URL,URLSearchParams,JSON,window,document,fetch(url,options){
  const text=String(url);fetches.push({url:text,method:options?.method||'GET'});
  if(!text.includes('/api/catalog/film-id/'))throw new Error('comparison must not fetch');
- const segment=decodeURIComponent(text.split('/film-id/')[1]||'');
+ const segment=decodeURIComponent((text.split('/film-id/')[1]||'').split('?')[0]);
  return Promise.resolve({ok:true,status:200,json:async()=>({contract:'film-detail/1',verdict:'found',filmId:'film:'+segment,requested:{scheme:'letterboxd_lid',value:segment},display:{state:'resolved',title:{value:''}},claims:[{scheme:'letterboxd',value:segment}]}),headers:{get(){return null;}}});
 }});
 vm.runInContext(source,live);

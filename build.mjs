@@ -595,7 +595,7 @@ writeAtomic('dist/server/index.js',[
   'const {measureStatements}=FilmSearchIndexWriter;\n'+
   'const {writerRoute}=CanonicalWriterRoute;\n'+
   'const {readOverlayDispositions}=CanonicalPersonOwnerOverlay;'),
- scopedImports('src/person-enrichment-lane.js','PersonEnrichmentLane','const {readScope,runnableSignals,consumeSignal,dueWork}=PersonEnrichmentStore;\n'+
+ scopedImports('src/person-enrichment-lane.js','PersonEnrichmentLane','const {readScope,runnableSignals,consumeSignal,dueWork,demotedSignals}=PersonEnrichmentStore;\n'+
   'const {stepWork,stepAi}=PersonEnrichmentProducer;\n'+
   'const {commitPersonEnrichment}=PersonEnrichmentWriter;\n'+
   'const {settlePersonReceipts}=CanonicalPersonOwnerEditor;\n'+
@@ -613,8 +613,8 @@ writeAtomic('dist/server/index.js',[
   'const {processFilm,CODE_VERSION}=CatalogEnrichmentProducer;\n'+
   'const {filmFailure,logFilmFailure}=CatalogEnrichmentProducer;\n'+
   'const {addCounts:addProvenance,emptyCounts:emptyProvenanceCounts}=FilmMetadataProvenance;\n'+
-  'const {scopeOn:personScopeOn,consumeSignals:consumePersonSignals,peekDue:peekPersonDue,settleNameReceipts:settlePersonReceipts,runUnit:runPersonUnit,unitKey:personUnitKey,aiPage:personAiPage,runAi:runPersonAi}=PersonEnrichmentLane;\n'+
-  'const {rearmRechecks:rearmPersonRechecks,nextWake:nextPersonWake,hasRunnable:hasPersonRunnable,metrics:personMetrics}=PersonEnrichmentStore;\n'+
+  'const {scopeOn:personScopeOn,consumeSignals:consumePersonSignals,consumeDemoted:consumeDemotedSignals,peekDue:peekPersonDue,settleNameReceipts:settlePersonReceipts,runUnit:runPersonUnit,unitKey:personUnitKey,aiPage:personAiPage,runAi:runPersonAi}=PersonEnrichmentLane;\n'+
+  'const {demotedIds,demotedWork,rearmRechecks:rearmPersonRechecks,nextWake:nextPersonWake,hasRunnable:hasPersonRunnable,metrics:personMetrics}=PersonEnrichmentStore;\n'+
   'const {nextLane,pickInLane}=PersonEnrichmentPlan;\n'),
  scopedImports('src/catalog-enrichment-workflow.js','CatalogEnrichmentRunner','const {drain,hasRunnableWork,idleProof,BUDGET,DEFER_MINUTES,countingEnv}=CatalogEnrichmentDrain;\n'+
   'const {readControl,readUniversal}=CatalogEnrichmentStore;\n'+

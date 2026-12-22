@@ -668,6 +668,9 @@ export const FILES={
  "person-enrichment-ai.mjs": {
   "suite": "core"
  },
+ "person-enrichment-starvation.mjs": {
+  "suite": "core"
+ },
  "person-enrichment-sources.mjs": {
   "suite": "core"
  },
@@ -1626,12 +1629,6 @@ export const FILES={
  "catalog-film.mjs": {
   "suite": "core"
  },
- "catalog-film-aggregate.mjs": {
-  "suite": "core"
- },
- "catalog-film-aggregate-route.mjs": {
-  "suite": "core"
- },
  "catalog-poster-events-d1.mjs": {
   "suite": "core"
  },
@@ -2409,6 +2406,9 @@ export const FILES={
  "admin-person-bundle.mjs": {
   "suite": "core",
   "note": "AIR-982 S4: the same routes through the built Worker bundle; zero D1/R2/fetch effects."
+ },
+ "film-search-availability.mjs": {
+  "suite": "core"
  },
  "film-search-reader.mjs": {
   "suite": "core"

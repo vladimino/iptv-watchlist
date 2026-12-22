@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import vm from 'node:vm';
 import assert from 'node:assert/strict';
+import {sectionsOf} from './support/film-page-sections-fixture.mjs';
 import {scoped} from '../scripts/bundle-scope.mjs';
 
 // AIR-435 (ADR 0114): Finds, the lists and the film page read the film availability lifecycle through the shared module. A ready archive always wins over a
@@ -106,7 +107,7 @@ assert.equal(ids(run('buildFinds(input,now)',[futureOnly,archiveRepeat,onAirOnly
  const els=new Map(),el=sel=>{if(!els.has(sel))els.set(sel,stub());return els.get(sel);};
  const live=vm.createContext({Date,Intl,Promise,Set,Map,URL,URLSearchParams,JSON,console,window:{addEventListener(){},history:{replaceState(){}},location:{pathname:'/',search:''}},location:{pathname:'/',search:'',href:'/'},history:{replaceState(){}},
   document:{querySelector:el,querySelectorAll:()=>[],addEventListener(){},activeElement:null,documentElement:{classList:{toggle(){},add(){},remove(){}}}},
-  fetch:async url=>{const text=String(url);requests.push(text);if(!text.includes('/api/catalog/film-id/'))return {ok:false,status:503,json:async()=>({})};return {ok:true,status:200,json:async()=>({contract:'film-detail/1',verdict:'found',filmId:'film:tmdb:30',display:{state:'resolved',title:{value:''}},claims:[{scheme:'tmdb',value:'30'}]})};},
+  fetch:async url=>{const text=String(url);requests.push(text);if(!text.includes('/api/catalog/film-id/'))return {ok:false,status:503,json:async()=>({})};return {ok:true,status:200,json:async()=>({contract:'film-detail/1',verdict:'found',filmId:'film:tmdb:30',display:{state:'resolved',title:{value:''}},claims:[{scheme:'tmdb',value:'30'}],sections:sectionsOf(live.solo,live.solo)})};},
   setTimeout:(fn,ms)=>{const timer={fn,ms,unref(){}};timers.push(timer);return timer;},clearTimeout:timer=>{cleared.push(timer);}});
  vm.runInContext(scoped('src/domain/film-availability.js','FilmAvailability')+'\n'+scoped('src/domain/film-search.js','FilmSearch'),live);
  vm.runInContext(app.replace(/init\(\);\s*$/,''),live);
@@ -125,7 +126,7 @@ assert.equal(ids(run('buildFinds(input,now)',[futureOnly,archiveRepeat,onAirOnly
  // a second render of the same page does not stack timers (an equal moment is already pending)
  vm.runInContext('renderFilmShell()',live);assert.equal(timers.length,1);assert.equal(cleared.length,0);
  // the clock moves past the end: the timer's own callback re-renders the page and the hourglass is gone, with no request
- solo.shows[0].end=t0-1000;const asked=requests.length;timers[0].fn();
+ vm.runInContext(`viewClock=${t0+30*60000}`,live);const asked=requests.length;timers[0].fn();
  assert.equal(el('#film-poster').innerHTML.includes('soon-badge'),false,'the hourglass disappears at the effective end');
  assert.equal(requests.length,asked,'the clock removes the badge without another request');
  assert.ok(requests.every(url=>url.includes('/api/catalog/film-id/')),'the page asks only the typed detail read');
