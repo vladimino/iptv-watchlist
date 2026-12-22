@@ -323,6 +323,28 @@ const carryNotMember=a=>`${a}.film_id NOT IN (SELECT film_id FROM published_epg_
 // Bound as effectiveParams(run,carry): the pinned run, the carry run, then the pinned run four times (own rows, occupancy, member key, member claim).
 export const effectiveRows=a=>`${a}.programme_run_id IN (?,?) AND (${a}.programme_run_id=? OR (substr(${a}.film_id,1,5)='tmdb_' AND ${carryOccupied(a)} AND ${carryNotMember(a)}))`;
 export const effectiveParams=(run,carry)=>[run,carry,run,run,run,run];
+// AIR-649: the showings of ONE Film by its proved storage keys, in one statement that resolves the pinned run, its carry run (ADR 0267) and the rows together, so no earlier pointer read can race it.
+// Run and key are both IN lists, so each pair seeks the primary key (programme_run_id, film_id, ...). Joined by `=` to json_each, SQLite builds an automatic index over the whole table instead. The pin is
+// a scalar subquery, not a joined column, so the member list of the carry rule is built once, not per row. The carry pick and the effective-row rule are the two texts above with the pin's columns in place of their binds, not a second rule;
+// a carried row is a Discovery row, as in the completed read. `limit`+1 rows are read, so a cut list is known as cut.
+const withColumns=(sql,columns)=>{let at=0;return sql.replace(/\?/g,()=>columns[at++]);};
+export const FILM_SHOWS_MAX=100;
+export const FILM_SHOWS_SQL="SELECT marker,shows FROM (WITH pin AS MATERIALIZED (SELECT a.mode AS mode,a.cutover AS cutover,a.generation AS generation,a.programme_run_id AS run,("+withColumns(CARRY_PICK_SQL,['a.programme_run_id','a.programme_run_id'])+") AS carry FROM published_epg_authority a WHERE a.id=1) "
+ +"SELECT (SELECT json_object('mode',mode,'cutover',cutover,'generation',generation,'run',run) FROM pin) AS marker,"
+ +"(SELECT json_group_array(json_array(run,channel_id,channel,start_ms,end_ms)) FROM (SELECT s.programme_run_id AS run,s.channel_id,s.channel,s.start_ms,s.end_ms FROM published_epg_show s WHERE s.film_id IN (SELECT value FROM json_each(?)) AND "
+ +withColumns(effectiveRows('s'),effectiveParams('(SELECT run FROM pin)','(SELECT carry FROM pin)'))+" AND (s.programme_run_id=(SELECT run FROM pin) OR s.basis='discovery') ORDER BY s.start_ms,s.channel_id,s.film_id LIMIT ?)) AS shows)";
+export const filmShowsStatement=storageIds=>[FILM_SHOWS_SQL,[JSON.stringify(storageIds),FILM_SHOWS_MAX+1]];
+// Pure: that row -> {ok:false,reason} | {ok:true,programmeRunId,generation,carryRunId?,shows,cut}. `shows` have the shape of the completed read (channelId, channel, start, end).
+export function filmShowsOfRow(row){
+ const parse=value=>value==null?null:typeof value==='string'?JSON.parse(value):value;
+ const marker=parse(row?.marker),rows=parse(row?.shows);
+ if(!marker||marker.mode!=='d1'||marker.cutover!=='open')return {ok:false,reason:'published_epg_unavailable'};
+ if(!marker.run)return {ok:false,reason:'no_published_generation'};
+ if(!Array.isArray(rows))return {ok:false,reason:'published_epg_unavailable'};
+ const kept=rows.slice(0,FILM_SHOWS_MAX),carried=kept.find(item=>item[0]!==marker.run);
+ return {ok:true,programmeRunId:marker.run,generation:Number(marker.generation),...(carried?{carryRunId:carried[0]}:{}),cut:rows.length>FILM_SHOWS_MAX,
+  shows:kept.map(([,channelId,channel,start,end])=>({channelId,channel:channel??null,start:Number(start),end:end==null?null:Number(end)}))};
+}
 async function showsSignatureOf(rows){
  const text=rows.map(row=>String(row.film_id)+'\u0001'+String(row.channel_id)+'\u0001'+String(row.start_ms)).join('\u0002');
  const digest=new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(text)));
