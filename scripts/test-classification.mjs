@@ -3674,6 +3674,10 @@ export const FILES={
  "tmdb-watchlist-credits.mjs": {
   "suite": "core"
  },
+ "scratch-dir.mjs": {
+  "suite": "support",
+  "note": "AIR-995 library: scratchDir(prefix), a temporary directory removed by its creator on a passing exit. Executing this file runs no check; tests/tmp-scope-leak.mjs does."
+ },
  "tmp-scope.mjs": {
   "suite": "support",
   "note": "AIR-995 library: first import of a test file; gives a file run on its own a private iptv-direct-* temporary root removed on a passing exit. Executing this file runs no check; tests/tmp-scope-leak.mjs does."

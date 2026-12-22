@@ -1,3 +1,4 @@
+import {scratchDir} from './scratch-dir.mjs';
 // AIR-480 stage 3 (ADR 0142 decision 6, owner decisions R1 and R4): bounded revalidation of drifted durations inside the paged Discovery chunk.
 // The pure plan first, then the real chunk against a sqlite stand-in with a recording TMDB stub. Nothing here calls Cloudflare, TMDB or production D1.
 import assert from 'node:assert/strict';
@@ -34,7 +35,7 @@ assert.deepEqual(kept.anchor,[90]);assert.equal(kept.identitySource,'tmdb_detail
 const legacy=revalidatedDecision({status:'verified',tmdbId:'104',filmId:'tmdb_104',identitySource:'tmdb_detail',evidenceKey:'film m|2001|90|c:1'},{failed:[180]},{evidenceKey:'film m|2001|90,180|c:2',checkedAt:'x'});
 assert.deepEqual(legacy.anchor,[90],'the first write stores the anchor read from the old one-duration key');
 
-const root=fs.mkdtempSync(path.join(os.tmpdir(),'iptv-revalidation-'));
+const root=scratchDir('iptv-revalidation-');
 const chain=['0001_schema_v1','0002_generation_stage','0003_candidate_show_identity','0004_projection_state','0005_film_sync_state','0006_metadata_cache','0007_prediction_authority','0008_published_epg_authority','0009_owner_review_authority','0010_ratings_authority','0011_discovery_authority'];
 let databases=0;
 const migrated=()=>{

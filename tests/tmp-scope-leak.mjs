@@ -1,64 +1,80 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
+import './tmp-scope.mjs'; // this file's own fixtures live under a private root too
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {spawnSync} from 'node:child_process';
-import {fileURLToPath} from 'node:url';
-import {FILES} from '../scripts/test-classification.mjs';
+import {fileURLToPath, pathToFileURL} from 'node:url';
 
-// AIR-995 regression: a test file run on its own must leave no `iptv-*` entry in its temporary directory after a passing run.
+// AIR-995 regression. (a) tests/tmp-scope.mjs, the preload behind `npm run test:one -- tests/x.mjs`; (b) the shared helpers that used to leave a directory behind.
 const here = path.dirname(fileURLToPath(import.meta.url));
-const scopeUrl = path.join(here, 'tmp-scope.mjs');
-
-// 1. Static rule: a test file that creates temporary directories imports tests/tmp-scope.mjs as its very first import.
-const offenders = [];
-for (const [file, entry] of Object.entries(FILES)) {
-  if (!['core', 'split', 'non-functional'].includes(entry.suite) || entry.parked) continue;
-  const full = path.join(here, file);
-  if (!fs.existsSync(full)) continue;
-  const source = fs.readFileSync(full, 'utf8');
-  if (!/mkdtemp|os\.tmpdir\(|\btmpdir\(\)/.test(source)) continue;
-  const first = source.split('\n').find(line => /^\s*import\b/.test(line));
-  if (!first || !/['"]\.\/tmp-scope\.mjs['"]/.test(first)) offenders.push(file);
-}
-assert.deepEqual(offenders, [], 'these test files create temporary directories without importing ./tmp-scope.mjs first: ' + offenders.join(', '));
-
-// 2. Dynamic: run a fixture in a child with a fresh empty TMPDIR and look at what is left.
+const repo = path.dirname(here);
+const scopeUrl = pathToFileURL(path.join(here, 'tmp-scope.mjs')).href;
 const sandbox = fs.mkdtempSync(path.join(os.tmpdir(), 'scope-fixture-'));
-function run(body, extraEnv = {}) {
+
+function childEnv(parent, extra = {}) {
+  const env = {...process.env, TMPDIR: parent, TMP: parent, TEMP: parent, ...extra};
+  delete env.IPTV_TEST_DIRECT_ROOT;
+  if (!('IPTV_TEST_RUN_ROOT' in extra)) delete env.IPTV_TEST_RUN_ROOT;
+  return env;
+}
+// mode 'import': the fixture imports tmp-scope itself; mode 'preload': it is loaded with `node --import`, as `npm run test:one` does.
+function run(body, {mode = 'import', env: extra = {}} = {}) {
   const parent = fs.mkdtempSync(path.join(sandbox, 'tmp-'));
   const script = path.join(sandbox, 'fixture-' + path.basename(parent) + '.mjs');
-  fs.writeFileSync(script, `import ${JSON.stringify(scopeUrl)};\nimport fs from 'node:fs';import os from 'node:os';import path from 'node:path';\n`
+  fs.writeFileSync(script, (mode === 'import' ? `import ${JSON.stringify(scopeUrl)};\n` : '')
+    + `import fs from 'node:fs';import os from 'node:os';import path from 'node:path';\n`
     + `const d=fs.mkdtempSync(path.join(os.tmpdir(),'iptv-leaky-'));fs.writeFileSync(path.join(d,'x.sqlite'),'data');\n${body}\n`);
-  const env = {...process.env, TMPDIR: parent, TMP: parent, TEMP: parent, ...extraEnv};
-  delete env.IPTV_TEST_DIRECT_ROOT;
-  if (!('IPTV_TEST_RUN_ROOT' in extraEnv)) delete env.IPTV_TEST_RUN_ROOT;
-  const result = spawnSync(process.execPath, [script], {env, encoding: 'utf8'});
+  const args = mode === 'preload' ? ['--import', scopeUrl, script] : [script];
+  const result = spawnSync(process.execPath, args, {env: childEnv(parent, extra), encoding: 'utf8'});
   return {result, left: fs.readdirSync(parent), parent};
 }
-{
-  const {result, left} = run('');
-  assert.equal(result.status, 0, result.stderr);
-  assert.deepEqual(left, [], 'a passing direct run leaves nothing');
+
+for (const mode of ['import', 'preload']) {
+  {
+    const {result, left} = run('', {mode});
+    assert.equal(result.status, 0, result.stderr);
+    assert.deepEqual(left, [], mode + ': a passing run leaves nothing');
+  }
+  {
+    const {result, left, parent} = run('process.exitCode = 3;', {mode});
+    assert.equal(result.status, 3);
+    assert.equal(left.length, 1, mode + ': a failing run keeps exactly its own root');
+    assert.match(left[0], /^iptv-direct-/);
+    assert.match(result.stderr, /temporary root kept/);
+    assert.ok(fs.readdirSync(path.join(parent, left[0])).some(name => name.startsWith('iptv-leaky-')));
+  }
+  {
+    const {result, left} = run('process.kill(process.pid, "SIGTERM"); await new Promise(r => setTimeout(r, 5000));', {mode});
+    assert.equal(result.signal, 'SIGTERM');
+    assert.deepEqual(left, [], mode + ': SIGTERM removes the root');
+  }
 }
 {
-  const {result, left, parent} = run('process.exitCode = 3;');
-  assert.equal(result.status, 3);
-  assert.equal(left.length, 1, 'a failing run keeps exactly its own root as evidence');
-  assert.match(left[0], /^iptv-direct-/);
-  assert.match(result.stderr, /temporary root kept/);
-  assert.ok(fs.readdirSync(path.join(parent, left[0])).some(name => name.startsWith('iptv-leaky-')));
-}
-{
-  const {result, left} = run('', {IPTV_TEST_RUN_ROOT: '/nonexistent-runner-root'});
+  const {result, left} = run('', {env: {IPTV_TEST_RUN_ROOT: '/nonexistent-runner-root'}});
   assert.equal(result.status, 0, result.stderr);
-  assert.equal(left.length, 1, 'under the runner the guard does nothing: the creator wrote straight into TMPDIR (the runner deletes that root)');
+  assert.equal(left.length, 1, 'under a runner root the guard does nothing (the runner deletes that root)');
   assert.match(left[0], /^iptv-leaky-/);
 }
+
+// (b) Shared helpers: after a passing use, nothing of theirs remains in TMPDIR. Run bare (no tmp-scope), from the repository root.
+const helpers = ['prediction-d1-flow-lib.mjs', 'on-hold-chain.mjs', 'prediction-p17e-bundle-lib.mjs'];
+for (const helper of helpers) {
+  const parent = fs.mkdtempSync(path.join(sandbox, 'helper-'));
+  const source = `import ${JSON.stringify(pathToFileURL(path.join(here, helper)).href)};`;
+  const result = spawnSync(process.execPath, ['--input-type=module', '-e', source], {cwd: repo, env: childEnv(parent), encoding: 'utf8'});
+  assert.equal(result.status, 0, helper + ': ' + result.stderr);
+  assert.deepEqual(fs.readdirSync(parent), [], helper + ' leaves nothing behind after a passing use');
+}
 {
-  const {result, left} = run('process.kill(process.pid, "SIGTERM"); await new Promise(r => setTimeout(r, 5000));');
-  assert.equal(result.signal, 'SIGTERM');
-  assert.deepEqual(left, [], 'a SIGTERM removes the root');
+  // The helper itself: removes only what it created, keeps it after a failure.
+  const parent = fs.mkdtempSync(path.join(sandbox, 'sd-'));
+  const url = JSON.stringify(pathToFileURL(path.join(here, 'scratch-dir.mjs')).href);
+  const make = exit => spawnSync(process.execPath, ['--input-type=module', '-e', `import {scratchDir} from ${url};import fs from 'node:fs';fs.writeFileSync(scratchDir('iptv-sd-')+'/f','x');process.exitCode=${exit};`], {env: childEnv(parent), encoding: 'utf8'});
+  fs.mkdirSync(path.join(parent, 'iptv-bystander'));
+  assert.equal(make(0).status, 0);
+  assert.deepEqual(fs.readdirSync(parent), ['iptv-bystander'], 'a pass removes its own directory and nothing else');
+  assert.equal(make(2).status, 2);
+  assert.equal(fs.readdirSync(parent).filter(n => n.startsWith('iptv-sd-')).length, 1, 'a failure keeps it');
 }
 console.log('tmp-scope-leak: ok');

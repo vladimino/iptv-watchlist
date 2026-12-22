@@ -1,5 +1,5 @@
-// AIR-995. Importing this module first gives a test file that is run on its own (`node tests/x.mjs`) a private temporary root, so the directories its
-// helpers and tools create through os.tmpdir() do not outlive a passing run.
+// AIR-995. Preload for a test file that is run on its own: `npm run test:one -- tests/x.mjs` (= `node --import ./tests/tmp-scope.mjs tests/x.mjs`). It gives the file a
+// private temporary root, so the directories its helpers and tools create through os.tmpdir() do not outlive a passing run (a plain import of this module works the same).
 //
 //  - Under the runner (scripts/run-tests.mjs sets IPTV_TEST_RUN_ROOT) this does nothing: the runner owns one `iptv-run-*` root per run and deletes it (AIR-583).
 //  - Otherwise it creates `iptv-direct-XXXXXX` in the OS temp directory (mode 0700) and points TMPDIR, TMP and TEMP at it (os.tmpdir() reads TMPDIR on every call,
