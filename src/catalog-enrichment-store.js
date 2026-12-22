@@ -600,7 +600,7 @@ export async function readPersonProgressAt(env,{now}){
  }
  return newest;
 }
-// ADR 0211 Addendum 1: the facts of a total stop, read only when needed. null = a unit of either lane was committed inside the window; else the number of Films with an unfinished, recorded failure (whatever its retry time;
+// ADR 0211 Addendum 1: the facts of a total stop, read only when needed. null = inside the window a Film unit was committed or a tick carries `personProgressAt` (not `personUnits`, which also counts failed and deferred attempts); else the number of Films with an unfinished, recorded failure (whatever its retry time;
 // owner-blocked, locked and disagreeing items excluded). One UNION ALL arm per partial index, named: left to itself the planner drives from the membership list instead.
 export const TOTAL_STOP_WINDOW_MS=24*3600000;
 export const totalStopSql=memberClause=>{
@@ -610,7 +610,7 @@ export const totalStopSql=memberClause=>{
 async function readTotalStop(handle,{now,memberClause,progressAt}){
  const from=new Date(now-TOTAL_STOP_WINDOW_MS).toISOString();
  if(progressAt!==null&&progressAt>=from)return null;
- const committed=await one(handle,"SELECT 1 AS found FROM catalog_enrichment_tick WHERE (COALESCE(json_extract(counts_json,'$.units'),0)>0 OR COALESCE(json_extract(counts_json,'$.personUnits'),0)>0) AND started_at>=? LIMIT 1",[from]);
+ const committed=await one(handle,"SELECT 1 AS found FROM catalog_enrichment_tick WHERE (COALESCE(json_extract(counts_json,'$.units'),0)>0 OR json_extract(counts_json,'$.personProgressAt') IS NOT NULL) AND started_at>=? LIMIT 1",[from]);
  if(committed)return null;
  return {films:Number((await one(handle,totalStopSql(memberClause)))?.films??0)};
 }

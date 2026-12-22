@@ -9,6 +9,8 @@ import * as P from '../src/domain/monitor-policy.js';
 import {dailyDue} from '../src/domain/orchestration-policy.js';
 import {readMonitorFacts,totalStopSql,justifiedFilms} from '../src/catalog-enrichment-store.js';
 import {drain} from '../src/catalog-enrichment-drain.js';
+import {writeRecordEvidence} from '../src/canonical-person-store.js';
+import {readPersonEnrichmentStatus} from '../src/person-enrichment-status.js';
 
 const MIN=60000,HOUR=3600000;
 const NOW=Date.parse('2026-11-26T12:00:00.000Z');
@@ -153,10 +155,12 @@ const base=(over={})=>({configured:true,control:{state:'active',generation:3},en
    +ids.map(id=>`INSERT INTO enrichment_signal (kind,subject,source,part,version,state,armed_at) VALUES ('admitted','tmdb:${id}','rated','',1,'pending','${T}');`).join(''));
   return {file,env:{DB:d1Standin(file)}};
  };
- const res=(status,body='')=>({status,ok:status<300,headers:{get:()=>null},text:async()=>body,body:null});
+ const res=(status,body='')=>({status,ok:status<300,headers:{get:()=>null},json:async()=>JSON.parse(body),text:async()=>body,body:null});
  const answer=(url,failing)=>{
-  url=String(url);const tmdb=url.startsWith('https://api.themoviedb.org/');const id=tmdb?Number(/movie\/(\d+)/.exec(url)[1]):null;
-  const status=failing(id);if(status)return res(status);
+  url=String(url);const tmdb=url.startsWith('https://api.themoviedb.org/');const id=tmdb?Number(/movie\/(\d+)/.exec(url)?.[1]??0):null;
+  const status=failing(id,url);if(status)return res(status);
+  const person=tmdb?Number(/person\/(\d+)/.exec(url)?.[1]??0):0;
+  if(person)return res(200,JSON.stringify({id:person,name:'N'+person,translations:{translations:[{iso_639_1:'ru',data:{name:'Имя'}}]},also_known_as:[],external_ids:{},profile_path:null}));
   return res(200,JSON.stringify(tmdb?{id,release_date:'1999-03-30',runtime:100,overview:'s',poster_path:'/p.jpg',genres:[{id:18,name:'G'}],credits:{cast:[],crew:[{id:id*10,name:'D',job:'Director'}]},translations:{translations:[{iso_639_1:'ru',iso_3166_1:'RU',data:{title:'T',overview:''}}]},images:{posters:[]}}:{results:{bindings:[]}}));
  };
  let runs=0;
@@ -174,11 +178,6 @@ const base=(over={})=>({configured:true,control:{state:'active',generation:3},en
     assert.equal(judged.issues[0].message,'Catalog Enrichment committed nothing in the last 24 h and 12 Film(s) have unfinished failed work','no age is claimed for any failure');
    }
   }
-  // Person commits are committed work: the newest tick holds only Person units
-  const newest="(SELECT tick_id FROM catalog_enrichment_tick ORDER BY started_at DESC LIMIT 1)";
-  sql(w.file,`UPDATE catalog_enrichment_tick SET counts_json=json_set(counts_json,'$.personUnits',500) WHERE tick_id=${newest}`);
-  assert.deepEqual(keys(await judge(w,72)),[],'Person commits: not a total stop');
-  sql(w.file,`UPDATE catalog_enrichment_tick SET counts_json=json_set(counts_json,'$.personUnits',0) WHERE tick_id=${newest}`);
   // a pause is silent, and a resume restarts the day
   sql(w.file,"UPDATE catalog_enrichment_control SET state='paused',generation=generation+1,revision=revision+1");
   assert.deepEqual(keys(await judge(w,72)),[],'paused is silent');
@@ -188,12 +187,46 @@ const base=(over={})=>({configured:true,control:{state:'active',generation:3},en
   assert.deepEqual(keys(await judge(w,125)),['catalog_enrichment_no_progress'],'a day after the resume with still nothing committed');
   assert.equal((await readMonitorFacts(w.env,{now:T0+125*HOUR+10*MIN})).totalStop.films,12);
  }
+ // ---- the Person lane beside failing Films, through the real drainer and production writer: only settled Person work is committed work ----
+ async function personCases(){
+  for(const persons of [1,30]){
+   const w=world(films(12));
+   sql(w.file,`INSERT INTO catalog_enrichment_scope (scope,activated,enabled,revision,updated_at) VALUES ('person',1,1,1,'${T}')`);
+   const add=async(n,at)=>{const id='person:tmdb_actor/'+n;sql(w.file,`INSERT INTO person (id,role_id,contract_version,updated_at) VALUES ('${id}','tmdb_actor/${n}',1,'${at}')`);
+    await writeRecordEvidence(w.env,{at,personId:id,expectedRevision:0,records:[{recordId:id,source:'tmdb',externalIds:[{scheme:'tmdb_person',value:String(n),trusted:true,source:'tmdb',obtained:'credit',observedAt:at}],aliases:[{value:'N'+n,source:'tmdb',type:'credit',observedAt:at}],credits:[]}]});};
+   for(let i=0;i<persons;i++)await add(500+i,T);
+   const personStatus=async h=>{const at=T0+h*HOUR+10*MIN,lane=await readMonitorFacts(w.env,{now:at});
+    const status=await readPersonEnrichmentStatus(w.env,{now:at,sharedLane:lane,tickProgressAt:typeof lane.personProgressAt==='string'?lane.personProgressAt:null});
+    return {progressAt:lane.personProgressAt,status,alerts:keys(P.evaluatePersonEnrichment(status,at))};};
+   const seen={};
+   for(let h=0;h<=48;h++){
+    await hour(w,h,()=>503);
+    if(![2,26,48].includes(h))continue;
+    const person=await personStatus(h);seen[h]=[person.status.state,person.status.reasonCode,person.alerts];
+    assert.equal(person.progressAt,null,persons+' Person(s), every lookup failing: no progress time at '+h+' h');
+    assert.deepEqual(keys(await judge(w,h)),h<24?[]:['catalog_enrichment_no_progress'],persons+' failing Person(s) do not hide the total stop at '+h+' h');
+   }
+   // what the Person stream shows instead: plain pending work while it is young, then unconfirmed progress (a retry is due) or failing (every retry lies ahead). Never `progressing`, `stale` from a fresh clock, or idle
+   assert.deepEqual(seen[2],['bootstrapping','work_pending',[]]);
+   for(const h of [26,48])assert.ok(['unknown|progress_unread|person_enrichment_unreadable','failing|retry_backoff|person_enrichment_failing'].includes(seen[h].flat().join('|')),persons+' at '+h+' h: '+seen[h].flat().join('|'));
+   // the failed and waiting attempts were still counted and published as before
+   assert.ok(rows(w.file,"SELECT SUM(json_extract(counts_json,'$.personCommitted')) n,SUM(json_extract(counts_json,'$.personFailed')) f,SUM(json_extract(counts_json,'$.personUnits')) u FROM catalog_enrichment_tick").every(row=>row.n>0&&row.f>0&&row.u>0));
+   // one Person whose lookups succeed is settled work: silent for the window, then an alert again
+   await add(900,new Date(T0+49*HOUR).toISOString());
+   for(let h=49;h<=50;h++)await hour(w,h,(id,url)=>url.includes('/person/900')?null:503);
+   assert.ok((await personStatus(50)).progressAt,'the settled Person dates the clock');
+   assert.deepEqual(keys(await judge(w,50)),[],'settled Person work: not a total stop');
+   for(let h=51;h<=76;h++)await hour(w,h,()=>503);
+   assert.deepEqual(keys(await judge(w,76)),['catalog_enrichment_no_progress']);
+  }
+ }
  // the Films bound: one stubborn item (or nine) on an idle catalogue is silent, ten are a stop
  for(const [n,expected] of [[1,[]],[9,[]],[10,['catalog_enrichment_no_progress']]]){
   const w=world(films(n));
   for(let h=0;h<=30;h++)await hour(w,h,()=>503);
   assert.deepEqual(keys(await judge(w,30)),expected,n+' failing Film(s)');
  }
+ await personCases();
  // the failed-work SELECT reads the two partial indexes, never the whole state table
  for(const universal of [false,true]){
   const plan=sqliteSync([migrated()],{input:'EXPLAIN QUERY PLAN '+totalStopSql(' AND '+justifiedFilms(universal))+';',encoding:'utf8'}).stdout;

@@ -122,7 +122,7 @@ export async function stepAi(env,{persons,deps,generation,leaseId,now,model=DEFA
   const requestId=await causeDigest({unitKey,inputDigest:entry.digest,planEpoch:person.planEpoch,aiRevision:person.aiRevision,status:outcome.status,reason:outcome.reason});
   const result=await deps.commit(env,{personId:person.personId,unitKey,requestId,at:now,source:'ai',guards:{generation,leaseId,planEpoch:person.planEpoch,parentEpoch:person.parentEpoch,personRevision:person.revision,aiRevision:person.aiRevision},effect:null,
    outcomeStatement:aiOutcomeStatement({personId:person.personId,parentEpoch:person.parentEpoch,planEpoch:person.planEpoch,outcome,generation,leaseId,now,cohort:person.cohort,expectedRevision:person.aiRevision,personRevision:person.revision})});
-  return {id:person.personId,outcome:outcome.reason,status:checked(result)};
+  return {id:person.personId,outcome:outcome.reason,state:outcome.status,status:checked(result)};
  };
  for(const base of persons){
   const row=await readAiState(env,base.personId);
@@ -152,7 +152,7 @@ export async function stepAi(env,{persons,deps,generation,leaseId,now,model=DEFA
   const result=await deps.commit(env,{personId:entry.person.personId,unitKey,requestId,at:now,source:'ai',guards:{generation,leaseId,planEpoch:entry.person.planEpoch,parentEpoch:entry.person.parentEpoch,personRevision:entry.person.revision,aiRevision:entry.person.aiRevision},
    effect:{display:names.display,variants:names.variants,original:entry.person.original,conflicts:[],proof:{source:'ai',model,promptVersion:PROMPT_VERSION,inputDigest:entry.digest,confidence:accepted.confidence,quality:accepted.quality},sourceVersion:entry.digest},
    outcomeStatement:aiOutcomeStatement({personId:entry.person.personId,parentEpoch:entry.person.parentEpoch,planEpoch:entry.person.planEpoch,outcome,generation,leaseId,now,cohort:entry.person.cohort,expectedRevision:entry.person.aiRevision,personRevision:entry.person.revision})});
-  results.push({id:accepted.id,status:checked(result)});
+  results.push({id:accepted.id,state:outcome.status,status:checked(result)});
  }
  for(const rejected of batch.rejected){
   const entry=byId.get(rejected.id);

@@ -13,6 +13,9 @@ export function initPersonTick(counts){
  for(const key of PERSON_TICK_KEYS)if(counts[key]===undefined)counts[key]=0;
  return counts;
 }
+// `personProgressAt` dates only work a source answered for: the row ended `complete` or `complete_with_gaps` (an applied effect always does). `due` (a failure or a cooldown wait) and `deferred_repair` settled
+// nothing, and `not_applicable` closes a row without asking anybody (no proven key, Person gone, no need for the model), so a lane whose every lookup fails never shows progress. The counters above are not affected.
+const SETTLED=new Set(['complete','complete_with_gaps']);
 const stamp=(counts,at)=>{if(typeof at==='string'&&(counts.personProgressAt===undefined||at>counts.personProgressAt))counts.personProgressAt=at;};
 
 // One TMDB/Wikidata name or portrait unit: `result` is stepWork's answer, `work` the picked unit, `at` the instant the unit was committed at.
@@ -22,8 +25,8 @@ export function tallyPersonUnit(counts,{work,result,at}){
  const effectApplied=result.status==='applied';
  if(!effectApplied&&result.recorded!==true)return; // guarded_out, noop (replay) or a refused guard: nothing committed by this call
  counts.personCommitted++;
- stamp(counts,at);
  const outcome=result.outcome||{};
+ if(SETTLED.has(outcome.status))stamp(counts,at);
  if(effectApplied&&outcome.reason==='written'){if(work?.part==='portrait')counts.personPortraitsWritten++;else counts.personNamesWritten++;}
  if(outcome.status==='deferred_repair'||outcome.noFailure===true)counts.personDeferred++;
  else if(outcome.status==='due'&&outcome.failureClass)counts.personFailed++;
@@ -36,5 +39,6 @@ export function tallyPersonAi(counts,{ran,at}){
  if(!applied)return;
  counts.personCommitted+=applied;
  counts.personNamesWritten+=Array.isArray(ran.written)?ran.written.length:0;
- stamp(counts,at);
+ // `applied` says the outcome row moved, also for a `due` retry: the item's `state` says whether it settled
+ if(ran.results.some(item=>item.status==='applied'&&SETTLED.has(item.state)))stamp(counts,at);
 }
