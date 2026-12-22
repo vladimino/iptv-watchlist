@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-831 / ADR 0241 slice S3c (DORMANT): the typed refusal writer (src/identity-evidence-refusal.js) and reader (`readRefusalState`) of the `lookup_answer` family, on the REAL migration chain through 0061 (a sqlite D1 stand-in),
 // the real fenced canonical batch, the real receipts and operation-key protocol, the AIR-624 reduction and S2's plan. Offline: no Worker, network, R2 or production, and nothing here calls the module from a live path.
 // Covered: the key (one normalizer, v1 keys frozen, every key input), explicit policy refusal vs rejected transient answers, exact replay (keep-first), changed digest / rule version / epoch / route, same-rule supersession only,

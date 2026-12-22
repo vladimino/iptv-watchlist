@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-720 P4: the guarded write-admission commands of the switch operator (close, abort-open, resume-open), offline, over the real admission carrier and the real library through the operator's own composition.
 // Raw UPDATEs of the admission row are not the way a window runs; every transition here goes through the pinned, gated, read-back command. No credential is real, no production request is made.
 import assert from 'node:assert/strict';

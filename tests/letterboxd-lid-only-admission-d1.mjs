@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-672 / ADR 0217 (Accepted) delivery step 3, tests 1, 2, 4, 4b, 5b, 5c, 6, 7, 8, 13 and 16: the `lid_only` kind of the D1 admission coordinator, on the real migrations (a sqlite D1 stand-in), the real canonical writer,
 // receipts and operation-key protocol. Synthetic proofs only; no Worker, network, R2 or production. DORMANT: H1 stays disabled, nothing calls the coordinator from a live path.
 import assert from 'node:assert/strict';

@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-816 (ADR 0244 node D8a live switch): overlay of canonical film_metadata.poster onto Finds, programme,
 // Watchlist and the Film page. Real migration chain, injected readCanonicalPosters. No production D1/R2, no TMDB.
 import assert from 'node:assert/strict';

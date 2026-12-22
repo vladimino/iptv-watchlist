@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-922 (ADR 0245 node P8, gap G1): offline proof of the LEASE-FREE historical import writer of the dormant P2 repository (src/film-prediction-repository.js: planHistoricalImport, importHistorical,
 // composeImportPlans) on the REAL migration chain (0064 relational Predictions, 0068 migration control) through the sqlite D1 stand-in whose batch is one transaction. The input is what the real P4 comparator
 // produces from explicit real-schema holder fixtures (the shapes the future loader G3 supplies). No production, no R2, no network, no model, no clock, no lease, no generated_with basis.

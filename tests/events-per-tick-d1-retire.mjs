@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-928: the D1 retirement operator's orchestration over a stub adapter (the batch itself, its rollback and its reconcile are proven in events-per-tick-retirement.mjs). Offline.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // The discovery schema operator (ADR 0085, ADR 0162): status, the schema apply, and the refusal of the retired cutover commands. Counts below are fixtures. Nothing here calls Cloudflare.
 import assert from 'node:assert/strict';
 import {spawnSync} from 'node:child_process';

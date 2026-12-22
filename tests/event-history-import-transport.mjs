@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-793: the ACTUAL D1 transport of the import, per inventory class, and the disposition of the legacy removal-link obligations. Offline scratch sqlite behind the D1 stand-in that
 // refuses more than 100 bound parameters per statement (the provider limit, ADR 0240 decision 7); nothing here touches production.
 import assert from 'node:assert/strict';

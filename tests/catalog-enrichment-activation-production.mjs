@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-607 (C2): the thin production operator of the rated-scope activation (scripts/catalog-enrichment-activation-production.mjs). Offline only: a sqlite D1 stand-in over the real migration chain, and for the production
 // composition a mocked D1 REST fetch over a sqlite file (the strict adapter, the rendered atomic batches, response loss). No production database, no network, no credential.
 import assert from 'node:assert/strict';

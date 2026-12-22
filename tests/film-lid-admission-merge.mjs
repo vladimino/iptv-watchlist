@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-674 / ADR 0217 (Accepted) delivery step 5, decision 5c, test 12: `mergeFilms` moves the immutable `film_lid_admission` row to the survivor. Real migrations on a sqlite D1 stand-in, real admissions
 // (the lid-only coordinator), the real canonical writer. Synthetic proofs only; no Worker, network, R2 or production. DORMANT: no live caller of mergeFilms exists.
 import assert from 'node:assert/strict';

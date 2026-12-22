@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-759 (ADR 0236 card S8, decision 11 step 5; ADR 0242, ADR 0249): the offline shadow/parity harness for the Canonical Person writers and readers.
 // Offline scratch sqlite only: no Cloudflare, TMDB, model or production read/write. The world is built through the REAL S4 writers (mutatePerson/mutateFilm of
 // src/canonical-mutations.js, which append the shadow of src/canonical-person-shadow.js in the same batch), reconciled with the REAL S3 plan and dormant membership

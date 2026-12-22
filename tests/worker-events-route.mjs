@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-720 / ADR 0240 decision 8: the REAL Worker code (loadWorker) routes every legacy journal write and the EPG / watchlist flushes by the ONE Events authority marker (real migrations
 // and the real src/event-authority.js on scratch sqlite). The run-record adapter is recorded, not re-proved (tests/run-record-event-visibility-d1.mjs proves it against the real publisher).
 import assert from 'node:assert/strict';

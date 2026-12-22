@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // Numbered schema package for the three staged P8 carriers (AIR-926). The owner assigned 0084, 0085 and 0086 on 20 Dec 2026.
 // Assignment is not an apply GO. Offline scratch sqlite only.
 import assert from 'node:assert/strict';

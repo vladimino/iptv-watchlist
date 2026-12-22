@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-809 (ADR 0243 S5a): the DARK Film search reader (src/film-search-reader.js) on the REAL migrations 0001..0060 and the REAL S1/S2 modules, offline scratch sqlite only.
 // Nothing here touches production, R2, TMDB, a route or a flag. The identity read, the title resolver and the authority gate are injected stand-ins (the reader owns none of them);
 // one block wires the real defaults over an opened Film/Person marker. Offline evidence is NOT a D1 performance claim: it proves order, completeness, the plans on the real schema

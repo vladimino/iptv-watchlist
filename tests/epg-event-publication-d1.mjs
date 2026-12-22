@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-359: the same contract on the sealed D1 publication path. The first scan of a run is interrupted before the staging
 // completes (no pointer move, no event), a retry rescans, stages, seals in bounded steps and publishes; the EPG event then
 // describes that published report once, and a removal event keeps the key its hand-over references. Local sqlite stand-ins only.

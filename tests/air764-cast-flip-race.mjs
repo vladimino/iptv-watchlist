@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-764 (cast A/B review, P1.2): what an actual reader call serves when the authority marker moves between the opening proof of catalogEmbeddedCast and its credit
 // selection. Offline: scratch sqlite behind the D1 stand-in; the flip runs inside the stand-in's batch hook, before the credit statements execute, exactly where a concurrent
 // writer would land. The contract: any move of mode or generation after the opening proof refuses with canonical_read_unavailable (the closing CAST_SQL fence, and with the

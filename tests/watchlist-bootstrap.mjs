@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-571 holdpoint (c): the Watchlist bootstrap import (src/watchlist-bootstrap.js) and its owner operator (scripts/watchlist-bootstrap-production.mjs).
 // Offline only: the sqlite D1 stand-in over the whole migration chain. No production database is opened.
 import fs from 'node:fs';import os from 'node:os';import path from 'node:path';import assert from 'node:assert/strict';

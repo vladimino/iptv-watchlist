@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-797 / AIR-715: Events publication writers and removal settlement (the merged GET reader is retired). Offline sqlite and an in-memory bucket. No production read.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

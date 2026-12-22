@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-951 (ADR 0260, Accepted, option B; DORMANT): the Letterboxd resource-class cooldown. Offline: the real migration chain plus the staged unnumbered package on a scratch sqlite D1 stand-in, injected fetch, no network.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

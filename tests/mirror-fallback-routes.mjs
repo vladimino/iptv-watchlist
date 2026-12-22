@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-541 (ADR 0177): the production bundle against an instrumented sqlite D1 and R2, with D1 failures injected at each stage. Only a typed TEMPORARY failure is answered
 // from the mirrors, read-only and labelled; structural refusals, a fence and authoritative absence keep their status; a healthy D1 never reads a mirror; every write is
 // refused for a degraded origin and no GET/HEAD writes. Local stand-ins only; nothing calls Cloudflare, TMDB or production.

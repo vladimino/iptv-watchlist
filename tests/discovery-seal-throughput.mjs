@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-420: the ledger seal pays for D1 round trips, not for SQL. This file measures the round trips of a seal of production size on
 // the sqlite stand-in and checks that packing the batch changed none of the guarantees of ADR 0092: the cursor and the rows agree
 // after a crash, an unknown outcome, a stale carried fence, a foreign lease holder and a replay; nothing is lost and nothing is

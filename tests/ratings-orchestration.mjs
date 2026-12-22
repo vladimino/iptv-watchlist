@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-347 / ADR 0089: the Cloudflare executor of the daily ratings run. The pure policy (Madrid day key, DST, failure classes,
 // budget, health); the owner's mode switch and the external writer's gate; a whole run
 // without any Workflow (retired): the refusal to enter `cloudflare`, the drain without a binding; the

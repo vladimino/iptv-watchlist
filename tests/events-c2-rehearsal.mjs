@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-720 / ADR 0240 decision 8: the OFFLINE end-to-end rehearsal of the Events C2 window (H0-H2). Over the REAL migrations, the REAL history importer, the REAL shared publisher,
 // the REAL authority marker and the REAL D1 reader, against an in-memory stand-in for the read-only R2 listing. Scratch sqlite only: it touches no R2, no production database and no flag.
 // It proves the order of the window (baseline -> verification -> final pass under quiescence -> parity -> ONE marker switch -> D1-only reader -> live publication) and its negative cases.

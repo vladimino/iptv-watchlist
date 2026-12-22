@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-588 (C, ADR 0205): the compact ready envelope of a real synchronous batch_start (`answer: envelope`) over the SAME stored manifest and parts. Offline: the real Worker and MCP
 // over a sqlite D1 stand-in and an in-memory R2. No production call, no Scheduled Task, no model.
 import assert from 'node:assert/strict';

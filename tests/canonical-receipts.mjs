@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-374 P2c: the durable canonical write receipt (migrations/0019_canonical_write_receipt.sql, src/canonical-receipts.js), dormant. sqlite3-CLI D1 stand-in only: no Worker, R2, D1 or
 // Cloudflare access. Covered: the migration on top of the full chain (and its refusal on a partial one), the marker triggers (a receipt is writable only at d1/open; the table stays empty at r2,
 // prepared and held), the state machine in SQL, the record-pending-commit-mark protocol over the existing fenced writers, retry bound and backoff, an unknown outcome settled by readback both

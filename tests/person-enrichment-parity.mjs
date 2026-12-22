@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-981 U5: PARITY of the two lane adaptations of the Person status model. The Monitor path (`readMonitorFacts` lane + `lane.personProgressAt`, as src/monitor.js `personEnrichmentFacts`) and the footer path
 // (`readPersonStatusInputs`, as src/enrichment.js `footerPersonView`) are run on the SAME migrated sqlite world through `readPersonEnrichmentStatus` and must give identical model output (the `at` clocks excluded; the
 // lane clocks in `sharedLane` excluded for disabled/not_activated, where the footer short-circuits on the scope row without the lane reads). Also proves that short-circuit reads fewer statements. No network, no production.

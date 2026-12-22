@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-928: the exact R2 cleanup tool over an in-memory bucket. Offline; no network, no credentials.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

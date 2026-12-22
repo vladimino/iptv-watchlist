@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-570 + AIR-569 integration, OFFLINE: the Letterboxd Sync control plane and Watchlist phase run against the REAL Watchlist authority repository (src/watchlist-d1.js)
 // on the sqlite D1 stand-in with the whole migration chain (0031 and 0032). Proves the contract the cutover will rely on: publication and no-op through the repository, the
 // Workflow mode-epoch guard inside the repository batches, the causal effects drained in version order before a new scan, an unknown outcome never replayed, and a 1-for-1

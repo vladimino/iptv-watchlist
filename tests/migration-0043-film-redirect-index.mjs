@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-647: migration 0043 (one additive lookup index film_redirect_by_target on film_redirect(to_film_id)). Offline only: scratch sqlite databases built from the
 // real chain; nothing is applied anywhere.
 //  - the chain 41 -> 42 -> 43, and the refusals (wrong predecessor, inconsistent 42, a missing singleton, a second apply, a same-named object of any shape);

@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-794 (ADR 0240 decision 8, H1): the ACTUAL numbered migration migrations/0070_event_history_import.sql
 // (predecessor v69 — 0069, AIR-850, applied first; number assigned in the shared schema queue and
 // re-verified before admission). The AIR-793 staged carrier moved into this file: its structural

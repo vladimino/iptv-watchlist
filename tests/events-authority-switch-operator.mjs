@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-720 H-4: the dormant switch operator (scripts/events-authority-switch-production.mjs) over the REAL import driver's readiness result, the real admission carrier and the real library, through the production
 // composition (strict D1 REST binding over a scratch sqlite stand-in). No credential is real, no production request is made.
 import assert from 'node:assert/strict';

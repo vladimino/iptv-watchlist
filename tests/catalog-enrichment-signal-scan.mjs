@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // P1 503 incident (2026-12-21): after the Person scope activation ~200k pending `person_admitted` signals sat at the head of
 // `enrichment_signal_by_state (state, armed_at)`. Every Film-lane selection (kind 'present' / 'admitted' / the Film kinds) walked
 // that whole pending set (~205k rows_read per call, ~1000 calls an hour), D1 reported d1_overloaded and the Finds/view/available

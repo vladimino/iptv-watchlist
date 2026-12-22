@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-881 (review of PR 1387, P1.2): a metered, paged-path chunk that fails during preflight AFTER a replay that wrote slots. Real `resolveDiscoveryChunk` over a D1 stand-in behind the Workflow's real `meteredEnv`;
 // the failure is injected on the whole-catalog statement with documented D1 wording. Asserts exact, nonzero counters per phase and per preflight operation (prepares, executed requests and batch calls kept apart),
 // the fixed-vocabulary log line, a separate checkpoint-style failure that carries no phase, and that no raw error or SQL text reaches the log. Stand-in migrated through 0011; counts only, no wall clock.

@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-374 P3a: mutation check of the dormant EPG producer layer (src/canonical-epg-producer.js) and the route helper of src/canonical-producer-adapters.js, in the pattern of tests/canonical-film-writers-mutation.mjs. Each mutant is a copy of the whole src/ directory with ONE
 // rule removed or inverted in ONE file; tests/canonical-epg-producer.mjs, pointed at the copy through EPG_SRC, must FAIL on it. A surviving mutant is a rule no test depends on; a mutant
 // that does not load is BROKEN. The copies live OUTSIDE the repository tree (a temporary directory, removed afterwards), so one can never be committed. Four at a time, one shared template database.

@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-374 P2a / ADR 0120: mutation check of the canonical Film writers. Each mutant is a copy of src/canonical-film-writers.js with ONE safety rule removed or
 // inverted; tests/canonical-film-writers.mjs, pointed at the mutant through FILM_WRITERS_SOURCE, must FAIL on it. A surviving mutant is a rule no test depends on.
 // Mutants are written OUTSIDE the repository tree (a temporary directory, removed afterwards), with the relative imports turned into absolute file URLs.

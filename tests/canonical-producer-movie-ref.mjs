@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-671 / ADR 0217 decision 8d (test 11), at the SOURCE boundary. A typed movie reference of a source (`tmdb_<n>`, `tmdb:<n>`) is an external claim, resolved to the Film that holds the movie id today, with the exact owner proof
 // asserted inside the fenced batch of every write to that Film. An explicit canonical Film id (`film:...`) is a permanent entity key and is never reinterpreted. sqlite3-CLI D1 stand-in; no Worker, R2, TMDB or production access.
 // What is NOT exercised here, and is not claimed: the future TMDB attach (AIR-675). A Film that already holds a trusted `tmdb` claim is a clearly labelled FIXTURE of the state the attach will produce (a LID-minted Film

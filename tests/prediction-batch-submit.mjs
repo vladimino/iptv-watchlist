@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // Batch runner v2, `batch_submit` (ADR 0122). One call settles 1 to 10 films of a run's manifest on the real Worker code, with the prediction domain in D1 mode as production runs it,
 // over a sqlite D1 stand-in and an in-memory R2. Nothing here calls a model, TMDB, Cloudflare or production, and no Scheduled Task exists.
 import assert from 'node:assert/strict';

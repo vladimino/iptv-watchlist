@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-808 S3.5 (ADR 0243): the admission writers maintain the derived Film search index in their OWN fenced batch. Offline: the real migrations through 0067 on the sqlite3-CLI D1 stand-in,
 // index maintenance unconditional once the 0060 tables are present (AIR-877 stage 1), no Worker, network, R2 or production.
 // Covered: the unified admission mint and attach (the index unit stands before the revision bump and BOTH receipt tails stay after it), the original-title COALESCE that keeps a stored non-null title

@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-827 / ADR 0241 slice S5b (DORMANT): the Diary bridge LID-first adoption adapter (src/letterboxd-diary-admission.js). OFFLINE: the
 // transport and the shared cooldown are in-process fakes; no request leaves this process, the REAL page parser reads REAL sanitized Letterboxd
 // markup (tests/fixtures/air-678-letterboxd-real-markup) and invented variants of it, and the integration cases run the adapter as the `acquire`

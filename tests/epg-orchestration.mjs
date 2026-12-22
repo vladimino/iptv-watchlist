@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-348 / ADR 0100: the Cloudflare executor of the daily EPG publication. The migration; the pure schedule (17:00 Madrid, DST);
 // the owner's mode switch and the external writer's gate; `ensure` under duplicate firings and uncertain creates; a whole run
 // through the Workflow loop with an injected clock, a scripted pipeline and a stand-in Workflow binding; the classified failures

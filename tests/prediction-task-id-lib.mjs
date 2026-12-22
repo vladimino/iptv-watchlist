@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // ADR 0195 (AIR-573): helpers of the tests that drive the real Worker as a standing Prediction Task. The MCP boundary requires the Task label `taskId` on a real scheduled start and on every run-scoped call;
 // the tests of other behaviour add it here instead of repeating it at every call site. The ownership semantics themselves are tested in prediction-task-id.mjs, which does not use these helpers.
 import {sql} from './prediction-d1-flow-lib.mjs';

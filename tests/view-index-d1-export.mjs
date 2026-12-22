@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // ADR 0183: the D1-derived view index input of the operator tools (scripts/view-index-d1-export.mjs and --view-index-d1). SQLite D1 stand-in, no network, no production.
 import fs from 'node:fs';
 import os from 'node:os';

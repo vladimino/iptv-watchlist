@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-899: offline proof of the R2 operator package (scripts/film-search-r2-harness.mjs).
 // Covers P1.1a–P1.3a plus residual P1.1b/P1.2b: adapter-injected runShadowLifecycle, CLI `run`,
 // sticky STOP latch (serial critical section + Promise.all one-send), distinctFilmPostings label,

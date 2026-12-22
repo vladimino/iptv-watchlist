@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-796 (ADR 0240 decision 8, H2 steps 6 and 10): the ONE Events authority marker and its routing contract (src/event-authority.js) on the REAL migrations, offline scratch sqlite only.
 // Fixtures: legacy parity (absent marker and explicit r2), invalid / unavailable fail closed, the stale authority at commit, a missing marker at the current schema, a read-only database,
 // archive hidden before the switch, every path kind (admission, replay, lifecycle mutation, direct) behind the same gate, and no dual writes across the switch.

@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-374 M2 (ADR 0128 staged plan): the offline, read-only dry-run harness of the EPG producer plan (scripts/epg-producer-dry-run.mjs) on the sqlite3-CLI D1 stand-in. Covered: the counts (changed, no-op, absent, refused by code) agree
 // with what the real apply path does on a COPY of the same database, nothing is ever written (the database file is byte-identical, every write statement class is refused by the guard), the output holds counts and timings only, the
 // timing and fingerprint figures come from the injected clock, and the harness imports no apply function or writer. No Worker, R2, D1 or Cloudflare access.

@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-480 stage 2 (ADR 0142 decisions 4 and 5): the conditional per-slot insert and the atomic removal with the decision.
 // Local sqlite stand-ins only. Nothing here calls Cloudflare, TMDB or production D1.
 import assert from 'node:assert/strict';

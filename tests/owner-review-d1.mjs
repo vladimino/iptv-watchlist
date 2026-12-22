@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // ADR 0081, ADR 0162. Owner reviews are served only while the marker says mode d1; any other
 // marker, a missing binding or missing tables is refused, and only the explicit local stand-in
 // keeps the R2 object. The marker is set directly here (the import, activate and revert tooling is

@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // ADR 0256 slice S7: a verified eligible TMDB movie admits through the existing unified commit, and the Letterboxd id stays unknown until a Letterboxd-first proof attaches it.
 // Real migrations, receipts and the fenced batch. Offline: no Worker, network, R2 or production. The live Discovery call site is covered here together with the historical mutateFilm unit.
 import assert from 'node:assert/strict';

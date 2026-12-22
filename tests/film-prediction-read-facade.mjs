@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-887 (ADR 0245 node P17): offline proof of the DORMANT film.id read facade (src/film-prediction-read-facade.js) with authority routing.
 // Real migration chain (0064 relational tables) through the sqlite D1 stand-in for the relational branch; a spy adapter for the legacy branch.
 import assert from 'node:assert/strict';

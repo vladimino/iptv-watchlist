@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-878 S5b W2 smoke: the wiring (scripts/film-search-w2-adapter.mjs) over the existing sqlite
 // D1 stand-in behind a fake provider transport — representative setup through one batch request,
 // one writer-shaped atomic batch (alias + term/sort replacement) in a single provider request,

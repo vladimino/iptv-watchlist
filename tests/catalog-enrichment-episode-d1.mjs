@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-737 slice (b) / ADR 0247 (Accepted): the Catalog Enrichment episode as a D1 domain entity. Offline: the REAL migrations (through 0068) on scratch sqlite, the REAL shared publisher, the REAL Events authority marker,
 // the REAL acquireLease / reportTick / seal / delivery / reconcile. INERT: nothing here activates admission in production; `openAdmission` is called by the test only.
 // AIR-804 keep: owed warning/error/final is the episode delivered-mark columns, not absence of `event_record`.

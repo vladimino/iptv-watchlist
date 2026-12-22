@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-720 E1.2: the v81 window of the existing migration operator (0082, the Events write-admission carrier). Offline scratch sqlite. No production apply. The Product Owner assigned the number 0082 on 16 Dec 2026.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

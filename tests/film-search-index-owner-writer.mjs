@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-808 S3.6 (ADR 0243 decision 3): the owner apply, revoke and conflict path (src/owner-review-d1.js commit) maintains the derived Film search index in its OWN atomic batch, on the sqlite3-CLI D1 stand-in
 // over the real migration chain. No Worker, R2, TMDB or production access (the mirror bucket is the in-memory one). Index maintenance is unconditional once the 0060 tables are present (AIR-877 stage 1); the absent and partial schema
 // states are proved in tests/film-search-index-schema-states.mjs.

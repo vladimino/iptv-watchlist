@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-630: a published generation with a derived index and one recovery intent, and a paused start
 // that keeps its lease. A thrown storage error is a different path (it releases the lease) and is not this replay.
 // Local sqlite only. It does not reproduce the production memory limit.

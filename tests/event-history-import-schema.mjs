@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-793 / AIR-794 (ADR 0240 decision 8, H1): the numbered Events history import manifest (migrations/0070_event_history_import.sql, predecessor v69; the AIR-793 staged carrier moved into it verbatim). Offline scratch sqlite only: refusals, an additive and inert apply on the real v69 predecessor chain, the constraints and triggers of the four tables, and that the guards of 0059 and the authority marker of 0062 are untouched.
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';

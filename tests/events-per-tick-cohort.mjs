@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-928: the pure per-tick classifier (src/events-per-tick-cohort.js) and the READ-ONLY inventory tool (scripts/events-per-tick-inventory.mjs). Offline: a temporary directory and a fake R2 client.
 // The per-tick fixtures are the frozen HISTORICAL bodies of tests/events-per-tick-historical-fixtures.mjs (produced by the pre-retirement writer, revision 1a9a710^; the runtime writer is gone, ADR 0254), so the classifier is held to what production actually wrote.
 import assert from 'node:assert/strict';

@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-374 M2b: the READER of the copy plan (scripts/epg-producer-m2b-reader.mjs) against a FAKE connector over the sqlite3-CLI D1 stand-in. No Worker, R2, D1, Cloudflare or network access: the fake answers with D1-shaped envelopes (`{success, result:[{success, results, meta}]}`).
 // Covered: the assembled file passes verifyResults and loadCopy and gives the copy of the existing round trip; ONE statement per request in the printed order, every statement read-only; every stop rule fires on the offending response and sends NO further request
 // (the calls are counted); the plan is refused before any request; the text of the reader runs as the body of an `execute` call and is self-contained. READER_MODULE points the file at a mutant copy; the mutation runner (tests/epg-producer-m2b-reader-mutation.mjs)

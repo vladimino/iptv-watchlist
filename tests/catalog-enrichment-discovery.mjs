@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-684 (C3c-D): the Discovery scope of the Catalog Enrichment Producer through the REAL writers on the real migrated schema (local sqlite stand-ins; no network, nothing applied anywhere).
 //  A. `replaceCatalog`: the resolver publication declares `context.admission` and its commit settles the staged signals; an import (no admission), a mismatched run and a stale origin never promote; a retry settles by identity.
 //  B. `upsertAdmissions` (the steady path): nothing before the first activation, one signal after, a TV row never, a repeat upsert none; the causal wake runs after the commit and never inside it.

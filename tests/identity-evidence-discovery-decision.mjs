@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-617 / ADR 0215 (Accepted), card E2a: the DORMANT `discovery_decision` identity evidence writer, proved on the actual caller paths of the Discovery decision write
 // (`writeDecisionDelta`, the chunk path, and `routeWrite('epg/discovery-resolution.json')` = `writeDecisions`, the document path), against local sqlite stand-ins.
 // Nothing here calls Cloudflare, TMDB or production D1; nothing applies a migration to production or flips a flag.

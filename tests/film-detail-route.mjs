@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-879 (ADR 0243 decisions 5, 7, 8 and 10, slice S6): the DARK canonical Film detail route contract — one pure segment
 // classification over the existing typed grammar, the ADR status tables for the HTML document and its API twin, and the
 // verdict/display shape over the existing typed identity read and canonical title responsibility. Synthetic fixtures only, on

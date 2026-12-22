@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-830 / ADR 0241 slice S3b: migration 0061 (the typed refusal family of the identity evidence ledger, inert). Offline only: the REAL migration chain on a scratch sqlite
 // database (the predecessor is the chain up to 0060), never D1, TMDB or production. No test-only schema: every row is written through the real triggers of 0041/0042 and the
 // migration file itself is the object under test.

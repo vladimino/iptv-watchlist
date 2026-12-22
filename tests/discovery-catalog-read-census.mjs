@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-579: census of the whole-catalog reads of `discovery_admission` (the statement `... WHERE state='current' ORDER BY film_id`, `readCatalog`).
 // The real Worker runs in a vm over a D1 stand-in at the real schema, and every statement is seen. The numbers are an INVENTORY, not a target: they say
 // which entry points read the whole catalog and how often per call, so a change that adds or removes a read is a conscious one. Nothing here calls

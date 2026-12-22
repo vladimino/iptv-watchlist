@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-764: a credit insert or a holder move bumps every affected Film once, in the same batch as the Person.
 // Offline scratch sqlite. The catalog reader is not under test.
 import assert from 'node:assert/strict';

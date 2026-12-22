@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-881 / ADR 0251: the `prior_generation_settled` recovery proof at the D1 layer. Local sqlite stand-in over the full migration chain; nothing
 // here calls Cloudflare, TMDB or production. Covers the coherent snapshot, the evidence predicate on real rows, the atomic pins of the two writes
 // (hold clear and hop opening) and the writer inventory the pins rely on.

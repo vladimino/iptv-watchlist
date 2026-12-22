@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-720: the read-only TAIL INVENTORY of the Events history import operator, offline (fake R2 list client). No provider, no credential, no D1.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

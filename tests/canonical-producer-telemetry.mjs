@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // ADR 0238 decision 9 (AIR-772 stage 2, telemetry slice): bounded typed events at CONFIRMED durable transitions. Pure builders (typed fields, unknown is null, no raw id) and the real reconcile
 // (takeover, recover, relaunch, replay, held, a refused batch) on a real schema, old and new. No production fault, no new statement.
 import assert from 'node:assert/strict';

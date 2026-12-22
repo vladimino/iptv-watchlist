@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-906: the Stage B Diary production operator seam. Scratch D1 over the real migration chain; an injected binding
 // and the REAL shared adapter over a fake HTTP endpoint. No production read or write.
 import assert from 'node:assert/strict';

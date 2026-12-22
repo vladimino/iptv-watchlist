@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-921 (ADR 0245 P17e): no ordinary reader of the OLD Predictions authority under the new route. Every GET read route and every MCP read tool of the REAL built Worker (the inventory of the
 // ADR 0107 audit, tests/get-write-baseline.mjs) is requested with the ONE route seam replaced by a test seam answering `film_id`, in the D1 scenario and in the canonical Film world. A statement that
 // names a legacy per-Film, queue, lineage or recovery table, or an R2 read of a legacy per-Film prediction object or of the queue mirror, is a bypass unless the reader is listed below with the reason

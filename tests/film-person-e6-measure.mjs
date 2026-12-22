@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-374 E6 (docs/runbooks/film-person-e6-budget-measurement.md): the OFFLINE measurement kit scripts/film-person-e6-measure.mjs. No Worker, R2, D1, Cloudflare or connector access: the statements run on the sqlite stand-in over the real migration
 // chain with a seeded fixture, and the verification, the summary and the ceiling formula are pure. Covered: every statement is one read-only SELECT with a cap and a classification; each statement answers what it claims on the fixture; the
 // round-trip cost of one applyFilmFacts unit (pinned in the kit, measured here against the real adapter); each refusal and stop rule of `verify`; the percentile and ceiling arithmetic; fail-closed behaviour of the CLI.

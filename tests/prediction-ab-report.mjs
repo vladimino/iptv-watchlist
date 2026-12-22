@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-450: the offline A/B aggregator (scripts/prediction-ab-report.mjs). Synthetic fixtures only: no model, no production record, no network. It proves the arithmetic on a hand-checked case,
 // the fail-closed identity checks between passes, the honest handling of missing ground truth and telemetry, and that the output is sanitized (no fingerprint, prediction or free text can leave).
 import fs from 'node:fs';

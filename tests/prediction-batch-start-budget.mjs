@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-471: the R2 and D1 cost of one batch_start (manifestSize 5), its stage-level observability and the freshness it must keep.
 // Offline: the real Worker code over a sqlite D1 stand-in and an in-memory R2, counted by the step-timing instrumentation. No Cloudflare, model, TMDB, Scheduled Task or production call.
 // BEFORE is the baseline commit's measurement of the same scenarios (tests/fixtures/prediction-batch-start-parity-baseline.json, written by scripts/prediction-batch-start-diff.mjs); the asserted budgets are ceilings of this change, not a production claim.

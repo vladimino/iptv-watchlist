@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // ADR 0132: the optional v2 assessment. Closed-key validation with every issue code, parity of the preflight, the dry run and the real submit, the create-only R2 sidecar and its write order,
 // idempotent replay, conflict, fault injection, the crash window and the absence of assessment text from every hot or public projection. Synthetic data only; no model, network or production.
 import fs from 'node:fs';

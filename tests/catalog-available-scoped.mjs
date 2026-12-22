@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-919 (P17c): GET /api/catalog/available at the scoped prediction route equals the unchanged whole-index route on the same world, reads only the keys its own gates leave, and refuses typed.
 import fs from 'node:fs';
 import vm from 'node:vm';

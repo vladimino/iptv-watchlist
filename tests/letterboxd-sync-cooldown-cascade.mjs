@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-951 stage 1 (cascade regression through the REAL slot): the bundled Worker runs whole Letterboxd Sync slots (real `letterboxdPorts`, real Diary entry point `LetterboxdRatings`/`LetterboxdDiary`, real Watchlist phase and
 // `WatchlistD1` repository, real shared `UpstreamCooldown` in `enforce` on the same migrated D1) against a fake Letterboxd. It characterizes TODAY's contract (ADR 0211 decision 5, ADR 0207 decision 7: one `letterboxd` scope):
 // a Diary page-1 challenge writes the shared row and the same slot's Watchlist phase is then skipped with no Watchlist request, an unchanged last genuine snapshot, and a persisted `rate_limited` outcome that is told apart from a

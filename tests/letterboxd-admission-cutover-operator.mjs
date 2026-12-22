@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-608 (card A2): the owner-only operator `scripts/letterboxd-admission-cutover-production.mjs` and its freeze audit, offline, on the real migrations (sqlite D1 stand-in), the real import mechanism and real legacy R2/D1
 // admission rows. No network (the REST and S3 transports are mocked), no production write.
 // Covered (PR #1082 review P1-A..E): the ORIGINAL admission freeze gate (verified-films.json vs film_rated_admission, mismatch both ways, a late PUT independent of the coordination manifest, P2-P5/P7, unreadable evidence);

@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-848 (ADR 0248 decisions 3 to 5, 9 and 12; E1b), Discovery half: the guarded slot insert (`canonical_film_id = CASE WHEN guard THEN survivor ELSE NULL`), the widened assignment and replay eligibility,
 // and the NULL-to-survivor binder of the cheap pass. Offline scratch sqlite over the FULL migration chain plus the staged availability-source-refs migration; the sqlite3-CLI D1 stand-in is the only store.
 // Nothing here calls Cloudflare, TMDB, R2 or production D1.

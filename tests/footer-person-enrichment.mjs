@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-981 (U2). «Обогащение персон» in the status footer: the `person_enrichment` source of GET /api/enrichment/footer/status over the real Worker, the real
 // shared Person status model (src/person-enrichment-status.js), the real CatalogEnrichmentStore input reader and the REAL migrated D1 schema (no Cloudflare, no network).
 // It proves: every model state maps to the documented footer state/code (production default `not_activated` is a calm `off`, never attention); a failed read is typed

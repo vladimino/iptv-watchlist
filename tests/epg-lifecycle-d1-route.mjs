@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-720 (review of PR 1434, P1.2): the EPG/Watchlist run LIFECYCLE decisions follow the ONE Events authority, not only the flush. The REAL Worker functions (`watchlistEventOwed`, `watchlistEventStored`,
 // `prepareEpgCompletion`, `flushRemovalHandover`, `bootstrapEvents`, the orchestration `journalOwed` seam) run over the REAL migrations, the REAL run-record adapter, the REAL EPG checkpoint and the REAL
 // shared publisher. The bucket THROWS on any `events/` key: a single R2 journal get, head, list, put or delete after the switch fails the test.

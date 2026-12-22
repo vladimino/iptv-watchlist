@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-607 / ADR 0219 decisions 2 and 3: the operator contract that activates the RATED Catalog Enrichment scope (src/catalog-enrichment-activation.js) on the real migrated schema: refusal before any write, the fail-closed
 // preflight (held authority, the whole schema, a live lease), the approved envelope asserted at the insert, on every bootstrap page and at the final control commit (controlled interleavings), outcome classification (lost reply,
 // unreadable commit), the strict noop and recovery, and the wake of already-runnable work through the existing protocol. The module is dormant (nothing imports it); the production operation needs its own owner GO.

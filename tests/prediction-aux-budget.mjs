@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-553 / ADR 0194: the deterministic operation and statement budgets of the auxiliary state (core). The one remaining arm runs the same cycle (deferred start, preparation, bounded readback, submits in groups of
 // five, heartbeat, complete) over the same seeded queue, profile and catalog; this test compares EXACT counts only: it never asserts a latency, and local timings are not Cloudflare latency (the paired
 // wall-clock measurement is the non-functional benchmark, docs/evidence/prediction/air-553-*). A budget here is a regression guard on counts, not an acceptance threshold on speed.

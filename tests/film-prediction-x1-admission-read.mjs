@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-896 / ADR 0245 node X1: acceptance of the delivered indexed admission read, and a pinned
 // measurement of the ordered discovery time P5 needs. Point-identity regressions use the full
 // migration chain. The historical gap and the cost probe use the schema prefix through 0073

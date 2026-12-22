@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-450: isolation of the batch runner v2 dry run. Every dry-run RPC (start with and without pin, submit with every kind of item, mismatches and repeated trials) runs on the real Worker code
 // while EVERY write is a fault: an R2 put or delete throws, and so does any D1 INSERT, UPDATE, DELETE, REPLACE, CREATE, DROP or ALTER, in a statement or in a batch. The test counts the attempts (none are allowed:
 // the dry path must not even try to write), compares the whole D1 dump and every R2 object before and after, and does this beside a live run that holds the lease. Local stand-ins only; no model, no production.

@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-746: a projecting reader of the catalog (`options.project` with `options.fields`) lets D1 extract the few fields it needs from each stored payload (`json_type` + `json_extract`), instead of
 // sending the 32 MB of payload text of the whole catalog to the Worker to be parsed and thrown away (65% of a steady Discovery chunk's allocation volume). Local stand-ins only: a sqlite D1 stand-in.
 //

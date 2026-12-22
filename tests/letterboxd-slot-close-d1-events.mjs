@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-783 / ADR 0240 decision 5, class (a): the Letterboxd slot close publishes its two Events through the shared D1 publisher IN THE SAME BATCH as the frozen
 // slot outcome. Offline: the REAL migrations on scratch sqlite, the REAL publisher (src/event-record-store.js) and the REAL closeSlot. AIR-802 keep: the transport
 // ack columns stay because leftover pending drain is still owed work; same-D1 close replaces only the drain of a NEW close.

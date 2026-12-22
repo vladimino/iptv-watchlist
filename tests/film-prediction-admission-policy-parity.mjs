@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-896: can the content policy (ADR 0154: documentary / concert, `policyExcludedPresentedFilm` over `admissionPolicy`) be evaluated EXACTLY in SQL over the existing Film fields, and does any
 // persisted fact tell a Film mint from an attach? PINNED to the migration prefix through 0083. L0: real migrated sqlite stand-in, no production read. It decides no rule and changes no code.
 // Result: (1) a NAIVE SQL predicate diverges from the code on the inputs the code normalizes (Unicode case, NFKC, punctuation): naive SQL is not the answer, and that divergence is not a proof that no exact SQL exists;

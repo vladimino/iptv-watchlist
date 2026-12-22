@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-923 (ADR 0245 node P8, gap G3): offline proof of the bounded legacy-holder inventory loader (src/prediction-legacy-holder-loader.js) on the REAL legacy schema (migration 0007 tables, 0024 recovery)
 // with legacy-WRITER-shaped R2 objects and D1 rows (features_json as `featuresOf`, display_json as `displayOf`, generation records as `writeFingerprint`) in memory, the REAL P4 comparator and assessor and the REAL
 // ADR 0035 compatibility rule. No production, no R2, no network, no model, no clock.

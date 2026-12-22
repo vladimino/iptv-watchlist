@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-810 (P0 of ADR 0245): tests OF the offline Predictions fixtures and regression harness in tests/prediction-p0/.
 // They prove the harness itself: the fixtures are deterministic, the matrix covers every row of ADR 0245 section 15 and no case is orphaned, the oracles agree with every hand-stated
 // verdict, an undelivered target behavior can never report `pass`, and a wrong implementation is caught. They test no runtime code. The existing contract of main is pinned separately

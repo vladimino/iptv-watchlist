@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-978 / ADR 0266: under sync, one local identity refusal quarantines that listed id as film_identity
 // and the rest of the Producer proceeds; repair-lite retries later on the same (P,g) without a second passed outcome.
 // Legacy producer mode and systemic identity codes still fail the snapshot closed. No migration 0060, no repaired Events.

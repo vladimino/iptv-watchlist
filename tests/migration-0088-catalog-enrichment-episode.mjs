@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-738 / ADR 0247: numbered 0088, the inert Catalog Enrichment episode schema. Offline scratch sqlite only.
 // Number 0088 assigned by the Product Owner on 20 Dec 2026. Assignment is not an apply GO. Not applied. AIR-739 is not this file.
 import {OWED_EPISODES_QUERY} from '../src/catalog-enrichment-episode-d1.js';

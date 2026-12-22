@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-374 M2b step 0: the offline tooling of the dry run on a local copy (scripts/epg-producer-m2b.mjs), on the sqlite3-CLI D1 stand-in. Covered: the emitted statements are read-only keyset pages over exactly the planned columns, the plan covers every table
 // the M2 harness really reads, the pasted pages load into an identical copy that the harness plans like the original, every refusal of the results file, the copy verification, the run leaves the copy byte-identical and its report holds counts and timings
 // only, and the script imports no apply function or writer. No Worker, R2, D1 or Cloudflare access. M2B_SCRIPT points the file at a mutant copy; the mutation runner (tests/epg-producer-m2b-mutation.mjs) calls check() on every mutant in one process.

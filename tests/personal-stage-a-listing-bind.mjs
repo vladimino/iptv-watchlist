@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-903: Stage A flip listingParity reads the listing catalogue through createPublishedBinding.
 // The published binding exposes only bind() on prepare(); first()/all() exist on the bound statement.
 // This file uses the real createPublishedBinding over a sqlite adapter. It does not use d1Standin.

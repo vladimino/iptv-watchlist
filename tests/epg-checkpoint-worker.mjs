@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // ADR 0185 stage 2: the Worker's dormant integration of the EPG checkpoint (the façade of loadJSON / saveJSON for `sync.json` and `watchlist-ingest.json`, the d1 branch of
 // beginSync and of the two completion routes). The real src/worker.js and the real repository run in a vm over a sqlite D1 stand-in with the real migration chain and a recording
 // R2 stand-in; the unrelated collaborators of beginSync and finishSync are replaced by recorders. Nothing here calls a production database, bucket, Cloudflare or Letterboxd.

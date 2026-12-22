@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-374 M2b step 0: mutation check of the offline copy tooling (scripts/epg-producer-m2b.mjs), in the pattern of tests/epg-producer-dry-run-mutation.mjs. Each mutant is a copy of the script (with its src/, scripts/ and tests/ helpers beside it)
 // with ONE rule removed or inverted; the check() of tests/epg-producer-m2b.mjs, run on the mutant in this process, must FAIL on it. A surviving mutant is a rule no test depends on; a mutant that does not load is BROKEN. The copies live OUTSIDE the repository tree.
 import assert from 'node:assert/strict';

@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-796: test support. A scratch database with the real migrations whose Events authority marker has made its one transition (r2 -> d1), the state in which the D1 Event
 // publisher and reader of migration 0059 are allowed to run. Offline scratch sqlite only: nothing here touches a production database.
 import {migrated} from './prediction-d1-flow-lib.mjs';

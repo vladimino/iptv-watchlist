@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-834 (ADR 0245 node P18): offline proof of the dormant change capture and old-writer closure mechanism, on the REAL old-authority writers.
 // The real Worker (vm) runs the batch runner over a sqlite D1 stand-in at the real schema with the prediction domain in d1 mode and an in-memory R2, exactly as the other AIR-441 flow tests do.
 // Local stand-ins only: no Cloudflare, TMDB, model or production call, no clock assertion. Counters are measured and asserted as relations, never as an invented ceiling.

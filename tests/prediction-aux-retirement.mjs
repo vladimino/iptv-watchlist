@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-591: the legacy R2 auxiliary-state arms are retired. The held stage, the run sources, the persisted manifests and the stop/start/skipped outbox live only in D1 and are served only when the marker
 // `prediction_aux_authority` is `d1`. Offline: the real Worker over a sqlite D1 stand-in and an in-memory R2 whose every call is traced. Sentinel objects sit under every legacy auxiliary key; across the
 // Worker entrypoints no traced GET, HEAD, PUT, LIST or DELETE may name them, and every other marker state fails closed with a typed answer. No production call, no Scheduled Task, no model.

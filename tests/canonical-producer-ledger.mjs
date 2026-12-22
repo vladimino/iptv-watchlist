@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-772 stage 2 compatibility (ADR 0238 decisions 1, 3.1-3.3, 7): the probe-aware, dual-writing chain code against the REAL migration chain, offline only (sqlite D1 stand-in).
 // Three schema states for every consumer: old (version 66: columns and trigger absent, behaviour unchanged), new (version 67) and invalid (partial or unreadable: fail closed, typed).
 // Covers: baseline seeding at claim, rebase, handoff and restart; the atomic dual write of a proof restart; the veto at identity_restarts=5 in the SQL and JS predicates, stopRecovery, the operator and the

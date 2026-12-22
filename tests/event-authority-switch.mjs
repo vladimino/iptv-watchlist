@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-720 review P1.3a (H-4): the marker switch is ONE guarded batch. Its commit-time condition binds the switch to a CLOSED write admission, ZERO unresolved legacy registrations, the accepted latest complete `final`
 // pass (still the latest, nothing newer), no open exception or unread object, and the manifest and archive counts the parity was computed against; the UPDATE must change exactly one row; a lost reply is read back,
 // never re-run. Offline scratch sqlite only: nothing here applies a migration or touches production.

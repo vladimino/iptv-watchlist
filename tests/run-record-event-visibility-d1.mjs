@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-789 / ADR 0240 decision 5: the D1 visibility adapter of the run-record Events (src/run-record-event-visibility-d1.js), atomic with the REAL EPG checkpoint (same D1) and external-ack for the Ratings carrier.
 // Offline: the REAL migrations on scratch sqlite behind the D1 stand-in, the REAL shared publisher, the REAL Events authority marker, the REAL AIR-791 reference module and the REAL event builders of src/worker.js (epgEvent,
 // watchlistEvent). The env has NO R2 bucket: any R2 access would throw. INERT: nothing here activates a production path; the legacy R2 delivery is not touched.

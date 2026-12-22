@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-943: the numbered 0076 file is the staged carrier byte for byte between one v75 guard and one bump to 76.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

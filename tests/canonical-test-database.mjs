@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // Shared test database pieces for the canonical writer tests: one migration-chain template database, copied per scenario, and the D1 stand-in environment factory. Nothing here touches R2, Cloudflare or production.
 import fs from 'node:fs';
 import os from 'node:os';

@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-966: an ordinary Film writer skips the derived search-index unit when the stored term rows and sort row are already the exact planned image.
 // Offline on the real migration chain. Serving, ranking, authority and rollout are out of scope.
 import assert from 'node:assert/strict';

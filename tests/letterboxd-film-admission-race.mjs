@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-571 (offline QA, ADR 0186 T1/T22): the SAME previously unknown Film admitted by the Letterboxd rated-archive admission (the ratings bridge) and by the Discovery admission, interleaved on the REAL canonical Film
 // tables, the real revision compare-and-swap and the real receipted writers. Exactly one canonical Film and one trusted tmdb id exist whichever producer wins; the loser's stale write is refused by the revision CAS and
 // its retry is an idempotent replay or no-op; the watchlist pending ledger resolves once; the membership snapshot and the Discovery lease are never touched. Offline: sqlite D1 stand-in, no network, no production.

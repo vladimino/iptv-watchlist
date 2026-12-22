@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-389 production incident: GET /api/enrichment/footer/status answered 502 `{"error":"discovery_incomplete"}` (32 bytes) while the Discovery transfer was
 // `loading`, and the same GET ran PublishedEpg.repairMirrors (an R2 write, twice in parallel) when a D1 generation was published. The footer must stay readable
 // when a source is closed, failing or silent, must never write, and must show unknown values as null. A real D1-published generation (migrations applied, sqlite

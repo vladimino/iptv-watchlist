@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-720 (second E2.2 attempt, 15 Dec 2026): the Event lifecycle statements must run under the REAL D1 statement limits, not the sqlite3 CLI's laxer ones. D1 allows at most 5 SELECT terms in one compound
 // statement and 100 bound parameters per statement (https://developers.cloudflare.com/d1/platform/limits/). The grouped fill UPDATE and the settled-check count used `SELECT ? UNION ALL SELECT ? ...` rowsets of up to
 // 18 and 30 terms: the provider refused the 50-fill mutation (HTTP 400, code 7500). This file runs the whole fill / settled / conflict lifecycle through a stand-in that enforces both limits, at the widths around every

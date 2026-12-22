@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-588 (A2, ADR 0204): ordering drift of the same completed generation leaves the synchronous batch_start and is rebuilt by the named writer `reconcilePredictionOrdering`
 // on the hourly tick. Offline: the real Worker over a sqlite D1 stand-in and an in-memory R2, with a stand-in for the published-EPG signature read. No production call.
 import assert from 'node:assert/strict';

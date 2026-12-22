@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-881 (review of PR 1387, P1.3): replay, binder and selection cost on the DEPLOYED shape: the full current numbered migration chain (0001 through the latest, 0069 included), `AVAILABILITY_SOURCE_REFS=on`
 // and the binding module, with high-fanout observations and slots that are already committed. Counts come from the D1 stand-in's own executed-call counters: standalone requests, batch calls and the statements
 // inside batches, kept apart (a batch is ONE D1 query however many statements it holds). The scaffold is that of tests/availability-binding-discovery.mjs. Nothing here calls Cloudflare, TMDB or production D1.

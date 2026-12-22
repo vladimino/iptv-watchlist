@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-919 (P17c part 2): offline proof that the footer's projection (`readFooterFacts`) keeps the integrity contract of the typed view read (`readViewFacts`): verified facts are projected, every unproved fact stays typed `unknown`
 // (never absent, zero or fresh), and the projection carries no payload or content body. The real migration chain on a sqlite D1 stand-in. No production, no network.
 import assert from 'node:assert/strict';

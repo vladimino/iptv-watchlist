@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-374 P3a Person and credit units: mutation check of the dormant EPG Person layer (src/canonical-epg-person-producer.js), its receipt adapters (src/canonical-person-adapters.js), the read-only pre-plan of src/canonical-person-state.js and the new
 // operation kind of src/canonical-receipts.js, in the pattern of tests/canonical-epg-producer-mutation.mjs. Each mutant is a copy of the whole src/ tree with ONE safety rule removed or inverted in ONE file; tests/canonical-epg-person-producer.mjs,
 // pointed at the copy through EPG_SRC, must FAIL on it. A surviving mutant is a rule no test depends on; a mutant that does not load is BROKEN. The copies live OUTSIDE the repository tree (a temporary directory, removed afterwards).

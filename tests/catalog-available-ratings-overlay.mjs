@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-903. GET /api/catalog/available overlays ratings_view by primary-key IN of the request's own
 // keys (catalog, programme, watchlist, metadata lids that share those TMDB ids), including the
 // production DORMANT_SEAM legacy path. It does not page alias_id>? ORDER BY alias_id LIMIT 300 and

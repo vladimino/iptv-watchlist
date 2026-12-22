@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-757 (ADR 0236 section 8): the Canonical Person primary portrait, offline on scratch SQLite. The staged portrait schema
 // (migrations/staged/person-portrait-source.sql, outside the numbered chain) is applied explicitly on top of the migrated chain per world;
 // providers are injected stubs, nothing reaches the network or production. Covered: the TMDB/commons parsers and license verdict, the lookup

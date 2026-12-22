@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-787 review of PR 1409 (P1.1, P1.2): the taste_profile D1 visibility adapter against the ACTUAL committed producer output and the actual archive replay.
 // Offline: the real `PUT /api/enrichment/profile` publisher (src/enrichment.js in a vm, R2 pointer mode and the deployed D1 pointer mode), the REAL migrations on scratch sqlite, the REAL shared publisher,
 // reader and history import. The Worker is not wired and its publication behaviour is not changed: the adapter only READS the pointer the producer wrote.

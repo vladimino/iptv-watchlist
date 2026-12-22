@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-579: `prediction_pending` reads the stored queue only. Its page function takes `queue` and `queueStatus` of a snapshot and nothing else, so the
 // whole-catalog read (`readCatalog`) and the other five reads of the full diagnostic snapshot were pure waste. Before and after: statements and catalog
 // reads of the same call, and the page, byte for byte, for the same stored queue. Real Worker in a vm over a D1 stand-in at the real schema; no

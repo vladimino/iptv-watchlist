@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-374 P3a `film_external_ids` (ADR 0133; the owner-mandated FIX of the differential exception `external_ids_not_pruned_by_the_planner`): the dormant Film external-id unit (src/canonical-film-external-ids-producer.js), on the sqlite3-CLI D1 stand-in.
 // No Worker, R2, D1 or Cloudflare access. Covered: content and digest, the route gate (dormant below open), add and PRUNE inside the owned schemes only, the ids the identity stands on (canonical identity, rated admission), the typed refusals before any
 // receipt (identity conflict, collisions, redirect, absent Film), the interleavings in the same fenced batch, the atomic receipt, E5, replay bound to the digest, transient read failures, parity with the projector's replacement for the owned

@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-571 (M1): the independent reconcile of the root watchlist.json mirror of the Watchlist authority (src/watchlist-mirror.js, PublishedEpg.putStandaloneWatchlistRoot, WatchlistD1.recordMirror), OFFLINE against the
 // real Watchlist repository on the sqlite D1 stand-in with the whole migration chain, and an in-memory R2 store with strong content etags. No network, no Cloudflare, nothing applied to production.
 import assert from 'node:assert/strict';

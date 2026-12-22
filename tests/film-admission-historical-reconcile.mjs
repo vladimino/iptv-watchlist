@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-950: offline S9 classifier, real migration indexes, keyset pages, repeatability. Synthetic ids only.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-720 G3: the fixed-key, SELECT-only removal-queue fetch of the Events history import operator, offline. The REAL production D1 wiring (createD1Adapter + the published binding behind
 // runEventsHistoryImportProduction) runs against a fake D1 REST endpoint answering from a scratch database that carries every real migration. No provider, no credential, no R2.
 import assert from 'node:assert/strict';

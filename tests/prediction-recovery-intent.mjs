@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-477 (ADR 0165, Proposed): the owner-only scoped prediction recovery intent. Pure rules first, then the real Worker code with the
 // prediction domain in D1 mode over the sqlite D1 stand-in and an in-memory R2: preview writes nothing; confirm writes one fenced batch of
 // intent rows and nothing else; the ordinary queue rebuild and the ordinary batch v2 runner re-score exactly the confirmed films; the

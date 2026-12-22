@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-515. With Discovery on D1 (mode d1, cutover open) catalog poster hydration reads and writes the `discovery_admission` rows and
 // nothing in R2 that holds the catalog. Real sqlite (D1 stand-in); no Cloudflare, TMDB or production access.
 import assert from 'node:assert/strict';

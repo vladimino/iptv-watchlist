@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-602 (card A1) / ADR 0207 decision 1 (Accepted): migration 0046 and the Letterboxd admission authority marker, on the sqlite3-CLI D1 stand-in. No Worker, R2, network or production.
 // Covered: the migration's refusal, replay and what it writes; the chain r2 -> closed -> d1 and closed -> r2 enforced by triggers (every illegal transition, generation rules, the kept row);
 // the fresh positive-proof read (absent below 46, r2, closed, d1) and every case that must never read as r2 (unreadable D1, missing row at 46, missing table at 46, invalid mode); the gate before

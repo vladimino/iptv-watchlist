@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-673 / ADR 0217 (Accepted) decision 9, choice M1: the prediction cohort on the result of the real `mergeFilms` of AIR-674. Real migrations on a sqlite D1 stand-in, the real lid-only coordinator and canonical writer. Synthetic only; DORMANT.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

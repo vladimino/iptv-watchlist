@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-718 (ADR 0230 decision 10): the Monitor's read-only visibility fact for the Events publication index.
 // Offline: scratch SQLite through the real migrations, no production read or write. Proves: schema absent is inert, zero, pending by the D1 outbox
 // carriers (legacy and delivered rows excluded), unavailable and unknown carriers typed, partial versus unknown, bounded and write-free reads, and that

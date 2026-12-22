@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-962 (ADR 0244 D8b-pre): the offline full-credits parity census (scripts/catalog-credits-census.mjs). Real migrated schema (sqlite3 CLI), synthetic ids only, a LOCAL replica only.
 // Nothing here reads production, calls a provider or writes anything but scratch databases in the OS temp directory.
 import assert from 'node:assert/strict';

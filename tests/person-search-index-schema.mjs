@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-982 S1 (ADR 0270 decision 3): the staged, unnumbered Person search index schema on the REAL chain, plus the D1 query-plan fixture.
 // Offline scratch sqlite only. The staged file reserves no number and writes no version; it is applied here on top of the complete numbered chain.
 import assert from 'node:assert/strict';

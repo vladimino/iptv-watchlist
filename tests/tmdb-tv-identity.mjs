@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-290: a TMDB TV entry is a typed `tmdb_tv` identity, and an owner-confirmed retired TMDB movie id leaves the Film's
 // trusted identity without being deleted. Synthetic records and a sqlite3 D1 stand-in only; no network, R2 or production D1.
 import assert from 'node:assert/strict';

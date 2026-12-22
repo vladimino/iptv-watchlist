@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-562: the owner Channel admin API on the code the Worker serves (dist/server/index.js), over the real migration chain on a sqlite D1 stand-in.
 // Offline only: no production database, bucket or network. Proves: fail-closed schema, the write gate (origin, action header, JSON, size, confirm), the
 // preview that writes nothing, a confirmed import with CAS / readback / idempotent retry, owner decisions that survive an import, unlisted retention,

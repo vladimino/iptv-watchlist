@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-981 (U3): the Monitor's Person Enrichment stream. The real path on the real migrated schema: `readMonitorFacts` (shared lane + the bounded `personProgressAt` tick read) -> the shared `readPersonEnrichmentStatus`
 // -> the pure `evaluatePersonEnrichment` / `evaluateAll`. Covered: the documented verdict table (not_activated default, disabled, paused, waiting_film by lease and by hold, idle, active with tick progress, stale, stuck, failing,
 // unknown on a read failure), no alert from a normal lease or idle, the shared Film progress, unchanged Film verdicts, and zero writes.

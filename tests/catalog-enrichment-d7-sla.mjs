@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-815 D7: ADR 0244 end-to-end SLA clock from Sync close (`letterboxd_slot.closed_at`) through C1 drain
 // to ADR 0232 settlement. Real numbered migration chain (0076 receipts included). Synthetic ids only.
 // Schema version is not the handoff capability. No production write.

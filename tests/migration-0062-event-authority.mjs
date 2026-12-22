@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-796 (ADR 0240 decision 8, H2 steps 6 and 10): migration 0062, the inert Events authority marker. Offline scratch sqlite only: refusals, an additive and inert apply,
 // the closed mode and generation constraints, the one-way trigger chain, the write-only fence sink, the refusal of a replacement and the full discovered chain.
 import assert from 'node:assert/strict';

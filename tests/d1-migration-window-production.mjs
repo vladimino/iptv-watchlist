@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-603: the owner-only operator of the single D1 migration window v38 -> v47 (checkpoint A) -> v54 (checkpoint B), scripts/d1-migration-window-production.mjs.
 // Offline only: scratch sqlite databases built from the real migration files. No production database is opened, no credential is used, nothing is applied anywhere.
 import assert from 'node:assert/strict';

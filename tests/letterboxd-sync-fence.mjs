@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-570 / ADR 0186 (review). The Letterboxd mode-epoch fence INSIDE the canonical writers' own batches: the `letterboxd` producer fence. A batch that carries it commits only while the executor mode is still
 // `cloudflare` at the step's epoch; once the mode moved the whole batch aborts and ZERO statements of it apply. Offline on sqlite with the real SQL of the fence module. No network, no Cloudflare.
 import assert from 'node:assert/strict';

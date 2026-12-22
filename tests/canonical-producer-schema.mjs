@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-374 S4-2 (ADR 0128, stage S4-2): migration 0020, the durable canonical producer run and unit result tables (migrations/0020_canonical_producer_run.sql), OFFLINE. sqlite3-CLI D1 stand-in only: no Worker, R2, D1 or
 // Cloudflare access; nothing here applies anything to production. Covered: the migration on top of a complete schema 19 (and its refusal on anything else), the marker fence (both tables are writable only at d1/open), every CHECK of
 // the result row against the pure module's own `assertResultRow` (a DIFFERENTIAL over every column and every state, with the exact set of known differences pinned), the run row (origin blocks, strike columns, the generation

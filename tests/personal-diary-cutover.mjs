@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-907: Stage B catch-up, parity and the atomic flip. Scratch SQLite on the real migration chain. No production call.
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';

@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // ADR 0135 (AIR-459), the INERT D1 gate of the EPG-priority Discovery pause. Local sqlite stand-ins for D1 (the sqlite3 CLI, each batch one
 // transaction) and a memory bucket for R2. Nothing here calls Cloudflare, TMDB or production, and migration 0022 is applied only to throwaway files.
 // Covered: the migration file, an ABSENT table (byte-for-byte today), the race matrix T31-T41 on the real `acquireLease` / `writeWorkflow` /

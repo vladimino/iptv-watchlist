@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-756: one Person unit end to end against the scratch schema, with injected providers and a REFERENCE atomic writer port. No network, no model. The reference port is the executable proof of the port contract
 // (effect and guarded outcome in ONE batch, idempotent request id); it is NOT the production writer, which stays deferred (shared with AIR-755).
 import assert from 'node:assert/strict';

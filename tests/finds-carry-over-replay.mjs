@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-976 (ADR 0267 decision 2). The mark follows the REAL replay path across chunks: only the chunk whose lap reaches the end of the key space may write it; a chunk that stops early, a resting
 // slice, a stale pass or a refused pass never does. Local sqlite stand-ins over the first eleven migrations plus the staged column; nothing here calls Cloudflare, TMDB or production D1.
 import assert from 'node:assert/strict';

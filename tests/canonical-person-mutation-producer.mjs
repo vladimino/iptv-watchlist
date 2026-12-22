@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-374 P3a `person_mutation` (ADR 0130): the dormant Person-row unit (src/canonical-person-mutation-producer.js) and its integration with the EPG Person layer, on the sqlite3-CLI D1 stand-in. No Worker, R2, D1 or Cloudflare access.
 // Covered: content and digest, the route gate (dormant below open), create and update semantics (who may create, mode existing, role collision, owner/blank/external-id protections, upsert-only), idempotency and the stable request id, the
 // no-op without a receipt, the atomic receipt (a mismatch rolls the whole batch back), the interleavings (the Person appears or vanishes between the pre-plan and the batch), replay bound to the event, transient read failures, the plan order

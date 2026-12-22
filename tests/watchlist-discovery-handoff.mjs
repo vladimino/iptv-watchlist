@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-697 / ADR 0232: the inert capture of the retention-only Discovery handoff. Offline sqlite only.
 import {holdNames,holdRead} from './on-hold-chain.mjs';
 import fs from 'node:fs';

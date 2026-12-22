@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-579: migration 0036 (two additive lookup indexes). Offline only: scratch sqlite databases built from the real chain; nothing is applied anywhere.
 //  - the chain 33 -> 34 -> 35 -> 36, and the refusals (wrong predecessor, inconsistent 35, a second apply, an unexpected object);
 //  - 0036 changes no data: a full dump before and after differs only by the two indexes and the schema_contract row;

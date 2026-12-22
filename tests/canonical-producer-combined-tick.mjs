@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-772 stage 3 (ADR 0238 6.1, PR review P1-5): the COMBINED firing of the existing `1-59/2 * * * *` cron through the BUNDLED Worker (`scheduled`, the actual shared implementation): the unchanged Discovery path and the
 // Producer fast path (and, from ADR 0259, the Catalog Enrichment fast path) as independent promises on one metered D1 and one metered R2 stand-in. It measures (does not assume) the physical D1 statements, the R2 operations, the wall time and the heap growth of the whole
 // firing for the Producer idle path, the largest real Producer action (a due recover with its create) and a losing-CAS pair, and proves failure isolation in BOTH directions. Reuses the existing offline fixtures; no arbitrary wall-time gate and

@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-987: contract of the run-level schema template (tests/schema-template.mjs). Local files only; no Worker, R2, D1 or Cloudflare access.
 // A template copy must equal a fresh replay of the real migration chain (schema and seeded rows), and the template must stay pristine, private per test,
 // refused outside a runner-owned root and published once under concurrent processes.

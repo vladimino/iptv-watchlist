@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-622 / ADR 0215 (Accepted), card E3b: family (b), the Discovery history, mapped for the manifest-bound import path (src/identity-evidence-family-b.js), on the sqlite3-CLI D1
 // stand-in. No Worker, R2, network or production access; every object below is synthetic and shaped like the real writers' output (`appliedIdentityDecision`,
 // `appliedRevokeDecision`, the R2 action record of src/admin/discovery-recovery.js).

@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-508: the batch v2 terminal Event carries a compact named-film snapshot of this run
 // (titles, ratings, source kinds, per-film failures). Offline sqlite D1 / in-memory R2.
 import assert from 'node:assert/strict';

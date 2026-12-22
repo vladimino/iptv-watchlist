@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // Pipeline and footer status on a D1 ledger larger than READ_CAP. The whole-document
 // read stays paged with items null; status walks LEDGER_PAGE rows and reports the
 // same counts as an in-memory ledgerCounts. Each page lookup binds at most BIND_CAP

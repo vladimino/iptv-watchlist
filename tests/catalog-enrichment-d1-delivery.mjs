@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-927 / ADR 0240: the technical per-tick Catalog Enrichment event is RETIRED on the D1 route too (AIR-737 slice (a) published it through the shared publisher; the owner decision of 2026-12-11 ends that). Offline: the REAL
 // migrations on scratch sqlite, the REAL Events authority marker (switched to `d1`) and the REAL reconcile. Whatever the tick history holds, no Event row, no publication row and no delivery marker is ever written for a tick,
 // while the episode report (the only `catalog_enrichment` Event) still reaches the same journal.

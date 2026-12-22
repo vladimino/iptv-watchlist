@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 import {spawnSync} from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';

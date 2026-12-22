@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-881 / ADR 0251 end to end: a first-generation interrupted series whose stored status is the PREVIOUS generation's settled status resumes through the
 // real Workflow loop and the real `advanceDiscovery` over the real D1 authority (sqlite stand-in, recording TMDB stub). Nothing here calls Cloudflare, TMDB or production.
 import assert from 'node:assert/strict';

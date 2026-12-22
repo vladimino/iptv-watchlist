@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-903. After the title-witness UNION ALL of current discovery_admission rows, routeRead
 // closes with readFenceState (discovery_authority ⋈ discovery_transfer), not MARKER_SQL
 // sibling LIMIT 1 probes. A refused sibling inventory after a successful snapshot must not

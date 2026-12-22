@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-579: the rows an observation key holds in the published run are read at its own slot coordinates, not by walking the run.
 // Local sqlite only. Nothing here calls Cloudflare, TMDB or production D1.
 import assert from 'node:assert/strict';

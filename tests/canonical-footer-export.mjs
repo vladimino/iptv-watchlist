@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-499: marker-gated footer metadata.json and GET /api/enrichment/diagnostics/export?group=global.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

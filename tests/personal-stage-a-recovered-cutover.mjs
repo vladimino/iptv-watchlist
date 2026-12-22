@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-903: the Stage A cutover from a RECOVERED base (the retained capture of the imported rows) instead of the lost AIR-902 plan and package.
 // Scratch SQLite on the real migration chain. No production call, no credential.
 import assert from 'node:assert/strict';

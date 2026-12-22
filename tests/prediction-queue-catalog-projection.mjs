@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-630: the queue rebuild reads the catalog projected to the fields it uses; the queue, the manifest, the coverage and the admission-policy exclusion are those of the unprojected read.
 // Offline: the real Worker code and the production admission policy over a sqlite D1 stand-in and an in-memory R2. No Cloudflare, model, TMDB, Scheduled Task or production call.
 import assert from 'node:assert/strict';

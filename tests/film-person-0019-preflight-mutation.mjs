@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-374 H0: mutation check of scripts/film-person-0019-preflight.mjs. Each mutant is a copy of the module with ONE guard removed or inverted; the test
 // (tests/film-person-0019-preflight.mjs, pointed at the mutant through PREFLIGHT_MODULE) must FAIL on it. A surviving mutant is a guard no test depends on.
 // The mutants are written OUTSIDE the repository tree (a fresh temporary directory, removed afterwards), so a mutant copy can never be committed.

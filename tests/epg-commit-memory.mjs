@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // The EPG commit folds the active discovery ledger one candidate at a time and publishes the same
 // generation the in-memory merge would. A crash before the generation pin moves leaves that pin alone.
 // A retry of the same run keeps the events already saved. Synthetic titles only; no production snapshot.

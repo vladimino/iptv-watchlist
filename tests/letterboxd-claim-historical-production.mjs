@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-653: the dormant owner-run operator of the historical bridge-only claims (scripts/letterboxd-claim-historical-production.mjs). Offline only: a scratch sqlite database built from the real
 // migration chain behind the D1 stand-in AND behind a stub REST transport (the real adapter and strict binding), SYNTHETIC ids, the REAL writer, receipt protocol and planner; no network, no credential.
 //  - the allowlist, dry_run (bounded capture, strict reads, exact index definitions), every refusal, the seven pins;

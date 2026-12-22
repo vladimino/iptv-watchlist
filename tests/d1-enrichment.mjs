@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-537 slice 3 (ADR 0155, ADR 0162): src/d1-enrichment.js now holds only the read-only status of the retired enrichment projector
 // for /api/d1/status. The projector's runner, R2 reads, checkpoint diff and `legacy`/`r2`/`prepared` D1 write arms are gone (their
 // scenarios, previously in this file, are removed with them). A D1 stand-in runs the real migrations in the sqlite3 CLI. Covered: no

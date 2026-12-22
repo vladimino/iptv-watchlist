@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-864 (ADR 0245 decision 16, P18 S2): the inert change-journal producer integrated into every real legacy writer
 // path (prediction-d1 main, prediction-aux-d1 aux, prediction-recovery-intent recovery) over the REAL schema of
 // migration 0068. Proves: inactive mode writes no journal and serves unchanged; active mode journals reconstructible

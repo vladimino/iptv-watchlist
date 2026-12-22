@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-748: a start that finds a held stage drains it inside the same request that already holds the programme and the queue of its own preflight. The drain must not decode the stored queue or the published
 // programme again for each held film (production: nine `Worker exceeded memory limit` kills in one window, eight of them at an unclosed `stage_drain`, with seven small held rows; offline the live set of the drain peaked above every other stage of the start).
 // Call counts, not heap or wall-clock. Inside the `stage_drain` window: the stored queue is read once, by the settlement, whatever the number of held rows. The held programme is reused only while the publication fence it was read at

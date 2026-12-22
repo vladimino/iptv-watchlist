@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-782: the inert D1 Event reader (src/event-record-reader.js) on the REAL migrations 0001..0059 and the REAL shared publisher
 // (src/event-record-store.js), offline scratch sqlite only. Nothing here touches production, R2 or a route.
 import assert from 'node:assert/strict';

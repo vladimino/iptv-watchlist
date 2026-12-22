@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-814: the ORCHESTRATION FAILURE BOUNDARY of the Catalog Enrichment Workflow body (src/catalog-enrichment-workflow.js `run`; ADR 0219 decision 2, ADR 0244, ADR 0247). Production evidence: six instances ended `errored` with
 // "D1 DB is overloaded" 100-240 ms after their last successful `drain-N` step, i.e. the error escaped from an orchestration call outside the step callback. These cases inject that error on the real migrated schema, on EACH
 // orchestration phase and in both shapes (before the statement ran, and AFTER it committed with the reply lost), and assert: the instance ENDS with a typed phase error (no wait or extra step after the failure),

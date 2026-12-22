@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-374 P4b: mutation check of the marker gate and the bundled D1 title helper behind GET /api/programme and GET /api/watchlist (src/canonical-catalog-reader.js, tests by
 // tests/canonical-catalog-titles.mjs; the route branches in src/worker.js). Each mutant is a copy of ONE file with ONE guard removed or inverted; the test, pointed at the mutant through an
 // environment variable, must FAIL. A surviving mutant is a guard no test depends on; a mutant that does not load is BROKEN and fails this check. Mutants live outside the repository tree.

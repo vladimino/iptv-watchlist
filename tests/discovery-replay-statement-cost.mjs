@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-881 diagnostic (b), LEGACY BASELINE: prepared statements (executed reads + statements inside batches, the quantity the Workflow `meterD1` calls `statements`) of ONE replay page on a new generation, offline.
 // Migrations 0001-0011 only, no source-ref setting or binding, replay alone: this is NOT the deployed AIR-848 active replay+binder and is not a production cost attribution (see tests/discovery-active-replay-cost.mjs).
 // A prepare count is not a D1 request count: Cloudflare counts a `batch()` as one query. Counts only, never milliseconds. Nothing here calls Cloudflare, TMDB or production D1.

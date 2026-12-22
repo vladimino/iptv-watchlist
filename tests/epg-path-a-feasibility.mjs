@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-470 / ADR 0139 Path A. The feasibility tool itself, at a tiny scale: it builds a sanitized baseline with the real planner, replays it once through the real, unchanged
 // `stageSealedGeneration` in a heap-capped process, and the replay is semantically exact (counts, departures archived, returns re-entered). The full-scale numbers are evidence, not a test.
 import assert from 'node:assert/strict';

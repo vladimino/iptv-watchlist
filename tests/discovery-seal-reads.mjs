@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // ADR 0091: reads that stay open while a ledger seal is loading, and everything that must stay closed.
 // Production-like partial seal at small scale: most of the previous ledger is `retiring`, a few new rows are `active`.
 // Local sqlite stand-ins only. Nothing here calls Cloudflare, TMDB or production D1.

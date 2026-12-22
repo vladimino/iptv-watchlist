@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-618 / ADR 0215 (Accepted), card E2b: the rooted canonical `claim_alias_bridge` evidence row of the ADR 0184 claim unit (dormant), on the sqlite3-CLI D1 stand-in. SYNTHETIC ids only. No Worker, R2, network or production access.
 // Covered (real caller path: `applyLetterboxdClaim` / `ensureLetterboxdClaims` -> `applyFilmExternalIds` -> `mutateFilm`):
 // a rooted first commit writes ONE row (film_has_id, asserts, ratings_alias_bridge, alias_bridge, root = the handed-over page-check digest, batch time, the receipt's request id) in the claim's own batch; the same

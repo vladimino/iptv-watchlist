@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-862 (ADR 0245 decision 16, node P18, slice S1): migration 0068, the inert Predictions migration-control schema. Offline scratch sqlite only; nothing is applied anywhere.
 // Proves: clean apply from a complete v67; every guard refusal leaves the database unchanged; the two rebuilt markers keep their rows and every other object (tables, indexes, triggers, FKs) is untouched;
 // no writer behaviour change before activation; the atomic epoch-checked fence/reopen moves the domain and aux markers to `fenced` and back; stale epochs, bypasses and old-version markers are refused;

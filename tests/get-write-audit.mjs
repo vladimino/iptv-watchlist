@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-412: the GET/HEAD read-side-effect audit (ADR 0107). Every read route of the production bundle, every MCP read tool and every page is requested in
 // eight storage scenarios against an instrumented R2 and an instrumented D1; the effects of each request must equal what tests/get-write-baseline.mjs lists
 // for it, which for a route that does not write is nothing. A new writer, a changed writer, a writer that was fixed but not removed from the baseline,

@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-921 (ADR 0245 P17e): the facade, the P2 reads and the P17a/b/c/d consumers wired INERT into the REAL built Worker bundle behind ONE route seam.
 //  1. Bundle text: the seam line and each reader global exactly once; the production text never names the test seam.
 //  2. Dormant = unwired: every consumer answers byte-for-byte what the pre-P17e bundle answers, with the same legacy statements, and never reads a `film_prediction_*` table.

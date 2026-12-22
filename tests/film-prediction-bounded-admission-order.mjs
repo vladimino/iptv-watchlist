@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-896: bounded adoption of the delivered discovery order (migration 0078, AIR-942 / ADR 0257) by the P5 admission-order walk. The REAL generated partition statements on the REAL v78 schema, with
 // `admission.discovered_ms` supplied by the owner's own expression. The owner reader is not re-tested (film-discovery-order-reader.mjs). eligible, model_input_ready and the availability are LABELLED constants:
 // they are other owners' facts (X2 and the readiness owners), not delivered here, and nothing in this file claims them.

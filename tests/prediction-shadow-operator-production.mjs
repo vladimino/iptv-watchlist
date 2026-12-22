@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // Production caller of the existing P8 cycle. Offline fixture only: no production read or write.
 import assert from 'node:assert/strict';
 import {spawnSync} from 'node:child_process';

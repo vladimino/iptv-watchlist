@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-675 / ADR 0217 (Accepted) delivery step 6, schema tests ("Schema tests exact predecessor and replay"): migration 0051 (`lid_recheck_intent`) and migration 0052 (the writer control admits `lid_tmdb_attach`),
 // on the sqlite3-CLI D1 stand-in. No Worker, R2, network or production.
 // 0051: the refusal of a wrong predecessor (and what a refused file creates), the accepted file (one empty table, version 51), every CHECK, the compare-and-swap discipline (revision +1 on every update, frozen settled

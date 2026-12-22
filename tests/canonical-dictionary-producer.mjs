@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-374 P3a (ADR 0127): the dormant DICTIONARY-STORE producer layer for canonical Film title and identity facts, on the sqlite3-CLI D1 stand-in. No Worker, R2, D1 or Cloudflare access. Covered: the snapshot digest and the pure plan,
 // dormancy (one marker read below open, held throws), the pure builder with every named outcome (absent, redirected, identity_mismatch, kept, owner and reviewed rows kept, unranked and higher-precedence titles kept, lower-ranked values
 // replaced and named), the applied path through the receipt adapter (one atomic batch with the receipt, no-op without a receipt, snapshot-bound request ids), a bounded resumable pass, own-origin reconcile bound to the snapshot, and the

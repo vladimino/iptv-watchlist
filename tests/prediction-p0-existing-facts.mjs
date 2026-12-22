@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-810: pins the CURRENT contract of main that the P0 fixtures and ADR 0245 refer to ("existing" and "amended" rows of the section 15 matrix).
 // The oracle adapter of the harness proves fixture consistency only; this file proves that the facts the fixtures assume about main are true today, so a later node
 // that changes one of them must change this file in the same PR. Nothing here repairs or claims the old held-drain runner is repaired: it records a measured baseline.

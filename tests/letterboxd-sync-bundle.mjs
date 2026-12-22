@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-570 / ADR 0186. The BUNDLED Worker (dist/server/index.js, built here) runs one whole Letterboxd Sync slot through the REAL adapters: the real `letterboxdPorts`, the real `WatchlistD1`
 // repository on the full migration chain, the real facts module and the real removal queue, with a fake Letterboxd (HTML pages), a fake R2 bucket and the sqlite D1 stand-in. Offline: no
 // network, no Cloudflare, nothing applied to production. It proves the wiring the reviewer asked for: `letterboxdPorts` exists in the bundle, a first slot publishes version 1, the next slot drains

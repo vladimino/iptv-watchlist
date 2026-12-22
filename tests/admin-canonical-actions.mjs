@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // Existing owner actions against canonical navigation (AIR-936). The canonical Film (`film:m1`) and the snapshot review record (`film:heatlid`, stored id `heatlid`) are distinct ids.
 // The title command keeps its snapshot subject; its readback is correlated by the verified canonical navigation identity (canonical, legacy typed and redirected URLs), never by another Film;
 // the metadata section is bound to the proven canonical Film. Real page script, real Admin routes over the real schema, no production write (nothing is posted here).

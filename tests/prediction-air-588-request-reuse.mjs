@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-588 (A1): request-scoped reuse of the schema-shape probes, and the read-only check of a young claim and of a young persist gate in a Task's synchronous start.
 // Offline: the real `src/prediction-d1.js` request scope over a sqlite D1 stand-in, and the real Worker over the flow world. No Cloudflare, model or production call.
 import assert from 'node:assert/strict';

@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-602 (card A1) / ADR 0207 decisions 2, 3 and 4 and ADR 0217 (Accepted): the D1 admission coordinator at the marker mode `d1`, on the real migrations (a sqlite D1 stand-in) and the real canonical writers,
 // receipts, operation-key protocol and evidence ledger. No Worker, network, R2 or production.
 // Covered: the single operation key; the d1 writer (keep-first, receipt_key `d1`, `verified_at` = the admitting batch, the evidence row in the SAME batch, the keyed receipt applied); a request identity without a

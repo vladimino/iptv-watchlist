@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-816 (ADR 0244 node D8a, live poster switch): the SELECT-only canonical poster readers on the real migration chain.
 // Local sqlite only. No production D1/R2, no TMDB. Finds/Film/programme/watchlist paint through the bundled reader; Admin posters,
 // Monitor and the weekly writer stay off this path.

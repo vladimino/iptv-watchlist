@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // POST /api/started (AIR-516): the Film of a mark is the canonical D1 Film (verified identity bridge, title, year, trusted TMDB claim), read through the real
 // CanonicalCatalogReader over a sqlite D1 stand-in with the real migration chain. The R2 stand-in records every read and write: the frozen metadata.json and programme.json
 // are never read for identity, and every refusal leaves zero R2 writes. The started marks and the events stay R2 objects (keys, customMetadata and write order unchanged).

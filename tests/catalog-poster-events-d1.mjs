@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-788 / ADR 0240 decision 5 and follow-up 3: the D1 visibility adapter of the Catalog Poster Events (src/catalog-poster-events-d1.js, class (b), external witness: the frozen outbox entry of the R2
 // checkpoint `epg/catalog-poster-weekly.json`, an idempotent publication by `catalog_posters-<week>-<kind>`, the checkpoint compare-and-swap `deliveredAt` as the acknowledgement). Offline: the REAL migrations on scratch
 // sqlite, the REAL shared publisher (src/event-record-store.js), the REAL Events authority (src/event-authority.js), the REAL payload builder (`eventPayload`) and the REAL checkpoint read and compare-and-swap of

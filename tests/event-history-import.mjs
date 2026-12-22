@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-793: the protocol of the manifest-driven history import (src/event-history-import.js) over the REAL migrations and the REAL shared publisher, against an in-memory stand-in for
 // the read-only R2 listing. Offline scratch sqlite only. Every counterexample of the card is a case here; none touches R2, a production database or a flag.
 import assert from 'node:assert/strict';

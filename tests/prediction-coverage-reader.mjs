@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-712 S2c. Coverage and D6-A qualification over the delivered identity reader. Synthetic fixtures only.
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';

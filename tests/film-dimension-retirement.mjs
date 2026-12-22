@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-666 / ADR 0218 stage 6 (decision 7): the guarded retirement of legacy `film_dimension` copy rows with a pre-image (code only), on real SQLite (the sqlite3-CLI D1 stand-in).
 // No Worker, R2 or Cloudflare access, no production invocation: the module is dormant and these fixtures are its only caller.
 import assert from 'node:assert/strict';

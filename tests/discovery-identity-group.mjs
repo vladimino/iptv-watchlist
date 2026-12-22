@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-131 / ADR 0181: owner-confirmed group assign of selected observations. Part 1 is the pure domain; part 2 drives the real Worker
 // routes on a local sqlite D1 stand-in. No Cloudflare, no TMDB, no production D1.
 import assert from 'node:assert/strict';

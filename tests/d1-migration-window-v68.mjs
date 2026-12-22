@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-850: the v68 window of the same operator (0069 only, the availability typed source references E2 of ADR 0248; provisional package, admission pending Controller coordination and exact owner L3 GO): pinned manifest and reference, read-only status, the exact single-file apply with its Availability-only preflight (authority pointer/generation, stage presence, show/stage counts, reference counts, Discovery lease by real expiry, the flag-off attestation expiry), the accepted AIR-873 alternate and nothing broader, and every failure classification. Offline sqlite only.
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';

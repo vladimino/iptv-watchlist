@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-657: the prediction_film_diagnostics MCP handler over the REAL scoped resolver, G1 coverage (src/film-aggregate*.js), queue builder and Worker code, on the sqlite D1 stand-in of the prediction flow
 // world. The only substituted inputs are the recovery-intent overlay storage (covered by tests/prediction-recovery-intent.mjs) and fault injections that move a source during a read. Nothing calls Cloudflare, TMDB or production.
 import assert from 'node:assert/strict';

@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-813: the v70 window of the same operator (0071 only, the universal Film enrichment lifecycle objects of ADR 0244 node D5c; provisional package, admission pending Controller coordination and exact owner L3 GO): pinned manifest and reference, read-only status, the exact single-file apply with its Catalog-Enrichment-only preflight (control row, inbox digest excluding present rows, scope digest, state/member/Person-state counts, running ticks, the projection_run lease by real expiry, the quiet and serving attestation expiries), the accepted AIR-873 alternate and nothing broader, and every failure classification. Offline sqlite only.
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';

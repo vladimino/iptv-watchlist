@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-559 (ADR 0184, Accepted; dormant): the trusted `letterboxd` claim of an existing canonical Film that the Ratings domain already ties to one TMDB movie (src/canonical-letterboxd-claim.js), on the sqlite3-CLI
 // D1 stand-in. SYNTHETIC ids only (no owner-private profile, no production id list). No Worker, R2, D1 or Cloudflare access.
 // Covered: the full proof (both authorities, one unambiguous Ratings alias, unique trusted TMDB ownership, no competing claim), every refusal writes nothing, a pass writes exactly one fenced receipted claim

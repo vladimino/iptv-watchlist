@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-942: the ordered discovery reader on the REAL migrated schema (full chain through 0078), not a hand-built film table.
 // Functional proof: cursor paging against an independent ordering, exact typed codes for unavailable storage versus an absent schema,
 // input bounds, a write-free read, and the plan of every statement the reader actually emits. The scale/VM measurement is film-discovery-order-reader-scale.mjs.

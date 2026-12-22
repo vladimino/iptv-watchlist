@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-878 (Canonical Search S5b, offline preparation): the measurement kit scripts/film-search-measure.mjs.
 // No Worker, D1, R2 or connector access: every emitted statement runs on the sqlite stand-in over the real
 // migration chain to v60 with a seeded fixture; verification, stop rules and the summary are pure functions

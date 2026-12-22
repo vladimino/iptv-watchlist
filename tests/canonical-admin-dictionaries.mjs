@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-499: marker-gated admin titles.json/people.json snapshot, limbo, health and letterboxd-archive metadata.json.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

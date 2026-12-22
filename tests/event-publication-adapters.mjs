@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-716: ratings retry and publication refusal at the adapter boundary.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

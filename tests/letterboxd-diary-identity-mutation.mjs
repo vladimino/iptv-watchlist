@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-489: mutation check of the Diary identity module. Each mutant weakens one identity, fence or budget rule; the behaviour test must fail on it.
 import fs from 'node:fs';
 import os from 'node:os';

@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-720 S-started (G6): every Started variant against a REAL D1 stand-in (real migrations, real publisher, real Started store) with the Events write-admission carrier CLOSED
 // and started_authority = d1/open. Pins what the delivered code really does, not what a plan hopes: a first-ever mark commits its row before its Event is refused (owed witness),
 // a transition whose earlier witness is not yet delivered is refused BEFORE any commit, and a repeat repairs the owed witness only after the carrier is reopened.

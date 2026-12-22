@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-720 P1.3b.2a: a FINAL import pass is bound to the exact closure it was listed under (the carrier's changed_at, stamped into its durable tool_version), with no clock comparison.
 // Offline scratch sqlite only; nothing here touches R2, a migration apply or production.
 import assert from 'node:assert/strict';

@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-946 O4c. The partial index on published_epg_stage, admitted as migrations/0081 and not applied.
 // Refusal, preservation and rollback run the pinned 0081 statements. Nothing here writes production.
 import assert from 'node:assert/strict';

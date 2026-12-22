@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-752 (ADR 0236 card S1): migration 0058 (inert Canonical Person schema) and the dormant repositories of src/canonical-person-store.js.
 // Offline scratch sqlite only: nothing here calls Cloudflare, TMDB or production.
 import assert from 'node:assert/strict';

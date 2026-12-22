@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-564 (ADR 0187 decision 5): the Channel policy in the EPG scan. Offline only: a fixture XMLTV feed through the real scanEPG, the real migration chain on a sqlite D1
 // stand-in for the snapshot reader and the XMLTV registration writer, and the real continuity guard. No production database, bucket, Worker or network is opened.
 // Proves: deny_all/known_only/discover semantics per (channel, start), unknown -> known_only, the same Film on another allowed channel, raw vs post-filter counters,

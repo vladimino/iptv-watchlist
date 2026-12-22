@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // The shared migration splitter (scripts/published-epg-production.mjs `migrationStatements`): one entry per statement, as D1's REST batch needs it.
 // Regression for migration 0030, whose trigger body contains CASE ... END: the END of a CASE is not the END of the trigger. Offline only (sqlite CLI).
 import fs from 'node:fs';import os from 'node:os';import path from 'node:path';import assert from 'node:assert/strict';

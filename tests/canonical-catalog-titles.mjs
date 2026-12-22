@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-374 P4b / ADR 0099, owner decisions 3 and 4 (11 Nov 2026): the marker-gated, fail-closed titles.json consumers GET /api/programme and GET /api/watchlist and their one bundled D1
 // helper (catalogTitlesFromD1, catalogReaderStill in src/canonical-catalog-reader.js) on the real migration chain over the sqlite3-CLI D1 stand-in, through the Worker's own routes (vm-scoped).
 // Marker states: legacy, r2, prepared, open, held, unknown (malformed row, missing companion table, failed read). Nothing here touches Cloudflare, R2 or production.

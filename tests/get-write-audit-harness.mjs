@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-412: the audit harness must not be blind. A synthetic Worker that does each kind of effect on purpose is run through tests/get-write-audit-lib.mjs and every
 // one has to be seen: an R2 put and delete, every D1 statement shape (and one the classifier cannot name), a file change without a classified statement, an outbound
 // request with a body or a method other than GET, waitUntil, a continuation dispatch and a Workflow create. A read must report nothing. Nothing here uses the

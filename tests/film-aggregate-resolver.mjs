@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-646 / ADR 0216 decisions 2-4 and 7: the dormant typed Film resolver with the coherent identity read-set and the reserved final fence.
 // Synthetic fixtures only, on the sqlite3-CLI D1 stand-in over the full migration chain. ADR 0216 synthetic tests 5, 5a, 6, 7, 8 and 15a, plus direct
 // canonical ids, redirects and cycles, retired movie vs TV, conflicting and untrusted claims, absence, fan-out, changes between reads, and no writes,

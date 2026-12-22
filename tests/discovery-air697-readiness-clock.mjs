@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-697 (fifth slice, branch 2): a Watchlist Film whose broadcast Discovery has VERIFIED but not yet ASSIGNED. Offline: sqlite stand-ins, the real Discovery authority and the real completed programme read, the real read-time
 // Watchlist composition and the real recovery plan with an explicit clock. Nothing is seeded that the Watchlist-only path would not have: the decision exists (Discovery verified the broadcast earlier), the catalog Film
 // `tmdb_<id>` is written by Discovery before the decision, and no slot row exists. It reproduces the known barriers; it is NOT a production latency measurement.

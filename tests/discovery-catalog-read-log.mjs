@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-579: one structured log line per whole-catalog read (`readCatalog`): row count, elapsed time, projection flag and nothing else, so an aggregate by invocation attributes the reads
 // of a window to their callers. Real Discovery authority over a D1 stand-in at the real schema; nothing here calls Cloudflare, TMDB or production D1.
 import assert from 'node:assert/strict';

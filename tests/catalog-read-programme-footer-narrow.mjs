@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-993 (P1 503 incident, 2026-12-21): GET /api/programme and GET /api/enrichment/footer/status each read the WHOLE current catalog
 // (`SELECT film_id, payload_json ... FROM discovery_admission WHERE state='current'`, ~15k rows, ~30 MB, ~320 ms, ~19 a minute), which
 // kept D1 busy and the Worker near its memory limit while Finds/view answered d1_overloaded. Both now narrow the statement:

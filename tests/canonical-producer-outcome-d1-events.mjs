@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-785 / ADR 0240 decision 5, class (b): the Canonical Producer outcome Events are published to D1 by the EXISTING hourly drain, through the shared publisher, with the
 // `canonical_producer_outcome` marker flip in the SAME batch. Offline: the REAL migrations on scratch sqlite, the REAL publisher (src/event-record-store.js), the REAL authority
 // marker and the REAL `drainOutcomes`. INERT: the route is `d1` only after the Events marker switch (an owner L3 operation); with the marker on `r2` the legacy R2 delivery is

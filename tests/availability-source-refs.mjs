@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-846 (ADR 0248 decisions 2, 9 and 12; E1a): the typed source references of published show rows, now carried by the numbered migration 0069 (provisional E2 package, AIR-850) and applied here on the v68 predecessor slice.
 // Offline scratch sqlite only. Nothing here calls Cloudflare, TMDB or production D1.
 // Proves: the migration refuses what it must and, over a populated database, leaves every existing reference NULL; the four partial indexes are the ones the probes seek;

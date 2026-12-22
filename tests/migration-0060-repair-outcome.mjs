@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-709 / ADR 0228 decision 17: inert migration 0060. Offline sqlite only. Nothing here is applied to production.
 import {holdNames,holdRead} from './on-hold-chain.mjs';
 import fs from 'node:fs';

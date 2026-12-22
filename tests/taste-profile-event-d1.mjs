@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-787 / ADR 0240 decision 5 and follow-up 3: the D1 visibility adapter of the `taste_profile` Event (src/taste-profile-event-d1.js, class (b), idempotent publication).
 // Offline: the REAL migrations on scratch sqlite behind the D1 stand-in, the REAL shared publisher and reader, the REAL Events authority marker. INERT: nothing in the Worker calls the adapter.
 import assert from 'node:assert/strict';

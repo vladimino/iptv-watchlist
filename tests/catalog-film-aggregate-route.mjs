@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-649: the built Worker leaves the public film page on the legacy read until the test seam is on.
 // With the seam on, a seeded canonical Film is read through the readiness composition and an unproved fact is not the legacy negative.
 import assert from 'node:assert/strict';

@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-712 S3. The commit fence over the delivered S2b/S2c proof, on the real migration chain. Synthetic fixtures only; nothing calls Cloudflare or production.
 // A structured proof is built from a real readPredictionCoverage result and carried into the real proof-aware writer (PredictionD1.saveProven) with a real commit guard and lease row. Every movement
 // between the proof and the commit must roll the whole batch back (prediction_domain_cas) and leave no fact row, no stage change and no generation change; unrelated writes must not.

@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-903. GET /api/catalog/available page: filter+sort+LIMIT in D1 so identity SEARCH
 // never materializes the 96h catalogFilms dump. Offline sqlite stand-in; no Cloudflare.
 import assert from 'node:assert/strict';

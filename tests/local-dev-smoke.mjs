@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 import assert from 'node:assert/strict';
 import {spawn} from 'node:child_process';
 import {nonFunctional} from './suite-gate.mjs';

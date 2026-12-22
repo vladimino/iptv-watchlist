@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-634 (card PV3; ADR 0214 decisions 9, 11, 15-16 as amended by ADR 0224): the authenticated owner API of the per-field provenance of one Film (src/admin/film-metadata-route.js). Local vm only, on the REAL migrated schema
 // through the sqlite3-CLI D1 stand-in and the REAL single writer (writeFilmFacts); the Access JWT is verified IN the Worker. Offline: no Worker deploy, R2, TMDB or production access; synthetic ids; nothing is activated.
 //  1. the gates before anything is read or written (method, Origin, action header, content type, an unconfigured verifier, another audience, a rogue key, an expired token, not the owner) and the pure validation;

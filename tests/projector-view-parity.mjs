@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-402: the projector's view build and its inputs are byte-for-byte what they were before the linear indexes.
 // The baseline is a frozen copy of src/domain/film-person-reader.js and src/enrichment-projection.js at d73ac48 (tests/fixtures/air-402-baseline/),
 // loaded beside the current sources in separate scopes. Many seeded stores, built twice (never shared between the two), go through

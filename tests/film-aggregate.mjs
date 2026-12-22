@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-647 / ADR 0216 (Accepted), delivery graph step 3: the dormant FilmAggregateV1 sections over the AIR-646 resolver, with the mandatory candidate
 // discovery and coverage of decision 6b (G1). Synthetic fixtures only, on the sqlite3-CLI D1 stand-in over the full migration chain. ADR 0216 synthetic
 // tests 1-4, 9-25 (15b included), 17 (GET read audit of the dormant route) and the EXPLAIN QUERY PLAN of every new statement. Nothing here touches the

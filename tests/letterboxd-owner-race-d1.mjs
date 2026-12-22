@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-599 (third review of PR #1009): the stale-seed interleaving on the REAL D1 path with the REAL resolver. A Watchlist step reads a due row (attempts 5), awaits its snapshot reads; an owner `requeue` atomically resets
 // the entry (if any) and the row to 0; only then the resolver reads the new state but still holds the OLD seed (5). The reservation carries the row-token guard in its batch, so the stale seed is never installed: no check
 // runs, the next ordinary step starts from 0 (one 404 = 1, not 6). Both a row with an entry and a row-only case.

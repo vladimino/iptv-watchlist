@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-426 / AIR-429: shared harness of the bounded-ledger tests. The real planner (`planDiscoveryLedger` through `stageSealedGeneration`) and the
 // real ledger seal run against a sqlite stand-in of D1 and an in-memory bucket; helpers build generations, take leases, read the R2 union of an
 // active ledger and its archive, and assert payload parity with one ever-growing ledger in R2 and in D1. No Cloudflare, TMDB or production.

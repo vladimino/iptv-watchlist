@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-499: marker-gated metadata.json consumers GET /api/catalog/film/<id>, GET /api/catalog/available and ratingsFilmLabels.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-981 U1b: proven per-tick Person counters in counts_json (src/person-enrichment-counters.js), on the real migrated schema through the real drain and the production writer port. Covered: scope off / lane not run => keys absent;
 // success; cooldown => deferred; failed lookup => failed; unchanged state-only outcome and replay (writer 'noop') => no double count; hourly aggregation (freezePersonHour) ignores ticks without the keys and leaves freezeHour unchanged. No network, no production.
 import assert from 'node:assert/strict';

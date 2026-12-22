@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-372 / ADR 0099: the canonical Film/Person bulk read model. Inactive and read-only: id sets, redirects and cycles, typed external ids,
 // role-specific persons, owner > reviewed > automatic precedence with the owner-review domain, fixed query budgets, the marker gate and
 // generation guard, and no R2 or write access. On the sqlite3-CLI D1 stand-in; nothing here touches the Worker, R2 or production.

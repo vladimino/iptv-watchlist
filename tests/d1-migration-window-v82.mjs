@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-951: the v82 window of the existing migration operator (0083, the Letterboxd resource-class cooldown carrier). Offline scratch sqlite. No production apply. The Product Owner assigned the number 0083 on 16 Dec 2026.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

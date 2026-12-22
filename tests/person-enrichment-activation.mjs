@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-765 / ADR 0236 O4: the dormant operator that activates the Catalog Enrichment PERSON scope
 // (src/person-enrichment-activation.js) on the real migrated schema. Catalog Enrichment control is already
 // active (Film enrichment runs). Other scopes may exist. There is no cutoff. The Worker must not import it.

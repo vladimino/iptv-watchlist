@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-362: the seal step's busy answer carries the holder's real lease expiry, bounded, and tells the holder kinds apart.
 // Local sqlite stand-in, no Cloudflare, no production. Time is a fake clock shared by the Worker and the authority.
 import assert from 'node:assert/strict';

@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-951 numbered package: migration 0083, the Letterboxd resource-class cooldown carrier (ADR 0260, Accepted; number assigned by the Product Owner on 16 Dec 2026, recorded at
 // https://github.com/vladimino/iptv-watchlist/pull/1662#issuecomment-7776531359; assignment authorizes no apply and no activation). OFFLINE on scratch sqlite over the REAL chain: the numbered file is the staged
 // carrier byte for byte behind a fail-closed guard; a populated version 82 keeps every cooldown row and the control row; every wrong predecessor, drifted or extra dependent object, partial earlier apply and

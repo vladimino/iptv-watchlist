@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-735 / AIR-770: ON-HOLD migration 0061 (migrations/on-hold; never applied) (inert episode carriers, frozen emission, read-only probe). Offline scratch sqlite only.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

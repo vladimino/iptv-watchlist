@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-944: the numbered 0078 file on predecessor version 77. Later migrations may exist. Offline sqlite only.
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';

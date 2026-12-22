@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-832 (ADR 0245 node P1): migration 0064, the inert relational Predictions model keyed by film.id. Offline scratch sqlite only: refusals (wrong predecessor, partial schema),
 // additive and inert apply, FK / unique / immutability constraints, content-vs-generation, exact binding, pointer / lineage / basis semantics, the P0 identity and ledger
 // fixtures loaded into the real tables (parity by version and generation), real query plans of ADR 0245 section 3, and the measured profile body bound (decision 11).

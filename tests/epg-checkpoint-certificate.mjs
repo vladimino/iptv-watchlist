@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // ADR 0185 decision 4 (with ADR 0175): the single completion batch of the D1 EPG checkpoint. Completion, the run certificate and the pause clear are ONE transaction; a
 // certificate that does not match still lets the run complete and stays owed; and no route can certify before its queue attempt, because the certificate update itself
 // requires the checkpoint to be complete with queue_attempted. Offline only: sqlite D1 stand-ins with the real migration chain, a memory bucket. Nothing calls Cloudflare.

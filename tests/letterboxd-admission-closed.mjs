@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-602 (card A1) / ADR 0207 decision 1 (Accepted): the fences of the LEGACY admission path and the `closed` refusals, on the real migrations (a sqlite D1 stand-in), the real canonical writers and
 // the real Letterboxd modules (loaded in a vm with the real marker module). No network, no production, no Task.
 // Covered: the legacy D1 batch lands at `r2` and at "migration absent", is refused after a close between its read and its commit (and after a close + reopen), and never lands under `closed` or `d1`;

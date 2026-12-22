@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-814 (D6 preparation, ADR 0244 decisions 8 and 9): the thin production operator of the universal flag flip
 // and the catch-up open (scripts/catalog-enrichment-universal-production.mjs) plus the `setUniversalEnabled` CAS
 // of src/catalog-enrichment-store.js. Offline only: a sqlite D1 stand-in over the real migration chain (through

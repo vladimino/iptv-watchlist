@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // ADR 0078, ADR 0162. Mutable prediction state is served only while the marker says mode d1; a marker in mode r2, missing tables or a binding that does not answer
 // are refused. Only without PREDICTION_DB_REQUIRED (local development) does a database without the domain stand in with the R2 objects. Mode d1 does not read the mutable objects back.
 import assert from 'node:assert/strict';

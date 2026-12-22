@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-417. overlayIndex reads the D1 prediction rows in keyset pages. Its cost follows the rows, not the number of view-index keys,
 // so a view index above 5000 keys (the production state: 8704 films) is served, with a bounded number of queries.
 import assert from 'node:assert/strict';

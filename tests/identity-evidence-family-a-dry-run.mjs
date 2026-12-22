@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-621: the read-only dry-run operator of family (a) (scripts/identity-evidence-family-a-dry-run.mjs), offline: a scratch sqlite database from the real migration chain behind the real
 // `readFamilyASources`, and an injected R2 source. No network, no credential value, no production access.
 //  - arguments never echo a value; the acquisition (HEAD, GET with the HEAD's ETag, closing HEAD) and its fail-closed cases (an ETag that moves, a missing or undecodable object);

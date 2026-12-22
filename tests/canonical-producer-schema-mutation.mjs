@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-374 S4-2: mutation check of migrations/0020_canonical_producer_run.sql. Each mutant removes or inverts ONE rule (a CHECK clause, a trigger, an index condition, a guard) in a copy of the migration; tests/canonical-producer-schema.mjs, pointed at the
 // copy through CANON_PRODUCER_MIGRATION, must FAIL on it. A surviving mutant is a rule no test depends on. The copies live OUTSIDE the repository tree (a temporary directory, removed afterwards), so a mutant can never be committed. The schema 19 database is built
 // ONCE here and shared (CANON_PRODUCER_TEMPLATE19). Each mutant names the sections of the test that should kill it (CANON_PRODUCER_ONLY); a mutant that the hinted sections do not kill is run against the whole test before it counts as a survivor.

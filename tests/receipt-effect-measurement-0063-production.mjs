@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-726 (ADR 0244 node D2): the owner-only operator of migration 0063 (scripts/receipt-effect-measurement-0063-production.mjs). Offline only: sqlite stand-ins over the real migration chain.
 // No production database is opened, no credential is used, nothing is applied anywhere.
 import assert from 'node:assert/strict';

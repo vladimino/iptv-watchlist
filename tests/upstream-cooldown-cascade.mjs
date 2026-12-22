@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-951 stage 1 (cascade regression): ONE challenged Letterboxd Diary page writes the shared `letterboxd` cooldown (ADR 0211 decision 5, ADR 0207 decision 7) and the independent
 // Watchlist scan is then SKIPPED without any request of its own. This test records the causal chain and the observable difference between a skip, a real 429 and a stale snapshot;
 // the end-to-end chain through the real Diary entry point and the real Watchlist phase/slot is tests/letterboxd-sync-cooldown-cascade.mjs; this file is the low-level characterization of the coordinator + `getHTML`/`fetch` boundaries (a `getHTML` 200 is not a validated Watchlist snapshot) and it is a CHARACTERIZATION of today's contract (one scope for letterboxd.com and boxd.it), not a claim that the cascade is right. A corrective design must change these assertions explicitly.

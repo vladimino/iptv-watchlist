@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-465: the synthetic-at-scale fixture. The E6 layout is checked as counts (no sqlite). A small profile is written and run through the real M2 harness: foreign keys, departed films outside the watchlist, their absence and their return, and a report that holds counts only.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

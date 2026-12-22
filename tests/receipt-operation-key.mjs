@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-600 R1 (ADR 0207 decision 3, 0207-U1 = K2): the receipt operation key. migrations/0039_receipt_operation_key.sql, the keyed reservation of src/canonical-receipts.js and the protocol of
 // src/receipt-operation-key.js, dormant. sqlite3-CLI D1 stand-in only: no Worker, R2, D1 or Cloudflare access, no production record. Covered:
 //   1. the migration: refusal of anything but a complete previous version (and of a second apply), legacy rows kept with a NULL key, the key CHECK, the partial unique index (one unresolved

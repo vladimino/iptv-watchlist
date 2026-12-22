@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-480: typed discovery_conflict must survive chunkSummary / continuation, with bounded failedAt and failureKind.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

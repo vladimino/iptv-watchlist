@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-222 stage 2: the installer applies a planned split to a bucket through the S3 API. Against a local fake bucket with
 // conditional PutObject: the dry run sends no write, the apply writes exactly the plan plus the lease and the Worker then
 // reads the active ledger, a rerun writes nothing, a non-planned key and a missing precondition are refused before any

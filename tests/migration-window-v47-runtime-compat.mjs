@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-603: checkpoint A (schema v47) against the CURRENT code of the cards that follow it, C2 (AIR-607: the rated Catalog Enrichment scope) and A2 (AIR-608: the Letterboxd
 // admission close, flip and D1 admission). The v47 database is produced by the window operator itself (v38 -> v47, scratch sqlite) and the REAL existing paths run on it with the
 // existing fixtures and stand-ins (no network, no R2 binding, nothing applied anywhere):

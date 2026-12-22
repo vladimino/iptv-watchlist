@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // ADR 0092: the staged publication in the Worker. The ledger is read from the immutable generation document by byte
 // offset, sealed in bounded steps that survive cancellation, and the catalog is brought up to date by its difference.
 // Local sqlite stand-ins and an in-memory bucket with range reads; nothing here calls Cloudflare, TMDB or production.

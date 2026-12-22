@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-543 / ADR 0179. The daily poster cron: weekly sweep on the first firing of a week, pending-only otherwise, one shared core with the owner
 // route, one R2 checkpoint with a bounded outbox, idle = one read and no write, owed events replayed without TMDB, and the pure projection that the
 // Monitor, the owner health read and the footer all use.

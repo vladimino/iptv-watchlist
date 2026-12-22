@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // Runner lease recovery on batch runner v2 (ADR 0122, ADR 0167): the shared 12-minute lease (AIR-588), heartbeat renewal, an atomic takeover of an expired lease by one of two
 // concurrent starts, the interrupted predecessor, no expired-stop Event (a v2 run writes no resume Event, ADR 0146), saved forecasts reused and a stale owner fenced. D1 prediction authority, as production runs it;
 // local stand-ins only.

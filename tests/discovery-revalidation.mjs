@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-480 stage 3 (ADR 0142 decision 6, owner decisions R1 and R4): bounded revalidation of drifted durations inside the paged Discovery chunk.
 // The pure plan first, then the real chunk against a sqlite stand-in with a recording TMDB stub. Nothing here calls Cloudflare, TMDB or production D1.
 import assert from 'node:assert/strict';

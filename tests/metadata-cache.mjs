@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // ADR 0073, ADR 0162. The metadata cache is the beginSync/metadataSync working set only while the
 // schema v6 marker is d1. Any other marker, a missing binding, schema v5 or missing tables fails closed;
 // only the explicit local stand-in (METADATA_CACHE_DB_OPTIONAL=standin) keeps the R2 object.

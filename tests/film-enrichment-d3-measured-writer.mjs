@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-727 (ADR 0244 node D3): the measured receipt WRITER, exact settle and receipt-derived reports, on the real migration
 // chain through the sqlite3-CLI D1 stand-in. Offline only: no Worker, R2, D1 or Cloudflare access, nothing applied, the
 // measure gate stays `off` unless a section flips it on its scratch copy. Covered: final-plan counters in the applied tail

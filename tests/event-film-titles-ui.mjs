@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-721: the REAL renderer (compact feed and /events share eventHTML) and the REAL toast code over the response of the real Worker route. A later title changes strings only:
 // the same links, the same ids, no new toast, no new journal card. Offline.
 import fs from 'node:fs';

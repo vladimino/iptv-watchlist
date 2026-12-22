@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-877 stage 1 (ADR 0243): the AIR-808 static dark gate is retired, so the schema state alone decides what a writer does. For every deployed writer path that plans the search index unit
 // (mutateFilm, writeFilmFacts, recordLocalizationSources, writeFilmLocalizationProjection, the admission writers: legacy r2 route, D1 rated, lid-only and unified mint/attach, the owner commit and
 // mergeFilms), on the real migration chain over the sqlite3-CLI D1 stand-in: (a) with the 0060 tables ABSENT (the real v59 chain, and the current chain with both tables dropped) the statements and

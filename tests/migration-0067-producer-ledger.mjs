@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-772 stage 2 compatibility (ADR 0238 decisions 1, 3.1 and 7): migration 0067, the additive Producer progress baseline columns, the conservative identity_restarts backfill and the ledger trigger.
 // Offline scratch sqlite only: every guard refusal leaves the database unchanged, the apply is additive, the backfill passes the 0023 triggers, no downgrade, no second apply, and the full chain ends at the terminal version.
 import assert from 'node:assert/strict';

@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-572: the owner-only terminalization of a stale canonical Producer chain (MCP tool producer_chain_operator). Offline only: the sqlite D1 stand-in with the REAL migration chain and the
 // REAL `supersedeChain`; no production database, Workflow or Cloudflare is opened. Covers: no write without a call, status (read-only, bounded, eligibility, expect pins),
 // every refusal with zero writes (confirm, pins, hold, marker, published authority, current run, live lease, terminal or missing chain, revision moved), the happy path (exactly one row moves to

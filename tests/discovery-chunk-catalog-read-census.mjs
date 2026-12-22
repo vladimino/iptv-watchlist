@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-579: census of the whole-catalog reads of one Discovery chunk (the statement `... FROM discovery_admission WHERE state='current' ORDER BY film_id`, `readCatalog`).
 // `resolveDiscoveryChunk` runs with a D1 stand-in migrated through 0011, not the current production schema. `refreshPredictionQueue` is stubbed and `CanonicalDiscoveryAdmission` is absent, so this measures direct chunk reads, not all production collaborators. Local sqlite only.
 import assert from 'node:assert/strict';

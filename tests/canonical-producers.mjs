@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-371 / ADR 0099 decomposition C4: producer adapters and single-writer routing. The marker matrix, the projector fence (no overlap, no gap, no writer
 // without a generation match), the planners, dispatch with unknown outcomes and readback, the bounded compare-only shadow and the handoff readiness,
 // on the sqlite3-CLI D1 stand-in. No Worker, R2, TMDB or production access; nothing here is bundled. Repeat in AIR-373 (parity) and AIR-374 (handoff).

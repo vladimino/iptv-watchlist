@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-720 review P1.3a: the TEMPORARY Events write-admission control (staged carrier migrations/staged/event-write-admission.sql), kept apart from the two-mode routing marker. Offline scratch sqlite.
 // Proves: reads and routing are untouched while writes are closed; every D1 Event write aborts WHOLE at commit (atomic with the batch, so a write that passed its precheck before the closure cannot land after it);
 // the legacy precheck refuses; the history import's final pass stays allowed; reopening restores everything; an uninstalled control is no control.

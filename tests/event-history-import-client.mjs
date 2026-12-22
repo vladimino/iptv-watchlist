@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-793: what an OPEN TAB sees across the Events authority switch, over the REAL client code (`loadEvents` and the toast plan extracted from public/app.js, as
 // tests/events-toast.mjs does) and the REAL D1 reader serving the IMPORTED history. A scripted legacy feed serves the tab before the switch; the importer fills D1 behind the
 // `r2` marker; the marker switches; the same tab then refreshes against the D1 reader. Offline scratch sqlite only.

@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-982 S1 (ADR 0270 decision 3): the EARLY unit-batch-size fallback test. The maximum unit replace (8 897 rows by the contract formula) against the real D1 statement,
 // parameter and byte limits, executed as ONE batch (one transaction) on the real schema through the D1 stand-in that refuses more than 100 bound parameters per statement.
 // The result decides whether the 64-name cap stands (it fits one fenced batch, so it is NOT lowered), before any writer slice (S2) depends on it.

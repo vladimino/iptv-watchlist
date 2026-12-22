@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // The Admin page client (src/admin/client.js) against the real canonical Admin routes over the real schema.
 // AIR-940: the Film catalogue is canonical whenever no quality queue is chosen. A leftover `search=canonical` bookmark is ignored by the page script.
 // Canonical Film results and detail stand on their own: a failing or stale snapshot-dependent answer (overview, Person group, Person detail, review overlay) marks only its own part.

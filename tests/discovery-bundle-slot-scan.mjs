@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-488 production regression: the Worker bundle called slotScanConfirmation from
 // DiscoveryAuthority.assignObservationSlots without injecting the name from SlotEvidence.
 // A direct ES import of the authority never loads that scope, so this test runs the

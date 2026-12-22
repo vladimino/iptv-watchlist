@@ -17,3 +17,9 @@ Scope: how core tests (`npm test`) handle time. Source of the standard: the AIR-
 Event-loop turns (`await new Promise(r => setImmediate(r))`) are an acceptable bound where a test only needs "the other contender has had its chance to arrive"; they depend on no elapsed time.
 
 Not covered here: Person V1 files (a separate contract), and nightly-only timing groups (`nonFunctional(...)` scenarios), which may measure real elapsed time by design.
+
+## Temporary directories (AIR-995)
+
+1. **Import `./tmp-scope.mjs` first.** A test file that creates temporary directories (`mkdtemp`, `os.tmpdir()`, a SQLite file in the temp directory, or a tool that does) starts with `import './tmp-scope.mjs';` as its first import. Run on its own (`node tests/x.mjs`), the file then works in a private `iptv-direct-*` root that is deleted on a passing exit and on SIGINT/SIGTERM. Under `npm test` the runner's own `iptv-run-*` root applies and the import does nothing ([AIR-583](../evidence/README.md)).
+2. **A failing direct run keeps its root** and prints its path to stderr, as evidence; delete it by hand. `IPTV_TEST_KEEP_TMP=1` keeps it on a pass too. SIGKILL and a crash cannot be handled.
+3. **Never write outside `os.tmpdir()`** and never clean other people's `iptv-*` directories. `tests/tmp-scope-leak.mjs` fails when a file that uses `mkdtemp`/`os.tmpdir()` lacks the first import, and runs fixtures that prove the pass, fail, runner and SIGTERM behaviour.

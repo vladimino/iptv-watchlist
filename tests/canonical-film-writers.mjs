@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-374 P2a / ADR 0120: the fenced canonical Film writers (identity overwrite, film_metadata, film_sync_state, watchlist membership, lifecycle rows and the
 // effective localization) on the sqlite3-CLI D1 stand-in. No Worker, R2, TMDB or production access; the module stays dormant. One template database per marker
 // stage is built once and copied per scenario. FILM_WRITERS_SOURCE points the test at a mutant copy (tests/canonical-film-writers-mutation.mjs).

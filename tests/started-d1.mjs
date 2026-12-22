@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-549 stage 2: Started marks in D1 (schema v29, src/started-d1.js, the D1 branch of src/worker.js, scripts/started-d1-sql.mjs). Offline only: a sqlite D1 stand-in with the real migration chain
 // and a recording R2 stand-in. No production database or bucket is opened. (Harness of tests/started.mjs, AIR-516.)
 // POST /api/started (AIR-516): the Film of a mark is the canonical D1 Film (verified identity bridge, title, year, trusted TMDB claim), read through the real

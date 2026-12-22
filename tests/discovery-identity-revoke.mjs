@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-132 / ADR 0178: revoke one saved owner correction. Local sqlite stand-ins only: no Cloudflare, no TMDB, no production D1.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

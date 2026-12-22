@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-605: migration 0047, the Catalog Enrichment Producer schema (ADR 0211 decisions 3, 5, 6 as amended by ADR 0219 decisions 2, 3, 7, 8, 9). Offline only: scratch sqlite databases built from the real chain; nothing is
 // applied anywhere. Synthetic ids only.
 //  - the chain 46 -> 47 and the refusals (wrong predecessor, a second apply);

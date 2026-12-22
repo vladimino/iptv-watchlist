@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-913 / ADR 0246: numbered 0089, nullable personal_sync_run.working_json. Offline scratch sqlite only.
 // Number 0089 assigned by the Product Owner on 21 Dec 2026. Assignment is not an apply GO. Not applied.
 import assert from 'node:assert/strict';

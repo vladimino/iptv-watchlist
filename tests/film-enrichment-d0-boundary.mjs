@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-723 (ADR 0244 node D0): offline proof of the Film metadata writer inventory and of the receipt boundary, on the REAL migration chain (the sqlite3-CLI D1 stand-in, no Worker, R2, D1 or Cloudflare access).
 //
 // This file asserts SEMANTICS of the current code and schema, so it can run as a continuous regression across parallel streams:

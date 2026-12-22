@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-756: Person Enrichment storage against a real scratch D1 schema (v65). Guards, replay, bootstrap, due selection, stale epoch, nothing while off.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

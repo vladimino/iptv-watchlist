@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-716 S2: durable admission and delivery for the catalog enrichment tick and the canonical producer outcome.
 // Offline: scratch SQLite through the real migrations, an in-memory bucket, no production read or write.
 import assert from 'node:assert/strict';

@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-430. The operational Discovery status reads only small authoritative records in one consistent snapshot, never the ledger, the decisions or the
 // catalog, and a Discovery commit cannot make it fail with `discovery_fence`; the detailed status keeps its snapshot fence and does. The Worker runs in a
 // vm on an in-memory R2 and a real Discovery authority on a local sqlite D1 stand-in (migrations to 0018). Local stand-ins only; nothing here calls

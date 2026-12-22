@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // Section 11 (runner bounds/recovery) of the historical inferred claim suite, plus the opt-in H930_SCALE proof.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

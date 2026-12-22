@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-776: the shared D1 Event publisher (src/event-record-store.js) on the REAL migrations 0001..0059, offline scratch sqlite only.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

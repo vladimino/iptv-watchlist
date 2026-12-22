@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-712: the offline census operator is read-only, exact-allowlisted, budgeted, pinned and truthful about what it does not know.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

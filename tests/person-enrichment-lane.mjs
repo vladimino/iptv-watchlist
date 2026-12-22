@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-756: the Person lane inside the REAL Catalog Enrichment drain (src/catalog-enrichment-drain.js + src/person-enrichment-lane.js) on the real migrated schema, with the production reader and the production writer port.
 // Providers are injected; no network, no model, no production. Covered: scope off is inert, one drain run consumes the admission signal, plans, fetches, writes the name (receipt, revision bump) and settles the unit; the next
 // run is idle; the recheck re-arm, the wake and the runnable proof see Person work; a split re-arms both Persons through the DB emitters; AI runs only when a runner is injected.

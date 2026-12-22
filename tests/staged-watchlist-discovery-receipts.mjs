@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-743 / ADR 0232: the staged (unnumbered) Discovery receipts carrier on the actual active chain. Offline scratch sqlite only: the carrier is outside every chain reader,
 // carries the held 0058/0059 bodies verbatim, applies additively and inertly on the current head (rows of watchlist_effect copied, wake `off`, no receipt, no watermark, the
 // schema version unchanged), and gives the serving liveness read an addressed plan whose physical work does not grow with other films' history.

@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-814: temporary catch-up-scoped dueFilms preference. While the catch-up row is
 // open and the marked residual (`check_anchors`) is greater than zero, marked Films
 // are ordered ahead of older credits/localization of the same class. The preference

@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-844 (ADR 0246 node I7, ADR 0186 amendment 7.1): Watchlist listing evidence — schema, publisher capture, seed, catch-up, seal
 // fence and the fail-closed reader. Offline only: scratch SQLite files built from the REAL active migration chain plus the STAGED
 // schema (migrations/staged/watchlist-listing-evidence.sql), which nothing applies anywhere else. No production database is opened.

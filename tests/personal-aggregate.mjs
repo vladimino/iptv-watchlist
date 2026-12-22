@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-842 (ADR 0246 node I6a): the DORMANT FilmAggregate `personal` exit (`src/personal-aggregate.js`), offline on the REAL migration chain. Two
 // harness shapes: the Personal support worlds (chain + staged schema, facts written by the real AIR-836 writer) for the section itself, and one
 // aggregate world (chain + OPEN markers + staged schema) proving the live aggregate is unchanged and independent. Synthetic ids only. Covered:

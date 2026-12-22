@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-910 / ADR 0258 decisions 4 and 6. Admin accepted-film apply on the real schema at admission marker d1,
 // through the Worker routes. Synthetic archive only. No production read.
 import assert from 'node:assert/strict';

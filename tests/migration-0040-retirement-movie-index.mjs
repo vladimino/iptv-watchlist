@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-667: migration 0040 (one additive lookup index tmdb_retirement_decision_movie on tmdb_retirement_decision(movie_id)). Offline only: scratch sqlite
 // databases built from the real chain; nothing is applied anywhere.
 //  - the chain 38 -> 39 -> 40, and the refusals (wrong predecessor, inconsistent 39, a second apply, a same-named object);

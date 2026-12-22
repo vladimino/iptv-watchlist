@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-605: the authenticated control and readback routes of the Catalog Enrichment Producer (src/admin/settings.js; ADR 0211 decision 6 as amended by ADR 0219). Local vm only, on the real migrated schema through the sqlite3-CLI D1
 // stand-in; the Access JWT is verified IN the Worker against `ADMIN_ACCESS_AUD`. Covered: the gates before anything is read or written (method, Origin, action header, JSON content type, an unconfigured verifier, a token of
 // another audience, a rogue key, an expired token, not the owner), the pure GET, pause and resume as one compare-and-swap with an applied / rejected / uncertain readback, activation NOT reachable, and the owner retry with its

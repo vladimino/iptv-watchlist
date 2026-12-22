@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-286: TMDB credits for watchlist Films. A D1 stand-in runs the real migrations in the sqlite3 CLI and serves the script's
 // all/run/transaction calls; TMDB is a local fetch stub. Proves the discovery id and name format, the fetch stop rules, the
 // plan, the write (ordinals after the existing credits, nothing else touched), idempotency and the coCredit pairs it creates.

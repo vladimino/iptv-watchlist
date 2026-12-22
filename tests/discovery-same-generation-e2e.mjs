@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-952 / ADR 0261 end to end: a same-generation foreign UNFINISHED cheap_pass status no longer vetoes interrupted recovery, and every durable refusal is
 // written only against its evaluated witness. Real Workflow code and the real advanceDiscovery over the real D1 authority (sqlite stand-in). Nothing here calls Cloudflare, TMDB or production.
 import assert from 'node:assert/strict';

@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // POST /api/catalog/watched checks the film against the published generation's catalog with the same pinned, authority-aware read as
 // GET /api/catalog/available (`catalogGenerationCopy`). With Discovery on D1 the generation catalog lives in D1 and there is no R2 copy,
 // so a direct R2 read refused every real film with film_not_in_catalog. Local sqlite D1 stand-in and in-memory bucket; nothing is

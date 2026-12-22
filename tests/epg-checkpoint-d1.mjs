@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // ADR 0185 stage 2: the EPG checkpoint repository (src/epg-checkpoint-d1.js, schema v30, migrations/0030_epg_checkpoint_authority.sql). Offline only: a sqlite D1
 // stand-in with the real migration chain. No production database or bucket is opened. The module is dormant: nothing in the Worker imports it in this file.
 import fs from 'node:fs';import os from 'node:os';import path from 'node:path';import assert from 'node:assert/strict';

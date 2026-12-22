@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-637 / ADR 0215 (Accepted), card EC: migration 0042 (a file only), the writer control and its operator, the ledger's source_order and known_alias, the domain-path
 // trigger relaxation and the conditional-insert + assertion helper, on the sqlite3-CLI D1 stand-in. No Worker, R2, network or production access.
 // Covered: the migration's refusal and replay; the control tables (absent = off, compare-and-swap, valid transitions, append-only change log, drain evidence, recorded

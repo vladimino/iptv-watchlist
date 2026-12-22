@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 import vm from 'node:vm';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-625: migration 0054 retires the three unused 0001 identity tables, on scratch sqlite databases built from the real migrations. Offline; synthetic ids only.
 //  - the chain 53 -> 54 on a database whose three tables are empty (the production shape), and the three tables are gone while 0001 stays untouched;
 //  - the refusals, each leaving the database byte-identical: wrong predecessor, a second apply, a row in any of the three tables, a view, a trigger or a foreign key of another table that references one of them;

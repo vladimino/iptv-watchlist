@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-965: the receipt operation-key compatibility probe reads the four named catalog objects in one sqlite_master scan.
 // Classification stays ready / absent / invalid, and an unreadable catalog still throws. Offline sqlite stand-in only.
 import assert from 'node:assert/strict';

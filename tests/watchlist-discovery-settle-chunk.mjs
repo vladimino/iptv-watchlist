@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-697 / ADR 0232: the REAL Discovery chunk entry (`resolveDiscoveryChunk`) records receipts and runs settlement; capture off and a schema below 59 leave it untouched.
 // Local sqlite stand-ins only. Nothing here calls Cloudflare, TMDB or production D1.
 import {holdNames,holdRead} from './on-hold-chain.mjs';

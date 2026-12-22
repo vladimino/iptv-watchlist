@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // ADR 0103 (AIR-383), stage A: what the EPG publication and the Discovery Workflow do when a projector window holds Discovery out.
 // The Worker bundle runs in a vm context over the real authority and a sqlite stand-in for D1 (every migration through 0018); nothing
 // calls Cloudflare, TMDB or production. Covered: each of the three publication paths that took the Discovery lease (and threw

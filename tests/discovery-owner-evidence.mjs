@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-619 / ADR 0215 (Accepted), card E2c: the `discovery_owner` evidence writer, driven through the real caller path (`ownerDecision` -> `commitOwnerWrite`, the only path that
 // commits an owner intent) on the sqlite3-CLI D1 stand-in. Local only: no Worker, R2, network or production access.
 // Covered: absent/off (no row, the domain step unchanged), pending/on rows for assign, reject, revoke (scoped, naming the exact key) and replacement (own row + scoped

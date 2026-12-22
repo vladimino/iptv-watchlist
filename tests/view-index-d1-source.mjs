@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // ADR 0183 / AIR-558: the D1-derived view index (the only view index since the selector was retired), on a real sqlite D1 stand-in with every migration applied and the production authorities
 // (prediction d1, ratings d1 and open). Nothing here calls Cloudflare, TMDB or production. The raw object is put in the bucket where useful, only to prove it is never read or written.
 import fs from 'node:fs';

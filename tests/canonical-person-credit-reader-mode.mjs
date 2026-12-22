@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-764 (ADR 0236 decisions 1, 4, 6, 9 and 11.6): the shared credit selection follows canonical_person_authority in the same statement, and its real consumer, the
 // canonical Film page, serves it. Legacy mode: the legacy rows and names exactly as before. Canonical mode: one effective credit per holder and role in the decision 1
 // order, named by the shared Person name policy over ALL member records; a probe that hit its bound is partial even when grouping left fewer Persons. A rollback of the

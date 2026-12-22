@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-574. A real `batch_start` (keyless and keyed ADR 0188, five films as the S5 Task asks) over the REAL Discovery D1 rows, never a stubbed gate: a loading ledger seal does not refuse a start whose
 // films were read from a consistent queue, while a catalog replacement, an ABA through `loading`, a programme change and a held cutover still fail closed. Offline: the real Worker over a sqlite D1
 // stand-in and an in-memory R2. No production call, Scheduled Task or model.

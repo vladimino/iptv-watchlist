@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-554 (owner GO of 22 Nov 2026): the scoped cut `--scope prediction-aux` of scripts/r2-snapshot-export.mjs, on a fake S3 bucket over loopback. It proves what the mode claims and what it does not:
 // the scope is exactly the legacy auxiliary state the importer consumes, an unrelated writer does not change the verdict, any added, removed or changed object of the scope or its own fence does,
 // the whole-bucket mode keeps its old NO-GO, a write that lands after the closing inventory is NOT seen by one cut (it is seen by the next one), and the converter and the checks refuse a tampered scope.

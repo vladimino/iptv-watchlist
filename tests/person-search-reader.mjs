@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-982 S4 (ADR 0270): the shared Person search reader `person-search/1` on the REAL migration chain, the REAL S7 Person reader and an in-test derived index that follows the provisional seam.
 // Offline scratch sqlite only: nothing here calls Cloudflare, TMDB, a model or production, and the reader must not either (fetch is replaced by a throw).
 import assert from 'node:assert/strict';

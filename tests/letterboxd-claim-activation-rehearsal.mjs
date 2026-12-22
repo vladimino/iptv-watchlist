@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-559 activation rehearsal: the canonical Letterboxd claim producer with its activation gate ON, end to end, BEFORE the shipped constant is switched.
 // A private copy of src/ has `LETTERBOXD_CLAIM_ACTIVATED=true` (the one-line activation change); the real claim module, the real canonical reader, the real
 // RatingsD1 and the real Diary identity step and baseline import run over a sqlite D1 stand-in with the full migration chain (Film/Person and ratings both

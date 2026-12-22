@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-886 (ADR 0245 node P6): offline proof of the DORMANT runner and submit contract (src/film-prediction-runner.js) on the REAL migration chain through a sqlite D1 stand-in whose batch is one transaction.
 // The relational repository (P2), the run family writer with its lease/gate/commit guards, the held stage, the persisted manifest and the Event outbox are the REAL existing modules. The validation contracts are the
 // LEGACY submit's own pure functions loaded from src/enrichment.js the way tests/fingerprint-evidence.mjs loads them, so parity is parity with the live validators. The planner (P5), the material-input reader (P3),

@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // The Admin page script (public/admin.js) with the client module, driven through its own render and event handlers over a small string-backed DOM.
 // It proves the DOM transitions of the canonical Film traversal: an empty first page that continues, a terminal empty page, the sort control that survives an empty group,
 // a query or order change while More is pending, a repeated Film, and exhaustion. Offline. Leftover `?search=canonical` bookmarks still load the catalogue.

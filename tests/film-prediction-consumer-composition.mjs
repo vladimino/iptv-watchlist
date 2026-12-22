@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-919 (P17c part 2): a small offline composition of the EXISTING pure consumer blocks (freshness, effective confidence, coverage, health dimensions, moods) over the facts of `readFooterFacts`, on real schema fixtures.
 // It proves the reader returns the right SHAPE and SEMANTICS for those blocks (no second formula, no second endpoint). Route wiring, the Personal join, the whole-endpoint profile and the rendered UI are AIR-921.
 import fs from 'node:fs';import vm from 'node:vm';import assert from 'node:assert/strict';import {webcrypto} from 'node:crypto';

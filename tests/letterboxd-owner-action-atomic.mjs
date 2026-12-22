@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-599 (review of PR #1009): the owner `requeue` / `dismiss` commit the shared Letterboxd check document (or its backlog) AND the Watchlist ledger rows of the same ids in ONE D1 batch, on the real
 // ratings D1 path (RatingsD1 over a sqlite stand-in with the whole migration chain). Proves: both lane directions reopen BOTH stores; an intervening version change, a moved ledger row and a failing statement leave
 // BOTH untouched; a lost response retried with the old token is refused (no double effect); a store that cannot batch refuses the request whole; a stale resolver write cannot undo the commit.

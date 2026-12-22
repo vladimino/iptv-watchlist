@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-913: the v88 window of the existing migration operator (0089, nullable personal_sync_run.working_json).
 // Offline scratch sqlite. No production apply. Number 0089 assigned by the Product Owner on 21 Dec 2026. Assignment is not an apply GO.
 import assert from 'node:assert/strict';

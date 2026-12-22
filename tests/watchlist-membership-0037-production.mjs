@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-572 / ADR 0203: the owner-only operator of migration 0037 (scripts/watchlist-membership-0037-production.mjs). Offline only: sqlite stand-ins over the real migration chain and a fake D1 REST transport.
 // No production database is opened, no credential is used, nothing is applied anywhere. SYNTHETIC ids only.
 import assert from 'node:assert/strict';

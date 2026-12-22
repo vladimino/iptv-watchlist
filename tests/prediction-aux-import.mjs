@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-553 / ADR 0194 decision 10: the offline importer and dry run. The R2 objects come from the REAL Worker running its legacy R2 path (marker r2); the importer turns that export into rows and guarded
 // SQL; the SQL is applied to the same sqlite database (an offline stand-in for the owner's AIR-554 step), the marker is flipped by the test, and the Worker then serves the same bytes from D1.
 // A dry run writes nothing. No production call, no Scheduled Task, no model.

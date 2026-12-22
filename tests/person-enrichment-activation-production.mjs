@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-765 (O4): the thin production operator of the Person-scope activation
 // (scripts/person-enrichment-activation-production.mjs). Offline only: sqlite D1 stand-in over the
 // real migration chain, and for the production composition a mocked D1 REST fetch over a sqlite file.

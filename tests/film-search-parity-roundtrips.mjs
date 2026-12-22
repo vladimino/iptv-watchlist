@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-877 S4 (Controller disposition D): the read/plan path of the reconciler (parity, dry run, apply planning) was reduced from 22-24 statements and binding round trips per Film
 // to 12 statements in 6 round trips WITHOUT changing a classification, a plan, an input digest, an intent or a typed refusal. This test pins (1) the reduction as counted statements and
 // round trips, (2) equivalence with an independent reference built from the full snapshot and the unmodified planner (no `facts`), over every Film shape, (3) the narrow snapshot

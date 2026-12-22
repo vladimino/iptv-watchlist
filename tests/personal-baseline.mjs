@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-838 (ADR 0246 node I3): the manifest-bound baseline dry run over frozen fixtures. Pure planner, no database:
 // every bundle below is synthetic JSON pinned by the same section digest the planner verifies. Sections:
 //  A manifest integrity refusals        D rating history: occurrence, rolled_back, duplicate/conflict identity

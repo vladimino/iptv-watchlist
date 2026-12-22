@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-648: the READ-ONLY pre-activation preflight of the internal FilmAggregateV1 route (scripts/film-aggregate-activation-preflight-production.mjs). Offline only: a scratch sqlite database built from
 // the real migration chain behind a stub of the D1 REST endpoint; no network, no credential value, no production access.
 //  1. arguments (no argument is ever echoed);  2. the exact index definition (0040, 0043);  3. the G1 constants are the aggregate's;

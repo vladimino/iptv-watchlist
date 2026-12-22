@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-374 P3a Person and credit units (ADR 0126): the dormant EPG producer layer for `person_state` and `film_credits`, on the sqlite3-CLI D1 stand-in. No Worker, R2, D1 or Cloudflare access. Covered: the pure plan (order, duplicates,
 // ordered credits, bounds), the route gate (one marker read below open; held throws), a bounded resumable pass (one atomic receipted batch per changed unit, no-op without a receipt, an absent Person or Film is never created, a missing credit
 // Person or a redirected Film refuses before any receipt, one refusal never blocks the others, held stops the pass), preserved owned facts (an owner or reviewed Person value is kept, the incoming one becomes a conflict and an alias; D1-only

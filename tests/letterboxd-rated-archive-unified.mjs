@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-828 / ADR 0241 slice S5c (DORMANT): the rated-archive LID-first adoption
 // (src/letterboxd-rated-archive-unified.js). OFFLINE: the page/TMDB check answers are hand-built from the
 // REAL sanitized Letterboxd markup (tests/fixtures/air-678-letterboxd-real-markup) and invented variants of

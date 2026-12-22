@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // Caller failure claim of batch_submit: failure.reason is required; failure.preflight.issues is optional.
 // A kind-only item is 400 and writes nothing. Replay identity covers the claim; a candidate is never accepted through it.
 // Offline: sqlite D1 stand-in, in-memory R2, no model, no production.

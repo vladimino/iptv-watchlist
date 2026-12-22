@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-716 S1: durable admission for EPG, Watchlist, ratings delivery and the Letterboxd slot.
 // Started is in tests/started-d1.mjs on the existing D1/R2 fixture. Offline. No production read or write.
 import * as EventAuthorityModule from '../src/event-authority.js';

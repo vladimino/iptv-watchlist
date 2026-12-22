@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-621: the family (a) import runner, offline. A scratch sqlite database behind a fake D1 REST endpoint, the real runner and the real manifest planner. No network and no production access.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

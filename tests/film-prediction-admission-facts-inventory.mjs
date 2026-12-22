@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-896: inventory of the owner facts behind the P5 `admission` provider columns `eligible` and the actual admission / need time, PINNED to the migration prefix through 0083 (the chain before the
 // numbered migration that follows it). A later migration may add a fact without failing this probe, and this probe is then not evidence about it. L0: real migrated sqlite stand-in, no production read.
 // It states what exists and what does not. It decides no rule: eligibility stays ADR 0245 decision 4 and ADR 0154 / 0217 / 0241; nothing here substitutes an approximate admission time.

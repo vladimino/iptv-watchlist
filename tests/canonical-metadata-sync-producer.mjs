@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-499 metadata_sync: the four atomic kinds of metadataSync, on the sqlite3-CLI D1 stand-in. No Worker, R2 or Cloudflare access.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // The offline dry-run harness of the EPG Channel policy (scripts/epg-channel-policy-dry-run.mjs). These tests prove the HARNESS on a small synthetic feed: its input contract, the three modes
 // over one feed and one film input, the declaration boundary, the guard matrix with its controls, the verdict logic and that its output names no title, slot or channel. They are not
 // evidence of a dry run on the real feed, which needs the real inputs the harness refuses to invent.

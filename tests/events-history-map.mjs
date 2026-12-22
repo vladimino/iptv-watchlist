@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-793: the offline measurement CLI (scripts/events-history-map.mjs). Aggregates only, read-only, no write command. Offline: a temporary directory and a fake R2 client.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

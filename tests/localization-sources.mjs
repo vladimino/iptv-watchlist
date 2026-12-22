@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-368 / ADR 0099: automatic localization sources and the owner > reviewed dictionary > automatic precedence. Migration 0014 (a file only),
 // the pure resolver, the compare-only adapter and the fenced source writer, on the sqlite3-CLI D1 stand-in. No Worker, R2, TMDB or production
 // access. Repeat in AIR-371 (producers call the writer), AIR-372 (bulk read model), AIR-373 (baseline/parity) and AIR-374 (activation).

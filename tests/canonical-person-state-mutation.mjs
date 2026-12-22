@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-374 P2b: mutation check of the safety-critical rules of src/canonical-person-state.js, in the pattern of tests/projector-marker-fence-mutation.mjs. Each mutant is a copy of
 // the module with ONE rule removed or inverted; tests/canonical-person-state.mjs, pointed at the mutant through CANON_PERSON_STATE_SOURCE, must FAIL on it. A surviving mutant is a rule
 // no test depends on; a mutant that does not parse or load is BROKEN and fails this check. The mutants are written OUTSIDE the repository tree (a temporary directory, removed afterwards),

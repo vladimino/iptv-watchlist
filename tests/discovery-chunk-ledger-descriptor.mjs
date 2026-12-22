@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-746: under D1 authority the paged Discovery chunk asks the ledger reader for its DESCRIPTOR (size and archive), not for its rows. Before this change a ledger of READ_CAP rows or fewer
 // (13.9k in production) was read whole at the start of every chunk, 13.9k observations, their 25.9k show rows and a Map, and the chunk dropped it at once (`items:null`), leaving about 28 MB of
 // live heap beside the chunk's own state (the first chunk of a generation peaked at 75 MB, a steady one at 46 MB; without the read 27-29 MB, docs/evidence/discovery/air-746-ledger-descriptor-2026-12-04.md).

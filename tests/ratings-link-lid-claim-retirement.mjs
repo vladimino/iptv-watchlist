@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-958 / ADR 0241 decision 10: retirement of the Ratings-specific bridge as a permanent prerequisite of a live lid claim.
 // Code search: unified LID-first identity settles without bridgeDiaryFilm success; Discovery TMDB-first never names a lid.
 // KEEP: ADR 0184 Ratings proof, claim_pending of already-linked pairs, inferred-import receipts, Personal factKey intake.

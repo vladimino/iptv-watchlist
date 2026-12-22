@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-925: the dormant P8 operator on the real schema. Offline only: injected sqlite handles, no production read or write.
 // Proves one cycle: loader dry-run -> balanced baseline -> snapshot token, operation and typed receipt -> guarded import -> durable ack,
 // then a bounded journal catch-up (replay, refusal that loses nothing, a deferred recovery family, a holdpoint and a resume).

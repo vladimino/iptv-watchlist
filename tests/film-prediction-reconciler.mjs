@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-884 (ADR 0245 node P4): offline proof of the comparator and the dry-run reconciler (src/film-prediction-reconciler.js). No production, no R2, no network, no model, no clock.
 // 1. The P0 comparator and identity cases run through an ADAPTER over the real code (never the oracle). 2. Properties (order invariance, strict partial order, maxima, no timestamp or stored-assessment
 // influence). 3. Holder-level dry run: attribution, parity, same content / new generation, typed unavailable. 4. Control-state mapping. 5. Corpus: isolation, bounded memory, reproducible manifest.

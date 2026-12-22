@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-924: the v74 window of the same operator (0075 only, the durable Predictions P8 shadow acknowledgement carrier of ADR 0245 decision 16; prepared package, no apply): pinned manifest and reference,
 // read-only status, the one exact apply with readback, and the refusals (wrong predecessor, partial schema, active journal, moved control row, stale preflight, lost reply). Offline scratch sqlite only.
 import assert from 'node:assert/strict';

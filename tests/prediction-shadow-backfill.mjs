@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-888 (ADR 0245 node P8, offline preparation): proof of the dormant operator protocol (src/prediction-shadow-backfill.js) on the REAL schema of migrations 0064 and 0068.
 // No production, no R2, no network, no model, no clock. The ack carrier is the staged, unnumbered candidate migrations/staged/prediction-shadow-ack.sql (AIR-924), loaded by this test; it is not a migration and nothing is applied.
 // 1. readiness and the verified snapshot token  2. the exact operation binding and the owner GO envelopes  3. group validation: marker, identity, digests, pieces, commit head  4. consumption: drain, replay, crash,

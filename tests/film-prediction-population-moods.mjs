@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-919 (P17c part 2): canonical population counts and the bounded mood traversal (`readPopulation`, `readMoodPage`, `canonicalMoodDiagnostics`) against the whole-index fold, on the real migration chain. No production, no network.
 import fs from 'node:fs';import vm from 'node:vm';import assert from 'node:assert/strict';import {webcrypto} from 'node:crypto';
 import * as R from '../src/film-prediction-repository.js';

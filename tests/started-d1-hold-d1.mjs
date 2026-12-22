@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-720 S-started: the d1-state hold/release SQL is guarded on the exact prior state and generation, against a real SQLite with every migration.
 import fs from 'node:fs';import os from 'node:os';import path from 'node:path';import assert from 'node:assert/strict';
 import {sqliteSync} from './sqlite-session.mjs';

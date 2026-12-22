@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-742 / AIR-770: the v56 window of the same operator (56 -> 57 only; the Watchlist handoff/ack, repair and episode files are on hold). Offline sqlite only. The historical 38-54 manifest is not the subject of these checks.
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';

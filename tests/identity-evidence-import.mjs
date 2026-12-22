@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-639 / ADR 0215 (Accepted), card ER: migration 0044 (a file only) and the manifest-bound reconstruction import path (src/identity-evidence-import.js), on the sqlite3-CLI D1
 // stand-in. No Worker, R2, network or production access.
 // Covered (ADR 0215 Tables 6 and 10, decision 7): the migration's refusal and replay; the immutable staging and the atomic seal (tampering before and after the seal, a late

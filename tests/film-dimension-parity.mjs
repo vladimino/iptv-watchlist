@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-660 / ADR 0218 stage 1: the offline Film dimension parity reader and its pure classifier, on real SQLite fixtures built from every
 // migration (the sqlite3-CLI D1 stand-in). No Worker, R2, network or production access. The reader must only read: every statement is a
 // SELECT and the stand-in's row counter sees no write.

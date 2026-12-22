@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // ADR 0197: recovery slots in the ordinary batch v2 manifest. Pure rules first (the slot formula, candidate order and the diagnostic
 // counts), then the real Worker code over the D1 stand-in with owner-confirmed intents (ADR 0165): hot flood plus cold recovery, hot
 // recovery, several cohorts, no intent, fewer candidates than slots, more than the quota, backoff/exhausted/expired/cancelled/satisfied,

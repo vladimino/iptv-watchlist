@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-949 / ADR 0241 decision 9, S8a. Offline proof on the real migration chain.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

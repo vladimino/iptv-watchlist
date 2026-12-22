@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-720: the D1 HTTP stand-in of the Events staging operators, against a fake Cloudflare endpoint backed by scratch SQLite (no network). Real bound parameters, a hard budget enforced BEFORE a request is
 // sent, no retry of a write of unknown outcome, and the real publisher and reaper running through it unchanged.
 import assert from 'node:assert/strict';

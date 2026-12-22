@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // Incident 5 Nov 2026: a ledger seal that does not finish inside one request. Local sqlite stand-ins only.
 // It records what the code does when the handoff is interrupted: ledger readers fail closed, a retry replays
 // from the start, and no attempt accumulates progress. Nothing here calls Cloudflare, TMDB or production D1.

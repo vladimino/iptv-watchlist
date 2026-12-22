@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // Letterboxd identity resolver with invented data and an injected fetch only: no request leaves this process.
 import assert from 'node:assert/strict';
 import {spawnSync} from 'node:child_process';

@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-935 (ADR 0243 decision 2, AIR-781): the Film-only `film_russian_first` integration, on real SQLite (the sqlite3-CLI D1 stand-in) over the real migration chain.
 // One policy/version is exercised end to end OFFLINE: value-bound source provenance -> resolver -> projection / receipt identity -> index terms and sort -> read (displayTitles) and
 // bounded reconcile, for historical `fixed_order/v1` and the ACTIVE `film_russian_first/v1`. These fixtures prove the mechanics only and are NOT production parity.

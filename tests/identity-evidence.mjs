@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-601 / ADR 0213 (Accepted), card E1 of the ADR 0207 delivery graph: the Film identity evidence ledger, initial slice. Migration 0041 (a file only), the pure model
 // and key, the writer helper inside a fenced canonical batch, and the receipted `identity_evidence` operation, on the sqlite3-CLI D1 stand-in. No Worker, R2, network or
 // production access. Covered: the migration's refusal and its constraints and triggers (append-only, marker, shape, Film-bound, scope, supersession, reconstruction

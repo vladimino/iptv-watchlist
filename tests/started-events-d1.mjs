@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-784 / ADR 0240 decision 5 and follow-up 3: the D1 visibility adapter of `started` / `unstarted` (src/started-events-d1.js, class (b): the frozen `lastEvent` witness in the D1 mark row,
 // an idempotent publication by the Event id, a verified readback as the acknowledgement). Offline: the REAL migrations on scratch sqlite, the REAL shared publisher
 // (src/event-record-store.js), the REAL Events authority (src/event-authority.js) and the REAL Started store (src/started-d1.js). INERT: nothing in the Worker calls the adapter.

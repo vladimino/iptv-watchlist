@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-720 S-ledger: what a failed hourly close does on each side of the switch while the write admission is CLOSED and D1 is responding (the Controller's "live D1 with closed admission is not a full outage").
 // Real migrations on scratch sqlite behind the D1 stand-in, the REAL Events authority marker and admission carrier, the REAL shared publisher, and the Worker's real `deliverDiscoveryReportFailure`
 // (vm-evaluated). The legacy side runs the real guard `guardLegacyEventWrite`. Offline; no production binding. It PROVES the hazard the window rule must exclude, it does not hide it:

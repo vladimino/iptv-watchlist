@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-505: ten saved per-film retryable failures exhaust automatic selection. Offline Worker on sqlite D1
 // and in-memory R2. No model, TMDB, production write or Scheduled Task.
 import assert from 'node:assert/strict';

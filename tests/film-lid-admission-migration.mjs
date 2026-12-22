@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-672 / ADR 0217 (Accepted) step 3: migration 0048 and the immutable `film_lid_admission` row (K2), on the sqlite3-CLI D1 stand-in. No Worker, R2, network or production.
 // Covered: the refusal of a wrong predecessor and what a refused file creates; the accepted file (an empty table, version 48, nothing else changed); every CHECK of an admitted row (only `absent`/`complete`,
 // shortlink equal to the lid, the lid key, optional year); keep-first (a second row for the lid, any UPDATE of a proof column, DELETE) and the one allowed change: `film_id` (a merge).

@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-571 (C3): the root `watchlist.json` mirror at the authority boundary. One guarded writer on the EPG side (PublishedEpg.putWatchlistRoot): refuse a state known not to be writable before touching the object,
 // read the object, check the marker AGAIN after the read, conditional put by etag with a FRESH in-object token. Offline only: the sqlite D1 stand-in and an in-memory bucket with content etags (so an etag CAN
 // repeat if the bytes repeat), conditional puts and hooks between the steps of a writer.

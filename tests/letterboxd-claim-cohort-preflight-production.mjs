@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-653: the READ-ONLY production wrapper of the bounded cohort preflight (scripts/letterboxd-claim-cohort-preflight-production.mjs). Offline only: the D1 REST transport is a stub over a
 // scratch sqlite database built from the real migration chain; no network, no credential value, no production access.
 //  - arguments: required private output, bounded caps, the witness archives must be sha256; the private file must be outside the repository;

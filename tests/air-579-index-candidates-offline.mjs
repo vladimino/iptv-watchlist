@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-579: offline measurement of the two index candidates for the open hotspots of the RCA, on the real schema chain and RCA-sized synthetic data.
 //   1. `ASSIGNED_ROWS_DELETE` (`src/discovery-authority.js`): DELETE FROM published_epg_show WHERE programme_run_id=(...) AND basis='discovery' AND match_reason=?
 //   2. the three `film_external_id` lookups by (scheme, value) that read every trust state.

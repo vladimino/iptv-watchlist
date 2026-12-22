@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-631: migration 0049, per-field provenance of film_metadata (ADR 0214 decisions 2, 9 and 11). Offline only: scratch sqlite databases built from the real chain; nothing is applied anywhere. Synthetic ids only.
 //  - the chain 48 -> 49 and its refusals (a wrong predecessor, a second apply), created empty, the control row at `off`;
 //  - every DDL constraint of `film_metadata_field`, `film_metadata_history` and `film_metadata_owner_command` (the shapes of ADR 0214 decision 2 and 9);

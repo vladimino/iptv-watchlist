@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-471: one deterministic set of batch_start scenarios, run unchanged against any tree that has tests/prediction-d1-flow-lib.mjs.
 // `runParity()` returns {results, metrics}. `results` is normalized (ids, order, lanes, plans, hashes, response fields, queue and run state after, diagnostics);
 // `metrics` are the offline counts, bytes and wall time of each start (they never decide parity). scripts/prediction-batch-start-diff.mjs runs this file in a

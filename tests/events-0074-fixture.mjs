@@ -1,3 +1,4 @@
+import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-720: the populated v73 predecessor shared by the 0074 package tests. Production at the apply is a complete v73 whose Events authority is still r2 at generation 0 and which already holds
 // imported Events. The fixture publishes representative Events (children, sources, the registered legacy key) through the REAL shared publisher on a donor chain, then copies those exact rows
 // into a fresh r2/0 chain through 0073, so a test compares exact rows (not counts) across the single apply. Offline scratch sqlite only.
