@@ -1,9 +1,9 @@
 # ADR 0275: The Letterboxd Diary is read from the public profile RSS feed
 
-**Status:** Proposed  
+**Status:** Accepted  
 **Original decision date:** 2026-12-22  
 **Recorded at:** 2026-12-22  
-**Approval source:** not documented (awaiting the Product Owner decision)  
+**Approval source:** [Product Owner decision of 22 December 2026, recorded on PR #1941](https://github.com/vladimino/iptv-watchlist/pull/1941#issuecomment-7968164370)  
 **Related work:** [AIR-951](https://trello.com/c/8afyVxpR); [ADR 0049](0049-letterboxd-diary-viewing-history.md); [ADR 0067](0067-diary-recent-window.md); [ADR 0260](0260-letterboxd-resource-class-cooldown-with-a-conservative-general-guard.md)  
 **Supersedes:** When accepted and switched: [ADR 0067](0067-diary-recent-window.md) and [ADR 0049](0049-letterboxd-diary-viewing-history.md) in part (the HTML Diary page as the source; ADR 0067 decision 2, the first page row gives the rating); [ADR 0260](0260-letterboxd-resource-class-cooldown-with-a-conservative-general-guard.md) decision 1 in part (the URLs of the `letterboxd:diary` class)  
 **Superseded by:** None
