@@ -192,31 +192,107 @@ function recordRatingChange(record,incoming,effective){
   throw new FactsError('write_contention','Stored JSON changed during write: '+key);
  }
 
- // AIR-996: after the Stage A flip the identity of a Personal write is the canonical Film that owns the claims. `links.json` is frozen: no alias is written there, and none is needed.
- async function relationalFacts(env){
+ // ADR 0246: once Stage A is open at its flip generation `links.json` is a frozen lineage document, no longer an identity index, and the slice fence refuses every write of it.
+ // Identity is the Film domain's external-id claims. A flipped stage that is not open fails closed.
+ async function stageAIsOpen(env){
   const marker=await stageAAuthority(env);
   if(marker.authority==='unavailable')throw new FactsError('stage_a_unavailable',marker.reason||'stage_not_open');
   return marker.authority==='d1';
  }
- async function ownedFilm(env,links,{noTmdb=false}={}){
-  for(const [value,shape] of [[links?.letterboxd,LID],[links?.tmdb,TMDB]])if(value!=null&&!shape.test(String(value)))throw new FactsError('invalid_identity','Invalid external id');
-  if(links?.letterboxd==null&&links?.tmdb==null)throw new FactsError('invalid_identity','Film has no trusted id');
-  const owner=await PersonalStageA.claimedFilm(env,links);
-  if(owner.state==='conflict')throw new FactsError('alias_conflict','The ids belong to different or conflicting Films');
-  if(owner.state!=='owned')throw new FactsError('stage_a_film_unresolved','No Film owns this id yet');
-  if(noTmdb&&(await diaryLinksFromClaims(env,[links.letterboxd])).get(String(links.letterboxd))?.tmdb)throw new FactsError('alias_conflict','The lid-only Film already has a movie id');
-  return owner.filmId;
+ // The one door to the alias index for writers. Before the flip it is the compare-and-swap. After it the same mutator runs over a copy of the frozen index, so the key choice (and so the
+ // observation ids of already imported aliases) and the conflict refusals stay, but nothing is stored. The caller's `extra` assertions still commit, as one batch of their own.
+ async function withLinks(env,apply,{extra=[]}={}){
+  const marker=await stageAAuthority(env);
+  if(marker.authority==='unavailable')throw new FactsError('stage_a_unavailable',marker.reason||'stage_not_open');
+  if(marker.authority!=='d1')return casJSON(env,FACTS_KEYS.links,{},apply,{extra});
+  const {value}=await readJSON(env,FACTS_KEYS.links);
+  apply(clone(value||{}));
+  if(!extra.length)return;
+  const db=factsDb(env);
+  try{await db.batch([PersonalFacts.stageAOpenStatement(marker.generation),...extra].map(([sql,params])=>db.prepare(sql).bind(...(params||[]))));}
+  catch(error){
+   if(/CHECK constraint failed/i.test(String(error?.message||error)))throw new FactsError('write_contention','A guard of the link step no longer holds');
+   throw error;
+  }
  }
+ // What the given Letterboxd ids show now, as `{lid: {watched, actualRating, filmId}}`. Before the flip this is the view index; after it the relational facts of the Film the claims name
+ // (the view index carries no personal field then). An id with no resolved Film is an empty entry.
+ async function diaryView(env,lids){
+  if(!await stageAIsOpen(env)){const {value}=await readJSON(env,FACTS_KEYS.viewIndex);return value||{};}
+  // By the Letterboxd claim alone: the movie id a frozen alias names may have been corrected since.
+  const links=[...new Set(lids)].map(lid=>({letterboxd:lid,tmdb:null}));
+  const preview=await PersonalStageA.previewArchiveFacts(env,links),view={};
+  if(preview.authority!=='d1')throw new FactsError('stage_a_unavailable',preview.reason||'stage_not_open');
+  for(const link of links){
+   const found=preview.byKey[link.letterboxd+'\0'];
+   view[link.letterboxd]=!found||found.reason?{}:{filmId:found.filmId,...(found.watched?{watched:found.watched.value}:{}),...(found.rating?{actualRating:found.rating.value}:{})};
+  }
+  return view;
+ }
+ // A Diary observation that names no Film (ADR 0246 decision 4): kept as evidence, never read as a fact. A later read of the page that can name the Film writes the fact and closes it.
+ async function keepSourceObservations(env,lid,observations,reason){
+  const sourceKey='letterboxd:'+lid,guards=PersonalGuards.guardsFromEnv(env);
+  for(const {fact,observation:o} of observations){
+   await PersonalFacts.recordSourceObservation(env,{sourceKey,kind:fact,observation:o,claim:{scheme:'letterboxd',value:lid},guards});
+   if(reason!=='stage_a_identity_conflict')continue;
+   try{await PersonalFacts.settleSourceObservation(env,{sourceKey,kind:fact,observationId:o.observationId,status:'conflict',reason,guards});}
+   catch(error){if(error.code!=='observation_moved')throw error;}
+  }
+ }
+ // What changed for the user between two views of a film: a new watched fact, a different rating, or nothing.
+ function viewChange(lid,before={},after={}){
+  const rating=typeof after.actualRating==='number'?after.actualRating:null,previous=typeof before.actualRating==='number'?before.actualRating:null;
+  if(before.watched!==true&&after.watched===true)return {lid,kind:'added',rating};
+  return rating!==null&&rating!==previous?{lid,kind:'updated',from:previous,rating}:null;
+ }
+ // Turns kept Diary observations into facts once the Film domain has claimed their id (the page that carried them may be gone by then). The fact writer decides each one with the ordinary
+ // comparator, and only then is the observation settled, so a kill in between repeats a no-op. Bounded, whole films, oldest first; an id with a contested claim stays open. An observation that cannot be
+ // written stays open for the next call and does not stop the others; a lost lease or a moved stage does. What was already written is still returned.
+ // -> `settled`: {lid: the rating in effect now, or null} of the ids whose observations were all taken; `changes`: what really changed, compared by value (a newer date for the same value is not news).
+ const ATTRIBUTION_STOPS=new Set(['stage_a_unavailable','stage_not_open','marker_generation_moved','write_contention']);
+ async function attributeDiaryObservations(env){
+  const out={settled:{},changes:[]},marker=await stageAAuthority(env);
+  if(marker.authority==='unavailable')throw new FactsError('stage_a_unavailable',marker.reason||'stage_not_open');
+  if(marker.authority!=='d1')return out;
+  const rows=await PersonalFacts.attributableDiaryObservations(env);
+  if(!rows.length)return out;
+  const before=await diaryView(env,rows.map(row=>row.claimed_value)),taken=new Set(),left=new Set();
+  let stopped=false;const failures={};
+  for(const row of rows){
+   const lid=row.claimed_value;
+   if(stopped){left.add(lid);continue;}
+   try{
+    const result=await recordObservations(env,factKeyFor({letterboxd:lid}),{letterboxd:lid},[{fact:row.kind,observation:PersonalFacts.rowObservation(row.kind,row)}]);
+    taken.add(lid);
+    await PersonalFacts.settleSourceObservation(env,{sourceKey:row.source_key,kind:row.kind,observationId:row.observation_id,from:row.status,status:'attributed',filmId:result.filmId,
+     // Closed only for the owner the fact was decided for: an id that moved meanwhile keeps its observation for the new Film.
+     guards:[PersonalFacts.stageAOpenStatement(marker.generation),...PersonalGuards.guardsFromEnv(env),PersonalFacts.lidOwnerStatement(lid,result.filmId)]});
+   }catch(error){
+    if(error.code==='observation_moved')continue;
+    left.add(lid);
+    if(ATTRIBUTION_STOPS.has(error.code))stopped=true;
+    if(error.code!=='stage_a_film_unresolved'&&error.code!=='stage_a_identity_conflict'){const code=error.code||error.name;failures[code]=(failures[code]||0)+1;}
+   }
+  }
+  if(Object.keys(failures).length)console.warn(JSON.stringify({event:'diary_attribution_failed',failures,observations:rows.length}));
+  const after=taken.size?await diaryView(env,[...taken]):{};
+  for(const lid of taken){
+   const change=viewChange(lid,before[lid],after[lid]);
+   if(change)out.changes.push(change);
+   if(!left.has(lid))out.settled[lid]=after[lid]?.actualRating??null;
+  }
+  return out;
+ }
+
  // Links a film's trusted aliases to one record key; an alias already pointing elsewhere is an alias_conflict for review.
  // `expectKey` (AIR-559): the record key an inferred import has already marked; a key that moved meanwhile is refused as an alias_conflict, so an inferred alias never lands on an unmarked record.
  async function linkFilm(env,links,{expectKey=null,extra=[],noTmdb=false}={}){
-  if(await relationalFacts(env))return ownedFilm(env,links,{noTmdb});
   // Writers always know the Letterboxd id, so no record exists without one and two records of one film can only meet as an
   // alias_conflict; joining them is the convergence migration, which is not implemented in this phase.
   if(!links?.letterboxd||!LID.test(String(links.letterboxd)))throw new FactsError('invalid_identity','A fact record needs a Letterboxd id');
   const aliases=aliasesOf(links);
   let factKey=null;
-  await casJSON(env,FACTS_KEYS.links,{},index=>{
+  await withLinks(env,index=>{
    const keys=[...new Set(aliases.map(alias=>index[alias]).filter(Boolean))];
    if(keys.length>1)throw new FactsError('alias_conflict','Aliases point at different records');
    factKey=keys[0]||factKeyFor(links);
@@ -240,11 +316,13 @@ function recordRatingChange(record,incoming,effective){
  async function linkAttachedPair(env,{lid,tmdb,extra,statementsFor,blocked=false}){
   if(!LID.test(String(lid||''))||!TMDB.test(String(tmdb||'')))throw new FactsError('invalid_identity','An attached pair needs a Letterboxd id and a TMDB id');
   if(!Array.isArray(extra)||!extra.length||typeof statementsFor!=='function')throw new FactsError('atomic_unavailable','The attached pair link needs its guard statements');
-  const prefix=extra.length,aliasLid='letterboxd:'+lid,aliasMovie='tmdb:'+tmdb,result={};
-  await casJSON(env,FACTS_KEYS.links,{},index=>{
+  const prefix=extra.length,aliasLid='letterboxd:'+lid,aliasMovie='tmdb:'+tmdb,result={},relational=await stageAIsOpen(env);
+  await withLinks(env,index=>{
    extra.length=prefix;
    let state;
    if(blocked)state='link_blocked';
+   // After the flip the ownership predicates of the caller's statements are the whole judgement: a frozen alias never contradicts the claims they assert.
+   else if(relational){state='linked';result.factKey=index[aliasLid]||'lb-'+lid;result.changed=false;}
    else{
     const lidKey=index[aliasLid]||'lb-'+lid,movieKey=index[aliasMovie]??null;
     // The existing same-scheme predicate of `linkFilm`: a record holds ONE Letterboxd id and ONE TMDB id, so another alias of either scheme already pointing at the selected key is a conflict (never a merge), and that record stays untouched.
@@ -270,6 +348,8 @@ function recordRatingChange(record,incoming,effective){
  async function completeAttachedLink(env,{lid,tmdb,guardsFor,pendingOnly=false}){
   if(!LID.test(String(lid||''))||!TMDB.test(String(tmdb||'')))throw new FactsError('invalid_identity','An attached pair needs a Letterboxd id and a TMDB id');
   if(typeof guardsFor!=='function'||typeof RatingsD1==='undefined')throw new FactsError('atomic_unavailable','The attached pair completion needs its guards');
+  // After the flip facts are keyed by Film and the attach already put the movie claim on the lid's Film: there is no record or view row left to complete.
+  if(await stageAIsOpen(env))return {state:'complete'};
   const observed=await RatingsD1.observeOwned(env,FACTS_KEYS.links);
   if(!observed.owned)throw new FactsError('atomic_unavailable','The Ratings document domain is not authoritative');
   const factKey=observed.value?.['letterboxd:'+lid]||null;
@@ -298,14 +378,14 @@ function recordRatingChange(record,incoming,effective){
   const factKey=owned.value?.['letterboxd:'+lid]||null,tmdbKey=Object.entries(owned.value||{}).find(([alias,key])=>alias.startsWith('tmdb:')&&key===factKey)?.[0]||null;
   let tmdbAlias=tmdbKey?tmdbKey.slice(5):null;
   if(factKey&&!tmdbAlias){const {value:record}=await readJSON(env,recordKey(factKey));if(record?.links?.tmdb!=null)tmdbAlias=String(record.links.tmdb);}
-  // AIR-996: after the Stage A flip the owner of the lid is the Film that holds its claim. The frozen document still supplies the fence, and a movie it names still refuses a lid-only write.
-  if(await relationalFacts(env)){const own=(await diaryLinksFromClaims(env,[lid])).get(String(lid));return {fence:owned.fence,tmdbAlias:own?.tmdb||tmdbAlias,factKey:own?.factKey||null};}
   return {fence:owned.fence,tmdbAlias,factKey};
  }
  // The lid's own fact record `lb-<lid>`, linked by `letterboxd:<lid>` ONLY: no TMDB alias is written or invented (ADR 0217 decision 9, rated and Diary entry points).
  async function linkLidOnly(env,lid,{extra=[]}={}){
   if(!LID.test(String(lid||'')))throw new FactsError('invalid_identity','Invalid Letterboxd id');
   // `expectKey`: the record MUST be the lid's own `lb-<lid>`. A Ratings link that appeared since the admission (a movie alias on another record) is an `alias_conflict`, never a TMDB-linked record returned as the lid's.
+  // After the flip the frozen index can no longer be corrected, so an alias in it judges nothing: the key is the lid's own and the Film claim is the identity. Only the caller's assertions commit (AIR-1004).
+  if(await stageAIsOpen(env)){await withLinks(env,()=>null,{extra});return 'lb-'+String(lid);}
   return linkFilm(env,{letterboxd:String(lid)},{expectKey:'lb-'+String(lid),noTmdb:true,extra});
  }
  async function resolveAlias(env,alias){
@@ -334,8 +414,6 @@ function recordRatingChange(record,incoming,effective){
    const winner=Number.isFinite(floor)&&floor>rating?floor:rating;
    return Number.isFinite(winner)&&winner>=.5&&winner<=5&&winner*2%1===0?winner:null;
   }
-  // `cache` keeps the two documents for the other ids of one caller. They are read only here, so nothing reads them after the flip.
-  if(cache&&!cache.loaded){cache.links=(await readJSON(env,FACTS_KEYS.links)).value;cache.filmsList=(await readJSON(env,FACTS_KEYS.filmsList)).value;cache.loaded=true;}
   const links=cache?cache.links:(await readJSON(env,FACTS_KEYS.links)).value;
   let key=links?.['letterboxd:'+lid]||null;if(!key)return null;
   let record=null;
@@ -557,10 +635,11 @@ function recordRatingChange(record,incoming,effective){
  // observation is the floor, so a lookup older than the latest scan never overrides it.
  async function recordFilmFacts(env,lid,facts,{observedAt,source,sourceRef=null}){
   if(typeof PersonalStageA!=='undefined'&&(await PersonalStageA.stageAMarker(env)).authority==='d1'){
-   // The floors of the last scans are rows of `personal_floor` since the flip; the scan documents are frozen and not read (AIR-996).
+   const [{value:filmsList},{value:watchlist}]=await Promise.all([readJSON(env,FACTS_KEYS.filmsList),readJSON(env,FACTS_KEYS.watchlist)]);
+   const floors={...await summaryObservations('films-list',filmsList,lid,lid),...await summaryObservations('watchlist',watchlist,lid,lid)};
    const observations=[];
    for(const [fact,value] of Object.entries(facts))observations.push({fact,observation:await observation({factKey:lid,fact,value,observedAt,source,sourceRef})});
-   const result=await recordObservations(env,lid,{letterboxd:lid},observations);
+   const result=await recordObservations(env,lid,{letterboxd:lid},observations,{floors});
    const accepted=result.outcomes.length>0&&result.outcomes.every(item=>item.outcome==='new'||item.outcome==='replaces'||item.outcome==='unchanged');
    return {...result,conflict:false,accepted};
   }
@@ -588,8 +667,7 @@ function recordRatingChange(record,incoming,effective){
  async function planDiaryChanges(env,evidence){
   const items=(evidence||[]).filter(item=>LID.test(String(item?.lid||''))&&/^\d{4}-\d{2}-\d{2}$/.test(String(item.watchedDate||'')));
   if(!items.length)return [];
-  if(await relationalFacts(env))return diaryChanges(items,await diaryFacts(env,items.map(item=>item.lid)));
-  const {value:viewIndex}=await readJSON(env,FACTS_KEYS.viewIndex),view=viewIndex||{},out=[];
+  const view=await diaryView(env,items.map(item=>item.lid)),out=[];
   for(const item of items){
    const before=view[item.lid]||{};
    if(before.watched===true&&(item.rating==null||before.actualRating===item.rating))continue;
@@ -603,88 +681,21 @@ function recordRatingChange(record,incoming,effective){
 // tell whether the effect is there: a film is watched, or carries exactly the planned rating. Another writer's different value, or a write the
 // page lost as older, is not confirmed.
  async function confirmDiaryEffects(env,groups){
-  if(await relationalFacts(env)){
-   const facts=await diaryFacts(env,[...(groups?.added||[]),...(groups?.updated||[])].map(item=>item.id));
-   return {added:(groups?.added||[]).filter(item=>facts.get(item.id)?.watched===true),updated:(groups?.updated||[]).filter(item=>facts.get(item.id)?.rating===item.rating)};
-  }
-  const {value}=await readJSON(env,FACTS_KEYS.viewIndex),view=value||{};
+  const view=await diaryView(env,[...(groups?.added||[]),...(groups?.updated||[])].map(item=>item.id));
   return {added:(groups?.added||[]).filter(item=>view[item.id]?.watched===true),updated:(groups?.updated||[]).filter(item=>view[item.id]?.actualRating===item.rating)};
- }
- // AIR-996: the Personal facts of the Films that own these Letterboxd ids, for the Diary run after the Stage A flip. `state` is `owned`, `unresolved` (no Film yet) or `conflict`.
- async function diaryFacts(env,lids){
-  const wanted=[...new Set(lids)],read=await PersonalStageA.previewArchiveFacts(env,wanted.map(lid=>({letterboxd:lid}))),out=new Map();
-  if(read.authority!=='d1')throw new FactsError('stage_a_unavailable',read.reason||'stage_not_open');
-  for(const lid of wanted){
-   const found=read.byKey[lid+'\0'];
-   out.set(lid,found.filmId?{state:'owned',filmId:found.filmId,watched:found.watched?.value,rating:found.rating?.value??null}:{state:found.reason==='stage_a_identity_conflict'?'conflict':'unresolved',rating:null});
-  }
-  return out;
- }
- const diaryShown=(item,before)=>before.watched===true&&(item.rating==null||before.rating===item.rating);
- function diaryChanges(items,facts){
-  const out=[];
-  for(const item of items){
-   const before=facts.get(item.lid);
-   if(before.state==='conflict'||diaryShown(item,before))continue;
-   if(before.watched!==true)out.push({lid:item.lid,kind:'added',rating:item.rating??null});
-   else out.push({lid:item.lid,kind:'updated',from:before.rating,rating:item.rating});
-  }
-  return out;
- }
- // One Diary row never stops the others: a row without a Film is held as pending evidence and a contested identity is counted.
- async function applyDiaryFacts(env,items){
-  const summary={films:items.length,written:0,unchanged:0,older:0,skipped:0,conflicts:0,unresolved:0,ratings:{},changes:[]};
-  const facts=await diaryFacts(env,items.map(item=>item.lid));
-  for(const item of items){
-   const before=facts.get(item.lid);
-   if(before.rating!=null)summary.ratings[item.lid]=before.rating;
-   if(before.state==='conflict'){summary.conflicts++;continue;}
-   if(diaryShown(item,before)){summary.skipped++;continue;}
-   const base={factKey:before.filmId||item.lid,observedAt:item.watchedDate+'T00:00:00.000Z',source:'letterboxd_diary',sourceRef:item.sourceRef||null},links={letterboxd:item.lid};
-   const observations=[{fact:'watched',observation:await observation({...base,fact:'watched',value:true})}];
-   if(item.rating!=null)observations.push({fact:'rating',observation:{...await observation({...base,fact:'rating',value:item.rating}),ingestedAt:typeof item.readAt==='string'&&ISO.test(item.readAt)?item.readAt:new Date().toISOString()}});
-   if(before.state==='unresolved'){await PersonalStageA.holdObservations(env,{links,observations});summary.unresolved++;continue;}
-   let result;
-   try{result=await recordObservations(env,before.filmId,links,observations);}
-   catch(error){if(error?.code!=='stage_a_identity_conflict')throw error;summary.conflicts++;continue;}
-   const applied=result.outcomes.filter(o=>o.outcome==='new'||o.outcome==='replaces').map(o=>o.fact);
-   if(applied.includes('rating'))summary.ratings[item.lid]=item.rating;
-   if(applied.length){
-    summary.written++;
-    if(before.watched!==true)summary.changes.push({lid:item.lid,kind:'added',rating:item.rating??null});
-    else if(applied.includes('rating')&&before.rating!==item.rating)summary.changes.push({lid:item.lid,kind:'updated',from:before.rating,rating:item.rating});
-   }
-   else if(result.outcomes.some(o=>o.outcome==='older'))summary.older++;else summary.unchanged++;
-  }
-  return summary;
- }
- // Observations held while their id had no Film, written to the Film that owns the id now. Returns the changes in the shape of `applyDiaryEvidence`.
- async function attributeHeldFacts(env,{lid=null}={}){
-  if(!(await relationalFacts(env)))return {written:0,changes:[]};
-  const {attributed}=await PersonalStageA.attributeObservations(env,{lid}),byLid=new Map();
-  for(const item of attributed){
-   const held=/^letterboxd:(.+)$/.exec(item.sourceKey)?.[1];
-   if(!held||(item.outcome!=='new'&&item.outcome!=='replaces'))continue;
-   const entry=byLid.get(held)||{};
-   if(item.kind==='watched')entry.added=item.stored!==true;
-   else{if(!('rating' in entry))entry.from=item.stored??null;entry.rating=item.value;}
-   byLid.set(held,entry);
-  }
-  // As for a page row: a first watched fact is `added`, another rating is `updated`, and the same value written again is no change.
-  const changes=[];
-  for(const [held,entry] of byLid)if(entry.added)changes.push({lid:held,kind:'added',rating:entry.rating??null});else if('rating' in entry&&entry.rating!==entry.from)changes.push({lid:held,kind:'updated',from:entry.from,rating:entry.rating});
-  return {written:changes.length,changes};
  }
  async function applyDiaryEvidence(env,evidence){
   const items=(evidence||[]).filter(item=>LID.test(String(item?.lid||''))&&/^\d{4}-\d{2}-\d{2}$/.test(String(item.watchedDate||'')));
-  const summary={films:items.length,written:0,unchanged:0,older:0,skipped:0,conflicts:0,ratings:{},changes:[]};
+  const summary={films:items.length,written:0,unchanged:0,older:0,skipped:0,conflicts:0,unresolved:[],ratings:{},changes:[],attributed:[]};
   if(!items.length)return summary;
-  if(await relationalFacts(env))return applyDiaryFacts(env,items);
-  const [{value:viewIndex},{value:filmsList},{value:watchlist}]=await Promise.all([readJSON(env,FACTS_KEYS.viewIndex),readJSON(env,FACTS_KEYS.filmsList),readJSON(env,FACTS_KEYS.watchlist)]);
-  const view=viewIndex||{},due=items.filter(item=>!(view[item.lid]?.watched===true&&(item.rating==null||view[item.lid]?.actualRating===item.rating)));
+  const relational=await stageAIsOpen(env);
+  const [view,{value:filmsList},{value:watchlist}]=await Promise.all([diaryView(env,items.map(item=>item.lid)),readJSON(env,FACTS_KEYS.filmsList),readJSON(env,FACTS_KEYS.watchlist)]);
+  const due=items.filter(item=>!(view[item.lid]?.watched===true&&(item.rating==null||view[item.lid]?.actualRating===item.rating)));
   summary.skipped=items.length-due.length;
   const keys=new Map(),conflicted=[];
-  if(due.length)await casJSON(env,FACTS_KEYS.links,{},index=>{
+  // After the flip a frozen alias only keeps the observation ids it had; which Film it is, the claims say.
+  if(relational){const {value:index}=await readJSON(env,FACTS_KEYS.links);for(const item of due)keys.set(item.lid,index?.['letterboxd:'+item.lid]||factKeyFor({letterboxd:item.lid}));}
+  else if(due.length)await withLinks(env,index=>{
    keys.clear();conflicted.length=0;let changed=false;
    for(const item of due){
     const alias='letterboxd:'+item.lid,known=index[alias];
@@ -699,7 +710,7 @@ function recordRatingChange(record,incoming,effective){
   const records=[];
   for(const item of due){
    const factKey=keys.get(item.lid);if(!factKey)continue;
-   const tmdbFromKey=/^tmdb-([1-9]\d{0,11})$/.exec(factKey)?.[1]||null;
+   const tmdbFromKey=relational?null:/^tmdb-([1-9]\d{0,11})$/.exec(factKey)?.[1]||null;
    const base={factKey,observedAt:item.watchedDate+'T00:00:00.000Z',source:'letterboxd_diary',sourceRef:item.sourceRef||null};
    const observations=[{fact:'watched',observation:await observation({...base,fact:'watched',value:true})}];
    if(item.rating!=null){
@@ -708,7 +719,15 @@ function recordRatingChange(record,incoming,effective){
     observations.push({fact:'rating',observation:{...rating,ingestedAt}});
    }
    const floors={...await summaryObservations('films-list',filmsList,item.lid,factKey),...await summaryObservations('watchlist',watchlist,item.lid,factKey)};
-   const result=await recordObservations(env,factKey,{letterboxd:item.lid,...(tmdbFromKey?{tmdb:tmdbFromKey}:{})},observations,{floors});
+   let result;
+   try{result=await recordObservations(env,factKey,{letterboxd:item.lid,...(tmdbFromKey?{tmdb:tmdbFromKey}:{})},observations,{floors});}
+   catch(error){
+    // One film without a Film identity must not cost the rest of the page.
+    if(error.code!=='stage_a_film_unresolved'&&error.code!=='stage_a_identity_conflict')throw error;
+    await keepSourceObservations(env,item.lid,observations,error.code);
+    summary.unresolved.push(item.lid);
+    continue;
+   }
    records.push(result.record);
    if(result.outcomes.some(o=>o.outcome==='new'||o.outcome==='replaces')){
     summary.written++;
@@ -719,7 +738,13 @@ function recordRatingChange(record,incoming,effective){
    }
    else if(result.outcomes.some(o=>o.outcome==='older'))summary.older++;else summary.unchanged++;
   }
-  for(const item of items){const record=records.find(r=>r?.links?.letterboxd===item.lid);const value=record?record.rating?.value:view[item.lid]?.actualRating;if(value!=null)summary.ratings[item.lid]=value;}
+  if(relational){
+   const late=await attributeDiaryObservations(env);
+   summary.attributed=late.changes;summary.unresolved=summary.unresolved.filter(lid=>!Object.hasOwn(late.settled,lid));
+  }
+  // A relational write returns no record values: what is effective now is read back from the facts.
+  const current=relational?await diaryView(env,items.map(item=>item.lid)):null;
+  for(const item of items){const record=records.find(r=>r?.links?.letterboxd===item.lid);const value=current?current[item.lid]?.actualRating:record?record.rating?.value:view[item.lid]?.actualRating;if(value!=null)summary.ratings[item.lid]=value;}
   await projectRecords(env,records.filter(Boolean));
   return summary;
  }
@@ -743,9 +768,8 @@ function recordRatingChange(record,incoming,effective){
  }
  async function linkTmdbOnly(env,tmdb){
   if(!TMDB.test(String(tmdb)))throw new FactsError('invalid_identity','Invalid TMDB id');
-  if(await relationalFacts(env))return ownedFilm(env,{tmdb:String(tmdb)});
   const alias='tmdb:'+tmdb;let factKey=null;
-  await casJSON(env,FACTS_KEYS.links,{},index=>{factKey=index[alias]||factKeyFor({tmdb});if(index[alias])return null;index[alias]=factKey;return index;});
+  await withLinks(env,index=>{factKey=index[alias]||factKeyFor({tmdb});if(index[alias])return null;index[alias]=factKey;return index;});
   return factKey;
  }
  // Writes only the `watched` fact from the owner. A value equal to the current effective value (stored, or the films-list scan
@@ -867,7 +891,8 @@ function recordRatingChange(record,incoming,effective){
  async function diaryLinksFromClaims(env,lids){
   const wanted=[...new Set((lids||[]).map(String))].filter(lid=>LID.test(lid));
   const out=new Map();
-  for(const lid of wanted)out.set(lid,{factKey:null,tmdb:null});
+  // An id with no claim yet still has a Personal key: its Diary evidence is kept as a source observation, so the identity check must go on for it (it is what creates the claim).
+  for(const lid of wanted)out.set(lid,{factKey:'lb-'+lid,tmdb:null});
   const db=factsDb(env);
   if(!wanted.length||!db||typeof db.prepare!=='function')return out;
   const lidRows=await db.prepare("SELECT value, film_id FROM film_external_id WHERE scheme='letterboxd' AND trusted=1 AND conflicting=0 AND value IN ("+wanted.map(()=>'?').join(',')+")").bind(...wanted).all();
@@ -876,7 +901,8 @@ function recordRatingChange(record,incoming,effective){
   if(films.length)movies=await db.prepare("SELECT film_id, value FROM film_external_id WHERE scheme='tmdb' AND trusted=1 AND conflicting=0 AND film_id IN ("+films.map(()=>'?').join(',')+")").bind(...films).all();
   const tmdbByFilm=new Map();
   for(const row of movies.results||[])if(!tmdbByFilm.has(row.film_id))tmdbByFilm.set(row.film_id,String(row.value));
-  for(const row of lidRows.results||[])out.set(row.value,{factKey:row.film_id,tmdb:tmdbByFilm.get(row.film_id)||null});
+  // `claimed`: one Film holds the trusted claims of both ids.
+  for(const row of lidRows.results||[]){const tmdb=tmdbByFilm.get(row.film_id)||null;out.set(row.value,{factKey:row.film_id,tmdb,...(tmdb?{claimed:true}:{})});}
   return out;
  }
  async function diaryLinks(env,lids){
@@ -902,15 +928,15 @@ function recordRatingChange(record,incoming,effective){
  // A movie id already linked to another record is an alias_conflict: it is noted and nothing is joined.
  async function bridgeDiaryFilm(env,{lid,tmdb}){
   if(!LID.test(String(lid||''))||!TMDB.test(String(tmdb||'')))throw new FactsError('invalid_identity','Invalid Diary identity');
-  if(await relationalFacts(env)){
-   // Nothing to link: the claims of the Film are the identity. An unclaimed lid is proved by the claim step that follows, never here.
-   const movie=await PersonalStageA.claimedFilm(env,{tmdb:String(tmdb)}),own=await PersonalStageA.claimedFilm(env,{letterboxd:lid});
-   if(movie.state==='unresolved')return {state:'absent'};
-   if(movie.state!=='owned'||own.state==='conflict'||(own.state==='owned'&&own.filmId!==movie.filmId))return {state:'conflict'};
-   // A Film holds one Letterboxd id: another one on the movie's Film is a conflict, never a second alias.
-   const other=await factsDb(env).prepare("SELECT 1 AS n FROM film_external_id WHERE film_id=? AND scheme='letterboxd' AND value<>? LIMIT 1").bind(movie.filmId,lid).first();
-   if(other)return {state:'conflict'};
-   return {state:'linked',factKey:movie.filmId};
+  if(await stageAIsOpen(env)){
+   // Nothing to link after the flip: the pair holds when the Film domain claims the movie and does not claim the id for another Film.
+   const pair={letterboxd:lid,tmdb:String(tmdb)},movie={letterboxd:null,tmdb:String(tmdb)};
+   const {authority,byKey}=await PersonalStageA.previewArchiveFacts(env,[pair,movie]);
+   if(authority!=='d1')throw new FactsError('stage_a_unavailable','Stage A moved during the link');
+   const both=byKey[lid+'\0'+tmdb],own=byKey['\0'+tmdb];
+   if(both.reason==='stage_a_identity_conflict')return {state:'conflict'};
+   if(!own.filmId)throw new FactsError('stage_a_film_unresolved','No Film claims the movie yet');
+   return {state:'linked',factKey:factKeyFor(pair)};
   }
   let factKey;
   try{factKey=await linkFilm(env,{letterboxd:lid,tmdb:String(tmdb)});}
@@ -925,8 +951,7 @@ function recordRatingChange(record,incoming,effective){
  async function reprojectDiaryFilm(env,lid){
   const own=(await diaryLinks(env,[lid])).get(lid);
   if(!own?.factKey||!own.tmdb)return {state:'absent'};
-  // The relational rows are the read model: there is no projection to repair. Evidence that waited is attributed by the Diary phase, which reports it.
-  if(await relationalFacts(env))return {state:'projected'};
+  if(await stageAIsOpen(env))return {state:'projected'}; // the claims name the movie and there is no projection to repair
   const {value:record}=await readJSON(env,recordKey(own.factKey));
   if(!record||String(record.links?.tmdb)!==own.tmdb||record.links?.letterboxd!==lid)return {state:'conflict'};
   await projectRecords(env,[record]);
@@ -1097,7 +1122,7 @@ function recordRatingChange(record,incoming,effective){
   const counts={},films=[],records=[];let conflicts=0;
   for(const item of items){
    const links={letterboxd:item.lid,tmdb:item.tmdb};
-   // Once Stage A is open the Film comes from its claims (AIR-996); the frozen link index is neither read nor written.
+   // Once Stage A is open the observation key is the link index as it already is, including its absence. The archive route does not write that index.
    const stageOpen=typeof PersonalStageA!=='undefined'&&(await PersonalStageA.stageAMarker(env)).authority==='d1';
    let writeItem=item;
    if(stageOpen){
@@ -1106,10 +1131,9 @@ function recordRatingChange(record,incoming,effective){
     if(!Object.keys(facts).length)continue;
     writeItem={...item,facts,effectiveOn};
    }
-   const target=stageOpen?await PersonalStageA.archiveTarget(env,links):null;
-   const factKey=stageOpen?(target.state==='owned'?factKeyFor(links):null):await linkOrNote(env,links);
+   const factKey=stageOpen?plannedKey((await readJSON(env,FACTS_KEYS.links)).value||{},links):await linkOrNote(env,links);
    if(!factKey){conflicts++;films.push({lid:item.lid,factKey:null,conflict:true});continue;}
-   const observations=await exportObservations(stageOpen?target.filmId:factKey,writeItem,origin),floors=stageOpen?{}:await floorsFor(env,item.lid,factKey),result=await recordObservations(env,factKey,target?.links||links,observations,{floors,archive:true});
+   const observations=await exportObservations(factKey,writeItem,origin),floors=await floorsFor(env,item.lid,factKey),result=await recordObservations(env,factKey,links,observations,{floors,archive:true});
    tally(counts,result.outcomes);if(!result.relational)records.push(result.record);
    films.push({lid:item.lid,factKey:result.factKey,filmId:result.filmId||null,relational:result.relational===true,observations:observations.map(({fact,observation:o})=>({fact,observationId:o.observationId,observation:o})),outcomes:result.outcomes});
   }
@@ -1142,7 +1166,25 @@ function recordRatingChange(record,incoming,effective){
  }
 
  // After Stage C is open the chunk intent, per-item application and receipt are I5b rows. The live document CAS is not used.
-
+ async function filmIdOf(env,links){
+  const db=env&&typeof env.prepare==='function'?env:env?.DB;
+  if(!db||typeof db.prepare!=='function')throw new FactsError('admission_unavailable','Stage C has no database binding');
+  const claim=async(scheme,value)=>{
+   if(value==null||value==='')return [];
+   return (await db.prepare('SELECT film_id AS filmId,trusted,conflicting FROM film_external_id WHERE scheme=? AND value=?').bind(scheme,String(value)).all()).results||[];
+  };
+  const owner=rows=>{
+   const own=rows.filter(row=>Number(row.trusted)===1&&Number(row.conflicting)===0);
+   if(rows.some(row=>!(Number(row.trusted)===1&&Number(row.conflicting)===0&&row.filmId===own[0]?.filmId)))return {conflict:true};
+   if(own.length!==1)return {conflict:rows.length>0};
+   return {filmId:own[0].filmId};
+  };
+  const lid=owner(links?.letterboxd?await claim('letterboxd',links.letterboxd):[]);
+  const movie=owner(links?.tmdb!=null?await claim('tmdb',links.tmdb):[]);
+  if(lid.conflict||movie.conflict)return null;
+  if(lid.filmId&&movie.filmId&&lid.filmId!==movie.filmId)return null;
+  return lid.filmId||movie.filmId||null;
+ }
  async function commitBaselineChunkRows(env,{origin,chunk,items,hash,sha}){
   if(typeof PersonalControl==='undefined'||typeof PersonalControl.openImportChunk!=='function')throw new FactsError('admission_unavailable','Stage C writers are not loaded');
   if(typeof PersonalStageA==='undefined'||(await PersonalStageA.stageAMarker(env)).authority!=='d1')throw new FactsError('admission_unavailable','Stage A is not the open fact authority');
@@ -1180,15 +1222,17 @@ function recordRatingChange(record,incoming,effective){
     if(recorded.outcome!=='recorded'&&recorded.outcome!=='already_applied')throw new FactsError('admission_not_settled','The watchlist-only item was not recorded');
     continue;
    }
-   const target=await PersonalStageA.archiveTarget(env,links),factKey=factKeyFor(links),filmId=target.filmId||null;
-   if(!filmId){
+   const factKey=plannedKey((await readJSON(env,FACTS_KEYS.links)).value||{},links);
+   const filmId=factKey?await filmIdOf(env,links):null;
+   if(!factKey||!filmId){
     const recorded=await PersonalControl.recordChunkItemApplication(env,{archiveSha:sha,chunk,lid:item.lid,state:'conflict',outcome:'alias_conflict',facts:[]});
     if(recorded.outcome!=='recorded'&&recorded.outcome!=='already_conflict')throw new FactsError('admission_not_settled','The conflict item was not recorded');
     conflicts++;films.push({lid:item.lid,factKey:null,conflict:true});continue;
    }
    const observations=[];
    for(const fact of ['rating','watched'])if(fact in facts)observations.push({fact,observation:await observation({factKey:filmId,fact,value:facts[fact],observedAt:origin.generatedAt,source:'letterboxd_export',sourceRef:origin.archiveSha256,effectiveOn:effectiveOn[fact]??null})});
-   const result=await recordObservations(env,factKey,target.links,observations,{archive:true});
+   const floors=await floorsFor(env,item.lid,factKey);
+   const result=await recordObservations(env,factKey,links,observations,{floors,archive:true});
    tally(counts,result.outcomes);if(!result.relational)records.push(result.record);
    const appliedFacts=result.outcomes.filter(entry=>entry.fact==='rating'||entry.fact==='watched').map(entry=>({kind:entry.fact,observationId:observations.find(item=>item.fact===entry.fact).observation.observationId,outcome:entry.outcome}));
    const recorded=await PersonalControl.recordChunkItemApplication(env,{archiveSha:sha,chunk,lid:item.lid,state:'applied',filmId:result.filmId||filmId,facts:appliedFacts});
@@ -1228,5 +1272,5 @@ function recordRatingChange(record,incoming,effective){
   return {schemaVersion:1,archiveSha256:sha,chunk,itemsHash:liveHash,origin:extra.origin||{generatedAt:stored.intent?.origin_generated_at,generatedAtSource:stored.intent?.origin_generated_source,archiveSha256:sha},committedAt:receipt.committed_at,films:Number(receipt.item_count),conflicts:Number(receipt.conflict_count),outcomes:extra.counts||{},entries,viewBefore:null,replay:false};
  }
 
- return {attributeHeldFacts,relationalFacts,linkAttachedPair,completeAttachedLink,validValue,FACTS_KEYS,DIARY_IDENTITY_KEY,reservationGuard,DIARY_IDENTITY_CAP,DIARY_BACKLOG_CAP,readDiaryIdentityVersioned,readDiaryBacklog,ownerAction,reprojectDiaryFilm,diaryLinks,tmdbForLids,bridgeDiaryFilm,admitDiaryFilm,readAdmissionReceipts,readDiaryIdentity,updateDiaryIdentity,applyDiaryEvidence,planDiaryChanges,confirmDiaryEffects,validateBaselineRequest,previewBaselineChunk,plannedKey,commitBaselineChunk,SOURCE_RANK,FACT_NAMES,recordKey,FactsError,factKeyFor,aliasesOf,projectionIds,emptyRecord,observation,compareObservations,applyObservation,overlay,mergeRatingHistories,summaryObservations,linkFilm,resolveAlias,confirmedFilmRating,recordObservations,projectRecords,applyFilmsListScan,applyWatchlistScan,recordFilmFacts,knownMovieIds,linkTmdbOnly,linksObservation,linkLidOnly,recordOwnerWatchedMark};
+ return {stageAIsOpen,linkAttachedPair,completeAttachedLink,validValue,FACTS_KEYS,DIARY_IDENTITY_KEY,reservationGuard,DIARY_IDENTITY_CAP,DIARY_BACKLOG_CAP,readDiaryIdentityVersioned,readDiaryBacklog,ownerAction,reprojectDiaryFilm,diaryLinks,tmdbForLids,bridgeDiaryFilm,admitDiaryFilm,readAdmissionReceipts,readDiaryIdentity,updateDiaryIdentity,applyDiaryEvidence,attributeDiaryObservations,planDiaryChanges,confirmDiaryEffects,validateBaselineRequest,previewBaselineChunk,plannedKey,commitBaselineChunk,SOURCE_RANK,FACT_NAMES,recordKey,FactsError,factKeyFor,aliasesOf,projectionIds,emptyRecord,observation,compareObservations,applyObservation,overlay,mergeRatingHistories,summaryObservations,linkFilm,resolveAlias,confirmedFilmRating,recordObservations,projectRecords,applyFilmsListScan,applyWatchlistScan,recordFilmFacts,knownMovieIds,linkTmdbOnly,linksObservation,linkLidOnly,recordOwnerWatchedMark};
 })();

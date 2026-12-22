@@ -9,7 +9,6 @@ import vm from 'node:vm';
 import {execFileSync} from 'node:child_process';
 import {scoped,scopedReplacing} from '../scripts/bundle-scope.mjs';
 import * as RatingsD1 from '../src/ratings-d1.js';
-import * as PersonalStageA from '../src/personal-stage-a-route.js';
 import {sqliteSync} from './sqlite-session.mjs';
 import {d1Standin} from './d1-standin.mjs';
 import {makeBucket,makeClock,makeNetwork,loadContext,baseEnv,diaryPage,diaryRow,QUEUE,CURSOR,SEPARATE,plain,g} from './ratings-harness.mjs';
@@ -54,7 +53,7 @@ async function world(file){
   const tm=/api\.themoviedb\.org\/3\/movie\/(\d+)/.exec(url);if(tm)return movies.has(tm[1])?new Response(movies.get(tm[1])):new Response('',{status:404});
   net.fetches.pop();return base(input,init);
  };
- const ctx=loadContext({net,clock,FakeDate,crypto,extra:{RatingsD1,PersonalStageA}});
+ const ctx=loadContext({net,clock,FakeDate,crypto,extra:{RatingsD1}});
  // The published EPG is not under test and its real authority would need its own marker: an empty stand-in (the Ratings run checks `typeof PublishedEpg.currentGeneration` before it uses it).
  vm.runInContext('const PublishedEpg={};',ctx);
  // The scoped canonical chain of the generated bundle, block by block (the slice also holds raw Worker files, which this context loads itself from the same sources and which would collide).
@@ -121,26 +120,6 @@ const page=(...rs)=>diaryPage(rs);
  assert.equal(reply.state,'finished',JSON.stringify(reply));
  assert.ok(w.bucket.records.get('letterboxd/admissions/verified-films.json')?.films?.tmdb_900001,'r2: the R2 receipt entry');
  assert.equal(evidence(file).length,0);assert.ok(receipts(file).every(row=>row.operation_key===null));
-}
-
-const stageOpen=file=>sqlite(file,"INSERT INTO personal_stage (stage,state,generation,flip_generation,updated_at) VALUES ('A','open',1,1,'"+STAMP+"')");
-const runRecord=async env=>(await RatingsD1.readOwned(env,'letterboxd/ratings/run.json')).value;
-const personal=file=>rows(file,'SELECT kind,value FROM personal_fact ORDER BY kind').map(row=>[row.kind,row.value]);
-// ===== 4. AIR-996, Stage A open. Evidence that waited since an earlier run: reported by the run that attributes it, when its row left the page and when the source refuses the page =====
-for(const refused of [false,true]){
- const file=fresh('closed');stageOpen(file);const w=await world(file);
- w.net.diary.set(1,page(diaryRow('vMEO',7,'2026-11-15','1587643799')));
- await runOnce(w.R,w.env,w.clock);
- const first=await runRecord(w.env);
- assert.deepEqual([first.diary.facts.written,first.diary.facts.unresolved,personal(file)],[0,1,[]]);
- assert.deepEqual(first.diary.pageChanges['1'].added,[],'a fact that was not written is not announced');
- sqlite(file,"INSERT INTO film (id,contract_version,canonical_identity,original_title,updated_at) VALUES ('film:tmdb:900001',2,'tmdb:900001','Fixture Alpha','"+STAMP+"');INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting) VALUES ('film:tmdb:900001','letterboxd','vMEO',1,0),('film:tmdb:900001','tmdb','900001',1,0);");
- w.net.diary.set(1,refused?403:page(diaryRow('vOther',6,'2026-11-20','1587643800')));
- w.clock.now+=3600000;await runOnce(w.R,w.env,w.clock);
- const run=await runRecord(w.env),listed=Object.values(run.diary.pageChanges||{}).flatMap(part=>part.added);
- assert.deepEqual(listed.map(item=>[item.id,item.rating]),[['vMEO',3.5]],'refused: '+refused);
- assert.equal(run.diary.facts.written,1);
- assert.deepEqual(personal(file),[['rating',3.5],['watched',1]]);
 }
 
 console.log('Ratings Diary phase over the admission marker (AIR-602) passed.');

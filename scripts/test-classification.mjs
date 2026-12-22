@@ -385,10 +385,16 @@ export const FILES={
  "migration-window-v47-runtime-compat.mjs": {
   "suite": "core"
  },
+ "person-catalog-screen.mjs": {
+  "suite": "core"
+ },
  "person-catalog-shapes.mjs": {
   "suite": "core"
  },
  "person-catalog-shell.mjs": {
+  "suite": "core"
+ },
+ "person-page.mjs": {
   "suite": "core"
  },
  "prediction-alias-bridge-cohort.mjs": {
@@ -1210,6 +1216,12 @@ export const FILES={
   "suite": "core"
  },
  "personal-stage-a-retirement.mjs": {
+  "suite": "core"
+ },
+ "personal-stage-a-link-fence.mjs": {
+  "suite": "core"
+ },
+ "personal-stage-a-lid-only-writer.mjs": {
   "suite": "core"
  },
  "personal-stage-b-retirement.mjs": {
@@ -3527,9 +3539,6 @@ export const FILES={
   "suite": "core"
  },
  "ratings-orchestration.mjs": {
-  "suite": "core"
- },
- "letterboxd-stage-a-links.mjs": {
   "suite": "core"
  },
  "letterboxd-sync.mjs": {

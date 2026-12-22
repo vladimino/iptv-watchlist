@@ -20,7 +20,7 @@ const AT=STAMP;
  const watchlist=fs.readFileSync('src/letterboxd-sync-watchlist.js','utf8');
  assert.equal(watchlist.includes("only: ['scan_facts']"),false,'pre-admission scan_facts drain is gone');
  const identity=fs.readFileSync('src/letterboxd-diary-identity.js','utf8');
- assert.match(identity,/if\(!own\.factKey&&!relational&&route!=='watchlist_admission'\)/,'Watchlist LID-first does not wait for a Personal factKey');
+ assert.match(identity,/if\(!own\.factKey&&route!=='watchlist_admission'\)/,'Watchlist LID-first does not wait for a Personal factKey');
  const effects=fs.readFileSync('src/letterboxd-sync-effects.js','utf8');
  assert.ok(effects.includes('facts:retired:'));
  assert.equal(effects.includes('facts.applyWatchlistScan'),false);

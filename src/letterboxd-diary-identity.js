@@ -299,8 +299,7 @@ const LetterboxdDiaryIdentity=(()=>{
   wanted.push(...wornLater);
   if(!wanted.length){if(backlogRemove.length)await LetterboxdFacts.updateDiaryIdentity(env,{backlogRemove,expectBacklog:Object.fromEntries(backlogRemove.map(lid=>[lid,JSON.stringify(backlogIds[lid])])),expect:Object.fromEntries(backlogRemove.map(lid=>[lid,JSON.stringify(stored.films[lid])]))}).catch(()=>null);return {labels,outcomes,counts};}
   let links;
-  let relational=false;
-  try{links=await LetterboxdFacts.diaryLinks(env,wanted.map(item=>item.lid));relational=typeof LetterboxdFacts.relationalFacts==='function'&&await LetterboxdFacts.relationalFacts(env);}catch{notNowAll('unavailable');return {labels,outcomes,counts:{...counts,skipped:wanted.length}};}
+  try{links=await LetterboxdFacts.diaryLinks(env,wanted.map(item=>item.lid));}catch{notNowAll('unavailable');return {labels,outcomes,counts:{...counts,skipped:wanted.length}};}
   const fences=new Map();
   const set={},clear=[],claimPairs=[],checked=new Set(),settled=new Map();let fetched=0,stopped=false,gate=null;
   // AIR-599 (review of PR #1009): every write of this step is bound to the entry as this step READ it. `base` is that state per id (a JSON text, or null when there was no entry) and moves only with this step's own
@@ -886,8 +885,11 @@ const LetterboxdDiaryIdentity=(()=>{
    // Already linked: nothing to check. A pending entry on a linked id is a bridge that failed after the alias and the record link were committed (review of PR #720):
    // the committed projection is repaired (no outbound request, no admission, no new fact) and the entry is cleared only when that succeeded.
    // A tagged envelope entry is excluded: it owes the adapter's own S2 replay (below), not this shortcut.
-   if(own.tmdb&&!(plainObj(prior?.admissionEnvelope)&&prior.admissionEnvelope.v===1)){
+   // After the Stage A flip an entry that still owes the evidence of its check is excluded too: the coordinator records it first.
+   if(own.tmdb&&!(plainObj(prior?.admissionEnvelope)&&prior.admissionEnvelope.v===1)&&!(own.claimed&&prior?.pendingEvidence)){
     settled.set(lid,'linked');
+    // After the Stage A flip one Film already holds both claims: there is no projection to repair and nothing left to claim, so the entry is done (AIR-1004).
+    if(own.claimed){if(prior)counts.repaired++;clear.push(lid);continue;}
     // ADR 0184, AIR-559: a link that this step did NOT verify itself is never offered: the link index alone does not say how the pair was made (an inferred title/year import before AIR-559 left some
     // pairs unmarked). Only a `claim_pending` entry is served here, and only one this step created from its own verified bridge, an existing trusted bridge or a confirmed `link_failed` repair, for the
     // same movie the link still names; it obeys its backoff and its attempt bound whether the id is on Diary page 1 or not.
@@ -904,9 +906,8 @@ const LetterboxdDiaryIdentity=(()=>{
    if(prior&&prior.reason===CLAIM_REASON){clear.push(lid);continue;} // the Ratings link is gone: nothing to claim
    if(prior&&prior.reason==='owner_dismissed'){settled.set(lid,'owner_dismissed');continue;} // settled by the owner: never checked again
    // AIR-905 / ADR 0246 G5: Watchlist LID-first (S5a) must not wait for a Personal factKey that
-   // `scan_facts` used to create. Before the Stage A flip Diary still skips when the Personal record is missing.
-   // After it (AIR-996) the row's evidence is held as a pending observation, so an id without a Film is exactly the id to check.
-   if(!own.factKey&&!relational&&route!=='watchlist_admission'){counts.skipped++;outcomes.set(lid,{checked:false,class:'not_now',reason:'unavailable',retryAt:null,attempts:prior?attempts:null,streak:Number(prior?.streak)||0,terminal:false});continue;}
+   // `scan_facts` used to create. Diary still skips when the Personal record is missing.
+   if(!own.factKey&&route!=='watchlist_admission'){counts.skipped++;outcomes.set(lid,{checked:false,class:'not_now',reason:'unavailable',retryAt:null,attempts:prior?attempts:null,streak:Number(prior?.streak)||0,terminal:false});continue;}
    // A bridge whose admission was confirmed but whose alias/record link did not commit (`link_failed` with its verified movie id) is completed locally:
    // no source request and no admission, whatever the source-attempt count. Only a confirmed admission ever writes this entry.
    if(prior&&prior.reason==='link_failed'&&TMDB.test(String(prior.tmdb||''))&&!(plainObj(prior?.admissionEnvelope)&&prior.admissionEnvelope.v===1)){

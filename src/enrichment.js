@@ -608,7 +608,7 @@ async function resolveDueRemovalFacts(env,now=Date.now(),options={}){
   const id=due[index];
   if(held.has(id)){if(gettable.length>=getBudget){yielded=true;break;}gettable.push(id);continue;}
   if(probes>=limit){yielded=true;break;}
-  if(!cache)cache={};
+  if(!cache)cache={links:(await loadJSON(env,LetterboxdFacts.FACTS_KEYS.links))||{},filmsList:await loadJSON(env,LetterboxdFacts.FACTS_KEYS.filmsList)};
   if(!beforeEach()){yielded=true;break;}
   probes++;
   const rating=await LetterboxdFacts.confirmedFilmRating(env,id,cache);

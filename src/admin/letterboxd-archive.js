@@ -170,28 +170,23 @@ async function lbaCompare(env,parsed,origin){
   lbaNote(readEnv,LBA_METADATA_KEY,'d1:'+filmPersonGate.generation);
   metadata={evidence:'observed',value:records,etag:'d1:'+filmPersonGate.generation,authority:'d1'};
  }else metadata=await lbaRead(readEnv,LBA_METADATA_KEY);
- // After a recorded Stage A flip the link index and the scan summaries are frozen and take no part in the comparison (AIR-996): they are neither read nor fenced.
- const flipped=typeof PersonalStageA!=='undefined'&&typeof PersonalStageA.stageAMarker==='function'&&(await PersonalStageA.stageAMarker(env)).authority!=='legacy';
- const documentKeys=flipped?[]:[LetterboxdFacts.FACTS_KEYS.links,LetterboxdFacts.FACTS_KEYS.filmsList,LetterboxdFacts.FACTS_KEYS.watchlist];
- const [pointer,receipt,intent,links,filmsList,watchlist]=await Promise.all([LBA_RATINGS_POINTER_KEY,lbaImportKey(origin.sha256,'receipt'),lbaImportKey(origin.sha256,'intent'),...documentKeys].map(key=>lbaRead(readEnv,key)));
+ const [pointer,links,filmsList,watchlist,receipt,intent]=await Promise.all([LBA_RATINGS_POINTER_KEY,LetterboxdFacts.FACTS_KEYS.links,LetterboxdFacts.FACTS_KEYS.filmsList,LetterboxdFacts.FACTS_KEYS.watchlist,lbaImportKey(origin.sha256,'receipt'),lbaImportKey(origin.sha256,'intent')].map(key=>lbaRead(readEnv,key)));
  sources.metadata={evidence:metadata.evidence,key:filmPersonGate?.mode==='d1'?'film_metadata':LBA_METADATA_KEY};
  let ratings=null;
  if(pointer.evidence==='observed'&&pointer.value?.projected===true&&typeof pointer.value.generationId==='string'){
   const key=lbaRatingsGenerationKey(pointer.value.generationId),generation=await lbaRead(readEnv,key);
   ratings=generation.value;sources.ratingsGeneration={evidence:generation.evidence,key};
  }else sources.ratingsGeneration={evidence:pointer.evidence==='unavailable'?'unavailable':'object_missing',key:LBA_RATINGS_POINTER_KEY,reason:pointer.evidence==='observed'?'not_projected':null};
- if(!flipped){
  sources.links={evidence:links.evidence,key:LetterboxdFacts.FACTS_KEYS.links,authority:links.authority||'r2'};
  sources.filmsListSummary={evidence:filmsList.evidence,key:LetterboxdFacts.FACTS_KEYS.filmsList,observedAt:lbaSummaryValue(filmsList.value)?.observedAt??null};
  sources.watchlistSummary={evidence:watchlist.evidence,key:LetterboxdFacts.FACTS_KEYS.watchlist,observedAt:lbaSummaryValue(watchlist.value)?.observedAt??null};
- }
  const receiptState=receipt.evidence==='unavailable'||intent.evidence==='unavailable'?{status:'unavailable',committedAt:null}
   :receipt.evidence==='observed'?{status:'committed',committedAt:typeof receipt.value?.committedAt==='string'?receipt.value.committedAt:null}
   :intent.evidence==='observed'?{status:'opened',committedAt:null}:{status:'absent',committedAt:null};
  const index=LetterboxdMatch.buildIndex({programme,metadata:metadata.value&&typeof metadata.value==='object'?metadata.value:{},ratings});
  const matches=LetterboxdMatch.matchExport(parsed.films,index),hypothesis=LetterboxdMatch.lidHypothesis(matches,index);
  const films=new Map(parsed.films.map(film=>[film.code,film]));
- const linkIndex=lbaSummaryValue(links?.value)||{},factsReadable=links?.evidence!=='unavailable';
+ const linkIndex=lbaSummaryValue(links.value)||{},factsReadable=links.evidence!=='unavailable';
  const items=[];
  for(const match of matches){
   if(match.status!=='accepted')continue;
@@ -205,8 +200,6 @@ async function lbaCompare(env,parsed,origin){
  // The stage marker is read once. Open stage compares rating and watched from the relational rows and does not require the legacy record. Before a flip the record loop below is unchanged.
  let archiveFacts=null;
  if(typeof PersonalStageA!=='undefined'&&PersonalStageA.previewArchiveFacts)archiveFacts=await PersonalStageA.previewArchiveFacts(env,items.filter(item=>item.state==='compared').map(item=>({letterboxd:item.lid,tmdb:item.tmdb})));
- // The flip was recorded between the two marker reads, or its marker stopped answering: the documents this comparison needs were read under the other authority.
- if(archiveFacts&&flipped!==(archiveFacts.authority!=='legacy'))archiveFacts={authority:'unavailable',reason:'stage_a_moved'};
  const stageOpen=archiveFacts&&archiveFacts.authority==='d1';
  let personalPreview=null;
  if(stageOpen&&typeof PersonalConsumerExits!=='undefined'&&typeof PersonalConsumerExits.capturePreview==='function'){
@@ -227,9 +220,9 @@ async function lbaCompare(env,parsed,origin){
  }
  if(stageOpen)for(const item of items){
   if(item.state!=='compared'||item.factKey)continue;
-  const personal=archiveFacts.byKey[item.lid+'\0'+(item.tmdb==null?'':String(item.tmdb))];
-  if(personal?.reason==='stage_a_identity_conflict'){item.state='alias_conflict';continue;}
-  item.factKey=personal?.filmId||item.lid;
+  const factKey=LetterboxdFacts.plannedKey(linkIndex,{letterboxd:item.lid,tmdb:item.tmdb});
+  if(!factKey){item.state='alias_conflict';continue;}
+  item.factKey=factKey;
  }
  // One request-wide cap on fact-record GETs. A redirect hop counts. The budget is reserved synchronously before each
  // GET, six films at a time, and a film whose hop does not fit is unverified: the stub is not compared.
@@ -266,7 +259,7 @@ async function lbaCompare(env,parsed,origin){
   }
  }
  for(const item of pending){item.state='unverified';item.reason='record_read_limit';}
- const floorsSource={filmsList:lbaSummaryValue(filmsList?.value),watchlist:lbaSummaryValue(watchlist?.value)};
+ const floorsSource={filmsList:lbaSummaryValue(filmsList.value),watchlist:lbaSummaryValue(watchlist.value)};
  for(const item of items){
   if(item.state==='unverified'){item.outcomes=Object.keys(item.facts).map(fact=>({fact,outcome:'unverified',tie:false,current:null}));continue;}
   if(item.state!=='compared')continue;
@@ -286,7 +279,7 @@ async function lbaCompare(env,parsed,origin){
  }
  for(const item of items)delete item.factKey;
  // The objects the comparison rests on, read once more: any etag that moved means the answer mixes two states.
- const fenced=[EPG_GENERATION_KEY,LBA_METADATA_KEY,LBA_RATINGS_POINTER_KEY,...documentKeys];
+ const fenced=[EPG_GENERATION_KEY,LBA_METADATA_KEY,LBA_RATINGS_POINTER_KEY,LetterboxdFacts.FACTS_KEYS.links,LetterboxdFacts.FACTS_KEYS.filmsList,LetterboxdFacts.FACTS_KEYS.watchlist];
  const first=new Map(fenced.map(key=>[key,versions.get(key)]));
  const again=await Promise.all(fenced.map(key=>lbaVersion(env,key)));
  const changed=fenced.filter((key,i)=>first.get(key)!==again[i]);

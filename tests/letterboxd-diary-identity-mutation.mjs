@@ -19,7 +19,7 @@ const MUTANTS = [
   ['step cap is ignored', "if(stopped||fetched>=STEP_LIMIT||remaining()<STEP_BUDGET_MS){defer(item,prior);continue;}", "if(stopped||remaining()<STEP_BUDGET_MS){defer(item,prior);continue;}"],
   ['lease budget is ignored', "||remaining()<STEP_BUDGET_MS", ''],
   ['a transport stop does not stop the step', "if(outcome.stop)stopped=true;", ''],
-  ['an id without a record is bridged', "if(!own.factKey&&!relational&&route!=='watchlist_admission'){counts.skipped++;", "if(false){counts.skipped++;"],
+  ['an id without a record is bridged', "if(!own.factKey&&route!=='watchlist_admission'){counts.skipped++;", "if(false){counts.skipped++;"],
   ['a conflicting bridge is overridden', "if(bridge&&(bridge.state==='conflict'||bridge.state==='retired')&&", "if(false&&"],
   ['an existing receipt for another code is accepted', "if(admitted==='conflict'||admitted==='other_code')", "if(false)"],
   ['an admission failure is not a pending', "}catch(error){outcome={state:'pending',reason:error?.code==='admission_identity_held'", "}catch(error){throw error;outcome={state:'pending',reason:error?.code==='admission_identity_held'"],

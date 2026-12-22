@@ -2,7 +2,7 @@
 // not-handled and the document path is unchanged. After the flip, open-at-generation is the relational path.
 // A recorded flip that is not open fails closed and does not fall back to documents. Stages B and C are untouched.
 import {database} from './film-person-authority.js';
-import {STAGE_OPEN_SQL,writeObservation,publishFloor,rowObservation,recordSourceObservation,settleSourceObservation} from './personal-facts.js';
+import {writeObservation,publishFloor,rowObservation} from './personal-facts.js';
 import {guardsFromEnv,stageCReservationGuard} from './personal-guards.js';
 
 const STAGE_SQL="SELECT state,generation,flip_generation AS flip FROM personal_stage WHERE stage='A'";
@@ -44,64 +44,6 @@ async function filmOf(db,links){
  return lid.filmId||movie.filmId||null;
 }
 
-// The one Film that owns every given claim, or a typed state. Read only: after the flip a Personal write never creates an alias (AIR-996).
-export async function claimedFilm(env,links){
- const db=database(env);
- try{const filmId=await filmOf(db,links||{});return filmId?{state:'owned',filmId}:{state:'unresolved'};}
- catch(error){if(error?.code==='stage_a_identity_conflict')return {state:'conflict'};throw error;}
-}
-// The claim that names the Film is asserted again inside each write batch: an id that moved after the lookup writes nothing.
-const ownerGuard=(filmId,scheme,value)=>['UPDATE personal_guard SET ok=CASE WHEN EXISTS (SELECT 1 FROM film_external_id WHERE film_id=? AND scheme=? AND value=? AND trusted=1 AND conflicting=0) THEN 1 ELSE 0 END WHERE id=1',[filmId,scheme,String(value)]];
-// The Film of one archive item {letterboxd, tmdb}, by claims. An item whose Letterboxd id no Film owns yet is written through its TMDB claim alone; a Film that already holds another Letterboxd id is a conflict.
-export async function archiveTarget(env,links){
- const owner=await claimedFilm(env,links);
- if(owner.state!=='owned'||links?.letterboxd==null)return {...owner,links};
- const held=(await database(env).prepare("SELECT value FROM film_external_id WHERE film_id=? AND scheme='letterboxd'").bind(owner.filmId).all()).results||[];
- if(held.some(row=>String(row.value)===String(links.letterboxd)))return {...owner,links};
- return held.length?{state:'conflict'}:{...owner,links:{tmdb:links.tmdb}};
-}
-const routeGuards=async env=>guardsFromEnv(env.effectGuard?{...env,effectGuard:await stageCReservationGuard(database(env),env.effectGuard)}:env);
-async function openStage(env){
- const marker=await stageAMarker(env);
- if(marker.authority!=='d1')throw refuse('stage_a_unavailable');
- return ['UPDATE personal_guard SET ok=CASE WHEN '+STAGE_OPEN_SQL+' THEN 1 ELSE 0 END WHERE id=1',['A',marker.generation]];
-}
-// ADR 0246 decision 4: an observation of an external id that no Film owns yet is kept as a pending source observation. It is never read as a fact until it is attributed.
-export async function holdObservations(env,{links,observations}){
- const guards=[await openStage(env),...await routeGuards(env)];
- const scheme=links?.letterboxd?'letterboxd':'tmdb',value=String(links?.letterboxd||links?.tmdb||'');
- let held=0;
- for(const item of observations||[]){
-  const result=await recordSourceObservation(env,{sourceKey:scheme+':'+value,kind:item.fact,observation:item.observation,claim:{scheme,value},guards});
-  if(result.written)held++;
- }
- return {held};
-}
-// Pending observations whose claimed id has exactly one owner now. The fact is written first and the evidence is settled after it, so a cut between the two is repeated and writes nothing twice. Both batches assert the stage, the route guards and the owning claim: an id that moved keeps its evidence waiting.
-// The two-value status term lets the partial index `personal_source_observation_open` serve the read. `stored` is the value of the Film before this call.
-const ATTRIBUTABLE_SQL="SELECT o.source_key,o.kind,o.observation_id,o.value,o.observed_at,o.source,o.source_ref,o.ingested_at,NULL AS effective_on,e.film_id,e.scheme,e.value AS claimed,(SELECT f.value FROM personal_fact f WHERE f.film_id=e.film_id AND f.kind=o.kind) AS stored FROM personal_source_observation o JOIN film_external_id e ON e.scheme=o.claimed_scheme AND e.value=o.claimed_value"
- +" WHERE o.status IN ('pending','conflict') AND o.status='pending' AND NOT EXISTS (SELECT 1 FROM film_external_id x WHERE x.scheme=e.scheme AND x.value=e.value AND (x.film_id<>e.film_id OR x.trusted<>1 OR x.conflicting<>0))";
-const ATTRIBUTE_MAX=100;
-export async function attributeObservations(env,{lid=null}={}){
- const stage=await openStage(env),db=database(env);
- const rows=(await db.prepare(ATTRIBUTABLE_SQL+(lid===null?'':" AND o.claimed_scheme='letterboxd' AND o.claimed_value=?")+' ORDER BY o.recorded_at,o.source_key,o.kind LIMIT ?').bind(...(lid===null?[]:[String(lid)]),ATTRIBUTE_MAX).all()).results||[];
- if(!rows.length)return {attributed:[]};
- const route=[stage,...await routeGuards(env)],attributed=[],typed=(row,value)=>row.kind==='watched'&&value!=null?Number(value)===1:value;
- for(const row of rows){
-  const guards=[...route,ownerGuard(row.film_id,row.scheme,row.claimed)];
-  let written=null;
-  try{
-   written=await writeObservation(env,{filmId:row.film_id,kind:row.kind,observation:rowObservation(row.kind,row),sourceKey:row.source_key,guards});
-   await settleSourceObservation(env,{sourceKey:row.source_key,kind:row.kind,observationId:row.observation_id,status:'attributed',filmId:row.film_id,guards});
-  }catch(error){
-   // Only a claim that moved lets the other rows go on. Any other refused guard (stage, sync epoch, reservation) ends the call.
-   if(error?.code!=='observation_moved'&&!(error?.code==='write_contention'&&ownerOf(await claims(db,row.scheme,row.claimed)).filmId!==row.film_id))throw error;
-  }
-  if(written)attributed.push({sourceKey:row.source_key,filmId:row.film_id,kind:row.kind,value:typed(row,row.value),stored:typed(row,row.stored),outcome:written.outcome});
- }
- return {attributed};
-}
-
 export async function writeObservations(env,{factKey,links,observations,floors,extra,identity=null,lidOnly=false,attach=null,rewrite=false,archive=false}={}){
  const marker=await stageAMarker(env);
  if(marker.authority==='legacy')return {handled:false};
@@ -119,8 +61,9 @@ export async function writeObservations(env,{factKey,links,observations,floors,e
  const filmId=await filmOf(db,links||{});
  if(!filmId)throw refuse('stage_a_film_unresolved');
  const sourceKey=links?.letterboxd?'letterboxd:'+links.letterboxd:'tmdb:'+links.tmdb;
- const ownerGuards=[...(links?.letterboxd?[ownerGuard(filmId,'letterboxd',links.letterboxd)]:[]),...(links?.tmdb!=null?[ownerGuard(filmId,'tmdb',links.tmdb)]:[])];
- const envGuards=await routeGuards(env);
+ const ownerGuard=(scheme,value)=>['UPDATE personal_guard SET ok=CASE WHEN EXISTS (SELECT 1 FROM film_external_id WHERE film_id=? AND scheme=? AND value=? AND trusted=1 AND conflicting=0) THEN 1 ELSE 0 END WHERE id=1',[filmId,scheme,String(value)]];
+ const ownerGuards=[...(links?.letterboxd?[ownerGuard('letterboxd',links.letterboxd)]:[]),...(links?.tmdb!=null?[ownerGuard('tmdb',links.tmdb)]:[])];
+ const envGuards=guardsFromEnv(env.effectGuard?{...env,effectGuard:await stageCReservationGuard(database(env),env.effectGuard)}:env);
  const guards=[...envGuards,...ownerGuards,...(extra||[])];
  if(!personal.length){
   if(watchlist.length)return {handled:false};
@@ -210,14 +153,6 @@ export async function previewArchiveFacts(env,linksList){
   return {filmId:lid.filmId||movie.filmId};
  };
  const resolved=items.map(filmOfLinks);
- // A Film reached by its TMDB claim alone must not hold another Letterboxd id: the same rule as `archiveTarget`.
- const viaMovie=[...new Set(items.flatMap((links,index)=>links?.letterboxd&&resolved[index].filmId&&!(claimed.get('letterboxd\0'+String(links.letterboxd))||[]).length?[resolved[index].filmId]:[]))],taken=new Set();
- for(const part of chunks(viaMovie)){
-  const read=await markerBatch(db,[db.prepare("SELECT DISTINCT film_id FROM film_external_id WHERE scheme='letterboxd' AND film_id IN ("+part.map(()=>'?').join(',')+')').bind(...part)]);
-  if(read.moved)return read.moved;
-  for(const row of read.out[1].results||[])taken.add(row.film_id);
- }
- items.forEach((links,index)=>{if(taken.has(resolved[index].filmId)&&!(claimed.get('letterboxd\0'+String(links?.letterboxd??''))||[]).length)resolved[index]={reason:'stage_a_identity_conflict'};});
  const filmIds=[...new Set(resolved.map(item=>item.filmId).filter(Boolean))];
  const facts=new Map(),floors=new Map();
  let generation=routed.generation;
