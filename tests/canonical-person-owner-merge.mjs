@@ -654,6 +654,15 @@ if (on(12)) {
   await registerOwnerDecision(steps.env, {sourceKey: A1, decision, createEntry: true});
   const direct = await Members.mergePersons(steps.env, {ownerDecision: 'oc-heavy', basis: 'owner', at: T});
   assert.equal(direct.already, false, 'the writers themselves do not refuse over the reference');
+  // the undo (the split) preview of that heavy merge is bound the same way: typed refusal beyond the same bound, nothing written; inert while the index tables are absent (covered by the merge case above: no index, no units)
+  const undoInput = {action: 'undo', personId: A1, revision: rev(heavy.file, A1), mergeId: 'owner:oc-heavy'};
+  const afterMerge = dump(heavy.file);
+  const undoFailure = await detailsOf(Preview.previewOwnerCommand(writeEnv(heavy.file), undoInput));
+  assert.equal(undoFailure.code, 'person_owner_unit_bound', 'an undo whose restored unit set is over the bound is a typed refusal: ' + JSON.stringify(undoFailure));
+  assert.equal(undoFailure.details.state, 'checked');
+  assert.deepEqual(undoFailure.details.limit, bound);
+  assert.ok(undoFailure.details.statements > bound.statements || undoFailure.details.bytes > bound.bytes, JSON.stringify(undoFailure.details));
+  assert.equal(dump(heavy.file), afterMerge, 'the undo refusal wrote nothing');
   void checked;
 }
 
@@ -699,5 +708,24 @@ if (on(13)) {
     assert.equal(failure.code, 'undo_not_exact');
     assert.ok(failure.details.blockers.some(item => item.code === 'redirect_not_derivable' && item.reason === 'survivor_outside_set'), JSON.stringify(failure.details.blockers));
   }
+}
+// ---- 14. hardening: the confirmation applies the attempt id of the preview it matched ----
+if (on(14)) {
+  const Merge = await import('../src/canonical-person-owner-merge.js');
+  const Editor = await import('../src/canonical-person-owner-editor.js');
+  const Commands = await import('../src/canonical-person-owner-commands.js');
+  const file = await mergeWorld({index: true});
+  const env = writeEnv(file);
+  const input = {action: 'merge', personIds: [A1, B1], revisions: {[A1]: rev(file, A1), [B1]: rev(file, B1)}};
+  const baseKit = {OWNER_PREVIEW_CONTRACT: Preview.OWNER_PREVIEW_CONTRACT, OWNER_RESULT_CONTRACT: Preview.OWNER_RESULT_CONTRACT, ownerCommandId: Preview.ownerCommandId, checkUnitBound: Preview.checkUnitBound, modelKeyClaim: Preview.modelKeyClaim, planOwnerCommand: Commands.planOwnerCommand, registerOwnerDecision: Editor.registerOwnerDecision, applyRegisteredDecision: Editor.applyRegisteredDecision};
+  // a kit whose command id derivation answers differently the second time (a drift between the confirmation's id and the preview's id)
+  let calls = 0;
+  const driftKit = {...baseKit, ownerCommandId: async raw => { calls += 1; return (await Preview.ownerCommandId(raw)).replace(/.$/, calls === 1 ? '0' : '1'); }};
+  const shown = await Merge.previewMergeCommand(env, input, {...baseKit, ownerCommandId: async raw => (await Preview.ownerCommandId(raw)).replace(/.$/, '1')});
+  const before = dump(file);
+  calls = 0;
+  assert.equal(await code(Merge.confirmMergeCommand(env, {input, digest: shown.digest, now: () => T}, driftKit)), 'person_preview_digest_mismatch', 'a drifted command id never applies');
+  assert.equal(dump(file), before, 'nothing was written');
+  assert.equal(rows(file, 'SELECT COUNT(*) n FROM person_merge')[0].n, 0);
 }
 console.log('canonical-person-owner-merge: ok' + (only ? ' (sections ' + [...only].join(',') + ')' : ''));

@@ -258,19 +258,29 @@ if (on(4)) {
     const c = client(file);
     const input = c.mergeInput([A1, B1]);
     const shown = await c.preview(A1, input);
-    const race = racing(file, c, /INSERT INTO person_merge \(/, async () => exec(file, `UPDATE canonical_revision SET revision=revision+1 WHERE kind='person' AND id=${q(B1)};`));
-    const failed = await c.confirm(A1, input, shown.body.preview.digest);
-    race.restore();
-    assert.equal(failed.body.progress.evidenceRemoved, true);
-    exec(file, `UPDATE canonical_revision SET revision=revision-1 WHERE kind='person' AND id=${q(B1)};`);
-    const again = await c.preview(A1, input);
-    assert.equal(again.status, 200);
-    assert.notEqual(again.body.preview.commandId, shown.body.preview.commandId, 'a rolled-back attempt is followed by a fresh command id');
-    assert.match(again.body.preview.commandId, /^oc-[0-9a-f]{40}\.r1$/);
-    // the digest of the rolled-back attempt confirms nothing any more (replay safety)
-    const old = await c.confirm(A1, input, shown.body.preview.digest);
-    assert.deepEqual([old.status, old.body.error], [409, 'person_preview_digest_mismatch']);
-    assert.equal(linksOf(file).length, 0);
+    // three CONSECUTIVE rolled-back deterministic refusals: the attempt counter advances every time (base, .r1, .r2, .r3), and every older digest stays dead
+    const digests = [shown.body.preview.digest], ids = [shown.body.preview.commandId];
+    assert.match(ids[0], /^oc-[0-9a-f]{40}$/, 'the first attempt carries the base id');
+    for (let round = 1; round <= 3; round += 1) {
+      const race = racing(file, c, /INSERT INTO person_merge \(/, async () => exec(file, `UPDATE canonical_revision SET revision=revision+1 WHERE kind='person' AND id=${q(B1)};`));
+      const failed = await c.confirm(A1, input, digests[round - 1]);
+      race.restore();
+      assert.equal(failed.body.progress.evidenceRemoved, true, 'round ' + round);
+      exec(file, `UPDATE canonical_revision SET revision=revision-1 WHERE kind='person' AND id=${q(B1)};`);
+      const again = await c.preview(A1, input);
+      assert.equal(again.status, 200);
+      ids.push(again.body.preview.commandId);
+      digests.push(again.body.preview.digest);
+      assert.equal(ids[round], ids[0] + '.r' + round, 'round ' + round + ': the attempt id advances by exactly one');
+      assert.equal(new Set(ids).size, ids.length, 'every attempt id is fresh');
+      // the digest of EVERY older attempt confirms nothing any more (replay safety)
+      for (let older = 0; older < round; older += 1) {
+        const old = await c.confirm(A1, input, digests[older]);
+        assert.deepEqual([old.status, old.body.error], [409, 'person_preview_digest_mismatch'], 'round ' + round + ' older digest ' + older);
+      }
+      assert.equal(linksOf(file).length, 0);
+    }
+    const again = {body: {preview: {digest: digests[3]}}};
     const ok = await c.confirm(A1, input, again.body.preview.digest);
     assert.deepEqual([ok.status, ok.body.result.state], [200, 'applied'], JSON.stringify(ok.body));
     assert.equal(rows(file, 'SELECT COUNT(*) n FROM person_merge')[0].n, 1);

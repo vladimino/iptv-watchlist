@@ -5,7 +5,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
 import {webcrypto} from 'node:crypto';
-import {ownerWorld, TA, TD, LA, IMDB, rows, rev, writeEnv} from './support/person-owner-fixture.mjs';
+import {ownerWorld, TA, TD, LA, IMDB, rows, rev, writeEnv, exec} from './support/person-owner-fixture.mjs';
+import {d1Standin} from './d1-standin.mjs';
 import {counting} from './support/person-search-fixture.mjs';
 import * as Preview from '../src/canonical-person-owner-preview.js';
 import * as Editor from '../src/canonical-person-owner-editor.js';
@@ -109,4 +110,20 @@ assert.equal((await post(TA, {personId: TD, ownerPreview: input()})).status, 400
   assert.notEqual(old.body.error, 'name_review_snapshot_retired', 'the legacy mode keeps the old path');
 }
 assert.equal(network, 0, 'no network');
+// 13. an authority fence inside the write window is its own typed 409 (film_person_fence), never the stale-revision answer and never a 500; nothing is written
+{
+  const world = await ownerWorld({index: true});
+  const plain = writeEnv(world);
+  const shown = {action: 'prefer', personId: TA, revision: rev(world, TA), value: 'Клинт Иствуд'};
+  const shownPreview = await post(TA, {personId: TA, ownerPreview: shown}, {env: plain});
+  assert.equal(shownPreview.status, 200, JSON.stringify(shownPreview.body));
+  let moved = false;
+  const env = {DB: d1Standin(world, {onBatch: async () => { if (moved) return; moved = true; exec(world, "UPDATE film_person_authority SET cutover='held',generation=generation+1 WHERE id=1;"); }})};
+  const before = rows(world, "SELECT COUNT(*) n FROM person_dimension WHERE authority='owner'")[0].n;
+  const answer = await confirm(shown, shownPreview.body.preview.digest, {env});
+  assert.equal(moved, true);
+  assert.deepEqual([answer.status, answer.body.error], [409, 'film_person_fence']);
+  assert.equal(rows(world, "SELECT COUNT(*) n FROM person_dimension WHERE authority='owner'")[0].n, before, 'nothing was written');
+}
+
 console.log('admin-person-owner-route: ok');

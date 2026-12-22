@@ -193,6 +193,8 @@ export async function confirmMergeCommand(env, {input: raw, digest, now = () => 
     return result({state: 'replayed', already: true});
   }
   const preview = await previewMergeCommand(env, input, kit);
+  // Hardening: the id this confirmation registers, applies and reports is the id of the preview it just matched. The digest binds the command id already, so this cannot differ today; it keeps a later change of either derivation from applying one attempt under another's id.
+  if (preview.commandId !== id) throw failed('person_preview_digest_mismatch');
   if (preview.digest !== digest) throw failed('person_preview_digest_mismatch');
   if (stored && stored.previewDigest !== digest) throw failed('person_preview_digest_mismatch');
   const at = now();
