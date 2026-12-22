@@ -374,3 +374,22 @@ for(const [name,write] of Object.entries({...writers,
 }
 
 console.log('personal stage A link fence: ok');
+
+// The callers of one rating write compare `record.rating` with what they sent. After the flip it is the Film's current fact.
+{
+ const env=await world({flipped:true});
+ const write=async(rating,observedAt)=>{const result=await Facts.recordFilmFacts(env,'old1',{rating},{observedAt,source:'owner'});return [result.accepted,result.record.rating?.value];};
+ assert.deepEqual(await write(4.5,'2026-12-20T10:00:00.000Z'),[true,4.5],'saved');
+ assert.deepEqual(await write(4.5,'2026-12-20T10:00:00.000Z'),[true,4.5],'the same observation again');
+ assert.deepEqual(await write(2,'2026-12-19T10:00:00.000Z'),[false,4.5],'an older observation reports the newer rating');
+ assert.deepEqual(await write(null,'2026-12-21T10:00:00.000Z'),[true,null],'cleared');
+}
+{
+ const env=await world({flipped:true}),worker=vm.runInContext('__default',context);
+ // Stage C is not flipped in this world, so the route still writes the legacy mirror.
+ env.BUCKET.put=async()=>({etag:'mirror'});
+ const put=async rating=>(async body=>{assert.ok(body.results,JSON.stringify(body));return plain(body.results);})((await (await worker.fetch(new Request('https://site.example/api/enrichment/actual-ratings',{method:'PUT',headers:{'Content-Type':'application/json',Origin:'https://site.example'},body:JSON.stringify({items:[{filmId:'old1',rating}]})}),env,{waitUntil(){}})).json()));
+ assert.deepEqual(await put(4.5),[{filmId:'old1',status:'saved'}]);
+ env.DB.sql("UPDATE personal_fact SET observed_at='2099-01-01T00:00:00.000Z' WHERE film_id='film:old' AND kind='rating'");
+ assert.deepEqual(await put(2),[{filmId:'old1',status:'older',rating:4.5}]);
+}
