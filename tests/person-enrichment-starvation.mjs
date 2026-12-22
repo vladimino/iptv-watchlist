@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import {spawnSync} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
 import {d1Standin} from './d1-standin.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
 import * as D from '../src/catalog-enrichment-drain.js';
@@ -18,7 +20,12 @@ process.on('exit',()=>{try{fs.rmSync(root,{recursive:true,force:true});}catch{/*
 const sqlite=(file,text)=>sqliteSync(['-bail',file],{input:'PRAGMA foreign_keys=ON;\n'+text,encoding:'utf8',maxBuffer:1<<26});
 const rows=(file,text)=>{const r=sqliteSync(['-json','-bail',file],{input:text+';',encoding:'utf8'});if(r.status!==0)throw new Error(r.stderr);const o=r.stdout.trim();return o?JSON.parse(o):[];};
 const template=path.join(root,'template.sqlite');
-assert.equal(sqlite(template,fs.readdirSync('migrations').filter(name=>/^\d{4}_.*\.sql$/.test(name)).sort().map(name=>fs.readFileSync('migrations/'+name,'utf8')).join('\n')).status,0);
+// AIR-982: the file runs twice. `APPLIED` false is production today (0092 numbered, not applied: the chain through 0091); the second run (spawned at the end) applies the whole chain, where every Person name write also
+// maintains the derived search index (measured: a TMDB name unit 36 -> 48 statements, a Film slice admitting two Persons about 366 -> 409), so fewer units fit one step.
+const APPLIED=process.env.PERSON_SEARCH_0092==='1';
+const migrations=fs.readdirSync('migrations').filter(name=>/^\d{4}_.*\.sql$/.test(name)&&(APPLIED||Number(name.slice(0,4))<92)).sort().map(name=>fs.readFileSync('migrations/'+name,'utf8')).join('\n');
+assert.equal(sqlite(template,migrations).status,0);
+assert.equal(rows(template,"SELECT COUNT(*) n FROM sqlite_master WHERE name='person_search_term'")[0].n,APPLIED?1:0);
 sqlite(template,"UPDATE owner_review_authority SET mode='d1',generation=1 WHERE id=1");
 const VERIFY="UPDATE film_person_baseline SET state='loading',reference='t' WHERE id=1;UPDATE film_person_baseline SET state='verified' WHERE id=1;";
 const EMPTY='4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945';
@@ -84,16 +91,16 @@ async function starved({history=0,backlog=0,demoted=[],films=[]}={}){
  return w;
 }
 
-// 1. A large pending Person backlog and Film work: EVERY step commits Person units, admission does not take the step, the Film is worked and the handover budget holds
+// 1. A large pending Person backlog and Film work: EVERY step commits Person units (the floor; with 0092 the first step, which also drains the whole 40-signal Film inbox, has budget for only 3 of the 5), admission does not take the step, the Film is worked and the handover budget holds
 {
  const films=[...Array(40)].map((_,i)=>700+i);
  const w=await starved({history:40,backlog:1500,films});
  const fetchImpl=provider();
  const before=one(w,"SELECT COUNT(*) n FROM enrichment_signal WHERE kind='person_admitted' AND state='pending'");
  let admitted=0;const seen=[];
- for(let step=0;step<3;step++){
+ for(let step=0;step<4;step++){
   const result=await run(w,fetchImpl,{budget:STEP});
-  assert.ok(result.counts.personUnits>=D.BUDGET.personFloor,'step '+step+': '+JSON.stringify(result.counts));
+  assert.ok(result.counts.personUnits>=(APPLIED&&step===0?3:D.BUDGET.personFloor),'step '+step+': '+JSON.stringify(result.counts));
   assert.ok(result.counts.films>=1,'step '+step+': Film live work runs in the same step');
   assert.ok(result.counts.committedLive>=1);
   assert.ok(result.counts.personSignals>0&&result.counts.personSignals<=80,'admission continues inside its share: '+result.counts.personSignals);
@@ -102,7 +109,7 @@ async function starved({history=0,backlog=0,demoted=[],films=[]}={}){
  }
  assert.ok(one(w,"SELECT COUNT(*) n FROM enrichment_signal WHERE kind='person_admitted' AND state='pending'")<before,'the backlog shrinks'); // Films admit new Persons too
  console.log('AIR-1003 steps [stop, personUnits, personSignals, films, statements, picks]',JSON.stringify(seen),'tmdb names',one(w,"SELECT COUNT(*) n FROM person_localization_source WHERE source='tmdb'"));
- assert.ok(admitted<=240);
+ assert.ok(admitted<=320);
  assert.ok(one(w,"SELECT COUNT(*) n FROM person_localization_source WHERE source='tmdb'")>=D.BUDGET.personFloor,'names are written');
 }
 
@@ -369,4 +376,8 @@ const named=w=>one(w,`SELECT COUNT(*) n FROM person_localization_source WHERE pe
  }}finally{console.warn=warn;}
  for(const n of [951,952])assert.equal(one(w,`SELECT COUNT(*) n FROM person_localization_source WHERE person_id='person:tmdb_actor/${n}' AND source='ai'`),1,'named: '+n);
 }
-console.log('person enrichment starvation ok');
+if(!APPLIED){
+ const second=spawnSync(process.execPath,[fileURLToPath(import.meta.url)],{env:{...process.env,PERSON_SEARCH_0092:'1'},stdio:'inherit'});
+ assert.equal(second.status,0,'the same guarantees with 0092 applied');
+}
+console.log('person enrichment starvation ok'+(APPLIED?' (0092 applied)':''));
