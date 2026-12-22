@@ -499,3 +499,15 @@
 @media(max-width:800px){.settings-kpis{grid-template-columns:minmax(0,1fr)}}
 .settings-scope{font-size:.9rem;opacity:.85}
 .settings-unknown{font-weight:600}
+/* AIR-982 S5: canonical Person group and card (read only) */
+.admin-film-list{list-style:none;margin:8px 0;padding:0}
+.admin-person-list,.admin-person-enrichment{margin:6px 0;padding-left:18px}
+.admin-person-card h4{margin:12px 0 4px;font-size:13px;color:var(--muted)}
+.admin-person-portrait figure{margin:0 0 8px}
+.admin-person-portrait img{display:block;max-width:160px;height:auto;border-radius:8px;background:#242b24}
+.admin-person-conflict{color:#f0c2b4}
+.admin-person-state{display:flex;flex-direction:column;gap:6px;align-items:flex-start}
+.admin-person-state code{background:#242b24;padding:0 4px;border-radius:4px}
+.admin-person-films .admin-more,.admin-person-state .admin-refresh{min-height:44px}
+.admin-person-film:focus-visible,.admin-hit:focus-visible{outline:2px solid var(--lime);outline-offset:2px}
+@media(max-width:800px){.admin-person-state .admin-refresh{width:100%}}
