@@ -331,6 +331,7 @@ async function writeDiary(db,previous,value,guards){
  const statements=[['UPDATE ratings_domain_cas SET ok=CASE WHEN '+STAGE_OPEN+' THEN 1 ELSE 0 END WHERE id=1',[]]];
  const beforeFilms=new Map(current.entries.map(row=>[row.lid,row]));
  const beforeBack=new Map(current.backlog.map(row=>[row.lid,row]));
+ // An id moving between the two tables is deleted here, once, before the inserts below.
  for(const [lid,row] of beforeFilms){
   if(!Object.hasOwn(films,lid)){
    statements.push(['DELETE FROM personal_diary_identity WHERE lid=? AND rev=?',[lid,Number(row.rev)]]);
@@ -346,11 +347,6 @@ async function writeDiary(db,previous,value,guards){
  for(const [lid,raw] of Object.entries(films)){
   const mapped=diaryRowFrom(lid,raw,now);
   const prior=beforeFilms.get(lid);
-  if(beforeBack.has(lid)&&Object.hasOwn(backlog,lid)===false){/* moved from backlog */}
-  if(beforeBack.has(lid)){
-   statements.push(['DELETE FROM personal_diary_backlog WHERE lid=? AND rev=?',[lid,Number(beforeBack.get(lid).rev)]]);
-   statements.push(['UPDATE ratings_domain_cas SET ok=changes() WHERE id=1',[]]);
-  }
   if(!prior){
    statements.push(['INSERT INTO personal_diary_identity ('+ENTRY_COLS+') VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,1,?)',
     [mapped.lid,mapped.slug,mapped.tmdb,mapped.reason,mapped.class,mapped.attempts,mapped.streak,mapped.queued,mapped.next,mapped.last,mapped.route,mapped.requeuedBy,mapped.requeuedAt,mapped.requeuedWhy,mapped.checkId,mapped.reservationCheckId,mapped.reservationUntil,now]]);
@@ -365,10 +361,6 @@ async function writeDiary(db,previous,value,guards){
   const prior=beforeBack.get(lid);
   const slug=raw?.slug??null,queued=iso24(raw?.queuedAt)||now,attempts=Number.isInteger(raw?.attempts)?raw.attempts:0;
   const requeuedBy=raw?.requeued?.by??null,requeuedAt=raw?.requeued?.at?iso24(raw.requeued.at):null;
-  if(beforeFilms.has(lid)&&!Object.hasOwn(films,lid)){
-   statements.push(['DELETE FROM personal_diary_identity WHERE lid=? AND rev=?',[lid,Number(beforeFilms.get(lid).rev)]]);
-   statements.push(['UPDATE ratings_domain_cas SET ok=changes() WHERE id=1',[]]);
-  }
   if(!prior){
    statements.push(['INSERT INTO personal_diary_backlog (lid,slug,queued_at,attempts,requeued_by,requeued_at,rev,updated_at) VALUES (?,?,?,?,?,?,1,?)',[lid,slug,queued,attempts,requeuedBy,requeuedAt,now]]);
   }else if(JSON.stringify(backlogDoc(prior))!==JSON.stringify(raw)){

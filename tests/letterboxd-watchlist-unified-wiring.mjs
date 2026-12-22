@@ -890,4 +890,18 @@ const OCC = {firstSeenSnapshotId: 'snap-9', firstSeenVersion: 4, queuedAt: STAMP
   }
 }
 
+// ===== 26. AIR-1008: after the Stage C flip a queued id becomes an entry and is checked =====
+{
+  resetNet();
+  const f = fresh();
+  sqlite(f.file, ['A', 'C'].map(stage => "INSERT INTO personal_stage (stage,state,generation,flip_generation,updated_at) VALUES ('" + stage + "','open',1,1,'" + STAMP + "');").join(''));
+  await Facts.updateDiaryIdentity(f.env, {backlogAdd: {W26a: {slug: 'fixture-w26a-2026', queuedAt: STAMP}}});
+  await Facts.applyDiaryEvidence(f.env, [{lid: 'W26a', watchedDate: '2026-12-07', rating: 4, ratingState: 'rated', sourceRef: 'diary:viewing:26'}]);
+  add('W26a', 'fixture-w26a-2026', '900261', 'Fixture W26a', 2026);
+  const out = await Identity.resolve(f.env, [], opts(NOW, {route: 'ratings_diary'}));
+  assert.equal(out.counts.verified, 1, JSON.stringify(out.counts));
+  assert.equal(out.counts.entryChanged ?? 0, 0);
+  assert.deepEqual(rows(f.file, 'SELECT lid FROM personal_diary_backlog UNION ALL SELECT lid FROM personal_diary_identity'), []);
+}
+
 console.log('letterboxd-watchlist-unified-wiring: ok');
