@@ -1,5 +1,5 @@
 // AIR-982 S5 (ADR 0270 decision 5): the pure markup of the canonical Person group and Person card of Admin. Strings in, strings out: no DOM, no fetch, no state of its own. It renders ONLY the read side: there is no
-// form, no submit and no write control here (the owner editor is S6a/S6b). Every typed state of the client view model is a distinct visible state with a text and a `data-` marker; none is shown as an empty list.
+// form, no submit and no write control here (the owner editor is the separate S6a module src/admin/person-owner-view.js, mounted into the card). Every typed state of the client view model is a distinct visible state with a text and a `data-` marker; none is shown as an empty list.
 // `adminEscape` and `adminUrl` come from the page script (public/admin.js) that is bundled after this file.
 const ADMIN_PERSON_REASON_TEXT = {
   person_search_index_unbuilt: 'Поиск людей по имени ещё не построен: индекс не открыт. Поиск по id и ключу, карточка и фильмография работают.',
@@ -222,6 +222,8 @@ function adminPersonDetailPanel(model, state) {
   const detail = model.detail;
   if (!detail || !detail.person) return adminPersonDetailTyped(detail || {verdict: 'unavailable', reason: 'person_read_unavailable'});
   const person = detail.person;
+  // The owner editor (S6a) is offered only on the canonical, non-redirected card: a redirected id is a former Person, and a legacy catalogue has no canonical Person to decide on.
+  const editable = detail.authority && detail.authority.mode === 'canonical' && (detail.verdict === 'found' || detail.verdict === 'conflict') && Number.isSafeInteger(person.revision);
   const title = adminPersonTitle({name: person.name && person.name.value, nameState: person.nameState, nameFallback: person.nameFallback && person.nameFallback.value, id: person.personId});
   const tier = person.name && ADMIN_PERSON_TIER_TEXT[person.name.tier] ? `<span class="admin-status admin-status-plain">${adminEscape(ADMIN_PERSON_TIER_TEXT[person.name.tier])}${person.name.source ? ' · ' + adminEscape(person.name.source) : ''}</span>` : '';
   const verdictBadge = detail.verdict === 'found' ? '' : `<span class="admin-status admin-status-${detail.verdict === 'redirected' ? 'plain' : 'conflict'}">${adminEscape(ADMIN_PERSON_VERDICT_TEXT[detail.verdict])}</span>`;
@@ -238,5 +240,5 @@ function adminPersonDetailPanel(model, state) {
   const facts = `<dl><div><dt>person.id</dt><dd>${adminEscape(person.personId)}</dd></div></dl>`;
   return `<section class="admin-canonical admin-person-card" data-admin-person-detail="${adminEscape(detail.verdict)}">${head}${redirected}${nameConflict}${keyConflicts}${facts}${adminPersonPortrait(detail.portrait, title.text, detail.enrichment)}`
     + `<h3>Имена</h3>${adminPersonAliases(person)}${adminPersonEnrichment(detail.enrichment)}<h3>Внешние ключи</h3>${adminPersonKeys(person, state)}<h3>Записи и перенаправления</h3>${adminPersonRecords(person)}${authority}`
-    + `${adminPersonFilmography(model, state)}<p class="muted admin-outside-note">ТОЛЬКО ЧТЕНИЕ. Эта карточка ничего не меняет и не запускает.</p></section>`;
+    + `${adminPersonFilmography(model, state)}${editable ? adminPersonOwnerEditor(person, {phase: 'idle'}) : ''}<p class="muted admin-outside-note">${editable ? 'Карточка читает каталог и ничего не запускает; записывает только блок «Решение владельца», и только после подтверждения.' : 'ТОЛЬКО ЧТЕНИЕ. Эта карточка ничего не меняет и не запускает.'}</p></section>`;
 }

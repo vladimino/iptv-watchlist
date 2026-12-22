@@ -413,6 +413,36 @@ export async function mergePersons(env, input) {
   return {mergeId, survivor, retired: losers, moved: moving.map(item => item.recordId), links: human.links, revisions: Object.fromEntries(ids.map(id => [id, expected.get(id) + 1])), already: false};
 }
 
+// The READ half of a split: the stored identity of the Person, the neighbourhood of the separated records and the regrouping of their complete evidence, with the fresh ids the new Persons would get. SELECT only. splitPerson
+// runs it before it writes and previewSplit (the owner command preview, ADR 0270 decision 6) runs the very same function, so what is previewed is what the writer plans.
+async function readSplitPlan(db, {person, separate, splitId}) {
+  const identity = await readIdentity(db, [person], {withCredits: true});
+  const recordIds = identity.records.map(row => row.record_id);
+  const base = {personId: person, recordIds, separate, persons: identity.persons, externalIds: identity.externalIds, credits: identity.credits, films: identity.films};
+  // The neighbourhood of the SEPARATED records (all their keys and candidate credits), then one resolver pass over their complete evidence.
+  const outsideSql = 'person_id <> ?';
+  const nb = await neighborEvidence(db, {column: 'record_id', values: separate}, outsideSql, [person], {withSlots: true, identity});
+  const plan = planSplit({...base, neighborPersons: nb.persons, neighborExternalIds: nb.externalIds, neighborCredits: nb.credits});
+  if (!plan.ok) throw failed(plan.reason === 'native_key_not_closed' ? 'person_split_native_key' : plan.reason === 'neighbor_joined' ? 'person_split_unproven' : 'film_person_invalid');
+  if (plan.groups.length > SPLIT_GROUP_CAP) throw failed('film_person_bounded');
+  const groups = [];
+  for (const recordIds of plan.groups) groups.push({personId: await mintSplitPersonId({splitId, recordIds}), recordIds});
+  return {identity, recordIds, outsideSql, nb, plan, groups};
+}
+
+// READ ONLY (AIR-982 S6a, ADR 0270 decision 6): what an owner detach of `separate` from `personId` would do, planned by the same read half as the writer. Nothing is written and nothing is registered. `splitId` is the stable identity
+// the command would carry (`owner:<decision id>`), so the fresh Person ids are exactly the ones the writer would mint. Returns the regrouping, the identity evidence that moves, the other holders of the keys and the search-unit
+// statements the writer's batch would carry (`index`, null while the staged tables are absent).
+export async function previewSplit(env, {personId: person, separate: rawSeparate, splitId}) {
+  const separate = sortedUnique((rawSeparate || []).map(personId));
+  if (!separate.length) throw failed('film_person_invalid');
+  await readyAuthority(env);
+  const db = database(env);
+  const read = await readSplitPlan(db, {person: personId(person), separate, splitId: text(splitId, 200)});
+  const index = await planMembershipSearchIndex(db, [person], read.groups.map(group => [group.personId, group.recordIds]));
+  return {...read, separate, index};
+}
+
 // SPLIT: records leave a Person. Each separated group becomes a NEW Person with a fresh id (never a retired one); the remaining records stay with the original, which keeps its id and its redirects.
 // The separated records are regrouped by the single resolver from their COMPLETE current evidence: key rows (a rejected bridge row links nothing), credits on verified Films (co_credit) and the other holders of the keys and credits those links stand on; two separated records that are still one human stay together. Each
 // record carries all of its own aliases, ids, credits, ordinals and portrait evidence with it, including rows imported after the merge, because they were written against its record_id.
@@ -448,17 +478,7 @@ export async function splitPerson(env, input) {
     return {splitId, personId: person, already: true};
   }
   const expectedRevision = owner ? owner.decision.revision : fenced.revisionOf(input.expectedRevision);
-  const identity = await readIdentity(db, [person], {withCredits: true});
-  const recordIds = identity.records.map(row => row.record_id);
-  const base = {personId: person, recordIds, separate, persons: identity.persons, externalIds: identity.externalIds, credits: identity.credits, films: identity.films};
-  // The neighbourhood of the SEPARATED records (all their keys and candidate credits), then one resolver pass over their complete evidence.
-  const outsideSql = 'person_id <> ?';
-  const nb = await neighborEvidence(db, {column: 'record_id', values: separate}, outsideSql, [person], {withSlots: true, identity});
-  const plan = planSplit({...base, neighborPersons: nb.persons, neighborExternalIds: nb.externalIds, neighborCredits: nb.credits});
-  if (!plan.ok) throw failed(plan.reason === 'native_key_not_closed' ? 'person_split_native_key' : plan.reason === 'neighbor_joined' ? 'person_split_unproven' : 'film_person_invalid');
-  if (plan.groups.length > SPLIT_GROUP_CAP) throw failed('film_person_bounded');
-  const groups = [];
-  for (const recordIds of plan.groups) groups.push({personId: await mintSplitPersonId({splitId, recordIds}), recordIds});
+  const {identity, recordIds, outsideSql, nb, plan, groups} = await readSplitPlan(db, {person, separate, splitId});
   const created = groups.map(group => group.personId);
   const entities = [{kind: 'person', id: person, expected: expectedRevision}, ...created.map(id => ({kind: 'person', id, expected: 0}))];
   const parent = await latestMerge(db, [person]);
@@ -575,7 +595,7 @@ export async function rejectKeyRow(env, input) {
 // revision the caller read when it decided: any later rejection bumped that revision (`film_person_revision_conflict`). Binding the decision to the intended rejection is the authenticated owner slice. In `canonical` mode a
 // reversal that would make a second owner of a bridge-only key another Person already claims aborts in the batch (`person_key_claim_conflict`) and writes nothing.
 // input: {scheme, value, recordId, source, observedAt (the owner decision's time), provenance?, expectedRevisions: {[the Person holding the row]: revision}, guards?, at, receiptMark?}
-function legitimateTrust(history, rejectedNow) {
+export function legitimateTrust(history, rejectedNow) {
   const bit = value => value === 0 || value === 1;
   if (!history || typeof history !== 'object' || !bit(history.observation?.trusted) || !Array.isArray(history.events)) return null;
   let trust = history.observation.trusted, rejected = false;

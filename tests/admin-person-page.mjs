@@ -16,7 +16,7 @@ const allMarkup = [];
 const enc = encodeURIComponent;
 const FILM_SEARCH = {contract: 'film-search/1', items: [], next: null, unavailable: [], workBound: false, indexLag: 0, work: {}};
 
-const sources = ['src/admin/client.js', 'src/admin/person-client.js', 'src/admin/person-view.js'].map(f => fs.readFileSync(f, 'utf8')).join('\n');
+const sources = ['src/admin/client.js', 'src/admin/person-client.js', 'src/admin/person-view.js', 'src/admin/person-owner-view.js', 'src/admin/person-owner-client.js', 'src/admin/person-name-client.js'].map(f => fs.readFileSync(f, 'utf8')).join('\n');
 const page = fs.readFileSync('public/return-home.js', 'utf8') + '\n' + fs.readFileSync('public/admin.js', 'utf8').replace(/\nstartAdmin\(\);\s*$/, '\n');
 
 // ---- a string-backed DOM: only what the Person group and the Person card touch ----
@@ -228,7 +228,8 @@ await open('?kind=person&id=' + enc(SURVIVOR));
   assert.match(html, /родной/);
   assert.match(html, /держит этот человек/);
   assert.match(html, /режим canonical/);
-  assert.match(html, /ТОЛЬКО ЧТЕНИЕ/);
+  assert.match(html, /записывает только блок «Решение владельца», и только после подтверждения/, 'AIR-982 S6a: the card names its one write block');
+  assert.match(html, /data-owner-editor/, 'AIR-982 S6a: the owner editor is part of the canonical card');
   assert.equal(vm.runInContext('adminLive.personFilms.shown.length', context), 25, 'the first filmography page');
   assert.match(html, /<h3 id="admin-person-films-title">Фильмография <small>25\+<\/small><\/h3>/);
   assert.match(html, /в том числе вне текущей программы/);
@@ -385,7 +386,9 @@ await open('?kind=person&id=' + enc(SURVIVOR));
 
 // ================= 9. the whole UI is read-only, GET-only, snapshot-free and offline =================
 {
-  for (const html of allMarkup) {
+  // AIR-982 S6a: the owner editor block (plain buttons and one text field, tests/admin-person-owner-page.mjs) is the ONE write block of the card; everything outside it stays read-only.
+  const OWNER_BLOCK = /<section class="admin-owner-editor"[\s\S]*?<\/section>/g;
+  for (const html of allMarkup.map(item => item.replace(OWNER_BLOCK, ''))) {
     assert.doesNotMatch(html, /<form|<input|<textarea|<select|contenteditable|method=|name="person-name|admin-name-form|data-title-review|<button type="submit"/i, 'no write control in the Person group or card');
     for (const button of html.match(/<button[^>]*>/g) || []) assert.match(button, /data-admin-more="person"|data-admin-person-restart|data-admin-person-films-(more|restart)/, 'only read-side buttons: ' + button);
   }
