@@ -227,3 +227,7 @@ flowchart TD
 ## Admin canonical Person search and detail (Accepted target, AIR-982)
 
 [ADR 0270](../adr/0270-canonical-person-search-detail-and-owner-editor-in-admin.md) (**Accepted** 2026-12-21) moves Admin Person name search, detail, paginated filmography and the owner editor from the pinned programme snapshot to the shared canonical Person reader, as Film did in ADR 0243. The Admin queues, health and programme-subject views keep the pinned snapshot until their own card. Not delivered; no route, schema or UI exists yet. See the [lifecycle diagram](film-person-lifecycle.md#canonical-person-search-detail-and-owner-editor-in-admin-accepted-target-air-982).
+
+## Person catalog and Person pages (Proposed target, AIR-1001)
+
+[ADR 0271](../adr/0271-person-catalog-public-read-contract-and-person-pages.md) (**Proposed**; not implemented) adds a «Персоналии» navigation entry, `/people` and `/person/<personId>` over the shared canonical Person search and reader. Catalog and filmography state is in the URL; Back restores loaded pages and scroll. A retired Person id redirects to the survivor. A Person name on a film card or page links to the Person, and filtering the programme by that person becomes a separate control. Person cards use one component with a fixed portrait box and «Нет фото» placeholder; the Film People block shows typed loading, partial, empty and unavailable states and never renders a blank name. Contract and reads: [catalog API](../reference/api/catalog.md#person-catalog-reads-proposed-target-air-1001).
