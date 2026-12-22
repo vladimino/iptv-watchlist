@@ -48,3 +48,26 @@ Owner decision (21 Dec 2026): exclude `tests/catalog-available-retention.mjs` fr
 **What was checked for waste.** The migration chain replays in under 1 s per fixture (not worth the AIR-987 template); the bundle is built once by the file (AIR-989's shared bundle does not apply: it is a different build of the profile seam); the three fixtures differ in size and cannot be shared without shrinking a scale; the two film_id live-heap runs are about 40% of the file and are the measurement the 128 MB heap assertion needs; the legacy live runs (35 s) are recorded in the report but not asserted, they were left in place because dropping them would remove reported data and was not required once the limit holds. No repeated fixture, bundle or migration work was found, so no code change reduces the duration without dropping a measurement or a scale.
 
 **Change.** A per-file nightly limit, not a global one: an optional `timeoutMs` and `timeoutNote` on the file's entry in `scripts/test-classification.mjs` (600,000 ms, about twice the CI duration and above the local 455 s), applied by `scripts/run-tests.mjs` only to the non-functional run (the core run of this split file keeps 300 s) and overridden by an explicit `--timeout-ms`. `tests/test-classification.mjs` pins the list of limited files, bounds the value (above 300 s, at most 900 s) and requires the measurement note. No assertion, scale or other file's limit changed.
+
+## Stale anchors now fail in PR CI (addendum, 22 Dec 2026)
+
+**Cause.** Scheduled nightly [51048138077](https://github.com/vladimino/iptv-watchlist/actions/runs/51048138077) on `21de3514` failed only on `canonical-receipted-writers-mutation.mjs`: four anchors no longer existed in `src/` (repaired in #1885). The static preflight `scripts/check-mutation-targets.mjs` already ran in PR CI and pre-commit, but covered two harnesses.
+
+**Change.** The same script now accounts for all 35 `tests/*mutation*.mjs` files; no file with kind `mutation` has another name. A mutation file that is neither covered nor listed with a reason fails the check. Mutants, assertions, classification, weights, gates and workflows are unchanged, and mutants still run only in the nightly.
+
+| Files | Count | How |
+| --- | --- | --- |
+| Harnesses with a declared mutant list | 30 | list evaluated without running the harness; 28 require exactly one occurrence, `letterboxd-diary-identity` and `canonical-readiness-classes` at least one, as each harness does itself |
+| `canonical-producer-driver-mutation.mjs`, `-b.mjs` | 2 | runners without a list; covered through `canonical-producer-driver-mutation-lib.mjs` |
+| `prediction-model-input-mutation.mjs`, `prediction-p0-harness-mutation.mjs` | 2 | not covered: the mutants are adapter functions, no source text is looked up |
+| `canonical-person-mutation-producer.mjs` | 1 | not covered: a functional core test, "mutation" is the domain word |
+
+**Results** (local, one container).
+
+- `da2c0ca4` (`main`): pass, 2,029 anchors, about 0.1 s.
+- Tree of `21de3514` (`--root`): exactly four failures, `mutateFilm`, `mutatePerson`, `recordPersonState` and `recordLocalizationSources` "drops the tail", each with 0 matches.
+- The number of mutants read per harness equals the "mutants killed" count of the nightly log wherever the log prints one; three harnesses that gained mutants after `21de3514` differ by that growth.
+- In a throwaway copy with every mutated file emptied, all 30 harnesses were reported; with every file doubled, the 28 exact-once harnesses were reported and the two "at least one" harnesses were not.
+- `--self-test` fails the check on an uncovered new file (by name and by registered kind), a missing anchor and a duplicated anchor, among other cases.
+
+**Limits.** The check proves that an anchor is found, not that its mutant is killed or still means the same rule; that stays with the nightly. No existing harness declares an expected number of occurrences, so no such option was added. For the few schema mutators that do not use the shared `once` helper, the check applies what the mutator itself asserts and that it changes the text.
