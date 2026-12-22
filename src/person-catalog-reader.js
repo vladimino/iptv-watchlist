@@ -6,6 +6,7 @@
 //    request; a counter whose authority cannot be read is null.
 //  - ORDER. `name` walks the sort index; `films` and `watched` order the WHOLE filtered set by the computed count, then name, then id. With a text query a count order needs the complete candidate set of the shared
 //    reader (its set bound); a broader query is the typed 422 `sort_unavailable`.
+//  - PROGRAMME, known limitation: the window reader behind this filter does not fit its statement budget at the size of the production window, so there the filter answers 503, never a list (docs/reference/api/catalog.md).
 //  - POPULATION. Persons the index marks `unnamed` never appear. An id query, which reads no index, applies the same rule to the current names (`isNamed`, the rule of the index builder).
 //  - WORK. A Watchlist or programme filter drives the statement from the credits of its Films. Every other list reads each candidate Person's own credits, at most one pass over the credit index.
 import {normalizeFilmSearchText} from './domain/film-search.js';
@@ -38,8 +39,13 @@ export function parsePersonCatalogRequest(input={}){
  if(wanted!==null&&!Object.hasOwn(SHARED_SORTS,wanted)&&!COUNT_SORTS.includes(wanted))throw invalid('invalid_sort');
  const counted=COUNT_SORTS.includes(wanted),dir=given('dir');
  if(dir!==null&&dir!=='asc'&&dir!=='desc')throw invalid('invalid_direction');
- const shared=parsePersonSearchRequest({q:source.q,limit:source.limit,cursor:source.cursor,sort:wanted===null||counted?null:SHARED_SORTS[wanted],direction:counted?null:dir});
- return {...shared,direction:dir??(counted?'desc':'asc'),order:counted?wanted:shared.sort==='relevance'?'relevance':'name',filters:{role,...flags},scope:JSON.stringify(['catalog',role,flags.watched,flags.watchlist,flags.programme])};
+ // A text with nothing left after the search fold («!!!») matches nobody. The shared parser reads it as no text at all, which would answer it with the whole catalog.
+ const typed=typeof source.q==='string'&&source.q.trim()!=='';
+ const shared=parsePersonSearchRequest({q:source.q,limit:source.limit,cursor:source.cursor,sort:wanted===null||counted||wanted==='relevance'&&typed?null:SHARED_SORTS[wanted],direction:counted?null:dir});
+ const nothing=typed&&shared.mode==='browse',relevance=!counted&&(wanted==='relevance'||wanted===null&&(nothing||shared.sort==='relevance'));
+ if(relevance&&dir==='desc')throw invalid('direction_not_supported');
+ return {...shared,...(relevance&&!nothing?{sort:'relevance'}:{}),direction:dir??(counted?'desc':'asc'),order:counted?wanted:relevance&&!nothing?'relevance':'name',nothing,filters:{role,...flags},
+  scope:JSON.stringify(['catalog',role,flags.watched,flags.watchlist,flags.programme,...(nothing?['nothing']:[])])};
 }
 
 // ---- the candidate set -------------------------------------------------------------------------------------------------------------
@@ -165,7 +171,7 @@ async function ordered(ctx,request,facts){
  if(ready.state!=='open')throw refuse(503,'person_search_index_unbuilt');
  ctx.indexOpen=true;
  const {programmeIds}=await facts();
- let ids=null,filters=request.filters;
+ let ids=request.nothing?[]:null,filters=request.filters;
  if(request.mode==='text'){
   const found=await personSearchCompleteSet(ctx);
   if(!found)throw refuse(422,'sort_unavailable','query_too_broad');
@@ -181,7 +187,7 @@ async function ordered(ctx,request,facts){
  const byId=await hydratePersonCards(ctx,page.map(row=>row.person_id));
  const people=page.map(row=>byId.get(row.person_id)).filter(Boolean).map(card=>({personId:card.personId,name:card.name.value,originalName:card.original,roles:card.roles}));
  const next=rows.length>request.limit?encodePersonSearchCursor({v:1,s:request.order,d:request.direction,k:[...(named?[]:[Number(last.n)]),last.sort_key,last.person_id],qd:digest,g:generation}):null;
- return {people,next,total:cursor||ids?null:Number((named?totals:rows)[0]?.total??0),generation};
+ return {people,next,total:cursor||request.mode==='text'?null:Number((named?totals:rows)[0]?.total??0),generation};
 }
 
 async function catalog(env,input,deps){
@@ -195,10 +201,9 @@ async function catalog(env,input,deps){
  // The answer describes one Person authority, and its facts one state of their own authorities. A moved personal authority only costs the counter, unless the request was filtered or ordered by it.
  if((await personSearchGate(ctx)).generation!==found.generation)throw unavailable('person_generation_moved');
  const after=await (deps.authorities||readFactAuthorities)(env);
- if(!sameFactAuthorities(authorities,after)){
-  if(request.filters.watched||request.filters.watchlist||request.order==='watched')throw unavailable('film_facts_moved');
-  items=items.map(item=>({...item,counters:{...item.counters,watched:null}}));
- }
+ const moved=domain=>!sameFactAuthorities({[domain]:authorities[domain]},{[domain]:after[domain]});
+ if((request.filters.watched||request.order==='watched')&&moved('personal')||request.filters.watchlist&&moved('watchlist'))throw unavailable('film_facts_moved');
+ if(moved('personal'))items=items.map(item=>({...item,counters:{...item.counters,watched:null}}));
  const body={contract:PERSON_CATALOG_CONTRACT,state:'ok',items};
  if(found.next)body.next=found.next;
  if(found.total!==null)body.total=found.total;

@@ -92,6 +92,14 @@ const EVERYONE = rows(file, 'SELECT DISTINCT person_id FROM person_record').map(
 await reindex(file, EVERYONE);
 exec(file, "UPDATE person_search_state SET state='open'");
 
+// ---- a text with nothing to search for matches nobody; it is not a browse of everybody ----
+for (const q of ['!!!', ' … ', '—']) for (const rest of [{}, {sort: 'relevance'}, {sort: 'name', dir: 'desc'}, {sort: 'films'}, {role: 'actor', watchlist: '1'}]) {
+  assert.deepEqual((await ask({q, ...rest})).body, {contract: 'person-catalog/1', state: 'ok', items: [], total: 0}, JSON.stringify([q, rest]));
+}
+assert.ok((await ask({q: '   '})).body.total > 0, 'blank text is no text, as in the /people screen');
+assert.deepEqual(refusal(await ask({q: '!!!', dir: 'desc'})), [400, 'invalid_request', 'direction_not_supported']);
+assert.deepEqual(refusal(await ask({q: '!!!', cursor: (await ask({limit: '3'})).body.next})), [400, 'cursor_mismatch', 'query_digest']);
+
 // ---- 3. the personal facts are not cut over: a null counter, and a typed refusal of what needs them ----
 {
   const open = await ask({});
@@ -264,7 +272,14 @@ for (const [preferred, original] of [[null, null], ['', ' '], ['!!!', null], [' 
   // An authority that moves during the read.
   const moving = () => { let calls = 0; return {authorities: async () => ({personal: {...personal, generation: (calls += 1)}, watchlist})}; };
   assert.ok((await ask({}, moving())).body.items.every(item => item.counters.watched === null), 'an unfiltered page only loses the counter');
-  assert.deepEqual(refusal(await ask({watched: '1'}, moving())), [503, 'unavailable', 'film_facts_moved']);
+  for (const input of [{watched: '1'}, {sort: 'watched'}]) assert.deepEqual(refusal(await ask(input, moving())), [503, 'unavailable', 'film_facts_moved']);
+  // Only the authority that moved counts: a moved Watchlist costs nothing but a Watchlist filter, and a moved personal authority does not refuse one.
+  const listMoves = () => { let calls = 0; return {authorities: async () => ({personal, watchlist: {...watchlist, generation: (calls += 1)}})}; };
+  assert.deepEqual((await ask({}, listMoves())).body, (await ask({})).body, 'the watched counters stay');
+  assert.equal((await ask({watched: '1', sort: 'watched'}, listMoves())).http, 200);
+  assert.deepEqual(refusal(await ask({watchlist: '1'}, listMoves())), [503, 'unavailable', 'film_facts_moved']);
+  const listed = await ask({watchlist: '1'}, moving());
+  assert.ok(listed.http === 200 && listed.body.items.length > 0 && listed.body.items.every(item => item.counters.watched === null && item.counters.films !== null));
   let generation = 0;
   assert.deepEqual(refusal(await ask({}, {gate: async () => ({authority: {mode: 'canonical', generation: (generation += 1)}})})), [503, 'unavailable', 'person_generation_moved']);
   assert.deepEqual(refusal(await ask({}, {gate: async () => ({authority: {mode: 'legacy', generation: 0}})})), [503, 'unavailable', 'person_authority_legacy']);
@@ -284,6 +299,20 @@ const NOW = Date.parse(AT), H = 3600000;
   const on = new Set([F(1), F(2)]), off = F(5);
   const want = stored().filter(person => [...person.films].some(id => on.has(id)));
   assert.deepEqual([body.programme, idsOf(body).sort()], [{state: 'complete'}, want.map(person => person.id).sort()]);
+  // A stored show without a canonical Film makes the window partial: true members stay, absence is not proven, and the answer says so.
+  exec(file, `INSERT INTO published_epg_show (programme_run_id,film_id,channel_id,start_ms,end_ms,channel,epg_title,basis) VALUES ('run-1','unbound','c9',${NOW},${NOW + H},'C','T','title_year');`);
+  const partial = await ask({programme: '1', limit: '50'}, {programme: undefined, now: () => NOW});
+  assert.deepEqual([partial.http, partial.body.programme, idsOf(partial.body)], [200, {state: 'incomplete'}, idsOf(body)]);
+  exec(file, "DELETE FROM published_epg_show WHERE film_id='unbound'");
+  // Known limitation (docs/reference/api/catalog.md): a window of 200 Films is above the statement budget of the window reader, and the production window is far larger. The honest answer is a refusal.
+  const many = Array.from({length: 200}, (_, i) => 1001 + i);
+  films(file, many.map(F));
+  exec(file, many.map(n => `INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting) VALUES (${q(F(n))},'tmdb','${n}',1,0);` + show(n, NOW + H)).join(''));
+  for (const input of [{}, {sort: 'films'}, {sort: 'watched', watched: '1'}, {q: 'common'}, {q: 'nobody at all'}, {q: ALIASED}]) {
+    assert.deepEqual((await ask({...input, programme: '1'}, {programme: undefined, now: () => NOW})).body, {contract: 'person-catalog/1', state: 'error', error: {code: 'unavailable', reason: 'budget_exceeded'}}, JSON.stringify(input));
+  }
+  assert.ok((await ask({}, {programme: undefined, now: () => NOW})).body.total > 0, 'a list without the filter does not read the window');
+  exec(file, `DELETE FROM published_epg_show WHERE film_id IN (${many.map(n => q('tmdb_' + n)).join(',')})`);
   assert.ok(stored().some(person => person.films.has(off) && !want.some(item => item.id === person.id)), 'somebody has only the expired Film');
 }
 
