@@ -1003,12 +1003,13 @@ function recordRatingChange(record,incoming,effective){
   let refused=[],conflicts=[],full=[];
   // After the Stage C flip an entry is a row: a read returns its stored columns in their own order, not the text the caller wrote. Both sides are then compared in the stored form.
   const rows=typeof PersonalStageC!=='undefined'&&(await PersonalStageC.stageCMarker(env)).authority==='d1';
+  const entryForm=rows?await PersonalStageC.storedDiaryForm(env):null;
   const storedText=(text,form)=>{if(!rows||typeof text!=='string')return text??null;try{return JSON.stringify(form(JSON.parse(text)));}catch{return text;}};
   const out=await casJSON(env,DIARY_IDENTITY_KEY,{schemaVersion:1,films:{},backlog:{}},current=>{
    const before=current.films||{},backlogBefore=current.backlog||{},films={...before},backlog={...backlogBefore};let changed=false;refused=[];conflicts=[];full=[];
    const text=(map,lid)=>Object.hasOwn(map,lid)?JSON.stringify(map[lid]):null;
    const differs=(map,lid,expected,form)=>{const held=text(map,lid);return held!==expected&&storedText(held,form)!==storedText(expected,form);};
-   const moved=lid=>(expect&&Object.hasOwn(expect,lid)&&differs(before,lid,expect[lid],raw=>PersonalStageC.storedDiaryEntry(raw)))||(expectBacklog&&Object.hasOwn(expectBacklog,lid)&&differs(backlogBefore,lid,expectBacklog[lid],raw=>PersonalStageC.storedDiaryBacklog(raw)));
+   const moved=lid=>(expect&&Object.hasOwn(expect,lid)&&differs(before,lid,expect[lid],entryForm))||(expectBacklog&&Object.hasOwn(expectBacklog,lid)&&differs(backlogBefore,lid,expectBacklog[lid],raw=>PersonalStageC.storedDiaryBacklog(raw)));
    let lastCheckAt=typeof current.lastCheckAt==='string'?current.lastCheckAt:null;
    if(checkedAt&&ISO.test(checkedAt)&&(!lastCheckAt||checkedAt>lastCheckAt)){lastCheckAt=checkedAt;changed=true;}
    const skip=new Set();

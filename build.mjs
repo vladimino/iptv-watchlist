@@ -59,7 +59,7 @@ function personalStageBundle(){
 function personalStageCBundle(){
  const withoutDiaryLoader=source=>source.replace("import fs from 'node:fs';\nimport vm from 'node:vm';\n",'').replace(/const retainedDiary=vm\.runInNewContext\([\s\S]*?\{crypto:globalThis\.crypto,TextEncoder,fetch:globalThis\.fetch\}\);/,'const retainedDiary=LetterboxdDiaryIdentity;');
  const controlPreamble='const {database}=FilmPersonAuthority;const {STAGE_OPEN_SQL,markerState,observe,validValue,compareObservations,rowObservation}=PersonalFacts;const {planAdmissionD1}=LetterboxdAdmissionD1;const {applyFailure,applyProgress,emptyBudget,BUDGET_CAPS,failureClass}=OrchestrationPolicy;';
- const routePreamble='const {database}=FilmPersonAuthority;';
+ const routePreamble='const {database}=FilmPersonAuthority;const reasonKind=reasons=>LetterboxdIdentity.reasonKind(reasons);';
  return scopedImports('src/personal-control.js','PersonalControl',controlPreamble,{transform:withoutDiaryLoader,extra:['PersonalControlError']})+'\n'+scopedImports('src/personal-stage-c-route.js','PersonalStageC',routePreamble);
 }
 // Stage B routing is in the Worker and inert until stage B is open at its flip generation. personal-diary.js loads the
