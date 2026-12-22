@@ -425,6 +425,40 @@ export async function resolveFilmIdentity(env,input,{budget=createStatementBudge
  return failure('conflict','identity_fanout');
 }
 
+// ADR 0248 decisions 6 and 8: the identity half of a section that needs the pair-veto verdict of a Film the request ALREADY resolved, without a second resolution. The key set of the held resolution
+// is complete by construction (its last round read every key `evaluate` needed), so ONE snapshot over that key set plus the (lid, movie) pairs of the survivor's settled claims decides the verdict.
+// `columns` and `params` are the columns and binds of IDENTITY_LEDGER_SNAPSHOT_SQL, to be appended to the section's own statement so the rows and the identity are one SQLite snapshot (its marker
+// column is renamed `identityMarker`); the appended binds come last. `read(row)` parses, compares and evaluates that row with the same functions as a resolution, never a second evaluator:
+// - anything of the read-set that differs from the held resolution (a claim, redirect, revision, retirement or marker) is `unavailable`/`identity_moved`: the section never mixes two identities;
+// - otherwise the verdict is the resolver's own with the pair veto, and `capture.digest` covers the ledger too, so a ledger-only change moves it.
+const IDENTITY_COLUMNS=IDENTITY_LEDGER_SNAPSHOT_SQL.slice('SELECT '.length).replace(' AS marker,',' AS identityMarker,');
+export function heldIdentityRead(resolution){
+ const fence=resolution?.fence;
+ if(!resolution?.filmId||!fence?.keys||!Number.isSafeInteger(fence.generation)||!Array.isArray(resolution.claims))throw new Error('resolution_invalid');
+ const requested={scheme:'film',value:resolution.filmId};
+ const failure=(verdict,reason)=>({verdict,reason,http:HTTP[verdict],requested,capture:null});
+ const keys={films:new Set(fence.keys.films),pairs:new Set(fence.keys.pairs),movies:new Set(fence.keys.movies),ledger:new Set(fence.keys.ledger||[])};
+ const settled=scheme=>resolution.claims.filter(claim=>claim.scheme===scheme&&!claim.retired).map(claim=>claim.value);
+ for(const lid of settled('letterboxd'))for(const movie of settled('tmdb'))keys.ledger.add(ledgerPairKey(lid,movie));
+ // The resolver's own pair cap: more pairs than that is this Film's fan-out, and none of them is queried.
+ const fanout=keysOverflow(keys);
+ if(fanout)keys.ledger.clear();
+ return {
+  columns:IDENTITY_COLUMNS,params:snapshotParams(keys,true),
+  read(row){
+   if(fanout)return failure('conflict','identity_fanout');
+   let snapshot;
+   try{snapshot=parseSnapshot([{...row,marker:row.identityMarker}],keys,true);}catch{return failure('unavailable','canonical_read_unavailable');}
+   const held=fence.keys.ledger?snapshot:{...snapshot,ledger:undefined};
+   if(identityDigest(keys,held)!==fence.digest)return failure('unavailable','identity_moved');
+   const step=evaluate(requested,keys,snapshot,fence.generation);
+   if(step.need)return failure('unavailable','identity_moved');
+   const {result}=step,found=result.verdict==='found'||result.verdict==='redirected';
+   return {...(found?{...result,http:200,requested}:failure(result.verdict,result.reason)),capture:{digest:identityDigest(keys,snapshot),generation:fence.generation}};
+  },
+ };
+}
+
 // AIR-847: the captured ledger input of a pair-veto resolution, in the form a write guard can re-check in SQL without the digest: per queried pair the ledger row count and
 // the highest `seq` read with the claims (the ledger is append-only, so a new row of the proposition always moves both).
 function ledgerContract(snapshot,keys){
