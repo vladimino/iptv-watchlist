@@ -51,4 +51,4 @@ Offline proof: `tests/catalog-enrichment-universal.mjs` (one-shot TMDB error the
 
 No Watchlist edit, forced Sync, flag, production write, merge authorization, or card move. Independent review and exact-HEAD CI remain the merge gate. AIR-697 stays a separate card.
 
-Letterboxd-first (ADR 0211) still withholds TMDB fill while Letterboxd is pending transport and the 72 h clock has not elapsed. When Catalog Letterboxd is skipped for a live diary cooldown across the whole ten-minute window, next-tick TMDB retry alone cannot write `film_metadata` for a dual-anchor Film. That residual is not amended here.
+Letterboxd-first (ADR 0211) still withholds TMDB fill while Letterboxd is pending transport and the 72 h clock has not elapsed. When Catalog Letterboxd is skipped for a live diary cooldown across the whole ten-minute window, next-tick TMDB retry alone cannot write `film_metadata` for a dual-anchor Film. That residual is not amended here; the 16:30 Madrid dual-anchor miss is the successor slice ([first-core TMDB fill](air-815-d7-c1-first-core-tmdb-fill-2026-12-22.md)).
