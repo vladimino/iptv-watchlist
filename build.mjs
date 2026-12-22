@@ -445,9 +445,6 @@ writeAtomic('dist/server/index.js',[
  scoped('src/watchlist-d1.js','WatchlistD1'),
  personalConsumerBundle(),
  scopedImports('src/prediction-d1.js','PredictionD1','const {writerGuardStatement,commitHeadStatement,eventStatements}=PredictionMigrationControl;'),
- scopedImports('src/person-document-route.js','PersonDocumentRoute','const {database}=FilmPersonAuthority;\n'+
-  'const {readPersonGate,readCanonicalPerson}=CanonicalPersonReader;\n'+
-  'const {resolvePersonInput,translatePersonSearchInput,personFaultReason}=PersonSearchReader;'),
  scopedImports('src/person-film-facts.js','PersonFilmFacts','const {database,many,one}=FilmPersonAuthority;\n'+
   'const {markerState,readFilms}=PersonalFacts;\n'+
   'const {readAvailabilityByFilm,readAvailabilityWindow}=AvailabilityReader;'),
@@ -457,6 +454,7 @@ writeAtomic('dist/server/index.js',[
   'const {personFaultReason,resolvePersonInput}=PersonSearchReader;\n'+
   'const {personDetailEntry}=PersonDetailRoute;\n'+
   'const {filmInJsonSql,programmeState,readFactAuthorities,readPersonalMarks,readProgrammeMarks,readProgrammeSet,readWatchlistMarks,sameFactAuthorities,watchedFilmSql,watchlistFilmSql}=PersonFilmFacts;'),
+ scopedImports('src/person-document-route.js','PersonDocumentRoute','const {personPageIdentity}=PersonPageRoute;'),
  scopedImports('src/film-history-sources.js','FilmHistorySources','const {sha256Hex}=Sha256Sync;\n'+
   'const {countedDatabase}=FilmAggregate;\n'+
   'const {readRatingsAuthority}=RatingsD1;\n'+
