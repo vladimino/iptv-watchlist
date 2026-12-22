@@ -201,6 +201,25 @@ for(const [name,stored,at,expected] of [
  assert.deepEqual(plain(await Facts.attributeDiaryObservations(env)),{settled:{none:4},changes:[]});
  assert.ok((await kept(env)).every(row=>row.endsWith(':attributed:film:none')));
 }
+// A backlog longer than one call is taken in whole films: none is reported without its rating, and none twice.
+{
+ const env=await world({flipped:true}),lids=Array.from({length:21},(_,i)=>'q'+String(i).padStart(2,'0'));
+ await Facts.applyDiaryEvidence(env,[{...item('q00'),rating:null},...lids.slice(1).map(item)]);
+ env.DB.sql(lids.map(lid=>filmSql('film:'+lid)+claimSql('film:'+lid,'letterboxd',lid)).join(''));
+ const calls=[plain(await Facts.attributeDiaryObservations(env)),plain(await Facts.attributeDiaryObservations(env))];
+ assert.deepEqual(calls.map(call=>call.changes.length),[20,1]);
+ const all=calls.flatMap(call=>call.changes);
+ assert.deepEqual(all.map(change=>[change.lid,change.kind,change.rating]),lids.map(lid=>[lid,'added',lid==='q00'?null:4]));
+}
+// An observation that cannot be written does not hold back the films after it.
+{
+ const env=await world({flipped:true});
+ await Facts.applyDiaryEvidence(env,[item('none'),item('zz')]);
+ env.DB.sql(['none','zz'].map(lid=>filmSql('film:'+lid)+claimSql('film:'+lid,'letterboxd',lid)).join('')+"CREATE TRIGGER refuse_none BEFORE INSERT ON personal_fact WHEN NEW.film_id='film:none' BEGIN SELECT RAISE(ABORT,'refused'); END;");
+ const out=plain(await Facts.attributeDiaryObservations(env));
+ assert.deepEqual(out,{settled:{zz:4},changes:[{lid:'zz',kind:'added',rating:4}]});
+ assert.deepEqual((await kept(env)).filter(row=>row.startsWith('none')),['none:rating:pending:','none:watched:pending:']);
+}
 // A step that lost its lease keeps no observation either.
 {
  const env=await world({flipped:true}),guard=vm.runInContext('PersonalGuards',context).syncEpochStatement(77);
@@ -221,6 +240,12 @@ for(const [name,stored,at,expected] of [
  await Facts.updateDiaryIdentity(env,{set:{old1:{reason:'deferred',class:'not_now',slug:'old-one',attempts:0,streak:0,queuedAt:past,lastAttemptAt:past,nextAttemptAt:past}}});
  assert.equal((await Identity.resolve(env,[],{clock:()=>Date.now(),remaining:()=>300000})).counts.repaired,1);
  assert.deepEqual(plain((await Facts.readDiaryIdentity(env)).films),{});
+ // So are a link intent and a waiting claim of an id whose Film already holds both claims: there is nothing left to claim.
+ for(const reason of ['link_failed','claim_pending']){
+  await Facts.updateDiaryIdentity(env,{set:{old1:{reason,class:'intent',slug:null,tmdb:'101',attempts:0,streak:0,queuedAt:past,lastAttemptAt:past,nextAttemptAt:past}}});
+  await Identity.resolve(env,[],{clock:()=>Date.now(),remaining:()=>300000});
+  assert.deepEqual(plain((await Facts.readDiaryIdentity(env)).films),{},reason);
+ }
 }
 
 // The Diary step end to end: the identity check of the same step admits an unknown film (stubbed here), its kept rating becomes a fact at once and the run names it as added.

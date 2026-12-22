@@ -276,16 +276,6 @@ const LetterboxdRatedCandidates = (() => {
     return {factKey, outcomes, watchlist: Object.prototype.hasOwnProperty.call(result.record, 'watchlist')};
   }
 
-  async function writeLidRating(env, lid, item, generatedAt, sha) {
-    const factKey = await LetterboxdFacts.linkLidOnly(env, lid);
-    const watched = await LetterboxdFacts.observation({factKey, fact: 'watched', value: true, observedAt: generatedAt, source: 'letterboxd_export', sourceRef: sha});
-    const rating = await LetterboxdFacts.observation({factKey, fact: 'rating', value: item.rating, observedAt: generatedAt, source: 'letterboxd_export', sourceRef: sha});
-    const result = await LetterboxdFacts.recordObservations(env, factKey, {letterboxd: String(lid)}, [{fact: 'watched', observation: watched}, {fact: 'rating', observation: rating}]);
-    await LetterboxdFacts.projectRecords(env, [result.record]);
-    const outcomes = Object.fromEntries(result.outcomes.map(entry => [entry.fact, entry.outcome]));
-    return {factKey, outcomes, watchlist: Object.prototype.hasOwnProperty.call(result.record, 'watchlist')};
-  }
-
   function sameClaim(row, tmdb, filmPath) {
     return !!(row && row.state === 'admitting' && row.intendedTmdb === String(tmdb) && row.filmPath === filmPath);
   }
@@ -746,10 +736,14 @@ const LetterboxdRatedCandidates = (() => {
     // record land on exactly `lb-<lid>`, with no movie alias, id or redirect. The facts are derived from `row`, the SAME snapshot the document fence was taken from. An effect whose guard is false commits nothing;
     // effects that already committed (valid then) are kept, never rolled back.
     const factKey = await LetterboxdFacts.linkLidOnly(env, code, {extra});
-    // The positive observation of the links document AFTER our own link: a movie alias onto the same key before the record or projection batch changes its version and fails those batches (the same fence, no new mechanism).
-    const links = await LetterboxdFacts.linksObservation(env, code);
-    if (links.tmdbAlias || links.factKey !== factKey) throw Object.assign(new Error('alias_conflict'), {code: 'alias_conflict'});
-    const effectExtra = [...extra, LetterboxdAdmissionD1.lidOnlyDocumentFence(links.fence)];
+    // After the Stage A flip the identity is the Film claim, asserted by the fact writer in each fact batch: the frozen links document neither decides nor is fenced (AIR-1004).
+    const effectExtra = [...extra];
+    if (!(await LetterboxdFacts.stageAIsOpen(env))) {
+      // The positive observation of the links document AFTER our own link: a movie alias onto the same key before the record or projection batch changes its version and fails those batches (the same fence, no new mechanism).
+      const links = await LetterboxdFacts.linksObservation(env, code);
+      if (links.tmdbAlias || links.factKey !== factKey) throw Object.assign(new Error('alias_conflict'), {code: 'alias_conflict'});
+      effectExtra.push(LetterboxdAdmissionD1.lidOnlyDocumentFence(links.fence));
+    }
     const watched = await LetterboxdFacts.observation({factKey, fact: 'watched', value: true, observedAt: generatedAt, source: 'letterboxd_export', sourceRef: sha});
     const rating = await LetterboxdFacts.observation({factKey, fact: 'rating', value: row.rating, observedAt: generatedAt, source: 'letterboxd_export', sourceRef: sha});
     const result = await LetterboxdFacts.recordObservations(env, factKey, {letterboxd: String(code)}, [{fact: 'watched', observation: watched}, {fact: 'rating', observation: rating}], {extra: effectExtra, lidOnly: true});
@@ -856,7 +850,8 @@ const LetterboxdRatedCandidates = (() => {
           return {pending: true, fetched, verified: false, code, state: review.refused ? 'admitting' : 'needs_review', reason: review.refused ? 'in_flight' : review.reason, phase: 'identity', writes: review.changed === true};
         }
         // A guard that is false (the ownership changed, the candidate document moved, or a movie alias appeared) refuses the effect's own batch: nothing new commits. The loop re-reads and retries only while this exact row stands.
-        if (error && (error.code === 'write_contention' || error.code === 'ratings_domain_fence' || error.code === 'atomic_unavailable')) continue;
+        // After the Stage A flip a lost or contested claim refuses the write before its batch, with its own code.
+        if (error && ['write_contention', 'ratings_domain_fence', 'atomic_unavailable', 'stage_a_film_unresolved', 'stage_a_identity_conflict'].includes(error.code)) continue;
         throw error;
       }
     }

@@ -246,16 +246,17 @@ function recordRatingChange(record,incoming,effective){
   return rating!==null&&rating!==previous?{lid,kind:'updated',from:previous,rating}:null;
  }
  // Turns kept Diary observations into facts once the Film domain has claimed their id (the page that carried them may be gone by then). The fact writer decides each one with the ordinary
- // comparator, and only then is the observation settled, so a kill in between repeats a no-op. Bounded, oldest first; an id with a contested claim stays open. An observation that cannot be written now stays
- // open for the next call, and what was already written is still returned.
+ // comparator, and only then is the observation settled, so a kill in between repeats a no-op. Bounded, whole films, oldest first; an id with a contested claim stays open. An observation that cannot be
+ // written stays open for the next call and does not stop the others; a lost lease or a moved stage does. What was already written is still returned.
  // -> `settled`: {lid: the rating in effect now, or null} of the ids whose observations were all taken; `changes`: what really changed, compared by value (a newer date for the same value is not news).
+ const ATTRIBUTION_STOPS=new Set(['stage_a_unavailable','stage_not_open','marker_generation_moved','write_contention']);
  async function attributeDiaryObservations(env){
   const out={settled:{},changes:[]};
   if(!await stageAIsOpen(env))return out;
   const rows=await PersonalFacts.attributableDiaryObservations(env);
   if(!rows.length)return out;
   const before=await diaryView(env,rows.map(row=>row.claimed_value)),taken=new Set(),left=new Set();
-  let stopped=false;
+  let stopped=false;const failures={};
   for(const row of rows){
    const lid=row.claimed_value;
    if(stopped){left.add(lid);continue;}
@@ -266,9 +267,11 @@ function recordRatingChange(record,incoming,effective){
    }catch(error){
     if(error.code==='observation_moved')continue;
     left.add(lid);
-    if(error.code!=='stage_a_film_unresolved'&&error.code!=='stage_a_identity_conflict')stopped=true;
+    if(ATTRIBUTION_STOPS.has(error.code))stopped=true;
+    if(error.code!=='stage_a_film_unresolved'&&error.code!=='stage_a_identity_conflict'){const code=error.code||error.name;failures[code]=(failures[code]||0)+1;}
    }
   }
+  if(Object.keys(failures).length)console.warn(JSON.stringify({event:'diary_attribution_failed',failures,observations:rows.length}));
   const after=taken.size?await diaryView(env,[...taken]):{};
   for(const lid of taken){
    const change=viewChange(lid,before[lid],after[lid]);
@@ -893,7 +896,8 @@ function recordRatingChange(record,incoming,effective){
   if(films.length)movies=await db.prepare("SELECT film_id, value FROM film_external_id WHERE scheme='tmdb' AND trusted=1 AND conflicting=0 AND film_id IN ("+films.map(()=>'?').join(',')+")").bind(...films).all();
   const tmdbByFilm=new Map();
   for(const row of movies.results||[])if(!tmdbByFilm.has(row.film_id))tmdbByFilm.set(row.film_id,String(row.value));
-  for(const row of lidRows.results||[])out.set(row.value,{factKey:row.film_id,tmdb:tmdbByFilm.get(row.film_id)||null});
+  // `claimed`: one Film holds the trusted claims of both ids.
+  for(const row of lidRows.results||[]){const tmdb=tmdbByFilm.get(row.film_id)||null;out.set(row.value,{factKey:row.film_id,tmdb,...(tmdb?{claimed:true}:{})});}
   return out;
  }
  async function diaryLinks(env,lids){
@@ -1263,5 +1267,5 @@ function recordRatingChange(record,incoming,effective){
   return {schemaVersion:1,archiveSha256:sha,chunk,itemsHash:liveHash,origin:extra.origin||{generatedAt:stored.intent?.origin_generated_at,generatedAtSource:stored.intent?.origin_generated_source,archiveSha256:sha},committedAt:receipt.committed_at,films:Number(receipt.item_count),conflicts:Number(receipt.conflict_count),outcomes:extra.counts||{},entries,viewBefore:null,replay:false};
  }
 
- return {linkAttachedPair,completeAttachedLink,validValue,FACTS_KEYS,DIARY_IDENTITY_KEY,reservationGuard,DIARY_IDENTITY_CAP,DIARY_BACKLOG_CAP,readDiaryIdentityVersioned,readDiaryBacklog,ownerAction,reprojectDiaryFilm,diaryLinks,tmdbForLids,bridgeDiaryFilm,admitDiaryFilm,readAdmissionReceipts,readDiaryIdentity,updateDiaryIdentity,applyDiaryEvidence,attributeDiaryObservations,planDiaryChanges,confirmDiaryEffects,validateBaselineRequest,previewBaselineChunk,plannedKey,commitBaselineChunk,SOURCE_RANK,FACT_NAMES,recordKey,FactsError,factKeyFor,aliasesOf,projectionIds,emptyRecord,observation,compareObservations,applyObservation,overlay,mergeRatingHistories,summaryObservations,linkFilm,resolveAlias,confirmedFilmRating,recordObservations,projectRecords,applyFilmsListScan,applyWatchlistScan,recordFilmFacts,knownMovieIds,linkTmdbOnly,linksObservation,linkLidOnly,recordOwnerWatchedMark};
+ return {stageAIsOpen,linkAttachedPair,completeAttachedLink,validValue,FACTS_KEYS,DIARY_IDENTITY_KEY,reservationGuard,DIARY_IDENTITY_CAP,DIARY_BACKLOG_CAP,readDiaryIdentityVersioned,readDiaryBacklog,ownerAction,reprojectDiaryFilm,diaryLinks,tmdbForLids,bridgeDiaryFilm,admitDiaryFilm,readAdmissionReceipts,readDiaryIdentity,updateDiaryIdentity,applyDiaryEvidence,attributeDiaryObservations,planDiaryChanges,confirmDiaryEffects,validateBaselineRequest,previewBaselineChunk,plannedKey,commitBaselineChunk,SOURCE_RANK,FACT_NAMES,recordKey,FactsError,factKeyFor,aliasesOf,projectionIds,emptyRecord,observation,compareObservations,applyObservation,overlay,mergeRatingHistories,summaryObservations,linkFilm,resolveAlias,confirmedFilmRating,recordObservations,projectRecords,applyFilmsListScan,applyWatchlistScan,recordFilmFacts,knownMovieIds,linkTmdbOnly,linksObservation,linkLidOnly,recordOwnerWatchedMark};
 })();

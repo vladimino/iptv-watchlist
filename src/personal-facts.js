@@ -275,11 +275,13 @@ export async function recordSourceObservation(env,{sourceKey,kind,observation,cl
   [sourceKey,kind,observation.observationId,claim.scheme,claim.value,'pending',manifestId,columnValue(kind,observation.value),observation.observedAt,observation.source,observation.sourceRef??null,observation.ingestedAt??null,now()]]);
  return {outcome:'recorded',status:'pending',written:true};
 }
-// The open Diary observations whose Letterboxd id now has exactly one claim, a trusted and uncontested one: what an admission outcome made attributable. Oldest first, bounded; an indexed read of the open rows only.
-const ATTRIBUTABLE_SQL="SELECT o.source_key,o.kind,o.observation_id,o.claimed_value,o.status,o.value,o.observed_at,o.source,o.source_ref,o.ingested_at FROM personal_source_observation o"
+// The open Diary observations whose Letterboxd id now has exactly one claim, a trusted and uncontested one: what an admission outcome made attributable. Every open row of at most 20 films, the film with the
+// oldest row first, so a film is never split between two calls; an indexed read of the open rows only.
+const ATTRIBUTABLE_SQL="WITH due AS (SELECT o.source_key,o.kind,o.observation_id,o.claimed_value,o.status,o.value,o.observed_at,o.source,o.source_ref,o.ingested_at FROM personal_source_observation o"
  +" WHERE o.claimed_scheme='letterboxd' AND o.status IN ('pending','conflict') AND o.source='letterboxd_diary'"
  +" AND EXISTS (SELECT 1 FROM film_external_id e WHERE e.scheme='letterboxd' AND e.value=o.claimed_value AND e.trusted=1 AND e.conflicting=0)"
- +" AND (SELECT COUNT(*) FROM film_external_id e WHERE e.scheme='letterboxd' AND e.value=o.claimed_value)=1 ORDER BY o.observed_at,o.claimed_value,o.kind DESC,o.observation_id LIMIT 40";
+ +" AND (SELECT COUNT(*) FROM film_external_id e WHERE e.scheme='letterboxd' AND e.value=o.claimed_value)=1)"
+ +" SELECT * FROM due WHERE claimed_value IN (SELECT claimed_value FROM due GROUP BY claimed_value ORDER BY MIN(observed_at),claimed_value LIMIT 20) ORDER BY observed_at,claimed_value,kind DESC,observation_id";
 export async function attributableDiaryObservations(env){return (await handle(env).prepare(ATTRIBUTABLE_SQL).bind().all()).results||[];}
 // A status change of one open observation, compare-and-swap on the status that was read. `attributed` needs the Film; `conflict` and `excluded` need a reason. It records EVIDENCE only: a fact is written by the fact writer.
 export async function settleSourceObservation(env,{sourceKey,kind,observationId,from='pending',status,filmId=null,reason=null}){
