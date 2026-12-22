@@ -30,6 +30,7 @@ export const THRESHOLDS = Object.freeze({
   switchStuckMs: 2 * HOUR,            // a mode switch that stays open
   producerNoProgressMs: 2 * HOUR,     // AIR-572: the canonical Producer has no DURABLE progress for this long after publication or its last progress
   enrichmentRunAbandonedMs: 10 * MIN, // ADR 0219: a run whose record and lease are both older than TWICE the five-minute drainer lease TTL is abandoned (derived from the lease, not an alert gate of its own)
+  personFailingMs: 6 * HOUR,          // ADR 0211 Addendum 1: failed Person items alert only when no lookup settled for this long (the status model's own `stuck` window)
   enrichmentTotalStopFilms: 10,       // ADR 0211 Addendum 1: a total stop (no unit of either lane for 24 h, the reader's window) needs at least this many Films with unfinished failed work
   producerClockFreshMs: 90 * MIN,     // AIR-593: a reader trusts the Monitor's stored Producer clock for this long (hourly tick + slack); must stay below producerNoProgressMs
 });
@@ -607,15 +608,17 @@ export function evaluateCatalogEnrichment(facts, now) {
 //   paused (owner control)                                         -> delayed, no issue
 //   stale                                                          -> delayed (visible warning), no issue
 //   stuck                                                          -> degraded, `person_enrichment_stuck` (ordinary: confirmed on the second snapshot)
-//   failing (all remaining work backed off after failures)         -> degraded, `person_enrichment_failing` (ordinary)
+//   failing (all remaining work backed off after failures)         -> delayed, no issue while a lookup settled within the last 6 h (a few failed items between runs are not a stop);
+//                                                                     otherwise degraded, `person_enrichment_failing` (ordinary)
 //   unknown / schema_missing (pre-0065 schema)                     -> waiting, no issue (neutral, like the Film stream's missing schema)
 //   unknown / shared_lane_unreadable                               -> delayed, no issue (`catalog_enrichment_unreadable` already alerts for the same cause)
 //   unknown, any other reason, or an unreadable read               -> degraded, `person_enrichment_unreadable` with the typed reason (every stream: unreadable facts are never green and alert after two snapshots)
-export function evaluatePersonEnrichment(facts, now) {
+// `settledAt` is the shared `personProgressAt` clock of the catalog read (the last settled Person lookup; null = none in its 8 h window, or unread).
+export function evaluatePersonEnrichment(facts, now, settledAt = null) {
   const out = (state, status, issues, extra = {}) => ({stream: 'person_enrichment', state, issues, facts: {status, ...extra}});
   if (!facts || facts.error || typeof facts.state !== 'string') return unreadable('person_enrichment', 'Person Enrichment');
   const code = String(facts.reasonCode || '').replace(/[^a-z_]/g, '').slice(0, 40);
-  const typed = {reason: code || null, nameBacklog: facts.names?.backlog ?? null, portraitBacklog: facts.portraits?.backlog ?? null, capped: facts.bounds?.capped === true, lastProgressAt: facts.lastProgressAt ?? null, oldestDueAt: facts.oldestDueAt ?? null, nextRetryAt: facts.nextRetryAt ?? null, inbox: facts.inbox?.pending ?? null};
+  const typed = {reason: code || null, nameBacklog: facts.names?.backlog ?? null, portraitBacklog: facts.portraits?.backlog ?? null, capped: facts.bounds?.capped === true, lastProgressAt: facts.lastProgressAt ?? settledAt ?? null, oldestDueAt: facts.oldestDueAt ?? null, nextRetryAt: facts.nextRetryAt ?? null, inbox: facts.inbox?.pending ?? null};
   switch (facts.state) {
     case 'disabled': case 'not_activated': return out('waiting', facts.state, [], typed);
     case 'active': case 'idle': case 'bootstrapping': return out('healthy', facts.state, [], typed);
@@ -623,7 +626,11 @@ export function evaluatePersonEnrichment(facts, now) {
     case 'paused': return out('delayed', 'paused', [], typed);
     case 'stale': return out('delayed', 'stale', [], typed);
     case 'stuck': return out('degraded', 'stuck', [issue('person_enrichment_stuck', 'degraded', 'person_enrichment', 'Person Enrichment has due work, a free lease and no Person progress (' + code + ')', metrics({reason: code, nameBacklog: typed.nameBacklog, portraitBacklog: typed.portraitBacklog, lastProgressAt: typed.lastProgressAt, oldestDueAt: typed.oldestDueAt}))], typed);
-    case 'failing': return out('degraded', 'failing', [issue('person_enrichment_failing', 'degraded', 'person_enrichment', 'All remaining Person Enrichment work is backed off after failures', metrics({reason: code, nameFailing: facts.names?.failing ?? null, portraitFailing: facts.portraits?.failing ?? null, nextRetryAt: typed.nextRetryAt}))], typed);
+    case 'failing': {
+      const settled = time(settledAt);
+      if (settled !== null && now - settled <= THRESHOLDS.personFailingMs) return out('delayed', 'failing', [], typed);
+      return out('degraded', 'failing', [issue('person_enrichment_failing', 'degraded', 'person_enrichment', 'All remaining Person Enrichment work is backed off after failures', metrics({reason: code, nameFailing: facts.names?.failing ?? null, portraitFailing: facts.portraits?.failing ?? null, nextRetryAt: typed.nextRetryAt}))], typed);
+    }
     case 'unknown':
       if (code === 'schema_missing') return out('waiting', 'schema_missing', [], typed);
       if (code === 'shared_lane_unreadable') return out('delayed', 'unknown', [], typed);
@@ -656,7 +663,7 @@ export function evaluateAll(facts, previous, now, helpers) {
     ...letterboxdStream,
     ...(facts.canonicalProducer === undefined ? [] : [evaluateCanonicalProducer(facts.canonicalProducer, now, previous?.canonicalProducer?.open ?? null)]),
     ...(facts.catalogEnrichment === undefined ? [] : [evaluateCatalogEnrichment(facts.catalogEnrichment, now)]),
-    ...(facts.personEnrichment === undefined ? [] : [evaluatePersonEnrichment(facts.personEnrichment, now)]),
+    ...(facts.personEnrichment === undefined ? [] : [evaluatePersonEnrichment(facts.personEnrichment, now, facts.catalogEnrichment?.personProgressAt ?? null)]),
   ];
   // The legacy Ratings issue is held, never inferred healthy, while the authoritative mode cannot be established (unreadable or switching): a vanished legacy key is not a recovery.
   if (authorityUnconfirmed) {

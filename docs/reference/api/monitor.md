@@ -135,7 +135,8 @@ AIR-981 (U3). `person_enrichment` reports the Person lane of the shared Catalog 
 | `paused` (shared control paused/inactive) | `delayed` | none | no |
 | `stale` (Person progress and oldest waiting work older than 2 h) | `delayed` (visible warning) | none | no |
 | `stuck` (`no_person_progress`: due work, free lease, no progress and oldest waiting work older than 6 h) | `degraded` | `person_enrichment_stuck` | after two snapshots |
-| `failing` (`retry_backoff`: all remaining work backed off after failures) | `degraded` | `person_enrichment_failing` | after two snapshots |
+| `failing` (`retry_backoff`: all remaining work backed off after failures), a lookup settled within 6 h | `delayed` (visible) | none | no |
+| `failing`, no lookup settled within 6 h | `degraded` | `person_enrichment_failing` | after two snapshots |
 | `unknown` / `schema_missing` (scope table absent, pre-0065) | `waiting` | none | no (neutral, like the Film stream's missing schema) |
 | `unknown` / `shared_lane_unreadable` | `delayed` | none | no (`catalog_enrichment_unreadable` already alerts for the same cause) |
 | `unknown`, any other reason (`state_unreadable`, `progress_unread`, `facts_invalid`, ...), or a read that throws | `degraded` | `person_enrichment_unreadable` (typed `reason`) | after two snapshots |

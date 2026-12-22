@@ -36,7 +36,7 @@ const tick=(at,progress)=>({at,counts:JSON.stringify({units:1,...(progress?{pers
 const judge=async(env,{now=NOW_MS}={})=>{
  const catalog=await readMonitorFacts(env,{now});
  const person=await Status.readPersonEnrichmentStatus(env,{now,sharedLane:catalog,tickProgressAt:typeof catalog.personProgressAt==='string'?catalog.personProgressAt:null});
- return {catalog,person,verdict:P.evaluatePersonEnrichment(person,now)};
+ return {catalog,person,verdict:P.evaluatePersonEnrichment(person,now,catalog.personProgressAt??null)};
 };
 const run=async(opts,hooks={})=>{const file=world(opts);const statements=[];const env={DB:d1Standin(file,{onQuery:async text=>{statements.push(text);hooks.onQuery?.(text);}})};return {file,statements,...await judge(env)};};
 const keys=v=>v.issues.map(i=>i.key);
@@ -74,9 +74,15 @@ assert.equal(r.verdict.issues[0].metrics.reason,'no_person_progress');assert.ok(
 // no Person tick clock at all and old work: progress was NOT proven absent by a deep read -> unknown, never a false stuck
 r=await run({persons:due(2,9*H)});assert.deepEqual([r.person.state,r.person.reasonCode,r.verdict.state],['unknown','progress_unread','degraded']);
 assert.deepEqual(keys(r.verdict),['person_enrichment_unreadable'],'unknown is visible and not green');assert.equal(r.verdict.issues[0].metrics.reason,'progress_unread');
-// -- failing: all remaining work backed off after failures
-r=await run({persons:[{status:'deferred_repair',failures:3,retry:T(20*MIN)},{part:'portrait',source:'wikidata',status:'due',failures:1,retry:T(10*MIN)}],ticks:[tick(T(-10*MIN),T(-10*MIN))]});
-assert.deepEqual([r.person.state,r.verdict.state,keys(r.verdict)],['failing','degraded',['person_enrichment_failing']]);assert.equal(r.verdict.issues[0].metrics.nameFailing,1);
+// -- failing: all remaining work backed off after failures. While a lookup settled within 6 h the process runs: visible (delayed), no alert (ADR 0211 Addendum 1)
+{const persons=[{status:'deferred_repair',failures:3,retry:T(20*MIN)},{part:'portrait',source:'wikidata',status:'due',failures:1,retry:T(10*MIN)}];
+ for(const ago of [10*MIN,2*H,6*H-MIN]){r=await run({persons,ticks:[tick(T(-ago),T(-ago))]});assert.deepEqual([r.person.state,r.verdict.state,r.verdict.facts.status,keys(r.verdict)],['failing','delayed','failing',[]],'settled '+ago/MIN+' min ago');}
+ for(const ticks of [[tick(T(-7*H),T(-7*H))],[]]){r=await run({persons,ticks});assert.deepEqual([r.person.state,r.verdict.state,keys(r.verdict)],['failing','degraded',['person_enrichment_failing']]);assert.equal(r.verdict.issues[0].metrics.nameFailing,1);}
+ // one failed item beside due work, 45 minutes between runs: the shape of a quiet night
+ r=await run({persons:[...due(3,9*H),{part:'portrait',status:'due',failures:1,retry:T(10*MIN)}],ticks:[tick(T(-45*MIN),T(-45*MIN))]});assert.deepEqual([r.person.state,keys(r.verdict)],['failing',[]]);
+ // the production wiring: `evaluateAll` hands the catalog read's clock to the Person verdict
+ const all=(x,clock)=>P.evaluateAll({epg:{error:true},discovery:{error:true},ratings:{error:true},predictions:{error:true},catalogEnrichment:{...x.catalog,personProgressAt:clock},personEnrichment:x.person},null,NOW_MS,{dailyDue}).streams.find(s=>s.stream==='person_enrichment');
+ assert.deepEqual(keys(all(r,T(-45*MIN))),[]);for(const clock of [T(-7*H),null,undefined])assert.deepEqual(keys(all(r,clock)),['person_enrichment_failing'],'no settled lookup in 6 h');}
 // backed off without failures is idle, not failing
 r=await run({persons:[{status:'due',retry:T(20*MIN)}]});assert.deepEqual([r.person.state,keys(r.verdict)],['idle',[]]);
 // -- unknown on a read failure: typed, visible, alerts like every unreadable stream (two snapshots); never zero
