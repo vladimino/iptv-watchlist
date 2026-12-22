@@ -424,7 +424,7 @@ assert.deepEqual(await Store.readPersonSchema({DB:{prepare(){throw new Error('do
 // membership writers (S2) stay out of it. What is checked is the IMPORT graph, not the words of a comment.
 const bundle=fs.readFileSync('build.mjs','utf8');
 const importsOf=name=>[...fs.readFileSync('src/'+name,'utf8').matchAll(/^\s*(?:import|export)\s+[^;]*?from\s+'(\.\/[^']+)'/gm)].map(match=>match[1].replace('./',''));
-const workerModules=fs.readdirSync('src').filter(name=>name.endsWith('.js')&&name!=='canonical-person-store.js'&&name!=='canonical-person-membership.js'&&name!=='canonical-person-owner-registration.js'&&name!=='canonical-person-owner-commands.js'&&name!=='canonical-person-reader.js');
+const workerModules=fs.readdirSync('src').filter(name=>name.endsWith('.js')&&name!=='canonical-person-store.js'&&name!=='canonical-person-membership.js'&&name!=='canonical-person-owner-registration.js'&&name!=='canonical-person-owner-commands.js'&&name!=='canonical-person-owner-preview.js'&&name!=='canonical-person-reader.js');
 assert.equal(bundle.includes('src/canonical-person-store.js'),false,'the store is not bundled into the Worker');
 // AIR-756 (review P1.4): the owner path is integrated, so the membership writers, the registration check, the owner commands and the editor are bundled for the Person lane's settlement pass and the existing owner name-review route; the
 // STORE stays out (the bundled modules take the leaf names from the leaf), and every write of that path is still behind the owner-review authority, the writer route marker and the receipts' own guards.
