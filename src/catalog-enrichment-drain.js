@@ -660,6 +660,7 @@ export async function drain(rawEnv,{runId,clock=()=>new Date().toISOString(),too
    }
    const pickAddressed=klass==='live'&&addressed?addressed:null;
    const pick=pickAddressed||due[klass][0];
+   const firstCore=outstanding.some(item=>item.filmId===pick.filmId);
    if(pickAddressed)counts.addressed++;
    let step;
    // the unit-group gate: before EVERY group of units of a Film the producer asks whether the remaining budget covers it plus the finalize-and-successor reserve (no whole-Film-fit rule: a Film resumes from its persisted state)
@@ -677,11 +678,11 @@ export async function drain(rawEnv,{runId,clock=()=>new Date().toISOString(),too
      holdCache.at=nowMs;holdCache.value=hold||null;
      if(hold){held=hold;return true;}
      gate.holdSuspected=false;return false;}};
-   try{step=await processFilm(env,{filmId:pick.filmId,leaseId,generation,now:clock(),tools,fetchImpl,coordinator,budget:gate,universal,...(pickAddressed?{parts:ADDRESSED_PARTS}:{})});}
+   try{step=await processFilm(env,{filmId:pick.filmId,leaseId,generation,now:clock(),tools,fetchImpl,coordinator,budget:gate,universal,firstCore,...(pickAddressed?{parts:ADDRESSED_PARTS}:{})});}
    catch(error){
     // Reactive yield (ADR 0219 decision 6): a storage or authority failure defers THIS Film for the rest of the run and the independent work continues; repeated failures back the whole run off. Never a crash.
     counts.errors++;skip.add(pick.filmId);counts.lastError=String(error?.code||'error').slice(0,80);
-    try{await deferFilm(env,{filmId:pick.filmId,leaseId,generation,now:clock(),nextTick:!!pickAddressed});counts.deferred++;}catch{/* the in-run skip still holds */}
+    try{await deferFilm(env,{filmId:pick.filmId,leaseId,generation,now:clock(),nextTick:firstCore});counts.deferred++;}catch{/* the in-run skip still holds */}
     if(counts.errors>=3)return finish('error_backoff');
     continue;
    }
@@ -704,7 +705,9 @@ export async function drain(rawEnv,{runId,clock=()=>new Date().toISOString(),too
     for(const item of step.report.transport){const entry=(counts.bySource[item.source]||={requests:0,transport:0,failed:0,cooldownSkips:0});entry.transport++;}
     for(const item of step.report.failed){const entry=(counts.bySource[item.source]||={requests:0,transport:0,failed:0,cooldownSkips:0});entry.failed++;}
    }
-   if(['idle','blocked','not_admitted','absent','redirected'].includes(step.state)||(step.state==='done'&&!step.report.units.length))(pickAddressed&&['idle','done'].includes(step.state)?addressedSkip:skip).add(pick.filmId);
+   // Watchlist first-core transport: skip the Film for the rest of this run. addressedSkip alone lets production (maxFilms Infinity) re-pick it as ordinary live and clobber retry_at with the 15 min · 2^(streak−1) ladder.
+   if(firstCore&&(step.report?.transport?.length||(step.state==='done'&&!(step.report?.units||[]).length)))skip.add(pick.filmId);
+   else if(['idle','blocked','not_admitted','absent','redirected'].includes(step.state)||(step.state==='done'&&!step.report.units.length))(pickAddressed&&['idle','done'].includes(step.state)?addressedSkip:skip).add(pick.filmId);
    if(step.state==='partial'&&held){
     // the Film stopped at a held write boundary with its progress durable; no further Film is started in this run (each would stop at the same boundary), and the run parks for a SHORT re-check, not until a lease expiry
     counts.yields++;

@@ -42,10 +42,10 @@ A classified transport outcome without `immediate` would also miss: `transportDe
 
 ## Fix (code, inert until deploy)
 
-- Addressed Watchlist first-core (`parts:['core']`): a transport outcome sets `retry_at` to now (`afterOutcome` `immediate`), unless `cooldownUntil` is later. An uncaught `processFilm` error uses `deferFilm({nextTick:true})` (`retry_at` now). The next C1 tick can fetch again inside the ten-minute clock. Ordinary Films keep 1/5/15.
-- A throw from a source fetcher after `send()` is classified as `transport` `network_error`, so it no longer escapes into the 1/5/15 ladder on an addressed pick.
+- Outstanding Watchlist first-core (no usable core): a transport outcome sets `retry_at` to now (`afterOutcome` `immediate`), whether this pick used `parts:['core']` or was an ordinary live re-pick of the same Film, unless `cooldownUntil` is later. An uncaught `processFilm` error uses `deferFilm({nextTick:true})` (`retry_at` now). After that transport the Film is skipped for the rest of the run so production (`maxFilms` Infinity) cannot clobber `retry_at` with 15 min · 2^(streak−1). The next C1 tick can fetch again inside the ten-minute clock. Ordinary Films keep 1/5/15.
+- A throw from a source fetcher after `send()` is classified as `transport` `network_error`, so it no longer escapes into the 1/5/15 ladder on Watchlist first-core.
 
-Offline proof: `tests/catalog-enrichment-universal.mjs` (injected first TMDB fetch error; next drain writes `film_metadata` before the 10-minute fixture clock ends) and `tests/catalog-enrichment-plan.mjs` (`immediate` vs cooldown). Contract: [catalog-enrichment](../../reference/domain/catalog-enrichment.md) O-2a and reactive deferral.
+Offline proof: `tests/catalog-enrichment-universal.mjs` (one-shot TMDB error then `film_metadata` before the 10-minute fixture clock; persistent TMDB throw keeps `retry_at` at now under `maxFilms` Infinity) and `tests/catalog-enrichment-plan.mjs` (`immediate` vs cooldown). Contract: [catalog-enrichment](../../reference/domain/catalog-enrichment.md) O-2a and reactive deferral.
 
 ## Out of this delivery
 
