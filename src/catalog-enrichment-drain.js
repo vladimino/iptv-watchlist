@@ -16,6 +16,7 @@ import {rearmRechecks as rearmPersonRechecks,nextWake as nextPersonWake,hasRunna
 import {nextLane,pickInLane} from './person-enrichment-plan.js';
 import {initPersonTick,tallyPersonUnit,tallyPersonAi} from './person-enrichment-counters.js';
 import {addCounts as addProvenance,emptyCounts as emptyProvenanceCounts} from './film-metadata-provenance.js';
+import {filmFailure,logFilmFailure} from './catalog-enrichment-producer.js';
 
 // Engineering-owned defaults (ADR 0219 decision 6), one module, reported in each run's outbox entry. The statement budget is the ADR 0094 guard, not a provider limit; a handover happens at HANDOVER_AT, half the documented
 // 10,000; a step starts only when the remaining budget covers its own work plus the finalize-and-successor reserve.
@@ -693,10 +694,14 @@ export async function drain(rawEnv,{runId,clock=()=>new Date().toISOString(),too
      holdCache.at=nowMs;holdCache.value=hold||null;
      if(hold){held=hold;return true;}
      gate.holdSuspected=false;return false;}};
-   try{step=await processFilm(env,{filmId:pick.filmId,leaseId,generation,now:clock(),tools,fetchImpl,coordinator,budget:gate,universal,firstCore,...(pickAddressed?{parts:ADDRESSED_PARTS}:{})});}
+   const progress={};
+   try{step=await processFilm(env,{progress,filmId:pick.filmId,leaseId,generation,now:clock(),tools,fetchImpl,coordinator,budget:gate,universal,firstCore,...(pickAddressed?{parts:ADDRESSED_PARTS}:{})});}
    catch(error){
     // Reactive yield (ADR 0219 decision 6): a storage or authority failure defers THIS Film for the rest of the run and the independent work continues; repeated failures back the whole run off. Never a crash.
-    counts.errors++;skip.add(pick.filmId);counts.lastError=String(error?.code||'error').slice(0,80);
+    // AIR-816: the tick keeps `<code or error name>@<stage>` and each throw is one log line, so a defect that repeats is not the bare word "error".
+    const failure=filmFailure(error,progress.stage);
+    logFilmFailure(pick.filmId,failure,{tick:tickId});
+    counts.errors++;skip.add(pick.filmId);counts.lastError=((failure.code||failure.name||'error')+'@'+failure.stage).slice(0,80);
     try{await deferFilm(env,{filmId:pick.filmId,leaseId,generation,now:clock(),nextTick:firstCore});counts.deferred++;}catch{/* the in-run skip still holds */}
     if(counts.errors>=3)return finish('error_backoff');
     continue;

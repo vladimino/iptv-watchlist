@@ -1117,6 +1117,12 @@ export const FILES={
  "catalog-enrichment-due-order.mjs": {
   "suite": "core"
  },
+ "catalog-enrichment-film-throw.mjs": {
+  "suite": "core"
+ },
+ "worker-bundle-scope-names.mjs": {
+  "suite": "core"
+ },
  "catalog-enrichment-signal-scan.mjs": {
   "suite": "core"
  },
