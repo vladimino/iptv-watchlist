@@ -291,6 +291,57 @@ export async function commit(env,{expectedRevision=null,document}={}){
  return {ok:false,reason:'owner_review_unavailable'};
 }
 
+// AIR-982 S6b (ADR 0270 decision 7): the owner `same` evidence of an owner MERGE and its REVOKE, through this writer and no other (the membership batch never writes `owner_review_entry`). Both read the current document under the fenced
+// read, change only the links and decision entries of ONE decision and `commit` the result with the read revision as `expectedRevision`, so a concurrent owner write is a `version_conflict`, never a lost update. A link carries
+// the decision it belongs to in its `reason` (`owner_merge:<decision id>`), so a revoke removes exactly the links of that decision and never a legacy link of the same pair.
+export const OWNER_MERGE_REASON=id=>'owner_merge:'+id;
+async function rewriteLinks(env,mutate){
+ const snap=await readFenced(env);
+ if(!snap.ok||snap.mode!=='d1')return {ok:false,reason:'owner_review_unavailable'};
+ if(snap.writes!=='open')return {ok:false,reason:'writes_held'};
+ const next=mutate(JSON.parse(JSON.stringify(snap.body)));
+
+ if(next===false)return {ok:false,reason:'overlay_invalid'};
+ if(next===null)return {ok:true,already:true,generation:snap.generation,revision:revisionOf(snap.generation)};
+ const result=await commit(env,{expectedRevision:revisionOf(snap.generation),document:next});
+ return result?.ok?{ok:true,already:false,generation:result.generation,revision:result.revision}:(result??{ok:false,reason:'owner_review_unavailable'});
+}
+// links: [[fromRecordId, toRecordId]]. Idempotent: a pair already stored under this decision writes nothing.
+export function recordOwnerSameLinks(env,{decisionId,links,at}={}){
+ if(typeof decisionId!=='string'||!decisionId||!Array.isArray(links)||!links.length||typeof at!=='string'||!at)return Promise.resolve({ok:false,reason:'overlay_invalid'});
+ const reason=OWNER_MERGE_REASON(decisionId);
+ return rewriteLinks(env,document=>{
+  let changed=false;
+  for(const [from,to] of links){
+   if(typeof from!=='string'||typeof to!=='string'||!from.startsWith('person:')||!to.startsWith('person:')||from===to)return false;
+   const entry=document.people[from]===undefined?{}:document.people[from];
+   if(!plain(entry)||(entry.roleLinks!==undefined&&!Array.isArray(entry.roleLinks)))return false;
+   const list=entry.roleLinks??[];
+   if(list.some(link=>link&&link.id===to&&link.reason===reason))continue;
+   document.people[from]={...entry,roleLinks:[...list,{id:to,at,reason}]};
+   changed=true;
+  }
+  return changed?document:null;
+ });
+}
+// REVOKE of one decision: its links are removed from every entry and its decision entries are marked `revoked` (history; a revoked entry authorizes nothing and is not evidence). Idempotent: nothing to remove and
+// nothing to mark is `already`. It changes no membership.
+export function revokeOwnerDecision(env,{decisionId,at}={}){
+ if(typeof decisionId!=='string'||!decisionId||typeof at!=='string'||!at)return Promise.resolve({ok:false,reason:'overlay_invalid'});
+ const reason=OWNER_MERGE_REASON(decisionId);
+ return rewriteLinks(env,document=>{
+  let changed=false;
+  for(const [key,entry] of Object.entries(document.people)){
+   if(!plain(entry))continue;
+   let next=entry;
+   if(Array.isArray(entry.roleLinks)&&entry.roleLinks.some(link=>link&&link.reason===reason)){next={...next,roleLinks:entry.roleLinks.filter(link=>!(link&&link.reason===reason))};changed=true;}
+   if(Array.isArray(entry.decisions)&&entry.decisions.some(item=>item&&item.id===decisionId&&item.revoked!==true)){next={...next,decisions:entry.decisions.map(item=>item&&item.id===decisionId&&item.revoked!==true?{...item,revoked:true,revokedAt:at}:item)};changed=true;}
+   document.people[key]=next;
+  }
+  return changed?document:null;
+ });
+}
+
 export async function readBack(env){
  const gate=await readAuthority(env);
  if(gate.legacy)return null;

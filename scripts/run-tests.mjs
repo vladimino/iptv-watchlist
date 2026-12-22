@@ -103,6 +103,8 @@ export const WEIGHTS={
  'canonical-producer-store-mutation.mjs':9,
  'migration-export.mjs':9,
  'person-owner-preview-mutation.mjs':7,
+ 'canonical-person-owner-merge-mutation.mjs':9,
+ 'canonical-person-owner-merge.mjs':6,
  'canonical-person-state-mutation.mjs':8,
  'canonical-receipted-writers.mjs':8,
  'discovery-admission-packed.mjs':8,

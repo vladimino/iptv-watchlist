@@ -32,6 +32,7 @@ import {planPersonSearchMaintenance} from './person-search-index-writer.js';
 import {measureStatements} from './film-search-index-writer.js';
 import {writerRoute} from './canonical-writer-route.js';
 import {readOverlayDispositions} from './canonical-person-owner-overlay.js';
+import {previewMergeCommand, previewUndoCommand} from './canonical-person-owner-merge.js';
 
 export const OWNER_PREVIEW_CONTRACT = 'person-owner-preview/1';
 export const OWNER_RESULT_CONTRACT = 'person-owner-result/1';
@@ -241,8 +242,13 @@ async function previewDetach(env, input, id, holder) {
   return {pins: {[person]: holder.revision}, effects, bound, overlay: null};
 }
 
+// The helpers the S6b-1 merge and undo previews share with this module (handed in: an import the other way would be a cycle).
+const MERGE_KIT = {OWNER_PREVIEW_CONTRACT, ownerCommandId, checkUnitBound, modelKeyClaim};
 // READ ONLY. -> {contract, digest, action, commandId, input, pins, effects, bound, overlay, confirmable: true}; throws the typed refusal the writer would raise (stale revision, fixed native row, unproven split, unit bound, ...).
 export async function previewOwnerCommand(env, raw) {
+  // AIR-982 S6b: merge and undo are previewed by src/canonical-person-owner-merge.js (same contract, same digest discipline, same bound).
+  if (raw?.action === 'merge') return previewMergeCommand(env, raw, MERGE_KIT);
+  if (raw?.action === 'undo') return previewUndoCommand(env, raw, MERGE_KIT);
   const input = normalizeOwnerInput(raw);
   await gateCanonical(env);
   const id = await ownerCommandId(input);

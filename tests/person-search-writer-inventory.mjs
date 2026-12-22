@@ -26,12 +26,13 @@ const INVENTORY = [
   ['src/canonical-person-shadow.js', 'person_record', 'INSERT INTO', 1, producer('the set-based admission of credit and Person shadows; executed only by mutateFilm, mergeFilms and mutatePerson')],
   ['src/canonical-person-shadow.js', 'person_record_alias', 'INSERT INTO', 2, producer('the legacy-alias mirror of the shadow statements; executed only by their callers')],
   ['src/canonical-person-shadow.js', 'person_redirect', 'INSERT INTO', 2, exempt('a redirect from a legacy id to its holder; no name input, no membership change')],
-  ['src/canonical-person-membership.js', 'person_record', 'UPDATE', 2, covered(W)],
-  ['src/canonical-person-membership.js', 'person_merge', 'INSERT INTO', 2, exempt(NO_NAME)],
-  ['src/canonical-person-membership.js', 'person_merge', 'UPDATE', 1, exempt(NO_NAME)],
-  ['src/canonical-person-membership.js', 'person_merge_member', 'INSERT INTO', 2, exempt(NO_NAME)],
+  ['src/canonical-person-membership.js', 'person_record', 'UPDATE', 3, covered(W)], // S6b-1: the id-restoring revert (revertMerge) moves records back and rewrites every involved unit in the same batch (tests/canonical-person-owner-merge.mjs: units equal the unit rebuilt from authority after the undo)
+  ['src/canonical-person-membership.js', 'person_merge', 'INSERT INTO', 3, exempt(NO_NAME)],
+  ['src/canonical-person-membership.js', 'person_merge', 'UPDATE', 2, exempt(NO_NAME)],
+  ['src/canonical-person-membership.js', 'person_merge_member', 'INSERT INTO', 3, exempt(NO_NAME)],
   ['src/canonical-person-membership.js', 'person_redirect', 'INSERT INTO', 1, exempt(NO_NAME)],
-  ['src/canonical-person-membership.js', 'person_redirect', 'UPDATE', 1, exempt(NO_NAME)],
+  ['src/canonical-person-membership.js', 'person_redirect', 'UPDATE', 2, exempt(NO_NAME)],
+  ['src/canonical-person-membership.js', 'person_redirect', 'DELETE FROM', 1, exempt(NO_NAME)],
   ['src/canonical-person-state.js', 'person_dimension', 'INSERT INTO', 2, covered(W)],
   ['src/canonical-person-state.js', 'person_dimension', 'DELETE FROM', 1, exempt("deletes only dimensions other than 'localization' (identity); the name inputs are the localization row, the source rows and the name aliases")],
   ['src/canonical-person-state.js', 'person_alias', 'INSERT INTO', 2, covered(W)],
@@ -115,7 +116,7 @@ for (const [producerName, callers] of Object.entries(PRODUCER_CALLERS)) {
 const ALL = [...INVENTORY, ...DYNAMIC_INVENTORY];
 assert.deepEqual(ALL.filter(entry => entry[4].disposition === 'exempt' && entry[0].startsWith('src/')).map(entry => entry[0] + ' ' + entry[1] + ' ' + entry[2]).sort(), [
   'src/canonical-person-membership.js person_merge INSERT INTO', 'src/canonical-person-membership.js person_merge UPDATE', 'src/canonical-person-membership.js person_merge_member INSERT INTO',
-  'src/canonical-person-membership.js person_redirect INSERT INTO', 'src/canonical-person-membership.js person_redirect UPDATE', 'src/canonical-person-shadow.js person_redirect INSERT INTO',
+  'src/canonical-person-membership.js person_redirect DELETE FROM', 'src/canonical-person-membership.js person_redirect INSERT INTO', 'src/canonical-person-membership.js person_redirect UPDATE', 'src/canonical-person-shadow.js person_redirect INSERT INTO',
   'src/canonical-person-state.js person_dimension DELETE FROM', 'src/person-dictionary-demotion.js person_alias INSERT INTO', 'src/person-dictionary-demotion.js person_alias UPDATE',
 ]);
 // The seam alone writes the derived tables (S3's reconciler will go through it or its builder), and the index keeps its inert, marker-free writer contract.
