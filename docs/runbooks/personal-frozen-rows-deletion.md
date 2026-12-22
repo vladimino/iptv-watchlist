@@ -47,12 +47,15 @@ Do not run these after the deletion, or first make them refuse. The GO must name
 
 | Script | Lost input | Result without it |
 | --- | --- | --- |
-| `view-index-d1-export.mjs` | `ratings_view` | exports every film as unrated, no error |
-| `view-index-membership-parity.mjs`, `letterboxd-claim-cohort-preflight.mjs` | `ratings_view` | compares or captures an empty view |
-| `letterboxd-inferred-pair-repair.mjs`, `letterboxd-claim-historical-production.mjs` | `ratings_view` | the before/after view comparison is empty on both sides and proves nothing |
+| `view-index-d1-export.mjs`, and every script that takes its output through `--view-index-d1` | `ratings_view` | exports every film as unrated, no error; the consumers accept that file |
+| `view-index-membership-parity.mjs` | `ratings_view` | compares against an empty view |
+| `letterboxd-claim-cohort-preflight-production.mjs` (module `letterboxd-claim-cohort-preflight.mjs`) | `ratings_view` | its private snapshot has no view rows, so the alias conflict refusals cannot fire and a pair can be reported eligible that is refused today |
+| `local-d1.mjs` with a `d1Sql` export taken after the deletion | `ratings_view` | refuses the export: it requires view rows |
+| `letterboxd-claim-historical-production.mjs` | `ratings_view` | the before/after view comparison is empty on both sides and proves nothing |
+| `letterboxd-inferred-pair-repair.mjs` | `ratings_view` | none in practice: its write is already refused since the Stage A flip |
 | `letterboxd-check-legacy-report.mjs` | `diary-identity.json` | no source document left to export for it |
-| `letterboxd-admission-cutover-production.mjs` | `diary-identity.json`, manifest | the Diary queue pin is null |
-| `personal-baseline-*`, `personal-diary-*`, `personal-control-*`, `personal-stage-a-*` (freeze, package, import, catch-up, flip) | diary, queue and control documents | a freeze can record documents as absent; the import and flip steps already refuse because the stages are open |
+| `letterboxd-admission-cutover-production.mjs` | `diary-identity.json`, manifest | an absent queue counts as empty, so the `diary_link_intents` and `diary_reservations` blockers clear silently |
+| `personal-baseline-*`, `personal-diary-*`, `personal-control-*`, `personal-stage-a-*` (freeze, package, import, catch-up, flip) | diary, queue and control documents | the baseline freeze can record a document as absent; the other steps already refuse or do nothing because the stages are open |
 | `snapshot-store.mjs` readers of R2 `diary/history.json` | the R2 copy | no history in a new snapshot |
 
 `ratings-domain-production.mjs` (`run.json`) and `letterboxd-claim-producer-status.mjs` (`diary-identity.json`) read through `src/ratings-d1.js`, which after the flips uses the stage route or refuses and does not read these rows, so they lose nothing. The removal queue fetch of the Events history import already refuses once Stage B is flipped, so it loses nothing; confirm that no open legacy-link obligation needs the queue as evidence.
@@ -74,8 +77,8 @@ Never in scope: `letterboxd/ratings/raw/*`, `letterboxd/imports/*/raw/*`, `lette
 
 1. Preflight (read only): preconditions, the deployed Worker version, inventory, digests, R2 size and ETag per key. Any drift stops the run and needs a new GO. The deployed version must be built from commit `4febb5e` or a descendant (the final Personal retirement); after deletion, never roll back below that code.
 2. Before-image: export the exact D1 rows (all columns) and the six R2 objects with their HTTP and custom metadata to a private location outside the repository. Verify that the export reproduces the pinned digests and ETags. Record the D1 Time Travel bookmark.
-3. Capture the readback baseline: row count and SHA-256 of `JSON.stringify` of `SELECT key,part,etag FROM ratings_document WHERE key IN ('letterboxd/facts/links.json','letterboxd/facts/scans/watchlist.json') OR key GLOB 'letterboxd/facts/films/*' ORDER BY key,part`, `personal_fact` count, the markers, and the responses for a named sample (one Film page with rating history, Finds, the footer counts).
-4. D1: send the five statements below as **one** request through `createD1Adapter(...).executeRendered` (`scripts/d1-adapter.mjs`; REST `/query`, `{batch}`, writes are never retried). Do not use `wrangler d1 execute --remote --file`: it goes through the D1 import path, and wrangler warns that the database cannot serve queries while it runs. Rollback of this request shape was [observed on a real scratch D1](../evidence/d1-migration/air-603-d1-rest-batch-atomicity-scratch-2026-11-27.md), and the exact statements were [rehearsed on local workerd D1](../evidence/d1-migration/air-996-personal-frozen-rows-inventory-2026-12-22.md#guard-rehearsal). Neither covers a lost connection, so step 6 applies. A failed guard is a `CHECK` violation that aborts the whole batch. Expected changes: 10 documents, 4547 view rows.
+3. Capture the readback baseline: row count and SHA-256 of `JSON.stringify` of `SELECT key,part,etag FROM ratings_document WHERE key IN ('letterboxd/facts/links.json','letterboxd/facts/scans/watchlist.json') OR key GLOB 'letterboxd/facts/films/*' ORDER BY key,part`, `personal_fact` count, the markers, the count and SHA-256 of the sorted `key,size,etag` listing of R2 `letterboxd/facts/films/*`, and the responses for a named sample (one Film page with rating history, Finds, the footer counts).
+4. D1: read the database name and UUID back through the adapter and stop unless they are the pinned `iptv` values of `scripts/published-epg-production.mjs`. Split the block below with `splitStatements` (`scripts/local-d1.mjs`) and stop unless it yields exactly five statements; never split on `;` by hand. Send them as **one** request through `createD1Adapter(...).executeRendered` (`scripts/d1-adapter.mjs`; REST `/query`, `{batch}`, writes are never retried). Do not use `wrangler d1 execute --remote --file`: it goes through the D1 import path, and wrangler warns that the database cannot serve queries while it runs. Rollback of this request shape was [observed on a real scratch D1](../evidence/d1-migration/air-603-d1-rest-batch-atomicity-scratch-2026-11-27.md), and the exact statements were [rehearsed on local workerd D1](../evidence/d1-migration/air-996-personal-frozen-rows-inventory-2026-12-22.md#guard-rehearsal). Neither covers a lost connection, so step 6 applies. A failed guard is a `CHECK` violation that aborts the whole batch. `executeRendered` proves that every statement succeeded but returns no change counts: the guards prove the counts before the deletes (10 documents, 4547 view rows) and step 7 proves absence.
 
 ```sql
 -- 1. stage markers and Ratings authority
@@ -106,7 +109,7 @@ INSERT INTO film_person_cas (id,ok) VALUES (1, CASE WHEN (SELECT COUNT(*) FROM r
    ('letterboxd/ratings/orchestration.json',0,'cd298833b915a2e9b0f4b65da95fd1c6534f47a65801e9665c282d27c659e16f'),
    ('letterboxd/ratings/run.json',0,'12a96c7254c2951941ef3d32432024dac26070c963cda2f9f0845da1c68355bd')))=10 THEN 1 ELSE 0 END)
  ON CONFLICT(id) DO UPDATE SET ok=excluded.ok;
--- 3. the view: count and aggregates (not a content digest; offsetting edits pass, so preflight checks the full digest).
+-- 3. the view: count and aggregates (not a content digest, offsetting edits pass, so preflight checks the full digest).
 --    actual_rating is REAL: keep its expected value with a decimal point.
 INSERT INTO film_person_cas (id,ok) VALUES (1, CASE WHEN (SELECT json_array(COUNT(*),MAX(updated_at),SUM(length(alias_id)),SUM(length(fact_key)),
   SUM(COALESCE(watched,-1)),SUM(COALESCE(watchlist,-1)),SUM(COALESCE(actual_rating,-1)),SUM(rating_known))
