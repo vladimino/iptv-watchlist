@@ -426,7 +426,7 @@ const bundle=fs.readFileSync('build.mjs','utf8');
 const importsOf=name=>[...fs.readFileSync('src/'+name,'utf8').matchAll(/^\s*(?:import|export)\s+[^;]*?from\s+'(\.\/[^']+)'/gm)].map(match=>match[1].replace('./',''));
 const workerModules=fs.readdirSync('src').filter(name=>name.endsWith('.js')&&name!=='canonical-person-store.js'&&name!=='canonical-person-membership.js'&&name!=='canonical-person-owner-registration.js'&&name!=='canonical-person-owner-commands.js'&&name!=='canonical-person-owner-preview.js'&&name!=='canonical-person-owner-merge.js'&&name!=='canonical-person-reader.js');
 assert.equal(bundle.includes('src/canonical-person-store.js'),false,'the store is not bundled into the Worker');
-// AIR-1013 (ADR 0274): the store still stays out. The same-film name link takes its one shadow-evidence writer from a module of its own and, to join two Persons, `mergePersons` from the membership writers. Both imports are
+// AIR-1013 (ADR 0276): the store still stays out. The same-film name link takes its one shadow-evidence writer from a module of its own and, to join two Persons, `mergePersons` from the membership writers. Both imports are
 // pinned: no other ordinary module reaches either writer, and the link writes only in canonical Person mode (tests/canonical-person-name-link.mjs).
 const NAME_LINK='canonical-person-name-link.js',EVIDENCE='canonical-person-evidence-writer.js';
 const namesImported=(name,target)=>[...fs.readFileSync('src/'+name,'utf8').matchAll(/^\s*(?:import|export)\s*\{([^}]*)\}\s*from\s+'\.\/([^']+)'/gm)].filter(match=>match[2]===target).flatMap(match=>match[1].split(',').map(item=>item.trim()));

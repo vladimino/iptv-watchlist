@@ -1,4 +1,4 @@
-# ADR 0274: One Film's Letterboxd credit and TMDB `original_name` in the same role link the two source Persons of one human
+# ADR 0276: One Film's Letterboxd credit and TMDB `original_name` in the same role link the two source Persons of one human
 
 **Status:** Proposed  
 **Original decision date:** unknown (awaiting the Product Owner's decision on this record)  

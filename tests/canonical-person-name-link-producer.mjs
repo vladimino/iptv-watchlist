@@ -1,4 +1,4 @@
-// AIR-1013 (ADR 0274): the name link inside the C1 credits step, on the real migrated schema and the real producer. Injected responses and synthetic ids only; no network, nothing applied anywhere.
+// AIR-1013 (ADR 0276): the name link inside the C1 credits step, on the real migrated schema and the real producer. Injected responses and synthetic ids only; no network, nothing applied anywhere.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';

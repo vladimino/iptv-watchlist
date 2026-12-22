@@ -1,4 +1,4 @@
-// AIR-1013 / ADR 0274. Pure matcher of one Film's credits: which Letterboxd person and which TMDB person the two sources name identically, on the same Film, in the same role. No I/O, no clock, no writes.
+// AIR-1013 / ADR 0276. Pure matcher of one Film's credits: which Letterboxd person and which TMDB person the two sources name identically, on the same Film, in the same role. No I/O, no clock, no writes.
 // The Letterboxd credit name is compared with the TMDB `original_name` only (never the localized `name`), folded by `personFold`. A name proves a pair only when exactly one person of each side carries it in that
 // role, counted over the whole response (a Letterboxd credit without a slug counts too: it could be the same name). One Letterboxd slug and one TMDB id must correspond one to one across both roles.
 import {personFold} from './canonical-person.js';

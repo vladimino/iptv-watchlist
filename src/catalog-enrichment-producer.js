@@ -140,7 +140,7 @@ const lockGuard=filmId=>({sql:"NOT EXISTS (SELECT 1 FROM film_dimension WHERE fi
 // group of a Film (core, a localization row, each Person, each credits chunk): a Film spans as many steps and instances as it needs, progress is durable per unit, and nothing here caps credits or Films.
 // `sources` (optional): the three fetchers, defaulting to the real ones (a test seam; the shared Russian-first observation of ADR 0224 is produced by `fetchTmdb` and `fetchLetterboxd`).
 const REAL_SOURCES=Object.freeze({fetchLetterboxd,fetchTmdb,fetchWikidata});
-// AIR-1013 (ADR 0274): the pairs one Film step writes at most. A written pair is one evidence batch and one merge (about 90 D1 statements); the rest are returned as deferred, keep the Film due and are written by its next steps.
+// AIR-1013 (ADR 0276): the pairs one Film step writes at most. A written pair is one evidence batch and one merge (about 90 D1 statements); the rest are returned as deferred, keep the Film due and are written by its next steps.
 export const NAME_LINK_LIMIT=5;
 // `universal` (AIR-811): the universal lifecycle is on, so the producer reads NO membership (the cohort is only the historical index key, live for new rows) and the deferred language upgrade is published under the universal
 // predicate. `parts` (an ADDRESSED pick) restricts the units this step may run to those parts; every other due row stays due for the ordinary service. Anchor planning always runs.
@@ -290,7 +290,7 @@ export async function processFilm(env,{filmId,leaseId,generation,now,tools,fetch
   }
  }
  report.gapSettled=gapSettled;
- // AIR-1013 (ADR 0274): under Letterboxd credits on a Film with a trusted TMDB id the same step links the two sources' Persons, and needs BOTH complete lists. Unwritten credits are still completed from D1 alone;
+ // AIR-1013 (ADR 0276): under Letterboxd credits on a Film with a trusted TMDB id the same step links the two sources' Persons, and needs BOTH complete lists. Unwritten credits are still completed from D1 alone;
  // once the link of a plan is pending (`nameLink` of the Film row) its credits are all stored, and its rows are fetched again.
  let linking=false;
  // The link state of the Film, `{key, failures, transportStreak, pendingSince}` under `nameLink` of the Film row while the link is pending: one owner, so no other path that rewrites a credits row can reset or hide it.
@@ -684,7 +684,7 @@ export async function processFilm(env,{filmId,leaseId,generation,now,tools,fetch
     }
     report.creditsComplete=allDone&&Plan.creditsComplete(chunks,have);
     if(expected.gaps.length)report.gaps.push(...expected.gaps.map(item=>item.gap));
-    // ---- AIR-1013 (ADR 0274): the Letterboxd and TMDB Persons of this Film, linked once every expected credit is stored ----
+    // ---- AIR-1013 (ADR 0276): the Letterboxd and TMDB Persons of this Film, linked once every expected credit is stored ----
     if(linkRow&&report.creditsComplete){
      // the Film row is re-read: other writes of this step have gone to it
      const saveLink=async state=>{

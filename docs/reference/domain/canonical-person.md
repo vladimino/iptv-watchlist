@@ -281,7 +281,7 @@ Both are **fill-only**: an alias is added only when the record holds no alias of
 
 ## Linking the Letterboxd and TMDB records of one human (AIR-1013)
 
-The rule and its limits are [ADR 0274](../../adr/0274-same-film-original-name-links-letterboxd-and-tmdb-person.md) (Proposed): on one Film with a trusted TMDB movie, in the same role, the Letterboxd credit name equals the TMDB `original_name`, one person on each side.
+The rule and its limits are [ADR 0276](../../adr/0276-same-film-original-name-links-letterboxd-and-tmdb-person.md) (Proposed): on one Film with a trusted TMDB movie, in the same role, the Letterboxd credit name equals the TMDB `original_name`, one person on each side.
 
 | Part | Module |
 | --- | --- |

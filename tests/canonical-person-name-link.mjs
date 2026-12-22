@@ -1,4 +1,4 @@
-// AIR-1013 (ADR 0274): one human who exists as a Letterboxd and a TMDB Person is joined from the evidence of one Film (the Letterboxd credit and the TMDB response's `original_name`, same role, one candidate a side).
+// AIR-1013 (ADR 0276): one human who exists as a Letterboxd and a TMDB Person is joined from the evidence of one Film (the Letterboxd credit and the TMDB response's `original_name`, same role, one candidate a side).
 // Offline: the real migration chain and the real writers (mutatePerson, mutateFilm, the membership writers, the linker), modelled on TMDB movie 31017. No Cloudflare, TMDB, model or production.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -290,4 +290,4 @@ const pairWorld = async () => { const file = world(); await addPerson(file, TA, 
   assert.notEqual(holder(file, TA), holder(file, LA));
 }
 
-console.log('canonical person name link (AIR-1013, ADR 0274): matcher, both admission orders, guards, replay, split not redone, retry');
+console.log('canonical person name link (AIR-1013, ADR 0276): matcher, both admission orders, guards, replay, split not redone, retry');

@@ -100,7 +100,7 @@ const bypass = (copy, tables, body) => { const triggers = sql(copy, `SELECT name
   // the shadow-only writers (no legacy projection) are reachable in the Worker only through the O4 lane
   const writerNames = /\b(writeRecordEvidence|mergePersons|splitPerson|rejectKeyRow|reverseKeyRowRejection)\b/;
   const direct = srcFiles.filter(name => !['canonical-person-store.js', 'canonical-person-evidence-writer.js', 'canonical-person-membership.js'].includes(name) && /^import[^;]*from\s+['"]\.\/canonical-person-(store|evidence-writer|membership)\.js['"]/m.test(text(name)) && [...text(name).matchAll(/^import\s*\{([^}]*)\}\s*from\s+['"]\.\/canonical-person-(?:store|evidence-writer|membership)\.js['"]/gm)].some(match => writerNames.test(match[1])));
-  // ADR 0274 (AIR-1013) is the second direct caller: the name link's rollback contract is that it changes membership only (no legacy row), so a return to legacy authority shows the two source Persons as before the link.
+  // ADR 0276 (AIR-1013) is the second direct caller: the name link's rollback contract is that it changes membership only (no legacy row), so a return to legacy authority shows the two source Persons as before the link.
   assert.deepEqual(direct, ['canonical-person-name-link.js', 'canonical-person-owner-commands.js']);
   // The C1 credits step is the name link's runtime caller (the linker itself writes only in canonical mode), so the walk stops there as it does at the Person lane.
   const reached = new Set(), queue = [...direct];

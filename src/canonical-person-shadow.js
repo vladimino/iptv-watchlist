@@ -207,12 +207,12 @@ export function admissionFenceStatements(sql,nb){
  if(nb.nativeIds.length)out.push(assertion(sql,'(SELECT COUNT(*) FROM person_record WHERE record_id IN (SELECT value FROM json_each(?)))=?',[JSON.stringify(nb.nativeIds),nb.nativeCount]));
  return out;
 }
-// ADR 0274: the trusted `tmdb_person` values a Person asserts other than `value`; a Person that asserts another id never takes a TMDB record through a claim.
+// ADR 0276: the trusted `tmdb_person` values a Person asserts other than `value`; a Person that asserts another id never takes a TMDB record through a claim.
 const OTHER_TMDB_ASSERTION="EXISTS (SELECT 1 FROM person_record_external_id e WHERE e.record_id IN (SELECT record_id FROM person_record WHERE person_id=?) AND e.scheme='tmdb_person' AND e.trusted=1 AND e.conflicting=0 AND e.value<>?)";
 export async function planRecord(db,recordId,incoming=[]){
  // ONE read for the record's own membership and its native sibling's (a role sibling of one native identity is one holder): a new record costs one read, not two.
  const sibling=nativeSiblingOf(recordId);
- // ADR 0274: a new TMDB record also asks, in the same read, whether a bridge assertion already claims its native key (the Letterboxd Person of one human, linked before this TMDB record existed).
+ // ADR 0276: a new TMDB record also asks, in the same read, whether a bridge assertion already claims its native key (the Letterboxd Person of one human, linked before this TMDB record existed).
  const native=recordSourceOf(recordId)==='tmdb'?nativeKeyOf(recordId):null;
  const rows=await many(db,'SELECT record_id,person_id FROM person_record WHERE record_id IN ('+(sibling?'?,?':'?')+')'+(native?" UNION ALL SELECT '#claim',person_id FROM person_key_claim WHERE scheme=? AND value=?":''),[recordId,...(sibling?[sibling]:[]),...(native?[native.scheme,native.value]:[])]);
  const own=rows.find(row=>row.record_id===recordId);
