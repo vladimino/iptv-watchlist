@@ -157,4 +157,48 @@ for(const [label,sql,code] of [
  assert.match(body,/!response\.ok\|\|!data\|\|typeof data\.watched!=='boolean'\)throw new Error\(/,'a refusal throws instead of returning');
  assert.match(body,/film_not_in_catalog'\?[^:]+:'Не удалось сохранить, попробуй ещё раз'/,'an unavailable answer (503) is the generic retry error, never the missing-film message');
 }
+// 6. AIR-865: the per-Film admission check is one keyed statement. Its shape, its plan and the rows it returns do not depend on the
+// unrelated catalog; an unrelated broken row is not read; identity conflicts, aliases and a catalog replaced mid-read behave as before.
+{
+ const run=async(unrelated,tmdbId='10')=>{
+  seedBucket();const db=d1World();
+  for(let n=0;n<unrelated;n++)admit(db,film(1000+n));
+  const seen=[];
+  const spy={...db,prepare(sql){const statement=db.prepare(sql);return {...statement,bind(...params){const bound=statement.bind(...params);seen.push({sql,params});
+   return /FROM discovery_admission WHERE state='current'/.test(sql)?{...bound,all:async()=>{const out=await bound.all();seen.at(-1).rows=out.results.length;return out;}}:bound;},
+   first:(...a)=>{seen.push({sql,params:[]});return statement.first(...a);},all:(...a)=>{seen.push({sql,params:[]});return statement.all(...a);}};}};
+  const answer=await post({DB:spy,BUCKET:bucket},{tmdbId,watched:true});
+  return {answer,db,seen,catalog:seen.filter(item=>/payload_json/.test(item.sql)&&/discovery_admission/.test(item.sql))};
+ };
+ const small=await run(0),large=await run(400);
+ for(const world of [small,large]){
+  assert.deepEqual([world.answer.status,world.answer.body],[200,{outcome:'saved',watched:true}]);
+  assert.equal(world.catalog.length,1,'one admission payload statement');
+  assert.equal(world.catalog[0].rows,1,'it returns the one requested Film');
+  assert.match(world.catalog[0].sql,/tmdb_id IN \(SELECT value FROM json_each\(\?\)\)/);
+  assert.deepEqual(world.catalog[0].params,['["10"]','["10"]']);
+ }
+ assert.deepEqual(large.seen.map(item=>item.sql),small.seen.map(item=>item.sql),'statement count and shape are the same for 4 and 404 admissions');
+ const plan=large.db.sql('EXPLAIN QUERY PLAN '+large.catalog[0].sql.replace(/\?/g,"'[\"10\"]'"));
+ assert.match(JSON.stringify(plan),/discovery_admission_identity \(media_kind=\? AND tmdb_id=\?\)/);
+ assert.doesNotMatch(JSON.stringify(plan),/SCAN discovery_admission/);
+
+ const marked=async(db,tmdbId)=>{puts=[];return post({DB:db,BUCKET:bucket},{tmdbId,watched:true});};
+ {seedBucket();const db=d1World();
+  // An unrelated unreadable record is outside this Film's read.
+  db.sql("UPDATE discovery_admission SET payload_json='{' WHERE film_id='tmdb_11'");
+  assert.equal((await marked(db,'10')).status,200,'unrelated broken row');
+  refusedWithoutWrite(await marked(db,'11'),503,'discovery_unavailable','the requested Film itself is unreadable');}
+ {seedBucket();const db=d1World();
+  db.sql("UPDATE discovery_admission SET canonical_identity='tmdb:999' WHERE film_id='tmdb_10'");
+  refusedWithoutWrite(await marked(db,'10'),503,'discovery_unavailable','row and payload identity conflict');}
+ {seedBucket();const db=d1World();admit(db,film(20,{canonicalIdentity:'observation:x'}));
+  refusedWithoutWrite(await marked(db,'20'),409,'film_not_in_catalog','identity that is not tmdb:<id>');}
+ {seedBucket();const db=d1World();admit(db,film(21,{id:'alias-21'}));
+  assert.equal((await marked(db,'21')).status,200,'a verified record under an alias film id');}
+ // The catalog is replaced (transfer epoch moves) between the pin and the close of the keyed read: the stale pin is refused.
+ {seedBucket();const db=d1World();let moved=false;
+  const racing={...db,prepare(sql){if(!moved&&/payload_json/.test(sql)&&/discovery_admission/.test(sql)){moved=true;db.sql('UPDATE discovery_transfer SET batches=batches+1 WHERE id=1');}return db.prepare(sql);}};
+  refusedWithoutWrite(await marked(racing,'10'),503,'discovery_fence','catalog replaced mid-read');assert.ok(moved);}
+}
 console.log('Catalog watched: POST reads the pinned, authority-aware generation catalog (D1 without an R2 copy, R2 as before), agrees with GET, and fails closed with honest codes and no write');

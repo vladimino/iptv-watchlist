@@ -1083,7 +1083,9 @@ async function catalogWatchedRoute(request,env,url){
    opened=await DiscoveryAuthority.readAuthority(env);
    if(opened.ready&&opened.transfer==='loading'){const error=new Error('discovery_incomplete');error.code='discovery_incomplete';throw error;}
   }
-  catalog=await catalogGenerationCopy(env,publication,runId,'discovered-films.json');
+  // AIR-865: one Film, so one keyed read. `onlyTmdbIds` narrows the same pinned `routeRead` statement to this TMDB id through the
+  // (media_kind, tmdb_id) index: the pin, the programme match, the closing fence and the row identity check are the whole-catalog ones.
+  catalog=await catalogGenerationCopy(env,publication,runId,'discovered-films.json',{onlyTmdbIds:[body.tmdbId]});
  }
  catch(error){return unavailable(['discovery_fence','discovery_incomplete','discovery_unavailable','discovery_not_authoritative'].includes(error?.code)?error.code:'catalog_read_failed');}
  if(!catalog||typeof catalog!=='object'||Array.isArray(catalog))return unavailable('catalog_generation_unavailable','The catalog copy of the published generation is not in place');
