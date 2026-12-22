@@ -632,8 +632,9 @@ function openFilm(id){
  filmReturnId=filmId;
  if(filmIdFromLocation()===filmId){applyFilmScreen(filmId);return;}
  const fromHome=onHomeScreen(),target=homeTarget();
- applyPersonScreen(null);
+ // The entry is pushed first: the browser stores the scroll of the entry it leaves, and closing the Person screen resets it.
  window.history.pushState({iptvFilm:filmId,iptvHome:fromHome?target:null},'',ReturnHome.withReturn(filmHref(filmId),target));
+ applyPersonScreen(null);
  applyFilmScreen(filmId);
 }
 function plainFilmActivation(event){

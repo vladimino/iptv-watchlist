@@ -391,6 +391,9 @@ export const FILES={
  "person-catalog-shell.mjs": {
   "suite": "core"
  },
+ "person-page.mjs": {
+  "suite": "core"
+ },
  "prediction-alias-bridge-cohort.mjs": {
   "suite": "core"
  },

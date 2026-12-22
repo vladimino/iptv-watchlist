@@ -380,7 +380,7 @@ The matching detail-route contract (S6, [AIR-879](https://trello.com/c/fq8OS7A9)
 
 ## Person catalog reads (Accepted target, AIR-1001)
 
-[ADR 0271](../../adr/0271-person-catalog-public-read-contract-and-person-pages.md) is **Accepted**; the `/api/catalog/person*` routes do not exist. The credits extension of the existing film-id route is implemented ([Film detail credits](#film-detail-credits-air-997)). Of the pages, only the inert [shell](#person-screens-shell) exists. All are Access-protected GET/HEAD with no writes and no provider call ([read side effects](read-side-effects.md)).
+[ADR 0271](../../adr/0271-person-catalog-public-read-contract-and-person-pages.md) is **Accepted**; the `/api/catalog/person*` routes do not exist. The credits extension of the existing film-id route is implemented ([Film detail credits](#film-detail-credits-air-997)). Of the pages, the [shell](#person-screens-shell) and the [Person page](#person-page) exist. All are Access-protected GET/HEAD with no writes and no provider call ([read side effects](read-side-effects.md)).
 
 | Route | Query | Answer |
 | --- | --- | --- |
@@ -469,4 +469,19 @@ The Film detail `sections.credits` shape is delivered and specified under [Film 
 
 ### Person screens shell
 
-`GET`/`HEAD /people` and `/person/<segment>` serve the programme document (200; `src/person-document-route.js` owns the Person document status and redirect). No navigation entry and no existing name link points at them, and both screens say the section is unavailable. `public/person-card.js` is the shared card and portrait renderer: a fixed 2:3 box with «Нет фото» for a missing, loading, broken or unusable portrait; a link carries `data-person-link`. `public/person-catalog.js` and `public/person-page.js` expose `show(root, context)` and `hide()`, called by the route hook of `public/app.js`; the context is described in `person-catalog.js`. A page without a module keeps the static unavailable text.
+`GET`/`HEAD /people` and `/person/<segment>` serve the programme document (200; `src/person-document-route.js` owns the Person document status and redirect). No navigation entry and no existing name link points at them; `/people` says the section is unavailable, `/person/<id>` is the [Person page](#person-page). `public/person-card.js` is the shared card and portrait renderer: a fixed 2:3 box with «Нет фото» for a missing, loading, broken or unusable portrait; a link carries `data-person-link`. `public/person-catalog.js` and `public/person-page.js` expose `show(root, context)` and `hide()`, called by the route hook of `public/app.js`; the context is described in `person-catalog.js`. A page without a module keeps the static unavailable text.
+
+### Person page
+
+`public/person-page.js` ([AIR-999](https://trello.com/c/mrVBCvQD)) reads `GET /api/catalog/person/<id>` and `GET /api/catalog/person/<id>/filmography` in parallel; `<id>` is `encodeURIComponent` of the decoded id. Until those routes exist it shows «Персона временно недоступна».
+
+| Subject | Behaviour |
+| --- | --- |
+| Request | `role`, `status`, `watchlist=1`, `programme=1`, `order=old`, `cursor`. A default (`order=new`, no filter) and `limit` are not sent. The page URL uses the same names without `cursor`; a filter change replaces the entry |
+| Header | From the typed verdict only: `absent` and `invalid` say «Персона не найдена»; `unavailable`, a network fault and any body that is not `person-detail/1` (a plain 404 included) say «Персона временно недоступна» with a retry |
+| `redirected` | The address is replaced by the survivor's with the filters kept; later requests ask the survivor. A filmography that names another Person than the header reloads the page once, then is an error |
+| Pages | Merged by `filmId`, grouped by `year`; `next` is the only continuation and there is no cap. An empty page with `next` is not an empty result |
+| `person_cursor_stale`, `person_cursor_invalid` | On a continuation: the list restarts from its first page and says so |
+| Unknown facts | `null` counters, `unavailable` marks, ratings, predictions and `watchlist:null` read «нет данных». A coverage other than `complete` adds a note to the watched mark. `programme.state` other than `complete` on any loaded page shows one note above the list |
+| Prediction | The rule of the other film cards: `stale` keeps the number, drops the chance and says «ожидает пересчёта» |
+| Back and Forward | The last 20 visited Person addresses keep their loaded pages, scroll and focus in memory; a reload reads the first page of the same URL state |
