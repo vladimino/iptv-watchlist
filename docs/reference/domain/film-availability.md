@@ -92,3 +92,17 @@ The states, windows and effective end above do not change. The proposal changes 
 - **The 36-hour carry** ([ADR 0154](../../adr/0154-prediction-eligibility-independent-of-epg.md) decision 3). A pinned run with its completion certificate is used whatever its age. Without it, the priority of the last completed publication is honored: its rows are evaluated at the instant the next run was published over it, and no show breaks a tie, as in the queue document. The limit is 36 hours, inclusive.
 
 **Gap of the carry.** The certificate and its time exist for the pinned run only. For an earlier run the tables keep the publication time and the replay mark, which is written only for a certified run. The carry therefore uses the newest earlier **replayed** run and counts 36 hours from its **publication**. The queue document counts from its first rebuild on the completed run, which is later, so this carry can end earlier than today's and never later; a run that was completed but never replayed is not found. Exact parity needs a completion time kept per generation, which is a schema change with an owner-assigned number. Tests: `tests/film-prediction-availability-provider.mjs`.
+
+**Actual versus target: the Admin snapshot (E5e, prepared, not switched).** The Admin snapshot still loads the completed programme, with the shows Discovery assigned, and none of its consumers uses a show field. The later switch therefore stops reading those shows; it does not read them by Film ([ADR 0248](../../adr/0248-availability-is-the-published-generation-related-to-film-id-at-write-and-read-by-film-id.md) decision 14).
+
+| Reader | Show fields it uses | Outcome |
+| --- | --- | --- |
+| Admin snapshot (`adminD1Programme` in `src/admin/read.js`): overview, Film and Person records and queues, review overlay of `film-id`, health, limbo, identity work, archive preview and apply, title and name review | None. The records are built from identity, titles, people and metadata times | **Bridge.** Read the sealed document. No availability is claimed, so no state can be mistaken for "no shows" |
+| Shows on the Admin Film card (`src/admin/client.js`) | `shows` of one Film | The browser asks the shared Film page route `GET /api/catalog/film/<tmdb>`. It moves with that route, not with Admin |
+| Show count per channel (`GET /api/admin/channels`) | A count and the latest start per channel of the pinned run | Already a relational read of the rows, by channel. The by-film reader does not answer it. Unchanged |
+| Queue refresh of the policy-exclude command, `GET /api/admin/prediction-recovery` | The completed programme for the Predictions queue; the recovery answer carries no show field | The Predictions bridge (E5b); ends with the queue document |
+| Shows of an observation (Discovery recovery, identity groups) | Discovery slots of the observation | Evidence of a decision, not Film availability. Unchanged |
+| `authoritativeSnapshot` (`src/published-epg.js`) | None: it has no caller | Dead code, to be removed |
+| `GET /api/programme` and `GET /api/watchlist`, the publisher's own reads, `repairMirrors` | All | **Permanent** (decision 14) |
+
+After the switch the content digest in the Admin `pin` covers the published document only: a show assigned within one generation no longer makes an open page stale. A failed read of the assigned shows no longer closes Admin with a 503. Nothing else changes. Test: `tests/admin-availability-consumer.mjs`; [measured cost](../../evidence/availability-admin-consumer-air-857-2026-12-22.md).
