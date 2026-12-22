@@ -1127,6 +1127,9 @@ export const FILES={
  "catalog-enrichment-film-throw.mjs": {
   "suite": "core"
  },
+ "catalog-enrichment-person-admission-bound.mjs": {
+  "suite": "core"
+ },
  "worker-bundle-scope-names.mjs": {
   "suite": "core"
  },
