@@ -20,7 +20,7 @@ A mode refuses an argument it does not use (`argument_not_used_by_mode`). Absent
 
 ## What the planner does (read only)
 
-`planPersonSearchBackfillPage(db, {after, limit, withStatements})` examines at most `limit` Persons (default 20, maximum 50, a fixed 12 queries whatever the size) strictly after the cursor `after`, in `person.id` order. For each Person it rebuilds the expected unit from the **authority** (the S7 `person_record*` membership and name rows, never a legacy cache and never the stored index) and compares it as a whole with the stored term and sort rows:
+`planPersonSearchBackfillPage(db, {after, limit, withStatements})` examines at most `limit` Persons (default 20, maximum 50, a fixed 9 queries whatever the size) strictly after the cursor `after`, in `person.id` order. It reads no whole-table pins unless the caller asks (`globalPins`, for `aggregatePersonSearchParity`; the operator never does). For each Person it rebuilds the expected unit from the **authority** (the S7 `person_record*` membership and name rows, never a legacy cache and never the stored index) and compares it as a whole with the stored term and sort rows:
 
 | Verdict | Meaning | Planned action |
 | --- | --- | --- |
@@ -116,7 +116,7 @@ After that batch writers return to their previous path and the reader answers `p
 1. `{"mode":"status"}`. Expect `schemaState: "present"`, `marker: "closed"`, `authorityMode: "canonical"`; record `expect`.
 2. `{"mode":"dry_run","limit":50,"pages":20}`, then the same with `"after":"<next>"` until `reachedEnd: true`.
 
-Record the sums of `counts` (`examined`, `exact`, `missing`, `stale`, `extra`, `retired`, `unavailable`, `indexedPartial`, `missingRows`, `extraRows`, `overReferenceBatches`, `d1Queries`), `batches` and `unavailableByCode`. **Stop** on `unavailable > 0`, `overReferenceBatches > 0` not accepted by the owner, or a schema or authority refusal. `pinsStable: false` in a dry run is information: writers were active during the call, which step 4 does not tolerate.
+Record the sums of `counts` (`examined`, `exact`, `missing`, `stale`, `extra`, `retired`, `unavailable`, `indexedPartial`, `missingRows`, `extraRows`, `overReferenceBatches`, `d1Queries`), `batches` and `unavailableByCode`. **Stop** on `unavailable > 0`, `overReferenceBatches > 0` not accepted by the owner, or a schema or authority refusal. `pinsStable` is about the hard pins of step 4 during the call: `false` means one moved, so read `status` before going on. It does not report data writers; only the parity pass proves the data.
 
 ## Step 3: backfill apply (owner GO: run the backfill, per bounded campaign)
 
@@ -147,6 +147,7 @@ Then plan again.
 
 `{"mode":"parity","pages":20}` returns a `passId`; repeat `{"mode":"parity","passId":"<id>","pages":20}` until `complete: true`. Writers may keep running. The Worker holds the pass in a private R2 checkpoint, so a caller cannot skip a range or supply a count; concurrent calls of one pass cannot both advance it (`pass_changed_concurrently`).
 
+* A call settles (recomputes all fingerprints) at most twice; while writers keep moving ranges it answers `complete: false` and the next call continues. The Person count behind `minimumLimit` is read once, when the pass starts.
 * The Persons are cut into id ranges of at most `limit`. Before a range is read, its fingerprint is stored: Person count, record count, sum of the Person revisions and sum of the member records' revisions.
 * When no range is pending, all fingerprints are recomputed in one query. A range that moved is walked again and its counts are replaced. The pass is complete when none moved. `movedRanges` and `pendingRanges` show the progress.
 * A completed pass is checked again on every further call, so its answer is current at that call. A stored `complete` read any other way is historical.
@@ -169,10 +170,11 @@ Readback: `status` shows `marker: "open"`; `GET /api/admin/person-search?q=<a na
 
 | Quantity | Bound |
 | --- | --- |
-| Persons per page | 1 to 50 (default 50); other values are refused `invalid_limit`. `parity` also refuses a limit below one ten-thousandth of the Person count, rounded up (answered as `minimumLimit`), so a pass stays within the 2 MB bound value |
-| Queries per page | 12 in the planner, fixed (10 in a parity range walk, which reads no global pins, plus the range's ids and fingerprint); `apply` adds one per batch and 12 for the readback. A call is at most 20 pages (1 000 Persons) |
+| Persons per page | 1 to 50 (default 50); other values are refused `invalid_limit`. `parity` also refuses a limit below one ten-thousandth of the Person count at the start of the pass, rounded up (answered as `minimumLimit`), so a pass stays within the 2 MB bound value |
+| Queries per page | 9 in the planner, fixed (8 in a parity range walk, which does not read the marker, plus the range's ids and fingerprint); `apply` adds one per batch and 9 for the readback. A call is at most 20 pages (1 000 Persons) |
 | Settle | one query recomputes every range fingerprint (one bound JSON list; about 2 000 ranges at 100 000 Persons) and one query counts strays over both derived tables; their production duration is not measured (D1 limits a query to 30 s) |
-| Pin reads | `dry_run` and `apply` read the planner's pins twice per page, each a full count of `person`, `person_record` and the Person revisions. About 95 500 Persons were measured on 12 Dec 2026 ([evidence](../evidence/film-person/air-763-v1-live-pass-with-retention-2026-12-12.md)); re-read the count before estimating a campaign |
+| Rows read per call ([measurement](../evidence/d1-migration/person-search-page-cost-2026-12-22.md): local D1, 241 102 Persons, `limit` 50, 15 synthetic term rows each) | `dry_run` page 1 200; `apply` page 3 100 to 4 400; `parity` page about 1 500; all in proportion to the page. The call that starts a pass adds one Person count (243 000 in total). Real units hold more rows, so a real page costs more |
+| Whole-catalog reads | the settle plus the stray count: 5.3 million rows in that measurement, once when a pass completes, again on every later `parity` call of a completed pass and on each `open_marker` attempt (which also checks the structure in its batch). Do not repeat calls on a completed pass without need |
 | Rows read per page | at most 50 x (unit rows up to 7 681) term rows in the worst case; typical Persons hold tens of rows |
 | Statements per batch | at most 950, bytes at most 1 000 000 (project references); a larger unit is flagged `overReference` |
 | Provider | 100 bound parameters, 100 000 SQL bytes per statement, 2 000 000 bytes per string and row; one `db.batch()` is one query |
