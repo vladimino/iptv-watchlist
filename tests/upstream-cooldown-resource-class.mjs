@@ -41,6 +41,10 @@ assert.equal(U.classOfUrl(DIARY), 'letterboxd:diary');
 assert.equal(U.classOfUrl(DIARY2), 'letterboxd:diary');
 assert.equal(U.classOfUrl('https://www.letterboxd.com/demo-user/diary/'), 'letterboxd:diary');
 assert.equal(U.classOfUrl(WATCH), 'letterboxd:watchlist');
+// ADR 0275 decision 7: the profile feed is a Diary URL.
+assert.equal(U.classOfUrl('https://letterboxd.com/demo-user/rss/'), 'letterboxd:diary');
+assert.equal(U.classOfUrl('https://letterboxd.com/demo-user/rss'), 'letterboxd:diary');
+assert.equal(U.classOfUrl('https://letterboxd.com/film/rss/'), null);
 assert.equal(U.classOfUrl('https://letterboxd.com/demo-user/watchlist/page/3/'), 'letterboxd:watchlist');
 for (const general of [FILM, BOXD, 'https://letterboxd.com/demo-user/', 'https://letterboxd.com/demo-user/films/', 'https://letterboxd.com/film/diary/', 'https://letterboxd.com/cdn-cgi/challenge-platform/x', 'https://letterboxd.com/list/diary/', 'https://example.com/demo-user/diary/', 'https://api.themoviedb.org/3/x', 'http://letterboxd.com/demo-user/diary/', 'not a url', 'https://letterboxd.com/demo-user/diaryx/'])
   assert.equal(U.classOfUrl(general), null, general);

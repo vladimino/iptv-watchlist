@@ -12,6 +12,30 @@ const LetterboxdDiary=(()=>{
  const enabled=()=>true;
  const HEADERS={'User-Agent':'Mozilla/5.0 (compatible; WatchlistAirtime/1.0)','Accept':'text/html','Accept-Language':'en-US,en;q=0.9'};
  const pageUrl=(username,page)=>`https://letterboxd.com/${username}/diary/`+(page>1?`page/${page}/`:'');
+ const feedUrl=username=>`https://letterboxd.com/${username}/rss/`;
+ // ADR 0275 delivery step 1: one request for the profile feed before the Diary page, to learn how Letterboxd answers
+ // the Worker. It stores nothing and never changes the run: one sanitized `upstream_request` receipt per request. It
+ // goes through the same cooldown coordinator, so a plain challenge on it writes the Diary class row (decision 7).
+ async function probeFeed(coordinator,username,stamp){
+  let invoked=false,invokedAt=0,httpStatus=null,retryAfter=null,code='transport_error',items=null;
+  try{
+   const call=(...args)=>{invoked=true;invokedAt=Date.now();return fetch(...args);};
+   const response=await(coordinator?coordinator.guard(call):call)(feedUrl(username),{headers:{...HEADERS,Accept:'application/rss+xml'},redirect:'manual',signal:AbortSignal.timeout(10000)});
+   httpStatus=response.status;retryAfter=!!response.headers?.get?.('retry-after');
+   // The status and headers are recorded before any body access, so a failed body read cannot hide a challenge.
+   const early=coordinator?await coordinator.after('letterboxd',{status:httpStatus,headers:response.headers,html:''}):null;
+   // With the coordinator off the header alone still names the challenge.
+   if(early?.reason==='challenge'||(typeof UpstreamCooldown!=='undefined'&&typeof UpstreamCooldown.isChallenge==='function'&&UpstreamCooldown.isChallenge(httpStatus,response.headers,'')))code='status_challenge';
+   else if(httpStatus!==200)code='http_error';
+   else{
+    const body=await response.text();
+    const late=coordinator?await coordinator.after('letterboxd',{status:200,headers:response.headers,html:body}):null;
+    if(late?.reason==='challenge')code='challenge_200_body';
+    else{items=(body.match(/<item>/g)||[]).length;code=/<rss[\s>]/.test(body)?'feed_ok':'unrecognized_feed';}
+   }
+  }catch(e){code=e?.code==='upstream_cooldown'?'cooldown_skip':e?.name==='TimeoutError'||e?.name==='AbortError'?'timeout':'transport_error';}
+  try{console.log(JSON.stringify({event:'upstream_request',caller:'letterboxd-diary',endpoint:'diary_rss_probe',runId:stamp.runId,step:stamp.step,invoked,guard:invoked?null:'cooldown',httpStatus,retryAfter,code,items,latencyMs:invoked?Date.now()-invokedAt:null}));}catch{/* diagnostics never fail a run */}
+ }
  const attr=(tag,name)=>tag.match(new RegExp('\\s'+name+'=(["\'])(.*?)\\1','i'))?.[2]??null;
  const decode=text=>String(text).replaceAll('&quot;','"').replaceAll('&#34;','"').replaceAll('&amp;','&');
 
@@ -258,6 +282,7 @@ const LetterboxdDiary=(()=>{
     mark('diary_page_fetch','enter',{page});
     // AIR-604 (ADR 0211 decision 5): the shared Letterboxd cooldown. An enforced cooldown reads no page and reports the existing non-charging `rate_limited` outcome; `off` is today's request.
     const coordinator=typeof UpstreamCooldown==='undefined'?null:UpstreamCooldown.createCoordinator(env,{caller:'letterboxd-diary',traffic:false});
+    await probeFeed(coordinator,username,stamp);
     let response;const request=[pageUrl(username,page),{headers:HEADERS,redirect:'manual',signal:AbortSignal.timeout(15000)}];const probe=(...args)=>{invoked=true;invokedAt=Date.now();return fetch(...args);};try{response=await(coordinator?coordinator.guard(probe):probe)(...request);}catch(skip){if(skip?.code!=='upstream_cooldown')throw skip;response=null;blocked=skip;}
     if(response)seen(response);
     if(!response){mark('diary_page_fetch','exit',{page,status:'cooldown'});receipt('cooldown_skip');

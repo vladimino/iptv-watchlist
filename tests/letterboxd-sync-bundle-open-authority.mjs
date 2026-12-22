@@ -99,7 +99,7 @@ addFilm('WnpI', 'bad-day-2026', '1515392', 'Bad Day', 2026);
 list = ['WnpI'];
 assert.equal(rows("SELECT COUNT(*) AS n FROM film")[0].n, 0, 'precondition: the catalog holds no Film');
 const filmCount = () => rows('SELECT COUNT(*) AS n FROM film')[0].n;
-const sourceFetches = () => fetched.filter(u => !/watchlist|diary/.test(u)).length;
+const sourceFetches = () => fetched.filter(u => !/watchlist|diary|\/rss\//.test(u)).length;
 const receipts = () => rows("SELECT operation,state,COUNT(*) AS n FROM canonical_write_receipt GROUP BY operation,state ORDER BY operation");
 const ledger = () => rows("SELECT lid,state,attempts FROM watchlist_admission_pending ORDER BY lid");
 

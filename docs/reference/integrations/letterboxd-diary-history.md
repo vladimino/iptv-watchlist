@@ -6,6 +6,8 @@ The owner's public Letterboxd Diary is read into a viewing history. A row with a
 
 ## Source
 
+A run also probes the profile RSS feed before the page and stores nothing from it ([ADR 0275](../../adr/0275-letterboxd-diary-is-read-from-the-public-profile-rss-feed.md) step 1; [runbook](../../runbooks/letterboxd-sync.md)).
+
 - **Pages read.** Exactly one request per run: `https://letterboxd.com/<user>/diary/`, from the Worker, with the production headers. No `/diary/page/<n>/`, no retry, no redirect followed, no challenge handling. A stored `resumePage`, an HTML next link, a page of entirely new rows and a previous error do not select another URL.
 - **Row parsing.** A row is a `tr.diary-entry-row`:
   - **lid:** from the poster's `data-postered-identifier` JSON;
