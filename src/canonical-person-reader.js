@@ -22,7 +22,7 @@
 //
 // Canonical Films. The shadow credits are written against canonical film ids. The legacy Film merge moves only `film_person_credit`, so a shadow credit can still name a RETIRED Film. The reader never serves a
 // retired id as a second Film and never guesses its survivor's roles: a page that meets one fails closed with `person_filmography_noncanonical` (the invariant is coordinated with the Film merge and S4, not repaired on GET).
-import {database,failed,many,one,readAuthority} from './film-person-authority.js';
+import {database,failed,many,one,readAuthority,readBatch} from './film-person-authority.js';
 import {externalIdProjection,holderSql,nativeKeyOf,readPersonSchema,resolvePersonId,SCHEMES,validKey} from './canonical-person-key.js';
 import {declaredLanguage} from './localization-sources.js';
 import {decodeCursor,encodeCursor,effectivePortrait,mergeFilmIds,membershipDigest,nameFactOf,originalName,pageLimit,PAGE_MAX_LIMIT,preferredName,projectAliases,ROLES,topNameFact} from './domain/canonical-person-read-model.js';
@@ -116,7 +116,8 @@ async function portraitFacts(db, person) {
 
 // The Canonical Person: preferred name and status, aliases (original, accepted and unverified) for search, external ids, roles, redirects and the member records.
 // Every list is bounded and `partial` names the lists that were cut; `aliasCursor` continues the stored aliases (readPersonAliases).
-export async function readCanonicalPerson(env, id) {
+// `portraitOptional` (ADR 0271): a portrait table that cannot be read answers `portrait: null` (unknown, never `absent`) instead of failing the whole Person.
+export async function readCanonicalPerson(env, id, {portraitOptional = false} = {}) {
   const requested = idOf(id);
   const {authority} = await gate(env);
   const db = database(env);
@@ -132,6 +133,7 @@ export async function readCanonicalPerson(env, id) {
     one(db, "SELECT EXISTS (SELECT 1 FROM film_person_credit_record WHERE person_id=? AND role='director') AS present", [person]),
     one(db, "SELECT EXISTS (SELECT 1 FROM film_person_credit_record WHERE person_id=? AND role='actor') AS present", [person]),
   ]);
+  const portraits = await portraitFacts(db, person).catch(error => { if (portraitOptional) return null; throw error; });
   const recordPage = bound(located.recordIds, PERSON_RECORD_CAP), assertionPage = bound(assertions, PERSON_KEY_CAP), formerPage = bound(formerIds, PERSON_REDIRECT_CAP);
   const name = preferredName(facts, original);
   const roles = ROLES.filter(role => Number((role === 'director' ? hasDirector : hasActor)?.present) === 1);
@@ -149,7 +151,7 @@ export async function readCanonicalPerson(env, id) {
     roles,
     records: recordPage.rows.map(recordId => ({recordId, native: nativeKeyOf(recordId)})),
     formerIds: formerPage.rows.map(row => row.from_id),
-    portrait: effectivePortrait((await portraitFacts(db, person)).map(row => ({recordId: row.record_id, source: row.source, status: row.status, reference: row.reference, license: row.license, attribution: row.attribution, licenseUrl: row.license_url, observedAt: row.observed_at}))),
+    portrait: portraits === null ? null : effectivePortrait(portraits.map(row => ({recordId: row.record_id, source: row.source, status: row.status, reference: row.reference, license: row.license, attribution: row.attribution, licenseUrl: row.license_url, observedAt: row.observed_at}))),
     partial: {records: recordPage.truncated, externalIds: assertionPage.truncated || recordPage.truncated, aliases: firstAliases.more, formerIds: formerPage.truncated},
   };
 }
@@ -254,5 +256,60 @@ export async function readPersonFilmography(env, input = {}) {
   const last = films.length ? films[films.length - 1].filmId : null;
   const member = await membershipDigest(located.id, located.recordIds);
   return {found: true, requestedId: requested, id: located.id, redirected: located.redirected, authority, role, limit, films, complete: !hasMore, nextCursor: hasMore && last ? encodeCursor({kind: 'film', personId: requested, role, after: last, member}) : null};
+}
+
+// ADR 0271 decision 3: the same filmography in YEAR order (new to old, or old to new; an unknown year is last in both; ties by film id) with filters applied BEFORE the limit over the WHOLE filmography.
+// `filters` are {sql, params} predicates over the film id expression PERSON_FILM_ID_SQL (src/person-film-facts.js); `scope` is an opaque string naming the request (order and filters) the cursor is bound to.
+// One pass over this Person's credits (the covering index `(person_id, role, film_id)`), never over the catalog. The cursor is the existing one: bound to the Person that holds the id now, the role and the
+// membership digest, with `after` = [scope, year, film id]. The membership is read again in the batch of the page, so a page never mixes two memberships. A retired Film is refused as above; with a filter the
+// WHOLE filmography is probed, because the facts of a retired Film are stored on its survivor and the filter would silently drop it.
+export const PERSON_FILM_ID_SQL = 'f.id';
+const YEAR_FILMS_SQL = "SELECT f.id AS film_id,f.director,f.actor,m.year AS year,(SELECT r.to_film_id FROM film_redirect r WHERE r.from_id=f.id) AS retired_to FROM (SELECT film_id AS id,MAX(role='director') AS director,MAX(role='actor') AS actor FROM film_person_credit_record WHERE person_id=? GROUP BY film_id) f LEFT JOIN film_metadata m ON m.film_id=f.id";
+const RETIRED_CREDIT_SQL = 'SELECT c.film_id,r.to_film_id FROM film_person_credit_record c JOIN film_redirect r ON r.from_id=c.film_id WHERE c.person_id=? LIMIT 1';
+export function personFilmsByYearSql({role = null, order = 'new', filters = [], after = null, limit}) {
+  const where = [], params = [];
+  if (role) where.push('f.' + role + '=1');
+  for (const filter of filters) { where.push(filter.sql); params.push(...(filter.params || [])); }
+  if (after && after.year === null) { where.push('m.year IS NULL AND f.id>?'); params.push(after.filmId); }
+  else if (after) { where.push('(m.year' + (order === 'old' ? '>' : '<') + '? OR (m.year=? AND f.id>?) OR m.year IS NULL)'); params.push(after.year, after.year, after.filmId); }
+  return {sql: YEAR_FILMS_SQL + (where.length ? ' WHERE ' + where.join(' AND ') : '') + ' ORDER BY m.year IS NULL,m.year' + (order === 'old' ? '' : ' DESC') + ',f.id LIMIT ?', params: [...params, limit + 1]};
+}
+const yearAfter = (text, scope) => {
+  let value;
+  try { value = JSON.parse(text); } catch { return null; }
+  return Array.isArray(value) && value.length === 3 && value[0] === scope && (value[1] === null || Number.isSafeInteger(value[1])) && typeof value[2] === 'string' && value[2] ? {year: value[1], filmId: value[2]} : null;
+};
+export async function readPersonFilmsByYear(env, input = {}) {
+  const requested = idOf(input.personId);
+  const limit = pageLimit(input.limit);
+  const role = input.role ?? null, order = input.order ?? 'new', scope = input.scope ?? '', filters = input.filters ?? [];
+  if (limit === null || (role !== null && !ROLES.includes(role)) || !['new', 'old'].includes(order)) throw failed('person_read_invalid');
+  const {authority} = await gate(env);
+  const db = database(env);
+  const located = await locate(db, env, requested);
+  let after = null;
+  if (input.cursor !== undefined && input.cursor !== null) {
+    const cursor = decodeCursor(input.cursor);
+    after = cursor && cursor.kind === 'film' && cursor.role === role ? yearAfter(cursor.after, scope) : null;
+    if (!after) throw failed('person_cursor_invalid');
+    // A cursor of a Person that now resolves to this one (a merge) is stale; one of any other Person is not a cursor of this list.
+    if (cursor.personId !== located.id && (await resolvePersonId(env, idOf(cursor.personId))).id !== located.id) throw failed('person_cursor_invalid');
+    if (!located.found || cursor.personId !== located.id || cursor.member !== await membershipDigest(located.id, located.recordIds)) throw failed('person_cursor_stale');
+  }
+  if (!located.found) return {found: false, requestedId: requested, id: located.id, redirected: located.redirected, authority, films: [], nextCursor: null};
+  const query = personFilmsByYearSql({role, order, filters, after, limit});
+  const [rows, members, retired] = await readBatch(db, [
+    [query.sql, [located.id, ...query.params], 'many'],
+    ['SELECT record_id FROM person_record WHERE person_id=? ORDER BY record_id', [located.id], 'many'],
+    ...(filters.length ? [[RETIRED_CREDIT_SQL, [located.id], 'one']] : []),
+  ]);
+  const member = await membershipDigest(located.id, located.recordIds);
+  if (member !== await membershipDigest(located.id, members.map(row => row.record_id))) throw failed('person_moved');
+  const page = rows.slice(0, limit);
+  const gone = retired ?? page.filter(row => row.retired_to).map(row => ({film_id: row.film_id, to_film_id: row.retired_to}))[0];
+  if (gone) { const error = failed('person_filmography_noncanonical'); error.filmId = gone.film_id; error.redirectedTo = gone.to_film_id; throw error; }
+  const films = page.map(row => ({filmId: row.film_id, roles: ROLES.filter(name => Number(row[name]) === 1), year: row.year === null || row.year === undefined ? null : Number(row.year)}));
+  const last = films[films.length - 1];
+  return {found: true, requestedId: requested, id: located.id, redirected: located.redirected, authority, films, nextCursor: rows.length > limit ? encodeCursor({kind: 'film', personId: located.id, role, after: JSON.stringify([scope, last.year, last.filmId]), member}) : null};
 }
 export {PAGE_MAX_LIMIT as FILMOGRAPHY_MAX_LIMIT};
