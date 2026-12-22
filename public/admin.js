@@ -399,6 +399,17 @@ function adminFilmTechnical(record) {
   return `<details class="admin-technical"><summary>Технические сведения</summary><dl>${rows.join('')}</dl><h3>Внешние id</h3>${adminExternalIds(record, seen)}${adminFilmAliasFacts(record, seen)}<p>Происхождение локализации: ${adminSource(record.localization, seen)}. Происхождение идентичности: ${adminSource(record.identity, seen)}.</p></details>`;
 }
 
+// AIR-982 S6a: the owner editor of the canonical Person card. It is mounted only when the card rendered it; after an applied command the card is re-read from the server (never patched locally) and the result stays shown.
+let adminOwnerKept = null;
+function adminMountOwnerEditor(host, model) {
+  const slot = host.querySelector && host.querySelector('[data-owner-editor]');
+  const detail = model && model.detail;
+  if (!slot || !detail || !detail.person) return;
+  const initial = adminOwnerKept && adminOwnerKept.personId === detail.person.personId ? {phase: 'result', result: adminOwnerKept.result} : null;
+  adminOwnerKept = null;
+  adminPersonOwnerMount(host, detail.person, {initial, keep: result => { adminOwnerKept = {personId: detail.person.personId, result}; }, reload: () => adminRender()});
+}
+
 function adminDetailHost() {
   return document.querySelector('#admin-detail-body') || document.querySelector('#admin-detail');
 }
@@ -416,6 +427,7 @@ function adminDetail(view) {
   detail.hidden = false;
   if (view.personDetail) {
     host.innerHTML = adminPersonDetailPanel(adminLive.personFilms, adminLive.state || adminState());
+    adminMountOwnerEditor(host, adminLive.personFilms);
     adminPlaceCatalog();
     return;
   }

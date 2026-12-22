@@ -17,12 +17,15 @@ import {producerRequestId} from './canonical-producer-adapters.js';
 import {personNameOperation, personPortraitOperation, PERSON_ENRICHMENT_ORIGIN} from './person-enrichment-writer.js';
 
 // input: {sourceKey, decision}. -> {registered, already, decision, revision?}. Throws the typed refusal of the registration check, or `person_owner_registration_<reason>` when the owner-review writer refuses.
-export async function registerOwnerDecision(env, {sourceKey, decision} = {}) {
+// `createEntry` (AIR-982 S6a): the Admin editor decides about a canonical Person that may have no owner-review entry yet; the entry is then created empty in the same commit (the owner-review writer classifies its source key, a Person id,
+// as verified). Without it a missing entry is refused exactly as before.
+export async function registerOwnerDecision(env, {sourceKey, decision, createEntry = false} = {}) {
   if (typeof sourceKey !== 'string' || !sourceKey) throw failed('person_owner_decision_invalid');
   const snapshot = await readFenced(env);
   if (!snapshot.ok || snapshot.mode !== 'd1') throw failed(OWNER_UNAVAILABLE);
   if (snapshot.writes !== 'open') throw failed('person_owner_registration_writes_held');
-  const entry = snapshot.body.people[sourceKey];
+  const stored = snapshot.body.people[sourceKey];
+  const entry = stored === undefined && createEntry === true ? {} : stored;
   if (!entry || typeof entry !== 'object' || Array.isArray(entry)) throw failed('person_owner_decision_invalid');
   const checked = await validateOwnerRegistration(env, {decision, entry});
   if (checked.already) return {registered: false, already: true, decision: checked.decision};

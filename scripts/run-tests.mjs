@@ -102,6 +102,7 @@ export const WEIGHTS={
  'canonical-epg-producer-mutation.mjs':10,
  'canonical-producer-store-mutation.mjs':9,
  'migration-export.mjs':9,
+ 'person-owner-preview-mutation.mjs':7,
  'canonical-person-state-mutation.mjs':8,
  'canonical-receipted-writers.mjs':8,
  'discovery-admission-packed.mjs':8,

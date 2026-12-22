@@ -50,12 +50,15 @@ export function decisionOf(entry) {
   if (!entry || typeof entry !== 'object' || Array.isArray(entry) || !text(entry.id, 64) || !ACTIONS.has(entry.action) || !text(entry.at, 32)) throw failed(OWNER_UNAVAILABLE);
   // The decided Person and its revision are what the owner saw when deciding; they are the authorization of the operation, never refreshed by a caller.
   if (!isId(entry.personId) || !Number.isSafeInteger(entry.revision) || entry.revision < 0) throw failed(OWNER_UNAVAILABLE);
+  // AIR-982 S6a: the digest of the no-write preview the owner confirmed (src/canonical-person-owner-preview.js), carried by a decision that the Admin editor registered. Optional: older decisions have none.
+  if (entry.previewDigest !== undefined && !(typeof entry.previewDigest === 'string' && /^[0-9a-f]{64}$/.test(entry.previewDigest))) throw failed(OWNER_UNAVAILABLE);
+  const preview = entry.previewDigest === undefined ? {} : {previewDigest: entry.previewDigest};
   if (entry.action === 'detach') {
     if (!Array.isArray(entry.recordIds) || !entry.recordIds.length || !entry.recordIds.every(isId) || new Set(entry.recordIds).size !== entry.recordIds.length) throw failed(OWNER_UNAVAILABLE);
-    return {id: entry.id, action: 'detach', at: entry.at, personId: entry.personId, revision: entry.revision, recordIds: [...entry.recordIds].sort()};
+    return {id: entry.id, action: 'detach', at: entry.at, personId: entry.personId, revision: entry.revision, recordIds: [...entry.recordIds].sort(), ...preview};
   }
   if (!isId(entry.recordId) || !text(entry.scheme, 32) || !text(entry.value, 200)) throw failed(OWNER_UNAVAILABLE);
-  return {id: entry.id, action: entry.action, at: entry.at, personId: entry.personId, revision: entry.revision, recordId: entry.recordId, scheme: entry.scheme, value: entry.value};
+  return {id: entry.id, action: entry.action, at: entry.at, personId: entry.personId, revision: entry.revision, recordId: entry.recordId, scheme: entry.scheme, value: entry.value, ...preview};
 }
 
 // REGISTRATION check for the owner editor (a later slice calls it before storing an entry). A small preliminary helper, not a history policy: it reports a repeated decision ID and a detach that separates two records
