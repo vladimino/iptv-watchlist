@@ -40,7 +40,7 @@ The card states that runtime no longer depends on the frozen Personal keys. That
 
 ## Guard rehearsal
 
-The SQL block of the deletion plan was run on in-memory SQLite with stand-in tables (not the migration chain, not D1). With matching data it committed and left `links.json`; with a changed document etag, view rating or stage state it aborted on the `CHECK` constraint and deleted nothing.
+The SQL block of the deletion plan was run on in-memory SQLite with the five table definitions taken from the migrations and synthetic rows (production view aggregates replaced by the synthetic ones, same number types). Matching data committed and left `links.json`; a changed document etag, view rating or stage generation aborted on the `CHECK` constraint and deleted nothing. Not D1: transactional behaviour there still needs the scratch-D1 rehearsal. An earlier stand-in run missed that `actual_rating` is `REAL`, so its expected value was wrong and the guard would always have aborted.
 
 ## Limits
 

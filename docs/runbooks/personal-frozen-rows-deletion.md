@@ -39,6 +39,8 @@ R2, exactly these keys:
 - `letterboxd/facts/scans/watchlist.json`
 - `letterboxd/facts/scans/watchlist.pending.json`
 
+The legacy executor guard (`src/personal-guards.js`) would fail closed without `executor.json`; only the retired external Sync path reaches it.
+
 ## Operator tools that lose their input
 
 Do not run these after the deletion, or first make them refuse: `view-index-d1-export.mjs` (would export every film as unrated without an error) and `view-index-membership-parity.mjs` (`ratings_view`); `letterboxd-admission-cutover-production.mjs` and `letterboxd-claim-producer-status.mjs` (`diary-identity.json`, manifest); `snapshot-store.mjs` readers of R2 `diary/history.json`. The GO must name this acceptance. The removal queue fetch of the Events history import already refuses once Stage B is flipped, so it loses nothing; confirm that no open legacy-link obligation needs the queue as evidence.
@@ -58,9 +60,9 @@ Never in scope: `letterboxd/ratings/raw/*`, `letterboxd/imports/*/raw/*`, `lette
 
 ## Execution
 
-1. Preflight (read only): preconditions, the deployed Worker version, inventory, digests, R2 size and ETag per key. Any drift stops the run and needs a new GO. The deployed version must contain the Stage A, B and C retirements and the final Personal retirement; after deletion, never roll back below that code.
+1. Preflight (read only): preconditions, the deployed Worker version, inventory, digests, R2 size and ETag per key. Any drift stops the run and needs a new GO. The deployed version must be built from commit `4febb5e` or a descendant (the final Personal retirement); after deletion, never roll back below that code.
 2. Before-image: export the exact D1 rows (all columns) and the six R2 objects with their HTTP and custom metadata to a private location outside the repository. Verify that the export reproduces the pinned digests and ETags. Record the D1 Time Travel bookmark.
-3. Capture the readback baseline: row count and digest of `links.json` and `facts/films/*`, `personal_fact` count, the markers, and the responses for a named sample (one Film page with rating history, Finds, the footer counts).
+3. Capture the readback baseline: row count and SHA-256 of `JSON.stringify` of `SELECT key,part,etag FROM ratings_document WHERE key='letterboxd/facts/links.json' OR key GLOB 'letterboxd/facts/films/*' ORDER BY key,part`, `personal_fact` count, the markers, and the responses for a named sample (one Film page with rating history, Finds, the footer counts).
 4. D1: send the statements below as one transactional batch (`wrangler d1 execute iptv --remote --file`, after a scratch-D1 rehearsal of that exact file that proves a failed guard rolls back every statement). A failed guard is a `CHECK` violation that aborts the whole batch. Expected changes: 10 documents, 4547 view rows.
 
 ```sql
@@ -92,10 +94,11 @@ INSERT INTO film_person_cas (id,ok) VALUES (1, CASE WHEN (SELECT COUNT(*) FROM r
    ('letterboxd/ratings/orchestration.json',0,'cd298833b915a2e9b0f4b65da95fd1c6534f47a65801e9665c282d27c659e16f'),
    ('letterboxd/ratings/run.json',0,'12a96c7254c2951941ef3d32432024dac26070c963cda2f9f0845da1c68355bd')))=10 THEN 1 ELSE 0 END)
  ON CONFLICT(id) DO UPDATE SET ok=excluded.ok;
--- 3. the view: count and content aggregates
+-- 3. the view: count and aggregates (not a content digest; offsetting edits pass, so preflight checks the full digest).
+--    actual_rating is REAL: keep its expected value with a decimal point.
 INSERT INTO film_person_cas (id,ok) VALUES (1, CASE WHEN (SELECT json_array(COUNT(*),MAX(updated_at),SUM(length(alias_id)),SUM(length(fact_key)),
   SUM(COALESCE(watched,-1)),SUM(COALESCE(watchlist,-1)),SUM(COALESCE(actual_rating,-1)),SUM(rating_known))
-  FROM ratings_view)=json_array(4547,'2026-12-19T21:31:47.583Z',31779,45281,3359,-2911,14384,3937) THEN 1 ELSE 0 END)
+  FROM ratings_view)=json_array(4547,'2026-12-19T21:31:47.583Z',31779,45281,3359,-2911,14384.0,3937) THEN 1 ELSE 0 END)
  ON CONFLICT(id) DO UPDATE SET ok=excluded.ok;
 DELETE FROM ratings_document WHERE key IN (
   'enrichment/removal-rating-lookups.json',
@@ -113,7 +116,7 @@ DELETE FROM ratings_view;
 
 5. R2: delete the exact keys one by one after re-checking each ETag. No prefix or bucket deletion.
 6. Do not retry blindly. After an unknown outcome, read back first.
-7. Independent readback: target rows and objects are absent and the step 3 baseline is unchanged.
+7. Independent readback: target rows and objects are absent and the step 3 baseline is unchanged. The retained documents must match exactly. A difference in `personal_fact`, footer counts or Finds is acceptable only if a recorded natural Sync or owner edit in that window explains it; otherwise stop and report.
 
 The pinned values above belong to one observation. If any has moved, re-pin them in a reviewed change before asking for a GO.
 
