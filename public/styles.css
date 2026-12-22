@@ -159,16 +159,23 @@ html.film-screen .status-footer,html.events-screen .status-footer{margin-top:28p
 .film-people{min-width:0;margin:0 0 18px}
 .film-people h3{margin:0 0 8px;color:var(--muted);font-size:14px;font-weight:600}
 .film-people-tiles{list-style:none;margin:0;padding:0;display:grid;grid-template-columns:repeat(auto-fill,minmax(92px,1fr));gap:16px 12px}
-.film-people-tiles li{display:flex;flex-direction:column;gap:6px;min-width:0}
+.film-people-tiles li{display:grid;grid-template-columns:minmax(0,1fr);align-content:start;min-width:0}
+.film-people-tiles li>*{grid-area:1/1}
 .film-people-tiles .person-card{height:auto}
 .film-people-tiles .person-card-name{font-size:14px}
-.film-people-tiles .credit-filter{align-self:flex-start;min-height:32px;padding:0 12px}
+/* On the lower corner of the 2:3 portrait, right above the name; a percentage margin is of the tile width, so 150% is the portrait height. */
+.film-people-tiles .credit-filter{position:relative;z-index:1;align-self:start;justify-self:end;margin:calc(150% - 36px) 4px 0 0}
+.film-people-tiles .credit-filter::before{background:rgba(20,26,22,.82)}
+@media(max-width:760px){.film-people-tiles .credit-filter{width:44px;height:44px;margin:calc(150% - 46px) 2px 0 0}}
 .film-people-names{margin:0;line-height:1.9}
 #film-people-title:focus{outline:none}
 .credit-name{color:#d3dfc8;overflow-wrap:anywhere}
 .credit-item{display:inline-block;max-width:100%}
-.credit-filter{min-height:24px;padding:0 8px;border:1px solid #465044;border-radius:999px;background:none;color:var(--muted);font-size:12px;line-height:1.5;vertical-align:baseline}
-.credit-filter:hover{border-color:var(--lime);color:var(--lime)}
+.credit-filter{display:inline-flex;align-items:center;justify-content:center;isolation:isolate;position:relative;width:32px;height:32px;margin:-4px;padding:0;border:0;border-radius:50%;background:none;color:var(--muted);vertical-align:middle}
+.credit-filter::before{content:"";position:absolute;inset:4px;z-index:-1;border:1px solid #465044;border-radius:50%}
+.credit-filter:hover{color:var(--lime)}
+.credit-filter:hover::before{border-color:var(--lime)}
+.credit-filter:focus-visible{outline:2px solid var(--lime);outline-offset:-2px}
 .credit-link:focus-visible{outline:2px solid var(--lime);outline-offset:3px;border-radius:2px}
 .movie-card .credit-filter{position:relative;z-index:1}
 .film-facet-row{display:grid;grid-template-columns:96px minmax(0,1fr);gap:6px 12px;align-items:baseline;margin:0 0 10px}

@@ -77,7 +77,7 @@ for(const authority of ['canonical','legacy']){
  assert.match(block(html,'actors'),/<img src="https:\/\/image\.tmdb\.org\/t\/p\/w500\/abc123\.jpg" alt=""/);
  assert.match(block(html,'directors'),/data-person-portrait="none"><span class="person-portrait-empty">Нет фото/);
  assert.match(text(block(html,'actors')),/Ещё 2 без имени Показаны не все участники$/);
- assert.match(html,/<button type="button" class="credit-filter" data-credit-kind="actors" data-credit-id="actor\/1" aria-label="Показать фильмы программы с Анна Пример">Фильтр<\/button>/,'the filter uses the role id');
+ assert.match(html,/<button type="button" class="credit-filter" data-credit-kind="actors" data-credit-id="actor\/1" aria-label="Показать фильмы программы с Анна Пример" title="Показать фильмы программы с Анна Пример"><svg [^>]*aria-hidden="true"[^>]*><path [^>]*\/><\/svg><\/button>/,'the filter uses the role id');
  assert.doesNotMatch(html,/data-people-retry/);
  assert.equal(w.fetches.filter(url=>url.split('?')[0].includes('person')).length,0,'no request per person');
 }
@@ -119,7 +119,7 @@ for(const [name,setup] of Object.entries(overlays)){
 { // an id without a detail read
  const w=world();
  w.run("films=[{id:'tmdb_x',title:'Старый id',directors:[],actors:[{id:'actor/1',name:'Анна'}],shows:[]}];filmScreen='tmdb_x';renderFilmShell()");
- assert.match(text(w.people()),/^Люди Режиссёр Сведения о людях недоступны В ролях Анна Фильтр Список может быть неполным$/);
+ assert.match(text(w.people()),/^Люди Режиссёр Сведения о людях недоступны В ролях Анна Список может быть неполным$/);
  w.run("films[0].actors=[];renderFilmShell()");
  assert.equal(text(w.people()),'Люди Сведения о людях недоступны');
  assert.equal(w.fetches.length,0);
