@@ -307,6 +307,9 @@ export const FILES={
  "letterboxd-rated-wiring.mjs": {
   "suite": "core"
  },
+ "letterboxd-rated-stage-c.mjs": {
+  "suite": "core"
+ },
  "letterboxd-real-markup-h1.mjs": {
   "suite": "core"
  },

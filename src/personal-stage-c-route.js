@@ -388,14 +388,13 @@ async function readManifest(db){
 }
 
 function candidateDoc(row){
- const item={state:row.state,observedAt:row.observed_at,sourceAttempts:Number(row.source_attempts)||0,registeredAt:row.registered_at};
- if(row.reason)item.reason=row.reason;
- if(row.rating!=null)item.rating=Number(row.rating);
+ // The writers hold `code` on the candidate and compare `reason`, `rating` and `intendedTmdb` with null, so a row returns them even when empty.
+ const item={code:row.code,state:row.state,observedAt:row.observed_at,sourceAttempts:Number(row.source_attempts)||0,registeredAt:row.registered_at,
+  reason:row.reason??null,rating:row.rating==null?null:Number(row.rating),intendedTmdb:row.intended_tmdb??null};
  if(row.name)item.name=row.name;
  if(row.year!=null)item.year=Number(row.year);
  if(row.historical_tmdb)item.historicalTmdb=row.historical_tmdb;
  if(row.tmdb)item.tmdb=row.tmdb;
- if(row.intended_tmdb)item.intendedTmdb=row.intended_tmdb;
  if(row.film_id)item.filmId=row.film_id;
  if(row.film_path)item.filmPath=row.film_path;
  if(row.kind)item.kind=row.kind;
