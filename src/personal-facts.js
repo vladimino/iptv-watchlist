@@ -286,19 +286,21 @@ const ATTRIBUTABLE_SQL="WITH due AS (SELECT o.source_key,o.kind,o.observation_id
  +" SELECT * FROM due WHERE claimed_value IN (SELECT claimed_value FROM due GROUP BY claimed_value ORDER BY MIN(observed_at),claimed_value LIMIT 20) ORDER BY observed_at,claimed_value,kind DESC,observation_id";
 export async function attributableDiaryObservations(env){return (await handle(env).prepare(ATTRIBUTABLE_SQL).bind().all()).results||[];}
 // A status change of one open observation, compare-and-swap on the status that was read. `attributed` needs the Film; `conflict` and `excluded` need a reason. It records EVIDENCE only: a fact is written by the fact writer.
-export async function settleSourceObservation(env,{sourceKey,kind,observationId,from='pending',status,filmId=null,reason=null}){
+// `guards` commit in the batch of the change: one that no longer holds is `write_contention` and the observation stays open.
+export async function settleSourceObservation(env,{sourceKey,kind,observationId,from='pending',status,filmId=null,reason=null,guards}){
  if(!['pending','conflict','attributed','duplicate','excluded'].includes(status)||!['pending','conflict'].includes(from))throw refuse('invalid_status');
  if(status==='attributed')checkFilm(filmId);else if(filmId!==null)throw refuse('invalid_status','film only for attributed');
  if((status==='conflict'||status==='excluded')&&(typeof reason!=='string'||!reason.length||reason.length>200))throw refuse('invalid_status','reason');
- const db=handle(env);
+ const db=handle(env),extra=extraGuards(guards),fenced=[...documentGuardsCondition(extra),...extra];
  let out;
  try{
-  out=await db.batch([db.prepare('UPDATE personal_source_observation SET status=?,film_id=?,reason=? WHERE source_key=? AND kind=? AND observation_id=? AND status=?').bind(status,status==='attributed'?filmId:null,reason,sourceKey,kind,observationId,from),db.prepare('SELECT changes() AS n').bind()]);
+  out=await run(db,[...fenced,['UPDATE personal_source_observation SET status=?,film_id=?,reason=? WHERE source_key=? AND kind=? AND observation_id=? AND status=?',[status,status==='attributed'?filmId:null,reason,sourceKey,kind,observationId,from]],['SELECT changes() AS n',[]]]);
  }catch(error){
   if(FOREIGN_KEY.test(message(error)))throw refuse('film_unknown',String(filmId),error);
+  if(fenced.length&&CHECK_FAILED.test(message(error)))throw refuse('write_contention');
   throw refuse('personal_unavailable','write',error);
  }
- if(Number(out[1]?.results?.[0]?.n)!==1)throw refuse('observation_moved');
+ if(Number(out.at(-1)?.results?.[0]?.n)!==1)throw refuse('observation_moved');
  return {status,written:true};
 }
 export async function recordLineage(env,{legacyKey,filmId,manifestId=null,now=nowIso}){

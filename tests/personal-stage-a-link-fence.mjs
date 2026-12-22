@@ -220,6 +220,45 @@ for(const [name,stored,at,expected] of [
  assert.deepEqual(out,{settled:{zz:4},changes:[{lid:'zz',kind:'added',rating:4}]});
  assert.deepEqual((await kept(env)).filter(row=>row.startsWith('none')),['none:rating:pending:','none:watched:pending:']);
 }
+// The settlement carries the guards of a fact. Here a newer fact already stands, so no fact batch runs and only the settlement can notice them: a lost lease, a stage that is not open any more, or an id that
+// moved to another Film between the read and the settlement leaves the observation open, and the next call gives it to the current owner.
+{
+ const ready=async()=>{
+  const env=await world({flipped:true});await Facts.applyDiaryEvidence(env,[item('none')]);
+  env.DB.sql(filmSql('film:none')+filmSql('film:next')+claimSql('film:none','letterboxd','none'));
+  await Facts.applyDiaryEvidence(env,[{...item('none'),rating:2,readAt:'2026-12-22T10:00:00.000Z'}]);
+  env.DB.sql("UPDATE personal_source_observation SET status='pending',film_id=NULL;");
+  return env;
+ };
+ // `sql` lands in front of the first settlement batch.
+ const moving=(env,sql)=>{
+  let done=false;
+  const DB=new Proxy(env.DB,{get(target,key){
+   if(key!=='prepare'){const value=target[key];return typeof value==='function'?value.bind(target):value;}
+   return text=>{if(!done&&text.startsWith('UPDATE personal_source_observation SET status=')){done=true;env.DB.sql(sql);}return target.prepare(text);};
+  }});
+  return {...env,DB};
+ };
+ const open=rows=>rows.length>=2&&rows.every(row=>row.includes(':pending:')),nothing={settled:{},changes:[]};
+ {
+  const env=await ready(),guard=vm.runInContext('PersonalGuards',context).syncEpochStatement(77);
+  assert.deepEqual(plain(await Facts.attributeDiaryObservations({...env,ratingsFence:{guard}})),nothing);
+  assert.ok(open(await kept(env)));
+ }
+ {
+  const env=await ready();
+  await assert.rejects(Facts.attributeDiaryObservations(moving(env,"UPDATE personal_stage SET generation=generation+1 WHERE stage='A';")),{code:'stage_a_unavailable'});
+  assert.ok(open(await kept(env)));
+ }
+ {
+  const env=await ready();
+  assert.deepEqual(plain(await Facts.attributeDiaryObservations(moving(env,"UPDATE film_external_id SET film_id='film:next' WHERE scheme='letterboxd' AND value='none';"))),nothing);
+  assert.ok(open(await kept(env)));
+  assert.equal(plain(await Facts.attributeDiaryObservations(env)).changes[0].kind,'added');
+  assert.ok((await kept(env)).every(row=>row.endsWith(':attributed:film:next')));
+  assert.equal((await facts(env)).filter(fact=>fact.startsWith('film:next')).length,2);
+ }
+}
 // A step that lost its lease keeps no observation either.
 {
  const env=await world({flipped:true}),guard=vm.runInContext('PersonalGuards',context).syncEpochStatement(77);

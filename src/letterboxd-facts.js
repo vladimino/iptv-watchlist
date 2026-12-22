@@ -235,7 +235,7 @@ function recordRatingChange(record,incoming,effective){
   for(const {fact,observation:o} of observations){
    await PersonalFacts.recordSourceObservation(env,{sourceKey,kind:fact,observation:o,claim:{scheme:'letterboxd',value:lid},guards});
    if(reason!=='stage_a_identity_conflict')continue;
-   try{await PersonalFacts.settleSourceObservation(env,{sourceKey,kind:fact,observationId:o.observationId,status:'conflict',reason});}
+   try{await PersonalFacts.settleSourceObservation(env,{sourceKey,kind:fact,observationId:o.observationId,status:'conflict',reason,guards});}
    catch(error){if(error.code!=='observation_moved')throw error;}
   }
  }
@@ -251,8 +251,9 @@ function recordRatingChange(record,incoming,effective){
  // -> `settled`: {lid: the rating in effect now, or null} of the ids whose observations were all taken; `changes`: what really changed, compared by value (a newer date for the same value is not news).
  const ATTRIBUTION_STOPS=new Set(['stage_a_unavailable','stage_not_open','marker_generation_moved','write_contention']);
  async function attributeDiaryObservations(env){
-  const out={settled:{},changes:[]};
-  if(!await stageAIsOpen(env))return out;
+  const out={settled:{},changes:[]},marker=await stageAAuthority(env);
+  if(marker.authority==='unavailable')throw new FactsError('stage_a_unavailable',marker.reason||'stage_not_open');
+  if(marker.authority!=='d1')return out;
   const rows=await PersonalFacts.attributableDiaryObservations(env);
   if(!rows.length)return out;
   const before=await diaryView(env,rows.map(row=>row.claimed_value)),taken=new Set(),left=new Set();
@@ -263,7 +264,9 @@ function recordRatingChange(record,incoming,effective){
    try{
     const result=await recordObservations(env,factKeyFor({letterboxd:lid}),{letterboxd:lid},[{fact:row.kind,observation:PersonalFacts.rowObservation(row.kind,row)}]);
     taken.add(lid);
-    await PersonalFacts.settleSourceObservation(env,{sourceKey:row.source_key,kind:row.kind,observationId:row.observation_id,from:row.status,status:'attributed',filmId:result.filmId});
+    await PersonalFacts.settleSourceObservation(env,{sourceKey:row.source_key,kind:row.kind,observationId:row.observation_id,from:row.status,status:'attributed',filmId:result.filmId,
+     // Closed only for the owner the fact was decided for: an id that moved meanwhile keeps its observation for the new Film.
+     guards:[PersonalFacts.stageAOpenStatement(marker.generation),...PersonalGuards.guardsFromEnv(env),PersonalFacts.lidOwnerStatement(lid,result.filmId)]});
    }catch(error){
     if(error.code==='observation_moved')continue;
     left.add(lid);
