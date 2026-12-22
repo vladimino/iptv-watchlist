@@ -2535,7 +2535,7 @@ async function storedRemovalRatings(env,event){
  const ids=[...new Set(event.removed.filter(film=>film&&!removalRating(film)).map(film=>String(film.id??'')).filter(Boolean))].slice(0,REMOVAL_PUBLICATION_PROBES);
  if(!ids.length)return {event,probed:0,rated:0};
  try{
-  const cache={links:(await loadJSON(env,LetterboxdFacts.FACTS_KEYS.links))||{},filmsList:await loadJSON(env,LetterboxdFacts.FACTS_KEYS.filmsList)};
+  const cache={};
   const found={};
   for(const id of ids){const rating=await LetterboxdFacts.confirmedFilmRating(env,id,cache);if(rating!=null)found[id]=rating;}
   return {event:withRemovalRatings(event,found,null)||event,probed:ids.length,rated:Object.keys(found).length};
