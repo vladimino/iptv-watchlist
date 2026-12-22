@@ -44,6 +44,21 @@ async function filmOf(db,links){
  return lid.filmId||movie.filmId||null;
 }
 
+// The one Film that owns every given claim, or a typed state. Read only.
+export async function claimedFilm(env,links){
+ const db=database(env);
+ try{const filmId=await filmOf(db,links||{});return filmId?{state:'owned',filmId}:{state:'unresolved'};}
+ catch(error){if(error?.code==='stage_a_identity_conflict')return {state:'conflict'};throw error;}
+}
+// The Film of one archive item {letterboxd, tmdb}, by claims. An item whose Letterboxd id no Film owns yet is written through its TMDB claim alone; a Film that already holds another Letterboxd id is a conflict.
+export async function archiveTarget(env,links){
+ const owner=await claimedFilm(env,links);
+ if(owner.state!=='owned'||links?.letterboxd==null)return {...owner,links};
+ const held=(await database(env).prepare("SELECT value FROM film_external_id WHERE film_id=? AND scheme='letterboxd'").bind(owner.filmId).all()).results||[];
+ if(held.some(row=>String(row.value)===String(links.letterboxd)))return {...owner,links};
+ return held.length?{state:'conflict'}:{...owner,links:{tmdb:links.tmdb}};
+}
+
 export async function writeObservations(env,{factKey,links,observations,floors,extra,identity=null,lidOnly=false,attach=null,rewrite=false,archive=false}={}){
  const marker=await stageAMarker(env);
  if(marker.authority==='legacy')return {handled:false};
@@ -153,6 +168,14 @@ export async function previewArchiveFacts(env,linksList){
   return {filmId:lid.filmId||movie.filmId};
  };
  const resolved=items.map(filmOfLinks);
+ // A Film reached by its TMDB claim alone must not hold another Letterboxd id: the same rule as `archiveTarget`.
+ const viaMovie=[...new Set(items.flatMap((links,index)=>links?.letterboxd&&resolved[index].filmId&&!(claimed.get('letterboxd\0'+String(links.letterboxd))||[]).length?[resolved[index].filmId]:[]))],taken=new Set();
+ for(const part of chunks(viaMovie)){
+  const read=await markerBatch(db,[db.prepare("SELECT DISTINCT film_id FROM film_external_id WHERE scheme='letterboxd' AND film_id IN ("+part.map(()=>'?').join(',')+')').bind(...part)]);
+  if(read.moved)return read.moved;
+  for(const row of read.out[1].results||[])taken.add(row.film_id);
+ }
+ items.forEach((links,index)=>{if(taken.has(resolved[index].filmId)&&!(claimed.get('letterboxd\0'+String(links?.letterboxd??''))||[]).length)resolved[index]={reason:'stage_a_identity_conflict'};});
  const filmIds=[...new Set(resolved.map(item=>item.filmId).filter(Boolean))];
  const facts=new Map(),floors=new Map();
  let generation=routed.generation;

@@ -385,6 +385,10 @@ export const FILES={
  "migration-window-v47-runtime-compat.mjs": {
   "suite": "core"
  },
+ "person-catalog-api.mjs": {
+  "suite": "core",
+  "note": "AIR-997: person-catalog/1 list on the real migration chain and the staged Person index; every filter and order against a plain computation, cursors, partial failures, zero writes, plans."
+ },
  "person-catalog-screen.mjs": {
   "suite": "core"
  },
@@ -1120,6 +1124,15 @@ export const FILES={
   "suite": "core"
  },
  "catalog-enrichment-due-head.mjs": {
+  "suite": "core"
+ },
+ "catalog-enrichment-due-order.mjs": {
+  "suite": "core"
+ },
+ "catalog-enrichment-film-throw.mjs": {
+  "suite": "core"
+ },
+ "worker-bundle-scope-names.mjs": {
   "suite": "core"
  },
  "catalog-enrichment-signal-scan.mjs": {
@@ -2304,6 +2317,10 @@ export const FILES={
  "person-search-index-seam.mjs": {
   "suite": "core",
   "note": "AIR-982 S4: the single physical-index seam: SELECT only, parameter counts and EXPLAIN plans (no term-table scan)."
+ },
+ "person-page-route.mjs": {
+  "suite": "core",
+  "note": "AIR-997: the public Person detail and filmography on the real migration chain, every answer through the frozen-shape validator; filters before LIMIT, cursors, typed domain failures, zero writes, no index."
  },
  "person-detail-route.mjs": {
   "suite": "core",

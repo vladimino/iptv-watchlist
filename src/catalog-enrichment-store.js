@@ -586,26 +586,45 @@ const deliveryAggregate=async()=>({retired:true,publication:{retired:true}});
 // ONE statement on `catalog_enrichment_tick_recent (started_at)`: the time predicate bounds the range scan (so the `state` filter never walks old or unbounded rows) and `LIMIT PERSON_PROGRESS_ROWS` caps it.
 // The window (8 h) is the model's stuck threshold (6 h) plus a 2 h margin, so a success that still matters is always inside it. If more than the row cap of ticks fall in the window the oldest are dropped (only a tick spacing under ~1 min can do that).
 // Only `finished`/`stopped` ticks are read: a tick left in `started` after a crash has no counts written yet (they are written at the terminal transition), so it carries no progress to count. A malformed row or value is skipped, never progress.
+// `readPersonClocks` answers both clocks of that one read: `settledAt` (`personProgressAt`, a source answered) and `closedAt` (`personClosedAt`, Persons without a proven source key closed without asking anybody). A long run of such
+// closures settles no lookup although the lane works, so the status model takes the later of the two as the sign of a RUNNING lane. The displayed success time and the total stop (`readTotalStop`) use the settled one only.
 export const PERSON_PROGRESS_WINDOW_MS=8*3600000,PERSON_PROGRESS_ROWS=500;
 const PERSON_AT=/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z$/;
 export const PERSON_PROGRESS_SQL="SELECT counts_json FROM catalog_enrichment_tick WHERE started_at>=? AND state IN ('finished','stopped') ORDER BY started_at DESC LIMIT "+PERSON_PROGRESS_ROWS;
-export async function readPersonProgressAt(env,{now}){
+export async function readPersonClocks(env,{now}){
  let rows;
  try{rows=await many(db(env),PERSON_PROGRESS_SQL,[new Date(now-PERSON_PROGRESS_WINDOW_MS).toISOString()]);}catch{return undefined;}
  if(!Array.isArray(rows))return undefined;
- let newest=null;
+ const later=(newest,at)=>typeof at==='string'&&PERSON_AT.test(at)&&Number.isFinite(Date.parse(at))&&(newest===null||at>newest)?at:newest;
+ let settledAt=null,closedAt=null;
  for(const row of rows){
-  let at;try{at=JSON.parse(row?.counts_json)?.personProgressAt;}catch{continue;}
-  if(typeof at==='string'&&PERSON_AT.test(at)&&Number.isFinite(Date.parse(at))&&(newest===null||at>newest))newest=at;
+  let counts;try{counts=JSON.parse(row?.counts_json);}catch{continue;}
+  settledAt=later(settledAt,counts?.personProgressAt);closedAt=later(closedAt,counts?.personClosedAt);
  }
- return newest;
+ return {settledAt,closedAt};
 }
+export async function readPersonProgressAt(env,{now}){const clocks=await readPersonClocks(env,{now});return clocks===undefined?undefined:clocks.settledAt;}
+// ADR 0211 Addendum 1: the facts of a total stop, read only when needed. null = inside the window a Film unit was committed or a tick carries `personProgressAt` (not `personUnits`, which also counts failed and deferred attempts); else the number of Films with an unfinished, recorded failure (whatever its retry time;
+// owner-blocked, locked and disagreeing items excluded). One UNION ALL arm per partial index, named: left to itself the planner drives from the membership list instead.
+export const TOTAL_STOP_WINDOW_MS=24*3600000;
+export const totalStopSql=memberClause=>{
+ const arm=(index,where)=>`SELECT s.film_id AS film_id FROM catalog_enrichment_state s INDEXED BY ${index} WHERE ${where} AND (s.failure_class IS NOT NULL OR s.pending_since IS NOT NULL OR s.transport_streak>0) AND COALESCE(s.reason,'')<>'owner_blocked'${memberClause} AND NOT ${LOCKED_CORE} AND NOT ${DISAGREES}`;
+ return `SELECT COUNT(DISTINCT film_id) AS films FROM (${arm('catalog_enrichment_state_runnable',RUNNABLE_PART_WHERE)} UNION ALL ${arm('catalog_enrichment_state_anchor',ANCHOR_WHERE)})`;
+};
+async function readTotalStop(handle,{now,memberClause,progressAt}){
+ const from=new Date(now-TOTAL_STOP_WINDOW_MS).toISOString();
+ if(progressAt!==null&&progressAt>=from)return null;
+ const committed=await one(handle,"SELECT 1 AS found FROM catalog_enrichment_tick WHERE (COALESCE(json_extract(counts_json,'$.units'),0)>0 OR json_extract(counts_json,'$.personProgressAt') IS NOT NULL) AND started_at>=? LIMIT 1",[from]);
+ if(committed)return null;
+ return {films:Number((await one(handle,totalStopSql(memberClause)))?.films??0)};
+}
+
 export async function readMonitorFacts(env,{now}){
  const handle=db(env);
  const iso=new Date(now).toISOString();
  const first=(sql,params=[])=>one(handle,sql,params);
  let control;
- try{control=await first('SELECT state,generation FROM catalog_enrichment_control WHERE id=1');}
+ try{control=await first('SELECT state,generation,updated_at FROM catalog_enrichment_control WHERE id=1');}
  catch(error){if(absentTable(error))return {configured:false,reason:'schema_missing'};throw failed('film_person_unavailable',error);}
  if(!control)return {configured:false,reason:'no_control'};
  // AIR-811: the due and runnable counts use the SAME predicate as the pick (membership while the flag is off, the control predicate while it is on), so the Monitor never reports work the drainer will not take.
@@ -623,8 +642,9 @@ export async function readMonitorFacts(env,{now}){
   many(handle,"SELECT source,COUNT(*) AS n,MIN(updated_at) AS oldest FROM catalog_enrichment_state WHERE status='deferred_repair' GROUP BY source"),
   deliveryAggregate(),
   readCatchup(env),
-  readPersonProgressAt(env,{now}),
+  readPersonClocks(env,{now}),
  ]);
+ const totalStop=await readTotalStop(handle,{now:Date.parse(iso),memberClause,progressAt:progress?.at??null});
  let run=null;
  // the signals, the merged-away `present` rows and a due catch-up page are runnable work too: the same eligibility as the pick
  let signals=null;try{signals=await runnableSignals(env,{now:iso,limit:50,universal:universal.enabled});}catch{signals=null;}
@@ -632,8 +652,9 @@ export async function readMonitorFacts(env,{now}){
  const catchupDue=catchup.state==='open'&&(!catchup.nextAt||catchup.nextAt<=iso);
  try{const parsed=record?.summary_json?JSON.parse(record.summary_json):null;run=parsed&&typeof parsed==='object'?{phase:parsed.phase||null,at:parsed.at||null,wakeAt:parsed.wakeAt||null,instance:parsed.instance||null}:null;}catch{run=null;}
  return {configured:true,control:{state:control.state,generation:Number(control.generation)},enabledScopes:Number(scopes?.n??0),
-  lastTick:tick?{state:tick.state,startedAt:tick.started_at,finishedAt:tick.finished_at}:null,progressAt:progress?.at??null,personProgressAt:personTicks,run,leaseUntil:lease?.lease_until??null,
+  lastTick:tick?{state:tick.state,startedAt:tick.started_at,finishedAt:tick.finished_at}:null,progressAt:progress?.at??null,personProgressAt:personTicks===undefined?undefined:personTicks.settledAt,personClosedAt:personTicks?.closedAt??null,run,leaseUntil:lease?.lease_until??null,
   due:{films:Number(due?.films??0),oldestDueSince:due?.oldest??null},
+  controlAt:control.updated_at??null,totalStop,
   // AIR-811: the other runnable work of the pick's eligibility (signals, merged-away `present` rows, a due catch-up page), shown beside the Film count and never judged here
   work:{signals:signals===null?null:signals.length,moot,catchup:catchupDue,oldestAt:[...(signals||[]).map(row=>row.armedAt),catchupDue?(catchup.passStartedAt||null):null].filter(Boolean).sort()[0]??null},
   // AIR-811: shown, never judged here: the universal flag state and the catch-up row (state, pass, last residual), read from the same tables the pick uses
@@ -670,8 +691,8 @@ export async function readPersonStatusInputs(env,{now}){
    first('SELECT started_at FROM catalog_enrichment_tick ORDER BY started_at DESC LIMIT 1'),
   ]);
  }catch(error){throw failed('film_person_unavailable',error);}
- const progress=await readPersonProgressAt(env,{now:Date.parse(now)});
- return {sharedLane:{configured:true,control:{state:control.state},leaseUntil:lease?.lease_until??null,lastTick:tick?{startedAt:tick.started_at}:null},tickProgressAt:progress===undefined?null:progress};
+ const clocks=await readPersonClocks(env,{now:Date.parse(now)});
+ return {sharedLane:{configured:true,control:{state:control.state},leaseUntil:lease?.lease_until??null,lastTick:tick?{startedAt:tick.started_at}:null},tickProgressAt:clocks?.settledAt??null,tickClosedAt:clocks?.closedAt??null};
 }
 
 // ---- the run outbox (ADR 0211 decision 5 as amended by ADR 0219, ADR 0233 and ADR 0247; AIR-927) ----
