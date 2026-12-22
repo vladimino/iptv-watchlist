@@ -1,0 +1,41 @@
+# AIR-996: frozen Personal rows inventory, 22 Dec 2026
+
+**Verdict:** read-only observation and static code trace. No write, delete, flag, Task, Access or schema change. It is not a deletion GO.
+
+**Used by:** [AIR-996](https://trello.com/c/gGJNCd75), [deletion plan](../../runbooks/personal-frozen-rows-deletion.md). Code: `main` at `c6fffc5`.
+
+## Method
+
+`SELECT` statements against production D1 `iptv` and R2 object listings through the Cloudflare API, 13:16-13:21 UTC. Readers were traced by reading source; no test was run.
+
+## Observed state
+
+- Schema 91. `personal_stage` A, B, C: `open`, generation 1 = flip generation 1. `ratings_domain_authority`: `d1` / `open`, generation 6965.
+- No triggers on `ratings_view` or `ratings_document`.
+- `ratings_view`: 4547 rows, `updated_at` from 2026-11-04T07:48:11.320Z to 2026-12-19T21:31:47.583Z.
+- `ratings_document`: `letterboxd/facts/films/*` 2283 keys (2283 parts), `links.json` 1 key (3 parts), and the 11 slice 1 keys (1 part each). No other key group.
+- R2: the six slice 1 keys exist; `letterboxd/facts/films/*` holds 467 objects.
+
+## Pins
+
+Each D1 digest is SHA-256 of `JSON.stringify` of the result rows.
+
+- Documents: `SELECT key,part,etag,length(CAST(body AS BLOB)) AS bytes ... WHERE key IN (<11 keys>) ORDER BY key,part`, 11 rows: `d800d05026efb2832621bd0a40b5df30526a4a67247a115f8f527a8a142835fe`.
+- View: `SELECT alias_id,fact_key,watched,actual_rating,watchlist,rating_known,updated_at FROM ratings_view ORDER BY alias_id`, 4547 rows: `c4064c22088826e14a78a3ff5da847b56fbf92e8234a7d2cdcec69840cc33f66`.
+
+| R2 key | Size | ETag |
+| --- | --- | --- |
+| `letterboxd/diary/history.json` | 27373 | `f4b56a35c9666eb908357860ab21926f` |
+| `letterboxd/diary/state.json` | 582 | `380a6fe40204193ab53e5c45f5d209b9` |
+| `enrichment/removal-rating-lookups.json` | 2483 | `536f38150cd8fe3aa3f9988bdbb19ca5` |
+| `letterboxd/facts/links.json` | 25548 | `66916c9fcfca214fe3f75a86d53d68fe` |
+| `letterboxd/facts/scans/watchlist.json` | 2863 | `9b24527bb4c4de12d3ba9eead27cead0` |
+| `letterboxd/facts/scans/watchlist.pending.json` | 101 | `53173752d755dcd4fdad2994e22c44c6` |
+
+## Finding
+
+The card states that runtime no longer depends on the frozen Personal keys. That holds for the slice 1 set, but **not** for D1 `links.json`, D1 `facts/films/*` or R2 `facts/films/*`: they still have live readers (listed in the deletion plan). Deleting them needs reader retirement first.
+
+## Limits
+
+Static trace only; no scratch-D1 rehearsal of the deletion. Operator scripts other than the removal queue fetch were not audited for behaviour on empty results. No before-image was taken.
