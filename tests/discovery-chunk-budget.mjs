@@ -1127,12 +1127,14 @@ try{
  sql(file,`UPDATE published_epg_authority SET mode='d1', cutover='open', programme_run_id='${RUN}', generation=7`);
  const assignedRows=()=>Number(sql(file,"SELECT COUNT(*) AS n FROM published_epg_show WHERE basis='discovery'")[0].n);
  const clock={offset:0};
+ // The modelled cost is that of a WRITE batch, as before AIR-1005: the replay now sends a page's independent reads as one read-only batch, and reads cost nothing in this fixture.
+ const readOnly=statements=>statements.every(item=>/^\s*SELECT/i.test(item.text));
  const runHop=async(slowMs,{spendOnRead=false}={})=>{
   const {context,searched}=chunkContext({clock,respond:()=>({results:[]})});
   const hopStart=clock.offset;
   // A write already measured at 25 s makes the candidate headroom (capped at 3 s per write) miss the deadline, so no TMDB request fits, while the ledger walk still completes and does not itself report wall_budget. A hop with nothing to write spends that same budget on its first read, measured from this hop's start.
   const lease=await Authority.acquireLease(env,{programmeRunId:RUN});
-  const hopEnv={...env,discoveryLease:lease.lease,DB:d1Standin(file,{onQuery(){if(spendOnRead)clock.offset=Math.max(clock.offset,hopStart+31000);},onBatch(){clock.offset+=slowMs;}})};
+  const hopEnv={...env,discoveryLease:lease.lease,DB:d1Standin(file,{onQuery(){if(spendOnRead)clock.offset=Math.max(clock.offset,hopStart+31000);},onBatch(statements){if(!readOnly(statements))clock.offset+=slowMs;}})};
   const result=await context.resolveDiscoveryChunk(hopEnv,{films:[]},24,lease.lease);
   await Authority.releaseLease(hopEnv,lease.lease);
   return {result,searched};
