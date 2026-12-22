@@ -21,7 +21,9 @@ const build = fs.readFileSync('build.mjs', 'utf8');
 const healthView = fs.readFileSync('src/admin/health-view.js', 'utf8');
 const nameClient = fs.readFileSync('src/admin/person-name-client.js', 'utf8');
 const metadataClient = fs.readFileSync('src/admin/film-metadata-client.js', 'utf8');
-const bundle = bundleAdmin([client, titleClient, metadataClient, nameClient, healthView, page]);
+const personClient = fs.readFileSync('src/admin/person-client.js', 'utf8');
+const personView = fs.readFileSync('src/admin/person-view.js', 'utf8');
+const bundle = bundleAdmin([client, titleClient, metadataClient, nameClient, personClient, personView, healthView, page]);
 
 // Static boundary: the page is owner-only through the existing Access session. The catalogue reads are GET. The one
 // write in this bundle is the confirmed film title. No token, no other API.
@@ -76,7 +78,7 @@ assert.match(worker, /request\.method==='GET'\|\|request\.method==='HEAD'\)&&url
 assert.match(build, /assets\['\/admin\/health'\]=assets\['\/admin'\]/);
 assert.match(build, /assets\['\/admin\/limb'\]/);
 assert.doesNotMatch(build, /assets\['\/admin\/limbo'\]/);
-assert.match(build, /bundleAdmin\(\[fs\.readFileSync\('src\/admin\/client\.js','utf8'\),fs\.readFileSync\('src\/admin\/film-title-client\.js','utf8'\),fs\.readFileSync\('src\/admin\/film-metadata-client\.js','utf8'\),fs\.readFileSync\('src\/admin\/person-name-client\.js','utf8'\),fs\.readFileSync\('src\/admin\/health-view\.js','utf8'\),fs\.readFileSync\('public\/admin\.js','utf8'\)\]\)/);
+assert.match(build, /bundleAdmin\(\[fs\.readFileSync\('src\/admin\/client\.js','utf8'\),fs\.readFileSync\('src\/admin\/film-title-client\.js','utf8'\),fs\.readFileSync\('src\/admin\/film-metadata-client\.js','utf8'\),fs\.readFileSync\('src\/admin\/person-name-client\.js','utf8'\),fs\.readFileSync\('src\/admin\/person-client\.js','utf8'\),fs\.readFileSync\('src\/admin\/person-view\.js','utf8'\),fs\.readFileSync\('src\/admin\/health-view\.js','utf8'\),fs\.readFileSync\('public\/admin\.js','utf8'\)\]\)/);
 const limboHtml = fs.readFileSync('public/admin-limbo.html', 'utf8');
 const letterboxdHtml = fs.readFileSync('public/admin-letterboxd.html', 'utf8');
 const postersHtml = fs.readFileSync('public/admin-posters.html', 'utf8');
@@ -399,7 +401,7 @@ let index = -1;
 const windowListeners = [];
 const window = {
   addEventListener(type, fn) {windowListeners.push({type, fn});},
-  location: {href: 'http://127.0.0.1/admin?kind=person&id=person:actor/mira-sol'},
+  location: {href: 'http://127.0.0.1/admin?queue=localization-missing&kind=person&id=person:actor/mira-sol'},
   history: {
     pushState(state, _title, url) {
       stack.splice(index + 1);
@@ -495,7 +497,7 @@ assert.equal(stale.hidden, true);
 assert.equal(error.hidden, true);
 assert.equal(typeof run('adminLive.pin'), 'string');
 assert.ok(requests.every(request => request.method === 'GET' && request.path.startsWith('/api/admin/') && request.credentials === 'same-origin'), JSON.stringify(requests));
-assert.deepEqual(requests.map(request => request.path.split('?')[0]), ['/api/admin/film-search', '/api/admin/overview', '/api/admin/people/person%3Aactor%2Fmira-sol']);
+assert.deepEqual(requests.map(request => request.path.split('?')[0]).sort(), ['/api/admin/films', '/api/admin/overview', '/api/admin/people', '/api/admin/people/person%3Aactor%2Fmira-sol'], 'a quality queue keeps the pinned snapshot Person card (AIR-982 S5: the canonical Person card is the catalogue default)');
 assert.deepEqual(chrome(), {title: 'Данные каталога', health: false, catalog: true, label: 'admin-health-title', description: CATALOG_DESCRIPTION}, 'a catalogue deep link keeps the catalogue title and heading');
 
 // 2. Back to the catalogue: no detail, queues still shown without a second overview read. Empty catalogue is alphabetical browse.
@@ -505,7 +507,7 @@ await run('onAdminHistory()');
 assert.equal(detail.hidden, true);
 assert.match(results.innerHTML, /<h3>Фильмы/);
 assert.match(nodes.get('#admin-queues').innerHTML, /Идентичность не сопоставлена/);
-assert.deepEqual(requests.map(request => request.path.split('?')[0]), ['/api/admin/film-search'], 'the overview is held; the Film group browses');
+assert.deepEqual(requests.map(request => request.path.split('?')[0]).sort(), ['/api/admin/film-search', '/api/admin/person-search'], 'the overview is held; the Film and the canonical Person groups browse');
 
 // 3. Search through the debounced input: the query is in the URL at once, the request follows. Same-title Films stay two rows (no snapshot collision banner).
 requests = [];
@@ -518,9 +520,9 @@ elapse(199); await settle();
 assert.deepEqual(requests, [], 'time advanced but not past the debounce: still held');
 elapse(61);
 await settle();
-assert.deepEqual(requests.map(request => request.path.split('?')[0]).sort(), ['/api/admin/film-search', '/api/admin/people']);
+assert.deepEqual(requests.map(request => request.path.split('?')[0]).sort(), ['/api/admin/film-search', '/api/admin/person-search']);
 assert.ok(requests.some(request => request.path.startsWith('/api/admin/film-search') && !request.path.includes('pin=')), 'catalogue Film search does not send the snapshot pin');
-assert.ok(requests.some(request => request.path.startsWith('/api/admin/people') && request.path.includes('pin=')), 'the Person group still sends the held pin');
+assert.ok(requests.some(request => request.path.startsWith('/api/admin/person-search') && !request.path.includes('pin=')), 'AIR-982 S5: the canonical Person group sends no snapshot pin');
 assert.doesNotMatch(results.innerHTML, /Одинаковое название в этой выдаче/);
 assert.match(results.innerHTML, /Одинаковый рассвет/);
 assert.doesNotMatch(results.innerHTML, /tmdb:900201/);
@@ -589,7 +591,7 @@ assert.equal(url().searchParams.get('id'), null);
 document.activeElement = document.body;
 await run(`onAdminResult({target:{closest(selector){return selector==='[data-admin-id]'?{getAttribute(name){return {'data-admin-id':'person:actor/mira-sol','data-admin-kind':'person'}[name]||null;}}:null;}},preventDefault(){this.defaultPrevented=true;},metaKey:false,ctrlKey:false,shiftKey:false,altKey:false,button:0})`);
 assert.equal(url().searchParams.get('id'), 'person:actor/mira-sol');
-assert.match(detail.innerHTML, /Мира Соль/);
+assert.match(detail.innerHTML, /data-admin-person-detail="unavailable"/, 'AIR-982 S5: a Person card without a queue is the canonical Person read (typed unavailable here: the reader is not loaded in this harness)');
 requests = [];
 const queuePending = run(`onAdminQueue({target:{closest(){return {getAttribute(name){return name==='data-admin-queue'?'localization-provisional':null;}};}}})`);
 assert.equal(url().searchParams.get('queue'), 'localization-provisional');
@@ -608,7 +610,7 @@ window.history.back();
 await settle();
 assert.equal(url().searchParams.get('queue'), null);
 assert.equal(url().searchParams.get('id'), 'person:actor/mira-sol');
-assert.match(detail.innerHTML, /Мира Соль/);
+assert.match(detail.innerHTML, /data-admin-person-detail="unavailable"/, 'AIR-982 S5: a Person card without a queue is the canonical Person read (typed unavailable here: the reader is not loaded in this harness)');
 
 // 5c. A film-only queue still lists films, and Back restores the film the push left in history.
 await run(`onAdminResult({target:{closest(selector){return selector==='[data-admin-id]'?{getAttribute(name){return {'data-admin-id':'film:same-east','data-admin-kind':'film'}[name]||null;}}:null;}},preventDefault(){this.defaultPrevented=true;},metaKey:false,ctrlKey:false,shiftKey:false,altKey:false,button:0})`);
@@ -648,7 +650,8 @@ elapse(260);
 await settle();
 assert.equal(error.hidden, true, 'a missing programme does not hide canonical Film results');
 assert.match(results.innerHTML, /Маяк/);
-assert.match(results.innerHTML, /Часть страницы не обновлена/);
+assert.doesNotMatch(results.innerHTML, /Часть страницы не обновлена/, 'AIR-982 S5: the Person group no longer depends on the programme snapshot');
+assert.match(results.innerHTML, /data-admin-group="person"/);
 assert.equal(detail.hidden, true);
 assert.equal(url().searchParams.get('id'), null);
 seed();
@@ -697,7 +700,7 @@ assert.equal(detail.hidden, true);
 assert.equal(document.activeElement, searchNode);
 
 window.matchMedia = query => ({matches: String(query).includes('800px'), addEventListener() {}, removeEventListener() {}});
-window.location.href = 'http://127.0.0.1/admin?q=одинаковый&kind=person&id=person:actor/mira-sol';
+window.location.href = 'http://127.0.0.1/admin?q=одинаковый&queue=localization-missing&kind=person&id=person:actor/mira-sol';
 await run('adminRender()');
 await settle();
 run('adminPlaceCatalog()');
@@ -712,7 +715,7 @@ assert.equal(document.activeElement, searchNode);
 delete window.matchMedia;
 
 // 5f. Closing the card keeps an unknown command on that record and does not post it.
-window.location.href = 'http://127.0.0.1/admin?kind=person&id=person:actor/mira-sol';
+window.location.href = 'http://127.0.0.1/admin?queue=localization-missing&kind=person&id=person:actor/mira-sol';
 await run('adminRender()');
 await settle();
 const nameCommand = {personId: 'person:actor/mira-sol', requestId: 'req-keep-name', mode: 'manual', value: 'Брюс', expectedVersion: 'name-review:1:mira', effect: 'promote'};
@@ -733,7 +736,7 @@ await settle();
 assert.match(detail.innerHTML, /Blank Reel/);
 assert.doesNotMatch(detail.innerHTML, /req-keep-name/);
 assert.equal(run(`adminNameFrozen('person:actor/mira-sol', 'req-keep-name').effect`), 'promote');
-window.location.href = 'http://127.0.0.1/admin?kind=person&id=person:actor/mira-sol';
+window.location.href = 'http://127.0.0.1/admin?queue=localization-missing&kind=person&id=person:actor/mira-sol';
 await run('adminRender()');
 await settle();
 assert.equal(run(`adminNameFrozen('person:actor/mira-sol', 'req-keep-name').requestId`), 'req-keep-name');
@@ -778,7 +781,8 @@ await run('adminRender()');
 await settle();
 assert.equal(error.hidden, true, 'a missing programme is not a whole-page Film search error');
 assert.match(results.innerHTML, /Маяк/);
-assert.match(results.innerHTML, /Часть страницы не обновлена/);
+assert.doesNotMatch(results.innerHTML, /Часть страницы не обновлена/, 'AIR-982 S5: the Person group no longer depends on the programme snapshot');
+assert.match(results.innerHTML, /data-admin-group="person"/);
 assert.equal(loading.hidden, true);
 
 // 9. Stale snapshot: the dictionary version changes under the held pin; Film results still update, snapshot parts are marked stale.
@@ -791,17 +795,24 @@ assert.equal(error.hidden, true);
 assert.match(results.innerHTML, /film:p00/);
 const heldPin = run('adminLive.pin');
 etags.set('titles.json', 'titles-2');
+// AIR-982 S5: in the catalogue default no answer depends on the snapshot pin any more (the held queue list is not re-read), so a moved dictionary shows no stale banner there;
+// the stale state is the one of a quality queue, whose answers are the pinned snapshot.
 window.location.href = 'http://127.0.0.1/admin?q=мост';
 await run('adminRender()');
 await settle();
-assert.equal(stale.hidden, false, 'a 409 on snapshot-dependent answers shows the stale state');
+assert.equal(stale.hidden, true, 'the canonical catalogue reads no pinned answer');
 assert.equal(error.hidden, true);
 assert.match(results.innerHTML, /Северный мост/, 'canonical Film results are not held back by a stale snapshot');
+window.location.href = 'http://127.0.0.1/admin?q=мост&queue=localization-missing';
+await run('adminRender()');
+await settle();
+assert.equal(stale.hidden, false, 'a 409 on a queue answer shows the stale state');
+assert.equal(error.hidden, true);
 assert.equal(run('adminLive.pin'), heldPin);
+window.location.href = 'http://127.0.0.1/admin?q=мост';
 await run('onAdminRefresh()');
 await settle();
 assert.equal(stale.hidden, true);
-assert.notEqual(run('adminLive.pin'), heldPin);
 assert.match(results.innerHTML, /Северный мост/);
 assert.doesNotMatch(results.innerHTML, /undefined|null · /);
 
@@ -1211,7 +1222,7 @@ assert.equal(run(`adminNameCommitUnknown({ok:false,status:412,error:'version_con
 assert.equal(run(`adminNameCommitUnknown({ok:false,status:409,error:'request_id_reused'})`), false);
 assert.equal(run(`adminNameCommitUnknown({ok:false,status:503,error:'review_unconditional'})`), false);
 assert.equal(run(`adminNameCommitUnknown({ok:false,status:503,error:'storage_unavailable'})`), false);
-window.location.href = 'http://127.0.0.1/admin?kind=person&id=person:actor/mira-sol';
+window.location.href = 'http://127.0.0.1/admin?queue=localization-missing&kind=person&id=person:actor/mira-sol';
 await run('onAdminRefresh()');
 await settle();
 await run(`(async () => {
