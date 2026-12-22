@@ -380,7 +380,7 @@ The matching detail-route contract (S6, [AIR-879](https://trello.com/c/fq8OS7A9)
 
 ## Person catalog reads (Accepted target, AIR-1001)
 
-[ADR 0271](../../adr/0271-person-catalog-public-read-contract-and-person-pages.md) is **Accepted**; the `/api/catalog/person*` routes do not exist. The credits extension of the existing film-id route is implemented ([Film detail credits](#film-detail-credits-air-997)). All are Access-protected GET/HEAD with no writes and no provider call ([read side effects](read-side-effects.md)).
+[ADR 0271](../../adr/0271-person-catalog-public-read-contract-and-person-pages.md) is **Accepted**; the `/api/catalog/person*` routes do not exist. The credits extension of the existing film-id route is implemented ([Film detail credits](#film-detail-credits-air-997)). Of the pages, only the inert [shell](#person-screens-shell) exists. All are Access-protected GET/HEAD with no writes and no provider call ([read side effects](read-side-effects.md)).
 
 | Route | Query | Answer |
 | --- | --- | --- |
@@ -414,3 +414,58 @@ Persons without a usable name are excluded from the list, search and totals; `GE
 | `roles.<role>.truncated` | The read did not reach every participant; no number is claimed. `unnamed` counts blank-named credits within the read |
 
 In canonical authority the section is the bounded cast selection of the embedded cast (at most 200 holders per role, `CANONICAL_CREDIT_SELECTION_SQL`), and the route reads no `film_person_credit` row. It costs: two authority reads, one selection statement, one portrait statement and one revision statement per started 100 Persons, all GET with no write and no provider call. The legacy path keeps today's uncapped read.
+
+### Frozen response shapes
+
+The API and UI units build against these. `tests/support/person-catalog-shapes.mjs` checks them exactly (no unknown or missing key) and `tests/fixtures/person-catalog/*.json` holds one example of each. A change edits the three together. `?` marks an optional key; every other key is always present, with `null` for an unknown value.
+
+```
+Portrait      {status:'present'|'absent'|'unusable'|'unavailable', reference, source:'tmdb'|'wikidata'|null, license, attribution, licenseUrl}
+              reference is an https image.tmdb.org or upload.wikimedia.org address; only status 'present' is shown, and only from those hosts
+PersonSummary {personId, name, originalName, roles:['actor'|'director'], counters:{films, watched}, portrait:Portrait}
+              name is the preferred display name or null (the UI then shows originalName, then «Имя неизвестно»); a counter is null when unknown
+Programme     {state:'complete'|'incomplete'}
+```
+
+`GET /api/catalog/persons` (`person-catalog/1`):
+
+```
+200  {contract, state:'ok', items:[PersonSummary], next?, total?, programme?:Programme}
+     total: first page of a non-text query; programme: when the programme filter is applied; next absent only on the last page
+else {contract, state:'error', error:{code, reason}}
+```
+
+| `error.code` | HTTP |
+| --- | --- |
+| `invalid_request`, `invalid_cursor`, `cursor_mismatch` | 400 |
+| `stale_cursor` | 409 |
+| `sort_unavailable` (`reason` `query_too_broad`) | 422 |
+| `person_search_index_unbuilt`, `unavailable` (`reason` names the authority) | 503 |
+
+`GET /api/catalog/person/<id>` (`person-detail/1`), HTTP status from the verdict:
+
+```
+200  {contract, verdict:'found', personId, person:PersonSummary}
+200  {contract, verdict:'redirected', requestedId, personId, person:PersonSummary}   personId is the survivor
+     {contract, verdict:'absent'|'invalid'|'unavailable', reason}                   404 | 400 | 503
+```
+
+`GET /api/catalog/person/<id>/filmography` (`person-filmography/1`):
+
+```
+200  {contract, verdict:'found'|'redirected', personId, requestedId? (redirected only), order:'new'|'old', films:[Film], next?, programme:Programme}
+     {contract, verdict:'absent'|'invalid'|'unavailable', reason}    404 | 400 | 503; reason includes person_cursor_invalid (400) and person_cursor_stale (503)
+Film {filmId, roles, title, titleState:'resolved'|'title_conflict'|'title_missing'|'unavailable', originalTitle, year, poster,
+      watched:{mark:'watched'|'unmarked'|'unavailable', coverage:'complete'|'partial'|'conflict'|'unavailable'},
+      rating:{state:'rated'|'none'|'unavailable', value},
+      prediction:{state:'current'|'stale'|'none'|'unavailable', predictedRating, probability4Plus, confidence},
+      watchlist:true|false|null, programme:'archive'|'soon'|null}
+```
+
+`programme:null` on a film is proof of absence only when the response `programme.state` is `complete`.
+
+The Film detail `sections.credits` shape is delivered and specified under [Film detail credits](#film-detail-credits-air-997); its portraits have the same `Portrait` shape.
+
+### Person screens shell
+
+`GET`/`HEAD /people` and `/person/<segment>` serve the programme document (200; `src/person-document-route.js` owns the Person document status and redirect). No navigation entry and no existing name link points at them, and both screens say the section is unavailable. `public/person-card.js` is the shared card and portrait renderer: a fixed 2:3 box with «Нет фото» for a missing, loading, broken or unusable portrait; a link carries `data-person-link`. `public/person-catalog.js` and `public/person-page.js` expose `show(root, context)` and `hide()`, called by the route hook of `public/app.js`; the context is described in `person-catalog.js`. A page without a module keeps the static unavailable text.

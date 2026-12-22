@@ -1,0 +1,92 @@
+{
+ "contract": "person-catalog/1",
+ "state": "ok",
+ "items": [
+  {
+   "personId": "person:actor/1",
+   "name": "Анна Пример",
+   "originalName": "Anna Example",
+   "roles": [
+    "actor",
+    "director"
+   ],
+   "counters": {
+    "films": 12,
+    "watched": 3
+   },
+   "portrait": {
+    "status": "present",
+    "reference": "https://image.tmdb.org/t/p/w500/abc123.jpg",
+    "source": "tmdb",
+    "license": null,
+    "attribution": null,
+    "licenseUrl": null
+   }
+  },
+  {
+   "personId": "person:director/2",
+   "name": null,
+   "originalName": "Boris Sample",
+   "roles": [
+    "director"
+   ],
+   "counters": {
+    "films": 1,
+    "watched": 0
+   },
+   "portrait": {
+    "status": "absent",
+    "reference": null,
+    "source": null,
+    "license": null,
+    "attribution": null,
+    "licenseUrl": null
+   }
+  },
+  {
+   "personId": "person:actor/3",
+   "name": "Вера Образец",
+   "originalName": null,
+   "roles": [
+    "actor"
+   ],
+   "counters": {
+    "films": 4,
+    "watched": null
+   },
+   "portrait": {
+    "status": "unusable",
+    "reference": null,
+    "source": "wikidata",
+    "license": "unsupported",
+    "attribution": null,
+    "licenseUrl": null
+   }
+  },
+  {
+   "personId": "person:actor/4",
+   "name": "Георгий Тест",
+   "originalName": null,
+   "roles": [
+    "actor"
+   ],
+   "counters": {
+    "films": 0,
+    "watched": 0
+   },
+   "portrait": {
+    "status": "present",
+    "reference": "https://upload.wikimedia.org/wikipedia/commons/a/a1/Example.jpg",
+    "source": "wikidata",
+    "license": "CC BY-SA 4.0",
+    "attribution": "Example Author",
+    "licenseUrl": "https://creativecommons.org/licenses/by-sa/4.0/"
+   }
+  }
+ ],
+ "next": "opaque-cursor",
+ "total": 4,
+ "programme": {
+  "state": "incomplete"
+ }
+}

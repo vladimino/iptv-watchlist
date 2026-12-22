@@ -1,0 +1,27 @@
+{
+ "state": "resolved",
+ "authority": "legacy",
+ "people": [
+  {
+   "personId": "person:actor/1",
+   "role": "actor",
+   "ordinal": 0,
+   "roleId": "actor/1",
+   "name": {
+    "value": "Анна Пример"
+   }
+  }
+ ],
+ "roles": {
+  "director": {
+   "state": "empty",
+   "unnamed": 0,
+   "truncated": false
+  },
+  "actor": {
+   "state": "ready",
+   "unnamed": 0,
+   "truncated": false
+  }
+ }
+}
