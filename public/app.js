@@ -190,8 +190,8 @@ function currentPathname(){return new URL(window.location.href).pathname.replace
 function onHomeScreen(){return currentPathname()==='/'&&!eventsRequested()&&!filmIdFromLocation();}
 function homeTarget(){const here=new URL(window.location.href);return onHomeScreen()?ReturnHome.ofHomeLocation(here):ReturnHome.fromSearch(here.search);}
 function refreshReturnLinks(){ReturnHome.decorate(document,homeTarget());}
-function syncReturnLink(){const link=$('#return-home');if(link)link.hidden=!(filmScreen||eventsScreen);refreshReturnLinks();}
-let eventsScreen=false,filmScreen=null,filmReturnId=null,filmFiltersAtOpen=null,filmCompareId=null,filmCompareFilm=null,filmCompareById=new Map(),filmScrollById=new Map(),movieScrollY=0,eventsTrigger=null;
+function syncReturnLink(){const link=$('#return-home');if(link)link.hidden=!(filmScreen||eventsScreen||personScreen);refreshReturnLinks();}
+let personScreen=null,eventsScreen=false,filmScreen=null,filmReturnId=null,filmFiltersAtOpen=null,filmCompareId=null,filmCompareFilm=null,filmCompareById=new Map(),filmScrollById=new Map(),movieScrollY=0,eventsTrigger=null;
 // The feed is a single node: in the sidebar (compact) on the programme and film pages, in the main column on the events screen.
 function placeActivity(){
  const activity=document.querySelector('.activity'),host=eventsScreen?$('#events-screen'):$('#filters');
@@ -238,11 +238,53 @@ function applyEventsScreen(on){
 function openEventsScreen(trigger){
  eventsTrigger=trigger||$('#activity-expand');
  // The film screen hides the workspace with !important, so events opened over it would stay invisible. Leave it first.
+ applyPersonScreen(null);
  if(filmScreen)applyFilmScreen(null);
  if(!eventsRequested()){const fromHome=onHomeScreen(),target=homeTarget();window.history.pushState({iptvEvents:true,iptvHome:fromHome?target:null},'',ReturnHome.withReturn('/events',target));}
  else if(new URL(window.location.href).searchParams.get('screen')==='events'){window.history.replaceState(window.history.state,'',ReturnHome.withReturn('/events','/'+filmSearchFrom(window.location.href)));}
  applyEventsScreen(true);
  $('#activity-title')?.focus?.({preventScroll:true});
+}
+// ADR 0271: the route hook of the Person screens. The screens are the separate modules PersonCatalog and PersonPage; a page without them keeps the static «недоступно» text.
+function personRouteFromLocation(href=window.location.href){
+ const path=new URL(href,'https://iptv.local').pathname.replace(/\/+$/,'')||'/';
+ if(path==='/people')return {kind:'people',segment:null,personId:null};
+ const match=path.match(/^\/person\/([^/]+)$/);
+ if(!match)return null;
+ let personId=null;try{personId=decodeURIComponent(match[1]);}catch{}
+ return {kind:'person',segment:match[1],personId};
+}
+function personScreenModule(route){
+ if(route.kind==='people')return typeof PersonCatalog==='undefined'?null:PersonCatalog;
+ return typeof PersonPage==='undefined'?null:PersonPage;
+}
+function applyPersonScreen(route,navigation){
+ const previous=personScreen;
+ if(!route&&!previous)return;
+ if(previous)personScreenModule(previous)?.hide?.();
+ else movieScrollY=window.scrollY||0;
+ personScreen=route||null;
+ for(const [kind,name] of [['people','people-screen'],['person','person-screen']]){
+  document.documentElement?.classList?.toggle(name,personScreen?.kind===kind);
+  const root=$('#'+name);if(root)root.hidden=personScreen?.kind!==kind;
+ }
+ syncReturnLink();
+ if(typeof window.scrollTo==='function')window.scrollTo(0,personScreen?0:movieScrollY||0);
+ if(!personScreen)return;
+ personScreenModule(personScreen)?.show?.($(personScreen.kind==='people'?'#people-screen':'#person-screen'),{
+  navigation,url:new URL(window.location.href),segment:personScreen.segment,personId:personScreen.personId,
+  replace(href){window.history.replaceState(window.history.state,'',ReturnHome.keep(href,new URL(window.location.href).search));refreshReturnLinks();},
+  open:openPersonRoute,openFilm
+ });
+}
+function openPersonRoute(href){
+ const route=personRouteFromLocation(href);
+ if(!route)return;
+ const fromHome=onHomeScreen(),target=homeTarget();
+ if(filmScreen){filmScrollById.set(String(filmScreen),window.scrollY||0);applyFilmScreen(null);}
+ if(eventsScreen)applyEventsScreen(false);
+ window.history.pushState({iptvPerson:true,iptvHome:fromHome?target:null},'',ReturnHome.withReturn(href,target));
+ applyPersonScreen(route,'push');
 }
 function filmHref(id){return '/film/'+encodeURIComponent(String(id));}
 // AIR-387. One permanent URL per film: `/film/tmdb_<n>` for a TMDB movie, with the Letterboxd id kept as an alias that opens the same page.
@@ -522,6 +564,7 @@ function showHome(target){
  const next=ReturnHome.parseTarget(target)||ReturnHome.HOME;
  const leavingFilm=!!filmScreen,returnId=filmReturnId,filtersChanged=filmFiltersChanged();
  window.history.pushState({iptvHome:true},'',next);
+ applyPersonScreen(null);
  applyEventsScreen(false);
  if(filmScreen)applyFilmScreen(null);
  const incoming=readUrlState(new URL(window.location.href));
@@ -589,6 +632,7 @@ function openFilm(id){
  filmReturnId=filmId;
  if(filmIdFromLocation()===filmId){applyFilmScreen(filmId);return;}
  const fromHome=onHomeScreen(),target=homeTarget();
+ applyPersonScreen(null);
  window.history.pushState({iptvFilm:filmId,iptvHome:fromHome?target:null},'',ReturnHome.withReturn(filmHref(filmId),target));
  applyFilmScreen(filmId);
 }
@@ -601,10 +645,13 @@ function plainFilmActivation(event){
 // target) the link is a plain navigation to the target carried in the URL, or to the canonical home without one.
 function returnHome(){
  const target=homeTarget(),state=window.history.state;
- if(state&&(state.iptvFilm||state.iptvEvents)&&state.iptvHome===target){window.history.back();return;}
+ if(state&&(state.iptvFilm||state.iptvEvents||state.iptvPerson)&&state.iptvHome===target){window.history.back();return;}
  showHome(target);
 }
 function onHistoryNavigation(){
+ const person=personRouteFromLocation();
+ if(person){if(eventsScreen)applyEventsScreen(false);if(filmScreen)applyFilmScreen(null);applyPersonScreen(person,'pop');return;}
+ applyPersonScreen(null);
  const filmId=filmIdFromLocation();
  const leavingFilm=!!filmScreen&&!filmId,returnId=filmReturnId,filtersChanged=leavingFilm&&filmFiltersChanged();
  if(filmId){if(eventsScreen)applyEventsScreen(false);applyFilmScreen(filmId);return;}
@@ -626,7 +673,7 @@ function syncFilmReturn(){
 function syncUrl(){
  if(!urlReady||urlRestoring||!Number.isInteger(state.from)||!Number.isInteger(state.to)||state.from<1900||state.to>MAX_YEAR||state.from>state.to||state.maxRuntime!==null&&(!Number.isInteger(state.maxRuntime)||state.maxRuntime<1))return;
  if(filmIdFromLocation()){syncFilmReturn();return;}
- if(eventsRequested())return;
+ if(eventsRequested()||personRouteFromLocation())return;
  const next=urlForState(window.location.href);
  const target=next.pathname+next.search+next.hash,current=window.location.pathname+window.location.search+window.location.hash;
  if(target!==current)window.history.replaceState(window.history.state,'',target);
@@ -2770,6 +2817,8 @@ function addChannelFilter(name){
  button?.focus?.({preventScroll:true});
 }
 function onMovieClick(event){
+ const personLink=event.target.closest?.('a[data-person-link]');
+ if(personLink){if(!plainFilmActivation(event))return;event.preventDefault?.();openPersonRoute(personLink.getAttribute('href'));return;}
  const channel=event.target.closest?.('[data-channel]');
  if(channel){event.preventDefault?.();event.stopPropagation?.();addChannelFilter(channel.dataset.channel);return;}
  const mark=event.target.closest?.('[data-started-id]');
@@ -2813,6 +2862,8 @@ function bindControls(){
  for(const type of ['pointerdown','focusin','contextmenu'])$('#finds')?.addEventListener(type,refreshFilmLink);
  $('#finds')?.addEventListener('click',onFindsClick);
  $('#film-screen')?.addEventListener('click',onMovieClick);
+ $('#people-screen')?.addEventListener('click',onMovieClick);
+ $('#person-screen')?.addEventListener('click',onMovieClick);
  document.querySelectorAll('[data-shortlist-mode]').forEach(button=>button.addEventListener('click',()=>{state.shortlistMode=normalizeShortlistMode(button.dataset.shortlistMode);render();}));
  $('#shortlist').addEventListener('click',event=>{const button=event.target.closest('[data-shortlist-film]');if(!button)return;const target=[...document.querySelectorAll('.movie-card')].find(card=>card.dataset.filmId===button.dataset.shortlistFilm);if(target){target.scrollIntoView({behavior:'smooth',block:'start'});target.setAttribute('tabindex','-1');target.focus({preventScroll:true});}});
  $('#sort').addEventListener('change',e=>{state.sort=e.target.value;state.sortExplicit=true;render();});
@@ -2883,7 +2934,7 @@ async function finishProgrammeUi(){
  refreshGenreOptions();
  const openingFilm=filmIdFromLocation();
  if(openingFilm)applyFilmScreen(openingFilm);
- else restoreUrl();
+ else if(!personRouteFromLocation())restoreUrl();
  urlReady=true;
  programmeReady=true;
  await registerModelTool();
@@ -3060,7 +3111,7 @@ async function init(){
  bindControls();
  initCatalogSearch();
  if(eventsRequested()){const here=new URL(window.location.href);if((here.pathname.replace(/\/+$/,'')||'/')!=='/events'){window.history.replaceState(window.history.state,'',ReturnHome.withReturn('/events','/'+filmSearchFrom(here.href)));}applyEventsScreen(true);}
- else{const openingFilm=filmIdFromLocation();if(openingFilm)applyFilmScreen(openingFilm);}
+ else{const openingFilm=filmIdFromLocation(),person=personRouteFromLocation();if(openingFilm)applyFilmScreen(openingFilm);else if(person)applyPersonScreen(person,'load');}
  setYearBounds(true);
  let coldFailure=false;
  try{await loadProgramme();}

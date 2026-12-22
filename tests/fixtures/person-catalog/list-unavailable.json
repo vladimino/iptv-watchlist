@@ -1,0 +1,8 @@
+{
+ "contract": "person-catalog/1",
+ "state": "error",
+ "error": {
+  "code": "person_search_index_unbuilt",
+  "reason": null
+ }
+}
