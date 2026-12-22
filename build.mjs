@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {bundleAdmin} from './src/admin/bundle.js';
-import {scoped,scopedImports,scopedReplacing,scopePersonIdentity,scopedEpgPriority,scopedDiscoveryAuthority,scopedIdentityEvidence,scopedFilmAggregate,scopedCanonicalPosters,scopedPredictionReaders} from './scripts/bundle-scope.mjs';
+import {scoped,scopedImports,scopedReplacing,scopePersonIdentity,scopedEpgPriority,scopedDiscoveryAuthority,scopedIdentityEvidence,scopedFilmAggregate,scopedCanonicalPosters,scopedPredictionReaders,scopedPersonSearchOperator} from './scripts/bundle-scope.mjs';
 const assets={};
 for(const [path,file,type] of [['/','index.html','text/html'],['/styles.css','styles.css','text/css'],['/app.js','app.js','text/javascript'],['/admin','admin.html','text/html'],['/admin.css','admin.css','text/css']]) assets[path]={body:fs.readFileSync('public/'+file,'utf8'),type};
 assets['/return-home.js']={body:fs.readFileSync('public/return-home.js','utf8'),type:'text/javascript'};
@@ -59,7 +59,7 @@ function personalStageBundle(){
 function personalStageCBundle(){
  const withoutDiaryLoader=source=>source.replace("import fs from 'node:fs';\nimport vm from 'node:vm';\n",'').replace(/const retainedDiary=vm\.runInNewContext\([\s\S]*?\{crypto:globalThis\.crypto,TextEncoder,fetch:globalThis\.fetch\}\);/,'const retainedDiary=LetterboxdDiaryIdentity;');
  const controlPreamble='const {database}=FilmPersonAuthority;const {STAGE_OPEN_SQL,markerState,observe,validValue,compareObservations,rowObservation}=PersonalFacts;const {planAdmissionD1}=LetterboxdAdmissionD1;const {applyFailure,applyProgress,emptyBudget,BUDGET_CAPS,failureClass}=OrchestrationPolicy;';
- const routePreamble='const {database}=FilmPersonAuthority;';
+ const routePreamble='const {database}=FilmPersonAuthority;const reasonKind=reasons=>LetterboxdIdentity.reasonKind(reasons);';
  return scopedImports('src/personal-control.js','PersonalControl',controlPreamble,{transform:withoutDiaryLoader,extra:['PersonalControlError']})+'\n'+scopedImports('src/personal-stage-c-route.js','PersonalStageC',routePreamble);
 }
 // Stage B routing is in the Worker and inert until stage B is open at its flip generation. personal-diary.js loads the
@@ -161,6 +161,7 @@ writeAtomic('dist/server/index.js',[
   'const {personSearchIndexPresent,personSearchIndexUnplanned,planPersonSearchMaintenance}=PersonSearchIndexWriter;\n'+
   'const {discoveryOrderMergeStatement}=FilmDiscoveryOrder;'),
  scopedImports('src/letterboxd-admission-authority.js','LetterboxdAdmissionAuthority','const {database,failed,one}=FilmPersonAuthority;'),
+ scopedPersonSearchOperator(),
  scopedImports('src/canonical-receipt-measure.js','CanonicalReceiptMeasure','const {failed,many,one}=FilmPersonAuthority;\nconst {fenced}=CanonicalMutations;'),
  scopedImports('src/canonical-receipts.js','CanonicalReceipts','const {assertWritable,database,dropGateReuse,failed,many,one,readAuthority,readWriterGate,reuseSchemaFact}=FilmPersonAuthority;\n'+
   'const {fenced}=CanonicalMutations;\n'+
@@ -211,7 +212,7 @@ writeAtomic('dist/server/index.js',[
   'const {PROJECTION_RESOLVER,filmLocalizationProjectionState,planFilmLocalizationProjection,projectionInputs,readOwnerReviewToken,witnessOf,writeFilmLocalizationProjection}=FilmLocalizationProjection;'),
  scopedImports('src/canonical-person-state.js','CanonicalPersonState','const {assertWritable,database,failed,many,one,readAuthority}=FilmPersonAuthority;\n'+
   'const {fenced}=CanonicalMutations;\n'+
-  'const {mirroredAliasRows,plannedHolderOf,readShadowPlan,stateShadowStatements}=PersonShadow;\n'+
+  'const {mirroredAliasRows,readMirroredAliasRows,plannedHolderOf,readShadowPlan,stateShadowStatements}=PersonShadow;\n'+
   'const {personSearchIndexPresent,personSearchIndexUnplanned,planPersonSearchMaintenance}=PersonSearchIndexWriter;'),
  scopedImports('src/canonical-person-adapters.js','CanonicalPersonAdapters','const {database,failed,many,one}=FilmPersonAuthority;\n'+
   'const {writerRoute}=CanonicalWriterRoute;\n'+

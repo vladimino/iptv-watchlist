@@ -310,6 +310,9 @@ export const FILES={
  "letterboxd-rated-wiring.mjs": {
   "suite": "core"
  },
+ "letterboxd-rated-stage-c.mjs": {
+  "suite": "core"
+ },
  "letterboxd-real-markup-h1.mjs": {
   "suite": "core"
  },
@@ -831,6 +834,14 @@ export const FILES={
  "migration-0091-discovery-replayed-mark.mjs": {
   "suite": "core",
   "note": "AIR-976. Numbered 0091 nullable published_epg_generation.discovery_replayed_at: staged carrier equality, refusals (wrong predecessor, partial schema, repeat, missing trigger or table), populated v90 preserved with every index and trigger unchanged, the delivered Finds reader on both schemas, no backfill, no downgrade. Assignment is not an apply GO."
+ },
+ "d1-migration-window-v91.mjs": {
+  "suite": "core",
+  "note": "AIR-982. The shared operator window v91 to v92 for numbered 0092 (inert derived Person search index, assigned, not applied; 0091 must already be applied): pins and reference, status, one atomic apply that preserves rows and leaves the marker closed, refusals before any write, writer units read back after landing, lost-response classification."
+ },
+ "migration-0092-person-search-index.mjs": {
+  "suite": "core",
+  "note": "AIR-982. Numbered 0092 derived Person search index: staged carrier equality, refusals (wrong predecessor, partial schema, repeat, missing trigger), populated v91 preserved, closed marker row, drop recovery, no downgrade. Assignment is not an apply GO."
  },
  "events-d1-http-env.mjs": {
   "suite": "core",
@@ -2386,6 +2397,11 @@ export const FILES={
   "kind": "mutation",
   "note": "Every assertion is that a one-rule mutant of the owner command module is killed by the matching functional test. That measures how effective the tests are. It is not a check of production behaviour."
  },
+ "admin-person-queue-mutation.mjs": {
+  "suite": "non-functional",
+  "kind": "mutation",
+  "note": "AIR-982: one-rule mutants of the quality-queue Person card (server mark, client load, queue-free links); each is killed by admin-person-page."
+ },
  "admin-person-page.mjs": {
   "suite": "core",
   "note": "AIR-982 S5: the Admin Person UI (search/browse, typed states, Person card, filmography) driven over the real S4 routes and fixture DB; read-only, GET-only, no snapshot."
@@ -2445,6 +2461,15 @@ export const FILES={
  "person-search-index-reconciler.mjs": {
   "suite": "core",
   "note": "AIR-982 S3: read-only Person search index reconciler/backfill planner on scratch SQLite with the staged schema: fresh backfill, resume, idempotent re-run, drift repair, retired sources, strays, gate, marker never opened, batch bounds."
+ },
+ "person-search-index-operator.mjs": {
+  "suite": "core",
+  "note": "AIR-982: the owner-only Person search index operator end to end on scratch SQLite: refusals, fenced batches, concurrent writer, partial failure and resume, parity pass, marker opening, reader answers."
+ },
+ "person-search-index-operator-mutation.mjs": {
+  "suite": "non-functional",
+  "kind": "mutation",
+  "note": "Every assertion is that a one-rule mutant is killed by the matching functional test, or that a neutral edit is not. That measures how effective the tests are. It is not a check of production behaviour."
  },
  "person-search-writer-inventory.mjs": {
   "suite": "core"

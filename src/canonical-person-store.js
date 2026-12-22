@@ -101,7 +101,7 @@ export async function writeRecordEvidence(env,input){
   statements.push([fenced.BUMP,['person',person,at]]);
   entities.push(...effect.films.map(film=>({kind:'film',id:film.id,expected:film.revision})));
   // AIR-982 S2 (ADR 0270 decision 3): the records join THIS Person (the batch proves it) with their source aliases, so the Person's search unit is rewritten in the same fenced batch (nothing while the staged tables are absent).
-  if(await personSearchIndexPresent(db))index=await planPersonSearchMaintenance(db,{assertSql:fenced.assertSql,personIds:[person],present:true,apply:world=>{
+  if(await personSearchIndexPresent(db))index=await planPersonSearchMaintenance(db,{assertSql:fenced.assertSql,personIds:[person],admits:records.map(record=>record.recordId),present:true,apply:world=>{
    for(const record of records){
     world.admit(record.recordId,person);
     for(const alias of record.aliases)world.upsertAlias(record.recordId,{kind:alias.kind,value:alias.value,source:alias.source,type:alias.type,observed_at:alias.observedAt},{mode:'ignore'});

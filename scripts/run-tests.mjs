@@ -106,6 +106,8 @@ export const WEIGHTS={
  'canonical-person-owner-merge-mutation.mjs':9,
  'canonical-person-owner-merge.mjs':6,
  'admin-person-merge-mutation.mjs':9,
+ 'person-search-index-operator.mjs':3,
+ 'person-search-index-operator-mutation.mjs':9,
  'admin-person-merge-route.mjs':5,
  'canonical-person-state-mutation.mjs':8,
  'canonical-receipted-writers.mjs':8,

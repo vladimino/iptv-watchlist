@@ -1900,6 +1900,7 @@ function onAdminResult(event) {
   if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button) return;
   event.preventDefault();
   const state = adminState();
+  if (link.closest && link.closest('[data-admin-person-detail]')) state.queue = '';
   state.kind = link.getAttribute('data-admin-kind');
   state.id = link.getAttribute('data-admin-id');
   adminWrite(state, 'push');
