@@ -269,6 +269,8 @@ export function compareAvailabilityKeys(a,b,direction='asc'){
 
 // Provisional tuning, not a product constraint: the statements one request may spend on identity and snapshots. When it ends, `read` answers the Films it finished and the page ends typed and resumable.
 export const AVAILABILITY_PAGE_STATEMENTS=160;
+// The resolver advances all its groups together, so a budget too small for every Film finishes none. A read therefore asks for no more Films than this many for each statement left (measured: 2.5 to 4).
+const FILMS_PER_STATEMENT=2;
 // One Film alone never needs more: the resolver's gate, its rounds and the snapshot.
 const LONE_FILM_STATEMENTS=IDENTITY_GATE_STATEMENTS+IDENTITY_MAX_ROUNDS+1;
 // The domain cannot answer this request. `reason` is typed; the consumer refuses the availability facet for it, never its basic result.
@@ -364,7 +366,7 @@ export async function openAvailabilityPage(env,{nowMs,binding=null,statementLimi
   // The decisive answers of the first Films of `ids`, in order: all of them, or fewer when the statements of the request ended. The first Film of a request is always answered, so a page always advances.
   async read(ids){
    if(!ids.length)return [];
-   let films=await readWithin(ids,budget);
+   let films=await readWithin(ids.slice(0,Math.max(1,FILMS_PER_STATEMENT*(budget.available-IDENTITY_GATE_STATEMENTS-1))),budget);
    if(!films.length&&!stats.filmsRead)films=await readWithin(ids.slice(0,1),createStatementBudget(LONE_FILM_STATEMENTS));
    if(!films.length&&!stats.filmsRead)refuse('budget_exceeded');
    stats.filmsRead+=films.length;

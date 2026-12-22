@@ -104,7 +104,7 @@ async function expected({available,soon,limit:_,...input}){
 const shown=item=>item.availability;
 const wanted=id=>{const {lifecycle:{state,label,appearsAt,appearsAtKnown,appearsAtEstimated,archiveUntil,onAir},coverage}=answer.get(id);return {state,label,appearsAt,appearsAtKnown,appearsAtEstimated,archiveUntil,onAir,coverage};};
 // The sections after the parity follow whole traversals many times over: at full volume they do so over one selective query.
-const scope=FULL?{q:'harbor 15'}:{};
+const scope=FULL?{q:'harbor 152'}:{};
 let traversals=0,requests=0;
 async function parity(input,options){
  const {items,ids,pages}=await drain(input,options?{options}:{}),want=await expected(input),name=JSON.stringify([input,options]);
@@ -161,10 +161,11 @@ for(const plan of ['window','relevance','walk','set:gram'])assert.ok(plans.has(p
 // ---- 4. Bounded work: a page ends typed and resumable, whatever the statement budget ----------------------------------------------------------
 {
  const tight=limit=>(on,input)=>Availability.openAvailabilityPage(on,{...input,statementLimit:limit});
- for(const [limit,input] of [[1,{sort:'availability',q:'harbor',limit:'5',...scope}],[9,{sort:'availability',q:'harbor',limit:'50',...scope}],[12,{available:'false',limit:'50',...scope}]]){
+ for(const [limit,input] of [[1,{sort:'availability',q:'harbor',limit:'5',...scope}],[9,{sort:'availability',q:'harbor',limit:'50',...scope}],[12,{available:'false',limit:'50',...(FULL?{q:'harbor'}:{})}]]){
   const {ids,pages}=await drain(input,{availability:tight(limit)});
   assert.deepEqual(ids,await expected(input),'a budget of '+limit+' statements loses and repeats nothing');
   assert.ok(pages.some(page=>page.workBound),'the budget of '+limit+' was the bound');
+  if(limit===12)assert.ok(pages[0].items.length>=8,'a small budget is spent on Films it can finish, not on a start of each: '+pages[0].items.length);
  }
  // A Film whose ancestors overflow one walk is its own fan-out only: its neighbours in the same statement are answered as if it were not there.
  const page=await Availability.openAvailabilityPage(env,{nowMs:NOW}),fan=world.named.fanout.id,near=world.named.tieA.id;
