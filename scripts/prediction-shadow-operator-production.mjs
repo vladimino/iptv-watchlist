@@ -14,7 +14,6 @@ import * as L from '../src/prediction-legacy-holder-loader.js';
 import * as MC from '../src/prediction-migration-control.js';
 import * as OP from '../src/prediction-shadow-operator.js';
 import * as R from '../src/film-prediction-repository.js';
-import * as SB from '../src/prediction-shadow-backfill.js';
 import {canonicalJson} from '../src/catalog-enrichment-plan.js';
 import {IDENTITY_MAX_FILMS, resolveFilmIdentityBatch} from '../src/film-aggregate-resolver.js';
 import {decodeQueueDocument, QUEUE_PREFIX} from '../src/prediction-d1.js';
@@ -383,16 +382,13 @@ export function loadOperationFile(file) {
 
 // Pin the owner GO against the reviewed operation. Do not remint a live inner review: journal/counters
 // move during that pass and the new digest can never equal the GO pin. Holder movement is still a write-cycle pin.
+// Integrity of the body is still verifyOperation inside runOfflineCycle; this caller does not import that module.
 export function pinCommitOperation(args, operation) {
-  if (!operation) return {problem: 'operation_required'};
-  let verified;
-  try { verified = SB.verifyOperation(operation); } catch (error) {
-    return {problem: error.code === 'operation_required' ? 'operation_required' : 'operation_invalid', detail: String(error.message || error)};
-  }
-  if (verified.digest !== args.bindingDigest) return {problem: 'binding_mismatch', expected: args.bindingDigest, observed: verified.digest};
-  if (args.tokenDigest && verified.token?.digest !== args.tokenDigest) return {problem: 'token_mismatch', expected: args.tokenDigest, observed: verified.token?.digest};
-  if (args.manifestDigest && verified.manifestDigest !== args.manifestDigest) return {problem: 'manifest_mismatch', expected: args.manifestDigest, observed: verified.manifestDigest};
-  return {operation: verified};
+  if (!operation || typeof operation !== 'object' || typeof operation.digest !== 'string') return {problem: 'operation_required'};
+  if (operation.digest !== args.bindingDigest) return {problem: 'binding_mismatch', expected: args.bindingDigest, observed: operation.digest};
+  if (args.tokenDigest && operation.token?.digest !== args.tokenDigest) return {problem: 'token_mismatch', expected: args.tokenDigest, observed: operation.token?.digest};
+  if (args.manifestDigest && operation.manifestDigest !== args.manifestDigest) return {problem: 'manifest_mismatch', expected: args.manifestDigest, observed: operation.manifestDigest};
+  return {operation};
 }
 
 export async function runProduction({args, db, readObject, mapping = null, createWriteDb = null, operation = null} = {}) {

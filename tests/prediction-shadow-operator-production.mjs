@@ -384,6 +384,7 @@ function productionWorld() {
   assert.match(source, /createCorpusHttpEnv/);
   assert.match(source, /composeCycle\(\{db: writeDb, readObject, allowWrite: true, journalLimits: limits\}\)/);
   assert.doesNotMatch(source, /composeCycle\(\{db: writeDb[\s\S]{0,80}mapping\}/);
+  assert.doesNotMatch(source, /prediction-shadow-backfill/, 'the production caller does not name the dormant P8 module; verifyOperation stays inside runOfflineCycle');
 }
 
 {
