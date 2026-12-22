@@ -2,7 +2,7 @@
 
 Contract of [AIR-349](https://trello.com/c/VUyampoh) and [ADR 0095](../../adr/0095-cloudflare-native-production-monitor.md), with the four states, the `critical` property and the one reminder interval of [ADR 0206](../../adr/0206-monitor-four-states-one-reminder-interval.md) (AIR-592). Both routes sit behind the Worker's Cloudflare Access like every other route.
 
-**Proposed target, not implemented:** [ADR 0272](../../adr/0272-monitor-control-state-in-d1-and-silence-when-d1-is-unavailable.md) (Proposed, AIR-869) moves the Monitor's control state to D1. On delivery the status drops `streams[].facts` and `eventPublication`, adds `unavailable` when D1 cannot be read, and the synthetic test no longer interferes with a tick's settlement. Everything below describes the current runtime.
+**Accepted target, not yet implemented:** [ADR 0272](../../adr/0272-monitor-control-state-in-d1-and-silence-when-d1-is-unavailable.md) (Accepted, AIR-869) moves the Monitor's control state to D1. On delivery the status drops `streams[].facts` and `eventPublication`, adds `unavailable` when D1 cannot be read, and the synthetic test no longer interferes with a tick's settlement. Everything below describes the current runtime.
 
 ## `GET /api/monitor/status`
 

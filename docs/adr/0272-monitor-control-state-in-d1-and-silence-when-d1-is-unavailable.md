@@ -1,11 +1,11 @@
 # ADR 0272: The Monitor keeps only its control state in D1, derives everything else, and stays silent when D1 is unavailable
 
-**Status:** Proposed  
-**Original decision date:** 2026-12-22 (two Product Owner decisions, listed below; the record as a whole is not yet accepted)  
+**Status:** Accepted  
+**Original decision date:** 2026-12-22 (Product Owner acceptance of the record, including the decisions listed below)  
 **Recorded at:** 2026-12-22  
-**Approval source:** not documented (Proposed; the owner decisions below were given in the AIR-869 coordinator session and need a recorded approval of this record)  
+**Approval source:** [Product Owner decision of 2026-12-22, recorded by the Controller](https://github.com/vladimino/iptv-watchlist/pull/1925#issuecomment-7965601857) (ADR 0272 accepted, including the footer change of decision 7; design only)  
 **Related work:** [AIR-869](https://trello.com/c/eyYLuDDN); [ADR 0095](0095-cloudflare-native-production-monitor.md); [ADR 0237](0237-d1-native-target-architecture.md); [AIR-951](https://trello.com/c/8afyVxpR) (overlapping Letterboxd monitoring work)  
-**Supersedes:** None yet. On acceptance it amends the records in [Dispositions](#dispositions); ADR 0095 decision 6 is superseded when the cutover is delivered.  
+**Supersedes:** None yet. It amends the records in [Dispositions](#dispositions); ADR 0095 decision 6 is superseded when the cutover is delivered.  
 **Superseded by:** None
 
 Design only. Nothing here is implemented, applied or activated.
@@ -55,7 +55,7 @@ One row per key is enough because at most one message per key is ever pending: a
 
 A row is deleted when its recovery is delivered, when its issue clears before any delivery (counted in `cancelled_undelivered`), or when its key is retired by a change of authority. An undelivered message is kept until delivered. Nothing else is retained.
 
-**Seeded once, never by the runtime.** The row exists from the schema apply (N1), before any runtime reads it, so a missing row is always a lost row. Restoring it is a separately approved repair, never automatic; while the R2 document is still read (until retirement), the repair also sets `import_source` to the document's import mark, and accepts an empty start if the incidents are lost too.
+**Seeded once, never by the runtime.** The row exists from the schema apply (N2), before any runtime reads it, so a missing row is always a lost row. Restoring it is a separately approved repair, never automatic; while the R2 document is still read (until retirement), the repair also sets `import_source` to the document's import mark, and accepts an empty start if the incidents are lost too.
 
 **Invalid state fails closed.** A missing control row, an unknown contract version or a row that does not validate means: write nothing, send nothing, send no dead-man ping, log one fixed code. A row is never treated as absent or overwritten.
 
@@ -127,11 +127,13 @@ A crash after step 1 repeats it from the unchanged document; a crash after step 
 
 The mark also excludes the old writer's stale state: an old tick still in flight loses its compare-and-swap, and a rolled-back Worker cannot resend old messages or recoveries. Rollback is **not** state-preserving: an older Worker starts with no incidents, re-alerts what is still wrong after its normal confirmation, sends no recovery for what cleared meanwhile and cannot see messages pending in D1. **Roll-forward re-imports:** the older Worker's tick writes a document without the mark, so the first D1 tick replaces the stale D1 state with it, keeping that Worker's own delivery accounting, and sends nothing from the old rows. Until that tick, status and footer show the old D1 rows. Setting `MONITOR=off` stops the tick and the ping, so the dead-man service reports it. The cutover card keeps one operator copy of the pre-cutover object until retirement.
 
+**After N5, rolling back to a pre-D1 Worker is forbidden.** The import and the R2 read are gone by then, so that Worker would write a document nobody imports, and rolling forward again would reuse stale D1 rows. Rollback after N5 goes only to a D1 runtime.
+
 Deploy overlap can repeat at most a message the old tick sent but could not settle.
 
 ### 7. Poster footer row
 
-Without the two markers, an absent weekly checkpoint reads `lost` while the Monitor is on, and `unknown` while it is off; the first-run `grace` state is removed. The weekly cron is live, so the grace has served its purpose. The cutover requires a valid checkpoint read back beforehand. The Monitor's own poster stream (D1 coverage) does not change.
+Without the two markers, an absent weekly checkpoint reads `lost` while the Monitor is on, and `unknown` while it is off; the first-run `grace` state is removed. The weekly cron is live, so the grace has served its purpose. The Product Owner accepted this change (approval source above). The cutover requires a valid checkpoint read back beforehand. The Monitor's own poster stream (D1 coverage) does not change.
 
 ## Dispositions
 

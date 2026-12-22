@@ -594,7 +594,7 @@ The producer is woken by the change that causes its work, not by a timer: trigge
 
 The hourly cron also calls `Monitor.run`, which does nothing unless `MONITOR` is `on` (`off` is a permanent emergency gate that also stops the dead-man heartbeat). It reads status records the domains keep, never calls `ensure`, `reconcile` or a resolver, and writes only `monitor/state.json`. Recovery stays with the domain executors ([ADR 0089](../adr/0089-shared-orchestration-reliability-contract.md)). See [ADR 0095](../adr/0095-cloudflare-native-production-monitor.md).
 
-### Proposed target: Monitor control state in D1 ([ADR 0272](../adr/0272-monitor-control-state-in-d1-and-silence-when-d1-is-unavailable.md), Proposed; not implemented)
+### Accepted target: Monitor control state in D1 ([ADR 0272](../adr/0272-monitor-control-state-in-d1-and-silence-when-d1-is-unavailable.md), Accepted; not yet implemented)
 
 The description above stays current. In the target the same hourly tick keeps only control state in D1 and stays silent when it cannot use it.
 
