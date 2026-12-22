@@ -92,7 +92,8 @@ for(const [state,generation,reason] of [['held',1,'stage_not_open'],['open',2,'m
  const out=await read(file);
  assert.deepEqual([out.h.personal,out.h.status,ratings(out.h),out.h.current.rating.status],[{status:'unavailable',reason},'partial',[],'unknown'],JSON.stringify(out.h));
  const legacyRoute=await read(file,{route:'legacy'});
- assert.deepEqual([legacyRoute.h.status,legacyRoute.h.reason,legacyRoute.h.events],['unavailable',reason,undefined]);
+ // AIR-651: the legacy route withdraws the same part and no more; the fixture has no prediction, and its absence is not claimed without the ratings coverage.
+ assert.deepEqual([legacyRoute.h.personal,legacyRoute.h.status,legacyRoute.h.reason,ratings(legacyRoute.h),legacyRoute.h.current.rating.status,legacyRoute.h.current.prediction],[{status:'unavailable',reason},'partial',reason,[],'unknown',{status:'unknown',values:[]}],JSON.stringify(legacyRoute.h));
  assert.deepEqual([...out.seen,...legacyRoute.seen].filter(text=>FROZEN.test(text)),[]);
 }
 // 4. A schema without the rows is a failed read, not a reason to serve the documents.
@@ -127,6 +128,7 @@ for(const route of ['film_id','legacy']){
  const out=await read(file,{route,options:{onQuery:async text=>{if(text.includes('personal_rating_history')&&++captures===2)run(file,"UPDATE personal_fact SET rev=rev+1 WHERE kind='rating';");}}});
  assert.equal(captures,2,'one capture and one fence');
  if(route==='film_id')assert.deepEqual([out.h.personal,ratings(out.h)],[{status:'unavailable',reason:'generation_moved'},[]]);
+ // ADR 0216 decision 6b binds the coverage token into the fence of the legacy predictions, so this one move still refuses the page.
  else assert.deepEqual([out.h.status,out.h.reason],['unavailable','generation_moved']);
 }
 // The ratings authority gates the Diary of the same history, so its move is caught by the same fence.
@@ -142,6 +144,22 @@ for(const route of ['film_id','legacy']){
  const tv=await read(file,{id:'film:tv'});
  assert.equal(tv.http,200,JSON.stringify(tv.body));
  assert.deepEqual([tv.h.aliases.storageIds,tv.h.personal,ratings(tv.h).map(shape),tv.h.current.rating.values[0].value],[[],{status:'read'},[['first_observed',3.5,null,d(5)]],3.5]);
+ // AIR-651: the same on the legacy route. Its prediction bundles are keyed by alias, so without one the prediction is `unknown`, never absent, and the ratings are still served; their cursor pages.
+ const old=await read(file,{id:'film:tv',route:'legacy'});
+ assert.deepEqual([old.http,old.h.status,old.h.reason,old.h.predictions,old.h.current.prediction],[200,'partial','no_authorized_alias',{status:'unknown',reason:'no_authorized_alias'},{status:'unknown',reason:'no_authorized_alias',values:[]}],JSON.stringify(old.h));
+ assert.deepEqual([ratings(old.h).map(shape),old.h.current.rating.values.map(v=>v.value)],[ratings(tv.h).map(shape),[3.5]]);
+ await rate(file,2.5,d(6),d(6),{film:'film:tv'});
+ const pageOne=await read(file,{id:'film:tv',route:'legacy',limit:1}),pageTwo=await read(file,{id:'film:tv',route:'legacy',limit:1,cursor:pageOne.h.page.nextCursor});
+ assert.deepEqual([pageOne.h,pageTwo.h].map(h=>ratings(h).map(e=>e.value)),[[3.5],[2.5]]);
+ run(file,"INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting) VALUES ('film:tv','letterboxd','tvlid',1,0);");
+ const gained=await read(file,{id:'film:tv',route:'legacy',limit:1,cursor:pageOne.h.page.nextCursor});
+ assert.deepEqual([gained.http,gained.body.reason],[409,'alias_set_changed']);
+ // Before the flip the documents are keyed by alias too: neither part has a source, the history is `unknown`.
+ const unflipped=await read(world(filmSql('film:tv',[['tmdb_tv','77']])+stageSql('closed',1,null)),{id:'film:tv',route:'legacy'});
+ assert.deepEqual([unflipped.h.status,unflipped.h.reason,unflipped.h.events],['unknown','no_authorized_alias',undefined]);
+ // A held Stage A and no alias: neither part, typed `unavailable`.
+ const heldTv=await read(world(filmSql('film:tv',[['tmdb_tv','77']])+stageSql('held',1,1)),{id:'film:tv',route:'legacy'});
+ assert.deepEqual([heldTv.h.status,heldTv.h.reason,heldTv.h.predictions,heldTv.h.events],['unavailable','stage_not_open',{status:'unknown',reason:'no_authorized_alias'},undefined]);
  const id='c'.repeat(64);
  run(file,`INSERT INTO personal_rating_history (event_id,origin_film_id,film_id,entry_kind,occurrence,recorded_at,value,observed_at,source,source_ref,observation_id,prev_present) VALUES ('film:other|a|${id}|0','film:other',${q(FILM)},'first_observed',0,${q(d(3))},1.5,${q(d(3))},'owner',NULL,'${id}',0);`);
  const merged=await read(file);

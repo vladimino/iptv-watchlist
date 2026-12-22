@@ -194,8 +194,11 @@ const sqlSeen=[];
  assert.equal(rf.status,'recorded');
  assert.ok(readback.bytes>0&&readback.scanned>=2,'the recheck charges the lineage and generation rows and bytes it read: '+JSON.stringify([readback.bytes,readback.scanned]));
  // the cumulative ceiling refuses instead of admitting silently
+ putRecord(file,'tmdb-5',{letterboxd:'l5',tmdb:'5'},{rating:{value:4,observedAt:AT,source:'owner',observationId:'o1'},ratingHistory:[{kind:'first_observed',recordedAt:AT,value:4,observedAt:AT,source:'owner',observationId:'o1'}]});
  const tight=await historyOf(file,{tweak:sources=>({...sources,async predictionByFilm(args,ctx){return sources.predictionByFilm(args,{...ctx,limits:{maxBytes:50,maxScanned:5000}});}})});
- assert.notEqual(tight.body.history.status,'present');assert.ok(['history_source_over_cap'].includes(tight.body.history.reason),JSON.stringify(tight.body.history));
+ assert.deepEqual([tight.body.history.status,tight.body.history.reason,tight.body.history.predictions,tight.body.history.personal],['partial','history_source_over_cap',{status:'unavailable',reason:'history_source_over_cap'},{status:'read'}],JSON.stringify(tight.body.history));
+ assert.deepEqual([tight.body.history.current.prediction,predictionEvents(tight),tight.body.history.sources.filmPredictions],[{status:'unknown',reason:'history_source_over_cap',values:[]},[],[]],'an unread prediction is unknown, never absent');
+ assert.equal(tight.body.history.current.rating.status,'present','AIR-651: the proved Personal part is not hidden by the Predictions source');
 }
 // 4. The Predictions substate is proved by its own read: absent, conflict (with and without lineage), absent pointer with lineage evidence, unknown.
 {
@@ -244,12 +247,26 @@ const sqlSeen=[];
  assert.equal(m.body.history.status,'partial');
  assert.deepEqual(m.body.history.events.map(e=>e.type),['prediction'],'no Personal fact survives a moved ratings read');
 }
-// 6. Route problems and a moved route: typed unavailable, no legacy fallback, no mixed answer.
+// 6. Route problems and a moved route: the Predictions are typed unavailable, no legacy fallback, no mixed answer. AIR-651: an unreadable route hides no proved Personal fact; a route that MOVES still refuses the page.
 {
- const file=worldOf();relational(file,'film:tmdb:5');
+ const file=worldOf();relational(file,'film:tmdb:5');putRecord(file,'tmdb-5',{letterboxd:'l5',tmdb:'5'},{rating:{value:4,observedAt:AT,source:'owner',observationId:'o1'},ratingHistory:[{kind:'first_observed',recordedAt:AT,value:4,observedAt:AT,source:'owner',observationId:'o1'}]});
  const bad=await historyOf(file,{predictionRead:db=>createPredictionReadFacade({repository:createFilmPredictionRepository(db),readRoute:async()=>{throw new Error('boom');}})});
- assert.deepEqual([bad.body.history.status,bad.body.history.reason],['unavailable','prediction_unavailable'],JSON.stringify(bad.body.history));
- assert.ok(!bad.body.history.events,'no legacy fallback, no mixed answer');
+ assert.deepEqual([bad.body.history.status,bad.body.history.reason],['partial','prediction_unavailable'],JSON.stringify(bad.body.history));
+ const seenBad=[];
+ const boom=db=>createPredictionReadFacade({repository:createFilmPredictionRepository(db),readRoute:async()=>{throw new Error('boom');}});
+ pointer(file,'tmdb_5',1);
+ for(const out of [await historyOf(file,{predictionRead:boom,options:{onQuery:async text=>{seenBad.push(String(text));}}})]){
+  const h=out.body.history;
+  assert.deepEqual([out.http,h.status,h.reason,h.predictions,h.personal,h.route],[200,'partial','prediction_unavailable',{status:'unavailable',reason:'prediction_unavailable'},{status:'read'},{route:null,problem:'prediction_unavailable'}],JSON.stringify(h));
+  assert.deepEqual(h.events.map(event=>[event.type,event.value]),[['rating',4]],'the proved rating stays');
+  assert.deepEqual([h.current.prediction,predictionEvents(out)],[{status:'unknown',reason:'prediction_unavailable',values:[]},[]],'no legacy fallback, no mixed answer');
+  assert.equal(h.current.rating.status,'present');
+ }
+ assert.deepEqual(seenBad.filter(text=>/FROM (film_)?prediction_(pointer|lineage|profile)/.test(text)),[],'no prediction authority is read under an unreadable route');
+ // Neither part: no history, both reasons.
+ const heldRatings=worldOf();sqlite(heldRatings,"UPDATE ratings_domain_authority SET cutover='held' WHERE id=1");
+ const nothing=await historyOf(heldRatings,{predictionRead:boom});
+ assert.deepEqual([nothing.http,nothing.body.history.status,nothing.body.history.reason,nothing.body.history.events,nothing.body.history.personal],[200,'unavailable','prediction_unavailable',undefined,{status:'unavailable',reason:'ratings_held'}]);
  let reads=0;
  const moving=db=>createPredictionReadFacade({repository:createFilmPredictionRepository(db),readRoute:async()=>({route:'film_id',token:'m'+(reads++>=3?'2':'1')})});
  const moved=await historyOf(file,{predictionRead:moving});
@@ -318,7 +335,7 @@ const sqlSeen=[];
  const world=worldOf();relational(world,'film:tmdb:5',{replaced:[[3,1]]});
  const full=await historyOf(world,{predictionRead:counted});
  const used=full.calls.queries+full.calls.statements;
- assert.ok(used<=40,'a normal film fits the 40 statement budget: '+used);
+ assert.ok(used<=40,'a normal film stays at half of the request ceiling: '+used);
  const reasons=new Set();
  for(let limit=1;limit<=used+1;limit++){
   const r=await historyOf(world,{predictionRead:counted,budgetLimit:limit});

@@ -13,6 +13,8 @@ import {migrated} from './prediction-d1-flow-lib.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
 import {d1Standin} from './d1-standin.mjs';
 import * as Model from '../src/person-enrichment-status.js';
+import {drain} from '../src/catalog-enrichment-drain.js';
+import {writeRecordEvidence} from '../src/canonical-person-store.js';
 
 import {workerBundle} from './worker-bundle.mjs';
 const H=3600000,MIN=60000,T0=Date.parse('2026-12-21T12:00:00.000Z'),iso=ms=>new Date(ms).toISOString(),T=ms=>iso(T0+ms);
@@ -33,7 +35,7 @@ function world({scope='on',bootstrap='done',control='active',lease=null,rows=[],
  for(let i=0;i<signals;i++)exec(file,`INSERT OR IGNORE INTO enrichment_signal (kind,subject,source,part,version,state,armed_at) VALUES ('person_changed','person:tmdb_actor/${i+1}','','',1,'pending','${T(-MIN)}');`);
  if(lease)exec(file,`INSERT INTO projection_run (projection,lease_id,lease_until,started_at) VALUES ('catalog_enrichment','lease-1','${lease}','${T(-MIN)}');`);
  for(const [i,t] of ticks.entries()){
-  const started=T(-t.ageMs),counts=JSON.stringify(t.person===undefined||t.person===false?{units:1}:{units:1,personAttempted:1,personCommitted:1,personNamesWritten:1,personPortraitsWritten:0,personFailed:0,personDeferred:0,personProgressAt:t.person});
+  const started=T(-t.ageMs),counts=JSON.stringify(t.person===undefined||t.person===false?{units:1,...(t.closed?{personClosedAt:t.closed}:{})}:{units:1,personAttempted:1,personCommitted:1,personNamesWritten:1,personPortraitsWritten:0,personFailed:0,personDeferred:0,personProgressAt:t.person,...(t.closed?{personClosedAt:t.closed}:{})});
   exec(file,`INSERT INTO catalog_enrichment_tick (tick_id,started_at,finished_at,state,counts_json) VALUES ('tick-${i}','${started}','${started}','finished','${counts}');`);
  }
  return file;
@@ -166,6 +168,10 @@ assert.deepEqual([...seen].sort(),['active','bootstrapping','disabled','failing'
  const {source}=await t.footer();
  assert.equal(source.lastSuccessAt,T(-20*MIN),'the newest valid personProgressAt, not the newest tick');
  assert.equal(source.code,'person_active','recent progress keeps old waiting work from being called stuck');}
+{// closures without a request: the lane runs, but no source answered, so no success time is shown
+ const t=setup(world({rows:due(4,{due:T(-8*H),updated:T(-8*H)}),ticks:[{ageMs:2*MIN,closed:T(-MIN)},{ageMs:7*H,person:T(-7*H)}]}));const {source}=await t.footer();
+ assert.deepEqual([source.code,source.lastSuccessAt],['person_active',T(-7*H)]);
+ const n=setup(world({rows:due(4,{due:T(-8*H),updated:T(-8*H)}),ticks:[{ageMs:2*MIN,closed:T(-MIN)}]}));const only=(await n.footer()).source;assert.deepEqual([only.code,only.lastSuccessAt],['person_active',null]);}
 {// a future progress stamp is refused by the model (unknown), never shown as a success
  const t=setup(world({rows:due(4),ticks:[{ageMs:MIN,person:T(2*H)}]}));const {source}=await t.footer();
  assert.equal(source.state,'unknown');assert.equal(source.lastSuccessAt,null);}
@@ -216,4 +222,21 @@ assert.doesNotMatch(html.match(/<div data-integration="resolver">.*?<\/div>/)[0]
 const buildSource=fs.readFileSync('build.mjs','utf8');
 assert.match(buildSource,/scopedImports\('src\/person-enrichment-status\.js','PersonEnrichmentStatus','const \{database\}=FilmPersonAuthority;'\)/,'build.mjs bundles PersonEnrichmentStatus');
 {const bundle=fs.readFileSync(workerBundle().index,'utf8');assert.match(bundle,/const PersonEnrichmentStatus=\(\(\)=>/);assert.match(bundle,/CatalogEnrichmentStore\.readPersonStatusInputs/);}
+// ---- the real drain with EVERY lookup failing: the footer never reports fresh progress
+{
+ const file=world({persons:0,bootstrap:'done'});
+ exec(file,`UPDATE owner_review_authority SET mode='d1',generation=1 WHERE id=1;UPDATE film_person_baseline SET state='loading',reference='t' WHERE id=1;UPDATE film_person_baseline SET state='verified' WHERE id=1;
+  UPDATE film_person_authority SET mode='prepared',generation=1 WHERE id=1;UPDATE film_person_authority SET mode='d1',generation=2 WHERE id=1;
+  INSERT INTO canonical_receipt_watermark (id,marker_generation,entries,film_count,film_max_revision,person_count,person_max_revision,taken_at) VALUES (1,2,0,0,0,0,0,'${T(-30*H)}');
+  INSERT INTO canonical_receipt_baseline_seal (id,film_digest,person_digest,sealed_at) VALUES (1,'4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945','4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945','${T(-30*H)}');`);
+ const env={DB:d1Standin(file)},id='person:tmdb_actor/77',at=T(-9*H);
+ exec(file,`INSERT INTO person (id,role_id,contract_version,updated_at) VALUES ('${id}','tmdb_actor/77',1,'${at}')`);
+ await writeRecordEvidence(env,{at,personId:id,expectedRevision:0,records:[{recordId:id,source:'tmdb',externalIds:[{scheme:'tmdb_person',value:'77',trusted:true,source:'tmdb',obtained:'credit',observedAt:at}],aliases:[{value:'N',source:'tmdb',type:'credit',observedAt:at}],credits:[]}]});
+ const down=async()=>({status:503,ok:false,headers:{get:()=>null},text:async()=>'',json:async()=>({}),body:null});
+ for(let h=9,run=0;h>=0;h--){let k=0;await drain(env,{runId:'footer-'+(run++),clock:()=>iso(T0-h*H-60000+(k++)),tools:{},fetchImpl:down});
+  if(h===7||h===0){const {source}=await setup(file).footer();
+   assert.equal(source.lastSuccessAt??null,null,'no success time while every lookup fails');assert.equal(source.progressAt??null,null);
+   assert.ok(!['running','healthy'].includes(source.state),source.state+'/'+source.code);}}
+}
+
 console.log('Footer person enrichment: every state on the real schema, calm production default, typed unknown, separate names and portraits, honest Film wait, tick progress input, zero-write and bounded reads, programme and admin rendering passed');
