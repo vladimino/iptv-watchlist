@@ -751,14 +751,17 @@ export async function drain(rawEnv,{runId,clock=()=>new Date().toISOString(),too
    }
    if(counts.films>=maxFilms)return finish('handover');
    const personPick=personPicks[klass];
-   const filmPick=(klass==='live'&&addressed)||due[klass][0]||null;
+   const headOf=lane=>(lane==='live'&&addressed)||due[lane][0]||null;
+   // AIR-816: Person units never hold due Films (ADR 0236 section 5). The class may be chosen for a Person alone while the only due Films are of the OTHER class; the Person bound is then measured against those Films too.
+   const filmClass=headOf(klass)?klass:headOf(klass==='live'?'background':'live')?(klass==='live'?'background':'live'):klass;
+   const filmPick=headOf(filmClass);
    // fairness: with Film work due in the class the Person lane takes at most one unit in four (pickInLane); a Person unit never waits behind Films that are not there
    if(personPick&&!personDown&&pickInLane({filmDue:!!filmPick,personDue:true,committedFilm:counts.units,committedPerson:counts.personUnits-floorUnits})==='person'){
     await runPersonPick(personPick,klass);
     continue;
    }
-   const pickAddressed=klass==='live'&&addressed?addressed:null;
-   const pick=pickAddressed||due[klass][0];
+   const pickAddressed=filmClass==='live'&&addressed?addressed:null;
+   const pick=pickAddressed||due[filmClass][0];
    const firstCore=outstanding.some(item=>item.filmId===pick.filmId);
    if(pickAddressed)counts.addressed++;
    let step;
@@ -797,7 +800,7 @@ export async function drain(rawEnv,{runId,clock=()=>new Date().toISOString(),too
     counts.films++;
     const committed=step.report.units.filter(unit=>['applied'].includes(unit.state)).length;
     counts.units+=committed;
-    if(klass==='live')counts.committedLive+=committed;else counts.committedBackground+=committed;
+    if(filmClass==='live')counts.committedLive+=committed;else counts.committedBackground+=committed;
     addProvenance(counts.provenance,step.report.provenance);
     counts.transport+=step.report.transport.length;counts.failed+=step.report.failed.length;if(step.report.disagreement)counts.disagreements++;
     // per SOURCE: requests actually asked (a cooldown skip sends none), transport outcomes, definite failures and cooldown skips
