@@ -1,3 +1,4 @@
+import {scratchDir} from './scratch-dir.mjs';
 // AIR-881 / ADR 0251 end to end: a first-generation interrupted series whose stored status is the PREVIOUS generation's settled status resumes through the
 // real Workflow loop and the real `advanceDiscovery` over the real D1 authority (sqlite stand-in, recording TMDB stub). Nothing here calls Cloudflare, TMDB or production.
 import assert from 'node:assert/strict';
@@ -16,7 +17,7 @@ import {migratedCopyOf} from './schema-template.mjs';
 
 const verified=extra=>({status:'verified',filmId:'member-1',tmdbId:'101',identitySource:'tmdb_detail',anchor:[90],evidenceKey:'film r|2001|90|c:1',...extra});
 
-const root=fs.mkdtempSync(path.join(os.tmpdir(),'iptv-revalidation-'));
+const root=scratchDir('iptv-revalidation-');
 // The FULL migration chain, in order, as production applies it (not a prefix).
 const chain=fs.readdirSync('migrations').filter(name=>/^\d{4}_.*\.sql$/.test(name)).sort().map(name=>name.replace(/\.sql$/,''));
 let databases=0;

@@ -1,3 +1,4 @@
+import {scratchDir} from './scratch-dir.mjs';
 // A prediction run on the real Worker code with the prediction domain in D1 mode (as production runs it) over a sqlite D1 stand-in and an in-memory R2.
 // Shared by the AIR-441 tests. Local stand-ins only; nothing here calls Cloudflare, TMDB or production.
 import fs from 'node:fs';import vm from 'node:vm';import os from 'node:os';import path from 'node:path';import {installViewIndexFixture} from './view-index-fixture.mjs';
@@ -9,7 +10,7 @@ import {d1Standin} from './d1-standin.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
 import {migratedCopy} from './schema-template.mjs';
 
-const root=fs.mkdtempSync(path.join(os.tmpdir(),'iptv-prediction-flow-'));
+const root=scratchDir('iptv-prediction-flow-');
 let databases=0;
 let LABEL_STARTS=false;
 export const labelStarts=(on=true)=>{LABEL_STARTS=on;};
