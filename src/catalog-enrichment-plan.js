@@ -127,10 +127,11 @@ function fieldState(source,field,{applicable,answers}){
  if(coverage==='unreadable'||coverage==='ambiguous')return 'unresolved';
  return blank(answer.fields?.[field])?'absent':'value';
 }
-// input: {applicable, hasLetterboxdAnchor, agreed, disagreement, stored:{field->value}, answers:{source->{status:'ok'|'transport'|'failed'|'stopped', fields}}, pendingSince:{source->iso|null}, now}
+// input: {applicable, hasLetterboxdAnchor, agreed, disagreement, stored:{field->value}, answers:{source->{status:'ok'|'transport'|'failed'|'stopped', fields}}, pendingSince:{source->iso|null}, now, firstCore}
+// `firstCore` (Watchlist O-2a, no usable core): the 72 h transport fallback may fire as soon as Letterboxd is pending transport, so a successful TMDB observation can write inside the ten-minute Sync ceiling. Ordinary Films keep 72 h.
 // -> {blocked, writes:{field->{source,value}}, waiting:{field->{reason,source,retryable}}, fallbackFill:[{field,source,waitedFor}], unconfirmedAgreement:[field], conflicts, storedDiffers, complete, gaps}
 export function decideCore(input){
- const {applicable,hasLetterboxdAnchor,agreed,disagreement,stored,answers,pendingSince={},now}=input;
+ const {applicable,hasLetterboxdAnchor,agreed,disagreement,stored,answers,pendingSince={},now,firstCore=false}=input;
  const out={blocked:null,writes:{},waiting:{},fallbackFill:[],unconfirmedAgreement:[],conflicts:[],storedDiffers:[],complete:false,gaps:[]};
  // value conflicts and stored differences are visible whatever happens next; neither changes a claim.
  for(const field of CORE_FIELDS){
@@ -152,7 +153,7 @@ export function decideCore(input){
     // blank field now, the best language wins and the fixed source order breaks a tie; nothing here waits for another source, widens a refresh or replaces a stored value (the field is blank).
     let chosen=source;
     if(LANGUAGE_FIELDS.includes(field))for(const later of CORE_ORDER.slice(CORE_ORDER.indexOf(source)+1))if(fieldState(later,field,input)==='value'&&languageRank(answers[later],field)>languageRank(answers[chosen],field))chosen=later;
-    // Letterboxd's own value needs a recorded agreement whenever the Film holds a Letterboxd anchor; a value of the other source needs it too, unless every earlier source is only transport-unavailable for 72 h.
+    // Letterboxd's own value needs a recorded agreement whenever the Film holds a Letterboxd anchor; a value of the other source needs it too, unless every earlier source is only transport-unavailable for 72 h (or Watchlist first-core, below).
     if(hasLetterboxdAnchor&&!agreed&&!fallbackOver){out.waiting[field]={reason:'waiting_for_agreement',source:chosen};decided=true;break;}
     out.writes[field]={source:chosen,value:answers[chosen].fields[field]};
     if(fallbackOver){out.fallbackFill.push({field,source:chosen,waitedFor:fallbackOver});if(hasLetterboxdAnchor&&!agreed)out.unconfirmedAgreement.push(field);}
@@ -160,8 +161,10 @@ export function decideCore(input){
    }
    if(state==='failed'){out.waiting[field]={reason:'failed_source',source,retryable:false};decided=true;break;}
    if(state==='unresolved'){out.waiting[field]={reason:'unverified_coverage',source,retryable:true};decided=true;break;}
-   // pending: the transport-only fallback applies only after 72 h of upstream transport (pendingSince is set by a transport outcome alone), and never over a known disagreement or a failure.
-   if(fallbackElapsed(pendingSince[source],now)){fallbackOver=fallbackOver||source;continue;}
+   // pending: the transport-only fallback applies only after 72 h of upstream transport (pendingSince is set by a transport outcome alone), and never over a known disagreement, a failure, or a local stop.
+   // Watchlist first-core: once that clock has started (or this tick classified Letterboxd as transport), TMDB may fill immediately. Ordinary Films still wait 72 h.
+   const firstCoreTransport=!!firstCore&&(!!pendingSince[source]||answers[source]?.status==='transport');
+   if(fallbackElapsed(pendingSince[source],now)||firstCoreTransport){fallbackOver=fallbackOver||source;continue;}
    out.waiting[field]={reason:'waiting_for_precedence',source,retryable:true};decided=true;break;
   }
   if(!decided){nothingMissing=false;out.gaps.push(field);}
