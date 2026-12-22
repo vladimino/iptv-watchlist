@@ -1298,6 +1298,9 @@ export const FILES={
  "availability-reader.mjs": {
   "suite": "core"
  },
+ "availability-section.mjs": {
+  "suite": "core"
+ },
  "availability-parity.mjs": {
   "suite": "core",
   "note": "AIR-852. The one-purpose E4 parity tool against the resolver, binder and reader on the migrated schema. Deleted with the tool by the bridge retirement (AIR-858)."
@@ -1719,6 +1722,10 @@ export const FILES={
  "discovery-metered-preflight-failure.mjs": {
   "suite": "core",
   "note": "AIR-881 review P1.2. Metered paged-path chunk failing in preflight after a replay that wrote slots: exact per-phase and per-operation prepares, requests and batches, fixed-vocabulary log, no raw text. Counts only."
+ },
+ "discovery-lap-progress.mjs": {
+  "suite": "core",
+  "note": "AIR-1005: the replay and binder laps of a new generation end within one series of 12 chunks at 50 to 300 ms per D1 round trip (virtual clock), the first page of each is guaranteed, a series is not complete while a lap is open, candidates still start and the status names why a lap stopped"
  },
  "discovery-active-replay-cost.mjs": {
   "suite": "core",

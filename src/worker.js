@@ -213,15 +213,18 @@ function paintEmbeddedCast(films,cast){
   if(next.creditsUnnamed)film.creditsUnnamed=next.creditsUnnamed;else delete film.creditsUnnamed;
  }
 }
+// AIR-993. `catalogFilms` of GET /api/programme can hold thousands of catalog Films and the page reads none of them: the credits are read for `films` only.
+// The canonical cast is one statement per Film; with the catalog list the route ran about 28 s, and those statements are the inferred main cause.
+// In canonical mode a catalog entry therefore carries no cast at all, never the stored legacy one.
+function dropCatalogCast(films){for(const film of films||[])for(const field of ['directors','actors','creditsPartial','creditsUnnamed','creditsUnavailable'])delete film[field];}
 async function applyEmbeddedCast(env,data){
  if(!data||typeof CanonicalCatalogReader==='undefined'||typeof CanonicalCatalogReader.catalogEmbeddedCast!=='function')return null;
- const served=[...(data.films||[]),...(data.catalogFilms||[])];
- const proof=await CanonicalCatalogReader.catalogEmbeddedCast(env,served);
+ const proof=await CanonicalCatalogReader.catalogEmbeddedCast(env,data.films||[]);
  if(proof?.cast){
   paintEmbeddedCast(data.films,proof.cast);
-  paintEmbeddedCast(data.catalogFilms,proof.cast);
   if(data.people&&typeof peopleCatalog==='function')data.people=peopleCatalog(data.films||[]);
  }
+ if(proof?.mode==='canonical')dropCatalogCast(data.catalogFilms);
  return proof;
 }
 async function titleReadFinish(env,gate,response,castProof){
@@ -4048,8 +4051,9 @@ async function routeRequest(request,env,execution){
      catch{catalog=null;}
     }
     const presented=presentCatalogFilms(merged,catalog);
-    // AIR-937: an open marker paints the canonical title onto the films the page already returns. The local stand-in keeps the provisional overlay.
-    if(gate?.mode==='d1')await presentSurfaceTitles(env,[...(presented.films||[]),...(presented.catalogFilms||[])]);
+    // AIR-937: an open marker paints the canonical title onto the films the page shows. The local stand-in keeps the provisional overlay.
+    // AIR-993: `catalogFilms` keeps the title of its catalog record (docs/reference/api/catalog.md); the page does not show it.
+    if(gate?.mode==='d1')await presentSurfaceTitles(env,presented.films||[]);
     const titles=gate?.mode==='d1'?null:await localizedTitleStore(env,pinned,gate,[...(data?.films||[]),...(watchlist?.films||[])]);
     const reviews=await publishedOwnerReviews(pinned);
     if(!reviews.ok){if(reviews.temporary){const degraded=await degradedProgrammeResponse(env,{code:'owner_review_unavailable',temporary:true});if(degraded)return degraded;}return json({error:'storage_unavailable',reason:'owner_review_unavailable'},503);}
