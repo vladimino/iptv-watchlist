@@ -2267,6 +2267,23 @@ export const FILES={
   "suite": "core",
   "note": "AIR-982 S4: Admin Person routes via src/admin/read.js with the real modules: no snapshot, R2 or network traffic."
  },
+ "admin-person-owner-page.mjs": {
+  "suite": "core",
+  "note": "AIR-982 S6a: the owner editor UI (preview, explicit confirm, applied, replayed, typed refusals, stale, digest mismatch) driven over the real Admin write route and writers."
+ },
+ "admin-person-owner-route.mjs": {
+  "suite": "core",
+  "note": "AIR-982 S6a: the owner preview/confirm commands over the real Admin write route: transport, scope gate, strict input, typed statuses, canonical-only, legacy snapshot POST retired."
+ },
+ "person-owner-preview.mjs": {
+  "suite": "core",
+  "note": "AIR-982 S6a: the owner command contract (no-write preview, digest-bound confirmation, idempotent replay, exact revision, modeled claims, unit bound, overlay disposition)."
+ },
+ "person-owner-preview-mutation.mjs": {
+  "suite": "non-functional",
+  "kind": "mutation",
+  "note": "Every assertion is that a one-rule mutant of the owner command module is killed by the matching functional test. That measures how effective the tests are. It is not a check of production behaviour."
+ },
  "admin-person-page.mjs": {
   "suite": "core",
   "note": "AIR-982 S5: the Admin Person UI (search/browse, typed states, Person card, filmography) driven over the real S4 routes and fixture DB; read-only, GET-only, no snapshot."

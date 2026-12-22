@@ -93,7 +93,7 @@ const bypass = (copy, tables, body) => { const triggers = sql(copy, `SELECT name
   const srcFiles = fs.readdirSync('src').filter(name => name.endsWith('.js'));
   const text = name => fs.readFileSync(path.join('src', name), 'utf8');
   const importers = target => srcFiles.filter(name => name !== target && new RegExp("from\\s+['\"]\\./" + target.replace(/[.]/g, '\\.') + "['\"]").test(text(name)));
-  assert.deepEqual(importers('canonical-person-reader.js').sort(), ['canonical-catalog-reader.js', 'person-detail-route.js', 'person-enrichment-lane.js', 'person-search-reader.js'], 'the catalog reader imports S7 for the identity route; the Person Enrichment lane and the AIR-982 S4 Admin Person reader and detail route (read-only, ADR 0270) are the other importers');
+  assert.deepEqual(importers('canonical-person-reader.js').sort(), ['canonical-catalog-reader.js', 'canonical-person-owner-overlay.js', 'canonical-person-owner-preview.js', 'person-detail-route.js', 'person-enrichment-lane.js', 'person-search-reader.js'], 'the catalog reader imports S7 for the identity route; the Person Enrichment lane and the AIR-982 S4 Admin Person reader and detail route (read-only, ADR 0270) are the other importers, with the AIR-982 S6a owner command (preview and overlay disposition, read-only SELECTs over the S7 reader)');
   assert.match(text('canonical-catalog-reader.js'), /proof\.mode!=='canonical'/);
   assert.match(text('canonical-catalog-reader.js'), /readCanonicalPerson/);
   assert.doesNotMatch(text('catalog-d1.js'), /canonical-person-reader/);
@@ -103,7 +103,7 @@ const bypass = (copy, tables, body) => { const triggers = sql(copy, `SELECT name
   assert.deepEqual(direct, ['canonical-person-owner-commands.js']);
   const reached = new Set(), queue = [...direct];
   while (queue.length) { const name = queue.shift(); if (reached.has(name)) continue; reached.add(name); if (name === 'person-enrichment-lane.js') continue; queue.push(...importers(name)); }
-  assert.deepEqual([...reached].sort(), ['canonical-person-owner-commands.js', 'canonical-person-owner-editor.js', 'person-enrichment-lane.js'], 'a shadow-only writer reachable outside the O4 lane needs its projection/rollback contract first');
+  assert.deepEqual([...reached].sort(), ['canonical-person-owner-commands.js', 'canonical-person-owner-editor.js', 'canonical-person-owner-preview.js', 'person-enrichment-lane.js'], 'a shadow-only writer (the S6a owner preview only reads and, on a confirmed command, calls the editor) reachable outside the O4 lane needs its projection/rollback contract first');
 }
 
 // ---- the count+sum CAS rests on the revision-writer invariant: no runtime or production writer deletes, lowers or replaces a canonical_revision row ----

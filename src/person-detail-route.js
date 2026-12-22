@@ -13,7 +13,7 @@
 //    digest: typed `unavailable` / `person_cursor_stale`, never an empty complete list; a redirect during the walk is reported (`redirected`); a credit that names a retired Film is typed `unavailable` /
 //    `person_filmography_noncanonical` and is never repaired. Each page Film is hydrated with the canonical display title (`displayTitles`, typed `title_conflict` / `title_missing`) and links to the canonical
 //    Film by `filmId` and `adminPath`. A Film outside the current EPG is listed like any other: the programme is never read.
-import {database,many} from './film-person-authority.js';
+import {database,many,one} from './film-person-authority.js';
 import {FILMOGRAPHY_MAX_LIMIT,readCanonicalPerson,readPersonFilmography,readPersonGate} from './canonical-person-reader.js';
 import {displayTitles as canonicalDisplayTitles} from './canonical-read-model.js';
 import {decodeCursor} from './domain/canonical-person-read-model.js';
@@ -77,6 +77,8 @@ export async function personDetailVerdict(env,rawSegment,deps={}){
   if(!person.found)return refused('absent','person_has_no_record',{requestedId,authority});
   const db=database(env);
   const enrichment=await readEnrichment(db,person.id);
+  // AIR-982 S6a: the revision the owner editor pins (a read of the same row the writers fence on; 0 when the Person has none).
+  const revision=Number((await one(db,"SELECT revision FROM canonical_revision WHERE kind='person' AND id=?",[person.id]))?.revision??0);
   const name=person.name;
   const nameConflict=name.signal?{signal:name.signal,candidates:name.conflicts.map(entry=>({value:entry.value,source:entry.source,recordId:entry.recordId}))}:null;
   const keys=keyConflicts(person.externalIds);
@@ -86,7 +88,7 @@ export async function personDetailVerdict(env,rawSegment,deps={}){
   const body=answer(verdict,{
    requestedId,personId:person.id,redirectedFrom,via:first.resolved.via,authority:person.authority,
    person:{
-    personId:person.id,name,
+    personId:person.id,revision,name,
     nameState:name.status==='missing'?'name_missing':name.signal?(name.signal==='owner_name_conflict'?'owner_name_conflict':'name_conflict'):'resolved',
     nameFallback:name.status==='missing'&&name.original?{value:name.original,label:'original_name'}:null,
     originalName:name.original??null,

@@ -511,3 +511,11 @@
 .admin-person-films .admin-more,.admin-person-state .admin-refresh{min-height:44px}
 .admin-person-film:focus-visible,.admin-hit:focus-visible{outline:2px solid var(--lime);outline-offset:2px}
 @media(max-width:800px){.admin-person-state .admin-refresh{width:100%}}
+.admin-owner-editor{margin:16px 0;padding:12px;border:1px solid #3d473c;border-radius:8px}
+.admin-owner-editor input[type=text]{max-width:100%;min-width:12em;padding:6px 8px}
+.admin-owner-editor button{margin:2px 4px 2px 0;min-height:44px}
+.admin-owner-name{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+.admin-owner-preview,.admin-owner-result,.admin-owner-refused{margin-top:10px;padding:10px;border-radius:6px;background:#1f261f;overflow-wrap:anywhere}
+.admin-owner-refused{background:#3a2420}
+.admin-owner-confirm{font-weight:600}
+@media (max-width:520px){.admin-owner-editor{padding:8px}.admin-owner-editor input[type=text]{width:100%}.admin-owner-editor button{width:100%;margin:4px 0}}

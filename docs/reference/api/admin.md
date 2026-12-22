@@ -161,7 +161,9 @@ The page distinguishes three states the owner must not confuse: **empty** (200 w
 
 ## Person name confirmation: `POST /api/admin/people/<id>/name-review`
 
-The Person card on `/admin` is the only caller. The buttons **Добавить вариант** and **Сделать предпочтительным** each send one command from the [name review contract](../domain/person-name-review.md):
+**Canonical mode (AIR-982 S6a).** In canonical authority mode this route no longer accepts the snapshot-bound name command: it answers `409 name_review_snapshot_retired`, and the owner edits on the canonical Person card through `ownerPreview` and `ownerConfirm` ([owner editor](#canonical-person-owner-editor-post-apiadminpeopleidname-review-s6a) below). The legacy mode keeps the command below unchanged.
+
+The Person card of the legacy (snapshot) catalogue is the only caller of the snapshot command. The buttons **Добавить вариант** and **Сделать предпочтительным** each send one command from the [name review contract](../domain/person-name-review.md):
 
 ```text
 { personId, requestId, mode: "alias" | "manual", value, expectedVersion, basis?, effect?: "promote" | "add_alias", roles?: [{ id, expectedVersion }] }
@@ -892,3 +894,23 @@ Errors are `400` for a malformed body (`invalid_action`, `invalid_request_id`, `
 **Admin page (S5).** With no quality queue `/admin` shows the Person group as the canonical Person search (browse when `q` is empty, cursor paging) and `?kind=person&id=<segment>` as the canonical Person card with the paginated back-filmography, reading only the three GET routes above and sending no snapshot pin. Every typed state (ambiguous, unknown, redirected, conflict, absent, invalid, unavailable including `person_search_index_unbuilt` and `person_authority_legacy`, stale cursor, retired Film) is shown as its own state, never as an empty list or a programme fallback. The card has no write control; a quality queue keeps the pinned snapshot Person views and their name form until S6a. Evidence: [AIR-982 S5](../../evidence/air-982-s5-admin-person-ui-2026-12-22.md).
 
 [ADR 0270](../adr/0270-canonical-person-search-detail-and-owner-editor-in-admin.md) (**Accepted** 2026-12-21; none of these routes exists). Contract summary: a Person name search route over the shared `person-search` reader (substring, all tokens within one name, relevance or alphabetical, one result per canonical `person.id`, typed `ambiguous`, `unknown`, `redirected`, `unavailable` items); a Person detail route and a paginated filmography route over the S7 reader; a read-only owner-command preview; and the owner decisions `reject`, `reverse`, `detach`, `merge` and the undo of a merge (a `detach` carrying `reverts`, restoring the original Person id), previewed by a pure no-write plan-from-input read (undo of a merge) through the existing registration and receipt contract. GET routes write nothing and register in the write audit with no baseline entry. In a non-`canonical` authority mode, and while the term index is unbackfilled, name search answers typed `unavailable` and never falls back to the programme snapshot.
+
+### Canonical Person owner editor: `POST /api/admin/people/<id>/name-review` (S6a)
+
+Same route, same gates (POST, same Origin, `X-IPTV-Admin-Action: person_name_review`, `application/json`, at most 8000 bytes), two more command variants. Both answer `409 scope_off` while the Person Enrichment scope is off (nothing is read or written), `409 person_authority_legacy` outside canonical mode, and refuse any extra field (`400 person_owner_input_invalid`). `<id>` and `personId` must be the same canonical `person.id`.
+
+```text
+{ personId, ownerPreview: { action, personId, revision, ... } }            -> 200 { ok, preview }
+{ personId, ownerConfirm: { input: {same as ownerPreview}, digest } }      -> 200 { ok, result }
+action  prefer     { value }                              the preferred (owner) name
+        add_alias  { value }                              a name variant
+        reject     { recordId, scheme, value }            one bridge key row
+        reverse    { recordId, scheme, value }            the inverse of a rejection
+        detach     { recordIds: [..] }                    records leave the Person (native-closed)
+revision = the Person revision the owner saw (`person.revision` of the detail route)
+```
+
+`ownerPreview` is a pure read: it writes nothing, registers nothing and issues no receipt. It answers `{contract: 'person-owner-preview/1', action, commandId, input, pins, effects, bound, overlay, digest, confirmable}`: the exact consequences, the revision pins, the search-unit measurement (`bound`: `checked` with the numbers, `inert` while the staged index is absent, `not_applicable` for a key row) and the digest over the normalized input, the pins and the consequences. `ownerConfirm` re-plans and writes only when the fresh plan yields that digest: `result` is `{contract: 'person-owner-result/1', state, commandId, previewDigest, ...}` with `state` `applied`, `replayed` (the same command was already stored; nothing written, the revision check does not apply), `noop` or `skipped` (the writer route is not open; nothing written). The command id is a digest of the normalized input, so the same command confirmed twice is one command.
+
+Refusals are typed and carry no server message: `400` `person_owner_input_invalid`, `person_preview_digest_invalid`; `409` `person_owner_decision_stale` (the Person revision moved; never refreshed), `person_preview_digest_mismatch`, `person_owner_already_effective`, `person_owner_decision_state`, `person_native_key_fixed`, `person_owner_no_record`, `person_authority_legacy`, `film_person_bounded`, `film_person_precondition`, `person_owner_unit_bound` (with `bound`: the measured statements and bytes against 890 statements and 900 000 bytes), `scope_off`, `name_review_snapshot_retired`; `503` `film_person_held`, `film_person_unavailable`, `canonical_person_schema`, `person_owner_authority_unavailable`, `person_owner_writes_held`.
+

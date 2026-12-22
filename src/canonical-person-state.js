@@ -124,7 +124,8 @@ function heldStatements(id,incoming){
 export function planPersonState(input,stored=null){
  const id=fenced.personId(input?.id);
  const person=input?.person;
- if(!plain(person)||(!person.identity&&!person.localization))throw failed('film_person_invalid');
+ if(!plain(person)||(!person.identity&&!person.localization&&!(Array.isArray(person.aliases)&&person.aliases.length)))throw failed('film_person_invalid');
+ if(person.aliases!==undefined&&(!Array.isArray(person.aliases)||person.aliases.some(item=>!plain(item)||item.kind!=='name'||typeof item.value!=='string'||!item.value||item.value.length>300)))throw failed('film_person_invalid');
  if(person.localizationConflicts!==undefined&&!Array.isArray(person.localizationConflicts))throw failed('film_person_invalid');
  const statements=[[fenced.assertSql('EXISTS (SELECT 1 FROM person WHERE id=?)'),[id]]];
  const out={statements,identity:null,localization:null,conflicts:[],aliases:[],heldIncoming:null};
@@ -141,6 +142,12 @@ export function planPersonState(input,stored=null){
    out.aliases.push({kind:item.kind||'name',value:item.value});
   }
   for(const item of heldStatements(id,holdSource))statements.push(item);
+ }
+ // AIR-982 S6a (ADR 0270 decision 6): the owner's name variant. A legacy `person_alias` row of kind `name` whose provenance names the owner; the SAME batch mirrors it into the record's shadow aliases
+ // (stateShadowStatements), which is where the canonical reader and the search unit read it. `ON CONFLICT DO NOTHING` keeps a stored alias of the same value as it is.
+ for(const item of person.aliases||[]){
+  statements.push([ALIAS_INSERT,[id,'name',item.value,json(item.provenance)]]);
+  out.aliases.push({kind:'name',value:item.value});
  }
  if(person.identity){
   out.identity=dimensionParams(id,person.identity,'identity');
