@@ -23,7 +23,8 @@ const nameClient = fs.readFileSync('src/admin/person-name-client.js', 'utf8');
 const metadataClient = fs.readFileSync('src/admin/film-metadata-client.js', 'utf8');
 const personClient = fs.readFileSync('src/admin/person-client.js', 'utf8');
 const personView = fs.readFileSync('src/admin/person-view.js', 'utf8');
-const bundle = bundleAdmin([client, titleClient, metadataClient, nameClient, personClient, personView, healthView, page]);
+const mergeParts = ['src/admin/person-owner-view.js', 'src/admin/person-owner-client.js', 'src/admin/person-merge-view.js', 'src/admin/person-merge-client.js'].map(f => fs.readFileSync(f, 'utf8')).join('\n');
+const bundle = bundleAdmin([client, titleClient, metadataClient, nameClient, personClient, personView, mergeParts, healthView, page]);
 
 // Static boundary: the page is owner-only through the existing Access session. The catalogue reads are GET. The one
 // write in this bundle is the confirmed film title. No token, no other API.
@@ -78,7 +79,7 @@ assert.match(worker, /request\.method==='GET'\|\|request\.method==='HEAD'\)&&url
 assert.match(build, /assets\['\/admin\/health'\]=assets\['\/admin'\]/);
 assert.match(build, /assets\['\/admin\/limb'\]/);
 assert.doesNotMatch(build, /assets\['\/admin\/limbo'\]/);
-assert.match(build, /bundleAdmin\(\[fs\.readFileSync\('src\/admin\/client\.js','utf8'\),fs\.readFileSync\('src\/admin\/film-title-client\.js','utf8'\),fs\.readFileSync\('src\/admin\/film-metadata-client\.js','utf8'\),fs\.readFileSync\('src\/admin\/person-name-client\.js','utf8'\),fs\.readFileSync\('src\/admin\/person-client\.js','utf8'\),fs\.readFileSync\('src\/admin\/person-view\.js','utf8'\),fs\.readFileSync\('src\/admin\/person-owner-view\.js','utf8'\),fs\.readFileSync\('src\/admin\/person-owner-client\.js','utf8'\),fs\.readFileSync\('src\/admin\/health-view\.js','utf8'\),fs\.readFileSync\('public\/admin\.js','utf8'\)\]\)/);
+assert.match(build, /bundleAdmin\(\[fs\.readFileSync\('src\/admin\/client\.js','utf8'\),fs\.readFileSync\('src\/admin\/film-title-client\.js','utf8'\),fs\.readFileSync\('src\/admin\/film-metadata-client\.js','utf8'\),fs\.readFileSync\('src\/admin\/person-name-client\.js','utf8'\),fs\.readFileSync\('src\/admin\/person-client\.js','utf8'\),fs\.readFileSync\('src\/admin\/person-view\.js','utf8'\),fs\.readFileSync\('src\/admin\/person-owner-view\.js','utf8'\),fs\.readFileSync\('src\/admin\/person-owner-client\.js','utf8'\),fs\.readFileSync\('src\/admin\/person-merge-view\.js','utf8'\),fs\.readFileSync\('src\/admin\/person-merge-client\.js','utf8'\),fs\.readFileSync\('src\/admin\/health-view\.js','utf8'\),fs\.readFileSync\('public\/admin\.js','utf8'\)\]\)/);
 const limboHtml = fs.readFileSync('public/admin-limbo.html', 'utf8');
 const letterboxdHtml = fs.readFileSync('public/admin-letterboxd.html', 'utf8');
 const postersHtml = fs.readFileSync('public/admin-posters.html', 'utf8');

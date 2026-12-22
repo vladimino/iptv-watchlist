@@ -59,12 +59,6 @@ for (const bad of [{ownerPreview: input(), extra: 1}, {ownerPreview: {...input()
   assert.equal(answer.body.error, 'person_owner_input_invalid');
 }
 assert.equal((await post(TA, {personId: TA, ownerConfirm: {input: input(), digest: 'x'}})).body.error, 'person_preview_digest_invalid');
-// AIR-982 S6b-1: merge and undo are writer-level only; the route refuses them typed (409, never a 500) until S6b-2 opens them, preview and confirm alike
-for (const body of [{ownerPreview: {personId: TA, action: 'merge', personIds: [TA, TD], revisions: {}}}, {ownerPreview: {personId: TA, action: 'undo', revision: 0, mergeId: 'owner:x'}}, {ownerConfirm: {input: {personId: TA, action: 'undo', revision: 0, mergeId: 'owner:x'}, digest: 'a'.repeat(64)}}]) {
-  const closed = await post(TA, {personId: TA, ...body});
-  assert.equal(closed.status, 409, JSON.stringify(body));
-  assert.equal(closed.body.error, 'person_owner_action_not_open');
-}
 assert.equal((await post(TA, {personId: TD, ownerPreview: input()})).status, 400, 'the path Person and the body Person must be the same');
 
 // 4. the preview writes nothing; the confirmation is digest bound

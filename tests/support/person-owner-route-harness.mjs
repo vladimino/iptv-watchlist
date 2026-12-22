@@ -16,7 +16,7 @@ export function ownerRouteHarness(file, {rowStats = null} = {}) {
     fetch: () => { log.network += 1; throw new Error('network must not be touched'); },
     PersonEnrichmentLane: {scopeOn: async () => control.scope},
     CanonicalPersonOwnerPreview: Preview, CanonicalPersonOwnerEditor: Editor});
-  for (const f of ['src/admin/read.js', 'src/admin/owner-reviews.js', 'src/admin/person-name-route.js']) vm.runInContext(fs.readFileSync(f, 'utf8'), context);
+  for (const f of ['src/admin/read.js', 'src/admin/owner-reviews.js', process.env.MERGE_SOURCE_ROUTE ?? 'src/admin/person-name-route.js']) vm.runInContext(fs.readFileSync(f, 'utf8'), context);
   const route = vm.runInContext('adminPersonNameRoute', context);
   const env = {DB: d1Standin(file, rowStats ? {rowStats} : {}), BUCKET: bucket};
   const fetch = async (path, init = {}) => {

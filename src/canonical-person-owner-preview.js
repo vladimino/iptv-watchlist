@@ -32,7 +32,7 @@ import {planPersonSearchMaintenance} from './person-search-index-writer.js';
 import {measureStatements} from './film-search-index-writer.js';
 import {writerRoute} from './canonical-writer-route.js';
 import {readOverlayDispositions} from './canonical-person-owner-overlay.js';
-import {previewMergeCommand, previewUndoCommand} from './canonical-person-owner-merge.js';
+import {previewMergeCommand, previewUndoCommand, confirmMergeCommand, confirmUndoCommand, readMergeLedger} from './canonical-person-owner-merge.js';
 
 export const OWNER_PREVIEW_CONTRACT = 'person-owner-preview/1';
 export const OWNER_RESULT_CONTRACT = 'person-owner-result/1';
@@ -243,7 +243,9 @@ async function previewDetach(env, input, id, holder) {
 }
 
 // The helpers the S6b-1 merge and undo previews share with this module (handed in: an import the other way would be a cycle).
-const MERGE_KIT = {OWNER_PREVIEW_CONTRACT, ownerCommandId, checkUnitBound, modelKeyClaim};
+const MERGE_KIT = {OWNER_PREVIEW_CONTRACT, OWNER_RESULT_CONTRACT, ownerCommandId, checkUnitBound, modelKeyClaim, planOwnerCommand, registerOwnerDecision, applyRegisteredDecision};
+// READ ONLY. The merges a Person survived and can be offered to undo (the S6b-2 card).
+export const readOwnerMergeLedger = (env, personId) => readMergeLedger(env, personId);
 // READ ONLY. -> {contract, digest, action, commandId, input, pins, effects, bound, overlay, confirmable: true}; throws the typed refusal the writer would raise (stale revision, fixed native row, unproven split, unit bound, ...).
 export async function previewOwnerCommand(env, raw) {
   // AIR-982 S6b: merge and undo are previewed by src/canonical-person-owner-merge.js (same contract, same digest discipline, same bound).
@@ -302,6 +304,8 @@ function decisionOf(input, id, previewDigest, at) {
 //   state `applied`    the command was written now;       `replayed` the effect of this very command was already stored (nothing written, no revision check: the revision moved BY it);
 //   state `skipped`    the writer route is not open (nothing written, the decision may be registered and is applied once the route opens);   `noop` the writer found nothing to change.
 export async function confirmOwnerCommand(env, {input: raw, digest, now = () => new Date().toISOString()} = {}) {
+  if (raw?.action === 'merge') return confirmMergeCommand(env, {input: raw, digest, now}, MERGE_KIT);
+  if (raw?.action === 'undo') return confirmUndoCommand(env, {input: raw, digest, now}, MERGE_KIT);
   const input = normalizeOwnerInput(raw);
   if (typeof digest !== 'string' || !DIGEST.test(digest)) throw failed('person_preview_digest_invalid');
   await gateCanonical(env);

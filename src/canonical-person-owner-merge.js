@@ -7,13 +7,13 @@
 // The preview digest binds the command, its consequences and the pins. For an undo it binds the owner-review state as CONTENT (the links to revoke and the decisions), never the generation number: the undo's own revoke advances the generation,
 // and an undo must not be stale merely because of that; a change to the owner evidence by anyone else changes that content and does make it stale.
 // The merge unit set is bound here (S2 evidence: a merge of 19 Persons is 445 statements and 1.34 MB over the 1 000 000-byte project reference; the writers do not refuse over it; the typed bound belongs to this preview): `person_owner_unit_bound`.
-import {database, failed, one} from './film-person-authority.js';
+import {database, failed, many, one} from './film-person-authority.js';
 import {readPersonSchema} from './canonical-person-key.js';
 import {digestOf} from './canonical-digest.js';
 import {readOwnerPersonSnapshot, ownerIncident, OWNER_MERGE_PERSON_CAP} from './canonical-person-owner.js';
 import {previewMerge, previewRevert} from './canonical-person-membership.js';
 // The shared preview helpers (contract, command id, unit bound, claim model) are handed in by the preview module (`kit`): importing them would make an import cycle, which the Worker bundle (one scope per module) cannot express.
-import {OWNER_MERGE_REASON} from './owner-review-d1.js';
+import {OWNER_MERGE_REASON, recordOwnerSameLinks, revokeOwnerDecision} from './owner-review-d1.js';
 
 export const OWNER_MERGE_ACTIONS = Object.freeze(['merge', 'undo']);
 const PERSON_ID = /^person:.+/;
@@ -67,11 +67,22 @@ function claimsOf(read, survivor, modelKeyClaim) {
   });
 }
 
+// The merge's attempt id. A deterministic refusal rolls the registered decision back (it is revoked and authorizes nothing), and the base command id (a digest of the input) does not change when no revision moved, so a retry would re-preview as
+// confirmable yet could never be applied. Every revoked decision under the base id therefore advances an attempt counter folded into the id (`oc-<hash>.r<n>`): the same input after a rollback is a FRESH command with fresh evidence tags.
+// A decision that is stored and live (an interrupted attempt) keeps its id, so the retry resumes it.
+export async function mergeAttemptId(kit, input, snapshot) {
+  const base = await kit.ownerCommandId(input);
+  let id = base, attempt = 0;
+  while (snapshot.decisions.get(id)?.revoked === true) { attempt += 1; id = base + '.r' + attempt; }
+  return id;
+}
+
 export async function previewMergeCommand(env, raw, kit) {
   const {OWNER_PREVIEW_CONTRACT, ownerCommandId, checkUnitBound, modelKeyClaim} = kit;
   const input = normalizeMergeInput(raw);
   await gate(env);
-  const id = await ownerCommandId(input);
+  const snapshot = await readOwnerPersonSnapshot(env);
+  const id = await mergeAttemptId(kit, input, snapshot);
   const db = database(env);
   // Every listed Person is a live holder at exactly the revision the owner saw (never refreshed).
   const pins = {};
@@ -82,9 +93,12 @@ export async function previewMergeCommand(env, raw, kit) {
   }
   const read = await previewMerge(env, {personIds: input.personIds});
   const survivor = read.survivor, losers = read.plan.retired;
-  const snapshot = await readOwnerPersonSnapshot(env);
   const reason = OWNER_MERGE_REASON(id);
   const stored = [];
+  // Foreign owner evidence: any live `same` link incident to the records of the listed Persons that is not this decision's own. It is bound into the digest, so a link added after the preview refuses the confirmation instead of being
+  // merged over (and later making the undo conflict).
+  const memberRecords = read.facts.flatMap(item => item.recordIds);
+  const foreignSame = sortedLinks(ownerIncident(snapshot, memberRecords).links.filter(([, , , why]) => why !== reason).map(([from, to]) => [from, to]));
   for (const [from, list] of snapshot.out) for (const link of list) if (link.reason === reason) stored.push([from, link.id]);
   const moved = new Map(read.plan.moving.map(item => [item.recordId, item.from]));
   const keyRows = read.identity.keyRows.filter(item => moved.has(item.record_id)).map(item => ({recordId: item.record_id, scheme: item.scheme, value: item.value, trusted: Number(item.trusted), conflicting: Number(item.conflicting), fromPerson: item.person_id}));
@@ -98,11 +112,15 @@ export async function previewMergeCommand(env, raw, kit) {
     claims: claimsOf(read, survivor, modelKeyClaim),
     redirects: {written: losers.map(from => ({from, to: survivor})), repointed: read.repointed.map(row => ({from: row.from_id, to: survivor}))},
     evidence: {links: sortedLinks(read.proposed), alreadyStored: sortedLinks(stored), reason},
+    foreignSame,
     revisionsAfter: Object.fromEntries(input.personIds.map(personId => [personId, pins[personId] + 1])),
     note: 'Люди объединяются в одного: записи, ключи, имена, кредиты и портреты не копируются и не удаляются, меняется только принадлежность записи. Старые id остаются перенаправлениями на выжившего. Сначала владелец записывает «тот же человек» через владельческий писатель, затем выполняется слияние.',
   };
   const body = {contract: OWNER_PREVIEW_CONTRACT, action: 'merge', commandId: id, input, pins, effects, bound, overlay: null, confirmable: true};
-  return {...body, digest: await digestOf(body)};
+  // As for the undo: the digest does not move when the confirmation's own first step (the evidence) has been written, so a retry after "evidence written, merge refused" confirms with the original digest. What is bound is the evidence
+  // the merge would rely on (the links), whether stored yet or not; the display keeps `alreadyStored`.
+  const bound4digest = {...body, effects: {...effects, evidence: {links: effects.evidence.links, reason}}};
+  return {...body, digest: await digestOf(bound4digest)};
 }
 const sortedLinks = pairs => [...pairs].map(([from, to]) => [from, to]).sort((a, b) => (a[0] + '\n' + a[1] < b[0] + '\n' + b[1] ? -1 : 1));
 
@@ -145,3 +163,101 @@ export async function previewUndoCommand(env, raw, kit) {
   return {...body, digest: await digestOf(bound4digest)};
 }
 
+
+// ---- S6b-2: the CONFIRMATION orchestration (ADR 0270 decision 7) ----
+const TRANSIENT = /unavailable|held$|writes_held|version_conflict/;
+const EVIDENCE_REFUSAL = {overlay_invalid: 'person_owner_input_invalid', writes_held: 'person_owner_writes_held', owner_review_unavailable: 'person_owner_authority_unavailable', version_conflict: 'person_owner_registration_version_conflict', storage_conflict: 'person_owner_registration_version_conflict'};
+const DIGEST_SHAPE = /^[0-9a-f]{64}$/;
+// A refusal that happens AFTER a step was written says so: `error.progress` is what is stored now, so the owner (and the retry) know the state. Nothing here ever hides a partial state.
+function stage(error, progress) { if (error && typeof error === 'object') error.progress = {...(error.progress ?? {}), ...progress}; return error; }
+async function evidenceStep(env, call, args) {
+  const result = await call(env, args);
+  if (!result.ok) throw failed(EVIDENCE_REFUSAL[result.reason] ?? 'person_owner_authority_unavailable');
+  return result;
+}
+
+// input: the raw merge command; digest: the one the owner confirmed. Replay is recognised first (the decision applied under this id: nothing is written). Otherwise a fresh plan must yield exactly that digest, then: (1) the `same`
+// evidence, (2) the decision registered once under its stable id, (3) `mergePersons({ownerDecision})`. A refusal after (1) leaves the evidence and, after (2), the decision: both are reported in `error.progress`, a retry with the same
+// digest resumes (both steps are idempotent), and a DETERMINISTIC refusal of step 3 (stale, state, unproven...) removes the evidence this call wrote (never evidence that existed before) and says so.
+export async function confirmMergeCommand(env, {input: raw, digest, now = () => new Date().toISOString()} = {}, kit) {
+  const {OWNER_RESULT_CONTRACT, planOwnerCommand, registerOwnerDecision, applyRegisteredDecision} = kit;
+  const input = normalizeMergeInput(raw);
+  if (typeof digest !== 'string' || !DIGEST_SHAPE.test(digest)) throw failed('person_preview_digest_invalid');
+  await gate(env);
+  const snapshot = await readOwnerPersonSnapshot(env);
+  const id = await mergeAttemptId(kit, input, snapshot);
+  const result = fields => ({contract: OWNER_RESULT_CONTRACT, action: 'merge', commandId: id, previewDigest: digest, ...fields});
+  const stored = snapshot.decisions.get(id);
+  if (stored && (await planOwnerCommand(env, id)).noop) {
+    if (stored.previewDigest !== digest) throw failed('person_preview_digest_mismatch');
+    return result({state: 'replayed', already: true});
+  }
+  const preview = await previewMergeCommand(env, input, kit);
+  if (preview.digest !== digest) throw failed('person_preview_digest_mismatch');
+  if (stored && stored.previewDigest !== digest) throw failed('person_preview_digest_mismatch');
+  const at = now();
+  const reason = OWNER_MERGE_REASON(id);
+  const hadEvidence = preview.effects.evidence.alreadyStored.length > 0;
+  const progress = {evidenceWritten: false, decisionRegistered: stored !== undefined, evidenceRemoved: false};
+  try {
+    const evidence = await evidenceStep(env, recordOwnerSameLinks, {decisionId: id, links: preview.effects.evidence.links, at});
+    progress.evidenceWritten = evidence.already === false || hadEvidence;
+    if (!stored) {
+      await registerOwnerDecision(env, {sourceKey: preview.effects.survivor, decision: {id, action: 'merge', survivorId: preview.effects.survivor, personIds: input.personIds, revisions: input.revisions, at, previewDigest: digest}, createEntry: true});
+      progress.decisionRegistered = true;
+    }
+    const applied = await applyRegisteredDecision(env, {decisionId: id, now: () => at});
+    return result({state: applied.state, ...(applied.reason ? {reason: applied.reason} : {}), ...(applied.requestId ? {requestId: applied.requestId} : {}), pins: preview.pins, evidence: {reason, links: preview.effects.evidence.links}});
+  } catch (error) {
+    if (progress.evidenceWritten && !hadEvidence && !TRANSIENT.test(String(error?.code))) {
+      try { const removed = await revokeOwnerDecision(env, {decisionId: id, at}); progress.evidenceRemoved = removed.ok === true; } catch { /* the evidence stays and is reported */ }
+    }
+    throw stage(error, progress);
+  }
+}
+
+// input: the raw undo command. (1) the merge's links are revoked (idempotent), (2) the undo decision is registered once, (3) `splitPerson` with `reverts` restores the ids. After (1) the merge STAYS in force until (3) succeeds: the refusal
+// reports `revoked`, and the retry with the same digest resumes (the digest does not move with the revoke).
+export async function confirmUndoCommand(env, {input: raw, digest, now = () => new Date().toISOString()} = {}, kit) {
+  const {OWNER_RESULT_CONTRACT, planOwnerCommand, registerOwnerDecision, applyRegisteredDecision} = kit;
+  const input = normalizeUndoInput(raw);
+  if (typeof digest !== 'string' || !DIGEST_SHAPE.test(digest)) throw failed('person_preview_digest_invalid');
+  await gate(env);
+  const id = await kit.ownerCommandId(input);
+  const result = fields => ({contract: OWNER_RESULT_CONTRACT, action: 'undo', commandId: id, previewDigest: digest, ...fields});
+  const snapshot = await readOwnerPersonSnapshot(env);
+  const stored = snapshot.decisions.get(id);
+  if (stored && (await planOwnerCommand(env, id)).noop) {
+    if (stored.previewDigest !== digest) throw failed('person_preview_digest_mismatch');
+    return result({state: 'replayed', already: true});
+  }
+  const preview = await previewUndoCommand(env, input, kit);
+  if (preview.digest !== digest) throw failed('person_preview_digest_mismatch');
+  if (stored && stored.previewDigest !== digest) throw failed('person_preview_digest_mismatch');
+  const at = now();
+  const mergeDecisionId = input.mergeId.startsWith('owner:') ? input.mergeId.slice('owner:'.length) : null;
+  const progress = {revoked: false, decisionRegistered: stored !== undefined};
+  try {
+    if (mergeDecisionId !== null) { await evidenceStep(env, revokeOwnerDecision, {decisionId: mergeDecisionId, at}); progress.revoked = true; }
+    if (!stored) {
+      const revisions = Object.fromEntries(preview.effects.restored.map(item => [item.personId, item.revisionBefore]));
+      await registerOwnerDecision(env, {sourceKey: input.personId, decision: {id, action: 'detach', personId: input.personId, revision: input.revision, recordIds: preview.effects.movedRecords, reverts: input.mergeId, revisions, at, previewDigest: digest}, createEntry: true});
+      progress.decisionRegistered = true;
+    }
+    const applied = await applyRegisteredDecision(env, {decisionId: id, now: () => at});
+    return result({state: applied.state, ...(applied.reason ? {reason: applied.reason} : {}), ...(applied.requestId ? {requestId: applied.requestId} : {}), pins: preview.pins});
+  } catch (error) { throw stage(error, progress); }
+}
+
+// READ ONLY. The live (not reverted) merges the Person survived, newest first: what the card offers to undo. Owner merges carry their decision id; each lists the Persons it retired and the records it moved.
+export async function readMergeLedger(env, personId) {
+  await gate(env);
+  const db = database(env);
+  const merges = await many(db, "SELECT merge_id,basis,at FROM person_merge WHERE kind='merge' AND survivor_person_id=? AND reverted_by IS NULL ORDER BY seq DESC LIMIT 20", [personId]);
+  const out = [];
+  for (const merge of merges) {
+    const members = await many(db, 'SELECT record_id,from_person_id FROM person_merge_member WHERE merge_id=? ORDER BY record_id', [merge.merge_id]);
+    out.push({mergeId: merge.merge_id, basis: merge.basis, at: merge.at, retired: [...new Set(members.map(row => row.from_person_id))].sort(), recordIds: members.map(row => row.record_id)});
+  }
+  return out;
+}

@@ -12,7 +12,7 @@ import {personDetailVerdict} from '../src/person-detail-route.js';
 const file = await ownerWorld({index: true});
 const h = ownerRouteHarness(file);
 const read = async () => personDetailVerdict(h.env, encodeURIComponent(TA));
-const sources = ['src/admin/client.js', 'src/admin/person-name-client.js', 'src/admin/person-client.js', 'src/admin/person-view.js', 'src/admin/person-owner-view.js', 'src/admin/person-owner-client.js'].map(f => fs.readFileSync(f, 'utf8')).join('\n');
+const sources = ['src/admin/client.js', 'src/admin/person-name-client.js', 'src/admin/person-client.js', 'src/admin/person-view.js', 'src/admin/person-owner-view.js', 'src/admin/person-owner-client.js', 'src/admin/person-merge-view.js', 'src/admin/person-merge-client.js'].map(f => fs.readFileSync(f, 'utf8')).join('\n');
 const escapeSource = fs.readFileSync('public/admin.js', 'utf8').match(/function adminEscape\(value\) \{[\s\S]*?\n\}/)[0];
 const ctx = vm.createContext({console, URL, URLSearchParams, Promise, JSON, Object, Array, Number, String, Map, Set, encodeURIComponent, setTimeout, clearTimeout, AbortController});
 vm.runInContext(escapeSource + '\nfunction adminUrl(state){return "/admin?id="+encodeURIComponent(state.id||"");}\n' + sources + '\nglobalThis.api={adminPersonOwnerEditor,adminPersonOwnerMount,adminPersonDetailPanel,adminOwnerRefusalText,ADMIN_OWNER_REFUSAL_TEXT,ADMIN_OWNER_RESULT_TEXT};', ctx);
@@ -186,7 +186,7 @@ assert.match(api.adminPersonOwnerEditor(detail.person, {phase: 'busy'}), /data-o
   const html = fs.readFileSync('public/admin.html', 'utf8');
   assert.doesNotMatch(html, /разные записи, и успех только после сверки/, 'the stale intro copy is gone');
   assert.match(html, /предпросмотр последствий, запись только после подтверждения/);
-  for (const f of ['src/admin/person-owner-view.js', 'src/admin/person-owner-client.js']) assert.doesNotMatch(fs.readFileSync(f, 'utf8'), /localStorage|sessionStorage|caches\.|programme\.json|adminLoadSnapshot|XMLHttpRequest/, f);
+  for (const f of ['src/admin/person-owner-view.js', 'src/admin/person-owner-client.js', 'src/admin/person-merge-view.js', 'src/admin/person-merge-client.js']) assert.doesNotMatch(fs.readFileSync(f, 'utf8'), /localStorage|sessionStorage|caches\.|programme\.json|adminLoadSnapshot|XMLHttpRequest/, f);
   assert.doesNotMatch(fs.readFileSync('src/admin/person-owner-client.js', 'utf8'), /setTimeout|setInterval|retry/i, 'the controller never retries a write');
 }
 assert.equal(h.log.network, 0, 'no network');

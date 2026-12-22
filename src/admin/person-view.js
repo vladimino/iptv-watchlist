@@ -81,6 +81,9 @@ function adminPersonHit(row, state) {
   const meta = [row.originalName && row.originalName !== title.text ? 'оригинал: ' + row.originalName : null, row.id].filter(Boolean).join(' · ');
   const current = state.kind === 'person' && state.id === row.id ? ' aria-current="true"' : '';
   const next = adminUrl({...state, kind: 'person', id: row.id});
+  return adminPersonHitLink(row, next, current, title, badges, meta) + adminMergePickButton(row, typeof adminMergePick === 'object' ? adminMergePick : null);
+}
+function adminPersonHitLink(row, next, current, title, badges, meta) {
   return `<a class="admin-hit" href="${adminEscape(next)}" data-admin-kind="person" data-admin-id="${adminEscape(row.id)}"${current}><span class="admin-hit-title">${adminEscape(title.text)}</span><span class="admin-hit-meta">${adminEscape(meta)}</span><span class="admin-badges">${badges.join('')}</span></a>`;
 }
 
@@ -240,5 +243,5 @@ function adminPersonDetailPanel(model, state) {
   const facts = `<dl><div><dt>person.id</dt><dd>${adminEscape(person.personId)}</dd></div></dl>`;
   return `<section class="admin-canonical admin-person-card" data-admin-person-detail="${adminEscape(detail.verdict)}">${head}${redirected}${nameConflict}${keyConflicts}${facts}${adminPersonPortrait(detail.portrait, title.text, detail.enrichment)}`
     + `<h3>Имена</h3>${adminPersonAliases(person)}${adminPersonEnrichment(detail.enrichment)}<h3>Внешние ключи</h3>${adminPersonKeys(person, state)}<h3>Записи и перенаправления</h3>${adminPersonRecords(person)}${authority}`
-    + `${adminPersonFilmography(model, state)}${editable ? adminPersonOwnerEditor(person, {phase: 'idle'}) : ''}<p class="muted admin-outside-note">${editable ? 'Карточка читает каталог и ничего не запускает; записывает только блок «Решение владельца», и только после подтверждения.' : 'ТОЛЬКО ЧТЕНИЕ. Эта карточка ничего не меняет и не запускает.'}</p></section>`;
+    + `${adminPersonFilmography(model, state)}${editable ? adminPersonOwnerEditor(person, {phase: 'idle'}) : ''}${editable ? adminPersonMergeEditor(person, undefined, {pick: typeof adminMergePick === 'object' ? adminMergePick : null}) : ''}<p class="muted admin-outside-note">${editable ? 'Карточка читает каталог и ничего не запускает; записывают только блоки «Решение владельца» и «Слияние и отмена», и только после подтверждения.' : 'ТОЛЬКО ЧТЕНИЕ. Эта карточка ничего не меняет и не запускает.'}</p></section>`;
 }
