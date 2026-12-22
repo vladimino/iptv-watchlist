@@ -13,14 +13,16 @@
 - Schema 91. `personal_stage` A, B, C: `open`, generation 1 = flip generation 1. `ratings_domain_authority`: `d1` / `open`, generation 6965.
 - No triggers on `ratings_view` or `ratings_document`.
 - `ratings_view`: 4547 rows, `updated_at` from 2026-11-04T07:48:11.320Z to 2026-12-19T21:31:47.583Z.
-- `ratings_document`: `letterboxd/facts/films/*` 2283 keys (2283 parts), `links.json` 1 key (3 parts), and the 11 slice 1 keys (1 part each). No other key group.
-- R2: the six slice 1 keys exist; `letterboxd/facts/films/*` holds 467 objects.
+- `ratings_document`: `letterboxd/facts/films/*` 2283 keys (2283 parts), `links.json` 1 key (3 parts), `watchlist.json` and the 10 slice 1 keys (1 part each). No other key group.
+- R2: the six slice 1 keys exist; `letterboxd/facts/films/*` holds 467 objects. A full `letterboxd/` listing (476 objects) showed no `conflicts.json` or `scans/films-list.json`.
+- Retained at 13:38 UTC: `links.json` 3 parts, `facts/films/*` 2283 rows, `personal_fact` 3954 rows. Deployed Worker version `5002cbeb-bedc-4b1e-b816-9b321828ad3b` (100%).
 
 ## Pins
 
 Each D1 digest is SHA-256 of `JSON.stringify` of the result rows.
 
-- Documents: `SELECT key,part,etag,length(CAST(body AS BLOB)) AS bytes ... WHERE key IN (<11 keys>) ORDER BY key,part`, 11 rows: `d800d05026efb2832621bd0a40b5df30526a4a67247a115f8f527a8a142835fe`.
+- Documents (13:38 UTC), 10 rows: `d5d0dd87a029ed33f1c50373682b0f77f53db079bd1f161a11e8cbf81eba0a6e`, from
+  `SELECT key,part,etag,length(CAST(body AS BLOB)) AS bytes FROM ratings_document WHERE key IN (<the ten keys of the plan>) ORDER BY key,part`.
 - View: `SELECT alias_id,fact_key,watched,actual_rating,watchlist,rating_known,updated_at FROM ratings_view ORDER BY alias_id`, 4547 rows: `c4064c22088826e14a78a3ff5da847b56fbf92e8234a7d2cdcec69840cc33f66`.
 
 | R2 key | Size | ETag |
@@ -34,8 +36,12 @@ Each D1 digest is SHA-256 of `JSON.stringify` of the result rows.
 
 ## Finding
 
-The card states that runtime no longer depends on the frozen Personal keys. That holds for the slice 1 set, but **not** for D1 `links.json`, D1 `facts/films/*` or R2 `facts/films/*`: they still have live readers (listed in the deletion plan). Deleting them needs reader retirement first.
+The card states that runtime no longer depends on the frozen Personal keys. That is **not** true for D1 `scans/watchlist.json` (effect limited to the archive preview source status), D1 `links.json`, D1 `facts/films/*` or R2 `facts/films/*`: they still have live readers (listed in the deletion plan). Deleting them needs reader retirement first.
+
+## Guard rehearsal
+
+The SQL block of the deletion plan was run on in-memory SQLite with stand-in tables (not the migration chain, not D1). With matching data it committed and left `links.json`; with a changed document etag, view rating or stage state it aborted on the `CHECK` constraint and deleted nothing.
 
 ## Limits
 
-Static trace only; no scratch-D1 rehearsal of the deletion. Operator scripts other than the removal queue fetch were not audited for behaviour on empty results. No before-image was taken.
+Static trace only, then an independent review that moved `watchlist.json` out of slice 1; no scratch-D1 rehearsal of the deletion. Operator scripts were traced, not executed. No before-image was taken.
