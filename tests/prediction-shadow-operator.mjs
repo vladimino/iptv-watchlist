@@ -48,8 +48,9 @@ function legacyWorld(){
   put(fp.key, fp.body);
   insert('prediction_fingerprint', {film_id: id, fingerprint_hash: fp.hash, schema_version: 1, prompt_version: 1, generated_at: '2026-11-01T10:00:00.000Z', invalidated_at: null, r2_key: fp.key, content_sha256: fp.digest, features_json: featuresJson(fp, '2026-11-01T10:00:00.000Z')});
  };
- const predictionOf = (id, fp) => {
+ const predictionOf = (id, fp, {omit = []} = {}) => {
   const payload = {filmId: id, predictedRating: 3.5, probability4Plus: 0.4, confidence: 'medium', generatedAt: '2026-11-02T10:00:00.000Z', tasteProfileVersion: 3, tasteProfileHash: PROFILE, fingerprintHash: fp.hash, fingerprintSchemaVersion: 1, fingerprintPromptVersion: 1, predictionPromptVersion: 2, runId: 'run-1', trigger: 'scheduled'};
+  for(const k of omit) delete payload[k];
   const digest = H(payload), key = 'enrichment/films/' + encodeURIComponent(id) + '/predictions/' + digest + '.json';
   return {payload, digest, key, at: '2026-11-02T10:00:00.000Z', profile: PROFILE};
  };
@@ -783,5 +784,60 @@ await proveStop(stageEvent(), 'outside_scope');
   assert.notEqual(refused.consume && refused.consume.status, 'acknowledged_to_watermark', 'a journaled cohort the authoritative family lacks is never acknowledged');
   // the stored revision no longer matches the journal (the ghost commit advanced it): this block ends the world's recovery stream
  }
+}
+{
+  // First inventoried Film is P4 unavailable (payload lacks fingerprintPromptVersion). Commit continues the corpus: classified no-write, second Film imported.
+  const legacyU = legacyWorld();
+  for(const [id, label] of [['tmdb_1', 'f1'], ['tmdb_2', 'f2']]){
+    const fp = legacyU.fingerprintOf(id, label);
+    legacyU.writeFingerprintRow(id, fp);
+    legacyU.writePointer(id, legacyU.predictionOf(id, fp, id === 'tmdb_1' ? {omit: ['fingerprintPromptVersion']} : {}), fp);
+  }
+  const relU = relationalWorld();
+  const local = {legacyDb: legacyU.db, relationalDb: relU.db, repo: relU.repo, readObject: legacyU.readObject, resolve, spellingsOf, compatibility, assess, mappingDigest: MAPPING, readMappingDigest, journalLimits: limits, now: () => T};
+  const rev = await OP.runOfflineCycle(local);
+  assert.equal(rev.review.ok, true, JSON.stringify(rev.review));
+  assert.equal(rev.review.counts.films, 2);
+  assert.equal(rev.review.counts.unavailable, 1);
+  const committed = await OP.runOfflineCycle({...local, operation: rev.review.operation, commit: true, consume: true});
+  assert.ok(!committed.problem, JSON.stringify({phase: committed.phase, problem: committed.problem, detail: committed.detail, costs: committed.costs && committed.costs.import}));
+  assert.equal(committed.phase, 'consume');
+  assert.equal(committed.consume && committed.consume.status, 'acknowledged_to_watermark');
+  assert.deepEqual(committed.films, ['film:1', 'film:2']);
+  const absent = committed.artifact.find(row => row.filmId === 'film:1');
+  const present = committed.artifact.find(row => row.filmId === 'film:2');
+  assert.equal(absent.state, 'absent');
+  assert.equal(present.state, 'present');
+  assert.equal(committed.costs.import.planned, 2);
+  assert.equal(committed.costs.import.committed, 1);
+  assert.equal(committed.costs.import.refused, 1);
+  assert.equal(sql(relU.file, "SELECT COUNT(*) n FROM film_prediction_pointer WHERE film_id='film:1'")[0].n, 0);
+  assert.equal(sql(relU.file, "SELECT COUNT(*) n FROM film_prediction_pointer WHERE film_id='film:2'")[0].n, 1);
+  console.log('PROOF --commit continues after first Film P4 unavailable: ' + JSON.stringify({phase: committed.phase, problem: committed.problem, films: committed.films, artifact: committed.artifact.map(row => ({filmId: row.filmId, state: row.state})), import: committed.costs.import, pointers: {film1: sql(relU.file, "SELECT COUNT(*) n FROM film_prediction_pointer WHERE film_id='film:1'")[0].n, film2: sql(relU.file, "SELECT COUNT(*) n FROM film_prediction_pointer WHERE film_id='film:2'")[0].n}}));
+}
+{
+  // Every other plan refusal still fail-closes the corpus. filmId and detail are on the write-path JSON.
+  const legacyF = legacyWorld();
+  for(const [id, label] of [['tmdb_1', 'f1'], ['tmdb_2', 'f2']]){
+    const fp = legacyF.fingerprintOf(id, label);
+    legacyF.writeFingerprintRow(id, fp);
+    legacyF.writePointer(id, legacyF.predictionOf(id, fp), fp);
+  }
+  const relF = relationalWorld();
+  const baseRepo = relF.repo;
+  const repo = {...baseRepo, planHistoricalImport: async input => {
+    if(input.filmId === 'film:1') return {ok: false, refusal: 'chosen_not_importable', detail: 'forced_other_refusal'};
+    return baseRepo.planHistoricalImport(input);
+  }};
+  const local = {legacyDb: legacyF.db, relationalDb: relF.db, repo, readObject: legacyF.readObject, resolve, spellingsOf, compatibility, assess, mappingDigest: MAPPING, readMappingDigest, journalLimits: limits, now: () => T};
+  const rev = await OP.runOfflineCycle(local);
+  assert.equal(rev.review.ok, true, JSON.stringify(rev.review));
+  const stopped = await OP.runOfflineCycle({...local, operation: rev.review.operation, commit: true, consume: true});
+  assert.equal(stopped.problem, 'chosen_not_importable', JSON.stringify({phase: stopped.phase, problem: stopped.problem, filmId: stopped.filmId, detail: stopped.detail}));
+  assert.equal(stopped.filmId, 'film:1');
+  assert.equal(stopped.detail, 'forced_other_refusal');
+  assert.equal(stopped.wrote, false);
+  assert.equal(sql(relF.file, 'SELECT COUNT(*) n FROM film_prediction_pointer')[0].n, 0);
+  assert.equal(sql(relF.file, 'SELECT COUNT(*) n FROM prediction_shadow_ack')[0].n, 0);
 }
 console.log('prediction-shadow-operator: ok');
