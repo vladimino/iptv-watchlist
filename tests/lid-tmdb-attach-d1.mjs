@@ -18,9 +18,10 @@ import {attachRoot} from '../src/domain/letterboxd-attach-root.js';
 import {lidRecheck,planAttachState,readIntent} from '../src/letterboxd-lid-attach.js';
 import {resolveAdmissionFilm} from '../src/film-admission.js';
 import {MUTATION_STATEMENT_CAP} from '../src/canonical-mutations.js';
+import {workerBundle} from './worker-bundle.mjs';
 
-execFileSync(process.execPath,['build.mjs'],{stdio:'ignore'});
-const bundle=fs.readFileSync('dist/server/index.js','utf8');
+const WB=workerBundle();
+const bundle=fs.readFileSync(WB.index,'utf8');
 const root=fs.mkdtempSync(path.join(process.env.TMPDIR||os.tmpdir(),'iptv-lid-attach-'));
 process.on('exit',()=>{try{fs.rmSync(root,{recursive:true,force:true});}catch{/* best effort */}});
 const sqlite=(file,text)=>{const r=sqliteSync(['-bail',file],{input:'PRAGMA foreign_keys=ON;\n'+text,encoding:'utf8',maxBuffer:1<<26});if(r.status!==0)throw new Error(r.stderr);};

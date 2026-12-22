@@ -9,7 +9,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import vm from 'node:vm';
-import {spawnSync} from 'node:child_process';
+import {workerBundle} from './worker-bundle.mjs';
 import {d1Standin} from './d1-standin.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
 import {PREDICTION_WIRING_LINE,PREDICTION_READER_GLOBALS} from '../scripts/bundle-scope.mjs';
@@ -21,14 +21,8 @@ export const plain=value=>value===undefined?undefined:JSON.parse(JSON.stringify(
 export const SEAM_LINE='const PredictionWiring=FilmPredictionWiring.createPredictionWiring(globalThis.__P17E_SEAM__);';
 const EXPOSE=['filmHistoryAggregateRoute','readFilmState','readFilmStateCurrent','queueStatus','footerStatus','enrichmentStatus','enrichmentView','catalogAvailableRoute','derivedViewIndex','loadJSON','overlayFindsRatings','predictionReadOf','FilmAggregateRoute','FilmPredictionWiring','loadPredictionDiagnosticSnapshot','predictionPendingPage','adminHealthRoute','adminLimboRoute','Monitor','pipelineQueueRead','queueCount','moodDiagnosticsRead','moodDiagnostics','enrichmentView','adminHealthRoute','PredictionWiring','discoveryPipelineStatus','nextHotRows'];
 
-let built=false;
-export function buildOnce(){
- if(built)return;
- const out=spawnSync(process.execPath,['build.mjs'],{encoding:'utf8'});
- if(out.status!==0)throw new Error(out.stderr);
- built=true;
-}
-export function bundleText(){buildOnce();return fs.readFileSync('dist/server/index.js','utf8');}
+export function buildOnce(){return workerBundle();}
+export function bundleText(){return fs.readFileSync(workerBundle().index,'utf8');}
 
 export function variantText(variant){
  const text=bundleText();

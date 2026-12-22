@@ -1,6 +1,7 @@
 // Production caller of the existing P8 shadow cycle. One writer: src/prediction-shadow-operator.js runOfflineCycle.
 // Default invocation is inert. Status is a SELECT read. Review and commit refuse unless the matching confirm is present.
-// Commit also requires the L3 pins (binding digest, pageLimit, maxPages) and the three numbered schema objects of 0084-0086.
+// Commit also requires the L3 pins (--confirm shadow-write, binding digest) and the three numbered schema objects of 0084-0086.
+// Journal consume still needs pageLimit/maxPages on the bound object; omitted CLI flags default to 50/20 and are not L3 GO pins.
 // This script never applies schema, never ENABLES the journal, never flips a marker and never invents a second import path.
 // A later owner L3 GO is still required before any production write. Importing this module contacts nothing.
 import fs from 'node:fs';
@@ -39,6 +40,8 @@ export const CORPUS_LOADER_LIMITS = Object.freeze({
   maxFilmBytes: 8 * 1024 * 1024, maxPassBytes: 512 * 1024 * 1024, maxQueueChunks: 200, maxQueueBytes: 1024 * 1024,
   intentPage: 200, maxIntentRows: 20000, maxControlBytes: 16 * 1024 * 1024, maxPageSqlBytes: 16 * 1024 * 1024,
 });
+// Journal consume defaults. Optional --page-limit / --max-pages override both together; they are not L3 GO pins.
+export const JOURNAL_LIMITS_DEFAULT = Object.freeze({pageLimit: 50, maxPages: 20});
 
 export class OperatorStop extends Error {
   constructor(code, detail) {
@@ -76,6 +79,12 @@ export function parseArgs(argv = process.argv.slice(2)) {
     else stop('argument_unknown', arg);
   }
   return out;
+}
+
+export function journalLimitsOf(args) {
+  return Number.isInteger(args.pageLimit) && Number.isInteger(args.maxPages)
+    ? {pageLimit: args.pageLimit, maxPages: args.maxPages}
+    : {...JOURNAL_LIMITS_DEFAULT};
 }
 
 export function gatedDb(db, {allowWrite = false} = {}) {
@@ -339,8 +348,6 @@ function requireCommitGo(args) {
   requireTarget(args);
   if (args.confirm !== 'shadow-write') stop('l3_go_required', '--confirm shadow-write');
   if (!HEX.test(String(args.bindingDigest || ''))) stop('l3_go_required', '--binding-digest');
-  if (!Number.isInteger(args.pageLimit) || args.pageLimit < 2) stop('l3_go_required', '--page-limit');
-  if (!Number.isInteger(args.maxPages) || args.maxPages < 1) stop('l3_go_required', '--max-pages');
 }
 
 export async function runProduction({args, db, readObject, mapping = null} = {}) {
@@ -351,9 +358,7 @@ export async function runProduction({args, db, readObject, mapping = null} = {})
   }
   if (args.mode === 'review') requireReviewConfirm(args);
   if (args.mode === 'commit') requireCommitGo(args);
-  const limits = args.mode === 'commit' || (args.pageLimit && args.maxPages)
-    ? {pageLimit: args.pageLimit, maxPages: args.maxPages}
-    : {pageLimit: 50, maxPages: 20};
+  const limits = journalLimitsOf(args);
   if (args.mode === 'commit') {
     const schema = await readSchemaState(gatedDb(db, {allowWrite: false}));
     if (!schema.ready) return {kind: 'commit', wrote: false, problem: 'schema_absent', schema};
@@ -390,8 +395,9 @@ function usage() {
   return `Predictions P8 production operator (inert by default).
   node scripts/prediction-shadow-operator-production.mjs
   node scripts/prediction-shadow-operator-production.mjs --status --target iptv
-  node scripts/prediction-shadow-operator-production.mjs --review --target iptv --confirm review --page-limit N --max-pages N
-  node scripts/prediction-shadow-operator-production.mjs --commit --target iptv --confirm shadow-write --binding-digest HEX --page-limit N --max-pages N
+  node scripts/prediction-shadow-operator-production.mjs --review --target iptv --confirm review
+  node scripts/prediction-shadow-operator-production.mjs --commit --target iptv --confirm shadow-write --binding-digest HEX
+  Optional: --page-limit N --max-pages N (both, else journal consume defaults to 50/20; not L3 GO pins)
 Writes only through runOfflineCycle, and only after a later L3 GO names the binding. This script applies no schema.`;
 }
 

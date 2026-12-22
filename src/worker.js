@@ -10,7 +10,22 @@ function discoveryUserReadRefusal(error){
 // They are not a generation-copy 409, not a mirror fallback (ADR 0177 does not degrade Finds/view) and must not fall through to the outer `route_error` 502.
 function publishedEpgUserReadRefusal(error){
  if(error?.code==='published_epg_fence')return json({error:'published_epg_fence',retry:true},409);
- if(error?.code==='published_epg_unavailable')return json({error:'The catalog is not readable right now',code:error.code},503,{'Retry-After':'1'});
+ if(error?.code==='published_epg_unavailable'){
+  // AIR-993: the refusal names the class of its cause (fixed vocabulary, never a message), so a 503 is attributable without a repro.
+  try{
+   let cause=error.cause,depth=0,klass=error.cause?'other':'none';
+   while(cause&&depth++<4){
+    const text=String(cause?.message??cause);
+    if(/overloaded|too many requests|queued for too long/i.test(text)){klass='d1_overloaded';break;}
+    if(/timed? ?out|timeout|exceeded.*(time|limit)/i.test(text)){klass='timeout';break;}
+    if(/network connection lost|connection (lost|reset|closed)/i.test(text)){klass='connection';break;}
+    if(/no such (table|column)|syntax error|SQLITE_ERROR/i.test(text)){klass='structural';break;}
+    cause=cause.cause;
+   }
+   console.log(JSON.stringify({event:'published_epg_refusal_cause',class:klass,temporary:error.temporary===true}));
+  }catch{/* a log line is never part of the answer */}
+  return json({error:'The catalog is not readable right now',code:error.code},503,{'Retry-After':'1'});
+ }
  return null;
 }
 function ratingsViewUserReadRefusal(error){
@@ -1109,7 +1124,8 @@ function projectCatalogObject(catalog,options){
 function programmeCatalogProjection(entries){
  const wanted=new Set();
  for(const entry of entries||[])if(entry?.tmdbId!=null)wanted.add(String(entry.tmdbId));
- return {project:film=>film&&typeof film==='object'&&film.tmdbId!=null&&wanted.has(String(film.tmdbId))?film:undefined};
+ // AIR-993: the same ids also narrow the Discovery statement (`onlyTmdbIds`), so the read is the programme's own films and not the whole current catalog.
+ return {project:film=>film&&typeof film==='object'&&film.tmdbId!=null&&wanted.has(String(film.tmdbId))?film:undefined,onlyTmdbIds:[...wanted]};
 }
 // AIR-903. GET /api/catalog/available must not page `ratings_view`
 // (`alias_id>? ORDER BY alias_id LIMIT 300`). Production is DORMANT_SEAM (`PredictionViewRead.select`
@@ -1148,10 +1164,11 @@ async function overlayFindsRatings(env,{catalog,programme,watchlist,metadata},{r
  // methods (`viewItems.length===0`); those keep the fixture `derivedViewIndex` seam instead of overlaying a receipt.
  const viewItems=findsRatingsOverlayReady()?RatingsD1.viewItems:null;
  if(viewItems){
-  let index={};
-  for(let at=0;at<ids.length;at+=FINDS_RATINGS_IN)index=await viewItems(env,ids.slice(at,at+FINDS_RATINGS_IN),index);
+  let index={};const shared={};
+  for(let at=0;at<ids.length;at+=FINDS_RATINGS_IN)index=await viewItems(env,ids.slice(at,at+FINDS_RATINGS_IN),index,shared);
   if(!ratingsOnly&&typeof PredictionD1!=='undefined'&&typeof PredictionD1.projectItems==='function'&&PredictionD1.projectItems.length){
-   for(let at=0;at<ids.length;at+=FINDS_RATINGS_IN)index=await PredictionD1.projectItems(env,ids.slice(at,at+FINDS_RATINGS_IN),index,canonicalMoodFacet);
+   const sharedPrediction={};
+   for(let at=0;at<ids.length;at+=FINDS_RATINGS_IN)index=await PredictionD1.projectItems(env,ids.slice(at,at+FINDS_RATINGS_IN),index,canonicalMoodFacet,sharedPrediction);
   }
   return index;
  }

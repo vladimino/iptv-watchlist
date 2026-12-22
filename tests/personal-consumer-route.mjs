@@ -10,6 +10,7 @@ import {LISTING_SQL} from './personal-g1-numbered.mjs';
 import {findsPersonalRoute,filmPagePersonalRoute,attachViewPersonalRoute,footerPersonalRoute,freezePersonalRoute,resolveConsumerItems} from '../src/personal-consumer-route.js';
 import {LISTING_CATALOGUE_SQL} from '../src/watchlist-d1.js';
 import {LISTING_PIN_SQL} from '../src/watchlist-listing-evidence.js';
+import {workerBundle} from './worker-bundle.mjs';
 
 const tick=clock();
 const OPEN_FILM_PERSON="UPDATE film_person_baseline SET state='loading',reference='t' WHERE id=1;UPDATE film_person_baseline SET state='verified' WHERE id=1;UPDATE film_person_authority SET mode='prepared',generation=1 WHERE id=1;UPDATE film_person_authority SET mode='d1',generation=2 WHERE id=1;";
@@ -148,9 +149,8 @@ const catalogFilm=(id,tmdbId)=>({id,tmdbId:String(tmdbId),canonicalIdentity:'tmd
  assert.ok(worker.includes('findsPersonalRoute'),'GET catalog/available uses the Finds consumer route');
  assert.ok(fs.readFileSync('build.mjs','utf8').includes('personal-consumers.js'));
  assert.ok(fs.readFileSync('build.mjs','utf8').includes('watchlist-listing-evidence.js'));
- const built=spawnSync(process.execPath,['build.mjs'],{encoding:'utf8'});
- assert.equal(built.status,0,built.stderr);
- const bundle=fs.readFileSync('dist/server/index.js','utf8');
+ const WB=workerBundle();
+ const bundle=fs.readFileSync(WB.index,'utf8');
  for(const name of ['readPersonalConsumerAuthority','readPersonalConsumerTerms','everListed','PersonalConsumerRoute','findsPersonalRoute','applyFilmPagePersonal','attachPersonalToEntries'])
   assert.ok(bundle.includes(name),'the bundle contains '+name);
  assert.ok(bundle.includes('catalogConsumed'),'the bundle still contains the legacy consumed reader');

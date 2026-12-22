@@ -14,12 +14,12 @@ import {sqliteSync} from './sqlite-session.mjs';
 import {makeBucket} from './ratings-harness.mjs';
 import * as Fence from '../src/canonical-producer-fence.js';
 import * as Chain from '../src/canonical-producer-chain.js';
+import {workerBundle} from './worker-bundle.mjs';
 
 const AT='2026-12-06T10:00:00.000Z';
 const P='run-p',G=10;
-const built=spawnSync(process.execPath,['build.mjs'],{encoding:'utf8',maxBuffer:1<<26});
-assert.equal(built.status,0,built.stderr);
-const source=fs.readFileSync('dist/server/index.js','utf8').replace('const DiscoveryAuthority=(()=>{','const DiscoveryAuthority=globalThis.__discoveryAuthority??(()=>{');
+const WB=workerBundle();
+const source=fs.readFileSync(WB.index,'utf8').replace('const DiscoveryAuthority=(()=>{','const DiscoveryAuthority=globalThis.__discoveryAuthority??(()=>{');
 const root=fs.mkdtempSync(path.join(os.tmpdir(),'iptv-producer-combined-'));
 process.on('exit',()=>{try{fs.rmSync(root,{recursive:true,force:true});}catch{}});
 const sqlite=(file,text)=>{const r=sqliteSync(['-bail',file],{input:'PRAGMA foreign_keys=ON;\n'+text,encoding:'utf8',maxBuffer:1<<26});if(r.status!==0)throw new Error(r.stderr);};

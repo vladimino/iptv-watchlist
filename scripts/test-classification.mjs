@@ -5,6 +5,7 @@ import path from 'node:path';
 // non-functional: runner wall-clock, latency, p95, throughput, CPU or heap profiles, benchmarks, and mutation testing (how well the tests kill mutants).
 // split: one file holds both. nonFunctional(id, fn) in tests/suite-gate.mjs runs fn only in the non-functional suite.
 // support: imported library, not a test. fixture: historical file the public suite does not run.
+// parked: optional field of a non-functional entry; the owner parked the file, no suite runs it. It stays classified (tests/test-classification.mjs checks the reason and the return condition).
 // A name containing budget, memory or mutation is not itself the classification.
 export const CORE_REASON='Result, contract, integrity, CAS/fence/replay, boundedness, call or SQL counts, timeout semantics, or a resource hard cap a safe deploy needs. No runner wall-clock, percentile latency, throughput, heap profile, or mutant-kill check.';
 export const FILES={
@@ -996,6 +997,13 @@ export const FILES={
  "letterboxd-slot-event-route.mjs": {
   "suite": "core"
  },
+ "worker-bundle-contract.mjs": {
+  "suite": "core"
+ },
+ "worker-bundle.mjs": {
+  "suite": "support",
+  "note": "AIR-989 library: the built Worker bundle (build.mjs) built once per run into a verified run root and reused read-only. Executing this file runs no check; tests/worker-bundle-contract.mjs does."
+ },
  "worker-events-route.mjs": {
   "suite": "core"
  },
@@ -1089,6 +1097,12 @@ export const FILES={
   "suite": "core"
  },
  "catalog-enrichment-due-head.mjs": {
+  "suite": "core"
+ },
+ "catalog-enrichment-signal-scan.mjs": {
+  "suite": "core"
+ },
+ "catalog-read-programme-footer-narrow.mjs": {
   "suite": "core"
  },
  "catalog-enrichment-catchup-marked-preference.mjs": {
@@ -1479,7 +1493,8 @@ export const FILES={
  "catalog-available-retention.mjs": {
   "suite": "non-functional",
   "kind": "performance",
-  "note": "The WeakRef lifetime check re-executes under --expose-gc. Finds route equivalence on a small fixture stays in catalog-available-field-bytes.mjs."
+  "note": "The WeakRef lifetime check re-executes under --expose-gc. Finds route equivalence on a small fixture stays in catalog-available-field-bytes.mjs.",
+  "parked": "AIR-983 owner decision of 21 Dec 2026: the file fails at line 33 (`released marks the composed maps`, a stale instrumentation seam) and its repair was deferred by the owner in AIR-948 (16 Dec 2026). It stays in the repository unchanged and is not run by the nightly. Return condition: AIR-948 resumed or an owner decision; then delete this field."
  },
  "catalog-available-fields.mjs": {
   "suite": "core"
@@ -2228,6 +2243,30 @@ export const FILES={
  "film-search-measure.mjs": {
   "suite": "core",
   "note": "The offline S5b measurement kit (emit/verify/summarize over read-only statements) on the sqlite stand-in. It asserts statement shapes, stop rules and summary arithmetic; it measures nothing on D1 and authorizes no production read."
+ },
+ "person-search-long-names.mjs": {
+  "suite": "core",
+  "note": "AIR-982 S4: names past the 120-character cut verified against the full name, the 20-distinct-word cap, and parity of the test builder double with the S1 builder."
+ },
+ "person-search-reader.mjs": {
+  "suite": "core",
+  "note": "AIR-982 S4: person-search/1 reader on the real migration chain with an in-test index; typed unavailable/ambiguous/stale states, cursors, bounded workload."
+ },
+ "person-search-index-seam.mjs": {
+  "suite": "core",
+  "note": "AIR-982 S4: the single physical-index seam: SELECT only, parameter counts and EXPLAIN plans (no term-table scan)."
+ },
+ "person-detail-route.mjs": {
+  "suite": "core",
+  "note": "AIR-982 S4: Person detail and paginated filmography with NO index installed; redirect/merge/split typed states, zero writes."
+ },
+ "admin-person-routes.mjs": {
+  "suite": "core",
+  "note": "AIR-982 S4: Admin Person routes via src/admin/read.js with the real modules: no snapshot, R2 or network traffic."
+ },
+ "admin-person-bundle.mjs": {
+  "suite": "core",
+  "note": "AIR-982 S4: the same routes through the built Worker bundle; zero D1/R2/fetch effects."
  },
  "film-search-reader.mjs": {
   "suite": "core"
@@ -3678,6 +3717,7 @@ export function selectSuite(files,directory,suite){
   const entry=FILES[file];
   if(!entry){const error=new Error('unclassified test file '+file+'; add it to scripts/test-classification.mjs');error.code='unclassified';throw error;}
   if(entry.suite==='support'||entry.suite==='fixture')continue;
+ if(entry.parked)continue;
   if(wanted.has(entry.suite))selected.push(file);
  }
  return selected;

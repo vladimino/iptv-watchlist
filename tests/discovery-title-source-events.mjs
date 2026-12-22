@@ -9,6 +9,7 @@ import {switchEventsToD1} from './event-authority-lib.mjs';
 import {d1Standin} from './d1-standin.mjs';
 import {admitDiscoveryFilms} from '../src/canonical-discovery-admission-producer.js';
 
+import {workerBundle} from './worker-bundle.mjs';
 const proof={source:'tmdb',language:'ru',languageBasis:'explicit',languageValue:'Вульфмен',originalTitle:'Wolf Man',observedAt:'2026-12-09T10:00:00.000Z'};
 const entry={id:'tmdb_710295',tmdbId:710295,canonicalIdentity:'tmdb:710295',title:'Вульфмен',original:'Wolf Man',year:2025,titleSource:proof};
 const EMPTY='4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945';
@@ -68,8 +69,8 @@ assert.equal(JSON.stringify([...records]),bytes,'the stored event payload bytes 
 }
 
 // The bundled Worker (the production path) carries the writer the producer imports, ahead of the producer itself (build.mjs segment order).
-if(fs.existsSync('dist/server/index.js')){
- const bundle=fs.readFileSync('dist/server/index.js','utf8');
+{
+ const bundle=fs.readFileSync(workerBundle().index,'utf8');
  const at=text=>{const i=bundle.indexOf(text);assert.ok(i>=0,text);return i;};
  assert.ok(at('const {applyFilmLocalizationProjection,filmLocalizationProjectionOperation}=CanonicalMetadataSync;')>at('const CanonicalMetadataSync='),'the bundled producer binds the projection-aware writer after its module');
  assert.ok(at('const CanonicalMetadataSync=')<at('const CanonicalDiscoveryAdmission='),'the writer module is bundled before the Discovery admission producer');

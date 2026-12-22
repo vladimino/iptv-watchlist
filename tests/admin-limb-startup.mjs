@@ -9,10 +9,10 @@ import assert from 'node:assert/strict';
 import {spawnSync} from 'node:child_process';
 import {pathToFileURL} from 'node:url';
 import path from 'node:path';
+import {workerBundle} from './worker-bundle.mjs';
 
-const built = spawnSync(process.execPath, ['build.mjs'], {encoding: 'utf8'});
-assert.equal(built.status, 0, built.stderr);
-const bundleText = fs.readFileSync('dist/server/index.js', 'utf8');
+const WB=workerBundle();
+const bundleText = fs.readFileSync(WB.index, 'utf8');
 const start = bundleText.indexOf('const ASSETS=') + 'const ASSETS='.length;
 const end = bundleText.indexOf(';\nconst FILM_TITLE_DICTIONARY');
 assert.ok(start >= 'const ASSETS='.length && end > start, 'the served assets are in the built Worker');
@@ -53,7 +53,7 @@ for (const route of ['/admin', '/admin/health', '/admin/letterboxd', '/admin/lim
 
 // ---- the built Worker serves both routes, owner pages only through the same Access application ----
 {
-  const worker = (await import(pathToFileURL(path.resolve('dist/server/index.js')).href + '?startup=' + process.pid)).default;
+  const worker = (await import(pathToFileURL(WB.index).href + '?startup=' + process.pid)).default;
   for (const [route, key] of [['/admin/identity', '/admin/identity'], ['/admin/limb', '/admin/limb']]) {
     for (const method of ['GET', 'HEAD']) {
       const response = await worker.fetch(new Request('https://iptv.example' + route, {method}), {BUCKET: {}}, {waitUntil() {}});

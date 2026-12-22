@@ -11,6 +11,7 @@ import {spawnSync} from 'node:child_process';
 import {d1Standin} from './d1-standin.mjs';
 import {world,before,after,obs,clock,rows,one,sql,plan,markerSql,claimSql,STAGED_SQL} from './personal-facts-support.mjs';
 import {writeObservation,publishFloor,readFilm,readFilms,readPage,deriveFilm,recordSourceObservation,settleSourceObservation,recordLineage,lineageOf,PersonalFactsError,READ_MAX_FILMS} from '../src/personal-facts.js';
+import {workerBundle} from './worker-bundle.mjs';
 
 const KEY='lb-x',SRC='letterboxd:x';
 const tick=clock();
@@ -199,8 +200,8 @@ const claim=(scheme,value)=>({scheme,value});
  // the REAL Worker bundle holds none of the Personal fact objects or code. One deliberate exception since AIR-840: the
  // legacy slice fence in ratings-d1 names `personal_stage` (its catalogue probe and in-batch guard); it reads no Personal
  // fact and activates nothing, and the fence text below is pinned to that one statement shape.
- const built=spawnSync(process.execPath,['build.mjs'],{encoding:'utf8'});assert.equal(built.status,0,built.stderr);
- const bundle=fs.readFileSync('dist/server/index.js','utf8');
+ const WB=workerBundle();
+ const bundle=fs.readFileSync(WB.index,'utf8');
  for(const name of ['personal_reassignment','personal_displaced','personal_reassignment_item','mergePersonalRows','splitPersonalRows'])assert.ok(!bundle.includes(name),'the bundle does not contain '+name);
  assert.ok(bundle.includes('const PersonalStageA='),'the Stage A route is in the bundle');
  assert.ok(bundle.includes("UPDATE ratings_domain_cas SET ok=CASE WHEN NOT EXISTS (SELECT 1 FROM personal_stage WHERE stage=? AND flip_generation IS NOT NULL) THEN 1 ELSE 0 END WHERE id=1"),'the bundle carries only the slice fence statement for personal_stage');

@@ -13,6 +13,7 @@ import {sqliteSync} from './sqlite-session.mjs';
 import {d1Standin} from './d1-standin.mjs';
 import {makeBucket} from './ratings-harness.mjs';
 import * as PublishedEpg from '../src/published-epg.js';
+import {workerBundle} from './worker-bundle.mjs';
 
 // Fixture slot times are RELATIVE: shifted by a whole number of days so the first slot is never in the past
 // (the unified admission's receipt attempt windows are judged against the DB clock; a frozen past date reads
@@ -22,9 +23,8 @@ const SHIFT = Date.now() <= ANCHOR ? 0 : Math.ceil((Date.now() - ANCHOR) / 86400
 const T = s => Date.parse(s) + SHIFT;
 const root = fs.mkdtempSync(path.join(process.env.TMPDIR || os.tmpdir(), 'iptv-lbopen-'));
 process.on('exit', () => { try { fs.rmSync(root, {recursive: true, force: true}); } catch { /* best effort */ } });
-const built = spawnSync(process.execPath, ['build.mjs'], {encoding: 'utf8', maxBuffer: 1 << 26});
-assert.equal(built.status, 0, built.stderr);
-const source = fs.readFileSync('dist/server/index.js', 'utf8');
+const WB=workerBundle();
+const source = fs.readFileSync(WB.index, 'utf8');
 
 const chain = holdNames().map(name => holdRead(name)).join('\n');
 const VERIFY = "UPDATE film_person_baseline SET state='loading',reference='t' WHERE id=1;UPDATE film_person_baseline SET state='verified' WHERE id=1;";

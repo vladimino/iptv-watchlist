@@ -635,16 +635,18 @@ export async function overlayView(env,index){
 // AIR-475 (review of the production acceptance fix): the owner's watched mark and rating of the given ids from D1 `ratings_view`, with no dependence on the R2 view index holding the key. `base` is
 // {id: entry} for exactly `ids`; the answer lays the D1 facts over each entry (its own watched, rating and watchlist facts are dropped first: D1 is the only source while the domain is d1 and open),
 // is `base` unchanged for the uninstalled local domain, and a refusal for a held cutover or any other marker (ADR 0162). One indexed statement; nothing is written; an id with no D1 row has no rating and no mark.
-export async function viewItems(env,ids,base){
+// `shared` (optional, one request's loop over chunks of ids): the authority verdict and the Stage A probe are read once by the first chunk and reused by the following ones, instead of
+// five extra D1 invocations per chunk (the Finds overlay of an 11,000-id catalog read them about 144 times and exceeded D1's 1,000 invocations per request). A default parameter keeps `length` 3.
+export async function viewItems(env,ids,base,shared={}){
  const db=database(env);
- const authority=await readRatingsAuthority(db,env);
+ const authority=await (shared.authority??=readRatingsAuthority(db,env));
  if(authority.tables&&!authority.ready)throw failed('ratings_domain_not_authoritative');
  if(!authority.ready)return base;
  const list=[...new Set(ids)].filter(id=>typeof id==='string'&&id);
  if(!list.length)return base;
  const next={...(base||{})};
  for(const id of list)next[id]=stripPersonalFields(next[id]);
- if(await stageAOpen(db))return next;
+ if(await (shared.stageA??=stageAOpen(db)))return next;
  let rows;
  try{rows=await many(db,'SELECT alias_id, watched, actual_rating, watchlist, rating_known FROM ratings_view WHERE alias_id IN ('+list.map(()=>'?').join(',')+')',list);}
  catch(error){throw failed('ratings_domain_unavailable',error);}

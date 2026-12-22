@@ -14,6 +14,7 @@ import {sqliteSync} from './sqlite-session.mjs';
 import {d1Standin} from './d1-standin.mjs';
 import * as Model from '../src/person-enrichment-status.js';
 
+import {workerBundle} from './worker-bundle.mjs';
 const H=3600000,MIN=60000,T0=Date.parse('2026-12-21T12:00:00.000Z'),iso=ms=>new Date(ms).toISOString(),T=ms=>iso(T0+ms);
 const exec=(file,text)=>{const r=sqliteSync(['-bail',file],{input:'PRAGMA foreign_keys=ON;\n'+text,encoding:'utf8',maxBuffer:1<<28});if(r.status!==0)throw new Error(r.stderr);};
 const base=migrated();
@@ -214,5 +215,5 @@ assert.doesNotMatch(html.match(/<div data-integration="resolver">.*?<\/div>/)[0]
 // the Worker bundle really contains the module the footer path calls (same entry as the Monitor PR), not only the unit-test import
 const buildSource=fs.readFileSync('build.mjs','utf8');
 assert.match(buildSource,/scopedImports\('src\/person-enrichment-status\.js','PersonEnrichmentStatus','const \{database\}=FilmPersonAuthority;'\)/,'build.mjs bundles PersonEnrichmentStatus');
-if(fs.existsSync('dist/server/index.js')){const bundle=fs.readFileSync('dist/server/index.js','utf8');assert.match(bundle,/const PersonEnrichmentStatus=\(\(\)=>/);assert.match(bundle,/CatalogEnrichmentStore\.readPersonStatusInputs/);}
+{const bundle=fs.readFileSync(workerBundle().index,'utf8');assert.match(bundle,/const PersonEnrichmentStatus=\(\(\)=>/);assert.match(bundle,/CatalogEnrichmentStore\.readPersonStatusInputs/);}
 console.log('Footer person enrichment: every state on the real schema, calm production default, typed unknown, separate names and portraits, honest Film wait, tick progress input, zero-write and bounded reads, programme and admin rendering passed');

@@ -168,9 +168,11 @@ console.log('PLANS ' + JSON.stringify(plans));
     });
     walk(dir);
   }
-  // AIR-982 S2: the WRITERS name the seam (the closed list is tests/person-search-writer-inventory.mjs); no reader, route or page names the index yet (S4 onward).
-  assert.deepEqual(importers.sort(), ['src/canonical-mutations.js', 'src/canonical-person-membership.js', 'src/canonical-person-state.js', 'src/canonical-person-store.js', 'src/localization-sources.js', 'src/person-dictionary-demotion.js', 'src/person-enrichment-writer.js'], 'only the Person writers name the Person search index seam; no reader or route does yet');
-  // AIR-982 S2: the bundle scopes the builder and the writer seam for the Worker writers (and nothing else of the family: no reader module exists yet).
-  for (const file of ['build.mjs', 'scripts/bundle-scope.mjs']) assert.deepEqual([...new Set(fs.readFileSync(file, 'utf8').match(/src\/(?:domain\/)?person-search-[\w-]+\.js/g))].sort(), ['src/domain/person-search-index.js', 'src/person-search-index-writer.js'], file + ' scopes only the builder and the writer seam');
+  // AIR-982 S2 + S4: the WRITERS name the seam (the closed list is tests/person-search-writer-inventory.mjs), and the read-only reader with its one index seam name the tables; the BUILDER
+  // (src/domain/person-search-index.js) is imported only by the writer seam (the reader never builds a unit).
+  assert.deepEqual(importers.sort(), ['src/canonical-mutations.js', 'src/canonical-person-membership.js', 'src/canonical-person-state.js', 'src/canonical-person-store.js', 'src/localization-sources.js', 'src/person-dictionary-demotion.js', 'src/person-enrichment-writer.js', 'src/person-search-index-access.js', 'src/person-search-reader.js'], 'only the Person writers (through the seam) and the S4 read seam and reader name the Person search index');
+  for (const file of importers.filter(f => f === 'src/person-search-index-access.js' || f === 'src/person-search-reader.js')) assert.ok(!/from '[^']*domain\/person-search-index\.js'/.test(fs.readFileSync(file, 'utf8')), file + ' does not import the builder');
+  // The bundle scopes the builder and the writer seam for the Worker writers, and nothing else of the builder family.
+  for (const file of ['build.mjs', 'scripts/bundle-scope.mjs']) assert.deepEqual([...new Set(fs.readFileSync(file, 'utf8').match(/src\/(?:domain\/)?person-search-index(?:-writer)?\.js/g))].sort(), ['src/domain/person-search-index.js', 'src/person-search-index-writer.js'], file + ' scopes only the builder and the writer seam');
 }
 console.log('person-search-index-schema: ok');
