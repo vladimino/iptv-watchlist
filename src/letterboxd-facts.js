@@ -640,7 +640,7 @@ function recordRatingChange(record,incoming,effective){
  // observation is the floor, so a lookup older than the latest scan never overrides it.
  async function recordFilmFacts(env,lid,facts,{observedAt,source,sourceRef=null}){
   if(typeof PersonalStageA!=='undefined'&&(await PersonalStageA.stageAMarker(env)).authority==='d1'){
-   // The floors of the last scans are rows of `personal_floor` since the flip; the scan documents are frozen and not read (AIR-996).
+   // The scan documents are frozen since the flip and are not read; a floor is what `personal_floor` holds (AIR-996).
    const observations=[];
    for(const [fact,value] of Object.entries(facts))observations.push({fact,observation:await observation({factKey:lid,fact,value,observedAt,source,sourceRef})});
    const result=await recordObservations(env,lid,{letterboxd:lid},observations);
@@ -693,7 +693,7 @@ function recordRatingChange(record,incoming,effective){
   const summary={films:items.length,written:0,unchanged:0,older:0,skipped:0,conflicts:0,unresolved:[],ratings:{},changes:[],attributed:[]};
   if(!items.length)return summary;
   const relational=await stageAIsOpen(env);
-  // The floors of the last scans are rows of `personal_floor` since the flip; the scan documents are read before it only.
+  // The scan documents are read before the flip only; after it a floor is what `personal_floor` holds.
   const [view,{value:filmsList},{value:watchlist}]=await Promise.all([diaryView(env,items.map(item=>item.lid)),...(relational?[{},{}]:[readJSON(env,FACTS_KEYS.filmsList),readJSON(env,FACTS_KEYS.watchlist)])]);
   const due=items.filter(item=>!(view[item.lid]?.watched===true&&(item.rating==null||view[item.lid]?.actualRating===item.rating)));
   summary.skipped=items.length-due.length;
