@@ -130,6 +130,8 @@ After a recorded Stage A flip the Film is the key ([AIR-996](https://trello.com/
 - **Diary page.** The plan, the write and the confirmation read `personal_fact`. Each row has its own outcome: a contested identity counts in `conflicts` and does not stop the page.
 - **Evidence without a Film.** The observations of an id that no Film owns are stored in `personal_source_observation` as `pending` and count in `unresolved`. The Diary identity check then runs for that id. Its admission creates the Film and the claim.
 - **Attribution.** `attributeHeldFacts` writes pending observations to the one Film that owns the id and marks them `attributed`: for one lid when its claim is confirmed, and for up to 100 observations after the identity check of a Diary page. The fact is written first, so an interrupted run repeats safely. A newer fact of the Film is kept.
+- **Rated archive.** The preview and the chunk commit resolve each film by its claims (`archiveTarget`). A film whose Letterboxd id is not claimed yet is written through its TMDB claim, and the claim step after the receipt offers the pair. A Film that already holds another Letterboxd id is an item conflict and does not stop the chunk. The observation is keyed by `film.id`.
+- **Floors.** The floors of the last scans are rows of `personal_floor`. The scan summaries are not read.
 - **`linksObservation`** (the lid-only admission) answers from the claims and still takes its fence from the frozen `links.json`. A movie named only by that document still refuses a lid-only write.
 
 ## Projections

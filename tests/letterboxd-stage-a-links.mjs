@@ -193,4 +193,29 @@ for(const stage of ["'held',1,1","'open',2,1"]){
  assert.deepEqual(facts(w),['film:movie rating 4','film:movie watched 1','film:tv rating 3.5','film:tv watched 1']);
  assert.equal(w.unfrozen(),false);
 }
+// 6. One archive item: the Letterboxd claim, else the TMDB claim of a Film without another Letterboxd id. The preview answers the same.
+{
+ const w=await world({documents:false}),target=async links=>plain(await PersonalStageA.archiveTarget(w.env,links));
+ const cases=[
+  [{letterboxd:'lidTwo',tmdb:'202'},{state:'owned',filmId:'film:two',links:{letterboxd:'lidTwo',tmdb:'202'}}],
+  [{letterboxd:'lidFresh',tmdb:'303'},{state:'owned',filmId:'film:movie',links:{tmdb:'303'}}],
+  [{letterboxd:'lidFresh',tmdb:'202'},{state:'conflict'}],
+  [{letterboxd:'lidOne',tmdb:'202'},{state:'conflict'}],
+  [{letterboxd:'lidBad',tmdb:'404'},{state:'conflict'}]];
+ for(const [links,expected] of cases){const got=await target(links);if(expected.state==='conflict')assert.equal(got.state,'conflict',JSON.stringify(links));else assert.deepEqual(got,expected);}
+ assert.equal((await target({letterboxd:'lidFresh',tmdb:'999'})).state,'unresolved');
+ const preview=await PersonalStageA.previewArchiveFacts(w.env,cases.map(([links])=>links));
+ assert.deepEqual(Object.values(preview.byKey).map(item=>item.filmId||item.reason),['film:two','film:movie','stage_a_identity_conflict','stage_a_identity_conflict','stage_a_identity_conflict']);
+ const observations=[{fact:'rating',observation:await F.observation({factKey:'film:movie',fact:'rating',value:4,observedAt:AT,source:'letterboxd_export',sourceRef:SHA})}];
+ await F.recordObservations(w.env,'tmdb-303',(await target(cases[1][0])).links,observations,{archive:true});
+ assert.deepEqual(facts(w),['film:movie rating 4']);
+}
+// 7. The lifecycle readers of a rating read no frozen document, with or without the shared cache.
+{
+ const w=await world();await F.recordFilmFacts(w.env,'lidTwo',{watched:true,rating:3},{observedAt:AT,source:'letterboxd_film_page'});
+ const read=[],env={...w.env,DB:d1Standin(w.file,{onQuery:(text,...rest)=>{read.push(text+JSON.stringify(rest));}})};
+ assert.deepEqual([await F.confirmedFilmRating(env,'lidTwo',{}),await F.confirmedFilmRating(env,'lidTwo'),await F.confirmedFilmRating(env,'lidNone',{})],[3,3,null]);
+ await F.recordFilmFacts(env,'lidTwo',{watched:true,rating:2},{observedAt:'2026-12-02T00:00:00.000Z',source:'letterboxd_film_page'});
+ assert.ok(read.length>0);assert.deepEqual(read.filter(text=>/letterboxd\/facts\//.test(text)),[]);
+}
 console.log('letterboxd-stage-a-links: ok');
