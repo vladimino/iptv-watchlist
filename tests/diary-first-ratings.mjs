@@ -20,7 +20,7 @@ const bucket={
 const site=new Map();
 const respond=(status,html)=>({ok:status===200,status,headers:new Headers(),text:async()=>html});
 const ctx=vm.createContext({Response,Request,Headers,URL,Date,Map,Set,JSON,TextEncoder,Uint8Array,AbortSignal,crypto:webcrypto,console:{...console,log:()=>{}},setTimeout:fn=>fn(),
- fetch:async url=>{url=String(url);requests.push(url);const page=site.get(url);if(typeof page==='function')return page();if(page!=null)return respond(200,page);return respond(404,'');}});
+ fetch:async url=>{url=String(url);if(url.endsWith('/rss/'))return respond(404,'');requests.push(url);const page=site.get(url);if(typeof page==='function')return page();if(page!=null)return respond(200,page);return respond(404,'');}});
 vm.runInContext(fs.readFileSync('src/domain/film-person.js','utf8'),ctx);
 for(const file of ['src/sources.js','src/discovery.js','src/letterboxd-facts.js','src/domain/prediction-confidence.js','src/enrichment.js','src/letterboxd-diary.js','src/letterboxd-ratings.js','src/worker.js'])vm.runInContext(fs.readFileSync(file,'utf8').replace('export default','globalThis.worker='),ctx);
 ctx.RatingsFilmLabels={async ratingsFilmLabels(_env,ids){const out=new Map();for(const id of [...new Set((ids||[]).map(item=>String(item??'')).filter(Boolean))])out.set(id,{title:null,year:null,tmdb:null,titleState:'unresolved'});return out;},ratingsPresentedTitle(label,receiptTitle){if(label?.titleState==='title_conflict'||label?.titleState==='title_missing'||label?.titleState==='withheld')return null;const own=typeof label?.title==='string'&&label.title.trim()?label.title.trim():null;if(own)return own;return typeof receiptTitle==='string'&&receiptTitle.trim()?receiptTitle.trim():null;}};
