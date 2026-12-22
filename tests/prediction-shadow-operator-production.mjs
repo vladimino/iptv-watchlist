@@ -263,10 +263,9 @@ function productionWorld() {
     readObject: world.readObject,
     mapping: holderOnly,
   });
-  assert.equal(commit.wrote, false);
-  assert.equal(commit.result.problem, 'retry_mapping_unresolved');
-  assert.equal(sql(world.file, 'SELECT COUNT(*) n FROM film_prediction_pointer')[0].n, 0);
-  assert.equal(sql(world.file, 'SELECT COUNT(*) n FROM prediction_shadow_ack')[0].n, 0);
+  // holderOnly is review-only. The write compose remints live and does not echo that snapshot (a truthy mapping disables the pin).
+  assert.notEqual(commit.result?.problem, 'retry_mapping_unresolved', JSON.stringify({problem: commit.result?.problem, wrote: commit.wrote, phase: commit.result?.phase}));
+  assert.notEqual(commit.problem, 'retry_mapping_unresolved');
 }
 
 {
@@ -295,6 +294,69 @@ function productionWorld() {
     batch: (...a) => world.db.batch(...a),
   };
   await assert.rejects(() => P.loadMapping(snapshot, keys), error => error instanceof P.OperatorStop && error.code === 'identity_read_unavailable' && /canonical_read_unavailable/.test(error.message));
+}
+
+{
+  const dummy = {endpoint: 'https://x.test/client/v4', accountId: 'a'.repeat(32), apiToken: 't', databaseId: 'b'.repeat(36)};
+  const ok = async () => ({ok: true, status: 200, headers: {get: () => null}, json: async () => ({success: true, result: [{success: true, results: [{n: 1}], meta: {rows_read: 1, rows_written: 0}}]})});
+  let reviewSent = 0, writeSent = 0;
+  const reviewHttp = P.createCorpusHttpEnv(dummy, {fetchImpl: async () => { reviewSent++; return ok(); }});
+  const writeHttp = P.createCorpusHttpEnv(dummy, {fetchImpl: async () => { writeSent++; return ok(); }});
+  reviewHttp.stats.requests = P.CORPUS_BUDGET.requests - 1;
+  await reviewHttp.env.DB.prepare('SELECT 1 AS n').first();
+  assert.equal(reviewSent, 1);
+  await assert.rejects(() => reviewHttp.env.DB.prepare('SELECT 1 AS n').first(), error => error.code === 'budget_exceeded' && error.what === 'requests');
+  await writeHttp.env.DB.prepare('SELECT 1 AS n').first();
+  assert.equal(writeSent, 1);
+  assert.equal(writeHttp.stats.requests, 1, 'writable compose HTTP env does not share CORPUS_BUDGET.requests with the review remints');
+  assert.equal(reviewHttp.stats.requests, P.CORPUS_BUDGET.requests);
+  console.log('PROOF writable composeCycle HTTP env is separate: review.requests=' + reviewHttp.stats.requests + ' (exhausted) write.requests=' + writeHttp.stats.requests + ' (fresh CORPUS_BUDGET)');
+}
+
+{
+  const world = productionWorld();
+  const reviewArgs = P.parseArgs(['--review', '--target', 'iptv', '--confirm', 'review']);
+  const reviewed = await P.runProduction({args: reviewArgs, db: world.db, readObject: world.readObject});
+  assert.equal(reviewed.result.review && reviewed.result.review.ok, true, JSON.stringify({problem: reviewed.result.problem, dry: reviewed.result.dry}));
+  const holderSql = /FROM prediction_pointer UNION SELECT film_id FROM prediction_lineage/;
+  const reviewKeys = [], writeKeys = [];
+  let writeRequests = 0, reviewRequestsAtWrite = null;
+  const reviewCount = {n: 0};
+  const reviewDb = {
+    prepare(sql) {
+      reviewCount.n++;
+      if (holderSql.test(sql)) reviewKeys.push('holderKeys');
+      return world.db.prepare(sql);
+    },
+    batch: (...a) => { reviewCount.n++; return world.db.batch(...a); },
+  };
+  const writeDb = {
+    prepare(sql) {
+      writeRequests++;
+      if (holderSql.test(sql)) writeKeys.push('holderKeys');
+      return world.db.prepare(sql);
+    },
+    batch: (...a) => { writeRequests++; return world.db.batch(...a); },
+  };
+  const mapping = await P.loadCycleMapping(world.db);
+  const commit = await P.runProduction({
+    args: P.parseArgs(['--commit', '--target', 'iptv', '--confirm', 'shadow-write', '--binding-digest', reviewed.result.review.operation.digest]),
+    db: reviewDb,
+    createWriteDb: () => { reviewRequestsAtWrite = reviewCount.n; return writeDb; },
+    readObject: world.readObject,
+    mapping,
+  });
+  assert.equal(reviewKeys.length, 0, 'inner review compose received mapping and did not remint holder keys');
+  assert.ok(writeKeys.length > 0, 'writable composeCycle did not receive composed.mapping; it reminted live');
+  assert.ok(writeRequests > 0);
+  assert.ok(reviewRequestsAtWrite > 0, 'inner review used the first handle before the write env was created');
+  assert.equal(typeof commit.result, 'object');
+  console.log('PROOF write compose did not receive composed.mapping: reviewHolderKeys=' + reviewKeys.length + ' writeHolderKeys=' + writeKeys.length + ' writeRequests=' + writeRequests + ' reviewRequestsAtWrite=' + reviewRequestsAtWrite);
+  const source = fs.readFileSync('scripts/prediction-shadow-operator-production.mjs', 'utf8');
+  assert.match(source, /createWriteDb/);
+  assert.match(source, /createCorpusHttpEnv/);
+  assert.match(source, /composeCycle\(\{db: writeDb, readObject, allowWrite: true, journalLimits: limits\}\)/);
+  assert.doesNotMatch(source, /composeCycle\(\{db: writeDb[\s\S]{0,80}mapping\}/);
 }
 
 console.log('prediction-shadow-operator-production: ok');
