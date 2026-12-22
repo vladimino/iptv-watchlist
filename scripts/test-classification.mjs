@@ -385,6 +385,15 @@ export const FILES={
  "migration-window-v47-runtime-compat.mjs": {
   "suite": "core"
  },
+ "person-catalog-screen.mjs": {
+  "suite": "core"
+ },
+ "person-catalog-shapes.mjs": {
+  "suite": "core"
+ },
+ "person-catalog-shell.mjs": {
+  "suite": "core"
+ },
  "prediction-alias-bridge-cohort.mjs": {
   "suite": "core"
  },
@@ -1441,6 +1450,9 @@ export const FILES={
   "suite": "core"
  },
  "film-history-aggregate.mjs": {
+  "suite": "core"
+ },
+ "film-history-personal.mjs": {
   "suite": "core"
  },
  "film-history-sources.mjs": {

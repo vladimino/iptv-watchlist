@@ -1,0 +1,30 @@
+/* ADR 0271: layout of the /people screen. The shared card is in person-card.css, the search box, chips and buttons are those of styles.css. */
+.people-search{margin:24px 0 14px}
+.people-bar{display:flex;flex-wrap:wrap;gap:8px;margin:0 0 10px}
+.people-bar .search-scope{min-height:36px;white-space:normal;text-align:left}
+.people-bar .search-scope:hover{border-color:var(--lime)}
+.people-sort{flex-wrap:wrap;margin:0 0 18px}
+.people-sort select{min-height:36px}
+.people-message{margin:0 0 14px}
+.people-message p{margin:0;min-height:1.5em;font-size:14px;color:var(--muted);overflow-wrap:anywhere}
+.people-message p:focus{outline:none}
+.people-message .people-notes{margin-top:4px;font-size:13px;color:#e3c48e}
+.people-message .people-notes[hidden],.people-actions[hidden]{display:none}
+.people-message[data-kind=empty],.people-message[data-kind=failed]{padding:16px;border:1px dashed #465044;border-radius:10px}
+.people-message[data-kind=empty] [data-people-status],.people-message[data-kind=failed] [data-people-status]{color:var(--text)}
+.people-message[data-kind=failed] [data-people-status]{color:#e3c48e}
+.people-actions{display:flex;flex-wrap:wrap;gap:10px;margin-top:12px}
+.people-list{list-style:none;margin:0;padding:0;display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,320px),1fr));gap:12px}
+.people-list[data-old=true]:not([data-skeleton]){opacity:.5}
+.people-list>li{min-width:0}
+.people-list .person-card{display:grid;grid-template-columns:80px minmax(0,1fr);align-items:start;gap:12px;padding:12px;border:1px solid var(--line);border-radius:11px;background:var(--surface)}
+.people-list a.person-card:hover{border-color:#748e47}
+.people-list .person-card-name{font-size:17px}
+.people-list .person-card-original,.people-list .person-card-roles,.people-list .person-card-counts{font-size:13px}
+.people-skeleton i{display:block;width:80%;height:14px;margin:3px 0 5px;border-radius:4px;background:var(--raised)}
+.people-skeleton i+i{width:55%}
+.people-more{margin:18px 0 32px}
+.people-more p{margin:0 0 8px;font-size:14px;color:#e3c48e}.people-more p:empty{display:none}
+.people-more .catalog-button{min-width:180px}.people-more .catalog-button[hidden]{display:none}
+.people-more .catalog-button[aria-disabled=true]{opacity:.6;cursor:progress}
+@media(max-width:760px){.people-search{margin-top:18px}.people-bar .search-scope,.people-sort select{min-height:44px}.people-sort select{flex:1;font-size:16px}}

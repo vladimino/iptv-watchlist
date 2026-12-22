@@ -13,7 +13,7 @@ assert.match(fs.readFileSync('src/worker.js','utf8'),/url\.pathname\.startsWith\
 const build=fs.readFileSync('build.mjs','utf8');
 assert.match(build,/scopedImports\('src\/domain\/admin-query\.js','AdminQuery','const \{normalizeFilmSearchText:fold\}=FilmSearch;'\)/);
 assert.match(build,/src\/admin\/read\.js/);
-assert.ok(build.indexOf('src/admin/read.js')<build.indexOf("src/worker.js','utf8'));"),'the read module is loaded before the Worker entry');
+assert.ok(build.indexOf('src/admin/read.js')<build.indexOf("src/worker.js','utf8'),\n].join("),'the read module is loaded before the Worker entry');
 
 // R2 stand-in with etags, upload times and counters. Each `get` opens a real ReadableStream, as R2ObjectBody does; `json()`
 // and `text()` consume it, and the stream's own cancel hook counts a cancellation, so an answer that neither reads nor

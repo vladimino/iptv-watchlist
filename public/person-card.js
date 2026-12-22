@@ -1,0 +1,45 @@
+// ADR 0271 decision 4: the one Person portrait and card renderer, shared by /people, /person/<id> and the Film page People block.
+// Pure HTML strings; no request. The portrait is a fixed 2:3 box that always holds «Нет фото»; the image is laid over it, so a
+// missing, loading, broken or unusable portrait keeps the same geometry. Shapes: docs/reference/api/catalog.md, «Person catalog reads».
+const PersonCard=(()=>{
+ const HOSTS=['image.tmdb.org','upload.wikimedia.org'];
+ const ROLE_TEXT={actor:'Актёр',director:'Режиссёр'};
+ const escape=value=>String(value??'').replace(/[&<>"']/g,char=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[char]));
+ const text=value=>typeof value==='string'&&value.trim()?value.trim():'';
+ function portraitUrl(portrait){
+  if(portrait?.status!=='present'||typeof portrait.reference!=='string'||/[\s"'<>\\]/.test(portrait.reference))return null;
+  let url;try{url=new URL(portrait.reference);}catch{return null;}
+  return url.protocol==='https:'&&!url.username&&!url.password&&!url.port&&url.pathname!=='/'&&HOSTS.includes(url.hostname)?portrait.reference:null;
+ }
+ function portrait(value){
+  const url=portraitUrl(value);
+  return `<span class="person-portrait" data-person-portrait="${url?'present':'none'}"><span class="person-portrait-empty">Нет фото</span>${url?`<img src="${escape(url)}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer">`:''}</span>`;
+ }
+ // A summary carries the name as text; a Film credit carries it as {value}.
+ function name(person){return text(person?.name?.value??person?.name)||text(person?.originalName)||'Имя неизвестно';}
+ function href(personId){return '/person/'+encodeURIComponent(String(personId));}
+ // License attribution under a portrait that needs it; empty otherwise. Not placed inside a card link.
+ function attribution(value){
+  if(!portraitUrl(value))return '';
+  const parts=[text(value.attribution),text(value.license)].filter(Boolean).join(' · ');
+  if(!parts)return '';
+  const link=/^https:\/\//.test(value.licenseUrl||'')?` <a href="${escape(value.licenseUrl)}" target="_blank" rel="noopener noreferrer">лицензия</a>`:'';
+  return `<p class="person-attribution">${escape(parts)}${link}</p>`;
+ }
+ const count=value=>Number.isInteger(value)&&value>=0?String(value):'нет данных';
+ // A whole card is one link. Without a canonical personId it is not a link (a name is never used to guess an identity).
+ function card(person){
+  const title=name(person),original=text(person?.originalName),roles=(person?.roles||[]).map(role=>ROLE_TEXT[role]).filter(Boolean).join(', ');
+  const counters=person?.counters?`<span class="person-card-counts">Фильмов: ${count(person.counters.films)} · Просмотрено: ${count(person.counters.watched)}</span>`:'';
+  const body=`${portrait(person?.portrait)}<span class="person-card-body"><span class="person-card-name">${escape(title)}</span>${original&&original!==title?`<span class="person-card-original">${escape(original)}</span>`:''}${roles?`<span class="person-card-roles">${escape(roles)}</span>`:''}${counters}</span>`;
+  return text(person?.personId)?`<a class="person-card" data-person-link href="${escape(href(person.personId))}">${body}</a>`:`<span class="person-card">${body}</span>`;
+ }
+ // A broken image is removed, which leaves the placeholder of the same box. `error` does not bubble, so it is captured.
+ function onImageError(event){
+  const image=event?.target,box=image?.parentElement;
+  if(!box?.classList?.contains('person-portrait'))return;
+  image.remove();box.setAttribute('data-person-portrait','broken');
+ }
+ if(typeof document!=='undefined'&&typeof document.addEventListener==='function')document.addEventListener('error',onImageError,true);
+ return {escape,portraitUrl,portrait,name,href,attribution,card,onImageError};
+})();
