@@ -507,7 +507,7 @@ Nothing but a click retries a failure. Back and Forward restore the loaded pages
 
 ### Person page
 
-`public/person-page.js` ([AIR-999](https://trello.com/c/mrVBCvQD)) reads `GET /api/catalog/person/<id>` and `GET /api/catalog/person/<id>/filmography` in parallel; `<id>` is `encodeURIComponent` of the decoded id. Until those routes exist it shows «Персона временно недоступна».
+`public/person-page.js` ([AIR-999](https://trello.com/c/mrVBCvQD)) reads `GET /api/catalog/person/<id>` and `GET /api/catalog/person/<id>/filmography` in parallel; `<id>` is `encodeURIComponent` of the decoded id. Both are served by the [Person page reads](#person-page-reads-air-997).
 
 | Subject | Behaviour |
 | --- | --- |
