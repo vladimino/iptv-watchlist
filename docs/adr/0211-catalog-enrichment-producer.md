@@ -653,10 +653,10 @@ The owner selected these on 2026-11-24 ([consolidated owner choices](https://git
 
 ## Addendum 1 (AIR-981): the Monitor alerts only when the automatic process stopped
 
-**Addendum status:** Proposed (2026-12-22). The original decision above stays Accepted and unchanged until this addendum is Accepted.  
+**Addendum status:** Accepted (2026-12-22, AIR-981).  
 **Selected direction:** issues only for a stop of the automatic process.  
 **Decision date:** 2026-12-22 (Madrid)  
-**Approval source:** pending. Direction given by the Product Owner on 2026-12-22: «вообще оба, я хочу получать мониторинг алерт только если автоматический процесс остановился. и 1 и 2 это частные случаи, а не общий сбой».  
+**Approval source:** [owner decision recorded on the PR](https://github.com/vladimino/iptv-watchlist/pull/1897#issuecomment-7963937358). Direction given by the Product Owner on 2026-12-22: «вообще оба, я хочу получать мониторинг алерт только если автоматический процесс остановился. и 1 и 2 это частные случаи, а не общий сбой».  
 **Amends:** decision 5 (the Monitor fact reader), as implemented by AIR-605.
 
 **Decision.** The `catalog_enrichment` stream raises an issue only for an abandoned run, due work without progress, a total stop, an unknown universal-schema capability, or unreadable facts. A per-source transport streak, owner-required items (`needs_attention`, `identity_disagreement`) and deferred repair (the same class: particular items) raise no issue and do not degrade the stream. Their numbers stay facts of the stream (`transport`, `owner`, `repair`). An incident left open under a former key is retired with its queued messages: no reminder and no recovery message, because nothing recovered.
