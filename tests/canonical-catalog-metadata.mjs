@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import vm from 'node:vm';
 import {installViewIndexFixture} from './view-index-fixture.mjs';
+import {FILM_METADATA_FIXTURE_KEY,installFilmMetadataFixture} from './film-metadata-fixture.mjs';
 import {webcrypto} from 'node:crypto';
 import {d1Standin} from './d1-standin.mjs';
 import {scoped} from '../scripts/bundle-scope.mjs';
@@ -162,6 +163,58 @@ INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting,provenanc
  const heat=await reader.catalogMetadataFromD1(env,['heat-1995'],await reader.catalogReaderGate(env));
  assert.equal(heat['heat-1995'].tmdbId,null,'an untrusted claim of the same TMDB id is a conflict, not ignored');
  assert.equal(heat['heat-1995'].identityBlocked,true);
+}
+
+// AIR-819: a failed D1 read is a typed refusal or a named degradation, never an empty answer and never the leftover mirror object.
+const MIRRORS=['metadata.json','titles.json','people.json'],noMirror=label=>assert.deepEqual(reads.filter(key=>MIRRORS.includes(key)),[],label+' reads no R2 mirror');
+{
+ const failing=()=>({DB:standin(database('open'),'open',{onQuery(text){if(/film_external_id/.test(text))throw new Error('D1 is down');}})});
+ seedCatalog();const finds=await ask('/api/catalog/available',failing());
+ assert.deepEqual([finds.status,finds.body.reason],[503,'canonical_read_unavailable'],JSON.stringify(finds.body).slice(0,200));noMirror('a failed Finds read');
+ seedCatalog();const page=await getFilm('7',failing());
+ assert.ok(page.status===503||page.status===200&&page.body.degraded.includes('metadata'),JSON.stringify(page.body).slice(0,200));
+ assert.notEqual(page.body.film?.poster,'https://r2.example/stale.jpg');noMirror('a failed film page read');
+}
+{// the explicit local stand-in: no canonical metadata, and the leftover mirror is not read
+ const env={FILM_PERSON_DB_OPTIONAL:'standin'};
+ seedCatalog();const finds=await ask('/api/catalog/available',env);assert.equal(finds.status,200);assert.equal(finds.body.films[0].poster,null);noMirror('the stand-in Finds');
+ seedCatalog();const page=await getFilm('7',env);assert.equal(page.status,200);assert.equal(page.body.film.poster,null);assert.equal(Object.hasOwn(page.body.film,'letterboxdUrl'),false);noMirror('the stand-in film page');
+}
+{// Parity with the former mirror on one set of facts: a Film with a Letterboxd and a TMDB id, a Film known only by its TMDB id, and one with no stored metadata.
+ const former={
+  'heat-1995':{id:'heat-1995',tmdbId:'7',poster:'https://a.example/p.jpg',url:'https://letterboxd.com/film/heat-1995/',year:1995,original:'Heat',title:'Жара'},
+  tmdb_8:{id:'tmdb_8',tmdbId:'8',poster:'https://a.example/8.jpg',url:null,year:2001,original:'Eight',title:'Восемь'},
+ };
+ const EXTRA=`
+INSERT INTO film (id,contract_version,canonical_identity,original_title,updated_at) VALUES ('film:tmdb:8',1,'tmdb:8','Eight','${T}');
+INSERT INTO film_metadata (film_id,schema_version,year,runtime,synopsis,poster,url,genres_json,people_version,payload_json,r2_key,content_sha256,updated_at) VALUES ('film:tmdb:8',1,2001,NULL,NULL,'https://a.example/8.jpg',NULL,'[]',NULL,'{}',NULL,NULL,'${T}');
+INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting,provenance_json) VALUES ('film:tmdb:8','tmdb','8',1,0,NULL);
+INSERT INTO film_dimension (film_id,dimension,status,source,source_version,provenance_json,value,authority,updated_at) VALUES ('film:tmdb:8','localization','provisional','wikidata','p','{"sources":[]}','Восемь','automatic','${T}');
+`;
+ const open=()=>{const file=database('open');sqlite(file,EXTRA);return {DB:standin(file,'open')};};
+ const seedThree=()=>{
+  seedCatalog();
+  for(const key of ['epg/discovered-films.json','epg/generations/'+G1+'/discovered-films.json']){const catalog=records.get(key);for(const id of [8,9])catalog['tmdb_'+id]={...structuredClone(catalog.tmdb_7),id:'tmdb_'+id,tmdbId:String(id),canonicalIdentity:'tmdb:'+id,title:'Film '+id,original:'Film '+id,year:2001,url:'https://www.themoviedb.org/movie/'+id};}
+  const view=vm.runInContext('ENRICHMENT_KEY',ctx)+'view-index.json',index=records.get(view);index.tmdb_8=structuredClone(index.tmdb_7);index.tmdb_9=structuredClone(index.tmdb_7);
+ };
+ const facts=film=>({id:film.id,tmdbId:film.tmdbId,year:film.year,poster:film.poster,letterboxdUrl:film.letterboxdUrl??null});
+ const answers=async env=>{
+  seedThree();if(!env.DB)records.set(FILM_METADATA_FIXTURE_KEY,former);
+  const finds=await ask('/api/catalog/available',env);assert.equal(finds.status,200,JSON.stringify(finds.body).slice(0,200));
+  const out={finds:finds.body.films.map(facts).sort((a,b)=>a.id<b.id?-1:1),coverage:finds.body.posterCoverage,pages:[]};
+  for(const id of ['7','8','9']){const page=await getFilm(id,env);assert.equal(page.status,200,id);out.pages.push(facts(page.body.film));}
+  noMirror(env.DB?'D1':'the fixture');
+  return out;
+ };
+ const reader=await import('../src/canonical-catalog-reader.js'),env=open();
+ const records7=await reader.catalogMetadataFromD1(env,['heat-1995','tmdb_7','tmdb_8','tmdb_9'],await reader.catalogReaderGate(env));
+ for(const [id,record] of Object.entries(former))assert.deepEqual(records7[id],record,id+': the D1 record equals the former metadata.json fields');
+ assert.equal(records7.tmdb_9,undefined);
+ const canonical=await answers(open());
+ assert.equal(canonical.finds.length,3);assert.deepEqual(canonical.finds.map(film=>film.poster),['https://a.example/p.jpg','https://a.example/8.jpg',null]);assert.equal(canonical.finds[0].letterboxdUrl,'https://letterboxd.com/film/heat-1995/');
+ // The same composition over the former mirror document (the test seam; no runtime path reads it).
+ installFilmMetadataFixture(ctx);
+ assert.deepEqual(canonical,await answers({FILM_PERSON_DB_OPTIONAL:'standin'}),'posters, years, Letterboxd links and poster coverage are the same');
 }
 
 console.log('canonical-catalog-metadata: film/available/ratings labels refuse prepared (ADR 0162), read bounded D1 at open, and STOP on held/unreadable/generation move without metadata.json fallback');
