@@ -80,8 +80,8 @@ assert.equal(detail.verdict, 'found');
   ui.field.value = B1;
   await ui.press({'data-merge-act': 'merge-typed'});
   assert.match(ui.html, /data-merge-state="preview"/);
-  assert.match(ui.html, /Survivor: person:tmdb_actor\/500/);
-  assert.match(ui.html, /Evidence written first/);
+  assert.match(ui.html, /Останется: person:tmdb_actor\/500/);
+  assert.match(ui.html, /Сначала записывается доказательство/);
   assert.equal(posts('ownerConfirm').length, 0, 'nothing is confirmed by the preview');
   assert.equal(dbState(), before, 'the preview writes nothing');
   assert.deepEqual(gets, [B1], 'the other Person is read through the detail route for its revision');
@@ -105,7 +105,7 @@ assert.equal(detail.verdict, 'found');
   assert.match(ui2.html, /data-merge-act="undo"/);
   await ui2.press({'data-merge-act': 'undo', 'data-merge-id': 'owner:' + shown.commandId});
   assert.match(ui2.html, /data-merge-state="preview"/);
-  assert.match(ui2.html, /Restored: person:actor\/ann-alpha/);
+  assert.match(ui2.html, /Вернётся: person:actor\/ann-alpha/);
   await ui2.press({'data-merge-act': 'confirm'});
   assert.match(ui2.html, /data-merge-result="applied"/);
   assert.equal(rows(file, 'SELECT COUNT(*) n FROM person_redirect')[0].n, 0, 'the undo restored the ids');
@@ -135,7 +135,7 @@ assert.equal(detail.verdict, 'found');
   await slot.press({'data-merge-act': 'confirm'});
   assert.match(slot.html, /data-merge-code="person_owner_decision_stale"/);
   assert.equal(dbState(), before.replace(/\d+\]/, m => m), 'nothing was written by the refused confirm');
-  assert.doesNotMatch(slot.html, /Retry the same confirmation/, 'a stale refusal is not retriable');
+  assert.doesNotMatch(slot.html, /Повторить то же подтверждение/, 'a stale refusal is not retriable');
   assert.match(slot.html, /data-merge-act="reload"/);
 }
 
@@ -190,14 +190,14 @@ assert.equal(detail.verdict, 'found');
   const html = api.adminPersonMergeEditor(detail.person, {phase: 'refused', ledger: {state: 'ready', items: []}, error: {code: 'undo_not_exact', status: 409, blockers: codes.map(code => ({code, from: 'person:x', reason: code === 'redirect_not_derivable' ? 'absent' : undefined}))}}, {pick: null});
   for (const code of codes) assert.match(html, new RegExp('data-merge-blocker="' + code + '"'), code);
   assert.match(html, /role="alert"/);
-  assert.doesNotMatch(html, /Retry the same confirmation/, 'a blocker is not retriable');
-  assert.match(api.adminPersonMergeEditor(detail.person, {phase: 'refused', ledger: {state: 'ready', items: []}, error: {code: 'mystery_code', status: 500}}, {}), /Refused: mystery_code/);
+  assert.doesNotMatch(html, /Повторить то же подтверждение/, 'a blocker is not retriable');
+  assert.match(api.adminPersonMergeEditor(detail.person, {phase: 'refused', ledger: {state: 'ready', items: []}, error: {code: 'mystery_code', status: 500}}, {}), /Отказ: mystery_code/);
   // the retriable refusals offer the same confirmation again, with their progress
   const retry = api.adminPersonMergeEditor(detail.person, {phase: 'refused', input: {a: 1}, preview: {digest: 'd'.repeat(64)}, ledger: {state: 'ready', items: []}, error: {code: 'person_owner_registration_version_conflict', status: 409, progress: {evidenceWritten: true, decisionRegistered: false, evidenceRemoved: false}}}, {});
-  assert.match(retry, /Retry the same confirmation/);
-  assert.match(retry, /evidence for this merge is stored/);
+  assert.match(retry, /Повторить то же подтверждение/);
+  assert.match(retry, /для этого слияния сохранено/);
   const bound = api.adminPersonMergeEditor(detail.person, {phase: 'refused', ledger: {state: 'ready', items: []}, error: {code: 'person_owner_unit_bound', status: 409, bound: {statements: 999, bytes: 1234, limit: {statements: 890, bytes: 900000}}}}, {});
-  assert.match(bound, /999 statements/);
+  assert.match(bound, /запросов 999/);
 }
 
 // 5. the partial failure through the REAL controller and route: the retry re-sends the SAME confirmation and completes
@@ -227,8 +227,8 @@ assert.equal(detail.verdict, 'found');
   hh.env.DB = real;
   exec(world, "UPDATE owner_review_authority SET writes='open' WHERE id=1;");
   assert.match(html, /data-merge-code="person_owner_registration_version_conflict"/);
-  assert.match(html, /evidence for this merge is stored/);
-  assert.match(html, /Retry the same confirmation/);
+  assert.match(html, /для этого слияния сохранено/);
+  assert.match(html, /Повторить то же подтверждение/);
   assert.equal(rows(world, 'SELECT COUNT(*) n FROM person_merge')[0].n, 0);
   await press({'data-merge-act': 'confirm'});
   assert.match(html, /data-merge-result="applied"/, 'the retry with the same confirmation completes');

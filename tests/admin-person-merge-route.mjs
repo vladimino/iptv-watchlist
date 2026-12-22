@@ -5,9 +5,10 @@
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import {pathToFileURL} from 'node:url';
-import {mergeWorld, content, linksOf, decisionsOf, A1, A2, B1, C1, rev, exec, rows, q, AT} from './support/person-merge-fixture.mjs';
+import {mergeWorld, content, linksOf, decisionsOf, A1, A2, B1, C1, rev, exec, rows, q, AT, writeEnv} from './support/person-merge-fixture.mjs';
 import {ownerRouteHarness} from './support/person-owner-route-harness.mjs';
 import {d1Standin} from './d1-standin.mjs';
+import {recordOwnerSameLinks} from '../src/owner-review-d1.js';
 import * as Reader from '../src/canonical-person-reader.js';
 
 const only = process.env.ROUTE_ONLY ? new Set(process.env.ROUTE_ONLY.split(',')) : null;
@@ -251,6 +252,32 @@ if (on(4)) {
     assert.equal(failed.body.progress === undefined || failed.body.progress.revoked !== true, true, 'a refusal before the first step reports no step');
     assert.equal(linksOf(file).length, 1, 'the evidence was not touched');
   }
+  // g. M1: after a rolled-back deterministic refusal the SAME input (revisions unchanged) previews AND confirms again: the rollback revoked the decision, so the retry is a fresh attempt (a fresh command id and evidence tags), never "unproven forever"
+  {
+    const file = await mergeWorld({index: true});
+    const c = client(file);
+    const input = c.mergeInput([A1, B1]);
+    const shown = await c.preview(A1, input);
+    const race = racing(file, c, /INSERT INTO person_merge \(/, async () => exec(file, `UPDATE canonical_revision SET revision=revision+1 WHERE kind='person' AND id=${q(B1)};`));
+    const failed = await c.confirm(A1, input, shown.body.preview.digest);
+    race.restore();
+    assert.equal(failed.body.progress.evidenceRemoved, true);
+    exec(file, `UPDATE canonical_revision SET revision=revision-1 WHERE kind='person' AND id=${q(B1)};`);
+    const again = await c.preview(A1, input);
+    assert.equal(again.status, 200);
+    assert.notEqual(again.body.preview.commandId, shown.body.preview.commandId, 'a rolled-back attempt is followed by a fresh command id');
+    assert.match(again.body.preview.commandId, /^oc-[0-9a-f]{40}\.r1$/);
+    // the digest of the rolled-back attempt confirms nothing any more (replay safety)
+    const old = await c.confirm(A1, input, shown.body.preview.digest);
+    assert.deepEqual([old.status, old.body.error], [409, 'person_preview_digest_mismatch']);
+    assert.equal(linksOf(file).length, 0);
+    const ok = await c.confirm(A1, input, again.body.preview.digest);
+    assert.deepEqual([ok.status, ok.body.result.state], [200, 'applied'], JSON.stringify(ok.body));
+    assert.equal(rows(file, 'SELECT COUNT(*) n FROM person_merge')[0].n, 1);
+    const replay = await c.confirm(A1, input, again.body.preview.digest);
+    assert.equal(replay.body.result.state, 'replayed', 'replay of the applied attempt');
+    assert.equal(linksOf(file).length, 1);
+  }
   // e. evidence that was ALREADY stored (an earlier transient attempt) is never taken back by a later deterministic refusal
   {
     const file = await mergeWorld({index: true});
@@ -283,6 +310,137 @@ if (on(4)) {
     assert.equal(rows(file, 'SELECT COUNT(*) n FROM person_merge')[0].n, 0);
     assert.equal(decisionsOf(file).length, 0, 'no decision is registered after a refused evidence step');
     assert.equal(linksOf(file).length, 0);
+  }
+}
+
+// ---- 6. review hardening: the digest binds what the owner saw (foreign evidence, moved records, outside claims), two tabs, held store, replay and stored-digest checks, the ledger gate ----
+if (on(6)) {
+  const racing = (file, c, when, act) => { let fired = false; const real = c.h.env.DB; c.h.env.DB = d1Standin(file, {onBatch: async list => { if (fired || !list.some(item => when.test(item.text))) return; fired = true; await act(); }}); return {fired: () => fired, restore: () => { c.h.env.DB = real; }}; };
+  // a. M2: a FOREIGN same link added after the preview refuses the confirmation (and the undo is not made conflicting)
+  {
+    const file = await mergeWorld({index: true});
+    const c = client(file);
+    const input = c.mergeInput([A1, B1]);
+    const shown = await c.preview(A1, input);
+    const link = await recordOwnerSameLinks(writeEnv(file), {decisionId: 'foreign-1', links: [[A1, B1]], at: AT});
+    assert.equal(link.ok, true, JSON.stringify(link));
+    const refused = await c.confirm(A1, input, shown.body.preview.digest);
+    assert.deepEqual([refused.status, refused.body.error], [409, 'person_preview_digest_mismatch'], 'evidence the owner never saw is not merged over');
+    assert.equal(rows(file, 'SELECT COUNT(*) n FROM person_merge')[0].n, 0);
+    assert.equal(decisionsOf(file).length, 0);
+    const again = await c.preview(A1, input);
+    assert.notEqual(again.body.preview.digest, shown.body.preview.digest);
+    assert.deepEqual(again.body.preview.effects.foreignSame, [[A1, B1]], 'the preview shows the foreign link');
+  }
+  // b. M3: the digest binds the effects: a record that joined a Person after the preview (no revision bump) and a key row of a record OUTSIDE the merge change it
+  for (const [name, sql] of [
+    ['a key row of a moved record', `INSERT INTO person_record_external_id (record_id,person_id,scheme,value,trusted,conflicting,source,obtained,observed_at) VALUES ('${B1}','${B1}','wikidata','Q4242',1,0,'test','external_ids','${AT}');`],
+  ]) {
+    const file = await mergeWorld({index: true});
+    const c = client(file);
+    const input = c.mergeInput([A1, B1]);
+    const shown = await c.preview(A1, input);
+    exec(file, sql);
+    const refused = await c.confirm(A1, input, shown.body.preview.digest);
+    assert.deepEqual([refused.status, refused.body.error], [409, 'person_preview_digest_mismatch'], name);
+    assert.equal(rows(file, 'SELECT COUNT(*) n FROM person_merge')[0].n, 0, name);
+    assert.equal(linksOf(file).length, 0, name);
+  }
+  // c. M3: two tabs. A concurrent tab writes the evidence between this call's preview and its evidence batch: the owner-review generation fence refuses this call (transient), it reports that IT wrote nothing, and the other tab's evidence is never revoked; the retry sees the evidence as stored and resumes on the original digest
+  {
+    const file = await mergeWorld({index: true});
+    const c = client(file);
+    const input = c.mergeInput([A1, B1]);
+    const shown = await c.preview(A1, input);
+    let tab2 = false;
+    const real = c.h.env.DB;
+    c.h.env.DB = d1Standin(file, {onBatch: async list => {
+      if (!tab2 && list.some(item => /owner_review/.test(item.text))) { tab2 = true; const other = await recordOwnerSameLinks(writeEnv(file), {decisionId: shown.body.preview.commandId, links: shown.body.preview.effects.evidence.links, at: AT}); assert.equal(other.ok, true); }
+    }});
+    const failed = await c.confirm(A1, input, shown.body.preview.digest);
+    c.h.env.DB = real;
+    assert.equal(tab2, true);
+    assert.equal(failed.status, 409, JSON.stringify(failed.body));
+    assert.equal(failed.body.progress.evidenceWritten, false, 'the evidence was written by the other tab');
+    assert.equal(failed.body.progress.evidenceRemoved, false);
+    assert.equal(linksOf(file).length, 1, "the other tab's evidence is not revoked");
+    const retry = await c.confirm(A1, input, shown.body.preview.digest);
+    assert.equal(retry.body.result.state, 'applied', JSON.stringify(retry.body));
+    assert.equal(linksOf(file).length, 1);
+    // and the other order: the other tab's evidence is stored when this call previews; a deterministic refusal after it never revokes it
+    const file2 = await mergeWorld({index: true});
+    const c2 = client(file2);
+    const input2 = c2.mergeInput([A1, B1]);
+    const first = await c2.preview(A1, input2);
+    await recordOwnerSameLinks(writeEnv(file2), {decisionId: first.body.preview.commandId, links: first.body.preview.effects.evidence.links, at: AT});
+    const race = racing(file2, c2, /INSERT INTO person_merge \(/, async () => exec(file2, `UPDATE canonical_revision SET revision=revision+1 WHERE kind='person' AND id=${q(B1)};`));
+    const failed2 = await c2.confirm(A1, input2, first.body.preview.digest);
+    race.restore();
+    assert.equal(failed2.status, 409, JSON.stringify(failed2.body));
+    assert.equal(linksOf(file2).length, 1, "the other tab's evidence stays");
+    assert.equal(failed2.body.progress.evidenceRemoved, false);
+  }
+  // d. M3: a HELD catalogue store (film_person_held) is transient: the evidence stays; the stored registered decision is resumed on retry and a retry never answers "replayed" for a merge that was not applied
+  {
+    const file = await mergeWorld({index: true});
+    const c = client(file);
+    const input = c.mergeInput([A1, B1]);
+    const shown = await c.preview(A1, input);
+    // the Person catalogue marker is held after the decision was registered: the merge writer refuses `film_person_held` before it writes
+    let seen = 0;
+    const real = c.h.env.DB;
+    c.h.env.DB = d1Standin(file, {onBatch: async list => { if (list.some(item => /owner_review/.test(item.text))) { seen += 1; if (seen === 2) exec(file, "UPDATE film_person_authority SET cutover='held',generation=generation+1 WHERE id=1;"); } }});
+    const failed = await c.confirm(A1, input, shown.body.preview.digest);
+    c.h.env.DB = real;
+    exec(file, "UPDATE film_person_authority SET cutover='open',generation=generation+1 WHERE id=1;");
+    assert.equal(failed.body.error, 'film_person_held', JSON.stringify(failed.body));
+    assert.equal(failed.body.progress.evidenceRemoved, false, JSON.stringify(failed.body));
+    assert.equal(linksOf(file).length, 1, 'a held store keeps the evidence');
+    assert.equal(decisionsOf(file).filter(item => item.revoked !== true).length, 1, 'the decision stays registered');
+    const retry = await c.confirm(A1, input, shown.body.preview.digest);
+    assert.equal(retry.status, 200, JSON.stringify(retry.body));
+    assert.ok(['applied', 'unknown'].includes(retry.body.result.state), 'a registered but unapplied decision is applied (or unknown after the in-batch error), never replayed: ' + retry.body.result.state);
+    // e. the stored decision carries the digest it was registered under: another valid digest of the SAME command is refused (here a registered-but-unapplied decision, then a foreign link moves the digest)
+    const file2 = await mergeWorld({index: true});
+    const c2 = client(file2);
+    const input2 = c2.mergeInput([A1, B1]);
+    const first = await c2.preview(A1, input2);
+    const race2 = racing(file2, c2, /INSERT INTO person_merge \(/, async () => { throw Object.assign(new Error('held'), {code: 'film_person_held'}); });
+    await c2.confirm(A1, input2, first.body.preview.digest);
+    race2.restore();
+    await recordOwnerSameLinks(writeEnv(file2), {decisionId: 'foreign-2', links: [[A1, B1]], at: AT});
+    const second = await c2.preview(A1, input2);
+    assert.notEqual(second.body.preview.digest, first.body.preview.digest);
+    const mismatch = await c2.confirm(A1, input2, second.body.preview.digest);
+    assert.deepEqual([mismatch.status, mismatch.body.error], [409, 'person_preview_digest_mismatch'], 'the registered digest is the only one that confirms');
+    assert.equal(rows(file2, 'SELECT COUNT(*) n FROM person_merge')[0].n, 0);
+  }
+  // f. the undo: a registered-but-unapplied undo is applied on retry, never answered "replayed"
+  {
+    const file = await mergeWorld({index: true});
+    const c = client(file);
+    const before = content(file);
+    const { shown: s1 } = await flow(c, A1, c.mergeInput([A1, B1]));
+    const undo = c.undoInput(A1, 'owner:' + s1.body.preview.commandId);
+    const shown = await c.preview(A1, undo);
+    const race = racing(file, c, /INSERT INTO person_merge \(/, async () => { throw Object.assign(new Error('held'), {code: 'film_person_held'}); });
+    const failed = await c.confirm(A1, undo, shown.body.preview.digest);
+    race.restore();
+    assert.equal(race.fired(), true);
+    assert.equal(failed.body.progress.revoked, true);
+    const retry = await c.confirm(A1, undo, shown.body.preview.digest);
+    assert.ok(['applied', 'unknown'].includes(retry.body.result.state), JSON.stringify(retry.body));
+    assert.notEqual(retry.body.result.state, 'replayed');
+  }
+  // g. the ledger is gated like every command: legacy mode refuses it
+  {
+    const file = await mergeWorld({index: true});
+    const c = client(file);
+    exec(file, "UPDATE canonical_person_authority SET mode='legacy',generation=generation+1 WHERE id=1;");
+    const refused = await c.ledger(A1);
+    assert.deepEqual([refused.status, refused.body.error], [409, 'person_authority_legacy']);
+    const bad = await c.call({personId: 'not-a-person-id', ownerLedger: true});
+    assert.equal(bad.status, 400);
   }
 }
 

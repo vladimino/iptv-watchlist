@@ -67,11 +67,22 @@ function claimsOf(read, survivor, modelKeyClaim) {
   });
 }
 
+// The merge's attempt id. A deterministic refusal rolls the registered decision back (it is revoked and authorizes nothing), and the base command id (a digest of the input) does not change when no revision moved, so a retry would re-preview as
+// confirmable yet could never be applied. Every revoked decision under the base id therefore advances an attempt counter folded into the id (`oc-<hash>.r<n>`): the same input after a rollback is a FRESH command with fresh evidence tags.
+// A decision that is stored and live (an interrupted attempt) keeps its id, so the retry resumes it.
+export async function mergeAttemptId(kit, input, snapshot) {
+  const base = await kit.ownerCommandId(input);
+  let id = base, attempt = 0;
+  while (snapshot.decisions.get(id)?.revoked === true) { attempt += 1; id = base + '.r' + attempt; }
+  return id;
+}
+
 export async function previewMergeCommand(env, raw, kit) {
   const {OWNER_PREVIEW_CONTRACT, ownerCommandId, checkUnitBound, modelKeyClaim} = kit;
   const input = normalizeMergeInput(raw);
   await gate(env);
-  const id = await ownerCommandId(input);
+  const snapshot = await readOwnerPersonSnapshot(env);
+  const id = await mergeAttemptId(kit, input, snapshot);
   const db = database(env);
   // Every listed Person is a live holder at exactly the revision the owner saw (never refreshed).
   const pins = {};
@@ -82,9 +93,12 @@ export async function previewMergeCommand(env, raw, kit) {
   }
   const read = await previewMerge(env, {personIds: input.personIds});
   const survivor = read.survivor, losers = read.plan.retired;
-  const snapshot = await readOwnerPersonSnapshot(env);
   const reason = OWNER_MERGE_REASON(id);
   const stored = [];
+  // Foreign owner evidence: any live `same` link incident to the records of the listed Persons that is not this decision's own. It is bound into the digest, so a link added after the preview refuses the confirmation instead of being
+  // merged over (and later making the undo conflict).
+  const memberRecords = read.facts.flatMap(item => item.recordIds);
+  const foreignSame = sortedLinks(ownerIncident(snapshot, memberRecords).links.filter(([, , , why]) => why !== reason).map(([from, to]) => [from, to]));
   for (const [from, list] of snapshot.out) for (const link of list) if (link.reason === reason) stored.push([from, link.id]);
   const moved = new Map(read.plan.moving.map(item => [item.recordId, item.from]));
   const keyRows = read.identity.keyRows.filter(item => moved.has(item.record_id)).map(item => ({recordId: item.record_id, scheme: item.scheme, value: item.value, trusted: Number(item.trusted), conflicting: Number(item.conflicting), fromPerson: item.person_id}));
@@ -98,6 +112,7 @@ export async function previewMergeCommand(env, raw, kit) {
     claims: claimsOf(read, survivor, modelKeyClaim),
     redirects: {written: losers.map(from => ({from, to: survivor})), repointed: read.repointed.map(row => ({from: row.from_id, to: survivor}))},
     evidence: {links: sortedLinks(read.proposed), alreadyStored: sortedLinks(stored), reason},
+    foreignSame,
     revisionsAfter: Object.fromEntries(input.personIds.map(personId => [personId, pins[personId] + 1])),
     note: 'Люди объединяются в одного: записи, ключи, имена, кредиты и портреты не копируются и не удаляются, меняется только принадлежность записи. Старые id остаются перенаправлениями на выжившего. Сначала владелец записывает «тот же человек» через владельческий писатель, затем выполняется слияние.',
   };
@@ -169,10 +184,10 @@ export async function confirmMergeCommand(env, {input: raw, digest, now = () => 
   const input = normalizeMergeInput(raw);
   if (typeof digest !== 'string' || !DIGEST_SHAPE.test(digest)) throw failed('person_preview_digest_invalid');
   await gate(env);
-  const id = await kit.ownerCommandId(input);
+  const snapshot = await readOwnerPersonSnapshot(env);
+  const id = await mergeAttemptId(kit, input, snapshot);
   const result = fields => ({contract: OWNER_RESULT_CONTRACT, action: 'merge', commandId: id, previewDigest: digest, ...fields});
-  let snapshot = await readOwnerPersonSnapshot(env);
-  let stored = snapshot.decisions.get(id);
+  const stored = snapshot.decisions.get(id);
   if (stored && (await planOwnerCommand(env, id)).noop) {
     if (stored.previewDigest !== digest) throw failed('person_preview_digest_mismatch');
     return result({state: 'replayed', already: true});

@@ -432,7 +432,7 @@ function onAdminMergePick(event) {
   document.querySelectorAll('[data-merge-pick]').forEach(node => {
     const on = adminMergePick && adminMergePick.personId === node.getAttribute('data-merge-pick');
     node.setAttribute('aria-pressed', on ? 'true' : 'false');
-    node.textContent = on ? 'Selected for merge' : 'Select for merge';
+    node.textContent = on ? 'Выбран для слияния' : 'Выбрать для слияния';
   });
   if (adminMergeMounted) adminMergeMounted.paint();
   return true;

@@ -228,7 +228,7 @@ await open('?kind=person&id=' + enc(SURVIVOR));
   assert.match(html, /родной/);
   assert.match(html, /держит этот человек/);
   assert.match(html, /режим canonical/);
-  assert.match(html, /записывает только блок «Решение владельца», и только после подтверждения/, 'AIR-982 S6a: the card names its one write block');
+  assert.match(html, /записывают только блоки «Решение владельца» и «Слияние и отмена», и только после подтверждения/, 'AIR-982 S6a: the card names its one write block');
   assert.match(html, /data-owner-editor/, 'AIR-982 S6a: the owner editor is part of the canonical card');
   assert.equal(vm.runInContext('adminLive.personFilms.shown.length', context), 25, 'the first filmography page');
   assert.match(html, /<h3 id="admin-person-films-title">Фильмография <small>25\+<\/small><\/h3>/);

@@ -161,7 +161,7 @@ async function adminOwnerEditor(env,personId,command){
  const keys=Object.keys(command).sort().join(',');
  if(keys!==(ledger?'ownerLedger,personId':confirming?'ownerConfirm,personId':'ownerPreview,personId'))return json({error:'person_owner_input_invalid'},400);
  if(ledger){
-  if(command.ownerLedger!==true)return json({error:'person_owner_input_invalid'},400);
+  if(command.ownerLedger!==true||!/^person:\S{1,300}$/.test(personId))return json({error:'person_owner_input_invalid'},400);
   try{return json({ok:true,ledger:await CanonicalPersonOwnerPreview.readOwnerMergeLedger(env,personId)});}
   catch(error){const code=String(error?.code||'owner_command_failed');return json({error:code},ADMIN_OWNER_EDITOR_STATUS[code]||503);}
  }
