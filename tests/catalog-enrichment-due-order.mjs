@@ -1,0 +1,155 @@
+// AIR-816 (ADR 0244 decision 5, amended 2026-12-22): `retry_at` decides when a deferred Film is eligible again, never its place. Real migrated schema, synthetic ids, injected fetches; nothing is applied anywhere.
+//  A  the production shape: old deferred first-core Films behind more than 1,000 never-deferred ones lead the pick and are worked first;  B  the same on the anchor stream;  C  a retry in the future is not eligible;
+//  D  page budget, `incomplete` and one cursor per range;  E  reads per pick and the plans of the statements actually sent;  F  failing Films: transport outcomes and thrown errors leave the head and healthy Films progress.
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import {d1Standin} from './d1-standin.mjs';
+import {sqliteSync} from './sqlite-session.mjs';
+import * as D from '../src/catalog-enrichment-drain.js';
+import {migratedCopy} from './schema-template.mjs';
+
+const root=fs.mkdtempSync(path.join(os.tmpdir(),'iptv-enrich-due-order-'));
+process.on('exit',()=>{try{fs.rmSync(root,{recursive:true,force:true});}catch{/* best effort */}});
+const sqlite=(file,text)=>{const r=sqliteSync(['-bail',file],{input:'PRAGMA foreign_keys=ON;\n'+text,encoding:'utf8',maxBuffer:1<<26});assert.equal(r.status,0,r.stderr);};
+const rows=(file,text)=>{const r=sqliteSync(['-json','-bail',file],{input:text+';',encoding:'utf8',maxBuffer:1<<26});if(r.status!==0)throw new Error(r.stderr);const o=r.stdout.trim();return o?JSON.parse(o):[];};
+const template=path.join(root,'template.sqlite');
+migratedCopy(template);
+const EMPTY='4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945';
+const NOW='2026-12-22T14:40:00.000Z';
+for(const text of ["UPDATE owner_review_authority SET mode='d1',generation=1 WHERE id=1",
+ "UPDATE film_person_baseline SET state='loading',reference='t' WHERE id=1;UPDATE film_person_baseline SET state='verified' WHERE id=1;",
+ "UPDATE film_person_authority SET mode='prepared',generation=1 WHERE id=1","UPDATE film_person_authority SET mode='d1',generation=2 WHERE id=1",
+ "INSERT INTO canonical_receipt_watermark (id,marker_generation,entries,film_count,film_max_revision,person_count,person_max_revision,taken_at) VALUES (1,2,0,0,0,0,0,'2026-11-11T09:00:00.000Z');INSERT INTO canonical_receipt_baseline_seal (id,film_digest,person_digest,sealed_at) VALUES (1,'"+EMPTY+"','"+EMPTY+"','2026-11-11T09:00:01.000Z');",
+ `INSERT INTO catalog_enrichment_control (id,state,generation,revision,updated_at,updated_by) VALUES (1,'inactive',0,1,'${NOW}','owner');UPDATE catalog_enrichment_control SET state='active',generation=1,revision=2;UPDATE catalog_enrichment_control SET universal_enabled=1,generation=generation+1,revision=revision+1;`])sqlite(template,text);
+let n=0;
+function world(seed,options={}){
+ const file=path.join(root,'w-'+(n++)+'.sqlite');
+ fs.copyFileSync(template,file);
+ sqlite(file,'BEGIN;'+seed+'DELETE FROM enrichment_signal;COMMIT;');
+ return {file,env:{DB:d1Standin(file,options)}};
+}
+const id=number=>'film:tmdb:'+number;
+const minutes=(iso,delta)=>new Date(Date.parse(iso)+delta*60000).toISOString();
+const q=value=>value===null?'NULL':"'"+value+"'";
+const film=number=>`INSERT INTO film (id,contract_version,canonical_identity,original_title,updated_at) VALUES ('${id(number)}',2,NULL,'K${number}','${NOW}');INSERT INTO film_external_id VALUES ('${id(number)}','tmdb','${number}',1,0,NULL);`;
+// the Film row the planner keeps; `anchor` leaves the anchor check due
+const state=(number,part,{source=part==='film'?'*':'tmdb',due,retry=null,cohort='live',status=part==='film'?'active':'due',reason=null})=>`INSERT INTO catalog_enrichment_state (film_id,part,source,slot,status,reason,cohort,held,due_since,retry_at,updated_at,plan_epoch) VALUES ('${id(number)}','${part}','${source}',0,'${status}',${q(reason)},'${cohort}',0,'${due}',${q(retry)},'${due}',0);`;
+const range=(count,fn)=>Array.from({length:count},(_,i)=>fn(i)).join('');
+const ids=due=>[...due.live,...due.background].map(item=>item.filmId);
+const pick=(w,over={})=>D.dueFilms(w.env,{now:NOW,universal:true,occurrences:{state:'absent'},...over});
+
+const FRESH=1200,DEFERRED=120;
+const freshDue=i=>minutes('2026-12-16T00:00:00.000Z',i*4),deferredDue=i=>minutes('2026-12-09T08:00:00.000Z',i*2);
+const backlog=range(FRESH,i=>film(100000+i)+state(100000+i,'credits',{due:freshDue(i)}))+range(DEFERRED,i=>film(200000+i)+state(200000+i,'core',{due:deferredDue(i),retry:minutes(deferredDue(i),1)}));
+
+// ---- A. the production shape ----
+{
+ const w=world(backlog);
+ const due=await pick(w);
+ const order=ids(due);
+ assert.equal(order[0],id(200000),'the Film that has waited longest leads, though it was deferred once and more than 1,000 never-deferred Films are due');
+ assert.deepEqual(order.slice(0,D.BUDGET.window),Array.from({length:D.BUDGET.window},(_,i)=>id(200000+i)),'a full window of ripe Films, oldest first');
+ assert.equal(order[D.BUDGET.window],id(100000),'the never-deferred Films follow in the same order: they keep their own window');
+ const since=[...due.live].map(item=>item.dueSince);
+ assert.deepEqual(since,[...since].sort(),'one order by due_since across both ranges');
+}
+
+// ---- B. the anchor stream has the same shape (deferFilm writes a retry on a Film row that awaits its anchor check) ----
+{
+ const w=world(range(300,i=>film(110000+i)+state(110000+i,'film',{reason:'check_anchors',due:freshDue(i)}))+film(210000)+state(210000,'film',{reason:'check_anchors',due:deferredDue(0),retry:minutes(deferredDue(0),1)}));
+ assert.equal(ids(await pick(w))[0],id(210000),'a deferred anchor check whose retry passed is not behind the never-deferred ones');
+}
+
+// ---- C. eligibility: a retry in the future is not picked; at its time the Film takes its place by due_since ----
+{
+ const retry=minutes(NOW,5);
+ const w=world(film(1)+state(1,'core',{due:'2026-12-01T00:00:00.000Z',retry})+film(2)+state(2,'core',{due:'2026-12-10T00:00:00.000Z'})+film(3)+state(3,'core',{due:'2026-11-30T00:00:00.000Z',retry:minutes(NOW,-1)}));
+ assert.deepEqual(ids(await pick(w)),[id(3),id(2)],'backed off: not eligible');
+ assert.deepEqual(ids(await pick(w,{now:retry})),[id(3),id(1),id(2)],'due: placed by its wait, not by its retry');
+ // the live and background classes and the addressed selection are chosen outside this order: a Film with more than one row counts once, by its oldest
+ const both=world(film(4)+state(4,'core',{due:'2026-12-02T00:00:00.000Z',retry:minutes(NOW,-1)})+state(4,'credits',{due:'2026-12-05T00:00:00.000Z'}));
+ const [only,...rest]=[...(await pick(both)).live,...(await pick(both)).background].filter((item,i,all)=>all.findIndex(other=>other.filmId===item.filmId)===i);
+ assert.deepEqual([only.filmId,only.dueSince,rest.length],[id(4),'2026-12-02T00:00:00.000Z',0],'one Film, its oldest due time, whichever range held it');
+}
+
+// ---- D. the page budget, `incomplete` and the cursor belong to one range ----
+{
+ const window=5,ripe=window*D.MAX_PAGES*2+3;
+ const w=world(range(ripe,i=>film(220000+i)+state(220000+i,'core',{due:deferredDue(i),retry:minutes(deferredDue(i),1)}))+film(229999)+state(229999,'core',{due:'2026-12-08T00:00:00.000Z',retry:minutes(NOW,-1)}));
+ const skip=new Set(Array.from({length:ripe},(_,i)=>id(220000+i))),cursors=new Map();
+ let found=null,picks=0;
+ while(!found&&picks++<6){
+  const due=await pick(w,{window,skip,cursors});
+  assert.ok(due.examined.live<=window*D.MAX_PAGES,'one range reads at most its page budget');
+  found=ids(due)[0]||null;
+  if(!found){assert.equal(due.incomplete,true,'an unread rest of the ripe range is never "nothing there"');assert.deepEqual([...cursors.keys()],['live:runnable:ripe'],'only the range that stopped keeps a cursor');}
+ }
+ assert.deepEqual([found,picks],[id(229999),3],'the pick continues from the cursor and reaches the Film behind the head');
+ assert.equal(cursors.size,0,'a range that found work starts again at its head');
+ // a fresh head that is skipped does not spend the ripe range's budget
+ const mixed=world(range(ripe,i=>film(230000+i)+state(230000+i,'core',{due:deferredDue(i)}))+film(239999)+state(239999,'core',{due:NOW,retry:minutes(NOW,-1)}));
+ const due=await pick(mixed,{window,skip:new Set(Array.from({length:ripe},(_,i)=>id(230000+i))),cursors:new Map()});
+ assert.deepEqual([ids(due),due.incomplete],[[id(239999)],true]);
+}
+
+// ---- E. the cost of one pick, and the plans of the statements it sends ----
+{
+ const seen=[];
+ const w=world(backlog,{onQuery:text=>{seen.push(text);}});
+ const quiet=world('');
+ assert.equal((await pick(quiet)).pages,10,'an empty queue: 2 cohorts x (2 runnable ranges + 2 anchor ranges + 1 occupancy scan)');
+ const due=await pick(w);
+ assert.equal(due.pages,10,'a full window needs one page per range: four statements more than the six of one scan per stream');
+ assert.equal(due.examined.live,2*D.BUDGET.window,'the rows read are one window per range, not the backlog');
+ const inner=seen.filter(text=>/ORDER BY r\.ra/.test(text)&&!text.includes("s.reason='credits_other_namespace'")).map(text=>text.slice(text.indexOf('FROM (')+6,text.lastIndexOf(') AS r ORDER BY')));
+ assert.equal(inner.length,8);
+ for(const sql of inner){
+  const plan=(await w.env.DB.prepare('EXPLAIN QUERY PLAN '+sql).all()).results.map(row=>row.detail.replace(/^[|`\s-]+/,'')),main=plan.find(line=>/^(SEARCH|SCAN) s\b/.test(line));
+  assert.match(main,/USING INDEX catalog_enrichment_state_(runnable|anchor) /,main);
+  assert.ok(!plan.some(line=>/TEMP B-TREE/.test(line)),'index order, no sort: '+plan.join(' | '));
+  // every range is bounded on both sides of what it reads: fresh by the empty key and the due_since keyset, ripe by the '0' start and now
+  assert.match(main,sql.includes("COALESCE(s.retry_at,'')=''")?/\(cohort=\? AND <expr>=\? AND due_since>\?\)|\(cohort=\? AND <expr>=\? AND \(due_since,.*\)>\(.*\)\)/:/\(cohort=\? AND <expr>>\? AND <expr><\?\)/,main);
+ }
+}
+
+// ---- F. failing Films leave the head ----
+const movie=number=>({id:number,release_date:'1999-03-30',runtime:100,overview:'s'+number,poster_path:'/p.jpg',genres:[{id:18,name:'G'}],credits:{cast:[{id:number*10+1,name:'A',order:0}],crew:[{id:number*10+2,name:'D',job:'Director'}]},translations:{translations:[]},images:{posters:[]}});
+const res=(status,body='')=>({status,ok:status===200,headers:{get:()=>null},text:async()=>body,body:null});
+const upstream=(down=()=>false)=>{const asked=[];const impl=async url=>{url=String(url);if(url.startsWith('https://query.wikidata.org/'))return res(200,JSON.stringify({results:{bindings:[]}}));const number=Number(/movie\/(\d+)/.exec(url)[1]);asked.push(number);return down(number)?res(503):res(200,JSON.stringify(movie(number)));};impl.asked=asked;return impl;};
+let runs=0;
+const drain=(w,time,fetchImpl)=>D.drain(w.env,{runId:'run-'+(runs++),clock:()=>new Date(time.ms+=100).toISOString(),tools:{},fetchImpl,handoff:async()=>({ok:true,present:false})});
+const done=(w,from,count)=>rows(w.file,`SELECT COUNT(*) AS n FROM film_metadata WHERE film_id IN (${Array.from({length:count},(_,i)=>q(id(from+i))).join(',')})`)[0].n;
+const planned=(number,due,retry)=>film(number)+state(number,'film',{reason:'check_anchors',due,retry});
+// a Film whose own state cannot be read: every attempt throws out of `processFilm`
+const throwFor=films=>text=>{if(/^SELECT .* FROM catalog_enrichment_state WHERE film_id='/.test(text)&&!/MAX\(transport_streak\)/.test(text))for(const film of films)if(text.includes("film_id='"+film+"'"))throw new Error('unreadable state');};
+{
+ // transport outcomes: twelve old deferred Films whose source is down are asked once each, then the healthy ones are worked in the SAME run
+ const w=world(range(12,i=>planned(300+i,deferredDue(i),minutes(deferredDue(i),1)))+range(6,i=>planned(400+i,freshDue(i),null)));
+ const up=upstream(number=>number<400),time={ms:Date.parse(NOW)};
+ const result=await drain(w,time,up);
+ assert.equal(result.stop,'parked');assert.equal(done(w,400,6),6,'every healthy Film progressed behind twelve failing older ones');
+ assert.equal(up.asked.filter(number=>number<400).length,12,'each failing Film was asked once: its retry moved into the future');
+}
+{
+ // thrown errors: the 1, 5, 15, 60 minute deferral. Two such Films cost two attempts and never stop the run.
+ const poison=new Set([id(500),id(501)]);
+ const w=world(range(2,i=>planned(500+i,deferredDue(i),minutes(deferredDue(i),1)))+range(6,i=>planned(600+i,freshDue(i),null)),{onQuery:throwFor(poison)});
+ const result=await drain(w,{ms:Date.parse(NOW)},upstream());
+ assert.equal(result.counts.errors,2);assert.equal(done(w,600,6),6,'the healthy Films finish in the same run');
+}
+{
+ // three such Films reach the run's own stop (`error_backoff`, ADR 0219 decision 6) before a healthy one is picked. The order does not hold them: until their retry is due they are out of the pick, and the next run inside that time
+ // works the healthy Films.
+ const poison=new Set([id(510),id(511),id(512)]);
+ const w=world(range(3,i=>planned(510+i,deferredDue(i),minutes(deferredDue(i),1)))+range(6,i=>planned(700+i,freshDue(i),null)),{onQuery:throwFor(poison)});
+ const time={ms:Date.parse(NOW)};
+ const first=await drain(w,time,upstream());
+ assert.deepEqual([first.stop,done(w,700,6)],['error_backoff',0]);
+ const next=await D.dueFilms(w.env,{now:new Date(time.ms).toISOString(),universal:true,occurrences:{state:'absent'}});
+ assert.ok(!ids(next).some(film=>poison.has(film)),'the failing Films left the head');
+ await drain(w,time,upstream());
+ assert.equal(done(w,700,6),6,'the healthy Films progress while the failing ones are backed off');
+}
+console.log('catalog-enrichment-due-order: ok');

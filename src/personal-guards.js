@@ -191,6 +191,14 @@ function lidOnlyGuardAccepted(sql,params){
  return CANDIDATE_DOCUMENT_KEY.test(params[0])&&(params.length===1||(params[2]===params[0]&&params[3]===params[0]));
 }
 
+// ---- the builder's own stage and ownership assertions, when a caller passes them as extra guards ----
+// Exact texts with their parameter counts: any other condition over `personal_guard` is refused (ADR 0246 decision 6.2).
+export const STAGE_OPEN_SQL="EXISTS (SELECT 1 FROM personal_stage WHERE stage=? AND state='open' AND generation=flip_generation AND generation=?)";
+export const STAGE_OPEN_GUARD_SQL='UPDATE personal_guard SET ok=CASE WHEN '+STAGE_OPEN_SQL+' THEN 1 ELSE 0 END WHERE id=1';
+export const LID_OWNER_GUARD_SQL="UPDATE personal_guard SET ok=CASE WHEN EXISTS (SELECT 1 FROM film_external_id WHERE scheme='letterboxd' AND value=? AND film_id=? AND trusted=1 AND conflicting=0) THEN 1 ELSE 0 END WHERE id=1";
+export const ALIAS_OWNER_GUARD_SQL='UPDATE personal_guard SET ok=CASE WHEN EXISTS (SELECT 1 FROM film_external_id WHERE film_id=? AND scheme=? AND value=? AND trusted=1 AND conflicting=0) THEN 1 ELSE 0 END WHERE id=1';
+const PERSONAL_GUARDS=new Map([[STAGE_OPEN_GUARD_SQL,2],[LID_OWNER_GUARD_SQL,2],[ALIAS_OWNER_GUARD_SQL,3]]);
+
 // ---- the slice fence of the legacy writers (ADR 0246 decision 6.2(b)) ----
 // One statement per Personal slice, shipped before the flip and carried by the LEGACY writers (in `src/ratings-d1.js`; this
 // builder is the same predicate for the new builder's fixtures and for any writer that builds its own batch): it passes only
@@ -221,10 +229,9 @@ export function documentGuardsCondition(guards){
 }
 
 // ---- acceptance of built guard statements by the new fact builder ----
-// The exact shapes only, each pinned to its legacy text above: the builder's own `personal_guard` form (internal guards), the
+// The exact shapes only, each pinned to its text above: the three `personal_guard` assertions of the builder's callers, the
 // reservation and executor wrappers over `ratings_domain_cas`, the admission and lid-only settlement assertions over `film_person_cas`, the
 // Sync epoch fence and the letterboxd producer fence. Anything else is refused before any statement runs.
-const PERSONAL_GUARD=/^UPDATE personal_guard SET ok=CASE WHEN [\s\S]+ THEN 1 ELSE 0 END WHERE id=1$/;
 const EXACT_SQL=new Set([EXECUTOR_ETAG_SQL,EXECUTOR_REVISION_SQL,EXECUTOR_REVISION_WATCHLIST_SQL,EPOCH_GUARD_SQL,SCAN_GUARD_SQL,PRODUCER_LETTERBOXD_SQL]);
 export function validateGuardStatements(list){
  if(list===undefined||list===null)return [];
@@ -232,7 +239,7 @@ export function validateGuardStatements(list){
  return list.map(item=>{
   if(!Array.isArray(item)||typeof item[0]!=='string'||!Array.isArray(item[1])||item[1].length>100)throw refuse('invalid_guard','guard');
   const [sql,params]=item;
-  const ok=sql===RESERVATION_WRAPPER?params.length===6:sql===RESERVATION_ROWS_WRAPPER?params.length===1:EXACT_SQL.has(sql)||ADMISSION_GUARD.test(sql)||PERSONAL_GUARD.test(sql)||lidOnlyGuardAccepted(sql,params);
+  const ok=sql===RESERVATION_WRAPPER?params.length===6:sql===RESERVATION_ROWS_WRAPPER?params.length===1:EXACT_SQL.has(sql)||ADMISSION_GUARD.test(sql)||PERSONAL_GUARDS.get(sql)===params.length||lidOnlyGuardAccepted(sql,params);
   if(!ok)throw refuse('invalid_guard','guard_shape');
   return [sql,[...params]];
  });

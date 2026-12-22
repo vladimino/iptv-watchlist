@@ -9,6 +9,8 @@
 **Superseded by:** None
 **Amended by ADR 0264:** [ADR 0264](0264-lid-first-pending-survives-leave-and-watchlist-add-keeps-personal-enrichment.md) (**Accepted** 2026-12-20, option A; [Approval source](https://github.com/vladimino/iptv-watchlist/pull/1758#issuecomment-7885976942)) amends decision 5 `personal` only: a Watchlist add observation keeps `personal=true` / live enrichment after leave until core is usable. O-1b, O-2a and the rest of this record stay. Status remains **Accepted**. AIR-974 implements the amendment.
 **Amended by ADR 0269:** [ADR 0269](0269-c1-owns-automatic-film-credits-and-epg-credits-child-retires.md) (**Accepted** 2026-12-21, option C + C-gap; [Approval source](https://github.com/vladimino/iptv-watchlist/pull/1827#issuecomment-7917877290)) replaces the D8b credits-parity gate with C1 lifecycle transfer and EPG `film_credits` child retirement. This record stays **Accepted**. Metadata D8c stays AIR-818. Recovery step 2 sets `EPG_FILM_CREDITS_RETIRED=true` so the EPG credits child is not emitted and is not required.
+**Amendment:** Accepted 2026-12-22 (Europe/Madrid), decision 5 order only: `retry_at` decides when a Film is eligible again, not its place in the queue (see "Amendment 2026-12-22"). Status remains **Accepted**; the original 2026-12-05 approval is unchanged.
+**Amendment approval source:** [Product Owner decision of 2026-12-22, recorded by the Coordinator on AIR-816](https://trello.com/c/xuJ72JqK#comment-6b2a8c335eec2868898a0f89)
 
 ## Context
 
@@ -67,7 +69,7 @@
     - *selection:* `runnableSignals` selects `present` with no scope join; `dueFilms` replaces the `enabled` EXISTS with the control predicate; `hasRunnable`, `earliestWake`, the Monitor and the admin status read the same predicates;
     - *holds:* `held` is no longer maintained by scope triggers; rows held by an old scope are un-held by the catch-up (decision 8) and residual `held=1` must reach zero for its exit.
     The old scoped paths keep working unchanged until their retirement, so the new code is compatible with the current data before the carrier exists.
-5. **Priority inputs are authoritative facts, three-valued.** The classes (`live`, `background`), the 1-in-8 background share and the `(retry_at, due_since, film_id)` order stay; no new tier and no hard resource quota. A fact is **true** (a row exists), **absent** (every table that could hold it was read successfully and holds no row) or **unknown** (a read failed, identity is still pending, or the pinned generation is unreadable). Unknown is never absent.
+5. **Priority inputs are authoritative facts, three-valued.** The classes (`live`, `background`), the 1-in-8 background share and the `(retry_at, due_since, film_id)` order stay (*order amended 2026-12-22, see the end of this record*); no new tier and no hard resource quota. A fact is **true** (a row exists), **absent** (every table that could hold it was read successfully and holds no row) or **unknown** (a read failed, identity is still pending, or the pinned generation is unreadable). Unknown is never absent.
     - `personal`: true for a `watchlist_film` row, a `film_rated_admission` row, an unsettled ADR 0232 occurrence of the Film, *or (ADR 0264 option A, AIR-974)* a Watchlist add observation of the Film while its core is not yet usable (indexed listing evidence and/or the admission ledger's first-seen / change-row evidence; no new registry). Absent only when those tables were all readable and hold no such row, or when the only remaining add observation is for a Film whose core is already usable and the other three facts are absent; otherwise unknown. After core is usable, the add observation alone does not keep `personal` true; current membership, rated facts and availability still apply.
     - `available`: true or absent from the pinned `published_epg_member` generation exactly as today; unknown when it is not readable.
     - `cohort` is a retained historical index key only (existing `c3a` rows stay `history`); it is not an independent policy. The three-valued rule above decides the class, so an unknown fact stays `live` whatever the stored cohort says, and no consumer may read `cohort` as membership or as a priority input.
@@ -320,3 +322,16 @@ flowchart LR
   OWN --> FM
   R --> REP[reports: SUM over a disjoint interval or key, frozen in the close batch]
 ```
+
+## Amendment 2026-12-22: a retry time is eligibility, not a place in the queue
+
+**Accepted** 2026-12-22 (Europe/Madrid). Approval source: [Product Owner decision recorded by the Coordinator on AIR-816](https://trello.com/c/xuJ72JqK#comment-6b2a8c335eec2868898a0f89).
+
+Decision 5 kept the `(retry_at, due_since, film_id)` order. In that order every Film that was never deferred stands before every Film that was deferred once, even when the retry time passed long ago, so with a steady arrival of new work a deferred Film is never reached ([evidence](../evidence/catalog-enrichment/air-816-deferred-film-due-order-2026-12-22.md)).
+
+- `retry_at` decides **when** a Film becomes eligible again. It is not its place in the queue.
+- Once the retry time has passed, the Film joins the common order by how long it has waited (`due_since`, then `film_id`).
+- Unchanged: the `live` and `background` classes, the 1-in-8 background share and the O-2a addressed selection. No migration, tier or quota.
+- No legacy poster is shown as a temporary replacement for a Film that waits for its core.
+
+This amendment authorizes no manual run, production write, flag, migration or R2 deletion.
