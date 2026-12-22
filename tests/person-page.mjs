@@ -103,7 +103,7 @@ async function opened(films,options,href=HREF){
  assert.equal(page.root.querySelector('a.film-open').getAttribute('href'),'/film/film%3Atmdb%3A11');
  const rows=page.root.querySelectorAll('li').map(row=>row.textContent);
  for(const part of ['Звёздный пример','Star Example · 1977','Режиссёр, актёр','Архив','Просмотрен','В Watchlist','4.5','4.1 ожидает пересчёта'])assert.ok(rows[0].includes(part),part);
- for(const part of ['Untitled Original','оригинальное название','Без отметки о просмотре · данные неполные','Watchlist: нет данных','нет оценки','нет прогноза','Нет постера'])assert.ok(rows[1].includes(part),part);
+ for(const part of ['Untitled Original','оригинальное название','Без отметки о просмотре · данные неполные','Watchlist: нет данных','Моя оценканет данных','нет прогноза','Нет постера'])assert.ok(rows[1].includes(part),part);
  assert.ok(!rows[0].includes('72%'),'a stale prediction claims no chance');
  assert.match(page.text('status'),/Показано: 2 фильма\. Есть ещё\./);
  assert.equal(page.part('programme').hidden,true);
@@ -114,7 +114,12 @@ async function opened(films,options,href=HREF){
  assert.equal(Page.watchedText({mark:'watched',coverage:'conflict'}),'Просмотрен · данные расходятся');
  assert.equal(Page.watchedText({mark:'unmarked',coverage:'complete'}),'Без отметки о просмотре');
  for(const value of [{mark:'unavailable',coverage:'unavailable'},{mark:'unmarked',coverage:'unavailable'},null])assert.equal(Page.watchedText(value),'Просмотр: нет данных');
- assert.equal(Page.ratingText({state:'unavailable',value:null}),'нет данных');
+ const none={state:'none',value:null};
+ assert.equal(Page.ratingText({state:'unavailable',value:null},'complete'),'нет данных');
+ assert.equal(Page.ratingText(none,'complete'),'нет оценки');
+ for(const coverage of ['partial','conflict','unavailable',undefined])assert.equal(Page.ratingText(none,coverage),'нет данных','an unread or conflicting rating is not «нет оценки»: '+coverage);
+ assert.equal(Page.ratingText({state:'rated',value:4.5},'partial'),'4.5','a stored rating is a fact under any coverage');
+ for(const [coverage,shown] of [['complete','нет оценки'],['conflict','нет данных']])assert.ok(Page.filmHTML(film('r',{rating:none,watched:{mark:'unmarked',coverage}})).includes('<dt>Моя оценка</dt><dd>'+shown),coverage);
  assert.deepEqual(plain(Page.predictionView({state:'current',predictedRating:4,probability4Plus:.716})),{text:'4.0',note:'72% на 4.0+'});
  assert.deepEqual(plain(Page.predictionView({state:'unavailable',predictedRating:null})),{text:'нет данных',note:''});
  assert.equal(Page.titleView({titleState:'title_conflict',title:null,originalTitle:'X'}).text,'Название не согласовано');
@@ -168,6 +173,22 @@ for(const [body,options,name,reload] of [
  assert.deepEqual(page.replaced,[HREF+'?role=actor']);assert.deepEqual(page.films(),['film:a']);
  page.action('more').fire('click');
  assert.equal(page.pending[0].path,LIST+'?role=actor&cursor=c1','the survivor is asked from now on');
+ await page.answer(LIST+'?role=actor&cursor=c1',list([film('b')]));
+ assert.deepEqual(page.films(),['film:a','film:b'],'the cursor given under the old id continues at the survivor');assert.equal(page.action('more').hidden,true);
+}
+// A header answer of an outdated read changes neither the page nor the address.
+{
+ const page=open();page.show('/person/person%3Aactor%2F7');
+ await page.answer(/7$/,failed('x','person-detail/1'),{status:503});page.pending.length=0;
+ page.action('reload').fire('click');page.action('reload').fire('click');
+ const [first,second]=page.pending.filter(item=>!item.path.includes('/filmography'));
+ const reply=async(request,body)=>{request.resolve({status:200,json:async()=>body});await settle();};
+ await reply(second,{...found,personId:'person:actor/7'});await reply(first,fixture('detail-absent'));
+ assert.equal(page.text('name'),'Анна Пример','the older read of the same page is dropped');
+ page.Page.hide();page.pending.length=0;page.show('/person/person%3Aactor%2F7');
+ const [left]=page.pending;page.Page.hide();page.show('/person/person%3Aactor%2F3','push');
+ await reply(left,fixture('detail-redirected'));
+ assert.deepEqual(page.replaced,[],'the redirect of a left page does not touch the new address');
 }
 // A row that is no film never leaves the page on «Загружаем».
 for(const films of [[null],[{...film('a'),roles:null}]]){
@@ -231,6 +252,21 @@ for(const films of [[null],[{...film('a'),roles:null}]]){
  assert.equal(page.films().length,5);assert.equal(page.action('more').hidden,true);assert.equal(page.text('tail'),'');
  assert.equal(page.text('status'),'Показано: 5 фильмов.');
 }
+{
+ const page=await opened([film('a')],{next:'c1',programme:'incomplete'});
+ page.action('more').fire('click');page.document.activeElement=null;
+ await page.answer(/cursor=c1/,list([film('a')],{next:'c2'}));
+ assert.equal(page.part('programme').hidden,false,'a later complete page does not complete an earlier one');
+ assert.equal(page.document.activeElement,page.action('more'),'a page that adds nothing leaves the keyboard on the button');
+ page.action('more').fire('click');page.document.activeElement=null;
+ await page.answer(/cursor=c2/,list([]));
+ assert.equal(page.document.activeElement.dataset.filmId,'film:a','without a button it is the last film');
+}
+{
+ const page=await opened([],{next:'c1'});
+ page.action('more').fire('click');page.document.activeElement=null;await page.answer(/cursor=c1/,list([]));
+ assert.equal(page.document.activeElement,page.part('heading'));
+}
 for(const reason of ['person_cursor_stale','person_cursor_invalid']){
  const page=await opened([film('a')],{next:'c1'});
  page.action('more').fire('click');
@@ -279,8 +315,25 @@ for(const reason of ['person_cursor_stale','person_cursor_invalid']){
 }
 
 // ---- the parts outside this module that it relies on ----------------------------------------------------------------------------------------
-const app=read('public/app.js'),openFilm=app.slice(app.indexOf('function openFilm(id){'),app.indexOf('function plainFilmActivation('));
-assert.ok(openFilm.indexOf('pushState(')<openFilm.indexOf('applyPersonScreen(null)')&&openFilm.includes('applyPersonScreen(null)'),'the entry is pushed before the Person screen closes, or Back loses the scroll');
+// Every way out of a Person screen: a browser stores the scroll of the entry it leaves at pushState, and closing the screen moves the page.
+{
+ const app=read('public/app.js'),cut=(from,to)=>{const start=app.indexOf(from),end=app.indexOf(to,start);assert.ok(start>0&&end>start,from);return app.slice(start,end);};
+ const code=[cut('function openEventsScreen(','function filmHref(id){'),cut('function showHome(','const FILM_STATUS_TEXT='),cut('function openFilm(id){','function plainFilmActivation(')].join('\n');
+ for(const start of ['/people','/person/x'])for(const leave of ['openFilm("film:l5")','openEventsScreen({})','showHome("/")','openPersonRoute("/person/y")']){
+  const location={href:'https://iptv.test/'},stored=[];
+  const window={location,scrollY:0,scrollTo:(x,y)=>{window.scrollY=y;},history:{state:null,pushState:(state,_,url)=>{stored.push(window.scrollY);location.href=new URL(url,location.href).href;}}};
+  const context=vm.createContext({window,URL,document:{documentElement:{classList:{toggle(){}}}},$:()=>null});
+  vm.runInContext(read('public/return-home.js')+`
+var personScreen=null,eventsScreen=false,filmScreen=null,filmReturnId=null,eventsTrigger=null,movieScrollY=0,state={},catalogSearch=null;const filmScrollById=new Map();
+const path=()=>new URL(window.location.href).pathname,onHomeScreen=()=>path()==='/',homeTarget=()=>'/',eventsRequested=()=>path()==='/events',filmIdFromLocation=href=>{const match=new URL(href??window.location.href).pathname.match(/^\\/film\\/(.+)$/);return match&&decodeURIComponent(match[1]);};
+function syncReturnLink(){}function refreshReturnLinks(){}function applyFilmScreen(id){filmScreen=id;window.scrollTo(0,0);}function applyEventsScreen(on){eventsScreen=on;window.scrollTo(0,0);}
+function filmFiltersChanged(){return false;}function readUrlState(){return {};}function filterStateKey(){return '';}function focusFilmReturn(){}function filmHref(id){return '/film/'+encodeURIComponent(id);}
+`+code,context);
+  vm.runInContext(`openPersonRoute(${JSON.stringify(start)})`,context);window.scrollY=640;stored.length=0;
+  vm.runInContext(leave,context);
+  assert.deepEqual(stored,[640],start+' → '+leave+' keeps the scroll of the left entry');
+ }
+}
 const css=read('public/person-page.css');
 assert.match(css,/\.person-film-poster\{[^}]*width:64px;height:96px/);
 assert.doesNotMatch(read('public/person-page.js'),/localStorage|sessionStorage|setInterval|method:/,'reads only, no storage');

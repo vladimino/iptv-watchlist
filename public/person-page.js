@@ -55,9 +55,10 @@ const PersonPage=(()=>{
   if(!mark||watched.mark==='unmarked'&&watched.coverage==='unavailable')return 'Просмотр: '+NO_DATA;
   return mark+({complete:'',conflict:' · данные расходятся'}[watched.coverage]??' · данные неполные');
  }
- function ratingText(rating){
+ // The absence of a rating is a fact only under complete personal coverage: an unread or conflicting rating is also `none`.
+ function ratingText(rating,coverage){
   if(rating?.state==='rated'&&Number.isFinite(rating.value))return rating.value.toFixed(1);
-  return rating?.state==='none'?'нет оценки':NO_DATA;
+  return rating?.state==='none'&&coverage==='complete'?'нет оценки':NO_DATA;
  }
  // The freshness rule of the other film cards: a stale prediction keeps its number, loses its chance and says that it waits.
  function predictionView(prediction){
@@ -78,7 +79,7 @@ const PersonPage=(()=>{
    +`<div class="person-film-info"><h4>${href?`<a class="film-open" href="${esc(href)}" data-film-id="${esc(film.filmId)}">${label}</a>`:label}</h4>`
    +`<p class="person-film-meta">${[title.text===original?'':original,Number.isInteger(film.year)?String(film.year):''].filter(Boolean).map(esc).join(' · ')}</p>`
    +`<p class="person-film-roles">${esc(roles)}</p><p class="person-film-tags">${tags}</p></div>`
-   +`<dl class="person-film-scores"><div><dt>Моя оценка</dt><dd>${esc(ratingText(film.rating))}</dd></div><div><dt>Прогноз</dt><dd>${esc(prediction.text)}${prediction.note?` <small>${esc(prediction.note)}</small>`:''}</dd></div></dl></li>`;
+   +`<dl class="person-film-scores"><div><dt>Моя оценка</dt><dd>${esc(ratingText(film.rating,film.watched?.coverage))}</dd></div><div><dt>Прогноз</dt><dd>${esc(prediction.text)}${prediction.note?` <small>${esc(prediction.note)}</small>`:''}</dd></div></dl></li>`;
  }
  // The server orders the films (without a year last, in both directions); the pages are only grouped by year here.
  function filmsHTML(films){
@@ -192,12 +193,12 @@ const PersonPage=(()=>{
   if(!found)return;
   if(cursor&&(body?.reason==='person_cursor_stale'||body?.reason==='person_cursor_invalid')){
    await loadFilms({notice:'Список фильмов изменился и загружен заново.'});
-   if(model===current&&!current.loading&&!current.failure)part('heading').focus();
+   if(model===current&&!current.loading)part('heading').focus();
    return;
   }
   const usable=answered(body)&&Array.isArray(body.films)&&body.films.every(film=>text(film?.filmId)&&Array.isArray(film.roles));
   // The Person was merged between the two reads: read the page again, once.
-  if(usable&&body.personId!==current.personId&&!current.moved){current.moved=true;return loadPage();}
+  if(usable&&body.personId!==current.personId&&!current.moved){current.moved=true;if(more)part('heading').focus();return loadPage();}
   if(!usable||body.personId!==current.personId){
    current.failure=more?'more':'first';current.moved=false;
    if(more){paintStatus();action('retry').focus({preventScroll:true});}else{current.list=noFilms();paintFilms();}
@@ -206,7 +207,11 @@ const PersonPage=(()=>{
   const films=more?[...current.list.films]:[],seen=new Set(films.map(film=>film.filmId)),added=body.films.filter(film=>!seen.has(film.filmId)&&seen.add(film.filmId));
   current.list={films:[...films,...added],next:text(body.next)||null,incomplete:more&&current.list.incomplete||body.programme?.state!=='complete',loaded:true};
   paintFilms();
-  if(more)focusFilm(added[0]?.filmId);
+  // The pressed button was hidden while loading. A page that adds no film leaves the keyboard on the button, or on the last film without one.
+  if(more&&!focusFilm(added[0]?.filmId)){
+   const target=current.list.next?action('more'):[...current.root.querySelectorAll('a.film-open')].at(-1)||part('heading');
+   target.focus({preventScroll:true});
+  }
  }
  function focusFilm(filmId){
   const link=filmId&&[...model.root.querySelectorAll('a.film-open')].find(item=>item.dataset.filmId===filmId);

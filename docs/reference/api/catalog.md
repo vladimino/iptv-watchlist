@@ -501,6 +501,6 @@ Nothing but a click retries a failure. Back and Forward restore the loaded pages
 | `redirected` | The address is replaced by the survivor's with the filters kept; later requests ask the survivor. A filmography that names another Person than the header reloads the page once, then is an error |
 | Pages | Merged by `filmId`, grouped by `year`; `next` is the only continuation and there is no cap. An empty page with `next` is not an empty result |
 | `person_cursor_stale`, `person_cursor_invalid` | On a continuation: the list restarts from its first page and says so |
-| Unknown facts | `null` counters, `unavailable` marks, ratings, predictions and `watchlist:null` read «нет данных». A coverage other than `complete` adds a note to the watched mark. `programme.state` other than `complete` on any loaded page shows one note above the list |
+| Unknown facts | `null` counters, `unavailable` marks, ratings, predictions and `watchlist:null` read «нет данных». A coverage other than `complete` adds a note to the watched mark. `rating.state:none` reads «нет оценки» only under `complete` coverage, otherwise «нет данных». `programme.state` other than `complete` on any loaded page shows one note above the list |
 | Prediction | The rule of the other film cards: `stale` keeps the number, drops the chance and says «ожидает пересчёта» |
 | Back and Forward | The last 20 visited Person addresses keep their loaded pages, scroll and focus in memory; a reload reads the first page of the same URL state |

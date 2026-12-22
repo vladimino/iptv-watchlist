@@ -238,10 +238,11 @@ function applyEventsScreen(on){
 function openEventsScreen(trigger){
  eventsTrigger=trigger||$('#activity-expand');
  // The film screen hides the workspace with !important, so events opened over it would stay invisible. Leave it first.
- applyPersonScreen(null);
  if(filmScreen)applyFilmScreen(null);
  if(!eventsRequested()){const fromHome=onHomeScreen(),target=homeTarget();window.history.pushState({iptvEvents:true,iptvHome:fromHome?target:null},'',ReturnHome.withReturn('/events',target));}
  else if(new URL(window.location.href).searchParams.get('screen')==='events'){window.history.replaceState(window.history.state,'',ReturnHome.withReturn('/events','/'+filmSearchFrom(window.location.href)));}
+ // After the push, as in openFilm: Back finds the scroll of the Person screen.
+ applyPersonScreen(null);
  applyEventsScreen(true);
  $('#activity-title')?.focus?.({preventScroll:true});
 }
