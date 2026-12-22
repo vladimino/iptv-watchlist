@@ -2751,11 +2751,19 @@ function integrationHealth({posters,producer,person,sync,ratings,enabled,report,
 // turned the whole route into the Worker's generic 502.
 const FOOTER_SOURCE_TIMEOUT_MS=10000;
 const FOOTER_NOTE_CLASS=/^(timeout|unavailable|held|unsupported|film_person_unavailable|film_person_generation_moved|failed)$/;
-function footerSourceNote(source,kind,started,stage){
+// AIR-993. Why a source failed, as a fixed class and a scrubbed message: without it a failed source cannot be told apart from an overloaded D1 or an
+// exhausted per-invocation limit. Quoted text and digit runs are removed, so no value of a stored record reaches the log.
+function footerFailureCause(error){
+ let text='',at=error,depth=0;
+ while(at&&depth++<4){text+=(text?' < ':'')+String(at?.code?at.code+' ':'')+String(at?.message??at);at=at.cause;}
+ const cause=/too many (api requests|subrequests|queries)/i.test(text)?'invocation_limit':/overloaded|too many requests|queued for too long/i.test(text)?'d1_overloaded':/exceeded.*memory|memory limit/i.test(text)?'memory':/timed? ?out|timeout|exceeded.*(time|limit)/i.test(text)?'timeout':/network connection lost|connection (lost|reset|closed)/i.test(text)?'connection':/no such (table|column)|syntax error|SQLITE_|too many SQL variables|statement too long|too big/i.test(text)?'sql':'other';
+ return {cause,detail:text.replace(/'[^']*'|"[^"]*"/g,'?').replace(/\d+/g,'N').replace(/\s+/g,' ').slice(0,200)};
+}
+function footerSourceNote(source,kind,started,stage,error){
  const name=/^[a-z_]{1,40}$/.test(String(source))?source:'source';
  const failure=FOOTER_NOTE_CLASS.test(kind)?kind:'failed';
  const place=/^(opening|closing|storage|guard)$/.test(stage)?stage:'guard';
- try{console.log(JSON.stringify({event:'footer_source_degraded',source:name,class:failure,stage:place,elapsedMs:Math.max(0,Date.now()-(started||Date.now()))}));}catch{/* a log line is never part of the answer */}
+ try{console.log(JSON.stringify({event:'footer_source_degraded',source:name,class:failure,stage:place,elapsedMs:Math.max(0,Date.now()-(started||Date.now())),...(error?footerFailureCause(error):{})}));}catch{/* a log line is never part of the answer */}
 }
 function footerGuard(env,degraded){
  const limit=Number(env?.FOOTER_SOURCE_TIMEOUT_MS)>0?Number(env.FOOTER_SOURCE_TIMEOUT_MS):FOOTER_SOURCE_TIMEOUT_MS;
@@ -2772,7 +2780,7 @@ function footerGuard(env,degraded){
    })]);
   }catch(error){
    const kind=error?.code==='footer_source_timeout'||error?.message==='footer_source_timeout'?'timeout':(typeof error?.code==='string'&&/^[a-z][a-z0-9_]{0,40}$/.test(error.code)?error.code:'failed');
-   footerSourceNote(name,kind,started,'guard');
+   footerSourceNote(name,kind,started,'guard',error);
    // A transient Film/Person storage fault is one source, the same class the programme answers from a saved copy. It must not blank the rest of the footer, and it must not be read from the frozen R2 mirrors. A structural refusal still fails the route closed.
    if(error?.temporary===true&&['film_person_unavailable','canonical_read_unavailable'].includes(error?.code)){if(!degraded.includes(name))degraded.push(name);return null;}
    if(['film_person_held','film_person_unavailable','film_person_generation_moved','canonical_read_unavailable','canonical_read_not_authoritative'].includes(error?.code))throw error;
