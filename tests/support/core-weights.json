@@ -276,6 +276,7 @@
  "migration-pattern-limit.mjs": 6,
  "letterboxd-admission-import.mjs": 6,
  "canonical-producer-schema.mjs": 6,
+ "letterboxd-stage-a-links.mjs": 6,
  "letterboxd-sync.mjs": 6,
  "footer-memory.mjs": 6,
  "film-search-index-writer.mjs": 6,

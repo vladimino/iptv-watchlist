@@ -9,7 +9,7 @@ This page specifies how watched, rating and watchlist facts are stored and merge
 One object per film: `letterboxd/facts/films/<factKey>.json`.
 
 - **Key choice is deterministic and made once, at creation:** `tmdb-<n>` when the film has a trusted TMDB id (the export contract's `tmdb_verified`, or a stored `tmdbId` on the accepted Letterboxd id); otherwise `lb-<lid>`. A key is never reused for another film.
-- **Link index:** `letterboxd/facts/links.json` maps every trusted alias to exactly one fact key: `{"letterboxd:<lid>": "<factKey>", "tmdb:<n>": "<factKey>"}`. An alias appears once. It is the only lookup path: a reader holding `<lid>`, `tmdb_<n>` or `film:tmdb:<n>` makes one read of the index and one of the record, never a scan of `letterboxd/facts/films/`. Every change to the index is a compare-and-swap. A write that would point an existing alias at another key is refused (`alias_conflict`) and goes to the identity review, **except** the alias move of an authorized convergence (below), which is allowed only while the source record carries the matching migration fence.
+- **Link index (before the Stage A flip; [after it](#identity-of-a-write-after-the-stage-a-flip)):** `letterboxd/facts/links.json` maps every trusted alias to exactly one fact key: `{"letterboxd:<lid>": "<factKey>", "tmdb:<n>": "<factKey>"}`. An alias appears once. It is the only lookup path: a reader holding `<lid>`, `tmdb_<n>` or `film:tmdb:<n>` makes one read of the index and one of the record, never a scan of `letterboxd/facts/films/`. Every change to the index is a compare-and-swap. A write that would point an existing alias at another key is refused (`alias_conflict`) and goes to the identity review, **except** the alias move of an authorized convergence (below), which is allowed only while the source record carries the matching migration fence.
 
 ```json
 {
@@ -121,6 +121,16 @@ A complete films list or watchlist is one observation of every film it shows. It
 
   **Reads during a migration.** Writes move to the target at the fence; reads do not. While the source carries `migrating` (steps 1–3, whether the reader reached it directly or through the moved alias via the journal), a reader returns the **overlay** of the source and the target: each fact merged by the order above, exactly as step 2 would merge it. The overlay never hides a source-only fact before the merge and never shows a value the merge would not keep. The **read cutover** is step 4: once the source carries `redirectTo`, which step 4 writes only after `merged`, readers follow it (one hop) and read the target alone. A reader that finds the alias already on the target while the journal is not yet `retired` also reads the overlay, using the journal's `source`. The overlay merges `ratingHistory` by the same rule as step 2.
 - No generic key-write endpoint is added. The per-film lookup addresses Letterboxd by the film's slug from metadata, never by treating a `lid` as a slug.
+
+### Identity of a write after the Stage A flip
+
+After a recorded Stage A flip the Film is the key ([AIR-996](https://trello.com/c/gGJNCd75), [ADR 0246](../../adr/0246-personal-facts-are-d1-native-relational-facts-by-film-id.md) decision 4). `links.json`, the fact documents and `ratings_view` are frozen, and no Letterboxd writer needs them to write a fact.
+
+- **Owner.** `linkFilm`, `linkLidOnly`, `linkTmdbOnly` and `bridgeDiaryFilm` read the claims in `film_external_id` and return the `film.id` that owns every given id. They write no alias. Different, untrusted or contested owners are `alias_conflict`; an id without a Film is `stage_a_film_unresolved`. A flip that is held or at another generation is `stage_a_unavailable`, never the documents.
+- **Diary page.** The plan, the write and the confirmation read `personal_fact`. Each row has its own outcome: a contested identity counts in `conflicts` and does not stop the page.
+- **Evidence without a Film.** The observations of an id that no Film owns are stored in `personal_source_observation` as `pending` and count in `unresolved`. The Diary identity check then runs for that id. Its admission creates the Film and the claim.
+- **Attribution.** `attributeHeldFacts` writes pending observations to the one Film that owns the id and marks them `attributed`: for one lid when its claim is confirmed, and for up to 100 observations after the identity check of a Diary page. The fact is written first, so an interrupted run repeats safely. A newer fact of the Film is kept.
+- **`linksObservation`** (the lid-only admission) answers from the claims and still takes its fence from the frozen `links.json`. A movie named only by that document still refuses a lid-only write.
 
 ## Projections
 

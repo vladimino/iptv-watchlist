@@ -84,7 +84,7 @@ The EPG commit does not run this stage ([ADR 0074](../../adr/0074-retire-ratings
 
 - **Summary.** It is on the ratings run record, not in `sync.json`. It holds `outcome`, `stopReason`, `counts`, `resumePage`, `coverage` and `at`, plus `facts`:
   - `rated`, `unrated`, and `ambiguous` / `partial` (both stay 0: this reader does not produce those states);
-  - `films`, `written`, `unchanged`, `older`, `skipped`, `conflicts`: the write outcomes;
+  - `films`, `written`, `unchanged`, `older`, `skipped`, `conflicts`, `unresolved`: the write outcomes (`unresolved`: no Film owns the id yet, and the row is [held as pending evidence](letterboxd-user-facts.md#identity-of-a-write-after-the-stage-a-flip));
   - `enabled`: always `true`; the former `LETTERBOXD_FACTS` switch is retired ([ADR 0055](../../adr/0055-retire-letterboxd-facts-switch.md)) and kept in the summary for its readers.
   - `historicalCoverage: incomplete` on a finished recent window.
 - **Never fatal to EPG.** The stage is not part of the commit. A blocked, rate-limited or failed Diary ends the ratings run as `error` with that cause, and keeps every stored fact. An absent or off binding does not skip the page or finish the run as `diary_off`.

@@ -47,7 +47,7 @@ assets['/admin-letterboxd.js']={body:bundleAdmin([fs.readFileSync('src/admin/let
 // AIR-903: Stage A routing is in the Worker and inert until stage A is open at its flip generation. The fs/vm loader in personal-facts.js is the documented bundle seam; the Worker binds the LetterboxdFacts global that the concatenation above already defined.
 function personalStageBundle(){
  const factsPreamble='const {database}=FilmPersonAuthority;const {PersonalGuardError,documentGuardsCondition,validateGuardStatements}=PersonalGuards;';
- const routePreamble='const {database}=FilmPersonAuthority;const {writeObservation,publishFloor,readFilm,rowObservation}=PersonalFacts;const {guardsFromEnv,stageCReservationGuard}=PersonalGuards;';
+ const routePreamble='const {database}=FilmPersonAuthority;const {writeObservation,publishFloor,readFilm,rowObservation,recordSourceObservation,settleSourceObservation}=PersonalFacts;const {guardsFromEnv,stageCReservationGuard}=PersonalGuards;';
  const withoutLoader=source=>source.replace("import fs from 'node:fs';\nimport vm from 'node:vm';\n",'').replace(/const retained=vm\.runInNewContext\([\s\S]*?\{crypto:globalThis\.crypto,TextEncoder\}\);/,'const retained=LetterboxdFacts;');
  const aggregatePreamble='const {database}=FilmPersonAuthority;const {deriveFilm,markerState}=PersonalFacts;const {sha256Hex}=Sha256Sync;';
  const claimPreamble='const {database,failed,many,one,readAuthority}=FilmPersonAuthority;const {PersonalFactsError,STAGE_OPEN_SQL,markerState}=PersonalFacts;const {claimLedgerAcceptedPairStatement,readAcceptedPairDecision}=ClaimLedgerVeto;';

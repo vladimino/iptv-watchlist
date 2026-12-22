@@ -1,0 +1,142 @@
+// AIR-996 (ADR 0246 decision 4): after the Stage A flip the Letterboxd writers take the Film from its claims. `links.json`, the fact documents and `ratings_view` are frozen: never written, and not needed.
+// Real migration chain through the sqlite D1 stand-in, the real facts module and the real Ratings slice fence. The admission of a new Film end to end is in letterboxd-diary-unified-wiring.mjs.
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import vm from 'node:vm';
+import {webcrypto} from 'node:crypto';
+import {d1Standin} from './d1-standin.mjs';
+import {sqliteSync} from './sqlite-session.mjs';
+import * as RatingsD1 from '../src/ratings-d1.js';
+import * as PersonalStageA from '../src/personal-stage-a-route.js';
+import * as PersonalStageB from '../src/personal-stage-b-route.js';
+import * as PersonalStageC from '../src/personal-stage-c-route.js';
+import * as PersonalControl from '../src/personal-control.js';
+
+const root=fs.mkdtempSync(path.join(os.tmpdir(),'iptv-stage-a-links-'));
+process.on('exit',()=>{try{fs.rmSync(root,{recursive:true,force:true});}catch{/* best effort */}});
+globalThis.fetch=()=>{throw new Error('network must not be touched');};
+const run=(file,text)=>{const r=sqliteSync(['-bail',file],{input:'PRAGMA foreign_keys=ON;\n'+text,encoding:'utf8',maxBuffer:1<<26});if(r.status!==0)throw new Error(r.stderr);};
+const rows=(file,text)=>{const r=sqliteSync(['-json','-bail',file],{input:text+';',encoding:'utf8'});if(r.status!==0)throw new Error(r.stderr);return r.stdout.trim()?JSON.parse(r.stdout):[];};
+const plain=value=>JSON.parse(JSON.stringify(value));
+const AT='2026-12-01T00:00:00.000Z',SHA='a'.repeat(64);
+const template=path.join(root,'template.sqlite');
+run(template,fs.readdirSync('migrations').filter(name=>/^\d{4}_.*\.sql$/.test(name)).sort().map(name=>fs.readFileSync('migrations/'+name,'utf8')).join('\n'));
+run(template,"UPDATE film_person_baseline SET state='loading',reference='t' WHERE id=1;UPDATE film_person_baseline SET state='verified' WHERE id=1;UPDATE film_person_authority SET mode='prepared',generation=1 WHERE id=1;UPDATE film_person_authority SET mode='d1',generation=2 WHERE id=1;UPDATE ratings_domain_authority SET mode='d1',cutover='open' WHERE id=1;");
+const ctx=vm.createContext({URL,Date,Map,Set,JSON,TextEncoder,TextDecoder,Uint8Array,AbortSignal,crypto:webcrypto,structuredClone,console,PersonalStageA,PersonalStageB,PersonalStageC,PersonalControl,RatingsD1});
+vm.runInContext(fs.readFileSync('src/letterboxd-facts.js','utf8'),ctx);
+ctx.derivedViewIndex=()=>{throw new Error('the view index is not read after the flip');};ctx.viewIndexD1Version=ctx.derivedViewIndex;
+const F=vm.runInContext('LetterboxdFacts',ctx);
+const claims=(id,list)=>`INSERT INTO film (id,contract_version,original_title,updated_at) VALUES ('${id}',2,'Synthetic','${AT}');`+list.map(([scheme,value,trusted=1,conflicting=0])=>`INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting) VALUES ('${id}','${scheme}','${value}',${trusted},${conflicting});`).join('');
+const FROZEN='letterboxd/facts/links.json';
+let n=0;
+async function world({stage="'open',1,1",documents=true}={}){
+ const file=path.join(root,'w'+(n++)+'.sqlite');fs.copyFileSync(template,file);
+ run(file,claims('film:one',[['tmdb','101'],['letterboxd','lidOne']])+claims('film:two',[['tmdb','202'],['letterboxd','lidTwo']])+claims('film:movie',[['tmdb','303']])
+  +claims('film:tv',[['tmdb_tv','77'],['letterboxd','lidTv']])+claims('film:bad',[['tmdb','404'],['letterboxd','lidBad',1,1]])+claims('film:lidonly',[['letterboxd','lidOnly']]));
+ const DB=d1Standin(file),env={DB,BUCKET:{get:async()=>null,put:async()=>{throw new Error('unexpected R2 put');}}};
+ // The frozen index knows one film only, under its historical key.
+ if(documents)assert.ok((await RatingsD1.putOwned(env,FROZEN,null,{'letterboxd:lidOne':'tmdb-101','tmdb:101':'tmdb-101'})).saved);
+ run(file,['A','B','C'].map(name=>`INSERT INTO personal_stage (stage,state,generation,flip_generation,updated_at) VALUES ('${name}',${name==='A'?stage:"'open',1,1"},'${AT}');`).join(''));
+ const frozen=JSON.stringify(rows(file,'SELECT key,part,etag FROM ratings_document ORDER BY key,part'));
+ return {file,env,unfrozen:()=>JSON.stringify(rows(file,'SELECT key,part,etag FROM ratings_document ORDER BY key,part'))!==frozen||rows(file,'SELECT COUNT(*) AS n FROM ratings_view')[0].n!==0};
+}
+const facts=w=>rows(w.file,'SELECT film_id,kind,value FROM personal_fact ORDER BY film_id,kind').map(r=>r.film_id+' '+r.kind+' '+r.value);
+const held=w=>rows(w.file,'SELECT source_key,kind,status,film_id FROM personal_source_observation ORDER BY source_key,kind').map(r=>[r.source_key,r.kind,r.status,r.film_id??null].join(' '));
+const row=(lid,rating,date='2026-12-20',readAt='2026-12-21T08:00:00.000Z')=>({lid,rating,watchedDate:date,readAt});
+
+// 1. One page: a known alias, a Film the frozen index never knew, an id without a Film and a contested id. Every row has its own outcome.
+for(const documents of [true,false]){
+ const w=await world({documents});
+ const page=[row('lidOne',4),row('lidNone',5),row('lidBad',2),row('lidTwo',3),row('lidTv',null)];
+ assert.deepEqual(plain(await F.planDiaryChanges(w.env,page)),[{lid:'lidOne',kind:'added',rating:4},{lid:'lidNone',kind:'added',rating:5},{lid:'lidTwo',kind:'added',rating:3},{lid:'lidTv',kind:'added',rating:null}]);
+ const out=plain(await F.applyDiaryEvidence(w.env,page));
+ assert.deepEqual(out,{films:5,written:3,unchanged:0,older:0,skipped:0,conflicts:1,unresolved:1,ratings:{lidOne:4,lidTwo:3},changes:[{lid:'lidOne',kind:'added',rating:4},{lid:'lidTwo',kind:'added',rating:3},{lid:'lidTv',kind:'added',rating:null}]});
+ assert.deepEqual(facts(w),['film:one rating 4','film:one watched 1','film:tv watched 1','film:two rating 3','film:two watched 1']);
+ assert.deepEqual(held(w),['letterboxd:lidNone rating pending ','letterboxd:lidNone watched pending ']);
+ // The confirmation of a replayed plan reads the same facts.
+ assert.deepEqual(plain(await F.confirmDiaryEffects(w.env,{added:[{id:'lidOne'},{id:'lidNone'}],updated:[{id:'lidTwo',rating:3},{id:'lidOne',rating:5}]})),{added:[{id:'lidOne'}],updated:[{id:'lidTwo',rating:3}]});
+ // The same page again changes nothing and holds nothing twice.
+ const again=plain(await F.applyDiaryEvidence(w.env,page.map(item=>({...item,readAt:'2026-12-22T08:00:00.000Z'}))));
+ assert.deepEqual([again.written,again.skipped,again.unresolved,again.conflicts,again.changes],[0,3,1,1,[]]);
+ assert.equal(held(w).length,2);
+ // A changed rating is an update with its previous value; an older viewing loses.
+ const change=[row('lidOne',4.5,'2026-12-21')];
+ assert.deepEqual(plain(await F.planDiaryChanges(w.env,change)),[{lid:'lidOne',kind:'updated',from:4,rating:4.5}]);
+ assert.deepEqual(plain((await F.applyDiaryEvidence(w.env,change)).changes),[{lid:'lidOne',kind:'updated',from:4,rating:4.5}]);
+ const older=plain(await F.applyDiaryEvidence(w.env,[row('lidOne',1,'2026-01-01')]));
+ assert.deepEqual([older.older,older.written,older.ratings],[1,0,{lidOne:4.5}]);
+ assert.deepEqual(rows(w.file,"SELECT entry_kind,value FROM personal_rating_history WHERE film_id='film:one' ORDER BY rowid"),[{entry_kind:'first_observed',value:4},{entry_kind:'changed',value:4.5}]);
+ assert.equal(w.unfrozen(),false);
+}
+// 2. Held evidence goes to the Film that owns the id later: once, also after a cut between the fact and its settlement, and never while the owner is contested.
+{
+ const w=await world();
+ await F.applyDiaryEvidence(w.env,[row('lidNone',5)]);
+ assert.deepEqual(plain(await F.attributeHeldFacts(w.env)),{written:0,changes:[]});
+ run(w.file,claims('film:late',[['tmdb','505'],['letterboxd','lidNone',1,1]]));
+ assert.deepEqual(plain(await F.attributeHeldFacts(w.env)),{written:0,changes:[]},'a conflicting claim owns nothing');
+ run(w.file,"UPDATE film_external_id SET conflicting=0 WHERE value='lidNone';");
+ const cut=await world();fs.copyFileSync(w.file,cut.file);
+ assert.deepEqual(plain(await F.attributeHeldFacts(w.env)),{written:1,changes:[{lid:'lidNone',kind:'added',rating:5}]});
+ assert.deepEqual(facts(w),['film:late rating 5','film:late watched 1']);
+ assert.deepEqual(held(w),['letterboxd:lidNone rating attributed film:late','letterboxd:lidNone watched attributed film:late']);
+ assert.deepEqual(plain(await F.attributeHeldFacts(w.env)),{written:0,changes:[]});
+ const broken=d1Standin(cut.file,{onQuery:text=>{if(/UPDATE personal_source_observation/.test(text))throw new Error('cut');},onBatch:list=>{if(list.some(item=>/UPDATE personal_source_observation/.test(item.text)))throw new Error('cut');}});
+ await assert.rejects(()=>F.attributeHeldFacts({...cut.env,DB:broken}));
+ await F.attributeHeldFacts({...cut.env,DB:d1Standin(cut.file)});
+ assert.deepEqual(facts(cut),facts(w));assert.deepEqual(held(cut),held(w));
+ assert.equal(rows(cut.file,'SELECT COUNT(*) AS n FROM personal_rating_history')[0].n,1);
+ // A newer value of the Film is not overwritten by evidence that waited.
+ const newer=await world();await F.applyDiaryEvidence(newer.env,[row('lidNone',5)]);run(newer.file,claims('film:late',[['letterboxd','lidNone']]));
+ await F.recordFilmFacts(newer.env,'lidNone',{watched:true,rating:2},{observedAt:'2026-12-22T09:00:00.000Z',source:'owner'});
+ assert.deepEqual(plain(await F.attributeHeldFacts(newer.env)),{written:0,changes:[]});
+ assert.deepEqual(facts(newer),['film:late rating 2','film:late watched 1']);
+}
+// 3. The links are answers about claims: nothing is written, a contested or different owner is a conflict, a missing one is typed.
+{
+ const w=await world();
+ assert.equal(await F.linkFilm(w.env,{letterboxd:'lidTwo',tmdb:'202'}),'film:two');
+ assert.equal(await F.linkTmdbOnly(w.env,'303'),'film:movie');
+ assert.equal(await F.linkLidOnly(w.env,'lidTv'),'film:tv');
+ for(const [name,call,code] of [
+  ['two Films',()=>F.linkFilm(w.env,{letterboxd:'lidOne',tmdb:'202'}),'alias_conflict'],
+  ['contested',()=>F.linkFilm(w.env,{letterboxd:'lidBad'}),'alias_conflict'],
+  ['lid-only with a movie',()=>F.linkLidOnly(w.env,'lidTwo'),'alias_conflict'],
+  ['unknown movie',()=>F.linkTmdbOnly(w.env,'999'),'stage_a_film_unresolved'],
+  ['no id',()=>F.linkFilm(w.env,{}),'invalid_identity']])await assert.rejects(call,error=>error.code===code,name);
+ const bridge=(lid,tmdb)=>F.bridgeDiaryFilm(w.env,{lid,tmdb}).then(plain);
+ assert.deepEqual(await bridge('lidTwo','202'),{state:'linked',factKey:'film:two'});
+ assert.deepEqual(await bridge('lidFresh','303'),{state:'linked',factKey:'film:movie'},'an unclaimed lid is proved by the claim step');
+ assert.deepEqual(await bridge('lidFresh','202'),{state:'conflict'},'the movie already has another Letterboxd id');
+ assert.deepEqual(await bridge('lidOne','202'),{state:'conflict'});
+ assert.deepEqual(await bridge('lidOnly','303'),{state:'conflict'});
+ assert.deepEqual(await bridge('lidBad','404'),{state:'conflict'});
+ assert.deepEqual(await bridge('lidFresh','999'),{state:'absent'});
+ assert.deepEqual(plain(await F.reprojectDiaryFilm(w.env,'lidTwo')),{state:'projected'});
+ assert.deepEqual(plain(await F.reprojectDiaryFilm(w.env,'lidFresh')),{state:'absent'});
+ const seen=async lid=>{const {factKey,tmdbAlias,fence}=await F.linksObservation(w.env,lid);assert.ok(fence);return [factKey,tmdbAlias];};
+ assert.deepEqual([await seen('lidTwo'),await seen('lidOnly'),await seen('lidFresh')],[['film:two','202'],['film:lidonly',null],[null,null]]);
+ assert.equal(w.unfrozen(),false);assert.deepEqual(facts(w),[]);
+}
+// 4. A flip that is not open refuses every one of these writes; the documents are never the fallback.
+for(const stage of ["'held',1,1","'open',2,1"]){
+ const w=await world({stage});
+ for(const call of [()=>F.applyDiaryEvidence(w.env,[row('lidOne',4)]),()=>F.planDiaryChanges(w.env,[row('lidOne',4)]),()=>F.confirmDiaryEffects(w.env,{added:[{id:'lidOne'}],updated:[]}),()=>F.attributeHeldFacts(w.env),()=>F.linkFilm(w.env,{letterboxd:'lidTwo'}),()=>F.linkTmdbOnly(w.env,'202'),()=>F.bridgeDiaryFilm(w.env,{lid:'lidTwo',tmdb:'202'})])
+  await assert.rejects(call,error=>error.code==='stage_a_unavailable');
+ assert.equal(w.unfrozen(),false);assert.deepEqual([facts(w),held(w)],[[],[]]);
+}
+// 5. The rated archive writes a movie row through the TMDB claim and a TV row through the lid. Exactly one lid-only writer keeps its name.
+{
+ const source=fs.readFileSync('src/letterboxd-rated-candidates.js','utf8');
+ assert.equal(source.split('async function writeLidRating(').length,2);
+ const w=await world(),scope=vm.createContext({LetterboxdFacts:F});
+ const body=name=>{const start=source.indexOf('  async function '+name+'(');return source.slice(start,source.indexOf('\n  }\n',start)+4);};
+ vm.runInContext(body('writeRating')+body('writeTvRating')+'globalThis.w={writeRating,writeTvRating};',scope);
+ await scope.w.writeRating(w.env,'303',{rating:4},'2026-12-01T00:00:00.000Z',SHA);
+ await scope.w.writeTvRating(w.env,'lidTv',{rating:3.5},'2026-12-01T00:00:00.000Z',SHA);
+ assert.deepEqual(facts(w),['film:movie rating 4','film:movie watched 1','film:tv rating 3.5','film:tv watched 1']);
+ assert.equal(w.unfrozen(),false);
+}
+console.log('letterboxd-stage-a-links: ok');

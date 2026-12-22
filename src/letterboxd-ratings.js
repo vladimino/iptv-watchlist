@@ -371,7 +371,7 @@ const LetterboxdRatings=(()=>{
   const cp=run.checkpoint;
   const prior=run.diary||null;
   if((cp.diaryPagesRead||0)>=1)return {pages:0,more:false,next:null,summary:prior};
-  const facts={films:0,written:0,unchanged:0,older:0,skipped:0,conflicts:0,rated:0,unrated:0,ambiguous:0,partial:0};
+  const facts={films:0,written:0,unchanged:0,older:0,skipped:0,conflicts:0,unresolved:0,rated:0,unrated:0,ambiguous:0,partial:0};
   let pagesRead=cp.diaryPagesRead||0,stepPages=0,leaseLost=null,resolved=0,unratedLids=[],identityCounts={};
   // AIR-393: the films this page changes are *planned* from the view before any fact is written and saved on the run record under the page's
   // key (`diary.pageChanges[page]`, state `planned`), so a kill after the facts are written cannot lose them. A plan is an intent, not a
@@ -400,7 +400,7 @@ const LetterboxdRatings=(()=>{
    mark('planned');
    const result=await LetterboxdFacts.applyDiaryEvidence(env,evidence);
    mark('factsApplied');
-   for(const key of ['films','written','unchanged','older','skipped','conflicts'])facts[key]+=result[key];
+   for(const key of ['films','written','unchanged','older','skipped','conflicts','unresolved'])facts[key]+=result[key]||0;
    // AIR-489 / ADR 0166: the facts above are durable; only now is the source of a still unbridged id checked (bounded, never fatal, never before the facts).
    let identityLabels=new Map();
    if(typeof LetterboxdDiaryIdentity!=='undefined'){
@@ -409,6 +409,11 @@ const LetterboxdRatings=(()=>{
      const found=await LetterboxdDiaryIdentity.resolve(env,evidence.map(item=>({lid:item.lid,slug:slugs.get(item.lid)||null})),{clock,remaining});
      identityLabels=found.labels;identityCounts=addCounts(identityCounts,found.counts);
     }catch{}
+   }
+   // AIR-996: a row that had no Film was held as evidence above; the admission of this step (or of any other writer since) may own its id now.
+   if(typeof LetterboxdFacts.attributeHeldFacts==='function'){
+    const attributed=await LetterboxdFacts.attributeHeldFacts(env);
+    facts.written+=attributed.written;result.changes=[...(result.changes||[]),...attributed.changes];
    }
    mark('identityDone');
    unratedLids=[...new Set(evidence.filter(item=>item.rating==null&&item.lid).map(item=>item.lid))];

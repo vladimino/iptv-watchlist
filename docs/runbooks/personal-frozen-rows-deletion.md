@@ -65,8 +65,8 @@ Do not run these after the deletion, or first make them refuse. The GO must name
 
 | Data | Live reader | Effect of deleting today |
 | --- | --- | --- |
-| D1 `letterboxd/facts/scans/watchlist.json` | archive preview, `recordFilmFacts`, `applyDiaryEvidence`, chunk commit floors | the preview reports the watchlist source as `object_missing` |
-| D1 `letterboxd/facts/links.json` | `linkFilm`, `linkTmdbOnly`, `linksObservation`, Film aggregate, archive preview, chunk commit, catalog preload, lid-only admission fence, lid attach | an existing alias stops being a no-op and the write fails with `write_contention`; coverage degrades; the admission fence loses its evidence |
+| D1 `letterboxd/facts/scans/watchlist.json` | archive preview, `recordFilmFacts`, chunk commit floors | the preview reports the watchlist source as `object_missing` |
+| D1 `letterboxd/facts/links.json` | `linksObservation`, lid attach, lid-only admission fence, Film aggregate, archive preview, chunk commit, catalog preload | coverage degrades; the admission fence loses its evidence |
 | D1 `letterboxd/facts/films/*` | Film aggregate, `linksObservation` | coverage becomes `ratings_evidence_unavailable` |
 | R2 `letterboxd/facts/films/*` | `GET /api/enrichment/quality` lists and reads the prefix | quality statistics become empty |
 

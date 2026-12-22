@@ -26,7 +26,7 @@ for(const [name,block] of [['Diary',diary],['Watchlist',watch]]){
 }
 assert.ok(identity.includes("record(item,linked.state==='conflict'?'link_conflict':'link_failed'"),'legacy writer still gates on the Ratings link (KEEP historical repair)');
 assert.ok(identity.includes("prior.reason===CLAIM_REASON&&claimDue(prior)&&String(prior.tmdb)===String(own.tmdb))claimPairs.push"),'claim_pending of an already-linked pair is still served (KEEP historical repair)');
-assert.ok(identity.includes("if(!own.factKey&&route!=='watchlist_admission'){counts.skipped++;"),'Diary still skips intake without a Personal record; Watchlist LID-first does not (AIR-905 G5)');
+assert.ok(identity.includes("if(!own.factKey&&!relational&&route!=='watchlist_admission'){counts.skipped++;"),'before the Stage A flip Diary skips intake without a Personal record; Watchlist LID-first (AIR-905 G5) and, after the flip, Diary (AIR-996) do not');
 
 const discovery=strip(fs.readFileSync('src/discovery-unified-admission.js','utf8'));
 assert.match(discovery,/admitUnified\(env,\{tmdb:built\.proof\.tmdb/);

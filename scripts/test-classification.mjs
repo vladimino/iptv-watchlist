@@ -3529,6 +3529,9 @@ export const FILES={
  "ratings-orchestration.mjs": {
   "suite": "core"
  },
+ "letterboxd-stage-a-links.mjs": {
+  "suite": "core"
+ },
  "letterboxd-sync.mjs": {
   "suite": "core"
  },

@@ -276,7 +276,8 @@ const LetterboxdRatedCandidates = (() => {
     return {factKey, outcomes, watchlist: Object.prototype.hasOwnProperty.call(result.record, 'watchlist')};
   }
 
-  async function writeLidRating(env, lid, item, generatedAt, sha) {
+  // A TV row: the Film is owned by the Letterboxd id and a TMDB TV id, so the rating is written through the lid alone.
+  async function writeTvRating(env, lid, item, generatedAt, sha) {
     const factKey = await LetterboxdFacts.linkLidOnly(env, lid);
     const watched = await LetterboxdFacts.observation({factKey, fact: 'watched', value: true, observedAt: generatedAt, source: 'letterboxd_export', sourceRef: sha});
     const rating = await LetterboxdFacts.observation({factKey, fact: 'rating', value: item.rating, observedAt: generatedAt, source: 'letterboxd_export', sourceRef: sha});
@@ -719,7 +720,7 @@ const LetterboxdRatedCandidates = (() => {
     // The obligation moved (replaced or removed, absence included) since this attempt read it: no rating, nothing verified.
     if (atD1 && !evidenceEqual(beforeRating.row.pendingEvidence || null, expectedPending)) return {pending: true, fetched: true, verified: false, code, tmdb: String(tmdb), state: 'admitting', reason: 'deferred', filmId: admitted.filmId || recover.filmId || undefined, phase: 'identity'};
     const rating = recover.scheme === 'tmdb_tv' || item.scheme === 'tmdb_tv'
-      ? await writeLidRating(env, code, item, generatedAt, sha)
+      ? await writeTvRating(env, code, item, generatedAt, sha)
       : await writeRating(env, tmdb, item, generatedAt, sha);
     await casDoc(env, key, emptyDoc(sha, generatedAt), current => {
       const row = current.candidates[code];
