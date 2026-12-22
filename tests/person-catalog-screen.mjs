@@ -217,6 +217,13 @@ function open(search='',{navigation='push'}={}){
  await app.calls[5].answer(page([2]));
  assert.deepEqual(app.names(),['Человек 1','Человек 2']);assert.equal(app.at('more-status').textContent,'');
 }
+{ // «Продолжить поиск» that ends without anybody keeps the keyboard at the message
+ const app=open('?q=a');
+ for(let i=0;i<=Screen.AUTO_CONTINUE_MAX;i++)await app.calls[i].answer(page([],{next:'c'+i}));
+ app.at('more').focus();app.at('more').fire('click');
+ await app.calls.at(-1).answer(page([]));
+ assert.equal(app.at('more').hidden,true);assert.equal(doc.activeElement,app.at('status'));
+}
 { // a stale cursor restarts the list once and says so; a second refusal is shown
  const app=open();
  await app.calls[0].answer(page([1],{next:'c'}));
@@ -224,8 +231,10 @@ function open(search='',{navigation='push'}={}){
  assert.equal(app.calls[2].path,'/api/catalog/persons');
  await app.calls[2].answer(page([9],{next:'d'}));
  assert.deepEqual(app.names(),['Человек 9']);assert.match(app.notes(),/загружен заново/);assert.equal(app.at('message').scrolled,1);
- app.at('more').fire('click');await app.calls[3].answer(refusal('stale_cursor'),409);
- await app.calls[4].answer(refusal('stale_cursor'),409);
+ assert.notEqual(doc.activeElement,app.at('status'),'the focus is moved only from the pressed button');
+ app.at('more').focus();app.at('more').fire('click');await app.calls[3].answer(refusal('stale_cursor'),409);
+ doc.activeElement=null;await app.calls[4].answer(refusal('stale_cursor'),409);
+ assert.equal(doc.activeElement,app.at('status'),'the restart hides the button, so the keyboard continues at the message');
  assert.equal(app.calls.length,5,'no restart loop');
  assert.match(app.status(),/Каталог обновился/);assert.deepEqual(app.actions(),['retry']);
 }

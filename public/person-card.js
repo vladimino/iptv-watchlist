@@ -17,7 +17,8 @@ const PersonCard=(()=>{
  }
  // A summary carries the name as text; a Film credit carries it as {value}.
  function name(person){return text(person?.name?.value??person?.name)||text(person?.originalName)||'Имя неизвестно';}
- function href(personId){return '/person/'+encodeURIComponent(String(personId));}
+ // Null for an id that has no address: a lone surrogate cannot be percent-encoded.
+ function href(personId){try{return '/person/'+encodeURIComponent(String(personId));}catch{return null;}}
  // License attribution under a portrait that needs it; empty otherwise. Not placed inside a card link.
  function attribution(value){
   if(!portraitUrl(value))return '';
@@ -32,7 +33,8 @@ const PersonCard=(()=>{
   const title=name(person),original=text(person?.originalName),roles=(person?.roles||[]).map(role=>ROLE_TEXT[role]).filter(Boolean).join(', ');
   const counters=person?.counters?`<span class="person-card-counts">Фильмов: ${count(person.counters.films)} · Просмотрено: ${count(person.counters.watched)}</span>`:'';
   const body=`${portrait(person?.portrait)}<span class="person-card-body"><span class="person-card-name">${escape(title)}</span>${original&&original!==title?`<span class="person-card-original">${escape(original)}</span>`:''}${roles?`<span class="person-card-roles">${escape(roles)}</span>`:''}${counters}</span>`;
-  return text(person?.personId)?`<a class="person-card" data-person-link href="${escape(href(person.personId))}">${body}</a>`:`<span class="person-card">${body}</span>`;
+  const link=text(person?.personId)?href(person.personId):null;
+  return link?`<a class="person-card" data-person-link href="${escape(link)}">${body}</a>`:`<span class="person-card">${body}</span>`;
  }
  // A broken image is removed, which leaves the placeholder of the same box. `error` does not bubble, so it is captured.
  function onImageError(event){
