@@ -3,7 +3,7 @@
 // aggregated into groups the health page can list. It reads the pinned admin snapshot (pointer, generation
 // programme, dictionaries), the view index, the taste profile, the prediction queue, the small Discovery records through
 // the shared reader (AIR-598: one consistent snapshot of status, continuation, Workflow record and lease row, read only)
-// and the generation copy of the catalog. It never lists the bucket, never takes a lease, never reads the resolution
+// and the canonical poster coverage from D1 (AIR-816, `CanonicalPosterRead`, src/admin/posters.js). It never lists the bucket, never takes a lease, never reads the resolution
 // ledger, never writes, never starts work and never calls another service; a source it cannot read in a bounded
 // way is passed as "not supplied" so the evaluator reports it as unknown instead of healthy.
 const ADMIN_HEALTH_SAMPLE=10;
@@ -46,10 +46,24 @@ function adminHealthDiscovery(raw,observedAt,queue=null){
  const compact=queue&&typeof queue==='object'?{state:queue.state??null,reason:queue.reason??null,owed:queue.owed??null,eligible:queue.eligible??null,proof:queue.proof??null,provenAt:queue.provenAt??null}:null;
  return {stage:raw.stage??null,reason:raw.reason??null,at:raw.at??null,retryAt:raw.retryAt??null,nextCatchUpAt:raw.nextCatchUpAt??null,remainingChunks:raw.remainingChunks??null,programmeRunId:raw.programmeRunId??null,hopId:raw.hopId??null,observedAt,...(compact?{queue:compact}:{})};
 }
-function adminHealthPosters(catalog,run,observedAt){
- if(!catalog||typeof catalog!=='object')return catalog===null?null:undefined;
- const counts=catalogPosterMissing([{key:'catalog',etag:null,films:catalog}]);
- return {programmeRunId:run,catalogRecords:counts.all.length,missingPoster:counts.missing.length,verifiedMissing:counts.verified.length,unverifiedMissing:counts.unverified.length,sample:counts.verified.slice(0,ADMIN_HEALTH_SAMPLE).map(row=>row.id),observedAt};
+// The canonical coverage as the evaluator's `posters` projection. An unreadable coverage carries no number, so the evaluator reports it as unknown.
+function adminHealthPosters(coverage,observedAt){
+ if(!coverage?.complete)return {observedAt};
+ return {films:coverage.films,awaitingCore:coverage.awaitingCore,noPosterAtSource:coverage.noPosterAtSource,unproved:coverage.unproved,sample:[...coverage.sample.unproved,...coverage.sample.awaitingCore].map(item=>item.filmId),observedAt};
+}
+// The canonical poster of each programme film, by the Letterboxd id the programme carries. The programme document's own copy is not read: no surface shows it.
+// Without a proved owner, or when the read failed, the film carries no `poster` field and is not observed.
+async function adminHealthFilmPosters(env,storedIds,gaps){
+ if(!gaps)return new Map();
+ let read=null;
+ try{read=await CanonicalPosterRead.readLetterboxdPosters(env,storedIds);}catch{read=null;}
+ const out=new Map();
+ for(const [lid,item] of read||[]){
+  const gap=item.poster?null:gaps.get(item.filmId);
+  if(item.poster)out.set(lid,{poster:item.poster});
+  else if(gap)out.set(lid,{poster:null,posterGap:gap.kind});
+ }
+ return out;
 }
 function adminHealthBounds(current,value){
  if(!value)return current;
@@ -84,21 +98,6 @@ function adminHealthGroups(issues){
   group.rules[item.provenance?.rule||'unknown']=(group.rules[item.provenance?.rule||'unknown']||0)+1;
  }
  return [...groups.values()].map(group=>({...group,observedAt:adminHealthBoundsIso(group.observedAt),lastProgressAt:adminHealthBoundsIso(group.lastProgressAt),retryAt:adminHealthBoundsIso(group.retryAt)}));
-}
-// AIR-543 / ADR 0179: the owner-visible provenance of the weekly poster retry, from the same one-read projection the Monitor and the footer use. It reads one checkpoint
-// object and the Monitor's own markers, writes nothing and asks TMDB nothing. An unreadable fact is `unknown`, never healthy; any failure here never fails the health read.
-async function adminHealthCatalogPosters(env,nowMs){
- try{
-  if(typeof CatalogPosterWeekly==='undefined')return {state:'unknown',monitor:'degraded',detail:'module_unavailable'};
-  let markers={baselineAt:null,seenAt:null};
-  try{
-   const object=await env.BUCKET.get('monitor/state.json');
-   const doc=object?await object.json():null;
-   markers={baselineAt:typeof doc?.catalogPostersBaselineAt==='string'?doc.catalogPostersBaselineAt:null,seenAt:typeof doc?.catalogPostersSeenAt==='string'?doc.catalogPostersSeenAt:null};
-  }catch{}
-  const status=await CatalogPosterWeekly.readStatus(env,{markers,monitorOn:env.MONITOR==='on',nowMs});
-  return {state:status.state,monitor:status.monitor,critical:status.critical===true,detail:status.detail??null,nextExpectedAt:status.nextExpectedAt,freshnessAt:status.freshnessAt,checkpointStatus:status.checkpointStatus,lastOutcome:status.lastOutcome,summary:status.summary};
- }catch{return {state:'unknown',monitor:'degraded',detail:'read_failed'};}
 }
 async function adminHealthRoute(request,env,url){
  if(request.method!=='GET')return adminError('method_not_allowed',405);
@@ -152,9 +151,11 @@ async function adminHealthRoute(request,env,url){
  // AIR-598: the Discovery continuation comes from the shared bounded reader (`readDiscoveryQueue`: one consistent snapshot of the small Discovery records, D1 at its
  // authority, never the ledger), not from the R2 object, which is frozen once Discovery is D1-authoritative. It never throws; an unreadable source is unknown.
  const readDiscovery=async()=>{reads.push('discovery_records');const result=await readDiscoveryQueue(env);const body=result.evidence?.records?.continuation??null;return {present:!!body,body,queue:result.queue,source:result.evidence?.source??null};};
- const settled=await Promise.allSettled([read(ENRICHMENT_KEY+'view-index.json'),read(profileKey),read(predictionQueueKey),readDiscovery(),read(epgGenerationKey(run,'discovered-films.json'))]);
+ // AIR-816: the coverage never throws; an unreadable one is `complete:false` and becomes an unknown subsystem, not a failed page.
+ const readPosters=async()=>{reads.push('film_metadata');const {coverage,gaps}=await adminPosterCoverage(env);return {coverage,films:await adminHealthFilmPosters(env,snapshot.records.films.map(record=>record.storedId).filter(Boolean),gaps)};};
+ const settled=await Promise.allSettled([read(ENRICHMENT_KEY+'view-index.json'),read(profileKey),read(predictionQueueKey),readDiscovery(),readPosters()]);
  if(settled.some(item=>item.status==='rejected'))return adminError('storage_unavailable',503);
- const [viewIndex,profile,queue,continuation,catalog]=settled.map(item=>item.value);
+ const [viewIndex,profile,queue,continuation,posters]=settled.map(item=>item.value);
  const nowMs=Date.now(),now=adminHealthIso(nowMs);
  const programme=snapshot.programme.body,pointer=snapshot.pointer?.body||null;
  const index=adminHealthPresent(viewIndex),profileBody=adminHealthPresent(profile);
@@ -170,7 +171,7 @@ async function adminHealthRoute(request,env,url){
  const films=snapshot.records.films.map(record=>{
   const film=byStored.get(record.storedId)||{};
   const dimensions=freshness?adminHealthDimensions(record.storedId,film,index,freshness,canonical?record.storedId:undefined):{};
-  return {...record,programmeRunId:run,observedAt:now,...(Object.hasOwn(film,'poster')?{poster:typeof film.poster==='string'&&film.poster?film.poster:null}:{}),...dimensions};
+  return {...record,programmeRunId:run,observedAt:now,...(posters.films.get(record.storedId)||{}),...dimensions};
  });
  const d1=snapshot.pointer?.authority==='d1';
  const published={programmeRunId:run,phase:'published',publishedAt:typeof pointer?.publishedAt==='string'?pointer.publishedAt:(typeof programme?.updatedAt==='string'?programme.updatedAt:null),observedAt:now};
@@ -178,7 +179,7 @@ async function adminHealthRoute(request,env,url){
   now,pin:{programmeRunId:run},coverage:{films:'complete'},published,films,
   predictionQueue:adminHealthQueue(queue.present?queue.body:null,recordIdOf,now),
   discovery:adminHealthDiscovery(continuation.present?continuation.body:null,now,continuation.queue),
-  posters:adminHealthPosters(catalog.present?catalog.body:null,run,now),
+  posters:adminHealthPosters(posters.coverage,now),
  };
  const result=DataHealth.evaluateDataHealth(input);
  if(result.error)return adminError('health_unavailable',503);
@@ -188,9 +189,8 @@ async function adminHealthRoute(request,env,url){
  if(!freshness)for(const name of ['fingerprint','prediction'])subsystems[name]={...subsystems[name],evidence:index===null||profileBody===null?'object_missing':'not_supplied',status:'unknown',derived:'view_index'};
  const groups=adminHealthGroups(result.issues);
  const whole=result.issues.filter(item=>item.subject.kind!=='film'&&item.subject.kind!=='observation');
- const catalogPosters=await adminHealthCatalogPosters(env,nowMs);
  return json({
-  pin:adminEncodePin(snapshot.tuple),snapshot:snapshot.info,catalogPosters,
+  pin:adminEncodePin(snapshot.tuple),snapshot:snapshot.info,catalogPosters:posters.coverage,
   health:{schemaVersion:result.schemaVersion,now:result.now,clock:result.clock,published:result.published,scope:{programmeRunId:result.scope.programmeRunId,coverage:result.scope.coverage,sources:result.scope.sources,subjects:{films:result.scope.subjects.films.length,observations:result.scope.subjects.observations.length}},subsystems,counts:result.counts,thresholds:result.thresholds,groups,issues:whole},
   sources:{
    published:{key:d1?'published_epg_authority':EPG_GENERATION_KEY,evidence:'observed',observedAt:now},
@@ -199,7 +199,7 @@ async function adminHealthRoute(request,env,url){
    profile:{key:profileKey,evidence:profileBody?'observed':'object_missing',present:!!profileBody,version:profileBody?.version??null,observedAt:now},
    predictionQueue:{key:predictionQueueKey,evidence:queue.present?'observed':'object_missing',present:queue.present,refreshedAt:queue.present?queue.body?.refreshedAt??null:null,observedAt:now},
    discovery:{key:'discovery_records',source:continuation.source,evidence:continuation.present?'observed':'object_missing',present:continuation.present,queue:continuation.queue?{state:continuation.queue.state,reason:continuation.queue.reason}:null,observedAt:now},
-   posters:{key:epgGenerationKey(run,'discovered-films.json'),evidence:catalog.present?'observed':'object_missing',present:catalog.present,catalogRecords:input.posters?.catalogRecords??null,observedAt:now},
+   posters:{key:'film_metadata',evidence:posters.coverage?.complete?'observed':'unreadable',...(posters.coverage?.complete?{}:{reason:posters.coverage?.problems[0]??'module_unavailable'}),films:posters.coverage?.films??null,observedAt:now},
    observations:{evidence:'not_supplied',reason:ADMIN_HEALTH_UNBOUNDED.observations},
    letterboxd:{evidence:'not_supplied',reason:ADMIN_HEALTH_UNBOUNDED.letterboxd},
   },

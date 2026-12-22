@@ -40,6 +40,7 @@ for(const file of ['src/domain/film-person.js','src/domain/prediction-versions.j
 vm.runInContext(scoped('src/domain/film-search.js','FilmSearch')+'\n'+scopedImports('src/domain/admin-query.js','AdminQuery','const {normalizeFilmSearchText:fold}=FilmSearch;'),context);
 vm.runInContext(fs.readFileSync('src/admin/owner-reviews.js','utf8'),context);
 vm.runInContext(fs.readFileSync('src/admin/read.js','utf8'),context);
+vm.runInContext(fs.readFileSync('src/admin/posters.js','utf8'),context);
 vm.runInContext(scoped('src/domain/data-health.js','DataHealth'),context);
 vm.runInContext(source,context);
 vm.runInContext(fs.readFileSync('src/worker.js','utf8').replace('export default','globalThis.worker='),context);
@@ -50,23 +51,29 @@ const worker=context.worker,constant=name=>vm.runInContext(name,context);
 const resetCache=()=>vm.runInContext('ADMIN_SNAPSHOT_CACHE=null',context);
 
 const POINTER='epg/published-generation.json',G1='11111111-1111-4111-8111-111111111111',G2='22222222-2222-4222-8222-222222222222';
-const programmeKey=run=>'epg/generations/'+run+'/programme.json',catalogKey=run=>'epg/generations/'+run+'/discovered-films.json';
+const programmeKey=run=>'epg/generations/'+run+'/programme.json';
 const VIEW_INDEX=constant('ENRICHMENT_KEY')+'view-index.json',PROFILE=constant('profileKey'),QUEUE=constant('predictionQueueKey'),CONTINUATION=constant('CONTINUATION_KEY');
 const H=3600000,D=86400000,NOW=Date.now();
 const ago=ms=>new Date(NOW-ms).toISOString(),ahead=ms=>new Date(NOW+ms).toISOString();
 // AIR-598: the Discovery continuation is read through the shared Discovery reader (one snapshot of the small records; outside D1 authority the five small R2
 // objects below), named `discovery_records` in the answer, never the frozen R2 continuation alone.
 const DISCOVERY_STATUS='epg/discovery-status.json',WORKFLOW='epg/discovery-workflow.json',LEASE='epg/resolver-lease.json';
-const HEALTH_READS=[POINTER,programmeKey(G1),POINTER,'titles.json','people.json','admin/owner-reviews.json',VIEW_INDEX,PROFILE,QUEUE,'discovery_records',catalogKey(G1)];
+const HEALTH_READS=[POINTER,programmeKey(G1),POINTER,'titles.json','people.json','admin/owner-reviews.json',VIEW_INDEX,PROFILE,QUEUE,'discovery_records','film_metadata'];
 // AIR-558: the view index is still a named source of the answer but no R2 read: R2 gets are the same list without it.
-const HEALTH_KEYS=[POINTER,programmeKey(G1),POINTER,'titles.json','people.json','admin/owner-reviews.json',PROFILE,QUEUE,DISCOVERY_STATUS,CONTINUATION,WORKFLOW,LEASE,POINTER,catalogKey(G1)];
+const HEALTH_KEYS=[POINTER,programmeKey(G1),POINTER,'titles.json','people.json','admin/owner-reviews.json',PROFILE,QUEUE,DISCOVERY_STATUS,CONTINUATION,WORKFLOW,LEASE,POINTER];
+// AIR-816: the canonical poster coverage is D1 (`CanonicalPosterRead`, proven on the real schema by tests/canonical-poster-read.mjs). Here it is the seam: the coverage object and the posters of the programme's Letterboxd ids.
+const coverageOf=(over={})=>({contract:'canonical-poster-coverage/v1',complete:true,problems:[],films:10,withPoster:6,withoutPoster:4,awaitingCore:2,noPosterAtSource:1,unproved:1,reasons:{},sample:{awaitingCore:[{filmId:'film:q2',reason:'core_due'},{filmId:'film:z',reason:'core_due'}],noPosterAtSource:[{filmId:'film:n',reason:'typed_absence'}],unproved:[{filmId:'film:u',reason:'null_unproved'}]},...over});
+const unreadCoverage=problem=>({contract:'canonical-poster-coverage/v1',complete:false,problems:[problem],films:null,withPoster:null,withoutPoster:null,awaitingCore:null,noPosterAtSource:null,unproved:null,reasons:{awaitingCore:null,noPosterAtSource:null,unproved:null},sample:{awaitingCore:[],noPosterAtSource:[],unproved:[]}});
+let posterWorld=null;
+const defaultPosters=()=>({coverage:coverageOf(),gaps:new Map([['F-q2',{kind:'awaitingCore',reason:'core_due'}],['F-c4',{kind:'noPosterAtSource',reason:'typed_absence'}]]),films:new Map([['p00',{filmId:'F-p00',poster:'https://image.example/p00.jpg'}],['q2',{filmId:'F-q2',poster:null}],['c4',{filmId:'F-c4',poster:null}]])});
+context.CanonicalPosterRead={canonicalPosterCoverage:async()=>({coverage:posterWorld.coverage,gaps:posterWorld.gaps}),readLetterboxdPosters:async()=>{if(posterWorld.films instanceof Error)throw posterWorld.films;return posterWorld.films;}};
 const profile={version:1,profileHash:'p1'};
 const prediction=(extra={})=>({predictedRating:4.2,probability4Plus:.7,confidence:'high',matchSignals:['x'],mainRisk:'y',moodLabels:['мрачный'],tasteProfileVersion:1,tasteProfileHash:'p1',fingerprintHash:'f',fingerprintSchemaVersion:1,predictionPromptVersion:1,generatedAt:ago(2*D),...extra});
 const fingerprint={fingerprintHash:'f',plotMechanics:['investigation'],moodLabels:['мрачный'],execution:{payoff:'strong',pacing:'unknown'}};
 const current=(extra={})=>({prediction:prediction(extra),fingerprintHash:'f',impactFeatures:{fingerprintHash:'f',fingerprintSchemaVersion:1,fingerprintPromptVersion:1},fingerprint});
 function film(id,extra){return {id,title:'Film '+id,original:'Film '+id,titleRu:'Фильм '+id,titleStatus:'verified',genres:['Драма'],metadataAt:ago(D),synopsis:'s',peopleVersion:1,directors:[],actors:[],shows:[],...extra};}
 function seed(){
- records.clear();etags.clear();uploaded.clear();gets=[];puts=[];lists=0;fetches=[];streams.opened=0;streams.closed=0;resetCache();
+ records.clear();etags.clear();uploaded.clear();gets=[];puts=[];lists=0;fetches=[];streams.opened=0;streams.closed=0;resetCache();posterWorld=defaultPosters();
  const films=[
   film('p00',{tmdbId:'7000',poster:'https://image.example/p00.jpg'}),             // everything current
   film('p01',{tmdbId:'7001',poster:'https://image.example/p01.jpg'}),             // stale prediction, old profile hash
@@ -83,14 +90,13 @@ function seed(){
  records.set(PROFILE,profile);etags.set(PROFILE,'profile-1');
  records.set(QUEUE,{schemaVersion:3,programmeRunId:G1,hotPending:['q2'],coldPending:['b3','c4','d5'],pending:['q2'],retries:{c4:{attempts:2,retryAt:NOW+10*H,failedAt:ago(H),kind:'model'},d5:{attempts:1,retryAt:NOW+H,failedAt:ago(H),kind:'quota'}},lastCheckAt:ago(H),lastBatch:{finishedAt:ago(H),stage:'complete'},refreshedAt:ago(H)});etags.set(QUEUE,'queue-1');
  records.set(CONTINUATION,{stage:'paused',reason:'chunk_budget',at:ago(H),nextCatchUpAt:ahead(H),retryAt:null,remainingChunks:3,programmeRunId:G1,hopId:'hop-1'});etags.set(CONTINUATION,'cont-1');
- records.set(catalogKey(G1),{tmdb_1:{id:'tmdb_1',tmdbId:'1',canonicalIdentity:'tmdb:1',poster:null},tmdb_2:{id:'tmdb_2',tmdbId:'2',canonicalIdentity:'tmdb:2',poster:'https://image.example/2.jpg'},tmdb_3:{id:'tmdb_3',tmdbId:'3',canonicalIdentity:null,poster:null}});etags.set(catalogKey(G1),'cat-1');
  records.set('programme.json',{runId:'root',films:[]});
 }
 const call=async(path,init)=>{const response=await worker.fetch(new Request('https://iptv.example'+path,init),env,{waitUntil(){throw new Error('background work on a GET');}});assert.equal(streams.opened,streams.closed,'every opened body is consumed or cancelled after '+path);return {status:response.status,body:await response.json()};};
 const group=(body,predicate)=>body.health.groups.filter(predicate);
 const oneGroup=(body,predicate,label)=>{const found=group(body,predicate);assert.equal(found.length,1,label+': '+JSON.stringify(found.map(item=>item.key)));return found[0];};
 
-// 1. The bounded read: eleven object reads in a fixed order, no list, no write, no request, and the admin pin.
+// 1. The bounded read: a fixed order of object reads and the D1 poster coverage, no list, no write, no request, and the admin pin.
 seed();
 let r=await call('/api/admin/health');
 assert.equal(r.status,200,JSON.stringify(r.body).slice(0,400));
@@ -112,7 +118,7 @@ assert.deepEqual(r.body.sources.observations.evidence,'not_supplied');
 assert.match(r.body.sources.observations.reason,/resolution ledger/);
 assert.match(r.body.sources.letterboxd.reason,/list the bucket/);
 assert.equal(r.body.sources.viewIndex.entries,3);
-assert.equal(r.body.sources.posters.catalogRecords,3);
+assert.deepEqual([r.body.sources.posters.key,r.body.sources.posters.evidence,r.body.sources.posters.films],['film_metadata','observed',10]);
 
 // 2. Subsystems: observed ones carry their status, the two unbounded sources are unknown.
 assert.equal(health.subsystems.programme.status,'clear');
@@ -150,9 +156,9 @@ const fingerprintQueued=group(r.body,item=>item.subsystem==='fingerprint');
 assert.ok(fingerprintQueued.length>=1,'films without a fingerprint report under fingerprint');
 assert.equal(group(r.body,item=>item.sample.includes('film:p00')).length,0,'a fully current film has no issue');
 const posterFilm=oneGroup(r.body,item=>item.subsystem==='poster'&&item.reason==='poster_missing','film without poster');
-assert.deepEqual(posterFilm.sample,['film:q2']);assert.equal(posterFilm.action.code,'poster_hydration');assert.equal(posterFilm.action.eligible,true);
+assert.deepEqual(posterFilm.sample,['film:q2']);assert.deepEqual(posterFilm.action,{suggested:'wait',code:'metadata_refresh',eligible:false,reason:'already_queued'},'the enrichment owes it; a settled absence (c4) and a film without a proved owner (b3) are not issues');
 const posterCatalog=oneGroup(r.body,item=>item.subsystem==='poster'&&item.reason==='posters_missing','catalog posters');
-assert.equal(posterCatalog.affected,2);assert.equal(posterCatalog.subjectKind,'catalog');assert.equal(posterCatalog.action.eligible,true);
+assert.equal(posterCatalog.affected,3,'awaiting and unproved; the settled absence is not counted');assert.equal(posterCatalog.subjectKind,'catalog');assert.equal(posterCatalog.severity,'info');assert.equal(posterCatalog.action.code,'metadata_refresh');
 const discovery=oneGroup(r.body,item=>item.subsystem==='discovery','discovery gate');
 assert.equal(discovery.reason,'retry_waiting');assert.equal(discovery.severity,'info');assert.equal(discovery.affected,3);
 const queueWhole=group(r.body,item=>item.subsystem==='prediction_queue');
@@ -175,12 +181,9 @@ const queueMissing=oneGroup(r.body,item=>item.subsystem==='prediction_queue','qu
 assert.equal(queueMissing.reason,'evidence_object_missing');assert.equal(queueMissing.severity,'warning');
 const weakened=oneGroup(r.body,item=>item.subsystem==='prediction'&&item.reason==='work_pending','pending without a queue');
 assert.ok(weakened.missing.predictionQueue>=1);assert.equal(weakened.action.eligible,null);assert.equal(weakened.action.reason,'evidence_incomplete');
-seed();records.delete(CONTINUATION);records.delete(catalogKey(G1));
+seed();records.delete(CONTINUATION);
 r=await call('/api/admin/health');
 assert.equal(oneGroup(r.body,item=>item.subsystem==='discovery','discovery coverage').reason,'evidence_object_missing');
-assert.equal(r.body.sources.posters.present,false);
-assert.equal(group(r.body,item=>item.subsystem==='poster'&&item.reason==='posters_missing').length,0);
-assert.equal(r.body.health.subsystems.poster.status,'attention','the film without a poster still counts');
 
 // 5. Generations and clocks: a queue of another generation, a stale programme, a future publication time.
 seed();records.set(QUEUE,{...records.get(QUEUE),programmeRunId:G2});
@@ -217,7 +220,7 @@ seed();records.set(programmeKey(G1),{runId:G1,updatedAt:ago(5*H),watchlistCount:
 records.set(QUEUE,{schemaVersion:3,programmeRunId:G1,hotPending:[],coldPending:[],pending:[],retries:{},lastCheckAt:ago(H),lastBatch:{finishedAt:ago(H),stage:'noop'},refreshedAt:ago(H)});
 records.set(CONTINUATION,{stage:'complete',reason:null,at:ago(H),remainingChunks:0,programmeRunId:G1,hopId:'hop-9'});
 records.set(DISCOVERY_STATUS,{stage:'complete',programmeRunId:G1,hopId:'hop-9',finishedAt:ago(H),remaining:0,cheapRemaining:0,deferred:0,waitingRetry:0,error:null});
-records.set(catalogKey(G1),{tmdb_2:{id:'tmdb_2',tmdbId:'2',canonicalIdentity:'tmdb:2',poster:'https://image.example/2.jpg'}});
+posterWorld={coverage:coverageOf({films:7,withPoster:6,withoutPoster:1,awaitingCore:0,unproved:0}),gaps:new Map(),films:new Map()};
 r=await call('/api/admin/health');assert.equal(r.status,200);
 assert.deepEqual(r.body.health.groups.map(item=>item.reason),['evidence_not_supplied'],'only the unread archive remains, as unknown');
 assert.equal(r.body.health.subsystems.prediction_queue.status,'clear');
@@ -226,23 +229,27 @@ assert.equal(r.body.health.subsystems.poster.status,'clear');
 assert.equal(r.body.health.subsystems.identity.status,'clear_in_scope');
 assert.equal(r.body.health.subsystems.letterboxd_archive.status,'unknown');
 assert.deepEqual(puts,[]);assert.equal(lists,0);assert.deepEqual(fetches,[]);
-// 12. AIR-543 / ADR 0179: the `catalogPosters` section. Without the module it is unknown, never healthy. With it, the section is one more bounded read of the poster checkpoint and
-// one of the Monitor's markers after the eleven fixed reads; it writes nothing and asks nobody. Absent after it was seen is lost; a corrupt object is unknown/degraded.
+// 12. AIR-816: `catalogPosters` is the coverage as read. An unreadable one is unknown with its code, never zero and never clear; the per-film posters are then not observed. No R2 checkpoint,
+// negative index, catalogue copy or Monitor document is read, and the programme document's own poster copy decides nothing.
 seed();r=await call('/api/admin/health');
-assert.equal(r.body.catalogPosters.state,'unknown');assert.equal(r.body.catalogPosters.monitor,'degraded','a missing module is a fault, not a pass');
-vm.runInContext(scoped('src/catalog-poster-weekly.js','CatalogPosterWeekly'),context);
-const POSTER_CP='epg/catalog-poster-weekly.json',cp=(over={})=>({schemaVersion:1,runId:'catalog_posters-2026-11-15',weekStart:weekStartNow(),status:'completed',lastScheduledAt:new Date().toISOString(),lastAttemptAt:new Date().toISOString(),lastCompletedAt:new Date().toISOString(),cursor:null,nextRetryAt:null,retryAttempts:0,rateLimitStreak:0,deferredReported:false,summary:{hydrated:2,checked:5},outbox:[],...over});
-function weekStartNow(){const d=new Date();return new Date(Date.UTC(d.getUTCFullYear(),d.getUTCMonth(),d.getUTCDate()-d.getUTCDay())).toISOString();}
-seed();records.set(POSTER_CP,cp());
-r=await call('/api/admin/health');
-assert.deepEqual(gets,[...HEALTH_KEYS,'monitor/state.json',POSTER_CP],'two more bounded reads after the fixed ones');
-assert.deepEqual(r.body.reads,HEALTH_READS,'the tracked source list is unchanged');
-assert.deepEqual(puts,[]);assert.equal(lists,0);assert.deepEqual(fetches,[]);
-assert.equal(r.body.catalogPosters.state,'healthy_idle');assert.equal(r.body.catalogPosters.monitor,'healthy');assert.equal(r.body.catalogPosters.summary.hydrated,2);
-seed();records.set('monitor/state.json',{catalogPostersSeenAt:'2026-11-08T00:00:00.000Z',catalogPostersBaselineAt:'2026-11-01T00:00:00.000Z'});
-r=await call('/api/admin/health');assert.equal(r.body.catalogPosters.state,'lost','absent after it was seen');assert.equal(r.body.catalogPosters.monitor,'degraded');
-seed();records.set(POSTER_CP,{schemaVersion:1,status:'pending'});
-r=await call('/api/admin/health');assert.equal(r.body.catalogPosters.state,'unknown');assert.equal(r.body.catalogPosters.detail,'checkpoint_invalid','a corrupt checkpoint is unknown/degraded and is not repaired');
+assert.deepEqual(r.body.catalogPosters,JSON.parse(JSON.stringify(coverageOf())));
+assert.equal(gets.some(key=>/catalog-poster|discovered-films|monitor\/state/.test(key)),false);
+for(const [label,world,reason] of [['unreadable',{coverage:unreadCoverage('facts_unreadable'),gaps:null,films:new Map()},'facts_unreadable'],['closed marker',{coverage:unreadCoverage('film_person_not_open'),gaps:null,films:new Map()},'film_person_not_open']]){
+ seed();posterWorld=world;r=await call('/api/admin/health');
+ assert.equal(r.status,200,label);
+ assert.deepEqual([r.body.sources.posters.evidence,r.body.sources.posters.reason,r.body.sources.posters.films],['unreadable',reason,null],label);
+ assert.deepEqual([r.body.catalogPosters.films,r.body.catalogPosters.withPoster,r.body.catalogPosters.awaitingCore],[null,null,null],label);
+ assert.deepEqual(group(r.body,item=>item.subsystem==='poster').map(item=>item.reason),['progress_unknown'],label+': only the unknown summary, no invented film issue');
+}
+seed();posterWorld.films=new Error('d1');r=await call('/api/admin/health');
+assert.equal(r.status,200);assert.equal(group(r.body,item=>item.reason==='poster_missing').length,0,'a failed per-film read is not observed');assert.equal(oneGroup(r.body,item=>item.reason==='posters_missing','summary').affected,3);
+seed();posterWorld.coverage=coverageOf({unproved:25});r=await call('/api/admin/health');
+assert.deepEqual([oneGroup(r.body,item=>item.reason==='posters_missing','backlog').severity,oneGroup(r.body,item=>item.reason==='posters_missing','backlog').action.code],['warning','manual_review']);
+{
+ const module=context.CanonicalPosterRead;delete context.CanonicalPosterRead;
+ try{seed();r=await call('/api/admin/health');assert.equal(r.status,200);assert.equal(r.body.catalogPosters,null);assert.equal(r.body.sources.posters.reason,'module_unavailable');assert.equal(r.body.sources.posters.evidence,'unreadable');}
+ finally{context.CanonicalPosterRead=module;}
+}
 assert.deepEqual(puts,[]);
 // ADR 0183: with the D1 read source selected the raw index object is not read; the index body is the D1-derived one (stubbed with the same entries) and the displayed
 // version is the D1 token. The count of entries and the per-film dimensions come from that body. Any other selector value reads the raw object.

@@ -27,7 +27,7 @@ It never creates, merges or redirects a Film. It never writes or changes a claim
 | `admin/settings.js` | The authenticated control and readback routes ([admin API](../api/admin.md#catalog-enrichment-control-apiadminsettings)) |
 | `canonical-poster-verdict.js` | Pure poster verdict (AIR-961). Bundled for the AIR-816 live switch |
 | `canonical-typed-absence.js` | Re-derivation of current-anchor typed absence for poster consumers (AIR-816). Bundled; the drain and settle keep their own closures |
-| `canonical-poster-read.js` | SELECT-only poster fact readers and display mapping (AIR-816). Bundled; Finds, the Film page, programme and Watchlist paint at an open marker |
+| `canonical-poster-read.js` | SELECT-only poster fact readers, display mapping and the catalogue coverage (AIR-816). Bundled; Finds, the Film page, programme and Watchlist paint at an open marker, Admin and Monitor read the coverage |
 
 ## Anchors and sources
 
@@ -261,9 +261,10 @@ Person names are enriched inside this orchestrator, never by a separate Workflow
 - Display mapping returns the stored `https://` URL only for verdict `present`. There is no Letterboxd-cache, programme-copy or `discovery_admission` fallback.
 - Programme (`films` only, not `catalogFilms`, AIR-993), Watchlist and Finds reuse the AIR-937 title identity pass (`applySurfaceTitles` with an injected poster reader). The Film page reuses `catalogMetadataFromD1`'s resolved `film.id` and does not run a second claim proof. Unproven slots keep the stored poster.
 - Canonical per-part negatives are not represented yet. The reader does not open the R2 negatives index and does not map `retry_at` onto the legacy 90-day TTL. Default negative evidence is unavailable, so work stays non-actionable.
-- Readiness (`usableCoreField('poster')`: any non-blank string) and the consumers' display predicate (`https://`) are reported side by side and are not reconciled here.
+- Readiness (`usableCoreField('poster')`: any non-blank string, fixed by [ADR 0218](../../adr/0218-film-lifecycle-dimensions-revision.md)) and the display predicate (`https://`) are still two rules. The coverage applies the display predicate and shows a stored value it rejects as `unproved` / `value_not_displayable`, so such a Film is visible, not silently ready. Making readiness itself `https://`-only is an ADR 0218 amendment.
+- **Coverage** (`canonicalPosterCoverage`): every canonical Film in exactly one class, `withPoster`, `awaitingCore`, `noPosterAtSource` or `unproved`; any failed statement or a marker that is not open or moved makes every number unknown. Classes, reasons and answer: [admin reference](../api/admin.md#poster-coverage).
 
-Admin posters GET remains the writer-facing hydration queue. Monitor and the weekly checkpoint stay on `epg/catalog-poster-weekly.json`. Retiring those writers, deleting R2 objects, deciding TTL, canonical negatives and the ADR 0240 outbox disposition stay behind a separate owner GO. Evidence: [AIR-816 live poster switch](../../evidence/catalog-enrichment/air-816-d8a-live-poster-switch-2026-12-21.md).
+Admin posters GET, Admin health and the Monitor stream `catalog_posters` read that coverage and no R2 poster object. The weekly writer, the maintenance route, the R2 checkpoint and negative index, and the footer row and Events that report on them are unchanged. Retiring those writers, deleting R2 objects, deciding TTL, canonical negatives and the ADR 0240 outbox disposition stay behind a separate owner GO. Evidence: [AIR-816 live poster switch](../../evidence/catalog-enrichment/air-816-d8a-live-poster-switch-2026-12-21.md), [AIR-816 Admin and Monitor coverage](../../evidence/catalog-enrichment/air-816-d8a-admin-monitor-poster-coverage-2026-12-22.md).
 
 ## Person progress in the hourly Event (AIR-981 U4)
 
