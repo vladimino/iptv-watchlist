@@ -8,6 +8,7 @@ import {d1Standin} from './d1-standin.mjs';
 import * as P from '../src/domain/monitor-policy.js';
 import {dailyDue} from '../src/domain/orchestration-policy.js';
 import {readMonitorFacts} from '../src/catalog-enrichment-store.js';
+import {drain} from '../src/catalog-enrichment-drain.js';
 
 const MIN=60000,HOUR=3600000;
 const NOW=Date.parse('2026-11-26T12:00:00.000Z');
@@ -138,5 +139,53 @@ const base=(over={})=>({configured:true,control:{state:'active',generation:3},en
  // a live lease turns the same run into a healthy long step
  sql(file,`INSERT INTO projection_run (projection,lease_id,lease_until) VALUES ('catalog_enrichment','L','${new Date(NOW+4*MIN).toISOString()}')`);
  assert.ok(!keys(P.evaluateCatalogEnrichment(await readMonitorFacts(env,{now:NOW}),NOW)).includes('catalog_enrichment_run_abandoned'));
+}
+// ---- ADR 0211 Addendum 1: a total stop through the REAL drainer. Every retry lies in the future (nothing is due), and it still alerts ----
+{
+ const T0=Date.parse('2026-11-26T10:00:00.000Z'),EMPTY='4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945',T=new Date(T0).toISOString();
+ const world=ids=>{
+  const file=migrated();
+  sql(file,`UPDATE owner_review_authority SET mode='d1',generation=1 WHERE id=1;UPDATE film_person_baseline SET state='loading',reference='t' WHERE id=1;UPDATE film_person_baseline SET state='verified' WHERE id=1;
+   UPDATE film_person_authority SET mode='prepared',generation=1 WHERE id=1;UPDATE film_person_authority SET mode='d1',generation=2 WHERE id=1;
+   INSERT INTO canonical_receipt_watermark (id,marker_generation,entries,film_count,film_max_revision,person_count,person_max_revision,taken_at) VALUES (1,2,0,0,0,0,0,'${T}');INSERT INTO canonical_receipt_baseline_seal (id,film_digest,person_digest,sealed_at) VALUES (1,'${EMPTY}','${EMPTY}','${T}');`
+   +ids.map(id=>`INSERT INTO film (id,contract_version,canonical_identity,original_title,updated_at) VALUES ('film:tmdb:${id}',2,NULL,'K${id}','${T}');INSERT INTO film_external_id VALUES ('film:tmdb:${id}','tmdb','${id}',1,0,NULL);`).join('')
+   +`DELETE FROM enrichment_signal;INSERT INTO catalog_enrichment_control (id,state,generation,revision,updated_at,updated_by) VALUES (1,'inactive',0,1,'${T}','owner');UPDATE catalog_enrichment_control SET state='active',generation=1,revision=2;INSERT INTO catalog_enrichment_scope (scope,activated,enabled,revision,updated_at) VALUES ('rated',1,1,1,'${T}');`
+   +ids.map(id=>`INSERT INTO enrichment_signal (kind,subject,source,part,version,state,armed_at) VALUES ('admitted','tmdb:${id}','rated','',1,'pending','${T}');`).join(''));
+  return {file,env:{DB:d1Standin(file)}};
+ };
+ const res=(status,body='')=>({status,ok:status<300,headers:{get:()=>null},text:async()=>body,body:null});
+ const answer=(url,failing)=>{
+  url=String(url);const tmdb=url.startsWith('https://api.themoviedb.org/');const id=tmdb?Number(/movie\/(\d+)/.exec(url)[1]):null;
+  const status=failing(id);if(status)return res(status);
+  return res(200,JSON.stringify(tmdb?{id,release_date:'1999-03-30',runtime:100,overview:'s',poster_path:'/p.jpg',genres:[{id:18,name:'G'}],credits:{cast:[],crew:[{id:id*10,name:'D',job:'Director'}]},translations:{translations:[{iso_639_1:'ru',iso_3166_1:'RU',data:{title:'T',overview:''}}]},images:{posters:[]}}:{results:{bindings:[]}}));
+ };
+ let runs=0;
+ const hour=async(w,h,failing)=>{let k=0;const at=T0+h*HOUR;await drain(w.env,{runId:'mon-'+(runs++),clock:()=>new Date(at+(k++)).toISOString(),tools:{},fetchImpl:async url=>answer(url,failing)});};
+ const judge=async(w,h)=>P.evaluateCatalogEnrichment(await readMonitorFacts(w.env,{now:T0+h*HOUR+10*MIN}),T0+h*HOUR+10*MIN);
+ for(const status of [503,401]){
+  const w=world([100,101,102]);
+  for(let h=0;h<=72;h++){
+   await hour(w,h,()=>status);
+   if(h===2)assert.deepEqual(keys(await judge(w,h)),[],status+': not yet a day');
+   if([26,48,72].includes(h)){
+    const judged=await judge(w,h),facts=await readMonitorFacts(w.env,{now:T0+h*HOUR+10*MIN});
+    assert.deepEqual([facts.due.films,facts.progressAt,keys(judged),judged.state],[0,null,['catalog_enrichment_no_progress'],'degraded'],status+' at '+h+' h: nothing is due and it still alerts');
+   }
+  }
+  sql(w.file,"UPDATE catalog_enrichment_control SET state='paused',generation=generation+1,revision=revision+1");
+  assert.deepEqual(keys(await judge(w,72)),[],'paused is silent');
+ }
+ // one Film keeps failing while others commit: silent. Once the catalogue goes idle for a day it alerts, a stated limit of the rule.
+ const w=world([100,101,102]),one=id=>id===102?503:null;
+ const late=103;
+ sql(w.file,`INSERT INTO film (id,contract_version,canonical_identity,original_title,updated_at) VALUES ('film:tmdb:${late}',2,NULL,'late','${T}');INSERT INTO film_external_id VALUES ('film:tmdb:${late}','tmdb','${late}',1,0,NULL);DELETE FROM enrichment_signal WHERE subject='tmdb:${late}';`);
+ for(let h=0;h<=20;h++)await hour(w,h,one);
+ sql(w.file,`INSERT INTO enrichment_signal (kind,subject,source,part,version,state,armed_at) VALUES ('admitted','tmdb:${late}','rated','',1,'pending','${new Date(T0+21*HOUR).toISOString()}')`);
+ for(let h=21;h<=30;h++)await hour(w,h,one);
+ assert.deepEqual(keys(await judge(w,30)),[],'another Film committed within the window: one failing Film is silent');
+ for(let h=31;h<=50;h++)await hour(w,h,one);
+ assert.deepEqual(keys(await judge(w,50)),['catalog_enrichment_no_progress'],'an idle catalogue with a stubborn item alerts after a day without a commit');
+ sql(w.file,`UPDATE catalog_enrichment_tick SET counts_json=json_set(counts_json,'$.units',1) WHERE tick_id=(SELECT tick_id FROM catalog_enrichment_tick ORDER BY started_at DESC LIMIT 1)`);
+ assert.deepEqual(keys(await judge(w,50)),[],'any commit inside the window silences it');
 }
 console.log('catalog enrichment monitor: ok');
