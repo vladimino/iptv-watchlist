@@ -24,6 +24,8 @@
 //    record or is a redirect source is never its own result (an index lag, counted).
 //  - FAIL CLOSED, TYPED STATES. Person schema absent/invalid, a held marker, a legacy authority mode (when the caller requires canonical, as Admin does) or a failing statement are typed 503 `unavailable` with a
 //    reason; an unbuilt term index answers 503 `{state:'unavailable', reason:'person_search_index_unbuilt'}` for a name or browse query and still answers id/key/roleId queries. There is NO programme fallback.
+//  - CONSUMERS. The user catalog (src/person-catalog-reader.js, ADR 0271) uses this same search with a few in-code options of `deps` (never request input): `accept(ctx, ids)` keeps only the candidates that pass its
+//    filters, INSIDE the traversal and the work bound; `namedOnly` stops the alphabetical walk before the unnamed Persons; `scope` joins the query digest, so a cursor belongs to one filter set. Admin passes none.
 import {normalizeFilmSearchText,parseFilmSearchQuery,filmSearchNameTier,filmSearchBestMatch,FILM_SEARCH_SUBSTRING_MIN} from './domain/film-search.js';
 import {personSearchNames,PERSON_SEARCH_SOURCE,PERSON_SEARCH_MAX_NAME_LENGTH,truncateName} from './domain/person-search-names.js';
 import {database,many} from './film-person-authority.js';
@@ -120,8 +122,8 @@ function fnv(text){
 }
 const b64=text=>{const bytes=new TextEncoder().encode(text);let binary='';for(const byte of bytes)binary+=String.fromCharCode(byte);return btoa(binary).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');};
 const unb64=text=>{const padded=text.replace(/-/g,'+').replace(/_/g,'/');const binary=atob(padded+'==='.slice((padded.length+3)%4));return new TextDecoder().decode(Uint8Array.from(binary,char=>char.charCodeAt(0)));};
-export function personQueryDigest(request){
- return fnv(JSON.stringify([request.mode,request.tokens.join(' '),request.translation.ids.map(entry=>entry.input),request.sort,request.direction]));
+export function personQueryDigest(request,scope=null){
+ return fnv(JSON.stringify([request.mode,request.tokens.join(' '),request.translation.ids.map(entry=>entry.input),request.sort,request.direction,...(scope===null?[]:[scope])]));
 }
 export function encodePersonSearchCursor(payload){
  const json=JSON.stringify(payload);
@@ -131,15 +133,18 @@ const SHAPES={
  'relevance:0':['s','n'],'relevance:1':['s','s','n'],'relevance:2:gram':['s','n'],'relevance:2:token':['s','s','n'],
  'alphabetical:0':['s','s'],'alphabetical:1':['s'],
 };
-export function decodePersonSearchCursor(cursor){
- let payload;
+// The envelope alone (encoding and checksum); the caller checks the payload it expects.
+export function openPersonSearchCursor(cursor){
  try{
   const at=cursor.lastIndexOf('.');
   if(at<1)throw new Error('shape');
   const json=unb64(cursor.slice(0,at));
   if(fnv(json)!==cursor.slice(at+1))throw new Error('checksum');
-  payload=JSON.parse(json);
+  return JSON.parse(json);
  }catch{throw bad('invalid_cursor','malformed');}
+}
+export function decodePersonSearchCursor(cursor){
+ const payload=openPersonSearchCursor(cursor);
  const keys=['v','s','d','ph','k','dr','qd','g'];
  const ok=payload&&typeof payload==='object'&&!Array.isArray(payload)&&Object.keys(payload).length===keys.length&&keys.every(key=>Object.hasOwn(payload,key))
   &&payload.v===1&&(payload.s==='relevance'||payload.s==='alphabetical')&&(payload.d==='asc'||payload.d==='desc')
@@ -167,7 +172,7 @@ function sessionOf(env,deps){
 const placeholders=list=>list.map(()=>'?').join(',');
 const chunks=(list,size=CHUNK)=>{const out=[];for(let i=0;i<list.length;i+=size)out.push(list.slice(i,i+size));return out;};
 
-function context(env,request,deps){
+export function personSearchContext(env,request,deps={}){
  const options=deps.options||{};
  const stats={statements:0,roundTrips:0,rowsRead:0,driverRows:0,probeStatements:0,hydrationStatements:0,selectivityStatements:0,schemaStatements:0,identityResolved:0};
  return {env,request,deps,db:sessionOf(env,deps),stats,now:deps.now||(()=>Date.now()),
@@ -176,7 +181,7 @@ function context(env,request,deps){
   spent:0,plan:null,driver:null,selectivity:null,indexLag:0,fullNames:new Map()};
 }
 // One round trip for a list of read statements ({sql, params}); a failing statement fails the request closed.
-async function reads(ctx,statements,bucket){
+export async function personSearchReads(ctx,statements,bucket){
  if(!statements.length)return [];
  let results;
  try{
@@ -193,12 +198,12 @@ async function reads(ctx,statements,bucket){
   return result.results;
  });
 }
-const read=async(ctx,statement,bucket)=>(await reads(ctx,[statement],bucket))[0];
+const read=async(ctx,statement,bucket)=>(await personSearchReads(ctx,[statement],bucket))[0];
 // A seam statement with a `row` mapper: the rows come back as {pos, personId, ...}.
 const readRows=async(ctx,statement,bucket='probeStatements')=>(await read(ctx,statement,bucket)).map(statement.row);
 
 // Typed refusal of the whole search (the readiness of the derived index): `unbuilt` is NOT a fault, it is the state the owner sees until the activation gate.
-async function indexVerdict(ctx){
+export async function personSearchIndexVerdict(ctx){
  try{
   const result=await ctx.db.prepare(READY_SQL).bind().all();
   ctx.stats.roundTrips+=1;ctx.stats.statements+=1;ctx.stats.schemaStatements+=1;
@@ -228,7 +233,7 @@ async function textDriver(ctx){
  }
  const candidates=grams.slice(0,SELECTIVITY_TRIGRAMS);
  const cap=ctx.setMax+1;
- const counts=await reads(ctx,candidates.map(term=>PersonSearchIndex.gramCount(term,cap)),'selectivityStatements');
+ const counts=await personSearchReads(ctx,candidates.map(term=>PersonSearchIndex.gramCount(term,cap)),'selectivityStatements');
  const measured=candidates.map((term,i)=>({term,count:Number(counts[i][0]?.n)||0}));
  // A gram with no rows is not evidence of an empty answer: it can lie past the 120-character cut of a long name, where no gram row exists. The driver is the most selective gram that HAS rows;
  // only when none has, the first gram (the one a match that starts before the cut always indexes).
@@ -267,7 +272,7 @@ async function probe(ctx,personIds,{names=false,sort=false}={}){
   if(names){statements.push(PersonSearchIndex.namesOf(group));kinds.push('names');}
   if(sort){statements.push(PersonSearchIndex.sortOf(group));kinds.push('sort');}
   if(!statements.length)continue;
-  const results=await reads(ctx,statements,'probeStatements');
+  const results=await personSearchReads(ctx,statements,'probeStatements');
   results.forEach((rows,i)=>{
    for(const row of rows){
     if(kinds[i]==='names'){if(!out.names.has(row.person_id))out.names.set(row.person_id,[]);out.names.get(row.person_id).push({nameId:Number(row.name_id),text:row.term,mask:Number(row.src_mask)});}
@@ -285,7 +290,7 @@ async function verifyCapped(ctx,namesByPerson){
  if(!capped.length)return;
  const missing=capped.filter(id=>!ctx.fullNames.has(id));
  if(missing.length){
-  const cards=await hydrate(ctx,missing);
+  const cards=await hydratePersonCards(ctx,missing);
   for(const id of missing)ctx.fullNames.set(id,cards.get(id)?.full||[]);
  }
  for(const id of capped){
@@ -344,6 +349,14 @@ async function decideAlphabetical(ctx,rows){
  });
 }
 
+// The consumer's filter over decided candidates (`deps.accept`): a refused candidate is a row of the traversal like any other that does not match.
+async function accepted(ctx,list){
+ const ids=ctx.deps.accept?[...new Set(list.filter(Boolean).map(item=>item.personId))]:[];
+ if(!ids.length)return list;
+ const kept=await ctx.deps.accept(ctx,ids);
+ return list.map(item=>item&&kept.has(item.personId)?item:null);
+}
+
 // ---- the keyset walk -----------------------------------------------------------------------------------------------------------------
 async function firstRowExists(ctx,spec,from){
  for(let ph=from;ph<spec.phases;ph++)if((await spec.fetch(ctx,ph,null,1)).length)return ph;
@@ -358,7 +371,7 @@ async function walk(ctx,spec){
   const rows=await spec.fetch(ctx,ph,pos,room+1);
   const more=rows.length>room;
   const slice=more?rows.slice(0,room):rows;
-  const decisions=slice.length?await spec.decide(ctx,ph,slice):[];
+  const decisions=slice.length?await accepted(ctx,await spec.decide(ctx,ph,slice)):[];
   let stopped=false;
   for(let i=0;i<slice.length;i++){
    ctx.spent+=1;ctx.stats.driverRows+=1;
@@ -407,8 +420,9 @@ const alphaOrder=(a,b,desc)=>{
  if(!a.unnamed){const diff=cmp(a.sortKey,b.sortKey);if(diff)return sign*diff;}
  return sign*cmp(a.personId,b.personId);
 };
-async function setPlan(ctx,source){
- const request=ctx.request,desc=request.direction==='desc';
+// Every Person that matches the text query and passes the consumer's filter, unordered; null when the set is over the bound.
+async function completeSet(ctx,source){
+ const request=ctx.request;
  const rows=await read(ctx,source.statement,'probeStatements');
  ctx.stats.driverRows+=rows.length;
  if(rows.length>ctx.setMax)return null;
@@ -425,6 +439,18 @@ async function setPlan(ctx,source){
   if(!best)continue;
   survivors.push({personId:id,tier:best.tier,name:names[best.nameIndex],unnamed:sort.unnamed,sortKey:sort.sortKey});
  }
+ return {candidates:rows.length,survivors:(await accepted(ctx,survivors)).filter(Boolean)};
+}
+// The complete set of a text query for a consumer that orders it itself (the count sorts of the user catalog), or null when the query is too broad for the set bound.
+export async function personSearchCompleteSet(ctx){
+ const source=await setSource(ctx);
+ return source?(await completeSet(ctx,source))?.survivors??null:null;
+}
+async function setPlan(ctx,source){
+ const request=ctx.request,desc=request.direction==='desc';
+ const set=await completeSet(ctx,source);
+ if(!set)return null;
+ const survivors=set.survivors;
  survivors.sort((a,b)=>alphaOrder(a,b,desc));
  let start=0;
  const cursor=ctx.cursor;
@@ -437,7 +463,7 @@ async function setPlan(ctx,source){
  const emitted=page.map(item=>({personId:item.personId,tier:item.tier,name:item.name,position:item.unnamed?{ph:1,k:[item.personId]}:{ph:0,k:[item.sortKey,item.personId]}}));
  const last=emitted[emitted.length-1];
  const more=start+page.length<survivors.length;
- return {emitted,next:more&&last?last.position:null,workBound:false,candidates:rows.length};
+ return {emitted,next:more&&last?last.position:null,workBound:false,candidates:set.candidates};
 }
 
 // ---- typed id and key verdicts (no term index) -------------------------------------------------------------------------------------------
@@ -504,12 +530,12 @@ const group=(rows,key='person_id')=>{const out=new Map();for(const row of rows){
 const adminPath=personId=>'/api/admin/person-id/'+encodeURIComponent(personId);
 
 // The cards of up to 50 Persons: current authority names (S7 hierarchy), roles, liveness, the sort row's `partial` flag. A Person that holds no record or is a redirect source is NOT a result.
-async function hydrate(ctx,personIds){
+export async function hydratePersonCards(ctx,personIds){
  const ids=[...new Set(personIds)];
  const cards=new Map();
  if(!ids.length)return cards;
  const json=JSON.stringify(ids);
- const [live,dimension,sources,aliases,sorts]=await reads(ctx,[
+ const [live,dimension,sources,aliases,sorts]=await personSearchReads(ctx,[
   {sql:LIVE_AND_ROLES,params:[json]},{sql:FACT_DIMENSION,params:[json]},{sql:FACT_SOURCE,params:[json]},{sql:NAME_ALIASES,params:[json]},
   // The sort rows (the `partial` flag) exist only with the derived index; an id lookup answered while the index is unbuilt has `indexed: null`.
   ...(ctx.indexOpen?[PersonSearchIndex.sortOf(ids)]:[]),
@@ -554,7 +580,7 @@ function cardItem(ctx,card,found){
 }
 
 // ---- search ---------------------------------------------------------------------------------------------------------------------------
-async function personGate(ctx){
+export async function personSearchGate(ctx){
  let gate;
  try{gate=ctx.deps.gate?await ctx.deps.gate():await readPersonGate(ctx.env);}catch(error){throw unavailable(personFaultReason(error));}
  if(ctx.deps.requireCanonical&&gate.authority.mode!=='canonical')throw unavailable('person_authority_legacy');
@@ -563,16 +589,16 @@ async function personGate(ctx){
 
 export async function searchPersons(env,input,deps={}){
  const request=input&&Object.hasOwn(input,'mode')&&Object.hasOwn(input,'translation')?input:parsePersonSearchRequest(input);
- const ctx=context(env,request,deps);
+ const ctx=personSearchContext(env,request,deps);
  const started=ctx.now();
- const digest=personQueryDigest(request);
+ const digest=personQueryDigest(request,deps.scope??null);
  let cursor=null;
  if(request.cursor!==null){
   cursor=decodePersonSearchCursor(request.cursor);
   if(cursor.qd!==digest||cursor.s!==(request.sort==='relevance'?'relevance':'alphabetical')||cursor.d!==request.direction)throw bad('cursor_mismatch','query_digest');
  }
  ctx.cursor=cursor;
- const authority=await personGate(ctx);
+ const authority=await personSearchGate(ctx);
  if(cursor&&cursor.g!==authority.generation)throw new PersonSearchError(409,'stale_cursor','authority_moved');
  const base={contract:PERSON_SEARCH_CONTRACT,total:'unknown',capabilities:{sorts:PERSON_SEARCH_SORTS},authority};
  // Id, key and roleId verdicts first: they need no term index.
@@ -580,7 +606,7 @@ export async function searchPersons(env,input,deps={}){
  let traversal={emitted:[],next:null,workBound:false};
  let plan='none';
  if(request.mode!=='identity'){
-  const ready=await indexVerdict(ctx);
+  const ready=await personSearchIndexVerdict(ctx);
   ctx.indexOpen=ready.state==='open';
   if(ready.state!=='open')return {http:503,body:{contract:PERSON_SEARCH_CONTRACT,state:'unavailable',reason:ready.reason,detail:ready.detail,unaffected:PERSON_SEARCH_UNAFFECTED,authority,items:[],work:finish(ctx,started,{plan:'unbuilt'})}};
   if(request.sort==='relevance'){plan='relevance';traversal=await walk(ctx,RELEVANCE_SPEC);}
@@ -588,11 +614,11 @@ export async function searchPersons(env,input,deps={}){
    const source=await setSource(ctx);
    let done=null;
    if(source){done=await setPlan(ctx,source);if(done){plan='set:'+source.kind;traversal=done;}}
-   if(!done){plan='walk';traversal=await walk(ctx,ALPHA_SPEC);}
+   if(!done){plan='walk';traversal=await walk(ctx,deps.namedOnly?{...ALPHA_SPEC,phases:1}:ALPHA_SPEC);}
   }
  }
  const wanted=[...identity.filter(item=>item.personId).map(item=>item.personId),...traversal.emitted.map(item=>item.personId)];
- const cards=await hydrate(ctx,wanted);
+ const cards=await hydratePersonCards(ctx,wanted);
  const items=[];
  for(const entry of identity){
   if(!entry.personId){items.push(entry);continue;}
@@ -605,7 +631,7 @@ export async function searchPersons(env,input,deps={}){
   if(!card){ctx.indexLag+=1;continue;}
   items.push(cardItem(ctx,card,found));
  }
- const again=await personGate(ctx);
+ const again=await personSearchGate(ctx);
  if(again.generation!==authority.generation)throw unavailable('person_generation_moved');
  const body={...base,items};
  if(traversal.next){
