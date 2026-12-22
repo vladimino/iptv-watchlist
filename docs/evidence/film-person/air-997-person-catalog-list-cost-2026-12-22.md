@@ -40,6 +40,8 @@ A browse or count request runs 23 or 24 statements in 19 round trips; a text que
 
 ## The programme filter does not answer at production size
 
+> Superseded on 22 December 2026 by the [one-batch window read](air-997-programme-window-one-batch-2026-12-22.md): the filter answers at this size. The text below records the state before it.
+
 `programme=1` takes its Films from `readAvailabilityWindow`, whose default budget is 40 statements and 5,000 rows, with at most 16 Films resolved per capture. Offline, with one show per Film and the real reader:
 
 | Films in the window | Answer of `programme=1` |

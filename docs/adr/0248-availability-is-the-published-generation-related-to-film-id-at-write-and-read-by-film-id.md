@@ -145,7 +145,7 @@ Decomposition into cards E1 to E6 after acceptance; AIR-697, AIR-743, AIR-649 an
 
 - The set-wise capture lives in the resolver module (`identitySetSpecs`, `identityOfSet` in `src/film-aggregate-resolver.js`) and reuses its snapshot parsing and evaluation. It is not a second identity contract.
 - The driver has no row cap per Film and returns no revalidation token. Its one cap is 40,000 rows in any statement; above it the read is typed `unavailable`, not a `partial` prefix.
-- Beside the coverage of each Film (decision 7) the window answers for the whole set: complete only when the pinned run completed its Discovery replay, no window row is unattached or refused, no row of the run is reference-less, and no Film of the window is `incomplete` under decision 7.
+- Beside the coverage of each Film (decision 7) the window answers for the whole set: complete only when the pinned run completed its Discovery replay, no window row is unattached or refused, and no row of the run is reference-less.
 
 **What does not change.** The by-film read and its caps, guards, fence and token; which rows count (decision 6); the coverage vocabulary; the order, missing phase, negation and cursor rules of decision 10; the gate of decision 12.
 

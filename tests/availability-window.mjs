@@ -111,14 +111,15 @@ const statesOf=films=>Object.fromEntries(films.filter(film=>film.availability.st
  assert.deepEqual([out.status,out.reasons,out.films.some(item=>item.partial)],['partial',['unbound_rows'],false],'an unattached row of an unknown Film');
  for(const ref of [{tmdb:'101'},{lid:'AAA1'}]){
   w=base();w.show(null,NOW-90*H,NOW-89*H,ref);out=await w.close().read();
-  assert.deepEqual([out.status,out.reasons,film(out,'film:a').reasons,film(out,'film:b').reasons],['partial',['unbound_rows'],['unbound_rows'],[]],'the probe of decision 7 covers the whole run');
+  assert.deepEqual([out.status,out.reasons,film(out,'film:a').reasons,film(out,'film:b').reasons],['ok',[],['unbound_rows'],[]],'the probe of decision 7 covers the whole run and marks the Film; it is no window row, so the set stays complete');
  }
  w=base();w.show(null,NOW-90*H,NOW-89*H,{tmdb:'999'});out=await w.close().read();
  assert.equal(out.status,'ok','an unattached row outside the window that names no shown Film says nothing about the programme');
 
- // the alias and ancestor caps of the by-film read, at the cap and past it
+ // The alias and ancestor caps of the by-film read, at the cap and past it. The Film answers like the by-film read; the set is a different question. Past the ancestor cap window rows are refused, so the set is incomplete.
+ // An alias overflow withholds no window row: the by-film read is `partial` there and the set is still complete, as it is for an unattached row outside the window
  const same=async(world,id)=>{const strict=(await readAvailabilityByFilm({DB:d1Standin(world.file)},[id],{nowMs:NOW})).films[0],got=film(out,id);assert.deepEqual([got.reasons,got.availability.state],[strict.reasons,strict.availability.state],id);return [out.status,out.reasons,got.availability.state];};
- for(const [count,want] of [[7,['ok',[],'available']],[11,['partial',['alias_overflow'],'available']]]){
+ for(const [count,want] of [[7,['ok',[],'available']],[11,['ok',[],'available']]]){
   w=base();for(let i=0;i<count;i++)w.film('film:a',[lid('X'+i)]);out=await w.close().read();assert.deepEqual(await same(w,'film:a'),want,count+1+' aliases');
  }
  for(const [count,want] of [[15,['ok',[],'soon']],[16,['partial',['identity_fanout'],'unavailable']],[20,['partial',['identity_fanout'],'unavailable']]]){
@@ -192,7 +193,7 @@ const statesOf=films=>Object.fromEntries(films.filter(film=>film.availability.st
 // ---- 5. Differential: random identity worlds, against readAvailabilityByFilm for every Film a row could mean ----
 {
  let seed=20261222;const rnd=n=>{seed=(Math.imul(seed,1103515245)+12345)>>>0;return Math.floor(seed/4294967296*n);},pick=list=>list[rnd(list.length)];
- const verdicts=new Set(),hops=new Set(),perFilm=new Set(),shared=reason=>['alias_overflow','identity_fanout','unbound_rows'].includes(reason);let positives=0;
+ const verdicts=new Set(),hops=new Set(),perFilm=new Set(),filmOnly=new Set(),shared=reason=>['alias_overflow','identity_fanout','unbound_rows'].includes(reason);let positives=0;
  for(let round=0;round<3;round++){
   const w=world(),ids=[];
   for(let c=0;c<100;c++){
@@ -237,11 +238,15 @@ const statesOf=films=>Object.fromEntries(films.filter(film=>film.availability.st
   assert.deepEqual(Object.keys(got).sort(),Object.keys(want).sort(),'round '+round+': the same Films');
   for(const [id,availability] of Object.entries(want))assert.deepEqual([got[id].state,got[id].appearsAt,got[id].archiveUntil],[availability.state,availability.appearsAt,availability.archiveUntil],'round '+round+' '+id);
   for(const film of out.films){assert.deepEqual(film.reasons.filter(shared).sort(),[...caps.get(film.filmId)].sort(),'round '+round+' reasons of '+film.filmId);film.reasons.forEach(reason=>perFilm.add(reason));}
+  // The known differences: these per-Film reasons of the by-film read withhold no window row. They are recorded here and are not part of the state of the set.
+  for(const film of out.films)for(const reason of film.reasons)if(!out.reasons.includes(reason))filmOnly.add(reason);
+  assert.ok(out.reasons.every(reason=>['replay_not_complete','reference_less_run','unbound_rows','stale_binding','identity_fanout'].includes(reason)),'round '+round+' '+out.reasons);
   positives+=Object.keys(want).length;
  }
  assert.ok(positives>150,'too few Films in the programme: '+positives);
  for(const reason of ['competing_owner','unsettled_claim','redirect_cycle','identity_fanout'])assert.ok(verdicts.has(reason),reason+' was not generated: '+[...verdicts]);
  for(const reason of ['alias_overflow','identity_fanout','unbound_rows'])assert.ok(perFilm.has(reason),reason+' was not generated');
+ assert.deepEqual([...filmOnly],['alias_overflow'],'reasons of a Film that are not reasons of the set');
  assert.deepEqual([...hops].sort(),[0,1,2],'direct, one-hop and longer redirects');
 }
 

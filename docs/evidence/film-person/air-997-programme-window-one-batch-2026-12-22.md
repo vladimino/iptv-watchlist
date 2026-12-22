@@ -43,7 +43,20 @@ The committed test `tests/availability-window.mjs` repeats the comparison on sma
 
 No row is written. The binds are two instants and the row cap. The Worker-side evaluation of 6,453 verdicts takes about 125 ms (median of 25 runs), and 200 ms on the first run of a process.
 
-The design prototype of this reader, with two fewer statements and a lighter evaluation, was also measured inside the draft Person routes on the healthy world: the list with the programme filter took 0.97 to 1.31 s and a filmography 0.82 s. These routes are not in this change. They have to be measured again with the shipped reader.
+### Person routes with this reader
+
+The delivered route code (`src/person-catalog-reader.js`, `src/person-page-route.js`) over the same two worlds, median wall time of 3 requests, first page:
+
+| Request with `programme=1` | Healthy | Mixed | Statements / round trips |
+| --- | ---: | ---: | ---: |
+| List, by name | 1,255 ms | 1,227 ms | 35 / 22 |
+| List, by Film count | 1,057 ms | 1,102 ms | 34 / 22 |
+| List, watched, by watched count | 1,114 ms | 1,129 ms | 34 / 22 |
+| List, watched, Watchlist, both roles | 1,238 ms | 1,326 ms | 35 / 22 |
+| List with a text | 850 ms | 839 ms | 41 / 29 |
+| Filmography of the largest Person | 891 ms | 860 ms | 46 / 34 and 47 / 35 |
+
+The totals (33,935 and 33,581 Persons) and the complete filmography walks (697 and 685 Films) equal the control. Rows read are 280,000 to 646,000 for each request. Both worlds answer `incomplete`: they have no replay mark, and the healthy one also has one Film (10 rows) whose rows name a TMDB id that the owner retired, which the by-Film reader refuses too. With the mark added and those 10 rows removed the healthy world answers `complete` with the same totals. The list with the filter is above 1 s even without network time.
 
 ## Rejected alternatives
 
@@ -53,7 +66,7 @@ The design prototype of this reader, with two fewer statements and a lighter eva
 
 ## Limits
 
-- Production latency, memory and CPU are not measured. The measured list time is already close to the 1 s p95 threshold, and D1 in production adds network time to each of the 3 round trips.
+- Production latency, memory and CPU are not measured. The measured list time is already above the 1 s p95 threshold, and D1 in production adds network time to each of the 3 round trips.
 - The memory figures are from Node, not from a Worker: about 3 MB of answers and about 33 MB of heap before collection.
 - The size is one recorded generation. The row cap of 40,000 leaves about 2.8 times that window; the next largest statement returned about 10,000 synthetic rows, and production claim volume in the window was not read.
 - Five of the ten generations checked in the AIR-852 report were only partly attached. On such a run the state is `incomplete` and the list is short, by design.

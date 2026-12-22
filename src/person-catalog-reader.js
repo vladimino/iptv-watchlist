@@ -6,7 +6,7 @@
 //    request; a counter whose authority cannot be read is null.
 //  - ORDER. `name` walks the sort index; `films` and `watched` order the WHOLE filtered set by the computed count, then name, then id. With a text query a count order needs the complete candidate set of the shared
 //    reader (its set bound); a broader query is the typed 422 `sort_unavailable`.
-//  - PROGRAMME, known limitation: the window reader behind this filter does not fit its statement budget at the size of the production window, so there the filter answers 503, never a list (docs/reference/api/catalog.md).
+//  - PROGRAMME: the whole window is read once, as one D1 batch. An `incomplete` set still filters (its Films are true members) and the answer says so; an unavailable one is 503, never a list (docs/reference/api/catalog.md).
 //  - POPULATION. Persons the index marks `unnamed` never appear. An id query, which reads no index, applies the same rule to the current names (`isNamed`, the rule of the index builder).
 //  - WORK. A Watchlist or programme filter drives the statement from the credits of its Films. Every other list reads each candidate Person's own credits, at most one pass over the credit index.
 import {normalizeFilmSearchText} from './domain/film-search.js';

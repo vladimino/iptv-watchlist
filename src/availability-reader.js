@@ -1,5 +1,6 @@
-// AIR-849 / ADR 0248 decisions 6 to 10 (E1c): the coherent by-film availability reader, the window-driver contract and the whole-window read (`readAvailabilityWindow`, which has its own header below; the next paragraphs describe the by-film read). DORMANT: no route calls it, no consumer reads it,
-// and the legacy readers (the FilmAggregate storage-id bridge, the Worker TMDB map) are unchanged. It only reads D1: no write, no repair, no R2, no network.
+// AIR-849 / ADR 0248 decisions 6 to 10 (E1c): the coherent by-film availability reader, the window-driver contract and the whole-window read (`readAvailabilityWindow`, which has its own header below; the next paragraphs describe the by-film read). Consumers: the Person catalog, through `src/person-film-facts.js`: the by-film read for the marks of a page, the window read for the programme filter.
+// Every other surface still uses the legacy bridges
+// (the FilmAggregate storage-id bridge, the Worker TMDB map). It only reads D1: no write, no repair, no R2, no network.
 //
 // One read is: (1) the inert-schema probe and the published-EPG marker (one statement each), (2) the shared identity resolver's verdicts for the requested Films
 // (`resolveFilmIdentityBatch` with the pair veto, the one identity contract of decision 3, with its captured read-sets and digests), (3) ONE snapshot statement returning
@@ -325,9 +326,9 @@ export function negateAvailability(films,filmIds){
 //
 // `status:'ok'` (complete) means that a Film outside `films`, or in it with the `unavailable` state, is proven to be outside the programme. It needs a run that completed its Discovery replay (ADR 0267), no row of the
 // run without a source reference, and every window row attached and accepted. Anything else is `partial`, with the typed `reasons` of the set: the known states stay true, the rest is not proven.
-//   replay_not_complete, reference_less_run, unbound_rows (an unattached window row, or an unattached row anywhere in the run that names a survivor's accepted claim, decision 7), stale_binding (a refused row, decision 6),
-//   alias_overflow and identity_fanout (the by-film read's alias and ancestor caps, applied to each survivor; a survivor over the ancestor caps has none of its rows accepted)
-// A survivor that one of these reasons names is `incomplete` itself; a refused stored Film is listed in `incompleteFilms`. Above `rowMax` rows in any statement the read is `unavailable` (`window_truncated`): never a cut list.
+//   replay_not_complete, reference_less_run, unbound_rows (an unattached window row), stale_binding (a refused window row, decision 6), identity_fanout (window rows refused because their survivor is over the by-film ancestor caps)
+// The coverage of one Film stays the by-film coverage of decision 7: it is also `incomplete` for an unattached row anywhere in the run that names its accepted claim (`unbound_rows`) and past the alias cap (`alias_overflow`). These
+// two withhold no window row, so they do not change the status of the set; a refused stored Film is listed in `incompleteFilms`. Above `rowMax` rows in any statement the read is `unavailable` (`window_truncated`): never a cut list.
 const WINDOW_ROWS='FROM published_epg_show s WHERE s.programme_run_id='+PINNED_RUN+' AND s.start_ms>=? AND s.start_ms<?';
 const WINDOW_STORED='SELECT DISTINCT s.canonical_film_id '+WINDOW_ROWS+' AND s.canonical_film_id IS NOT NULL';
 const WINDOW_HEAD_SQL=MARKER_SQL+','
@@ -336,7 +337,6 @@ const WINDOW_HEAD_SQL=MARKER_SQL+','
 const WINDOW_RUNTIME={columns:',m.runtime AS runtime',join:' LEFT JOIN film_metadata m ON m.film_id=f.id'};
 // The accepted keys of every unattached row of the run, each branch covered by its partial index of decision 9.
 const RUN_UNATTACHED_SQL=['lid','tmdb'].map(name=>"SELECT '"+(name==='lid'?'letterboxd_lid':'tmdb_movie')+"' AS scheme,source_"+name+' AS value FROM published_epg_show WHERE programme_run_id='+PINNED_RUN+' AND canonical_film_id IS NULL AND source_'+name+' IS NOT NULL').join(' UNION ')+' LIMIT ?';
-const WINDOW_REASONS=['replay_not_complete','reference_less_run','unbound_rows','stale_binding','alias_overflow','identity_fanout'];
 // The ancestor caps of the by-film read: more Films than IDENTITY_MAX_FILMS behind one survivor (itself included), or an ancestor past IDENTITY_MAX_REDIRECT_HOPS.
 function ancestorsOverflow(filmId,sources){
  let level=[filmId],count=1;
@@ -402,12 +402,12 @@ export async function readAvailabilityWindow(env,{nowMs,asOfMs,rowMax=AVAILABILI
  // A refused stored Film whose redirect chain reaches a returned survivor, and an unattached row of the run that names an accepted claim of one, make that survivor incomplete too.
  for(const stored of refused.keys())for(let id=targets.get(stored),hop=0;id!==undefined&&hop<=IDENTITY_MAX_REDIRECT_HOPS;id=targets.get(id),hop++)groups.get(id)?.reasons.add('stale_binding');
  for(const row of runUnattached)groups.get(owners.get(row.scheme+':'+row.value))?.reasons.add('unbound_rows');
- const found=new Set([...groups.values()].flatMap(group=>[...group.reasons]));
- if(!head.replayed)found.add('replay_not_complete');
- if(head.referenceLess)found.add('reference_less_run');
- if(unattached)found.add('unbound_rows');
- if(refused.size)found.add('stale_binding');
- const reasons=WINDOW_REASONS.filter(reason=>found.has(reason));
+ const reasons=[],some=reason=>[...groups.values()].some(group=>group.reasons.has(reason));
+ if(!head.replayed)reasons.push('replay_not_complete');
+ if(head.referenceLess)reasons.push('reference_less_run');
+ if(unattached)reasons.push('unbound_rows');
+ if(refused.size||some('stale_binding'))reasons.push('stale_binding');
+ if(some('identity_fanout'))reasons.push('identity_fanout');
  const read=[...groups].map(([filmId,group])=>{
   if(head.referenceLess)group.reasons.add('reference_less_run');
   const runtimeMinutes=runtimes.get(filmId)??null,partial=group.reasons.size>0;

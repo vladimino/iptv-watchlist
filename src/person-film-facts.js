@@ -74,8 +74,8 @@ function programmeOf(read,incompleteReason){
  }
  return read.status==='ok'?programme('complete',null,marks):programme('incomplete',incompleteReason(read),marks);
 }
-// The first typed reason of a partial read: the truncated window first, then an unresolved stored Film, then a Film's own reason.
-const partialReason=read=>read.caps?.globalTruncated?'window_truncated':read.incompleteFilms?.[0]?.reasons?.[0]||(read.films||[]).find(film=>film.partial||film.coverage==='incomplete')?.reasons?.[0]||'availability_partial';
+// The first typed reason of a partial read: of the whole window its own, of the by-film read its request cap or a Film's.
+const partialReason=read=>read.reasons?.[0]||(read.caps?.globalTruncated?'window_truncated':(read.films||[]).find(film=>film.partial||film.coverage==='incomplete')?.reasons?.[0]||'availability_partial');
 export async function readProgrammeSet(env,{nowMs,read=readAvailabilityWindow,...options}={}){
  try{return programmeOf(await read(env,{...options,nowMs}),partialReason);}
  catch{return programme('unavailable','availability_unavailable');}
