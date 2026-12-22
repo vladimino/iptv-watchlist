@@ -102,7 +102,7 @@ async function crossCheck(w,label){
  w.film('film:nodoc',[tmdb('102'),lid('NoDoc1')]);w.member('NoDoc1',null);
  w.film('film:wide',[tmdb('103')]);
  w.film('film:admitted',[tmdb('104')]);w.admission('tmdb_104','104');
- w.film('film:new',[tmdb('105')]);w.film('film:old');w.redirect('film:old','film:new');
+ w.film('film:new',[tmdb('105')]);w.film('film:old');w.film('film:older');w.redirect('film:old','film:new');w.redirect('film:older','film:old');
  w.film('film:gone',[tmdb('106')]);w.retire('film:gone','106');
  w.film('film:conflict',[tmdb('107'),lid('Conf1')]);w.film('film:rival',[lid('Conf1',0,0)]);
  w.film('film:veto',[tmdb('108'),lid('Veto1')]);w.member('Veto1','108');w.evidence('film:veto','Veto1','108','refutes');
@@ -116,6 +116,7 @@ async function crossCheck(w,label){
  w.show('tmdb_103',{canon:'film:wide',tmdb:'103'});
  w.show('tmdb_104',{canon:'film:admitted',tmdb:'104'});
  w.show('tmdb_105',{canon:'film:old',tmdb:'105'});
+ w.show('tmdb_105',{canon:'film:older',tmdb:'105'});
  w.show('tmdb_106',{canon:'film:gone',tmdb:'106'});
  w.show('tmdb_107',{canon:'film:conflict',tmdb:'107'});
  w.show('Veto1',{canon:'film:veto',lid:'Veto1',tmdb:'108'});
@@ -137,13 +138,13 @@ async function crossCheck(w,label){
  assert.deepEqual(by('tmdb_111'),['unattached','reference_absent']);
  assert.deepEqual(by('tmdb_112'),['reference_less','reference_less']);
  assert.deepEqual(by('Many8'),['stale','reference_not_authorized']);
- assert.equal(rows.find(row=>row.f==='tmdb_105').ns,'film:new','the row counts for the survivor of its stored Film');
+ assert.deepEqual(rows.filter(row=>row.f==='tmdb_105').map(row=>row.ns),['film:new','film:new'],'a row counts for the survivor of its stored Film, over one hop and over two');
  assert.deepEqual([rows.find(row=>row.f==='tmdb_103').wide,rows.find(row=>row.f==='tmdb_104').wide],[1,0]);
  const report=await Parity.runParity(w.query,RUN,{page:4});
  assert.deepEqual(report.invalid,['reference_less_rows'],'one reference-less row and the report does not count');
  assert.equal(Object.values(report.classes).reduce((a,b)=>a+b,0),report.total);
- assert.deepEqual(report.paths.aggregate,{same:6,new:0,withheld:3,other_film:1,none:5});
- assert.deepEqual(report.paths.document,{same:5,new:2,withheld:3,other_film:0,none:5});
+ assert.deepEqual(report.paths.aggregate,{same:7,new:0,withheld:3,other_film:1,none:5});
+ assert.deepEqual(report.paths.document,{same:6,new:2,withheld:3,other_film:0,none:5});
  assert.deepEqual(report.regressions.map(line=>[line.path,line.outcome,line.reason]),[['aggregate','other_film',null],['aggregate','withheld','awaiting_binder'],['document','withheld','awaiting_binder']]);
  assert.equal(report.vetoed,1);
 }

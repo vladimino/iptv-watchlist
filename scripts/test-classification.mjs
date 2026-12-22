@@ -1298,6 +1298,10 @@ export const FILES={
  "availability-reader.mjs": {
   "suite": "core"
  },
+ "availability-parity.mjs": {
+  "suite": "core",
+  "note": "AIR-852. The one-purpose E4 parity tool against the resolver, binder and reader on the migrated schema. Deleted with the tool by the bridge retirement (AIR-858)."
+ },
  "migration-0088-catalog-enrichment-episode.mjs": {
   "suite": "core",
   "note": "AIR-738. Numbered 0088 inert Catalog Enrichment episode schema: staged carrier equality, refusals, inert apply, closed constraints, open-once, sealed and keep triggers, owed index SEARCH. Assignment is not an apply GO."
