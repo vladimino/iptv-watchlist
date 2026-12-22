@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict';
 import {spawnSync} from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import vm from 'node:vm';
 import * as L from '../src/prediction-legacy-holder-loader.js';
@@ -107,6 +108,10 @@ async function fixtureCycle(world, {allowWrite = false} = {}) {
   assert.deepEqual(P.journalLimitsOf(P.parseArgs(['--commit', '--target', 'iptv', '--confirm', 'shadow-write', '--binding-digest', 'a'.repeat(64)])), {pageLimit: 50, maxPages: 20});
   assert.deepEqual(P.journalLimitsOf(P.parseArgs(['--commit', '--page-limit', '10'])), {pageLimit: 50, maxPages: 20});
   assert.deepEqual(P.journalLimitsOf(P.parseArgs(['--review', '--page-limit', '10', '--max-pages', '3'])), {pageLimit: 10, maxPages: 3});
+  assert.equal(P.parseArgs(['--commit', '--operation-file', 'review.json']).operationFile, 'review.json');
+  assert.equal(P.operationFrom({digest: 'a'.repeat(64), token: {digest: 'b'.repeat(64)}, manifestDigest: 'c'.repeat(64)}).manifestDigest, 'c'.repeat(64));
+  assert.equal(P.operationFrom({result: {review: {operation: {digest: 'd'.repeat(64), token: {}, manifestDigest: 'e'.repeat(64)}}}}).digest, 'd'.repeat(64));
+  assert.equal(P.operationFrom(null), null);
 }
 
 {
@@ -284,9 +289,9 @@ function productionWorld() {
     args: P.parseArgs(['--commit', '--target', 'iptv', '--confirm', 'shadow-write', '--binding-digest', reviewed.result.review.operation.digest]),
     db: world.db,
     readObject: world.readObject,
-    mapping: holderOnly,
+    operation: reviewed.result.review.operation,
   });
-  // holderOnly is review-only. The write compose remints live and does not echo that snapshot (a truthy mapping disables the pin).
+  // --commit does not remint an inner review. The write compose remints live mapping and does not echo a review snapshot.
   assert.notEqual(commit.result?.problem, 'retry_mapping_unresolved', JSON.stringify({problem: commit.result?.problem, wrote: commit.wrote, phase: commit.result?.phase}));
   assert.notEqual(commit.problem, 'retry_mapping_unresolved');
 }
@@ -361,18 +366,17 @@ function productionWorld() {
     },
     batch: (...a) => { writeRequests++; return world.db.batch(...a); },
   };
-  const mapping = await P.loadCycleMapping(world.db);
   const commit = await P.runProduction({
     args: P.parseArgs(['--commit', '--target', 'iptv', '--confirm', 'shadow-write', '--binding-digest', reviewed.result.review.operation.digest]),
     db: reviewDb,
     createWriteDb: () => { reviewRequestsAtWrite = reviewCount.n; return writeDb; },
     readObject: world.readObject,
-    mapping,
+    operation: reviewed.result.review.operation,
   });
-  assert.equal(reviewKeys.length, 0, 'inner review compose received mapping and did not remint holder keys');
-  assert.ok(writeKeys.length > 0, 'writable composeCycle did not receive composed.mapping; it reminted live');
+  assert.equal(reviewKeys.length, 0, 'commit does not remint an inner review of holder keys');
+  assert.ok(writeKeys.length > 0, 'writable composeCycle reminted live mapping');
   assert.ok(writeRequests > 0);
-  assert.ok(reviewRequestsAtWrite > 0, 'inner review used the first handle before the write env was created');
+  assert.ok(reviewRequestsAtWrite > 0, 'schema check used the first handle before the write env was created');
   assert.equal(typeof commit.result, 'object');
   console.log('PROOF write compose did not receive composed.mapping: reviewHolderKeys=' + reviewKeys.length + ' writeHolderKeys=' + writeKeys.length + ' writeRequests=' + writeRequests + ' reviewRequestsAtWrite=' + reviewRequestsAtWrite);
   const source = fs.readFileSync('scripts/prediction-shadow-operator-production.mjs', 'utf8');
@@ -380,6 +384,57 @@ function productionWorld() {
   assert.match(source, /createCorpusHttpEnv/);
   assert.match(source, /composeCycle\(\{db: writeDb, readObject, allowWrite: true, journalLimits: limits\}\)/);
   assert.doesNotMatch(source, /composeCycle\(\{db: writeDb[\s\S]{0,80}mapping\}/);
+}
+
+{
+  const world = productionWorld();
+  const reviewArgs = P.parseArgs(['--review', '--target', 'iptv', '--confirm', 'review']);
+  const reviewed = await P.runProduction({args: reviewArgs, db: world.db, readObject: world.readObject});
+  assert.equal(reviewed.result.review && reviewed.result.review.ok, true, JSON.stringify({problem: reviewed.result.problem, dry: reviewed.result.dry}));
+  const operation = reviewed.result.review.operation;
+  const goDigest = operation.digest;
+  const missing = await P.runProduction({
+    args: P.parseArgs(['--commit', '--target', 'iptv', '--confirm', 'shadow-write', '--binding-digest', goDigest]),
+    db: world.db,
+    readObject: world.readObject,
+  });
+  assert.equal(missing.problem, 'operation_required');
+  assert.equal(missing.wrote, false);
+  sql(world.file, 'UPDATE prediction_domain_authority SET generation=generation+1 WHERE id=1');
+  const reminted = await P.runProduction({args: reviewArgs, db: world.db, readObject: world.readObject});
+  const remintedDigest = reminted.result.review && reminted.result.review.ok ? reminted.result.review.operation.digest : null;
+  assert.ok(remintedDigest, JSON.stringify({problem: reminted.result?.problem, dry: reminted.result?.dry, review: reminted.result?.review && reminted.result.review.ok}));
+  assert.notEqual(remintedDigest, goDigest, 'a fresh remint mints a different digest after counters move');
+  const mismatch = await P.runProduction({
+    args: P.parseArgs(['--commit', '--target', 'iptv', '--confirm', 'shadow-write', '--binding-digest', 'b'.repeat(64)]),
+    db: world.db,
+    readObject: world.readObject,
+    operation,
+  });
+  assert.equal(mismatch.problem, 'binding_mismatch');
+  assert.equal(mismatch.wrote, false);
+  assert.equal(mismatch.expected, 'b'.repeat(64));
+  assert.equal(mismatch.observed, goDigest, 'observed is the reviewed GO pin, not a reminted digest');
+  assert.notEqual(mismatch.observed, remintedDigest);
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'air-926-op-'));
+  const file = path.join(dir, 'review.json');
+  fs.writeFileSync(file, JSON.stringify(reviewed));
+  const fromFile = await P.runProduction({
+    args: P.parseArgs(['--commit', '--target', 'iptv', '--confirm', 'shadow-write', '--binding-digest', 'b'.repeat(64), '--operation-file', file]),
+    db: world.db,
+    readObject: world.readObject,
+  });
+  assert.equal(fromFile.problem, 'binding_mismatch');
+  assert.equal(fromFile.observed, goDigest);
+  const matched = await P.runProduction({
+    args: P.parseArgs(['--commit', '--target', 'iptv', '--confirm', 'shadow-write', '--binding-digest', goDigest, '--token-digest', operation.token.digest]),
+    db: world.db,
+    readObject: world.readObject,
+    operation,
+  });
+  assert.notEqual(matched.problem, 'binding_mismatch', JSON.stringify({problem: matched.problem, result: matched.result && {phase: matched.result.phase, problem: matched.result.problem}}));
+  console.log('PROOF --commit pin check stdout: ' + JSON.stringify({kind: mismatch.kind, wrote: mismatch.wrote, problem: mismatch.problem, expected: mismatch.expected, observed: mismatch.observed}));
+  console.log('PROOF --commit does not remint operation digest before pin check: go=' + goDigest + ' remint=' + remintedDigest + ' mismatch.observed=' + mismatch.observed + ' matched.problem=' + (matched.problem || null));
 }
 
 console.log('prediction-shadow-operator-production: ok');
