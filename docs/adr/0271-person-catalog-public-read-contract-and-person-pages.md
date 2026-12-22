@@ -11,34 +11,39 @@
 
 ## Context
 
+The Product Owner decided on 22 December 2026 (decision 9); the record as a whole stays Proposed until accepted.
+
 Canonical Persons (ADR 0236) are visible only as names on a film card, where a click filters the programme. ADR 0270 gives Admin a search and detail over the shared reader but explicitly excludes a public page. The owner needs a catalog of every admitted Person and a permanent page per Person. Nothing here says what runs in production.
 
 ## Decision
 
 ### 1. Population, routes and navigation
 
-- The catalog holds **every admitted Person**: the ADR 0270 searchable collection (at least one member record, not a redirect source). Films, programme membership and a portrait are not conditions.
+- The catalog and its search hold **every admitted Person with a usable name**: the ADR 0270 searchable collection (at least one member record, not a redirect source) without the Persons the index marks `unnamed` (no preferred and no original name). Unnamed Persons are **hidden**: no card, no search result (also not by identifier) and no share of any `total`. Films, programme membership and a portrait are not conditions. Admin search (ADR 0270) is unchanged. P2 must show that `unnamed` and the reader's display-name rule agree.
 - Routes: `/people` (catalog) and `/person/<personId>` (role-neutral page). The main navigation gets «Персоналии». All routes stay behind the existing Access protection.
 - Catalog state is in the URL: `q`, `role`, `watched=1`, `watchlist=1`, `programme=1`, `sort`, `dir`. Detail state: `role`, `status`, `watchlist=1`, `programme=1`, `order`. Filter changes use `replaceState`; opening a Person or a Film uses `pushState`. Back restores the loaded pages and scroll from memory; a reload or deep link loads the first page of the same URL state. Cursors are never in the URL.
 - A retired Person id resolves through `person_redirect`: the API answers `redirected` with the survivor, the document answers a temporary redirect (`302`, because an exact merge undo may restore the id) and the client replaces the URL. `absent` is a `404` document; `unavailable` is a `200` shell that says so. Unknown is never absence.
+- A direct link or redirect to an unnamed Person still answers `found` and shows its page under the heading «Имя неизвестно» with the portrait placeholder, counters and filmography: the Person exists, so it is not reported absent. No catalog, search or credit link leads there.
 - Film to Person: every named, confirmed credit on a film card and on the Film page links to the Person page. The programme filter by person remains as a **separate** control next to the name («Фильтр», accessible name «Показать фильмы программы с …»), with the existing filter URL, presets and return target. A name is never used to guess an identity: a credit without a canonical Person id is plain text.
 
 ### 2. Catalog
 
 - **Search** is the ADR 0270 search (same index, reader, matching and relevance/alphabetical orders). No second index, no scan fallback. Unbuilt index is a typed `503` «поиск недоступен»; name browse depends on the same index.
-- **Filters.** `role`: `actor`, `director`, `both` (has at least one actor **and** one director credit, in any films). Presence filters `watched`, `watchlist`, `programme` each mean "at least one film of this Person, in **any** role, has the fact"; different filters may be satisfied by different films. All groups combine with AND, and the role filter is independent of presence.
-- **Sorts.** `name` (default without `q`; А-Я or reverse), `films`, `watched` (both descending by default, ties by name then id). `relevance` is the default with `q`. People without a usable name are last in every name order and shown as «Имя неизвестно».
-- **Counters** on a card: films (distinct canonical films, all roles) and watched films (watched known true or a rating known). Counters describe the Person and do not change with filters.
-- **Order of operations:** filters and sort are applied to the whole matching set **before** `LIMIT` (default 25, maximum 50). Keyset cursor bound to the query, filter and sort digest; a live keyset, not a snapshot: after a data change an item may move, so the client de-duplicates by Person id. A cursor of another query or a changed membership is a typed `stale_cursor` and restarts the list.
-- **Total.** An exact total is returned with the first page of a non-text query. A text query has no total.
+- **Filters.** `role`: `actor`, `director`, `both` (has at least one actor **and** one director credit, in any films). Presence filters `watched`, `watchlist`, `programme` each mean "at least one film of this Person, in **any** role, has the fact"; different filters may be satisfied by different films. All groups combine with AND, and the role filter is independent: it never narrows which credits the presence filters or counters read.
+- **Watched.** A film is watched when its watched fact is `true` **or** it has a stored rating (ADR 0246 §5 `consumed`, presentation only: a rating still never produces a `watched = true` fact). An explicit `false` with a rating therefore counts as watched, and the film page shows both facts. A missing fact is never shown or counted as "unwatched".
+- **Sorts.** `name` (default without `q`; А-Я or reverse), `films`, `watched` (both descending by default, ties by name then id; `watched` includes Persons with zero). `relevance` is the default with `q`.
+- **Counters** on a card: films (distinct canonical films, all roles) and watched films (as defined above). Counters describe the Person and do not change with filters. Under ADR 0246 coverage, `partial` or `conflict` films count only when a stored fact already proves them watched (a conflicting value never reaches the fact), so the watched counter is then a lower bound, labelled «по имеющимся отметкам»; when the personal authority cannot be read it is `null`.
+- **Order of operations:** filters and sort are applied to the whole matching set **before** `LIMIT` (default 25, maximum 50). The keyset cursor is bound to the query, filter and sort digest and to the Person authority generation, with the errors of `person-search/1`: `400 invalid_cursor` (malformed), `400 cursor_mismatch` (another query, filter or sort), `409 stale_cursor` (the authority generation moved); the last restarts the list. It is a live keyset, not a snapshot: after a data change an item may move, so the client de-duplicates by Person id.
+- **Text search with filters** keeps the reader's work bound (`workBound` raw driver rows per request): filters drop candidates inside the traversal, so a page may be short or empty and still carry `next`. The UI continues from `next` and says nothing was found only when `next` is absent. Browse without `q` returns full pages.
+- **Total.** An exact total of the named, matching Persons is returned with the first page of a non-text query. A text query has no total.
 - **Count sort with `q`** works only over a complete candidate set within the reader's set bound; a broader query answers a typed `sort_unavailable` (reason `query_too_broad`) and the UI offers the name order. It never sorts a partial set.
 
 ### 3. Person detail and filmography
 
 - Header: Russian-first name, original name, roles, portrait with attribution when the license requires it, counters. No biography, dates, favourites or external filmography.
-- Filmography is **complete and reverse**: one row per canonical Film with all of the Person's roles; years new to old by default, reversible; films without a year are last in both directions under «Год неизвестен». Filters `role`, `status` (watched or not watched), `watchlist`, `programme`, combined with AND before `LIMIT`; pagination reaches every film, with no hidden cap. "Not watched" includes only films known not to be watched; unknown is neither.
-- Row: canonical title, year, poster, roles, watched mark, actual rating, prediction shown separately through the existing prediction reader and its freshness rule, Watchlist mark, «В текущей программе» mark, link to the Film page. Shows are listed only on the Film page.
-- **Current programme** means on air, upcoming, or still available in the archive, by the same lifecycle as Film pages (`filmAvailability` over the pinned published generation).
+- Filmography is **complete and reverse**: one row per canonical Film with all of the Person's roles; years new to old by default, reversible; films without a year are last in both directions under «Год неизвестен». Filters `role`, `status` (`watched`, or `unmarked`: «без отметки о просмотре», every film not watched in the sense of decision 2, including unknown, partial and conflict coverage), `watchlist`, `programme`, combined with AND before `LIMIT`; pagination reaches every film, with no hidden cap. Its cursor keeps the existing filmography errors (`person_cursor_invalid`, and `person_cursor_stale` when the Person's membership changed).
+- Row: canonical title, year, poster, roles, watched mark (with a coverage note when coverage is not `complete`), actual rating, prediction shown separately through the existing prediction reader and its freshness rule, Watchlist mark, «Архив» or «Скоро» mark, link to the Film page. Shows are listed only on the Film page.
+- **Current programme** is exactly the «Все показы» set of [programme filters](../reference/domain/programme-filters.md): films in ADR 0114 state `available` («Архив») or `soon` («Скоро»), over all channels. The state comes only from `filmAvailability` (`src/domain/film-availability.js`), including its effective-end rule; no SQL copy of it. For the filter to apply before `LIMIT`, the Worker first reads the whole pinned window through the existing `readAvailabilityWindow` (`src/availability-reader.js`), takes the films in those two states, and drives the person query or filmography with that id set.
 
 ### 4. Portrait card
 
@@ -46,11 +51,11 @@ One shared component for the catalog, the detail header and the Film page People
 
 ### 5. Film page People block
 
-Separate blocks for director and actors, each with one of: `loading`, `ready`, `partial` (named people shown, «Ещё N без имени» when some are unnamed, or a note when the list is incomplete), `empty` («Актёры пока неизвестны», «Режиссёр пока неизвестен»), `unavailable` («Сведения о людях недоступны»). A blank name is never rendered: no bare commas, empty cards, empty links or `undefined`. The first 10 actors are shown, with «Показать всех (N)». The empty-credit defect (`creditLinks` in `public/app.js` joins blank names) is fixed in P5.
+Separate blocks for director and actors, each with one of: `loading`, `ready`, `partial`, `empty` («Актёры пока неизвестны», «Режиссёр пока неизвестен»), `unavailable` («Сведения о людях недоступны»). **All** actors are shown: no ten-item cap and no «Показать всех». The only bound is the existing canonical read of 200 credits per role (`CAST_CAP`). `partial` means: «Ещё N без имени» when credits within that read lack a name; «Показаны не все участники», with no number, when the read reports `creditsPartial`; and «Список может быть неполным» when the cast is a stored (non-canonical) one, which may already have been cut upstream. A blank name is never rendered: no bare commas, empty cards, empty links or `undefined`. The bare-commas defect is fixed in P5 (AIR-1000). `creditLinks` in `public/app.js` joins whatever names it receives, while the canonical projection (`projectCastRows`) already drops empty ones; the producer of the blank names is not traced, and AIR-1000 starts by tracing it.
 
 ### 6. Unknown semantics
 
-A count that cannot be read is `null` («нет данных»), never `0`; a known zero is `0`. A presence filter or count sort whose authority cannot be read is a typed refusal of **that** request, never an empty list. When programme coverage is incomplete, the programme filter and mark say «программа: данные неполные»; absence of a mark is not proof of absence.
+A count that cannot be read is `null` («нет данных»), never `0`; a known zero is `0`. A presence filter or count sort whose authority cannot be read is a typed refusal of **that** request, never an empty list. When programme coverage is incomplete (including a truncated window), the programme filter and mark say «программа: данные неполные»; absence of a mark is not proof of absence.
 
 ### 7. Read and API composition
 
@@ -59,12 +64,12 @@ A count that cannot be read is `null` («нет данных»), never `0`; a kn
 | `GET /api/catalog/persons` | Catalog page: items, counters, portrait, `next`, `total`, typed states |
 | `GET /api/catalog/person/<id>` | Verdict (`found`, `redirected`, `absent`, `unavailable`, `invalid`), header, counters |
 | `GET /api/catalog/person/<id>/filmography` | One filtered, year-ordered page of hydrated rows |
-| Film detail read | The People block gets bounded bulk Person summaries (at most 100 ids per call) inside the existing Film read; no request per person |
+| Film detail read | The People block gets bulk Person summaries for every credit it serves (at most 400, the two role caps), read in internal chunks of 100 inside the existing Film read; no request per person |
 
 - All reads are GET/HEAD with no writes (ADR 0107), join the `tests/get-write-audit.mjs` corpus, and make no provider call.
-- One reader per fact: Person search and S7 reader (extended with the year order and the filters, not copied), canonical Film titles, personal facts, prediction facade, Watchlist authority, published EPG by-film reader.
-- **Bounds.** No request reads more than: one pass over the credit index for a count sort or one pass over the credits of the films in each presence filter; per returned Person only its own credits; a Person detail reads only that Person's credits; no scan of Film or programme documents. The catalog uses the set of the most selective presence filter as its driver.
-- **No new persisted counter, projection, table, index or migration.** Counters and filters are computed. The [offline feasibility measurement](../evidence/film-person/air-1001-person-catalog-query-feasibility-2026-12-22.md) puts the worst measured request (film-count sort over all 116.6k credit rows) at about 405k rows read. A persisted count may be proposed only with live evidence that a catalog read exceeds 1 s at p95, as an amendment of this record with an owner for its consistency.
+- One reader per fact: Person search and S7 reader (extended with the year order and the filters, not copied), canonical Film titles, personal facts, prediction facade, Watchlist authority, the availability window and by-film readers.
+- **Bounds.** Credit work is bounded by one pass over the credit index for a count sort, or one pass over the credits of the films in each presence filter, plus the sort index for the total. For each returned or candidate Person, counters and role or presence probes read only that Person's credits; a Person detail reads only that Person's credits; no scan of Film or programme documents. The programme set is bounded by the availability reader's caps (5 000 show rows, 50 per film, its statement budget).
+- **No new persisted counter, projection, table, index or migration.** Counters and filters are computed. In the [offline feasibility measurement](../evidence/film-person/air-1001-person-catalog-query-feasibility-2026-12-22.md) the costliest measured first page (watched-count sort plus total) reads about 488k rows, and a filtered one stays below that. The measurement does not include the identity resolution of the availability reader, hydration or text search. A persisted count may be proposed only with live evidence that a catalog read exceeds 1 s at p95, as an amendment of this record with an owner for its consistency.
 
 ### 8. Delivery split and the AIR-982 boundary
 
@@ -78,12 +83,13 @@ A count that cannot be read is `null` («нет данных»), never `0`; a kn
 
 P2 starts on inert code but user acceptance needs, verified live: the applied and ready Person index (AIR-982), a canonical Person authority, film-keyed personal facts for watched filters and counts, the prediction route that serves `film.id`, and a film-keyed programme binding. Where one is not available the request answers its typed state; it never substitutes another store. No part of this record activates any of them.
 
-### 9. Product defaults pending owner confirmation
+### 9. Product Owner decisions, 22 December 2026
 
-1. Presence filters and counts cover all roles; the role filter is independent; groups combine with AND.
-2. "Current programme" is on air, upcoming or still in the archive.
-3. The catalog includes every admitted Person, default name order А-Я, unnamed last as «Имя неизвестно».
-4. The Film page shows the first 10 actors with «Показать всех».
+1. Presence filters and counters cover all roles; role is an independent filter.
+2. "Current programme" is the existing definition of [programme filters](../reference/domain/programme-filters.md): «Архив» and «Скоро», neither restated nor widened.
+3. People without a usable name are hidden from the catalog and search.
+4. The Film page shows all actors, without a ten-item cap; the existing per-role read bound applies.
+5. The bare-commas fix stays in AIR-1000.
 
 ## Alternatives considered
 
@@ -93,6 +99,7 @@ P2 starts on inert code but user acceptance needs, verified live: the applied an
 | Build the catalog from the programme snapshot | Rejected: excludes people outside the programme (the ADR 0270 finding) |
 | A second public search index or reader | Rejected: two sources of matching truth |
 | Make the name click keep filtering, add a link icon | Rejected: the card scope makes the name the Person link and keeps filtering as an explicit action |
+| Treat a missing watched fact as unwatched, or filter only known `false` | Rejected: the first claims what is not proven, the second is nearly empty (only an owner mark writes `false`) |
 | Offset pagination | Rejected: cost grows with the page and shifts under change |
 
 ## Consequences
@@ -119,7 +126,7 @@ None.
 
 ### Uncertainty
 
-Live D1 latency, production distributions (credits per Person, watched and programme volumes) and the live state of every dependency in decision 8 are not proven.
+Live D1 latency, production distributions (credits per Person, watched and programme volumes) and the live state of every dependency in decision 8 are not proven. Whether `readAvailabilityWindow` serves a whole production window within its row cap and statement budget is not measured: P2 proves it first; if it does not, the programme filter answers incomplete or unavailable and this record is amended rather than the definition copied.
 
 ## Follow-ups
 
