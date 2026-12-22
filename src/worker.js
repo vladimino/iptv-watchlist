@@ -4,6 +4,23 @@ function discoveryUserReadRefusal(error){
  if(!DISCOVERY_USER_READ_CODES.includes(error?.code))return null;
  return json({error:'The catalog is not readable right now',code:error.code},503,{'Retry-After':'1'});
 }
+// AIR-993 / AIR-649: the class of the storage error BEHIND a typed read refusal (its `cause` chain, at most four deep): a fixed vocabulary, never a message, an id or a statement.
+function readRefusalCauseClass(error){
+ let cause=error?.cause,depth=0,klass=cause?'other':'none';
+ while(cause&&depth++<4){
+  const text=String(cause?.message??cause);
+  if(/overloaded|too many requests|queued for too long/i.test(text)){klass='d1_overloaded';break;}
+  if(/timed? ?out|timeout|exceeded.*(time|limit)/i.test(text)){klass='timeout';break;}
+  if(/network connection lost|connection (lost|reset|closed)/i.test(text)){klass='connection';break;}
+  if(/no such (table|column)|syntax error|SQLITE_ERROR/i.test(text)){klass='structural';break;}
+  cause=cause.cause;
+ }
+ return klass;
+}
+// AIR-649: the cause line of a film-page 503 whose error object is at hand. The reason passes the same code shape as `user_read_refused`; no film id and no message text.
+function logFilmReadCause(reason,klass,temporary){
+ try{console.log(JSON.stringify({event:'film_read_refusal_cause',path:'/api/catalog/film/:id',reason:/^[a-z][a-z0-9_]{1,63}$/.test(reason)?reason:null,class:klass,temporary:temporary===true}));}catch{/* a log line is never part of the answer */}
+}
 // GET /api/catalog/available and GET /api/enrichment/view pin the published generation first (`epgPublication` / `pinEpg` → `currentGeneration` → `readAuthority`).
 // That pin is the bound `published_epg_authority` row; it does not scan `sqlite_master LIKE 'published_epg%'` on an installed domain.
 // `published_epg_unavailable` (D1 storage, a marker that is not d1/open, a partial install) and `published_epg_fence` are typed user-read refusals, same shape as Discovery.
@@ -13,16 +30,7 @@ function publishedEpgUserReadRefusal(error){
  if(error?.code==='published_epg_unavailable'){
   // AIR-993: the refusal names the class of its cause (fixed vocabulary, never a message), so a 503 is attributable without a repro.
   try{
-   let cause=error.cause,depth=0,klass=error.cause?'other':'none';
-   while(cause&&depth++<4){
-    const text=String(cause?.message??cause);
-    if(/overloaded|too many requests|queued for too long/i.test(text)){klass='d1_overloaded';break;}
-    if(/timed? ?out|timeout|exceeded.*(time|limit)/i.test(text)){klass='timeout';break;}
-    if(/network connection lost|connection (lost|reset|closed)/i.test(text)){klass='connection';break;}
-    if(/no such (table|column)|syntax error|SQLITE_ERROR/i.test(text)){klass='structural';break;}
-    cause=cause.cause;
-   }
-   console.log(JSON.stringify({event:'published_epg_refusal_cause',class:klass,temporary:error.temporary===true}));
+   console.log(JSON.stringify({event:'published_epg_refusal_cause',class:readRefusalCauseClass(error),temporary:error.temporary===true}));
   }catch{/* a log line is never part of the answer */}
   return json({error:'The catalog is not readable right now',code:error.code},503,{'Retry-After':'1'});
  }
@@ -857,7 +865,7 @@ async function catalogFilmIdentity(env,tmdbId){
   else if(found.state==='absent')found=await catalogArchiveFallback(env,tmdbId);
  }catch(error){
   const code=error?.code||'';
-  if(['discovery_fence','discovery_incomplete','discovery_unavailable','discovery_not_authoritative','film_person_held','film_person_unavailable','film_person_not_open_read','film_person_generation_moved','canonical_read_unavailable','admission_unavailable','canonical_read_not_authoritative'].includes(code))return {fault:'unavailable',reason:code,temporary:isTemporaryReadFault(error)};
+  if(['discovery_fence','discovery_incomplete','discovery_unavailable','discovery_not_authoritative','film_person_held','film_person_unavailable','film_person_not_open_read','film_person_generation_moved','canonical_read_unavailable','admission_unavailable','canonical_read_not_authoritative'].includes(code))return {fault:'unavailable',reason:code,temporary:isTemporaryReadFault(error),cause:readRefusalCauseClass(error)};
   return {fault:'error'};
  }
  return {found};
@@ -869,6 +877,7 @@ async function catalogFilmRoute(env,tmdbId){
  if(identity.fault==='unavailable'){
   // AIR-541 (ADR 0177): only a typed TEMPORARY fault may be answered from the mirrors; a structural refusal keeps its 503.
   if(identity.temporary){const degraded=await degradedFilmResponse(env,tmdbId,{code:identity.reason,temporary:true});if(degraded)return degraded;}
+  logFilmReadCause(identity.reason,identity.cause,identity.temporary);
   return json({status:'unavailable',error:'The catalog is not readable right now',reason:identity.reason},503);
  }
  if(identity.fault)return json({status:'error',error:'The catalog lookup failed'},500);
@@ -969,7 +978,10 @@ async function catalogFilmRoute(env,tmdbId){
   }
  }catch(error){
   const code=String(error?.code||'');
-  if(code.startsWith('prediction_')||code.startsWith('ratings_')||code==='stage_a_unavailable')return json({status:'unavailable',error:'The catalog is not readable right now',reason:code},503);
+  if(code.startsWith('prediction_')||code.startsWith('ratings_')||code==='stage_a_unavailable'){
+   logFilmReadCause(code,readRefusalCauseClass(error),error?.temporary);
+   return json({status:'unavailable',error:'The catalog is not readable right now',reason:code},503);
+  }
   throw error;
  }
  let responseRunId=runId;
@@ -3960,15 +3972,18 @@ execution.waitUntil(Promise.resolve().then(()=>typeof CatalogEnrichmentRunner!==
 const reconcile=Promise.resolve().then(()=>typeof reconcileDiscoveryWorkflow==='function'?reconcileDiscoveryWorkflow(env,{scheduled:true,now:at}):undefined);const settled=reconcile.then(()=>{},()=>{});const head=new Promise(resolve=>{const timer=setTimeout(resolve,SCHEDULED_RECONCILE_HEAD_MS);settled.then(()=>{clearTimeout(timer);resolve();});});execution.waitUntil((async()=>{await head;await Promise.allSettled([reconcile,typeof EpgOrchestration==='undefined'?Promise.resolve():EpgOrchestration.ensure(env,{now:Date.now()}),typeof Monitor==='undefined'?Promise.resolve():Monitor.run(env,{now:controller.scheduledTime||Date.now()}),typeof reconcilePredictionOrdering==='function'?reconcilePredictionOrdering(env,{now:Date.now()}):Promise.resolve()]);})());},
 async fetch(request,env,execution){return observeUserRead(request,await routeRequest(request,env,execution));}
 };
-// AIR-586. A 503 the Worker answers itself on one of the four user reads of the page (Workers Logs show it with outcome `ok`, unlike an isolate that ran
+// AIR-586. A 503 the Worker answers itself on one of the four user reads of the page or (AIR-649) on one of the two single-Film reads (Workers Logs show it with outcome `ok`, unlike an isolate that ran
 // out of memory) writes one line naming its refusal: the path and the codes of its JSON body, each only when it has the shape of an internal code (lower-case
-// letters, digits and underscores), so never a film id, a title, a payload or a message text. Nothing else is logged and the answer is returned unchanged.
+// letters, digits and underscores), so never a film id, a title, a payload or a message text. A single-Film path is written as its fixed label, never with its segment.
+// Nothing else is logged and the answer is returned unchanged.
 const USER_READ_PATHS=new Set(['/api/programme','/api/enrichment/view','/api/catalog/available','/api/enrichment/footer/status']);
+const USER_READ_FILM_PATHS=[[/^\/api\/catalog\/film\/[^/]+$/,'/api/catalog/film/:id'],[/^\/api\/catalog\/film-id\/[^/]+$/,'/api/catalog/film-id/:id']];
+const userReadLabel=pathname=>USER_READ_PATHS.has(pathname)?pathname:USER_READ_FILM_PATHS.find(([shape])=>shape.test(pathname))?.[1]??null;
 async function observeUserRead(request,response){
  try{
   if(response?.status!==503||request.method!=='GET')return response;
-  const path=new URL(request.url).pathname;
-  if(!USER_READ_PATHS.has(path))return response;
+  const path=userReadLabel(new URL(request.url).pathname);
+  if(!path)return response;
   let body=null;try{body=await response.clone().json();}catch{body=null;}
   const code=value=>typeof value==='string'&&/^[a-z][a-z0-9_]{1,63}$/.test(value)?value:null;
   console.log(JSON.stringify({event:'user_read_refused',path,status:503,code:code(body?.code),reason:code(body?.reason),error:code(body?.error),notReady:body?.error==='Первое обновление ещё выполняется',retryAfter:response.headers.get('Retry-After')!==null}));
