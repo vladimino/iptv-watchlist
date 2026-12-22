@@ -11,6 +11,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {sqliteSync} from './sqlite-session.mjs';
 import * as R from '../src/canonical-producer-run.js';
+import {migratedCopyOf} from './schema-template.mjs';
 
 const only=process.env.CANON_PRODUCER_ONLY?new Set(process.env.CANON_PRODUCER_ONLY.split(',')):null;
 const on=number=>!only||only.has(String(number));
@@ -28,7 +29,7 @@ const message=result=>String(result.stderr||'');
 // ---- databases: schema 19 once (shared by the mutation runner), 0020 applied on a copy, the marker at d1/open on a copy of that ----
 const t19=path.join(root,'t19.sqlite'),t20=path.join(root,'t20.sqlite'),open=path.join(root,'open.sqlite');
 if(process.env.CANON_PRODUCER_TEMPLATE19)fs.copyFileSync(process.env.CANON_PRODUCER_TEMPLATE19,t19);
-else assert.equal(bail(t19,upTo19.map(name=>fs.readFileSync('migrations/'+name,'utf8')).join('\n')).status,0);
+else migratedCopyOf(t19,upTo19);
 fs.copyFileSync(t19,t20);
 assert.equal(bail(t20,text20).status,0,'0020 applies on a complete schema 19');
 fs.copyFileSync(t20,open);

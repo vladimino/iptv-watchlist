@@ -7,7 +7,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {pathToFileURL} from 'node:url';
-import {migratedCopy,schemaTemplate,verifiedSharedRoot,ownedByRunner,migrationNames,migrationSql,templateAccounting} from './schema-template.mjs';
+import {migratedCopy,migratedCopyOf,schemaTemplate,verifiedSharedRoot,ownedByRunner,migrationNames,migrationSql,templateAccounting,templateOf as templateOfList} from './schema-template.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
 
 const scratch=fs.mkdtempSync(path.join(os.tmpdir(),'iptv-schema-contract-'));
@@ -27,6 +27,21 @@ for(const upTo of [1,middle,73,Infinity]){
  assert.equal(dump(copy),dump(replay(at(),upTo)),'template copy equals fresh replay for upTo='+upTo);
 }
 assert.notEqual(schemaTemplate(middle),schemaTemplate(Infinity),'each upTo has its own template');
+// AIR-1002: the prefixes the converted canonical-producer / catalog-enrichment tests use (<=19, <=67, <=87, and the explicit name lists that stop before 0067 and 0077) are served by the same
+// mechanism. A copy of an explicit name list (`migratedCopyOf`) must equal a fresh replay of exactly those files, and an upTo copy must key to the same template as its explicit list.
+for(const upTo of [19,67]){
+ assert.equal(dump(migratedCopy(at(),upTo)),dump(replay(at(),upTo)),'template copy equals fresh replay for upTo='+upTo);
+}
+for(const upTo of [38,87]){
+ const list=names.filter(name=>Number(name.slice(0,4))<=upTo);
+ const copy=migratedCopyOf(at(),list);
+ assert.equal(dump(copy),dump(replay(at(),upTo)),'migratedCopyOf equals fresh replay for the explicit list up to '+upTo);
+ assert.equal(schemaTemplate(upTo),templateOfList(list),'an upTo and its explicit list share one template');
+}
+for(const stop of ['0067_','0077_']){
+ const list=names.filter(name=>name<stop),upTo=Number(stop.slice(0,4))-1;
+ assert.equal(dump(migratedCopyOf(at(),list)),dump(replay(at(),upTo)),'migratedCopyOf of the files before '+stop+' equals fresh replay for upTo='+upTo);
+}
 
 // 2. The template is never mutated and every copy is private (no leakage, no sidecars).
 const template=schemaTemplate(Infinity),pristine=fs.readFileSync(template);
