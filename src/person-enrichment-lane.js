@@ -5,7 +5,7 @@
 //   peek      the next due unit per class (live: cohorts live and new, background: history), by the indexed due selection;
 //   run       ONE unit through stepWork and the production writer port, with the production reader;
 //   ai        one eligible batch through stepAi, only when the caller injected a runner (the Workflow shell injects none while AI is off).
-import {readScope,runnableSignals,consumeSignal,dueWork} from './person-enrichment-store.js';
+import {readScope,runnableSignals,consumeSignal,dueWork,demotedSignals} from './person-enrichment-store.js';
 import {stepWork,stepAi} from './person-enrichment-producer.js';
 import {commitPersonEnrichment} from './person-enrichment-writer.js';
 import {settlePersonReceipts} from './canonical-person-owner-editor.js';
@@ -24,8 +24,15 @@ export async function scopeOn(env){
 }
 // -> number of signals consumed. `canStart` is the drain's own statement-budget predicate, asked before EVERY consume (a consume is one guarded batch).
 export async function consumeSignals(env,{scope,generation,leaseId,now,canStart,limit=50}){
+ return consumeList(env,{signals:await runnableSignals(env,{now,limit}),generation,leaseId,now,canStart});
+}
+// AIR-1003: the pending signals of the demoted Persons, ahead of the FIFO inbox.
+export async function consumeDemoted(env,{ids,generation,leaseId,now,canStart,limit}){
+ return consumeList(env,{signals:await demotedSignals(env,{ids,now,limit}),generation,leaseId,now,canStart});
+}
+async function consumeList(env,{signals,generation,leaseId,now,canStart}){
  let consumed=0;
- for(const signal of await runnableSignals(env,{now,limit})){
+ for(const signal of signals){
   if(!canStart())break;
   const result=await consumeSignal(env,{signal,generation,leaseId,now,cohort:cohortOfSignal(signal)});
   if(result.consumed)consumed++;
@@ -79,11 +86,13 @@ async function aiFacts(env,{personId,planEpoch,cohort}){
  for(const state of await many(database(env),"SELECT source,status FROM person_enrichment_state WHERE person_id=? AND part='name' AND source IN ('tmdb','wikidata')",[personId]))lookups[state.source]=state.status==='complete'||state.status==='complete_with_gaps'?'done':state.status==='not_applicable'?'absent':'pending';
  return {personId,cohort,effective:person.effective,keys:person.keys,lookups,original:person.original,aliases:[],revision:person.revision,parentEpoch:Number(planEpoch),planEpoch:Number(planEpoch)};
 }
-export async function aiPage(env,{now,after=null,limit=AI_PAGE}){
+// `ids` (AIR-1003): the same selection over these Persons only, and only over the ones that still have no external name.
+export async function aiPage(env,{now,after=null,limit=AI_PAGE,ids=null}){
+ const only=ids?` AND p.person_id IN (SELECT value FROM json_each(?)) AND NOT EXISTS (SELECT 1 FROM person_localization_source l WHERE l.person_id=p.person_id AND l.source IN ('tmdb','wikidata'))`:'';
  const rows=await many(database(env),`SELECT p.person_id,p.plan_epoch,p.cohort FROM person_enrichment_state p WHERE p.part='person' AND p.cohort='history' AND p.status='active' AND p.person_id>?
   AND NOT EXISTS (SELECT 1 FROM person_enrichment_state w WHERE w.person_id=p.person_id AND w.part='name' AND w.source IN ('tmdb','wikidata') AND w.status IN ('due','deferred_repair','needs_attention'))
-  AND NOT EXISTS (SELECT 1 FROM person_enrichment_state a WHERE a.person_id=p.person_id AND a.part='name' AND a.source='ai' AND (a.status IN ('complete','complete_with_gaps','not_applicable') OR COALESCE(a.retry_at,'')>? OR a.status='due'))
-  ORDER BY p.person_id LIMIT ?`,[after??'',now,limit]);
+  AND NOT EXISTS (SELECT 1 FROM person_enrichment_state a WHERE a.person_id=p.person_id AND a.part='name' AND a.source='ai' AND (a.status IN ('complete','complete_with_gaps','not_applicable') OR COALESCE(a.retry_at,'')>? OR a.status='due'))${only}
+  ORDER BY p.person_id LIMIT ?`,[after??'',now,...(ids?[JSON.stringify(ids)]:[]),limit]);
  const persons=[];
  for(const row of rows){
   const facts=await aiFacts(env,{personId:row.person_id,planEpoch:row.plan_epoch,cohort:row.cohort});

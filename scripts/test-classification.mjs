@@ -668,6 +668,9 @@ export const FILES={
  "person-enrichment-ai.mjs": {
   "suite": "core"
  },
+ "person-enrichment-starvation.mjs": {
+  "suite": "core"
+ },
  "person-enrichment-sources.mjs": {
   "suite": "core"
  },
