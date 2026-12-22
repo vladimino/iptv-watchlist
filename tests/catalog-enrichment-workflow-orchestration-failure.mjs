@@ -10,6 +10,7 @@ import {d1Standin} from './d1-standin.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
 import * as W from '../src/catalog-enrichment-workflow.js';
 import {BUDGET} from '../src/catalog-enrichment-drain.js';
+import {migratedCopy} from './schema-template.mjs';
 
 const root=fs.mkdtempSync(path.join(os.tmpdir(),'iptv-enrich-wf-'));
 process.on('exit',()=>{try{fs.rmSync(root,{recursive:true,force:true});}catch{/* best effort */}});
@@ -19,12 +20,11 @@ const template=path.join(root,'template.sqlite');
 const templateV67=path.join(root,'template-v67.sqlite');
 const templateV87=path.join(root,'template-v87.sqlite');
 // Ordinary cases run on the full current chain (0088). Lost-batch acquireLease cases pin complete v87 (no attempt_gen: the legacy batch path). Episode cases keep the explicit v67 base.
-const numbered=fs.readdirSync('migrations').filter(name=>/^\d{4}_.*\.sql$/.test(name)).sort();
-assert.equal(sqlite(template,numbered.map(name=>fs.readFileSync('migrations/'+name,'utf8')).join('\n')).status,0);
+migratedCopy(template);
 sqlite(template,"UPDATE owner_review_authority SET mode='d1',generation=1 WHERE id=1");
-assert.equal(sqlite(templateV67,numbered.filter(name=>Number(name.slice(0,4))<=67).map(name=>fs.readFileSync('migrations/'+name,'utf8')).join('\n')).status,0);
+migratedCopy(templateV67,67);
 sqlite(templateV67,"UPDATE owner_review_authority SET mode='d1',generation=1 WHERE id=1");
-assert.equal(sqlite(templateV87,numbered.filter(name=>Number(name.slice(0,4))<=87).map(name=>fs.readFileSync('migrations/'+name,'utf8')).join('\n')).status,0);
+migratedCopy(templateV87,87);
 sqlite(templateV87,"UPDATE owner_review_authority SET mode='d1',generation=1 WHERE id=1");
 const VERIFY="UPDATE film_person_baseline SET state='loading',reference='t' WHERE id=1;UPDATE film_person_baseline SET state='verified' WHERE id=1;";
 const EMPTY='4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945';

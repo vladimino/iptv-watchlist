@@ -7,6 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {d1Standin} from './d1-standin.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
+import {migratedCopyOf,migrationNames} from './schema-template.mjs';
 import * as Fence from '../src/canonical-producer-fence.js';
 import * as Chain from '../src/canonical-producer-chain.js';
 import {acquireSealedSnapshot,reconcileProducerChain,reconcileProducerRecovery,runProducerWorkflow} from '../src/canonical-producer-workflow.js';
@@ -22,10 +23,11 @@ process.on('exit',()=>{try{fs.rmSync(root,{recursive:true,force:true});}catch{}}
 const sqlite=(file,text)=>{const r=sqliteSync(['-bail',file],{input:'PRAGMA foreign_keys=ON;\n'+text,encoding:'utf8',maxBuffer:1<<26});if(r.status!==0)throw new Error(r.stderr||text);return r;};
 const rows=(file,text)=>{const r=sqliteSync(['-json','-bail',file],{input:'PRAGMA foreign_keys=ON;\n'+text+';',encoding:'utf8',maxBuffer:1<<26});if(r.status!==0)throw new Error(r.stderr);const o=r.stdout.trim();return o?JSON.parse(o):[];};
 const one=(file,text)=>Object.values(rows(file,text)[0]||{})[0];
-const names=fs.readdirSync('migrations').filter(name=>/^\d{4}_.*\.sql$/.test(name)).sort();
+const names=migrationNames();
 const OPEN="UPDATE film_person_baseline SET state='loading',reference='t' WHERE id=1;UPDATE film_person_baseline SET state='verified' WHERE id=1;UPDATE film_person_authority SET mode='prepared',generation=1 WHERE id=1;UPDATE film_person_authority SET mode='d1',generation=2 WHERE id=1;";
 const template=path.join(root,'t.sqlite');
-sqlite(template,names.map(name=>fs.readFileSync('migrations/'+name,'utf8')).join('\n')+OPEN);
+migratedCopyOf(template,names);
+sqlite(template,OPEN);
 let n=0;
 function database(){
  const file=path.join(root,'i-'+(n++)+'.sqlite');

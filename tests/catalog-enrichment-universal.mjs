@@ -23,6 +23,7 @@ import * as Ack from '../src/watchlist-discovery-ack.js';
 import {usableCoreReadiness} from '../src/film-readiness.js';
 import {migrationStatements} from '../scripts/published-epg-production.mjs';
 import {universalPriorityClass,priorityClass,computeAnchors,anchorDigest} from '../src/catalog-enrichment-plan.js';
+import {migratedCopyOf} from './schema-template.mjs';
 
 const root=fs.mkdtempSync(path.join(os.tmpdir(),'iptv-enrich-universal-'));
 process.on('exit',()=>{try{fs.rmSync(root,{recursive:true,force:true});}catch{/* best effort */}});
@@ -39,7 +40,7 @@ const NUMBERED=fs.readFileSync('migrations/'+UNIVERSAL_FILE,'utf8');
 // the early-prefix template (v59) cannot take the numbered guard, so it applies the migration's DDL statements only (guard excluded; the version tail no-ops there)
 const UNIVERSAL_DDL=migrationStatements(NUMBERED).slice(1).map(statement=>statement+';').join('\n');
 const base=path.join(root,'base.sqlite');           // the predecessor chain to v70, no universal objects (the "before D5c" schema)
-sql(base,ACTIVE.filter(name=>name!==UNIVERSAL_FILE).map(name=>fs.readFileSync('migrations/'+name,'utf8')).join('\n'));
+migratedCopyOf(base,ACTIVE.filter(name=>name!==UNIVERSAL_FILE));
 const full=path.join(root,'full.sqlite');           // the predecessor chain plus the numbered universal migration (the "after D5c" schema)
 fs.copyFileSync(base,full);sql(full,NUMBERED);
 // the held acknowledgement objects (0058 and 0059) applied to the CURRENT chain without their version guards and bumps (the held files refuse any chain that is not at version 58): the DDL is the frozen one, the data path is the real one

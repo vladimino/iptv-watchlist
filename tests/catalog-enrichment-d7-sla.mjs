@@ -15,13 +15,14 @@ import * as Drain from '../src/catalog-enrichment-drain.js';
 import {nextClass,universalPriorityClass} from '../src/catalog-enrichment-plan.js';
 import {usableCoreReadiness} from '../src/film-readiness.js';
 import {POST_G1_CAPTURE_SQL} from './personal-g1-numbered.mjs';
+import {migratedCopy} from './schema-template.mjs';
 
 const root=fs.mkdtempSync(path.join(os.tmpdir(),'iptv-air815-d7-'));
 process.on('exit',()=>{try{fs.rmSync(root,{recursive:true,force:true});}catch{/* best effort */}});
 const sqlite=(file,text)=>{const r=sqliteSync(['-bail',file],{input:'PRAGMA foreign_keys=ON;\n'+text,encoding:'utf8',maxBuffer:1<<26});if(r.status!==0)throw new Error(r.stderr||r.stdout);};
 const rows=(file,text)=>{const r=sqliteSync(['-json','-bail',file],{input:text+';',encoding:'utf8',maxBuffer:1<<26});if(r.status!==0)throw new Error(r.stderr||r.stdout);return r.stdout.trim()?JSON.parse(r.stdout):[];};
 const template=path.join(root,'template.sqlite');
-assert.equal(sqliteSync(['-bail',template],{input:fs.readdirSync('migrations').filter(name=>/^\d{4}_.*\.sql$/.test(name)).sort().map(name=>fs.readFileSync('migrations/'+name,'utf8')).join('\n'),encoding:'utf8',maxBuffer:1<<26}).status,0);
+migratedCopy(template);
 
 assert.equal(Settle.SETTLE_CEILING_MS,600000,'ADR 0232 decision 6: ten minutes');
 assert.equal(Settle.SETTLE_SLICE,5,'ADR 0232 five-film unit');

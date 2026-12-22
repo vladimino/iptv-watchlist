@@ -13,6 +13,7 @@ import {readLocalization} from '../src/localization-sources.js';
 import {CONFIRMED_RETIREMENTS,OWNER_CONFIRMATION} from '../scripts/tmdb-tv-identity-plan.mjs';
 import {writerRoute,projectorFence,planEpgIdentity,planLocalization,planDiscoveryAdmission,planRatedAdmission,planRetention,planRetirement,planBatch,dispatch,readback,readRevisions,shadowCompare,handoffReadiness,GAPS,SHADOW_ITEM_CAP} from '../src/canonical-producers.js';
 import {sqliteSync} from './sqlite-session.mjs';
+import {migratedCopyOf} from './schema-template.mjs';
 
 const root=fs.mkdtempSync(path.join(os.tmpdir(),'iptv-canonical-producers-'));
 const chain=fs.readdirSync('migrations').filter(name=>/^\d{4}_.*\.sql$/.test(name)).sort().map(name=>name.replace(/\.sql$/,''));
@@ -27,7 +28,7 @@ const VERIFY="UPDATE film_person_baseline SET state='loading',reference='t' WHER
 function database(stage='r2'){
  const file=path.join(root,'cp-'+(n++)+'.sqlite');
  const upTo=stage==='legacy'?chain.findIndex(name=>name.startsWith('0013_')):chain.length;
- assert.equal(sqlite(file,chain.slice(0,upTo).map(sql).join('\n')).status,0);
+ migratedCopyOf(file,chain.slice(0,upTo));
  if(upTo===chain.length)sqlite(file,"UPDATE owner_review_authority SET mode='d1',generation=1 WHERE id=1");
  if(stage==='prepared'||stage==='open'||stage==='held')assert.equal(sqlite(file,VERIFY+"UPDATE film_person_authority SET mode='prepared',generation=1 WHERE id=1").status,0);
  if(stage==='open'||stage==='held')assert.equal(sqlite(file,"UPDATE film_person_authority SET mode='d1',generation=2 WHERE id=1").status,0);
