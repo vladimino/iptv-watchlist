@@ -1332,6 +1332,10 @@ export const FILES={
  "availability-binding-discovery.mjs": {
   "suite": "core"
  },
+ "admin-availability-consumer.mjs": {
+  "suite": "core",
+  "note": "AIR-857. The running and the switched Worker, both built, on the same synthetic database. After the switch PR the parity half goes and the reachability proof stays."
+ },
  "availability-reader.mjs": {
   "suite": "core"
  },
@@ -2285,6 +2289,9 @@ export const FILES={
   "suite": "core"
  },
  "film-detail-route.mjs": {
+  "suite": "core"
+ },
+ "film-page-sections.mjs": {
   "suite": "core"
  },
  "film-detail-credits.mjs": {

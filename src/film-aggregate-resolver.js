@@ -549,13 +549,25 @@ export function captureWriteGuard(capture){
 export async function fenceFilmIdentity(env,resolution,budget){
  if(!resolution?.fence)return {ok:false,reason:'canonical_read_unavailable'};
  if(!budget.redeem(IDENTITY_FENCE_STATEMENTS))return {ok:false,reason:'canonical_read_unavailable'};
+ const statement=identityFenceStatement(resolution);
+ let rows;
+ try{rows=await many(database(env),statement.sql,statement.params);}catch{return {ok:false,reason:'canonical_read_unavailable'};}
+ return statement.check(rows);
+}
+// AIR-649: the same fence as one statement for a caller that sends it inside its own D1 batch: {sql, params, check(rows)}. In a batch the fence and the rows it covers are one snapshot, so the caller
+// needs no separate closing read. `check` answers like fenceFilmIdentity; a resolution without a fence has no statement (null).
+export function identityFenceStatement(resolution){
+ if(!resolution?.fence)return null;
  const pairVeto=Array.isArray(resolution.fence.keys.ledger);
  const keys={films:new Set(resolution.fence.keys.films),pairs:new Set(resolution.fence.keys.pairs),movies:new Set(resolution.fence.keys.movies),ledger:new Set(pairVeto?resolution.fence.keys.ledger:[])};
- let snapshot;
- try{snapshot=await readSnapshot(database(env),keys,{ledger:pairVeto});}catch{return {ok:false,reason:'canonical_read_unavailable'};}
- const m=snapshot.marker;
- if(snapshot.overflow||m.rows!==1||m.mode!=='d1'||m.cutover!=='open'||m.generation!==resolution.fence.generation)return {ok:false,reason:'identity_moved'};
- return identityDigest(keys,snapshot)===resolution.fence.digest?{ok:true}:{ok:false,reason:'identity_moved'};
+ const [sql,params]=snapshotSpec(keys,pairVeto);
+ return {sql,params,check(rows){
+  let snapshot;
+  try{snapshot=parseSnapshot(rows,keys,pairVeto);}catch{return {ok:false,reason:'canonical_read_unavailable'};}
+  const m=snapshot.marker;
+  if(snapshot.overflow||m.rows!==1||m.mode!=='d1'||m.cutover!=='open'||m.generation!==resolution.fence.generation)return {ok:false,reason:'identity_moved'};
+  return identityDigest(keys,snapshot)===resolution.fence.digest?{ok:true}:{ok:false,reason:'identity_moved'};
+ }};
 }
 
 // The fence of several captured resolutions (`fences`: [{keys, digest, generation}]), their re-reads sent together (readSnapshots). Each fence is checked exactly as fenceFilmIdentity checks

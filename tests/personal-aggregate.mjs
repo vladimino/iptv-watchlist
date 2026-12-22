@@ -267,8 +267,10 @@ const write=(env,filmId,kind,observation)=>writeObservation(env,{filmId,kind,obs
  assert.deepEqual([got.frozen,got.personal.status,got.predictions.status],[0,'unavailable','present']);
 }
 {
- // Dormancy: no importer in the live sources, the build does not name the module, the real bundle holds none of it.
- for(const name of fs.readdirSync('src').filter(name=>name.endsWith('.js')&&!/^personal-/.test(name))){
+ // Importers: the Personal domain itself, and the Film page sections (AIR-649), which take the statement builder and the pure row function and never the aggregate reader.
+ assert.match(fs.readFileSync('src/film-page-sections.js','utf8'),/import \{personalFilmStatement,personalFilmSection\} from '\.\/personal-aggregate\.js'/);
+ assert.ok(!fs.readFileSync('src/film-page-sections.js','utf8').includes('readPersonalAggregate'));
+ for(const name of fs.readdirSync('src').filter(name=>name.endsWith('.js')&&name!=='film-page-sections.js'&&!/^personal-/.test(name))){
   assert.ok(!/personal-aggregate|readPersonalAggregate/.test(fs.readFileSync('src/'+name,'utf8')),name+' does not import the dormant exit');
  }
  for(const file of ['scripts/bundle-scope.mjs','src/worker.js'])assert.ok(!/personal-aggregate|readPersonalAggregate/.test(fs.readFileSync(file,'utf8')),file);

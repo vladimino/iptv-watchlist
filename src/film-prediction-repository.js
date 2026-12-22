@@ -289,6 +289,39 @@ function viewVersionProblem(row,payload,filmId){
  if(!lacks(payload.fingerprintSchemaVersion)&&payload.fingerprintSchemaVersion!==row.bound_fingerprint_schema_version)return {problem:'payload_fingerprint_schema'};
  return {problem:null,imported,spelling};
 }
+// Pure: the pointer row and the designated-generation row of ONE existing Film -> its typed view facts (the contract is described at `readViewFacts`, which uses this for every Film).
+export function viewFactsOfRows(id,row,g){
+ const entry={state:'absent',prediction:null,fingerprint:null,fingerprintState:'none'};
+ if(row?.state==='conflict'){entry.state='conflict';entry.reason=row.reason;}
+ else if(row){
+  const fail=reason=>Object.assign(entry,{state:'unknown',reason});
+  if(row.payload_bytes==null)fail('pointer_names_unreadable_version');
+  else if(row.payload_json==null)fail('payload_oversize');
+  else if(sha256Hex(row.payload_json)!==row.payload_sha256)fail('payload_digest_mismatch');
+  else{
+   try{
+    const payload=JSON.parse(row.payload_json);
+    const checked=viewVersionProblem(row,payload,id);
+    if(checked.problem)fail(checked.problem);
+    else{entry.prediction=payload;entry.state='present';entry.versionId=row.version_id;entry.boundGenerationId=row.bound_fingerprint_generation_id;entry.attribution=checked.imported?'imported':'native';if(checked.spelling)entry.payloadFilmSpelling=checked.spelling;}
+   }catch{fail('payload_unreadable');}
+  }
+ }
+ if(g?.current_event_id!=null&&g.generation_event_id==null){Object.assign(entry,{fingerprintState:'unknown',fingerprintReason:'current_generation_unreadable'});}
+ else if(g?.generation_event_id!=null){
+  if(g.features_bytes==null)Object.assign(entry,{fingerprintState:'unknown',fingerprintReason:'content_missing'});
+  else if(g.features_json==null)Object.assign(entry,{fingerprintState:'unknown',fingerprintReason:'content_oversize'});
+  else if(contentRowProblem({fingerprint_hash:g.fingerprint_hash,content_sha256:g.content_sha256,features_json:g.features_json}))Object.assign(entry,{fingerprintState:'unknown',fingerprintReason:'content_integrity'});
+  else{
+   try{entry.fingerprint={generationEventId:g.generation_event_id,fingerprintHash:g.fingerprint_hash,schemaVersion:g.schema_version,promptVersion:g.prompt_version,invalidatedAt:g.invalidated_at??null,features:JSON.parse(g.features_json)};entry.fingerprintState='current';}
+   catch{Object.assign(entry,{fingerprintState:'unknown',fingerprintReason:'content_unreadable'});}
+  }
+ }
+ else if(g&&Number(g.has_generations)===1)entry.fingerprintState='undesignated';
+ return entry;
+}
+// AIR-649: the two view statements of ONE Film for a caller's own D1 batch. The caller has already proved the Film exists and is no redirect source.
+export const filmViewStatements=filmId=>[[VIEW_STATEMENTS.prediction,[VIEW_PAYLOAD_MAX_BYTES,JSON.stringify([filmId])]],[VIEW_STATEMENTS.fingerprint,[VIEW_FEATURES_MAX_BYTES,JSON.stringify([filmId])]]];
 export const generationEventIdOf=({runId,filmId,inputDigest,discriminator=0})=>[runId,filmId,inputDigest,String(discriminator)].join('|');
 
 // A counted database's budget refusal is a request-level fact, never a per-Film `unknown`: reads rethrow it so the caller types it.
@@ -467,36 +500,7 @@ export function createFilmPredictionRepository(db,{now=()=>new Date().toISOStrin
     for(const id of chunk){
      if(moved.has(id)){result[id]=empty('redirected',{to:moved.get(id)});continue;}
      if(!present.has(id)){result[id]=empty('unknown_film',{reason:'no_film_row'});continue;}
-     const entry={state:'absent',prediction:null,fingerprint:null,fingerprintState:'none'};
-     const row=pointer.get(id);
-     if(row?.state==='conflict'){entry.state='conflict';entry.reason=row.reason;}
-     else if(row){
-      const fail=reason=>Object.assign(entry,{state:'unknown',reason});
-      if(row.payload_bytes==null)fail('pointer_names_unreadable_version');
-      else if(row.payload_json==null)fail('payload_oversize');
-      else if(sha256Hex(row.payload_json)!==row.payload_sha256)fail('payload_digest_mismatch');
-      else{
-       try{
-        const payload=JSON.parse(row.payload_json);
-        const checked=viewVersionProblem(row,payload,id);
-        if(checked.problem)fail(checked.problem);
-        else{entry.prediction=payload;entry.state='present';entry.versionId=row.version_id;entry.boundGenerationId=row.bound_fingerprint_generation_id;entry.attribution=checked.imported?'imported':'native';if(checked.spelling)entry.payloadFilmSpelling=checked.spelling;}
-       }catch{fail('payload_unreadable');}
-      }
-     }
-     const g=generation.get(id);
-     if(g?.current_event_id!=null&&g.generation_event_id==null){Object.assign(entry,{fingerprintState:'unknown',fingerprintReason:'current_generation_unreadable'});}
-     else if(g?.generation_event_id!=null){
-      if(g.features_bytes==null)Object.assign(entry,{fingerprintState:'unknown',fingerprintReason:'content_missing'});
-      else if(g.features_json==null)Object.assign(entry,{fingerprintState:'unknown',fingerprintReason:'content_oversize'});
-      else if(contentRowProblem({fingerprint_hash:g.fingerprint_hash,content_sha256:g.content_sha256,features_json:g.features_json}))Object.assign(entry,{fingerprintState:'unknown',fingerprintReason:'content_integrity'});
-      else{
-       try{entry.fingerprint={generationEventId:g.generation_event_id,fingerprintHash:g.fingerprint_hash,schemaVersion:g.schema_version,promptVersion:g.prompt_version,invalidatedAt:g.invalidated_at??null,features:JSON.parse(g.features_json)};entry.fingerprintState='current';}
-       catch{Object.assign(entry,{fingerprintState:'unknown',fingerprintReason:'content_unreadable'});}
-      }
-     }
-     else if(g&&Number(g.has_generations)===1)entry.fingerprintState='undesignated';
-     result[id]=entry;
+     result[id]=viewFactsOfRows(id,pointer.get(id),generation.get(id));
     }
    }catch(error){if(isBudgetError(error))throw error;for(const id of chunk)result[id]=empty('unknown',{reason:'read_failed',detail:String(error?.message||error).slice(0,160)});}
   }

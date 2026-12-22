@@ -1206,3 +1206,23 @@ export async function projectItems(env,ids,base,moodFacet,shared={}){
  for(const id of list)next[id]=overlayedItem(next[id],byFilm.get(id),moodFacet);
  return next;
 }
+
+// ---- one Film by key (AIR-649, the Film page) ----
+// Two statements of a caller's own D1 batch. The head is the marker and the ACTIVE profile's currency facts: the freshness rule uses only the version, the hash and the lineage, all of them in the row, so the
+// profile body (an R2 object) is not needed. The rows are the stored keys joined to their pointer and fingerprint by primary key.
+export const FILM_PREDICTION_HEAD_SQL='SELECT a.mode AS mode,p.version AS version,p.profile_hash AS profileHash,p.lineage_json AS lineage FROM prediction_domain_authority a LEFT JOIN prediction_profile p ON p.active=1 WHERE a.id=1';
+export const FILM_PREDICTION_ROWS_SQL='SELECT k.value AS storageId,p.display_json AS display,f.features_json AS features FROM json_each(?) k LEFT JOIN prediction_pointer p ON p.film_id=k.value LEFT JOIN prediction_fingerprint f ON f.film_id=k.value ORDER BY k.key';
+export const filmPredictionHeadStatement=()=>[FILM_PREDICTION_HEAD_SQL,[]];
+export const filmPredictionRowsStatement=storageIds=>[FILM_PREDICTION_ROWS_SQL,[JSON.stringify(storageIds)]];
+// Pure: the head row -> {authoritative, profile, problem?}. A profile that cannot be read is null with its reason: it leaves the freshness unknown and hides no prediction.
+export function filmPredictionHead(row){
+ if(row?.mode!=='d1')return {authoritative:false,profile:null,problem:'prediction_domain_not_authoritative'};
+ if(row.version==null)return {authoritative:true,profile:null,problem:'profile_missing'};
+ try{return {authoritative:true,profile:{version:row.version,profileHash:row.profileHash,lineage:row.lineage==null?null:JSON.parse(row.lineage)}};}
+ catch{return {authoritative:true,profile:null,problem:'profile_unreadable'};}
+}
+// Pure: the key rows -> [{storageId, item}] in the given key order, `item` in the one layout of the view index. A row that does not parse throws: it is unreadable, not missing.
+export function filmPredictionItems(rows,moodFacet){
+ const parse=text=>{if(text==null)return undefined;try{return JSON.parse(text);}catch(error){throw failed('prediction_domain_unavailable',error);}};
+ return rows.map(row=>({storageId:row.storageId,item:overlayedItem(undefined,{display:parse(row.display),features:parse(row.features)},moodFacet)}));
+}

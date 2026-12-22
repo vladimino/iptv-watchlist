@@ -471,6 +471,16 @@ writeAtomic('dist/server/index.js',[
   'const {stageBMarker,readOwned:readStageBOwned}=PersonalStageB;\n'),
  scopedImports('src/prediction-aux-d1.js','PredictionAux','const {writerGuardStatement,commitHeadStatement,eventStatements}=PredictionMigrationControl;'),
  scopedPredictionReaders(),
+ scopedImports('src/film-page-sections.js','FilmPageSections','const {database,readBatch}=FilmPersonAuthority;\n'+
+  'const {identityFenceStatement}=FilmAggregateResolver;\n'+
+  'const {aliases}=FilmAggregate;\n'+
+  'const {filmMembershipStatement,filmMembershipSection}=WatchlistD1;\n'+
+  'const {filmShowsStatement,filmShowsOfRow}=PublishedEpg;\n'+
+  'const {personalFilmStatement,personalFilmSection}=PersonalAggregate;\n'+
+  'const {filmPredictionHeadStatement,filmPredictionRowsStatement,filmPredictionHead,filmPredictionItems}=PredictionD1;\n'+
+  'const {filmOverlayStatement,filmOverlayOf}=PredictionRecoveryIntent;\n'+
+  'const {filmViewStatements,viewFactsOfRows}=FilmPredictionRepository;\n'+
+  'const {viewEntryOf}=PredictionViewReader;'),
  scopedImports('src/prediction-event-visibility-d1.js','PredictionEventVisibilityD1','const {planEventInsert,readEvent,admissionDigest,eventOccurredAt,validateEvent,parentStatementBytes,D1_STATEMENT_BYTES,INLINE_MAX_DETAILS_BYTES,STATEMENT_BYTES}=EventRecordStore;\n'+
   'const {FENCE_VIOLATION}=EventAuthority;\n'+
   'const {admissionVerdict,assertStatements,runBatch,planSettleOutbox,readOutboxRow,runNotSupersededGuard,sha256}=PredictionAux;'),
