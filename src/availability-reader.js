@@ -325,7 +325,8 @@ export function negateAvailability(films,filmIds){
 //
 // `status:'ok'` (complete) means that a Film outside `films`, or in it with the `unavailable` state, is proven to be outside the programme. It needs a run that completed its Discovery replay (ADR 0267), no row of the
 // run without a source reference, and every window row attached and accepted. Anything else is `partial`, with the typed `reasons` of the set: the known states stay true, the rest is not proven.
-//   replay_not_complete, reference_less_run, unbound_rows (an unattached window row), stale_binding (a refused row, decision 6)
+//   replay_not_complete, reference_less_run, unbound_rows (an unattached window row, or an unattached row anywhere in the run that names a survivor's accepted claim, decision 7), stale_binding (a refused row, decision 6),
+//   alias_overflow and identity_fanout (the by-film read's alias and ancestor caps, applied to each survivor; a survivor over the ancestor caps has none of its rows accepted)
 // A survivor that one of these reasons names is `incomplete` itself; a refused stored Film is listed in `incompleteFilms`. Above `rowMax` rows in any statement the read is `unavailable` (`window_truncated`): never a cut list.
 const WINDOW_ROWS='FROM published_epg_show s WHERE s.programme_run_id='+PINNED_RUN+' AND s.start_ms>=? AND s.start_ms<?';
 const WINDOW_STORED='SELECT DISTINCT s.canonical_film_id '+WINDOW_ROWS+' AND s.canonical_film_id IS NOT NULL';
@@ -333,7 +334,19 @@ const WINDOW_HEAD_SQL=MARKER_SQL+','
  +'EXISTS (SELECT 1 FROM published_epg_show WHERE programme_run_id='+PINNED_RUN+' AND source_lid IS NULL AND source_tmdb IS NULL) AS referenceLess,'
  +'EXISTS (SELECT 1 FROM published_epg_generation WHERE programme_run_id='+PINNED_RUN+' AND discovery_replayed_at IS NOT NULL) AS replayed';
 const WINDOW_RUNTIME={columns:',m.runtime AS runtime',join:' LEFT JOIN film_metadata m ON m.film_id=f.id'};
-export const AVAILABILITY_WINDOW_STATEMENTS=IDENTITY_GATE_STATEMENTS+2+IDENTITY_SET_STATEMENTS;
+// The accepted keys of every unattached row of the run, each branch covered by its partial index of decision 9.
+const RUN_UNATTACHED_SQL=['lid','tmdb'].map(name=>"SELECT '"+(name==='lid'?'letterboxd_lid':'tmdb_movie')+"' AS scheme,source_"+name+' AS value FROM published_epg_show WHERE programme_run_id='+PINNED_RUN+' AND canonical_film_id IS NULL AND source_'+name+' IS NOT NULL').join(' UNION ')+' LIMIT ?';
+const WINDOW_REASONS=['replay_not_complete','reference_less_run','unbound_rows','stale_binding','alias_overflow','identity_fanout'];
+// The ancestor caps of the by-film read: more Films than IDENTITY_MAX_FILMS behind one survivor (itself included), or an ancestor past IDENTITY_MAX_REDIRECT_HOPS.
+function ancestorsOverflow(filmId,sources){
+ let level=[filmId],count=1;
+ for(let depth=0;level.length;depth++){
+  level=level.flatMap(id=>sources.get(id)||[]);count+=level.length;
+  if(count>IDENTITY_MAX_FILMS||(level.length&&depth>=IDENTITY_MAX_REDIRECT_HOPS))return true;
+ }
+ return false;
+}
+export const AVAILABILITY_WINDOW_STATEMENTS=IDENTITY_GATE_STATEMENTS+3+IDENTITY_SET_STATEMENTS;
 export async function readAvailabilityWindow(env,{nowMs,asOfMs,rowMax=AVAILABILITY_WINDOW_ROW_MAX,budgetLimit,budget:givenBudget}={}){
  const asOf=resolveAvailabilityAsOf(null,asOfMs??nowMs);
  if(!Number.isFinite(asOf))return {status:'invalid',http:400,reason:'invalid_now',films:[],incompleteFilms:[]};
@@ -350,20 +363,23 @@ export async function readAvailabilityWindow(env,{nowMs,asOfMs,rowMax=AVAILABILI
   answers=await readBatch(db,[
    [WINDOW_HEAD_SQL,[],'one'],
    ['SELECT s.canonical_film_id AS stored,s.start_ms AS start,s.end_ms AS end,s.source_lid AS sourceLid,s.source_tmdb AS sourceTmdb '+WINDOW_ROWS+' LIMIT ?',[...range,rowMax+1],'many'],
+   [RUN_UNATTACHED_SQL,[rowMax+1],'many'],
    ...identitySetSpecs(WINDOW_STORED,range,rowMax,WINDOW_RUNTIME),
   ]);
  }catch(error){return refuse(/no such column/i.test(String(error?.message))?'availability_schema_absent':'canonical_read_unavailable');}
- const [head,rows,...identity]=answers,marker=markerOf(head);
+ const [head,rows,runUnattached,...identity]=answers,marker=markerOf(head);
  if(!markerUsable(marker))return refuse('published_marker_invalid',{marker});
  if(answers.some(answer=>Array.isArray(answer)&&answer.length>rowMax))return refuse('window_truncated',{marker,caps:{rowMax}});
  const [,films,redirects]=identity;
  let identityOf;
  try{identityOf=identityOfSet(identity,gate.generation);}catch{return refuse('canonical_read_unavailable',{marker});}
  const runtimes=new Map(films.map(row=>[row.film,row.runtime])),targets=new Map(redirects.map(row=>[row.source,row.target]));
- const verdicts=new Map(),groups=new Map(),owners=new Map(),refused=new Map(),unattached=[];
+ const sources=new Map();
+ for(const row of redirects)sources.set(row.target,[...(sources.get(row.target)||[]),row.source]);
+ const verdicts=new Map(),groups=new Map(),owners=new Map(),refused=new Map();let unattached=false;
  const groupOf=filmId=>{if(!groups.has(filmId))groups.set(filmId,{storedFilmIds:new Set(),shows:[],reasons:new Set()});return groups.get(filmId);};
  for(const row of rows){
-  if(row.stored===null){unattached.push(row);continue;}
+  if(row.stored===null){unattached=true;continue;}
   let verdict=verdicts.get(row.stored);
   if(!verdict){
    verdict=identityOf(row.stored);
@@ -374,18 +390,24 @@ export async function readAvailabilityWindow(env,{nowMs,asOfMs,rowMax=AVAILABILI
   }
   if(!verdict.filmId)continue;
   const group=groupOf(verdict.filmId);
+  if(!group.storedFilmIds.size){
+   if(verdict.aliasOverflow.some(scheme=>scheme!=='tmdb_tv'))group.reasons.add('alias_overflow');
+   if(ancestorsOverflow(verdict.filmId,sources))group.reasons.add('identity_fanout');
+  }
   group.storedFilmIds.add(row.stored);
+  if(group.reasons.has('identity_fanout'))continue;
   if(authorizedRefs(row,verdict.authorized))group.shows.push(row);
   else group.reasons.add('stale_binding');
  }
- // A refused stored Film whose redirect chain reaches a returned survivor, and an unattached row that names an accepted claim of one, make that survivor incomplete too.
+ // A refused stored Film whose redirect chain reaches a returned survivor, and an unattached row of the run that names an accepted claim of one, make that survivor incomplete too.
  for(const stored of refused.keys())for(let id=targets.get(stored),hop=0;id!==undefined&&hop<=IDENTITY_MAX_REDIRECT_HOPS;id=targets.get(id),hop++)groups.get(id)?.reasons.add('stale_binding');
- for(const row of unattached)for(const ref of ['letterboxd_lid:'+row.sourceLid,'tmdb_movie:'+row.sourceTmdb])groups.get(owners.get(ref))?.reasons.add('unbound_rows');
- const reasons=[];
- if(!head.replayed)reasons.push('replay_not_complete');
- if(head.referenceLess)reasons.push('reference_less_run');
- if(unattached.length)reasons.push('unbound_rows');
- if(refused.size||[...groups.values()].some(group=>group.reasons.has('stale_binding')))reasons.push('stale_binding');
+ for(const row of runUnattached)groups.get(owners.get(row.scheme+':'+row.value))?.reasons.add('unbound_rows');
+ const found=new Set([...groups.values()].flatMap(group=>[...group.reasons]));
+ if(!head.replayed)found.add('replay_not_complete');
+ if(head.referenceLess)found.add('reference_less_run');
+ if(unattached)found.add('unbound_rows');
+ if(refused.size)found.add('stale_binding');
+ const reasons=WINDOW_REASONS.filter(reason=>found.has(reason));
  const read=[...groups].map(([filmId,group])=>{
   if(head.referenceLess)group.reasons.add('reference_less_run');
   const runtimeMinutes=runtimes.get(filmId)??null,partial=group.reasons.size>0;

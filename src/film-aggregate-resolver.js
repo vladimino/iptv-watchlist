@@ -470,6 +470,7 @@ export function heldIdentityRead(resolution){
 // capture instead of querying it. parseSnapshot, evaluate and every per-Film cap (claim rows, ledger rows, Films, hops, rounds) are the ones above, so a Film over a cap is `identity_fanout` here too.
 // `stored` is a SELECT of the stored Film ids (one column) and `params` its binds; no id is ever bound. The capture holds every key `evaluate` can ask for: the redirect chain of each stored Film one hop past the
 // cap, the claims of every Film met on it, every row that claims one of those values, all claims of those competing Films, the whole retirement ledger and the pair ledger of every (lid, movie) pair of a met Film.
+// The redirect statement also returns every edge into a met Film up to one hop past the cap, so a reader can apply the ancestor caps of a by-film read to each survivor.
 // `own` adds the reader's own columns to the second statement, the row of every Film met (alias `f`), so it needs no second walk.
 // Each statement returns at most `rowMax`+1 rows: a longer answer is not a capture and the caller must refuse it.
 const SET_CLAIM=a=>`${a}.film_id AS film,${a}.scheme AS scheme,${a}.value AS value,${a}.trusted AS trusted,${a}.conflicting AS conflicting`;
@@ -481,7 +482,9 @@ export function identitySetSpecs(stored,params,rowMax,own={columns:'',join:''}){
  return [
   ['SELECT '+MARKER,[],'one'],
   spec(' SELECT f.id AS film'+own.columns+' FROM met CROSS JOIN film f ON f.id=met.film_id'+own.join),
-  spec(' SELECT r.from_id AS source,r.to_film_id AS target FROM met CROSS JOIN film_redirect r ON r.from_id=met.film_id'),
+  spec(',up(id,d) AS (SELECT film_id,0 FROM met UNION SELECT r.from_id,u.d+1 FROM up u CROSS JOIN film_redirect r ON r.to_film_id=u.id WHERE u.d<'+IDENTITY_MAX_REDIRECT_HOPS+')'
+   +' SELECT r.from_id AS source,r.to_film_id AS target FROM met CROSS JOIN film_redirect r ON r.from_id=met.film_id'
+   +' UNION SELECT r.from_id,r.to_film_id FROM (SELECT DISTINCT id FROM up) a CROSS JOIN film_redirect r ON r.to_film_id=a.id'),
   spec(',own AS MATERIALIZED (SELECT DISTINCT '+SET_CLAIM('o')+' FROM met CROSS JOIN film_external_id e ON e.film_id=met.film_id CROSS JOIN film_external_id o ON o.scheme=e.scheme AND o.value=e.value)'
    +' SELECT * FROM own UNION SELECT '+SET_CLAIM('x')+' FROM (SELECT DISTINCT film FROM own WHERE film NOT IN (SELECT film_id FROM met)) rival CROSS JOIN film_external_id x ON x.film_id=rival.film'),
   ['SELECT '+DECISION+' FROM tmdb_retirement_decision LIMIT ?',[rowMax+1],'many'],

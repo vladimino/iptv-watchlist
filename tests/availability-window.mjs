@@ -109,8 +109,24 @@ const statesOf=films=>Object.fromEntries(films.filter(film=>film.availability.st
  assert.deepEqual(negateAvailability(out.films,['film:a','film:x']),[{filmId:'film:x',knownPositive:false,coverage:'incomplete'}],'a known show is a known positive, whatever the coverage');
  w=base();w.show(null,NOW-9*H,NOW-7*H,{tmdb:'999'});out=await w.close().read();
  assert.deepEqual([out.status,out.reasons,out.films.some(item=>item.partial)],['partial',['unbound_rows'],false],'an unattached row of an unknown Film');
- w=base();w.show(null,NOW-90*H,NOW-89*H,{tmdb:'101'});out=await w.close().read();
- assert.equal(out.status,'ok','an unattached row outside the window says nothing about the programme');
+ for(const ref of [{tmdb:'101'},{lid:'AAA1'}]){
+  w=base();w.show(null,NOW-90*H,NOW-89*H,ref);out=await w.close().read();
+  assert.deepEqual([out.status,out.reasons,film(out,'film:a').reasons,film(out,'film:b').reasons],['partial',['unbound_rows'],['unbound_rows'],[]],'the probe of decision 7 covers the whole run');
+ }
+ w=base();w.show(null,NOW-90*H,NOW-89*H,{tmdb:'999'});out=await w.close().read();
+ assert.equal(out.status,'ok','an unattached row outside the window that names no shown Film says nothing about the programme');
+
+ // the alias and ancestor caps of the by-film read, at the cap and past it
+ const same=async(world,id)=>{const strict=(await readAvailabilityByFilm({DB:d1Standin(world.file)},[id],{nowMs:NOW})).films[0],got=film(out,id);assert.deepEqual([got.reasons,got.availability.state],[strict.reasons,strict.availability.state],id);return [out.status,out.reasons,got.availability.state];};
+ for(const [count,want] of [[7,['ok',[],'available']],[11,['partial',['alias_overflow'],'available']]]){
+  w=base();for(let i=0;i<count;i++)w.film('film:a',[lid('X'+i)]);out=await w.close().read();assert.deepEqual(await same(w,'film:a'),want,count+1+' aliases');
+ }
+ for(const [count,want] of [[15,['ok',[],'soon']],[16,['partial',['identity_fanout'],'unavailable']],[20,['partial',['identity_fanout'],'unavailable']]]){
+  w=base();for(let i=0;i<count;i++){w.film('film:m'+i);w.redirect('film:m'+i,'film:b');}out=await w.close().read();assert.deepEqual(await same(w,'film:b'),want,count+' ancestors');
+ }
+ for(const [count,want] of [[8,['ok',[],'soon']],[9,['partial',['identity_fanout'],'unavailable']]]){
+  w=base();let to='film:b';for(let i=0;i<count;i++){w.film('film:d'+i);w.redirect('film:d'+i,to);to='film:d'+i;}out=await w.close().read();assert.deepEqual(await same(w,'film:b'),want,count+' hops above');
+ }
 
  w=base();w.show('film:a',NOW-9*H,NOW-7*H,{tmdb:'202'});out=await w.close().read(); // stored on a, names a movie of b
  assert.deepEqual([out.status,out.reasons,statesOf(out.films),film(out,'film:a').reasons],['partial',['stale_binding'],known,['stale_binding']]);
@@ -127,7 +143,7 @@ const statesOf=films=>Object.fromEntries(films.filter(film=>film.availability.st
 
  // a chain past the hop cap is refused, and the survivor it reaches is incomplete
  w=base();let from='film:h0';w.film(from);for(let i=1;i<9;i++){w.film('film:h'+i);w.redirect(from,'film:h'+i);from='film:h'+i;}w.redirect(from,'film:b');w.show('film:h0',NOW-3*H,NOW-H,{tmdb:'202'});out=await w.close().read();
- assert.deepEqual([out.status,statesOf(out.films),film(out,'film:b').reasons,out.incompleteFilms],['partial',known,['stale_binding'],[{filmId:'film:h0',reasons:['stale_binding','identity_fanout']}]]);
+ assert.deepEqual([out.status,statesOf(out.films),film(out,'film:b').reasons,out.incompleteFilms],['partial',{'film:a':'available'},['identity_fanout','stale_binding'],[{filmId:'film:h0',reasons:['stale_binding','identity_fanout']}]]);
 }
 
 // ---- 3. Unavailable: never a cut or an empty list ----
@@ -143,6 +159,8 @@ const statesOf=films=>Object.fromEntries(films.filter(film=>film.availability.st
  assert.deepEqual(await refused({},'UPDATE published_epg_authority SET programme_run_id=NULL;'),['unavailable',503,'published_marker_invalid',0]);
  assert.deepEqual(await refused({},"UPDATE film_person_authority SET cutover='held',generation=3 WHERE id=1;"),['unavailable',503,'film_person_held',0]);
  assert.deepEqual(await refused({},'DROP TABLE film_redirect;'),['unavailable',503,'canonical_read_unavailable',0]);
+ const heldLate=await readAvailabilityWindow({DB:counted(w.file,{before:index=>{if(index===2)exec(w.file,"UPDATE film_person_authority SET cutover='held',generation=3 WHERE id=1;");}}).DB},{nowMs:NOW});
+ assert.deepEqual([heldLate.status,heldLate.reason,heldLate.films],['unavailable','film_person_held',[]],'a marker held between the gate and the batch refuses the whole read');
  assert.deepEqual((await readAvailabilityWindow({},{nowMs:NOW})).reason,'canonical_read_unavailable');
  assert.deepEqual([(await readAvailabilityWindow({DB:counted(w.file).DB},{})).status],['invalid']);
 }
@@ -174,7 +192,7 @@ const statesOf=films=>Object.fromEntries(films.filter(film=>film.availability.st
 // ---- 5. Differential: random identity worlds, against readAvailabilityByFilm for every Film a row could mean ----
 {
  let seed=20261222;const rnd=n=>{seed=(Math.imul(seed,1103515245)+12345)>>>0;return Math.floor(seed/4294967296*n);},pick=list=>list[rnd(list.length)];
- const verdicts=new Set(),hops=new Set();let positives=0;
+ const verdicts=new Set(),hops=new Set(),perFilm=new Set(),shared=reason=>['alias_overflow','identity_fanout','unbound_rows'].includes(reason);let positives=0;
  for(let round=0;round<3;round++){
   const w=world(),ids=[];
   for(let c=0;c<100;c++){
@@ -192,6 +210,7 @@ const statesOf=films=>Object.fromEntries(films.filter(film=>film.availability.st
    if(c%15===3)for(let i=0;i<66;i++)w.film(films[0],[['letterboxd_slug',L(50+i)]]); // more claims than one Film may have
    if(c%15===4){w.film(films[0],[['letterboxd_slug',L(49)]]);for(let i=0;i<18;i++)w.film(`film:z${c}_f${i}`,[['letterboxd_slug',L(49),0,0]]);} // more competing Films than the cap
    if(c%15===5){w.film(films[0],[['letterboxd_slug',L(49)]]);w.film(`film:z${c}_g`,[['letterboxd_slug',L(49),0,0],...Array.from({length:65},(_,i)=>['letterboxd_slug',L(50+i)])]);w.show(films[0],NOW-3*H,NOW-H,{tmdb:T(0)});} // a competing Film with more claims than the cap
+   if(c%15===6||c%15===7){const n=c%15===6?20:3;for(let i=0;i<n;i++){w.film(`film:z${c}_a${i}`);w.redirect(`film:z${c}_a${i}`,films[0]);}w.film(films[0],[lid(L(60))]);w.show(`film:z${c}_a0`,NOW-3*H,NOW-H,{lid:L(60)});} // more ancestors than the cap, and fewer
    if(!rnd(8))w.retire(films[0],T(rnd(films.length)));
    for(const id of films)for(const l of values)for(const t of values)if(l[0]===id&&t[0]===id&&l[1]==='letterboxd'&&t[1]==='tmdb')for(let i=rnd(3);i>0;i--)w.evidence(id,l[2],t[2],pick(['asserts','asserts','asserts','restricts','refutes']));
    for(let i=2+rnd(6);i>0;i--){
@@ -207,19 +226,22 @@ const statesOf=films=>Object.fromEntries(films.filter(film=>film.availability.st
   assert.equal(out.status,'partial','round '+round+' '+out.reason);
   for(const item of out.incompleteFilms)verdicts.add(item.reasons[1]);
   for(const film of out.films)for(const id of film.storedFilmIds)hops.add(id===film.filmId?0:w.sql.some(text=>text.includes('film_redirect')&&text.includes("('"+id+"','"+film.filmId+"'"))?1:2);
-  const want={};
+  const want={},caps=new Map();
   for(let at=0;at<ids.length;at+=40){
    const read=await readAvailabilityByFilm({DB:d1Standin(w.file)},ids.slice(at,at+40),{nowMs:NOW,budgetLimit:100000,perFilmMax:5000,requestMax:5000});
    assert.equal(read.http,200,read.reason);
+   for(const film of read.films)if(film.survivorFilmId===film.filmId)caps.set(film.filmId,film.reasons.filter(shared));
    for(const film of read.films)if(film.survivorFilmId===film.filmId&&film.availability.state!=='unavailable')want[film.filmId]=film.availability;
   }
   const got=Object.fromEntries(out.films.filter(film=>film.availability.state!=='unavailable').map(film=>[film.filmId,film.availability]));
   assert.deepEqual(Object.keys(got).sort(),Object.keys(want).sort(),'round '+round+': the same Films');
   for(const [id,availability] of Object.entries(want))assert.deepEqual([got[id].state,got[id].appearsAt,got[id].archiveUntil],[availability.state,availability.appearsAt,availability.archiveUntil],'round '+round+' '+id);
+  for(const film of out.films){assert.deepEqual(film.reasons.filter(shared).sort(),[...caps.get(film.filmId)].sort(),'round '+round+' reasons of '+film.filmId);film.reasons.forEach(reason=>perFilm.add(reason));}
   positives+=Object.keys(want).length;
  }
  assert.ok(positives>150,'too few Films in the programme: '+positives);
  for(const reason of ['competing_owner','unsettled_claim','redirect_cycle','identity_fanout'])assert.ok(verdicts.has(reason),reason+' was not generated: '+[...verdicts]);
+ for(const reason of ['alias_overflow','identity_fanout','unbound_rows'])assert.ok(perFilm.has(reason),reason+' was not generated');
  assert.deepEqual([...hops].sort(),[0,1,2],'direct, one-hop and longer redirects');
 }
 
@@ -239,7 +261,7 @@ const statesOf=films=>Object.fromEntries(films.filter(film=>film.availability.st
  const db=counted(w.file),out=await readAvailabilityWindow({DB:db.DB},{nowMs:NOW});
  assert.deepEqual([out.status,out.reason,out.films.length],['ok',undefined,FILMS]);
  assert.deepEqual(out.films.reduce((sum,film)=>{sum[film.availability.state]=(sum[film.availability.state]||0)+1;return sum;},{}),{available:FILMS/3,soon:FILMS*2/3});
- assert.deepEqual([out.statements,db.trips.length,db.trips.flat().length],[10,3,10],'statements and round trips do not grow with the window');
+ assert.deepEqual([out.statements,db.trips.length,db.trips.flat().length],[11,3,11],'statements and round trips do not grow with the window');
  assert.ok(db.trips.flat().every(({params})=>params.length<=3&&params.every(value=>typeof value==='number'||value==null)),'two instants and a row cap are the only binds: no id list is ever bound');
  assert.ok(ROWS*2<AVAILABILITY_WINDOW_ROW_MAX,'the row cap keeps room above the recorded window');
 }

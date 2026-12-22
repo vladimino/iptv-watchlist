@@ -2,7 +2,7 @@
 
 [AIR-997](https://trello.com/c/DmWu9HoF) · 22 December 2026 · offline. Subject: `readAvailabilityWindow` (`src/availability-reader.js`) for the «В программе» filter (Архив and Скоро) of [ADR 0271](../../adr/0271-person-catalog-public-read-contract-and-person-pages.md), and the amendments of ADR 0271 and [ADR 0248](../../adr/0248-availability-is-the-published-generation-related-to-film-id-at-write-and-read-by-film-id.md) of the same date.
 
-**Result.** The previous reader could not answer a production-size window. The batch reader answers it in 10 statements and 3 round trips, with the same Films and states as the strict by-Film reader. Everything here is local: synthetic data, Miniflare D1 on a development machine, no production call. Production latency is not measured.
+**Result.** The previous reader could not answer a production-size window. The batch reader answers it in 11 statements and 3 round trips, with the same Films and states as the strict by-Film reader. Everything here is local: synthetic data, Miniflare D1 on a development machine, no production call. Production latency is not measured.
 
 ## Method
 
@@ -12,7 +12,7 @@ The only production input is the recorded size of the window: 14,158 rows and 6,
 - *Mixed*: the same size with 200 one-hop and 20 two-hop redirects, untrusted, competing, wrongly referenced, vetoed, retired, missing and cyclic Films, and 140 unattached rows.
 - *Random 1 to 3*: 500 small identity clusters each, much denser in refusals than production, crossing the hop, alias, claim and competing-Film caps.
 
-The control answer is `readAvailabilityByFilm`, asked for every stored Film, every redirect target and every Film an unattached row could mean.
+The control answer is `readAvailabilityByFilm`, asked for every stored Film, and every redirect target. Its `alias_overflow`, `identity_fanout` and `unbound_rows` reasons are compared for each Film too: no difference in any world.
 
 ## The previous reader
 
@@ -24,11 +24,11 @@ With its defaults it stopped at `unavailable` / `budget_exceeded` after 40 state
 | --- | ---: | ---: | ---: | ---: |
 | Healthy | 6,449 | 6,449 | 0 | 0 |
 | Mixed | 6,357 | 6,357 | 0 | 0 |
-| Random 1 | 726 | 726 | 0 | 0 |
-| Random 2 | 728 | 728 | 0 | 0 |
-| Random 3 | 723 | 723 | 0 | 0 |
+| Random 1 | 536 | 536 | 0 | 0 |
+| Random 2 | 513 | 513 | 0 | 0 |
+| Random 3 | 534 | 534 | 0 | 0 |
 
-*One snapshot.* A writer moved the claims of 40 Films and the references of their rows in one transaction, 176 times, during 60 reads of the healthy window. No read showed a mix of the two states. In a separate control, two single reads without a batch were torn in 296 of 300 pairs and a batch in 0 of 300.
+*One snapshot.* A writer moved the claims of 40 Films and the references of their rows in one transaction, 178 times, during 60 reads of the healthy window. No read showed a mix of the two states. In a separate control, two single reads without a batch were torn in 296 of 300 pairs and a batch in 0 of 300.
 
 The committed test `tests/availability-window.mjs` repeats the comparison on smaller generated worlds, the production size under the D1 limits, and a writer at every point between the round trips.
 
@@ -38,12 +38,12 @@ The committed test `tests/availability-window.mjs` repeats the comparison on sma
 
 | World | Statements / round trips | Rows read | Wall median | Wall p95 | D1 time median |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Healthy | 10 / 3 | 240,840 | 585 ms | 661 ms | 198 ms |
-| Mixed | 10 / 3 | 248,029 | 578 ms | 657 ms | 199 ms |
+| Healthy | 11 / 3 | 266,881 | 573 ms | 710 ms | 205 ms |
+| Mixed | 11 / 3 | 276,986 | 585 ms | 622 ms | 213 ms |
 
-No row is written. The binds are two instants and the row cap. The Worker-side evaluation of 6,453 verdicts takes about 145 to 180 ms (median of 25 runs), and 250 to 300 ms on the first run of a process.
+No row is written. The binds are two instants and the row cap. The Worker-side evaluation of 6,453 verdicts takes about 125 ms (median of 25 runs), and 200 ms on the first run of a process.
 
-The design prototype of this reader, with the same SQL and a lighter evaluation, was also measured inside the draft Person routes on the healthy world: the list with the programme filter took 0.97 to 1.31 s and a filmography 0.82 s. These routes are not in this change. They have to be measured again with the shipped reader.
+The design prototype of this reader, with two fewer statements and a lighter evaluation, was also measured inside the draft Person routes on the healthy world: the list with the programme filter took 0.97 to 1.31 s and a filmography 0.82 s. These routes are not in this change. They have to be measured again with the shipped reader.
 
 ## Rejected alternatives
 
