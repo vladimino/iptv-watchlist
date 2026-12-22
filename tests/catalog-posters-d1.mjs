@@ -129,7 +129,6 @@ const withLease=async(db,body)=>{
  vm.runInContext(scoped('src/domain/film-search.js','FilmSearch')+'\n'+scopedImports('src/domain/admin-query.js','AdminQuery','const {normalizeFilmSearchText:fold}=FilmSearch;'),context);
  for(const file of ['src/admin/owner-reviews.js','src/admin/read.js'])vm.runInContext(fs.readFileSync(file,'utf8'),context);
  vm.runInContext(scoped('src/domain/data-health.js','DataHealth'),context);
- vm.runInContext(fs.readFileSync('src/admin/posters.js','utf8'),context);
  vm.runInContext(scoped('src/domain/limbo-inventory.js','LimboInventory'),context);
  vm.runInContext(fs.readFileSync('src/admin/limbo.js','utf8'),context);
  vm.runInContext(scoped('src/domain/admin-actions.js','AdminActions'),context);
@@ -165,12 +164,7 @@ const withLease=async(db,body)=>{
  r=await post({dryRun:false,limit:10,recheck:['1']});
  assert.equal(r.body.outcomes[0].outcome,'not_eligible');
 
- // The same D1 value reaches the admin read and the Discovery catalog read.
- const admin=await context.worker.fetch(new Request('https://iptv.example/api/admin/posters',{headers:{'Cf-Access-Jwt-Assertion':'header.payload.signature'}}),base,{waitUntil(){}});
- const adminBody=await admin.json();
- assert.equal(admin.status,200,JSON.stringify(adminBody));
- assert.equal(adminBody.evidence.complete,true,JSON.stringify(adminBody.evidence));
- assert.equal(adminBody.catalogRecords,5);assert.equal(adminBody.withPoster,2);assert.deepEqual(adminBody.copies.map(copy=>copy.key),['discovery_admission']);
+ // The D1 value reaches the Discovery catalog read. Admin does not count it (AIR-816): its coverage is the canonical poster, tests/admin-posters-api.mjs.
  assert.equal((await Authority.routeRead(env,'epg/discovered-films.json')).value.tmdb_1.poster,POSTER+'/one.jpg');
  assert.deepEqual(r2Writes.filter(key=>key.includes('discovered-films')),[]);
 
@@ -191,7 +185,6 @@ const withLease=async(db,body)=>{
  // 4. Fail closed (review of AIR-515): an authority that is not d1/open is unavailable, never the R2 catalog. An R2 catalog object is seeded, and none is read or written.
  const seedR2=async()=>{for(const key of ['epg/discovered-films.json','epg/generations/'+RUN+'/discovered-films.json'])await bucket.put(key,JSON.stringify({tmdb_1:film('tmdb_1',1)}));};
  await seedR2();
- const adminGet=async extra=>{const response=await context.worker.fetch(new Request('https://iptv.example/api/admin/posters',{headers:{'Cf-Access-Jwt-Assertion':'header.payload.signature'}}),{...base,...extra},{waitUntil(){}});return {status:response.status,body:await response.json()};};
  const closedCases={
   'missing D1 binding':()=>({DB:undefined}),
   'schema missing':()=>({DB:d1Standin(path.join(root,'empty.sqlite'))}),
@@ -205,7 +198,6 @@ const withLease=async(db,body)=>{
    const answer=await post(body,extra);
    assert.equal(answer.status,503,name+' '+JSON.stringify(body)+JSON.stringify(answer.body));assert.equal(answer.body.storageUnavailable,true,name);
   }
-  const read=await adminGet(extra);assert.equal(read.status,503,name);
   assert.deepEqual(fetches,[],name+': no TMDB call');assert.deepEqual(r2Writes,[],name+': no R2 write');
   assert.ok(!r2Reads.some(key=>key.includes('discovered-films')),name+': no R2 catalog read');
  }

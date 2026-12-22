@@ -585,7 +585,7 @@ This section describes an **Accepted** design, not current behaviour and not a d
 
 ## Predictions ownership by `film.id` (accepted design, not delivered, [ADR 0245](../adr/0245-d1-native-predictions-film-id-ownership-computed-selection-and-retirement-of-the-queue-document.md), Accepted)
 
-Current: predictions are keyed by a legacy storage key and read through Ratings coverage; model input comes from the EPG programme copy or admission payload. Accepted target (not delivered): one current prediction per `film.id`, model input read from canonical metadata and credits, no Ratings or EPG dependency for a prediction read or write, historical holders reconciled into lineage evidence. This is the accepted target, not a live runtime claim; the [current prediction diagrams](prediction-pipeline.md) describe the current behavior until the delivery cards change it.
+Current: predictions are keyed by a legacy storage key and read through the Film's claimed aliases (through Ratings coverage before the Stage A flip); model input comes from the EPG programme copy or admission payload. Accepted target (not delivered): one current prediction per `film.id`, model input read from canonical metadata and credits, no Ratings or EPG dependency for a prediction read or write, historical holders reconciled into lineage evidence. This is the accepted target, not a live runtime claim; the [current prediction diagrams](prediction-pipeline.md) describe the current behavior until the delivery cards change it.
 
 ### S4: identity-first writers and the causal shadow (AIR-755)
 

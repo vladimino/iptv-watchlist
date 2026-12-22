@@ -17,6 +17,7 @@ import {DIARY_KEY,guardOf,splitRows} from './reservation-guard-fixture.mjs';
 import {operationHistoryCondition} from '../src/canonical-receipts.js';
 import {historyGuard,ownedAttemptCondition} from '../src/receipt-operation-key.js';
 import {fenced} from '../src/canonical-mutations.js';
+import {lidOnlyDocumentFence,lidOnlySettlementGuard} from '../src/letterboxd-admission-d1.js';
 import {FENCE_GUARD_SQL,SCAN_GUARD_SQL} from '../src/letterboxd-sync.js';
 import {fenceStatements} from '../src/canonical-producer-fence.js';
 
@@ -93,6 +94,24 @@ const historyStatement=(fingerprint)=>admissionGuardStatement(operationHistoryCo
  throwsCode(()=>ratingsFenceStatements({guard:['UPDATE ratings_domain_cas SET ok=1 WHERE id=1',[]]}),'invalid_guard');
  assert.deepEqual(guardsFromEnv({}),[]);
  assert.deepEqual(guardsFromEnv({ratingsFence:{guard:[FENCE_GUARD_SQL,[2]]}}),[[FENCE_GUARD_SQL,[2]]]);
+ // the lid-only settlement (AIR-1004): the ownership texts and the version of one archive's candidate document, exactly as src/letterboxd-admission-d1.js builds them
+ const own={lid:'AbC1',filmId:'film:lb:AbC1'},proof={...own,proofDigest:'a'.repeat(64),replay:true},candidates='letterboxd/imports/'+'b'.repeat(64)+'/rated-candidates.json';
+ const owned=[await lidOnlySettlementGuard(own),await lidOnlySettlementGuard(proof),await lidOnlySettlementGuard({...proof,requestId:'r1'})];
+ assert.deepEqual(validateGuardStatements(owned),owned);
+ assert.deepEqual(Guards.documentGuardsCondition(owned),[],'claims and receipts do not depend on Stage C');
+ for(const fence of [{key:candidates,parts:0,etag:null},{key:candidates,parts:2,etag:'e'}]){
+  const built=lidOnlyDocumentFence(fence);
+  assert.deepEqual(validateGuardStatements([built]),[built]);
+  assert.deepEqual(Guards.documentGuardsCondition([built]),[pSlice('C','personal_guard')],'a document version stops counting once Stage C has flipped');
+  throwsCode(()=>validateGuardStatements([[built[0],[...built[1],'x']]]),'invalid_guard');
+  throwsCode(()=>validateGuardStatements([lidOnlyDocumentFence({...fence,key:'letterboxd/facts/links.json'})]),'invalid_guard');
+ }
+ const mixed=lidOnlyDocumentFence({key:candidates,parts:1,etag:'e'});mixed[1][3]=candidates.replace(/b/g,'c');
+ throwsCode(()=>validateGuardStatements([mixed]),'invalid_guard');
+ for(const [sql,params] of owned){
+  throwsCode(()=>validateGuardStatements([[sql,params.slice(1)]]),'invalid_guard');
+  throwsCode(()=>validateGuardStatements([[sql.replace('trusted=1','trusted=0'),params]]),'invalid_guard');
+ }
  for(const stage of ['A','B','C'])assert.deepEqual(pSlice(stage),sliceFenceStatement(stage));
  throwsCode(()=>pSlice('D'),'invalid_guard');
  throwsCode(()=>pSlice('A','film_person_cas'),'invalid_guard');

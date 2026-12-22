@@ -301,12 +301,6 @@ const keys=result=>result.issues.map(item=>item.key);
  assert.deepEqual(P.normalizeMessage({id:'k|alert|t',kind:'alert',severity:'needs_owner',key:'k'}),{id:'k|alert|t',kind:'alert',severity:'degraded',critical:true,key:'k'},'the id is kept so the receiver can still drop a repeat');
  const recovery={id:'k|recovery|t',kind:'recovery',severity:'healthy',key:'k'};assert.equal(P.normalizeMessage(recovery),recovery);
  assert.equal(P.isCritical({severity:'degraded'}),false);assert.equal(P.isCritical({severity:'needs_owner'}),true);assert.equal(P.isCritical({severity:'degraded',critical:true}),true);
- // A legacy poster projection that still says needs_owner is read as a critical degraded issue.
- const posters=P.evaluateCatalogPosters({state:'failed',monitor:'needs_owner',detail:'run_failed'});
- assert.deepEqual([posters.state,posters.issues[0].severity,posters.issues[0].critical],['degraded','degraded',true]);
- const current=P.evaluateCatalogPosters({state:'failed',monitor:'degraded',critical:true,detail:'run_failed'});
- assert.deepEqual([current.state,current.issues[0].critical],['degraded',true]);
- assert.equal(P.evaluateCatalogPosters({state:'stalled',monitor:'degraded',detail:'run_stuck'}).issues[0].critical,undefined,'a stalled poster week is ordinary');
 }
 
 // 8. Rollback replay of the planner: the previous policy over alert state written by the new one. Keys and history are kept; an ordinary entry

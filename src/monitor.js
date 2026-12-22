@@ -130,18 +130,9 @@ const Monitor=(()=>{
    eligibleNow:shared.eligibleNow,outstanding:slices.outstanding,retryExhausted:slices.retryExhausted,nextRetryAt:slices.nextRetryAt,stall,activeRun:shared.activeRun,
    blockedReason:computed?null:queue.lastBatch?.stage==='blocked'?String(queue.lastBatch.reason||'').slice(0,40):null};
  });
- // AIR-543 / ADR 0179: one bounded read of the poster checkpoint plus the Monitor's two write-once markers. The markers are written only by this
- // tick (never by a GET), are never cleared, and the first valid checkpoint fixes `seenAt` so a later loss is `lost`, not a new first-run grace.
- const posterMarkers=state=>({baselineAt:typeof state?.catalogPostersBaselineAt==='string'?state.catalogPostersBaselineAt:null,seenAt:typeof state?.catalogPostersSeenAt==='string'?state.catalogPostersSeenAt:null});
- const catalogPosterFacts=(env,now,state)=>guarded(async()=>{
-  if(typeof CatalogPosterWeekly==='undefined')return null;
-  const markers=posterMarkers(state);
-  const result=await CatalogPosterWeekly.readStatus(env,{markers,monitorOn:true,nowMs:now});
-  const next={...markers};
-  if(result.checkpointStatus==='ok'&&!next.seenAt)next.seenAt=iso(now);
-  if(result.checkpointStatus==='absent'&&!next.seenAt&&!next.baselineAt)next.baselineAt=iso(now);
-  return {...result,markers:next};
- });
+ // AIR-816 (ADR 0244 node D8a): the poster stream is the canonical coverage from read-only D1, the same derivation Admin shows. It never throws: an unreadable coverage
+ // says so itself. The weekly writer's checkpoint is not read here; its two write-once markers stay in the document, unchanged, for the footer row that still reads them.
+ const catalogPosterFacts=env=>guarded(async()=>typeof CanonicalPosterRead==='undefined'?null:(await CanonicalPosterRead.canonicalPosterCoverage(env)).coverage);
  // AIR-572 / AIR-593. The canonical Producer, from bounded READ-ONLY D1: ONE reader (`CanonicalProducerWorkflow.readProducerMonitorFacts`, exactly three SQL
  // statements: the published (P,g) with its publication time, the chain by primary key, the run of that generation by index). No join over a catalog, no scan, no
  // write. The streak start (`noProgressSince`) survives a rollover of the published generation and is cleared only by proven progress. While the delivery hold is
@@ -184,7 +175,7 @@ const personEnrichmentFacts=(env,now,catalogEnrichment)=>guarded(async()=>{
  });
  async function collect(env,now,state){
   const epg=await epgFacts(env,now,state?.epgSeen||null);
-  const [discovery,ratings,predictions,catalogPosters,letterboxd,canonicalProducer,catalogEnrichment]=await Promise.all([discoveryFacts(env,now,epg?.publishedRunId||null),ratingsFacts(env,now),predictionFacts(env,now,state?.predictions||null),catalogPosterFacts(env,now,state),letterboxdFacts(env,now),canonicalProducerFacts(env,now,state?.canonicalProducer||null),catalogEnrichmentFacts(env,now)]);
+  const [discovery,ratings,predictions,catalogPosters,letterboxd,canonicalProducer,catalogEnrichment]=await Promise.all([discoveryFacts(env,now,epg?.publishedRunId||null),ratingsFacts(env,now),predictionFacts(env,now,state?.predictions||null),catalogPosterFacts(env),letterboxdFacts(env,now),canonicalProducerFacts(env,now,state?.canonicalProducer||null),catalogEnrichmentFacts(env,now)]);
   const [eventPublication,personEnrichment]=await Promise.all([eventPublicationFacts(env,catalogEnrichment),personEnrichmentFacts(env,now,catalogEnrichment)]);
   return {epg,discovery,ratings,predictions,...(catalogPosters===null?{}:{catalogPosters}),...(letterboxd?.mode==='external'?{letterboxdExternal:true}:letterboxd===null?{}:{letterboxd}),...(canonicalProducer===null?{}:{canonicalProducer}),...(catalogEnrichment===null?{}:{catalogEnrichment}),...(eventPublication===null?{}:{eventPublication}),...(personEnrichment===null?{}:{personEnrichment})};
  }
@@ -310,7 +301,7 @@ const personEnrichmentFacts=(env,now,catalogEnrichment)=>guarded(async()=>{
     canonicalProducer:facts.canonicalProducer&&!facts.canonicalProducer.error?(facts.canonicalProducer.clock||null):doc?.canonicalProducer||null,
     epgSeen:publishedRunId&&doc?.epgSeen?.runId!==publishedRunId?{runId:publishedRunId,at:iso(now)}:doc?.epgSeen||null,lastTestAt:doc?.lastTestAt||null,
     ...(facts.eventPublication?{eventPublication:facts.eventPublication}:{}),
-    catalogPostersBaselineAt:facts.catalogPosters?.markers?.baselineAt??doc?.catalogPostersBaselineAt??null,catalogPostersSeenAt:facts.catalogPosters?.markers?.seenAt??doc?.catalogPostersSeenAt??null};
+    catalogPostersBaselineAt:doc?.catalogPostersBaselineAt??null,catalogPostersSeenAt:doc?.catalogPostersSeenAt??null};
    const claimed=await writeState(env,object,next);
    if(!claimed){log({mode:'on',overall:evaluation.overall,claimed:false});return {ran:true,mode:'on',overall:evaluation.overall,sent:0,failed:0,saved:false};}
    // Delivery is budgeted per tick: at most SEND_BUDGET attempts, and the tick stops after SEND_FAIL_STOP consecutive failures (the channel is
