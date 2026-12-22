@@ -160,11 +160,11 @@ const Monitor=(()=>{
   return CatalogEnrichmentStore.readMonitorFacts(env,{now});
  });
  // AIR-981 U3: the Person Enrichment status from the SAME shared read model as Events and the footer (`PersonEnrichmentStatus.readPersonEnrichmentStatus`), SHALLOW only (index-bounded; `deep` is an unindexed scan and never runs here).
-// The shared lane is the catalog read above, handed in and never re-read; `tickProgressAt` is its bounded `personProgressAt`. Zero writes. Null when the module is not bundled, {error:true} when the read throws.
+// The shared lane is the catalog read above, handed in and never re-read; `tickProgressAt`/`tickClosedAt` are its bounded `personProgressAt`/`personClosedAt`. Zero writes. Null when the module is not bundled, {error:true} when the read throws.
 const personEnrichmentFacts=(env,now,catalogEnrichment)=>guarded(async()=>{
  if(typeof PersonEnrichmentStatus==='undefined'||!env?.DB)return null;
  const lane=catalogEnrichment&&!catalogEnrichment.error?catalogEnrichment:null;
- return PersonEnrichmentStatus.readPersonEnrichmentStatus(env,{now,sharedLane:lane,tickProgressAt:typeof lane?.personProgressAt==='string'?lane.personProgressAt:null});
+ return PersonEnrichmentStatus.readPersonEnrichmentStatus(env,{now,sharedLane:lane,tickProgressAt:typeof lane?.personProgressAt==='string'?lane.personProgressAt:null,tickClosedAt:lane?.personClosedAt??null});
 });
  // AIR-718 / ADR 0230: the Events publication index as a read-only VISIBILITY fact (head seq, readability, pending by the D1 outbox carriers). It is stored and shown beside
  // the streams, never as a stream: no state, issue, alert or Telegram message reads it, and the schema absent is the inert `{active:false}`. A read that throws is `readable:false`.

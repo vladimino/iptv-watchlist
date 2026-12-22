@@ -22,7 +22,7 @@ async function authority(db){
 }
 const chunks=list=>{const out=[];for(let at=0;at<list.length;at+=FILM_CREDITS_PORTRAIT_CHUNK)out.push(list.slice(at,at+FILM_CREDITS_PORTRAIT_CHUNK));return out;};
 // -> Map(holder -> portrait), or null when the portraits cannot be read. A schema without the portrait table is the proven absent portrait.
-async function portraits(db,holders){
+export async function personPortraits(db,holders){
  const rows=new Map(holders.map(holder=>[holder,[]]));
  try{
   for(const chunk of chunks(holders))for(const row of await many(db,FILM_CREDITS_PORTRAIT_SQL,[JSON.stringify(chunk)]))
@@ -30,7 +30,7 @@ async function portraits(db,holders){
  }catch(error){if(!absentTable(error,'person_portrait_source'))return null;}
  return new Map([...rows].map(([holder,list])=>{const {recordId,...portrait}=effectivePortrait(list);return [holder,portrait];}));
 }
-const UNREAD_PORTRAIT=Object.freeze({reference:null,source:null,license:null,attribution:null,licenseUrl:null,status:'unavailable'});
+export const UNREAD_PORTRAIT=Object.freeze({reference:null,source:null,license:null,attribution:null,licenseUrl:null,status:'unavailable'});
 
 // The role summary of one served role: `partial` when a credit of the read lacks a name or the read did not reach every participant.
 export function creditRoleState(named,unnamed,truncated){
@@ -55,7 +55,7 @@ export async function catalogFilmCredits(env,filmId){
    served.push(...view.holders);
   }
   const holders=[...new Set(people.map(person=>person.personId))];
-  const images=await portraits(db,holders);
+  const images=await personPortraits(db,holders);
   // Names, portraits and membership must describe one state of each Person, and the authority must not have moved.
   const revisions=new Map();
   for(const chunk of chunks(holders))for(const row of await many(db,REVISION_SQL,[JSON.stringify(chunk)]))revisions.set(row.id,Number(row.revision));

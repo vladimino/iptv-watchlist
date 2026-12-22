@@ -320,4 +320,76 @@ for(const [name,stored,at,expected] of [
  }finally{Identity.resolve=resolve;network=()=>{throw new Error('no network');};}
 }
 
+// AIR-996: after the flip these writers and readers do not read the frozen link index, the fact records or the scan documents either.
+const watching=env=>{
+ const frozen=[],inner=env.DB;
+ const DB={...inner,batch:list=>inner.batch(list),prepare:text=>{const made=inner.prepare(text),bind=made.bind.bind(made);made.bind=(...params)=>{if(/letterboxd\/facts\/(links|films|scans\/(films-list|watchlist))/.test(text+JSON.stringify(params)))frozen.push(params);return bind(...params);};return made;}};
+ return {env:{...env,DB},frozen};
+};
+{
+ const {env:control,frozen:before}=watching(await world({flipped:false}));
+ await Facts.applyDiaryEvidence(control,[item('old1')]);
+ assert.ok(before.length>0,'the probe sees a document read before the flip');
+}
+for(const [name,write] of Object.entries({...writers,
+ recordFilmFacts:env=>Facts.recordFilmFacts(env,'old1',{watched:true,rating:3},{observedAt:'2026-12-20T00:00:00.000Z',source:'letterboxd_film_page'}),
+ confirmedFilmRating:env=>Facts.confirmedFilmRating(env,'old1',{}),
+ commitBaselineChunk:env=>Facts.commitBaselineChunk(env,{origin:{archiveSha256:'a'.repeat(64),generatedAt:'2026-12-01T00:00:00.000Z',generatedAtSource:'archive_name'},chunk:0,items:[{lid:'old1',tmdb:'101',facts:{watched:true,rating:4}},{lid:'none',tmdb:'999',facts:{watched:true}}]}),
+})){
+ const {env,frozen}=watching(await world({flipped:true})),objects=new Map();
+ // The chunk intent and receipt are import objects, not facts documents.
+ env.BUCKET={get:async key=>objects.has(key)?{etag:'e'+key,json:async()=>JSON.parse(objects.get(key)),text:async()=>objects.get(key)}:null,put:async(key,body)=>{assert.match(key,/^letterboxd\/imports\//);objects.set(key,body);return {etag:'e'+key};}};
+ await write(env);
+ assert.deepEqual(frozen,[],name+' reads no frozen document');
+}
+// A fact imported under its frozen key and read again on a Diary page is the same observation, whatever key its id was made from: no write and no news.
+{
+ const env=await world({flipped:true}),date='2026-12-20T00:00:00.000Z';
+ const seen=await Facts.observation({factKey:'tmdb-101',fact:'watched',value:true,observedAt:date,source:'letterboxd_diary'});
+ await Facts.recordObservations(env,'tmdb-101',{letterboxd:'old1'},[{fact:'watched',observation:seen}]);
+ await Facts.recordFilmFacts(env,'old1',{rating:3},{observedAt:'2026-12-21T00:00:00.000Z',source:'letterboxd_film_page'});
+ const stored=()=>rowsOf(env,"SELECT kind,value,observation_id,rev FROM personal_fact ORDER BY kind"),held=plain(await stored());
+ const out=plain(await Facts.applyDiaryEvidence(env,[item('old1')]));
+ assert.deepEqual([out.written,out.older,out.changes],[0,1,[]],'the older rating loses and nothing is reported');
+ assert.deepEqual(plain(await stored()),held);
+}
+// One archive film: the claim of its Letterboxd id, else the TMDB claim of a Film without another Letterboxd id. The preview answers the same.
+{
+ const env=await world({flipped:true}),StageA=vm.runInContext('PersonalStageA',context);
+ env.DB.sql(filmSql('film:movie')+claimSql('film:movie','tmdb','303')+filmSql('film:bad')+claimSql('film:bad','tmdb','404')+claimSql('film:bad','letterboxd','bad1',{trusted:0,conflicting:1}));
+ const cases=[
+  [{letterboxd:'old1',tmdb:'101'},'film:old',{letterboxd:'old1',tmdb:'101'}],
+  [{letterboxd:'fresh',tmdb:'303'},'film:movie',{tmdb:'303'}],
+  [{letterboxd:'fresh',tmdb:'101'},'conflict'],
+  [{letterboxd:'new1',tmdb:'101'},'conflict'],
+  [{letterboxd:'bad1',tmdb:'404'},'conflict'],
+  [{letterboxd:'fresh',tmdb:'999'},'unresolved']];
+ const {byKey}=await StageA.previewArchiveFacts(env,cases.map(([links])=>links));
+ for(const [links,expected,used] of cases){
+  const got=plain(await StageA.archiveTarget(env,links)),shown=byKey[links.letterboxd+'\0'+links.tmdb],owned=!!used;
+  assert.equal(owned?got.filmId:got.state,expected,JSON.stringify(links));
+  if(owned)assert.deepEqual(got.links,used);
+  assert.deepEqual([shown.filmId||null,shown.reason==='stage_a_identity_conflict'],[owned?expected:null,expected==='conflict'],JSON.stringify([links,shown]));
+ }
+}
+
 console.log('personal stage A link fence: ok');
+
+// The callers of one rating write compare `record.rating` with what they sent. After the flip it is the Film's current fact.
+{
+ const env=await world({flipped:true});
+ const write=async(rating,observedAt)=>{const result=await Facts.recordFilmFacts(env,'old1',{rating},{observedAt,source:'owner'});return [result.accepted,result.record.rating?.value];};
+ assert.deepEqual(await write(4.5,'2026-12-20T10:00:00.000Z'),[true,4.5],'saved');
+ assert.deepEqual(await write(4.5,'2026-12-20T10:00:00.000Z'),[true,4.5],'the same observation again');
+ assert.deepEqual(await write(2,'2026-12-19T10:00:00.000Z'),[false,4.5],'an older observation reports the newer rating');
+ assert.deepEqual(await write(null,'2026-12-21T10:00:00.000Z'),[true,null],'cleared');
+}
+{
+ const env=await world({flipped:true}),worker=vm.runInContext('__default',context);
+ // Stage C is not flipped in this world, so the route still writes the legacy mirror.
+ env.BUCKET.put=async()=>({etag:'mirror'});
+ const put=async rating=>(async body=>{assert.ok(body.results,JSON.stringify(body));return plain(body.results);})((await (await worker.fetch(new Request('https://site.example/api/enrichment/actual-ratings',{method:'PUT',headers:{'Content-Type':'application/json',Origin:'https://site.example'},body:JSON.stringify({items:[{filmId:'old1',rating}]})}),env,{waitUntil(){}})).json()));
+ assert.deepEqual(await put(4.5),[{filmId:'old1',status:'saved'}]);
+ env.DB.sql("UPDATE personal_fact SET observed_at='2099-01-01T00:00:00.000Z' WHERE film_id='film:old' AND kind='rating'");
+ assert.deepEqual(await put(2),[{filmId:'old1',status:'older',rating:4.5}]);
+}

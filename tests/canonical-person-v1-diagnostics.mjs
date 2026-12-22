@@ -159,7 +159,7 @@ const duringCapture = (copy, effect, late = false) => { let fired = false; const
   assert.equal(bothSame.kind, 'error_both_sides'); assert.equal(oneSide.live.errors[0].error, 'other');
   // the allowlist is pinned to the reader modules: every failed('code') they define is known, so a new reader code cannot silently degrade to "other"
   const defined = new Set();
-  for (const file of ['src/canonical-person-reader.js', 'src/film-person-authority.js', 'src/canonical-person-key.js', 'src/domain/canonical-person-read-model.js', 'src/canonical-person-membership.js']) {
+  for (const file of ['src/canonical-person-reader.js', 'src/person-filmography-reader.js', 'src/film-person-authority.js', 'src/canonical-person-key.js', 'src/domain/canonical-person-read-model.js', 'src/canonical-person-membership.js']) {
     if (!fs.existsSync(file)) continue;
     for (const match of fs.readFileSync(file, 'utf8').matchAll(/failed\('([a-z_0-9]+)'/g)) defined.add(match[1]);
   }

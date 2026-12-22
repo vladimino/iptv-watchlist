@@ -16,6 +16,7 @@ import {rearmRechecks as rearmPersonRechecks,nextWake as nextPersonWake,hasRunna
 import {nextLane,pickInLane} from './person-enrichment-plan.js';
 import {initPersonTick,tallyPersonUnit,tallyPersonAi} from './person-enrichment-counters.js';
 import {addCounts as addProvenance,emptyCounts as emptyProvenanceCounts} from './film-metadata-provenance.js';
+import {filmFailure,logFilmFailure} from './catalog-enrichment-producer.js';
 
 // Engineering-owned defaults (ADR 0219 decision 6), one module, reported in each run's outbox entry. The statement budget is the ADR 0094 guard, not a provider limit; a handover happens at HANDOVER_AT, half the documented
 // 10,000; a step starts only when the remaining budget covers its own work plus the finalize-and-successor reserve.
@@ -296,8 +297,8 @@ export async function readAllOccurrences(reader,{limit=BUDGET.window,source=null
  return {state:'present',films:new Set(ordered.map(item=>item.filmId)),ordered,complete:ended&&clean&&start===null&&!failed,next:ended?null:after,clean:clean&&!failed,lookup};
 }
 
-// Due Films, by INDEXED PAGING. Per cohort a pick pages the two partial indexes of migration 0047 (runnable part rows, and Films that still need their anchor check) plus the occupancy-gap credits stream of ADR 0269 Decision 4 (not in those indexes; 405 terminals at the 21 Dec 2026 census, no new migration in this slice) in index/keyset order over (run-after time, due since, Film, part, source, slot). A page reads at most `window` index rows; the rows read ARE the examined work (reported exactly), whatever the filters then do to them, so a head of blocked rows, of
-// repeated slots of one Film or of Films skipped in this run can neither hide the rows behind it nor make the work unbounded: paging goes on (at most MAX_PAGES pages per stream) until `window` distinct runnable Films are found.
+// Due Films, by INDEXED PAGING. Per cohort a pick pages the two partial indexes of migration 0047 (runnable part rows, and Films that still need their anchor check), each as a fresh and a ripe range (AIR-816, see RANGES), plus the occupancy-gap credits stream of ADR 0269 Decision 4 (not in those indexes; 405 terminals at the 21 Dec 2026 census, no new migration in this slice) in index/keyset order over (run-after time, due since, Film, part, source, slot). A page reads at most `window` index rows; the rows read ARE the examined work (reported exactly), whatever the filters then do to them, so a head of blocked rows, of
+// repeated slots of one Film or of Films skipped in this run can neither hide the rows behind it nor make the work unbounded: paging goes on (at most MAX_PAGES pages per range) until `window` distinct runnable Films are found.
 // A backed-off item has its run-after time in the future, so it is not in the scanned range at all. The authoritative facts are read only for the Films found. Rows held back by an owner lock or an identity disagreement are
 // returned in `blocked` so the drainer can defer them DURABLY (they then leave the head). -> {live, background, blocked, examined:{live,history}, pages, preferMarked}, oldest first within a class except the temporary catch-up marked preference.
 export const MAX_PAGES=4;
@@ -308,6 +309,20 @@ const STREAMS=Object.freeze({
  occupancy:{where:OCCUPANCY_PART_WHERE,key:'COALESCE(s.retry_at,\'\'),s.due_since,s.film_id,s.part,s.source,s.slot',cursor:['','','','','',0],extra:`, ${LOCKED_CORE} AS locked, ${DISAGREES} AS disagree`},
  anchor:{where:ANCHOR_WHERE,key:'COALESCE(s.retry_at,\'\'),s.due_since,s.film_id',cursor:['','',''],extra:', 0 AS locked, 0 AS disagree'},
 });
+// AIR-816 (ADR 0244 decision 5 as amended 2026-12-22): `retry_at` decides WHEN a deferred item is eligible again, never its place. Both partial indexes start with COALESCE(retry_at,''), so one scan from the head serves every
+// never-deferred row before any row that was deferred once, however long ago its retry passed: with more never-deferred Films than the window, a deferred Film was never read. Each indexed stream is therefore read as two ranges of the
+// same index, each with its own window, page budget and cursor, and the merge by `due_since` below places them in one order:
+//   fresh  no retry time: the oldest `due_since` first. The retry column is a constant here, so the key and the cursor drop it (with it the planner sorts the whole range);
+//   ripe   a retry time that has passed: the earliest retry first. The cursor starts at '0', above the empty key and below every ISO time. The planner takes no lower bound from a row value that starts with an indexed
+//          expression, so the bound on the retry column is stated on its own; without it every page would walk the whole fresh range first.
+// The occupancy stream has no partial index and its terminal rows carry no retry time (`deferFilm` and the source outcomes write it only on due rows), so it stays one scan.
+const RETRY_KEY="COALESCE(s.retry_at,'')";
+const RANGES=Object.freeze({
+ fresh:{where:RETRY_KEY+"=''",bounds:()=>[],key:stream=>stream.key.slice(RETRY_KEY.length+1),start:stream=>stream.cursor.slice(1),at:cursor=>cursor.slice(1)},
+ ripe:{where:RETRY_KEY+'<=? AND '+RETRY_KEY+'>=?',bounds:(now,cursor)=>[now,cursor[0]],key:stream=>stream.key,start:stream=>['0',...stream.cursor.slice(1)],at:cursor=>cursor},
+ all:{where:RETRY_KEY+'<=?',bounds:now=>[now],key:stream=>stream.key,start:stream=>stream.cursor,at:cursor=>cursor},
+});
+const rangesOf=stream=>stream===STREAMS.occupancy?['all']:['fresh','ripe'];
 const streamName=stream=>stream===STREAMS.anchor?'anchor':stream===STREAMS.occupancy?'occupancy':'runnable';
 const byDueSince=(a,b)=>a.dueSince<b.dueSince?-1:a.dueSince>b.dueSince?1:a.filmId<b.filmId?-1:1;
 function orderDueEntries(entries,preferMarked){
@@ -321,15 +336,16 @@ export async function dueFilms(env,{now,window=BUDGET.window,skip=new Set(),addr
  const examined={live:0,history:0},picked=new Map(),blocked=[];
  let pages=0,incomplete=false;
  for(const cohort of ['live','history']){
-  for(const stream of Object.values(STREAMS)){
-   const cursorKey=cohort+':'+streamName(stream);
+  for(const stream of Object.values(STREAMS))for(const rangeName of rangesOf(stream)){
+   const range=RANGES[rangeName],key=range.key(stream);
+   const cursorKey=[cohort,streamName(stream),rangeName].join(':');
    const fromAnchor=stream===STREAMS.anchor;
-   let cursor=cursors?.get(cursorKey)||stream.cursor,found=0,exhausted=false;
+   let cursor=cursors?.get(cursorKey)||range.start(stream),found=0,exhausted=false;
    for(let page=0;page<maxPages&&found<window;page++){
     const tuple=cursor.map(()=>'?').join(',');
     // AIR-811 (decision 4): the `enabled` predicate is the control predicate while the universal flag is on (no membership join); the scoped membership EXISTS is unchanged while it is off.
     const enabledSql=universal?UNIVERSAL_SQL:'EXISTS (SELECT 1 FROM catalog_enrichment_member m JOIN catalog_enrichment_scope c ON c.scope=m.scope AND c.enabled=1 WHERE m.film_id=r.film_id)';
-    const rows=await many(handle,`SELECT r.*, ${enabledSql} AS enabled FROM (SELECT s.film_id AS film_id,s.part AS part,s.source AS source,s.slot AS slot,s.due_since AS due_since,s.retry_at AS retry_at,COALESCE(s.retry_at,'') AS ra${stream.extra} FROM catalog_enrichment_state s WHERE s.cohort=? AND ${stream.where} AND COALESCE(s.retry_at,'')<=? AND (${stream.key})>(${tuple}) ORDER BY ${stream.key} LIMIT ?) AS r ORDER BY r.ra,r.due_since,r.film_id,r.part,r.source,r.slot`,[cohort,now,...cursor,window]);
+    const rows=await many(handle,`SELECT r.*, ${enabledSql} AS enabled FROM (SELECT s.film_id AS film_id,s.part AS part,s.source AS source,s.slot AS slot,s.due_since AS due_since,s.retry_at AS retry_at,COALESCE(s.retry_at,'') AS ra${stream.extra} FROM catalog_enrichment_state s WHERE s.cohort=? AND ${stream.where} AND ${range.where} AND (${key})>(${tuple}) ORDER BY ${key} LIMIT ?) AS r ORDER BY r.ra,r.due_since,r.film_id,r.part,r.source,r.slot`,[cohort,...range.bounds(now,cursor),...cursor,window]);
     pages++;examined[cohort]+=rows.length;
     for(const row of rows){
      if(!Number(row.enabled)||skip.has(row.film_id))continue; // a disabled scope holds its work; a Film skipped in this run stays out of the run
@@ -345,7 +361,7 @@ export async function dueFilms(env,{now,window=BUDGET.window,skip=new Set(),addr
     }
     if(rows.length<window){exhausted=true;break;} // the index range is exhausted
     const last=rows[rows.length-1];
-    cursor=stream===STREAMS.anchor?[last.ra,last.due_since,last.film_id]:[last.ra,last.due_since,last.film_id,last.part,last.source,Number(last.slot)];
+    cursor=range.at(stream===STREAMS.anchor?[last.ra,last.due_since,last.film_id]:[last.ra,last.due_since,last.film_id,last.part,last.source,Number(last.slot)]);
    }
    if(!exhausted&&found===0){incomplete=true;cursors?.set(cursorKey,cursor);}else cursors?.delete(cursorKey);
   }
@@ -638,15 +654,16 @@ export async function drain(rawEnv,{runId,clock=()=>new Date().toISOString(),too
       const page=await personAiPage(env,{now:clock(),after:aiAfter});
       aiAfter=page.next;if(page.next===null)aiSettled=true;
       const ran=await runPersonAi(env,{persons:page.persons,aiRunner:personAi,generation,leaseId,now:clock()});
-      if(ran.ran){counts.personAi+=ran.results.length;addPersonCost(ran.cost);progressed=true;tallyPersonAi(counts,{ran,at:clock()});}
+      if(ran.ran){counts.personAi+=ran.results.length;addPersonCost(ran.cost);progressed=true;}
+      tallyPersonAi(counts,{ran,at:clock()});
       if(ran.settled>0)progressed=true;
       counts.steps++;
       if(progressed){counts.personUnits++;if(klass==='live')counts.committedLive++;else counts.committedBackground++;}
      }else{
       const result=await runPersonUnit(env,{work:personPick,generation,leaseId,now:clock(),fetchImpl,coordinator,aiRunner:typeof personAi==='function'?personAi:null});
       counts.steps++;
-      if(personPick.source==='ai'&&result.ran){counts.personAi+=result.results?.length||0;addPersonCost(result.cost);tallyPersonAi(counts,{ran:result,at:clock()});}
-      else if(personPick.source!=='ai')tallyPersonUnit(counts,{work:personPick,result,at:clock()});
+      if(personPick.source==='ai'){if(result.ran){counts.personAi+=result.results?.length||0;addPersonCost(result.cost);}tallyPersonAi(counts,{ran:result,at:clock()});}
+      else tallyPersonUnit(counts,{work:personPick,result,at:clock()});
       progressed=personPick.source==='ai'?(result.ran===true&&result.results?.some(item=>item.status==='applied'))||result.settled>0:result.recorded===true||result.status==='applied';
       if(progressed){counts.personUnits++;if(klass==='live')counts.committedLive++;else counts.committedBackground++;}
       else personSkip.add(personUnitKey(personPick));
@@ -678,10 +695,14 @@ export async function drain(rawEnv,{runId,clock=()=>new Date().toISOString(),too
      holdCache.at=nowMs;holdCache.value=hold||null;
      if(hold){held=hold;return true;}
      gate.holdSuspected=false;return false;}};
-   try{step=await processFilm(env,{filmId:pick.filmId,leaseId,generation,now:clock(),tools,fetchImpl,coordinator,budget:gate,universal,firstCore,...(pickAddressed?{parts:ADDRESSED_PARTS}:{})});}
+   const progress={};
+   try{step=await processFilm(env,{progress,filmId:pick.filmId,leaseId,generation,now:clock(),tools,fetchImpl,coordinator,budget:gate,universal,firstCore,...(pickAddressed?{parts:ADDRESSED_PARTS}:{})});}
    catch(error){
     // Reactive yield (ADR 0219 decision 6): a storage or authority failure defers THIS Film for the rest of the run and the independent work continues; repeated failures back the whole run off. Never a crash.
-    counts.errors++;skip.add(pick.filmId);counts.lastError=String(error?.code||'error').slice(0,80);
+    // AIR-816: the tick keeps `<code or error name>@<stage>` and each throw is one log line, so a defect that repeats is not the bare word "error".
+    const failure=filmFailure(error,progress.stage);
+    logFilmFailure(pick.filmId,failure,{tick:tickId});
+    counts.errors++;skip.add(pick.filmId);counts.lastError=((failure.code||failure.name||'error')+'@'+failure.stage).slice(0,80);
     try{await deferFilm(env,{filmId:pick.filmId,leaseId,generation,now:clock(),nextTick:firstCore});counts.deferred++;}catch{/* the in-run skip still holds */}
     if(counts.errors>=3)return finish('error_backoff');
     continue;
