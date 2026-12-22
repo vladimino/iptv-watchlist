@@ -33,8 +33,10 @@ import {readPersonGate,resolvePersonByKey} from './canonical-person-reader.js';
 import {resolvePersonId,validKey} from './canonical-person-key.js';
 import {declaredLanguage} from './localization-sources.js';
 import {groupOfFact,nameFactOf,originalName,preferredName,ROLES} from './domain/canonical-person-read-model.js';
-import {PersonSearchIndex,readyVerdict,READY_SQL,NO_SUCH_SCHEMA} from './person-search-index-access.js';
+import {PersonSearchIndex,readyVerdict,NAMED_PERSONS_RELATION,READY_SQL,NO_SUCH_SCHEMA} from './person-search-index-access.js';
 
+// The named Persons as a relation (person_id, sort_key), for the catalog's own filters and orders: a consumer never names an index table.
+export const NAMED_PERSONS_SQL=NAMED_PERSONS_RELATION;
 export const PERSON_SEARCH_CONTRACT='person-search/1';
 export const PERSON_SEARCH_QUERY_MAX_CHARS=200;
 export const PERSON_SEARCH_LIMIT_DEFAULT=25;

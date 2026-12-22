@@ -9,8 +9,7 @@
 //  - POPULATION. Persons the index marks `unnamed` never appear. An id query, which reads no index, applies the same rule to the current names (`isNamed`, the rule of the index builder).
 //  - WORK. A Watchlist or programme filter drives the statement from the credits of its Films. Every other list reads each candidate Person's own credits, at most one pass over the credit index.
 import {normalizeFilmSearchText} from './domain/film-search.js';
-import {PERSON_SEARCH_TABLES} from './person-search-index-access.js';
-import {PersonSearchError,encodePersonSearchCursor,hydratePersonCards,openPersonSearchCursor,parsePersonSearchRequest,personQueryDigest,personSearchCompleteSet,personSearchContext,personSearchGate,personSearchIndexVerdict,personSearchReads,searchPersons} from './person-search-reader.js';
+import {NAMED_PERSONS_SQL,PersonSearchError,encodePersonSearchCursor,hydratePersonCards,openPersonSearchCursor,parsePersonSearchRequest,personQueryDigest,personSearchCompleteSet,personSearchContext,personSearchGate,personSearchIndexVerdict,personSearchReads,searchPersons} from './person-search-reader.js';
 import {JSON_FILM_IDS_SQL,WATCHED_FILM_IDS_SQL,WATCHLIST_FILM_IDS_SQL,filmInJsonSql,programmeState,readFactAuthorities,readProgrammeSet,sameFactAuthorities,watchedFilmSql,watchlistFilmSql} from './person-film-facts.js';
 import {UNREAD_PORTRAIT,personPortraits} from './film-credits-reader.js';
 
@@ -44,20 +43,18 @@ export function parsePersonCatalogRequest(input={}){
 }
 
 // ---- the candidate set -------------------------------------------------------------------------------------------------------------
-const SORT=PERSON_SEARCH_TABLES.sort;
 const CREDITS='film_person_credit_record c WHERE c.person_id=s.person_id';
-const drivenBy=(films,params)=>({from:'(SELECT DISTINCT c.person_id FROM ('+films+') f CROSS JOIN film_person_credit_record c ON c.film_id=f.film_id) k CROSS JOIN '+SORT+' s ON s.person_id=k.person_id',params});
-// The Persons one request may answer with, as FROM and WHERE over the sort rows `s` (or over bare ids, for an id query that reads no index). `ids` (at most the reader's set bound) are Persons already chosen by the
+const drivenBy=(films,params)=>({from:'(SELECT DISTINCT c.person_id FROM ('+films+') f CROSS JOIN film_person_credit_record c ON c.film_id=f.film_id) k CROSS JOIN '+NAMED_PERSONS_SQL+' s ON s.person_id=k.person_id',params});
+// The Persons one request may answer with, as FROM and WHERE over the named Persons `s` of the shared reader (or over bare ids, for an id query that reads no index). `ids` (at most the reader's set bound) are Persons already chosen by the
 // text; their facts are probed per credit. Without them the personal facts are read once as a set, because the statement visits many Persons.
 // `counted`: the statement computes the watched count itself and keeps the Persons above zero, so the filter is not probed twice.
 function candidates({filters,ids=null,indexed=true,counted=false},programmeIds){
  const where=[],params=[],json=programmeIds===null?null:JSON.stringify(programmeIds);
  let source=null;
- if(ids)source={from:indexed?'json_each(?) j CROSS JOIN '+SORT+' s ON s.person_id=j.value':'(SELECT value AS person_id FROM json_each(?)) s',params:[JSON.stringify(ids)]};
+ if(ids)source={from:indexed?'json_each(?) j CROSS JOIN '+NAMED_PERSONS_SQL+' s ON s.person_id=j.value':'(SELECT value AS person_id FROM json_each(?)) s',params:[JSON.stringify(ids)]};
  else if(filters.programme)source=drivenBy(JSON_FILM_IDS_SQL,[json]);
  else if(filters.watchlist)source=drivenBy(WATCHLIST_FILM_IDS_SQL,[]);
- else source={from:SORT+' s',params:[]};
- if(indexed)where.push('s.unnamed=0');
+ else source={from:NAMED_PERSONS_SQL+' s',params:[]};
  for(const role of filters.role==='both'?['actor','director']:filters.role?[filters.role]:[])where.push("EXISTS (SELECT 1 FROM "+CREDITS+" AND c.role='"+role+"')");
  if(filters.programme&&ids){where.push('EXISTS (SELECT 1 FROM '+CREDITS+' AND '+filmInJsonSql('c.film_id')+')');params.push(json);}
  if(filters.watchlist&&(ids||filters.programme))where.push('EXISTS (SELECT 1 FROM '+CREDITS+' AND '+watchlistFilmSql('c.film_id')+')');
@@ -105,7 +102,7 @@ function catalogCursor(request,digest){
 
 // ---- cards -----------------------------------------------------------------------------------------------------------------------------
 const text=value=>typeof value==='string'&&value.trim()?value:null;
-// The rule of the index builder (`unnamed` in src/domain/person-search-index.js): a preferred or an original name that is not empty after the search fold.
+// The rule of the index builder (`unnamed` of `buildPersonSearchRows`): a preferred or an original name that is not empty after the search fold.
 export const isNamed=(name,original)=>[name,original].some(value=>typeof value==='string'&&normalizeFilmSearchText(value)!=='');
 async function cards(ctx,people,authorities){
  const named=people.filter(item=>isNamed(item.name,item.originalName));

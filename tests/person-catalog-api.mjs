@@ -317,7 +317,7 @@ const NOW = Date.parse(AT), H = 3600000;
   }
   assert.equal(stats.written, 0, 'a GET writes nothing');
   assert.ok(statements.every(text => /^\s*(SELECT|WITH)/i.test(text)), 'only SELECT statements');
-  const plans = statements.filter(text => /person_search_sort s|\) s WHERE/.test(text));
+  const plans = statements.filter(text => /\) s( ON | WHERE)/.test(text));
   assert.ok(plans.length > 15);
   for (const text of plans) {
     const detail = (await env.DB.prepare('EXPLAIN QUERY PLAN ' + text).all()).results.map(row => row.detail.replace(/^[|`\s-]*/, '')).join('\n');
