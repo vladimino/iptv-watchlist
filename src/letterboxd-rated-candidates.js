@@ -714,6 +714,8 @@ const LetterboxdRatedCandidates = (() => {
       const observed = await RatingsD1.observeOwned(env, key, {admission: true});
       if (observed.owned && observed.fence?.revs) {
         if (!sameClaim(observed.value?.candidates?.[code], tmdb, film.filmPath)) return refusedClaim(code, 'claim_changed');
+        // The fence pins this observed revision, so the obligation is compared on the same row.
+        if (!evidenceEqual(observed.value.candidates[code].pendingEvidence || null, expectedPending)) return {pending: true, fetched: true, verified: false, code, tmdb: String(tmdb), state: 'admitting', reason: 'deferred', filmId: admitted.filmId || recover.filmId || undefined, phase: 'identity'};
         rowFence.push(LetterboxdAdmissionD1.lidOnlyDocumentFence({...observed.fence, code}));
       }
     }
