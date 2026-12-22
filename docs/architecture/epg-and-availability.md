@@ -315,6 +315,8 @@ flowchart TD
     window -.-> ask
 ```
 
+**Whole-window read (AIR-997): dormant.** The filter and sort driver of the diagram does not ask the by-film read for its Films. `readAvailabilityWindow` reads the window rows and the identity of all their stored Films in one D1 batch and answers complete, incomplete or unavailable for the whole set ([contract](../reference/domain/film-availability.md)). No route calls it.
+
 **Film aggregate consumer (E5a): dormant.** The read of the diagram above also exists as a Film aggregate section over the resolution the request already holds (`src/availability-section.js`; [contract](../reference/api/film-aggregate.md#availability-by-filmid-adr-0248-dormant)). It is in the bundle and nothing calls it: the aggregate still reads show rows by `storageIds`, so no boundary of the diagrams changes until the switch.
 
 **Predictions priority consumer (E5b): dormant.** The Hot priority and the earliest start also exist as relations over the same rows by `film.id` (`src/film-prediction-availability-provider.js`; [contract](../reference/domain/film-availability.md)). It is not in the bundle and nothing calls it: Predictions ranks from the completed programme, so no boundary of the diagrams changes until the Predictions cutover.
