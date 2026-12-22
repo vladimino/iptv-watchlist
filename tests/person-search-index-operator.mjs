@@ -396,7 +396,7 @@ const ready = copy(base);
     const first = await run(ownEnv, {mode: 'parity', limit: 2});
     exec(own, sql);
     const second = await run(ownEnv, {mode: 'parity', passId: first.body.passId, limit: 2});
-    assert.deepEqual([second.status, second.body.reason, second.body.complete], [409, 'pins_moved', false], sql);
+    assert.deepEqual([second.status, second.body.reason, second.body.complete, second.body.pages], [409, 'pins_moved', false, 0], sql);
     assert.equal((await run(ownEnv, {mode: 'parity', passId: first.body.passId})).body.reason, 'pins_moved');
   }
   const versioned = await fullPass(env);
