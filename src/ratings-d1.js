@@ -566,8 +566,10 @@ async function overlayFactViewFromPersonal(db,index){
   if(total>RATINGS_OVERLAY_ROWS)throw failed('ratings_domain_unavailable');
   if(!page.length)return next;
   const ids=page.map(row=>row.film_id);
-  const facts=await many(db,'SELECT film_id, kind, value FROM personal_fact WHERE film_id IN ('+ids.map(()=>'?').join(',')+') AND kind IN (\'watched\',\'rating\')',[...ids]);
-  const claims=await many(db,"SELECT film_id, scheme, value FROM film_external_id WHERE trusted=1 AND conflicting=0 AND scheme IN ('tmdb','letterboxd') AND film_id IN ("+ids.map(()=>'?').join(',')+")",[...ids]);
+  // AIR-993: the page (300 ids) is one JSON parameter. One bound variable per id crossed D1's 100-parameter limit, so the footer index failed on every read.
+  const idList=JSON.stringify(ids);
+  const facts=await many(db,"SELECT film_id, kind, value FROM personal_fact WHERE film_id IN (SELECT value FROM json_each(?)) AND kind IN ('watched','rating')",[idList]);
+  const claims=await many(db,"SELECT film_id, scheme, value FROM film_external_id WHERE trusted=1 AND conflicting=0 AND scheme IN ('tmdb','letterboxd') AND film_id IN (SELECT value FROM json_each(?))",[idList]);
   const byFilm=new Map();
   for(const row of facts){
    const item=byFilm.get(row.film_id)||{watched:undefined,actualRating:undefined};

@@ -880,7 +880,8 @@ async function call(pathname,made,{fail=null,failBatch=null,message='D1 DB is ov
  assert.equal(catalogResponse.status,200,JSON.stringify(catalogResponse.body).slice(0,240));
  const catalogFilm=(catalogResponse.body.catalogFilms||[]).find(film=>film.id==='tmdb_90');
  assert.ok(catalogFilm,JSON.stringify({part:catalogResponse.body.catalogPart,ids:(catalogResponse.body.catalogFilms||[]).map(film=>film.id)}));
- assert.deepEqual(catalogFilm.directors,[{id:'keep',holder:'person:keep',name:'Анна',original:'Анна'}],'canonical mode replaces the catalog film cast');
+ assert.equal('directors' in catalogFilm||'actors' in catalogFilm,false,'AIR-993: canonical mode serves no cast on a catalog film, and never the stored legacy one');
+ assert.equal(catalogFilm.title,'Catalog Film','AIR-993: a catalog film keeps the title of its catalog record');
  assert.equal(catalogFilm.shows[0].channel,'Ch 1','catalog shows stay on the presented film');
  {
   const countReads=async(file,pathname)=>{let holder=0;const db=d1Standin(file,{onBatch:async statements=>{holder+=statements.filter(item=>/holder_revision/.test(item.text)).length;},onQuery:async text=>{if(/holder_revision/.test(text))holder++;}});const response=await bundle.worker.fetch(new Request(SITE+pathname),{BUCKET:catalogMade.bucket,DB:db,TMDB_API_READ_ACCESS_TOKEN:'t',EPG_CHECKPOINT_DB_OPTIONAL:'standin'},{waitUntil(){}});return {status:response.status,body:await response.json(),holder};};
@@ -889,6 +890,16 @@ async function call(pathname,made,{fail=null,failBatch=null,message='D1 DB is ov
   assert.deepEqual(discovery.body.film.directors,[{id:'keep',holder:'person:keep',name:'Анна'}]);
   assert.deepEqual(discovery.body.film.personReader,{mode:'canonical',generation:1});
   assert.equal(discovery.holder,1,'the Discovery page uses the shared overlay once');
+  // The fixture's `new1` member is the same Film as tmdb_90; without that claim the catalog Film is a Film of its own, so a credit read of it is visible.
+  const apartMade=await seed(catalogSql+"DELETE FROM film_external_id WHERE scheme='letterboxd' AND value='new1';");
+  const programme=await countReads(apartMade.file,'/api/programme');
+  assert.equal(programme.status,200,JSON.stringify(programme.body).slice(0,240));
+  assert.ok(programme.body.catalogFilms.some(film=>film.id==='tmdb_90'));
+  assert.equal(programme.holder,1,'AIR-993: one credit statement for the one readable programme film, none for the catalog film');
+  const legacyMade=await seed(catalogSql+`UPDATE canonical_person_authority SET mode='legacy',generation=2 WHERE id=1;`);
+  const legacyProgramme=await countReads(legacyMade.file,'/api/programme');
+  assert.equal(legacyProgramme.status,200,JSON.stringify(legacyProgramme.body).slice(0,240));
+  assert.deepEqual(legacyProgramme.body.catalogFilms.find(film=>film.id==='tmdb_90')?.directors,[{id:'actor/old',name:'Legacy'}],'AIR-993: outside canonical mode the stored cast stays');
   const retainedSql=catalogSql+`INSERT INTO film (id,contract_version,updated_at) VALUES ('film:tmdb:91',1,'${AT}');INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting,provenance_json) VALUES ('film:tmdb:91','tmdb','91',1,0,NULL);INSERT INTO film_person_credit_record (film_id,record_id,person_id,role,source,source_ordinal,observed_at) VALUES ('film:tmdb:91','person:tmdb_actor/1','person:keep','director','legacy',0,'${AT}');`;
   const retainedMade=await seed(retainedSql);
   const retained=await countReads(retainedMade.file,'/api/catalog/film/91');
