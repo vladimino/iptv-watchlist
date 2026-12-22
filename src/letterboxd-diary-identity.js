@@ -885,8 +885,11 @@ const LetterboxdDiaryIdentity=(()=>{
    // Already linked: nothing to check. A pending entry on a linked id is a bridge that failed after the alias and the record link were committed (review of PR #720):
    // the committed projection is repaired (no outbound request, no admission, no new fact) and the entry is cleared only when that succeeded.
    // A tagged envelope entry is excluded: it owes the adapter's own S2 replay (below), not this shortcut.
-   if(own.tmdb&&!(plainObj(prior?.admissionEnvelope)&&prior.admissionEnvelope.v===1)){
+   // After the Stage A flip an entry that still owes the evidence of its check is excluded too: the coordinator records it first.
+   if(own.tmdb&&!(plainObj(prior?.admissionEnvelope)&&prior.admissionEnvelope.v===1)&&!(own.claimed&&prior?.pendingEvidence)){
     settled.set(lid,'linked');
+    // After the Stage A flip one Film already holds both claims: there is no projection to repair and nothing left to claim, so the entry is done (AIR-1004).
+    if(own.claimed){if(prior)counts.repaired++;clear.push(lid);continue;}
     // ADR 0184, AIR-559: a link that this step did NOT verify itself is never offered: the link index alone does not say how the pair was made (an inferred title/year import before AIR-559 left some
     // pairs unmarked). Only a `claim_pending` entry is served here, and only one this step created from its own verified bridge, an existing trusted bridge or a confirmed `link_failed` repair, for the
     // same movie the link still names; it obeys its backoff and its attempt bound whether the id is on Diary page 1 or not.

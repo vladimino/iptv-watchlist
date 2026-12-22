@@ -359,18 +359,17 @@ export function discoveryRecovery(facts) {
   return {reason: null, message: 'Recovered'};
 }
 
-// ---- Catalog posters (AIR-543, ADR 0179): the weekly poster sweep, judged by the one projection of its R2 checkpoint (CatalogPosterWeekly.project).
-// The projection already carries the existing vocabulary in `monitor` (and `critical` for a failed run); only a degraded state raises an issue. A normal
-// no-poster verdict, an empty due set, a first-run grace and a legitimate retry wait are never issues. An unreadable fact is a fault, never a pass.
+// ---- Catalog posters (AIR-816, ADR 0244 node D8a): the canonical poster coverage of the catalogue, derived from D1 on this tick. The numbers are facts, not a
+// verdict: a Film that waits for its core metadata is the work of the Catalog Enrichment stream, a settled absence is a normal answer and an unproved one is
+// shown in Admin. The one issue here is a coverage that could not be read: it is a fault, never a pass and never zero Films.
 export function evaluateCatalogPosters(facts) {
-  const monitor = normalizeSeverity(facts?.monitor);
-  if (!facts || facts.error || !STATES.includes(monitor)) return unreadable('catalog_posters', 'catalog poster');
-  const issues = [];
-  if (monitor === 'degraded') {
-    issues.push(issue('catalog_posters_' + facts.state, 'degraded', 'catalog_posters', 'Catalog poster retry is ' + facts.state + (facts.detail ? ' (' + facts.detail + ')' : ''), {...(isCritical({critical: facts.critical, severity: facts.monitor}) ? {critical: true} : {}), ...metrics({detail: facts.detail ?? null, freshnessAt: facts.freshnessAt ?? null, nextExpectedAt: facts.nextExpectedAt ?? null})}));
-  }
-  return {stream: 'catalog_posters', state: monitor, issues, facts: {state: facts.state, detail: facts.detail ?? null, freshnessAt: facts.freshnessAt ?? null, nextExpectedAt: facts.nextExpectedAt ?? null}};
+  const numbers = facts && !facts.error && facts.complete === true ? {films: facts.films, withPoster: facts.withPoster, awaitingCore: facts.awaitingCore, noPosterAtSource: facts.noPosterAtSource, unproved: facts.unproved} : null;
+  if (numbers && Object.values(numbers).every(Number.isInteger)) return {stream: 'catalog_posters', state: 'healthy', issues: [], facts: {state: 'read', ...numbers}};
+  const detail = typeof facts?.problems?.[0] === 'string' ? facts.problems[0] : null;
+  return {stream: 'catalog_posters', state: 'degraded', issues: [issue('catalog_posters_unreadable', 'degraded', 'catalog_posters', 'The catalog poster coverage could not be read' + (detail ? ' (' + detail + ')' : ''), metrics({detail}))], facts: {state: 'unreadable', detail, films: null, withPoster: null, awaitingCore: null, noPosterAtSource: null, unproved: null}};
 }
+// The issues of the weekly checkpoint this stream judged before AIR-816. They retire without a recovery: the new facts say nothing about that writer.
+export const LEGACY_CATALOG_POSTER_KEYS = Object.freeze(['unknown', 'lost', 'failed', 'stalled', 'overdue'].map(state => 'catalog_posters_' + state));
 
 // ---- Canonical Producer (AIR-572): the EPG -> canonical Film/Person Producer, judged by DURABLE progress only. `facts.sinceAt` is the reference time of the
 // last evidence of life (the later of the last stored progress and the start of the current no-progress streak), computed by the Monitor from the run's own
@@ -686,7 +685,7 @@ export function evaluateAll(facts, previous, now, helpers) {
   const overall = streams.reduce((state, stream) => STATE_RANK[stream.state] > STATE_RANK[state] ? stream.state : state, 'healthy');
   // A superseded daily evaluator is not a current health: it is exposed only as non-authoritative legacy evidence.
   // Confirmed change of authority: the superseded incidents of the other executor retire without a recovery (no claim that data recovered).
-  const retiredKeys = [...(superseded ? LEGACY_RATINGS_KEYS : external ? [...new Set([...LETTERBOXD_CARRIED_KEYS, ...openLetterboxd])] : []),
+  const retiredKeys = [...(superseded ? LEGACY_RATINGS_KEYS : external ? new Set([...LETTERBOXD_CARRIED_KEYS, ...openLetterboxd]) : []), ...(facts.catalogPosters === undefined ? [] : LEGACY_CATALOG_POSTER_KEYS),
     ...Object.keys(openAlerts).filter(key => CATALOG_ENRICHMENT_RETIRED_KEYS.includes(key) || key.startsWith(CATALOG_ENRICHMENT_RETIRED_PREFIX))];
   return {overall, streams, issues, retiredKeys, ...(superseded ? {legacy: {ratings: {authoritative: false, supersededBy: 'letterboxd_sync', mode: facts.ratings?.mode ?? null, health: facts.ratings?.health ?? null, ...(confirmedNow ? {} : {retained: 'authority_unconfirmed'})}}} : {}), ...(external ? {retiredKeyPrefixes: ['letterboxd_']} : {})};
 }

@@ -36,9 +36,7 @@ const TITLE = Object.freeze({
   letterboxd_ratings_failed: 'Слот Letterboxd не обновил оценки', letterboxd_watchlist_failed: 'Слот Letterboxd не обновил Watchlist',
   letterboxd_events_backlog: 'События слотов Letterboxd ждут доставки',
   predictions_no_progress: 'Нет подтверждённого прогресса',
-  catalog_posters_unknown: 'Состояние недельного повтора постеров не читается', catalog_posters_lost: 'Пропал checkpoint недельного повтора постеров',
-  catalog_posters_failed: 'Недельный повтор завершился сбоем', catalog_posters_stalled: 'Недельный повтор постеров завис',
-  catalog_posters_overdue: 'Недельный повтор постеров не запустился',
+  catalog_posters_unreadable: 'Покрытие постерами не читается из D1',
   canonical_producer_no_progress: 'Нет подтверждённого прогресса', canonical_producer_failed: 'Остановлено',
 });
 // Fixed Russian wording of the diagnostic `detail` codes the policy attaches (the English messages are never parsed).
@@ -117,8 +115,7 @@ function stats(key, m) {
   } else if (key.startsWith('ratings_') || key.startsWith('letterboxd_')) {
     add('Подробно', DETAIL[m.detail] || null); add('Причина', code(m.reason)); add('Слот', code(m.slot)); add('Источник', code(m.outcome)); add('Событий ждёт доставки', number(m.eventsPending));
   } else if (key.startsWith('catalog_posters_')) {
-    add('Причина', code(m.detail)); add('Последняя активность', m.freshnessAt ? madrid(stamp(m.freshnessAt)) : null);
-    add('Следующая попытка', m.nextExpectedAt ? madrid(stamp(m.nextExpectedAt)) : null);
+    add('Причина', code(m.detail));
   } else if (key.startsWith('canonical_producer_')) {
     add('Поколение', code(m.generation)); add('Цепочка', code(m.chain)); add('Проход', code(m.run));
     add('Причина', code(m.stoppedBy));

@@ -137,7 +137,7 @@ vm.runInContext(scoped('src/domain/film-search.js','FilmSearch')+'\n'+scopedImpo
 vm.runInContext(fs.readFileSync('src/admin/owner-reviews.js', 'utf8'), workerContext);
 vm.runInContext(fs.readFileSync('src/admin/read.js', 'utf8'), workerContext);
 vm.runInContext(scoped('src/domain/data-health.js', 'DataHealth'), workerContext);
-vm.runInContext(fs.readFileSync('src/admin/health.js', 'utf8'), workerContext);
+vm.runInContext(fs.readFileSync('src/admin/health.js', 'utf8') + '\n' + fs.readFileSync('src/admin/posters.js', 'utf8'), workerContext);
 vm.runInContext(worker.replace('export default', 'globalThis.worker='), workerContext);
 installViewIndexFixture(workerContext);
 const foldText = value => vm.runInContext('FilmSearch.normalizeFilmSearchText(' + JSON.stringify(String(value ?? '')) + ')', workerContext);
@@ -863,7 +863,8 @@ assert.match(cards, /выводится из индекса отпечатков
 assert.match(cards, /Метаданные<\/span><span class="health-card-status">требует внимания/);
 assert.match(cards, /Очередь прогнозов<\/span><span class="health-card-status">требует внимания/, 'a queued film is pending work, reported as information');
 assert.match(cards, /Discovery<\/span><span class="health-card-status">в порядке/);
-assert.match(cards, /Постеры<\/span><span class="health-card-status">в порядке в пределах снимка/, 'no catalog copy, so posters cannot be claimed clear');
+assert.match(cards, /Постеры<\/span><span class="health-card-status">требует внимания/, 'the poster coverage was not read here, so posters are never claimed clear');
+assert.match(nodes.get('#admin-health-sources').textContent, /канонические постеры \(D1\): не читается здесь/);
 const kpis = nodes.get('#admin-health-kpis').innerHTML;
 assert.match(kpis, /data-critical="0"/);
 assert.match(kpis, /data-warning="[1-9]/);
@@ -1027,7 +1028,7 @@ assert.equal(situation.waiting, 'ожидание');
 assert.equal(situation.stale, 'устарело');
 assert.equal(situation.partial, 'частично');
 const links = run(`({
-  poster: healthNextStep({subsystem:'poster',reason:'posters_missing',action:{suggested:'bounded_action',code:'poster_hydration',eligible:true,reason:'eligible'}}),
+  poster: healthNextStep({subsystem:'poster',reason:'posters_missing',action:{suggested:'wait',code:'metadata_refresh',eligible:false,reason:'already_queued'}}),
   archive: healthNextStep({subsystem:'letterboxd_archive',action:{suggested:'bounded_action',code:'archive_import',eligible:true,reason:'eligible'}}),
   metadata: healthNextStep({subsystem:'metadata',reason:'metadata_missing',action:{suggested:'bounded_action',code:'metadata_refresh',eligible:true,reason:'eligible'}}),
   prediction: healthNextStep({subsystem:'prediction',reason:'prediction_missing',action:{suggested:'bounded_action',code:'prediction_retry',eligible:true,reason:'eligible'}}),
@@ -1038,7 +1039,7 @@ const links = run(`({
   retry: healthNextStep({subsystem:'prediction_queue',reason:'all_deferred_by_retry',retryAt:{earliest:'2026-11-03T00:00:00.000Z'},action:{suggested:'wait',code:'prediction_retry',eligible:false,reason:'in_backoff'}}),
   reread: healthNextStep({subsystem:'programme',reason:'projection_generation_differs',action:{suggested:'wait',code:'reread_snapshot',eligible:false,reason:'generation_changed'}}),
 })`);
-assert.equal(links.poster, 'На странице «Постеры» есть свой запуск со своей проверкой. Ссылка только открывает страницу. <a href="/admin/posters">Постеры</a>');
+assert.equal(links.poster, 'Дальше само: уже в очереди. <a href="/admin/posters">Постеры</a>');
 assert.doesNotMatch(links.poster, /На другой странице|Запись к этому готова|запускает|выполнит|<button/);
 assert.equal(links.archive, 'На странице «Архив Letterboxd» есть свой запуск со своей проверкой. Ссылка только открывает страницу. <a href="/admin/letterboxd">Архив Letterboxd</a>');
 assert.doesNotMatch(links.archive, /На другой странице|Запись к этому готова|<button/);
