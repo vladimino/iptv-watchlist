@@ -841,18 +841,18 @@ async function filmDocumentStatus(env,id){
  return verdict.htmlStatus;
 }
 // AIR-649: `GET|HEAD /api/catalog/film-id/<segment>?sections=…`. The verdict is the ordinary typed Film read; the requested domain sections are one more D1 batch (src/film-page-sections.js).
-const FILM_PAGE_PRESENT={
+const filmPagePresent=()=>({
  shows:dedupeShows,lifecycle:catalogLifecycle,mergedItem:catalogMergedItem,moodFacet:canonicalMoodFacet,freshness:predictionFreshnessWith,
  prediction(item){
   const prediction=item?.prediction??null,fingerprint=catalogItemFingerprint(item),facet=prediction||fingerprint?canonicalMoodFacet(fingerprint,prediction):null;
   return {prediction:prediction?catalogPredictionView(prediction,facet):null,fingerprint:fingerprint?catalogFingerprintView(fingerprint,facet):null};
  },
-};
+});
 async function filmPageSectionsRoute(request,env,url,segment){
  const requested=FilmPageSections.parseFilmPageSections(url.searchParams);
  const verdict=requested.invalid?{contract:FilmDetailRoute.FILM_DETAIL_ROUTE_CONTRACT,requested:null,verdict:'invalid',reason:'unknown_section',apiStatus:400,htmlStatus:404}
   :await FilmDetailRoute.filmDetailVerdict(env,segment,{domainSections:async(scope,resolution,sections)=>{
-   const {cause,...answer}=await FilmPageSections.readFilmPageSections(scope,resolution,requested.names,{metadata:sections?.metadata,present:FILM_PAGE_PRESENT,selectPredictions:PredictionViewRead.select});
+   const {cause,...answer}=await FilmPageSections.readFilmPageSections(scope,resolution,requested.names,{metadata:sections?.metadata,present:filmPagePresent(),selectPredictions:PredictionViewRead.select});
    if(cause)logFilmReadCause(answer.reason,readRefusalCauseClass({cause}),cause.temporary,'/api/catalog/film-id/:id');
    return answer;
   }});
