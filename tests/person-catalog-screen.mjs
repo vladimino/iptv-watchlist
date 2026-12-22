@@ -37,6 +37,7 @@ assert.match(fail(422,'sort_unavailable','query_too_broad','?q=a&sort=films').te
 assert.match(fail(422,'sort_unavailable','query_too_broad','?q=a&sort=watched').text,/числу просмотренных/);
 assert.deepEqual(fail(503,'unavailable','x','?watched=1').actions.map(item=>item[0]),['retry','reset']);
 assert.deepEqual(fail(503,'unavailable','x','?sort=films').actions.map(item=>item[0]),['retry','by-name']);
+assert.deepEqual(fail(503,'unavailable','x','?role=actor&sort=watched').actions.map(item=>item[0]),['retry','reset','by-name'],'a filter does not hide the way out of an unread count order');
 assert.match(fail(503,'unavailable','secret_reason').text,/не значит, что людей в нём нет/);
 assert.doesNotMatch(fail(503,'unavailable','secret_reason').text,/secret/);
 assert.match(fail(400,'invalid_request','query_too_long','?q=a').text,/длиннее 200/);
@@ -216,6 +217,27 @@ function open(search='',{navigation='push'}={}){
  assert.equal(app.calls[5].path,'/api/catalog/persons?cursor=c');
  await app.calls[5].answer(page([2]));
  assert.deepEqual(app.names(),['Человек 1','Человек 2']);assert.equal(app.at('more-status').textContent,'');
+}
+{ // a repeat after an empty page that has `next` continues from it; it does not start over
+ const app=open('?q=a');
+ await app.calls[0].answer(page([],{next:'c1'}));
+ assert.equal(app.calls[1].path,'/api/catalog/persons?q=a&cursor=c1');
+ await app.calls[1].drop();
+ assert.deepEqual(app.actions(),['retry']);
+ await app.act('retry');
+ assert.equal(app.calls[2].path,'/api/catalog/persons?q=a&cursor=c1');
+ await app.calls[2].answer(page([4]));
+ assert.deepEqual(app.names(),['Человек 4']);
+}
+{ // leaving the screen cancels a text that is still waiting: no request and no address change on the next screen
+ const app=open();
+ await app.calls[0].answer(page([1]));
+ app.type('Ан');
+ assert.equal(app.timers.size,1);
+ app.screen.hide();
+ assert.equal(app.timers.size,0);
+ await app.wait();
+ assert.equal(app.calls.length,1);assert.deepEqual(app.replaced,[]);
 }
 { // «Продолжить поиск» that ends without anybody keeps the keyboard at the message
  const app=open('?q=a');

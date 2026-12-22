@@ -385,6 +385,9 @@ export const FILES={
  "migration-window-v47-runtime-compat.mjs": {
   "suite": "core"
  },
+ "film-people-block.mjs": {
+  "suite": "core"
+ },
  "person-catalog-api.mjs": {
   "suite": "core",
   "note": "AIR-997: person-catalog/1 list on the real migration chain and the staged Person index; every filter and order against a plain computation, cursors, partial failures, zero writes, plans."

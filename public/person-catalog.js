@@ -78,9 +78,9 @@ const PersonCatalog=(()=>{
    return {kind:'sort',text:what+(reason==='query_too_broad'?' доступна для более точного запроса.':' сейчас недоступна.'),actions:[BY_NAME]};
   }
   if(code==='unavailable'){
-   const narrowed=filtered(state);
-   return {kind:'unavailable',text:narrowed||state.sort==='films'||state.sort==='watched'
-    ?'Данные для выбранных фильтров или сортировки сейчас не читаются. Это не значит, что таких людей нет.':'Каталог сейчас недоступен. Это не значит, что людей в нём нет.',actions:narrowed?[RETRY,RESET]:state.sort==='films'||state.sort==='watched'?[RETRY,BY_NAME]:[RETRY]};
+   const narrowed=filtered(state),counted=state.sort==='films'||state.sort==='watched';
+   return {kind:'unavailable',text:narrowed||counted
+    ?'Данные для выбранных фильтров или сортировки сейчас не читаются. Это не значит, что таких людей нет.':'Каталог сейчас недоступен. Это не значит, что людей в нём нет.',actions:[RETRY,...(narrowed?[RESET]:[]),...(counted?[BY_NAME]:[])]};
   }
   if(code==='invalid_request'){
    const text=reason==='query_too_long'?`Запрос длиннее ${QUERY_MAX_CHARS} символов. Сократи его.`:reason==='query_too_many_tokens'?'В запросе слишком много слов. Сократи его.':'Запрос не принят. Измени его или сбрось фильтры.';

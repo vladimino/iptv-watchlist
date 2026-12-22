@@ -14,7 +14,7 @@
 
 .person-combo{position:relative}.person-input{display:flex;align-items:center;background:var(--surface);border:1px solid #465044;border-radius:6px}.person-input:focus-within{border-color:var(--lime)}.person-input input:focus-visible{outline:none}.person-input input{width:100%;min-width:0;background:none;border:0;color:var(--text);padding:10px 8px;font-size:14px}.person-input button{flex:none;background:none;border:0;color:var(--muted);padding:7px 5px;font-size:18px}.person-options{position:absolute;z-index:5;left:0;top:100%;width:max-content;min-width:100%;max-width:min(320px,calc(100vw - 40px));max-height:260px;overflow:auto;list-style:none;margin:5px 0 0;padding:5px;background:var(--raised);border:1px solid #465044;border-radius:7px;box-shadow:0 10px 24px #0008}.person-options[hidden]{display:none}.person-options li{padding:8px;font-size:14px;border-radius:4px;cursor:pointer;overflow-wrap:anywhere}.person-options li:hover,.person-options li.active,.person-options li[aria-selected=true]{background:#354329;color:var(--lime)}.person-options small{display:block;font-size:12px;color:var(--muted)}.person-options .no-options{color:var(--muted);cursor:default}@media(max-width:760px){.person-filter{max-width:320px}.person-input input{font-size:16px}}
 
-.film-credits{padding:0 19px 15px;font-size:14px;line-height:1.7;color:var(--muted)}.film-credits p{margin:0 0 6px}.film-credits p:last-child{margin-bottom:0}.credit-label{display:block;font-size:12px;color:var(--muted);margin-bottom:2px}.credit-link{display:inline;padding:0;border:0;border-bottom:1px dotted #687361;border-radius:0;background:none;color:#d3dfc8;font:inherit;text-align:left;line-height:inherit}.credit-link:hover{color:var(--lime);border-color:var(--lime)}@media(max-width:760px){.film-credits{padding:0 17px 15px}}
+.film-credits{padding:0 19px 15px;font-size:14px;line-height:1.7;color:var(--muted)}.film-credits p{margin:0 0 6px}.film-credits p:last-child{margin-bottom:0}.credit-label{display:block;font-size:12px;color:var(--muted);margin-bottom:2px}.credit-link{display:inline;text-decoration:none;padding:0;border:0;border-bottom:1px dotted #687361;border-radius:0;background:none;color:#d3dfc8;font:inherit;text-align:left;line-height:inherit}.credit-link:hover{color:var(--lime);border-color:var(--lime)}@media(max-width:760px){.film-credits{padding:0 17px 15px}}
 
 .started-filter{display:flex;align-items:center;gap:10px;margin:0 0 25px;font-size:14px;cursor:pointer}.started-filter input{width:18px;height:18px;accent-color:var(--lime)}.movie-card.is-started{background:#233029;border-color:#709581}.started-action{padding:0 19px 15px}.started-button{display:inline-flex;align-items:center;gap:8px;padding:7px 11px;min-height:40px;border:1px solid #46594b;border-radius:7px;color:var(--muted);background:transparent;font-size:14px}.started-button:hover{border-color:var(--lime);color:var(--lime)}.started-button[aria-pressed=true]{color:var(--lime);border-color:#829b54;background:#303d27}.started-button:disabled{opacity:.6}.progress-error{padding:12px;margin-bottom:16px;border:1px solid #88665b;border-radius:7px;color:#ffcfbd;font-size:14px}.progress-error[hidden]{display:none}.progress-error button{background:none;border:0;color:var(--text);text-decoration:underline}@media(max-width:760px){.started-action{padding:0 17px 15px}}
 
@@ -156,9 +156,21 @@ html.film-screen .status-footer,html.events-screen .status-footer{margin-top:28p
 .history-body{min-width:0}.history-body p{margin:0 0 4px;font-size:14px;line-height:1.45;overflow-wrap:anywhere}.history-headline strong{font-weight:650}.history-label{color:var(--muted)}.history-meta{color:var(--muted);font-size:12px!important}.history-warn{color:#e3c48e}
 .history-earlier,.history-notes{margin:8px 0}.history-earlier summary,.history-notes summary{min-height:36px;padding:9px 0;cursor:pointer;color:var(--muted);font-size:13px}.history-earlier summary:focus-visible,.history-notes summary:focus-visible{outline:2px solid var(--lime);outline-offset:2px}.history-notes ul{margin:6px 0 0;padding-left:18px;color:var(--muted);font-size:13px;line-height:1.5}
 @media(max-width:760px){.history-summary{grid-template-columns:1fr}.history-event{grid-template-columns:1fr}.history-when{flex-direction:row;flex-wrap:wrap;align-items:baseline;gap:4px 8px}}
-.film-people-row{display:grid;grid-template-columns:96px minmax(0,1fr);gap:6px 12px;align-items:baseline;margin:0 0 10px}
-.film-people-row h3{margin:0;color:var(--muted);font-size:14px;font-weight:600}
-.film-people{display:flex;flex-wrap:wrap;gap:8px 12px;min-width:0}
+.film-people{min-width:0;margin:0 0 18px}
+.film-people h3{margin:0 0 8px;color:var(--muted);font-size:14px;font-weight:600}
+.film-people-tiles{list-style:none;margin:0;padding:0;display:grid;grid-template-columns:repeat(auto-fill,minmax(92px,1fr));gap:16px 12px}
+.film-people-tiles li{display:flex;flex-direction:column;gap:6px;min-width:0}
+.film-people-tiles .person-card{height:auto}
+.film-people-tiles .person-card-name{font-size:14px}
+.film-people-tiles .credit-filter{align-self:flex-start;min-height:32px;padding:0 12px}
+.film-people-names{margin:0;line-height:1.9}
+#film-people-title:focus{outline:none}
+.credit-name{color:#d3dfc8;overflow-wrap:anywhere}
+.credit-item{display:inline-block;max-width:100%}
+.credit-filter{min-height:24px;padding:0 8px;border:1px solid #465044;border-radius:999px;background:none;color:var(--muted);font-size:12px;line-height:1.5;vertical-align:baseline}
+.credit-filter:hover{border-color:var(--lime);color:var(--lime)}
+.credit-link:focus-visible{outline:2px solid var(--lime);outline-offset:3px;border-radius:2px}
+.movie-card .credit-filter{position:relative;z-index:1}
 .film-facet-row{display:grid;grid-template-columns:96px minmax(0,1fr);gap:6px 12px;align-items:baseline;margin:0 0 10px}
 .film-facet-row h3,.film-execution-item h3{margin:0;color:var(--muted);font-size:14px;font-weight:600}
 .film-chips{display:flex;flex-wrap:wrap;gap:6px;min-width:0}
@@ -236,7 +248,7 @@ html.film-screen .status-footer,html.events-screen .status-footer{margin-top:28p
 .film-screen .started-button{width:100%}
 .film-score-card{flex-basis:calc(50% - 5px);max-width:none}
 .film-why{max-width:none}
-.film-people-row,.film-facet-row,.film-execution{grid-template-columns:1fr}
+.film-facet-row,.film-execution{grid-template-columns:1fr}
 .film-compare-matrix th,.film-compare-matrix td{padding:7px 4px}
 .film-show-list .show-row{grid-template-columns:1fr}
 .film-show-list .show-time{text-align:left}

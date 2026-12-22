@@ -413,7 +413,7 @@ Measured cost: [AIR-997 evidence](../../evidence/film-person/air-997-person-cata
 
 ### Film detail credits (AIR-997)
 
-`sections.credits` of `GET /api/catalog/film-id/<segment>` (contract stays `film-detail/1`; Admin `GET /api/admin/film-id/<segment>` carries the same section). Verdicts and statuses are unchanged; a non-`found`/`redirected` verdict has no sections. No front end reads the new fields yet (AIR-1000).
+`sections.credits` of `GET /api/catalog/film-id/<segment>` (contract stays `film-detail/1`; Admin `GET /api/admin/film-id/<segment>` carries the same section). Verdicts and statuses are unchanged; a non-`found`/`redirected` verdict has no sections. The Film page People block reads this section for every overlaid row ([states](../../architecture/ui-and-read-models.md#film-page-people-block-air-1000)); `roleId` is the id of the programme filter, never a Person link.
 
 ```json
 {"state": "resolved", "authority": "canonical",
@@ -526,7 +526,7 @@ The Film detail `sections.credits` shape is delivered and specified under [Film 
 
 ### Person screens shell
 
-`GET`/`HEAD /people` and `/person/<segment>` serve the programme document (`/people` is 200; `src/person-document-route.js` owns the Person document status and redirect: 302 to `/person/<survivor>` with the query kept for a retired id, 404 with the same shell for a proven absence, 200 for everything else, a failed read, a non-canonical authority and a malformed segment included; 8 `SELECT` statements in 5 sequential D1 round trips when found, 9 in 6 for a redirect or an absence). No navigation entry and no existing name link points at them. `public/person-card.js` is the shared card and portrait renderer: a fixed 2:3 box with «Нет фото» for a missing, loading, broken or unusable portrait; a link carries `data-person-link`. `public/person-catalog.js` and `public/person-page.js` expose `show(root, context)` and `hide()`, called by the route hook of `public/app.js`; the context is described in `person-catalog.js`. A page without a module keeps the static unavailable text. A Person id that cannot be percent-encoded (a lone surrogate) has no address: its card is not a link.
+`GET`/`HEAD /people` and `/person/<segment>` serve the programme document (`/people` is 200; `src/person-document-route.js` owns the Person document status and redirect: 302 to `/person/<survivor>` with the query kept for a retired id, 404 with the same shell for a proven absence, 200 for everything else, a failed read, a non-canonical authority and a malformed segment included; 8 `SELECT` statements in 5 sequential D1 round trips when found, 9 in 6 for a redirect or an absence). Credit names on film cards and the Film page link to `/person/<segment>`; there is no navigation entry yet. `public/person-card.js` is the shared card and portrait renderer: a fixed 2:3 box with «Нет фото» for a missing, loading, broken or unusable portrait; a link carries `data-person-link`. `public/person-catalog.js` and `public/person-page.js` expose `show(root, context)` and `hide()`, called by the route hook of `public/app.js`; the context is described in `person-catalog.js`. A page without a module keeps the static unavailable text. A Person id that cannot be percent-encoded (a lone surrogate) has no address: its card is not a link.
 
 ### Person list screen
 
@@ -539,7 +539,7 @@ The Film detail `sections.credits` shape is delivered and specified under [Film 
 | Answer | Screen |
 | --- | --- |
 | `person_search_index_unbuilt` | «Поиск по имени и список сейчас недоступны», retry |
-| `unavailable` | The data cannot be read and this is not absence; retry, and a filter reset or the name order when a filter or count order is on. `reason` is not shown |
+| `unavailable` | The data cannot be read and this is not absence; retry, a filter reset when a filter is on, and the name order when a count order is on (both when both are). `reason` is not shown |
 | `sort_unavailable` | The count order needs a narrower query; «Сортировать по имени» |
 | `stale_cursor`, `invalid_cursor`, `cursor_mismatch` | The list restarts once from its first page and says so; a second refusal is shown with retry |
 | `invalid_request` | The reason in words for `query_too_long` and `query_too_many_tokens`; clear the text or reset the filters |
