@@ -380,7 +380,7 @@ The matching detail-route contract (S6, [AIR-879](https://trello.com/c/fq8OS7A9)
 
 ## Person catalog reads (Accepted target, AIR-1001)
 
-[ADR 0271](../../adr/0271-person-catalog-public-read-contract-and-person-pages.md) is **Accepted**. `GET /api/catalog/person/<id>` and its `/filmography` are implemented ([Person page reads](#person-page-reads-air-997)); `GET /api/catalog/persons` does not exist. The credits extension of the existing film-id route is implemented ([Film detail credits](#film-detail-credits-air-997)). Of the pages, only the inert [shell](#person-screens-shell) exists. All are Access-protected GET/HEAD with no writes and no provider call ([read side effects](read-side-effects.md)).
+[ADR 0271](../../adr/0271-person-catalog-public-read-contract-and-person-pages.md) is **Accepted**. `GET /api/catalog/person/<id>` and its `/filmography` are implemented ([Person page reads](#person-page-reads-air-997)); `GET /api/catalog/persons` does not exist. The credits extension of the existing film-id route is implemented ([Film detail credits](#film-detail-credits-air-997)). Of the pages, the [shell](#person-screens-shell) and the [list screen](#person-list-screen) exist. All are Access-protected GET/HEAD with no writes and no provider call ([read side effects](read-side-effects.md)).
 
 | Route | Query | Answer |
 | --- | --- | --- |
@@ -483,4 +483,23 @@ The Film detail `sections.credits` shape is delivered and specified under [Film 
 
 ### Person screens shell
 
-`GET`/`HEAD /people` and `/person/<segment>` serve the programme document (200; `src/person-document-route.js` owns the Person document status and redirect). No navigation entry and no existing name link points at them, and both screens say the section is unavailable. `public/person-card.js` is the shared card and portrait renderer: a fixed 2:3 box with «Нет фото» for a missing, loading, broken or unusable portrait; a link carries `data-person-link`. `public/person-catalog.js` and `public/person-page.js` expose `show(root, context)` and `hide()`, called by the route hook of `public/app.js`; the context is described in `person-catalog.js`. A page without a module keeps the static unavailable text.
+`GET`/`HEAD /people` and `/person/<segment>` serve the programme document (`/people` is 200; `src/person-document-route.js` owns the Person document status and redirect: 302 to `/person/<survivor>` with the query kept for a retired id, 404 with the same shell for a proven absence, 200 for everything else, a failed read, a non-canonical authority and a malformed segment included; at most 10 `SELECT` statements). No navigation entry and no existing name link points at them. A screen without a page module says the section is unavailable. `public/person-card.js` is the shared card and portrait renderer: a fixed 2:3 box with «Нет фото» for a missing, loading, broken or unusable portrait; a link carries `data-person-link`. `public/person-catalog.js` and `public/person-page.js` expose `show(root, context)` and `hide()`, called by the route hook of `public/app.js`; the context is described in `person-catalog.js`. A page without a module keeps the static unavailable text.
+
+### Person list screen
+
+`/people` (`public/person-catalog.js`, layout in `public/person-catalog.css`) is the consumer of `GET /api/catalog/persons`. While the route is absent or refuses, the screen shows the failure, never an empty list.
+
+- **State and request.** The URL parameters `q`, `role`, `watched`, `watchlist`, `programme`, `sort`, `dir` are sent to the route unchanged; `cursor` is added for a continuation and never appears in the URL. Defaults are left out of both: `sort=name` without `q`, `sort=relevance` with it, `dir=asc` for `name` and `dir=desc` for `films` and `watched`. `limit` is not sent. An unknown value is read as the default. A new text keeps an order the owner chose. The control offers the ascending count orders only when the URL already names one.
+- **Requests.** Typing waits 300 ms (Enter does not); a changed filter, order or text aborts the running request, and only the newest one may paint. The previous cards stay dimmed until the answer. Pages merge by `personId`; a repeated Person is dropped. A page that adds nobody and has `next` is continued up to three times, then «Продолжить поиск» is offered; «никого» is said only without `next`.
+- **Counts.** `total` is shown as «Найдено: N»; without it «Показано: N, есть ещё», and «Найдено: N» once `next` is absent. A `null` counter is «нет данных» on the card and is explained above the list. `programme.state` `incomplete` is said beside the list, also when it is empty.
+
+| Answer | Screen |
+| --- | --- |
+| `person_search_index_unbuilt` | «Поиск по имени и список сейчас недоступны», retry |
+| `unavailable` | The data cannot be read and this is not absence; retry, and a filter reset or the name order when a filter or count order is on. `reason` is not shown |
+| `sort_unavailable` | The count order needs a narrower query; «Сортировать по имени» |
+| `stale_cursor`, `invalid_cursor`, `cursor_mismatch` | The list restarts once from its first page and says so; a second refusal is shown with retry |
+| `invalid_request` | The reason in words for `query_too_long` and `query_too_many_tokens`; clear the text or reset the filters |
+| Any other status, body or a lost connection | «Не удалось загрузить список», retry. A failed continuation keeps the loaded cards |
+
+Nothing but a click retries a failure. Back and Forward restore the loaded pages, the scroll and the focused card from memory (the last ten lists of the visit, keyed by the URL state); a reload or a deep link reads the first page.
