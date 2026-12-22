@@ -210,6 +210,73 @@ assert.match(text(),/Событий в истории нет/);assert.match(text
  assert.match(text(),/Оценка 4\.5 · вручную/);assert.match(text(),/Diary 4\+ просмотра/);
 }
 
+// AIR-651: the Personal part (ratings, legacy log, Diary) and the Predictions part are read independently. A withdrawn part is named in plain Russian, the other one stays, the summary of the withdrawn part is
+// unknown (never "not stored", "no observations" or "no entries"), and no reason or note code reaches the page.
+{
+ const respond=(status,data)=>new Response(JSON.stringify(data),{status,headers:{'Content-Type':'application/json'}});
+ const rawCode=/[a-z]+_[a-z_]+/,negative=/не сохранён|наблюдений нет|записей нет|Событий в истории нет|не сохранена/,formal=/(^|[^а-яё])(вы|вас|вам|ваш[а-яё]*)([^а-яё]|$)/i;
+ const forecast={type:'prediction',at:d(20),position:'current',predictedRating:4,identity:'p1',storageId:'dia',version:{status:'linked'},missingFields:[]};
+ const rated={type:'rating',kind:'changed',value:4.5,previous:{value:4},observationId:'o2',identity:'r1',source:'owner',at:d(22)};
+ const viewing={type:'diary_viewing',at:'2026-09-05',atPrecision:'day',watchedDate:'2026-09-05',viewings:1,viewingsCertain:true,rewatch:false,ratingAtEntry:4,identity:'v1',lid:'dia',slugs:[]};
+ const prediction={status:'present',values:[{storageId:'dia',value:{predictedRating:4,probability4Plus:.7,confidence:'high'}}]},rating={status:'present',values:[{value:4.5,provenance:{source:'owner',observedAt:d(22),observationId:'o2'}}]};
+ const none=reason=>({status:'unknown',reason,values:[]});
+ const answer=history=>()=>respond(200,{contract:'film-history-aggregate/v1',identity:{verdict:'found'},history:{status:'partial',partial:true,notes:[],page:{nextCursor:null},sources:{diaryHistory:['recorded']},...history}});
+ const show=async history=>{scripted=answer(history);await open('dia');const plain=text();assert.doesNotMatch(plain,rawCode);assert.doesNotMatch(plain,formal);return plain;};
+ const summary=()=>/<dl class="history-summary">[\s\S]*?<\/dl>/.exec(html())[0];
+
+ const complete=await show({status:'present',partial:false,current:{prediction,rating},events:[viewing,forecast,rated]});
+ assert.doesNotMatch(complete,/История неполная|не прочитан|неизвестно/);assert.match(complete,/шанс 70% уверенность высокая/,'the confidence is Russian in the summary too');
+ // The film_id route names a Personal part that was read: nothing is withdrawn.
+ assert.doesNotMatch(await show({status:'present',partial:false,personal:{status:'read'},current:{prediction,rating},events:[forecast,rated]}),/не прочитан/);
+
+ for(const reason of ['ratings_held','stage_not_open','marker_generation_mismatch','personal_unavailable','ratings_unavailable','ratings_document_malformed','history_source_unavailable','history_source_over_cap','generation_moved','a_reason_of_tomorrow']){
+  const plain=await show({reason,personal:{status:'unavailable',reason},current:{prediction:{...prediction,status:'partial'},rating:none(reason)},events:[forecast],sources:{diaryHistory:[]},notes:['coverage_incomplete']});
+  assert.match(plain,/История неполная\. Оценки и просмотры сейчас не прочитаны, прогнозы показаны\./,reason);
+  assert.match(plain,/Прогноз 4\.0/);assert.match(summary(),/<dt>Оценка<\/dt><dd>неизвестно/);assert.match(summary(),/<dt>Diary<\/dt><dd>неизвестно/);assert.match(summary(),/<dt>Прогноз<\/dt><dd>4\.0/);
+  assert.doesNotMatch(plain,negative,reason+': a withdrawn part is not a negative fact');
+ }
+ for(const reason of ['prediction_unavailable','history_source_unavailable','history_source_over_cap','a_reason_of_tomorrow']){
+  const plain=await show({reason,predictions:{status:'unavailable',reason},current:{prediction:none(reason),rating},events:[viewing,rated]});
+  assert.match(plain,/История неполная\. Прогнозы сейчас не прочитаны, оценки и просмотры показаны\./,reason);
+  assert.match(summary(),/<dt>Прогноз<\/dt><dd>неизвестно/);assert.match(summary(),/<dt>Оценка<\/dt><dd>4\.5/);assert.match(summary(),/<dt>Diary<\/dt><dd>1\+ просмотр/);
+  assert.doesNotMatch(plain,negative,reason);
+ }
+ // A Film without a storage alias: its ratings are read, its predictions cannot be; that is not a momentary failure and the Diary was not read.
+ {
+  const plain=await show({reason:'no_authorized_alias',predictions:{status:'unknown',reason:'no_authorized_alias'},current:{prediction:none('no_authorized_alias'),rating},events:[rated],sources:{diaryHistory:[]}});
+  assert.match(plain,/Прогнозы не прочитаны, оценки показаны\. У фильма нет подтверждённого идентификатора/);assert.doesNotMatch(plain,negative);
+ }
+ // The other part holds nothing: it is not called shown.
+ {
+  const plain=await show({reason:'ratings_held',personal:{status:'unavailable',reason:'ratings_held'},current:{prediction:{status:'absent',values:[]},rating:none('ratings_held')},events:[],sources:{diaryHistory:[]}});
+  assert.match(plain,/Оценки и просмотры сейчас не прочитаны\. /);assert.doesNotMatch(plain,/прогнозы показаны|Событий в истории нет/);assert.match(summary(),/<dt>Прогноз<\/dt><dd>не сохранён/,'a proved absence of the part that was read stays an absence');
+ }
+ // Both parts withdrawn, or any typed refusal: the section error, translated or generic.
+ for(const [reason,expected] of [['prediction_unavailable',/Прогнозы сейчас недоступны/],['ratings_held',/Хранилище оценок временно закрыто/],['generation_moved',/Попробуй ещё раз/],['a_reason_of_tomorrow',/Часть данных истории не удалось прочитать или проверить/],[undefined,/Часть данных истории не удалось прочитать или проверить/]]){
+  scripted=()=>respond(200,{contract:'film-history-aggregate/v1',identity:{verdict:'found'},history:{status:'unavailable',reason,token:null,tokenStatus:'unavailable'}});await open('dia');
+  assert.match(text(),/История не собрана\./);assert.match(text(),expected);assert.doesNotMatch(text(),rawCode);assert.doesNotMatch(text(),formal);assert.match(html(),/Повторить/);
+ }
+ // Notes: a code with a detail, an unknown code and a repeated generic sentence.
+ {
+  const plain=await show({reason:'version_unverified',current:{prediction,rating},events:[{...forecast,version:{status:'unreadable',reason:'history_source_unavailable'}},{...forecast,identity:'p2',position:'history',version:{status:'unchecked'}}],notes:['diary_lid_not_authorized:other','note_of_tomorrow','another_note','constructor']});
+  assert.match(plain,/относится к другому идентификатору Letterboxd/);assert.equal((plain.match(/Часть данных истории не удалось прочитать или проверить/g)||[]).length,1);assert.match(plain,/версия не прочитана/);assert.match(plain,/версия не проверена/);
+ }
+ // Every note the two readers and the route can add, and every reason of the reader, has its own text; none addresses the reader formally.
+ const texts=run('HISTORY_NOTES'),codes=new Set(['diary_history_missing','diary_history_unreadable','diary_history_invalid','identity_bridge_conflict','identity_bridge_retired','identity_bridge_unavailable',
+  'coverage_incomplete','source_unreadable','ratings_facts_unproven','diary_coverage_partial','version_unverified','no_authorized_alias','history_source_unavailable','prediction_unavailable','ratings_unavailable','personal_unavailable','stage_not_open','marker_generation_mismatch']);
+ for(const file of ['src/film-history-aggregate.js','src/domain/film-history.js','src/enrichment.js']){
+  const source=fs.readFileSync(file,'utf8');
+  for(const [,code] of source.matchAll(/\bnotes\.(?:add|push)\('([a-z_]+)(?::)?'(?!\+[a-z]+\.status)/g))if(!code.endsWith('_'))codes.add(code);
+  for(const [,code] of source.matchAll(/\bunavailableHistory\('([a-z_]+)'\)/g))codes.add(code);
+  for(const [,code] of source.matchAll(/new SourceFailure\('([a-z_]+)'/g))codes.add(code);
+ }
+ for(const [code] of fs.readFileSync('src/film-aggregate.js','utf8').matchAll(/(?<=')ratings_(?:held|unavailable|evidence_[a-z]+|document_[a-z]+)(?=')/g))codes.add(code);
+ assert.ok(codes.size>35,'the source scan finds the codes: '+codes.size);
+ for(const code of codes)assert.ok(Object.hasOwn(texts,code),'no Russian text for '+code);
+ for(const value of [...Object.values(texts),run('HISTORY_NOTE_UNKNOWN')]){assert.match(value,/[а-яё]/);assert.doesNotMatch(value,formal);assert.doesNotMatch(value,rawCode);}
+ scripted=null;
+}
+
 // An id the API would refuse: no request, a plain message.
 requests.length=0;run(`filmScreen='bad.id';renderFilmShell()`);
 assert.match(text(),/История недоступна для этого идентификатора/);assert.doesNotMatch(html(),/data-history-action/);assert.equal(requests.length,0);
