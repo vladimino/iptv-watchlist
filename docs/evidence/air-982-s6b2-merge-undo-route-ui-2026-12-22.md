@@ -2,6 +2,8 @@
 
 [AIR-982](https://trello.com/c/vgbkePXK) · 22 December 2026 · L0, offline. No production read or write, no flag, no schema apply, no migration, no Task, no deploy as activation. ADR 0270 decision 7. ADR text unchanged.
 
+**Correction (22 December 2026):** "no deploy as activation" must not be read as "not deployed". The merge of this slice to `main` deployed it (`wrangler deploy`, no schema or flag change). See the [deployment record](air-982-closeout-2026-12-22.md#deployment-what-is-live).
+
 ## Delivered
 
 - Route: the gate `person_owner_action_not_open` of S6b-1 is removed. `ownerPreview` and `ownerConfirm` accept `merge` and `undo`; new read-only `ownerLedger`. Orchestration in `src/canonical-person-owner-merge.js` (`confirmMergeCommand`, `confirmUndoCommand`, `readMergeLedger`); the route adds typed `blockers`, `conflict`, `progress` and four statuses to its table (`undo_not_exact`, `person_decision_consumed`, `person_merge_id_reused`, `person_merge_unproven`; `person_split_unproven` was already mapped).

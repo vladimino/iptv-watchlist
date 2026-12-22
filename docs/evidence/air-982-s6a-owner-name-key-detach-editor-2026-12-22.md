@@ -2,6 +2,8 @@
 
 [AIR-982](https://trello.com/c/vgbkePXK) · 22 December 2026 · L0, offline. No production read or write, no flag, no schema apply, no Task, no deploy as activation. ADR 0270 slice S6a (decision 6 and the S6a row of the decision 8 disposition table). ADR 0270 is unchanged. S6b (merge and undo) is a separate slice and is not in this change.
 
+**Correction (22 December 2026):** "no deploy as activation" must not be read as "not deployed". The merge of this slice to `main` deployed it (`wrangler deploy`, no schema or flag change). It also retired the snapshot name review in canonical mode on that deploy. See the [deployment record](air-982-closeout-2026-12-22.md#deployment-what-is-live).
+
 ## Delivered
 
 The owner editor on the canonical Person card of `/admin`, in the default catalogue. It closes the interim gap the owner accepted at S5 ("Принять разрыв до S6a"): S5 removed the snapshot-bound **Добавить вариант** and **Сделать предпочтительным** form from the no-queue catalogue. Five owner actions, each in two steps:

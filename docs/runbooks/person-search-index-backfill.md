@@ -63,4 +63,4 @@ Readback: `SELECT state FROM person_search_state WHERE id = 1` is `open` (the re
 
 ## Not authorized by this page
 
-Schema apply, any production read or write, a backfill run, the marker opening, the Admin route, flags, Scheduled Tasks, Access, sync, cutover and deploy each need their own GO. Merging the planner grants none of them.
+Schema apply, any production read or write, a backfill run, the marker opening, the Admin route, flags, Scheduled Tasks, Access, sync and cutover each need their own GO. Merging the planner grants none of them. Code is deployed by every merge to `main`, so deploy is not a step of this runbook.

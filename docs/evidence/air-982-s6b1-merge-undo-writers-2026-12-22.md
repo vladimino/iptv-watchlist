@@ -2,6 +2,8 @@
 
 [AIR-982](https://trello.com/c/vgbkePXK) · 22 December 2026 · L0, offline. No production read or write, no flag, no schema apply, no migration, no Task, no deploy as activation. ADR 0270 slice S6b-1 (decision 7: the two-step merge and the two-step undo). ADR 0270 and ADR 0236 are unchanged. S6b-2 (the Admin route orchestration, the UI, rendered QA and the Admin-path lossless fixture) is a separate slice: this one has no route and no UI.
 
+**Correction (22 December 2026):** "no deploy as activation" must not be read as "not deployed". The merge of this slice to `main` deployed it (`wrangler deploy`, no schema or flag change). See the [deployment record](air-982-closeout-2026-12-22.md#deployment-what-is-live).
+
 ## Delivered
 
 | Piece | Where |
