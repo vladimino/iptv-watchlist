@@ -65,6 +65,17 @@ function CORE_ALL(waiting,reason){return P.CORE_FIELDS.every(field=>waiting[fiel
  const lbDown={letterboxd:{status:'transport'},tmdb:ok(FULL_TM)};
  const early=core({answers:lbDown,pendingSince:{letterboxd:ago(71)}});
  assert.deepEqual(early.writes,{},'Letterboxd unavailable for under 72 h: TMDB waits');
+ const slaFill=core({answers:lbDown,pendingSince:{letterboxd:ago(0.01)},agreed:false,firstCore:true});
+ assert.deepEqual(writtenFrom(slaFill),{year:'tmdb',runtime:'tmdb',synopsis:'tmdb',poster:'tmdb',url:'tmdb',genres:'tmdb'},'Watchlist first-core: TMDB fills while Letterboxd is pending transport, without 72 h');
+ assert.equal(slaFill.fallbackFill.length,6);assert.equal(slaFill.unconfirmedAgreement.length,6);
+ const slaThisTick=core({answers:lbDown,pendingSince:{},agreed:false,firstCore:true});
+ assert.equal(slaThisTick.fallbackFill.length,6,'this-tick Letterboxd transport is enough for first-core fill');
+ const slaStop=core({answers:{letterboxd:{status:'stopped'},tmdb:ok(FULL_TM)},pendingSince:{},agreed:false,firstCore:true});
+ assert.deepEqual(slaStop.writes,{},'a local stop still grants no first-core fallback');
+ const slaFailed=core({answers:{letterboxd:{status:'failed'},tmdb:ok(FULL_TM)},pendingSince:{letterboxd:ago(0.01)},agreed:false,firstCore:true});
+ assert.deepEqual(slaFailed.writes,{},'a failed Letterboxd source grants no first-core fallback');
+ const slaOrdinary=core({answers:lbDown,pendingSince:{letterboxd:ago(0.01)},agreed:false,firstCore:false});
+ assert.deepEqual(slaOrdinary.writes,{},'ordinary Films keep the 72 h Letterboxd-first wait');
  const late=core({answers:lbDown,pendingSince:{letterboxd:ago(72)},agreed:true});
  assert.deepEqual(writtenFrom(late),{year:'tmdb',runtime:'tmdb',synopsis:'tmdb',poster:'tmdb',url:'tmdb',genres:'tmdb'},'after 72 h of upstream transport TMDB fills');
  assert.equal(late.fallbackFill.length,6);assert.deepEqual(late.fallbackFill[0],{field:'year',source:'tmdb',waitedFor:'letterboxd'});

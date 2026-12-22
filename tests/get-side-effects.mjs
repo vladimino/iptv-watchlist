@@ -4,6 +4,7 @@ import vm from 'node:vm';
 import assert from 'node:assert/strict';
 import {webcrypto} from 'node:crypto';
 import {scoped,scopedImports} from '../scripts/bundle-scope.mjs';
+import * as CanonicalPosterRead from '../src/canonical-poster-read.js';
 
 // GET routes that may write to R2: none since AIR-416 (the journal read no longer delivers stop events). tests/get-write-audit.mjs is the full audit (R2 and D1).
 const WRITING_GET_ROUTES=[];
@@ -16,7 +17,7 @@ const ADMIN_GET_ROUTES=['/api/admin/overview','/api/admin/films?q=hot','/api/adm
 // The limbo inventory adds two bounded enrichment objects (the prediction queue and the view index) and the generation's
 // observation index manifest; with no manifest it reads no shard and compares no source.
 const ADMIN_LIMBO_ROUTES=['/api/admin/limbo','/api/admin/limbo?cause=backoff&subsystem=prediction&kind=film&age=14&limit=5'],ADMIN_LIMBO_KEYS=['enrichment/prediction-queue.json','enrichment/view-index.json','epg/generations/run-1/discovery-observations/manifest.json'];
-// The health read adds the view index, the profile, the prediction queue, the continuation record and the generation catalog copy: single objects, no lease, no ledger.
+// The health read adds the view index, the profile, the prediction queue, the continuation record: single objects (the posters are D1, AIR-816), no lease, no ledger.
 // The prediction recovery assessment of one film reads what prediction_film_diagnostics reads plus the runner lease and the latest run: single objects, no list.
 // The seed has no generation catalog copy, so the shared loader falls back to the root one.
 const ADMIN_RECOVERY_ROUTE='/api/admin/prediction-recovery?film=w1',ADMIN_RECOVERY_KEYS=['enrichment/films/w1/fingerprint.json','enrichment/films/w1/predictions.json','enrichment/latest-run.json','enrichment/prediction-queue.json','enrichment/profile/current.json','enrichment/runner-lease.json','enrichment/view-index.json','epg/discovered-films.json','epg/generations/run-1/discovered-films.json','epg/generations/run-1/programme.json','epg/published-generation.json'];
@@ -25,9 +26,9 @@ const ADMIN_RECOVERY_ROUTE='/api/admin/prediction-recovery?film=w1',ADMIN_RECOVE
 // continuation, the status and the lease. Its receipt route reads one action record. No ledger, no map body.
 const DISCOVERY_RECOVERY_ROUTES=['/api/admin/discovery-recovery?key=hot%20film%7C2020','/api/admin/discovery-recovery/receipt?idempotencyKey=idem-000000000000001','/api/admin/discovery-recovery/policy-exclude?filmId=tmdb_1'],DISCOVERY_RECOVERY_KEYS=['epg/discovery-status.json','epg/generations/run-1/discovery-observations/manifest.json','epg/generations/run-1/discovery-verified-observations/manifest.json','epg/published-generation.json','epg/resolver-continuation.json','epg/resolver-lease.json'];
 // AIR-598: the Discovery continuation is read through the shared Discovery reader; outside D1 authority that is these small R2 objects (status, continuation, Workflow record, lease, pointer), all reads.
-const ADMIN_HEALTH_ROUTE='/api/admin/health',ADMIN_HEALTH_KEYS=['enrichment/prediction-queue.json','enrichment/profile/current.json','enrichment/view-index.json','epg/discovery-status.json','epg/discovery-workflow.json','epg/generations/run-1/discovered-films.json','epg/resolver-continuation.json','epg/resolver-lease.json'];
-// The poster coverage read adds both catalog copies the maintenance route works on, and nothing else: no lease, no TMDB.
-const ADMIN_POSTERS_ROUTES=['/api/admin/posters','/api/admin/posters?limit=3&cursor=a'],ADMIN_POSTERS_KEYS=['epg/catalog-poster-negatives.json','epg/discovered-films.json','epg/generations/run-1/discovered-films.json','epg/published-generation.json'];
+const ADMIN_HEALTH_ROUTE='/api/admin/health',ADMIN_HEALTH_KEYS=['enrichment/prediction-queue.json','enrichment/profile/current.json','enrichment/view-index.json','epg/discovery-status.json','epg/discovery-workflow.json','epg/resolver-continuation.json','epg/resolver-lease.json'];
+// AIR-816: the poster coverage is the canonical D1 derivation and reads no R2 object at all: no checkpoint, no negative index, no catalogue copy.
+const ADMIN_POSTERS_ROUTES=['/api/admin/posters'],ADMIN_POSTERS_KEYS=[];
 // AIR-387: the permanent catalog film lookup is a prefix route the pattern above does not list. Absent, malformed and unknown ids must read only: no R2 write, no outbound request.
 const CATALOG_FILM_ROUTES=['/api/catalog/film/42','/api/catalog/film/999','/api/catalog/film/abc','/api/catalog/film/0'];
 for(const path of ['/',...CATALOG_FILM_ROUTES,...ADMIN_GET_ROUTES,ADMIN_HEALTH_ROUTE,...ADMIN_LIMBO_ROUTES,...ADMIN_POSTERS_ROUTES,ADMIN_RECOVERY_ROUTE,...DISCOVERY_RECOVERY_ROUTES])routes.add(path);
@@ -54,6 +55,7 @@ vm.runInContext(scoped('src/domain/orchestration-policy.js','OrchestrationPolicy
 vm.runInContext(scoped('src/domain/film-availability.js','FilmAvailability'),context);
 vm.runInContext(fs.readFileSync('src/worker.js','utf8').replace('export default','globalThis.worker='),context);
 installViewIndexFixture(context); // AIR-558
+context.CanonicalPosterRead=CanonicalPosterRead; // AIR-816: the real reader; without a D1 binding here it answers unknown
 const constant=name=>vm.runInContext(name,context);
 const execution={waitUntil:()=>{background++;},exports:{DiscoveryContinuation:{fetch:async()=>{dispatches++;return new Response('{}');}}}};
 

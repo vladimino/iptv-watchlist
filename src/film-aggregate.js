@@ -236,7 +236,13 @@ export function settledElsewhere(pair,settlement,survivor){
  return !(pair[0]==='tmdb'&&settlement.retired.includes(pair[1]));
 }
 
-// Reads the ratings evidence once for both ratings-dependent sections. Never throws: -> {state:'open'|'unavailable'|'budget', ...}. A failure to read or parse
+// AIR-996: the coverage of the storage-keyed sections once the Stage A flip is recorded. The Ratings link index is frozen then and is no identity evidence (ADR 0246 decision 2), and the candidate
+// obligation of decision 6b retires with it (ADR 0245 decision 12): the authorized aliases are the Film's own claims, which the identity fence already covers. What is left to state is the per-scheme alias cap.
+export function claimCoverage(set){
+ return {status:set.overflow?'incomplete':'complete',...(set.overflow?{reason:'discovery_cap',skippedAliases:true}:{}),basis:'film_claims',token:{aliases:digestOf(set.storageIds)},candidates:0};
+}
+
+// Reads the ratings evidence once for both ratings-dependent sections. Before the Stage A flip only. Never throws: -> {state:'open'|'unavailable'|'budget', ...}. A failure to read or parse
 // the EVIDENCE (documents, index, records, settlement) is coverage `incomplete`, never a lost section; only the marker and the ratings_view rows decide the state.
 export async function readRatings(db,budget,resolution,set){
  const fence=fenceOf(budget,1);
@@ -664,16 +670,16 @@ export async function readSections(env,resolution,budget,{predictionRead=null,ex
  const db=countedDatabase(database(env),budget);
  const set=aliases(resolution);
  const out={},afters=[];
- // The ratings coverage reads come first (decision 7), then the sections.
- const ratings=await readRatings(db,budget,resolution,set);
- const ratingsAvailable=ratings.state==='open';
- let coverage=ratingsAvailable?ratings.coverage:{status:'incomplete',reason:'ratings_evidence_unavailable',token:null,tokenStatus:'unavailable'};
- // AIR-903: when Stage A is open at its flip generation, the personal section is the relational reader. Before the flip PersonalStageA is absent or returns null and the document section below is unchanged.
+ // AIR-903: once the Stage A flip is recorded the personal section is the relational reader, also while the marker is held or unreadable. Before the flip PersonalStageA is absent or returns null.
  let relationalPersonal=null;
  if(typeof PersonalStageA!=='undefined'){
   try{relationalPersonal=await PersonalStageA.aggregatePersonal(env,resolution.filmId);}
   catch{relationalPersonal={status:'unavailable',reason:'personal_unavailable',source:'d1:personal',token:null,tokenStatus:'unavailable'};}
  }
+ // AIR-996: after the flip no frozen ratings row or document is read, and a Personal section that cannot answer does not touch the other sections. Before it the ratings coverage reads come first (decision 7).
+ const ratings=relationalPersonal?null:await readRatings(db,budget,resolution,set);
+ const ratingsAvailable=ratings?.state==='open';
+ let coverage=relationalPersonal?claimCoverage(set):ratingsAvailable?ratings.coverage:{status:'incomplete',reason:'ratings_evidence_unavailable',token:null,tokenStatus:'unavailable'};
  if(relationalPersonal)out.personal=relationalPersonal;
  else if(ratingsAvailable){
   try{out.personal=personalSection(ratings,set);}
@@ -739,7 +745,7 @@ export async function readSections(env,resolution,budget,{predictionRead=null,ex
   if(name==='ratings'){ratingsHeld=false;out.personal=moved;if(out.predictions.coverage)out.predictions=moved;}
   else out[name]=moved;
  }
- if(!ratingsHeld)coverage={status:'incomplete',reason:'ratings_evidence_unavailable',token:null,tokenStatus:'unavailable'};
+ if(!relationalPersonal&&!ratingsHeld)coverage={status:'incomplete',reason:'ratings_evidence_unavailable',token:null,tokenStatus:'unavailable'};
  // AIR-673: attached after the after-reads, so a section that moved stays `unavailable` and carries nothing.
  if(out.predictions&&out.predictions.status!=='unavailable'){const eligibility=await eligibilitySection(db,resolution);if(eligibility)out.predictions={...out.predictions,eligibility};}
  out.history=historySection(resolution,set,coverage);

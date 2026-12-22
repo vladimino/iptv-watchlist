@@ -181,5 +181,5 @@ export function scopedFilmAggregate(){
 export function scopedCanonicalPosters(){
  return scopedImports('src/canonical-poster-verdict.js','CanonicalPosterVerdict','const {normalizeValue,valueDigest}=FilmMetadataProvenance;')+'\n'
   +scopedImports('src/canonical-typed-absence.js','CanonicalTypedAbsence','const {anchorDigest,applicableSources,computeAnchors}=CatalogEnrichmentPlan;')+'\n'
-  +scopedImports('src/canonical-poster-read.js','CanonicalPosterRead','const {canonicalPosterVerdict,displayablePosterUrl}=CanonicalPosterVerdict;\nconst {typedPosterAbsence}=CanonicalTypedAbsence;\nconst {usableCoreField}=FilmReadiness;');
+  +scopedImports('src/canonical-poster-read.js','CanonicalPosterRead','const {canonicalPosterVerdict,displayablePosterUrl}=CanonicalPosterVerdict;\nconst {typedPosterAbsence}=CanonicalTypedAbsence;\nconst {usableCoreField}=FilmReadiness;\nconst {database,readAuthority,readServedMarker}=FilmPersonAuthority;');
 }
