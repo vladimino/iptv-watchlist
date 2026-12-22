@@ -6,7 +6,7 @@
 //
 // Contract:
 //  * PINNED. A pass is opened against a mandatory pin: the inventory identity read at the pin point (`readInventoryIdentity`: authority generations, row counts per table, recovery revision) and the digest of the
-//    canonical identity mapping the caller read (`mappingDigest`, re-readable through `readMappingDigest`). The opening observation must equal the pin, else nothing is read (`pin_moved`). The closing observation
+//    canonical identity mapping the caller read (`mappingDigest`, re-readable through `readMappingDigest`). After a successful pin remint (`mappingStartObserved`) the opening mapping check is that observation and is not reminted; otherwise the opening remint runs. The opening observation must equal the pin, else nothing is read (`pin_moved`). The closing remint always runs. The closing observation
 //    compares the SAME pin; a moved source, a moved mapping, drifted counts or a closing read that failed leave the pass `complete` but its coverage UNPROVEN (typed, never waived): the legacy authority keeps
 //    serving while a pass runs, and what covers movement is the P18 journal replay from the activation point, which this loader neither reads nor assumes.
 //  * Inventory by HISTORICAL KEY, bounded keyset. One page is `pageKeys` distinct keys (each table is read with `film_id > cursor ORDER BY film_id LIMIT n` on its primary key and merged, so no statement
@@ -108,9 +108,10 @@ function pinOf(pin){
  if(pin.identity.loaderVersion!==LOADER_VERSION||!plain(pin.identity.authority)||!plain(pin.identity.counts)||!plain(pin.identity.recovery))throw new LoaderError('pin_invalid','identity shape');
  return {identity:pin.identity,mappingDigest:pin.mappingDigest,readMappingDigest:pin.readMappingDigest,comparison:pin.comparison,digest:inventoryDigestOf(pin.identity,pin.mappingDigest,pin.comparison),mappingStartObserved:pin.mappingStartObserved===true};
 }
-// what moved between the pin and now
-async function observe(ctx){
- const now=await readInventoryIdentity(ctx.db,ctx.work),mapping=String(await ctx.pin.readMappingDigest()),base=ctx.pin.identity;
+// what moved between the pin and now. After a successful pin remint the opening mapping check is that observation; the closing remint still runs.
+async function observe(ctx,{closing=false}={}){
+ const now=await readInventoryIdentity(ctx.db,ctx.work),base=ctx.pin.identity;
+ const mapping=ctx.pin.mappingStartObserved&&!closing?ctx.pin.mappingDigest:String(await ctx.pin.readMappingDigest());
  const comparison=typeof ctx.compatibility.readPin==='function'?String(await ctx.compatibility.readPin())!==ctx.pin.comparison:false;
  return {comparison,authority:canon(now.authority)!==canon(base.authority),recovery:canon(now.recovery)!==canon(base.recovery),counts:canon(now.counts)!==canon(base.counts),mapping:mapping!==ctx.pin.mappingDigest,at:now};
 }
@@ -528,7 +529,7 @@ export function createInventory(options){
   // opening observation: the pass starts only against the pinned source
   try{const o=await observe(ctx);state.opening={authority:o.authority,recovery:o.recovery,counts:o.counts,mapping:o.mapping,comparison:o.comparison};
    if(coverageProblemOf(o)){stop('pin_moved',coverageProblemOf(o));return;}}
-  catch{stop('read_failed','opening_read_failed');return;}
+  catch(error){stop('read_failed',error?.code||(error?.name==='BudgetExceeded'?'budget_exceeded':'opening_read_failed'));return;}
   let pages=0;
   while(true){
    if(pages>=maxPages){stop('holdpoint','max_pages');return;}
@@ -603,7 +604,7 @@ export function createInventory(options){
   stop('complete',null);
   // closing observation against the SAME pin
   try{
-   const c=await observe(ctx);state.closing={authority:c.authority,recovery:c.recovery,counts:c.counts,mapping:c.mapping,comparison:c.comparison};
+   const c=await observe(ctx,{closing:true});state.closing={authority:c.authority,recovery:c.recovery,counts:c.counts,mapping:c.mapping,comparison:c.comparison};
    const problem=coverageProblemOf(c)||(counts.attribution>0?'attribution_incomplete':null);
    const expected=ctx.pin.identity.counts,observed=counts.rows.handed;
    state.coverage={proven:problem===null,problem,journalCoverage:problem==='source_moved'?'unproven_by_loader':null};
