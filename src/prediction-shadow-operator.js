@@ -66,7 +66,7 @@ export function goTemplate(operation, receipt){
   names: {bindingDigest: operation.digest, tokenDigest: operation.token.digest, manifestDigest: operation.manifestDigest, receiptDigest: receipt.digest, passId: operation.token.passId, activatedSeq: operation.token.activatedSeq},
   counts: {...operation.counts}, limits: {...operation.limits},
   stop: ['pass_identity_changed', 'fence_epoch_changed', 'binding_mismatch', 'baseline_receipt_mismatch', 'plan_blocked', 'replan_refused', 'ack_unknown', 'ack_transition_invalid', 'applied_vector_invalid', 'applied_vector_mismatch', 'generation_out_of_order', 'owner stop'],
-  recovery: 'Forward reconciliation from the stored prediction_shadow_ack row of this pass. No destructive rollback, no automatic retry, no enable, no marker change. A refused Film is reported and is not skipped.',
+  recovery: 'Forward reconciliation from the stored prediction_shadow_ack row of this pass. No destructive rollback, no automatic retry, no enable, no marker change. P4 unavailable (import_unavailable) is a classified no-write: the artifact row is absent, nothing is imported, and the corpus continues. Every other plan refusal is reported and stops the corpus; it is not skipped.',
   livePreflightStillRequired: ['live control row, both markers, three stream counters and the journal high-water', 'ENABLE (L2) read-back before any snapshot, under its own owner GO', 'a real corpus dry-run whose counts are reviewed before the shadow-write GO', 'exact live binding of this template to that reviewed dry-run; an offline manifest is not that binding'],
   notAuthorizedByThisTemplate: ['ENABLE', 'journal activation', 'live corpus read', 'shadow write', 'marker flip', 'flag change', 'Scheduled Task', 'Access change'],
  };
@@ -657,6 +657,11 @@ async function importOneFilm(ctx, {film, item, operation, sourcePin, control, co
   const records = control ? {retry: mapped, ...(recovery ? {recovery} : {})} : null;
   const planned = await planOneFilm({repo: ctx.repo, item, operation, sourcePin, resolve: ctx.resolve, assess: ctx.assess, spellingsOf: ctx.spellingsOf, controlRecords: records});
   costs.planned++;
+  // P4 unavailable is a classified no-write (artifact absent). The writer already refused the Film; aborting the corpus would treat a counted P4 outcome as an unexpected refusal.
+  if(!planned.ok && planned.code === 'import_unavailable'){
+    costs.refused++;
+    return {filmId: film, digest: holderDigest(item), state: 'absent', versionId: null, generationId: null, durable: (await ctx.repo.readDurableDigests([film])).get(film)};
+  }
   if(!planned.ok){ onStop(planned); costs.refused++; throw failed(planned.code || 'plan_refused', planned.detail || film); }
   // `ok: true` does not mean the recovery proof holds: a missing, conflicting or unproven authoritative recovery row (or an unexpected active intent under an absence proof) is a typed stop BEFORE any receipt or acknowledgement
   if(recovery){
@@ -716,7 +721,8 @@ export async function runOfflineCycle(ctx){
   const writePass = await traverse(ctx, pin, {resume: ctx.resume || null, write: true, operation: bound, sourcePin, control});
   if(writePass.refused) return {phase: 'review', problem: writePass.refused, filmId: writePass.filmId || null, receipt: null, wrote: false};
   const measured = L.baselineCountsOf({reconcile: writePass.reconcile, loader: writePass.loader});
-  const partial = {phase: writePass.loader?.status === 'holdpoint' ? 'holdpoint' : 'import', problem: writePass.stopped?.code || writePass.stopped?.problem || writePass.loader?.status || null, receipt: null, wrote: writePass.costs.committed > 0, checkpoint: writePass.checkpoint, artifact: writePass.artifact, films: writePass.films, costs: {import: writePass.costs, review: writePass.work, statements: writePass.costs.statements, bytes: writePass.costs.bytes}, sourcePin, baseline: measured};
+  const stopped = writePass.stopped;
+  const partial = {phase: writePass.loader?.status === 'holdpoint' ? 'holdpoint' : 'import', problem: stopped?.code || stopped?.problem || writePass.loader?.status || null, ...(stopped?.filmId || stopped?.film ? {filmId: stopped.filmId || stopped.film} : {}), ...(stopped?.detail != null && stopped.detail !== '' ? {detail: stopped.detail} : {}), receipt: null, wrote: writePass.costs.committed > 0, checkpoint: writePass.checkpoint, artifact: writePass.artifact, films: writePass.films, costs: {import: writePass.costs, review: writePass.work, statements: writePass.costs.statements, bytes: writePass.costs.bytes}, sourcePin, baseline: measured};
   if(writePass.stopped || writePass.error || writePass.loader?.status !== 'complete' || writePass.loader?.coverage?.proven !== true) return partial;
   const gate = controlGate(control, new Set(writePass.films));
   if(gate.problem) return {...partial, problem: gate.problem, control: gate};

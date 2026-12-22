@@ -23,7 +23,7 @@ const q = text => "'" + String(text).replace(/'/g, "''") + "'";
 const lit = v => v == null ? 'NULL' : typeof v === 'number' ? String(v) : q(v);
 const utf8 = text => new TextEncoder().encode(text).length;
 
-function worlds({staged = true} = {}) {
+function worlds({staged = true, omitPromptOn = []} = {}) {
   const objects = new Map();
   const legacyFile = migrated();
   const legacyDb = d1Standin(legacyFile);
@@ -42,6 +42,7 @@ function worlds({staged = true} = {}) {
     put(key, body);
     insert('prediction_fingerprint', {film_id: id, fingerprint_hash: body.fingerprintHash, schema_version: 1, prompt_version: 1, generated_at: '2026-11-01T10:00:00.000Z', invalidated_at: null, r2_key: key, content_sha256: H(body), features_json: JSON.stringify({fingerprintHash: body.fingerprintHash, fingerprintSchemaVersion: 1, fingerprintPromptVersion: 1, invalidatedAt: null, generatedAt: '2026-11-01T10:00:00.000Z', produced: 'generated', previous: null, plotMechanics: [], moodLabels: [], execution: {}, fields: ['plotMechanics']})});
     const payload = {filmId: id, predictedRating: 3.5, probability4Plus: 0.4, confidence: 'medium', generatedAt: '2026-11-02T10:00:00.000Z', tasteProfileVersion: 3, tasteProfileHash: PROFILE, fingerprintHash: body.fingerprintHash, fingerprintSchemaVersion: 1, fingerprintPromptVersion: 1, predictionPromptVersion: 2, runId: 'run-1', trigger: 'scheduled'};
+    if (omitPromptOn.includes(id)) delete payload.fingerprintPromptVersion;
     const digest = H(payload), pkey = 'enrichment/films/' + encodeURIComponent(id) + '/predictions/' + digest + '.json';
     put(pkey, payload);
     insert('prediction_pointer', {film_id: id, taste_profile_version: 3, taste_profile_hash: PROFILE, fingerprint_hash: body.fingerprintHash, fingerprint_schema_version: 1, prediction_prompt_version: 2, predicted_rating: 3.5, r2_key: pkey, content_sha256: digest, updated_at: '2026-11-02T10:00:00.000Z', display_json: JSON.stringify(payload)});
@@ -145,6 +146,28 @@ async function fixtureCycle(world, {allowWrite = false} = {}) {
   assert.equal(committed.phase, 'consume', JSON.stringify({phase: committed.phase, problem: committed.problem, detail: committed.detail}));
   assert.equal(sql(world.relFile, 'SELECT COUNT(*) n FROM prediction_shadow_ack')[0].n, 1);
   assert.equal(sql(world.relFile, 'SELECT binding_digest FROM prediction_shadow_ack')[0].binding_digest, digest);
+}
+
+{
+  const world = worlds({staged: true, omitPromptOn: ['tmdb_1']});
+  const {ctx} = await fixtureCycle(world, {allowWrite: false});
+  const reviewed = await OP.runOfflineCycle(ctx);
+  assert.equal(reviewed.review.ok, true, JSON.stringify(reviewed.review));
+  assert.equal(reviewed.review.counts.unavailable, 1);
+  assert.equal(reviewed.review.counts.films, 2);
+  const writable = await fixtureCycle(world, {allowWrite: true});
+  const committed = await OP.runOfflineCycle({...writable.ctx, commit: true, consume: true, operation: reviewed.review.operation});
+  assert.ok(!committed.problem, JSON.stringify({phase: committed.phase, problem: committed.problem, detail: committed.detail, films: committed.films, import: committed.costs && committed.costs.import}));
+  assert.equal(committed.phase, 'consume');
+  assert.deepEqual(committed.films, ['film:1', 'film:2']);
+  assert.equal(committed.artifact.find(row => row.filmId === 'film:1').state, 'absent');
+  assert.equal(committed.artifact.find(row => row.filmId === 'film:2').state, 'present');
+  assert.equal(committed.costs.import.planned, 2);
+  assert.equal(committed.costs.import.committed, 1);
+  assert.equal(committed.costs.import.refused, 1);
+  assert.equal(sql(world.relFile, "SELECT COUNT(*) n FROM film_prediction_pointer WHERE film_id='film:1'")[0].n, 0);
+  assert.equal(sql(world.relFile, "SELECT COUNT(*) n FROM film_prediction_pointer WHERE film_id='film:2'")[0].n, 1);
+  console.log('PROOF production --commit continues after first Film P4 unavailable: ' + JSON.stringify({phase: committed.phase, problem: committed.problem, films: committed.films, artifact: committed.artifact.map(row => ({filmId: row.filmId, state: row.state})), import: committed.costs.import}));
 }
 
 {
