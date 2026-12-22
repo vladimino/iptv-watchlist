@@ -227,7 +227,7 @@ flowchart TD
 
 ## Admin canonical Person search and detail (Accepted target, AIR-982)
 
-[ADR 0270](../adr/0270-canonical-person-search-detail-and-owner-editor-in-admin.md) (**Accepted** 2026-12-21) moves Admin Person name search, detail, paginated filmography and the owner editor from the pinned programme snapshot to the shared canonical Person reader, as Film did in ADR 0243. The Admin queues, health and programme-subject views keep the pinned snapshot until their own card. Not delivered; no route, schema or UI exists yet. See the [lifecycle diagram](film-person-lifecycle.md#canonical-person-search-detail-and-owner-editor-in-admin-accepted-target-air-982).
+[ADR 0270](../adr/0270-canonical-person-search-detail-and-owner-editor-in-admin.md) (**Accepted** 2026-12-21) moves Admin Person name search, detail, paginated filmography and the owner editor from the pinned programme snapshot to the shared canonical Person reader, as Film did in ADR 0243. The Admin queues, health and programme-subject views keep the pinned snapshot until their own card. **Deployed** (22 December 2026): the routes, the Admin page and the owner editor, over the [applied 0092 schema](../evidence/d1-migration/air-982-0092-apply-2026-12-22.md). Name search and browse are still unbuilt and show `person_search_index_unbuilt` until the term index is [backfilled and its marker opened](../runbooks/person-search-index-backfill.md). See the [lifecycle diagram](film-person-lifecycle.md#canonical-person-search-detail-and-owner-editor-in-admin-accepted-target-air-982).
 
 ## Person catalog and Person pages (Accepted target, AIR-1001)
 
