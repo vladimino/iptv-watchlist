@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // Read-only candidate census for the Film Russian-first transition: per Film compare the current-policy unit, the candidate unit
 // and the stored projection/index, and report the three populations as counts and ids. Real SQLite over the real migration chain.
 // Nothing selects the candidate in a deployment. No Worker, R2, D1, model, TMDB or production access.

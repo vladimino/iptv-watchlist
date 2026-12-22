@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-388 B2 (ADR 0105): re-binding an already searched TMDB results file to a newer catalog read, offline. Invented films; no network, no credential.
 import assert from 'node:assert/strict';
 import {mkdtemp,mkdir,readFile,rm,stat,writeFile} from 'node:fs/promises';

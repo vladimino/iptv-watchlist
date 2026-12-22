@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-532 production regression: the Worker bundle (`dist/server/index.js`, built by build.mjs) must give CanonicalRatedAdmission every binding it uses.
 // PR 771 added `readRetentionWatermark` and `advanceRetentionWatermark` to the producer's ES imports. The bundle strips ES imports and injects a hand-written preamble, which did not
 // name them, so in production both were undefined and the 19 Nov 2026 EPG stopped at `finalize` with `readRetentionWatermark is not defined`. The ES-module tests did not see it:

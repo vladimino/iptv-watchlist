@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-571 (offline QA): the gaps of the go/no-go package section 5 that no other test covered, on real code and the whole migration chain (sqlite D1 stand-in). Offline: no network, no Cloudflare, no production.
 //   1. D1's 100-bound-parameter limit (emulated by the stand-in): a promotion that ADDS many ids must not need a statement with more than 100 parameters (a real finding of this QA, fixed in watchlist-d1.js).
 //   2. The four authority combinations: the EPG checkpoint authority (r2, d1) x the Watchlist marker (epg, d1).

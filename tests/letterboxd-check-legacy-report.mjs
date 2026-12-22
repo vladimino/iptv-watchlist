@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-599 / ADR 0207 decision 4b: the read-only legacy report (pure function and CLI over local fixture files). Offline; no store is read or written.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

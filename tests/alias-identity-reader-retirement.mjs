@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-957 / ADR 0241 decision 10: retirement of alias-only letterboxd_short_code as identity proof in readers.
 // Code search: identity readers do not query film_alias; KEEP files still do, for search, display, merge copy, shadow compare and historical leads.
 // Real schema: a stored short-code alias is not a lid; a trusted letterboxd claim is; a TMDB-only Film is allowed; conflict, redirect and untrusted stay typed.

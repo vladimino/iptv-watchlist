@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-828 / ADR 0241 slice S5c wiring: the rated-archive identity step admits FRESH checks through the
 // unified coordinator (sole-caller replacement), with exact-check lost-reply recovery, kept-legacy-evidence
 // precedence, decision-bound terminal guards and mixed old/new convergence. Offline: a sqlite D1 stand-in

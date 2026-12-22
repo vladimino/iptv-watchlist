@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-579: the owner-only operator of migration 0036 (scripts/d1-lookup-indexes-0036-production.mjs). Offline only: sqlite stand-ins over the real migration chain and a fake D1 REST transport.
 // No production database is opened, no credential is used, nothing is applied anywhere.
 import assert from 'node:assert/strict';

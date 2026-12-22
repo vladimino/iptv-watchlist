@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-714: migration 0057 (additive event_publication, nullable pub_mode, inert probe). Offline scratch sqlite only.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

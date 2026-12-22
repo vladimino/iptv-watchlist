@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-422. The catalog seal writes admissions in packed batches: multi-row upserts under the bind, statement and byte caps, one D1 round
 // trip per batch, the generation carried from one batch to the next. Local sqlite stand-ins only; nothing here calls Cloudflare or production.
 import assert from 'node:assert/strict';

@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-739: dormant episode admission operator. Offline sqlite only. Nothing here is a production GO.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

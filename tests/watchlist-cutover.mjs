@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-571 holdpoint (d): the Watchlist marker transitions of the owner operator (src/watchlist-cutover.js, scripts/watchlist-cutover-production.mjs).
 // Offline only: the sqlite D1 stand-in over the whole migration chain, with the bootstrap import done by the bootstrap operator. No production database is opened.
 import fs from 'node:fs';import os from 'node:os';import path from 'node:path';import assert from 'node:assert/strict';

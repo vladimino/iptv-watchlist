@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-729 (ADR 0244 node D4; review of exact HEAD 65b707ae addressed): the dormant, owner-only operator of the reversible measurement gate (scripts/measure-gate-production.mjs), run OFFLINE over the real migration chain through the sqlite3-CLI D1 stand-in.
 // No production database is opened, no credential is used, nothing is applied anywhere. Covered: arguments, read-only status, the exact off -> require compare-and-set (both revisions raised, mode untouched, history unchanged),
 // replay / stale / missing / partial / duplicate refusals with zero batches, a lost compare-and-set race, the trigger semantics the gate rests on (an in-flight old-code applied UPDATE is rejected whole and the receipt stays pending;

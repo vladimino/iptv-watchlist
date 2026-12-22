@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-780 (ADR 0243 S2): migration 0060, the inert derived Film search index. Offline scratch sqlite only: refusals, additive/inert apply, constraints,
 // real query plans for every driver, oracle correctness of the SQL drivers against the S1 semantics, unit replace / merge / rebuild, D1 statement limits.
 import assert from 'node:assert/strict';

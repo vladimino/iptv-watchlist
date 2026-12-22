@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-623: the D1 queries the candidate lane of GET /api/admin/identity-work already makes at marker `d1`, counted over the REAL
 // functions of src/admin/identity-work.js (taken from the source as text), the real Ratings store and admission authority, and a sqlite D1
 // stand-in. This is the measured part of the route reserve for the archive evidence read. The Limbo lanes are separate reads with their own bound.

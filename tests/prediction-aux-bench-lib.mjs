@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-553 / ADR 0194: the paired whole-cycle measurement of the batch_v2 auxiliary state, shared by the deterministic budget test (core) and the wall-clock benchmark script (non-functional).
 // One cycle is the cycle a Scheduled Task runs (ADR 0193), counted ONCE from its first call to its last: key issuance, the deferred start (receipt), the Workflow preparation, the bounded readback of every
 // manifest part (each film part once: it also tells the plan of the film), the submits in groups of five, one heartbeat and the owned complete (which delivers the terminal Event). The measurement has ONE arm since AIR-591: `d1`, the marker at d1 with the four families in D1 and no R2 object of them (the legacy R2 arms were retired with the legacy code).

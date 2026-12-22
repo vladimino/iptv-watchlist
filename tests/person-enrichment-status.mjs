@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-981 (U1): the shared Person Enrichment status read model against the real D1 schema. States, unknown-not-zero, GET writes nothing, bounded plans.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

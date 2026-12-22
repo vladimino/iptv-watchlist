@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-833 (P3 of ADR 0245): the canonical model-input adapter and the material basis. Offline: a migrated sqlite D1 stand-in (marker open, as production reads it) and pure fixtures. No R2, no network,
 // no production read. Proves, on the real schema and through the canonical reader: the field-by-field mapping and typed states, owner precedence and revoked projections in the title, canonical Person names,
 // identity refusals, a metadata edit without EPG changing the basis, display-only and real EPG rows creating no work, deterministic interleavings (a torn read is typed `unknown` and never committable),

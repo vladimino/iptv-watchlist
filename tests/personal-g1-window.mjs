@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-900 (ADR 0246 G1, offline preparation): the dormant G1 operator scripts/personal-g1-window-production.mjs on scratch SQLite built from the REAL chain 0001..0072.
 // Nothing here touches production. Production consumes ONLY the admitted numbered file: this test places the tentative candidate bytes as `migrations/0073_*.sql` in a SCRATCH tree
 // (never in the repository) and proves: the repository without a numbered file refuses `not_admitted` with zero writes; wrong bytes and a changed dependency pin refuse with zero

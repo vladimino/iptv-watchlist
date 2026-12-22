@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-982 S2 (ADR 0270 decision 3): the writer maintenance seam of the derived Person search index, proved on the REAL fenced Person writers over the real migration chain plus the staged
 // migrations/staged/person-search-index.sql (scratch sqlite through the D1 stand-in). Offline: no Worker, D1, R2 or Cloudflare access, nothing applied anywhere.
 //   1. ABSENT schema: every writer is exactly what it was (no index statement, no extra write); PARTIAL schema: every writer fails closed.

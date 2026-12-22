@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-767 (O5): the thin production operator of dictionary demotion
 // (scripts/person-dictionary-demotion-production.mjs). Offline only: sqlite D1 stand-in over the
 // real migration chain. No production database, no network, no credential.

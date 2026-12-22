@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-756: the production writer port of Person Enrichment (src/person-enrichment-writer.js) against the REAL fenced writers on scratch SQLite: the name effect, the guarded outcome, the Person revision bump and the
 // applied receipt are ONE batch. Providers are injected; no network, no model, no production.
 import assert from 'node:assert/strict';

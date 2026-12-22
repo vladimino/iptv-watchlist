@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-493. User catalog and enrichment reads must survive unrelated Discovery generation bumps
 // (continuation / status / Workflow). Multi-page decision reads still fail closed. Local sqlite
 // D1 stand-in only: no Cloudflare, TMDB, production D1 or R2.

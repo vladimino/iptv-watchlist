@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // EPG Channel authority (schema v32, src/epg-channel-d1.js, ADR 0187). Offline only: the real migration chain on a sqlite D1 stand-in. No production database,
 // bucket or Worker is opened. Proves: the migration is guarded and inert, the policy precedence, the one-snapshot read, the revision compare-and-swap, the
 // fail-safe states, the provider id normalization and that the existing show keys and the scan path are untouched.

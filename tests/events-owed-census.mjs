@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-720 S-count: src/events-owed-census.js counts every carrier that can still owe an Event, UNFILTERED, and never reads an unknown or filtered carrier as zero.
 // Real migrations on scratch sqlite for the SQL; an in-memory bucket for the R2 carriers; injected failures and malformed aggregates for the fail-closed typing.
 import assert from 'node:assert/strict';

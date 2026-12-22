@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-793: the per-type lossless mapper of the history import (src/event-history-import.js), offline. Every legacy shape the inventory found round-trips to the stored object;
 // every object the mapper cannot reproduce is an exception with evidence, never a silent loss.
 import assert from 'node:assert/strict';

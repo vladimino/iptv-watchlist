@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-982 S4 (ADR 0270 decision 5): the Admin Person routes GET /api/admin/person-search, /person-id/<segment> and /person-id/<segment>/filmography over the REAL reader, detail route and S7 read model, loaded the way
 // tests/admin-canonical-search.mjs loads the Film routes: `src/admin/read.js` alone in a bare context with a counting stand-in for the snapshot loader. Proves: no snapshot read, no write, no R2 object, no provider
 // call, the typed states through HTTP, mode branching, method refusal, and that the Film routes and the snapshot people routes keep their own dispatch. Offline scratch sqlite only.

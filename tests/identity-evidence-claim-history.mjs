@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-641 / ADR 0215 (Accepted), card E3c: the family (c) extraction of canonical claim history and retirement (src/identity-evidence-claim-history.js), on the offline sqlite3-CLI
 // stand-in and the pure dry run of card ER. No Worker, R2, network or production access.
 // Covered (ADR 0215 Tables 5 and 10): c1 and c6-c9 counted with no row; c2 (402-style null-provenance tmdb) no row; c3 each claim `bridge_root_unavailable`, a reviewer's causal root

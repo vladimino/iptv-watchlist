@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-594 / ADR 0208 (Accepted, option B). Canonical Producer outcome reports: the outcome row is written LAST and asserted in the same D1 batch as the
 // transition (pass, stop, in-flight supersede, fenced held), on the real migrations in SQLite and the real Workflow and reconcile; the schema probe (absent,
 // active, inconsistent, unreadable); indefinite retention; the bounded, fair, idempotent drain to the R2 Events Log; the Monitor fact; the Events screen.

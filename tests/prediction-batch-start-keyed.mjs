@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // ADR 0188 (AIR-573): keyed idempotent `batch_start` and the early start claim. Offline: the real Worker over a sqlite D1 stand-in and an in-memory R2, as production runs the prediction
 // domain. No production call, no Scheduled Task, no model. A start without a key is covered unchanged by prediction-batch-start.mjs and lease-recovery.mjs.
 import assert from 'node:assert/strict';

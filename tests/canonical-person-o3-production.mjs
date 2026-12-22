@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-764 (ADR 0236 decision 11 steps 6-7, ADR 0242, ADR 0253): the dormant O3 operator. Offline only: a scratch world reconciled by the real O2 operator, a PASS-only
 // retained artifact published by the real V1 runner, then O3 preflight (verify, working copy, causal delta, revalidation, grounding), the one-batch CAS cutover, races,
 // STOP semantics and the rollback. Nothing here calls Cloudflare or production; no real data in fixtures.

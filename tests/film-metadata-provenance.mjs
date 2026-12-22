@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-631 (card PV1, ADR 0214 Accepted): per-field provenance of film_metadata, on REAL SQLite (the sqlite3-CLI D1 stand-in). Offline only: no Worker, R2, TMDB or production access; synthetic ids; the module stays dormant.
 // One template database per stage is built from the whole migration chain and copied per scenario.
 //  1. the synchronous SHA-256 equals crypto, and the writer's anchor digest equals the planner's (ADR 0211 3b);

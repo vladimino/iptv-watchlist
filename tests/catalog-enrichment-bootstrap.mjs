@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-605 / ADR 0219 decision 3: the generic offline bootstrap (src/catalog-enrichment-bootstrap.js) on the real migrated schema: bounded revision-fenced paging, cutoff, resume, the overlap with the live trigger, re-enable,
 // refusals. The module is dormant (nothing imports it); enabling a scope and executing the rated bootstrap are AIR-607's.
 import assert from 'node:assert/strict';

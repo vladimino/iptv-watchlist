@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-418: the shared fixtures of the three generation-stage test files (published 1.25x, withheld 1.25x, fault matrix). One file ran all three in sequence and was
 // the longest file of the suite; the sections never depended on each other's databases, so each is its own process now. Nothing here asserts; every helper
 // is what the single file had, unchanged except `dump`, which compares the rows as the lines sqlite printed instead of parsing and re-serializing each row.

@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-623: the inert ADR 0234 matrix and the page read against the real ledger schema.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

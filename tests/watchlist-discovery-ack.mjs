@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-697 / ADR 0232: a pending acknowledgement is a receipt, the watermark does not leap, and retention does not delete the receipt.
 import {holdNames,holdRead} from './on-hold-chain.mjs';
 import {spawnSync} from 'node:child_process';

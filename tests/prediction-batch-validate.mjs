@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-450: prediction_batch_validate, the read-only preflight of 1 to 10 candidates of a batch runner v2 group, on the real MCP handler and the real Worker validators (no model, no network, no production).
 // It must give exactly the verdicts of the shared pure validators (mcpCandidateReport, what the retired single-film prediction_validate ran) and the dry-run of prediction_batch_submit give, bind every result to the index and filmId sent, never let one item fail the others, touch no storage,
 // and stay light: the measured latency and sizes are printed for the evidence page.

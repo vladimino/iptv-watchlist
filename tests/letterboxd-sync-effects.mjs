@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-570 / ADR 0186. The three causal effect writers (`scan_facts`, `retention`, `removal_enqueue`) against the REAL Watchlist repository on the full migration chain, with fake facts, retention
 // and removal-queue collaborators. Offline: no network, no R2, no Cloudflare. Proves the data each writer hands over (from the durable snapshot and change rows, not a membership diff),
 // idempotent receipts, the drain order, the holds (writer closed, queue unsettled, Event not yet stored, predecessor missing) and O3: removal is membership-only.

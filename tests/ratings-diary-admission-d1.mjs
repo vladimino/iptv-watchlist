@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-602 (card A1), review of PR #1018: the REAL Ratings Diary phase (`LetterboxdRatings.start` / `step`, `src/letterboxd-ratings.js`, the run record, the event) over the REAL Ratings D1 store and the REAL canonical writers of the
 // generated Worker bundle, at the admission marker `r2` and `d1`. The Diary phase calls `LetterboxdDiaryIdentity.resolve` with no route of its own (the check's default is `ratings_diary`) and the Letterboxd Sync's env.
 // Offline: a sqlite D1 stand-in with the real migrations, synthetic pages, no network, no production.

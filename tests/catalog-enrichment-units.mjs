@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-605: the receipted units of the Catalog Enrichment Producer (src/catalog-enrichment-units.js; ADR 0211 decision 3, ADR 0219 decisions 7 and 8) on the real migrated schema through the sqlite3-CLI D1 stand-in.
 // Covered: the keyed reconcile-then-reserve protocol for each unit kind, noop and settled answers, guards INSIDE the batch (a stale plan writes nothing and its receipt is abandoned by the retry), Person units and the credits
 // order (Persons first), concurrent writers of one unit, a closed route, and the durable logical-unit generation when a key reaches the receipt history cap. Synthetic ids only.

@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-374 P2c: mutation check of the safety-critical rules of migrations/0019_canonical_write_receipt.sql and src/canonical-receipts.js, in the pattern of tests/canonical-person-state-mutation.mjs.
 // Each mutant is a copy of ONE of the two files with ONE rule removed or inverted; tests/canonical-receipts.mjs, pointed at the mutant (CANON_RECEIPTS_SOURCE or CANON_RECEIPTS_MIGRATION), must FAIL on it.
 // A surviving mutant is a rule no test depends on; a mutant that does not parse or load is BROKEN and fails this check. Mutants are written OUTSIDE the repository tree (a temporary directory, removed

@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // Test helper: the staged episode DDL (AIR-737 slice (b) / AIR-738). The numbered admission is 0088; this carrier writes no schema_contract row.
 import fs from 'node:fs';
 import {sqliteSync} from './sqlite-session.mjs';

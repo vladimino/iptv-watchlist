@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-622 / ADR 0215 decision 7 amendment (owner disposition: option A): a D1 source record may name up to MAX_REQUIRES ADDITIONAL rows it depends on (`requires`), carried inside the
 // existing `guard_json` object (reserved key `$requires`), covered by the manifest digest and asserted by separate statements in the SAME atomic chunk batch. On the sqlite3-CLI D1 stand-in.
 // Covered: a source WITHOUT requires is byte-for-byte what it was (golden digest, tokens and guard JSON captured from the code before the amendment); validation (bounds, closed allowlist,

@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-850 (ADR 0248 decision 12; E2 numbered package, provisional): the ACTUAL numbered migration
 // migrations/0069_availability_source_refs.sql (predecessor v68; provisional number pending schema
 // delivery Controller admission and the exact owner L3 GO; runbook

@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-348: offline simulation of the Worker's single hourly cron against the Madrid-local logical due time of the daily
 // executors (EPG and Ratings, both 17:00 Europe/Madrid). It compares the former expression (`37 * * * *`) with the current one
 // (`0 * * * *`, pinned below) on a winter day, a summer day and both DST change days, and drives the real EpgOrchestration.ensure through every

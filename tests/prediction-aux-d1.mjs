@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-553 / ADR 0194: the dormant auxiliary prediction state in D1 (held stage, run sources, manifest, event outbox) over the real migrations in a sqlite D1 stand-in.
 // Local stand-ins only; nothing here calls Cloudflare or production.
 import assert from 'node:assert/strict';

@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-813 (ADR 0244 decisions 4, 8 and 9; D5c numbered package, provisional): the ACTUAL numbered
 // migration migrations/0071_catalog_enrichment_universal.sql (predecessor v70; provisional number
 // pending schema delivery Controller admission and the exact owner L3 GO; runbook

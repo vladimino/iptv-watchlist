@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-675 / ADR 0217 (Accepted) delivery step 6, tests 9, 10 and 11: the owner re-check of a lid-only Film and the TMDB attach (`lidRecheck`), on the real migrations (a sqlite D1 stand-in), the real canonical writer, receipts, operation-key
 // protocol, evidence ledger and writer control, and the REAL Ratings alias protocol (`LetterboxdFacts.linkAttachedPair`, over the generated Worker bundle's scope chain in a vm). Synthetic fixtures only; no network, R2 or production.
 // DORMANT: the writer `lid_tmdb_attach` is activated here by the same change rows the owner operation writes; nothing calls the coordinator from a live path.

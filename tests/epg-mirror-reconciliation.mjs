@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // ADR 0108: GET never repairs published-EPG R2 mirrors; the existing hourly EpgOrchestration.ensure does.
 // Offline only: D1 stand-in, MemoryBucket, no Cloudflare, no production.
 import assert from 'node:assert/strict';

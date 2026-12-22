@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-764: 0080 is the admitted film_person_credit_record_by_rank carrier. The builder still follows the live chain head.
 // Offline sqlite only. Applying 0080 to production is a separate owner GO.
 import assert from 'node:assert/strict';

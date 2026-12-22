@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-374 P2b: the fenced Person-state and localization-conflict writers (src/canonical-person-state.js), dormant. Fenced path refuses before `open`; request-id replay,
 // unknown outcome by readback, revision conflict, statement cap, fence loss; an owner or reviewed localization survives an automatic write and a refresh; the shared
 // fixtures pin the retired projector's outcomes directly (AIR-875: the projector repository is gone); identity, credits and other aliases are untouched; the module is

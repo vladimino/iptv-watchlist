@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-374 H0: the offline 0019 preflight kit (scripts/film-person-0019-preflight.mjs). It runs the EMITTED statements on the real migration chain over the sqlite3 CLI stand-in
 // (a prepared schema-18 copy before the apply, the same copy after the checked-in file), and checks that the verifier passes exactly that state and refuses every named deviation.
 // PREFLIGHT_MODULE points the file at a mutant copy (tests/film-person-0019-preflight-mutation.mjs). No R2, no D1, no Cloudflare, no network.

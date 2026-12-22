@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-903. GET /api/catalog/available on the D1 published path filters+sorts+LIMIT in SQL (window,
 // channel, watchlist, watched/rated, credits, period lifecycle), then identity SEARCH of that page
 // (~16 ids), never the 96h catalogFilms dump. Title uniqueness runs on that page.

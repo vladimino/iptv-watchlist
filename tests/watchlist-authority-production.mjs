@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // The narrow 0031 production operator (scripts/watchlist-authority-production.mjs): status, the one atomic schema-only apply and its readback.
 // Offline only: a sqlite D1 stand-in over the real migration chain. No production database is opened.
 import fs from 'node:fs';import os from 'node:os';import path from 'node:path';import assert from 'node:assert/strict';

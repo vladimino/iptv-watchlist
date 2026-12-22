@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-720 archive bound-parameter transport: the narrowly scoped oversized archive parent INSERT travels as a prepared statement with bound parameters, inside the SAME atomic batch as its children, legacy key and witness,
 // through the real production composition (driver -> exactBinding -> createPublishedBinding -> adapter.executeEntries -> {batch:[{sql,params}]}) over a scratch sqlite stand-in of the D1 HTTP API. No credential is real.
 import assert from 'node:assert/strict';

@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-968: Discovery, Watchlist and identity-evidence schema probes scan sqlite_master once, and a positive answer is reused only inside an operation-scoped gateReuse.
 // Marker, transfer, wake mode and generation stay fresh. Absent, partial, stale and changed cases stay fail-closed. Offline sqlite stand-in only.
 import assert from 'node:assert/strict';

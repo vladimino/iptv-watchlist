@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-684: migration 0050, the Discovery scope of the Catalog Enrichment Producer (ADR 0219 decision 3), on scratch sqlite databases built from the real migrations. Offline; synthetic ids only.
 //  - the chain 49 -> 50 and the refusals (wrong predecessor, a second apply); additive: no existing row changes;
 //  - nothing is emitted before the scope is first activated on the steady path; a movie insert after it writes one `pending` admitted signal, a TV row never does, a repeat is one row with a raised version;

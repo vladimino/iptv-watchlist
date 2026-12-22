@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-913 / ADR 0246: numbered 0090, empty personal_import_chunk_candidates. Offline scratch sqlite only.
 // Number 0090 assigned by the Product Owner on 21 Dec 2026. Assignment is not an apply GO. Not applied. Predecessor is 0089.
 import assert from 'node:assert/strict';

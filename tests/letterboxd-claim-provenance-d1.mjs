@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-559 (ADR 0184 decision 2b, ADR 0104): END-TO-END provenance of an inferred Letterboxd-to-TMDB pair, from the REAL import writer to the REAL claim planner. LetterboxdFacts runs on the real
 // RatingsD1 over a sqlite D1 stand-in with the full migration chain (Film/Person `d1`/`open`, ratings `d1`/`open`); the import receipts live in an in-memory R2 stub. SYNTHETIC ids only.
 // Covered: (1) the reviewed gap: a Diary-first record that already holds facts and its lid gains an INFERRED TMDB id from `commitBaselineChunk` and the planner refuses it; (2) a fresh inferred record;

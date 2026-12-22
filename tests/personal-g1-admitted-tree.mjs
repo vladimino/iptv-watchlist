@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-900 (ADR 0246 G1, numbered admission): the COMPLETE G1 test pair on a PRISTINE admitted tree. A scratch copy of the repository holds the numbered migration (the pinned bytes), the
 // chain 0001..0072, one later UNRELATED numbered migration (the fixtures are built from 0001..0072 only, so a later landing must not invalidate them) and NO staged carriers. The
 // candidate and window tests run there unchanged and must pass; nothing is committed or reserved in the repository. Proves admission-tree execution: the same pinned bytes the

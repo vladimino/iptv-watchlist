@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-826 / ADR 0241 slice S5a (DORMANT): the Watchlist LID-first adoption adapter (src/watchlist-admission-unified.js), on the
 // real migration chain (a sqlite D1 stand-in), the real S2 unified coordinator and the real S3c refusal writer. OFFLINE: the
 // bounded follow + TMDB document answers are in-process raw answers in the live shapes, and the positive/negative page cases

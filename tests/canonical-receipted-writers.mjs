@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-374 P3-0a: the optional `receiptMark` of every fenced canonical writer (mutateFilm, mutatePerson, writeFilmFacts, recordPersonState, recordLocalizationConflicts, recordLocalizationSources, admitRatedFilm,
 // retainFilm, recordRetirementDecision), dormant, on the sqlite3-CLI D1 stand-in. No Worker, R2, D1 or Cloudflare access. Covered: without a mark every writer is exactly as before; with one the receipt
 // is applied INSIDE the writer's own batch (one batch, tail after the revision bump, two statements outside the cap); a receipt that is not this attempt's pending row rolls the whole mutation back;

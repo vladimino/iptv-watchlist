@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-367 / ADR 0099: the canonical Film/Person foundation. Migration 0013 (marker, fence, per-entity revision, baseline gate), the marker's
 // state machine and fail-closed reads, and the fenced mutation API. A D1 stand-in over the sqlite3 CLI applies each batch as one transaction.
 // No Worker, R2, TMDB or production access; nothing here is bundled.

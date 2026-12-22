@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-756 (ADR 0236 card S5): migration 0065, the inert Person Enrichment scope, state and signals. Offline scratch sqlite only: nothing here calls Cloudflare, TMDB, Workers AI or production.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

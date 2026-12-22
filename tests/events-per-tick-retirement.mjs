@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-928 (owner decision 12 Dec 2026, simplified variant B): offline proof of the PROTOTYPE of the one atomic D1 maintenance batch that physically retires the already-imported per-tick cohort
 // (src/events-per-tick-retirement.js), over the REAL migrations, with the state a real earlier import leaves: the archive rows, alias keys and manifest rows are written by the PRE-AIR-928 importer
 // (the current importer with exactly its new fail-closed guard cut out by an anchored patch, so the test fails loudly if the anchor moves). Scratch sqlite only: no R2, no production database.

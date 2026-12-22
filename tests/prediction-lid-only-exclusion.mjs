@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-673 / ADR 0217 (Accepted) decision 9 (M1), test 15 (queue, manifest and submit exclude a lid-only Film and stop excluding it after an attach), on the real migrations (sqlite D1 stand-in).
 // Synthetic rows only; no Worker, network, R2 or production. DORMANT: nothing activates lid-only admission.
 import assert from 'node:assert/strict';

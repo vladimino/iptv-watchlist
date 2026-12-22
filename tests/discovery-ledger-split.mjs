@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-221 / ADR 0034: offline split of a full discovery ledger and its rehearsal on a verified snapshot. A synthetic
 // production-shaped snapshot is built from ten days of scans through the Worker's own full-mode merge; the plan must be
 // deterministic and lossless, the rehearsal must reach GO, and every stop condition must refuse without a planned write.

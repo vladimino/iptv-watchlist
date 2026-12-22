@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-570 / ADR 0186. The dormant Letterboxd Sync control plane, OFFLINE on the sqlite D1 stand-in: the four Madrid slots and DST, the owner's mode switch and its
 // handover refusal, `ensure` (inert, duplicate ticks, missed slots), a whole instance through the phase ports, the slot-owned Event outbox (exactly two Events per slot),
 // failure isolation between Diary and Watchlist, the epoch fence, stale instances and the read model. No network, no Cloudflare, nothing applied to production.

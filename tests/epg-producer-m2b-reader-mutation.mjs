@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-374 M2b reader: mutation check of the STOP RULES of scripts/epg-producer-m2b-reader.mjs, in the pattern of tests/epg-producer-m2b-mutation.mjs. Each mutant is a copy of the reader with ONE rule removed or inverted; the check() of tests/epg-producer-m2b-reader.mjs,
 // run on the mutant in this process, must FAIL on it with an ASSERTION. A surviving mutant is a rule no test depends on; a mutant that does not load is BROKEN. Controls: a fresh work directory per check(), the unmutated reader passes twice in a row, a neutral change survives.
 // The copies live OUTSIDE the repository tree.

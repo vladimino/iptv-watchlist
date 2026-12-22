@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-588 (owner containment, 24 Nov 2026): the runner lease TTL is 12 minutes for the four quarter-hour Tasks. Offline: the real Worker over a sqlite D1 stand-in and an
 // in-memory R2, labelled Task starts as production runs them. Elapsed silence is simulated by moving the stored lease (expiry and its last write) back in time; every renewal,
 // refusal, takeover and fence below is the real code on the real clock. No production call, no Scheduled Task, no model.

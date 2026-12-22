@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-586: GET /api/programme, /api/enrichment/view, /api/catalog/available and /api/enrichment/footer/status each held the whole Discovery catalog (every
 // admitted payload, parsed, beside its raw text), and the page asked the four of them at once: in one Worker isolate their memory added up past the limit and
 // all four failed with 503 `exceededMemory` (docs/evidence/user-read-oom-rca-2026-11-23.md). The routes now keep only what they use, and the page reads them

@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-808 S3.2b review P1.2: the COMPLETE fenced batch of the two general Film writers with the search index unit, measured on the real schema.
 //
 // What is measured: the statements the writer actually hands to D1 in ONE batch (the Film fence, the writer's own statements, the owner-evidence proof, the index unit replacement, the

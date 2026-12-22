@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // ADR 0186 (AIR-569): the Worker's DORMANT integration of the Watchlist authority. The real src/worker.js and the real repository run in a vm over a sqlite D1 stand-in with the real migration
 // chain and a recording R2 stand-in; the unrelated collaborators of beginSync are recorders. Nothing here calls a production database, bucket, Cloudflare or Letterboxd.
 // The point of the file: with the tables absent, the marker `epg`, or no binding, the Worker does exactly what it did before (the EPG run fetches Letterboxd and keeps its scan); only a `d1`

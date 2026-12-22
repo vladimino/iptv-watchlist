@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-412: the offline harness behind tests/get-write-audit.mjs. It runs the production bundle (the file `build.mjs` writes), not a vm re-assembly of sources,
 // against an instrumented R2 bucket and an instrumented D1 (the sqlite stand-in with every migration applied), and reports every effect one request has:
 //   r2        `put:key` / `delete:key` (a conditional put is a put), in order

@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-499 rated_admission_retention: film_admission and film_retention, sqlite3-CLI D1 stand-in. No production writes.
 import assert from 'node:assert/strict';
 import {migrationHead} from './migration-head.mjs';

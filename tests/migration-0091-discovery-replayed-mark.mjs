@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-976 / ADR 0267: numbered 0091, nullable published_epg_generation.discovery_replayed_at. Offline scratch sqlite only.
 // Number 0091 assigned by the Product Owner on 21 Dec 2026. Assignment is not an apply GO. Not applied.
 import assert from 'node:assert/strict';

@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-936 (ADR 0243 slice S8): Admin Film search and detail over the shared canonical read contract, on the REAL migration chain and the REAL
 // reader, detail route and read model over an opened Film/Person marker (offline scratch sqlite only, no production, R2 or network).
 // The fixture (tests/support/admin-canonical-fixture.mjs) loads `src/admin/read.js` alone and replaces the snapshot loader by a counting stand-in,

@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-896 X1 acceptance of the ORDERED admission provider (consumer side). The owner contract is AIR-942 / ADR 0257 (migration 0078); this file does not re-test it.
 // It proves, on the REAL migrated v78 schema and the REAL P5 planner, that the delivered order expression is a usable `admission.discovered_ms`:
 // the planner returns the accepted order (zero class, BINARY ids, mixed case, a tuple that lacks only its generation is unknown), reads only, calls nothing outside D1,

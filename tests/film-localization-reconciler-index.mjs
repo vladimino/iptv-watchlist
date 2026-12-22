@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-876 / ADR 0243 decision 3 (§8/§10, slice S3b): the index-only reconcile outcome and the full index parity report of the
 // bounded localization reconciler, on real SQLite (the sqlite3-CLI D1 stand-in) over the real migration chain. Index maintenance is
 // unconditional once the 0060 tables are present (AIR-877 stage 1 retired the static dark gate and its test slot). No Worker, R2

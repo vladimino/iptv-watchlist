@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-605: the Workflow shell of the Catalog Enrichment drainer (src/catalog-enrichment-workflow.js; ADR 0219 decisions 2 and 6) on the real migrated schema with a mock Workflow binding and a mock step. Covered: dormancy,
 // the kick (running, parked, retired, a send that throws), the liveness of a `running` record, the reconcile, the instance body (idle, handover with a successor, a parked wait with its due time, a park cancelled by work that
 // arrives after the intent is durable, pause) and the single-owner record.

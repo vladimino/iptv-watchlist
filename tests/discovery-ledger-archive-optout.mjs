@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-946 O4a. The resolver chunk, through the Worker loadJSON, issues none of the three archive counts. A default descriptor and the status walk still do, and an active copy of an archived key is not an archive-only row. Offline.
 import assert from 'node:assert/strict';
 import vm from 'node:vm';

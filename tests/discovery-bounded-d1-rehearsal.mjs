@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-426: an offline rehearsal of `frozen` to `bounded` with the Discovery authority in D1. The real planner
 // (`planDiscoveryLedger` through `stageSealedGeneration`) and the real ledger seal run against a sqlite stand-in and an in-memory
 // bucket, generation after generation, in the order production would see: a full ledger, a first archive, a frozen period that

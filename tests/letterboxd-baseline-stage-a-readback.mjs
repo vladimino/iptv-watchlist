@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-903. Admin accepted-chunk readback after Stage A is open reads personal_fact.
 // The legacy fact document is not a fallback. Scratch schema only. No production read.
 import assert from 'node:assert/strict';

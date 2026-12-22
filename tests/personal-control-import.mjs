@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-911 (ADR 0246 G2, Stage C): freeze assembler, create-only import package, chunk runner and delta planner.
 // Synthetic data only; every database is a scratch SQLite built from the REAL migration chain plus the Personal schema
 // (tests/personal-control-support.mjs).

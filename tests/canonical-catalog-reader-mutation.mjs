@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-374 P4: mutation check of the marker-gate logic of the fail-closed Film/Person readers: src/canonical-catalog-reader.js (the gate and the D1 admission fallback),
 // the /api/d1/* gate in src/catalog-d1.js (both tested by tests/canonical-catalog-reader.mjs) and the marker branch of catalogArchiveFallback in src/worker.js (tested by
 // tests/catalog-film.mjs). Each mutant is a copy of ONE file with ONE guard removed or inverted; the file's test, pointed at the mutant through an environment variable, must FAIL.

@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-946 O4a. The two real live-ledger reads of interrupted Discovery recovery (recoveryLateVeto, interruptedRecoveryFacts), run through the Worker loadJSON on a D1 stand-in, A/B against the same source without the archiveCounts:false opt-out. Offline, statements not billed rows.
 import assert from 'node:assert/strict';
 import vm from 'node:vm';

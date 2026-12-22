@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-648: the GET/HEAD read-side-effect audit (ADR 0107) of the REGISTERED internal FilmAggregateV1 route. It runs the real built Worker (`dist/server/index.js`, the production bundle through
 // `Worker.fetch`, the real dispatch and the Worker-side Access JWT check), not a re-assembled handler, against the instrumented R2 and D1 of tests/get-write-audit-lib.mjs, in the same realm as the
 // recorders (R2 attempts to read, list and head, caught or not; every D1 statement; every outbound request; background work, dispatches and Workflows).

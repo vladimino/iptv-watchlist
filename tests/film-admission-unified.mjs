@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-807 / ADR 0241 slice S2 (DORMANT): the unified admission commit and the cross-scheme reservation (src/film-admission-unified.js), on the real migrations (a sqlite D1 stand-in), the real fenced canonical batch,
 // receipts, operation-key protocol and evidence ledger. Offline: no Worker, network, R2 or production, and nothing here calls the module from a live path.
 // Covered: both orders (LID-first with the pair known, TMDB-first with an upgrade), simultaneous attempts, a failure after the reservation, a lost reply, a late writer, an expired attempt, an existing owner of any id spelling,

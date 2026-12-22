@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-662 / ADR 0218 D1: mutation check of the projection-aware localization writer. Each mutant is a copy of src/film-localization-projection.js with ONE
 // safety rule removed or inverted; tests/film-localization-projection.mjs, pointed at the mutant through FILM_PROJECTION_MODULE, must FAIL on it.
 // Mutants are written OUTSIDE the repository tree (a temporary directory, removed afterwards), with the relative imports turned into absolute file URLs.

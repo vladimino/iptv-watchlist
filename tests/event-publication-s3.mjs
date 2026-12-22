@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-716 S3: Discovery hour identities (ADR 0230 decision 5, interval list) and the batch_v2 prediction auxiliary outbox.
 // Offline: scratch SQLite through the real migrations, an in-memory bucket, no production read or write, the flag is a test value.
 import assert from 'node:assert/strict';

@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-604 (ADR 0211 decision 5): the removal-phase rating refresh and the shared Letterboxd cooldown, through the real ratings pipeline (the harness of ratings-run.mjs).
 // The cooldown is read BEFORE each claim, so a skip never charges an attempt; it extends the queue pause to max(pausedUntil, until) and stops the phase cleanly. The run outcome
 // comes from the Diary part, so a skip is neither a failure nor a quarantine charge. A 403, 429 or challenge of a sent lookup writes the cooldown. `off` is today's behaviour.

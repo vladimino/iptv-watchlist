@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-976 (ADR 0267, Accepted). Finds carry-over between the programme pin and the first replay of the pinned run.
 // Offline sqlite stand-in over the real migration chain; the staged column migration is applied explicitly. Nothing here calls Cloudflare, TMDB, R2 or production D1.
 import assert from 'node:assert/strict';

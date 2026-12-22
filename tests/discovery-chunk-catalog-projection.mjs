@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-746: the paged Discovery chunk reads a PROJECTION of the catalog (the fields its alias index, scorer and legacy alias scan read) instead of every Film in full, and reads the stored
 // record of a Film only when it touches, gates or rewrites that Film. Local stand-ins only: a sqlite D1 stand-in, an in-memory R2 and a TMDB stub. Nothing here calls Cloudflare, TMDB or production.
 //

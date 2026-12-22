@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-720 S-ledger: the dormant operator that invokes the EXISTING bounded Discovery ledger drain. Offline; no production read or write.
 // Known zero writes nothing; holds drains through the Worker's own drain and journal writer; unknown/malformed/filtered STOP and leave the ledger untouched;
 // a sequential zero is not a drain proof; closed admission and a d1 marker refuse before any journal write.

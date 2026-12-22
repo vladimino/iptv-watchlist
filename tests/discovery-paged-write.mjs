@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // D1 discovery writers for the paged chunk: decision delta (CAS, history, fence) and admission batches.
 // Local sqlite stand-ins only. Nothing here calls Cloudflare, TMDB or production D1.
 import assert from 'node:assert/strict';

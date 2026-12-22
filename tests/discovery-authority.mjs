@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // ADR 0085. Discovery stays on R2 until its own marker is d1 and cutover open.
 // These are local sqlite stand-ins. Nothing here calls Cloudflare, TMDB, or production D1.
 import assert from 'node:assert/strict';

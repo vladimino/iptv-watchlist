@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-480 stage 4 (ADR 0142 decisions 11 and 12): the completed read, the mirrors and the revert guard. Local sqlite stand-ins only; nothing calls Cloudflare.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // ADR 0092: the resumable ledger seal job. Local sqlite stand-ins only; no Cloudflare, TMDB or production D1.
 import assert from 'node:assert/strict';
 import {spawnSync} from 'node:child_process';

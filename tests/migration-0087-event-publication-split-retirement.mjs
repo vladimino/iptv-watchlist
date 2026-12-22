@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-800: migration 0087 drops the retired 0057 event_publication split (empty table, empty pub_mode).
 // Offline scratch sqlite only. Number 0087 assigned by the Product Owner on 20 Dec 2026. Assignment is not an apply GO.
 // This file does not apply production D1, mutate a flag, or delete R2.

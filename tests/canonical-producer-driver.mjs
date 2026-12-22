@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-374 S4-4 (ADR 0128): the DORMANT durable driver of the producer pass (src/canonical-producer-driver.js) on the sqlite3-CLI D1 stand-in with the real migration chain (tables, CHECKs and triggers of 0020) and the real store. The unit appliers are
 // scripted (they stand in for the `apply*Units` layers, whose own tests live with them), so each scenario of the ADR failure-mode table is exercised against REAL durable state. No Worker, R2, D1 or Cloudflare access.
 // Covered: the required parameters and the lease bound, dormancy (one marker read, nothing written), the happy pass and its slices, a pass killed before or after a slice commit, an injected batch failure and a lost answer, a database outage over repeated steps,

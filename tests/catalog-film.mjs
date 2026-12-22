@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-387: the permanent catalog film lookup `GET /api/catalog/film/<tmdbId>`. One verified TMDB movie of the catalog, whatever its shows,
 // prediction or the watchlist say. Read-only: no R2/D1 write, no outbound request. Local stand-ins only, nothing calls Cloudflare, TMDB or production.
 import {catalogReaderScope} from './support/catalog-reader-scope.mjs';

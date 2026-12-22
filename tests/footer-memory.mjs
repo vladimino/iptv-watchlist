@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-519: GET /api/enrichment/footer/status exceeded the Worker memory limit after the Film/Person `open` (16 November 2026). The D1 metadata read scanned every
 // external-id row once per requested id (quadratic: tens of seconds of CPU on the real catalogue) while the footer held the view index, the catalog, the
 // programme and the watchlist whole, read together. These checks prove that the bounded version answers exactly what the old one did:

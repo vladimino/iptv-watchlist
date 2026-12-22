@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-863: the v67 window of the same operator (0068 only, the inert Predictions migration-control schema S1 of AIR-862): pinned manifest and reference, read-only status, the exact single-file apply with its
 // Predictions-only preflight (live leases by real expiry, in-flight put intents, both markers), the accepted AIR-873 alternate and nothing broader, and every failure classification. Offline sqlite only.
 import assert from 'node:assert/strict';

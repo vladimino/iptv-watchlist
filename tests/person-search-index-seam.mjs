@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-982 S4 (ADR 0270 decisions 3 and 4): the conformance contract of the ONE narrow seam between the Person search reader and the Person-owned derived term index (src/person-search-index-access.js).
 // S1 delivers the real migration and builder under its own physical names; whatever it chooses, THIS file is the check that the reader still reaches every row through an index: each seam statement runs on the
 // index schema, is a SELECT, binds only its parameters, and its query plan is a SEARCH over a key or covering index (never a SCAN of the term table, never a temp B-tree sort). The schema here is the in-test

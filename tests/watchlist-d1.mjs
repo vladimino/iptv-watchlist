@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // ADR 0186 (Accepted), AIR-569: the Watchlist authority repository (src/watchlist-d1.js, schema v31, migrations/0031_watchlist_authority.sql). Offline only: a sqlite D1 stand-in with the real
 // migration chain. No production database, bucket or Letterboxd is opened. The module is dormant: nothing in the Worker activates it in this file.
 // Contract cases of the ADR matrix covered here: T3/T4 (snapshot age), T6 (1-for-1), T8 (nothing committed), T10 (no-op), T13 (unknown outcome), T16 (marker states), T18/T19 (causal effects, version

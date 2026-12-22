@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // A run that ends with one hot film deferred by retry is a normal completion, but not a drained queue:
 // the server stores `eligible_queue_empty` from the refreshed outstanding set, the Event snapshot and the
 // footer status carry the read-only queue slices (outstanding, eligible now, deferred by retry, earliest

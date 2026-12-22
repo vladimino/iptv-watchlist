@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-132 / ADR 0178: migration 0027 widens discovery_intent.kind to identity_revoke and loses nothing.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

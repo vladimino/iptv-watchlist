@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-887 (ADR 0245 node P17): the `film_id` branch of the Film aggregate's predictions section, behind an injected prediction read facade.
 // Real migration chain through the sqlite D1 stand-in; the facade is built over the REAL dormant repository on the aggregate's COUNTED database.
 import assert from 'node:assert/strict';

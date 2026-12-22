@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-976: the v90 window of the existing migration operator (0091, nullable published_epg_generation.discovery_replayed_at).
 // Offline scratch sqlite. No production apply. Number 0091 assigned by the Product Owner on 21 Dec 2026. Assignment is not an apply GO.
 // 0090 must already be applied before this window. This delivery does not apply either file.

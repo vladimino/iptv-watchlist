@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-849 (ADR 0248 decisions 6 to 10; E1c): the coherent by-film availability reader, its three indexed probes, stale exclusion, caps and revalidation token, the
 // window-driver/sort/missing/negation/cursor contract, and the named correction statement of decision 6. Offline scratch sqlite over the migration chain prefix to v68 plus
 // the numbered 0069 availability migration (real tables, real triggers, real indexes; the legacy world below stays on the bare v68 prefix). Nothing here calls Cloudflare, TMDB, R2 or production D1.

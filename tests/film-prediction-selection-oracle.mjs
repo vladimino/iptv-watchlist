@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-885 (ADR 0245 node P5): every P0 reference-oracle selection case (AIR-810) except the 3,000-Film predicate sweep, and the required query plans, on the REAL planner over the
 // real migration chain (tests/film-prediction-selection-lib.mjs). The sweep runs in tests/film-prediction-selection-predicate.mjs; the focused proofs in tests/film-prediction-selection.mjs.
 import assert from 'node:assert/strict';

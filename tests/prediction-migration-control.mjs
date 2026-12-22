@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-834 rework 2 (ADR 0245 decision 16, P18): offline proof of the CONSUMER side of the explicit journal and closure contracts (src/prediction-migration-control.js) against the REAL
 // schema of migration 0068 (S1). The reference writer is built from the module's own statement builders; S2 will integrate exactly those into the real old writers. No production, no migration.
 import assert from 'node:assert/strict';

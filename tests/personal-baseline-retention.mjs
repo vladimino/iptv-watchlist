@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-903: the one-off retention of the AIR-902 recovery capture. Synthetic data; the REAL shared S3 store over an in-memory fake bucket (no network, no credentials).
 //   usage and local checks precede any request; one conditional create and one exact readback; no retry, no overwrite, no foreign key; unknown/conflict/mismatch stop; --verify reconciles read-only.
 import assert from 'node:assert/strict';

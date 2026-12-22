@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-900 (ADR 0246 G1, offline preparation): the combined Personal + Watchlist listing evidence schema candidate.
 // Scratch SQLite files only, built from the REAL active migration chain (predecessor version 72) plus the ADMITTED numbered file
 // migrations/0073_personal_facts_g1_candidate.sql (the owner-assigned number; the three staged carriers are retired). No production database is opened,

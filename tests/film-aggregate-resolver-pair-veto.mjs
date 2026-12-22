@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-847 (ADR 0248 decision 3, ADR 0241 S2/S3): the shared AIR-624 pair veto in the typed Film resolver and its coherent read-set. Offline, synthetic ids, the sqlite3-CLI
 // D1 stand-in over the FULL migration chain (the real ledger tables and triggers). The ledger is judged by the one reduction (classifyClaimLedger, compared with the SQL
 // reduction in tests/claim-ledger-veto.mjs); there is no Availability-only evaluator. Nothing here touches the Worker, R2, the network or production.

@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-767 (O5): dormant dictionary demotion operator (src/person-dictionary-demotion.js) on the real
 // migrated schema. Offline only. A deploy never runs it. Owner, identity, external sources, person_record,
 // redirects and the merge ledger stay. people.json is not touched. The O3 shadow dual-write is not dropped.

@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-811 (ADR 0244 node D5a): the universal Film enrichment lifecycle, OFFLINE and INERT. Synthetic fixtures only, on the real migration chain with the numbered universal migration
 // (migrations/0071_catalog-enrichment-universal.sql, AIR-813 D5c) applied on top of scratch SQLite files; nothing is applied anywhere. Covered, each against the real code:
 //  A  the universal objects: kind `present`, `universal_enabled`, the catch-up control row, the Film-insert trigger; the existing emitter triggers survive the rebuild; the predecessor chain ends at v70 without them

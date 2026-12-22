@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-697 / ADR 0232: the owner records pending receipts, and the post-close step advances the watermark only for a closed, fully receipted version.
 import {holdNames,holdRead} from './on-hold-chain.mjs';
 import {spawnSync} from 'node:child_process';

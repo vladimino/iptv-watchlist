@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-378: the bounded parallel test runner never loses a file, names every failure, bounds concurrency, runs serial-only files alone and
 // leaves no orphan children. It is exercised against small synthetic test directories, never against the real suite.
 import fs from 'node:fs';

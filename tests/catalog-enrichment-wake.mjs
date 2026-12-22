@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-605 / ADR 0219: the causal postcommit wake. A canonical commit that touched a trigger-bearing table kicks the producer AFTER the batch, only when work is runnable;
 // a rolled-back batch, an unrelated write, an absent runner or a failing wake changes nothing. Dormant by construction: no runner global means no call.
 import assert from 'node:assert/strict';

@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-776: migration 0059 (inert D1-owned Event tables). Offline scratch sqlite only: refusals, untouched 0057, empty result, plans, bounds.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-442. The queue mutation of a step starts from the head `currentPredictionQueue` read (QUEUE_HEADS). With the prediction queue D1-authoritative the head is the D1 queue
 // generation: a writer that commits between that read and the conditional write makes the write refuse (CAS), the retry reads the queue afresh from D1, applies the settlement to what
 // the other writer left, and both survive; an unconflicted step reads the queue from D1 once, not twice. Real PredictionD1 adapter on a local sqlite D1 stand-in; no network.

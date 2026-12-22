@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-918 (ADR 0245 node P17b): offline proof of the addressed per-Film state adapter (src/film-prediction-film-state.js) and of its dormant seam in `readFilmState` / `readFilmStateCurrent` (src/enrichment.js).
 // REAL migration chain (0064 relational tables) through the sqlite D1 stand-in, the REAL P2 repository and the REAL P17a facade for the `film_id` branch. The `legacy` branch is the unchanged old read, observed by a spy.
 // No production, no R2, no network, no model.

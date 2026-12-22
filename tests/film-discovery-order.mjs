@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // Canonical discovery-order fact: write fences, merge, and the indexed keyset, on the real film table plus the unnumbered DDL.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

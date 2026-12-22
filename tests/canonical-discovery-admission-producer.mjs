@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-374 P3c `discovery_admission` (ADR 0126 decision 2): the `film_mutation` unit of the Discovery admission and its call site (src/canonical-discovery-admission-producer.js), on the sqlite3-CLI D1 stand-in. No Worker, R2, D1 or
 // Cloudflare access. Covered: eligibility of an entry, content and digest, the route gate (one marker read below `open`, nothing written), create / land-on-existing / fill-a-blank-title, the identity refusals before any receipt, the atomic
 // receipt, the origin's own reconcile from the current admission row, the sweep of a current admission without a canonical Film, never throwing, the bounded call, the registry, and the static wiring (bundle scope, call site, no cycle).

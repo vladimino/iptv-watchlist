@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-919 (P17c): offline proof of the field-narrow view read of the relational Predictions repository (`readViewFacts`) and its facade method (`viewFacts`).
 // The real migration chain on a sqlite D1 stand-in. No production, no R2, no network, no model.
 import assert from 'node:assert/strict';

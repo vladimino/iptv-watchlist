@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-604 (UC1 acceptance, review of PR #1021, P1-1): the REAL metadata sync step with an active Wikidata cooldown. A skipped Wikidata request is an INCOMPLETE localization, not a completed one:
 // no request is sent, the films are not marked `peopleNamesVersion` 2 / `peopleLocalizedAt`, no failure is recorded, the run carries the bounded evidence counters, and after the cooldown has
 // expired the next metadata step asks Wikidata and completes the marker. Offline: one scripted fetch, a sqlite D1 stand-in only for the cooldown tables, no network, no production.

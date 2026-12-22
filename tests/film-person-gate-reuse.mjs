@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-688: the time-bounded, operation-scoped reuse of the canonical writer gate (src/film-person-authority.js `createGateReuse`, `readWriterGate`, `dropGateReuse`, `reuseSchemaFact`) through the REAL shared fenced writers
 // (`mutateFilm`) on the real migrated schema (sqlite3 CLI D1 stand-in). Offline: no Worker, R2, TMDB or production access. What must hold: (1) without a scope nothing changes; (2) with a scope the four gate reads are
 // skipped inside the TTL and read again after it; (3) every batch still asserts the marker in its own transaction, so a generation or cutover move AFTER the snapshot fails the batch whole (`film_person_fence`), writes

@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-602 / ADR 0222 (PR #1018 review): the READ-ONLY owner readers at marker `d1` over the REAL adapter, the REAL Ratings store and a sqlite D1 stand-in, with an R2 bucket that fails the test on any call:
 // the archive status readers (`lbaRatingsRead`, `lbaRead`, `lbaVersion` of src/admin/letterboxd-archive.js) and the identity-work inventory readers (`identityWorkReadRegistry`, `identityWorkListArchives`,
 // `identityWorkReadDocument` of src/admin/identity-work.js). The functions are taken from the sources as text. Covered: at `d1` they answer from D1 only (no R2 get, head or list: no R2 authority, no registry projection);

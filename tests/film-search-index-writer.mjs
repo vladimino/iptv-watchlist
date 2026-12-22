@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-808 (ADR 0243 S3, first inert slice): the maintenance seam src/film-search-index-writer.js on the REAL migrations (scratch sqlite through the D1 stand-in, foreign keys on,
 // a batch is one transaction). Absent/dark semantics, unit replace with exact readback, rollback with a real fence, removal before the Film delete, lossless merge names,
 // rebuild from authority, and the provider limits on real-size fixtures. Nothing here reaches production.

@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-605: the pure planner of the Catalog Enrichment Producer (src/catalog-enrichment-plan.js; ADR 0211 as amended by ADR 0219). Offline, synthetic ids only. The SQL guards run on the real migrated schema.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

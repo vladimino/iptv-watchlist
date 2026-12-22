@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-791 / ADR 0240 follow-up 4: reference and mutation compatibility (src/event-reference-d1.js) on the REAL migrations 0001..0059 and the REAL
 // shared publisher (src/event-record-store.js), offline scratch sqlite only. The env has NO R2 bucket: any R2 access would throw. Nothing here
 // touches production, a route or a legacy path.

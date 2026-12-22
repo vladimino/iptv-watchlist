@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-622 handoff: the thin production operator of the identity evidence writer control (scripts/identity-evidence-writer-production.mjs). Offline only: a sqlite D1 stand-in over the REAL migration chain
 // (0001 to the current schema, including 0052 and 0055), and for the production composition a mocked D1 REST fetch over a sqlite file (the strict adapter, the rendered atomic batch, zero retries, response loss).
 // No production database, no network, no credential.

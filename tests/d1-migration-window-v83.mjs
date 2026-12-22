@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-926: the v83 window of the existing migration operator (0084 witness, 0085 decision history, 0086 recovery rebuild).
 // Offline scratch sqlite. No production apply. The Product Owner assigned 0084, 0085 and 0086 on 20 Dec 2026.
 import assert from 'node:assert/strict';

@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-624 (ADR 0184 amendment, option B): the claim planner's ledger veto, offline, synthetic ids only.
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';

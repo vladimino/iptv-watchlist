@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-374 P6 (offline) / ADR 0117: the COMPUTED handoffReadiness (src/canonical-producers.js). Read-only and dormant. On the real migration chain over the sqlite3-CLI D1 stand-in:
 // today's repository is NOT ready (receipts missing, producers unwired, readers unmoved, classes unloaded, named differences not accepted); a synthetic, fully satisfied fixture
 // is ready; every blocker flips independently; the registries are data, so editing a comment changes nothing. PRODUCERS_SOURCE points the test at a mutant copy

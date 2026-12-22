@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-431 / AIR-493. The Prediction queue advances on its own state while Discovery keeps writing. A runner step does
 // not rebuild from the whole catalog. A full rebuild reads the catalog as one admission snapshot (ADR 0147): a Discovery
 // chunk that only bumps `discovery_authority.generation` does not fence it. The runner is batch runner v2 (the only one since

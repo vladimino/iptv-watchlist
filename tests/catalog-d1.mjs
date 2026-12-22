@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-275 phase 1: read-only relational views over D1. A D1 stand-in runs the real migrations in the sqlite3 CLI and serves
 // the Worker's prepare().bind().all() calls; the route module is loaded as the Worker bundle loads it.
 import {catalogReaderScope} from './support/catalog-reader-scope.mjs';

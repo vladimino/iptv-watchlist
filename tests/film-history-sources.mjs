@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-651: source adapters enforce byte, entry and etag checks before a body is materialized, and recheck reads those facts again.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

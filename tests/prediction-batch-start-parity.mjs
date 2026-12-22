@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-471: the current tree answers every batch_start scenario of tests/prediction-batch-start-parity-lib.mjs exactly as the baseline commit recorded in
 // tests/fixtures/prediction-batch-start-parity-baseline.json did (selected film ids and order, lanes, plans, manifest hash, response fields, queue,
 // run, lease and diagnostics state), except the known differences below. The Worker no longer puts a ChatGPT Task time on the start envelope, so

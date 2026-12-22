@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-553 / ADR 0194: the real Worker with the auxiliary prediction state (held stage, run sources, persisted manifest, event outbox) in D1, over a sqlite D1 stand-in and an in-memory R2.
 // The marker `prediction_aux_authority` decides: `r2` (the production default) runs today's R2 code unchanged; `d1` serves the four families from D1 only; an unavailable authority fails closed and
 // never reads or writes an R2 object. No production call, no Scheduled Task, no model.

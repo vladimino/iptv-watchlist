@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-619 / ADR 0215 decision 4 (review of PR #1023): the `discovery_owner` writer on the PRE-0042 schema (the deployed predecessor, a database that is migrated through 0041 only),
 // and the migration/activation race between planning and the owner batch. Local sqlite stand-ins only; migration 0042 is applied to a COPY inside the test, never to production.
 // Covered: the same decision/history/receipt/assigned-row effect as the full schema with the writer off, no dependency on the control or ledger tables, the commit-time ABSENT guard

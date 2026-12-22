@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-921 (ADR 0245 P17e): the readiness of the REGISTERED internal Film aggregate route under the `film_id` Predictions route. The real built Worker (`Worker.fetch`, the real dispatch and the
 // Worker-side Access JWT check of tests/get-write-audit-lib.mjs), with its ONE seam line replaced by the test seam (synthetic P11 inputs: the X1 admission relation for the real P5 planner, a
 // selection context, a canonical recovery provider), over the seeded canonical Film world plus a relational prediction committed by the real P2 writer.

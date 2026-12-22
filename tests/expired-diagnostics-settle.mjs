@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-415 / AIR-486: expired run diagnostics are settled eventually, one small list page per authorized complete, with a durable resume cursor; a start
 // never walks the history. Since ADR 0167 the runs are batch runner v2 runs over D1 prediction authority, as production runs them; the run records are D1 rows
 // and the diagnostic rows, the settle cursor and the lease mirror stay in R2. Local stand-ins only.

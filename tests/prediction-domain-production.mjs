@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // ADR 0078, ADR 0162. The production entry stays read-only unless a command names iptv and its own confirm. The load, activate, release, reconcile and revert
 // commands of the former R2 to D1 cutover are retired and refused before any request; status, the schema apply and the fingerprint body repair remain.
 // These cases inject a local binding and an in-memory bucket. They do not call the network.

@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-605: the source fetchers of the Catalog Enrichment Producer (src/catalog-enrichment-sources.js; ADR 0211 decision 2, ADR 0219 decisions 4, 7 and 8). Offline: injected fetch and synthetic pages; no network.
 // Covered: the TMDB response (core fields, the complete credits, the typed Russian title from its own translations, an incomplete section), the outcome classes (404 repairable, 403/429/5xx/timeout/network/cooldown transport),
 // the shared cooldown (an active one sends no request; a 429 is written; a 404 and a 5xx are not), the Letterboxd agreement contract rule by rule, name-only credits, the hint of a Letterboxd-only page, and Wikidata.

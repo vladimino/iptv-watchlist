@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // ADR 0203 (AIR-582): the canonical Watchlist membership projection by the Letterboxd Sync (option C of AIR-572). Offline only: the sqlite D1 stand-in with the REAL migration chain; no production database, bucket,
 // Letterboxd or Cloudflare is opened and nothing here activates anything. Covers: migration 0037 (additive, the marker is `producer`, the effect rebuild keeps rows), legacy compatibility (three effects, the Producer
 // still owns membership), the marker-decided effect set and the switch race, the version-fenced Film writer (V vs V+1, add/remove/re-add, tombstone), the `membership` effect (trusted Film only, no shadow Film, unresolved ->

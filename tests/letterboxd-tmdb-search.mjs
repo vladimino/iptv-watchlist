@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-388 B2 (ADR 0105): bounded TMDB search and selection for export films the catalog does not know. Invented films, stub TMDB; no network.
 import assert from 'node:assert/strict';
 import {mkdtemp,mkdir,readFile,rm,stat,writeFile} from 'node:fs/promises';

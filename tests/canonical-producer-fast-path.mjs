@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // ADR 0238 decisions 6 and 8 (AIR-772 stage 3), ADR 0265 (AIR-977) and ADR 0266 (AIR-978): the fast Producer path on the existing two-minute tick. Eligibility rules 1-12 (pure table and the real path on a real schema),
 // the idle tick (statement ceiling 40, zero writes), recover/takeover through the existing CAS, ensure-successor with revalidation, a proof-gated identity restart of the same published generation,
 // old/invalid schema = noop, and the worker wiring on the existing cron.

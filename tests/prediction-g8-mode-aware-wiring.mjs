@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-764 G8 wiring: the accepted mode-aware proof on P3, P5 (both persisted owners), P6 start/validate/submit and P10 observed baseline.
 // Actual legacy, canonical and rollback reads on the real schema. Offline scratch sqlite only. No production read or write.
 import assert from 'node:assert/strict';

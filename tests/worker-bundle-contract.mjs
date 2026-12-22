@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-989: contract of the run-level Worker bundle (tests/worker-bundle.mjs). Local files only; no Worker deploy, R2, D1 or Cloudflare access.
 // The shared bundle must equal a fresh build byte for byte, stay read-only and pristine, be refused outside a runner-owned root, be published once under
 // concurrent processes, and never be keyed across different sources.

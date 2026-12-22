@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-827 cutover wiring (owner option A, 2026-12-08): the shared live Diary check admitted through the unified
 // S2 coordinator for the ratings_diary route only. This runs the GENERATED Worker bundle slice (built here every
 // time, as in canonical-rated-admission-bundle.mjs) on the real migration chain: resolve() with an in-process

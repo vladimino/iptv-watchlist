@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-675 / ADR 0217 (Accepted) decision 7, the helper changes of the attach card, on the real migrations (a sqlite D1 stand-in): (1) the writer control allowlist admits `lid_tmdb_attach` only from schema 52, with the
 // same compare-and-swap, drain evidence and append-only history as the other writers; (2) the live shape of the evidence helper accepts the ONE Film-bound `film_has_id(film, tmdb_movie)` page-check row of the attach
 // (owner_action, rooted in the attach root) and nothing wider, and refuses a row whose subject is not the batch's Film; (3) the keyed receipt reservation accepts the intent compare-and-swap in exactly one shape.

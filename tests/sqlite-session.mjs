@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-408: a synchronous `sqlite3` for tests that keeps one CLI process per database file instead of starting one per statement.
 //
 // The suite's D1 stand-in and several fixtures ran `spawnSync('sqlite3', ...)` for every statement: thousands of process starts per file, most of the

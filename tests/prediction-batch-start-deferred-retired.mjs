@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-835 / P14 (ADR 0245 decision 10, branch "no user proven"): the ADR 0193 deferred start is retired. Offline: the real Worker over a sqlite D1 stand-in and an in-memory R2. The Workflow binding is a stand-in that
 // fails the test if anything creates an instance. Real-shaped historical receipts are seeded under both `enrichment/batch-start/` prefixes and the bucket is instrumented: the Worker must never GET, PUT, HEAD, LIST or
 // DELETE them, and they must stay byte-identical. A deferred preparation of the previous version that is still live while this version deploys is covered by a fail-closed legacy boundary that can only expire.

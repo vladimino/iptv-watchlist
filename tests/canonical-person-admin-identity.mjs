@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-764: admin people dictionaries and the retained D1 person identity route read by canonical_person_authority mode.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

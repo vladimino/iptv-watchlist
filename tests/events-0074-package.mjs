@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-720: the numbered 0074 admission package (not applied anywhere). Offline scratch sqlite over the REAL chain: the file is the retired staged carrier VERBATIM behind one exact
 // predecessor guard and one monotonic contract bump; it refuses a wrong predecessor, a duplicate and a partial apply before it creates an object, and the full chain reaches 74.
 import assert from 'node:assert/strict';

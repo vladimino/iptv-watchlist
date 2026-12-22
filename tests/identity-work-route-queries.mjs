@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-623: the D1 queries of the WHOLE route GET /api/admin/identity-work, counted on the real production bundle (the harness of the GET
 // side-effect audit) against a D1 stand-in at admission marker `d1`: the candidate lane, the Limbo lanes and everything the route reads
 // around them. This is the measured basis of the route reserve for the archive evidence read; it is not a proof for a larger world, so the

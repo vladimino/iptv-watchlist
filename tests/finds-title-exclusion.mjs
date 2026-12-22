@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // Finds display-only exclusion (ADR-0028, relaxed by ADR-0033 for the v2 rule tag): the offline builder and the read path of GET /api/catalog/available. Strict
 // original title + exact year, uniqueness in the export and the catalog, identity wins, per-generation evaluation, the
 // retired FINDS_TITLE_EXCLUSION binding (inert, ADR 0041), fail-open on any invalid list, and no per-film data or list hash in the response. Synthetic data only.

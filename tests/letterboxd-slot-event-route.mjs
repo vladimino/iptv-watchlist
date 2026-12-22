@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-720 / ADR 0240 decision 8: the Letterboxd slot close and its drainer take their route from the ONE Events authority marker (real migrations, real publisher, real closeSlot and
 // deliverEvents), with no caller-supplied port. r2 = legacy carriers; d1 = the shared publisher; an unreadable marker delivers nothing; the legacy batch cannot commit after the switch.
 import assert from 'node:assert/strict';

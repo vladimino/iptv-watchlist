@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-298 / ADR 0064: every prediction queue writer is conditional on the etag it read. Each race below parks one writer
 // between its read and its put, lets another writer commit, then releases it; the storage stub enforces R2 conditions.
 // The races of the retired v5 runner (its submit, completion and next-start retry heal in R2 mode) are gone with it (ADR 0167); batch runner v2 runs in

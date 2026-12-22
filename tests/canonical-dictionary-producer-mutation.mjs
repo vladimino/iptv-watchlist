@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-374 P3a (ADR 0127): mutation check of the dormant dictionary-store producer layer (src/canonical-dictionary-producer.js), in the pattern of tests/canonical-epg-producer-mutation.mjs. Each mutant is a copy of src/ with ONE rule removed or
 // inverted in this one file; tests/canonical-dictionary-producer.mjs, pointed at the copy through DICT_SRC, must FAIL on it. A surviving mutant is a rule no test depends on; a mutant that does not load is BROKEN. The copies live OUTSIDE the
 // repository tree (a temporary directory, removed afterwards), so one can never be committed. Four at a time, one shared template database.

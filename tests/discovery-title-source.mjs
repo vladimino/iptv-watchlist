@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-721 (after the production visual acceptance of Wolf Man): the Russian title of a Discovery admission reaches the canonical localization source, so the shared display-title reader (and with it the Events journal) shows it.
 // Through the ACTUAL writers: the acquisition record (src/discovery.js catalogFilmFromDetail), admissionInput, admitDiscoveryFilms, the receipted localization_source unit, then the shared displayTitles and the Events film reader.
 // The language is the one TMDB explicitly states for the title (a `ru` translation of that very value); nothing is inferred. No proof, no write. Offline: sqlite3 D1 stand-in, fixtures only. No production read, no network.

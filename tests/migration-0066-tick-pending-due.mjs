@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-737 slice (a): migration 0066, the one partial expression index that made the owed per-tick delivery indexed. Offline scratch sqlite only: refusals and an additive, inert apply.
 // AIR-927: the delivery that searched this index is retired, so the Worker query and its plan are no longer pinned here.
 import assert from 'node:assert/strict';

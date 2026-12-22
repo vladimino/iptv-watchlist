@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-952 (review of PR 1635, P1.1): the real decision writer, a rejected commit and a failing settlement read. The commit's own exception must stay reachable for the Workflow's failure log, apart from the
 // read's, without changing the writer's outcome (it still throws the read's error), and no raw message, SQL or identifier may reach the log line. Ambiguous and quoted wording is covered through the emitted line.
 import assert from 'node:assert/strict';

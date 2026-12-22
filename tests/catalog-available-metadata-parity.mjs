@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-937: narrowed Finds metadata matches a full admission-id metadata read on the real canonical reader.
 // An airing admission is keyed by a legacy lid that no longer resolves. A different non-airing admission resolves to the current TMDB claim, poster and Letterboxd link.
 import assert from 'node:assert/strict';

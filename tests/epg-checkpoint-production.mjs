@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // The EPG checkpoint production operator (scripts/epg-checkpoint-production.mjs): exact transition contracts, drain proof, import parity, rollback export.
 // Offline only: a sqlite D1 stand-in over the real migration chain and an in-memory R2 stand-in. No production database or bucket is opened.
 import fs from 'node:fs';import os from 'node:os';import path from 'node:path';import assert from 'node:assert/strict';import {createHash} from 'node:crypto';

@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-653: migration 0055 (one additive, non-unique lookup index ratings_view_fact_key on ratings_view(fact_key)). Offline only: scratch sqlite databases built from the real
 // chain; nothing is applied anywhere.
 //  - the chain 53 -> 54 -> 55, and the refusals (wrong predecessor, a missing singleton, a second apply, a missing guarded object, a same-named object of any shape, an explicit

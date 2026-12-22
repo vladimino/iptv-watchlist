@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-790 / ADR 0240 decisions 5 and 13 over ADR 0239: the Discovery Events visibility adapter (src/discovery-event-visibility-d1.js).
 // Offline: the REAL migrations on scratch sqlite behind the D1 stand-in, the REAL shared publisher (`publishEvent` with the record write as its witness), the REAL Events authority marker, the REAL
 // `Authority.planWorkflowWitness` (revision, generation, projector window and EPG pause guards) and the REAL runtime `discoveryTickEvent` (evaluated from src/discovery-workflow.js).

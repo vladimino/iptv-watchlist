@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-622: the production import runner of family (b) (scripts/identity-evidence-family-b-import.mjs), offline: a scratch sqlite database from the real migration chain behind a fake D1 REST
 // endpoint, the REAL runner `run`, the REAL ER operators, a manifest produced by the REAL dry-run pipeline. No network, no credential value, no production access.
 //  - arguments (no echo), the manifest file (outside the repository, kind, family, the digest recomputed and equal to the file's AND the owner's), the production target pin;

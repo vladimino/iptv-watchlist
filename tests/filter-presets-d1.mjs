@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-549 stage 1: Filter presets in D1 (schema v28, src/filter-presets-d1.js, the D1 branch of src/filter-presets.js).
 // Offline only: a sqlite stand-in with the real migrations. No production database or R2 bucket is opened.
 import assert from 'node:assert/strict';

@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-764 (cast implementation of the A3 candidate): CANONICAL_CREDIT_SELECTION_SQL is the canonical-mode statement of catalogEmbeddedCast. Against the shared
 // CREDIT_SELECTION_SQL in canonical mode it returns the same consumed rows (rank, ties, limit, partial probe, name facts, original, holders) in the same order; in any
 // other mode it returns exactly one guard row (rank -1) instead of the legacy rows; name facts are computed once over the union of both role arms; a malformed fact list

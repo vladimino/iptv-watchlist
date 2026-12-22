@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-975 / ADR 0241 decision 9, S8c live. Offline proof on the real migration chain that the S8a owed-admission handoff works INSIDE the Producer pass:
 // every scenario drives runEpgProducerPass (the production-shaped entrypoint) with composeOwedPass (drain then the owed gate). Live `runProducerWorkflow`
 // imports the stage; the last assertions pin that wiring and the Worker/Discovery/driver still do not. AIR-975 ordinary-plan-to-owed: a listed missing-owner plan unit, with applyOptions.requireExisting, becomes the durable owed unit. AIR-956: default applyEpgUnits also refuses a missing Film (the mint branch is retired); the live pass still stamps requireExisting.

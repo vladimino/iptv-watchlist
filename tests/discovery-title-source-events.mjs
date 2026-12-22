@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-721: the repaired producer connected to the REAL Events path. A committed Discovery admission with an explicit TMDB `ru` proof is admitted by the actual producer (projection-aware localization),
 // and the real GET /api/events route (D1 event_record reader, real catalog reader, real canonical resolver) then names Wolf Man «Вульфмен» in Started and Watchlist events for both id spellings, while Verity and every
 // stored fact stay as they were. Offline: sqlite D1 stand-in, no production read. A read writes nothing and the stored event bytes are unchanged.

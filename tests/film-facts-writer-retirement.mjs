@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-956 / ADR 0241 decision 10: retirement of the film_facts Film-creating branch, on the sqlite3-CLI D1 stand-in.
 // Code search: no producer path calls writeFilmFacts without requireExisting; the writer itself always fail-closes a missing Film.
 // Real schema: a missing target is refused with no receipt and no row; an admitted Film is still writable. mutateFilm remains a minting owner.

@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-882 (ADR 0245 node P2): offline proof of the DORMANT relational Predictions repository (src/film-prediction-repository.js) on the REAL migration chain (0064 installed by AIR-873, 0068 migration control) through a
 // sqlite D1 stand-in whose batch is one transaction. No production, no R2, no network, no model. The fences are the EXISTING ones: the lease/epoch/gate compare-and-set of prediction-d1 and the migration-control
 // writer guard of prediction-migration-control. The P0 regression fixtures (ledger and concurrency cases) are run through an adapter over the repository.

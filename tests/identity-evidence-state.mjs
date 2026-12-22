@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-823 / ADR 0241 slice S3 (DORMANT): the typed relation-proof reader, the typed canonical-claim reader and the typed refusal contract (src/identity-evidence-state.js), on the real
 // migrations (a sqlite D1 stand-in), the shared AIR-624 reduction and S2's plan. Offline: no Worker, network, R2 or production, and nothing here calls the module from a live path.
 // Covered: relation proof vs no evidence vs unknown coverage, ONE statement for veto and eligibility (an interleaved write cannot split them), replay, scoped withdrawal and

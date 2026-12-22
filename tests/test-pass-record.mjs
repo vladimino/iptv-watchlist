@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // Optional local full-suite pass provenance and the non-blocking pre-push contract.
 // All Git operations are exercised in throwaway repositories, never in this checkout.
 import assert from 'node:assert/strict';

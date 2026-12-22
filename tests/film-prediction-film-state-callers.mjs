@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-918 (ADR 0245 node P17b): the REAL per-film callers over the 0064 relational tables. The Worker world of tests/prediction-recovery-intent.mjs (real Worker code, queue, runner, canonical identity, sqlite D1 stand-in)
 // with the dormant `PredictionFilmState` global defined over the REAL P2 repository and P17a facade:
 //  * the actual `prediction_film_diagnostics` composition (MCP handler -> loadPredictionDiagnosticSnapshot, the whole load under one route pin): two spellings of one Film, Ratings unavailable or moved, redirected /

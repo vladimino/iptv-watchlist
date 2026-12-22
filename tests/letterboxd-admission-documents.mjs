@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-602 / ADR 0222 (owner option B on PR #1018): the Letterboxd import coordination documents (rated candidates, chunk intent / receipt / candidates result) are D1 Ratings documents ONLY at marker `d1`.
 // Real migrations on a sqlite D1 stand-in, the real Ratings store and the real marker module; the adapter (`src/letterboxd-admission-documents.js`) runs in a vm with those two as its scope, as in the bundle.
 // Covered: the key predicate (the moved families and the manifest only; none of them joins `ratingsMutableKey`, so no existing Ratings route changes); the route per marker mode (r2 and absent route nothing, closed and an

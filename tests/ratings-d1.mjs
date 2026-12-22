@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // ADR 0084, ADR 0162. D1 owns Letterboxd ratings and serves them only while its marker is d1 with cutover open; a marker in
 // mode r2, a held cutover or a missing domain with RATINGS_DB_REQUIRED=on is refused, never read from R2.
 // Counts below are fixtures. Nothing here calls Cloudflare.

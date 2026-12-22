@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-604 (UC1): the shared upstream cooldown core: migration 0045, the policy and the coordinator. Offline: scratch sqlite (D1 stand-in), injected fetch, no network.
 import assert from 'node:assert/strict';
 import {migrationHead} from './migration-head.mjs';

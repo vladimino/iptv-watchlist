@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-922 (ADR 0245 node P8, gap G1): the REAL loader (AIR-923, src/prediction-legacy-holder-loader.js) -> the REAL P4 comparator -> the REAL lease-free import writer, on a legacy-writer-shaped world and the real
 // 0064/0068 chain. The legacy world helpers below are a copy of the AIR-923 fixture (independent fixtures, no shared test module); nothing here is a mirror of a loader output shape: the holders are what the loader emits.
 import assert from 'node:assert/strict';

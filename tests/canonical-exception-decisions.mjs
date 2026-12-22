@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-374 H2 readiness: the owner decisions of 13 Nov 2026 on the named projector-versus-canonical differences, pinned (offline, no database). All twelve are ACCEPTED: nine at the first decision and
 // `external_ids_not_pruned_by_the_planner` at the revision of the same day (variant B: a REVISION of the mandatory fix, not proof that pruning is wired; the dormant `film_external_ids` unit stays optional). Accepting or
 // un-accepting any difference changes this list and so needs this file to change in the same reviewed PR. handoffReadiness must name no exception today, and must name one again if it is reopened.

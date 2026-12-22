@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-948 CI-1: the fifteen one-rule mutants of src/canonical-readiness-classes.js. Each child runs the same
 // assertions as tests/canonical-readiness-classes.mjs against one edited copy and must fail. The core file does not spawn them.
 import assert from 'node:assert/strict';

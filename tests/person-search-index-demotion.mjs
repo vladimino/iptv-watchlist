@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-982 S2 (ADR 0270 decision 3): the dormant dictionary demotion operator rewrites the localization row of a member record, so the holder's search unit moves in the same fenced batch. Same fixtures as
 // tests/person-dictionary-demotion.mjs with the staged migrations/staged/person-search-index.sql applied. Offline scratch sqlite only.
 import assert from 'node:assert/strict';

@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-697 branch 2, already-known canonical Film (read model). The Film and the trusted Letterboxd link exist before the snapshot; publishSnapshot is membership, not the identity admission.
 // The fresh-addition order (verified target and a terminal owner first, then a Sync slot) is tests/letterboxd-sync-bundle-open-authority.mjs section F.
 // Before assignment the member is unknown. A terminal Discovery reconcile does not assign it. The real chunk's replay rest leaves it unknown; the next due lap assigns it and the same route shows the slot.

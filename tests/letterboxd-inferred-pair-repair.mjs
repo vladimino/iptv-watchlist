@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-559: the one-record repair of a legacy inferred Letterboxd pair (scripts/letterboxd-inferred-pair-repair.mjs) on the sqlite3-CLI D1 stand-in with the full
 // migration chain, the REAL RatingsD1 write path and the REAL claim planner. SYNTHETIC ids only; no network, no Worker, no R2.
 // Covered: the read-only dry run and its pins; one apply that changes only the record's `inferredPairs` (one entry appended), bumps the ratings generation by

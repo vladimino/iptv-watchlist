@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-697 / ADR 0232 decision 6: the bounded candidate lookup rides existing indexes (query-plan evidence), returns typed coverage, and never reports absence.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

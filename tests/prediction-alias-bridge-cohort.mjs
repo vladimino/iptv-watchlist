@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-652 (ADR 0216 delivery step 7; ADR 0184 Accepted, unchanged): the OFFLINE, executable design of the preflight for the historical "bridge-only" prediction keys of the AIR-627 census, on the sqlite3-CLI D1 stand-in over the full
 // migration chain. SYNTHETIC ids only (no owner-private profile, no production id list, no R2, no network). Nothing here writes to any store except its own throwaway fixture databases, and no apply path, producer or MCP tool is imported.
 // The preflight is test-local on purpose: it is the design AIR-653 would have to re-prove under its own GO, not a maintained module, not a production adapter and not a frozen write cohort. No live run is requested or enabled.

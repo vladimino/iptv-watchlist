@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-937: route equivalence of the published Finds read with and without named fields, on four admissions.
 // The 14 653-admission heap and byte comparison is tests/catalog-available-field-bytes-production.mjs.
 import assert from 'node:assert/strict';

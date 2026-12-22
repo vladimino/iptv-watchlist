@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-951 (ADR 0260, option B, DORMANT) through the REAL slot: the bundled Worker runs whole Letterboxd Sync slots (real Diary entry point, real Watchlist phase and repository, real shared `UpstreamCooldown`
 // in `enforce`) on the migrated D1 including the resource-class carrier (migration 0083), with the owner switch `on`. A Diary page-1 challenge writes only the `letterboxd:diary` class row; the same slot's Watchlist phase is
 // then SENT (and is a genuine snapshot), the Diary and every general URL stay blocked, a later actual Watchlist 429 escalates (general row, switch revoked), and the next slot is gated by the general row.

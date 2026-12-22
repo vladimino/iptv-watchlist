@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-762 (ADR 0236 card O2): the owner-only reconciliation operator (scripts/canonical-person-o2-production.mjs).
 // Offline only: a LEGACY-shaped scratch sqlite (no shadow rows) driven over the real 0058 schema with the real S2
 // writers. Status/preflight are read-only; seed materializes the shadow 1:1 from legacy through the S4 statements;

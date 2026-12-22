@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // ADR 0079. D1 owns the published generation only after its own marker is d1.
 // Counts and ids below are fixtures. Nothing here calls Cloudflare.
 import assert from 'node:assert/strict';

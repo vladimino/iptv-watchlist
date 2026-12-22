@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-907: Stage B cutover from a RECOVERED base (the retained capture of imported I4 rows) instead of the lost AIR-906 plan and package.
 // Scratch SQLite on the real migration chain. Incomplete later overlap is leftover baseline for G2 catch-up DELETE, not a hasher refusal. No production call, no credential.
 import assert from 'node:assert/strict';

@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-427. Under D1 authority the pipeline status reports the ledger mode and the archive of the published generation only as far as that
 // generation's own R2 document proves them: never a literal `bounded`, never D1's row count as the size of the archive. A real seal on the
 // SQLite stand-in, the Worker's own document framing, a byte-accurate bucket. Nothing here calls Cloudflare or production.

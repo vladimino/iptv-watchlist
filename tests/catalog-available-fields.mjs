@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-937: the D1 Finds catalog read names the fields the route uses, so discovery_admission is not returned as full payload_json.
 // The published path takes shows from the programme. A fat unused field stays in the stored payload and is absent from the projected film.
 import assert from 'node:assert/strict';

@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-721: GET /api/events shows the CURRENT display title of every structured film reference whose identity is proven, and keeps the stored text otherwise.
 // The real Worker route (D1 event_record reader after AIR-797), the real catalog reader and the real canonical display-title resolver (src/canonical-read-model.js)
 // over the real migration chain on the sqlite D1 stand-in. Offline: no production read.

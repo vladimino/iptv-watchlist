@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-374 P4 / ADR 0099, owner decisions 3 and 4 (11 Nov 2026): the marker-gated, fail-closed Film/Person catalog readers (src/canonical-catalog-reader.js, the /api/d1/* gate in
 // src/catalog-d1.js) on the real migration chain over the sqlite3-CLI D1 stand-in. Marker states: legacy (contract below 13), r2, prepared, open, held, unknown (malformed row, missing
 // companion table, failed read). The film-route fallback in the Worker is covered by tests/catalog-film.mjs. Nothing here touches the Worker's R2, Cloudflare or production.

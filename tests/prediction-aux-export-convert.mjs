@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-554 (ADR 0196 handoff): the converter from the verified production R2 snapshot to the importer input, end to end and offline. The snapshot is produced by the REAL exporter against a fake S3 bucket
 // (tests/r2-fake-bucket-lib.mjs), the four families come from the REAL Worker running its legacy R2 path, and the converted tree goes through the importer's report, digest, preflight, sql and verify.
 // No production call, no credential, no Scheduled Task, no model; every directory is a temporary one outside the repository.

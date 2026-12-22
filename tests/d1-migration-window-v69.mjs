@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-794: the v69 window of the same operator (0070 only, the Events history import manifest of ADR 0240 decision 8 H1; numbered package, admission pending the exact owner L3 GO): pinned manifest and reference, read-only status, the exact single-file apply with its Events-only preflight (authority marker r2/0, new-table counts, journal/record samples), the accepted AIR-873 alternate and nothing broader, and every failure classification. No quiet proof and no flag attestation: the file is compatible additive on new tables only. Offline sqlite only.
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';

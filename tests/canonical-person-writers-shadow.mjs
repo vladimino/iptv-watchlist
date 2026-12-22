@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-755 (ADR 0236 card S4, ADR 0242): the identity-first shadow of the standing Person and credit writers (mutatePerson, mutateFilm, mergeFilms).
 // Dormant and offline: scratch sqlite only, no Cloudflare, TMDB, model or production. Before O3 the legacy tables stay authority; the shadow is written in the SAME batch.
 import assert from 'node:assert/strict';

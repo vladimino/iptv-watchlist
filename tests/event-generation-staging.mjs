@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-720 (review P1.4, ADR 0240 decision 7): the exceptional sealed-generation staging of an Event above the inline bound, over the REAL migrations plus the staged
 // migration 0074_event_generation_staging.sql (prepared, not applied), applied here on top of the chain through 0073, offline scratch sqlite. Normal Events keep the inline path (no stage row is ever written).
 import assert from 'node:assert/strict';

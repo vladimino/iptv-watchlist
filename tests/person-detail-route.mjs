@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-982 S4 (ADR 0270 decision 5): the Admin Person DETAIL and paginated FILMOGRAPHY contracts over the S7 canonical Person reader, on the REAL migration chain. NO term index is installed in this world: detail and
 // filmography must work without it (they use person_record, person_redirect and the S7 reader). Offline scratch sqlite only: no provider, no network, no write.
 import assert from 'node:assert/strict';

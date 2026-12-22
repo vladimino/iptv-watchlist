@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-982 S4 review fixes (ADR 0270 decision 3): the index holds a name cut at 120 characters and at most 20 distinct words per name; the reader verifies against the FULL stored name.
 // Also a parity check of the test builder double against the S1 builder (src/domain/person-search-index.js, imported by this TEST only, never by the runtime chain).
 import assert from 'node:assert/strict';

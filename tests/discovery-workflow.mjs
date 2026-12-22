@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-325 / ADR 0083: the Discovery Workflow is the permanent executor; DISCOVERY_EXECUTOR is retired and ignored.
 // Absent mode keeps one explicit chunk. Workflow mode does not run that chunk in the request, renews a spent
 // series without the hourly gate, and fences a second writer. No production binding is read or written.

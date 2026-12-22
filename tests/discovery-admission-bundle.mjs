@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // The generated Worker module binds policyExcludedPresentedFilm from the concatenated script. No test assignment to globalThis.
 // An eligible movie admits with an applied admission receipt. A policy-excluded movie writes nothing.
 import assert from 'node:assert/strict';

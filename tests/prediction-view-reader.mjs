@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-919 (P17c): the scoped view reader against the legacy whole-catalog read as the PARITY ORACLE, on the real migration chain (sqlite D1 stand-in). Local only.
 // The same facts are seeded twice, as the legacy rows (`prediction_pointer`, `prediction_fingerprint`, keyed by the storage id) and as the relational rows (`film_prediction_*`, keyed by `film.id`
 // and reached through `film_external_id`). The scoped read of some keys must equal what `PredictionD1.derivedIndex` returns for those keys.

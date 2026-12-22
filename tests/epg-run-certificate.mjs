@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-539 / ADR 0175 (Accepted): the EPG run completion certificate. The EPG-priority pause lifts only when the published run is certified complete.
 // Local sqlite stand-ins for D1 (each batch one transaction), a memory bucket for R2. Nothing here calls Cloudflare, TMDB or production, and migration
 // 0026 is applied only to throwaway files. Covered: the migration file; an ABSENT column (today's behaviour, byte for byte); the pointer move that

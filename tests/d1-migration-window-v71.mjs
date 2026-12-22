@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-727: the v71 window of the same operator (0072 only, the measured EPG outcome freeze payload carrier of ADR 0244 decision 20; numbered package, admission pending the Controller and the exact owner L3 GO): pinned manifest and reference, read-only status, the exact single-file apply with its outcome-only preflight (payload column/index/trigger presence, the measure gate row, the bounded retained-row sample by rowid and immutable columns), the accepted AIR-873 alternate and nothing broader, online-compatible behaviour (producer inserts and delivery updates around the atomic DDL are not drift) and every failure classification. No quiet proof, no flag attestation and no serving attestation: the file is compatible additive on one existing table. Offline sqlite only.
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';

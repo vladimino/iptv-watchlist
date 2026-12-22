@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-795: the dormant production driver (scripts/events-history-import-production.mjs) over the delivered library, offline. A scratch D1 over the real migrations and the
 // in-memory R2 stand-in; every command goes through the driver's own argument gates and wiring. No production read or write, no credential is read.
 import assert from 'node:assert/strict';

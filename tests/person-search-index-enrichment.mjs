@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-982 S2 (ADR 0270 decision 3): the Person Enrichment name effect rewrites the carrier Person's search unit in its OWN fenced batch. The same real writers and fixtures as tests/person-enrichment-writer.mjs, with the staged
 // migrations/staged/person-search-index.sql applied; the unit is checked row for row against the authority. Offline scratch sqlite only: no network, no model, no production.
 import assert from 'node:assert/strict';

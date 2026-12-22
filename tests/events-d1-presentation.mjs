@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-720 (review of PR 1434, P1.1): the D1 feed keeps the PRESENTATION contract. The REAL Worker `eventPage` serves imported archive Events and new live Events from D1 in the shape the
 // existing presentation and client consume (Watchlist `added`/`removed`, Ratings `details.*`, Started/Unstarted `film`), with the current-title presentation of AIR-721 unchanged, a continuation of
 // an Event beyond CHILD_PAGE (never a product cap), and the REAL client toast/summary code reading the result. Scratch sqlite and an in-memory R2 stand-in only.

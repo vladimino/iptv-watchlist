@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-797 / AIR-720 P1.1a/P1.5: scrolling an OLD two-stream cursor after the Events authority switch, over the REAL app.js (the actual activity renderer and film links), the REAL Worker route function `eventPage`
 // over the real D1 reader, and the existing 400 cursor recovery of loadEvents. A leftover merged `{s,l}` cursor is not a D1 cursor: the route answers 400, the client reloads the first page and scrolls on through the D1
 // cursor until exhaustion; every Event appears exactly once, and a failed recovery keeps the loaded history. No new cursor protocol. Scratch sqlite only. The R2 GET list is retired (ADR 0240 decision 10).

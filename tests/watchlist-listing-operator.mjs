@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-901 (ADR 0246 7.1, G2 seed / G3 catch-up and seal, OFFLINE preparation): the dormant owner-only operator scripts/watchlist-listing-evidence-production.mjs and the legacy
 // inventory freeze scripts/watchlist-listing-inventory.mjs, on scratch SQLite built from the REAL active migration chain (0001 .. the numbered G1 file) with the REAL Watchlist
 // publisher. Nothing here touches production. Proven: read-only status; every refusal before a write (pins, digests, bounds, authority, schema); the seed accounting and its

@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-939 (ADR 0243 decisions 2, 9 and 10): the Ratings bridge reads the shared canonical display title.
 // Real schema, sqlite3-CLI stand-in, no production read or write. A confirmed Letterboxd id or tmdb_<n> shows the same
 // current title displayTitles returns for that survivor, including after an owner change and when a localization

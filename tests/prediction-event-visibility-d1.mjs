@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-786 / ADR 0240 decision 5 + ADR 0194 decisions 6-8: the Predictions outbox visibility adapter (src/prediction-event-visibility-d1.js).
 // AIR-803 keep: owed work is state='pending' (attempts, since, last_attempt_at, settled_at stay), not absence of event_record.
 // Offline: the REAL migrations on scratch sqlite behind the D1 stand-in, the REAL shared publisher (planEventInsert), the REAL Events authority marker, the REAL aux module (admit / settle / fail / compact).

@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-770: the active migration chain and the on-hold queue. Offline scratch sqlite only.
 // The Watchlist handoff, acknowledgement and canonical repair-outcome files (formerly 0058-0060) and the Catalog Enrichment episode file (formerly 0061) are not applied anywhere and are not part of the active chain. They live in
 // migrations/on-hold byte-for-byte, reserve no number, and no runtime probe takes a higher schema_contract.version as proof that any of their objects exists.

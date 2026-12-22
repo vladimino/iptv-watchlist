@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-903. GET /api/catalog/available must not start the Discovery catalog snapshot (identity
 // SEARCH of the page TMDB ids, or an unprojected whole-catalog SELECT) until the
 // Watchlist pin settles. A refused pin skips that scan. Offline sqlite D1 stand-in; no Cloudflare,

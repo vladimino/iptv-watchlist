@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-896: the DORMANT concrete admission provider (src/film-prediction-admission-provider.js) on the real migrated schema (prefix through 0083) and the real P5 planner. L0, reads only.
 // Fixtures that do not depend on an owner schema choice: structural eligibility (trusted claim, lid-only, conflicting, untrusted, redirected, retired, restored), typed unknown eligibility with no policy relation,
 // a policy relation labelled as an ASSUMED owner shape (a fixture table, not a schema), the nullable admission clock (unknown by default; known only through a route discriminator; 0 to 1 attach, late settlement,

@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-588 (P0 RCA): the Worker side of the 23 Nov 2026 Predictions stop, replayed offline on the real Worker over a sqlite D1 stand-in and an in-memory R2. No production call, no Scheduled Task, no model.
 // Production chain (Cloudflare Workers Observability, 20:33-21:58 UTC): a synchronous labelled `batch_start` of 100-114 s; the ChatGPT MCP client re-initialised at +60 s and repeated the start
 // (`start_pending` after the 10 s join bound), read `prediction_batch_manifest` one to three times (`manifest_pending`), then made no further call; or it made no call at all after the start; or (as the

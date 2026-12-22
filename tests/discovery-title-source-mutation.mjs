@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-721: mutation check of the Discovery title proof and its canonical localization source (src/discovery.js movieTitleSource, src/canonical-discovery-admission-producer.js). Each mutant is a copy of src/ with ONE rule removed or inverted;
 // tests/discovery-title-source.mjs, pointed at the copy with DISCOVERY_ADM_SRC, must fail. A surviving mutant is a rule no test depends on; a mutant that does not load is BROKEN. The copies live outside the repository tree.
 import assert from 'node:assert/strict';

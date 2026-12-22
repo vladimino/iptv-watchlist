@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-913: the v89 window of the existing migration operator (0090, empty personal_import_chunk_candidates).
 // Offline scratch sqlite. No production apply. Number 0090 assigned by the Product Owner on 21 Dec 2026. Assignment is not an apply GO.
 // 0089 must already be applied before this window. This delivery does not apply either file.

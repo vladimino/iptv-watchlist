@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-725 (ADR 0244 node D1): the OFFLINE proof of migration 0063 (receipt effect measurement, request-id witness, reversible gate) on the REAL migration chain, on the sqlite3-CLI D1 stand-in.
 // No Worker, R2, D1 or Cloudflare access, no number reserved, nothing applied. It carries the eleven mandatory tests of docs/evidence/catalog-enrichment/film-enrichment-d0-inventory-2026-12-05.md section 4.3
 // (numbers in the comments below), plus: historical rows are preserved, a wrong or repeated predecessor is refused, unknown (NULL) is never zero, scoped exclusions, immutability, and the cost evidence (statements, rows written,

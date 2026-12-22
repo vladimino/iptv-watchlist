@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-753 / AIR-778 (ADR 0236 card S2, ADR 0242 card S2b): the native-first resolver, the reversible merge and split writers and the per-row rejection of a bridge assertion.
 // Offline scratch sqlite only: nothing here calls Cloudflare, TMDB, a model or production.
 import assert from 'node:assert/strict';

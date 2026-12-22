@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-374 M2: mutation check of the offline dry-run harness (scripts/epg-producer-dry-run.mjs), in the pattern of
 // tests/canonical-film-external-ids-producer-mutation.mjs. Each mutant is a copy of the whole src/ tree with ONE safety rule removed or inverted in ONE file; tests/epg-producer-dry-run.mjs, pointed at the copy through DRYRUN_SCRIPT, must FAIL on it.
 // A surviving mutant is a rule no test depends on; a mutant that does not load is BROKEN. The copies live OUTSIDE the repository tree (a temporary directory, removed afterwards).

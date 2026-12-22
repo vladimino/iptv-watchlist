@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-46: optional fingerprint evidence on schema 1. The map is checked only when present,
 // hashed with the content, and left out of the D1 feature index. A fingerprint without it
 // keeps the caller-owned source fields and the previous freshness verdict.

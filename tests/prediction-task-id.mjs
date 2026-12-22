@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // ADR 0195 (AIR-573): the standing Task label `taskId` (task00, task15, task30, task45) as the logical owner of a prediction run, beside runId and epoch. Offline: the real Worker over a sqlite D1
 // stand-in and an in-memory R2, as production runs the prediction domain. No production call, no Scheduled Task, no model.
 import assert from 'node:assert/strict';

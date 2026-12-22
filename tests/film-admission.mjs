@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-369 / ADR 0099 (C3a), ADR 0086/0087: D1-owned canonical Film admission for verified rated-archive Films and the watchlist retention fact.
 // Migration 0015 (a file only), the pure receipt check, the fenced writers, the compare-only report and the merge handling, on the sqlite3-CLI
 // D1 stand-in. No Worker, R2, TMDB, ZIP or production access. To repeat in AIR-371 (producers), AIR-372 (read model), AIR-373 (baseline/parity), AIR-374.

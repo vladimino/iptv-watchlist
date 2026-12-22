@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // Confirmed rated-only rows from a synthetic Letterboxd ZIP (AIR-340). Preview does not fetch.
 // The identity step is one explicit film. Nothing here calls Letterboxd, TMDB or a production bucket.
 import assert from 'node:assert/strict';

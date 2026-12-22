@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-543 / ADR 0179, review of PR 799. The new cron branch against the AUTHORITATIVE catalog: Discovery in D1 mode `d1`, cutover `open`, real sqlite as the D1 stand-in,
 // the actual Worker entry (`worker.scheduled` with the exact cron). Proves positive guarded D1 hydration with no R2 catalog object read or written, a zero-due week
 // that takes no lease and asks nobody even while Discovery is busy, a busy lease and an EPG-priority pause that defer and resume, and idempotent recovery from an uncertain D1 write.

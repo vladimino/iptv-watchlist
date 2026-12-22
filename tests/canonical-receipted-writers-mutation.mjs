@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-374 P3-0a: mutation check of the receipt mark of the fenced canonical writers, in the pattern of tests/canonical-film-writers-mutation.mjs. Each mutant is a copy of the whole src/ directory with ONE
 // rule removed or inverted in ONE file; tests/canonical-receipted-writers.mjs, pointed at the copy through RECEIPTED_SRC, must FAIL on it. A surviving mutant is a rule no test depends on; a mutant
 // that does not load is BROKEN. The copies live OUTSIDE the repository tree (a temporary directory, removed afterwards), so one can never be committed. Four at a time, one shared template database.

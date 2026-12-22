@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-370 / ADR 0099 decision 7: the owner-only, append-only TMDB retirement decision history. Migration 0016 (a file only), the pure checks and
 // the prepare-only R2 loader, the fenced decision writer, held cases, replay and the explicit inverse, on the sqlite3-CLI D1 stand-in. No Worker,
 // R2, TMDB or production access; the historical four Films come from the committed constants, never from R2. Repeat in AIR-371 (producers apply

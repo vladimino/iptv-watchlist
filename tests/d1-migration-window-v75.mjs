@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-943: the v75 window of the existing migration operator (0076 only). Offline scratch sqlite. No production apply.
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';

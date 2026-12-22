@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-535: how fast does the batched replay restore a new generation's assigned rows once a chunk is admitted?
 // Local sqlite stand-ins and a MODELLED clock (round trips x a stated latency). Nothing here is production wall time, and nothing here
 // calls Cloudflare, TMDB or production D1. Only counts and ratios are asserted, never milliseconds.

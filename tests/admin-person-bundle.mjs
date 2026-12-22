@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-982 S4: the Admin Person routes through the BUILT Worker bundle (dist/server/index.js), not the ES modules. The scoped bundle can lose a name an ES-module test still sees (a missing preamble binding is a
 // ReferenceError only in the Worker), so this runs the real dispatch with the Person world as D1 and checks the typed answers, zero writes and zero snapshot/R2/provider traffic. Offline only.
 import assert from 'node:assert/strict';

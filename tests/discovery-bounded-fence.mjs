@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-444: the segment writes of a bounded archive commit take the full fence every few writes or every few seconds instead of before each one.
 // On 11 Nov 2026 each full fence cost about 4 s in production, so the 64 serial fences were 273 s of a 348 s `seal_stage`. A segment is a create-only
 // object that nothing reads until the archive pointer moves; the pointer moves only after a full fence and a compare-and-swap, which stay. Every

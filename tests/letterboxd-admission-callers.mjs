@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-602 (card A1) / ADR 0207 decision 4b and 7 (Accepted): the Diary and Watchlist check (`LetterboxdDiaryIdentity.resolve`, the one function both callers go through) over the GENERATED Worker bundle's canonical
 // scope chain (the real writers, receipts, operation-key protocol, evidence ledger and the d1 coordinator), the REAL Ratings D1 store and a sqlite D1 stand-in with the real migrations. No network, no production.
 // Covered: at `r2` the delivered legacy path is unchanged (R2 receipt, no evidence row, no keyed receipt); at `d1` a verified id is admitted by the coordinator with NO R2 write (one key `admission:lid:<lid>`, keep-first,

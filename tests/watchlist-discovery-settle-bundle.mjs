@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-697 / ADR 0232: settlement in the BUILT Worker. The scope binds the receipt module, and the real guarded slot assignment (not a stub) writes the showing the Watchlist film is owed.
 import {holdNames,holdRead} from './on-hold-chain.mjs';
 import assert from 'node:assert/strict';

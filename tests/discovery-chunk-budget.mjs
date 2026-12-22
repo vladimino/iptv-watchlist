@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // D1 paged discovery chunk: lease heartbeat, bounded wall budget, concurrent ledger read and timings.
 // Local sqlite stand-ins only. Nothing here calls Cloudflare, TMDB or production D1.
 import assert from 'node:assert/strict';

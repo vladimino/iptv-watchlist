@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-754 (ADR 0236 card S3, ADR 0242): the offline proof of the historical reconciliation and the baseline/causal-delta plan.
 // Part 1 is pure (the single resolver, realistic persisted shapes). Part 2 runs the REAL dormant writers (mergePersons, splitPerson) on a scratch sqlite with the 0058 schema and proves
 // losslessness, interruption/replay, the delta and the validation query. Nothing here calls Cloudflare, TMDB, a model or production.

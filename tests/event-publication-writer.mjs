@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-716: shared new-mode publication. Flag off admits nothing. A pub:2 payload is create-only at events/pub/<id>.json and visible only after the index row is read back.
 import assert from 'node:assert/strict';
 import * as Publication from '../src/event-publication.js';

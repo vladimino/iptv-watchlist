@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-408: the persistent sqlite3 behind the test stand-ins must behave like the one-process-per-call it replaced: same results, same failures, no state
 // that survives a call, a replaced file is a new database. These cases are the contract; the suite's speed rests on them.
 import assert from 'node:assert/strict';

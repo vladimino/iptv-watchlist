@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // ADR 0103 (AIR-383), stage A: the exclusive projector window. Local sqlite stand-ins for D1 (the sqlite3 CLI, each batch one
 // transaction) and a memory bucket for R2. Nothing here calls Cloudflare, TMDB or production. Covered: the migration file, the
 // window protocol (request, grant, release) as atomic statements, Discovery admission closing, the three lease-free generation

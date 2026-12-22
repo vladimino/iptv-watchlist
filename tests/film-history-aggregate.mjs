@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-650 / ADR 0216 (Accepted), delivery graph step 6, decision 6a: the dormant multi-alias history reader and its cursor contract. ADR 0216 synthetic
 // test 26 (complete multi-alias history across pages; cursor invalidation with alias_set_changed, coverage_changed, identity_moved or source_changed;
 // Started and recovery keep their writer authorization), the regressions of the independent review at 951f896 (fact attribution from the shared G1

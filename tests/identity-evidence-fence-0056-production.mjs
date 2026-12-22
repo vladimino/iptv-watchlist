@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-703: the one-purpose production operator of migration 0056 (scripts/identity-evidence-fence-0056-production.mjs). Offline only: the REAL migration chain to schema 55 on a sqlite D1 stand-in, a mocked D1 REST
 // fetch over a sqlite file for the production composition (strict adapter, ONE rendered atomic batch, zero retries, response loss). No production database, no network, no credential.
 // The scratch D1 proof applied the whole file through the REST `query` endpoint; THIS test proves the splitter and the transport: the batch carries exactly the 14 statements of the unchanged file.

@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-596 / ADR 0210: a scheduled but useless executor. Tasks keep starting prediction runs every 15 minutes, each run takes a 12-minute lease and is abandoned
 // without a single commit, and there is still eligible work. The Footer (the real Worker route /api/enrichment/footer/status) and the hourly Cloudflare Monitor
 // (Monitor.run with its real policy and outbox) share one verdict: «no confirmed progress» from the last durable productive commit, even while a run holds the

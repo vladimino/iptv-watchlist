@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-763 (ADR 0236 card V1), part 3: the grounding diagnostics and the scoped filmography diagnostic. Split from canonical-person-v1-parity.mjs so each file stays well inside the per-file time limit; the reconciled-world preamble is identical.
 // Offline only: a reconciled scratch sqlite built with the real O2 operator (seed + run, saving the baseline/facts state), then
 // the V1 runner over the real S7 reader and the pure S8 harness. Nothing here calls Cloudflare or production.

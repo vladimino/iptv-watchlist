@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-814: the due-head livelock. A verified empty credits set must settle the due row, and a closed
 // Letterboxd agreement gate must not leave credits immediately runnable. Real migrated schema, injected
 // fetches, synthetic ids only. Selection order and the catch-up cursor are out of scope.

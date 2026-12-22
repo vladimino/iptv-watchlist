@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-927 (owner decision 2026-12-11 on the card; narrows ADR 0211 decision 5 as amended by ADR 0233 and ADR 0247): the technical per-tick Catalog Enrichment event is RETIRED on the LEGACY (R2) route.
 // A terminal tick is internal diagnostics only: nothing publishes it, nothing retries it, an undelivered or never-covered tick is not owed, and the tick rows are never rewritten or deleted.
 // Offline: the REAL migrations on scratch sqlite, the REAL reconcile (the safety net that used to deliver owed ticks) and a fake R2 that records every put. Synthetic ids; nothing leaves the process.

@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-605: the Catalog Enrichment stream of the Monitor (ADR 0211 decision 5 as amended by ADR 0219): the bounded read-only D1 fact reader (src/catalog-enrichment-store.js `readMonitorFacts`) and the pure judgement
 // (src/domain/monitor-policy.js `evaluateCatalogEnrichment`, included by `evaluateAll`). Covered: a dormant or absent producer is neutral and a pause is `delayed`; parked and handover runs are healthy while a run whose record
 // AND lease are stale is abandoned; due work that is not progressing; a transport streak per source; owner-required and stuck repair diagnostics with source-specific counts; the reader writes nothing.

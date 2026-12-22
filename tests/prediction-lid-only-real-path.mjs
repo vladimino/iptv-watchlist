@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-673 / ADR 0217 (Accepted) decision 9, choice M1, test 15, on the REAL Worker code (the prediction runner over the sqlite D1 stand-in with the real migrations and an in-memory R2): the queue rebuild, the manifest
 // build and the per-film `submit` guard all honor ONE cohort rule on the resolved Film. No model is invoked; nothing here scores. DORMANT: the module is loaded into the Worker context by the test, as the bundle does.
 import assert from 'node:assert/strict';

@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-602 / ADR 0222: the dormant offline import / parity / rollback mechanism of the Letterboxd import coordination documents (`src/letterboxd-admission-documents-import.js`), on the real migrations (a sqlite D1
 // stand-in), the real Ratings store and the real marker module. No network, no production copy, no Task.
 // Covered: the inventory is bounded and read-only and ignores the registry projection and the ZIP/HTML evidence; the plan is pure, deterministic and BLOCKS on an unparseable, oversized or unknown document and on a

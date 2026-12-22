@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-621 / ADR 0215 (Accepted), card E3a: family (a), the 714 legacy rated admissions, mapped for the manifest-bound import path (src/identity-evidence-family-a.js), on the sqlite3-CLI D1
 // stand-in. No Worker, R2, network or production access; every object below is synthetic and shaped like the real writers' output (src/letterboxd-facts.js, src/letterboxd-rated-candidates.js).
 // Covered (ADR 0213 decision 6, ADR 0215 decision 7): the three entry classes and their exact mapping (an inferred pair is `restricts` and never `asserts`, a Diary page check has route `unknown`

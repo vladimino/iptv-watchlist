@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-605: the storage side of the Catalog Enrichment Producer (src/catalog-enrichment-store.js): control, lease, emit, runnable signals and the GUARDED consumption of ADR 0219 decision 2, on the real migrated schema
 // through the sqlite3-CLI D1 stand-in. Synthetic ids only; nothing is applied anywhere.
 import assert from 'node:assert/strict';

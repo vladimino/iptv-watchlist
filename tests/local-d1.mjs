@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-576: the local D1 of `npm run dev` (scripts/local-d1.mjs) on the real migration chain over the sqlite3-CLI D1 stand-in. The real Miniflare D1 and R2 of a booted
 // dev server are covered end to end by tests/local-dev-smoke.mjs; this file covers the statement splitter against sqlite3's own reading of every migration, the
 // guarded marker transitions, the synthetic rows, the readiness check that decides whether a store is reused, and the operator input of a snapshot store.

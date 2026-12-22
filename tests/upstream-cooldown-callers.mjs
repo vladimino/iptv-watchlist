@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-604 (UC1 acceptance): the callers of the shared upstream cooldown, through the real Worker sources loaded as the bundle loads them (one vm scope). Offline: a sqlite D1
 // stand-in, a scripted fetch, no network, no production. Per caller: a signal writes the scope's cooldown; an enforced cooldown sends NO request and maps to the caller's own
 // non-charging not-now path; `off`, an absent schema and a missing module change nothing; a cooldown of one scope never blocks another; GET reads write nothing.

@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-921 (ADR 0245 P17e): whole-endpoint profiles of the built Worker on BOTH Predictions routes (the bundle as built = legacy, and the same bundle with the test seam answering `film_id`),
 // over the production-shaped fixtures of scripts/footer-memory-profile.mjs (synthetic only; no production read). D1 invocations count as D1's per-invocation limit does (a batch = one).
 //  1. GET /api/enrichment/footer/status at ~11,000 and ~21,000 candidates (9,300 and 18,800 Discovery rows), cold and warm: statements, invocations, rows, bytes, wall, CPU, sampled and live heap.

@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-764 G8: the read-only equivalence of a STORED v1 credits basis (a legacy `role:recordId|...` signature) against the CURRENT canonical effective credits, on the real schema and with the real Person writers.
 // Proven here: unchanged, name-only edit, duplicate record of one human in a role, a holder in both roles, merge and split (real mergePersons/splitPerson), true add/remove/reorder, missing or unparseable
 // historical witness, an unresolved redirect, mode and membership races, rollback, and that the raw legacy signature is never compared with the canonical holder signature as a string. Offline: scratch sqlite only.

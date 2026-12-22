@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // ADR 0132: the prediction contract is closed. An undeclared key is rejected with unknown_field (sanitised path, value never echoed) and never reaches a stored version.
 // Synthetic data only; the real Worker validators and the real v2 submit path on the sqlite/R2 stand-in.
 import assert from 'node:assert/strict';

@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-602 / ADR 0222: the owner archive apply's candidates chunk result and its chunk reads at marker `d1`. The two functions under test (`lbaObject`, `lbaCommitCandidates`, with their small helpers) are taken
 // from src/admin/letterboxd-archive-apply.js as text and run in a vm over the REAL adapter, the REAL Ratings store and a sqlite D1 stand-in; the registration of the candidates is a recording stub.
 // Covered: at `d1` the write-once result is a D1 document (no R2 put), a second commit of the same plan is a replay, another plan is `chunk_conflict`, a read answers from D1, a closed or unreadable marker is

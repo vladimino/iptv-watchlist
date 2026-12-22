@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-374 H1: the D1 limit on LIKE and GLOB patterns (migrations/0021_d1_glob_pattern_limit.sql), OFFLINE. sqlite3-CLI D1 stand-in only: no Worker, R2, D1 or Cloudflare access; nothing
 // here applies anything to production. D1 refuses to EVALUATE a LIKE or GLOB pattern longer than 50 bytes (error 7500, observed on production on 13 Nov 2026: the H1 load was refused at the first INSERT
 // into film_rated_admission), while the plain sqlite3 CLI has no such limit, so the stand-in cannot fail on its own. This file therefore (1) scans every migration for a pattern over the limit, with the

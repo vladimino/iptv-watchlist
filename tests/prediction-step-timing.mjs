@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-438. Since ADR 0167 the timed steps are batch runner v2 `batch_start`, `batch_submit` and `batch_hold`; each logs one sanitized `prediction_step_timing` line that splits their wall time by what they touched. The
 // instrumentation is inert: the same scripted run with it, without it, and with a logger that throws leaves the same answers and the same
 // stored records. Calls in parallel are not summed as sequential, the line holds no id, key, statement or body, and a failure of any timing

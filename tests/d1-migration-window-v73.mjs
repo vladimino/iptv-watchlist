@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-720: the v73 window of the same operator (0074 only, the exceptional sealed-generation Event staging of ADR 0240 decision 7; prepared package, no apply): pinned manifest and reference, read-only
 // status, the one exact apply with readback, and the refusals (wrong predecessor, partial schema, moved authority, stale preflight, lost reply). Offline scratch sqlite only.
 import assert from 'node:assert/strict';

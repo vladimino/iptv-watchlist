@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-374 P3a `film_external_ids` (ADR 0133): mutation check of the dormant Film external-id unit (src/canonical-film-external-ids-producer.js), its operation kind and the two `mutateFilm` options it relies on, in the pattern of
 // tests/canonical-person-mutation-producer-mutation.mjs. Each mutant is a copy of the whole src/ tree with ONE safety rule removed or inverted in ONE file; tests/canonical-film-external-ids-producer.mjs, pointed at the copy through FILM_EXT_SRC, must FAIL on it.
 // A surviving mutant is a rule no test depends on; a mutant that does not load is BROKEN. The copies live OUTSIDE the repository tree (a temporary directory, removed afterwards).

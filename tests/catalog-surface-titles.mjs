@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-937 (ADR 0243 §2, §9, §10): the dark current-title read for programme, Watchlist and Finds.
 // Real migration chain, real displayTitles and the real detail verdict. No route calls the reader, so nothing here touches production.
 import assert from 'node:assert/strict';

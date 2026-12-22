@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-935 (ADR 0243 S7), review P1.2 and P1.3: the Main consumer against the REAL contract. The search pages come from the real
 // `filmSearchResponse` over a real-schema D1 stand-in (full migration chain, derived term index written by the real row builder) and the detail
 // answers from the real `filmDetailVerdict`; nothing in a body is invented by this test. The bodies are then fed to the shipped

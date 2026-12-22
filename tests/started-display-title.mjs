@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // The Started title is the shared canonical display title of the confirmed film.id (ADR 0243 decisions 2 and 9).
 // Real migration chain, sqlite D1 stand-in, the real catalogStartedFilm and the real displayTitles. No production read or write.
 import assert from 'node:assert/strict';

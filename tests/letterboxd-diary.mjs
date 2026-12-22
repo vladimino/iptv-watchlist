@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-51 / ADR 0049: the Letterboxd Diary viewing history. Synthetic pages in the structure the production Worker parsed
 // on 29 Oct 2026 (diary-entry-row, poster lid, film and date links, rated-N); no real HTML or private history.
 import fs from 'node:fs';

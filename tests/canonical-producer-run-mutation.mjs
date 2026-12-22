@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-374 S4-1 (ADR 0128): mutation check of the pure producer-run module (src/canonical-producer-run.js). Each mutant removes or inverts ONE safety rule in a copy of that one file; tests/canonical-producer-run.mjs, pointed at the copy through
 // RUN_SRC, must FAIL on it. A surviving mutant is a rule no test depends on; a mutant that does not load is BROKEN. The copy lives OUTSIDE the repository tree: a temporary directory holding the mutated file and symlinks to every other file of
 // src/, so the receipt helpers it imports are the real ones. The module is pure and small, so the whole check stays in the seconds.

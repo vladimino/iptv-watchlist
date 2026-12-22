@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-720: the parity-only read guard of the Events history import operator, offline. Fault injection is separate for the R2 and the D1 transport, through the REAL production wiring
 // (runEventsHistoryImportProduction over a fake fetch): a scratch D1 over the real migrations answers the D1 REST requests and an in-memory R2 answers the S3 GETs. No provider, no credential.
 import assert from 'node:assert/strict';

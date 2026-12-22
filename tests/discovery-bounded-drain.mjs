@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-429: the departure budget of a bounded ledger. A `frozen` ledger piles up observations that left the scan on earlier days (the
 // backlog). The first bounded commit used to archive all of them in one request. Now a bounded commit archives the observations that left
 // the scan since the previous generation at once (the daily flow) and at most `ledgerDrainCap()` of the backlog, in key order; the rest stay

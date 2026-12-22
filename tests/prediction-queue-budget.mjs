@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-417. The prediction queue document is stored plain while it fits PREDICTION_QUEUE_CHARS and in the `dict1` encoding when it does not.
 // Real D1 stand-in (SQLite), real fenced batches. Synthetic film ids only; the shapes are those of buildPredictionQueue.
 import assert from 'node:assert/strict';

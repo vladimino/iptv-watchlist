@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-814: the claim re-derivation of the canonical Person writers (src/canonical-person-key.js `claimsOfList`, ADR 0249) must look the keys of a unit up through the primary key of
 // `person_key_claim`, never read the whole table. D1 refuses a batch that consumes too many resources in a 10 second window (`D1_ERROR: D1 DB is overloaded`, AIR-814 RCA), and the
 // DELETE of that pair used to be planned as a full `SCAN person_key_claim` with a correlated EXISTS (a production EXPLAIN QUERY PLAN showed it; ~10^5 rows, one statement per credits unit).

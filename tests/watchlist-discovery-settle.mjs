@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-697 / ADR 0232: the owner settles due receipts from trusted identity, stored metadata and the guarded slot assignment; unknown stays pending and absence needs proven coverage.
 import {holdNames,holdRead} from './on-hold-chain.mjs';
 import {spawnSync} from 'node:child_process';

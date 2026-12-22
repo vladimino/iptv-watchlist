@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-609 (UC2) and AIR-610 (UC3): the narrow production operator of the upstream cooldown mode (scripts/upstream-cooldown-mode-production.mjs) and the offline evidence aggregator
 // (scripts/upstream-cooldown-evidence-report.mjs). Offline only: a sqlite D1 stand-in over the real migration chain, no production database, no network.
 import assert from 'node:assert/strict';

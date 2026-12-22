@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-419. Diary fact for lid 1Vuo / TMDB 10750 must appear as «Моя оценка» on the main watchlist card
 // next to an independent prediction when that overlay is present. Offline: D1 ratings_view, overlay,
 // GET /api/enrichment/view (AIR-903 remaining path: overlay IN is Finds page UNION current lids;

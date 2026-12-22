@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-374 P3-0b (ADR 0123): the producer-side receipt ADAPTER for the operation kind `film_facts`, dormant, on the sqlite3-CLI D1 stand-in. No Worker, R2, D1 or Cloudflare access. Covered: the route gate (one marker read at
 // prepared, nothing else), the digest and the stable request id (event, target and content; never the content alone), the pre-plan that skips a no-op BEFORE a receipt exists, the atomic write (2 batches: the pending insert and the
 // writer's own), the E5 race (identical content landing between pre-plan and writer: `unknown`, readback, reconcile, never a second marking batch), a stale revision (proceed / superseded by re-validation), the origin filter of

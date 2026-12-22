@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-651: memory and work of the dormant adapters, and event parity with the legacy history builders.
 // No route is switched. The fixtures are the stored document shapes (prediction pointer, ratings document, Diary, legacy log).
 import assert from 'node:assert/strict';

@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-720 S-started operator slice: the guarded hold/release of Started writes at d1 with an exact readback (src/started-window-d1.js) and its wiring in the switch operator. Real migrations on scratch sqlite behind the D1
 // stand-in; no production binding. It also states what is NOT proven: a lost reply leaves authorship unproven because the row has no window identity.
 import assert from 'node:assert/strict';

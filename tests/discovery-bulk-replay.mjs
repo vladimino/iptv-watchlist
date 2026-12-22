@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-523: the batched replay of the assigned rows of a NEW programme generation (ADR 0142 decision 5).
 // Local sqlite stand-ins only. Nothing here calls Cloudflare, TMDB or production D1.
 import assert from 'node:assert/strict';

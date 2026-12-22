@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-817 (ADR 0244 D8b): the dormant SELECT-only paced production reader of the credits-parity census
 // (scripts/catalog-credits-census-production.mjs). Offline only: a D1 REST stub over a scratch sqlite database
 // built from the real migration chain; no network, no credential value, no production access.

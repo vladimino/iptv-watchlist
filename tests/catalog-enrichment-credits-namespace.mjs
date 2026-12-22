@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-817 occupancy resolution (ADR 0269 Decision 4): mixed-namespace extras no longer freeze C1 writes. Source choice uses applicable anchors and any published C1 expected set; extras of the other namespace stay.
 // The adjacent AIR-814 case (one namespace whose source is not applicable) still settles locally as not_applicable. Real migrated schema, injected fetches, synthetic ids only.
 import assert from 'node:assert/strict';

@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-374 S4-3 (ADR 0128): the DORMANT store layer of the durable EPG producer pass (src/canonical-producer-store.js) on the sqlite3-CLI D1 stand-in with the real migration chain (the tables, CHECKs and triggers of 0020). No Worker, R2, D1
 // or Cloudflare access. Covered: dormancy below `open` (one marker read, nothing written), create / resume / replay by compare-and-set, parallel planners converging on one row, the slice commit as ONE batch (cursor, results, counts), a lost
 // compare-and-set and a refused row leaving nothing partial, strikes touching only their columns, the pass-complete commit as the only writer of `applied_generation`, a systemic stop touching no strike, the dictionary version line (reuse, A-B-A

@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-548 (ADR 0180): a real batch v2 `batch_start` turned away by a live runner lease leaves exactly one neutral `batch_v2_skipped` Event, on both refusal paths
 // (the early lease check and the lease acquire). Covered: one Event per distinct request, a replayed request id is one journal item with the same time, a different
 // request id is another Event, 409 / dry run / lease statuses other than `already_running` write none, the answer and the stored runner are untouched, a journal outage

@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-374 E6: mutation check of the offline measurement kit scripts/film-person-e6-measure.mjs, in the pattern of tests/canonical-producer-adapters-mutation.mjs. Each mutant is a copy of the script with ONE rule removed or inverted;
 // tests/film-person-e6-measure.mjs, pointed at the copy through E6_SCRIPT, must FAIL on it. A surviving mutant is a rule no test depends on; a mutant that does not load is BROKEN. The copies live OUTSIDE the repository tree
 // (a temporary directory, removed afterwards), so one can never be committed. Four at a time.

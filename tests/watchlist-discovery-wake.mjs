@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // ADR 0232: the re-arm helper admits one captured handoff. No cron, Sync or reconcile calls it.
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';

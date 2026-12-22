@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-693: migration 0053, verified other-language tags in the per-field provenance (ADR 0214 decisions 2 and 9; ADR 0224 P1-A). Offline only: scratch sqlite databases built from the real chain; nothing is applied anywhere. Synthetic ids only.
 //  - the chain 52 -> 53, its refusals (a wrong predecessor, a second apply, a database that is not the 0049 shape) and that a refusal changes nothing;
 //  - a POPULATED version 52 database keeps every row (field rows, history with its ids, command, control) and every trigger with its 0049 text, index and table option; no temporary object stays;

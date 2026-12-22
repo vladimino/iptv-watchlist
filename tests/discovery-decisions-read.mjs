@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // AIR-386: the D1 Discovery decisions document at and above 20000 rows. Local sqlite stand-ins only: no Cloudflare, no TMDB, no production D1.
 import assert from 'node:assert/strict';
 import {spawnSync} from 'node:child_process';

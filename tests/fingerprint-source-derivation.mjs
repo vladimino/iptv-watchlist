@@ -1,4 +1,3 @@
-import './tmp-scope.mjs'; // AIR-995: first import, see tests/tmp-scope.mjs
 // ADR 0129: the Worker derives fingerprint.sourceBasis and fingerprint.sourceRefs from a valid evidence map when the caller omitted BOTH, and never rewrites a value the caller supplied.
 // The derivation is checked against an independent reference written from the documented rule (walk order, first-seen unique, cap 8, one basis or mixed), over fixed cases (the C3 failure
 // of AIR-450 among them) and a seeded random sweep, against the real validator of the Worker (no model, no network, no production).
