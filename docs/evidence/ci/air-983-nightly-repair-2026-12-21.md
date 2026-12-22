@@ -29,3 +29,22 @@
 After the test repair, the footer runtime fix and AIR-994 landed, the manual nightly [50919941082](https://github.com/vladimino/iptv-watchlist/actions/runs/50919941082) on `main` `b8347f83` was green except exactly one file: rehearsal and mutation green, performance failed 1 of 40, `catalog-available-retention.mjs`; `prediction-p17e-profile.mjs` passed.
 
 Owner decision (21 Dec 2026): exclude `tests/catalog-available-retention.mjs` from the nightly with the reason recorded; do not fix, delete or weaken it. Mechanism: an optional `parked` field on its non-functional entry in `scripts/test-classification.mjs` (reason, owner attribution, return condition **AIR-948 resumed or an owner decision**); `selectSuite` skips a parked entry, so no suite runs it, while the file stays in the registry. `tests/test-classification.mjs` pins the parked list to exactly this file, requires the reason and return condition, and checks that no suite plans it, so it cannot drift silently or reappear unnoticed. The performance group now plans 39 files. No threshold, assertion or workflow changed; core suite composition unchanged. The failure itself is unchanged (`released marks the composed maps`, line 33, a stale instrumentation seam, AIR-948). Until the return condition holds the nightly no longer covers this file's WeakRef lifetime check.
+
+## `prediction-p17e-profile.mjs` runs at the 300 s limit (addendum, 22 Dec 2026)
+
+**Observed (CI logs).** The file passed in 288.2 s in nightly [50919941082](https://github.com/vladimino/iptv-watchlist/actions/runs/50919941082) (`b8347f83`) and was killed at 300.1 s (`timed out after 300000ms`) in [50926082859](https://github.com/vladimino/iptv-watchlist/actions/runs/50926082859) (`2a2cfa43`), the last failure of that run. The next slowest files took the same time in both runs (about 38 s for `availability-source-refs.mjs`, 34 to 35 s for the next ones), so the runner was not visibly slower; the file simply sits at the limit. Before the footer fixes it failed early (assertion, 503) and never showed its true duration. **Inferred:** the 12 s difference between the two runs is run-to-run variance, not a code change (the two commits between them did not touch the footer path); CI logs carry no per-phase timing.
+
+**Measured locally** (one container, `IPTV_TEST_SUITE=non-functional`, the file's own child processes timed by a throwaway wrapper, total 475 s in the timed run; three plain runs 455 s, 452 s and 488 s, the last one while other tests ran on the same machine, all passing under the 600 s limit). Per phase:
+
+| Phase | Seconds |
+| --- | --- |
+| bundle build (`build.mjs`) | 0.6 |
+| fixture build 9,300 / 18,800 / 21,000 rows (each with about 4,000 real P2 writer commits) | 24 / 27 / 29 |
+| footer, 9,300 rows: legacy cold 2.9, warm 5.3, live-heap (GC per statement) 11.8; film_id cold 5.5, warm 10.6, live 64.9 | 101 |
+| footer, 18,800 rows: legacy 5.7 / 11.1 / 23.7; film_id 7.1 / 13.4 / 112.6 | 174 |
+| footer, 21,000 rows (both routes) | 5 |
+| health, Limbo, identity-work and the pair at 70 MB (both routes) | about 114 |
+
+**What was checked for waste.** The migration chain replays in under 1 s per fixture (not worth the AIR-987 template); the bundle is built once by the file (AIR-989's shared bundle does not apply: it is a different build of the profile seam); the three fixtures differ in size and cannot be shared without shrinking a scale; the two film_id live-heap runs are about 40% of the file and are the measurement the 128 MB heap assertion needs; the legacy live runs (35 s) are recorded in the report but not asserted, they were left in place because dropping them would remove reported data and was not required once the limit holds. No repeated fixture, bundle or migration work was found, so no code change reduces the duration without dropping a measurement or a scale.
+
+**Change.** A per-file nightly limit, not a global one: an optional `timeoutMs` and `timeoutNote` on the file's entry in `scripts/test-classification.mjs` (600,000 ms, about twice the CI duration and above the local 455 s), applied by `scripts/run-tests.mjs` only to the non-functional run (the core run of this split file keeps 300 s) and overridden by an explicit `--timeout-ms`. `tests/test-classification.mjs` pins the list of limited files, bounds the value (above 300 s, at most 900 s) and requires the measurement note. No assertion, scale or other file's limit changed.
