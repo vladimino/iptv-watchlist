@@ -1,4 +1,5 @@
 import fs from 'node:fs';import vm from 'node:vm';import assert from 'node:assert/strict';import {webcrypto} from 'node:crypto';
+import {sectionsOf} from './support/film-page-sections-fixture.mjs';
 import {scoped} from '../scripts/bundle-scope.mjs';
 
 // Film page timeline: the UI reads GET /api/enrichment/history on demand and renders predictions, rating observations and
@@ -24,7 +25,7 @@ const requests=[];let scripted=null;
 const ui=vm.createContext({Date,Intl,Set,Map,URL,URLSearchParams,JSON,Promise,
  window:{scrollY:0,scrollTo(){},location:{href:'https://iptv.example/film/dia'},history:{state:null,pushState(){},replaceState(){},back(){}}},
  document:{documentElement:{classList:{toggle(){},add(){},remove(){}}},querySelector:query,querySelectorAll(){return [];},addEventListener(){}},
- async fetch(url){requests.push(String(url));const text=String(url);if(text.includes('/api/catalog/film-id/')){const segment=decodeURIComponent(text.split('/film-id/')[1]||'');return {ok:true,status:200,json:async()=>({contract:'film-detail/1',verdict:'found',filmId:'film:'+segment,requested:{scheme:'letterboxd_lid',value:segment},display:{state:'resolved',title:{value:''}},claims:[{scheme:'letterboxd',value:segment}]})};}if(scripted)return scripted(text);return server.worker.fetch(new Request('https://iptv.example'+url),env,{waitUntil(){throw new Error('no background work');}});}});
+ async fetch(url){requests.push(String(url));const text=String(url);if(text.includes('/api/catalog/film-id/')){const segment=decodeURIComponent((text.split('/film-id/')[1]||'').split('?')[0]);return {ok:true,status:200,json:async()=>({contract:'film-detail/1',verdict:'found',filmId:'film:'+segment,requested:{scheme:'letterboxd_lid',value:segment},display:{state:'resolved',title:{value:''}},claims:[{scheme:'letterboxd',value:segment}],sections:sectionsOf({shows:[]},vm.runInContext('enrichment',ui).films?.[segment]||{})})};}if(scripted)return scripted(text);return server.worker.fetch(new Request('https://iptv.example'+url),env,{waitUntil(){throw new Error('no background work');}});}});
 vm.runInContext(scoped('src/domain/film-search.js','FilmSearch')+'\n'+fs.readFileSync('public/return-home.js','utf8')+fs.readFileSync('public/app.js','utf8').replace(/init\(\);\s*$/,''),ui);
 const run=code=>vm.runInContext(code,ui);
 const html=()=>query('#film-screen-history').innerHTML;
@@ -57,13 +58,13 @@ run(`films=filmsSeed;enrichment={films:{dia:{actualRating:4.5,prediction:{predic
 
 // The page renders without the history: a button, no request.
 run(`filmScreen='dia';renderFilmShell()`);
-assert.deepEqual(requests,['/api/catalog/film-id/dia'],'rendering the film page reads the typed verdict and not the history');
+assert.deepEqual(requests,['/api/catalog/film-id/dia?sections=watchlist,availability,personal,predictions'],'rendering the film page reads the typed verdict and not the history');
 await tick();await tick();
 assert.match(html(),/data-history-action="open"/);assert.match(query('#film-screen-score').innerHTML,/4\.5/);
 
 // Prediction → Diary viewing → rating observation in one chronology, in the API's order.
 await run(`filmHistoryAction('open')`);
-assert.deepEqual(requests,['/api/catalog/film-id/dia','/api/enrichment/history?filmId=dia&limit=100']);
+assert.deepEqual(requests,['/api/catalog/film-id/dia?sections=watchlist,availability,personal,predictions','/api/enrichment/history?filmId=dia&limit=100']);
 order('Прогноз 3.0','5 сент. 2026','Просмотр','Оценка 4.0 впервые замечена','Прогноз 4.0','20 сент. 2026','2 просмотра за день','Оценка 4.0 → 4.5','25 сент. 2026','Просмотр','возможно, больше');
 {
  const page=html(),plain=text();
@@ -189,7 +190,7 @@ assert.match(text(),/Событий в истории нет/);assert.match(text
   {filmId:'other',before:null,after:1,observedAt:t(5),source:'letterboxd_public_films'}]);
  run(`films.push({id:'leg',title:'Легаси',genres:[],directors:[],actors:[],shows:[]})`);
  requests.length=0;await open('leg');
- assert.deepEqual(requests,['/api/catalog/film-id/leg','/api/enrichment/history?filmId=leg&limit=100']);
+ assert.deepEqual(requests,['/api/catalog/film-id/leg?sections=watchlist,availability,personal,predictions','/api/enrichment/history?filmId=leg&limit=100']);
  order('Зафиксирована оценка 4.0 (ранее данных не было)','Повторно зафиксирована оценка 4.0','Оценка 4.0 → 4.5','При проверке оценка не обнаружена (ранее 4.5)','При проверке оценка не зафиксирована');
  const plain=text(),page=html();
  assert.equal((page.match(/<li class="history-event history-legacy_rating/g)||[]).length,5,'every legacy entry of the film stays an event, never another film');
