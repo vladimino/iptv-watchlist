@@ -1,6 +1,7 @@
 // AIR-754 (ADR 0236 card S3, ADR 0242): the offline proof of the historical reconciliation and the baseline/causal-delta plan.
 // Part 1 is pure (the single resolver, realistic persisted shapes). Part 2 runs the REAL dormant writers (mergePersons, splitPerson) on a scratch sqlite with the 0058 schema and proves
 // losslessness, interruption/replay, the delta and the validation query. Nothing here calls Cloudflare, TMDB, a model or production.
+import {isIndexStatement} from './support/person-search-statements.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import {migrated, sql} from './prediction-d1-flow-lib.mjs';
@@ -653,16 +654,17 @@ assert.equal(Object.values(violations(file)).reduce((sum, n) => sum + n, 0), 0);
 }
 
 // ---- 9d. P1.1: a Person of more than 96 records (the retired record cap) merges and splits through the REAL writers; statements stay constant in the number of records ----
-{
+// Run on both schemas: PERSON_STATEMENT_CAP bounds the writer's own statements; with the index tables the unit fences and replaces ride outside it (AIR-982 S2) and are not counted.
+for (const base of [migrated(91), chain]) {
   const ids = Array.from({length: 130}, (_, index) => RL('many-' + String(index).padStart(3, '0')));
-  const f = copyOf(chain);
+  const f = copyOf(base);
   exec(f, `
   UPDATE film_person_baseline SET state='loading',reference='t' WHERE id=1; UPDATE film_person_baseline SET state='verified' WHERE id=1;
   UPDATE film_person_authority SET mode='prepared',generation=1 WHERE id=1; UPDATE film_person_authority SET mode='d1',generation=2 WHERE id=1;
   INSERT INTO person (id,role_id,contract_version,updated_at) VALUES ${ids.map(id => `('${id}','${id.slice(7)}',1,'${AT}')`).join(',')};`);
   for (const [index, id] of ids.entries()) { try { await addRecord(f, id, {rows: [{scheme: 'wikidata', value: 'Q9130'}]}); } catch (error) { throw new Error('seed ' + index + ' ' + error.code); } }
   const statementCounts = [];
-  const d1 = file => ({DB: d1Standin(file, {onBatch: batch => statementCounts.push(batch.length)})});
+  const d1 = file => ({DB: d1Standin(file, {onBatch: batch => statementCounts.push(batch.filter(item => !isIndexStatement(item.text)).length)})});
   const applyCounted = (unit, revisions) => (unit.kind === 'merge'
     ? Members.mergePersons(d1(f), R.mergeInput(unit, {revisions: Object.fromEntries(unit.personIds.map(id => [id, rev(f, id)])), at: AT}))
     : Members.splitPerson(d1(f), R.splitInput(unit, {revision: rev(f, unit.personId), at: AT})));

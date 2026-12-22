@@ -18,7 +18,7 @@ const REFERENCE = {statements: 950, bytes: 1000000};
 const WRITER_RESERVE = {statements: 60, bytes: 100000};
 const STAGED = fs.readFileSync('migrations/staged/person-search-index.sql', 'utf8');
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'iptv-person-unit-batch-'));
-const template = migrated();
+const template = migrated(91);
 const exec = (file, text) => { const r = sqliteSync(['-bail', file], {input: 'PRAGMA foreign_keys=ON;\n' + text, encoding: 'utf8', maxBuffer: 1 << 28}); if (r.status !== 0) throw new Error(r.stderr); };
 exec(template, STAGED);
 // A minted Person id is `person:h/` + 24 hex (32 characters, src/canonical-person-store.js). The longest key-shaped legacy id is `person:director/` + a 100-character Letterboxd slug (116).
