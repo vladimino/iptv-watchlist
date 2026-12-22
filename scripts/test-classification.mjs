@@ -1060,6 +1060,9 @@ export const FILES={
  "letterboxd-claim-historical-production.mjs": {
   "suite": "core"
  },
+ "letterboxd-frozen-pair-claim.mjs": {
+  "suite": "core"
+ },
  "film-metadata-provenance.mjs": {
   "suite": "core"
  },
