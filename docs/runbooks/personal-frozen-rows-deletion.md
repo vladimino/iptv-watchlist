@@ -67,7 +67,7 @@ Do not run these after the deletion, or first make them refuse. The GO must name
 | --- | --- | --- |
 | D1 `letterboxd/facts/scans/watchlist.json` | archive preview, `recordFilmFacts`, chunk commit floors | the preview reports the watchlist source as `object_missing` |
 | D1 `letterboxd/facts/links.json` | `linksObservation`, lid attach, lid-only admission fence, Film aggregate, archive preview, chunk commit, catalog preload | coverage degrades; the admission fence loses its evidence |
-| D1 `letterboxd/facts/films/*` | Film aggregate, `linksObservation` | coverage becomes `ratings_evidence_unavailable` |
+| D1 `letterboxd/facts/films/*` | Film aggregate, `linksObservation`, lid attach (`completeAttachedLink`), archive preview and chunk commit | coverage becomes `ratings_evidence_unavailable` |
 | R2 `letterboxd/facts/films/*` | `GET /api/enrichment/quality` lists and reads the prefix | quality statistics become empty |
 
 Retiring these readers needs code, review and deploy first. Film history reads the rating events and the current rating from the relational rows ([contract](../reference/api/film-history.md#rating-rows-after-the-stage-a-flip)). Before deleting `films/*`, prove again that every `ratingHistory` entry has its `personal_rating_history` row; do not delete to make a reader go quiet.

@@ -50,6 +50,8 @@ export async function claimedFilm(env,links){
  try{const filmId=await filmOf(db,links||{});return filmId?{state:'owned',filmId}:{state:'unresolved'};}
  catch(error){if(error?.code==='stage_a_identity_conflict')return {state:'conflict'};throw error;}
 }
+// The claim that names the Film is asserted again inside each write batch: an id that moved after the lookup writes nothing.
+const ownerGuard=(filmId,scheme,value)=>['UPDATE personal_guard SET ok=CASE WHEN EXISTS (SELECT 1 FROM film_external_id WHERE film_id=? AND scheme=? AND value=? AND trusted=1 AND conflicting=0) THEN 1 ELSE 0 END WHERE id=1',[filmId,scheme,String(value)]];
 const routeGuards=async env=>guardsFromEnv(env.effectGuard?{...env,effectGuard:await stageCReservationGuard(database(env),env.effectGuard)}:env);
 async function openStage(env){
  const marker=await stageAMarker(env);
@@ -67,7 +69,7 @@ export async function holdObservations(env,{links,observations}){
  return {held};
 }
 // Pending observations whose claimed id has exactly one owner now. The fact is written first and the evidence is settled after it, so a cut between the two is repeated and writes nothing twice.
-const ATTRIBUTABLE_SQL="SELECT o.source_key,o.kind,o.observation_id,o.value,o.observed_at,o.source,o.source_ref,o.ingested_at,NULL AS effective_on,e.film_id FROM personal_source_observation o JOIN film_external_id e ON e.scheme=o.claimed_scheme AND e.value=o.claimed_value"
+const ATTRIBUTABLE_SQL="SELECT o.source_key,o.kind,o.observation_id,o.value,o.observed_at,o.source,o.source_ref,o.ingested_at,NULL AS effective_on,e.film_id,e.scheme,e.value AS claimed FROM personal_source_observation o JOIN film_external_id e ON e.scheme=o.claimed_scheme AND e.value=o.claimed_value"
  +" WHERE o.status='pending' AND NOT EXISTS (SELECT 1 FROM film_external_id x WHERE x.scheme=e.scheme AND x.value=e.value AND (x.film_id<>e.film_id OR x.trusted<>1 OR x.conflicting<>0))";
 const ATTRIBUTE_MAX=100;
 export async function attributeObservations(env,{lid=null}={}){
@@ -77,7 +79,7 @@ export async function attributeObservations(env,{lid=null}={}){
  if(!rows.length)return {attributed:[]};
  const guards=await routeGuards(env),attributed=[];
  for(const row of rows){
-  const written=await writeObservation(env,{filmId:row.film_id,kind:row.kind,observation:rowObservation(row.kind,row),sourceKey:row.source_key,guards});
+  const written=await writeObservation(env,{filmId:row.film_id,kind:row.kind,observation:rowObservation(row.kind,row),sourceKey:row.source_key,guards:[...guards,ownerGuard(row.film_id,row.scheme,row.claimed)]});
   try{await settleSourceObservation(env,{sourceKey:row.source_key,kind:row.kind,observationId:row.observation_id,status:'attributed',filmId:row.film_id});}
   catch(error){if(error?.code!=='observation_moved')throw error;}
   attributed.push({sourceKey:row.source_key,filmId:row.film_id,kind:row.kind,value:row.kind==='watched'?Number(row.value)===1:row.value,outcome:written.outcome});
@@ -102,8 +104,7 @@ export async function writeObservations(env,{factKey,links,observations,floors,e
  const filmId=await filmOf(db,links||{});
  if(!filmId)throw refuse('stage_a_film_unresolved');
  const sourceKey=links?.letterboxd?'letterboxd:'+links.letterboxd:'tmdb:'+links.tmdb;
- const ownerGuard=(scheme,value)=>['UPDATE personal_guard SET ok=CASE WHEN EXISTS (SELECT 1 FROM film_external_id WHERE film_id=? AND scheme=? AND value=? AND trusted=1 AND conflicting=0) THEN 1 ELSE 0 END WHERE id=1',[filmId,scheme,String(value)]];
- const ownerGuards=[...(links?.letterboxd?[ownerGuard('letterboxd',links.letterboxd)]:[]),...(links?.tmdb!=null?[ownerGuard('tmdb',links.tmdb)]:[])];
+ const ownerGuards=[...(links?.letterboxd?[ownerGuard(filmId,'letterboxd',links.letterboxd)]:[]),...(links?.tmdb!=null?[ownerGuard(filmId,'tmdb',links.tmdb)]:[])];
  const envGuards=await routeGuards(env);
  const guards=[...envGuards,...ownerGuards,...(extra||[])];
  if(!personal.length){

@@ -9,7 +9,7 @@ import {sqliteSync} from './sqlite-session.mjs';
 import {observe,writeObservation,recordSourceObservation} from '../src/personal-facts.js';
 import {readFilmHistory} from '../src/film-history-aggregate.js';
 import {createFilmHistorySources} from '../src/film-history-sources.js';
-import {PERSONAL_HISTORY_MAX,PERSONAL_RATING_HISTORY_SQL} from '../src/personal-rating-history.js';
+import {PERSONAL_HISTORY_MAX,PERSONAL_RATING_HISTORY_SQL,readPersonalRatingHistory} from '../src/personal-rating-history.js';
 import {sha256Hex} from '../src/sha256-sync.js';
 import {loadBundledFilmScopes,plain} from './film-aggregate-bundle-scope.mjs';
 
@@ -120,11 +120,13 @@ for(const [state,generation,reason] of [['held',1,'stage_not_open'],['open',2,'m
  const moved=await read(file,{limit:1,cursor:page.h.page.nextCursor});
  assert.deepEqual([moved.http,moved.body.reason],[409,'coverage_changed']);
 }
-// 7. A write between the capture and the final fence: the ratings are withdrawn (film_id route) or the history is refused (legacy route), never a mix.
-for(const route of ['film_id','legacy']){
+// 7. A write between the capture and the final fence: the ratings are withdrawn (film_id route) or the history is refused (legacy route), never a mix. A history row alone is such a write too.
+const eventSql=({id,origin=FILM,film=FILM,kind='first_observed',occurrence=0,at=d(3),value=1.5,previous=null})=>"INSERT INTO personal_rating_history (event_id,origin_film_id,film_id,entry_kind,occurrence,recorded_at,value,observed_at,source,source_ref,observation_id,prev_present,prev_value,prev_observed_at,prev_source,prev_observation_id) VALUES ("
+ +[origin+'|'+kind+'|'+id+'|'+occurrence,origin,film,kind,occurrence,at,value,at,'owner',null,id,previous?1:0,previous?.value??null,previous?.at??null,previous?'owner':null,previous?.id??null].map(q).join(',')+');';
+for(const route of ['film_id','legacy'])for(const write of ["UPDATE personal_fact SET rev=rev+1 WHERE kind='rating';",eventSql({id:'e'.repeat(64)})]){
  const file=world();
  let captures=0;
- const out=await read(file,{route,options:{onQuery:async text=>{if(text.includes('personal_rating_history')&&++captures===2)run(file,"UPDATE personal_fact SET rev=rev+1 WHERE kind='rating';");}}});
+ const out=await read(file,{route,options:{onQuery:async text=>{if(text.includes('personal_rating_history')&&++captures===2)run(file,write);}}});
  assert.equal(captures,2,'one capture and one fence');
  if(route==='film_id')assert.deepEqual([out.h.personal,ratings(out.h)],[{status:'unavailable',reason:'generation_moved'},[]]);
  else assert.deepEqual([out.h.status,out.h.reason],['unavailable','generation_moved']);
@@ -154,6 +156,22 @@ INSERT INTO personal_fact (film_id,kind,value,observed_at,source,source_ref,sour
  const joined=await read(file,{id:'film:joined'});
  assert.deepEqual([ratings(joined.h).map(e=>e.identity),joined.h.current.rating.values.map(v=>[v.filmId,v.value]),joined.h.notes.includes('rating_history_starts_after_current_value')],[['fact:film:other|rating|a|'+id+'|1'],[['film:joined',1.5]],false]);
 }
+// The holder of the current rating is the latest event of its observation that is not a rollback, whatever the insertion order; a rollback keeps its own shape.
+{
+ const id='f'.repeat(64),file=world(filmSql('film:a')+filmSql('film:b')+filmSql('film:c')+filmSql('film:held'));
+ run(file,eventSql({id,origin:'film:b',film:'film:held',at:d(5)})+eventSql({id,origin:'film:a',film:'film:held',at:d(3)})+eventSql({id,origin:'film:c',film:'film:held',kind:'rolled_back',at:d(7),previous:{value:4,at:d(6),id:'9'.repeat(64)}})
+  +`INSERT INTO personal_fact (film_id,kind,value,observed_at,source,source_ref,source_key,observation_id,rev,updated_at) VALUES ('film:held','rating',1.5,${q(d(5))},'owner',NULL,'tmdb:9','${id}',1,${q(d(5))});`);
+ const db={prepare:text=>d1Standin(file).prepare(text)},facts=(await readPersonalRatingHistory(db,'film:held')).facts;
+ assert.deepEqual(facts.map(item=>[item.factKey,item.record.rating?.value??null,item.record.ratingHistory.length]),[['film:a',null,1],['film:b',1.5,1],['film:c',null,1]]);
+ const out=await read(file,{id:'film:held'});
+ assert.deepEqual(ratings(out.h).map(e=>[e.kind,e.at,e.value,e.previous?.value??null]),[['first_observed',d(3),1.5,null],['first_observed',d(5),1.5,null],['rolled_back',d(7),null,null]]);
+}
+// Aliases over the per-scheme cap leave the alias-keyed sources incomplete: the ratings stay, the coverage says so.
+{
+ const file=world(Array.from({length:40},(_,i)=>`INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting) VALUES (${q(FILM)},'letterboxd','z${i}',1,0);`).join(''));
+ const out=await read(file);
+ assert.deepEqual([out.h.coverage.status,out.h.coverage.reason,ratings(out.h).map(e=>e.value)],['incomplete','discovery_cap',[4]],JSON.stringify(out.h.coverage));
+}
 // 9. A current rating without a history row (an import without events), and a stored "no rating".
 {
  const file=world(filmSql('film:tmdb:6',[['tmdb','6']]));
@@ -175,6 +193,8 @@ INSERT INTO personal_fact (film_id,kind,value,observed_at,source,source_ref,sour
  assert.deepEqual([over.h.personal,ratings(over.h)],[{status:'unavailable',reason:'history_source_over_cap'},[]]);
  const now=await read(world()),documents=await read(world(stageSql('closed',1,null)));
  assert.ok(now.used<documents.used,now.used+' < '+documents.used);
+ // The statement reserved for the relational fence is given back when the documents answer: their read fits the budget it really uses.
+ assert.equal((await read(world(stageSql('closed',1,null)),{budgetLimit:documents.used})).h.status,'present');
  for(let limit=1;limit<=now.used;limit++){
   const out=await read(world(),{budgetLimit:limit});
   assert.ok(out.used<=limit);

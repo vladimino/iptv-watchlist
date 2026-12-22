@@ -88,6 +88,14 @@ for(const documents of [true,false]){
  await F.attributeHeldFacts({...cut.env,DB:d1Standin(cut.file)});
  assert.deepEqual(facts(cut),facts(w));assert.deepEqual(held(cut),held(w));
  assert.equal(rows(cut.file,'SELECT COUNT(*) AS n FROM personal_rating_history')[0].n,1);
+ // The id moves to another Film after the lookup: the fact is refused inside its batch and the evidence keeps waiting.
+ const moved=await world();await F.applyDiaryEvidence(moved.env,[row('lidNone',5)]);run(moved.file,claims('film:late',[['letterboxd','lidNone']]));
+ let once=false;
+ const moving=d1Standin(moved.file,{onBatch:()=>{if(once)return;once=true;run(moved.file,"UPDATE film_external_id SET film_id='film:movie' WHERE value='lidNone';");}});
+ await assert.rejects(()=>F.attributeHeldFacts({...moved.env,DB:moving}));
+ assert.deepEqual([facts(moved),held(moved)],[[],['letterboxd:lidNone rating pending ','letterboxd:lidNone watched pending ']]);
+ await F.attributeHeldFacts(moved.env);
+ assert.deepEqual(facts(moved),['film:movie rating 5','film:movie watched 1']);
  // A newer value of the Film is not overwritten by evidence that waited.
  const newer=await world();await F.applyDiaryEvidence(newer.env,[row('lidNone',5)]);run(newer.file,claims('film:late',[['letterboxd','lidNone']]));
  await F.recordFilmFacts(newer.env,'lidNone',{watched:true,rating:2},{observedAt:'2026-12-22T09:00:00.000Z',source:'owner'});
