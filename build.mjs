@@ -263,6 +263,7 @@ writeAtomic('dist/server/index.js',[
   'const {CLASS,afterRetry,keyOfRow,buildPlanEntries,canonicalFreshness,classOfCode,classifyProducerError,dictionaryUnitDigest,failureWrite,ownerReviewGuard,planFingerprint,prereqStamp,resumeIndex,retryDecision,strikeStep}=CanonicalProducerRun;\n'+
   'const {DUE_LIMIT_MAX,SLICE_STATEMENT_CAP,commitPassComplete,commitResume,commitSlice,commitStop,commitStrike,dueResults,earlierLiveResults,epgRunForGeneration,liveCoverageObligations,liveMembershipCount,liveResult,liveRunResults,mintDictionaryRun,openEpgRun,settleResult,updateResult}=CanonicalProducerStore;'),
  scopedImports('src/canonical-producer-workflow.js','CanonicalProducerWorkflow','const {childKindBlocksIdentitySettle,emitEpgFilmCredits,planPersonUnitsForIdentity}=CanonicalProducerRequiredChildren;\n'+
+  'const {sourceNameAliases}=CanonicalPersonMutation;\n'+
   'const {database,failed,many,one,readAuthority}=FilmPersonAuthority;\n'+
   'const {readDocument,readMembers,readAuthority:readPublished}=PublishedEpg;\n'+
   'const {buildEpgPlan,runEpgProducerPass,retryEpgProducerResults,readCanonicalFreshness,classifyProducerError,createCauseRecorder,diagnoseFailure,interpretApply}=CanonicalProducerDriver;\n'+
@@ -502,6 +503,7 @@ writeAtomic('dist/server/index.js',[
   'const {Plan}=CatalogEnrichmentPlan;\n'+
   'const {readControl,emitUpgradeStatement}=CatalogEnrichmentStore;\n'+
   'const {runUnit:runUnitRaw,unitKeys}=CatalogEnrichmentUnits;\n'+
+  'const {aliasGaps,sourceNameAliases}=CanonicalPersonMutation;\n'+
   'const {fetchLetterboxd,fetchTmdb,fetchWikidata}=CatalogEnrichmentSources;\n'+
   'const {readProvenance,confidenceOf,storedValue,valueDigest,addCounts:addProvenance,emptyCounts:emptyProvenanceCounts}=FilmMetadataProvenance;\n'+
   'const {readTitleSource,classifyStoredOriginalTitleG2}=TitleSourceCarrier;\n'),

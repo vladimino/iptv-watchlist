@@ -6,6 +6,7 @@ import {database,failed,many,one} from './film-person-authority.js';
 import {Plan} from './catalog-enrichment-plan.js';
 import {readControl,emitUpgradeStatement} from './catalog-enrichment-store.js';
 import {runUnit as runUnitRaw,unitKeys} from './catalog-enrichment-units.js';
+import {aliasGaps,sourceNameAliases} from './canonical-person-mutation-producer.js';
 import {fetchLetterboxd,fetchTmdb,fetchWikidata} from './catalog-enrichment-sources.js';
 import {readProvenance,confidenceOf,storedValue,valueDigest,addCounts as addProvenance,emptyCounts as emptyProvenanceCounts} from './film-metadata-provenance.js';
 import {readTitleSource,classifyStoredOriginalTitleG2} from './title-source-carrier.js';
@@ -279,7 +280,9 @@ export async function processFilm(env,{filmId,leaseId,generation,now,tools,fetch
   }
  }
  report.gapSettled=gapSettled;
- const resumeRows=dueRows.filter(row=>row.part==='credits'&&plans[row.source]&&plans[row.source].rows.includes(row));
+ // AIR-1013: a plan persisted before the names were kept (two-element items) cannot name a Person, so it is replaced by a fresh fetch and never resumed.
+ const namesKept=plan=>plan.rows.every(row=>row.expected.items.every(item=>item.length>2));
+ const resumeRows=dueRows.filter(row=>row.part==='credits'&&plans[row.source]&&plans[row.source].rows.includes(row)&&namesKept(plans[row.source]));
  const otherCreditRow=item=>item.part==='credits'&&choice.source&&item.source!==choice.source&&(['due','deferred_repair'].includes(item.status)||(item.status==='complete_with_gaps'&&item.reason==='credits_other_namespace'));
  const typeOtherCreditSource=async()=>{
   if(!(choice.source&&(!onlyParts||onlyParts.includes('credits'))))return;
@@ -594,7 +597,7 @@ export async function processFilm(env,{filmId,leaseId,generation,now,tools,fetch
    creditsVersion=await Plan.creditsVersion(choice.source,rowOf('credits',choice.source)?.anchor??null,answers[choice.source].credits);
   }else if(persisted.length){
    const planRows=plans[choice.source].rows;
-   chunks=planRows.map(row=>({slot:row.slot,items:row.expected.items.map(([personId,role])=>({personId,role,roleId:personId.slice('person:'.length)}))}));
+   chunks=planRows.map(row=>({slot:row.slot,items:row.expected.items.map(([personId,role,name,originalName])=>({personId,role,roleId:personId.slice('person:'.length),name,originalName}))}));
    expected={items:chunks.flatMap(chunk=>chunk.items),gaps:(planRows.find(row=>row.gaps)?.gaps)||[]};
    digestOfSet=plans[choice.source].digest;
   }
@@ -613,7 +616,10 @@ export async function processFilm(env,{filmId,leaseId,generation,now,tools,fetch
     if(gaps.length)report.gaps.push(...gaps);
    }else{
     const have=new Set((await many(db(env),'SELECT person_id,role FROM film_person_credit WHERE film_id=?',[filmId])).map(item=>item.person_id+'|'+item.role));
-    const people=new Set((await many(db(env),`SELECT id FROM person WHERE id IN (SELECT value FROM json_each(?))`,[JSON.stringify(expected.items.map(item=>item.personId))])).map(item=>item.id));
+    const stored=new Map((await many(db(env),`SELECT id,role_id,contract_version FROM person WHERE id IN (SELECT value FROM json_each(?))`,[JSON.stringify(expected.items.map(item=>item.personId))])).map(item=>[item.id,item]));
+    const people=new Set(stored.keys());
+    // AIR-1013: an EXISTING Person without a name the source gives gets it from the same unit; `written` keeps a Person of several chunks to one unit.
+    const namesOwed=await aliasGaps(db(env),[...stored.keys()]),written=new Set(),persisted=item=>[item.personId,item.role,item.name??null,item.originalName??null];
     const base=rowOf('credits',choice.source)||{filmId,part:'credits',source:choice.source,slot:0,planEpoch:0,refreshEpoch:0,dueSince:now,cohort:'live'};
     // The WHOLE expected set is published as durable chunk rows BEFORE the first unit, in ONE atomic batch together with the supersession of every old slot of another plan: a crash can never leave a prefix, and an old
     // slot can never be mixed into a new plan or silently omitted (the explicit completeness invariant is `total` slots with one digest, checked on resume).
@@ -621,34 +627,41 @@ export async function processFilm(env,{filmId,leaseId,generation,now,tools,fetch
      const stale=chunks.some(chunk=>{const stored=rowOf('credits',choice.source,chunk.slot);return !(stored&&stored.status==='complete'&&stored.expected?.digest===digestOfSet&&stored.expected?.total===chunks.length);});
      if(stale){
       const guard=guardSql(ctx);
-      const rowsOut=chunks.map(chunk=>{const stored=rowOf('credits',choice.source,chunk.slot);return {...base,slot:chunk.slot,status:'due',sourceVersion:creditsVersion??base.sourceVersion??null,expected:{digest:digestOfSet,total:chunks.length,items:chunk.items.map(item=>[item.personId,item.role])},gaps:expected.gaps.length?expected.gaps:null,refreshEpoch:stored?.refreshEpoch??base.refreshEpoch,failures:0,retryAt:null,pendingSince:null};});
+      const rowsOut=chunks.map(chunk=>{const stored=rowOf('credits',choice.source,chunk.slot);return {...base,slot:chunk.slot,status:'due',sourceVersion:creditsVersion??base.sourceVersion??null,expected:{digest:digestOfSet,total:chunks.length,items:chunk.items.map(persisted)},gaps:expected.gaps.length?expected.gaps:null,refreshEpoch:stored?.refreshEpoch??base.refreshEpoch,failures:0,retryAt:null,pendingSince:null};});
       await putRowsAtomic(env,ctx,rowsOut,[[`UPDATE catalog_enrichment_state SET status='not_applicable',reason='superseded_plan',expected_json=NULL,updated_at=? WHERE film_id=? AND part='credits' AND source=? AND slot>=? AND ${guard.sql}`,[now,filmId,choice.source,chunks.length,...guard.params]]]);
      }
     }
     let allDone=true;
     for(const chunk of chunks){
-     const slotRow={...base,slot:chunk.slot,status:'due',sourceVersion:creditsVersion??rowOf('credits',choice.source,chunk.slot)?.sourceVersion??base.sourceVersion??null,expected:{digest:digestOfSet,total:chunks.length,items:chunk.items.map(item=>[item.personId,item.role])},gaps:expected.gaps.length?expected.gaps:null,refreshEpoch:rowOf('credits',choice.source,chunk.slot)?.refreshEpoch??base.refreshEpoch};
+     const slotRow={...base,slot:chunk.slot,status:'due',sourceVersion:creditsVersion??rowOf('credits',choice.source,chunk.slot)?.sourceVersion??base.sourceVersion??null,expected:{digest:digestOfSet,total:chunks.length,items:chunk.items.map(persisted)},gaps:expected.gaps.length?expected.gaps:null,refreshEpoch:rowOf('credits',choice.source,chunk.slot)?.refreshEpoch??base.refreshEpoch};
      const missing=Plan.missingForChunk(chunk,{have,people});
-     if(!missing.credits.length){await putRow(env,ctx,{...slotRow,status:'complete',failures:0,retryAt:null,pendingSince:null});continue;}
+     const unnamed=[...new Set(chunk.items.filter(item=>stored.has(item.personId)&&!written.has(item.personId)&&namesOwed(item.personId,sourceNameAliases(item)).length).map(item=>item.personId))];
+     if(!missing.credits.length&&!unnamed.length){await putRow(env,ctx,{...slotRow,status:'complete',failures:0,retryAt:null,pendingSince:null});continue;}
      // the chunk row (with the persisted expected set and its epoch) is durable BEFORE its first unit: an interrupted Film resumes from it
      await putRow(env,ctx,slotRow);
      // every unit of the chunk asserts the anchor set, the Film's plan epoch and the chunk row's own epoch, the lease and the control generation
      const guards=[Plan.anchorSetGuard(filmId,context.anchors),Plan.epochGuard(filmId,{part:'credits',source:choice.source,slot:chunk.slot,refreshEpoch:slotRow.refreshEpoch,planEpoch:filmRow.planEpoch}),Plan.leaseGuard(leaseId,now),Plan.controlGuard(generation)];
-     for(const personId of missing.persons){
+     for(const personId of [...missing.persons,...unnamed]){
       {const stop=await mayWrite();if(stop)return partial(report,stop);}
-      const item=chunk.items.find(entry=>entry.personId===personId);
-      const unit=await runUnit(env,{kind:'person',unitKey:unitKeys.person(personId),input:{id:personId,at:now,person:{roleId:item.roleId,contractVersion:context.film.contractVersion},guards},now:()=>now});
+      const item=chunk.items.find(entry=>entry.personId===personId),row=stored.get(personId);
+      // an existing Person keeps its stored role id and contract version: the unit only adds its names
+      const person={roleId:row?row.role_id:item.roleId,contractVersion:row?Number(row.contract_version):context.film.contractVersion,aliases:sourceNameAliases(item)};
+      const unit=await runUnit(env,{kind:'person',unitKey:unitKeys.person(personId),input:{id:personId,at:now,person,guards},now:()=>now});
       report.units.push({part:'person',state:unit.state});
       if(!['applied','noop','settled'].includes(unit.state)){allDone=false;}
-      else people.add(personId);
+      else{people.add(personId);written.add(personId);}
      }
-     if(missing.persons.every(personId=>people.has(personId))){
-      {const stop=await mayWrite();if(stop)return partial(report,stop);}
-      const unit=await runUnit(env,{kind:'credits',unitKey:unitKeys.credits(filmId,choice.source,chunk.slot),input:{id:filmId,at:now,credits:missing.credits.map(item=>({personId:item.personId,role:item.role})),guards},now:()=>now});
-      report.units.push({part:'credits',slot:chunk.slot,state:unit.state});
-      if(['applied','noop','settled'].includes(unit.state)){for(const item of missing.credits)have.add(item.personId+'|'+item.role);await putRow(env,ctx,{...slotRow,status:'complete',failures:0,retryAt:null,pendingSince:null,film:{wroteCredits:true}});}
-      else allDone=false;
-     }else allDone=false;
+     // a name still owed keeps the chunk row due (it resumes from D1), but never holds the credits back
+     const named=unnamed.every(personId=>written.has(personId));
+     const chunkRow=wrote=>({...slotRow,status:named?'complete':'due',failures:0,retryAt:null,pendingSince:null,...(wrote?{film:{wroteCredits:true}}:{})});
+     if(!named)allDone=false;
+     if(!missing.persons.every(personId=>people.has(personId))){allDone=false;continue;}
+     if(!missing.credits.length){if(named)await putRow(env,ctx,chunkRow(false));continue;}
+     {const stop=await mayWrite();if(stop)return partial(report,stop);}
+     const unit=await runUnit(env,{kind:'credits',unitKey:unitKeys.credits(filmId,choice.source,chunk.slot),input:{id:filmId,at:now,credits:missing.credits.map(item=>({personId:item.personId,role:item.role})),guards},now:()=>now});
+     report.units.push({part:'credits',slot:chunk.slot,state:unit.state});
+     if(['applied','noop','settled'].includes(unit.state)){for(const item of missing.credits)have.add(item.personId+'|'+item.role);await putRow(env,ctx,chunkRow(true));}
+     else allDone=false;
     }
     report.creditsComplete=allDone&&Plan.creditsComplete(chunks,have);
     if(expected.gaps.length)report.gaps.push(...expected.gaps.map(item=>item.gap));

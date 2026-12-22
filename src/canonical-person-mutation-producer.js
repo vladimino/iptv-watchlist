@@ -12,7 +12,7 @@
 //     like every mutatePerson call it sets `person.updated_at` and the revision to the write clock, and only on a real write: a no-op writes nothing and has no receipt (E5).
 //   - external ids: upsert-only and insert-if-absent. A stored (scheme, value) is never touched (its trust, conflict flag and provenance are kept); nothing is removed or pruned (the exceptions registry's
 //     `external_ids_not_pruned_by_the_planner` is only referenced, not edited). A trusted id whose scheme already holds a DIFFERENT trusted value for this Person, or whose trusted (scheme, value) another Person owns, is refused `identity_collision`; the write batch proves the latter again (`uniqueTrusted`).
-//   - aliases: insert-if-absent (the writer's DO NOTHING); none is removed. A blank id, value, scheme or alias is refused `film_person_invalid`: a blank never overwrites and is never written.
+//   - aliases: insert-if-absent (the writer's DO NOTHING); none is removed. A `fill` alias (a source name, AIR-1013) is added only when the Person holds no alias of its kind. A blank id, value, scheme or alias is refused `film_person_invalid`: a blank never overwrites and is never written.
 // Per unit, as for `film_facts`: the stable request id comes from the SOURCE EVENT, the TARGET and the content digest; the pre-plan reads the stored rows and a NO-OP ends there with no receipt; one atomic receipted batch otherwise; an uncertain
 // race (nothing left to write) ends `unknown`/`atomic_mark_missing`, never a second marking batch; a replay re-plans from the producer's own source and is refused when the digest moved. Reconciliation is the origin's own bounded inline pass (E2).
 // Stored: operation kind, origin, target, digests, revisions, state; no payload, name or personal data.
@@ -33,8 +33,36 @@ const plain=value=>!!value&&typeof value==='object'&&!Array.isArray(value);
 const filled=value=>typeof value==='string'&&value.trim()!=='';
 const byKey=(a,b)=>a<b?-1:a>b?1:0;
 
+// ---- source names (AIR-1013) ----
+// The names a SOURCE gave for one credit, as the aliases of a Person unit. `name` is the credit name (kind `name`: identity, search and the display fallback); TMDB's `original_name` has its own kind `original_name`, so no reader that
+// displays `name` aliases ever takes it, and "the original name of record X" is one indexed read. Both are fill-only (`fill`): added only when the Person holds no alias of that kind, so a later answer never adds a second spelling.
+const ALIAS_VALUE_MAX=300; // person_record_alias CHECK (migration 0058): a longer value is not stored, never truncated
+export function sourceNameAliases({name=null,originalName=null}={}){
+ const clean=value=>typeof value==='string'?value.trim():'';
+ return [['name',clean(name)||clean(originalName)],['original_name',clean(originalName)]].filter(([,value])=>value&&value.length<=ALIAS_VALUE_MAX).map(([kind,value])=>({kind,value,fill:true}));
+}
+// -> (id, aliases) => the items of `aliases` the Person `id` does not hold yet. ONE statement for all the ids, by the primary keys of `person_alias` and `person_record_alias` (the record of the same id; absent before migration 0058). Only a `fill` alias is judged by the record, so `withRecords:false` reads `person_alias` alone.
+// A plain alias is missing when `person_alias` lacks its (kind, value). A `fill` alias is missing only when the record holds no alias of its kind and the legacy table holds none either, or holds exactly this one (the mirror is missing).
+export async function aliasGaps(db,ids,withRecords=true){
+ const list=JSON.stringify(ids);
+ const legacy="SELECT person_id AS id,'legacy' AS store,kind,value FROM person_alias WHERE person_id IN (SELECT value FROM json_each(?))";
+ let rows,records=withRecords;
+ try{rows=!records?await many(db,legacy,[list]):await many(db,legacy+" UNION ALL SELECT record_id,'record',kind,value FROM person_record_alias WHERE record_id IN (SELECT value FROM json_each(?))",[list,list]);}
+ catch(error){
+  if(!/no such table/i.test(String(error?.cause?.message||error?.message||error)))throw error;
+  records=false;rows=await many(db,legacy,[list]);
+ }
+ const held=new Set(rows.map(row=>JSON.stringify([row.id,row.store,row.kind,row.value]))),kinds=new Set(rows.map(row=>JSON.stringify([row.id,row.store,row.kind])));
+ return (id,aliases)=>aliases.filter(item=>{
+  const pair=held.has(JSON.stringify([id,'legacy',item.kind,item.value]));
+  if(!item.fill)return !pair;
+  const inLegacy=kinds.has(JSON.stringify([id,'legacy',item.kind]));
+  return records?!kinds.has(JSON.stringify([id,'record',item.kind]))&&(!inLegacy||pair):!inLegacy;
+ });
+}
+
 // ---- content (what the digest binds) ----
-// {mode, roleId, contractVersion, externalIds:[{scheme,value,trusted,conflicting,provenance}] (a set, sorted), aliases:[{kind,value,provenance}] (a set, sorted)}. The write clock `at` is not content.
+// {mode, roleId, contractVersion, externalIds:[{scheme,value,trusted,conflicting,provenance}] (a set, sorted), aliases:[{kind,value,provenance,fill?}] (a set, sorted)}. The write clock `at` is not content.
 export function personMutationContent(input){
  if(!plain(input)||typeof input.id!=='string'||!input.id.startsWith('person:')||input.id.length<=7||!plain(input.person))throw failed('film_person_invalid');
  const person=input.person,mode=input.mode===undefined?'ensure':input.mode;
@@ -54,7 +82,7 @@ export function personMutationContent(input){
   const kind=item.kind||'name',key=JSON.stringify([kind,item.value]);
   if(seenAliases.has(key))throw failed('film_person_invalid');
   seenAliases.add(key);
-  aliases.push({kind,value:item.value,provenance:item.provenance??null});
+  aliases.push({kind,value:item.value,provenance:item.provenance??null,...(item.fill?{fill:true}:{})});
  }
  externalIds.sort((a,b)=>byKey(JSON.stringify([a.scheme,a.value]),JSON.stringify([b.scheme,b.value])));
  aliases.sort((a,b)=>byKey(JSON.stringify([a.kind,a.value]),JSON.stringify([b.kind,b.value])));
@@ -97,8 +125,7 @@ export async function planPersonMutation(env,input){
  const externalIds=content.externalIds.filter(item=>!haveIds.has(JSON.stringify([item.scheme,item.value])));
  for(const item of externalIds)if(item.trusted&&stored.some(have=>have.scheme===item.scheme&&have.trusted===1&&have.conflicting===0&&have.value!==item.value))throw failed('identity_collision');
  await assertNoOtherOwner(db,input.id,externalIds,()=>holderOf(env,input.id,externalIds));
- const haveAliases=new Set((await many(db,'SELECT kind,value FROM person_alias WHERE person_id=?',[input.id])).map(item=>JSON.stringify([item.kind,item.value])));
- const aliases=content.aliases.filter(item=>!haveAliases.has(JSON.stringify([item.kind,item.value])));
+ const aliases=(await aliasGaps(db,[input.id],content.aliases.some(item=>item.fill)))(input.id,content.aliases);
  const noop=externalIds.length===0&&aliases.length===0;
  return {absent:false,noop,action:noop?'none':'update',revision,roleId:row.role_id,contractVersion:row.contract_version,externalIds,aliases};
 }

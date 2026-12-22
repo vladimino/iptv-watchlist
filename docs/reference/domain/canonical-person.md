@@ -266,6 +266,19 @@ Proof: `tests/canonical-person-reader.mjs` (core suite, offline scratch sqlite):
 
 Delivered outside this reader contract: the Person-level fact/state/signal machinery (S5) and the primary portrait part (S6, AIR-757), both in [catalog-enrichment](catalog-enrichment.md). The retained D1 Person identity route consumes this reader in canonical mode, after the caller branches on `canonical_person_authority.mode`. Legacy identity keeps the current neighborhood and does not call S7. Not here: the offline reconciliation proof (S3) and every production operation (O1 to O5), including O3 cutover. A merge or split over the caps is refused (`film_person_bounded`), never truncated. There is **no chain planner**: a trusted key held by more Persons than one batch carries cannot be merged in provable steps, because every step must see the whole holder set (the outside holders of the first subset are joined to it), and lossy evidence compaction is not an option. Larger merges, a Person above `MERGE_RECORD_CAP` records and key rows above `KEY_ROWS_CAP` are the explicit **prerequisite of card S3** (offline reconciliation), with this acceptance (ADR 0242, which dropped the synthetic 20-Person fixture): realistic persisted shapes (actor/director pairs, namesakes, multi-source credits, dense co-credit, a wrong cross-source link and its detach) reconcile through bounded, resumable units that keep every step re-provable against the full holder set; a technical cap means "resume with smaller units", never an unresolved identity and never an exclusion. Until then the writers refuse an over-cap decision. Large reconciliations are not a product ceiling, only not delivered here.
 
+## Source names kept by the writers (AIR-1013)
+
+The two standing Person producers pass the names their source gave to `person_mutation`, built by `sourceNameAliases` (`src/canonical-person-mutation-producer.js`). They are written to the legacy `person_alias` row and to the record's `person_record_alias` row of the same id:
+
+| Alias kind | Value | Writers |
+| --- | --- | --- |
+| `name` | the source credit name; TMDB `name` of the `ru-RU` answer, or `original_name` when `name` is blank; the Letterboxd name. The EPG producer uses the EPG copy's `original`, else `name` | Catalog Enrichment, EPG producer |
+| `original_name` | TMDB `original_name`, stored also when it equals `name` | Catalog Enrichment only (the EPG copy does not carry it) |
+
+Both are **fill-only**: an alias is added only when the record holds no alias of that kind, so a later answer or a changed translation never adds a second spelling. A value longer than the 300-character column limit is not stored. A record whose legacy table already holds another `name` is left alone.
+
+**Display is unchanged.** Every display, search and co-credit reader selects `kind='name'`, so a TMDB Person with a Russian `name` keeps showing it as the fallback; `original_name` never takes part in the name hierarchy and is not in the Person search index. The Person detail alias list shows both. The original name of one TMDB record is one indexed read: `SELECT value FROM person_record_alias WHERE record_id=? AND kind='original_name'` (by holder: `WHERE person_id=? AND kind='original_name'`). A Person that had no name before appears in the cast once it gets one. Nothing here links or merges Persons.
+
 ## Identity-first writers and the causal shadow (S4, AIR-755)
 
 Delivered **dormant and offline**. There is no new producer, no new route and no flag. The three standing fenced writers of `src/canonical-mutations.js` (`mutatePerson`, `mutateFilm` for credits, `mergeFilms`) append the shadow statements of `src/canonical-person-shadow.js` to **their own batch**, so the legacy rows and the shadow rows commit or roll back together.

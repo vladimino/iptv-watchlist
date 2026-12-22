@@ -401,6 +401,9 @@ export const FILES={
  "person-page.mjs": {
   "suite": "core"
  },
+ "person-source-names.mjs": {
+  "suite": "core"
+ },
  "prediction-alias-bridge-cohort.mjs": {
   "suite": "core"
  },

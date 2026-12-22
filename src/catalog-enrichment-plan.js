@@ -196,7 +196,8 @@ export function creditSource(existing,applicable,{publishedSource}={}){
  return {source,gap};
 }
 // The expected set of a source's COMPLETE response: every supported credit (actor, director), deduplicated by (person, role), in source order. A Letterboxd credit whose id would be the display name is a gap
-// (`name_only_credit`), never written. credits: [{role, key|null, name?}]. -> {items:[{personId, role, roleId}], gaps:[...]}
+// (`name_only_credit`), never written. credits: [{role, key|null, name?, originalName?}]. -> {items:[{personId, role, roleId, name, originalName}], gaps:[...]}
+// The names travel with the item to its Person unit (AIR-1013); they are no part of the identity of the expected set (`expectedDigest`).
 export function expectedCredits(source,credits){
  const seen=new Set(),items=[],gaps=[];
  for(const credit of credits||[]){
@@ -205,7 +206,7 @@ export function expectedCredits(source,credits){
   const roleId=(source==='tmdb'?'tmdb_'+credit.role:credit.role)+'/'+String(credit.key);
   const personId='person:'+roleId,key=personId+'|'+credit.role;
   if(seen.has(key))continue;
-  seen.add(key);items.push({personId,role:credit.role,roleId});
+  seen.add(key);items.push({personId,role:credit.role,roleId,name:credit.name??null,originalName:credit.originalName??null});
  }
  return {items,gaps};
 }
