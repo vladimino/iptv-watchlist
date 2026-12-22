@@ -145,7 +145,7 @@ const file = stage(await legacy());
   assert.equal(total(again, 'missing') + total(again, 'stale') + total(again, 'extra'), 0);
   assert.ok(again.every(page => page.batches.length === 0 && page.actions.length === 0));
   const gate = evaluatePersonSearchActivationGate(aggregatePersonSearchParity({pages: again, strayPages: await strays(file)}));
-  assert.deepEqual(gate.reasons, ['person_authority_not_canonical'], 'complete, exact and stable; only the Person authority mode (legacy in this fixture) still blocks');
+  assert.deepEqual(gate.reasons, ['person_authority_not_canonical', 'retiredWithoutRedirect'], 'complete, exact and stable; the Person authority mode (legacy in this fixture) and its one never-admitted Person block');
   // a larger resume (an applied page replayed) is harmless: re-applying the first plan over the converged data is not planned at all
   assert.equal(count(file, 'person_search_sort'), members);
   // THE MARKER: planning, applying and a clean gate never opened it
@@ -223,7 +223,9 @@ const file = stage(await legacy());
   const stray = await strays(file);
   const good = aggregatePersonSearchParity({pages, strayPages: stray});
   const canonical = {...good, pins: {...good.pins, authorityMode: 'canonical'}};
-  assert.deepEqual(evaluatePersonSearchActivationGate(canonical), {ok: true, reasons: []}, 'a complete, exact, stable pass under the canonical Person authority justifies the explicit marker operation');
+  assert.equal(canonical.retiredWithoutRedirect, 1, 'the never-admitted member-less Person is counted apart from the merge sources');
+  assert.deepEqual(evaluatePersonSearchActivationGate(canonical), {ok: false, reasons: ['retiredWithoutRedirect']}, 'a Person that was never admitted blocks the gate');
+  assert.deepEqual(evaluatePersonSearchActivationGate({...canonical, retiredWithoutRedirect: 0}), {ok: true, reasons: []}, 'a complete, exact, stable pass under the canonical Person authority justifies the explicit marker operation');
   const reasons = aggregate => evaluatePersonSearchActivationGate(aggregate).reasons;
   assert.ok(reasons(aggregatePersonSearchParity({pages: pages.slice(1), strayPages: stray})).includes('person_walk_incomplete'), 'a pass that does not start at the first key is incomplete');
   assert.ok(reasons(aggregatePersonSearchParity({pages: [pages[0], ...pages.slice(2)], strayPages: stray})).includes('person_walk_incomplete'), 'a skipped range (a gap between pages) fails the gate');
