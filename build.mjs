@@ -449,10 +449,11 @@ writeAtomic('dist/server/index.js',[
   'const {readPersonalConsumerAuthority,readPersonalConsumerTerms}=PersonalConsumers;\n'+
   'const {readAvailabilityByFilm,readAvailabilityWindow}=AvailabilityReader;'),
  scopedImports('src/person-filmography-reader.js','PersonFilmographyReader','const {database,failed,readBatch}=FilmPersonAuthority;\n'+
-  'const {locatePerson,readPersonGate}=CanonicalPersonReader;\n'+
+  'const {locatePerson}=CanonicalPersonReader;\n'+
   'const {decodeCursor,encodeCursor,membershipDigest,pageLimit,ROLES}=CanonicalPersonReadModel;'),
- scopedImports('src/person-page-route.js','PersonPageRoute','const {database,many,one}=FilmPersonAuthority;\n'+
-  'const {readCanonicalPerson,readPersonGate}=CanonicalPersonReader;\n'+
+ scopedImports('src/person-page-route.js','PersonPageRoute','const {createGateReuse,database,failed,many,one,readAuthority,readServedMarker}=FilmPersonAuthority;\n'+
+  'const {readPersonSchema}=PersonKeys;\n'+
+  'const {readCanonicalPerson}=CanonicalPersonReader;\n'+
   'const {PERSON_FILM_ID_SQL,readPersonFilmsByYear}=PersonFilmographyReader;\n'+
   'const {displayTitles:canonicalDisplayTitles}=CanonicalReadModel;\n'+
   'const {personFaultReason,resolvePersonInput}=PersonSearchReader;\n'+
