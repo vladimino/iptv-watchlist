@@ -1,7 +1,8 @@
 // AIR-997. A presentation read of the public Person page, kept out of src/canonical-person-reader.js on purpose: the year lives in `film_metadata`, which is not part of the Film projection the canonical
-// Person proof pins (FILM_PROJECTION). Identity, gate, cursor codec and membership digest are the canonical reader's own.
+// Person proof pins (FILM_PROJECTION). Identity, cursor codec and membership digest are the canonical reader's own.
+// The caller holds the Person gate around the call (src/person-page-route.js: opening and closing read); no gate is read here a second time.
 import {database,failed,readBatch} from './film-person-authority.js';
-import {locatePerson,readPersonGate} from './canonical-person-reader.js';
+import {locatePerson} from './canonical-person-reader.js';
 import {decodeCursor,encodeCursor,membershipDigest,pageLimit,ROLES} from './domain/canonical-person-read-model.js';
 
 // ADR 0271 decision 3: the filmography of the public Person page in YEAR order (new to old, or old to new; an unknown year is last in both; ties by film id) with filters applied BEFORE the limit over the WHOLE filmography.
@@ -25,12 +26,17 @@ const yearAfter = (text, scope) => {
   try { value = JSON.parse(text); } catch { return null; }
   return Array.isArray(value) && value.length === 3 && value[0] === scope && (value[1] === null || Number.isSafeInteger(value[1])) && typeof value[2] === 'string' && value[2] ? {year: value[1], filmId: value[2]} : null;
 };
+// The Person a cursor names now. A forged value that is no Person id is a bad cursor, not a failed read.
+async function cursorPerson(db, env, id) {
+  try { return (await locatePerson(db, env, id)).id; }
+  catch (error) { if (error?.code === 'person_read_invalid') throw failed('person_cursor_invalid'); throw error; }
+}
+// -> {found, moved, id, redirected, films, nextCursor}. `moved`: the membership changed between the lookup and the page; no film is returned.
 export async function readPersonFilmsByYear(env, input = {}) {
   const requested = input.personId;
   const limit = pageLimit(input.limit);
   const role = input.role ?? null, order = input.order ?? 'new', scope = input.scope ?? '', filters = input.filters ?? [];
   if (limit === null || (role !== null && !ROLES.includes(role)) || !['new', 'old'].includes(order)) throw failed('person_read_invalid');
-  const {authority} = await readPersonGate(env);
   const db = database(env);
   const located = await locatePerson(db, env, requested);
   let after = null;
@@ -39,10 +45,10 @@ export async function readPersonFilmsByYear(env, input = {}) {
     after = cursor && cursor.kind === 'film' && cursor.role === role ? yearAfter(cursor.after, scope) : null;
     if (!after) throw failed('person_cursor_invalid');
     // A cursor of a Person that now resolves to this one (a merge) is stale; one of any other Person is not a cursor of this list.
-    if (cursor.personId !== located.id && (await locatePerson(db, env, cursor.personId).catch(error => { throw error?.code === 'person_read_invalid' ? failed('person_cursor_invalid') : error; })).id !== located.id) throw failed('person_cursor_invalid');
+    if (cursor.personId !== located.id && (await cursorPerson(db, env, cursor.personId)) !== located.id) throw failed('person_cursor_invalid');
     if (!located.found || cursor.personId !== located.id || cursor.member !== await membershipDigest(located.id, located.recordIds)) throw failed('person_cursor_stale');
   }
-  if (!located.found) return {found: false, requestedId: requested, id: located.id, redirected: located.redirected, authority, films: [], nextCursor: null};
+  if (!located.found) return {found: false, moved: false, id: located.id, redirected: located.redirected, films: [], nextCursor: null};
   const query = personFilmsByYearSql({role, order, filters, after, limit});
   const [rows, members, retired] = await readBatch(db, [
     [query.sql, [located.id, ...query.params], 'many'],
@@ -50,11 +56,11 @@ export async function readPersonFilmsByYear(env, input = {}) {
     ...(filters.length ? [[RETIRED_CREDIT_SQL, [located.id], 'one']] : []),
   ]);
   const member = await membershipDigest(located.id, located.recordIds);
-  if (member !== await membershipDigest(located.id, members.map(row => row.record_id))) throw failed('person_moved');
+  if (member !== await membershipDigest(located.id, members.map(row => row.record_id))) return {found: true, moved: true, id: located.id, redirected: located.redirected, films: [], nextCursor: null};
   const page = rows.slice(0, limit);
   const gone = retired ?? page.filter(row => row.retired_to).map(row => ({film_id: row.film_id, to_film_id: row.retired_to}))[0];
   if (gone) { const error = failed('person_filmography_noncanonical'); error.filmId = gone.film_id; error.redirectedTo = gone.to_film_id; throw error; }
   const films = page.map(row => ({filmId: row.film_id, roles: ROLES.filter(name => Number(row[name]) === 1), year: row.year === null || row.year === undefined ? null : Number(row.year)}));
   const last = films[films.length - 1];
-  return {found: true, requestedId: requested, id: located.id, redirected: located.redirected, authority, films, nextCursor: rows.length > limit ? encodeCursor({kind: 'film', personId: located.id, role, after: JSON.stringify([scope, last.year, last.filmId]), member}) : null};
+  return {found: true, moved: false, id: located.id, redirected: located.redirected, films, nextCursor: rows.length > limit ? encodeCursor({kind: 'film', personId: located.id, role, after: JSON.stringify([scope, last.year, last.filmId]), member}) : null};
 }

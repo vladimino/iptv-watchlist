@@ -9,7 +9,7 @@ Offline measurement only; no production call. It supports `GET /api/catalog/pers
 ## Method
 
 - Local D1 through `miniflare` 5.20261012.1-beta (workerd SQLite). Rows read and written are the D1 result metadata; time is one run on a shared container and is **not** a production latency.
-- Schema from the real migration chain at `main` `bf3798a6` (window runs) and `1ad20909` (route runs), plus this change. Window runs were loaded without triggers. For the route runs the triggers were installed after the load, and `ANALYZE` was requested (its failure would be ignored), so planner statistics may differ from production.
+- Schema from the real migration chain at `main` `bf3798a6` (window runs) and `b40e3213` (route runs), plus this change. Window runs were loaded without triggers. For the route runs the triggers were installed after the load, and `ANALYZE` was requested (its failure would be ignored), so planner statistics may differ from production.
 - Synthetic data for the route: 15,400 Films; 30,000 Persons; 116,600 credit rows, the measured Person holding 1,729 over 1,500 distinct Films; 4,000 watched and 8,000 rating facts; 2,000 Watchlist Films; one pinned run of 14,158 shows over 6,453 Films. Window runs held four retained runs.
 - Every route answer passed the frozen-shape validator. The measurement scripts are not committed.
 
@@ -29,19 +29,31 @@ A larger budget is not a remedy: the one complete run binds 5.4 MB, above D1's d
 
 ## Route
 
-| Request, Person with 1,500 Films | Status | Films | Statements | Round trips | Rows read | Rows written |
+| Request, Person with 1,500 Films | Status | Films | Statements | D1 calls | Rows read | Rows written |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| detail (counters 1,500 films, 933 watched) | 200 | | 31 | 31 | 5,791 | 0 |
-| detail, Person with 4 Films | 200 | | 31 | 31 | 3,132 | 0 |
-| first page, 25 | 200 | 25 | 50 | 43 | 21,292 | 0 |
-| first page, 50 | 200 | 50 | 58 | 43 | 30,763 | 0 |
-| last page, no-year tail | 200 | 25 | 50 | 43 | 19,583 | 0 |
-| `role=director` | 200 | 50 | 58 | 43 | 28,666 | 0 |
-| `status=watched` | 200 | 50 | 59 | 43 | 32,292 | 0 |
-| `status=unmarked` | 200 | 50 | 59 | 43 | 30,566 | 0 |
-| `watchlist=1` | 200 | 50 | 59 | 43 | 36,500 | 0 |
-| `watchlist=1&status=watched&order=old` | 200 | 50 | 59 | 43 | 35,406 | 0 |
-| `programme=1` | 503 `programme_unavailable` | | 48 | 14 | 26,669 | 0 |
+| detail (counters 1,500 films, 933 watched) | 200 | | 30 | 30 | 5,790 | 0 |
+| detail, Person with 4 Films | 200 | | 30 | 30 | 3,131 | 0 |
+| first page, 25 | 200 | 25 | 48 | 41 | 22,295 | 0 |
+| first page, 50 | 200 | 50 | 56 | 41 | 31,766 | 0 |
+| last page, no-year tail | 200 | 25 | 48 | 41 | 20,586 | 0 |
+| `role=director` | 200 | 50 | 56 | 41 | 29,669 | 0 |
+| `status=watched` | 200 | 50 | 57 | 41 | 33,295 | 0 |
+| `status=unmarked` | 200 | 50 | 57 | 41 | 31,569 | 0 |
+| `watchlist=1` | 200 | 50 | 57 | 41 | 37,503 | 0 |
+| `watchlist=1&status=watched&order=old` | 200 | 50 | 57 | 41 | 36,409 | 0 |
+| `programme=1` | 503 `programme_unavailable` | | 49 | 15 | 27,686 | 0 |
+
+A D1 call is one statement or one batch; many run at the same time. The number that adds latency is the count of sequential round trips, measured on the test world of `tests/person-page-route.mjs` (which pins the "after" column) by counting every call issued before a shared timer fires as one round:
+
+| Request | Statements before | Rounds before | Statements after | Rounds after |
+| --- | ---: | ---: | ---: | ---: |
+| `/person/<id>` document, found | 10 | 10 | 8 | 5 |
+| `/person/<id>` document, redirect | 11 | 11 | 9 | 6 |
+| `/person/<id>` document, absent | 11 | 11 | 9 | 6 |
+| detail | 33 | 19 | 30 | 12 |
+| filmography page | 52 | 31 | 46 | 18 |
+
+"Before" is `56b53260`. The opening fence still ends before the first content read and the closing fence starts after the last one.
 
 All pages reported `programme.state` `complete`. The marks of 50 Films that are all on air took 22 of the reader's 40 statements and 20,956 rows. Prediction reads are not in these numbers: the Worker's prediction scope was not wired in this harness.
 

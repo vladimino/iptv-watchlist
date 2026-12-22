@@ -49,12 +49,27 @@ await merge(file,[TA,TD]);
 const SURVIVOR=rows(file,`SELECT person_id FROM person_record WHERE record_id='${TA}'`)[0].person_id,SOURCE=SURVIVOR===TA?TD:TA;
 canonize(file);
 
+// The documented cost of the `/person/<id>` document (docs/reference/api/catalog.md): [statements, sequential round trips].
+const DOCUMENT={found:[8,5],redirected:[9,6],absent:[9,6]};
 const seg=encodeURIComponent,copy=(name,sql='')=>{const next=file.replace(/\.sqlite$/,'-'+name+'.sqlite');fs.copyFileSync(file,next);if(sql)exec(next,sql);return next;};
 const detail=async(env,person)=>{const answer=await personPageDetail(env,seg(person));Shape.detail(answer.body);return answer;};
 const list=async(env,person,params={},deps={})=>{const answer=await personPageFilmography(env,seg(person),new URLSearchParams(params),{nowMs:NOW,...deps});Shape.filmography(answer.body);return answer;};
 const walk=async(env,person,params={})=>{const films=[];let next=null,pages=0;do{const {status,body}=await list(env,person,{...params,...(next?{cursor:next}:{})});assert.equal(status,200,body.reason);films.push(...body.films);next=body.next??null;assert.ok(++pages<40);}while(next);return {films,pages};};
 const ids=films=>films.map(film=>film.filmId);
 const broken=(source,from,to='no_such_table')=>({DB:d1Standin(source,{rewrite:text=>text.replaceAll(from,to)})});
+// Sequential D1 round trips: every statement or batch issued before the shared timer fires belongs to one round, so concurrent reads count once and a chain of awaits counts each step.
+const rounds=source=>{
+ const seen={rounds:0,statements:0};let open=null;
+ const join=()=>open??=new Promise(resolve=>{seen.rounds++;setTimeout(()=>{open=null;resolve();},12);});
+ return {seen,env:{DB:d1Standin(source,{onQuery:()=>{seen.statements++;return join();},onBatch:list=>{seen.statements+=list.length;return join();}})}};
+};
+// Runs `act` once, right before the first statement (or batch) that matches: a writer that lands in the middle of a request.
+const during=(name,match,sql)=>{
+ const target=copy(name);let done=false;
+ const act=texts=>{if(!done&&texts.some(text=>match.test(text))){done=true;exec(target,sql);}};
+ return {env:{DB:d1Standin(target,{onQuery:text=>act([text]),onBatch:batch=>act(batch.map(item=>item.text))})},fired:()=>done};
+};
+const forge=(token,change)=>Buffer.from(JSON.stringify({...JSON.parse(Buffer.from(token,'base64url')),...change})).toString('base64url');
 const before=sha(fs.readFileSync(file));
 const {env,seen,stats}=counting(file);
 
@@ -136,6 +151,10 @@ const {env,seen,stats}=counting(file);
   const answer=await list(env,person,{...params,cursor:next});assert.deepEqual([answer.status,answer.body.reason],[400,'person_cursor_invalid'],JSON.stringify(params));
  }
  assert.equal((await list(env,SURVIVOR,{cursor:'garbage!'})).body.reason,'person_cursor_invalid');
+ for(const p of ['nobody','person:','person:'+'x'.repeat(400),'person:tmdb_actor/424242']){const forged=await list(env,SURVIVOR,{limit:'5',cursor:forge(next,{p})});assert.deepEqual([forged.status,forged.body.reason],[400,'person_cursor_invalid'],p.slice(0,30));}
+ const gone=await list(env,'person:tmdb_actor/424242',{limit:'5',cursor:next});
+ assert.deepEqual([gone.status,gone.body.reason],[503,'person_cursor_stale'],'a walk whose Person is gone is stale, not a proven absence');
+ assert.equal((await list(env,'person:tmdb_actor/424242')).status,404);
  // Two Persons merge between two pages: the cursor is stale under the survivor id and under the retired one.
  const walks=[XA,XD].map(async person=>[person,(await list(env,person,{limit:'1'})).body.next]),later=copy('merged');
  await Members.mergePersons(writeEnv(later),{mergeId:'m:later',personIds:[XA,XD],expectedRevisions:{[XA]:rev(later,XA),[XD]:rev(later,XD)},basis:'co_credit',evidence:{films:[F[2]],names:['zed split']},at:AT});
@@ -159,6 +178,9 @@ for(const params of [{},{status:'unmarked'},{watchlist:'1'}]){const answer=await
  const unlisted=broken(file,'watchlist_membership_authority');
  assert.ok((await list(unlisted,SURVIVOR)).body.films.every(film=>film.watchlist===null));
  assert.equal((await list(unlisted,SURVIVOR,{watchlist:'1'})).body.reason,'watchlist_unavailable');
+ // The membership read alone fails while its marker is readable: null, never false.
+ const lost=(await list(broken(file,'FROM watchlist_film WHERE film_id IN','FROM no_such_table WHERE film_id IN'),SURVIVOR,{limit:'50'})).body;
+ assert.ok(lost.films.length===50&&lost.films.every(film=>film.watchlist===null),'a failed Watchlist read is unknown');
  const dark={DB:d1Standin(copy('dark',"UPDATE published_epg_authority SET cutover='held';"))};
  const unmarked=(await list(dark,SURVIVOR)).body;
  assert.equal(unmarked.programme.state,'incomplete');assert.ok(unmarked.films.every(film=>film.programme===null));
@@ -175,6 +197,24 @@ for(const params of [{},{status:'unmarked'},{watchlist:'1'}]){const answer=await
  assert.equal((await detail({},SURVIVOR)).status,503);
 }
 
+// ---- fences: a write in the middle of a request never yields a mixed answer ----
+{
+ const refusedBy=async(world,reason,ask)=>{const answer=await ask(world.env);assert.ok(world.fired(),reason+' hook ran');assert.deepEqual([answer.status,answer.body.reason],[503,reason]);};
+ const PAGE=/ORDER BY m\.year IS NULL/,flip="UPDATE canonical_person_authority SET mode='legacy',generation=generation+1 WHERE id=1;UPDATE canonical_person_authority SET mode='canonical',generation=generation+1 WHERE id=1;";
+ const stage="INSERT OR REPLACE INTO personal_stage (stage,state,generation,flip_generation,updated_at) VALUES ('A','open',4,4,'"+AT+"');";
+ await refusedBy(during('mid-member',PAGE,`INSERT INTO person (id,role_id,contract_version,updated_at) VALUES ('person:tmdb_actor/999','tmdb_actor/999',1,'${AT}');INSERT INTO person_record (record_id,person_id,source,created_at,updated_at) VALUES ('person:tmdb_actor/999',${q(SURVIVOR)},'tmdb','${AT}','${AT}');`),'person_moved',world=>list(world,SURVIVOR));
+ await refusedBy(during('mid-authority',PAGE,flip),'person_authority_moved',world=>list(world,SURVIVOR));
+ await refusedBy(during('mid-detail',/(FROM|JOIN) person_portrait_source/,flip),'person_authority_moved',world=>detail(world,SURVIVOR));
+ await refusedBy(during('mid-facts',PAGE,stage),'film_facts_moved',world=>list(world,SURVIVOR));
+ const counted=during('mid-counters',/COUNT\(\*\) AS films/,stage),answer=await detail(counted.env,SURVIVOR);
+ assert.ok(counted.fired());assert.deepEqual([answer.status,answer.body.person.counters],[200,{films:N,watched:null}],'a count over a moved authority is unknown');
+ // The document: neither an absence nor a redirect survives a moved authority.
+ for(const person of ['person:tmdb_actor/424242',SOURCE]){
+  const world=during('mid-doc-'+person.length,/FROM person_redirect/,flip),status=await personDocumentStatus(world.env,seg(person),new URL('https://x.test/person/x'));
+  assert.ok(world.fired());assert.deepEqual(status,{status:200,location:null});
+ }
+}
+
 // ---- predictions through the existing scoped reader: current, stale, none, unreadable ----
 {
  const prediction=version=>({predictedRating:4,probability4Plus:0.7,confidence:'high',tasteProfileVersion:version});
@@ -189,6 +229,11 @@ for(const params of [{},{status:'unmarked'},{watchlist:'1'}]){const answer=await
  assert.deepEqual(served[1],{state:'stale',predictedRating:4,probability4Plus:0.7,confidence:'high'},'a stale value is shown and says it is stale');
  assert.ok((await marks({coverage:'legacy'})).every(item=>item.state==='unavailable'),'an unproven currency is never presented as current or stale');
  assert.equal(await filmPredictionMarks(env,[{filmId:F[0],genres:[]}],{scope:null,freshnessOf}),null);
+ // An answer that names another Film is not this Film's prediction, whatever it says.
+ for(const state of ['present','absent'])for(const [filmId,expected] of [[F[0],state==='present'?'current':'none'],[F[1],'unavailable']]){
+  const scope={read:async keys=>({byKey:Object.fromEntries(keys.map(key=>[key,{state,filmId,entry:{prediction:prediction(2)}}]))}),recovery:async()=>provider,still:async()=>{}};
+  assert.equal((await filmPredictionMarks(env,[{filmId:F[0],genres:[]}],{scope,freshnessOf})).get(F[0]).state,expected,state+' '+filmId);
+ }
 }
 
 // ---- the shared facts module used as sets and counts (the Person list) ----
@@ -211,9 +256,17 @@ for(const params of [{},{status:'unmarked'},{watchlist:'1'}]){const answer=await
  assert.deepEqual(await status(env,ABSENT),{status:404,location:null});
  const legacy={DB:d1Standin(copy('doc-legacy',"UPDATE canonical_person_authority SET mode='legacy',generation=2 WHERE id=1;"))},held={DB:d1Standin(copy('doc-held',"UPDATE film_person_authority SET cutover='held',generation=3 WHERE id=1;"))};
  for(const world of [{},legacy,held,broken(file,'person_redirect'),broken(file,'person_record')])for(const person of [ABSENT,SOURCE])assert.deepEqual(await status(world,person),shell,'unknown is never absence or a redirect');
- const measured=counting(file);await status(measured.env,SURVIVOR);
- assert.ok(measured.seen.statements.length<=10&&measured.stats.written===0,String(measured.seen.statements.length));
- assert.equal(measured.seen.statements.some(statement=>/(FROM|JOIN) (film_person_credit|personal_|film_metadata|person_dimension)/.test(statement)),false);
+ // Its cost for each outcome: [statements, sequential round trips].
+ for(const [person,code,expected] of [[SURVIVOR,200,DOCUMENT.found],[SOURCE,302,DOCUMENT.redirected],[ABSENT,404,DOCUMENT.absent]]){
+  const measured=counting(file),trips=rounds(file);
+  assert.equal((await status(measured.env,person)).status,code);await status(trips.env,person);
+  assert.deepEqual([measured.seen.statements.length,trips.seen.rounds],expected,String(code));
+  assert.equal(measured.stats.written,0);
+  assert.equal(measured.seen.statements.some(statement=>/(FROM|JOIN) (film_person_credit|personal_|film_metadata|person_dimension)/.test(statement)),false);
+ }
+ const page=rounds(file),header=rounds(file);
+ assert.equal((await list(page.env,SURVIVOR)).status,200);assert.equal((await detail(header.env,SURVIVOR)).status,200);
+ assert.deepEqual([header.seen.rounds,page.seen.rounds],[12,18],'sequential round trips of the detail and of a filmography page');
 }
 
 // ---- the built Worker: dispatch, statuses, HEAD, methods; at the legacy prediction route the marks stay `unavailable` ----

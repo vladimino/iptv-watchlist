@@ -9,8 +9,9 @@
 // - The Person, its films and their order come from the S7 reader; the facts from src/person-film-facts.js. A mark that cannot be read is its typed `unavailable`/null on a normal answer; a FILTER whose
 //   authority cannot be read refuses the request, because an empty list would be a false statement.
 // - Unfiltered, the programme marks are read for the Films of the page only. With `programme=1` the whole pinned window decides (ADR 0271 decision 3), and it refuses when that window cannot be read.
-import {database,many,one} from './film-person-authority.js';
-import {readCanonicalPerson,readPersonGate} from './canonical-person-reader.js';
+import {createGateReuse,database,failed,many,one,readAuthority,readServedMarker} from './film-person-authority.js';
+import {readPersonSchema} from './canonical-person-key.js';
+import {readCanonicalPerson} from './canonical-person-reader.js';
 import {PERSON_FILM_ID_SQL,readPersonFilmsByYear} from './person-filmography-reader.js';
 import {displayTitles as canonicalDisplayTitles} from './canonical-read-model.js';
 import {personFaultReason,resolvePersonInput} from './person-search-reader.js';
@@ -25,7 +26,7 @@ const STATUS=Object.freeze({found:200,redirected:200,absent:404,invalid:400,unav
 const reply=(contract,verdict,rest)=>({status:STATUS[verdict],body:{contract,verdict,...rest}});
 class Refusal extends Error{constructor(verdict,reason){super(reason);this.name='PersonPageRefusal';this.verdict=verdict;this.reason=reason;}}
 const refuse=(verdict,reason)=>new Refusal(verdict,reason);
-const CURSOR_FAULT=Object.freeze({person_cursor_invalid:'invalid',person_cursor_stale:'unavailable',person_filmography_noncanonical:'unavailable',person_moved:'unavailable'});
+const CURSOR_FAULT=Object.freeze({person_cursor_invalid:'invalid',person_cursor_stale:'unavailable',person_filmography_noncanonical:'unavailable'});
 function refusalOf(contract,error){
  if(error instanceof Refusal)return reply(contract,error.verdict,{reason:error.reason});
  if(Object.hasOwn(CURSOR_FAULT,String(error?.code)))return reply(contract,CURSOR_FAULT[error.code],{reason:error.code});
@@ -33,11 +34,19 @@ function refusalOf(contract,error){
 }
 const text=value=>typeof value==='string'&&value.trim()?value:null;
 
-async function gateOf(env){
- const {authority}=await readPersonGate(env);
- if(authority.mode!=='canonical')throw refuse('unavailable','person_authority_legacy');
- return authority;
+// The Person gate of one request: the refusals of the shared reader gate (schema ready, marker not held), then canonical mode. The schema facts and the Film/Person marker are independent, so they are read
+// together. `opening` is awaited BEFORE any content read and `still` runs AFTER the last one; no content read ever runs beside a fence. `env` carries one request-scoped schema reuse, so the closing read
+// repeats only the authority rows (the installed objects only move forward).
+const gatedEnv=env=>({...env,gateReuse:createGateReuse()});
+async function gateRows(env,marker){
+ const [schema,read]=await Promise.all([readPersonSchema(env),marker(env).then(value=>({value}),error=>({error}))]);
+ if(schema.verdict!=='ready')throw failed('canonical_person_schema');
+ if(read.error)throw read.error;
+ if(read.value.state==='held')throw failed('film_person_held');
+ if(schema.mode!=='canonical')throw refuse('unavailable','person_authority_legacy');
+ return {generation:schema.generation,marker:read.value.state+'/'+read.value.generation};
 }
+const opening=env=>gateRows(env,readAuthority);
 // Segment -> {personId, requestedId, redirected}. A role id is a record id: it answers `redirected` when another Person id holds that record now.
 async function identify(env,segment){
  const parsed=personDetailEntry(segment);
@@ -47,16 +56,16 @@ async function identify(env,segment){
  if(found.verdict==='unknown')throw refuse('absent','person_has_no_record');
  throw refuse(found.verdict==='invalid'?'invalid':'unavailable',found.reason||'person_read_unavailable');
 }
-// The closing fence: one Person authority through the whole answer.
+// The closing fence: one Person authority and one Film/Person marker through the whole answer.
 async function still(env,before){
- const after=await gateOf(env);
- if(after.generation!==before.generation)throw refuse('unavailable','person_authority_moved');
+ const after=await gateRows(env,readServedMarker);
+ if(after.generation!==before.generation||after.marker!==before.marker)throw refuse('unavailable','person_authority_moved');
 }
 // The identity alone, for the HTML document (src/person-document-route.js): {verdict, requestedId?, personId?, reason?}, never throws. No name, credit or fact is read.
 // Both outcomes that change an HTTP status, `absent` and `redirected`, are proven under one unmoved Person authority.
-export async function personPageIdentity(env,segment){
+export async function personPageIdentity(rawEnv,segment){
  try{
-  const authority=await gateOf(env);
+  const env=gatedEnv(rawEnv),authority=await opening(env);
   let answer;
   try{const who=await identify(env,segment);answer={verdict:who.redirected?'redirected':'found',requestedId:who.requestedId,personId:who.personId};}
   catch(error){if(!(error instanceof Refusal))throw error;answer={verdict:error.verdict,reason:error.reason};}
@@ -84,10 +93,10 @@ function portraitOf(portrait){
  if(!portrait)return {...UNREAD_PORTRAIT};
  return {status:portrait.status,reference:portrait.reference??null,source:portrait.source??null,license:text(portrait.license),attribution:text(portrait.attribution),licenseUrl:text(portrait.licenseUrl)};
 }
-export async function personPageDetail(env,segment){
+export async function personPageDetail(rawEnv,segment){
  const contract=PERSON_PAGE_DETAIL_CONTRACT;
  try{
-  const authority=await gateOf(env),who=await identify(env,segment);
+  const env=gatedEnv(rawEnv),authority=await opening(env),who=await identify(env,segment);
   const [person,counts]=await Promise.all([readCanonicalPerson(env,who.personId,{portraitOptional:true}),counters(env,who.personId)]);
   if(!person.found||person.id!==who.personId)throw refuse('unavailable','person_moved');
   await still(env,authority);
@@ -107,8 +116,8 @@ export function parseFilmographyQuery(params){
  return {...query,scope:[query.order,query.status||'',query.watchlist?'l':'',query.programme?'p':''].join('.')};
 }
 // The predicates of the request, or a refusal when the authority of one cannot be read.
-async function filtersOf(env,query,nowMs){
- const filters=[],authorities=await readFactAuthorities(env);
+async function filtersOf(env,query,authorities,nowMs){
+ const filters=[];
  let programme=null;
  if(query.status){
   if(!authorities.personal.ok)throw refuse('unavailable',authorities.personal.reason);
@@ -137,10 +146,10 @@ const orNull=promise=>promise.catch(()=>null);
 async function filmsOf(env,page,{authorities,programme,nowMs,predictions}){
  const ids=page.map(film=>film.filmId);
  if(!ids.length)return {films:[],programme:programme||{state:'complete'}};
- const rows=new Map((await many(database(env),FILM_ROWS_SQL,[JSON.stringify(ids)])).map(row=>[row.film_id,row]));
- const [titled,personal,listed,marks,forecast]=await Promise.all([
+ const filmRows=many(database(env),FILM_ROWS_SQL,[JSON.stringify(ids)]).then(list=>new Map(list.map(row=>[row.film_id,row])));
+ const [rows,titled,personal,listed,marks,forecast]=await Promise.all([filmRows,
   orNull(canonicalDisplayTitles(env,ids)),readPersonalMarks(env,ids),readWatchlistMarks(env,ids,authorities),programme||readProgrammeMarks(env,ids,{nowMs}),
-  predictions?orNull(predictions(ids.map(filmId=>({filmId,genres:genresOf(rows.get(filmId)?.genres_json)})))):null,
+  predictions?orNull(filmRows.then(rows=>predictions(ids.map(filmId=>({filmId,genres:genresOf(rows.get(filmId)?.genres_json)}))))):null,
  ]);
  return {programme:marks,films:page.map(({filmId,roles,year})=>{
   const row=rows.get(filmId);
@@ -149,19 +158,23 @@ async function filmsOf(env,page,{authorities,programme,nowMs,predictions}){
  })};
 }
 // `deps.predictions([{filmId,genres}])` -> Map(filmId -> prediction mark) | null; the Worker passes the one prediction reader (filmPredictionMarks below). Without it every mark is `unavailable`.
-export async function personPageFilmography(env,segment,params,{predictions=null,nowMs=Date.now()}={}){
+export async function personPageFilmography(rawEnv,segment,params,{predictions=null,nowMs=Date.now()}={}){
  const contract=PERSON_PAGE_FILMOGRAPHY_CONTRACT;
  try{
-  const query=parseFilmographyQuery(params),authority=await gateOf(env);
+  const query=parseFilmographyQuery(params),env=gatedEnv(rawEnv),authority=await opening(env);
+  // The fact authorities open here, before any fact is read, beside the identity they do not depend on (the read never throws).
+  const factsOpen=readFactAuthorities(env);
   let who;
   // A cursor whose Person is gone is stale, not a proven absence of the Person the walk started with.
   try{who=await identify(env,segment);}catch(error){if(query.cursor&&error instanceof Refusal&&error.verdict==='absent')throw refuse('unavailable','person_cursor_stale');throw error;}
-  const facts=await filtersOf(env,query,nowMs);
+  const facts=await filtersOf(env,query,await factsOpen,nowMs);
   const page=await readPersonFilmsByYear(env,{personId:who.personId,role:query.role,order:query.order,limit:query.limit,cursor:query.cursor,scope:query.scope,filters:facts.filters});
-  if(!page.found||page.id!==who.personId)throw refuse('unavailable','person_moved');
+  if(!page.found||page.moved||page.id!==who.personId)throw refuse('unavailable','person_moved');
   const {films,programme}=await filmsOf(env,page.films,{...facts,nowMs,predictions});
-  if(!sameFactAuthorities(facts.authorities,await readFactAuthorities(env)))throw refuse('unavailable','film_facts_moved');
-  await still(env,authority);
+  // Both closing fences run after the last content read; they do not depend on each other.
+  const [factsNow,person]=await Promise.all([readFactAuthorities(env),still(env,authority).then(()=>null,error=>error)]);
+  if(!sameFactAuthorities(facts.authorities,factsNow))throw refuse('unavailable','film_facts_moved');
+  if(person)throw person;
   return reply(contract,who.redirected?'redirected':'found',head(who,{order:query.order,films,...(page.nextCursor?{next:page.nextCursor}:{}),programme:programmeState(programme)}));
  }catch(error){return refusalOf(contract,error);}
 }

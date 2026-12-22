@@ -126,7 +126,7 @@ export async function readCanonicalPerson(env, id, {portraitOptional = false} = 
   const located = await locate(db, env, requested);
   if (!located.found) return {found: false, requestedId: requested, id: located.id, redirected: located.redirected, authority};
   const person = located.id;
-  const [facts, original, firstAliases, assertions, formerIds, hasDirector, hasActor] = await Promise.all([
+  const [facts, original, firstAliases, assertions, formerIds, hasDirector, hasActor, portraits] = await Promise.all([
     nameFacts(db, person),
     readOriginal(db, person),
     aliasPage(db, person, null, PERSON_ALIAS_CAP),
@@ -134,8 +134,8 @@ export async function readCanonicalPerson(env, id, {portraitOptional = false} = 
     many(db, 'SELECT from_id FROM person_redirect WHERE to_person_id=? ORDER BY from_id LIMIT ?', [person, PERSON_REDIRECT_CAP + 1]),
     one(db, "SELECT EXISTS (SELECT 1 FROM film_person_credit_record WHERE person_id=? AND role='director') AS present", [person]),
     one(db, "SELECT EXISTS (SELECT 1 FROM film_person_credit_record WHERE person_id=? AND role='actor') AS present", [person]),
+    portraitFacts(db, person).catch(error => { if (portraitOptional) return null; throw error; }),
   ]);
-  const portraits = await portraitFacts(db, person).catch(error => { if (portraitOptional) return null; throw error; });
   const recordPage = bound(located.recordIds, PERSON_RECORD_CAP), assertionPage = bound(assertions, PERSON_KEY_CAP), formerPage = bound(formerIds, PERSON_REDIRECT_CAP);
   const name = preferredName(facts, original);
   const roles = ROLES.filter(role => Number((role === 'director' ? hasDirector : hasActor)?.present) === 1);
