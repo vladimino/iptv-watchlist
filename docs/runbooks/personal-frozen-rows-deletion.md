@@ -28,7 +28,7 @@ D1 `ratings_document`, exactly these keys:
 - `letterboxd/ratings/executor.json`
 - `letterboxd/imports/documents-manifest.json`
 
-D1 `ratings_view`: all rows. The Film aggregate (Film page, history, diagnostics) still selects them, but takes Personal facts from the Stage A rows; only its internal comparison token changes, so one request in flight can fail once. If reading `personal_stage` fails, `stageAOpen` and `stageAFactsOpen` fall back to this view: after deletion Finds would then show consumed films as unseen for that request.
+D1 `ratings_view`: all rows. The Film aggregate (Film page, diagnostics) still selects them, but takes Personal facts from the Stage A rows; only its internal comparison token changes, so one request in flight can fail once. If reading `personal_stage` fails, `stageAOpen` and `stageAFactsOpen` fall back to this view: after deletion Finds would then show consumed films as unseen for that request.
 
 R2, exactly these keys:
 
@@ -47,12 +47,13 @@ Do not run these after the deletion, or first make them refuse. The GO must name
 
 | Script | Lost input | Result without it |
 | --- | --- | --- |
-| `view-index-d1-export.mjs`, and every script that takes its output through `--view-index-d1` | `ratings_view` | exports every film as unrated, no error; the consumers accept that file |
+| `view-index-d1-export.mjs`, and every script that takes its output through `--view-index-d1` | `ratings_view` | exports every film as unrated and drops the ids that exist only in the view, no error; the consumers accept that file |
 | `view-index-membership-parity.mjs` | `ratings_view` | compares against an empty view |
 | `letterboxd-claim-cohort-preflight-production.mjs` (module `letterboxd-claim-cohort-preflight.mjs`) | `ratings_view` | its private snapshot has no view rows, so the alias conflict refusals cannot fire and a pair can be reported eligible that is refused today |
 | `local-d1.mjs` with a `d1Sql` export taken after the deletion | `ratings_view` | refuses the export: it requires view rows |
 | `letterboxd-claim-historical-production.mjs` | `ratings_view` | the before/after view comparison is empty on both sides and proves nothing |
 | `letterboxd-inferred-pair-repair.mjs` | `ratings_view` | none in practice: its write is already refused since the Stage A flip |
+| `letterboxd-reconcile.mjs` with a snapshot that holds R2 `facts/links.json` | the R2 copy | the inferred pair policy no longer sees a contradiction with a stored link |
 | `letterboxd-check-legacy-report.mjs` | `diary-identity.json` | no source document left to export for it |
 | `letterboxd-admission-cutover-production.mjs` | `diary-identity.json`, manifest | an absent queue counts as empty, so the `diary_link_intents` and `diary_reservations` blockers clear silently |
 | `personal-baseline-*`, `personal-diary-*`, `personal-control-*`, `personal-stage-a-*` (freeze, package, import, catch-up, flip) | diary, queue and control documents | the baseline freeze can record a document as absent; the other steps already refuse or do nothing because the stages are open |
@@ -65,11 +66,11 @@ Do not run these after the deletion, or first make them refuse. The GO must name
 | Data | Live reader | Effect of deleting today |
 | --- | --- | --- |
 | D1 `letterboxd/facts/scans/watchlist.json` | archive preview, `recordFilmFacts`, `applyDiaryEvidence`, chunk commit floors | the preview reports the watchlist source as `object_missing` |
-| D1 `letterboxd/facts/links.json` | `linkFilm`, `linkTmdbOnly`, `linksObservation`, Film aggregate, Film history, archive preview | an existing alias stops being a no-op and the write fails with `write_contention`; history and coverage degrade |
-| D1 `letterboxd/facts/films/*` | Film aggregate, Film history, `linksObservation` | history loses rating events; coverage becomes `ratings_evidence_unavailable` |
+| D1 `letterboxd/facts/links.json` | `linkFilm`, `linkTmdbOnly`, `linksObservation`, Film aggregate, archive preview, chunk commit, catalog preload, lid-only admission fence, lid attach | an existing alias stops being a no-op and the write fails with `write_contention`; coverage degrades; the admission fence loses its evidence |
+| D1 `letterboxd/facts/films/*` | Film aggregate, `linksObservation` | coverage becomes `ratings_evidence_unavailable` |
 | R2 `letterboxd/facts/films/*` | `GET /api/enrichment/quality` lists and reads the prefix | quality statistics become empty |
 
-Retiring these readers needs code, review and deploy first. History events must be preserved from relational facts or retained on purpose; do not delete to make a reader go quiet.
+Retiring these readers needs code, review and deploy first. Film history reads the rating events and the current rating from the relational rows ([contract](../reference/api/film-history.md#rating-rows-after-the-stage-a-flip)). Before deleting `films/*`, prove again that every `ratingHistory` entry has its `personal_rating_history` row; do not delete to make a reader go quiet.
 
 Never in scope: `letterboxd/ratings/raw/*`, `letterboxd/imports/*/raw/*`, `letterboxd/admissions/verified-films.json`, `letterboxd/display-exclusion.json`, `admin/actions/letterboxd_*`, `enrichment/films/*`, and every R2 object not listed above.
 
