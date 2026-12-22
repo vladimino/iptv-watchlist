@@ -449,7 +449,7 @@ writeAtomic('dist/server/index.js',[
   'const {readPersonGate,readCanonicalPerson}=CanonicalPersonReader;\n'+
   'const {resolvePersonInput,translatePersonSearchInput,personFaultReason}=PersonSearchReader;'),
  scopedImports('src/person-film-facts.js','PersonFilmFacts','const {database,many,one}=FilmPersonAuthority;\n'+
-  'const {markerState,readFilms}=PersonalFacts;\n'+
+  'const {readPersonalConsumerAuthority,readPersonalConsumerTerms}=PersonalConsumers;\n'+
   'const {readAvailabilityByFilm,readAvailabilityWindow}=AvailabilityReader;'),
  scopedImports('src/person-catalog-reader.js','PersonCatalogReader','const {normalizeFilmSearchText}=FilmSearch;\n'+
   'const {NAMED_PERSONS_SQL,PersonSearchError,encodePersonSearchCursor,hydratePersonCards,openPersonSearchCursor,parsePersonSearchRequest,personQueryDigest,personSearchCompleteSet,personSearchContext,personSearchGate,personSearchIndexVerdict,personSearchReads,searchPersons}=PersonSearchReader;\n'+
