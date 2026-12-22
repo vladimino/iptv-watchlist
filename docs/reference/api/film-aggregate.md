@@ -81,6 +81,25 @@ Every section has a `status` (`present`, `absent`, `unknown`, `unavailable`, `pa
 - **Statements.** At most 40 D1 statements per request, counted on the binding. The identity fence is reserved first; each section reserves its after-statement before its first read; the ratings coverage reads run first. A section that cannot get its statements is `unavailable`, `budget_exceeded`. A typical request uses about 20.
 - **Index use.** Every statement is served by a primary key or an existing index, checked by `EXPLAIN QUERY PLAN` in `tests/film-aggregate.mjs` on a database built from the real chain, which allows no scan of a base table or of an index (only the bound key lists, a constant row, derived tables, the recursive queue and the measuring CTE of the bounded document read). The retirement reads use `tmdb_retirement_decision_movie` (migration 0040) and the ancestry step `film_redirect_by_target` (migration 0043); both migrations are delivered offline and applied in the pre-activation window above.
 
+## `availability` by `film.id` (ADR 0248, dormant)
+
+**Actual:** the served section reads show rows by storage id (the table above). **Target, delivered but not called:** `availabilitySectionByFilmId` in `src/availability-section.js` reads the rows related to the resolved `film.id` ([ADR 0248](../../adr/0248-availability-is-the-published-generation-related-to-film-id-at-write-and-read-by-film-id.md) decisions 6 to 8 and 14; [availability reference](../domain/film-availability.md)). No route, flag or setting selects it. The switch is one code change: the aggregate imports the function, calls it in place of `availabilitySection`, and the bundle scope hands it the name; the rollback is a revert.
+
+Kept: `status`, `source`, `reason`, `token` (`programmeRunId`, `generation`, `shows`), `current` with the same seven fields per row and the same order, the 50-row cap, `unknown`/`no_authorized_alias`, and `unavailable` with `published_epg_unavailable`, `no_published_generation`, `budget_exceeded` and `generation_moved`. `current[].storageId` is the stored key of the row and is only reported, never looked up.
+
+| Difference | Meaning |
+| --- | --- |
+| `coverage: {status, reasons}` (added to `present` and `partial`) | `known_only`: every row that names this Film is in `current`. `incomplete`: something about the Film's rows is not known, with every reason. Neither is a statement that the Film is not broadcast |
+| `lifecycle` (added to `present` and `partial`) | the ADR 0114 state (`state`, `label`, `appearsAt`, `appearsAtKnown`, `appearsAtEstimated`, `archiveUntil`, `onAir`) of the known shows at the read instant, with the runtime of canonical metadata. Beside `incomplete`, `unavailable` means only that no **known** show makes it available |
+| `partial` | also given for `incomplete` coverage. `reason` is `shows_limit` for an exhausted cap, `budget_exceeded` for more aliases than the resolver keeps, otherwise the first coverage reason: `unbound_rows`, `stale_binding`, `reference_less_run`, `identity_fanout` or the resolver's own reason |
+| `unavailable` | new reasons: `identity_moved` (the identity changed after the request resolved it) and `availability_schema_absent` |
+| rows | a row counts only when it is related to the Film (or to a Film redirected to it) and every typed reference is an authorized claim of the survivor. Unbound, stale and pair-vetoed rows are withheld; a row related to the Film under a storage key that is no current alias is shown |
+| `token.shows` | the digest also covers the runtime, the redirect ancestors, the probes and the identity read-set with its veto ledger |
+
+**How a consumer sees `incomplete`.** Always as `status: "partial"` with `coverage.status: "incomplete"`; the known shows are still in `current`. A consumer that accepts only `present` (the film page projector `applyProvedFacts`) treats the shows as unknown, not as absent. A run with one reference-less row makes every Film `partial`.
+
+**Cost.** Two statements, one before and one after the other sections, as the served section. Every table is reached by a primary-key or index seek (`tests/availability-section.mjs`).
+
 ## Lid-only Film: `predictions.eligibility` (ADR 0217 decision 9, choice M1, AIR-673, dormant)
 
 A Film minted `film:lb:<lid>` is read by `film:lb:<lid>` and by the bare lid; `tmdb_<n>` answers `absent` (404) until an attach, and the permalink is `/film/<lid>` until a trusted movie claim exists. The `predictions` section keeps ADR 0216 sections 5 and 6b unchanged: known historical values and conflicts under authorized aliases are reported as read, `none` only under full negative proof, coverage as it is.
