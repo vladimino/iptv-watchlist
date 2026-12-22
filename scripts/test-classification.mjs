@@ -398,6 +398,9 @@ export const FILES={
  "person-catalog-shell.mjs": {
   "suite": "core"
  },
+ "person-page.mjs": {
+  "suite": "core"
+ },
  "prediction-alias-bridge-cohort.mjs": {
   "suite": "core"
  },
@@ -1217,6 +1220,12 @@ export const FILES={
   "suite": "core"
  },
  "personal-stage-a-retirement.mjs": {
+  "suite": "core"
+ },
+ "personal-stage-a-link-fence.mjs": {
+  "suite": "core"
+ },
+ "personal-stage-a-lid-only-writer.mjs": {
   "suite": "core"
  },
  "personal-stage-b-retirement.mjs": {
