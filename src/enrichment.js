@@ -2751,13 +2751,19 @@ function integrationHealth({posters,producer,person,sync,ratings,enabled,report,
 // turned the whole route into the Worker's generic 502.
 const FOOTER_SOURCE_TIMEOUT_MS=10000;
 const FOOTER_NOTE_CLASS=/^(timeout|unavailable|held|unsupported|film_person_unavailable|film_person_generation_moved|failed)$/;
-// AIR-993. Why a source failed, as a fixed class and a scrubbed message: without it a failed source cannot be told apart from an overloaded D1 or an
-// exhausted per-invocation limit. Quoted text and digit runs are removed, so no value of a stored record reaches the log.
+// AIR-993. Why a source failed, as fixed vocabulary only: without it a failed source cannot be told apart from an overloaded D1 or an exhausted
+// per-invocation limit. No text of a message reaches the log (a JSON parse error quotes the stored record): only a class and the first code-like token.
+const FOOTER_CAUSES=[['json',/JSON|Unexpected (token|end|non-whitespace)/],['invocation_limit',/too many (api requests|subrequests|queries)/i],['d1_overloaded',/overloaded|too many requests|queued for too long/i],['memory',/exceeded.*memory|memory limit/i],['timeout',/timed? ?out|timeout|exceeded.*(time|limit)/i],['connection',/network connection lost|connection (lost|reset|closed)/i],['sql',/no such (table|column)|syntax error|SQLITE_|too many SQL variables|statement too long|too big/i]];
 function footerFailureCause(error){
- let text='',at=error,depth=0;
- while(at&&depth++<4){text+=(text?' < ':'')+String(at?.code?at.code+' ':'')+String(at?.message??at);at=at.cause;}
- const cause=/too many (api requests|subrequests|queries)/i.test(text)?'invocation_limit':/overloaded|too many requests|queued for too long/i.test(text)?'d1_overloaded':/exceeded.*memory|memory limit/i.test(text)?'memory':/timed? ?out|timeout|exceeded.*(time|limit)/i.test(text)?'timeout':/network connection lost|connection (lost|reset|closed)/i.test(text)?'connection':/no such (table|column)|syntax error|SQLITE_|too many SQL variables|statement too long|too big/i.test(text)?'sql':'other';
- return {cause,detail:text.replace(/'[^']*'|"[^"]*"/g,'?').replace(/\d+/g,'N').replace(/\s+/g,' ').slice(0,200)};
+ try{
+  const texts=[],codes=[];
+  for(let at=error,depth=0;at&&depth++<4;at=at.cause){
+   texts.push(at?.name==='SyntaxError'?'JSON':String(at?.message??at));
+   if(typeof at?.code==='string'&&/^[a-z][a-z0-9_]{0,40}$/.test(at.code))codes.push(at.code);
+  }
+  const text=texts.join(' < ');
+  return {cause:FOOTER_CAUSES.find(([,pattern])=>pattern.test(text))?.[0]??'other',...(codes.length?{code:codes[0]}:{})};
+ }catch{return {cause:'other'};}
 }
 function footerSourceNote(source,kind,started,stage,error){
  const name=/^[a-z_]{1,40}$/.test(String(source))?source:'source';

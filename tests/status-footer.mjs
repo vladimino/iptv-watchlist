@@ -516,13 +516,14 @@ assert.equal(writes.length,writesBeforeStall,'recognition classification stays r
  const stored=notes.find(item=>item.source==='ratings');
  assert.equal(stored?.stage,'storage');assert.equal(stored?.class,'unavailable');assert.equal(typeof stored?.elapsedMs,'number');
  assert.equal(notes.some(item=>item.message||item.sql||item.filmId),false);
- // AIR-993: a failed source says why, as a class and a scrubbed text; quoted values and digits of a message never reach the log.
+ // AIR-993: a failed source says why in fixed words only; no text of a message reaches the log, not even of a JSON parse error that quotes the record.
  console.log=line=>{notes.push(JSON.parse(line));};
- context.footerSourceNote('index','failed',Date.now(),'guard',new Error("D1_ERROR: Too many API requests by single worker invocation. 'secret 12' tmdb 4567"));
+ context.footerSourceNote('index','failed',Date.now(),'guard',new Error("D1_ERROR: Too many API requests by single worker invocation. 'secret 12'"));
+ assert.equal(notes.at(-1).cause,'invocation_limit');
+ context.footerSourceNote('index','failed',Date.now(),'guard',new SyntaxError('Unexpected token S, "aaa",Solaris,"b" is not valid JSON'));
+ assert.equal(notes.at(-1).cause,'json');
  console.log=write;
- const why=notes.at(-1);
- assert.equal(why.cause,'invocation_limit');
- assert.equal(/secret|4567/.test(why.detail),false,why.detail);
+ assert.equal(/secret|Solaris/.test(JSON.stringify(notes)),false);
  delete context.CanonicalCatalogReader;
  const ranges=[];
  const previous=env.BUCKET.get.bind(env.BUCKET);
