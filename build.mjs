@@ -52,7 +52,7 @@ function personalStageBundle(){
  const aggregatePreamble='const {database}=FilmPersonAuthority;const {deriveFilm,markerState}=PersonalFacts;const {sha256Hex}=Sha256Sync;';
  const claimPreamble='const {database,failed,many,one,readAuthority}=FilmPersonAuthority;const {PersonalFactsError,STAGE_OPEN_SQL,markerState}=PersonalFacts;const {claimLedgerAcceptedPairStatement,readAcceptedPairDecision}=ClaimLedgerVeto;';
  const exitsPreamble='const {database}=FilmPersonAuthority;const {markerState,STAGE_OPEN_SQL,rowObservation,applyObservation,compareObservations,observe,PersonalFactsError}=PersonalFacts;';
- return scopedImports('src/personal-guards.js','PersonalGuards','',{extra:['PersonalGuardError']})+'\n'+scopedImports('src/personal-facts.js','PersonalFacts',factsPreamble,{transform:withoutLoader,extra:['PersonalFactsError']})+'\n'+scopedImports('src/personal-consumer-exits.js','PersonalConsumerExits',exitsPreamble)+'\n'+scopedImports('src/personal-aggregate.js','PersonalAggregate',aggregatePreamble)+'\n'+scopedImports('src/personal-claim-planner.js','PersonalClaimPlanner',claimPreamble)+'\n'+scopedImports('src/personal-stage-a-route.js','PersonalStageA',routePreamble);
+ return scopedImports('src/personal-guards.js','PersonalGuards','',{extra:['PersonalGuardError']})+'\n'+scopedImports('src/personal-facts.js','PersonalFacts',factsPreamble,{transform:withoutLoader,extra:['PersonalFactsError']})+'\n'+scopedImports('src/personal-consumer-exits.js','PersonalConsumerExits',exitsPreamble)+'\n'+scopedImports('src/personal-aggregate.js','PersonalAggregate',aggregatePreamble)+'\n'+scopedImports('src/personal-rating-history.js','PersonalRatingHistory','const {sha256Hex}=Sha256Sync;const {PERSONAL_AGGREGATE_SQL,personalReadFromRow}=PersonalAggregate;')+'\n'+scopedImports('src/personal-claim-planner.js','PersonalClaimPlanner',claimPreamble)+'\n'+scopedImports('src/personal-stage-a-route.js','PersonalStageA',routePreamble);
 }
 // Stage C routing is in the Worker and inert until stage C is open at its flip generation. personal-control.js loads the Diary
 // classifier from letterboxd-diary-identity.js, so this bundle follows that module. The Worker binds LetterboxdDiaryIdentity.
@@ -81,7 +81,622 @@ function personalConsumerBundle(){
 const DIST_FILES=['dist/server/index.js','dist/server/workflow-entry.js'];
 const writeAtomic=(file,text)=>{const temp=file+'.'+process.pid+'.'+Date.now()+'.tmp';fs.writeFileSync(temp,text);fs.renameSync(temp,file);};
 fs.mkdirSync('dist/server',{recursive:true});
-writeAtomic('dist/server/index.js','const ASSETS='+JSON.stringify(assets)+';\nconst FILM_TITLE_DICTIONARY='+fs.readFileSync('data/film-titles.json','utf8')+';\n'+fs.readFileSync('src/domain/film-person.js','utf8')+'\n'+fs.readFileSync('src/domain/film-title-review.js','utf8')+'\n'+fs.readFileSync('src/domain/person-name-review.js','utf8')+'\n'+fs.readFileSync('src/domain/tmdb-tv-identity.js','utf8')+'\n'+fs.readFileSync('src/domain/prediction-versions.js','utf8')+'\n'+fs.readFileSync('src/domain/film-history.js','utf8')+'\n'+fs.readFileSync('src/domain/prediction-quality.js','utf8')+'\n'+fs.readFileSync('src/domain/profile-impact.js','utf8')+'\n'+fs.readFileSync('src/domain/prediction-compatibility.js','utf8')+'\n'+fs.readFileSync('src/domain/fingerprint-compatibility.js','utf8')+'\n'+fs.readFileSync('src/domain/scored-resolution.js','utf8')+'\n'+fs.readFileSync('src/domain/resolution-acceptance.js','utf8')+'\n'+scoped('src/upstream-cooldown.js','UpstreamCooldown')+'\n'+fs.readFileSync('src/sources.js','utf8')+'\n'+fs.readFileSync('src/ratings-seed.js','utf8')+'\n'+scopedEpgPriority()+'\n'+scoped('src/domain/discovery-observation-index.js','DiscoveryIndex')+'\n'+scoped('src/published-epg.js','PublishedEpg')+'\n'+scoped('src/film-person-authority.js','FilmPersonAuthority')+'\n'+scopedImports('src/prediction-lid-only-exclusion.js','PredictionLidOnly','const {database,failed,many}=FilmPersonAuthority;')+'\n'+scoped('src/catalog-enrichment-plan.js','CatalogEnrichmentPlan')+'\n'+scopedImports('src/event-authority.js','EventAuthority','const {database,failed,one,many}=FilmPersonAuthority;')+'\n'+scopedImports('src/event-record-store.js','EventRecordStore','const {requireD1Route,d1BatchCondition,legacyBatchCondition,fenceStatement,FENCE_VIOLATION}=EventAuthority;')+'\n'+scopedImports('src/event-legacy-shape.js','EventLegacyShape','')+'\n'+scopedImports('src/event-record-reader.js','EventRecordReader','const {eventRecordSchemaVerdict,PROBE_SQL,INLINE_MAX_REFS}=EventRecordStore;\nconst {requireD1Route}=EventAuthority;')+'\n'+scopedImports('src/events-per-tick-cohort.js','EventsPerTickCohort','')+'\n'+scopedImports('src/event-history-import.js','EventHistoryImport','const {readEventAuthority,eventRoute,legacyBatchCondition,fenceStatement,FENCE_VIOLATION}=EventAuthority;\nconst {legacyShape}=EventLegacyShape;\nconst {CLASS:COHORT_CLASS,EVENT_TYPE:COHORT_EVENT_TYPE,classifyObject:classifyCohortObject}=EventsPerTickCohort;\nconst {PHASE_RANK,INLINE_MAX_REFS,INLINE_MAX_SOURCES,INLINE_MAX_DETAILS_BYTES,FIELD_BYTES,REFS_PER_STATEMENT,archiveSortKey,digestOf,eventBody,eventOccurredAt,publishEvent,readEvent,validateEvent,validateEventStaged}=EventRecordStore;')+'\n'+scopedImports('src/event-reference-d1.js','EventReferenceD1','const {requireD1Route}=EventAuthority;\nconst {PROBE_SQL,eventRecordSchemaVerdict,eventOccurredAt,legacyKeyOf,publishEvent,readEvent}=EventRecordStore;')+'\n'+scopedImports('src/catalog-enrichment-store.js','CatalogEnrichmentStore','const {database,failed,many,one,reuseSchemaFact}=FilmPersonAuthority;\nconst {controlGuard,leaseGuard}=CatalogEnrichmentPlan;\n')+'\n'+scoped('src/canonical-producer-fence.js','ProducerFence')+'\n'+scopedImports('src/film-metadata-provenance.js','FilmMetadataProvenance','const {failed,many,one}=FilmPersonAuthority;\nconst {computeAnchors,anchorSetGuard,canonicalJson}=CatalogEnrichmentPlan;')+'\n'+scopedImports('src/canonical-person-key.js','PersonKeys','const {database,failed,many,one,peekSchemaFact,rememberSchemaFact}=FilmPersonAuthority;')+'\n'+scopedImports('src/canonical-person-shadow.js','PersonShadow','const {database,failed,many,one}=FilmPersonAuthority;\nconst canonicalPersons=(...args)=>PersonIdentity.canonicalPersons(...args);\nconst {OBTAINED,claimsOfKeys,claimsOfList,isNativeRow,nativeKeyOf,normalizeShadowRecords,readPersonSchema,recordWriteStatements,typedLegacyKey,validKey}=PersonKeys;')+'\n'+scoped('src/film-title-policy.js','FilmTitlePolicy')+'\n'+scoped('src/canonical-digest.js','CanonicalDigest')+'\n'+scopedImports('src/localization-resolution.js','LocalizationResolution','const {assertWritable,database,failed,many,readAuthority,readSource}=FilmPersonAuthority;\nconst {FILM_TITLE_POLICY,ACTIVE_FILM_TITLE_POLICY,filmTitlePolicyName,knownFilmTitlePolicy}=FilmTitlePolicy;')+'\n'+scopedImports('src/film-owner-evidence.js','FilmOwnerEvidence','const {database,failed,many,one}=FilmPersonAuthority;\nconst {ownerCandidatesFromEntries}=LocalizationResolution;\nconst {digestOf}=CanonicalDigest;')+'\n'+scoped('src/domain/film-search.js','FilmSearch')+'\n'+scopedImports('src/domain/film-search-index.js','FilmSearchIndex','const {normalizeFilmSearchText}=FilmSearch;')+'\n'+scoped('src/domain/person-name-policy.js','PersonNamePolicy')+'\n'+scopedImports('src/domain/canonical-person-read-model.js','CanonicalPersonReadModel','const {candidateOfFact,compareCandidates,displayable,evidenceOf,rankOf,tierOf}=PersonNamePolicy;')+'\n'+scopedImports('src/domain/person-search-index.js','PersonSearchIndex','const {normalizeFilmSearchText}=FilmSearch;')+'\n'+scopedImports('src/person-search-index-writer.js','PersonSearchIndexWriter','const {failed,many}=FilmPersonAuthority;\nconst {PERSON_SEARCH_MAX_NAMES,buildPersonSearchRows,planPersonSearchReplace}=PersonSearchIndex;\nconst {groupOfFact,nameFactOf,originalName,preferredName}=CanonicalPersonReadModel;\nconst {declaredLanguage}=LocalizationResolution;')+'\n'+scopedImports('src/film-search-index-writer.js','FilmSearchIndexWriter','const {many,one}=FilmPersonAuthority;\nconst {buildFilmSearchRows,filmSearchUnitExact,planFilmSearchKeepConditions,planFilmSearchReplace,planFilmSearchReplaceMany,D1_MAX_BOUND_PARAMETERS,D1_MAX_ROW_BYTES,D1_MAX_STATEMENT_BYTES}=FilmSearchIndex;\nconst {ACTIVE_FILM_TITLE_POLICY,FILM_TITLE_POLICY}=FilmTitlePolicy;')+'\n'+scopedImports('src/film-search-index-unit.js','FilmSearchIndexUnit','const {database,failed,many,readAuthority}=FilmPersonAuthority;\nconst {filmSearchIndexSchemaState,isMergedRowOverflow,mergedNameStatements,nameInputsAfter,planFilmIndexMaintained,planFilmIndexRemoval,planFilmIndexUnitsPacked,readFilmNameInputs,readFilmSearchStoredUnit}=FilmSearchIndexWriter;\nconst {localizationInputsFromRows,ownerCandidatesFromEntries,resolveFilmTitle}=LocalizationResolution;\nconst {EVIDENCE_PROOF_EDGES,EVIDENCE_PROOF_LINKS,EVIDENCE_READ_IDS,EVIDENCE_READ_PAGE,ownerEvidenceStatements,readOwnerReviewToken}=FilmOwnerEvidence;')+'\n'+scopedImports('src/film-discovery-order.js','FilmDiscoveryOrder','const {database,failed,many,one}=FilmPersonAuthority;\nconst {digestOf}=CanonicalDigest;')+'\n'+scopedImports('src/canonical-mutations.js','CanonicalMutations','const {assertWritable,database,dropGateReuse,failed,many,one,readAuthority,readBatch,readWriterGate}=FilmPersonAuthority;\nconst {bindProducerFence,fenceStatements}=ProducerFence;\nconst {readControl,reconcileMetadata}=FilmMetadataProvenance;\nconst {mergeIndexRefusal,planFilmSearchIndexUnit,planFilmSearchMergeUnit}=FilmSearchIndexUnit;\nconst {assertNoCreditConflict,creditShadowStatements,mergeFilmShadowStatements,personShadowStatements,plannedHolderOf,readCreditAdmissionModel,readShadowPlan,shadowAliasRowsOf}=PersonShadow;\nconst {personSearchIndexPresent,personSearchIndexUnplanned,planPersonSearchMaintenance}=PersonSearchIndexWriter;\nconst {discoveryOrderMergeStatement}=FilmDiscoveryOrder;')+'\n'+scopedImports('src/letterboxd-admission-authority.js','LetterboxdAdmissionAuthority','const {database,failed,one}=FilmPersonAuthority;')+'\n'+scopedImports('src/canonical-receipt-measure.js','CanonicalReceiptMeasure','const {failed,many,one}=FilmPersonAuthority;\nconst {fenced}=CanonicalMutations;')+'\n'+scopedImports('src/canonical-receipts.js','CanonicalReceipts','const {assertWritable,database,dropGateReuse,failed,many,one,readAuthority,readWriterGate,reuseSchemaFact}=FilmPersonAuthority;\nconst {fenced}=CanonicalMutations;\nconst {isMeasuredScope,measureSchemaPresent,settledMeasure}=CanonicalReceiptMeasure;\nconst {canonicalJson,digestOf}=CanonicalDigest;')+'\n'+scopedIdentityEvidence()+'\n'+scopedDiscoveryAuthority()+'\n'+scopedImports('src/discovery-event-visibility-d1.js','DiscoveryEventVisibilityD1','const {discoveryEventOfD1,publishDiscoveryEventD1}=EventReferenceD1;\nconst {admissionDigest,discoveryPlan,publishEvent,readEvent,validateEvent}=EventRecordStore;\nconst {planWorkflowWitness,readWorkflow,writeWorkflow}=DiscoveryAuthority;\nconst {requireD1Route}=EventAuthority;')+'\n'+scopedImports('src/localization-sources.js','LocalizationSources','const {assertWritable,database,failed,many,one,readAuthority}=FilmPersonAuthority;\nconst {fenced}=CanonicalMutations;\nconst {planFilmSearchIndexUnit}=FilmSearchIndexUnit;\nconst {personSearchIndexPresent,planPersonSearchMaintenance}=PersonSearchIndexWriter;\nconst {LOCALIZATION_SOURCE_CAP,LOCALIZATION_READ_CHUNK,AUTOMATIC_SOURCE_ORDER,POLICY_FIXED_ORDER,POLICY_FILM_RUSSIAN_FIRST,declaredLanguage,OWNER_PROJECTION,isOwnerProjection,resolveLocalization,resolveFilmTitle,ownerCandidatesFromEntries,localizationInputsFromRows,loadLocalizationInputs,readLocalization,compareLocalization,TABLE,checkAutomatic,instant,parse,present,stable}=LocalizationResolution;')+'\n'+scoped('src/title-source-carrier.js','TitleSourceCarrier')+'\n'+scopedImports('src/canonical-film-writers.js','CanonicalFilmWriters','const {assertWritable,database,failed,many,one,readAuthority,readBatch,readWriterGate}=FilmPersonAuthority;\nconst {fenced,metadataLocked,MUTATION_STATEMENT_CAP}=CanonicalMutations;\nconst {resolveFilmTitle}=LocalizationSources;\nconst {planMetadataClear,planMetadataProvenance,readProvenance,emptyCounts}=FilmMetadataProvenance;\nconst {planFilmSearchIndexUnit}=FilmSearchIndexUnit;\nconst {attemptGenCapability,bumpFor,epgLineageOf,isMeasuredScope,measuredColumns,measuredTail,unmeasuredColumns}=CanonicalReceiptMeasure;\nconst {TITLE_SOURCE_ORDER,readTitleSource,titleSourceValueBound,sameTitleSourceCarrier}=TitleSourceCarrier;')+'\n'+scopedImports('src/film-localization-projection.js','FilmLocalizationProjection','const {assertWritable,database,failed,many,one,readAuthority}=FilmPersonAuthority;\nconst {fenced,MUTATION_STATEMENT_CAP}=CanonicalMutations;\nconst {planFilmSearchIndexUnit}=FilmSearchIndexUnit;\nconst {FILM_TITLE_POLICY,ACTIVE_FILM_TITLE_POLICY,filmTitleResolverIdentity,filmTitlePolicyOfIdentity}=FilmTitlePolicy;\nconst {OWNER_PROJECTION,isOwnerProjection,ownerCandidatesFromEntries,resolveLocalization}=LocalizationSources;\nconst {canonicalJson,digestOf}=CanonicalReceipts;\nconst {PROJECTION_OWNER_ENTRY_CAP,PROJECTION_REDIRECT_DEPTH,PROJECTION_ANCESTOR_CAP,readOwnerReviewToken,ownerTokenStatements:ownerEvidenceTokenStatements}=FilmOwnerEvidence;\nconst {LOCALIZATION_ROW,readFilmSnapshot}=CanonicalFilmWriters;')+'\n'+scopedImports('src/film-localization-reconciler.js','FilmLocalizationReconciler','const {assertWritable,database,failed,many,one,readAuthority,readBatch,readWriterGate}=FilmPersonAuthority;\nconst {fenced,MUTATION_STATEMENT_CAP}=CanonicalMutations;\nconst {canonicalJson,defineOperation,digestOf,readReceipt,receiptedWrite,requestIdOf}=CanonicalReceipts;\nconst {PROJECTION_RESOLVER,PROJECTION_UPSERT,legacyCandidate,ownerTokenStatements,projectionInputs,projectionOf,readOwnerReviewToken}=FilmLocalizationProjection;\nconst {LOCALIZATION_ROW,readLocalizationSnapshot}=CanonicalFilmWriters;\nconst {planFilmSearchIndexUnit}=FilmSearchIndexUnit;\nconst {FILM_ALIAS_SQL,filmSearchIndexSchemaState,filmSearchIndexSchemaStateOnce}=FilmSearchIndexWriter;\nconst {planFilmSearchReplace}=FilmSearchIndex;\nconst {ACTIVE_FILM_TITLE_POLICY,FILM_TITLE_POLICY,FILM_TITLE_POLICY_RUSSIAN_FIRST,filmTitlePolicyId,filmTitlePolicyOfIdentity,filmTitleResolverIdentity}=FilmTitlePolicy;\nconst {declaredLanguage}=LocalizationSources;')+'\n'+scopedImports('src/canonical-writer-route.js','CanonicalWriterRoute','const {assertWritable,failed,readRouteGate}=FilmPersonAuthority;')+'\n'+scopedImports('src/canonical-producer-adapters.js','CanonicalProducerAdapters','const {failed}=FilmPersonAuthority;\nconst {writerRoute}=CanonicalWriterRoute;\nconst {RECONCILE_LIMIT_MAX,RETRY_POLICY,defineOperation,digestOf,readReceipt,receiptedWrite,reconcileReceipts,requestIdOf}=CanonicalReceipts;\nconst {planFilmFacts,readFilmSnapshot,writeFilmFacts}=CanonicalFilmWriters;\nconst {PROJECTION_RESOLVER,filmLocalizationProjectionState,planFilmLocalizationProjection,projectionInputs,readOwnerReviewToken,witnessOf,writeFilmLocalizationProjection}=FilmLocalizationProjection;')+'\n'+scopedImports('src/canonical-person-state.js','CanonicalPersonState','const {assertWritable,database,failed,many,one,readAuthority}=FilmPersonAuthority;\nconst {fenced}=CanonicalMutations;\nconst {mirroredAliasRows,plannedHolderOf,readShadowPlan,stateShadowStatements}=PersonShadow;\nconst {personSearchIndexPresent,personSearchIndexUnplanned,planPersonSearchMaintenance}=PersonSearchIndexWriter;')+'\n'+scopedImports('src/canonical-person-adapters.js','CanonicalPersonAdapters','const {database,failed,many,one}=FilmPersonAuthority;\nconst {writerRoute}=CanonicalWriterRoute;\nconst {RETRY_POLICY,defineOperation,digestOf,receiptedWrite}=CanonicalReceipts;\nconst {readPersonStatePlan,recordPersonState}=CanonicalPersonState;\nconst {mutateFilm}=CanonicalMutations;\nconst {SOURCE_CHANGED,producerRequestId}=CanonicalProducerAdapters;')+'\n'+scopedImports('src/canonical-person-mutation-producer.js','CanonicalPersonMutation','const {database,failed,many,one}=FilmPersonAuthority;\nconst {writerRoute}=CanonicalWriterRoute;\nconst {RETRY_POLICY,defineOperation,digestOf,receiptedWrite}=CanonicalReceipts;\nconst {mutatePerson}=CanonicalMutations;\nconst {plannedHolderOf,readShadowPlan}=PersonShadow;\nconst {SOURCE_CHANGED,producerRequestId}=CanonicalProducerAdapters;\nconst {CONTENT_REFUSALS}=CanonicalPersonAdapters;')+'\n'+scopedImports('src/canonical-producer-run.js','CanonicalProducerRun','const {RETRY_POLICY,backoffMs,canonicalJson,digestOf}=CanonicalReceipts;')+'\n'+scopedImports('src/canonical-epg-producer.js','CanonicalEpgProducer','const {failed}=FilmPersonAuthority;\nconst {FILM_FACTS_OPERATION,applyFilmFacts,filmFactsOperation,producerRequestId,producerRouteOpen,reconcileOwnOrigin,resolveReleaseInput}=CanonicalProducerAdapters;')+'\n'+scopedImports('src/canonical-epg-person-producer.js','CanonicalEpgPersonProducer','const {failed}=FilmPersonAuthority;\nconst {EPG_ORIGIN,EPG_UNIT_HARD_CAP,EPG_UNIT_LIMIT_DEFAULT,epgEvent,epgReplan,epgUnitCap}=CanonicalEpgProducer;\nconst {FILM_FACTS_OPERATION,filmFactsOperation,producerRequestId,producerRouteOpen,reconcileOwnOrigin}=CanonicalProducerAdapters;\nconst {PERSON_MUTATION_OPERATION,applyPersonMutation,personMutationContent,personMutationOperation}=CanonicalPersonMutation;\nconst {APPLY_UNIT:ADAPTER_APPLY,CREDITS_PER_UNIT_MAX,FILM_CREDITS_OPERATION,PERSON_STATE_OPERATION,filmCreditsContent,personStateContent,unitOperation}=CanonicalPersonAdapters;')+'\n'+scopedImports('src/canonical-dictionary-producer.js','CanonicalDictionaryProducer','const {failed}=FilmPersonAuthority;\nconst {applyFilmFacts,digestOf,filmFactsOperation,producerRequestId,producerRouteOpen,readFilmSnapshot,reconcileOwnOrigin,FILM_FACTS_OPERATION}=CanonicalProducerAdapters;')+'\n'+scopedImports('src/canonical-producer-events.js','CanonicalProducerEvents','const {PROOF_GATED_CODE,IDENTITY_RESTART_CAP}=ProducerFence;\nconst {lineageProvenanceSql}=CanonicalReceiptMeasure;\nconst {publishEvent}=EventRecordStore;\nconst {readEventAuthority,eventRoute,withLegacyEventWrite}=EventAuthority;')+'\n'+scopedImports('src/canonical-producer-telemetry.js','CanonicalProducerTelemetry','const {ledgerStateOf}=ProducerFence;')+'\n'+scopedImports('src/canonical-producer-chain.js','CanonicalProducerChain','const {database,failed,many,one,readAuthority}=FilmPersonAuthority;\nconst {fenced}=CanonicalMutations;\nconst {writerRoute}=CanonicalWriterRoute;\nconst {recordLeaseRenewal,CHAIN_BOUNDARY_MARGIN_MS,CHAIN_CLAIM_WINDOW_MS,CHAIN_EPOCH_CAP,CHAIN_LEASE_MS,CHAIN_PROGRESS_RELAUNCH_CAP,CHAIN_QUIET_MS,CHAIN_REBASE_CAP,CHAIN_RECOVERY_ATTEMPT_CAP,CHAIN_RECOVERY_WINDOW_MS,fenceStatements,producerInstanceId,recoveryBackoffMs,recoveryClassOf,requireFence,PROOF_GATED_CODE,snapshotLabel,proofGatedOpenSql,proofGatedRecoverable,LEDGER_PROBE_SQL,ledgerStateOf,readLedgerState,epochAdmitted,producerDue,leaseExpired}=ProducerFence;\nconst {IN_FLIGHT_STATES,outcomeId,outcomeInsert,stopRecovery}=CanonicalProducerEvents;')+'\n'+scopedImports('src/canonical-producer-store.js','CanonicalProducerStore','const {database,failed,many,one,readAuthority}=FilmPersonAuthority;\nconst {fenced}=CanonicalMutations;\nconst {writerRoute}=CanonicalWriterRoute;\nconst {LIVE_STATES,NO_STRIKE,ORIGINS,PRODUCER_PLAN_VERSION,TERMINAL_STATES,canTransition,keyOfRow,mintDictionaryVersion,resumeDecision}=CanonicalProducerRun;\nconst {recordLeaseRenewal,fenceStatements}=ProducerFence;\nconst {completeChainStatements,leaseRenewStatements,passedOutcomeStatements,readChain}=CanonicalProducerChain;')+'\n'+scoped('src/canonical-producer-required-children.js','CanonicalProducerRequiredChildren')+'\n'+scopedImports('src/canonical-producer-driver.js','CanonicalProducerDriver','const {emitEpgFilmCredits,planPersonUnitsForIdentity}=CanonicalProducerRequiredChildren;\nconst {EPG_UNIT_HARD_CAP,applyEpgUnits,epgEvent,planEpgUnitsWithRefusals}=CanonicalEpgProducer;\nconst {applyEpgPersonUnits,planEpgPersonUnitsWithRefusals,reconcileEpgRun}=CanonicalEpgPersonProducer;\nconst {applyDictionaryUnits,planDictionaryUnits}=CanonicalDictionaryProducer;\nconst {FILM_FACTS_OPERATION,digestOf,filmFactsDigest,producerRouteOpen,resolveReleaseInput}=CanonicalProducerAdapters;\nconst {PERSON_MUTATION_OPERATION,personMutationDigest}=CanonicalPersonMutation;\nconst {FILM_CREDITS_OPERATION,PERSON_STATE_OPERATION,unitDigest}=CanonicalPersonAdapters;\nconst {CLASS,afterRetry,keyOfRow,buildPlanEntries,canonicalFreshness,classOfCode,classifyProducerError,dictionaryUnitDigest,failureWrite,ownerReviewGuard,planFingerprint,prereqStamp,resumeIndex,retryDecision,strikeStep}=CanonicalProducerRun;\nconst {DUE_LIMIT_MAX,SLICE_STATEMENT_CAP,commitPassComplete,commitResume,commitSlice,commitStop,commitStrike,dueResults,earlierLiveResults,epgRunForGeneration,liveCoverageObligations,liveMembershipCount,liveResult,liveRunResults,mintDictionaryRun,openEpgRun,settleResult,updateResult}=CanonicalProducerStore;')+'\n'+scopedImports('src/canonical-producer-workflow.js','CanonicalProducerWorkflow','const {childKindBlocksIdentitySettle,emitEpgFilmCredits,planPersonUnitsForIdentity}=CanonicalProducerRequiredChildren;\nconst {database,failed,many,one,readAuthority}=FilmPersonAuthority;\nconst {readDocument,readMembers,readAuthority:readPublished}=PublishedEpg;\nconst {buildEpgPlan,runEpgProducerPass,retryEpgProducerResults,readCanonicalFreshness,classifyProducerError,createCauseRecorder,diagnoseFailure,interpretApply}=CanonicalProducerDriver;\nconst {reconcileEpgRun,applyEpgPersonUnits,planEpgPersonUnitsWithRefusals}=CanonicalEpgPersonProducer;\nconst {applyEpgUnits,planEpgUnitsWithRefusals,epgEvent}=CanonicalEpgProducer;\nconst {CHAIN_BOUNDARY_MARGIN_MS,CHAIN_CREATE_ATTEMPTS,CHAIN_FLOOR_D1_CALLS,CHAIN_FLOOR_D1_STATEMENTS,CHAIN_LEASE_MS,CHAIN_MAX_SLICES,CHAIN_QUIET_MS,CHAIN_REBASE_CAP,CHAIN_SLICE_DEADLINE_MS,CHAIN_SLICE_SIZE,successorDecision,operationCost,admitOperation,leaseRemainingMs,snapshotLabel,generationOrder,producerInstanceId,requireFence,proofGatedRecoverable,ledgerStateOf,recoveryClassOf,producerNotBefore,handoffAdmission,leaseExpired,STOP_TRIES,READBACK_MAX,REPLAY_TRIES,REPLAY_READS,FINALIZER_READS}=ProducerFence;\nconst {drainOutcomes,outcomeId,readOutcomeSchema,readOutcomeSchemaDetail}=CanonicalProducerEvents;\nconst {recoveryTransitionEvent,streakNoticeEvent,claimEvent,epochEndEvent,emitTelemetry,newProgress,noteSlice}=CanonicalProducerTelemetry;\nconst {claimChain,completeChain,handoffChain,launchChain,listNonterminalChains,markWorkEntered,parseReleasePin,pinChainReleases,renewChainLease,readChain,readChainRun,rebaseChain,recordHeldOutcome,recoverChain,recoverIdentityChain,IDENTITY_RECOVERY_CODE,relaunchChain,reopenChain,reopenRepairChain,completeRepairChain,stopChain,supersedeChain,takeoverChain,yieldChain}=CanonicalProducerChain;\nconst {epgRunForGeneration,liveFilmIdentityResults,settleResult,unitResultColumnProbe}=CanonicalProducerStore;\nconst composeOwedPass=(...a)=>CanonicalProducerOwedStage.composeOwedPass(...a);\nconst owedRetryBindings=(...a)=>CanonicalProducerOwedStage.owedRetryBindings(...a);')+'\n'+scopedImports('src/canonical-producer-admission-handoff.js','CanonicalProducerAdmissionHandoff','const {database,failed,many,one}=FilmPersonAuthority;\nconst {movieOf,resolveSourceIdentitiesEach}=CanonicalProducerWorkflow;\nconst {LIVE_FILM_FACTS_UNIT_CLAUSE,commitPassComplete,commitSlice,commitStop,liveResult,liveRunFilmFactsCount,liveRunResults,readResult,settleResult}=CanonicalProducerStore;\nconst {failureWrite}=CanonicalProducerRun;\nconst {digestOf}=CanonicalReceipts;\nconst {writerRoute}=CanonicalWriterRoute;\nconst reconcileDiscoveryMovie=(...args)=>DiscoveryUnifiedAdmission.reconcileDiscoveryMovie(...args);\nconst {applyFilmFacts}=CanonicalProducerAdapters;\nconst {readAuthority:readPublished}=PublishedEpg;\nconst {snapshotLabel}=ProducerFence;')+'\n'+scopedImports('src/canonical-producer-owed-stage.js','CanonicalProducerOwedStage','const {database,failed,many}=FilmPersonAuthority;\nconst {earlierLiveResults,liveRunResults,readRun,settleResult,successorCoverageGuard}=CanonicalProducerStore;\nconst {movieOf,drainEpgReceipts}=CanonicalProducerWorkflow;\nconst {SYSTEMIC,OWED_CODE,OWED_LIVE_PAGE,owedShape,owedSourceOf,selectOwedAdmission,watchCandidates,handoffOwed,recoverOwedAdmission,resumeOwedFacts}=CanonicalProducerAdmissionHandoff;')+'\n'+scopedImports('src/canonical-metadata-sync-producer.js','CanonicalMetadataSync','const {database,failed,many,one}=FilmPersonAuthority;\nconst {writerRoute}=CanonicalWriterRoute;\nconst {RETRY_POLICY,defineOperation,digestOf,operationRegistry,receiptedWrite}=CanonicalReceipts;\nconst {planFilmFacts,readFilmSnapshot,writeFilmFacts}=CanonicalFilmWriters;\nconst {PROJECTION_RESOLVER,filmLocalizationProjectionState,planFilmLocalizationProjection,projectionInputs,readOwnerReviewToken,witnessOf,writeFilmLocalizationProjection}=FilmLocalizationProjection;\nconst {INLINE_RECONCILE_LIMIT,SOURCE_CHANGED,filmFactsContent,producerRequestId,producerRouteOpen,reconcileOwnOrigin}=CanonicalProducerAdapters;\nconst {compareLocalization,loadLocalizationInputs,recordLocalizationSources,resolveLocalization,resolveFilmTitle}=LocalizationSources;\nconst {planConflicts,recordLocalizationConflicts}=CanonicalPersonState;\nconst {filmTitlePolicyOfIdentity,filmTitleResolverIdentity}=FilmTitlePolicy;')+'\n'+scopedImports('src/canonical-discovery-admission-producer.js','CanonicalDiscoveryAdmission','const {RETRY_POLICY,defineOperation,digestOf,operationRegistry,receiptedWrite}=CanonicalReceipts;\nconst {reconcileOwnOrigin,SOURCE_CHANGED,producerRequestId}=CanonicalProducerAdapters;\nconst {mutateFilm}=CanonicalMutations;\nconst {database,failed,many,one}=FilmPersonAuthority;\nconst {writerRoute}=CanonicalWriterRoute;\nconst {applyFilmLocalizationProjection,filmLocalizationProjectionOperation}=CanonicalMetadataSync;\nconst {readProjectionInputs}=FilmLocalizationProjection;\nconst reconcileDiscoveryMovie=(...args)=>DiscoveryUnifiedAdmission.reconcileDiscoveryMovie(...args);')+'\n'+scopedImports('src/canonical-person-reader.js','CanonicalPersonReader','const {database,failed,many,one,readAuthority}=FilmPersonAuthority;\nconst {externalIdProjection,holderSql,nativeKeyOf,readPersonSchema,resolvePersonId,SCHEMES,validKey}=PersonKeys;\nconst {declaredLanguage}=LocalizationSources;\nconst {decodeCursor,encodeCursor,effectivePortrait,mergeFilmIds,membershipDigest,nameFactOf,originalName,pageLimit,PAGE_MAX_LIMIT,preferredName,projectAliases,ROLES,topNameFact}=CanonicalPersonReadModel;',{transform:source=>source.replace(/^export \{PAGE_MAX_LIMIT as FILMOGRAPHY_MAX_LIMIT\};\r?\n/m,'')})+'\n'+scopedReplacing('src/canonical-catalog-reader.js','CanonicalCatalogReader','const {CANONICAL_CREDIT_SELECTION_SQL,CREDIT_SELECTION_SQL,PERSON_NAME_FACTS_SQL,PERSON_ORIGINAL_SQL,database,failed,many,one,readAuthority,readBatch,readServedMarker,readSource}=FilmPersonAuthority;\nconst {resolvePersonId}=PersonKeys;\nconst {declaredLanguage}=LocalizationSources;\nconst {canonicalCreditName}=CanonicalPersonReadModel;\nconst {FILMOGRAPHY_MAX_LIMIT,readCanonicalPerson,readPersonFilmography}=CanonicalPersonReader;\n')+'\n'+scopedImports('src/canonical-read-model.js','CanonicalReadModel','const {database,failed,many,readAuthority,readServedMarker,readSource}=FilmPersonAuthority;\nconst {FILM_TITLE_POLICY,filmTitlePolicyId,ACTIVE_FILM_TITLE_POLICY}=FilmTitlePolicy;\nconst {loadLocalizationInputs,ownerCandidatesFromEntries,resolveLocalization,resolveFilmTitle}=LocalizationSources;\nconst {catalogReaderGate}=CanonicalCatalogReader;')+'\n'+scoped('src/domain/letterboxd-lid-only-digest.js','LetterboxdLidOnlyDigest')+'\n'+scopedImports('src/film-admission.js','CanonicalFilmAdmission','const {assertWritable,database,failed,many,one,readAuthority}=FilmPersonAuthority;\nconst {fenced}=CanonicalMutations;\nconst {ADMISSION_READ_CHUNK,loadAdmissionRows,readAdmissions}=CanonicalCatalogReader;\nconst {admissionClosedError,admissionRoute,authorityAssertion,d1BatchCondition,legacyBatchCondition,readAdmissionAuthority}=LetterboxdAdmissionAuthority;\nconst {evidenceInsertStatement}=IdentityEvidence;\nconst {planFilmSearchIndexUnit}=FilmSearchIndexUnit;\nconst {LID_ONLY_PROOF_VERSION,lidOnlyProofDigest,normalizeFilmUrl}=LetterboxdLidOnlyDigest;')+'\n'+scopedImports('src/canonical-rated-admission-producer.js','CanonicalRatedAdmission','const {database,failed,many,one}=FilmPersonAuthority;\nconst {RETRY_POLICY,defineOperation,digestOf,operationRegistry,receiptedWrite}=CanonicalReceipts;\nconst {INLINE_RECONCILE_LIMIT,SOURCE_CHANGED,producerRequestId,producerRouteOpen,reconcileOwnOrigin}=CanonicalProducerAdapters;\nconst {admitRatedFilm,advanceRetentionWatermark,readRetentionWatermark,retainFilm,verifiedAdmission,resolveAdmissionFilm,RATED_RECEIPT_KEY}=CanonicalFilmAdmission;\nconst {admissionClosedError,admissionRoute,readAdmissionAuthority}=LetterboxdAdmissionAuthority;')+'\n'+fs.readFileSync('src/discovery.js','utf8')+'\n'+scopedImports('src/receipt-operation-key.js','ReceiptOperationKey','const {assertWritable,database,failed,many,one,readAuthority}=FilmPersonAuthority;\nconst {fenced}=CanonicalMutations;\nconst {RETRY_POLICY,assertOperationKeyReady,errorClassOf,normalizeFingerprint,normalizeOperationKey,operationHistoryCondition,receiptedWrite,requestIdOf}=CanonicalReceipts;')+'\n'+scopedImports('src/letterboxd-admission-d1.js','LetterboxdAdmissionD1','const {database,failed,many,one}=FilmPersonAuthority;\nconst {fenced}=CanonicalMutations;\nconst {RETRY_POLICY,digestOf}=CanonicalReceipts;\nconst {filmWitnessSpecs,historyGuard,ownedAttemptCondition,reconcileOperationKey,runOperationKey}=ReceiptOperationKey;\nconst {admitLidOnlyFilm,admitRatedFilm,hasLidAdmissionTable,lidOnlyFilmId,resolveAdmissionFilm,verifiedAdmission}=CanonicalFilmAdmission;\nconst {FILM_ADMISSION_OPERATION,RATED_ADMISSION_ORIGIN,admissionDigestD1}=CanonicalRatedAdmission;\nconst {admissionClosedError,admissionRoute,readAdmissionAuthority}=LetterboxdAdmissionAuthority;\nconst {identityEvidenceStatus,planIdentityEvidence,readEvidence,recordIdentityEvidenceKeyed}=IdentityEvidence;')+'\n'+scoped('src/catalog-poster-weekly.js','CatalogPosterWeekly')+'\n'+scopedImports('src/catalog-poster-events-d1.js','CatalogPosterEventsD1','const {mapLegacyObject}=EventHistoryImport;\nconst {publishEvent,legacyKeyOf}=EventRecordStore;\nconst {eventRouteNow}=EventAuthority;\nconst {readCheckpoint,writeCheckpoint,OUTBOX_MAX}=CatalogPosterWeekly;')+'\n'+scoped('src/ratings-d1.js','RatingsD1')+'\n'+scoped('src/letterboxd-admission-documents.js','LetterboxdAdmissionDocuments')+'\n'+scopedImports('src/canonical-film-external-ids-producer.js','CanonicalFilmExternalIds','const {RETRY_POLICY,defineOperation,digestOf,receiptedWrite}=CanonicalReceipts;\nconst {mutateFilm}=CanonicalMutations;\nconst {SOURCE_CHANGED,producerRequestId}=CanonicalProducerAdapters;\nconst {CONTENT_REFUSALS}=CanonicalPersonAdapters;\nconst {database,failed,many,one}=FilmPersonAuthority;\nconst {writerRoute}=CanonicalWriterRoute;')+'\n'+scopedImports('src/canonical-letterboxd-claim.js','CanonicalLetterboxdClaim','const {database,failed,many,one,readAuthority}=FilmPersonAuthority;\nconst {applyFilmExternalIds}=CanonicalFilmExternalIds;\nconst {readOwned}=RatingsD1;\nconst {claimFenceEvidence}=IdentityEvidenceWriter;\nconst planRelationalLetterboxdClaim=(env,input)=>PersonalClaimPlanner.planRelationalLetterboxdClaim(env,input);')+'\n'+fs.readFileSync('src/letterboxd-facts.js','utf8')+'\n'+scoped('src/domain/film-availability.js','FilmAvailability')+'\n'+scopedFilmAggregate()+'\n'+scopedCanonicalPosters()+'\n'+personalStageBundle()+'\n'+scopedImports('src/film-search-reader.js','FilmSearchReader','const {normalizeFilmSearchText,parseFilmSearchQuery,filmSearchNameTier,filmSearchBestMatch,FILM_SEARCH_SUBSTRING_MIN}=FilmSearch;\nconst {parseTypedFilmId,resolveFilmIdentity}=FilmAggregateResolver;\nconst {readAuthority,readServedMarker}=FilmPersonAuthority;\nconst {displayTitles:canonicalDisplayTitles}=CanonicalReadModel;')+'\n'+scoped('src/domain/person-search-names.js','PersonSearchNames')+'\n'+scoped('src/person-search-index-access.js','PersonSearchIndexAccess')+'\n'+scopedImports('src/person-search-reader.js','PersonSearchReader','const {normalizeFilmSearchText,parseFilmSearchQuery,filmSearchNameTier,filmSearchBestMatch,FILM_SEARCH_SUBSTRING_MIN}=FilmSearch;\nconst {personSearchNames,PERSON_SEARCH_SOURCE,PERSON_SEARCH_MAX_NAME_LENGTH,truncateName}=PersonSearchNames;\nconst {database,many}=FilmPersonAuthority;\nconst {readPersonGate,resolvePersonByKey}=CanonicalPersonReader;\nconst {resolvePersonId,validKey}=PersonKeys;\nconst {declaredLanguage}=LocalizationSources;\nconst {groupOfFact,nameFactOf,originalName,preferredName,ROLES}=CanonicalPersonReadModel;\nconst {PersonSearchIndex,readyVerdict,READY_SQL,NO_SUCH_SCHEMA}=PersonSearchIndexAccess;')+'\n'+scopedImports('src/person-detail-route.js','PersonDetailRoute','const {database,many,one}=FilmPersonAuthority;\nconst {FILMOGRAPHY_MAX_LIMIT,readCanonicalPerson,readPersonFilmography,readPersonGate}=CanonicalPersonReader;\nconst {displayTitles:canonicalDisplayTitles}=CanonicalReadModel;\nconst {decodeCursor}=CanonicalPersonReadModel;\nconst {personFaultReason,resolvePersonInput,translatePersonSearchInput}=PersonSearchReader;')+'\n'+scopedImports('src/film-credits-reader.js','FilmCredits','const {CANONICAL_CREDIT_SELECTION_SQL,database,many,one,readBatch}=FilmPersonAuthority;\nconst {projectCastRows}=CanonicalCatalogReader;\nconst {effectivePortrait}=CanonicalPersonReadModel;')+'\n'+scopedImports('src/film-detail-route.js','FilmDetailRoute','const {parseTypedFilmId,resolveFilmIdentity,createStatementBudget,fenceFilmIdentity,IDENTITY_FENCE_STATEMENTS}=FilmAggregateResolver;\nconst {displayTitles:canonicalDisplayTitles,readFilms:canonicalReadFilms}=CanonicalReadModel;\nconst {catalogFilmCredits,creditRoleState}=FilmCredits;')+'\n'+scopedImports('src/ratings-film-labels.js','RatingsFilmLabels','const {catalogFilmFactsById,catalogReaderGate,catalogReaderStill}=CanonicalCatalogReader;\nconst {CANONICAL_READ_MAX_IDS,displayTitles}=CanonicalReadModel;\nconst {createStatementBudget,IDENTITY_GATE_STATEMENTS,IDENTITY_MAX_ROUNDS,resolveFilmIdentityBatch}=FilmAggregateResolver;')+'\n'+fs.readFileSync('src/domain/prediction-confidence.js','utf8')+'\n'+scopedImports('src/prediction-migration-control.js','PredictionMigrationControl','const {sha256Hex}=Sha256Sync;')+'\n'+scopedImports('src/prediction-recovery-intent.js','PredictionRecoveryIntent','const {writerGuardStatement,commitHeadStatement,eventStatements}=PredictionMigrationControl;')+'\n'+fs.readFileSync('src/enrichment.js','utf8')+'\n'+fs.readFileSync('src/letterboxd-diary.js','utf8')+'\n'+fs.readFileSync('src/letterboxd-diary-identity.js','utf8')+'\n'+personalStageBBundle()+'\n'+personalStageCBundle()+'\n'+fs.readFileSync('src/letterboxd-ratings.js','utf8')+'\n'+fs.readFileSync('src/ratings-orchestration.js','utf8')+'\n'+scopedImports('src/domain/letterboxd-slots.js','LetterboxdSlots','const {madridDayKey,madridInstant}=OrchestrationPolicy;')+'\n'+scoped('src/letterboxd-sync-watchlist.js','LetterboxdSyncWatchlist')+'\n'+scoped('src/watchlist-mirror.js','WatchlistMirror')+'\n'+scoped('src/letterboxd-sync-repository.js','LetterboxdSyncRepository')+'\n'+scopedImports('src/watchlist-membership.js','WatchlistMembership','const {proofGatedOpenSql,readLedgerState}=ProducerFence;')+'\n'+scoped('src/letterboxd-sync-effects.js','LetterboxdSyncEffects')+'\n'+scoped('src/letterboxd-sync-ratings.js','LetterboxdSyncRatings')+'\n'+scoped('src/letterboxd-sync-admission.js','LetterboxdSyncAdmission')+'\n'+scopedImports('src/letterboxd-sync.js','LetterboxdSync','const {applyFailure,cooldownMs}=OrchestrationPolicy;\nconst {latestDueSlot,nextSlot,previousSlot,slotInstanceId,slotEventKey,parseSlotKey}=LetterboxdSlots;\nconst {readEventAuthority,eventRoute,withLegacyEventWrite,legacyBatchCondition,fenceStatement,FENCE_VIOLATION}=EventAuthority;\nconst {planEventInsert,publishEvent}=EventRecordStore;')+'\n'+fs.readFileSync('src/epg-orchestration.js','utf8')+'\n'+scoped('src/domain/monitor-policy.js','MonitorPolicy')+'\n'+scoped('src/domain/monitor-message.js','MonitorMessage')+'\n'+fs.readFileSync('src/monitor.js','utf8')+'\n'+fs.readFileSync('src/prediction-diagnostics.js','utf8')+'\n'+fs.readFileSync('src/feature-flags.js','utf8')+'\n'+fs.readFileSync('src/mcp.js','utf8')+'\n'+fs.readFileSync('src/continuation.js','utf8')+'\n'+fs.readFileSync('src/filter-presets.js','utf8')+'\n'+scoped('src/enrichment-projection.js','EnrichmentProjection')+'\n'+scoped('src/metadata-cache.js','MetadataCache')+'\n'+scopedImports('src/owner-review-d1.js','OwnerReview','const {planOwnerIndexUnits}=FilmSearchIndexUnit;')+'\n'+scoped('src/filter-presets-d1.js','FilterPresetsD1')+'\n'+scoped('src/started-d1.js','StartedD1')+'\n'+scoped('src/epg-checkpoint-d1.js','EpgCheckpointD1')+'\n'+scopedImports('src/started-events-d1.js','StartedEventsD1','const {mapLegacyObject}=EventHistoryImport;\nconst {publishEvent,legacyKeyOf}=EventRecordStore;\nconst {eventRouteNow}=EventAuthority;\nconst {commitMark}=StartedD1;')+'\n'+scopedImports('src/run-record-event-visibility-d1.js','RunRecordEventVisibilityD1','const {admissionDigest,makeStageBudget,planStagedFinalization,stageEvent,INLINE_MAX_DETAILS_BYTES,INLINE_MAX_REFS,INLINE_MAX_SOURCES,REFS_PER_STATEMENT,STATEMENT_BYTES,classifyAgainstVisible,legacyKeyOf,planEventPublication,publishEvent,readEvent,validateEvent,eventOccurredAt}=EventRecordStore;\nconst {mapLegacyObject}=EventHistoryImport;\nconst {resolveEventRefs}=EventReferenceD1;\nconst {baseOf,loadRun:loadCheckpointRun}=EpgCheckpointD1;\nconst {FENCE_VIOLATION,d1BatchCondition,fenceStatement,requireD1Route}=EventAuthority;')+'\n'+scoped('src/domain/watchlist-composition.js','WatchlistComposition')+'\n'+scoped('src/watchlist-d1.js','WatchlistD1')+'\n'+personalConsumerBundle()+'\n'+scopedImports('src/prediction-d1.js','PredictionD1','const {writerGuardStatement,commitHeadStatement,eventStatements}=PredictionMigrationControl;')+'\n'+scopedImports('src/person-document-route.js','PersonDocumentRoute','const {database}=FilmPersonAuthority;\nconst {readPersonGate,readCanonicalPerson}=CanonicalPersonReader;\nconst {resolvePersonInput,translatePersonSearchInput,personFaultReason}=PersonSearchReader;')+'\n'+scopedImports('src/film-history-sources.js','FilmHistorySources','const {sha256Hex}=Sha256Sync;\nconst {countedDatabase}=FilmAggregate;\nconst {readRatingsAuthority}=RatingsD1;\nconst {readPredictionAuthority}=PredictionD1;\nconst {HISTORY_SOURCE_LIMITS}=FilmHistoryAggregate;\nconst {stageBMarker,readOwned:readStageBOwned}=PersonalStageB;\n')+'\n'+scopedImports('src/prediction-aux-d1.js','PredictionAux','const {writerGuardStatement,commitHeadStatement,eventStatements}=PredictionMigrationControl;')+'\n'+scopedPredictionReaders()+'\n'+scopedImports('src/prediction-event-visibility-d1.js','PredictionEventVisibilityD1','const {planEventInsert,readEvent,admissionDigest,eventOccurredAt,validateEvent,parentStatementBytes,D1_STATEMENT_BYTES,INLINE_MAX_DETAILS_BYTES,STATEMENT_BYTES}=EventRecordStore;\nconst {FENCE_VIOLATION}=EventAuthority;\nconst {admissionVerdict,assertStatements,runBatch,planSettleOutbox,readOutboxRow,runNotSupersededGuard,sha256}=PredictionAux;')+'\n'+scopedImports('src/taste-profile-event-d1.js','TasteProfileEventD1','const {publishEvent,readEvent,validateEvent,eventOccurredAt,digestOf,eventBody,INLINE_MAX_DETAILS_BYTES}=EventRecordStore;')+'\n'+fs.readFileSync('src/d1-enrichment.js','utf8')+'\n'+scopePersonIdentity(['src/domain/canonical-person.js','src/domain/person-identity-projection.js'])+'\n'+fs.readFileSync('src/catalog-d1.js','utf8')+'\n'+scopedImports('src/domain/admin-query.js','AdminQuery','const {normalizeFilmSearchText:fold}=FilmSearch;')+'\n'+fs.readFileSync('src/admin/read.js','utf8')+'\n'+scoped('src/domain/data-health.js','DataHealth')+'\n'+fs.readFileSync('src/admin/health.js','utf8')+'\n'+scoped('src/letterboxd-export.js','LetterboxdExport')+'\n'+scoped('src/letterboxd-match.js','LetterboxdMatch')+'\n'+scopedReplacing('src/letterboxd-identity.js','LetterboxdIdentity','const normTitle=LetterboxdMatch.normTitle;\n')+'\n'+scopedImports('src/catalog-enrichment-sources.js','CatalogEnrichmentSources','const {allowedHop,isFilmPage,isChallenge,pageEvidence}=LetterboxdIdentity;\nconst {UpstreamCooldownSkip}=UpstreamCooldown;\nconst {selectRussianTitle,selectSynopsis,selectPoster,mapGenres,readYear,readRuntime,readOriginalTitle}=CatalogEnrichmentPlan;\n')+'\n'+scopedImports('src/catalog-enrichment-discovery.js','CatalogEnrichmentDiscovery','const {parseTmdb}=CatalogEnrichmentSources;\nconst {coreVersion,creditsVersion,localizationVersion}=CatalogEnrichmentPlan;\nconst {database,failed,many,one}=FilmPersonAuthority;\n')+'\n'+scopedImports('src/catalog-enrichment-units.js','CatalogEnrichmentUnits','const {database,failed,many,one}=FilmPersonAuthority;\nconst {writerRoute}=CanonicalWriterRoute;\nconst {runOperationKey}=ReceiptOperationKey;\nconst {writeFilmFacts}=CanonicalFilmWriters;\nconst {filmFactsDigest,filmFactsOperation,prePlanFilmFacts}=CanonicalProducerAdapters;\nconst {FILM_CREDITS_OPERATION,planUnit,unitDigest,unitOperation}=CanonicalPersonAdapters;\nconst {PERSON_MUTATION_OPERATION,personMutationDigest,personMutationOperation,planPersonMutation}=CanonicalPersonMutation;\n')+'\n'+scopedImports('src/catalog-enrichment-producer.js','CatalogEnrichmentProducer','const {database,failed,many,one}=FilmPersonAuthority;\nconst {Plan}=CatalogEnrichmentPlan;\nconst {readControl,emitUpgradeStatement}=CatalogEnrichmentStore;\nconst {runUnit:runUnitRaw,unitKeys}=CatalogEnrichmentUnits;\nconst {fetchLetterboxd,fetchTmdb,fetchWikidata}=CatalogEnrichmentSources;\nconst {readProvenance,confidenceOf,storedValue,valueDigest,addCounts:addProvenance,emptyCounts:emptyProvenanceCounts}=FilmMetadataProvenance;\nconst {readTitleSource,classifyStoredOriginalTitleG2}=TitleSourceCarrier;\n')+'\n'+scopedImports('src/catalog-enrichment-episode-d1.js','CatalogEnrichmentEpisodeD1','const {database,many,one}=FilmPersonAuthority;\nconst {publishEvent}=EventRecordStore;\nconst {readEventAuthority,eventRoute}=EventAuthority;\nconst {episodeProvenance}=CanonicalReceiptMeasure;\n')+'\n'+scopedImports('src/person-enrichment-plan.js','PersonEnrichmentPlan','const {nextClass}=CatalogEnrichmentPlan;\nconst {RANK,EVIDENCE_KEYS,hasCyrillic,clean,tierOf,rankOf,displayable,sufficient,compareCandidates,candidateOfFact,evidenceOf}=PersonNamePolicy;')+'\n'+scopedImports('src/person-enrichment-sources.js','PersonEnrichmentSources','const {clean,causeDigest}=PersonEnrichmentPlan;')+'\n'+scopedImports('src/person-enrichment-ai.js','PersonEnrichmentAi','const {clean,hasCyrillic,causeDigest}=PersonEnrichmentPlan;')+'\n'+scopedImports('src/person-enrichment-store.js','PersonEnrichmentStore','const {database,failed,many,one}=FilmPersonAuthority;\nconst {controlGuard,leaseGuard}=CatalogEnrichmentPlan;')+'\n'+scopedImports('src/person-enrichment-producer.js','PersonEnrichmentProducer','const {decideName,mayReplace,rankOf,aiEligible,candidateOfFact,clean,retryAt,recheckAt,causeDigest}=PersonEnrichmentPlan;\nconst backoff=retryAt;\nconst {declaredLanguage}=LocalizationResolution;\nconst {lookup,lookupPortrait}=PersonEnrichmentSources;\nconst {runBatch,PROMPT_VERSION,DEFAULT_MODEL,inputDigest,scriptOf}=PersonEnrichmentAi;\nconst {readScope,recordOutcome,outcomeStatement,aiOutcomeStatement,readAiState,answeredDigestOf}=PersonEnrichmentStore;')+'\n'+scopedImports('src/person-enrichment-writer.js','PersonEnrichmentWriter','const {database,failed,many,one,assertWritable,readAuthority}=FilmPersonAuthority;\nconst {fenced}=CanonicalMutations;\nconst {writerRoute}=CanonicalWriterRoute;\nconst {RETRY_POLICY,defineOperation,digestOf,receiptedWrite}=CanonicalReceipts;\nconst {producerRequestId}=CanonicalProducerAdapters;\nconst {runStatement}=PersonEnrichmentStore;\nconst {planPersonSearchMaintenance}=PersonSearchIndexWriter;')+'\n'+scoped('src/domain/canonical-person.js','DomainCanonicalPerson')+'\n'+scopedImports('src/canonical-person-owner.js','CanonicalPersonOwner','const {database,failed,many,one}=FilmPersonAuthority;')+'\n'+scopedImports('src/domain/canonical-person-membership.js','DomainPersonMembership','const {canonicalPersons,nativeKey}=DomainCanonicalPerson;\nconst {stableJson}=PersonKeys;')+'\n'+scopedImports('src/canonical-person-membership.js','CanonicalPersonMembership','const {assertWritable,database,failed,many,one,readWriterGate}=FilmPersonAuthority;\nconst {fenced}=CanonicalMutations;\nconst {PERSON_STATEMENT_CAP,claimStatements,claimsOfKeys,isNativeRow,keyParamsOf,keysOfPersonsSql,movingCreditFilmStatements,movingCreditFilms,nativeKeyOf,readPersonSchema}=PersonKeys;\nconst {canonicalPersons,filmVerified}=DomainCanonicalPerson;\nconst {OWNER_UNAVAILABLE:OWNER_AUTHORITY_UNAVAILABLE,ownerDecision,ownerIncident,ownerSnapshotStatements,readOwnerPersonSnapshot}=CanonicalPersonOwner;\nconst {MERGE_PERSON_CAP,SPLIT_GROUP_CAP,connectedStep,evidenceDigest,mintSplitPersonId,planFactScopes,planMerge,planSplit,stableJson}=DomainPersonMembership;\nconst {planPersonSearchMaintenance}=PersonSearchIndexWriter;')+'\n'+scopedImports('src/canonical-person-owner-registration.js','CanonicalPersonOwnerRegistration','const {database,failed,many,one}=FilmPersonAuthority;\nconst {readOwnerPersonSnapshot,decisionOf,ownerDecisionConflicts,ownerIncident,OWNER_UNAVAILABLE}=CanonicalPersonOwner;\nconst {previewMerge,previewRevert}=CanonicalPersonMembership;\nconst {isNativeRow}=PersonKeys;')+'\n'+scopedImports('src/canonical-person-owner-merge.js','CanonicalPersonOwnerMerge','const {database,failed,many,one}=FilmPersonAuthority;\nconst {readPersonSchema}=PersonKeys;\nconst {digestOf}=CanonicalReceipts;\nconst {readOwnerPersonSnapshot,ownerIncident,OWNER_MERGE_PERSON_CAP}=CanonicalPersonOwner;\nconst {previewMerge,previewRevert}=CanonicalPersonMembership;\nconst {OWNER_MERGE_REASON,recordOwnerSameLinks,revokeOwnerDecision}=OwnerReview;')+'\n'+scopedImports('src/canonical-person-owner-commands.js','CanonicalPersonOwnerCommands','const {database,failed,one}=FilmPersonAuthority;\nconst {writerRoute}=CanonicalWriterRoute;\nconst {RETRY_POLICY,defineOperation,digestOf,receiptedWrite}=CanonicalReceipts;\nconst {readOwnerPersonSnapshot,ownerDecision}=CanonicalPersonOwner;\nconst {SOURCE_CHANGED,producerRequestId}=CanonicalProducerAdapters;\nconst {mergePersons,rejectKeyRow,reverseKeyRowRejection,splitPerson}=CanonicalPersonMembership;')+'\n'+scopedImports('src/canonical-person-owner-editor.js','CanonicalPersonOwnerEditor','const {failed}=FilmPersonAuthority;\nconst {readFenced,commit,ownerReviewRevision}=OwnerReview;\nconst {validateOwnerRegistration}=CanonicalPersonOwnerRegistration;\nconst {readOwnerPersonSnapshot,OWNER_UNAVAILABLE}=CanonicalPersonOwner;\nconst {OWNER_COMMAND_OPERATION,applyOwnerCommand,decisionDigest,ownerCommandOperation}=CanonicalPersonOwnerCommands;\nconst {operationRegistry,reconcileReceipts}=CanonicalReceipts;\nconst {producerRequestId}=CanonicalProducerAdapters;\nconst {personNameOperation,personPortraitOperation,PERSON_ENRICHMENT_ORIGIN}=PersonEnrichmentWriter;')+'\n'+scopedImports('src/canonical-person-owner-overlay.js','CanonicalPersonOwnerOverlay','const {database,many}=FilmPersonAuthority;\nconst {readCanonicalPerson}=CanonicalPersonReader;\nconst {foldName}=CanonicalPersonReadModel;')+'\n'+scopedImports('src/canonical-person-owner-preview.js','CanonicalPersonOwnerPreview','const {database,failed,many,one}=FilmPersonAuthority;\nconst {readPersonSchema,nativeKeyOf,isNativeRow}=PersonKeys;\nconst {digestOf}=CanonicalReceipts;\nconst {fenced}=CanonicalMutations;\nconst {readOwnerPersonSnapshot}=CanonicalPersonOwner;\nconst {planOwnerCommand}=CanonicalPersonOwnerCommands;\nconst {registerOwnerDecision,applyRegisteredDecision}=CanonicalPersonOwnerEditor;\nconst {previewSplit,legitimateTrust}=CanonicalPersonMembership;\nconst {previewMergeCommand,previewUndoCommand,confirmMergeCommand,confirmUndoCommand,readMergeLedger}=CanonicalPersonOwnerMerge;\nconst {recordPersonState}=CanonicalPersonState;\nconst {readCanonicalPerson}=CanonicalPersonReader;\nconst {foldName}=CanonicalPersonReadModel;\nconst {planPersonSearchMaintenance}=PersonSearchIndexWriter;\nconst {measureStatements}=FilmSearchIndexWriter;\nconst {writerRoute}=CanonicalWriterRoute;\nconst {readOverlayDispositions}=CanonicalPersonOwnerOverlay;')+'\n'+scopedImports('src/person-enrichment-lane.js','PersonEnrichmentLane','const {readScope,runnableSignals,consumeSignal,dueWork}=PersonEnrichmentStore;\nconst {stepWork,stepAi}=PersonEnrichmentProducer;\nconst {commitPersonEnrichment}=PersonEnrichmentWriter;\nconst {settlePersonReceipts}=CanonicalPersonOwnerEditor;\nconst {readPersonForEnrichment}=CanonicalPersonReader;\nconst {personClass}=PersonEnrichmentPlan;\nconst {database,many}=FilmPersonAuthority;')+'\n'+scopedImports('src/person-enrichment-counters.js','PersonEnrichmentCounters','')+'\n'+scopedImports('src/person-enrichment-status.js','PersonEnrichmentStatus','const {database}=FilmPersonAuthority;')+'\n'+scopedImports('src/catalog-enrichment-drain.js','CatalogEnrichmentDrain','const {initPersonTick,tallyPersonUnit,tallyPersonAi}=PersonEnrichmentCounters;\nconst {createGateReuse,database,many,one}=FilmPersonAuthority;\nconst {reportTick,admissionOpen}=CatalogEnrichmentEpisodeD1;\nconst {ANCHOR_WHERE,DISAGREES,LOCKED_CORE,OCCUPANCY_PART_WHERE,RUNNABLE_PART_WHERE,UNIVERSAL_SQL,acquireLease,catchupMarkedPreference,catchupStep,consumeSignal,justifiedFilms,mootPending,mootPresent,readCatchup,readControl,readUniversal,releaseLease,renewLease,runnableSignals,seedAhead}=CatalogEnrichmentStore;\nconst {anchorDigest,applicableSources,computeAnchors,nextClass,priorityClass,universalPriorityClass}=CatalogEnrichmentPlan;\nconst {usableCoreField,usableCoreReadiness}=FilmReadiness;\nconst {processFilm,CODE_VERSION}=CatalogEnrichmentProducer;\nconst {addCounts:addProvenance,emptyCounts:emptyProvenanceCounts}=FilmMetadataProvenance;\nconst {scopeOn:personScopeOn,consumeSignals:consumePersonSignals,peekDue:peekPersonDue,settleNameReceipts:settlePersonReceipts,runUnit:runPersonUnit,unitKey:personUnitKey,aiPage:personAiPage,runAi:runPersonAi}=PersonEnrichmentLane;\nconst {rearmRechecks:rearmPersonRechecks,nextWake:nextPersonWake,hasRunnable:hasPersonRunnable,metrics:personMetrics}=PersonEnrichmentStore;\nconst {nextLane,pickInLane}=PersonEnrichmentPlan;\n')+'\n'+scopedImports('src/catalog-enrichment-workflow.js','CatalogEnrichmentRunner','const {drain,hasRunnableWork,idleProof,BUDGET,DEFER_MINUTES,countingEnv}=CatalogEnrichmentDrain;\nconst {readControl,readUniversal}=CatalogEnrichmentStore;\nconst {closeHourlyEpisodeProgress,deliverEpisodes,sealEpisode,readAttemptGenChecked}=CatalogEnrichmentEpisodeD1;\n')+'\n'+scoped('src/mirror-read.js','MirrorRead')+'\n'+scoped('src/domain/letterboxd-rated-admission.js','LetterboxdRatedAdmission')+'\n'+scopedImports('src/domain/letterboxd-attach-root.js','LetterboxdAttachRoot','const {agreementNorm}=LetterboxdRatedAdmission;\nconst {normalizeFilmUrl}=LetterboxdLidOnlyDigest;')+'\n'+scopedImports('src/film-admission-unified.js','FilmAdmissionUnified','const {assertWritable,database,failed,many,one,readAuthority}=FilmPersonAuthority;\nconst {fenced}=CanonicalMutations;\nconst {RETRY_POLICY,digestOf}=CanonicalReceipts;\nconst {filmWitnessSpecs,ownedAttemptCondition,runOperationKey}=ReceiptOperationKey;\nconst {FILM_ADMISSION_OPERATION,RATED_ADMISSION_ORIGIN}=CanonicalRatedAdmission;\nconst {admissionClosedError,admissionRoute,authorityAssertion,d1BatchCondition,readAdmissionAuthority}=LetterboxdAdmissionAuthority;\nconst {admissionOperationKey}=LetterboxdAdmissionD1;\nconst {hasLidAdmissionTable,placeIndex}=CanonicalFilmAdmission;\nconst {planFilmSearchIndexUnit}=FilmSearchIndexUnit;\nconst {PAGE_CHECK_ROUTES,evidenceInsertStatement,evidenceKeyOf,evidencePropositionCondition,evidencePropositionRecorded,identityEvidenceStatus,initialSliceShape}=IdentityEvidence;\nconst {claimLedgerEligibleProofGuard,claimLedgerGuard,claimLedgerGuardStatement,readClaimLedgerDecision}=ClaimLedgerVeto;\nconst presentedFilmPolicy=policyExcludedPresentedFilm;')+'\n'+scopedImports('src/discovery-unified-admission.js','DiscoveryUnifiedAdmission','const {database,failed,many,one}=FilmPersonAuthority;\nconst {TMDB_MOVIE_PROOF_KIND,admitUnified,proofFromDiscoveryRow,tmdbMovieProofDigest}=FilmAdmissionUnified;\nconst presentedFilmPolicy=policyExcludedPresentedFilm;')+'\n'+scopedImports('src/identity-evidence-refusal.js','IdentityEvidenceRefusal','const {assertWritable,database,failed,one,readAuthority}=FilmPersonAuthority;\nconst {fenced}=CanonicalMutations;\nconst {ownedAttemptCondition}=ReceiptOperationKey;\nconst {admissionClosedError,admissionRoute,authorityAssertion,d1BatchCondition,readAdmissionAuthority}=LetterboxdAdmissionAuthority;\nconst {RELEASE,UNIFIED_ADMISSION_ORIGIN,keyOfScheme,releasedOk}=FilmAdmissionUnified;\nconst {LOOKUP_ANSWER_CLASS,LOOKUP_METHOD,LOOKUP_RELATION,evidenceKeyOf,identityEvidenceStatus,normalizeEvidence}=IdentityEvidence;',{transform:src=>src.replace(/^export \{releasedOk as refusalReleasedOk\};\r?\n/m,'')})+'\n'+scopedImports('src/letterboxd-diary-admission.js','LetterboxdDiaryAdmission','const {allowedHop,isChallenge,isFilmPage,pageEvidence}=LetterboxdIdentity;\nconst {PAGE_CHECK_ROUTES,identityEvidenceStatus,planIdentityEvidence,readEvidence}=IdentityEvidence;\nconst {movieDetailAgrees,pageTmdbObservation,tvDetailAgrees}=LetterboxdRatedAdmission;\nconst {attachRoot}=LetterboxdAttachRoot;\nconst {SYSTEMIC,admitUnified,evidenceFault,keyOfScheme,verifiedPair}=FilmAdmissionUnified;\nconst {recordRefusal:recordTypedRefusal}=IdentityEvidenceRefusal;')+'\n'+scopedImports('src/watchlist-admission-unified.js','WatchlistAdmissionUnified','const {SYSTEMIC,admitUnified,evidenceFault,keyOfScheme,verifiedPair}=FilmAdmissionUnified;\nconst {database,one}=FilmPersonAuthority;\nconst {PAGE_CHECK_ROUTES,identityEvidenceStatus,planIdentityEvidence,readEvidence}=IdentityEvidence;\nconst {recordRefusal:recordTypedRefusal}=IdentityEvidenceRefusal;\nconst pageEvidence=(...args)=>LetterboxdIdentity.pageEvidence(...args);\nconst tmdbCheckState=(...args)=>LetterboxdRatedAdmission.tmdbCheckState(...args);\nconst attachRoot=(...args)=>LetterboxdAttachRoot.attachRoot(...args);')+'\n'+scopedImports('src/letterboxd-lid-attach.js','LetterboxdLidAttach','const {assertWritable,database,failed,many,one,readAuthority}=FilmPersonAuthority;\nconst {fenced}=CanonicalMutations;\nconst {RETRY_POLICY,digestOf}=CanonicalReceipts;\nconst {currentTargetOf,keyedRequestIdOf,runOperationKey}=ReceiptOperationKey;\nconst {hasLidAdmissionTable,ratingsDocumentFence}=CanonicalFilmAdmission;\nconst {FILM_ADMISSION_OPERATION,RATED_ADMISSION_ORIGIN}=CanonicalRatedAdmission;\nconst {admissionClosedError,admissionRoute,authorityAssertion,d1BatchCondition,readAdmissionAuthority}=LetterboxdAdmissionAuthority;\nconst {evidenceInsertStatement,ownEvidenceRowCondition,planIdentityEvidence}=IdentityEvidence;\nconst {ATTACH_WRITER,attachWriterOnCondition,attachWriterSchemaReady,readWriter}=IdentityEvidenceWriter;\nconst {attachRoot}=LetterboxdAttachRoot;')+'\n'+scopedImports('src/domain/letterboxd-lid-only-proof.js','LetterboxdLidOnlyProof','const {TMDB_STATES,pageTmdbObservation}=LetterboxdRatedAdmission;\nconst {LID_ONLY_PROOF_VERSION,lidOnlyProofDigest,normalizeFilmUrl}=LetterboxdLidOnlyDigest;')+'\n'+scoped('src/domain/letterboxd-import-registry.js','LetterboxdImportRegistry')+'\n'+scoped('src/domain/letterboxd-archive-zip.js','LetterboxdArchiveZip')+'\n'+scoped('src/domain/letterboxd-archive-preview.js','LetterboxdArchivePreview')+'\n'+scoped('src/domain/letterboxd-archive-apply.js','LetterboxdArchiveApply')+'\n'+scopedImports('src/letterboxd-rated-archive-unified.js','LetterboxdRatedArchiveUnified','const {pageEvidence}=LetterboxdIdentity;\nconst {identityEvidenceStatus,planIdentityEvidence,readEvidence}=IdentityEvidence;\nconst {tmdbCheckState}=LetterboxdRatedAdmission;\nconst {attachRoot}=LetterboxdAttachRoot;\nconst {admitUnified}=FilmAdmissionUnified;\n')+'\n'+fs.readFileSync('src/letterboxd-rated-candidates.js','utf8')+'\n'+fs.readFileSync('src/admin/letterboxd-archive.js','utf8')+'\n'+scoped('src/epg-channel-d1.js','EpgChannelD1')+'\n'+scoped('src/domain/epg-channel-admin.js','EpgChannelAdmin')+'\n'+fs.readFileSync('src/admin/channels.js','utf8')+'\n'+scoped('src/domain/limbo-inventory.js','LimboInventory')+'\n'+fs.readFileSync('src/admin/limbo.js','utf8')+'\n'+scoped('src/domain/identity-work-inventory.js','IdentityWorkInventory')+'\n'+fs.readFileSync('src/admin/identity-work.js','utf8')+'\n'+fs.readFileSync('src/admin/identity-owner-action.js','utf8')+'\n'+fs.readFileSync('src/admin/lid-recheck.js','utf8')+'\n'+fs.readFileSync('src/admin/settings.js','utf8')+'\n'+fs.readFileSync('src/admin/posters.js','utf8')+'\n'+scoped('src/domain/prediction-recovery.js','PredictionRecovery')+'\n'+fs.readFileSync('src/admin/prediction-recovery.js','utf8')+'\n'+fs.readFileSync('src/admin/prediction-recovery-intent.js','utf8')+'\n'+scoped('src/domain/admin-actions.js','AdminActions')+'\n'+scoped('src/domain/discovery-recovery.js','DiscoveryRecovery')+'\n'+scopedImports('src/domain/discovery-identity-group.js','DiscoveryIdentityGroup','const {identityCommand,identityMovieId,identityVersion}=DiscoveryIdentity;')+'\n'+fs.readFileSync('src/admin/discovery-recovery.js','utf8')+'\n'+fs.readFileSync('src/admin/identity-group.js','utf8')+'\n'+fs.readFileSync('src/admin/letterboxd-archive-apply.js','utf8')+'\n'+fs.readFileSync('src/admin/owner-reviews.js','utf8')+'\n'+fs.readFileSync('src/admin/film-title-route.js','utf8')+'\n'+fs.readFileSync('src/admin/film-metadata-route.js','utf8')+'\n'+fs.readFileSync('src/admin/person-name-route.js','utf8')+'\n'+scoped('src/watchlist-discovery-ack.js','WatchlistDiscoveryAck')+'\n'+scoped('src/watchlist-discovery-coverage.js','WatchlistDiscoveryCoverage')+'\n'+scopedImports('src/watchlist-discovery-settle.js','WatchlistDiscoverySettle','const {readAckSchema,acknowledgeChange,withAckSchemaScope}=WatchlistDiscoveryAck;\nconst {currentShowingProof}=WatchlistDiscoveryCoverage;\nconst {usableCoreReadiness,usableCoreField}=FilmReadiness;\nconst {anchorDigest,applicableSources,computeAnchors}=CatalogEnrichmentPlan;\n')+'\n'+fs.readFileSync('src/watchlist-discovery-intent.js','utf8')+'\n'+scopedImports('src/watchlist-discovery-serving.js','WatchlistDiscoveryServing','const {readHandoffSummary}=WatchlistDiscoveryAck;\nconst {SETTLE_CEILING_MS}=WatchlistDiscoverySettle;\nconst {refusalFamilyStatus}=IdentityEvidenceRefusal;\nconst {readClaimLedgerLookup}=ClaimLedgerVeto;\n')+'\n'+fs.readFileSync('src/discovery-workflow.js','utf8')+'\nasync function runProducerWorkflow(env,payload,step){return CanonicalProducerWorkflow.runProducerWorkflow(env,payload,step);}\n// AIR-570 (ADR 0186): the dormant Letterboxd Sync Workflow. No binding names this class and no cron calls it; the phase ports are supplied by the cutover (AIR-571), so an instance without them fails closed.\nasync function runLetterboxdWorkflow(env,payload,step){return LetterboxdSync.run(env,payload,step,{ports:typeof letterboxdPorts==="function"?letterboxdPorts(env):{}});}\nexport { runDiscoveryWorkflow, reconcileDiscoveryWorkflow, runEpgWorkflow, runProducerWorkflow, runLetterboxdWorkflow, runPredictionStartWorkflow, runCatalogEnrichmentWorkflow };\n'+fs.readFileSync('src/event-publication.js','utf8').replace(/^export /gm,'')+'\n'+fs.readFileSync('src/catalog-enrichment-episode.js','utf8').replace(/^export /gm,'')+'\n'+fs.readFileSync('src/worker.js','utf8'));writeAtomic('dist/server/workflow-entry.js',["import { WorkflowEntrypoint } from 'cloudflare:workers';","import worker, { runDiscoveryWorkflow, runEpgWorkflow, runProducerWorkflow, runLetterboxdWorkflow, runPredictionStartWorkflow, runCatalogEnrichmentWorkflow } from './index.js';",'export default worker;','export class DiscoveryWorkflow extends WorkflowEntrypoint {','  async run(event, step){','    return runDiscoveryWorkflow(this.env, event?.payload??{}, step);','  }','}','export class EpgWorkflow extends WorkflowEntrypoint {','  async run(event, step){','    return runEpgWorkflow(this.env, event?.payload??{}, step);','  }','}','export class ProducerWorkflow extends WorkflowEntrypoint {','  async run(event, step){','    return runProducerWorkflow(this.env, event?.payload??{}, { do: (name, fn) => name === \'work\' ? step.do(name, { retries: { limit: 5, delay: \'10 seconds\', backoff: \'exponential\' }, timeout: 600000 }, fn) : step.do(name, fn) });','  }','}','export class LetterboxdWorkflow extends WorkflowEntrypoint {','  async run(event, step){','    return runLetterboxdWorkflow(this.env, event?.payload??{}, step);','  }','}','export class PredictionStartWorkflow extends WorkflowEntrypoint {','  async run(event, step){','    return runPredictionStartWorkflow(this.env, event?.payload??{}, step);','  }','}','export class CatalogEnrichmentWorkflow extends WorkflowEntrypoint {','  async run(event, step){','    return runCatalogEnrichmentWorkflow(this.env, event?.payload??{}, step);','  }','}',''].join('\n'));for(const entry of fs.readdirSync('dist',{recursive:true,withFileTypes:true})){
+// The Worker script, in order. One entry is one module; the entries are joined with a newline, and a preamble may only name scopes defined above it.
+// To add a module, insert its own entry (ending with a comma) right after the last scope it needs, not at the end of the list, so that parallel PRs
+// touch different lines and git merges them. A long preamble goes one `const {names}=Scope;` per line. Do not put two modules on one line.
+writeAtomic('dist/server/index.js',[
+ 'const ASSETS='+JSON.stringify(assets)+';',
+ 'const FILM_TITLE_DICTIONARY='+fs.readFileSync('data/film-titles.json','utf8')+';',
+ fs.readFileSync('src/domain/film-person.js','utf8'),
+ fs.readFileSync('src/domain/film-title-review.js','utf8'),
+ fs.readFileSync('src/domain/person-name-review.js','utf8'),
+ fs.readFileSync('src/domain/tmdb-tv-identity.js','utf8'),
+ fs.readFileSync('src/domain/prediction-versions.js','utf8'),
+ fs.readFileSync('src/domain/film-history.js','utf8'),
+ fs.readFileSync('src/domain/prediction-quality.js','utf8'),
+ fs.readFileSync('src/domain/profile-impact.js','utf8'),
+ fs.readFileSync('src/domain/prediction-compatibility.js','utf8'),
+ fs.readFileSync('src/domain/fingerprint-compatibility.js','utf8'),
+ fs.readFileSync('src/domain/scored-resolution.js','utf8'),
+ fs.readFileSync('src/domain/resolution-acceptance.js','utf8'),
+ scoped('src/upstream-cooldown.js','UpstreamCooldown'),
+ fs.readFileSync('src/sources.js','utf8'),
+ fs.readFileSync('src/ratings-seed.js','utf8'),
+ scopedEpgPriority(),
+ scoped('src/domain/discovery-observation-index.js','DiscoveryIndex'),
+ scoped('src/published-epg.js','PublishedEpg'),
+ scoped('src/film-person-authority.js','FilmPersonAuthority'),
+ scopedImports('src/prediction-lid-only-exclusion.js','PredictionLidOnly','const {database,failed,many}=FilmPersonAuthority;'),
+ scoped('src/catalog-enrichment-plan.js','CatalogEnrichmentPlan'),
+ scopedImports('src/event-authority.js','EventAuthority','const {database,failed,one,many}=FilmPersonAuthority;'),
+ scopedImports('src/event-record-store.js','EventRecordStore','const {requireD1Route,d1BatchCondition,legacyBatchCondition,fenceStatement,FENCE_VIOLATION}=EventAuthority;'),
+ scopedImports('src/event-legacy-shape.js','EventLegacyShape',''),
+ scopedImports('src/event-record-reader.js','EventRecordReader','const {eventRecordSchemaVerdict,PROBE_SQL,INLINE_MAX_REFS}=EventRecordStore;\n'+
+  'const {requireD1Route}=EventAuthority;'),
+ scopedImports('src/events-per-tick-cohort.js','EventsPerTickCohort',''),
+ scopedImports('src/event-history-import.js','EventHistoryImport','const {readEventAuthority,eventRoute,legacyBatchCondition,fenceStatement,FENCE_VIOLATION}=EventAuthority;\n'+
+  'const {legacyShape}=EventLegacyShape;\n'+
+  'const {CLASS:COHORT_CLASS,EVENT_TYPE:COHORT_EVENT_TYPE,classifyObject:classifyCohortObject}=EventsPerTickCohort;\n'+
+  'const {PHASE_RANK,INLINE_MAX_REFS,INLINE_MAX_SOURCES,INLINE_MAX_DETAILS_BYTES,FIELD_BYTES,REFS_PER_STATEMENT,archiveSortKey,digestOf,eventBody,eventOccurredAt,publishEvent,readEvent,validateEvent,validateEventStaged}=EventRecordStore;'),
+ scopedImports('src/event-reference-d1.js','EventReferenceD1','const {requireD1Route}=EventAuthority;\n'+
+  'const {PROBE_SQL,eventRecordSchemaVerdict,eventOccurredAt,legacyKeyOf,publishEvent,readEvent}=EventRecordStore;'),
+ scopedImports('src/catalog-enrichment-store.js','CatalogEnrichmentStore','const {database,failed,many,one,reuseSchemaFact}=FilmPersonAuthority;\n'+
+  'const {controlGuard,leaseGuard}=CatalogEnrichmentPlan;\n'),
+ scoped('src/canonical-producer-fence.js','ProducerFence'),
+ scopedImports('src/film-metadata-provenance.js','FilmMetadataProvenance','const {failed,many,one}=FilmPersonAuthority;\n'+
+  'const {computeAnchors,anchorSetGuard,canonicalJson}=CatalogEnrichmentPlan;'),
+ scopedImports('src/canonical-person-key.js','PersonKeys','const {database,failed,many,one,peekSchemaFact,rememberSchemaFact}=FilmPersonAuthority;'),
+ scopedImports('src/canonical-person-shadow.js','PersonShadow','const {database,failed,many,one}=FilmPersonAuthority;\n'+
+  'const canonicalPersons=(...args)=>PersonIdentity.canonicalPersons(...args);\n'+
+  'const {OBTAINED,claimsOfKeys,claimsOfList,isNativeRow,nativeKeyOf,normalizeShadowRecords,readPersonSchema,recordWriteStatements,typedLegacyKey,validKey}=PersonKeys;'),
+ scoped('src/film-title-policy.js','FilmTitlePolicy'),
+ scoped('src/canonical-digest.js','CanonicalDigest'),
+ scopedImports('src/localization-resolution.js','LocalizationResolution','const {assertWritable,database,failed,many,readAuthority,readSource}=FilmPersonAuthority;\n'+
+  'const {FILM_TITLE_POLICY,ACTIVE_FILM_TITLE_POLICY,filmTitlePolicyName,knownFilmTitlePolicy}=FilmTitlePolicy;'),
+ scopedImports('src/film-owner-evidence.js','FilmOwnerEvidence','const {database,failed,many,one}=FilmPersonAuthority;\n'+
+  'const {ownerCandidatesFromEntries}=LocalizationResolution;\n'+
+  'const {digestOf}=CanonicalDigest;'),
+ scoped('src/domain/film-search.js','FilmSearch'),
+ scopedImports('src/domain/film-search-index.js','FilmSearchIndex','const {normalizeFilmSearchText}=FilmSearch;'),
+ scoped('src/domain/person-name-policy.js','PersonNamePolicy'),
+ scopedImports('src/domain/canonical-person-read-model.js','CanonicalPersonReadModel','const {candidateOfFact,compareCandidates,displayable,evidenceOf,rankOf,tierOf}=PersonNamePolicy;'),
+ scopedImports('src/domain/person-search-index.js','PersonSearchIndex','const {normalizeFilmSearchText}=FilmSearch;'),
+ scopedImports('src/person-search-index-writer.js','PersonSearchIndexWriter','const {failed,many}=FilmPersonAuthority;\n'+
+  'const {PERSON_SEARCH_MAX_NAMES,buildPersonSearchRows,planPersonSearchReplace}=PersonSearchIndex;\n'+
+  'const {groupOfFact,nameFactOf,originalName,preferredName}=CanonicalPersonReadModel;\n'+
+  'const {declaredLanguage}=LocalizationResolution;'),
+ scopedImports('src/film-search-index-writer.js','FilmSearchIndexWriter','const {many,one}=FilmPersonAuthority;\n'+
+  'const {buildFilmSearchRows,filmSearchUnitExact,planFilmSearchKeepConditions,planFilmSearchReplace,planFilmSearchReplaceMany,D1_MAX_BOUND_PARAMETERS,D1_MAX_ROW_BYTES,D1_MAX_STATEMENT_BYTES}=FilmSearchIndex;\n'+
+  'const {ACTIVE_FILM_TITLE_POLICY,FILM_TITLE_POLICY}=FilmTitlePolicy;'),
+ scopedImports('src/film-search-index-unit.js','FilmSearchIndexUnit','const {database,failed,many,readAuthority}=FilmPersonAuthority;\n'+
+  'const {filmSearchIndexSchemaState,isMergedRowOverflow,mergedNameStatements,nameInputsAfter,planFilmIndexMaintained,planFilmIndexRemoval,planFilmIndexUnitsPacked,readFilmNameInputs,readFilmSearchStoredUnit}=FilmSearchIndexWriter;\n'+
+  'const {localizationInputsFromRows,ownerCandidatesFromEntries,resolveFilmTitle}=LocalizationResolution;\n'+
+  'const {EVIDENCE_PROOF_EDGES,EVIDENCE_PROOF_LINKS,EVIDENCE_READ_IDS,EVIDENCE_READ_PAGE,ownerEvidenceStatements,readOwnerReviewToken}=FilmOwnerEvidence;'),
+ scopedImports('src/film-discovery-order.js','FilmDiscoveryOrder','const {database,failed,many,one}=FilmPersonAuthority;\nconst {digestOf}=CanonicalDigest;'),
+ scopedImports('src/canonical-mutations.js','CanonicalMutations','const {assertWritable,database,dropGateReuse,failed,many,one,readAuthority,readBatch,readWriterGate}=FilmPersonAuthority;\n'+
+  'const {bindProducerFence,fenceStatements}=ProducerFence;\n'+
+  'const {readControl,reconcileMetadata}=FilmMetadataProvenance;\n'+
+  'const {mergeIndexRefusal,planFilmSearchIndexUnit,planFilmSearchMergeUnit}=FilmSearchIndexUnit;\n'+
+  'const {assertNoCreditConflict,creditShadowStatements,mergeFilmShadowStatements,personShadowStatements,plannedHolderOf,readCreditAdmissionModel,readShadowPlan,shadowAliasRowsOf}=PersonShadow;\n'+
+  'const {personSearchIndexPresent,personSearchIndexUnplanned,planPersonSearchMaintenance}=PersonSearchIndexWriter;\n'+
+  'const {discoveryOrderMergeStatement}=FilmDiscoveryOrder;'),
+ scopedImports('src/letterboxd-admission-authority.js','LetterboxdAdmissionAuthority','const {database,failed,one}=FilmPersonAuthority;'),
+ scopedImports('src/canonical-receipt-measure.js','CanonicalReceiptMeasure','const {failed,many,one}=FilmPersonAuthority;\nconst {fenced}=CanonicalMutations;'),
+ scopedImports('src/canonical-receipts.js','CanonicalReceipts','const {assertWritable,database,dropGateReuse,failed,many,one,readAuthority,readWriterGate,reuseSchemaFact}=FilmPersonAuthority;\n'+
+  'const {fenced}=CanonicalMutations;\n'+
+  'const {isMeasuredScope,measureSchemaPresent,settledMeasure}=CanonicalReceiptMeasure;\n'+
+  'const {canonicalJson,digestOf}=CanonicalDigest;'),
+ scopedIdentityEvidence(),
+ scopedDiscoveryAuthority(),
+ scopedImports('src/discovery-event-visibility-d1.js','DiscoveryEventVisibilityD1','const {discoveryEventOfD1,publishDiscoveryEventD1}=EventReferenceD1;\n'+
+  'const {admissionDigest,discoveryPlan,publishEvent,readEvent,validateEvent}=EventRecordStore;\n'+
+  'const {planWorkflowWitness,readWorkflow,writeWorkflow}=DiscoveryAuthority;\n'+
+  'const {requireD1Route}=EventAuthority;'),
+ scopedImports('src/localization-sources.js','LocalizationSources','const {assertWritable,database,failed,many,one,readAuthority}=FilmPersonAuthority;\n'+
+  'const {fenced}=CanonicalMutations;\n'+
+  'const {planFilmSearchIndexUnit}=FilmSearchIndexUnit;\n'+
+  'const {personSearchIndexPresent,planPersonSearchMaintenance}=PersonSearchIndexWriter;\n'+
+  'const {LOCALIZATION_SOURCE_CAP,LOCALIZATION_READ_CHUNK,AUTOMATIC_SOURCE_ORDER,POLICY_FIXED_ORDER,POLICY_FILM_RUSSIAN_FIRST,declaredLanguage,OWNER_PROJECTION,isOwnerProjection,resolveLocalization,resolveFilmTitle,ownerCandidatesFromEntries,localizationInputsFromRows,loadLocalizationInputs,readLocalization,compareLocalization,TABLE,checkAutomatic,instant,parse,present,stable}=LocalizationResolution;'),
+ scoped('src/title-source-carrier.js','TitleSourceCarrier'),
+ scopedImports('src/canonical-film-writers.js','CanonicalFilmWriters','const {assertWritable,database,failed,many,one,readAuthority,readBatch,readWriterGate}=FilmPersonAuthority;\n'+
+  'const {fenced,metadataLocked,MUTATION_STATEMENT_CAP}=CanonicalMutations;\n'+
+  'const {resolveFilmTitle}=LocalizationSources;\n'+
+  'const {planMetadataClear,planMetadataProvenance,readProvenance,emptyCounts}=FilmMetadataProvenance;\n'+
+  'const {planFilmSearchIndexUnit}=FilmSearchIndexUnit;\n'+
+  'const {attemptGenCapability,bumpFor,epgLineageOf,isMeasuredScope,measuredColumns,measuredTail,unmeasuredColumns}=CanonicalReceiptMeasure;\n'+
+  'const {TITLE_SOURCE_ORDER,readTitleSource,titleSourceValueBound,sameTitleSourceCarrier}=TitleSourceCarrier;'),
+ scopedImports('src/film-localization-projection.js','FilmLocalizationProjection','const {assertWritable,database,failed,many,one,readAuthority}=FilmPersonAuthority;\n'+
+  'const {fenced,MUTATION_STATEMENT_CAP}=CanonicalMutations;\n'+
+  'const {planFilmSearchIndexUnit}=FilmSearchIndexUnit;\n'+
+  'const {FILM_TITLE_POLICY,ACTIVE_FILM_TITLE_POLICY,filmTitleResolverIdentity,filmTitlePolicyOfIdentity}=FilmTitlePolicy;\n'+
+  'const {OWNER_PROJECTION,isOwnerProjection,ownerCandidatesFromEntries,resolveLocalization}=LocalizationSources;\n'+
+  'const {canonicalJson,digestOf}=CanonicalReceipts;\n'+
+  'const {PROJECTION_OWNER_ENTRY_CAP,PROJECTION_REDIRECT_DEPTH,PROJECTION_ANCESTOR_CAP,readOwnerReviewToken,ownerTokenStatements:ownerEvidenceTokenStatements}=FilmOwnerEvidence;\n'+
+  'const {LOCALIZATION_ROW,readFilmSnapshot}=CanonicalFilmWriters;'),
+ scopedImports('src/film-localization-reconciler.js','FilmLocalizationReconciler','const {assertWritable,database,failed,many,one,readAuthority,readBatch,readWriterGate}=FilmPersonAuthority;\n'+
+  'const {fenced,MUTATION_STATEMENT_CAP}=CanonicalMutations;\n'+
+  'const {canonicalJson,defineOperation,digestOf,readReceipt,receiptedWrite,requestIdOf}=CanonicalReceipts;\n'+
+  'const {PROJECTION_RESOLVER,PROJECTION_UPSERT,legacyCandidate,ownerTokenStatements,projectionInputs,projectionOf,readOwnerReviewToken}=FilmLocalizationProjection;\n'+
+  'const {LOCALIZATION_ROW,readLocalizationSnapshot}=CanonicalFilmWriters;\n'+
+  'const {planFilmSearchIndexUnit}=FilmSearchIndexUnit;\n'+
+  'const {FILM_ALIAS_SQL,filmSearchIndexSchemaState,filmSearchIndexSchemaStateOnce}=FilmSearchIndexWriter;\n'+
+  'const {planFilmSearchReplace}=FilmSearchIndex;\n'+
+  'const {ACTIVE_FILM_TITLE_POLICY,FILM_TITLE_POLICY,FILM_TITLE_POLICY_RUSSIAN_FIRST,filmTitlePolicyId,filmTitlePolicyOfIdentity,filmTitleResolverIdentity}=FilmTitlePolicy;\n'+
+  'const {declaredLanguage}=LocalizationSources;'),
+ scopedImports('src/canonical-writer-route.js','CanonicalWriterRoute','const {assertWritable,failed,readRouteGate}=FilmPersonAuthority;'),
+ scopedImports('src/canonical-producer-adapters.js','CanonicalProducerAdapters','const {failed}=FilmPersonAuthority;\n'+
+  'const {writerRoute}=CanonicalWriterRoute;\n'+
+  'const {RECONCILE_LIMIT_MAX,RETRY_POLICY,defineOperation,digestOf,readReceipt,receiptedWrite,reconcileReceipts,requestIdOf}=CanonicalReceipts;\n'+
+  'const {planFilmFacts,readFilmSnapshot,writeFilmFacts}=CanonicalFilmWriters;\n'+
+  'const {PROJECTION_RESOLVER,filmLocalizationProjectionState,planFilmLocalizationProjection,projectionInputs,readOwnerReviewToken,witnessOf,writeFilmLocalizationProjection}=FilmLocalizationProjection;'),
+ scopedImports('src/canonical-person-state.js','CanonicalPersonState','const {assertWritable,database,failed,many,one,readAuthority}=FilmPersonAuthority;\n'+
+  'const {fenced}=CanonicalMutations;\n'+
+  'const {mirroredAliasRows,plannedHolderOf,readShadowPlan,stateShadowStatements}=PersonShadow;\n'+
+  'const {personSearchIndexPresent,personSearchIndexUnplanned,planPersonSearchMaintenance}=PersonSearchIndexWriter;'),
+ scopedImports('src/canonical-person-adapters.js','CanonicalPersonAdapters','const {database,failed,many,one}=FilmPersonAuthority;\n'+
+  'const {writerRoute}=CanonicalWriterRoute;\n'+
+  'const {RETRY_POLICY,defineOperation,digestOf,receiptedWrite}=CanonicalReceipts;\n'+
+  'const {readPersonStatePlan,recordPersonState}=CanonicalPersonState;\n'+
+  'const {mutateFilm}=CanonicalMutations;\n'+
+  'const {SOURCE_CHANGED,producerRequestId}=CanonicalProducerAdapters;'),
+ scopedImports('src/canonical-person-mutation-producer.js','CanonicalPersonMutation','const {database,failed,many,one}=FilmPersonAuthority;\n'+
+  'const {writerRoute}=CanonicalWriterRoute;\n'+
+  'const {RETRY_POLICY,defineOperation,digestOf,receiptedWrite}=CanonicalReceipts;\n'+
+  'const {mutatePerson}=CanonicalMutations;\n'+
+  'const {plannedHolderOf,readShadowPlan}=PersonShadow;\n'+
+  'const {SOURCE_CHANGED,producerRequestId}=CanonicalProducerAdapters;\n'+
+  'const {CONTENT_REFUSALS}=CanonicalPersonAdapters;'),
+ scopedImports('src/canonical-producer-run.js','CanonicalProducerRun','const {RETRY_POLICY,backoffMs,canonicalJson,digestOf}=CanonicalReceipts;'),
+ scopedImports('src/canonical-epg-producer.js','CanonicalEpgProducer','const {failed}=FilmPersonAuthority;\n'+
+  'const {FILM_FACTS_OPERATION,applyFilmFacts,filmFactsOperation,producerRequestId,producerRouteOpen,reconcileOwnOrigin,resolveReleaseInput}=CanonicalProducerAdapters;'),
+ scopedImports('src/canonical-epg-person-producer.js','CanonicalEpgPersonProducer','const {failed}=FilmPersonAuthority;\n'+
+  'const {EPG_ORIGIN,EPG_UNIT_HARD_CAP,EPG_UNIT_LIMIT_DEFAULT,epgEvent,epgReplan,epgUnitCap}=CanonicalEpgProducer;\n'+
+  'const {FILM_FACTS_OPERATION,filmFactsOperation,producerRequestId,producerRouteOpen,reconcileOwnOrigin}=CanonicalProducerAdapters;\n'+
+  'const {PERSON_MUTATION_OPERATION,applyPersonMutation,personMutationContent,personMutationOperation}=CanonicalPersonMutation;\n'+
+  'const {APPLY_UNIT:ADAPTER_APPLY,CREDITS_PER_UNIT_MAX,FILM_CREDITS_OPERATION,PERSON_STATE_OPERATION,filmCreditsContent,personStateContent,unitOperation}=CanonicalPersonAdapters;'),
+ scopedImports('src/canonical-dictionary-producer.js','CanonicalDictionaryProducer','const {failed}=FilmPersonAuthority;\n'+
+  'const {applyFilmFacts,digestOf,filmFactsOperation,producerRequestId,producerRouteOpen,readFilmSnapshot,reconcileOwnOrigin,FILM_FACTS_OPERATION}=CanonicalProducerAdapters;'),
+ scopedImports('src/canonical-producer-events.js','CanonicalProducerEvents','const {PROOF_GATED_CODE,IDENTITY_RESTART_CAP}=ProducerFence;\n'+
+  'const {lineageProvenanceSql}=CanonicalReceiptMeasure;\n'+
+  'const {publishEvent}=EventRecordStore;\n'+
+  'const {readEventAuthority,eventRoute,withLegacyEventWrite}=EventAuthority;'),
+ scopedImports('src/canonical-producer-telemetry.js','CanonicalProducerTelemetry','const {ledgerStateOf}=ProducerFence;'),
+ scopedImports('src/canonical-producer-chain.js','CanonicalProducerChain','const {database,failed,many,one,readAuthority}=FilmPersonAuthority;\n'+
+  'const {fenced}=CanonicalMutations;\n'+
+  'const {writerRoute}=CanonicalWriterRoute;\n'+
+  'const {recordLeaseRenewal,CHAIN_BOUNDARY_MARGIN_MS,CHAIN_CLAIM_WINDOW_MS,CHAIN_EPOCH_CAP,CHAIN_LEASE_MS,CHAIN_PROGRESS_RELAUNCH_CAP,CHAIN_QUIET_MS,CHAIN_REBASE_CAP,CHAIN_RECOVERY_ATTEMPT_CAP,CHAIN_RECOVERY_WINDOW_MS,fenceStatements,producerInstanceId,recoveryBackoffMs,recoveryClassOf,requireFence,PROOF_GATED_CODE,snapshotLabel,proofGatedOpenSql,proofGatedRecoverable,LEDGER_PROBE_SQL,ledgerStateOf,readLedgerState,epochAdmitted,producerDue,leaseExpired}=ProducerFence;\n'+
+  'const {IN_FLIGHT_STATES,outcomeId,outcomeInsert,stopRecovery}=CanonicalProducerEvents;'),
+ scopedImports('src/canonical-producer-store.js','CanonicalProducerStore','const {database,failed,many,one,readAuthority}=FilmPersonAuthority;\n'+
+  'const {fenced}=CanonicalMutations;\n'+
+  'const {writerRoute}=CanonicalWriterRoute;\n'+
+  'const {LIVE_STATES,NO_STRIKE,ORIGINS,PRODUCER_PLAN_VERSION,TERMINAL_STATES,canTransition,keyOfRow,mintDictionaryVersion,resumeDecision}=CanonicalProducerRun;\n'+
+  'const {recordLeaseRenewal,fenceStatements}=ProducerFence;\n'+
+  'const {completeChainStatements,leaseRenewStatements,passedOutcomeStatements,readChain}=CanonicalProducerChain;'),
+ scoped('src/canonical-producer-required-children.js','CanonicalProducerRequiredChildren'),
+ scopedImports('src/canonical-producer-driver.js','CanonicalProducerDriver','const {emitEpgFilmCredits,planPersonUnitsForIdentity}=CanonicalProducerRequiredChildren;\n'+
+  'const {EPG_UNIT_HARD_CAP,applyEpgUnits,epgEvent,planEpgUnitsWithRefusals}=CanonicalEpgProducer;\n'+
+  'const {applyEpgPersonUnits,planEpgPersonUnitsWithRefusals,reconcileEpgRun}=CanonicalEpgPersonProducer;\n'+
+  'const {applyDictionaryUnits,planDictionaryUnits}=CanonicalDictionaryProducer;\n'+
+  'const {FILM_FACTS_OPERATION,digestOf,filmFactsDigest,producerRouteOpen,resolveReleaseInput}=CanonicalProducerAdapters;\n'+
+  'const {PERSON_MUTATION_OPERATION,personMutationDigest}=CanonicalPersonMutation;\n'+
+  'const {FILM_CREDITS_OPERATION,PERSON_STATE_OPERATION,unitDigest}=CanonicalPersonAdapters;\n'+
+  'const {CLASS,afterRetry,keyOfRow,buildPlanEntries,canonicalFreshness,classOfCode,classifyProducerError,dictionaryUnitDigest,failureWrite,ownerReviewGuard,planFingerprint,prereqStamp,resumeIndex,retryDecision,strikeStep}=CanonicalProducerRun;\n'+
+  'const {DUE_LIMIT_MAX,SLICE_STATEMENT_CAP,commitPassComplete,commitResume,commitSlice,commitStop,commitStrike,dueResults,earlierLiveResults,epgRunForGeneration,liveCoverageObligations,liveMembershipCount,liveResult,liveRunResults,mintDictionaryRun,openEpgRun,settleResult,updateResult}=CanonicalProducerStore;'),
+ scopedImports('src/canonical-producer-workflow.js','CanonicalProducerWorkflow','const {childKindBlocksIdentitySettle,emitEpgFilmCredits,planPersonUnitsForIdentity}=CanonicalProducerRequiredChildren;\n'+
+  'const {database,failed,many,one,readAuthority}=FilmPersonAuthority;\n'+
+  'const {readDocument,readMembers,readAuthority:readPublished}=PublishedEpg;\n'+
+  'const {buildEpgPlan,runEpgProducerPass,retryEpgProducerResults,readCanonicalFreshness,classifyProducerError,createCauseRecorder,diagnoseFailure,interpretApply}=CanonicalProducerDriver;\n'+
+  'const {reconcileEpgRun,applyEpgPersonUnits,planEpgPersonUnitsWithRefusals}=CanonicalEpgPersonProducer;\n'+
+  'const {applyEpgUnits,planEpgUnitsWithRefusals,epgEvent}=CanonicalEpgProducer;\n'+
+  'const {CHAIN_BOUNDARY_MARGIN_MS,CHAIN_CREATE_ATTEMPTS,CHAIN_FLOOR_D1_CALLS,CHAIN_FLOOR_D1_STATEMENTS,CHAIN_LEASE_MS,CHAIN_MAX_SLICES,CHAIN_QUIET_MS,CHAIN_REBASE_CAP,CHAIN_SLICE_DEADLINE_MS,CHAIN_SLICE_SIZE,successorDecision,operationCost,admitOperation,leaseRemainingMs,snapshotLabel,generationOrder,producerInstanceId,requireFence,proofGatedRecoverable,ledgerStateOf,recoveryClassOf,producerNotBefore,handoffAdmission,leaseExpired,STOP_TRIES,READBACK_MAX,REPLAY_TRIES,REPLAY_READS,FINALIZER_READS}=ProducerFence;\n'+
+  'const {drainOutcomes,outcomeId,readOutcomeSchema,readOutcomeSchemaDetail}=CanonicalProducerEvents;\n'+
+  'const {recoveryTransitionEvent,streakNoticeEvent,claimEvent,epochEndEvent,emitTelemetry,newProgress,noteSlice}=CanonicalProducerTelemetry;\n'+
+  'const {claimChain,completeChain,handoffChain,launchChain,listNonterminalChains,markWorkEntered,parseReleasePin,pinChainReleases,renewChainLease,readChain,readChainRun,rebaseChain,recordHeldOutcome,recoverChain,recoverIdentityChain,IDENTITY_RECOVERY_CODE,relaunchChain,reopenChain,reopenRepairChain,completeRepairChain,stopChain,supersedeChain,takeoverChain,yieldChain}=CanonicalProducerChain;\n'+
+  'const {epgRunForGeneration,liveFilmIdentityResults,settleResult,unitResultColumnProbe}=CanonicalProducerStore;\n'+
+  'const composeOwedPass=(...a)=>CanonicalProducerOwedStage.composeOwedPass(...a);\n'+
+  'const owedRetryBindings=(...a)=>CanonicalProducerOwedStage.owedRetryBindings(...a);'),
+ scopedImports('src/canonical-producer-admission-handoff.js','CanonicalProducerAdmissionHandoff','const {database,failed,many,one}=FilmPersonAuthority;\n'+
+  'const {movieOf,resolveSourceIdentitiesEach}=CanonicalProducerWorkflow;\n'+
+  'const {LIVE_FILM_FACTS_UNIT_CLAUSE,commitPassComplete,commitSlice,commitStop,liveResult,liveRunFilmFactsCount,liveRunResults,readResult,settleResult}=CanonicalProducerStore;\n'+
+  'const {failureWrite}=CanonicalProducerRun;\n'+
+  'const {digestOf}=CanonicalReceipts;\n'+
+  'const {writerRoute}=CanonicalWriterRoute;\n'+
+  'const reconcileDiscoveryMovie=(...args)=>DiscoveryUnifiedAdmission.reconcileDiscoveryMovie(...args);\n'+
+  'const {applyFilmFacts}=CanonicalProducerAdapters;\n'+
+  'const {readAuthority:readPublished}=PublishedEpg;\n'+
+  'const {snapshotLabel}=ProducerFence;'),
+ scopedImports('src/canonical-producer-owed-stage.js','CanonicalProducerOwedStage','const {database,failed,many}=FilmPersonAuthority;\n'+
+  'const {earlierLiveResults,liveRunResults,readRun,settleResult,successorCoverageGuard}=CanonicalProducerStore;\n'+
+  'const {movieOf,drainEpgReceipts}=CanonicalProducerWorkflow;\n'+
+  'const {SYSTEMIC,OWED_CODE,OWED_LIVE_PAGE,owedShape,owedSourceOf,selectOwedAdmission,watchCandidates,handoffOwed,recoverOwedAdmission,resumeOwedFacts}=CanonicalProducerAdmissionHandoff;'),
+ scopedImports('src/canonical-metadata-sync-producer.js','CanonicalMetadataSync','const {database,failed,many,one}=FilmPersonAuthority;\n'+
+  'const {writerRoute}=CanonicalWriterRoute;\n'+
+  'const {RETRY_POLICY,defineOperation,digestOf,operationRegistry,receiptedWrite}=CanonicalReceipts;\n'+
+  'const {planFilmFacts,readFilmSnapshot,writeFilmFacts}=CanonicalFilmWriters;\n'+
+  'const {PROJECTION_RESOLVER,filmLocalizationProjectionState,planFilmLocalizationProjection,projectionInputs,readOwnerReviewToken,witnessOf,writeFilmLocalizationProjection}=FilmLocalizationProjection;\n'+
+  'const {INLINE_RECONCILE_LIMIT,SOURCE_CHANGED,filmFactsContent,producerRequestId,producerRouteOpen,reconcileOwnOrigin}=CanonicalProducerAdapters;\n'+
+  'const {compareLocalization,loadLocalizationInputs,recordLocalizationSources,resolveLocalization,resolveFilmTitle}=LocalizationSources;\n'+
+  'const {planConflicts,recordLocalizationConflicts}=CanonicalPersonState;\n'+
+  'const {filmTitlePolicyOfIdentity,filmTitleResolverIdentity}=FilmTitlePolicy;'),
+ scopedImports('src/canonical-discovery-admission-producer.js','CanonicalDiscoveryAdmission','const {RETRY_POLICY,defineOperation,digestOf,operationRegistry,receiptedWrite}=CanonicalReceipts;\n'+
+  'const {reconcileOwnOrigin,SOURCE_CHANGED,producerRequestId}=CanonicalProducerAdapters;\n'+
+  'const {mutateFilm}=CanonicalMutations;\n'+
+  'const {database,failed,many,one}=FilmPersonAuthority;\n'+
+  'const {writerRoute}=CanonicalWriterRoute;\n'+
+  'const {applyFilmLocalizationProjection,filmLocalizationProjectionOperation}=CanonicalMetadataSync;\n'+
+  'const {readProjectionInputs}=FilmLocalizationProjection;\n'+
+  'const reconcileDiscoveryMovie=(...args)=>DiscoveryUnifiedAdmission.reconcileDiscoveryMovie(...args);'),
+ scopedImports('src/canonical-person-reader.js','CanonicalPersonReader','const {database,failed,many,one,readAuthority}=FilmPersonAuthority;\n'+
+  'const {externalIdProjection,holderSql,nativeKeyOf,readPersonSchema,resolvePersonId,SCHEMES,validKey}=PersonKeys;\n'+
+  'const {declaredLanguage}=LocalizationSources;\n'+
+  'const {decodeCursor,encodeCursor,effectivePortrait,mergeFilmIds,membershipDigest,nameFactOf,originalName,pageLimit,PAGE_MAX_LIMIT,preferredName,projectAliases,ROLES,topNameFact}=CanonicalPersonReadModel;',{transform:source=>source.replace(/^export \{PAGE_MAX_LIMIT as FILMOGRAPHY_MAX_LIMIT\};\r?\n/m,'')}),
+ scopedReplacing('src/canonical-catalog-reader.js','CanonicalCatalogReader','const {CANONICAL_CREDIT_SELECTION_SQL,CREDIT_SELECTION_SQL,PERSON_NAME_FACTS_SQL,PERSON_ORIGINAL_SQL,database,failed,many,one,readAuthority,readBatch,readServedMarker,readSource}=FilmPersonAuthority;\n'+
+  'const {resolvePersonId}=PersonKeys;\n'+
+  'const {declaredLanguage}=LocalizationSources;\n'+
+  'const {canonicalCreditName}=CanonicalPersonReadModel;\n'+
+  'const {FILMOGRAPHY_MAX_LIMIT,readCanonicalPerson,readPersonFilmography}=CanonicalPersonReader;\n'),
+ scopedImports('src/canonical-read-model.js','CanonicalReadModel','const {database,failed,many,readAuthority,readServedMarker,readSource}=FilmPersonAuthority;\n'+
+  'const {FILM_TITLE_POLICY,filmTitlePolicyId,ACTIVE_FILM_TITLE_POLICY}=FilmTitlePolicy;\n'+
+  'const {loadLocalizationInputs,ownerCandidatesFromEntries,resolveLocalization,resolveFilmTitle}=LocalizationSources;\n'+
+  'const {catalogReaderGate}=CanonicalCatalogReader;'),
+ scoped('src/domain/letterboxd-lid-only-digest.js','LetterboxdLidOnlyDigest'),
+ scopedImports('src/film-admission.js','CanonicalFilmAdmission','const {assertWritable,database,failed,many,one,readAuthority}=FilmPersonAuthority;\n'+
+  'const {fenced}=CanonicalMutations;\n'+
+  'const {ADMISSION_READ_CHUNK,loadAdmissionRows,readAdmissions}=CanonicalCatalogReader;\n'+
+  'const {admissionClosedError,admissionRoute,authorityAssertion,d1BatchCondition,legacyBatchCondition,readAdmissionAuthority}=LetterboxdAdmissionAuthority;\n'+
+  'const {evidenceInsertStatement}=IdentityEvidence;\n'+
+  'const {planFilmSearchIndexUnit}=FilmSearchIndexUnit;\n'+
+  'const {LID_ONLY_PROOF_VERSION,lidOnlyProofDigest,normalizeFilmUrl}=LetterboxdLidOnlyDigest;'),
+ scopedImports('src/canonical-rated-admission-producer.js','CanonicalRatedAdmission','const {database,failed,many,one}=FilmPersonAuthority;\n'+
+  'const {RETRY_POLICY,defineOperation,digestOf,operationRegistry,receiptedWrite}=CanonicalReceipts;\n'+
+  'const {INLINE_RECONCILE_LIMIT,SOURCE_CHANGED,producerRequestId,producerRouteOpen,reconcileOwnOrigin}=CanonicalProducerAdapters;\n'+
+  'const {admitRatedFilm,advanceRetentionWatermark,readRetentionWatermark,retainFilm,verifiedAdmission,resolveAdmissionFilm,RATED_RECEIPT_KEY}=CanonicalFilmAdmission;\n'+
+  'const {admissionClosedError,admissionRoute,readAdmissionAuthority}=LetterboxdAdmissionAuthority;'),
+ fs.readFileSync('src/discovery.js','utf8'),
+ scopedImports('src/receipt-operation-key.js','ReceiptOperationKey','const {assertWritable,database,failed,many,one,readAuthority}=FilmPersonAuthority;\n'+
+  'const {fenced}=CanonicalMutations;\n'+
+  'const {RETRY_POLICY,assertOperationKeyReady,errorClassOf,normalizeFingerprint,normalizeOperationKey,operationHistoryCondition,receiptedWrite,requestIdOf}=CanonicalReceipts;'),
+ scopedImports('src/letterboxd-admission-d1.js','LetterboxdAdmissionD1','const {database,failed,many,one}=FilmPersonAuthority;\n'+
+  'const {fenced}=CanonicalMutations;\n'+
+  'const {RETRY_POLICY,digestOf}=CanonicalReceipts;\n'+
+  'const {filmWitnessSpecs,historyGuard,ownedAttemptCondition,reconcileOperationKey,runOperationKey}=ReceiptOperationKey;\n'+
+  'const {admitLidOnlyFilm,admitRatedFilm,hasLidAdmissionTable,lidOnlyFilmId,resolveAdmissionFilm,verifiedAdmission}=CanonicalFilmAdmission;\n'+
+  'const {FILM_ADMISSION_OPERATION,RATED_ADMISSION_ORIGIN,admissionDigestD1}=CanonicalRatedAdmission;\n'+
+  'const {admissionClosedError,admissionRoute,readAdmissionAuthority}=LetterboxdAdmissionAuthority;\n'+
+  'const {identityEvidenceStatus,planIdentityEvidence,readEvidence,recordIdentityEvidenceKeyed}=IdentityEvidence;'),
+ scoped('src/catalog-poster-weekly.js','CatalogPosterWeekly'),
+ scopedImports('src/catalog-poster-events-d1.js','CatalogPosterEventsD1','const {mapLegacyObject}=EventHistoryImport;\n'+
+  'const {publishEvent,legacyKeyOf}=EventRecordStore;\n'+
+  'const {eventRouteNow}=EventAuthority;\n'+
+  'const {readCheckpoint,writeCheckpoint,OUTBOX_MAX}=CatalogPosterWeekly;'),
+ scoped('src/ratings-d1.js','RatingsD1'),
+ scoped('src/letterboxd-admission-documents.js','LetterboxdAdmissionDocuments'),
+ scopedImports('src/canonical-film-external-ids-producer.js','CanonicalFilmExternalIds','const {RETRY_POLICY,defineOperation,digestOf,receiptedWrite}=CanonicalReceipts;\n'+
+  'const {mutateFilm}=CanonicalMutations;\n'+
+  'const {SOURCE_CHANGED,producerRequestId}=CanonicalProducerAdapters;\n'+
+  'const {CONTENT_REFUSALS}=CanonicalPersonAdapters;\n'+
+  'const {database,failed,many,one}=FilmPersonAuthority;\n'+
+  'const {writerRoute}=CanonicalWriterRoute;'),
+ scopedImports('src/canonical-letterboxd-claim.js','CanonicalLetterboxdClaim','const {database,failed,many,one,readAuthority}=FilmPersonAuthority;\n'+
+  'const {applyFilmExternalIds}=CanonicalFilmExternalIds;\n'+
+  'const {readOwned}=RatingsD1;\n'+
+  'const {claimFenceEvidence}=IdentityEvidenceWriter;\n'+
+  'const planRelationalLetterboxdClaim=(env,input)=>PersonalClaimPlanner.planRelationalLetterboxdClaim(env,input);'),
+ fs.readFileSync('src/letterboxd-facts.js','utf8'),
+ scoped('src/domain/film-availability.js','FilmAvailability'),
+ scopedFilmAggregate(),
+ scopedCanonicalPosters(),
+ personalStageBundle(),
+ scopedImports('src/film-search-reader.js','FilmSearchReader','const {normalizeFilmSearchText,parseFilmSearchQuery,filmSearchNameTier,filmSearchBestMatch,FILM_SEARCH_SUBSTRING_MIN}=FilmSearch;\n'+
+  'const {parseTypedFilmId,resolveFilmIdentity}=FilmAggregateResolver;\n'+
+  'const {readAuthority,readServedMarker}=FilmPersonAuthority;\n'+
+  'const {displayTitles:canonicalDisplayTitles}=CanonicalReadModel;'),
+ scoped('src/domain/person-search-names.js','PersonSearchNames'),
+ scoped('src/person-search-index-access.js','PersonSearchIndexAccess'),
+ scopedImports('src/person-search-reader.js','PersonSearchReader','const {normalizeFilmSearchText,parseFilmSearchQuery,filmSearchNameTier,filmSearchBestMatch,FILM_SEARCH_SUBSTRING_MIN}=FilmSearch;\n'+
+  'const {personSearchNames,PERSON_SEARCH_SOURCE,PERSON_SEARCH_MAX_NAME_LENGTH,truncateName}=PersonSearchNames;\n'+
+  'const {database,many}=FilmPersonAuthority;\n'+
+  'const {readPersonGate,resolvePersonByKey}=CanonicalPersonReader;\n'+
+  'const {resolvePersonId,validKey}=PersonKeys;\n'+
+  'const {declaredLanguage}=LocalizationSources;\n'+
+  'const {groupOfFact,nameFactOf,originalName,preferredName,ROLES}=CanonicalPersonReadModel;\n'+
+  'const {PersonSearchIndex,readyVerdict,READY_SQL,NO_SUCH_SCHEMA}=PersonSearchIndexAccess;'),
+ scopedImports('src/person-detail-route.js','PersonDetailRoute','const {database,many,one}=FilmPersonAuthority;\n'+
+  'const {FILMOGRAPHY_MAX_LIMIT,readCanonicalPerson,readPersonFilmography,readPersonGate}=CanonicalPersonReader;\n'+
+  'const {displayTitles:canonicalDisplayTitles}=CanonicalReadModel;\n'+
+  'const {decodeCursor}=CanonicalPersonReadModel;\n'+
+  'const {personFaultReason,resolvePersonInput,translatePersonSearchInput}=PersonSearchReader;'),
+ scopedImports('src/film-credits-reader.js','FilmCredits','const {CANONICAL_CREDIT_SELECTION_SQL,database,many,one,readBatch}=FilmPersonAuthority;\n'+
+  'const {projectCastRows}=CanonicalCatalogReader;\n'+
+  'const {effectivePortrait}=CanonicalPersonReadModel;'),
+ scopedImports('src/film-detail-route.js','FilmDetailRoute','const {parseTypedFilmId,resolveFilmIdentity,createStatementBudget,fenceFilmIdentity,IDENTITY_FENCE_STATEMENTS}=FilmAggregateResolver;\n'+
+  'const {displayTitles:canonicalDisplayTitles,readFilms:canonicalReadFilms}=CanonicalReadModel;\n'+
+  'const {catalogFilmCredits,creditRoleState}=FilmCredits;'),
+ scopedImports('src/ratings-film-labels.js','RatingsFilmLabels','const {catalogFilmFactsById,catalogReaderGate,catalogReaderStill}=CanonicalCatalogReader;\n'+
+  'const {CANONICAL_READ_MAX_IDS,displayTitles}=CanonicalReadModel;\n'+
+  'const {createStatementBudget,IDENTITY_GATE_STATEMENTS,IDENTITY_MAX_ROUNDS,resolveFilmIdentityBatch}=FilmAggregateResolver;'),
+ fs.readFileSync('src/domain/prediction-confidence.js','utf8'),
+ scopedImports('src/prediction-migration-control.js','PredictionMigrationControl','const {sha256Hex}=Sha256Sync;'),
+ scopedImports('src/prediction-recovery-intent.js','PredictionRecoveryIntent','const {writerGuardStatement,commitHeadStatement,eventStatements}=PredictionMigrationControl;'),
+ fs.readFileSync('src/enrichment.js','utf8'),
+ fs.readFileSync('src/letterboxd-diary.js','utf8'),
+ fs.readFileSync('src/letterboxd-diary-identity.js','utf8'),
+ personalStageBBundle(),
+ personalStageCBundle(),
+ fs.readFileSync('src/letterboxd-ratings.js','utf8'),
+ fs.readFileSync('src/ratings-orchestration.js','utf8'),
+ scopedImports('src/domain/letterboxd-slots.js','LetterboxdSlots','const {madridDayKey,madridInstant}=OrchestrationPolicy;'),
+ scoped('src/letterboxd-sync-watchlist.js','LetterboxdSyncWatchlist'),
+ scoped('src/watchlist-mirror.js','WatchlistMirror'),
+ scoped('src/letterboxd-sync-repository.js','LetterboxdSyncRepository'),
+ scopedImports('src/watchlist-membership.js','WatchlistMembership','const {proofGatedOpenSql,readLedgerState}=ProducerFence;'),
+ scoped('src/letterboxd-sync-effects.js','LetterboxdSyncEffects'),
+ scoped('src/letterboxd-sync-ratings.js','LetterboxdSyncRatings'),
+ scoped('src/letterboxd-sync-admission.js','LetterboxdSyncAdmission'),
+ scopedImports('src/letterboxd-sync.js','LetterboxdSync','const {applyFailure,cooldownMs}=OrchestrationPolicy;\n'+
+  'const {latestDueSlot,nextSlot,previousSlot,slotInstanceId,slotEventKey,parseSlotKey}=LetterboxdSlots;\n'+
+  'const {readEventAuthority,eventRoute,withLegacyEventWrite,legacyBatchCondition,fenceStatement,FENCE_VIOLATION}=EventAuthority;\n'+
+  'const {planEventInsert,publishEvent}=EventRecordStore;'),
+ fs.readFileSync('src/epg-orchestration.js','utf8'),
+ scoped('src/domain/monitor-policy.js','MonitorPolicy'),
+ scoped('src/domain/monitor-message.js','MonitorMessage'),
+ fs.readFileSync('src/monitor.js','utf8'),
+ fs.readFileSync('src/prediction-diagnostics.js','utf8'),
+ fs.readFileSync('src/feature-flags.js','utf8'),
+ fs.readFileSync('src/mcp.js','utf8'),
+ fs.readFileSync('src/continuation.js','utf8'),
+ fs.readFileSync('src/filter-presets.js','utf8'),
+ scoped('src/enrichment-projection.js','EnrichmentProjection'),
+ scoped('src/metadata-cache.js','MetadataCache'),
+ scopedImports('src/owner-review-d1.js','OwnerReview','const {planOwnerIndexUnits}=FilmSearchIndexUnit;'),
+ scoped('src/filter-presets-d1.js','FilterPresetsD1'),
+ scoped('src/started-d1.js','StartedD1'),
+ scoped('src/epg-checkpoint-d1.js','EpgCheckpointD1'),
+ scopedImports('src/started-events-d1.js','StartedEventsD1','const {mapLegacyObject}=EventHistoryImport;\n'+
+  'const {publishEvent,legacyKeyOf}=EventRecordStore;\n'+
+  'const {eventRouteNow}=EventAuthority;\n'+
+  'const {commitMark}=StartedD1;'),
+ scopedImports('src/run-record-event-visibility-d1.js','RunRecordEventVisibilityD1','const {admissionDigest,makeStageBudget,planStagedFinalization,stageEvent,INLINE_MAX_DETAILS_BYTES,INLINE_MAX_REFS,INLINE_MAX_SOURCES,REFS_PER_STATEMENT,STATEMENT_BYTES,classifyAgainstVisible,legacyKeyOf,planEventPublication,publishEvent,readEvent,validateEvent,eventOccurredAt}=EventRecordStore;\n'+
+  'const {mapLegacyObject}=EventHistoryImport;\n'+
+  'const {resolveEventRefs}=EventReferenceD1;\n'+
+  'const {baseOf,loadRun:loadCheckpointRun}=EpgCheckpointD1;\n'+
+  'const {FENCE_VIOLATION,d1BatchCondition,fenceStatement,requireD1Route}=EventAuthority;'),
+ scoped('src/domain/watchlist-composition.js','WatchlistComposition'),
+ scoped('src/watchlist-d1.js','WatchlistD1'),
+ personalConsumerBundle(),
+ scopedImports('src/prediction-d1.js','PredictionD1','const {writerGuardStatement,commitHeadStatement,eventStatements}=PredictionMigrationControl;'),
+ scopedImports('src/person-document-route.js','PersonDocumentRoute','const {database}=FilmPersonAuthority;\n'+
+  'const {readPersonGate,readCanonicalPerson}=CanonicalPersonReader;\n'+
+  'const {resolvePersonInput,translatePersonSearchInput,personFaultReason}=PersonSearchReader;'),
+ scopedImports('src/film-history-sources.js','FilmHistorySources','const {sha256Hex}=Sha256Sync;\n'+
+  'const {countedDatabase}=FilmAggregate;\n'+
+  'const {readRatingsAuthority}=RatingsD1;\n'+
+  'const {readPredictionAuthority}=PredictionD1;\n'+
+  'const {HISTORY_SOURCE_LIMITS}=FilmHistoryAggregate;\n'+
+  'const {stageBMarker,readOwned:readStageBOwned}=PersonalStageB;\n'),
+ scopedImports('src/prediction-aux-d1.js','PredictionAux','const {writerGuardStatement,commitHeadStatement,eventStatements}=PredictionMigrationControl;'),
+ scopedPredictionReaders(),
+ scopedImports('src/prediction-event-visibility-d1.js','PredictionEventVisibilityD1','const {planEventInsert,readEvent,admissionDigest,eventOccurredAt,validateEvent,parentStatementBytes,D1_STATEMENT_BYTES,INLINE_MAX_DETAILS_BYTES,STATEMENT_BYTES}=EventRecordStore;\n'+
+  'const {FENCE_VIOLATION}=EventAuthority;\n'+
+  'const {admissionVerdict,assertStatements,runBatch,planSettleOutbox,readOutboxRow,runNotSupersededGuard,sha256}=PredictionAux;'),
+ scopedImports('src/taste-profile-event-d1.js','TasteProfileEventD1','const {publishEvent,readEvent,validateEvent,eventOccurredAt,digestOf,eventBody,INLINE_MAX_DETAILS_BYTES}=EventRecordStore;'),
+ fs.readFileSync('src/d1-enrichment.js','utf8'),
+ scopePersonIdentity(['src/domain/canonical-person.js','src/domain/person-identity-projection.js']),
+ fs.readFileSync('src/catalog-d1.js','utf8'),
+ scopedImports('src/domain/admin-query.js','AdminQuery','const {normalizeFilmSearchText:fold}=FilmSearch;'),
+ fs.readFileSync('src/admin/read.js','utf8'),
+ scoped('src/domain/data-health.js','DataHealth'),
+ fs.readFileSync('src/admin/health.js','utf8'),
+ scoped('src/letterboxd-export.js','LetterboxdExport'),
+ scoped('src/letterboxd-match.js','LetterboxdMatch'),
+ scopedReplacing('src/letterboxd-identity.js','LetterboxdIdentity','const normTitle=LetterboxdMatch.normTitle;\n'),
+ scopedImports('src/catalog-enrichment-sources.js','CatalogEnrichmentSources','const {allowedHop,isFilmPage,isChallenge,pageEvidence}=LetterboxdIdentity;\n'+
+  'const {UpstreamCooldownSkip}=UpstreamCooldown;\n'+
+  'const {selectRussianTitle,selectSynopsis,selectPoster,mapGenres,readYear,readRuntime,readOriginalTitle}=CatalogEnrichmentPlan;\n'),
+ scopedImports('src/catalog-enrichment-discovery.js','CatalogEnrichmentDiscovery','const {parseTmdb}=CatalogEnrichmentSources;\n'+
+  'const {coreVersion,creditsVersion,localizationVersion}=CatalogEnrichmentPlan;\n'+
+  'const {database,failed,many,one}=FilmPersonAuthority;\n'),
+ scopedImports('src/catalog-enrichment-units.js','CatalogEnrichmentUnits','const {database,failed,many,one}=FilmPersonAuthority;\n'+
+  'const {writerRoute}=CanonicalWriterRoute;\n'+
+  'const {runOperationKey}=ReceiptOperationKey;\n'+
+  'const {writeFilmFacts}=CanonicalFilmWriters;\n'+
+  'const {filmFactsDigest,filmFactsOperation,prePlanFilmFacts}=CanonicalProducerAdapters;\n'+
+  'const {FILM_CREDITS_OPERATION,planUnit,unitDigest,unitOperation}=CanonicalPersonAdapters;\n'+
+  'const {PERSON_MUTATION_OPERATION,personMutationDigest,personMutationOperation,planPersonMutation}=CanonicalPersonMutation;\n'),
+ scopedImports('src/catalog-enrichment-producer.js','CatalogEnrichmentProducer','const {database,failed,many,one}=FilmPersonAuthority;\n'+
+  'const {Plan}=CatalogEnrichmentPlan;\n'+
+  'const {readControl,emitUpgradeStatement}=CatalogEnrichmentStore;\n'+
+  'const {runUnit:runUnitRaw,unitKeys}=CatalogEnrichmentUnits;\n'+
+  'const {fetchLetterboxd,fetchTmdb,fetchWikidata}=CatalogEnrichmentSources;\n'+
+  'const {readProvenance,confidenceOf,storedValue,valueDigest,addCounts:addProvenance,emptyCounts:emptyProvenanceCounts}=FilmMetadataProvenance;\n'+
+  'const {readTitleSource,classifyStoredOriginalTitleG2}=TitleSourceCarrier;\n'),
+ scopedImports('src/catalog-enrichment-episode-d1.js','CatalogEnrichmentEpisodeD1','const {database,many,one}=FilmPersonAuthority;\n'+
+  'const {publishEvent}=EventRecordStore;\n'+
+  'const {readEventAuthority,eventRoute}=EventAuthority;\n'+
+  'const {episodeProvenance}=CanonicalReceiptMeasure;\n'),
+ scopedImports('src/person-enrichment-plan.js','PersonEnrichmentPlan','const {nextClass}=CatalogEnrichmentPlan;\n'+
+  'const {RANK,EVIDENCE_KEYS,hasCyrillic,clean,tierOf,rankOf,displayable,sufficient,compareCandidates,candidateOfFact,evidenceOf}=PersonNamePolicy;'),
+ scopedImports('src/person-enrichment-sources.js','PersonEnrichmentSources','const {clean,causeDigest}=PersonEnrichmentPlan;'),
+ scopedImports('src/person-enrichment-ai.js','PersonEnrichmentAi','const {clean,hasCyrillic,causeDigest}=PersonEnrichmentPlan;'),
+ scopedImports('src/person-enrichment-store.js','PersonEnrichmentStore','const {database,failed,many,one}=FilmPersonAuthority;\n'+
+  'const {controlGuard,leaseGuard}=CatalogEnrichmentPlan;'),
+ scopedImports('src/person-enrichment-producer.js','PersonEnrichmentProducer','const {decideName,mayReplace,rankOf,aiEligible,candidateOfFact,clean,retryAt,recheckAt,causeDigest}=PersonEnrichmentPlan;\n'+
+  'const backoff=retryAt;\n'+
+  'const {declaredLanguage}=LocalizationResolution;\n'+
+  'const {lookup,lookupPortrait}=PersonEnrichmentSources;\n'+
+  'const {runBatch,PROMPT_VERSION,DEFAULT_MODEL,inputDigest,scriptOf}=PersonEnrichmentAi;\n'+
+  'const {readScope,recordOutcome,outcomeStatement,aiOutcomeStatement,readAiState,answeredDigestOf}=PersonEnrichmentStore;'),
+ scopedImports('src/person-enrichment-writer.js','PersonEnrichmentWriter','const {database,failed,many,one,assertWritable,readAuthority}=FilmPersonAuthority;\n'+
+  'const {fenced}=CanonicalMutations;\n'+
+  'const {writerRoute}=CanonicalWriterRoute;\n'+
+  'const {RETRY_POLICY,defineOperation,digestOf,receiptedWrite}=CanonicalReceipts;\n'+
+  'const {producerRequestId}=CanonicalProducerAdapters;\n'+
+  'const {runStatement}=PersonEnrichmentStore;\n'+
+  'const {planPersonSearchMaintenance}=PersonSearchIndexWriter;'),
+ scoped('src/domain/canonical-person.js','DomainCanonicalPerson'),
+ scopedImports('src/canonical-person-owner.js','CanonicalPersonOwner','const {database,failed,many,one}=FilmPersonAuthority;'),
+ scopedImports('src/domain/canonical-person-membership.js','DomainPersonMembership','const {canonicalPersons,nativeKey}=DomainCanonicalPerson;\n'+
+  'const {stableJson}=PersonKeys;'),
+ scopedImports('src/canonical-person-membership.js','CanonicalPersonMembership','const {assertWritable,database,failed,many,one,readWriterGate}=FilmPersonAuthority;\n'+
+  'const {fenced}=CanonicalMutations;\n'+
+  'const {PERSON_STATEMENT_CAP,claimStatements,claimsOfKeys,isNativeRow,keyParamsOf,keysOfPersonsSql,movingCreditFilmStatements,movingCreditFilms,nativeKeyOf,readPersonSchema}=PersonKeys;\n'+
+  'const {canonicalPersons,filmVerified}=DomainCanonicalPerson;\n'+
+  'const {OWNER_UNAVAILABLE:OWNER_AUTHORITY_UNAVAILABLE,ownerDecision,ownerIncident,ownerSnapshotStatements,readOwnerPersonSnapshot}=CanonicalPersonOwner;\n'+
+  'const {MERGE_PERSON_CAP,SPLIT_GROUP_CAP,connectedStep,evidenceDigest,mintSplitPersonId,planFactScopes,planMerge,planSplit,stableJson}=DomainPersonMembership;\n'+
+  'const {planPersonSearchMaintenance}=PersonSearchIndexWriter;'),
+ scopedImports('src/canonical-person-owner-registration.js','CanonicalPersonOwnerRegistration','const {database,failed,many,one}=FilmPersonAuthority;\n'+
+  'const {readOwnerPersonSnapshot,decisionOf,ownerDecisionConflicts,ownerIncident,OWNER_UNAVAILABLE}=CanonicalPersonOwner;\n'+
+  'const {previewMerge,previewRevert}=CanonicalPersonMembership;\n'+
+  'const {isNativeRow}=PersonKeys;'),
+ scopedImports('src/canonical-person-owner-merge.js','CanonicalPersonOwnerMerge','const {database,failed,many,one}=FilmPersonAuthority;\n'+
+  'const {readPersonSchema}=PersonKeys;\n'+
+  'const {digestOf}=CanonicalReceipts;\n'+
+  'const {readOwnerPersonSnapshot,ownerIncident,OWNER_MERGE_PERSON_CAP}=CanonicalPersonOwner;\n'+
+  'const {previewMerge,previewRevert}=CanonicalPersonMembership;\n'+
+  'const {OWNER_MERGE_REASON,recordOwnerSameLinks,revokeOwnerDecision}=OwnerReview;'),
+ scopedImports('src/canonical-person-owner-commands.js','CanonicalPersonOwnerCommands','const {database,failed,one}=FilmPersonAuthority;\n'+
+  'const {writerRoute}=CanonicalWriterRoute;\n'+
+  'const {RETRY_POLICY,defineOperation,digestOf,receiptedWrite}=CanonicalReceipts;\n'+
+  'const {readOwnerPersonSnapshot,ownerDecision}=CanonicalPersonOwner;\n'+
+  'const {SOURCE_CHANGED,producerRequestId}=CanonicalProducerAdapters;\n'+
+  'const {mergePersons,rejectKeyRow,reverseKeyRowRejection,splitPerson}=CanonicalPersonMembership;'),
+ scopedImports('src/canonical-person-owner-editor.js','CanonicalPersonOwnerEditor','const {failed}=FilmPersonAuthority;\n'+
+  'const {readFenced,commit,ownerReviewRevision}=OwnerReview;\n'+
+  'const {validateOwnerRegistration}=CanonicalPersonOwnerRegistration;\n'+
+  'const {readOwnerPersonSnapshot,OWNER_UNAVAILABLE}=CanonicalPersonOwner;\n'+
+  'const {OWNER_COMMAND_OPERATION,applyOwnerCommand,decisionDigest,ownerCommandOperation}=CanonicalPersonOwnerCommands;\n'+
+  'const {operationRegistry,reconcileReceipts}=CanonicalReceipts;\n'+
+  'const {producerRequestId}=CanonicalProducerAdapters;\n'+
+  'const {personNameOperation,personPortraitOperation,PERSON_ENRICHMENT_ORIGIN}=PersonEnrichmentWriter;'),
+ scopedImports('src/canonical-person-owner-overlay.js','CanonicalPersonOwnerOverlay','const {database,many}=FilmPersonAuthority;\n'+
+  'const {readCanonicalPerson}=CanonicalPersonReader;\n'+
+  'const {foldName}=CanonicalPersonReadModel;'),
+ scopedImports('src/canonical-person-owner-preview.js','CanonicalPersonOwnerPreview','const {database,failed,many,one}=FilmPersonAuthority;\n'+
+  'const {readPersonSchema,nativeKeyOf,isNativeRow}=PersonKeys;\n'+
+  'const {digestOf}=CanonicalReceipts;\n'+
+  'const {fenced}=CanonicalMutations;\n'+
+  'const {readOwnerPersonSnapshot}=CanonicalPersonOwner;\n'+
+  'const {planOwnerCommand}=CanonicalPersonOwnerCommands;\n'+
+  'const {registerOwnerDecision,applyRegisteredDecision}=CanonicalPersonOwnerEditor;\n'+
+  'const {previewSplit,legitimateTrust}=CanonicalPersonMembership;\n'+
+  'const {previewMergeCommand,previewUndoCommand,confirmMergeCommand,confirmUndoCommand,readMergeLedger}=CanonicalPersonOwnerMerge;\n'+
+  'const {recordPersonState}=CanonicalPersonState;\n'+
+  'const {readCanonicalPerson}=CanonicalPersonReader;\n'+
+  'const {foldName}=CanonicalPersonReadModel;\n'+
+  'const {planPersonSearchMaintenance}=PersonSearchIndexWriter;\n'+
+  'const {measureStatements}=FilmSearchIndexWriter;\n'+
+  'const {writerRoute}=CanonicalWriterRoute;\n'+
+  'const {readOverlayDispositions}=CanonicalPersonOwnerOverlay;'),
+ scopedImports('src/person-enrichment-lane.js','PersonEnrichmentLane','const {readScope,runnableSignals,consumeSignal,dueWork}=PersonEnrichmentStore;\n'+
+  'const {stepWork,stepAi}=PersonEnrichmentProducer;\n'+
+  'const {commitPersonEnrichment}=PersonEnrichmentWriter;\n'+
+  'const {settlePersonReceipts}=CanonicalPersonOwnerEditor;\n'+
+  'const {readPersonForEnrichment}=CanonicalPersonReader;\n'+
+  'const {personClass}=PersonEnrichmentPlan;\n'+
+  'const {database,many}=FilmPersonAuthority;'),
+ scopedImports('src/person-enrichment-counters.js','PersonEnrichmentCounters',''),
+ scopedImports('src/person-enrichment-status.js','PersonEnrichmentStatus','const {database}=FilmPersonAuthority;'),
+ scopedImports('src/catalog-enrichment-drain.js','CatalogEnrichmentDrain','const {initPersonTick,tallyPersonUnit,tallyPersonAi}=PersonEnrichmentCounters;\n'+
+  'const {createGateReuse,database,many,one}=FilmPersonAuthority;\n'+
+  'const {reportTick,admissionOpen}=CatalogEnrichmentEpisodeD1;\n'+
+  'const {ANCHOR_WHERE,DISAGREES,LOCKED_CORE,OCCUPANCY_PART_WHERE,RUNNABLE_PART_WHERE,UNIVERSAL_SQL,acquireLease,catchupMarkedPreference,catchupStep,consumeSignal,justifiedFilms,mootPending,mootPresent,readCatchup,readControl,readUniversal,releaseLease,renewLease,runnableSignals,seedAhead}=CatalogEnrichmentStore;\n'+
+  'const {anchorDigest,applicableSources,computeAnchors,nextClass,priorityClass,universalPriorityClass}=CatalogEnrichmentPlan;\n'+
+  'const {usableCoreField,usableCoreReadiness}=FilmReadiness;\n'+
+  'const {processFilm,CODE_VERSION}=CatalogEnrichmentProducer;\n'+
+  'const {addCounts:addProvenance,emptyCounts:emptyProvenanceCounts}=FilmMetadataProvenance;\n'+
+  'const {scopeOn:personScopeOn,consumeSignals:consumePersonSignals,peekDue:peekPersonDue,settleNameReceipts:settlePersonReceipts,runUnit:runPersonUnit,unitKey:personUnitKey,aiPage:personAiPage,runAi:runPersonAi}=PersonEnrichmentLane;\n'+
+  'const {rearmRechecks:rearmPersonRechecks,nextWake:nextPersonWake,hasRunnable:hasPersonRunnable,metrics:personMetrics}=PersonEnrichmentStore;\n'+
+  'const {nextLane,pickInLane}=PersonEnrichmentPlan;\n'),
+ scopedImports('src/catalog-enrichment-workflow.js','CatalogEnrichmentRunner','const {drain,hasRunnableWork,idleProof,BUDGET,DEFER_MINUTES,countingEnv}=CatalogEnrichmentDrain;\n'+
+  'const {readControl,readUniversal}=CatalogEnrichmentStore;\n'+
+  'const {closeHourlyEpisodeProgress,deliverEpisodes,sealEpisode,readAttemptGenChecked}=CatalogEnrichmentEpisodeD1;\n'),
+ scoped('src/mirror-read.js','MirrorRead'),
+ scoped('src/domain/letterboxd-rated-admission.js','LetterboxdRatedAdmission'),
+ scopedImports('src/domain/letterboxd-attach-root.js','LetterboxdAttachRoot','const {agreementNorm}=LetterboxdRatedAdmission;\n'+
+  'const {normalizeFilmUrl}=LetterboxdLidOnlyDigest;'),
+ scopedImports('src/film-admission-unified.js','FilmAdmissionUnified','const {assertWritable,database,failed,many,one,readAuthority}=FilmPersonAuthority;\n'+
+  'const {fenced}=CanonicalMutations;\n'+
+  'const {RETRY_POLICY,digestOf}=CanonicalReceipts;\n'+
+  'const {filmWitnessSpecs,ownedAttemptCondition,runOperationKey}=ReceiptOperationKey;\n'+
+  'const {FILM_ADMISSION_OPERATION,RATED_ADMISSION_ORIGIN}=CanonicalRatedAdmission;\n'+
+  'const {admissionClosedError,admissionRoute,authorityAssertion,d1BatchCondition,readAdmissionAuthority}=LetterboxdAdmissionAuthority;\n'+
+  'const {admissionOperationKey}=LetterboxdAdmissionD1;\n'+
+  'const {hasLidAdmissionTable,placeIndex}=CanonicalFilmAdmission;\n'+
+  'const {planFilmSearchIndexUnit}=FilmSearchIndexUnit;\n'+
+  'const {PAGE_CHECK_ROUTES,evidenceInsertStatement,evidenceKeyOf,evidencePropositionCondition,evidencePropositionRecorded,identityEvidenceStatus,initialSliceShape}=IdentityEvidence;\n'+
+  'const {claimLedgerEligibleProofGuard,claimLedgerGuard,claimLedgerGuardStatement,readClaimLedgerDecision}=ClaimLedgerVeto;\n'+
+  'const presentedFilmPolicy=policyExcludedPresentedFilm;'),
+ scopedImports('src/discovery-unified-admission.js','DiscoveryUnifiedAdmission','const {database,failed,many,one}=FilmPersonAuthority;\n'+
+  'const {TMDB_MOVIE_PROOF_KIND,admitUnified,proofFromDiscoveryRow,tmdbMovieProofDigest}=FilmAdmissionUnified;\n'+
+  'const presentedFilmPolicy=policyExcludedPresentedFilm;'),
+ scopedImports('src/identity-evidence-refusal.js','IdentityEvidenceRefusal','const {assertWritable,database,failed,one,readAuthority}=FilmPersonAuthority;\n'+
+  'const {fenced}=CanonicalMutations;\n'+
+  'const {ownedAttemptCondition}=ReceiptOperationKey;\n'+
+  'const {admissionClosedError,admissionRoute,authorityAssertion,d1BatchCondition,readAdmissionAuthority}=LetterboxdAdmissionAuthority;\n'+
+  'const {RELEASE,UNIFIED_ADMISSION_ORIGIN,keyOfScheme,releasedOk}=FilmAdmissionUnified;\n'+
+  'const {LOOKUP_ANSWER_CLASS,LOOKUP_METHOD,LOOKUP_RELATION,evidenceKeyOf,identityEvidenceStatus,normalizeEvidence}=IdentityEvidence;',{transform:src=>src.replace(/^export \{releasedOk as refusalReleasedOk\};\r?\n/m,'')}),
+ scopedImports('src/letterboxd-diary-admission.js','LetterboxdDiaryAdmission','const {allowedHop,isChallenge,isFilmPage,pageEvidence}=LetterboxdIdentity;\n'+
+  'const {PAGE_CHECK_ROUTES,identityEvidenceStatus,planIdentityEvidence,readEvidence}=IdentityEvidence;\n'+
+  'const {movieDetailAgrees,pageTmdbObservation,tvDetailAgrees}=LetterboxdRatedAdmission;\n'+
+  'const {attachRoot}=LetterboxdAttachRoot;\n'+
+  'const {SYSTEMIC,admitUnified,evidenceFault,keyOfScheme,verifiedPair}=FilmAdmissionUnified;\n'+
+  'const {recordRefusal:recordTypedRefusal}=IdentityEvidenceRefusal;'),
+ scopedImports('src/watchlist-admission-unified.js','WatchlistAdmissionUnified','const {SYSTEMIC,admitUnified,evidenceFault,keyOfScheme,verifiedPair}=FilmAdmissionUnified;\n'+
+  'const {database,one}=FilmPersonAuthority;\n'+
+  'const {PAGE_CHECK_ROUTES,identityEvidenceStatus,planIdentityEvidence,readEvidence}=IdentityEvidence;\n'+
+  'const {recordRefusal:recordTypedRefusal}=IdentityEvidenceRefusal;\n'+
+  'const pageEvidence=(...args)=>LetterboxdIdentity.pageEvidence(...args);\n'+
+  'const tmdbCheckState=(...args)=>LetterboxdRatedAdmission.tmdbCheckState(...args);\n'+
+  'const attachRoot=(...args)=>LetterboxdAttachRoot.attachRoot(...args);'),
+ scopedImports('src/letterboxd-lid-attach.js','LetterboxdLidAttach','const {assertWritable,database,failed,many,one,readAuthority}=FilmPersonAuthority;\n'+
+  'const {fenced}=CanonicalMutations;\n'+
+  'const {RETRY_POLICY,digestOf}=CanonicalReceipts;\n'+
+  'const {currentTargetOf,keyedRequestIdOf,runOperationKey}=ReceiptOperationKey;\n'+
+  'const {hasLidAdmissionTable,ratingsDocumentFence}=CanonicalFilmAdmission;\n'+
+  'const {FILM_ADMISSION_OPERATION,RATED_ADMISSION_ORIGIN}=CanonicalRatedAdmission;\n'+
+  'const {admissionClosedError,admissionRoute,authorityAssertion,d1BatchCondition,readAdmissionAuthority}=LetterboxdAdmissionAuthority;\n'+
+  'const {evidenceInsertStatement,ownEvidenceRowCondition,planIdentityEvidence}=IdentityEvidence;\n'+
+  'const {ATTACH_WRITER,attachWriterOnCondition,attachWriterSchemaReady,readWriter}=IdentityEvidenceWriter;\n'+
+  'const {attachRoot}=LetterboxdAttachRoot;'),
+ scopedImports('src/domain/letterboxd-lid-only-proof.js','LetterboxdLidOnlyProof','const {TMDB_STATES,pageTmdbObservation}=LetterboxdRatedAdmission;\n'+
+  'const {LID_ONLY_PROOF_VERSION,lidOnlyProofDigest,normalizeFilmUrl}=LetterboxdLidOnlyDigest;'),
+ scoped('src/domain/letterboxd-import-registry.js','LetterboxdImportRegistry'),
+ scoped('src/domain/letterboxd-archive-zip.js','LetterboxdArchiveZip'),
+ scoped('src/domain/letterboxd-archive-preview.js','LetterboxdArchivePreview'),
+ scoped('src/domain/letterboxd-archive-apply.js','LetterboxdArchiveApply'),
+ scopedImports('src/letterboxd-rated-archive-unified.js','LetterboxdRatedArchiveUnified','const {pageEvidence}=LetterboxdIdentity;\n'+
+  'const {identityEvidenceStatus,planIdentityEvidence,readEvidence}=IdentityEvidence;\n'+
+  'const {tmdbCheckState}=LetterboxdRatedAdmission;\n'+
+  'const {attachRoot}=LetterboxdAttachRoot;\n'+
+  'const {admitUnified}=FilmAdmissionUnified;\n'),
+ fs.readFileSync('src/letterboxd-rated-candidates.js','utf8'),
+ fs.readFileSync('src/admin/letterboxd-archive.js','utf8'),
+ scoped('src/epg-channel-d1.js','EpgChannelD1'),
+ scoped('src/domain/epg-channel-admin.js','EpgChannelAdmin'),
+ fs.readFileSync('src/admin/channels.js','utf8'),
+ scoped('src/domain/limbo-inventory.js','LimboInventory'),
+ fs.readFileSync('src/admin/limbo.js','utf8'),
+ scoped('src/domain/identity-work-inventory.js','IdentityWorkInventory'),
+ fs.readFileSync('src/admin/identity-work.js','utf8'),
+ fs.readFileSync('src/admin/identity-owner-action.js','utf8'),
+ fs.readFileSync('src/admin/lid-recheck.js','utf8'),
+ fs.readFileSync('src/admin/settings.js','utf8'),
+ fs.readFileSync('src/admin/posters.js','utf8'),
+ scoped('src/domain/prediction-recovery.js','PredictionRecovery'),
+ fs.readFileSync('src/admin/prediction-recovery.js','utf8'),
+ fs.readFileSync('src/admin/prediction-recovery-intent.js','utf8'),
+ scoped('src/domain/admin-actions.js','AdminActions'),
+ scoped('src/domain/discovery-recovery.js','DiscoveryRecovery'),
+ scopedImports('src/domain/discovery-identity-group.js','DiscoveryIdentityGroup','const {identityCommand,identityMovieId,identityVersion}=DiscoveryIdentity;'),
+ fs.readFileSync('src/admin/discovery-recovery.js','utf8'),
+ fs.readFileSync('src/admin/identity-group.js','utf8'),
+ fs.readFileSync('src/admin/letterboxd-archive-apply.js','utf8'),
+ fs.readFileSync('src/admin/owner-reviews.js','utf8'),
+ fs.readFileSync('src/admin/film-title-route.js','utf8'),
+ fs.readFileSync('src/admin/film-metadata-route.js','utf8'),
+ fs.readFileSync('src/admin/person-name-route.js','utf8'),
+ scoped('src/watchlist-discovery-ack.js','WatchlistDiscoveryAck'),
+ scoped('src/watchlist-discovery-coverage.js','WatchlistDiscoveryCoverage'),
+ scopedImports('src/watchlist-discovery-settle.js','WatchlistDiscoverySettle','const {readAckSchema,acknowledgeChange,withAckSchemaScope}=WatchlistDiscoveryAck;\n'+
+  'const {currentShowingProof}=WatchlistDiscoveryCoverage;\n'+
+  'const {usableCoreReadiness,usableCoreField}=FilmReadiness;\n'+
+  'const {anchorDigest,applicableSources,computeAnchors}=CatalogEnrichmentPlan;\n'),
+ fs.readFileSync('src/watchlist-discovery-intent.js','utf8'),
+ scopedImports('src/watchlist-discovery-serving.js','WatchlistDiscoveryServing','const {readHandoffSummary}=WatchlistDiscoveryAck;\n'+
+  'const {SETTLE_CEILING_MS}=WatchlistDiscoverySettle;\n'+
+  'const {refusalFamilyStatus}=IdentityEvidenceRefusal;\n'+
+  'const {readClaimLedgerLookup}=ClaimLedgerVeto;\n'),
+ fs.readFileSync('src/discovery-workflow.js','utf8'),
+ 'async function runProducerWorkflow(env,payload,step){return CanonicalProducerWorkflow.runProducerWorkflow(env,payload,step);}\n'+
+  '// AIR-570 (ADR 0186): the dormant Letterboxd Sync Workflow. No binding names this class and no cron calls it; the phase ports are supplied by the cutover (AIR-571), so an instance without them fails closed.\n'+
+  'async function runLetterboxdWorkflow(env,payload,step){return LetterboxdSync.run(env,payload,step,{ports:typeof letterboxdPorts==="function"?letterboxdPorts(env):{}});}\n'+
+  'export { runDiscoveryWorkflow, reconcileDiscoveryWorkflow, runEpgWorkflow, runProducerWorkflow, runLetterboxdWorkflow, runPredictionStartWorkflow, runCatalogEnrichmentWorkflow };',
+ fs.readFileSync('src/event-publication.js','utf8').replace(/^export /gm,''),
+ fs.readFileSync('src/catalog-enrichment-episode.js','utf8').replace(/^export /gm,''),
+ fs.readFileSync('src/worker.js','utf8'),
+].join('\n'));
+writeAtomic('dist/server/workflow-entry.js',["import { WorkflowEntrypoint } from 'cloudflare:workers';","import worker, { runDiscoveryWorkflow, runEpgWorkflow, runProducerWorkflow, runLetterboxdWorkflow, runPredictionStartWorkflow, runCatalogEnrichmentWorkflow } from './index.js';",'export default worker;','export class DiscoveryWorkflow extends WorkflowEntrypoint {','  async run(event, step){','    return runDiscoveryWorkflow(this.env, event?.payload??{}, step);','  }','}','export class EpgWorkflow extends WorkflowEntrypoint {','  async run(event, step){','    return runEpgWorkflow(this.env, event?.payload??{}, step);','  }','}','export class ProducerWorkflow extends WorkflowEntrypoint {','  async run(event, step){','    return runProducerWorkflow(this.env, event?.payload??{}, { do: (name, fn) => name === \'work\' ? step.do(name, { retries: { limit: 5, delay: \'10 seconds\', backoff: \'exponential\' }, timeout: 600000 }, fn) : step.do(name, fn) });','  }','}','export class LetterboxdWorkflow extends WorkflowEntrypoint {','  async run(event, step){','    return runLetterboxdWorkflow(this.env, event?.payload??{}, step);','  }','}','export class PredictionStartWorkflow extends WorkflowEntrypoint {','  async run(event, step){','    return runPredictionStartWorkflow(this.env, event?.payload??{}, step);','  }','}','export class CatalogEnrichmentWorkflow extends WorkflowEntrypoint {','  async run(event, step){','    return runCatalogEnrichmentWorkflow(this.env, event?.payload??{}, step);','  }','}',''].join('\n'));
+for(const entry of fs.readdirSync('dist',{recursive:true,withFileTypes:true})){
  const file=path.join(entry.parentPath??entry.path,entry.name);
  if(entry.isFile()&&!DIST_FILES.includes(file.split(path.sep).join('/'))&&!file.endsWith('.tmp'))fs.rmSync(file,{force:true});
 }
