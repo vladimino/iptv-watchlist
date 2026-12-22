@@ -23,6 +23,10 @@ The selector is a **film-level** filter, not a filter on single shows:
 With channels selected (OR across channels) a film's state is the lifecycle over **the shows on the selected channels only**, as in the Finds: a recording on another channel is not an archive for a viewer who chose this channel, and a repeat on the chosen channel is the only show there («Скоро» when it is on air or starts within the next 24 hours, with no archive on a selected channel). A film passes the channel filter when it has a show on a selected channel in the window; the tab then chooses its archive or soon part, so the channel constraint is the same for all three tabs. The cards, the show groups, the archive deadline («последний шанс», «Сначала исчезающие») and the shortlist read the same channel-scoped state and list only the shows of the selected channels. A channel is offered as an option under a tab when its own shows put the film into that tab's state.
 - **«Последний шанс»** and the sort «Сначала исчезающие» read the archive deadline only (`archiveDeadline`: the latest ready start + 72 h). A «Скоро» film has no deadline: it is never a last chance and sorts after films that have one. There is no sort «Сначала появляющиеся».
 
+## Person filter
+
+`director=` and `actor=` keep the films with that credit. The value is the role id of the credit (`roleId` in the [Film detail](../api/catalog.md)), not the canonical Person id. The control is «Фильтр» beside a name on a film card and on the Film page, with the accessible name «Показать фильмы программы с <имя>»; the name itself opens the Person page. The control is drawn only for a person who is in the people list of the loaded programme, because the filter knows nobody else. URL, presets and the return target are unchanged.
+
 ## Shortlist «Что посмотреть» («Доступно / Скоро»)
 
 Two **disjoint sets of films**, selected by `shortlist=`:

@@ -282,9 +282,11 @@ function openPersonRoute(href){
  const route=personRouteFromLocation(href);
  if(!route)return;
  const fromHome=onHomeScreen(),target=homeTarget();
- if(filmScreen){filmScrollById.set(String(filmScreen),window.scrollY||0);applyFilmScreen(null);}
- if(eventsScreen)applyEventsScreen(false);
+ if(filmScreen)filmScrollById.set(String(filmScreen),window.scrollY||0);
+ // The entry is pushed first, as in openFilm: closing the Film or Events screen moves the page, and Back finds the scroll the entry was left with.
  window.history.pushState({iptvPerson:true,iptvHome:fromHome?target:null},'',ReturnHome.withReturn(href,target));
+ if(filmScreen)applyFilmScreen(null);
+ if(eventsScreen)applyEventsScreen(false);
  applyPersonScreen(route,'push');
 }
 function filmHref(id){return '/film/'+encodeURIComponent(String(id));}
@@ -402,14 +404,32 @@ async function ensureCatalogFilm(tmdb,{refresh=false}={}){
  if(filmScreenUsesCatalogTmdb(tmdb))renderFilmShell();
 }
 const typedFilmReads=new Map();
-function pageFromTyped(body){
- const display=body?.display||{},meta=body?.sections?.metadata,credits=body?.sections?.credits;
+// A usable name of a credit: the shown name, else the original one. A blank name is no name, and a credit without a name is never drawn.
+function creditName(person){
+ for(const value of [person?.name?.value??person?.name,person?.originalName,person?.original])if(typeof value==='string'&&value.trim())return value.trim();
+ return '';
+}
+const namedCredits=people=>(Array.isArray(people)?people:[]).filter(person=>creditName(person));
+// ADR 0271 decision 5: the People block reads `sections.credits` of the detail answer. `id` is the role id of the programme filter; `holder` is the canonical
+// Person id and exists only in canonical Person authority, so nothing else becomes a link. A missing role summary is unknown, not empty.
+function typedCredits(body,refreshing=false){
+ const section=body?.sections?.credits;
+ if(section?.state!=='resolved'||!Array.isArray(section.people))return {state:refreshing?'loading':'unavailable'};
+ const canonical=section.authority==='canonical';
+ const role=name=>{
+  const own=section.people.filter(person=>person?.role===name),summary=section.roles?.[name];
+  const people=namedCredits(own).map(person=>({id:String(person.roleId||''),name:creditName(person),...(canonical&&person.personId?{holder:person.personId}:{}),portrait:person.portrait||null}));
+  const unnamed=(Number.isInteger(summary?.unnamed)?summary.unnamed:0)+own.length-people.length,truncated=summary?.truncated===true;
+  return {state:unnamed||truncated?'partial':people.length?'ready':summary?'empty':'unavailable',people,unnamed,truncated};
+ };
+ return {state:'resolved',canonical,directors:role('director'),actors:role('actor')};
+}
+function pageFromTyped(body,refreshing=false){
+ const display=body?.display||{},meta=body?.sections?.metadata;
  const resolved=display.state==='resolved'&&display.title?.value?display.title.value:'';
- const people=credits?.state==='resolved'&&Array.isArray(credits.people)?credits.people:[];
- const proved=credits?.state==='resolved';
- const named=person=>{const id=typeof person.personId==='string'?person.personId:'';const row={id,name:typeof person.name==='string'?person.name:(person.name?.value||'')};if(proved&&id)row.holder=id;return row;};
+ const detailCredits=typedCredits(body,refreshing);
  const personReader=body?.personReader&&typeof body.personReader==='object'?body.personReader:{state:'unavailable'};
- return {id:body?.filmId||body?.requested?.value||'',title:resolved,original:meta?.state==='resolved'&&meta.originalTitle?meta.originalTitle:'',titleState:display.state&&display.state!=='resolved'?display.state:null,year:meta?.state==='resolved'?meta.year??null:null,runtime:meta?.state==='resolved'?meta.runtime??null:null,genres:meta?.state==='resolved'&&Array.isArray(meta.genres)?meta.genres:[],poster:meta?.state==='resolved'?meta.poster??null:null,synopsis:meta?.state==='resolved'?meta.synopsis??null:null,url:meta?.state==='resolved'?meta.url??null:null,directors:people.filter(person=>person.role==='director').map(named),actors:people.filter(person=>person.role!=='director').map(named),creditsState:credits?.state||'unavailable',personReader,shows:[],catalogOnly:true,catalogRoute:true,typedDetail:true,verdict:body?.verdict||null,display,sections:body?.sections||null};
+ return {id:body?.filmId||body?.requested?.value||'',title:resolved,original:meta?.state==='resolved'&&meta.originalTitle?meta.originalTitle:'',titleState:display.state&&display.state!=='resolved'?display.state:null,year:meta?.state==='resolved'?meta.year??null:null,runtime:meta?.state==='resolved'?meta.runtime??null:null,genres:meta?.state==='resolved'&&Array.isArray(meta.genres)?meta.genres:[],poster:meta?.state==='resolved'?meta.poster??null:null,synopsis:meta?.state==='resolved'?meta.synopsis??null:null,url:meta?.state==='resolved'?meta.url??null:null,directors:detailCredits.directors?.people||[],actors:detailCredits.actors?.people||[],detailCredits,personReader,shows:[],catalogOnly:true,catalogRoute:true,typedDetail:true,verdict:body?.verdict||null,display,sections:body?.sections||null};
 }
 function acceptsTypedDetail(id){
  if(/^tmdb_[1-9]\d{0,11}$/.test(id)||/^tmdb_tv:[1-9]\d{0,11}$/.test(id))return true;
@@ -446,7 +466,9 @@ async function ensureTypedFilm(segment,{refresh=false}={}){
   if(filmScreen===segment)ensureTypedFilm(segment);
   return;
  }
- typedFilmReads.set(segment,{...next,token:null,at:Date.now(),run:askedRun,refreshing:false});
+ // A failed repeat over the same programme run keeps the film already shown.
+ if((next.state==='unavailable'||next.state==='error')&&known?.state==='found'&&typedGeneration(known))typedFilmReads.set(segment,{...known,token:null,refreshing:false});
+ else typedFilmReads.set(segment,{...next,token:null,at:Date.now(),run:askedRun,refreshing:false});
  if(filmScreen===segment)renderFilmShell();
 }
 function typedRun(){return typeof report!=='undefined'&&report?.runId?report.runId:null;}
@@ -485,7 +507,7 @@ function sameCanonicalFilm(film,body){
 function typedFilmView(id){
  ensureTypedFilm(id);
  const typed=typedCurrent(id);
- if(typed?.state==='found')return {film:pageFromTyped(typed.body),source:'catalog',status:'ready'};
+ if(typed?.state==='found')return {film:pageFromTyped(typed.body,!!typed.refreshing),source:'catalog',status:'ready'};
  if(!typed||typed.state==='loading')return {film:null,source:null,status:'loading'};
  if(typed.state==='absent')return {film:null,source:null,status:'missing'};
  return {film:null,source:null,status:typed.state};
@@ -502,7 +524,8 @@ function resolveFilm(routeId){
  const body=typedCurrent(id)?.body;
  const overlay=(row,source,alias=false)=>{
   const typed=view.film||{};
-  return {film:{...row,title:typed.title||row.title,titleState:typed.titleState??null,original:typed.original||row.original},source,status:'ready',alias};
+  // The People block follows the detail answer. The row keeps its own `directors` and `actors`: Similar films compares them under the row's fence.
+  return {film:{...row,title:typed.title||row.title,titleState:typed.titleState??null,original:typed.original||row.original,detailCredits:typed.detailCredits},source,status:'ready',alias};
  };
  const matches=(films||[]).filter(item=>sameCanonicalFilm(item,body));
  if(matches.length>1)return view;
@@ -1392,8 +1415,46 @@ function aggregateUnproved(film,section,field){
 function filmItem(film){return film?.catalogRoute?{prediction:film.prediction||undefined,fingerprint:film.fingerprint||undefined,moodIds:film.fingerprint?.moodIds,actualRating:film.actualRating??undefined,...(film.watched===true||film.watched===false?{watched:film.watched}:{})}:filmEnrichmentItem(film);}
 function filmScore(film){if(film?.typedDetail)return '<section class="film-score" aria-label="Оценка и прогноз"><p class="film-missing">Оценка и прогноз для этой страницы не собраны</p></section>';const item=filmItem(film),actual=item.actualRating,prediction=item.prediction;const typedFilm=film?.catalogRoute&&film.rating&&typeof film.rating==='object'?typedPersonalOf({personal:{watched:film.watched,rating:film.rating,coverage:film.coverage}}):typedPersonalOf(item),ratingUnproved=typedFilm==='malformed'||!!typedFilm&&(typedFilm.rating.state==='unknown'||typedFilm.coverage.state!=='complete');const rated=actual!==null&&actual!==undefined&&Number.isFinite(Number(actual)),rating=rated?`<article class="film-score-card"><span>Оценка Letterboxd</span><strong>${Number(actual).toFixed(1)}</strong>${item.watched===true?'<p><span>Просмотрен</span></p>':''}</article>`:`<article class="film-score-card is-empty"><span>Оценка Letterboxd</span><p class="film-missing">${ratingUnproved||aggregateUnproved(film,'personal','rating')?'Оценка неизвестна — неполная запись не значит, что оценки нет':'Оценка Letterboxd не сохранена'}</p>${item.watched===true?'<p><span>Просмотрен</span></p>':''}</article>`;const forecast=prediction&&Number.isFinite(prediction.predictedRating)?(()=>{const chance=Number.isFinite(prediction.probability4Plus)?`${Math.round(prediction.probability4Plus*100)}%`:'',confidence=confidenceText(prediction.confidence),assessed=evidenceConfidenceHtml(prediction.confidenceAssessment,prediction.fingerprintHash),model=confidence?(assessed?`уверенность модели ${escapeHTML(confidence)}`:`уверенность ${escapeHTML(confidence)}`):'';return `<article class="film-score-card"><span>Прогноз</span><strong>${Number(prediction.predictedRating).toFixed(1)}</strong><p>${chance?`<span>шанс 4.0+ ${chance}</span>`:''}${model?`<span>${model}</span>`:''}${prediction.stale?'<span>ожидает пересчёта</span>':prediction.compatibility==='compatible'&&Number.isInteger(prediction.tasteProfileVersion)?`<span>по профилю v${prediction.tasteProfileVersion}</span>`:''}</p>${assessed}</article>`;})():'<article class="film-score-card is-empty"><span>Прогноз</span><p class="film-missing">'+(aggregateUnproved(film,'predictions')?'Прогноз неизвестен — неполная запись не значит, что прогноза нет':'Прогноз ещё не готов')+'</p></article>';return `<section class="film-score" aria-label="Оценка и прогноз"><div class="film-score-row">${forecast}${film.catalogRoute&&!rated&&item.watched!==true&&!typedFilm&&!aggregateUnproved(film,'personal','rating')&&film?.aggregate?.personal?.fields?.rating?.status!=='absent'?'':rating}</div>${filmWhy(prediction)}</section>`;}
 function filmSynopsis(film){const text=String(film.synopsis||'').trim();return `<section class="film-section"><h2>Синопсис</h2>${text?`<p class="film-page-synopsis">${escapeHTML(text)}</p>`:'<p class="film-missing">Синопсис не сохранён</p>'}</section>`;}
-function filmPeople(label,people,key){if(!people?.length)return '';return `<div class="film-people-row"><h3>${label}</h3><div class="film-people">${creditLinks(people,key)}</div></div>`;}
-function filmCredits(film){if(film?.creditsState==='unavailable')return '<section class="film-section"><h2>Люди</h2><p class="film-missing">Сведения о людях недоступны</p></section>';const directors=filmPeople(film.directors?.length>1?'Режиссёры':'Режиссёр',film.directors,'directors'),actors=filmPeople('В ролях',film.actors,'actors');return `<section class="film-section"><h2>Люди</h2>${directors||actors?directors+actors:'<p class="film-missing">Режиссёр и актёры не указаны</p>'}</section>`;}
+const PEOPLE_BLOCKS=[{key:'directors',label:'Режиссёр',plural:'Режиссёры',empty:'Режиссёр пока неизвестен'},{key:'actors',label:'В ролях',plural:'В ролях',empty:'Актёры пока неизвестны'}];
+// Without the section the names of the loaded row stay as plain text: the row does not confirm who they are.
+function filmPeopleBlock(film,block){
+ const detail=film.detailCredits,role=detail?.state==='resolved'?detail[block.key]:null,people=role?role.people:namedCredits(film[block.key]).map(person=>({...person,holder:null}));
+ const blockState=role?role.state:people.length?'partial':detail?.state==='loading'?'loading':'unavailable',notes=[];
+ if(blockState==='loading')notes.push('Загружаю сведения о людях…');
+ else if(blockState==='unavailable')notes.push('Сведения о людях недоступны');
+ else{
+  if(!people.length)notes.push(block.empty);
+  if(!role)notes.push('Список может быть неполным');
+  if(role?.unnamed)notes.push(`${people.length?'Ещё ':''}${role.unnamed} без имени`);
+  if(role?.truncated)notes.push('Показаны не все участники');
+ }
+ const tiles=!!role&&detail.canonical&&typeof PersonCard!=='undefined';
+ const list=!people.length?'':tiles?`<ul class="film-people-tiles">${people.map(person=>`<li>${PersonCard.card({personId:person.holder,name:person.name,portrait:person.portrait})}${creditFilter(person,block.key)}</li>`).join('')}</ul>`:`<p class="film-people-names">${creditLinks(people,block.key)}</p>`;
+ return {state:blockState,html:`<div class="film-people" data-people-role="${block.key}" data-people-state="${blockState}"><h3>${people.length>1?block.plural:block.label}</h3>${list}${notes.map(note=>`<p class="film-missing">${note}</p>`).join('')}</div>`};
+}
+// Both blocks unread is one fact, so it is said once. The repeat asks the same detail read again; a page without that read has nothing to repeat.
+function filmCredits(film){
+ const blocks=PEOPLE_BLOCKS.map(block=>filmPeopleBlock(film,block)),shared=blocks.every(block=>block.state===blocks[0].state)?blocks[0].state:null;
+ const body=shared==='loading'||shared==='unavailable'?`<p class="film-missing" data-people-state="${shared}">${shared==='loading'?'Загружаю сведения о людях…':'Сведения о людях недоступны'}</p>`:blocks.map(block=>block.html).join('');
+ const retry=film.detailCredits?.state==='unavailable'?'<button type="button" class="history-action" data-people-retry>Повторить</button>':'';
+ return `<section class="film-section" aria-labelledby="film-people-title"><h2 id="film-people-title" tabindex="-1">Люди</h2>${body}${retry}</section>`;
+}
+// Written only when it changed, so a repaint of the page neither reloads the portraits nor drops the focus.
+const filmPeopleMarkup=new WeakMap();
+function renderFilmPeople(film){
+ const node=$('#film-screen-credits'),html=film?filmCredits(film):'';
+ if(!node||filmPeopleMarkup.get(node)===html)return;
+ const heading=document.activeElement?.id==='film-people-title';
+ filmPeopleMarkup.set(node,html);node.innerHTML=html;
+ if(heading)$('#film-people-title')?.focus?.({preventScroll:true});
+}
+function retryFilmPeople(){
+ const id=String(filmScreen||'');
+ if(!acceptsTypedDetail(id))return;
+ ensureTypedFilm(id,{refresh:true});renderFilmShell();
+ // The pressed button is gone while the read runs.
+ $('#film-people-title')?.focus?.({preventScroll:true});
+}
 function knownFacetIds(values,labels){const seen=new Set(),out=[];for(const value of values||[]){if(typeof value!=='string'||!Object.hasOwn(labels,value)||seen.has(value))continue;seen.add(value);out.push(value);}return out;}
 function filmFacetChip(kind,value,label,dimension){return `<button type="button" class="film-chip" data-facet-kind="${kind}" data-facet-value="${escapeHTML(value)}"${dimension?` data-facet-dimension="${escapeHTML(dimension)}"`:''}>${escapeHTML(label)}</button>`;}
 function filmFingerprint(film){if(film?.typedDetail)return '<section class="film-section film-fingerprint" aria-label="Характеристики"><h2>Характеристики</h2><p class="film-missing">Характеристики для этой страницы не собраны</p></section>';const item=filmItem(film),fingerprint=item.fingerprint&&typeof item.fingerprint==='object'?item.fingerprint:null,mechanics=knownFacetIds(fingerprint?.plotMechanics,MECHANIC_LABELS),moods=knownFacetIds(fingerprint?.moodIds||item.moodIds,MOOD_LABELS),stored=fingerprint?.execution&&typeof fingerprint.execution==='object'?fingerprint.execution:{},execution=EXECUTION_FILTERS.flatMap(dimension=>{const value=stored[dimension.id];if(value==='unknown'||value==='not_applicable')return [];const label=EXECUTION_VALUES[dimension.id]?.[value];return label?[{id:dimension.id,name:dimension.label,value,label}]:[];});if(!mechanics.length&&!moods.length&&!execution.length)return `<section class="film-section film-fingerprint" aria-label="Характеристики"><h2>Характеристики</h2><p class="film-missing">Характеристики не сохранены</p></section>`;const row=(title,html)=>`<div class="film-facet-row"><h3>${title}</h3><div class="film-chips">${html}</div></div>`;return `<section class="film-section film-fingerprint" aria-label="Характеристики"><h2>Характеристики</h2>${mechanics.length?row('Механика',mechanics.map(id=>filmFacetChip('mechanics',id,MECHANIC_LABELS[id])).join('')):''}${moods.length?row('Настроение',moods.map(id=>filmFacetChip('moods',id,moodLabel(id))).join('')):''}${execution.length?`<div class="film-execution">${execution.map(item=>`<div class="film-execution-item"><h3>${escapeHTML(item.name)}</h3>${filmFacetChip('execution',item.value,item.label,item.id)}</div>`).join('')}</div>`:''}</section>`;}
@@ -1676,9 +1737,28 @@ function filmHistoryAction(action){
 // The film page poster with the shared «Скоро» badge over all of the film's shows; also refreshed on its own when the clock moves a film out of `soon`.
 function filmPosterHTML(film){return (film.poster?`<img class="film-page-poster" src="${escapeHTML(film.poster)}" alt="Постер ${escapeHTML(film.original||film.title||'')}" width="220" height="330" referrerpolicy="no-referrer">`:`<div class="film-page-poster no-poster" aria-label="Постер недоступен">${escapeHTML(film.year||'Кино')}</div>`)+soonBadge(film);}
 function refreshFilmPoster(){const poster=$('#film-poster'),film=typeof currentFilm==='function'?currentFilm():null;if(poster&&film)poster.innerHTML=filmPosterHTML(film);}
-function fillFilmPage(film){const poster=$('#film-poster'),original=$('#film-screen-original'),meta=$('#film-screen-meta'),genres=$('#film-screen-genres'),actions=$('#film-screen-actions');if(!film){for(const id of ['film-poster','film-screen-original','film-screen-meta','film-screen-genres','film-screen-actions','film-screen-score','film-screen-history','film-screen-synopsis','film-screen-credits','film-screen-fingerprint','film-compare-result','film-screen-availability','film-similar-cards'])setFilmHtml(id,'');const similar=$('#film-similar');if(similar)similar.hidden=true;similarMarkup='';{const compare=$('#film-compare');if(compare)compare.hidden=true;}if(original)original.textContent='';if(meta)meta.textContent='';if(genres)genres.textContent='';return;}if(poster)poster.innerHTML=filmPosterHTML(film);if(original)original.textContent=film.original&&film.original!==filmTitleView(film).text?film.original:'';const bits=[];if(film.year)bits.push(String(film.year));if(Number(film.runtime)>0)bits.push(`${Math.round(Number(film.runtime))} мин`);if(meta)meta.textContent=bits.join(' · ');if(genres)genres.textContent=(film.genres||[]).filter(Boolean).join(' · ');const catalogRoute=!!film.catalogRoute,catalog=catalogRoute||!!film.catalogOnly,compare=$('#film-compare');if(compare)compare.hidden=catalogRoute;if(actions)actions.innerHTML=`${letterboxdLink(film,{catalog})}${filmSupportsStarted(film)?startedButton(film,true):''}`;setFilmHtml('film-screen-score',filmScore(film));setFilmHtml('film-screen-history',filmHistorySection(film));setFilmHtml('film-screen-synopsis',catalogRoute&&!film.typedDetail?'':filmSynopsis(film));setFilmHtml('film-screen-credits',filmCredits(film));setFilmHtml('film-screen-fingerprint',filmFingerprint(film));setFilmHtml('film-compare-result',catalogRoute?'':filmCompare(film));setFilmHtml('film-screen-availability',filmAvailability(film));renderSimilar();}
-function creditLinks(people,key){return (people||[]).map(p=>`<button type="button" class="credit-link" data-credit-kind="${key}" data-credit-id="${escapeHTML(p.id)}" title="Показать фильмы: ${escapeHTML(p.name)}">${escapeHTML(p.name)}</button>`).join(', ');}
-function credits(film){return `<div class="film-credits">${film.directors?.length?`<p><span class="credit-label">${film.directors.length>1?'Режиссёры':'Режиссёр'}</span> ${creditLinks(film.directors,'directors')}</p>`:''}${film.actors?.length?`<p><span class="credit-label">В ролях</span> ${creditLinks(film.actors,'actors')}</p>`:''}</div>`;}
+function fillFilmPage(film){const poster=$('#film-poster'),original=$('#film-screen-original'),meta=$('#film-screen-meta'),genres=$('#film-screen-genres'),actions=$('#film-screen-actions');if(!film){for(const id of ['film-poster','film-screen-original','film-screen-meta','film-screen-genres','film-screen-actions','film-screen-score','film-screen-history','film-screen-synopsis','film-screen-fingerprint','film-compare-result','film-screen-availability','film-similar-cards'])setFilmHtml(id,'');renderFilmPeople(null);const similar=$('#film-similar');if(similar)similar.hidden=true;similarMarkup='';{const compare=$('#film-compare');if(compare)compare.hidden=true;}if(original)original.textContent='';if(meta)meta.textContent='';if(genres)genres.textContent='';return;}if(poster)poster.innerHTML=filmPosterHTML(film);if(original)original.textContent=film.original&&film.original!==filmTitleView(film).text?film.original:'';const bits=[];if(film.year)bits.push(String(film.year));if(Number(film.runtime)>0)bits.push(`${Math.round(Number(film.runtime))} мин`);if(meta)meta.textContent=bits.join(' · ');if(genres)genres.textContent=(film.genres||[]).filter(Boolean).join(' · ');const catalogRoute=!!film.catalogRoute,catalog=catalogRoute||!!film.catalogOnly,compare=$('#film-compare');if(compare)compare.hidden=catalogRoute;if(actions)actions.innerHTML=`${letterboxdLink(film,{catalog})}${filmSupportsStarted(film)?startedButton(film,true):''}`;setFilmHtml('film-screen-score',filmScore(film));setFilmHtml('film-screen-history',filmHistorySection(film));setFilmHtml('film-screen-synopsis',catalogRoute&&!film.typedDetail?'':filmSynopsis(film));renderFilmPeople(film);setFilmHtml('film-screen-fingerprint',filmFingerprint(film));setFilmHtml('film-compare-result',catalogRoute?'':filmCompare(film));setFilmHtml('film-screen-availability',filmAvailability(film));renderSimilar();}
+// The programme filter knows only the people of the loaded programme: for anyone else the control would do nothing, so it is not drawn.
+const creditFilterIds=new WeakMap();
+function creditFilterable(key,id){
+ const list=report?.people?.[key];
+ if(!id||!Array.isArray(list))return false;
+ if(!creditFilterIds.has(list))creditFilterIds.set(list,new Set(list.map(person=>person.id)));
+ return creditFilterIds.get(list).has(id);
+}
+function creditFilter(person,key){return creditFilterable(key,person.id)?`<button type="button" class="credit-filter" data-credit-kind="${key}" data-credit-id="${escapeHTML(person.id)}" aria-label="Показать фильмы программы с ${escapeHTML(creditName(person))}">Фильтр</button>`:'';}
+// ADR 0271 decision 1: a name with a canonical Person id opens the Person; without one it is plain text. Filtering is the control beside it, kept on the line of its name.
+function creditLinks(people,key){
+ return namedCredits(people).map(person=>{
+  const name=escapeHTML(creditName(person)),href=person.holder&&typeof PersonCard!=='undefined'?PersonCard.href(person.holder):null,filter=creditFilter(person,key);
+  return (href?`<a class="credit-link" data-person-link href="${escapeHTML(href)}">${name}</a>`:`<span class="credit-name">${name}</span>`)+(filter?'&nbsp;'+filter:'');
+ }).join(', ');
+}
+function credits(film){
+ const row=(label,people,key)=>people.length?`<p><span class="credit-label">${label}</span> ${creditLinks(people,key)}</p>`:'';
+ const directors=namedCredits(film.directors),actors=namedCredits(film.actors);
+ return `<div class="film-credits">${row(directors.length>1?'Режиссёры':'Режиссёр',directors,'directors')}${row('В ролях',actors,'actors')}</div>`;
+}
 function selectPerson(key,id){const p=report.people?.[key]?.find(person=>person.id===id);if(!p)return;const onFilm=filmIdFromLocation();state[key]=id;const input=$('#'+key+'-input');if(input){input.value=p.name;input.setAttribute('aria-expanded','false');input.removeAttribute('aria-activedescendant');}const options=$('#'+key+'-options');if(options)options.hidden=true;render();if(onFilm)input?.focus?.({preventScroll:true});}
 function synopsis(film){
  const text=String(film.synopsis||'').trim();if(!text)return '';
@@ -2827,6 +2907,7 @@ function onMovieClick(event){
  if(mark)return toggleStarted(mark.dataset.startedId);
  const credit=event.target.closest?.('[data-credit-id]');
  if(credit){selectPerson(credit.dataset.creditKind,credit.dataset.creditId);return;}
+ if(event.target.closest?.('[data-people-retry]')){retryFilmPeople();return;}
  const facet=event.target.closest?.('[data-facet-kind]');
  if(facet){selectFacet(facet.dataset.facetKind,facet.dataset.facetValue,facet.dataset.facetDimension);return;}
  const historyAction=event.target.closest?.('[data-history-action]');

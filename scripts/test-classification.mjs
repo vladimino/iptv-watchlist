@@ -385,6 +385,9 @@ export const FILES={
  "migration-window-v47-runtime-compat.mjs": {
   "suite": "core"
  },
+ "film-people-block.mjs": {
+  "suite": "core"
+ },
  "person-catalog-screen.mjs": {
   "suite": "core"
  },
