@@ -752,7 +752,8 @@ const PEOPLE_FENCE_SQL=`${PEOPLE_HOP} SELECT landed.person_id AS person_id,lande
 // TITLE_READ_CHUNK). The R2 cache is keyed by roleId; D1 stores person.id as person:<roleId>. Missing optional names are
 // omitted, not a read error.
 const CAST_CAP=200;
-const CAST_BATCH=8;
+// AIR-993: one D1 round trip per batch, so the batch size is what GET /api/programme pays for in sequential round trips.
+const CAST_BATCH=32;
 const CAST_SQL='SELECT mode,generation FROM canonical_person_authority WHERE id=1';
 const absentTable=error=>/no such table/i.test(String(error?.message||error))||/no such table/i.test(String(error?.cause?.message||''));
 const castOwn=id=>{const tmdb=/^tmdb_(\d+)$/.exec(String(id));return tmdb?'film:tmdb:'+tmdb[1]:'film:'+id;};

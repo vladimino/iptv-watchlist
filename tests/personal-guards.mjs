@@ -87,6 +87,17 @@ const historyStatement=(fingerprint)=>admissionGuardStatement(operationHistoryCo
  throwsCode(()=>reservationGuardFor('c-live-0001','elsewhere'),'invalid_guard');
  throwsCode(()=>validateGuardStatements([['DELETE FROM personal_fact',[]]]),'invalid_guard');
  throwsCode(()=>validateGuardStatements([['UPDATE ratings_domain_cas SET ok=CASE WHEN 1=1 THEN 1 ELSE 0 END WHERE id=1',[]]]),'invalid_guard');
+ // the three `personal_guard` assertions callers pass as extra guards: exact texts and parameter counts, nothing else (ADR 0246 decision 6.2)
+ const pinned=[
+  ["UPDATE personal_guard SET ok=CASE WHEN EXISTS (SELECT 1 FROM personal_stage WHERE stage=? AND state='open' AND generation=flip_generation AND generation=?) THEN 1 ELSE 0 END WHERE id=1",['A',1]],
+  ["UPDATE personal_guard SET ok=CASE WHEN EXISTS (SELECT 1 FROM film_external_id WHERE scheme='letterboxd' AND value=? AND film_id=? AND trusted=1 AND conflicting=0) THEN 1 ELSE 0 END WHERE id=1",['x','film:a']],
+  ["UPDATE personal_guard SET ok=CASE WHEN EXISTS (SELECT 1 FROM film_external_id WHERE film_id=? AND scheme=? AND value=? AND trusted=1 AND conflicting=0) THEN 1 ELSE 0 END WHERE id=1",['film:a','tmdb','1']],
+ ];
+ assert.deepEqual(validateGuardStatements(pinned),pinned);
+ for(const [sql,params] of pinned){
+  for(const variant of [[sql,params.slice(1)],[sql,[...params,1]],[sql.replace(' THEN 1',' OR 1=1 THEN 1'),params],[sql+' ',params]])throwsCode(()=>validateGuardStatements([variant]),'invalid_guard');
+ }
+ throwsCode(()=>validateGuardStatements([['UPDATE personal_guard SET ok=CASE WHEN 1=1 THEN 1 ELSE 0 END WHERE id=1',[]]]),'invalid_guard');
  throwsCode(()=>validateGuardStatements(Array(65).fill(syncEpochStatement(1))),'invalid_guard');
  throwsCode(()=>validateGuardStatements([[effectGuardStatement(guardOf('c-live-0001'))[0],guardOf('c-live-0001').params.slice(0,5)]]),'invalid_guard');
  throwsCode(()=>syncEpochStatement(1.5),'invalid_guard');

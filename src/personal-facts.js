@@ -11,7 +11,8 @@
 import fs from 'node:fs';
 import vm from 'node:vm';
 import {database} from './film-person-authority.js';
-import {PersonalGuardError,documentGuardsCondition,validateGuardStatements} from './personal-guards.js';
+import {PersonalGuardError,documentGuardsCondition,validateGuardStatements,STAGE_OPEN_SQL,STAGE_OPEN_GUARD_SQL,LID_OWNER_GUARD_SQL} from './personal-guards.js';
+export {STAGE_OPEN_SQL};
 
 // The retained comparator, with the two browser-style globals `observation()` needs to hash an observation id (the comparator itself uses neither).
 const retained=vm.runInNewContext(fs.readFileSync(new URL('./letterboxd-facts.js',import.meta.url),'utf8')+'\n;LetterboxdFacts',{crypto:globalThis.crypto,TextEncoder});
@@ -64,11 +65,10 @@ const checkSourceKey=sourceKey=>{if(typeof sourceKey!=='string'||sourceKey.lengt
 // ---- the stage marker ----
 // One predicate for readers and writers: the stage is open AND its generation is the generation the flip committed at. A marker that moved since (held, or reopened at another generation) is not served until the
 // owner re-establishes parity (fail closed; ADR 0246 decision 5 "open at its flip generation").
-export const STAGE_OPEN_SQL="EXISTS (SELECT 1 FROM personal_stage WHERE stage=? AND state='open' AND generation=flip_generation AND generation=?)";
 // The Stage A marker is still open at the generation the caller read: an assertion for a batch the caller builds itself.
-export const stageAOpenStatement=generation=>['UPDATE personal_guard SET ok=CASE WHEN '+STAGE_OPEN_SQL+' THEN 1 ELSE 0 END WHERE id=1',['A',generation]];
+export const stageAOpenStatement=generation=>[STAGE_OPEN_GUARD_SQL,['A',generation]];
 // A caller's assertion that the Letterboxd id belongs to exactly this Film, for a fact batch or a link step.
-export const lidOwnerStatement=(lid,filmId)=>["UPDATE personal_guard SET ok=CASE WHEN EXISTS (SELECT 1 FROM film_external_id WHERE scheme='letterboxd' AND value=? AND film_id=? AND trusted=1 AND conflicting=0) THEN 1 ELSE 0 END WHERE id=1",[String(lid),String(filmId)]];
+export const lidOwnerStatement=(lid,filmId)=>[LID_OWNER_GUARD_SQL,[String(lid),String(filmId)]];
 export function markerState(row){
  if(!row)return {open:false,reason:'stage_not_open',detail:'absent'};
  if(row.state!=='open')return {open:false,reason:'stage_not_open',detail:String(row.state),generation:Number(row.generation)};

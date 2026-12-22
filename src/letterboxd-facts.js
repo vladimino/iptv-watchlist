@@ -645,7 +645,10 @@ function recordRatingChange(record,incoming,effective){
    for(const [fact,value] of Object.entries(facts))observations.push({fact,observation:await observation({factKey:lid,fact,value,observedAt,source,sourceRef})});
    const result=await recordObservations(env,lid,{letterboxd:lid},observations);
    const accepted=result.outcomes.length>0&&result.outcomes.every(item=>item.outcome==='new'||item.outcome==='replaces'||item.outcome==='unchanged');
-   return {...result,conflict:false,accepted};
+   // The relational result names no value. Callers compare `record.rating`, so it is the Film's current fact: the written value, or the newer one that won.
+   const current='rating' in facts&&result.filmId?await factsDb(env).prepare("SELECT value FROM personal_fact WHERE film_id=? AND kind='rating'").bind(result.filmId).first():null;
+   const record=current?{...result.record,rating:{value:current.value==null?null:Number(current.value)}}:result.record;
+   return {...result,record,conflict:false,accepted};
   }
   const factKey=await linkOrNote(env,{letterboxd:lid});
   if(!factKey)return {factKey:null,record:null,outcomes:[],conflict:true,accepted:false};
