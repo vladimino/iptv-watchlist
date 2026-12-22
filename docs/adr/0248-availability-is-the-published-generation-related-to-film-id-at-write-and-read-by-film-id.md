@@ -4,7 +4,8 @@
 **Original decision date:** 2026-12-06 (Product Owner, option A: Accepted, on reviewed HEAD `77fc36b`; D-A = A recorded earlier the same day; D-B remains the ADR 0142 M1 baseline)  
 **Recorded at:** 2026-12-06  
 **Approval source:** [Product Owner final decision record, ADR 0248, A: Accepted, 2026-12-06](https://github.com/vladimino/iptv-watchlist/pull/1298#issuecomment-7456357768), on the independent Technical PASS at `f67b50a`; the D-A choice is recorded in [its own comment](https://github.com/vladimino/iptv-watchlist/pull/1298#issuecomment-7456321059)  
-**Proposed amendment:** 2026-12-22, set-wise identity capture for the window driver (decisions 6, 7 and 8; see "Amendment 2026-12-22"). The approval above does not cover it.  
+**Amendment:** 2026-12-22, set-wise identity capture for the window driver (decisions 6, 7 and 8; see "Amendment 2026-12-22"). Status remains **Accepted**; the original approval above is unchanged.  
+**Amendment approval source:** [Product Owner decision recorded by the Delivery Controller, 2026-12-22](https://github.com/vladimino/iptv-watchlist/pull/1923#issuecomment-7964423870)  
 **Related work:** [AIR-845](https://trello.com/c/gKwHBcPg); inputs [AIR-749](https://trello.com/c/CUd1OuQ0), [AIR-771](https://trello.com/c/JfHNRgxJ) / [ADR 0237](0237-d1-native-target-architecture.md) (INV-1 to INV-5, INV-7, INV-9, INV-12 to INV-15, authority matrix row *Availability*), [AIR-775](https://trello.com/c/JrqUlFXd) / [ADR 0241](0241-one-film-admission-commits-verified-identity-typed-external-id-state-and-evidence.md); neighbours [ADR 0243](0243-canonical-film-search-and-read-contract.md), [ADR 0244](0244-universal-film-enrichment-lifecycle-and-receipt-measured-provenance-accounting.md), [ADR 0245](0245-d1-native-predictions-film-id-ownership-computed-selection-and-retirement-of-the-queue-document.md) (prerequisite X3), [ADR 0246](0246-personal-facts-are-d1-native-relational-facts-by-film-id.md); retained contracts [ADR 0079](0079-d1-authoritative-published-epg.md), [ADR 0114](0114-film-availability-lifecycle.md) ([AIR-433](https://trello.com/c/D3mlCSiC)), [ADR 0142](0142-epg-owned-generation-addressed-discovery-slots.md), [ADR 0154](0154-prediction-eligibility-independent-of-epg.md), [ADR 0232](0232-watchlist-admission-wakes-discovery.md) ([AIR-697](https://trello.com/c/hgcBWBXg))  
 **Supersedes:** None. It amends ADR 0142 decisions 3 and 4 additively (cross-referenced in ADR 0142); nothing else Accepted is replaced.  
 **Superseded by:** None
@@ -136,7 +137,7 @@ Decomposition into cards E1 to E6 after acceptance; AIR-697, AIR-743, AIR-649 an
 
 ## Amendment 2026-12-22: the window driver captures the identity of its stored Films set-wise
 
-**Selected option:** option 1 of the AIR-997 comparison. Together with the amendment of the same date of [ADR 0271](0271-person-catalog-public-read-contract-and-person-pages.md).
+**Approval source:** [Product Owner decision of 2026-12-22, recorded by the Delivery Controller](https://github.com/vladimino/iptv-watchlist/pull/1923#issuecomment-7964423870): Accepted. **Selected option:** read the whole programme window as one D1 batch; `filmAvailability` and the existing resolver still decide. Together with the amendment of the same date of [ADR 0271](0271-person-catalog-public-read-contract-and-person-pages.md).
 
 **Why.** Decision 6 has the window driver validate its stored survivors through `resolveFilmIdentityBatch` within its statement budget. A capture holds at most 16 Films, so the recorded production window (6,453 stored Films) needs hundreds of statements and never completes.
 

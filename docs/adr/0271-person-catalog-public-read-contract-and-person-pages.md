@@ -4,7 +4,8 @@
 **Original decision date:** 2026-12-22 (Product Owner, Europe/Madrid). Selected option: **the record as written**, accepted at design HEAD `eca2946843e5648f12b16b147d2646ee3067b2dc`, including the narrow amendment of ADR 0236 decision 8  
 **Recorded at:** 2026-12-22, from `main` `50de2ab6`  
 **Approval source:** [Product Owner decision recorded by the Controller, 2026-12-22](https://github.com/vladimino/iptv-watchlist/pull/1872#issuecomment-7941082549)  
-**Proposed amendment:** 2026-12-22, how the programme set is read and when it is complete (section 7 Bounds, Uncertainty; see "Amendment 2026-12-22"). The approval above does not cover it.  
+**Amendment:** 2026-12-22, how the programme set is read and when it is complete (section 7 Bounds, Uncertainty; see "Amendment 2026-12-22"). Status remains **Accepted**; the original approval above is unchanged.  
+**Amendment approval source:** [Product Owner decision recorded by the Delivery Controller, 2026-12-22](https://github.com/vladimino/iptv-watchlist/pull/1923#issuecomment-7964423870)  
 **Related work:** [AIR-1001](https://trello.com/c/4kZccJ4o) (P1, this record); AIR-997 to AIR-1000 (P2 to P5); [AIR-982](https://trello.com/c/vgbkePXK) (shared index and reader). Builds on [ADR 0236](0236-canonical-person-lifecycle-and-person-enrichment.md), [ADR 0242](0242-native-person-key-is-role-neutral-identity.md), [ADR 0243](0243-canonical-film-search-and-read-contract.md) and [ADR 0270](0270-canonical-person-search-detail-and-owner-editor-in-admin.md)  
 **Supersedes:** None  
 **Superseded by:** None  
@@ -144,7 +145,7 @@ ADR 0236 and ADR 0270 carry cross-references to this record.
 
 ## Amendment 2026-12-22: the programme set is one batch read, with typed completeness
 
-**Selected option:** option 1 of the AIR-997 comparison, one set-wise D1 batch. Together with the amendment of the same date of [ADR 0248](0248-availability-is-the-published-generation-related-to-film-id-at-write-and-read-by-film-id.md).
+**Approval source:** [Product Owner decision of 2026-12-22, recorded by the Delivery Controller](https://github.com/vladimino/iptv-watchlist/pull/1923#issuecomment-7964423870): Accepted. **Selected option:** read the whole programme window as one D1 batch; `filmAvailability` and the existing resolver still decide. Together with the amendment of the same date of [ADR 0248](0248-availability-is-the-published-generation-related-to-film-id-at-write-and-read-by-film-id.md).
 
 **Why.** On the recorded production window (14,158 rows, 6,453 stored Films) the reader this record relied on stops at its budget of 40 statements, because it captures each stored Film's identity separately. The programme filter would always answer unavailable.
 
@@ -156,6 +157,6 @@ ADR 0236 and ADR 0270 carry cross-references to this record.
 
 **What does not change.** The definition of the current programme, `filmAvailability` as its only source, the filters, sorts, counters and typed states of this record. No SQL copy of «Архив» or «Скоро».
 
-**Alternatives rejected.** A superset of raw stored ids without the identity check (33,922 instead of 33,581 persons in the mixed test world); a per-Film check of each result (755 statements for the largest person); a limit of 50 Films. Measurements and their limits: [evidence](../evidence/film-person/air-997-programme-window-one-batch-2026-12-22.md).
+**Alternatives rejected.** A superset of raw stored ids without the identity check (33,922 instead of 33,581 persons in the mixed test world); a per-Film check of each result (755 statements for the largest person); a limit of 50 Films; hiding the filter for now; leaving it unavailable. Measurements and their limits: [evidence](../evidence/film-person/air-997-programme-window-one-batch-2026-12-22.md).
 
 **Not authorized by this amendment.** No migration, flag, Task or production operation.
