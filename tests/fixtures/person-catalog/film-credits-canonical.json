@@ -1,0 +1,54 @@
+{
+ "state": "resolved",
+ "authority": "canonical",
+ "people": [
+  {
+   "personId": "person:director/2",
+   "role": "director",
+   "ordinal": 0,
+   "roleId": "director/2",
+   "name": {
+    "value": "Boris Sample"
+   },
+   "originalName": null,
+   "portrait": {
+    "status": "absent",
+    "reference": null,
+    "source": null,
+    "license": null,
+    "attribution": null,
+    "licenseUrl": null
+   }
+  },
+  {
+   "personId": "person:actor/1",
+   "role": "actor",
+   "ordinal": 0,
+   "roleId": "actor/1",
+   "name": {
+    "value": "Анна Пример"
+   },
+   "originalName": "Anna Example",
+   "portrait": {
+    "status": "present",
+    "reference": "https://image.tmdb.org/t/p/w500/abc123.jpg",
+    "source": "tmdb",
+    "license": "TMDB API Terms of Use",
+    "attribution": "TMDB",
+    "licenseUrl": "https://www.themoviedb.org/api-terms-of-use"
+   }
+  }
+ ],
+ "roles": {
+  "director": {
+   "state": "ready",
+   "unnamed": 0,
+   "truncated": false
+  },
+  "actor": {
+   "state": "partial",
+   "unnamed": 2,
+   "truncated": true
+  }
+ }
+}

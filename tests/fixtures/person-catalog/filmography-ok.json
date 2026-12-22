@@ -1,0 +1,67 @@
+{
+ "contract": "person-filmography/1",
+ "verdict": "found",
+ "personId": "person:actor/1",
+ "order": "new",
+ "films": [
+  {
+   "filmId": "film:tmdb:11",
+   "roles": [
+    "director",
+    "actor"
+   ],
+   "title": "Звёздный пример",
+   "titleState": "resolved",
+   "originalTitle": "Star Example",
+   "year": 1977,
+   "poster": "https://image.tmdb.org/t/p/w342/p.jpg",
+   "watched": {
+    "mark": "watched",
+    "coverage": "complete"
+   },
+   "rating": {
+    "state": "rated",
+    "value": 4.5
+   },
+   "prediction": {
+    "state": "stale",
+    "predictedRating": 4.1,
+    "probability4Plus": 0.72,
+    "confidence": "high"
+   },
+   "watchlist": true,
+   "programme": "archive"
+  },
+  {
+   "filmId": "film:l5",
+   "roles": [
+    "actor"
+   ],
+   "title": null,
+   "titleState": "title_missing",
+   "originalTitle": "Untitled Original",
+   "year": null,
+   "poster": null,
+   "watched": {
+    "mark": "unmarked",
+    "coverage": "partial"
+   },
+   "rating": {
+    "state": "none",
+    "value": null
+   },
+   "prediction": {
+    "state": "none",
+    "predictedRating": null,
+    "probability4Plus": null,
+    "confidence": null
+   },
+   "watchlist": null,
+   "programme": null
+  }
+ ],
+ "next": "opaque-cursor",
+ "programme": {
+  "state": "complete"
+ }
+}

@@ -385,6 +385,12 @@ export const FILES={
  "migration-window-v47-runtime-compat.mjs": {
   "suite": "core"
  },
+ "person-catalog-shapes.mjs": {
+  "suite": "core"
+ },
+ "person-catalog-shell.mjs": {
+  "suite": "core"
+ },
  "prediction-alias-bridge-cohort.mjs": {
   "suite": "core"
  },
