@@ -711,7 +711,7 @@ INSERT INTO film_redirect (from_id,to_film_id,at) VALUES ('film:tmdb:1272837','f
  seedWorld();assert.equal((await get('7')).status,200,'no seam: the unchanged page');
 }
 const source=fs.readFileSync('src/worker.js','utf8');
-// AIR-919: with the dormant FilmReadiness aggregate active the aggregate owns the prediction facts of the page, so the scoped merge is skipped (one authority, not two)
-assert.match(source,/if\(predictionScope&&!aggregateActive\)facts=await viewPredictionMerge\(/,'the scoped merge yields to the aggregate path');
+// AIR-919: the page merges the scoped prediction facts whenever the route selected the scope
+assert.match(source,/if\(predictionScope\)facts=await viewPredictionMerge\(/,'the scoped merge serves the page');
 assert.match(source,/\/api\\\/catalog\\\/film\\\/\(\[\^\/\]\+\)\$/,'one prefix route, one id segment');
 console.log('Catalog film: one indexed row, every state (found, absent, retired, conflict, unavailable, error, invalid), no window or eligibility rule, honest shows and prediction, optional Letterboxd proof, fail closed on a held, loading or broken authority, and no write or request passed');

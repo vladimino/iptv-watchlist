@@ -73,6 +73,7 @@ const RETIREMENT_SQL="SELECT 1 AS hit FROM tmdb_retirement_decision r WHERE r.mo
 // when Discovery holds no record: a retained Film (programme, watchlist, rated archive or none of them any more) is a Film because D1 holds it, never because Discovery or
 // a rated-archive admission names it. Nothing is written or scanned: one typed id, one trusted claim, one Film, its metadata and credits. The rated-archive admission, when
 // it exists, only fills the title and year the canonical rows leave empty. Called only when the marker is open; any other state throws before a statement.
+// AIR-865: `options.identityOnly` stops at the identity verdict ({state:'found'}), with no Film, metadata, title or credit read: the admission check of the owner's watched mark (ADR 0032 amendment).
 // ADR 0262: `options.scheme==='tmdb_tv'` reads the TV namespace instead. Movie and TV numbers are never compared, and the movie retirement ledger is not applied to a TV id.
 export async function catalogCanonicalFilmFromD1(env,tmdbId,options={}){
  const gate=await readAuthority(env);
@@ -92,7 +93,7 @@ export async function catalogCanonicalFilmFromD1(env,tmdbId,options={}){
    if(rows.some(row=>!(isOwn(row)&&row.film_id===owner)))result={state:'conflict'};
    else if(owner===null)result={state:'absent'};
    else if(await one(db,'SELECT 1 AS hit FROM film_redirect WHERE from_id=? LIMIT 1',[owner]))result={state:'retired'};
-   else result=await canonicalFilmPage(env,db,owner,tmdbId,options,scheme);
+   else result=options?.identityOnly?{state:'found'}:await canonicalFilmPage(env,db,owner,tmdbId,options,scheme);
   }
  }catch(error){
   if(error?.code)throw error;

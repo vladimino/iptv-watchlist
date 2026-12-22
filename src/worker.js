@@ -969,38 +969,14 @@ async function catalogFilmRoute(env,tmdbId){
  });
  // The forecast, the fingerprint and the owner's facts of exactly the two verified spellings come from the D1 domains that own them while those are d1 and open, whether or not the R2 view index holds the
  // keys (the index is only the seed and the fallback of a domain that is not d1). Two bounded reads per domain, nothing written; an unreadable domain is a 503, never a stale mirror.
- // AIR-649 stays inert on a deployed Worker: `catalogFilmAggregateConsumer` is a test seam, unset in production, until a separate owner GO.
- // The seam does not skip the prediction and ratings reads until Film/Person is open and the aggregate schema answered. Below open, and when the schema is absent, the page stays the legacy read, including its 503.
- const aggregateSeam=globalThis.catalogFilmAggregateConsumer===true&&typeof FilmReadinessComposition!=='undefined'&&typeof CatalogFilmAggregate!=='undefined'&&typeof FilmPersonAuthority!=='undefined';
- let aggregate=null,aggregateActive=false,aggregateFailed=false;
- if(aggregateSeam){
-  try{
-   if((await FilmPersonAuthority.readAuthority(env)).state==='open'){
-    const reader=typeof FilmReadinessBinding!=='undefined'&&typeof FilmReadinessBinding.workerPredictionReader==='function'?FilmReadinessBinding.workerPredictionReader():null;
-    const read=await FilmReadinessComposition.readFilmReadiness(env,'tmdb_'+tmdbId,{...(reader?{predictionReader:reader}:{}),predictionRead:predictionReadOf(env),filmIdVerdict:typeof PredictionWiring!=='undefined'?PredictionWiring.readinessVerdictFor(env):null});
-    aggregate=CatalogFilmAggregate.embedAggregate(read?.body);
-    aggregateActive=true;
-   }
-  }catch(error){
-   let current=error;
-   let schemaMissing=false;
-   for(let depth=0;depth<6&&current;depth++){
-    if(/no such table|no such column/i.test(String(current.message||''))){schemaMissing=true;break;}
-    current=current.cause;
-   }
-   if(!schemaMissing)aggregateFailed=true;
-  }
- }
  let facts;
  try{
   const keys=[...new Set(['tmdb_'+tmdbId,alias].filter(Boolean))];
   facts=Object.fromEntries(keys.map(key=>[key,index?.[key]||{}]));
-  if(predictionScope&&!aggregateActive)facts=await viewPredictionMerge(predictionScope,facts,keys,{sameFilm:keys.length>1?[[keys[0],keys[1]]]:[]});
-  if(!aggregateActive){
-   if(!predictionScope&&typeof PredictionD1!=='undefined')facts=await PredictionD1.projectItems(env,keys,facts,canonicalMoodFacet);
-   if(typeof RatingsD1!=='undefined')facts=await RatingsD1.viewItems(env,keys,facts);
-   if(typeof PersonalStageA!=='undefined'&&typeof PersonalStageA.paintItems==='function'){const painted=await PersonalStageA.paintItems(env,keys,facts);if(painted)facts=painted;}
-  }
+  if(predictionScope)facts=await viewPredictionMerge(predictionScope,facts,keys,{sameFilm:keys.length>1?[[keys[0],keys[1]]]:[]});
+  if(!predictionScope&&typeof PredictionD1!=='undefined')facts=await PredictionD1.projectItems(env,keys,facts,canonicalMoodFacet);
+  if(typeof RatingsD1!=='undefined')facts=await RatingsD1.viewItems(env,keys,facts);
+  if(typeof PersonalStageA!=='undefined'&&typeof PersonalStageA.paintItems==='function'){const painted=await PersonalStageA.paintItems(env,keys,facts);if(painted)facts=painted;}
  }catch(error){
   const code=String(error?.code||'');
   if(code.startsWith('prediction_')||code.startsWith('ratings_')||code==='stage_a_unavailable'){
@@ -1009,7 +985,6 @@ async function catalogFilmRoute(env,tmdbId){
   }
   throw error;
  }
- let responseRunId=runId;
  let page;
  // the freshness rule asks the canonical recovery adapter while composing: an unproved verdict is the typed refusal, not a 502
  let castProof=null,personBefore=null;
@@ -1027,17 +1002,6 @@ async function catalogFilmRoute(env,tmdbId){
  try{page=catalogFilmPage({film:found.film,alias,programmeRunId:runId,completedOnly:publication?.authority==='d1'&&!!pinnedRunId,index:facts,profile:freshness?profile:null,metadata,watchlist,programme,freshness:freshness||{indexed:()=>false},now});}
  catch(error){if(viewPredictionRefusal(error))return json({status:'unavailable',error:'The catalog is not readable right now',reason:error.code},503);throw error;}
  if(metaGate?.mode==='d1')await paintCanonicalFilmPagePoster(env,page,metaFilmIds);
- if(aggregateActive){
-  page=aggregate?CatalogFilmAggregate.applyProvedFacts(page,aggregate,{profile,freshness:freshness||{indexed:()=>false}}):CatalogFilmAggregate.withholdUnproved(page);
-  if(page.showsFromAggregate){
-   const life=catalogLifecycle(page.shows,page.runtime,now);
-   const future=life.shows.filter(show=>Number(show.start)>now);
-   if(page.aggregateProgrammeRunId)responseRunId=page.aggregateProgrammeRunId;
-   page={...page,...life,nextStart:future.length?Number(future[0].start):null};
-  }
-  delete page.showsFromAggregate;
-  delete page.aggregateProgrammeRunId;
- }else if(aggregateFailed){degraded.push('aggregate');page=CatalogFilmAggregate.withholdUnproved(page);}
  if(typeof PersonalConsumerRoute!=='undefined'&&typeof PersonalConsumerRoute.filmPagePersonalRoute==='function'){
   try{
    const routed=await PersonalConsumerRoute.filmPagePersonalRoute(env,page,{tmdbId,letterboxd:alias});
@@ -1047,7 +1011,7 @@ async function catalogFilmRoute(env,tmdbId){
  }
  try{await catalogMetadataFinish(env,metaGate);}
  catch(error){if(isTemporaryReadFault(error))degraded.push('metadata');else{const refused=titleReadRefusal(error);if(refused)return refused;throw error;}}
- // AIR-919: the closing observation of the scoped route and identity, after the WHOLE composed page (Ratings overlay, aggregate, metadata), under the authority selected at the start.
+ // AIR-919: the closing observation of the scoped route and identity, after the WHOLE composed page (Ratings overlay, metadata), under the authority selected at the start.
  if(predictionScope){
   try{await predictionScope.still();}
   catch(error){if(viewPredictionRefusal(error))return json({status:'unavailable',error:'The catalog is not readable right now',reason:error.code},503);throw error;}
@@ -1061,7 +1025,7 @@ async function catalogFilmRoute(env,tmdbId){
   const stamped=page.personReader;
   if(stamped?.mode&&(again.kind!=='fenced'||again.mode!==stamped.mode||again.generation!==stamped.generation)){const moved=new Error('canonical_read_unavailable');moved.code='canonical_read_unavailable';return titleReadRefusal(moved);}
  }catch(error){const refused=titleReadRefusal(error);if(refused)return refused;throw error;}
- return json({status:'found',programmeRunId:responseRunId,generatedAt:new Date(now).toISOString(),...(degraded.length?{degraded}:{}),...(aggregate?{aggregate}:{}),film:page});
+ return json({status:'found',programmeRunId:runId,generatedAt:new Date(now).toISOString(),...(degraded.length?{degraded}:{}),film:page});
 }
 // Film page: reuse film.id already proven by catalogMetadataFromD1. No second catalogReaderGate / catalogSurfaceTitles.
 // Lives next to catalogFilmRoute, not between presentRatingsEvents and presentEventFilmTitles (ratings-film-labels pin).
@@ -1076,12 +1040,13 @@ async function paintCanonicalFilmPagePoster(env,page,resolvedFilmIds){
   page.poster=typeof display?.poster==='string'&&display.poster.startsWith('https://')?display.poster:null;
  }catch{page.poster=null;}
 }
-// The owner's watched mark on a Finds card (ADR-0032): one verified film of the published catalog copy, named by its TMDB id only.
+// The owner's watched mark on a Finds card (ADR-0032 and its 2026-12-22 amendment): one canonical Film, named by its TMDB movie id only.
 // It writes the owner's `watched` fact through the fact records and nothing else. It has no switch: the former
 // FINDS_WATCHED_MARK (ADR 0042) and LETTERBOXD_FACTS (ADR 0055) are retired, and a stale binding of either is inert. The request guard is
 // stricter than the shared one: a same-origin Origin is required, the body must be JSON and hold exactly `tmdbId` and `watched`;
 // a title, year or Letterboxd id is never read.
 const FINDS_WATCHED_TMDB=/^[1-9]\d{0,11}$/;
+const WATCHED_READ_FAULTS=['film_person_held','film_person_unavailable','film_person_generation_moved','canonical_read_unavailable','canonical_read_not_authoritative'];
 async function catalogWatchedRoute(request,env,url){
  if(request.method!=='POST')return json({error:'Method not allowed'},405);
  if(request.headers.get('Origin')!==url.origin)return json({error:'Origin not allowed'},403);
@@ -1091,39 +1056,15 @@ async function catalogWatchedRoute(request,env,url){
  let body;try{body=JSON.parse(text);}catch{return json({error:'Invalid JSON'},400);}
  const keys=body&&typeof body==='object'&&!Array.isArray(body)?Object.keys(body).sort():[];
  if(keys.join()!=='tmdbId,watched'||typeof body.tmdbId!=='string'||!FINDS_WATCHED_TMDB.test(body.tmdbId)||typeof body.watched!=='boolean')return json({error:'Expected exactly tmdbId (digits) and watched (boolean)',code:'invalid_request'},400);
- // The same pinned, authority-aware read as GET /api/catalog/available (`catalogGenerationCopy`): with Discovery on D1 the generation
- // catalog is D1-owned and there is no R2 copy. Anything that stops the catalog from being read is unavailability (503, its own
- // code), never `film_not_in_catalog`; only a catalog that was read and does not hold the verified film is that 409.
- const unavailable=(code,error='The catalog is not readable right now')=>json({error,code},503);
- const publication=await epgPublication(env);
- const runId=publication.phase==='published'&&publication.programmeRunId?publication.programmeRunId:null;
- if(!runId)return unavailable('catalog_not_published','No published catalog generation');
- // The Discovery authority the verdict is read under, captured before the read: mode, cutover, generation, programme run and transfer.
- const discoveryState=gate=>gate?[gate.mode,gate.cutover,gate.generation,gate.programmeRunId,gate.transfer,gate.ready].join('|'):'none';
- let catalog,opened=null;
+ // AIR-865 (ADR 0032 amendment): the admission check is the canonical Film store only. No Discovery catalog, publication or pin is read. Anything that stops the store from
+ // answering is unavailability (503, its own code), never `film_not_in_catalog`; an unknown, contested, redirected or retired movie id is that 409 (the client's code).
+ const unavailable=code=>json({error:'The film store is not readable right now',code},503);
+ let verdict;
  try{
-  if(typeof DiscoveryAuthority!=='undefined'){
-   opened=await DiscoveryAuthority.readAuthority(env);
-   if(opened.ready&&opened.transfer==='loading'){const error=new Error('discovery_incomplete');error.code='discovery_incomplete';throw error;}
-  }
-  catalog=await catalogGenerationCopy(env,publication,runId,'discovered-films.json');
- }
- catch(error){return unavailable(['discovery_fence','discovery_incomplete','discovery_unavailable','discovery_not_authoritative'].includes(error?.code)?error.code:'catalog_read_failed');}
- if(!catalog||typeof catalog!=='object'||Array.isArray(catalog))return unavailable('catalog_generation_unavailable','The catalog copy of the published generation is not in place');
- const film=Object.values(catalog).find(item=>item&&String(item.tmdbId)===body.tmdbId&&item.canonicalIdentity==='tmdb:'+body.tmdbId);
- if(!film)return json({error:'Film is not a verified record of the published catalog',code:'film_not_in_catalog'},409);
- // Fence: the verdict above holds only while the publication and the Discovery authority are still the ones it was read under.
- try{
-  const again=await epgPublicationReadOnly(env);
-  if(again.programmeRunId!==runId||again.phase!==publication.phase||again.fence!==publication.fence||again.authority!==publication.authority)return unavailable('catalog_generation_changed','The published generation changed; try again');
-  if(typeof DiscoveryAuthority!=='undefined'){
-   // Immediately before the write the authority must still be the one the catalog was read under: same mode and cutover (a D1 to R2
-   // switch is a change), same generation, same published run, not held and not loading. The R2-owned path (not ready: the explicit local stand-in only, ADR 0162) stays R2.
-   const gate=await DiscoveryAuthority.readAuthority(env);
-   if(gate.ready&&gate.transfer==='loading')return unavailable('discovery_incomplete');
-   if(discoveryState(gate)!==discoveryState(opened)||gate.ready&&gate.programmeRunId!==runId)return unavailable('catalog_generation_changed','The published generation changed; try again');
-  }
- }catch{return unavailable('catalog_read_failed');}
+  if(typeof CanonicalCatalogReader==='undefined')return unavailable('canonical_read_unavailable');
+  verdict=await CanonicalCatalogReader.catalogCanonicalFilmFromD1(env,body.tmdbId,{identityOnly:true});
+ }catch(error){return unavailable(WATCHED_READ_FAULTS.includes(error?.code)?error.code:'canonical_read_unavailable');}
+ if(verdict.state!=='found')return json({error:'Film is not a canonical Film',code:'film_not_in_catalog'},409);
  try{
   const result=await LetterboxdFacts.recordOwnerWatchedMark(env,body.tmdbId,body.watched,{observedAt:new Date().toISOString()});
   return json({outcome:result.outcome,watched:result.watched});

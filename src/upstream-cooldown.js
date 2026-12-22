@@ -53,7 +53,7 @@ export function scopeOfUrl(input) {
 }
 
 // The Letterboxd resource class of a URL, or null (= general): only a Letterboxd HTML host and only `/<user>/diary/...` or `/<user>/watchlist/...`. boxd.it, film pages, member pages,
-// lists, `/cdn-cgi/` and anything unparseable are general (ADR 0260 decision 1).
+// lists, `/cdn-cgi/` and anything unparseable are general (ADR 0260 decision 1). The profile feed `/<user>/rss/` is a Diary URL (ADR 0275 decision 7).
 const RESERVED_FIRST_SEGMENTS = new Set(['film', 'films', 'list', 'lists', 'member', 'members', 'cdn-cgi', 's', 'csi', 'ajax', 'api', 'pro', 'journal', 'settings', 'search', 'actor', 'director']);
 export function classOfUrl(input) {
   let url;
@@ -62,6 +62,7 @@ export function classOfUrl(input) {
   const parts = url.pathname.split('/');
   if (parts.length < 3 || parts[0] !== '' || !parts[1] || RESERVED_FIRST_SEGMENTS.has(parts[1].toLowerCase())) return null;
   if (parts[2] === 'diary' && (parts.length === 3 || parts[3] === '' || parts[3] === 'page' || parts[3] === 'for' || parts[3] === 'film')) return 'letterboxd:diary';
+  if (parts[2] === 'rss' && (parts.length === 3 || (parts.length === 4 && parts[3] === ''))) return 'letterboxd:diary';
   if (parts[2] === 'watchlist' && (parts.length === 3 || parts[3] === '' || parts[3] === 'page' || parts[3] === 'by' || parts[3] === 'on')) return 'letterboxd:watchlist';
   return null;
 }

@@ -147,6 +147,22 @@ NODE_USE_ENV_PROXY=1 node scripts/letterboxd-claim-historical-production.mjs --a
 - **Rollback and recovery.** A claim written by mistake is corrected case by case after a separate owner decision (ADR 0192); a code revert does not remove it. A reserved receipt without its claim, or any unknown outcome, is settled by a read-only dry run and an owner decision, never by repeating the apply. Nothing here writes a Started mark, Event, alias, rating or Film row of its own; the writer itself updates the Film's write time and revision and its receipts, as it does for every producer.
 - Tests: `tests/letterboxd-claim-historical-production.mjs` (offline: the real writer, receipt protocol and planner over a sqlite world, and the real REST adapter with strict reads over a stub transport).
 
+## Nine pairs named only by the frozen link index (ADR 0274, apply needs its own owner GO)
+
+`scripts/letterboxd-frozen-pair-claim.mjs` writes their trusted `letterboxd` claims by the rule `frozen_index_pair_v1` ([ADR 0274](../adr/0274-pinned-frozen-index-pair-claims-then-lid-only-fence-on-film-claims.md)). It accepts only the pinned cohort, from a private allowlist file outside the repository. `dry_run` is the default.
+
+```bash
+NODE_USE_ENV_PROXY=1 node scripts/letterboxd-frozen-pair-claim.mjs --allowlist <private file>
+```
+
+After the owner's GO:
+
+```bash
+NODE_USE_ENV_PROXY=1 node scripts/letterboxd-frozen-pair-claim.mjs --allowlist <private file> --apply --confirm-go --request-id <id>
+```
+
+Writes go through the claim writer (receipt, fenced batch, readback), one pair after another; it stops at the first pair not proved afterwards and is never repeated blindly. Exit codes: 0 done or dry run, 1 another failure with nothing written, 2 input, 3 refused with nothing written, 4 partial (a claim or a receipt may be stored), 5 write state unknown. After a non-zero exit run `dry_run` first; a new run takes a new request id. A wrong claim needs a separate owner decision (ADR 0192).
+
 ## When this applies
 
 A published programme lid has no trusted `letterboxd` claim in `film_external_id`, so `POST /api/started` answers `404 Unknown film`, while the Ratings projection ties that lid to one TMDB movie whose canonical Film exists. The cohort is whatever a fresh preflight finds; a number seen earlier is only a baseline.

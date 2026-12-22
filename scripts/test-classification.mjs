@@ -1074,6 +1074,9 @@ export const FILES={
  "letterboxd-claim-historical-production.mjs": {
   "suite": "core"
  },
+ "letterboxd-frozen-pair-claim.mjs": {
+  "suite": "core"
+ },
  "film-metadata-provenance.mjs": {
   "suite": "core"
  },
@@ -1381,6 +1384,10 @@ export const FILES={
   "suite": "core",
   "note": "AIR-913. Numbered 0090 empty personal_import_chunk_candidates: staged carrier equality, refusals including a version 89 database without working_json, inert empty apply, CHECK, write-once key, no downgrade. Assignment is not an apply GO."
  },
+ "monitor-control-state-schema.mjs": {
+  "suite": "core",
+  "note": "AIR-1015 (ADR 0272 N1): the staged unnumbered Monitor control-state carrier on the real migration chain: additive apply, seeded control row, second apply refused, constraints of both tables."
+ },
  "staged-watchlist-discovery-receipts.mjs": {
   "suite": "core"
  },
@@ -1624,12 +1631,6 @@ export const FILES={
   "note": "The route contract stays in core. Twenty timed identity reads are scenario catalog-d1-identity-read-latency."
  },
  "catalog-film.mjs": {
-  "suite": "core"
- },
- "catalog-film-aggregate.mjs": {
-  "suite": "core"
- },
- "catalog-film-aggregate-route.mjs": {
   "suite": "core"
  },
  "catalog-poster-events-d1.mjs": {

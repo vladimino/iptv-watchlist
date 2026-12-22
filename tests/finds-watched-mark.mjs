@@ -1,11 +1,17 @@
 // The owner's «Смотрел» mark on a Finds card (ADR-0032): POST /api/catalog/watched writes only the owner's `watched` fact for one
-// verified film of the published catalog copy, named by its TMDB id; no title, year or Letterboxd id is read. Covers the ADR's
+// canonical Film, named by its TMDB id (amendment of 2026-12-22); no title, year or Letterboxd id is read. Covers the ADR's
 // specification cases on the server and the card button, undo and immediate hiding in the client. Synthetic data only.
 import {scoped} from '../scripts/bundle-scope.mjs';
 import fs from 'node:fs';
 import vm from 'node:vm';
 import assert from 'node:assert/strict';
 import {webcrypto} from 'node:crypto';
+import os from 'node:os';
+import path from 'node:path';
+import {d1Standin} from './d1-standin.mjs';
+import {migratedCopyOf} from './schema-template.mjs';
+import {catalogReaderScope} from './support/catalog-reader-scope.mjs';
+import {standins} from './local-standins.mjs';
 import {installViewIndexFixture} from './view-index-fixture.mjs';
 
 const records=new Map(),etags=new Map();let revision=0,puts=[],raceOnce=null;
@@ -23,13 +29,14 @@ const context=vm.createContext({Response,Request,Headers,URL,URLSearchParams,Abo
  fetch:async()=>{throw new Error('unexpected fetch');}});
 vm.runInContext(fs.readFileSync('src/domain/film-person.js','utf8'),context);
 vm.runInContext(fs.readFileSync('src/letterboxd-facts.js','utf8'),context);
+vm.runInContext(scoped('src/film-person-authority.js','FilmPersonAuthority'),context);vm.runInContext(catalogReaderScope(context),context);
 vm.runInContext(scoped('src/domain/film-availability.js','FilmAvailability')+'\n'+scoped('src/domain/film-search.js','FilmSearch'),context);
 for(const file of ['src/domain/profile-impact.js','src/domain/prediction-compatibility.js','src/domain/fingerprint-compatibility.js','src/sources.js','src/discovery.js','src/domain/prediction-confidence.js','src/enrichment.js','src/letterboxd-diary.js','src/worker.js'])vm.runInContext(fs.readFileSync(file,'utf8').replace('export default','globalThis.worker='),context);
 installViewIndexFixture(context);context.RatingsD1=new Proxy({projectView:async(env,recs)=>{const o=await env.BUCKET.get('enrichment/view-index.json'),index=o?await o.json():{};let changed=0;for(const record of recs)for(const id of Facts.projectionIds(record.links)){const item={...(index[id]||{})};if(record.rating)item.actualRating=record.rating.value;if(record.watched)item.watched=record.watched.value;if(record.watchlist)item.watchlist=record.watchlist.value;if(JSON.stringify(item)!==JSON.stringify(index[id]||{})){index[id]=item;changed++;}}if(changed)await env.BUCKET.put('enrichment/view-index.json',JSON.stringify(index));return {owned:true,changed};},ratingsMutableKey:()=>false},{get:(t,n)=>n in t?t[n]:async()=>({owned:false,handled:false,changed:0})});// AIR-558: no raw view-index projection; a ratings-domain stand-in applies the old projection to the fixture
 const worker=context.worker,constant=name=>vm.runInContext(name,context),Facts=constant('LetterboxdFacts');
 const VIEW=constant('ENRICHMENT_KEY')+'view-index.json',ORIGIN='https://iptv.vladimino.workers.dev',G1='11111111-1111-4111-8111-111111111111',G2='22222222-2222-4222-8222-222222222222';
 // No switch: FINDS_WATCHED_MARK (ADR 0042) and LETTERBOXD_FACTS (ADR 0055) are retired; the mark is always available.
-const ON={BUCKET:bucket};
+const ON=standins({BUCKET:bucket});// Finds reads the R2 stand-in; `mark` adds the canonical store below
 const hour=3600000,now=Date.now();
 const current={prediction:{predictedRating:4.5,probability4Plus:.9,confidence:'high',matchSignals:[],mainRisk:null,tasteProfileVersion:1,tasteProfileHash:'p1',fingerprintHash:'f',fingerprintSchemaVersion:1,predictionPromptVersion:1},fingerprintHash:'f',impactFeatures:{fingerprintHash:'f',fingerprintSchemaVersion:1,fingerprintPromptVersion:1},fingerprint:{fingerprintHash:'f',plotMechanics:[],execution:{}}};
 const film=(n,title,extra={})=>({id:'tmdb_'+n,tmdbId:String(n),canonicalIdentity:'tmdb:'+n,title,original:title,year:2000,runtime:100,genres:[],poster:null,url:null,directors:[],actors:[],shows:[{channelId:'c1',channel:'One',start:now-hour,end:now+hour}],...extra});
@@ -44,9 +51,15 @@ function seed({generation=G1,catalog=CATALOG}={}){
  put(constant('profileKey'),{version:1,profileHash:'p1'});
  put(VIEW,Object.fromEntries(Object.keys(catalog).filter(id=>id.startsWith('tmdb_')).map(id=>[id,current])));
 }
+// The canonical Film store behind the mark: films 10-13 are one trusted TMDB claim each, 14 is claimed by two Films, 99 by none.
+const canonicalFile=path.join(fs.mkdtempSync(path.join(os.tmpdir(),'iptv-finds-mark-')),'canonical.sqlite');
+migratedCopyOf(canonicalFile,fs.readdirSync('migrations').filter(name=>/^\d{4}_.*\.sql$/.test(name)).sort());
+const canonical=d1Standin(canonicalFile);
+const canonicalFilm=(id,tmdb,trusted=1)=>`INSERT INTO film (id,contract_version,canonical_identity,original_title,updated_at) VALUES ('film:${id}',1,NULL,'Film ${id}','2026-11-14T00:00:00.000Z');INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting) VALUES ('film:${id}','tmdb','${tmdb}',${trusted},0);`;
+canonical.sql([10,11,12,13,14].map(n=>canonicalFilm(n,n)).join('')+canonicalFilm('rival',14,0)+"UPDATE film_person_baseline SET state='loading',reference='t' WHERE id=1;UPDATE film_person_baseline SET state='verified' WHERE id=1;UPDATE film_person_authority SET mode='prepared',generation=1 WHERE id=1;UPDATE film_person_authority SET mode='d1',generation=2 WHERE id=1;");
 const mark=async(body,{env=ON,origin=ORIGIN,type='application/json',method='POST',raw=null}={})=>{
  const headers={};if(origin)headers.Origin=origin;if(type)headers['Content-Type']=type;
- const response=await worker.fetch(new Request(ORIGIN+'/api/catalog/watched',{method,headers,body:method==='GET'?undefined:raw??JSON.stringify(body)}),env,{waitUntil(){}});
+ const response=await worker.fetch(new Request(ORIGIN+'/api/catalog/watched',{method,headers,body:method==='GET'?undefined:raw??JSON.stringify(body)}),{...env,DB:canonical},{waitUntil(){}});
  return {status:response.status,body:await response.json()};
 };
 const available=async(env=ON)=>(await (await worker.fetch(new Request(ORIGIN+'/api/catalog/available'),env,{waitUntil(){}})).json());
@@ -76,14 +89,14 @@ const links=()=>records.get('letterboxd/facts/links.json')||{};
  assert.equal(record('tmdb-10').watched.value,false);assert.equal(record('tmdb-10').watched.replaced.value,true);
  assert.ok(ids(await available()).includes('tmdb_10'),'revoked film returns');
 }
-// 4. New generation without the film, then with it: the mark persists.
+// 4. New generation without the film, then with it: the mark persists, and the mark does not depend on the published catalog.
 {
  seed();await mark({tmdbId:'10',watched:true});
  const put=(key,value)=>{records.set(key,structuredClone(value));etags.set(key,String(++revision));};
  put('epg/published-generation.json',{phase:'published',programmeRunId:G2});
  put('epg/generations/'+G2+'/programme.json',{runId:G2,films:[]});
  put('epg/generations/'+G2+'/discovered-films.json',{tmdb_11:{...film(11,'Eleven'),showsProgrammeRunId:G2}});
- assert.equal((await mark({tmdbId:'10',watched:true})).status,409,'not in the new published catalog');
+ assert.deepEqual((await mark({tmdbId:'10',watched:true})).body,{outcome:'unchanged',watched:true},'a canonical Film outside the new published catalog is still known');
  put('epg/generations/'+G2+'/discovered-films.json',{tmdb_10:{...film(10,'Ten'),showsProgrammeRunId:G2},tmdb_11:{...film(11,'Eleven'),showsProgrammeRunId:G2}});
  assert.ok(!ids(await available()).includes('tmdb_10'),'mark persists when the film returns in a later generation');
  assert.equal(record('tmdb-10').watched.value,true);
@@ -165,16 +178,16 @@ const links=()=>records.get('letterboxd/facts/links.json')||{};
   if(code)assert.equal(r.body.code,code);
  }
  assert.equal(snapshot(),before,'no refusal writes anything');
- // Without a published generation nothing is written.
+ // Without a published generation the mark still works: the canonical Film is the only admission check.
  records.delete('epg/published-generation.json');
- assert.deepEqual([(await mark({tmdbId:'10',watched:true})).status,(await mark({tmdbId:'10',watched:true})).body.code],[503,'catalog_not_published'],'no publication is unavailability, not a missing film');
+ assert.deepEqual((await mark({tmdbId:'10',watched:true})).body,{outcome:'saved',watched:true});
  assert.equal((await available()).watchedMarkEnabled,undefined);
 }
 // The Finds response always offers the mark. The retired FINDS_WATCHED_MARK (ADR 0042) and LETTERBOXD_FACTS (ADR 0055)
 // are inert: no value of either, alone or together, closes the mark or changes what it writes.
 {
  for(const name of ['FINDS_WATCHED_MARK','LETTERBOXD_FACTS'])for(const value of [undefined,'on','off','On',' on',true,{token:'x'}]){
-  seed();const env={BUCKET:bucket,...(value===undefined?{}:{[name]:value})};
+  seed();const env=standins({BUCKET:bucket,...(value===undefined?{}:{[name]:value})});
   assert.equal((await available(env)).watchedMarkEnabled,true,name+' '+JSON.stringify(value));
   const r=await mark({tmdbId:'10',watched:true},{env});
   assert.equal(r.status,200,name+' '+JSON.stringify(value)+': '+JSON.stringify(r.body));assert.deepEqual(r.body,{outcome:'saved',watched:true});

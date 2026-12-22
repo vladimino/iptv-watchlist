@@ -41,6 +41,10 @@ assert.equal(U.classOfUrl(DIARY), 'letterboxd:diary');
 assert.equal(U.classOfUrl(DIARY2), 'letterboxd:diary');
 assert.equal(U.classOfUrl('https://www.letterboxd.com/demo-user/diary/'), 'letterboxd:diary');
 assert.equal(U.classOfUrl(WATCH), 'letterboxd:watchlist');
+// ADR 0275 decision 7: the profile feed is a Diary URL.
+assert.equal(U.classOfUrl('https://letterboxd.com/demo-user/rss/'), 'letterboxd:diary');
+assert.equal(U.classOfUrl('https://letterboxd.com/demo-user/rss'), 'letterboxd:diary');
+assert.equal(U.classOfUrl('https://letterboxd.com/film/rss/'), null);
 assert.equal(U.classOfUrl('https://letterboxd.com/demo-user/watchlist/page/3/'), 'letterboxd:watchlist');
 for (const general of [FILM, BOXD, 'https://letterboxd.com/demo-user/', 'https://letterboxd.com/demo-user/films/', 'https://letterboxd.com/film/diary/', 'https://letterboxd.com/cdn-cgi/challenge-platform/x', 'https://letterboxd.com/list/diary/', 'https://example.com/demo-user/diary/', 'https://api.themoviedb.org/3/x', 'http://letterboxd.com/demo-user/diary/', 'not a url', 'https://letterboxd.com/demo-user/diaryx/'])
   assert.equal(U.classOfUrl(general), null, general);
@@ -447,6 +451,13 @@ const CLASSROW = until => `INSERT INTO upstream_cooldown VALUES ('letterboxd:dia
   const ok = world({isolation: 'on'});
   await request(ok.env, DIARY, answer(DIARY, 403, CHALLENGE, {finalUrl: DIARY, redirected: false}));
   assert.deepEqual(rows(ok.file).map(x => x.scope), ['letterboxd:diary']);
+  // ADR 0275 decision 7: the profile feed writes like a Diary page: the class row with isolation on, the general row otherwise or for any other signal.
+  const FEED = 'https://letterboxd.com/demo-user/rss/';
+  for (const [name, isolation, status, headers, scope] of [['challenge, isolation on', 'on', 403, CHALLENGE, 'letterboxd:diary'], ['challenge, isolation off', 'off', 403, CHALLENGE, 'letterboxd'], ['plain 403', 'on', 403, {}, 'letterboxd'], ['429', 'on', 429, {}, 'letterboxd']]) {
+    const w = world({isolation});
+    await request(w.env, FEED, answer(FEED, status, headers, {finalUrl: FEED, redirected: false}));
+    assert.deepEqual(rows(w.file).map(x => x.scope), [scope], 'feed ' + name);
+  }
   const wwwOk = world({isolation: 'on'});
   await request(wwwOk.env, WWW, answer(WWW, 403, CHALLENGE, {finalUrl: WWW, redirected: false}));
   assert.deepEqual(rows(wwwOk.file).map(x => x.scope), ['letterboxd:diary'], 'both known hosts classify when request and final URL agree');
