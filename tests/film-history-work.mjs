@@ -177,6 +177,9 @@ const huge={head(){return {size:4_000_001,etag:'too-big'};},get(){refusedText++;
 const overEnv={DB:d1Standin(world),BUCKET:new Proxy(bucket(),{get(target,prop){return prop==='head'||prop==='get'?(key,...rest)=>key===HISTORY_SOURCE_KEYS.legacyLog?huge[prop](key,...rest):target[prop](key,...rest):target[prop];}})};
 const over=await readFilmHistory(overEnv,'tmdb_5',{sources:createFilmHistorySources(overEnv),budgetLimit:REQUEST_STATEMENT_BUDGET,limit:10});
 assert.equal(over.body.history.reason,'history_source_over_cap');
+// AIR-651: only the Personal part is withdrawn; the prediction versions of the page stay and nothing of the withheld log is claimed.
+assert.deepEqual([over.body.history.status,over.body.history.personal],['partial',{status:'unavailable',reason:'history_source_over_cap'}]);
+assert.ok(over.body.history.events.length>0&&over.body.history.events.every(event=>event.type==='prediction'));
 assert.equal(refusedText,0);
 
 const overflowEntries={};for(let i=0;i<3;i++)overflowEntries['k'+i]={identity:{type:'letterboxd_lid',value:'a1'}};

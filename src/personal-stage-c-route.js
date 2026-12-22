@@ -312,6 +312,15 @@ function diaryRowFrom(lid,raw,now){
   route,requeuedBy:raw.requeued?.by??null,requeuedAt:raw.requeued?.at?iso24(raw.requeued.at):null,requeuedWhy:raw.requeued?.why??null,
   checkId:raw.checkId??null,reservationCheckId,reservationUntil};
 }
+// What a read of the rows returns for an entry or a backlog record that was written: the stored fields in the read order. A caller that wrote an entry holds its own object, so it can only recognise it in this form.
+export function storedDiaryEntry(raw){
+ const row=diaryRowFrom('entry',raw,null);
+ return diaryEntryDoc({slug:row.slug,tmdb:row.tmdb,reason:row.reason,class:row.class,attempts:row.attempts,streak:row.streak,queued_at:row.queued,next_attempt_at:row.next,last_attempt_at:row.last,route:row.route,
+  requeued_by:row.requeuedBy,requeued_at:row.requeuedAt,requeued_why:row.requeuedWhy,check_id:row.checkId,reservation_check_id:row.reservationCheckId,reservation_until:row.reservationUntil});
+}
+export function storedDiaryBacklog(raw){
+ return backlogDoc({slug:raw?.slug??null,queued_at:iso24(raw?.queuedAt),attempts:Number.isInteger(raw?.attempts)?raw.attempts:0,requeued_by:raw?.requeued?.by??null,requeued_at:raw?.requeued?.at?iso24(raw.requeued.at):null});
+}
 async function writeDiary(db,previous,value,guards){
  const current=await readDiary(db);
  if((current.etag??null)!==(previous.etag??null))return {saved:null,refused:true};
@@ -322,6 +331,7 @@ async function writeDiary(db,previous,value,guards){
  const statements=[['UPDATE ratings_domain_cas SET ok=CASE WHEN '+STAGE_OPEN+' THEN 1 ELSE 0 END WHERE id=1',[]]];
  const beforeFilms=new Map(current.entries.map(row=>[row.lid,row]));
  const beforeBack=new Map(current.backlog.map(row=>[row.lid,row]));
+ // An id moving between the two tables is deleted here, once, before the inserts below.
  for(const [lid,row] of beforeFilms){
   if(!Object.hasOwn(films,lid)){
    statements.push(['DELETE FROM personal_diary_identity WHERE lid=? AND rev=?',[lid,Number(row.rev)]]);
@@ -337,11 +347,6 @@ async function writeDiary(db,previous,value,guards){
  for(const [lid,raw] of Object.entries(films)){
   const mapped=diaryRowFrom(lid,raw,now);
   const prior=beforeFilms.get(lid);
-  if(beforeBack.has(lid)&&Object.hasOwn(backlog,lid)===false){/* moved from backlog */}
-  if(beforeBack.has(lid)){
-   statements.push(['DELETE FROM personal_diary_backlog WHERE lid=? AND rev=?',[lid,Number(beforeBack.get(lid).rev)]]);
-   statements.push(['UPDATE ratings_domain_cas SET ok=changes() WHERE id=1',[]]);
-  }
   if(!prior){
    statements.push(['INSERT INTO personal_diary_identity ('+ENTRY_COLS+') VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,1,?)',
     [mapped.lid,mapped.slug,mapped.tmdb,mapped.reason,mapped.class,mapped.attempts,mapped.streak,mapped.queued,mapped.next,mapped.last,mapped.route,mapped.requeuedBy,mapped.requeuedAt,mapped.requeuedWhy,mapped.checkId,mapped.reservationCheckId,mapped.reservationUntil,now]]);
@@ -356,10 +361,6 @@ async function writeDiary(db,previous,value,guards){
   const prior=beforeBack.get(lid);
   const slug=raw?.slug??null,queued=iso24(raw?.queuedAt)||now,attempts=Number.isInteger(raw?.attempts)?raw.attempts:0;
   const requeuedBy=raw?.requeued?.by??null,requeuedAt=raw?.requeued?.at?iso24(raw.requeued.at):null;
-  if(beforeFilms.has(lid)&&!Object.hasOwn(films,lid)){
-   statements.push(['DELETE FROM personal_diary_identity WHERE lid=? AND rev=?',[lid,Number(beforeFilms.get(lid).rev)]]);
-   statements.push(['UPDATE ratings_domain_cas SET ok=changes() WHERE id=1',[]]);
-  }
   if(!prior){
    statements.push(['INSERT INTO personal_diary_backlog (lid,slug,queued_at,attempts,requeued_by,requeued_at,rev,updated_at) VALUES (?,?,?,?,?,?,1,?)',[lid,slug,queued,attempts,requeuedBy,requeuedAt,now]]);
   }else if(JSON.stringify(backlogDoc(prior))!==JSON.stringify(raw)){
@@ -371,8 +372,9 @@ async function writeDiary(db,previous,value,guards){
  statements.push(...guards);
  try{await fenced(db,statements);}
  catch(error){if(error.code==='ratings_domain_fence')return {saved:null,refused:true};throw error;}
+ // The batch committed. Clearing the last entry leaves no row, and so no etag: that is still a saved write, not a refusal to retry.
  const stored=await readDiary(db);
- return {saved:stored.etag?{etag:stored.etag}:null};
+ return {saved:{etag:stored.etag??null}};
 }
 
 async function readManifest(db){
