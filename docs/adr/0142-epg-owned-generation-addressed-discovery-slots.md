@@ -361,12 +361,12 @@ This record changes no code and no data. The implementation needs no migration a
 - [AIR-374](https://trello.com/c/ha7ais3w) and [PR #618](https://github.com/vladimino/iptv-watchlist/pull/618): G-P and T-4 after the mechanism is implemented and accepted.
 - [AIR-475](https://trello.com/c/9OniH9d9): the permanent page of a retained Film uses the same TMDB identity key; when it changes the catalog reader, the presentation of decision 11 follows that reader.
 
-## Amendment (Proposed, AIR-993, 2026-12-22): catalog entries of the programme route carry the catalog record, not the canonical cast, title and poster
+## Amendment (Accepted, AIR-993, 2026-12-22): catalog entries of the programme route carry the catalog record, not the canonical cast, title and poster
 
-**Status of this amendment:** Proposed. It needs an explicit Product Owner decision before merge. It changes only the "Presentation" paragraph of decision 11; every other decision stays as accepted.
+**Status of this amendment:** Accepted 2026-12-22, option A (the decision below). **Approval source:** [Controller's record of the Product Owner decision](https://github.com/vladimino/iptv-watchlist/pull/1894#issuecomment-7954789360). It authorizes no migration, flag, Task or production data operation. It changes only the "Presentation" paragraph of decision 11; every other decision stays as accepted.
 
 **Problem.** Decision 11 fills each catalog entry of `GET /api/programme` (title, year, poster, credits, aliases) from the canonical Film reader after the Film/Person cutover. The list can hold thousands of Films, and the credits are one statement per Film. In production the route ran about 28 s per page load, next to `d1_overloaded` refusals of other reads ([evidence](../evidence/catalog-enrichment/air-993-enrichment-signal-scan-503-2026-12-21.md)). The page does not read the catalog list: the programme screen shows `films`, and catalog Films are shown by Finds and the film page.
 
-**Decision (proposed).** In canonical Person mode a catalog entry of `GET /api/programme` carries no cast, and never the stored legacy cast. Its title and poster stay those of its `discovery_admission` record. The canonical cast, title and poster of `films`, Finds, the film page and `/api/watchlist` are unchanged. A screen that later shows catalog Films from this route must read their canonical data for the shown page only, not for the whole list.
+**Decision (accepted, option A).** In canonical Person mode a catalog entry of `GET /api/programme` carries no cast, and never the stored legacy cast. Its title and poster stay those of its `discovery_admission` record. The canonical cast, title and poster of `films`, Finds, the film page and `/api/watchlist` are unchanged. A screen that later shows catalog Films from this route must read their canonical data for the shown page only, not for the whole list.
 
-**Alternative.** Keep the full canonical data on every catalog entry and make its read cheaper (a set-based credit read). It keeps the contract, costs more work, and serves data no screen reads.
+**Alternative (option B, not chosen).** Keep the full canonical data on every catalog entry and make its read cheaper (a set-based credit read). It keeps the contract, costs more work, and serves data no screen reads.
