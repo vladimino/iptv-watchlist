@@ -101,6 +101,10 @@ const hasAny=c=>[...Counters.PERSON_TICK_KEYS,'personProgressAt'].some(key=>key 
  for(const outcome of [{status:'complete',reason:'absent'},{status:'complete',reason:'unchanged'},{status:'complete_with_gaps',reason:'no_russian_name'}])assert.equal(stamped({recorded:true,outcome}),true,outcome.status+'/'+outcome.reason);
  assert.equal(stamped({recorded:true,status:'applied',outcome:{status:'complete',reason:'written'}},'portrait'),true,'an applied effect');
  assert.equal(stamped({recorded:false,status:'guarded_out',outcome:{status:'complete',reason:'written'}}),false);
+ const closed=outcome=>{const c=Counters.initPersonTick({});Counters.tallyPersonUnit(c,{work:{part:'name'},result:{ran:true,recorded:true,outcome},at});return c.personClosedAt;};
+ assert.equal(closed({status:'not_applicable',reason:'no_proven_key'}),at,'a closure without a request has its own date');
+ for(const outcome of [{status:'due',failureClass:'transport'},{status:'due',noFailure:true},{status:'deferred_repair'},{status:'complete',reason:'absent'}])assert.equal(closed(outcome),undefined,outcome.status);
+ {const c=Counters.initPersonTick({});Counters.tallyPersonAi(c,{ran:{ran:true,results:[{state:'not_applicable',status:'applied'},{state:'due',status:'applied'}],written:[]},at});assert.deepEqual([c.personClosedAt,c.personProgressAt],[at,undefined]);}
  const ai=results=>{const c=Counters.initPersonTick({});Counters.tallyPersonAi(c,{ran:{ran:true,results,written:[]},at});return [c.personProgressAt!==undefined,c.personCommitted];};
  assert.deepEqual(ai([{state:'due',outcome:'unanswered',status:'applied'}]),[false,1],'a retry row is committed, not progress');
  assert.deepEqual(ai([{state:'not_applicable',status:'applied'}]),[false,1]);
