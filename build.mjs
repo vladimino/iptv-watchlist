@@ -59,7 +59,7 @@ function personalStageBundle(){
 function personalStageCBundle(){
  const withoutDiaryLoader=source=>source.replace("import fs from 'node:fs';\nimport vm from 'node:vm';\n",'').replace(/const retainedDiary=vm\.runInNewContext\([\s\S]*?\{crypto:globalThis\.crypto,TextEncoder,fetch:globalThis\.fetch\}\);/,'const retainedDiary=LetterboxdDiaryIdentity;');
  const controlPreamble='const {database}=FilmPersonAuthority;const {STAGE_OPEN_SQL,markerState,observe,validValue,compareObservations,rowObservation}=PersonalFacts;const {planAdmissionD1}=LetterboxdAdmissionD1;const {applyFailure,applyProgress,emptyBudget,BUDGET_CAPS,failureClass}=OrchestrationPolicy;';
- const routePreamble='const {database}=FilmPersonAuthority;';
+ const routePreamble='const {database}=FilmPersonAuthority;const reasonKind=reasons=>LetterboxdIdentity.reasonKind(reasons);';
  return scopedImports('src/personal-control.js','PersonalControl',controlPreamble,{transform:withoutDiaryLoader,extra:['PersonalControlError']})+'\n'+scopedImports('src/personal-stage-c-route.js','PersonalStageC',routePreamble);
 }
 // Stage B routing is in the Worker and inert until stage B is open at its flip generation. personal-diary.js loads the
@@ -263,6 +263,7 @@ writeAtomic('dist/server/index.js',[
   'const {CLASS,afterRetry,keyOfRow,buildPlanEntries,canonicalFreshness,classOfCode,classifyProducerError,dictionaryUnitDigest,failureWrite,ownerReviewGuard,planFingerprint,prereqStamp,resumeIndex,retryDecision,strikeStep}=CanonicalProducerRun;\n'+
   'const {DUE_LIMIT_MAX,SLICE_STATEMENT_CAP,commitPassComplete,commitResume,commitSlice,commitStop,commitStrike,dueResults,earlierLiveResults,epgRunForGeneration,liveCoverageObligations,liveMembershipCount,liveResult,liveRunResults,mintDictionaryRun,openEpgRun,settleResult,updateResult}=CanonicalProducerStore;'),
  scopedImports('src/canonical-producer-workflow.js','CanonicalProducerWorkflow','const {childKindBlocksIdentitySettle,emitEpgFilmCredits,planPersonUnitsForIdentity}=CanonicalProducerRequiredChildren;\n'+
+  'const {sourceNameAliases}=CanonicalPersonMutation;\n'+
   'const {database,failed,many,one,readAuthority}=FilmPersonAuthority;\n'+
   'const {readDocument,readMembers,readAuthority:readPublished}=PublishedEpg;\n'+
   'const {buildEpgPlan,runEpgProducerPass,retryEpgProducerResults,readCanonicalFreshness,classifyProducerError,createCauseRecorder,diagnoseFailure,interpretApply}=CanonicalProducerDriver;\n'+
@@ -512,6 +513,7 @@ writeAtomic('dist/server/index.js',[
   'const {Plan}=CatalogEnrichmentPlan;\n'+
   'const {readControl,emitUpgradeStatement}=CatalogEnrichmentStore;\n'+
   'const {runUnit:runUnitRaw,unitKeys}=CatalogEnrichmentUnits;\n'+
+  'const {aliasGaps,sourceNameAliases}=CanonicalPersonMutation;\n'+
   'const {fetchLetterboxd,fetchTmdb,fetchWikidata}=CatalogEnrichmentSources;\n'+
   'const {readProvenance,confidenceOf,storedValue,valueDigest,addCounts:addProvenance,emptyCounts:emptyProvenanceCounts}=FilmMetadataProvenance;\n'+
   'const {readTitleSource,classifyStoredOriginalTitleG2}=TitleSourceCarrier;\n'),

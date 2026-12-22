@@ -310,6 +310,9 @@ export const FILES={
  "letterboxd-rated-wiring.mjs": {
   "suite": "core"
  },
+ "letterboxd-rated-stage-c.mjs": {
+  "suite": "core"
+ },
  "letterboxd-real-markup-h1.mjs": {
   "suite": "core"
  },
@@ -405,6 +408,9 @@ export const FILES={
   "suite": "core"
  },
  "person-page.mjs": {
+  "suite": "core"
+ },
+ "person-source-names.mjs": {
   "suite": "core"
  },
  "prediction-alias-bridge-cohort.mjs": {

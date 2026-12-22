@@ -507,6 +507,12 @@ export async function lidOnlyOwnershipHolds(env,input){
 // AIR-673: the exact version of a Ratings document the caller READ (`{key, parts, etag}`, zero parts for a proven absent document) as ONE assertion statement for a batch: the candidate document of a rated settlement is
 // bound to the row content the attempt read, so an effect after the row was replaced, removed or changed fails with the batch (the same fence as the `links.json` of ADR 0217 5b).
 export function lidOnlyDocumentFence(fence){
+ // After the Stage C flip the candidate is a row (AIR-1007): the batch asserts that this row is still the revision the attempt read, with Stage C open. A code the read did not hold never passes.
+ if(fence&&fence.revs){
+  const key=/^letterboxd\/imports\/([0-9a-f]{64})\/rated-candidates\.json$/.exec(String(fence.key||''));
+  if(!key||typeof fence.code!=='string'||!fence.code)throw failed('film_person_invalid');
+  return [fenced.assertSql(String(fence.rowCondition||'')),[key[1],fence.code,Number(fence.revs[fence.code])||0]];
+ }
  if(!fence||typeof fence.key!=='string'||!fence.key||!Number.isInteger(fence.parts)||fence.parts<0)throw failed('film_person_invalid');
  if(fence.parts===0)return [fenced.assertSql('(SELECT COUNT(*) FROM ratings_document WHERE key=?)=0'),[fence.key]];
  if(typeof fence.etag!=='string'||!fence.etag)throw failed('film_person_invalid');
