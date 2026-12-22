@@ -30,6 +30,7 @@
 // Person that holds the rejected row).
 import {assertWritable, database, failed, many, one, readWriterGate} from './film-person-authority.js';
 import {fenced} from './canonical-mutations.js';
+import {planPersonSearchMaintenance} from './person-search-index-writer.js';
 import {PERSON_STATEMENT_CAP, claimStatements, claimsOfKeys, isNativeRow, keyParamsOf, keysOfPersonsSql, movingCreditFilmStatements, movingCreditFilms, nativeKeyOf, readPersonSchema} from './canonical-person-store.js';
 import {canonicalPersons, filmVerified} from './domain/canonical-person.js';
 import {OWNER_UNAVAILABLE as OWNER_AUTHORITY_UNAVAILABLE, ownerDecision, ownerIncident, ownerSnapshotStatements, readOwnerPersonSnapshot} from './canonical-person-owner.js';
@@ -87,9 +88,16 @@ function errorOf(error) {
   return error;
 }
 
-async function commit(env, gate, statements, entities, tail, classify = []) {
+async function commit(env, gate, statements, entities, tail, classify = [], index = []) {
   if (statements.length > PERSON_STATEMENT_CAP) throw failed('film_person_bounded');
-  try { await fenced.commit(env, gate, statements, [...entities, ...classify], tail, [], PERSON_STATEMENT_CAP); } catch (error) { throw errorOf(error); }
+  try { await fenced.commit(env, gate, statements, [...entities, ...classify], tail, index, PERSON_STATEMENT_CAP); } catch (error) { throw errorOf(error); }
+}
+
+// AIR-982 S2 (ADR 0270 decision 3): the search units of EVERY Person whose records a merge or split moves are rewritten in the same fenced batch. A merge keeps the survivor's unit over the union of the records and removes
+// the unit of each retired Person (it holds no record and resolves through its redirect); a split rewrites the unit of the Person that stays and writes the units of the new Persons. The records travel with their name rows,
+// so the delta is the move alone; the seam's input fence proves the resulting images inside the batch. `null` (nothing added) while the staged index tables are absent.
+async function planMembershipSearchIndex(db, personIds, moves) {
+  return planPersonSearchMaintenance(db, {assertSql: fenced.assertSql, personIds, apply: world => { for (const [holder, recordIds] of moves) world.move(recordIds, holder); }});
 }
 
 const latestMerge = async (db, ids) => {
@@ -400,7 +408,8 @@ export async function mergePersons(env, input) {
   const movedFilms = await movingCreditFilms(db, movingRecords);
   statements.push(...movingCreditFilmStatements(fenced.assertSql, {recordIds: movingRecords, films: movedFilms, at}));
   for (const id of ids) statements.push([fenced.BUMP, ['person', id, at]]);
-  await commit(env, gate, statements, entities, tail, movedFilms.map(film => ({kind: 'film', id: film.id, expected: film.revision})));
+  const index = await planMembershipSearchIndex(db, ids, [[survivor, movingRecords]]);
+  await commit(env, gate, statements, entities, tail, movedFilms.map(film => ({kind: 'film', id: film.id, expected: film.revision})), index ? index.statements : []);
   return {mergeId, survivor, retired: losers, moved: moving.map(item => item.recordId), links: human.links, revisions: Object.fromEntries(ids.map(id => [id, expected.get(id) + 1])), already: false};
 }
 
@@ -485,7 +494,8 @@ export async function splitPerson(env, input) {
   const movedFilms = await movingCreditFilms(db, movingRecords);
   statements.push(...movingCreditFilmStatements(fenced.assertSql, {recordIds: movingRecords, films: movedFilms, at}));
   for (const id of all) statements.push([fenced.BUMP, ['person', id, at]]);
-  await commit(env, gate, statements, entities, tail, movedFilms.map(film => ({kind: 'film', id: film.id, expected: film.revision})));
+  const index = await planMembershipSearchIndex(db, [person], groups.map(group => [group.personId, group.recordIds]));
+  await commit(env, gate, statements, entities, tail, movedFilms.map(film => ({kind: 'film', id: film.id, expected: film.revision})), index ? index.statements : []);
   const after = [{personId: person, recordIds: plan.staying}, ...groups];
   return {splitId, personId: person, created: groups, staying: plan.staying, scopes: planFactScopes({facts: input.facts, groups: after}), revisions: {[person]: expectedRevision + 1, ...Object.fromEntries(created.map(id => [id, 1]))}, already: false};
 }
