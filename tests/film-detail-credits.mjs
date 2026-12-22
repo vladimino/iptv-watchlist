@@ -3,8 +3,10 @@
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import {pathToFileURL} from 'node:url';
 import {d1Standin} from './d1-standin.mjs';
 import {credits as assertShape} from './support/person-catalog-shapes.mjs';
+import {workerBundle} from './worker-bundle.mjs';
 import {migrated} from './prediction-d1-flow-lib.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
 import {catalogEmbeddedCast} from '../src/canonical-catalog-reader.js';
@@ -135,9 +137,9 @@ mode(file, 'canonical');
 
 // ---- the built Worker serves the same shape (bundle wiring) ----
 {
-  const built = fs.readFileSync('dist/server/index.js', 'utf8');
-  assert.ok(built.includes('catalogFilmCredits'), 'build.mjs was run');
-  const {default: worker} = await import('../dist/server/index.js');
+  const bundle = workerBundle().index;
+  assert.ok(fs.readFileSync(bundle, 'utf8').includes('catalogFilmCredits'), 'the bundle carries the credits reader');
+  const {default: worker} = await import(pathToFileURL(bundle).href);
   const response = await worker.fetch(new Request('https://iptv.vladimino.workers.dev/api/catalog/film-id/tmdb_400'), {...env(file), BUCKET: {async get() { return null; }, async put() { throw new Error('a read must not write'); }, async list() { return {objects: [], truncated: false}; }}}, {waitUntil() {}});
   const body = await response.json();
   assert.deepEqual([response.status, body.contract, body.sections.credits.authority, body.sections.credits.people.length], [200, 'film-detail/1', 'canonical', 181]);

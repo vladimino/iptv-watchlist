@@ -1,6 +1,6 @@
 // AIR-816 (ADR 0244 node D8a, live poster switch): the SELECT-only canonical poster readers on the real migration chain.
-// Local sqlite only. No production D1/R2, no TMDB. Finds/Film/programme/watchlist paint through the bundled reader; Admin posters,
-// Monitor and the weekly writer stay off this path.
+// Local sqlite only. No production D1/R2, no TMDB. Finds/Film/programme/watchlist paint through the bundled reader; Admin posters, Admin
+// health and Monitor read its coverage; the weekly writer and the footer stay off this path.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -8,7 +8,7 @@ import path from 'node:path';
 import {d1Standin} from './d1-standin.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
 import {bundledModules} from '../scripts/film-writer-inventory.mjs';
-import {readCanonicalPosters,readCanonicalPosterCoverage,displayPoster,posterPredicates,POSTER_READ_STATEMENTS,POSTER_READ_MAX_FILMS} from '../src/canonical-poster-read.js';
+import {readCanonicalPosters,readPosterCoverage,canonicalPosterCoverage,readLetterboxdPosters,unknownPosterCoverage,displayPoster,posterPredicates,POSTER_READ_STATEMENTS,POSTER_READ_MAX_FILMS} from '../src/canonical-poster-read.js';
 import {typedAbsentFields,typedPosterAbsence} from '../src/canonical-typed-absence.js';
 import {canonicalPosterVerdict} from '../src/canonical-poster-verdict.js';
 import {computeAnchors,anchorDigest} from '../src/catalog-enrichment-plan.js';
@@ -41,7 +41,7 @@ async function tmdbDigest(tmdb){
  return anchorDigest(computeAnchors([{scheme:'tmdb',value:String(tmdb),trusted:1,conflicting:0,otherOwner:false,retired:false}]));
 }
 
-// ---- live switch: bundled, Worker paints, writer/Monitor/Admin queue stay off this path ----
+// ---- live switch: bundled, Worker paints, the legacy writer and the footer stay off this path ----
 assert.equal(bundledModules().includes('src/canonical-poster-read.js'),true);
 assert.equal(bundledModules().includes('src/canonical-typed-absence.js'),true);
 assert.equal(bundledModules().includes('src/canonical-poster-verdict.js'),true);
@@ -52,7 +52,7 @@ assert.match(worker,/FilmPersonAuthority\.database\(env\)/);
 assert.doesNotMatch(worker,/env\.DB\b/);
 assert.match(worker,/function catalogPosters\(metadata\)/);
 assert.match(worker,/source:'metadata_cache'/);
-const untouched=['src/admin/posters.js','src/admin/health.js','src/monitor.js','src/discovery.js','src/catalog-poster-weekly.js','src/enrichment.js'];
+const untouched=['src/discovery.js','src/catalog-poster-weekly.js','src/enrichment.js'];
 for(const file of untouched){
  const text=fs.readFileSync(file,'utf8');
  assert.equal(/canonical-poster-read|canonical-typed-absence|canonical-poster-verdict/.test(text),false,file+' still does not import the canonical poster readers');
@@ -207,13 +207,75 @@ for(const sql of Object.values(POSTER_READ_STATEMENTS))assert.match(sql,/^\s*SEL
 
 await assert.rejects(()=>readCanonicalPosters(world().db,Array.from({length:POSTER_READ_MAX_FILMS+1},(_,i)=>'film:tmdb:'+i)),/poster_read_too_many/);
 
-// Coverage counts are derived from verdicts; they are not wired to Admin or Monitor.
+// ---- coverage: every canonical Film in exactly one class; unreadable is null, never zero ----
+const part=(id,reason,status='active')=>`INSERT INTO catalog_enrichment_state (film_id,part,source,slot,status,reason,cohort,due_since,updated_at) VALUES ('${id}','film','*',0,'${status}',${reason?`'${reason}'`:'NULL'},'live','${T}','${T}');`;
+const coreRow=(id,status,source='tmdb')=>`INSERT INTO catalog_enrichment_state (film_id,part,source,slot,status,cohort,due_since,updated_at) VALUES ('${id}','core','${source}',0,'${status}','live','${T}','${T}');`;
+const OPEN="UPDATE film_person_baseline SET state='loading',reference='t' WHERE id=1;UPDATE film_person_baseline SET state='verified' WHERE id=1;"+"UPDATE film_person_authority SET mode='prepared',generation=1 WHERE id=1;UPDATE film_person_authority SET mode='d1',generation=2 WHERE id=1;";
+async function catalogue(){
+ const w=world(),F=n=>'film:tmdb:'+n;
+ w.exec([
+  film(F(1),'1')+meta(F(1),URL1),                                                                             // shown
+  film(F(2),'2')+part(F(2),'check_anchors'),                                                                 // no metadata row, anchors owed
+  film(F(3),'3')+meta(F(3),null)+part(F(3),null)+coreRow(F(3),'due'),                                        // core owed
+  film(F(4),'4')+part(F(4),null)+coreRow(F(4),'deferred_repair'),                                            // core owed after failures
+  film(F(5),'5'),                                                                                            // not registered for enrichment yet
+  film(F(6),'6')+meta(F(6),null)+part(F(6),null)+core(F(6),await tmdbDigest('6'),['poster']),                // the source has none
+  film(F(7),'7')+meta(F(7),null)+part(F(7),null)+core(F(7),await tmdbDigest('7'),[]),                        // finished, absence not proved
+  film(F(8),'8')+meta(F(8),'http://image.test/a.jpg')+part(F(8),null)+coreRow(F(8),'complete'),              // stored, not displayable
+  film(F(9),'9')+part(F(9),null,'identity_disagreement'),                                                    // identity disagreement
+  film(F(10),'10')+part(F(10),null)+coreRow(F(10),'needs_attention'),                                        // waits for a person
+  film(F(11),'11')+meta(F(11),null)+part(F(11),null)+coreRow(F(11),'complete')+coreRow(F(11),'due','wikidata'), // Wikidata never brings a poster
+  film(F(12),'12')+`INSERT INTO film_redirect (from_id,to_film_id,at) VALUES ('${F(12)}','${F(1)}','${T}');`, // a redirect source is not a Film of the catalogue
+ ].join(''));
+ return w;
+}
+{
+ const w=await catalogue(),before=fs.readFileSync(w.file),seen=[];
+ const {coverage,gaps}=await readPosterCoverage(d1Standin(w.file,{onQuery:sql=>seen.push(sql)}));
+ assert.deepEqual([coverage.complete,coverage.problems,coverage.films,coverage.withPoster,coverage.withoutPoster],[true,[],11,1,10]);
+ assert.deepEqual([coverage.awaitingCore,coverage.noPosterAtSource,coverage.unproved],[4,1,5]);
+ assert.deepEqual(coverage.reasons,{awaitingCore:{anchors_due:1,core_due:2,not_registered:1},noPosterAtSource:{typed_absence:1},unproved:{null_unproved:2,value_not_displayable:1,identity_disagreement:1,core_needs_attention:1}});
+ assert.equal(coverage.withPoster+coverage.awaitingCore+coverage.noPosterAtSource+coverage.unproved,coverage.films,'the classes are a partition');
+ assert.deepEqual(coverage.sample.noPosterAtSource,[{filmId:'film:tmdb:6',reason:'typed_absence'}]);
+ assert.deepEqual(gaps.get('film:tmdb:8'),{kind:'unproved',reason:'value_not_displayable'});
+ assert.equal(gaps.has('film:tmdb:1')||gaps.has('film:tmdb:12'),false);
+ for(const sql of seen)assert.match(sql,/^\s*SELECT\b/i);
+ assert.deepEqual(fs.readFileSync(w.file),before,'the coverage read writes nothing');
+}
 {
  const w=world();
- w.exec(film('film:tmdb:15','15')+meta('film:tmdb:15',URL1)+film('film:tmdb:16','16')+meta('film:tmdb:16',null));
- const coverage=await readCanonicalPosterCoverage(w.db,['film:tmdb:15','film:tmdb:16']);
- assert.equal(coverage.counts.present,1);
- assert.equal(coverage.counts.unknown,1);
+ const {coverage}=await readPosterCoverage(w.db);
+ assert.deepEqual([coverage.complete,coverage.films,coverage.withPoster,coverage.awaitingCore],[true,0,0,0],'an empty catalogue that was read is a real zero');
+}
+// Every statement that fails makes every number unknown.
+{
+ const w=await catalogue(),unknown=unknownPosterCoverage('facts_unreadable');
+ assert.deepEqual([unknown.films,unknown.withPoster,unknown.withoutPoster,unknown.awaitingCore,unknown.noPosterAtSource,unknown.unproved],Array(6).fill(null));
+ for(const [name,sql] of Object.entries(POSTER_READ_STATEMENTS)){
+  if(name==='LETTERBOXD_SQL')continue;
+  const broken=d1Standin(w.file,{rewrite:text=>text===sql?'SELECT x FROM missing_table':text});
+  assert.deepEqual(await readPosterCoverage(broken),{coverage:unknown,gaps:null},name);
+ }
+}
+// The marker: closed, absent and moved during the read are refusals with their own code.
+{
+ const w=await catalogue(),env=db=>({DB:db});
+ const code=async e=>{const {coverage,gaps}=await canonicalPosterCoverage(e);assert.equal(coverage.complete,false);assert.equal(coverage.films,null);assert.equal(gaps,null);return coverage.problems;};
+ assert.deepEqual(await code({}),['storage_unavailable'],'no binding');
+ assert.deepEqual(await code(env(w.db)),['storage_unavailable'],'a marker that is not served refuses in the authority reader');
+ w.exec(OPEN);
+ assert.equal((await canonicalPosterCoverage(env(w.db))).coverage.films,11);
+ let moved=false;
+ const moving=d1Standin(w.file,{onQuery:sql=>{if(!moved&&sql.includes('tmdb_retirement_decision')){moved=true;w.exec("UPDATE film_person_authority SET cutover='held',generation=generation+1 WHERE id=1;");}}});
+ assert.deepEqual(await code(env(moving)),['film_person_moved']);
+ assert.deepEqual(await code(env(w.db)),['film_person_not_open'],'held');
+}
+// Letterboxd ids of a programme: displayable or null, an unowned id is not observed, a failed read is not an empty map.
+{
+ const w=world(),lid=(id,value,trusted=1)=>`INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting) VALUES ('${id}','letterboxd','${value}',${trusted},0);`;
+ w.exec(film('film:a')+lid('film:a','aa')+meta('film:a',URL1)+film('film:b')+lid('film:b','bb')+film('film:c')+lid('film:c','cc')+meta('film:c','http://x.test/a.jpg')+film('film:d')+lid('film:d','dd',0));
+ assert.deepEqual([...await readLetterboxdPosters({DB:w.db},['aa','bb','cc','dd','ee'])].sort(),[['aa',{filmId:'film:a',poster:URL1}],['bb',{filmId:'film:b',poster:null}],['cc',{filmId:'film:c',poster:null}]]);
+ assert.equal(await readLetterboxdPosters({DB:d1Standin(w.file,{rewrite:()=>'SELECT x FROM missing_table'})},['aa']),null);
 }
 
 // Display adapter: present only; no cache fallback input exists.

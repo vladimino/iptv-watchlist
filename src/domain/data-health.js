@@ -60,7 +60,7 @@ export const DATA_HEALTH_THRESHOLDS = Object.freeze({
   skewToleranceMs: 5 * 60000,           // timestamps this far in the future are treated as now
   repeatedFailureAttempts: 5,           // this many recorded attempts escalate a waiting retry
   sampleSize: 5,                        // ids kept on an aggregate issue
-  posterBacklogCount: 20,               // verified catalog records without a poster that escalate the summary: two full batches
+  posterBacklogCount: 20,               // canonical Films without a displayable poster and without a proved reason that escalate the summary
 });
 
 const SEVERITY_RANK = Object.fromEntries(DATA_HEALTH_SEVERITIES.map((value, index) => [value, index]));
@@ -482,13 +482,12 @@ function filmIssues(record, context) {
     }));
   }
 
-  if (record.poster === null) {
-    const trusted = externalIds.some(item => item?.scheme === 'tmdb' && item.trusted === true && item.conflicting !== true);
+  if (record.poster === null && record.posterGap !== 'noPosterAtSource') {
     issues.push(issue({
       subsystem: 'poster', category: 'missing_asset', severity: 'info', reason: 'poster_missing',
       subject: {kind: 'film', id}, evidence: base(), observedAt: iso(observed.ms),
-      provenance: provenance('poster.missing', {identity: identity?.status ?? null, trustedTmdb: trusted}),
-      action: blockedByGeneration ? action('wait', 'reread_snapshot', false, 'generation_changed') : trusted ? action('bounded_action', 'poster_hydration', true, 'eligible') : action('investigate', 'manual_review', false, 'identity_unverified'),
+      provenance: provenance('poster.missing', {identity: identity?.status ?? null, gap: record.posterGap ?? null}),
+      action: blockedByGeneration ? action('wait', 'reread_snapshot', false, 'generation_changed') : posterGapAction(record.posterGap),
     }));
   }
   return issues;
@@ -803,36 +802,40 @@ function discoveryIssues(context) {
   })];
 }
 
-// The catalog poster summary: an aggregate over the published catalog, not a per-film read.
+// The next step for a canonical Film without a displayable poster, by the class of the canonical coverage (src/canonical-poster-read.js). There is no
+// poster action of its own: the core metadata of Catalog Enrichment brings the poster. A settled absence (`noPosterAtSource`) is not an issue at all.
+function posterGapAction(gap) {
+  if (gap === 'awaitingCore') return action('wait', 'metadata_refresh', false, 'already_queued');
+  if (gap === 'unproved') return action('investigate', 'manual_review', false, 'manual_review_required');
+  return action('investigate', 'supply_evidence', null, 'evidence_incomplete');
+}
+
+// The catalog poster summary: the canonical coverage of every Film, not a per-film read and not bound to a programme generation. A Film whose sources
+// have no poster is settled and is not an issue. Unproved Films escalate by count; Films that wait for enrichment are that pipeline's work and do not.
 function posterSummaryIssues(context) {
-  const {clock, thresholds, published, snapshot} = context;
+  const {clock, thresholds, snapshot} = context;
   const posters = snapshot.posters;
   if (!isObject(posters)) return [];
   const observed = clock.at(posters.observedAt);
-  const generationChanged = projectionGenerationDiffers(posters.programmeRunId, published);
-  const missing = Number.isInteger(posters.missingPoster) ? posters.missingPoster : null;
-  const verified = Number.isInteger(posters.verifiedMissing) ? posters.verifiedMissing : null;
-  if (missing === null) {
+  const count = name => Number.isInteger(posters[name]) ? posters[name] : null;
+  const awaiting = count('awaitingCore'), unproved = count('unproved'), settled = count('noPosterAtSource');
+  const missing = Object.entries({awaitingCore: awaiting, noPosterAtSource: settled, unproved}).filter(([, value]) => value === null).map(([name]) => name);
+  if (missing.length) {
     return [issue({
       subsystem: 'poster', category: 'incomplete', severity: 'info', reason: 'progress_unknown',
-      subject: {kind: 'catalog', id: 'published'}, evidence: evidenceOf('partial', 'posters', {missing: ['missingPoster'], anomalies: generationChanged ? ['projection_generation_differs'] : []}),
-      observedAt: iso(observed.ms), provenance: {source: 'posters', programmeRunId: posters.programmeRunId ?? null, rule: 'posters.summary'},
-      affected: {count: 0, sample: []}, action: action('investigate', 'supply_evidence', null, 'evidence_incomplete'),
+      subject: {kind: 'catalog', id: 'published'}, evidence: evidenceOf('partial', 'posters', {missing}),
+      observedAt: iso(observed.ms), provenance: {source: 'posters', rule: 'posters.summary'},
+      affected: {count: 0, sample: []}, action: posterGapAction(null),
     })];
   }
-  if (missing === 0) return [];
-  // The count of restorable records escalates, never the time since the last run: a quiet catalog is not a problem.
-  const backlog = verified !== null && verified >= thresholds.posterBacklogCount;
+  if (awaiting + unproved === 0) return [];
   return [issue({
-    subsystem: 'poster', category: 'missing_asset', severity: backlog ? 'warning' : 'info', reason: 'posters_missing',
+    subsystem: 'poster', category: 'missing_asset', severity: unproved >= thresholds.posterBacklogCount ? 'warning' : 'info', reason: 'posters_missing',
     threshold: {code: 'posterBacklogCount', value: thresholds.posterBacklogCount, unit: 'records'},
-    subject: {kind: 'catalog', id: 'published'}, evidence: filmEvidence(posters, observed, 'posters', {anomalies: generationChanged ? ['projection_generation_differs'] : []}),
-    observedAt: iso(observed.ms), provenance: {source: 'posters', programmeRunId: posters.programmeRunId ?? null, rule: 'posters.summary', verifiedMissing: verified, unverifiedMissing: Number.isInteger(posters.unverifiedMissing) ? posters.unverifiedMissing : null},
-    affected: {count: missing, sample: sample(Array.isArray(posters.sample) ? posters.sample : [], thresholds)},
-    action: generationChanged ? action('wait', 'reread_snapshot', false, 'generation_changed')
-      : verified === null ? action('investigate', 'supply_evidence', null, 'evidence_incomplete')
-      : verified > 0 ? action('bounded_action', 'poster_hydration', true, 'eligible')
-      : action('investigate', 'manual_review', false, 'identity_unverified'),
+    subject: {kind: 'catalog', id: 'published'}, evidence: filmEvidence(posters, observed, 'posters', {}),
+    observedAt: iso(observed.ms), provenance: {source: 'posters', rule: 'posters.summary', awaitingCore: awaiting, noPosterAtSource: settled, unproved},
+    affected: {count: awaiting + unproved, sample: sample(Array.isArray(posters.sample) ? posters.sample : [], thresholds)},
+    action: posterGapAction(awaiting && unproved < thresholds.posterBacklogCount ? 'awaitingCore' : 'unproved'),
   })];
 }
 
