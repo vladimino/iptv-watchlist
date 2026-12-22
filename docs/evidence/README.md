@@ -6,6 +6,7 @@ This is the canonical GitHub folder index; `index.md` is a compatibility link. *
 
 | Area | Reports and decisions |
 | --- | --- |
+| [AIR-1001: Person catalog query feasibility (offline)](film-person/air-1001-person-catalog-query-feasibility-2026-12-22.md) | 22 Dec 2026, offline: local D1 over the real table definitions with synthetic data, no production call. Catalog filters and sorts are computable without persisted counters; the costliest measured first page is about 488k rows read. Not live latency |
 | [AIR-982 S5: Admin Person UI (offline, rendered QA)](air-982-s5-admin-person-ui-2026-12-22.md) | 22 Dec 2026, L0: canonical Person search/browse group and Person card with typed states, back-filmography, read only; desktop and mobile rendered QA. No production read or write |
 | [AIR-982 S4: Admin Person search, detail and filmography (offline)](air-982-s4-admin-person-search-2026-12-21.md) | 21 Dec 2026, L0 on the real migration chain with an in-test index. Typed unavailable/ambiguous/stale states, role-neutral one result per human, bounded workload, GET zero writes. No production read or write |
 | [AIR-989: Worker bundle built once per run](ci/air-989-bundle-once-2026-12-21.md) | 21 Dec 2026, offline: `tests/worker-bundle.mjs` builds `build.mjs` once into a verified run root (AIR-987 location rules) and 43 test files and three loader libraries reuse it read-only; contract test proves byte equality with a fresh build. CPU saving about 12 s of 979 s summed shard time (about 1.2%), low end of the audit estimate. |
