@@ -131,7 +131,7 @@ if(ONLY!=='mutant'){
  assert.equal(map.zzlid1.title,'Один');
  // Parity with the former mirror: D1 returns every record the mirror of the same facts holds, field for field.
  const former=titlesJson();assert.ok(Object.keys(former).length>=6);
- for(const [id,record] of Object.entries(former))assert.deepEqual(JSON.parse(JSON.stringify(map[id])),record,id+': D1 equals the former titles.json record');
+ for(const [id,record] of Object.entries(former))assert.deepEqual(JSON.parse(JSON.stringify(map[id]??null)),record,id+': D1 equals the former titles.json record');
  assert.equal(map['tmdb_4102'].title,'Два','a tmdb-spelled Film resolves');
  assert.equal(map.zznum5.title,'Пять');
  assert.equal(typeof map.zznum5.tmdbId,'number','a numeric document tmdbId stays numeric');
