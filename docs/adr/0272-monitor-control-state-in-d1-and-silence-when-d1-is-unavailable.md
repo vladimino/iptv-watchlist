@@ -46,7 +46,7 @@ Unknown, stale and incomplete stay derived verdicts of `MonitorPolicy`: an unrea
 
 Two tables, defined by a later schema-only migration (no number reserved; exact DDL belongs to that card):
 
-- `monitor_control`: one row. Contract version, `imported_at`, lease token and expiry, the status projection, the clocks and flags above, delivery hold and last failure, test stamp, cancelled counter, queue sequence, `heartbeat_at`.
+- `monitor_control`: one row, inserted by the schema migration itself with `imported_at` and `import_source` empty. Contract version, the two import fields, lease token and expiry, the status projection, the clocks and flags above, delivery hold and last failure, test stamp, cancelled counter, queue sequence, `heartbeat_at`.
 - `monitor_incident`: primary key is the issue key. Phase `open` or `recovering`; the current alert accounting (`first_seen_at`, `seen`, `send_count`, `last_sent_at`, `send_day`, `sends_today`, severity, critical, stream, typed metrics and their time); and at most one pending message (stable id, kind, the fields `MonitorMessage` renders, queue position).
 
 Typed metrics, the Producer clock and the status projection may be small JSON values with a validated shape and size bound. The R2 document is not copied into D1.
@@ -54,6 +54,8 @@ Typed metrics, the Producer clock and the status projection may be small JSON va
 One row per key is enough because at most one message per key is ever pending: a newer alert, reminder or escalation replaces it in place and keeps its id; a recovery replaces it (the replaced reminder is counted as cancelled); a recurrence before the recovery is delivered turns the row back into a fresh `open` incident and drops the recovery, as today.
 
 A row is deleted when its recovery is delivered, when its issue clears before any delivery (counted in `cancelled_undelivered`), or when its key is retired by a change of authority. An undelivered message is kept until delivered. Nothing else is retained.
+
+**Seeded once, never by the runtime.** The row exists from the schema apply (N1), before any runtime reads it, so a missing row is always a lost row. Restoring it is a separately approved repair, never automatic; while the R2 document is still read (until retirement), the repair also sets `import_source` to the document's import mark, and accepts an empty start if the incidents are lost too.
 
 **Invalid state fails closed.** A missing control row, an unknown contract version or a row that does not validate means: write nothing, send nothing, send no dead-man ping, log one fixed code. A row is never treated as absent or overwritten.
 
@@ -82,6 +84,7 @@ sequenceDiagram
 ```
 
 - The lease lasts longer than the slowest tick (10 minutes against at most five 10-second sends plus reads) and shorter than the cron period. Every write carries its token, so an expired holder changes nothing. It is one column, not a scheduler.
+- A delivery hold only moves forward: settlement and `test` write the later of the stored and the new `hold_until`, and neither clears a hold that has not expired. A tick therefore cannot erase a 429 hold that a concurrent test set.
 - Delivery stays at-least-once. A crash or failed settlement after the transport accepted a message repeats it on a later tick with the same id. Alert accounting still moves only on successful delivery.
 - `POST /api/monitor/test` changes only the test stamp and the delivery hold, each by a conditional update. It takes no lease and cannot make a tick repeat a message. It refuses when D1 is unavailable or the import has not happened.
 - Alert policy, thresholds, the 6-hour reminder, the daily cap of 8 per issue, the per-tick budget of 5, the stop after 2 failures, the 429 hold, transports and message text are unchanged. There is no automatic recovery.
@@ -92,7 +95,7 @@ sequenceDiagram
 
 If only a domain's D1 read fails while the Monitor's state works, today's behaviour stays: that stream raises `<stream>_unreadable` and the ping is sent.
 
-The external service is therefore the only signal for a D1 outage. Its behaviour is **unverified**: production reports `deadman: true`, which only says a URL is set. Proving that it alerts on a missed ping is a prerequisite of cutover. Its period and grace decide how fast the owner learns, and whether one missed hourly tick alerts. A broken Telegram or webhook channel with a healthy D1 remains invisible to it, as today.
+The external service is therefore the only signal for a D1 outage. The owner observed that it works: the check «IPTV Watchlist - Monitor Heartbeat», period 1 hour, reported DOWN on 16 December 2026 after the `MONITOR` flag was turned off (owner's Telegram screenshot, shown on 2026-12-22). Its grace value is unknown. With a short grace, one tick that withholds the ping (one transient D1 error) raises DOWN; that is accepted noise or a grace setting for the owner, not a code change. A broken Telegram or webhook channel with a healthy D1 remains invisible to it, as today.
 
 ### 5. Reads and cost
 
@@ -102,16 +105,27 @@ Per tick: one control row, at most one row per issue key (a few tens, bounded by
 
 ### 6. Cutover, old writers and rollback
 
-The cutover is the deployment of the D1 runtime, so it needs the applied schema, the verified dead-man service and the owner's explicit GO. There is no dual write and no fallback to R2.
+The cutover is the deployment of the D1 runtime, so it needs the applied schema and the owner's explicit GO. There is no dual write and no fallback to R2.
 
-While `imported_at` is empty, a tick under the lease does the import before anything else:
+The import leaves an **import mark** in R2: an empty version 1 document that keeps the two poster markers and names the source it replaced (`import_source`: that object's ETag, or `absent`). Until retirement, every tick reads the object first, under the lease, and the object alone decides:
 
-1. Read `monitor/state.json` with its ETag. A missing object imports as empty. A corrupt or unknown-version object, or two messages for one key, **stops the tick**: nothing is sent or pinged, so the dead-man service reports it.
-2. In one batch, write the incidents, messages (same ids and order), clocks, flag, hold, counters and test stamp. `needs_owner` is normalized as in ADR 0206. A queued alert with no open incident is counted as cancelled.
-3. Replace the R2 object, conditionally on that ETag, with an empty version 1 document that keeps only the two poster markers. If the object changed, repeat from step 1.
-4. Set `imported_at`. No message is sent before this step.
+| R2 object | Action |
+| --- | --- |
+| Valid document without the mark (first cutover, or written since by an older Worker) | Import it |
+| The mark, equal to the stored `import_source` | Never import. Set `imported_at` if a crash left it empty |
+| The mark, but `import_source` is empty or different | Fail closed |
+| No object | First cutover: import as empty. Already imported: keep D1 |
+| Corrupt, unknown version, or two messages for one key | Fail closed: nothing written, sent or pinged |
 
-The empty document excludes the old writer's stale state: an old tick still in flight loses its compare-and-swap, and a rolled-back Worker cannot resend old messages or recoveries. Rollback is **not** state-preserving: an older Worker starts with no incidents, re-alerts what is still wrong after its normal confirmation, sends no recovery for what cleared meanwhile and cannot see messages pending in D1. Setting `MONITOR=off` stops the tick and the ping, so the dead-man service will report it. The cutover card keeps one operator copy of the object until retirement.
+An import is:
+
+1. In one batch, **replace** all incidents, messages (same ids and order), clocks, flag, hold, counters and test stamp with the document's, store `import_source` and clear `imported_at`. `needs_owner` is normalized as in ADR 0206. A queued alert with no open incident is counted as cancelled.
+2. Write the mark, conditionally on that ETag (or on absence). If refused, the older writer moved: read again and repeat.
+3. Set `imported_at`. No message is sent before this.
+
+A crash after step 1 repeats it from the unchanged document; a crash after step 2 finds the mark and only finishes. The mark is never imported, so it cannot wipe incidents, and nothing has been sent from D1 before `imported_at`, so repeating cannot resurrect a delivered message.
+
+The mark also excludes the old writer's stale state: an old tick still in flight loses its compare-and-swap, and a rolled-back Worker cannot resend old messages or recoveries. Rollback is **not** state-preserving: an older Worker starts with no incidents, re-alerts what is still wrong after its normal confirmation, sends no recovery for what cleared meanwhile and cannot see messages pending in D1. **Roll-forward re-imports:** the older Worker's tick writes a document without the mark, so the first D1 tick replaces the stale D1 state with it, keeping that Worker's own delivery accounting, and sends nothing from the old rows. Until that tick, status and footer show the old D1 rows. Setting `MONITOR=off` stops the tick and the ping, so the dead-man service reports it. The cutover card keeps one operator copy of the pre-cutover object until retirement.
 
 Deploy overlap can repeat at most a message the old tick sent but could not settle.
 
@@ -140,39 +154,37 @@ Without the two markers, an absent weekly checkpoint reads `lost` while the Moni
 
 ```mermaid
 flowchart TD
-    N1["N1: prove the dead-man service alerts on a missed ping"]
-    N2["N2: schema-only migration, numbered by the owner"]
-    N3["N3: apply to production, owner GO"]
-    N4["N4: D1 runtime, import, status and footer readers, owner GO to merge"]
-    N5["N5: natural production verification"]
-    N6["N6: remove import and R2 code, delete the object and copy, owner GO"]
-    N2 --> N3 --> N4 --> N5 --> N6
-    N1 --> N4
+    N1["N1: schema-only migration, numbered by the owner"]
+    N2["N2: apply to production, owner GO"]
+    N3["N3: D1 runtime, import, status and footer readers, owner GO to merge"]
+    N4["N4: natural production verification"]
+    N5["N5: remove import and R2 code, delete the object and copy, owner GO"]
+    N1 --> N2 --> N3 --> N4 --> N5
 ```
 
-N2 and N3 follow the [global schema delivery gate](../process/agent-workflow.md#global-d1-schema-delivery-from-migration-0068), including its real predecessor in the chain. N4 is one change: a state store split between R2 and D1 would be a dual authority. AIR-951 is not a prerequisite; whichever lands second rebases and keeps the other's issue keys.
+N1 and N2 follow the [global schema delivery gate](../process/agent-workflow.md#global-d1-schema-delivery-from-migration-0068), including its real predecessor in the chain. N3 is one change: a state store split between R2 and D1 would be a dual authority. AIR-951 is not a prerequisite; whichever lands second rebases and keeps the other's issue keys.
 
 ## Acceptance matrix
 
 | # | Scenario | Required result | Proof |
 | --- | --- | --- | --- |
 | A1 | Lease, read, commit or settle fails (each in turn) | No ping; no send unless the commit had succeeded | Offline fault injection |
-| A2 | External service stops receiving pings | The owner receives its alert; period and grace recorded | N1, owner-approved, dated evidence |
+| A2 | Roll forward after a rollback that opened, delivered and cleared incidents | D1 replaced by the older Worker's document; no send from stale rows, no duplicate alert | Offline with the old runtime as fixture |
 | A3 | Missing control row, unknown version, invalid row | No write, send or ping; rows unchanged | Offline |
 | A4 | Two concurrent ticks; expired holder writes late | One sends; the late writes change nothing | Offline on D1 stand-in |
-| A5 | `test` between claim and settle; two concurrent tests | No repeated incident message; one test sent | Offline |
+| A5 | `test` between claim and settle, including a 429 answer; two concurrent tests | No repeated incident message; the hold survives settlement; one test sent | Offline |
 | A6 | Crash after send, before settle | Same id resent; accounting once | Offline |
 | A7 | Same fact and clock sequence on old and new runtime | Same messages, ids, times, cooldowns and caps | Differential replay with the old runtime as fixture |
 | A8 | Recovery delivered; cleared before delivery; recurrence; retired key | Rows deleted or reopened as in decision 2 | Offline |
-| A9 | Import of open, pending, held, `needs_owner` and empty documents; crash after each step | Nothing re-alerted or lost; no send before `imported_at` | Offline |
+| A9 | Import of open, pending, held, `needs_owner` and empty documents; crash after each step | Nothing re-alerted or lost; the mark is never imported; no send before `imported_at` | Offline |
 | A10 | Import of corrupt or unknown-version document | Stops, object unchanged, no ping | Offline |
 | A11 | Old tick in flight and a rolled-back runtime | Old write refused or starts empty; no stale resend | Offline |
 | A12 | Status and footer: normal, before import, D1 down | Specified fields; no write; D1 down is never healthy | Offline, footer visual QA |
 | A13 | EPG publication time from run record, D1, neither | As decision 1 | Offline |
 | A14 | Poster checkpoint absent, Monitor on and off | `lost`, `unknown` | Offline |
 | A15 | Query plans and statement counts per tick and footer read | Primary key or bounded reads, no scan of a domain table | Offline |
-| A16 | Natural ticks after cutover | Open issues and outbox match the pre-cutover read; fresh heartbeat; ping received | N5, read-only |
-| A17 | After N6 | No code reads or writes `monitor/state.json`; object deleted | Search and owner-approved operation |
+| A16 | Natural ticks after cutover | Open issues and outbox match the pre-cutover read; fresh heartbeat; ping received | N4, read-only |
+| A17 | After N5 | No code reads or writes `monitor/state.json`; object deleted | Search and owner-approved operation |
 
 ## Alternatives considered
 
@@ -186,7 +198,7 @@ N2 and N3 follow the [global schema delivery gate](../process/agent-workflow.md#
 - D1 outages and invalid state become silent on the alert channel; detection depends on a third-party service.
 - The tables are small and the policy stays pure; concurrent repeats close.
 - Status loses per-stream facts; a diagnosis reads the owning domain's status.
-- One new migration, and one temporary import path removed in N6.
+- One new migration, and one temporary import path removed in N5.
 
 ## Recovery and migration boundary
 
@@ -196,9 +208,9 @@ This record authorizes no migration, apply, deployment, flag, secret, dead-man t
 
 - **Original decision:** [AIR-869](https://trello.com/c/eyYLuDDN)
 - **Implementation:** none
-- **Dated verification:** not recorded; current behaviour read from `main` at `22f8c8a`
-- **Uncertainty:** the dead-man service's behaviour; the content of the production document; that every published EPG generation has `published_at`; D1 behaviour under partial outage.
+- **Dated verification:** dead-man alert on a missed ping, owner-observed 16 December 2026 (decision 4); current behaviour read from `main` at `22f8c8a`
+- **Uncertainty:** the dead-man service's grace value; the content of the production document; that every published EPG generation has `published_at`; D1 behaviour under partial outage.
 
 ## Follow-ups
 
-Implementation cards for N1 to N6 are registered after acceptance.
+Implementation cards for N1 to N5 are registered after acceptance.
