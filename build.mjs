@@ -556,7 +556,7 @@ writeAtomic('dist/server/index.js',[
  scopedImports('src/canonical-person-store.js','CanonicalPersonStore','const {assertWritable,database,failed,many,one,readWriterGate}=FilmPersonAuthority;\n'+
   'const {fenced}=CanonicalMutations;\n'+
   'const {personSearchIndexPresent,planPersonSearchMaintenance}=PersonSearchIndexWriter;\n'+
-  'const {EVENT_STORED,PERSON_ID,PERSON_STATEMENT_CAP,SOURCES,claimsOfList,creditEffectPlan,creditEffectStatements,flag,isNativeRow,json,nativeKeyOf,normalizeShadowRecords,optional,ordinal,personId,readPersonSchema,recordWriteStatements,text,validKey,PERSON_OBJECTS,resolvePersonId,OBTAINED,PERSON_SCHEMA_VERSION,SCHEMES,claimRevisionSql,claimStatements,claimsOfKeys,creditFilmRevisions,filmRevisionStatements,holderSql,keyParamsOf,keysOfPersonsSql,movingCreditFilmStatements,movingCreditFilms,nativeIdsSql,nativeSql}=PersonKeys;'),
+  'const {EVENT_STORED,PERSON_ID,PERSON_STATEMENT_CAP,SOURCES,claimsOfList,creditEffectPlan,creditEffectStatements,flag,isNativeRow,json,nativeKeyOf,normalizeShadowRecords,optional,ordinal,personId,readPersonSchema,recordWriteStatements,text,validKey,PERSON_OBJECTS,resolvePersonId,OBTAINED,PERSON_SCHEMA_VERSION,SCHEMES,claimRevisionSql,claimStatements,claimsOfKeys,creditFilmRevisions,filmRevisionStatements,holderSql,keyParamsOf,keysOfPersonsSql,movingCreditFilmStatements,movingCreditFilms,nativeIdsSql,nativeSql}=PersonKeys;',{transform:source=>source.replace(/^(export \{[^}]+\}) from '[^']+';/m,'$1;')}),
  scopedImports('src/domain/person-name-link.js','DomainPersonNameLink','const {personFold}=PersonIdentity;'),
  scopedImports('src/canonical-person-name-link.js','CanonicalPersonNameLink','const {database,failed,many,one}=FilmPersonAuthority;\n'+
   'const {readPersonSchema}=PersonKeys;\n'+
