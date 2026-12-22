@@ -14,7 +14,7 @@ const LetterboxdDiary=(()=>{
  const pageUrl=(username,page)=>`https://letterboxd.com/${username}/diary/`+(page>1?`page/${page}/`:'');
  const feedUrl=username=>`https://letterboxd.com/${username}/rss/`;
  // ADR 0275 delivery step 1: one request for the profile feed before the Diary page, to learn how Letterboxd answers
- // the Worker. It stores nothing and never changes the run: one sanitized `upstream_request` receipt per request. It
+ // the Worker. It stores nothing and changes the run only through the cooldown it writes: one sanitized `upstream_request` receipt per request. It
  // goes through the same cooldown coordinator, so a plain challenge on it writes the Diary class row (decision 7).
  async function probeFeed(coordinator,username,stamp){
   let invoked=false,invokedAt=0,httpStatus=null,retryAfter=null,code='transport_error',items=null;
