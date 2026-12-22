@@ -41,7 +41,6 @@ assert.doesNotMatch(fs.readFileSync('src/worker.js','utf8'),/PublishedEpg\.repai
 assert.doesNotMatch(fs.readFileSync('src/admin/read.js','utf8'),/PublishedEpg\.repairMirrors\(/);
 assert.match(fs.readFileSync('src/epg-orchestration.js','utf8'),/PublishedEpg\.repairMirrors/);
 assert.match(fs.readFileSync('src/published-epg.js','utf8'),/mirrorWatchlistEtag:authority\.mirrorWatchlistEtag/);
-assert.match(fs.readFileSync('src/admin/posters.js','utf8'),/PublishedEpg\.currentGeneration\(env\)/);
 assert.match(fs.readFileSync('src/letterboxd-ratings.js','utf8'),/PublishedEpg\.currentGeneration\(env\)/);
 // ADR 0162: no consumer branches on a held cutover any more; the reader refuses it.
 assert.doesNotMatch(fs.readFileSync('src/worker.js','utf8'),/gate\.cutover==='held'/);

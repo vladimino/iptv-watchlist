@@ -168,6 +168,29 @@ export function guardsFromEnv(env){
  ];
 }
 
+// ---- the lid-only settlement (ADR 0217 decisions 5b and 5c) ----
+// Byte-identical to `lidOnlySettlementGuard` and `lidOnlyDocumentFence` (`src/letterboxd-admission-d1.js`), pinned in
+// tests/personal-guards.mjs: the complete ownership of the lid by its Film (alone, with the attempt's own proof and applied
+// receipt, or with the request id as well) and the exact version of the candidate document the attempt read. Only these texts
+// with their own parameter count are accepted, and the document fence only over an archive's candidate document.
+const LID_OWNED="(SELECT COUNT(*) FROM film_external_id WHERE scheme='letterboxd' AND value=?)=1"
+ +" AND EXISTS (SELECT 1 FROM film_external_id WHERE scheme='letterboxd' AND value=? AND film_id=? AND trusted=1 AND conflicting=0)"
+ +' AND EXISTS (SELECT 1 FROM film_lid_admission WHERE lid=? AND film_id=?)'
+ +' AND EXISTS (SELECT 1 FROM film WHERE id=?) AND NOT EXISTS (SELECT 1 FROM film_redirect WHERE from_id=?)';
+const LID_REPLAY=LID_OWNED+' AND EXISTS (SELECT 1 FROM film_lid_admission WHERE lid=? AND proof_digest=?)'
+ +" AND EXISTS (SELECT 1 FROM canonical_write_receipt WHERE operation_key=? AND state='applied' AND content_digest=?";
+const LID_SETTLEMENT_SQL=new Map([[assertSql(LID_OWNED),7],[assertSql(LID_REPLAY+')'),11],[assertSql(LID_REPLAY+' AND request_id=?)'),12]]);
+const CANDIDATE_DOCUMENT_SQL=new Map([
+ [assertSql('(SELECT COUNT(*) FROM ratings_document WHERE key=?)=0'),1],
+ [assertSql('(SELECT COUNT(*) FROM ratings_document WHERE key=?)=? AND (SELECT COUNT(DISTINCT etag) FROM ratings_document WHERE key=?)=1 AND (SELECT MIN(etag) FROM ratings_document WHERE key=?)=?'),5],
+]);
+const CANDIDATE_DOCUMENT_KEY=/^letterboxd\/imports\/[0-9a-f]{64}\/rated-candidates\.json$/;
+function lidOnlyGuardAccepted(sql,params){
+ if(LID_SETTLEMENT_SQL.has(sql))return params.length===LID_SETTLEMENT_SQL.get(sql);
+ if(!CANDIDATE_DOCUMENT_SQL.has(sql)||params.length!==CANDIDATE_DOCUMENT_SQL.get(sql))return false;
+ return CANDIDATE_DOCUMENT_KEY.test(params[0])&&(params.length===1||(params[2]===params[0]&&params[3]===params[0]));
+}
+
 // ---- the slice fence of the legacy writers (ADR 0246 decision 6.2(b)) ----
 // One statement per Personal slice, shipped before the flip and carried by the LEGACY writers (in `src/ratings-d1.js`; this
 // builder is the same predicate for the new builder's fixtures and for any writer that builds its own batch): it passes only
@@ -184,13 +207,13 @@ export function sliceFenceStatement(stage,target='ratings_domain_cas'){
  return ['UPDATE '+target+' SET ok=CASE WHEN NOT EXISTS (SELECT 1 FROM personal_stage WHERE stage=? AND flip_generation IS NOT NULL) THEN 1 ELSE 0 END WHERE id=1',[stage]];
 }
 
-// ADR 0246 decision 6.2(a,d): the document-form guards (the reservation over the Diary-identity document and the executor
-// etag/revision fence over the executor document) predicate over Stage C documents, which stop being authoritative when C
+// ADR 0246 decision 6.2(a,d): the document-form guards (the reservation over the Diary-identity document, the executor
+// etag/revision fence over the executor document and the version fence over a rated-candidates document) predicate over Stage C documents, which stop being authoritative when C
 // flips even though the documents are retained until retirement. A new-writer batch carrying one of those guards therefore
 // also asserts the C slice condition (no flip recorded for C), so the document form fails closed atomically after the flip
 // instead of authorizing a fact from a non-authoritative document; the caller must then use the Stage C rows form (I5b),
 // never the document again. Guards over active independent tables (admission receipts, the Sync mode) are unaffected.
-const DOCUMENT_GUARD_SQL=new Set([RESERVATION_WRAPPER,EXECUTOR_ETAG_SQL,EXECUTOR_REVISION_SQL,EXECUTOR_REVISION_WATCHLIST_SQL]);
+const DOCUMENT_GUARD_SQL=new Set([RESERVATION_WRAPPER,EXECUTOR_ETAG_SQL,EXECUTOR_REVISION_SQL,EXECUTOR_REVISION_WATCHLIST_SQL,...CANDIDATE_DOCUMENT_SQL.keys()]);
 export function documentGuardsCondition(guards){
  const list=guards??[];
  if(!Array.isArray(list)||!list.some(item=>Array.isArray(item)&&DOCUMENT_GUARD_SQL.has(item[0])))return [];
@@ -199,8 +222,8 @@ export function documentGuardsCondition(guards){
 
 // ---- acceptance of built guard statements by the new fact builder ----
 // The exact shapes only, each pinned to its legacy text above: the builder's own `personal_guard` form (internal guards), the
-// reservation and executor wrappers over `ratings_domain_cas`, the admission assertions over `film_person_cas`, the Sync epoch
-// fence and the letterboxd producer fence. Anything else is refused before any statement runs.
+// reservation and executor wrappers over `ratings_domain_cas`, the admission and lid-only settlement assertions over `film_person_cas`, the
+// Sync epoch fence and the letterboxd producer fence. Anything else is refused before any statement runs.
 const PERSONAL_GUARD=/^UPDATE personal_guard SET ok=CASE WHEN [\s\S]+ THEN 1 ELSE 0 END WHERE id=1$/;
 const EXACT_SQL=new Set([EXECUTOR_ETAG_SQL,EXECUTOR_REVISION_SQL,EXECUTOR_REVISION_WATCHLIST_SQL,EPOCH_GUARD_SQL,SCAN_GUARD_SQL,PRODUCER_LETTERBOXD_SQL]);
 export function validateGuardStatements(list){
@@ -209,7 +232,7 @@ export function validateGuardStatements(list){
  return list.map(item=>{
   if(!Array.isArray(item)||typeof item[0]!=='string'||!Array.isArray(item[1])||item[1].length>100)throw refuse('invalid_guard','guard');
   const [sql,params]=item;
-  const ok=sql===RESERVATION_WRAPPER?params.length===6:sql===RESERVATION_ROWS_WRAPPER?params.length===1:EXACT_SQL.has(sql)||ADMISSION_GUARD.test(sql)||PERSONAL_GUARD.test(sql);
+  const ok=sql===RESERVATION_WRAPPER?params.length===6:sql===RESERVATION_ROWS_WRAPPER?params.length===1:EXACT_SQL.has(sql)||ADMISSION_GUARD.test(sql)||PERSONAL_GUARD.test(sql)||lidOnlyGuardAccepted(sql,params);
   if(!ok)throw refuse('invalid_guard','guard_shape');
   return [sql,[...params]];
  });
