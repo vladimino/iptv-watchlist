@@ -1,0 +1,16 @@
+/* ADR 0271: the Person screens' frame and the shared card and portrait. Page layout lives in person-catalog.css and person-page.css. */
+html.people-screen .page-heading,html.people-screen .demo-note,html.people-screen .search-panel,html.people-screen .results,html.people-screen .filter-toggle,html.people-screen .filters,
+html.person-screen .page-heading,html.person-screen .demo-note,html.person-screen .search-panel,html.person-screen .results,html.person-screen .filter-toggle,html.person-screen .filters{display:none!important}
+html.people-screen .workspace,html.person-screen .workspace{display:block}
+.person-screen-root{min-width:0}
+.person-screen-root h1:focus{outline:none}
+.person-portrait{position:relative;display:block;flex:none;width:100%;aspect-ratio:2/3;overflow:hidden;border-radius:8px;background:var(--raised)}
+.person-portrait-empty{position:absolute;inset:0;display:grid;place-items:center;text-align:center;padding:6px;color:var(--muted);font-size:13px}
+.person-portrait img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+.person-card{display:flex;flex-direction:column;gap:8px;width:100%;min-width:0;height:100%;color:var(--text);text-decoration:none}
+a.person-card:hover .person-card-name{color:var(--lime)}
+a.person-card:focus-visible{outline:2px solid var(--lime);outline-offset:4px}
+.person-card-body{display:flex;flex-direction:column;gap:2px;min-width:0;overflow-wrap:anywhere}
+.person-card-name{font-weight:650;line-height:1.3}
+.person-card-original,.person-card-roles,.person-card-counts,.person-attribution{font-size:12px;color:var(--muted)}
+.person-attribution{margin:4px 0 0;overflow-wrap:anywhere}
