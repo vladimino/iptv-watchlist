@@ -228,7 +228,7 @@ if (on(10)) {
 
 // ---- 11. the holder is fenced INSIDE the name batch (a split or merge between the check and the write) ----
 if (on(11)) {
-  for (const mover of ['split', 'merge', 'bump', 'rename']) {
+  for (const mover of ['split', 'merge', 'bump', 'rename', 'membership']) {
     for (const action of ['prefer', 'add_alias']) {
       const file = await ownerWorld({index: true});
       const plain = writeEnv(file);
@@ -239,6 +239,7 @@ if (on(11)) {
         if (moved) return; moved = true;
         if (mover === 'split') await Members.splitPerson(plain, {splitId: 'race-split', personId: TA, expectedRevision: rev(file, TA), separate: [LA], basis: 'split', at: T});
         else if (mover === 'merge') exec(file, `UPDATE person_record SET person_id='${Y}' WHERE record_id='${LA}'; UPDATE canonical_revision SET revision=revision+1 WHERE kind='person' AND id='${TA}';`); // what a merge does to the carrier's membership and the holder revision, without touching the carrier record revision
+        else if (mover === 'membership') exec(file, `UPDATE person_record SET person_id='${Y}' WHERE record_id='${LA}';`); // ONLY the carrier's membership moves: the holder revision stays equal, so the EXISTS person_record clause of the in-batch fence is the sole guard
         else if (mover === 'bump') exec(file, `UPDATE canonical_revision SET revision=revision+1 WHERE kind='person' AND id='${TA}';`); // only the holder revision moves (a merge into this Person): the carrier record and its revision are untouched
         else { const other = withRev(file, {...ALIAS, value: 'Гонка'}); await M.confirmOwnerCommand(plain, {input: other, digest: (await M.previewOwnerCommand(plain, other)).digest, now: () => T}); }
       }})};
@@ -250,6 +251,36 @@ if (on(11)) {
       assert.equal(owner, mover === 'rename' && action === 'prefer' ? 0 : before.split('/')[1] * 1, mover + '/' + action + ': the name did not land');
       assert.equal(rows(file, `SELECT COUNT(*) n FROM person_alias WHERE value='${input.value}'`)[0].n, 0, 'the variant did not land');
     }
+  }
+  // the carrier's membership moves AFTER the confirmation's own holder check but BEFORE the state writer plans its shadow (no revision moves: no real writer does this, it is the defense in depth of the `EXISTS person_record` clause of the holder fence).
+  // The shadow then plans the NEW holder and asserts that one, so the clause is the only guard that still binds the batch to the holder the owner saw.
+  for (const action of ['prefer', 'add_alias']) {
+    const file = await ownerWorld({index: true});
+    const plain = writeEnv(file);
+    const input = withRev(file, action === 'prefer' ? PREFER : ALIAS);
+    const preview = await M.previewOwnerCommand(plain, input);
+    let moved = false;
+    const env = {DB: d1Standin(file, {onQuery: async text => {
+      if (!moved && /^SELECT dimension,status/.test(text) && /dimension='localization'/.test(text)) { moved = true; exec(file, `UPDATE person_record SET person_id='${Y}' WHERE record_id='${LA}';`); }
+    }})};
+    const result = await code(M.confirmOwnerCommand(env, {input, digest: preview.digest, now: () => T}));
+    assert.equal(moved, true, 'the membership moved before the plan');
+    assert.equal(result, 'person_owner_decision_stale', action + ': a typed stale refusal, the holder fence binds the batch to the holder the owner saw');
+    assert.equal(rows(file, "SELECT COUNT(*) n FROM person_dimension WHERE authority='owner'")[0].n, 0, action + ': no owner name landed');
+    assert.equal(rows(file, `SELECT COUNT(*) n FROM person_alias WHERE value='${input.value}'`)[0].n, 0, action + ': no variant landed');
+  }
+  // an AUTHORITY fence (the Film-Person marker was held and its generation moved inside the batch window) is not a stale decision: it surfaces as its own typed code, never as person_owner_decision_stale
+  {
+    const file = await ownerWorld({index: true});
+    const plain = writeEnv(file);
+    const input = withRev(file, PREFER);
+    const preview = await M.previewOwnerCommand(plain, input);
+    let moved = false;
+    const env = {DB: d1Standin(file, {onBatch: async () => { if (moved) return; moved = true; exec(file, "UPDATE film_person_authority SET cutover='held',generation=generation+1 WHERE id=1;"); }})};
+    const result = await code(M.confirmOwnerCommand(env, {input, digest: preview.digest, now: () => T}));
+    assert.equal(moved, true);
+    assert.equal(result, 'film_person_fence', 'a moved authority generation is reported as the fence, not as a stale decision');
+    assert.equal(rows(file, "SELECT COUNT(*) n FROM person_dimension WHERE authority='owner'")[0].n, 0, 'nothing landed');
   }
   // a concurrent second confirm of the very same command is a recognised replay
   const file = await ownerWorld({index: true});

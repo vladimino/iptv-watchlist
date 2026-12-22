@@ -284,8 +284,8 @@ async function writeName(env, input, id, preview, at) {
   try {
     written = await recordPersonState(env, {id: preview.effects.carrier.recordId, expectedRevision: preview.effects.carrier.revision, at, requestId: id, person, holder: {personId: input.personId, expectedRevision: input.revision}});
   } catch (error) {
-    // The fence of the batch refused: the holder moved or the carrier changed after the check. A concurrent confirm of this very command is a replay; anything else is stale, and nothing was written.
-    if (/revision_conflict|precondition|fence/.test(String(error?.code || ''))) {
+    // The fence of the batch refused on a PRECONDITION or a revision (the holder moved or the carrier changed after the check); an authority fence (`film_person_fence`, `letterboxd_epoch_fence`) is not a stale decision and surfaces as itself. A concurrent confirm of this very command is a replay; anything else is stale, and nothing was written.
+    if (/^film_person_(revision_conflict|precondition)$/.test(String(error?.code || ''))) {
       const stored = await storedNameCommand(env, input, id);
       if (stored && stored.previewDigest === preview.digest) return {state: 'replayed', already: true};
       throw failed('person_owner_decision_stale');
