@@ -42,9 +42,15 @@ const PAGED_DEFER_WRITES=1;
 const PAGED_DEFAULT_WRITE_MS=500;
 const PAGED_CHEAP_DECISIONS=40;
 const PAGED_CHEAP_FILMS=38;
-// AIR-523. The batched replay of the current generation's assigned rows runs FIRST in the chunk and owns this much of its budget, so the ledger count and
-// the TMDB candidates (which stop at 30 s) can no longer starve it, and it can no longer starve them: the rest of the chunk is theirs.
-const PAGED_REPLAY_BUDGET_MS=10000;
+// AIR-523. The batched replay of the current generation's assigned rows runs FIRST in the chunk and owns this share of its budget (the availability binder shares the slice), so the ledger count and
+// the TMDB candidates can no longer starve it, and it can no longer starve them: the rest of the chunk is theirs.
+// AIR-1005: a share, not a constant. It was 10 s of a 40 s chunk; AIR-682 gave the Workflow chunk 300 s and the 10 s stayed, so on a slow D1 no page fitted and every chunk read the same page and threw it away.
+// The same quarter is 10 s for the synchronous 40 s caller and 75 s for the Workflow.
+const PAGED_REPLAY_SHARE=0.25;
+// The work bound beside the time bound: at most this many pages of the replay, and of the binder, per chunk. On a fast D1 the 75 s slice alone would run a whole lap (95 pages, about 22 700 prepared statements) in
+// one chunk, past the 6 000 at which a Workflow instance rolls over (it is checked only between chunks, ADR 0094) and past the 1 000 D1 queries of one invocation. Twelve pages are about 2 900 statements and 190
+// queries, and twelve chunks of twelve pages cover 144 pages, half as many again as the lap of Dec 2026.
+const PAGED_REPLAY_PAGES=12;
 // A completed lap of the replay rests this long for the same run. The verified observations that remain unassigned after a lap are the ones that cannot be
 // assigned now (evidence drift, a Film with no record, a slot held by another Film); scanning them in every chunk took the time the TMDB candidates need.
 // A new decision is assigned when it is written; the next lap picks up an observation that became assignable later.
@@ -1048,10 +1054,13 @@ async function resolvePagedDiscoveryChunk(env,report,limit,lease,checkpoint,sour
  // AIR-523: restore the assigned rows of the published generation before the ledger walk. Only verified observations that still have a free slot are read,
  // a page at a time with set reads and fenced insert batches; the guarded per-slot statement of ADR 0142 decision 4 is unchanged. Time-boxed; the cursor wraps.
  const replayStarted=Date.now();
+ // AIR-1005: the pace of the replay and of the binder. Both stop at the slice or at the page cap; the first page of each answers only to the chunk's persist deadline, so a chunk that reaches it moves the cursor
+ // however slow a round trip is. The lease is renewed between pages and between write batches.
+ const lapSliceMs=Math.round(chunkBudgetMs*PAGED_REPLAY_SHARE);
+ const lapPace={maxPages:PAGED_REPLAY_PAGES,shouldStop:()=>Date.now()+cappedWriteMs()>=t0+lapSliceMs,firstPageStop:()=>Date.now()+cappedWriteMs()>=persistLimit(),beforePage:heartbeat,beforeBatch:heartbeat,timedCommit:timedWrite};
  let replayRun={observations:0,pages:0,complete:true,after:replayAfter,outcomes:{assigned:0,present:0,evidence_drift:0,film_absent:0,guard_skipped:0},refused:false};
  if(source.programmeRunId&&!replayResting){
-  const replayStop=()=>Date.now()+Math.min(writeCostMs||PAGED_DEFAULT_WRITE_MS,3000)>=t0+PAGED_REPLAY_BUDGET_MS;
-  const result=await inPhase('replay_assignment',()=>guarded(()=>DiscoveryAuthority.replayUnassignedSlots(env,{programmeRunId:source.programmeRunId,after:replayAfter,shouldStop:replayStop,beforePage:heartbeat,timedCommit:timedWrite},{lease})));
+  const result=await inPhase('replay_assignment',()=>guarded(()=>DiscoveryAuthority.replayUnassignedSlots(env,{programmeRunId:source.programmeRunId,after:replayAfter,...lapPace},{lease})));
   if(result)replayRun=result;else{replayRun={...replayRun,complete:false,refused:true};}
  }else if(replayResting)replayRun={...replayRun,skipped:true};
  // AIR-976 (ADR 0267 decision 2): the first actual replay lap of the pinned run ends the Finds carry-over. The durable write-once mark is written here, under the lease and the fences of this chunk,
@@ -1066,10 +1075,15 @@ async function resolvePagedDiscoveryChunk(env,report,limit,lease,checkpoint,sour
  const bindResting=!bindAfter&&!!bindLapAt&&Date.now()-Date.parse(bindLapAt)<PAGED_REPLAY_RELAP_MS;
  let bindRun=null;
  if(source.programmeRunId&&!bindResting&&env?.AVAILABILITY_SOURCE_REFS==='on'&&typeof DiscoveryAuthority.bindUnattachedRows==='function'){
-  const bindStop=()=>Date.now()+Math.min(writeCostMs||PAGED_DEFAULT_WRITE_MS,3000)>=t0+PAGED_REPLAY_BUDGET_MS;
-  const out=await inPhase('availability_binding',()=>guarded(()=>DiscoveryAuthority.bindUnattachedRows(env,{programmeRunId:source.programmeRunId,after:bindAfter,shouldStop:bindStop,beforePage:heartbeat,timedCommit:timedWrite},{lease})));
+  const out=await inPhase('availability_binding',()=>guarded(()=>DiscoveryAuthority.bindUnattachedRows(env,{programmeRunId:source.programmeRunId,after:bindAfter,...lapPace},{lease})));
   if(out&&!out.inert)bindRun=out;
  }
+ // AIR-1005: a lap of the pinned run that has not reached its end is unfinished work of this series, as an unfinished legacy lap is (`legacyPending`). Only the lap counts: a finished or resting lap, an inert binder
+ // and the rows the resolver cannot attach leave nothing pending. `advanced` is what this chunk did for the lap: wrote rows, moved the cursor or ended the lap.
+ const lapOf=(run,from,wrote)=>({state:run.skipped?'resting':run.stale?'stale':run.refused?'refused':run.complete?'complete':'unfinished',pages:run.pages,discarded:run.discarded||0,stop:run.stopReason||null,advanced:!run.skipped&&!run.stale&&!run.refused&&(run.complete===true||wrote>0||(run.after||'')!==from)});
+ const laps=source.programmeRunId?{sliceMs:lapSliceMs,replay:lapOf(replayRun,replayAfter,replayRun.outcomes.assigned),...(bindRun?{binder:lapOf(bindRun,bindAfter,bindRun.written)}:{})}:null;
+ const openLaps=laps?[laps.replay,laps.binder].filter(lap=>lap&&(lap.state==='unfinished'||lap.state==='refused')):[];
+ const lapPending=openLaps.length>0,lapAdvanced=openLaps.some(lap=>lap.advanced);
  const nextBindLapAt=bindRun&&bindRun.complete===true&&!bindRun.stale?new Date().toISOString():bindLapAt;
  // The binder's cursor and lap clock live with the run: a chunk that skips the binder (the lap rests) or whose guarded call was refused carries the stored values forward unchanged (they reset on a new run by `sameRun`, and are
  // absent while the setting is off), so the next chunk neither starts a lap early nor loses its place.
@@ -1507,7 +1521,8 @@ async function resolvePagedDiscoveryChunk(env,report,limit,lease,checkpoint,sour
  timings.writeMaxMs=writeCostMs;
  const settled=checked+screenedOut+knownAliases;
  const remaining=Number.isInteger(selected.remaining)?Math.max(0,selected.remaining-settled-deferred):null;
- if(!error&&!retryAt&&remaining===0&&waitingRetry>0)retryAt=waitingWake;
+ // AIR-1005: candidates an earlier chunk deferred to their own retry time do not pace a lap that is moving: the series continues inside its chunk budget and takes the wake once the lap ends. A lap that did not move waits as before.
+ if(!error&&!retryAt&&remaining===0&&waitingRetry>0&&!(lapPending&&lapAdvanced))retryAt=waitingWake;
  // Cursor losslessness: advance only through a key-ordered prefix that this chunk handled (cheap skip, TMDB
  // checked, or a stored budget defer). Unprocessed pending keys stay at or after the cursor; a wrap revisits them.
  const handled=new Set();
@@ -1521,7 +1536,7 @@ async function resolvePagedDiscoveryChunk(env,report,limit,lease,checkpoint,sour
  }
  if(!selected.items.length&&remaining===0)nextAfter=selected.after||'';
  const nextTouchAfter=selected.touches.length?selected.touchAfter||touchAfter:touchAfter;
- const summary={schemaVersion:2,assignment,revalidation,stage:error||cheapRemaining>0||replayRun.complete===false||(bindRun&&bindRun.complete===false&&!bindRun.stale)||remaining==null||remaining>0||waitingRetry>0||(legacy.pending&&!error)||receiptResume?'partial':'complete',startedAt,finishedAt:new Date().toISOString(),checked:checked+screenedOut+knownAliases,screenedOut,reused:knownAliases,touched:touchedWritten,added,remaining,cheapRemaining,deferred,waitingRetry,error,retryAt,at:new Date().toISOString(),programmeRunId:source.programmeRunId,hopId,paged:true,maxPage,itemCount:source.itemCount,tmdbCalls,selectAfter:nextAfter,touchAfter:nextTouchAfter,receiptAfter:receiptResume,replayAfter:replayRun.after||'',replayLapAt:nextReplayLapAt,...(bindState?{bindAfter:bindState.after,bindLapAt:bindState.lapAt,...(bindRun?{binding:{pages:bindRun.pages,tuples:bindRun.tuples,attached:bindRun.attached,unattached:bindRun.unattached,oversize:bindRun.oversize,written:bindRun.written,complete:bindRun.complete===true}}:{})}:{}),legacyAfter:nextLegacyAfter,legacyLapAt:nextLegacyLapAt,legacyRevalidation:legacy,legacyPending:!!(legacy.pending&&!error),replayStats,timings};
+ const summary={schemaVersion:2,assignment,revalidation,stage:error||cheapRemaining>0||lapPending||remaining==null||remaining>0||waitingRetry>0||(legacy.pending&&!error)||receiptResume?'partial':'complete',startedAt,finishedAt:new Date().toISOString(),checked:checked+screenedOut+knownAliases,screenedOut,reused:knownAliases,touched:touchedWritten,added,remaining,cheapRemaining,deferred,waitingRetry,error,retryAt,at:new Date().toISOString(),programmeRunId:source.programmeRunId,hopId,paged:true,maxPage,itemCount:source.itemCount,tmdbCalls,selectAfter:nextAfter,touchAfter:nextTouchAfter,receiptAfter:receiptResume,replayAfter:replayRun.after||'',replayLapAt:nextReplayLapAt,...(bindState?{bindAfter:bindState.after,bindLapAt:bindState.lapAt,...(bindRun?{binding:{pages:bindRun.pages,tuples:bindRun.tuples,attached:bindRun.attached,unattached:bindRun.unattached,oversize:bindRun.oversize,written:bindRun.written,complete:bindRun.complete===true}}:{})}:{}),legacyAfter:nextLegacyAfter,legacyLapAt:nextLegacyLapAt,legacyRevalidation:legacy,legacyPending:!!(legacy.pending&&!error),...(laps?{laps,lapPending}:{}),replayStats,timings};
  try{await fence();}catch(e){throw lost(e,'final');}
  // `preCommitMs` is what the stored status carries: the time up to its own write. The status write, the continuation
  // checkpoint and the total through that checkpoint are measured after the writes and reach only the returned
@@ -2002,7 +2017,7 @@ function continuationAfterChunk(result,budget,hopId,at,programmeRunId){
  const budgetReceipt=result.error==='wall_budget'&&result.receiptAfter&&typeof result.receiptAfter==='object';
  if(!budgetReceipt&&(result.stage==='backoff'||result.retryAt&&!result.checked))return {stage:'paused',reason:'backoff',at,hopId,remainingChunks:budget,nextCatchUpAt:result.retryAt||nextCatchUpAt(),retryAt:result.retryAt||null,programmeRunId:result.programmeRunId??programmeRunId??null,...(result.fenceCollisions?{fenceCollisions:result.fenceCollisions,fenceFailedAt:diagnosticFailedAt({failedAt:result.failedAt}),fenceCause:diagnosticCode(FENCE_CAUSES,result.fenceCause),fenceBasis:diagnosticCode(FENCE_BASES,result.fenceBasis)}:{}),...(result.availabilityCollisions?{availabilityCollisions:result.availabilityCollisions,availabilityFailedAt:diagnosticFailedAt({failedAt:result.failedAt}),availabilityCause:diagnosticCode(FENCE_CAUSES,result.availabilityCause),availabilityBasis:diagnosticCode(FENCE_BASES,result.availabilityBasis)}:{})};
  if(!budgetReceipt&&result.retryAt)return {stage:'paused',reason:'backoff',at,hopId,remainingChunks:Math.max(0,budget-1),nextCatchUpAt:result.retryAt,retryAt:result.retryAt,programmeRunId:result.programmeRunId??null};
- if(result.remaining===0&&!(result.cheapRemaining>0)&&!(result.deferred>0)&&!(result.waitingRetry>0)&&!result.legacyPending&&!result.error&&result.receiptAfter==null)return {stage:'complete',reason:null,at,hopId,remainingChunks:0,nextCatchUpAt:null,retryAt:null,programmeRunId:result.programmeRunId??null};
+ if(result.remaining===0&&!(result.cheapRemaining>0)&&!(result.deferred>0)&&!(result.waitingRetry>0)&&!result.legacyPending&&!result.lapPending&&!result.error&&result.receiptAfter==null)return {stage:'complete',reason:null,at,hopId,remainingChunks:0,nextCatchUpAt:null,retryAt:null,programmeRunId:result.programmeRunId??null};
  if(budget<=1)return {stage:'paused',reason:'chunk_budget',at,hopId,remainingChunks:0,nextCatchUpAt:nextCatchUpAt(),retryAt:null,programmeRunId:result.programmeRunId??null};
  return {stage:'paused',reason:null,at,hopId,remainingChunks:budget-1,nextCatchUpAt:null,retryAt:null,programmeRunId:result.programmeRunId??null};
 }

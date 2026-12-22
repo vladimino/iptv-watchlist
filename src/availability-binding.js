@@ -15,12 +15,13 @@
 import {resolveFilmIdentityBatch,createStatementBudget,captureGuardPayload,captureGuardSql} from './film-aggregate-resolver.js';
 import {database,many,one} from './film-person-authority.js';
 
-// A provisional tuning default, not a product constraint and not a gate: the identity statements one attachment pass may spend. The resolver costs a fixed gate (3 statements) plus one statement per round
-// per capture group; a pass that exhausts the budget leaves the remaining references NULL (typed `budget_exceeded`), the publish or assignment is never blocked or weakened, and the binder attaches the rest
-// from the next pass. Chosen to keep one pass well inside one Worker invocation's subrequest allowance next to the work it rides on; raise it only with a measured need.
-export const ATTACH_STATEMENT_BUDGET=150;
-// Typed ids per resolver call: the resolver's own Film cap (IDENTITY_MAX_FILMS), so a call is usually one capture group. The resolver splits a larger group itself.
-export const ATTACH_INPUTS_PER_CALL=16;
+// A tuning default, not a product constraint and not a gate: the identity statements ONE attachment pass may spend (a safety ceiling against a runaway pass, not a pace). A pass that exhausts it leaves the
+// remaining references NULL (typed `budget_exceeded`); the publish or assignment is never blocked or weakened, and the binder attaches the rest from its next page.
+// AIR-1005. It was 150 while a publish needed more: every publish left 40 to 50 % of its tuples to the binder. Measured on the migrated schema with three claims per Film: 290 tuples (575 ids, the volume of
+// Dec 2026) take 177 statements, 600 tuples 322, 1 200 tuples 642. 800 is therefore more than four times today's need and still covers four times the volume. What a pass costs D1 is its round trips, not
+// this number: the statements of a wave travel together, at most IDENTITY_SNAPSHOT_BATCH (50) per batch, so 290 tuples are 8 D1 queries and a fully spent budget is about 20, against the 1 000 queries one
+// Worker invocation may send and next to the work the pass rides on. It runs before the publish commit batch, so it takes nothing from that batch.
+export const ATTACH_STATEMENT_BUDGET=800;
 // The bytes of one plan: a plan rides in ONE bound value of ONE statement, and D1 limits a statement (src/published-epg.js MAX_STATEMENT_BYTES, 90 000). The SQL text of the plan statements is about
 // 9 000 bytes, so a plan stops well short of the limit; a larger set is several statements, never a truncated plan.
 export const ATTACH_PLAN_BYTES=60000;
@@ -54,11 +55,10 @@ export async function resolveAttachments(env,tuples,{budget=createStatementBudge
  }
  const typed=[...wanted.keys()];
  try{
-  for(let at=0;at<typed.length;at+=ATTACH_INPUTS_PER_CALL){
-   const slice=typed.slice(at,at+ATTACH_INPUTS_PER_CALL);
-   const {results}=await resolveFilmIdentityBatch(env,slice,{budget,pairVeto:true});
-   slice.forEach((id,index)=>wanted.set(id,results[index]??null));
-  }
+  // One call for every distinct id: the resolver halves a group that passes its caps and sends the statements of one wave together, so the round trips grow with the depth of the split, not with the number of ids.
+  // The other side of sharing them: a failed batch leaves every id it carried `unavailable` (NULL, for the binder), where it used to be the ids of one slice.
+  const {results}=await resolveFilmIdentityBatch(env,typed,{budget,pairVeto:true});
+  typed.forEach((id,index)=>wanted.set(id,results[index]??null));
  }catch{
   for(const id of typed)if(wanted.get(id)===null)wanted.set(id,{verdict:'unavailable',reason:'canonical_read_unavailable'});
  }
