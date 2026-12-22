@@ -846,6 +846,14 @@ export const FILES={
   "suite": "core",
   "note": "AIR-982. Numbered 0092 derived Person search index: staged carrier equality, refusals (wrong predecessor, partial schema, repeat, missing trigger), populated v91 preserved, closed marker row, drop recovery, no downgrade. Assignment is not an apply GO."
  },
+ "d1-migration-window-v92.mjs": {
+  "suite": "core",
+  "note": "AIR-1007. The shared operator window v92 to v93 for numbered 0093 (nullable Stage C row fields, assigned, not applied; 0092 must already be applied): pins and reference, status, one atomic apply that preserves rows, refusals before any write, a field filled after landing read back, lost-response classification."
+ },
+ "migration-0093-personal-stage-c-fields.mjs": {
+  "suite": "core",
+  "note": "AIR-1007. Numbered 0093 Stage C row fields: staged carrier equality, refusals (wrong predecessor, partial schema, repeat, missing trigger or table), populated v92 preserved, no backfill, CHECKs, no downgrade. Assignment is not an apply GO."
+ },
  "events-d1-http-env.mjs": {
   "suite": "core",
   "note": "AIR-948 CI-3: retain. world() is about 31 ms per call on a cached migration; the limited D1 stand-in calls now use the persistent SQLite helper through an explicit limit tuple (36 s to 10 s). Every assertion is unchanged."
