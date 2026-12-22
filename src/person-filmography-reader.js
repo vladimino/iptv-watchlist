@@ -1,5 +1,5 @@
 // AIR-997. A presentation read of the public Person page, kept out of src/canonical-person-reader.js on purpose: the year lives in `film_metadata`, which is not part of the Film projection the canonical
-// Person proof pins (FILM_PROJECTION, scripts/canonical-person-v1-parity.mjs). Identity, gate, cursor codec and membership digest are the canonical reader's own.
+// Person proof pins (FILM_PROJECTION). Identity, gate, cursor codec and membership digest are the canonical reader's own.
 import {database,failed,readBatch} from './film-person-authority.js';
 import {locatePerson,readPersonGate} from './canonical-person-reader.js';
 import {decodeCursor,encodeCursor,membershipDigest,pageLimit,ROLES} from './domain/canonical-person-read-model.js';
