@@ -151,7 +151,7 @@ async function adminOwnerDecision(env,personId,command){
 const ADMIN_OWNER_EDITOR_STATUS={
  person_owner_input_invalid:400,person_preview_digest_invalid:400,person_native_key_fixed:409,person_owner_decision_stale:409,person_preview_digest_mismatch:409,person_owner_already_effective:409,person_owner_decision_state:409,
  person_owner_no_record:409,person_owner_carrier_missing:409,person_authority_legacy:409,person_owner_unit_bound:409,undo_not_exact:409,person_decision_consumed:409,person_merge_id_reused:409,person_merge_unproven:409,person_split_unproven:409,canonical_person_schema:503,film_person_bounded:409,film_person_precondition:409,
- film_person_held:503,film_person_unavailable:503,person_owner_authority_unavailable:503,person_owner_writes_held:503,
+ film_person_fence:409,film_person_held:503,film_person_unavailable:503,person_owner_authority_unavailable:503,person_owner_writes_held:503,
 };
 async function adminOwnerEditor(env,personId,command){
  try{if(!await PersonEnrichmentLane.scopeOn(env))return json({error:'scope_off',reason:'scope_off'},409);}

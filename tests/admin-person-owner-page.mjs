@@ -174,6 +174,7 @@ for (const code of Object.keys(api.ADMIN_OWNER_REFUSAL_TEXT)) {
   assert.match(html, /role="alert"/);
 }
 assert.match(ownerFailureHtml('something_new'), /Отказ: something_new/);
+assert.match(api.adminPersonOwnerEditor(detail.person, {phase: 'refused', error: {code: 'film_person_fence'}}), /Состояние изменилось во время записи\. Ничего не записано/, 'an authority fence has its own text');
 assert.match(api.adminPersonOwnerEditor(detail.person, {phase: 'refused', error: {code: 'person_owner_unit_bound', bound: {statements: 950, bytes: 1}}}), /950 операторов/);
 for (const state of ['applied', 'replayed', 'noop', 'skipped']) assert.match(api.adminPersonOwnerEditor(detail.person, {phase: 'result', result: {state, commandId: 'oc-1'}}), new RegExp('data-owner-result="' + state + '"'));
 assert.match(api.adminPersonOwnerEditor(detail.person, {phase: 'busy'}), /data-owner-state="busy"[\s\S]*disabled|disabled[\s\S]*data-owner-state="busy"/);

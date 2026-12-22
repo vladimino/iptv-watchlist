@@ -30,7 +30,7 @@ Read, never assume: `canonical_person_authority` (mode must be `canonical`, writ
 * Readback: re-planning the page reports every Person `exact`. Idempotent: a settled page plans nothing.
 * Rollback: truncate the two derived row tables (`DELETE FROM person_search_term; DELETE FROM person_search_sort;`) and re-plan; the marker stays `closed`.
 
-## Step 4: parity pass (**requires separate owner GO** or the same GO as step 2 if it names it; read only)
+## Step 4: parity pass (**requires separate owner GO**; the owner may optionally cover it in the GO of step 2 if that GO names it; read only)
 
 * A full pass over both dimensions from the first key with identical pins, then `aggregatePersonSearchParity` and `evaluatePersonSearchActivationGate`. Required: `personsComplete`, `straysComplete`, `pinsStable`, `missing = stale = extra = unavailable = strays = failures = 0`, schema `present`, authority `canonical`. A single page's zero is not a pass.
 * Rollback: none (read only); repeat step 3 for the Persons that differ and run step 4 again from the start.
@@ -44,7 +44,7 @@ UPDATE person_search_state SET state = 'open' WHERE id = 1 AND state = 'closed';
 ```
 
 * Readback: `SELECT state FROM person_search_state WHERE id = 1` is `open`; the reader answers name queries instead of `person_search_index_unbuilt`; a second parity pass is still clean.
-* Rollback: `UPDATE person_search_state SET state = 'closed' WHERE id = 1;` (the reader returns to the typed `unavailable` at once; no unit changes).
+* Rollback: `UPDATE person_search_state SET state = 'closed' WHERE id = 1;` (name and browse queries return to the typed `person_search_index_unbuilt` at once; id and key lookups and the card keep working without the index; no unit changes).
 
 ## Step 6: enable the owner command gate, the Person Enrichment scope (**requires separate owner GO**)
 
@@ -56,14 +56,14 @@ UPDATE person_search_state SET state = 'open' WHERE id = 1 AND state = 'closed';
 
 ## Step 7: deploy (**requires separate owner GO**)
 
-* The code is merged to `main` but merge is not deploy. The Admin Person read routes (`/api/admin/person-search`, `/api/admin/person-id/...`) have no flag in the code: they exist as soon as the Worker is deployed and answer typed `unavailable` while the index is absent or the marker is `closed`. Deploy therefore opens the read routes; order it after steps 1 to 5 if the owner wants the first visible search to be complete.
+* The code is merged to `main` but merge is not deploy. The Admin Person read routes (`/api/admin/person-search`, `/api/admin/person-id/...`) have no flag in the code: they exist as soon as the Worker is deployed and, while the index is absent or the marker is `closed`, name and browse queries answer the typed `person_search_index_unbuilt`; id and key lookups and the card work without the index. Deploy therefore opens the read routes; order it after steps 1 to 5 if the owner wants the first visible search to be complete.
 * Precondition: green CI on the deployed commit; `build.mjs` output verified by the pipeline.
-* Readback: `GET /api/admin/person-search?q=` ready or typed unavailable as expected; a card by id; zero writes in the GET audit.
+* Readback: `GET /api/admin/person-search?q=` ready, or `person_search_index_unbuilt` as expected before step 5; a card by id; zero writes in the GET audit.
 * Rollback: redeploy the previous version (code only; the schema and rows stay and are harmless).
 
 ## Ordering note
 
-Steps 1 to 5 can precede the deploy (the schema is applied without the code being deployed; writers already in production keep their legacy path until the tables exist), or the deploy can precede them (the routes answer typed `unavailable`). The owner chooses the order per step; each readback above is mandatory before the next GO is requested.
+Steps 1 to 5 can precede the deploy (the schema is applied without the code being deployed; writers already in production keep their legacy path until the tables exist), or the deploy can precede them (name and browse queries answer `person_search_index_unbuilt`). The owner chooses the order per step; each readback above is mandatory before the next GO is requested.
 
 ## Not authorized by this page
 
