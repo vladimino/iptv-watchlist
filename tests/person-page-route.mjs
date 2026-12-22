@@ -43,9 +43,11 @@ const open=(n,status)=>`INSERT INTO personal_source_observation (source_key,kind
 exec(file,`INSERT OR REPLACE INTO personal_stage (stage,state,generation,flip_generation,updated_at) VALUES ('A','open',3,3,'${AT}');`
  +fact(50,'watched',1)+fact(51,'rating',4.5)+fact(52,'watched',0)+fact(52,'rating',3)+fact(53,'watched',0)+open(54,'pending')+fact(55,'watched',1)+open(55,'conflict'));
 exec(file,`INSERT INTO watchlist_film (film_id,updated_at) VALUES (${q(F[50])},'${AT}'),(${q(F[10])},'${AT}');`);
+// The pinned run completed its Discovery replay: without that mark the programme set is incomplete.
+const replayed=`INSERT INTO published_epg_generation (programme_run_id,phase,published_at,payload_sha256,created_at,discovery_replayed_at) VALUES ('run-1','published','${AT}','${'a'.repeat(64)}','${AT}','${AT}');`;
 // Programme: 40 ended two hours ago (archive), 41 starts in three hours (soon), 42 ended long before the window.
 const show=(n,start)=>`INSERT INTO published_epg_show (programme_run_id,film_id,channel_id,start_ms,end_ms,channel,epg_title,basis,match_reason,source_lid,source_tmdb,canonical_film_id) VALUES ('run-1','tmdb_${1000+n}','c1',${start},${start+2*H},'C','T','title_year',NULL,NULL,'${1000+n}',${q(F[n])});`;
-exec(file,"UPDATE published_epg_authority SET mode='d1',cutover='open',programme_run_id='run-1',generation=5;"+show(40,NOW-4*H)+show(41,NOW+3*H)+show(42,NOW-200*H));
+exec(file,"UPDATE published_epg_authority SET mode='d1',cutover='open',programme_run_id='run-1',generation=5;"+replayed+show(40,NOW-4*H)+show(41,NOW+3*H)+show(42,NOW-200*H));
 await merge(file,[TA,TD]);
 const SURVIVOR=rows(file,`SELECT person_id FROM person_record WHERE record_id='${TA}'`)[0].person_id,SOURCE=SURVIVOR===TA?TD:TA;
 canonize(file);
@@ -257,8 +259,10 @@ for(const params of [{},{status:'unmarked'},{watchlist:'1'}]){const answer=await
  assert.deepEqual(column(Facts.JSON_FILM_IDS_SQL.replace('?',q(JSON.stringify([F[1],F[1]])))),[F[1]]);
  const programme=await Facts.readProgrammeSet(env,{nowMs:NOW});
  assert.deepEqual([programme.state,[...programme.filmIds].sort()],['complete',[F[40],F[41]]]);
- const tight=await Facts.readProgrammeSet(env,{nowMs:NOW,requestMax:1});
- assert.deepEqual([tight.state,tight.reason,tight.filmIds.length],['incomplete','window_truncated',1]);
+ const tight=await Facts.readProgrammeSet(env,{nowMs:NOW,rowMax:1});
+ assert.deepEqual([tight.state,tight.reason,tight.filmIds.length],['unavailable','window_truncated',0],'above the row cap there is no set, never a cut one');
+ const early=await Facts.readProgrammeSet({DB:d1Standin(copy('early','UPDATE published_epg_generation SET discovery_replayed_at=NULL;'))},{nowMs:NOW});
+ assert.deepEqual([early.state,early.reason,[...early.filmIds].sort()],['incomplete','replay_not_complete',[F[40],F[41]]]);
  assert.deepEqual([(await Facts.readProgrammeSet(env,{nowMs:NOW,budgetLimit:5})).state,(await Facts.readProgrammeSet({},{nowMs:NOW})).state],['unavailable','unavailable']);
  assert.equal((await Facts.readProgrammeMarks(env,Array.from({length:51},(_,n)=>id(n)),{nowMs:NOW})).state,'unavailable');
 }
