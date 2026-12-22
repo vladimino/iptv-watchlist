@@ -20,7 +20,7 @@ function world(){
   get state(){return stack[at].state;},
   pushState(state,_,url){stack[at].scroll=window.scrollY;stack.splice(at+1);stack.push({href:new URL(url,window.location.href).href,state,scroll:0});at++;window.location.href=stack[at].href;log.push('push');},
   replaceState(state,_,url){stack[at]={...stack[at],href:new URL(url,window.location.href).href,state};window.location.href=stack[at].href;},
-  back(){stack[at].scroll=window.scrollY;at--;window.location.href=stack[at].href;run('onHistoryNavigation()');window.scrollY=stack[at].scroll;}}};
+  back(){stack[at].scroll=window.scrollY;at--;window.location.href=stack[at].href;run('onHistoryNavigation()');w.applied=window.scrollY;window.scrollY=stack[at].scroll;}}};
  const screen=kind=>({show(root,context){log.push(kind+':show:'+context.navigation+':'+context.personId);},hide(){log.push(kind+':hide');}});
  const context=vm.createContext({Date,Intl,Set,Map,WeakMap,URL,URLSearchParams,AbortController,JSON,setTimeout,clearTimeout,window,document,PersonCatalog:screen('people'),PersonPage:screen('person'),
   fetch:async url=>{fetches.push(String(url));const answer=answers.get(String(url));if(!answer)return {ok:false,status:500,json:async()=>({}),headers:{get:()=>null}};const body=await answer();return {ok:true,status:200,json:async()=>body,headers:{get:()=>null}};}});
@@ -139,7 +139,9 @@ for(const [name,setup] of Object.entries(overlays)){
  w.click('[data-people-retry]',{});
  const seen=[],node=w.query('#film-screen-credits');let html=node.innerHTML;
  Object.defineProperty(node,'innerHTML',{get:()=>html,set(value){html=value;seen.push(/data-people-state="(\w+)"/.exec(value)?.[1]??'none');}});
+ w.document.activeElement={id:'film-people-title'}; // the heading that this write replaces
  release(answer(fixture('film-credits-canonical')));await settle();
+ assert.equal(w.document.activeElement,w.query('#film-people-title'),'the new heading takes the focus of the old one');
  assert.deepEqual(seen,['ready'],'the answer replaces the message with no empty step');
  w.run('renderFilmShell()');assert.equal(seen.length,1,'an unchanged block is not written again');
 }
@@ -181,8 +183,18 @@ for(const [name,[path,enter]] of Object.entries(starts)){
  assert.equal(w.log.at(-1),'person:show:push:person:actor/1');
  w.window.history.back();await settle();
  assert.equal(w.path(),path);assert.equal(w.window.scrollY,640,name+': Back returns to the place that was left');
+ if(name==='film')assert.equal(w.applied,640,'the film page itself asks for the saved place, not for the top');
  assert.equal(w.run('filmScreen'),name==='film'?'tmdb_7':null);assert.equal(w.run('eventsScreen'),name==='events');
  assert.equal(w.run('personScreen&&personScreen.kind'),name==='people'||name==='person'?name:null);
+}
+{ // Film to the events and back
+ const w=await page(fixture('film-credits-canonical'));
+ w.window.scrollY=640;
+ w.run('openEventsScreen()');
+ assert.equal(w.path(),'/events');assert.deepEqual([w.run('filmScreen'),w.run('eventsScreen')],[null,true]);assert.equal(w.query('#film-screen').hidden,true);
+ w.window.history.back();await settle();
+ assert.equal(w.run('filmScreen'),'tmdb_7');assert.equal(w.run('eventsScreen'),false);
+ assert.equal(w.window.scrollY,640,'the entry was left before the Film screen closed');assert.equal(w.applied,640,'and the film page asks for the saved place');
 }
 { // the events opened over a Person close it
  const w=world();
