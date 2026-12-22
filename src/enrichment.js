@@ -2751,11 +2751,25 @@ function integrationHealth({posters,producer,person,sync,ratings,enabled,report,
 // turned the whole route into the Worker's generic 502.
 const FOOTER_SOURCE_TIMEOUT_MS=10000;
 const FOOTER_NOTE_CLASS=/^(timeout|unavailable|held|unsupported|film_person_unavailable|film_person_generation_moved|failed)$/;
-function footerSourceNote(source,kind,started,stage){
+// AIR-993. Why a source failed, as fixed vocabulary only: without it a failed source cannot be told apart from an overloaded D1 or an exhausted
+// per-invocation limit. No text of a message reaches the log (a JSON parse error quotes the stored record): only a class and the first code-like token.
+const FOOTER_CAUSES=[['json',/JSON|Unexpected (token|end|non-whitespace)/],['invocation_limit',/too many (api requests|subrequests|queries)/i],['d1_overloaded',/overloaded|too many requests|queued for too long/i],['memory',/exceeded.*memory|memory limit/i],['timeout',/timed? ?out|timeout|exceeded.*(time|limit)/i],['connection',/network connection lost|connection (lost|reset|closed)/i],['sql',/no such (table|column)|syntax error|SQLITE_|too many SQL variables|statement too long|too big/i]];
+function footerFailureCause(error){
+ try{
+  const texts=[],codes=[];
+  for(let at=error,depth=0;at&&depth++<4;at=at.cause){
+   texts.push(at?.name==='SyntaxError'?'JSON':String(at?.message??at));
+   if(typeof at?.code==='string'&&/^[a-z][a-z0-9_]{0,40}$/.test(at.code))codes.push(at.code);
+  }
+  const text=texts.join(' < ');
+  return {cause:FOOTER_CAUSES.find(([,pattern])=>pattern.test(text))?.[0]??'other',...(codes.length?{code:codes[0]}:{})};
+ }catch{return {cause:'other'};}
+}
+function footerSourceNote(source,kind,started,stage,error){
  const name=/^[a-z_]{1,40}$/.test(String(source))?source:'source';
  const failure=FOOTER_NOTE_CLASS.test(kind)?kind:'failed';
  const place=/^(opening|closing|storage|guard)$/.test(stage)?stage:'guard';
- try{console.log(JSON.stringify({event:'footer_source_degraded',source:name,class:failure,stage:place,elapsedMs:Math.max(0,Date.now()-(started||Date.now()))}));}catch{/* a log line is never part of the answer */}
+ try{console.log(JSON.stringify({event:'footer_source_degraded',source:name,class:failure,stage:place,elapsedMs:Math.max(0,Date.now()-(started||Date.now())),...(error?footerFailureCause(error):{})}));}catch{/* a log line is never part of the answer */}
 }
 function footerGuard(env,degraded){
  const limit=Number(env?.FOOTER_SOURCE_TIMEOUT_MS)>0?Number(env.FOOTER_SOURCE_TIMEOUT_MS):FOOTER_SOURCE_TIMEOUT_MS;
@@ -2772,7 +2786,7 @@ function footerGuard(env,degraded){
    })]);
   }catch(error){
    const kind=error?.code==='footer_source_timeout'||error?.message==='footer_source_timeout'?'timeout':(typeof error?.code==='string'&&/^[a-z][a-z0-9_]{0,40}$/.test(error.code)?error.code:'failed');
-   footerSourceNote(name,kind,started,'guard');
+   footerSourceNote(name,kind,started,'guard',error);
    // A transient Film/Person storage fault is one source, the same class the programme answers from a saved copy. It must not blank the rest of the footer, and it must not be read from the frozen R2 mirrors. A structural refusal still fails the route closed.
    if(error?.temporary===true&&['film_person_unavailable','canonical_read_unavailable'].includes(error?.code)){if(!degraded.includes(name))degraded.push(name);return null;}
    if(['film_person_held','film_person_unavailable','film_person_generation_moved','canonical_read_unavailable','canonical_read_not_authoritative'].includes(error?.code))throw error;
