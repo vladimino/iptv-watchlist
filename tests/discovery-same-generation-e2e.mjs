@@ -1,3 +1,4 @@
+import {scratchDir} from './scratch-dir.mjs';
 // AIR-952 / ADR 0261 end to end: a same-generation foreign UNFINISHED cheap_pass status no longer vetoes interrupted recovery, and every durable refusal is
 // written only against its evaluated witness. Real Workflow code and the real advanceDiscovery over the real D1 authority (sqlite stand-in). Nothing here calls Cloudflare, TMDB or production.
 import assert from 'node:assert/strict';
@@ -18,7 +19,7 @@ import {migratedCopyOf} from './schema-template.mjs';
 
 const verified=extra=>({status:'verified',filmId:'member-1',tmdbId:'101',identitySource:'tmdb_detail',anchor:[90],evidenceKey:'film r|2001|90|c:1',...extra});
 
-const root=fs.mkdtempSync(path.join(os.tmpdir(),'iptv-revalidation-'));
+const root=scratchDir('iptv-revalidation-');
 // The FULL migration chain, in order, as production applies it (not a prefix).
 const chain=fs.readdirSync('migrations').filter(name=>/^\d{4}_.*\.sql$/.test(name)).sort().map(name=>name.replace(/\.sql$/,''));
 let databases=0;
