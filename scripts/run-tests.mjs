@@ -324,8 +324,8 @@ export function planTests({directory='tests',fixtureDependent=FIXTURE_DEPENDENT,
   const cohort=ordered.filter(file=>!serialOnly.has(file)&&(MUTATION.test(file)||weight(file)>=heavyMinWeight)).sort((a,b)=>pressureOf(b)-pressureOf(a)||(a<b?-1:1));
   for(const file of cohort)dealPressure(file);
   // Dealing by pressure alone can leave the shards with cohort counts two or more apart (22 Dec 2026: one added mutation file, 23 against 21 over two shards, and no weight evens it).
-  // Then, and only then, the lightest cohort file of the fullest shard moves to the emptiest one.
-  for(;;){
+  // Then, and only then, the lowest-pressure cohort file of the fullest shard moves to the emptiest one. The core plan is left as dealt: nothing requires it.
+  for(;!core;){
    const count=load.map((_,i)=>cohort.filter(file=>owner.get(file)===i).length);
    const from=count.indexOf(Math.max(...count)),to=count.indexOf(Math.min(...count));
    if(count[from]-count[to]<=1)break;
