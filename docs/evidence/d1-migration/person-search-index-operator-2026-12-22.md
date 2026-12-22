@@ -10,9 +10,9 @@ Date: 2026-12-22 (UTC). Level: L0, scratch SQLite. No production read or write, 
 
 | Command | Result |
 | --- | --- |
-| `node tests/person-search-index-operator.mjs` | passes: typed refusals on absent and partial schema; dry run writes nothing and returns no name or id; refusals write nothing; pins moved between read and batch roll it back; a concurrent writer is caught by the S2 input fence; partial failure and resume; repeat plans nothing; readback; over-reference and unplannable units; `dry_run` to `apply` to `parity` to `open_marker` to reader name answers; marker refused for dirty, partial, expired, moved or unknown passes |
-| `node tests/person-search-index-operator-mutation.mjs` | 29 mutants of the operator guards, all killed |
-| `node scripts/run-tests.mjs --suite core --continue-on-failure` | all 1089 files run; one failure, the R2 write-site inventory, which then passed with the checkpoint classified in it |
+| `node tests/person-search-index-operator.mjs` | passes: typed refusals on absent and partial schema; dry run writes nothing and returns no name or id; refusals write nothing; pins moved between read and batch roll it back; a concurrent writer is caught by the S2 input fence; partial failure and resume; repeat plans nothing; readback; over-reference and unplannable units; `dry_run` to `apply` to `parity` to `open_marker` to reader name answers; marker refused for dirty, partial, expired or unknown passes, moved hard pins and broken structure |
+| `node tests/person-search-index-operator-mutation.mjs` | 49 mutants of the operator guards, all killed |
+| `node scripts/run-tests.mjs --suite core --continue-on-failure` | all 1098 files pass |
 | `node build.mjs && node --check dist/server/index.js` | pass; a one-off run of the built bundle took one Person through `apply`, `parity` and `open_marker` |
 
 ## Revision after independent review (same day)
