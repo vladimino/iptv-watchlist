@@ -7,7 +7,7 @@
 // the next run of the same Film decides again from stored facts. There is no queue, flag, state table or migration, and nothing here runs on a GET.
 import {database,failed,many,one} from './film-person-authority.js';
 import {readPersonSchema} from './canonical-person-key.js';
-import {writeRecordEvidence} from './canonical-person-store.js';
+import {writeRecordEvidence} from './canonical-person-evidence-writer.js';
 import {mergePersons} from './canonical-person-membership.js';
 import {evidenceDigest} from './domain/canonical-person-membership.js';
 import {matchCreditNames} from './domain/person-name-link.js';
@@ -95,7 +95,8 @@ async function apply(env,{filmId,tmdbId,at},pair,plan,revisions){
 
 // THE PER-FILM ENTRY POINT (C1 credits step, and the later backfill over existing Films: it depends on no tick, lease or plan). `letterboxd` and `tmdb` are the complete credit lists of the two sources for this Film
 // ([{role,key,name,nameOnly?}] and [{role,key,name,originalName}]); `tmdbId` is the movie the TMDB list answers for, and must be the Film's trusted TMDB movie. The Letterboxd credits must already be stored.
-// `limit` bounds how many pairs are WRITTEN by this call (D1 bounds the queries of one invocation); the rest are returned as `deferred` and are decided again by the next run.
+// `limit` bounds how many pairs are WRITTEN by this call (D1 bounds the queries of one invocation; a failing pair does not use it up, and at most four times `limit` are attempted), and `canWrite` (optional, async) is asked before
+// every pair; the rest are returned as `deferred` and are decided again by the next run. A merge the stored evidence refuses (`person_merge_unproven`) is a conflict, not a failure: a retry cannot change it.
 // Returns {state: 'done'|'inactive'|'unanchored'|'unavailable', linked, claimed, already, skipped, conflicts, ambiguous, failed, deferred}; it throws only for an invalid call.
 export async function linkFilmCreditNames(env,input){
  const filmId=input?.filmId,tmdbId=String(input?.tmdbId??''),at=input?.at,limit=input?.limit??null;
@@ -113,17 +114,21 @@ export async function linkFilmCreditNames(env,input){
   if(Number((await one(db,'SELECT CASE WHEN '+anchor.sql+' THEN 1 ELSE 0 END AS ok',anchor.params))?.ok)!==1)return {...out,state:'unanchored'};
   facts=await readFacts(db,filmId,matched.pairs);
  }catch(error){return {...out,state:'unavailable',failed:[{code:codeOf(error)}]};}
- let writes=0;
+ let writes=0,attempts=0;
  for(const pair of matched.pairs){
   const ref={slug:pair.slug,tmdbId:pair.tmdbId};
   const plan=judge(pair,facts);
   if(plan.status!=='linked'&&plan.status!=='claimed'){out[plan.status].push({...ref,...(plan.reason?{reason:plan.reason}:{personId:plan.letterboxd})});continue;}
-  if(limit!==null&&writes>=limit){out.deferred.push(ref);continue;}
-  writes+=1;
+  if((limit!==null&&(writes>=limit||attempts>=limit*4))||(input.canWrite&&!await input.canWrite())){out.deferred.push(ref);continue;}
+  attempts+=1;
   try{
    await apply(env,{filmId,tmdbId,at},pair,plan,facts.revisions);
    out[plan.status].push({...ref,personId:plan.letterboxd});
-  }catch(error){out.failed.push({...ref,code:codeOf(error)});}
+   writes+=1;
+  }catch(error){
+   if(codeOf(error)==='person_merge_unproven')out.conflicts.push({...ref,reason:'merge_unproven'});
+   else out.failed.push({...ref,code:codeOf(error)});
+  }
  }
  return out;
 }

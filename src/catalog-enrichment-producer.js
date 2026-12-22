@@ -290,12 +290,13 @@ export async function processFilm(env,{filmId,leaseId,generation,now,tools,fetch
   }
  }
  report.gapSettled=gapSettled;
- // AIR-1013 (ADR 0274): under Letterboxd credits on a Film with a trusted TMDB id the same step links the two sources' Persons, and needs BOTH complete lists: such a credits row is fetched again, never resumed from D1.
+ // AIR-1013 (ADR 0274): under Letterboxd credits on a Film with a trusted TMDB id the same step links the two sources' Persons, and needs BOTH complete lists. Unwritten credits are still completed from D1 alone;
+ // a row that only waits for the link (`name_link_*`) is fetched again.
  let linking=false;
  if(choice.source==='letterboxd'&&context.anchors.tmdb&&dueRows.some(row=>row.part==='credits'&&row.source==='letterboxd')){const schema=await readPersonSchema(env);linking=schema.verdict==='ready'&&schema.mode==='canonical';}
  // AIR-1013: a plan persisted before the names were kept (two-element items) cannot name a Person, so it is replaced by a fresh fetch and never resumed.
  const namesKept=plan=>plan.rows.every(row=>row.expected.items.every(item=>item.length>2));
- const resumeRows=dueRows.filter(row=>row.part==='credits'&&plans[row.source]&&plans[row.source].rows.includes(row)&&namesKept(plans[row.source])&&!(linking&&row.source==='letterboxd'));
+ const resumeRows=dueRows.filter(row=>row.part==='credits'&&plans[row.source]&&plans[row.source].rows.includes(row)&&namesKept(plans[row.source])&&!(linking&&row.source==='letterboxd'&&plans[row.source].rows.some(item=>String(item.reason).startsWith('name_link'))));
  const otherCreditRow=item=>item.part==='credits'&&choice.source&&item.source!==choice.source&&(['due','deferred_repair'].includes(item.status)||(item.status==='complete_with_gaps'&&item.reason==='credits_other_namespace'));
  const typeOtherCreditSource=async()=>{
   if(!(choice.source&&(!onlyParts||onlyParts.includes('credits'))))return;
@@ -315,6 +316,8 @@ export async function processFilm(env,{filmId,leaseId,generation,now,tools,fetch
  }
  // waiting for a progressing publication: recheck the hold before any upstream request, so the wait repeats no probe
  if(toFetch.length&&(known.writeWaitSince||budget?.holdSuspected)&&budget&&typeof budget.writesHeld==='function'&&await budget.writesHeld())return partial(report,'held');
+ // AIR-1013: the credits rows as this step found them; a successful answer of the source resets their counters, and the link's own must survive that
+ const creditsBefore=new Map([...byKey.values()].filter(row=>row.part==='credits').map(row=>[key(row),row]));
  progress.stage='fetch';
  report.fetched=[...toFetch];
  const lbAnchor=context.anchors.letterboxd,tmdbAnchor=context.anchors.tmdb;
@@ -634,24 +637,25 @@ export async function processFilm(env,{filmId,leaseId,generation,now,tools,fetch
     // AIR-1013: an EXISTING Person without a name the source gives gets it from the same unit; `written` keeps a Person of several chunks to one unit.
     const namesOwed=await aliasGaps(db(env),[...stored.keys()]),written=new Set(),persisted=item=>[item.personId,item.role,item.name??null,item.originalName??null];
     const base=rowOf('credits',choice.source)||{filmId,part:'credits',source:choice.source,slot:0,planEpoch:0,refreshEpoch:0,dueSince:now,cohort:'live'};
+    // AIR-1013: the last chunk row stays due until the link step below has settled it, so a step cut short (budget, hold, a crash) links on its next pass. It keeps its link state and counters through every write of this step.
+    const awaitsLink=chunk=>linking&&chunk===chunks[chunks.length-1];
+    const linkCounters=chunk=>{const row=awaitsLink(chunk)&&creditsBefore.get(key({...base,slot:chunk.slot}));return row&&String(row.reason).startsWith('name_link')&&row.expected?.digest===digestOfSet?{reason:row.reason,failures:row.failures||0,transportStreak:row.transportStreak||0,failureClass:row.failureClass??null,failureSignature:row.failureSignature??null,responseDigest:row.responseDigest??null,pendingSince:row.pendingSince??null}:{};};
     // The WHOLE expected set is published as durable chunk rows BEFORE the first unit, in ONE atomic batch together with the supersession of every old slot of another plan: a crash can never leave a prefix, and an old
     // slot can never be mixed into a new plan or silently omitted (the explicit completeness invariant is `total` slots with one digest, checked on resume).
     if(fresh){
      const stale=chunks.some(chunk=>{const stored=rowOf('credits',choice.source,chunk.slot);return !(stored&&stored.status==='complete'&&stored.expected?.digest===digestOfSet&&stored.expected?.total===chunks.length);});
      if(stale){
       const guard=guardSql(ctx);
-      const rowsOut=chunks.map(chunk=>{const stored=rowOf('credits',choice.source,chunk.slot);return {...base,slot:chunk.slot,status:'due',sourceVersion:creditsVersion??base.sourceVersion??null,expected:{digest:digestOfSet,total:chunks.length,items:chunk.items.map(persisted)},gaps:expected.gaps.length?expected.gaps:null,refreshEpoch:stored?.refreshEpoch??base.refreshEpoch,failures:0,retryAt:null,pendingSince:null};});
+      const rowsOut=chunks.map(chunk=>{const stored=rowOf('credits',choice.source,chunk.slot);return {...base,slot:chunk.slot,status:'due',reason:null,sourceVersion:creditsVersion??base.sourceVersion??null,expected:{digest:digestOfSet,total:chunks.length,items:chunk.items.map(persisted)},gaps:expected.gaps.length?expected.gaps:null,refreshEpoch:stored?.refreshEpoch??base.refreshEpoch,failures:0,retryAt:null,pendingSince:null,...linkCounters(chunk)};});
       await putRowsAtomic(env,ctx,rowsOut,[[`UPDATE catalog_enrichment_state SET status='not_applicable',reason='superseded_plan',expected_json=NULL,updated_at=? WHERE film_id=? AND part='credits' AND source=? AND slot>=? AND ${guard.sql}`,[now,filmId,choice.source,chunks.length,...guard.params]]]);
      }
     }
     let allDone=true,linkRow=null;
-    // AIR-1013: the last chunk row stays due until the link step below has settled it, so a step cut short (budget, hold, a crash) links on its next pass
-    const awaitsLink=chunk=>linking&&!!fresh&&chunk===chunks[chunks.length-1];
     for(const chunk of chunks){
-     const slotRow={...base,slot:chunk.slot,status:'due',sourceVersion:creditsVersion??rowOf('credits',choice.source,chunk.slot)?.sourceVersion??base.sourceVersion??null,expected:{digest:digestOfSet,total:chunks.length,items:chunk.items.map(persisted)},gaps:expected.gaps.length?expected.gaps:null,refreshEpoch:rowOf('credits',choice.source,chunk.slot)?.refreshEpoch??base.refreshEpoch};
+     const slotRow={...base,slot:chunk.slot,status:'due',reason:null,sourceVersion:creditsVersion??rowOf('credits',choice.source,chunk.slot)?.sourceVersion??base.sourceVersion??null,expected:{digest:digestOfSet,total:chunks.length,items:chunk.items.map(persisted)},gaps:expected.gaps.length?expected.gaps:null,refreshEpoch:rowOf('credits',choice.source,chunk.slot)?.refreshEpoch??base.refreshEpoch,...linkCounters(chunk)};
      const missing=Plan.missingForChunk(chunk,{have,people});
      const unnamed=[...new Set(chunk.items.filter(item=>stored.has(item.personId)&&!written.has(item.personId)&&namesOwed(item.personId,sourceNameAliases(item)).length).map(item=>item.personId))];
-     const settledRow=wrote=>{const row={...slotRow,status:'complete',failures:0,retryAt:null,pendingSince:null,...(wrote?{film:{wroteCredits:true}}:{})};if(!awaitsLink(chunk))return row;linkRow=row;return {...row,status:'due'};};
+     const settledRow=wrote=>{const row={...slotRow,status:'complete',failures:0,retryAt:null,pendingSince:null,...(wrote?{film:{wroteCredits:true}}:{})};if(!awaitsLink(chunk))return row;linkRow=row;return {...row,status:'due',reason:allDone?'name_link_pending':null,...linkCounters(chunk)};};
      if(!missing.credits.length&&!unnamed.length){await putRow(env,ctx,settledRow(false));continue;}
      // the chunk row (with the persisted expected set and its epoch) is durable BEFORE its first unit: an interrupted Film resumes from it
      await putRow(env,ctx,slotRow);
@@ -683,25 +687,33 @@ export async function processFilm(env,{filmId,leaseId,generation,now,tools,fetch
     if(expected.gaps.length)report.gaps.push(...expected.gaps.map(item=>item.gap));
     // ---- AIR-1013 (ADR 0274): the Letterboxd and TMDB Persons of this Film, linked once every expected credit is stored ----
     if(linkRow&&report.creditsComplete){
-     {const stop=await mayWrite();if(stop)return partial(report,stop);}
-     let answer=answers.tmdb;
-     if(!answer){
-      try{answer=await sources.fetchTmdb(env,{id:tmdbAnchor.value,coordinator,fetchImpl});}
-      catch(error){logFilmFailure(filmId,filmFailure(error,'fetch'),{source:'tmdb'});answer={status:'transport',reason:'network_error'};}
-      report.fetched.push('tmdb');
+     const before=creditsBefore.get(key(linkRow));
+     const counters=before&&String(before.reason).startsWith('name_link')?{failures:before.failures||0,transportStreak:before.transportStreak||0,pendingSince:before.pendingSince??null}:{failures:0,transportStreak:0};
+     const carried={...linkRow,...counters,status:'due'};
+     // credits completed from D1 alone carry no Letterboxd list: the row is left for the next pass, which fetches
+     if(!fresh){await putRow(env,ctx,{...carried,reason:'name_link_pending'});}
+     else{
+      {const stop=await mayWrite();if(stop)return partial(report,stop);}
+      let answer=answers.tmdb;
+      if(!answer){
+       try{answer=await sources.fetchTmdb(env,{id:tmdbAnchor.value,coordinator,fetchImpl});}
+       catch(error){logFilmFailure(filmId,filmFailure(error,'fetch'),{source:'tmdb'});answer={status:'transport',reason:'network_error'};}
+       report.fetched.push('tmdb');
+      }
+      const result=answer.status==='ok'&&answer.credits?.status==='ok'?await linkFilmCreditNames(env,{filmId,tmdbId:tmdbAnchor.value,letterboxd:fresh,tmdb:answer.credits.items,at:now,limit:NAME_LINK_LIMIT,canWrite:async()=>!await mayWrite()}):null;
+      report.nameLink=nameLinkCounts(result);
+      if(result&&['linked','claimed','ambiguous','conflicts','failed'].some(name=>report.nameLink[name]))console.log(JSON.stringify({event:'c1_name_link',filmId,...report.nameLink}));
+      const retry=async reason=>({...Plan.afterOutcome(carried,{type:'repairable',signature:reason,responseDigest:await sha({source:'tmdb',reason})},now),reason});
+      // pairs left over with progress made are written at once; without progress the failures back off like any repairable outcome (ADR 0219)
+      const progressed=!!result&&result.deferred.length>0&&result.linked.length+result.claimed.length>0;
+      let next=linkRow;
+      if(answer.status==='transport')next={...Plan.afterOutcome(carried,{type:'transport',cooldownUntil:answer.cooldownUntil},now),reason:'name_link_pending'};
+      else if(!result)next=await retry('name_link_no_tmdb_credits');
+      else if(progressed)next={...carried,reason:'name_link_pending'};
+      else if(result.failed.length)next=await retry('name_link_failed');
+      else if(result.deferred.length)next={...carried,reason:'name_link_pending'};
+      await putRow(env,ctx,next);
      }
-     const result=answer.status==='ok'&&answer.credits?.status==='ok'?await linkFilmCreditNames(env,{filmId,tmdbId:tmdbAnchor.value,letterboxd:fresh,tmdb:answer.credits.items,at:now,limit:NAME_LINK_LIMIT}):null;
-     report.nameLink=nameLinkCounts(result);
-     if(result&&['linked','claimed','ambiguous','conflicts','failed'].some(name=>report.nameLink[name]))console.log(JSON.stringify({event:'c1_name_link',filmId,...report.nameLink}));
-     // the failure counters are those of the row as this step read it: the rewrites above reset them
-     const before=rowOf('credits',choice.source,linkRow.slot),carried={...linkRow,status:'due',failures:before?.failures||0,transportStreak:before?.transportStreak||0};
-     const retry=async reason=>Plan.afterOutcome(carried,{type:'repairable',signature:reason,responseDigest:await sha({source:'tmdb',reason})},now);
-     let next=linkRow;
-     if(answer.status==='transport')next={...Plan.afterOutcome(carried,{type:'transport',cooldownUntil:answer.cooldownUntil},now),reason:'name_link_pending'};
-     else if(!result)next={...await retry('name_link_no_tmdb_credits'),reason:'name_link_no_tmdb_credits'};
-     else if(result.failed.length)next={...await retry('name_link_failed'),reason:'name_link_failed'};
-     else if(result.deferred.length)next={...linkRow,status:'due',reason:'name_link_pending'};
-     await putRow(env,ctx,next);
     }
    }
   }

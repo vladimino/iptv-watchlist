@@ -265,4 +265,18 @@ const pairWorld = async () => { const file = world(); await addPerson(file, TA, 
   assert.equal(credits.people.find(item => item.personId === LA)?.name.value, 'Кифер Сазерленд', JSON.stringify(credits));
 }
 
+// ---- a merge the stored evidence refuses is a visible conflict, not a failure to retry ----
+{
+  const file = world();
+  await addPerson(file, TA, 'actor', OTHER);
+  await addPerson(file, LA);
+  await addPerson(file, 'person:actor/namesake', 'actor', OTHER);
+  // a third Person holds a trusted key of the TMDB Person (stored past the claim guard, as drifted data would be): the two listed Persons are not the whole human
+  const triggers = sql(file, "SELECT name,sql FROM sqlite_master WHERE type='trigger' AND tbl_name='person_record_external_id'");
+  exec(file, triggers.map(row => 'DROP TRIGGER ' + row.name + ';').join('') + [TA, 'person:actor/namesake'].map(record => `INSERT INTO person_record_external_id (record_id,person_id,scheme,value,trusted,conflicting,source,obtained,observed_at) VALUES ('${record}','${record}','wikidata','Q1',1,0,'wikidata','external_ids','${AT}');`).join('') + triggers.map(row => row.sql + ';').join(''));
+  const result = await link(file);
+  assert.deepEqual(outcome(result), {conflicts: ['merge_unproven']}, JSON.stringify(result));
+  assert.notEqual(holder(file, TA), holder(file, LA));
+}
+
 console.log('canonical person name link (AIR-1013, ADR 0274): matcher, both admission orders, guards, replay, split not redone, retry');

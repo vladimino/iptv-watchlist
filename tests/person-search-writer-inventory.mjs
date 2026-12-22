@@ -59,7 +59,7 @@ const DYNAMIC_INVENTORY = [
 ];
 // Producers (shared statement builders) and the files that call them. Each caller must import the seam and call its planner in the same file.
 const PRODUCER_CALLERS = {
-  recordWriteStatements: ['src/canonical-person-shadow.js', 'src/canonical-person-store.js'],
+  recordWriteStatements: ['src/canonical-person-evidence-writer.js', 'src/canonical-person-shadow.js'],
   personShadowStatements: ['src/canonical-mutations.js', 'src/canonical-person-shadow.js'],
   creditShadowStatements: ['src/canonical-mutations.js'],
   mergeFilmShadowStatements: ['src/canonical-mutations.js'],

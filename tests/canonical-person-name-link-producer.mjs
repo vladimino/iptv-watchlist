@@ -110,21 +110,77 @@ async function prepared(){const w=await world();canonical(w);await step(w,upstre
  assert.ok(liveRow(w.file).every(row=>row.status==='complete'),JSON.stringify(liveRow(w.file)));
 }
 
-// ---- a step cut before the link leaves the row due; a resumed row fetches both sources again ----
+// ---- a step cut at the link leaves the row due, and the next step fetches both lists ----
+const budgetOf=max=>{const gate={n:0,canStart:()=>++gate.n<=max};return gate;};
 {
+ const lb=lbPage({actors:castOf(['Neo'])}),tm=tmdbOf(['Neo']);
+ // the write boundaries of an uncut step; the last three are the link's: the step itself and one per pair
+ const whole=budgetOf(Infinity);await quiet(async()=>step(await prepared(),upstream({lb,tm}),at(11),{budget:whole}));
  const w=await prepared();
- const lb=lbPage({actors:castOf(['Neo'])});
- let n=0;const probe=upstream({lb,tm:tmdbOf(['Neo'])});
- // every write boundary of the Film is open except the last one, the link's
- const [cut]=await quiet(()=>step(w,probe,at(11),{budget:{canStart:()=>++n<=4}}));
+ const [cut]=await quiet(()=>step(w,upstream({lb,tm}),at(11),{budget:budgetOf(whole.n-3)}));
  assert.equal(cut.state,'partial',JSON.stringify(cut));
  assert.equal(cut.report.nameLink,undefined);
- assert.ok(liveRow(w.file).some(row=>row.status==='due'),JSON.stringify(liveRow(w.file)));
- const resumed=upstream({lb,tm:tmdbOf(['Neo'])});
+ assert.deepEqual(liveRow(w.file).map(row=>[row.status,row.reason]),[['due','name_link_pending']]);
+ assert.equal(credits(w.file).length,2);
+ const resumed=upstream({lb,tm});
  const [done]=await quiet(()=>step(w,resumed,at(12)));
  assert.ok(asked(resumed)>0&&resumed.calls.some(url=>url.includes('letterboxd')),'both lists are fetched');
  assert.equal(done.report.nameLink?.claimed,2,JSON.stringify(done.report));
  assert.ok(liveRow(w.file).every(row=>row.status==='complete'));
+}
+
+// ---- unwritten credits are completed from D1 while Letterboxd is down; the link follows when it answers ----
+{
+ const w=await prepared();
+ const lb=lbPage({actors:castOf(['Neo','Trinity'])}),tm=tmdbOf(['Neo','Trinity']);
+ const whole=budgetOf(Infinity);await quiet(async()=>step(await prepared(),upstream({lb,tm}),at(11),{budget:whole}));
+ // cut before the credits unit (the last three boundaries of the link and one per pair follow it)
+ const [cut]=await quiet(()=>step(w,upstream({lb,tm}),at(11),{budget:budgetOf(whole.n-6)}));
+ assert.equal(cut.state,'partial',JSON.stringify(cut));
+ assert.equal(credits(w.file).length,0,'no credit yet');
+ const down=upstream({lb:'transport',tm});
+ await quiet(()=>step(w,down,at(12)));
+ assert.equal(down.calls.length,0,'resumed from D1 alone');
+ assert.equal(credits(w.file).length,3);
+ assert.deepEqual(liveRow(w.file).map(row=>[row.status,row.reason]),[['due','name_link_pending']]);
+ const [done]=await quiet(()=>step(w,upstream({lb,tm}),at(13)));
+ assert.equal(done.report.nameLink?.claimed,3,JSON.stringify(done.report));
+}
+
+// ---- repeated failures back off and escalate (ADR 0219): the source's successful answers do not reset the link's counters ----
+const later=async(w,fetchImpl,seconds)=>{const lease=await S.acquireLease(w.env,{leaseId:'lease-t'+seconds+'-aaaaaaaa',now:at(seconds-1)});if(lease.acquired)w.leaseId=lease.leaseId;return (await quiet(()=>step(w,fetchImpl,at(seconds))))[0];};
+const DAY=86400;
+for(const [label,tm,reason] of [['no recognized director',tmdbMovie([KEANU],[{id:12,name:'Лана',original_name:'Lana',job:'Writer'}]),'name_link_no_tmdb_credits'],['persistent transport','transport','name_link_pending']]){
+ const w=await prepared();
+ const lb=lbPage({actors:castOf(['Neo'])});
+ const seen=[];
+ for(let i=0;i<8;i++){
+  await later(w,upstream({lb,tm}),11+i*2*DAY);
+  const [row]=rows(w.file,"SELECT status,reason,failures,transport_streak,retry_at FROM catalog_enrichment_state WHERE part='credits' AND source='letterboxd'");
+  assert.equal(row.reason,reason,label);
+  seen.push({status:row.status,count:reason==='name_link_pending'?row.transport_streak:row.failures,delay:Date.parse(row.retry_at)-Date.parse(at(11+i*2*DAY))});
+ }
+ assert.deepEqual(seen.map(item=>item.count),[1,2,3,4,5,6,7,8],label+' '+JSON.stringify(seen));
+ assert.ok(seen[7].delay>seen[0].delay,label+' '+JSON.stringify(seen));
+ if(reason!=='name_link_pending')assert.equal(seen[7].status,'deferred_repair',label);
+ assert.equal(credits(w.file).length,2,label+': the credits are written');
+}
+
+// ---- permanently failing pairs neither starve the later pairs nor retry for ever without backoff ----
+{
+ const w=await prepared();
+ const names=Array.from({length:8},(_,i)=>'Actor Number '+i);
+ const lb=lbPage({actors:castOf(names)}),tm=tmdbOf(names);
+ // the first five pairs in the linker's order (the director's slug sorts after them) can never be written
+ sqlite(w.file,"CREATE TRIGGER refuse_pairs BEFORE INSERT ON person_record_external_id WHEN NEW.scheme='tmdb_person' AND NEW.value IN ('100','101','102','103','104') BEGIN SELECT RAISE(ABORT,'refused'); END;");
+ const [first]=await quiet(()=>step(w,upstream({lb,tm}),at(11)));
+ assert.deepEqual([first.report.nameLink.failed,first.report.nameLink.claimed,first.report.nameLink.deferred],[5,4,0],JSON.stringify(first.report.nameLink));
+ let row;
+ for(let i=1;i<8;i++){
+  await later(w,upstream({lb,tm}),11+i*2*DAY);
+  [row]=rows(w.file,"SELECT status,reason,failures FROM catalog_enrichment_state WHERE part='credits' AND source='letterboxd'");
+ }
+ assert.deepEqual([row.status,row.reason,row.failures],['deferred_repair','name_link_failed',8]);
 }
 
 // ---- the per-step limit: the rest is deferred, the Film stays due and the next step finishes; an uncapped cast is linked whole ----
