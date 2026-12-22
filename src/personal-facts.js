@@ -65,6 +65,8 @@ const checkSourceKey=sourceKey=>{if(typeof sourceKey!=='string'||sourceKey.lengt
 // One predicate for readers and writers: the stage is open AND its generation is the generation the flip committed at. A marker that moved since (held, or reopened at another generation) is not served until the
 // owner re-establishes parity (fail closed; ADR 0246 decision 5 "open at its flip generation").
 export const STAGE_OPEN_SQL="EXISTS (SELECT 1 FROM personal_stage WHERE stage=? AND state='open' AND generation=flip_generation AND generation=?)";
+// The Stage A marker is still open at the generation the caller read: an assertion for a batch the caller builds itself.
+export const stageAOpenStatement=generation=>['UPDATE personal_guard SET ok=CASE WHEN '+STAGE_OPEN_SQL+' THEN 1 ELSE 0 END WHERE id=1',['A',generation]];
 export function markerState(row){
  if(!row)return {open:false,reason:'stage_not_open',detail:'absent'};
  if(row.state!=='open')return {open:false,reason:'stage_not_open',detail:String(row.state),generation:Number(row.generation)};
@@ -253,23 +255,31 @@ export async function importRatingHistory(env,{filmId,entries,stage='A',guards})
 
 // ---- source observations (evidence of an unattributed observation) and lineage ----
 const SCHEMES=['letterboxd','tmdb'];
-export async function recordSourceObservation(env,{sourceKey,kind,observation,claim,manifestId=null,now=nowIso}){
+// `guards` are the caller's lease assertions; they commit in the batch of the write. An observation that is read again while it is still open keeps its row and takes the later reading time: a rating changed
+// A, B, A shows A last, and the comparator can only tell that from `ingested_at`.
+export async function recordSourceObservation(env,{sourceKey,kind,observation,claim,manifestId=null,now=nowIso,guards}){
  checkSourceKey(sourceKey);checkObservation(kind,observation);
  if(!claim||!SCHEMES.includes(claim.scheme)||typeof claim.value!=='string'||!claim.value.length||claim.value.length>100)throw refuse('invalid_claim');
  const db=handle(env);
  const before=await db.prepare('SELECT status FROM personal_source_observation WHERE source_key=? AND kind=? AND observation_id=?').bind(sourceKey,kind,observation.observationId).first();
- if(before)return {outcome:'duplicate',status:before.status,written:false};
- try{
-  await db.prepare('INSERT OR IGNORE INTO personal_source_observation (source_key,kind,observation_id,claimed_scheme,claimed_value,status,reason,film_id,manifest_id,value,observed_at,source,source_ref,ingested_at,recorded_at) VALUES (?,?,?,?,?,?,NULL,NULL,?,?,?,?,?,?,?)')
-   .bind(sourceKey,kind,observation.observationId,claim.scheme,claim.value,'pending',manifestId,columnValue(kind,observation.value),observation.observedAt,observation.source,observation.sourceRef??null,observation.ingestedAt??null,now()).run();
- }catch(error){throw refuse('personal_unavailable','write',error);}
+ const extra=extraGuards(guards),fenced=[...documentGuardsCondition(extra),...extra];
+ const write=async statement=>{
+  try{await run(db,[...fenced,statement]);}
+  catch(error){if(CHECK_FAILED.test(message(error))&&fenced.length)throw refuse('write_contention');throw refuse('personal_unavailable','write',error);}
+ };
+ if(before){
+  if(observation.ingestedAt&&['pending','conflict'].includes(before.status))await write(["UPDATE personal_source_observation SET ingested_at=? WHERE source_key=? AND kind=? AND observation_id=? AND status IN ('pending','conflict') AND (ingested_at IS NULL OR ingested_at<?)",[observation.ingestedAt,sourceKey,kind,observation.observationId,observation.ingestedAt]]);
+  return {outcome:'duplicate',status:before.status,written:false};
+ }
+ await write(['INSERT OR IGNORE INTO personal_source_observation (source_key,kind,observation_id,claimed_scheme,claimed_value,status,reason,film_id,manifest_id,value,observed_at,source,source_ref,ingested_at,recorded_at) VALUES (?,?,?,?,?,?,NULL,NULL,?,?,?,?,?,?,?)',
+  [sourceKey,kind,observation.observationId,claim.scheme,claim.value,'pending',manifestId,columnValue(kind,observation.value),observation.observedAt,observation.source,observation.sourceRef??null,observation.ingestedAt??null,now()]]);
  return {outcome:'recorded',status:'pending',written:true};
 }
 // The open Diary observations whose Letterboxd id now has exactly one claim, a trusted and uncontested one: what an admission outcome made attributable. Oldest first, bounded; an indexed read of the open rows only.
 const ATTRIBUTABLE_SQL="SELECT o.source_key,o.kind,o.observation_id,o.claimed_value,o.status,o.value,o.observed_at,o.source,o.source_ref,o.ingested_at FROM personal_source_observation o"
  +" WHERE o.claimed_scheme='letterboxd' AND o.status IN ('pending','conflict') AND o.source='letterboxd_diary'"
  +" AND EXISTS (SELECT 1 FROM film_external_id e WHERE e.scheme='letterboxd' AND e.value=o.claimed_value AND e.trusted=1 AND e.conflicting=0)"
- +" AND (SELECT COUNT(*) FROM film_external_id e WHERE e.scheme='letterboxd' AND e.value=o.claimed_value)=1 ORDER BY o.observed_at,o.observation_id LIMIT 100";
+ +" AND (SELECT COUNT(*) FROM film_external_id e WHERE e.scheme='letterboxd' AND e.value=o.claimed_value)=1 ORDER BY o.observed_at,o.claimed_value,o.kind DESC,o.observation_id LIMIT 40";
 export async function attributableDiaryObservations(env){return (await handle(env).prepare(ATTRIBUTABLE_SQL).bind().all()).results||[];}
 // A status change of one open observation, compare-and-swap on the status that was read. `attributed` needs the Film; `conflict` and `excluded` need a reason. It records EVIDENCE only: a fact is written by the fact writer.
 export async function settleSourceObservation(env,{sourceKey,kind,observationId,from='pending',status,filmId=null,reason=null}){

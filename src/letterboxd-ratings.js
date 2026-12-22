@@ -412,22 +412,29 @@ const LetterboxdRatings=(()=>{
    }
    mark('identityDone');
    // A film the identity check has just admitted gets its kept observations as facts in this same step.
-   let lateFacts=[];
-   if(result.unresolved.length)try{lateFacts=await LetterboxdFacts.attributeDiaryObservations(env);}catch{/* they stay kept; the next page read repeats this */}
-   const unresolved=result.unresolved.filter(lid=>!lateFacts.includes(lid));
-   facts.written+=result.unresolved.length-unresolved.length;
+   let late={settled:{},changes:[]};
+   if(result.unresolved.length)try{late=await LetterboxdFacts.attributeDiaryObservations(env);}catch{/* they stay kept; the next page read repeats this */}
+   const isLate=lid=>Object.hasOwn(late.settled,lid),unresolved=result.unresolved.filter(lid=>!isLate(lid)),attributed=[...result.attributed,...late.changes],attributedLids=new Set(attributed.map(change=>change.lid));
+   facts.written+=attributedLids.size;facts.unchanged+=result.unresolved.filter(lid=>isLate(lid)&&!attributedLids.has(lid)).length;
    if(unresolved.length)facts.unresolved=(facts.unresolved||0)+unresolved.length;
    unratedLids=[...new Set(evidence.filter(item=>item.rating==null&&item.lid).map(item=>item.lid))];
    // A rating that was only kept as a source observation is not stored as a fact, so it settles no removal entry.
-   const proved=evidence.filter(item=>item.rating!=null&&!unresolved.includes(item.lid)).map(item=>({lid:item.lid,rating:result.ratings[item.lid]??item.rating}));
+   const proved=evidence.filter(item=>item.rating!=null&&!unresolved.includes(item.lid)).map(item=>({lid:item.lid,rating:isLate(item.lid)?late.settled[item.lid]:result.ratings[item.lid]??item.rating})).filter(item=>item.rating!=null);
    let resolvedLids=new Set();
    if(proved.length){const at=iso(clock());await mergeStoredJSON(env,REMOVAL_LOOKUP_KEY,REMOVAL_QUEUE_EMPTY,q=>{let changed=false;resolvedLids=new Set();for(const item of proved)if(resolveRemovalByDiary(q,item.lid,item.rating,at)){changed=true;resolved++;resolvedLids.add(item.lid);}return changed?q:null;});}
+   if(!plan&&!incomplete&&attributed.length)plan={added:[],updated:[],rated:[],resolved:[],more:{},news:2};
    if(plan){
     try{
-     if(fresh){const written=new Set([...(result.changes||[]).map(change=>change.lid),...lateFacts]);plan={...plan,added:plan.added.filter(item=>written.has(item.id)),updated:plan.updated.filter(item=>written.has(item.id)),rated:plan.rated.filter(item=>resolvedLids.has(item.id))};}
+     if(fresh){const written=new Set((result.changes||[]).map(change=>change.lid));plan={...plan,added:plan.added.filter(item=>written.has(item.id)),updated:plan.updated.filter(item=>written.has(item.id)),rated:plan.rated.filter(item=>resolvedLids.has(item.id))};}
      else{
       const shown=await LetterboxdFacts.confirmDiaryEffects(env,plan),queue=(await read(env,REMOVAL_LOOKUP_KEY)).value;
       plan={...plan,...shown,rated:plan.rated.filter(item=>removalQueueV2(queue)&&queue.films[item.id]?.state==='rated'&&queue.films[item.id]?.lastResult==='diary'&&queue.films[item.id]?.rating===item.rating)};
+     }
+     // A kept observation that became a fact is reported by what it changed, also for a film no longer on the page; the plan was made while the film had no identity.
+     if(attributed.length){
+      const groups={added:[],updated:[],rated:[],resolved:[]},others=list=>list.filter(item=>!attributedLids.has(item.id));
+      for(const change of attributed)groups[change.kind].push({id:change.lid,rating:change.rating,...(change.kind==='updated'?{from:change.from}:{})});
+      plan={...plan,...mergeChanges({...plan,added:others(plan.added),updated:others(plan.updated)},await labelledChanges(env,groups),STORE_CAP)};
      }
      if(identityLabels.size)plan=withIdentityLabels(plan,identityLabels);
      pageNow[key]={...plan,state:'applied'};

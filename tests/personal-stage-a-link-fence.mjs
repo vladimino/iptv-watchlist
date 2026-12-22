@@ -24,13 +24,15 @@ const Facts=vm.runInContext('LetterboxdFacts',context),Ratings=vm.runInContext('
 
 const root=fs.mkdtempSync(path.join(os.tmpdir(),'iptv-stage-a-link-'));
 process.on('exit',()=>fs.rmSync(root,{recursive:true,force:true}));
-const chain=ALL_ACTIVE.map(name=>fs.readFileSync('migrations/'+name,'utf8'));
+// The migration chain is applied once; every world is a copy of that file.
+const template=path.join(root,'template.sqlite');
+{const DB=d1Standin(template);for(const name of ALL_ACTIVE)DB.sql(fs.readFileSync('migrations/'+name,'utf8'));}
 let counter=0;
 // `old1` is linked before the flip and has a trusted Film claim; `bare` is linked before the flip and has no Film claim.
 // `new1` has a Film claim and no alias yet.
 async function world({flipped,marker=markerSql('A')}){
- const DB=d1Standin(path.join(root,'w'+(counter++)+'.sqlite'));
- for(const text of chain)DB.sql(text);
+ const file=path.join(root,'w'+(counter++)+'.sqlite');fs.copyFileSync(template,file);
+ const DB=d1Standin(file);
  DB.sql("UPDATE ratings_domain_authority SET mode='d1',cutover='open',generation=1;UPDATE prediction_domain_authority SET mode='d1',writes='open' WHERE id=1;"
   +filmSql('film:old')+filmSql('film:new')+claimSql('film:old','letterboxd','old1')+claimSql('film:old','tmdb','101')+claimSql('film:new','letterboxd','new1'));
  const env={DB,RATINGS_DB_REQUIRED:'on',BUCKET:{get:async()=>null,put:async()=>{throw new Error('unexpected R2 write');}}};
@@ -59,6 +61,8 @@ for(const [name,write] of Object.entries(writers)){
 const rowsOf=async(env,sql)=>(await env.DB.prepare(sql).all()).results;
 const kept=async env=>(await rowsOf(env,'SELECT claimed_value,kind,status,film_id FROM personal_source_observation ORDER BY claimed_value,kind')).map(row=>[row.claimed_value,row.kind,row.status,row.film_id].join(':'));
 const FROZEN=['letterboxd:bare','letterboxd:old1'];
+const FILM_PERSON_D1="UPDATE film_person_baseline SET state='loading',reference='t' WHERE id=1;UPDATE film_person_baseline SET state='verified' WHERE id=1;"
+ +"UPDATE film_person_authority SET mode='prepared',generation=1 WHERE id=1;UPDATE film_person_authority SET mode='d1',generation=2 WHERE id=1;";
 const plain=value=>JSON.parse(JSON.stringify(value));
 
 // After the flip every one succeeds too, and the frozen index is not touched.
@@ -103,10 +107,10 @@ for(const [name,write] of Object.entries(writers)){
 
  // Admission claims `none`: its kept observations become facts, without the page, and are closed once.
  env.DB.sql(filmSql('film:none')+claimSql('film:none','letterboxd','none'));
- assert.deepEqual(plain(await Facts.attributeDiaryObservations(env)),['none']);
+ assert.deepEqual(plain(await Facts.attributeDiaryObservations(env)),{settled:{none:4},changes:[{lid:'none',kind:'added',rating:4}]});
  assert.deepEqual((await facts(env)).filter(fact=>fact.startsWith('film:none')),['film:none:rating','film:none:watched']);
  assert.deepEqual(await kept(env),['bare:rating:pending:','bare:watched:pending:','none:rating:attributed:film:none','none:watched:attributed:film:none']);
- assert.deepEqual(plain(await Facts.attributeDiaryObservations(env)),[]);
+ assert.deepEqual(plain(await Facts.attributeDiaryObservations(env)),{settled:{},changes:[]});
 }
 // A kept observation never overrides a newer fact.
 {
@@ -150,16 +154,85 @@ for(const [name,write] of Object.entries(writers)){
  assert.deepEqual(await aliases(env),FROZEN);
 }
 
+// A frozen alias that names a movie never decides the Film: half a claim pair or a corrected movie costs neither the page nor the film.
+for(const [name,claims,owner] of [
+ ['only the movie is claimed',filmSql('film:a')+claimSql('film:a','tmdb','303'),null],
+ ['only the id is claimed',filmSql('film:a')+claimSql('film:a','letterboxd','a1'),'film:a'],
+ ['the id belongs to another Film than the frozen movie',filmSql('film:x')+claimSql('film:x','tmdb','303')+filmSql('film:a')+claimSql('film:a','letterboxd','a1')+claimSql('film:a','tmdb','404'),'film:a'],
+]){
+ const env=await world({flipped:false});await Facts.linkFilm(env,{letterboxd:'a1',tmdb:'303'});env.DB.sql(markerSql('A')+claims);
+ const out=plain(await Facts.applyDiaryEvidence(env,[item('a1'),item('old1')]));
+ assert.deepEqual(out.unresolved,owner?[]:['a1'],name);assert.deepEqual(out.changes.map(change=>change.lid),owner?['a1','old1']:['old1'],name);
+ assert.deepEqual((await facts(env)).filter(fact=>!fact.startsWith('film:old')),owner?[owner+':rating',owner+':watched']:[],name);
+ assert.deepEqual(plain(await Facts.planDiaryChanges(env,[item('a1')])).length,owner?0:1,name);
+}
+// A rating changed A, B, A while no Film claims the id ends as A.
+{
+ const env=await world({flipped:true});
+ for(const [rating,hour] of [[4,'10'],[2,'11'],[4,'12']])await Facts.applyDiaryEvidence(env,[{...item('none'),rating,readAt:'2026-12-21T'+hour+':00:00.000Z'}]);
+ env.DB.sql(filmSql('film:none')+claimSql('film:none','letterboxd','none'));
+ assert.deepEqual(plain((await Facts.attributeDiaryObservations(env)).settled),{none:4});
+}
+// Attribution reports what changed by value: nothing for the same rating at a newer date, the stored rating when that one is newer.
+for(const [name,stored,at,expected] of [
+ ['same values',{watched:true,rating:4},'2025-12-01T00:00:00.000Z',{settled:{none:4},changes:[]}],
+ ['newer stored rating',{rating:2},'2026-12-22T00:00:00.000Z',{settled:{none:2},changes:[{lid:'none',kind:'added',rating:2}]}],
+ ['older stored rating',{watched:true,rating:2},'2025-12-01T00:00:00.000Z',{settled:{none:4},changes:[{lid:'none',kind:'updated',from:2,rating:4}]}],
+]){
+ const env=await world({flipped:true});await Facts.applyDiaryEvidence(env,[item('none')]);
+ env.DB.sql(filmSql('film:none')+claimSql('film:none','tmdb','707'));
+ const observations=[];for(const [fact,value] of Object.entries(stored))observations.push({fact,observation:await Facts.observation({factKey:'tmdb-707',fact,value,observedAt:at,source:'letterboxd_export'})});
+ await Facts.recordObservations(env,'tmdb-707',{tmdb:'707'},observations);
+ env.DB.sql(claimSql('film:none','letterboxd','none'));
+ assert.deepEqual(plain(await Facts.attributeDiaryObservations(env)),expected,name);
+}
+// A film admitted between two runs that has left the page is reported by the next page.
+{
+ const env=await world({flipped:true});await Facts.applyDiaryEvidence(env,[item('none')]);
+ env.DB.sql(filmSql('film:none')+claimSql('film:none','letterboxd','none'));
+ const out=plain(await Facts.applyDiaryEvidence(env,[item('old1')]));
+ assert.deepEqual(out.changes.map(change=>change.lid),['old1']);assert.deepEqual(out.attributed,[{lid:'none',kind:'added',rating:4}]);
+}
+// A kill between the fact and the settlement repeats a no-op and closes the observation.
+{
+ const env=await world({flipped:true});await Facts.applyDiaryEvidence(env,[item('none')]);
+ env.DB.sql(filmSql('film:none')+claimSql('film:none','letterboxd','none'));await Facts.attributeDiaryObservations(env);
+ env.DB.sql("UPDATE personal_source_observation SET status='pending',film_id=NULL WHERE claimed_value='none';");
+ assert.deepEqual(plain(await Facts.attributeDiaryObservations(env)),{settled:{none:4},changes:[]});
+ assert.ok((await kept(env)).every(row=>row.endsWith(':attributed:film:none')));
+}
+// A step that lost its lease keeps no observation either.
+{
+ const env=await world({flipped:true}),guard=vm.runInContext('PersonalGuards',context).syncEpochStatement(77);
+ for(const lid of ['none','old1'])await assert.rejects(Facts.applyDiaryEvidence({...env,ratingsFence:{guard}},[item(lid)]),{code:'write_contention'},lid);
+ assert.deepEqual(await kept(env),[]);assert.deepEqual(await facts(env),[]);
+}
+// An attached pair is judged by the caller's ownership guards, not by a frozen alias; a link entry of a claimed id needs no projection repair.
+{
+ const env=await world({flipped:false});await Facts.linkTmdbOnly(env,'101');env.DB.sql(markerSql('A'));
+ const guard=["UPDATE ratings_domain_cas SET ok=1 WHERE id=1",[]];
+ assert.equal((await Facts.linkAttachedPair(env,{lid:'old1',tmdb:'101',extra:[guard],statementsFor:()=>[]})).state,'linked');
+ assert.equal((await Facts.reprojectDiaryFilm(env,'old1')).state,'projected');assert.equal((await Facts.reprojectDiaryFilm(env,'new1')).state,'absent');
+}
+// The real identity check clears the entries of claimed ids, so they do not hold the off-page places of the step.
+{
+ const env=await world({flipped:true}),past='2026-12-01T00:00:00.000Z',Identity=vm.runInContext('LetterboxdDiaryIdentity',context);
+ env.DB.sql(FILM_PERSON_D1);
+ await Facts.updateDiaryIdentity(env,{set:{old1:{reason:'deferred',class:'not_now',slug:'old-one',attempts:0,streak:0,queuedAt:past,lastAttemptAt:past,nextAttemptAt:past}}});
+ assert.equal((await Identity.resolve(env,[],{clock:()=>Date.now(),remaining:()=>300000})).counts.repaired,1);
+ assert.deepEqual(plain((await Facts.readDiaryIdentity(env)).films),{});
+}
+
 // The Diary step end to end: the identity check of the same step admits an unknown film (stubbed here), its kept rating becomes a fact at once and the run names it as added.
 {
  const env=await world({flipped:true}),Runs=vm.runInContext('LetterboxdRatings',context),Identity=vm.runInContext('LetterboxdDiaryIdentity',context),resolve=Identity.resolve;
- env.DB.sql("UPDATE film_person_baseline SET state='loading',reference='t' WHERE id=1;UPDATE film_person_baseline SET state='verified' WHERE id=1;"
-  +"UPDATE film_person_authority SET mode='prepared',generation=1 WHERE id=1;UPDATE film_person_authority SET mode='d1',generation=2 WHERE id=1;");
+ env.DB.sql(FILM_PERSON_D1);
  const at=new Date().toISOString();
  await Ratings.casOwned(env,QUEUE,null,()=>({schemaVersion:2,films:{},droppedRefs:0,migratedAt:at}));
  await Ratings.casOwned(env,CURSOR,null,()=>({schemaVersion:2,coverage:{newestWatchedDate:null,oldestWatchedDate:null,reachedEnd:false},resumePage:null,writer:{runId:'ratings-storage-migrate',step:'migrate'}}));
  const now=new Date(),day=new Date(now-86400000).toISOString().slice(0,10);
  network=async url=>new Response(diaryPage([diaryRow('old1',8,day,'v1'),diaryRow('none',7,day,'v2'),diaryRow('bare',6,day,'v3')]),{status:200,headers:{'content-type':'text/html'}});
+ await Facts.applyDiaryEvidence(env,[item('earlier')]);env.DB.sql(filmSql('film:earlier')+claimSql('film:earlier','letterboxd','earlier'));
  let offered=null;
  Identity.resolve=async(_env,items)=>{offered=items.map(item=>item.lid);env.DB.sql(filmSql('film:none')+claimSql('film:none','letterboxd','none'));return {labels:new Map(),counts:{}};};
  try{
@@ -167,11 +240,11 @@ for(const [name,write] of Object.entries(writers)){
   const reply=await Runs.step({...env,LETTERBOXD_USERNAME:'example',EPG_XML_URL:'https://epg.example/x.xml'},{runId:started.runId});
   const run=plain((await Ratings.readOwned(env,RUN)).value);
   assert.equal(reply.step.phase,'diary');assert.deepEqual([...offered].sort(),['bare','none','old1']);
-  assert.deepEqual(await facts(env),['film:none:rating','film:none:watched','film:old:rating','film:old:watched']);
-  assert.equal(run.diary.facts.written,2);assert.equal(run.diary.facts.unresolved,1);
+  assert.deepEqual(await facts(env),['film:earlier:rating','film:earlier:watched','film:none:rating','film:none:watched','film:old:rating','film:old:watched']);
+  assert.equal(run.diary.facts.written,3);assert.equal(run.diary.facts.unresolved,1);
   const page1=run.diary.pageChanges['1'];
   assert.equal(page1.state,'applied');assert.equal(page1.incomplete,undefined);
-  assert.deepEqual(page1.added.map(film=>[film.id,film.rating]).sort(),[['none',3.5],['old1',4]],'the film without a claim is not news');
+  assert.deepEqual(page1.added.map(film=>[film.id,film.rating]).sort(),[['earlier',4],['none',3.5],['old1',4]],'the film without a claim is not news');
   assert.deepEqual(await aliases(env),FROZEN);
  }finally{Identity.resolve=resolve;network=()=>{throw new Error('no network');};}
 }
