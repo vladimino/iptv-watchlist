@@ -251,10 +251,10 @@ export async function addressedFilms(env,{now,occurrences,skip=new Set(),limit=B
  }
  return occurrences.ordered.filter(item=>due.has(item.filmId)&&!skip.has(item.filmId)).slice(0,limit).map(item=>({filmId:item.filmId,dueSince:item.dueAt??now,personal:true,available:null,addressed:true}));
 }
-// AIR-815 (22:30 Madrid 21 Dec 2026): Person skip must hold while a Watchlist occurrence's FIRST core is outstanding, not only while that core is currently runnable. `#1836` keyed the skip on `addressedFilms` (`retry_at<=now`).
-// After a `processFilm` error the Film is deferred (1/5/15 min); the skip then opened and the Person inbox consumed the 1500-statement slice (`g1369` personSignals=150, addressed=1, error_backoff). A future `retry_at` stays an
-// obligation here; availability-only pending (usable core already present) does not. The pick still uses `addressedFilms` and will not fetch a backed-off row. A listed occurrence with no enrichment row is not treated as outstanding:
-// that would hold Person and the idle proof over every pending ack that is not C1 work (the oversized occurrence walk). -> same shape as addressedFilms.
+// Person skip must hold while a Watchlist occurrence's FIRST core is outstanding, not only while that core is currently runnable. The pick used to key the skip on `addressedFilms` (`retry_at<=now`). After a `processFilm` error the
+// Film is deferred; a future `retry_at` stays an obligation here so the Person inbox cannot take the step slice. Availability-only pending (usable core already present) does not. The pick still uses `addressedFilms` and will not
+// fetch a backed-off row. A listed occurrence with no enrichment row is not treated as outstanding: that would hold Person and the idle proof over every pending ack that is not C1 work (the oversized occurrence walk).
+// Watchlist first-core itself retries on the next tick (`deferFilm` `nextTick`, and a transport outcome with `immediate`); ordinary Films keep the 1/5/15 minute ladder. -> same shape as addressedFilms.
 export async function outstandingWatchlistCore(env,{now,occurrences,limit=BUDGET.window}){
  try{return (await addressedFilms(env,{now,occurrences,skip:new Set(),limit,ignoreRetry:true})).map(item=>({...item,missing:false}));}catch{return [];}
 }
@@ -387,11 +387,13 @@ export async function epgPublicationWindow(env,nowMs){
 }
 // Durable per-item deferral after a contention or authority-fence failure: a SHORT bounded backoff on the Film's due rows (1, 5, 15 minutes, then hourly; ADR 0098 tiers), guarded by the lease and the control generation. It sets no
 // pending_since, consumes no failure and sets no cooldown: the 72 h fallback never counts a local failure. The Film resumes by itself when the retry is due.
+// `nextTick` (Watchlist first-core): retry_at is now, so the next C1 tick can fetch again inside the ten-minute Sync ceiling. Ordinary Films keep the ladder.
 export const DEFER_MINUTES=Object.freeze([1,5,15,60]);
-export async function deferFilm(env,{filmId,leaseId,generation,now}){
+export async function deferFilm(env,{filmId,leaseId,generation,now,nextTick=false}){
  const row=await one(database(env),"SELECT MAX(transport_streak) AS streak FROM catalog_enrichment_state WHERE film_id=? AND ((status IN ('due','deferred_repair') AND part<>'film') OR (part='film' AND reason='check_anchors'))",[filmId]);
  const streak=Number(row?.streak??0)+1;
- const retryAt=new Date(Date.parse(now)+DEFER_MINUTES[Math.min(streak-1,DEFER_MINUTES.length-1)]*60000).toISOString();
+ const delayMin=nextTick?0:DEFER_MINUTES[Math.min(streak-1,DEFER_MINUTES.length-1)];
+ const retryAt=new Date(Date.parse(now)+delayMin*60000).toISOString();
  const guard=await repairGuard(null,leaseId,generation,now);
  await database(env).prepare(`UPDATE catalog_enrichment_state SET transport_streak=?,retry_at=?,updated_at=? WHERE film_id=? AND ((part<>'film' AND status IN ('due','deferred_repair')) OR (part='film' AND reason='check_anchors')) AND ${guard.sql}`).bind(streak,retryAt,now,filmId,...guard.params).run();
  return retryAt;
@@ -658,6 +660,7 @@ export async function drain(rawEnv,{runId,clock=()=>new Date().toISOString(),too
    }
    const pickAddressed=klass==='live'&&addressed?addressed:null;
    const pick=pickAddressed||due[klass][0];
+   const firstCore=outstanding.some(item=>item.filmId===pick.filmId);
    if(pickAddressed)counts.addressed++;
    let step;
    // the unit-group gate: before EVERY group of units of a Film the producer asks whether the remaining budget covers it plus the finalize-and-successor reserve (no whole-Film-fit rule: a Film resumes from its persisted state)
@@ -675,11 +678,11 @@ export async function drain(rawEnv,{runId,clock=()=>new Date().toISOString(),too
      holdCache.at=nowMs;holdCache.value=hold||null;
      if(hold){held=hold;return true;}
      gate.holdSuspected=false;return false;}};
-   try{step=await processFilm(env,{filmId:pick.filmId,leaseId,generation,now:clock(),tools,fetchImpl,coordinator,budget:gate,universal,...(pickAddressed?{parts:ADDRESSED_PARTS}:{})});}
+   try{step=await processFilm(env,{filmId:pick.filmId,leaseId,generation,now:clock(),tools,fetchImpl,coordinator,budget:gate,universal,firstCore,...(pickAddressed?{parts:ADDRESSED_PARTS}:{})});}
    catch(error){
     // Reactive yield (ADR 0219 decision 6): a storage or authority failure defers THIS Film for the rest of the run and the independent work continues; repeated failures back the whole run off. Never a crash.
     counts.errors++;skip.add(pick.filmId);counts.lastError=String(error?.code||'error').slice(0,80);
-    try{await deferFilm(env,{filmId:pick.filmId,leaseId,generation,now:clock()});counts.deferred++;}catch{/* the in-run skip still holds */}
+    try{await deferFilm(env,{filmId:pick.filmId,leaseId,generation,now:clock(),nextTick:firstCore});counts.deferred++;}catch{/* the in-run skip still holds */}
     if(counts.errors>=3)return finish('error_backoff');
     continue;
    }
@@ -702,7 +705,9 @@ export async function drain(rawEnv,{runId,clock=()=>new Date().toISOString(),too
     for(const item of step.report.transport){const entry=(counts.bySource[item.source]||={requests:0,transport:0,failed:0,cooldownSkips:0});entry.transport++;}
     for(const item of step.report.failed){const entry=(counts.bySource[item.source]||={requests:0,transport:0,failed:0,cooldownSkips:0});entry.failed++;}
    }
-   if(['idle','blocked','not_admitted','absent','redirected'].includes(step.state)||(step.state==='done'&&!step.report.units.length))(pickAddressed&&['idle','done'].includes(step.state)?addressedSkip:skip).add(pick.filmId);
+   // Watchlist first-core transport: skip the Film for the rest of this run. addressedSkip alone lets production (maxFilms Infinity) re-pick it as ordinary live and clobber retry_at with the 15 min · 2^(streak−1) ladder.
+   if(firstCore&&(step.report?.transport?.length||(step.state==='done'&&!(step.report?.units||[]).length)))skip.add(pick.filmId);
+   else if(['idle','blocked','not_admitted','absent','redirected'].includes(step.state)||(step.state==='done'&&!step.report.units.length))(pickAddressed&&['idle','done'].includes(step.state)?addressedSkip:skip).add(pick.filmId);
    if(step.state==='partial'&&held){
     // the Film stopped at a held write boundary with its progress durable; no further Film is started in this run (each would stop at the same boundary), and the run parks for a SHORT re-check, not until a lease expiry
     counts.yields++;
