@@ -177,7 +177,7 @@ export async function planPersonSearchBackfillPage(db, {after, limit, withStatem
         out.extra += 1;
         push('extra', id);
         out.extraRows += have.length;
-        planned.push({personId: id, action: 'delete', image});
+        planned.push({personId: id, action: 'delete', image, rows: {missing: 0, extra: have.length, sort: 0}});
         continue;
       }
       let want;
@@ -191,7 +191,7 @@ export async function planPersonSearchBackfillPage(db, {after, limit, withStatem
       const missing = !have.length && !sort;
       out[missing ? 'missing' : 'stale'] += 1;
       push(missing ? 'missing' : 'stale', id);
-      planned.push({personId: id, action: missing ? 'build' : 'repair', image});
+      planned.push({personId: id, action: missing ? 'build' : 'repair', image, rows: {missing: diff.missing, extra: diff.extra, sort: diff.sortDiffers ? 1 : 0}});
     }
     for (const item of planned) {
       let statements;
@@ -199,7 +199,9 @@ export async function planPersonSearchBackfillPage(db, {after, limit, withStatem
         if (!(error instanceof RangeError)) throw error;
         const code = 'person_search_unit_unplannable';
         out.unavailable += 1; bump(out.unavailableByCode, code); push('unavailable', item.personId);
+        // an unplannable unit is reported once, as unavailable: it leaves the repair counts it was provisionally given
         out[item.action === 'delete' ? 'extra' : item.action === 'build' ? 'missing' : 'stale'] -= 1;
+        out.missingRows -= item.rows.missing; out.extraRows -= item.rows.extra; out.sortDiffers -= item.rows.sort;
         continue;
       }
       const measure = measurePersonSearchStatements(asObjects(statements));

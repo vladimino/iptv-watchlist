@@ -116,7 +116,8 @@ const file = stage(await legacy());
     assert.ok(page.d1Queries <= 20, 'a fixed query count per page: ' + page.d1Queries);
     assert.equal(page.pinsStable, true);
     for (const batch of page.batches) {
-      assert.ok(batch.statements <= PERSON_SEARCH_BATCH_STATEMENT_REFERENCE && batch.bytes <= PERSON_SEARCH_BATCH_BYTE_REFERENCE && !batch.overReference);
+      assert.equal(PERSON_SEARCH_BATCH_STATEMENT_REFERENCE, 950); assert.equal(PERSON_SEARCH_BATCH_BYTE_REFERENCE, 1_000_000);
+      assert.ok(batch.statements <= 950 && batch.bytes <= 1_000_000 && !batch.overReference, 'a batch stays within the pinned references');
       assert.ok(batch.maxStatementBytes < 100000 && batch.maxBoundStringBytes < 2000000 && batch.maxRowBytes < 2000000, 'provider limits per statement and row');
     }
   }
@@ -172,8 +173,15 @@ const file = stage(await legacy());
   assert.deepEqual(ids('stale'), [LA, TA].sort(), 'missing/extra/changed rows on a Person with members are planned as repair');
   assert.deepEqual(ids('extra'), [TD], 'a retired merge source that holds rows is planned for deletion');
   assert.ok(total(pages, 'missingRows') >= 1 && total(pages, 'extraRows') >= 2);
+  assert.equal(total(pages, 'missing'), 1, 'the aggregate missing counter');
+  assert.equal(total(pages, 'stale'), 2, 'the aggregate stale counter');
+  assert.equal(total(pages, 'extra'), 1, 'the aggregate extra counter');
   const actions = pages.flatMap(page => page.actions);
   assert.deepEqual(actions.map(action => [action.personId, action.action]).sort((a, b) => (a[0] < b[0] ? -1 : 1)), [[LA, 'repair'], [P6, 'build'], [TA, 'repair'], [TD, 'delete']].sort((a, b) => (a[0] < b[0] ? -1 : 1)));
+  // the same drift with every unit unplannable: build, repair and delete units are all reported once, as unavailable, with no repair counts left
+  const refused4 = await planPersonSearchBackfillPage(d1Standin(drift), {limit: 50, assertSql: () => { throw new RangeError('person_search_index_statement_too_large'); }});
+  assert.deepEqual(refused4.ids.unavailable.sort(), [LA, P6, TA, TD].sort());
+  for (const key of ['missing', 'stale', 'extra', 'missingRows', 'extraRows', 'sortDiffers']) assert.equal(refused4[key], 0, 'unplannable drift is not also counted as ' + key);
   // every planned unit statement set carries the S2 input fence (a stale read rolls the batch back instead of being written)
   for (const action of actions) assert.ok(action.statements.some(item => /film_person_cas/.test(item.sql)), 'the fence rides with every unit');
   // the oracle's wrong/orphan set is contained in the plan
@@ -289,6 +297,10 @@ const file = stage(await legacy());
   const refusing = await planPersonSearchBackfillPage(d1Standin(bigFile), {limit: 50, assertSql: () => { throw new RangeError('person_search_index_statement_too_large'); }});
   assert.equal(refusing.unavailableByCode.person_search_unit_unplannable, refusing.unavailable);
   assert.ok(refusing.unavailable >= 1 && refusing.batches.length === 0 && refusing.ids.unavailable.includes(LONG));
+  // the unplannable units leave every repair count: reported once, as unavailable, and the gate stays blocked by it
+  for (const key of ['missing', 'stale', 'extra', 'missingRows', 'extraRows', 'sortDiffers']) assert.equal(refusing[key], 0, 'unplannable units are not also counted as ' + key);
+  assert.equal(refusing.exact + refusing.retired + refusing.unavailable, refusing.examined - 0, 'every examined Person is exactly one of exact, retired or unavailable');
+  assert.ok(evaluatePersonSearchActivationGate({...aggregatePersonSearchParity({pages: [{...refusing, fromStart: true, startedAfter: '', reachedEnd: true}], strayPages: await strays(bigFile)}), pins: {authorityMode: 'canonical'}}).reasons.includes('unavailable'));
   console.log('BIG ' + JSON.stringify({statements: bigBatch.statements, bytes: bigBatch.bytes, overReference: bigBatch.overReference, batchOf: bigBatch.personIds.length, legacyIdChars: LONG.length}));
 }
 console.log('person-search-index-reconciler: ok');
