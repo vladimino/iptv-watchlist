@@ -1124,6 +1124,9 @@ export const FILES={
  "catalog-enrichment-film-throw.mjs": {
   "suite": "core"
  },
+ "catalog-enrichment-person-admission-bound.mjs": {
+  "suite": "core"
+ },
  "worker-bundle-scope-names.mjs": {
   "suite": "core"
  },
@@ -1325,6 +1328,10 @@ export const FILES={
  },
  "availability-binding-discovery.mjs": {
   "suite": "core"
+ },
+ "admin-availability-consumer.mjs": {
+  "suite": "core",
+  "note": "AIR-857. The running and the switched Worker, both built, on the same synthetic database. After the switch PR the parity half goes and the reachability proof stays."
  },
  "availability-reader.mjs": {
   "suite": "core"

@@ -74,10 +74,10 @@ async function call(pathname,made,{fail=null,failBatch=null,message='D1 DB is ov
  const writes=[];
  const db=d1Standin(made.file,{onBatch:async statements=>{const text=statements.map(item=>item.text).join(' ; ');if(beforeBatch)await beforeBatch(text);if(failBatch&&failBatch(text))throw new Error(message);},onQuery:async text=>{if(/^\s*(INSERT|UPDATE|DELETE|REPLACE)/i.test(text))writes.push(text.slice(0,60));if(fail&&fail(text))throw new Error(message);if(after)await after(text);}});
  const env={BUCKET:made.bucket,DB:db,TMDB_API_READ_ACCESS_TOKEN:'t',EPG_CHECKPOINT_DB_OPTIONAL:'standin'};
- const log=console.log;console.log=()=>{};
+ const log=console.log,logs=[];console.log=line=>{logs.push(String(line));};
  let response;try{response=await bundle.worker.fetch(new Request(SITE+pathname),env,{waitUntil(){}});}finally{console.log=log;}
  const text=await response.text();let body=null;try{body=JSON.parse(text);}catch{}
- return {status:response.status,body,headers:response.headers,writes,bucket:made.bucket};
+ return {status:response.status,body,headers:response.headers,writes,bucket:made.bucket,logs};
 }
 
 // ===== 1. P1: the joined shows of a new trusted member survive /api/programme =====
@@ -91,6 +91,9 @@ async function call(pathname,made,{fail=null,failBatch=null,message='D1 DB is ov
  assert.equal(fresh.availableUntil,new Date(SHOW.start+72*3600000).toISOString(),'availableUntil comes from the joined show');
  assert.equal(fresh.scheduleKnown,undefined);
  assert.deepEqual(r.writes,[],'a read writes nothing');assert.deepEqual(r.bucket.writes,[]);
+ const timing=r.logs.filter(line=>line.includes('"programme_stages"')).map(line=>JSON.parse(line));
+ assert.equal(timing.length,1,'AIR-993: one timing line per programme read');
+ assert.deepEqual(Object.keys(timing[0]),['event','programme','watchlist','catalog','titles','reviews','cast','finish']);
  const w=await call('/api/watchlist',await arrange());
  assert.equal(w.status,200);assert.deepEqual(w.body.films.map(film=>film.id),['w1','new1']);assert.equal(w.body.films[1].shows.length,1);
  assert.equal(w.body.snapshot.version,1);assert.equal(w.body.snapshot.stale,false);
