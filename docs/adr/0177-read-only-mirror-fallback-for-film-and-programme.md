@@ -62,7 +62,7 @@ D1 is the only authoritative database. `GET /api/programme`, `/api/watchlist`, `
 
 **Status:** Accepted.  
 **Decision date:** 2026-12-22 (Europe/Madrid).  
-**Approval source:** [Product Owner decision recorded on the AIR-649 card](https://trello.com/c/AmxRHJOS): «копию не показывай, лучше «попробуй ещё раз»».  
+**Approval source:** [Product Owner decision recorded on the AIR-649 card](https://trello.com/c/AmxRHJOS#comment-6b2a9a1793ec977d2105faf0): «копию не показывай, лучше «попробуй ещё раз»».  
 
 **Decision 6, as amended, for the film page only.** The permanent film page reads the typed Film read (`GET /api/catalog/film-id/<segment>` with its sections). It does not use `/api/catalog/film/<tmdbId>`, a mirror identity or a saved copy of the film. When that read fails, the page says «Попробуй ещё раз» with a retry and never presents stale data as the answer. A row already loaded from the programme or Finds may paint while the read is in flight; a proved section of the typed read wins over it.
 
