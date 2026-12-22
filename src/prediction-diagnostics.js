@@ -4,8 +4,8 @@
 // comparison of a numeric retryAt with the supplied clock.
 const PREDICTION_DIAGNOSTIC_PAGE_MAX=20;
 
-// AIR-657 (ADR 0216 G1). The typed canonical identity of the requested spelling, through the shared read-only resolver (AIR-646) and the shared candidate coverage (AIR-647, `readRatings`: link index, seeds, settlement and their
-// before/after tokens): never a title, a year or a slug, and a storage key is never changed. `status` is `present` only for one survivor, a complete alias set, a requested spelling inside it and complete coverage; `partial` when the alias
+// AIR-657 (ADR 0216 G1). The typed canonical identity of the requested spelling, through the shared read-only resolver (AIR-646) and the shared coverage (AIR-647: `claimCoverage` once the Stage A flip is recorded, `readRatings` with its
+// before/after tokens until then): never a title, a year or a slug, and a storage key is never changed. `status` is `present` only for one survivor, a complete alias set, a requested spelling inside it and complete coverage; `partial` when the alias
 // set is capped or the coverage is incomplete (absence, uniqueness and parity are then not established); `none`, `conflict` or `unavailable` otherwise. `attribution` says what a stored fact may be called:
 // `canonical` (complete), `canonical_partial` (authorized aliases, incomplete coverage) or `raw_spelling` (the requested key alone, an observation of that key and not of the Film).
 const PREDICTION_DIAGNOSTIC_IDENTITY_STATUS={found:'present',redirected:'present',absent:'none',retired:'none'};
@@ -24,8 +24,11 @@ async function predictionDiagnosticIdentity(env,filmId){
  }
  const set=FilmAggregate.aliases(resolution),survivor=resolution.filmId,redirectedFrom=resolution.redirectedFrom||[];
  if(!set.storageIds.includes(filmId)&&filmId!==survivor)return predictionDiagnosticRawIdentity(filmId,set.overflow?'partial':'conflict',set.overflow?'requested_outside_read_alias_set':'requested_outside_authorized_set',{survivor,redirectedFrom});
+ // AIR-996: once the Stage A flip is recorded (held or unreadable included) the frozen ratings documents are not read; the Film's own claims are the alias set and the identity fence covers them.
+ const frozen=typeof PersonalStageA!=='undefined'&&(await PersonalStageA.stageAMarker(env)).authority!=='legacy';
  let ratings;
- try{ratings=await FilmAggregate.readRatings(FilmAggregate.countedDatabase(FilmPersonAuthority.database(env),budget),budget,resolution,set);}catch{ratings={state:'unavailable',reason:'ratings_unavailable'};}
+ if(frozen)ratings={state:'open',coverage:FilmAggregate.claimCoverage(set),after:async()=>true};
+ else try{ratings=await FilmAggregate.readRatings(FilmAggregate.countedDatabase(FilmPersonAuthority.database(env),budget),budget,resolution,set);}catch{ratings={state:'unavailable',reason:'ratings_unavailable'};}
  const coverage=ratings.state==='open'?ratings.coverage:{status:'incomplete',reason:ratings.state==='budget'?'budget_exceeded':ratings.reason||'ratings_evidence_unavailable'};
  const complete=!set.overflow&&coverage.status==='complete';
  return {status:complete?'present':'partial',reason:complete?null:set.overflow?'alias_set_capped':coverage.reason,attribution:complete?'canonical':'canonical_partial',survivor,redirectedFrom,storageIds:[...set.storageIds],
