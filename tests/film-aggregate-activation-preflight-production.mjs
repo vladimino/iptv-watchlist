@@ -396,7 +396,7 @@ assert.deepEqual([G1.recordParts,G1.recordBytes,G1.linksParts,G1.linksBytes],[FA
  await failsWith(file,{rowsRead:(sql,list)=>sql.startsWith('SELECT id,version FROM schema_contract')?SMALL_ROWS+1:list.length+1},'work_envelope_exceeded');
  await failsWith(file,{rowsRead:(sql,list)=>isCount(sql)?COUNT_ROWS+2:list.length+1},'work_envelope_exceeded');
  await failsWith(file,{rowsRead:(sql,list)=>sql.startsWith('SELECT type,name,tbl_name,sql FROM sqlite_master')?SCHEMA_ROWS+1:list.length+1},'work_envelope_exceeded');
- // The envelope is derived from the plan, per run, and is a different quantity from the 40-statement runtime budget of the route.
+ // The envelope is derived from the plan, per run, and is a different quantity from the runtime statement budget of the route (REQUEST_STATEMENT_BUDGET).
  const e=envelope(DEFAULT_ROWS);
  assert.equal(e.maxRequests,2*PLAN.reduce((sum,item)=>sum+item.requests,0));
  assert.equal(e.perCapture.rowsRead,PLAN.reduce((sum,item)=>sum+item.requests*item.rows(DEFAULT_ROWS),0));
