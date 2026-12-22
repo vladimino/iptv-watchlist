@@ -28,6 +28,7 @@ const targets=file=>harness(file,([name,from],scope,group)=>({name,file:group.so
 
 const HARNESSES=[
  harness('admin-person-merge-mutation',PATH_FIRST),
+ harness('admin-person-queue-mutation',PATH_FIRST),
  targets('canonical-catalog-reader-mutation'),
  targets('canonical-catalog-titles-mutation'),
  harness('canonical-dictionary-producer-mutation',SRC),
@@ -156,7 +157,7 @@ async function validate(root=ROOT,registry=REGISTRY){
    if(!rule.own.test(source))throw new Error('its own anchor rule is no longer "'+rule.text+'"; align the rule of its row with the harness');
    for(const {name,file,anchors:texts,mutate} of declaredMutants(source,spec,read)){
     const label=spec.path+': mutant '+JSON.stringify(name)+' in '+file+': ';
-    if(typeof name!=='string'||typeof file!=='string'||!/^(?:src|scripts|migrations)\/[\w./-]+$/.test(file)||file.includes('..')){errors.push(label+'malformed entry; its shape does not match its row in '+WHERE+'.');continue;}
+    if(typeof name!=='string'||typeof file!=='string'||!/^(?:src|scripts|migrations|public)\/[\w./-]+$/.test(file)||file.includes('..')){errors.push(label+'malformed entry; its shape does not match its row in '+WHERE+'.');continue;}
     // The harness must still name the file it mutates, or this check would read another one.
     if(!source.includes(path.basename(file))){errors.push(label+'the harness no longer names this file; update its row in '+WHERE+'.');continue;}
     try{
