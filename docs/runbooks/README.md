@@ -126,7 +126,7 @@ These pages describe maintained operational boundaries under [authorization leve
 - [Film Russian-first policy transition: delivery approach and operating envelope (option A)](film-russian-first-transition-envelope.md) (Film selector `film_russian_first/v1`; stored-row convergence remains separately gated)
 - [Canonical Film search measurement (S5b): the actual-D1 measurement procedure, phases W and R](film-search-measurement.md) (AIR-878 W1/W2 Done; AIR-899 R1 executed 12 Dec 2026; R2 attempt 7 ordered parity 14 Dec 2026; per-class work counters still owed by AIR-934)
 - [Person search index: schema apply, backfill and readiness marker (AIR-982 S3, offline, not a GO)](person-search-index-backfill.md)
-- [Canonical Person in Admin: production activation plan (AIR-982 S7, offline, no GO)](person-admin-activation-plan.md): ordered owner-GO steps (schema apply, backfill, marker, Person scope, deploy) with preconditions, readbacks and rollback; nothing is performed
+- [Canonical Person in Admin: production activation plan (AIR-982 S7, offline, no GO)](person-admin-activation-plan.md): ordered owner-GO steps (schema apply, backfill, marker, Person scope; the code is already deployed by merge) with preconditions, readbacks and rollback; nothing is performed
 - [Canonical Film search and detail read-contract rollout (AIR-934, offline, not a GO)](film-search-read-activation.md)
 - [Film dimension retirement: guarded deletion of legacy `film_dimension` copies with a pre-image (code only) and its operation holdpoint](film-dimension-retirement.md) (AIR-666, ADR 0218 stage 6; dormant, no production invocation)
 - [Film retention: watchlist-fact admission, projector effect and recovery](film-retention.md)

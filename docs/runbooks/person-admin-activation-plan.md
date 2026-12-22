@@ -1,12 +1,14 @@
 # Canonical Person in Admin: production activation plan (AIR-982 S7, prepared offline, not a GO)
 
-Status: **an ordered plan for the owner. Nothing on this page is authorized or executed by merging it.** Every step is its own operation and **requires a separate, operation-specific owner GO** ([ADR 0270](../adr/0270-canonical-person-search-detail-and-owner-editor-in-admin.md) decision 9; [authorization levels](../process/authorization-and-escalation.md)). A GO for one step grants none of the others. Evidence and acceptance matrix: [AIR-982 closeout](../evidence/air-982-closeout-2026-12-22.md). The mechanics of steps 2 to 5 are in [the S3 runbook](person-search-index-backfill.md); this page orders them together with the owner command gate and the deploy, and does not repeat the statements.
+Status: **an ordered plan for the owner. Nothing on this page is authorized or executed by merging it.** Every step is its own operation and **requires a separate, operation-specific owner GO** ([ADR 0270](../adr/0270-canonical-person-search-detail-and-owner-editor-in-admin.md) decision 9; [authorization levels](../process/authorization-and-escalation.md)). A GO for one step grants none of the others. Evidence and acceptance matrix: [AIR-982 closeout](../evidence/air-982-closeout-2026-12-22.md). The mechanics of steps 2 to 5 are in [the S3 runbook](person-search-index-backfill.md); this page orders them together with the owner command gate, and does not repeat the statements.
+
+**The code is already deployed.** Every push to `main` runs `wrangler deploy` ([ci.yml](../../.github/workflows/ci.yml), job `Deploy to Cloudflare`), so all merged AIR-982 code is live ([deployment record](../evidence/air-982-closeout-2026-12-22.md#deployment-what-is-live)): the Admin Person read routes and UI, the owner editor and merge commands behind the Person Enrichment scope, and the index writer seam. The deploy applied no schema and changed no flag, scope or marker. Since [PR 1881](https://github.com/vladimino/iptv-watchlist/pull/1881), with authority `canonical` the snapshot name review answers `409 name_review_snapshot_retired`, so **with the scope off, name and alias review is unavailable until step 6** (both states unmeasured).
 
 Nothing is read from production for this page. The first action of every step is a fresh readback on the day.
 
 ## Step 0: preconditions read on the day (read only; owner GO for an authorized production read)
 
-Read, never assume: `canonical_person_authority` (mode must be `canonical`, writes route open for the writers), the Film/Person marker (`film_person_authority`: `d1`, `open`), `catalog_enrichment_scope` row `person` (present, `activated`, `enabled`), the schema version, `personSearchIndexSchemaState` (`absent`), the number of Persons. **Stop** on a partial index schema, a legacy authority, or an open owner-review hold.
+Read, never assume: `canonical_person_authority` (mode must be `canonical`, writes route open for the writers), the Film/Person marker (`film_person_authority`: `d1`, `open`), `catalog_enrichment_scope` row `person` (present, `activated`, `enabled`), the schema version, `personSearchIndexSchemaState` (`absent`), the number of Persons. **Stop** on a partial index schema, a legacy authority, or an open owner-review hold. Authority `canonical` with the scope off means name and alias review is unavailable now; report that to the owner first.
 
 ## Step 1: schema apply (**requires separate owner GO**)
 
@@ -54,17 +56,17 @@ UPDATE person_search_state SET state = 'open' WHERE id = 1 AND state = 'closed';
 * Readback: the scope row, and an Admin owner preview that answers a preview instead of `scope_off`. The first production merge is performed by the owner on a chosen pair under the preview and digest, with the ledger and the card re-read as readback.
 * Rollback: the scope is turned off through its own runbook; the routes answer `scope_off` again; recorded decisions stay (a merge is undone only by the exact undo).
 
-## Step 7: deploy (**requires separate owner GO**)
+## Deploy: not a separate step (there is no step 7)
 
-* The code is merged to `main` but merge is not deploy. The Admin Person read routes (`/api/admin/person-search`, `/api/admin/person-id/...`) have no flag in the code: they exist as soon as the Worker is deployed and, while the index is absent or the marker is `closed`, name and browse queries answer the typed `person_search_index_unbuilt`; id and key lookups and the card work without the index. Deploy therefore opens the read routes; order it after steps 1 to 5 if the owner wants the first visible search to be complete.
-* Precondition: green CI on the deployed commit; `build.mjs` output verified by the pipeline.
-* Readback: `GET /api/admin/person-search?q=` ready, or `person_search_index_unbuilt` as expected before step 5; a card by id; zero writes in the GET audit.
-* Rollback: redeploy the previous version (code only; the schema and rows stay and are harmless).
+The deploy has already happened with each merge; there is nothing to request or order. The Admin Person read routes (`/api/admin/person-search`, `/api/admin/person-id/...`) have no flag: they are live now and, while the index is absent or the marker is `closed`, name and browse queries answer the typed `person_search_index_unbuilt`; id and key lookups and the card work without the index. Any further merge to `main`, a documentation-only one included, deploys again.
+
+* Readback, part of step 0 (authorized production read): `GET /api/admin/person-search?q=` answers `person_search_index_unbuilt` before step 5; a card opens by id.
+* Code rollback: a revert commit on `main`, which CI tests and then deploys. It needs no schema change. The later slices build on the earlier ones, so revert dependants together with what they depend on. Once the index tables exist, reverting the writer seam leaves the units unmaintained: set the marker to `closed` first.
 
 ## Ordering note
 
-Steps 1 to 5 can precede the deploy (the schema is applied without the code being deployed; writers already in production keep their legacy path until the tables exist), or the deploy can precede them (name and browse queries answer `person_search_index_unbuilt`). The owner chooses the order per step; each readback above is mandatory before the next GO is requested.
+Deploy comes before every step, so it is not part of the order. Production writers keep their legacy path until the index tables exist (step 1); from then on the deployed writers maintain the units. Steps 1 to 5 run in order, then step 6. Each readback above is mandatory before the next GO is requested.
 
 ## Not authorized by this page
 
-Schema apply, any production read or write, a backfill run, the marker opening, the Person scope, flags, Scheduled Tasks, Access, sync, cutover and deploy each need their own GO. Merging this plan grants none of them.
+Schema apply, any production read or write, a backfill run, the marker opening, the Person scope, flags, Scheduled Tasks, Access, sync and cutover each need their own GO. Merging this plan grants none of them; it does trigger the routine deploy of `main`.
