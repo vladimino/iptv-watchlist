@@ -265,6 +265,12 @@ export async function recordSourceObservation(env,{sourceKey,kind,observation,cl
  }catch(error){throw refuse('personal_unavailable','write',error);}
  return {outcome:'recorded',status:'pending',written:true};
 }
+// The open Diary observations whose Letterboxd id now has exactly one claim, a trusted and uncontested one: what an admission outcome made attributable. Oldest first, bounded; an indexed read of the open rows only.
+const ATTRIBUTABLE_SQL="SELECT o.source_key,o.kind,o.observation_id,o.claimed_value,o.status,o.value,o.observed_at,o.source,o.source_ref,o.ingested_at FROM personal_source_observation o"
+ +" WHERE o.claimed_scheme='letterboxd' AND o.status IN ('pending','conflict') AND o.source='letterboxd_diary'"
+ +" AND EXISTS (SELECT 1 FROM film_external_id e WHERE e.scheme='letterboxd' AND e.value=o.claimed_value AND e.trusted=1 AND e.conflicting=0)"
+ +" AND (SELECT COUNT(*) FROM film_external_id e WHERE e.scheme='letterboxd' AND e.value=o.claimed_value)=1 ORDER BY o.observed_at,o.observation_id LIMIT 100";
+export async function attributableDiaryObservations(env){return (await handle(env).prepare(ATTRIBUTABLE_SQL).bind().all()).results||[];}
 // A status change of one open observation, compare-and-swap on the status that was read. `attributed` needs the Film; `conflict` and `excluded` need a reason. It records EVIDENCE only: a fact is written by the fact writer.
 export async function settleSourceObservation(env,{sourceKey,kind,observationId,from='pending',status,filmId=null,reason=null}){
  if(!['pending','conflict','attributed','duplicate','excluded'].includes(status)||!['pending','conflict'].includes(from))throw refuse('invalid_status');

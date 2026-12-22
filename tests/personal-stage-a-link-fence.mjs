@@ -1,6 +1,5 @@
-// Characterization of a CONFIRMED DEFECT, not a contract: with Personal Stage A open, the Stage A slice fence (ADR 0246 decision 6.2(b))
-// refuses every write of `letterboxd/facts/links.json`, and some legacy callers have no relational route around that write.
-// The assertions below pin today's broken behaviour; the fix must invert them.
+// AIR-1004. With Personal Stage A open the slice fence (ADR 0246 decision 6.2(b)) refuses every write of `letterboxd/facts/links.json`. The Letterboxd writers take identity from the Film claims
+// instead and never write that document; a Diary film without a Film claim is kept as a source observation and does not cost the rest of the page.
 // Real built Worker bundle, scratch SQLite on the active migration chain, synthetic data only.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -12,12 +11,14 @@ import {d1Standin} from './d1-standin.mjs';
 import {workerBundle} from './worker-bundle.mjs';
 import {ALL_ACTIVE} from './personal-g1-numbered.mjs';
 import {filmSql,claimSql,markerSql} from './personal-facts-support.mjs';
+import {diaryPage,diaryRow,RUN,QUEUE,CURSOR} from './ratings-harness.mjs';
 
 const source=fs.readFileSync(workerBundle().index,'utf8')
  .replace(/^export default /m,'globalThis.__default=').replace(/^export \{[^}]*\};?/gm,'')
  .replace(/^export (const|async function|function|class) /gm,'$1 ').replace(/^import .*$/gm,'');
+let network=()=>{throw new Error('no network');};
 const context=vm.createContext({URL,URLSearchParams,TextEncoder,TextDecoder,Uint8Array,AbortSignal,AbortController,crypto:webcrypto,structuredClone,
- console:{log(){},warn(){},error(){}},Response,Request,Headers,setTimeout,clearTimeout,atob,btoa,fetch:()=>{throw new Error('no network');}});
+ console:{log(){},warn(){},error(){}},Response,Request,Headers,setTimeout,clearTimeout,atob,btoa,fetch:url=>network(url)});
 vm.runInContext(source,context);
 const Facts=vm.runInContext('LetterboxdFacts',context),Ratings=vm.runInContext('RatingsD1',context);
 
@@ -27,15 +28,15 @@ const chain=ALL_ACTIVE.map(name=>fs.readFileSync('migrations/'+name,'utf8'));
 let counter=0;
 // `old1` is linked before the flip and has a trusted Film claim; `bare` is linked before the flip and has no Film claim.
 // `new1` has a Film claim and no alias yet.
-async function world({flipped}){
+async function world({flipped,marker=markerSql('A')}){
  const DB=d1Standin(path.join(root,'w'+(counter++)+'.sqlite'));
  for(const text of chain)DB.sql(text);
  DB.sql("UPDATE ratings_domain_authority SET mode='d1',cutover='open',generation=1;UPDATE prediction_domain_authority SET mode='d1',writes='open' WHERE id=1;"
-  +filmSql('film:old')+filmSql('film:new')+claimSql('film:old','letterboxd','old1')+claimSql('film:new','letterboxd','new1'));
+  +filmSql('film:old')+filmSql('film:new')+claimSql('film:old','letterboxd','old1')+claimSql('film:old','tmdb','101')+claimSql('film:new','letterboxd','new1'));
  const env={DB,RATINGS_DB_REQUIRED:'on',BUCKET:{get:async()=>null,put:async()=>{throw new Error('unexpected R2 write');}}};
  await Facts.linkFilm(env,{letterboxd:'old1'});
  await Facts.linkFilm(env,{letterboxd:'bare'});
- if(flipped)DB.sql(markerSql('A'));
+ if(flipped)DB.sql(marker);
  return env;
 }
 const aliases=async env=>Object.keys((await Ratings.readOwned(env,'letterboxd/facts/links.json')).value).sort();
@@ -55,28 +56,124 @@ for(const [name,write] of Object.entries(writers)){
  await assert.doesNotReject(write(env),name+' before the flip');
 }
 
-// After the flip a NEW alias is refused by the fence, retried five times and reported as contention. Nothing is stored.
+const rowsOf=async(env,sql)=>(await env.DB.prepare(sql).all()).results;
+const kept=async env=>(await rowsOf(env,'SELECT claimed_value,kind,status,film_id FROM personal_source_observation ORDER BY claimed_value,kind')).map(row=>[row.claimed_value,row.kind,row.status,row.film_id].join(':'));
+const FROZEN=['letterboxd:bare','letterboxd:old1'];
+const plain=value=>JSON.parse(JSON.stringify(value));
+
+// After the flip every one succeeds too, and the frozen index is not touched.
 for(const [name,write] of Object.entries(writers)){
  const env=await world({flipped:true});
- await assert.rejects(write(env),{code:'write_contention'},name+' after the flip');
- assert.deepEqual(await aliases(env),['letterboxd:bare','letterboxd:old1'],name+': no alias');
- assert.deepEqual(await facts(env),[],name+': no fact, not even for the already linked film');
+ await assert.doesNotReject(write(env),name+' after the flip');
+ assert.deepEqual(await aliases(env),FROZEN,name+': the index stays frozen');
+}
+// A recorded flip that is not open fails closed: no document and no relational write.
+for(const [name,write] of Object.entries(writers)){
+ const env=await world({flipped:true,marker:markerSql('A',{state:'held'})});
+ await assert.rejects(write(env),{code:'stage_a_unavailable'},name+' while the stage is held');
+ assert.deepEqual(await facts(env),[],name);assert.deepEqual(await kept(env),[],name);
 }
 
-// An alias that already exists writes no document, so the same page without a new film is applied.
+// One page with a known film, a new claimed film, a linked film without a claim and an unknown film.
+{
+ const env=await world({flipped:true}),page=[item('bare'),item('old1'),item('new1'),item('none')];
+ assert.deepEqual(plain(await Facts.planDiaryChanges(env,page)).map(change=>change.kind),['added','added','added','added']);
+ const first=plain(await Facts.applyDiaryEvidence(env,page));
+ assert.deepEqual(await facts(env),['film:new:rating','film:new:watched','film:old:rating','film:old:watched']);
+ assert.deepEqual(first.unresolved,['bare','none']);
+ assert.deepEqual(first.changes.map(change=>change.lid),['old1','new1'],'a kept observation is not a change');
+ assert.deepEqual(first.ratings,{old1:4,new1:4});assert.equal(first.written,2);
+ const pending=['bare:rating:pending:','bare:watched:pending:','none:rating:pending:','none:watched:pending:'];
+ assert.deepEqual(await kept(env),pending);
+ assert.deepEqual(await aliases(env),FROZEN);
+
+ // The same page again: written films are neither due nor planned, the kept observations are not duplicated.
+ assert.deepEqual(plain(await Facts.planDiaryChanges(env,page)).map(change=>change.lid),['bare','none']);
+ const again=plain(await Facts.applyDiaryEvidence(env,page));
+ assert.equal(again.skipped,2);assert.equal(again.written,0);assert.deepEqual(again.changes,[]);assert.deepEqual(again.ratings,{old1:4,new1:4});
+ assert.deepEqual(await kept(env),pending);
+ // Replay confirmation reads the facts.
+ const shown=plain(await Facts.confirmDiaryEffects(env,{added:[{id:'old1'},{id:'none'}],updated:[{id:'new1',rating:4},{id:'old1',rating:3}]}));
+ assert.deepEqual(shown,{added:[{id:'old1'}],updated:[{id:'new1',rating:4}]});
+ // A changed rating is an update with the stored previous value.
+ const edit={...item('old1'),rating:4.5,readAt:'2026-12-21T12:00:00.000Z'};
+ const changed=plain(await Facts.planDiaryChanges(env,[edit]));
+ assert.equal(changed[0].kind,'updated');assert.equal(changed[0].from,4);
+ assert.equal((await Facts.applyDiaryEvidence(env,[edit])).written,1);
+
+ // Admission claims `none`: its kept observations become facts, without the page, and are closed once.
+ env.DB.sql(filmSql('film:none')+claimSql('film:none','letterboxd','none'));
+ assert.deepEqual(plain(await Facts.attributeDiaryObservations(env)),['none']);
+ assert.deepEqual((await facts(env)).filter(fact=>fact.startsWith('film:none')),['film:none:rating','film:none:watched']);
+ assert.deepEqual(await kept(env),['bare:rating:pending:','bare:watched:pending:','none:rating:attributed:film:none','none:watched:attributed:film:none']);
+ assert.deepEqual(plain(await Facts.attributeDiaryObservations(env)),[]);
+}
+// A kept observation never overrides a newer fact.
 {
  const env=await world({flipped:true});
- await Facts.applyDiaryEvidence(env,[item('old1')]);
- assert.deepEqual(await facts(env),['film:old:rating','film:old:watched']);
- // overlayView drops every personal field after the flip, so an applied film stays "due" and is planned again as a new watch.
- assert.equal((await Facts.planDiaryChanges(env,[item('old1')]))[0]?.kind,'added');
+ await Facts.applyDiaryEvidence(env,[item('none')]);
+ env.DB.sql(filmSql('film:none')+claimSql('film:none','letterboxd','none'));
+ await Facts.applyDiaryEvidence(env,[{...item('none'),rating:2,readAt:'2026-12-22T10:00:00.000Z'}]);
+ assert.equal((await rowsOf(env,"SELECT value FROM personal_fact WHERE film_id='film:none' AND kind='rating'"))[0].value,2);
+ assert.ok((await kept(env)).every(row=>row.endsWith(':attributed:film:none')));
 }
-
-// Second blocker on the same path: one linked film without a trusted Film claim aborts the page; later films are not written.
+// A contested claim is kept as a conflict and is not attributed.
 {
  const env=await world({flipped:true});
- await assert.rejects(Facts.applyDiaryEvidence(env,[item('bare'),item('old1')]),{code:'stage_a_film_unresolved'});
- assert.deepEqual(await facts(env),[]);
+ env.DB.sql(filmSql('film:x')+claimSql('film:x','letterboxd','none',{conflicting:1}));
+ assert.deepEqual(plain((await Facts.applyDiaryEvidence(env,[item('none'),item('old1')])).unresolved),['none']);
+ assert.deepEqual(await kept(env),['none:rating:conflict:','none:watched:conflict:']);
+}
+// The bridge judges by the claims: another Film's movie is a conflict, an unclaimed movie is retried, a claimed pair is linked.
+{
+ const env=await world({flipped:true});
+ env.DB.sql(claimSql('film:new','tmdb','202'));
+ assert.equal((await Facts.bridgeDiaryFilm(env,{lid:'old1',tmdb:'202'})).state,'conflict');
+ await assert.rejects(Facts.bridgeDiaryFilm(env,{lid:'old1',tmdb:'999'}),{code:'stage_a_film_unresolved'});
+ assert.equal((await Facts.bridgeDiaryFilm(env,{lid:'new1',tmdb:'202'})).state,'linked');
+}
+// The identity check goes on for an id without a claim (it is what creates the claim), and names no movie for it.
+{
+ const env=await world({flipped:true}),links=await Facts.diaryLinks(env,['none','old1']);
+ assert.deepEqual(plain(links.get('none')),{factKey:'lb-none',tmdb:null});
+ assert.equal(links.get('old1').tmdb,'101');
+}
+// The guards of an attached-pair link still commit in one batch, and a guard that does not hold refuses it.
+{
+ const env=await world({flipped:true}),guard=ok=>["UPDATE ratings_domain_cas SET ok=CASE WHEN "+ok+" THEN 1 ELSE 0 END WHERE id=1",[]];
+ let states=[];
+ const link=ok=>Facts.linkAttachedPair(env,{lid:'old1',tmdb:'101',extra:[guard('1')],statementsFor:state=>{states.push(state);return [["UPDATE film SET original_title='settled' WHERE id='film:old'",[]],guard(ok)];},blocked:false});
+ await assert.rejects(link('0'),{code:'write_contention'});
+ const title=async()=>(await rowsOf(env,"SELECT original_title AS t FROM film WHERE id='film:old'"))[0].t;
+ assert.notEqual(await title(),'settled');
+ await link('1');assert.equal(await title(),'settled');assert.deepEqual(states,['linked','linked']);
+ assert.deepEqual(await aliases(env),FROZEN);
 }
 
-console.log('personal stage A link fence: defect reproduced');
+// The Diary step end to end: the identity check of the same step admits an unknown film (stubbed here), its kept rating becomes a fact at once and the run names it as added.
+{
+ const env=await world({flipped:true}),Runs=vm.runInContext('LetterboxdRatings',context),Identity=vm.runInContext('LetterboxdDiaryIdentity',context),resolve=Identity.resolve;
+ env.DB.sql("UPDATE film_person_baseline SET state='loading',reference='t' WHERE id=1;UPDATE film_person_baseline SET state='verified' WHERE id=1;"
+  +"UPDATE film_person_authority SET mode='prepared',generation=1 WHERE id=1;UPDATE film_person_authority SET mode='d1',generation=2 WHERE id=1;");
+ const at=new Date().toISOString();
+ await Ratings.casOwned(env,QUEUE,null,()=>({schemaVersion:2,films:{},droppedRefs:0,migratedAt:at}));
+ await Ratings.casOwned(env,CURSOR,null,()=>({schemaVersion:2,coverage:{newestWatchedDate:null,oldestWatchedDate:null,reachedEnd:false},resumePage:null,writer:{runId:'ratings-storage-migrate',step:'migrate'}}));
+ const now=new Date(),day=new Date(now-86400000).toISOString().slice(0,10);
+ network=async url=>new Response(diaryPage([diaryRow('old1',8,day,'v1'),diaryRow('none',7,day,'v2'),diaryRow('bare',6,day,'v3')]),{status:200,headers:{'content-type':'text/html'}});
+ let offered=null;
+ Identity.resolve=async(_env,items)=>{offered=items.map(item=>item.lid);env.DB.sql(filmSql('film:none')+claimSql('film:none','letterboxd','none'));return {labels:new Map(),counts:{}};};
+ try{
+  const started=await Runs.start(env,{trigger:'scheduled',slotKey:'2026-12-22T1630'});assert.equal(started.created,true,JSON.stringify(started));
+  const reply=await Runs.step({...env,LETTERBOXD_USERNAME:'example',EPG_XML_URL:'https://epg.example/x.xml'},{runId:started.runId});
+  const run=plain((await Ratings.readOwned(env,RUN)).value);
+  assert.equal(reply.step.phase,'diary');assert.deepEqual([...offered].sort(),['bare','none','old1']);
+  assert.deepEqual(await facts(env),['film:none:rating','film:none:watched','film:old:rating','film:old:watched']);
+  assert.equal(run.diary.facts.written,2);assert.equal(run.diary.facts.unresolved,1);
+  const page1=run.diary.pageChanges['1'];
+  assert.equal(page1.state,'applied');assert.equal(page1.incomplete,undefined);
+  assert.deepEqual(page1.added.map(film=>[film.id,film.rating]).sort(),[['none',3.5],['old1',4]],'the film without a claim is not news');
+  assert.deepEqual(await aliases(env),FROZEN);
+ }finally{Identity.resolve=resolve;network=()=>{throw new Error('no network');};}
+}
+
+console.log('personal stage A link fence: ok');
