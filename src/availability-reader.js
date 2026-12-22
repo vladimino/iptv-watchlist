@@ -1,4 +1,4 @@
-// AIR-849 / ADR 0248 decisions 6 to 10 (E1c): the coherent by-film availability reader, and the page read of decision 10 (AIR-856). DORMANT: no route calls it, no consumer reads it,
+// AIR-849 / ADR 0248 decisions 6 to 10 (E1c): the coherent by-film availability reader, the whole-window read, and the page read of decision 10 (AIR-856, DORMANT). Only the Person pages (src/person-film-facts.js) read the first two;
 // and the legacy readers (the FilmAggregate storage-id bridge, the Worker TMDB map) are unchanged. It only reads D1: no write, no repair, no R2, no network.
 //
 // One read is: (1) the inert-schema probe and the published-EPG marker (one statement each), (2) the shared identity resolver's verdicts for the requested Films
@@ -27,6 +27,7 @@ import {filmAvailability,AVAILABILITY_ARCHIVE_MS,AVAILABILITY_SOON_MS} from './d
 
 export const AVAILABILITY_READ_PER_FILM_MAX=50;
 export const AVAILABILITY_READ_REQUEST_MAX=500;
+export const AVAILABILITY_WINDOW_REQUEST_MAX=5000;
 export const AVAILABILITY_READ_STATEMENT_BUDGET=40;
 export const AVAILABILITY_COVERAGE_KNOWN_ONLY='known_only';
 export const AVAILABILITY_COVERAGE_INCOMPLETE='incomplete';
@@ -375,4 +376,174 @@ export async function openAvailabilityPage(env,{nowMs,binding=null,statementLimi
   // The closing half of the before/after generation fence (decision 8).
   async close(){if(!sameMarker(markerOf(await sql(one,MARKER_SQL,[])),marker))refuse('generation_moved');},
  };
+}
+
+// ---- The whole window in one answer: its only consumer is the `programme=1` filter of the Person pages (src/person-film-facts.js) ----
+// It resolves the identity of every Film of the window, so a production window ends `budget_exceeded` and that filter refuses. A list, filter or sort of Films uses the page read above.
+// The window driver (decision 10) in two coherent steps: a driver statement fixes the bounded selection (the pinned run's attached rows in the window, ordered by
+// (start_ms, channel_id, film_id), at most requestCap+1) and returns its distinct stored Films; the shared resolver captures each stored Film; then ONE guarded
+// snapshot re-reads the same pinned selection with the runtime of the resolved survivor (never a redirect guess), the unbound probe per survivor, the
+// reference-less probe, the stored redirect edges, and the in-snapshot revalidation of every capture (`captureGuardSql`): a stored Film whose read-set moved
+// is `identity_moved` and its rows are withheld. Binds of the driver: run, fromMs, toMs, limit.
+export const AVAILABILITY_WINDOW_DRIVER_SQL=
+ 'WITH sel AS (SELECT canonical_film_id FROM published_epg_show WHERE programme_run_id=? AND canonical_film_id IS NOT NULL AND start_ms>=? AND start_ms<? ORDER BY start_ms,channel_id,film_id LIMIT ?) '
+ +'SELECT '
+ +'(SELECT json_object(\'rows\',COUNT(*),\'mode\',MAX(mode),\'cutover\',MAX(cutover),\'programmeRunId\',MAX(programme_run_id),\'generation\',MAX(generation)) FROM published_epg_authority WHERE id=1) AS marker,'
+ +'(SELECT COUNT(*) FROM sel) AS selected,'
+ +'(SELECT json_group_array(canonical_film_id) FROM (SELECT DISTINCT canonical_film_id FROM sel)) AS storedIds';
+// The guarded snapshot of the window. Binds, in order: run, fromMs, toMs, limit, roots [[stored, survivor], ...], guards [[stored, capturePayload], ...],
+// lid claims [[survivor, lid], ...], run, tmdb claims [[survivor, tmdb], ...], run, run (reference-less), stored ids JSON (redirect edges).
+export function availabilityWindowSnapshotSql(){
+ return 'WITH roots(stored,survivor) AS (SELECT json_extract(v.value,\'$[0]\'),json_extract(v.value,\'$[1]\') FROM json_each(?) v),'
+ +'sel AS (SELECT s.* FROM published_epg_show s WHERE s.programme_run_id=? AND s.canonical_film_id IS NOT NULL AND s.start_ms>=? AND s.start_ms<? ORDER BY s.start_ms,s.channel_id,s.film_id LIMIT ?) '
+ +'SELECT '
+ +'(SELECT json_object(\'rows\',COUNT(*),\'mode\',MAX(mode),\'cutover\',MAX(cutover),\'programmeRunId\',MAX(programme_run_id),\'generation\',MAX(generation)) FROM published_epg_authority WHERE id=1) AS marker,'
+ +'(SELECT json_group_array(json_array(s.canonical_film_id,s.film_id,s.channel_id,s.channel,s.start_ms,s.end_ms,s.epg_title,s.basis,s.source_lid,s.source_tmdb,m.runtime)) FROM sel s LEFT JOIN roots r ON r.stored=s.canonical_film_id LEFT JOIN film_metadata m ON m.film_id=r.survivor) AS shows,'
+ +'(SELECT json_group_array(json_extract(g.value,\'$[0]\')) FROM json_each(?) g WHERE NOT '+captureGuardSql("json_extract(g.value,'$[1]')")+') AS guardFailed,'
+ +'(SELECT IFNULL(json_group_array(json_array(root,n)),\'[]\') FROM (SELECT root,COUNT(*) AS n FROM ('
+ +'SELECT json_extract(c.value,\'$[0]\') AS root FROM json_each(?) c JOIN published_epg_show s ON s.programme_run_id=? AND s.canonical_film_id IS NULL AND s.source_lid IS NOT NULL AND s.source_lid=json_extract(c.value,\'$[1]\')'
+ +' UNION ALL '
+ +'SELECT json_extract(c.value,\'$[0]\') AS root FROM json_each(?) c JOIN published_epg_show s ON s.programme_run_id=? AND s.canonical_film_id IS NULL AND s.source_tmdb IS NOT NULL AND s.source_tmdb=json_extract(c.value,\'$[1]\')'
+ +') GROUP BY root)) AS unbound,'
+ +'(SELECT COUNT(*) FROM (SELECT 1 FROM published_epg_show WHERE programme_run_id=? AND source_lid IS NULL AND source_tmdb IS NULL LIMIT 1)) AS referenceLess,'
+ +'(SELECT IFNULL(json_group_array(json_array(from_id,to_film_id)),\'[]\') FROM film_redirect WHERE from_id IN (SELECT canonical_film_id FROM sel) OR from_id IN (SELECT value FROM json_each(?))) AS redirects';
+}
+// Valued Films first, then the others by film_id.
+const byValueThenId=(a,b)=>{
+ const ka=availabilitySortKey(a),kb=availabilitySortKey(b);
+ if(ka&&kb)return compareAvailabilityKeys(ka,kb);
+ if(ka||kb)return ka?-1:1;
+ return a.filmId<b.filmId?-1:a.filmId>b.filmId?1:0;
+};
+// Reads the pinned run's window grouped by resolved survivor (decision 10's driver): a driver statement fixes the bounded selection, the shared resolver
+// captures its distinct stored Films, and one guarded snapshot re-reads the same selection with the resolved survivors' runtimes, the unbound/reference-less
+// probes and the redirect edges. Every stored Film is validated by that capture (refused, unavailable, guard-moved or stale rows make its survivor group
+// `incomplete` with the merged reasons, or list the stored Film under `incompleteFilms` when no survivor group exists), never accepted unvalidated. The
+// returned `films` are in the availability order of decision 10.
+export async function readAvailabilityWindow(env,{nowMs,asOfMs,budgetLimit,perFilmMax=AVAILABILITY_READ_PER_FILM_MAX,requestMax=AVAILABILITY_WINDOW_REQUEST_MAX,budget:givenBudget}={}){
+ const asOf=asOfMs??nowMs;
+ if(!Number.isFinite(asOf))return {status:'invalid',http:400,reason:'invalid_now',films:[],incompleteFilms:[]};
+ const {fromMs,toMs}=availabilityWindowRange(asOf);
+ const pre=await prelude(env,{budget:givenBudget,budgetLimit});
+ if(pre.status)return {...pre,incompleteFilms:[]};
+ const {db,budget,marker}=pre;
+ if(!budget.take(1))return {...unavailable('budget_exceeded',{marker,statements:budget.used}),incompleteFilms:[]};
+ let driver;
+ try{driver=await one(db,AVAILABILITY_WINDOW_DRIVER_SQL,[marker.programmeRunId,fromMs,toMs,requestMax+1]);}
+ catch{return {...unavailable('canonical_read_unavailable',{marker,statements:budget.used}),incompleteFilms:[]};}
+ if(!sameMarker(markerOf(driver),marker))return {...unavailable('generation_moved',{marker:markerOf(driver),statements:budget.used}),incompleteFilms:[]};
+ const plannedIds=[...new Set(parseJsonColumn(driver.storedIds,[]).map(String))].sort();
+ const verdicts=new Map();
+ if(plannedIds.length){
+  const {results}=await resolveFilmIdentityBatch(env,plannedIds,{budget,pairVeto:true});
+  plannedIds.forEach((id,index)=>verdicts.set(id,results[index]));
+ }
+ const rootsJson=[],guardsJson=[],guardBuildFailed=new Set(),claimsBySurvivor=new Map();
+ for(const storedId of plannedIds){
+  const verdict=verdicts.get(storedId);
+  const survivor=verdict?.filmId??null;
+  rootsJson.push([storedId,survivor??storedId]);
+  if(verdict&&(verdict.verdict==='found'||verdict.verdict==='redirected')){
+   if(!claimsBySurvivor.has(survivor))claimsBySurvivor.set(survivor,{lid:new Set(),tmdb:new Set()});
+   const claims=claimsBySurvivor.get(survivor);
+   for(const lid of verdict.authorized?.letterboxd_lid||[])claims.lid.add(String(lid));
+   for(const tmdb of verdict.authorized?.tmdb_movie||[])claims.tmdb.add(String(tmdb));
+   try{guardsJson.push([storedId,captureGuardPayload(verdict.capture)]);}
+   catch{guardBuildFailed.add(storedId);}
+  }
+ }
+ const lidClaims=[],tmdbClaims=[];
+ for(const [survivor,claims] of claimsBySurvivor){
+  for(const lid of claims.lid)lidClaims.push([survivor,lid]);
+  for(const tmdb of claims.tmdb)tmdbClaims.push([survivor,tmdb]);
+ }
+ if(!budget.take(1))return {...unavailable('budget_exceeded',{marker,statements:budget.used}),incompleteFilms:[]};
+ let snap;
+ try{snap=await one(db,availabilityWindowSnapshotSql(),[JSON.stringify(rootsJson),marker.programmeRunId,fromMs,toMs,requestMax+1,JSON.stringify(guardsJson),JSON.stringify(lidClaims),marker.programmeRunId,JSON.stringify(tmdbClaims),marker.programmeRunId,marker.programmeRunId,JSON.stringify(plannedIds)]);}
+ catch{return {...unavailable('canonical_read_unavailable',{marker,statements:budget.used}),incompleteFilms:[]};}
+ const snapMarker=markerOf(snap);
+ if(!sameMarker(snapMarker,marker))return {...unavailable('generation_moved',{marker:snapMarker,statements:budget.used}),incompleteFilms:[]};
+ const moved=await fenceMoved(db,budget,marker);
+ if(moved)return {...unavailable(moved,{marker,statements:budget.used}),incompleteFilms:[]};
+ const tuples=parseJsonColumn(snap.shows,[]);
+ const globalTruncated=tuples.length>requestMax;
+ const rows=tuples.slice(0,globalTruncated?requestMax:undefined).map(tuple=>({canonicalFilmId:String(tuple[0]),filmId:String(tuple[1]),channelId:String(tuple[2]),channel:tuple[3]??null,startMs:Number(tuple[4]),endMs:tuple[5]==null?null:Number(tuple[5]),epgTitle:tuple[6]??null,basis:tuple[7]??null,sourceLid:tuple[8]==null?null:String(tuple[8]),sourceTmdb:tuple[9]==null?null:String(tuple[9]),runtimeMinutes:tuple[10]==null?null:Number(tuple[10])}));
+ const referenceLess=Number(snap.referenceLess)>0;
+ const guardFailed=new Set([...parseJsonColumn(snap.guardFailed,[]).map(String),...guardBuildFailed]);
+ const unbound=new Map(parseJsonColumn(snap.unbound,[]).map(([root,n])=>[String(root),Number(n)]));
+ const edges=new Map(parseJsonColumn(snap.redirects,[]).map(([from,to])=>[String(from),String(to)]));
+ const storedIds=[...new Set([...plannedIds,...rows.map(row=>row.canonicalFilmId)])].sort();
+ const incompleteFilms=[],bySurvivor=new Map(),refusedStored=[];
+ const groupOf=survivor=>{
+  if(!bySurvivor.has(survivor))bySurvivor.set(survivor,{filmId:survivor,storedFilmIds:new Set(),rows:[],reasons:new Set(),runtimeMinutes:null,runtimeSeen:false});
+  return bySurvivor.get(survivor);
+ };
+ for(const storedId of storedIds){
+  const verdict=verdicts.get(storedId);
+  const storedRows=rows.filter(row=>row.canonicalFilmId===storedId);
+  if(!verdict||verdict.verdict==='unavailable'){incompleteFilms.push({filmId:storedId,reasons:[plannedIds.includes(storedId)?verdict?.reason||'canonical_read_unavailable':'identity_moved']});continue;}
+  if(verdict.verdict!=='found'&&verdict.verdict!=='redirected'){
+   incompleteFilms.push({filmId:storedId,reasons:[storedRows.length?'stale_binding':verdict.reason||'identity_'+verdict.verdict]});
+   refusedStored.push(storedId);
+   continue;
+  }
+  const group=groupOf(verdict.filmId);
+  group.storedFilmIds.add(storedId);
+  if(!group.runtimeSeen&&storedRows.length){group.runtimeMinutes=storedRows[0].runtimeMinutes;group.runtimeSeen=true;}
+  if(guardFailed.has(storedId)){
+   group.reasons.add('identity_moved');
+   if(storedRows.length)group.reasons.add('stale_binding');
+   continue;
+  }
+  const valid=storedRows.filter(row=>authorizedRefs(row,verdict.authorized));
+  group.rows.push(...valid);
+  if(valid.length!==storedRows.length)group.reasons.add('stale_binding');
+ }
+ // A refused stored ancestor whose redirect chain lands on a returned survivor makes that survivor incomplete too.
+ for(const storedId of refusedStored){
+  let current=storedId;
+  for(let hop=0;hop<=IDENTITY_MAX_REDIRECT_HOPS;hop++){
+   const next=edges.get(current);
+   if(!next)break;
+   current=next;
+   const group=bySurvivor.get(current)||bySurvivor.get(verdicts.get(current)?.filmId);
+   if(group){group.reasons.add('stale_binding');break;}
+  }
+ }
+ // A stored Film that appeared after the driver planned the selection (a late bind inside the same generation) was never
+ // captured: its rows are withheld above, and every survivor it may belong to fails closed too — via the snapshot's own
+ // redirect edges when they reach a returned survivor, conservatively all returned groups when the association is unknown.
+ const plannedSet=new Set(plannedIds);
+ const unplannedStored=storedIds.filter(id=>!plannedSet.has(id));
+ if(unplannedStored.length){
+  let unknownAssociation=false;
+  for(const storedId of unplannedStored){
+   let current=storedId,group=bySurvivor.get(current)||bySurvivor.get(verdicts.get(current)?.filmId);
+   for(let hop=0;!group&&hop<=IDENTITY_MAX_REDIRECT_HOPS;hop++){
+    const next=edges.get(current);
+    if(!next)break;
+    current=next;
+    group=bySurvivor.get(current)||bySurvivor.get(verdicts.get(current)?.filmId);
+   }
+   if(group)group.reasons.add('identity_moved');
+   else unknownAssociation=true;
+  }
+  if(unknownAssociation)for(const group of bySurvivor.values())group.reasons.add('identity_moved');
+ }
+ const films=[...bySurvivor.values()].map(group=>{
+  const reasons=new Set(group.reasons);
+  const sortedRows=group.rows.sort((a,b)=>a.startMs-b.startMs||(a.channelId<b.channelId?-1:a.channelId>b.channelId?1:0)||(a.filmId<b.filmId?-1:a.filmId>b.filmId?1:0));
+  if(sortedRows.length>perFilmMax)reasons.add('cap_exhausted');
+  if(globalTruncated)reasons.add('cap_exhausted');
+  if((unbound.get(group.filmId)??0)>0)reasons.add('unbound_rows');
+  if(referenceLess)reasons.add('reference_less_run');
+  const shown=sortedRows.slice(0,perFilmMax);
+  const availability=filmAvailability(shown.map(row=>({start:row.startMs,end:row.endMs})),asOf,{runtimeMinutes:group.runtimeMinutes});
+  const coverage=reasons.size?AVAILABILITY_COVERAGE_INCOMPLETE:AVAILABILITY_COVERAGE_KNOWN_ONLY;
+  return {filmId:group.filmId,storedFilmIds:[...group.storedFilmIds].sort(),coverage,reasons:[...reasons],partial:coverage===AVAILABILITY_COVERAGE_INCOMPLETE,shows:shown.map(({runtimeMinutes,...row})=>row),availability,runtimeMinutes:group.runtimeMinutes};
+ });
+ const partial=globalTruncated||referenceLess||incompleteFilms.length||films.some(film=>film.partial);
+ const token=tokenOf({marker,asOf,window:[fromMs,toMs],rows:tuples,referenceLess,globalTruncated,guardFailed:[...guardFailed].sort(),unbound:[...unbound.entries()].sort(),redirects:[...edges.entries()].sort(),
+  digests:storedIds.map(id=>verdicts.get(id)?.capture?.digest??null)});
+ return {status:partial?'partial':'ok',http:200,marker,asOf,window:{fromMs,toMs},films:films.sort(byValueThenId),incompleteFilms,token,statements:budget.used,caps:{perFilmMax,requestMax,globalTruncated}};
 }
