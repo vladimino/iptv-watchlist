@@ -243,6 +243,9 @@ export const FILES={
  "catalog-available-scoped.mjs": {
   "suite": "core"
  },
+ "catalog-enrichment-availability.mjs": {
+  "suite": "core"
+ },
  "catalog-enrichment-fixtures.mjs": {
   "suite": "support",
   "note": "AIR-605 library: injected Letterboxd, TMDB and Wikidata responses for the Catalog Enrichment producer. Executing this file runs no check; catalog-enrichment-producer.mjs and migration-window-v47-runtime-compat.mjs import it."
@@ -383,6 +386,9 @@ export const FILES={
   "note": "AIR-930 library: real migration chain on the sqlite D1 stand-in (exprDepth 100) and the synthetic fixtures shared by the historical-inferred-claim*.mjs tests. Executing this file runs no check."
  },
  "migration-window-v47-runtime-compat.mjs": {
+  "suite": "core"
+ },
+ "film-people-block.mjs": {
   "suite": "core"
  },
  "person-catalog-api.mjs": {
@@ -1337,6 +1343,9 @@ export const FILES={
   "suite": "core"
  },
  "availability-section.mjs": {
+  "suite": "core"
+ },
+ "availability-window.mjs": {
   "suite": "core"
  },
  "availability-parity.mjs": {

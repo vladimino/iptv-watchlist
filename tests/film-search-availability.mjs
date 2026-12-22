@@ -89,6 +89,19 @@ async function drain(input,extra,on=env){
  assert.deepEqual(of('twoHop'),['available','known_only',NOW+63*HOUR]);
 }
 
+// The whole-window read of the same module answers the same, Film by Film. Its one difference is accepted (ADR 0248, amendment of 22 December 2026): it has no row cap per Film, so the capped Film is complete there.
+{
+ const read=await Availability.readAvailabilityWindow(env,{nowMs:NOW}),byId=new Map(read.films.map(film=>[film.filmId,film])),differ=[];
+ assert.equal(read.status,'partial');
+ for(const [id,want] of answer){
+  const film=byId.get(id),key=film&&Availability.availabilitySortKey(film);
+  const got=[film?.availability.state??'unavailable',film?.coverage??null,key?[key.rank,key.valueMs??Infinity]:null];
+  if(JSON.stringify(got)!==JSON.stringify([want.state,film?want.coverage:null,want.value]))differ.push([id,...got]);
+ }
+ assert.deepEqual(differ.map(([id,,coverage])=>[id,coverage]),[[world.named.manyRows.id,'known_only']]);
+ assert.ok(read.films.length>100);
+}
+
 // ---- 3. Parity with the brute-force answer, page by page, on every plan --------------------------------------------------------------------
 // The matching set and the basic order come from the basic search (proved by its own test); the availability, the filter and the order come from the model.
 const basic=new Map();
