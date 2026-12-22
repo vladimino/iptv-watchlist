@@ -148,7 +148,7 @@ assert.deepEqual(fetches.map(f=>f.url),['/api/catalog/film-id/tmdb_50'+FILM_SECT
 assert.equal(query('#film-screen-title').textContent,'Каталожный 50');
 assert.equal(query('#film-screen-status').textContent,'Только в каталоге');
 assert.match(html('#film-screen-score'),/Прогноз<\/span><strong>4\.6<\/strong>/,'the current prediction');
-assert.match(html('#film-screen-score'),/Оценка неизвестна/,'no stored rating fact is unknown');
+assert.match(html('#film-screen-score'),/Оценка Letterboxd не сохранена/,'complete coverage with no recorded fact');
 assert.match(html('#film-screen-fingerprint'),/Расследование|investigation|Механика/i);
 assert.match(html('#film-screen-credits'),/Режиссёр/);assert.match(html('#film-screen-credits'),/Актёр/);
 assert.match(html('#film-screen-availability'),/Нет показов в текущем окне программы/,'zero shows is an honest placeholder');
@@ -263,7 +263,7 @@ assert.match(html('#film-screen-score'),/Оценка Letterboxd<\/span><strong>
 reset();
 planFilm(52,{actualRating:null,watched:true});
 await open('tmdb_52');
-assert.match(html('#film-screen-score'),/Оценка неизвестна/,'watched without a stored rating fact is unknown');assert.match(html('#film-screen-score'),/Просмотрен/);
+assert.match(html('#film-screen-score'),/Оценка Letterboxd не сохранена/,'watched with complete coverage and no stored rating');assert.match(html('#film-screen-score'),/Просмотрен/);
 // A forecast the evaluator calls compatible shows its profile provenance; a stale one says it awaits recalculation; the fingerprint shows either way.
 reset();
 planFilm(53,{prediction:{predictedRating:4.1,probability4Plus:.7,confidence:'medium',matchSignals:['a'],mainRisk:'b',moodIds:[],tasteProfileVersion:1,compatibility:'compatible'}});
