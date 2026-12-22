@@ -29,11 +29,15 @@ const VERIFY="UPDATE film_person_baseline SET state='loading',reference='t' WHER
 // One migrated template, copied per scenario (a file copy, not a migration run).
 const template=path.join(root,'template.sqlite');
 assert.equal(sqlite(template,chain.map(sql).join('\n')).status,0);
+// The chain before 0092: the writer's in-batch guards are proven there on a raced batch that commits.
+const template91=path.join(root,'template91.sqlite');
+assert.equal(sqlite(template91,chain.filter(name=>name<'0092').map(sql).join('\n')).status,0);
+sqlite(template91,"UPDATE owner_review_authority SET mode='d1',generation=1 WHERE id=1");
 sqlite(template,"UPDATE owner_review_authority SET mode='d1',generation=1 WHERE id=1");
 let n=0;
-function database(stage='open'){
+function database(stage='open',base=template){
  const file=path.join(root,'ps-'+(n++)+'.sqlite');
- fs.copyFileSync(template,file);
+ fs.copyFileSync(base,file);
  if(['prepared','open','held'].includes(stage))assert.equal(sqlite(file,VERIFY+"UPDATE film_person_authority SET mode='prepared',generation=1 WHERE id=1").status,0);
  if(stage==='open'||stage==='held')assert.equal(sqlite(file,"UPDATE film_person_authority SET mode='d1',generation=2 WHERE id=1").status,0);
  if(stage==='held')assert.equal(sqlite(file,"UPDATE film_person_authority SET cutover='held',generation=3 WHERE id=1").status,0);
@@ -86,7 +90,12 @@ if(on(1)){
  assert.equal(heldReason(owner,loc()),'owner_kept');
  assert.equal(heldReason(dict,loc()),'reviewed_kept');
  assert.equal(heldReason(dict,loc({value:'Dict'})),null);
- assert.equal(heldReason(dict,loc({status:'reviewed',source:'other',sourceVersion:'other',provenance:{value:'Иное'},value:'Иное'})),null,'NULL incoming authority does not hold (SQL three-valued logic)');
+ const unsigned=loc({status:'reviewed',source:'other',sourceVersion:'other',provenance:{value:'Иное'},value:'Иное'});
+ assert.equal(heldReason(dict,unsigned),'reviewed_kept','the owner suppression needs a stored owner: a NULL incoming authority still holds over a dictionary row');
+ assert.equal(heldReason(owner,unsigned),null,'over an owner row a NULL incoming authority leaves the hold NULL (SQL three-valued logic)');
+ assert.equal(heldReason(dict,reviewed('X','owner')),'reviewed_kept','an owner value over a dictionary row is written and held');
+ assert.equal(heldReason(owner,reviewed('X','owner')),null);
+ assert.equal(heldReason({...dict,authority:null},reviewed('X','owner')),null,'a NULL stored authority makes the hold NULL');
  assert.equal(heldReason(null,loc()),null);
  assert.throws(()=>dimensionParams(ID,{status:'resolved'},'identity'),code('film_person_invalid'));
  assert.throws(()=>dimensionParams(ID,dim('identity'),'localization'),code('film_person_invalid'),'a state names its own slot');
@@ -226,17 +235,21 @@ if(on(5)){
  assert.equal(one(file,'SELECT COUNT(*) FROM localization_conflict'),1);
  // The owner review lands between the snapshot and the batch (it writes the dimension without this writer's revision): the in-batch guards still hold.
  for(const [name,incoming,expectedValue] of [['automatic',loc({value:'Автомат',provenance:{value:'Автомат'}}),'Гонка'],['dictionary',reviewed('Словарь-гонка','dictionary'),'Гонка'],['non-owner reviewed',loc({status:'reviewed',source:'other',sourceVersion:'other',provenance:{authority:'other',value:'Иное'},value:'Иное'}),'Гонка']]){
-  const race=database('open');seedPerson(race);
-  let landed=false;
-  const raced=envOf(race,{onBatch:()=>{if(landed)return;landed=true;sqlite(race,`INSERT INTO person_dimension (person_id,dimension,status,source,source_version,provenance_json,value,authority,attempts,next_action,updated_at) VALUES ('${ID}','localization','reviewed','owner','owner','{"authority":"owner"}','Гонка','owner',0,'keep','${T}')`);}});
-  const call={id:ID,expectedRevision:0,at:T2,requestId:'race',person:{identity,localization:incoming}};
-  // With the search index tables (0092) the input fence refuses the raced batch whole (AIR-982 S2: nothing written); the retry plans from the stored owner row and holds the value as before.
-  await assert.rejects(()=>recordPersonState(raced,call),code('film_person_precondition'));
-  assert.equal(revision(race,'person',ID),0,'the refused batch wrote nothing');
-  await recordPersonState(raced,call);
-  assert.deepEqual(rows(race,"SELECT status,authority,value FROM person_dimension WHERE dimension='localization'"),[{status:'reviewed',authority:'owner',value:expectedValue}],'the raced owner value stands against '+name);
-  assert.equal(one(race,"SELECT COUNT(*) FROM localization_conflict WHERE reason='owner_kept' AND value='"+incoming.value+"'"),1,'the held value is recorded in the batch ('+name+')');
-  assert.equal(one(race,"SELECT COUNT(*) FROM person_alias WHERE value='"+incoming.value+"'"),1);
+  for(const indexed of [false,true]){
+   const race=database('open',indexed?template:template91);seedPerson(race);
+   let landed=false;
+   const raced=envOf(race,{onBatch:()=>{if(landed)return;landed=true;sqlite(race,`INSERT INTO person_dimension (person_id,dimension,status,source,source_version,provenance_json,value,authority,attempts,next_action,updated_at) VALUES ('${ID}','localization','reviewed','owner','owner','{"authority":"owner"}','Гонка','owner',0,'keep','${T}')`);}});
+   const call={id:ID,expectedRevision:0,at:T2,requestId:'race',person:{identity,localization:incoming}};
+   if(indexed){
+    // With the search index tables (0092) the input fence refuses the raced batch whole (AIR-982 S2: nothing written); the retry plans from the stored owner row and holds the value.
+    await assert.rejects(()=>recordPersonState(raced,call),code('film_person_precondition'));
+    assert.equal(revision(race,'person',ID),0,'the refused batch wrote nothing');
+   }
+   await recordPersonState(raced,call);
+   assert.deepEqual(rows(race,"SELECT status,authority,value FROM person_dimension WHERE dimension='localization'"),[{status:'reviewed',authority:'owner',value:expectedValue}],'the raced owner value stands against '+name);
+   assert.equal(one(race,"SELECT COUNT(*) FROM localization_conflict WHERE reason='owner_kept' AND value='"+incoming.value+"'"),1,'the held value is recorded in the batch ('+name+')');
+   assert.equal(one(race,"SELECT COUNT(*) FROM person_alias WHERE value='"+incoming.value+"'"),1);
+  }
  }
  // The Person disappears between the read and the batch: the batch proves it still exists.
  const gone=database('open');seedPerson(gone);

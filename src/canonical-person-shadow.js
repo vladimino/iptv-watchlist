@@ -262,24 +262,22 @@ export async function stateShadowStatements(env,sql,plan,{id,at,planned=undefine
  const person={externalIds:[],aliases:[]};
  const out=await personShadowStatements(env,sql,plan,{id,person,at,planned});
  if(plan.state==='absent')return out;
- out.push(["INSERT INTO person_record_alias (record_id,person_id,kind,value,source,language,type,observed_at,provenance_json) SELECT r.record_id,r.person_id,a.kind,a.value,COALESCE(NULLIF(json_extract(a.provenance_json,'$.source'),''),"+sourceSql('r.record_id')+"),NULL,a.kind,?,a.provenance_json FROM person_alias a JOIN person_record r ON r.record_id=a.person_id WHERE a.person_id=? AND length(a.value) BETWEEN 1 AND 300 AND length(a.kind) BETWEEN 1 AND 64 AND json_valid(COALESCE(a.provenance_json,'null')) ON CONFLICT(record_id,kind,value,source) DO NOTHING",[at,id]]);
+ out.push(["INSERT INTO person_record_alias (record_id,person_id,kind,value,source,language,type,observed_at,provenance_json) SELECT r.record_id,r.person_id,a.kind,a.value,"+mirrorSourceSql('a.provenance_json','r.record_id')+",NULL,a.kind,?,a.provenance_json FROM person_alias a JOIN person_record r ON r.record_id=a.person_id WHERE a.person_id=? AND "+mirrorableSql('a')+" ON CONFLICT(record_id,kind,value,source) DO NOTHING",[at,id]]);
  return out;
 }
 
-// AIR-982 S2 (ADR 0270 decision 3): the shadow alias rows the legacy-alias mirror statements INSERT for a record (`stateShadowStatements`, `legacyFactsStatements`), as pure data: the same filter and the same
-// derived fields as the SQL (length bounds, valid provenance JSON, the source named by the provenance or else the source of the record id, the type equal to the kind). The search index seam models
-// the effect of those set-based statements with it; its in-batch input fence proves the model against what the database really wrote.
-export function mirroredAliasRows(recordId,legacyRows,at){
- const fallback=recordSourceOf(recordId),out=[];
- for(const row of legacyRows){
-  if(typeof row.value!=='string'||row.value.length<1||row.value.length>300||typeof row.kind!=='string'||row.kind.length<1||row.kind.length>64)continue;
-  let provenance=null;
-  if(row.provenance_json!=null){try{provenance=JSON.parse(row.provenance_json);}catch{continue;}}
-  const named=provenance&&typeof provenance==='object'&&!Array.isArray(provenance)?provenance.source:null;
-  out.push({kind:row.kind,value:row.value,source:typeof named==='string'&&named!==''?named:fallback,type:row.kind,observed_at:at});
- }
- return out;
+// AIR-982 S2 (ADR 0270 decision 3): the filter and the derived source of the legacy-alias mirror statements (`stateShadowStatements`, `legacyFactsStatements`). The search index seam reads its model
+// THROUGH THE SAME SQL, so SQLite's own rules hold in both: `length` counts code points, `json_extract` takes the first of duplicate keys and returns a non-string `$.source` as a number or JSON text
+// (stored as text). Its in-batch input fence proves the model against what the database really wrote.
+const mirrorSourceSql=(provenance,recordId)=>"COALESCE(NULLIF(json_extract("+provenance+",'$.source'),''),"+sourceSql(recordId)+")";
+const mirrorableSql=a=>"length("+a+".value) BETWEEN 1 AND 300 AND length("+a+".kind) BETWEEN 1 AND 64 AND json_valid(COALESCE("+a+".provenance_json,'null'))";
+const mirroredSelect=from=>"SELECT a.person_id,a.kind,a.value,CAST("+mirrorSourceSql('a.provenance_json','a.person_id')+" AS TEXT) AS source FROM "+from+" WHERE "+mirrorableSql('a');
+// The mirrored rows of legacy alias rows that are not all stored yet (the state writer adds some in the same batch).
+export async function readMirroredAliasRows(db,recordId,legacyRows){
+ const list=JSON.stringify(legacyRows.map(row=>[row.kind,row.value,row.provenance_json??null]));
+ return many(db,mirroredSelect("(SELECT ? AS person_id,json_extract(value,'$[0]') AS kind,json_extract(value,'$[1]') AS value,json_extract(value,'$[2]') AS provenance_json FROM json_each(?)) a"),[recordId,list]);
 }
+export const mirroredAliasRows=(rows,at)=>rows.map(row=>({kind:row.kind,value:row.value,source:row.source,type:row.kind,observed_at:at}));
 
 // AIR-982 S2 (ADR 0270 decision 3): the name delta of the SET-BASED credit admission (`admitStatements` then `legacyFactsStatements`) for the legacy Person ids `ids`, read BEFORE the batch. A missing record joins the holder of its
 // native sibling, else is its own Person; the actor forms are admitted before the director forms (two statements, so a director record sees an actor record admitted by the same batch); every record the batch holds then mirrors the
@@ -292,7 +290,7 @@ export async function readCreditAdmissionModel(db,ids){
  const [stored,persons,legacy]=await Promise.all([
   many(db,'SELECT record_id,person_id FROM person_record WHERE record_id IN (SELECT value FROM json_each(?))',[everyone]),
   many(db,'SELECT id FROM person WHERE id IN (SELECT value FROM json_each(?))',[JSON.stringify(list)]),
-  many(db,"SELECT person_id,kind,value,provenance_json FROM person_alias WHERE person_id IN (SELECT value FROM json_each(?)) AND kind='name'",[JSON.stringify(list)]),
+  many(db,mirroredSelect('person_alias a')+" AND a.person_id IN (SELECT value FROM json_each(?)) AND a.kind='name'",[JSON.stringify(list)]),
  ]);
  const exists=new Set(persons.map(row=>row.id));
  const assigned=new Map(stored.map(row=>[row.record_id,row.person_id]));
@@ -309,7 +307,7 @@ export async function readCreditAdmissionModel(db,ids){
  for(const row of legacy)aliasesOf.set(row.person_id,[...(aliasesOf.get(row.person_id)||[]),row]);
  return {personIds,admits:[...admitted.keys()],apply:(world,at)=>{
   for(const [id,holder] of admitted)world.admit(id,holder);
-  for(const id of list)if(world.has(id))for(const row of mirroredAliasRows(id,aliasesOf.get(id)||[],at))world.upsertAlias(id,row,{mode:'ignore'});
+  for(const id of list)if(world.has(id))for(const row of mirroredAliasRows(aliasesOf.get(id)||[],at))world.upsertAlias(id,row,{mode:'ignore'});
  }};
 }
 
@@ -323,7 +321,7 @@ export function admitStatements(where,params,at){
 // rejected (ADR 0242). A legacy key that maps to no typed key is not mirrored (it stays in the legacy table, authority before O3, and in the baseline).
 export function legacyFactsStatements(where,params,at){
  return [
-  ["INSERT INTO person_record_alias (record_id,person_id,kind,value,source,language,type,observed_at,provenance_json) SELECT r.record_id,r.person_id,a.kind,a.value,COALESCE(NULLIF(json_extract(a.provenance_json,'$.source'),''),"+sourceSql('r.record_id')+"),NULL,a.kind,?,a.provenance_json FROM person_alias a JOIN person_record r ON r.record_id=a.person_id WHERE r.record_id IN (SELECT p.id FROM person p WHERE "+where+") AND length(a.value) BETWEEN 1 AND 300 AND length(a.kind) BETWEEN 1 AND 64 AND json_valid(COALESCE(a.provenance_json,'null')) ON CONFLICT(record_id,kind,value,source) DO NOTHING",[at,...params]]
+  ["INSERT INTO person_record_alias (record_id,person_id,kind,value,source,language,type,observed_at,provenance_json) SELECT r.record_id,r.person_id,a.kind,a.value,"+mirrorSourceSql('a.provenance_json','r.record_id')+",NULL,a.kind,?,a.provenance_json FROM person_alias a JOIN person_record r ON r.record_id=a.person_id WHERE r.record_id IN (SELECT p.id FROM person p WHERE "+where+") AND "+mirrorableSql('a')+" ON CONFLICT(record_id,kind,value,source) DO NOTHING",[at,...params]]
  ];
 }
 export const redirectStatement=(where,params,at)=>['INSERT INTO person_redirect (from_id,to_person_id,at) SELECT r.record_id,r.person_id,? FROM person_record r WHERE '+where+' AND r.person_id<>r.record_id ON CONFLICT(from_id) DO NOTHING',[at,...params]];

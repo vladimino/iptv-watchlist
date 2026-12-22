@@ -211,7 +211,7 @@ writeAtomic('dist/server/index.js',[
   'const {PROJECTION_RESOLVER,filmLocalizationProjectionState,planFilmLocalizationProjection,projectionInputs,readOwnerReviewToken,witnessOf,writeFilmLocalizationProjection}=FilmLocalizationProjection;'),
  scopedImports('src/canonical-person-state.js','CanonicalPersonState','const {assertWritable,database,failed,many,one,readAuthority}=FilmPersonAuthority;\n'+
   'const {fenced}=CanonicalMutations;\n'+
-  'const {mirroredAliasRows,plannedHolderOf,readShadowPlan,stateShadowStatements}=PersonShadow;\n'+
+  'const {mirroredAliasRows,readMirroredAliasRows,plannedHolderOf,readShadowPlan,stateShadowStatements}=PersonShadow;\n'+
   'const {personSearchIndexPresent,personSearchIndexUnplanned,planPersonSearchMaintenance}=PersonSearchIndexWriter;'),
  scopedImports('src/canonical-person-adapters.js','CanonicalPersonAdapters','const {database,failed,many,one}=FilmPersonAuthority;\n'+
   'const {writerRoute}=CanonicalWriterRoute;\n'+

@@ -1,5 +1,6 @@
 // AIR-755 (ADR 0236 card S4, ADR 0242): the identity-first shadow of the standing Person and credit writers (mutatePerson, mutateFilm, mergeFilms).
 // Dormant and offline: scratch sqlite only, no Cloudflare, TMDB, model or production. Before O3 the legacy tables stay authority; the shadow is written in the SAME batch.
+import {isIndexStatement} from './support/person-search-statements.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import {migrated, sql} from './prediction-d1-flow-lib.mjs';
@@ -496,16 +497,16 @@ const nativeKey = id => ({scheme: id.startsWith('person:tmdb') ? 'tmdb_person' :
 {
   // 129 is the largest stored credit list of the catalog (production census 2026-12-07); the former 50-credit bound is gone.
   const sizes = [];
-  // The constant count is the writer's own contract, measured before 0092: with the search index tables every loaded Person adds its fences and unit rows (AIR-982 S2), so the batch then grows with the list.
+  // The constant count is the writer's own contract: the search index fences and unit rows (AIR-982 S2) grow with the list and are not counted.
   for (const [count, indexed] of [[5, false], [129, false], [129, true]]) {
     const file = world();
     if (!indexed) exec(file, 'DROP TABLE person_search_term; DROP TABLE person_search_sort; DROP TABLE person_search_state;');
     const ids = Array.from({length: count}, (_, i) => 'person:tmdb_actor/' + (7000 + i));
     for (const id of ids) await writePerson(file, id, {externalIds: [nativeKey(id)]});
     const seen = [];
-    const env = envOf(file, {maxBinds: 100, onBatch: async statements => { seen.push(statements.length); }});
+    const env = envOf(file, {maxBinds: 100, onBatch: async statements => { seen.push(statements.filter(item => !isIndexStatement(item.text)).length); }});
     await filmWrite(file, 'film:tmdb:900', {upsert: ids.map(personId => ({personId, role: 'actor'}))}, env);
-    if (!indexed) sizes.push(Math.max(...seen));
+    sizes.push(Math.max(...seen));
     assert.equal(one(file, "SELECT COUNT(*) FROM film_person_credit WHERE film_id='film:tmdb:900'"), count, count + ' credits stored');
     assert.deepEqual(sql(file, "SELECT person_id FROM film_person_credit WHERE film_id='film:tmdb:900' ORDER BY ordinal").map(row => row.person_id), ids, 'billing order kept as the ordinals');
     assert.equal(one(file, "SELECT COUNT(*) FROM film_person_credit_record WHERE film_id='film:tmdb:900' AND source='legacy'"), count, 'every credit is mirrored in the shadow');
@@ -516,6 +517,7 @@ const nativeKey = id => ({scheme: id.startsWith('person:tmdb') ? 'tmdb_person' :
     assert.equal(one(file, "SELECT COUNT(*) FROM film_person_credit WHERE film_id='film:tmdb:900'"), count - (count >> 1), 'half removed');
     assert.equal(one(file, "SELECT COUNT(*) FROM film_person_credit_record WHERE film_id='film:tmdb:900' AND source='legacy'"), count - (count >> 1), 'the legacy shadow follows the removal');
   }
+  assert.equal(sizes[2], sizes[1], 'the writer adds the same own statements with the index tables');
   assert.equal(sizes[0], sizes[1], 'the statement count of the batch does not grow with the credit list (' + sizes.join(' vs ') + ')');
 }
 

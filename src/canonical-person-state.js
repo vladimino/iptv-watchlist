@@ -24,7 +24,7 @@
 // same call (a no-op when it had applied) and by readback of the rows.
 import {assertWritable,database,failed,many,one,readAuthority} from './film-person-authority.js';
 import {fenced} from './canonical-mutations.js';
-import {mirroredAliasRows,plannedHolderOf,readShadowPlan,stateShadowStatements} from './canonical-person-shadow.js';
+import {mirroredAliasRows,readMirroredAliasRows,plannedHolderOf,readShadowPlan,stateShadowStatements} from './canonical-person-shadow.js';
 import {personSearchIndexPresent,personSearchIndexUnplanned,planPersonSearchMaintenance} from './person-search-index-writer.js';
 
 const COLUMNS='dimension,status,source,source_version,provenance_json,value,authority,last_error,failure_reason,retry_at,attempts,next_action,updated_at';
@@ -105,7 +105,8 @@ const in3=(value,list)=>value==null?null:list.includes(value);
 export function heldReason(stored,incoming){
  if(!stored||stored.status!=='reviewed')return null;
  const status=incoming?.status??null,authority=incoming?.provenance?.authority??null;
- const replaced=and3(eq3(status,'reviewed'),eq3(authority,'owner'));
+ // HOLD suppresses only an owner review over a STORED owner value: over a dictionary or bridge row the incoming owner value is held as well (and then overwrites).
+ const replaced=and3(eq3(stored.authority??null,'owner'),eq3(status,'reviewed'),eq3(authority,'owner'));
  return and3((stored.value??null)!==(incoming?.value??null),not3(replaced))===true?(stored.authority==='owner'?'owner_kept':'reviewed_kept'):null;
 }
 
@@ -205,18 +206,19 @@ async function planStateSearchIndex(db,{id,stored,plan,planned,at}){
  if(!(await personSearchIndexPresent(db)))return null;
  if(!planned)throw personSearchIndexUnplanned();
  const legacy=await many(db,'SELECT kind,value,provenance_json FROM person_alias WHERE person_id=?',[id]);
+ const held=plan.heldIncoming?.value??null;
+ const rows=new Map(legacy.map(row=>[row.kind+'\u0000'+row.value,row]));
+ const add=(kind,value,provenance)=>{const key=kind+'\u0000'+value;if(!rows.has(key))rows.set(key,{kind,value,provenance_json:provenance});};
+ for(const [sql,params] of plan.statements)if(sql===ALIAS_INSERT)add(params[1],params[2],params[3]);
+ if(held!==null&&heldReason(stored,plan.heldIncoming))add('name',held,json(plan.heldIncoming.provenance));
+ const mirrored=await readMirroredAliasRows(db,id,[...rows.values()]);
  return planPersonSearchMaintenance(db,{assertSql:fenced.assertSql,personIds:[planned.holder],admits:[id],present:true,apply:world=>{
   world.admit(id,planned.holder);
   if(plan.localization&&upsertOverwrites(stored,plan.localization)){
    const p=plan.localization;
    world.setLocalization(id,{status:p[2],source:p[3],authority:p[7],value:p[6],provenance_json:p[5],observed_at:p[13]});
   }
-  const rows=new Map(legacy.map(row=>[row.kind+'\u0000'+row.value,row]));
-  const add=(kind,value,provenance)=>{const key=kind+'\u0000'+value;if(!rows.has(key))rows.set(key,{kind,value,provenance_json:provenance});};
-  for(const [sql,params] of plan.statements)if(sql===ALIAS_INSERT)add(params[1],params[2],params[3]);
-  const held=plan.heldIncoming?.value??null;
-  if(held!==null&&heldReason(stored,plan.heldIncoming))add('name',held,json(plan.heldIncoming.provenance));
-  for(const row of mirroredAliasRows(id,[...rows.values()],at))world.upsertAlias(id,row,{mode:'ignore'});
+  for(const row of mirroredAliasRows(mirrored,at))world.upsertAlias(id,row,{mode:'ignore'});
  }});
 }
 

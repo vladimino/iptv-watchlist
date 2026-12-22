@@ -1,6 +1,6 @@
 // AIR-982 (ADR 0270 decision 3, slice S2): the ONE maintenance seam of the derived Person search index.
 //
-// Every canonical Person writer of the inventory (tests/person-search-index-writer-inventory.mjs) calls it in its OWN fenced batch. While the staged tables
+// Every canonical Person writer of the inventory (tests/person-search-writer-inventory.mjs) calls it in its OWN fenced batch. While the staged tables
 // (migrations/staged/person-search-index.sql: `person_search_term`, `person_search_sort`, `person_search_state`) are ABSENT a writer adds nothing and reads nothing but one bound column
 // probe (`personSearchIndexPresent`); a PARTIAL schema fails closed (`person_search_index_schema_inconsistent`), because a writer must not change the authority silently without the index it
 // believes it maintains. The readiness marker (`person_search_state`) is NOT consulted by writers: it gates the READER (S4) and is opened only by the reconciler (S3). Writers keep the

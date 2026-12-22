@@ -241,6 +241,8 @@ const merge = (file, ids, extra = {}) => Members.mergePersons(envOf(file), {merg
     state: (file, id) => recordPersonState(envOf(file), {id, expectedRevision: rev(file, 'person', id), at: AT2, requestId: 'held', person: {identity, localization}}),
     mutate: (file, id) => mutatePerson(envOf(file), {id, expectedRevision: rev(file, 'person', id), at: AT2, person: {contractVersion: 1, roleId: id.slice(7), externalIds: [], aliases: []}}),
     credit: (file, id) => mutateFilm(envOf(file), {id: 'film:tmdb:2', expectedRevision: rev(file, 'film', 'film:tmdb:2'), at: AT2, film: {contractVersion: 1, canonicalIdentity: null}, credits: {upsert: [{personId: id, role: 'director'}]}}),
+    // the record write itself admits the legacy Person under its own id
+    evidence: (file, id) => Store.writeRecordEvidence(envOf(file), {at: AT2, personId: id, expectedRevision: rev(file, 'person', id), records: [{recordId: id, source: 'letterboxd', externalIds: [ev(id)], aliases: []}]}),
   };
   for (const [name, call] of Object.entries(calls)) {
     const file = world();
@@ -252,4 +254,28 @@ const merge = (file, ids, extra = {}) => Members.mergePersons(envOf(file), {merg
   }
 }
 
+// ---- 8. the owner writes a name over a stored reviewed row that is not the owner's: written, and the replaced value held, exactly as the SQL HOLD does ----
+for (const [authority, sourceName] of [['dictionary', 'dictionary'], ['bridge', 'bridge']]) {
+  const file = world();
+  await seed(file, [TA]);
+  exec(file, `INSERT INTO person_dimension (person_id,dimension,status,source,source_version,provenance_json,value,authority,attempts,next_action,updated_at) VALUES ('${TA}','localization','reviewed','${sourceName}','${sourceName}','{"authority":"${authority}","value":"Словарь"}','Словарь','${authority}',0,'keep','${AT}');`);
+  const identity = {dimension: 'identity', status: 'resolved', updatedAt: AT, source: 'tmdb', sourceVersion: 'actor/1', provenance: {scope: 'role'}, nextAction: 'stop'};
+  const localization = {dimension: 'localization', status: 'reviewed', updatedAt: AT2, source: 'owner', sourceVersion: 'owner', provenance: {authority: 'owner', value: 'Владелец'}, value: 'Владелец', nextAction: 'keep'};
+  await recordPersonState(envOf(file), {id: TA, expectedRevision: rev(file, 'person', TA), at: AT2, requestId: 'owner-over-' + authority, person: {identity, localization}});
+  assert.equal(count(file, 'person_dimension', `person_id='${TA}' AND dimension='localization' AND authority='owner' AND value='Владелец'`), 1, 'the owner value is stored over ' + authority);
+  await report(file, [TA]);
+}
+// ---- 9. legacy aliases the mirror reads by SQLite rules: a non-string or duplicate `$.source`, and lengths in code points ----
+{
+  const file = world();
+  const astral = '\u{20000}'.repeat(200);
+  const aliases = [['Number', '{"source":7}'], ['Flag', '{"source":true}'], ['Object', '{"source":{"a":1}}'], ['Twice', '{"source":"first","source":"second"}'], [astral, '{"source":"wikidata"}'], ['Empty', '{"source":""}']];
+  exec(file, aliases.map(([value, provenance]) => `INSERT INTO person_alias (person_id,kind,value,provenance_json) VALUES ('${LD}','name','${value}','${provenance}');`).join('\n'));
+  await mutateFilm(envOf(file), {id: 'film:tmdb:2', expectedRevision: rev(file, 'film', 'film:tmdb:2'), at: AT2, film: {contractVersion: 1, canonicalIdentity: null}, credits: {upsert: [{personId: LD, role: 'director'}]}});
+  assert.equal(count(file, 'person_record_alias', `record_id='${LD}'`), aliases.length, 'every legacy alias is mirrored, the 200 code point one too');
+  await report(file, [LD]);
+  // the state writer reads the same rows through the same SQL, with its own new alias beside them
+  await recordPersonState(envOf(file), {id: LD, expectedRevision: rev(file, 'person', LD), at: AT2, requestId: 'mirror', person: {identity: {dimension: 'identity', status: 'resolved', updatedAt: AT, source: 'letterboxd', sourceVersion: 'director/1', provenance: {scope: 'role'}, nextAction: 'stop'}, aliases: [{kind: 'name', value: 'Мой вариант', provenance: {authority: 'owner'}}]}});
+  await report(file, [LD]);
+}
 console.log('person-search-index-writers: ok');
