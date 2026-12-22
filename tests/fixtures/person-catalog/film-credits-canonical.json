@@ -33,9 +33,9 @@
     "status": "present",
     "reference": "https://image.tmdb.org/t/p/w500/abc123.jpg",
     "source": "tmdb",
-    "license": null,
-    "attribution": null,
-    "licenseUrl": null
+    "license": "TMDB API Terms of Use",
+    "attribution": "TMDB",
+    "licenseUrl": "https://www.themoviedb.org/api-terms-of-use"
    }
   }
  ],

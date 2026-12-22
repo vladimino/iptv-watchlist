@@ -399,7 +399,7 @@ Persons without a usable name are excluded from the list, search and totals; `GE
 {"state": "resolved", "authority": "canonical",
  "people": [{"personId": "person:tmdb_actor/190", "role": "actor", "ordinal": 0, "roleId": "tmdb_actor/190",
    "name": {"value": "Клинт Иствуд"}, "originalName": "Clint Eastwood",
-   "portrait": {"status": "present", "reference": "…", "source": "tmdb", "license": null, "attribution": null, "licenseUrl": null}}],
+   "portrait": {"status": "present", "reference": "…", "source": "tmdb", "license": "TMDB API Terms of Use", "attribution": "TMDB", "licenseUrl": "https://www.themoviedb.org/api-terms-of-use"}}],
  "roles": {"director": {"state": "empty", "unnamed": 0, "truncated": false},
            "actor": {"state": "partial", "unnamed": 2, "truncated": true}}}
 ```
@@ -407,8 +407,9 @@ Persons without a usable name are excluded from the list, search and totals; `GE
 | Field | Meaning |
 | --- | --- |
 | `state` | `resolved`, or `unavailable` with `reason` (`canonical_read_unavailable`, `person_authority_unreadable`, `person_authority_moved`, `person_moved`, `survivor_moved`, `credits_absent`, `credits_unavailable`). Unavailable is never an empty list |
-| `authority` | `canonical`: `personId` is a canonical Person id that may be linked. `legacy` (any database whose Person authority is `legacy` or absent): the stored credits as before, plus `roleId`; no `originalName`, no `portrait`, no Person links |
+| `authority` | `canonical`: `personId` is a canonical Person id that may be linked. `legacy` (any database whose Person authority is `legacy` or absent): the stored credits as before, plus `roleId`; `name` is the whole resolved name object (below); no `originalName`, no `portrait`, no Person links |
 | `people[]` | Directors first, then actors, in credit order (`ordinal`). Never a blank `name.value`. `personId` keeps its place as the Person key consumers already use; `roleId` is the role id of the programme people filter |
+| `people[].name` | `canonical`: `{value}`. `legacy`: `{value, tier, source, held, rejected}`, where `tier` is `owner`, `reviewed` or `automatic`; `held[]` is `{value, source, tier, reason}` (lower-tier values not used) and `rejected[]` is `{source, value, reason}` (unusable automatic candidates). The resolver can add `ownerConflict` only to a valueless name, which is not served. Consumers read `value` |
 | `portrait.status` | `present`, `absent`, `unusable` (unsupported license) or `unavailable` (the portraits could not be read; names are still served) |
 | `roles.<role>.state` | `ready`, `partial` (`unnamed` > 0 or `truncated`), `empty` (no credit). `loading` is a client state |
 | `roles.<role>.truncated` | The read did not reach every participant; no number is claimed. `unnamed` counts blank-named credits within the read |

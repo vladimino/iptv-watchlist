@@ -45,7 +45,8 @@ assert.ok(Card.card(fixture('list-ok').items[2]).includes('Просмотрен�
 assert.ok(Card.card(fixture('detail-unnamed').person).includes('Имя неизвестно'));
 assert.ok(!Card.card({name:'<x>'}).includes('<x>')&&Card.card({name:'A'}).startsWith('<span'),'no id, no link');
 for(const credit of fixture('film-credits-canonical').people)assert.ok(Card.card(credit).includes(credit.name.value),'the card renders a Film credit');
-assert.equal(Card.attribution(fixture('list-ok').items[0].portrait),'');
+assert.ok(Card.attribution(fixture('list-ok').items[0].portrait).includes('TMDB · TMDB API Terms of Use'));
+assert.equal(Card.attribution(fixture('list-ok').items[1].portrait),'','no portrait, no attribution');
 assert.ok(Card.attribution(fixture('list-ok').items[3].portrait).includes('CC BY-SA 4.0'));
 {
  let removed=false,state=null;

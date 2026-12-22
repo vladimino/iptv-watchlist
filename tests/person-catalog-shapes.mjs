@@ -12,4 +12,9 @@ assert.throws(()=>list({...fixture('list-ok'),extra:1}),/unknown key/);
 assert.throws(()=>detail({contract:'person-detail/1',verdict:'found',personId:'person:x'}),/lacks person/);
 const blank=fixture('film-credits-canonical');blank.people[0].name={value:' '};
 assert.throws(()=>credits(blank),/bad value/);
+// A legacy name is the whole resolved name object, never {value} alone; a canonical one is {value} alone. Real answers run in film-detail-credits.mjs.
+const bare=fixture('film-credits-legacy');bare.people[0].name={value:'Анна Пример'};
+assert.throws(()=>credits(bare),/lacks tier/);
+const rich=fixture('film-credits-canonical');rich.people[0].name={value:'Boris Sample',tier:'automatic'};
+assert.throws(()=>credits(rich),/unknown key tier/);
 console.log('Person catalog shapes: '+names.length+' fixtures');

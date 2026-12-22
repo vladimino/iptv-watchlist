@@ -53,9 +53,17 @@ export function filmography(body){
  if(body.verdict==='found'||body.verdict==='redirected')return exact(body,{contract:oneOf('person-filmography/1'),verdict:string,personId:string,order:oneOf('new','old'),films:each(filmRow),programme},'filmography',body.verdict==='redirected'?{requestedId:string,next:string}:{next:string});
  exact(body,{contract:oneOf('person-filmography/1'),verdict:oneOf('absent','invalid','unavailable'),reason:string},'filmography');
 }
-// The delivered Film detail credits (AIR-997, src/film-detail-route.js): canonical entries carry originalName and portrait, legacy ones do not.
+// The delivered Film detail credits (AIR-997, src/film-detail-route.js). Canonical entries carry name.value, originalName and portrait. Legacy entries carry the
+// whole resolved Person name (resolved() in src/canonical-read-model.js) and neither of the two.
+const anyText=value=>value===null||typeof value==='string';
+function legacyName(value,at){
+ exact(value,{value:string,tier:oneOf('owner','reviewed','automatic'),source:string,
+  held:each((item,path)=>exact(item,{value:string,source:string,tier:oneOf('reviewed','automatic'),reason:string},path)),
+  rejected:each((item,path)=>exact(item,{source:anyText,value:()=>true,reason:string},path))},at,{ownerConflict:Array.isArray});
+}
+const canonicalName=(value,at)=>exact(value,{value:string},at);
 export function creditEntry(value,at='credit',authority='canonical'){
- exact(value,{personId:string,role:oneOf('director','actor'),ordinal:count,roleId:string,name:(item,path)=>exact(item,{value:string},path),...(authority==='canonical'?{originalName:nullable(string),portrait:(item,path)=>portrait(item,path)}:{})},at);
+ exact(value,{personId:string,role:oneOf('director','actor'),ordinal:count,roleId:string,...(authority==='canonical'?{name:canonicalName,originalName:nullable(string),portrait:(item,path)=>portrait(item,path)}:{name:legacyName})},at);
 }
 export function credits(section){
  if(section.state!=='resolved')return exact(section,{state:oneOf('unavailable'),reason:string},'credits');
