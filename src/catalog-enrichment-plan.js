@@ -99,7 +99,9 @@ export function afterOutcome(row,outcome,now){
  if(outcome.type==='success')return {...row,failures:0,transportStreak:0,pendingSince:null,retryAt:null,failureClass:null};
  if(outcome.type==='transport'){
   const streak=(row.transportStreak||0)+1;
-  return {...row,transportStreak:streak,pendingSince:row.pendingSince||now,retryAt:new Date(Math.max(at+transportDelayMs(streak),outcome.cooldownUntil?Date.parse(outcome.cooldownUntil):0)).toISOString(),failureClass:'transport'};
+  // Watchlist first-core (O-2a): retry on the next C1 tick. The 15 min · 2^(streak−1) ladder misses the ten-minute Sync ceiling (a 1/5/15 deferral after an uncaught throw did the same). An active upstream cooldown still waits until cooldownUntil.
+  const delay=outcome.immediate?0:transportDelayMs(streak);
+  return {...row,transportStreak:streak,pendingSince:row.pendingSince||now,retryAt:new Date(Math.max(at+delay,outcome.cooldownUntil?Date.parse(outcome.cooldownUntil):0)).toISOString(),failureClass:'transport'};
  }
  if(outcome.type==='owner_required')return {...row,status:'needs_attention',failureClass:'owner_required',pendingSince:null};
  const failures=(row.failures||0)+1;

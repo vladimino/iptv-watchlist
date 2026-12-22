@@ -751,6 +751,85 @@ const enriched=file=>rows(file,'SELECT film_id FROM film_metadata ORDER BY updat
   assert.ok(upP.calls.some(url=>/movie\/128/.test(url)),'core is fetched in this Workflow step slice, not starved by Person signals');
   assert.ok(rows(p.file,"SELECT film_id FROM film_metadata WHERE film_id='film:tmdb:128'").length>=1,'usable core is written before Person drain resumes');
  }
+ // Watchlist first-core: after a core fetch error the next C1 tick still writes film_metadata before the ten-minute fixture clock ends (04:30 Madrid 22 Dec 2026: 1/5/15 deferral put retry_at past the ceiling).
+ {
+  const CLOSED_MS=Date.parse('2026-12-22T03:32:01.000Z');
+  const CEILING_MS=10*60*1000;
+  let nowMs=CLOSED_MS;
+  const slaClock=()=>new Date(nowMs).toISOString();
+  const w=world();
+  sql(w.file,tmdbFilm(1280608));
+  sql(w.file,`INSERT INTO catalog_enrichment_scope (scope,activated,enabled,revision,updated_at) VALUES ('person',1,1,1,'${slaClock()}');`);
+  let blows=0;
+  const calls=[];
+  const impl=async url=>{
+   url=String(url);calls.push(url);
+   if(url.startsWith('https://api.themoviedb.org/')){
+    if(blows===0){blows++;throw new Error('injected core fetch error');}
+    const id=Number(/movie\/(\d+)/.exec(url)[1]);
+    return res(200,JSON.stringify(movie(id)));
+   }
+   if(url.startsWith('https://query.wikidata.org/'))return res(200,JSON.stringify({results:{bindings:[]}}));
+   throw new Error('unexpected '+url);
+  };
+  const handoff=async()=>({ok:true,present:true,films:[{filmId:'film:tmdb:1280608',dueAt:new Date(CLOSED_MS).toISOString()}],complete:true,unresolved:0});
+  const run=()=>D.drain(w.env,{runId:'sla-core-'+(tick++),clock:slaClock,tools:{},fetchImpl:impl,handoff});
+  let metadata=0;
+  for(let i=0;i<5&&metadata===0;i++){
+   if(i>0)nowMs+=2*60*1000;
+   assert.ok(nowMs-CLOSED_MS<CEILING_MS,'still inside the 10-minute fixture clock before tick '+(i+1));
+   await run();
+   const retry=rows(w.file,"SELECT retry_at FROM catalog_enrichment_state WHERE film_id='film:tmdb:1280608' AND part='core' AND source='tmdb'")[0];
+   if(metadata===0&&retry?.retry_at)assert.ok(Date.parse(retry.retry_at)-nowMs<=1000,'Watchlist first-core retries on the next tick, not in 5 or 15 minutes: '+retry.retry_at);
+   metadata=rows(w.file,"SELECT film_id FROM film_metadata WHERE film_id='film:tmdb:1280608'").length;
+  }
+  assert.equal(blows,1,'the first TMDB core fetch failed once');
+  assert.equal(metadata,1,'after that error a C1 tick writes film_metadata before the 10-minute fixture clock ends');
+  assert.ok(nowMs-CLOSED_MS<CEILING_MS,'the write is inside the fixture clock');
+  assert.ok(calls.filter(url=>/movie\/1280608/.test(url)).length>=2,'TMDB is asked again after the error');
+  console.log('AIR-815 D7 core-fetch retry: first TMDB fetch error, film_metadata written at T+'+Math.round((nowMs-CLOSED_MS)/1000)+'s (ceiling 600s) film:tmdb:1280608');
+ }
+ // Persistent TMDB throw (the 04:30 miss): production maxFilms Infinity must not re-pick the Film as ordinary live and leave retry_at at 15 min · 2^(streak−1).
+ {
+  const CLOSED_MS=Date.parse('2026-12-22T03:32:01.000Z');
+  const CEILING_MS=10*60*1000;
+  let nowMs=CLOSED_MS;
+  const slaClock=()=>new Date(nowMs).toISOString();
+  const w=world();
+  sql(w.file,tmdbFilm(1280608));
+  sql(w.file,`INSERT INTO catalog_enrichment_scope (scope,activated,enabled,revision,updated_at) VALUES ('person',1,1,1,'${slaClock()}');`);
+  let blows=0;
+  const impl=async url=>{
+   url=String(url);
+   if(url.startsWith('https://api.themoviedb.org/')){blows++;throw new Error('injected persistent core fetch error');}
+   if(url.startsWith('https://query.wikidata.org/'))return res(200,JSON.stringify({results:{bindings:[]}}));
+   throw new Error('unexpected '+url);
+  };
+  const handoff=async()=>({ok:true,present:true,films:[{filmId:'film:tmdb:1280608',dueAt:new Date(CLOSED_MS).toISOString()}],complete:true,unresolved:0});
+  for(let i=0;i<5;i++){
+   if(i>0)nowMs+=2*60*1000;
+   assert.ok(nowMs-CLOSED_MS<CEILING_MS,'still inside the 10-minute fixture clock before persistent tick '+(i+1));
+   await D.drain(w.env,{runId:'sla-core-persist-'+(tick++),clock:slaClock,tools:{},fetchImpl:impl,handoff});
+   const retry=rows(w.file,"SELECT retry_at FROM catalog_enrichment_state WHERE film_id='film:tmdb:1280608' AND part='core' AND source='tmdb'")[0];
+   assert.ok(retry?.retry_at,'persistent throw still records a TMDB core retry_at');
+   assert.ok(Date.parse(retry.retry_at)-nowMs<=1000,'persistent Watchlist first-core throw keeps retry_at at now, not +60 min: '+retry.retry_at);
+   assert.equal(rows(w.file,"SELECT film_id FROM film_metadata WHERE film_id='film:tmdb:1280608'").length,0,'a persistent TMDB throw writes no film_metadata');
+  }
+  assert.ok(blows>=5,'TMDB is asked on every tick while the throw persists');
+  console.log('AIR-815 D7 persistent core-fetch throw: retry_at stayed at now across 5 ticks, blows='+blows+' film:tmdb:1280608');
+ }
+ {
+  const w=world();
+  sql(w.file,tmdbFilm(55)+filmRow('film:tmdb:55',{reason:null})+partRow('film:tmdb:55'));
+  const pl=await lease(w);
+  const at='2026-12-22T03:32:01.000Z';
+  const gen=generationOf(w.file);
+  const nowRetry=await D.deferFilm(w.env,{filmId:'film:tmdb:55',leaseId:pl,generation:gen,now:at,nextTick:true});
+  assert.equal(nowRetry,at,'Watchlist first-core deferral is the next tick');
+  const later=await D.deferFilm(w.env,{filmId:'film:tmdb:55',leaseId:pl,generation:gen,now:at});
+  assert.ok(Date.parse(later)-Date.parse(at)>=60000,'ordinary Films keep the 1/5/15 ladder');
+  await S.releaseLease(w.env,{leaseId:pl,now:clock()});
+ }
  // AIR-815 22:30: a Watchlist core with retry_at in the future is not currently addressed, but Person must still stay pending (g1369: personSignals=150 during backoff, then error_backoff, no core).
  {
   const b=world();
