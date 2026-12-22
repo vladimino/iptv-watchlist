@@ -303,7 +303,7 @@ const named=w=>one(w,`SELECT COUNT(*) n FROM person_localization_source WHERE pe
  assert.deepEqual(runner.asked[mark],[P950],'the retry is the first AI call of the step');
  assert.equal(named(w),1);
 }
-// 17. A throwing AI runner with due demoted retries stops AI for the step, not the lookups
+// 17. A throwing AI runner with due demoted retries costs two calls a step and does not stop the lookups
 {
  const demoted=[950,951,952],ids=demoted.map(n=>'person:tmdb_actor/'+n);
  const w=await starved({history:150,demoted});
@@ -318,15 +318,15 @@ const named=w=>one(w,`SELECT COUNT(*) n FROM person_localization_source WHERE pe
  try{for(let step=0;step<3;step++){
   calls=0;
   const result=await run(w,nameless,{budget:STEP,personAi:broken,clock:now});
-  assert.equal(calls,1,'AI is off after the first throw');
-  assert.equal(result.counts.personErrors,1,JSON.stringify(result.counts));
+  assert.equal(calls,2,'a full outage costs two calls a step');
+  assert.equal(result.counts.personErrors,2,JSON.stringify(result.counts));
   assert.ok(result.counts.personUnits>=D.BUDGET.personFloor,'lookups keep running: '+JSON.stringify(result.counts));
  }}finally{console.warn=warn;}
  // lookups are served ahead of AI rows, whatever the Person id
  exec(w,`UPDATE person_enrichment_state SET status='due',retry_at=NULL WHERE person_id='${ids[2]}' AND part='name' AND source='tmdb'`);
  assert.deepEqual((await PStore.demotedWork(w.env,{ids,now:now(),limit:10,aiOn:true})).map(work=>work.source),['tmdb','ai','ai']);
 }
-// 18. After a throw no other AI route runs in that step (ordinary due rows, the AI page), and the AI error is not one of the three that stop the lane
+// 18. After the second throw no other AI route runs in that step (ordinary due rows, the AI page), and the AI errors are not among the three that stop the lane
 {
  const demoted=[950,951,952],ids=demoted.map(n=>'person:tmdb_actor/'+n),list="'"+ids.join("','")+"'";
  const w=await starved({history:8,demoted});
@@ -345,8 +345,28 @@ const named=w=>one(w,`SELECT COUNT(*) n FROM person_localization_source WHERE pe
   const value=target[prop];return typeof value==='function'?value.bind(target):value;}})};
  const warn=console.warn;console.warn=()=>{};
  let result;try{result=await run({...w,env},nameless,{budget:{...D.BUDGET,statements:20000,handoverAt:15000},personAi:broken,clock:now});}finally{console.warn=warn;}
- assert.equal(calls,1,JSON.stringify(result.counts));
- assert.equal(result.counts.personErrors,3,JSON.stringify(result.counts));
+ assert.equal(calls,2,JSON.stringify(result.counts));
+ assert.equal(result.counts.personErrors,4,JSON.stringify(result.counts));
  assert.ok(result.counts.personUnits>0,'the lane went on: '+JSON.stringify(result.counts));
+}
+// 19. One row whose input always throws does not disable AI for the others: due retries and never-attempted demoted Persons are still named
+{
+ const w=await starved({history:150,demoted:[950,951,952]});
+ const now=manual(),mute=model(()=>true);
+ const count=where=>one(w,`SELECT COUNT(*) n FROM person_enrichment_state WHERE source='ai' AND ${where}`);
+ for(let step=0;step<6&&count("person_id IN ('person:tmdb_actor/950','person:tmdb_actor/951','person:tmdb_actor/952')")<3;step++)await run(w,nameless,{budget:STEP,personAi:mute,clock:now});
+ assert.equal(count("status='due' AND person_id='"+P950+"'"),1);
+ // 952 loses its AI row: a demoted Person the model has not been asked about, while the bad retry stays due
+ exec(w,"DELETE FROM person_enrichment_state WHERE source='ai' AND person_id<>'"+P950+"' AND person_id<>'person:tmdb_actor/951'");
+ now.add(10*60e3);
+ let calls=0;
+ const answer=model(),runner=async(name,body)=>{if(body.messages[1].content.includes(P950)){calls++;throw new Error('bad input');}return answer(name,body);};
+ const warn=console.warn;console.warn=()=>{};
+ try{for(let step=0;step<3;step++){
+  calls=0;
+  const result=await run(w,nameless,{budget:STEP,personAi:runner,clock:now});
+  assert.equal(calls,1,'the bad row is asked once a step');assert.equal(result.counts.personErrors,1,JSON.stringify(result.counts));
+ }}finally{console.warn=warn;}
+ for(const n of [951,952])assert.equal(one(w,`SELECT COUNT(*) n FROM person_localization_source WHERE person_id='person:tmdb_actor/${n}' AND source='ai'`),1,'named: '+n);
 }
 console.log('person enrichment starvation ok');

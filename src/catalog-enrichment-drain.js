@@ -556,9 +556,9 @@ export async function drain(rawEnv,{runId,clock=()=>new Date().toISOString(),too
  // measured tokens and cost of a model batch are summed as they are; an unknown usage is counted as unknown, never as zero (ADR 0236: measured/unknown token and cost contract)
  const addPersonCost=cost=>{if(!cost)return;if(cost.known){counts.personAiTokens+=cost.inputTokens+cost.outputTokens;counts.personAiMicroUsd+=Math.round(cost.usd*1e6);}else counts.personAiUnknown++;};
  // AIR-1003: the step's Person floor and the demoted queue (read once per step).
- let floorUnits=0,floorAttempts=0,demoted=null,sparedErrors=0,aiDown=false;
- // a thrown AI unit turns AI work off for the rest of the step: the row is unchanged (no `retry_at`, no failure count), so it would be picked again
- const aiOn=()=>typeof personAi==='function'&&!aiDown;
+ let floorUnits=0,floorAttempts=0,demoted=null,sparedErrors=0,aiThrows=0;
+ // a thrown AI unit leaves its row unchanged (no `retry_at`, no failure count): the first one of a step only skips that row or page, so one bad input does not hold back the others; the second turns AI off for the step
+ const aiOn=()=>typeof personAi==='function'&&aiThrows<2;
  const skip=new Set(),addressedSkip=new Set(); // `addressedSkip`: a core-only (addressed) pick that came back idle is not a reason to skip the Film's other runnable parts
  // AIR-816: what Person signal admission has spent in this step, and whether the last pick saw Film work (assumed until the first pick has looked)
  let signalStatements=0,filmWaiting=true;
@@ -617,8 +617,9 @@ export async function drain(rawEnv,{runId,clock=()=>new Date().toISOString(),too
    // a Person failure is its own: the lane stops for this run after three, and the Film work (and the run) carry on; it never ends the drain through the Film error count
    counts.personErrors++;
    if(personPick.source==='ai'||personPick.aiPage){
-    aiDown=true;sparedErrors++; // counted and logged, not one of the three that stop the lane
-    if(demoted?.queue)demoted.queue=demoted.queue.filter(work=>work.source!=='ai'&&!work.aiPage);
+    aiThrows++;sparedErrors++; // counted and logged, not one of the three that stop the lane
+    if(!personPick.aiPage)personSkip.add(personUnitKey(personPick)); // a thrown page is passed by its cursor
+    if(!aiOn()&&demoted?.queue)demoted.queue=demoted.queue.filter(work=>work.source!=='ai'&&!work.aiPage);
    }else personSkip.add(personUnitKey(personPick));
    counts.lastError=String(error?.code||'person_unit').slice(0,80);
    logPersonFailure('unit',error);
@@ -709,7 +710,8 @@ export async function drain(rawEnv,{runId,clock=()=>new Date().toISOString(),too
      // AIR-1003: the floor below serves the demoted Persons without an external name first: their due external name lookups and (with a runner) AI retries, then (with a runner) their AI page. Their rows are reopened as `new`, so the ordinary picks already order them ahead of history.
      if(!demoted.queue)try{
       demoted.queue=await demotedWork(env,{ids:demoted.ids,now:clock(),limit:budget.demotedWindow??BUDGET.demotedWindow,aiOn:aiOn()});
-      if(!demoted.queue.length&&aiOn()&&demoted.ids.length)demoted.queue.push({source:'ai-page',personId:'',part:'name',dueSince:'',aiPage:true,demoted:true});
+      // the page follows due AI retries too: a retry that stays due must not keep the never-attempted demoted Persons off their page
+      if(demoted.queue.every(work=>work.source==='ai')&&aiOn()&&demoted.ids.length)demoted.queue.push({source:'ai-page',personId:'',part:'name',dueSince:'',aiPage:true,demoted:true});
      }catch(error){demotedOff(error);}
      demoted.queue=demoted.queue.filter(work=>!personSkip.has(personUnitKey(work)));
      // the Workers AI fallback takes its turn through the SAME class pick, as a unit of the historical share (a Person the lookups left without a name; only with an injected runner, none while AI is off)

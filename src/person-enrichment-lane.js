@@ -4,7 +4,7 @@
 //   consume   one Person signal inbox pass (the shared inbox, guarded, exactly once);
 //   peek      the next due unit per class (live: cohorts live and new, background: history), by the indexed due selection;
 //   run       ONE unit through stepWork and the production writer port, with the production reader;
-//   ai        one eligible batch through stepAi, only when the caller injected a runner (the Workflow shell injects none while AI is off).
+//   ai        one eligible batch through stepAi, only when the caller injected a runner (`src/worker.js` passes the native Workers AI runner, null without the `AI` binding).
 import {readScope,runnableSignals,consumeSignal,dueWork,demotedSignals} from './person-enrichment-store.js';
 import {stepWork,stepAi} from './person-enrichment-producer.js';
 import {commitPersonEnrichment} from './person-enrichment-writer.js';

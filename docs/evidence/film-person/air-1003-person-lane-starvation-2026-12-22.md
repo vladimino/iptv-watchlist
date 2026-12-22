@@ -40,7 +40,7 @@ The inventory is read once per step, with no stop: it was tried and dropped, bec
 
 ## Thrown AI runner
 
-A thrown runner error writes nothing to the `ai` row, so the same due demoted rows were picked again in every step and three throws stopped the Person lane. Now the first thrown AI unit turns AI work off for the step and is not one of the three errors; lookups are selected ahead of `ai` rows. Tests 17 and 18 of `tests/person-enrichment-starvation.mjs`. One row whose input always throws would keep AI off in each step where it is picked first.
+A thrown runner error writes nothing to the `ai` row, so the same due demoted rows were picked again in every step and three throws stopped the Person lane. Turning AI off on the first throw then let one row whose input always throws disable AI for everyone. Now the first thrown AI unit of a step skips only that row or page, the second turns AI off for the step, neither counts toward the three errors, and the demoted AI page follows due retries. Tests 17 to 19. Not solved: two such rows served first turn AI off in every step; a never-attempted Person whose input throws takes the other Persons of its batch with it.
 
 ## Not verified
 
