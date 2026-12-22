@@ -2371,6 +2371,11 @@ export const FILES={
   "kind": "mutation",
   "note": "Every assertion is that a one-rule mutant of the owner command module is killed by the matching functional test. That measures how effective the tests are. It is not a check of production behaviour."
  },
+ "admin-person-queue-mutation.mjs": {
+  "suite": "non-functional",
+  "kind": "mutation",
+  "note": "AIR-982: one-rule mutants of the quality-queue Person card (server mark, client load, queue-free links); each is killed by admin-person-page."
+ },
  "admin-person-page.mjs": {
   "suite": "core",
   "note": "AIR-982 S5: the Admin Person UI (search/browse, typed states, Person card, filmography) driven over the real S4 routes and fixture DB; read-only, GET-only, no snapshot."

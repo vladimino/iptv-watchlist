@@ -484,6 +484,8 @@ async function adminReadRoute(request,env,url){
    const item=kind==='film'?AdminQuery.getFilm(films,id):AdminQuery.getPerson(people,id);
    if(!item)return await finish({...base,error:'not_found'},404);
    if(kind==='film')return await finish({...base,kind,item:{...item,titleReview:adminTitleReview(item)}});
+   // AIR-982: in canonical authority mode the snapshot name review is retired (the same predicate as its POST), so the record carries no `nameReview` and tells the page to open the canonical Person card.
+   if(kind==='person'&&typeof CanonicalPersonOwnerPreview!=='undefined'&&await CanonicalPersonOwnerPreview.canonicalMode(env))return await finish({...base,kind,item:{...item,canonicalPerson:true}});
    if(kind==='person'&&typeof personNameState==='function'){
     const subjects=snapshot.records.personSubjects||{};
     const subject=subjects[item.id]||item;

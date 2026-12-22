@@ -115,6 +115,11 @@ function adminCatalogOverlayView(tmdb,result){
  if(status==='unavailable'||result&&result.status===503)return {state:'unavailable'};
  return {state:'error'};
 }
+function adminPersonDetailInto(view,loaded){
+ const films=loaded.films&&loaded.films.state==='ready'?loaded.films:null;
+ view.personDetail={detail:loaded.detail,films:loaded.films,shown:films?films.films.slice():[],next:films?films.next:null};
+ view.entityMissing=loaded.detail.verdict==='absent'||loaded.detail.verdict==='invalid';
+}
 // The page view in canonical mode. The canonical search and detail answers stand on their own: a failing or stale snapshot-dependent answer (queue overview,
 // Person group, Person detail, review overlay) marks only its own part in `view.partial` and never replaces or hides them. A held pin is neither dropped nor
 // mixed: snapshot answers that disagree with it, or with each other, are all marked stale and none is adopted.
@@ -165,10 +170,7 @@ async function loadAdminCanonical(state,options={}){
  view.personCanonical=people.state==='ready'?{state:'ready',rows:people.items,indexLag:people.indexLag,workBound:people.workBound,notice:null}:{...people,rows:[],notice:null};
  view.personResults=view.personCanonical.rows;view.personNext=people.state==='ready'?people.next:null;
  if(by.canonicalPerson){
-  const loaded=by.canonicalPerson.view;
-  const films=loaded.films&&loaded.films.state==='ready'?loaded.films:null;
-  view.personDetail={detail:loaded.detail,films:loaded.films,shown:films?films.films.slice():[],next:films?films.next:null};
-  view.entityMissing=loaded.detail.verdict==='absent'||loaded.detail.verdict==='invalid';
+  adminPersonDetailInto(view,by.canonicalPerson.view);
  }
  if(adopt)view.pin=adopt;else view.pin=pin;
  if(built){
@@ -219,6 +221,12 @@ async function loadAdminLive(state,options={}){
   if(name==='films'){view.filmResults=body.items||[];view.filmNext=body.nextCursor||null;}
   if(name==='people'){view.personResults=body.items||[];view.personNext=body.nextCursor||null;}
   if(name==='detail'){if(result.status===404)view.entityMissing=true;else view.entity=body.item||null;}
+ }
+ // AIR-982: a queue keeps its snapshot groups, but a canonical-mode Person opens the canonical Person card (the server marks the record).
+ if(state.kind==='person'&&view.entity?.canonicalPerson){
+  const loaded=await loadAdminPersonDetail(state.id,{fetch:options.fetch,signal:options.signal});
+  if(loaded.state==='aborted'){view.mode='aborted';return view;}
+  adminPersonDetailInto(view,loaded);
  }
  return view;
 }

@@ -14,6 +14,8 @@ import * as FilmSearchReader from '../../src/film-search-reader.js';
 import * as FilmDetailRoute from '../../src/film-detail-route.js';
 import * as CanonicalReadModel from '../../src/canonical-read-model.js';
 import * as FilmAggregateResolver from '../../src/film-aggregate-resolver.js';
+import * as CanonicalPersonOwnerPreview from '../../src/canonical-person-owner-preview.js';
+import {scoped, scopedImports} from '../../scripts/bundle-scope.mjs';
 
 export const TA = 'person:tmdb_actor/190', TD = 'person:tmdb_director/190', Y = 'person:tmdb_actor/191', H = 'person:actor/hong-gil-dong';
 export const CA = 'person:tmdb_actor/500', CD = 'person:tmdb_director/500', K = 'person:tmdb_actor/804', N = 'person:actor/nameless-credit';
@@ -75,12 +77,21 @@ export function adminRoute(file, options = {}) {
   const context = vm.createContext({
     Response, Request, Headers, URL, URLSearchParams, Date, Intl, Map, Set, JSON, Promise, Object, Array, Number, String, Error, TextEncoder, TextDecoder, Uint8Array, crypto: webcrypto, console,
     json: (body, status = 200) => new Response(JSON.stringify(body), {status, headers: {'content-type': 'application/json'}}),
-    PersonSearchReader: SearchReader, PersonDetailRoute: DetailRoute, FilmSearchReader, FilmDetailRoute, CanonicalReadModel, FilmAggregateResolver,
+    PersonSearchReader: SearchReader, PersonDetailRoute: DetailRoute, CanonicalPersonOwnerPreview, FilmSearchReader, FilmDetailRoute, CanonicalReadModel, FilmAggregateResolver,
     fetch: () => { counters.fetch += 1; throw new Error('network must not be touched'); },
   });
-  vm.runInContext(fs.readFileSync('src/admin/read.js', 'utf8'), context);
+  // `options.programme`: the snapshot routes (queues, `people/<id>`) read a projection of this programme by the real query library instead of the refusing stub.
+  if (options.programme) {
+    for (const source of ['src/domain/film-person.js', 'src/domain/person-name-review.js']) vm.runInContext(fs.readFileSync(source, 'utf8'), context);
+    vm.runInContext(scoped('src/domain/film-search.js', 'FilmSearch') + '\n' + scopedImports('src/domain/admin-query.js', 'AdminQuery', 'const {normalizeFilmSearchText:fold}=FilmSearch;'), context);
+  }
+  vm.runInContext(fs.readFileSync(JSON.parse(process.env.PERSONPAGE_SOURCE_MAP || '{}')['src/admin/read.js'] ?? 'src/admin/read.js', 'utf8'), context);
   context.__count = () => { counters.snapshot += 1; };
   vm.runInContext('adminLoadSnapshot=async()=>{__count();throw new Error("snapshot stub")}', context);
+  if (options.programme) {
+    context.__programme = options.programme;
+    vm.runInContext('adminLoadSnapshot=async()=>({records:adminProjection(__programme,{},{},"' + AT + '",null),tuple:{programmeRunId:"r",generationEtag:"g",programmeEtag:"p",titlesVersion:null,peopleVersion:null,reviewsVersion:null},info:{},filmPersonGate:null})', context);
+  }
   const bucket = new Proxy({}, {get() { throw new Error('object storage must not be touched'); }});
   const env = () => ({DB: d1Standin(file, {rowStats: stats, onQuery: text => { counters.statements.push(text); }, ...(options.standin || {})}), BUCKET: bucket});
   const route = vm.runInContext('adminReadRoute', context);

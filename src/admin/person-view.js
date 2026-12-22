@@ -194,6 +194,7 @@ function adminPersonFilmsStop(films) {
   return `<div class="admin-state ${stale ? 'admin-state-stale' : 'admin-state-error'} admin-person-state" role="alert" data-admin-person-films-stop="${adminEscape(reason || films.verdict || '')}"><span>${adminEscape(adminPersonReason(reason))}</span>${films.filmId ? `<span>Фильм: ${adminEscape(films.filmId)}${films.redirectedTo ? ' → ' + adminEscape(films.redirectedTo) : ''}</span>` : ''}<button type="button" class="admin-refresh" data-admin-person-films-restart>Начать список заново</button></div>`;
 }
 function adminPersonFilmography(model, state) {
+  state = {...state, queue: ''};
   const films = model.films;
   const head = '<h3 id="admin-person-films-title">Фильмография';
   if (!films) return '';
@@ -223,6 +224,8 @@ function adminPersonDetailTyped(detail) {
 }
 function adminPersonDetailPanel(model, state) {
   const detail = model.detail;
+  // Links of the card leave a quality queue: a queue reads snapshot ids only, and the card names canonical ids.
+  state = {...state, queue: ''};
   if (!detail || !detail.person) return adminPersonDetailTyped(detail || {verdict: 'unavailable', reason: 'person_read_unavailable'});
   const person = detail.person;
   // The owner editor (S6a) is offered only on the canonical, non-redirected card: a redirected id is a former Person, and a legacy catalogue has no canonical Person to decide on.
