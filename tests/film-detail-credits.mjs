@@ -6,6 +6,7 @@ import fs from 'node:fs';
 import {d1Standin} from './d1-standin.mjs';
 import {migrated} from './prediction-d1-flow-lib.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
+import {catalogEmbeddedCast} from '../src/canonical-catalog-reader.js';
 import {filmDetailVerdict} from '../src/film-detail-route.js';
 import {FILM_CREDITS_PORTRAIT_CHUNK, FILM_CREDITS_PORTRAIT_SQL, FILM_CREDITS_ROLE_CAP} from '../src/film-credits-reader.js';
 import {CANONICAL_CREDIT_SELECTION_SQL} from '../src/film-person-authority.js';
@@ -115,6 +116,17 @@ mode(file, 'canonical');
   assert.ok(blind.people.every(item => item.portrait.status === 'unavailable'), 'an unreadable portrait domain is unknown, not absent');
   const noTable = (await read(env(file, {rewrite: text => text.replace('JOIN person_portrait_source', 'JOIN person_portrait_source_missing')}))).sections.credits;
   assert.equal(noTable.people[0].portrait.status, 'unavailable', 'another missing table is not the proven absent portrait');
+}
+
+// ---- a whitespace-only alias is not a name: counted as unnamed here and in the embedded cast ----
+{
+  const blank = world(person(1) + person(2, {name: '   '}));
+  mode(blank, 'canonical');
+  const credits = (await read(env(blank))).sections.credits;
+  assert.deepEqual([credits.people.map(item => item.personId), credits.roles.actor], [[pid(1)], {state: 'partial', unnamed: 1, truncated: false}]);
+  const {cast} = await catalogEmbeddedCast(env(blank), [{id: 'tmdb_400'}]);
+  const [embedded] = cast.values();
+  assert.deepEqual([embedded.actors.map(item => item.holder), embedded.creditsUnnamed], [[pid(1)], 1]);
 }
 
 // ---- the built Worker serves the same shape (bundle wiring) ----

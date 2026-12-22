@@ -380,7 +380,7 @@ async function adminCanonicalDetail(env,segment,heldPin){
  if(typeof FilmDetailRoute==='undefined'||typeof FilmDetailRoute.filmDetailVerdict!=='function')return json({contract:'admin-film-detail/1',verdict:{verdict:'unavailable',reason:'route_unloaded'}},503);
  let captured=null;
  const deps=typeof CanonicalReadModel!=='undefined'&&typeof CanonicalReadModel.readFilms==='function'
-  ?{readFilms:async(readEnv,ids)=>{const read=await CanonicalReadModel.readFilms(readEnv,ids);captured=read?.items?.get?.(ids[0])||null;return read;}}
+  ?{readFilms:async(readEnv,ids,options)=>{const read=await CanonicalReadModel.readFilms(readEnv,ids,options);captured=read?.items?.get?.(ids[0])||null;return read;}}
   :{};
  // The detail resolution is kept internally (never on the public body) so the overlay can fence it again at its closing boundary.
  let witness=null;
