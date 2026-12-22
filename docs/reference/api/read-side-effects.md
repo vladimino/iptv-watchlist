@@ -50,6 +50,8 @@ No read writes storage in any scenario ([AIR-413](https://trello.com/c/orvuzDW5)
 
 AIR-934 registers `GET /api/catalog/search` and `GET /api/catalog/film-id/<segment>` as reads ([rollout](../../runbooks/film-search-read-activation.md)). The numeric `GET /api/catalog/film/<digits>` route is unchanged. The new samples are in `tests/get-write-baseline.mjs` and have no write entry. Merge of that registration is a separate owner GO.
 
+AIR-997 registers `GET /api/catalog/persons` ([contract](catalog.md#person-list-route-air-997)) as a read: only SELECTs, no write entry; its samples are in `tests/get-write-baseline.mjs`.
+
 AIR-374 P4 adds only SELECTs of the Film/Person marker tables to `GET /api/d1/*` and, at `open`, SELECTs of `tmdb_retirement_decision`, `film_external_id`, `film_redirect` and `film_rated_admission` to `GET /api/catalog/film/<tmdbId>` (and at `open` that route no longer reads the two R2 objects of the archive fallback). No writing read is added; the baseline above is unchanged and `tests/get-write-audit.mjs` passes unmodified. AIR-690 narrows `GET /api/d1/status` to three `COUNT(*)` SELECTs and the version SELECT (fewer reads than before: no `actual_rating`, `prediction_current`, `candidate`, `import_receipt` or projector reads); it adds no write, and the six `/api/d1/` samples of the baseline are unchanged ([contract](d1-catalog.md#d1-status-contract)).
 
 AIR-649 adds no read on a deployed Worker. The test seam, while on and Film/Person is `open`, adds the FilmAggregate SELECT set (plain `SELECT`, through `readFilmReadiness`) to a `found` `GET /api/catalog/film/<tmdbId>` and skips the page's separate prediction and ratings overlays. It adds no write. The four `/api/catalog/film/` samples of the baseline are unchanged.
