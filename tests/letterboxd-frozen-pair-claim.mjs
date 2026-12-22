@@ -7,7 +7,7 @@ import crypto from 'node:crypto';
 import {d1Standin} from './d1-standin.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
 import {markerSql} from './personal-facts-support.mjs';
-import {run,digestOf,proveFrozenPair,COHORT_DIGEST} from '../scripts/letterboxd-frozen-pair-claim.mjs';
+import {run,main,digestOf,proveFrozenPair,COHORT_DIGEST} from '../scripts/letterboxd-frozen-pair-claim.mjs';
 
 const root=fs.mkdtempSync(path.join(os.tmpdir(),'iptv-hist-'));
 process.on('exit',()=>{try{fs.rmSync(root,{recursive:true,force:true});}catch{/* best effort */}});
@@ -75,7 +75,9 @@ const count=file=>trusted(file).length;
 }
 // Every refusal writes nothing.
 const drop=(file,change)=>{const index=getDoc(file,'letterboxd/facts/links.json');change(index);putDoc(file,'letterboxd/facts/links.json',index);};
+const record=extra=>({schemaVersion:1,factKey:'tmdb-2',links:{letterboxd:'H002',tmdb:'2'},redirectTo:null,migrating:null,...extra});
 const refusals={
+ link_inferred:file=>putDoc(file,'letterboxd/facts/films/tmdb-2.json',record({inferredPairs:[{letterboxd:'H002',tmdb:'2',kind:'inferred'}]})),
  stage_a_not_open:file=>sqlite(file,"UPDATE personal_stage SET state='held' WHERE stage='A'"),
  pair_not_in_index:file=>drop(file,index=>{delete index['letterboxd:H002'];}),
  index_pair_ambiguous:file=>drop(file,index=>{index['letterboxd:H999']='tmdb-2';}),
@@ -99,5 +101,28 @@ for(const [reason,break_] of Object.entries(refusals)){
  }});
  const out=await run(env,PAIRS,{...options,apply:true}).catch(error=>({outcome:'threw',written:0,error:error.code}));
  assert.ok(moved);assert.notEqual(out.outcome,'complete');assert.equal(count(file),0,'the moved index refused the batch');
+}
+// The command line: whatever reached the database is never exit 3, and the output names no id.
+{
+ const call=async(file,state,args=['--apply','--confirm-go','--request-id','air996-test-0003'],env=envOf(file))=>{
+  const lines=[];
+  const code=await main({argv:['node','op','--allowlist','x',...args],env:{},digest,print:text=>lines.push(text),readFile:()=>JSON.stringify({eligible:PAIRS}),
+   openBinding:async()=>({binding:env.DB,ctx:{writeState:state}})});
+  assert.ok(NO_NAMES(lines.join('')),lines.join(''));
+  return [code,JSON.parse(lines.join(''))];
+ };
+ assert.equal((await call(flipped(),'none',[]))[0],0,'dry run');
+ assert.equal((await call(flipped(),'none',['--apply']))[0],2,'apply without confirmation');
+ assert.equal((await call(flipped(),'committed'))[0],0);
+ const held=flipped();sqlite(held,"UPDATE personal_stage SET state='held' WHERE stage='A'");
+ assert.equal((await call(held,'none'))[0],3,'refused before a write');
+ // The stage is held right after the first claim batch committed: the readback cannot prove it, and the answer is not "nothing written".
+ const file=flipped(),env=envOf(file),inner=env.DB;let fired=false;
+ env.DB=new Proxy(inner,{get(target,name){
+  if(name!=='batch')return typeof target[name]==='function'?target[name].bind(target):target[name];
+  return async statements=>{const out=await target.batch(statements);if(!fired&&count(file)){fired=true;sqlite(file,"UPDATE personal_stage SET state='held' WHERE stage='A'");}return out;};
+ }});
+ const [code,out]=await call(file,'committed',undefined,env);
+ assert.ok(fired);assert.deepEqual([code,out.outcome,out.written],[4,'partial',0]);assert.equal(count(file),1);
 }
 console.log('letterboxd frozen pair claim: ok');

@@ -42,7 +42,9 @@ export async function proveFrozenPair(env,{lid,tmdb}){
  if(!key||links.value['tmdb:'+tmdb]!==key)return refused('pair_not_in_index');
  if(Object.entries(links.value).some(([alias,other])=>other===key&&alias!=='letterboxd:'+lid&&alias!=='tmdb:'+tmdb))return refused('index_pair_ambiguous');
  const record=await document(db,RECORD(key));
- if(!record||record.value.redirectTo||record.value.migrating||String(record.value.links?.letterboxd)!==lid||String(record.value.links?.tmdb)!==tmdb)return refused('record_disagrees');
+ if(!record||record.value.redirectTo||record.value.migrating||record.value.factKey!==key||String(record.value.links?.letterboxd)!==lid||String(record.value.links?.tmdb)!==tmdb)return refused('record_disagrees');
+ // An inferred link is never claim proof (ADR 0241 decision 4, ADR 0255): the marks the ADR 0184 planner refuses refuse here too.
+ if(record.value.identity!=null||record.value.inferredPairs!=null)return refused('link_inferred');
  const side=await proveFilmSide(db,lid,tmdb);
  if(side.refusal)return refused(side.refusal.reason);
  const veto=(await readAcceptedPairDecision(db,{lid,tmdb})).identityVeto;
@@ -71,20 +73,22 @@ export async function run(env,pairs,{apply=false,requestId,now=()=>new Date().to
  const before=await inspect(env,pairs);
  if(!apply)return {mode:'dry_run',sideEffects:'none',decision:before.eligible?'eligible':'unsafe',counts:before.counts};
  if(!before.eligible)return {mode:'apply',outcome:'refused',reason:'unsafe',counts:before.counts,written:0};
- let written=0,already=0;
- for(const [index,pair] of pairs.entries()){
-  const proof=index?await proveFrozenPair(env,pair):before.proofs[index];
-  const stop=reason=>({mode:'apply',outcome:written?'partial':'refused',reason,counts:before.counts,written,already});
-  if(proof.verdict!=='pass')return stop(proof.reason);
-  if(proof.already){already++;continue;}
-  // A receipt retry proves the pair again; a source that no longer proves the same Film ends the receipt, never a write from a stale proof.
-  const replan=async()=>{const fresh=await proveFrozenPair(env,pair);return fresh.verdict==='pass'&&!fresh.already&&fresh.filmId===proof.filmId?claimInput(pair,fresh,now()):null;};
-  const outcome=await applyFilmExternalIds(env,{origin:LETTERBOXD_CLAIM_ORIGIN,event:requestId,input:claimInput(pair,proof,now()),replan,now,noReplay:true});
-  const back=await proveFrozenPair(env,pair);
-  if(!(back.verdict==='pass'&&back.already&&back.filmId===proof.filmId))return stop('readback_missing_claim:'+outcome.state);
-  written++;
- }
- return {mode:'apply',outcome:'complete',counts:before.counts,written,already};
+ const done={written:0,already:0};
+ try{
+  for(const [index,pair] of pairs.entries()){
+   const proof=index?await proveFrozenPair(env,pair):before.proofs[index];
+   const stop=reason=>({mode:'apply',outcome:done.written?'partial':'refused',reason,counts:before.counts,...done});
+   if(proof.verdict!=='pass')return stop(proof.reason);
+   if(proof.already){done.already++;continue;}
+   // A receipt retry proves the pair again; a source that no longer proves the same Film ends the receipt, never a write from a stale proof.
+   const replan=async()=>{const fresh=await proveFrozenPair(env,pair);return fresh.verdict==='pass'&&!fresh.already&&fresh.filmId===proof.filmId?claimInput(pair,fresh,now()):null;};
+   const outcome=await applyFilmExternalIds(env,{origin:LETTERBOXD_CLAIM_ORIGIN,event:requestId,input:claimInput(pair,proof,now()),replan,now,noReplay:true});
+   const back=await proveFrozenPair(env,pair);
+   if(!(back.verdict==='pass'&&back.already&&back.filmId===proof.filmId))return stop('readback_missing_claim:'+outcome.state);
+   done.written++;
+  }
+ }catch(error){error.progress={...done};throw error;}
+ return {mode:'apply',outcome:'complete',counts:before.counts,...done};
 }
 
 export async function main({argv=process.argv,env=process.env,fetchImpl=globalThis.fetch,print=text=>process.stdout.write(text+'\n'),openBinding=openProductionBinding,readFile=readAllowlistFile,digest}={}){
@@ -99,13 +103,14 @@ export async function main({argv=process.argv,env=process.env,fetchImpl=globalTh
  try{
   const opened=await openBinding(env,fetchImpl);ctx=opened.ctx;
   const out=await run({DB:opened.binding},pairs,{apply,requestId,...(digest?{digest}:{})});
-  if(apply)out.writeState=writeStateOf(ctx);
+  // Anything that reached the database (a claim or only a receipt) is never reported as `refused`, which means nothing was written.
+  if(apply){out.writeState=writeStateOf(ctx);if(out.outcome==='refused'&&out.writeState!=='none')out.outcome='partial';}
   print(JSON.stringify(out,null,1));
   if(apply&&writeStateOf(ctx)==='unknown')return 5;
   return out.mode==='dry_run'&&!out.outcome?0:out.outcome==='complete'?0:out.outcome==='refused'?3:4;
  }catch(error){
   const state=writeStateOf(ctx);
-  print(JSON.stringify({error:/^[a-z0-9_]{1,80}$/.test(error?.code||'')?error.code:'failed',writeState:state,next:state==='none'?null:'run dry_run to read back; never repeat apply'}));
+  print(JSON.stringify({error:/^[a-z0-9_]{1,80}$/.test(error?.code||'')?error.code:'failed',writeState:state,...(error?.progress||{}),next:state==='none'?null:'run dry_run to read back; never repeat apply'}));
   return state==='none'?1:state==='unknown'?5:4;
  }
 }

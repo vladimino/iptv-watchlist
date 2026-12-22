@@ -161,7 +161,7 @@ After the owner's GO:
 NODE_USE_ENV_PROXY=1 node scripts/letterboxd-frozen-pair-claim.mjs --allowlist <private file> --apply --confirm-go --request-id <id>
 ```
 
-Writes go through the claim writer (receipt, fenced batch, readback), one pair after another; it stops at the first pair not proved afterwards and is never repeated blindly. Exit codes: 0 done or dry run, 2 input, 3 nothing written, 4 partial, 5 write state unknown. A wrong claim needs a separate owner decision (ADR 0192).
+Writes go through the claim writer (receipt, fenced batch, readback), one pair after another; it stops at the first pair not proved afterwards and is never repeated blindly. Exit codes: 0 done or dry run, 1 another failure with nothing written, 2 input, 3 refused with nothing written, 4 partial (a claim or a receipt may be stored), 5 write state unknown. After a non-zero exit run `dry_run` first; a new run takes a new request id. A wrong claim needs a separate owner decision (ADR 0192).
 
 ## When this applies
 

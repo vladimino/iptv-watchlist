@@ -16,11 +16,11 @@ Read-only production checks on 22 December 2026: 15 Letterboxd ids that the docu
 
 ## Decision
 
-1. **Rule `frozen_index_pair_v1`, for these nine pairs only.** A trusted `letterboxd` claim is written when Stage A is open at its flip generation; the document names both ids on one record and no other alias names it; that record links both ids; the movie has exactly one trusted Film and the Film holds no other Letterboxd id; the identity ledger does not veto the pair; and no admission row contradicts it. The same conditions on the documents, the Film and the stage are asserted again inside the write batch.
+1. **Rule `frozen_index_pair_v1`, for these nine pairs only.** A trusted `letterboxd` claim is written when Stage A is open at its flip generation; the document names both ids on one record and no other alias names it; that record links both ids and carries no inference mark (`identity`, `inferredPairs`); the movie has exactly one trusted Film and the Film holds no other Letterboxd id; the identity ledger does not veto the pair; and no admission row contradicts it. The same conditions on the documents, the Film and the stage are asserted again inside the write batch.
 2. **One operator, pinned.** `scripts/letterboxd-frozen-pair-claim.mjs` accepts only the cohort whose digest it carries. No runtime path uses the rule. The write needs its own owner approval.
 3. **Then the fence.** After the nine claims are read back, and after a recorded flip, the lid-only admission no longer reads or fences on `links.json` and derives no movie alias from it or from the fact records. The other predicates of decision 5b are unchanged. The `ratings_tmdb_link` hold and the "no Ratings TMDB alias" condition of decision 6 no longer arise after the flip. Before the flip nothing changes.
 
-This ADR does not activate lid-only admission, does not authorize the write or any deletion, and changes no other decision.
+Besides what is named above (decision 5b of ADR 0217 and its two consequences in that ADR, and the bounded proof exception) no decision changes. This ADR does not activate lid-only admission and does not authorize the write or any deletion.
 
 ## Alternatives considered
 
