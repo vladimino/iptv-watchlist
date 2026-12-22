@@ -773,7 +773,7 @@ export function projectCastRows(rows){
  const people=role=>named.filter(item=>item.role===role&&text(item.person.name)).map(item=>item.person);
  return {directors:people('director'),actors:people('actor'),creditsPartial,creditsUnnamed:named.filter(item=>!text(item.person.name)).length,holders:named.map(item=>({id:item.holder,name:item.name,revision:item.revision}))};
 }
-// AIR-764. One person-mode proof for the cast embedded in GET /api/programme (members and catalogFilms) and GET /api/watchlist.
+// AIR-764. One person-mode proof for the cast embedded in GET /api/programme (the `films` members only, AIR-993) and GET /api/watchlist.
 // No database, or the explicit absence of canonical_person_authority, is the stand-in: the stored cast stays, and catalogCastStill checks that the stand-in still holds.
 // A missing marker row or any mode other than legacy or canonical refuses. Legacy keeps the stored cast and reads no credit row. Canonical replaces the response only.
 // Film identity is the exact id, then a redirect even when the source Film row is gone (a merge deletes the row and keeps the redirect), otherwise the sole trusted non-conflicting letterboxd or tmdb_<n> claim (identityClaim). A numeric tmdbId and a physical film:tmdb:<n> row are not proof of an external key. The landed Film uses catalogFilmIdentityProofs with several trusted Letterboxd ids allowed; retirement, a contested claim and canonical_identity still withhold. The prediction proof stays strict for its own callers. Unproven, conflicting and broken redirects are withheld, not shown as an empty cast. Only the landed Film must still be a row. Every served Film is read; there is no smaller response cap.

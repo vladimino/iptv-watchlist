@@ -213,9 +213,9 @@ function paintEmbeddedCast(films,cast){
   if(next.creditsUnnamed)film.creditsUnnamed=next.creditsUnnamed;else delete film.creditsUnnamed;
  }
 }
-// AIR-993. `catalogFilms` of GET /api/programme is every catalog Film on air (about 7,000), and the page reads none of it: the credits are read for `films` only.
-// A canonical cast per catalog Film was one statement each, held D1 for about 28 s per page load and refused the other reads of the page. In canonical mode
-// a catalog entry therefore carries no cast at all, never the stored legacy one.
+// AIR-993. `catalogFilms` of GET /api/programme can hold thousands of catalog Films and the page reads none of them: the credits are read for `films` only.
+// The canonical cast is one statement per Film; with the catalog list the route ran about 28 s, and those statements are the inferred main cause.
+// In canonical mode a catalog entry therefore carries no cast at all, never the stored legacy one.
 function dropCatalogCast(films){for(const film of films||[])for(const field of ['directors','actors','creditsPartial','creditsUnnamed','creditsUnavailable'])delete film[field];}
 async function applyEmbeddedCast(env,data){
  if(!data||typeof CanonicalCatalogReader==='undefined'||typeof CanonicalCatalogReader.catalogEmbeddedCast!=='function')return null;
@@ -4048,7 +4048,7 @@ async function routeRequest(request,env,execution){
     }
     const presented=presentCatalogFilms(merged,catalog);
     // AIR-937: an open marker paints the canonical title onto the films the page shows. The local stand-in keeps the provisional overlay.
-    // AIR-993: `catalogFilms` keeps the title of its catalog record (docs/reference/api/catalog.md); the page does not show it, and it is about 7,000 Films.
+    // AIR-993: `catalogFilms` keeps the title of its catalog record (docs/reference/api/catalog.md); the page does not show it.
     if(gate?.mode==='d1')await presentSurfaceTitles(env,presented.films||[]);
     const titles=gate?.mode==='d1'?null:await localizedTitleStore(env,pinned,gate,[...(data?.films||[]),...(watchlist?.films||[])]);
     const reviews=await publishedOwnerReviews(pinned);
