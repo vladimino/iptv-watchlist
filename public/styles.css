@@ -165,8 +165,10 @@ html.film-screen .status-footer,html.events-screen .status-footer{margin-top:28p
 .film-people-tiles .person-card-name a{color:inherit;text-decoration:none}
 .film-people-tiles .person-card a:hover+.person-card-body .person-card-name a,.film-people-tiles .person-card-name a:hover{color:var(--lime)}
 .film-people-tiles .person-card a:focus-visible{outline:2px solid var(--lime);outline-offset:2px}
-.film-people-tiles .credit-filter{margin:-6px -6px -6px -26px}
-@media(max-width:760px){.film-people-tiles .credit-filter{width:44px;height:44px;margin:-12px -12px -12px -32px}.film-people-tiles .credit-filter::before{inset:10px}}
+/* The hit area starts at the name's line and grows downwards only, so it takes no tap from the lines and the portrait above. */
+.film-people-tiles .credit-filter{margin:-1px -6px -13px -26px;padding:0 0 8px;vertical-align:top}
+.film-people-tiles .credit-filter::before{inset:0 4px 8px}
+@media(max-width:760px){.film-people-tiles .credit-filter{width:44px;height:44px;margin:-1px -12px -25px -32px;padding:0 0 20px}.film-people-tiles .credit-filter::before{inset:0 10px 20px}.film-people-tiles .person-card-name>:has(+.credit-filter){padding-right:32px}}
 .film-people-names{margin:0;line-height:1.9}
 #film-people-title:focus{outline:none}
 .credit-name{color:#d3dfc8;overflow-wrap:anywhere}
