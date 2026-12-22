@@ -8,6 +8,7 @@
 **Supersedes:** None. It amends ADR 0236 decision 1 narrowly (decision 7) and no other Accepted record.  
 **Superseded by:** None
 **Amends:** [ADR 0236](0236-canonical-person-lifecycle-and-person-enrichment.md) decision 1, narrowly (decision 7): a merged-away Person id may return only through the exact undo of that merge
+**Extended by ADR 0271:** [ADR 0271](0271-person-catalog-public-read-contract-and-person-pages.md) (Accepted 2026-12-22) adds the public Person catalog and page that this record keeps out of its scope
 
 ## Context
 

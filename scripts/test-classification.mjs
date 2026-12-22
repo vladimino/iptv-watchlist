@@ -1108,6 +1108,9 @@ export const FILES={
  "catalog-read-programme-footer-narrow.mjs": {
   "suite": "core"
  },
+ "published-epg-finds-member-plan.mjs": {
+  "suite": "core"
+ },
  "catalog-enrichment-catchup-marked-preference.mjs": {
   "suite": "core"
  },
