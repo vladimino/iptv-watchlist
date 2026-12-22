@@ -25,6 +25,7 @@ import {canonicalJson,digestOf} from './canonical-digest.js';
 import {emitStatement} from './person-enrichment-store.js';
 import {readControl} from './catalog-enrichment-store.js';
 import {candidateOfFact,sufficient} from './domain/person-name-policy.js';
+import {personSearchIndexPresent,planPersonSearchMaintenance} from './person-search-index-writer.js';
 
 export const DEMOTE_CAUSE='dictionary_demotion';
 export const PAGE_DEFAULT=50;
@@ -207,7 +208,13 @@ async function demoteOne(env,entry,{at,pin}){
   rearm=true;
  }
  statements.push([fenced.BUMP,['person',entry.id,at]]);
- try{await fenced.commit(env,gate,statements,entities,[]);}
+ // AIR-982 S2 (ADR 0270 decision 3): the demotion rewrites the localization row of a member record (status, source and provenance feed the tier of the fact), so the holder's search unit is rewritten in the same fenced batch.
+ let index=null;
+ if(await personSearchIndexPresent(handle)){
+  const holder=await one(handle,'SELECT person_id FROM person_record WHERE record_id=?',[entry.id]);
+  if(holder)index=await planPersonSearchMaintenance(handle,{assertSql:fenced.assertSql,personIds:[holder.person_id],present:true,apply:world=>world.setLocalization(entry.id,{status:'provisional',source:'dictionary',authority:null,value:row.value??null,provenance_json:provenance,observed_at:at})});
+ }
+ try{await fenced.commit(env,gate,statements,entities,[],index?index.statements:[]);}
  catch(error){
   const code=error?.code||'unclassified';
   if(code==='film_person_revision_conflict'||code==='film_person_precondition'||code==='film_person_fence')return {id:entry.id,state:'moved',reason:code};

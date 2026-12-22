@@ -11,7 +11,8 @@ import {assertWritable,database,dropGateReuse,failed,many,one,readAuthority,read
 import {bindProducerFence,fenceStatements} from './canonical-producer-fence.js';
 import {readControl,reconcileMetadata} from './film-metadata-provenance.js';
 // AIR-755 (ADR 0236 card S4): the identity-first shadow of the Person and credit writers, appended to the writer's own batch (see that module).
-import {assertNoCreditConflict,creditShadowStatements,mergeFilmShadowStatements,personShadowStatements,plannedHolderOf,readShadowPlan} from './canonical-person-shadow.js';
+import {assertNoCreditConflict,creditShadowStatements,mergeFilmShadowStatements,personShadowStatements,plannedHolderOf,readCreditAdmissionModel,readShadowPlan,shadowAliasRowsOf} from './canonical-person-shadow.js'
+import {personSearchIndexPresent,personSearchIndexUnplanned,planPersonSearchMaintenance} from './person-search-index-writer.js';
 import {mergeIndexRefusal,planFilmSearchIndexUnit,planFilmSearchMergeUnit} from './film-search-index-unit.js';
 import {discoveryOrderMergeStatement} from './film-discovery-order.js';
 
@@ -317,7 +318,9 @@ export async function mutateFilm(env,input){
  // AIR-808 S3.2b: the derived search index unit rides in the SAME fenced batch (before the writer's revision bump, so the bump stays right before the receipt tail) and outside the project statement cap, which
  // bounds the writer's own statements only. `null` while the maintenance gate is closed or the index tables are absent: the batch is then exactly the old one.
  const index=await planFilmSearchIndexUnit(env,{id,assertSql,pending:{originalTitle:film.originalTitle,aliases:(film.aliases||[]).map(item=>text(item.value))}});
- await commit(env,gate,statements,entities,tail,index?index.statements:[],MUTATION_STATEMENT_CAP+shadow.length);
+ // AIR-982 S2 (ADR 0270 decision 3): the credit shadow admits records and mirrors their legacy name aliases, so the search units of the Persons it touches are rewritten in this same fenced batch.
+ const people=shadowPlan&&shadowPlan.state==='ready'&&(input.credits?.upsert||[]).length?await planCreditSearchIndex(db,{ids:(input.credits?.upsert||[]).map(item=>item.personId),at}):null;
+ await commit(env,gate,statements,entities,tail,[...(index?index.statements:[]),...(people?people.statements:[])],MUTATION_STATEMENT_CAP+shadow.length);
  return {id,revision:expected+1};
 }
 
@@ -361,8 +364,29 @@ export async function mutatePerson(env,input){
  const shadow=await personShadowStatements(env,{assertSql,BUMP},shadowPlan,{id,person,at,planned:plannedHolder});
  statements.push(...shadow);
  statements.push([BUMP,['person',id,at]]);
- await commit(env,gate,statements,entities,tail,[],MUTATION_STATEMENT_CAP+shadow.length);
+ // AIR-982 S2 (ADR 0270 decision 3): the shadow admits the record to its planned holder and writes its source aliases; the holder's search unit is rewritten in this same fenced batch (nothing while the staged tables are absent).
+ const index=await planPersonWriteSearchIndex(env,{id,person,at,planned:plannedHolder});
+ await commit(env,gate,statements,entities,tail,index?index.statements:[],MUTATION_STATEMENT_CAP+shadow.length);
  return {id,revision:expected+1};
+}
+
+// The credited legacy Person ids whose records the credit shadow admits and whose legacy name aliases it mirrors. `null` while the staged index tables are absent.
+async function planCreditSearchIndex(db,{ids,at}){
+ if(!(await personSearchIndexPresent(db)))return null;
+ const model=await readCreditAdmissionModel(db,ids);
+ if(!model.personIds.length&&!ids.length)return null;
+ return planPersonSearchMaintenance(db,{assertSql,personIds:model.personIds,present:true,apply:world=>model.apply(world,at)});
+}
+
+async function planPersonWriteSearchIndex(env,{id,person,at,planned}){
+ const db=database(env);
+ if(!(await personSearchIndexPresent(db)))return null;
+ if(!planned)throw personSearchIndexUnplanned();
+ const aliases=shadowAliasRowsOf(id,person,at);
+ return planPersonSearchMaintenance(db,{assertSql,personIds:[planned.holder],present:true,apply:world=>{
+  world.admit(id,planned.holder);
+  for(const alias of aliases)world.upsertAlias(id,{kind:alias.kind,value:alias.value,source:alias.source,type:alias.type,observed_at:alias.observedAt},{mode:'ignore'});
+ }});
 }
 
 // A merge of one Film into another: a redirect from the retired id to the survivor, with the retired Film's aliases, credits, external ids,
@@ -489,13 +513,17 @@ export async function mergeFilms(env,input){
  // AIR-808 S3.3: the derived search index moves in this SAME batch, outside the project statement cap (which bounds the writer's own statements): the owner proof of both closures before the first mutation, the preserved
  // names of the retired Film with their row-size guard after the alias copy, the retired Film's index rows before its Film delete, and the survivor's replacement before the revision bumps. `null` while the maintenance gate is closed or the index tables are absent.
  const index=await planFilmSearchMergeUnit(env,{from,to,at,assertSql,localizationRow:trace.localization??null});
+ // AIR-982 S2 (ADR 0270 decision 3): the merge shadow admits the credited records of the survivor (the legacy adoption has just moved the retired Film's credits) and mirrors their legacy name aliases: the Persons' search units move in this same batch, before the revision bumps.
+ const credited=shadowPlan.state==='ready'?await many(db,'SELECT DISTINCT person_id FROM film_person_credit WHERE film_id IN (?,?)',[from,to]):[];
+ const people=credited.length?await planCreditSearchIndex(db,{ids:credited.map(row=>row.person_id),at}):null;
+ const peopleAt=people&&people.statements.length?[[unitAt,people.statements]]:[];
  if(index){
   // While the index exists, ordinary aliases keep the original contract (the survivor row wins) and the generated merged-name aliases are appended losslessly; without the index the
   // original single copy above is the whole behavior (no unapproved change of the legacy path).
   s.splice(copyAt,1,[s[copyAt][0].replace('WHERE film_id=? ON CONFLICT',"WHERE film_id=? AND kind NOT IN ('merged_title','merged_owner_candidate') ON CONFLICT"),s[copyAt][1]],[MERGED_ALIAS_COPY,[to,from]]);
-  try{await commit(env,gate,s,entities,[],{insert:[[proofAt,index.proof],[namesAt+1,index.names],[filmDeleteAt+1,index.removal],[unitAt+1,index.unit]]},MUTATION_STATEMENT_CAP+shadow.proof.length+shadow.adopt.length+shadow.retire.length+(discoveryOrder?1:0));}
+  try{await commit(env,gate,s,entities,[],{insert:[[proofAt,index.proof],[namesAt+1,index.names],[filmDeleteAt+1,index.removal],...peopleAt,[unitAt+1,index.unit]]},MUTATION_STATEMENT_CAP+shadow.proof.length+shadow.adopt.length+shadow.retire.length+(discoveryOrder?1:0));}
   catch(error){throw await mergeIndexRefusal(error,index);}
- }else await commit(env,gate,s,entities,[],[],MUTATION_STATEMENT_CAP+shadow.proof.length+shadow.adopt.length+shadow.retire.length+(discoveryOrder?1:0));
+ }else await commit(env,gate,s,entities,[],peopleAt.length?{insert:peopleAt}:[],MUTATION_STATEMENT_CAP+shadow.proof.length+shadow.adopt.length+shadow.retire.length+(discoveryOrder?1:0));
  return {merged:true,from,to,revisions:{from:expectedFrom+1,to:expectedTo+1},discarded};
 }
 
