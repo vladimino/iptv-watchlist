@@ -28,6 +28,7 @@ import {writerRoute} from './canonical-writer-route.js';
 import {RETRY_POLICY, defineOperation, digestOf, receiptedWrite} from './canonical-receipts.js';
 import {producerRequestId} from './canonical-producer-adapters.js';
 import {runStatement} from './person-enrichment-store.js';
+import {planPersonSearchMaintenance} from './person-search-index-writer.js';
 
 export const PERSON_NAME_OPERATION = 'person_enrichment_name';
 export const PERSON_PORTRAIT_OPERATION = 'person_enrichment_portrait';
@@ -107,6 +108,15 @@ function effectStatements({personId, recordId, effect, at, request, scope}) {
   return out;
 }
 
+// AIR-982 S2: the name delta of an effect over the stored name image, taken from the very parameters of the statements the batch binds (never a second description of the write). The conditional upserts keep their
+// own guard (`observed_at` newer than the stored row); the input fence of the seam proves the model against the database inside the batch.
+export function applyNameEffect(world, recordId, statements) {
+  for (const [sql, params] of statements) {
+    if (sql === SOURCE_UPSERT) world.upsertSource(recordId, {source: params[1], value: params[2], source_version: params[3], provenance_json: params[4], observed_at: params[6]}, {newerOnly: true});
+    else if (sql === ALIAS_UPSERT) for (const item of JSON.parse(params[3])) world.upsertAlias(recordId, {kind: 'name', value: item.value, source: item.source, type: item.type ?? null, observed_at: params[2]}, {mode: 'newer'});
+  }
+}
+
 // The outcome statement is the statement right before this one: `changes()` is the number of rows IT changed. If its own guards (lease, control generation, plan and refresh epoch, parent epoch, pending causal signal,
 // scope, the state row revision) did not match, it changed nothing, this assertion fails the whole batch (CHECK on film_person_cas) and the effect before it is rolled back. The guards are the outcome statement's,
 // stated once, in the store; nothing here repeats them.
@@ -124,10 +134,13 @@ async function writeEffect(env, input, ctx, at) {
   const entities = [{kind: 'person', id: personId, expected: input.guards.personRevision}];
   const statements = fenced.head(gate, entities);
   statements.push([fenced.assertSql('EXISTS (SELECT 1 FROM person_record WHERE record_id=? AND person_id=?)'), [recordId, personId]]);
-  for (const statement of input.part === 'portrait' ? portraitStatements({personId, recordId, source: input.source, effect, at, request: ctx.requestId}) : effectStatements({personId, recordId, effect, at, request: ctx.requestId, scope})) statements.push(statement);
+  const effects = input.part === 'portrait' ? portraitStatements({personId, recordId, source: input.source, effect, at, request: ctx.requestId}) : effectStatements({personId, recordId, effect, at, request: ctx.requestId, scope});
+  for (const statement of effects) statements.push(statement);
   statements.push(outcomeStatement, outcomeApplied, [fenced.BUMP, ['person', personId, at]]);
   const tail = fenced.receiptTail({requestId: ctx.requestId, attempt: ctx.attempt, now: at, target: ctx.target}, {kind: 'person', id: personId});
-  await fenced.commit(env, gate, statements, entities, tail);
+  // AIR-982 S2 (ADR 0270 decision 3): a NAME effect rewrites the Person's search unit in this same fenced batch (the portrait effect changes no name input and touches nothing).
+  const index = input.part === 'portrait' ? null : await planPersonSearchMaintenance(db, {assertSql: fenced.assertSql, personIds: [personId], apply: world => applyNameEffect(world, recordId, effects)});
+  await fenced.commit(env, gate, statements, entities, tail, index ? index.statements : []);
   return {revision: input.guards.personRevision + 1};
 }
 

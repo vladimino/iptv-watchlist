@@ -511,6 +511,21 @@ const journalFor=(f,{holder,over={},only=null}={})=>async({key,hash,schema,promp
  const moved0=L.createInventory({...opts,pin:{...opts.pin,identity:{...opts.pin.identity,authority:{...opts.pin.identity.authority,generation:99}}}});
  assert.equal((await drain(moved0.items)).length,0);assert.equal(moved0.report().status,'pin_moved');assert.equal(moved0.report().reason,'source_moved');assert.equal(w.stats.reads,0);
  const mapped0=L.createInventory({...opts,pin:await pinOf(w,MAPPING,()=>'another-mapping')});await drain(mapped0.items);assert.equal(mapped0.report().reason,'mapping_moved');
+ // after a successful pin remint the opening mapping check is that observation; the closing remint still runs
+ {
+  let skipCalls=0;const skipped=L.createInventory({...opts,pin:{...(await pinOf(w,MAPPING,()=>{skipCalls++;return MAPPING;})),mappingStartObserved:true}});
+  await drain(skipped.items);assert.equal(skipCalls,1,'close remint only');assert.equal(skipped.report().status,'complete');
+  let bothCalls=0;const both=L.createInventory({...opts,pin:await pinOf(w,MAPPING,()=>{bothCalls++;return MAPPING;})});
+  await drain(both.items);assert.equal(bothCalls,2,'opening and closing remints without the pin observation');
+  let throwCalls=0;const boom=Object.assign(new Error('budget'),{code:'budget_exceeded'});
+  const skippedThrow=L.createInventory({...opts,pin:{...(await pinOf(w,MAPPING,()=>{throwCalls++;throw boom;})),mappingStartObserved:true}});
+  await drain(skippedThrow.items);
+  assert.equal(throwCalls,1,'opening skip: close remint still throws');assert.equal(skippedThrow.report().status,'complete');assert.equal(skippedThrow.report().coverage.problem,'closing_read_failed');
+  const openingCode=L.createInventory({...opts,pin:await pinOf(w,MAPPING,()=>{throw boom;})});
+  await drain(openingCode.items);assert.equal(openingCode.report().status,'read_failed');assert.equal(openingCode.report().reason,'budget_exceeded');
+  const openingPlain=L.createInventory({...opts,pin:await pinOf(w,MAPPING,()=>{throw new Error('offline');})});
+  await drain(openingPlain.items);assert.equal(openingPlain.report().status,'read_failed');assert.equal(openingPlain.report().reason,'opening_read_failed');
+ }
  // the closing observation compares the SAME pin; movement is classified, never waived
  const closing=async(mutate,pinExtra={})=>{
   const o=await options(w,pinExtra),inv=L.createInventory(o);

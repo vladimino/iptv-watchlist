@@ -11,6 +11,7 @@
 // planned_revision + 1 = the revision after the bump. A batch that proves false rolls back whole; there is no partial write.
 import {assertWritable,database,failed,many,one,readWriterGate} from './film-person-authority.js';
 import {fenced} from './canonical-mutations.js';
+import {personSearchIndexPresent,planPersonSearchMaintenance} from './person-search-index-writer.js';
 import {EVENT_STORED,PERSON_ID,PERSON_STATEMENT_CAP,SOURCES,claimsOfList,creditEffectPlan,creditEffectStatements,flag,isNativeRow,json,nativeKeyOf,normalizeShadowRecords,optional,ordinal,personId,readPersonSchema,recordWriteStatements,text,validKey,PERSON_OBJECTS,resolvePersonId} from './canonical-person-key.js';
 // AIR-755: the key forms, the native-key function, the schema probe, the claim SQL and the statement builder moved to the leaf src/canonical-person-key.js (the Worker bundle carries it); this module re-exports them unchanged.
 export {resolvePersonId,OBTAINED,PERSON_OBJECTS,PERSON_SCHEMA_VERSION,PERSON_STATEMENT_CAP,SCHEMES,claimRevisionSql,claimStatements,claimsOfKeys,claimsOfList,creditEffectPlan,creditEffectStatements,creditFilmRevisions,filmRevisionStatements,holderSql,isNativeRow,keyParamsOf,keysOfPersonsSql,movingCreditFilmStatements,movingCreditFilms,nativeIdsSql,nativeKeyOf,nativeSql,normalizeShadowRecords,readPersonSchema,recordWriteStatements,validKey} from './canonical-person-key.js';
@@ -88,7 +89,7 @@ export async function writeRecordEvidence(env,input){
   const row=await one(db,'SELECT CASE WHEN '+condition+' THEN 1 ELSE 0 END AS ok',params);
   if(!row||Number(row.ok)!==1){replay=false;break;}
  }
- let statements;
+ let statements,index=null;
  if(replay){
   statements=prefix();
   for(const [condition,params] of items)statements.push([fenced.assertSql(condition),params]);
@@ -99,9 +100,16 @@ export async function writeRecordEvidence(env,input){
   statements.push(...recordWriteStatements({person,records,at,bumped:[person],assertSql:fenced.assertSql}));
   statements.push([fenced.BUMP,['person',person,at]]);
   entities.push(...effect.films.map(film=>({kind:'film',id:film.id,expected:film.revision})));
+  // AIR-982 S2 (ADR 0270 decision 3): the records join THIS Person (the batch proves it) with their source aliases, so the Person's search unit is rewritten in the same fenced batch (nothing while the staged tables are absent).
+  if(await personSearchIndexPresent(db))index=await planPersonSearchMaintenance(db,{assertSql:fenced.assertSql,personIds:[person],present:true,apply:world=>{
+   for(const record of records){
+    world.admit(record.recordId,person);
+    for(const alias of record.aliases)world.upsertAlias(record.recordId,{kind:alias.kind,value:alias.value,source:alias.source,type:alias.type,observed_at:alias.observedAt},{mode:'ignore'});
+   }
+  }});
  }
  if(statements.length>PERSON_STATEMENT_CAP)throw failed('film_person_bounded');
- try{await fenced.commit(env,gate,statements,entities,replay?[]:tail);}
+ try{await fenced.commit(env,gate,statements,entities,replay?[]:tail,index?index.statements:[]);}
  catch(error){
   const message=String(error?.cause?.message||error?.message||error);
   if(/person_key_claim_conflict/.test(message))throw failed('person_key_claim_conflict',error.cause||error);

@@ -5,6 +5,7 @@ import path from 'node:path';
 // non-functional: runner wall-clock, latency, p95, throughput, CPU or heap profiles, benchmarks, and mutation testing (how well the tests kill mutants).
 // split: one file holds both. nonFunctional(id, fn) in tests/suite-gate.mjs runs fn only in the non-functional suite.
 // support: imported library, not a test. fixture: historical file the public suite does not run.
+// timeoutMs + timeoutNote: optional per-file nightly limit with its measured rationale (scripts/run-tests.mjs; never a global increase).
 // parked: optional field of a non-functional entry; the owner parked the file, no suite runs it. It stays classified (tests/test-classification.mjs checks the reason and the return condition).
 // A name containing budget, memory or mutation is not itself the classification.
 export const CORE_REASON='Result, contract, integrity, CAS/fence/replay, boundedness, call or SQL counts, timeout semantics, or a resource hard cap a safe deploy needs. No runner wall-clock, percentile latency, throughput, heap profile, or mutant-kill check.';
@@ -878,6 +879,8 @@ export const FILES={
  "prediction-p17e-profile.mjs": {
   "suite": "split",
   "kind": "performance",
+  "timeoutMs": 600000,
+  "timeoutNote": "AIR-983: nightly limit of this file only (default 300000). Measured: 288 s on a green CI run (50919941082) and over 300 s on the next one (50926082859) on the same code, 455 s locally; the time is three production-scale fixture builds (9,300, 18,800 and 21,000 rows, each with about 4,000 real P2 writer commits) and about twenty child profiles, the film_id live-heap runs (GC at every statement) taking about half of it. No repeated fixture, bundle or migration work was found (one replay of the migration chain is under 1 s). 600 s is about twice the CI duration; the file keeps every assertion and its scale.",
   "note": "AIR-921. Core: the profiler's --route option reads the bundle's seam line. Scenario prediction-p17e-production-size: whole-endpoint heap, CPU, wall, statement, D1 invocation and row profiles of the footer at 9,300 and 21,000 candidates, admin health, Limbo and identity-work (each under 1,000 D1 invocations), on the legacy and the simulated film_id route of the built Worker. The correctness of both routes is in prediction-p17e-bundle.mjs and prediction-p17e-route-sweep.mjs."
  },
  "prediction-view-reader.mjs": {
@@ -2302,6 +2305,21 @@ export const FILES={
   "suite": "core"
  },
  "person-search-index-unit-batch.mjs": {
+  "suite": "core"
+ },
+ "person-search-index-writers.mjs": {
+  "suite": "core"
+ },
+ "person-search-index-enrichment.mjs": {
+  "suite": "core"
+ },
+ "person-search-index-demotion.mjs": {
+  "suite": "core"
+ },
+ "person-search-index-writer-bytes.mjs": {
+  "suite": "core"
+ },
+ "person-search-writer-inventory.mjs": {
   "suite": "core"
  },
  "film-search-index-writer.mjs": {
