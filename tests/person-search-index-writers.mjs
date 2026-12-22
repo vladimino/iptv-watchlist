@@ -55,6 +55,7 @@ const report = async (file, must = []) => {
   for (const id of must) assert.ok(found.units.has(id), id + ' holds a unit');
   return found;
 };
+const members_of = (file, id) => sql(file, `SELECT record_id FROM person_record WHERE person_id='${id}' ORDER BY 1`).map(r => r.record_id);
 const terms = (file, id) => count(file, 'person_search_term', `person_id='${id}'`);
 const merge = (file, ids, extra = {}) => Members.mergePersons(envOf(file), {mergeId: 'm:' + ids.join('+'), personIds: ids, expectedRevisions: Object.fromEntries(ids.map(id => [id, rev(file, 'person', id)])), basis: 'same_key', evidence: {note: 'fixture'}, at: AT, ...extra});
 
@@ -73,6 +74,15 @@ const merge = (file, ids, extra = {}) => Members.mergePersons(envOf(file), {merg
   assert.equal(await personSearchIndexSchemaState(d1Standin(partial)), 'inconsistent');
   assert.equal(await code(Store.writeRecordEvidence(envOf(partial), {at: AT, personId: TA, expectedRevision: 0, records: [{recordId: TA, source: 'tmdb', externalIds: [ev(TA)], aliases: []}]})), 'person_search_index_schema_inconsistent');
   assert.equal(count(partial, 'person_record'), 0, 'a partial schema refuses the write whole');
+  // the same refusal for the legacy Person writer and a membership writer
+  const mp = await code(mutatePerson(envOf(partial), {id: TA, expectedRevision: 0, at: AT, person: {contractVersion: 1, roleId: TA.slice(7), externalIds: [ev(TA)], aliases: [{kind: 'name', value: 'Clint Eastwood'}]}}));
+  assert.equal(mp, 'person_search_index_schema_inconsistent');
+  assert.equal(count(partial, 'person_record'), 0);
+  const ready = world(chain);
+  await seed(ready, [TA, TD]);
+  exec(ready, STAGED.split('CREATE TABLE person_search_sort')[0]);
+  assert.equal(await code(merge(ready, [TA, TD])), 'person_search_index_schema_inconsistent');
+  assert.deepEqual(members_of(ready, TD), [TD], 'a refused merge moved nothing');
 }
 
 // ---- 2. writeRecordEvidence: admission with aliases ----

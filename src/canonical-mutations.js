@@ -375,7 +375,7 @@ async function planCreditSearchIndex(db,{ids,at}){
  if(!(await personSearchIndexPresent(db)))return null;
  const model=await readCreditAdmissionModel(db,ids);
  if(!model.personIds.length&&!ids.length)return null;
- return planPersonSearchMaintenance(db,{assertSql,personIds:model.personIds,present:true,fenceUnchanged:false,apply:world=>model.apply(world,at)});
+ return planPersonSearchMaintenance(db,{assertSql,personIds:model.personIds,present:true,apply:world=>model.apply(world,at)});
 }
 
 async function planPersonWriteSearchIndex(env,{id,person,at,planned}){

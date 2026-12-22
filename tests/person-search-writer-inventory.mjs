@@ -86,27 +86,27 @@ const dynamicListed = new Map(DYNAMIC_INVENTORY.map(([file, expr, verb, count]) 
 for (const [key, count] of foundDynamic) assert.equal(dynamicListed.get(key), count, 'unlisted template-table write: ' + key);
 for (const [key, count] of dynamicListed) assert.equal(foundDynamic.get(key), count, 'listed template-table write disappeared or changed: ' + key);
 
+const code = text => text.replace(/\/\/.*$/gm, '').replace(/export\s+(?:async\s+)?function\s+\w+/g, '');
 const SEAM_CALL = /planPersonSearchMaintenance\(/;
 const SEAM_IMPORT = /person-search-index-writer|PersonSearchIndexWriter/;
 for (const [file, table, verb, , disposition] of [...INVENTORY, ...DYNAMIC_INVENTORY]) {
   const label = [file, table, verb].join(' ');
   assert.ok(['covered', 'producer', 'exempt'].includes(disposition.disposition), label + ': a disposition (no pending state: the inventory is closed)');
   if (disposition.disposition !== 'covered') { assert.ok(typeof disposition.reason === 'string' && disposition.reason.length > 30, label + ': a reason'); continue; }
-  const text = fs.readFileSync(file, 'utf8');
+  const text = code(fs.readFileSync(file, 'utf8'));
   assert.match(text, SEAM_IMPORT, label + ': a covered file imports the seam');
   assert.match(text, SEAM_CALL, label + ': a covered file CALLS the seam planner, not only imports it');
   assert.ok(fs.existsSync(disposition.test), label + ': the named test exists');
   assert.match(fs.readFileSync(disposition.test, 'utf8'), /parityReport|person_search_term/, label + ': the named test checks the unit against the authority');
 }
 // Producers: every caller (a call or the shared-definition push) must be on the list and call the seam planner; an unlisted caller fails.
-const code = text => text.replace(/\/\/.*$/gm, '').replace(/export\s+(?:async\s+)?function\s+\w+/g, '');
 for (const [producerName, callers] of Object.entries(PRODUCER_CALLERS)) {
   const call = new RegExp('(?<![\\w])' + producerName + '\\(');
   const callerFiles = files.filter(file => file.startsWith('src/') && file !== 'src/canonical-person-key.js' && call.test(code(fs.readFileSync(file, 'utf8')))).sort();
   assert.deepEqual(callerFiles, [...callers].sort(), producerName + ': the callers are exactly the listed ones (an unlisted caller must call the seam planner and be added here)');
   for (const file of callers) {
     if (file === 'src/canonical-person-shadow.js') continue; // the producer module composes its own builders; the callers of ITS exports are listed and checked
-    const text = fs.readFileSync(file, 'utf8');
+    const text = code(fs.readFileSync(file, 'utf8'));
     assert.match(text, SEAM_IMPORT, producerName + ' caller ' + file + ': imports the seam');
     assert.match(text, SEAM_CALL, producerName + ' caller ' + file + ': calls the seam planner');
   }

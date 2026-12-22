@@ -68,9 +68,15 @@ const units=async file=>{const found=await parityReport(d1Standin(file));assert.
  const approval={reference:GO,allowlistDigest:dry.allowlistDigest};
  const out=await D.applyDemotion(env,{allowlist:dry.allowlist,go:approval,by:'operator:AIR-767',at:T,maxPersons:50});
  assert.equal(out.outcome,'applied');
+ assert.deepEqual(out.moved,[],'no record was refused by the fence');
+ assert.ok(out.written.includes('person:p0001')&&out.written.includes('person:p0003'),'both member records were demoted');
  const found=await units(file);
  assert.ok(found.units.has('person:p0001'),'the demoted member record holds a unit');
  assert.equal(rows(file,"SELECT COUNT(*) n FROM person_search_term WHERE person_id='person:p0001' AND kind='name'")[0].n,1,'the demoted name stays searchable');
- assert.equal(rows(file,"SELECT status,source FROM person_dimension WHERE person_id='person:p0001' AND dimension='localization'")[0].source,'dictionary');
+ const dim=rows(file,"SELECT status,source FROM person_dimension WHERE person_id='person:p0001' AND dimension='localization'")[0];
+ assert.equal(dim.status,'provisional','the demoted state is stored');
+ assert.equal(dim.source,'dictionary');
+ // the unit is the one rebuilt from that demoted state (the parity oracle above), and the demoted name is its sort key
+ assert.equal(rows(file,"SELECT sort_key FROM person_search_sort WHERE person_id='person:p0001'")[0].sort_key.length>0,true);
 }
 console.log('person-search-index-demotion: ok');
