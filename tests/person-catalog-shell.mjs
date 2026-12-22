@@ -2,7 +2,9 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
+import {pathToFileURL} from 'node:url';
 import {fixture} from './support/person-catalog-shapes.mjs';
+import {workerBundle} from './worker-bundle.mjs';
 
 const read=path=>fs.readFileSync(path,'utf8');
 const html=read('public/index.html'),app=read('public/app.js');
@@ -16,7 +18,7 @@ for(const name of ['person-card','person-catalog','person-page']){
 assert.doesNotMatch(html,/href="\/people|href="\/person\/|Персоналии<\/a>/);
 
 // The documents and assets of the built Worker.
-const worker=(await import('../dist/server/index.js')).default;
+const worker=(await import(pathToFileURL(workerBundle().index).href)).default;
 const get=path=>worker.fetch(new Request('https://iptv.test'+path),{},{waitUntil(){}});
 const home=await (await get('/')).text();
 for(const path of ['/people','/people?q=a','/person/person%3Aactor%2Fone','/person/bad%zz']){
