@@ -92,6 +92,8 @@ A **writer-inventory test** (like `tests/film-search-writer-inventory.mjs`) enum
 
 **The reconciler serves backfill and repair as a fenced outcome and adds no queue.** A bounded, resumable, dry-run-first planner compares the expected unit of each examined Person with the stored unit **independently of any other projection**, so a Person with correct state but missing or stale terms is planned and repaired (own intent, receipt, readback and recovery with a pre-image of the unit). It also produces a **parity report** over all Persons; a report with a skipped range fails the activation gate. The planner is delivered as code; **executing it is a production write that needs its own operation-specific owner GO** (decision 9).
 
+**Amendment, 2026-12-22 (the reconciler's write protocol).** The Product Owner accepted this deviation on 2026-12-22 (the words «принимаю отступление», relayed by the coordinating session of [AIR-982](https://trello.com/c/vgbkePXK)): the Person index repair operator does **no own intent, receipt or recovery with a pre-image** of the unit. Readback and planning again from the authority are enough, because the index is fully rebuildable. This amendment is limited to exactly that; the rest of this decision is unchanged.
+
 **Stale-hit handling** is the ADR 0243 rule: a result carries the matched kind from `src_mask`; at hydration the page is rendered from the authoritative names, and a matched term that is not among the current normalized names returns `matchedStale: true` and a counted `indexLag`, never dropped, never shown as a normal match. A **missing** term is visible only to the parity report.
 
 ### 4. Queries, ranking and pagination (inherited from Film)

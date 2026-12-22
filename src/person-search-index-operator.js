@@ -1,23 +1,32 @@
 // AIR-982 (ADR 0270 decisions 3 and 9): the owner-only operator that runs steps 2 to 5 of docs/runbooks/person-search-index-backfill.md on the S3 planner. One handler behind the owner-only MCP tool
-// `person_search_index_operator`. INERT without a call: no cron, Workflow, Scheduled Task or route reaches it. It adds no planning rule and no unit SQL of its own: pages, verdicts, batches, the S2 input
-// fence and the activation gate are those of src/person-search-index-reconciler.js. Answers carry counts and an opaque cursor, never a name, a term or a Person id.
-//   status       read only. Schema state, marker, Person authority and the `expect` pins.
+// `person_search_index_operator`. INERT without a call: no cron, Workflow, Scheduled Task or route reaches it. It adds no planning rule and no unit SQL of its own. Answers carry counts and a cursor, never
+// a name or a term; the cursor is a base64url-encoded Person id (encoded, not encrypted).
+//   status       read only. Schema state, marker, Person and Film authority and the `expect` pins.
 //   dry_run      read only. At most `pages` pages of at most `limit` Persons after `after`.
-//   apply        confirmGo, requestId, the expect pins. Each planned batch is ONE D1 batch that asserts the authority generation and the schema version first; the page is then planned again as the readback,
-//                and the cursor advances only over a page whose readback finds nothing left. A repeat of a settled page plans nothing.
-//   parity       one full pass over the Persons and then the strays, continued over several calls. The position and the counts are held in a private R2 checkpoint written only here: the caller passes the
-//                passId and never a cursor or a count, so no call can skip a range or supply a result. A pin that moves ends the pass.
-//   open_marker  confirmGo, requestId, the expect pins and the passId of a complete clean pass, at most 60 minutes old, with the pins unchanged. The pins are asserted again inside the batch that opens.
-// Rollback (manual, documented in the runbook): UPDATE person_search_state SET state='closed' WHERE id=1.
-import {one} from './film-person-authority.js';
+//   apply        confirmGo, requestId (a log correlation id only), the expect pins. Each planned batch is ONE D1 batch that asserts the Film/Person gate, the Person authority generation and the schema
+//                version first; the page is planned again as the readback. ADR 0270 decision 3 asks for an intent, receipt and pre-image; the owner accepted their absence here (amendment 2026-12-22).
+//   parity       one pass over all Persons, continued over calls, held in a private R2 checkpoint written only here. Persons are cut into id ranges; BEFORE a range is read, its fingerprint is stored (Person
+//                count, record count, sum of the Person revisions, sum of the member records' revisions). Writers may run: at the end every fingerprint is recomputed in one query, only moved ranges are walked
+//                again and their counts REPLACED, until none moved. Only a change of a hard pin (authority, Film/Person gate, schema, builder version, marker) ends the pass.
+//   open_marker  confirmGo, requestId, the expect pins and the passId of a complete clean pass at most 60 minutes old. It settles again (at most 20 walks), then ONE batch asserts the hard pins, the global
+//                count and revision sums of that last fingerprint read and the structure of the index, and opens.
+// Why the fingerprints are enough (the member records' sum is needed): every writer of a name input or membership bumps, in its own batch, the revision of the holder Person or of one of its member records (some bump only the record), and it
+// keeps the unit of the holder exact in that same batch (S2).
+// Rollback (manual, one batch, in the runbook): close the marker and delete both derived tables.
+import {many, one} from './film-person-authority.js';
 import {fenced} from './canonical-mutations.js';
 import {personSearchIndexSchemaState} from './person-search-index-writer.js';
-import {aggregatePersonSearchParity, evaluatePersonSearchActivationGate, planPersonSearchBackfillPage, planPersonSearchStrayPage, readPersonSearchMarker, readPersonSearchPins} from './person-search-index-reconciler.js';
+import {PERSON_SEARCH_BUILDER_VERSION} from './domain/person-search-index.js';
+import {evaluatePersonSearchActivationGate, planPersonSearchBackfillPage, readPersonSearchMarker} from './person-search-index-reconciler.js';
 
 export const PERSON_SEARCH_OPERATOR_MODES = Object.freeze(['status', 'dry_run', 'apply', 'parity', 'open_marker']);
 export const PERSON_SEARCH_OPERATOR_PAGES_MAX = 20;
 export const PERSON_SEARCH_PASS_PREFIX = 'person-search-backfill/air-982/';
 export const PERSON_SEARCH_PASS_MAX_AGE_MS = 60 * 60 * 1000;
+export const PERSON_SEARCH_OPEN_WALKS_MAX = 20;
+const OPEN_ATTEMPTS = 3;
+// Above every text in binary order: the end of the last range.
+const END = '\u{10FFFF}';
 const ARGS = Object.freeze({
   status: [],
   dry_run: ['after', 'limit', 'pages'],
@@ -25,7 +34,7 @@ const ARGS = Object.freeze({
   parity: ['passId', 'limit', 'pages'],
   open_marker: ['passId', 'confirmGo', 'requestId', 'expectedAuthorityGeneration', 'expectedSchemaVersion'],
 });
-const COUNTS = ['examined', 'exact', 'missing', 'stale', 'extra', 'retired', 'unavailable', 'indexedPartial'];
+const COUNTS = ['examined', 'exact', 'missing', 'stale', 'extra', 'retired', 'unavailable', 'indexedPartial', 'retiredWithoutRedirect'];
 const DRY_COUNTS = [...COUNTS, 'missingRows', 'extraRows', 'sortDiffers', 'overReferenceBatches', 'd1Queries'];
 
 const reply = (status, body) => ({status, body});
@@ -49,12 +58,17 @@ function decodeCursor(value) {
 async function readContext(db) {
   const schemaState = await personSearchIndexSchemaState(db);
   const authority = await one(db, 'SELECT mode,generation FROM canonical_person_authority WHERE id=1');
+  const film = await one(db, 'SELECT mode,cutover,generation FROM film_person_authority WHERE id=1');
   const schema = await one(db, 'SELECT version FROM schema_contract WHERE id=1');
-  return {schemaState, marker: await readPersonSearchMarker(db), authorityMode: authority?.mode ?? null, authorityGeneration: authority ? Number(authority.generation) : null, schemaVersion: schema ? Number(schema.version) : null};
+  return {schemaState, marker: await readPersonSearchMarker(db), authorityMode: authority?.mode ?? null, authorityGeneration: authority ? Number(authority.generation) : null,
+    filmPersonMode: film ? film.mode + '/' + film.cutover : null, filmPersonGeneration: film ? Number(film.generation) : null, schemaVersion: schema ? Number(schema.version) : null};
 }
 const expectOf = context => (context.authorityGeneration === null || context.schemaVersion === null ? null : {expectedAuthorityGeneration: context.authorityGeneration, expectedSchemaVersion: context.schemaVersion});
+// The pins that end a pass. Writers moving data do not: the range fingerprints cover them.
+const hardPins = context => ({authorityMode: context.authorityMode, authorityGeneration: context.authorityGeneration, filmPersonMode: context.filmPersonMode, filmPersonGeneration: context.filmPersonGeneration, schemaVersion: context.schemaVersion, builderVersion: PERSON_SEARCH_BUILDER_VERSION, marker: context.marker});
+const filmRefusal = context => (context.filmPersonMode === 'd1/held' ? 'film_person_held' : context.filmPersonMode === 'd1/open' ? null : 'film_person_not_open');
 
-// The refusal every index-touching mode shares: an absent or partial schema is typed and nothing is examined.
+// The shared refusal of every index-touching mode: an absent or partial schema is typed and nothing is examined.
 function schemaRefusal(context) {
   if (context.schemaState === 'absent') return 'index_schema_absent';
   if (context.schemaState !== 'present') return 'index_schema_inconsistent';
@@ -69,13 +83,23 @@ function writeRefusal(context, args) {
   if (context.authorityMode !== 'canonical') return 'person_authority_not_canonical';
   if (context.authorityGeneration !== args.expectedAuthorityGeneration) return 'authority_generation_moved';
   if (context.schemaVersion !== args.expectedSchemaVersion) return 'schema_version_moved';
-  return null;
+  return filmRefusal(context);
 }
-// The two assertions that head every write batch of this operator: a generation or schema that moved after the pins were read rolls the whole batch back.
-const pinStatements = (db, args) => [
+// The assertions that head every write batch: a Film/Person hold, a generation or a schema that moved after they were read rolls the whole batch back.
+const pinStatements = (db, args, context) => [
+  db.prepare(fenced.FENCE).bind(context.filmPersonGeneration),
   db.prepare(fenced.assertSql("EXISTS (SELECT 1 FROM canonical_person_authority WHERE id=1 AND mode='canonical' AND generation=?)")).bind(args.expectedAuthorityGeneration),
   db.prepare(fenced.assertSql('EXISTS (SELECT 1 FROM schema_contract WHERE id=1 AND version=?)')).bind(args.expectedSchemaVersion),
 ];
+// A sanitized class of a failure: never its text.
+export function personSearchFailureClass(error) {
+  const text = String(error?.message ?? '') + ' ' + String(error?.cause?.message ?? '');
+  if (/CHECK constraint failed: ok\b|film_person_cas/i.test(text)) return 'fence';
+  if (/constraint/i.test(text)) return 'constraint';
+  if (/overload|too many requests|queued for too long|database is locked|busy|exceeded/i.test(text)) return 'overloaded';
+  if (/network|connection|timed? ?out|fetch failed|reset|internal error/i.test(text)) return 'transport';
+  return 'unknown';
+}
 const log = (fields) => { try { console.log(JSON.stringify({event: 'person_search_index_operator', ...fields})); } catch { /* logging never changes an outcome */ } };
 
 function addPage(totals, page) {
@@ -88,11 +112,11 @@ function addPage(totals, page) {
 }
 const emptyTotals = () => ({counts: zero(DRY_COUNTS), unavailableByCode: {}, batches: {count: 0, statements: 0, bytes: 0}});
 
-async function dryRun(db, context, {after, limit, pages}) {
+async function dryRun(db, context, {after, limit, pages, planPage}) {
   const totals = emptyTotals();
   let cursor = after, reachedEnd = false, stable = true, pins = null, done = 0;
   while (done < pages && !reachedEnd) {
-    const page = await planPersonSearchBackfillPage(db, {after: cursor, limit});
+    const page = await planPage(db, {after: cursor, limit});
     pins ??= page.pins.start;
     stable &&= page.pinsStable && same(page.pins.start, pins);
     addPage(totals, page);
@@ -105,35 +129,41 @@ async function dryRun(db, context, {after, limit, pages}) {
 
 async function apply(db, context, args, {after, limit, pages, planPage}) {
   const totals = emptyTotals();
-  let cursor = after, reachedEnd = false, done = 0, settled = 0, stopped = null;
-  while (done < pages && !reachedEnd && !stopped) {
-    const page = await planPage(db, {after: cursor, limit, withStatements: true});
-    if (page.unavailable) stopped = 'unavailable_units';
-    else if (page.overReferenceBatches && args.acceptOverReference !== true) stopped = 'over_reference_batch';
-    addPage(totals, page);
-    if (stopped) break;
-    let pageSettled = 0;
-    for (const batch of page.batches) {
-      try {
-        await db.batch([...pinStatements(db, args), ...batch.statementList.map(item => db.prepare(item.sql).bind(...item.params))]);
-        pageSettled += 1;
-      } catch {
-        // A fence rollback, a refusal of the database or a lost answer: not told apart here. The cursor stays before this page, and the next call plans it from what is stored.
-        stopped = 'batch_refused_or_unconfirmed';
-        break;
+  let cursor = after, reachedEnd = false, done = 0, settled = 0, stopped = null, failure = {};
+  try {
+    while (done < pages && !reachedEnd && !stopped) {
+      const page = await planPage(db, {after: cursor, limit, withStatements: true});
+      if (page.unavailable) stopped = 'unavailable_units';
+      else if (page.overReferenceBatches && args.acceptOverReference !== true) stopped = 'over_reference_batch';
+      addPage(totals, page);
+      if (stopped) break;
+      for (const [batchIndex, batch] of page.batches.entries()) {
+        try {
+          await db.batch([...pinStatements(db, args, context), ...batch.statementList.map(item => db.prepare(item.sql).bind(...item.params))]);
+          settled += 1;
+        } catch (error) {
+          // The cursor stays before this page, and the next call plans it from what is stored.
+          failure = {failureClass: personSearchFailureClass(error), batchIndex};
+          const now = await readContext(db).catch(() => null);
+          stopped = now && filmRefusal(now) ? filmRefusal(now) : 'batch_refused_or_unconfirmed';
+          break;
+        }
       }
+      if (stopped) break;
+      const readback = await planPage(db, {after: cursor, limit});
+      totals.counts.d1Queries += readback.d1Queries;
+      if (readback.actions.length || readback.unavailable) { stopped = 'readback_differs'; break; }
+      cursor = readback.cursor;
+      reachedEnd = readback.reachedEnd;
+      done += 1;
     }
-    settled += pageSettled;
-    if (stopped) break;
-    const readback = await planPage(db, {after: cursor, limit});
-    totals.counts.d1Queries += readback.d1Queries;
-    if (readback.actions.length || readback.unavailable) { stopped = 'readback_differs'; break; }
-    cursor = readback.cursor;
-    reachedEnd = readback.reachedEnd;
-    done += 1;
+  } catch (error) {
+    // A read fault: the answer keeps the cursor of the last settled page.
+    stopped = 'read_failed';
+    failure = {failureClass: personSearchFailureClass(error)};
   }
-  const body = {mode: 'apply', requestId: args.requestId, pages: done, settledBatches: settled, next: reachedEnd ? null : encodePersonSearchBackfillCursor(cursor), reachedEnd, ...totals};
-  log({mode: 'apply', requestId: args.requestId, outcome: stopped || 'settled', settledBatches: settled, pages: done});
+  const body = {mode: 'apply', requestId: args.requestId, pages: done, settledBatches: settled, next: reachedEnd ? null : encodePersonSearchBackfillCursor(cursor), reachedEnd, ...totals, ...failure};
+  log({mode: 'apply', requestId: args.requestId, outcome: stopped || 'settled', settledBatches: settled, pages: done, ...failure});
   return stopped ? reply(409, {ok: false, reason: stopped, ...body}) : reply(200, {ok: true, ...body});
 }
 
@@ -143,60 +173,98 @@ async function readPass(env, passId) {
   return object ? {pass: await object.json(), etag: object.etag} : null;
 }
 const validPassId = value => typeof value === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(value);
-const unitCount = async db => Number((await one(db, 'SELECT COUNT(*) AS n FROM person_search_sort')).n);
 
-// The gate of the S3 planner over the checkpoint: each dimension is one walk that started at the first key, because only this operator advances it, always from the position it holds.
-export function personSearchPassVerdict(pass) {
-  const walk = {startedAfter: '', pins: {start: pass.pins, end: pass.pins}, pinsStable: pass.pinsStable, schemaState: 'present', failure: null};
-  return evaluatePersonSearchActivationGate(aggregatePersonSearchParity({
-    pages: [{...walk, ...pass.persons.counts, cursor: pass.persons.cursor, reachedEnd: pass.persons.reachedEnd}],
-    strayPages: [{startedAfter: '', cursor: pass.strays.cursor, reachedEnd: pass.strays.reachedEnd, strays: pass.strays.count}],
-  }));
+// The checkpoint keeps the ranges as compact rows in id order, contiguous from '' to END: {f, t, p: fingerprint | null, c: counts | null}. `p` null is a range still to walk.
+const RANGES = "WITH r AS (SELECT CAST(key AS INTEGER) AS i, json_extract(value,'$[0]') AS lo, json_extract(value,'$[1]') AS hi FROM json_each(?)) ";
+const FINGERPRINT_SQL = RANGES + "SELECT r.i," +
+  " (SELECT COUNT(*) FROM person WHERE id>=r.lo AND id<r.hi) AS persons," +
+  " (SELECT COUNT(*) FROM person_record WHERE person_id>=r.lo AND person_id<r.hi) AS records," +
+  " (SELECT COALESCE(SUM(revision),0) FROM canonical_revision WHERE kind='person' AND id>=r.lo AND id<r.hi) AS revisions," +
+  " (SELECT COALESCE(SUM(v.revision),0) FROM person_record m CROSS JOIN canonical_revision v ON v.kind='person' AND v.id=m.record_id WHERE m.person_id>=r.lo AND m.person_id<r.hi) AS members" +
+  " FROM r ORDER BY r.i";
+const fingerprints = async (db, ranges) => (await many(db, FINGERPRINT_SQL, [JSON.stringify(ranges.map(range => [range.f, range.t]))])).map(row => [Number(row.persons), Number(row.records), Number(row.revisions), Number(row.members)]);
+const STRAYS_SQL = 'SELECT COUNT(*) AS n FROM (SELECT person_id FROM person_search_sort UNION SELECT person_id FROM person_search_term INDEXED BY person_search_term_by_person) s WHERE NOT EXISTS (SELECT 1 FROM person p WHERE p.id=s.person_id)';
+const strayCount = async db => Number((await one(db, STRAYS_SQL)).n);
+// Set-based structure of an index that may open, each true when broken.
+const BROKEN = {
+  record_without_unit: 'EXISTS (SELECT 1 FROM person_record r WHERE NOT EXISTS (SELECT 1 FROM person_search_sort s WHERE s.person_id=r.person_id))',
+  named_unit_without_terms: 'EXISTS (SELECT 1 FROM person_search_sort s WHERE s.unnamed=0 AND NOT EXISTS (SELECT 1 FROM person_search_term t INDEXED BY person_search_term_by_person WHERE t.person_id=s.person_id))',
+  unit_without_record: 'EXISTS (SELECT 1 FROM person_search_sort s WHERE NOT EXISTS (SELECT 1 FROM person_record r WHERE r.person_id=s.person_id))',
+};
+
+// Walks the first pending range: at most `limit` Persons; a range that holds more is cut and the rest stays pending. False when nothing is pending.
+async function walkOne(db, pass, limit) {
+  const index = pass.ranges.findIndex(range => !range.p);
+  if (index < 0) return false;
+  const {f, t} = pass.ranges[index];
+  const ids = await many(db, 'SELECT id FROM person WHERE id>=? AND id<? ORDER BY id LIMIT ?', [f, t, limit + 1]);
+  const range = {f, t: ids.length > limit ? ids[limit].id : t, p: null, c: null};
+  // The fingerprint is read BEFORE the data, so any later change moves it.
+  const [print] = await fingerprints(db, [range]);
+  const page = await planPersonSearchBackfillPage(db, {range: {from: range.f, to: range.t}, limit});
+  // A Person that arrived in between can push another one out of the page: then the range stays pending.
+  if (page.examined === print[0]) { range.p = print; range.c = COUNTS.map(key => page[key]); }
+  pass.ranges.splice(index, 1, range, ...(range.t === t ? [] : [{f: range.t, t, p: null, c: null}]));
+  return true;
 }
-const passView = (passId, pass) => ({passId, complete: pass.persons.reachedEnd && pass.strays.reachedEnd, pinsStable: pass.pinsStable, counts: {...pass.persons.counts, strays: pass.strays.count}, completedAt: pass.completedAt});
+// One read of every fingerprint; ranges that moved become pending. Returns the read and how many moved.
+async function settle(db, pass) {
+  const prints = await fingerprints(db, pass.ranges);
+  let moved = 0;
+  pass.ranges.forEach((range, i) => { if (range.p && !same(range.p, prints[i])) { range.p = null; range.c = null; moved += 1; } });
+  return {prints, moved};
+}
+const pendingCount = pass => pass.ranges.filter(range => !range.p).length;
+const totalsOf = pass => Object.fromEntries(COUNTS.map((key, i) => [key, pass.ranges.reduce((n, range) => n + (range.c ? range.c[i] : 0), 0)]));
+
+// The gate of the S3 planner over the checkpoint.
+export function personSearchPassVerdict(pass) {
+  const complete = !!pass.completedAt && pendingCount(pass) === 0;
+  return evaluatePersonSearchActivationGate({schemaState: 'present', personsComplete: complete, straysComplete: complete, pinsStable: pass.pinsStable,
+    pins: {authorityMode: pass.hard.authorityMode}, ...totalsOf(pass), strays: pass.strays, failures: 0});
+}
+const passView = (passId, pass) => ({passId, complete: !!pass.completedAt, pinsStable: pass.pinsStable, ranges: pass.ranges.length, pendingRanges: pendingCount(pass), counts: {...totalsOf(pass), strays: pass.strays}, completedAt: pass.completedAt});
 
 async function parity(env, db, context, args, {limit, pages, now}) {
   if (!env.BUCKET) return refuse(503, 'parity', 'storage_unavailable');
   let passId = args.passId, pass, etag = null;
   if (passId === undefined) {
     passId = crypto.randomUUID();
-    pass = {version: 1, pins: await readPersonSearchPins(db), pinsStable: true, persons: {cursor: '', reachedEnd: false, counts: zero(COUNTS)}, strays: {cursor: '', reachedEnd: false, count: 0}, units: await unitCount(db), completedAt: null};
+    pass = {version: 2, hard: hardPins(context), pinsStable: true, ranges: [{f: '', t: END, p: null, c: null}], strays: 0, completedAt: null};
   } else {
     if (!validPassId(passId)) return refuse(400, 'parity', 'invalid_pass_id');
     const stored = await readPass(env, passId);
-    if (!stored) return refuse(404, 'parity', 'pass_unknown');
+    if (!stored || stored.pass.version !== 2) return refuse(404, 'parity', 'pass_unknown');
     ({pass, etag} = stored);
   }
-  let done = 0, d1Queries = 0;
-  const pinned = async () => same(await readPersonSearchPins(db), pass.pins);
-  while (done < pages && pass.pinsStable && !(pass.persons.reachedEnd && pass.strays.reachedEnd)) {
-    if (!pass.persons.reachedEnd) {
-      const page = await planPersonSearchBackfillPage(db, {after: pass.persons.cursor, limit});
-      d1Queries += page.d1Queries;
-      pass.pinsStable = page.pinsStable && same(page.pins.start, pass.pins);
-      if (!pass.pinsStable) break;
-      for (const key of COUNTS) pass.persons.counts[key] += page[key];
-      pass.persons.cursor = page.cursor;
-      pass.persons.reachedEnd = page.reachedEnd;
-    } else {
-      const page = await planPersonSearchStrayPage(db, {after: pass.strays.cursor, limit});
-      pass.pinsStable = await pinned();
-      if (!pass.pinsStable) break;
-      pass.strays.count += page.strays;
-      pass.strays.cursor = page.cursor;
-      pass.strays.reachedEnd = page.reachedEnd;
+  let done = 0, rewalked = 0, failure = null;
+  pass.pinsStable &&= same(hardPins(context), pass.hard);
+  try {
+    // A completed pass is settled again on every call: its answer is never a stale claim.
+    while (pass.pinsStable) {
+      while (done < pages && await walkOne(db, pass, limit)) done += 1;
+      if (pendingCount(pass)) { pass.completedAt = null; break; }
+      const {moved} = await settle(db, pass);
+      if (!moved) {
+        pass.strays = await strayCount(db);
+        pass.completedAt = new Date(now()).toISOString();
+        break;
+      }
+      rewalked += moved;
+      pass.completedAt = null;
+      if (done >= pages) break;
     }
-    done += 1;
+    if (pass.pinsStable) pass.pinsStable = same(hardPins(await readContext(db)), pass.hard);
+  } catch (error) {
+    failure = personSearchFailureClass(error);
+    pass.completedAt = null;
   }
-  if (pass.pinsStable && pass.persons.reachedEnd && pass.strays.reachedEnd && !pass.completedAt) {
-    // The number of sort rows is a pin of the pass too: derived rows removed or added while it ran (no Person write does that without moving a pin) end it.
-    pass.pinsStable = await unitCount(db) === pass.units;
-    if (pass.pinsStable) pass.completedAt = new Date(now()).toISOString();
-  }
+  if (!pass.pinsStable) pass.completedAt = null;
   const saved = await env.BUCKET.put(passKey(passId), JSON.stringify(pass), {httpMetadata: {contentType: 'application/json'}, onlyIf: etag ? {etagMatches: etag} : {etagDoesNotMatch: '*'}});
   if (!saved) return refuse(409, 'parity', 'pass_changed_concurrently', {passId});
-  const view = {...passView(passId, pass), pages: done, d1Queries};
+  const view = {...passView(passId, pass), pages: done, movedRanges: rewalked};
   if (!pass.pinsStable) return refuse(409, 'parity', 'pins_moved', view);
+  if (failure) { log({mode: 'parity', outcome: 'read_failed', failureClass: failure}); return refuse(503, 'parity', 'read_failed', {...view, failureClass: failure}); }
   return reply(200, {ok: true, mode: 'parity', ...view, gate: view.complete ? personSearchPassVerdict(pass) : null, expect: expectOf(context)});
 }
 
@@ -207,25 +275,53 @@ async function openMarker(env, db, context, args, {now}) {
   if (context.marker !== 'closed') return refuse(409, mode, 'marker_absent', {writes: 0});
   if (!env.BUCKET) return refuse(503, mode, 'storage_unavailable', {writes: 0});
   const stored = await readPass(env, args.passId);
-  if (!stored) return refuse(404, mode, 'pass_unknown', {writes: 0});
+  if (!stored || stored.pass.version !== 2) return refuse(404, mode, 'pass_unknown', {writes: 0});
   const {pass} = stored;
   const verdict = personSearchPassVerdict(pass);
-  if (!verdict.ok || !pass.completedAt) return refuse(409, mode, 'gate_refused', {gate: verdict.reasons, writes: 0});
+  if (!verdict.ok) return refuse(409, mode, 'gate_refused', {gate: verdict.reasons, writes: 0});
   if (!(now() - Date.parse(pass.completedAt) <= PERSON_SEARCH_PASS_MAX_AGE_MS)) return refuse(409, mode, 'pass_expired', {writes: 0});
-  if (!same(await readPersonSearchPins(db), pass.pins) || await unitCount(db) !== pass.units) return refuse(409, mode, 'pins_moved_since_pass', {writes: 0});
-  try {
-    await db.batch([
-      ...pinStatements(db, args),
-      db.prepare(fenced.assertSql("(SELECT COUNT(*) FROM person)=? AND (SELECT COUNT(*) FROM person_record)=? AND (SELECT COALESCE(SUM(revision),0) FROM canonical_revision WHERE kind='person')=? AND (SELECT COUNT(*) FROM person_search_sort)=?"))
-        .bind(pass.pins.persons, pass.pins.records, pass.pins.revisions, pass.units),
-      db.prepare("UPDATE person_search_state SET state='open' WHERE id=1 AND state='closed'").bind(),
-    ]);
-  } catch {
-    return refuse(409, mode, 'batch_refused_or_unconfirmed', {writes: null, marker: await readPersonSearchMarker(db).catch(() => 'unread')});
+  if (!same(hardPins(context), pass.hard)) return refuse(409, mode, 'pins_moved_since_pass', {writes: 0});
+  let walks = 0, failure = {}, broken = [];
+  for (let attempt = 1; attempt <= OPEN_ATTEMPTS; attempt += 1) {
+    let read = await settle(db, pass);
+    while (read.moved) {
+      while (pendingCount(pass)) {
+        if (walks >= PERSON_SEARCH_OPEN_WALKS_MAX) return refuse(409, mode, 'pass_behind', {pendingRanges: pendingCount(pass), writes: 0});
+        await walkOne(db, pass, 50);
+        walks += 1;
+      }
+      read = await settle(db, pass);
+    }
+    pass.strays = await strayCount(db);
+    const settledVerdict = personSearchPassVerdict(pass);
+    if (!settledVerdict.ok) return refuse(409, mode, 'gate_refused', {gate: settledVerdict.reasons, writes: 0});
+    const [persons, records, revisions] = [0, 1, 2].map(i => read.prints.reduce((n, print) => n + print[i], 0));
+    try {
+      await db.batch([
+        ...pinStatements(db, args, context),
+        db.prepare(fenced.assertSql("(SELECT COUNT(*) FROM person)=? AND (SELECT COUNT(*) FROM person_record)=? AND (SELECT COALESCE(SUM(revision),0) FROM canonical_revision WHERE kind='person')=?")).bind(persons, records, revisions),
+        ...Object.values(BROKEN).map(condition => db.prepare(fenced.assertSql('NOT ' + condition)).bind()),
+        db.prepare("UPDATE person_search_state SET state='open' WHERE id=1 AND state='closed'").bind(),
+      ]);
+      failure = null;
+      break;
+    } catch (error) {
+      failure = {failureClass: personSearchFailureClass(error), attempt};
+      const current = await readContext(db).catch(() => null);
+      if (current && filmRefusal(current)) return refuse(409, mode, filmRefusal(current), {...failure, writes: null, marker: current.marker});
+      if (current && !same(hardPins(current), pass.hard)) return refuse(409, mode, 'pins_moved_since_pass', {...failure, writes: null, marker: current.marker});
+      const flags = await one(db, 'SELECT ' + Object.entries(BROKEN).map(([name, condition]) => condition + ' AS ' + name).join(',')).catch(() => null);
+      broken = flags ? Object.keys(BROKEN).filter(name => Number(flags[name]) === 1) : [];
+      if (broken.length) break;
+    }
+  }
+  if (failure) {
+    log({mode, requestId: args.requestId, outcome: 'refused', ...failure});
+    return refuse(409, mode, broken.length ? 'index_structure_broken' : 'batch_refused_or_unconfirmed', {...failure, ...(broken.length ? {broken} : {}), writes: null, marker: await readPersonSearchMarker(db).catch(() => 'unread')});
   }
   const marker = await readPersonSearchMarker(db);
   log({mode, requestId: args.requestId, outcome: marker});
-  return marker === 'open' ? reply(200, {ok: true, mode, marker, writes: 1}) : refuse(409, mode, 'readback_unproven', {writes: null, marker});
+  return marker === 'open' ? reply(200, {ok: true, mode, marker, rewalkedRanges: walks, writes: 1}) : refuse(409, mode, 'readback_unproven', {writes: null, marker});
 }
 
 // `now` and `planPage` are the clock and the S3 planner; the Worker passes neither, a test substitutes them.
@@ -253,7 +349,7 @@ export function personSearchIndexOperator({now = () => Date.now(), planPage = pl
       const refused = schemaRefusal(context);
       if (refused) return refuse(409, mode, refused);
     }
-    if (mode === 'dry_run') return dryRun(db, context, {after, limit, pages});
+    if (mode === 'dry_run') return dryRun(db, context, {after, limit, pages, planPage});
     if (mode === 'apply') return apply(db, context, args, {after, limit, pages, planPage});
     if (mode === 'parity') return parity(env, db, context, args, {limit, pages, now});
     return openMarker(env, db, context, args, {now});

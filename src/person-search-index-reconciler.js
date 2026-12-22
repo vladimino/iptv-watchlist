@@ -136,11 +136,12 @@ const asObjects = statements => statements.map(([sql, params]) => ({sql, params}
 // Read only. ONE bounded page of the backfill plan: at most `limit` Persons after `after`, planned (never executed). `withStatements` adds the exact statements of every batch (for the future
 // execution step and for the tests that apply them to a scratch database); the default dry run reports counts, bytes and ids only, never a name or a term. `assertSql` is the fence builder of the
 // writers (the canonical fenced assert by default).
-export async function planPersonSearchBackfillPage(db, {after, limit, withStatements = false, assertSql = fenced.assertSql} = {}) {
+// `range` ({from, to}: from inclusive, to exclusive) replaces the `after` cursor for the operator's parity walk, which pins each range by its own fingerprint: no global pins are read then.
+export async function planPersonSearchBackfillPage(db, {after, limit, range = null, withStatements = false, assertSql = fenced.assertSql} = {}) {
   const size = limitOf(limit);
   const startCursor = cursorOf(after);
   const out = {operation: PERSON_SEARCH_RECONCILE_OPERATION, dryRun: true, wrote: 0, schemaState: 'unread', marker: 'unread', fromStart: startCursor === '', startedAfter: startCursor, cursor: startCursor, reachedEnd: false, failure: null,
-    examined: 0, exact: 0, missing: 0, stale: 0, extra: 0, retired: 0, unavailable: 0, indexedPartial: 0, missingRows: 0, extraRows: 0, sortDiffers: 0,
+    examined: 0, exact: 0, missing: 0, stale: 0, extra: 0, retired: 0, retiredWithoutRedirect: 0, unavailable: 0, indexedPartial: 0, missingRows: 0, extraRows: 0, sortDiffers: 0,
     ids: {missing: [], stale: [], extra: [], unavailable: []}, idsTruncated: false, unavailableByCode: {}, actions: [], batches: [], overReferenceBatches: 0, d1Queries: 0, pins: {start: null, end: null}, pinsStable: false};
   const q = {n: 0};
   const raw = db;
@@ -149,8 +150,8 @@ export async function planPersonSearchBackfillPage(db, {after, limit, withStatem
   const push = (list, id) => { if (out.ids[list].length < PERSON_SEARCH_IDS_MAX) out.ids[list].push(id); else out.idsTruncated = true; };
   out.schemaState = await personSearchIndexSchemaState(db);
   if (out.schemaState === 'inconsistent') throw failed('person_search_index_schema_inconsistent');
-  out.pins.start = await readPersonSearchPins(db);
-  out.marker = out.pins.start.marker;
+  out.pins.start = range ? null : await readPersonSearchPins(db);
+  out.marker = range ? 'unread' : out.pins.start.marker;
   if (out.schemaState !== 'present') {
     // A genuinely absent schema: nothing to plan, nothing examined, never a claim of zero differences.
     out.d1Queries = q.n;
@@ -158,7 +159,9 @@ export async function planPersonSearchBackfillPage(db, {after, limit, withStatem
     out.pinsStable = true;
     return out;
   }
-  const page = await read('SELECT id FROM person WHERE id>? ORDER BY id LIMIT ?', [startCursor, size + 1]);
+  const columns = 'SELECT id, EXISTS (SELECT 1 FROM person_redirect r WHERE r.from_id=person.id) AS redirected FROM person WHERE ';
+  const page = range ? await read(columns + 'id>=? AND id<? ORDER BY id LIMIT ?', [range.from, range.to, size]) : await read(columns + 'id>? ORDER BY id LIMIT ?', [startCursor, size + 1]);
+  const redirected = new Set(page.filter(row => Number(row.redirected) === 1).map(row => row.id));
   const ids = page.slice(0, size).map(row => row.id);
   out.reachedEnd = page.length <= size;
   if (ids.length) {
@@ -172,6 +175,8 @@ export async function planPersonSearchBackfillPage(db, {after, limit, withStatem
       out.examined += 1;
       out.cursor = id;
       const image = world.imageOf(id), have = termsOf.get(id) || [], sort = sortOf.get(id) || null;
+      // A Person without a record and without a redirect was never admitted (not a merge source): it would be unsearchable behind a clean report, so it is counted and blocks the gate.
+      if (!image.members.length && !redirected.has(id)) out.retiredWithoutRedirect += 1;
       if (!image.members.length) {
         if (!have.length && !sort) { out.retired += 1; continue; }
         out.extra += 1;
@@ -211,7 +216,7 @@ export async function planPersonSearchBackfillPage(db, {after, limit, withStatem
     out.overReferenceBatches = out.batches.filter(batch => batch.overReference).length;
     if (!withStatements) out.actions = out.actions.map(({statements, ...rest}) => rest);
   }
-  out.pins.end = await readPersonSearchPins(db);
+  out.pins.end = range ? null : await readPersonSearchPins(db);
   out.pinsStable = pinsEqual(out.pins.start, out.pins.end);
   out.d1Queries = q.n;
   return out;
@@ -253,7 +258,7 @@ export function aggregatePersonSearchParity({pages = [], strayPages = []} = {}) 
   return {
     schemaState: pages.length && pages.every(page => page.schemaState === 'present') ? 'present' : pages[0]?.schemaState ?? 'unread',
     personsComplete: persons.complete, straysComplete: strays.complete, pinsStable, pins: pins[0] ?? null,
-    examined: sum('examined'), exact: sum('exact'), missing: sum('missing'), stale: sum('stale'), extra: sum('extra'), retired: sum('retired'), unavailable: sum('unavailable'), indexedPartial: sum('indexedPartial'),
+    examined: sum('examined'), exact: sum('exact'), missing: sum('missing'), stale: sum('stale'), extra: sum('extra'), retired: sum('retired'), retiredWithoutRedirect: sum('retiredWithoutRedirect'), unavailable: sum('unavailable'), indexedPartial: sum('indexedPartial'),
     strays: strayPages.reduce((n, page) => n + page.strays, 0), failures: pages.filter(page => page.failure).length,
   };
 }
@@ -267,6 +272,6 @@ export function evaluatePersonSearchActivationGate(aggregate) {
   if (!aggregate?.straysComplete) reasons.push('stray_walk_incomplete');
   if (!aggregate?.pinsStable) reasons.push('pins_moved');
   if (aggregate?.pins?.authorityMode !== 'canonical') reasons.push('person_authority_not_canonical');
-  for (const key of ['missing', 'stale', 'extra', 'unavailable', 'strays', 'failures']) if (aggregate?.[key]) reasons.push(key);
+  for (const key of ['missing', 'stale', 'extra', 'unavailable', 'retiredWithoutRedirect', 'strays', 'failures']) if (aggregate?.[key]) reasons.push(key);
   return {ok: reasons.length === 0, reasons};
 }

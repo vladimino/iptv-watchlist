@@ -34,12 +34,12 @@ Read, never assume: `canonical_person_authority` (mode must be `canonical`, writ
 
 ## Step 4: parity pass (**requires separate owner GO**; the owner may optionally cover it in the GO of step 2 if that GO names it; read only)
 
-* `mode: parity` until `complete: true` ([runbook step 4](person-search-index-backfill.md#step-4-parity-pass-read-only-on-d1-same-go-as-step-2-or-its-own)). Required: `gate.ok` (both walks complete, identical pins, no difference, schema `present`, authority `canonical`). Any Person write ends the pass, so it needs a window without Person writers.
+* `mode: parity` until `complete: true` ([runbook step 4](person-search-index-backfill.md#step-4-parity-pass-read-only-on-d1-same-go-as-step-2-or-its-own)). Required: `gate.ok` (no range pending or moved, no difference, no never-admitted Person, no stray, authority `canonical`). Writers may run: only moved ranges are walked again; only a hard pin ends the pass.
 * Rollback: none (read only); repeat step 3 for the Persons that differ and run step 4 again from the start.
 
 ## Step 5: open the readiness marker (**requires separate owner GO**)
 
-* Only after step 4 returned `gate.ok: true`: `mode: open_marker` with that `passId` ([runbook step 5](person-search-index-backfill.md#step-5-open-the-readiness-marker-owner-go-open-the-person-search-readiness-marker)), which re-checks the pass and pins inside the opening batch.
+* Only after step 4 returned `gate.ok: true`: `mode: open_marker` with that `passId` ([runbook step 5](person-search-index-backfill.md#step-5-open-the-readiness-marker-owner-go-open-the-person-search-readiness-marker)), which settles the pass again and asserts the pins, the global sums and the index structure inside the opening batch.
 * Readback: `SELECT state FROM person_search_state WHERE id = 1` is `open`; the reader answers name queries instead of `person_search_index_unbuilt`; a second parity pass is still clean.
 * Rollback: `UPDATE person_search_state SET state = 'closed' WHERE id = 1;` (name and browse queries return to the typed `person_search_index_unbuilt` at once; id and key lookups and the card keep working without the index; no unit changes).
 
