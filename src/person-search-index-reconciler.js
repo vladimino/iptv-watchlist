@@ -1,5 +1,5 @@
 // AIR-982 S3 (ADR 0270 decision 3, slice S3): the READ-ONLY reconciler / backfill PLANNER of the derived Person search index. It mirrors the Film index reconciler of ADR 0243 (bounded,
-// resumable, dry-run first, a parity report) and is INERT CODE: no Worker route, Workflow, Scheduled Task, MCP tool, cron or script imports it, and it executes nothing. It issues SELECT
+// resumable, dry-run first, a parity report). It executes nothing: its only importer is the owner-only operator (src/person-search-index-operator.js), which runs on an explicit MCP call. It issues SELECT
 // statements only and returns the statements a future, separately authorized execution would run; it never writes a unit, never writes the readiness marker and never opens a transaction.
 // EXECUTION (schema apply, backfill run, marker open) is a production write that needs its own operation-specific owner GO (ADR 0270 decision 9); see docs/runbooks/person-search-index-backfill.md.
 //

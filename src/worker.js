@@ -3931,6 +3931,10 @@ async function handleWatchlistMembershipOperatorTool(env,args){
 async function handleProducerChainOperatorTool(env,args){
  return CanonicalProducerChain.producerChainOperator({held:()=>CanonicalProducerWorkflow.PRODUCER_DELIVERY_HOLD})(env,args);
 }
+// AIR-982: the owner-only operator of the derived Person search index (MCP tool person_search_index_operator). Nothing calls it but the owner's tool call.
+async function handlePersonSearchIndexOperatorTool(env,args){
+ return PersonSearchIndexOperator.personSearchIndexOperator()(env,args);
+}
 const SCHEDULED_RECONCILE_HEAD_MS=45000;
 // AIR-605: the body of one Catalog Enrichment drainer instance. Dormant: with no control row in `active` it returns before any request or write.
 async function runCatalogEnrichmentWorkflow(env,payload,step){return CatalogEnrichmentRunner.run(env,payload,step,{tools:typeof letterboxdPageTools==='function'?letterboxdPageTools():undefined,fetchImpl:(url,init)=>fetch(url,init),coordinator:()=>UpstreamCooldown.createCoordinator(env,{caller:'catalog_enrichment'}),personAi:PersonEnrichmentAi.nativeRunner(env)});}

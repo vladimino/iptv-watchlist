@@ -1,0 +1,324 @@
+// AIR-982: the owner-only Person search index operator (MCP tool person_search_index_operator) end to end on scratch SQLite: the real migration chain, real Person writers, the staged schema, then
+// dry_run -> apply -> parity -> open_marker -> the shared reader answers name queries. Refusals, concurrent writers, partial failure and resume, and the guards of the marker. Offline only.
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import {d1Standin} from './d1-standin.mjs';
+import {AT, world, canonize, seedPerson, exec, rows, ownerName, q} from './support/person-search-fixture.mjs';
+import {parityReport} from './support/person-search-parity.mjs';
+import * as Store from '../src/canonical-person-store.js';
+import {planPersonSearchBackfillPage} from '../src/person-search-index-reconciler.js';
+import {personSearchResponse} from '../src/person-search-reader.js';
+import {personSearchIndexOperator, PERSON_SEARCH_PASS_PREFIX} from '../src/person-search-index-operator.js';
+
+globalThis.fetch = () => { throw new Error('network is forbidden'); };
+console.log = () => {};
+const STAGED = fs.readFileSync('migrations/staged/person-search-index.sql', 'utf8');
+const Y = 'person:tmdb_actor/191', P6 = 'person:tmdb_actor/192', P7 = 'person:tmdb_actor/193', H = 'person:actor/hong-gil-dong', NONE = 'person:actor/nameless';
+const NAMES = /eastwood|hong|yolkin|exemplar|example|клинт|иствуд|person:|nameless/i;
+
+// A private R2 stand-in: get/put with the conditional options the operator uses.
+function bucket() {
+  const objects = new Map();
+  let etag = 0;
+  return {
+    objects,
+    async get(key) { const stored = objects.get(key); return stored ? {etag: stored.etag, json: async () => JSON.parse(stored.body)} : null; },
+    async put(key, body, options = {}) {
+      const stored = objects.get(key), only = options.onlyIf || {};
+      if (only.etagMatches !== undefined && stored?.etag !== only.etagMatches) return null;
+      if (only.etagDoesNotMatch === '*' && stored) return null;
+      objects.set(key, {body, etag: 'e' + (++etag)});
+      return {etag: 'e' + etag};
+    },
+  };
+}
+const envOf = (file, hooks, store = bucket()) => ({DB: d1Standin(file, hooks), BUCKET: store});
+const run = (env, args, deps) => personSearchIndexOperator(deps)(env, args);
+const count = (file, table) => Number(rows(file, 'SELECT COUNT(*) n FROM ' + table)[0].n);
+// The authority trigger allows a new generation only with a mode change: legacy and back to canonical leaves the mode as read and moves the generation by two.
+const MOVE_GENERATION = "UPDATE canonical_person_authority SET mode='legacy',generation=generation+1 WHERE id=1; UPDATE canonical_person_authority SET mode='canonical',generation=generation+1 WHERE id=1;";
+const marker = file => rows(file, 'SELECT state FROM person_search_state WHERE id=1')[0].state;
+const units = file => count(file, 'person_search_term') + count(file, 'person_search_sort');
+const rev = (file, id) => Number(rows(file, `SELECT COALESCE((SELECT revision FROM canonical_revision WHERE kind='person' AND id=${q(id)}),0) r`)[0].r);
+const addAlias = (file, id, value) => Store.writeRecordEvidence({DB: d1Standin(file)}, {at: '2026-12-22T10:00:00.000Z', personId: id, expectedRevision: rev(file, id), records: [{recordId: id, source: id.startsWith('person:tmdb') ? 'tmdb' : 'letterboxd', externalIds: [], aliases: [{value, source: 'tmdb', type: 'credit', observedAt: AT}], credits: []}]});
+
+async function legacyWorld() {
+  const file = world();
+  await seedPerson(file, Y, ['Yolkin Test']);
+  await seedPerson(file, H, ['Hong Gil-dong']);
+  await seedPerson(file, NONE, []);
+  await seedPerson(file, P6, ['Ann Example', 'Anna Exemplar']);
+  await seedPerson(file, P7, ['Clint Eastwood']);
+  ownerName(file, P7, 'Клинт Иствуд');
+  return file;
+}
+const staged = async () => { const file = await legacyWorld(); exec(file, STAGED); canonize(file); return file; };
+const copy = file => { const target = file.replace(/\.sqlite$/, '-c' + Math.random().toString(36).slice(2) + '.sqlite'); fs.copyFileSync(file, target); return target; };
+const pinsOf = async env => (await run(env, {})).body.expect;
+const write = async (env, extra) => ({confirmGo: true, requestId: 'request-000001', ...(await pinsOf(env)), ...extra});
+const applyAll = async (env, extra = {}) => {
+  let after = '', calls = 0;
+  for (;;) {
+    const out = await run(env, await write(env, {mode: 'apply', after, limit: 2, ...extra}));
+    assert.equal(out.status, 200, JSON.stringify(out.body));
+    calls += 1;
+    if (out.body.reachedEnd) return calls;
+    after = out.body.next;
+  }
+};
+const fullPass = async (env, extra = {}, deps) => {
+  let out = await run(env, {mode: 'parity', limit: 2, ...extra}, deps), calls = 1;
+  while (out.status === 200 && !out.body.complete) { out = await run(env, {mode: 'parity', passId: out.body.passId, limit: 2, ...extra}, deps); calls += 1; }
+  return {...out, calls};
+};
+const open = async (env, passId, deps, extra = {}) => run(env, await write(env, {mode: 'open_marker', passId, ...extra}), deps);
+const reader = (file, text) => personSearchResponse({DB: d1Standin(file)}, {q: text}, {requireCanonical: true});
+
+// ---- 1. absent and partial schema: typed refusals, nothing written ----
+{
+  const file = await legacyWorld(); canonize(file);
+  const env = envOf(file);
+  const status = await run(env, {});
+  assert.equal(status.body.schemaState, 'absent');
+  assert.equal(status.body.marker, 'absent');
+  for (const mode of ['dry_run', 'parity']) assert.deepEqual([(await run(env, {mode})).status, (await run(env, {mode})).body.reason], [409, 'index_schema_absent'], mode);
+  for (const mode of ['apply', 'open_marker']) assert.equal((await run(env, await write(env, {mode}))).body.reason, 'index_schema_absent', mode);
+  assert.equal(env.BUCKET.objects.size, 0);
+  exec(file, STAGED.split('CREATE TABLE person_search_sort')[0]);
+  assert.equal((await run(env, {mode: 'dry_run'})).body.reason, 'index_schema_inconsistent');
+  assert.equal((await run(env, await write(env, {mode: 'apply'}))).body.reason, 'index_schema_inconsistent');
+}
+
+const base = await staged();
+
+// ---- 2. dry_run: counts and an opaque cursor, never a name or an id, no write ----
+{
+  const file = copy(base), env = envOf(file);
+  const status = await run(env, {mode: 'status'});
+  assert.deepEqual([status.body.schemaState, status.body.marker, status.body.authorityMode], ['present', 'closed', 'canonical']);
+  assert.equal(status.body.expect.expectedAuthorityGeneration, 1);
+  assert.ok(status.body.expect.expectedSchemaVersion > 0);
+  const first = await run(env, {mode: 'dry_run', limit: 2});
+  assert.equal(first.body.counts.examined, 2);
+  assert.equal(first.body.reachedEnd, false);
+  const all = await run(env, {mode: 'dry_run', limit: 2, pages: 20});
+  assert.equal(all.body.counts.examined, 5);
+  assert.equal(all.body.counts.missing, 5);
+  assert.equal(all.body.next, null);
+  assert.ok(all.body.batches.count >= 3 && all.body.batches.statements > 0);
+  const rest = await run(env, {mode: 'dry_run', after: first.body.next, limit: 50});
+  assert.equal(rest.body.counts.examined, 3, 'the cursor resumes strictly after the page');
+  for (const out of [first, all, rest, status]) assert.ok(!NAMES.test(JSON.stringify(out.body)) && !NAMES.test(Buffer.from(out.body.next || '', 'utf8').toString()), 'no name, term or id in an answer');
+  assert.equal(units(file), 0);
+  assert.equal(env.BUCKET.objects.size, 0);
+  // argument discipline
+  for (const [args, reason] of [[{mode: 'nope'}, 'invalid_mode'], [{mode: 'dry_run', limit: 51}, 'invalid_limit'], [{mode: 'dry_run', limit: 0}, 'invalid_limit'], [{mode: 'dry_run', pages: 21}, 'invalid_pages'],
+    [{mode: 'dry_run', after: '!!'}, 'invalid_cursor'], [{mode: 'dry_run', after: 'YWJj'}, 'invalid_cursor'], [{mode: 'dry_run', confirmGo: true}, 'argument_not_used_by_mode'], [{mode: 'parity', after: ''}, 'argument_not_used_by_mode']]) {
+    assert.deepEqual([(await run(env, args)).status, (await run(env, args)).body.reason], [400, reason], JSON.stringify(args));
+  }
+}
+
+// ---- 3. apply refusals: every one writes nothing ----
+{
+  const file = copy(base), env = envOf(file);
+  const good = await write(env, {mode: 'apply'});
+  const refused = async (args, reason) => { const out = await run(env, args); assert.equal(out.body.reason, reason, JSON.stringify(args)); assert.equal(out.body.writes, 0); assert.equal(units(file), 0, reason); };
+  await refused({...good, confirmGo: false}, 'confirm_required');
+  await refused({...good, confirmGo: undefined}, 'confirm_required');
+  await refused({...good, requestId: 'short'}, 'invalid_request_id');
+  await refused({...good, requestId: undefined}, 'invalid_request_id');
+  await refused({...good, expectedAuthorityGeneration: undefined}, 'expect_pins_required');
+  await refused({...good, expectedSchemaVersion: undefined}, 'expect_pins_required');
+  await refused({...good, expectedAuthorityGeneration: 2}, 'authority_generation_moved');
+  await refused({...good, expectedSchemaVersion: good.expectedSchemaVersion + 1}, 'schema_version_moved');
+  const legacy = await legacyWorld(); exec(legacy, STAGED);
+  const legacyEnv = envOf(legacy);
+  const out = await run(legacyEnv, await write(legacyEnv, {mode: 'apply'}));
+  assert.deepEqual([out.body.reason, out.body.writes, units(legacy)], ['person_authority_not_canonical', 0, 0]);
+}
+
+// ---- 4. a pin that moves between the read and the batch is refused inside the batch ----
+for (const [label, sqlText] of [['authority generation', MOVE_GENERATION], ['schema version', 'UPDATE schema_contract SET version=version+1 WHERE id=1']]) {
+  const file = copy(base);
+  let armed = false, moved = false;
+  const env = envOf(file, {onBatch: async statements => { if (armed && !/^\s*SELECT/i.test(statements[0].text)) { armed = false; exec(file, sqlText); moved = true; } }});
+  const args = await write(env, {mode: 'apply'});
+  armed = true;
+  const out = await run(env, args);
+  assert.equal(out.body.reason, 'batch_refused_or_unconfirmed', label);
+  assert.equal(out.body.settledBatches, 0);
+  assert.equal(units(file), 0, label + ': nothing written');
+  assert.equal(moved, true, label + ': the pin really moved');
+}
+
+// ---- 5. a concurrent writer between the plan and the batch: the S2 input fence rolls the batch back; the next call converges ----
+{
+  const file = copy(base);
+  let armed = false;
+  const env = envOf(file, {onBatch: async statements => { if (armed && !/^\s*SELECT/i.test(statements[0].text)) { armed = false; await addAlias(file, P6, 'Concurrent Alias'); } }});
+  const args = await write(env, {mode: 'apply'});
+  armed = true;
+  const out = await run(env, args);
+  assert.deepEqual([out.status, out.body.reason, out.body.next], [409, 'batch_refused_or_unconfirmed', '']);
+  const after = await parityReport(d1Standin(file));
+  assert.deepEqual(after.wrong, [], 'the only unit is the exact one the writer maintained');
+  assert.deepEqual([...after.units], [P6]);
+  const again = await run(env, args);
+  assert.equal(again.status, 200);
+  assert.equal(again.body.counts.exact, 1);
+  assert.deepEqual((await parityReport(d1Standin(file))).wrong, []);
+}
+
+// ---- 6. partial failure and resume, then idempotent ----
+{
+  const file = copy(base);
+  let writes = 0, failAt = 2;
+  const env = envOf(file, {onBatch: statements => { if (!/^\s*SELECT/i.test(statements[0].text) && ++writes === failAt) throw new Error('D1_ERROR: network connection lost'); }});
+  const out = await run(env, await write(env, {mode: 'apply', limit: 2, pages: 20}));
+  assert.equal(out.body.reason, 'batch_refused_or_unconfirmed');
+  assert.equal(out.body.pages, 1, 'one page settled');
+  assert.ok(out.body.next, 'the cursor stands after the settled page');
+  assert.ok(!NAMES.test(JSON.stringify(out.body)));
+  assert.equal(count(file, 'person_search_sort'), 2);
+  failAt = -1;
+  const rest = await run(env, await write(env, {mode: 'apply', after: out.body.next, limit: 2, pages: 20}));
+  assert.equal(rest.body.reachedEnd, true);
+  assert.equal(rest.body.counts.examined, 3);
+  assert.equal(count(file, 'person_search_sort'), 5);
+  const repeat = await run(env, await write(env, {mode: 'apply', limit: 50}));
+  assert.deepEqual([repeat.body.counts.exact, repeat.body.batches.count, repeat.body.settledBatches], [5, 0, 0]);
+}
+
+// ---- 7. the readback: a batch that "succeeds" but leaves differences does not advance the cursor ----
+{
+  const file = copy(base), env = envOf(file);
+  const real = env.DB.batch.bind(env.DB);
+  env.DB.batch = async statements => statements.map(() => ({success: true}));
+  const out = await run(env, await write(env, {mode: 'apply', limit: 50}));
+  assert.deepEqual([out.status, out.body.reason, out.body.next, out.body.pages], [409, 'readback_differs', '', 0]);
+  env.DB.batch = real;
+}
+
+// ---- 8. a unit over the batch references needs an explicit acceptance; an unplannable unit stops the page ----
+{
+  const file = copy(base), env = envOf(file);
+  const big = 'person:actor/' + 'x'.repeat(200);
+  exec(file, `INSERT INTO person (id,role_id,contract_version,updated_at) VALUES (${q(big)},${q(big.slice(7))},1,'${AT}'); INSERT INTO person_record (record_id,person_id,source,created_at,updated_at) VALUES (${q(big)},${q(big)},'letterboxd','${AT}','${AT}');`
+    + Array.from({length: 64}, (_, n) => { let state = n + 1; return Array.from({length: 116}, () => String.fromCharCode(0x430 + ((state = (state * 75 + 74) % 65537) % 32))).join(''); })
+      .map(value => `INSERT INTO person_record_alias (record_id,person_id,kind,value,source,type,observed_at) VALUES (${q(big)},${q(big)},'name',${q(value)},'letterboxd','credit','${AT}');`).join(''));
+  const dry = await run(env, {mode: 'dry_run', limit: 50});
+  assert.equal(dry.body.counts.overReferenceBatches, 1);
+  const refused = await run(env, await write(env, {mode: 'apply', limit: 50}));
+  assert.deepEqual([refused.body.reason, units(file)], ['over_reference_batch', 0]);
+  const accepted = await run(env, await write(env, {mode: 'apply', limit: 50, acceptOverReference: true}));
+  assert.equal(accepted.status, 200, JSON.stringify(accepted.body));
+
+  // the planner reports a unit it cannot plan (a provider limit real data does not reach): the page is not written at all
+  const bad = copy(base), badEnv = envOf(bad);
+  const planPage = (db, options) => planPersonSearchBackfillPage(db, {...options, assertSql: () => { throw new RangeError('person_search_index_statement_too_large'); }});
+  const stop = await run(badEnv, await write(badEnv, {mode: 'apply', limit: 50}), {planPage});
+  assert.deepEqual([stop.body.reason, stop.body.counts.unavailable, units(bad)], ['unavailable_units', 5, 0]);
+  assert.deepEqual(Object.keys(stop.body.unavailableByCode), ['person_search_unit_unplannable']);
+}
+
+// ---- 9. end to end: dry_run -> apply -> parity -> open_marker -> the reader answers name queries ----
+const ready = copy(base);
+{
+  const env = envOf(ready);
+  assert.equal((await reader(ready, 'eastwood')).body.reason, 'person_search_index_unbuilt');
+  assert.equal(await applyAll(env), 3);
+  assert.deepEqual((await parityReport(d1Standin(ready))).wrong, []);
+  const pass = await fullPass(env);
+  assert.equal(pass.body.complete, true);
+  assert.ok(pass.calls > 3, 'the pass takes several calls: ' + pass.calls);
+  assert.deepEqual(pass.body.gate, {ok: true, reasons: []});
+  assert.deepEqual([pass.body.counts.examined, pass.body.counts.exact, pass.body.counts.strays], [5, 5, 0]);
+  assert.ok(!NAMES.test(JSON.stringify(pass.body)));
+  assert.ok([...env.BUCKET.objects.keys()].every(key => key.startsWith(PERSON_SEARCH_PASS_PREFIX)));
+  assert.equal(marker(ready), 'closed', 'a clean pass opens nothing by itself');
+  const unconfirmed = await open(env, pass.body.passId, undefined, {confirmGo: false});
+  assert.deepEqual([unconfirmed.body.reason, marker(ready)], ['confirm_required', 'closed']);
+  const opened = await open(env, pass.body.passId);
+  assert.deepEqual([opened.status, opened.body.marker, opened.body.writes], [200, 'open', 1]);
+  assert.deepEqual([(await open(env, pass.body.passId)).body.already, marker(ready)], [true, 'open']);
+  const found = await reader(ready, 'eastwood');
+  assert.equal(found.http, 200);
+  assert.deepEqual(found.body.items.map(item => item.personId), [P7]);
+  assert.deepEqual((await reader(ready, 'клинт')).body.items.map(item => item.personId), [P7]);
+}
+
+// ---- 10. the marker cannot be opened by anything but a complete clean pass ----
+{
+  const file = copy(base), env = envOf(file);
+  const closed = () => assert.equal(marker(file), 'closed');
+  // a dirty pass (nothing backfilled)
+  const dirty = await fullPass(env);
+  assert.deepEqual(dirty.body.gate.reasons, ['missing']);
+  assert.deepEqual([(await open(env, dirty.body.passId)).body.reason, (await open(env, dirty.body.passId)).body.gate], ['gate_refused', ['missing']]);
+  closed();
+  await applyAll(env);
+  // a partial pass, and a pass whose Person walk is done but the stray walk is not
+  const partial = await run(env, {mode: 'parity', limit: 2});
+  assert.equal(partial.body.gate, null);
+  assert.deepEqual((await open(env, partial.body.passId)).body.gate, ['person_walk_incomplete', 'stray_walk_incomplete']);
+  const persons = await run(env, {mode: 'parity', limit: 50});
+  assert.equal(persons.body.complete, false);
+  assert.deepEqual((await open(env, persons.body.passId)).body.gate, ['stray_walk_incomplete']);
+  // the caller cannot supply a position or a result
+  for (const extra of [{after: 'x'}, {counts: {}}, {cursor: 'x'}, {complete: true}]) assert.equal((await run(env, {mode: 'parity', passId: partial.body.passId, ...extra})).body.reason, 'argument_not_used_by_mode');
+  for (const passId of [undefined, 'x', '../' + 'a'.repeat(33)]) assert.equal((await open(env, passId)).body.reason, 'invalid_pass_id');
+  assert.equal((await open(env, '00000000-0000-0000-0000-000000000000')).body.reason, 'pass_unknown');
+  assert.equal((await run(env, {mode: 'parity', passId: '00000000-0000-0000-0000-000000000000'})).body.reason, 'pass_unknown');
+  closed();
+  const clean = await fullPass(env);
+  assert.deepEqual(clean.body.gate, {ok: true, reasons: []});
+  // expiry
+  const later = {now: () => Date.parse(clean.body.completedAt) + 60 * 60 * 1000 + 1};
+  assert.equal((await open(env, clean.body.passId, later)).body.reason, 'pass_expired');
+  // pins moved after the pass: a writer, and the derived rows truncated out of band
+  const moved = copy(file), movedEnv = envOf(moved, {}, env.BUCKET);
+  await addAlias(moved, P6, 'Late Alias');
+  assert.equal((await open(movedEnv, clean.body.passId)).body.reason, 'pins_moved_since_pass');
+  const truncated = copy(file), truncatedEnv = envOf(truncated, {}, env.BUCKET);
+  exec(truncated, 'DELETE FROM person_search_term; DELETE FROM person_search_sort;');
+  assert.equal((await open(truncatedEnv, clean.body.passId)).body.reason, 'pins_moved_since_pass');
+  assert.equal(marker(moved) + marker(truncated), 'closedclosed');
+  // moved between the check and the opening batch: asserted inside the batch
+  for (const change of [f => addAlias(f, P6, 'Racing Alias'), f => exec(f, 'DELETE FROM person_search_sort'), f => exec(f, MOVE_GENERATION), f => exec(f, 'UPDATE schema_contract SET version=version+1 WHERE id=1')]) {
+    const racy = copy(file);
+    let armed = false, changed = false;
+    const racyEnv = envOf(racy, {onBatch: async statements => { if (armed && !/^\s*SELECT/i.test(statements[0].text)) { armed = false; await change(racy); changed = true; } }}, env.BUCKET);
+    const args = await write(racyEnv, {mode: 'open_marker', passId: clean.body.passId});
+    armed = true;
+    const out = await run(racyEnv, args);
+    assert.equal(out.body.reason, 'batch_refused_or_unconfirmed');
+    assert.deepEqual([changed, marker(racy)], [true, 'closed']);
+  }
+  closed();
+}
+
+// ---- 11. a pin that moves during a pass ends it for good; concurrent calls of one pass cannot both advance it ----
+{
+  const file = copy(base), env = envOf(file);
+  await applyAll(env);
+  const first = await run(env, {mode: 'parity', limit: 2});
+  await addAlias(file, P6, 'Mid Pass Alias');
+  const second = await run(env, {mode: 'parity', passId: first.body.passId, limit: 2});
+  assert.deepEqual([second.status, second.body.reason, second.body.complete], [409, 'pins_moved', false]);
+  assert.equal((await run(env, {mode: 'parity', passId: first.body.passId})).body.reason, 'pins_moved');
+  assert.ok((await open(env, first.body.passId)).body.gate.includes('pins_moved'));
+  // a move during the stray walk ends the pass as well
+  const walked = await run(env, {mode: 'parity', limit: 50});
+  await addAlias(file, P6, 'Stray Phase Alias');
+  assert.equal((await run(env, {mode: 'parity', passId: walked.body.passId, limit: 50})).body.reason, 'pins_moved');
+  const start = await run(env, {mode: 'parity', limit: 2});
+  const get = env.BUCKET.get;
+  let waiting = [];
+  env.BUCKET.get = async key => { const value = await get(key); await new Promise(resolve => { waiting.push(resolve); if (waiting.length === 2) waiting.forEach(done => done()); }); return value; };
+  const both = await Promise.all([1, 2].map(() => run(env, {mode: 'parity', passId: start.body.passId, limit: 2})));
+  assert.deepEqual(both.map(out => out.body.reason || 'ok').sort(), ['ok', 'pass_changed_concurrently']);
+  assert.equal(marker(file), 'closed');
+  delete env.BUCKET;
+  assert.equal((await run(env, {mode: 'parity'})).body.reason, 'storage_unavailable');
+}
+process.stdout.write('person-search-index-operator: ok\n');

@@ -18,9 +18,9 @@ Read, never assume: `canonical_person_authority` (mode must be `canonical`, writ
 * From this moment the Person writers maintain the index unit of every Person they touch, with the marker still `closed`.
 * Rollback: drop the three tables and both indexes (a derived, droppable projection); writers return to the legacy path byte for byte; the reader answers `person_search_index_unbuilt`.
 
-## Step 2: backfill dry run (**requires separate owner GO**; authorized read-only production read, needs an operator surface that does not exist yet)
+## Step 2: backfill dry run (**requires separate owner GO**; authorized read-only production read)
 
-* The planner `planPersonSearchBackfillPage` and `planPersonSearchStrayPage` are inert: no route, Workflow, Scheduled Task, MCP tool, cron or script imports them. A catalog-wide run is a new, separately approved delivery on the planner.
+* Run `person_search_index_operator` with `mode: dry_run` ([runbook step 2](person-search-index-backfill.md#step-2-dry-run-owner-go-authorized-read-only-production-read)). The tool is owner-only MCP and inert without a call.
 * Precondition: step 1 done and read back.
 * Readback: counts only (`examined`, `exact`, `missing`, `stale`, `extra`, `retired`, `unavailable`, `overReferenceBatches`, `pinsStable`), never a name or a term.
 * **Stop** on `unavailable > 0`, an unaccepted `overReferenceBatches > 0`, a partial schema, `person_authority_not_canonical`, or a moved pin.
@@ -34,17 +34,12 @@ Read, never assume: `canonical_person_authority` (mode must be `canonical`, writ
 
 ## Step 4: parity pass (**requires separate owner GO**; the owner may optionally cover it in the GO of step 2 if that GO names it; read only)
 
-* A full pass over both dimensions from the first key with identical pins, then `aggregatePersonSearchParity` and `evaluatePersonSearchActivationGate`. Required: `personsComplete`, `straysComplete`, `pinsStable`, `missing = stale = extra = unavailable = strays = failures = 0`, schema `present`, authority `canonical`. A single page's zero is not a pass.
+* `mode: parity` until `complete: true` ([runbook step 4](person-search-index-backfill.md#step-4-parity-pass-read-only-on-d1-same-go-as-step-2-or-its-own)). Required: `gate.ok` (both walks complete, identical pins, no difference, schema `present`, authority `canonical`). Any Person write ends the pass, so it needs a window without Person writers.
 * Rollback: none (read only); repeat step 3 for the Persons that differ and run step 4 again from the start.
 
 ## Step 5: open the readiness marker (**requires separate owner GO**)
 
-* Only after step 4 returned `ok: true`. The operator runs exactly one statement through the authorized write path:
-
-```sql
-UPDATE person_search_state SET state = 'open' WHERE id = 1 AND state = 'closed';
-```
-
+* Only after step 4 returned `gate.ok: true`: `mode: open_marker` with that `passId` ([runbook step 5](person-search-index-backfill.md#step-5-open-the-readiness-marker-owner-go-open-the-person-search-readiness-marker)), which re-checks the pass and pins inside the opening batch.
 * Readback: `SELECT state FROM person_search_state WHERE id = 1` is `open`; the reader answers name queries instead of `person_search_index_unbuilt`; a second parity pass is still clean.
 * Rollback: `UPDATE person_search_state SET state = 'closed' WHERE id = 1;` (name and browse queries return to the typed `person_search_index_unbuilt` at once; id and key lookups and the card keep working without the index; no unit changes).
 

@@ -1,8 +1,20 @@
-# Person search index: schema apply, backfill and readiness marker (AIR-982 S3, prepared offline, not a GO)
+# Person search index: schema apply, backfill and readiness marker (AIR-982, not a GO)
 
-Status: **operator runbook for GO-gated steps; nothing on this page is authorized or executed by merging the code.** The planner (`src/person-search-index-reconciler.js`) is inert: no route, Workflow,
-Scheduled Task, MCP tool, cron or script imports it, so it has **no production entry point**. Every step below that reads or writes production needs (a) an operation-specific owner GO ([ADR 0270](../adr/0270-canonical-person-search-detail-and-owner-editor-in-admin.md) decision 9)
-and (b) for steps 3 to 5, an operator surface that does not exist yet. As for Film ([AIR-971](https://trello.com/c/z5CFPMnS) retired its backfill tool), a catalog-wide convergence is a new, separately approved delivery on the planner. Evidence: [AIR-982 S3](../evidence/d1-migration/person-search-index-s3-reconciler-2026-12-22.md).
+Status: **operator runbook for GO-gated steps; nothing on this page is authorized or executed by merging the code.** Steps 2 to 5 run through the owner-only MCP tool `person_search_index_operator` (`src/person-search-index-operator.js`) on the S3 planner (`src/person-search-index-reconciler.js`). The tool is inert: no route, Workflow, Scheduled Task or cron reaches either module, and nothing happens without a call. Every step that reads or writes production needs an operation-specific owner GO ([ADR 0270](../adr/0270-canonical-person-search-detail-and-owner-editor-in-admin.md) decision 9). Evidence: [planner (S3)](../evidence/d1-migration/person-search-index-s3-reconciler-2026-12-22.md), [operator](../evidence/d1-migration/person-search-index-operator-2026-12-22.md).
+
+## The operator
+
+Who can call it: whoever passes the owner-only `IPTV MCP` Access application and the Worker's own JWT check on `/mcp` (the owner, or an agent on the owner's IPTV connector under an explicit GO). Answers carry counts, an opaque cursor (`next`) and pins, never a name, a term or a Person id.
+
+| `mode` | Arguments | Writes |
+| --- | --- | --- |
+| `status` (default) | none | none |
+| `dry_run` | `after`, `limit` (1 to 50, default 50), `pages` (1 to 20, default 1) | none |
+| `apply` | the same, plus `confirmGo: true`, `requestId` (8 to 64 of `A-Za-z0-9_-`), `expectedAuthorityGeneration`, `expectedSchemaVersion`, optional `acceptOverReference` | derived index rows |
+| `parity` | `passId` (absent: start a pass), `limit`, `pages` | only the pass checkpoint, private R2 `person-search-backfill/air-982/<passId>.json` |
+| `open_marker` | `passId`, `confirmGo: true`, `requestId`, both `expected*` pins | the readiness marker |
+
+A mode refuses an argument it does not use (`argument_not_used_by_mode`). Absent tables answer `index_schema_absent`, a partial family `index_schema_inconsistent`; `apply` and `open_marker` also require Person authority `canonical` and unmoved pins, and refuse with `writes: 0`.
 
 ## What the planner does (read only)
 
@@ -29,38 +41,55 @@ Actions are packed in id order into batches of at most 950 statements and 1 000 
 
 Precondition readback: `personSearchIndexSchemaState` is `absent` (one `pragma_table_info` probe per table; a partial state is a stop). Apply the numbered file. Readbacks: the three tables and both indexes exist with the staged columns (`present`); `person_search_term` and `person_search_sort` hold 0 rows; `person_search_state` holds exactly one row `(1, 'closed')`; `schema_contract` shows the new version. From now on writers maintain units for the Persons they touch. Rollback: the tables are a derived, droppable projection (drop the three tables and both indexes); writers return to their byte-for-byte legacy path and the reader answers `person_search_index_unbuilt`.
 
-## Step 2: dry run (owner GO: authorized read-only production read, needs an operator surface)
+## Step 2: dry run (owner GO: authorized read-only production read)
 
-Walk `planPersonSearchBackfillPage` from `after=''` with `withStatements:false` until `reachedEnd`, then `planPersonSearchStrayPage` the same way. The output is counts, Person ids and byte figures, never a name or a term. Record: `examined`, `exact`, `missing`, `stale`, `extra`, `retired`, `unavailable`, `indexedPartial`, `missingRows`, `extraRows`, the batch count, `overReferenceBatches`, `d1Queries` per page and `pinsStable`. **Stop** on `unavailable > 0`, `overReferenceBatches > 0` not accepted by the owner, a partial schema (`person_search_index_schema_inconsistent`), `person_authority_not_canonical` in the pins, or a moved pin.
+1. `{"mode":"status"}`. Expect `schemaState: "present"`, `marker: "closed"`, `authorityMode: "canonical"`; record `expect`.
+2. `{"mode":"dry_run","limit":50,"pages":20}`, then the same with `"after":"<next>"` until `reachedEnd: true`.
+
+Record the sums of `counts` (`examined`, `exact`, `missing`, `stale`, `extra`, `retired`, `unavailable`, `indexedPartial`, `missingRows`, `extraRows`, `overReferenceBatches`, `d1Queries`), `batches` and `unavailableByCode`. **Stop** on `unavailable > 0`, `overReferenceBatches > 0` not accepted by the owner, or a schema or authority refusal. `pinsStable: false` in a dry run is information: writers were active during the call, which step 4 does not tolerate.
 
 ## Step 3: backfill apply (owner GO: run the backfill, per bounded campaign)
 
-For each page: plan with `withStatements:true` under fresh pins, execute each planned batch as ONE fenced batch (the authority generation and schema pins asserted inside, as the writers do; the S2 input fence of every unit is already in the batch, so a unit planned from a stale read rolls its whole batch back and writes nothing), advance the cursor only over Persons whose batch settled, and record the cursor so an interruption resumes from it. Re-planning the page is the readback: it must report every Person of the page `exact`. The step is idempotent: re-running a settled page plans nothing. Concurrent writer activity is expected and safe (writers keep their own units exact; the fence makes a conflicting plan fail whole and the page is re-planned). Stop on any refusal that is not a clean fence rollback, a typed `unavailable`, or a batch the provider refuses.
+`{"mode":"apply","confirmGo":true,"requestId":"<new id per call>","expectedAuthorityGeneration":<n>,"expectedSchemaVersion":<v>,"limit":50,"pages":20}`, then the same with `"after":"<next>"` until `reachedEnd: true`. Add `"acceptOverReference":true` only after the owner accepted the over-reference batches of step 2. A small first call (`"pages":1`) is the canary.
 
-## Step 4: parity pass (read only; same GO as step 2 or its own)
+Each planned batch runs as ONE D1 batch that first asserts the authority generation and schema version; the S2 input fence of every unit is inside it, so a unit planned from a stale read rolls its whole batch back. After the batches of a page the page is planned again (the readback): the cursor advances only when nothing remains. Re-running a settled page plans nothing.
 
-A full pass over both dimensions from the first key with `limit` pages, identical pins at every page, then `aggregatePersonSearchParity` and `evaluatePersonSearchActivationGate`. Required: `personsComplete`, `straysComplete`, `pinsStable`, `missing = stale = extra = unavailable = strays = failures = 0`, schema `present`, Person authority `canonical`. A single page's zero is not a pass (a skipped range or a resumed pass without the first page fails the gate). If any row is non-zero, repeat step 3 for those Persons and run step 4 again from the start.
+| Answer | Meaning | Action |
+| --- | --- | --- |
+| `batch_refused_or_unconfirmed` (409) | a fence or pin rolled the batch back, D1 refused it, or the answer was lost | repeat the call with the returned `next`; stop if the same page fails three times |
+| `readback_differs` (409) | the page still differs after its batches | repeat once; stop if it persists |
+| `unavailable_units`, `over_reference_batch` (409) | nothing of that page was written | report to the owner |
+| `authority_generation_moved`, `schema_version_moved` (409) | the pins are old | stop, read `status`, ask why they moved |
+
+Rollback: `DELETE FROM person_search_term; DELETE FROM person_search_sort;` with the marker `closed`, then plan again.
+
+## Step 4: parity pass (read only on D1; same GO as step 2 or its own)
+
+`{"mode":"parity","pages":20}` returns a `passId`; repeat `{"mode":"parity","passId":"<id>","pages":20}` until `complete: true`. The Worker holds the position and the sums in the R2 checkpoint, so a caller cannot skip a range or supply a count; concurrent calls of one pass cannot both advance it (`pass_changed_concurrently`). `gate.ok: true` requires both walks complete from the first key, `missing = stale = extra = unavailable = strays = 0`, schema `present`, authority `canonical` and identical pins throughout.
+
+The pins are the Person count, record count, sum of Person revisions, authority generation and marker. **Any Person write during the pass ends it** (`pins_moved`, start again), so the pass needs a window without Person writers (admission and Person Enrichment). If differences remain, run step 3 again and start a new pass.
+
+A stray (index rows whose Person row is gone) cannot be created while D1 enforces the foreign keys and `apply` does not remove one: a non-zero `strays` is a stop.
 
 ## Step 5: open the readiness marker (owner GO: open the Person search readiness marker)
 
-Only after step 4 returned `ok: true`, in the same authorized window. The planner never does this; the operator runs exactly one statement through the authorized write path:
+`{"mode":"open_marker","passId":"<id>","confirmGo":true,"requestId":"<id>","expectedAuthorityGeneration":<n>,"expectedSchemaVersion":<v>}`.
 
-```sql
-UPDATE person_search_state SET state = 'open' WHERE id = 1 AND state = 'closed';
-```
+Refused (`writes: 0`) unless the stored pass passes the gate, completed at most 60 minutes ago (`pass_expired`) and the pins and the number of sort rows are still those of the pass (`pins_moved_since_pass`); the batch that opens asserts them again. An open marker answers `already: true`.
 
-Readback: `SELECT state FROM person_search_state WHERE id = 1` is `open` (the reader's `READY_SQL` verdict is `open`), the reader answers name queries instead of `person_search_index_unbuilt`, and a second parity pass is still clean. Opening the Admin read route in production is a different GO (ADR 0270 decision 9). Rollback: `UPDATE person_search_state SET state = 'closed' WHERE id = 1;` returns the reader to the typed `unavailable` immediately; no unit changes.
+Readback: `status` shows `marker: "open"`; `GET /api/admin/person-search?q=<a name>` answers results instead of `person_search_index_unbuilt`; a further parity pass is still clean. Rollback (manual, authorized write path): `UPDATE person_search_state SET state = 'closed' WHERE id = 1;` returns the reader to the typed `unavailable` immediately; no unit changes.
 
 ## Budgets and limits
 
 | Quantity | Bound |
 | --- | --- |
 | Persons per page | 1 to 50 (default 20); other values are refused `person_search_reconcile_invalid` |
-| Queries per page | 12 (schema probe, 2 pin reads, 2 marker reads, Person page, 4 world reads, terms, sort), fixed |
+| Queries per page | 12 in the planner, fixed; `apply` adds one per batch and 12 for the readback. A call is at most 20 pages (1 000 Persons) |
+| Pin reads | the planner reads the pins twice per page and each read counts `person`, `person_record` and the Person revisions in full; take the Person count from `dry_run` or a read-only count before estimating a campaign |
 | Rows read per page | at most 50 x (unit rows up to 7 681) term rows in the worst case; typical Persons hold tens of rows |
 | Statements per batch | at most 950, bytes at most 1 000 000 (project references); a larger unit is flagged `overReference` |
 | Provider | 100 bound parameters, 100 000 SQL bytes per statement, 2 000 000 bytes per string and row; one `db.batch()` is one query |
 
 ## Not authorized by this page
 
-Schema apply, any production read or write, a backfill run, the marker opening, the Admin route, flags, Scheduled Tasks, Access, sync and cutover each need their own GO. Merging the planner grants none of them. Code is deployed by every merge to `main`, so deploy is not a step of this runbook.
+Schema apply, any production read or write, a backfill run, the marker opening, the Admin route, flags, Scheduled Tasks, Access, sync and cutover each need their own GO. Merging the planner or the operator grants none of them. Code is deployed by every merge to `main`, so deploy is not a step of this runbook.
