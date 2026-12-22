@@ -515,7 +515,7 @@ const ready = copy(base);
     for (const text of statements) {
       for (const {detail} of (await env.DB.prepare('EXPLAIN QUERY PLAN ' + text).all()).results) {
         // json_each over a bound list and a VALUES list are not stored tables
-        if (/\bSCAN (?!(\d+ )?CONSTANT)/.test(detail) && !/VIRTUAL TABLE/.test(detail)) found.push(detail.replace(/^\W+/, '').split(' ').slice(0, 2).join(' '));
+        if (/\bSCAN (?!(\d+ )?CONSTANT|\d+-ROW VALUES)/.test(detail) && !/VIRTUAL TABLE/.test(detail)) found.push(detail.replace(/^\W+/, '').split(' ').slice(0, 2).join(' '));
       }
     }
     assert.deepEqual([...new Set(found)], expected, args.mode + ' scans');
