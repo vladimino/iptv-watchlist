@@ -318,7 +318,7 @@ export async function resolveCarryOver(env,programmeRunId){
  }catch(error){throw failed('published_epg_unavailable',error);}
 }
 const carryOccupied=a=>`NOT EXISTS (SELECT 1 FROM published_epg_show o INDEXED BY published_epg_show_by_generation WHERE o.programme_run_id=? AND o.start_ms=${a}.start_ms AND o.channel_id=${a}.channel_id)`;
-const carryNotMember=a=>`${a}.film_id NOT IN (SELECT film_id FROM published_epg_member WHERE programme_run_id=?) AND NOT EXISTS (SELECT 1 FROM film_external_id tmdb JOIN film_external_id lid ON lid.film_id=tmdb.film_id AND lid.scheme='letterboxd' AND lid.trusted=1 AND lid.conflicting=0 JOIN published_epg_member m ON m.programme_run_id=? AND m.film_id=lid.value WHERE tmdb.scheme='tmdb' AND tmdb.trusted=1 AND tmdb.conflicting=0 AND tmdb.value=substr(${a}.film_id,6) AND ${a}.film_id='tmdb_'||tmdb.value)`;
+const carryNotMember=a=>`${a}.film_id NOT IN (SELECT film_id FROM published_epg_member WHERE programme_run_id=?) AND NOT EXISTS (SELECT 1 FROM film_external_id tmdb CROSS JOIN film_external_id lid ON lid.film_id=tmdb.film_id AND lid.scheme='letterboxd' AND lid.trusted=1 AND lid.conflicting=0 CROSS JOIN published_epg_member m ON m.programme_run_id=? AND m.kind IN ('programme','watchlist') AND m.film_id=lid.value WHERE tmdb.scheme='tmdb' AND tmdb.trusted=1 AND tmdb.conflicting=0 AND tmdb.value=substr(${a}.film_id,6) AND ${a}.film_id='tmdb_'||tmdb.value)`;
 // Bound as effectiveParams(run,carry): the pinned run, the carry run, then the pinned run four times (own rows, occupancy, member key, member claim).
 const effectiveRows=a=>`${a}.programme_run_id IN (?,?) AND (${a}.programme_run_id=? OR (substr(${a}.film_id,1,5)='tmdb_' AND ${carryOccupied(a)} AND ${carryNotMember(a)}))`;
 const effectiveParams=(run,carry)=>[run,carry,run,run,run,run];
@@ -432,7 +432,9 @@ const FINDS_ARCHIVE_MS=72*3600000;
 const FINDS_LAST_CHANCE_MS=8*3600000;
 const FINDS_TMDB_CLAIM="tmdb.scheme='tmdb' AND tmdb.trusted=1 AND tmdb.conflicting=0 AND tmdb.value=substr(s.film_id,6) AND s.film_id='tmdb_'||tmdb.value";
 const FINDS_LID_ON_TMDB="lid.film_id=tmdb.film_id AND lid.scheme='letterboxd' AND lid.trusted=1 AND lid.conflicting=0";
-const FINDS_GENERATION_MEMBER=" AND s.film_id NOT IN (SELECT film_id FROM published_epg_member WHERE programme_run_id=?) AND NOT EXISTS (SELECT 1 FROM film_external_id tmdb JOIN film_external_id lid ON "+FINDS_LID_ON_TMDB+" JOIN published_epg_member m ON m.programme_run_id=? AND m.film_id=lid.value WHERE "+FINDS_TMDB_CLAIM+")";
+// AIR-993: CROSS JOIN pins the join order tmdb -> lid -> member. Without table statistics (D1 does not always have them) the planner put `m` before `lid` and read every member of the
+// generation for each show (about 650 rows read per show, 11.3M for one Finds page, which blocked D1 for seconds and surfaced as d1_overloaded). The set of rows is unchanged.
+const FINDS_GENERATION_MEMBER=" AND s.film_id NOT IN (SELECT film_id FROM published_epg_member WHERE programme_run_id=?) AND NOT EXISTS (SELECT 1 FROM film_external_id tmdb CROSS JOIN film_external_id lid ON "+FINDS_LID_ON_TMDB+" CROSS JOIN published_epg_member m ON m.programme_run_id=? AND m.kind IN ('programme','watchlist') AND m.film_id=lid.value WHERE "+FINDS_TMDB_CLAIM+")";
 const FINDS_CURRENT_MEMBER=" AND NOT EXISTS (SELECT 1 FROM watchlist_authority a JOIN watchlist_current c ON c.id=1 AND a.id=1 AND a.mode='d1' JOIN film_external_id tmdb ON "+FINDS_TMDB_CLAIM+" JOIN film_external_id lid ON "+FINDS_LID_ON_TMDB+" JOIN watchlist_member w ON w.snapshot_id=c.snapshot_id AND w.lid=lid.value)";
 const FINDS_FACT="(r.watched=1 OR r.actual_rating IS NOT NULL OR r.watchlist IS NOT NULL)";
 const FINDS_CONSUMED=" AND NOT EXISTS (SELECT 1 FROM ratings_view r WHERE r.alias_id=s.film_id AND "+FINDS_FACT+") AND NOT EXISTS (SELECT 1 FROM film_external_id tmdb JOIN film_external_id lid ON "+FINDS_LID_ON_TMDB+" JOIN ratings_view r ON r.alias_id=lid.value AND "+FINDS_FACT+" WHERE "+FINDS_TMDB_CLAIM+")";
