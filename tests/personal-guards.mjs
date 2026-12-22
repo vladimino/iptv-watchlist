@@ -458,4 +458,14 @@ const historyStatement=(fingerprint)=>admissionGuardStatement(operationHistoryCo
  assert.equal(history(w.file,'film:a').length,1);
 }
 
+// AIR-1007: the rows form of the candidate fence is one pinned text with three parameters.
+{
+ const [guard]=Guards.validateGuardStatements([lidOnlyDocumentFence({revs:{wr1:2},key:'letterboxd/imports/'+'a'.repeat(64)+'/rated-candidates.json',code:'wr1',
+  rowCondition:"EXISTS (SELECT 1 FROM personal_rated_candidate WHERE archive_sha256=? AND code=? AND rev=?) AND EXISTS (SELECT 1 FROM personal_stage WHERE stage='C' AND state='open' AND generation=flip_generation)"})]);
+ assert.deepEqual(guard[1],['a'.repeat(64),'wr1',2]);
+ for(const variant of [[guard[0],guard[1].slice(1)],[guard[0],[...guard[1],1]],[guard[0].replace("state='open'","state<>''"),guard[1]]]){
+  assert.throws(()=>Guards.validateGuardStatements([variant]),error=>error.code==='invalid_guard');
+ }
+}
+
 console.log('personal-guards: all sections passed');
