@@ -3,7 +3,7 @@
 **Status:** Accepted  
 **Original decision date:** 2026-12-22  
 **Recorded at:** 2026-12-22  
-**Approval source:** APPROVAL_PENDING_URL  
+**Approval source:** https://github.com/vladimino/iptv-watchlist/pull/1937#issuecomment-7966952001  
 **Related work:** [AIR-996](https://trello.com/c/gGJNCd75)  
 **Supersedes:** None. Amends [ADR 0217](0217-source-independent-film-admission.md) decision 5b, only the clause that requires a positive observation of `letterboxd/facts/links.json`.  
 **Superseded by:** None
