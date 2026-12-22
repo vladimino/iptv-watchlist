@@ -388,6 +388,10 @@ export const FILES={
  "film-people-block.mjs": {
   "suite": "core"
  },
+ "person-catalog-api.mjs": {
+  "suite": "core",
+  "note": "AIR-997: person-catalog/1 list on the real migration chain and the staged Person index; every filter and order against a plain computation, cursors, partial failures, zero writes, plans."
+ },
  "person-catalog-screen.mjs": {
   "suite": "core"
  },
@@ -2308,6 +2312,10 @@ export const FILES={
  "person-search-index-seam.mjs": {
   "suite": "core",
   "note": "AIR-982 S4: the single physical-index seam: SELECT only, parameter counts and EXPLAIN plans (no term-table scan)."
+ },
+ "person-page-route.mjs": {
+  "suite": "core",
+  "note": "AIR-997: the public Person detail and filmography on the real migration chain, every answer through the frozen-shape validator; filters before LIMIT, cursors, typed domain failures, zero writes, no index."
  },
  "person-detail-route.mjs": {
   "suite": "core",

@@ -1,0 +1,221 @@
+// AIR-997 (ADR 0271 decisions 1, 2, 6 and 7): the user catalog of Persons, `GET /api/catalog/persons` (`person-catalog/1`, the frozen shapes of docs/reference/api/catalog.md).
+// It READS ONLY: SELECTs over the shared Person index, the canonical credits, the personal facts and the Watchlist, plus the published programme window. No write, no provider call, no stored counter.
+//  - SEARCH is the shared reader of ADR 0270 (src/person-search-reader.js): text, relevance order, id and key input, cursor envelope, gates, names. This module adds the filters (through its `accept` seam), the
+//    browse and count orders and the card counters. It never matches text itself. An unbuilt index is the typed 503 `person_search_index_unbuilt`; an id or key query needs no index and still answers.
+//  - FILTERS cover every role of a Person, combine with AND and are applied before LIMIT. Their Films come from the one fact module (src/person-film-facts.js). A filter or sort whose authority cannot be read refuses the
+//    request; a counter whose authority cannot be read is null.
+//  - ORDER. `name` walks the sort index; `films` and `watched` order the WHOLE filtered set by the computed count, then name, then id. With a text query a count order needs the complete candidate set of the shared
+//    reader (its set bound); a broader query is the typed 422 `sort_unavailable`.
+//  - PROGRAMME, known limitation: the window reader behind this filter does not fit its statement budget at the size of the production window, so there the filter answers 503, never a list (docs/reference/api/catalog.md).
+//  - POPULATION. Persons the index marks `unnamed` never appear. An id query, which reads no index, applies the same rule to the current names (`isNamed`, the rule of the index builder).
+//  - WORK. A Watchlist or programme filter drives the statement from the credits of its Films. Every other list reads each candidate Person's own credits, at most one pass over the credit index.
+import {normalizeFilmSearchText} from './domain/film-search.js';
+import {NAMED_PERSONS_SQL,PersonSearchError,encodePersonSearchCursor,hydratePersonCards,openPersonSearchCursor,parsePersonSearchRequest,personQueryDigest,personSearchCompleteSet,personSearchContext,personSearchGate,personSearchIndexVerdict,personSearchReads,searchPersons} from './person-search-reader.js';
+import {JSON_FILM_IDS_SQL,WATCHED_FILM_IDS_SQL,WATCHLIST_FILM_IDS_SQL,filmInJsonSql,programmeState,readFactAuthorities,readProgrammeSet,sameFactAuthorities,watchedFilmSql,watchlistFilmSql} from './person-film-facts.js';
+import {UNREAD_PORTRAIT,personPortraits} from './film-credits-reader.js';
+
+export const PERSON_CATALOG_CONTRACT='person-catalog/1';
+export const PERSON_CATALOG_ROLES=Object.freeze(['actor','director','both']);
+const SHARED_SORTS=Object.freeze({name:'alphabetical',relevance:'relevance'});
+const COUNT_SORTS=Object.freeze(['films','watched']);
+const FLAGS=Object.freeze(['watched','watchlist','programme']);
+
+const refuse=(http,code,reason=null)=>new PersonSearchError(http,code,reason);
+const invalid=reason=>refuse(400,'invalid_request',reason);
+const unavailable=reason=>refuse(503,'unavailable',reason);
+
+// ---- request ---------------------------------------------------------------------------------------------------------------------
+export function parsePersonCatalogRequest(input={}){
+ const source=typeof input?.entries==='function'&&typeof input.get==='function'?Object.fromEntries(input.entries()):input||{};
+ const given=key=>source[key]==null||source[key]===''?null:source[key];
+ const role=given('role');
+ if(role!==null&&!PERSON_CATALOG_ROLES.includes(role))throw invalid('invalid_role');
+ const flags={};
+ for(const key of FLAGS){
+  if(given(key)!==null&&given(key)!=='1')throw invalid('invalid_'+key);
+  flags[key]=given(key)==='1';
+ }
+ const wanted=given('sort');
+ if(wanted!==null&&!Object.hasOwn(SHARED_SORTS,wanted)&&!COUNT_SORTS.includes(wanted))throw invalid('invalid_sort');
+ const counted=COUNT_SORTS.includes(wanted),dir=given('dir');
+ if(dir!==null&&dir!=='asc'&&dir!=='desc')throw invalid('invalid_direction');
+ // A text with nothing left after the search fold («!!!») matches nobody. The shared parser reads it as no text at all, which would answer it with the whole catalog.
+ const typed=typeof source.q==='string'&&source.q.trim()!=='';
+ const shared=parsePersonSearchRequest({q:source.q,limit:source.limit,cursor:source.cursor,sort:wanted===null||counted||wanted==='relevance'&&typed?null:SHARED_SORTS[wanted],direction:counted?null:dir});
+ const nothing=typed&&shared.mode==='browse',relevance=!counted&&(wanted==='relevance'||wanted===null&&(nothing||shared.sort==='relevance'));
+ if(relevance&&dir==='desc')throw invalid('direction_not_supported');
+ return {...shared,...(relevance&&!nothing?{sort:'relevance'}:{}),direction:dir??(counted?'desc':'asc'),order:counted?wanted:relevance&&!nothing?'relevance':'name',nothing,filters:{role,...flags},
+  scope:JSON.stringify(['catalog',role,flags.watched,flags.watchlist,flags.programme,...(nothing?['nothing']:[])])};
+}
+
+// ---- the candidate set -------------------------------------------------------------------------------------------------------------
+const CREDITS='film_person_credit_record c WHERE c.person_id=s.person_id';
+const drivenBy=(films,params)=>({from:'(SELECT DISTINCT c.person_id FROM ('+films+') f CROSS JOIN film_person_credit_record c ON c.film_id=f.film_id) k CROSS JOIN '+NAMED_PERSONS_SQL+' s ON s.person_id=k.person_id',params});
+// The Persons one request may answer with, as FROM and WHERE over the named Persons `s` of the shared reader (or over bare ids, for an id query that reads no index). `ids` (at most the reader's set bound) are Persons already chosen by the
+// text; their facts are probed per credit. Without them the personal facts are read once as a set, because the statement visits many Persons.
+// `counted`: the statement computes the watched count itself and keeps the Persons above zero, so the filter is not probed twice.
+function candidates({filters,ids=null,indexed=true,counted=false},programmeIds){
+ const where=[],params=[],json=programmeIds===null?null:JSON.stringify(programmeIds);
+ let source=null;
+ if(ids)source={from:indexed?'json_each(?) j CROSS JOIN '+NAMED_PERSONS_SQL+' s ON s.person_id=j.value':'(SELECT value AS person_id FROM json_each(?)) s',params:[JSON.stringify(ids)]};
+ else if(filters.programme)source=drivenBy(JSON_FILM_IDS_SQL,[json]);
+ else if(filters.watchlist)source=drivenBy(WATCHLIST_FILM_IDS_SQL,[]);
+ else source={from:NAMED_PERSONS_SQL+' s',params:[]};
+ for(const role of filters.role==='both'?['actor','director']:filters.role?[filters.role]:[])where.push("EXISTS (SELECT 1 FROM "+CREDITS+" AND c.role='"+role+"')");
+ if(filters.programme&&ids){where.push('EXISTS (SELECT 1 FROM '+CREDITS+' AND '+filmInJsonSql('c.film_id')+')');params.push(json);}
+ if(filters.watchlist&&(ids||filters.programme))where.push('EXISTS (SELECT 1 FROM '+CREDITS+' AND '+watchlistFilmSql('c.film_id')+')');
+ if(filters.watched&&!counted)where.push('EXISTS (SELECT 1 FROM '+CREDITS+' AND '+watchedCredit(ids)+')');
+ return {from:source.from,where:where.length?where.join(' AND '):'1',params:[...source.params,...params]};
+}
+const watchedCredit=ids=>ids?watchedFilmSql('c.film_id'):'c.film_id IN ('+WATCHED_FILM_IDS_SQL+')';
+const filmCount=(kind,ids)=>'(SELECT COUNT(DISTINCT c.film_id) FROM '+CREDITS+(kind==='watched'?' AND '+watchedCredit(ids):'')+')';
+
+// One page of a set. `after` is the last key of the page before: [sort_key, person_id] for names, [count, sort_key, person_id] for a count order (ties are always А-Я, then id).
+export function catalogPageStatement({order,direction,after=null,limit,positive=false},set,ids=null){
+ const desc=direction==='desc';
+ if(order==='name'){
+  const way=desc?' DESC':'';
+  return {sql:'SELECT s.person_id,s.sort_key FROM '+set.from+' WHERE '+set.where+(after?' AND (s.sort_key,s.person_id)'+(desc?'<':'>')+'(?,?)':'')+' ORDER BY s.sort_key'+way+',s.person_id'+way+' LIMIT ?',params:[...set.params,...(after||[]),limit]};
+ }
+ // LIMIT -1 OFFSET 0 keeps the count computed once per Person: a flattened subquery would repeat it in the key test and in the order.
+ const counted='SELECT s.person_id AS person_id,s.sort_key AS sort_key,'+filmCount(order,ids)+' AS n FROM '+set.from+' WHERE '+set.where+' LIMIT -1 OFFSET 0';
+ // The first page counts the set it has just computed; a second statement would probe every filter again.
+ return {sql:'SELECT person_id,sort_key,n'+(after?'':',COUNT(*) OVER () AS total')+' FROM ('+counted+') WHERE n>='+(positive?1:0)+(after?' AND (n'+(desc?'<':'>')+'? OR (n=? AND (sort_key,person_id)>(?,?)))':'')+' ORDER BY n'+(desc?' DESC':'')+',sort_key,person_id LIMIT ?',params:[...set.params,...(after?[after[0],...after]:[]),limit]};
+}
+export const catalogTotalStatement=set=>({sql:'SELECT COUNT(*) AS total FROM '+set.from+' WHERE '+set.where,params:set.params});
+export const catalogCandidates=candidates;
+export const catalogCountersStatement=(ids,watched)=>({sql:'SELECT s.person_id,'+filmCount('films')+' AS films,'+(watched?filmCount('watched',ids):'NULL')+' AS watched FROM (SELECT value AS person_id FROM json_each(?)) s',params:[JSON.stringify(ids)]});
+
+// ---- cursor of the browse and count orders ---------------------------------------------------------------------------------------------
+const KEYS=['v','s','d','k','qd','g'];
+// Whichever order made the cursor, one of another query, filter or sort is a mismatch, not a malformed cursor.
+function sameQuery(request,digest){
+ if(request.cursor===null)return null;
+ const payload=openPersonSearchCursor(request.cursor);
+ if(typeof payload?.qd!=='string')throw refuse(400,'invalid_cursor','shape');
+ if(payload.qd!==digest)throw refuse(400,'cursor_mismatch','query_digest');
+ return payload;
+}
+function catalogCursor(request,digest){
+ const payload=sameQuery(request,digest);
+ if(!payload)return null;
+ const k=payload.k,named=request.order==='name'?k:Array.isArray(k)?k.slice(1):null;
+ const ok=Object.keys(payload).length===KEYS.length&&KEYS.every(key=>Object.hasOwn(payload,key))&&payload.v===1&&payload.s===request.order&&payload.d===request.direction&&Number.isInteger(payload.g)
+  &&Array.isArray(named)&&named.length===2&&named.every(item=>typeof item==='string')&&(request.order==='name'||Number.isInteger(k[0])&&k[0]>=0);
+ if(!ok)throw refuse(400,'invalid_cursor','position');
+ return payload;
+}
+
+// ---- cards -----------------------------------------------------------------------------------------------------------------------------
+const text=value=>typeof value==='string'&&value.trim()?value:null;
+// The rule of the index builder (`unnamed` of `buildPersonSearchRows`): a preferred or an original name that is not empty after the search fold.
+export const isNamed=(name,original)=>[name,original].some(value=>typeof value==='string'&&normalizeFilmSearchText(value)!=='');
+async function cards(ctx,people,authorities){
+ const named=people.filter(item=>isNamed(item.name,item.originalName));
+ if(!named.length)return [];
+ const ids=named.map(item=>item.personId);
+ const [rows]=await personSearchReads(ctx,[catalogCountersStatement(ids,authorities.personal.ok)],'hydrationStatements');
+ const counts=new Map(rows.map(row=>[row.person_id,row]));
+ const portraits=await personPortraits(ctx.db,ids);
+ const count=value=>value==null?null:Number(value);
+ return named.map(item=>({personId:item.personId,name:text(item.name),originalName:text(item.originalName),roles:[...item.roles],
+  counters:{films:count(counts.get(item.personId)?.films),watched:count(counts.get(item.personId)?.watched)},portrait:portraits?.get(item.personId)??{...UNREAD_PORTRAIT}}));
+}
+
+// ---- the facts of one request ------------------------------------------------------------------------------------------------------------
+// Read once and only when asked. A filter or sort that needs an unreadable authority refuses the request.
+function factsOf(env,request,deps){
+ let pending=null;
+ const open=async()=>{
+  const {filters}=request;
+  const authorities=await (deps.authorities||readFactAuthorities)(env);
+  if((filters.watched||request.order==='watched')&&!authorities.personal.ok)throw unavailable(authorities.personal.reason);
+  if(filters.watchlist&&!authorities.watchlist.ok)throw unavailable(authorities.watchlist.reason);
+  if(!filters.programme)return {authorities,programme:null,programmeIds:null};
+  const programme=await (deps.programme||readProgrammeSet)(env,{nowMs:(deps.now||Date.now)()});
+  if(programme.state==='unavailable')throw unavailable(programme.reason);
+  return {authorities,programme:programmeState(programme),programmeIds:programme.filmIds};
+ };
+ return ()=>pending??=open();
+}
+async function matching(ctx,request,facts,ids,indexed){
+ const {programmeIds}=await facts();
+ const set=candidates({filters:request.filters,ids,indexed},programmeIds);
+ const [rows]=await personSearchReads(ctx,[{sql:'SELECT s.person_id FROM '+set.from+' WHERE '+set.where,params:set.params}],'probeStatements');
+ return new Set(rows.map(row=>row.person_id));
+}
+
+// ---- the two plans -------------------------------------------------------------------------------------------------------------------------
+// Relevance, name order of a text query, and an id or key: the shared search, with the filters inside its traversal.
+async function searched(env,request,deps,ctx,facts){
+ sameQuery(request,personQueryDigest(request,request.scope));
+ const answer=await searchPersons(env,request,{...deps,db:ctx.db,requireCanonical:true,namedOnly:true,scope:request.scope,accept:(inner,ids)=>matching(inner,request,facts,ids,true)});
+ if(answer.http!==200)throw refuse(answer.http,answer.body.reason==='person_search_index_unbuilt'?answer.body.reason:'unavailable',answer.body.reason==='person_search_index_unbuilt'?null:answer.body.reason??null);
+ await facts();
+ const people=[];
+ for(const item of answer.body.items){
+  if(item.kind!=='identity'){people.push(item);continue;}
+  // One key held by two Persons, or an id that cannot be read, is not proof of absence.
+  if(item.verdict==='ambiguous'||item.verdict==='unavailable')throw unavailable(item.reason??'identity_unavailable');
+  if(item.person&&(await matching(ctx,request,facts,[item.personId],false)).has(item.personId))people.push(item.person);
+ }
+ return {people,next:answer.body.next??null,total:null,generation:answer.body.authority.generation};
+}
+// Browse and the count orders: one statement over the whole filtered set.
+async function ordered(ctx,request,facts){
+ const digest=personQueryDigest({...request,sort:request.order},request.scope);
+ const cursor=catalogCursor(request,digest);
+ const {generation}=await personSearchGate(ctx);
+ if(cursor&&cursor.g!==generation)throw refuse(409,'stale_cursor','authority_moved');
+ const ready=await personSearchIndexVerdict(ctx);
+ if(ready.state!=='open')throw refuse(503,'person_search_index_unbuilt');
+ ctx.indexOpen=true;
+ const {programmeIds}=await facts();
+ let ids=request.nothing?[]:null,filters=request.filters;
+ if(request.mode==='text'){
+  const found=await personSearchCompleteSet(ctx);
+  if(!found)throw refuse(422,'sort_unavailable','query_too_broad');
+  ids=found.map(item=>item.personId);filters={};
+ }
+ const positive=!!filters.watched&&request.order==='watched';
+ const set=candidates({filters,ids,counted:positive},programmeIds);
+ const statements=[catalogPageStatement({order:request.order,direction:request.direction,after:cursor?.k??null,limit:request.limit+1,positive},set,ids)];
+ const named=request.order==='name';
+ if(!cursor&&named)statements.push(catalogTotalStatement(set));
+ const [rows,totals]=await personSearchReads(ctx,statements,'probeStatements');
+ const page=rows.slice(0,request.limit),last=page[page.length-1];
+ const byId=await hydratePersonCards(ctx,page.map(row=>row.person_id));
+ const people=page.map(row=>byId.get(row.person_id)).filter(Boolean).map(card=>({personId:card.personId,name:card.name.value,originalName:card.original,roles:card.roles}));
+ const next=rows.length>request.limit?encodePersonSearchCursor({v:1,s:request.order,d:request.direction,k:[...(named?[]:[Number(last.n)]),last.sort_key,last.person_id],qd:digest,g:generation}):null;
+ return {people,next,total:cursor||request.mode==='text'?null:Number((named?totals:rows)[0]?.total??0),generation};
+}
+
+async function catalog(env,input,deps){
+ const request=parsePersonCatalogRequest(input);
+ const facts=factsOf(env,request,deps);
+ const ctx=personSearchContext(env,request,{...deps,requireCanonical:true,accept:(inner,ids)=>matching(inner,request,facts,ids,true)});
+ const own=request.mode==='browse'||request.mode==='text'&&COUNT_SORTS.includes(request.order);
+ const found=own?await ordered(ctx,request,facts):await searched(env,request,deps,ctx,facts);
+ const {authorities,programme}=await facts();
+ let items=await cards(ctx,found.people,authorities);
+ // The answer describes one Person authority, and its facts one state of their own authorities. A moved personal authority only costs the counter, unless the request was filtered or ordered by it.
+ if((await personSearchGate(ctx)).generation!==found.generation)throw unavailable('person_generation_moved');
+ const after=await (deps.authorities||readFactAuthorities)(env);
+ const moved=domain=>!sameFactAuthorities({[domain]:authorities[domain]},{[domain]:after[domain]});
+ if((request.filters.watched||request.order==='watched')&&moved('personal')||request.filters.watchlist&&moved('watchlist'))throw unavailable('film_facts_moved');
+ if(moved('personal'))items=items.map(item=>({...item,counters:{...item.counters,watched:null}}));
+ const body={contract:PERSON_CATALOG_CONTRACT,state:'ok',items};
+ if(found.next)body.next=found.next;
+ if(found.total!==null)body.total=found.total;
+ if(programme)body.programme=programme;
+ return {http:200,body};
+}
+
+// `{http, body}`: 200 `ok`, or a typed error (400, 409, 422, 503), never an empty list in place of an unreadable fact.
+export async function personCatalogResponse(env,input,deps={}){
+ try{return await catalog(env,input,deps);}
+ catch(error){
+  const known=error instanceof PersonSearchError;
+  return {http:known?error.http:503,body:{contract:PERSON_CATALOG_CONTRACT,state:'error',error:{code:known?error.code:'unavailable',reason:known?error.reason??null:'person_catalog_unavailable'}}};
+ }
+}
