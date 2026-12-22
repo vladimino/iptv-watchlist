@@ -148,7 +148,7 @@ const budgetOf=max=>{const gate={n:0,canStart:()=>++gate.n<=max};return gate;};
 }
 
 // ---- repeated failures back off and escalate (ADR 0219): the source's successful answers do not reset the link's counters ----
-const later=async(w,fetchImpl,seconds)=>{const lease=await S.acquireLease(w.env,{leaseId:'lease-t'+seconds+'-aaaaaaaa',now:at(seconds-1)});if(lease.acquired)w.leaseId=lease.leaseId;return (await quiet(()=>step(w,fetchImpl,at(seconds))))[0];};
+const later=async(w,fetchImpl,seconds,over={})=>{const lease=await S.acquireLease(w.env,{leaseId:'lease-t'+seconds+'-aaaaaaaa',now:at(seconds-1)});if(lease.acquired)w.leaseId=lease.leaseId;return (await quiet(()=>step(w,fetchImpl,at(seconds),over)))[0];};
 const DAY=86400;
 for(const [label,tm,reason] of [['no recognized director',tmdbMovie([KEANU],[{id:12,name:'Лана',original_name:'Lana',job:'Writer'}]),'name_link_no_tmdb_credits'],['persistent transport','transport','name_link_pending']]){
  const w=await prepared();
@@ -164,6 +164,45 @@ for(const [label,tm,reason] of [['no recognized director',tmdbMovie([KEANU],[{id
  assert.ok(seen[7].delay>seen[0].delay,label+' '+JSON.stringify(seen));
  if(reason!=='name_link_pending')assert.equal(seen[7].status,'deferred_repair',label);
  assert.equal(credits(w.file).length,2,label+': the credits are written');
+}
+
+// ---- the class: every source outcome against every link state ends in a finished link or in a backoff that grows; no pass leaves the row immediately runnable twice ----
+{
+ const names=Array.from({length:8},(_,i)=>'Actor Number '+i);
+ const lb=lbPage({actors:castOf(names)}),tm=tmdbOf(names),noDirector=tmdbMovie([KEANU],[{id:12,name:'Лана',original_name:'Lana',job:'Writer'}]);
+ const unreadable={tools:{...tools,parseFilm:html=>({...tools.parseFilm(html),creditsComplete:false})}};
+ const OUTCOMES={ok:[{lb,tm}],unreadable:[{lb,tm},unreadable],'404':[{lb:'404',tm}],transport:[{lb:'transport',tm}],'tmdb failure':[{lb,tm:noDirector}]};
+ // the state each Film starts from: the link done, waiting for its first attempt, or failed once
+ const STATES={done:async w=>{let i=0,done;do{done=(await later(w,upstream({lb,tm}),11+i++*60)).report.nameLink;}while(done.deferred);},
+  pending:async w=>{await quiet(()=>step(w,upstream({lb,tm}),at(11),{budget:budgetOf(pendingAt)}));},
+  failed:async w=>{await quiet(()=>step(w,upstream({lb,tm:noDirector}),at(11)));}};
+ const whole=budgetOf(Infinity);await quiet(async()=>step(await prepared(),upstream({lb,tm}),at(11),{budget:whole}));
+ var pendingAt=whole.n-1-PR.NAME_LINK_LIMIT;
+ const read=w=>rows(w.file,"SELECT status,reason,failures,failure_class,transport_streak,retry_at FROM catalog_enrichment_state WHERE part='credits' AND source='letterboxd'")[0];
+ const linkState=w=>rows(w.file,"SELECT json_extract(film_json,'$.nameLink') AS link FROM catalog_enrichment_state WHERE part='film'")[0].link;
+ for(const [state,arrange] of Object.entries(STATES))for(const [outcome,[pages,over]] of Object.entries(OUTCOMES)){
+  const label=state+' x '+outcome,w=await prepared();
+  await arrange(w);
+  assert.equal(read(w).status,state==='done'?'complete':'due',label+' '+JSON.stringify(read(w)));
+  assert.equal(!!linkState(w),state!=='done',label);
+  const seen=[];
+  for(let i=1;i<=10;i++){
+   const seconds=i*2*DAY;
+   await later(w,upstream(pages),seconds,over);
+   const row=read(w);
+   seen.push({...row,delay:row.retry_at?Date.parse(row.retry_at)-Date.parse(at(seconds)):null});
+  }
+  const last=seen.at(-1),text=label+' '+JSON.stringify(seen);
+  if(state==='done'||outcome==='ok'){
+   assert.deepEqual([last.status,last.reason,last.failures,last.failure_class,last.transport_streak,last.retry_at],['complete',null,0,null,0,null],text);
+   assert.equal(linkState(w),null,text);
+   continue;
+  }
+  assert.ok(seen.every(item=>item.delay>0),'never immediately runnable: '+text);
+  assert.ok(last.delay>seen[0].delay,'the backoff grows: '+text);
+  if(outcome!=='transport')assert.equal(last.status,'deferred_repair',text);
+  assert.equal(credits(w.file).length,9,label+': the credits stay');
+ }
 }
 
 // ---- permanently failing pairs neither starve the later pairs nor retry for ever without backoff ----

@@ -76,6 +76,8 @@ function guardsFor(filmId,tmdbId,pair,plan){
   {sql:"NOT EXISTS (SELECT 1 FROM person_record_external_id WHERE record_id IN (SELECT record_id FROM person_record WHERE person_id IN "+IN_LIST+") AND conflicting=1 AND ((scheme='tmdb_person' AND value=?) OR (scheme='letterboxd_person' AND value=?)))",params:[holders,pair.tmdbId,pair.slug]},
   {sql:"NOT EXISTS (SELECT 1 FROM person_merge_member m JOIN person_merge p ON p.merge_id=m.merge_id WHERE m.record_id IN "+IN_LIST+" AND p.kind='split')",params:[JSON.stringify([...left,...right])]},
   {sql:"NOT EXISTS (SELECT 1 FROM person_record WHERE person_id=? AND record_id GLOB 'person:tmdb_*' AND record_id NOT IN (?,?)) AND NOT EXISTS (SELECT 1 FROM person_record_external_id WHERE record_id IN (SELECT record_id FROM person_record WHERE person_id=?) AND scheme='tmdb_person' AND trusted=1 AND conflicting=0 AND value<>?)",params:[plan.letterboxd,...right,plan.letterboxd,pair.tmdbId]},
+  // a TMDB record admitted after the read holds the id by its native key, with no bridge row
+  {sql:'NOT EXISTS (SELECT 1 FROM person_record WHERE record_id IN (?,?) AND person_id NOT IN '+IN_LIST+')',params:[...right,holders]},
   {sql:"NOT EXISTS (SELECT 1 FROM person_record_external_id e JOIN person_record r ON r.record_id=e.record_id WHERE e.scheme='tmdb_person' AND e.value=? AND e.trusted=1 AND e.conflicting=0 AND r.person_id NOT IN "+IN_LIST+")",params:[pair.tmdbId,holders]},
  ];
 }
@@ -126,7 +128,8 @@ export async function linkFilmCreditNames(env,input){
    out[plan.status].push({...ref,personId:plan.letterboxd});
    writes+=1;
   }catch(error){
-   if(codeOf(error)==='person_merge_unproven')out.conflicts.push({...ref,reason:'merge_unproven'});
+   // a refusal that a retry cannot change does not count toward the attempts, so it never keeps later pairs from being reached
+   if(codeOf(error)==='person_merge_unproven'){out.conflicts.push({...ref,reason:'merge_unproven'});attempts-=1;}
    else out.failed.push({...ref,code:codeOf(error)});
   }
  }

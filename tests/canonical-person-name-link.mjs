@@ -235,6 +235,17 @@ const pairWorld = async () => { const file = world(); await addPerson(file, TA, 
   assert.equal(holder(third, TA), TA);
 }
 
+// ---- a TMDB Person admitted after the read holds the id by its native key, with no bridge row: the batch refuses the claim, the next run joins ----
+{
+  const file = world();
+  await addPerson(file, LA);
+  let admitted = false;
+  const beaten = await link(file, {}, envOf(file, {onBatch: async () => { if (!admitted) { admitted = true; await addPerson(file, TA, 'actor', OTHER); } }}));
+  assert.deepEqual(outcome(beaten), {failed: ['film_person_precondition']});
+  assert.equal(one(file, "SELECT COUNT(*) FROM person_record_external_id WHERE scheme='tmdb_person' AND record_id='" + LA + "'"), 0);
+  assert.deepEqual(outcome(await link(file)), {linked: [SLUG]});
+}
+
 // ---- 5. a director pair, and a second Film of the same pair ----
 {
   const file = world();
