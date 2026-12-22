@@ -299,6 +299,22 @@ const filmFence = films => {
 
 const OWNER_UNAVAILABLE = OWNER_AUTHORITY_UNAVAILABLE;
 
+// READ ONLY (AIR-982 S6b, ADR 0270 decision 7): what an owner merge of `personIds` would do, judged by the same read half as the writer. The owner evidence is MODELLED as stored (the carrier of the survivor linked to the carrier of every
+// retired Person), because the confirmation writes it before the membership step; `stored` judges the evidence exactly as stored (the registration check, which needs step 1 done). Nothing is written and nothing is registered. Returns the plan, the retired Persons' redirects that would be repointed and the search-unit
+// statements the merge batch would carry (`index`, null while the staged tables are absent).
+export async function previewMerge(env, {personIds: rawIds, stored = false}) {
+  const ids = sortedUnique((rawIds || []).map(personId));
+  if (ids.length !== (rawIds || []).length || ids.length < 2) throw failed('film_person_invalid');
+  if (ids.length > MERGE_PERSON_CAP) throw failed('film_person_bounded');
+  await readyAuthority(env);
+  const db = database(env);
+  const read = await readMergePlan(env, db, {ids, basis: OWNER_MERGE_BASIS, proposeLinks: !stored});
+  const movingRecords = read.plan.moving.map(item => item.recordId);
+  const index = await planMembershipSearchIndex(db, ids, [[read.survivor, movingRecords]]);
+  const repointed = await many(db, 'SELECT from_id,to_person_id FROM person_redirect WHERE to_person_id IN (' + marks(read.plan.retired) + ') ORDER BY from_id', read.plan.retired);
+  return {...read, ids, repointed, index};
+}
+
 // MERGE: the listed Persons become one. The survivor is deterministic (a trusted TMDB key, a Letterboxd key, the smallest id); the others are retired with a redirect and keep their ids resolvable.
 // input: {mergeId (the stable identity of the decision), personIds (2 to MERGE_PERSON_CAP; more is refused with film_person_bounded, the S3 boundary), expectedRevisions: {personId: revision} for EVERY listed Person,
 //         basis: same_key|external_bridge|co_credit, guards?, at, receiptMark?}
@@ -306,34 +322,20 @@ const OWNER_UNAVAILABLE = OWNER_AUTHORITY_UNAVAILABLE;
 // Refused: `person_merge_unproven` (the stored evidence, together with the other holders of the keys and credits it stands on, does not make exactly the listed Persons one human by that basis),
 // `film_person_precondition` (a Person is a redirect, or the stored evidence, its neighbours or the history of the set changed since the read), `film_person_revision_conflict` (a lost revision race),
 // `person_merge_id_reused` (the id names a different command), `person_decision_consumed` (a replay carrying a receipt).
-export async function mergePersons(env, input) {
-  const mergeId = text(input?.mergeId, 200), at = text(input?.at, 32);
-  const basis = input?.basis;
-  if (!(MERGE_BASES.includes(basis) || basis === OWNER_MERGE_BASIS) || !Array.isArray(input.personIds)) throw failed('film_person_invalid');
-  // A caller never supplies a decision, whatever the basis: an owner decision is what the owner-review authority stored (readOwnerPersonSnapshot below).
-  if (input.decisions !== undefined) throw failed(OWNER_UNAVAILABLE);
-  const ids = sortedUnique(input.personIds.map(personId));
-  if (ids.length !== input.personIds.length) throw failed('film_person_invalid');
-  const guards = guardsOf(input);
-  const authority = await readyAuthority(env);
-  const gate = fenced.bindProducerFence(env, assertWritable(await readWriterGate(env)));
-  const db = database(env);
-  const stored = await one(db, 'SELECT kind,basis,survivor_person_id FROM person_merge WHERE merge_id=?', [mergeId]);
-  if (stored) {
-    const rows = await many(db, 'SELECT record_id,from_person_id,to_person_id FROM person_merge_member WHERE merge_id=? ORDER BY record_id', [mergeId]);
-    const involved = sortedUnique([stored.survivor_person_id, ...rows.map(row => row.from_person_id)]);
-    // The identity of the COMMAND is its stable id, kind, basis, the listed Persons and the durable member rows; the ledger digest is the evidence it was decided on and is not re-derived on a replay.
-    if (stored.kind !== 'merge' || stored.basis !== basis || involved.length !== ids.length || involved.some((id, index) => id !== ids[index])) throw failed('person_merge_id_reused');
-    if (input.receiptMark !== undefined) throw failed('person_decision_consumed');
-    const statements = prefix(gate, [], authority, []);
-    statements.push(...guards);
-    statements.push(assertion("EXISTS (SELECT 1 FROM person_merge WHERE merge_id=? AND kind='merge' AND basis=? AND survivor_person_id=?)", [mergeId, basis, stored.survivor_person_id]), ...memberFence(mergeId, rows));
-    await commit(env, gate, statements, [], []);
-    return {mergeId, survivor: stored.survivor_person_id, already: true};
-  }
-  const entities = expectedOf(input, ids);
-  if (ids.length < 2) throw failed('film_person_invalid');
-  if (ids.length > MERGE_PERSON_CAP) throw failed('film_person_bounded');
+// The carrier record of a Person is the deterministic first native member record (ADR 0270 decision 6); the owner `same` evidence of a merge links the carrier of the survivor to the carrier of each retired Person.
+const carrierOf = (recordIds) => recordIds.find(recordId => nativeKeyOf(recordId)) ?? recordIds[0];
+export function ownerMergeLinks({survivor, losers, recordsOf}) { return losers.map(id => [carrierOf(recordsOf(survivor)), carrierOf(recordsOf(id))]); }
+// The snapshot as it would be once the proposed owner links were stored (the preview of a merge whose evidence is not written yet); the incoming link carries no time, like a stored link without one.
+const withPendingLinks = (snapshot, pairs) => {
+  const out = new Map([...snapshot.out].map(([from, list]) => [from, [...list]]));
+  for (const [from, to] of pairs) out.set(from, [...(out.get(from) ?? []), {id: to, at: null, reason: null}]);
+  return {...snapshot, out};
+};
+
+// The READ half of a merge: the stored identity of the Persons, the neighbourhood of their evidence, the owner evidence and the identity decision (the single resolver). SELECT only. mergePersons runs it before it writes and
+// previewMerge (the owner command preview, ADR 0270 decision 7) runs the very same function, so what is previewed is what the writer judges. `proposeLinks` (preview of an owner merge whose evidence is not stored yet) models the
+// owner links the confirmation would write, between the carrier of the survivor and the carrier of every retired Person, as stored.
+async function readMergePlan(env, db, {ids, basis, chained = false, snapshot = null, proposeLinks = false}) {
   const identity = await readIdentity(db, ids, {withCredits: basis === 'co_credit'});
   const facts = ids.map(id => ({
     id,
@@ -358,26 +360,77 @@ export async function mergePersons(env, input) {
   };
   const outsideSql = 'person_id NOT IN (' + marks(ids) + ')';
   const nb = await neighborEvidence(db, {column: 'person_id', values: ids}, outsideSql, ids, {withSlots: basis === 'co_credit', identity});
+  let proposed = [];
   if (basis === OWNER_MERGE_BASIS) {
     // The stored owner `same` links of the decided records (one bounded, generation-pinned read of the existing owner rows). A relevant link that leaves the decided set (an owner link to another record, stored or not)
     // is evidence the proposed set does not contain: the command is refused with nothing written, never completed by dropping the link or by picking a winner (the owner corrects it explicitly).
-    const snapshot = await readOwnerPersonSnapshot(env);
-    const incident = ownerIncident(snapshot, recordIds);
+    const stored = snapshot ?? await readOwnerPersonSnapshot(env);
+    if (proposeLinks) proposed = ownerMergeLinks({survivor, losers: plan.retired, recordsOf: id => facts.find(item => item.id === id).recordIds});
+    const view = proposed.length ? withPendingLinks(stored, proposed) : stored;
+    const incident = ownerIncident(view, recordIds);
     if (incident.outside.length) throw failed('person_merge_unproven');
-    owner = {snapshot, incident};
+    owner = {snapshot: stored, incident};
     for (const person of incident.persons) ownerLinks.set(person.id, person.roleLinks);
   }
   const human = humanOf(resolve(nb));
   // `chained`: one step of a human of more Persons than one batch can fence. The records must still be ONE resolver human (no record outside it is joined) and the step must be connected by that human's links;
   // the rest of the human stays with its Persons and is reached by the next step.
   const personOfRecord = Object.fromEntries(facts.flatMap(item => item.recordIds.map(id => [id, item.id])));
-  const proven = human && (input.chained === true
+  const proven = human && (chained === true
     ? connectedStep({links: human.links, personOfRecord, personIds: ids, basis})
     : !human.memberIds.some(id => !setRecords.has(id)) && human.links.some(link => link.basis === basis));
   if (!proven) throw failed('person_merge_unproven');
   const parent = await latestMerge(db, ids);
   // The ledger keeps the EVIDENCE digest (ADR 0236 decision 1): the basis, the listed Persons, the links the resolver found, every outside row and credit it was judged against and the Films it stood on.
   const digest = await evidenceDigest({kind: 'merge', basis, personIds: ids, survivor, links: human.links, keyRows: identity.externalIds, outsideKeys: nb.externalIds, outsideCredits: nb.credits, films: identity.films, holders: [nb.keyTuples, nb.slotTuples], revisions: nb.revisions, ...(owner ? {owner: {generation: owner.snapshot.generation, rows: owner.snapshot.rowCount, links: owner.incident.links}} : {})});
+  return {identity, facts, plan, survivor, recordIds, outsideSql, nb, human, parent, digest, owner, proposed};
+}
+
+// MERGE: the listed Persons become one. The survivor is deterministic (a trusted TMDB key, a Letterboxd key, the smallest id); the others are retired with a redirect and keep their ids resolvable.
+// input: {mergeId (the stable identity of the decision), personIds (2 to MERGE_PERSON_CAP; more is refused with film_person_bounded, the S3 boundary), expectedRevisions: {personId: revision} for EVERY listed Person,
+//         basis: same_key|external_bridge|co_credit, guards?, at, receiptMark?}
+// basis `owner` judges the owner `same` decisions the owner-review authority stored, read by the writer itself (a link that leaves the set is refused); there is no `decisions` input: any is refused with `person_owner_authority_unavailable` (fail closed), whatever basis is claimed.
+// AIR-982 S6b (ADR 0270 decision 7): `ownerDecision` (a stored `merge` decision id, basis `owner`) is the authenticated owner command. The caller supplies neither the Persons, the revisions nor the merge id: they are the stored decision's
+// (`owner:<id>` is the ledger id, one revision per listed Person, the survivor the decision names must be the one the planner derives), and the batch pins the owner snapshot it read, the SAME snapshot the identity decision judged.
+// Refused: `person_merge_unproven` (the stored evidence, together with the other holders of the keys and credits it stands on, does not make exactly the listed Persons one human by that basis),
+// `film_person_precondition` (a Person is a redirect, or the stored evidence, its neighbours or the history of the set changed since the read), `film_person_revision_conflict` (a lost revision race),
+// `person_merge_id_reused` (the id names a different command), `person_decision_consumed` (a replay carrying a receipt).
+export async function mergePersons(env, input) {
+  const at = text(input?.at, 32);
+  const basis = input?.basis;
+  if (input?.decisions !== undefined) throw failed(OWNER_UNAVAILABLE);
+  // An owner decision is what the owner-review authority stored: the caller names only its id (and the receipt mark).
+  const owner = await ownerCommand(env, input, d => d.action === 'merge');
+  if (owner && basis !== OWNER_MERGE_BASIS) throw failed('film_person_invalid');
+  const mergeId = owner ? 'owner:' + owner.decision.id : text(input?.mergeId, 200);
+  const rawIds = owner ? owner.decision.personIds : input?.personIds;
+  if (!(MERGE_BASES.includes(basis) || basis === OWNER_MERGE_BASIS) || !Array.isArray(rawIds)) throw failed('film_person_invalid');
+  const ids = sortedUnique(rawIds.map(personId));
+  if (ids.length !== rawIds.length) throw failed('film_person_invalid');
+  const guards = guardsOf(input);
+  const authority = await readyAuthority(env);
+  const gate = fenced.bindProducerFence(env, assertWritable(await readWriterGate(env)));
+  const db = database(env);
+  const stored = await one(db, 'SELECT kind,basis,survivor_person_id FROM person_merge WHERE merge_id=?', [mergeId]);
+  if (stored) {
+    const rows = await many(db, 'SELECT record_id,from_person_id,to_person_id FROM person_merge_member WHERE merge_id=? ORDER BY record_id', [mergeId]);
+    const involved = sortedUnique([stored.survivor_person_id, ...rows.map(row => row.from_person_id)]);
+    // The identity of the COMMAND is its stable id, kind, basis, the listed Persons and the durable member rows; the ledger digest is the evidence it was decided on and is not re-derived on a replay.
+    if (stored.kind !== 'merge' || stored.basis !== basis || involved.length !== ids.length || involved.some((id, index) => id !== ids[index])) throw failed('person_merge_id_reused');
+    if (input.receiptMark !== undefined) throw failed('person_decision_consumed');
+    const statements = prefix(gate, [], authority, []);
+    statements.push(...guards);
+    statements.push(assertion("EXISTS (SELECT 1 FROM person_merge WHERE merge_id=? AND kind='merge' AND basis=? AND survivor_person_id=?)", [mergeId, basis, stored.survivor_person_id]), ...memberFence(mergeId, rows));
+    await commit(env, gate, statements, [], []);
+    return {mergeId, survivor: stored.survivor_person_id, already: true};
+  }
+  const entities = owner ? ids.map(id => ({kind: 'person', id, expected: owner.decision.revisions[id]})) : expectedOf(input, ids);
+  if (ids.length < 2) throw failed('film_person_invalid');
+  if (ids.length > MERGE_PERSON_CAP) throw failed('film_person_bounded');
+  const read = await readMergePlan(env, db, {ids, basis, chained: input.chained === true, snapshot: owner ? owner.snapshot : null});
+  const {identity, plan, survivor, recordIds, outsideSql, nb, human, parent, digest} = read;
+  // The survivor is derived from the evidence, never named by a caller: a decision about another survivor was not what the owner confirmed.
+  if (owner && owner.decision.survivorId !== survivor) throw failed('film_person_precondition');
   const tail = fenced.receiptTail(input.receiptMark, {kind: 'person', id: survivor});
   const expected = new Map(entities.map(entity => [entity.id, entity.expected]));
   const moving = plan.moving;
@@ -385,7 +438,7 @@ export async function mergePersons(env, input) {
   const statements = prefix(gate, entities, authority, ids);
   statements.push(parentGuard(ids, parent), ...guards, ...identityFence(ids, identity), ...outsideFence(outsideSql, ids, nb), ...filmFence(identity.films));
   // A record the owner edges reach is evidence like a key holder: its native key joins the candidate keys, so the holder fence pins where it is stored AND that a not-yet-stored target stays absent (its admission replans).
-  if (owner) statements.push(...ownerSnapshotStatements(owner.snapshot, assertion));
+  if (read.owner) statements.push(...ownerSnapshotStatements(read.owner.snapshot, assertion));
   // Two distinct NATIVE values of one scheme are never one human (ADR 0242): a backstop of the resolver's decision, in the batch, over the stored RECORD IDS (not over optional evidence rows).
   const na = nativeOf('a'), nb2 = nativeOf('b');
   statements.push(assertion('NOT EXISTS (SELECT 1 FROM person_record a JOIN person_record b ON (' + na.scheme + ')=(' + nb2.scheme + ') AND (' + na.value + ')<>(' + nb2.value + ') WHERE a.person_id IN (' + marks(ids) + ') AND b.person_id IN (' + marks(ids) + '))', [...ids, ...ids]));
@@ -459,7 +512,9 @@ export async function splitPerson(env, input) {
   const owner = await ownerCommand(env, input, d => d.action === 'detach' && d.recordIds.length === separate.length && d.recordIds.every((id, index) => id === separate[index]));
   const splitId = owner ? 'owner:' + owner.decision.id : text(input?.splitId, 200), person = owner ? owner.decision.personId : personId(input?.personId);
   const guards = guardsOf(input);
-  const reverts = input.reverts === undefined ? null : text(input.reverts, 200);
+  // AIR-982 S6b: an owner decision that `reverts` a merge is the id-restoring undo; the caller never supplies `reverts` on an owner command (ownerCommand refuses it).
+  const restoring = !!(owner && owner.decision.reverts !== undefined);
+  const reverts = restoring ? owner.decision.reverts : input.reverts === undefined ? null : text(input.reverts, 200);
   const authority = await readyAuthority(env);
   const gate = fenced.bindProducerFence(env, assertWritable(await readWriterGate(env)));
   const db = database(env);
@@ -477,6 +532,7 @@ export async function splitPerson(env, input) {
     await commit(env, gate, statements, [], []);
     return {splitId, personId: person, already: true};
   }
+  if (restoring) return revertMerge(env, {db, gate, authority, owner, input, splitId, person, separate, reverts, guards, at});
   const expectedRevision = owner ? owner.decision.revision : fenced.revisionOf(input.expectedRevision);
   const {identity, recordIds, outsideSql, nb, plan, groups} = await readSplitPlan(db, {person, separate, splitId});
   const created = groups.map(group => group.personId);
@@ -520,16 +576,155 @@ export async function splitPerson(env, input) {
   return {splitId, personId: person, created: groups, staying: plan.staying, scopes: planFactScopes({facts: input.facts, groups: after}), revisions: {[person]: expectedRevision + 1, ...Object.fromEntries(created.map(id => [id, 1]))}, already: false};
 }
 
+// ---- AIR-982 S6b (ADR 0270 decision 7): the id-restoring UNDO of an owner merge ----------------------------------------------------------------------------------------------------------------------------------------------------------
+// `undo_not_exact` is the COMPLETE refusal set of an undo (typed, `details.blockers` lists every blocker found; checked at registration and again in the batch by the ledger fences of revertMerge):
+//   merge_missing / not_a_merge / already_reverted / survivor_mismatch   the ledger row is not an unreverted merge whose survivor is the named Person
+//   survivor_redirected / member_moved                                   the survivor is itself a redirect now, or any member record is no longer held by the survivor (a later merge of the survivor into another Person,
+//                                                                         a later detach or split of a record): the existing parentGuard covers only the survivor's own ledger
+//   later_operation                                                      a ledger descendant of this merge exists (`parent_merge_id`), or the survivor's newest ledger row is not this merge
+//   restored_id_state                                                    a restored id is not a person row, still holds a record, or is not a redirect to the survivor
+//   fact_spans_groups                                                    a Person-level fact (a name source whose stored scope names records of more than one restore group) would be transferred to none (planFactScopes): a silent loss
+//   redirect_not_derivable                                               a redirect that pointed at a retired Person and was repointed to the survivor by the merge has no prior target the ledger can derive (rule 3)
+//   separate_differs / restore_set_differs                               the caller's record list is not the full ledger member set, or the decision pins other restored ids than the ledger names
+// REDIRECT RULE 3 (derived, no schema): a redirect C -> survivor at undo time, with C not a restored id, is restored to C -> B iff the ledger chain of THIS merge (`parent_merge_id`, newest first) holds exactly one unreverted earlier merge M0
+// whose members came from C and whose survivor B is a restored id; it stays C -> survivor iff that M0's survivor is the survivor itself. `latestMerge` yields ONE parent across all listed ids, so for a MULTI-LOSER merge the chain is not unique
+// per redirect and the rule over-refuses (`redirect_not_derivable`): safe, never wrong. The documented fallback is one ledger child table of the repointed redirects per merge, a schema item with its own owner-assigned number.
+const REVERT_CHAIN_CAP = 64;
+async function readRevertPlan(db, {person, reverts}) {
+  const blockers = [];
+  const merge = await one(db, 'SELECT merge_id,kind,survivor_person_id,reverted_by,parent_merge_id FROM person_merge WHERE merge_id=?', [reverts]);
+  if (!merge) return {blockers: [{code: 'merge_missing'}], merge: null, members: [], restored: [], groups: []};
+  if (merge.kind !== 'merge') blockers.push({code: 'not_a_merge', kind: merge.kind});
+  if (merge.reverted_by !== null) blockers.push({code: 'already_reverted', revertedBy: merge.reverted_by});
+  if (merge.survivor_person_id !== person) blockers.push({code: 'survivor_mismatch', survivor: merge.survivor_person_id});
+  const members = await many(db, 'SELECT record_id,from_person_id,to_person_id FROM person_merge_member WHERE merge_id=? ORDER BY record_id', [reverts]);
+  const restored = sortedUnique(members.map(row => row.from_person_id));
+  const groups = restored.map(id => ({personId: id, recordIds: members.filter(row => row.from_person_id === id).map(row => row.record_id)}));
+  if (blockers.length) return {blockers, merge, members, restored, groups};
+  if (await one(db, 'SELECT 1 AS x FROM person_redirect WHERE from_id=?', [person])) return {blockers: [{code: 'survivor_redirected'}], merge, members, restored, groups};
+  const holders = new Map((await many(db, 'SELECT record_id,person_id FROM person_record WHERE record_id IN (SELECT value FROM json_each(?))', [boundedJson(members.map(row => row.record_id))])).map(row => [row.record_id, row.person_id]));
+  for (const row of members) if (holders.get(row.record_id) !== person) blockers.push({code: 'member_moved', recordId: row.record_id, holder: holders.get(row.record_id) ?? null});
+  const newest = await latestMerge(db, [person]);
+  const descendants = await many(db, 'SELECT merge_id,kind FROM person_merge WHERE parent_merge_id=? ORDER BY seq', [reverts]);
+  if (newest !== reverts || descendants.length) blockers.push({code: 'later_operation', newest, descendants: descendants.map(row => ({mergeId: row.merge_id, kind: row.kind}))});
+  const redirects = await many(db, 'SELECT from_id,to_person_id FROM person_redirect WHERE to_person_id=? ORDER BY from_id', [person]);
+  const redirectOf = new Map(redirects.map(row => [row.from_id, row.to_person_id]));
+  for (const id of restored) {
+    const exists = await one(db, 'SELECT 1 AS x FROM person WHERE id=?', [id]);
+    const held = Number((await one(db, 'SELECT COUNT(*) AS n FROM person_record WHERE person_id=?', [id])).n);
+    if (!exists || held !== 0 || !redirectOf.has(id)) blockers.push({code: 'restored_id_state', personId: id, exists: !!exists, records: held, redirect: redirectOf.get(id) ?? null});
+  }
+  // rule 3
+  const restoredSet = new Set(restored);
+  const chain = [];
+  for (let cursor = merge.parent_merge_id; cursor && chain.length < REVERT_CHAIN_CAP;) {
+    const row = await one(db, 'SELECT merge_id,kind,survivor_person_id,reverted_by,parent_merge_id FROM person_merge WHERE merge_id=?', [cursor]);
+    if (!row) break;
+    chain.push(row);
+    cursor = row.parent_merge_id;
+  }
+  const repoint = [], keep = [];
+  for (const row of redirects.filter(item => !restoredSet.has(item.from_id))) {
+    const candidates = [];
+    for (const earlier of chain) if (earlier.kind === 'merge' && earlier.reverted_by === null && await one(db, 'SELECT 1 AS x FROM person_merge_member WHERE merge_id=? AND from_person_id=?', [earlier.merge_id, row.from_id])) candidates.push(earlier);
+    const target = candidates.length === 1 ? candidates[0].survivor_person_id : null;
+    if (target === person) keep.push({from: row.from_id, to: person});
+    else if (target !== null && restoredSet.has(target)) repoint.push({from: row.from_id, to: target});
+    else blockers.push({code: 'redirect_not_derivable', from: row.from_id, reason: candidates.length === 0 ? 'absent' : candidates.length > 1 ? 'ambiguous' : 'survivor_outside_set'});
+  }
+  // Person-level facts: a name source of a member record whose stored scope names records of more than one restore group is transferred to none by planFactScopes, so it refuses and is listed.
+  const home = new Map([...holders.keys()].map(recordId => [recordId, members.find(row => row.record_id === recordId).from_person_id]));
+  const own = await many(db, 'SELECT record_id FROM person_record WHERE person_id=? ORDER BY record_id', [person]);
+  for (const row of own) if (!home.has(row.record_id)) home.set(row.record_id, person);
+  const facts = await many(db, "SELECT s.person_id AS record_id,s.source,s.provenance_json FROM person_record r JOIN person_localization_source s ON s.person_id=r.record_id WHERE r.person_id=? AND json_valid(s.provenance_json)=1 AND json_type(s.provenance_json,'$.scope')='array' ORDER BY s.person_id,s.source", [person]);
+  for (const fact of facts) {
+    const scope = JSON.parse(fact.provenance_json).scope.filter(item => typeof item === 'string');
+    const spanned = sortedUnique(scope.map(recordId => home.get(recordId)).filter(value => value !== undefined));
+    if (spanned.length > 1) blockers.push({code: 'fact_spans_groups', recordId: fact.record_id, source: fact.source, personIds: spanned});
+  }
+  return {blockers, merge, members, restored, groups, repoint, keep, facts: facts.length, survivorRecords: own.map(row => row.record_id), homeOf: Object.fromEntries(home)};
+}
+
+// READ ONLY: the undo of `reverts` as the writer would plan it, the revisions it pins (the survivor and every restored id, read now) and the search-unit statements of its batch. Throws `undo_not_exact` listing every blocker.
+export async function previewRevert(env, {personId: person, reverts}) {
+  await readyAuthority(env);
+  const db = database(env);
+  const read = await readRevertPlan(db, {person: personId(person), reverts: text(reverts, 200)});
+  if (read.blockers.length) throw undoNotExact(read.blockers);
+  const all = [person, ...read.restored];
+  const revisions = Object.fromEntries(await Promise.all(all.map(async id => [id, Number((await one(db, "SELECT revision FROM canonical_revision WHERE kind='person' AND id=?", [id]))?.revision ?? 0)])));
+  const index = await planMembershipSearchIndex(db, all, read.groups.map(group => [group.personId, group.recordIds]));
+  return {...read, revisions, index, recordIds: read.members.map(row => row.record_id)}; // survivorRecords: every record the survivor holds (the set the owner `same` evidence of the merge lives in)
+}
+function undoNotExact(blockers) { const error = failed('undo_not_exact'); error.details = {blockers}; return error; }
+
+// The write half of the undo: ONE fenced batch. The restored ids (the `from_person_id` of the ledger) get their records back, their redirects are deleted or repointed by rule 3, `reverted_by` is set, the claims of every involved id are recomputed
+// and every unit is rewritten. There is no `planSplit` and no minted id on this path, so the neighbourhood-derived `outsideFence` does not exist; the LEDGER FENCES below replace it: the exact member rows, the member records held by the
+// survivor, every restored id a person row that holds no record and redirects to the survivor, the exact repointed redirects, no ledger descendant and the survivor's newest ledger row this merge. The survivor's identity evidence (`identityFence`), the
+// Films of the moving credits and the Person facts that could span groups are fenced as in a free detach. Revisions: the survivor at the one the owner saw, every restored id at the one pinned at registration (the merge bumped each of them).
+async function revertMerge(env, {db, gate, authority, owner, input, splitId, person, separate, reverts, guards, at}) {
+  const plan = await readRevertPlan(db, {person, reverts});
+  if (plan.blockers.length) throw undoNotExact(plan.blockers);
+  const memberIds = plan.members.map(row => row.record_id);
+  if (separate.length !== memberIds.length || separate.some((id, index) => id !== memberIds[index])) throw undoNotExact([{code: 'separate_differs'}]);
+  const pinned = owner.decision.revisions;
+  const pinnedIds = Object.keys(pinned).sort();
+  if (pinnedIds.length !== plan.restored.length || pinnedIds.some((id, index) => id !== plan.restored[index])) throw undoNotExact([{code: 'restore_set_differs', pinned: pinnedIds, ledger: plan.restored}]);
+  const all = [person, ...plan.restored];
+  const entities = [{kind: 'person', id: person, expected: owner.decision.revision}, ...plan.restored.map(id => ({kind: 'person', id, expected: pinned[id]}))];
+  const identity = await readIdentity(db, [person], {withCredits: true});
+  const spanCount = plan.facts;
+  const digest = await evidenceDigest({kind: 'split', ownerDecision: owner.decision.id, personId: person, separate, reverts, restored: plan.groups, redirects: {repoint: plan.repoint, keep: plan.keep}, keyRows: identity.externalIds, films: identity.films, revisions: owner.decision.revisions});
+  const tail = fenced.receiptTail(input.receiptMark, {kind: 'person', id: person});
+  const moving = plan.groups.flatMap(group => group.recordIds.map(recordId => ({recordId, to: group.personId})));
+  const movingRecords = moving.map(item => item.recordId);
+  const statements = fenced.head(gate, entities);
+  statements.push(assertion('EXISTS (SELECT 1 FROM canonical_person_authority WHERE id=1 AND generation=? AND mode=?)', [authority.generation, authority.mode]));
+  statements.push(assertion('EXISTS (SELECT 1 FROM person WHERE id=?) AND NOT EXISTS (SELECT 1 FROM person_redirect WHERE from_id=?)', [person, person]));
+  statements.push(...owner.pins(assertion));
+  statements.push(parentGuard([person], reverts), ...guards, ...identityFence([person], identity), ...filmFence(identity.films));
+  statements.push(assertion("EXISTS (SELECT 1 FROM person_merge WHERE merge_id=? AND kind='merge' AND reverted_by IS NULL AND survivor_person_id=?) AND NOT EXISTS (SELECT 1 FROM person_merge WHERE parent_merge_id=?)", [reverts, person, reverts]));
+  statements.push(...memberFence(reverts, plan.members));
+  statements.push(assertion('(SELECT COUNT(*) FROM person_record WHERE person_id=? AND record_id IN (SELECT value FROM json_each(?)))=? AND (SELECT COUNT(*) FROM person_record WHERE person_id=?)=?', [person, boundedJson(memberIds), memberIds.length, person, identity.records.length]));
+  statements.push(assertion('(SELECT COUNT(*) FROM person WHERE id IN (' + marks(plan.restored) + '))=? AND NOT EXISTS (SELECT 1 FROM person_record WHERE person_id IN (' + marks(plan.restored) + ')) AND (SELECT COUNT(*) FROM person_redirect WHERE from_id IN (' + marks(plan.restored) + ') AND to_person_id=?)=?',
+    [...plan.restored, plan.restored.length, ...plan.restored, ...plan.restored, person, plan.restored.length]));
+  // every redirect to the survivor is accounted for: the restored ids' own, the ones rule 3 repoints and the ones it keeps; one more or one fewer is another history
+  const accounted = [...plan.repoint, ...plan.keep].map(item => [item.from, item.to]);
+  statements.push(assertion("(SELECT COUNT(*) FROM person_redirect WHERE to_person_id=?)=? AND (SELECT COUNT(*) FROM json_each(?) x WHERE EXISTS (SELECT 1 FROM person_redirect r WHERE r.from_id=json_extract(x.value,'$[0]') AND r.to_person_id=?))=?",
+    [person, plan.restored.length + accounted.length, boundedJson(accounted.map(([from]) => [from])), person, accounted.length]));
+  statements.push(assertion("(SELECT COUNT(*) FROM person_localization_source s JOIN person_record r ON r.record_id=s.person_id WHERE r.person_id=? AND json_valid(s.provenance_json)=1 AND json_type(s.provenance_json,'$.scope')='array')=?", [person, spanCount]));
+  statements.push(['INSERT INTO person_merge (merge_id,parent_merge_id,kind,survivor_person_id,basis,evidence_digest,at) VALUES (?,?,?,?,?,?,?)', [splitId, reverts, 'split', person, 'split', digest, at]]);
+  statements.push(['INSERT INTO person_merge_member (merge_id,record_id,from_person_id,to_person_id) SELECT ?,json_extract(value,\'$[0]\'),?,json_extract(value,\'$[1]\') FROM json_each(?)', [splitId, person, boundedJson(moving.map(item => [item.recordId, item.to]))]]);
+  statements.push(['UPDATE person_merge SET reverted_by=? WHERE merge_id=? AND reverted_by IS NULL', [splitId, reverts]]);
+  statements.push(assertion('EXISTS (SELECT 1 FROM person_merge WHERE merge_id=? AND reverted_by=?)', [reverts, splitId]));
+  statements.push(['DELETE FROM person_key_claim WHERE person_id=?', [person]]);
+  const tables = await childTables(db);
+  for (const group of plan.groups) {
+    const list = boundedJson(group.recordIds);
+    statements.push(['UPDATE person_record SET person_id=?,updated_at=? WHERE record_id IN (SELECT value FROM json_each(?))', [group.personId, at, list]]);
+    for (const table of tables) statements.push(['UPDATE ' + table + ' SET person_id=? WHERE record_id IN (SELECT value FROM json_each(?))', [group.personId, list]]);
+  }
+  statements.push(['DELETE FROM person_redirect WHERE from_id IN (' + marks(plan.restored) + ') AND to_person_id=?', [...plan.restored, person]]);
+  for (const item of plan.repoint) statements.push(['UPDATE person_redirect SET to_person_id=? WHERE from_id=? AND to_person_id=?', [item.to, item.from, person]]);
+  statements.push(...claimsOfKeys(keysOfPersonsSql(all.length), keyParamsOf(all), all));
+  const movedFilms = await movingCreditFilms(db, movingRecords);
+  statements.push(...movingCreditFilmStatements(fenced.assertSql, {recordIds: movingRecords, films: movedFilms, at}));
+  for (const id of all) statements.push([fenced.BUMP, ['person', id, at]]);
+  const index = await planMembershipSearchIndex(db, all, plan.groups.map(group => [group.personId, group.recordIds]));
+  await commit(env, gate, statements, entities, tail, movedFilms.map(film => ({kind: 'film', id: film.id, expected: film.revision})), index ? index.statements : []);
+  return {splitId, personId: person, restored: plan.groups, created: [], staying: identity.records.map(row => row.record_id).filter(id => !memberIds.includes(id)), redirects: {repointed: plan.repoint, kept: plan.keep}, revisions: Object.fromEntries(entities.map(entity => [entity.id, entity.expected + 1])), already: false};
+}
+
 // An authenticated owner command (AIR-756 slice 4): the caller names only a stored decision ID. The decision, its time and its provenance come from the owner-review snapshot, so a caller can neither forge nor
 // reshape one; a caller that also supplies source, observedAt or provenance is refused. The decided Person and revision (what the owner saw) are the authorization: a caller supplies no revision. Returns {obtained, source, observedAt, provenance, statements}; `statements` pin the snapshot in the writer's batch.
 async function ownerCommand(env, input, match) {
   if (input.ownerDecision === undefined) return null;
-  if (input.source !== undefined || input.observedAt !== undefined || input.provenance !== undefined || input.expectedRevisions !== undefined || input.expectedRevision !== undefined || input.splitId !== undefined || input.personId !== undefined) throw failed('film_person_invalid');
+  if (input.source !== undefined || input.observedAt !== undefined || input.provenance !== undefined || input.expectedRevisions !== undefined || input.expectedRevision !== undefined || input.splitId !== undefined || input.personId !== undefined || input.mergeId !== undefined || input.personIds !== undefined || input.chained !== undefined || input.reverts !== undefined) throw failed('film_person_invalid');
   const snapshot = await readOwnerPersonSnapshot(env);
   const d = ownerDecision(snapshot, input.ownerDecision, match);
   // A receipt adapter may assert the EXACT decision it planned (an equality check only, never authorization): a decision replaced between its plan and this read is another decision, so nothing is written and the receipt is not applied for it.
   if (input.expectedOwnerDecision !== undefined && stableJson(input.expectedOwnerDecision) !== stableJson(d)) throw failed('film_person_precondition');
-  return {obtained: 'owner', source: 'owner', observedAt: d.at, provenance: {ownerDecision: d.id}, decision: d, pins: assertion => ownerSnapshotStatements(snapshot, assertion)};
+  return {obtained: 'owner', source: 'owner', observedAt: d.at, provenance: {ownerDecision: d.id}, decision: d, snapshot, pins: assertion => ownerSnapshotStatements(snapshot, assertion)};
 }
 
 // The revision fence of an owner command is the one the owner saw: the decided holder at the decided revision. A row now held by another Person was not what the owner decided about.

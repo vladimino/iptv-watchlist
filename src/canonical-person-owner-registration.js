@@ -12,6 +12,8 @@
 import {database, failed, many, one} from './film-person-authority.js';
 import {readOwnerPersonSnapshot, decisionOf, ownerDecisionConflicts, OWNER_UNAVAILABLE} from './canonical-person-owner.js';
 import {isNativeRow} from './canonical-person-store.js';
+import {previewMerge, previewRevert} from './canonical-person-membership.js';
+import {ownerIncident} from './canonical-person-owner.js';
 
 const ID = /^[A-Za-z0-9:_.-]{1,64}$/;
 const stable = value => JSON.stringify(value, (key, item) => item && typeof item === 'object' && !Array.isArray(item) ? Object.fromEntries(Object.keys(item).sort().map(name => [name, item[name]])) : item);
@@ -27,6 +29,10 @@ export async function validateOwnerRegistration(env, input) {
     if (stable(stored) !== stable(decision)) throw failed('person_owner_decision_id_reused');
     return {ok: true, already: true, decision: stored};
   }
+  // AIR-982 S6b (ADR 0270 decision 7): a MERGE and an UNDO are checked against the real stored state by the writers' own read halves, so a decision that can never apply is kept out of the store. Their conflict rules are their own:
+  // the entry's older executed decisions are history (an undone detach of a record the NEW merge links again is no conflict), and an undo refuses any surviving `same` link itself.
+  if (decision.action === 'merge') return checkMerge(env, snapshot, decision);
+  if (decision.reverts !== undefined) return checkUndo(env, snapshot, decision);
   const entry = input?.entry && typeof input.entry === 'object' && !Array.isArray(input.entry) ? input.entry : {};
   if (ownerDecisionConflicts({...entry, decisions: [...(Array.isArray(entry.decisions) ? entry.decisions : []), decision]}).length) throw failed('person_owner_decision_conflict');
   const db = database(env);
@@ -42,6 +48,35 @@ export async function validateOwnerRegistration(env, input) {
     const row = await one(db, 'SELECT person_id,conflicting FROM person_record_external_id WHERE record_id=? AND scheme=? AND value=?', [decision.recordId, decision.scheme, decision.value]);
     if (!row || row.person_id !== decision.personId || (decision.action === 'reject') !== (row.conflicting === 0)) throw failed('person_owner_decision_state');
   }
+  return {ok: true, already: false, decision};
+}
+
+const currentRevision = async (db, id) => Number((await one(db, "SELECT revision FROM canonical_revision WHERE kind='person' AND id=?", [id]))?.revision ?? 0);
+
+// merge: every listed Person is a live holder at exactly the revision the owner saw, and the owner evidence (`same` links) is ALREADY stored (step 1 of the merge): the writer's own read half proves the set one human and names the survivor.
+async function checkMerge(env, snapshot, decision) {
+  const db = database(env);
+  for (const id of decision.personIds) {
+    if (!(await one(db, 'SELECT 1 AS x FROM person WHERE id=?', [id])) || await one(db, 'SELECT 1 AS x FROM person_redirect WHERE from_id=?', [id])) throw failed('person_owner_decision_state');
+    if ((await currentRevision(db, id)) !== decision.revisions[id]) throw failed('person_owner_decision_stale');
+  }
+  const read = await previewMerge(env, {personIds: decision.personIds, stored: true}).catch(error => { throw error?.code === 'person_merge_unproven' ? failed('person_owner_decision_state', error) : error; });
+  if (read.survivor !== decision.survivorId) throw failed('person_owner_decision_state');
+  return {ok: true, already: false, decision};
+}
+
+// undo: the ledger set must be exactly `recordIds`, the survivor and every restored id at the pinned revisions, every blocker of `undo_not_exact` absent, and NO `same` link may survive among the member records (the conflict check is not
+// exempted for `reverts`: the owner revokes the evidence first, ADR 0270 decision 7).
+async function checkUndo(env, snapshot, decision) {
+  const read = await previewRevert(env, {personId: decision.personId, reverts: decision.reverts});
+  if (read.recordIds.length !== decision.recordIds.length || read.recordIds.some((id, index) => id !== decision.recordIds[index])) throw failed('undo_not_exact');
+  if (read.revisions[decision.personId] !== decision.revision) throw failed('person_owner_decision_stale');
+  const pinned = Object.keys(decision.revisions);
+  if (pinned.length !== read.restored.length || read.restored.some(id => decision.revisions[id] !== read.revisions[id])) throw failed('person_owner_decision_stale');
+  const incident = ownerIncident(snapshot, read.survivorRecords);
+  // only a link ACROSS restore groups conflicts (a link inside one moved group, an earlier merge's evidence, separates nothing)
+  const across = incident.links.filter(link => read.homeOf[link[0]] !== read.homeOf[link[1]]);
+  if (across.length) { const error = failed('person_owner_decision_conflict'); error.details = {detach_of_same: across}; throw error; }
   return {ok: true, already: false, decision};
 }
 

@@ -2282,6 +2282,15 @@ export const FILES={
   "suite": "core",
   "note": "AIR-982 S6a: the owner command contract (no-write preview, digest-bound confirmation, idempotent replay, exact revision, modeled claims, unit bound, overlay disposition)."
  },
+ "canonical-person-owner-merge.mjs": {
+  "suite": "core",
+  "note": "AIR-982 S6b-1: the owner merge and its exact undo over the real writers (decision shapes, owner-review revoke, id-restoring revert, no-write previews with the merge unit bound, lossless merge-and-undo, undo_not_exact refusal set, interleaved movers)."
+ },
+ "canonical-person-owner-merge-mutation.mjs": {
+  "suite": "non-functional",
+  "kind": "mutation",
+  "note": "Every assertion is that a one-rule mutant of the owner merge and undo modules is killed by the matching functional test. That measures how effective the tests are. It is not a check of production behaviour."
+ },
  "person-owner-preview-mutation.mjs": {
   "suite": "non-functional",
   "kind": "mutation",
