@@ -39,12 +39,12 @@ function world({films=0,active=true,from=template,universal=false}={}){
  for(const text of [VERIFY,"UPDATE film_person_authority SET mode='prepared',generation=1 WHERE id=1","UPDATE film_person_authority SET mode='d1',generation=2 WHERE id=1",BASELINE])assert.equal(sqlite(file,text).status,0);
  if(active)assert.equal(sqlite(file,`INSERT INTO catalog_enrichment_control (id,state,generation,revision,updated_at,updated_by) VALUES (1,'inactive',0,1,'${T}','owner');UPDATE catalog_enrichment_control SET state='active',generation=1,revision=2;INSERT INTO catalog_enrichment_scope (scope,activated,enabled,revision,updated_at) VALUES ('rated',1,1,1,'${T}');`).status,0);
  if(universal)assert.equal(sqlite(file,'UPDATE catalog_enrichment_control SET universal_enabled=1,generation=generation+1,revision=revision+1').status,0);
- const w={file,created:[],events:[],sendFails:false};
+ const w={file,created:[],hints:[],events:[],sendFails:false};
  w.addFilms=(ids)=>assert.equal(sqlite(file,ids.map(id=>`INSERT INTO film (id,contract_version,canonical_identity,original_title,updated_at) VALUES ('film:tmdb:${id}',2,NULL,'K${id}','${T}');INSERT INTO film_external_id VALUES ('film:tmdb:${id}','tmdb','${id}',1,0,NULL);INSERT INTO enrichment_signal (kind,subject,source,part,version,state,armed_at) VALUES ('admitted','tmdb:${id}','rated','',1,'pending','${T}');`).join('')).status,0);
  w.addFilms(Array.from({length:films},(_,i)=>100+i));
  w.bucket={objects:new Map(),async put(key,body,options){if(options?.onlyIf?.etagDoesNotMatch==='*'&&this.objects.has(key))throw new Error('precondition failed (412)');this.objects.set(key,body);}};
  w.env={DB:d1Standin(file),BUCKET:w.bucket,CATALOG_ENRICHMENT_WORKFLOW:{
-  create:async ({id,params})=>{if(w.created.includes(id))throw new Error('instance already exists');w.created.push(id);},
+  create:async ({id,params,locationHint})=>{if(w.created.includes(id))throw new Error('instance already exists');w.created.push(id);w.hints.push(locationHint);},
   get:async id=>({sendEvent:async event=>{if(w.sendFails)throw new Error('instance not running');w.events.push({id,event});}}),
  }};
  return w;
@@ -67,6 +67,22 @@ const deps=(fetchImpl,extra={})=>({tools:{},fetchImpl,clock,...extra});
  assert.deepEqual(await W.run(w.env,{instance:'ce-00000001'},mockStep(),deps(up)),{stop:'not_active',rounds:0});
  assert.equal(up.calls.length,0);
  assert.equal((await W.run(w.env,{instance:'../x'},null,deps(up))).stop,'invalid_instance','an instance id has a strict shape');
+}
+
+// ---- placement: every instance is created next to D1 (AIR-816: an instance placed far from the WEUR primary drains 5-6x slower) ----
+{
+ const w=world({films:1});
+ await W.kick(w.env,{clock});
+ assert.deepEqual(w.hints,['weur'],'kick / reconcile creation');
+ const h=world({films:3});
+ const out=await W.run(h.env,{instance:'ce-00000001'},mockStep(),deps(upstream(),{budget:{...BUDGET,handoverAt:1}}));
+ assert.equal(out.stop,'handover');
+ assert.deepEqual(h.hints,['weur'],'handover successor');
+ const f=world();
+ assert.equal(sqlite(f.file,`INSERT INTO projection_run (projection,summary_json) VALUES ('catalog_enrichment_run','${JSON.stringify({phase:'running',instance:'ce-00000001',seq:1,wakeAt:null,successor:null,at:T})}')`).status,0);
+ f.env.CATALOG_ENRICHMENT_WORKFLOW.get=async()=>({status:async()=>({status:'errored'})});
+ assert.equal((await W.reconcileFast(f.env,{clock:()=>Date.parse(T)+3600000})).result,'recovered');
+ assert.deepEqual(f.hints,['weur'],'fast recovery');
 }
 
 // ---- kick: running, parked, retired, a send that throws, a crashed owner ----
