@@ -378,9 +378,9 @@ The ADR 0243 search request and response (`film-search/1`) is implemented in `sr
 
 The matching detail-route contract (S6, [AIR-879](https://trello.com/c/fq8OS7A9)) is implemented in `src/film-detail-route.js` and specified in [Film search](../domain/film-search.md#canonical-detail-route-contract-air-879-s6): one raw `/film/<segment>` segment (every legacy spelling — `tmdb_<n>`, `tmdb_tv:<n>`, bare Letterboxd id, `film:<id>` colon literal or percent-encoded, retired redirect ids — classified by the existing typed grammar) to one typed verdict with the ADR decision 5 HTML/API status tables, over the existing identity read and canonical title responsibility. **Current state:** registered; `GET`/`HEAD /film/<segment>` takes HTTP status from that verdict. A missing `FilmDetailRoute` in the bundle fails closed as HTML 200.
 
-## Person catalog reads (Proposed target, AIR-1001)
+## Person catalog reads (Accepted target, AIR-1001)
 
-[ADR 0271](../../adr/0271-person-catalog-public-read-contract-and-person-pages.md) is **Proposed**; the `/api/catalog/person*` routes do not exist and the credits extension of the existing film-id route is not implemented. All are Access-protected GET/HEAD with no writes and no provider call ([read side effects](read-side-effects.md)).
+[ADR 0271](../../adr/0271-person-catalog-public-read-contract-and-person-pages.md) is **Accepted**; the `/api/catalog/person*` routes do not exist and the credits extension of the existing film-id route is not implemented. All are Access-protected GET/HEAD with no writes and no provider call ([read side effects](read-side-effects.md)).
 
 | Route | Query | Answer |
 | --- | --- | --- |

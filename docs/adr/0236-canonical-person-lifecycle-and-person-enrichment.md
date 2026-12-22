@@ -9,6 +9,7 @@
 **Superseded by:** None
 **Amended by ADR 0242:** Amended in part by [ADR 0242](0242-native-person-key-is-role-neutral-identity.md) (Accepted 2026-12-05; [Approval source](https://github.com/vladimino/iptv-watchlist/pull/1249#pullrequestreview-6203378154)): decisions 1, 2, 3, 11 and 12 (native identity from the record id, bridge evidence as link assertions, per-row rejection, native-closed detach, the simplified `0058`, revised S3 scope, cards S1b and S2b). The original acceptance and the unaffected scope stand; where the two differ, ADR 0242 governs those decisions
 **Amended by ADR 0270:** Amended narrowly by [ADR 0270](0270-canonical-person-search-detail-and-owner-editor-in-admin.md) (Accepted 2026-12-21; [Approval source](https://github.com/vladimino/iptv-watchlist/pull/1842#issuecomment-7926648754)): decision 1, "never reused", now allows a Person id retired by a merge to return **only** through the exact undo (`reverts`) of that merge, to the same records; free detach, split and admission keep minting fresh ids
+**Amended by ADR 0271:** Amended narrowly by [ADR 0271](0271-person-catalog-public-read-contract-and-person-pages.md) (Accepted 2026-12-22; [Approval source](https://github.com/vladimino/iptv-watchlist/pull/1872#issuecomment-7941082549)): decision 8, only its "no new pages" clause for portraits, so portraits appear on the public Person catalog and Person page
 
 ## Context
 

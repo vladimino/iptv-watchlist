@@ -320,9 +320,9 @@ Name enrichment attaches to the canonical Person id through the `enrich:pn:` rec
 
 **S2 (AIR-982) delivered inert:** the writer maintenance seam `src/person-search-index-writer.js` is wired into every Person writer listed in [d1-schema](../data/d1-schema.md) (each keeps the units of the Persons it touches exact in its own fenced batch; merge and split rewrite two or more; a retired Person holds no unit) and nothing changes while the staged tables are absent. The closed writer inventory is `tests/person-search-writer-inventory.mjs`; the composed-batch measurement and one risk for S6a/S6b and activation are in the [evidence](../../evidence/d1-migration/person-search-index-s2-writer-seam-2026-12-21.md). The number is assigned by the owner at delivery.
 
-## Public catalog and Person page (Proposed target, AIR-1001)
+## Public catalog and Person page (Accepted target, AIR-1001)
 
-[ADR 0271](../../adr/0271-person-catalog-public-read-contract-and-person-pages.md) (**Proposed**; not accepted and not implemented) describes a public catalog of every admitted Person with a usable name and a permanent role-neutral page. If accepted:
+[ADR 0271](../../adr/0271-person-catalog-public-read-contract-and-person-pages.md) (**Accepted**; not implemented) describes a public catalog of every admitted Person with a usable name and a permanent role-neutral page:
 
 - the population is the ADR 0270 searchable collection without unnamed Persons (hidden from the catalog and search, still reachable by direct link); identity, redirects, names and portraits are read only through the shared readers above;
 - the reverse filmography is additionally ordered by film year (unknown year last) and filtered by role, watched or «без отметки о просмотре» (watched means a `true` watched fact or a stored rating), Watchlist and current programme before `LIMIT`, over the Person's own credits only; `readPersonFilmography` today orders by film id and is extended, not copied;

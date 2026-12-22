@@ -1,6 +1,6 @@
 # AIR-1001: Person catalog query feasibility (offline, 22 December 2026)
 
-Offline measurement only; no production call. It supports [ADR 0271](../../adr/0271-person-catalog-public-read-contract-and-person-pages.md) (Proposed).
+Offline measurement only; no production call. It supports [ADR 0271](../../adr/0271-person-catalog-public-read-contract-and-person-pages.md) (Accepted 2026-12-22).
 
 ## Method
 

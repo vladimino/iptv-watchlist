@@ -1,17 +1,17 @@
 # ADR 0271: A «Персоналии» catalog and permanent role-neutral Person pages over the shared canonical Person readers, computed counters, and typed unknown states
 
-**Status:** Proposed  
-**Original decision date:** not decided  
+**Status:** Accepted  
+**Original decision date:** 2026-12-22 (Product Owner, Europe/Madrid). Selected option: **the record as written**, accepted at design HEAD `eca2946843e5648f12b16b147d2646ee3067b2dc`, including the narrow amendment of ADR 0236 decision 8  
 **Recorded at:** 2026-12-22, from `main` `50de2ab6`  
-**Approval source:** none yet; the Product Owner decision is pending  
+**Approval source:** [Product Owner decision recorded by the Controller, 2026-12-22](https://github.com/vladimino/iptv-watchlist/pull/1872#issuecomment-7941082549)  
 **Related work:** [AIR-1001](https://trello.com/c/4kZccJ4o) (P1, this record); AIR-997 to AIR-1000 (P2 to P5); [AIR-982](https://trello.com/c/vgbkePXK) (shared index and reader). Builds on [ADR 0236](0236-canonical-person-lifecycle-and-person-enrichment.md), [ADR 0242](0242-native-person-key-is-role-neutral-identity.md), [ADR 0243](0243-canonical-film-search-and-read-contract.md) and [ADR 0270](0270-canonical-person-search-detail-and-owner-editor-in-admin.md)  
 **Supersedes:** None  
 **Superseded by:** None  
-**Amends (only if Accepted):** ADR 0236 decision 8, only its "no new pages" clause for portraits. **Extends:** ADR 0270, which keeps a public Person page out of its scope
+**Amends:** ADR 0236 decision 8, only its "no new pages" clause for portraits. **Extends:** ADR 0270, which keeps a public Person page out of its scope
 
 ## Context
 
-The Product Owner decided on 22 December 2026 (decision 9); the record as a whole stays Proposed until accepted.
+The Product Owner decided on 22 December 2026 (decision 9) and accepted the record as a whole the same day.
 
 Canonical Persons (ADR 0236) are visible only as names on a film card, where a click filters the programme. ADR 0270 gives Admin a search and detail over the shared reader but explicitly excludes a public page. The owner needs a catalog of every admitted Person and a permanent page per Person. Nothing here says what runs in production.
 
@@ -123,7 +123,7 @@ No schema or data change. Every part ships behind ordinary code delivery and can
 
 ### Original decision
 
-Pending.
+[Owner decision, 2026-12-22](https://github.com/vladimino/iptv-watchlist/pull/1872#issuecomment-7941082549).
 
 ### Implementation
 
@@ -139,4 +139,4 @@ Live D1 latency, production distributions (credits per Person, watched and progr
 
 ## Follow-ups
 
-On acceptance, add "Amended by ADR 0271" cross-references to ADR 0236 (portrait pages) and a note to ADR 0270.
+ADR 0236 and ADR 0270 carry cross-references to this record.
