@@ -263,4 +263,38 @@ const attachedOf=list=>Object.fromEntries(list.map(r=>[r.film_id,r.canonical_fil
  assert.match(remainder,/SEARCH t USING (COVERING )?INDEX sqlite_autoindex_published_epg_show_1 \(programme_run_id=\? AND film_id=\? AND channel_id=\? AND start_ms=\?\)/,'the anti-join is a primary-key seek: '+remainder);
  assert.doesNotMatch(remainder,/SCAN s\b(?! USING)/,'the stage rows are read through their index: '+remainder);
 }
+
+// ---- 9. AIR-1005: a publish of today's volume attaches every tuple, in a bounded number of round trips; a failed resolver batch leaves NULL and the publish survives ----
+{
+ const TUPLES=300,file=world(),wide=n=>'film:'+String(700000+n).padStart(22,'0'),text=[];
+ for(let n=0;n<TUPLES;n++)text.push(`INSERT INTO film (id,contract_version,updated_at) VALUES ('${wide(n)}',1,'${AT}');INSERT INTO canonical_revision (kind,id,revision,updated_at) VALUES ('film','${wide(n)}',1,'${AT}');INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting) VALUES ('${wide(n)}','tmdb','${500000+n}',1,0),('${wide(n)}','letterboxd','Lb${1000+n}',1,0),('${wide(n)}','letterboxd_slug','slug-${n}',1,0);`);
+ sqlite(file,'BEGIN;'+text.join('')+'COMMIT;');
+ const films=Array.from({length:TUPLES},(_,n)=>member('Lb'+(1000+n),n%60===0?null:String(500000+n)));
+ // A publish over a stand-in that records what the resolver costs (the statements sent while `resolveAttachments` runs) and the bytes of every statement; `fail` breaks the nth resolver batch.
+ const tapped=async(fail=null)=>{
+  const target=path.join(root,'wide-'+(copies++)+'.sqlite');fs.copyFileSync(file,target);
+  const trips={n:0,batches:0,resolving:false},bytes=[];
+  const db=d1Standin(target,{onQuery:()=>{if(trips.resolving)trips.n++;},onBatch:statements=>{bytes.push(...statements.map(item=>Binding.utf8Bytes(item.text)));if(!trips.resolving)return;trips.n++;if(fail!==null&&++trips.batches===fail)throw new Error('D1_ERROR: storage operation exceeded timeout');}});
+  const watched={...Binding,resolveAttachments:async(...args)=>{trips.resolving=true;try{return await Binding.resolveAttachments(...args);}finally{trips.resolving=false;}}};
+  const run='run-wide-'+copies,env={DB:db,BUCKET:new MemoryBucket(),AVAILABILITY_SOURCE_REFS:'on'};
+  const out=await PublishedEpg.publishGeneration(env,{programmeRunId:run,phase:'published',expectedProgrammeRunId:null,programme:doc(films,run),watchlist:{updatedAt:AT,films:[]}},{now:0,availabilityBinding:watched});
+  return {out,shows:shows(target,run),trips:trips.n,maxBytes:Math.max(...bytes)};
+ };
+ const whole=await tapped();
+ assert.equal(whole.out.authoritative,true);
+ assert.deepEqual([whole.out.attachment.references,whole.out.attachment.attached,whole.out.attachment.unattached,whole.out.attachment.budgetExhausted],[TUPLES,TUPLES,0,false],JSON.stringify(whole.out.attachment));
+ assert.deepEqual(whole.shows.filter(row=>row.canonical_film_id!==wide(Number(row.film_id.slice(2))-1000)),[],'every row carries its own canonical Film');
+ assert.ok(whole.trips<=12,'the resolver sends its waves together: '+whole.trips+' round trips');
+ assert.ok(whole.maxBytes<=90000,'every statement of the publish is within the byte cap: '+whole.maxBytes);
+ assert.ok(whole.out.attachment.statements*2<=Binding.ATTACH_STATEMENT_BUDGET,'the budget holds at least twice this volume: '+whole.out.attachment.statements);
+ // One resolver batch fails: every reference it carried stays NULL (at this volume one batch carries all of them), nothing is guessed, and the publish commits every row for the binder to attach later.
+ const partly=await tapped(3);
+ assert.equal(partly.out.authoritative,true,'the publish survives a failed resolver batch');
+ assert.equal(partly.shows.length,TUPLES);
+ const nulls=partly.shows.filter(row=>row.canonical_film_id===null).length;
+ assert.ok(nulls>0,'the references of the failed batch stay NULL: '+nulls);
+ assert.equal(partly.out.attachment.attached,TUPLES-nulls);
+ assert.ok(partly.shows.every(row=>row.source_lid!==null),'with their references intact');
+ if(process.env.LAP_REPORT)console.log(JSON.stringify({attachment:whole.out.attachment,trips:whole.trips,maxBytes:whole.maxBytes,failed:nulls}));
+}
 console.log('availability binding (AIR-848): guard exactness per category, publish attachment, disagreement and refusals, identity movement between resolve and write, fallback, bounded plans, off and absent-schema regression, statement plans');
