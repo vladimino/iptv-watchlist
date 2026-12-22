@@ -27,9 +27,9 @@ const clone=value=>structuredClone(value);
 const built=spawnSync(process.execPath,['build.mjs'],{encoding:'utf8'});
 assert.equal(built.status,0,built.stderr);
 const copy=path.join(root,'bundle.mjs');
-fs.writeFileSync(copy,fs.readFileSync('dist/server/index.js','utf8')+'\nexport const __air586={observeUserRead,presentCatalogFilms,programmeCatalogProjection,projectCatalogObject,availableCatalogProjection,catalogAvailable,allEnrichmentFilms,projectGenreCatalog,GENRE_CATALOG_PROJECTION};\n');
+fs.writeFileSync(copy,fs.readFileSync('dist/server/index.js','utf8')+'\nexport const __air586={observeUserRead,readRefusalCauseClass,presentCatalogFilms,programmeCatalogProjection,projectCatalogObject,availableCatalogProjection,catalogAvailable,allEnrichmentFilms,projectGenreCatalog,GENRE_CATALOG_PROJECTION};\n');
 const quiet=console.log;console.log=()=>{};
-const {__air586:B}=await import(pathToFileURL(copy).href);
+const {__air586:B,default:worker}=await import(pathToFileURL(copy).href);
 console.log=quiet;
 
 const H=3600000,RUN='run-586',NOW=Date.parse('2026-11-23T18:00:00Z');
@@ -133,6 +133,42 @@ for(const completedOnly of [true,false])for(const exclusion of [{state:'unavaila
   {event:'user_read_refused',path:'/api/enrichment/view',status:503,code:null,reason:null,error:null,notReady:false,retryAfter:false}
  ],'one line per refused user read; a reason that is not a code (an id, a title) is never logged; other statuses, paths and methods log nothing');
  assert.ok(!lines.join('\n').includes('tmdb_123')&&!lines.join('\n').includes('Секретный'));
+}
+
+// 1e. AIR-649: the two single-Film reads write the same line under a fixed label, so a film-page 503 is attributable and no id, spelling or title is ever logged
+{
+ const lines=[],log=console.log;console.log=line=>lines.push(line);
+ const body={status:'unavailable',error:'The catalog is not readable right now',reason:'ratings_unavailable'};
+ try{
+  const source=new Response(JSON.stringify(body),{status:503,headers:{'X-Kept':'1'}});
+  const answer=await B.observeUserRead(new Request('https://iptv.example/api/catalog/film/8292?x=8292'),source);
+  assert.equal(answer,source,'the very same response object is returned');
+  assert.deepEqual([answer.status,answer.headers.get('X-Kept'),await answer.json()],[503,'1',body]);
+  await B.observeUserRead(new Request('https://iptv.example/api/catalog/film-id/film%3Atmdb%3A8292'),new Response(JSON.stringify({contract:'film-detail/1',requested:{scheme:'film',value:'film:tmdb:8292'},verdict:'unavailable',reason:'budget_exceeded'}),{status:503}));
+  await B.observeUserRead(new Request('https://iptv.example/api/catalog/film/8292'),new Response(JSON.stringify({status:'unavailable',error:'Секретный фильм',reason:'tmdb_8292 Секретный фильм'}),{status:503}));
+  for(const path of ['/api/catalog/film/8292/extra','/api/catalog/film/','/api/catalog/film-id/','/api/catalog/film-ids/8292','/api/catalog/search','/film/tmdb_8292'])await B.observeUserRead(new Request('https://iptv.example'+path),new Response(JSON.stringify(body),{status:503}));
+  for(const status of [200,404,409,410,502])await B.observeUserRead(new Request('https://iptv.example/api/catalog/film/8292'),new Response(JSON.stringify(body),{status}));
+  await B.observeUserRead(new Request('https://iptv.example/api/catalog/film/8292',{method:'POST'}),new Response(JSON.stringify(body),{status:503}));
+ }finally{console.log=log;}
+ const line=(path,reason)=>({event:'user_read_refused',path,status:503,code:null,reason,error:null,notReady:false,retryAfter:false});
+ assert.deepEqual(lines.map(item=>JSON.parse(item)),[line('/api/catalog/film/:id','ratings_unavailable'),line('/api/catalog/film-id/:id','budget_exceeded'),line('/api/catalog/film/:id',null)]);
+ assert.ok(!/8292|Секретный/.test(lines.join('\n')),'no id and no title');
+}
+// 1f. the cause class is a fixed vocabulary, and the routed film page names it beside its reason; the answer itself does not carry it
+{
+ const wrapped=(...messages)=>messages.reduceRight((cause,message)=>Object.assign(new Error(message),cause?{cause}:{}),null);
+ for(const [message,klass] of [['D1_ERROR: D1 DB is overloaded. Too many requests queued.','d1_overloaded'],['The operation timed out','timeout'],['Network connection lost.','connection'],['D1_ERROR: no such column: x: SQLITE_ERROR','structural'],['tmdb_8292 Секретный','other']])
+  assert.equal(B.readRefusalCauseClass(wrapped('refused','inner',message)),klass,message);
+ assert.deepEqual([B.readRefusalCauseClass(new Error('D1 DB is overloaded')),B.readRefusalCauseClass(null)],['none','none'],'the refusal itself is not its cause');
+ const statement=()=>({bind(){return this;},first:async()=>{throw new Error('D1_ERROR: D1 DB is overloaded (film 8292 Секретный)');},all:async()=>{throw new Error('D1_ERROR: D1 DB is overloaded (film 8292 Секретный)');}});
+ const lines=[],log=console.log;console.log=line=>lines.push(line);
+ let answer;
+ try{answer=await worker.fetch(new Request('https://iptv.example/api/catalog/film/8292'),{BUCKET:new MemoryBucket(),DB:{prepare:statement,batch:async()=>{throw new Error('D1_ERROR: D1 DB is overloaded (film 8292 Секретный)');}}},{waitUntil(){}});}finally{console.log=log;}
+ const body=await answer.json(),events=lines.map(item=>JSON.parse(item));
+ assert.deepEqual([answer.status,Object.keys(body).sort()],[503,['error','reason','status']],'the answer names its reason only');
+ assert.deepEqual(events.filter(item=>item.event==='film_read_refusal_cause'),[{event:'film_read_refusal_cause',path:'/api/catalog/film/:id',reason:body.reason,class:'d1_overloaded',temporary:true}]);
+ assert.deepEqual(events.filter(item=>item.event==='user_read_refused').map(item=>[item.path,item.reason]),[['/api/catalog/film/:id',body.reason]]);
+ assert.ok(!/8292|Секретный/.test(lines.join('\n')),'no id, title or message text');
 }
 
 // ---- 2. the D1 catalog read with a projection ----
