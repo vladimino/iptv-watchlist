@@ -61,3 +61,23 @@ const pending=file=>rows(file,"SELECT COUNT(*) n FROM enrichment_signal WHERE ki
  assert.ok(out.counts.personSignals>Math.ceil(STEP_BUDGET.handoverAt*D.BUDGET.personSignalShare/8)+10,'admission is not capped without Film work: '+out.counts.personSignals);
 }
 console.log('catalog enrichment person admission bound ok');
+
+// Person units of the live class never hold due background Films (production 22 Dec 2026: the waiting Films were background, so live Persons took the slice while the episode's background share was spent).
+{
+ const w=world({persons:0,films:20});
+ run1(w.file,`INSERT INTO catalog_enrichment_scope (scope,activated,enabled,revision,updated_at) VALUES ('c3a',1,1,1,'${T}');`);
+ await step(w,{maxFilms:1}); // the Film inbox is admitted
+ run1(w.file,"UPDATE catalog_enrichment_member SET scope='c3a';"); // a history membership with no live fact: background
+ run1(w.file,'BEGIN;'+Array.from({length:40},(_,i)=>`INSERT INTO person (id,role_id,contract_version,updated_at) VALUES ('person:b${i}','tmdb_actor/${5000+i}',1,'${T}');`).join('')+'COMMIT;');
+ // earlier ticks committed many background units (one Film commits many), so the episode's background share is spent
+ run1(w.file,"UPDATE catalog_enrichment_tick SET counts_json=json_set(counts_json,'$.committedBackground',500,'$.committedLive',0);");
+ const slices=[];
+ for(let i=0;i<3;i++){const out=await step(w);slices.push({films:out.counts.films,filmUnits:out.counts.units,personUnits:out.counts.personUnits,background:out.counts.committedBackground});}
+ console.log(JSON.stringify(slices));
+ assert.ok(slices.some(slice=>slice.personUnits>0),'the Person lane ran: '+JSON.stringify(slices));
+ for(const slice of slices){
+  assert.ok(slice.filmUnits>0,'due background Films are worked in every slice: '+JSON.stringify(slice));
+  assert.ok(slice.personUnits<=Math.ceil(slice.filmUnits/3)+1,'Person units stay a bounded share: '+JSON.stringify(slice));
+ }
+}
+console.log('catalog enrichment person units bound ok');
