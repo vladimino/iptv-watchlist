@@ -382,7 +382,7 @@ The matching detail-route contract (S6, [AIR-879](https://trello.com/c/fq8OS7A9)
 
 ## Person catalog reads (Accepted target, AIR-1001)
 
-[ADR 0271](../../adr/0271-person-catalog-public-read-contract-and-person-pages.md) is **Accepted**. `GET`/`HEAD /api/catalog/persons` is implemented ([Person list route](#person-list-route-air-997)); the `/api/catalog/person/<id>` routes do not exist. The credits extension of the existing film-id route is implemented ([Film detail credits](#film-detail-credits-air-997)). Of the pages, the [shell](#person-screens-shell), the [list screen](#person-list-screen) and the [Person page](#person-page) exist. All are Access-protected GET/HEAD with no writes and no provider call ([read side effects](read-side-effects.md)).
+[ADR 0271](../../adr/0271-person-catalog-public-read-contract-and-person-pages.md) is **Accepted**. `GET`/`HEAD /api/catalog/persons` is implemented ([Person list route](#person-list-route-air-997)); `GET /api/catalog/person/<id>` and its `/filmography` are implemented ([Person page reads](#person-page-reads-air-997)). The credits extension of the existing film-id route is implemented ([Film detail credits](#film-detail-credits-air-997)). Of the pages, the [shell](#person-screens-shell), the [list screen](#person-list-screen) and the [Person page](#person-page) exist. All are Access-protected GET/HEAD with no writes and no provider call ([read side effects](read-side-effects.md)).
 
 | Route | Query | Answer |
 | --- | --- | --- |
@@ -433,6 +433,22 @@ Measured cost: [AIR-997 evidence](../../evidence/film-person/air-997-person-cata
 | `roles.<role>.truncated` | The read did not reach every participant; no number is claimed. `unnamed` counts blank-named credits within the read |
 
 In canonical authority the section is the bounded cast selection of the embedded cast (at most 200 holders per role, `CANONICAL_CREDIT_SELECTION_SQL`), and the route reads no `film_person_credit` row. It costs: two authority reads, one selection statement, one portrait statement and one revision statement per started 100 Persons, all GET with no write and no provider call. The legacy path keeps today's uncapped read.
+
+### Person page reads (AIR-997)
+
+`src/person-page-route.js` serves `GET`/`HEAD /api/catalog/person/<segment>` and `/filmography` in the frozen shapes below; status from the verdict, `Cache-Control: no-store`, a `HEAD` has no body. `<segment>` is a canonical Person id or a role id; a source key such as `tmdb_person:…` is `invalid`. Only `canonical` person authority is served. The Person search index is not read, so an unnamed Person opens too. Rows read and plans: [evidence](../../evidence/film-person/air-997-person-page-reads-2026-12-22.md).
+
+- **Filmography query:** `role=actor|director`, `status=watched|unmarked`, `watchlist=1`, `programme=1`, `order=new|old` (default `new`), `limit` 1 to 50 (default 25), `cursor`. An empty value means absent; any other value is 400 `invalid_<parameter>`. The cursor is bound to the survivor, its membership and the whole query except `limit`, not to the id in the URL: the `next` of a `redirected` answer continues at the survivor's URL with the same filters and order, without a gap or a stale error.
+- **A mark that cannot be read** is `unavailable` or `null` on a normal 200. **A filter whose authority cannot be read** refuses the request with 503: an empty list would be a false statement.
+- **`programme=1` answers 503 `programme_unavailable` at production size.** It needs the whole pinned window, which does not fit the statement budget of `readAvailabilityWindow` (same evidence). Without the filter the «Архив»/«Скоро» marks are read for the Films of the page and are complete.
+- **Counters** cover all roles. `watched` is `null` when Personal Stage A is not open; both are `null` when a credit names a retired Film. The filmography of such a Person is 503 `person_filmography_noncanonical`.
+- **`watched.coverage`** covers all personal facts of the Film, the rating included. `rating.state` `none` means "no rating" only with coverage `complete`; with `partial` or `conflict` the rating is unknown. The same holds for `unmarked`.
+- **`watchlist`** is membership in `watchlist_film`; a handoff that is not settled yet is not reported.
+- **`prediction`** comes from the scoped view reader and its currency rule. At the `legacy` prediction route every mark is `unavailable`; the legacy index is never substituted.
+- **Cost:** 11 sequential D1 round trips for the detail and 18 for a filmography page without predictions ([evidence](../../evidence/film-person/air-997-person-page-reads-2026-12-22.md)); independent reads run together, never beside a fence.
+- **Other reasons** (503): `person_authority_legacy`, `person_authority_moved`, `person_moved`, `film_facts_moved`, `person_cursor_stale`, `film_person_held` and the other Film/Person authority codes. 404 is `person_has_no_record`; 400 also covers `invalid_person_segment` and `person_cursor_invalid`.
+
+`src/person-film-facts.js` owns the watched, Watchlist and programme facts for these reads and for the coming catalog list; its header describes the interface.
 
 ### Frozen response shapes
 
@@ -487,7 +503,7 @@ The Film detail `sections.credits` shape is delivered and specified under [Film 
 
 ### Person screens shell
 
-`GET`/`HEAD /people` and `/person/<segment>` serve the programme document (200; `src/person-document-route.js` owns the Person document status and redirect). No navigation entry and no existing name link points at them. `public/person-card.js` is the shared card and portrait renderer: a fixed 2:3 box with «Нет фото» for a missing, loading, broken or unusable portrait; a link carries `data-person-link`. `public/person-catalog.js` and `public/person-page.js` expose `show(root, context)` and `hide()`, called by the route hook of `public/app.js`; the context is described in `person-catalog.js`. A page without a module keeps the static unavailable text. A Person id that cannot be percent-encoded (a lone surrogate) has no address: its card is not a link.
+`GET`/`HEAD /people` and `/person/<segment>` serve the programme document (`/people` is 200; `src/person-document-route.js` owns the Person document status and redirect: 302 to `/person/<survivor>` with the query kept for a retired id, 404 with the same shell for a proven absence, 200 for everything else, a failed read, a non-canonical authority and a malformed segment included; 8 `SELECT` statements in 5 sequential D1 round trips when found, 9 in 6 for a redirect or an absence). No navigation entry and no existing name link points at them. `public/person-card.js` is the shared card and portrait renderer: a fixed 2:3 box with «Нет фото» for a missing, loading, broken or unusable portrait; a link carries `data-person-link`. `public/person-catalog.js` and `public/person-page.js` expose `show(root, context)` and `hide()`, called by the route hook of `public/app.js`; the context is described in `person-catalog.js`. A page without a module keeps the static unavailable text. A Person id that cannot be percent-encoded (a lone surrogate) has no address: its card is not a link.
 
 ### Person list screen
 
@@ -510,7 +526,7 @@ Nothing but a click retries a failure. Back and Forward restore the loaded pages
 
 ### Person page
 
-`public/person-page.js` ([AIR-999](https://trello.com/c/mrVBCvQD)) reads `GET /api/catalog/person/<id>` and `GET /api/catalog/person/<id>/filmography` in parallel; `<id>` is `encodeURIComponent` of the decoded id. Until those routes exist it shows «Персона временно недоступна».
+`public/person-page.js` ([AIR-999](https://trello.com/c/mrVBCvQD)) reads `GET /api/catalog/person/<id>` and `GET /api/catalog/person/<id>/filmography` in parallel; `<id>` is `encodeURIComponent` of the decoded id. Both are served by the [Person page reads](#person-page-reads-air-997).
 
 | Subject | Behaviour |
 | --- | --- |
