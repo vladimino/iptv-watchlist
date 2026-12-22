@@ -1,5 +1,9 @@
 import fs from 'node:fs';
 
+// The names a scope hands over: every `export function|async function|const|class`. AIR-816: a class was left out, so `UpstreamCooldownSkip` was undefined in the Worker and `error instanceof undefined` threw a TypeError.
+// Not seen here: a destructured `export const {a}=…` and a renamed `export {a as b}`; tests/worker-bundle-scope-names.mjs fails when a scope is asked for a name it does not hand over.
+const exportedNames=source=>[...source.matchAll(/^export\s+(?:(?:async\s+)?function|const|class)\s+([A-Za-z0-9_]+)/gm)].map(match=>match[1]);
+
 // AIR-275 phase 2 (ADR 0056): a file shared with the offline tools runs in its own scope, so its helpers cannot collide with
 // Worker names. An ES module gives its exports; a plain script names what it hands over. Neither may import anything.
 // A module that imports one already-scoped binding. The replacement runs in the Worker scope, where that binding exists.
@@ -7,14 +11,14 @@ export function scopedReplacing(file,name,replacement){
  let first=true;
  let source=fs.readFileSync(file,'utf8').replace(/^\s*import\s+\{[^}]+\}\s+from\s+['"][^'"]+['"];?\r?\n/gm,()=>{const out=first?replacement:'';first=false;return out;});
  if(/^\s*import\s/m.test(source)||/^export\s*\{/m.test(source))throw new Error(file+' cannot be bundled: it imports or re-exports');
- const exported=[...source.matchAll(/^export\s+(?:async\s+)?(?:function|const)\s+([A-Za-z0-9_]+)/gm)].map(match=>match[1]);
+ const exported=exportedNames(source);
  if(!exported.length)throw new Error(file+' hands over nothing');
  return 'const '+name+'=(()=>{\n'+source.replace(/^export\s+/gm,'')+'\nreturn {'+exported.join(',')+'};\n})();';
 }
 export function scoped(file,name,names){
  const source=fs.readFileSync(file,'utf8');
  if(/^\s*import\s/m.test(source)||/^export\s*\{/m.test(source))throw new Error(file+' cannot be bundled: it imports or re-exports');
- const exported=names||[...source.matchAll(/^export\s+(?:async\s+)?(?:function|const)\s+([A-Za-z0-9_]+)/gm)].map(match=>match[1]);
+ const exported=names||exportedNames(source);
  if(!exported.length)throw new Error(file+' hands over nothing');
  return 'const '+name+'=(()=>{\n'+source.replace(/^export\s+/gm,'')+'\nreturn {'+exported.join(',')+'};\n})();';
 }
@@ -32,9 +36,9 @@ export function scopePersonIdentity(files=['src/domain/canonical-person.js','src
 }
 
 // AIR-374 P3c: a canonical producer module that imports several already-scoped bindings. EVERY single-line import is removed and `preamble` (destructuring of the scopes already in the Worker) takes its place, so the module sees the same
-// names it has offline. `export {a,b};` re-export lines are dropped and `a`/`b` are handed over too (they must be bindings of the scope or of the preamble). The scope exports every `export function|const|async function`.
+// names it has offline. `export {a,b};` re-export lines are dropped and `a`/`b` are handed over too (they must be bindings of the scope or of the preamble). The scope exports every `export function|const|async function|class`.
 // AIR-648: `options.transform(source)` rewrites the source BEFORE the import checks (a module with a Node-only loader supplies the Worker binding instead; any import left after it still fails the build), and
-// `options.extra` names exports the three declaration kinds above cannot see (an `export class`). Both default to nothing, so every other caller is unchanged.
+// `options.extra` names exports the declaration kinds above cannot see. Both default to nothing, so every other caller is unchanged.
 export function scopedImports(file,name,preamble,options={}){
  const original=options.transform?options.transform(fs.readFileSync(file,'utf8')):fs.readFileSync(file,'utf8');
  // AIR-532: every name the module IMPORTS and then USES must be supplied by `preamble`, otherwise the Worker scope has no such binding and the call is a ReferenceError at runtime
@@ -48,7 +52,7 @@ export function scopedImports(file,name,preamble,options={}){
  if(/^\s*import\s/m.test(source))throw new Error(file+' cannot be bundled: an import is not a single-line named import');
  const reexported=[];
  source=source.replace(/^export\s*\{([^}]+)\};?\r?\n/gm,(_,names)=>{reexported.push(...names.split(',').map(item=>item.trim()).filter(Boolean));return '';});
- const exported=[...new Set([...[...source.matchAll(/^export\s+(?:async\s+)?(?:function|const)\s+([A-Za-z0-9_]+)/gm)].map(match=>match[1]),...reexported,...(options.extra||[])])];
+ const exported=[...new Set([...exportedNames(source),...reexported,...(options.extra||[])])];
  if(!exported.length)throw new Error(file+' hands over nothing');
  return 'const '+name+'=(()=>{\n'+preamble+'\n'+source.replace(/^export\s+/gm,'')+'\nreturn {'+exported.join(',')+'};\n})();';
 }

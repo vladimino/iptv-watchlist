@@ -400,8 +400,9 @@ export function createFilmHistorySources(env,{predictionRead=null}={}){
    predictionCache=null;ratingsMeta=null;stageBCache=null;
    // The old prediction authority is read only when a legacy prediction or profile item needs it: a film_id request never depends on it.
    if(env?.DB&&list.some(item=>item.source==='predictions'||item.source==='profile'))await predictionAuthority(budget,true);
-   // On the relational route an ordinary Personal read failure is that item's typed unreadable token, never a failure of the Predictions readback; a budget refusal always propagates.
-   const contained=list.some(item=>item.source==='filmPredictions');
+   // In a list that also reads Predictions back (either route) an ordinary Personal read failure is that item's typed unreadable token, never a failure of the Predictions readback; a budget refusal always propagates.
+   const personal=item=>item.source==='legacyLog'||item.source==='diaryHistory'||item.source==='diaryState';
+   const contained=list.some(item=>item.source==='filmPredictions'||item.source==='predictions');
    const tokens=[];let bytes=0,scanned=0;
    for(const item of list){
     const remain={maxBytes:Math.max(0,limits.maxBytes-bytes),maxScanned:Math.max(0,limits.maxScanned-scanned)};
@@ -455,7 +456,7 @@ export function createFilmHistorySources(env,{predictionRead=null}={}){
      if(item.source==='predictionVersion')return sameObject('predictionVersion',item.key,item);
      return unreadable('unreadable:recheck:source');
     };
-    const again=await (contained&&item.source!=='filmPredictions'&&item.source!=='predictionRoute'?readItem().catch(error=>{if(isBudget(error))throw error;return unreadable('unreadable:recheck:personal');}):readItem());
+    const again=await (contained&&personal(item)?readItem().catch(error=>{if(isBudget(error))throw error;return unreadable('unreadable:recheck:personal');}):readItem());
     bytes+=again.bytes||0;scanned+=again.scanned||0;
     tokens.push({source:item.source,key:item.key,status:again.status,token:again.token});
     if(bytes>limits.maxBytes||scanned>limits.maxScanned)return {tokens,bytes,scanned};

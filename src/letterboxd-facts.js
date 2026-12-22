@@ -64,11 +64,15 @@ const LetterboxdFacts=(()=>{
  const stripReplaced=value=>{if(!value)return null;const {replaced,...rest}=value;return rest;};
  const greater=(a,b)=>!a?b:!b?a:compareObservations(a,b)>=0?a:b;
 
+ // The id is a hash of the record key and exactly these fields. One film was observed under different keys (its record key before the Stage A flip, its own ids after it), so the same
+ // observation of one film can carry two ids.
+ const sameObservation=(a,b)=>a.observedAt===b.observedAt&&a.source===b.source&&(a.sourceRef??null)===(b.sourceRef??null)&&JSON.stringify(a.value)===JSON.stringify(b.value);
+
  // Applies one observation to a record. `floor` is the scan summary's observation of the same fact (ADR-0024): the incoming
  // observation must beat the greater of the stored value and the floor. Returns the outcome; the record is changed in place.
  function applyObservation(record,fact,incoming,{floor=null}={}){
   const stored=record[fact]||null,effective=greater(stored,floor);
-  if(effective&&effective.observationId===incoming.observationId)return {outcome:'unchanged',tie:false};
+  if(effective&&(effective.observationId===incoming.observationId||sameObservation(effective,incoming)))return {outcome:'unchanged',tie:false};
   const tie=!!effective&&effective.observedAt===incoming.observedAt&&JSON.stringify(effective.value)!==JSON.stringify(incoming.value);
   if(effective&&compareObservations(incoming,effective)<0)return {outcome:'older',tie};
   if(stored&&JSON.stringify(stored.value)===JSON.stringify(incoming.value)&&compareObservations(incoming,stored)<=0)return {outcome:'unchanged',tie};
@@ -199,14 +203,13 @@ function recordRatingChange(record,incoming,effective){
   if(marker.authority==='unavailable')throw new FactsError('stage_a_unavailable',marker.reason||'stage_not_open');
   return marker.authority==='d1';
  }
- // The one door to the alias index for writers. Before the flip it is the compare-and-swap. After it the same mutator runs over a copy of the frozen index, so the key choice (and so the
- // observation ids of already imported aliases) and the conflict refusals stay, but nothing is stored. The caller's `extra` assertions still commit, as one batch of their own.
+ // The one door to the alias index for writers. Before the flip it is the compare-and-swap. After it the frozen index is not read (AIR-996): the mutator runs over an empty one, so it only
+ // names the deterministic key, and nothing is stored. The caller's `extra` assertions still commit, as one batch of their own.
  async function withLinks(env,apply,{extra=[]}={}){
   const marker=await stageAAuthority(env);
   if(marker.authority==='unavailable')throw new FactsError('stage_a_unavailable',marker.reason||'stage_not_open');
   if(marker.authority!=='d1')return casJSON(env,FACTS_KEYS.links,{},apply,{extra});
-  const {value}=await readJSON(env,FACTS_KEYS.links);
-  apply(clone(value||{}));
+  apply({});
   if(!extra.length)return;
   const db=factsDb(env);
   try{await db.batch([PersonalFacts.stageAOpenStatement(marker.generation),...extra].map(([sql,params])=>db.prepare(sql).bind(...(params||[]))));}
@@ -414,6 +417,8 @@ function recordRatingChange(record,incoming,effective){
    const winner=Number.isFinite(floor)&&floor>rating?floor:rating;
    return Number.isFinite(winner)&&winner>=.5&&winner<=5&&winner*2%1===0?winner:null;
   }
+  // `cache` keeps the two documents for the other ids of one caller. They are read only here, so nothing reads them after the flip.
+  if(cache&&!cache.loaded){cache.links=(await readJSON(env,FACTS_KEYS.links)).value;cache.filmsList=(await readJSON(env,FACTS_KEYS.filmsList)).value;cache.loaded=true;}
   const links=cache?cache.links:(await readJSON(env,FACTS_KEYS.links)).value;
   let key=links?.['letterboxd:'+lid]||null;if(!key)return null;
   let record=null;
@@ -635,13 +640,15 @@ function recordRatingChange(record,incoming,effective){
  // observation is the floor, so a lookup older than the latest scan never overrides it.
  async function recordFilmFacts(env,lid,facts,{observedAt,source,sourceRef=null}){
   if(typeof PersonalStageA!=='undefined'&&(await PersonalStageA.stageAMarker(env)).authority==='d1'){
-   const [{value:filmsList},{value:watchlist}]=await Promise.all([readJSON(env,FACTS_KEYS.filmsList),readJSON(env,FACTS_KEYS.watchlist)]);
-   const floors={...await summaryObservations('films-list',filmsList,lid,lid),...await summaryObservations('watchlist',watchlist,lid,lid)};
+   // The scan documents are frozen since the flip and are not read; a floor is what `personal_floor` holds (AIR-996).
    const observations=[];
    for(const [fact,value] of Object.entries(facts))observations.push({fact,observation:await observation({factKey:lid,fact,value,observedAt,source,sourceRef})});
-   const result=await recordObservations(env,lid,{letterboxd:lid},observations,{floors});
+   const result=await recordObservations(env,lid,{letterboxd:lid},observations);
    const accepted=result.outcomes.length>0&&result.outcomes.every(item=>item.outcome==='new'||item.outcome==='replaces'||item.outcome==='unchanged');
-   return {...result,conflict:false,accepted};
+   // The relational result names no value. Callers compare `record.rating`, so it is the Film's current fact: the written value, or the newer one that won.
+   const current='rating' in facts&&result.filmId?await factsDb(env).prepare("SELECT value FROM personal_fact WHERE film_id=? AND kind='rating'").bind(result.filmId).first():null;
+   const record=current?{...result.record,rating:{value:current.value==null?null:Number(current.value)}}:result.record;
+   return {...result,record,conflict:false,accepted};
   }
   const factKey=await linkOrNote(env,{letterboxd:lid});
   if(!factKey)return {factKey:null,record:null,outcomes:[],conflict:true,accepted:false};
@@ -689,12 +696,13 @@ function recordRatingChange(record,incoming,effective){
   const summary={films:items.length,written:0,unchanged:0,older:0,skipped:0,conflicts:0,unresolved:[],ratings:{},changes:[],attributed:[]};
   if(!items.length)return summary;
   const relational=await stageAIsOpen(env);
-  const [view,{value:filmsList},{value:watchlist}]=await Promise.all([diaryView(env,items.map(item=>item.lid)),readJSON(env,FACTS_KEYS.filmsList),readJSON(env,FACTS_KEYS.watchlist)]);
+  // The scan documents are read before the flip only; after it a floor is what `personal_floor` holds.
+  const [view,{value:filmsList},{value:watchlist}]=await Promise.all([diaryView(env,items.map(item=>item.lid)),...(relational?[{},{}]:[readJSON(env,FACTS_KEYS.filmsList),readJSON(env,FACTS_KEYS.watchlist)])]);
   const due=items.filter(item=>!(view[item.lid]?.watched===true&&(item.rating==null||view[item.lid]?.actualRating===item.rating)));
   summary.skipped=items.length-due.length;
   const keys=new Map(),conflicted=[];
-  // After the flip a frozen alias only keeps the observation ids it had; which Film it is, the claims say.
-  if(relational){const {value:index}=await readJSON(env,FACTS_KEYS.links);for(const item of due)keys.set(item.lid,index?.['letterboxd:'+item.lid]||factKeyFor({letterboxd:item.lid}));}
+  // After the flip the claims say which Film it is, and the key only enters the observation id.
+  if(relational)for(const item of due)keys.set(item.lid,factKeyFor({letterboxd:item.lid}));
   else if(due.length)await withLinks(env,index=>{
    keys.clear();conflicted.length=0;let changed=false;
    for(const item of due){
@@ -993,10 +1001,14 @@ function recordRatingChange(record,incoming,effective){
  async function updateDiaryIdentity(env,{set={},clear=[],backlogAdd={},backlogRemove=[],backlogOnRefuse={},expect=null,expectBacklog=null,checkedAt=null,extra=[]}={}){
   if(!Object.keys(set).length&&!clear.length&&!Object.keys(backlogAdd).length&&!backlogRemove.length&&!checkedAt)return {changed:false,refused:[],conflicts:[],full:[]};
   let refused=[],conflicts=[],full=[];
+  // After the Stage C flip an entry is a row: a read returns its stored columns in their own order, not the text the caller wrote. Both sides are then compared in the stored form.
+  const rows=typeof PersonalStageC!=='undefined'&&(await PersonalStageC.stageCMarker(env)).authority==='d1';
+  const storedText=(text,form)=>{if(!rows||typeof text!=='string')return text??null;try{return JSON.stringify(form(JSON.parse(text)));}catch{return text;}};
   const out=await casJSON(env,DIARY_IDENTITY_KEY,{schemaVersion:1,films:{},backlog:{}},current=>{
    const before=current.films||{},backlogBefore=current.backlog||{},films={...before},backlog={...backlogBefore};let changed=false;refused=[];conflicts=[];full=[];
    const text=(map,lid)=>Object.hasOwn(map,lid)?JSON.stringify(map[lid]):null;
-   const moved=lid=>(expect&&Object.hasOwn(expect,lid)&&text(before,lid)!==expect[lid])||(expectBacklog&&Object.hasOwn(expectBacklog,lid)&&text(backlogBefore,lid)!==expectBacklog[lid]);
+   const differs=(map,lid,expected,form)=>{const held=text(map,lid);return held!==expected&&storedText(held,form)!==storedText(expected,form);};
+   const moved=lid=>(expect&&Object.hasOwn(expect,lid)&&differs(before,lid,expect[lid],raw=>PersonalStageC.storedDiaryEntry(raw)))||(expectBacklog&&Object.hasOwn(expectBacklog,lid)&&differs(backlogBefore,lid,expectBacklog[lid],raw=>PersonalStageC.storedDiaryBacklog(raw)));
    let lastCheckAt=typeof current.lastCheckAt==='string'?current.lastCheckAt:null;
    if(checkedAt&&ISO.test(checkedAt)&&(!lastCheckAt||checkedAt>lastCheckAt)){lastCheckAt=checkedAt;changed=true;}
    const skip=new Set();
@@ -1122,7 +1134,7 @@ function recordRatingChange(record,incoming,effective){
   const counts={},films=[],records=[];let conflicts=0;
   for(const item of items){
    const links={letterboxd:item.lid,tmdb:item.tmdb};
-   // Once Stage A is open the observation key is the link index as it already is, including its absence. The archive route does not write that index.
+   // Once Stage A is open the Film comes from its claims (AIR-996); the frozen link index is neither read nor written.
    const stageOpen=typeof PersonalStageA!=='undefined'&&(await PersonalStageA.stageAMarker(env)).authority==='d1';
    let writeItem=item;
    if(stageOpen){
@@ -1131,9 +1143,10 @@ function recordRatingChange(record,incoming,effective){
     if(!Object.keys(facts).length)continue;
     writeItem={...item,facts,effectiveOn};
    }
-   const factKey=stageOpen?plannedKey((await readJSON(env,FACTS_KEYS.links)).value||{},links):await linkOrNote(env,links);
+   const target=stageOpen?await PersonalStageA.archiveTarget(env,links):null;
+   const factKey=stageOpen?(target.state==='owned'?factKeyFor(links):null):await linkOrNote(env,links);
    if(!factKey){conflicts++;films.push({lid:item.lid,factKey:null,conflict:true});continue;}
-   const observations=await exportObservations(factKey,writeItem,origin),floors=await floorsFor(env,item.lid,factKey),result=await recordObservations(env,factKey,links,observations,{floors,archive:true});
+   const observations=await exportObservations(stageOpen?target.filmId:factKey,writeItem,origin),floors=stageOpen?{}:await floorsFor(env,item.lid,factKey),result=await recordObservations(env,factKey,target?.links||links,observations,{floors,archive:true});
    tally(counts,result.outcomes);if(!result.relational)records.push(result.record);
    films.push({lid:item.lid,factKey:result.factKey,filmId:result.filmId||null,relational:result.relational===true,observations:observations.map(({fact,observation:o})=>({fact,observationId:o.observationId,observation:o})),outcomes:result.outcomes});
   }
@@ -1166,25 +1179,7 @@ function recordRatingChange(record,incoming,effective){
  }
 
  // After Stage C is open the chunk intent, per-item application and receipt are I5b rows. The live document CAS is not used.
- async function filmIdOf(env,links){
-  const db=env&&typeof env.prepare==='function'?env:env?.DB;
-  if(!db||typeof db.prepare!=='function')throw new FactsError('admission_unavailable','Stage C has no database binding');
-  const claim=async(scheme,value)=>{
-   if(value==null||value==='')return [];
-   return (await db.prepare('SELECT film_id AS filmId,trusted,conflicting FROM film_external_id WHERE scheme=? AND value=?').bind(scheme,String(value)).all()).results||[];
-  };
-  const owner=rows=>{
-   const own=rows.filter(row=>Number(row.trusted)===1&&Number(row.conflicting)===0);
-   if(rows.some(row=>!(Number(row.trusted)===1&&Number(row.conflicting)===0&&row.filmId===own[0]?.filmId)))return {conflict:true};
-   if(own.length!==1)return {conflict:rows.length>0};
-   return {filmId:own[0].filmId};
-  };
-  const lid=owner(links?.letterboxd?await claim('letterboxd',links.letterboxd):[]);
-  const movie=owner(links?.tmdb!=null?await claim('tmdb',links.tmdb):[]);
-  if(lid.conflict||movie.conflict)return null;
-  if(lid.filmId&&movie.filmId&&lid.filmId!==movie.filmId)return null;
-  return lid.filmId||movie.filmId||null;
- }
+
  async function commitBaselineChunkRows(env,{origin,chunk,items,hash,sha}){
   if(typeof PersonalControl==='undefined'||typeof PersonalControl.openImportChunk!=='function')throw new FactsError('admission_unavailable','Stage C writers are not loaded');
   if(typeof PersonalStageA==='undefined'||(await PersonalStageA.stageAMarker(env)).authority!=='d1')throw new FactsError('admission_unavailable','Stage A is not the open fact authority');
@@ -1222,17 +1217,15 @@ function recordRatingChange(record,incoming,effective){
     if(recorded.outcome!=='recorded'&&recorded.outcome!=='already_applied')throw new FactsError('admission_not_settled','The watchlist-only item was not recorded');
     continue;
    }
-   const factKey=plannedKey((await readJSON(env,FACTS_KEYS.links)).value||{},links);
-   const filmId=factKey?await filmIdOf(env,links):null;
-   if(!factKey||!filmId){
+   const target=await PersonalStageA.archiveTarget(env,links),factKey=factKeyFor(links),filmId=target.filmId||null;
+   if(!filmId){
     const recorded=await PersonalControl.recordChunkItemApplication(env,{archiveSha:sha,chunk,lid:item.lid,state:'conflict',outcome:'alias_conflict',facts:[]});
     if(recorded.outcome!=='recorded'&&recorded.outcome!=='already_conflict')throw new FactsError('admission_not_settled','The conflict item was not recorded');
     conflicts++;films.push({lid:item.lid,factKey:null,conflict:true});continue;
    }
    const observations=[];
    for(const fact of ['rating','watched'])if(fact in facts)observations.push({fact,observation:await observation({factKey:filmId,fact,value:facts[fact],observedAt:origin.generatedAt,source:'letterboxd_export',sourceRef:origin.archiveSha256,effectiveOn:effectiveOn[fact]??null})});
-   const floors=await floorsFor(env,item.lid,factKey);
-   const result=await recordObservations(env,factKey,links,observations,{floors,archive:true});
+   const result=await recordObservations(env,factKey,target.links,observations,{archive:true});
    tally(counts,result.outcomes);if(!result.relational)records.push(result.record);
    const appliedFacts=result.outcomes.filter(entry=>entry.fact==='rating'||entry.fact==='watched').map(entry=>({kind:entry.fact,observationId:observations.find(item=>item.fact===entry.fact).observation.observationId,outcome:entry.outcome}));
    const recorded=await PersonalControl.recordChunkItemApplication(env,{archiveSha:sha,chunk,lid:item.lid,state:'applied',filmId:result.filmId||filmId,facts:appliedFacts});

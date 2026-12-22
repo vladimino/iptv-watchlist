@@ -3,9 +3,9 @@
 // selection context, a canonical recovery provider), over the seeded canonical Film world plus a relational prediction committed by the real P2 writer.
 //  1. A healthy relational Film reaches P6 through the registered route (the Worker wires the P5 verdict itself; nothing is injected into the handler), with no legacy prediction statement.
 //  2. One pin for the whole operation: a switch to `legacy` after the opening pin leaves the predictions section `route_moved` and reads no legacy prediction table; a re-token at the closing pin
-//     drops the evidence; the request stays within the shared 40-statement budget.
+//     drops the evidence; the request stays within the shared statement budget (REQUEST_STATEMENT_BUDGET, 80 since AIR-651; the bound asserted here is the tighter 40).
 //     An unreadable opening pin refuses Predictions with no authority read. Every seam provider reads the caller's budgeted binding (a DB-reading context is counted; one that exhausts
-//     the reservation yields no evidence and the request stays within 40 statements).
+//     the reservation yields no evidence and the request stays within 40 statements, half of the ceiling).
 //  3. The `film_id` evidence spends a reservation of the shared budget taken before its first read: without room it reads nothing, and what it does not spend is given back.
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
@@ -85,7 +85,7 @@ for(const later of ['legacy','film_id']){
  assert.deepEqual(transient.relational,[],later+': no relational prediction statement under an unreadable opening pin');
 }
 // The seam's shared budget contract: a provider that reads D1 reads the caller's budgeted binding. A context that reads a few statements is counted in the request; one that would exceed the
-// evidence reservation is refused there, so the request never exceeds the 40-statement limit.
+// evidence reservation is refused there, so the request stays within 40 statements, half of REQUEST_STATEMENT_BUDGET.
 {
  const reading=n=>async env=>{for(let i=0;i<n;i++)await env.DB.prepare('SELECT COUNT(*) AS n FROM film').first();return seam().context();};
  const light=await get({...seam(),context:reading(1)});

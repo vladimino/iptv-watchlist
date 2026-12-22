@@ -3,7 +3,7 @@
 // A recorded flip that is not open fails closed and does not fall back to documents. Stages B and C are untouched.
 import {database} from './film-person-authority.js';
 import {writeObservation,publishFloor,rowObservation} from './personal-facts.js';
-import {guardsFromEnv,stageCReservationGuard} from './personal-guards.js';
+import {guardsFromEnv,stageCReservationGuard,ALIAS_OWNER_GUARD_SQL} from './personal-guards.js';
 
 const STAGE_SQL="SELECT state,generation,flip_generation AS flip FROM personal_stage WHERE stage='A'";
 const CLAIM_SQL="SELECT film_id AS filmId,trusted,conflicting FROM film_external_id WHERE scheme=? AND value=?";
@@ -44,6 +44,21 @@ async function filmOf(db,links){
  return lid.filmId||movie.filmId||null;
 }
 
+// The one Film that owns every given claim, or a typed state. Read only.
+export async function claimedFilm(env,links){
+ const db=database(env);
+ try{const filmId=await filmOf(db,links||{});return filmId?{state:'owned',filmId}:{state:'unresolved'};}
+ catch(error){if(error?.code==='stage_a_identity_conflict')return {state:'conflict'};throw error;}
+}
+// The Film of one archive item {letterboxd, tmdb}, by claims. An item whose Letterboxd id no Film owns yet is written through its TMDB claim alone; a Film that already holds another Letterboxd id is a conflict.
+export async function archiveTarget(env,links){
+ const owner=await claimedFilm(env,links);
+ if(owner.state!=='owned'||links?.letterboxd==null)return {...owner,links};
+ const held=(await database(env).prepare("SELECT value FROM film_external_id WHERE film_id=? AND scheme='letterboxd'").bind(owner.filmId).all()).results||[];
+ if(held.some(row=>String(row.value)===String(links.letterboxd)))return {...owner,links};
+ return held.length?{state:'conflict'}:{...owner,links:{tmdb:links.tmdb}};
+}
+
 export async function writeObservations(env,{factKey,links,observations,floors,extra,identity=null,lidOnly=false,attach=null,rewrite=false,archive=false}={}){
  const marker=await stageAMarker(env);
  if(marker.authority==='legacy')return {handled:false};
@@ -61,7 +76,7 @@ export async function writeObservations(env,{factKey,links,observations,floors,e
  const filmId=await filmOf(db,links||{});
  if(!filmId)throw refuse('stage_a_film_unresolved');
  const sourceKey=links?.letterboxd?'letterboxd:'+links.letterboxd:'tmdb:'+links.tmdb;
- const ownerGuard=(scheme,value)=>['UPDATE personal_guard SET ok=CASE WHEN EXISTS (SELECT 1 FROM film_external_id WHERE film_id=? AND scheme=? AND value=? AND trusted=1 AND conflicting=0) THEN 1 ELSE 0 END WHERE id=1',[filmId,scheme,String(value)]];
+ const ownerGuard=(scheme,value)=>[ALIAS_OWNER_GUARD_SQL,[filmId,scheme,String(value)]];
  const ownerGuards=[...(links?.letterboxd?[ownerGuard('letterboxd',links.letterboxd)]:[]),...(links?.tmdb!=null?[ownerGuard('tmdb',links.tmdb)]:[])];
  const envGuards=guardsFromEnv(env.effectGuard?{...env,effectGuard:await stageCReservationGuard(database(env),env.effectGuard)}:env);
  const guards=[...envGuards,...ownerGuards,...(extra||[])];
@@ -153,6 +168,14 @@ export async function previewArchiveFacts(env,linksList){
   return {filmId:lid.filmId||movie.filmId};
  };
  const resolved=items.map(filmOfLinks);
+ // A Film reached by its TMDB claim alone must not hold another Letterboxd id: the same rule as `archiveTarget`.
+ const viaMovie=[...new Set(items.flatMap((links,index)=>links?.letterboxd&&resolved[index].filmId&&!(claimed.get('letterboxd\0'+String(links.letterboxd))||[]).length?[resolved[index].filmId]:[]))],taken=new Set();
+ for(const part of chunks(viaMovie)){
+  const read=await markerBatch(db,[db.prepare("SELECT DISTINCT film_id FROM film_external_id WHERE scheme='letterboxd' AND film_id IN ("+part.map(()=>'?').join(',')+')').bind(...part)]);
+  if(read.moved)return read.moved;
+  for(const row of read.out[1].results||[])taken.add(row.film_id);
+ }
+ items.forEach((links,index)=>{if(taken.has(resolved[index].filmId)&&!(claimed.get('letterboxd\0'+String(links?.letterboxd??''))||[]).length)resolved[index]={reason:'stage_a_identity_conflict'};});
  const filmIds=[...new Set(resolved.map(item=>item.filmId).filter(Boolean))];
  const facts=new Map(),floors=new Map();
  let generation=routed.generation;

@@ -28,7 +28,7 @@ D1 `ratings_document`, exactly these keys:
 - `letterboxd/ratings/executor.json`
 - `letterboxd/imports/documents-manifest.json`
 
-D1 `ratings_view`: all rows. The Film aggregate (Film page, diagnostics) still selects them, but takes Personal facts from the Stage A rows; only its internal comparison token changes, so one request in flight can fail once. If reading `personal_stage` fails, `stageAOpen` and `stageAFactsOpen` fall back to this view: after deletion Finds would then show consumed films as unseen for that request.
+D1 `ratings_view`: all rows. The Film aggregate and the prediction diagnostics do not select them once the Stage A flip is recorded. If reading `personal_stage` fails, `stageAOpen` and `stageAFactsOpen` fall back to this view: after deletion Finds would then show consumed films as unseen for that request.
 
 R2, exactly these keys:
 
@@ -65,10 +65,11 @@ Do not run these after the deletion, or first make them refuse. The GO must name
 
 | Data | Live reader | Effect of deleting today |
 | --- | --- | --- |
-| D1 `letterboxd/facts/scans/watchlist.json` | archive preview, `recordFilmFacts`, `applyDiaryEvidence`, chunk commit floors | the preview reports the watchlist source as `object_missing` |
-| D1 `letterboxd/facts/links.json` | `linkFilm`, `linkTmdbOnly`, `linksObservation`, Film aggregate, archive preview, chunk commit, catalog preload, lid-only admission fence, lid attach | an existing alias stops being a no-op and the write fails with `write_contention`; coverage degrades; the admission fence loses its evidence |
-| D1 `letterboxd/facts/films/*` | Film aggregate, `linksObservation` | coverage becomes `ratings_evidence_unavailable` |
+| D1 `letterboxd/facts/links.json` | `linksObservation`, lid-only admission fence, lid attach, catalog preload, film history route while the Film/Person marker is closed | the admission fence loses its evidence; the history route loses the record link |
+| D1 `letterboxd/facts/films/*` | `linksObservation`, film history route while the Film/Person marker is closed | a movie id known only from the fact record is missed, so an id that has one can pass as lid-only |
 | R2 `letterboxd/facts/films/*` | `GET /api/enrichment/quality` lists and reads the prefix | quality statistics become empty |
+
+D1 `letterboxd/facts/scans/watchlist.json` has no runtime reader after the flip. It stays outside slice 1, whose exact keys are already pinned, and joins the next slice.
 
 Retiring these readers needs code, review and deploy first. Film history reads the rating events and the current rating from the relational rows ([contract](../reference/api/film-history.md#rating-rows-after-the-stage-a-flip)). Before deleting `films/*`, prove again that every `ratingHistory` entry has its `personal_rating_history` row; do not delete to make a reader go quiet.
 

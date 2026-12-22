@@ -351,7 +351,7 @@ const verdict=async(file,id)=>{const r=await resolve(file,id);return [r.verdict,
   assert.ok(e.calls.queries<=limit,limit+': '+e.calls.queries+' statements');
   if(limit===REQUEST_STATEMENT_BUDGET){assert.equal(out.http,200);assert.equal(e.calls.queries,REQUEST_STATEMENT_BUDGET,'sections spend the rest, the fence its reservation');}
  }
- assert.equal(REQUEST_STATEMENT_BUDGET,40);
+ assert.equal(REQUEST_STATEMENT_BUDGET,80,'ADR 0216 decision 7 as amended by AIR-651: one counted ceiling of 80 statements per self-contained read request');
 }
 
 // The resolver writes nothing and touches neither R2 nor the network: the database file is byte-identical after every kind of read.
@@ -364,7 +364,7 @@ const verdict=async(file,id)=>{const r=await resolve(file,id);return [r.verdict,
  assert.equal(stats.written,0);assert.equal(sha(file),before);
  // No Worker source imports it except the modules that already call this typed identity read (the aggregate of AIR-647, the history and the stage-5 readiness composition of AIR-648, the dark Film search reader of AIR-809, the dark detail route of AIR-879, and the Ratings bridge of AIR-939). Scoped into the bundle by build.mjs.
  // film-prediction-availability-provider.js (AIR-854, dormant) takes only the redirect depth bound IDENTITY_MAX_REDIRECT_HOPS.
- for(const name of fs.readdirSync('src').filter(f=>f.endsWith('.js')&&f!=='film-aggregate-resolver.js'&&f!=='availability-binding.js'&&f!=='availability-reader.js'&&f!=='film-prediction-availability-provider.js'&&f!=='film-aggregate.js'&&f!=='prediction-view-reader.js'&&f!=='film-history-aggregate.js'&&f!=='film-readiness-composition.js'&&f!=='prediction-identity-reader.js'&&f!=='film-detail-route.js'&&f!=='film-search-reader.js'&&f!=='ratings-film-labels.js'))
+ for(const name of fs.readdirSync('src').filter(f=>f.endsWith('.js')&&f!=='film-aggregate-resolver.js'&&f!=='availability-binding.js'&&f!=='availability-reader.js'&&f!=='film-prediction-availability-provider.js'&&f!=='film-aggregate.js'&&f!=='prediction-view-reader.js'&&f!=='film-history-aggregate.js'&&f!=='film-readiness-composition.js'&&f!=='prediction-identity-reader.js'&&f!=='film-detail-route.js'&&f!=='film-page-sections.js'&&f!=='film-search-reader.js'&&f!=='ratings-film-labels.js'))
   assert.ok(!fs.readFileSync('src/'+name,'utf8').includes('film-aggregate-resolver'),name+' must not import the dormant resolver');
  assert.ok(!fs.readFileSync('src/film-aggregate-resolver.js','utf8').match(/\b(INSERT|UPDATE|DELETE|REPLACE)\s/),'only SELECTs');
 }

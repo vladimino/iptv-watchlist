@@ -26,7 +26,10 @@ export const IDENTITY_MAX_CLAIM_ROWS=64;
 export const IDENTITY_MAX_REDIRECT_HOPS=8;
 export const IDENTITY_MAX_FILMS=16;
 export const AUTHORIZED_ALIASES_PER_SCHEME=8;
-export const REQUEST_STATEMENT_BUDGET=40;
+// ADR 0216 decision 7 (amended by AIR-651): ONE counted ceiling for each self-contained read request, the aggregate or the history. It is an engineering parameter, not a product limit: 40 was never a proven
+// runtime limit, and a standalone history of a small multi-alias Film already costs about 40 with the catalog reader gate counted. 80 keeps a sequential read and its E1 recheck inside one request with headroom;
+// the reserved final identity fence, every after-read and every source recheck stay inside it, and an exhausted ceiling is `budget_exceeded`, never a shortened read.
+export const REQUEST_STATEMENT_BUDGET=80;
 // Rounds of the identity capture: request keys, owner, chain hops (at most IDENTITY_MAX_REDIRECT_HOPS), survivor claims, competing rows, closure.
 export const IDENTITY_MAX_ROUNDS=IDENTITY_MAX_REDIRECT_HOPS+5;
 // The final fence is one statement.
@@ -546,13 +549,25 @@ export function captureWriteGuard(capture){
 export async function fenceFilmIdentity(env,resolution,budget){
  if(!resolution?.fence)return {ok:false,reason:'canonical_read_unavailable'};
  if(!budget.redeem(IDENTITY_FENCE_STATEMENTS))return {ok:false,reason:'canonical_read_unavailable'};
+ const statement=identityFenceStatement(resolution);
+ let rows;
+ try{rows=await many(database(env),statement.sql,statement.params);}catch{return {ok:false,reason:'canonical_read_unavailable'};}
+ return statement.check(rows);
+}
+// AIR-649: the same fence as one statement for a caller that sends it inside its own D1 batch: {sql, params, check(rows)}. In a batch the fence and the rows it covers are one snapshot, so the caller
+// needs no separate closing read. `check` answers like fenceFilmIdentity; a resolution without a fence has no statement (null).
+export function identityFenceStatement(resolution){
+ if(!resolution?.fence)return null;
  const pairVeto=Array.isArray(resolution.fence.keys.ledger);
  const keys={films:new Set(resolution.fence.keys.films),pairs:new Set(resolution.fence.keys.pairs),movies:new Set(resolution.fence.keys.movies),ledger:new Set(pairVeto?resolution.fence.keys.ledger:[])};
- let snapshot;
- try{snapshot=await readSnapshot(database(env),keys,{ledger:pairVeto});}catch{return {ok:false,reason:'canonical_read_unavailable'};}
- const m=snapshot.marker;
- if(snapshot.overflow||m.rows!==1||m.mode!=='d1'||m.cutover!=='open'||m.generation!==resolution.fence.generation)return {ok:false,reason:'identity_moved'};
- return identityDigest(keys,snapshot)===resolution.fence.digest?{ok:true}:{ok:false,reason:'identity_moved'};
+ const [sql,params]=snapshotSpec(keys,pairVeto);
+ return {sql,params,check(rows){
+  let snapshot;
+  try{snapshot=parseSnapshot(rows,keys,pairVeto);}catch{return {ok:false,reason:'canonical_read_unavailable'};}
+  const m=snapshot.marker;
+  if(snapshot.overflow||m.rows!==1||m.mode!=='d1'||m.cutover!=='open'||m.generation!==resolution.fence.generation)return {ok:false,reason:'identity_moved'};
+  return identityDigest(keys,snapshot)===resolution.fence.digest?{ok:true}:{ok:false,reason:'identity_moved'};
+ }};
 }
 
 // The fence of several captured resolutions (`fences`: [{keys, digest, generation}]), their re-reads sent together (readSnapshots). Each fence is checked exactly as fenceFilmIdentity checks

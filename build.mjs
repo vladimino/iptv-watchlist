@@ -46,8 +46,8 @@ assets['/admin-letterboxd.js']={body:bundleAdmin([fs.readFileSync('src/admin/let
 // left in dist from an older layout is removed after the new files are in place.
 // AIR-903: Stage A routing is in the Worker and inert until stage A is open at its flip generation. The fs/vm loader in personal-facts.js is the documented bundle seam; the Worker binds the LetterboxdFacts global that the concatenation above already defined.
 function personalStageBundle(){
- const factsPreamble='const {database}=FilmPersonAuthority;const {PersonalGuardError,documentGuardsCondition,validateGuardStatements}=PersonalGuards;';
- const routePreamble='const {database}=FilmPersonAuthority;const {writeObservation,publishFloor,readFilm,rowObservation}=PersonalFacts;const {guardsFromEnv,stageCReservationGuard}=PersonalGuards;';
+ const factsPreamble='const {database}=FilmPersonAuthority;const {PersonalGuardError,documentGuardsCondition,validateGuardStatements,STAGE_OPEN_SQL,STAGE_OPEN_GUARD_SQL,LID_OWNER_GUARD_SQL}=PersonalGuards;';
+ const routePreamble='const {database}=FilmPersonAuthority;const {writeObservation,publishFloor,readFilm,rowObservation}=PersonalFacts;const {guardsFromEnv,stageCReservationGuard,ALIAS_OWNER_GUARD_SQL}=PersonalGuards;';
  const withoutLoader=source=>source.replace("import fs from 'node:fs';\nimport vm from 'node:vm';\n",'').replace(/const retained=vm\.runInNewContext\([\s\S]*?\{crypto:globalThis\.crypto,TextEncoder\}\);/,'const retained=LetterboxdFacts;');
  const aggregatePreamble='const {database}=FilmPersonAuthority;const {deriveFilm,markerState}=PersonalFacts;const {sha256Hex}=Sha256Sync;';
  const claimPreamble='const {database,failed,many,one,readAuthority}=FilmPersonAuthority;const {PersonalFactsError,STAGE_OPEN_SQL,markerState}=PersonalFacts;const {claimLedgerAcceptedPairStatement,readAcceptedPairDecision}=ClaimLedgerVeto;';
@@ -306,7 +306,7 @@ writeAtomic('dist/server/index.js',[
   'const {applyFilmLocalizationProjection,filmLocalizationProjectionOperation}=CanonicalMetadataSync;\n'+
   'const {readProjectionInputs}=FilmLocalizationProjection;\n'+
   'const reconcileDiscoveryMovie=(...args)=>DiscoveryUnifiedAdmission.reconcileDiscoveryMovie(...args);'),
- scopedImports('src/canonical-person-reader.js','CanonicalPersonReader','const {database,failed,many,one,readAuthority}=FilmPersonAuthority;\n'+
+ scopedImports('src/canonical-person-reader.js','CanonicalPersonReader','const {createGateReuse,database,failed,many,one,readAuthority,readServedMarker}=FilmPersonAuthority;\n'+
   'const {externalIdProjection,holderSql,nativeKeyOf,readPersonSchema,resolvePersonId,SCHEMES,validKey}=PersonKeys;\n'+
   'const {declaredLanguage}=LocalizationSources;\n'+
   'const {decodeCursor,encodeCursor,effectivePortrait,mergeFilmIds,membershipDigest,nameFactOf,originalName,pageLimit,PAGE_MAX_LIMIT,preferredName,projectAliases,ROLES,topNameFact}=CanonicalPersonReadModel;',{transform:source=>source.replace(/^export \{PAGE_MAX_LIMIT as FILMOGRAPHY_MAX_LIMIT\};\r?\n/m,'')}),
@@ -380,7 +380,7 @@ writeAtomic('dist/server/index.js',[
   'const {resolvePersonId,validKey}=PersonKeys;\n'+
   'const {declaredLanguage}=LocalizationSources;\n'+
   'const {groupOfFact,nameFactOf,originalName,preferredName,ROLES}=CanonicalPersonReadModel;\n'+
-  'const {PersonSearchIndex,readyVerdict,READY_SQL,NO_SUCH_SCHEMA}=PersonSearchIndexAccess;'),
+  'const {PersonSearchIndex,readyVerdict,NAMED_PERSONS_RELATION,READY_SQL,NO_SUCH_SCHEMA}=PersonSearchIndexAccess;',{extra:['PersonSearchError']}),
  scopedImports('src/person-detail-route.js','PersonDetailRoute','const {database,many,one}=FilmPersonAuthority;\n'+
   'const {FILMOGRAPHY_MAX_LIMIT,readCanonicalPerson,readPersonFilmography,readPersonGate}=CanonicalPersonReader;\n'+
   'const {displayTitles:canonicalDisplayTitles}=CanonicalReadModel;\n'+
@@ -445,9 +445,24 @@ writeAtomic('dist/server/index.js',[
  scoped('src/watchlist-d1.js','WatchlistD1'),
  personalConsumerBundle(),
  scopedImports('src/prediction-d1.js','PredictionD1','const {writerGuardStatement,commitHeadStatement,eventStatements}=PredictionMigrationControl;'),
- scopedImports('src/person-document-route.js','PersonDocumentRoute','const {database}=FilmPersonAuthority;\n'+
-  'const {readPersonGate,readCanonicalPerson}=CanonicalPersonReader;\n'+
-  'const {resolvePersonInput,translatePersonSearchInput,personFaultReason}=PersonSearchReader;'),
+ scopedImports('src/person-film-facts.js','PersonFilmFacts','const {database,many,one}=FilmPersonAuthority;\n'+
+  'const {readPersonalConsumerAuthority,readPersonalConsumerTerms}=PersonalConsumers;\n'+
+  'const {readAvailabilityByFilm,readAvailabilityWindow}=AvailabilityReader;'),
+ scopedImports('src/person-filmography-reader.js','PersonFilmographyReader','const {database,failed,readBatch}=FilmPersonAuthority;\n'+
+  'const {locatePerson}=CanonicalPersonReader;\n'+
+  'const {decodeCursor,encodeCursor,membershipDigest,pageLimit,ROLES}=CanonicalPersonReadModel;'),
+ scopedImports('src/person-page-route.js','PersonPageRoute','const {database,many,one}=FilmPersonAuthority;\n'+
+  'const {openPersonGate,readCanonicalPerson}=CanonicalPersonReader;\n'+
+  'const {PERSON_FILM_ID_SQL,readPersonFilmsByYear}=PersonFilmographyReader;\n'+
+  'const {displayTitles:canonicalDisplayTitles}=CanonicalReadModel;\n'+
+  'const {personFaultReason,resolvePersonInput}=PersonSearchReader;\n'+
+  'const {personDetailEntry}=PersonDetailRoute;\n'+
+  'const {filmInJsonSql,programmeState,readFactAuthorities,readPersonalMarks,readProgrammeMarks,readProgrammeSet,readWatchlistMarks,sameFactAuthorities,watchedFilmSql,watchlistFilmSql}=PersonFilmFacts;'),
+ scopedImports('src/person-document-route.js','PersonDocumentRoute','const {personPageIdentity}=PersonPageRoute;'),
+ scopedImports('src/person-catalog-reader.js','PersonCatalogReader','const {normalizeFilmSearchText}=FilmSearch;\n'+
+  'const {NAMED_PERSONS_SQL,PersonSearchError,encodePersonSearchCursor,hydratePersonCards,openPersonSearchCursor,parsePersonSearchRequest,personQueryDigest,personSearchCompleteSet,personSearchContext,personSearchGate,personSearchIndexVerdict,personSearchReads,searchPersons}=PersonSearchReader;\n'+
+  'const {JSON_FILM_IDS_SQL,WATCHED_FILM_IDS_SQL,WATCHLIST_FILM_IDS_SQL,filmInJsonSql,programmeState,readFactAuthorities,readProgrammeSet,sameFactAuthorities,watchedFilmSql,watchlistFilmSql}=PersonFilmFacts;\n'+
+  'const {UNREAD_PORTRAIT,personPortraits}=FilmCredits;'),
  scopedImports('src/film-history-sources.js','FilmHistorySources','const {sha256Hex}=Sha256Sync;\n'+
   'const {countedDatabase}=FilmAggregate;\n'+
   'const {readRatingsAuthority}=RatingsD1;\n'+
@@ -456,6 +471,16 @@ writeAtomic('dist/server/index.js',[
   'const {stageBMarker,readOwned:readStageBOwned}=PersonalStageB;\n'),
  scopedImports('src/prediction-aux-d1.js','PredictionAux','const {writerGuardStatement,commitHeadStatement,eventStatements}=PredictionMigrationControl;'),
  scopedPredictionReaders(),
+ scopedImports('src/film-page-sections.js','FilmPageSections','const {database,readBatch}=FilmPersonAuthority;\n'+
+  'const {identityFenceStatement}=FilmAggregateResolver;\n'+
+  'const {aliases}=FilmAggregate;\n'+
+  'const {filmMembershipStatement,filmMembershipSection}=WatchlistD1;\n'+
+  'const {filmShowsStatement,filmShowsOfRow}=PublishedEpg;\n'+
+  'const {personalFilmStatement,personalFilmSection}=PersonalAggregate;\n'+
+  'const {filmPredictionHeadStatement,filmPredictionRowsStatement,filmPredictionHead,filmPredictionItems}=PredictionD1;\n'+
+  'const {filmOverlayStatement,filmOverlayOf}=PredictionRecoveryIntent;\n'+
+  'const {filmViewStatements,viewFactsOfRows}=FilmPredictionRepository;\n'+
+  'const {viewEntryOf}=PredictionViewReader;'),
  scopedImports('src/prediction-event-visibility-d1.js','PredictionEventVisibilityD1','const {planEventInsert,readEvent,admissionDigest,eventOccurredAt,validateEvent,parentStatementBytes,D1_STATEMENT_BYTES,INLINE_MAX_DETAILS_BYTES,STATEMENT_BYTES}=EventRecordStore;\n'+
   'const {FENCE_VIOLATION}=EventAuthority;\n'+
   'const {admissionVerdict,assertStatements,runBatch,planSettleOutbox,readOutboxRow,runNotSupersededGuard,sha256}=PredictionAux;'),
@@ -583,6 +608,7 @@ writeAtomic('dist/server/index.js',[
   'const {anchorDigest,applicableSources,computeAnchors,nextClass,priorityClass,universalPriorityClass}=CatalogEnrichmentPlan;\n'+
   'const {usableCoreField,usableCoreReadiness}=FilmReadiness;\n'+
   'const {processFilm,CODE_VERSION}=CatalogEnrichmentProducer;\n'+
+  'const {filmFailure,logFilmFailure}=CatalogEnrichmentProducer;\n'+
   'const {addCounts:addProvenance,emptyCounts:emptyProvenanceCounts}=FilmMetadataProvenance;\n'+
   'const {scopeOn:personScopeOn,consumeSignals:consumePersonSignals,peekDue:peekPersonDue,settleNameReceipts:settlePersonReceipts,runUnit:runPersonUnit,unitKey:personUnitKey,aiPage:personAiPage,runAi:runPersonAi}=PersonEnrichmentLane;\n'+
   'const {rearmRechecks:rearmPersonRechecks,nextWake:nextPersonWake,hasRunnable:hasPersonRunnable,metrics:personMetrics}=PersonEnrichmentStore;\n'+

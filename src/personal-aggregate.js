@@ -1,7 +1,6 @@
-// AIR-842 (ADR 0246 node I6a, decisions 5 and 6.3/14). The DORMANT FilmAggregate `personal` exit: the section of the unified Film read
+// AIR-842 (ADR 0246 node I6a, decisions 5 and 6.3/14). The FilmAggregate `personal` section once the Stage A flip is recorded: the section of the unified Film read
 // (ADR 0216) built from the indexed relational Personal rows (`personal_fact` by `film_id`) instead of the `ratings_view` overlay and the
-// candidate-discovery walk. Nothing in the Worker imports this module and the live aggregate module is UNCHANGED — its live `personal` section
-// keeps reading `ratings_view` exactly as today — so serving this section is a later marker routing (I2's consumer routing / the Stage A flip),
+// candidate-discovery walk. `PersonalStageA.aggregatePersonal` (src/personal-stage-a-route.js) routes to it by the stage marker; there is
 // never a dual-read and never a fallback: a caller routes by the one authority the stage marker names, and this reader refuses (typed
 // `unavailable`) whenever Stage A is not open at its flip generation. The compat generation is not read here at all: that is the exit of
 // decision 6.3 ("the aggregate reads Personal rows in one D1 batch"). The token below is over the Personal rows and the stage marker themselves.
@@ -80,6 +79,17 @@ export function personalSectionFromRead(read,token){
   coverage:read.coverage.state==='complete'?{state:'complete',token}:{...read.coverage,token},
   diary:read.history.state==='complete'?{status:'complete'}:{status:'unavailable',reason:'history_migration_pending'},
  };
+}
+// AIR-649: the same capture for a caller that sends it inside its own D1 batch (the Film page), and the pure page section of its row. One snapshot, so there is no `after()` here.
+// `watched` and `rating` are typed, never bare: a missing fact is {state:'unknown'}, only the explicit "no rating" is {state:'absent'}. A closed stage exposes no fact.
+export const personalFilmStatement=filmId=>[PERSONAL_AGGREGATE_SQL,[filmId,filmId]];
+export function personalFilmSection(filmId,row){
+ const {read}=personalReadFromRow(filmId,row);
+ const field=fact=>fact.state==='known'?{state:'present',value:fact.value}:{state:fact.state==='none'?'absent':'unknown'};
+ const {state,reason}=read.coverage,coverage=reason?{state,reason}:{state};
+ const watched=field(read.watched),rating=field(read.rating);
+ if(state!=='complete')return {state,watched,rating,coverage,reason};
+ return watched.state==='unknown'&&rating.state==='unknown'?{state:'unknown',watched,rating,coverage,reason:'no_recorded_fact'}:{state:'present',watched,rating,coverage};
 }
 const unavailableSection=(reason,extra={})=>({status:'unavailable',reason,token:null,tokenStatus:'unavailable',coverage:{state:'unavailable',reason},diary:{status:'unavailable',reason:'history_migration_pending'},...extra});
 

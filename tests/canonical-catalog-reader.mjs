@@ -244,6 +244,38 @@ INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting,provenanc
  assert.equal((await reader.catalogFilmIdentityProofs(env,['film:both'])).get('film:both').state,'conflict','a trusted movie claim and a trusted TV claim on one Film are two identities');
 }
 
+// 2c. AIR-866: many members share round trips; each keeps the verdict and fields it gets alone, and one member's fault stays its own.
+if(ONLY!=='route'){
+ const T='2026-12-22T10:00:00.000Z';
+ const file=database('open');
+ const film=(n,lid)=>`INSERT INTO film (id,contract_version,canonical_identity,original_title,updated_at) VALUES ('film:tmdb:${n}',1,'tmdb:${n}','Movie ${n}','${T}');
+INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting,provenance_json) VALUES ('film:tmdb:${n}','tmdb','${n}',1,0,NULL),('film:tmdb:${n}','letterboxd','${lid}',1,0,NULL);
+INSERT INTO film_metadata (film_id,schema_version,year,genres_json,payload_json,updated_at) VALUES ('film:tmdb:${n}',1,${1900+n},'["Drama"]','{}','${T}');`;
+ const found=Array.from({length:30},(_,i)=>'m'+(i+1));
+ sqlite(file,found.map((lid,i)=>film(i+1,lid)).join('\n')+film(100,'twin')+film(101,'gone')+`
+INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting,provenance_json) VALUES ('film:tmdb:1','letterboxd','twin',0,1,NULL);
+INSERT INTO film_redirect (from_id,to_film_id,at) VALUES ('film:tmdb:101','film:tmdb:2','${T}');`);
+ const lids=[...found,'twin','gone','nobody','m1'];
+ const counter=()=>{const trips={n:0};const inner=d1Standin(file);
+  const wrap=statement=>({bind:(...v)=>wrap(statement.bind(...v)),all:()=>{trips.n++;return statement.all();},first:()=>{trips.n++;return statement.first();},run:()=>statement.run(),inner:statement});
+  return {trips,inner,DB:{prepare:sql=>wrap(inner.prepare(sql)),batch:list=>{trips.n++;return inner.batch(list.map(item=>item.inner));}}};};
+ const alone=new Map();let oneMember=0;
+ for(const lid of new Set(lids)){const c=counter();alone.set(lid,(await reader.catalogMemberProjectionsFromD1({DB:c.DB},[lid])).get(lid));if(lid==='m2')oneMember=c.trips.n;}
+ const all=counter(),together=await reader.catalogMemberProjectionsFromD1({DB:all.DB},lids);
+ assert.deepEqual([...together.keys()],[...new Set(lids)],'one verdict per member, in the requested order');
+ assert.deepEqual(together,alone,'the same verdict and fields as a member read alone');
+ assert.deepEqual([together.get('m2').state,together.get('twin').state,together.get('nobody').state],['found','conflict','absent']);
+ console.log(`AIR-866: ${new Set(lids).size} members, ${all.trips.n} round trips (one member ${oneMember})`);
+ assert.ok(all.trips.n<oneMember*4,`33 members take ${all.trips.n} round trips, one member ${oneMember}`);
+ // One member's statement fails: that member is unavailable, the others keep their answer.
+ const broken={DB:d1Standin(file,{rewrite:sql=>sql})};
+ const prepare=broken.DB.prepare.bind(broken.DB);
+ broken.DB.prepare=sql=>{const made=prepare(sql);if(!/FROM film_external_id WHERE scheme=\? AND value=\?/.test(sql))return made;return {...made,bind:(...v)=>v[1]==='m3'?prepare('SELECT nope FROM nowhere'):made.bind(...v)};};
+ const partial=await reader.catalogMemberProjectionsFromD1(broken,lids);
+ assert.equal(partial.get('m3').state,'unavailable');
+ for(const lid of new Set(lids))if(lid!=='m3')assert.deepEqual(partial.get(lid),alone.get(lid),lid);
+}
+
 // 3. The /api/d1/* gate in the Worker scope: the route module is loaded as the Worker bundle loads it (owner-review overlay is reachable only through this route).
 if(ONLY!=='reader'){
 const ctx=vm.createContext({Response,Request,URL,JSON,Promise,Number,String,Math,Map,Set,Error});
@@ -328,7 +360,7 @@ if(!ONLY){
  assert.ok(build.includes("scopedImports('src/film-admission.js','CanonicalFilmAdmission'"),'AIR-499 bundles film-admission for rated_admission_retention');
  const importers=needle=>{const out=[];const walk=dir=>{for(const entry of fs.readdirSync(dir,{withFileTypes:true})){const full=path.join(dir,entry.name);if(entry.isDirectory())walk(full);else if(/\.(js|mjs)$/.test(entry.name)&&fs.readFileSync(full,'utf8').includes(needle))out.push(full);}};walk('src');return out.sort();};
  assert.deepEqual(importers("from './canonical-catalog-reader.js'"),['src/canonical-producers.js','src/canonical-read-model.js','src/film-admission.js','src/film-credits-reader.js','src/prediction-model-input.js','src/ratings-film-labels.js'],'the explicit allowlist of the reader\'s importers (the dormant prediction model-input adapter, AIR-833, imports only the read-only bulk identity seam `catalogFilmIdentityProofs`; the Ratings bridge, AIR-939, imports the marker gate and the metadata read for year and the TMDB claim; the Film detail credits, AIR-997, import only the cast row projection `projectCastRows`)');
- assert.deepEqual(importers('canonical-read-model'),['src/film-detail-route.js','src/film-search-reader.js','src/person-detail-route.js','src/prediction-model-input.js','src/ratings-film-labels.js'],'only the dark detail route contract (AIR-879), the dark unbundled Film search reader (AIR-809), the dormant prediction model-input adapter (AIR-833) and the Ratings bridge (AIR-939) import the bulk read model');
+ assert.deepEqual(importers('canonical-read-model'),['src/film-detail-route.js','src/film-search-reader.js','src/person-detail-route.js','src/person-page-route.js','src/prediction-model-input.js','src/ratings-film-labels.js'],'only the dark detail route contract (AIR-879), the dark unbundled Film search reader (AIR-809), the read-only public Person page route (ADR 0271, display titles of one page), the dormant prediction model-input adapter (AIR-833) and the Ratings bridge (AIR-939) import the bulk read model');
  const text=fs.readFileSync(READER_FILE,'utf8').replace(/\/\/.*$/gm,'');
  assert.ok(!/\b(INSERT|UPDATE|DELETE|REPLACE)\b\s+(INTO|FROM)?\s*\w/.test(text)&&!/R2|BUCKET|fetch\(/.test(text),'the reader has no write statement and no R2 or network access');
  if(!MODULE)assert.deepEqual([...text.matchAll(/^import\s.*from\s+'([^']+)'/gm)].map(match=>match[1]),['./film-person-authority.js','./canonical-person-key.js','./localization-sources.js','./domain/canonical-person-read-model.js','./canonical-person-reader.js'],'it imports the marker reader, the person-key resolver, the pure name policy and the S7 Person reader (AIR-764)');
