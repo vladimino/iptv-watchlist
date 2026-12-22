@@ -82,8 +82,8 @@ export function aiEligible(facts){
 }
 
 // ---- cohorts and fairness inside the existing Catalog Enrichment drain ----
-// A Person is `live` when it has a credit on a live Film, `new` when admitted after the bootstrap cutoff, otherwise `history`. Film work always has priority over background Person work: Person units take the
-// background share only, so a Film is never starved by Person backlog.
+// A Person is `live` when it has a credit on a live Film, `new` when admitted after the bootstrap cutoff, otherwise `history`. Film work has priority over background Person work in every pick these functions order: history
+// takes the background share only. Beside them the drain runs a small bounded Person floor per step (AIR-1003, `BUDGET.personFloor`), charged to no share; Watchlist first-core still precedes it.
 export function cohortOf({liveCredit=false,admittedAt=null,cutoffAt=null}){
  if(liveCredit)return 'live';
  if(admittedAt&&cutoffAt&&admittedAt>cutoffAt)return 'new';

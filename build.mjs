@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {bundleAdmin} from './src/admin/bundle.js';
-import {scoped,scopedImports,scopedReplacing,scopePersonIdentity,scopedEpgPriority,scopedDiscoveryAuthority,scopedIdentityEvidence,scopedFilmAggregate,scopedCanonicalPosters,scopedPredictionReaders} from './scripts/bundle-scope.mjs';
+import {scoped,scopedImports,scopedReplacing,scopePersonIdentity,scopedEpgPriority,scopedDiscoveryAuthority,scopedIdentityEvidence,scopedFilmAggregate,scopedCanonicalPosters,scopedPredictionReaders,scopedPersonSearchOperator} from './scripts/bundle-scope.mjs';
 const assets={};
 for(const [path,file,type] of [['/','index.html','text/html'],['/styles.css','styles.css','text/css'],['/app.js','app.js','text/javascript'],['/admin','admin.html','text/html'],['/admin.css','admin.css','text/css']]) assets[path]={body:fs.readFileSync('public/'+file,'utf8'),type};
 assets['/return-home.js']={body:fs.readFileSync('public/return-home.js','utf8'),type:'text/javascript'};
@@ -161,6 +161,7 @@ writeAtomic('dist/server/index.js',[
   'const {personSearchIndexPresent,personSearchIndexUnplanned,planPersonSearchMaintenance}=PersonSearchIndexWriter;\n'+
   'const {discoveryOrderMergeStatement}=FilmDiscoveryOrder;'),
  scopedImports('src/letterboxd-admission-authority.js','LetterboxdAdmissionAuthority','const {database,failed,one}=FilmPersonAuthority;'),
+ scopedPersonSearchOperator(),
  scopedImports('src/canonical-receipt-measure.js','CanonicalReceiptMeasure','const {failed,many,one}=FilmPersonAuthority;\nconst {fenced}=CanonicalMutations;'),
  scopedImports('src/canonical-receipts.js','CanonicalReceipts','const {assertWritable,database,dropGateReuse,failed,many,one,readAuthority,readWriterGate,reuseSchemaFact}=FilmPersonAuthority;\n'+
   'const {fenced}=CanonicalMutations;\n'+
@@ -211,7 +212,7 @@ writeAtomic('dist/server/index.js',[
   'const {PROJECTION_RESOLVER,filmLocalizationProjectionState,planFilmLocalizationProjection,projectionInputs,readOwnerReviewToken,witnessOf,writeFilmLocalizationProjection}=FilmLocalizationProjection;'),
  scopedImports('src/canonical-person-state.js','CanonicalPersonState','const {assertWritable,database,failed,many,one,readAuthority}=FilmPersonAuthority;\n'+
   'const {fenced}=CanonicalMutations;\n'+
-  'const {mirroredAliasRows,plannedHolderOf,readShadowPlan,stateShadowStatements}=PersonShadow;\n'+
+  'const {mirroredAliasRows,readMirroredAliasRows,plannedHolderOf,readShadowPlan,stateShadowStatements}=PersonShadow;\n'+
   'const {personSearchIndexPresent,personSearchIndexUnplanned,planPersonSearchMaintenance}=PersonSearchIndexWriter;'),
  scopedImports('src/canonical-person-adapters.js','CanonicalPersonAdapters','const {database,failed,many,one}=FilmPersonAuthority;\n'+
   'const {writerRoute}=CanonicalWriterRoute;\n'+
@@ -594,7 +595,7 @@ writeAtomic('dist/server/index.js',[
   'const {measureStatements}=FilmSearchIndexWriter;\n'+
   'const {writerRoute}=CanonicalWriterRoute;\n'+
   'const {readOverlayDispositions}=CanonicalPersonOwnerOverlay;'),
- scopedImports('src/person-enrichment-lane.js','PersonEnrichmentLane','const {readScope,runnableSignals,consumeSignal,dueWork}=PersonEnrichmentStore;\n'+
+ scopedImports('src/person-enrichment-lane.js','PersonEnrichmentLane','const {readScope,runnableSignals,consumeSignal,dueWork,demotedSignals}=PersonEnrichmentStore;\n'+
   'const {stepWork,stepAi}=PersonEnrichmentProducer;\n'+
   'const {commitPersonEnrichment}=PersonEnrichmentWriter;\n'+
   'const {settlePersonReceipts}=CanonicalPersonOwnerEditor;\n'+
@@ -612,8 +613,8 @@ writeAtomic('dist/server/index.js',[
   'const {processFilm,CODE_VERSION}=CatalogEnrichmentProducer;\n'+
   'const {filmFailure,logFilmFailure}=CatalogEnrichmentProducer;\n'+
   'const {addCounts:addProvenance,emptyCounts:emptyProvenanceCounts}=FilmMetadataProvenance;\n'+
-  'const {scopeOn:personScopeOn,consumeSignals:consumePersonSignals,peekDue:peekPersonDue,settleNameReceipts:settlePersonReceipts,runUnit:runPersonUnit,unitKey:personUnitKey,aiPage:personAiPage,runAi:runPersonAi}=PersonEnrichmentLane;\n'+
-  'const {rearmRechecks:rearmPersonRechecks,nextWake:nextPersonWake,hasRunnable:hasPersonRunnable,metrics:personMetrics}=PersonEnrichmentStore;\n'+
+  'const {scopeOn:personScopeOn,consumeSignals:consumePersonSignals,consumeDemoted:consumeDemotedSignals,peekDue:peekPersonDue,settleNameReceipts:settlePersonReceipts,runUnit:runPersonUnit,unitKey:personUnitKey,aiPage:personAiPage,runAi:runPersonAi}=PersonEnrichmentLane;\n'+
+  'const {demotedIds,demotedWork,rearmRechecks:rearmPersonRechecks,nextWake:nextPersonWake,hasRunnable:hasPersonRunnable,metrics:personMetrics}=PersonEnrichmentStore;\n'+
   'const {nextLane,pickInLane}=PersonEnrichmentPlan;\n'),
  scopedImports('src/catalog-enrichment-workflow.js','CatalogEnrichmentRunner','const {drain,hasRunnableWork,idleProof,BUDGET,DEFER_MINUTES,countingEnv}=CatalogEnrichmentDrain;\n'+
   'const {readControl,readUniversal}=CatalogEnrichmentStore;\n'+

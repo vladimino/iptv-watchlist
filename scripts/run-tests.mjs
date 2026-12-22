@@ -106,6 +106,8 @@ export const WEIGHTS={
  'canonical-person-owner-merge-mutation.mjs':9,
  'canonical-person-owner-merge.mjs':6,
  'admin-person-merge-mutation.mjs':9,
+ 'person-search-index-operator.mjs':3,
+ 'person-search-index-operator-mutation.mjs':9,
  'admin-person-merge-route.mjs':5,
  'canonical-person-state-mutation.mjs':8,
  'canonical-receipted-writers.mjs':8,
@@ -321,6 +323,15 @@ export function planTests({directory='tests',fixtureDependent=FIXTURE_DEPENDENT,
   };
   const cohort=ordered.filter(file=>!serialOnly.has(file)&&(MUTATION.test(file)||weight(file)>=heavyMinWeight)).sort((a,b)=>pressureOf(b)-pressureOf(a)||(a<b?-1:1));
   for(const file of cohort)dealPressure(file);
+  // Dealing by pressure alone can leave the shards with cohort counts two or more apart (22 Dec 2026: one added mutation file, 23 against 21 over two shards, and no weight evens it).
+  // Then, and only then, the lowest-pressure cohort file of the fullest shard moves to the emptiest one. The core plan is left as dealt: nothing requires it.
+  for(;!core;){
+   const count=load.map((_,i)=>cohort.filter(file=>owner.get(file)===i).length);
+   const from=count.indexOf(Math.max(...count)),to=count.indexOf(Math.min(...count));
+   if(count[from]-count[to]<=1)break;
+   const file=cohort.filter(item=>owner.get(item)===from).at(-1);
+   owner.set(file,to);load[from]-=weight(file);load[to]+=weight(file);pressure[from]-=pressureOf(file);pressure[to]+=pressureOf(file);
+  }
   for(const file of ordered)if(!owner.has(file))deal(file);
  }
  const mine=list=>shard?list.filter(file=>owner.get(file)===shard.index-1):list;
