@@ -253,32 +253,40 @@ export async function importRatingHistory(env,{filmId,entries,stage='A',guards})
 
 // ---- source observations (evidence of an unattributed observation) and lineage ----
 const SCHEMES=['letterboxd','tmdb'];
-export async function recordSourceObservation(env,{sourceKey,kind,observation,claim,manifestId=null,now=nowIso}){
+// `guards` ride in the batch of the write, so a stale stage, sync epoch or claim refuses the evidence as it refuses a fact.
+const evidenceBatch=guards=>{const extra=extraGuards(guards);return [...documentGuardsCondition(extra),...extra];};
+const evidenceRefusal=error=>CHECK_FAILED.test(message(error))?refuse('write_contention'):refuse('personal_unavailable','write',error);
+// A value read again after another one (5, then 4, then 5) is the latest reading: its waiting row takes the new read time, so it is attributed last.
+const REREAD_SQL="UPDATE personal_source_observation SET ingested_at=? WHERE source_key=? AND kind=? AND observation_id=? AND status='pending' AND EXISTS (SELECT 1 FROM personal_source_observation o WHERE o.source_key=personal_source_observation.source_key AND o.kind=personal_source_observation.kind AND o.status='pending' AND o.ingested_at>personal_source_observation.ingested_at AND o.ingested_at<?)";
+export async function recordSourceObservation(env,{sourceKey,kind,observation,claim,manifestId=null,now=nowIso,guards}){
  checkSourceKey(sourceKey);checkObservation(kind,observation);
  if(!claim||!SCHEMES.includes(claim.scheme)||typeof claim.value!=='string'||!claim.value.length||claim.value.length>100)throw refuse('invalid_claim');
- const db=handle(env);
+ const db=handle(env),guard=evidenceBatch(guards);
  const before=await db.prepare('SELECT status FROM personal_source_observation WHERE source_key=? AND kind=? AND observation_id=?').bind(sourceKey,kind,observation.observationId).first();
- if(before)return {outcome:'duplicate',status:before.status,written:false};
+ if(before){
+  if(before.status==='pending'&&observation.ingestedAt)try{await run(db,[...guard,[REREAD_SQL,[observation.ingestedAt,sourceKey,kind,observation.observationId,observation.ingestedAt]]]);}catch(error){throw evidenceRefusal(error);}
+  return {outcome:'duplicate',status:before.status,written:false};
+ }
  try{
-  await db.prepare('INSERT OR IGNORE INTO personal_source_observation (source_key,kind,observation_id,claimed_scheme,claimed_value,status,reason,film_id,manifest_id,value,observed_at,source,source_ref,ingested_at,recorded_at) VALUES (?,?,?,?,?,?,NULL,NULL,?,?,?,?,?,?,?)')
-   .bind(sourceKey,kind,observation.observationId,claim.scheme,claim.value,'pending',manifestId,columnValue(kind,observation.value),observation.observedAt,observation.source,observation.sourceRef??null,observation.ingestedAt??null,now()).run();
- }catch(error){throw refuse('personal_unavailable','write',error);}
+  await run(db,[...guard,['INSERT OR IGNORE INTO personal_source_observation (source_key,kind,observation_id,claimed_scheme,claimed_value,status,reason,film_id,manifest_id,value,observed_at,source,source_ref,ingested_at,recorded_at) VALUES (?,?,?,?,?,?,NULL,NULL,?,?,?,?,?,?,?)',
+   [sourceKey,kind,observation.observationId,claim.scheme,claim.value,'pending',manifestId,columnValue(kind,observation.value),observation.observedAt,observation.source,observation.sourceRef??null,observation.ingestedAt??null,now()]]]);
+ }catch(error){throw evidenceRefusal(error);}
  return {outcome:'recorded',status:'pending',written:true};
 }
 // A status change of one open observation, compare-and-swap on the status that was read. `attributed` needs the Film; `conflict` and `excluded` need a reason. It records EVIDENCE only: a fact is written by the fact writer.
-export async function settleSourceObservation(env,{sourceKey,kind,observationId,from='pending',status,filmId=null,reason=null}){
+export async function settleSourceObservation(env,{sourceKey,kind,observationId,from='pending',status,filmId=null,reason=null,guards}){
  if(!['pending','conflict','attributed','duplicate','excluded'].includes(status)||!['pending','conflict'].includes(from))throw refuse('invalid_status');
  if(status==='attributed')checkFilm(filmId);else if(filmId!==null)throw refuse('invalid_status','film only for attributed');
  if((status==='conflict'||status==='excluded')&&(typeof reason!=='string'||!reason.length||reason.length>200))throw refuse('invalid_status','reason');
- const db=handle(env);
+ const db=handle(env),guard=evidenceBatch(guards);
  let out;
  try{
-  out=await db.batch([db.prepare('UPDATE personal_source_observation SET status=?,film_id=?,reason=? WHERE source_key=? AND kind=? AND observation_id=? AND status=?').bind(status,status==='attributed'?filmId:null,reason,sourceKey,kind,observationId,from),db.prepare('SELECT changes() AS n').bind()]);
+  out=await run(db,[...guard,['UPDATE personal_source_observation SET status=?,film_id=?,reason=? WHERE source_key=? AND kind=? AND observation_id=? AND status=?',[status,status==='attributed'?filmId:null,reason,sourceKey,kind,observationId,from]],['SELECT changes() AS n',[]]]);
  }catch(error){
   if(FOREIGN_KEY.test(message(error)))throw refuse('film_unknown',String(filmId),error);
-  throw refuse('personal_unavailable','write',error);
+  throw evidenceRefusal(error);
  }
- if(Number(out[1]?.results?.[0]?.n)!==1)throw refuse('observation_moved');
+ if(Number(out.at(-1)?.results?.[0]?.n)!==1)throw refuse('observation_moved');
  return {status,written:true};
 }
 export async function recordLineage(env,{legacyKey,filmId,manifestId=null,now=nowIso}){

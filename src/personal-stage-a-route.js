@@ -2,7 +2,7 @@
 // not-handled and the document path is unchanged. After the flip, open-at-generation is the relational path.
 // A recorded flip that is not open fails closed and does not fall back to documents. Stages B and C are untouched.
 import {database} from './film-person-authority.js';
-import {writeObservation,publishFloor,rowObservation,recordSourceObservation,settleSourceObservation} from './personal-facts.js';
+import {STAGE_OPEN_SQL,writeObservation,publishFloor,rowObservation,recordSourceObservation,settleSourceObservation} from './personal-facts.js';
 import {guardsFromEnv,stageCReservationGuard} from './personal-guards.js';
 
 const STAGE_SQL="SELECT state,generation,flip_generation AS flip FROM personal_stage WHERE stage='A'";
@@ -56,33 +56,40 @@ const routeGuards=async env=>guardsFromEnv(env.effectGuard?{...env,effectGuard:a
 async function openStage(env){
  const marker=await stageAMarker(env);
  if(marker.authority!=='d1')throw refuse('stage_a_unavailable');
+ return ['UPDATE personal_guard SET ok=CASE WHEN '+STAGE_OPEN_SQL+' THEN 1 ELSE 0 END WHERE id=1',['A',marker.generation]];
 }
 // ADR 0246 decision 4: an observation of an external id that no Film owns yet is kept as a pending source observation. It is never read as a fact until it is attributed.
 export async function holdObservations(env,{links,observations}){
- await openStage(env);
+ const guards=[await openStage(env),...await routeGuards(env)];
  const scheme=links?.letterboxd?'letterboxd':'tmdb',value=String(links?.letterboxd||links?.tmdb||'');
  let held=0;
  for(const item of observations||[]){
-  const result=await recordSourceObservation(env,{sourceKey:scheme+':'+value,kind:item.fact,observation:item.observation,claim:{scheme,value}});
+  const result=await recordSourceObservation(env,{sourceKey:scheme+':'+value,kind:item.fact,observation:item.observation,claim:{scheme,value},guards});
   if(result.written)held++;
  }
  return {held};
 }
-// Pending observations whose claimed id has exactly one owner now. The fact is written first and the evidence is settled after it, so a cut between the two is repeated and writes nothing twice.
-const ATTRIBUTABLE_SQL="SELECT o.source_key,o.kind,o.observation_id,o.value,o.observed_at,o.source,o.source_ref,o.ingested_at,NULL AS effective_on,e.film_id,e.scheme,e.value AS claimed FROM personal_source_observation o JOIN film_external_id e ON e.scheme=o.claimed_scheme AND e.value=o.claimed_value"
- +" WHERE o.status='pending' AND NOT EXISTS (SELECT 1 FROM film_external_id x WHERE x.scheme=e.scheme AND x.value=e.value AND (x.film_id<>e.film_id OR x.trusted<>1 OR x.conflicting<>0))";
+// Pending observations whose claimed id has exactly one owner now. The fact is written first and the evidence is settled after it, so a cut between the two is repeated and writes nothing twice. Both batches assert the stage, the route guards and the owning claim: an id that moved keeps its evidence waiting.
+// The two-value status term lets the partial index `personal_source_observation_open` serve the read. `stored` is the value of the Film before this call.
+const ATTRIBUTABLE_SQL="SELECT o.source_key,o.kind,o.observation_id,o.value,o.observed_at,o.source,o.source_ref,o.ingested_at,NULL AS effective_on,e.film_id,e.scheme,e.value AS claimed,(SELECT f.value FROM personal_fact f WHERE f.film_id=e.film_id AND f.kind=o.kind) AS stored FROM personal_source_observation o JOIN film_external_id e ON e.scheme=o.claimed_scheme AND e.value=o.claimed_value"
+ +" WHERE o.status IN ('pending','conflict') AND o.status='pending' AND NOT EXISTS (SELECT 1 FROM film_external_id x WHERE x.scheme=e.scheme AND x.value=e.value AND (x.film_id<>e.film_id OR x.trusted<>1 OR x.conflicting<>0))";
 const ATTRIBUTE_MAX=100;
 export async function attributeObservations(env,{lid=null}={}){
- await openStage(env);
- const db=database(env);
+ const stage=await openStage(env),db=database(env);
  const rows=(await db.prepare(ATTRIBUTABLE_SQL+(lid===null?'':" AND o.claimed_scheme='letterboxd' AND o.claimed_value=?")+' ORDER BY o.recorded_at,o.source_key,o.kind LIMIT ?').bind(...(lid===null?[]:[String(lid)]),ATTRIBUTE_MAX).all()).results||[];
  if(!rows.length)return {attributed:[]};
- const guards=await routeGuards(env),attributed=[];
+ const route=[stage,...await routeGuards(env)],attributed=[],typed=(row,value)=>row.kind==='watched'&&value!=null?Number(value)===1:value;
  for(const row of rows){
-  const written=await writeObservation(env,{filmId:row.film_id,kind:row.kind,observation:rowObservation(row.kind,row),sourceKey:row.source_key,guards:[...guards,ownerGuard(row.film_id,row.scheme,row.claimed)]});
-  try{await settleSourceObservation(env,{sourceKey:row.source_key,kind:row.kind,observationId:row.observation_id,status:'attributed',filmId:row.film_id});}
-  catch(error){if(error?.code!=='observation_moved')throw error;}
-  attributed.push({sourceKey:row.source_key,filmId:row.film_id,kind:row.kind,value:row.kind==='watched'?Number(row.value)===1:row.value,outcome:written.outcome});
+  const guards=[...route,ownerGuard(row.film_id,row.scheme,row.claimed)];
+  let written=null;
+  try{
+   written=await writeObservation(env,{filmId:row.film_id,kind:row.kind,observation:rowObservation(row.kind,row),sourceKey:row.source_key,guards});
+   await settleSourceObservation(env,{sourceKey:row.source_key,kind:row.kind,observationId:row.observation_id,status:'attributed',filmId:row.film_id,guards});
+  }catch(error){
+   // Only a claim that moved lets the other rows go on. Any other refused guard (stage, sync epoch, reservation) ends the call.
+   if(error?.code!=='observation_moved'&&!(error?.code==='write_contention'&&ownerOf(await claims(db,row.scheme,row.claimed)).filmId!==row.film_id))throw error;
+  }
+  if(written)attributed.push({sourceKey:row.source_key,filmId:row.film_id,kind:row.kind,value:typed(row,row.value),stored:typed(row,row.stored),outcome:written.outcome});
  }
  return {attributed};
 }

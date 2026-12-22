@@ -13,6 +13,7 @@ import * as PersonalStageA from '../src/personal-stage-a-route.js';
 import * as PersonalStageB from '../src/personal-stage-b-route.js';
 import * as PersonalStageC from '../src/personal-stage-c-route.js';
 import * as PersonalControl from '../src/personal-control.js';
+import {EPOCH_GUARD_SQL} from '../src/personal-guards.js';
 
 const root=fs.mkdtempSync(path.join(os.tmpdir(),'iptv-stage-a-links-'));
 process.on('exit',()=>{try{fs.rmSync(root,{recursive:true,force:true});}catch{/* best effort */}});
@@ -92,7 +93,7 @@ for(const documents of [true,false]){
  const moved=await world();await F.applyDiaryEvidence(moved.env,[row('lidNone',5)]);run(moved.file,claims('film:late',[['letterboxd','lidNone']]));
  let once=false;
  const moving=d1Standin(moved.file,{onBatch:()=>{if(once)return;once=true;run(moved.file,"UPDATE film_external_id SET film_id='film:movie' WHERE value='lidNone';");}});
- await assert.rejects(()=>F.attributeHeldFacts({...moved.env,DB:moving}));
+ assert.deepEqual(plain(await F.attributeHeldFacts({...moved.env,DB:moving})),{written:0,changes:[]},'one moved id does not stop the call');
  assert.deepEqual([facts(moved),held(moved)],[[],['letterboxd:lidNone rating pending ','letterboxd:lidNone watched pending ']]);
  await F.attributeHeldFacts(moved.env);
  assert.deepEqual(facts(moved),['film:movie rating 5','film:movie watched 1']);
@@ -101,6 +102,51 @@ for(const documents of [true,false]){
  await F.recordFilmFacts(newer.env,'lidNone',{watched:true,rating:2},{observedAt:'2026-12-22T09:00:00.000Z',source:'owner'});
  assert.deepEqual(plain(await F.attributeHeldFacts(newer.env)),{written:0,changes:[]});
  assert.deepEqual(facts(newer),['film:late rating 2','film:late watched 1']);
+}
+// 2b. The same move when the first Film already holds a newer fact: no fact batch runs, and the settlement itself refuses. The evidence is not lost to the wrong Film.
+{
+ const w=await world();await F.applyDiaryEvidence(w.env,[row('lidNone',5)]);run(w.file,claims('film:late',[['letterboxd','lidNone']]));
+ await F.recordFilmFacts(w.env,'lidNone',{watched:true,rating:2},{observedAt:'2026-12-22T09:00:00.000Z',source:'owner'});
+ let once=false;
+ const DB=d1Standin(w.file,{onBatch:()=>{if(once)return;once=true;run(w.file,"UPDATE film_external_id SET film_id='film:movie' WHERE value='lidNone';");}});
+ await F.attributeHeldFacts({...w.env,DB});
+ assert.ok(once);assert.deepEqual(held(w),['letterboxd:lidNone rating pending ','letterboxd:lidNone watched pending ']);
+ await F.attributeHeldFacts(w.env);
+ assert.deepEqual(facts(w),['film:late rating 2','film:late watched 1','film:movie rating 5','film:movie watched 1']);
+}
+// 2c. Evidence carries the guards of a fact: a stale sync epoch or a stage that closed after it was read writes and settles nothing.
+{
+ const stale=env=>({...env,ratingsFence:{guard:[EPOCH_GUARD_SQL,[999]],hard:true}}),refused=error=>error.code==='write_contention';
+ const w=await world();
+ await assert.rejects(()=>F.applyDiaryEvidence(stale(w.env),[row('lidNone',5)]),refused);
+ assert.deepEqual(held(w),[]);
+ const closing=()=>{let once=false;return d1Standin(w.file,{onBatch:list=>{if(once||!list.some(item=>/INTO personal_source_observation/.test(item.text)))return;once=true;run(w.file,"UPDATE personal_stage SET state='held' WHERE stage='A';");}});};
+ await assert.rejects(()=>F.applyDiaryEvidence({...w.env,DB:closing()},[row('lidNone',5)]),refused);
+ run(w.file,"UPDATE personal_stage SET state='open' WHERE stage='A';");assert.deepEqual(held(w),[]);
+ await F.applyDiaryEvidence(w.env,[row('lidNone',5)]);run(w.file,claims('film:late',[['letterboxd','lidNone']]));
+ await F.recordFilmFacts(w.env,'lidNone',{watched:true,rating:2},{observedAt:'2026-12-22T09:00:00.000Z',source:'owner'});
+ const waiting=['letterboxd:lidNone rating pending ','letterboxd:lidNone watched pending '];
+ await assert.rejects(()=>F.attributeHeldFacts(stale(w.env)),refused);
+ assert.deepEqual(held(w),waiting);
+}
+// 2d. What an attribution reports: a changed rating with its previous value, no repeat of the same value, and the last of several readings (5, 4, then 5 again).
+{
+ const w=await world(),page=(rating,hour)=>F.applyDiaryEvidence(w.env,[row('lidNone',rating,'2026-12-20','2026-12-21T0'+hour+':00:00.000Z')]);
+ await page(5,1);await page(4,2);await page(5,3);
+ run(w.file,claims('film:late',[['letterboxd','lidNone']])+"UPDATE personal_source_observation SET source='letterboxd_diary';");
+ await F.recordFilmFacts(w.env,'lidNone',{watched:true,rating:3},{observedAt:'2026-12-01T00:00:00.000Z',source:'letterboxd_film_page'});
+ assert.deepEqual(plain(await F.attributeHeldFacts(w.env)),{written:1,changes:[{lid:'lidNone',kind:'updated',from:3,rating:5}]});
+ assert.deepEqual(facts(w),['film:late rating 5','film:late watched 1']);
+ const same=await world();await F.applyDiaryEvidence(same.env,[row('lidNone',3)]);run(same.file,claims('film:late',[['letterboxd','lidNone']]));
+ await F.recordFilmFacts(same.env,'lidNone',{watched:true,rating:3},{observedAt:'2026-12-01T00:00:00.000Z',source:'letterboxd_film_page'});
+ assert.deepEqual(plain(await F.attributeHeldFacts(same.env)),{written:0,changes:[]});
+}
+// 2e. The page read uses the partial index of open evidence, not a scan of the settled rows.
+{
+ const w=await world(),seen=[];await F.attributeHeldFacts({...w.env,DB:d1Standin(w.file,{onQuery:text=>seen.push(text)})});
+ const text=seen.find(item=>/FROM personal_source_observation o JOIN/.test(item));assert.ok(text);
+ const plan=sqliteSync(['-bail',w.file],{input:'EXPLAIN QUERY PLAN '+text.replace('LIMIT ?','LIMIT 100')+';',encoding:'utf8'}).stdout;
+ assert.match(plan,/o USING INDEX personal_source_observation_open/);assert.doesNotMatch(plan,/SCAN o\s*$/m);
 }
 // 3. The links are answers about claims: nothing is written, a contested or different owner is a conflict, a missing one is typed.
 {

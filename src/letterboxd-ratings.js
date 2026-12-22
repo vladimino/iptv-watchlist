@@ -380,6 +380,19 @@ const LetterboxdRatings=(()=>{
   // only what the stored view and queue show now, so a write another writer won or the page lost as older is not claimed. A page whose
   // details could not be captured is saved as `incomplete`, and the event says so, never a complete-looking list.
   const stored=prior?.pageChanges&&typeof prior.pageChanges==='object'?prior.pageChanges:{},pageNow={},planned={};
+  // AIR-996: a row that had no Film was held as evidence; the admission of this step, or any other writer since, may own its id now. The changes of films that are not on the page read now
+  // (`onPage`) come back labelled: no plan names them. They are the news of this run too, but only from the attribution on: a kill before the checkpoint loses their names, not their facts.
+  let attributedHeld=false;
+  const attributeHeld=async onPage=>{
+   attributedHeld=true;
+   if(typeof LetterboxdFacts.attributeHeldFacts!=='function')return {changes:[],late:null};
+   const {written,changes}=await LetterboxdFacts.attributeHeldFacts(env);
+   facts.written+=written;
+   const late={added:[],updated:[],rated:[],resolved:[]};
+   for(const change of changes)if(!onPage.has(change.lid))late[change.kind].push({id:change.lid,rating:change.rating,...(change.kind==='updated'?{from:change.from}:{})});
+   if(!changeCount(late))return {changes,late:null};
+   return {changes,late:await labelledChanges(env,late).catch(()=>late)};
+  };
   const afterPage=async({page,rows,next,history,readAt})=>{
   mark('pageRead');
    const lids=new Set(rows.filter(row=>row.lid&&row.key).map(row=>row.lid));if(!lids.size)return;
@@ -410,11 +423,8 @@ const LetterboxdRatings=(()=>{
      identityLabels=found.labels;identityCounts=addCounts(identityCounts,found.counts);
     }catch{}
    }
-   // AIR-996: a row that had no Film was held as evidence above; the admission of this step (or of any other writer since) may own its id now.
-   if(typeof LetterboxdFacts.attributeHeldFacts==='function'){
-    const attributed=await LetterboxdFacts.attributeHeldFacts(env);
-    facts.written+=attributed.written;result.changes=[...(result.changes||[]),...attributed.changes];
-   }
+   const attributed=await attributeHeld(new Set(evidence.map(item=>item.lid)));
+   result.changes=[...(result.changes||[]),...attributed.changes];
    mark('identityDone');
    unratedLids=[...new Set(evidence.filter(item=>item.rating==null&&item.lid).map(item=>item.lid))];
    const proved=evidence.filter(item=>item.rating!=null).map(item=>({lid:item.lid,rating:result.ratings[item.lid]??item.rating}));
@@ -431,6 +441,7 @@ const LetterboxdRatings=(()=>{
      pageNow[key]={...plan,state:'applied'};
     }catch{pageNow[key]={added:[],updated:[],rated:[],resolved:[],more:{},state:'applied',incomplete:true};}
    }else if(incomplete)pageNow[key]={added:[],updated:[],rated:[],resolved:[],more:{},state:'applied',incomplete:true};
+   if(attributed.late)pageNow[key]={...(pageNow[key]||{}),...mergeChanges(pageNow[key],attributed.late,STORE_CAP),state:'applied',news:2};
   };
   const onPage=async({next})=>{
   mark('pageSaving');
@@ -440,6 +451,8 @@ const LetterboxdRatings=(()=>{
   };
   const diary=await LetterboxdDiary.syncHistory(env,{now:clock(),afterPage,beforePage:async()=>remaining()>LEASE_MARGIN_MS,onPage,writer:{runId:run.runId,step:stepId},progressWrites:true});
   if(leaseLost)throw new LeaseLost(typeof leaseLost==='string'?leaseLost:'expired');
+  // No page was read (the source refused it, or it had no film): evidence of earlier runs does not wait for the next readable page. A failure here leaves it waiting.
+  if(!attributedHeld)try{const {late}=await attributeHeld(new Set());if(late)pageNow.held={...mergeChanges(null,late,STORE_CAP),state:'applied',news:2};}catch{}
   const failed=DIARY_ERRORS.includes(diary.lastOutcome),more=!failed&&!!diary.next;
   const summary={outcome:diary.lastOutcome,stopReason:diary.stopReason,pagesRead,historicalCoverage:'incomplete',counts:addCounts(prior?.counts,{pages:diary.counts.pages,rows:diary.counts.rows,added:diary.counts.added,updated:diary.counts.updated,conflicts:diary.counts.conflicts,overflowSuspected:diary.counts.overflowSuspected?1:0}),
    facts:addCounts(prior?.facts,{...facts,enabled:true}),...(Object.keys(identityCounts).length||prior?.identity?{identity:addCounts(prior?.identity,identityCounts)}:{}),removalResolved:(prior?.removalResolved||0)+resolved,...(Object.keys({...stored,...planned,...pageNow}).length?{pageChanges:{...stored,...planned,...pageNow}}:{}),unratedLids,resumePage:diary.cursor.resumePage??null,coverage:diary.cursor.coverage||null,at:diary.lastAttemptAt};

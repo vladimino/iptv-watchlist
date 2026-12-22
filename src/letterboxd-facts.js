@@ -664,11 +664,15 @@ function recordRatingChange(record,incoming,effective){
   for(const item of attributed){
    const held=/^letterboxd:(.+)$/.exec(item.sourceKey)?.[1];
    if(!held||(item.outcome!=='new'&&item.outcome!=='replaces'))continue;
-   const entry=byLid.get(held)||{lid:held,kind:'added',rating:null};
-   if(item.kind==='rating')entry.rating=item.value;
+   const entry=byLid.get(held)||{};
+   if(item.kind==='watched')entry.added=item.stored!==true;
+   else{if(!('rating' in entry))entry.from=item.stored??null;entry.rating=item.value;}
    byLid.set(held,entry);
   }
-  return {written:byLid.size,changes:[...byLid.values()]};
+  // As for a page row: a first watched fact is `added`, another rating is `updated`, and the same value written again is no change.
+  const changes=[];
+  for(const [held,entry] of byLid)if(entry.added)changes.push({lid:held,kind:'added',rating:entry.rating??null});else if('rating' in entry&&entry.rating!==entry.from)changes.push({lid:held,kind:'updated',from:entry.from,rating:entry.rating});
+  return {written:changes.length,changes};
  }
  async function applyDiaryEvidence(env,evidence){
   const items=(evidence||[]).filter(item=>LID.test(String(item?.lid||''))&&/^\d{4}-\d{2}-\d{2}$/.test(String(item.watchedDate||'')));
@@ -905,7 +909,6 @@ function recordRatingChange(record,incoming,effective){
    // A Film holds one Letterboxd id: another one on the movie's Film is a conflict, never a second alias.
    const other=await factsDb(env).prepare("SELECT 1 AS n FROM film_external_id WHERE film_id=? AND scheme='letterboxd' AND value<>? LIMIT 1").bind(movie.filmId,lid).first();
    if(other)return {state:'conflict'};
-   if(own.state==='owned')await attributeHeldFacts(env,{lid});
    return {state:'linked',factKey:movie.filmId};
   }
   let factKey;
@@ -921,8 +924,8 @@ function recordRatingChange(record,incoming,effective){
  async function reprojectDiaryFilm(env,lid){
   const own=(await diaryLinks(env,[lid])).get(lid);
   if(!own?.factKey||!own.tmdb)return {state:'absent'};
-  // The relational rows are the read model: there is no projection to repair, only evidence that waited for the Film.
-  if(await relationalFacts(env)){await attributeHeldFacts(env,{lid});return {state:'projected'};}
+  // The relational rows are the read model: there is no projection to repair. Evidence that waited is attributed by the Diary phase, which reports it.
+  if(await relationalFacts(env))return {state:'projected'};
   const {value:record}=await readJSON(env,recordKey(own.factKey));
   if(!record||String(record.links?.tmdb)!==own.tmdb||record.links?.letterboxd!==lid)return {state:'conflict'};
   await projectRecords(env,[record]);

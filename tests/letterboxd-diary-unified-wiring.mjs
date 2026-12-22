@@ -588,7 +588,7 @@ const resetNet = () => {site = new Map(); movies = new Map(); calls = []; hook =
   add('S1new', 'fixture-s1new-2001', '900302', 'Fixture S1new', 2001);
   const out = await Identity.resolve(f.env, [{lid: 'S1new', slug: 'fixture-s1new-2001'}, {lid: 'S1old', slug: 'fixture-s1old-2001'}], opts());
   assert.equal(out.counts.verified, 1, JSON.stringify(out.counts));
-  await Facts.attributeHeldFacts(f.env);
+  assert.deepEqual(JSON.parse(JSON.stringify(await Facts.attributeHeldFacts(f.env))), {written: 1, changes: [{lid: 'S1new', kind: 'added', rating: 4.5}]}, 'the identity step leaves the attribution, and its report, to the Diary phase');
   assert.deepEqual(facts().slice(2), [['film:tmdb:900302', 'rating', 4.5], ['film:tmdb:900302', 'watched', 1]]);
   assert.deepEqual(rows(f.file, 'SELECT kind,status,film_id FROM personal_source_observation ORDER BY kind'), [{kind: 'rating', status: 'attributed', film_id: 'film:tmdb:900302'}, {kind: 'watched', status: 'attributed', film_id: 'film:tmdb:900302'}]);
   assert.deepEqual(documents(), [], 'no links, fact or identity document was written');
