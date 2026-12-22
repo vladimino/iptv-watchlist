@@ -1077,3 +1077,39 @@ export async function activateMembershipSync(source,{expectedGeneration,version,
   ["UPDATE watchlist_membership_authority SET mode='sync', generation=generation+1, changed_at=? WHERE id=1 AND mode='producer' AND generation=?",[iso(now),expectedGeneration]]]);
  return outcome==='ok'?{ok:true}:{ok:false,reason:outcome==='conflict'?'conflict':'unavailable'};
 }
+
+// ---- one Film of the current list (AIR-649, the Film page) ----
+// One statement by key for ONE resolved Film: the source marker, the current pointer with its snapshot head, the Film's own proved Letterboxd ids inside the current snapshot (UNIQUE (snapshot_id, lid)),
+// whether any LISTED id is still unresolved (driven from the small non-final admission and handoff rows, never from the members), and the membership projection of the Film. It reads no list and counts no member:
+// publishSnapshot proves in its own batch that the snapshot holds exactly `film_count` members, and a snapshot is immutable, so an equal head is that proof.
+const CURRENT_ID='(SELECT snapshot_id FROM watchlist_current WHERE id=1)';
+const listedOpen=table=>'EXISTS(SELECT 1 FROM '+table+" o WHERE o.state IN ('pending','terminal') AND EXISTS(SELECT 1 FROM watchlist_member m WHERE m.snapshot_id="+CURRENT_ID+' AND m.lid=o.lid))';
+export const FILM_MEMBERSHIP_SQL="SELECT (SELECT json_object('mode',mode,'writes',writes,'generation',generation) FROM watchlist_authority WHERE id=1) AS source,"
+ +"(SELECT json_object('version',c.version,'snapshotId',c.snapshot_id,'filmCount',c.film_count,'drained',c.effects_drained_version,'headVersion',s.version,'headCount',s.film_count) FROM watchlist_current c LEFT JOIN watchlist_snapshot s ON s.snapshot_id=c.snapshot_id WHERE c.id=1) AS pointer,"
+ +'EXISTS(SELECT 1 FROM json_each(?) j CROSS JOIN watchlist_member m ON m.snapshot_id='+CURRENT_ID+' AND m.lid=j.value) AS listed,'
+ +listedOpen('watchlist_admission_pending')+' AS admissions,'
+ +listedOpen('watchlist_membership_handoff')+' AS handoffs,'
+ +'(SELECT mode FROM watchlist_membership_authority WHERE id=1) AS projection,'
+ +'EXISTS(SELECT 1 FROM watchlist_film WHERE film_id=?) AS projected';
+export const filmMembershipStatement=({filmId,lids})=>[FILM_MEMBERSHIP_SQL,[JSON.stringify(lids),filmId]];
+// Pure: that row -> {state, member, lag, reason?}. `member:false` only when nothing listed could still be this Film; everything unproved is `unknown`, and a source that is not served is `unavailable`.
+// `lag` is true when the projection by `film.id` disagrees with the source, or the effects of the current version are not drained; it corrects neither side.
+export function filmMembershipSection(row,{lids,lidOverflow=false}){
+ const parse=value=>value==null?null:typeof value==='string'?JSON.parse(value):value;
+ const source=parse(row?.source),p=parse(row?.pointer);
+ const closed=reason=>({state:'unavailable',member:'unknown',lag:null,reason});
+ if(source?.mode==='epg')return closed('source_epg_mode');
+ if(source?.mode!=='d1')return closed('watchlist_unavailable');
+ if(source.writes!=='open')return closed('source_held');
+ const lagging=p!=null&&Number(p.drained)<Number(p.version);
+ const unknown=reason=>({state:'unknown',member:'unknown',lag:lagging,reason});
+ if(!p?.snapshotId||Number(p.version)===0||Number(p.headVersion)!==Number(p.version)||p.headCount==null||Number(p.headCount)!==Number(p.filmCount))return unknown('snapshot_incomplete');
+ const member=Number(row.listed)===1;
+ if(!member){
+  if(!lids.length)return unknown('no_verified_alias');
+  if(lidOverflow)return unknown('alias_overflow');
+  if(Number(row.admissions)===1||Number(row.handoffs)===1)return unknown('unresolved_listed_ids');
+ }
+ const projected=row.projection==null?null:Number(row.projected)===1;
+ return {state:'present',member,lag:lagging||(projected!==null&&projected!==member)};
+}

@@ -4,6 +4,8 @@ Offline measurement only; no production call. It supports `GET /api/catalog/pers
 
 ## Verdict
 
+> The finding below was superseded on 22 December 2026 by the [one-batch window read](air-997-programme-window-one-batch-2026-12-22.md); the text records the state before it.
+
 **The production-sized programme window does not fit `readAvailabilityWindow`.** The reader stops at its 40-statement budget (`budget_exceeded`) from 200 Films up, long before its 5,000-row cap, and the dated product window is 14,158 rows of 6,453 stored Films ([AIR-851/852, "Limits"](../availability-e3-acceptance-e4-parity-air-851-852-2026-12-22.md)). As the ADR requires, `programme=1` therefore answers `503` `programme_unavailable`; the caps are not raised and the definition is not copied. The per-Film marks of a page do not use the window: they read the page's own Films through `readAvailabilityByFilm` and are complete.
 
 ## Method

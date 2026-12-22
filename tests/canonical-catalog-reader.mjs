@@ -244,6 +244,38 @@ INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting,provenanc
  assert.equal((await reader.catalogFilmIdentityProofs(env,['film:both'])).get('film:both').state,'conflict','a trusted movie claim and a trusted TV claim on one Film are two identities');
 }
 
+// 2c. AIR-866: many members share round trips; each keeps the verdict and fields it gets alone, and one member's fault stays its own.
+if(ONLY!=='route'){
+ const T='2026-12-22T10:00:00.000Z';
+ const file=database('open');
+ const film=(n,lid)=>`INSERT INTO film (id,contract_version,canonical_identity,original_title,updated_at) VALUES ('film:tmdb:${n}',1,'tmdb:${n}','Movie ${n}','${T}');
+INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting,provenance_json) VALUES ('film:tmdb:${n}','tmdb','${n}',1,0,NULL),('film:tmdb:${n}','letterboxd','${lid}',1,0,NULL);
+INSERT INTO film_metadata (film_id,schema_version,year,genres_json,payload_json,updated_at) VALUES ('film:tmdb:${n}',1,${1900+n},'["Drama"]','{}','${T}');`;
+ const found=Array.from({length:30},(_,i)=>'m'+(i+1));
+ sqlite(file,found.map((lid,i)=>film(i+1,lid)).join('\n')+film(100,'twin')+film(101,'gone')+`
+INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting,provenance_json) VALUES ('film:tmdb:1','letterboxd','twin',0,1,NULL);
+INSERT INTO film_redirect (from_id,to_film_id,at) VALUES ('film:tmdb:101','film:tmdb:2','${T}');`);
+ const lids=[...found,'twin','gone','nobody','m1'];
+ const counter=()=>{const trips={n:0};const inner=d1Standin(file);
+  const wrap=statement=>({bind:(...v)=>wrap(statement.bind(...v)),all:()=>{trips.n++;return statement.all();},first:()=>{trips.n++;return statement.first();},run:()=>statement.run(),inner:statement});
+  return {trips,inner,DB:{prepare:sql=>wrap(inner.prepare(sql)),batch:list=>{trips.n++;return inner.batch(list.map(item=>item.inner));}}};};
+ const alone=new Map();let oneMember=0;
+ for(const lid of new Set(lids)){const c=counter();alone.set(lid,(await reader.catalogMemberProjectionsFromD1({DB:c.DB},[lid])).get(lid));if(lid==='m2')oneMember=c.trips.n;}
+ const all=counter(),together=await reader.catalogMemberProjectionsFromD1({DB:all.DB},lids);
+ assert.deepEqual([...together.keys()],[...new Set(lids)],'one verdict per member, in the requested order');
+ assert.deepEqual(together,alone,'the same verdict and fields as a member read alone');
+ assert.deepEqual([together.get('m2').state,together.get('twin').state,together.get('nobody').state],['found','conflict','absent']);
+ console.log(`AIR-866: ${new Set(lids).size} members, ${all.trips.n} round trips (one member ${oneMember})`);
+ assert.ok(all.trips.n<oneMember*4,`33 members take ${all.trips.n} round trips, one member ${oneMember}`);
+ // One member's statement fails: that member is unavailable, the others keep their answer.
+ const broken={DB:d1Standin(file,{rewrite:sql=>sql})};
+ const prepare=broken.DB.prepare.bind(broken.DB);
+ broken.DB.prepare=sql=>{const made=prepare(sql);if(!/FROM film_external_id WHERE scheme=\? AND value=\?/.test(sql))return made;return {...made,bind:(...v)=>v[1]==='m3'?prepare('SELECT nope FROM nowhere'):made.bind(...v)};};
+ const partial=await reader.catalogMemberProjectionsFromD1(broken,lids);
+ assert.equal(partial.get('m3').state,'unavailable');
+ for(const lid of new Set(lids))if(lid!=='m3')assert.deepEqual(partial.get(lid),alone.get(lid),lid);
+}
+
 // 3. The /api/d1/* gate in the Worker scope: the route module is loaded as the Worker bundle loads it (owner-review overlay is reachable only through this route).
 if(ONLY!=='reader'){
 const ctx=vm.createContext({Response,Request,URL,JSON,Promise,Number,String,Math,Map,Set,Error});
