@@ -64,6 +64,10 @@ const DIMENSIONS_SQL = "SELECT r.person_id AS holder,d.person_id AS record_id,d.
 const SOURCES_SQL = 'SELECT r.person_id AS holder,s.person_id AS record_id,s.source,s.value,s.source_version,s.provenance_json,s.observed_at FROM person_record r JOIN person_localization_source s ON s.person_id=r.record_id WHERE r.person_id IN (SELECT value FROM json_each(?)) ORDER BY r.person_id,r.record_id,s.source';
 const ALIASES_SQL = "SELECT r.person_id AS holder,a.record_id,a.kind,a.value,a.source,a.type,a.observed_at FROM person_record r JOIN person_record_alias a ON a.record_id=r.record_id WHERE r.person_id IN (SELECT value FROM json_each(?)) AND a.kind='name' ORDER BY r.person_id,a.record_id,a.kind,a.value,a.source";
 
+const UNADMITTED = column => column + ' IN (SELECT value FROM json_each(?)) AND NOT EXISTS (SELECT 1 FROM person_record r WHERE r.record_id=' + column + ')';
+const HELD_DIMENSIONS_SQL = "SELECT d.person_id AS record_id,d.status,d.source,d.authority,d.value,d.provenance_json,d.updated_at AS observed_at FROM person_dimension d WHERE d.dimension='localization' AND " + UNADMITTED('d.person_id');
+const HELD_SOURCES_SQL = 'SELECT s.person_id AS record_id,s.source,s.value,s.source_version,s.provenance_json,s.observed_at FROM person_localization_source s WHERE ' + UNADMITTED('s.person_id');
+
 const text = value => (value === undefined ? null : value);
 const byCode = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
 const sortedUnique = values => [...new Set(values)].sort(byCode);
@@ -72,6 +76,7 @@ const sortedUnique = values => [...new Set(values)].sort(byCode);
 export class PersonSearchWorld {
   constructor({members = [], dimensions = [], sources = [], aliases = []} = {}) {
     this.records = new Map();
+    this.pending = new Map();
     this.persons = new Set();
     for (const row of members) this.#record(row.record_id, row.holder);
     for (const row of dimensions) this.#need(row.record_id).dimension = {status: text(row.status), source: text(row.source), authority: text(row.authority), value: text(row.value), provenance_json: text(row.provenance_json), observed_at: text(row.observed_at)};
@@ -98,8 +103,13 @@ export class PersonSearchWorld {
     if (!this.records.has(recordId)) {
       if (!this.persons.has(holder)) this.before.set(holder, this.imageOf(holder));
       this.#record(recordId, holder);
+      const held = this.pending.get(recordId);
+      if (held?.dimension) this.setLocalization(recordId, held.dimension);
+      for (const row of held?.sources ?? []) this.upsertSource(recordId, row, {newerOnly: false});
     }
   }
+  // The localization row and sources a not yet admitted record already has (a legacy Person without a record): they become name inputs of its holder the moment the record is admitted.
+  hold(recordId, {dimension = null, sources = []}) { this.pending.set(recordId, {dimension, sources}); }
   // person_dimension localization row: replaces the stored one (`row` null removes it).
   setLocalization(recordId, row) {
     this.#need(recordId).dimension = row ? {status: text(row.status), source: text(row.source), authority: text(row.authority), value: text(row.value), provenance_json: text(row.provenance_json), observed_at: text(row.observed_at)} : null;
@@ -154,11 +164,16 @@ const compareAlias = (a, b) => byCode(a.kind, b.kind) || byCode(a.value, b.value
 const proofOf = image => ({members: image.members, dimensions: image.dimensions.map(row => [row.record_id, row.status, row.source, row.authority, row.value, row.provenance_json, row.observed_at]), sources: image.sources.map(row => [row.record_id, row.source, row.value, row.source_version, row.provenance_json, row.observed_at]), aliases: image.aliases.map(row => [row.record_id, row.kind, row.value, row.source, row.type])});
 
 // Read only. The stored world of the Persons (and the holders of the records a writer is about to admit are the caller's `personIds`). One query per table for all Persons.
-export async function readPersonSearchWorld(db, personIds) {
+export async function readPersonSearchWorld(db, personIds, admits = []) {
   const ids = JSON.stringify(sortedUnique(personIds));
   const [members, dimensions, sources, aliases] = await Promise.all([many(db, MEMBERS_SQL, [ids]), many(db, DIMENSIONS_SQL, [ids]), many(db, SOURCES_SQL, [ids]), many(db, ALIASES_SQL, [ids])]);
   const world = new PersonSearchWorld({members, dimensions, sources, aliases});
   for (const id of sortedUnique(personIds)) if (!world.before.has(id)) world.before.set(id, world.imageOf(id));
+  if (admits.length) {
+    const records = JSON.stringify(sortedUnique(admits));
+    const [held, heldSources] = await Promise.all([many(db, HELD_DIMENSIONS_SQL, [records]), many(db, HELD_SOURCES_SQL, [records])]);
+    for (const id of sortedUnique(admits)) world.hold(id, {dimension: held.find(row => row.record_id === id) ?? null, sources: heldSources.filter(row => row.record_id === id)});
+  }
   return world;
 }
 
@@ -217,11 +232,11 @@ export function planPersonSearchUnit(image, assertSql) {
 // null when the index is absent (the writer is byte for byte what it was), else {statements, units, persons}: the statements for the writer's fenced batch, and the number of rewritten units.
 // `fenceUnchanged` (default true): a loaded Person whose modelled image did not change is still PROVEN unchanged inside the batch (the input fence alone, no unit rewrite), so a delta the model missed rolls the batch
 // back instead of leaving a stale unit.
-export async function planPersonSearchMaintenance(db, {assertSql, personIds, apply, present = null, fenceUnchanged = true}) {
+export async function planPersonSearchMaintenance(db, {assertSql, personIds, apply, admits = [], present = null, fenceUnchanged = true}) {
   if (typeof assertSql !== 'function') throw new TypeError('person_search_index_assert_sql');
   if (typeof apply !== 'function') throw new TypeError('person_search_index_apply');
   if (!(present ?? await personSearchIndexPresent(db))) return null;
-  const world = await readPersonSearchWorld(db, personIds);
+  const world = await readPersonSearchWorld(db, personIds, admits);
   apply(world);
   const persons = world.changed();
   const statements = [];

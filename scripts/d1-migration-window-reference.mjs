@@ -862,10 +862,41 @@ export function buildV90Reference(root=ROOT){
   return data;
  }finally{fs.rmSync(directory,{recursive:true,force:true});}
 }
+// AIR-982: the reference of the one-file window v91 -> v92 (0092 inert derived Person search index), from the real chain 0001..0092 on scratch SQLite.
+export function buildV91Reference(root=ROOT){
+ const directory=fs.mkdtempSync(path.join(os.tmpdir(),'air982-v91-reference-'));
+ try{
+  const file=path.join(directory,'chain.sqlite');
+  const names=fs.readdirSync(path.join(root,'migrations')).filter(name=>/^\d{4}_.*\.sql$/.test(name)&&Number(name.slice(0,4))<=92).sort();
+  const hashes=alternateHashes(root);
+  let previous=null;
+  const data={format:1,window:'v91',baseVersion:91,endVersion:92,base:null,transient:[],acceptedAlternates:{[V58_ALTERNATE_TABLE]:{type:'table',derivedHash:hashes.derivedHash,fromVersion:91,toVersion:92,
+   reason:'the AIR-873 prepared and owner-accepted (decision A, 6 Dec 2026) derived fingerprint of canonical_producer_chain after 0067, carried unchanged through 0092, which adds the derived Person search index; no other object or hash is accepted'}},steps:{}};
+  for(const name of replayBelow(file,root,names,91)){
+   const version=Number(name.slice(0,4));
+   sqlite(file,'PRAGMA foreign_keys=ON;\n'+migrationStatements(fs.readFileSync(path.join(root,'migrations',name),'utf8')).map(sql=>sql+';').join('\n')+'\n');
+   const now=snapshot(file);
+   if(version>91)for(const sql of migrationStatements(fs.readFileSync(path.join(root,'migrations',name),'utf8'))){
+    const match=/^CREATE (?:TABLE|INDEX|TRIGGER)(?: IF NOT EXISTS)? "?([A-Za-z0-9_]+)"?/i.exec(sql);
+    if(match&&!now.has(match[1])&&!(previous&&previous.has(match[1])))data.transient.push(match[1]);
+   }
+   if(version===91)data.base=Object.fromEntries([...now].sort(([a],[b])=>a<b?-1:1));
+   else{
+    const set={},del=[];
+    for(const [objectName,value] of now)if(!previous.has(objectName)||JSON.stringify(previous.get(objectName))!==JSON.stringify(value))set[objectName]=value;
+    for(const objectName of previous.keys())if(!now.has(objectName))del.push(objectName);
+    data.steps[String(version)]={set:Object.fromEntries(Object.entries(set).sort(([a],[b])=>a<b?-1:1)),del:del.sort()};
+   }
+   previous=now;
+  }
+  data.transient=[...new Set(data.transient)].sort();
+  return data;
+ }finally{fs.rmSync(directory,{recursive:true,force:true});}
+}
 const invoked=process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href;
 if(invoked){
- const v56=process.argv.includes('--v56'),v58=process.argv.includes('--v58'),v67=process.argv.includes('--v67'),v68=process.argv.includes('--v68'),v69=process.argv.includes('--v69'),v70=process.argv.includes('--v70'),v71=process.argv.includes('--v71'),v72=process.argv.includes('--v72'),v73=process.argv.includes('--v73'),v74=process.argv.includes('--v74'),v75=process.argv.includes('--v75'),v76=process.argv.includes('--v76'),v77=process.argv.includes('--v77'),v78=process.argv.includes('--v78'),v79=process.argv.includes('--v79'),v80=process.argv.includes('--v80'),v81=process.argv.includes('--v81'),v82=process.argv.includes('--v82'),v83=process.argv.includes('--v83'),v86=process.argv.includes('--v86'),v87=process.argv.includes('--v87'),v88=process.argv.includes('--v88'),v89=process.argv.includes('--v89'),v90=process.argv.includes('--v90');
- const text=serialize(v90?buildV90Reference():v89?buildV89Reference():v88?buildV88Reference():v87?buildV87Reference():v86?buildV86Reference():v83?buildV83Reference():v82?buildV82Reference():v81?buildV81Reference():v80?buildV80Reference():v79?buildV79Reference():v78?buildV78Reference():v77?buildV77Reference():v76?buildV76Reference():v75?buildV75Reference():v74?buildV74Reference():v73?buildV73Reference():v72?buildV72Reference():v71?buildV71Reference():v70?buildV70Reference():v69?buildV69Reference():v68?buildV68Reference():v67?buildV67Reference():v58?buildV58Reference():v56?buildV56Reference():buildReference());
- if(process.argv.includes('--write'))fs.writeFileSync(path.join(ROOT,v90?'scripts/d1-migration-window-v90-reference.json':v89?'scripts/d1-migration-window-v89-reference.json':v88?'scripts/d1-migration-window-v88-reference.json':v87?'scripts/d1-migration-window-v87-reference.json':v86?'scripts/d1-migration-window-v86-reference.json':v83?'scripts/d1-migration-window-v83-reference.json':v82?'scripts/d1-migration-window-v82-reference.json':v81?'scripts/d1-migration-window-v81-reference.json':v80?'scripts/d1-migration-window-v80-reference.json':v79?'scripts/d1-migration-window-v79-reference.json':v78?'scripts/d1-migration-window-v78-reference.json':v77?'scripts/d1-migration-window-v77-reference.json':v76?'scripts/d1-migration-window-v76-reference.json':v75?'scripts/d1-migration-window-v75-reference.json':v74?'scripts/d1-migration-window-v74-reference.json':v73?'scripts/d1-migration-window-v73-reference.json':v72?'scripts/d1-migration-window-v72-reference.json':v71?'scripts/d1-migration-window-v71-reference.json':v70?'scripts/d1-migration-window-v70-reference.json':v69?'scripts/d1-migration-window-v69-reference.json':v68?'scripts/d1-migration-window-v68-reference.json':v67?'scripts/d1-migration-window-v67-reference.json':v58?'scripts/d1-migration-window-v58-reference.json':v56?'scripts/d1-migration-window-v56-reference.json':'scripts/d1-migration-window-reference.json'),text);
+ const v56=process.argv.includes('--v56'),v58=process.argv.includes('--v58'),v67=process.argv.includes('--v67'),v68=process.argv.includes('--v68'),v69=process.argv.includes('--v69'),v70=process.argv.includes('--v70'),v71=process.argv.includes('--v71'),v72=process.argv.includes('--v72'),v73=process.argv.includes('--v73'),v74=process.argv.includes('--v74'),v75=process.argv.includes('--v75'),v76=process.argv.includes('--v76'),v77=process.argv.includes('--v77'),v78=process.argv.includes('--v78'),v79=process.argv.includes('--v79'),v80=process.argv.includes('--v80'),v81=process.argv.includes('--v81'),v82=process.argv.includes('--v82'),v83=process.argv.includes('--v83'),v86=process.argv.includes('--v86'),v87=process.argv.includes('--v87'),v88=process.argv.includes('--v88'),v89=process.argv.includes('--v89'),v90=process.argv.includes('--v90'),v91=process.argv.includes('--v91');
+ const text=serialize(v91?buildV91Reference():v90?buildV90Reference():v89?buildV89Reference():v88?buildV88Reference():v87?buildV87Reference():v86?buildV86Reference():v83?buildV83Reference():v82?buildV82Reference():v81?buildV81Reference():v80?buildV80Reference():v79?buildV79Reference():v78?buildV78Reference():v77?buildV77Reference():v76?buildV76Reference():v75?buildV75Reference():v74?buildV74Reference():v73?buildV73Reference():v72?buildV72Reference():v71?buildV71Reference():v70?buildV70Reference():v69?buildV69Reference():v68?buildV68Reference():v67?buildV67Reference():v58?buildV58Reference():v56?buildV56Reference():buildReference());
+ if(process.argv.includes('--write'))fs.writeFileSync(path.join(ROOT,v91?'scripts/d1-migration-window-v91-reference.json':v90?'scripts/d1-migration-window-v90-reference.json':v89?'scripts/d1-migration-window-v89-reference.json':v88?'scripts/d1-migration-window-v88-reference.json':v87?'scripts/d1-migration-window-v87-reference.json':v86?'scripts/d1-migration-window-v86-reference.json':v83?'scripts/d1-migration-window-v83-reference.json':v82?'scripts/d1-migration-window-v82-reference.json':v81?'scripts/d1-migration-window-v81-reference.json':v80?'scripts/d1-migration-window-v80-reference.json':v79?'scripts/d1-migration-window-v79-reference.json':v78?'scripts/d1-migration-window-v78-reference.json':v77?'scripts/d1-migration-window-v77-reference.json':v76?'scripts/d1-migration-window-v76-reference.json':v75?'scripts/d1-migration-window-v75-reference.json':v74?'scripts/d1-migration-window-v74-reference.json':v73?'scripts/d1-migration-window-v73-reference.json':v72?'scripts/d1-migration-window-v72-reference.json':v71?'scripts/d1-migration-window-v71-reference.json':v70?'scripts/d1-migration-window-v70-reference.json':v69?'scripts/d1-migration-window-v69-reference.json':v68?'scripts/d1-migration-window-v68-reference.json':v67?'scripts/d1-migration-window-v67-reference.json':v58?'scripts/d1-migration-window-v58-reference.json':v56?'scripts/d1-migration-window-v56-reference.json':'scripts/d1-migration-window-reference.json'),text);
  else process.stdout.write(text);
 }

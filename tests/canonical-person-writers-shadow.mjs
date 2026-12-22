@@ -26,7 +26,7 @@ const world = () => { const file = copyOf(chain); open(file); return file; };
 // A database before migration 0058: the person schema is absent (legacy compatibility).
 const legacyWorld = () => {
   const file = copyOf(chain);
-  exec(file, 'PRAGMA foreign_keys=OFF;' + ['person_key_claim', 'person_redirect', 'person_merge_member', 'person_merge', 'film_person_credit_record', 'person_record_alias', 'person_record_external_id', 'person_record', 'canonical_person_cas', 'canonical_person_authority'].map(t => `DROP TABLE IF EXISTS ${t};`).join(''));
+  exec(file, 'PRAGMA foreign_keys=OFF;' + ['person_key_claim', 'person_redirect', 'person_merge_member', 'person_merge', 'film_person_credit_record', 'person_record_alias', 'person_record_external_id', 'person_record', 'canonical_person_cas', 'canonical_person_authority', 'person_search_term', 'person_search_sort', 'person_search_state'].map(t => `DROP TABLE IF EXISTS ${t};`).join(''));
   open(file);
   return file;
 };
@@ -496,14 +496,16 @@ const nativeKey = id => ({scheme: id.startsWith('person:tmdb') ? 'tmdb_person' :
 {
   // 129 is the largest stored credit list of the catalog (production census 2026-12-07); the former 50-credit bound is gone.
   const sizes = [];
-  for (const count of [5, 129]) {
+  // The constant count is the writer's own contract, measured before 0092: with the search index tables every loaded Person adds its fences and unit rows (AIR-982 S2), so the batch then grows with the list.
+  for (const [count, indexed] of [[5, false], [129, false], [129, true]]) {
     const file = world();
+    if (!indexed) exec(file, 'DROP TABLE person_search_term; DROP TABLE person_search_sort; DROP TABLE person_search_state;');
     const ids = Array.from({length: count}, (_, i) => 'person:tmdb_actor/' + (7000 + i));
     for (const id of ids) await writePerson(file, id, {externalIds: [nativeKey(id)]});
     const seen = [];
     const env = envOf(file, {maxBinds: 100, onBatch: async statements => { seen.push(statements.length); }});
     await filmWrite(file, 'film:tmdb:900', {upsert: ids.map(personId => ({personId, role: 'actor'}))}, env);
-    sizes.push(Math.max(...seen));
+    if (!indexed) sizes.push(Math.max(...seen));
     assert.equal(one(file, "SELECT COUNT(*) FROM film_person_credit WHERE film_id='film:tmdb:900'"), count, count + ' credits stored');
     assert.deepEqual(sql(file, "SELECT person_id FROM film_person_credit WHERE film_id='film:tmdb:900' ORDER BY ordinal").map(row => row.person_id), ids, 'billing order kept as the ordinals');
     assert.equal(one(file, "SELECT COUNT(*) FROM film_person_credit_record WHERE film_id='film:tmdb:900' AND source='legacy'"), count, 'every credit is mirrored in the shadow');

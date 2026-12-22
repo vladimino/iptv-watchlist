@@ -1,9 +1,8 @@
--- STAGED, UNNUMBERED, NOT APPLIED (AIR-982 slice S1, ADR 0270 decision 3, Accepted).
--- It reserves NO number and writes NO schema_contract row and no version. Under the global D1 schema delivery gate (from migration 0068) the owner assigns its number when the
--- package is delivered; the responsible stream's Controller verifies the shared chain and predecessors and delivers the numbered file (which adds the schema_contract guard and version
--- step around exactly these statements) by routine merge and deploy. The exact apply is a separate owner GO and not a merge prerequisite. A deploy does not apply it.
--- Nothing reads or writes these tables yet: the pure builder `src/domain/person-search-index.js` is imported by no runtime path (S2 puts it into the Person writers, S3 adds the reconciler and
--- the backfill, S4 the read route). While the tables are absent, or the readiness marker is not `open`, Admin answers the typed `person_search_index_unbuilt`.
+-- STAGED CARRIER (AIR-982 slice S1, ADR 0270 decision 3, Accepted): the byte source of numbered migration 0092_person_search_index.sql. NOT APPLIED.
+-- The Product Owner assigned 0092 on 22 Dec 2026. This file writes NO schema_contract row and no version; the numbered file adds the guard and the version step
+-- around exactly these statements. The exact apply is a separate owner GO. A deploy does not apply either file.
+-- Writers (S2), the reconciler (S3) and the reader (S4) are delivered and inert while the tables are absent: a writer probes and adds nothing, the reader answers the typed
+-- `person_search_index_unbuilt`. With the tables present writers maintain units; the reader stays unbuilt until the readiness marker is `open`.
 --
 -- Risk class: compatible additive. Empty tables and one constant marker row; no existing table, row, column or trigger is touched; no trigger is created.
 -- Three STRICT tables, a DERIVED and DROPPABLE projection of `person_record`, `person_dimension`, `person_localization_source` and `person_record_alias`, never an authority:

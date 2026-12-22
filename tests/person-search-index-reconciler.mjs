@@ -19,7 +19,7 @@ const TA = 'person:tmdb_actor/190', TD = 'person:tmdb_director/190', LA = 'perso
 const P5 = 'person:tmdb_actor/191', P6 = 'person:tmdb_actor/192', P7 = 'person:tmdb_actor/193';
 const STAGED = fs.readFileSync('migrations/staged/person-search-index.sql', 'utf8');
 const exec = (file, text) => { const result = sqliteSync(['-bail', file], {input: 'PRAGMA foreign_keys=ON;\n' + text, encoding: 'utf8', maxBuffer: 1 << 28}); if (result.status !== 0) throw new Error(result.stderr); };
-const chain = migrated();
+const chain = migrated(91);
 let copies = 0;
 const copyOf = file => { const target = file.replace(/\.sqlite$/, '-r' + (copies++) + '.sqlite'); fs.copyFileSync(file, target); return target; };
 const IDS = [LA, LD, TA, TD, P5, P6, P7];

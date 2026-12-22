@@ -21,8 +21,8 @@ const AT = '2026-12-05T10:00:00.000Z', AT2 = '2026-12-06T10:00:00.000Z';
 const TA = 'person:tmdb_actor/190', TD = 'person:tmdb_director/190', LA = 'person:actor/clint-eastwood', LD = 'person:director/clint-eastwood';
 const STAGED = fs.readFileSync('migrations/staged/person-search-index.sql', 'utf8');
 const exec = (file, text) => { const result = sqliteSync(['-bail', file], {input: 'PRAGMA foreign_keys=ON;\n' + text, encoding: 'utf8', maxBuffer: 1 << 28}); if (result.status !== 0) throw new Error(result.stderr); };
-const chain = migrated();
-const staged = migrated();
+const chain = migrated(91);
+const staged = migrated(91);
 exec(staged, STAGED);
 let copies = 0;
 const copyOf = file => { const target = file.replace(/\.sqlite$/, '-w' + (copies++) + '.sqlite'); fs.copyFileSync(file, target); return target; };
@@ -233,4 +233,23 @@ const merge = (file, ids, extra = {}) => Members.mergePersons(envOf(file), {merg
   await db.batch([db.prepare("INSERT INTO person_record_alias (record_id,person_id,kind,value,source,language,type,observed_at,provenance_json) VALUES (?,?,?,?,?,?,?,?,?)").bind(TA, TA, 'name', 'Dirty Harry', 'tmdb', null, 'credit', AT, null), ...good.statements.map(([text, params]) => db.prepare(text).bind(...params))].map(item => item));
   await report(file, [TA]);
 }
+// ---- 7. a legacy Person WITHOUT a record that already holds a localization row and a source: admission makes them name inputs, and the unit includes them ----
+{
+  const identity = {dimension: 'identity', status: 'resolved', updatedAt: AT, source: 'letterboxd', sourceVersion: 'director/1', provenance: {scope: 'role'}, nextAction: 'stop'};
+  const localization = {dimension: 'localization', status: 'provisional', updatedAt: AT2, source: 'wikidata', sourceVersion: 'provisional', provenance: {value: 'Новое'}, value: 'Новое', nextAction: 'keep_provisional'};
+  const calls = {
+    state: (file, id) => recordPersonState(envOf(file), {id, expectedRevision: rev(file, 'person', id), at: AT2, requestId: 'held', person: {identity, localization}}),
+    mutate: (file, id) => mutatePerson(envOf(file), {id, expectedRevision: rev(file, 'person', id), at: AT2, person: {contractVersion: 1, roleId: id.slice(7), externalIds: [], aliases: []}}),
+    credit: (file, id) => mutateFilm(envOf(file), {id: 'film:tmdb:2', expectedRevision: rev(file, 'film', 'film:tmdb:2'), at: AT2, film: {contractVersion: 1, canonicalIdentity: null}, credits: {upsert: [{personId: id, role: 'director'}]}}),
+  };
+  for (const [name, call] of Object.entries(calls)) {
+    const file = world();
+    exec(file, `INSERT INTO person_dimension (person_id,dimension,status,source,source_version,provenance_json,value,authority,attempts,next_action,updated_at) VALUES ('${LD}','localization','reviewed','dictionary','dictionary','{"authority":"dictionary","value":"Словарь"}','Словарь','dictionary',0,'keep','${AT}');
+      INSERT INTO person_localization_source (person_id,source,value,source_version,provenance_json,observed_at,request_id,updated_at) VALUES ('${LD}','wikidata','Источник','wd:1','{"kind":"ru_label"}','${AT}','held','${AT}');`);
+    await call(file, LD);
+    await report(file, [LD]);
+    assert.ok(count(file, 'person_search_term', `person_id='${LD}' AND kind='name' AND term='словарь'`), name + ': the held reviewed name is indexed');
+  }
+}
+
 console.log('person-search-index-writers: ok');

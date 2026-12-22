@@ -205,7 +205,7 @@ async function planStateSearchIndex(db,{id,stored,plan,planned,at}){
  if(!(await personSearchIndexPresent(db)))return null;
  if(!planned)throw personSearchIndexUnplanned();
  const legacy=await many(db,'SELECT kind,value,provenance_json FROM person_alias WHERE person_id=?',[id]);
- return planPersonSearchMaintenance(db,{assertSql:fenced.assertSql,personIds:[planned.holder],present:true,apply:world=>{
+ return planPersonSearchMaintenance(db,{assertSql:fenced.assertSql,personIds:[planned.holder],admits:[id],present:true,apply:world=>{
   world.admit(id,planned.holder);
   if(plan.localization&&upsertOverwrites(stored,plan.localization)){
    const p=plan.localization;

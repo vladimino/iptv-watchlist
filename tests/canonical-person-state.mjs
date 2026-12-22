@@ -227,8 +227,13 @@ if(on(5)){
  // The owner review lands between the snapshot and the batch (it writes the dimension without this writer's revision): the in-batch guards still hold.
  for(const [name,incoming,expectedValue] of [['automatic',loc({value:'Автомат',provenance:{value:'Автомат'}}),'Гонка'],['dictionary',reviewed('Словарь-гонка','dictionary'),'Гонка'],['non-owner reviewed',loc({status:'reviewed',source:'other',sourceVersion:'other',provenance:{authority:'other',value:'Иное'},value:'Иное'}),'Гонка']]){
   const race=database('open');seedPerson(race);
-  const raced=envOf(race,{onBatch:()=>{sqlite(race,`INSERT INTO person_dimension (person_id,dimension,status,source,source_version,provenance_json,value,authority,attempts,next_action,updated_at) VALUES ('${ID}','localization','reviewed','owner','owner','{"authority":"owner"}','Гонка','owner',0,'keep','${T}')`);}});
-  await recordPersonState(raced,{id:ID,expectedRevision:0,at:T2,requestId:'race',person:{identity,localization:incoming}});
+  let landed=false;
+  const raced=envOf(race,{onBatch:()=>{if(landed)return;landed=true;sqlite(race,`INSERT INTO person_dimension (person_id,dimension,status,source,source_version,provenance_json,value,authority,attempts,next_action,updated_at) VALUES ('${ID}','localization','reviewed','owner','owner','{"authority":"owner"}','Гонка','owner',0,'keep','${T}')`);}});
+  const call={id:ID,expectedRevision:0,at:T2,requestId:'race',person:{identity,localization:incoming}};
+  // With the search index tables (0092) the input fence refuses the raced batch whole (AIR-982 S2: nothing written); the retry plans from the stored owner row and holds the value as before.
+  await assert.rejects(()=>recordPersonState(raced,call),code('film_person_precondition'));
+  assert.equal(revision(race,'person',ID),0,'the refused batch wrote nothing');
+  await recordPersonState(raced,call);
   assert.deepEqual(rows(race,"SELECT status,authority,value FROM person_dimension WHERE dimension='localization'"),[{status:'reviewed',authority:'owner',value:expectedValue}],'the raced owner value stands against '+name);
   assert.equal(one(race,"SELECT COUNT(*) FROM localization_conflict WHERE reason='owner_kept' AND value='"+incoming.value+"'"),1,'the held value is recorded in the batch ('+name+')');
   assert.equal(one(race,"SELECT COUNT(*) FROM person_alias WHERE value='"+incoming.value+"'"),1);

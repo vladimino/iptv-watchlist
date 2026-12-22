@@ -653,9 +653,10 @@ assert.equal(Object.values(violations(file)).reduce((sum, n) => sum + n, 0), 0);
 }
 
 // ---- 9d. P1.1: a Person of more than 96 records (the retired record cap) merges and splits through the REAL writers; statements stay constant in the number of records ----
-{
+// Run on both schemas: PERSON_STATEMENT_CAP bounds the writer's own statements, measured before 0092; with the index tables the unit fences and replaces ride outside it (AIR-982 S2).
+for (const [base, capped] of [[migrated(91), true], [chain, false]]) {
   const ids = Array.from({length: 130}, (_, index) => RL('many-' + String(index).padStart(3, '0')));
-  const f = copyOf(chain);
+  const f = copyOf(base);
   exec(f, `
   UPDATE film_person_baseline SET state='loading',reference='t' WHERE id=1; UPDATE film_person_baseline SET state='verified' WHERE id=1;
   UPDATE film_person_authority SET mode='prepared',generation=1 WHERE id=1; UPDATE film_person_authority SET mode='d1',generation=2 WHERE id=1;
@@ -691,7 +692,7 @@ assert.equal(Object.values(violations(file)).reduce((sum, n) => sum + n, 0), 0);
   }
   const done = readMembership(f);
   assert.equal(new Set(ids.map(id => done[id])).size, 130, 'every record is its own human again');
-  assert.ok(Math.max(...statementCounts) <= Store.PERSON_STATEMENT_CAP, 'one batch per command, within the statement cap, whatever the record count: ' + Math.max(...statementCounts));
+  if (capped) assert.ok(Math.max(...statementCounts) <= Store.PERSON_STATEMENT_CAP, 'one batch per command, within the statement cap, whatever the record count: ' + Math.max(...statementCounts));
   const v = await R.validateReconciliation(readInput(f), done, {storedClaims: storedClaims(f)});
   assert.equal(v.ok, true, JSON.stringify(v.checks.filter(check => !check.ok)));
 }

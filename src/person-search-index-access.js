@@ -1,7 +1,7 @@
 // AIR-982 S4 (ADR 0270 decisions 3 and 4): the ONE narrow seam between the Person search reader and the Person-owned derived term index.
 //
 // The reader (src/person-search-reader.js) never writes SQL against the index itself: every statement it needs is built here, as {sql, params}, and every row it gets back is
-// normalized here to {pos, personId, nameId, term?, ...}. The physical names below are those of S1's staged schema (migrations/staged/person-search-index.sql, not yet numbered or applied); a rename there changes only this file,
+// normalized here to {pos, personId, nameId, term?, ...}. The physical names below are those of S1's staged schema (migrations/staged/person-search-index.sql, numbered 0092, not applied); a rename there changes only this file,
 // and tests/person-search-index-seam.mjs (run on that schema) is the conformance contract:
 //   term table   (kind, term, person_id, name_id, src_mask)  PRIMARY KEY (kind, term, person_id, name_id), WITHOUT ROWID
 //                kind 'name' (the verified normalized text), 'gram' (trigram candidate), 'token' (word, for queries whose every token is shorter than three characters)

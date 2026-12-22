@@ -12,7 +12,7 @@ import {normalizeFilmSearchText} from '../../src/domain/film-search.js';
 import {personSearchNames, truncateName} from '../../src/domain/person-search-names.js';
 
 export const AT = '2026-12-21T10:00:00.000Z';
-export const chain = migrated();
+export const chain = migrated(91);
 let copies = 0;
 export const exec = (file, text) => { const result = sqliteSync(['-bail', file], {input: 'PRAGMA foreign_keys=ON;\n' + text, encoding: 'utf8', maxBuffer: 1 << 28}); if (result.status !== 0) throw new Error(result.stderr); };
 export const rows = (file, text) => sql(file, text);

@@ -286,7 +286,7 @@ export function mirroredAliasRows(recordId,legacyRows,at){
 // legacy name aliases of its id. Returns the Persons whose stored name image the seam must load and `apply(world, at)`, the delta over that image. Read only.
 export async function readCreditAdmissionModel(db,ids){
  const list=sortedUnique(ids);
- if(!list.length)return {personIds:[],apply:()=>{}};
+ if(!list.length)return {personIds:[],admits:[],apply:()=>{}};
  const siblings=list.map(nativeSiblingOf).filter(Boolean);
  const everyone=JSON.stringify(sortedUnique([...list,...siblings]));
  const [stored,persons,legacy]=await Promise.all([
@@ -307,7 +307,7 @@ export async function readCreditAdmissionModel(db,ids){
  const personIds=sortedUnique(list.filter(id=>assigned.has(id)).map(id=>assigned.get(id)));
  const aliasesOf=new Map();
  for(const row of legacy)aliasesOf.set(row.person_id,[...(aliasesOf.get(row.person_id)||[]),row]);
- return {personIds,apply:(world,at)=>{
+ return {personIds,admits:[...admitted.keys()],apply:(world,at)=>{
   for(const [id,holder] of admitted)world.admit(id,holder);
   for(const id of list)if(world.has(id))for(const row of mirroredAliasRows(id,aliasesOf.get(id)||[],at))world.upsertAlias(id,row,{mode:'ignore'});
  }};

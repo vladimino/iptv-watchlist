@@ -12,7 +12,7 @@ Read, never assume: `canonical_person_authority` (mode must be `canonical`, writ
 
 ## Step 1: schema apply (**requires separate owner GO**)
 
-* The owner assigns the migration number. [`migrations/staged/person-search-index.sql`](../../migrations/staged/person-search-index.sql) is unnumbered by design; no number is reserved or invented anywhere in the repository. The Controller delivers the numbered file (with the `schema_contract` guard and version step) under the [global D1 schema delivery gate](../process/agent-workflow.md#global-d1-schema-delivery-from-migration-0068). A deploy does not apply it.
+* The owner assigned 0092: [`0092_person_search_index.sql`](../../migrations/0092_person_search_index.sql), delivered under the [global D1 schema delivery gate](../process/agent-workflow.md#global-d1-schema-delivery-from-migration-0068), not applied. A deploy does not apply it. Command, pins and recovery: [step 1 of the backfill runbook](person-search-index-backfill.md#step-1-schema-apply-owner-go-apply-the-numbered-migration).
 * Precondition: step 0 readbacks; `personSearchIndexSchemaState` is `absent`.
 * Readback: three tables and both indexes `present` with the staged columns; `person_search_term` and `person_search_sort` hold 0 rows; `person_search_state` holds exactly `(1, 'closed')`; `schema_contract` shows the new version.
 * From this moment the Person writers maintain the index unit of every Person they touch, with the marker still `closed`.

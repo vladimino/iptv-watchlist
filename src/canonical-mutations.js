@@ -375,7 +375,7 @@ async function planCreditSearchIndex(db,{ids,at}){
  if(!(await personSearchIndexPresent(db)))return null;
  const model=await readCreditAdmissionModel(db,ids);
  if(!model.personIds.length&&!ids.length)return null;
- return planPersonSearchMaintenance(db,{assertSql,personIds:model.personIds,present:true,apply:world=>model.apply(world,at)});
+ return planPersonSearchMaintenance(db,{assertSql,personIds:model.personIds,admits:model.admits,present:true,apply:world=>model.apply(world,at)});
 }
 
 async function planPersonWriteSearchIndex(env,{id,person,at,planned}){
@@ -383,7 +383,7 @@ async function planPersonWriteSearchIndex(env,{id,person,at,planned}){
  if(!(await personSearchIndexPresent(db)))return null;
  if(!planned)throw personSearchIndexUnplanned();
  const aliases=shadowAliasRowsOf(id,person,at);
- return planPersonSearchMaintenance(db,{assertSql,personIds:[planned.holder],present:true,apply:world=>{
+ return planPersonSearchMaintenance(db,{assertSql,personIds:[planned.holder],admits:[id],present:true,apply:world=>{
   world.admit(id,planned.holder);
   for(const alias of aliases)world.upsertAlias(id,{kind:alias.kind,value:alias.value,source:alias.source,type:alias.type,observed_at:alias.observedAt},{mode:'ignore'});
  }});
