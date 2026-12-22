@@ -614,7 +614,7 @@ export function evaluateCatalogEnrichment(facts, now) {
 //   unknown / schema_missing (pre-0065 schema)                     -> waiting, no issue (neutral, like the Film stream's missing schema)
 //   unknown / shared_lane_unreadable                               -> delayed, no issue (`catalog_enrichment_unreadable` already alerts for the same cause)
 //   unknown, any other reason, or an unreadable read               -> degraded, `person_enrichment_unreadable` with the typed reason (every stream: unreadable facts are never green and alert after two snapshots)
-// stuck, or unknown / progress_unread, while the whole remaining backlog is fewer than 10 failing rows -> delayed, no issue: particular items, and nothing else is left to do
+// stuck, or unknown / progress_unread, while the whole remaining backlog is fewer than 10 failing rows (and the AI rows that wait for them) -> delayed, no issue: particular items, and nothing else is left to do
 // `clocks` are the tick clocks of the catalog read: `personProgressAt` (the last settled lookup) and `personClosedAt` (the last closure without a request); null = none in the 8 h window, or unread.
 export function evaluatePersonEnrichment(facts, now, clocks = null) {
   const out = (state, status, issues, extra = {}) => ({stream: 'person_enrichment', state, issues, facts: {status, ...extra}});
@@ -622,7 +622,8 @@ export function evaluatePersonEnrichment(facts, now, clocks = null) {
   const code = String(facts.reasonCode || '').replace(/[^a-z_]/g, '').slice(0, 40);
   const settledAt = clocks?.personProgressAt ?? null, ran = Math.max(time(settledAt) ?? -Infinity, time(clocks?.personClosedAt) ?? -Infinity);
   const failingRows = (facts.names?.failing ?? 0) + (facts.portraits?.failing ?? 0);
-  const fewFailingLeft = failingRows > 0 && failingRows < THRESHOLDS.personFailingRows && facts.bounds?.capped !== true && facts.names?.backlog + facts.portraits?.backlog === failingRows && facts.inbox?.pending === 0 && facts.bootstrap?.state === 'done';
+  const aiRows = facts.names?.ai ?? 0; // one per Person: it stays due, not failed, while that Person's own lookup fails
+  const fewFailingLeft = failingRows > 0 && failingRows < THRESHOLDS.personFailingRows && facts.bounds?.capped !== true && aiRows <= failingRows && facts.names?.backlog + facts.portraits?.backlog === failingRows + aiRows && facts.inbox?.pending === 0 && facts.bootstrap?.state === 'done';
   const typed = {reason: code || null, nameBacklog: facts.names?.backlog ?? null, portraitBacklog: facts.portraits?.backlog ?? null, capped: facts.bounds?.capped === true, lastProgressAt: facts.lastProgressAt ?? settledAt ?? null, oldestDueAt: facts.oldestDueAt ?? null, nextRetryAt: facts.nextRetryAt ?? null, inbox: facts.inbox?.pending ?? null};
   switch (facts.state) {
     case 'disabled': case 'not_activated': return out('waiting', facts.state, [], typed);

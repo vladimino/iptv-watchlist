@@ -99,6 +99,9 @@ assert.deepEqual(keys(r.verdict),['person_enrichment_unreadable'],'unknown is vi
 {const failed=n=>['name','portrait'].flatMap(part=>['tmdb','wikidata'].flatMap(source=>[0,1,2].map(()=>({part,source,status:'due',failures:4,retry:T(-MIN),due:T(-9*H)})))).slice(0,n);
  for(const [ticks,key] of [[[],'person_enrichment_unreadable'],[[tick(T(-7*H),T(-7*H))],'person_enrichment_stuck']]){
   for(const [n,expected] of [[1,[]],[9,[]],[10,[key]]]){r=await run({persons:failed(n),ticks});assert.deepEqual([r.verdict.state,keys(r.verdict)],[expected.length?'degraded':'delayed',expected],n+' failing rows left');}
+  // an untried AI row waits for the failing lookup of its Person; more AI rows than failing ones cannot all be waiting
+  r=await run({persons:[...failed(1),{part:'name',source:'ai',due:T(-9*H)}],ticks});assert.deepEqual(keys(r.verdict),[],'one failing row and its AI row');
+  r=await run({persons:[...failed(1),{part:'name',source:'ai',due:T(-9*H)},{part:'name',source:'ai',due:T(-9*H)}],ticks});assert.deepEqual(keys(r.verdict),[key]);
   r=await run({persons:[...failed(3),{part:'portrait',source:'wikidata',due:T(-9*H)}],ticks});assert.deepEqual(keys(r.verdict),[key],'other due work is not done either');}}
 // backed off without failures is idle, not failing
 r=await run({persons:[{status:'due',retry:T(20*MIN)}]});assert.deepEqual([r.person.state,keys(r.verdict)],['idle',[]]);

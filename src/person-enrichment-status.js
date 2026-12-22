@@ -46,7 +46,7 @@ const unreadableProgress=()=>({read:'unread',at:null});
 // The SQL of the shallow read, exported so a test can assert the query plans.
 export const QUERIES=Object.freeze({
  scope:"SELECT activated,enabled,bootstrap_state,bootstrap_cursor,updated_at FROM catalog_enrichment_scope WHERE scope='person'",
- backlog:"SELECT part,COUNT(*) n,SUM(CASE WHEN failures>0 THEN 1 ELSE 0 END) f FROM (SELECT part,failures FROM person_enrichment_state WHERE part<>'person' AND status IN ('due','deferred_repair') LIMIT ?) GROUP BY part",
+ backlog:"SELECT part,COUNT(*) n,SUM(CASE WHEN failures>0 THEN 1 ELSE 0 END) f,SUM(CASE WHEN source='ai' AND failures=0 THEN 1 ELSE 0 END) w FROM (SELECT part,source,failures FROM person_enrichment_state WHERE part<>'person' AND status IN ('due','deferred_repair') LIMIT ?) GROUP BY part",
  head:"SELECT due_since,retry_at FROM person_enrichment_state WHERE cohort=? AND part<>'person' AND status IN ('due','deferred_repair') ORDER BY COALESCE(retry_at,''),due_since LIMIT 1",
  signals:"SELECT COUNT(*) n,MIN(armed_at) oldest FROM (SELECT armed_at FROM enrichment_signal WHERE state='pending' AND kind IN ('person_admitted','person_changed') AND acked_version<version ORDER BY armed_at LIMIT ?)",
  deepStatus:"SELECT part,status,COUNT(*) n FROM person_enrichment_state WHERE part<>'person' GROUP BY part,status",
@@ -79,7 +79,7 @@ export async function readFacts(env,{now,sharedLane=null,deep=false,tickProgress
   for(let attempt=0;attempt<2;attempt++){
   const rows=await readAll(handle,QUERIES.backlog,[CAP+1]);
   for(const r of rows)need(PARTS.has(r.part)&&isCount(r.n)&&isCount(r.f));
-  const part=name=>{const r=rows.find(x=>x.part===name);return {backlog:r?r.n:0,failing:r?r.f:0};};
+  const part=name=>{const r=rows.find(x=>x.part===name);return {backlog:r?r.n:0,failing:r?r.f:0,...(name==='name'?{ai:r?r.w??0:0}:{})};};
   const total=rows.reduce((sum,x)=>sum+x.n,0);
   facts.backlog={total:Math.min(total,CAP),capped:total>CAP,name:part('name'),portrait:part('portrait')};
   let dueNow=false,oldestDueAt=null,nextRetryAt=null;
@@ -250,7 +250,8 @@ export function present(facts,verdict=classify(facts)){
  return {
   state:verdict.state,reasonCode:verdict.reasonCode,
   readable:verdict.state!=='unknown',
-  names:{backlog:known?cnt(nm?.backlog):null,complete:statusOk?cnt(dn.complete):null,gaps:statusOk?cnt(dn.gaps):null,failing:cnt(failName)},
+  // `ai`: untried AI rows of the backlog; such a row can wait for the lookups of its own Person
+  names:{backlog:known?cnt(nm?.backlog):null,ai:known?cnt(nm?.ai):null,complete:statusOk?cnt(dn.complete):null,gaps:statusOk?cnt(dn.gaps):null,failing:cnt(failName)},
   portraits:{backlog:known?cnt(pt?.backlog):null,presentPersons:portraitOk?cnt(dp?.presentPersons):null,absentPersons:portraitOk?cnt(dp?.absentPersons):null,unusablePersons:portraitOk?cnt(dp?.unusablePersons):null,failing:cnt(failPortrait)},
   // capped: names.backlog and portraits.backlog are LOWER BOUNDS (the capped subquery has no ORDER BY, so the per-part split is arbitrary)
   bounds:{cap:CAP,capped:facts.backlog?.capped===true,lowerBound:facts.backlog?.capped===true,failingLowerBound:facts.backlog?.capped===true||!statusOk,deep:allDeep},

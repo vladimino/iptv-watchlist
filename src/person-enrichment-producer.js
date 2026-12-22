@@ -135,7 +135,8 @@ export async function stepAi(env,{persons,deps,generation,leaseId,now,model=DEFA
   // (a causal re-arm reopens it). Without this a due row of an ineligible Person would be picked again and again. Unanswered lookups are a wait, not a verdict: the row stays due.
   else if(row&&(row.status==='due'||row.status==='deferred_repair')&&verdict.reason!=='lookups_unanswered'&&verdict.reason!=='inventory_unknown')skippedSettled.push(await stateOnly({person,digest},{status:'not_applicable',reason:verdict.reason,sourceVersion:digest,codeVersion:PROMPT_VERSION}));
  }
- if(!eligible.length)return {ran:false,reason:'none_eligible',skipped:persons.length,settled:skippedSettled.length};
+ const closed=skippedSettled.filter(item=>item.status==='applied').length; // rows closed `not_applicable` by this call, without asking the model
+ if(!eligible.length)return {ran:false,reason:'none_eligible',skipped:persons.length,settled:skippedSettled.length,closed};
  const batch=await runBatch({runner:deps.aiRunner,model,items:eligible.map(entry=>entry.item)});
  const byId=new Map(eligible.map(entry=>[entry.item.id,entry]));
  const results=[];
@@ -165,5 +166,5 @@ export async function stepAi(env,{persons,deps,generation,leaseId,now,model=DEFA
   const reason=(batch.rejected.find(item=>item.id===id)||{}).reason||'unanswered';
   results.push(await stateOnly(entry,{status:'due',reason,failureClass:'repairable',failureSignature:reason,retryAt:backoff(now,entry.person.aiFailures+1),sourceVersion:entry.digest,codeVersion:PROMPT_VERSION}));
  }
- return {ran:true,results,written:results.filter(item=>item.status==='applied'&&acceptedIds.has(item.id)&&!item.outcome).map(item=>item.id),retry:batch.retry,rejected:batch.rejected,cost:batch.cost,model,inputDigest:batch.inputDigest};
+ return {ran:true,results,closed,written:results.filter(item=>item.status==='applied'&&acceptedIds.has(item.id)&&!item.outcome).map(item=>item.id),retry:batch.retry,rejected:batch.rejected,cost:batch.cost,model,inputDigest:batch.inputDigest};
 }

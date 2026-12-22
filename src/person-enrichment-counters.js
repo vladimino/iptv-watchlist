@@ -35,7 +35,9 @@ export function tallyPersonUnit(counts,{work,result,at}){
 }
 // One Workers AI batch / row: `ran` is stepAi's answer; `written` lists only Persons whose ai name committed (status applied) in this call.
 export function tallyPersonAi(counts,{ran,at}){
- if(counts.personAttempted===undefined||!ran?.ran)return;
+ if(counts.personAttempted===undefined||!ran)return;
+ if(ran.closed>0)stampClosed(counts,at); // also when no row was eligible and the model was not called
+ if(!ran.ran)return;
  counts.personAttempted++;
  const applied=(ran.results||[]).filter(item=>item.status==='applied').length;
  if(!applied)return;
@@ -43,5 +45,4 @@ export function tallyPersonAi(counts,{ran,at}){
  counts.personNamesWritten+=Array.isArray(ran.written)?ran.written.length:0;
  // `applied` says the outcome row moved, also for a `due` retry: the item's `state` says whether it settled
  if(ran.results.some(item=>item.status==='applied'&&SETTLED.has(item.state)))stamp(counts,at);
- if(ran.results.some(item=>item.status==='applied'&&item.state==='not_applicable'))stampClosed(counts,at);
 }

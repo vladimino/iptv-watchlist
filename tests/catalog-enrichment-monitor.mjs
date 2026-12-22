@@ -10,6 +10,7 @@ import {dailyDue} from '../src/domain/orchestration-policy.js';
 import {readMonitorFacts,totalStopSql,justifiedFilms} from '../src/catalog-enrichment-store.js';
 import {drain,BUDGET} from '../src/catalog-enrichment-drain.js';
 import {writeRecordEvidence} from '../src/canonical-person-store.js';
+import {emitStatement} from '../src/person-enrichment-store.js';
 import {readPersonEnrichmentStatus} from '../src/person-enrichment-status.js';
 
 const MIN=60000,HOUR=3600000;
@@ -238,13 +239,40 @@ const base=(over={})=>({configured:true,control:{state:'active',generation:3},en
   const left=rows(w.file,"SELECT COUNT(*) n FROM person_enrichment_state WHERE part<>'person' AND status='due'")[0].n;
   assert.equal(settled,0,'no lookup settled in the last 8 hours');if(failingPersons)assert.ok(rows(w.file,"SELECT SUM(json_extract(counts_json,'$.personFailed')) n FROM catalog_enrichment_tick")[0].n>=5,'the lookups did fail');assert.ok(left>0,'work is still due, so the clock is what keeps it silent');
  }
+ // the AI fallback, through the real drainer with a model runner
+ async function aiCases(){
+  const seed=async ids=>{const w=world(films(1));
+   sql(w.file,`INSERT INTO catalog_enrichment_scope (scope,activated,enabled,bootstrap_state,revision,updated_at) VALUES ('person',1,1,'done',1,'${T}')`);
+   for(const n of ids){const id='person:tmdb_actor/'+n;sql(w.file,`INSERT INTO person (id,role_id,contract_version,updated_at) VALUES ('${id}','tmdb_actor/${n}',1,'${T}')`);
+    await writeRecordEvidence(w.env,{at:T,personId:id,expectedRevision:0,records:[{recordId:id,source:'tmdb',externalIds:[{scheme:'tmdb_person',value:String(n),trusted:true,source:'tmdb',obtained:'credit',observedAt:T}],aliases:[{value:'Song Kang',source:'tmdb',type:'credit',observedAt:T}],credits:[]}]});}
+   sql(w.file,"UPDATE enrichment_signal SET cause_ref='bootstrap' WHERE kind='person_admitted'"); // historical Persons, as the bootstrap admits them
+   return w;};
+  const nameless=id=>res(200,JSON.stringify({id,name:'Song',translations:{translations:[]},also_known_as:[],external_ids:{},profile_path:null}));
+  const run=(w,h,personAi,down)=>{let k=0;const at=T0+h*HOUR;return drain(w.env,{runId:'ai-'+(runs++),clock:()=>new Date(at+(k++)).toISOString(),tools:{},personAi,
+   fetchImpl:async url=>{const person=/person\/(\d+)/.exec(String(url));return person?(down?res(503):nameless(Number(person[1]))):answer(url,()=>null);}});};
+  const person=async(w,h)=>{const at=T0+h*HOUR+10*MIN,lane=await readMonitorFacts(w.env,{now:at}),status=await readPersonEnrichmentStatus(w.env,{now:at,sharedLane:lane,tickProgressAt:lane.personProgressAt??null,tickClosedAt:lane.personClosedAt??null});
+   return {lane,status,alerts:keys(P.evaluatePersonEnrichment(status,at,lane))};};
+  // one Person named by the model, reopened by a change, whose own lookup then fails for good: its AI row waits untried, and nothing else is left
+  {const w=await seed([700]);
+   const model=async(name,body)=>({response:JSON.stringify([...body.messages[1].content.matchAll(/"id":"([^"]+)"/g)].map(m=>({id:m[1],ru:'Сон Кан',confidence:'high'}))),usage:{prompt_tokens:20,completion_tokens:5}});
+   await run(w,0,model,false);
+   const [text,params]=emitStatement({kind:'person_changed',subject:'person:tmdb_actor/700',cause:'person_membership',at:new Date(T0+HOUR).toISOString()});await w.env.DB.prepare(text).bind(...params).run();
+   for(let h=2;h<=26;h++){await run(w,h,model,true);const p=await person(w,h);assert.deepEqual(p.alerts,[],'one failing Person with a waiting AI row at '+h+' h: '+p.status.state+'/'+p.status.reasonCode);}
+   const p=await person(w,26);assert.deepEqual([p.status.names.ai,p.status.names.backlog+p.status.portraits.backlog-p.status.names.failing-p.status.portraits.failing],[1,1],'the waiting row is the AI one');}
+  // AI rows of Persons that no longer need the model are closed without a call, and the tick dates it
+  {const w=await seed([701,702,703]);await run(w,0,async()=>({response:'not json',usage:{prompt_tokens:1,completion_tokens:1}}),false);
+   sql(w.file,"UPDATE person_enrichment_state SET cohort='new' WHERE part='person'");
+   await run(w,9,async()=>{throw new Error('the model must not be called');},false);
+   assert.equal(rows(w.file,"SELECT COUNT(*) n FROM person_enrichment_state WHERE source='ai' AND status='not_applicable'")[0].n,3);
+   assert.ok((await person(w,9)).lane.personClosedAt>=new Date(T0+9*HOUR).toISOString(),'the closures are dated');}
+ }
  // the Films bound: one stubborn item (or nine) on an idle catalogue is silent, ten are a stop
  for(const [n,expected] of [[1,[]],[9,[]],[10,['catalog_enrichment_no_progress']]]){
   const w=world(films(n));
   for(let h=0;h<=30;h++)await hour(w,h,()=>503);
   assert.deepEqual(keys(await judge(w,30)),expected,n+' failing Film(s)');
  }
- await Promise.all([personCases(),keylessCase(0),keylessCase(2)]);
+ await Promise.all([personCases(),keylessCase(0),keylessCase(2),aiCases()]);
  // the failed-work SELECT reads the two partial indexes, never the whole state table
  for(const universal of [false,true]){
   const plan=sqliteSync([migrated()],{input:'EXPLAIN QUERY PLAN '+totalStopSql(' AND '+justifiedFilms(universal))+';',encoding:'utf8'}).stdout;
