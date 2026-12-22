@@ -7,7 +7,7 @@ const HEALTH_SUBSYSTEM_TEXT = {
   prediction: 'Прогнозы', prediction_queue: 'Очередь прогнозов', discovery: 'Discovery', poster: 'Постеры', letterboxd_archive: 'Архив Letterboxd',
 };
 const HEALTH_STATUS_TEXT = {clear: 'в порядке', clear_in_scope: 'в порядке в пределах снимка', attention: 'требует внимания', unknown: 'неизвестно'};
-const HEALTH_EVIDENCE_TEXT = {observed: 'прочитано', not_supplied: 'источник не читается этой страницей', object_missing: 'объекта нет в хранилище'};
+const HEALTH_EVIDENCE_TEXT = {observed: 'прочитано', not_supplied: 'источник не читается этой страницей', object_missing: 'объекта нет в хранилище', unreadable: 'данные не прочитались'};
 const HEALTH_SEVERITY_TEXT = {critical: 'срочно', warning: 'важно', info: 'не срочно'};
 const HEALTH_CATEGORY_TEXT = {conflict: 'конфликт', stuck: 'застряло', stale: 'устарело', missing_asset: 'нет ресурса', external_refresh: 'нужен внешний источник', incomplete: 'не завершено'};
 const HEALTH_REASON_TEXT = {
@@ -40,7 +40,7 @@ const HEALTH_REASON_TEXT = {
   continuation_running_stale: 'Continuation числится запущенным дольше двух lease.',
   continuation_not_advanced: 'Continuation не продвинулся после истечения gate.',
   poster_missing: 'У фильма нет постера.',
-  posters_missing: 'В каталоге есть записи без постера.',
+  posters_missing: 'В каталоге есть фильмы без постера: ждут обогащения или причина не доказана.',
   baseline_missing: 'Baseline Letterboxd не импортирован.',
   baseline_age_unknown: 'Возраст baseline Letterboxd не определить.',
   baseline_stale: 'Baseline Letterboxd старше порога.',
@@ -62,7 +62,7 @@ const HEALTH_FRESHNESS_TEXT = {fresh: 'свежо', stale: 'устарело', u
 const HEALTH_SUBJECT_TEXT = {generation: 'поколение', film: 'фильм', observation: 'наблюдение', queue: 'очередь', continuation: 'continuation', catalog: 'каталог', archive: 'архив', subsystem: 'подсистема'};
 const HEALTH_SOURCE_TEXT = {
   published: 'указатель поколения', films: 'фильмы программы', viewIndex: 'индекс отпечатков и прогнозов', profile: 'профиль вкуса', predictionQueue: 'очередь прогнозов',
-  discovery: 'continuation discovery', posters: 'копия каталога (постеры)', observations: 'нерешённые наблюдения', letterboxd: 'baseline Letterboxd',
+  discovery: 'continuation discovery', posters: 'канонические постеры (D1)', observations: 'нерешённые наблюдения', letterboxd: 'baseline Letterboxd',
 };
 
 function healthPlural(count, one, few, many) {
@@ -188,11 +188,10 @@ function healthNextStep(group) {
   return `Разобраться вручную: ${concrete}.${unknown}${links}`;
 }
 
-// Eligible describes the subject in the health answer, not a control on this page. Only the poster and archive
-// pages expose that workflow, and each still confirms on its own. Limb is a read-only list. Discovery has no page.
+// Eligible describes the subject in the health answer, not a control on this page. Only the archive
+// page exposes that workflow, and it still confirms on its own. Limb is a read-only list. Discovery has no page.
 function healthEligibleStep(action, concrete, links) {
   const nav = links ? ' Ссылка только открывает страницу.' : '';
-  if (action.code === 'poster_hydration') return `На странице «Постеры» есть свой запуск со своей проверкой.${nav}${links}`;
   if (action.code === 'archive_import') return `На странице «Архив Letterboxd» есть свой запуск со своей проверкой.${nav}${links}`;
   if (action.code === 'metadata_refresh') return `Лимб только показывает записи. Обновления метаданных там нет.${nav}${links}`;
   if (action.code === 'prediction_retry') return `Лимб только показывает записи. Повтора прогноза там нет.${nav}${links}`;

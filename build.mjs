@@ -30,8 +30,8 @@ assets['/admin-identity-revoke.js']={body:bundleAdmin([fs.readFileSync('src/admi
 assets['/admin/identity/group']={body:fs.readFileSync('public/admin-identity-group.html','utf8'),type:'text/html'};
 assets['/admin-identity-group.js']={body:bundleAdmin([fs.readFileSync('src/admin/identity-group-client.js','utf8'),fs.readFileSync('src/admin/identity-group-view.js','utf8'),fs.readFileSync('public/admin-identity-group.js','utf8')]),type:'text/javascript'};
 assets['/admin/posters']={body:fs.readFileSync('public/admin-posters.html','utf8'),type:'text/html'};
-// The poster page: the GET client, the explicit POST client of the maintenance route, the pure run logic and the page script.
-assets['/admin-posters.js']={body:bundleAdmin([fs.readFileSync('src/admin/client.js','utf8'),fs.readFileSync('src/admin/posters-client.js','utf8'),fs.readFileSync('src/admin/posters-run.js','utf8'),fs.readFileSync('public/admin-posters.js','utf8')]),type:'text/javascript'};
+// The poster page: the GET client and the page script. src/admin/posters-run.js, the runner of the maintenance route, is no longer bundled (AIR-816).
+assets['/admin-posters.js']={body:bundleAdmin([fs.readFileSync('src/admin/client.js','utf8'),fs.readFileSync('src/admin/posters-client.js','utf8'),fs.readFileSync('public/admin-posters.js','utf8')]),type:'text/javascript'};
 assets['/admin/settings']={body:fs.readFileSync('public/admin-settings.html','utf8'),type:'text/html'};
 // Card CU (AIR-611): the settings page. The GET client, the explicit POST client of the owner control route, the pure view logic and the page script.
 assets['/admin-settings.js']={body:bundleAdmin([fs.readFileSync('src/admin/client.js','utf8'),fs.readFileSync('src/admin/settings-client.js','utf8'),fs.readFileSync('src/admin/settings-view.js','utf8'),fs.readFileSync('public/admin-settings.js','utf8')]),type:'text/javascript'};
