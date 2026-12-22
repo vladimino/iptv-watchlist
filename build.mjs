@@ -446,7 +446,7 @@ writeAtomic('dist/server/index.js',[
  personalConsumerBundle(),
  scopedImports('src/prediction-d1.js','PredictionD1','const {writerGuardStatement,commitHeadStatement,eventStatements}=PredictionMigrationControl;'),
  scopedImports('src/person-film-facts.js','PersonFilmFacts','const {database,many,one}=FilmPersonAuthority;\n'+
-  'const {markerState,readFilms}=PersonalFacts;\n'+
+  'const {readPersonalConsumerAuthority,readPersonalConsumerTerms}=PersonalConsumers;\n'+
   'const {readAvailabilityByFilm,readAvailabilityWindow}=AvailabilityReader;'),
  scopedImports('src/person-filmography-reader.js','PersonFilmographyReader','const {database,failed,readBatch}=FilmPersonAuthority;\n'+
   'const {locatePerson,readPersonGate}=CanonicalPersonReader;\n'+

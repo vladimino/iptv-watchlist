@@ -12,7 +12,7 @@
 //      const authority=await readFactAuthorities(env)
 //        -> {personal:{ok,reason?,generation?}, watchlist:{ok,reason?,mode?,generation?}}   (never throws)
 //      sameFactAuthorities(before,after)    the closing fence of a multi-statement read
-//    personal.ok is ONLY Stage A open at its flip generation (ADR 0246). No other store is ever substituted (ADR 0271 decision 8).
+//    personal.ok is ONLY Stage A open at its flip generation (ADR 0246), as the Personal consumer seam (src/personal-consumers.js) routes it; `legacy` there is not readable here. No other store is ever substituted (ADR 0271 decision 8).
 // 4. Current programme = ADR 0114 `available` or `soon`, computed only by filmAvailability behind the two availability readers:
 //      await readProgrammeSet(env,{nowMs})              the whole pinned window (readAvailabilityWindow), for a filter
 //      await readProgrammeMarks(env,filmIds,{nowMs})    the given Films only (readAvailabilityByFilm), for the marks of a page (at most PROGRAMME_MARKS_MAX)
@@ -23,7 +23,7 @@
 //      await readPersonalMarks(env,filmIds)              -> Map(filmId -> {watched:{mark,coverage}, rating:{state,value}})   (never throws)
 //      await readWatchlistMarks(env,filmIds,authority)   -> Map(filmId -> true|false|null)                                  (never throws)
 import {database,many,one} from './film-person-authority.js';
-import {markerState,readFilms} from './personal-facts.js';
+import {readPersonalConsumerAuthority,readPersonalConsumerTerms} from './personal-consumers.js';
 import {readAvailabilityByFilm,readAvailabilityWindow} from './availability-reader.js';
 
 const WATCHED_ROW="((x.kind='watched' AND x.value=1) OR (x.kind='rating' AND x.value IS NOT NULL))";
@@ -35,7 +35,6 @@ export const WATCHLIST_FILM_IDS_SQL='SELECT w.film_id AS film_id FROM watchlist_
 export const JSON_FILM_IDS_SQL='SELECT DISTINCT value AS film_id FROM json_each(?)';
 
 // ---- authorities ----
-const PERSONAL_MARKER_SQL="SELECT stage,state,generation,flip_generation FROM personal_stage WHERE stage='A'";
 const WATCHLIST_MARKER_SQL='SELECT mode,generation FROM watchlist_membership_authority WHERE id=1';
 const refused=reason=>({ok:false,reason});
 export async function readFactAuthorities(env){
@@ -44,8 +43,9 @@ export async function readFactAuthorities(env){
  if(!db)return {personal:refused('personal_unavailable'),watchlist:refused('watchlist_unavailable')};
  const personal=async()=>{
   try{
-   const marker=markerState(await one(db,PERSONAL_MARKER_SQL));
-   return marker.open?{ok:true,generation:marker.generation}:refused('personal_'+marker.reason);
+   const stage=await readPersonalConsumerAuthority(env);
+   if(stage.authority==='d1')return {ok:true,generation:stage.generation};
+   return refused('personal_'+(stage.authority==='legacy'?'stage_not_open':stage.reason));
   }catch{return refused('personal_unavailable');}
  };
  // `producer` and `sync` name the ONE writer of watchlist_film (ADR 0203); either way the table is the membership projection. A missing marker or table proves nothing.
@@ -99,8 +99,10 @@ const personalMark=film=>{
 export async function readPersonalMarks(env,filmIds){
  const out=new Map(filmIds.map(id=>[id,UNREAD_PERSONAL]));
  if(!filmIds.length)return out;
- try{for(const film of await readFilms(env,filmIds))out.set(film.filmId,personalMark(film));}
- catch{return new Map(filmIds.map(id=>[id,UNREAD_PERSONAL]));}
+ try{
+  const read=await readPersonalConsumerTerms(env,filmIds.map(id=>({key:id,filmId:id})),{needListing:false});
+  if(read.state==='ok')for(const [id,term] of read.terms)out.set(id,personalMark(term.read));
+ }catch{return new Map(filmIds.map(id=>[id,UNREAD_PERSONAL]));}
  return out;
 }
 export async function readWatchlistMarks(env,filmIds,authority){
