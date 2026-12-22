@@ -207,10 +207,14 @@ export function admissionFenceStatements(sql,nb){
  if(nb.nativeIds.length)out.push(assertion(sql,'(SELECT COUNT(*) FROM person_record WHERE record_id IN (SELECT value FROM json_each(?)))=?',[JSON.stringify(nb.nativeIds),nb.nativeCount]));
  return out;
 }
+// ADR 0272: the trusted `tmdb_person` values a Person asserts other than `value`; a Person that asserts another id never takes a TMDB record through a claim.
+const OTHER_TMDB_ASSERTION="EXISTS (SELECT 1 FROM person_record_external_id e WHERE e.record_id IN (SELECT record_id FROM person_record WHERE person_id=?) AND e.scheme='tmdb_person' AND e.trusted=1 AND e.conflicting=0 AND e.value<>?)";
 export async function planRecord(db,recordId,incoming=[]){
  // ONE read for the record's own membership and its native sibling's (a role sibling of one native identity is one holder): a new record costs one read, not two.
  const sibling=nativeSiblingOf(recordId);
- const rows=await many(db,'SELECT record_id,person_id FROM person_record WHERE record_id IN ('+(sibling?'?,?':'?')+')',sibling?[recordId,sibling]:[recordId]);
+ // ADR 0272: a new TMDB record also asks, in the same read, whether a bridge assertion already claims its native key (the Letterboxd Person of one human, linked before this TMDB record existed).
+ const native=recordSourceOf(recordId)==='tmdb'?nativeKeyOf(recordId):null;
+ const rows=await many(db,'SELECT record_id,person_id FROM person_record WHERE record_id IN ('+(sibling?'?,?':'?')+')'+(native?" UNION ALL SELECT '#claim',person_id FROM person_key_claim WHERE scheme=? AND value=?":''),[recordId,...(sibling?[sibling]:[]),...(native?[native.scheme,native.value]:[])]);
  const own=rows.find(row=>row.record_id===recordId);
  if(own)return {existing:true,holder:own.person_id,sibling:null};
  if(sibling){
@@ -218,8 +222,13 @@ export async function planRecord(db,recordId,incoming=[]){
   if(held)return {existing:false,holder:held.person_id,sibling,siblingHolder:held.person_id};
  }
  const plan={existing:false,holder:recordId,sibling};
- const decided=(await admitByResolver(db,[{id:recordId,rows:incoming}])).get(recordId);
- return decided?{...plan,holder:decided.holder,bridge:decided}:plan;
+ const claim=rows.find(row=>row.record_id==='#claim')?.person_id;
+ // The claimed native key joins the incoming evidence, so the SHARED resolver judges the union (ADR 0242): the native row is always evidence, it only has to seed the neighborhood read.
+ const evidence=claim&&validKey(native.scheme,native.value)?[...incoming,{recordId,scheme:native.scheme,value:native.value,trusted:true,conflicting:false,obtained:'credit'}]:incoming;
+ const decided=(await admitByResolver(db,[{id:recordId,rows:evidence}])).get(recordId);
+ if(!decided)return plan;
+ if(evidence!==incoming&&decided.fence.rows.some(row=>row.person_id===decided.holder&&row.scheme==='tmdb_person'&&Number(row.trusted)===1&&Number(row.conflicting)===0&&row.value!==native.value))return plan;
+ return {...plan,holder:decided.holder,bridge:decided,...(evidence!==incoming?{claimed:native.value}:{})};
 }
 // The holder this legacy write is planned under, for the legacy identity veto (a trusted key another legacy Person owns is not a collision when that Person's record is held by the SAME holder). null before the schema exists or when it is not ready: the veto then stays exactly as it was.
 export async function plannedHolderOf(env,plan,id,person){
@@ -243,6 +252,7 @@ export async function personShadowStatements(env,sql,plan,{id,person,at,planned}
   out.push(...admissionFenceStatements(sql,where.bridge.fence));
   const incompatible=incompatibleSql(id);
   if(incompatible)out.push(assertion(sql,'NOT '+incompatible.sql,[holder,...incompatible.params]));
+  if(where.claimed)out.push(assertion(sql,'NOT '+OTHER_TMDB_ASSERTION,[holder,where.claimed]));
  }
  // The holder is a live Person and not a retired id.
  out.push(assertion(sql,'EXISTS (SELECT 1 FROM person WHERE id=?) AND NOT EXISTS (SELECT 1 FROM person_redirect WHERE from_id=?)',[holder,holder]));

@@ -1,0 +1,57 @@
+# ADR 0272: One Film's Letterboxd credit and TMDB `original_name` in the same role link the two source Persons of one human
+
+**Status:** Proposed  
+**Original decision date:** unknown (awaiting the Product Owner's decision on this record)  
+**Recorded at:** 2026-12-22  
+**Approval source:** not documented  
+**Related work:** [AIR-1013](https://trello.com/c/v0KwICCg)  
+**Supersedes:** None. Amends [ADR 0236](0236-canonical-person-lifecycle-and-person-enrichment.md) decision 3 (identity evidence) and, for bridge trust and admission, [ADR 0242](0242-native-person-key-is-role-neutral-identity.md)  
+**Superseded by:** None
+
+## Context
+
+One human exists as two canonical Persons, one from Letterboxd and one from TMDB. Recorded on AIR-1013 (code and read-only D1, 2026-12-22): no runtime path unites a Letterboxd and a TMDB record; the existing `co_credit` merges came from the one-off reconciliation of 2026-12-08; Catalog Enrichment writes the credits of one source namespace per Film ([ADR 0219](0219-discovery-film-enrichment-and-refresh.md), [ADR 0269](0269-c1-owns-automatic-film-credits-and-epg-credits-child-retires.md)), so a new Film never stores the pair of credits `co_credit` needs.
+
+## Decision
+
+**Evidence.** On one Film with a trusted TMDB movie id, in the same role, the Letterboxd credit name equals the TMDB response's `original_name` (compared by `personFold`; the localized `name` is never compared), with exactly one person of each side carrying that name in that role over the whole response, and one Letterboxd slug corresponding to one TMDB id across roles. The TMDB response of that Film is the evidence although its TMDB credits are not stored.
+
+**Stored form.** A bridge assertion `tmdb_person=<id>` on the Letterboxd record, trusted on this rule alone (ADR 0242 kept the two-statement agreement of ADR 0236 decision 2; this rule is a second way to trust a bridge), with provenance `film_original_name`, the Film, the movie, the role and both names.
+
+**Effect.**
+
+- Both Persons exist: they are merged through the append-only ledger (`external_bridge`), with a redirect for the retired id and claims re-derived in the same fenced batch.
+- The TMDB Person does not exist yet: the Letterboxd Person claims the TMDB key. The admission of a new TMDB record now reads the claim of its native key, and the shared resolver decides the union. This applies to any trusted `tmdb_person` claim, not only to one created by this rule.
+- TMDB first, Letterboxd later: the first case, when the Letterboxd credit is linked.
+
+**Never automatic.** An ambiguous or one-to-many name; a rejected row of the pair; a split or reverted merge of one of its records; another TMDB identity on the Letterboxd side; another Letterboxd identity on the TMDB side; the id asserted by a third Person; disagreeing IMDb or Wikidata keys. An owner `different` has no stored verdict (ADR 0242): its stored forms are the rejected row and the split or reverted merge, and both block the pair permanently. Each writing batch proves these facts again and fences the revisions read.
+
+**Failure.** Linking never blocks credit writes. A failure is reported and the pair is decided again at the next run of the Film. Replay writes nothing.
+
+**Unchanged.** The one-namespace credit write rule; `co_credit` over stored credits; the resolver; a name alone, a transliteration, a portrait or AI output is never identity. No migration, no new queue, flag, state or Scheduled Task.
+
+**Not decided.** Running the rule over the Films already enriched: that is a separate, owner-approved run.
+
+## Alternatives considered
+
+- **Wikidata Letterboxd-slug bridge.** Rejected: a probe found 3 of the owner's 11 examples and 0 of 50 random slugs.
+- **Manual confirmation of every pair.** Rejected: the owner chose automatic linking with correction afterwards (AIR-1013, 2026-12-22).
+
+## Consequences
+
+Duplicates are removed as Films are enriched, without a second credit namespace. A wrong join needs two different people to carry one name in one role of one Film, one in each source and nobody else; it is reversible. When both sides hold the TMDB key, ADR 0236's survivor rule picks the smallest id, the Letterboxd Person. The link writer is a second runtime caller of the membership writers, which have no legacy projection: a return to legacy Person authority shows the two Persons as before the link.
+
+## Recovery and migration boundary
+
+The owner corrects a wrong link by rejecting the assertion and detaching the records (ADR 0242, ADR 0270); neither is redone automatically. No record, credit, alias or legacy row is rewritten. This record authorizes no production run or data write.
+
+## Evidence
+
+- **Original decision:** AIR-1013, owner choice of the matching rule, 2026-12-22; the text of this record is not yet accepted.
+- **Implementation:** [`src/domain/person-name-link.js`](../../src/domain/person-name-link.js), [`src/canonical-person-name-link.js`](../../src/canonical-person-name-link.js), [`tests/canonical-person-name-link.mjs`](../../tests/canonical-person-name-link.mjs).
+- **Dated verification:** not recorded.
+- **Uncertainty:** how many existing duplicates the rule covers is not measured; a TMDB `original_name` in a non-Latin script never matches a Latin Letterboxd name.
+
+## Follow-ups
+
+AIR-1013: wiring into the Catalog Enrichment credits step, then the owner-approved run over existing Films.
