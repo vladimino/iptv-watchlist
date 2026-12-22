@@ -25,3 +25,11 @@ Not covered here: Person V1 files (a separate contract), and nightly-only timing
 3. **A bare `node tests/x.mjs` still leaves the directories of one-off creators** (files that call `mkdtemp(os.tmpdir())` themselves); see the evidence file for the remaining count and size.
 4. **A shared helper that creates a temporary directory removes it:** use `scratchDir(prefix)` from `tests/scratch-dir.mjs` (deleted at a passing exit, kept after a failure, only directories it created). New helpers imported by several files must do this; a one-off in a single file may use it too. `tests/tmp-scope-leak.mjs` covers the preload and the helpers fixed so far; it does not force a line into every new test.
 5. Never clean `iptv-*` directories you did not create.
+
+## Mutation harnesses and source anchors
+
+A mutation harness finds the rule it mutates by exact source text (an anchor). Mutants run only in the nightly, but `npm run check:mutation-targets` (`scripts/check-mutation-targets.mjs`, required CI and the pre-commit hook) checks the anchors of all harnesses statically: it evaluates only the declared mutant list and applies the harness's own occurrence rule.
+
+1. **A new mutation file needs a row in that script**, or the check fails: a `HARNESSES` row (list name, entry shape, `once` or `present`), or a `NOT_COVERED` row with a concrete reason when no source text is looked up. "Mutation file" means a `tests/*mutation*.mjs` name or kind `mutation` in `scripts/test-classification.mjs`.
+2. **Declare the mutants in one top-level `const` array of literals and small pure helpers**, closed by `];` at the indentation of its `const`. Helper constants are resolved by themselves; the list must not depend on imports or on test state.
+3. **When a source change moves an anchor**, move the anchor and its replacement together, so the mutant keeps its meaning, and run that harness once. Do not delete the mutant or relax the occurrence rule to make the check pass. A green anchor check does not prove that the mutant is still killed.
