@@ -880,7 +880,8 @@ async function call(pathname,made,{fail=null,failBatch=null,message='D1 DB is ov
  assert.equal(catalogResponse.status,200,JSON.stringify(catalogResponse.body).slice(0,240));
  const catalogFilm=(catalogResponse.body.catalogFilms||[]).find(film=>film.id==='tmdb_90');
  assert.ok(catalogFilm,JSON.stringify({part:catalogResponse.body.catalogPart,ids:(catalogResponse.body.catalogFilms||[]).map(film=>film.id)}));
- assert.deepEqual(catalogFilm.directors,[{id:'keep',holder:'person:keep',name:'Анна',original:'Анна'}],'canonical mode replaces the catalog film cast');
+ assert.equal('directors' in catalogFilm||'actors' in catalogFilm,false,'AIR-993: canonical mode serves no cast on a catalog film, and never the stored legacy one');
+ assert.equal(catalogFilm.title,'Catalog Film','AIR-993: a catalog film keeps the title of its catalog record');
  assert.equal(catalogFilm.shows[0].channel,'Ch 1','catalog shows stay on the presented film');
  {
   const countReads=async(file,pathname)=>{let holder=0;const db=d1Standin(file,{onBatch:async statements=>{holder+=statements.filter(item=>/holder_revision/.test(item.text)).length;},onQuery:async text=>{if(/holder_revision/.test(text))holder++;}});const response=await bundle.worker.fetch(new Request(SITE+pathname),{BUCKET:catalogMade.bucket,DB:db,TMDB_API_READ_ACCESS_TOKEN:'t',EPG_CHECKPOINT_DB_OPTIONAL:'standin'},{waitUntil(){}});return {status:response.status,body:await response.json(),holder};};
