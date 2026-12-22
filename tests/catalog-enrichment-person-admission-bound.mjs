@@ -4,6 +4,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import {spawnSync} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
 import {d1Standin} from './d1-standin.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
 import * as D from '../src/catalog-enrichment-drain.js';
@@ -16,7 +18,12 @@ const rows=(file,text)=>{const r=sqliteSync(['-json','-bail',file],{input:text+'
 const run1=(file,text)=>{const r=sqlite(file,text);assert.equal(r.status,0,r.stderr);};
 const T='2026-12-22T10:00:00.000Z';
 const template=path.join(root,'template.sqlite');
-run1(template,fs.readdirSync('migrations').filter(name=>/^\d{4}_.*\.sql$/.test(name)).sort().map(name=>fs.readFileSync('migrations/'+name,'utf8')).join('\n'));
+// AIR-982: the file runs twice. `APPLIED` false is production today (0092 numbered, not applied: the chain through 0091); the second run (spawned at the end) applies the whole chain, where every Person name write also
+// maintains the derived search index (measured: a TMDB name unit 36 -> 48 statements, a Film slice admitting two Persons about 366 -> 409), so fewer units fit one step.
+const APPLIED=process.env.PERSON_SEARCH_0092==='1';
+const migrations=fs.readdirSync('migrations').filter(name=>/^\d{4}_.*\.sql$/.test(name)&&(APPLIED||Number(name.slice(0,4))<92)).sort().map(name=>fs.readFileSync('migrations/'+name,'utf8')).join('\n');
+run1(template,migrations);
+assert.equal(rows(template,"SELECT COUNT(*) n FROM sqlite_master WHERE name='person_search_term'")[0].n,APPLIED?1:0);
 run1(template,"UPDATE owner_review_authority SET mode='d1',generation=1 WHERE id=1");
 const EMPTY='4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945';
 for(const text of ["UPDATE film_person_baseline SET state='loading',reference='t' WHERE id=1;UPDATE film_person_baseline SET state='verified' WHERE id=1;","UPDATE film_person_authority SET mode='prepared',generation=1 WHERE id=1","UPDATE film_person_authority SET mode='d1',generation=2 WHERE id=1",
@@ -41,13 +48,19 @@ const pending=file=>rows(file,"SELECT COUNT(*) n FROM enrichment_signal WHERE ki
 
 // a large backlog and due Films: Film units in EVERY slice, Person admission progresses in every slice too and stays inside its share
 {
+ // the same slices without any Person backlog are the yardstick: the statement cost per unit moves with the schema, the share Films keep must not
+ const quiet=world({persons:0,films:80});let baseline=0;
+ for(let i=0;i<4;i++){const out=await step(quiet);if(i>=2)baseline+=out.counts.units/2;}
  const w=world({persons:1500,films:80});const slices=[];
  for(let i=0;i<4;i++){const before=pending(w.file);const out=await step(w);assert.equal(out.stop,'handover');slices.push({films:out.counts.films,filmUnits:out.counts.units,personSignals:before-pending(w.file),personUnits:out.counts.personUnits,statements:out.counts.statements});}
  console.log(JSON.stringify(slices));
  // one consumed admission signal is 8 statements (1 read, 6 writes, 1 readback); the share is a third of the slice's handover budget and at most one signal crosses it
  const bound=Math.ceil(STEP_BUDGET.handoverAt*D.BUDGET.personSignalShare/8);
- // the same slice without any Person backlog runs 4 Films; the first slice also drains the Film inbox
- for(const slice of slices.slice(2))assert.ok(slice.films>=3,'Films keep most of the slice: '+JSON.stringify(slice));
+ // the first slice also drains the Film inbox
+ for(const slice of slices.slice(2)){
+  assert.ok(slice.films>=(APPLIED?2:3),'Films keep their throughput: '+JSON.stringify(slice));
+  assert.ok(slice.filmUnits>=baseline*0.6,'Films keep most of the slice: '+JSON.stringify({...slice,baseline}));
+ }
  for(const slice of slices){
   assert.ok(slice.filmUnits>0,'a Film unit runs in every slice: '+JSON.stringify(slice));
   assert.ok(slice.personSignals>0,'Person admission still progresses');
@@ -77,7 +90,12 @@ console.log('catalog enrichment person admission bound ok');
  assert.ok(slices.some(slice=>slice.personUnits>0),'the Person lane ran: '+JSON.stringify(slices));
  for(const slice of slices){
   assert.ok(slice.filmUnits>0,'due background Films are worked in every slice: '+JSON.stringify(slice));
-  assert.ok(slice.personUnits<=Math.ceil(slice.filmUnits/3)+1,'Person units stay a bounded share: '+JSON.stringify(slice));
+  // the AIR-1003 floor is outside the ADR 0236 shares; only the units past it are measured against the Films
+  assert.ok(slice.personUnits<=D.BUDGET.personFloor+Math.ceil(slice.filmUnits/3)+1,'Person units stay a bounded share: '+JSON.stringify(slice));
  }
 }
-console.log('catalog enrichment person units bound ok');
+if(!APPLIED){
+ const second=spawnSync(process.execPath,[fileURLToPath(import.meta.url)],{env:{...process.env,PERSON_SEARCH_0092:'1'},stdio:'inherit'});
+ assert.equal(second.status,0,'the same guarantees with 0092 applied');
+}
+console.log('catalog enrichment person units bound ok'+(APPLIED?' (0092 applied)':''));
