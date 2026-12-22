@@ -22,7 +22,9 @@ import {filmFailure,logFilmFailure} from './catalog-enrichment-producer.js';
 // 10,000; a step starts only when the remaining budget covers its own work plus the finalize-and-successor reserve.
 // `requests` is the UPSTREAM subrequest budget of one drain (every fetch the sources actually send, redirect hops included): a Worker invocation has a fixed subrequest ceiling, and the drain hands over at `requestsHandoverAt`, which
 // leaves headroom for the D1 and orchestration calls of the same invocation. It is a conservative engineering placeholder, not a product limit: a Film that needs more resumes from its persisted state in the next run.
-export const BUDGET=Object.freeze({statements:6000,handoverAt:5000,reserve:1000,window:50,stepEstimate:150,unitEstimate:60,requests:400,requestsHandoverAt:350});
+export const BUDGET=Object.freeze({statements:6000,handoverAt:5000,reserve:1000,window:50,stepEstimate:150,unitEstimate:60,requests:400,requestsHandoverAt:350,
+ // AIR-816: one drain step's Person signal admission stops at this share of the step's handover budget while Film work is due (ADR 0236 section 5: Person work takes a bounded share of a run). Not a quota: with no Film due it lapses.
+ personSignalShare:1/3});
 
 async function repairGuard(handle,leaseId,generation,now){
  const lease=`EXISTS (SELECT 1 FROM projection_run WHERE projection='catalog_enrichment' AND lease_id=? AND lease_until>?) AND EXISTS (SELECT 1 FROM catalog_enrichment_control WHERE id=1 AND state='active' AND generation=?)`;
@@ -547,6 +549,8 @@ export async function drain(rawEnv,{runId,clock=()=>new Date().toISOString(),too
  // measured tokens and cost of a model batch are summed as they are; an unknown usage is counted as unknown, never as zero (ADR 0236: measured/unknown token and cost contract)
  const addPersonCost=cost=>{if(!cost)return;if(cost.known){counts.personAiTokens+=cost.inputTokens+cost.outputTokens;counts.personAiMicroUsd+=Math.round(cost.usd*1e6);}else counts.personAiUnknown++;};
  const skip=new Set(),addressedSkip=new Set(); // `addressedSkip`: a core-only (addressed) pick that came back idle is not a reason to skip the Film's other runnable parts
+ // AIR-816: what Person signal admission has spent in this step, and whether the last pick saw Film work (assumed until the first pick has looked)
+ let signalStatements=0,filmWaiting=true;
  try{
   result=await loop();
  }finally{
@@ -605,13 +609,17 @@ export async function drain(rawEnv,{runId,clock=()=>new Date().toISOString(),too
    if(universal&&occurrences?.state==='present'){
     try{outstanding=await outstandingWatchlistCore(handle,{now:clock(),occurrences,limit:budget.window||BUDGET.window});}catch{outstanding=[];}
    }
-   let personPicks={live:null,background:null},personScope=null;
+   let personPicks={live:null,background:null},personScope=null,admissionCapped=false;
    try{
     personScope=await personScopeOn(env);
     if(personScope&&!outstanding.length){
      initPersonTick(counts); // AIR-981: the proven Person counters exist only in a tick whose lane ran
      const room=()=>counter.statements+budget.reserve<budget.statements&&counter.statements<budget.handoverAt;
-     const signals=await consumePersonSignals(env,{scope:personScope,generation,leaseId,now:clock(),canStart:room});
+     // AIR-816: admission is inside its share of the step while Film work waits; past it the inbox is not even read
+     const share=budget.handoverAt*(budget.personSignalShare??BUDGET.personSignalShare),before=counter.statements;
+     const inShare=()=>{if(filmWaiting&&signalStatements+counter.statements-before>=share){admissionCapped=true;return false;}return true;};
+     const signals=inShare()?await consumePersonSignals(env,{scope:personScope,generation,leaseId,now:clock(),canStart:()=>room()&&inShare()}):0;
+     signalStatements+=counter.statements-before;
      counts.personSignals+=signals;consumed+=signals;
      // one bounded settlement pass of the name receipts per run (a lost acknowledgment or a restart leaves them pending)
      if(!receiptsSettled&&room()){receiptsSettled=true;try{counts.personSettled+=await settlePersonReceipts(env,{now:clock()});}catch{counts.personErrors++;/* a settlement failure never blocks the units: they are re-driven by their own state */}}
@@ -634,9 +642,10 @@ export async function drain(rawEnv,{runId,clock=()=>new Date().toISOString(),too
    // The precedence lives INSIDE the live class: the class is chosen first by the committed-unit share (a due background Film keeps its guaranteed share however many obligations are added), and only a `live` pick takes the
    // addressed Film ahead of the paged live head. No hard quota is invented: with no background work due the live class runs as before.
    const addressed=due.addressed.find(item=>!skip.has(item.filmId))||null;
+   filmWaiting=due.live.length>0||due.background.length>0||!!addressed;
    const klass=nextLane({filmLive:due.live.length>0||!!addressed,filmBackground:due.background.length>0,personLive:!!personPicks.live,personHistory:!!personPicks.background,committedLive:baseLive+counts.committedLive,committedBackground:baseBackground+counts.committedBackground});
    if(!klass){
-    if(consumed||caught)continue; // new work may have become due by the signals just consumed, or by the catch-up page just written
+    if(consumed||caught||admissionCapped)continue; // new work may have become due by the signals just consumed, or by the catch-up page just written; a capped inbox is admitted now that no Film waits
     // progress without a pick is still progress: rows were deferred out of the head, or a stream stopped at its page budget and continues from its cursor; both are bounded by the statement budget, which hands over
     if(cleared>0||due.incomplete||occurrencesMore)continue;
     const wakeAt=await earliestWake(env,{now:clock(),universal,aiOn:typeof personAi==='function',reader:handoff!==null?handoff:undefined});
