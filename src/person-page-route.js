@@ -10,7 +10,8 @@
 //   authority cannot be read refuses the request, because an empty list would be a false statement.
 // - Unfiltered, the programme marks are read for the Films of the page only. With `programme=1` the whole pinned window decides (ADR 0271 decision 3), and it refuses when that window cannot be read.
 import {database,many,one} from './film-person-authority.js';
-import {PERSON_FILM_ID_SQL,readCanonicalPerson,readPersonFilmsByYear,readPersonGate} from './canonical-person-reader.js';
+import {readCanonicalPerson,readPersonGate} from './canonical-person-reader.js';
+import {PERSON_FILM_ID_SQL,readPersonFilmsByYear} from './person-filmography-reader.js';
 import {displayTitles as canonicalDisplayTitles} from './canonical-read-model.js';
 import {personFaultReason,resolvePersonInput} from './person-search-reader.js';
 import {personDetailEntry} from './person-detail-route.js';

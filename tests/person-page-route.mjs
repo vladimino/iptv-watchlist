@@ -10,7 +10,7 @@ import * as Shape from './support/person-catalog-shapes.mjs';
 import {world,canonize,seedPerson,ownerName,credit,exec,rows,merge,counting,rev,writeEnv,AT,q} from './support/person-search-fixture.mjs';
 import {filmPredictionMarks,personPageDetail,personPageFilmography} from '../src/person-page-route.js';
 import {personDocumentStatus} from '../src/person-document-route.js';
-import {personFilmsByYearSql} from '../src/canonical-person-reader.js';
+import {personFilmsByYearSql} from '../src/person-filmography-reader.js';
 import {createPredictionViewRead} from '../src/prediction-view-reader.js';
 import * as Members from '../src/canonical-person-membership.js';
 import * as Facts from '../src/person-film-facts.js';
