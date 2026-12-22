@@ -52,7 +52,7 @@ const measure=async(name,films,work)=>{cost={statements:0,trips:0,rows_read:0,ro
 const split=values=>({live:values.filter(v=>v===true).length,none:values.filter(v=>v===false).length,unknown:values.filter(v=>v===null).length});
 // a pick: distinct due Films spread over the catalog, half of them with shows
 const pick=n=>range(n,k=>id((k*3571+11)%FILMS));
-for(const n of [1,12,50,100,300]){
+for(const n of [1,12,50,100,300,500]){
  const ids=pick(n);
  let today;
  await measure('today, every fact of the pick',n,async()=>{today=await relevanceFacts({DB},ids,{universal:true,occurrences:{state:'absent'}});return split(ids.map(i=>today.get(i).available));});

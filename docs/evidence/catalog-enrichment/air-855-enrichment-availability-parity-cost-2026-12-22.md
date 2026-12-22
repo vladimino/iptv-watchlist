@@ -33,14 +33,15 @@ The first row is a defect of the running read, established from the code and fro
 
 | Films in the pick | Today: statements | Today: `rows_read` | By film: statements | Round trips | By film: `rows_read` | ms |
 | --- | --- | --- | --- | --- | --- | --- |
-| 1 | 2 | 6 | 11 | 11 | 2,188 | 15 |
-| 12 | 2 | 28 | 11 | 11 | 8,192 | 19 |
-| 50 | 2 | 104 | 23 | 11 | 28,475 | 67 |
-| 100 | 2 | 204 | 45 | 21 | 56,906 | 133 |
-| 300 | 2 | 604 | 133 | 61 | 170,820 | 411 |
+| 1 | 2 | 6 | 11 | 11 | 2,188 | 4 |
+| 12 | 2 | 28 | 11 | 11 | 8,192 | 8 |
+| 50 | 2 | 104 | 23 | 11 | 28,475 | 33 |
+| 100 | 2 | 204 | 45 | 21 | 56,906 | 52 |
+| 300 | 2 | 604 | 133 | 61 | 170,820 | 150 |
+| 500 | 2 | 1,004 | 221 | 101 | 284,668 | 249 |
 | 300, replay not finished | | | 1 | 1 | 2 | 0 |
 
-All relevance facts of a pick together take 7 statements today, and 4,504 rows for 300 Films. No statement wrote a row.
+All relevance facts of a pick together take 7 statements today, and 7,504 rows for 500 Films. No statement wrote a row.
 
 | Films in one reader call | Statements | `rows_read` | Largest statement with its binds, bytes |
 | --- | --- | --- | --- |
@@ -53,6 +54,6 @@ All relevance facts of a pick together take 7 statements today, and 4,504 rows f
 ## Reading
 
 - **A page of 50 Films stays inside the reader's budget** of 40 statements. 75 and 100 Films come within two statements of it.
-- **The fact is about 280 times dearer in rows and 65 times in statements** for a pick of 300 Films. Most of it is the identity capture of each Film, not the show rows.
-- **The pick repeats before every Film of a drain.** A drain hands over at 5,000 statements and estimates 150 for a Film, so 133 more in each pick could nearly halve the Films of a run. 300 is the most a pick can hold; the cost follows the Films that have no personal fact, because only their class depends on availability.
+- **For a pick of 300 Films the fact takes about 280 times the rows and 65 times the statements of today's read.** In a page of 50 Films, 22,651 of the 28,475 rows belong to the one snapshot statement (the show rows and the identity checks of every Film), 3,774 to the 16 statements of the identity capture, and 2,036 to the schema probe.
+- **The pick repeats before every Film of a drain.** It reads about 50 Films from each of up to ten index ranges, so it can hold some hundreds, and every 50 Films cost 22 more statements. A drain hands over at 5,000 statements and estimates 150 for a Film, so a pick of 300 such Films would nearly halve the Films of a run. The cost follows the Films that have no personal fact, because only their class depends on availability.
 - **No new index is needed.** The rows are reached by the existing indexes.
