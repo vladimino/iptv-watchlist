@@ -143,40 +143,75 @@ async function canonicalFilmPage(env,db,owner,tmdbId,options={},scheme='tmdb'){
  return {state:'found',...(options?.synopsis===true?{owner}:{}),film:{id:scheme==='tmdb_tv'?'tmdb_tv_'+tmdbId:'tmdb_'+tmdbId,tmdbId:scheme==='tmdb_tv'?null:tmdbId,...(scheme==='tmdb_tv'?{tmdbTv:tmdbId}:{}),canonicalIdentity:identity,title:text(row.title)??text(admission?.title)??original,original,year:integer(row.year)??integer(admission?.year),runtime:integer(row.runtime),genres,poster:text(row.poster),url:typeof row.url==='string'&&row.url.startsWith('https://')?row.url:null,directors:people('director'),actors:people('actor'),shows:[],personReader,...(options?.synopsis===true&&text(row.synopsis)?{synopsis:text(row.synopsis)}:{}),...(creditsPartial?{creditsPartial:true}:{}),...(creditsUnnamed?{creditsUnnamed}:{})}};
 }
 
+// AIR-866. Members are decided independently, each with its own unchanged reads in its own order; the reads that different members issue at the same step share one D1 round trip.
+// Read-only statements only. A statement group that was one batch for its caller is never split, and a failed shared batch is replayed per caller, so one member's fault stays its own.
+const MEMBER_BATCH_STATEMENTS=50;
+export function memberReadBatcher(env){
+ const db=database(env);
+ if(!db||typeof db.batch!=='function'||typeof db.prepare!=='function')return env;
+ let queue=[],scheduled=false;
+ const statement=([sql,params])=>db.prepare(sql).bind(...params);
+ const alone=async item=>{
+  try{item.resolve(item.specs.length===1?[await statement(item.specs[0]).all()]:await db.batch(item.specs.map(statement)));}
+  catch(error){item.reject(error);}
+ };
+ const send=async items=>{
+  const specs=items.flatMap(item=>item.specs);
+  let answers=null;
+  if(specs.length>1){try{answers=await db.batch(specs.map(statement));}catch{answers=null;}}
+  if(!Array.isArray(answers)||answers.length!==specs.length){for(const item of items)await alone(item);return;}
+  let at=0;for(const item of items)item.resolve(answers.slice(at,at+=item.specs.length));
+ };
+ // One batch at a time: many members never become many concurrent D1 requests.
+ const flush=async()=>{
+  while(queue.length){
+   const items=[];let size=0;
+   while(queue.length&&(!items.length||size+queue[0].specs.length<=MEMBER_BATCH_STATEMENTS)){size+=queue[0].specs.length;items.push(queue.shift());}
+   await send(items);
+  }
+  scheduled=false;
+ };
+ // A macrotask, so that every member has issued the statement of its current step before the batch is formed.
+ const read=specs=>new Promise((resolve,reject)=>{queue.push({specs,resolve,reject});if(!scheduled){scheduled=true;setTimeout(flush,0);}});
+ const prepare=(sql,params=[])=>({spec:[sql,params],bind:(...values)=>prepare(sql,values),
+  all:async()=>(await read([[sql,params]]))[0],first:async()=>(await read([[sql,params]]))[0]?.results?.[0]??null});
+ return {...env,DB:{prepare:sql=>prepare(sql),batch:statements=>read(statements.map(item=>item.spec))}};
+}
+
 // AIR-697. The single authoritative owner decision for the Watchlist members whose identity is being established (a stored placeholder or a newly admitted member). Each requested Letterboxd id is decided by the verified
 // identity bridge (one trusted, non-conflicting owner of that id, not a redirect source, unique claims); the bridge's movie id, or its TV id when the Film has no movie claim, is then read with the SAME read as the permanent catalog Film (retirement ledger for a movie, redirects,
 // canonical identity, one trusted owner) with the stored synopsis added for this projection only, and the page's actual owner must equal the bridge's owner. The thin metadata read is NOT used: it may fall back to a
 // direct Film row. A structural verdict (`absent`, `retired`, `conflict`, `no_claim`) and a temporary failure (`unavailable`, including a moved generation or an owner that moved between the reads) are different answers;
-// only `found` is proof. The cost is serial and linear in the affected subset (about 26 statements per member on the route) and there is no cap. A TV Film is found with `tmdbId:null` and `tmdbTv`; the TV number is never written into the movie claim.
+// only `found` is proof. The cost is about 26 statements per affected member and there is no cap; members run concurrently and share round trips (AIR-866), so the round trips follow the steps of one member, not the number of members. A TV Film is found with `tmdbId:null` and `tmdbTv`; the TV number is never written into the movie claim.
 // -> Map lid -> {state:'found',tmdbId,tmdbTv?,filmId,film}|{state:'absent'|'retired'|'conflict'|'unavailable'|'no_claim'}
 export async function catalogMemberProjectionsFromD1(env,lids,gate,thinRecords=null){
  const out=new Map();
  const wanted=[...new Set((lids||[]).map(String).filter(Boolean))];
  if(!wanted.length)return out;
- const decided=new Map();
- for(const lid of wanted){
+ const decided=new Map(),shared=memberReadBatcher(env);
+ const decide=async lid=>{
   // The requested id's own ownership decision: the verified identity bridge (one trusted, non-conflicting owner of THIS Letterboxd id, not a redirect source, its tmdb, tmdb_tv and letterboxd claims unique across all Films).
   // The thin metadata read is never identity proof: it may fall back to a direct Film row of the same name.
   let bridge;
-  try{bridge=await catalogFilmIdentityBridge(env,lid);}catch{out.set(lid,{state:'unavailable'});continue;}
-  if(bridge.state!=='ok'){out.set(lid,{state:bridge.state});continue;}
-  if(bridge.lid!==lid){out.set(lid,{state:'no_claim'});continue;}
+  try{bridge=await catalogFilmIdentityBridge(shared,lid);}catch{return {state:'unavailable'};}
+  if(bridge.state!=='ok')return {state:bridge.state};
+  if(bridge.lid!==lid)return {state:'no_claim'};
   const movie=bridge.tmdb==null?null:String(bridge.tmdb),tv=bridge.tmdbTv==null?null:String(bridge.tmdbTv);
   // A trusted movie claim and a trusted TV claim on one Film are two identities. A TV-only Film is found by tmdb_tv, never by writing that number into tmdb.
-  if(movie&&tv){out.set(lid,{state:'conflict'});continue;}
-  if(!movie&&!tv){out.set(lid,{state:'no_claim'});continue;}
+  if(movie&&tv)return {state:'conflict'};
+  if(!movie&&!tv)return {state:'no_claim'};
   const scheme=movie?'tmdb':'tmdb_tv',typedId=movie||tv,key=scheme+':'+typedId;
-  if(!decided.has(key)){
-   let verdict;
-   try{const page=await catalogCanonicalFilmFromD1(env,typedId,{synopsis:true,scheme});verdict=page?.state==='found'?{state:'found',owner:page.owner,film:page.film}:{state:page?.state||'unavailable'};}
-   catch{verdict={state:'unavailable'};}
-   decided.set(key,verdict);
-  }
-  const verdict=decided.get(key);
+  if(!decided.has(key))decided.set(key,(async()=>{
+   try{const page=await catalogCanonicalFilmFromD1(shared,typedId,{synopsis:true,scheme});return page?.state==='found'?{state:'found',owner:page.owner,film:page.film}:{state:page?.state||'unavailable'};}
+   catch{return {state:'unavailable'};}
+  })());
+  const verdict=await decided.get(key);
   // The page's actual owner must be the bridge's owner: if ownership moved between the two reads the composite is refused, never mixed.
-  if(verdict.state==='found'&&verdict.owner!==bridge.filmId){out.set(lid,{state:'unavailable'});continue;}
-  out.set(lid,verdict.state==='found'?{state:'found',tmdbId:movie,tmdbTv:tv,film:verdict.film,filmId:bridge.filmId}:{state:verdict.state});
- }
+  if(verdict.state==='found'&&verdict.owner!==bridge.filmId)return {state:'unavailable'};
+  return verdict.state==='found'?{state:'found',tmdbId:movie,tmdbTv:tv,film:verdict.film,filmId:bridge.filmId}:{state:verdict.state};
+ };
+ const answers=await Promise.all(wanted.map(decide));
+ wanted.forEach((lid,index)=>out.set(lid,answers[index]));
  return out;
 }
 
