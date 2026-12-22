@@ -85,7 +85,7 @@ assert.equal(sql(full, "SELECT discovery_replayed_at AS at FROM published_epg_ge
 fails(full, 'UPDATE schema_contract SET version=90 WHERE id=1;', 'no downgrade');
 
 {
- const chain = migrated();
+ const chain = migrated(91);
  assert.equal(version(chain), 91);
  assert.equal(hasMark(chain), true);
  assert.deepEqual(names(chain).filter(n => !names(full).includes(n)), [], 'the full chain carries the same objects as the numbered apply');

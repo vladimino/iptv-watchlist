@@ -615,7 +615,7 @@ flowchart LR
     reader["Shared Person reader<br/>(search, detail, filmography)"]
     admin["Admin routes and UI<br/>(typed states, no programme fallback)"]
     owner["Owner editor:<br/>preview, then confirm"]
-    recon["Reconciler / backfill planner<br/>(execution needs its own GO)"]
+    recon["Reconciler / backfill planner and its owner-only operator<br/>(execution needs its own GO; no intent or pre-image)"]
     writers --> auth
     writers --> unit
     auth --> unit
@@ -630,6 +630,8 @@ flowchart LR
 ```
 
 The shaded nodes are the Accepted, undelivered target. The search read is index-driven and bounded; the detail and the filmography read the authority tables through the S7 reader and keep working while the index is unbackfilled; a name query then answers a typed `unavailable`, never a programme fallback.
+
+The reconciler runs only through the owner-only MCP operator `person_search_index_operator` ([runbook](../runbooks/person-search-index-backfill.md)). It keeps no intent, receipt or recovery pre-image: it reads back and plans again from the authority (ADR 0270 decision 3, amendment of 2026-12-22).
 
 ## Person progress in the hourly Event (AIR-981 U4)
 

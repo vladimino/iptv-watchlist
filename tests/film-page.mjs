@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import vm from 'node:vm';
 import assert from 'node:assert/strict';
+import {sectionsOf} from './support/film-page-sections-fixture.mjs';
 import {scoped as scopedAvailability} from '../scripts/bundle-scope.mjs';
 const AVAILABILITY_LIB=scopedAvailability('src/domain/film-availability.js','FilmAvailability')+'\n'+scopedAvailability('src/domain/film-search.js','FilmSearch')+'\n';
 
@@ -38,10 +39,11 @@ const live=vm.createContext({
  fetch(url,options){
   const text=String(url);fetches.push({url:text,method:options?.method||'GET'});
   if(text.includes('/api/catalog/film-id/')){
-   const segment=decodeURIComponent(text.split('/film-id/')[1]||'');
+   const segment=decodeURIComponent((text.split('/film-id/')[1]||'').split('?')[0]);
    if(segment==='missing')return Promise.resolve({ok:false,status:404,json:async()=>({contract:'film-detail/1',verdict:'absent'}),headers:{get(){return null;}}});
    const movie=/^tmdb_([1-9]\d{0,11})$/.exec(segment);
    const body=movie?{contract:'film-detail/1',verdict:'found',filmId:'film:tmdb:'+movie[1],requested:{scheme:'tmdb_movie',value:movie[1]},display:{state:'resolved',title:{value:''}},claims:[{scheme:'tmdb',value:movie[1]}]}:{contract:'film-detail/1',verdict:'found',filmId:'film:'+segment,requested:{scheme:'letterboxd_lid',value:segment},display:{state:'resolved',title:{value:''}},claims:[{scheme:'letterboxd',value:segment}]};
+   body.sections=segment in sectionOverrides?sectionOverrides[segment]:sectionsOf(programmeRow(segment),run(`enrichment.films[${JSON.stringify(segment)}]||{}`));
    return Promise.resolve({ok:true,status:200,json:async()=>body,headers:{get(){return null;}}});
   }
   throw new Error('film page render must not fetch');
@@ -49,6 +51,10 @@ const live=vm.createContext({
 });
 vm.runInContext(source,live);
 const run=code=>vm.runInContext(code,live);
+const sectionOverrides={};
+// A new typed read after the stored facts changed (the page keeps one answer per film and programme run).
+const rerender=async()=>{run('typedFilmReads.clear();renderFilmShell()');for(let i=0;i<3;i++)await new Promise(resolve=>setImmediate(resolve));fetches.length=0;};
+const programmeRow=id=>run(`films.find(item=>String(item.id)===${JSON.stringify(id)})||{catalogOnly:true,shows:[]}`);
 run(`viewClock=${clock};CUTOFF=${clock};WINDOW_START=${clock-72*hour};WINDOW_END=${clock+24*hour};report={window:{from:${clock-72*hour},to:${clock+24*hour}},updatedAt:'2026-10-24T12:00:00Z',people:{directors:[{id:'d1',name:'Манн'}],actors:[{id:'a1',name:'Де Ниро'},{id:'a2',name:'Пакчино'}]}};urlReady=true`);
 const show=(offset,channel,duration=2)=>({channel,start:clock+offset*hour,end:clock+(offset+duration)*hour});
 const full={id:'heat-1995',title:'Жара',original:'Heat',year:1995,runtime:170.4,genres:['Драма','Криминал'],poster:'https://image.example/heat.jpg',url:'https://letterboxd.com/film/heat-1995/',synopsis:'Полный синопсис без сокращения.',directors:[{id:'d1',name:'Манн'}],actors:[{id:'a1',name:'Де Ниро'},{id:'a2',name:'Пакчино'}],shows:[show(-80,'Старый'),show(-72,'Граница'),show(-2,'Архив'),show(3,'Премьера'),show(5,'Вечер')],catalogOnly:false};
@@ -108,19 +114,19 @@ assert.doesNotMatch(traits,/unknown|not_applicable|action_readability|Совпа
 assert.doesNotMatch(score,/data-facet-kind|Ограбление/);
 assert.equal(fetches.length,0,'showing the fingerprint does not fetch');
 run(`enrichment.films['heat-1995'].prediction={predictedRating:4.2,probability4Plus:0.5,confidence:'medium',matchSignals:['Только сюжет',1,null,'  '],mainRisk:'   ',stale:false}`);
-run('renderFilmShell()');
+await rerender();
 assert.match(query('#film-screen-score').innerHTML,/Совпадает со вкусом/);
 assert.match(query('#film-screen-score').innerHTML,/Только сюжет/);
 assert.doesNotMatch(query('#film-screen-score').innerHTML,/Основной риск/);
 assert.equal(run(`enrichment.films['heat-1995'].prediction.matchSignals.length`),4,'rendering does not drop stored signals');
 run(`enrichment.films['heat-1995'].prediction={predictedRating:3,probability4Plus:0.2,confidence:'low',matchSignals:[],mainRisk:'Слабый финал',stale:false}`);
-run('renderFilmShell()');
+await rerender();
 const riskOnly=query('#film-screen-score').innerHTML;
 assert.match(riskOnly,/Основной риск/);
 assert.match(riskOnly,/Слабый финал/);
 assert.doesNotMatch(riskOnly,/Совпадает со вкусом/);
 run(`enrichment.films['heat-1995'].prediction=JSON.parse(${JSON.stringify(storedPrediction)})`);
-run('renderFilmShell()');
+await rerender();
 assert.match(actions,/href="https:\/\/letterboxd\.com\/film\/heat-1995\/"/);
 assert.match(actions,/data-started-id="heat-1995"/);
 assert.match(actions,/aria-pressed="true"/);
@@ -148,7 +154,7 @@ assert.equal(query('#film-screen-title').textContent,'Убежище');
 assert.equal(query('#film-screen-status').textContent,'Только в каталоге');
 assert.match(query('#film-screen-score').innerHTML,/ожидает пересчёта/);
 assert.match(query('#film-screen-score').innerHTML,/уверенность низкая/);
-assert.match(query('#film-screen-score').innerHTML,/Оценка Letterboxd не сохранена/);
+assert.match(query('#film-screen-score').innerHTML,/Оценка Letterboxd не сохранена/,'complete coverage with no recorded fact: nothing is stored');
 assert.doesNotMatch(query('#film-screen-score').innerHTML,/Совпадает со вкусом|Основной риск|film-why/);
 assert.match(query('#film-screen-synopsis').innerHTML,/Синопсис не сохранён/);
 assert.match(query('#film-screen-availability').innerHTML,/Последний шанс/);
@@ -168,7 +174,7 @@ assert.match(query('#film-screen-fingerprint').innerHTML,/Характерист
 assert.doesNotMatch(query('#film-screen-fingerprint').innerHTML,/film-chip/);
 assert.match(query('#film-screen-score').innerHTML,/Прогноз ещё не готов/);
 assert.doesNotMatch(query('#film-screen-score').innerHTML,/Совпадает со вкусом|Основной риск|film-why/);
-assert.match(query('#film-screen-score').innerHTML,/Оценка Letterboxd не сохранена/);
+assert.match(query('#film-screen-score').innerHTML,/Оценка Letterboxd не сохранена/,'complete coverage with no recorded fact: nothing is stored');
 assert.match(query('#film-screen-availability').innerHTML,/Нет показов в текущем окне/);
 assert.match(query('#film-screen-availability').innerHTML,/>Недоступно<\/span>/);
 assert.equal(query('#film-screen-original').textContent,'');
@@ -219,7 +225,7 @@ const listed=onAir.slice(onAir.indexOf('film-show-list'));
 assert.ok(listed.indexOf('Эфир')>=0&&listed.indexOf('Повтор')>listed.indexOf('Эфир'));
 
 run(`startedReady=true;startedIds=new Set();filmScreen='heat-1995';savingStarted.clear();loadEvents=()=>{}`);
-run('renderFilmShell()');
+await rerender();
 let startedPosts=0;
 let releaseStarted;
 live.fetch=(url,options)=>{
@@ -246,9 +252,10 @@ await run(`toggleStarted('heat-1995')`);
 live.fetch=(url,options)=>{
  const text=String(url);
  if(text.includes('/api/catalog/film-id/')){
-  const segment=decodeURIComponent(text.split('/film-id/')[1]||'');
+  const segment=decodeURIComponent((text.split('/film-id/')[1]||'').split('?')[0]);
   const movie=/^tmdb_([1-9]\d{0,11})$/.exec(segment);
   const body=movie?{contract:'film-detail/1',verdict:'found',filmId:'film:tmdb:'+movie[1],requested:{scheme:'tmdb_movie',value:movie[1]},display:{state:'resolved',title:{value:''}},claims:[{scheme:'tmdb',value:movie[1]}]}:{contract:'film-detail/1',verdict:'found',filmId:'film:'+segment,requested:{scheme:'letterboxd_lid',value:segment},display:{state:'resolved',title:{value:''}},claims:[{scheme:'letterboxd',value:segment}]};
+  body.sections=sectionsOf(programmeRow(segment),run(`enrichment.films[${JSON.stringify(segment)}]||{}`));
   return Promise.resolve({ok:true,status:200,json:async()=>body,headers:{get(){return null;}}});
  }
  return Promise.resolve({ok:false,status:500,json:async()=>({})});
@@ -443,18 +450,76 @@ assert.equal(fetches.length,0,'an empty similar section does not fetch');
 assert.match(html,/id="film-screen-identity" hidden/);
 const filmMarkup=html.slice(html.indexOf('id="film-screen"'),html.indexOf('class="search-panel"'));
 assert.doesNotMatch(filmMarkup,/search-scope|Названия|Люди|Сюжет/);
-run(`catalogFilmReads.set('77',{state:'found',film:{id:'tmdb_77',tmdbId:'77',canonicalIdentity:'tmdb:77',title:'Неизвестно',directors:[],actors:[],ratingUnknown:true,predictionUnknown:true,showsUnknown:true,aggregate:{personal:{status:'unknown'},predictions:{status:'partial'},availability:{status:'unknown'}}},programmeRunId:null,at:Date.now()});films=[];findsSource.films=[];programmeReady=true;filmScreen='tmdb_77';renderFilmShell()`);
-for(let i=0;i<4;i++)await new Promise(resolve=>setImmediate(resolve));
-assert.match(query('#film-screen-score').innerHTML,/Оценка неизвестна/);
-assert.match(query('#film-screen-score').innerHTML,/Прогноз неизвестен/);
-assert.match(query('#film-screen-availability').innerHTML,/Показы неизвестны/);
-assert.doesNotMatch(query('#film-screen-score').innerHTML,/Оценка Letterboxd не сохранена/);
-run(`catalogFilmReads.set('78',{state:'found',film:{id:'tmdb_78',tmdbId:'78',canonicalIdentity:'tmdb:78',title:'Конфликт прогноза',directors:[],actors:[],actualRating:null,watched:false,predictionUnknown:true,aggregate:{personal:{status:'present',fields:{watched:{status:'present',value:false},rating:{status:'absent'}}},predictions:{status:'present',current:[{storageId:'l5',predictedRating:4.2,display:{probability4Plus:0.8}},{storageId:'tmdb_78',predictedRating:4.2,display:{probability4Plus:0.1}}]}}},programmeRunId:null,at:Date.now()});films=[];findsSource.films=[];programmeReady=true;filmScreen='tmdb_78';renderFilmShell()`);
-for(let i=0;i<4;i++)await new Promise(resolve=>setImmediate(resolve));
-assert.match(query('#film-screen-score').innerHTML,/Оценка Letterboxd не сохранена/);
-assert.match(query('#film-screen-score').innerHTML,/Прогноз неизвестен/);
-assert.doesNotMatch(query('#film-screen-score').innerHTML,/Прогноз ещё не готов/);
-run(`films=[];findsSource.films=[];programmeReady=true;catalogFilmReads.clear();typedFilmReads.set('1Irc',{state:'found',body:{contract:'film-detail/1',verdict:'found',filmId:'film:1Irc',requested:{scheme:'letterboxd_lid',value:'1Irc'},display:{state:'resolved',title:{value:'Приключения Тинтина: Тайна «Единорога»'}},sections:{metadata:{state:'resolved',year:2011,runtime:107,genres:['Приключения'],url:'https://letterboxd.com/film/the-adventures-of-tintin/',originalTitle:'The Adventures of Tintin',poster:'https://image.example/tintin.jpg',synopsis:'Репортёр и его пёс.'},credits:{state:'resolved',people:[]}}},token:null,refreshing:false,at:Date.now()});filmScreen='1Irc';renderFilmShell()`);
+// AIR-649: every section state says what it proves for its own block, and nothing is turned into a negative.
+const bodyOf=(n,sections)=>({contract:'film-detail/1',verdict:'found',filmId:'film:tmdb:'+n,requested:{scheme:'tmdb_movie',value:String(n)},display:{state:'resolved',title:{value:'Секции '+n}},claims:[{scheme:'tmdb',value:String(n)}],sections});
+const sections=over=>({...sectionsOf({shows:[]}),personal:{state:'present',watched:{state:'present',value:false},rating:{state:'absent'},coverage:{state:'complete'}},...over});
+let sectionFilm=900;
+const openSections=async over=>{const n=++sectionFilm;sectionOverrides['tmdb_'+n]=sections(over);live.fetch=async(url)=>{const segment=decodeURIComponent(String(url).split('/film-id/')[1].split('?')[0]);return {ok:true,status:200,json:async()=>bodyOf(segment.slice(5),sectionOverrides[segment])};};run(`filmScreen='tmdb_${n}';renderFilmShell()`);for(let i=0;i<4;i++)await new Promise(resolve=>setImmediate(resolve));return {status:query('#film-screen-status').textContent,score:query('#film-screen-score').innerHTML,availability:query('#film-screen-availability').innerHTML,traits:query('#film-screen-fingerprint').innerHTML};};
+const forecast={predictedRating:4.1,probability4Plus:.7,confidence:'medium',matchSignals:[],mainRisk:null,moodIds:[]};
+const predictions=(state,extra={})=>({state,route:'legacy',prediction:null,fingerprint:null,freshness:{state:'unknown',reason:'no_prediction'},...extra});
+const shown={channelId:'c',channel:'Секция',start:clock+2*hour,end:clock+4*hour};
+const availabilityOf=(state,shows,extra={})=>({state,coverage:'known_only',programmeRunId:'G1',generation:1,shows,lifecycle:null,...extra});
+let page=await openSections({});
+assert.equal(page.status,'');
+assert.match(page.score,/Прогноз ещё не готов/);
+assert.match(page.score,/Оценка Letterboxd не сохранена/,'an explicit "no rating" is absent');
+assert.match(page.availability,/Нет показов в текущем окне/);
+page=await openSections({watchlist:{state:'present',member:false,lag:false}});
+assert.equal(page.status,'Только в каталоге');
+page=await openSections({watchlist:{state:'unknown',member:'unknown',lag:false,reason:'no_verified_alias'}});
+assert.equal(page.status,'Неизвестно, есть ли фильм в watchlist');
+page=await openSections({watchlist:{state:'unavailable',member:'unknown',lag:null,reason:'source_held'}});
+assert.equal(page.status,'Watchlist сейчас прочитать не удалось');
+assert.doesNotMatch(page.status,/source_held/);
+page=await openSections({availability:{state:'unavailable',coverage:null,shows:null,reason:'published_epg_unavailable'}});
+assert.match(page.availability,/Показы сейчас прочитать не удалось/);
+assert.doesNotMatch(page.availability,/Нет показов|published_epg/);
+assert.match(page.score,/Прогноз ещё не готов/,'the other blocks stay');
+page=await openSections({availability:availabilityOf('unknown',[],{reason:'no_verified_alias'})});
+assert.match(page.availability,/Показы неизвестны/);
+page=await openSections({availability:availabilityOf('partial',[shown],{reason:'shows_limit'})});
+assert.match(page.availability,/Показана только часть показов/);
+assert.match(page.availability,/data-channel="Секция"/);
+page=await openSections({availability:availabilityOf('partial',[shown],{reason:'alias_overflow'})});
+assert.match(page.availability,/Список показов может быть неполным/);
+page=await openSections({personal:{state:'unavailable',watched:{state:'unknown'},rating:{state:'unknown'},coverage:{state:'unavailable'},reason:'personal_unavailable'}});
+assert.match(page.score,/Оценку сейчас прочитать не удалось/);
+page=await openSections({personal:{state:'unknown',watched:{state:'unknown'},rating:{state:'unknown'},coverage:{state:'complete'},reason:'no_recorded_fact'}});
+assert.match(page.score,/Оценка Letterboxd не сохранена/);
+assert.doesNotMatch(page.score,/неизвестна|Просмотрен/);
+for(const [state,coverage] of [['partial','partial'],['conflict','conflict'],['unknown','partial']]){
+ page=await openSections({personal:{state,watched:{state:'unknown'},rating:{state:'unknown'},coverage:{state:coverage}}});
+ assert.match(page.score,/Оценка неизвестна/,state+'/'+coverage);
+ assert.doesNotMatch(page.score,/не сохранена|Просмотрен/);
+}
+page=await openSections({personal:{state:'partial',watched:{state:'present',value:true},rating:{state:'present',value:4},coverage:{state:'partial'}}});
+assert.match(page.score,/>4\.0<[\s\S]*Просмотрен[\s\S]*Сведения неполные/);
+page=await openSections({predictions:predictions('unavailable',{reason:'prediction_held'})});
+assert.match(page.score,/Прогноз сейчас прочитать не удалось/);
+assert.match(page.traits,/Характеристики сейчас прочитать не удалось/);
+assert.doesNotMatch(page.score+page.traits,/prediction_held/);
+page=await openSections({predictions:predictions('unknown',{reason:'no_stored_prediction'})});
+assert.match(page.score,/Прогноз неизвестен/);
+assert.match(page.traits,/Характеристики неизвестны/);
+page=await openSections({predictions:predictions('absent',{route:'film_id'})});
+assert.match(page.score,/Прогноз ещё не готов/);
+page=await openSections({predictions:predictions('partial',{prediction:forecast,freshness:{state:'current'},reason:'candidates_differ',candidates:[{storageId:'tmdb_1',shown:true},{storageId:'x',shown:false}]})});
+assert.match(page.score,/>4\.1</);
+assert.doesNotMatch(page.score,/неполные|candidates|tmdb_1|неизвестна ак/,'two differing predictions show the marked one and nothing more');
+page=await openSections({predictions:predictions('partial',{prediction:forecast,freshness:{state:'unknown',reason:'fingerprint_unproved'},fingerprintReason:'x'})});
+assert.match(page.score,/актуальность неизвестна[\s\S]*Сведения неполные/);
+page=await openSections({predictions:predictions('present',{prediction:forecast,freshness:{state:'stale',reason:'material_input_changed'}})});
+assert.match(page.score,/ожидает пересчёта/);
+page=await openSections({watchlist:undefined,availability:undefined,personal:undefined,predictions:undefined});
+assert.match(page.score+page.availability+page.traits+page.status,/прочитать не удалось/);
+assert.doesNotMatch(page.score+page.availability+page.traits,/не собраны|не сохранена|Нет показов/);
+// A film with no loaded row keeps a Letterboxd link: its one trusted Letterboxd id, ahead of the TMDB redirect.
+assert.equal(run(`letterboxdHref(pageFromTyped({filmId:'film:x',claims:[{scheme:'letterboxd',value:'29qU'},{scheme:'tmdb',value:'42'}]}),{catalog:true})`),'https://boxd.it/29qU');
+assert.equal(run(`letterboxdHref(pageFromTyped({filmId:'film:x',claims:[{scheme:'letterboxd',value:'29qU'}]}))`),'https://boxd.it/29qU');
+assert.equal(run(`letterboxdHref(pageFromTyped({filmId:'film:x',claims:[{scheme:'letterboxd',value:'a/../b'}]}))`),'','a value outside the lid grammar builds no link');
+assert.equal(run(`letterboxdHref(pageFromTyped({filmId:'film:x',claims:[{scheme:'letterboxd',value:'29qU'},{scheme:'letterboxd',value:'2aaa'}]}))`),'','two ids: no guess');
+live.fetch=async url=>{const segment=decodeURIComponent(String(url).split('/film-id/')[1].split('?')[0]);return {ok:true,status:200,json:async()=>({contract:'film-detail/1',verdict:'found',filmId:'film:'+segment,requested:{scheme:'letterboxd_lid',value:segment},display:{state:'resolved',title:{value:''}},claims:[{scheme:'letterboxd',value:segment}],sections:sectionsOf(programmeRow(segment),run(`enrichment.films[${JSON.stringify(segment)}]||{}`))})};};
+run(`films=[];findsSource.films=[];programmeReady=true;typedFilmReads.clear();typedFilmReads.set('1Irc',{state:'found',body:{contract:'film-detail/1',verdict:'found',filmId:'film:1Irc',requested:{scheme:'letterboxd_lid',value:'1Irc'},display:{state:'resolved',title:{value:'Приключения Тинтина: Тайна «Единорога»'}},sections:{metadata:{state:'resolved',year:2011,runtime:107,genres:['Приключения'],url:'https://letterboxd.com/film/the-adventures-of-tintin/',originalTitle:'The Adventures of Tintin',poster:'https://image.example/tintin.jpg',synopsis:'Репортёр и его пёс.'},credits:{state:'resolved',people:[]}}},token:null,refreshing:false,at:Date.now()});filmScreen='1Irc';renderFilmShell()`);
 assert.equal(query('#film-screen-title').textContent,'Приключения Тинтина: Тайна «Единорога»');
 assert.match(query('#film-poster').innerHTML,/src="https:\/\/image\.example\/tintin\.jpg"/);
 assert.match(query('#film-screen-synopsis').innerHTML,/Репортёр и его пёс/);

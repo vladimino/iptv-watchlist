@@ -23,7 +23,7 @@ const dim=(id,over={})=>{
  return `INSERT INTO person_dimension (person_id,dimension,status,source,source_version,provenance_json,value,authority,attempts,next_action,updated_at) VALUES ('${id}','localization',${q(row.status)},${q(row.source)},${q(row.source_version)},${q(row.provenance_json)},${q(row.value)},${row.authority==null?'NULL':q(row.authority)},${row.attempts},${q(row.next_action)},${q(row.updated_at)});`;
 };
 function world({open=true,canonical=true,scope=true,control='active',seed=true}={}){
- const file=migrated();
+ const file=migrated(91);
  sql(file,fs.readFileSync('migrations/staged/person-search-index.sql','utf8'));
  if(open)sql(file,OPEN);
  if(canonical)sql(file,CANONICAL);
