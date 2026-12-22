@@ -99,7 +99,7 @@ for (const dir of ['src', 'public']) {
   });
   walk(dir);
 }
-assert.deepEqual(importers.sort(), ['public/index.html', 'src/domain/admin-query.js', 'src/domain/film-search-index.js', 'src/domain/person-search-index.js', 'src/film-search-reader.js', 'src/person-search-reader.js'].sort(), 'the named runtime consumers of the fold filename');
+assert.deepEqual(importers.sort(), ['public/index.html', 'src/domain/admin-query.js', 'src/domain/film-search-index.js', 'src/domain/person-search-index.js', 'src/film-search-reader.js', 'src/person-catalog-reader.js', 'src/person-search-reader.js'].sort(), 'the named runtime consumers of the fold filename');
 const buildHits = read('build.mjs').match(/film-search\.js/g) || [];
 assert.ok(buildHits.length >= 3, 'the bundle serves the browser asset, scopes FilmSearch and injects the AdminQuery fold');
 assert.match(read('build.mjs'), /assets\['\/film-search\.js'\]/);

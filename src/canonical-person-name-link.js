@@ -1,4 +1,4 @@
-// AIR-1013 / ADR 0272. Joins the Letterboxd and the TMDB source record of one human from the evidence of ONE Film: the Letterboxd credit and the TMDB response of that Film name the person identically in the same
+// AIR-1013 / ADR 0274. Joins the Letterboxd and the TMDB source record of one human from the evidence of ONE Film: the Letterboxd credit and the TMDB response of that Film name the person identically in the same
 // role (src/domain/person-name-link.js). The TMDB credits of the Film need not be stored: the response is the evidence. The evidence is kept as a bridge assertion `tmdb_person=<id>` on the Letterboxd record
 // (ADR 0236 decision 2), so (a) when the TMDB Person exists the two are merged through the ordinary reversible ledger (`mergePersons`, basis `external_bridge`), and (b) when it does not yet exist, the claim of
 // the key makes the later admission of its TMDB record join this Person (src/canonical-person-shadow.js `planRecord`). Never automatic: a rejected row of the pair, a split or reverted merge of one of its

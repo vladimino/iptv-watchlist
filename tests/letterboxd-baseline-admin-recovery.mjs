@@ -399,18 +399,42 @@ const shaOf = async bytes => [...new Uint8Array(await crypto.subtle.digest('SHA-
   const keptBytes = bytesOf();
   const keptSha = await shaOf(keptBytes);
   const keptSeen = await preview(keptBytes);
+  // AIR-996: after the flip the preview neither lists nor fences the frozen link index and scan summaries.
+  assert.ok(keptSeen.body.matching.sources.programme, JSON.stringify(Object.keys(keptSeen.body)));
+  assert.deepEqual(['links', 'filmsListSummary', 'watchlistSummary'].filter(name => name in keptSeen.body.matching.sources), []);
   const keptIssued = await confirm(keptBytes, keptSeen.body, 'apply-key-air903-retained-key');
   const keptWritten = await apply(keptBytes, keptIssued.body.confirmation);
   assert.equal(keptWritten.status, 200, JSON.stringify(keptWritten.body));
   const Facts = vm.runInContext('LetterboxdFacts', context);
   const at = '2026-10-20T08:15:00.000Z';
-  const retained = await Facts.observation({factKey: 'lb-a1', fact: 'rating', value: 4, observedAt: at, source: 'letterboxd_export', sourceRef: keptSha});
-  const invented = await Facts.observation({factKey: 'tmdb-101', fact: 'rating', value: 4, observedAt: at, source: 'letterboxd_export', sourceRef: keptSha});
-  assert.equal(rows(dbFile, "SELECT observation_id FROM personal_fact WHERE film_id='film:tmdb:101' AND kind='rating'")[0].observation_id, retained.observationId);
-  assert.notEqual(retained.observationId, invented.observationId);
+  // AIR-996: the observation is keyed by the Film; the key of the frozen index takes no part.
+  const byFilm = await Facts.observation({factKey: 'film:tmdb:101', fact: 'rating', value: 4, observedAt: at, source: 'letterboxd_export', sourceRef: keptSha});
+  const byFrozenKey = await Facts.observation({factKey: 'lb-a1', fact: 'rating', value: 4, observedAt: at, source: 'letterboxd_export', sourceRef: keptSha});
+  assert.equal(rows(dbFile, "SELECT observation_id FROM personal_fact WHERE film_id='film:tmdb:101' AND kind='rating'")[0].observation_id, byFilm.observationId);
+  assert.notEqual(byFilm.observationId, byFrozenKey.observationId);
   assert.deepEqual(doc(dbFile, 'letterboxd/facts/links.json'), {'letterboxd:a1': 'lb-a1'});
   const keptReplay = await apply(keptBytes, keptIssued.body.confirmation);
   assert.equal(keptReplay.body.replayed, true);
+
+  // AIR-996: a Film whose Letterboxd id is not claimed yet takes the archive rating through its TMDB claim; one that already holds another id is an item conflict. Neither stops the chunk.
+  for (const [held, status] of [[null, 'written'], ['other1', 'conflict']]) {
+    seed();
+    sqlite(dbFile, "INSERT INTO film (id,contract_version,canonical_identity,original_title,updated_at) VALUES ('film:tmdb:101',2,'tmdb:101','Synthetic','2026-10-01T00:00:00.000Z');"
+      + "INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting) VALUES ('film:tmdb:101','tmdb','101',1,0)" + (held ? ",('film:tmdb:101','letterboxd','" + held + "',1,0)" : '') + ';'
+      + "INSERT INTO personal_stage (stage,state,generation,flip_generation,updated_at) VALUES ('A','open',1,1,'2026-12-01T00:00:00.000Z');");
+    const freshBytes = bytesOf(), freshSeen = await preview(freshBytes);
+    if (status === 'conflict') {
+      assert.equal(freshSeen.body.proposal.films.aliasConflict, 1, JSON.stringify(freshSeen.body.proposal.films));
+      const target = vm.runInContext('LetterboxdFacts', context);
+      const committed = await target.commitBaselineChunk(env(), {origin: {archiveSha256: await shaOf(freshBytes), generatedAt: '2026-10-20T08:15:00.000Z', generatedAtSource: 'archive_name'}, chunk: 0, items: [{lid: 'a1', tmdb: '101', facts: {watched: true, rating: 4}}]});
+      assert.deepEqual([committed.conflicts, committed.films], [1, 1]);
+    } else {
+      const freshIssued = await confirm(freshBytes, freshSeen.body, 'apply-key-air996-unclaimed-lid');
+      const freshWritten = await apply(freshBytes, freshIssued.body.confirmation);
+      assert.equal(freshWritten.status, 200, JSON.stringify(freshWritten.body));
+    }
+    assert.deepEqual(rows(dbFile, "SELECT kind,source_key FROM personal_fact ORDER BY kind").map(row => row.kind + ' ' + row.source_key), status === 'conflict' ? [] : ['rating tmdb:101', 'watched tmdb:101']);
+  }
 }
 
 // Open Stage A writes rating and watched only. Watchlist stays a comparison and is not a legacy fact or an applied receipt.

@@ -171,6 +171,10 @@ export async function readOverlay(env,nowMs=Date.now()){
   }
   throw failed('recovery_unavailable',error);
  }
+ return overlayOf(revision,rows);
+}
+// Pure: the revision and the active intent rows -> the overlay. A malformed answer throws `recovery_unavailable`.
+function overlayOf(revision,rows){
  if(revision==null||!Number.isInteger(Number(revision)))throw failed('recovery_unavailable');
  if(rows.length>RECOVERY_LIMITS.maxActive||!rows.every(validOverlayRow))throw failed('recovery_unavailable');
  const predictions=new Map(),fingerprints=new Map(),modes=new Map(),confirmed=new Map();
@@ -181,6 +185,15 @@ export async function readOverlay(env,nowMs=Date.now()){
   modeOf:filmId=>modes.get(filmId)??null,
   // The film ids with an active, unexpired intent, and the time the owner confirmed the cohort of each (the recovery slots of a batch order by it).
   activeIds:()=>[...modes.keys()],confirmedAtOf:filmId=>confirmed.get(filmId)??null});
+}
+// AIR-649: the same overlay for the stored keys of ONE Film, as one statement of a caller's own D1 batch. Each key seeks the unique index of active intents by stored film id.
+// The caller reads the prediction marker in the same batch and asks this overlay only while it is d1.
+export const FILM_OVERLAY_SQL="SELECT (SELECT revision FROM prediction_recovery_revision WHERE id=1) AS revision,(SELECT json_group_array(json_object('filmId',i.film_id,'mode',i.mode,'predictionToken',i.prediction_token,'fingerprintToken',i.fingerprint_token,'confirmedAt',c.created_at)) FROM json_each(?) k CROSS JOIN prediction_recovery_intent i ON i.film_id=k.value AND i.state='active' AND i.expires_at>? CROSS JOIN prediction_recovery_cohort c ON c.cohort_id=i.cohort_id AND c.state='active') AS intents";
+export const filmOverlayStatement=(storageIds,nowMs)=>[FILM_OVERLAY_SQL,[JSON.stringify(storageIds),new Date(nowMs).toISOString()]];
+export function filmOverlayOf(row){
+ let rows;
+ try{rows=JSON.parse(row.intents);}catch(error){throw failed('recovery_unavailable',error);}
+ return overlayOf(row.revision,rows);
 }
 
 // ADR 0201. The stored ids of every film an owner cohort ever named (active, settled or cancelled): such a film keeps its stored key in the queue

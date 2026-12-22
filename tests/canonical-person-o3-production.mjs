@@ -93,14 +93,14 @@ const bypass = (copy, tables, body) => { const triggers = sql(copy, `SELECT name
   const srcFiles = fs.readdirSync('src').filter(name => name.endsWith('.js'));
   const text = name => fs.readFileSync(path.join('src', name), 'utf8');
   const importers = target => srcFiles.filter(name => name !== target && new RegExp("from\\s+['\"]\\./" + target.replace(/[.]/g, '\\.') + "['\"]").test(text(name)));
-  assert.deepEqual(importers('canonical-person-reader.js').sort(), ['canonical-catalog-reader.js', 'canonical-person-owner-overlay.js', 'canonical-person-owner-preview.js', 'person-detail-route.js', 'person-enrichment-lane.js', 'person-search-reader.js'], 'the catalog reader imports S7 for the identity route; the Person Enrichment lane and the AIR-982 S4 Admin Person reader and detail route (read-only, ADR 0270) are the other importers, with the AIR-982 S6a owner command (preview and overlay disposition, read-only SELECTs over the S7 reader)');
+  assert.deepEqual(importers('canonical-person-reader.js').sort(), ['canonical-catalog-reader.js', 'canonical-person-owner-overlay.js', 'canonical-person-owner-preview.js', 'person-detail-route.js', 'person-enrichment-lane.js', 'person-filmography-reader.js', 'person-page-route.js', 'person-search-reader.js'], 'the catalog reader imports S7 for the identity route; the Person Enrichment lane and the AIR-982 S4 Admin Person reader and detail route (read-only, ADR 0270) are the other importers, with the AIR-982 S6a owner command (preview and overlay disposition, read-only SELECTs over the S7 reader) and the read-only public Person page of ADR 0271: person-page-route.js (detail and document status) and person-filmography-reader.js (year-ordered filmography)');
   assert.match(text('canonical-catalog-reader.js'), /proof\.mode!=='canonical'/);
   assert.match(text('canonical-catalog-reader.js'), /readCanonicalPerson/);
   assert.doesNotMatch(text('catalog-d1.js'), /canonical-person-reader/);
   // the shadow-only writers (no legacy projection) are reachable in the Worker only through the O4 lane
   const writerNames = /\b(writeRecordEvidence|mergePersons|splitPerson|rejectKeyRow|reverseKeyRowRejection)\b/;
   const direct = srcFiles.filter(name => !['canonical-person-store.js', 'canonical-person-membership.js'].includes(name) && /^import[^;]*from\s+['"]\.\/canonical-person-(store|membership)\.js['"]/m.test(text(name)) && [...text(name).matchAll(/^import\s*\{([^}]*)\}\s*from\s+['"]\.\/canonical-person-(?:store|membership)\.js['"]/gm)].some(match => writerNames.test(match[1])));
-  // ADR 0272 (AIR-1013) is the second direct caller: the name link's rollback contract is that it changes membership only (no legacy row), so a return to legacy authority shows the two source Persons as before the link.
+  // ADR 0274 (AIR-1013) is the second direct caller: the name link's rollback contract is that it changes membership only (no legacy row), so a return to legacy authority shows the two source Persons as before the link.
   assert.deepEqual(direct, ['canonical-person-name-link.js', 'canonical-person-owner-commands.js']);
   const reached = new Set(), queue = [...direct];
   while (queue.length) { const name = queue.shift(); if (reached.has(name)) continue; reached.add(name); if (name === 'person-enrichment-lane.js') continue; queue.push(...importers(name)); }

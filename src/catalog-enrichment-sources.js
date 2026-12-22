@@ -61,8 +61,10 @@ function readCredits(credits){
  if(!plainObject(credits)||!Array.isArray(credits.cast)||!Array.isArray(credits.crew))return {status:'unreadable',items:[]};
  if(!credits.cast.every(hasId))return {status:'unreadable',items:[]};
  if(!credits.crew.every(plainObject)||!credits.crew.filter(isDirector).every(hasId))return {status:'unreadable',items:[]};
- const cast=[...credits.cast].sort((a,b)=>(a.order??1e9)-(b.order??1e9)).map(item=>({role:'actor',key:String(item.id),name:item.name??null}));
- const directors=credits.crew.filter(isDirector).map(item=>({role:'director',key:String(item.id),name:item.name??null}));
+ // AIR-1013: the request is Russian first, so `name` may be a Russian spelling; `original_name` is the one that compares with other sources. Both are kept.
+ const credit=(role,item)=>({role,key:String(item.id),name:item.name??null,originalName:item.original_name??null});
+ const cast=[...credits.cast].sort((a,b)=>(a.order??1e9)-(b.order??1e9)).map(item=>credit('actor',item));
+ const directors=credits.crew.filter(isDirector).map(item=>credit('director',item));
  // A crew list that names NO recognized director cannot be told from a localized job string this parser does not know: it is not a verified set, whatever the cast says (recorded `ru-RU` responses show the strings are not localized). It is unreadable, so it is repaired and backed off like any malformed section, never completed as a silently partial credit set.
  if(credits.crew.length>0&&directors.length===0)return {status:'unreadable',items:[],reason:'directors_not_recognized'};
  return {status:'ok',items:[...directors,...cast]};

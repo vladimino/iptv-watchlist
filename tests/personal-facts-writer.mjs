@@ -9,7 +9,7 @@
 import assert from 'node:assert/strict';
 import {d1Standin} from './d1-standin.mjs';
 import {world,before,after,obs,clock,factRow,floorRow,history,generation,rows,one,sql,run,markerSql,filmSql,STAGED_SQL,ACTIVE,root} from './personal-facts-support.mjs';
-import {writeObservation,publishFloor,carryFloor,floorParity,importRatingHistory,planHistoryImport,PersonalFactsError,readFilm,WRITE_ATTEMPTS} from '../src/personal-facts.js';
+import {writeObservation,publishFloor,carryFloor,floorParity,importRatingHistory,planHistoryImport,PersonalFactsError,readFilm,WRITE_ATTEMPTS,stageAOpenStatement} from '../src/personal-facts.js';
 import {migrationFiles,migrationHead} from './migration-head.mjs';
 import {G1_FILE,G1_BASENAME} from './personal-g1-numbered.mjs';
 import fs from 'node:fs';
@@ -328,9 +328,10 @@ const W=(value,at,source,extra)=>obs(KEY,'watched',value,at,source,extra);
  // no partial write: an extra guard that fails refuses the whole batch (no fact, no history, no bump); a passing one rides along; only the exact shape is accepted
  const w=world();
  const o=await R(4,'2026-12-01T10:00:00.000Z','owner',{sourceRef:'a'});
- await rejects(write(w.env,'film:a','rating',o,{guards:[['UPDATE personal_guard SET ok=CASE WHEN 1=0 THEN 1 ELSE 0 END WHERE id=1',[]]],attempts:2}),'write_contention');
+ await rejects(write(w.env,'film:a','rating',o,{guards:[stageAOpenStatement(2)],attempts:2}),'write_contention');
  assert.equal(rows(w.file,'SELECT * FROM personal_fact').length,0);assert.equal(rows(w.file,'SELECT * FROM personal_rating_history').length,0);assert.equal(generation(w.file),0);
- assert.equal((await write(w.env,'film:a','rating',o,{guards:[['UPDATE personal_guard SET ok=CASE WHEN 1=1 THEN 1 ELSE 0 END WHERE id=1',[]]]})).outcome,'new');
+ assert.equal((await write(w.env,'film:a','rating',o,{guards:[stageAOpenStatement(1)]})).outcome,'new');
+ await rejects(write(w.env,'film:b','rating',o,{guards:[['UPDATE personal_guard SET ok=CASE WHEN 1=1 THEN 1 ELSE 0 END WHERE id=1',[]]]}),'invalid_guard');
  await rejects(write(w.env,'film:b','rating',o,{guards:[["DELETE FROM personal_fact",[]]]}),'invalid_guard');
  await rejects(write(w.env,'film:b','rating',o,{guards:'x'}),'invalid_guard');
 }

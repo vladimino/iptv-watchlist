@@ -145,7 +145,13 @@ export async function filmDetailVerdict(env,segment,deps={}){
  const readSections=typeof deps.sections==='function'?deps.sections:(env,filmId)=>detailSections(env,filmId,deps.readFilms);
  try{sections=await readSections(env,result.filmId);}
  catch{sections={metadata:{state:'unavailable',reason:'metadata_unavailable'},credits:{state:'unavailable',reason:'credits_unavailable'}};}
- if(result.fence){
+ let domains=null;
+ // AIR-649: the opt-in domain sections run last. Their one D1 batch carries the same identity fence statement, so it closes this answer too and the separate fence below is not run.
+ if(typeof deps.domainSections==='function'){
+  domains=await deps.domainSections(env,result,sections);
+  if(!domains.ok)return {...base,verdict:'unavailable',reason:domains.reason,apiStatus:FILM_DETAIL_API_STATUS.unavailable,htmlStatus:FILM_DETAIL_HTML_STATUS.unavailable};
+ }
+ else if(result.fence){
   const fence=await fenceFilmIdentity(env,result,budget);
   if(!fence.ok)return {...base,verdict:'unavailable',reason:fence.reason||'identity_moved',apiStatus:FILM_DETAIL_API_STATUS.unavailable,htmlStatus:FILM_DETAIL_HTML_STATUS.unavailable};
  }
@@ -154,5 +160,6 @@ export async function filmDetailVerdict(env,segment,deps={}){
   filmId:result.filmId,redirectedFrom:Array.isArray(result.redirectedFrom)?[...result.redirectedFrom]:[],
   permalink:canonicalFilmPermalink(result.filmId),display,claims};
  if(sections)answer.sections=sections;
+ if(domains)answer.sections={...sections,...domains.sections};
  return answer;
 }

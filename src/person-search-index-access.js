@@ -24,6 +24,9 @@ export function readyVerdict(row) {
   return {state: 'open'};
 }
 
+// The relation (person_id, sort_key) of every named Person, for a consumer that filters or orders the whole population in one statement (the Person catalog, ADR 0271). SQLite flattens it into the outer query.
+export const NAMED_PERSONS_RELATION = '(SELECT person_id,sort_key FROM ' + T.sort + ' WHERE unnamed=0)';
+
 const after = (pos, tuple, params) => (pos ? ' AND ' + tuple + '>(' + pos.map(() => '?').join(',') + ')' : '');
 const rowsOf = {
   name: row => ({pos: [row.person_id, Number(row.name_id)], personId: row.person_id, nameId: Number(row.name_id)}),
