@@ -8,7 +8,7 @@ import {d1Standin} from './d1-standin.mjs';
 import {workerBundle} from './worker-bundle.mjs';
 import * as Shape from './support/person-catalog-shapes.mjs';
 import {world,canonize,seedPerson,ownerName,credit,exec,rows,merge,counting,rev,writeEnv,AT,q} from './support/person-search-fixture.mjs';
-import {filmPredictionMarks,personPageDetail,personPageFilmography} from '../src/person-page-route.js';
+import {filmPredictionMarks,personPageDetail,personPageFilmography,personPageStats,personPageToWatch} from '../src/person-page-route.js';
 import {readPersonGate} from '../src/canonical-person-reader.js';
 import {personDocumentStatus} from '../src/person-document-route.js';
 import {personFilmsByYearSql} from '../src/person-filmography-reader.js';
@@ -230,6 +230,42 @@ for(const params of [{},{status:'unmarked'},{watchlist:'1'}]){const answer=await
  }
 }
 
+// ---- AIR-1020: statistics over the whole filmography ----
+{
+ const stats=async(env,person)=>{const answer=await personPageStats(env,seg(person));Shape.stats(answer.body);return answer;};
+ const toWatch=async(env,person)=>{const answer=await personPageToWatch(env,seg(person),{nowMs:NOW});Shape.toWatch(answer.body);return answer;};
+ const {status,body}=await stats(env,SURVIVOR);
+ assert.deepEqual([status,body.watched],[200,{films:N,watched:4,uncertain:1}],'60 films, more than a page; 54 is partial and unmarked');
+ const {histogram,best,worst,...ratings}=body.ratings;
+ assert.deepEqual(ratings,{count:2,average:3.75,unread:2},'two ratings; a partial and a conflicting film are unknown, not unrated');
+ assert.deepEqual(histogram,[0,0,0,0,0,1,0,0,1,0]);
+ assert.deepEqual([best.value,best.film.filmId,best.more,worst.value,worst.film.filmId,worst.more],[4.5,F[51],0,3,F[52],0]);
+ assert.deepEqual([(await stats(env,SOURCE)).body.verdict,(await stats(env,SOURCE)).body.personId],['redirected',SURVIVOR]);
+ // Ties: the newest year is shown, the rest are counted. All ratings equal: best and worst are the same set.
+ const tied={DB:d1Standin(copy('tied',fact(1,'rating',5)+fact(2,'rating',5)+fact(56,'rating',5)+fact(57,'rating',1)+fact(3,'rating',0.5)+fact(4,'rating',0.5)))};
+ const t=(await stats(tied,SURVIVOR)).body.ratings;
+ assert.deepEqual([t.best.film.filmId,t.best.film.title,t.best.more,t.worst.film.filmId,t.worst.more,t.count],[F[56],'Последний фильм',2,F[4],1,8]);
+ assert.deepEqual([t.histogram[0],t.histogram[1],t.histogram[9]],[2,1,3]);
+ const none=(await stats(env,NONE)).body;
+ assert.deepEqual([none.watched,none.ratings.count,none.ratings.average,none.ratings.best],[{films:0,watched:0,uncertain:0},0,null,null]);
+ const closed={DB:d1Standin(copy('stats-closed',"UPDATE personal_stage SET state='held' WHERE stage='A';"))};
+ assert.deepEqual((({watched,ratings})=>[watched,ratings])((await stats(closed,SURVIVOR)).body),[{films:N,watched:null,uncertain:null},null],'unknown, never zero');
+ assert.equal((await toWatch(closed,SURVIVOR)).status,503,'the count refuses as the filter does');
+ const watch=(await toWatch(env,SURVIVOR)).body;
+ const listed=ids((await walk(env,SURVIVOR,{status:'unmarked',programme:'1'})).films);
+ assert.deepEqual([watch.count,watch.films.map(item=>item.filmId),watch.programme.state],[listed.length,listed.slice(0,3),'complete']);
+ assert.equal(listed.length,2);
+ const gap={DB:d1Standin(copy('stats-gap',`INSERT INTO published_epg_show (programme_run_id,film_id,channel_id,start_ms,end_ms,channel,epg_title,basis) VALUES ('run-1','X','c9',${NOW},${NOW+H},'C','T','title_year');`))};
+ assert.equal((await toWatch(gap,SURVIVOR)).body.programme.state,'incomplete');
+ assert.equal((await toWatch({DB:d1Standin(copy('stats-dark',"UPDATE published_epg_authority SET cutover='held';"))},SURVIVOR)).body.reason,'programme_unavailable');
+ for(const read of [stats,toWatch]){
+  assert.equal((await read(env,RET)).body.reason,'person_filmography_noncanonical');
+  assert.equal((await read(env,'person:tmdb_actor/424242')).status,404);
+ }
+ const measured=counting(file);await stats(measured.env,SURVIVOR);
+ assert.equal(measured.stats.written,0);assert.ok(measured.seen.statements.length<=30,'bounded: '+measured.seen.statements.length);
+}
+
 // ---- predictions through the existing scoped reader: current, stale, none, unreadable ----
 {
  const prediction=version=>({predictedRating:4,probability4Plus:0.7,confidence:'high',tasteProfileVersion:version});
@@ -299,6 +335,7 @@ for(const params of [{},{status:'unmarked'},{watchlist:'1'}]){const answer=await
  assert.deepEqual([films.status,filmBody.films.length,filmBody.films[0].prediction.state],[200,3,'unavailable']);
  assert.equal((await ask(base+'/filmography?role=x')).status,400);
  assert.equal((await ask('/api/catalog/person/person%3Atmdb_actor%2F424242')).status,404);
+ for(const [suffix,check] of [['/stats',Shape.stats],['/to-watch',Shape.toWatch]]){const answer=await ask(base+suffix),read=await answer.json();check(read);assert.deepEqual([answer.status,answer.headers.get('cache-control')],[200,'no-store'],suffix);assert.equal((await ask(base+suffix,'HEAD')).status,200);}
  const head=await ask(base,'HEAD');assert.deepEqual([head.status,await head.text()],[200,'']);
  const doc=await ask('/person/'+seg(SOURCE)+'?role=actor&order=old');
  assert.deepEqual([doc.status,doc.headers.get('location'),doc.headers.get('cache-control')],[302,'/person/'+seg(SURVIVOR)+'?role=actor&order=old','no-store']);
