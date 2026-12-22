@@ -39,6 +39,22 @@ const guardSql=ctx=>{
 const sha=value=>Plan.digestOf(value);
 // The refusals of a batch whose guards no longer hold (a stale plan) or whose authority fence moved: retryable by a replan, never a failure of the Film and never a crash of the run.
 export const STALE_CODES=new Set(['film_person_precondition','film_person_fence','film_person_revision_conflict','operation_key_moved','operation_key_in_flight','localization_inputs_moved','film_person_redirect']);
+// ---- failure evidence (AIR-816) ----
+// A throw caught around one Film is logged by STAGE and CLASS (fixed vocabularies), the error name and an internal code; never the message, which can carry a statement, a payload or an id of another domain. `program_error` is a
+// fault of our own code (a TypeError, a ReferenceError ...): it repeats on every attempt and no backoff repairs it. The D1 rule is the one of the orchestration classifier (src/catalog-enrichment-workflow.js).
+export const FILM_STAGES=Object.freeze(['read','plan','fetch','outcomes','core','localization','credits']);
+const PROGRAM_ERRORS=new Set(['TypeError','ReferenceError','RangeError','SyntaxError']);
+const SAFE_NAME=/^[A-Za-z][A-Za-z0-9_]{0,59}$/;
+export function filmFailure(error,stage){
+ const part=(value,key)=>{try{return value&&typeof value==='object'?value[key]:undefined;}catch{return undefined;}};
+ const safe=value=>typeof value==='string'&&SAFE_NAME.test(value)?value:null;
+ const text=[part(error,'message'),part(part(error,'cause'),'message')].filter(value=>typeof value==='string').join(' ');
+ const name=safe(part(error,'name'));
+ return {stage:FILM_STAGES.includes(stage)?stage:'unknown',name,code:safe(part(error,'code')),class:PROGRAM_ERRORS.has(name)?'program_error':/overloaded/i.test(text)?'d1_overloaded':/D1_|\bD1\b|SQLITE|database/i.test(text)?'d1_error':'other'};
+}
+export function logFilmFailure(filmId,failure,extra={}){
+ try{console.warn(JSON.stringify({event:'catalog_enrichment_film_failed',filmId:/^film:[A-Za-z0-9:_-]{1,80}$/.test(String(filmId))?filmId:null,...failure,...extra}));}catch{/* logging never changes the outcome */}
+}
 async function runUnit(env,spec){
  try{return await runUnitRaw(env,spec);}
  catch(error){
@@ -118,7 +134,9 @@ const REAL_SOURCES=Object.freeze({fetchLetterboxd,fetchTmdb,fetchWikidata});
 // `universal` (AIR-811): the universal lifecycle is on, so the producer reads NO membership (the cohort is only the historical index key, live for new rows) and the deferred language upgrade is published under the universal
 // predicate. `parts` (an ADDRESSED pick) restricts the units this step may run to those parts; every other due row stays due for the ordinary service. Anchor planning always runs.
 // `firstCore` (Watchlist first-core outstanding, no usable core): a transport outcome uses afterOutcome `immediate` even when this pick is ordinary live, so a follow-up Wikidata pick cannot apply 15 min · 2^(streak−1). A successful TMDB observation may fill while Letterboxd is pending transport, without waiting 72 h.
-export async function processFilm(env,{filmId,leaseId,generation,now,tools,fetchImpl=fetch,coordinator=null,budget=null,sources=REAL_SOURCES,universal=false,parts:onlyParts=null,firstCore=false}){
+// `progress` (optional): an object whose `stage` always names the stage the step is in (FILM_STAGES), so the caller of a step that threw can say where.
+export async function processFilm(env,{filmId,leaseId,generation,now,tools,fetchImpl=fetch,coordinator=null,budget=null,sources=REAL_SOURCES,universal=false,parts:onlyParts=null,firstCore=false,progress={}}){
+ progress.stage='read';
  const canStart=()=>!budget||budget.canStart();
  const partial=(report,reason='budget')=>({state:'partial',report:{...report,partial:reason}});
  // The WRITE BOUNDARY: before every group of canonical writes the drainer is asked (1) whether the remaining statement budget covers it and (2) whether a progressing EPG publication holds the writes. Fetching, anchor checks and the planning rows above
@@ -143,6 +161,7 @@ export async function processFilm(env,{filmId,leaseId,generation,now,tools,fetch
  const context=await readContext(env,filmId);
  if(!context)return {state:'absent'};
  if(context.redirected)return {state:'redirected'};
+ progress.stage='plan';
  const report={written:[],units:[],transport:[],failed:[],disagreement:null,gaps:[],conflicts:[],hints:[],provenance:emptyProvenanceCounts()};
  const applicable=Plan.applicableSources(context.anchors);
  const digest=await Plan.anchorDigest(context.anchors);
@@ -280,6 +299,7 @@ export async function processFilm(env,{filmId,leaseId,generation,now,tools,fetch
  }
  // waiting for a progressing publication: recheck the hold before any upstream request, so the wait repeats no probe
  if(toFetch.length&&(known.writeWaitSince||budget?.holdSuspected)&&budget&&typeof budget.writesHeld==='function'&&await budget.writesHeld())return partial(report,'held');
+ progress.stage='fetch';
  report.fetched=[...toFetch];
  const lbAnchor=context.anchors.letterboxd,tmdbAnchor=context.anchors.tmdb;
  const answers={};
@@ -290,12 +310,15 @@ export async function processFilm(env,{filmId,leaseId,generation,now,tools,fetch
    if(source==='letterboxd')answers.letterboxd=await sources.fetchLetterboxd(env,{lid:lbAnchor.value,tmdbAnchor:tmdbAnchor?.value??null,coordinator,fetchImpl,tools});
    else if(source==='tmdb')answers.tmdb=await sources.fetchTmdb(env,{id:tmdbAnchor.value,coordinator,fetchImpl});
    else answers.wikidata=await sources.fetchWikidata(env,{tmdbId:tmdbAnchor.value,coordinator,fetchImpl});
-  }catch{
+  }catch(error){
    // A throw after send() (a non-Response, a missing body reader) used to escape processFilm and take the 1/5/15 deferral. Classify it as transport so Watchlist first-core can retry on the next tick.
+   // A fetcher answers every upstream outcome itself, so a throw here is a defect: it is logged, or it would look like an ordinary network error (AIR-816).
+   logFilmFailure(filmId,filmFailure(error,'fetch'),{source});
    answers[source]={status:'transport',reason:'network_error',kind:'network'};
   }
  }));
  // outcomes onto every row of the source
+ progress.stage='outcomes';
  const recovered=[];
  for(const [source,answer] of Object.entries(answers)){
   const rows=[...byKey.values()].filter(row=>row.source===source&&row.part!=='film'&&(!onlyParts||onlyParts.includes(row.part))&&['due','deferred_repair'].includes(row.status));
@@ -348,6 +371,7 @@ export async function processFilm(env,{filmId,leaseId,generation,now,tools,fetch
   await putRow(env,ctx,{...filmRow,status:'identity_disagreement',planEpoch:filmRow.planEpoch,film:{...known,disagreement:{reasons:disagreement.reasons,at:now,source:'letterboxd'}}},{expectEpoch:filmRow.planEpoch});
   return {state:'blocked',reason:'identity_disagreement',report};
  }
+ progress.stage='core';
  const letterboxdAnswer=answers.letterboxd;
  let agreed=known.agreedAnchorDigest===digest;
  if(letterboxdAnswer?.status==='ok'&&letterboxdAnswer.agreed){agreed=true;if(known.agreedAnchorDigest!==digest){filmRow={...filmRow,film:{...(filmRow.film||{}),agreedAnchorDigest:digest,anchorCheckedAt:now}};await putRow(env,ctx,filmRow,{expectEpoch:filmRow.planEpoch});}}
@@ -526,6 +550,7 @@ export async function processFilm(env,{filmId,leaseId,generation,now,tools,fetch
   }
   await putRow(env,g2?g2PublishCtx(coreCtx,g2Facts):ctx,{...Plan.afterOutcome(row,{type:'repairable',signature:'incomplete_core_coverage',responseDigest:await sha({source,unresolved})},now),reason:'incomplete_core_coverage',...(g2?{film:{...(row.film||{}),coverage:coverageNote(source,g2)}}:{})},{expectEpoch:row.refreshEpoch});
  }
+ progress.stage='localization';
  // ---- localization: each applicable source writes its OWN row, needing only its own anchor ----
  for(const source of Plan.SOURCES){
   if(onlyParts&&!onlyParts.includes('localization'))break; // an addressed pick runs identity and core only; localization stays due for the ordinary service
@@ -547,6 +572,7 @@ export async function processFilm(env,{filmId,leaseId,generation,now,tools,fetch
   report.units.push({part:'localization',source,state:unit.state});
   if(['applied','noop','settled'].includes(unit.state))await putRow(env,ctx,{...row,status:'complete',sourceVersion,failures:0,retryAt:null,pendingSince:null,reason:null},{expectEpoch:row.refreshEpoch});
  }
+ progress.stage='credits';
  // ---- credits: one namespace per Film, the expected set paged into chunk rows, Persons first ----
  const creditsDue=dueRows.some(row=>row.part==='credits');
  // a complete response whose credits section is unreadable is repairable too: it backs off and is rechecked, never read as "no credits"
