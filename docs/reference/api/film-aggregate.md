@@ -104,7 +104,7 @@ Kept: `status`, `source`, `reason`, `token` (`programmeRunId`, `generation`, `sh
 | rows | a row counts only when it is related to the Film (or to a Film redirected to it) and every typed reference is an authorized claim of the survivor. Unbound, stale and pair-vetoed rows are withheld; a row related to the Film under a storage key that is no current alias is shown |
 | `token.shows` | the digest also covers the runtime, the redirect ancestors, the probes and the identity read-set with its veto ledger |
 
-**How a consumer sees `incomplete`.** Always as `status: "partial"` with `coverage.status: "incomplete"`; the known shows are still in `current`. A consumer that accepts only `present` (the film page projector `applyProvedFacts`) treats the shows as unknown, not as absent. A run with one reference-less row makes every Film `partial`.
+**How a consumer sees `incomplete`.** Always as `status: "partial"` with `coverage.status: "incomplete"`; the known shows are still in `current`. A consumer that accepts only `present` treats the shows as unknown, not as absent. A run with one reference-less row makes every Film `partial`.
 
 **Cost.** Two statements, one before and one after the other sections, as the served section. Every table is reached by a primary-key or index seek (`tests/availability-section.mjs`).
 
