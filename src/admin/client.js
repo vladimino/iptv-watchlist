@@ -85,35 +85,28 @@ function adminCanonicalDetailView(result,heldPin){
  const entity=body.review&&body.review.state==='member'?body.review.item||null:null;
  return {detail,entity,pin:entity&&typeof body.review.pin==='string'?body.review.pin:null,missing:detail.verdict==='absent'||detail.verdict==='invalid',hasVerdict:!!verdict};
 }
-// Same catalog overlay as Main `resolveFilm` / `ensureCatalogFilm`: one trusted movie TMDB claim on the typed verdict
-// hydrates scores, people and shows from GET /api/catalog/film/<digits>. Zero or several movie claims, a TV id, or a
-// non-digit value never guess a catalog key. Overlay failure leaves the canonical verdict; it does not invent a snapshot record.
-const ADMIN_CATALOG_TMDB=/^[1-9]\d{0,11}$/;
-function adminCatalogOverlayTmdb(detail){
- if(!detail||(detail.verdict!=='found'&&detail.verdict!=='redirected'))return null;
- const movies=new Set((detail.claims||[]).filter(item=>item&&item.scheme==='tmdb'&&item.value!=null).map(item=>String(item.value)));
- if(movies.size!==1)return null;
- const [only]=movies;
- return ADMIN_CATALOG_TMDB.test(only)?only:null;
+// AIR-649: the facts under the canonical Film card (score, forecast, people, showings) are the typed Film read of the public film page,
+// `GET /api/catalog/film-id/<film.id>` with its four domain sections. Nothing is saved; a failed or foreign answer is a typed state with
+// no facts in it, never a "no".
+const ADMIN_FILM_SECTIONS='watchlist,availability,personal,predictions';
+function adminFilmReadId(detail){
+ return detail&&(detail.verdict==='found'||detail.verdict==='redirected')&&typeof detail.filmId==='string'&&detail.filmId?detail.filmId:null;
 }
-async function adminCatalogFilm(tmdb,options={}){
+function adminFilmReadView(filmId,response,body){
+ const verdict=body&&typeof body==='object'?body.verdict:null;
+ if(response.ok&&body?.contract==='film-detail/1'&&(verdict==='found'||verdict==='redirected')&&body.filmId===filmId&&body.sections&&typeof body.sections==='object')return {state:'found',filmId,sections:body.sections};
+ if(verdict==='absent'||verdict==='retired'||verdict==='conflict')return {state:verdict,filmId};
+ if(verdict==='unavailable'||response.status===503)return {state:'unavailable',filmId};
+ return {state:'error',filmId};
+}
+async function adminFilmRead(filmId,options={}){
  const fetchImpl=options.fetch||globalThis.fetch;
  let response;
- try{response=await fetchImpl('/api/catalog/film/'+encodeURIComponent(tmdb),{headers:{Accept:'application/json'},credentials:'same-origin',...(options.signal?{signal:options.signal}:{})});}
- catch(error){return {ok:false,status:0,error:error&&error.name==='AbortError'?'aborted':'network',body:null};}
+ try{response=await fetchImpl('/api/catalog/film-id/'+encodeURIComponent(filmId)+'?sections='+ADMIN_FILM_SECTIONS,{headers:{Accept:'application/json'},credentials:'same-origin',...(options.signal?{signal:options.signal}:{})});}
+ catch(error){return error&&error.name==='AbortError'?{state:'aborted',filmId}:{state:'error',filmId};}
  let body=null;
  try{body=await response.json();}catch{body=null;}
- return {ok:!!response.ok,status:response.status,error:null,body};
-}
-function adminCatalogOverlayView(tmdb,result){
- const body=result&&result.body&&typeof result.body==='object'?result.body:{};
- const status=typeof body.status==='string'?body.status:'';
- if(result&&result.ok&&status==='found'&&body.film&&String(body.film.tmdbId)===String(tmdb)&&body.film.canonicalIdentity==='tmdb:'+tmdb)return {state:'found',film:body.film};
- if(status==='absent'||result&&result.status===404)return {state:'absent'};
- if(status==='retired'||result&&result.status===410)return {state:'retired'};
- if(status==='conflict'||result&&result.status===409)return {state:'conflict'};
- if(status==='unavailable'||result&&result.status===503)return {state:'unavailable'};
- return {state:'error'};
+ return adminFilmReadView(filmId,response,body);
 }
 function adminPersonDetailInto(view,loaded){
  const films=loaded.films&&loaded.films.state==='ready'?loaded.films:null;
@@ -178,11 +171,11 @@ async function loadAdminCanonical(state,options={}){
   if(!built.hasVerdict)view.partial.detail=detailAnswer.error;
   else if(disagree&&built.entity){view.canonicalDetail={...built.detail,review:{state:'unavailable',reason:'stale_pin'}};}
   else{view.entity=built.entity;view.entityMissing=built.missing;}
-  const overlayTmdb=adminCatalogOverlayTmdb(view.canonicalDetail);
-  if(overlayTmdb){
-   const overlay=await adminCatalogFilm(overlayTmdb,{fetch:options.fetch,signal:options.signal});
-   if(overlay.error==='aborted'){view.mode='aborted';return view;}
-   view.canonicalDetail={...view.canonicalDetail,catalogOverlay:adminCatalogOverlayView(overlayTmdb,overlay)};
+  const readId=adminFilmReadId(view.canonicalDetail);
+  if(readId){
+   const filmRead=await adminFilmRead(readId,{fetch:options.fetch,signal:options.signal});
+   if(filmRead.state==='aborted'){view.mode='aborted';return view;}
+   view.canonicalDetail={...view.canonicalDetail,filmRead};
   }
  }
  return view;
