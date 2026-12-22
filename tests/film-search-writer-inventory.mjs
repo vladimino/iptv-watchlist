@@ -92,6 +92,8 @@ const DYNAMIC_INVENTORY = [
   ['scripts/canonical-person-v1-scale-measure.mjs', 'table', 'INSERT INTO', 1, SCRIPT],
   // AIR-854 offline cost measurement: the helper fills a disposable sqlite copy of the schema; the Film tables it reaches are film and film_redirect (plus film_external_id and the published_epg tables). Never a runtime writer.
   ['scripts/air-854-availability-providers-workerd.mjs', 'table', 'INSERT INTO', 1, SCRIPT],
+  // AIR-855 offline cost measurement: the helper fills a disposable local D1 with the schema; the Film tables it reaches are film and film_external_id (plus the published_epg tables). Never a runtime writer.
+  ['scripts/air-855-enrichment-availability-workerd.mjs', 'into', 'INSERT INTO', 1, SCRIPT],
   // AIR-899 R2 offline shadow load helper: INSERT INTO ${tableName} / UPDATE ${name} for export closure tables only (never production).
   ['scripts/film-search-r2-harness.mjs', 'tableName', 'INSERT INTO', 1, SCRIPT],
   ['scripts/film-search-r2-harness.mjs', 'name', 'UPDATE', 1, SCRIPT],
