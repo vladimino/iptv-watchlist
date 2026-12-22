@@ -102,7 +102,7 @@ Readback: `status` shows `marker: "open"`; `GET /api/admin/person-search?q=<a na
 
 | Quantity | Bound |
 | --- | --- |
-| Persons per page | 1 to 50 (default 20); other values are refused `person_search_reconcile_invalid` |
+| Persons per page | 1 to 50 (default 50); other values are refused `invalid_limit`. `parity` also refuses a limit below one ten-thousandth of the Person count, rounded up (answered as `minimumLimit`), so a pass stays within the 2 MB bound value |
 | Queries per page | 12 in the planner, fixed (10 in a parity range walk, which reads no global pins, plus the range's ids and fingerprint); `apply` adds one per batch and 12 for the readback. A call is at most 20 pages (1 000 Persons) |
 | Settle | one query recomputes every range fingerprint (one bound JSON list; about 2 000 ranges at 100 000 Persons) and one query counts strays over both derived tables; their production duration is not measured (D1 limits a query to 30 s) |
 | Pin reads | `dry_run` and `apply` read the planner's pins twice per page, each a full count of `person`, `person_record` and the Person revisions. About 95 500 Persons were measured on 12 Dec 2026 ([evidence](../evidence/film-person/air-763-v1-live-pass-with-retention-2026-12-12.md)); re-read the count before estimating a campaign |

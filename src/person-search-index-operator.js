@@ -23,6 +23,8 @@ export const PERSON_SEARCH_OPERATOR_MODES = Object.freeze(['status', 'dry_run', 
 export const PERSON_SEARCH_OPERATOR_PAGES_MAX = 20;
 export const PERSON_SEARCH_PASS_PREFIX = 'person-search-backfill/air-982/';
 export const PERSON_SEARCH_PASS_MAX_AGE_MS = 60 * 60 * 1000;
+// A parity `limit` must keep the pass within this many ranges: the settle query binds them as one JSON value (D1 allows 2 MB, about 34 000 ranges).
+export const PERSON_SEARCH_PASS_RANGES_MAX = 10000;
 export const PERSON_SEARCH_OPEN_WALKS_MAX = 20;
 const OPEN_ATTEMPTS = 3;
 // Above every text in binary order: the end of the last range.
@@ -227,6 +229,8 @@ const passView = (passId, pass) => ({passId, complete: !!pass.completedAt, pinsS
 
 async function parity(env, db, context, args, {limit, pages, now}) {
   if (!env.BUCKET) return refuse(503, 'parity', 'storage_unavailable');
+  const minimumLimit = Math.ceil(Number((await one(db, 'SELECT COUNT(*) AS n FROM person')).n) / PERSON_SEARCH_PASS_RANGES_MAX);
+  if (limit < minimumLimit) return refuse(400, 'parity', 'invalid_limit', {minimumLimit});
   let passId = args.passId, pass, etag = null;
   if (passId === undefined) {
     passId = crypto.randomUUID();

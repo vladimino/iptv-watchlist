@@ -9,7 +9,7 @@ import {parityReport} from './support/person-search-parity.mjs';
 import * as Store from '../src/canonical-person-store.js';
 import {planPersonSearchBackfillPage} from '../src/person-search-index-reconciler.js';
 import {personSearchResponse} from '../src/person-search-reader.js';
-import {personSearchIndexOperator, PERSON_SEARCH_PASS_PREFIX} from '../src/person-search-index-operator.js';
+import {personSearchIndexOperator, PERSON_SEARCH_PASS_PREFIX, PERSON_SEARCH_PASS_RANGES_MAX} from '../src/person-search-index-operator.js';
 
 globalThis.fetch = () => { throw new Error('network is forbidden'); };
 console.log = () => {};
@@ -292,6 +292,31 @@ const ready = copy(base);
   hook(joined, 'AS members', () => bulkPersons(joining, [['person:actor/aaa-join', 'Joining Person']]));
   const out = await fullPass(joined);
   assert.deepEqual([out.body.complete, out.body.counts.examined], [true, 6], JSON.stringify(out.body));
+}
+
+// the fingerprint of a range is read BEFORE its data: a change between the two reads moves the range (read the other way round, it is absorbed)
+{
+  const file = copy(base), env = envOf(file);
+  await applyAll(env);
+  const racing = envOf(file, {}, env.BUCKET), prepare = racing.DB.prepare.bind(racing.DB);
+  let first = null, changed = false;
+  racing.DB.prepare = sql => {
+    const kind = sql.includes('AS redirected') ? 'page' : sql.includes('AS members') ? 'fingerprint' : null;
+    if (kind && !first) first = kind;
+    else if (kind && kind !== first && !changed) { changed = true; ownerName(file, P6, 'Between The Reads'); exec(file, `UPDATE canonical_revision SET revision=revision+1 WHERE kind='person' AND id=${q(P6)}`); }
+    return prepare(sql);
+  };
+  const out = await run(racing, {mode: 'parity', limit: 50, pages: 20});
+  assert.deepEqual([changed, out.body.complete, out.body.gate?.reasons], [true, true, ['stale']], JSON.stringify(out.body));
+}
+
+// a parity limit that would cut the catalog into too many ranges is refused before anything is stored
+{
+  const file = copy(base), env = envOf(file);
+  bulkPersons(file, Array.from({length: PERSON_SEARCH_PASS_RANGES_MAX}, (_, n) => ['person:actor/many-' + n, 'Many ' + n]));
+  const out = await run(env, {mode: 'parity', limit: 1});
+  assert.deepEqual([out.status, out.body.reason, out.body.minimumLimit, env.BUCKET.objects.size], [400, 'invalid_limit', 2, 0], JSON.stringify(out.body));
+  assert.equal((await run(env, {mode: 'parity', limit: 2})).status, 200);
 }
 
 // ---- 11. a change that bumps only a member record moves the holder's range ----
