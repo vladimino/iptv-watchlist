@@ -1449,6 +1449,9 @@ export const FILES={
  "film-history-aggregate.mjs": {
   "suite": "core"
  },
+ "film-history-personal.mjs": {
+  "suite": "core"
+ },
  "film-history-sources.mjs": {
   "suite": "core"
  },
