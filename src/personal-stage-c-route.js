@@ -312,6 +312,15 @@ function diaryRowFrom(lid,raw,now){
   route,requeuedBy:raw.requeued?.by??null,requeuedAt:raw.requeued?.at?iso24(raw.requeued.at):null,requeuedWhy:raw.requeued?.why??null,
   checkId:raw.checkId??null,reservationCheckId,reservationUntil};
 }
+// What a read of the rows returns for an entry or a backlog record that was written: the stored fields in the read order. A caller that wrote an entry holds its own object, so it can only recognise it in this form.
+export function storedDiaryEntry(raw){
+ const row=diaryRowFrom('entry',raw,null);
+ return diaryEntryDoc({slug:row.slug,tmdb:row.tmdb,reason:row.reason,class:row.class,attempts:row.attempts,streak:row.streak,queued_at:row.queued,next_attempt_at:row.next,last_attempt_at:row.last,route:row.route,
+  requeued_by:row.requeuedBy,requeued_at:row.requeuedAt,requeued_why:row.requeuedWhy,check_id:row.checkId,reservation_check_id:row.reservationCheckId,reservation_until:row.reservationUntil});
+}
+export function storedDiaryBacklog(raw){
+ return backlogDoc({slug:raw?.slug??null,queued_at:iso24(raw?.queuedAt),attempts:Number.isInteger(raw?.attempts)?raw.attempts:0,requeued_by:raw?.requeued?.by??null,requeued_at:raw?.requeued?.at?iso24(raw.requeued.at):null});
+}
 async function writeDiary(db,previous,value,guards){
  const current=await readDiary(db);
  if((current.etag??null)!==(previous.etag??null))return {saved:null,refused:true};
@@ -371,8 +380,9 @@ async function writeDiary(db,previous,value,guards){
  statements.push(...guards);
  try{await fenced(db,statements);}
  catch(error){if(error.code==='ratings_domain_fence')return {saved:null,refused:true};throw error;}
+ // The batch committed. Clearing the last entry leaves no row, and so no etag: that is still a saved write, not a refusal to retry.
  const stored=await readDiary(db);
- return {saved:stored.etag?{etag:stored.etag}:null};
+ return {saved:{etag:stored.etag??null}};
 }
 
 async function readManifest(db){
