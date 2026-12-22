@@ -112,6 +112,11 @@ function CORE_ALL(waiting,reason){return P.CORE_FIELDS.every(field=>waiting[fiel
  const row={status:'due',failures:0,transportStreak:0,pendingSince:null};
  const t1=P.afterOutcome(row,{type:'transport'},T0);
  assert.deepEqual([t1.transportStreak,t1.pendingSince,t1.failures],[1,T0,0],'transport: streak and pending_since, no failure');
+ assert.equal(Date.parse(t1.retryAt)-Date.parse(T0),15*60000,'ordinary transport waits 15 minutes');
+ const nowRetry=P.afterOutcome(row,{type:'transport',immediate:true},T0);
+ assert.equal(nowRetry.retryAt,T0,'Watchlist first-core transport retries on the next tick');
+ const cooled=P.afterOutcome(row,{type:'transport',immediate:true,cooldownUntil:new Date(Date.parse(T0)+3*3600000).toISOString()},T0);
+ assert.ok(Date.parse(cooled.retryAt)>=Date.parse(T0)+3*3600000,'an active cooldown still waits, even on Watchlist first-core');
  const t2=P.afterOutcome({...t1},{type:'transport',cooldownUntil:new Date(Date.parse(T0)+3*3600000).toISOString()},ago(-1));
  assert.equal(t2.pendingSince,T0,'pending_since is kept by later transport outcomes');
  assert.ok(Date.parse(t2.retryAt)>=Date.parse(T0)+3*3600000,'retry_at is the later of the backoff and the shared cooldown');

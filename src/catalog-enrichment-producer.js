@@ -282,16 +282,22 @@ export async function processFilm(env,{filmId,leaseId,generation,now,tools,fetch
  report.fetched=[...toFetch];
  const lbAnchor=context.anchors.letterboxd,tmdbAnchor=context.anchors.tmdb;
  const answers={};
+ const addressedCore=!!(onlyParts&&onlyParts.length===1&&onlyParts[0]==='core');
  await Promise.all(toFetch.map(async source=>{
-  if(source==='letterboxd')answers.letterboxd=await sources.fetchLetterboxd(env,{lid:lbAnchor.value,tmdbAnchor:tmdbAnchor?.value??null,coordinator,fetchImpl,tools});
-  else if(source==='tmdb')answers.tmdb=await sources.fetchTmdb(env,{id:tmdbAnchor.value,coordinator,fetchImpl});
-  else answers.wikidata=await sources.fetchWikidata(env,{tmdbId:tmdbAnchor.value,coordinator,fetchImpl});
+  try{
+   if(source==='letterboxd')answers.letterboxd=await sources.fetchLetterboxd(env,{lid:lbAnchor.value,tmdbAnchor:tmdbAnchor?.value??null,coordinator,fetchImpl,tools});
+   else if(source==='tmdb')answers.tmdb=await sources.fetchTmdb(env,{id:tmdbAnchor.value,coordinator,fetchImpl});
+   else answers.wikidata=await sources.fetchWikidata(env,{tmdbId:tmdbAnchor.value,coordinator,fetchImpl});
+  }catch{
+   // A throw after send() (a non-Response, a missing body reader) used to escape processFilm and take the 1/5/15 deferral. Classify it as transport so Watchlist first-core can retry on the next tick.
+   answers[source]={status:'transport',reason:'network_error',kind:'network'};
+  }
  }));
  // outcomes onto every row of the source
  const recovered=[];
  for(const [source,answer] of Object.entries(answers)){
   const rows=[...byKey.values()].filter(row=>row.source===source&&row.part!=='film'&&(!onlyParts||onlyParts.includes(row.part))&&['due','deferred_repair'].includes(row.status));
-  const outcome=answer.status==='ok'?{type:'success'}:answer.status==='transport'?{type:'transport',cooldownUntil:answer.cooldownUntil}:answer.status==='disagreement'?{type:'owner_required'}:{type:'repairable',signature:answer.reason,responseDigest:await sha({source,reason:answer.reason,status:answer.httpStatus??null})};
+  const outcome=answer.status==='ok'?{type:'success'}:answer.status==='transport'?{type:'transport',cooldownUntil:answer.cooldownUntil,immediate:addressedCore}:answer.status==='disagreement'?{type:'owner_required'}:{type:'repairable',signature:answer.reason,responseDigest:await sha({source,reason:answer.reason,status:answer.httpStatus??null})};
   if(answer.status==='transport')report.transport.push({source,reason:answer.reason,cooldown:answer.reason==='upstream_cooldown'});
   if(answer.status==='failed')report.failed.push({source,reason:answer.reason});
   // Success is classified PER APPLICABLE PART: a 200 whose translations or credits section is unreadable is not a recovery of that part, so its counter is preserved here and incremented by the section-specific outcome below
