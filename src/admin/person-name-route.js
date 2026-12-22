@@ -150,7 +150,7 @@ async function adminOwnerDecision(env,personId,command){
 // an unavailable or held store is 503. A refusal never carries a message of the server, only its code (and, for the unit bound, the measured numbers).
 const ADMIN_OWNER_EDITOR_STATUS={
  person_owner_input_invalid:400,person_preview_digest_invalid:400,person_native_key_fixed:409,person_owner_decision_stale:409,person_preview_digest_mismatch:409,person_owner_already_effective:409,person_owner_decision_state:409,
- person_owner_no_record:409,person_owner_carrier_missing:409,person_authority_legacy:409,person_owner_unit_bound:409,canonical_person_schema:503,film_person_bounded:409,film_person_precondition:409,
+ person_owner_no_record:409,person_owner_carrier_missing:409,person_authority_legacy:409,person_owner_unit_bound:409,undo_not_exact:409,person_owner_action_not_open:409,canonical_person_schema:503,film_person_bounded:409,film_person_precondition:409,
  film_person_held:503,film_person_unavailable:503,person_owner_authority_unavailable:503,person_owner_writes_held:503,
 };
 async function adminOwnerEditor(env,personId,command){
@@ -163,6 +163,8 @@ async function adminOwnerEditor(env,personId,command){
  if(!body||typeof body!=='object'||Array.isArray(body))return json({error:'person_owner_input_invalid'},400);
  const input=confirming?body.input:body;
  if(!input||typeof input!=='object'||Array.isArray(input)||input.personId!==personId)return json({error:'person_owner_input_invalid'},400);
+ // AIR-982 S6b-1: merge and undo exist at the writer level only; the route that opens them is S6b-2. Until then they are refused here, typed, and never reach the preview.
+ if(input.action==='merge'||input.action==='undo')return json({error:'person_owner_action_not_open'},409);
  try{
   if(confirming){
    if(Object.keys(body).sort().join(',')!=='digest,input')return json({error:'person_owner_input_invalid'},400);
@@ -173,7 +175,7 @@ async function adminOwnerEditor(env,personId,command){
   return json({ok:true,preview:await CanonicalPersonOwnerPreview.previewOwnerCommand(env,input)});
  }catch(error){
   const code=String(error?.code||'owner_command_failed');
-  const status=ADMIN_OWNER_EDITOR_STATUS[code]||(/unavailable|held/.test(code)?503:/^person_(owner|split|merge)/.test(code)||/^film_person_/.test(code)?409:500);
+  const status=ADMIN_OWNER_EDITOR_STATUS[code]||(/unavailable|held/.test(code)?503:/^person_(owner|split|merge)|^undo_not_exact$/.test(code)||/^film_person_/.test(code)?409:500);
   const answer={error:code};
   if(error?.details&&code==='person_owner_unit_bound')answer.bound=error.details;
   return json(answer,status);

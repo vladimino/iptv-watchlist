@@ -300,6 +300,8 @@ async function rewriteLinks(env,mutate){
  if(!snap.ok||snap.mode!=='d1')return {ok:false,reason:'owner_review_unavailable'};
  if(snap.writes!=='open')return {ok:false,reason:'writes_held'};
  const next=mutate(JSON.parse(JSON.stringify(snap.body)));
+
+ if(next===false)return {ok:false,reason:'overlay_invalid'};
  if(next===null)return {ok:true,already:true,generation:snap.generation,revision:revisionOf(snap.generation)};
  const result=await commit(env,{expectedRevision:revisionOf(snap.generation),document:next});
  return result?.ok?{ok:true,already:false,generation:result.generation,revision:result.revision}:(result??{ok:false,reason:'owner_review_unavailable'});
@@ -311,9 +313,9 @@ export function recordOwnerSameLinks(env,{decisionId,links,at}={}){
  return rewriteLinks(env,document=>{
   let changed=false;
   for(const [from,to] of links){
-   if(typeof from!=='string'||typeof to!=='string'||!from.startsWith('person:')||!to.startsWith('person:')||from===to)return null;
+   if(typeof from!=='string'||typeof to!=='string'||!from.startsWith('person:')||!to.startsWith('person:')||from===to)return false;
    const entry=document.people[from]===undefined?{}:document.people[from];
-   if(!plain(entry)||(entry.roleLinks!==undefined&&!Array.isArray(entry.roleLinks)))return null;
+   if(!plain(entry)||(entry.roleLinks!==undefined&&!Array.isArray(entry.roleLinks)))return false;
    const list=entry.roleLinks??[];
    if(list.some(link=>link&&link.id===to&&link.reason===reason))continue;
    document.people[from]={...entry,roleLinks:[...list,{id:to,at,reason}]};

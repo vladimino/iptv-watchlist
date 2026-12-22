@@ -541,6 +541,9 @@ if (on(11)) {
     ['a ledger descendant of the merge', file => `INSERT INTO person_merge (merge_id,parent_merge_id,kind,survivor_person_id,basis,evidence_digest,at) VALUES ('later','${merged0(file)}','split',${q(A1)},'split','${'0'.repeat(64)}','${AT}');`],
     ['a ledger child of the merge that is not a survivor row', file => `INSERT INTO person_merge (merge_id,parent_merge_id,kind,survivor_person_id,basis,evidence_digest,at) VALUES ('later-child','${merged0(file)}','split',${q(C1)},'split','${'0'.repeat(64)}','${AT}');`],
     ['a later ledger row of the survivor with no parent link', file => `INSERT INTO person_merge (merge_id,parent_merge_id,kind,survivor_person_id,basis,evidence_digest,at) VALUES ('later-orphan',NULL,'split',${q(A1)},'split','${'0'.repeat(64)}','${AT}');`],
+    ['a record added to the survivor', file => `INSERT INTO person (id,role_id,contract_version,updated_at) VALUES ('person:role/added','role/added',1,'${AT}'); INSERT INTO person_record (record_id,person_id,source,created_at,updated_at) VALUES ('person:role/added',${q(A1)},'role','${AT}','${AT}');`],
+    ['an authority flip', file => "UPDATE canonical_person_authority SET mode=CASE mode WHEN 'canonical' THEN 'legacy' ELSE 'canonical' END, generation=generation+1 WHERE id=1;"],
+    ['a spanning-fact scope content change with equal count', file => `UPDATE person_localization_source SET provenance_json=json_set(provenance_json,'$.scope',json('["person:elsewhere"]')) WHERE json_valid(provenance_json)=1 AND json_type(provenance_json,'$.scope')='array';`],
     ['the restored redirect repointed', file => `UPDATE person_redirect SET to_person_id=${q(C1)} WHERE from_id=${q(B1)};`],
     ['the restored id holds a record', file => `INSERT INTO person (id,role_id,contract_version,updated_at) VALUES ('person:role/intruder','role/intruder',1,'${AT}'); INSERT INTO person_record (record_id,person_id,source,created_at,updated_at) VALUES ('person:role/intruder',${q(B1)},'role','${AT}','${AT}');`],
     ['a new redirect to the survivor', file => `INSERT INTO person (id,role_id,contract_version,updated_at) VALUES ('person:late','late',1,'${AT}'); INSERT INTO person_redirect (from_id,to_person_id,at) VALUES ('person:late',${q(A1)},'${AT}');`],
@@ -652,5 +655,49 @@ if (on(12)) {
   const direct = await Members.mergePersons(steps.env, {ownerDecision: 'oc-heavy', basis: 'owner', at: T});
   assert.equal(direct.already, false, 'the writers themselves do not refuse over the reference');
   void checked;
+}
+
+// ---- 13. review follow-ups: typed evidence input, digest invariant under the undo's own revoke, exact revoke filter, legacy links, survivor_outside_set ----
+if (on(13)) {
+  const file = await mergeWorld({index: true});
+  const env = writeEnv(file);
+  for (const links of [[[A1, A1]], [['x', 'y']], [[A1, 'y']], [[A1, B1], [A1, A1]]]) {
+    const before = dump(file);
+    const result = await Review.recordOwnerSameLinks(env, {decisionId: 'oc-bad', links, at: T});
+    assert.deepEqual([result.ok, result.reason], [false, 'overlay_invalid'], JSON.stringify(links));
+    assert.equal(dump(file), before, 'an invalid input writes nothing, not even its valid pairs');
+  }
+  // the revoke removes exactly one decision's links
+  assert.equal((await Review.recordOwnerSameLinks(env, {decisionId: 'dec-a', links: [[A1, B1]], at: T})).ok, true);
+  assert.equal((await Review.recordOwnerSameLinks(env, {decisionId: 'dec-b', links: [[A1, C1]], at: T})).already, false);
+  assert.equal((await Review.revokeOwnerDecision(env, {decisionId: 'dec-a', at: T})).already, false);
+  assert.deepEqual(linksOf(file).map(link => [link.from, link.id, link.reason]), [[A1, C1, 'owner_merge:dec-b']], 'decision B keeps its links');
+  assert.equal((await Review.revokeOwnerDecision(env, {decisionId: 'dec', at: T})).already, true, 'a prefix of an id is not that id');
+  // a legacy untagged link on the same pair does not stand in for a decision's link
+  exec(file, `UPDATE owner_review_entry SET payload_json=json_set(payload_json,'$.roleLinks[#]',json('{"id":"${B1}","reason":"owner_same_person"}')) WHERE kind='person' AND source_key=${q(A1)};`);
+  assert.equal((await Review.recordOwnerSameLinks(env, {decisionId: 'dec-c', links: [[A1, B1]], at: T})).already, false);
+  assert.deepEqual(linksOf(file).filter(link => link.id === B1).map(link => link.reason).sort(), ['owner_merge:dec-c', 'owner_same_person']);
+  // the digest of an undo is invariant under the undo's own revoke (the retry after a partial failure confirms with the original digest) and still binds foreign changes
+  const world = await mergeWorld({index: true});
+  const merged = await ownerMerge(world, [A1, B1]);
+  const ask = () => Preview.previewOwnerCommand(writeEnv(world), {action: 'undo', personId: A1, revision: rev(world, A1), mergeId: merged.mergeId});
+  const first = await ask();
+  assert.equal((await Review.revokeOwnerDecision(writeEnv(world), {decisionId: merged.decision.id, at: T})).ok, true);
+  const second = await ask();
+  assert.equal(second.digest, first.digest, 'preview, revoke, preview again: the digest is the same');
+  assert.equal(second.effects.ownerEvidence.alreadyRevoked, true, 'the display still says what is already revoked');
+  exec(world, `UPDATE canonical_revision SET revision=revision+1 WHERE kind='person' AND id=${q(B1)};`);
+  assert.notEqual((await ask()).digest, first.digest, 'a real foreign change still changes the digest');
+  // survivor_outside_set: a redirect whose earlier merge was won by a Person that is neither restored nor the survivor
+  {
+    const w = await mergeWorld({index: true});
+    await person(w, 'person:role/d-new', {aliases: ['Dee New']});
+    const m0 = await ownerMerge(w, [C1, 'person:role/d-new']);
+    const m1 = await ownerMerge(w, [B1, m0.preview.effects.survivor]);
+    const m2 = await ownerMerge(w, [A1, m1.preview.effects.survivor]);
+    const failure = await detailsOf(Preview.previewOwnerCommand(writeEnv(w), {action: 'undo', personId: A1, revision: rev(w, A1), mergeId: m2.mergeId}));
+    assert.equal(failure.code, 'undo_not_exact');
+    assert.ok(failure.details.blockers.some(item => item.code === 'redirect_not_derivable' && item.reason === 'survivor_outside_set'), JSON.stringify(failure.details.blockers));
+  }
 }
 console.log('canonical-person-owner-merge: ok' + (only ? ' (sections ' + [...only].join(',') + ')' : ''));

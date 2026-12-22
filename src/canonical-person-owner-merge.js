@@ -139,6 +139,9 @@ export async function previewUndoCommand(env, raw, kit) {
     note: 'Слияние отменяется точно по журналу: возвращаются прежние id, записи каждого и прежние перенаправления; доказательство «тот же человек» сначала отзывается. Правки на уровне записей, сделанные после слияния, остаются при своих записях. Ревизии не откатываются.',
   };
   const body = {contract: OWNER_PREVIEW_CONTRACT, action: 'undo', commandId: id, input, pins, effects, bound, overlay: null, confirmable: true};
-  return {...body, digest: await digestOf(body)};
+  // The digest is invariant under the undo's OWN revoke (a retry after "revoke done, revert refused" confirms with the original digest): the mutable owner-review state (which links are still present, the revoked flag) is shown but bound only as the
+  // decision id. A real foreign change still refuses: a foreign `same` link is `person_owner_decision_conflict` above, and every restored revision is pinned.
+  const bound4digest = {...body, effects: {...effects, ownerEvidence: {decisionId}}};
+  return {...body, digest: await digestOf(bound4digest)};
 }
 
