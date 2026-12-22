@@ -410,6 +410,34 @@ function adminMountOwnerEditor(host, model) {
   adminPersonOwnerMount(host, detail.person, {initial, keep: result => { adminOwnerKept = {personId: detail.person.personId, result}; }, reload: () => adminRender()});
 }
 
+// AIR-982 S6b-2: the Person selected for merge in the search results, kept in memory only (never stored, never sent until the owner previews a merge on another Person's card).
+let adminMergePick = null;
+let adminMergeKept = null;
+let adminMergeMounted = null;
+function adminMountMergeEditor(host, model) {
+  const slot = host.querySelector && host.querySelector('[data-merge-editor]');
+  const detail = model && model.detail;
+  adminMergeMounted = null;
+  if (!slot || !detail || !detail.person) return;
+  const initial = adminMergeKept && adminMergeKept.personId === detail.person.personId ? {phase: 'result', result: adminMergeKept.result} : null;
+  adminMergeKept = null;
+  adminMergeMounted = adminPersonMergeMount(host, detail.person, {initial, pick: () => adminMergePick, keep: result => { adminMergeKept = {personId: detail.person.personId, result}; }, reload: () => adminRender()});
+}
+function onAdminMergePick(event) {
+  const button = event.target.closest ? event.target.closest('[data-merge-pick]') : null;
+  if (!button) return false;
+  event.preventDefault();
+  const id = button.getAttribute('data-merge-pick');
+  adminMergePick = adminMergePick && adminMergePick.personId === id ? null : {personId: id, name: button.getAttribute('data-merge-name') || id};
+  document.querySelectorAll('[data-merge-pick]').forEach(node => {
+    const on = adminMergePick && adminMergePick.personId === node.getAttribute('data-merge-pick');
+    node.setAttribute('aria-pressed', on ? 'true' : 'false');
+    node.textContent = on ? 'Selected for merge' : 'Select for merge';
+  });
+  if (adminMergeMounted) adminMergeMounted.paint();
+  return true;
+}
+
 function adminDetailHost() {
   return document.querySelector('#admin-detail-body') || document.querySelector('#admin-detail');
 }
@@ -428,6 +456,7 @@ function adminDetail(view) {
   if (view.personDetail) {
     host.innerHTML = adminPersonDetailPanel(adminLive.personFilms, adminLive.state || adminState());
     adminMountOwnerEditor(host, adminLive.personFilms);
+    adminMountMergeEditor(host, adminLive.personFilms);
     adminPlaceCatalog();
     return;
   }
@@ -1854,6 +1883,7 @@ function onAdminHealthLink(event) {
 }
 
 function onAdminResult(event) {
+  if (onAdminMergePick(event)) return;
   const restart = event.target.closest ? event.target.closest('[data-admin-person-restart]') : null;
   if (restart) {
     event.preventDefault();

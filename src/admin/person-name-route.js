@@ -88,7 +88,7 @@ async function adminPersonNameRoute(request,env,url){
  // (a closed writer route answers `skipped`; nothing is written until that marker is open). No other route, page or authority.
  if(command.ownerDecision!==undefined)return await adminOwnerDecision(env,personId,command);
  // AIR-982 S6a: the canonical owner editor. `ownerPreview` is the pure no-write plan, `ownerConfirm` the digest-bound write. Both are scope-gated and canonical-mode only.
- if(command.ownerPreview!==undefined||command.ownerConfirm!==undefined)return await adminOwnerEditor(env,personId,command);
+ if(command.ownerPreview!==undefined||command.ownerConfirm!==undefined||command.ownerLedger!==undefined)return await adminOwnerEditor(env,personId,command);
  // AIR-982 S6a (ADR 0270 decision 6 and the S6a disposition table): in canonical authority mode the snapshot-bound name review is retired (the owner decides on the canonical Person card); legacy mode keeps this path unchanged.
  if(typeof CanonicalPersonOwnerPreview!=='undefined'){
   let canonical=false;
@@ -150,21 +150,28 @@ async function adminOwnerDecision(env,personId,command){
 // an unavailable or held store is 503. A refusal never carries a message of the server, only its code (and, for the unit bound, the measured numbers).
 const ADMIN_OWNER_EDITOR_STATUS={
  person_owner_input_invalid:400,person_preview_digest_invalid:400,person_native_key_fixed:409,person_owner_decision_stale:409,person_preview_digest_mismatch:409,person_owner_already_effective:409,person_owner_decision_state:409,
- person_owner_no_record:409,person_owner_carrier_missing:409,person_authority_legacy:409,person_owner_unit_bound:409,undo_not_exact:409,person_owner_action_not_open:409,canonical_person_schema:503,film_person_bounded:409,film_person_precondition:409,
+ person_owner_no_record:409,person_owner_carrier_missing:409,person_authority_legacy:409,person_owner_unit_bound:409,undo_not_exact:409,person_decision_consumed:409,person_merge_id_reused:409,person_merge_unproven:409,person_split_unproven:409,canonical_person_schema:503,film_person_bounded:409,film_person_precondition:409,
  film_person_held:503,film_person_unavailable:503,person_owner_authority_unavailable:503,person_owner_writes_held:503,
 };
 async function adminOwnerEditor(env,personId,command){
  try{if(!await PersonEnrichmentLane.scopeOn(env))return json({error:'scope_off',reason:'scope_off'},409);}
  catch(error){return json({error:String(error?.code||'owner_decision_unavailable')},503);}
+ const ledger=command.ownerLedger!==undefined;
  const confirming=command.ownerConfirm!==undefined;
  const keys=Object.keys(command).sort().join(',');
- if(keys!==(confirming?'ownerConfirm,personId':'ownerPreview,personId'))return json({error:'person_owner_input_invalid'},400);
+ if(keys!==(ledger?'ownerLedger,personId':confirming?'ownerConfirm,personId':'ownerPreview,personId'))return json({error:'person_owner_input_invalid'},400);
+ if(ledger){
+  if(command.ownerLedger!==true)return json({error:'person_owner_input_invalid'},400);
+  try{return json({ok:true,ledger:await CanonicalPersonOwnerPreview.readOwnerMergeLedger(env,personId)});}
+  catch(error){const code=String(error?.code||'owner_command_failed');return json({error:code},ADMIN_OWNER_EDITOR_STATUS[code]||503);}
+ }
  const body=confirming?command.ownerConfirm:command.ownerPreview;
  if(!body||typeof body!=='object'||Array.isArray(body))return json({error:'person_owner_input_invalid'},400);
  const input=confirming?body.input:body;
- if(!input||typeof input!=='object'||Array.isArray(input)||input.personId!==personId)return json({error:'person_owner_input_invalid'},400);
- // AIR-982 S6b-1: merge and undo exist at the writer level only; the route that opens them is S6b-2. Until then they are refused here, typed, and never reach the preview.
- if(input.action==='merge'||input.action==='undo')return json({error:'person_owner_action_not_open'},409);
+ if(!input||typeof input!=='object'||Array.isArray(input))return json({error:'person_owner_input_invalid'},400);
+ // The path Person is the one the command is about: the Person itself, the survivor of an undo, or one of the Persons of a merge.
+ const about=input.action==='merge'?(Array.isArray(input.personIds)&&input.personIds.includes(personId)):input.personId===personId;
+ if(!about)return json({error:'person_owner_input_invalid'},400);
  try{
   if(confirming){
    if(Object.keys(body).sort().join(',')!=='digest,input')return json({error:'person_owner_input_invalid'},400);
@@ -178,6 +185,9 @@ async function adminOwnerEditor(env,personId,command){
   const status=ADMIN_OWNER_EDITOR_STATUS[code]||(/unavailable|held/.test(code)?503:/^person_(owner|split|merge)|^undo_not_exact$/.test(code)||/^film_person_/.test(code)?409:500);
   const answer={error:code};
   if(error?.details&&code==='person_owner_unit_bound')answer.bound=error.details;
+  if(code==='undo_not_exact'&&Array.isArray(error?.details?.blockers))answer.blockers=error.details.blockers;
+  if(code==='person_owner_decision_conflict'&&Array.isArray(error?.details?.detach_of_same))answer.conflict=error.details.detach_of_same;
+  if(error?.progress&&typeof error.progress==='object')answer.progress=error.progress;
   return json(answer,status);
  }
 }

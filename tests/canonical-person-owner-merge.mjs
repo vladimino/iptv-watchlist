@@ -456,7 +456,7 @@ if (on(10)) {
     await again.evidence();
     const second = await Preview.previewOwnerCommand(writeEnv(file2), {action: 'merge', personIds: [A1, B1], revisions: {[A1]: rev(file2, A1), [B1]: rev(file2, B1)}});
     assert.deepEqual(second.effects.evidence.alreadyStored, [[A1, B1]], 'the preview lists the evidence as pre-existing on a retry');
-    assert.equal(second.digest === again.preview.digest, false, 'the digest changed with it');
+    assert.equal(second.digest, again.preview.digest, 'the digest does NOT move with the evidence the confirmation wrote first (a retry confirms with the original digest)');
     await again.register(); // re-registering with the OLD digest still works: the decision id is the command id
     assert.equal((await again.apply()).state, 'applied');
   }

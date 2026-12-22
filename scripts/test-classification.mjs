@@ -2274,6 +2274,19 @@ export const FILES={
   "suite": "core",
   "note": "AIR-982 S6a: the owner editor UI (preview, explicit confirm, applied, replayed, typed refusals, stale, digest mismatch) driven over the real Admin write route and writers."
  },
+ "admin-person-merge-route.mjs": {
+  "suite": "core",
+  "note": "AIR-982 S6b-2: owner merge and undo over the real Admin write route: lossless merge-undo fixture on the route path, gates, typed refusals, partial-failure progress and retry on the original digest."
+ },
+ "admin-person-merge-page.mjs": {
+  "suite": "core",
+  "note": "AIR-982 S6b-2: the merge and undo UI (card block, pick from search, ledger undo, preview, explicit confirm, typed refusals and blockers, retry of the same confirmation, escaping) over the real route."
+ },
+ "admin-person-merge-mutation.mjs": {
+  "suite": "non-functional",
+  "kind": "mutation",
+  "note": "AIR-982 S6b-2: one-rule mutants of the merge and undo orchestration, the route additions and the card UI; each is killed by the route or page test."
+ },
  "admin-person-owner-route.mjs": {
   "suite": "core",
   "note": "AIR-982 S6a: the owner preview/confirm commands over the real Admin write route: transport, scope gate, strict input, typed statuses, canonical-only, legacy snapshot POST retired."
