@@ -184,6 +184,12 @@ function copyOf(file){const to=path.join(root,'c'+(copies++)+'.sqlite');fs.copyF
   const got=await availabilityPriorityFacts(envOf(moving,{onQuery:text=>{if(text.includes('guardFailed')&&++n===at)exec(moving,next);}}),ids);
   assert.deepEqual([...new Set(got.values())],[null],'moved inside page '+at);
  }
+ // the pin moves after the last snapshot, before the reader's own fence: only the reason says so
+ {
+  const moving=copyOf(file);let snaps=0,done=false;
+  const got=await availabilityPriorityFacts(envOf(moving,{onQuery:text=>{if(text.includes('guardFailed'))snaps++;else if(snaps===3&&!done){done=true;exec(moving,next);}}}),ids);
+  assert.deepEqual([done,...new Set(got.values())],[true,null]);
+ }
  // the pin moves BETWEEN two pages: each page is coherent in itself, the pick is not
  {
   const moving=copyOf(file);let snaps=0,done=false;
