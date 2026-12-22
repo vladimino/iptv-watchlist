@@ -168,7 +168,8 @@ export async function resolveRedirects(env,requested){
 // Films by id set: the canonical record, typed external ids, aliases, metadata, watchlist membership, credits with the resolved name of each Person.
 // The result is {generation, items: Map(requestedId -> view | null)}. An id that is a redirect answers its survivor with the chain; a loop or a too
 // deep chain answers {state:'cycle'|'too_deep'}; an unknown id answers null.
-export async function readFilms(env,requested,{policy=ACTIVE_FILM_TITLE_POLICY}={}){
+// `withCredits:false` (AIR-997) skips the credit rows and their names for a caller that reads credits by its own bounded selection: `credits` is then null.
+export async function readFilms(env,requested,{policy=ACTIVE_FILM_TITLE_POLICY,withCredits=true}={}){
  const gate=await gateD1(env);
  const db=database(env);
  const list=ids(requested,FILM);
@@ -179,7 +180,7 @@ export async function readFilms(env,requested,{policy=ACTIVE_FILM_TITLE_POLICY}=
   chunked(db,'SELECT film_id,scheme,value,trusted,conflicting FROM film_external_id WHERE film_id IN (/*ids*/) ORDER BY film_id,scheme,value',targets),
   chunked(db,'SELECT film_id,kind,value FROM film_alias WHERE film_id IN (/*ids*/) ORDER BY film_id,kind,value',targets),
   chunked(db,'SELECT film_id,year,runtime,genres_json,url,poster,synopsis FROM film_metadata WHERE film_id IN (/*ids*/)',targets),
-  chunked(db,'SELECT film_id,person_id,role,ordinal FROM film_person_credit WHERE film_id IN (/*ids*/) ORDER BY film_id,role DESC,ordinal',targets),
+  withCredits?chunked(db,'SELECT film_id,person_id,role,ordinal FROM film_person_credit WHERE film_id IN (/*ids*/) ORDER BY film_id,role DESC,ordinal',targets):[],
   resolved(env,db,'film',targets,policy),
  ]);
  const people=await resolved(env,db,'person',[...new Set(credits.map(row=>row.person_id))]);
@@ -195,7 +196,7 @@ export async function readFilms(env,requested,{policy=ACTIVE_FILM_TITLE_POLICY}=
    aliases:(byAlias.get(row.id)||[]).map(item=>({kind:item.kind,value:item.value})),
    metadata:meta?{year:meta.year??null,runtime:meta.runtime??null,genres,url:meta.url??null,poster:meta.poster??null,synopsis:meta.synopsis??null}:null,
    inWatchlist:flag(row.in_watchlist),
-   credits:(byCredit.get(row.id)||[]).map(item=>({personId:item.person_id,role:item.role,ordinal:item.ordinal,name:people.get(item.person_id)})),
+   credits:withCredits?(byCredit.get(row.id)||[]).map(item=>({personId:item.person_id,role:item.role,ordinal:item.ordinal,name:people.get(item.person_id)})):null,
   }];
  }));
  const items=new Map();

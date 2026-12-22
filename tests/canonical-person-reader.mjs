@@ -596,7 +596,7 @@ const walk = async (env, input) => {
   const walkDir = dir => { for (const entry of fs.readdirSync(dir, {withFileTypes: true})) { const full = path.join(dir, entry.name); if (entry.isDirectory()) walkDir(full); else if (/\.(js|mjs)$/.test(entry.name) && !/canonical-person-reader\.js$|canonical-person-read-model\.js$|person-name-policy\.js$|^person-enrichment-[a-z]+\.js$/.test(entry.name) && /canonical-person-read(er|-model)|person-name-policy/.test(fs.readFileSync(full, 'utf8'))) importers.push(full); } };
   walkDir('src');
   // The shared credit selection derives its canonical names through the pure name policy. The catalog reader also imports S7 for the identity route.
-  const policyOnly = ['src/film-aggregate.js', 'src/prediction-model-input.js', 'src/person-dictionary-demotion.js', 'src/person-search-index-writer.js'];
+  const policyOnly = ['src/film-aggregate.js', 'src/prediction-model-input.js', 'src/person-dictionary-demotion.js', 'src/person-search-index-writer.js', 'src/film-credits-reader.js'];
   const importLines = file => fs.readFileSync(file, 'utf8').split('\n').filter(line => /^\s*import\s/.test(line)).join('\n');
   for (const file of policyOnly) assert.ok(!/canonical-person-reader/.test(importLines(file)), file + ' imports only the pure read model, not the reader');
   assert.match(importLines('src/canonical-catalog-reader.js'), /canonical-person-reader/, 'the catalog reader imports S7');

@@ -36,6 +36,7 @@
 // `tests/film-detail-route.mjs`, and widens nothing else. The held aggregate activations this record does not revive stay held.
 import {parseTypedFilmId,resolveFilmIdentity,createStatementBudget,fenceFilmIdentity,IDENTITY_FENCE_STATEMENTS} from './film-aggregate-resolver.js';
 import {displayTitles as canonicalDisplayTitles, readFilms as canonicalReadFilms} from './canonical-read-model.js';
+import {catalogFilmCredits,creditRoleState} from './film-credits-reader.js';
 
 export const FILM_DETAIL_ROUTE_CONTRACT='film-detail/1';
 // The raw segment bound: the longest accepted decoded grammar is the `film:` form (205 chars), whose fully percent-encoded
@@ -97,14 +98,26 @@ async function detailDisplay(env,filmId,deps){
  return {state:'title_missing',title:null};
 }
 
+// The credits read today, for every Person authority but `canonical` (ADR 0271 decision 5): the same entries without Person links or
+// portraits. A credit without a usable name is counted, never served as a blank.
+function storedCredits(item){
+ if(!Array.isArray(item.credits))return {state:'unavailable',reason:'credits_absent'};
+ const named=credit=>typeof credit.name?.value==='string'&&credit.name.value.trim()!=='';
+ const people=item.credits.filter(named).map(credit=>({...credit,roleId:String(credit.personId).replace(/^person:/,'')}));
+ const roles=Object.fromEntries(['director','actor'].map(role=>{const own=item.credits.filter(credit=>credit.role===role),count=own.filter(named).length;return [role,creditRoleState(count,own.length-count,false)];}));
+ return {state:'resolved',authority:'legacy',people,roles};
+}
+
 // Optional metadata and credits for a found survivor. A later read that names another Film, a redirect, a cycle or an
 // unreadable row withholds both sections. The Worker does not call the read model for this: the route contract owns it.
+// Canonical credits come from the bounded selection (film-credits-reader.js), and then the read model reads no credit row.
 async function detailSections(env,filmId,readFilms=canonicalReadFilms){
- const read=await readFilms(env,[filmId]);
+ const canonical=await catalogFilmCredits(env,filmId);
+ const read=await readFilms(env,[filmId],{withCredits:canonical.state==='legacy'});
  const item=read?.items?.get?.(filmId);
  if(!item||item.state==='cycle'||item.state==='too_deep'||item.redirect||item.id!==filmId)return {metadata:{state:'unavailable',reason:'survivor_moved'},credits:{state:'unavailable',reason:'survivor_moved'}};
  const meta=item.metadata;
- return {metadata:meta||item.originalTitle?{state:'resolved',year:meta?.year??null,runtime:meta?.runtime??null,genres:Array.isArray(meta?.genres)?meta.genres:[],url:meta?.url??null,originalTitle:item.originalTitle??null,poster:meta?.poster??null,synopsis:meta?.synopsis??null}:{state:'unavailable',reason:'metadata_absent'},credits:Array.isArray(item.credits)?{state:'resolved',people:item.credits}:{state:'unavailable',reason:'credits_absent'}};
+ return {metadata:meta||item.originalTitle?{state:'resolved',year:meta?.year??null,runtime:meta?.runtime??null,genres:Array.isArray(meta?.genres)?meta.genres:[],url:meta?.url??null,originalTitle:item.originalTitle??null,poster:meta?.poster??null,synopsis:meta?.synopsis??null}:{state:'unavailable',reason:'metadata_absent'},credits:canonical.state==='legacy'?storedCredits(item):canonical};
 }
 
 // The detail verdict of one raw segment. `deps.identity` is the typed identity read (default the existing resolver over `env`);

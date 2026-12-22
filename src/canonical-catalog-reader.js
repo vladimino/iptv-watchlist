@@ -757,7 +757,7 @@ const CAST_SQL='SELECT mode,generation FROM canonical_person_authority WHERE id=
 const absentTable=error=>/no such table/i.test(String(error?.message||error))||/no such table/i.test(String(error?.cause?.message||''));
 const castOwn=id=>{const tmdb=/^tmdb_(\d+)$/.exec(String(id));return tmdb?'film:tmdb:'+tmdb[1]:'film:'+id;};
 const chunked=async(db,ids,read)=>{const out=[];for(let at=0;at<ids.length;at+=TITLE_READ_CHUNK)out.push(...await read(ids.slice(at,at+TITLE_READ_CHUNK)));return out;};
-function projectCastRows(rows){
+export function projectCastRows(rows){
  const named=[];let creditsPartial=false;
  const text=value=>typeof value==='string'&&value?value:null;
  for(const role of ['director','actor']){

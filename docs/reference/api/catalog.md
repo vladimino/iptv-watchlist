@@ -380,7 +380,7 @@ The matching detail-route contract (S6, [AIR-879](https://trello.com/c/fq8OS7A9)
 
 ## Person catalog reads (Accepted target, AIR-1001)
 
-[ADR 0271](../../adr/0271-person-catalog-public-read-contract-and-person-pages.md) is **Accepted**; the `/api/catalog/person*` routes do not exist and the credits extension of the existing film-id route is not implemented. All are Access-protected GET/HEAD with no writes and no provider call ([read side effects](read-side-effects.md)).
+[ADR 0271](../../adr/0271-person-catalog-public-read-contract-and-person-pages.md) is **Accepted**; the `/api/catalog/person*` routes do not exist. The credits extension of the existing film-id route is implemented ([Film detail credits](#film-detail-credits-air-997)). All are Access-protected GET/HEAD with no writes and no provider call ([read side effects](read-side-effects.md)).
 
 | Route | Query | Answer |
 | --- | --- | --- |
@@ -390,3 +390,27 @@ The matching detail-route contract (S6, [AIR-879](https://trello.com/c/fq8OS7A9)
 | `GET /api/catalog/film-id/<segment>` (existing route) | none | `sections.credits` extended: the shared bounded canonical cast (at most 200 per role) with canonical `personId`, filter role id, name, original name, portrait, unnamed count and partial flag; no Person links or portraits outside canonical person authority. Verdicts unchanged, including `retired` 410 and `conflict`/`unverified`/`cycle` 409 |
 
 Persons without a usable name are excluded from the list, search and totals; `GET /api/catalog/person/<id>` still answers `found` for them. Filters and sort apply before `LIMIT`; filter groups combine with AND; presence filters cover every role. "Watched" is a `true` watched fact or a stored rating; `unmarked` is everything else and does not mean unwatched. `programme` is the «Все показы» set of [programme filters](../domain/programme-filters.md) (ADR 0114 `available` or `soon`). Errors: `person_search_index_unbuilt`, `sort_unavailable` (`query_too_broad`), `400 invalid_cursor`, `400 cursor_mismatch`, `409 stale_cursor` (authority generation moved), and an unavailable authority for a filter or count sort that needs it; the filmography cursor keeps `person_cursor_invalid` and `person_cursor_stale`. A filtered text search may return a short or empty page with `next`. The Film page already makes the film-id read, so no request is added and programme and Watchlist payloads do not grow. `<id>` and `<segment>` are one percent-encoded path segment (ids may contain `/`), decoded once. Counter and filter semantics are fixed in the ADR.
+
+### Film detail credits (AIR-997)
+
+`sections.credits` of `GET /api/catalog/film-id/<segment>` (contract stays `film-detail/1`; Admin `GET /api/admin/film-id/<segment>` carries the same section). Verdicts and statuses are unchanged; a non-`found`/`redirected` verdict has no sections. No front end reads the new fields yet (AIR-1000).
+
+```json
+{"state": "resolved", "authority": "canonical",
+ "people": [{"personId": "person:tmdb_actor/190", "role": "actor", "ordinal": 0, "roleId": "tmdb_actor/190",
+   "name": {"value": "Клинт Иствуд"}, "originalName": "Clint Eastwood",
+   "portrait": {"status": "present", "reference": "…", "source": "tmdb", "license": null, "attribution": null, "licenseUrl": null}}],
+ "roles": {"director": {"state": "empty", "unnamed": 0, "truncated": false},
+           "actor": {"state": "partial", "unnamed": 2, "truncated": true}}}
+```
+
+| Field | Meaning |
+| --- | --- |
+| `state` | `resolved`, or `unavailable` with `reason` (`canonical_read_unavailable`, `person_authority_unreadable`, `person_authority_moved`, `person_moved`, `survivor_moved`, `credits_absent`, `credits_unavailable`). Unavailable is never an empty list |
+| `authority` | `canonical`: `personId` is a canonical Person id that may be linked. `legacy` (any database whose Person authority is `legacy` or absent): the stored credits as before, plus `roleId`; no `originalName`, no `portrait`, no Person links |
+| `people[]` | Directors first, then actors, in credit order (`ordinal`). Never a blank `name.value`. `personId` keeps its place as the Person key consumers already use; `roleId` is the role id of the programme people filter |
+| `portrait.status` | `present`, `absent`, `unusable` (unsupported license) or `unavailable` (the portraits could not be read; names are still served) |
+| `roles.<role>.state` | `ready`, `partial` (`unnamed` > 0 or `truncated`), `empty` (no credit). `loading` is a client state |
+| `roles.<role>.truncated` | The read did not reach every participant; no number is claimed. `unnamed` counts blank-named credits within the read |
+
+In canonical authority the section is the bounded cast selection of the embedded cast (at most 200 holders per role, `CANONICAL_CREDIT_SELECTION_SQL`), and the route reads no `film_person_credit` row. It costs: two authority reads, one selection statement, one portrait statement and one revision statement per started 100 Persons, all GET with no write and no provider call. The legacy path keeps today's uncapped read.
