@@ -2,6 +2,7 @@
 // The core check is differential: every filter combination and order is walked page by page and compared with an answer computed in plain JavaScript from the stored rows.
 import assert from 'node:assert/strict';
 import {AT, INDEX_DDL, bulkPersons, canonize, counting, credit, exec, films, merge, ownerName, q, reindex, rows, seedPerson, world} from './support/person-search-fixture.mjs';
+import {d1Standin} from './d1-standin.mjs';
 import {list as frozenList} from './support/person-catalog-shapes.mjs';
 import * as Catalog from '../src/person-catalog-reader.js';
 import * as Search from '../src/person-search-reader.js';
@@ -260,20 +261,23 @@ for (const [preferred, original] of [[null, null], ['', ' '], ['!!!', null], [' 
 
 // ---- 11. reads only, and every plan is indexed ----
 {
-  const {env, seen, stats} = counting(file);
+  // Every statement, those of a read batch included, under the D1 limits on bound parameters, compound SELECTs and expression depth.
+  const statements = [], stats = {read: 0, written: 0};
+  const env = {DB: d1Standin(file, {rowStats: stats, maxBinds: 100, compoundSelect: 5, exprDepth: 100, onQuery: text => { statements.push(text); }, onBatch: list => { statements.push(...list.map(item => item.text)); }})};
   const requests = [{}, {role: 'both'}, {watched: '1'}, {watchlist: '1'}, {programme: '1'}, {watched: '1', watchlist: '1', programme: '1', role: 'both'}, {sort: 'films'}, {sort: 'watched', watched: '1'}, {sort: 'watched', programme: '1'}, {q: 'common', watched: '1', watchlist: '1', programme: '1'}, {q: 'common', sort: 'watched'}, {q: ALIASED}];
   for (const input of requests) {
-    const before = seen.statements.length;
+    const before = statements.length;
     assert.equal((await ask({...input, limit: '3'}, {}, env)).http, 200);
-    assert.ok(seen.statements.length - before <= 40, 'a bounded number of statements: ' + (seen.statements.length - before) + ' for ' + JSON.stringify(input));
+    assert.ok(statements.length - before <= 60, 'a bounded number of statements: ' + (statements.length - before) + ' for ' + JSON.stringify(input));
   }
   assert.equal(stats.written, 0, 'a GET writes nothing');
-  assert.ok(seen.statements.every(text => /^\s*(SELECT|WITH)/i.test(text)), 'only SELECT statements');
-  const plans = seen.statements.filter(text => /person_search_sort s|\) s WHERE/.test(text));
+  assert.ok(statements.every(text => /^\s*(SELECT|WITH)/i.test(text)), 'only SELECT statements');
+  const plans = statements.filter(text => /person_search_sort s|\) s WHERE/.test(text));
   assert.ok(plans.length > 15);
   for (const text of plans) {
-    const detail = rows(file, 'EXPLAIN QUERY PLAN ' + text.replace(/;\s*$/, '')).map(row => row.detail ?? Object.values(row).join(' ')).join('\n');
-    assert.equal(/SCAN (c|s|film_person_credit_record|person_search_sort|person|person_record|film)\b(?! USING COVERING INDEX person_search_sort_order)/.test(detail), false, 'no scan of Persons, credits or Films:\n' + text + '\n' + detail);
+    const detail = (await env.DB.prepare('EXPLAIN QUERY PLAN ' + text).all()).results.map(row => row.detail.replace(/^[|`\s-]*/, '')).join('\n');
+    assert.match(detail, /^(SEARCH|SCAN) /m);
+    assert.equal(/^SCAN (c|s|film_person_credit_record|person_search_sort|person|person_record|film)\b(?! USING COVERING INDEX person_search_sort_order)/m.test(detail), false, 'no scan of Persons, credits or Films:\n' + text + '\n' + detail);
   }
 }
 console.log('person-catalog-api: ok');
