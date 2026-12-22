@@ -1,8 +1,12 @@
 // AIR-997 (ADR 0271): the user Person catalog `person-catalog/1` on the REAL migration chain, the staged Person index and the shared readers. Offline scratch sqlite only; no network.
 // The core check is differential: every filter combination and order is walked page by page and compared with an answer computed in plain JavaScript from the stored rows.
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import vm from 'node:vm';
+import {pathToFileURL} from 'node:url';
 import {AT, INDEX_DDL, bulkPersons, canonize, counting, credit, exec, films, merge, ownerName, q, reindex, rows, seedPerson, world} from './support/person-search-fixture.mjs';
 import {d1Standin} from './d1-standin.mjs';
+import {workerBundle} from './worker-bundle.mjs';
 import {list as frozenList} from './support/person-catalog-shapes.mjs';
 import * as Catalog from '../src/person-catalog-reader.js';
 import * as Search from '../src/person-search-reader.js';
@@ -61,14 +65,17 @@ const idsOf = body => body.items.map(item => item.personId);
   assert.deepEqual(shown({sort: 'films'}), ['films', 'desc', 'browse']);
   assert.deepEqual(shown({sort: 'watched', dir: 'asc'}), ['watched', 'asc', 'browse']);
   assert.equal(parse(new URLSearchParams('limit=50&unknown=1')).limit, 50);
-  // The exact query strings the /people screen builds (public/person-catalog.js `requestPath`): defaults are left out, the text is trimmed and form-encoded, `limit` is never sent.
-  for (const [search, order, direction, filters = {}] of [
-    ['', 'name', 'asc'], ['sort=name&dir=desc', 'name', 'desc'], ['sort=films', 'films', 'desc'], ['sort=films&dir=asc', 'films', 'asc'], ['sort=watched', 'watched', 'desc'], ['sort=watched&dir=asc', 'watched', 'asc'],
-    ['role=actor&watched=1&watchlist=1&programme=1&sort=watched', 'watched', 'desc', {role: 'actor', watched: true, watchlist: true, programme: true}], ['role=director', 'name', 'asc', {role: 'director'}], ['role=both&programme=1', 'name', 'asc', {role: 'both', programme: true}],
-    ['q=%D0%BA%D0%BB%D0%B8%D0%BD%D1%82+%D0%B8%D1%81%D1%82%D0%B2%D1%83%D0%B4', 'relevance', 'asc'], ['q=%D0%BA%D0%BB%D0%B8%D0%BD%D1%82+%D0%B8%D1%81%D1%82%D0%B2%D1%83%D0%B4&watchlist=1&sort=name', 'name', 'asc', {watchlist: true}], ['q=clint&sort=name&dir=desc', 'name', 'desc'], ['q=clint&sort=films', 'films', 'desc']]) {
-    const request = parse(Object.fromEntries(new URL('https://x/api/catalog/persons?' + search).searchParams.entries()));
-    assert.deepEqual([request.order, request.direction, request.filters, request.limit, request.mode], [order, direction, {role: null, watched: false, watchlist: false, programme: false, ...filters}, 25, search.startsWith('q=') ? 'text' : 'browse'], search);
+  // The exact requests the /people screen builds (public/person-catalog.js `requestPath`): every state it can hold is read back as the same search, filters, order and direction.
+  const Screen = vm.runInNewContext(fs.readFileSync('public/person-catalog.js', 'utf8') + ';PersonCatalog', {URLSearchParams, PersonCard: {escape: String}});
+  let states = 0;
+  for (const text of ['', 'клинт иствуд', 'O\'Brien & Co + 1']) for (const role of ['', 'actor', 'director', 'both']) for (let bits = 0; bits < 8; bits += 1) for (const [sort, dir] of [[], ['relevance'], ['name', 'asc'], ['name', 'desc'], ['films', 'asc'], ['films', 'desc'], ['watched', 'asc'], ['watched', 'desc']]) {
+    const state = Screen.normalize({q: text, role, watched: bits & 1, watchlist: bits & 2, programme: bits & 4, sort, dir});
+    const url = new URL(Screen.requestPath(state, 'next'), 'https://x'), request = parse(Object.fromEntries(url.searchParams.entries()));
+    assert.equal(url.pathname, '/api/catalog/persons');
+    assert.deepEqual([request.order, request.direction, request.filters, request.q, request.cursor, request.limit], [state.sort, state.dir, {role: role || null, watched: !!(bits & 1), watchlist: !!(bits & 2), programme: !!(bits & 4)}, text, 'next', 25], url.search);
+    states += 1;
   }
+  assert.equal(states, 768);
   assert.deepEqual(refusal(await ask({q: Array.from({length: 60}, (_, i) => 'w' + i).join(' ')})).slice(0, 2), [400, 'invalid_request'], 'a query with too many words');
   for (const [input, reason] of [[{role: 'writer'}, 'invalid_role'], [{watched: '0'}, 'invalid_watched'], [{watchlist: 'true'}, 'invalid_watchlist'], [{programme: '2'}, 'invalid_programme'], [{sort: 'alphabetical'}, 'invalid_sort'], [{dir: 'up'}, 'invalid_direction'], [{sort: 'films', dir: 'up'}, 'invalid_direction'],
     [{sort: 'relevance'}, 'sort_requires_query'], [{q: 'a', dir: 'desc'}, 'direction_not_supported'], [{limit: '51'}, 'invalid_limit'], [{q: 'a'.repeat(201)}, 'query_too_long']]) {
@@ -282,7 +289,7 @@ const NOW = Date.parse(AT), H = 3600000;
 
 // ---- 12. the built Worker serves the route (bundle wiring) ----
 {
-  const {default: worker} = await import('../dist/server/index.js');
+  const {default: worker} = await import(pathToFileURL(workerBundle().index).href);
   const BUCKET = {async get() { return null; }, async put() { throw new Error('a read must not write'); }, async list() { return {objects: [], truncated: false}; }};
   const call = async (search, method = 'GET', env = {DB: d1Standin(file), BUCKET}) => worker.fetch(new Request('https://iptv.vladimino.workers.dev/api/catalog/persons' + search, {method}), env, {waitUntil() {}});
   for (const search of ['', '?q=%D0%B8%D1%81%D1%82%D0%B2%D1%83%D0%B4', '?role=director&watched=1&watchlist=1&sort=watched', '?q=common&sort=films']) {
