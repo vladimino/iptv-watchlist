@@ -235,15 +235,18 @@ console.log(JSON.stringify({observations: OBSERVATIONS, slots, measured}));
     return file;
   };
   const show = run => JSON.stringify(run.chunks.map(chunk => ({stage: chunk.out.stage, remaining: chunk.status.remaining, waiting: chunk.status.waitingRetry, retryAt: chunk.status.retryAt, lapPending: chunk.status.lapPending, record: [chunk.record.stage, chunk.record.reason, chunk.record.remainingChunks]})));
+  // The chunks this lap takes when only the page cap paces it, as it does at 50 ms: a lap ends on its first page that is not full, so a last full page costs one more read.
+  const lapChunks = Math.ceil((Math.floor(OBSERVATIONS / PAGE) + 1) / PAGE_CAP);
+  assert.ok(lapChunks > 1 && lapChunks <= PRODUCTION.chunks, 'the fixture needs more than one chunk and fits one series: ' + lapChunks);
   // An empty item queue does not complete a series whose lap is open; the lap's end does, although rows the resolver cannot attach are left.
   const empty = await series(50, {source: await variant('empty', false)});
   assert.equal(empty.chunks[0].status.remaining, 0, show(empty));
   assert.deepEqual([empty.chunks[0].record.stage, empty.chunks[0].record.reason, empty.chunks[0].record.remainingChunks], ['paused', null, PRODUCTION.chunks - 1], 'an open lap keeps the series, inside its chunk budget: ' + show(empty));
-  assert.deepEqual([empty.chunks.length, empty.chunks.at(-1).record.stage, empty.unbound], [2, 'complete', UNRESOLVABLE], 'the end of the lap completes it: ' + show(empty));
+  assert.deepEqual([empty.chunks.length, empty.chunks.at(-1).record.stage, empty.unbound], [lapChunks, 'complete', UNRESOLVABLE], 'the end of the lap completes it: ' + show(empty));
   // A candidate an earlier chunk deferred to a later retry time does not pace the lap; when the lap has ended the series takes that wake.
   const waiting = await series(50, {source: await variant('waiting', true)});
   assert.deepEqual([waiting.chunks[0].status.remaining, waiting.chunks[0].status.waitingRetry, waiting.chunks[0].status.retryAt], [0, 1, null], show(waiting));
   assert.deepEqual([waiting.chunks[0].record.stage, waiting.chunks[0].record.reason], ['paused', null], 'the lap goes on at once: ' + show(waiting));
-  assert.deepEqual([waiting.chunks.length, waiting.chunks.at(-1).record.reason, waiting.assigned], [2, 'backoff', slots], 'then the series waits for the item: ' + show(waiting));
+  assert.deepEqual([waiting.chunks.length, waiting.chunks.at(-1).record.reason, waiting.assigned], [lapChunks, 'backoff', slots], 'then the series waits for the item: ' + show(waiting));
 }
 console.log('discovery-lap-progress ok');
