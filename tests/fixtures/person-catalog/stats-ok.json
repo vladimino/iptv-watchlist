@@ -1,0 +1,4 @@
+{"contract":"person-stats/1","verdict":"found","personId":"person:actor/1","watched":{"films":29,"watched":16,"uncertain":0},
+ "ratings":{"count":16,"average":4.125,"unread":0,"histogram":[0,0,0,0,0,1,2,7,5,1],
+  "best":{"value":5,"more":0,"film":{"filmId":"film:tmdb:11","title":"Лучший пример","titleState":"resolved","originalTitle":"Best Example"}},
+  "worst":{"value":3,"more":2,"film":{"filmId":"film:l5","title":"Худший пример","titleState":"resolved","originalTitle":null}}}}

@@ -474,6 +474,13 @@ In canonical authority the section is the bounded cast selection of the embedded
 
 `src/person-film-facts.js` owns the watched, Watchlist and programme facts for these reads and for the coming catalog list; its header describes the interface.
 
+### Person statistics (AIR-1020)
+
+`GET`/`HEAD /api/catalog/person/<segment>/stats` (`person-stats/1`) and `/to-watch` (`person-to-watch/1`) are two reads of their own, so the detail and filmography answers are unchanged. Segment, redirect, gate, statuses and fences are those of the filmography. Both cover the **whole** filmography in all roles with the filmography's statement and the facts of `src/person-film-facts.js`; nothing is stored. Above 2,000 Films the answer is 503 `person_filmography_too_large`, never a cut count.
+
+- **`stats`.** `watched.watched` and `ratings` are `null` when Personal cannot be read. `watched.uncertain` counts Films without a watched mark whose coverage is not `complete`: they are not proven unwatched. `ratings` covers only known ratings; `unread` counts Films whose rating is neither known nor proven absent. `histogram` has ten half-star counts, 0.5 to 5. `best` and `worst` name one Film each (the first in default filmography order) and `more`, the number of other Films with the same rating.
+- **`to-watch`.** Exactly the filmography filters `status=unmarked&programme=1`: `count`, the first three Films, `uncertain` among the counted and `programme.state`. With `incomplete`, `count` is a lower bound. It refuses like those filters (503) when Personal or the programme window cannot be read. It is separate because reading the window takes about 1 s at production size.
+
 ### Frozen response shapes
 
 The API and UI units build against these. `tests/support/person-catalog-shapes.mjs` checks them exactly (no unknown or missing key) and `tests/fixtures/person-catalog/*.json` holds one example of each. A change edits the three together. `?` marks an optional key; every other key is always present, with `null` for an unknown value.
@@ -523,6 +530,14 @@ Film {filmId, roles, title, titleState:'resolved'|'title_conflict'|'title_missin
 
 `programme:null` on a film is proof of absence only when the response `programme.state` is `complete`.
 
+`GET /api/catalog/person/<id>/stats` (`person-stats/1`) and `/to-watch` (`person-to-watch/1`); a refusal is `{contract, verdict, reason}` as above:
+
+```
+200  {contract, verdict:'found'|'redirected', personId, requestedId?, watched:{films, watched, uncertain}, ratings:{count, average, unread, histogram:[10 counts], best:Extreme, worst:Extreme}|null}
+     Extreme {value, more, film:Named} | null when count is 0;  Named {filmId, title, titleState, originalTitle}
+200  {contract, verdict:'found'|'redirected', personId, requestedId?, count, uncertain, films:[Named], programme:Programme}
+```
+
 The Film detail `sections.credits` shape is delivered and specified under [Film detail credits](#film-detail-credits-air-997); its portraits have the same `Portrait` shape.
 
 ### Person screens shell
@@ -561,4 +576,5 @@ Nothing but a click retries a failure. Back and Forward restore the loaded pages
 | `person_cursor_stale`, `person_cursor_invalid` | On a continuation: the list restarts from its first page and says so |
 | Unknown facts | `null` counters, `unavailable` marks, ratings, predictions and `watchlist:null` read «нет данных». A coverage other than `complete` adds a note to the watched mark. `rating.state:none` reads «нет оценки» only under `complete` coverage, otherwise «нет данных». `programme.state` other than `complete` on any loaded page shows one note above the list |
 | Prediction | The rule of the other film cards: `stale` keeps the number, drops the chance and says «ожидает пересчёта» |
-| Back and Forward | The last 20 visited Person addresses keep their loaded pages, scroll and focus in memory; a reload reads the first page of the same URL state |
+| Statistics | `stats` and `to-watch` are read after the header names the Person, each painting on its own. «Просмотрено N из M · %» with a bar; with `uncertain` it reads «не меньше», without a percentage, and with nothing proven «нет полных данных», never 0. Average (one decimal, comma), histogram, best and worst appear only with at least one known rating. «Можно досмотреть» is hidden at a complete zero; «Показать» sets `status=unmarked&programme=1` and clears the role and Watchlist filters, so the list is the counted set |
+| Back and Forward | The last 20 visited Person addresses keep their loaded pages, statistics, scroll and focus in memory; a reload reads the first page of the same URL state |

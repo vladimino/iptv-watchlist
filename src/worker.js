@@ -4177,9 +4177,9 @@ async function routeRequest(request,env,execution){
   }
   {const typed=/^\/api\/catalog\/film-id\/([^/]+)$/.exec(url.pathname);if(typed&&(request.method==='GET'||request.method==='HEAD')){if(typeof FilmDetailRoute==='undefined'||typeof FilmDetailRoute.filmDetailVerdict!=='function')return json({contract:'film-detail/1',verdict:'unavailable',reason:'route_unloaded'},503);const verdict=await FilmDetailRoute.filmDetailVerdict(env,typed[1]);if(request.method==='HEAD')return new Response(null,{status:verdict.apiStatus,headers:{'Cache-Control':'no-store'}});return json(verdict,verdict.apiStatus);}}
   // ADR 0271: one Person, its header and its filmography. The module answers the frozen shapes; the status follows the verdict.
-  {const person=/^\/api\/catalog\/person\/([^/]+)(\/filmography)?$/.exec(url.pathname);if(person&&(request.method==='GET'||request.method==='HEAD')){
-   if(typeof PersonPageRoute==='undefined')return json({contract:person[2]?'person-filmography/1':'person-detail/1',verdict:'unavailable',reason:'route_unloaded'},503);
-   const answered=person[2]?await PersonPageRoute.personPageFilmography(env,person[1],url.searchParams,{predictions:films=>personPagePredictions(env,films)}):await PersonPageRoute.personPageDetail(env,person[1]);
+  {const person=/^\/api\/catalog\/person\/([^/]+)(?:\/(filmography|stats|to-watch))?$/.exec(url.pathname);if(person&&(request.method==='GET'||request.method==='HEAD')){
+   if(typeof PersonPageRoute==='undefined')return json({contract:'person-'+(person[2]||'detail')+'/1',verdict:'unavailable',reason:'route_unloaded'},503);
+   const answered=person[2]==='filmography'?await PersonPageRoute.personPageFilmography(env,person[1],url.searchParams,{predictions:films=>personPagePredictions(env,films)}):person[2]==='stats'?await PersonPageRoute.personPageStats(env,person[1]):person[2]==='to-watch'?await PersonPageRoute.personPageToWatch(env,person[1]):await PersonPageRoute.personPageDetail(env,person[1]);
    if(request.method==='HEAD')return new Response(null,{status:answered.status,headers:{'Cache-Control':'no-store'}});
    return json(answered.body,answered.status);
   }}
