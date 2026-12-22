@@ -28,7 +28,7 @@ const deepFreeze = value => {if (value && typeof value === 'object') {Object.fre
 const published = {programmeRunId: 'gen-2', phase: 'published', publishedAt: at(-5 * H), observedAt: NOW};
 const film = (id, fields) => ({id, programmeRunId: 'gen-2', observedAt: NOW, identity: {status: 'resolved'}, metadata: {status: 'fresh'}, localization: {status: 'reviewed'}, localizationConflicts: [], externalIds: [{scheme: 'tmdb', value: '1', trusted: true, conflicting: false}], fingerprint: {status: 'current'}, prediction: {status: 'current'}, poster: 'https://image.example/poster.jpg', ...fields});
 const queue = fields => ({observedAt: NOW, programmeRunId: 'gen-2', hotPending: [], coldPending: [], retries: {}, lastCheckAt: at(-H), lastBatch: {finishedAt: at(-H), stage: 'noop', reason: null}, ...fields});
-const complete = fields => ({now: NOW, published, coverage: {films: 'complete', observations: 'complete'}, films: [], observations: [], predictionQueue: queue(), discovery: {stage: 'complete', reason: null, at: at(-2 * H), programmeRunId: 'gen-2', observedAt: NOW}, posters: {observedAt: NOW, programmeRunId: 'gen-2', missingPoster: 0, verifiedMissing: 0, unverifiedMissing: 0}, letterboxd: {observedAt: NOW, baseline: {confirmedAt: at(-10 * D), sha256: 'a'.repeat(64)}}, ...fields});
+const complete = fields => ({now: NOW, published, coverage: {films: 'complete', observations: 'complete'}, films: [], observations: [], predictionQueue: queue(), discovery: {stage: 'complete', reason: null, at: at(-2 * H), programmeRunId: 'gen-2', observedAt: NOW}, posters: {observedAt: NOW, films: 0, awaitingCore: 0, noPosterAtSource: 0, unproved: 0}, letterboxd: {observedAt: NOW, baseline: {confirmedAt: at(-10 * D), sha256: 'a'.repeat(64)}}, ...fields});
 const evaluate = (snapshot, options) => evaluateDataHealth(deepFreeze(structuredClone(snapshot)), options);
 const only = (result, subsystem) => result.issues.filter(item => item.subsystem === subsystem);
 const one = (result, id) => {const found = result.issues.filter(item => item.id === id); assert.equal(found.length, 1, id); return found[0];};
@@ -303,16 +303,15 @@ const skewedEvidence = checkResult(evaluate(complete({
     film('film:retry-unobserved', {observedAt: undefined, identity: {status: 'unresolved', retryAt: at(-H), attempts: 1, updatedAt: at(-D)}}),
     film('film:retry-complete', {identity: {status: 'unresolved', retryAt: at(-H), attempts: 1, updatedAt: at(-D)}}),
   ],
-  posters: {observedAt: at(10 * 60000), programmeRunId: 'gen-2', missingPoster: 3, verifiedMissing: 3, unverifiedMissing: 0},
+  posters: {observedAt: at(10 * 60000), awaitingCore: 3, noPosterAtSource: 0, unproved: 0},
 })));
-assert.deepEqual(one(skewedEvidence, 'poster/missing_asset/film:film:poster-skew').action, {suggested: 'investigate', code: 'poster_hydration', eligible: null, reason: 'evidence_incomplete'});
+assert.deepEqual(one(skewedEvidence, 'poster/missing_asset/film:film:poster-skew').action, {suggested: 'investigate', code: 'supply_evidence', eligible: null, reason: 'evidence_incomplete'});
 assert.deepEqual(one(skewedEvidence, 'poster/missing_asset/film:film:poster-skew').evidence.anomalies, ['clock_skew']);
-assert.deepEqual(one(skewedEvidence, 'poster/missing_asset/film:film:poster-unobserved').action, {suggested: 'investigate', code: 'poster_hydration', eligible: null, reason: 'evidence_incomplete'});
+assert.deepEqual(one(skewedEvidence, 'poster/missing_asset/film:film:poster-unobserved').action, {suggested: 'investigate', code: 'supply_evidence', eligible: null, reason: 'evidence_incomplete'});
 assert.deepEqual(one(skewedEvidence, 'metadata/incomplete/film:film:meta-skew').action, {suggested: 'investigate', code: 'metadata_refresh', eligible: null, reason: 'evidence_incomplete'});
 assert.deepEqual(one(skewedEvidence, 'identity/incomplete/film:film:retry-unobserved').action, {suggested: 'investigate', code: 'discovery_retry', eligible: null, reason: 'evidence_incomplete'});
 assert.deepEqual(one(skewedEvidence, 'identity/incomplete/film:film:retry-complete').action, {suggested: 'bounded_action', code: 'discovery_retry', eligible: true, reason: 'eligible'});
-assert.deepEqual(one(skewedEvidence, 'poster/missing_asset/catalog:published').action, {suggested: 'investigate', code: 'poster_hydration', eligible: null, reason: 'evidence_incomplete'});
-assert.deepEqual(one(checkResult(evaluate(complete({posters: {observedAt: undefined, programmeRunId: 'gen-2', missingPoster: 3, verifiedMissing: 3, unverifiedMissing: 0}}))), 'poster/missing_asset/catalog:published').action.eligible, null);
+assert.deepEqual(one(skewedEvidence, 'poster/missing_asset/catalog:published').evidence.anomalies, ['clock_skew']);
 assert.equal(skewedEvidence.issues.filter(item => item.action.eligible === true).length, 1);
 const future = one(unobserved, 'identity/incomplete/film:film:future');
 assert.deepEqual([future.progress.status, future.progress.sinceProgressMs, future.evidence.anomalies, future.action], ['unknown', null, ['clock_skew'], {suggested: 'investigate', code: 'supply_evidence', eligible: null, reason: 'evidence_incomplete'}]);
@@ -347,7 +346,7 @@ const conflicts = checkResult(evaluate(complete({
 })));
 const twins = one(conflicts, 'identity/conflict/film:film:twins');
 assert.deepEqual([twins.severity, twins.reason, twins.progress.status, twins.action], ['warning', 'identity_conflict', 'not_applicable', {suggested: 'investigate', code: 'manual_review', eligible: false, reason: 'manual_review_required'}]);
-assert.deepEqual(one(conflicts, 'poster/missing_asset/film:film:twins').action, {suggested: 'investigate', code: 'manual_review', eligible: false, reason: 'identity_unverified'}, 'no hydration for a conflicting identity');
+assert.deepEqual(one(conflicts, 'poster/missing_asset/film:film:twins').action, {suggested: 'investigate', code: 'supply_evidence', eligible: null, reason: 'evidence_incomplete'}, 'without the class of the gap nothing is proposed');
 assert.equal(one(conflicts, 'identity/conflict/film:film:ambiguous').reason, 'identity_ambiguous');
 assert.equal(only(conflicts, 'identity').some(item => item.subject.id === 'film:letterboxd'), false);
 const rejected = one(conflicts, 'identity/incomplete/film:film:rejected');
@@ -371,7 +370,7 @@ const pinned = checkResult(evaluate(complete({
   ],
   predictionQueue: queue({programmeRunId: 'gen-1', hotPending: ['film:a', 'film:b']}),
   discovery: {stage: 'paused', reason: 'chunk_budget', at: at(-H), nextCatchUpAt: at(H), remainingChunks: 2, programmeRunId: 'gen-1', observedAt: NOW},
-  posters: {observedAt: NOW, programmeRunId: 'gen-1', missingPoster: 3, verifiedMissing: 2, unverifiedMissing: 1, sample: ['film:z', 'film:y']},
+  posters: {observedAt: NOW, awaitingCore: 2, noPosterAtSource: 0, unproved: 1, sample: ['film:z', 'film:y']},
 })));
 const pin = one(pinned, 'programme/stale/generation:gen-1');
 assert.deepEqual([pin.severity, pin.reason, pin.provenance.pinnedProgrammeRunId, pin.provenance.programmeRunId, pin.action], ['warning', 'pin_generation_changed', 'gen-1', 'gen-2', {suggested: 'wait', code: 'reread_snapshot', eligible: false, reason: 'generation_changed'}]);
@@ -384,7 +383,7 @@ const staleQueue = one(pinned, 'prediction_queue/stale/queue:prediction');
 assert.deepEqual([staleQueue.severity, staleQueue.reason, staleQueue.affected, staleQueue.provenance.publishedProgrammeRunId], ['warning', 'projection_generation_differs', {count: 2, sample: ['film:a', 'film:b']}, 'gen-2']);
 assert.deepEqual(one(pinned, 'prediction_queue/incomplete/queue:prediction').action.reason, 'generation_changed');
 assert.deepEqual([one(pinned, 'discovery/stale/continuation:discovery').severity, one(pinned, 'discovery/stale/continuation:discovery').action.code], ['info', 'reread_snapshot']);
-assert.deepEqual(one(pinned, 'poster/missing_asset/catalog:published').action.reason, 'generation_changed');
+assert.deepEqual(one(pinned, 'poster/missing_asset/catalog:published').action.reason, 'already_queued', 'the canonical coverage belongs to no programme generation');
 assert.equal(evaluate(complete({pin: {programmeRunId: 'gen-2'}})).issues.length, 0, 'a matching pin is silent');
 assert.equal(evaluate(complete({pin: 'gen-1'})).issues.length, 0, 'a malformed pin is ignored');
 assert.equal(evaluate({now: NOW, pin: {programmeRunId: 'gen-1'}, films: [film('film:old', {programmeRunId: 'gen-1', metadata: {status: 'missing'}})]}).issues.find(item => item.id === 'metadata/incomplete/film:film:old').evidence.anomalies.length, 0, 'without a published pointer no generation comparison is made');
@@ -465,28 +464,27 @@ assert.deepEqual([owedBacklog.reason, owedBacklog.progress.status], ['continuati
 const unconfirmedQueue = one(checkResult(evaluate(continuation({...drainedRecord, queue: {state: 'unknown', reason: 'drain_unconfirmed', owed: null, eligible: null}}))), 'discovery/incomplete/continuation:discovery');
 assert.deepEqual([unconfirmedQueue.severity, unconfirmedQueue.reason, unconfirmedQueue.action.code, unconfirmedQueue.action.reason], ['info', 'progress_unknown', 'supply_evidence', 'evidence_incomplete']);
 
-// Posters: a film without a poster is a missing asset, eligible for hydration only with a trusted TMDB identity;
-// the catalog summary aggregates and counts without listing the bucket.
+// Posters (AIR-816): the class of the canonical coverage decides the next step; a settled absence is no issue, unknown numbers are unknown, and nothing here is eligible for a poster action.
 const posters = checkResult(evaluate(complete({
-  films: [film('film:bare', {poster: null}), film('film:untrusted', {poster: null, externalIds: [{scheme: 'tmdb', value: '9', trusted: false}]}), film('film:unknown', {poster: undefined})],
-  posters: {observedAt: NOW, programmeRunId: 'gen-2', catalogRecords: 40, missingPoster: 7, verifiedMissing: 5, unverifiedMissing: 2, sample: ['film:q', 'film:p', 'film:o', 'film:n', 'film:m', 'film:l']},
+  films: [film('film:awaiting', {poster: null, posterGap: 'awaitingCore'}), film('film:settled', {poster: null, posterGap: 'noPosterAtSource'}), film('film:unproved', {poster: null, posterGap: 'unproved'}), film('film:unknown', {poster: undefined})],
+  posters: {observedAt: NOW, films: 40, awaitingCore: 5, noPosterAtSource: 9, unproved: 2, sample: ['film:q', 'film:p', 'film:o', 'film:n', 'film:m', 'film:l']},
 })));
-assert.deepEqual(one(posters, 'poster/missing_asset/film:film:bare').action, {suggested: 'bounded_action', code: 'poster_hydration', eligible: true, reason: 'eligible'});
-assert.deepEqual(one(posters, 'poster/missing_asset/film:film:untrusted').action.reason, 'identity_unverified');
-assert.equal(only(posters, 'poster').some(item => item.subject.id === 'film:unknown'), false, 'an absent poster field is not a missing poster');
+assert.deepEqual(one(posters, 'poster/missing_asset/film:film:awaiting').action, {suggested: 'wait', code: 'metadata_refresh', eligible: false, reason: 'already_queued'});
+assert.deepEqual(one(posters, 'poster/missing_asset/film:film:unproved').action, {suggested: 'investigate', code: 'manual_review', eligible: false, reason: 'manual_review_required'});
+assert.deepEqual(only(posters, 'poster').map(item => item.subject.id).filter(id => ['film:unknown', 'film:settled'].includes(id)), [], 'neither an unread poster nor a settled absence is a missing poster');
 const summary = one(posters, 'poster/missing_asset/catalog:published');
-assert.deepEqual([summary.affected, summary.provenance.verifiedMissing, summary.action.eligible], [{count: 7, sample: ['film:l', 'film:m', 'film:n', 'film:o', 'film:p']}, 5, true]);
-assert.deepEqual([summary.severity, summary.threshold], ['info', {code: 'posterBacklogCount', value: 20, unit: 'records'}], 'a small restorable backlog stays informational');
-// The restorable backlog escalates by count, not by age: 20 verified records warn, 19 do not, and unverified ones never do.
-const backlogSummary = values => one(checkResult(evaluate(complete({posters: {observedAt: NOW, programmeRunId: 'gen-2', catalogRecords: 400, ...values}}))), 'poster/missing_asset/catalog:published');
-assert.equal(backlogSummary({missingPoster: 20, verifiedMissing: 20, unverifiedMissing: 0}).severity, 'warning');
-assert.equal(backlogSummary({missingPoster: 19, verifiedMissing: 19, unverifiedMissing: 0}).severity, 'info');
-assert.equal(backlogSummary({missingPoster: 300, verifiedMissing: 0, unverifiedMissing: 300}).severity, 'info');
-assert.equal(backlogSummary({missingPoster: 30, verifiedMissing: 25, unverifiedMissing: 5, observedAt: at(-400 * D)}).severity, 'warning');
-assert.equal(one(checkResult(evaluate(complete({posters: {observedAt: NOW, programmeRunId: 'gen-2', catalogRecords: 40, missingPoster: 3, verifiedMissing: 3, unverifiedMissing: 0}}), {thresholds: {posterBacklogCount: 3}})), 'poster/missing_asset/catalog:published').severity, 'warning', 'the backlog count is a threshold override');
-assert.equal(only(evaluate(complete({posters: {observedAt: NOW, programmeRunId: 'gen-2', missingPoster: 0}})), 'poster').length, 0);
-assert.deepEqual(one(checkResult(evaluate(complete({posters: {observedAt: NOW, programmeRunId: 'gen-2'}}))), 'poster/incomplete/catalog:published').action, {suggested: 'investigate', code: 'supply_evidence', eligible: null, reason: 'evidence_incomplete'});
-assert.equal(one(checkResult(evaluate(complete({posters: {observedAt: NOW, programmeRunId: 'gen-2', missingPoster: 4, verifiedMissing: 0, unverifiedMissing: 4}}))), 'poster/missing_asset/catalog:published').action.reason, 'identity_unverified');
+assert.deepEqual([summary.affected, summary.provenance.noPosterAtSource, summary.action.eligible], [{count: 7, sample: ['film:l', 'film:m', 'film:n', 'film:o', 'film:p']}, 9, false]);
+assert.deepEqual([summary.severity, summary.threshold], ['info', {code: 'posterBacklogCount', value: 20, unit: 'records'}]);
+// Only unproved films escalate, by count and not by age: the films that wait are the enrichment's own work.
+const posterSummary = (values, options) => checkResult(evaluate(complete({posters: {observedAt: NOW, films: 400, awaitingCore: 0, noPosterAtSource: 0, unproved: 0, ...values}}), options));
+const backlogSummary = (values, options) => one(posterSummary(values, options), 'poster/missing_asset/catalog:published');
+assert.deepEqual([backlogSummary({unproved: 20}).severity, backlogSummary({unproved: 20}).action.code], ['warning', 'manual_review']);
+assert.equal(backlogSummary({unproved: 19}).severity, 'info');
+assert.deepEqual([backlogSummary({awaitingCore: 834}).severity, backlogSummary({awaitingCore: 834}).action.reason], ['info', 'already_queued']);
+assert.equal(backlogSummary({unproved: 30, observedAt: at(-400 * D)}).severity, 'warning');
+assert.equal(backlogSummary({unproved: 3}, {thresholds: {posterBacklogCount: 3}}).severity, 'warning', 'the backlog count is a threshold override');
+assert.equal(only(posterSummary({noPosterAtSource: 50}), 'poster').length, 0, 'settled absences alone are clear');
+for (const name of ['awaitingCore', 'noPosterAtSource', 'unproved']) assert.deepEqual(one(posterSummary({[name]: null}), 'poster/incomplete/catalog:published').action, {suggested: 'investigate', code: 'supply_evidence', eligible: null, reason: 'evidence_incomplete'}, name);
 
 // Determinism, order and deduplication: input order never changes the output, a repeated subject is one issue,
 // the more severe duplicate wins, and the caller's records are never modified.
