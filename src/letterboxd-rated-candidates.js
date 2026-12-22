@@ -266,12 +266,12 @@ const LetterboxdRatedCandidates = (() => {
     try {return {detail: JSON.parse(body)};} catch {return {review: 'tmdb_fetch_failed', state: 'tmdb_failed'};}
   }
 
-  async function writeRating(env, tmdb, item, generatedAt, sha) {
+  async function writeRating(env, tmdb, item, generatedAt, sha, extra = []) {
     const factKey = await LetterboxdFacts.linkTmdbOnly(env, tmdb);
     const watched = await LetterboxdFacts.observation({factKey, fact: 'watched', value: true, observedAt: generatedAt, source: 'letterboxd_export', sourceRef: sha});
     const rating = await LetterboxdFacts.observation({factKey, fact: 'rating', value: item.rating, observedAt: generatedAt, source: 'letterboxd_export', sourceRef: sha});
-    const result = await LetterboxdFacts.recordObservations(env, factKey, {tmdb: String(tmdb)}, [{fact: 'watched', observation: watched}, {fact: 'rating', observation: rating}]);
-    await LetterboxdFacts.projectRecords(env, [result.record]);
+    const result = await LetterboxdFacts.recordObservations(env, factKey, {tmdb: String(tmdb)}, [{fact: 'watched', observation: watched}, {fact: 'rating', observation: rating}], {extra});
+    await LetterboxdFacts.projectRecords(env, [result.record], {extra});
     const outcomes = Object.fromEntries(result.outcomes.map(entry => [entry.fact, entry.outcome]));
     return {factKey, outcomes, watchlist: Object.prototype.hasOwnProperty.call(result.record, 'watchlist')};
   }
@@ -708,9 +708,25 @@ const LetterboxdRatedCandidates = (() => {
     if (!beforeRating.ok) return refusedClaim(code, beforeRating.reason);
     // The obligation moved (replaced or removed, absence included) since this attempt read it: no rating, nothing verified.
     if (atD1 && !evidenceEqual(beforeRating.row.pendingEvidence || null, expectedPending)) return {pending: true, fetched: true, verified: false, code, tmdb: String(tmdb), state: 'admitting', reason: 'deferred', filmId: admitted.filmId || recover.filmId || undefined, phase: 'identity'};
-    const rating = recover.scheme === 'tmdb_tv' || item.scheme === 'tmdb_tv'
-      ? await writeLidRating(env, code, item, generatedAt, sha, await admittedOwnerGuard(env, code, admitted.filmId || recover.filmId))
-      : await writeRating(env, tmdb, item, generatedAt, sha);
+    // After the Stage C flip the candidate is a row: every fact batch also asserts that this exact row still stands at the revision read here, with Stage C open (AIR-1007).
+    const rowFence = [];
+    if (atD1 && typeof RatingsD1 !== 'undefined') {
+      const observed = await RatingsD1.observeOwned(env, key, {admission: true});
+      if (observed.owned && observed.fence?.revs) {
+        if (!sameClaim(observed.value?.candidates?.[code], tmdb, film.filmPath)) return refusedClaim(code, 'claim_changed');
+        rowFence.push(LetterboxdAdmissionD1.lidOnlyDocumentFence({...observed.fence, code}));
+      }
+    }
+    let rating;
+    try {
+      rating = recover.scheme === 'tmdb_tv' || item.scheme === 'tmdb_tv'
+        ? await writeLidRating(env, code, item, generatedAt, sha, [...await admittedOwnerGuard(env, code, admitted.filmId || recover.filmId), ...rowFence])
+        : await writeRating(env, tmdb, item, generatedAt, sha, rowFence);
+    } catch (error) {
+      // A guard that is false refused the fact batch: nothing new is written and the row stays `admitting` for a later step.
+      if (!rowFence.length || !['write_contention', 'ratings_domain_fence'].includes(error?.code)) throw error;
+      return {pending: true, fetched: true, verified: false, code, tmdb: String(tmdb), state: 'admitting', reason: 'deferred', phase: 'identity'};
+    }
     await casDoc(env, key, emptyDoc(sha, generatedAt), current => {
       const row = current.candidates[code];
       if (!sameClaim(row, tmdb, film.filmPath)) return null;
@@ -844,7 +860,7 @@ const LetterboxdRatedCandidates = (() => {
       if (!observed.owned || observed.value === undefined) return {pending: true, fetched, verified: false, code, state: 'admitting', reason: 'deferred', phase: 'identity'};
       const row = observed.value && observed.value.candidates && observed.value.candidates[code];
       if (!matches(row)) return refusedClaim(code, whyNot(row));
-      const guards = [owned, LetterboxdAdmissionD1.lidOnlyDocumentFence(observed.fence)];
+      const guards = [owned, LetterboxdAdmissionD1.lidOnlyDocumentFence({...observed.fence, code})];
       try {
         rating = await writeLidRating(env, code, row, generatedAt, sha, guards);
       } catch (error) {

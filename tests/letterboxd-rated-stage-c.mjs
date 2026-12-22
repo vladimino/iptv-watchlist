@@ -1,4 +1,4 @@
-// AIR-1007: after the Personal Stage C flip the rated-archive step runs on D1 rows. It must still find the candidate it registered and record its rating.
+// AIR-1007: after the Personal Stage C flip the rated-archive step and the Diary identity entries run on D1 rows. With the columns of the staged carrier every field round-trips; without them the step starts nothing.
 // Offline: a sqlite D1 stand-in on the real migration chain, the real Worker bundle in one vm, invented letterboxd and tmdb answers.
 import assert from 'node:assert/strict';
 import {createHash, webcrypto} from 'node:crypto';
@@ -74,18 +74,130 @@ const claimsOf = (file, filmId) => rows(file, "SELECT scheme,value,trusted,confl
 
 import {markerSql} from './personal-facts-support.mjs';
 import * as PersonalStageC from '../src/personal-stage-c-route.js';
-const file=fresh();
-sqlite(file,markerSql('A')+markerSql('C')+"INSERT INTO personal_documents_manifest (manifest_id,schema_version,complete,document_count,inventory_sha256,rev,created_at) VALUES ('m',1,1,0,'"+EMPTY_MANIFEST.inventorySha256+"',1,'"+STAMP+"');");
-const env=world(file);
-const registration={sha:SHA,generatedAt:'2026-12-08T09:00:00.000Z',chunk:0,rows:[{code:'wr1',state:'pending',reason:'unmatched',rating:4,name:'Wired One',year:2001,historicalTmdb:null,disposition:'pending'}]};
-assert.deepEqual([...(await Candidates.registerCandidates(env,registration)).added],['wr1']);
-assert.deepEqual([...(await Candidates.registerCandidates(env,registration)).added],[],'a repeated registration changes nothing');
-add('wr1','wired-one-2001','910001','Wired One',2001);
-const row=()=>rows(file,"SELECT state,reason,tmdb FROM personal_rated_candidate WHERE code='wr1'")[0];
-// The first step admits the Film; the rating follows on the next one, because the row does not yet hold the unified proof (AIR-1007, second part).
-await Candidates.identityStep(env,{sha:SHA,fetchImpl});
-await Candidates.identityStep(env,{sha:SHA,fetchImpl});
-assert.deepEqual(row(),{state:'verified',reason:null,tmdb:'910001'});
-assert.equal(rows(file,'SELECT COUNT(*) AS n FROM personal_fact')[0].n,2);
+
+const CARRIER=fs.readFileSync('migrations/staged/personal-stage-c-fields.sql','utf8');
+const manifestRow="INSERT INTO personal_documents_manifest (manifest_id,schema_version,complete,document_count,inventory_sha256,rev,created_at) VALUES ('m',1,1,0,'"+EMPTY_MANIFEST.inventorySha256+"',1,'"+STAMP+"');";
+const RULES={eligibleTypes:['video.movie'],idBlockMarker:'<section class="film-ids">'};
+// `movie` and `tv` name a TMDB id on the page; `none` proves (under the test rules) that the page names none.
+const kindPage=(lid,kind)=>'<html><head><link rel="canonical" href="https://letterboxd.com/film/'+lid.toLowerCase()+'/"><link rel="shortlink" href="https://boxd.it/'+lid+'"><meta property="og:type" content="video.movie"><meta property="og:title" content="Fixture (1999)"><script type="application/ld+json">'
+ +JSON.stringify({name:'Fixture',releasedEvent:[{'@type':'PublicationEvent',startDate:'1999'}]})+'</script></head><body class="film"'+(kind==='none'?'><section class="film-ids"></section>':' data-tmdb-type="'+kind+'" data-tmdb-id="900001">')+'</body></html>';
+const pagesOf=(lid,kind,{down=false,during=null}={})=>async url=>{
+ url=String(url);
+ if(url==='https://boxd.it/'+lid)return http(301,'',{location:'https://letterboxd.com/film/'+lid.toLowerCase()+'/'});
+ if(url==='https://letterboxd.com/film/'+lid.toLowerCase()+'/'){if(during){const run=during;during=null;run();}return down?http(503,''):http(200,kindPage(lid,kind));}
+ if(url.startsWith('https://api.themoviedb.org/3/tv/900001'))return http(200,JSON.stringify({id:900001,name:'Fixture',original_name:'Fixture',first_air_date:'1999-05-01'}));
+ if(url.startsWith('https://api.themoviedb.org/3/movie/900001'))return http(200,JSON.stringify({id:900001,title:'Fixture',original_title:'Fixture',release_date:'1999-05-01'}));
+ return http(404,'');
+};
+const LID='Aa1';
+async function stageWorld({columns=true,onBatch=null}={}){
+ const file=fresh();
+ sqlite(file,markerSql('A')+markerSql('C')+manifestRow+(columns?CARRIER:''));
+ const env=world(file);
+ if(onBatch){const db=env.DB;env.DB={...db,prepare:sql=>{const statement=db.prepare(sql);return Object.assign(statement,{text:sql});},batch:async list=>{onBatch(list.map(item=>String(item.text||item.sql||'')),file);return db.batch(list);}};}
+ assert.deepEqual([...(await Candidates.registerCandidates(env,{sha:SHA,generatedAt:'2026-12-08T09:00:00.000Z',chunk:0,rows:[{code:LID,state:'pending',reason:'unmatched',rating:4,name:'Fixture',year:1999,historicalTmdb:null,disposition:'pending'}]})).added],[LID]);
+ return {file,env,
+  row:()=>rows(file,"SELECT * FROM personal_rated_candidate WHERE code='"+LID+"'")[0],
+  read:async()=>(await Candidates.readDoc(env,KEY)).value.candidates[LID],
+  facts:()=>rows(file,'SELECT film_id,kind,value FROM personal_fact ORDER BY film_id,kind').map(item=>[item.film_id,item.kind,item.value].join(' ')),
+  step:(kind,options={},extra={})=>Candidates.identityStep(env,{sha:SHA,fetchImpl:pagesOf(LID,kind,options),lidOnlyRules:RULES,...extra})};
+}
+
+// Before the carrier is applied the step starts nothing: no fetch, no write, the row stays as registered.
+{
+ const w=await stageWorld({columns:false}),before=w.row();
+ assert.equal((await w.read()).code,undefined);
+ let fetched=0;
+ const out=await Candidates.identityStep(w.env,{sha:SHA,fetchImpl:async()=>{fetched++;return http(404,'');},lidOnlyRules:RULES});
+ assert.deepEqual([out.pending,out.remaining,fetched],[false,0,0],JSON.stringify(out));
+ assert.deepEqual(w.row(),before);assert.deepEqual(w.facts(),[]);
+}
+
+// With the columns: a movie, a Film without a TMDB id and a TV Film each reach `verified` with both facts.
+for(const [kind,film] of [['movie','film:tmdb:900001'],['none','film:lb:Aa1'],['tv','film:tmdb_tv:900001']]){
+ const w=await stageWorld();
+ const out=await w.step(kind);
+ assert.equal(out.verified,true,kind+JSON.stringify(out));
+ assert.deepEqual(w.facts(),[film+' rating 4',film+' watched 1'],kind);
+ const stored=await w.read();
+ assert.equal(stored.state,'verified',kind);
+ assert.equal(stored.scheme,kind==='tv'?'tmdb_tv':undefined,kind);
+ if(kind!=='none')assert.equal(stored.evidenceDue,false,kind);
+ if(kind==='movie')assert.ok(stored.unifiedProof?.root,'the unified proof round-trips');
+ assert.equal((await w.step(kind)).pending,false,kind+': nothing is left');
+}
+
+// A source that cannot be read: the sixth failure parks the row for 48 hours, and the parked time holds it back.
+{
+ const w=await stageWorld();
+ sqlite(w.file,"UPDATE personal_rated_candidate SET state='admitting',intended_tmdb='900001',film_path='/film/aa1/',source_attempts=5 WHERE code='"+LID+"'");
+ const out=await w.step('movie',{down:true});
+ assert.equal(out.reason,'source_unavailable',JSON.stringify(out));
+ assert.equal(w.row().source_attempts,6);assert.ok(Date.parse(w.row().source_retry_at)>Date.now()+47*3600000);
+ const again=await w.step('movie',{down:true});
+ assert.equal(again.waiting,true,JSON.stringify(again));assert.equal(again.retryAt,w.row().source_retry_at);assert.equal(w.row().source_attempts,6);
+ assert.deepEqual(w.facts(),[]);
+}
+
+// The owner retry: the reason list and the retry record survive the row.
+{
+ const w=await stageWorld();
+ sqlite(w.file,"UPDATE personal_rated_candidate SET state='needs_review',reason='shortlink_missing',reasons_json='[\"shortlink_missing\"]' WHERE code='"+LID+"'");
+ assert.deepEqual([...(await w.read()).reasons],['shortlink_missing']);assert.equal((await w.read()).reasonKind,'page_incomplete');
+ const item=await w.read(),expected={[LID]:{state:item.state,reason:item.reason,fingerprint:[item.state,item.reason,item.observedAt,item.registeredAt].join('|'),observedAt:item.observedAt,registeredAt:item.registeredAt}};
+ const retried=await Candidates.retryCandidates(w.env,{sha:SHA,codes:[LID],expected});
+ assert.equal(retried.outcomes[0].outcome,'written',JSON.stringify(retried));
+ const row=await w.read();
+ assert.deepEqual([row.state,row.retryOf,row.previousReason,row.reasons],['pending','shortlink_missing','shortlink_missing',undefined]);
+ assert.ok(row.retriedAt);
+ assert.equal((await Candidates.retryCandidates(w.env,{sha:SHA,codes:[LID],expected})).outcomes[0].outcome,'already_applied');
+ assert.equal((await w.step('movie')).verified,true);
+}
+
+// No fact is written when the row is replaced under the check, when it is replaced or its ownership is lost just before the fact batch, or when stage C closes.
+const REPLACE="UPDATE personal_rated_candidate SET rating=2,observed_at='2026-12-09T09:00:00.000Z',rev=rev+1 WHERE code='Aa1';";
+const CLOSE="UPDATE personal_stage SET state='held' WHERE stage='C';";
+const LOSE="UPDATE film_external_id SET conflicting=1 WHERE scheme='letterboxd' AND value='Aa1';";
+for(const [name,change] of [['replaced',"DELETE FROM personal_rated_candidate WHERE code='Aa1';"],['closed',CLOSE]])for(const kind of ['movie','none','tv']){
+ const w=await stageWorld();
+ await w.step(kind,{during:()=>sqlite(w.file,change)}).catch(error=>assert.ok(error.code||error.message,name));
+ assert.deepEqual(w.facts(),[],name+' during the check: '+kind);
+}
+const MOVIE_LOSE="UPDATE film_external_id SET conflicting=1 WHERE scheme='tmdb' AND value='900001';";
+for(const [name,lidChange] of [['replaced',REPLACE],['closed',CLOSE],['ownership lost',LOSE]])for(const kind of ['movie','none','tv']){
+ const change=kind==='movie'&&name==='ownership lost'?MOVIE_LOSE:lidChange;
+ let armed=true;
+ const w=await stageWorld({onBatch:(texts,file)=>{if(armed&&texts.some(text=>/INTO personal_fact /.test(text))){armed=false;sqlite(file,change);}}});
+ const out=await w.step(kind).catch(error=>({verified:false,error:error.code}));
+ assert.equal(armed,false,name);assert.notEqual(out.verified,true,name+JSON.stringify(out));
+ assert.deepEqual(w.facts(),[],name+' before the fact batch: '+kind);
+}
+
+// A Diary identity entry round-trips every field through its row; without the columns it reads as before.
+const DIARY='letterboxd/facts/scans/diary-identity.json';
+const at='2026-12-08T10:00:00.000Z',base={class:'intent',attempts:1,streak:0,queuedAt:at,lastAttemptAt:at,nextAttemptAt:at,route:'ratings_diary'};
+const evidence={subject:{kind:'letterboxd_lid',value:'Aa1'},relation:'same_work',object:{kind:'tmdb_movie',value:'900001'},polarity:'asserts',route:'ratings_diary',method:'page_check',sourceRoot:'a'.repeat(64),sourceRef:'diary:Aa1',observedAt:at};
+const entries={
+ lk:{reason:'linking',evidenceDue:true,tmdb:'900001',pendingEvidence:evidence,...base},
+ ca:{reason:'deferred',...base,class:'not_now',intent:{tmdb:'900001',evidenceDue:true},admissionEnvelope:{v:1,pair:{tmdb:'900001',lid:'ca',title:'Фильм',year:1999},evidence,source:null}},
+ lo:{reason:'lid_only_intent',...base,kind:'lid_only',proofDigest:'b'.repeat(64)},
+ lc:{reason:'deferred',...base,class:'not_now',lidIntent:{proofDigest:'c'.repeat(64)}},
+};
+for(const columns of [true,false]){
+ const file=fresh();sqlite(file,markerSql('C')+(columns?CARRIER:''));
+ const env=world(file);
+ const saved=await PersonalStageC.putOwned(env,DIARY,null,{schemaVersion:1,films:entries,backlog:{}});
+ assert.ok(saved.saved,JSON.stringify(saved));
+ const read=(await PersonalStageC.readOwned(env,DIARY)).value.films;
+ const form=await PersonalStageC.storedDiaryForm(env);
+ for(const [lid,entry] of Object.entries(entries)){
+  assert.deepEqual(read[lid],form(entry),lid);
+  if(columns)assert.deepEqual(read[lid],entry,lid);
+  else for(const name of ['evidenceDue','pendingEvidence','intent','admissionEnvelope','lidIntent','proofDigest','kind'])assert.equal(read[lid][name],undefined,lid+' '+name);
+ }
+ const same=await PersonalStageC.putOwned(env,DIARY,(await PersonalStageC.readOwned(env,DIARY)).etag,{schemaVersion:1,films:read,backlog:{}});
+ assert.ok(same.saved);
+ assert.deepEqual(rows(file,'SELECT MAX(rev) AS rev FROM personal_diary_identity'),[{rev:1}],'an unchanged entry is not rewritten');
+}
 
 console.log('letterboxd-rated-stage-c: ok');

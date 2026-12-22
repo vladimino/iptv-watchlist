@@ -3,6 +3,7 @@
 // is not open fails closed and does not fall back to documents. The Worker must not write a fenced C
 // document once the flip is recorded.
 import {database} from './film-person-authority.js';
+import {reasonKind} from './letterboxd-identity.js';
 
 const STAGE_SQL="SELECT state,generation,flip_generation AS flip FROM personal_stage WHERE stage='C'";
 const RUN_KEY='letterboxd/ratings/run.json';
@@ -18,8 +19,15 @@ const CHUNK_CANDIDATES=/^letterboxd\/imports\/[0-9a-f]{64}\/chunks\/\d{1,6}\.can
 const RUN_COLS='run_id,trigger,state,phase,epoch,lease_step,lease_expires_at,publication_mode,diary_pages_read,checkpoint_diary_next_page,checkpoint_diary_mode,outcome,cause,interrupted_phase,isolation_json,last_error_at,last_error_phase,last_error_message,started_at,updated_at,finished_at,closed_at,rev';
 const ENTRY_COLS='lid,slug,tmdb,reason,class,attempts,streak,queued_at,next_attempt_at,last_attempt_at,route,requeued_by,requeued_at,requeued_why,check_id,reservation_check_id,reservation_until,rev,updated_at';
 const WORKING_MAX=1500000;
+// AIR-1007 (staged carrier personal-stage-c-fields.sql). Without the columns every read and write here is the form without them.
+const CANDIDATE_WIDE='unified_proof_json,scheme,source_retry_at,evidence_due,pending_evidence_json,retry_of,retried_at,reasons_json';
+const DIARY_WIDE='intent_tmdb,evidence_due,pending_evidence_json,admission_envelope_json,lid_proof_digest';
+const EVIDENCE_MAX=16000,PROOF_MAX=4000,REASONS_MAX=1000;
+const TMDB_ID=/^[1-9][0-9]{0,11}$/,HEX64=/^[0-9a-f]{64}$/;
 const STAGE_OPEN="EXISTS (SELECT 1 FROM personal_stage WHERE stage='C' AND state='open' AND generation=flip_generation)";
 
+// The condition a fact batch asserts over one candidate row (`lidOnlyDocumentFence`, accepted by personal-guards.js): the revision the attempt read, with Stage C open.
+const CANDIDATE_ROW_CONDITION="EXISTS (SELECT 1 FROM personal_rated_candidate WHERE archive_sha256=? AND code=? AND rev=?) AND EXISTS (SELECT 1 FROM personal_stage WHERE stage='C' AND state='open' AND generation=flip_generation)";
 function failed(code,cause){const error=new Error(code);error.code=code;if(cause)error.cause=cause;return error;}
 function clone(value){return value==null?value:JSON.parse(JSON.stringify(value));}
 function iso24(value){
@@ -107,6 +115,16 @@ async function workingColumn(db){
   throw failed('ratings_domain_unavailable',error);
  }
 }
+
+async function wideColumns(db,table,columns){
+ try{await one(db,'SELECT '+columns+' FROM '+table+' LIMIT 1');return true;}
+ catch(error){
+  if(/no such column/i.test(String(error?.message||error)))return false;
+  throw failed('ratings_domain_unavailable',error);
+ }
+}
+const candidateColumns=db=>wideColumns(db,'personal_rated_candidate',CANDIDATE_WIDE);
+const diaryColumns=db=>wideColumns(db,'personal_diary_identity',DIARY_WIDE);
 
 async function currentRunRow(db){
  const hasWorking=await workingColumn(db);
@@ -243,10 +261,10 @@ async function readOrch(db){
  const value=orchDoc(row);
  return {value,etag:row?await digest(JSON.stringify(value)):null,rev:row?Number(row.rev):0,stored:!!row};
 }
-function jsonCap(value){
+function jsonCap(value,max=4000){
  if(value==null)return null;
  const text=JSON.stringify(value);
- if(!text.length||text.length>4000)throw failed('ratings_domain_unavailable');
+ if(!text.length||text.length>max)throw failed('ratings_domain_unavailable');
  return text;
 }
 async function writeOrch(db,previous,value,guards){
@@ -269,7 +287,7 @@ async function writeOrch(db,previous,value,guards){
  return {saved:stored.etag?{etag:stored.etag}:null};
 }
 
-function diaryEntryDoc(row){
+function diaryEntryDoc(row,wide=false){
  const entry={reason:row.reason,class:row.class,attempts:Number(row.attempts)||0,streak:Number(row.streak)||0,queuedAt:row.queued_at};
  if(row.slug)entry.slug=row.slug;
  if(row.tmdb)entry.tmdb=row.tmdb;
@@ -279,6 +297,17 @@ function diaryEntryDoc(row){
  if(row.reservation_check_id)entry.reservation={checkId:row.reservation_check_id,until:row.reservation_until,...(row.route?{route:row.route}:{})};
  else if(row.route)entry.route=row.route;
  if(row.requeued_by)entry.requeued={by:row.requeued_by,at:row.requeued_at,...(row.requeued_why?{why:row.requeued_why}:{})};
+ if(!wide)return entry;
+ // `evidence_due` belongs to the `linking` entry itself, or to the intent a later outcome carried. The lid-only intent's `kind` follows from its reason.
+ const due=Number(row.evidence_due)===1;
+ if(row.reason==='linking'&&due)entry.evidenceDue=true;
+ if(row.intent_tmdb)entry.intent={tmdb:row.intent_tmdb,...(due&&row.reason!=='linking'?{evidenceDue:true}:{})};
+ if(row.lid_proof_digest){
+  if(row.reason==='lid_only_intent'){entry.kind='lid_only';entry.proofDigest=row.lid_proof_digest;}
+  else entry.lidIntent={proofDigest:row.lid_proof_digest};
+ }
+ if(row.pending_evidence_json)entry.pendingEvidence=parseJson(row.pending_evidence_json);
+ if(row.admission_envelope_json)entry.admissionEnvelope=parseJson(row.admission_envelope_json);
  return entry;
 }
 function backlogDoc(row){
@@ -287,15 +316,16 @@ function backlogDoc(row){
  return rec;
 }
 async function readDiary(db){
- const entries=await many(db,'SELECT '+ENTRY_COLS+' FROM personal_diary_identity ORDER BY lid');
+ const wide=await diaryColumns(db);
+ const entries=await many(db,'SELECT '+ENTRY_COLS+(wide?','+DIARY_WIDE:'')+' FROM personal_diary_identity ORDER BY lid');
  const backlog=await many(db,'SELECT lid,slug,queued_at,attempts,requeued_by,requeued_at,rev FROM personal_diary_backlog ORDER BY lid');
- if(!entries.length&&!backlog.length)return {value:null,etag:null,entries,backlog};
+ if(!entries.length&&!backlog.length)return {value:null,etag:null,entries,backlog,wide};
  const films={},queued={};
- for(const row of entries)films[row.lid]=diaryEntryDoc(row);
+ for(const row of entries)films[row.lid]=diaryEntryDoc(row,wide);
  for(const row of backlog)queued[row.lid]=backlogDoc(row);
  const value={schemaVersion:1,films,backlog:queued};
  const token=JSON.stringify({films:entries.map(row=>[row.lid,Number(row.rev)]),backlog:backlog.map(row=>[row.lid,Number(row.rev)])});
- return {value,etag:await digest(token+JSON.stringify(value)),entries,backlog};
+ return {value,etag:await digest(token+JSON.stringify(value)),entries,backlog,wide};
 }
 function diaryRowFrom(lid,raw,now){
  if(!raw||typeof raw!=='object')throw failed('ratings_domain_unavailable');
@@ -310,13 +340,24 @@ function diaryRowFrom(lid,raw,now){
  return {lid,slug:raw.slug??null,tmdb:raw.tmdb??null,reason,class:cls,attempts:Number.isInteger(raw.attempts)?raw.attempts:0,streak:Number.isInteger(raw.streak)?raw.streak:0,
   queued:iso24(raw.queuedAt)||now,next:raw.nextAttemptAt==null?null:iso24(raw.nextAttemptAt),last:raw.lastAttemptAt==null?null:iso24(raw.lastAttemptAt),
   route,requeuedBy:raw.requeued?.by??null,requeuedAt:raw.requeued?.at?iso24(raw.requeued.at):null,requeuedWhy:raw.requeued?.why??null,
-  checkId:raw.checkId??null,reservationCheckId,reservationUntil};
+  checkId:raw.checkId??null,reservationCheckId,reservationUntil,
+  intentTmdb:TMDB_ID.test(String(raw.intent?.tmdb??''))?String(raw.intent.tmdb):null,
+  evidenceDue:raw.evidenceDue===true||raw.intent?.evidenceDue===true?1:null,
+  pendingEvidence:raw.pendingEvidence??null,admissionEnvelope:raw.admissionEnvelope??null,
+  lidProofDigest:[reason==='lid_only_intent'?raw.proofDigest:raw.lidIntent?.proofDigest].find(value=>HEX64.test(String(value??'')))??null};
 }
+function diaryWideValues(row){return [row.intentTmdb,row.evidenceDue,jsonCap(row.pendingEvidence,EVIDENCE_MAX),jsonCap(row.admissionEnvelope,EVIDENCE_MAX),row.lidProofDigest];}
 // What a read of the rows returns for an entry or a backlog record that was written: the stored fields in the read order. A caller that wrote an entry holds its own object, so it can only recognise it in this form.
-export function storedDiaryEntry(raw){
+export function storedDiaryEntry(raw,wide=false){
  const row=diaryRowFrom('entry',raw,null);
  return diaryEntryDoc({slug:row.slug,tmdb:row.tmdb,reason:row.reason,class:row.class,attempts:row.attempts,streak:row.streak,queued_at:row.queued,next_attempt_at:row.next,last_attempt_at:row.last,route:row.route,
-  requeued_by:row.requeuedBy,requeued_at:row.requeuedAt,requeued_why:row.requeuedWhy,check_id:row.checkId,reservation_check_id:row.reservationCheckId,reservation_until:row.reservationUntil});
+  requeued_by:row.requeuedBy,requeued_at:row.requeuedAt,requeued_why:row.requeuedWhy,check_id:row.checkId,reservation_check_id:row.reservationCheckId,reservation_until:row.reservationUntil,
+  ...(wide?{intent_tmdb:row.intentTmdb,evidence_due:row.evidenceDue,pending_evidence_json:jsonCap(row.pendingEvidence,EVIDENCE_MAX),admission_envelope_json:jsonCap(row.admissionEnvelope,EVIDENCE_MAX),lid_proof_digest:row.lidProofDigest}:{})},wide);
+}
+// The stored form of an entry on the schema that is installed: a caller resolves it once, then compares synchronously.
+export async function storedDiaryForm(env){
+ const wide=await diaryColumns(database(env));
+ return raw=>storedDiaryEntry(raw,wide);
 }
 export function storedDiaryBacklog(raw){
  return backlogDoc({slug:raw?.slug??null,queued_at:iso24(raw?.queuedAt),attempts:Number.isInteger(raw?.attempts)?raw.attempts:0,requeued_by:raw?.requeued?.by??null,requeued_at:raw?.requeued?.at?iso24(raw.requeued.at):null});
@@ -347,12 +388,13 @@ async function writeDiary(db,previous,value,guards){
  for(const [lid,raw] of Object.entries(films)){
   const mapped=diaryRowFrom(lid,raw,now);
   const prior=beforeFilms.get(lid);
+  const extraValues=current.wide?diaryWideValues(mapped):[];
   if(!prior){
-   statements.push(['INSERT INTO personal_diary_identity ('+ENTRY_COLS+') VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,1,?)',
-    [mapped.lid,mapped.slug,mapped.tmdb,mapped.reason,mapped.class,mapped.attempts,mapped.streak,mapped.queued,mapped.next,mapped.last,mapped.route,mapped.requeuedBy,mapped.requeuedAt,mapped.requeuedWhy,mapped.checkId,mapped.reservationCheckId,mapped.reservationUntil,now]]);
-  }else if(JSON.stringify(diaryEntryDoc(prior))!==JSON.stringify(raw)){
-   statements.push(['UPDATE personal_diary_identity SET slug=?,tmdb=?,reason=?,class=?,attempts=?,streak=?,queued_at=?,next_attempt_at=?,last_attempt_at=?,route=?,requeued_by=?,requeued_at=?,requeued_why=?,check_id=?,reservation_check_id=?,reservation_until=?,rev=rev+1,updated_at=? WHERE lid=? AND rev=?',
-    [mapped.slug,mapped.tmdb,mapped.reason,mapped.class,mapped.attempts,mapped.streak,mapped.queued,mapped.next,mapped.last,mapped.route,mapped.requeuedBy,mapped.requeuedAt,mapped.requeuedWhy,mapped.checkId,mapped.reservationCheckId,mapped.reservationUntil,now,lid,Number(prior.rev)]]);
+   statements.push(['INSERT INTO personal_diary_identity ('+ENTRY_COLS+(current.wide?','+DIARY_WIDE:'')+') VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,1,?'+',?'.repeat(extraValues.length)+')',
+    [mapped.lid,mapped.slug,mapped.tmdb,mapped.reason,mapped.class,mapped.attempts,mapped.streak,mapped.queued,mapped.next,mapped.last,mapped.route,mapped.requeuedBy,mapped.requeuedAt,mapped.requeuedWhy,mapped.checkId,mapped.reservationCheckId,mapped.reservationUntil,now,...extraValues]]);
+  }else if(JSON.stringify(diaryEntryDoc(prior,current.wide))!==JSON.stringify(raw)){
+   statements.push(['UPDATE personal_diary_identity SET slug=?,tmdb=?,reason=?,class=?,attempts=?,streak=?,queued_at=?,next_attempt_at=?,last_attempt_at=?,route=?,requeued_by=?,requeued_at=?,requeued_why=?,check_id=?,reservation_check_id=?,reservation_until=?,'+(current.wide?DIARY_WIDE.split(',').map(name=>name+'=?,').join(''):'')+'rev=rev+1,updated_at=? WHERE lid=? AND rev=?',
+    [mapped.slug,mapped.tmdb,mapped.reason,mapped.class,mapped.attempts,mapped.streak,mapped.queued,mapped.next,mapped.last,mapped.route,mapped.requeuedBy,mapped.requeuedAt,mapped.requeuedWhy,mapped.checkId,mapped.reservationCheckId,mapped.reservationUntil,...extraValues,now,lid,Number(prior.rev)]]);
    statements.push(['UPDATE ratings_domain_cas SET ok=changes() WHERE id=1',[]]);
   }
  }
@@ -387,14 +429,21 @@ async function readManifest(db){
  return {value,etag:await digest(JSON.stringify(value)),rev:Number(row.rev),manifestId:row.manifest_id};
 }
 
-function candidateDoc(row){
- // The writers hold `code` on the candidate and compare `reason`, `rating` and `intendedTmdb` with null, so a row returns them even when empty.
- const item={code:row.code,state:row.state,observedAt:row.observed_at,sourceAttempts:Number(row.source_attempts)||0,registeredAt:row.registered_at,
-  reason:row.reason??null,rating:row.rating==null?null:Number(row.rating),intendedTmdb:row.intended_tmdb??null};
+function candidateDoc(row,wide){
+ // Without the columns this is the earlier form and no `code`: the archive step selects by `code`, so it starts nothing whose state it could not keep.
+ // With them the row returns `code`, and `reason`, `rating` and `intendedTmdb` even when empty, as the writers hold and compare them.
+ const item=wide?{code:row.code,state:row.state,observedAt:row.observed_at,sourceAttempts:Number(row.source_attempts)||0,registeredAt:row.registered_at,
+   reason:row.reason??null,rating:row.rating==null?null:Number(row.rating),intendedTmdb:row.intended_tmdb??null}
+  :{state:row.state,observedAt:row.observed_at,sourceAttempts:Number(row.source_attempts)||0,registeredAt:row.registered_at};
+ if(!wide){
+  if(row.reason)item.reason=row.reason;
+  if(row.rating!=null)item.rating=Number(row.rating);
+ }
  if(row.name)item.name=row.name;
  if(row.year!=null)item.year=Number(row.year);
  if(row.historical_tmdb)item.historicalTmdb=row.historical_tmdb;
  if(row.tmdb)item.tmdb=row.tmdb;
+ if(!wide&&row.intended_tmdb)item.intendedTmdb=row.intended_tmdb;
  if(row.film_id)item.filmId=row.film_id;
  if(row.film_path)item.filmPath=row.film_path;
  if(row.kind)item.kind=row.kind;
@@ -402,16 +451,33 @@ function candidateDoc(row){
  if(row.chunk!=null)item.chunk=Number(row.chunk);
  if(row.source_reason)item.sourceReason=row.source_reason;
  if(row.enrichment_json)item.enrichment=parseJson(row.enrichment_json);
+ if(!wide)return item;
+ if(row.unified_proof_json)item.unifiedProof=parseJson(row.unified_proof_json);
+ if(row.scheme)item.scheme=row.scheme;
+ if(row.source_retry_at)item.sourceRetryAt=row.source_retry_at;
+ if(row.evidence_due!=null)item.evidenceDue=Number(row.evidence_due)===1;
+ if(row.pending_evidence_json)item.pendingEvidence=parseJson(row.pending_evidence_json);
+ if(row.retry_of){item.retryOf=row.retry_of;item.previousReason=row.retry_of;}
+ if(row.retried_at)item.retriedAt=row.retried_at;
+ if(row.reasons_json){item.reasons=parseJson(row.reasons_json);item.reasonKind=reasonKind(item.reasons);}
  return item;
+}
+function candidateWideValues(raw){
+ return [jsonCap(raw.unifiedProof,PROOF_MAX),raw.scheme??null,raw.sourceRetryAt==null?null:iso24(raw.sourceRetryAt),
+  typeof raw.evidenceDue==='boolean'?Number(raw.evidenceDue):null,jsonCap(raw.pendingEvidence,EVIDENCE_MAX),
+  raw.retryOf??null,raw.retriedAt==null?null:iso24(raw.retriedAt),jsonCap(raw.reasons,REASONS_MAX)];
 }
 async function readRated(db,sha){
  const archive=await one(db,'SELECT archive_sha256,generated_at,revision,checkpoint_cursor,checkpoint_stopped_json FROM personal_rated_archive WHERE archive_sha256=?',[sha]);
  if(!archive)return {value:null,etag:null};
- const rows=await many(db,'SELECT code,state,reason,rating,observed_at,name,year,historical_tmdb,tmdb,intended_tmdb,film_id,film_path,kind,proof_digest,chunk,registered_at,source_attempts,source_reason,enrichment_json,rev FROM personal_rated_candidate WHERE archive_sha256=? ORDER BY code',[sha]);
+ const wide=await candidateColumns(db);
+ const rows=await many(db,'SELECT code,state,reason,rating,observed_at,name,year,historical_tmdb,tmdb,intended_tmdb,film_id,film_path,kind,proof_digest,chunk,registered_at,source_attempts,source_reason,enrichment_json,rev'+(wide?','+CANDIDATE_WIDE:'')+' FROM personal_rated_candidate WHERE archive_sha256=? ORDER BY code',[sha]);
  const candidates={};
- for(const row of rows)candidates[row.code]=candidateDoc(row);
+ for(const row of rows)candidates[row.code]=candidateDoc(row,wide);
  const value={schemaVersion:1,archiveSha256:sha,generatedAt:archive.generated_at,revision:Number(archive.revision),candidates,checkpoint:{cursor:archive.checkpoint_cursor,stopped:parseJson(archive.checkpoint_stopped_json)}};
- return {value,etag:await digest(JSON.stringify(value)+':'+archive.revision),revision:Number(archive.revision),rows};
+ // The row revisions of this same read: the fence of a fact batch over one candidate row.
+ const revs=wide?Object.fromEntries(rows.map(row=>[row.code,Number(row.rev)])):null;
+ return {value,etag:await digest(JSON.stringify(value)+':'+archive.revision),revision:Number(archive.revision),rows,wide,revs};
 }
 async function writeRated(db,sha,previous,value,guards){
  const current=await readRated(db,sha);
@@ -436,10 +502,12 @@ async function writeRated(db,sha,previous,value,guards){
   const observed=iso24(raw.observedAt)||now,registered=iso24(raw.registeredAt)||observed;
   const enrichment=raw.enrichment==null?null:jsonCap(raw.enrichment);
   const fields=[state,raw.reason??null,raw.rating??null,observed,raw.name??null,raw.year??null,raw.historicalTmdb??null,raw.tmdb??null,raw.intendedTmdb??null,raw.filmId??null,raw.filmPath??null,raw.kind??null,raw.proofDigest??null,raw.chunk??null,registered,Number.isInteger(raw.sourceAttempts)?raw.sourceAttempts:0,raw.sourceReason??null,enrichment];
+  const extraValues=current.wide?candidateWideValues(raw):[];
+  const wideNames=current.wide?CANDIDATE_WIDE.split(','):[];
   if(!prior){
-   statements.push(['INSERT INTO personal_rated_candidate (archive_sha256,code,state,reason,rating,observed_at,name,year,historical_tmdb,tmdb,intended_tmdb,film_id,film_path,kind,proof_digest,chunk,registered_at,source_attempts,source_reason,enrichment_json,rev,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,1,?)',[sha,code,...fields,now]]);
-  }else if(JSON.stringify(candidateDoc(prior))!==JSON.stringify(raw)){
-   statements.push(['UPDATE personal_rated_candidate SET state=?,reason=?,rating=?,observed_at=?,name=?,year=?,historical_tmdb=?,tmdb=?,intended_tmdb=?,film_id=?,film_path=?,kind=?,proof_digest=?,chunk=?,registered_at=?,source_attempts=?,source_reason=?,enrichment_json=?,rev=rev+1,updated_at=? WHERE archive_sha256=? AND code=? AND rev=?',[...fields,now,sha,code,Number(prior.rev)]]);
+   statements.push(['INSERT INTO personal_rated_candidate (archive_sha256,code,state,reason,rating,observed_at,name,year,historical_tmdb,tmdb,intended_tmdb,film_id,film_path,kind,proof_digest,chunk,registered_at,source_attempts,source_reason,enrichment_json,rev,updated_at'+wideNames.map(name=>','+name).join('')+') VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,1,?'+',?'.repeat(extraValues.length)+')',[sha,code,...fields,now,...extraValues]]);
+  }else if(JSON.stringify(candidateDoc(prior,current.wide))!==JSON.stringify(raw)){
+   statements.push(['UPDATE personal_rated_candidate SET state=?,reason=?,rating=?,observed_at=?,name=?,year=?,historical_tmdb=?,tmdb=?,intended_tmdb=?,film_id=?,film_path=?,kind=?,proof_digest=?,chunk=?,registered_at=?,source_attempts=?,source_reason=?,enrichment_json=?,'+wideNames.map(name=>name+'=?,').join('')+'rev=rev+1,updated_at=? WHERE archive_sha256=? AND code=? AND rev=?',[...fields,...extraValues,now,sha,code,Number(prior.rev)]]);
    statements.push(['UPDATE ratings_domain_cas SET ok=changes() WHERE id=1',[]]);
   }
  }
@@ -525,13 +593,13 @@ export async function readOwned(env,key,{admission=false}={}){
  if(marker.authority!=='d1')throw failed('ratings_domain_unavailable');
  const db=database(env);
  const stored=await readKey(db,key,admission);
- return {handled:true,owned:true,value:stored.value,etag:stored.etag};
+ return {handled:true,owned:true,value:stored.value,etag:stored.etag,...(stored.revs?{revs:stored.revs}:{})};
 }
 
 export async function observeOwned(env,key,{admission=false}={}){
  const owned=await readOwned(env,key,{admission});
  if(!owned.handled)return {handled:false};
- return {handled:true,owned:true,value:owned.value,fence:{key,parts:owned.etag?1:0,etag:owned.etag}};
+ return {handled:true,owned:true,value:owned.value,fence:{key,parts:owned.etag?1:0,etag:owned.etag,...(owned.revs?{revs:owned.revs,rowCondition:CANDIDATE_ROW_CONDITION}:{})}};
 }
 
 function writable(key,admission){

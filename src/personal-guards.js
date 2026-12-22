@@ -185,7 +185,10 @@ const CANDIDATE_DOCUMENT_SQL=new Map([
  [assertSql('(SELECT COUNT(*) FROM ratings_document WHERE key=?)=? AND (SELECT COUNT(DISTINCT etag) FROM ratings_document WHERE key=?)=1 AND (SELECT MIN(etag) FROM ratings_document WHERE key=?)=?'),5],
 ]);
 const CANDIDATE_DOCUMENT_KEY=/^letterboxd\/imports\/[0-9a-f]{64}\/rated-candidates\.json$/;
+// The Stage C rows form of the candidate fence (AIR-1007): the candidate row at the revision the attempt read, with Stage C open at its flip generation.
+const CANDIDATE_ROW_SQL=assertSql("EXISTS (SELECT 1 FROM personal_rated_candidate WHERE archive_sha256=? AND code=? AND rev=?) AND EXISTS (SELECT 1 FROM personal_stage WHERE stage='C' AND state='open' AND generation=flip_generation)");
 function lidOnlyGuardAccepted(sql,params){
+ if(sql===CANDIDATE_ROW_SQL)return params.length===3;
  if(LID_SETTLEMENT_SQL.has(sql))return params.length===LID_SETTLEMENT_SQL.get(sql);
  if(!CANDIDATE_DOCUMENT_SQL.has(sql)||params.length!==CANDIDATE_DOCUMENT_SQL.get(sql))return false;
  return CANDIDATE_DOCUMENT_KEY.test(params[0])&&(params.length===1||(params[2]===params[0]&&params[3]===params[0]));
