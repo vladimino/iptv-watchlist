@@ -188,6 +188,7 @@ for(const bad of ['https://iptv.example/film/heat-1995','https://iptv.example/fi
  assert.equal(new URL(window.location.href).search,'',bad+' goes to the canonical home with no query');
 }
 
+run("report={...(report||{}),people:{directors:[{id:'d1',name:'Манн'}],actors:[{id:'a1',name:'Де Ниро'}]}}");
 const cardHtml=run('card(film)');
 const openAt=cardHtml.indexOf('class="film-open"');
 const openEnd=cardHtml.indexOf('</a>',openAt);

@@ -4,6 +4,7 @@ import {database,many,one,readAuthority} from './film-person-authority.js';
 import {readDocument,readMembers,readAuthority as readPublished} from './published-epg.js';
 import {buildEpgPlan,runEpgProducerPass,retryEpgProducerResults,readCanonicalFreshness,classifyProducerError,createCauseRecorder,diagnoseFailure,interpretApply,applyEpgUnits,planEpgUnitsWithRefusals,epgEvent} from './canonical-producer-driver.js';
 import {reconcileEpgRun,applyEpgPersonUnits,planEpgPersonUnitsWithRefusals} from './canonical-epg-person-producer.js';
+import {sourceNameAliases} from './canonical-person-mutation-producer.js';
 import {
  CHAIN_BOUNDARY_MARGIN_MS,CHAIN_CREATE_ATTEMPTS,CHAIN_FLOOR_D1_CALLS,CHAIN_FLOOR_D1_STATEMENTS,CHAIN_LEASE_MS,
  CHAIN_MAX_SLICES,CHAIN_QUIET_MS,CHAIN_REBASE_CAP,CHAIN_SLICE_DEADLINE_MS,CHAIN_SLICE_SIZE,successorDecision,operationCost,admitOperation,leaseRemainingMs,
@@ -279,12 +280,14 @@ function planFromSealed({programme,watchlist,watchMembers,previousIds=[],resolve
  const listedSet=new Set(listed);
  // Under the Letterboxd Sync membership projection (ADR 0203) the Producer releases nothing: removal is the Sync's `membership` effect, never a diff of the EPG copy.
  const departed=membershipOwned?[]:[...new Set(previousIds.map(id=>canonicalFilmId(id)).filter(id=>id&&!listedSet.has(id)))].sort();
- const personRows=[],persons=[],credits=[],personSeen=new Set();
+ const personRows=[],persons=[],credits=[],personSeen=new Set(),names=new Map();
  for(const item of films){
   const people=peopleOf(byFilm.get(item.id)||{});
   if(!people.length)continue;
   const unitCredits=[];
   for(const person of people){
+   // AIR-1013: the source's own name of the Person (`original` before the localized `name`, which may be a dictionary or AI translation), from the first Film that gives one.
+   if(!names.get(person.id))names.set(person.id,person.original?.trim()||person.name?.trim()||null);
    if(!personSeen.has(person.id)){
     personSeen.add(person.id);
     const bare=person.id.slice('person:'.length);
@@ -294,6 +297,7 @@ function planFromSealed({programme,watchlist,watchMembers,previousIds=[],resolve
   }
   if(unitCredits.length)credits.push({filmId:item.id,credits:unitCredits,...(item.facts.guards?{guards:item.facts.guards}:{})});
  }
+ for(const row of personRows){const aliases=sourceNameAliases({name:names.get(row.id)});if(aliases.length)row.aliases=aliases;}
  return {films,departed,persons,credits,personRows};
 }
 

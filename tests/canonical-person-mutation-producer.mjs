@@ -460,6 +460,34 @@ for(const stage of ['legacy','r2','prepared']){
  assert.deepEqual([classes.identity_collision,classes.person_role_collision,classes.film_person_precondition],[R.CLASS.UNIT,R.CLASS.UNIT,R.CLASS.UNIT]);
 }
 
+// 15. AIR-1013: the source names. `name` falls back to `original_name`; a `fill` alias is added only when the Person holds none of its kind (no second spelling on a later answer), a plain alias keeps its (kind, value) rule.
+{
+ const {sourceNameAliases}=M;
+ assert.deepEqual(sourceNameAliases({name:' Кифер Сазерленд ',originalName:'Kiefer Sutherland'}),[{kind:'name',value:'Кифер Сазерленд',fill:true},{kind:'original_name',value:'Kiefer Sutherland',fill:true}]);
+ assert.deepEqual(sourceNameAliases({name:' ',originalName:'Only Original'}),[{kind:'name',value:'Only Original',fill:true},{kind:'original_name',value:'Only Original',fill:true}],'a Person is never nameless when the source gave a name');
+ assert.deepEqual(sourceNameAliases({name:null,originalName:null}),[]);
+ assert.deepEqual(sourceNameAliases({}),[]);
+ assert.deepEqual(sourceNameAliases({name:'x'.repeat(301),originalName:'y'.repeat(300)}),[{kind:'original_name',value:'y'.repeat(300),fill:true}],'a value beyond the column limit is dropped, never truncated');
+ const named=(name,original)=>unit({},{externalIds:[],aliases:sourceNameAliases({name,originalName:original})});
+ assert.notEqual(await personMutationDigest(named('A','B')),await personMutationDigest(unit({},{externalIds:[],aliases:[{value:'A'},{kind:'original_name',value:'B'}]})),'fill is content');
+ const file=database(),env=envOf(file);
+ seedPersons(file,[1]);
+ const records=()=>rows(file,"SELECT kind,value FROM person_record_alias WHERE record_id='"+PID(1)+"' ORDER BY kind,value");
+ assert.equal((await planPersonMutation(env,named('Имя','Name'))).action,'update');
+ await mutatePerson(env,{id:PID(1),expectedRevision:revision(file,'person',PID(1)),at:T,person:{roleId:'director/1',contractVersion:1,aliases:sourceNameAliases({name:'Имя',originalName:'Name'})}});
+ assert.deepEqual(aliasesOf(file),[{kind:'name',value:'Имя'},{kind:'original_name',value:'Name'}]);
+ assert.deepEqual(records(),[{kind:'name',value:'Имя'},{kind:'original_name',value:'Name'}],'the record of the same id holds them');
+ assert.equal((await planPersonMutation(env,named('Имя','Name'))).noop,true,'a replay adds nothing');
+ assert.equal((await planPersonMutation(env,named('Другое имя','Other'))).noop,true,'a later spelling is not a second alias of a kind');
+ assert.equal((await planPersonMutation(env,unit({},{externalIds:[],aliases:[{value:'Другое имя'}]}))).aliases.length,1,'a plain alias keeps the (kind, value) rule');
+ // the legacy table alone (a record written before the shadow): a different name is left alone, the same name is mirrored into the record
+ const legacy=database(),legacyEnv=envOf(legacy);
+ seedPersons(legacy,[1]);
+ assert.equal(sqlite(legacy,"INSERT INTO person_alias (person_id,kind,value) VALUES ('"+PID(1)+"','name','Имя')").status,0);
+ assert.equal((await planPersonMutation(legacyEnv,named('Другое','Other'))).aliases.map(item=>item.kind).join(),'original_name');
+ assert.equal((await planPersonMutation(legacyEnv,named('Имя','Name'))).aliases.map(item=>item.kind).join(),'name,original_name');
+}
+
 // 14. Static: dormant. Only the EPG Person layer imports the module, nothing in src, build.mjs or the Worker names it, no network, timer, cron or R2 API, no write SQL of its own (the writer is mutatePerson with the receipt tail), the writer
 // option is validated, and readiness stays truthful: no operation is registered by this change, so epg_commit stays unwired.
 {
@@ -468,7 +496,8 @@ for(const stage of ['legacy','r2','prepared']){
  const walk=dir=>{for(const entry of fs.readdirSync(dir,{withFileTypes:true})){const full=path.join(dir,entry.name);if(entry.isDirectory())walk(full);else if(/\.(js|mjs)$/.test(entry.name)&&full!==self&&/canonical-person-mutation-producer/.test(fs.readFileSync(full,'utf8')))importers.push(full);}};
  walk('src');
  // AIR-374 S4-4: the dormant driver also imports it (for the digest of a person_mutation unit); it is itself unimported and unbundled.
- assert.deepEqual(importers.sort(),['src/canonical-epg-person-producer.js','src/canonical-producer-driver.js','src/canonical-producers.js','src/catalog-enrichment-units.js']);
+ // AIR-1013: the two writers that build source-name aliases (the C1 credits block and the EPG plan) import the helper.
+ assert.deepEqual(importers.sort(),['src/canonical-epg-person-producer.js','src/canonical-producer-driver.js','src/canonical-producer-workflow.js','src/canonical-producers.js','src/catalog-enrichment-producer.js','src/catalog-enrichment-units.js']);
  for(const file of ['package.json','wrangler.toml','wrangler.jsonc'])if(fs.existsSync(file))assert.ok(!/canonical-person-mutation-producer/.test(fs.readFileSync(file,'utf8')),file+' does not name it');
  assert.ok(/canonical-person-mutation-producer/.test(fs.readFileSync('build.mjs','utf8')),'AIR-497 bundles the person mutation producer');
  assert.ok(!fs.readFileSync('src/worker.js','utf8').includes('canonical-person-mutation-producer'));

@@ -264,6 +264,7 @@ writeAtomic('dist/server/index.js',[
   'const {CLASS,afterRetry,keyOfRow,buildPlanEntries,canonicalFreshness,classOfCode,classifyProducerError,dictionaryUnitDigest,failureWrite,ownerReviewGuard,planFingerprint,prereqStamp,resumeIndex,retryDecision,strikeStep}=CanonicalProducerRun;\n'+
   'const {DUE_LIMIT_MAX,SLICE_STATEMENT_CAP,commitPassComplete,commitResume,commitSlice,commitStop,commitStrike,dueResults,earlierLiveResults,epgRunForGeneration,liveCoverageObligations,liveMembershipCount,liveResult,liveRunResults,mintDictionaryRun,openEpgRun,settleResult,updateResult}=CanonicalProducerStore;'),
  scopedImports('src/canonical-producer-workflow.js','CanonicalProducerWorkflow','const {childKindBlocksIdentitySettle,emitEpgFilmCredits,planPersonUnitsForIdentity}=CanonicalProducerRequiredChildren;\n'+
+  'const {sourceNameAliases}=CanonicalPersonMutation;\n'+
   'const {database,failed,many,one,readAuthority}=FilmPersonAuthority;\n'+
   'const {readDocument,readMembers,readAuthority:readPublished}=PublishedEpg;\n'+
   'const {buildEpgPlan,runEpgProducerPass,retryEpgProducerResults,readCanonicalFreshness,classifyProducerError,createCauseRecorder,diagnoseFailure,interpretApply}=CanonicalProducerDriver;\n'+
@@ -472,6 +473,16 @@ writeAtomic('dist/server/index.js',[
   'const {stageBMarker,readOwned:readStageBOwned}=PersonalStageB;\n'),
  scopedImports('src/prediction-aux-d1.js','PredictionAux','const {writerGuardStatement,commitHeadStatement,eventStatements}=PredictionMigrationControl;'),
  scopedPredictionReaders(),
+ scopedImports('src/film-page-sections.js','FilmPageSections','const {database,readBatch}=FilmPersonAuthority;\n'+
+  'const {identityFenceStatement}=FilmAggregateResolver;\n'+
+  'const {aliases}=FilmAggregate;\n'+
+  'const {filmMembershipStatement,filmMembershipSection}=WatchlistD1;\n'+
+  'const {filmShowsStatement,filmShowsOfRow}=PublishedEpg;\n'+
+  'const {personalFilmStatement,personalFilmSection}=PersonalAggregate;\n'+
+  'const {filmPredictionHeadStatement,filmPredictionRowsStatement,filmPredictionHead,filmPredictionItems}=PredictionD1;\n'+
+  'const {filmOverlayStatement,filmOverlayOf}=PredictionRecoveryIntent;\n'+
+  'const {filmViewStatements,viewFactsOfRows}=FilmPredictionRepository;\n'+
+  'const {viewEntryOf}=PredictionViewReader;'),
  scopedImports('src/prediction-event-visibility-d1.js','PredictionEventVisibilityD1','const {planEventInsert,readEvent,admissionDigest,eventOccurredAt,validateEvent,parentStatementBytes,D1_STATEMENT_BYTES,INLINE_MAX_DETAILS_BYTES,STATEMENT_BYTES}=EventRecordStore;\n'+
   'const {FENCE_VIOLATION}=EventAuthority;\n'+
   'const {admissionVerdict,assertStatements,runBatch,planSettleOutbox,readOutboxRow,runNotSupersededGuard,sha256}=PredictionAux;'),
@@ -503,6 +514,7 @@ writeAtomic('dist/server/index.js',[
   'const {Plan}=CatalogEnrichmentPlan;\n'+
   'const {readControl,emitUpgradeStatement}=CatalogEnrichmentStore;\n'+
   'const {runUnit:runUnitRaw,unitKeys}=CatalogEnrichmentUnits;\n'+
+  'const {aliasGaps,sourceNameAliases}=CanonicalPersonMutation;\n'+
   'const {fetchLetterboxd,fetchTmdb,fetchWikidata}=CatalogEnrichmentSources;\n'+
   'const {readProvenance,confidenceOf,storedValue,valueDigest,addCounts:addProvenance,emptyCounts:emptyProvenanceCounts}=FilmMetadataProvenance;\n'+
   'const {readTitleSource,classifyStoredOriginalTitleG2}=TitleSourceCarrier;\n'),
