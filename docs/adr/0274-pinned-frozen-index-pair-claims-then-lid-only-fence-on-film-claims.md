@@ -34,7 +34,7 @@ An earlier answer selected claiming them through the existing writer; that write
 
 ## Consequences
 
-The evidence of these nine claims is weaker than an identity proof: it is the pairing the system itself stored when it imported the export. The claim provenance names the rule, so they can be found again. The frozen document loses its last role in admission. The six rated-admission ids stay without a `letterboxd` claim; decision 5b keeps refusing a lid-only Film for them.
+The evidence of these nine claims is weaker than an identity proof: it is the pairing the system itself stored when it imported the export. The claim provenance names the rule, so they can be found again. A pair inferred before the inference marks were recorded would carry none and is accepted by this rule; that residual risk is taken for these nine. The frozen document loses its last role in admission. The six rated-admission ids stay without a `letterboxd` claim; decision 5b keeps refusing a lid-only Film for them.
 
 ## Recovery and migration boundary
 

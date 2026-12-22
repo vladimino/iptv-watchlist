@@ -5,7 +5,7 @@
 // record links both ids; the movie has exactly one trusted Film and that Film holds no other Letterboxd id (the Film side of ADR 0184); the identity ledger does not veto the pair; no admission row of another
 // Film or another code contradicts it. It is not a general rule: the cohort is pinned by digest, and no runtime path calls it.
 //
-// dry_run is the default and writes nothing. `--apply --confirm-go --request-id <id>` writes through the existing claim writer (receipt, fenced batch with the same conditions, readback), one pair after
+// dry_run is the default and writes nothing. `--apply --confirm-go --request-id <id>` writes through the existing claim writer (receipt, fenced batch that re-asserts the documents, the Film and the stage, readback), one pair after
 // another, and stops at the first pair that is not proved afterwards: no retry. Outputs carry counts and reasons, never an id.
 import fs from 'node:fs';
 import path from 'node:path';
