@@ -1,7 +1,6 @@
-// AIR-842 (ADR 0246 node I6a, decisions 5 and 6.3/14). The DORMANT FilmAggregate `personal` exit: the section of the unified Film read
+// AIR-842 (ADR 0246 node I6a, decisions 5 and 6.3/14). The FilmAggregate `personal` section once the Stage A flip is recorded: the section of the unified Film read
 // (ADR 0216) built from the indexed relational Personal rows (`personal_fact` by `film_id`) instead of the `ratings_view` overlay and the
-// candidate-discovery walk. Nothing in the Worker imports this module and the live aggregate module is UNCHANGED — its live `personal` section
-// keeps reading `ratings_view` exactly as today — so serving this section is a later marker routing (I2's consumer routing / the Stage A flip),
+// candidate-discovery walk. `PersonalStageA.aggregatePersonal` (src/personal-stage-a-route.js) routes to it by the stage marker; there is
 // never a dual-read and never a fallback: a caller routes by the one authority the stage marker names, and this reader refuses (typed
 // `unavailable`) whenever Stage A is not open at its flip generation. The compat generation is not read here at all: that is the exit of
 // decision 6.3 ("the aggregate reads Personal rows in one D1 batch"). The token below is over the Personal rows and the stage marker themselves.

@@ -121,6 +121,21 @@ out=await invoke('tmdb_1');
 assert.equal(out.identity.status,'partial');assert.equal(out.identity.reason,'ratings_held');assert.equal(out.fingerprint.presence,'unknown');
 sql(file,"UPDATE ratings_domain_authority SET cutover='open' WHERE id=1");
 
+// 4b. AIR-996: with the Stage A flip recorded the frozen link document is not consulted, whatever it says or lacks; a held or unreadable stage does not bring it back.
+document('letterboxd/facts/links.json',{'tmdb:1':'tmdb-1','letterboxd:ghost':'tmdb-1'});
+for(const authority of ['d1','unavailable']){
+ ctx.PersonalStageA={stageAMarker:async()=>({authority})};
+ const before=hooks.query,frozen=[];hooks.query=text=>{if(/ratings_view|ratings_document/.test(text))frozen.push(text);return before(text);};
+ out=await invoke('tmdb_1');
+ hooks.query=before;
+ assert.deepEqual([out.identity.status,out.identity.attribution,out.identity.coverage.status,out.fingerprint.presence],['present','canonical','complete','not_recorded'],authority);
+ assert.deepEqual(frozen,[],authority+': no frozen ratings read');
+}
+ctx.PersonalStageA={stageAMarker:async()=>({authority:'legacy'})};
+assert.equal((await invoke('tmdb_1')).identity.status,'partial','before the flip the link document still decides');
+delete ctx.PersonalStageA;
+document('letterboxd/facts/links.json',{'tmdb:1':'tmdb-1','letterboxd:lid1':'tmdb-1'});
+
 // 5. The alias cap (15 historical bridge keys, 8 read): partial, and a requested spelling beyond the cap is never canonical evidence.
 const many=Array.from({length:15},(_,i)=>'hb'+String(i).padStart(2,'0'));
 film('film:tmdb:2',[['tmdb','2'],...many.map(l=>['letterboxd',l])]);
