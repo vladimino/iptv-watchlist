@@ -76,7 +76,7 @@ const SKEW_TEXT = {
 };
 const ADMIN_DEBOUNCE_MS = 200;
 
-const adminLive = {pin: null, snapshot: null, queues: null, unavailableQueues: [], seq: 0, controller: null, timer: null, pending: null, stale: false, next: {film: null, person: null}, nextKey: null, shownFilms: [], state: null};
+const adminLive = {pin: null, snapshot: null, queues: null, unavailableQueues: [], seq: 0, controller: null, timer: null, pending: null, stale: false, next: {film: null, person: null}, nextKey: null, nextPersonKey: null, shownFilms: [], person: null, personFilms: null, state: null};
 
 function adminEscape(value) {
   return String(value ?? '').replace(/[&<>"']/g, char => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[char]));
@@ -206,6 +206,7 @@ function adminCanonicalHit(item, state) {
 
 function adminHit(item, kind, state) {
   if (kind === 'film' && item && item.canonical) return adminCanonicalHit(item, state);
+  if (kind === 'person' && item && item.canonicalPerson) return adminPersonHit(item, state);
   const title = item.preferred || item.originalTitle || item.original || item.epgTitle || item.id;
   const next = adminUrl({...state, kind, id: item.id});
   const badges = [
@@ -413,6 +414,11 @@ function adminDetail(view) {
     return;
   }
   detail.hidden = false;
+  if (view.personDetail) {
+    host.innerHTML = adminPersonDetailPanel(adminLive.personFilms, adminLive.state || adminState());
+    adminPlaceCatalog();
+    return;
+  }
   if (!view.entity && view.canonicalDetail) {
     host.innerHTML = adminCanonicalPanel(view.canonicalDetail);
     adminPlaceCatalog();
@@ -1438,7 +1444,8 @@ function adminShow(view, state) {
     return;
   }
   const filmHtml = adminGroup('film', view.filmResults, adminLive.next.film, state);
-  const personHtml = adminGroup('person', view.personResults, adminLive.next.person, state);
+  // AIR-982 S5: with no quality queue the Person group is the canonical Person search (typed states included); a queue keeps the snapshot group.
+  const personHtml = view.personCanonical ? adminPersonGroup(view.personCanonical, adminLive.next.person, state) : adminGroup('person', view.personResults, adminLive.next.person, state);
   const partialHtml = adminPartialNotice(view);
   empty.hidden = Boolean(filmHtml || personHtml);
   results.innerHTML = partialHtml + filmHtml + personHtml;
@@ -1561,6 +1568,9 @@ function adminRender() {
       adminLive.next = {film: view.filmNext, person: view.personNext};
       adminLive.nextKey = view.canonicalKey || null;
       adminLive.shownFilms = view.canonical ? view.filmResults.slice() : [];
+      adminLive.nextPersonKey = view.personCanonical ? adminPersonKey(state) : null;
+      adminLive.person = view.personCanonical || null;
+      adminLive.personFilms = view.personDetail ? {segment: state.id, detail: view.personDetail.detail, films: view.personDetail.films, shown: view.personDetail.shown, next: view.personDetail.next, busy: false} : null;
       adminLive.stale = false;
     }
     adminShow(view, state);
@@ -1646,11 +1656,16 @@ function onAdminMore(kind) {
     adminDropContinuation();
     return Promise.resolve(null);
   }
+  if (kind === 'person' && adminCanonicalOn(state) && adminLive.nextPersonKey !== adminPersonKey(state)) {
+    adminDropContinuation();
+    return Promise.resolve(null);
+  }
   const button = document.querySelector(`[data-admin-more="${kind}"]`);
   if (button) button.disabled = true;
   const seq = adminLive.seq;
   const pending = loadAdminMore(state, kind, cursor, {pin: adminLive.pin}).then(page => {
     if (seq !== adminLive.seq) return page;
+    if (page.person) return adminPersonMoreLanded(state, page, button);
     if (page.mode === 'stale') {
       adminLive.stale = true;
       document.querySelector('#admin-stale').hidden = false;
@@ -1688,10 +1703,86 @@ function onAdminMore(kind) {
   return pending;
 }
 
+// A continuation page of the canonical Person group. The whole group is drawn again from its model, so its count, notice and button can never disagree with its rows. A stale cursor ends this walk visibly
+// (the shown rows stay, the button goes); another typed failure is shown and the page may be asked again.
+function adminPersonMoreLanded(state, page, button) {
+  const group = adminLive.person;
+  if (page.mode === 'aborted' || !group) return page;
+  let focusId = null;
+  if (page.mode === 'person_stale') {
+    group.notice = 'stale_cursor';
+    adminLive.next.person = null;
+  } else if (page.mode === 'error') {
+    group.notice = page.error;
+    if (button) button.disabled = false;
+  } else {
+    const fresh = adminPersonAppend(group.rows, page.items);
+    group.rows = group.rows.concat(fresh);
+    group.notice = null;
+    adminLive.next.person = page.nextCursor;
+    focusId = (fresh.find(row => row.id) || {}).id || null;
+  }
+  const section = document.querySelector('[data-admin-group="person"]');
+  if (section) section.outerHTML = adminPersonGroup(group, adminLive.next.person, state);
+  const link = focusId ? document.querySelector('[data-admin-group="person"] [data-admin-id="' + String(focusId).replace(/["\\]/g, '\\$&') + '"]') : null;
+  if (link && link.focus) link.focus();
+  return page;
+}
+
+// The next page of the back-filmography on the open Person card. The cursor is bound to the Person the walk started with; a moved membership (merge or split) is a typed stop, never an empty complete list.
+function onAdminPersonFilmsMore() {
+  const held = adminLive.personFilms;
+  if (!held || !held.next || held.busy) return Promise.resolve(null);
+  const seq = adminLive.seq;
+  const button = document.querySelector('[data-admin-person-films-more]');
+  held.busy = true;
+  if (button) button.disabled = true;
+  const pending = loadAdminPersonFilmography(held.segment, {cursor: held.next}).then(page => {
+    if (seq !== adminLive.seq || adminLive.personFilms !== held) return page;
+    held.busy = false;
+    if (page.state === 'aborted') return page;
+    let focusId = null;
+    if (page.state !== 'ready') {
+      held.stopped = page;
+      held.next = null;
+    } else {
+      const fresh = adminPersonFilmAppend(held.shown, page.films);
+      held.shown = held.shown.concat(fresh);
+      held.next = page.next;
+      focusId = (fresh.find(film => film.readable) || {}).filmId || null;
+    }
+    const state = adminLive.state || adminState();
+    const section = document.querySelector('[data-admin-person-films]');
+    if (section) section.outerHTML = adminPersonFilmography(held, state);
+    const link = focusId ? document.querySelector('[data-admin-person-films] [data-admin-id="' + String(focusId).replace(/["\\]/g, '\\$&') + '"]') : null;
+    if (link && link.focus) link.focus();
+    return page;
+  });
+  adminLive.pending = pending;
+  return pending;
+}
+
+function onAdminDetailClick(event) {
+  const target = event.target && event.target.closest ? event.target : null;
+  if (!target) return null;
+  if (target.closest('[data-admin-person-films-more]')) {
+    event.preventDefault();
+    return onAdminPersonFilmsMore();
+  }
+  if (target.closest('[data-admin-person-films-restart]')) {
+    event.preventDefault();
+    return adminRender();
+  }
+  const link = target.closest('[data-admin-id]');
+  if (link && target.closest('[data-admin-person-detail]')) return onAdminResult(event);
+  return null;
+}
+
 // A cursor belongs to the query and order it was minted for. Dropping it with its button the moment either changes means no click can pair an old cursor with a new query.
 function adminDropContinuation() {
   adminLive.next = {film: null, person: null};
   adminLive.nextKey = null;
+  adminLive.nextPersonKey = null;
   for (const button of (document.querySelectorAll ? Array.from(document.querySelectorAll('[data-admin-more]') || []) : [])) button.remove();
 }
 
@@ -1751,6 +1842,11 @@ function onAdminHealthLink(event) {
 }
 
 function onAdminResult(event) {
+  const restart = event.target.closest ? event.target.closest('[data-admin-person-restart]') : null;
+  if (restart) {
+    event.preventDefault();
+    return adminRender();
+  }
   const more = event.target.closest ? event.target.closest('[data-admin-more]') : null;
   if (more) {
     event.preventDefault();
@@ -1816,6 +1912,7 @@ function startAdmin() {
   document.querySelector('#admin-search').addEventListener('input', onAdminSearch);
   document.querySelector('#admin-results').addEventListener('click', onAdminResult);
   document.querySelector('#admin-results').addEventListener('change', onAdminSort);
+  document.querySelector('#admin-detail').addEventListener('click', onAdminDetailClick);
   document.querySelector('#admin-detail').addEventListener('submit', onAdminNameSubmit);
   document.querySelector('#admin-detail').addEventListener('input', onAdminNameEdit);
   document.querySelector('#admin-detail').addEventListener('change', onAdminNameEdit);

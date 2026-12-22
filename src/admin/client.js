@@ -126,8 +126,10 @@ async function loadAdminCanonical(state,options={}){
  const calls=[];
  calls.push(['canonicalFilms',adminCall(ADMIN_CANONICAL_SEARCH,adminCanonicalParams(state),plain)]);
  if(!options.queues)calls.push(['overview',adminCall('/overview',{},common)]);
- if(state.q)calls.push(['people',adminCall('/people',{q:state.q,limit:ADMIN_PAGE_LIMIT},common)]);
- if(state.id&&state.kind==='person')calls.push(['personDetail',adminCall(adminDetailPath('person',state.id),{},common)]);
+ // AIR-982 S5: the Person group and the Person card are the canonical Person reads (person-search, person-id), never the programme snapshot. They carry no pin and their typed states stay on screen as such.
+ const settled=promise=>promise.then(value=>value.state==='aborted'?{error:'aborted'}:{ok:true,view:value});
+ calls.push(['canonicalPeople',settled(loadAdminPersonSearch(state,plain))]);
+ if(state.id&&state.kind==='person')calls.push(['canonicalPerson',settled(loadAdminPersonDetail(state.id,plain))]);
  else if(state.id)calls.push(['canonicalDetail',adminCall('/film-id/'+encodeURIComponent(state.id),{},common)]);
  const answers=await Promise.all(calls.map(([name,promise])=>promise.then(result=>[name,result])));
  if(answers.some(([,result])=>result.error==='aborted')){view.mode='aborted';return view;}
@@ -140,11 +142,10 @@ async function loadAdminCanonical(state,options={}){
  view.filmResults=page.items;view.filmNext=page.next;view.canonicalSearch=page;
  // snapshot-dependent answers: collect the pins, then decide together
  const snapshotAnswers=[];
- for(const name of ['overview','people','personDetail']){
+ for(const name of ['overview']){
   const result=by[name];
   if(!result)continue;
   if(result.ok&&typeof result.body?.pin==='string')snapshotAnswers.push([name,result.body.pin]);
-  else if(name==='personDetail'&&result.status===404&&typeof result.body?.pin==='string')snapshotAnswers.push([name,result.body.pin]);
  }
  const detailAnswer=by.canonicalDetail;
  const built=detailAnswer?adminCanonicalDetailView(detailAnswer):null;
@@ -153,14 +154,21 @@ async function loadAdminCanonical(state,options={}){
  const disagree=pins.size>1||(pin&&pins.size===1&&!pins.has(pin));
  const adopt=snapshotAnswers.length>0&&!disagree?[...pins][0]:null;
  for(const [name,result] of Object.entries(by)){
-  if(name==='canonicalFilms'||name==='canonicalDetail')continue;
-  if(!result.ok&&!(name==='personDetail'&&result.status===404)){view.partial[name]=result.status===409?'stale_pin':result.error;continue;}
+  if(name==='canonicalFilms'||name==='canonicalDetail'||name==='canonicalPeople'||name==='canonicalPerson')continue;
+  if(!result.ok){view.partial[name]=result.status===409?'stale_pin':result.error;continue;}
   if(disagree){view.partial[name]='stale_pin';continue;}
   const body=result.body||{};
   if(name==='overview'){view.queues=body.queues||[];view.unavailableQueues=body.unavailableQueues||[];}
-  if(name==='people'){view.personResults=body.items||[];view.personNext=body.nextCursor||null;}
-  if(name==='personDetail'){if(result.status===404)view.entityMissing=true;else view.entity=body.item||null;}
   if(body.snapshot)view.snapshot=body.snapshot;
+ }
+ const people=by.canonicalPeople.view;
+ view.personCanonical=people.state==='ready'?{state:'ready',rows:people.items,indexLag:people.indexLag,workBound:people.workBound,notice:null}:{...people,rows:[],notice:null};
+ view.personResults=view.personCanonical.rows;view.personNext=people.state==='ready'?people.next:null;
+ if(by.canonicalPerson){
+  const loaded=by.canonicalPerson.view;
+  const films=loaded.films&&loaded.films.state==='ready'?loaded.films:null;
+  view.personDetail={detail:loaded.detail,films:loaded.films,shown:films?films.films.slice():[],next:films?films.next:null};
+  view.entityMissing=loaded.detail.verdict==='absent'||loaded.detail.verdict==='invalid';
  }
  if(adopt)view.pin=adopt;else view.pin=pin;
  if(built){
@@ -222,6 +230,13 @@ async function loadAdminMore(state,kind,cursor,options={}){
   if(!adminCanonicalEnvelope(canonical.body))return {mode:'error',error:'bad_envelope',items:[],nextCursor:null};
   const page=adminCanonicalPage(canonical.body);
   return {mode:'ready',error:null,items:page.items,nextCursor:page.next};
+ }
+ if(kind==='person'&&adminCanonicalOn(state)){
+  const page=await loadAdminPersonSearch(state,{cursor,fetch:options.fetch,signal:options.signal});
+  if(page.state==='aborted')return {mode:'aborted',error:'aborted',items:[],nextCursor:null};
+  if(page.state==='ready')return {mode:'ready',error:null,items:page.items,nextCursor:page.next,person:true};
+  if(page.state==='stale_cursor')return {mode:'person_stale',error:'stale_cursor',items:[],nextCursor:null,person:true};
+  return {mode:'error',error:page.reason||page.code||'person_search_unavailable',items:[],nextCursor:null,person:true};
  }
  const result=await adminCall(kind==='person'?'/people':'/films',{q:state.q||null,queue:state.queue||null,limit:ADMIN_PAGE_LIMIT,cursor},{fetch:options.fetch,signal:options.signal,pin:options.pin});
  if(result.status===409)return {mode:'stale',error:'stale_pin',items:[],nextCursor:null};
