@@ -1,6 +1,6 @@
 // AIR-605: the Catalog Enrichment stream of the Monitor (ADR 0211 decision 5 as amended by ADR 0219): the bounded read-only D1 fact reader (src/catalog-enrichment-store.js `readMonitorFacts`) and the pure judgement
 // (src/domain/monitor-policy.js `evaluateCatalogEnrichment`, included by `evaluateAll`). Covered: a dormant or absent producer is neutral and a pause is `delayed`; parked and handover runs are healthy while a run whose record
-// AND lease are stale is abandoned; due work that is not progressing; a transport streak per source; owner-required and stuck repair diagnostics with source-specific counts; the reader writes nothing.
+// AND lease are stale is abandoned; due work that is not progressing; transport streaks, owner-required items and deferred repair as facts only (ADR 0211 Addendum 1); the reader writes nothing.
 import assert from 'node:assert/strict';
 import {migrated} from './prediction-d1-flow-lib.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
@@ -62,17 +62,26 @@ const base=(over={})=>({configured:true,control:{state:'active',generation:3},en
   assert.deepEqual([unknown.state,keys(unknown)],['degraded',['catalog_enrichment_capability_unknown']],schema+' capability is reported');
  }
  assert.deepEqual(keys(P.evaluateCatalogEnrichment(base({universal:{schema:'absent',enabled:false}}),NOW)),[],'a proven absent schema is the old behaviour and is healthy');
- // a transport streak per source
- const streak=P.evaluateCatalogEnrichment(base({due:{films:3,oldestDueSince:ago(40*MIN)},progressAt:ago(5*MIN),transport:{tmdb:{since:ago(26*HOUR),films:3},letterboxd:{since:ago(2*HOUR),films:1}}}),NOW);
- assert.deepEqual(keys(streak),['catalog_enrichment_transport_tmdb'],'one issue for the source over 24 h, none for the other');
- assert.match(streak.issues[0].message,/tmdb/);assert.equal(streak.issues[0].metrics.films,3);
- assert.deepEqual(keys(P.evaluateCatalogEnrichment(base({due:{films:0},transport:{tmdb:{since:ago(30*HOUR),films:3}}}),NOW)),[],'no work due: no alert');
- // owner-required and stuck repair, with source-specific counts
- const attention=P.evaluateCatalogEnrichment(base({attention:[{status:'identity_disagreement',source:'*',count:2},{status:'needs_attention',source:'tmdb',count:1}],repair:[{source:'tmdb',count:5,oldestAt:ago(30*HOUR)},{source:'letterboxd',count:1,oldestAt:ago(HOUR)}]}),NOW);
- assert.deepEqual(keys(attention),['catalog_enrichment_attention','catalog_enrichment_repair_deferred']);
- assert.match(attention.issues.find(item=>item.key==='catalog_enrichment_attention').message,/identity_disagreement\/\*: 2, needs_attention\/tmdb: 1/);
- assert.match(attention.issues.find(item=>item.key==='catalog_enrichment_repair_deferred').message,/tmdb: 5/);
- assert.ok(!/letterboxd: 1/.test(attention.issues.find(item=>item.key==='catalog_enrichment_repair_deferred').message),'only repair older than its cap interval is reported');
+ // ADR 0211 Addendum 1: particular items never raise an issue while the drain goes on; the numbers stay facts of the stream
+ const transport={tmdb:{since:ago(26*HOUR),films:3},wikidata:{since:ago(90*HOUR),films:156}};
+ const attention=[{status:'identity_disagreement',source:'*',count:2},{status:'needs_attention',source:'tmdb',count:3}],repair=[{source:'tmdb',count:5,oldestAt:ago(30*HOUR)}];
+ for(const [label,over] of [['transport streak',{transport}],['owner items',{attention}],['deferred repair',{repair}]]){
+  const judged=P.evaluateCatalogEnrichment(base({due:{films:3,oldestDueSince:ago(40*MIN)},progressAt:ago(5*MIN),...over}),NOW);
+  assert.deepEqual([keys(judged),judged.state,judged.facts.status],[[],'waiting','current'],label+' raises nothing');
+ }
+ const facts=P.evaluateCatalogEnrichment(base({attention,repair,transport}),NOW);
+ assert.deepEqual([facts.state,keys(facts),facts.facts.owner,facts.facts.repair,facts.facts.transport],['healthy',[],5,repair,transport],'the numbers stay visible');
+ // a stopped process still alerts with the same items present
+ assert.deepEqual(keys(P.evaluateCatalogEnrichment(base({attention,repair,transport,due:{films:4,oldestDueSince:ago(5*HOUR)},progressAt:ago(5*HOUR)}),NOW)),['catalog_enrichment_no_progress']);
+ // entries left open under the retired keys: no reminder, no recovery, retired so queued messages drop too; a real stop entry still recovers once
+ const retired=['catalog_enrichment_attention','catalog_enrichment_repair_deferred','catalog_enrichment_transport_wikidata'];
+ const entry={severity:'degraded',critical:false,firstSeenAt:ago(72*HOUR),seen:9,lastSentAt:ago(7*HOUR),sendCount:3,sendsToday:0,stream:'catalog_enrichment'};
+ const open={issues:Object.fromEntries([...retired,'catalog_enrichment_no_progress'].map(key=>[key,{...entry}]))};
+ const judged=P.evaluateAll({epg:null,discovery:null,ratings:null,predictions:null,catalogEnrichment:base({attention,repair,transport})},{alertsOpen:open.issues},NOW,{dailyDue});
+ for(const key of retired)assert.ok(judged.retiredKeys.includes(key),key);
+ const plan=P.planAlerts(judged.issues.filter(item=>item.stream==='catalog_enrichment'),open,NOW,{retiredKeys:judged.retiredKeys});
+ assert.deepEqual(plan.sends.map(item=>[item.kind,item.key]),[['recovery','catalog_enrichment_no_progress']]);
+ assert.deepEqual(Object.keys(plan.state.issues),[]);
  // the stream joins evaluateAll only when its facts are supplied, and an alert is planned and confirmed like any other issue
  const all=facts=>P.evaluateAll({epg:null,discovery:null,ratings:null,predictions:null,...facts},null,NOW,{dailyDue});
  void all;
@@ -123,8 +132,9 @@ const base=(over={})=>({configured:true,control:{state:'active',generation:3},en
  assert.equal(rows(file,"SELECT (SELECT COUNT(*) FROM catalog_enrichment_state)||'/'||(SELECT COUNT(*) FROM catalog_enrichment_tick)||'/'||(SELECT COUNT(*) FROM projection_run) AS n")[0].n,before,'the reader writes nothing');
  // the whole path: real D1 facts judged by the policy
  const judged=P.evaluateCatalogEnrichment(facts,NOW);
- assert.deepEqual(keys(judged),['catalog_enrichment_attention','catalog_enrichment_no_progress','catalog_enrichment_repair_deferred','catalog_enrichment_run_abandoned','catalog_enrichment_transport_tmdb'],'abandoned run, no progress with work due, tmdb transport streak, owner items and stuck repair, from D1 alone');
+ assert.deepEqual(keys(judged),['catalog_enrichment_no_progress','catalog_enrichment_run_abandoned'],'abandoned run and no progress with work due; transport streak, owner items and stuck repair raise nothing, from D1 alone');
  assert.equal(judged.state,'degraded');
+ assert.deepEqual([judged.facts.owner,judged.facts.repair.length,Object.keys(judged.facts.transport)],[2,1,['tmdb']]);
  // a live lease turns the same run into a healthy long step
  sql(file,`INSERT INTO projection_run (projection,lease_id,lease_until) VALUES ('catalog_enrichment','L','${new Date(NOW+4*MIN).toISOString()}')`);
  assert.ok(!keys(P.evaluateCatalogEnrichment(await readMonitorFacts(env,{now:NOW}),NOW)).includes('catalog_enrichment_run_abandoned'));

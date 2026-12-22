@@ -30,8 +30,6 @@ export const THRESHOLDS = Object.freeze({
   switchStuckMs: 2 * HOUR,            // a mode switch that stays open
   producerNoProgressMs: 2 * HOUR,     // AIR-572: the canonical Producer has no DURABLE progress for this long after publication or its last progress
   enrichmentRunAbandonedMs: 10 * MIN, // ADR 0219: a run whose record and lease are both older than TWICE the five-minute drainer lease TTL is abandoned (derived from the lease, not an alert gate of its own)
-  enrichmentTransportMs: 24 * HOUR,   // ADR 0211 decision 5: an upstream source with no successful answer for 24 h while work is due
-  enrichmentRepairMs: 24 * HOUR,      // a part that stays in `deferred_repair` for the cap interval of its own recheck schedule
   producerClockFreshMs: 90 * MIN,     // AIR-593: a reader trusts the Monitor's stored Producer clock for this long (hourly tick + slack); must stay below producerNoProgressMs
 });
 export const ALERT_POLICY = Object.freeze({
@@ -552,6 +550,10 @@ export function evaluateCanonicalProducer(facts, now, open = null) {
 // ---- Catalog Enrichment Producer (AIR-605; ADR 0211 decision 5 as amended by ADR 0219). Judged from D1 facts only (`CatalogEnrichmentStore.readMonitorFacts`): the Monitor keeps no enrichment clock. A dormant or absent
 // producer (no schema, no control row, `inactive`) is NEUTRAL and never alerts; a pause is the owner's choice and is `delayed`, not an alert. A run that is PARKED or has HANDED OVER is healthy; only a run whose record and drainer
 // lease are both stale is abandoned. Source-specific counts are kept in the facts and the messages.
+// Keys this stream raised before ADR 0211 Addendum 1. An entry left open is retired without a recovery: the items behind it did not recover.
+const CATALOG_ENRICHMENT_RETIRED_KEYS = ['catalog_enrichment_attention', 'catalog_enrichment_repair_deferred'];
+const CATALOG_ENRICHMENT_RETIRED_PREFIX = 'catalog_enrichment_transport_';
+
 export function evaluateCatalogEnrichment(facts, now) {
   if (!facts || facts.error || facts.readable === false) return unreadable('catalog_enrichment', 'Catalog Enrichment');
   const out = (state, status, issues, extra = {}) => ({stream: 'catalog_enrichment', state, issues, facts: {status, ...extra}});
@@ -585,23 +587,9 @@ export function evaluateCatalogEnrichment(facts, now) {
   if (facts.universal && (facts.universal.schema === 'malformed' || facts.universal.schema === 'unavailable')) {
     issues.push(issue('catalog_enrichment_capability_unknown', 'degraded', 'catalog_enrichment', 'The Catalog Enrichment universal schema is ' + facts.universal.schema + ': the drainer takes no work until it is repaired or rolled back', {metrics: {schema: facts.universal.schema}}));
   }
-  // 3. An upstream source with a transport streak for 24 h while work is due: one issue per source, so the counts are source-specific.
-  for (const [source, streak] of Object.entries(facts.transport || {})) {
-    const since = time(streak?.since);
-    if (typed.due > 0 && since !== null && now - since > THRESHOLDS.enrichmentTransportMs) {
-      issues.push(issue('catalog_enrichment_transport_' + String(source).replace(/[^a-z_]/g, '').slice(0, 20), 'degraded', 'catalog_enrichment', 'Catalog Enrichment has had no successful ' + source + ' answer for ' + hours(now - since) + ' h with work due (' + (streak.films ?? 0) + ' Film(s) waiting)', {metrics: {source, films: streak.films ?? 0}}));
-    }
-  }
-  // 4. Actionable diagnostics: a verified identity disagreement or an owner-required part waits for the owner; repairable work stuck at its cap interval is reported once with its counts.
+  // Owner decision of 22 Dec 2026 (ADR 0211 Addendum 1): only a stop of the automatic process is an issue. Owner-required items, a per-source transport streak and deferred repair concern particular items
+  // while the drain goes on: they stay facts of the stream (`owner`, `transport`, `repair`) and raise nothing.
   const owner = (facts.attention || []).reduce((sum, row) => sum + (row.count || 0), 0);
-  if (owner > 0) {
-    const bySource = (facts.attention || []).map(row => row.status + '/' + row.source + ': ' + row.count).join(', ');
-    issues.push(issue('catalog_enrichment_attention', 'degraded', 'catalog_enrichment', owner + ' Catalog Enrichment item(s) need the owner (' + bySource + ')', {metrics: {owner}}));
-  }
-  const stuck = (facts.repair || []).filter(row => time(row.oldestAt) !== null && now - time(row.oldestAt) > THRESHOLDS.enrichmentRepairMs);
-  if (stuck.length) {
-    issues.push(issue('catalog_enrichment_repair_deferred', 'degraded', 'catalog_enrichment', 'Catalog Enrichment has repairable work deferred for over ' + hours(THRESHOLDS.enrichmentRepairMs) + ' h (' + stuck.map(row => row.source + ': ' + row.count).join(', ') + ')', {metrics: {deferred: stuck.reduce((sum, row) => sum + row.count, 0)}}));
-  }
   return out(issues.length ? 'degraded' : (typed.due > 0 ? 'waiting' : 'healthy'), issues.length ? 'attention' : (facts.run?.phase === 'parked' ? 'parked' : 'current'), issues, {...typed, run: facts.run?.phase ?? null, owner, repair: facts.repair || [], transport: facts.transport || {}});
 }
 
@@ -677,7 +665,8 @@ export function evaluateAll(facts, previous, now, helpers) {
   const overall = streams.reduce((state, stream) => STATE_RANK[stream.state] > STATE_RANK[state] ? stream.state : state, 'healthy');
   // A superseded daily evaluator is not a current health: it is exposed only as non-authoritative legacy evidence.
   // Confirmed change of authority: the superseded incidents of the other executor retire without a recovery (no claim that data recovered).
-  const retiredKeys = superseded ? LEGACY_RATINGS_KEYS : external ? [...new Set([...LETTERBOXD_CARRIED_KEYS, ...openLetterboxd])] : [];
+  const retiredKeys = [...(superseded ? LEGACY_RATINGS_KEYS : external ? [...new Set([...LETTERBOXD_CARRIED_KEYS, ...openLetterboxd])] : []),
+    ...Object.keys(openAlerts).filter(key => CATALOG_ENRICHMENT_RETIRED_KEYS.includes(key) || key.startsWith(CATALOG_ENRICHMENT_RETIRED_PREFIX))];
   return {overall, streams, issues, retiredKeys, ...(superseded ? {legacy: {ratings: {authoritative: false, supersededBy: 'letterboxd_sync', mode: facts.ratings?.mode ?? null, health: facts.ratings?.health ?? null, ...(confirmedNow ? {} : {retained: 'authority_unconfirmed'})}}} : {}), ...(external ? {retiredKeyPrefixes: ['letterboxd_']} : {})};
 }
 

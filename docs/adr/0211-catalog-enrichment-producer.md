@@ -650,3 +650,17 @@ The owner selected these on 2026-11-24 ([consolidated owner choices](https://git
 | 0211-5 | Cross-producer upstream coordination | **C**: shared, adopted by all relevant producers in one delivery scope | decision 5, cards UC1-UC3 |
 | 0211-6 | Activation and control | **extended A**: the durable control plus an `/admin/settings` checkbox using the same control | decision 6, card CU |
 | 0211-7 | Fallback when a higher-priority source is unavailable (raised by the [targeted re-review](https://github.com/vladimino/iptv-watchlist/pull/975#pullrequestreview-6045305740)) | **[B](https://github.com/vladimino/iptv-watchlist/pull/975#issuecomment-7141202861)**: transport-only fallback after 72 h of continuous upstream unavailability, with `fallback_fill` and `unconfirmed_agreement`. No fallback for a definite-error cap, a 404 or an invalid page. A known disagreement always blocks | decision 2 |
+
+## Addendum 1 (AIR-981): the Monitor alerts only when the automatic process stopped
+
+**Addendum status:** Proposed (2026-12-22). The original decision above stays Accepted and unchanged until this addendum is Accepted.  
+**Selected direction:** issues only for a stop of the automatic process.  
+**Decision date:** 2026-12-22 (Madrid)  
+**Approval source:** pending. Direction given by the Product Owner on 2026-12-22: «вообще оба, я хочу получать мониторинг алерт только если автоматический процесс остановился. и 1 и 2 это частные случаи, а не общий сбой».  
+**Amends:** decision 5 (the Monitor fact reader), as implemented by AIR-605.
+
+**Decision.** The `catalog_enrichment` stream raises an issue only for an abandoned run, due work without progress, an unknown universal-schema capability, or unreadable facts. A per-source transport streak, owner-required items (`needs_attention`, `identity_disagreement`) and deferred repair (the same class: particular items) raise no issue and do not degrade the stream. Their numbers stay facts of the stream (`transport`, `owner`, `repair`). An incident left open under a former key is retired with its queued messages: no reminder and no recovery message, because nothing recovered.
+
+**Trade-off.** A source that is completely down no longer alerts by itself while other work progresses. Owner-required items and deferred repair are seen only when someone looks.
+
+**Boundary.** No production write, flag, Task or Access change. Other Monitor streams are unchanged.
