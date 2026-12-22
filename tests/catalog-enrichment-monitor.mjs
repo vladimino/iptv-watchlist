@@ -196,15 +196,14 @@ const base=(over={})=>({configured:true,control:{state:'active',generation:3},en
     await writeRecordEvidence(w.env,{at,personId:id,expectedRevision:0,records:[{recordId:id,source:'tmdb',externalIds:[{scheme:'tmdb_person',value:String(n),trusted:true,source:'tmdb',obtained:'credit',observedAt:at}],aliases:[{value:'N'+n,source:'tmdb',type:'credit',observedAt:at}],credits:[]}]});};
    for(let i=0;i<persons;i++)await add(500+i,T);
    const personStatus=async h=>{const at=T0+h*HOUR+10*MIN,lane=await readMonitorFacts(w.env,{now:at});
-    const status=await readPersonEnrichmentStatus(w.env,{now:at,sharedLane:lane,tickProgressAt:typeof lane.personProgressAt==='string'?lane.personProgressAt:null});
-    return {progressAt:lane.personProgressAt,status,alerts:keys(P.evaluatePersonEnrichment(status,at,lane.personProgressAt??null))};};
+    const status=await readPersonEnrichmentStatus(w.env,{now:at,sharedLane:lane,tickProgressAt:typeof lane.personProgressAt==='string'?lane.personProgressAt:null,tickClosedAt:lane.personClosedAt??null});
+    return {progressAt:lane.personProgressAt,status,alerts:keys(P.evaluatePersonEnrichment(status,at,lane))};};
    const seen={};
    for(let h=0;h<=48;h++){
     await hour(w,h,()=>503);
     if(![2,26,48].includes(h))continue;
     const person=await personStatus(h);seen[h]=[person.status.state,person.status.reasonCode,person.alerts];
-    // at 2 h the one-off closures of the keyless Wikidata rows may still date the clock while few lookups failed; afterwards nothing does
-    if(h>=26)assert.equal(person.progressAt,null,persons+' Person(s), every lookup failing: no progress time at '+h+' h');
+    assert.equal(person.progressAt,null,persons+' Person(s), every lookup failing: no progress time at '+h+' h');
     assert.deepEqual(keys(await judge(w,h)),h<24?[]:['catalog_enrichment_no_progress'],persons+' failing Person(s) do not hide the total stop at '+h+' h');
    }
    // what the Person stream shows instead: plain pending work while it is young, then unconfirmed progress (a retry is due) or failing (every retry lies ahead). Never `progressing`, `stale` from a fresh clock, or idle
@@ -222,19 +221,22 @@ const base=(over={})=>({configured:true,control:{state:'active',generation:3},en
   }
  }
  // a long run of keyless Persons before the TMDB ones, a few units an hour (the production shape): nothing is asked and nothing settles, but the lane works, so it never alerts
- async function keylessCase(){
+ async function keylessCase(failingPersons){
   const w=world(films(1));
   sql(w.file,`INSERT INTO catalog_enrichment_scope (scope,activated,enabled,revision,updated_at) VALUES ('person',1,1,1,'${T}')`);
   for(let i=0;i<60;i++)sql(w.file,`INSERT INTO person (id,role_id,contract_version,updated_at) VALUES ('person:actor/k${i}','actor/k${i}',1,'${T}')`);
+  for(let i=0;i<failingPersons;i++){const n=800+i,id='person:tmdb_actor/'+n;sql(w.file,`INSERT INTO person (id,role_id,contract_version,updated_at) VALUES ('${id}','tmdb_actor/${n}',1,'${T}')`);
+   await writeRecordEvidence(w.env,{at:T,personId:id,expectedRevision:0,records:[{recordId:id,source:'tmdb',externalIds:[{scheme:'tmdb_person',value:String(n),trusted:true,source:'tmdb',obtained:'credit',observedAt:T}],aliases:[{value:'N'+n,source:'tmdb',type:'credit',observedAt:T}],credits:[]}]});}
   let settled=0;
   for(let h=0;h<=14;h++){
-   await hour(w,h,()=>null,{...BUDGET,handoverAt:300});
-   const at=T0+h*HOUR+10*MIN,lane=await readMonitorFacts(w.env,{now:at}),status=await readPersonEnrichmentStatus(w.env,{now:at,sharedLane:lane,tickProgressAt:typeof lane.personProgressAt==='string'?lane.personProgressAt:null});
-   assert.deepEqual(keys(P.evaluatePersonEnrichment(status,at,lane.personProgressAt??null)),[],'keyless run at '+h+' h: '+status.state+'/'+status.reasonCode);
+   if(failingPersons)sql(w.file,"UPDATE person_enrichment_state SET cohort='history' WHERE person_id LIKE 'person:actor/%' AND cohort='new'"); // the keyless ones are history, the failing ones new, as in production
+   await hour(w,h,(id,url)=>url.includes('/person/8')?503:null,{...BUDGET,handoverAt:300});
+   const at=T0+h*HOUR+10*MIN,lane=await readMonitorFacts(w.env,{now:at}),status=await readPersonEnrichmentStatus(w.env,{now:at,sharedLane:lane,tickProgressAt:typeof lane.personProgressAt==='string'?lane.personProgressAt:null,tickClosedAt:lane.personClosedAt??null});
+   assert.deepEqual(keys(P.evaluatePersonEnrichment(status,at,lane)),[],'keyless run at '+h+' h: '+status.state+'/'+status.reasonCode);
   }
-  settled=rows(w.file,"SELECT COUNT(*) n FROM catalog_enrichment_tick WHERE json_extract(counts_json,'$.personProgressAt') IS NOT NULL")[0].n;
+  settled=rows(w.file,"SELECT COUNT(*) n FROM catalog_enrichment_tick WHERE json_extract(counts_json,'$.personProgressAt') IS NOT NULL AND started_at>='"+new Date(T0+6*HOUR).toISOString()+"'")[0].n;
   const left=rows(w.file,"SELECT COUNT(*) n FROM person_enrichment_state WHERE part<>'person' AND status='due'")[0].n;
-  assert.equal(settled,0,'no lookup settled');assert.ok(left>0,'work is still due, so the clock is what keeps it silent');
+  assert.equal(settled,0,'no lookup settled in the last 8 hours');if(failingPersons)assert.ok(rows(w.file,"SELECT SUM(json_extract(counts_json,'$.personFailed')) n FROM catalog_enrichment_tick")[0].n>=5,'the lookups did fail');assert.ok(left>0,'work is still due, so the clock is what keeps it silent');
  }
  // the Films bound: one stubborn item (or nine) on an idle catalogue is silent, ten are a stop
  for(const [n,expected] of [[1,[]],[9,[]],[10,['catalog_enrichment_no_progress']]]){
@@ -242,7 +244,7 @@ const base=(over={})=>({configured:true,control:{state:'active',generation:3},en
   for(let h=0;h<=30;h++)await hour(w,h,()=>503);
   assert.deepEqual(keys(await judge(w,30)),expected,n+' failing Film(s)');
  }
- await Promise.all([personCases(),keylessCase()]);
+ await Promise.all([personCases(),keylessCase(0),keylessCase(2)]);
  // the failed-work SELECT reads the two partial indexes, never the whole state table
  for(const universal of [false,true]){
   const plan=sqliteSync([migrated()],{input:'EXPLAIN QUERY PLAN '+totalStopSql(' AND '+justifiedFilms(universal))+';',encoding:'utf8'}).stdout;

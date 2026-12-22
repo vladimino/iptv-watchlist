@@ -35,8 +35,8 @@ const tick=(at,progress)=>({at,counts:JSON.stringify({units:1,...(progress?{pers
 // the Monitor's own wiring (src/monitor.js `personEnrichmentFacts`): the catalog facts are the lane, `personProgressAt` the tick clock, shallow only
 const judge=async(env,{now=NOW_MS}={})=>{
  const catalog=await readMonitorFacts(env,{now});
- const person=await Status.readPersonEnrichmentStatus(env,{now,sharedLane:catalog,tickProgressAt:typeof catalog.personProgressAt==='string'?catalog.personProgressAt:null});
- return {catalog,person,verdict:P.evaluatePersonEnrichment(person,now,catalog.personProgressAt??null)};
+ const person=await Status.readPersonEnrichmentStatus(env,{now,sharedLane:catalog,tickProgressAt:typeof catalog.personProgressAt==='string'?catalog.personProgressAt:null,tickClosedAt:catalog.personClosedAt??null});
+ return {catalog,person,verdict:P.evaluatePersonEnrichment(person,now,catalog)};
 };
 const run=async(opts,hooks={})=>{const file=world(opts);const statements=[];const env={DB:d1Standin(file,{onQuery:async text=>{statements.push(text);hooks.onQuery?.(text);}})};return {file,statements,...await judge(env)};};
 const keys=v=>v.issues.map(i=>i.key);
@@ -86,16 +86,20 @@ assert.deepEqual(keys(r.verdict),['person_enrichment_unreadable'],'unknown is vi
  r=await run({persons:failingRows(12),ticks:[tick(T(-45*MIN),T(-45*MIN))]});
  const all=(x,clock)=>P.evaluateAll({epg:{error:true},discovery:{error:true},ratings:{error:true},predictions:{error:true},catalogEnrichment:{...x.catalog,personProgressAt:clock},personEnrichment:x.person},null,NOW_MS,{dailyDue}).streams.find(s=>s.stream==='person_enrichment');
  assert.deepEqual(keys(all(r,T(-45*MIN))),[]);for(const clock of [T(-7*H),null,undefined])assert.deepEqual(keys(all(r,clock)),['person_enrichment_failing'],'no progress in 6 h');}
-// -- keyless Persons are closed without asking a source: hours of such closures are progress, unless lookups keep failing beside them
+// -- keyless Persons are closed without asking a source: the lane runs, whatever fails beside it (a dead source alone is no stop); the settled clock stays its own fact
 {const t=(ago,over)=>({at:T(-ago),counts:JSON.stringify({units:1,personFailed:0,personDeferred:0,...over})});
  const closures=Array.from({length:8},(_,i)=>t(i*H+5*MIN,{personClosedAt:T(-i*H-5*MIN)}));
- r=await run({persons:due(2,9*H),ticks:closures});assert.deepEqual([r.catalog.personProgressAt,r.person.state,r.verdict.state,keys(r.verdict)],[T(-5*MIN),'active','healthy',[]],'eight hours of closures only');
- for(const [failed,deferred,expected] of [[1,0,[]],[5,4,[]],[10,0,['person_enrichment_unreadable']],[0,10,['person_enrichment_unreadable']]]){
-  r=await run({persons:due(2,9*H),ticks:[...closures,t(2*H+MIN,{personFailed:failed,personDeferred:deferred})]});assert.deepEqual(keys(r.verdict),expected,failed+' failed, '+deferred+' deferred, none settled');}
- // failures before the last settled lookup do not count; failures after it do, and then the settled time stands
- r=await run({persons:due(2,9*H),ticks:[t(5*MIN,{personClosedAt:T(-5*MIN)}),t(3*H,{personProgressAt:T(-3*H)}),t(4*H,{personFailed:50})]});assert.equal(r.catalog.personProgressAt,T(-5*MIN));
- r=await run({persons:due(2,9*H),ticks:[t(5*MIN,{personClosedAt:T(-5*MIN),personFailed:50}),t(3*H,{personProgressAt:T(-3*H)})]});assert.equal(r.catalog.personProgressAt,T(-3*H));
- r=await run({persons:due(2,9*H),ticks:[t(5*MIN,{personClosedAt:'yesterday'})]});assert.equal(r.catalog.personProgressAt,null,'a malformed closure is never progress');}
+ r=await run({persons:due(2,9*H),ticks:closures});assert.deepEqual([r.catalog.personProgressAt,r.catalog.personClosedAt,r.person.state,r.verdict.state,keys(r.verdict)],[null,T(-5*MIN),'active','healthy',[]],'eight hours of closures only');
+ r=await run({persons:due(2,9*H),ticks:[...closures,t(2*H+MIN,{personFailed:50,personDeferred:50})]});assert.deepEqual(keys(r.verdict),[],'failures beside closures');
+ r=await run({persons:due(2,9*H),ticks:[t(5*MIN,{personClosedAt:T(-5*MIN)}),t(7*H,{personProgressAt:T(-7*H)})]});assert.deepEqual([r.catalog.personProgressAt,r.person.state,keys(r.verdict)],[T(-7*H),'active',[]]);
+ // the closures ended long ago too: the lane is stopped
+ r=await run({persons:due(2,9*H),ticks:[t(7*H,{personClosedAt:T(-7*H)})]});assert.deepEqual(keys(r.verdict),['person_enrichment_stuck']);
+ r=await run({persons:due(2,9*H),ticks:[t(5*MIN,{personClosedAt:'yesterday'})]});assert.deepEqual([r.catalog.personClosedAt,keys(r.verdict)],[null,['person_enrichment_unreadable']],'a malformed closure is no sign of life');}
+// -- the whole remaining backlog is a few failing rows whose retry is due: particular items, no alert; ten of them, or any other due work beside them, still alert
+{const failed=n=>['name','portrait'].flatMap(part=>['tmdb','wikidata'].flatMap(source=>[0,1,2].map(()=>({part,source,status:'due',failures:4,retry:T(-MIN),due:T(-9*H)})))).slice(0,n);
+ for(const [ticks,key] of [[[],'person_enrichment_unreadable'],[[tick(T(-7*H),T(-7*H))],'person_enrichment_stuck']]){
+  for(const [n,expected] of [[1,[]],[9,[]],[10,[key]]]){r=await run({persons:failed(n),ticks});assert.deepEqual([r.verdict.state,keys(r.verdict)],[expected.length?'degraded':'delayed',expected],n+' failing rows left');}
+  r=await run({persons:[...failed(3),{part:'portrait',source:'wikidata',due:T(-9*H)}],ticks});assert.deepEqual(keys(r.verdict),[key],'other due work is not done either');}}
 // backed off without failures is idle, not failing
 r=await run({persons:[{status:'due',retry:T(20*MIN)}]});assert.deepEqual([r.person.state,keys(r.verdict)],['idle',[]]);
 // -- unknown on a read failure: typed, visible, alerts like every unreadable stream (two snapshots); never zero

@@ -15,7 +15,7 @@ export function initPersonTick(counts){
 }
 // `personProgressAt` dates only work a source answered for: the row ended `complete` or `complete_with_gaps` (an applied effect always does). `due` (a failure or a cooldown wait) and `deferred_repair` settled
 // nothing, and `not_applicable` closes a row without asking anybody (no proven key, Person gone, no need for the model), so a lane whose every lookup fails never shows progress. The counters above are not affected.
-// `personClosedAt` dates exactly those `not_applicable` closures: the lane worked through a row, but no source was heard. The reader (`readPersonProgressAt`) decides when it may stand in for progress.
+// `personClosedAt` dates exactly those `not_applicable` closures: the lane worked through a row, but no source was heard. The status model takes it as a sign of a running lane, never as a success.
 const SETTLED=new Set(['complete','complete_with_gaps']);
 const stamp=(counts,at)=>{if(typeof at==='string'&&(counts.personProgressAt===undefined||at>counts.personProgressAt))counts.personProgressAt=at;};
 const stampClosed=(counts,at)=>{if(typeof at==='string'&&(counts.personClosedAt===undefined||at>counts.personClosedAt))counts.personClosedAt=at;};

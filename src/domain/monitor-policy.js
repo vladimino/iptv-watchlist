@@ -614,11 +614,15 @@ export function evaluateCatalogEnrichment(facts, now) {
 //   unknown / schema_missing (pre-0065 schema)                     -> waiting, no issue (neutral, like the Film stream's missing schema)
 //   unknown / shared_lane_unreadable                               -> delayed, no issue (`catalog_enrichment_unreadable` already alerts for the same cause)
 //   unknown, any other reason, or an unreadable read               -> degraded, `person_enrichment_unreadable` with the typed reason (every stream: unreadable facts are never green and alert after two snapshots)
-// `settledAt` is the shared `personProgressAt` clock of the catalog read (the last Person progress; null = none in its 8 h window, or unread).
-export function evaluatePersonEnrichment(facts, now, settledAt = null) {
+// stuck, or unknown / progress_unread, while the whole remaining backlog is fewer than 10 failing rows -> delayed, no issue: particular items, and nothing else is left to do
+// `clocks` are the tick clocks of the catalog read: `personProgressAt` (the last settled lookup) and `personClosedAt` (the last closure without a request); null = none in the 8 h window, or unread.
+export function evaluatePersonEnrichment(facts, now, clocks = null) {
   const out = (state, status, issues, extra = {}) => ({stream: 'person_enrichment', state, issues, facts: {status, ...extra}});
   if (!facts || facts.error || typeof facts.state !== 'string') return unreadable('person_enrichment', 'Person Enrichment');
   const code = String(facts.reasonCode || '').replace(/[^a-z_]/g, '').slice(0, 40);
+  const settledAt = clocks?.personProgressAt ?? null, ran = Math.max(time(settledAt) ?? -Infinity, time(clocks?.personClosedAt) ?? -Infinity);
+  const failingRows = (facts.names?.failing ?? 0) + (facts.portraits?.failing ?? 0);
+  const fewFailingLeft = failingRows > 0 && failingRows < THRESHOLDS.personFailingRows && facts.bounds?.capped !== true && facts.names?.backlog + facts.portraits?.backlog === failingRows && facts.inbox?.pending === 0 && facts.bootstrap?.state === 'done';
   const typed = {reason: code || null, nameBacklog: facts.names?.backlog ?? null, portraitBacklog: facts.portraits?.backlog ?? null, capped: facts.bounds?.capped === true, lastProgressAt: facts.lastProgressAt ?? settledAt ?? null, oldestDueAt: facts.oldestDueAt ?? null, nextRetryAt: facts.nextRetryAt ?? null, inbox: facts.inbox?.pending ?? null};
   switch (facts.state) {
     case 'disabled': case 'not_activated': return out('waiting', facts.state, [], typed);
@@ -626,16 +630,16 @@ export function evaluatePersonEnrichment(facts, now, settledAt = null) {
     case 'waiting_film': return out('waiting', 'waiting_film', [], typed);
     case 'paused': return out('delayed', 'paused', [], typed);
     case 'stale': return out('delayed', 'stale', [], typed);
-    case 'stuck': return out('degraded', 'stuck', [issue('person_enrichment_stuck', 'degraded', 'person_enrichment', 'Person Enrichment has due work, a free lease and no Person progress (' + code + ')', metrics({reason: code, nameBacklog: typed.nameBacklog, portraitBacklog: typed.portraitBacklog, lastProgressAt: typed.lastProgressAt, oldestDueAt: typed.oldestDueAt}))], typed);
+    case 'stuck':
+      if (fewFailingLeft) return out('delayed', 'stuck', [], typed);
+      return out('degraded', 'stuck', [issue('person_enrichment_stuck', 'degraded', 'person_enrichment', 'Person Enrichment has due work, a free lease and no Person progress (' + code + ')', metrics({reason: code, nameBacklog: typed.nameBacklog, portraitBacklog: typed.portraitBacklog, lastProgressAt: typed.lastProgressAt, oldestDueAt: typed.oldestDueAt}))], typed);
     case 'failing': {
-      const settled = time(settledAt);
-      const failingRows = (facts.names?.failing ?? 0) + (facts.portraits?.failing ?? 0);
-      if ((settled !== null && now - settled <= THRESHOLDS.personFailingMs) || failingRows < THRESHOLDS.personFailingRows) return out('delayed', 'failing', [], typed);
+      if (now - ran <= THRESHOLDS.personFailingMs || failingRows < THRESHOLDS.personFailingRows) return out('delayed', 'failing', [], typed);
       return out('degraded', 'failing', [issue('person_enrichment_failing', 'degraded', 'person_enrichment', 'All remaining Person Enrichment work is backed off after failures', metrics({reason: code, nameFailing: facts.names?.failing ?? null, portraitFailing: facts.portraits?.failing ?? null, nextRetryAt: typed.nextRetryAt}))], typed);
     }
     case 'unknown':
       if (code === 'schema_missing') return out('waiting', 'schema_missing', [], typed);
-      if (code === 'shared_lane_unreadable') return out('delayed', 'unknown', [], typed);
+      if (code === 'shared_lane_unreadable' || (code === 'progress_unread' && fewFailingLeft)) return out('delayed', 'unknown', [], typed);
       return out('degraded', 'unknown', [issue('person_enrichment_unreadable', 'degraded', 'person_enrichment', 'The Person Enrichment status could not be confirmed (' + (code || 'unknown') + ')', metrics({reason: code}))], typed);
     default: return unreadable('person_enrichment', 'Person Enrichment');
   }
@@ -665,7 +669,7 @@ export function evaluateAll(facts, previous, now, helpers) {
     ...letterboxdStream,
     ...(facts.canonicalProducer === undefined ? [] : [evaluateCanonicalProducer(facts.canonicalProducer, now, previous?.canonicalProducer?.open ?? null)]),
     ...(facts.catalogEnrichment === undefined ? [] : [evaluateCatalogEnrichment(facts.catalogEnrichment, now)]),
-    ...(facts.personEnrichment === undefined ? [] : [evaluatePersonEnrichment(facts.personEnrichment, now, facts.catalogEnrichment?.personProgressAt ?? null)]),
+    ...(facts.personEnrichment === undefined ? [] : [evaluatePersonEnrichment(facts.personEnrichment, now, facts.catalogEnrichment)]),
   ];
   // The legacy Ratings issue is held, never inferred healthy, while the authoritative mode cannot be established (unreadable or switching): a vanished legacy key is not a recovery.
   if (authorityUnconfirmed) {

@@ -582,30 +582,28 @@ export async function seedAhead(env,{generation,leaseId,now,filmIds=[],limit=CAT
 const deliveryAggregate=async()=>({retired:true,publication:{retired:true}});
 
 // AIR-981 U3: the Person success clock `tickProgressAt` of the shared status model (src/person-enrichment-status.js), reusable by the Monitor and the footer.
-// -> `readPersonProgressAt(env,{now})`: the newest strict-ISO `personProgressAt` (or, see PERSON_CLOSED_MAX_FAILED, `personClosedAt`; keys of src/person-enrichment-counters.js) over a TIME window, `null` when no tick in the window carries one, `undefined` when the read failed (unknown, never "no progress").
+// -> `readPersonProgressAt(env,{now})`: the newest strict-ISO `personProgressAt` (key of src/person-enrichment-counters.js) over a TIME window, `null` when no tick in the window carries one, `undefined` when the read failed (unknown, never "no progress").
 // ONE statement on `catalog_enrichment_tick_recent (started_at)`: the time predicate bounds the range scan (so the `state` filter never walks old or unbounded rows) and `LIMIT PERSON_PROGRESS_ROWS` caps it.
 // The window (8 h) is the model's stuck threshold (6 h) plus a 2 h margin, so a success that still matters is always inside it. If more than the row cap of ticks fall in the window the oldest are dropped (only a tick spacing under ~1 min can do that).
 // Only `finished`/`stopped` ticks are read: a tick left in `started` after a crash has no counts written yet (they are written at the terminal transition), so it carries no progress to count. A malformed row or value is skipped, never progress.
-// A long run of Persons without a proven source key asks no source at all, so it settles no lookup although the lane works: its closures (`personClosedAt`) stand in for progress. They must not hide a source outage, so they
-// count only while fewer than PERSON_CLOSED_MAX_FAILED lookups failed or were deferred since the last settled one. The total stop (`readTotalStop`) never uses them.
-export const PERSON_CLOSED_MAX_FAILED=10;
+// `readPersonClocks` answers both clocks of that one read: `settledAt` (`personProgressAt`, a source answered) and `closedAt` (`personClosedAt`, Persons without a proven source key closed without asking anybody). A long run of such
+// closures settles no lookup although the lane works, so the status model takes the later of the two as the sign of a RUNNING lane. The displayed success time and the total stop (`readTotalStop`) use the settled one only.
 export const PERSON_PROGRESS_WINDOW_MS=8*3600000,PERSON_PROGRESS_ROWS=500;
 const PERSON_AT=/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z$/;
 export const PERSON_PROGRESS_SQL="SELECT counts_json FROM catalog_enrichment_tick WHERE started_at>=? AND state IN ('finished','stopped') ORDER BY started_at DESC LIMIT "+PERSON_PROGRESS_ROWS;
-export async function readPersonProgressAt(env,{now}){
+export async function readPersonClocks(env,{now}){
  let rows;
  try{rows=await many(db(env),PERSON_PROGRESS_SQL,[new Date(now-PERSON_PROGRESS_WINDOW_MS).toISOString()]);}catch{return undefined;}
  if(!Array.isArray(rows))return undefined;
- const valid=at=>typeof at==='string'&&PERSON_AT.test(at)&&Number.isFinite(Date.parse(at)),later=(a,b)=>a===null||b>a?b:a;
- let settled=null,closed=null,failed=0;
- for(const row of rows){ // newest tick first
+ const later=(newest,at)=>typeof at==='string'&&PERSON_AT.test(at)&&Number.isFinite(Date.parse(at))&&(newest===null||at>newest)?at:newest;
+ let settledAt=null,closedAt=null;
+ for(const row of rows){
   let counts;try{counts=JSON.parse(row?.counts_json);}catch{continue;}
-  if(valid(counts?.personClosedAt))closed=later(closed,counts.personClosedAt);
-  if(valid(counts?.personProgressAt))settled=later(settled,counts.personProgressAt);
-  else if(settled===null)failed+=(Number(counts?.personFailed)||0)+(Number(counts?.personDeferred)||0);
+  settledAt=later(settledAt,counts?.personProgressAt);closedAt=later(closedAt,counts?.personClosedAt);
  }
- return closed!==null&&failed<PERSON_CLOSED_MAX_FAILED?later(settled,closed):settled;
+ return {settledAt,closedAt};
 }
+export async function readPersonProgressAt(env,{now}){const clocks=await readPersonClocks(env,{now});return clocks===undefined?undefined:clocks.settledAt;}
 // ADR 0211 Addendum 1: the facts of a total stop, read only when needed. null = inside the window a Film unit was committed or a tick carries `personProgressAt` (not `personUnits`, which also counts failed and deferred attempts); else the number of Films with an unfinished, recorded failure (whatever its retry time;
 // owner-blocked, locked and disagreeing items excluded). One UNION ALL arm per partial index, named: left to itself the planner drives from the membership list instead.
 export const TOTAL_STOP_WINDOW_MS=24*3600000;
@@ -644,7 +642,7 @@ export async function readMonitorFacts(env,{now}){
   many(handle,"SELECT source,COUNT(*) AS n,MIN(updated_at) AS oldest FROM catalog_enrichment_state WHERE status='deferred_repair' GROUP BY source"),
   deliveryAggregate(),
   readCatchup(env),
-  readPersonProgressAt(env,{now}),
+  readPersonClocks(env,{now}),
  ]);
  const totalStop=await readTotalStop(handle,{now:Date.parse(iso),memberClause,progressAt:progress?.at??null});
  let run=null;
@@ -654,7 +652,7 @@ export async function readMonitorFacts(env,{now}){
  const catchupDue=catchup.state==='open'&&(!catchup.nextAt||catchup.nextAt<=iso);
  try{const parsed=record?.summary_json?JSON.parse(record.summary_json):null;run=parsed&&typeof parsed==='object'?{phase:parsed.phase||null,at:parsed.at||null,wakeAt:parsed.wakeAt||null,instance:parsed.instance||null}:null;}catch{run=null;}
  return {configured:true,control:{state:control.state,generation:Number(control.generation)},enabledScopes:Number(scopes?.n??0),
-  lastTick:tick?{state:tick.state,startedAt:tick.started_at,finishedAt:tick.finished_at}:null,progressAt:progress?.at??null,personProgressAt:personTicks,run,leaseUntil:lease?.lease_until??null,
+  lastTick:tick?{state:tick.state,startedAt:tick.started_at,finishedAt:tick.finished_at}:null,progressAt:progress?.at??null,personProgressAt:personTicks===undefined?undefined:personTicks.settledAt,personClosedAt:personTicks?.closedAt??null,run,leaseUntil:lease?.lease_until??null,
   due:{films:Number(due?.films??0),oldestDueSince:due?.oldest??null},
   controlAt:control.updated_at??null,totalStop,
   // AIR-811: the other runnable work of the pick's eligibility (signals, merged-away `present` rows, a due catch-up page), shown beside the Film count and never judged here
@@ -693,8 +691,8 @@ export async function readPersonStatusInputs(env,{now}){
    first('SELECT started_at FROM catalog_enrichment_tick ORDER BY started_at DESC LIMIT 1'),
   ]);
  }catch(error){throw failed('film_person_unavailable',error);}
- const progress=await readPersonProgressAt(env,{now:Date.parse(now)});
- return {sharedLane:{configured:true,control:{state:control.state},leaseUntil:lease?.lease_until??null,lastTick:tick?{startedAt:tick.started_at}:null},tickProgressAt:progress===undefined?null:progress};
+ const clocks=await readPersonClocks(env,{now:Date.parse(now)});
+ return {sharedLane:{configured:true,control:{state:control.state},leaseUntil:lease?.lease_until??null,lastTick:tick?{startedAt:tick.started_at}:null},tickProgressAt:clocks?.settledAt??null,tickClosedAt:clocks?.closedAt??null};
 }
 
 // ---- the run outbox (ADR 0211 decision 5 as amended by ADR 0219, ADR 0233 and ADR 0247; AIR-927) ----

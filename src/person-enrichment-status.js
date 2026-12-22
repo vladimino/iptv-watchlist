@@ -57,12 +57,13 @@ export const QUERIES=Object.freeze({
 const emptyFacts=now=>({now,scope:{read:'unreadable'},state:{read:'unread'},backlog:{total:null,capped:false,name:{backlog:null,failing:null},portrait:{backlog:null,failing:null}},head:{dueNow:null,oldestDueAt:null,nextRetryAt:null},signals:{pending:null,oldestAt:null,capped:false,read:'unread'},lastProgressAt:null,progress:unreadableProgress(),deep:null,deepRead:null,shared:null});
 
 // -> facts. A read problem is carried in the facts (never thrown); an unusable `now` is `facts.now===null` and reads nothing.
-export async function readFacts(env,{now,sharedLane=null,deep=false,tickProgressAt=null}={}){
+export async function readFacts(env,{now,sharedLane=null,deep=false,tickProgressAt=null,tickClosedAt=null}={}){
  let at=null;
  try{at=new Date(now).toISOString();}catch{at=null;}
  const facts=emptyFacts(at);
  facts.shared=normalizeShared(sharedLane);
- facts.tickProgressAt=tickProgressAt;
+ // the lane ran at the later of the two tick clocks: a settled lookup, or a closure of a Person no source can be asked about (ADR 0211 Addendum 1)
+ facts.tickProgressAt=ms(tickClosedAt)!==null&&(tickProgressAt===null||(ms(tickProgressAt)!==null&&ms(tickClosedAt)>ms(tickProgressAt)))?tickClosedAt:tickProgressAt;
  if(at===null){facts.scope={read:'unreadable',reason:'now_unreadable'};return facts;}
  let handle;
  try{handle=database(env);}catch{handle=null;}
@@ -262,7 +263,7 @@ export function present(facts,verdict=classify(facts)){
   deltas:{known:false},
  };
 }
-export async function readPersonEnrichmentStatus(env,{now,sharedLane=null,deep=false,tickProgressAt=null}={}){
- const facts=await readFacts(env,{now,sharedLane,deep,tickProgressAt});
+export async function readPersonEnrichmentStatus(env,{now,sharedLane=null,deep=false,tickProgressAt=null,tickClosedAt=null}={}){
+ const facts=await readFacts(env,{now,sharedLane,deep,tickProgressAt,tickClosedAt});
  return present(facts);
 }

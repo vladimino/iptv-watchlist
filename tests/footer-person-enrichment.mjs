@@ -35,7 +35,7 @@ function world({scope='on',bootstrap='done',control='active',lease=null,rows=[],
  for(let i=0;i<signals;i++)exec(file,`INSERT OR IGNORE INTO enrichment_signal (kind,subject,source,part,version,state,armed_at) VALUES ('person_changed','person:tmdb_actor/${i+1}','','',1,'pending','${T(-MIN)}');`);
  if(lease)exec(file,`INSERT INTO projection_run (projection,lease_id,lease_until,started_at) VALUES ('catalog_enrichment','lease-1','${lease}','${T(-MIN)}');`);
  for(const [i,t] of ticks.entries()){
-  const started=T(-t.ageMs),counts=JSON.stringify(t.person===undefined||t.person===false?{units:1}:{units:1,personAttempted:1,personCommitted:1,personNamesWritten:1,personPortraitsWritten:0,personFailed:0,personDeferred:0,personProgressAt:t.person});
+  const started=T(-t.ageMs),counts=JSON.stringify(t.person===undefined||t.person===false?{units:1,...(t.closed?{personClosedAt:t.closed}:{})}:{units:1,personAttempted:1,personCommitted:1,personNamesWritten:1,personPortraitsWritten:0,personFailed:0,personDeferred:0,personProgressAt:t.person,...(t.closed?{personClosedAt:t.closed}:{})});
   exec(file,`INSERT INTO catalog_enrichment_tick (tick_id,started_at,finished_at,state,counts_json) VALUES ('tick-${i}','${started}','${started}','finished','${counts}');`);
  }
  return file;
@@ -168,6 +168,10 @@ assert.deepEqual([...seen].sort(),['active','bootstrapping','disabled','failing'
  const {source}=await t.footer();
  assert.equal(source.lastSuccessAt,T(-20*MIN),'the newest valid personProgressAt, not the newest tick');
  assert.equal(source.code,'person_active','recent progress keeps old waiting work from being called stuck');}
+{// closures without a request: the lane runs, but no source answered, so no success time is shown
+ const t=setup(world({rows:due(4,{due:T(-8*H),updated:T(-8*H)}),ticks:[{ageMs:2*MIN,closed:T(-MIN)},{ageMs:7*H,person:T(-7*H)}]}));const {source}=await t.footer();
+ assert.deepEqual([source.code,source.lastSuccessAt],['person_active',T(-7*H)]);
+ const n=setup(world({rows:due(4,{due:T(-8*H),updated:T(-8*H)}),ticks:[{ageMs:2*MIN,closed:T(-MIN)}]}));const only=(await n.footer()).source;assert.deepEqual([only.code,only.lastSuccessAt],['person_active',null]);}
 {// a future progress stamp is refused by the model (unknown), never shown as a success
  const t=setup(world({rows:due(4),ticks:[{ageMs:MIN,person:T(2*H)}]}));const {source}=await t.footer();
  assert.equal(source.state,'unknown');assert.equal(source.lastSuccessAt,null);}
