@@ -607,7 +607,7 @@ Person name enrichment is designed to run inside the existing Catalog Enrichment
 
 [ADR 0270](../adr/0270-canonical-person-search-detail-and-owner-editor-in-admin.md) (**Accepted** 2026-12-21) specifies one Person-owned derived term index, one shared Person read contract over the S7 reader, Admin routes over it, and the owner editor on the canonical Person, merge and undo included. The Film index tables are not touched. Each production operation needs its own operation-specific owner GO.
 
-**Deployment state (22 December 2026):** the writers, operator, read routes, Admin page and owner editor are deployed, [migration 0092 is applied](../evidence/d1-migration/air-982-0092-apply-2026-12-22.md) and the Person Enrichment scope reads activated and enabled. The term index is not backfilled and its marker is `closed`, so **name search and browse are still unbuilt**.
+**Deployment state (22 December 2026):** the writers, operator, read routes, Admin page and owner editor are deployed, [migration 0092 is applied](../evidence/d1-migration/air-982-0092-apply-2026-12-22.md) and the Person Enrichment scope reads activated and enabled. The term index is only partly backfilled and its marker is `closed`, so **name search and browse are still unbuilt**.
 
 ```mermaid
 flowchart LR

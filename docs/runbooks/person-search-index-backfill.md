@@ -42,7 +42,7 @@ Actions are packed in id order into batches of at most 950 statements and 1 000 
 
 ## Step 1: schema apply (owner GO: apply the numbered migration)
 
-**Done on 22 Dec 2026** ([evidence](../evidence/d1-migration/air-982-0092-apply-2026-12-22.md)). Do not repeat it; the text below is the plan it followed. Steps 2 to 5 have no GO from that apply.
+**Done on 22 Dec 2026** ([evidence](../evidence/d1-migration/air-982-0092-apply-2026-12-22.md)). Do not repeat it; the text below is the plan it followed. Steps 2 to 5 have no GO from that apply. Step 3 was later started under its own GO and [stopped early](../evidence/d1-migration/air-982-0092-apply-2026-12-22.md#backfill-started-and-stopped) on `read_failed` (`overloaded`); steps 4 and 5 have not run.
 
 **Package.** `migrations/0092_person_search_index.sql`, SHA-256 `8d6e5920fee9e1ae38e0d7f77a6c1e2a19fb69287801a1a4a02491de42d95a99`, git blob `b08561de0c81dfdc8d69479ce6600cf79dc6828f`. Predecessor: 0091, applied and accepted ([evidence](../evidence/d1-migration/air-976-0091-apply-2026-12-21.md)); re-read the live version in the same session. Carrier `migrations/staged/person-search-index.sql`, SHA-256 `db340ff1a1dd992236a38fa322263b54846fafa25a8415f576b2747fa7011dfd`, git blob `bc3b601e64b4090bc78c924c55902468f3368a89`. Target: production D1 `iptv`, `3fba0e0a-44e9-4a3a-a7ba-edaee6bcafcb`. Window `--window v91` of `scripts/d1-migration-window-production.mjs`, reference `scripts/d1-migration-window-v91-reference.json`. Verify the pins against the merged bytes, then derive the digests at the exact GO checkout:
 
