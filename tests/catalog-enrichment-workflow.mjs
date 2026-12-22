@@ -14,6 +14,7 @@ import {CODE_VERSION} from '../src/catalog-enrichment-producer.js';
 import * as E from '../src/catalog-enrichment-episode-d1.js';
 import {EPISODE_SQL} from './catalog-enrichment-episode-lib.mjs';
 import {SWITCH_SQL} from './event-authority-lib.mjs';
+import {migratedCopy} from './schema-template.mjs';
 
 const root=fs.mkdtempSync(path.join(os.tmpdir(),'iptv-enrich-wf-'));
 process.on('exit',()=>{try{fs.rmSync(root,{recursive:true,force:true});}catch{/* best effort */}});
@@ -22,9 +23,9 @@ const rows=(file,text)=>{const r=sqliteSync(['-json','-bail',file],{input:text+'
 const template=path.join(root,'template.sqlite');
 const templateV67=path.join(root,'template-v67.sqlite');
 // Ordinary cases run on the full current chain. Only the staged (unnumbered) episode file is authored against a complete v67 and guards on it, so the episode cases use the explicit v67 base below (AIR-862 put 0068 into the chain).
-assert.equal(sqlite(template,fs.readdirSync('migrations').filter(name=>/^\d{4}_.*\.sql$/.test(name)).sort().map(name=>fs.readFileSync('migrations/'+name,'utf8')).join('\n')).status,0);
+migratedCopy(template);
 sqlite(template,"UPDATE owner_review_authority SET mode='d1',generation=1 WHERE id=1");
-assert.equal(sqlite(templateV67,fs.readdirSync('migrations').filter(name=>/^\d{4}_.*\.sql$/.test(name)&&Number(name.slice(0,4))<=67).sort().map(name=>fs.readFileSync('migrations/'+name,'utf8')).join('\n')).status,0);
+migratedCopy(templateV67,67);
 sqlite(templateV67,"UPDATE owner_review_authority SET mode='d1',generation=1 WHERE id=1");
 const VERIFY="UPDATE film_person_baseline SET state='loading',reference='t' WHERE id=1;UPDATE film_person_baseline SET state='verified' WHERE id=1;";
 const EMPTY='4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945';

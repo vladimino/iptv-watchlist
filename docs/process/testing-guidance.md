@@ -17,3 +17,11 @@ Scope: how core tests (`npm test`) handle time. Source of the standard: the AIR-
 Event-loop turns (`await new Promise(r => setImmediate(r))`) are an acceptable bound where a test only needs "the other contender has had its chance to arrive"; they depend on no elapsed time.
 
 Not covered here: Person V1 files (a separate contract), and nightly-only timing groups (`nonFunctional(...)` scenarios), which may measure real elapsed time by design.
+
+## Temporary directories (AIR-995)
+
+1. **`npm test` is clean:** the runner gives each run one `iptv-run-*` root as `TMPDIR` and deletes it (AIR-583).
+2. **Run a single file with `npm run test:one -- tests/x.mjs`** when disk matters (parallel agent runs, loops). It is `node --import ./tests/tmp-scope.mjs`: the file works in a private `iptv-direct-*` root that is deleted on a passing exit and on SIGINT/SIGTERM. After a failing exit the root is kept and its path printed to stderr, as evidence; `IPTV_TEST_KEEP_TMP=1` keeps it on a pass too. SIGKILL and a crash cannot be handled. The wrapper hides one-off creators from an external TMPDIR measurement by design; it does not make them clean.
+3. **A bare `node tests/x.mjs` still leaves the directories of one-off creators** (files that call `mkdtemp(os.tmpdir())` themselves); see the evidence file for the remaining count and size.
+4. **A shared helper that creates a temporary directory removes it:** use `scratchDir(prefix)` from `tests/scratch-dir.mjs` (deleted at a passing exit, kept after a failure, only directories it created). New helpers imported by several files must do this; a one-off in a single file may use it too. `tests/tmp-scope-leak.mjs` covers the preload and the helpers fixed so far; it does not force a line into every new test.
+5. Never clean `iptv-*` directories you did not create.

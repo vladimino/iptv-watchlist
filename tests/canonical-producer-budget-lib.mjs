@@ -6,6 +6,7 @@ import os from 'os';
 import path from 'node:path';
 import {d1Standin} from './d1-standin.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
+import {migratedCopy} from './schema-template.mjs';
 import * as Fence from '../src/canonical-producer-fence.js';
 import * as Chain from '../src/canonical-producer-chain.js';
 import {runProducerWorkflow} from '../src/canonical-producer-workflow.js';
@@ -18,7 +19,7 @@ export const one=(file,text)=>Object.values(rows(file,text)[0]||{})[0];
 export const AT='2026-11-16T10:00:00.000Z';
 export const P='run-p';
 const template=path.join(root,'t.sqlite');
-assert.equal(sqlite(template,fs.readdirSync('migrations').filter(name=>/^\d{4}_.*\.sql$/.test(name)).sort().map(name=>fs.readFileSync('migrations/'+name,'utf8')).join('\n')).status,0);
+migratedCopy(template);
 sqlite(template,"UPDATE owner_review_authority SET mode='d1',generation=1 WHERE id=1");
 let n=0;
 function database(){

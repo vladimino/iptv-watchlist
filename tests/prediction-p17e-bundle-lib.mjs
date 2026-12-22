@@ -1,3 +1,4 @@
+import {scratchDir} from './scratch-dir.mjs';
 // AIR-921 (ADR 0245 P17e): the REAL built Worker bundle (dist/server/index.js) in a Worker-like vm, in three variants of the ONE route seam line, and a migrated D1 world holding BOTH the legacy
 // prediction tables and the 0064 relational tables, so a read of the wrong authority is visible in the statement log.
 //   'dormant'  the bundle exactly as built: the seam answers `legacy` and reads nothing.
@@ -44,7 +45,7 @@ export function loadBundle(variant,{seam=null}={}){
 }
 
 // ---- the D1 world ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------
-const root=fs.mkdtempSync(path.join(os.tmpdir(),'iptv-p17e-'));
+const root=scratchDir('iptv-p17e-');
 const chain=fs.readdirSync('migrations').filter(name=>/^\d{4}_.*\.sql$/.test(name)).sort();
 export const sqlite=(file,text)=>{const r=sqliteSync(['-bail',file],{input:'PRAGMA foreign_keys=ON;\n'+text,encoding:'utf8',maxBuffer:1<<28});if(r.status!==0)throw new Error(r.stderr);};
 export const AT='2026-11-25T10:00:00.000Z';
