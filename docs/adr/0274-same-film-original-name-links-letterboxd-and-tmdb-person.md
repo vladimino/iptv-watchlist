@@ -26,7 +26,9 @@ One human exists as two canonical Persons, one from Letterboxd and one from TMDB
 
 **Never automatic.** An ambiguous or one-to-many name; a rejected row of the pair; a split or reverted merge of one of its records; another TMDB identity on the Letterboxd side; another Letterboxd identity on the TMDB side; the id asserted by a third Person; disagreeing IMDb or Wikidata keys. An owner `different` has no stored verdict (ADR 0242): its stored forms are the rejected row and the split or reverted merge, and both block the pair permanently. Each writing batch proves these facts again and fences the revisions read.
 
-**Failure.** Linking never blocks credit writes. A failure is reported and the pair is decided again at the next run of the Film. Replay writes nothing.
+**When it runs.** In the Catalog Enrichment credits step, when Letterboxd is the chosen credit source and the Film has a trusted TMDB id: the TMDB answer is then a required input of the link, and both complete credit lists are fetched. Linking never blocks credit writes. A failed, deferred or unanswered link keeps the Film's credits row due (with the ordinary backoff), and the pair is decided again. Replay writes nothing.
+
+**Display.** A joined Person without an accepted name keeps showing the Russian spelling that TMDB gave as `name`: in the fallback only, a Cyrillic `name` of a TMDB record comes before the other source names. The accepted-name hierarchy is unchanged.
 
 **Unchanged.** The one-namespace credit write rule; `co_credit` over stored credits; the resolver; a name alone, a transliteration, a portrait or AI output is never identity. No migration, no new queue, flag, state or Scheduled Task.
 
@@ -48,10 +50,10 @@ The owner corrects a wrong link by rejecting the assertion and detaching the rec
 ## Evidence
 
 - **Original decision:** AIR-1013, owner choice of the matching rule, 2026-12-22; the text of this record is not yet accepted.
-- **Implementation:** [`src/domain/person-name-link.js`](../../src/domain/person-name-link.js), [`src/canonical-person-name-link.js`](../../src/canonical-person-name-link.js), [`tests/canonical-person-name-link.mjs`](../../tests/canonical-person-name-link.mjs).
+- **Implementation:** [`src/domain/person-name-link.js`](../../src/domain/person-name-link.js), [`src/canonical-person-name-link.js`](../../src/canonical-person-name-link.js), [`src/catalog-enrichment-producer.js`](../../src/catalog-enrichment-producer.js), [`tests/canonical-person-name-link.mjs`](../../tests/canonical-person-name-link.mjs), [`tests/canonical-person-name-link-producer.mjs`](../../tests/canonical-person-name-link-producer.mjs).
 - **Dated verification:** not recorded.
 - **Uncertainty:** how many existing duplicates the rule covers is not measured; a TMDB `original_name` in a non-Latin script never matches a Latin Letterboxd name.
 
 ## Follow-ups
 
-AIR-1013: wiring into the Catalog Enrichment credits step, then the owner-approved run over existing Films.
+AIR-1013: the owner-approved run over existing Films.

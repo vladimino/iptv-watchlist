@@ -102,9 +102,10 @@ const bypass = (copy, tables, body) => { const triggers = sql(copy, `SELECT name
   const direct = srcFiles.filter(name => !['canonical-person-store.js', 'canonical-person-membership.js'].includes(name) && /^import[^;]*from\s+['"]\.\/canonical-person-(store|membership)\.js['"]/m.test(text(name)) && [...text(name).matchAll(/^import\s*\{([^}]*)\}\s*from\s+['"]\.\/canonical-person-(?:store|membership)\.js['"]/gm)].some(match => writerNames.test(match[1])));
   // ADR 0274 (AIR-1013) is the second direct caller: the name link's rollback contract is that it changes membership only (no legacy row), so a return to legacy authority shows the two source Persons as before the link.
   assert.deepEqual(direct, ['canonical-person-name-link.js', 'canonical-person-owner-commands.js']);
+  // The C1 credits step is the name link's runtime caller (the linker itself writes only in canonical mode), so the walk stops there as it does at the Person lane.
   const reached = new Set(), queue = [...direct];
-  while (queue.length) { const name = queue.shift(); if (reached.has(name)) continue; reached.add(name); if (name === 'person-enrichment-lane.js') continue; queue.push(...importers(name)); }
-  assert.deepEqual([...reached].sort(), ['canonical-person-name-link.js', 'canonical-person-owner-commands.js', 'canonical-person-owner-editor.js', 'canonical-person-owner-preview.js', 'person-enrichment-lane.js'], 'a shadow-only writer (the S6a owner preview only reads and, on a confirmed command, calls the editor) reachable outside the O4 lane needs its projection/rollback contract first');
+  while (queue.length) { const name = queue.shift(); if (reached.has(name)) continue; reached.add(name); if (name === 'person-enrichment-lane.js' || name === 'catalog-enrichment-producer.js') continue; queue.push(...importers(name)); }
+  assert.deepEqual([...reached].sort(), ['canonical-person-name-link.js', 'canonical-person-owner-commands.js', 'canonical-person-owner-editor.js', 'canonical-person-owner-preview.js', 'catalog-enrichment-producer.js', 'person-enrichment-lane.js'], 'a shadow-only writer (the S6a owner preview only reads and, on a confirmed command, calls the editor) reachable outside the O4 lane needs its projection/rollback contract first');
 }
 
 // ---- the count+sum CAS rests on the revision-writer invariant: no runtime or production writer deletes, lowers or replaces a canonical_revision row ----

@@ -514,6 +514,8 @@ writeAtomic('dist/server/index.js',[
   'const {readControl,emitUpgradeStatement}=CatalogEnrichmentStore;\n'+
   'const {runUnit:runUnitRaw,unitKeys}=CatalogEnrichmentUnits;\n'+
   'const {aliasGaps,sourceNameAliases}=CanonicalPersonMutation;\n'+
+ 'const {readPersonSchema}=PersonKeys;\n'+
+ 'const linkFilmCreditNames=(...args)=>CanonicalPersonNameLink.linkFilmCreditNames(...args);\n'+
   'const {fetchLetterboxd,fetchTmdb,fetchWikidata}=CatalogEnrichmentSources;\n'+
   'const {readProvenance,confidenceOf,storedValue,valueDigest,addCounts:addProvenance,emptyCounts:emptyProvenanceCounts}=FilmMetadataProvenance;\n'+
   'const {readTitleSource,classifyStoredOriginalTitleG2}=TitleSourceCarrier;\n'),
@@ -551,6 +553,17 @@ writeAtomic('dist/server/index.js',[
   'const {OWNER_UNAVAILABLE:OWNER_AUTHORITY_UNAVAILABLE,ownerDecision,ownerIncident,ownerSnapshotStatements,readOwnerPersonSnapshot}=CanonicalPersonOwner;\n'+
   'const {MERGE_PERSON_CAP,SPLIT_GROUP_CAP,connectedStep,evidenceDigest,mintSplitPersonId,planFactScopes,planMerge,planSplit,stableJson}=DomainPersonMembership;\n'+
   'const {planPersonSearchMaintenance}=PersonSearchIndexWriter;'),
+ scopedImports('src/canonical-person-store.js','CanonicalPersonStore','const {assertWritable,database,failed,many,one,readWriterGate}=FilmPersonAuthority;\n'+
+  'const {fenced}=CanonicalMutations;\n'+
+  'const {personSearchIndexPresent,planPersonSearchMaintenance}=PersonSearchIndexWriter;\n'+
+  'const {EVENT_STORED,PERSON_ID,PERSON_STATEMENT_CAP,SOURCES,claimsOfList,creditEffectPlan,creditEffectStatements,flag,isNativeRow,json,nativeKeyOf,normalizeShadowRecords,optional,ordinal,personId,readPersonSchema,recordWriteStatements,text,validKey,PERSON_OBJECTS,resolvePersonId,OBTAINED,PERSON_SCHEMA_VERSION,SCHEMES,claimRevisionSql,claimStatements,claimsOfKeys,creditFilmRevisions,filmRevisionStatements,holderSql,keyParamsOf,keysOfPersonsSql,movingCreditFilmStatements,movingCreditFilms,nativeIdsSql,nativeSql}=PersonKeys;'),
+ scopedImports('src/domain/person-name-link.js','DomainPersonNameLink','const {personFold}=PersonIdentity;'),
+ scopedImports('src/canonical-person-name-link.js','CanonicalPersonNameLink','const {database,failed,many,one}=FilmPersonAuthority;\n'+
+  'const {readPersonSchema}=PersonKeys;\n'+
+  'const {writeRecordEvidence}=CanonicalPersonStore;\n'+
+  'const {mergePersons}=CanonicalPersonMembership;\n'+
+  'const {evidenceDigest}=DomainPersonMembership;\n'+
+  'const {matchCreditNames}=DomainPersonNameLink;'),
  scopedImports('src/canonical-person-owner-registration.js','CanonicalPersonOwnerRegistration','const {database,failed,many,one}=FilmPersonAuthority;\n'+
   'const {readOwnerPersonSnapshot,decisionOf,ownerDecisionConflicts,ownerIncident,OWNER_UNAVAILABLE}=CanonicalPersonOwner;\n'+
   'const {previewMerge,previewRevert}=CanonicalPersonMembership;\n'+

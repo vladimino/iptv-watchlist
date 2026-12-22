@@ -8,7 +8,8 @@ import {sqliteSync} from './sqlite-session.mjs';
 import {mutateFilm, mutatePerson} from '../src/canonical-mutations.js';
 import {rejectKeyRow, splitPerson} from '../src/canonical-person-membership.js';
 import {writeRecordEvidence} from '../src/canonical-person-store.js';
-import {readPersonFilmography} from '../src/canonical-person-reader.js';
+import {readCanonicalPerson, readPersonFilmography} from '../src/canonical-person-reader.js';
+import {catalogFilmCredits} from '../src/film-credits-reader.js';
 import {linkFilmCreditNames, NAME_LINK_RULE} from '../src/canonical-person-name-link.js';
 import {matchCreditNames} from '../src/domain/person-name-link.js';
 
@@ -246,6 +247,22 @@ const pairWorld = async () => { const file = world(); await addPerson(file, TA, 
   const before = dump(file);
   assert.deepEqual(outcome(await link(file, {filmId: OTHER, tmdbId: '5', ...credits})), {already: [SLUG]});
   assert.equal(dump(file), before);
+}
+
+// ---- the display fallback of a joined Person: the Russian TMDB spelling, also when the Letterboxd record is named only after the join ----
+{
+  const file = world();
+  await addPerson(file, TA, 'actor', OTHER);
+  await mutatePerson(envOf(file), {id: TA, expectedRevision: rev(file, 'person', TA), at: AT, person: {contractVersion: 1, roleId: TA.slice(7), aliases: [{kind: 'name', value: 'Кифер Сазерленд'}]}});
+  await addPerson(file, LA);
+  await link(file);
+  assert.equal(holder(file, TA), LA, 'the Letterboxd record holds the joined Person');
+  const fallback = async () => (await readCanonicalPerson(envOf(file), LA)).name.original;
+  assert.equal(await fallback(), 'Кифер Сазерленд');
+  await mutatePerson(envOf(file), {id: LA, expectedRevision: rev(file, 'person', LA), at: AT, person: {contractVersion: 1, roleId: LA.slice(7), aliases: [{kind: 'name', value: 'Kiefer Sutherland'}]}});
+  assert.equal(await fallback(), 'Кифер Сазерленд', 'record id order alone would take the Latin name');
+  const credits = await catalogFilmCredits(envOf(file), FILM);
+  assert.equal(credits.people.find(item => item.personId === LA)?.name.value, 'Кифер Сазерленд', JSON.stringify(credits));
 }
 
 console.log('canonical person name link (AIR-1013, ADR 0274): matcher, both admission orders, guards, replay, split not redone, retry');
