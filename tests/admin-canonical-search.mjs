@@ -84,6 +84,21 @@ import {Reader, root, sqlite, T, file, corpus, counters, rowStats, env, get, adm
   assert.equal(counters.snapshot, 0, 'no fault falls back to the snapshot');
 }
 
+// AIR-997: in canonical Person authority the Admin detail forwards the read options, so it sends no uncapped credit read
+{
+  const personFile = path.join(root, 'canonical-person.sqlite');
+  fs.copyFileSync(file, personFile);
+  sqlite(personFile, "UPDATE canonical_person_authority SET mode='canonical',generation=generation+1 WHERE id=1;");
+  const seen = [];
+  const url = new URL('https://example.test/api/admin/film-id/' + encodeURIComponent('film:n1'));
+  const response = await vm.runInContext('adminReadRoute', context)(new Request(url), {DB: d1Standin(personFile, {onQuery: async text => { seen.push(text); }}), BUCKET: env.BUCKET}, url);
+  const body = await response.json();
+  assert.deepEqual([response.status, body.verdict.sections.credits.state, body.verdict.sections.credits.authority], [200, 'resolved', 'canonical']);
+  assert.deepEqual(body.aliases, [{kind: 'alias', value: 'Nowhere Alias'}]);
+  assert.ok(seen.length > 0);
+  assert.deepEqual(seen.filter(text => /FROM film_person_credit WHERE/.test(text)), [], 'no uncapped credit read');
+}
+
 // ---- detail by film.id --------------------------------------------------------------------------------------------------------------------------------------------------------
 {
   const outsider = await get('/api/admin/film-id/' + encodeURIComponent('film:n1'));

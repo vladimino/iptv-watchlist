@@ -757,15 +757,15 @@ const CAST_SQL='SELECT mode,generation FROM canonical_person_authority WHERE id=
 const absentTable=error=>/no such table/i.test(String(error?.message||error))||/no such table/i.test(String(error?.cause?.message||''));
 const castOwn=id=>{const tmdb=/^tmdb_(\d+)$/.exec(String(id));return tmdb?'film:tmdb:'+tmdb[1]:'film:'+id;};
 const chunked=async(db,ids,read)=>{const out=[];for(let at=0;at<ids.length;at+=TITLE_READ_CHUNK)out.push(...await read(ids.slice(at,at+TITLE_READ_CHUNK)));return out;};
-function projectCastRows(rows){
+export function projectCastRows(rows){
  const named=[];let creditsPartial=false;
- const text=value=>typeof value==='string'&&value?value:null;
+ const text=value=>typeof value==='string'&&value.trim()?value:null;// a whitespace-only alias is not a name
  for(const role of ['director','actor']){
   const roleRows=rows.filter(item=>item.role===role);
   if(roleRows.length>CAST_CAP||roleRows.some(item=>Number(item.probe_full)===1))creditsPartial=true;
   for(const item of roleRows.slice(0,CAST_CAP)){
    let display;try{display=canonicalCreditName(item,declaredLanguage);}catch{throw failed('canonical_read_unavailable');}
-   const person={id:String(item.role_id),name:display.name??null,holder:String(item.person_id)};
+   const person={id:String(item.role_id),name:text(display.name),holder:String(item.person_id)};
    if(text(display.original))person.original=display.original;
    named.push({role,person,holder:String(item.person_id),name:person.name??null,revision:item.holder_revision==null?null:Number(item.holder_revision)});
   }
