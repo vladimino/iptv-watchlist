@@ -380,7 +380,7 @@ writeAtomic('dist/server/index.js',[
   'const {resolvePersonId,validKey}=PersonKeys;\n'+
   'const {declaredLanguage}=LocalizationSources;\n'+
   'const {groupOfFact,nameFactOf,originalName,preferredName,ROLES}=CanonicalPersonReadModel;\n'+
-  'const {PersonSearchIndex,readyVerdict,READY_SQL,NO_SUCH_SCHEMA}=PersonSearchIndexAccess;'),
+  'const {PersonSearchIndex,readyVerdict,NAMED_PERSONS_RELATION,READY_SQL,NO_SUCH_SCHEMA}=PersonSearchIndexAccess;',{extra:['PersonSearchError']}),
  scopedImports('src/person-detail-route.js','PersonDetailRoute','const {database,many,one}=FilmPersonAuthority;\n'+
   'const {FILMOGRAPHY_MAX_LIMIT,readCanonicalPerson,readPersonFilmography,readPersonGate}=CanonicalPersonReader;\n'+
   'const {displayTitles:canonicalDisplayTitles}=CanonicalReadModel;\n'+
@@ -459,6 +459,10 @@ writeAtomic('dist/server/index.js',[
   'const {personDetailEntry}=PersonDetailRoute;\n'+
   'const {filmInJsonSql,programmeState,readFactAuthorities,readPersonalMarks,readProgrammeMarks,readProgrammeSet,readWatchlistMarks,sameFactAuthorities,watchedFilmSql,watchlistFilmSql}=PersonFilmFacts;'),
  scopedImports('src/person-document-route.js','PersonDocumentRoute','const {personPageIdentity}=PersonPageRoute;'),
+ scopedImports('src/person-catalog-reader.js','PersonCatalogReader','const {normalizeFilmSearchText}=FilmSearch;\n'+
+  'const {NAMED_PERSONS_SQL,PersonSearchError,encodePersonSearchCursor,hydratePersonCards,openPersonSearchCursor,parsePersonSearchRequest,personQueryDigest,personSearchCompleteSet,personSearchContext,personSearchGate,personSearchIndexVerdict,personSearchReads,searchPersons}=PersonSearchReader;\n'+
+  'const {JSON_FILM_IDS_SQL,WATCHED_FILM_IDS_SQL,WATCHLIST_FILM_IDS_SQL,filmInJsonSql,programmeState,readFactAuthorities,readProgrammeSet,sameFactAuthorities,watchedFilmSql,watchlistFilmSql}=PersonFilmFacts;\n'+
+  'const {UNREAD_PORTRAIT,personPortraits}=FilmCredits;'),
  scopedImports('src/film-history-sources.js','FilmHistorySources','const {sha256Hex}=Sha256Sync;\n'+
   'const {countedDatabase}=FilmAggregate;\n'+
   'const {readRatingsAuthority}=RatingsD1;\n'+
@@ -594,6 +598,7 @@ writeAtomic('dist/server/index.js',[
   'const {anchorDigest,applicableSources,computeAnchors,nextClass,priorityClass,universalPriorityClass}=CatalogEnrichmentPlan;\n'+
   'const {usableCoreField,usableCoreReadiness}=FilmReadiness;\n'+
   'const {processFilm,CODE_VERSION}=CatalogEnrichmentProducer;\n'+
+  'const {filmFailure,logFilmFailure}=CatalogEnrichmentProducer;\n'+
   'const {addCounts:addProvenance,emptyCounts:emptyProvenanceCounts}=FilmMetadataProvenance;\n'+
   'const {scopeOn:personScopeOn,consumeSignals:consumePersonSignals,peekDue:peekPersonDue,settleNameReceipts:settlePersonReceipts,runUnit:runPersonUnit,unitKey:personUnitKey,aiPage:personAiPage,runAi:runPersonAi}=PersonEnrichmentLane;\n'+
   'const {rearmRechecks:rearmPersonRechecks,nextWake:nextPersonWake,hasRunnable:hasPersonRunnable,metrics:personMetrics}=PersonEnrichmentStore;\n'+

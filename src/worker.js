@@ -2286,6 +2286,17 @@ async function epgSnapshotPin(env){
  if(!out.ok)throw watchlistError(out.reason);
  return {films:out.films,observedAt:out.pin.watchlistObservedAt,run:{version:out.pin.watchlistVersion,snapshotId:out.pin.watchlistSnapshotId,lastSuccessAt:out.pin.watchlistLastSuccessAt,listSha256:out.pin.watchlistListSha256,...(out.warning?{warning:out.warning}:{})}};
 }
+// AIR-867 (audit F8): the part of the completed programme that `composeWatchlist` can use for these TMDB movie ids, read by key instead of decoding the whole programme: the members of the
+// generation that hold the id (their ids come from the watchlist part of the same generation, which holds the same ids and TMDB ids) and the catalog key `tmdb_<n>` when it is not itself a member.
+function watchlistProgrammeReader(pinned,document){
+ const films=(document?.films||[]).filter(film=>film&&film.id!=null),members=new Set(films.map(film=>String(film.id)));
+ return async ids=>{
+  const wanted=new Set(ids),owners=films.filter(film=>film.tmdbId!=null&&wanted.has(String(film.tmdbId))),catalog=[...wanted].filter(id=>!members.has('tmdb_'+id));
+  const shows=await PublishedEpg.readKeyedShowsAt(pinned,pinned.epgPin.programmeRunId,pinned.epgPin.generation,[...owners.map(film=>film.id),...catalog.map(id=>'tmdb_'+id)]);
+  const held=id=>shows.get(String(id))||[];
+  return {films:owners.map(film=>({id:film.id,tmdbId:film.tmdbId,shows:held(film.id)})),catalogFilms:catalog.map(id=>({id:'tmdb_'+id,tmdbId:id,shows:held('tmdb_'+id)}))};
+ };
+}
 // The reader seam (ADR 0186 decision 6): membership and order from the CURRENT snapshot, stored shows from the pinned generation. `legacy` is the document the caller loaded as before and is returned
 // unchanged unless the marker is `d1`. A read-time composition: it writes nothing and never changes the programme generation (ADR 0107). `box` receives the marker state the answer rests on, for the
 // final fence of the route (`watchlistStill`). A lid with no stored record is identified only through a VERIFIED canonical identity: the Film/Person reader must be in `d1` mode, the record must not
@@ -2324,6 +2335,8 @@ async function composeWatchlistRead(env,legacy,programme=null,box=null){
    }
   }catch{identity.clear();enrichment.clear();}
  }
+ // AIR-867: a caller that did not load the programme passes a reader instead; it is asked only for the movie identities that can join a stored show.
+ if(typeof programme==='function')programme=await programme([...identity.values()].filter(value=>typeof value!=='object').map(String));
  const doc=WatchlistComposition.composeWatchlist({snapshot:out.snapshot,generation:{watchlist:legacy,programme},identityByLid:identity,enrichmentByLid:enrichment}).doc;
  await watchlistStill(env,{gate});
  return doc;
@@ -4087,9 +4100,16 @@ async function routeRequest(request,env,execution){
     const gate=await titleReadGate(env);
     const pinned=await pinEpg(env);
     let data=await loadJSON(pinned,'watchlist.json');
-    const report=await loadJSON(pinned,'programme.json');
-    if(pinned.epgPin?.authority!=='d1'&&report?.films?.length===report.watchlistCount&&data?.updatedAt!==report.updatedAt)data={updatedAt:report.updatedAt,films:report.films};
-    const wbox={};data=await composeWatchlistRead(env,data,report,wbox);
+    let programme;
+    if(pinned.epgPin?.authority==='d1'){
+     // AIR-867: no whole programme read. A published run always stores its watchlist part, so a missing one is a broken install, not an empty list.
+     if(pinned.epgPin.programmeRunId&&!data){const error=new Error('published_epg_unavailable');error.code='published_epg_unavailable';throw error;}
+     programme=pinned.epgPin.programmeRunId?watchlistProgrammeReader(pinned,data):null;
+    }else{
+     programme=await loadJSON(pinned,'programme.json');
+     if(programme?.films?.length===programme.watchlistCount&&data?.updatedAt!==programme.updatedAt)data={updatedAt:programme.updatedAt,films:programme.films};
+    }
+    const wbox={};data=await composeWatchlistRead(env,data,programme,wbox);
     if(!data){const castProof=await applyEmbeddedCast(env,{films:[]});return await titleReadFinish(env,gate,json({films:[]}),castProof);}
     if(gate?.mode==='d1')await presentSurfaceTitles(env,data.films||[]);
     const titles=gate?.mode==='d1'?null:await localizedTitleStore(env,pinned,gate,data?.films||[]);
@@ -4107,6 +4127,12 @@ async function routeRequest(request,env,execution){
   if(url.pathname==='/api/catalog/available'&&request.method==='GET')return await catalogAvailableRoute(env,request);
   if(url.pathname==='/api/catalog/search'&&(request.method==='GET'||request.method==='HEAD')){
    const answered=await FilmSearchReader.filmSearchResponse(env,Object.fromEntries(url.searchParams.entries()));
+   if(request.method==='HEAD')return new Response(null,{status:answered.http,headers:{'Cache-Control':'no-store'}});
+   return json(answered.body,answered.http);
+  }
+  // AIR-997 (ADR 0271): the user catalog of Persons, `person-catalog/1`. A read route that writes nothing (ADR 0107); while the Person index is unbuilt it answers the typed 503.
+  if(url.pathname==='/api/catalog/persons'&&(request.method==='GET'||request.method==='HEAD')){
+   const answered=await PersonCatalogReader.personCatalogResponse(env,Object.fromEntries(url.searchParams.entries()));
    if(request.method==='HEAD')return new Response(null,{status:answered.http,headers:{'Cache-Control':'no-store'}});
    return json(answered.body,answered.http);
   }

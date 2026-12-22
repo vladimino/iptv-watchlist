@@ -385,6 +385,10 @@ export const FILES={
  "migration-window-v47-runtime-compat.mjs": {
   "suite": "core"
  },
+ "person-catalog-api.mjs": {
+  "suite": "core",
+  "note": "AIR-997: person-catalog/1 list on the real migration chain and the staged Person index; every filter and order against a plain computation, cursors, partial failures, zero writes, plans."
+ },
  "person-catalog-screen.mjs": {
   "suite": "core"
  },
@@ -1112,6 +1116,15 @@ export const FILES={
   "suite": "core"
  },
  "catalog-enrichment-due-head.mjs": {
+  "suite": "core"
+ },
+ "catalog-enrichment-due-order.mjs": {
+  "suite": "core"
+ },
+ "catalog-enrichment-film-throw.mjs": {
+  "suite": "core"
+ },
+ "worker-bundle-scope-names.mjs": {
   "suite": "core"
  },
  "catalog-enrichment-signal-scan.mjs": {
