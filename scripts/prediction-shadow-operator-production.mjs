@@ -305,6 +305,14 @@ export function readObjectFrom(r2) {
   };
 }
 
+export function createCorpusHttpEnv(target, extras = {}) {
+  if (!target || typeof target !== 'object') stop('d1_binding_required');
+  return createHttpD1Env({
+    endpoint: target.endpoint, accountId: target.accountId, apiToken: target.apiToken, databaseId: target.databaseId,
+    budget: CORPUS_BUDGET, retries: CORPUS_HTTP_READ_RETRIES, ...extras,
+  });
+}
+
 export async function composeCycle({db, readObject, allowWrite = false, journalLimits, mapping = null} = {}) {
   const relationalDb = gatedDb(db, {allowWrite});
   const schema = await readSchemaState(relationalDb);
@@ -312,6 +320,7 @@ export async function composeCycle({db, readObject, allowWrite = false, journalL
   const {compatibility, assess} = await loadCompatibility(relationalDb, loaded);
   const resolve = key => loaded.byKey[key] || {fence: 'identity_unproven'};
   const spellingsOf = filmId => loaded.films.get(filmId) || [];
+  // A truthy mapping echoes the digest and disables the live pin. The write cycle must remint, not reuse the review snapshot.
   const readMappingDigest = async () => mapping
     ? mapping.mappingDigest
     : mappingDigestOf((await loadMapping(relationalDb, await holderKeys(relationalDb))).byKey);
@@ -350,7 +359,7 @@ function requireCommitGo(args) {
   if (!HEX.test(String(args.bindingDigest || ''))) stop('l3_go_required', '--binding-digest');
 }
 
-export async function runProduction({args, db, readObject, mapping = null} = {}) {
+export async function runProduction({args, db, readObject, mapping = null, createWriteDb = null} = {}) {
   if (!args || args.mode === 'inert') return {kind: 'inert', wrote: false, problem: 'inert', detail: 'default invocation writes nothing and reads no corpus'};
   if (args.mode === 'status') {
     requireTarget(args);
@@ -375,7 +384,9 @@ export async function runProduction({args, db, readObject, mapping = null} = {})
   if (operation.digest !== args.bindingDigest) return {kind: 'commit', wrote: false, problem: 'binding_mismatch', expected: args.bindingDigest, observed: operation.digest};
   if (args.tokenDigest && operation.token?.digest !== args.tokenDigest) return {kind: 'commit', wrote: false, problem: 'token_mismatch', expected: args.tokenDigest, observed: operation.token?.digest};
   if (args.manifestDigest && operation.manifestDigest !== args.manifestDigest) return {kind: 'commit', wrote: false, problem: 'manifest_mismatch', expected: args.manifestDigest, observed: operation.manifestDigest};
-  const writable = await composeCycle({db, readObject, allowWrite: true, journalLimits: limits, mapping});
+  // A fresh HTTP env (new CORPUS_BUDGET.requests counter). Do not inherit the inner-review remainder, and do not pass composed.mapping: that would echo the digest and skip the live pin.
+  const writeDb = typeof createWriteDb === 'function' ? await createWriteDb() : db;
+  const writable = await composeCycle({db: writeDb, readObject, allowWrite: true, journalLimits: limits});
   const committed = await OP.runOfflineCycle({...writable.ctx, commit: true, consume: true, operation});
   return {kind: 'commit', wrote: committed.wrote === true, mappingDigest: writable.mapping.mappingDigest, result: committed};
 }
@@ -383,12 +394,9 @@ export async function runProduction({args, db, readObject, mapping = null} = {})
 async function productionHandles() {
   const target = readTarget(process.env);
   if (target.databaseId !== PRODUCTION_DATABASE_ID || target.databaseName !== PRODUCTION_DATABASE_NAME) stop('target_mismatch', 'production database iptv only');
-  const http = createHttpD1Env({
-    endpoint: target.endpoint, accountId: target.accountId, apiToken: target.apiToken, databaseId: target.databaseId, budget: CORPUS_BUDGET,
-    retries: CORPUS_HTTP_READ_RETRIES,
-  });
+  const http = createCorpusHttpEnv(target);
   const r2 = createReadOnlyClient({credentials: readCredentials(process.env)});
-  return {db: http.env.DB, readObject: readObjectFrom(r2)};
+  return {db: http.env.DB, readObject: readObjectFrom(r2), createWriteDb: () => createCorpusHttpEnv(target).env.DB};
 }
 
 function usage() {
