@@ -51,7 +51,16 @@ One shared component for the catalog, the detail header and the Film page People
 
 ### 5. Film page People block
 
-The Film page renders programme, Watchlist and Finds films from the row already loaded, without a detail read. So whenever **any** Film page opens, the client issues one separate bounded **People read** for that Film (decision 7); the programme and Watchlist payloads do not grow. Separate blocks for director and actors, each with one of: `loading`, `ready`, `partial`, `empty` («Актёры пока неизвестны», «Режиссёр пока неизвестен»), `unknown` (no canonical Film is resolved for the page id: «Сведения о людях не определены»), `unavailable` («Сведения о людях недоступны», with retry). **All** actors are shown: no ten-item cap and no «Показать всех». The only bound is the existing canonical read of 200 credits per role (`CAST_CAP`). `partial` means: «Ещё N без имени» when credits within that read lack a name, and «Показаны не все участники», with no number, when the read reports `creditsPartial`. In `unknown` and `unavailable`, including an identity conflict and a non-canonical person authority, names already carried by the loaded row may be shown as plain text, without links or portraits and with «Список может быть неполным» (a stored cast may already have been cut upstream). A late answer for another Film is dropped. A blank name is never rendered: no bare commas, empty cards, empty links or `undefined`. The bare-commas defect is fixed in P5 (AIR-1000). `creditLinks` in `public/app.js` joins whatever names it receives, while the canonical projection (`projectCastRows`) already drops empty ones; the producer of the blank names is not traced, and AIR-1000 starts by tracing it.
+A Film page whose id passes `acceptsTypedDetail` already reads `GET /api/catalog/film-id/<segment>` before it shows a film, also when a loaded programme, Watchlist or Finds row then overlays the answer. That read's `sections.credits` is extended (decision 7); there is no second request, and programme and Watchlist payloads do not grow. All three overlays must take the credits and their state from the detail answer, not from the row (today they keep the row's credits and discard it). Separate blocks for director and actors, each with one of: `loading`, `ready`, `partial`, `empty` («Актёры пока неизвестны», «Режиссёр пока неизвестен»), `unavailable` («Сведения о людях недоступны»). **All** actors are shown: no ten-item cap and no «Показать всех». The only bound is the existing canonical read of 200 credits per role (`CAST_CAP`). `partial` means: «Ещё N без имени» when credits within that read lack a name, and «Показаны не все участники», with no number, when the read reports the list partial. A blank name is never rendered: no bare commas, empty cards, empty links or `undefined`.
+
+Failures:
+
+- The detail read itself is not `found` or `redirected`: the page shows its existing page-level state (loading, not found, retired, conflict, unavailable or error with retry) and no People block, as today.
+- The film is found but the credits section is not `resolved`: names already on the overlaid row are shown as plain text, without links or portraits, with «Список может быть неполным»; without such names the block is `unavailable`.
+- The person authority is not canonical: the section keeps the names it reads today, without Person links or portraits.
+- An id that fails `acceptsTypedDetail` makes no detail read: the page shows the loaded row if there is one, its names as plain text with «Список может быть неполным» (`unavailable` without names), and otherwise the existing not-found state.
+
+The bare-commas defect is fixed in P5 (AIR-1000). `creditLinks` in `public/app.js` joins whatever names it receives, while the canonical projection (`projectCastRows`) already drops empty ones; the producer of the blank names is not traced, and AIR-1000 starts by tracing it.
 
 ### 6. Unknown semantics
 
@@ -64,7 +73,7 @@ A count that cannot be read is `null` («нет данных»), never `0`; a kn
 | `GET /api/catalog/persons` | Catalog page: items, counters, portrait, `next`, `total`, typed states |
 | `GET /api/catalog/person/<id>` | Verdict (`found`, `redirected`, `absent`, `unavailable`, `invalid`), header, counters |
 | `GET /api/catalog/person/<id>/filmography` | One filtered, year-ordered page of hydrated rows |
-| `GET /api/catalog/film-id/<segment>/people` | Separate read issued by every Film page. The segment takes the typed grammar and identity resolution of the canonical Film detail route (`film:…`, `tmdb_<n>`, `tmdb_tv:<n>`, Letterboxd id, redirects). `found` or `redirected` carries directors and actors (at most 200 per role) with id, name, original name and portrait, plus the unnamed count and `creditsPartial`; `absent` renders as `unknown`; `conflict` and `unavailable` (including a non-canonical person authority) render as `unavailable`; `invalid` is `400`. Person facts are read in internal chunks of 100; no request per person |
+| `GET /api/catalog/film-id/<segment>` (existing) | `sections.credits` is extended, additively within `film-detail/1`. In canonical person authority it is read through the shared bounded canonical credit selection (the one behind the embedded cast, at most 200 per role), not the uncapped `film_person_credit` rows it reads today: per credit the role, canonical `personId` (link), the role id the programme filter uses, name, original name and portrait, plus the unnamed count and a partial flag. Portraits are read in internal chunks of 100; no request per person. Verdicts and statuses are unchanged: `found`/`redirected` 200, `absent` 404, `retired` 410, `conflict`/`unverified`/`cycle` 409, `invalid` 400, `unavailable` 503 |
 
 - All reads are GET/HEAD with no writes (ADR 0107), join the `tests/get-write-audit.mjs` corpus, and make no provider call.
 - One reader per fact: Person search and S7 reader (extended with the year order and the filters, not copied), canonical Film titles, personal facts, prediction facade, Watchlist authority, the availability window and by-film readers.
@@ -76,10 +85,10 @@ A count that cannot be read is `null` («нет данных»), never `0`; a kn
 | Part | Scope |
 | --- | --- |
 | AIR-982 (not this record) | Person term and sort index, its writers, backfill, readiness, shared search and Admin |
-| P2, AIR-997 | The reads above and their typed states, redirect and cursor behaviour, filtered year-ordered filmography, the per-film People read, read audit, bounds tests |
+| P2, AIR-997 | The reads above and their typed states, redirect and cursor behaviour, filtered year-ordered filmography, the extended credits section of the Film detail read, read audit, bounds tests |
 | P3, AIR-998 | `/people` UI, URL state, Back/Forward, states, the shared Person card |
 | P4, AIR-999 | `/person/<id>` UI and document statuses |
-| P5, AIR-1000 | Navigation entry, Film card and Film page links, separate filter control, People block with its read on every Film page and its states, blank-name fix |
+| P5, AIR-1000 | Navigation entry, Film card and Film page links, separate filter control, People block over the Film detail read, its overlays and states, blank-name fix |
 
 P2 starts on inert code but user acceptance needs, verified live: the applied and ready Person index (AIR-982), a canonical Person authority, film-keyed personal facts for watched filters and counts, the prediction route that serves `film.id`, and a film-keyed programme binding. Where one is not available the request answers its typed state; it never substitutes another store. No part of this record activates any of them.
 

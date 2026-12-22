@@ -51,7 +51,7 @@ No persisted counter is justified by these numbers.
 
 ## Not proven here
 
-Live D1 latency and billing under concurrency; real distributions; the identity resolution, row cap and statement budget of the availability window reader on a production window; programme rows without a canonical binding; prediction and title hydration; a People read at the 200-per-role bound; text search combined with filters or count sorts; `EXPLAIN` on the production database.
+Live D1 latency and billing under concurrency; real distributions; the identity resolution, row cap and statement budget of the availability window reader on a production window; programme rows without a canonical binding; prediction and title hydration; the Film detail credits section at the 200-per-role bound; text search combined with filters or count sorts; `EXPLAIN` on the production database.
 
 ## Query plans
 
