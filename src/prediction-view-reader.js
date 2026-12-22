@@ -197,6 +197,8 @@ export function createPredictionViewRead({facadeFor,recoveryFor=null}){
      for(const [key,state] of Object.entries(answer.byKey))if(state.filmId)owners.set(key,ownerRecordOf(state.filmId,state));
      return answer;
     },
+    // AIR-649: a caller that read one Film's facts in its own batch hands over their proved owner, so `recovery()` below judges them exactly like facts `read` returned. Keyed by the canonical id.
+    adopt(filmId,facts){owners.set(filmId,ownerRecordOf(filmId,{...facts,currentGenerationId:facts.fingerprint?.generationEventId??null,fingerprintHash:facts.fingerprint?.fingerprintHash??null}));},
     async recovery(){
      if(typeof recoveryFor!=='function')throw refuse('prediction_view_recovery_unproven','no_provider');
      const candidate=await recoveryFor(env);

@@ -436,6 +436,27 @@ Measured cost: [AIR-997 evidence](../../evidence/film-person/air-997-person-cata
 
 In canonical authority the section is the bounded cast selection of the embedded cast (at most 200 holders per role, `CANONICAL_CREDIT_SELECTION_SQL`), and the route reads no `film_person_credit` row. It costs: two authority reads, one selection statement, one portrait statement and one revision statement per started 100 Persons, all GET with no write and no provider call. The legacy path keeps today's uncapped read.
 
+### Film page sections (AIR-649)
+
+`GET|HEAD /api/catalog/film-id/<segment>?sections=watchlist,availability,personal,predictions` adds the named domain sections to `sections` of the same `film-detail/1` answer ([ADR 0243](../../adr/0243-canonical-film-search-and-read-contract.md) decision 5, states of [ADR 0216](../../adr/0216-canonical-film-lifecycle-and-unified-read-contract.md)). Any subset, comma separated or repeated. Without the parameter the answer is unchanged, byte for byte. An empty list or an unknown name is `400`, verdict `invalid`, reason `unknown_section`, before any read. No front end reads the sections yet.
+
+**One Film, one keyed batch.** The segment is resolved to the surviving `film.id`; the requested sections are then read in **one D1 batch** (one transaction, one round trip, at most 7 indexed statements, `FILM_PAGE_STATEMENTS`): the identity fence, one statement each for Watchlist, availability and Personal, and three for predictions. Each statement carries its own authority marker, so no section needs a before/after read. The one check outside the batch is the Predictions route, which is a code seam without a D1 row. There is no programme or Watchlist document, `ratings_view`, `links.json`, ratings coverage or R2 read, and no write. The statement and the meaning of its row belong to the domain module; `src/film-page-sections.js` only batches and assembles.
+
+| Section | Fields |
+| --- | --- |
+| `watchlist` | `state`, `member` (`true`, `false` or `"unknown"`), `lag`, `reason?` |
+| `availability` | `state`, `coverage: "known_only"`, `programmeRunId`, `generation`, `carryRunId?` (ADR 0267), `shows[]`, `lifecycle` (`availableNow`, `availableUntil`, `nextStart`, `availability`), `reason?` |
+| `personal` | `state`, `watched` and `rating` as `{state, value?}`, `coverage` `{state, reason?}`, `reason?` |
+| `predictions` | `state`, `route` (`legacy`, `film_id` or `unknown`), `prediction`, `fingerprint`, `freshness` `{state, reason?}`, `candidates?`, `reason?` |
+
+- **Watchlist.** `member: false` only from a complete current snapshot, for a Film with a proved Letterboxd id, while no listed id is still unresolved. Otherwise `unknown`: `no_verified_alias`, `alias_overflow`, `unresolved_listed_ids`, `snapshot_incomplete`. `lag` is true when the projection by `film.id` disagrees or the effects of the current version are not drained.
+- **Availability.** The showings stored under the Film's proved keys in the pinned run, plus the Finds carry-over. An empty list is `present` with reason `no_known_shows`, never `absent`. At most 100 showings; a cut list is `partial`, `shows_limit`. A Film with no movie or Letterboxd id is `unknown`, `no_verified_alias`.
+- **Personal.** A missing fact is `{state: "unknown"}`, never `false`; an explicit "no rating" is `{state: "absent"}`. `coverage.state` keeps the Personal vocabulary (`complete`, `partial`, `conflict`, `unavailable`).
+- **Predictions, route `legacy`.** Rows under every proved key. One row is `present`. Two or more are `partial` with `candidates`: `uniqueness_unproved` when rating, probability and confidence are equal, else `candidates_differ`. The shown value is the one of the permanent page `/api/catalog/film/<tmdbId>`: the `tmdb_<n>` row when it holds a prediction, else the Letterboxd row. No row is `unknown`; only route `film_id` says `absent`. The other route is never a fallback.
+- **Freshness** is `current`, `compatible`, `stale` or `unknown` and never hides the prediction. It uses the version, hash and lineage of the active profile row in D1; the profile body in R2 is not needed. Without genres only an exact match is decided, the rest is `genres_unavailable`.
+
+**Failures.** The identity alone decides 404, 409 and 410. A failed batch is `503` `film_page_read_unavailable` and an identity that moved is `503` `identity_moved`; there is no saved copy and no fallback. A domain that is closed, held or malformed is `unavailable` in its own section with HTTP 200, and logs `{event: "film_section_refused", section, state, reason}` without an id. Because the batch is one transaction, a missing table or column of any requested domain fails the whole answer.
+
 ### Person page reads (AIR-997)
 
 `src/person-page-route.js` serves `GET`/`HEAD /api/catalog/person/<segment>` and `/filmography` in the frozen shapes below; status from the verdict, `Cache-Control: no-store`, a `HEAD` has no body. `<segment>` is a canonical Person id or a role id; a source key such as `tmdb_person:…` is `invalid`. Only `canonical` person authority is served. The Person search index is not read, so an unnamed Person opens too. Rows read and plans: [evidence](../../evidence/film-person/air-997-person-page-reads-2026-12-22.md).

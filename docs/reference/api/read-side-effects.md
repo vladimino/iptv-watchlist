@@ -50,6 +50,8 @@ No read writes storage in any scenario ([AIR-413](https://trello.com/c/orvuzDW5)
 
 AIR-934 registers `GET /api/catalog/search` and `GET /api/catalog/film-id/<segment>` as reads ([rollout](../../runbooks/film-search-read-activation.md)). The numeric `GET /api/catalog/film/<digits>` route is unchanged. The new samples are in `tests/get-write-baseline.mjs` and have no write entry. Merge of that registration is a separate owner GO.
 
+AIR-649 adds the query variant `GET /api/catalog/film-id/<segment>?sections=…` ([contract](catalog.md#film-page-sections-air-649)): one D1 batch of at most 7 `SELECT` statements after the ordinary read, no write, no R2 read and no outbound request. Its sample is in `tests/get-write-baseline.mjs` and has no write entry.
+
 AIR-997 registers `GET /api/catalog/person/<segment>` and `/filmography` as reads: D1 `SELECT`s, plus the stored taste profile for the currency of a prediction at the `film_id` route; no write and no provider call; the document `GET /person/<segment>` reads the Person identity only (8 `SELECT`s when found, 9 for a redirect or an absence) ([contract](catalog.md#person-page-reads-air-997)). No baseline entry is added.
 
 AIR-997 registers `GET /api/catalog/persons` ([contract](catalog.md#person-list-route-air-997)) as a read: only SELECTs, no write entry; its samples are in `tests/get-write-baseline.mjs`.
