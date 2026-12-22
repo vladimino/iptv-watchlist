@@ -15,7 +15,9 @@ import {
  readFilmHistory,buildAliasHistory,factsFromEvidence,parseHistoryPage,parseHistoryCursor,encodeHistoryCursor,historyCursorMismatch,historyEventId,
  FILM_HISTORY_AGGREGATE_CONTRACT,HISTORY_DEFAULT_LIMIT,HISTORY_MAX_LIMIT,HISTORY_CHANGED_REASONS,HISTORY_SOURCE_LIMITS,HISTORY_MAX_EVENTS,
 } from '../src/film-history-aggregate.js';
-import {readFilmAggregate} from '../src/film-aggregate.js';
+import {readFilmAggregate,countedDatabase} from '../src/film-aggregate.js';
+import {REQUEST_STATEMENT_BUDGET} from '../src/film-aggregate-resolver.js';
+import {HISTORY_SOURCE_KEYS,createFilmHistorySources} from '../src/film-history-sources.js';
 
 import {workerBundle} from './worker-bundle.mjs';
 const root=fs.mkdtempSync(path.join(os.tmpdir(),'iptv-film-history-aggregate-'));
@@ -137,6 +139,27 @@ function fixture(){
  const entries=[diaryEntry('a1','2026-09-05'),diaryEntry('a2','2026-09-12'),diaryEntry('a2','2026-09-25',{viewings:2}),diaryEntry('stranger','2026-09-07')];
  s.diary={schemaVersion:1,entries:Object.fromEntries(entries.map(e=>[e.key,e]))};
  return {file,s};
+}
+
+// AIR-651: the outcome of one withdrawn part. The other part is served whole, the withdrawn one is named with its reason and never reads as an empty or negative fact.
+const typesOf=out=>[...new Set((out.body.history.events||[]).map(e=>e.type))].sort();
+function predictionsOnly(out,reason,label=''){
+ const h=out.body.history;
+ assert.equal(out.http,200,label);
+ assert.deepEqual([h.status,h.reason,h.personal,h.predictions],['partial',reason,{status:'unavailable',reason},undefined],label);
+ assert.deepEqual([h.coverage.status,h.coverage.reason],['incomplete',reason],label);
+ assert.deepEqual(typesOf(out),['prediction'],label+': the proved prediction versions stay');
+ assert.deepEqual([h.current.rating.status,h.current.rating.values],['unknown',[]],label+': an unread rating is unknown, never absent');
+ assert.ok(!['present','absent'].includes(h.current.prediction.status),label+': no current prediction is certified without the ratings coverage');
+}
+function personalOnly(out,reason,label=''){
+ const h=out.body.history;
+ assert.equal(out.http,200,label);
+ assert.deepEqual([h.status,h.reason,h.predictions,h.personal],['partial',reason,{status:'unavailable',reason},undefined],label);
+ assert.ok(typesOf(out).length>0&&!typesOf(out).includes('prediction'),label+': the proved Personal facts stay');
+ assert.deepEqual(h.current.prediction,{status:'unknown',reason,values:[]},label+': an unread prediction is unknown, never absent');
+ assert.equal(h.current.rating.status,'present',label);
+ assert.deepEqual([h.sources.predictions,h.sources.profile],[[],[]],label+': no source of the withdrawn part is claimed');
 }
 
 // ---- parameters and the cursor grammar: refused before any read ----
@@ -312,12 +335,32 @@ const changed=(out,reason)=>{assert.equal(out.http,409,JSON.stringify(out.body).
  assert.equal((await history(b.file,'tmdb_5',b.s,{limit:100})).body.history.current.rating.status,'absent');
 }
 {
- // The ratings domain held: no history at all, never an empty one that reads as "nothing recorded".
+ // The ratings domain held (AIR-651: the two parts are independent on this route too): the Personal part is withdrawn typed, the predictions of the authorized aliases stay as read. Nothing of it reads as "nothing
+ // recorded": the coverage is incomplete, the known prediction conflict is kept and the rating is `unknown`.
  const {file,s}=fixture();
  sqlite(file,"UPDATE ratings_domain_authority SET cutover='held' WHERE id=1");
  const out=await history(file,'tmdb_5',s,{limit:100});
  assert.equal(out.http,200);
- assert.deepEqual([out.body.history.status,out.body.history.reason,out.body.history.events],['unavailable','ratings_held',undefined]);
+ predictionsOnly(out,'ratings_held');
+ assert.equal(out.body.history.current.prediction.status,'conflict','a known conflict is kept without the ratings coverage');
+ // One current value without the ratings coverage is `partial` with its value, none is `unknown`: never `present`, never `absent`.
+ s.bundles.a2.current=null;
+ const one=await history(file,'tmdb_5',s,{limit:100});
+ assert.deepEqual([one.body.history.current.prediction.status,one.body.history.current.prediction.values.map(v=>v.value.predictedRating)],['partial',[4]]);
+ s.bundles.a1.current=null;
+ assert.deepEqual((await history(file,'tmdb_5',s,{limit:100})).body.history.current.prediction,{status:'unknown',values:[]});
+ // The Personal-less history pages with its own cursor; when the ratings open again the event set changes and the old cursor is refused.
+ const first=await history(file,'tmdb_5',s,{limit:1});
+ const cursor=first.body.history.page.nextCursor;
+ assert.ok(cursor);
+ assert.equal((await history(file,'tmdb_5',s,{limit:1,cursor})).http,200);
+ sqlite(file,"UPDATE ratings_domain_authority SET cutover='open' WHERE id=1");
+ changed(await history(file,'tmdb_5',s,{limit:1,cursor}),'coverage_changed');
+ // Neither part can be read: `unavailable` with both reasons, no events.
+ sqlite(file,"UPDATE ratings_domain_authority SET cutover='held' WHERE id=1");
+ const both=await history(file,'tmdb_5',s,{limit:100,source:{fail:'prediction'}});
+ assert.deepEqual([both.http,both.body.history.status,both.body.history.events,both.body.history.predictions,both.body.history.personal],
+  [200,'unavailable',undefined,{status:'unavailable',reason:'prediction_unavailable'},{status:'unavailable',reason:'ratings_held'}]);
 }
 
 // ---- Review P1-1: fact attribution is the shared G1 evidence, never an injected record ----
@@ -381,10 +424,11 @@ const changed=(out,reason)=>{assert.equal(out.http,409,JSON.stringify(out.body).
 {
  const {file,s}=fixture();
  // A source without a usable token is refused, whatever its status.
- for(const tweak of [(kind,out)=>kind==='profile'?{...out,token:''}:out,(kind,out)=>kind==='diaryHistory'?{...out,token:undefined}:out,(kind,out)=>kind==='predictions'?{...out,token:null}:out]){
-  const out=await history(file,'tmdb_5',s,{limit:100,source:{tweak}});
-  assert.deepEqual([out.http,out.body.history.status,out.body.history.reason,out.body.history.events],[200,'unavailable','history_source_unavailable',undefined]);
- }
+ for(const [check,tweak] of [[personalOnly,(kind,out)=>kind==='profile'?{...out,token:''}:out],[predictionsOnly,(kind,out)=>kind==='diaryHistory'?{...out,token:undefined}:out],[personalOnly,(kind,out)=>kind==='predictions'?{...out,token:null}:out]])
+  check(await history(file,'tmdb_5',s,{limit:100,source:{tweak}}),'history_source_unavailable',String(tweak));
+ // Both parts broken: no history.
+ const none=await history(file,'tmdb_5',s,{limit:100,source:{tweak:(kind,out)=>({...out,token:''})}});
+ assert.deepEqual([none.http,none.body.history.status,none.body.history.reason,none.body.history.events],[200,'unavailable','history_source_unavailable',undefined]);
  // A missing source carries its absence predicate (a token) and is then "nothing recorded", not an error; the Diary is then not complete.
  const missing=await history(file,'tmdb_5',{...s,diary:null,diaryState:null},{limit:100});
  assert.equal(missing.body.history.status,'partial');
@@ -431,29 +475,46 @@ const changed=(out,reason)=>{assert.equal(out.http,409,JSON.stringify(out.body).
  const ok=await history(file,'tmdb_5',s,{limit:100,source:{versions:verify}});
  assert.deepEqual([ok.body.history.status,ok.body.history.events.find(e=>e.identity==='a1|prediction|current|0').version.status],['present','linked']);
  const movesSource=await history(file,'tmdb_5',s,{limit:100,source:{versions:async arg=>{s.legacy=[...s.legacy,{filmId:'a1',observedAt:d(12),before:1,after:2,source:'scan'}];return verify(arg);}}});
- assert.deepEqual([movesSource.body.history.status,movesSource.body.history.reason],['unavailable','generation_moved'],'a source moved by the version read');
+ predictionsOnly(movesSource,'generation_moved','a Personal source moved by the version read');
+ assert.equal(movesSource.body.history.events.find(e=>e.identity==='a1|prediction|current|0').version.status,'linked','the version verified before the fence stays with its event');
  s.legacy=s.legacy.slice(0,-1);
+ // The same withdrawal with a page that then shows an event no version was read for: `unchecked`, never `linked`. A cursor of the order before the move is refused.
+ const late={...s,bundles:{a1:{current:null,history:[prediction(1,3)]},a2:s.bundles.a2,tmdb_5:{current:{...prediction(28,4),r2Key:'enrichment/films/tmdb_5/predictions/versions/'+SHA+'.json',contentSha256:SHA},history:[]}}};
+ const movesLate=(source,options={})=>history(file,'tmdb_5',late,{limit:3,...options,source:{versions:verify,recheck:async list=>({tokens:list.map(item=>item.source===source?{...item,token:'moved'}:item),bytes:1,scanned:1})}});
+ const window=await movesLate('diaryState');
+ predictionsOnly(window,'generation_moved');
+ assert.deepEqual(window.body.history.events.map(e=>[e.storageId,e.version.status]),[['a1','none'],['a2','none'],['a2','none']]);
+ const wider=await history(file,'tmdb_5',late,{limit:4,source:{versions:verify,recheck:async list=>({tokens:list.map(item=>item.source==='diaryState'?{...item,token:'moved'}:item),bytes:1,scanned:1})}});
+ assert.deepEqual(wider.body.history.events.map(e=>[e.storageId,e.version.status]),[['a1','none'],['a2','none'],['a2','none'],['tmdb_5','unchecked']]);
+ const issued=(await history(file,'tmdb_5',late,{limit:1})).body.history.page.nextCursor;
+ changed(await movesLate('diaryState',{cursor:issued}),'source_changed');
+ assert.deepEqual([(await movesLate('profile')).body.history.status,(await movesLate('profile')).body.history.reason],['unavailable','generation_moved'],'a moved Predictions object still refuses the page');
  const movesRatings=await history(file,'tmdb_5',s,{limit:100,source:{versions:async arg=>{putLinks(file,{...s.links,'letterboxd:late':'other'});return verify(arg);}}});
  assert.deepEqual([movesRatings.body.history.status,movesRatings.body.history.reason],['unavailable','generation_moved'],'a ratings document moved by the version read');
  putLinks(file,s.links);
  const movesVersion=await history(file,'tmdb_5',s,{limit:100,source:{versions:async arg=>{s.versionTokens[KEY]='obj-etag-2';return verify(arg);}}});
  assert.deepEqual([movesVersion.body.history.status,movesVersion.body.history.reason],['unavailable','generation_moved'],'the version object itself moved');
  s.versionTokens={};
- // A version result without a token or over its limit is a broken contract; a mismatch is page-local `partial`.
- const noToken=await history(file,'tmdb_5',s,{limit:100,source:{versions:async arg=>({...await verify(arg),token:''})}});
- assert.equal(noToken.body.history.reason,'history_source_unavailable');
- const over=await history(file,'tmdb_5',s,{limit:100,source:{versions:async arg=>({...await verify(arg),bytes:HISTORY_SOURCE_LIMITS.predictionVersion.maxBytes+1})}});
- assert.equal(over.body.history.reason,'history_source_over_cap');
+ // A version result without a token or over its limit is a broken contract: it certifies nothing about this pointer (`unreadable` with the typed reason, page-local `partial`) and hides no other fact (AIR-651).
+ const uncertified=async(versions,reason,label)=>{
+  const out=await history(file,'tmdb_5',s,{limit:100,source:{versions}});
+  assert.deepEqual([out.http,out.body.history.status,out.body.history.reason],[200,'partial','version_unverified'],label);
+  assert.deepEqual(out.body.history.events.find(e=>e.identity==='a1|prediction|current|0').version,{status:'unreadable',reason,r2Key:KEY,contentSha256:SHA},label);
+  assert.deepEqual(out.body.history.events.map(e=>e.identity),ok.body.history.events.map(e=>e.identity),label+': every event stays');
+ };
+ await uncertified(async arg=>({...await verify(arg),token:''}),'history_source_unavailable','no token');
+ await uncertified(async arg=>({...await verify(arg),bytes:HISTORY_SOURCE_LIMITS.predictionVersion.maxBytes+1}),'history_source_over_cap','over its limit');
+ await uncertified(async()=>{throw new Error('object storage');},'history_source_unavailable','a throw');
  const mismatch=await history(file,'tmdb_5',s,{limit:100,source:{versions:async arg=>({...await verify(arg),status:'mismatch'})}});
  assert.deepEqual([mismatch.body.history.status,mismatch.body.history.reason],['partial','version_unverified']);
- // Only `linked` certifies a pointer: every other recognized verdict is page-local partial, `over_cap` and an unrecognized verdict are typed failures, and a
+ // Only `linked` certifies a pointer: every other recognized verdict is page-local partial, `over_cap` and an unrecognized verdict are typed `unreadable`, and a
  // `linked` that names another pointer or hash is invalid.
  for(const status of ['missing','invalid','unreadable','none']){
   const out=await history(file,'tmdb_5',s,{limit:100,source:{versions:async arg=>({...await verify(arg),status})}});
   assert.deepEqual([out.body.history.status,out.body.history.reason],['partial','version_unverified'],status);
  }
- assert.equal((await history(file,'tmdb_5',s,{limit:100,source:{versions:async arg=>({...await verify(arg),status:'over_cap'})}})).body.history.reason,'history_source_over_cap');
- for(const status of ['weird','LINKED','',42,null])assert.equal((await history(file,'tmdb_5',s,{limit:100,source:{versions:async arg=>({...await verify(arg),status})}})).body.history.reason,'history_source_unavailable',String(status));
+ await uncertified(async arg=>({...await verify(arg),status:'over_cap'}),'history_source_over_cap','over_cap');
+ for(const status of ['weird','LINKED','',42,null])await uncertified(async arg=>({...await verify(arg),status}),'history_source_unavailable',String(status));
  for(const wrong of [{r2Key:'enrichment/films/other/predictions/versions/'+SHA+'.json'},{contentSha256:'d'.repeat(64)},{r2Key:undefined},{contentSha256:undefined}]){
   const out=await history(file,'tmdb_5',s,{limit:100,source:{versions:async arg=>({...await verify(arg),...wrong})}});
   assert.deepEqual([out.body.history.status,out.body.history.reason,out.body.history.events.find(e=>e.identity==='a1|prediction|current|0').version.status],['partial','version_unverified','invalid'],JSON.stringify(wrong));
@@ -491,14 +552,14 @@ const changed=(out,reason)=>{assert.equal(out.http,409,JSON.stringify(out.body).
  const lim=HISTORY_SOURCE_LIMITS;
  for(const [kind,field,value] of [['legacyLog','scanned',lim.legacyLog.maxScanned+1],['diaryHistory','bytes',lim.diaryHistory.maxBytes+1],['predictions','scanned',lim.predictions.maxScanned+1],['profile','bytes',lim.profile.maxBytes+1],['diaryState','scanned',2]]){
   const out=await history(file,'tmdb_5',s,{limit:100,source:{tweak:(k,o)=>k===kind?{...o,[field]:value}:o}});
-  assert.deepEqual([out.body.history.status,out.body.history.reason,out.body.history.events],['unavailable','history_source_over_cap',undefined],kind);
+  (['predictions','profile'].includes(kind)?personalOnly:predictionsOnly)(out,'history_source_over_cap',kind);
  }
  const overCap=await history(file,'tmdb_5',s,{limit:100,source:{tweak:(k,o)=>k==='diaryHistory'?{status:'over_cap',token:'t',bytes:0,scanned:0}:o}});
- assert.equal(overCap.body.history.reason,'history_source_over_cap');
+ predictionsOnly(overCap,'history_source_over_cap');
  // Counts that are not counts are refused.
  for(const bad of [{bytes:-1},{scanned:1.5},{bytes:'3'}]){
   const out=await history(file,'tmdb_5',s,{limit:100,source:{tweak:(k,o)=>k==='legacyLog'?{...o,...bad}:o}});
-  assert.equal(out.body.history.reason,'history_source_unavailable',JSON.stringify(bad));
+  predictionsOnly(out,'history_source_unavailable',JSON.stringify(bad));
  }
  // A large shared document whose entries are mostly unrelated: the reader filters at the source with the authorized ids, so only the related entries are
  // materialized and the history is complete; the same document scanned past its limit is the typed over-cap failure above.
@@ -544,14 +605,15 @@ const changed=(out,reason)=>{assert.equal(out.http,409,JSON.stringify(out.body).
  assert.notEqual(tight.body.history?.status,'present');
 }
 {
- // An exception while assembling (here: a record whose field throws) is the typed history unavailable, not the generic sectionsUnavailable, and the
+ // An exception while a record is taken in (here: a record whose field throws) is the typed failure of its part, not the generic sectionsUnavailable, and the
  // ratings fence reservation is consumed: the identity fence still passes and the statement count equals the success path.
  const {file,s}=fixture();
  const bomb={current:null,history:[{predictedRating:3,get generatedAt(){throw new Error('bomb');}}]};
  const tweak=(k,o)=>k==='predictions'&&o.value&&o.value.history.length===2?{...o,value:bomb}:o;
  const failed=await history(file,'tmdb_5',s,{limit:100,source:{tweak}});
  assert.equal(failed.http,200);assert.equal(failed.body.sectionsUnavailable,undefined);
- assert.deepEqual([failed.body.identity.verdict,failed.body.history.status,failed.body.history.reason],['found','unavailable','history_source_unavailable']);
+ assert.equal(failed.body.identity.verdict,'found');
+ personalOnly(failed,'history_source_unavailable');
  const normal=await history(file,'tmdb_5',s,{limit:100});
  assert.equal(failed.calls.queries,normal.calls.queries,'the reserved ratings fence statement is consumed, as on the success path');
 }
@@ -697,7 +759,7 @@ const changed=(out,reason)=>{assert.equal(out.http,409,JSON.stringify(out.body).
  const {file,s}=fixture();
  const failing=await history(file,'tmdb_5',s,{limit:100,source:{fail:'prediction'}});
  assert.equal(failing.http,200);
- assert.deepEqual([failing.body.history.status,failing.body.history.reason,failing.body.history.events],['unavailable','prediction_unavailable',undefined]);
+ personalOnly(failing,'prediction_unavailable');
 }
 {
  // No authorized storage id (a TV-only Film): `unknown`, the TV number is never a storage key; a cursor never applies to it.
@@ -731,10 +793,10 @@ const changed=(out,reason)=>{assert.equal(out.http,409,JSON.stringify(out.body).
  assert.ok(!/\b(INSERT\s+INTO|UPDATE\s+[a-z_]+\s+SET|DELETE\s+FROM|REPLACE\s+INTO)\b/i.test(source),'the module holds no write SQL');
  assert.ok(!/\b(fetch|BUCKET|\.put\(|\.delete\()/.test(source),'no network, no R2 and no write call');
  const single=await history(file,'tmdb_5',s,{limit:3});
- assert.ok(single.calls.queries<=40,'statements '+single.calls.queries);
+ assert.ok(single.calls.queries<=REQUEST_STATEMENT_BUDGET,'statements '+single.calls.queries);
 }
 
-// ---- The aggregate history section stays pending. The history route serves this reader only while the marker is open. ----
+// ---- The aggregate history section is a pointer. The history route serves this reader only while the marker is open. ----
 {
  const build=fs.readFileSync('build.mjs','utf8');
  assert.ok(!build.includes('src/film-history-aggregate.js'),'the module stays out of the bundle');
@@ -744,18 +806,19 @@ const changed=(out,reason)=>{assert.equal(out.http,409,JSON.stringify(out.body).
  assert.ok(!worker.includes('film-history-aggregate')&&!worker.includes(FILM_HISTORY_AGGREGATE_CONTRACT),'the Worker routes no multi-alias history');
  // AIR-648 scopes the reader into the bundle (build.mjs, scopedFilmAggregate) without calling it: the contract string occurs only inside that scope, never in a router.
  {const count=text=>text.split(FILM_HISTORY_AGGREGATE_CONTRACT).length-1;assert.equal(count(fs.readFileSync(workerBundle().index,'utf8')),count(fs.readFileSync('src/film-history-aggregate.js','utf8')),'the built bundle holds the reader only as an unrouted scope');}
- // The aggregate's own `history` section is unchanged: still `limited`/`unavailable`, never `present` (decision 6a until the consumer migration is accepted).
+ // The aggregate's own `history` section is a typed on-demand pointer to this route (AIR-651, ADR 0216 amendment of 6a): `limited`, never `present`, no events, the same survivor and an alias it owns.
  const aggregate=await readFilmAggregate(env(world({lids:['l5']})),'tmdb_5');
- assert.deepEqual([aggregate.body.history.status,aggregate.body.history.reason,aggregate.body.history.href],['limited','history_migration_pending','/api/enrichment/history?filmId=tmdb_5']);
+ assert.deepEqual([aggregate.body.history.status,aggregate.body.history.reason,aggregate.body.history.href,aggregate.body.history.survivor],['limited','history_on_demand','/api/enrichment/history?filmId=film%3Atmdb%3A5','film:tmdb:5']);
  const multi=await readFilmAggregate(env(world()),'tmdb_5');
- assert.deepEqual([multi.body.history.status,multi.body.history.href],['unavailable',undefined]);
+ assert.deepEqual([multi.body.history.status,multi.body.history.href],['limited','/api/enrichment/history?filmId=film%3Atmdb%3A5']);
  // The legacy route keeps its strict single-lid bridge and its offset cursor; its writers (Started, recovery) are not touched by this module.
  const legacyRoute=fs.readFileSync('src/enrichment.js','utf8');
  assert.ok(legacyRoute.includes('filmHistoryPageRequest(url.searchParams)')&&legacyRoute.includes('catalogFilmIdentityBridge'),'the legacy route still bridges strictly');
  const contractText=fs.readFileSync('docs/reference/api/film-history.md','utf8');
  assert.match(contractText,/Multi-alias history \(AIR-650/,'the reference states the multi-alias contract');
  assert.match(contractText,/while the Film\/Person marker is open/,'the route serves the reader only while the marker is open');
- assert.match(contractText,/history_migration_pending/,'the aggregate history section stays pending');
+ assert.match(contractText,/history_on_demand/,'the reference states the aggregate history pointer');
+ assert.ok(!/history_migration_pending/.test(contractText),'no stale pending reason in the history reference');
 }
 
 // AIR-648 bundled parity: the real built scope (dist/server/index.js, Worker-like context) assembles and reads the same history as the offline module over the SAME D1 world and the SAME
@@ -797,6 +860,57 @@ const changed=(out,reason)=>{assert.equal(out.http,409,JSON.stringify(out.body).
  assert.deepEqual(bMoved.out,oMoved.out,'the typed history_changed answer is the same');
  // Read-only: nothing was written and the bundled reader never reached a source writer.
  assert.equal(fileSha(file),before,'bundled and offline reads wrote nothing');
+}
+
+// ---- AIR-651 (ADR 0216 decisions 6a and 7, amended): the aggregate does not read the history; one counted ceiling of 80 per self-contained read; exhaustion fails closed ----
+{
+ // The ordinary aggregate never reads the Diary or the legacy rating log for the timeline: no statement of the request names a history-only source.
+ const {file}=fixture();
+ const seen=[];
+ const record=list=>({onQuery:(text,...rest)=>{list.push(text+' '+JSON.stringify(rest));}});
+ await readFilmAggregate(env(file,record(seen)),'tmdb_5');
+ assert.ok(seen.length>0);
+ // The control: the probe sees the bound keys, so the history read of the same Film does name the D1 history documents.
+ const control=[],own={...env(file,record(control)),BUCKET:{head:async()=>null,get:async()=>null}};
+ await readFilmHistory(own,'tmdb_5',{sources:createFilmHistorySources(own)});
+ for(const key of [HISTORY_SOURCE_KEYS.diaryHistory,HISTORY_SOURCE_KEYS.diaryState])assert.ok(control.some(text=>text.includes(key)),'the history reads '+key);
+ for(const key of [HISTORY_SOURCE_KEYS.diaryHistory,HISTORY_SOURCE_KEYS.diaryState,HISTORY_SOURCE_KEYS.legacyLog])
+  assert.ok(!seen.some(text=>text.includes(key)),'the aggregate reads no history source: '+key);
+}
+{
+ // REAL counted SQL, not a mocked take(): a source that runs actual single statements and an actual batch through the counted binding. A request past the former 40 statements is served inside the new
+ // ceiling, every statement (single and batched) is counted on the stand-in, and the same answer comes back; an unbounded source stops at the ceiling with the typed budget_exceeded and the final identity fence run.
+ assert.equal(REQUEST_STATEMENT_BUDGET,80);
+ const {file,s}=fixture();
+ const base=sourcesOf(s);
+ const baseline=await history(file,'tmdb_5',s,{limit:100,sources:base});
+ const total=calls=>calls.queries+calls.statements;
+ const sqlSource=(e,{single=0,batched=0,unbounded=false})=>({...base,async legacyLog(args,ctx){
+  const db=countedDatabase(e.DB,ctx.budget);
+  for(let i=0;i<single;i++)await db.prepare('SELECT 1 AS n').first();
+  if(batched)await db.batch(Array.from({length:batched},()=>db.prepare('SELECT 2 AS n').bind()));
+  if(unbounded)for(;;)await db.prepare('SELECT 3 AS n').first();
+  return base.legacyLog(args,ctx);
+ }});
+ const e1=env(file);
+ const served=await readFilmHistory(e1,'tmdb_5',{limit:100,sources:sqlSource(e1,{single:30,batched:12})});
+ assert.equal(served.http,200);
+ assert.ok(total(e1.calls)>40,'real statements past the former ceiling: '+total(e1.calls));
+ assert.ok(total(e1.calls)<=REQUEST_STATEMENT_BUDGET,'inside the new one: '+total(e1.calls));
+ assert.ok(e1.calls.statements>=12,'the batch is on the stand-in as separate statements');
+ assert.notEqual(served.body.history.status,'unavailable','a read between 41 and 80 statements is served, not refused: '+JSON.stringify([served.body.history.reason,total(e1.calls)]));
+ assert.deepEqual(served.body.history.events,baseline.body.history.events,'the extra counted work does not change the answer');
+ const e2=env(file);
+ const past=await readFilmHistory(e2,'tmdb_5',{limit:100,sources:sqlSource(e2,{unbounded:true})});
+ assert.equal(past.http,200);
+ assert.deepEqual([past.body.identity.verdict,past.body.history.status,past.body.history.reason,past.body.history.events],['found','unavailable','budget_exceeded',undefined]);
+ assert.equal(total(e2.calls),REQUEST_STATEMENT_BUDGET,'the ceiling is spent exactly, the reserved final identity fence included');
+ // The aggregate under the same ceiling: sections served; under a ceiling too small for them the sections degrade typed, never a partial value presented as complete.
+ const full=await readFilmAggregate(env(file),'tmdb_5');
+ assert.equal(full.http,200);
+ assert.equal(full.body.personal.status,'present');
+ const tight=await readFilmAggregate(env(file),'tmdb_5',{budgetLimit:6});
+ assert.notEqual(tight.body.personal?.status,'present');
 }
 
 console.log('film-history-aggregate: multi-alias history over the AIR-646 resolver and the AIR-647 candidate coverage; fact records are the shared G1 evidence; stable <storageId>|<sourceEventId> identities with deduplication; cursor bound to survivor, alias set, identity read-set, coverage token and source tokens; typed 409 history_changed (identity_moved, alias_set_changed, coverage_changed, source_changed); mandatory source tokens and E1 recheck incl. version evidence; bounded sources; value-based current status; incomplete coverage or Diary never present; pure read; dormant.');

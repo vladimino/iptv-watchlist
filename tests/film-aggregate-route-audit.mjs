@@ -5,14 +5,14 @@
 //  2. A seeded canonical Film world (D1, Film/Person d1/open on a verified baseline): real GET and HEAD 200 with their body, status and headers checked; the exact 400, 404, 409, 410, 503 and 405 answers.
 //  3. A refused method reads NOTHING: no D1 statement and no R2 attempt. A refused credential (missing, expired, wrong audience, wrong issuer, not the owner, unconfigured) reads no storage either.
 //  4. All eight generic storage scenarios: a typed answer for every request, and no R2 read or write, no D1 write or changed file, no domain outbound request, background task, dispatch or Workflow.
-//  The only outbound request tolerated anywhere is the Access signing-keys read of the verifier (auth only, counted apart). The 40-statement shared budget (2 for the evidence) is asserted by
-//  tests/film-aggregate.mjs, tests/film-readiness.mjs and tests/film-aggregate-bundle.mjs; here the real dispatch must stay within the same 40.
+//  The only outbound request tolerated anywhere is the Access signing-keys read of the verifier (auth only, counted apart). The shared statement budget (2 for the evidence) is asserted by
+//  tests/film-aggregate.mjs, tests/film-readiness.mjs and tests/film-aggregate-bundle.mjs; here the real dispatch must stay within the same ceiling (80, ADR 0216 decision 7 as amended by AIR-651).
 import assert from 'node:assert/strict';
 import {loadBundle,buildScenario,buildFilmWorld,Probe,effectsOf,SCENARIOS,TEAM,ADMIN_AUD,AUD,OWNER} from './get-write-audit-lib.mjs';
 
 const bundle=await loadBundle(),source=bundle.source;
 const probe=Probe(bundle);
-const ROUTE='/api/internal/film-aggregate',BUDGET=40;
+const ROUTE='/api/internal/film-aggregate',BUDGET=80;
 const ENV={MCP_ACCESS_TEAM_DOMAIN:TEAM,ADMIN_ACCESS_AUD:ADMIN_AUD,ADMIN_OWNER_EMAIL:OWNER};
 const JWT='Cf-Access-Jwt-Assertion';
 
@@ -59,6 +59,10 @@ const json=result=>JSON.parse(result.body);
  assert.ok(body.readiness&&typeof body.readiness==='object','a 200 answer carries the readiness object');
  for(const section of ['predictions','personal','history'])assert.ok(body[section],'section '+section);
  assert.ok(found.queries>0&&found.queries<=BUDGET,'the 200 read used '+found.queries+' statements');
+ // AIR-651: the history section is the typed on-demand pointer of the amended decision 6a, never `present` and never the events.
+ assert.deepEqual([body.history.status,body.history.reason,body.history.source,body.history.token,body.history.events],['limited','history_on_demand','film_history',null,undefined]);
+ assert.equal(body.history.href,'/api/enrichment/history?filmId='+encodeURIComponent(body.history.survivor),'the href names the canonical survivor, not a claim');
+ assert.equal(body.history.survivor,body.identity.filmId);
  // The same request twice with nothing moving is the same body (a repeat is a separate, equal probe).
  assert.equal((await withOwner(world,'GET',ROUTE+'?id=tmdb_5')).body,found.body);
  const head=await withOwner(world,'HEAD',ROUTE+'?id=tmdb_5');
