@@ -2615,7 +2615,7 @@ async function footerPersonView(env,nowMs){
  const now=new Date(nowMs).toISOString();
  let inputs={sharedLane:null,tickProgressAt:null};
  try{inputs=await CatalogEnrichmentStore.readPersonStatusInputs(env,{now});}catch{/* the lane stays unread: typed unknown below, never healthy */}
- return {status:await PersonEnrichmentStatus.readPersonEnrichmentStatus(env,{now,sharedLane:inputs.sharedLane,tickProgressAt:inputs.tickProgressAt,deep:false}),tickProgressAt:inputs.tickProgressAt};
+ return {status:await PersonEnrichmentStatus.readPersonEnrichmentStatus(env,{now,sharedLane:inputs.sharedLane,tickProgressAt:inputs.tickProgressAt,tickClosedAt:inputs.tickClosedAt??null,deep:false}),tickProgressAt:inputs.tickProgressAt};
 }
 // The footer's one Producer read: the shared Monitor reader (three indexed D1 statements, nothing while the delivery hold is on) with the clock the Monitor
 // stored in monitor/state.json, judged by the reader verdict of the same policy. The clock is only read, never written, and a read never dates progress by

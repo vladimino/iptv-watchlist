@@ -654,15 +654,16 @@ export async function drain(rawEnv,{runId,clock=()=>new Date().toISOString(),too
       const page=await personAiPage(env,{now:clock(),after:aiAfter});
       aiAfter=page.next;if(page.next===null)aiSettled=true;
       const ran=await runPersonAi(env,{persons:page.persons,aiRunner:personAi,generation,leaseId,now:clock()});
-      if(ran.ran){counts.personAi+=ran.results.length;addPersonCost(ran.cost);progressed=true;tallyPersonAi(counts,{ran,at:clock()});}
+      if(ran.ran){counts.personAi+=ran.results.length;addPersonCost(ran.cost);progressed=true;}
+      tallyPersonAi(counts,{ran,at:clock()});
       if(ran.settled>0)progressed=true;
       counts.steps++;
       if(progressed){counts.personUnits++;if(klass==='live')counts.committedLive++;else counts.committedBackground++;}
      }else{
       const result=await runPersonUnit(env,{work:personPick,generation,leaseId,now:clock(),fetchImpl,coordinator,aiRunner:typeof personAi==='function'?personAi:null});
       counts.steps++;
-      if(personPick.source==='ai'&&result.ran){counts.personAi+=result.results?.length||0;addPersonCost(result.cost);tallyPersonAi(counts,{ran:result,at:clock()});}
-      else if(personPick.source!=='ai')tallyPersonUnit(counts,{work:personPick,result,at:clock()});
+      if(personPick.source==='ai'){if(result.ran){counts.personAi+=result.results?.length||0;addPersonCost(result.cost);}tallyPersonAi(counts,{ran:result,at:clock()});}
+      else tallyPersonUnit(counts,{work:personPick,result,at:clock()});
       progressed=personPick.source==='ai'?(result.ran===true&&result.results?.some(item=>item.status==='applied'))||result.settled>0:result.recorded===true||result.status==='applied';
       if(progressed){counts.personUnits++;if(klass==='live')counts.committedLive++;else counts.committedBackground++;}
       else personSkip.add(personUnitKey(personPick));
