@@ -9,6 +9,7 @@ import {workerBundle} from './worker-bundle.mjs';
 import * as Shape from './support/person-catalog-shapes.mjs';
 import {world,canonize,seedPerson,ownerName,credit,exec,rows,merge,counting,rev,writeEnv,AT,q} from './support/person-search-fixture.mjs';
 import {filmPredictionMarks,personPageDetail,personPageFilmography} from '../src/person-page-route.js';
+import {readPersonGate} from '../src/canonical-person-reader.js';
 import {personDocumentStatus} from '../src/person-document-route.js';
 import {personFilmsByYearSql} from '../src/person-filmography-reader.js';
 import {createPredictionViewRead} from '../src/prediction-view-reader.js';
@@ -206,6 +207,14 @@ for(const params of [{},{status:'unmarked'},{watchlist:'1'}]){const answer=await
  await refusedBy(during('mid-member',PAGE,`INSERT INTO person (id,role_id,contract_version,updated_at) VALUES ('person:tmdb_actor/999','tmdb_actor/999',1,'${AT}');INSERT INTO person_record (record_id,person_id,source,created_at,updated_at) VALUES ('person:tmdb_actor/999',${q(SURVIVOR)},'tmdb','${AT}','${AT}');`),'person_moved',world=>list(world,SURVIVOR));
  await refusedBy(during('mid-authority',PAGE,flip),'person_authority_moved',world=>list(world,SURVIVOR));
  await refusedBy(during('mid-detail',/(FROM|JOIN) person_portrait_source/,flip),'person_authority_moved',world=>detail(world,SURVIVOR));
+ // The marker read itself fails, at the opening gate (shared with the Admin routes) or at the closing one: never read as open.
+ const deaf=from=>{let reads=0;return {DB:d1Standin(file,{onQuery:text=>{if(/FROM film_person_authority\b/.test(text)&&++reads>=from)throw new Error('D1 is down');}}),reads:()=>reads};};
+ await assert.rejects(readPersonGate(deaf(1)),{code:'film_person_unavailable'});
+ const healthy=deaf(Infinity);assert.equal((await detail(healthy,SURVIVOR)).status,200);
+ for(const from of [1,healthy.reads()]){
+  const world=deaf(from),answer=await detail(world,SURVIVOR);
+  assert.ok(from>0&&world.reads()>=from);assert.deepEqual([answer.status,answer.body.reason],[503,'film_person_unavailable'],'marker read '+from);
+ }
  // Held and reopened between the two gates: the generation alone tells.
  const reopen="UPDATE film_person_authority SET cutover='held',generation=generation+1 WHERE id=1;UPDATE film_person_authority SET cutover='open',generation=generation+1 WHERE id=1;";
  await refusedBy(during('mid-marker',/(FROM|JOIN) person_portrait_source/,reopen),'person_authority_moved',world=>detail(world,SURVIVOR));
