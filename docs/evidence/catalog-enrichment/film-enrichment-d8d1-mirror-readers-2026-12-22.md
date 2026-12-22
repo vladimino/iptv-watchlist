@@ -1,7 +1,7 @@
 # AIR-819: the ordinary readers of the R2 catalogue mirrors (ADR 0244 node D8d1)
 
 **Date:** 2026-12-22 (UTC). **Card:** [AIR-819](https://trello.com/c/yIs9S6AZ). **Decision record:** [ADR 0244](../../adr/0244-universal-film-enrichment-lifecycle-and-receipt-measured-provenance-accounting.md) (Accepted; decisions 6 and 7, node D8d1). Its earlier slices are AIR-499, AIR-516, AIR-721, [AIR-937](../architecture/air-937-s9a-surface-cutover-2026-12-13.md) and [AIR-939](../architecture/air-939-ratings-bridge-titles-2026-12-13.md).
-**Code state:** the change of this record on `main` `1ad2090`; line numbers are of that tree.
+**Code state:** the change of this record on `main` `2131706`; line numbers are of that tree.
 **Kind:** offline only. Source reading and local tests. No production read or write, no migration, flag, Scheduled Task or deletion. What production holds in the three objects was not looked at.
 
 ## Verdict
@@ -26,13 +26,13 @@ Classes: **reader** (ordinary runtime reader), **writer** (a writer's own read-m
 | `src/admin/limbo.js`, `src/admin/health.js` | titles, people | reader | Same snapshot. **Source lists now name `film_dimension` and `person_dimension`** |
 | `lbaCompare`, `src/admin/letterboxd-archive.js` (archive preview) | metadata | reader | D1 since AIR-499. **R2 arm removed; the source is `film_metadata` and its version is the D1 generation** |
 | Footer status, `src/enrichment.js` | metadata | reader | D1 since AIR-499. **R2 arm removed** |
-| Diagnostics export `group=global`, `src/enrichment.js:5326` | metadata, titles | export | D1 since AIR-499. **R2 arm removed.** The record names `metadata.json` and `titles.json` stay: they are the export's output format |
-| `metadataSyncStep`, `src/worker.js:2397-2408` | titles, people | writer | Unchanged. At `open` it reads neither (`freeze?{}`) and writes neither |
-| `epgSync`, `src/worker.js:3756-3761` | titles, people | writer | Unchanged, same rule |
+| Diagnostics export `group=global`, `src/enrichment.js:5329` | metadata, titles | export | D1 since AIR-499. **R2 arm removed.** The record names `metadata.json` and `titles.json` stay: they are the export's output format |
+| `metadataSyncStep`, `src/worker.js:2422-2433` | titles, people | writer | Unchanged. At `open` it reads neither (`freeze?{}`) and writes neither |
+| `epgSync`, `src/worker.js:3781-3786` | titles, people | writer | Unchanged, same rule |
 | `putStoredJson`, `saveCanonicalMirror`, `frozenCanonicalMirrorsLocked`, `src/worker.js` | titles, people | writer | Unchanged. The freeze of the two mirrors |
 | `readMirror`, `sameMirror`, `publishMirror`, `src/metadata-cache.js` | metadata | writer | Unchanged. The one production read of `metadata.json` left: the cache writer compares the mirror before it replaces it |
-| `beginSync`, `src/worker.js:2363` | metadata cache (D1) | writer | Unchanged. Part of the `metadata_sync` stage |
-| `letterboxdTmdbOf`, `src/worker.js:3808`; `describeFilms`, `:3914` | metadata cache (D1) | not an R2 reader | Letterboxd Sync loads the whole D1 cache working set. **Proposed slice** |
+| `beginSync`, `src/worker.js:2388` | metadata cache (D1) | writer | Unchanged. Part of the `metadata_sync` stage |
+| `letterboxdTmdbOf`, `src/worker.js:3833`; `describeFilms`, `:3939` | metadata cache (D1) | not an R2 reader | Letterboxd Sync loads the whole D1 cache working set. **Proposed slice** |
 | `src/mirror-read.js` (ADR 0177 degraded page) | none of the three | not a reader | Reads the published pointer, `programme.json` and `watchlist.json`. **Owner decision needed**, below |
 | `src/enrichment-projection.js:214`, `src/d1-enrichment.js` | metadata | text | A provenance label; the projector is retired (AIR-537) |
 | `src/domain/film-person-reader.js`, `src/domain/film-person-backfill.js` | all three | offline | Pure modules, not bundled |
