@@ -2,7 +2,9 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
+import {pathToFileURL} from 'node:url';
 import {fixture} from './support/person-catalog-shapes.mjs';
+import {workerBundle} from './worker-bundle.mjs';
 
 const read=path=>fs.readFileSync(path,'utf8');
 const html=read('public/index.html'),app=read('public/app.js');
@@ -16,7 +18,7 @@ for(const name of ['person-card','person-catalog','person-page']){
 assert.doesNotMatch(html,/href="\/people|href="\/person\/|Персоналии<\/a>/);
 
 // The documents and assets of the built Worker.
-const worker=(await import('../dist/server/index.js')).default;
+const worker=(await import(pathToFileURL(workerBundle().index).href)).default;
 const get=path=>worker.fetch(new Request('https://iptv.test'+path),{},{waitUntil(){}});
 const home=await (await get('/')).text();
 for(const path of ['/people','/people?q=a','/person/person%3Aactor%2Fone','/person/bad%zz']){
@@ -44,6 +46,8 @@ assert.ok(!Card.portrait(null).includes('<img'));
 assert.ok(Card.card(fixture('list-ok').items[2]).includes('Просмотрено: нет данных'),'an unknown counter is not zero');
 assert.ok(Card.card(fixture('detail-unnamed').person).includes('Имя неизвестно'));
 assert.ok(!Card.card({name:'<x>'}).includes('<x>')&&Card.card({name:'A'}).startsWith('<span'),'no id, no link');
+assert.equal(Card.href('person:\ud800'),null);
+assert.ok(Card.card({personId:'person:\ud800',name:'A'}).startsWith('<span'),'an id that cannot be encoded has no link and does not throw');
 for(const credit of fixture('film-credits-canonical').people)assert.ok(Card.card(credit).includes(credit.name.value),'the card renders a Film credit');
 assert.ok(Card.attribution(fixture('list-ok').items[0].portrait).includes('TMDB · TMDB API Terms of Use'));
 assert.equal(Card.attribution(fixture('list-ok').items[1].portrait),'','no portrait, no attribution');

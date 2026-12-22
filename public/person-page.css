@@ -1,1 +1,53 @@
-/* ADR 0271: layout of the /person/<id> screen (AIR-999). The shared card is in person-card.css. */
+/* ADR 0271: layout of the /person/<id> screen (AIR-999). The shared card and portrait are in person-card.css; chips, tags and buttons are the site's own. */
+#person-screen{max-width:920px}
+#person-screen [hidden]{display:none}
+#person-screen h2:focus{outline:none}
+.person-back{margin:0 0 14px;font-size:14px}
+.person-back a{display:inline-flex;align-items:center;min-height:32px;color:var(--muted)}
+.person-back a:hover{color:var(--lime)}
+#person-screen a:focus-visible{outline:2px solid var(--lime);outline-offset:3px;border-radius:2px}
+.person-header{display:flex;gap:20px;align-items:flex-start;min-height:240px}
+.person-header-portrait{flex:none;width:160px}
+.person-header-copy{min-width:0;flex:1;overflow-wrap:anywhere}
+.person-header-copy h1{font-size:34px;line-height:1.15;letter-spacing:-.8px;margin:0 0 6px}
+.person-header-copy p{margin:0 0 6px}
+.person-header-copy p:empty{display:none}
+.person-header-copy .person-original{color:var(--muted)}
+.person-header-copy .person-attribution{margin-top:10px}
+.person-header-copy .person-attribution a{color:inherit}
+.person-filmography{margin-top:26px;border-top:1px solid var(--line);padding-top:20px}
+.person-filmography h2{font-size:22px;margin:0}
+.person-filmography .search-scope{min-height:36px}
+.person-filmography .catalog-sort{margin:12px 0}
+.person-filmography .catalog-sort select{min-height:36px}
+.person-warning{margin:0 0 14px;font-size:14px;color:#e3c48e}
+[data-person-part=films][aria-busy=true] .person-year{opacity:.55}
+.person-year h3{margin:22px 0 4px;font-size:16px;color:var(--lime)}
+.person-films{list-style:none;margin:0;padding:0}
+.person-film{position:relative;display:grid;grid-template-columns:64px minmax(0,1fr) 220px;gap:14px;padding:12px 0;border-top:1px solid var(--line)}
+.person-film-poster{position:relative;display:block;width:64px;height:96px;border-radius:5px;overflow:hidden;background:#2c342b}
+.person-film-poster-empty{position:absolute;inset:0;display:grid;place-items:center;padding:4px;text-align:center;font-size:11px;line-height:1.3;color:var(--muted)}
+.person-film-poster img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+.person-film-info{min-width:0;overflow-wrap:anywhere}
+.person-film-info h4{margin:0;font-size:17px;line-height:1.3;font-weight:650}
+.person-film:has(a.film-open):hover h4{color:var(--lime)}
+.person-film-meta,.person-film-roles{margin:2px 0 0;font-size:13px;color:var(--muted)}
+.person-film-meta:empty,.person-film-roles:empty{display:none}
+.person-film-tags{margin:8px 0 0}
+.person-film-now{border-color:var(--lime);background:#293821;color:var(--lime);font-weight:650}
+.person-film-scores{margin:0;display:flex;flex-direction:column;gap:6px;font-size:13px}
+.person-film-scores div{display:flex;flex-wrap:wrap;gap:0 8px;align-items:baseline}
+.person-film-scores dt{color:var(--muted)}
+.person-film-scores dd{margin:0;font-weight:600}
+.person-film-scores small{font-size:12px;font-weight:400;color:var(--muted)}
+.person-tail{margin:14px 0 0;font-size:14px;color:var(--muted)}
+.person-tail:empty{display:none}
+.person-skeleton span{display:block;height:96px;margin:12px 0;border-radius:8px;background:var(--surface)}
+@media(max-width:760px){
+.person-header{gap:14px;min-height:235px}
+.person-header-portrait{width:110px}
+.person-header-copy h1{font-size:26px;letter-spacing:-.4px}
+.person-filmography .search-scope,.person-filmography .catalog-sort select{min-height:40px}
+.person-film{grid-template-columns:64px minmax(0,1fr)}
+.person-film-scores{grid-column:2;flex-direction:row;flex-wrap:wrap;gap:4px 16px}
+}

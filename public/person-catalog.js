@@ -184,7 +184,15 @@ const PersonCatalog=(()=>{
     if(!validPage(http,body)){
      const failed=failure(http,body,state);
      if(failed.kind==='stale'){
-      if(restarts<1){await load({reset:true,restarts:restarts+1});if(token+1===sequence&&!model.failure)view.message.scrollIntoView?.({block:'nearest'});return;}
+      if(restarts<1){
+       const pressed=deps.document.activeElement===view.more;
+       await load({reset:true,restarts:restarts+1});
+       if(token+1!==sequence)return;
+       // The restart hid the pressed button: the keyboard continues at the message about it.
+       if(pressed)view.status.focus({preventScroll:true});
+       if(!model.failure)view.message.scrollIntoView?.({block:'nearest'});
+       return;
+      }
       model.next=null;
      }
      model.failure=failed;settle();return;
@@ -198,7 +206,7 @@ const PersonCatalog=(()=>{
     if(!first&&added.length)view.list.insertAdjacentHTML('beforeend',itemsHTML(added));
     const pressed=deps.document.activeElement===view.more;
     settle();
-    if(pressed&&(added.length||view.more.hidden))(view.list.children[from]||view.list.lastElementChild)?.querySelector('a')?.focus({preventScroll:true});
+    if(pressed&&(added.length||view.more.hidden))((view.list.children[from]||view.list.lastElementChild)?.querySelector('a')||view.status).focus({preventScroll:true});
     return;
    }
   }
