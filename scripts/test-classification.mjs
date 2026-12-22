@@ -388,6 +388,9 @@ export const FILES={
  "migration-window-v47-runtime-compat.mjs": {
   "suite": "core"
  },
+ "film-people-block.mjs": {
+  "suite": "core"
+ },
  "person-catalog-api.mjs": {
   "suite": "core",
   "note": "AIR-997: person-catalog/1 list on the real migration chain and the staged Person index; every filter and order against a plain computation, cursors, partial failures, zero writes, plans."
@@ -1342,6 +1345,9 @@ export const FILES={
  "availability-section.mjs": {
   "suite": "core"
  },
+ "availability-window.mjs": {
+  "suite": "core"
+ },
  "availability-parity.mjs": {
   "suite": "core",
   "note": "AIR-852. The one-purpose E4 parity tool against the resolver, binder and reader on the migrated schema. Deleted with the tool by the bridge retirement (AIR-858)."
@@ -2289,6 +2295,9 @@ export const FILES={
   "suite": "core"
  },
  "film-detail-route.mjs": {
+  "suite": "core"
+ },
+ "film-page-sections.mjs": {
   "suite": "core"
  },
  "film-detail-credits.mjs": {

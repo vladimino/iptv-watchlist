@@ -80,6 +80,17 @@ export function personalSectionFromRead(read,token){
   diary:read.history.state==='complete'?{status:'complete'}:{status:'unavailable',reason:'history_migration_pending'},
  };
 }
+// AIR-649: the same capture for a caller that sends it inside its own D1 batch (the Film page), and the pure page section of its row. One snapshot, so there is no `after()` here.
+// `watched` and `rating` are typed, never bare: a missing fact is {state:'unknown'}, only the explicit "no rating" is {state:'absent'}. A closed stage exposes no fact.
+export const personalFilmStatement=filmId=>[PERSONAL_AGGREGATE_SQL,[filmId,filmId]];
+export function personalFilmSection(filmId,row){
+ const {read}=personalReadFromRow(filmId,row);
+ const field=fact=>fact.state==='known'?{state:'present',value:fact.value}:{state:fact.state==='none'?'absent':'unknown'};
+ const {state,reason}=read.coverage,coverage=reason?{state,reason}:{state};
+ const watched=field(read.watched),rating=field(read.rating);
+ if(state!=='complete')return {state,watched,rating,coverage,reason};
+ return watched.state==='unknown'&&rating.state==='unknown'?{state:'unknown',watched,rating,coverage,reason:'no_recorded_fact'}:{state:'present',watched,rating,coverage};
+}
 const unavailableSection=(reason,extra={})=>({status:'unavailable',reason,token:null,tokenStatus:'unavailable',coverage:{state:'unavailable',reason},diary:{status:'unavailable',reason:'history_migration_pending'},...extra});
 
 // Runs the one capture statement through a D1 binding (the raw binding, or the aggregate's counted binding — the statement is a plain SELECT

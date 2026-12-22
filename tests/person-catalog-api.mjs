@@ -294,7 +294,7 @@ for (const [preferred, original] of [[null, null], ['', ' '], ['!!!', null], [' 
 const NOW = Date.parse(AT), H = 3600000;
 {
   const show = (n, start) => `INSERT INTO published_epg_show (programme_run_id,film_id,channel_id,start_ms,end_ms,channel,epg_title,basis,source_tmdb,canonical_film_id) VALUES ('run-1','tmdb_${n}','c1',${start},${start + 2 * H},'C','T','title_year','${n}',${q(F(n))});`;
-  exec(file, "UPDATE published_epg_authority SET mode='d1',cutover='open',programme_run_id='run-1',generation=5;" + [1, 2, 5].map(n => `INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting) VALUES (${q(F(n))},'tmdb','${n}',1,0);`).join('') + show(1, NOW - 4 * H) + show(2, NOW + 3 * H) + show(5, NOW - 200 * H));
+  exec(file, "UPDATE published_epg_authority SET mode='d1',cutover='open',programme_run_id='run-1',generation=5;" + `INSERT INTO published_epg_generation (programme_run_id,phase,published_at,payload_sha256,created_at,discovery_replayed_at) VALUES ('run-1','published','${AT}','${'a'.repeat(64)}','${AT}','${AT}');` + [1, 2, 5].map(n => `INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting) VALUES (${q(F(n))},'tmdb','${n}',1,0);`).join('') + show(1, NOW - 4 * H) + show(2, NOW + 3 * H) + show(5, NOW - 200 * H));
   const {body} = await ask({programme: '1', limit: '50'}, {programme: undefined, now: () => NOW});
   const on = new Set([F(1), F(2)]), off = F(5);
   const want = stored().filter(person => [...person.films].some(id => on.has(id)));
@@ -304,12 +304,23 @@ const NOW = Date.parse(AT), H = 3600000;
   const partial = await ask({programme: '1', limit: '50'}, {programme: undefined, now: () => NOW});
   assert.deepEqual([partial.http, partial.body.programme, idsOf(partial.body)], [200, {state: 'incomplete'}, idsOf(body)]);
   exec(file, "DELETE FROM published_epg_show WHERE film_id='unbound'");
-  // Known limitation (docs/reference/api/catalog.md): a window of 200 Films is above the statement budget of the window reader, and the production window is far larger. The honest answer is a refusal.
+  // A window of 200 more Films, with 20 more credits in it: the whole set is read, so every order and text gives the full, exact list.
   const many = Array.from({length: 200}, (_, i) => 1001 + i);
   films(file, many.map(F));
   exec(file, many.map(n => `INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting) VALUES (${q(F(n))},'tmdb','${n}',1,0);` + show(n, NOW + H)).join(''));
-  for (const input of [{}, {sort: 'films'}, {sort: 'watched', watched: '1'}, {q: 'common'}, {q: 'nobody at all'}, {q: ALIASED}]) {
-    assert.deepEqual((await ask({...input, programme: '1'}, {programme: undefined, now: () => NOW})).body, {contract: 'person-catalog/1', state: 'error', error: {code: 'unavailable', reason: 'budget_exceeded'}}, JSON.stringify(input));
+  exec(file, many.slice(0, 20).map((n, i) => credit(P(i), P(i), F(n), 'actor', 20)).join('\n'));
+  const inWindow = new Set([...on, ...many.map(F)]), real = {programme: undefined, now: () => NOW};
+  const member = person => [...person.films].some(id => inWindow.has(id));
+  assert.ok(stored().filter(member).length > want.length, 'the larger window adds people');
+  for (const input of [{}, {sort: 'films'}, {sort: 'watched', watched: '1'}, {role: 'director'}]) {
+    const {items, first} = await walk({...input, programme: '1', limit: '7'}, real);
+    const list = expected(stored(), input).filter(member).map(person => person.id);
+    assert.deepEqual([first.programme, first.total, items.map(item => item.personId)], [{state: 'complete'}, list.length, list], JSON.stringify(input));
+  }
+  for (const input of [{q: 'common'}, {q: 'nobody at all'}, {q: ALIASED}]) {
+    const plain = (await walk({...input, limit: '50'}, real)).items.map(item => item.personId), {items, first} = await walk({...input, programme: '1', limit: '50'}, real);
+    const people = new Map(stored().map(person => [person.id, person]));
+    assert.deepEqual([first.programme, items.map(item => item.personId)], [{state: 'complete'}, plain.filter(id => member(people.get(id)))], JSON.stringify(input));
   }
   assert.ok((await ask({}, {programme: undefined, now: () => NOW})).body.total > 0, 'a list without the filter does not read the window');
   exec(file, `DELETE FROM published_epg_show WHERE film_id IN (${many.map(n => q('tmdb_' + n)).join(',')})`);
