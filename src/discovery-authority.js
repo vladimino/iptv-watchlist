@@ -230,6 +230,14 @@ async function many(db,sql,params=[]){
  if(binding(db))return (await db.prepare(sql).bind(...params).all()).results||[];
  return (await db.all(sql,params))||[];
 }
+// AIR-1005: independent reads of one unit of work in ONE round trip (a D1 batch of SELECTs is one query). `specs` is [[sql, params], ...]; the answer is the rows of each, in order. A missing, failed or malformed
+// per-statement answer refuses; it is never an empty list.
+async function manyTogether(db,specs){
+ if(!binding(db)||typeof db.batch!=='function'){const out=[];for(const [sql,params] of specs)out.push(await many(db,sql,params));return out;}
+ const answers=await db.batch(specs.map(([sql,params=[]])=>db.prepare(sql).bind(...params)));
+ if(!Array.isArray(answers)||answers.length!==specs.length||answers.some(answer=>!answer||answer.success===false||!Array.isArray(answer.results)))throw failed('discovery_unavailable');
+ return answers.map(answer=>answer.results);
+}
 async function commit(db,statements){
  if(statements.length>STATEMENT_CAP)throw failed('discovery_bounded');
  if(typeof db.batch!=='function')throw failed('discovery_unavailable');
@@ -1921,8 +1929,12 @@ export async function assignObservationSlots(env,spec,context={}){
 // SAME guarded statement (`slotInsert`) in fenced batches of `SLOT_BATCH`. Every guard of decision 4 is still evaluated inside each statement; the
 // JavaScript side is only a prefilter, so a stale read can cost a skipped row, never a wrong one. Slot coordinates are copied from the current run's
 // observation rows, never from an earlier run. `after` is a key cursor that wraps; `complete` means the circle of keys was covered.
-// AIR-535: a page costs six fixed round trips (select, slots, members, admissions, two counts) plus one per 38 rows written. 40 observations measured ~0.13 round trips per
-// restored row offline; the page is capped by BIND_CAP, because the slots and count queries bind every key plus the run.
+// AIR-535: the page is capped by BIND_CAP, because the slots and count queries bind every key plus the run.
+// AIR-1005: the reads of a page that depend only on its keys (free slots, members, admissions, the count before the write) are ONE D1 batch, and the availability probe is read once per call. A page is then the
+// select, that batch, the resolver's waves, one batch per 38 rows and the count after: 16 round trips on the production shape (96 observations, 182 rows) instead of 48.
+// Three ways a pass ends before the lap does, named in `stopReason`: `time_slice` (`shouldStop`), `page_cap` (`maxPages`) and `persist_limit` (`firstPageStop`, the caller's hard deadline). The FIRST page of a call
+// is bounded by `firstPageStop` alone, so a page slower than the slice is still written and the cursor moves; without it a slow D1 read the same page in every chunk and threw it away. `discarded` counts pages that were
+// read, had rows to write and wrote none.
 export const REPLAY_PAGE=BIND_CAP-4;
 export const REPLAY_SELECT_SQL="SELECT o.observation_key, o.confirmed_tmdb_id, o.payload_json AS observation_json, d.payload_json AS decision_json, d.decision_hash, d.tmdb_id, d.film_id FROM discovery_observation o JOIN discovery_decision d ON d.observation_key=o.observation_key WHERE o.source_key='active' AND o.residence='active' AND o.seen_in_latest=1 AND o.programme_run_id=? AND d.status='verified' AND d.media_kind='movie' AND d.film_id IS NOT NULL AND d.tmdb_id IS NOT NULL AND o.observation_key>? AND EXISTS (SELECT 1 FROM discovery_observation_show s WHERE s.source_key='active' AND s.observation_key=o.observation_key AND NOT EXISTS (SELECT 1 FROM published_epg_show p INDEXED BY published_epg_show_by_generation WHERE p.programme_run_id=? AND p.channel_id=s.channel_id AND p.start_ms=s.start_ms)) ORDER BY o.observation_key LIMIT ?";
 const marks=count=>Array.from({length:count},()=>'?').join(',');
@@ -1938,23 +1950,38 @@ export async function replayCoverage(env,programmeRunId){
   return row?{assigned:Number(row.assigned)||0,verifiedSlots:Number(row.verified_slots)||0}:null;
  }catch{return null;}
 }
+export const replayHeldSql=count=>"SELECT COUNT(*) AS n FROM published_epg_show WHERE programme_run_id=? AND basis='discovery' AND match_reason IN ("+marks(count)+")";
+// The pace of one replay or binder call: `next()` before a page, `stop()` inside one. The first page answers to the hard deadline `firstPageStop` only (the slice when the caller gives none), every later page to the
+// slice `shouldStop` and to `maxPages`. The reason a pass stopped is kept in `result.stopReason`; a pass that ends its lap leaves it null.
+function passPace(spec,result){
+ const slice=typeof spec.shouldStop==='function'?spec.shouldStop:()=>false;
+ const hard=typeof spec.firstPageStop==='function'?spec.firstPageStop:null;
+ const maxPages=Number.isInteger(spec.maxPages)&&spec.maxPages>0?spec.maxPages:Infinity;
+ const spent=first=>{const stopped=(first&&hard?hard:slice)();if(stopped)result.stopReason=first&&hard?'persist_limit':'time_slice';return stopped;};
+ return {
+  next(){if(result.pages>=maxPages){result.stopReason='page_cap';return false;}return !spent(result.pages===0);},
+  stop:()=>spent(result.pages<=1),
+ };
+}
 export async function replayUnassignedSlots(env,spec={},context={}){
  const lease=context.lease||leaseOf(env);
  if(!lease)throw failed('discovery_lease');
  const db=database(env);
  const limit=Math.max(1,Math.min(REPLAY_PAGE,Number.isInteger(spec.limit)&&spec.limit>0?spec.limit:REPLAY_PAGE));
  const startAfter=typeof spec.after==='string'?spec.after:'';
- const stop=typeof spec.shouldStop==='function'?spec.shouldStop:()=>false;
  const timed=typeof spec.timedCommit==='function'?spec.timedCommit:write=>write();
+ const beforeBatch=typeof spec.beforeBatch==='function'?spec.beforeBatch:null;
  const outcomes={assigned:0,present:0,evidence_drift:0,film_absent:0,guard_skipped:0,statement_deferred:0};
- const result={observations:0,pages:0,after:startAfter,complete:false,stale:false,outcomes,drifts:[]};
+ const result={observations:0,pages:0,discarded:0,stopReason:null,after:startAfter,complete:false,stale:false,outcomes,drifts:[]};
+ const pace=passPace(spec,result);
  let gate=await readAuthority(env);
  assertOpen(gate);
  const published=await one(db,"SELECT programme_run_id FROM published_epg_authority WHERE id=1 AND mode='d1' AND cutover='open'");
  const run=published?.programme_run_id??null;
  if(!run||(spec.programmeRunId&&spec.programmeRunId!==run)){result.stale=true;result.complete=true;return result;}
+ const refsOn=await sourceRefsActive(env,db),binding=refsOn?bindingOf(context):null;
  let cursor=startAfter;
- while(!stop()){
+ while(pace.next()){
   if(typeof spec.beforePage==='function')await spec.beforePage({page:result.pages,after:cursor});
   const rows=await many(db,REPLAY_SELECT_SQL,[run,cursor,run,limit]);
   result.pages++;
@@ -1962,15 +1989,20 @@ export async function replayUnassignedSlots(env,spec={},context={}){
   // first key would scan the observations that can never be assigned (evidence drift, a Film with no record) a second time in the same lap.
   if(!rows.length){cursor='';result.complete=true;break;}
   const keys=rows.map(row=>row.observation_key);
-  const slotRows=await many(db,replaySlotsSql(keys.length),[...keys,run]);
+  const films=[...new Set(rows.map(row=>String(row.film_id)))];
+  const heldRead=[replayHeldSql(keys.length),[run,...keys]];
+  // Independent reads of the page's keys, one round trip. The Discovery lease holder is the only writer of `discovery` rows, so the count taken here is the count before this page's own writes.
+  const [slotRows,memberRows,admittedRows,heldRows]=await manyTogether(db,[
+   [replaySlotsSql(keys.length),[...keys,run]],
+   ["SELECT film_id FROM published_epg_member WHERE programme_run_id=? AND kind='programme' AND film_id IN ("+marks(films.length)+")",[run,...films]],
+   ["SELECT film_id, tmdb_id FROM discovery_admission WHERE media_kind='movie' AND state='current' AND film_id IN ("+marks(films.length)+")",films],
+   heldRead,
+  ]);
   const freeSlots=new Map();
   for(const item of slotRows){const list=freeSlots.get(item.observation_key)||[];list.push({channelId:item.channel_id,startMs:item.start_ms,endMs:item.end_ms});freeSlots.set(item.observation_key,list);}
-  const films=[...new Set(rows.map(row=>String(row.film_id)))];
-  const members=new Set((await many(db,"SELECT film_id FROM published_epg_member WHERE programme_run_id=? AND kind='programme' AND film_id IN ("+marks(films.length)+")",[run,...films])).map(item=>String(item.film_id)));
-  const admitted=new Map((await many(db,"SELECT film_id, tmdb_id FROM discovery_admission WHERE media_kind='movie' AND state='current' AND film_id IN ("+marks(films.length)+")",films)).map(item=>[String(item.film_id),String(item.tmdb_id)]));
+  const members=new Set(memberRows.map(item=>String(item.film_id)));
+  const admitted=new Map(admittedRows.map(item=>[String(item.film_id),String(item.tmdb_id)]));
   const sealed=members.size?await sealedMemberTmdb(db,run):null;
-  const refsOn=await sourceRefsActive(env,db);
-  const binding=refsOn?bindingOf(context):null;
   // One resolution of the page's distinct reference tuples (shared statement budget); a tuple the resolver does not settle keeps the E1a row with no attachment.
   const tuples=new Map();
   // Active path: ACTUAL programme membership gives the typed Letterboxd id and the storage key (the sealed-TMDB match is the legacy test only).
@@ -1997,24 +2029,24 @@ export async function replayUnassignedSlots(env,spec={},context={}){
     statements.push(statement);
    }
   }
-  // The reads above may have used the replay slice up: a page with rows to write that has no time left writes nothing and keeps the cursor where the page began.
-  if(statements.length&&stop())break;
+  // The reads above may have used the replay slice up: a page with rows to write that has no time left writes nothing and keeps the cursor where the page began (never the first page, see `passPace`).
+  if(statements.length&&pace.stop()){result.discarded++;break;}
   // Rows the statements actually wrote are counted from the table, not from the statements sent: a guard inside a statement may skip it.
-  const heldSql="SELECT COUNT(*) AS n FROM published_epg_show WHERE programme_run_id=? AND basis='discovery' AND match_reason IN ("+marks(keys.length)+")";
-  const heldBefore=statements.length?Number((await one(db,heldSql,[run,...keys]))?.n||0):0;
+  const heldBefore=Number(heldRows[0]?.n||0);
   let stopped=false,sent=0;
   for(let index=0;index<statements.length;index+=SLOT_BATCH){
-   if(stop()){stopped=true;break;}
+   if(pace.stop()){stopped=true;break;}
+   if(beforeBatch)await beforeBatch();
    const group=statements.slice(index,index+SLOT_BATCH);
    await timed(()=>commit(db,[fence(gate,lease,' AND programme_run_id IS (SELECT programme_run_id FROM discovery_lease WHERE id=1)'),[FENCE_SQL,[]],...group]));
    gate={...gate,generation:gate.generation+1};
    sent+=group.length;
   }
   if(sent){
-   const written=Math.max(0,Number((await one(db,heldSql,[run,...keys]))?.n||0)-heldBefore);
+   const written=Math.max(0,Number((await one(db,...heldRead))?.n||0)-heldBefore);
    outcomes.assigned+=Math.min(written,sent);outcomes.guard_skipped+=Math.max(0,sent-written);
   }
-  if(stopped)break;
+  if(stopped){if(!sent)result.discarded++;break;}
   cursor=keys[keys.length-1];
   if(rows.length<limit){cursor='';result.complete=true;break;}
  }
@@ -2065,7 +2097,7 @@ export const BIND_LID_KEYS_SQL="SELECT source_lid AS ref FROM published_epg_show
 const bindTuplesSql=count=>"SELECT DISTINCT source_tmdb, source_lid FROM published_epg_show WHERE programme_run_id=? AND canonical_film_id IS NULL AND source_tmdb IS NOT NULL AND source_tmdb IN ("+marks(count)+")";
 const bindRemainingSql=(column,count)=>"SELECT COUNT(*) AS n FROM published_epg_show WHERE programme_run_id=? AND canonical_film_id IS NULL AND "+column+" IS NOT NULL"+(column==='source_lid'?" AND source_tmdb IS NULL":'')+" AND "+column+" IN ("+marks(count)+")";
 export async function bindUnattachedRows(env,spec={},context={}){
- const result={inert:true,pages:0,tuples:0,attached:0,unattached:0,oversize:0,written:0,after:'',complete:false,stale:false};
+ const result={inert:true,pages:0,discarded:0,stopReason:null,tuples:0,attached:0,unattached:0,oversize:0,written:0,after:'',complete:false,stale:false};
  const db=database(env);
  if(!await sourceRefsActive(env,db))return result;
  const binding=bindingOf(context);
@@ -2074,8 +2106,9 @@ export async function bindUnattachedRows(env,spec={},context={}){
  if(!lease)throw failed('discovery_lease');
  result.inert=false;
  const limit=Math.max(1,Math.min(BIND_PAGE,Number.isInteger(spec.limit)&&spec.limit>0?spec.limit:BIND_PAGE));
- const stop=typeof spec.shouldStop==='function'?spec.shouldStop:()=>false;
+ const pace=passPace(spec,result);
  const timed=typeof spec.timedCommit==='function'?spec.timedCommit:write=>write();
+ const beforeBatch=typeof spec.beforeBatch==='function'?spec.beforeBatch:null;
  let gate=await readAuthority(env);
  assertOpen(gate);
  const published=await one(db,"SELECT programme_run_id FROM published_epg_authority WHERE id=1 AND mode='d1' AND cutover='open'");
@@ -2084,16 +2117,19 @@ export async function bindUnattachedRows(env,spec={},context={}){
  const cursor=typeof spec.after==='string'&&/^(tmdb|lid):/.test(spec.after)?spec.after:'';
  let phase=cursor.startsWith('lid:')?'lid':'tmdb',after=cursor?cursor.slice(cursor.indexOf(':')+1):'';
  result.after=cursor;
- while(!stop()){
+ while(pace.next()){
   if(typeof spec.beforePage==='function')await spec.beforePage({page:result.pages,after:phase+':'+after});
   const refs=(await many(db,phase==='tmdb'?BIND_TMDB_KEYS_SQL:BIND_LID_KEYS_SQL,[run,after,limit])).map(item=>String(item.ref));
   result.pages++;
   if(refs.length){
-   const tuples=phase==='tmdb'
-    ?(await many(db,bindTuplesSql(refs.length),[run,...refs])).map(item=>({lid:item.source_lid==null?null:String(item.source_lid),tmdb:String(item.source_tmdb)}))
-    :refs.map(ref=>({lid:ref,tmdb:null}));
    const column=phase==='tmdb'?'source_tmdb':'source_lid';
-   const remainingBefore=Number((await one(db,bindRemainingSql(column,refs.length),[run,...refs]))?.n||0);
+   const remainingRead=[bindRemainingSql(column,refs.length),[run,...refs]];
+   // The page's tuples and its count before the write are independent reads: one round trip.
+   const [remainingRows,tupleRows]=await manyTogether(db,[remainingRead,...(phase==='tmdb'?[[bindTuplesSql(refs.length),[run,...refs]]]:[])]);
+   const tuples=phase==='tmdb'
+    ?tupleRows.map(item=>({lid:item.source_lid==null?null:String(item.source_lid),tmdb:String(item.source_tmdb)}))
+    :refs.map(ref=>({lid:ref,tmdb:null}));
+   const remainingBefore=Number(remainingRows[0]?.n||0);
    let resolution={attached:[],unattached:tuples};
    try{resolution=await binding.resolveAttachments(env,tuples);}catch{resolution={attached:[],unattached:tuples};}
    result.tuples+=tuples.length;result.attached+=resolution.attached.length;result.unattached+=resolution.unattached.length;
@@ -2101,14 +2137,15 @@ export async function bindUnattachedRows(env,spec={},context={}){
    const built=resolution.attached.map(item=>binding.binderStatement(run,item));
    result.oversize+=built.filter(statement=>statement===null).length;
    const statements=built.filter(statement=>statement!==null);
-   if(statements.length&&stop())break;
+   if(statements.length&&pace.stop()){result.discarded++;break;}
    for(let index=0;index<statements.length;index+=SLOT_BATCH){
-    if(stop())return{...result,after:phase+':'+after};
+    if(pace.stop()){if(!index)result.discarded++;return{...result,after:phase+':'+after};}
+    if(beforeBatch)await beforeBatch();
     const group=statements.slice(index,index+SLOT_BATCH);
     await timed(()=>commit(db,[fence(gate,lease,' AND programme_run_id IS (SELECT programme_run_id FROM discovery_lease WHERE id=1)'),[FENCE_SQL,[]],...group]));
     gate={...gate,generation:gate.generation+1};
    }
-   if(statements.length)result.written+=Math.max(0,remainingBefore-Number((await one(db,bindRemainingSql(column,refs.length),[run,...refs]))?.n||0));
+   if(statements.length)result.written+=Math.max(0,remainingBefore-Number((await one(db,...remainingRead))?.n||0));
    after=refs[refs.length-1];
   }
   if(refs.length<limit){

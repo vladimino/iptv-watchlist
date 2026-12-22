@@ -13,7 +13,7 @@ const buildSource = fs.readFileSync('build.mjs', 'utf8');
 // The Worker script receives the library only as the AdminQuery namespace: none of its helpers becomes a global there.
 const workerBundle = buildSource.slice(buildSource.indexOf("writeAtomic('dist/server/index.js'"));
 assert.match(workerBundle, /scopedImports\('src\/domain\/admin-query\.js','AdminQuery','const \{normalizeFilmSearchText:fold\}=FilmSearch;'\)/);
-assert.equal(workerBundle.includes("fs.readFileSync('src/domain/admin-query.js','utf8')+"), false);
+assert.equal(workerBundle.includes("fs.readFileSync('src/domain/admin-query.js'"), false);
 const scopedSource = scoped('src/domain/film-search.js','FilmSearch')+'\n'+scopedImports('src/domain/admin-query.js','AdminQuery','const {normalizeFilmSearchText:fold}=FilmSearch;');
 const namespace = new Function(`${scopedSource}\nreturn AdminQuery;`)();
 assert.deepEqual(Object.keys(namespace).sort(), Object.keys(await import('../src/domain/admin-query.js')).sort(), 'the namespace lists every export of the module');

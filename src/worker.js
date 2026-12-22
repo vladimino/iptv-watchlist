@@ -4115,10 +4115,13 @@ async function routeRequest(request,env,execution){
  }
  if((request.method==='GET'||request.method==='HEAD')&&url.pathname==='/admin/limbo'){const target=new URL(request.url);target.pathname='/admin/limb';return new Response(null,{status:302,headers:{Location:target.pathname+target.search,'Cache-Control':'no-store'}});}
  const filmDocument=/^\/film\/([^/]{1,1024})$/.exec(url.pathname);
- const page=url.pathname==='/events'?'/':filmDocument?'/':url.pathname,asset=ASSETS[page];
+ const page=url.pathname==='/events'?'/':filmDocument?'/':url.pathname,personDocument=/^\/person\/([^/]{1,1024})$/.exec(url.pathname),asset=ASSETS[url.pathname==='/people'||personDocument?'/':page];
  if(asset&&(request.method==='GET'||request.method==='HEAD')){
   // AIR-531: the HTTP status of a film permalink document follows what the page will say (404 absent, 410 retired, 409 conflict, 503/500 unavailable); the shell is the same.
-  const status=filmDocument?await filmDocumentStatus(env,filmDocument[1]):200;
+  // ADR 0271: the Person document's status (and a redirect's location) is decided by its own module.
+  const person=personDocument&&typeof PersonDocumentRoute!=='undefined'?await PersonDocumentRoute.personDocumentStatus(env,personDocument[1],url):null;
+  if(person?.location)return new Response(null,{status:person.status,headers:{Location:person.location,'Cache-Control':'no-store'}});
+  const status=filmDocument?await filmDocumentStatus(env,filmDocument[1]):person?.status??200;
   return new Response(request.method==='HEAD'?null:asset.body,{status,headers:{'Content-Type':asset.type+'; charset=utf-8','Cache-Control':status===200?'no-cache':'no-store'}});
  }
  return json({error:'Not found'},404);

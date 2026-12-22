@@ -1,0 +1,5 @@
+{
+ "contract": "person-detail/1",
+ "verdict": "absent",
+ "reason": "person_has_no_record"
+}

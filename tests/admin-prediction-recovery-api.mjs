@@ -16,7 +16,7 @@ assert.match(source,/const bucket=\{async get\(key\)\{/,'the loader sees a bucke
 assert.match(fs.readFileSync('src/worker.js','utf8'),/url\.pathname==='\/api\/admin\/prediction-recovery'\)return await adminPredictionRecoveryRoute\(request,env,url\)/);
 const build=fs.readFileSync('build.mjs','utf8');
 assert.match(build,/scoped\('src\/domain\/prediction-recovery\.js','PredictionRecovery'\)/);
-assert.ok(build.indexOf("src/prediction-diagnostics.js")<build.indexOf('src/admin/prediction-recovery.js')&&build.indexOf('src/admin/prediction-recovery.js')<build.indexOf("src/worker.js','utf8'));"),'the route follows the diagnostics and precedes the Worker entry');
+assert.ok(build.indexOf("src/prediction-diagnostics.js")<build.indexOf('src/admin/prediction-recovery.js')&&build.indexOf('src/admin/prediction-recovery.js')<build.indexOf("src/worker.js','utf8'),\n].join("),'the route follows the diagnostics and precedes the Worker entry');
 
 const records=new Map(),etags=new Map();
 let gets=[],writes=[],lists=0,fetches=[],failing=new Set(),bumpOnRead=null,version=0;

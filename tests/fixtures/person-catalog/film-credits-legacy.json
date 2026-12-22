@@ -1,0 +1,44 @@
+{
+ "state": "resolved",
+ "authority": "legacy",
+ "people": [
+  {
+   "personId": "person:actor/1",
+   "role": "actor",
+   "ordinal": 0,
+   "roleId": "actor/1",
+   "name": {
+    "value": "Анна Пример",
+    "tier": "reviewed",
+    "source": "dictionary",
+    "held": [
+     {
+      "value": "Анна Образец",
+      "source": "tmdb",
+      "tier": "automatic",
+      "reason": "reviewed_kept"
+     }
+    ],
+    "rejected": [
+     {
+      "source": "tmdb",
+      "value": "",
+      "reason": "empty_value"
+     }
+    ]
+   }
+  }
+ ],
+ "roles": {
+  "director": {
+   "state": "empty",
+   "unnamed": 0,
+   "truncated": false
+  },
+  "actor": {
+   "state": "ready",
+   "unnamed": 0,
+   "truncated": false
+  }
+ }
+}

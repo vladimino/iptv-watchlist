@@ -1,7 +1,7 @@
 // AIR-650 / ADR 0216 (Accepted), delivery graph step 6, decision 6a: the multi-alias Film history reader and its cursor contract.
 // Bundled. GET /api/enrichment/history calls this reader only while the Film/Person marker is open (AIR-651). Before open the legacy route remains.
 // A held marker is 503 with no legacy fallback. The aggregate `history` section stays limited or unavailable. This module reads and writes nothing of its own:
-// the D1 reads are the AIR-646 resolver and the AIR-647 candidate coverage (single plain SELECTs behind the counted binding); every other source
+// the D1 reads are the AIR-646 resolver and the rating facts of the Film (single plain SELECTs behind the counted binding); every other source
 // is an injected reader that the activation card wires to the owning domain, under the contract below.
 //
 // What it adds over the legacy route (docs/reference/api/film-history.md), exactly the list of decision 6a:
@@ -14,8 +14,9 @@
 // (LetterboxdFacts.overlay) and its rating invariant (LetterboxdFacts.validValue), and the immutable-version pointer rule is the maintained one
 // (predictionVersionLinked), so the readers cannot drift apart.
 //
-// Ratings facts are NOT read a second time: the fact records come from the bounded G1 evidence of `readRatings` (the same bytes the coverage read and
-// the after-statement fences), reached only through the proven path of an authorized seed. An injected reader can neither add a record nor change one.
+// Ratings facts are read once, by the authority the Stage A marker names (AIR-996, `readRatingFacts`). With a recorded flip they are the relational rows of the canonical Film (`src/personal-rating-history.js`), fenced by
+// their own after-read; no alias and no frozen document takes part. Before a flip they are the bounded G1 evidence of `readRatings` (the same bytes the coverage read and the after-statement fences), reached only through
+// the proven path of an authorized seed. An injected reader can neither add a record nor change one.
 //
 // Source contract (every injected reader): `reader(args, {budget, limits})` -> {status, token, bytes, scanned, value?}.
 //   status  `recorded` | `missing` | `unreadable` | `over_cap`; a recorded value of the wrong shape is `invalid` (never read as empty).
@@ -35,7 +36,8 @@ import fs from 'node:fs';
 import vm from 'node:vm';
 import {database} from './film-person-authority.js';
 import {readFilmAggregateIdentity,REQUEST_STATEMENT_BUDGET} from './film-aggregate-resolver.js';
-import {aliases as authorizedAliases,readRatings,countedDatabase} from './film-aggregate.js';
+import {aliases as authorizedAliases,readRatings,countedDatabase,fenceOf} from './film-aggregate.js';
+import {readPersonalRatingHistory} from './personal-rating-history.js';
 
 export const FILM_HISTORY_AGGREGATE_CONTRACT='film-history-aggregate/v1';
 export const HISTORY_DEFAULT_LIMIT=50;
@@ -184,7 +186,8 @@ export function buildAliasHistory({lids=[],movies=[],bundles={},filmBundle=null,
   const seen=new Map();
   for(const entry of Array.isArray(record?.ratingHistory)?record.ratingHistory:[]){
    const id=(entry?.kind==='rolled_back'?'r':'a')+'|'+entry?.observationId,occurrence=seen.get(id)||0;seen.set(id,occurrence+1);
-   const event=legacy.ratingHistoryEvent(entry,occurrence);
+   // A relational row carries its stored occurrence; a document entry is counted in its list.
+   const event=legacy.ratingHistoryEvent(entry,Number.isInteger(entry?.occurrence)?entry.occurrence:occurrence);
    add(event,'fact:'+factKey,event.identity,aliases);
   }
   if(record?.rating&&!(record.ratingHistory||[]).length)notes.add('rating_history_starts_after_current_value');
@@ -240,7 +243,7 @@ export function buildAliasHistory({lids=[],movies=[],bundles={},filmBundle=null,
    matchesCurrentProfile:profile&&record.tasteProfileVersion!=null?record.tasteProfileVersion===profile.version&&record.tasteProfileHash===profile.profileHash:null});
  }
  predictions.sort((a,b)=>a.storageId<b.storageId?-1:1);
- const ratings=factList.filter(fact=>isObject(fact.record?.rating)).map(fact=>({factKey:fact.factKey,storageIds:fact.aliases,value:legacy.historyValue(fact.record.rating,'value'),
+ const ratings=factList.filter(fact=>isObject(fact.record?.rating)).map(fact=>({...(fact.filmId?{filmId:fact.filmId}:{factKey:fact.factKey,storageIds:fact.aliases}),value:legacy.historyValue(fact.record.rating,'value'),
   provenance:{observedAt:legacy.historyTime(fact.record.rating.observedAt),source:legacy.historyValue(fact.record.rating,'source'),observationId:legacy.historyValue(fact.record.rating,'observationId')},watchedAt:null}));
  // The relational Predictions substate is proved by its own read, never by ratings coverage: present, absent, conflict or unknown, with its values.
  const relationalCurrent=()=>{
@@ -299,6 +302,26 @@ function accepted(source,result,limits){
  return !SHAPES[source](result.value)?{status:'invalid',token,value:null}:{status,token,value:result.value};
 }
 
+// The ratings part of one history, by the authority the Stage A marker names: the relational rows of the canonical Film once the flip is recorded, the G1 document evidence before it. Both answer
+// {state:'open', coverage, reached:{facts, proven}, after} or a typed refusal, and both keep one statement reserved for `after`. The relational rows need no alias; the documents do (null without one).
+async function readRatingFacts(env,budget,resolution,set){
+ const db=countedDatabase(database(env),budget),fence=fenceOf(budget,1);
+ if(!fence)return {state:'budget'};
+ let relational;
+ try{relational=await readPersonalRatingHistory(db,resolution.filmId);}
+ catch(error){fence.release();return error?.code==='budget_exceeded'||error?.cause?.code==='budget_exceeded'?{state:'budget'}:{state:'unavailable',reason:'personal_unavailable'};}
+ if(relational.state==='open'){
+  // Aliases beyond the per-scheme cap are not read by the alias-keyed sources of the same history (the Diary, the legacy log), so the history cannot be complete.
+  const coverage=set.overflow&&relational.coverage.status==='complete'?{...relational.coverage,status:'incomplete',reason:'discovery_cap'}:relational.coverage;
+  return {state:'open',coverage,reached:{facts:relational.facts,proven:true},after:async()=>fence.redeem()?relational.after():false};
+ }
+ fence.release();
+ if(relational.state!=='legacy')return relational;
+ if(!set.storageIds.length)return null;
+ const ratings=await readRatings(db,budget,resolution,set);
+ return ratings.state==='open'?{state:'open',coverage:ratings.coverage,reached:factsFromEvidence(set.seeds,ratings.evidence),after:ratings.after}:ratings;
+}
+
 // The token readback of the recheck must name exactly the objects that were read, with the same status and token, within its limits.
 function readbackMatches(expected,readback,limits){
  if(!isObject(readback)||!Array.isArray(readback.tokens)||!nonNegative(readback.bytes)||!nonNegative(readback.scanned))throw new SourceFailure('history_source_unavailable','recheck');
@@ -328,7 +351,7 @@ async function readHistorySection(env,resolution,budget,sources,page){
   return {history:{status:'unknown',reason:'no_authorized_alias',token:null,tokenStatus:'unavailable'}};
  }
  if(typeof sources?.recheck!=='function')return unavailableHistory('source_recheck_missing');
- const ratings=await readRatings(countedDatabase(database(env),budget),budget,resolution,set);
+ const ratings=await readRatingFacts(env,budget,resolution,set);
  if(ratings.state!=='open')return unavailableHistory(ratings.state==='budget'?'budget_exceeded':ratings.reason);
  // The ratings fence reservation is consumed on every path: the E1 after-read below, or, when the history fails first, a best-effort read in `finally`.
  let consumed=false;
@@ -359,8 +382,8 @@ async function readOpenHistory(resolution,budget,sources,page,set,ratings,fence,
   bundles[storageId]=result.status==='recorded'?result.value:null;
   if(result.status==='unreadable'||result.status==='invalid')predictionsProved=false;
  }
- // The fact records are the shared G1 evidence, never a second read.
- const reached=factsFromEvidence(set.seeds,ratings.evidence);
+ // The rating facts of the one ratings read, never a second read.
+ const reached=ratings.reached;
  const legacyLog=await take('legacyLog','rating-observations',{storageIds:set.storageIds});
  const profile=await take('profile','profile',{});
  const diaryHistory=await take('diaryHistory','history',{lids:set.lids});
@@ -462,14 +485,12 @@ function relationalReadback(expected,readback,limits){
 async function readRelationalHistory(env,resolution,budget,sources,page,set,route){
  if(typeof sources?.recheck!=='function')return unavailableHistory('source_recheck_missing');
  let ratings=null,personalProblem=null;
- if(!set.storageIds.length){
-  // The empty alias set is part of the cursor's alias digest: a stable Predictions-only history pages on, an alias change is refused by the same comparison as for any other set.
-  personalProblem='no_authorized_alias';
- }else{
-  const read=await readRatings(countedDatabase(database(env),budget),budget,resolution,set);
-  if(read.state==='budget')return unavailableHistory('budget_exceeded');
-  if(read.state==='open')ratings=read;else personalProblem=read.reason;
- }
+ const read=await readRatingFacts(env,budget,resolution,set);
+ // The empty alias set is part of the cursor's alias digest: a stable history without an alias pages on, an alias change is refused by the same comparison as for any other set.
+ if(!read)personalProblem='no_authorized_alias';
+ else if(read.state==='budget')return unavailableHistory('budget_exceeded');
+ else if(read.state==='open')ratings=read;
+ else personalProblem=read.reason;
  let consumed=false;
  // The final ratings statement can fail like any Personal read: a non-budget failure is a withdrawn Personal part (`fenceFailure`), a shared budget refusal stays a typed budget error.
  const fenceState={failure:null};
@@ -505,7 +526,7 @@ async function readRelationalOpen(resolution,budget,sources,page,set,ratings,per
  if(ratings){
   const marks=list.length;
   try{
-   reached=factsFromEvidence(set.seeds,ratings.evidence);
+   reached=ratings.reached;
    legacyLog=await take('legacyLog','rating-observations',{storageIds:set.storageIds});
    diaryHistory=await take('diaryHistory','history',{lids:set.lids});
    diaryState=await take('diaryState','state',{});

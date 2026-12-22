@@ -531,7 +531,7 @@ for(const state of ['pending','on']){
  assert.doesNotMatch(source,/changeWriter|INSERT INTO identity_evidence_writer/,'the Discovery authority never flips a control row');
  assert.doesNotMatch(source,/SELECT[^`'"]*FROM film_identity_evidence/i,'the Discovery authority never reads the ledger to decide anything (ADR 0213 decision 8)');
  assert.match(fs.readFileSync('scripts/bundle-scope.mjs','utf8'),/scopedIdentityEvidence/);
- assert.match(fs.readFileSync('build.mjs','utf8'),/scopedIdentityEvidence\(\)\+'\\n'\+scopedDiscoveryAuthority\(\)/,'the writer is scoped in front of the Discovery authority');
+ assert.match(fs.readFileSync('build.mjs','utf8'),/scopedIdentityEvidence\(\),\n scopedDiscoveryAuthority\(\),/,'the writer is scoped in front of the Discovery authority');
  for(const workflow of fs.readdirSync('.github/workflows')){
   assert.ok(!/migrations\s+apply|d1\s+execute|0042_identity/.test(fs.readFileSync('.github/workflows/'+workflow,'utf8')),workflow+' applies no migration');
  }
