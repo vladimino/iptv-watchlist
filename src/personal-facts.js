@@ -67,6 +67,8 @@ const checkSourceKey=sourceKey=>{if(typeof sourceKey!=='string'||sourceKey.lengt
 export const STAGE_OPEN_SQL="EXISTS (SELECT 1 FROM personal_stage WHERE stage=? AND state='open' AND generation=flip_generation AND generation=?)";
 // The Stage A marker is still open at the generation the caller read: an assertion for a batch the caller builds itself.
 export const stageAOpenStatement=generation=>['UPDATE personal_guard SET ok=CASE WHEN '+STAGE_OPEN_SQL+' THEN 1 ELSE 0 END WHERE id=1',['A',generation]];
+// A caller's assertion that the Letterboxd id belongs to exactly this Film, for a fact batch or a link step.
+export const lidOwnerStatement=(lid,filmId)=>["UPDATE personal_guard SET ok=CASE WHEN EXISTS (SELECT 1 FROM film_external_id WHERE scheme='letterboxd' AND value=? AND film_id=? AND trusted=1 AND conflicting=0) THEN 1 ELSE 0 END WHERE id=1",[String(lid),String(filmId)]];
 export function markerState(row){
  if(!row)return {open:false,reason:'stage_not_open',detail:'absent'};
  if(row.state!=='open')return {open:false,reason:'stage_not_open',detail:String(row.state),generation:Number(row.generation)};

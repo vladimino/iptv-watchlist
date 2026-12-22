@@ -381,6 +381,8 @@ function recordRatingChange(record,incoming,effective){
  async function linkLidOnly(env,lid,{extra=[]}={}){
   if(!LID.test(String(lid||'')))throw new FactsError('invalid_identity','Invalid Letterboxd id');
   // `expectKey`: the record MUST be the lid's own `lb-<lid>`. A Ratings link that appeared since the admission (a movie alias on another record) is an `alias_conflict`, never a TMDB-linked record returned as the lid's.
+  // After the flip the frozen index can no longer be corrected, so an alias in it judges nothing: the key is the lid's own and the Film claim is the identity. Only the caller's assertions commit (AIR-1004).
+  if(await stageAIsOpen(env)){await withLinks(env,()=>null,{extra});return 'lb-'+String(lid);}
   return linkFilm(env,{letterboxd:String(lid)},{expectKey:'lb-'+String(lid),noTmdb:true,extra});
  }
  async function resolveAlias(env,alias){

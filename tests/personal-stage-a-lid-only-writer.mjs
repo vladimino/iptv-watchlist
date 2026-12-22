@@ -57,7 +57,7 @@ function world({lid,flip=true,linked=false,onBatch=null,onQuery=null}){
  const file=path.join(root,'w'+(counter++)+'.sqlite');fs.copyFileSync(template,file);
  const raw=d1Standin(file),row={code:lid,state:'pending',reason:null,rating:4,observedAt:OBSERVED,name:'Fixture',year:1999,historicalTmdb:null,tmdb:null,chunk:0,registeredAt:OBSERVED,enrichment:null};
  raw.sql(documentSql(KEY,{schemaVersion:1,archiveSha256:SHA,generatedAt:OBSERVED,candidates:{[lid]:row},checkpoint:{cursor:null,stopped:null}}));
- raw.sql(documentSql(LINKS,linked?{['letterboxd:'+lid]:'lb-'+lid}:{'letterboxd:other':'lb-other'}));
+ raw.sql(documentSql(LINKS,typeof linked==='object'?linked:linked?{['letterboxd:'+lid]:'lb-'+lid}:{'letterboxd:other':'lb-other'}));
  if(flip)raw.sql(markerSql('A'));
  const env={DB:d1Standin(file,{onBatch:onBatch?statements=>onBatch(statements.map(item=>item.text),raw):null,onQuery:onQuery?text=>onQuery(text,raw):null}),RATINGS_DB_REQUIRED:'on',TMDB_API_READ_ACCESS_TOKEN:'fixture',BUCKET:{get:async()=>null,put:async()=>{throw new Error('unexpected R2 write');}}};
  const all=async sql=>(await raw.prepare(sql).all()).results;
@@ -118,6 +118,24 @@ for(const change of ['DELETE FROM film_external_id',"UPDATE film_external_id SET
 {
  const w=racing(async raw=>{raw.sql(filmSql('film:other')+"UPDATE film_external_id SET film_id='film:other' WHERE scheme='letterboxd' AND value='"+LID+"';");});
  await assert.rejects(step(w,LID,'tv'),{code:'write_contention'});assert.deepEqual(await w.facts(),[]);assert.equal((await w.row()).state,'admitting');
+}
+// An alias the frozen index still holds for the id judges nothing for an admitted TV Film: nobody can correct it any more. Before the flip it is a conflict, as it was.
+for(const alias of [{['letterboxd:'+LID]:'tmdb-5','tmdb:5':'tmdb-5'},{['letterboxd:'+LID]:'lb-'+LID,'tmdb:5':'lb-'+LID}]){
+ const w=world({lid:LID,linked:alias}),frozen=await w.links(),out=await step(w,LID,'tv');
+ assert.equal(out.verified,true,JSON.stringify(out));assert.deepEqual(await w.facts(),written(FILM.tv));assert.equal(await w.links(),frozen);
+ await assert.rejects(step(world({lid:LID,flip:false,linked:alias}),LID,'tv'),{code:'alias_conflict'});
+ // A lid-only admission is another matter: it would create a second Film for a movie the owner's data already names, so it is held and retried with the bounded backoff.
+ const held=world({lid:LID,linked:alias}),answer=await step(held,LID,'none');
+ assert.equal(answer.verified,false);assert.deepEqual(await held.facts(),[]);assert.equal((await held.row()).sourceReason,'ratings_tmdb_link');
+ assert.equal((await held.all("SELECT COUNT(*) AS n FROM film_external_id WHERE scheme='letterboxd'"))[0].n,0);
+}
+// The id moves to another Film after the admission and before the fact writer resolves it: the facts of this TV Film are not written to that one.
+{
+ let admitted=false,armed=true;
+ const w=world({lid:LID,onBatch:texts=>{if(texts.some(text=>/INTO film_external_id/.test(text)))admitted=true;},
+  onQuery:(text,raw)=>{if(admitted&&armed&&/^SELECT film_id AS filmId,trusted,conflicting/.test(text)){armed=false;raw.sql(filmSql('film:other')+"UPDATE film_external_id SET film_id='film:other' WHERE scheme='letterboxd' AND value='"+LID+"';");}}});
+ await assert.rejects(step(w,LID,'tv'),{code:'write_contention'});
+ assert.equal(armed,false);assert.deepEqual(await w.facts(),[]);assert.equal((await w.row()).state,'admitting');
 }
 // Stage C flips between the read and the write: the version of the retired candidate document proves nothing any more, so nothing is written.
 {

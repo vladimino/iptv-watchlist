@@ -709,7 +709,7 @@ const LetterboxdRatedCandidates = (() => {
     // The obligation moved (replaced or removed, absence included) since this attempt read it: no rating, nothing verified.
     if (atD1 && !evidenceEqual(beforeRating.row.pendingEvidence || null, expectedPending)) return {pending: true, fetched: true, verified: false, code, tmdb: String(tmdb), state: 'admitting', reason: 'deferred', filmId: admitted.filmId || recover.filmId || undefined, phase: 'identity'};
     const rating = recover.scheme === 'tmdb_tv' || item.scheme === 'tmdb_tv'
-      ? await writeLidRating(env, code, item, generatedAt, sha)
+      ? await writeLidRating(env, code, item, generatedAt, sha, await admittedOwnerGuard(env, code, admitted.filmId || recover.filmId))
       : await writeRating(env, tmdb, item, generatedAt, sha);
     await casDoc(env, key, emptyDoc(sha, generatedAt), current => {
       const row = current.candidates[code];
@@ -731,12 +731,17 @@ const LetterboxdRatedCandidates = (() => {
   // movie; the coordinator's `lid_only` kind admits the Film `film:lb:<lid>` and the candidate becomes `verified` with `tmdb: null`, its watched/rating facts written under the lid's own fact key `lb-<lid>` and NO TMDB alias.
   // The durable intent is the row itself: `admitting` with `kind: 'lid_only'`, `intendedTmdb: null` and the page path (`filmPath`), claimed by an exact compare-and-swap from `pending`. A row that already holds a
   // DIFFERENT intent (another path, or a TMDB intent) is a changed source: reviewed behind the history guard. The existing TMDB path is untouched.
+  // The facts of a Letterboxd-first TV Film go to the Film this attempt admitted: a claim that moved to another Film in between refuses the batch (after the Stage A flip; before it the record key is the lid's own).
+  async function admittedOwnerGuard(env, code, filmId) {
+    if (!filmId || !(await LetterboxdFacts.stageAIsOpen(env))) return [];
+    return [PersonalFacts.lidOwnerStatement(code, filmId)];
+  }
   async function writeLidRating(env, code, row, generatedAt, sha, extra = []) {
     // Every effect carries the settlement assertions (`extra`: the current ownership and the candidate document the attempt read) IN ITS OWN D1 batch, and the lid-only contract holds at the effect: the link and the
     // record land on exactly `lb-<lid>`, with no movie alias, id or redirect. The facts are derived from `row`, the SAME snapshot the document fence was taken from. An effect whose guard is false commits nothing;
     // effects that already committed (valid then) are kept, never rolled back.
     const factKey = await LetterboxdFacts.linkLidOnly(env, code, {extra});
-    // After the Stage A flip the identity is the Film claim, asserted by the fact writer in each fact batch: the frozen links document neither decides nor is fenced (AIR-1004).
+    // After the Stage A flip the identity is the Film claim, asserted by the fact writer in each fact batch: an alias in the frozen links document neither decides nor is fenced (AIR-1004).
     const effectExtra = [...extra];
     if (!(await LetterboxdFacts.stageAIsOpen(env))) {
       // The positive observation of the links document AFTER our own link: a movie alias onto the same key before the record or projection batch changes its version and fails those batches (the same fence, no new mechanism).

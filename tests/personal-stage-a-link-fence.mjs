@@ -246,6 +246,13 @@ for(const [name,stored,at,expected] of [
   await Identity.resolve(env,[],{clock:()=>Date.now(),remaining:()=>300000});
   assert.deepEqual(plain((await Facts.readDiaryIdentity(env)).films),{},reason);
  }
+ // An entry that still owes the evidence of its check is not dropped with it: the coordinator has to record it.
+ env.DB.sql("UPDATE letterboxd_admission_authority SET mode='closed',generation=1;UPDATE letterboxd_admission_authority SET mode='d1',generation=2,activated_at='2026-11-25T10:00:00.000Z';");
+ const pendingEvidence={lid:'old1',tmdb:'101',kind:'page_check',digest:'a'.repeat(64)};
+ await Facts.updateDiaryIdentity(env,{set:{old1:{reason:'linking',class:'intent',slug:'old-one',tmdb:'101',evidenceDue:true,pendingEvidence,attempts:0,streak:0,queuedAt:past,lastAttemptAt:past,nextAttemptAt:past}}});
+ await Identity.resolve(env,[],{clock:()=>Date.now(),remaining:()=>300000});
+ const owed=plain((await Facts.readDiaryIdentity(env)).films).old1;
+ assert.deepEqual(owed.pendingEvidence,pendingEvidence);
 }
 
 // The Diary step end to end: the identity check of the same step admits an unknown film (stubbed here), its kept rating becomes a fact at once and the run names it as added.
