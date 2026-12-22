@@ -53,9 +53,9 @@ The differences come from three choices: a per-Person correlated count over the 
 ### name, watched filter
 
 ```
-SEARCH s USING COVERING INDEX person_search_sort_order (unnamed=?)
+SEARCH person_search_sort USING COVERING INDEX person_search_sort_order (unnamed=?)
 SEARCH c EXISTS USING COVERING INDEX film_person_credit_record_by_person (person_id=?)
-LIST SUBQUERY 1
+LIST SUBQUERY 2
 SCAN x USING INDEX sqlite_autoindex_personal_fact_1
 CREATE BLOOM FILTER
 ```
@@ -71,28 +71,28 @@ SCAN f
 SEARCH c USING INDEX film_person_credit_record_by_rank (film_id=?)
 USE TEMP B-TREE FOR DISTINCT
 SCAN k
-SEARCH s USING PRIMARY KEY (person_id=?)
+SEARCH person_search_sort USING PRIMARY KEY (person_id=?)
 USE TEMP B-TREE FOR ORDER BY
 ```
 
 ### films, watched and actor filters (worst first page)
 
 ```
-CO-ROUTINE (subquery-7)
-CO-ROUTINE (subquery-5)
-SEARCH s USING COVERING INDEX person_search_sort_order (unnamed=?)
-CORRELATED SCALAR SUBQUERY 2
+CO-ROUTINE (subquery-8)
+CO-ROUTINE (subquery-6)
+SEARCH person_search_sort USING COVERING INDEX person_search_sort_order (unnamed=?)
+CORRELATED SCALAR SUBQUERY 3
 SEARCH c USING COVERING INDEX film_person_credit_record_by_person (person_id=? AND role=?)
-CORRELATED SCALAR SUBQUERY 4
+CORRELATED SCALAR SUBQUERY 5
 SEARCH c USING COVERING INDEX film_person_credit_record_by_person (person_id=?)
-LIST SUBQUERY 3
+LIST SUBQUERY 4
 SCAN x USING INDEX sqlite_autoindex_personal_fact_1
 CREATE BLOOM FILTER
 CORRELATED SCALAR SUBQUERY 1
 USE TEMP B-TREE FOR count(DISTINCT)
 SEARCH c USING COVERING INDEX film_person_credit_record_by_person (person_id=?)
-SCAN (subquery-5)
-SCAN (subquery-7)
+SCAN (subquery-6)
+SCAN (subquery-8)
 USE TEMP B-TREE FOR ORDER BY
 ```
 
