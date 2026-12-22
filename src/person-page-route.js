@@ -16,13 +16,13 @@ import {personFaultReason,resolvePersonInput} from './person-search-reader.js';
 import {personDetailEntry} from './person-detail-route.js';
 import {filmInJsonSql,programmeState,readFactAuthorities,readPersonalMarks,readProgrammeMarks,readProgrammeSet,readWatchlistMarks,sameFactAuthorities,watchedFilmSql,watchlistFilmSql} from './person-film-facts.js';
 
-export const PERSON_CATALOG_DETAIL_CONTRACT='person-detail/1';
-export const PERSON_CATALOG_FILMOGRAPHY_CONTRACT='person-filmography/1';
-export const PERSON_CATALOG_DEFAULT_LIMIT=25;
-export const PERSON_CATALOG_MAX_LIMIT=50;
+export const PERSON_PAGE_DETAIL_CONTRACT='person-detail/1';
+export const PERSON_PAGE_FILMOGRAPHY_CONTRACT='person-filmography/1';
+export const PERSON_PAGE_DEFAULT_LIMIT=25;
+export const PERSON_PAGE_MAX_LIMIT=50;
 const STATUS=Object.freeze({found:200,redirected:200,absent:404,invalid:400,unavailable:503});
 const reply=(contract,verdict,rest)=>({status:STATUS[verdict],body:{contract,verdict,...rest}});
-class Refusal extends Error{constructor(verdict,reason){super(reason);this.name='PersonCatalogRefusal';this.verdict=verdict;this.reason=reason;}}
+class Refusal extends Error{constructor(verdict,reason){super(reason);this.name='PersonPageRefusal';this.verdict=verdict;this.reason=reason;}}
 const refuse=(verdict,reason)=>new Refusal(verdict,reason);
 const CURSOR_FAULT=Object.freeze({person_cursor_invalid:'invalid',person_cursor_stale:'unavailable',person_filmography_noncanonical:'unavailable',person_moved:'unavailable'});
 function refusalOf(contract,error){
@@ -71,8 +71,8 @@ function portraitOf(portrait){
  if(!portrait)return {...UNREAD_PORTRAIT};
  return {status:portrait.status,reference:portrait.reference??null,source:portrait.source??null,license:text(portrait.license),attribution:text(portrait.attribution),licenseUrl:text(portrait.licenseUrl)};
 }
-export async function personCatalogDetail(env,segment){
- const contract=PERSON_CATALOG_DETAIL_CONTRACT;
+export async function personPageDetail(env,segment){
+ const contract=PERSON_PAGE_DETAIL_CONTRACT;
  try{
   const authority=await gateOf(env),who=await identify(env,segment);
   const [person,counts]=await Promise.all([readCanonicalPerson(env,who.personId,{portraitOptional:true}),counters(env,who.personId)]);
@@ -86,9 +86,9 @@ export async function personCatalogDetail(env,segment){
 const flag=(params,name)=>{const value=params.get(name);if(value===null||value==='')return false;if(value==='1')return true;throw refuse('invalid','invalid_'+name);};
 const choice=(params,name,allowed)=>{const value=params.get(name);if(value===null||value==='')return null;if(allowed.includes(value))return value;throw refuse('invalid','invalid_'+name);};
 export function parseFilmographyQuery(params){
- const limitText=params.get('limit')||String(PERSON_CATALOG_DEFAULT_LIMIT);
+ const limitText=params.get('limit')||String(PERSON_PAGE_DEFAULT_LIMIT);
  const limit=/^\d{1,3}$/.test(limitText)?Number(limitText):0;
- if(limit<1||limit>PERSON_CATALOG_MAX_LIMIT)throw refuse('invalid','invalid_limit');
+ if(limit<1||limit>PERSON_PAGE_MAX_LIMIT)throw refuse('invalid','invalid_limit');
  const query={role:choice(params,'role',['actor','director']),status:choice(params,'status',['watched','unmarked']),watchlist:flag(params,'watchlist'),programme:flag(params,'programme'),order:choice(params,'order',['new','old'])||'new',limit,cursor:params.get('cursor')||null};
  // Everything that decides WHICH films a cursor walks and in what order (the role is bound by the cursor itself).
  return {...query,scope:[query.order,query.status||'',query.watchlist?'l':'',query.programme?'p':''].join('.')};
@@ -136,8 +136,8 @@ async function filmsOf(env,page,{authorities,programme,nowMs,predictions}){
  })};
 }
 // `deps.predictions([{filmId,genres}])` -> Map(filmId -> prediction mark) | null; the Worker passes the one prediction reader (filmPredictionMarks below). Without it every mark is `unavailable`.
-export async function personCatalogFilmography(env,segment,params,{predictions=null,nowMs=Date.now()}={}){
- const contract=PERSON_CATALOG_FILMOGRAPHY_CONTRACT;
+export async function personPageFilmography(env,segment,params,{predictions=null,nowMs=Date.now()}={}){
+ const contract=PERSON_PAGE_FILMOGRAPHY_CONTRACT;
  try{
   const query=parseFilmographyQuery(params),authority=await gateOf(env);
   let who;

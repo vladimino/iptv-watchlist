@@ -1,5 +1,5 @@
 // AIR-997 / ADR 0271: the ONE set of building blocks for the per-Film facts of the public Person reads (watched, rating, Watchlist, current programme).
-// Used by the Person page (src/person-catalog-route.js) and by the Person catalog list (filters and counters). It only reads D1: no write, no network, no R2.
+// Used by the Person page (src/person-page-route.js) and by the Person catalog list (filters and counters). It only reads D1: no write, no network, no R2.
 //
 // 1. SQL predicates over a film-id EXPRESSION, for a WHERE clause or a COUNT over one Person's credits. No binds:
 //      watchedFilmSql('c.film_id')     a watched fact OR a stored rating (decision 2: a stored rating counts, also beside an explicit watched=0)

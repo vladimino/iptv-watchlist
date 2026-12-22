@@ -109,7 +109,7 @@ async function viewPredictionMerge(scope,index,keys,{sameFilm=[]}={}){
  return merged;
 }
 // ADR 0271: the prediction marks of one filmography page, through the same scoped reader and currency rule as every view consumer. At the `legacy` route there is no scope and the marks stay `unavailable`.
-const personPagePredictions=async(env,films)=>PersonCatalogRoute.filmPredictionMarks(env,films,{scope:await viewPredictionSelect(env),freshnessOf:async recovery=>predictionFreshnessWith(recovery,await loadJSON(env,profileKey))});
+const personPagePredictions=async(env,films)=>PersonPageRoute.filmPredictionMarks(env,films,{scope:await viewPredictionSelect(env),freshnessOf:async recovery=>predictionFreshnessWith(recovery,await loadJSON(env,profileKey))});
 const loadJSON=async(env,key,options=null)=>{
  if(EPG_CHECKPOINT_KEYS.has(key)){
   const gate=await epgCheckpointState(env);
@@ -4098,8 +4098,8 @@ async function routeRequest(request,env,execution){
   {const typed=/^\/api\/catalog\/film-id\/([^/]+)$/.exec(url.pathname);if(typed&&(request.method==='GET'||request.method==='HEAD')){if(typeof FilmDetailRoute==='undefined'||typeof FilmDetailRoute.filmDetailVerdict!=='function')return json({contract:'film-detail/1',verdict:'unavailable',reason:'route_unloaded'},503);const verdict=await FilmDetailRoute.filmDetailVerdict(env,typed[1]);if(request.method==='HEAD')return new Response(null,{status:verdict.apiStatus,headers:{'Cache-Control':'no-store'}});return json(verdict,verdict.apiStatus);}}
   // ADR 0271: one Person, its header and its filmography. The module answers the frozen shapes; the status follows the verdict.
   {const person=/^\/api\/catalog\/person\/([^/]+)(\/filmography)?$/.exec(url.pathname);if(person&&(request.method==='GET'||request.method==='HEAD')){
-   if(typeof PersonCatalogRoute==='undefined')return json({contract:person[2]?'person-filmography/1':'person-detail/1',verdict:'unavailable',reason:'route_unloaded'},503);
-   const answered=person[2]?await PersonCatalogRoute.personCatalogFilmography(env,person[1],url.searchParams,{predictions:films=>personPagePredictions(env,films)}):await PersonCatalogRoute.personCatalogDetail(env,person[1]);
+   if(typeof PersonPageRoute==='undefined')return json({contract:person[2]?'person-filmography/1':'person-detail/1',verdict:'unavailable',reason:'route_unloaded'},503);
+   const answered=person[2]?await PersonPageRoute.personPageFilmography(env,person[1],url.searchParams,{predictions:films=>personPagePredictions(env,films)}):await PersonPageRoute.personPageDetail(env,person[1]);
    if(request.method==='HEAD')return new Response(null,{status:answered.status,headers:{'Cache-Control':'no-store'}});
    return json(answered.body,answered.status);
   }}

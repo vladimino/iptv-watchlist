@@ -380,7 +380,7 @@ The matching detail-route contract (S6, [AIR-879](https://trello.com/c/fq8OS7A9)
 
 ## Person catalog reads (Accepted target, AIR-1001)
 
-[ADR 0271](../../adr/0271-person-catalog-public-read-contract-and-person-pages.md) is **Accepted**; the `/api/catalog/person*` routes do not exist. The credits extension of the existing film-id route is implemented ([Film detail credits](#film-detail-credits-air-997)). Of the pages, only the inert [shell](#person-screens-shell) exists. All are Access-protected GET/HEAD with no writes and no provider call ([read side effects](read-side-effects.md)).
+[ADR 0271](../../adr/0271-person-catalog-public-read-contract-and-person-pages.md) is **Accepted**. `GET /api/catalog/person/<id>` and its `/filmography` are implemented ([Person page reads](#person-page-reads-air-997)); `GET /api/catalog/persons` does not exist. The credits extension of the existing film-id route is implemented ([Film detail credits](#film-detail-credits-air-997)). Of the pages, only the inert [shell](#person-screens-shell) exists. All are Access-protected GET/HEAD with no writes and no provider call ([read side effects](read-side-effects.md)).
 
 | Route | Query | Answer |
 | --- | --- | --- |
@@ -415,6 +415,20 @@ Persons without a usable name are excluded from the list, search and totals; `GE
 | `roles.<role>.truncated` | The read did not reach every participant; no number is claimed. `unnamed` counts blank-named credits within the read |
 
 In canonical authority the section is the bounded cast selection of the embedded cast (at most 200 holders per role, `CANONICAL_CREDIT_SELECTION_SQL`), and the route reads no `film_person_credit` row. It costs: two authority reads, one selection statement, one portrait statement and one revision statement per started 100 Persons, all GET with no write and no provider call. The legacy path keeps today's uncapped read.
+
+### Person page reads (AIR-997)
+
+`src/person-page-route.js` serves `GET`/`HEAD /api/catalog/person/<segment>` and `/filmography` in the frozen shapes below; status from the verdict, `Cache-Control: no-store`, a `HEAD` has no body. `<segment>` is a canonical Person id or a role id; a source key such as `tmdb_person:…` is `invalid`. Only `canonical` person authority is served. The Person search index is not read, so an unnamed Person opens too. Rows read and plans: [evidence](../../evidence/film-person/air-997-person-page-reads-2026-12-22.md).
+
+- **Filmography query:** `role=actor|director`, `status=watched|unmarked`, `watchlist=1`, `programme=1`, `order=new|old` (default `new`), `limit` 1 to 50 (default 25), `cursor`. An empty value means absent; any other value is 400 `invalid_<parameter>`. The cursor is bound to the survivor, its membership and the whole query except `limit`.
+- **A mark that cannot be read** is `unavailable` or `null` on a normal 200. **A filter whose authority cannot be read** refuses the request with 503: an empty list would be a false statement.
+- **`programme=1` answers 503 `programme_unavailable` at production size.** It needs the whole pinned window, which does not fit the statement budget of `readAvailabilityWindow` (same evidence). Without the filter the «Архив»/«Скоро» marks are read for the Films of the page and are complete.
+- **Counters** cover all roles. `watched` is `null` when Personal Stage A is not open; both are `null` when a credit names a retired Film. The filmography of such a Person is 503 `person_filmography_noncanonical`.
+- **`watchlist`** is membership in `watchlist_film`; a handoff that is not settled yet is not reported.
+- **`prediction`** comes from the scoped view reader and its currency rule. At the `legacy` prediction route every mark is `unavailable`; the legacy index is never substituted.
+- **Other reasons** (503): `person_authority_legacy`, `person_authority_moved`, `person_moved`, `film_facts_moved`, `person_cursor_stale`, `film_person_held` and the other Film/Person authority codes. 404 is `person_has_no_record`; 400 also covers `invalid_person_segment` and `person_cursor_invalid`.
+
+`src/person-film-facts.js` owns the watched, Watchlist and programme facts for these reads and for the coming catalog list; its header describes the interface.
 
 ### Frozen response shapes
 

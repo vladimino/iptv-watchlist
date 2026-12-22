@@ -330,8 +330,8 @@ Name enrichment attaches to the canonical Person id through the `enrich:pn:` rec
 
 ## Public catalog and Person page (Accepted target, AIR-1001)
 
-[ADR 0271](../../adr/0271-person-catalog-public-read-contract-and-person-pages.md) (**Accepted**; not implemented) describes a public catalog of every admitted Person with a usable name and a permanent role-neutral page:
+[ADR 0271](../../adr/0271-person-catalog-public-read-contract-and-person-pages.md) (**Accepted**; the [Person page reads](../api/catalog.md#person-page-reads-air-997) are implemented, the catalog list is not) describes a public catalog of every admitted Person with a usable name and a permanent role-neutral page:
 
 - the population is the ADR 0270 searchable collection without unnamed Persons (hidden from the catalog and search, still reachable by direct link); identity, redirects, names and portraits are read only through the shared readers above;
-- the reverse filmography is additionally ordered by film year (unknown year last) and filtered by role, watched or «без отметки о просмотре» (watched means a `true` watched fact or a stored rating), Watchlist and current programme before `LIMIT`, over the Person's own credits only; `readPersonFilmography` today orders by film id and is extended, not copied;
+- the reverse filmography is additionally ordered by film year (unknown year last) and filtered by role, watched or «без отметки о просмотре» (watched means a `true` watched fact or a stored rating), Watchlist and current programme before `LIMIT`, over the Person's own credits only: `readPersonFilmsByYear` in `src/canonical-person-reader.js`, with the cursor, membership digest and fail-closed rule for retired Films of `readPersonFilmography` (which orders by film id and keeps its Admin consumers);
 - counters (films, watched films) are computed from credits and personal facts over all roles and are `null`, never `0`, when a fact cannot be read; no counter is persisted.

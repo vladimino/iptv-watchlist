@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import {d1Standin} from './d1-standin.mjs';
 import * as Shape from './support/person-catalog-shapes.mjs';
 import {world,canonize,seedPerson,ownerName,credit,exec,rows,merge,counting,rev,writeEnv,AT,q} from './support/person-search-fixture.mjs';
-import {filmPredictionMarks,personCatalogDetail,personCatalogFilmography} from '../src/person-catalog-route.js';
+import {filmPredictionMarks,personPageDetail,personPageFilmography} from '../src/person-page-route.js';
 import {personFilmsByYearSql} from '../src/canonical-person-reader.js';
 import {createPredictionViewRead} from '../src/prediction-view-reader.js';
 import * as Members from '../src/canonical-person-membership.js';
@@ -47,8 +47,8 @@ const SURVIVOR=rows(file,`SELECT person_id FROM person_record WHERE record_id='$
 canonize(file);
 
 const seg=encodeURIComponent,copy=(name,sql='')=>{const next=file.replace(/\.sqlite$/,'-'+name+'.sqlite');fs.copyFileSync(file,next);if(sql)exec(next,sql);return next;};
-const detail=async(env,person)=>{const answer=await personCatalogDetail(env,seg(person));Shape.detail(answer.body);return answer;};
-const list=async(env,person,params={},deps={})=>{const answer=await personCatalogFilmography(env,seg(person),new URLSearchParams(params),{nowMs:NOW,...deps});Shape.filmography(answer.body);return answer;};
+const detail=async(env,person)=>{const answer=await personPageDetail(env,seg(person));Shape.detail(answer.body);return answer;};
+const list=async(env,person,params={},deps={})=>{const answer=await personPageFilmography(env,seg(person),new URLSearchParams(params),{nowMs:NOW,...deps});Shape.filmography(answer.body);return answer;};
 const walk=async(env,person,params={})=>{const films=[];let next=null,pages=0;do{const {status,body}=await list(env,person,{...params,...(next?{cursor:next}:{})});assert.equal(status,200,body.reason);films.push(...body.films);next=body.next??null;assert.ok(++pages<40);}while(next);return {films,pages};};
 const ids=films=>films.map(film=>film.filmId);
 const broken=(source,from,to='no_such_table')=>({DB:d1Standin(source,{rewrite:text=>text.replaceAll(from,to)})});
@@ -72,7 +72,7 @@ const {env,seen,stats}=counting(file);
  const absent=await detail(env,'person:tmdb_actor/424242');
  assert.deepEqual([absent.status,absent.body.reason],[404,'person_has_no_record']);
  for(const bad of ['Clint','tmdb_person:190','x'.repeat(1100)])assert.equal((await detail(env,bad)).status,400,bad);
- assert.equal((await personCatalogDetail(env,'%E0%A4%A')).status,400);
+ assert.equal((await personPageDetail(env,'%E0%A4%A')).status,400);
  assert.deepEqual((await detail(env,RET)).body.person.counters,{films:null,watched:null},'a credit of a retired Film makes the distinct count unknown');
 }
 
@@ -194,6 +194,22 @@ for(const params of [{},{status:'unmarked'},{watchlist:'1'}]){const answer=await
  assert.equal((await Facts.readProgrammeMarks(env,Array.from({length:51},(_,n)=>id(n)),{nowMs:NOW})).state,'unavailable');
 }
 
+// ---- the built Worker: dispatch, statuses, HEAD, methods; at the legacy prediction route the marks stay `unavailable` ----
+{
+ const worker=(await import('../dist/server/index.js')).default;
+ const store={get:async()=>null,head:async()=>null,list:async()=>({objects:[],truncated:false})};
+ const world={...env,IPTV_DATA:store,BUCKET:store,R2:store};
+ const ask=(path,method='GET')=>worker.fetch(new Request('https://x.test'+path,{method}),world,{waitUntil(){}});
+ const base='/api/catalog/person/'+seg(SURVIVOR);
+ const page=await ask(base),body=await page.json();Shape.detail(body);
+ assert.deepEqual([page.status,page.headers.get('cache-control'),body.verdict,body.person.counters.films],[200,'no-store','found',N]);
+ const films=await ask(base+'/filmography?limit=3&role=actor'),filmBody=await films.json();Shape.filmography(filmBody);
+ assert.deepEqual([films.status,filmBody.films.length,filmBody.films[0].prediction.state],[200,3,'unavailable']);
+ assert.equal((await ask(base+'/filmography?role=x')).status,400);
+ assert.equal((await ask('/api/catalog/person/person%3Atmdb_actor%2F424242')).status,404);
+ const head=await ask(base,'HEAD');assert.deepEqual([head.status,await head.text()],[200,'']);
+}
+
 // ---- the page walks this Person's covering credit index; no statement writes; nothing reads the search index ----
 {
  const query=personFilmsByYearSql({role:'actor',filters:[{sql:Facts.watchedFilmSql('f.id')},{sql:Facts.watchlistFilmSql('f.id')},{sql:Facts.filmInJsonSql('f.id'),params:['[]']}],after:{year:1990,filmId:F[1]},limit:25});
@@ -205,4 +221,4 @@ for(const params of [{},{status:'unmarked'},{watchlist:'1'}]){const answer=await
  assert.equal(seen.statements.some(statement=>/person_search_/.test(statement)),false);
  assert.equal(sha(fs.readFileSync(file)),before,'the reads left the database byte for byte unchanged');
 }
-console.log('person-catalog-route: PASS');
+console.log('person-page-route: PASS');

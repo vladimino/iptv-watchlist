@@ -600,7 +600,7 @@ const walk = async (env, input) => {
   const importLines = file => fs.readFileSync(file, 'utf8').split('\n').filter(line => /^\s*import\s/.test(line)).join('\n');
   for (const file of policyOnly) assert.ok(!/canonical-person-reader/.test(importLines(file)), file + ' imports only the pure read model, not the reader');
   assert.match(importLines('src/canonical-catalog-reader.js'), /canonical-person-reader/, 'the catalog reader imports S7');
-  assert.deepEqual(importers.filter(file => !policyOnly.includes(file) && file !== 'src/canonical-catalog-reader.js'), ['src/canonical-person-owner-overlay.js', 'src/canonical-person-owner-preview.js', 'src/person-detail-route.js', 'src/person-search-reader.js'], 'only the AIR-982 S4 read-only Admin Person modules and the S6a owner command (read-only preview and overlay) import the Canonical Person reader besides the catalog reader');
+  assert.deepEqual(importers.filter(file => !policyOnly.includes(file) && file !== 'src/canonical-catalog-reader.js'), ['src/canonical-person-owner-overlay.js', 'src/canonical-person-owner-preview.js', 'src/person-detail-route.js', 'src/person-page-route.js', 'src/person-search-reader.js'], 'only the public Person page route (AIR-997), the AIR-982 S4 read-only Admin Person modules and the S6a owner command (read-only preview and overlay) import the Canonical Person reader besides the catalog reader');
   const build = fs.readFileSync('build.mjs', 'utf8');
   assert.ok(/scopedImports\('src\/canonical-person-reader\.js','CanonicalPersonReader'/.test(build), 'the build bundles it as one scope');
   assert.ok(build.indexOf("'src/canonical-person-reader.js'") < build.indexOf("'src/canonical-catalog-reader.js'"), 'S7 is scoped before the catalog reader that calls it');

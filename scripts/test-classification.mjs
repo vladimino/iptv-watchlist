@@ -2285,6 +2285,10 @@ export const FILES={
   "suite": "core",
   "note": "AIR-982 S4: the single physical-index seam: SELECT only, parameter counts and EXPLAIN plans (no term-table scan)."
  },
+ "person-page-route.mjs": {
+  "suite": "core",
+  "note": "AIR-997: the public Person detail and filmography on the real migration chain, every answer through the frozen-shape validator; filters before LIMIT, cursors, typed domain failures, zero writes, no index."
+ },
  "person-detail-route.mjs": {
   "suite": "core",
   "note": "AIR-982 S4: Person detail and paginated filmography with NO index installed; redirect/merge/split typed states, zero writes."
