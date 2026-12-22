@@ -84,6 +84,17 @@ const {CatalogEnrichmentDrain,CatalogEnrichmentSources,UpstreamCooldown}=await i
  assert.equal(rows(w.file,'SELECT COUNT(*) AS n FROM film_metadata')[0].n,1);
 }
 
+// ---- B2. a Watchlist first core during a Letterboxd cooldown (AIR-815 with AIR-816): the skip is transport, so TMDB still fills at once, and Letterboxd waits for the cooldown ----
+{
+ const w=world([751],`INSERT INTO film_external_id VALUES ('${id(751)}','letterboxd','snm0',1,0,NULL);INSERT INTO upstream_cooldown (scope,until_at,reason,retry_after_s,set_by,updated_at) VALUES ('letterboxd',${UNTIL},'rate_limited',120,'t',1);`);
+ const time=ticker();let asked=0;
+ const impl=upstream(()=>res(200,'{"results":{"bindings":[]}}'));
+ const {result,lines}=await warned(()=>CatalogEnrichmentDrain.drain(w.env,{runId:'first-core',clock:time.clock,tools:{parseFilm:()=>{throw new Error('no page is read during a cooldown');}},handoff:async()=>({ok:true,present:true,films:[{filmId:id(751),dueAt:NOW}],complete:true,unresolved:0}),fetchImpl:async url=>{if(/boxd\.it|letterboxd\.com/.test(String(url)))asked++;return impl(url);},coordinator:UpstreamCooldown.createCoordinator(w.env,{caller:'test',now:time.now})}));
+ assert.deepEqual([result.counts.errors,asked,lines.filter(line=>line.includes('catalog_enrichment_film_failed')).length],[0,0,0]);
+ assert.equal(rows(w.file,`SELECT COUNT(*) AS n FROM film_metadata WHERE film_id='${id(751)}'`)[0].n,1,'the first core is filled from TMDB');
+ assert.deepEqual(rows(w.file,`SELECT status,failure_class,retry_at FROM catalog_enrichment_state WHERE film_id='${id(751)}' AND part='core' AND source='letterboxd'`),[{status:'due',failure_class:'transport',retry_at:new Date(UNTIL).toISOString()}]);
+}
+
 // ---- C. what a throw leaves behind ----
 {
  const secret='SECRET payload of '+id(721);
