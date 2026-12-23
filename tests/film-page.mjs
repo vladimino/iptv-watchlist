@@ -61,7 +61,7 @@ const full={id:'heat-1995',title:'Жара',original:'Heat',year:1995,runtime:17
 const catalog={id:'tmdb_42',tmdbId:'42',canonicalIdentity:'tmdb:42',title:'Убежище',original:'Refuge',year:2023,runtime:90,genres:['Триллер'],directors:[],actors:[],shows:[show(-70,'Ночной')],catalogOnly:true,synopsis:''};
 const partial={id:'bare',title:'Без данных',original:'Без данных',genres:[],directors:[],actors:[],shows:[]};
 live.full=full;live.catalog=catalog;live.partial=partial;
-run(`films=[full,catalog,partial];enrichment={films:{'heat-1995':{actualRating:4.5,fingerprint:{plotMechanics:['heist','heist','nope'],moodIds:['tense','missing'],execution:{pace:'fast',plot_engine:'strong',opposition_competence:'not_applicable',stakes:'unknown',action_readability:'strong'}},prediction:{predictedRating:4.2,probability4Plus:0.66,confidence:'high',matchSignals:['Сильный сюжет','Расследование','<b>план</b>','Лишний фактор'],mainRisk:'Темп <может> просесть',stale:false}},'tmdb_42':{prediction:{predictedRating:3.5,probability4Plus:0.4,confidence:'low',stale:true}}}};startedIds=new Set(['heat-1995']);filmScreen='heat-1995'`);
+run(`startedReady=true;films=[full,catalog,partial];enrichment={films:{'heat-1995':{actualRating:4.5,fingerprint:{plotMechanics:['heist','heist','nope'],moodIds:['tense','missing'],execution:{pace:'fast',plot_engine:'strong',opposition_competence:'not_applicable',stakes:'unknown',action_readability:'strong'}},prediction:{predictedRating:4.2,probability4Plus:0.66,confidence:'high',matchSignals:['Сильный сюжет','Расследование','<b>план</b>','Лишний фактор'],mainRisk:'Темп <может> просесть',stale:false}},'tmdb_42':{prediction:{predictedRating:3.5,probability4Plus:0.4,confidence:'low',stale:true}}}};startedIds=new Set(['heat-1995']);filmScreen='heat-1995'`);
 const storedPrediction=run('JSON.stringify(enrichment.films["heat-1995"].prediction)');
 run('renderFilmShell()');
 await new Promise(resolve=>setImmediate(resolve));
@@ -533,8 +533,28 @@ run(`var savedScreen=filmScreen,savedLoaded=ratingsLoaded;ratingsLoaded=true;fil
 const pendingScore=run(`filmScore({id:'absent-from-view',shows:[]})`);
 assert.match(pendingScore,/Загружаем/);
 assert.doesNotMatch(pendingScore,/ещё не ставил|Прогноза пока нет/);
+// The same film after its typed read failed: «не загрузился» with a retry, never a claimed absence.
+for(const state of ['unavailable','error']){
+ run(`typedFilmReads.set('absent-from-view',{state:'${state}',token:null})`);
+ const failedScore=run(`filmScore({id:'absent-from-view',shows:[]})`);
+ assert.match(failedScore,/Оценка не загрузилась/);
+ assert.match(failedScore,/Прогноз не загрузился/);
+ assert.match(failedScore,/data-score-retry>Повторить</);
+ assert.doesNotMatch(failedScore,/ещё не ставил|Прогноза пока нет|Загружаем/);
+}
 run(`typedFilmReads.delete('absent-from-view');filmScreen=savedScreen;ratingsLoaded=savedLoaded`);
 // An open fold stays within one film and is not carried to the next by position.
 const fold=run(`(()=>{const node=$('#film-screen-history'),folds=[{open:false}],saved=node.querySelectorAll,was=filmScreen;node.querySelectorAll=selector=>selector==='details'?folds:[];const out=[];filmScreen='a';setFilmHtml('film-screen-history','<details>1</details>');folds[0].open=true;node.querySelectorAll=selector=>selector==='details'?[folds[0]]:[];const next={open:false};let reads=0;node.querySelectorAll=selector=>selector==='details'?[reads++?next:folds[0]]:[];setFilmHtml('film-screen-history','<details>2</details>');out.push(next.open);next.open=false;reads=0;filmScreen='b';node.querySelectorAll=selector=>selector==='details'?[next]:[];const before=folds[0];setFilmHtml('film-screen-history','<details>2</details>');out.push(next.open);node.querySelectorAll=saved;filmScreen=was;return out;})()`);
 assert.deepEqual([...fold],[true,false]);
+// Film page icons carry no text line: an unavailable eye is dimmed and named, a failed press is a hint that clears itself.
+const shell=fs.readFileSync('public/index.html','utf8');
+assert.match(shell,/id="film-action-hint" class="action-hint" role="status" aria-live="polite"/);
+assert.doesNotMatch(shell,/film-screen-progress/);
+const eye=run(`(()=>{const ready=startedReady,loading=startedLoading;startedReady=false;startedLoading=false;const html=startedButton({id:'heat-1995',title:'Жара'},'icon-action');startedReady=ready;startedLoading=loading;return html;})()`);
+assert.match(eye,/aria-label="Отметки просмотра недоступны: Жара" title="Отметки просмотра недоступны" aria-disabled="true"/);
+run(`var timers=[],realSet=globalThis.setTimeout;globalThis.setTimeout=(fn,ms)=>{timers.push([fn,ms]);return 1;};filmActionHint('.started-button','Не удалось сохранить отметку.')`);
+assert.equal(query('#film-action-hint').textContent,'Не удалось сохранить отметку.');
+assert.equal(run('timers[0][1]'),5000);
+run('timers[0][0]();globalThis.setTimeout=realSet');
+assert.equal(query('#film-action-hint').textContent,'');
 console.log('Film page: metadata, scores, full showings, partial data and no render fetch passed');

@@ -654,7 +654,7 @@ function renderFilmShell(){
 function applyFilmScreen(id){
  const next=id||null;
  const previous=filmScreen;
- if(previous&&String(previous)!==String(next||'')){closeFilmCompare();if(filmCompareIds.length)filmCompareById.set(String(previous),[...filmCompareIds]);else filmCompareById.delete(String(previous));}
+ if(previous&&String(previous)!==String(next||'')){filmActionHint('','');closeFilmCompare();if(filmCompareIds.length)filmCompareById.set(String(previous),[...filmCompareIds]);else filmCompareById.delete(String(previous));}
  if(next&&String(next)!==String(filmCompareFilm||'')){filmCompareFilm=next;filmCompareIds=[...(filmCompareById.get(String(next))||[])];const input=$('#film-compare-input');if(input)input.value='';}
  if(next&&!filmScreen){movieScrollY=window.scrollY||0;filmFiltersAtOpen=filterStateKey(state);}
  if(!next)filmFiltersAtOpen=null;
@@ -1408,16 +1408,31 @@ function group(film,type){const life=filmLifecycle(film);const shows=[...(type==
 function filmSupportsStarted(film){return !!(film&&!film.catalogOnly&&!film.catalogRoute);}
 function startedButton(film,extra=''){
  const id=String(film.id),on=startedIds.has(id),busy=savingStarted.has(id);
- return `<div class="started-action"><button type="button" class="started-button${extra?' '+extra:''}" data-started-id="${escapeHTML(id)}" aria-pressed="${on}" aria-busy="${busy}" aria-label="${on?'Снять отметку «Начал смотреть»':'Начал смотреть'}: ${escapeHTML(filmTitleView(film).text)}" title="${on?'Снять отметку «Начал смотреть»':'Отметить начатый просмотр'}" ${!startedReady||busy?'disabled':''}><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></svg></button></div>`;
+ // The Film page icon has no text beside it: why it is off goes into its tooltip and name, and pressing it reads again.
+ const icon=extra==='icon-action',reason=icon&&!startedReady?(startedLoading?'Отметки просмотра загружаются':'Отметки просмотра недоступны'):'';
+ return `<div class="started-action"><button type="button" class="started-button${extra?' '+extra:''}" data-started-id="${escapeHTML(id)}" aria-pressed="${on}" aria-busy="${busy}" aria-label="${reason||(on?'Снять отметку «Начал смотреть»':'Начал смотреть')}: ${escapeHTML(filmTitleView(film).text)}" title="${reason||(on?'Снять отметку «Начал смотреть»':'Отметить начатый просмотр')}" ${reason||icon&&busy?'aria-disabled="true"':!startedReady||busy?'disabled':''}><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></svg></button></div>`;
 }
-// AIR-1050 (ADR 0285): the «Особо жду» bell and its line, from public/anticipated.js. A page without that script draws neither.
+// AIR-1050 (ADR 0285): the «Особо жду» bell, from public/anticipated.js. A page without that script draws none.
 const anticipationIds=(film,routeId)=>[routeId||filmPermalinkId(film),...anticipatedFilmIds(film)];
 function bellHTML(film,options={},routeId){return typeof anticipatedButton==='function'?anticipatedButton(anticipationIds(film,routeId),{title:filmTitleView(film).text,...options}):'';}
-function progressError(message){const text=$('#progress-error-text'),box=$('#progress-error');if(text)text.textContent=message;if(box)box.hidden=!message;const film=$('#film-screen-progress');if(film){film.textContent=message;film.hidden=!message;}}
-async function loadStarted(options={}){if(startedLoading||savingStarted.size)return 'busy';startedLoading=true;try{const r=await fetch('/api/started');if(!r.ok)throw new Error();const data=await r.json();if(!Array.isArray(data.ids))throw new Error();const next=new Set(data.ids.map(String)),wasReady=startedReady,same=next.size===startedIds.size&&[...next].every(id=>startedIds.has(id));startedIds=next;startedReady=true;$('#started-only').disabled=false;progressError('');if(!same||!wasReady){renderPreservingScroll();if(guideScreen&&typeof GuidePage!=='undefined')GuidePage.paint();}return true;}catch{if(!options.quiet)progressError('Не удалось загрузить отметки просмотра. Повтори попытку.');return false;}finally{startedLoading=false;}}
-function filmActions(film){return `${letterboxdLink(film,{catalog:!!(film.catalogRoute||film.catalogOnly)})}${filmSupportsStarted(film)?startedButton(film,'icon-action'):''}${bellHTML(film,{explain:true},filmScreen)}${typeof anticipatedNote==='function'?anticipatedNote(anticipationIds(film,filmScreen)):''}`;}
+function progressError(message){const text=$('#progress-error-text'),box=$('#progress-error');if(text)text.textContent=message;if(box)box.hidden=!message;}
+async function loadStarted(options={}){if(startedLoading||savingStarted.size)return 'busy';startedLoading=true;try{const r=await fetch('/api/started');if(!r.ok)throw new Error();const data=await r.json();if(!Array.isArray(data.ids))throw new Error();const next=new Set(data.ids.map(String)),wasReady=startedReady,same=next.size===startedIds.size&&[...next].every(id=>startedIds.has(id));startedIds=next;startedReady=true;$('#started-only').disabled=false;progressError('');if(!same||!wasReady){renderPreservingScroll();if(guideScreen&&typeof GuidePage!=='undefined')GuidePage.paint();}return true;}catch{if(!options.quiet)progressError('Не удалось загрузить отметки просмотра. Повтори попытку.');return false;}finally{startedLoading=false;paintFilmActions();}}
+function filmActions(film){return `${letterboxdLink(film,{catalog:!!(film.catalogRoute||film.catalogOnly)})}${filmSupportsStarted(film)?startedButton(film,'icon-action'):''}${bellHTML(film,{filmPage:true},filmScreen)}`;}
 function refreshFilmStarted(id){if(guideScreen&&typeof GuidePage!=='undefined')GuidePage.paint();const film=currentFilm(),actions=$('#film-screen-actions');if(!filmScreen||!film||!actions||!filmSupportsStarted(film)||String(film.id)!==String(id))return;setFilmHtml('film-screen-actions',filmActions(film));const button=document.querySelector(`#film-screen [data-started-id="${String(id).replace(/"/g,'')}"]`);button?.focus?.({preventScroll:true});}
-async function toggleStarted(id){if(!startedReady||startedLoading||savingStarted.has(id))return;const film=(films||[]).find(item=>String(item.id)===String(id));if(film&&!filmSupportsStarted(film))return;const next=!startedIds.has(id);savingStarted.add(id);progressError('');render();refreshFilmStarted(id);try{const r=await fetch('/api/started',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id,started:next})});if(!r.ok)throw new Error();const data=await r.json();if(data.id!==id||data.started!==next)throw new Error();next?startedIds.add(id):startedIds.delete(id);loadEvents();}catch{progressError('Не удалось сохранить отметку. Нажми на глаз ещё раз, чтобы повторить.');}finally{savingStarted.delete(id);render();refreshFilmStarted(id);}}
+// A failed press on a Film page icon: a floating hint beside that icon, read out politely, gone by itself. It moves nothing.
+const ACTION_HINT_MS=5000;
+let actionHintTimer=null;
+function filmActionHint(selector,message){
+ const hint=$('#film-action-hint');if(!hint)return;
+ if(actionHintTimer){clearTimeout(actionHintTimer);actionHintTimer=null;}hint.textContent=message;
+ if(!message)return;
+ const button=document.querySelector('#film-screen-actions '+selector),row=hint.parentNode;
+ if(button?.getBoundingClientRect&&row?.getBoundingClientRect){const at=button.getBoundingClientRect(),box=row.getBoundingClientRect();hint.style.top=`${at.bottom-box.top+6}px`;hint.style.right=`${Math.max(0,box.right-at.right)}px`;}
+ if(typeof setTimeout==='function')actionHintTimer=setTimeout(()=>{hint.textContent='';},ACTION_HINT_MS);
+}
+function onAnticipatedPressFailed(message,ids){const film=currentFilm();if(film&&anticipationIds(film,filmScreen).some(id=>ids.includes(id)))filmActionHint('.anticipated-button',message);}
+function paintFilmActions(){const film=filmScreen?currentFilm():null;if(film&&filmSupportsStarted(film))setFilmHtml('film-screen-actions',filmActions(film));}
+async function toggleStarted(id){if(!startedReady&&filmScreen&&!startedLoading){await loadStarted();return;}if(!startedReady||startedLoading||savingStarted.has(id))return;const film=(films||[]).find(item=>String(item.id)===String(id));if(film&&!filmSupportsStarted(film))return;const next=!startedIds.has(id);savingStarted.add(id);progressError('');render();refreshFilmStarted(id);try{const r=await fetch('/api/started',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id,started:next})});if(!r.ok)throw new Error();const data=await r.json();if(data.id!==id||data.started!==next)throw new Error();next?startedIds.add(id):startedIds.delete(id);loadEvents();}catch{const message='Не удалось сохранить отметку. Нажми на глаз ещё раз, чтобы повторить.';progressError(message);if(String(currentFilm()?.id)===String(id))filmActionHint('.started-button',message);}finally{savingStarted.delete(id);render();refreshFilmStarted(id);}}
 function confidenceText(value){return {low:'низкая',medium:'средняя',high:'высокая'}[value]||'';}
 // Optional evidence assessment. Absent on every live DTO today, so the forecast line stays the model
 // field. A present object is rendered from this allowlist only; the page does not compute or fetch it.
@@ -1489,10 +1504,11 @@ function aggregateUnproved(film,section,field){
 function filmItem(film){return film?.catalogRoute||film?.read?{prediction:film.prediction||undefined,fingerprint:film.fingerprint||undefined,moodIds:film.fingerprint?.moodIds,actualRating:film.actualRating??undefined,...(film.watched===true||film.watched===false?{watched:film.watched}:{})}:filmEnrichmentItem(film);}
 // «Для тебя»: the owner's rating first; «ещё не ставил» only when the read proves there is none, never for an unread or incomplete fact.
 // Whether anything has answered for this film's facts: the typed read, its own catalog row or the enrichment view. Before that nothing is absent.
-// The view is page-bounded: a film it does not carry is not answered by it while that film's own typed read is pending.
+// The view is page-bounded: a film it does not carry is not answered by it while that film's own typed read is pending or after it failed.
 function filmTypedPending(){return !!filmScreen&&typedFilmReads.get(filmScreen)?.state==='loading';}
-function filmAnswered(film){return !!(film?.read||film?.catalogRoute||Object.keys(filmItem(film)||{}).length||ratingsLoaded&&!filmTypedPending());}
-function filmWaiting(film){return film?.detailCredits?.state==='loading'||filmTypedPending()||!enrichmentUnavailable;}
+function filmTypedFailed(){return !!filmScreen&&['unavailable','error'].includes(typedFilmReads.get(filmScreen)?.state);}
+function filmAnswered(film){return !!(film?.read||film?.catalogRoute||Object.keys(filmItem(film)||{}).length||ratingsLoaded&&!filmTypedPending()&&!filmTypedFailed());}
+function filmWaiting(film){return film?.detailCredits?.state==='loading'||filmTypedPending()||!filmTypedFailed()&&!enrichmentUnavailable;}
 function filmScore(film){
  if(!filmAnswered(film)){
   const waiting=filmWaiting(film),line=text=>`<p class="film-missing"${waiting?' role="status"':''}>${waiting?'Загружаем…':text}</p>`,retry=waiting?'':'<button type="button" class="history-action" data-score-retry>Повторить</button>';
@@ -3427,7 +3443,7 @@ async function init(){
  redirectCatalogLink();
  bindControls();
  initCatalogSearch();
- if(typeof startAnticipated==='function'){onAnticipatedChange(onAnticipatedList);startAnticipated();}
+ if(typeof startAnticipated==='function'){onAnticipatedChange(onAnticipatedList);onAnticipatedFailure(onAnticipatedPressFailed);startAnticipated();}
  // A direct link or a reload marks its section before anything is read.
  syncReturnLink();
  if(guideRequested())applyGuideScreen(true,'load');

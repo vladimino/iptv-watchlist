@@ -106,12 +106,13 @@ html.film-screen .status-footer,html.events-screen .status-footer{margin-top:28p
 @media(max-width:760px){.return-home{margin-bottom:14px}}
 .film-hero{display:grid;grid-template-columns:200px minmax(0,1fr);gap:24px;align-items:start;margin-top:18px}
 .film-hero-copy{min-width:0;display:flex;flex-direction:column;align-items:flex-start;gap:10px}
-.film-title-row{display:flex;justify-content:space-between;align-items:flex-start;gap:16px;width:100%}
+.film-title-row{position:relative;display:flex;justify-content:space-between;align-items:flex-start;gap:16px;width:100%}
 .film-title-row h1{min-width:0}
-.film-hero-actions{display:flex;flex:none;flex-wrap:wrap;justify-content:flex-end;align-items:center;gap:8px}
+.film-hero-actions{display:flex;flex:none;align-items:center;gap:8px}
 .icon-action,.film-screen .started-button.icon-action{width:40px;height:40px;min-height:40px;display:grid;place-items:center;padding:0;border-radius:10px;border:1px solid var(--line);background:var(--surface);color:var(--text);cursor:pointer}
 .icon-action:hover,.film-screen .started-button.icon-action:hover{border-color:var(--lime);color:var(--lime)}
 .film-screen .started-button.icon-action[aria-pressed=true]{background:var(--lime);border-color:var(--lime);color:#1b2515}
+.film-screen .started-button.icon-action[aria-disabled=true]{opacity:.45;border-style:dashed;cursor:not-allowed}
 .icon-action:focus-visible,.film-link:focus-visible,.film-trait:focus-visible{outline:2px solid var(--lime);outline-offset:2px}
 .film-screen .letterboxd-link{width:40px;height:28px;margin:0;align-self:center}
 .film-facts-line{display:flex;flex-wrap:wrap;color:var(--muted);margin-left:-18px;clip-path:inset(0 0 0 18px)}
@@ -192,8 +193,8 @@ html.film-screen .status-footer,html.events-screen .status-footer{margin-top:28p
 #film-screen-original:empty,#film-screen-meta:empty,#film-screen-genres:empty,#film-screen-status:empty{display:none}
 #film-screen-status{color:var(--lime);font-size:13px;letter-spacing:.04em}
 .film-screen .started-action{position:static;right:auto;bottom:auto;padding:0;z-index:auto}
-.film-progress{margin:12px 0 0;padding:10px 12px;border:1px solid #88665b;border-radius:8px;color:#ffcfbd;background:#2a1d19}
-.film-progress[hidden]{display:none}
+.action-hint{position:absolute;right:0;top:100%;z-index:5;width:max-content;max-width:min(260px,100%);margin:0;padding:8px 11px;border:1px solid #88665b;border-radius:8px;color:#ffcfbd;background:#2a1d19;font-size:13px;pointer-events:none}
+.action-hint:empty{padding:0;border:0;background:none}
 .evidence-confidence{margin-top:8px;padding-top:8px;border-top:1px solid var(--line)}
 .evidence-confidence-level,.evidence-confidence-limits{margin:0;color:var(--text);font-size:12px;line-height:1.35;letter-spacing:0;overflow-wrap:anywhere}
 .evidence-confidence-level strong{display:inline;margin:0;color:inherit;font-size:12px;font-weight:650;letter-spacing:0;line-height:1.35}
@@ -402,10 +403,7 @@ html:not(.film-screen):not(.events-screen) .workspace.is-catalog .results>:not(#
 .movie-card .anticipated-message{position:absolute;right:0;bottom:calc(100% + 4px);width:max-content;max-width:230px;padding:5px 9px;border-radius:7px;background:#2c211d}
 .finds-actions .anticipated{margin-left:auto;justify-content:flex-end}
 .finds-actions .anticipated-message{order:-1}
-/* Film page: the bell is an icon action beside the eye; its words (date, reason, failure) take their own line without widening the actions. */
-.film-hero-actions .anticipated{display:contents}
+/* Film page: the bell is an icon action beside the eye; it draws no text line. */
 .film-hero-actions .anticipated-button{width:40px;height:40px;border-color:var(--line);background:var(--surface);color:var(--text)}
 .film-hero-actions .anticipated-button[aria-pressed=true]{background:var(--lime);border-color:var(--lime);color:#1b2515}
-.film-hero-actions .anticipated-message,.film-hero-actions .anticipated-note{order:1;width:0;min-width:100%;text-align:right}
-.anticipated-note{flex-basis:100%;margin:0;font-size:13px;color:var(--muted)}.anticipated-note[hidden]{display:none}
 @media(max-width:760px){.movie-card .anticipated{right:16px;bottom:14px}.movie-card>.started-action~.anticipated{right:66px}}
