@@ -101,7 +101,7 @@ async function opened(films,options,href=HREF){
  assert.equal(page.part('portrait').textContent,'Нет фото','the box is there while loading');
  await page.answer(API,found);
  assert.deepEqual(['name','original','roles','counters'].map(page.text),['Анна Пример','Anna Example','Актёр · Режиссёр','Фильмов в каталоге: 12']);
- assert.match(page.text('attribution'),/TMDB/);assert.equal(page.part('portrait').querySelectorAll('img').length,1);
+ assert.equal(page.text('attribution'),'','a TMDB portrait carries no line (owner, 23 Dec 2026)');assert.equal(page.part('portrait').querySelectorAll('img').length,1);
  await page.answer(LIST,fixture('filmography-ok'));
  assert.deepEqual(page.years(),['1977','Год неизвестен']);
  assert.deepEqual(page.films(),['film:tmdb:11','film:l5']);
