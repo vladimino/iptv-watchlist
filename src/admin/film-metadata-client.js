@@ -70,8 +70,10 @@ async function adminReadFilmMetadata(filmId, cursor) {
 // A network failure is `error: 'network'`; a 503 `storage_unavailable` has `outcome: 'unknown'`. Both keep the requestId for a retry.
 async function adminWriteFilmMetadata(filmId, body) {
   let response;
+  if(typeof adminForgetWalk==='function')adminForgetWalk();
   try { response = await fetch(ADMIN_API + '/films/' + encodeURIComponent(filmId) + '/metadata', {method:'POST',headers:{Accept:'application/json','Content-Type':'application/json','X-IPTV-Admin-Action':'film_metadata_owner'}, credentials: 'same-origin', body: JSON.stringify(body)}); }
   catch { return {ok: false, status: 0, error: 'network', outcome: 'unknown', body: null}; }
+  finally { if(typeof adminForgetWalk==='function')adminForgetWalk(); }
   let payload = null;
   try { payload = await response.json(); } catch { payload = null; }
   return {ok: response.ok && !!payload && payload.ok === true, status: response.status, error: payload && payload.error || null, outcome: payload && payload.outcome || (response.ok ? null : 'unknown'), body: payload};

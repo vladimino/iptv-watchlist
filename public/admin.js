@@ -88,7 +88,7 @@ const SKEW_TEXT = {
 };
 const ADMIN_DEBOUNCE_MS = 200;
 
-const adminLive = {pin: null, snapshot: null, counts: null, queuesPopulation: '', queues: null, unavailableQueues: [], seq: 0, controller: null, timer: null, pending: null, stale: false, walk: null, next: {film: null, person: null}, walkKey: null, recordSeq: 0, recordController: null, nextKey: null, nextPersonKey: null, shownFilms: [], person: null, personFilms: null, state: null};
+const adminLive = {pin: null, snapshot: null, counts: null, queuesPopulation: '', queues: null, unavailableQueues: [], seq: 0, controller: null, timer: null, pending: null, stale: false, walk: null, next: {film: null, person: null}, walkKey: null, writes: 0, recordSeq: 0, recordController: null, nextKey: null, nextPersonKey: null, shownFilms: [], person: null, personFilms: null, state: null};
 
 function adminEscape(value) {
   return String(value ?? '').replace(/[&<>"']/g, char => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[char]));
@@ -1728,6 +1728,13 @@ function adminWalkKey(state) {
   return state.view === 'catalog' && state.queue ? JSON.stringify([state.queue, state.q, state.population]) : null;
 }
 
+// An owner command was sent or has settled: the held rows may no longer be true, whatever it answered (an unknown outcome included). The next navigation reads the list again.
+// A list read that was in flight meanwhile is not held either.
+function adminForgetWalk() {
+  adminLive.writes += 1;
+  adminLive.walkKey = null;
+}
+
 // Only the opened record changed: read its card and leave the walk, its rows and its cursors as they are. A running walk goes on.
 function adminRenderRecord(state) {
   const seq = adminLive.seq;
@@ -1766,6 +1773,7 @@ function adminRender({keepWalk = false} = {}) {
   adminLive.recordSeq += 1;
   if (adminLive.recordController) adminLive.recordController.abort();
   adminShowView(state.view);
+  const writes = adminLive.writes;
   if (state.view === 'health') {
     for (const kind of ['film', 'person']) adminQueueStop(kind);
     const pending = adminRenderHealth();
@@ -1812,7 +1820,7 @@ function adminRender({keepWalk = false} = {}) {
       const whole = kind => state.population === 'all' && !state.q ? adminLive.counts?.[kind] ?? null : null;
       adminLive.walk = state.queue ? {film: walk(view.filmResults, view.filmExamined, whole('films'), view.filmUnavailable), person: walk(view.personResults, view.personExamined, view.personTotal ?? whole('people'), view.personUnavailable)} : null;
       if (adminLive.walk) adminLive.walk.film.typed = view.filmTyped || [];
-      adminLive.walkKey = adminLive.walk ? adminWalkKey(state) : null;
+      adminLive.walkKey = adminLive.walk && writes === adminLive.writes ? adminWalkKey(state) : null;
       adminLive.nextKey = view.canonicalKey || null;
       adminLive.shownFilms = view.filmResults.slice();
       adminLive.nextPersonKey = view.personCanonical ? adminPersonKey(state) : null;

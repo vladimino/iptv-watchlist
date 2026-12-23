@@ -1746,6 +1746,38 @@ await settle();
 assert.equal(listReads().filter(request => !request.path.includes('cursor=')).length, 2);
 livePersonPage = null;
 
+// 18b. AIR-1053 review: every owner command of the page, sent or settled, with any answer, drops the held walk, so Back reads the list again.
+for (const [name, command] of [
+  ['metadata', "adminWriteFilmMetadata('film:x', {})"],
+  ['title', "adminSaveFilmTitle('x', {})"],
+  ['person name, owner and merge', "adminPost('/people/person%3Ax/name-review', {})"],
+  ['network failure', "adminPost('/people/person%3Ax/name-review', {}, {fetch: async () => {throw new Error('offline');}})"],
+]) {
+  livePersonPage = () => walkPage([livePerson('actor/first', 'missing')], null);
+  window.location.href = 'http://127.0.0.1/admin?queue=localization-missing';
+  await run('adminRender()');
+  await settle();
+  await run(command);
+  requests = [];
+  await run('onAdminHistory()');
+  await settle();
+  assert.equal(listReads().length, 2, name);
+}
+// A list read that a command overtakes is not held either.
+let releaseList;
+const listHeld = new Promise(resolve => {releaseList = resolve;});
+pauseAdminReads = async (_init, input) => {if (/\/people\?/.test(String(input))) await listHeld;};
+const overtaken = run('adminRender()');
+run('adminForgetWalk()');
+pauseAdminReads = null;
+releaseList();
+await overtaken;
+requests = [];
+await run('onAdminHistory()');
+await settle();
+assert.equal(listReads().length, 2, 'overtaken read');
+livePersonPage = null;
+
 // 19. AIR-1053: an id search whose identity verdict names no Film is a typed row, never "nothing found".
 seed();
 livePersonPage = () => ({...walkPage([], null), total: null, examined: 0});
