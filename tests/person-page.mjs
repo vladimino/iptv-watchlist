@@ -58,7 +58,7 @@ function open(){
  });
  const context=vm.createContext({document,window,fetch,URL,URLSearchParams,AbortController,setTimeout,clearTimeout});
  vm.runInContext(letterboxdSource,context);
- vm.runInContext(['catalog-search','person-card','person-page'].map(name=>read('public/'+name+'.js')).join('\n')+'\nglobalThis.Page=PersonPage;',context);
+ vm.runInContext(['return-home','catalog-search','person-card','person-page'].map(name=>read('public/'+name+'.js')).join('\n')+'\nglobalThis.Page=PersonPage;',context);
  const page={
   Page:context.Page,root,window,document,pending,blocks,replaced,
   show(href,navigation='load',personId){

@@ -13,7 +13,7 @@
 //  - a 503 or a network fault is «недоступно», never an empty catalog; a moved authority (409) restarts the list once, loudly;
 //  - unavailable facets are not offered (no domain filter or sort is shown), so nothing can broaden silently.
 const CatalogSearch=(()=>{
- const PATH='/api/catalog/search',LIMIT=25,DEBOUNCE_MS=300,AUTO_CONTINUE_MAX=3,QUERY_MAX_CHARS=200;
+ const PATH='/api/catalog/search',CARDS_PATH='/api/catalog/film-cards',CARDS_MAX=50,LIMIT=25,DEBOUNCE_MS=300,AUTO_CONTINUE_MAX=3,QUERY_MAX_CHARS=200;
  const SORTS=['relevance','alphabetical'];
  // The order options are built here, not in the page markup: the programme page keeps no `relevance` sort in its markup (AIR-626), this is the catalog's own order.
  const SORT_LABELS={relevance:'По релевантности',alphabetical:'По названию'};
@@ -133,19 +133,35 @@ const CatalogSearch=(()=>{
   return lead+shown+(model.hasNext?(shown?'. ':'')+'Есть ещё.':shown?'.':'');
  }
 
+ // ---- card facts (AIR-1035) --------------------------------------------------------------------------------------------------------
+ // `film-cards/1`, read after a search page is painted, keyed by its film ids. An unread answer is shown as «нет данных», never as a zero or an absence.
+ const UNREAD_FACTS=Object.freeze({directors:null,genres:[],letterboxdLid:null,tmdbId:null,watched:{mark:'unavailable',coverage:'unavailable'},rating:{state:'unavailable',value:null},prediction:null,watchlist:null,programme:null});
+ const cardsPath=ids=>CARDS_PATH+'?'+new URLSearchParams(ids.map(id=>['id',id])).toString();
+
  // ---- markup ---------------------------------------------------------------------------------------------------------------------
+ // The wording of every fact is the Person page's (public/person-page.js); without it (or before the facts arrive) the card holds what the search answered.
  function cardHTML(entry){
-  const item=entry.item,view=titleView(item),href=filmLink(item.filmId),poster=posterSrc(item.poster),original=text(item.originalTitle);
+  const item=entry.item,facts=entry.facts,view=titleView(item),href=filmLink(item.filmId),poster=posterSrc(item.poster),original=text(item.originalTitle);
+  const person=typeof PersonPage==='undefined'?null:PersonPage;
   const label=`<span>${esc(view.text)}</span>${view.note?`<span class="title-note">${esc(view.note)}</span>`:''}`;
   const title=href?`<a class="film-open" href="${esc(href)}" data-film-id="${esc(item.filmId)}">${label}</a>`:label;
-  const art=poster?`<img class="poster" src="${esc(poster)}" alt="Постер ${esc(original||view.text)}" width="78" height="117" loading="lazy" referrerpolicy="no-referrer">`:`<div class="poster no-poster" aria-label="Постер недоступен">${esc(Number.isInteger(item.year)?item.year:'Кино')}</div>`;
-  const tags=[];
-  if(item.inWatchlist)tags.push('<span class="catalog-tag catalog-tag-watchlist">В watchlist</span>');
+  const art=poster?`<img class="poster" src="${esc(poster)}" alt="Постер ${esc(original||view.text)}" width="90" height="135" loading="lazy" referrerpolicy="no-referrer">`:`<div class="poster no-poster" aria-label="Постер недоступен">${esc(Number.isInteger(item.year)?item.year:'Кино')}</div>`;
+  const watched=facts?.watched?.mark==='watched';
+  const listed=facts?.watchlist??item.inWatchlist;
+  const tags=[],programme={archive:'В архиве',soon:'Скоро'}[facts?.programme];
+  if(programme)tags.push(`<span class="catalog-tag person-film-now is-${facts.programme}" title="В текущей программе">${programme}</span>`);
+  if(listed)tags.push('<span class="catalog-tag catalog-tag-watchlist">Watchlist</span>');
   if(item.titleState==='title_conflict')tags.push('<span class="catalog-tag catalog-tag-warn">Названия расходятся</span>');
+  const note=facts&&person?person.noteText(facts.watched,facts.rating):'';
+  if(note)tags.push(`<span class="person-film-note">${esc(note)}</span>`);
+  const meta=[original&&original!==view.text?original:'',Number.isInteger(item.year)?String(item.year):''].filter(Boolean).join(' · ');
+  const credits=facts&&person?person.creditsText(facts):'';
+  const badge=facts&&person?person.badgeHTML(facts.rating,facts.watched):'';
+  const prediction=facts&&person?person.predictionText(facts.prediction):'';
+  const letterboxd=facts&&person?person.letterboxdHTML(facts):'';
   const match=matchNote(item),how=entry.how;
   const notes=[how,match].filter(Boolean).map(line=>`<p class="catalog-note${item.matchedStale&&line===match?' catalog-note-stale':''}">${esc(line)}</p>`).join('');
-  const sameAsTitle=original&&original===view.text;
-  return `<li class="catalog-item"><article class="movie-card catalog-card" data-film-id="${esc(item.filmId)}"><div class="film-head">${art}<div class="film-info"><h3>${title}</h3>${original&&!sameAsTitle?`<p class="original">${esc(original)}</p>`:''}<span class="film-year">${Number.isInteger(item.year)?item.year:''}</span>${tags.length?`<div class="film-tags">${tags.join('')}</div>`:''}${notes}</div></div></article></li>`;
+  return `<li class="catalog-item"><article class="movie-card catalog-card${watched?' is-watched':''}${badge?' has-badge':''}" data-film-id="${esc(item.filmId)}">${art}<div class="film-info"><h3>${title}${letterboxd}</h3>${watched?'<span class="person-film-seen">Просмотрен</span>':''}${meta?`<p class="original">${esc(meta)}</p>`:''}${credits?`<p class="catalog-credits">${esc(credits)}</p>`:''}${tags.length?`<div class="film-tags">${tags.join('')}</div>`:''}${prediction?`<p class="catalog-prediction">${esc(prediction)}</p>`:''}${notes}</div>${badge?`<div class="catalog-card-mine">${badge}</div>`:''}</article></li>`;
  }
  function verdictHTML(entry){
   const view=verdictView(entry.entry);
@@ -158,8 +174,8 @@ const CatalogSearch=(()=>{
  function create(deps){
   const fetcher=deps.fetch,setTimer=deps.setTimeout||setTimeout,clearTimer=deps.clearTimeout||clearTimeout;
   const root=deps.root,node=selector=>root?.querySelector?.(selector);
-  const view={list:node('[data-catalog-list]'),status:node('[data-catalog-status]'),more:node('[data-catalog-more]'),retry:node('[data-catalog-retry]'),sentinel:node('[data-catalog-sentinel]'),loading:node('[data-catalog-loading]'),sort:deps.sortSelect||node('[data-catalog-sort]')};
-  const model={on:false,sort:'relevance',query:'',list:[],next:null,phase:'idle',failure:null,notice:'',pending:false,loading:false,seq:0,controller:null,timer:null,bound:false,filmCount:0,autoPages:0,hold:false,auto:false};
+  const view={list:node('[data-catalog-list]'),status:node('[data-catalog-status]'),more:node('[data-catalog-more]'),retry:node('[data-catalog-retry]'),sentinel:node('[data-catalog-sentinel]'),loading:node('[data-catalog-loading]'),programme:node('[data-catalog-programme]'),sort:deps.sortSelect||node('[data-catalog-sort]')};
+  const model={on:false,sort:'relevance',query:'',list:[],next:null,phase:'idle',failure:null,notice:'',pending:false,loading:false,seq:0,controller:null,timer:null,bound:false,filmCount:0,autoPages:0,hold:false,auto:false,incomplete:false};
   const browse=()=>!trimmed(model.query);
   // The next page loads by scrolling (the Events loader). `hold` stops it until the owner presses the button: after a restart or a search that found nothing yet.
   const scrollTail=deps.scrollTail??(typeof ScrollTail==='undefined'?null:ScrollTail);
@@ -180,7 +196,8 @@ const CatalogSearch=(()=>{
     const relevance=[...(view.sort.options||[])].find(option=>option.value==='relevance');
     if(relevance)relevance.disabled=browse();
    }
-   if(view.list)view.list.innerHTML=listHTML(model.list);
+   if(view.list)paintList();
+   if(view.programme)view.programme.hidden=!(model.on&&model.incomplete);
    if(view.status)view.status.textContent=model.on?statusText(statusModel()):'';
    if(view.status)view.status.dataset.phase=model.phase;
    const exhaustedAfterWork=model.phase==='ready'&&model.next&&!model.pending;
@@ -189,6 +206,30 @@ const CatalogSearch=(()=>{
    if(root)root.setAttribute('aria-busy',String(model.loading));
    if(view.loading)view.loading.hidden=!(model.loading&&model.auto);
    tail?.arm(view.sentinel,waiting());
+  }
+  // The list is rewritten whole: a focused card link keeps the focus when the facts of its page arrive.
+  function paintList(){
+   const active=globalThis.document?.activeElement,id=view.list.contains?.(active)&&active.matches?.('a.film-open')?active.getAttribute('data-film-id'):'';
+   view.list.innerHTML=listHTML(model.list);
+   if(id)[...view.list.querySelectorAll('a.film-open')].find(link=>link.getAttribute('data-film-id')===id)?.focus({preventScroll:true});
+  }
+  // Never awaited by the list: the cards are shown first and a failed read leaves them in place. Each entry is asked once.
+  async function readFacts(){
+   const wanted=model.list.filter(entry=>entry.type==='film'&&!entry.asked&&filmLink(entry.item.filmId));
+   for(const entry of wanted)entry.asked=true;
+   for(let at=0;at<wanted.length;at+=CARDS_MAX){
+    const batch=wanted.slice(at,at+CARDS_MAX);
+    let body=null;
+    try{
+     const response=await fetcher(cardsPath(batch.map(entry=>entry.item.filmId)),{headers:{Accept:'application/json'}});
+     const answered=await response.json();
+     if(response.status===200&&answered?.contract==='film-cards/1'&&answered.verdict==='found')body=answered;
+    }catch{}
+    const facts=new Map((body?.films||[]).map(film=>[film.filmId,film]));
+    for(const entry of batch)entry.facts=facts.get(entry.item.filmId)||UNREAD_FACTS;
+    if(body?.programme?.state==='incomplete')model.incomplete=true;
+    if(batch.some(entry=>model.list.includes(entry)))paint();
+   }
   }
   function writeLocation(){
    if(!deps.href||!deps.replace)return;
@@ -208,7 +249,7 @@ const CatalogSearch=(()=>{
   // `restarts` belongs to one user action: a stale cursor may restart the chain once, however many empty pages came before it.
   async function load({reset,keepNotice=false,restarts=0,auto:scrolled=false}){
    if(!model.on)return;
-   if(reset){model.controller?.abort?.();model.list=[];model.next=null;model.filmCount=0;model.failure=null;model.autoPages=0;model.hold=restarts>0;}
+   if(reset){model.controller?.abort?.();model.list=[];model.next=null;model.filmCount=0;model.failure=null;model.autoPages=0;model.hold=restarts>0;model.incomplete=false;}
    else if(model.loading||model.pending||!model.next)return;
    if(!keepNotice)model.notice='';
    clearTimer(model.timer);model.timer=null;model.pending=false;
@@ -239,6 +280,7 @@ const CatalogSearch=(()=>{
    // Nothing new although more is announced: scrolling must not walk the whole catalog by itself.
    if(model.next&&firstNew===null)model.hold=true;
    model.loading=false;paint();
+   readFacts();
    if(!reset&&!scrolled&&firstNew!==null)view.list?.children?.[firstNew]?.querySelector?.('a.film-open')?.focus?.();
   }
   function schedule(){
@@ -306,5 +348,5 @@ const CatalogSearch=(()=>{
   };
  }
 
- return {PATH,LIMIT,DEBOUNCE_MS,AUTO_CONTINUE_MAX,readHref,locationFor,legacyFilmsHref,requestPath,effectiveSort,titleView,matchNote,filmLink,posterSrc,verdictView,entriesOf,mergeEntries,failure,statusText,filmWord,cardHTML,verdictHTML,listHTML,create};
+ return {PATH,CARDS_PATH,CARDS_MAX,cardsPath,LIMIT,DEBOUNCE_MS,AUTO_CONTINUE_MAX,readHref,locationFor,legacyFilmsHref,requestPath,effectiveSort,titleView,matchNote,filmLink,posterSrc,verdictView,entriesOf,mergeEntries,failure,statusText,filmWord,cardHTML,verdictHTML,listHTML,create};
 })();

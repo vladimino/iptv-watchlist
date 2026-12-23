@@ -275,6 +275,8 @@ function applyPersonScreen(route,navigation){
  markNav();
  if(typeof window.scrollTo==='function')window.scrollTo(0,personScreen?0:movieScrollY||0);
  if(!personScreen)return;
+ // Replaces the previous screen's title at once; PersonPage then writes the name it paints.
+ PageTitle.set(PageTitle.section(personScreen.kind));
  personScreenModule(personScreen)?.show?.($(personScreen.kind==='people'?'#people-screen':'#person-screen'),{
   navigation,url:new URL(window.location.href),segment:personScreen.segment,personId:personScreen.personId,
   replace(href){window.history.replaceState(window.history.state,'',ReturnHome.keep(href,new URL(window.location.href).search));refreshReturnLinks();},
@@ -290,6 +292,12 @@ function markNav(){
   if(current?.[0]===name)link.setAttribute?.('aria-current',current[1]);else link.removeAttribute?.('aria-current');
  }
  document.documentElement?.classList?.toggle('films-screen',path==='/films'&&!personScreen&&!filmScreen&&!eventsScreen);
+ syncPageTitle(path);
+}
+// AIR-1021: the title of a screen that names no object. The Film screen (renderFilmShell) and the Person screens write their own.
+function syncPageTitle(path){
+ if(filmScreen||personScreen)return;
+ PageTitle.set(PageTitle.section(eventsScreen?'events':PageTitle.sectionAt(path)));
 }
 // «Фильмы»: the full-catalog browse on its own address. The programme filters stay in the `return` target.
 function openFilmsScreen(){
@@ -581,6 +589,9 @@ function renderFilmShell(){
  const title=$('#film-screen-title'),identity=$('#film-screen-identity'),status=$('#film-screen-status');
  const text=FILM_STATUS_TEXT[resolved.status]||FILM_STATUS_TEXT.missing;
  if(title)title.textContent=film?filmTitleView(film).text:id?text[0]:'Фильм не найден';
+ // A conflicting or unread title is a status on the page, not a name; the original name is shown under it.
+ const name=film&&(['title_conflict','unavailable'].includes(film.titleState)||film.titleState==='title_missing'&&!film.original?film.original||'Фильм':filmTitleView(film).text);
+ PageTitle.set(film?PageTitle.film(name,film.year):PageTitle.of(id?text[0]:'Фильм не найден'));
  if(identity)identity.textContent=filmScreen||'';
  if(status)status.textContent=film?filmListNote(film):id?text[1]:'';
  if(!film&&id&&resolved.status!=='loading'&&(filmCompareId||filmCompareById.has(String(id)))){filmCompareId=null;filmCompareById.delete(String(id));filmCompareFilm=null;const input=$('#film-compare-input');if(input)input.value='';}
