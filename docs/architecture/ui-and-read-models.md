@@ -241,9 +241,9 @@ Under the header the Person page shows watched progress, the owner's ratings of 
 
 The block and its state come from `sections.credits` of the detail answer, also when a programme, Watchlist or Finds row overlays the page. The row keeps its own cast only for Similar films, under its own reader fence. Director and actors are separate blocks: `ready`, `partial` («Ещё N без имени», «Показаны не все участники»), `empty`, `unavailable`. An unread section shows the names of the row as plain text with «Список может быть неполным», or «Сведения о людях недоступны», and offers «Повторить»; `loading` is shown while that repeat runs, and a failed repeat keeps the film on screen. Portraits and Person links exist only in canonical Person authority. A name that is null, empty or only spaces is dropped before names are joined, on cards too. A name opens the Person page; «Фильтр» beside it is the [programme filter](../reference/domain/programme-filters.md#person-filter).
 
-## Admin reads of owning facts (Proposed target, [ADR 0273](../adr/0273-admin-reads-owning-d1-facts-live-and-by-bounded-reads.md))
+## Admin reads of owning facts (Accepted target, [ADR 0273](../adr/0273-admin-reads-owning-d1-facts-live-and-by-bounded-reads.md))
 
-Not current behavior. The Admin catalogue queues, health, limbo and identity work read the pinned programme snapshot described above. The proposed target composes each answer live from owning D1 facts, with no Admin snapshot, pin or read model. Programme is the default population and all catalogue an explicit filter. Versioned objects keep their pins.
+Not current behavior. The Admin catalogue queues, health, limbo and identity work read the pinned programme snapshot described above. The accepted target composes each answer live from owning D1 facts, with no Admin snapshot, pin or read model. Programme is the default population and all catalogue an explicit filter. Versioned objects keep their pins.
 
 ```mermaid
 flowchart LR

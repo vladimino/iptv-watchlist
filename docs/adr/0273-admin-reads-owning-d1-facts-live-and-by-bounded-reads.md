@@ -1,9 +1,9 @@
 # ADR 0273: Admin reads the owning D1 facts live, by point and bounded list reads, with no shared snapshot
 
-**Status:** Proposed  
-**Original decision date:** not decided  
+**Status:** Accepted  
+**Original decision date:** 2026-12-23  
 **Recorded at:** 2026-12-22, from `main` `3af9f58e`  
-**Approval source:** not documented (the Product Owner selections below were relayed to the author on 2026-12-22; acceptance needs the Delivery Controller's ADR-specific comment on the pull request)  
+**Approval source:** [Delivery Controller record of the Product Owner decision](https://github.com/vladimino/iptv-watchlist/pull/1932#issuecomment-7973116129) (selected option: accept ADR 0273 as proposed, 2026-12-23)  
 **Related work:** [AIR-868](https://trello.com/c/xcIAVP96); [ADR 0237](0237-d1-native-target-architecture.md) (target architecture), [ADR 0243](0243-canonical-film-search-and-read-contract.md), [ADR 0245](0245-d1-native-predictions-film-id-ownership-computed-selection-and-retirement-of-the-queue-document.md), [ADR 0248](0248-availability-is-the-published-generation-related-to-film-id-at-write-and-read-by-film-id.md), [ADR 0270](0270-canonical-person-search-detail-and-owner-editor-in-admin.md); [current-state inventory](../evidence/architecture/air-868-admin-read-inventory-2026-12-22.md)  
 **Supersedes:** None  
 **Superseded by:** None
@@ -37,7 +37,7 @@ Every Admin answer is composed, at request time, from the facts of their owning 
 | Stale metadata queue | Remove it | redefine it as an overdue enrichment refresh |
 | Queues over all catalogue that cannot be counted cheaply | Show them without a number, openable, with the long walk accepted (asked about Person name queues) | a number, or hiding them |
 
-**Extensions confirmed only by accepting this record:** the owner was asked about Person name queues. The same rule is applied to Film title queues over all catalogue (the coordinator's extension) and to Person `external-id-conflict` over all catalogue (added after the production read of 2026-12-22).
+**Extensions accepted with this record:** the owner was first asked about Person name queues. The same rule applies to Film title queues over all catalogue (the coordinator's extension) and to Person `external-id-conflict` over all catalogue (added after the production read of 2026-12-22). The acceptance question named both.
 
 ### 2. Population
 
@@ -86,9 +86,9 @@ flowchart LR
 - A cursor of another route, population, queue, query or limit is 400 `stale_cursor`. A publication, an edit or a merge never invalidates a cursor.
 - **Stated drift.** Counts are computed separately from pages and may disagree with them. A row that enters before the cursor is not seen until the list is reopened; a row that leaves disappears; after a merge or a changed member key a row may repeat or be skipped, and the page drops repeated ids. Every answer carries `readAt` and the run id it used, for information only.
 - A page does a bounded amount of work and may be empty with a `next` cursor. No cap truncates a population.
-- A list filtered by a predicate examines at most one batch of the population per request. A sparse queue therefore answers empty pages with a `next` cursor. The worst case is the population divided by the batch size: with batches of 500, about 30 requests for about 15,000 Films and **about 483 for 241,102 `person` rows** (production read of 2026-12-22, read-only, by the coordinator). The long walk was accepted when the figure given was about 95,000 (about 190 requests), so acceptance of this record must accept the larger one. So that the owner does not click hundreds of times, the page continues by itself over empty pages until it has a row or reaches the end, shows how much was examined and offers a stop.
+- A list filtered by a predicate examines at most one batch of the population per request. A sparse queue therefore answers empty pages with a `next` cursor. The worst case is the population divided by the batch size: with batches of 500, about 30 requests for about 15,000 Films and **about 483 for 241,102 `person` rows** (production read of 2026-12-22, read-only, by the coordinator). The long walk was accepted when the figure given was about 95,000 (about 190 requests), and the acceptance on 2026-12-23 named the larger one. So that the owner does not click hundreds of times, the page continues by itself over empty pages until it has a row or reaches the end, shows how much was examined and offers a stop.
 - A queue-scoped search over the programme matches names of the queue's own rows. Over all catalogue it uses the shared search readers and then the predicate. Person search over all catalogue needs the Person search index of ADR 0270 and is `unavailable` until that index is open. Migration `0092`, which creates it, was applied to production on 2026-12-22 at 22:10Z (schema 92) with the search marker closed (reported by the coordinator).
-- Over all catalogue, a count is returned where SQL can compute it without restating a shared rule and within section 7: the Film identity, metadata and external-id queues. The Film title queues, the Person name queues and Person `external-id-conflict` are shown without a number, can be opened and page to the end. The owner selected this for Person name queues. It is extended to Film title queues (shared resolver per record) and to Person `external-id-conflict` (its rule asks who else holds each key, across 241,102 People, and is not expected to fit the overview limit). Acceptance of this record confirms both extensions.
+- Over all catalogue, a count is returned where SQL can compute it without restating a shared rule and within section 7: the Film identity, metadata and external-id queues. The Film title queues, the Person name queues and Person `external-id-conflict` are shown without a number, can be opened and page to the end. The owner selected this for Person name queues. It is extended to Film title queues (shared resolver per record) and to Person `external-id-conflict` (its rule asks who else holds each key, across 241,102 People, and is not expected to fit the overview limit). Both extensions were accepted on 2026-12-23.
 - An unavailable or uncounted queue stays visible and can be opened: it shows its reason, or its list. Today the page hides a queue whose count is zero or absent; only a counted zero may stay hidden.
 
 ### 5. Diagnostics, Limbo and identity work
@@ -118,7 +118,7 @@ Live composition does not read only the rows it shows: an overview or a queue ev
 
 **Gate before each switching slice merges.** A local workerd D1 script over production-shaped data records statements, rows read and time for the changed routes, and the same for the route on `main` at that time, which is the baseline. The data shape uses production sizes (measurement M1 of the inventory, owner authorization needed). The [AIR-857](https://trello.com/c/dGqVvdHr) pull request merged its measurement and a prepared switch; the Admin loader still reads the completed programme. If that switch lands first, the baseline is lower (synthetic programme part: 27 rows) and the record shows it; live composition cannot match that row count, so rows have their own limit.
 
-A slice does not merge if a request exceeds 200 statements or a limit below; then the design returns for a decision. The limits are proposed ceilings, not measurements.
+A slice does not merge if a request exceeds 200 statements or a limit below; then the design returns for a decision. The limits are ceilings set by this record, not measurements.
 
 | Route | Rows read, at most | Time |
 | --- | --- | --- |
@@ -238,7 +238,7 @@ The [AIR-857](https://trello.com/c/dGqVvdHr) switch edits the same loader. It is
 
 ## Evidence
 
-- **Original decision:** not recorded yet (see Approval source)
+- **Original decision:** 2026-12-23, [Controller record](https://github.com/vladimino/iptv-watchlist/pull/1932#issuecomment-7973116129); the product choices of section 1 were selected on 2026-12-22
 - **Implementation:** none
 - **Dated verification:** [inventory, 2026-12-22](../evidence/architecture/air-868-admin-read-inventory-2026-12-22.md): code and documentation inspection; no production read
 - **Uncertainty:** population sizes, parity of canonical and programme values, the cost of member mapping and of live counts are not measured. The Person search index exists in production since 2026-12-22 but its marker was closed, and its fill and parity are not read here; the inventory lists read-only queries for them
