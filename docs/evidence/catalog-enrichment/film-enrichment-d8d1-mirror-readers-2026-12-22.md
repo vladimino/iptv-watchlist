@@ -1,7 +1,7 @@
 # AIR-819: the ordinary readers of the R2 catalogue mirrors (ADR 0244 node D8d1)
 
 **Date:** 2026-12-22 (UTC). **Card:** [AIR-819](https://trello.com/c/yIs9S6AZ). **Decision record:** [ADR 0244](../../adr/0244-universal-film-enrichment-lifecycle-and-receipt-measured-provenance-accounting.md) (Accepted; decisions 6 and 7, node D8d1). Its earlier slices are AIR-499, AIR-516, AIR-721, [AIR-937](../architecture/air-937-s9a-surface-cutover-2026-12-13.md) and [AIR-939](../architecture/air-939-ratings-bridge-titles-2026-12-13.md).
-**Code state:** the change of this record, rebased on 2026-12-23 onto `main` `2d2d952f`; line numbers are of that tree.
+**Code state:** the change of this record, rebased on 2026-12-23 onto `main` `8d61f16f`; line numbers are of that tree.
 **Kind:** offline only. Source reading and local tests. No production read or write, no migration, flag, Scheduled Task or deletion. What production holds in the three objects was not looked at.
 
 ## Verdict
