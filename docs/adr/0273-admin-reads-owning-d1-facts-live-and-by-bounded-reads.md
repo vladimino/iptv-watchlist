@@ -95,7 +95,7 @@ flowchart LR
 ### 5. Diagnostics, Limbo and identity work
 
 - **Health** for the programme evaluates the same population with the existing health model. D1 holds no fetch time, so age-based metadata staleness cannot be judged. Today's `metadataState` answers `stale` for a present record without `metadataAt`, and treating it as fresh would read healthy. S6 therefore changes the model, not only its inputs: the composer declares the metadata age unevaluated, `metadataState` then makes no freshness judgement, and `DataHealth` adds one `metadata` subsystem issue of category incomplete with a new reason `metadata_age_unknown`, so the subsystem is never `clear` or `clear_in_scope`. S6b and S7 use the same input. Missing and partial metadata are still reported.
-- **Health for all catalogue** uses the same model over one keyset batch of Films per request and names how many were examined. Its groups are identity, localization and metadata (per batch, coverage partial) and posters (the existing canonical coverage, full counts). Fingerprint and prediction are "not evaluated" until ADR 0245 provides computed facts. No health rule is restated in SQL.
+- **Health for all catalogue** (not built: [amendment (4)](#amendment-2026-12-23-4-no-all-catalogue-data-health)) uses the same model over one keyset batch of Films per request and names how many were examined. Its groups are identity, localization and metadata (per batch, coverage partial) and posters (the existing canonical coverage, full counts). Fingerprint and prediction are "not evaluated" until ADR 0245 provides computed facts. No health rule is restated in SQL.
 - **Limbo** evaluates current facts on each request and has no list pin and no 409. The programme tuple, the prediction queue version, the view index version (which moves on every prediction or ratings commit) and the coordination versions stop being part of it. Its items keep the health model's order (severity, category, subsystem, subject kind, subject id, issue id), which is total. The cursor holds the contract, filter, limit, the evaluation clock of the first page and the order key of the last item served; the next page starts strictly after that key. An item whose severity changes between pages may repeat or be skipped. Totals and counts are per request.
 - **Identity work** pages its Film, observation and Diary lanes by their own order, not the health order: age, oldest first with unknown age last, then row key. The cursor holds that age and key; the evaluation clock in the cursor keeps ages stable between pages. It no longer pins the Limbo tuple or the archive registry. A cursor inside one Letterboxd archive keeps that candidate document's etag, and the admission lane keeps its authority generation check: both are versioned objects.
 - Whether an observation action is available is judged live. The action itself, discovery recovery, group assignment and prediction recovery keep their own pins and refusals.
@@ -183,7 +183,6 @@ flowchart TD
     s4["S4 all-catalogue filter"]
     s5["S5 Film card review and title review by point read"]
     s6["S6 Health switch, programme"]
-    s6b["S6b all-catalogue Health"]
     s7["S7 Limbo and identity work switch"]
     s8["S8 archive preview matches by claims"]
     s9["S9 remove snapshot, pin and old routes"]
@@ -194,14 +193,11 @@ flowchart TD
     s3 --> s4
     s2 --> s6
     s6 --> s7
-    s4 --> s6b
-    s6 --> s6b
     s1 --> s8
     s0 --> s9
     s4 --> s9
     s5 --> s9
     s7 --> s9
-    s6b --> s9
     s8 --> s9
 ```
 
@@ -214,10 +210,9 @@ flowchart TD
 | S4 | S2, S3; measurement gate | the "all catalogue" filter; uncounted queues visible and openable | default view unchanged; SQL counts match readbacks; a sparse queue walks to its end |
 | S5 | S1; measurement gate | review overlay and title precondition by point read | a member Film and a non-member Film card behave as before; title options compared with today's and differences listed; the owner's first title review shows conflict, replay and readback as before |
 | S6 | S2 (same facts and definitions); measurement gate | programme Health without the programme document; the `metadata_age_unknown` model change | same-day comparison of groups with the previous answer, differences explained |
-| S6b | S4, S6; measurement gate | all-catalogue Health: identity, localization, metadata per batch; posters full | batches cover the catalogue once; groups equal the model's result on fixtures |
 | S7 | S6; measurement gate | Limbo and identity work with keyset cursors, without the programme, queue, index or coordination pins | paging survives a publication and a prediction commit with no 409; observation actions still refuse stale pins |
 | S8 | S1; measurement gate; agreement of the owners of [AIR-623](https://trello.com/c/ogwMreGD) and the Letterboxd archive | archive preview takes programme members and links from claims; matcher and its title and metadata inputs unchanged in meaning | one archive gives the same matches; if it cannot, the slice does not switch |
-| S9 | S0, S4, S5, S6b, S7, S8 accepted in production; `canonical_person_authority` read back as `canonical` in production | snapshot loader, pin, `films/<id>`, `people`, legacy name review and unused paging removed | every Admin screen works; a source test fails if Admin reads the programme document |
+| S9 | S0, S4, S5, S7, S8 accepted in production; `canonical_person_authority` read back as `canonical` in production | snapshot loader, pin, `films/<id>`, `people`, legacy name review and unused paging removed | every Admin screen works; a source test fails if Admin reads the programme document |
 
 The [AIR-857](https://trello.com/c/dGqVvdHr) switch edits the same loader. It is not a functional prerequisite; whichever of the two changes that line second rebases on the first. A separate fix of the queue-view Person card is outside this graph.
 
@@ -274,3 +269,11 @@ Product Owner decision of 2026-12-23 for slice S3 ([AIR-1025](https://trello.com
 - At the S3 switch the whole programme overview may take longer than the baseline measured before the first switch (631 ms, local workerd D1), as long as it is not slower than `main` before this slice (958 ms). The change measures 947 ms ([evidence](../evidence/architecture/air-1025-admin-live-person-queues-2026-12-23.md)).
 - The row and statement limits of section 7, and every other time rule, are unchanged.
 - Making the overview faster is a separate card, [AIR-1037](https://trello.com/c/StKeIkOV).
+
+## Amendment 2026-12-23 (4): no all-catalogue Data Health
+
+Product Owner decision of 2026-12-23 for slice S6b ([AIR-1029](https://trello.com/c/I6z4yGtD)), [approval source](https://github.com/vladimino/iptv-watchlist/pull/1932#issuecomment-8001533230). Where the text above differs, this section applies.
+
+- **S6b will not be built.** Data Health (`/admin/health`, `GET /api/admin/health`) covers the programme only. The "all catalogue" filter of choice P1 applies to the quality queues, not to Data Health.
+- The all-catalogue Health bullet of section 5 and the "Health, all catalogue, one batch" row of section 7 are withdrawn. The Delivery graph and table no longer contain S6b, and S9 no longer waits for it.
+- **Reason:** the full poster coverage of such a batch alone reads 41,984 rows (read-only production measurement, `main` `de345268`), over the limit of 20,000 rows for one all-catalogue Health batch.
