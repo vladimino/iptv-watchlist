@@ -157,6 +157,7 @@ export function parseFilmSearchRequest(input={},{availability=false}={}){
  const filters={watchlist:null,yearMin:null,yearMax:null,runtimeMin:null,runtimeMax:null,genre:null};
  if(source.watchlist!=null&&source.watchlist!=='')filters.watchlist=bool(source.watchlist,'invalid_watchlist');
  // Present only when used, so the query digest of every other request is unchanged.
+ if(source.started!=null&&source.started!=='')filters.started=bool(source.started,'invalid_started');
  if(source.anticipated!=null&&source.anticipated!=='')filters.anticipated=bool(source.anticipated,'invalid_anticipated');
  if(source.year_min!=null&&source.year_min!=='')filters.yearMin=intIn(source.year_min,0,9999,'invalid_year');
  if(source.year_max!=null&&source.year_max!=='')filters.yearMax=intIn(source.year_max,0,9999,'invalid_year');
@@ -367,6 +368,21 @@ async function openAnticipation(ctx){
  ctx.anticipated=new Set(items.map(item=>item.filmId));
 }
 
+// ---- «Недосмотрено» (AIR-1035) ----------------------------------------------------------------------------------------------------
+// The Films with a «Начал просмотр» mark. The mark domain (started-d1.js, injected as `deps.started`) answers only under its d1 marker; a mark names a storage id, so a Film is
+// started when a mark names one of its trusted, non-conflicting claims. A mark under a doubted claim names no Film here.
+class StartedUnavailable extends Error{}
+const STARTED_FILMS_SQL="SELECT DISTINCT film_id FROM film_external_id WHERE trusted=1 AND conflicting=0 AND ((scheme='tmdb' AND value IN (SELECT value FROM json_each(?))) OR (scheme='letterboxd' AND value IN (SELECT value FROM json_each(?))))";
+async function openStarted(ctx){
+ let marks;
+ try{marks=await ctx.deps.started?.(ctx.env);}catch{throw new StartedUnavailable();}
+ if(!marks?.ok)throw new StartedUnavailable();
+ const tmdb=[],lids=[];
+ for(const id of marks.ids){const m=/^tmdb_([1-9]\d{0,11})$/.exec(id);if(m)tmdb.push(m[1]);else lids.push(id);}
+ const rows=marks.ids.length?await read(ctx,STARTED_FILMS_SQL,[JSON.stringify(tmdb),JSON.stringify(lids)],'probeStatements'):[];
+ ctx.started=new Set(rows.map(row=>row.film_id));
+}
+
 // ---- watched and rating (AIR-1035) ------------------------------------------------------------------------------------------------
 // Both are facts of Personal keyed by film.id. «Watched» is a watched fact or a known rating, as on the Person page; no fact is «not watched» here.
 class PersonalUnavailable extends Error{}
@@ -451,9 +467,10 @@ function genresOf(json){
 // One genre has several stored names (TMDB ru-RU, the Letterboxd mapping and English); the groups follow PROFILE_GENRE_ALIASES of src/domain/prediction-compatibility.js.
 const GENRE_SYNONYMS=[['история','исторический','history'],['музыка','музыкальный','music'],['телевизионный фильм','телефильм','tv movie']];
 const genreKey=name=>GENRE_SYNONYMS.find(group=>group.includes(name))?.[0]??name;
-function passesFilters(filters,filmId,probed,anticipated){
+function passesFilters(filters,filmId,probed,{anticipated,started}){
  if(filters.watchlist!==null&&probed.watch.has(filmId)!==filters.watchlist)return false;
  if(filters.anticipated!=null&&anticipated.has(filmId)!==filters.anticipated)return false;
+ if(filters.started!=null&&started.has(filmId)!==filters.started)return false;
  if(personalFilters(filters)&&!passesPersonal(filters,probed.personal.get(filmId)))return false;
  const meta=probed.meta.get(filmId);
  if(filters.yearMin!==null||filters.yearMax!==null||filters.runtimeMin!==null||filters.runtimeMax!==null||filters.genre!==null){
@@ -501,7 +518,7 @@ async function decideRelevance(ctx,ph,rows){
  const probed=await probe(ctx,rows.map(row=>row.filmId),{names:true});
  return rows.map(row=>{
   const decision=relevanceDecision(ctx,ph,row,probed.names.get(row.filmId));
-  return decision&&passesFilters(ctx.request.filters,row.filmId,probed,ctx.anticipated)?decision:null;
+  return decision&&passesFilters(ctx.request.filters,row.filmId,probed,ctx)?decision:null;
  });
 }
 // `member`: the rows come from another domain, so each must also be a row of the search catalog.
@@ -511,7 +528,7 @@ async function decideAlphabetical(ctx,rows,{member=false}={}){
  const parsed={normalized:ctx.request.normalized,tokens:ctx.request.tokens};
  return rows.map(row=>{
   if(member&&!probed.sort.has(row.filmId))return null;
-  if(!passesFilters(ctx.request.filters,row.filmId,probed,ctx.anticipated))return null;
+  if(!passesFilters(ctx.request.filters,row.filmId,probed,ctx))return null;
   if(!text)return {filmId:row.filmId,tier:null,name:null};
   const names=(probed.names.get(row.filmId)||[]).slice().sort((a,b)=>a.nameId-b.nameId);
   const best=filmSearchBestMatch(names.map(name=>name.text),parsed);
@@ -589,6 +606,10 @@ async function setSource(ctx){
   const ids=[...ctx.anticipated];
   sources.push({kind:'anticipated',count:ids.length,rows:ids.map(film_id=>({film_id}))});
  }
+ if(request.filters.started===true){
+  const ids=[...ctx.started];
+  sources.push({kind:'started',count:ids.length,rows:ids.map(film_id=>({film_id}))});
+ }
  if(!sources.length)return null;
  let best=sources[0];
  for(const source of sources)if(source.count<best.count)best=source;
@@ -615,7 +636,7 @@ async function setSurvivors(ctx,source){
  const survivors=[];
  for(const id of ids){
   const sort=probed.sort.get(id);
-  if(!sort||!passesFilters(request.filters,id,probed,ctx.anticipated))continue;
+  if(!sort||!passesFilters(request.filters,id,probed,ctx))continue;
   let name=null,tier=null;
   if(request.mode==='text'){
    const names=(probed.names.get(id)||[]).slice().sort((a,b)=>a.nameId-b.nameId);
@@ -897,6 +918,12 @@ export async function searchFilms(env,input,deps={}){
   try{await openAnticipation(ctx);}catch(error){
    if(!(error instanceof AnticipationUnavailable))throw error;
    return refusal([{kind:'filter',facet:'anticipated',capability:'unavailable',reason:'anticipation_unavailable'}],{sorts:ctx.capabilities.sorts,filters:{...ctx.capabilities.filters,anticipated:'unavailable'}});
+  }
+ }
+ if(request.filters.started!=null&&request.mode!=='identity'){
+  try{await openStarted(ctx);}catch(error){
+   if(!(error instanceof StartedUnavailable))throw error;
+   return refusal([{kind:'filter',facet:'started',capability:'unavailable',reason:'started_unavailable'}]);
   }
  }
  if(usesAvailability){

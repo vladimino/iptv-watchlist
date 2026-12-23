@@ -1756,6 +1756,10 @@ async function startedFilms(env){
  if(authority.state==='d1'){const read=await StartedD1.listStartedIds(env);if(!read.ok)throw new StartedStorageError();return read.ids;}
  return r2StartedFilms(env);
 }
+// AIR-1035: the «Недосмотрено» filter of /films reads the D1 marks only; any other marker state refuses that filter.
+async function filmSearchStartedIds(env){
+ return (await startedAuthority(env)).state==='d1'?StartedD1.listStartedIds(env):{ok:false};
+}
 async function r2StartedFilms(env){let cursor;const ids=[];do{const page=await env.BUCKET.list({prefix:'started/',include:['customMetadata'],...(cursor?{cursor}:{})});for(const object of page.objects){const match=object.key.match(/^started\/([a-zA-Z0-9_-]+)\.json$/);if(match&&object.customMetadata?.started!=='false')ids.push(match[1]);}cursor=page.truncated?page.cursor:undefined;}while(cursor);return ids;}
 // AIR-720 (ADR 0240 decision 5, `started` / `unstarted`): a mark's Event is delivered on the route of THIS moment by the delivered adapter (src/started-events-d1.js): `legacy` runs the unchanged
 // `writeEvent`, `d1` publishes through the shared publisher, and an unreadable marker refuses BEFORE anything is committed. The adapter module is always present in the Worker bundle; a context
@@ -3875,7 +3879,7 @@ async function routeRequest(request,env,execution){
   if(url.pathname==='/api/catalog/available'&&request.method==='GET')return await catalogAvailableRoute(env,request);
   if(url.searchParams.has('sections')&&(request.method==='GET'||request.method==='HEAD')){const typed=/^\/api\/catalog\/film-id\/([^/]+)$/.exec(url.pathname);if(typed)return await filmPageSectionsRoute(request,env,url,typed[1]);}
   if(url.pathname==='/api/catalog/search'&&(request.method==='GET'||request.method==='HEAD')){
-   const answered=await FilmSearchReader.filmSearchResponse(env,Object.fromEntries(url.searchParams.entries()));
+   const answered=await FilmSearchReader.filmSearchResponse(env,Object.fromEntries(url.searchParams.entries()),{started:filmSearchStartedIds});
    if(request.method==='HEAD')return new Response(null,{status:answered.http,headers:{'Cache-Control':'no-store'}});
    return json(answered.body,answered.http);
   }
