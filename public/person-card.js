@@ -33,7 +33,7 @@ const PersonCard=(()=>{
  // control follows the name; the portrait link stays out of the tab order, so the Person is one keyboard stop.
  function card(person,control=''){
   const title=name(person),original=text(person?.originalName),roles=(person?.roles||[]).map(role=>ROLE_TEXT[role]).filter(Boolean).join(', ');
-  const counters=person?.counters?`<span class="person-card-counts"><span>Фильмов: ${count(person.counters.films)}</span><span>Просмотрено: ${count(person.counters.watched)}</span></span>`:'';
+  const counters=person?.counters?`<span class="person-card-counts"><span>Фильмов: ${count(person.counters.films)}</span><span>Видел: ${count(person.counters.watched)}</span></span>`:'';
   const body=`${portrait(person?.portrait)}<span class="person-card-body"><span class="person-card-name">${escape(title)}</span>${original&&original!==title?`<span class="person-card-original">${escape(original)}</span>`:''}${roles?`<span class="person-card-roles">${escape(roles)}</span>`:''}${counters}</span>`;
   const link=text(person?.personId)?href(person.personId):null;
   if(control){
