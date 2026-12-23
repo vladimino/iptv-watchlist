@@ -167,6 +167,9 @@ assert.equal(ackCount(), 0);
  assert.equal(rev.review.extra.closeInventoryDigest, opening, 'quiet close identity pin equals the opening pin');
  assert.equal(rev.review.operation.closeInventoryDigest, opening);
  assert.equal(OP.closeInventoryDigestOf(rev.review.operation, rev.review.extra), opening);
+ assert.equal(rev.review.extra.closeComparison, compatibility.pin);
+ assert.equal(rev.review.operation.closeComparison, compatibility.pin);
+ assert.equal(OP.closeComparisonOf(rev.review.operation, rev.review.extra), compatibility.pin);
  const mappingStill = await OP.runOfflineCycle({...local, operation: rev.review.operation, commit: true, consume: true, readMappingDigest: async () => 'other-digest'});
  assert.equal(mappingStill.problem, 'mapping_moved', 'mapping_moved is unchanged');
  assert.equal(sql(w.file, 'SELECT COUNT(*) n FROM film_prediction_pointer')[0].n, 0);
@@ -186,6 +189,28 @@ assert.equal(ackCount(), 0);
  assert.equal(movedLive.problem, 'snapshot_moved');
  assert.equal(movedLive.wrote, false);
  console.log('PROOF snapshot_moved still fires when live ≠ close: ' + JSON.stringify({close: closeLive.inventoryDigest.slice(0, 8), problem: movedLive.problem, wrote: movedLive.wrote}));
+ const identityBeforeCompose = await L.readInventoryIdentity(leg.db);
+ const digestBeforeCompose = L.sourcePinOf(identityBeforeCompose, MAPPING, compatibility.pin).inventoryDigest;
+ sql(leg.file, 'UPDATE prediction_domain_authority SET generation=generation+1 WHERE id=1');
+ const remintedCompat = Object.assign(async (...a) => compatibility(...a), compatibility, {pin: 'f'.repeat(64)});
+ const skippedCompose = await OP.runOfflineCycle({
+  ...local,
+  compatibility: remintedCompat,
+  inventoryIdentity: identityBeforeCompose,
+  operation: {...rev.review.operation, closeInventoryDigest: digestBeforeCompose},
+  commit: true,
+  consume: true,
+ });
+ assert.notEqual(skippedCompose.problem, 'snapshot_moved', JSON.stringify({problem: skippedCompose.problem, phase: skippedCompose.phase, detail: skippedCompose.detail}));
+ console.log('PROOF --commit does not remint identity or comparison after compose: ' + JSON.stringify({problem: skippedCompose.problem || null, phase: skippedCompose.phase, wrote: skippedCompose.wrote}));
+ const remintedLive = await OP.runOfflineCycle({
+  ...local,
+  operation: {...rev.review.operation, closeInventoryDigest: digestBeforeCompose},
+  commit: true,
+  consume: true,
+ });
+ assert.equal(remintedLive.problem, 'snapshot_moved', 'live identity reminted after close still snapshot_moved');
+ assert.equal(remintedLive.wrote, false);
 }
 const substituted = await OP.runOfflineCycle({...ctx, operation: reviewed.review.operation, commit: true, consume: true, resume: page.checkpoint, maxPages: 1, loaderLimits: {pageKeys: 1}});
 assert.equal(substituted.problem, 'checkpoint_kind', JSON.stringify(substituted));

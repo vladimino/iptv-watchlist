@@ -36,6 +36,12 @@ export function closeInventoryDigestOf(operation, extra){
  if(extra && HEX64.test(String(extra.closeInventoryDigest || ''))) return extra.closeInventoryDigest;
  return null;
 }
+// Comparison pin the close identity digest was hashed with. Commit snapshot_moved must not remint this the way composeCycle remints compatibility.
+export function closeComparisonOf(operation, extra){
+ if(operation && HEX64.test(String(operation.closeComparison || ''))) return operation.closeComparison;
+ if(extra && HEX64.test(String(extra.closeComparison || ''))) return extra.closeComparison;
+ return null;
+}
 
 // Every P18 family has one disposition. `applied` is reconciled into shadow rows from the journal evidence.
 // `outside_scope` is owned by another gate (G4/P11 for the stage) and is not a shadow write.
@@ -93,8 +99,12 @@ export function reviewBaseline({control, sourcePin, baseline, limits}){
   return {ok: false, problem: error.code || 'binding_failed', detail: String(error.message || error), receipt: null};
  }
  const closeInventoryDigest = closeInventoryDigestOf(null, baseline.extra);
- if(closeInventoryDigest) operation = {...operation, closeInventoryDigest};
- return {ok: true, token, operation, receipt: null, counts: baseline.counts, extra: {...(baseline.extra || {}), closeInventoryDigest}, envelopes: {enable: SB.enableEnvelope({control}), shadow: SB.shadowWriteEnvelope({token, manifestDigest: operation.manifestDigest, counts: operation.counts, limits: operation.limits})}};
+ const closeComparison = closeComparisonOf(null, baseline.extra);
+ const closePins = {};
+ if(closeInventoryDigest) closePins.closeInventoryDigest = closeInventoryDigest;
+ if(closeComparison) closePins.closeComparison = closeComparison;
+ if(Object.keys(closePins).length) operation = {...operation, ...closePins};
+ return {ok: true, token, operation, receipt: null, counts: baseline.counts, extra: {...(baseline.extra || {}), ...closePins}, envelopes: {enable: SB.enableEnvelope({control}), shadow: SB.shadowWriteEnvelope({token, manifestDigest: operation.manifestDigest, counts: operation.counts, limits: operation.limits})}};
 }
 
 export function completedReceipt(operation, measured){
@@ -718,8 +728,14 @@ export async function runOfflineCycle(ctx){
  if(bound && ctx.commit){
   // snapshot_moved pins live identity to the review-close digest, not the opening token source.
   // extra.inventoryDigest is the loader chain and is a different construction; do not compare it here.
+  // Do not remint identity or comparison on the composeCycle pin: use the pre-compose identity when
+  // the caller captured it, and the stored close comparison. mapping_moved still remints mapping.
   const closeDigest = closeInventoryDigestOf(bound, bound.extra);
-  if(!closeDigest || sourcePin.inventoryDigest !== closeDigest) return {phase: 'review', problem: 'snapshot_moved', receipt: null, wrote: false};
+  const closeComparison = closeComparisonOf(bound, bound.extra);
+  const liveIdentity = ctx.inventoryIdentity || opened.identity;
+  const liveComparison = closeComparison || ctx.compatibility.pin;
+  const liveFence = L.sourcePinOf(liveIdentity, ctx.mappingDigest, liveComparison);
+  if(!closeDigest || liveFence.inventoryDigest !== closeDigest) return {phase: 'review', problem: 'snapshot_moved', receipt: null, wrote: false};
   const recomputed = SB.operationBinding({token: bound.token, manifestDigest: bound.manifestDigest, counts: bound.counts, limits: ctx.journalLimits});
   if(recomputed.digest !== bound.digest) return {phase: 'review', problem: 'snapshot_moved', receipt: null, wrote: false};
   const control = await L.loadControlState({db: ctx.legacyDb, resolve: ctx.resolve, pin, limits: ctx.loaderLimits});

@@ -536,7 +536,11 @@ const journalFor=(f,{holder,over={},only=null}={})=>async({key,hash,schema,promp
   const gen=sql(w.file,'SELECT generation FROM prediction_domain_authority')[0].generation;
   const {report}=await closing(async()=>sql(w.file,'UPDATE prediction_domain_authority SET generation=generation+1 WHERE id=1'));
   assert.equal(report.status,'complete');assert.deepEqual(report.coverage,{proven:false,problem:'source_moved',journalCoverage:'unproven_by_loader'});assert.equal(report.balance.asserted,false);
+  assert.notEqual(report.closing.inventoryDigest, report.pinDigest, 'close identity pin captures drift during the review');
   const b=L.baselineCountsOf({reconcile:{films:1},loader:report});assert.equal(b.problem,'loader_coverage_unproven');assert.equal(b.counts,null,'a moved source is never an acceptable baseline');assert.equal(b.coverage.journalCoverage,'unproven_by_loader');
+  assert.notEqual(b.extra.closeInventoryDigest, report.pinDigest);
+  assert.equal(b.extra.closeInventoryDigest, report.closing.inventoryDigest);
+  assert.equal(b.extra.closeComparison, report.closing.comparisonPin);
   sql(w.file,'UPDATE prediction_domain_authority SET generation='+gen+' WHERE id=1');
  }
  {
@@ -652,6 +656,7 @@ const journalFor=(f,{holder,over={},only=null}={})=>async({key,hash,schema,promp
  const quiet=L.baselineCountsOf(er);
  assert.match(er.loader.closing.inventoryDigest,/^[0-9a-f]{64}$/);
  assert.equal(quiet.extra.closeInventoryDigest,er.loader.closing.inventoryDigest);
+ assert.equal(quiet.extra.closeComparison,er.loader.closing.comparisonPin);
  assert.equal(quiet.extra.inventoryDigest,er.loader.observedDigest,'extra.inventoryDigest stays the loader chain');
  assert.notEqual(quiet.extra.inventoryDigest,quiet.extra.closeInventoryDigest,'the chain is not the close identity pin');
  // the pin binds the P8 snapshot token source: identity AND mapping
