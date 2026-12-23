@@ -88,7 +88,7 @@ const SKEW_TEXT = {
 };
 const ADMIN_DEBOUNCE_MS = 200;
 
-const adminLive = {pin: null, snapshot: null, counts: null, queuesPopulation: '', queues: null, unavailableQueues: [], seq: 0, controller: null, timer: null, pending: null, stale: false, walk: null, next: {film: null, person: null}, nextKey: null, nextPersonKey: null, shownFilms: [], person: null, personFilms: null, state: null};
+const adminLive = {pin: null, snapshot: null, counts: null, queuesPopulation: '', queues: null, unavailableQueues: [], seq: 0, controller: null, timer: null, pending: null, stale: false, walk: null, next: {film: null, person: null}, walkKey: null, writes: 0, recordSeq: 0, recordController: null, nextKey: null, nextPersonKey: null, shownFilms: [], person: null, personFilms: null, state: null};
 
 function adminEscape(value) {
   return String(value ?? '').replace(/[&<>"']/g, char => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[char]));
@@ -276,17 +276,19 @@ function adminQueueGroup(kind, group, next, state) {
   const heading = kind === 'person' ? 'Люди' : 'Фильмы';
   if (group.unavailable) return adminGroup(kind, [], null, state, group.unavailable);
   // Over all catalogue a queue has no number to say it is empty, so a walk that examined anything says how it ended.
-  if (!group.rows.length && !next && group.pages < 2 && !group.error && !(state.population === 'all' && group.examined)) return '';
+  // Identity verdicts of an id search that name no Film: rows without a link, and never "nothing found".
+  const typed = (group.typed || []).map(item => adminCanonicalHit({id: null, verdict: item.verdict, reason: item.reason, requested: item.requested?.input}, state)).join('');
+  if (!group.rows.length && !typed && !next && group.pages < 2 && !group.error && !(state.population === 'all' && group.examined)) return '';
   const examined = 'Просмотрено: ' + group.examined + (group.total != null ? ' из ' + group.total : '') + '.';
   let status = '';
   if (group.walking) status = `<p class="muted admin-continues" role="status" data-admin-walk="running">Ищем дальше. ${examined} <button type="button" class="admin-more" data-admin-walk-stop="${kind}">Остановить</button></p>`;
-  else if (!group.rows.length) status = next
+  else if (!group.rows.length && !(typed && !next)) status = next
     ? `<p class="muted admin-continues" role="status" data-admin-walk="stopped">Совпадений пока нет, поиск не закончен. ${examined}</p>`
     : `<p class="muted admin-continues" role="status" data-admin-exhausted="true">Совпадений нет: обход завершён. ${examined}</p>`;
   const error = group.error ? `<p class="admin-state admin-state-error" role="alert">${adminEscape(adminErrorText(group.error))}</p>` : '';
   const reason = group.reason ? `<p class="muted" role="status" data-admin-unavailable="${adminEscape(group.reason)}">Очередь недоступна. ${adminEscape(ADMIN_UNAVAILABLE_TEXT[group.reason] || group.reason)}</p>` : '';
   const more = next && !group.walking ? `<button type="button" class="admin-more" data-admin-more="${kind}">${group.rows.length ? 'Показать ещё' : 'Продолжить поиск'}</button>` : '';
-  return `<section class="admin-group" data-admin-group="${kind}"><h3>${heading} <small>${group.rows.length}${next ? '+' : ''}</small></h3>${status}${reason}${error}<div class="admin-group-items">${group.rows.map(item => adminHit(item, kind, state)).join('')}</div>${more}</section>`;
+  return `<section class="admin-group" data-admin-group="${kind}"><h3>${heading} <small>${group.rows.length}${next ? '+' : ''}</small></h3>${status}${reason}${error}<div class="admin-group-items">${typed}${group.rows.map(item => adminHit(item, kind, state)).join('')}</div>${more}</section>`;
 }
 
 function adminQueuePaint(kind) {
@@ -1721,10 +1723,57 @@ function onAdminHealthRefresh() {
   return adminRenderHealth();
 }
 
-function adminRender() {
+// What a queue walk belongs to. The open record (`kind`, `id`) is not part of it.
+function adminWalkKey(state) {
+  return state.view === 'catalog' && state.queue ? JSON.stringify([state.queue, state.q, state.population]) : null;
+}
+
+// An owner command was sent or has settled: the held rows may no longer be true, whatever it answered (an unknown outcome included). The next navigation reads the list again.
+// A list read that was in flight meanwhile is not held either.
+function adminForgetWalk() {
+  adminLive.writes += 1;
+  adminLive.walkKey = null;
+}
+
+// Only the opened record changed: read its card and leave the walk, its rows and its cursors as they are. A running walk goes on.
+function adminRenderRecord(state) {
+  const seq = adminLive.seq;
+  const turn = ++adminLive.recordSeq;
+  if (adminLive.recordController) adminLive.recordController.abort();
+  const controller = typeof AbortController === 'function' ? new AbortController() : null;
+  adminLive.recordController = controller;
+  if (!state.id) adminDismissDetail();
+  // The rows mark the open record.
+  for (const kind of ['film', 'person']) adminQueuePaint(kind);
+  const loading = document.querySelector('#admin-loading');
+  const error = document.querySelector('#admin-error');
+  error.hidden = true;
+  loading.hidden = !state.id;
+  if (!state.id) return Promise.resolve(null);
+  const pending = loadAdminLive(state, {recordOnly: true, pin: adminLive.pin, snapshot: adminLive.snapshot, signal: controller ? controller.signal : undefined}).then(view => {
+    if (seq !== adminLive.seq || turn !== adminLive.recordSeq || view.mode === 'aborted') return view;
+    loading.hidden = true;
+    error.hidden = view.mode !== 'error';
+    error.textContent = view.mode === 'error' ? adminErrorText(view.error) : '';
+    adminLive.entity = view.entity || null;
+    adminLive.personFilms = view.personDetail ? {segment: state.id, detail: view.personDetail.detail, films: view.personDetail.films, shown: view.personDetail.shown, next: view.personDetail.next, busy: false} : null;
+    adminDetail(view);
+    return view;
+  });
+  adminLive.pending = pending;
+  return pending;
+}
+
+// `keepWalk` is passed by navigation between records (a row, Back, the card's back button). Every other render reads the list from its first page.
+function adminRender({keepWalk = false} = {}) {
   const state = adminState();
   adminLive.state = state;
+  if (keepWalk && adminLive.walk && adminLive.walkKey && adminWalkKey(state) === adminLive.walkKey) return adminRenderRecord(state);
+  adminLive.walkKey = null;
+  adminLive.recordSeq += 1;
+  if (adminLive.recordController) adminLive.recordController.abort();
   adminShowView(state.view);
+  const writes = adminLive.writes;
   if (state.view === 'health') {
     for (const kind of ['film', 'person']) adminQueueStop(kind);
     const pending = adminRenderHealth();
@@ -1770,6 +1819,8 @@ function adminRender() {
       // Over all catalogue a page names no total: the overview's one is shown beside a walk of the whole queue.
       const whole = kind => state.population === 'all' && !state.q ? adminLive.counts?.[kind] ?? null : null;
       adminLive.walk = state.queue ? {film: walk(view.filmResults, view.filmExamined, whole('films'), view.filmUnavailable), person: walk(view.personResults, view.personExamined, view.personTotal ?? whole('people'), view.personUnavailable)} : null;
+      if (adminLive.walk) adminLive.walk.film.typed = view.filmTyped || [];
+      adminLive.walkKey = adminLive.walk && writes === adminLive.writes ? adminWalkKey(state) : null;
       adminLive.nextKey = view.canonicalKey || null;
       adminLive.shownFilms = view.filmResults.slice();
       adminLive.nextPersonKey = view.personCanonical ? adminPersonKey(state) : null;
@@ -1839,7 +1890,7 @@ function onAdminDetailBack() {
   const state = adminState();
   state.id = '';
   adminWrite(state, 'push');
-  return adminRender().then(view => {
+  return adminRender({keepWalk: true}).then(view => {
     const search = document.querySelector('#admin-search');
     if (search && typeof search.focus === 'function') search.focus();
     return view;
@@ -2088,7 +2139,7 @@ function onAdminResult(event) {
   state.kind = link.getAttribute('data-admin-kind');
   state.id = link.getAttribute('data-admin-id');
   adminWrite(state, 'push');
-  return adminRender().then(view => {
+  return adminRender({keepWalk: true}).then(view => {
     const title = document.querySelector('#admin-detail-title');
     if (title) title.focus();
     return view;
@@ -2136,7 +2187,7 @@ function onAdminKey(event) {
 }
 
 function onAdminHistory() {
-  return adminRender();
+  return adminRender({keepWalk: true});
 }
 
 function startAdmin() {
