@@ -21,7 +21,7 @@ Product Owner decisions recorded in the card work of 23 December 2026, which thi
 3. The main-page filter only narrows what the page already shows. It adds no Films.
 4. The bell is on programme cards, Finds cards and the Film page, and nowhere else.
 5. All subscriptions can be listed now, by a filter «Особо жду» in the `/films` catalog.
-6. If the Diary viewing that consumed a subscription is later removed or re-dated, the subscription becomes active again by itself.
+6. A consumed subscription stays off, also if the owner later deletes or re-dates that entry on Letterboxd; the owner subscribes again by hand.
 
 Facts checked in the code at the time:
 
@@ -29,6 +29,7 @@ Facts checked in the code at the time:
 - The live Diary writer is `writeHistory` in `src/personal-stage-b-route.js`. `applyDiaryViewings` in `src/personal-diary.js` has no caller outside that module. `writeHistory` keeps `first_observed_at` across updates of a row and deletes rows absent from the new document.
 - `recordOwnerWatchedMark` (`src/letterboxd-facts.js`) writes nothing when the effective watched value is already `true`, so no stored fact records that the owner pressed the mark again. A later observation may also replace the fact's `source`.
 - `mergeFilms` (`src/canonical-mutations.js`) moves no `personal_*` rows.
+- The Diary merge (`src/letterboxd-diary.js`) never removes a stored viewing, and a known viewing id with another date is a conflict that changes nothing. Deleting or re-dating an entry on Letterboxd therefore does not reach stored viewings.
 
 ## Decision
 
@@ -100,7 +101,7 @@ The delete is explicit and not derived from `personal_fact`, because of the two 
 
 ### 6. UI
 
-Controls: one bell toggle, the same component on programme cards, Finds cards and the Film page. `aria-pressed`; tooltip «Особо жду» when off and «Особо жду с <date>. Нажми, чтобы убрать» when on. While the list is loading or unavailable, on a saved copy, or for a card that resolves to no canonical Film, it is disabled and says why. It never shows "off" for an unknown state.
+Controls: one bell toggle, the same component on programme cards, Finds cards and the Film page. `aria-pressed`; tooltip «Особо жду» when off and «Особо жду с <date>. Нажми, чтобы убрать» when on. While the list is loading or unavailable, or on a saved copy, it is disabled and says why. It never shows "off" for an unknown list. The list cannot tell whether an unsubscribed card resolves to a canonical Film, so that bell is enabled; a `409 film_not_in_catalog` answer then disables it with «Фильм ещё не в каталоге».
 
 Desktop:
 
@@ -156,7 +157,7 @@ Catalog list (`/films`): a checkbox «Особо жду» under the search field
                  [Показать ещё]
 ```
 
-The page address keeps it as `canticipated=1` (beside `csort`), so Back and reload restore it; it is not a programme filter and not part of presets. It is the filter `anticipated=true` of `GET /api/catalog/search` (`film-search/1`, [ADR 0243](0243-canonical-film-search-read-model.md)): combined with `q` and the other filters by AND, using the predicate of decision 2, and driven from the owner's rows rather than by walking the catalog. When the preference cannot be read, the reader answers its typed `unavailable` facet refusal and the page says so; it never shows the unfiltered or an empty catalog as the answer. An empty result without a query says that nothing is subscribed yet.
+The page address keeps it as `canticipated=1` (beside `csort`), so Back and reload restore it; it is not a programme filter and not part of presets. It is the filter `anticipated=true` of `GET /api/catalog/search` (`film-search/1`, [ADR 0243](0243-canonical-film-search-read-model.md)): combined with `q` and the other filters by AND, using the predicate of decision 2. With this filter the order is alphabetical and «По релевантности» is not offered (a `relevance` request is answered in alphabetical order), and the reader plans from the owner's rows as its candidate set, not from the term index or a walk of the catalog. As for other filters, an exact typed-id verdict item is not removed ([ADR 0243](0243-canonical-film-search-read-model.md)); its row is not presented as subscribed. When the preference cannot be read, the reader answers its typed `unavailable` facet refusal and the page says so; it never shows the unfiltered or an empty catalog as the answer. An empty result without a query says that nothing is subscribed yet.
 
 Filter: a checkbox «Особо жду» after «Последний шанс», URL `anticipated=1`. It combines with every other filter and period by AND, applies to programme cards, the shortlist and Finds, and therefore to the period counters, the result count and the facet counts. It is part of `APP_QUERY_KEYS`, URL read and write, the filter state key, reset, the mobile filter summary and `normalizePresetQuery` in `src/filter-presets.js`, so presets keep it. It adds no Films and does not apply to «Весь каталог», which has its own filter below. With the filter on and the list unavailable, the page says the list could not be read; it does not show all Films or "nothing found". An honest empty result says that the filter covers only Films already on the main page. It is not on the future «Программа» page.
 
@@ -179,7 +180,7 @@ Known limits:
 
 - An old viewing logged on Letterboxd with today's default date, or deleted and logged again, looks new and consumes the subscription.
 - A viewing the feed never delivers leaves the bell on: it left the window of about ten entries, or it is a TV item, which is not stored ([ADR 0275](0275-letterboxd-diary-is-read-from-the-public-profile-rss-feed.md)).
-- Removing or re-dating the consuming viewing makes the subscription active again, because consumption is derived.
+- Deleting or re-dating the consuming entry on Letterboxd changes nothing here, so the subscription stays off (owner decision 6). The one path that could make it active again is an audited personal reassignment that moves the stored viewing to another Film, which means it was never a viewing of this one.
 - The bell goes off only when the next Diary read stores the viewing.
 
 ## Alternatives considered
@@ -188,7 +189,7 @@ Known limits:
 - **Reuse `watchlist_film`.** Owned by the Letterboxd membership sync; breaks independence.
 - **A third `personal_fact` kind.** Needs a change of its kind and source constraints and drags preference state into observation ordering, floors and history; it would mix intent with viewing authority.
 - **Filter presets or an R2 document.** Whole-document state with no `film.id` relation or indexed access.
-- **Delete the row in the Diary writer.** Couples `writeHistory` and every future viewing writer (imports, reassignment) to the preference, and cannot restore after a corrected viewing. Rejected in favour of derived consumption.
+- **Delete the row in the Diary writer.** Couples `writeHistory` and every future viewing writer (imports, reassignment) to the preference. Rejected in favour of derived consumption; a consumed subscription staying off needs no delete, because stored viewings are not removed by Letterboxd edits.
 - **Derive the manual mark from `personal_fact`.** Unreliable, see Context.
 - **Do nothing / use the Letterboxd Watchlist.** Does not meet the independence and rewatch requirements.
 
@@ -211,7 +212,7 @@ One small table, one read and write route pair and one merge rule. Consumption n
 | Writes | repeat on keeps epoch; on after consumed starts a new one; off with no row; redirect; non-canonical Film; wrong Origin; mirror header |
 | Independence | Watchlist add and removal; no showings; watched Film; no prediction; ratings and imports leave it |
 | Manual mark | saved (one batch, injected failure changes neither); already watched; older; refused; unmark |
-| Diary | live `writeHistory` insert, update, delete and restore |
+| Diary | through the real feed merge and `writeHistory`: insert, update, a re-dated and a deleted entry leave the subscription off |
 | Catalog list | outside the main-page set listed; consumed and removed absent; with `q`, pagination and cursor mismatch; unavailable is not empty; indexed query plan |
 | Merge | one side, both active, one consumed, both consumed, absent table |
 | Reads | GET and HEAD pass `tests/get-write-audit.mjs`; absent table and failed read are `503`; indexed query plan |
