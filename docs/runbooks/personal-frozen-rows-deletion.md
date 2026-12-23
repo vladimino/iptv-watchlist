@@ -65,7 +65,7 @@ Do not run these after the deletion, or first make them refuse. The GO must name
 
 | Data | Reader | Effect of deleting |
 | --- | --- | --- |
-| D1 `letterboxd/facts/links.json` | only paths with a pre-flip branch, which do not read it once the flip is recorded and refuse when the stage marker is held or unreadable | none found by static trace |
+| D1 `letterboxd/facts/links.json` | only paths with a pre-flip branch, which do not read it once the flip is recorded, including while the stage marker is held or unreadable (some refuse, others answer without it) | none found by static trace |
 | D1 `letterboxd/facts/films/*` | none reachable after the flip | none found by static trace |
 | D1 `letterboxd/facts/scans/watchlist.json` | none after the flip | none found by static trace |
 | R2 `letterboxd/facts/films/*` | none reachable after the flip | none found by static trace |
