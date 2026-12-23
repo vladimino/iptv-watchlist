@@ -48,6 +48,18 @@ const CASES = {
   'unnamed': [{id: 'person:actor/f3', aliases: []}],
   'long name and many words': [{id: 'person:actor/g1', aliases: [alias('Я' + 'о'.repeat(150)), alias(Array.from({length: 30}, (_, i) => 'w' + i).join(' '), 'legacy')]}],
   'more names than the cap': [{id: 'person:actor/g2', aliases: Array.from({length: 70}, (_, i) => alias('Name ' + String(i).padStart(2, '0')))}],
+  'owner name without Cyrillic is displayed': [{id: 'person:actor/h1', dimension: owner('John Owner', DAY1), sources: [external('wikidata', 'ru_label', 'Анна Метка')]}],
+  'same rank and time: record id': [{id: 'person:director/h2', sources: [external('tmdb', 'ru_translation', 'Анна Поздняя')]}, {id: 'person:actor/h2', sources: [external('tmdb', 'ru_translation', 'Яна Ранняя')]}],
+  'same rank, time and record: value': [{id: 'person:actor/h3', dimension: {status: 'provisional', source: 'tmdb', value: 'Яна Строка', provenance: russian('Яна Строка', {kind: 'ru_translation', proof})}, sources: [external('tmdb', 'ru_translation', 'Анна Строка')]}],
+  'ai proof needs a model': [{id: 'person:actor/h4', aliases: [alias('Ann Model')], sources: [ai('Анна Без Модели', {model: ''})]}],
+  'ai proof needs a prompt version': [{id: 'person:actor/h5', aliases: [alias('Ann Prompt')], sources: [ai('Анна Без Промпта', {promptVersion: ''})]}],
+  'ai proof needs an input digest': [{id: 'person:actor/h6', aliases: [alias('Ann Digest')], sources: [ai('Анна Без Входа', {inputDigest: ''})]}],
+  'ai proof is bound to the accepted value': [{id: 'person:actor/h7', aliases: [alias('Ann Accepted')], sources: [ai('Анна Подменённая', {acceptedValue: 'Анна Принятая'})]}],
+  'bridge by dictionary authority alone': [{id: 'person:actor/h8', aliases: [alias('Ann Authority')], dimension: {status: 'reviewed', authority: 'dictionary', source: 'other', value: 'Анна Авторитет'}}],
+  'bridge by dictionary source alone': [{id: 'person:actor/h9', aliases: [alias('Ann Source')], dimension: {status: 'reviewed', source: 'dictionary', value: 'Анна Источник'}}],
+  'dimension status outside reviewed and provisional': [{id: 'person:actor/i1', aliases: [alias('Ann Status')], dimension: {status: 'rejected', source: 'dictionary', value: 'Анна Отклонённая'}}],
+  'unverified facts rank after accepted ai': [{id: 'person:actor/i2', sources: [external('wikidata', 'ru_label', 'Мария Главная'), ai('Яна Машинная')]},
+    {id: 'person:director/i2', sources: [ai('Анна Непроверенная', {validated: false})]}],
 };
 
 const file = world();
@@ -59,7 +71,7 @@ for (const records of Object.values(CASES)) {
       `INSERT INTO person_record (record_id,person_id,source,created_at,updated_at) VALUES (${q(r.id)},${q(holder)},'tmdb',${q(AT)},${q(AT)});`);
     for (const a of r.aliases || []) statements.push(`INSERT INTO person_record_alias (record_id,person_id,kind,value,source,type,observed_at) VALUES (${q(r.id)},${q(holder)},${q(a.kind)},${q(a.value)},${q(a.source)},${q(a.type)},${q(AT)});`);
     const d = r.dimension;
-    if (d) statements.push(`INSERT INTO person_dimension (person_id,dimension,status,source,value,authority,updated_at) VALUES (${q(r.id)},'localization',${q(d.status)},${q(d.source)},${q(d.value)},${q(d.authority)},${q(d.at || AT)});`);
+    if (d) statements.push(`INSERT INTO person_dimension (person_id,dimension,status,source,value,authority,provenance_json,updated_at) VALUES (${q(r.id)},'localization',${q(d.status)},${q(d.source)},${q(d.value)},${q(d.authority)},${d.provenance ? q(JSON.stringify(d.provenance)) : 'NULL'},${q(d.at || AT)});`);
     for (const s of r.sources || []) statements.push(`INSERT INTO person_localization_source (person_id,source,value,source_version,provenance_json,request_id,observed_at,updated_at) VALUES (${q(r.id)},${q(s.source)},${q(s.value)},'v1',${q(JSON.stringify(s.provenance))},'r',${q(AT)},${q(AT)});`);
   }
 }
@@ -100,6 +112,17 @@ const GOLDEN = {
     'unnamed': '78bf829a77887bfa',
     'long name and many words': '3a8a9aa35f67ab8d',
     'more names than the cap': 'd8b9db98c03928fd',
+    'owner name without Cyrillic is displayed': '2a891510b6a82f19',
+    'same rank and time: record id': 'ba7d04235a58db18',
+    'same rank, time and record: value': '90f92bfea575a9b6',
+    'ai proof needs a model': '88c96feadb2dfc68',
+    'ai proof needs a prompt version': 'dd9d179ab92dee68',
+    'ai proof needs an input digest': '1a0e51e2b5096663',
+    'ai proof is bound to the accepted value': '63f5052fe582b6c4',
+    'bridge by dictionary authority alone': '31a190bed5b49caa',
+    'bridge by dictionary source alone': 'b6eaf897a524d150',
+    'dimension status outside reviewed and provisional': '12a3c620dbea79ae',
+    'unverified facts rank after accepted ai': '8e0d38e09b9cd9fa',
   },
 };
 assert.deepEqual(actual, GOLDEN[PERSON_SEARCH_BUILDER_VERSION], 'person_search_unit_rules_changed: a stored Person search unit would differ. Raise PERSON_SEARCH_BUILDER_VERSION, add its digests here and follow '

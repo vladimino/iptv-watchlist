@@ -21,6 +21,17 @@ const MUTANTS = [
   [BUILDER, 'a lower token cap', 'PERSON_SEARCH_TOKEN_CAP = 20', 'PERSON_SEARCH_TOKEN_CAP = 19'],
   [WRITER, 'the writer reads every alias kind', " AND a.kind='name' ORDER BY r.person_id", ' ORDER BY r.person_id'],
   [WRITER, 'the scope of an AI name is ignored', 'scope.some(item => !members.has(item)) ? 1 : 0', '0'],
+  [POLICY, 'an owner name needs Cyrillic', "tier === 'owner' || tier === 'bridge'", "tier === 'bridge'"],
+  [POLICY, 'the record id tie-break is reversed', "byText(a.recordId || '', b.recordId || '')", "byText(b.recordId || '', a.recordId || '')"],
+  [POLICY, 'the value tie-break is reversed', 'byText(a.value, b.value);', 'byText(b.value, a.value);'],
+  [POLICY, 'an AI name needs no model', ' && present(p.model)', ''],
+  [POLICY, 'an AI name needs no prompt version', ' && present(p.promptVersion)', ''],
+  [POLICY, 'an AI name needs no input digest', ' && present(p.inputDigest)', ''],
+  [POLICY, 'the accepted AI value is not compared', ' && clean(p.acceptedValue) === clean(fact.value)', ''],
+  [POLICY, 'the bridge accepts the dictionary authority only', "fact.authority === 'dictionary' || fact.source === 'dictionary'", "fact.authority === 'dictionary'"],
+  [POLICY, 'the bridge accepts the dictionary source only', "fact.authority === 'dictionary' || fact.source === 'dictionary'", "fact.source === 'dictionary'"],
+  [POLICY, 'any dimension status is accepted', "if (fact.origin === 'dimension' && fact.status !== 'provisional') return null;", ''],
+  [WRITER, 'an unaccepted fact ranks as AI', "?? 'unverified'", "?? 'ai'"],
 ];
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'person-search-golden-mutants-'));
 const absolute = (file, text) => text.replace(/from '(\.\.?\/[^']+)'/g, (_, name) => "from '" + pathToFileURL(path.resolve(path.dirname(file), name)).href + "'");
