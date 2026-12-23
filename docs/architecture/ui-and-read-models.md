@@ -301,19 +301,20 @@ flowchart LR
     obs --> answer
 ```
 
-## Not implemented (except two inert readers): the «Программа» section ([ADR 0284](../adr/0284-programme-section-choose-films-by-tv-channel.md), Accepted)
+## The «Программа» section ([ADR 0284](../adr/0284-programme-section-choose-films-by-tv-channel.md), Accepted): read routes implemented, page separate
 
-**Future design.** The ADR is accepted and implementation is separate work. Only two inert readers exist, called by no route or page: the window read and epoch (`readGuideWindow`, `readGuideEpoch` in `src/availability-reader.js`) and the card composition by `film.id` (`guideFilmCards` in `src/person-page-route.js`). Nothing else below exists in the code. A page `/guide` to choose films by TV channel: a sidebar of channels by category with showing counters, and a feed with one full Film Card per show, opened around now and extended in both directions on the client. One read returns the window index of accepted shows, the other composes up to 24 cards; both compose everything by `film.id` from the published show rows and the owning domains; no programme document, R2 copy or storage-key bridge is read ([mockup](../adr/assets/0284-programme-mockup.html)).
+The two read routes exist ([contract](../reference/api/guide.md), `src/guide-route.js`): the window index over `readGuideWindow` joined to the channel catalog, and the cards over `guideFilmCards` with the current epoch. The page `/guide` is separate work and is not described here as delivered. The design: a sidebar of channels by category with showing counters, and a feed with one full Film Card per show, opened around now and extended in both directions on the client. Both routes compose everything by `film.id` from the published show rows and the owning domains; no programme document, R2 copy or storage-key bridge is read ([mockup](../adr/assets/0284-programme-mockup.html)).
 
 ```mermaid
 flowchart LR
-    page["Future page /guide"] --> index["Future GET /api/guide/index"]
-    page --> cards["Future GET /api/guide/cards"]
+    page["Page /guide"] --> index["GET /api/guide/index"]
+    page --> cards["GET /api/guide/cards"]
     index --> batch["One D1 batch: head, window rows, identity"]
     batch --> rows["published_epg_show (pinned run, carry-over)"]
     batch --> claims["film, film_redirect and identity claims"]
     index --> channels["epg_channel and categories"]
     cards --> facts["Card facts of up to 24 Films by film.id"]
+    cards --> epoch["Epoch: one statement"]
 ```
 
 ## «Особо жду» (Accepted, not implemented; [ADR 0285](../adr/0285-anticipated-films-are-a-separate-owner-preference.md))

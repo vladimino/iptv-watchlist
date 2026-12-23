@@ -714,6 +714,9 @@ writeAtomic('dist/server/index.js',[
  fs.readFileSync('src/admin/letterboxd-archive.js','utf8'),
  scoped('src/epg-channel-d1.js','EpgChannelD1'),
  scoped('src/domain/epg-channel-admin.js','EpgChannelAdmin'),
+ scopedImports('src/guide-route.js','GuideRoute','const {readGuideEpoch,readGuideWindow}=AvailabilityReader;\n'+
+  'const {guideFilmCards}=PersonPageRoute;\n'+
+  'const {readSnapshot}=EpgChannelD1;'),
  fs.readFileSync('src/admin/channels.js','utf8'),
  scoped('src/domain/limbo-inventory.js','LimboInventory'),
  fs.readFileSync('src/admin/limbo.js','utf8'),
