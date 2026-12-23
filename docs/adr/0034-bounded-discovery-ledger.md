@@ -7,7 +7,7 @@
 **Related work:** [AIR-211](https://trello.com/c/UHYcomzg) ([evidence](../evidence/epg-memory-pressure-2026-10-27.md)), [AIR-199](https://trello.com/c/GCfptxao), [AIR-212](https://trello.com/c/c1NQNHRa) ([ADR 0030](0030-discovery-queued-at-publication.md)), implementation [AIR-220](https://trello.com/c/uPvMc5ww), rehearsal [AIR-221](https://trello.com/c/9ZiVygrd), rollout [AIR-222](https://trello.com/c/9Y4G9DG6)  
 **Supersedes:** None. Refines [ADR 0007](0007-persistent-discovery-evidence.md) (persistent observations) without removing any of its guarantees.  
 **Superseded by:** [ADR 0156](0156-retire-discovery-ledger-mode.md) in part (the production mode switch and flag-based rollback R1). The archive protocol of this record stays  
-**Amendment Proposed (AIR-1057), not accepted:** [the current-manifest pointer moves to D1](#amendment-proposed-air-1057-the-current-manifest-pointer-moves-to-d1); awaiting the Product Owner's decision
+**Amended (AIR-1057), Accepted 2026-12-23:** [the current-manifest pointer moves to D1](#amendment-accepted-air-1057-the-current-manifest-pointer-moves-to-d1)
 
 ## Context
 
@@ -262,9 +262,9 @@ The size budget for the active ledger (10–15 MB was the working hypothesis) is
 - [AIR-222](https://trello.com/c/9Y4G9DG6): owner-approved production split and rollout.
 - AIR-74: class A/B mapping of the archive prefix and the snapshot fence key.
 
-## Amendment (Proposed, AIR-1057): the current-manifest pointer moves to D1
+## Amendment (Accepted, AIR-1057): the current-manifest pointer moves to D1
 
-**Status:** Proposed, awaiting the Product Owner's decision. It changes nothing until Accepted. **Card:** [AIR-1057](https://trello.com/c/TThdTDQ7). **Design:** [Discovery archive head](../reference/data/discovery-archive-head.md).
+**Status:** Accepted 2026-12-23 by the Product Owner; the selected option is this amendment including point 6. **Approval source:** https://github.com/vladimino/iptv-watchlist/pull/2088#issuecomment-8011960239. **Card:** [AIR-1057](https://trello.com/c/TThdTDQ7). **Design:** [Discovery archive head](../reference/data/discovery-archive-head.md).
 
 **Problem.** Section 2 makes the R2 object `epg/discovery-archive/v1/current.json` the only mutable archive object, changed by etag compare-and-swap. The writer's lease and publication fences are reads before that put, so they are not atomic with it, and a mutable control object in R2 is outside the D1 authority of the Discovery domain ([ADR 0237](0237-d1-native-target-architecture.md)).
 
@@ -275,8 +275,8 @@ The size budget for the active ledger (10–15 MB was the working hypothesis) is
 3. Retention does not change: no TTL and no deletion by the Worker.
 4. `current.json` is replaced by a tombstone, a manifest id that does not exist, so that code without the D1 head fails closed. **It is never deleted:** an absent pointer would let old code start a new chain.
 5. Returning the authority to R2 is a separate owner-approved operation that restores the pointer from the D1 head before any code rollback.
+6. After the cutover an R2 snapshot export detects an archive change by the D1 head revision: it replaces `current.json` as the archive fence key of section 4.
 
 **Until the cutover** section 2 applies unchanged: `current.json` is the pointer. The boundary, the re-entry and reconciliation rules, rule D and the reader rule (a reader follows the manifest its active ledger names, never the pointer) do not change.
 
 **Not authorized by this amendment:** a migration apply, the head-aware code's activation, the cutover or any production write. Each keeps its own gate.
-
