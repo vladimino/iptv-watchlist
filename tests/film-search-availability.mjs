@@ -46,7 +46,7 @@ async function drain(input,extra,on=env){
 // ---- 1. Dormant: the served search is unchanged ---------------------------------------------------------------------------------------
 {
  const worker=fs.readFileSync('src/worker.js','utf8');
- assert.deepEqual(worker.match(/filmSearchResponse\([^\n]*?entries\(\)\)\)/g),['filmSearchResponse(env,Object.fromEntries(url.searchParams.entries()))'],'the route passes no dependency, so no capability');
+ assert.ok(worker.includes('FilmSearchReader.filmSearchResponse(env,Object.fromEntries(url.searchParams.entries()),{started:filmSearchStartedIds});'),'the route passes no availability dependency, so no capability');
  assert.ok(!fs.readFileSync('src/film-search-reader.js','utf8').includes('availability-reader.js'),'the search reader imports nothing of the availability domain: only an injection connects them');
  assert.deepEqual([Search.FILM_SEARCH_SORTS.availability,Search.FILM_SEARCH_FILTERS.available,Search.FILM_SEARCH_FILTERS.soon],['unavailable','unavailable',undefined]);
  const served=input=>Search.filmSearchResponse(env,input,{displayTitles:titles,now:()=>clock});
