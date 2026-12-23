@@ -133,7 +133,7 @@ export const historyStatement=(filmId,entry,recordedAt)=>[HISTORY_SQL,[filmId,en
 // AIR-915 / ADR 0246 G5: live writers no longer bump the legacy generation. The statement remains only for an explicit `compatBump:true` opt-in (tests of the retired path). G3 cutover packages still carry their one-time flip bump.
 const COMPAT_BUMP_SQL="UPDATE ratings_domain_authority SET generation=generation+1 WHERE id=1 AND mode='d1' AND cutover='open'";
 
-function batch({stage,marker,state,kind,filmId,incoming,sourceKey,decision,floorMode,now,guards,compatBump}){
+function batch({stage,marker,state,kind,filmId,incoming,sourceKey,decision,floorMode,now,guards,compatBump,companions}){
  const at=now();
  const statements=[guardStatement({stage,marker,state,kind,filmId,floorMode}),...documentGuardsCondition(guards),...guards];
  const value=columnValue(kind,incoming.value);
@@ -147,6 +147,8 @@ function batch({stage,marker,state,kind,filmId,incoming,sourceKey,decision,floor
  if(decision.floorWrite)statements.push(['INSERT INTO personal_floor (film_id,kind,value,observed_at,source,source_ref,source_key,observation_id,updated_at) VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT(film_id,kind) DO UPDATE SET value=excluded.value,observed_at=excluded.observed_at,source=excluded.source,source_ref=excluded.source_ref,source_key=excluded.source_key,observation_id=excluded.observation_id,updated_at=excluded.updated_at',
   [filmId,kind,value,incoming.observedAt,incoming.source,incoming.sourceRef??null,sourceKey,incoming.observationId,at]]);
  if(compatBump)statements.push([COMPAT_BUMP_SQL,[]]);
+ // ADR 0285 decision 4: effects a caller owns (not assertions; the guard list is not reused) ride in the same batch as the fact, only when the fact row itself changes.
+ if(decision.factChanged)statements.push(...companions);
  return statements;
 }
 
@@ -155,7 +157,7 @@ function batch({stage,marker,state,kind,filmId,incoming,sourceKey,decision,floor
 // retry may re-decide the fact against a moved row or floor, but a marker that has moved to another generation is a new
 // authority admission the caller never made, so it refuses (`marker_generation_moved`) instead of silently re-admitting the
 // write at the new generation; row/floor contention within the pinned generation retries as before. A batch whose answer was lost is re-read: when the decision is then "the same observation is already effective", the write landed and the result is a replay.
-async function apply(env,{filmId,kind,observation,sourceKey,stage='A',now=nowIso,guards,compatBump=false,attempts=WRITE_ATTEMPTS},floorMode){
+async function apply(env,{filmId,kind,observation,sourceKey,stage='A',now=nowIso,guards,compatBump=false,attempts=WRITE_ATTEMPTS,companions=[]},floorMode){
  checkFilm(filmId);checkSourceKey(sourceKey);checkObservation(kind,observation);
  const db=handle(env);
  const extra=extraGuards(guards);
@@ -172,7 +174,7 @@ async function apply(env,{filmId,kind,observation,sourceKey,stage='A',now=nowIso
    return {outcome:decision.outcome,written:false,...(replay?{replay:true}:{}),rev:state.fact?Number(state.fact.rev):null};
   }
   try{
-   await run(db,batch({stage,marker,state,kind,filmId,incoming:observation,sourceKey,decision,floorMode,now,guards:extra,compatBump}));
+   await run(db,batch({stage,marker,state,kind,filmId,incoming:observation,sourceKey,decision,floorMode,now,guards:extra,compatBump,companions}));
   }catch(error){
    const text=message(error);
    if(FOREIGN_KEY.test(text))throw refuse('film_unknown',filmId,error);

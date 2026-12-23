@@ -225,6 +225,8 @@ The check reads no Discovery catalog, programme publication or pin, and no Lette
 - `unchanged`: the value already was the current effective value, and nothing was written.
 - `older`: a concurrent, later observation is current.
 
+A `watched: true` mark also removes the Film's [«Особо жду» subscription](anticipated.md#manual-watched-mark).
+
 A write that keeps losing compare-and-swap answers `409` with the facts error code. The route is behind the Worker's owner-only Access application, is not an MCP tool and is not called by any Scheduled Task.
 
 ## Film document status and the retired per-TMDB route
