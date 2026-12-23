@@ -319,9 +319,15 @@ export function personQueueCounts(records) {
   return queueCounts(records, PERSON_QUEUES);
 }
 
+// A query of punctuation only folds to nothing: it names no record, so it is never read as "no query".
+export function queryHasText(query) {
+  return fold(query) !== '';
+}
+
 // ADR 0273: one batch of a live keyset. The queue predicate and, with a query, the same text match as the search, in the ORDER of the records (the stored key), with no snapshot cursor of its own.
 function matches(records, queue, query, kind, allowed) {
   if (!Array.isArray(records) || !allowed.has(queue)) return [];
+  if (query !== null && query !== undefined && !queryHasText(query)) return [];
   const normalized = fold(query);
   const tokens = normalized ? normalized.split(' ') : [];
   const rows = records.filter(record => record && typeof record === 'object' && queueMatch(record, queue) && (!tokens.length || matchRank(record, kind, normalized, tokens) !== null));

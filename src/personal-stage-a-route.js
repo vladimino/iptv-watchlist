@@ -59,7 +59,7 @@ export async function archiveTarget(env,links){
  return held.length?{state:'conflict'}:{...owner,links:{tmdb:links.tmdb}};
 }
 
-export async function writeObservations(env,{factKey,links,observations,floors,extra,identity=null,lidOnly=false,attach=null,rewrite=false,archive=false}={}){
+export async function writeObservations(env,{factKey,links,observations,floors,extra,identity=null,lidOnly=false,attach=null,rewrite=false,archive=false,companions=null}={}){
  const marker=await stageAMarker(env);
  if(marker.authority==='legacy')return {handled:false};
  if(marker.authority!=='d1')throw refuse('stage_a_unavailable');
@@ -88,7 +88,7 @@ export async function writeObservations(env,{factKey,links,observations,floors,e
  }
  const outcomes=[];
  for(const item of personal){
-  const written=await writeObservation(env,{filmId,kind:item.fact,observation:item.observation,sourceKey,guards});
+  const written=await writeObservation(env,{filmId,kind:item.fact,observation:item.observation,sourceKey,guards,companions:companions?companions(item.fact,filmId):[]});
   outcomes.push({fact:item.fact,outcome:written.outcome,observationId:item.observation.observationId});
  }
  // An archive import does not publish a legacy scan floor into the open stage. Scan producers call this without `archive` and keep their floor write.

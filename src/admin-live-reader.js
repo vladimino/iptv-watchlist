@@ -503,7 +503,9 @@ export async function readAdminLivePersonQueue(env,{queue,population='programme'
  await filmStill(env,gate);
  await personStill(held);
  const next=judged.more||items.length>limit?items[Math.min(items.length,limit)-1]?.id??null:rest.length>batch.length?batch[batch.length-1]:null;
- return {runId,readAt,total:holders?holders.length:null,examined:batch.length,items:items.slice(0,limit),next,unavailable:judged.unavailable};
+ // A page cut at the limit counts the People up to its cursor only: the next page examines the rest.
+ const examined=judged.more||items.length>limit?batch.indexOf(next)+1:batch.length;
+ return {runId,readAt,total:holders?holders.length:null,examined,items:items.slice(0,limit),next,unavailable:judged.unavailable};
 }
 
 // What the live `localization-conflict` queue holds that today's does not, over the programme: the numbers the owner decides on before S2. Read-only. -> {films, people}, each {today, live, added, addedOnlyByHeld}
