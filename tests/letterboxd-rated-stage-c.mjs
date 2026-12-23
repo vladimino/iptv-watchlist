@@ -15,7 +15,8 @@ const root = fs.mkdtempSync(path.join(process.env.TMPDIR || os.tmpdir(), 'iptv-r
 process.on('exit', () => {try {fs.rmSync(root, {recursive: true, force: true});} catch {}});
 const sqlite = (file, text) => {const r = sqliteSync(['-bail', file], {input: 'PRAGMA foreign_keys=ON;\n' + text, encoding: 'utf8', maxBuffer: 1 << 26}); if (r.status !== 0) throw new Error(r.stderr);};
 const rows = (file, text) => {const r = sqliteSync(['-json', '-bail', file], {input: 'PRAGMA foreign_keys=ON;\n' + text + ';', encoding: 'utf8'}); if (r.status !== 0) throw new Error(r.stderr); const o = r.stdout.trim(); return o ? JSON.parse(o) : [];};
-const files = fs.readdirSync('migrations').filter(name => /^\d{4}_.*\.sql$/.test(name)).sort();
+// The chain before 0093, so each world chooses whether the Stage C fields exist (the carrier is the byte source of 0093).
+const files = fs.readdirSync('migrations').filter(name => /^\d{4}_.*\.sql$/.test(name) && name < '0093').sort();
 const template = path.join(root, 'template.sqlite');
 sqlite(template, files.map(name => fs.readFileSync('migrations/' + name, 'utf8')).join('\n'));
 sqlite(template,"UPDATE owner_review_authority SET mode='d1',generation=1 WHERE id=1");

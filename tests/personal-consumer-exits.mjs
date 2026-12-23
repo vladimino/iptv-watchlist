@@ -329,7 +329,7 @@ const arch=(value,at,ref='sha-x')=>archivePreviewObservation({factKey:KEY,fact:'
  const bundle=fs.readFileSync(workerBundle().index,'utf8');
  for(const name of ['capturePreview','previewOutcomes','combinedFenceStatements','personal_facts_revision'])
   assert.ok(bundle.includes(name),'the bundle contains '+name);
- assert.deepEqual(migrationFiles().filter(name=>/personal/i.test(name)),['0073_personal_facts_g1_candidate.sql','0089_personal_sync_run_working.sql','0090_personal_import_chunk_candidates.sql'],'the Personal schema is the numbered G1 file plus the Stage C carriers 0089 and 0090');
+ assert.deepEqual(migrationFiles().filter(name=>/personal/i.test(name)),['0073_personal_facts_g1_candidate.sql','0089_personal_sync_run_working.sql','0090_personal_import_chunk_candidates.sql','0093_personal_stage_c_fields.sql'],'the Personal schema is the numbered G1 file plus the Stage C carriers 0089, 0090 and 0093');
  assert.equal(migrationHead(),Number(ACTIVE.at(-1).slice(0,4)),'the migration head is the active chain only');
 }
 
