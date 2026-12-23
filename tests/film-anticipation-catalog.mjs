@@ -103,7 +103,7 @@ const w=world();
 // reads only, and the predicate is served by the existing viewing index
 {
  assert.ok(w.statements.every(text=>/^\s*(SELECT|WITH|EXPLAIN)/i.test(text)));
- const plan=sql(w.file,'EXPLAIN QUERY PLAN '+ACTIVE_ANTICIPATION_SQL+';');
+ const plan=(await w.env.DB.prepare('EXPLAIN QUERY PLAN '+ACTIVE_ANTICIPATION_SQL).bind().all()).results;
  assert.match(JSON.stringify(plan),/personal_viewing_film_date/);
 }
 console.log('film-anticipation-catalog: ok');
