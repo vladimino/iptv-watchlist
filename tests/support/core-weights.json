@@ -228,6 +228,8 @@
  "migration-0092-person-search-index.mjs": 8,
  "d1-migration-window-v92.mjs": 22,
  "migration-0093-personal-stage-c-fields.mjs": 8,
+ "d1-migration-window-v93.mjs": 22,
+ "migration-0094-monitor-control-state.mjs": 8,
  "prediction-shadow-ack-candidate.mjs": 7,
  "event-authority.mjs": 7,
  "events-history-command-deadline.mjs": 2,
