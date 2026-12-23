@@ -12,6 +12,7 @@ import * as Members from '../src/canonical-person-store.js';
 import * as Membership from '../src/canonical-person-membership.js';
 import * as PStore from '../src/person-enrichment-store.js';
 import * as Lane from '../src/person-enrichment-lane.js';
+import {priorityWork} from '../src/person-enrichment-priority.js';
 import {readPersonForEnrichment} from '../src/canonical-person-reader.js';
 import * as UpstreamCooldown from '../src/upstream-cooldown.js';
 
@@ -292,7 +293,7 @@ const states=file=>rows(file,"SELECT part,source,status,reason FROM person_enric
  {const stored=JSON.parse(rows(w.file,"SELECT * FROM catalog_enrichment_tick ORDER BY started_at DESC LIMIT 1")[0].counts_json);assert.ok(stored.personAiTokens>=1,'the tick diagnostics carry the measured AI tokens');assert.ok(stored.personTotal>=1&&stored.personBacklog>=0&&stored.personRetries>=1,'and the coverage, backlog and retries of the Person state');}
 }
 
-// P1.3: cohorts and fairness in the real drain with Film work. A history Person credited on a Watchlist Film is promoted to the live class at pick time (never by a stored label); a re-armed Person becomes `new`; a Person unit failure
+// P1.3: cohorts and fairness in the real drain with Film work. A history Person credited on a Watchlist Film is selected from the Film's credits (ADR 0287, never by a stored label); a re-armed Person becomes `new`; a Person unit failure
 // does not end the run or stop the Film work.
 {
  const w=await world();
@@ -309,9 +310,11 @@ const states=file=>rows(file,"SELECT part,source,status,reason FROM person_enric
   sqlite(w.file,`INSERT INTO projection_run (projection,lease_id,lease_until,started_at) VALUES ('catalog_enrichment','${lease}','2099-01-01T00:00:00.000Z','${T}') ON CONFLICT(projection) DO UPDATE SET lease_id='${lease}',lease_until='2099-01-01T00:00:00.000Z';`);
   await Lane.consumeSignals(w.env,{scope:await Lane.scopeOn(w.env),generation:gen,leaseId:lease,now:T,canStart:()=>true});
   const picks=await Lane.peekDue(w.env,{now:T,skip:new Set()});
-  assert.equal(picks.live?.personId,'person:tmdb_actor/80','the credited history Person is promoted to the live class');
-  assert.equal(picks.background?.personId,PID,'the rest of history keeps the background class');
-  assert.equal(rows(w.file,"SELECT cohort FROM person_enrichment_state WHERE person_id='person:tmdb_actor/80' AND part='name' LIMIT 1")[0].cohort,'history','the promotion is derived at pick time, not stored');
+  const selected=await priorityWork(w.env,{now:T,skip:new Set(),key:Lane.unitKey,consume:async()=>0});
+  assert.equal(selected.queue[0]?.personId,'person:tmdb_actor/80','the credited history Person is selected from the Film credits');
+  assert.equal(picks.live,null,'peekDue no longer promotes by backlog position');
+  assert.ok(picks.background,'history keeps the background class');
+  assert.equal(rows(w.file,"SELECT cohort FROM person_enrichment_state WHERE person_id='person:tmdb_actor/80' AND part='name' LIMIT 1")[0].cohort,'history','the priority is derived at pick time, not stored');
   sqlite(w.file,"DELETE FROM projection_run WHERE projection='catalog_enrichment'"); // the test's own lease is released before the drain takes its own
  }
  // the drain: Films and both Persons all finish; a failing Person provider (HTTP 500 for one Person) leaves the Film work and the other Person untouched
