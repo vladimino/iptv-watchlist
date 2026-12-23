@@ -3380,6 +3380,7 @@ function initCatalogSearch(){
  const root=$('#catalog-search'),scopes=document.querySelector('.search-scopes');
  if(!root)return;
  catalogSearch=CatalogSearch.create({
+  panel:document.querySelector('[data-catalog-filters]'),filterSummary:document.querySelector('[data-catalog-filter-summary]'),
   root,searchInput:$('#search'),container:document.querySelector('.workspace'),hideInCatalog:scopes?[scopes]:[],
   fetch:(url,options)=>fetch(url,options),href:()=>window.location.href,replace:url=>window.history.replaceState(window.history.state,'',url),
   getQuery:()=>state.query,
