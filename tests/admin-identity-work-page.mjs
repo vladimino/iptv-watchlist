@@ -1,5 +1,5 @@
 // The unified identity queue on its own page /admin/identity (read-only): static boundary, the pure view (escaping, wording, no Film link without proof,
-// coverage labelled as an estimate) and the controller over a DOM stand-in (first page, show more under the pin, stale keeps rows,
+// coverage labelled as an estimate) and the controller over a DOM stand-in (first page, show more by cursor, stale keeps rows,
 // error, reset). Real browser checks at 1280 and 390 px are a written report in the PR, not a test.
 import fs from 'node:fs';
 import vm from 'node:vm';
@@ -118,12 +118,10 @@ const row = extra => ({key: 'lbc:' + SHA + ':Aa1', type: 'letterboxd_rated_candi
   const reply = (status, body) => async url => {seen.push(String(url)); return {ok: status < 400, status, json: async () => body};};
   const body = {pin: 'P1', snapshot: {}, rows: [{key: 'a'}], nextCursor: 'n1', coverage: {film: {state: 'partial'}}};
   const first = await api.loadIdentityWork({type: '', disposition: '', include: false, q: ''}, null, {fetch: reply(200, body), pin: 'ignored'});
-  assert.deepEqual([first.mode, first.pin, first.rows.length, first.nextCursor], ['ready', 'P1', 1, 'n1']);
+  assert.deepEqual([first.mode, first.pin, first.rows.length, first.nextCursor], ['ready', undefined, 1, 'n1']);
   assert.doesNotMatch(seen[0], /pin=/, 'the first page carries no pin');
   const more = await api.loadIdentityWork({type: '', disposition: '', include: false, q: ''}, 'n1', {fetch: reply(200, body), pin: 'P1'});
-  assert.match(seen[1], /cursor=n1/); assert.match(seen[1], /pin=P1/); assert.equal(more.mode, 'ready');
-  assert.equal((await api.loadIdentityWork({}, 'n1', {fetch: reply(200, {...body, pin: 'P2'}), pin: 'P1'})).mode, 'stale', 'a different pin is a stale read');
-  assert.deepEqual({...(await api.loadIdentityWork({}, 'n1', {fetch: reply(409, {error: 'stale_pin'}), pin: 'P1'}))}, {mode: 'stale', error: 'stale_pin'});
+  assert.match(seen[1], /cursor=n1/); assert.doesNotMatch(seen[1], /pin=/, 'no list pin (ADR 0273 S7)'); assert.equal(more.mode, 'ready');
   assert.equal((await api.loadIdentityWork({}, 'n1', {fetch: reply(400, {error: 'stale_cursor'}), pin: 'P1'})).error, 'stale_cursor');
   assert.deepEqual({...(await api.loadIdentityWork({}, null, {fetch: reply(503, {error: 'storage_unavailable'})}))}, {mode: 'error', error: 'storage_unavailable'});
   assert.equal((await api.loadIdentityWork({}, null, {fetch: async () => {throw new TypeError('x');}})).error, 'network');
@@ -155,7 +153,7 @@ const ok = (rows, next, pin = 'P1') => ({status: 200, body: {pin, snapshot: {}, 
   assert.equal(view.nodes['iw-more'].hidden, false); assert.match(view.nodes['iw-results'].innerHTML, /data-iw-key="lbc:/);
   assert.match(view.nodes['iw-verdict'].textContent, /Показано записей: 1\. Есть следующая страница/);
   view.nodes['iw-more'].listeners.click(); await view.settle();
-  assert.match(view.calls[1], /cursor=n1/); assert.match(view.calls[1], /pin=P1/);
+  assert.match(view.calls[1], /cursor=n1/); assert.doesNotMatch(view.calls[1], /pin=/);
   assert.equal((view.nodes['iw-results'].innerHTML.match(/data-iw-key=/g) || []).length, 2); assert.equal(view.nodes['iw-more'].hidden, true);
 }
 // The archive evidence coverage across appended pages of one query (ADR 0234). Rows are appended, coverage is the page just loaded, so what an earlier page
@@ -220,7 +218,7 @@ const ok = (rows, next, pin = 'P1') => ({status: 200, body: {pin, snapshot: {}, 
     assert.doesNotMatch(coverageOf(view), /Раньше в этом списке|Evidence прочитан/);
   }
   {
-    const view = await runController([evPage([row()], 'n1', degradedEv(3)), {status: 409, body: {error: 'stale_pin'}}, evPage([row()], null, cleanEv)]);
+    const view = await runController([evPage([row()], 'n1', degradedEv(3)), {status: 400, body: {error: 'stale_cursor'}}, evPage([row()], null, cleanEv)]);
     await more(view);
     assert.equal(view.live.mode, 'stale');
     view.nodes['iw-reload'].listeners.click(); await view.settle();
@@ -228,7 +226,7 @@ const ok = (rows, next, pin = 'P1') => ({status: 200, body: {pin, snapshot: {}, 
   }
 }
 {
-  const view = await runController([ok([row()], 'n1'), {status: 409, body: {error: 'stale_pin'}}, ok([row()], null, 'P2')]);
+  const view = await runController([ok([row()], 'n1'), {status: 400, body: {error: 'stale_cursor'}}, ok([row()], null, 'P2')]);
   view.nodes['iw-more'].listeners.click(); await view.settle();
   assert.equal(view.live.mode, 'stale'); assert.equal(view.nodes['iw-stale'].hidden, false);
   assert.match(view.nodes['iw-results'].innerHTML, /data-iw-key=/, 'rows stay, flagged by the banner');
@@ -247,7 +245,7 @@ const ok = (rows, next, pin = 'P1') => ({status: 200, body: {pin, snapshot: {}, 
   assert.equal(view.nodes['iw-more'].hidden, true, 'no paging after a failed first page');
   assert.equal(view.nodes['iw-empty'].hidden, true, 'a failed read is not an empty list');
   assert.match(view.nodes['iw-verdict'].textContent, /Очередь не прочитана/);
-  assert.equal(view.live.next, null); assert.equal(view.live.pin, null);
+  assert.equal(view.live.next, null);
   view.nodes['iw-retry'].listeners.click(); await view.settle();
   assert.doesNotMatch(view.calls[2], /cursor=|pin=/, 'the retry starts from the first page');
   assert.match(view.calls[2], /type=film/); assert.equal(view.live.mode, 'ready');
@@ -257,7 +255,7 @@ const ok = (rows, next, pin = 'P1') => ({status: 200, body: {pin, snapshot: {}, 
   const view = await runController([ok([row()], 'n1'), {status: 503, body: {error: 'network'}}]);
   view.nodes['iw-more'].listeners.click(); await view.settle();
   assert.equal(view.live.mode, 'error'); assert.equal(view.nodes['iw-more'].hidden, true);
-  const stale = await runController([ok([row()], 'n1'), {status: 409, body: {error: 'stale_pin'}}]);
+  const stale = await runController([ok([row()], 'n1'), {status: 400, body: {error: 'stale_cursor'}}]);
   stale.nodes['iw-more'].listeners.click(); await stale.settle();
   assert.equal(stale.live.mode, 'stale'); assert.equal(stale.nodes['iw-more'].hidden, true);
 }

@@ -15,6 +15,7 @@ const CLASSES = {
   'synthetic offline measurement (AIR-1024; builds a disposable local D1, no production operation)': ['scripts/air-1024-admin-live-routes-workerd.mjs'],
   'synthetic offline measurement (AIR-1027; builds a disposable local D1, no production operation)': ['scripts/air-1027-review-workerd.mjs'],
   'synthetic offline measurement (AIR-1028; builds a disposable local D1, no production operation)': ['scripts/air-1028-health-workerd.mjs'],
+  'synthetic offline measurement (AIR-1030; builds a disposable local D1, no production operation)': ['scripts/air-1030-limbo-workerd.mjs'],
   'O5 dictionary demotion (AIR-767; dormant GO-gated; retains person_alias provenance, does not mint identity; Worker does not import it)': ['src/person-dictionary-demotion.js'],
 };
 const known = new Map(Object.entries(CLASSES).flatMap(([name, files]) => files.map(file => [file, name])));

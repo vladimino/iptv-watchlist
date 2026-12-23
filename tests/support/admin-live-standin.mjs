@@ -26,7 +26,7 @@ export function standinProgramme(world) {
     ...(item.metadataAt ? {stored: {peopleVersion: item.peopleVersion ?? null, synopsisPresent: !!item.synopsis, creditsPresent: item.peopleVersion === 1, genres: item.genres}} : {})});
   return {
     async readAdminLiveProgramme() {
-      const current = world();
+      const current = await world();
       if (!current) throw Object.assign(new Error('programme_unavailable'), {code: 'programme_unavailable'});
       return {kind: 'film', runId: current.runId, readAt: new Date().toISOString(), publishedAt: current.publishedAt ?? null, unavailable: {}, items: current.films.map(liveFilm)};
     },

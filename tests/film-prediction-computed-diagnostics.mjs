@@ -284,9 +284,10 @@ function world(routeMode='film_id',contextValue=CONTEXT){
  const bucket={get:async key=>{gets.push(key);return {text:async()=>'x'.repeat(1_000_000)};}};
  const context=vm.createContext({
   canonicalFilmId:id=>typeof id==='string'&&id.startsWith('film:')?id:null,
-  adminSameTuple:()=>false,
   ENRICHMENT_KEY:'enrichment/',
-  adminLoadSnapshot:async()=>({error:null,tuple:{programmeRunId:'run-1'},records:{films:[{id:'rec-hot',storedId:'stored-hot'}]},info:{}}),
+  AdminLiveReader:{readAdminLiveProgramme:async()=>({kind:'film',runId:'run-1',readAt:'x',publishedAt:null,unavailable:{},items:[{id:'rec-hot',storedId:'stored-hot'}]})},
+  adminLiveDistinct:items=>items,
+  adminHealthRecord:record=>({id:record.id,storedId:record.storedId}),
   adminReadObject:async(_bucket,key)=>{gets.push('read:'+key);return {present:true,body:{huge:'x'.repeat(1_000_000)},version:'etag',uploaded:null};},
   derivedViewIndex:async()=>{gets.push('index');return {};},
   viewIndexD1Version:async()=>'token',
@@ -294,33 +295,30 @@ function world(routeMode='film_id',contextValue=CONTEXT){
   PredictionComputedDiagnostics:{readerFor:()=>reader},
  });
  vm.runInContext(fs.readFileSync('src/admin/limbo.js','utf8'),context,{filename:'src/admin/limbo.js'});
- const snapshot=await context.adminLimboLoad({BUCKET:bucket},false);
+ const snapshot=await context.adminLimboLoad({BUCKET:bucket},NOW);
  assert.equal(gets.length,0,'film_id limbo does not GET the queue object or the view index');
  assert.equal(texts.some(text=>/prediction-queue/.test(text)),false);
  assert.equal(snapshot.films.find(film=>film.id==='rec-hot').prediction.status,'missing');
  assert.ok(snapshot.films.some(film=>film.id==='film:cold'&&film.inProgramme===false));
  assert.equal(snapshot.queueBody.computed,true);
  context.PredictionComputedDiagnostics={readerFor:()=>null};
- await assert.rejects(()=>context.adminLimboLoad({BUCKET:bucket},false),/prediction_computed_diagnostics_unavailable/);
+ await assert.rejects(()=>context.adminLimboLoad({BUCKET:bucket},NOW),/prediction_computed_diagnostics_unavailable/);
  assert.equal(gets.length,0,'a missing reader reads nothing');
  delete context.PredictionComputedDiagnostics;
- const legacy=await context.adminLimboLoad({BUCKET:bucket},false);
+ const legacy=await context.adminLimboLoad({BUCKET:bucket},NOW);
  assert.ok(gets.some(key=>String(key).includes('prediction-queue.json')));
- assert.equal(legacy.queue.present,true);
+ assert.equal(legacy.queuePresent,true);
 }
 
 {
  const base=world();
  const gets=[];
- const tuple={programmeRunId:'run-1',generationEtag:'g',programmeEtag:'p',titlesVersion:'t',peopleVersion:'u',reviewsVersion:'r'};
  const context=vm.createContext({
   canonicalFilmId:id=>typeof id==='string'&&id.startsWith('film:')?id:null,
-  adminSameTuple(left,right){return !!left&&!!right&&left.programmeRunId===right.programmeRunId&&left.generationEtag===right.generationEtag&&left.programmeEtag===right.programmeEtag&&left.titlesVersion===right.titlesVersion&&left.peopleVersion===right.peopleVersion&&left.reviewsVersion===right.reviewsVersion;},
-  adminEncodePin(value){return ['2',value.programmeRunId,value.generationEtag,value.programmeEtag,value.titlesVersion??'',value.peopleVersion??'',value.reviewsVersion??''].map(part=>encodeURIComponent(part)).join('|');},
-  adminDecodePin(raw){if(typeof raw!=='string'||!raw||raw.length>2000)return null;const parts=raw.split('|');if(parts.length!==7||parts[0]!=='2')return null;let decoded;try{decoded=parts.map(part=>decodeURIComponent(part));}catch{return null;}if(!decoded[1]||!decoded[2]||!decoded[3])return null;return {programmeRunId:decoded[1],generationEtag:decoded[2],programmeEtag:decoded[3],titlesVersion:decoded[4]||null,peopleVersion:decoded[5]||null,reviewsVersion:decoded[6]||null};},
-  ADMIN_PIN_MAX:2000,
   ENRICHMENT_KEY:'enrichment/',
-  adminLoadSnapshot:async()=>({error:null,tuple:{...tuple},records:{films:[{id:'rec-hot',storedId:'stored-hot'}]},info:{}}),
+  AdminLiveReader:{readAdminLiveProgramme:async()=>({kind:'film',runId:'run-1',readAt:'x',publishedAt:null,unavailable:{},items:[{id:'rec-hot',storedId:'stored-hot'}]})},
+  adminLiveDistinct:items=>items,
+  adminHealthRecord:record=>({id:record.id,storedId:record.storedId}),
   adminReadObject:async(_bucket,key)=>{gets.push('read:'+key);return {present:true,body:{huge:'x'.repeat(2_000_000)},version:'etag',uploaded:null};},
   derivedViewIndex:async()=>{gets.push('index');return {};},
   viewIndexD1Version:async()=>'token',
@@ -329,20 +327,15 @@ function world(routeMode='film_id',contextValue=CONTEXT){
  });
  vm.runInContext(fs.readFileSync('src/admin/limbo.js','utf8'),context,{filename:'src/admin/limbo.js'});
  const env={BUCKET:{get:async key=>{gets.push(key);return {text:async()=>'x'.repeat(2_000_000)};}}};
- const first=await context.adminLimboLoad(env,false);
- const second=await context.adminLimboLoad(env,false);
+ const first=await context.adminLimboLoad(env,NOW);
+ const second=await context.adminLimboLoad(env,NOW);
  assert.equal(gets.length,0);
- assert.equal(first.films,second.films,'an unchanged projection reuses the cached films');
- assert.equal(first.queueBody,second.queueBody,'an unchanged evaluation reuses the cached queue body');
- assert.equal(first.tuple.queueVersion,second.tuple.queueVersion);
- assert.match(first.tuple.queueVersion,/^c1\.[0-9a-f]{64}$/);
+ assert.deepEqual(first.films,second.films,'unchanged facts give the same films');
  const early=context.limboQueueForHealth(first.queueBody,iso(NOW));
  const later=context.limboQueueForHealth(first.queueBody,iso(NOW+5000));
  assert.equal(Number.isInteger(early.frontier.hot.oldestReadySinceMs),true);
  assert.equal(later.frontier.hot.oldestReadySinceMs,early.frontier.hot.oldestReadySinceMs);
- assert.equal(later.frontier.hot.oldestAgeMs,early.frontier.hot.oldestAgeMs+5000,'age follows the evaluation clock and is not part of the pin');
- const pin=context.limboDecodePin(context.limboEncodePin(first.tuple));
- assert.equal(context.limboSameTuple(pin,second.tuple),true);
+ assert.equal(later.frontier.hot.oldestAgeMs,early.frontier.hot.oldestAgeMs+5000,'age follows the evaluation clock');
  const backoff=first.films.find(film=>film.id==='film:backoff');
  assert.equal(backoff.prediction.attempts,2);
  assert.equal(backoff.prediction.failureReason,'validation_error');
@@ -365,40 +358,30 @@ function world(routeMode='film_id',contextValue=CONTEXT){
  const countsOf=body=>[body.counts.provenEligible,body.counts.eligible,body.counts.unclassified,body.counts.deferred,body.counts.exhausted,body.counts.recoveryWaiting,body.counts.staged].join(',');
  const beforeCounts=countsOf(first.queueBody);
  sql(base.file,`UPDATE fx_admission SET eligible=0 WHERE film_id='film:cold';\n${filmSql('film:swap').join(';\n')}`);
- const swapped=await context.adminLimboLoad(env,false);
+ const swapped=await context.adminLimboLoad(env,NOW);
  assert.equal(countsOf(swapped.queueBody),beforeCounts,'the replacement keeps the aggregate counts');
- assert.notEqual(swapped.tuple.queueVersion,first.tuple.queueVersion);
- assert.notEqual(swapped.films,first.films);
  assert.equal(swapped.films.some(film=>film.id==='film:cold'),false);
  assert.equal(swapped.films.some(film=>film.id==='film:swap'),true);
- assert.equal(context.limboSameTuple(pin,swapped.tuple),false,'the pin minted for the previous identities is stale');
  sql(base.file,`UPDATE film_prediction_retry SET kind='parse_error', attempts=3 WHERE film_id='film:backoff'`);
- const retried=await context.adminLimboLoad(env,false);
+ const retried=await context.adminLimboLoad(env,NOW);
  assert.equal(countsOf(retried.queueBody),beforeCounts);
- assert.notEqual(retried.tuple.queueVersion,swapped.tuple.queueVersion);
  assert.equal(retried.films.find(film=>film.id==='film:backoff').prediction.failureReason,'parse_error');
  assert.equal(retried.films.find(film=>film.id==='film:backoff').prediction.attempts,3);
- assert.equal(context.limboSameTuple(pin,retried.tuple),false);
  const idsOf=snapshot=>snapshot.films.map(film=>film.id).sort().join(',');
- const beforeFrontier=retried.tuple.queueVersion;
  const frontierIds=idsOf(retried);
  sql(base.file,`UPDATE fx_admission SET eligible=0 WHERE film_id='film:frontier'`);
- const frontierGone=await context.adminLimboLoad(env,false);
+ const frontierGone=await context.adminLimboLoad(env,NOW);
  assert.equal(frontierGone.queueBody.counts.unclassified,0);
  assert.equal(idsOf(frontierGone),frontierIds,'the unclassified film was not an extra, so the film list is unchanged');
- assert.notEqual(frontierGone.tuple.queueVersion,beforeFrontier);
- assert.equal(context.limboSameTuple(context.limboDecodePin(context.limboEncodePin(retried.tuple)),frontierGone.tuple),false);
  const sinceBefore=frontierGone.queueBody.frontier.hot.oldestReadySinceMs;
  sql(base.file,`UPDATE fx_admission SET input_available_ms=${NOW-DAY} WHERE film_id='film:hot'`);
- const older=await context.adminLimboLoad(env,false);
+ const older=await context.adminLimboLoad(env,NOW);
  assert.notEqual(older.queueBody.frontier.hot.oldestReadySinceMs,sinceBefore);
  assert.equal(idsOf(older),frontierIds,'a ready-since change does not rewrite the film rows');
- assert.notEqual(older.tuple.queueVersion,frontierGone.tuple.queueVersion);
  sql(base.file,`INSERT INTO prediction_batch_stage (film_id,position,item_digest,held_by_run_id,held_at,body_bytes,item_json) VALUES ('film:current',0,'digest01',NULL,NULL,2,'{}')`);
- const held=await context.adminLimboLoad(env,false);
+ const held=await context.adminLimboLoad(env,NOW);
  assert.equal(held.queueBody.counts.staged,1);
  assert.equal(idsOf(held),frontierIds,'a held count is not a new film row');
- assert.notEqual(held.tuple.queueVersion,older.tuple.queueVersion);
  assert.equal(gets.length,0,'a changed projection still does not GET the queue object');
 }
 
@@ -410,9 +393,10 @@ function world(routeMode='film_id',contextValue=CONTEXT){
  const gets=[];
  const context=vm.createContext({
   canonicalFilmId:id=>typeof id==='string'&&id.startsWith('film:')?id:null,
-  adminSameTuple:()=>false,
   ENRICHMENT_KEY:'enrichment/',
-  adminLoadSnapshot:async()=>({error:null,tuple:{programmeRunId:'run-1'},records:{films:[{id:'rec-hot',storedId:'stored-hot'}]},info:{}}),
+  AdminLiveReader:{readAdminLiveProgramme:async()=>({kind:'film',runId:'run-1',readAt:'x',publishedAt:null,unavailable:{},items:[{id:'rec-hot',storedId:'stored-hot'}]})},
+  adminLiveDistinct:items=>items,
+  adminHealthRecord:record=>({id:record.id,storedId:record.storedId}),
   adminReadObject:async()=>{gets.push('read');return {present:true,body:{huge:'x'.repeat(2_000_000)},version:'etag',uploaded:null};},
   derivedViewIndex:async()=>{gets.push('index');return {};},
   viewIndexD1Version:async()=>'token',
@@ -420,7 +404,7 @@ function world(routeMode='film_id',contextValue=CONTEXT){
   PredictionComputedDiagnostics:{readerFor:()=>bulk.reader},
  });
  vm.runInContext(fs.readFileSync('src/admin/limbo.js','utf8'),context,{filename:'src/admin/limbo.js'});
- const snapshot=await context.adminLimboLoad({BUCKET:{get:async()=>{gets.push('get');return {text:async()=>'x'.repeat(2_000_000)};}}},false);
+ const snapshot=await context.adminLimboLoad({BUCKET:{get:async()=>{gets.push('get');return {text:async()=>'x'.repeat(2_000_000)};}}},NOW);
  assert.equal(gets.length,0);
  assert.deepEqual(snapshot.films.map(film=>film.id).filter(id=>id.startsWith('film:sample-')).sort(),['film:sample-0','film:sample-1']);
 }
@@ -432,9 +416,10 @@ await nonFunctional('film-prediction-computed-diagnostics-heap',async()=>{
  const gets=[];
  const context=vm.createContext({
   canonicalFilmId:id=>typeof id==='string'&&id.startsWith('film:')?id:null,
-  adminSameTuple:()=>false,
   ENRICHMENT_KEY:'enrichment/',
-  adminLoadSnapshot:async()=>({error:null,tuple:{programmeRunId:'run-1'},records:{films:[{id:'rec-hot',storedId:'stored-hot'}]},info:{}}),
+  AdminLiveReader:{readAdminLiveProgramme:async()=>({kind:'film',runId:'run-1',readAt:'x',publishedAt:null,unavailable:{},items:[{id:'rec-hot',storedId:'stored-hot'}]})},
+  adminLiveDistinct:items=>items,
+  adminHealthRecord:record=>({id:record.id,storedId:record.storedId}),
   adminReadObject:async()=>{gets.push('read');return {present:true,body:{huge:'x'.repeat(2_000_000)},version:'etag',uploaded:null};},
   derivedViewIndex:async()=>{gets.push('index');return {};},
   viewIndexD1Version:async()=>'token',
@@ -443,7 +428,7 @@ await nonFunctional('film-prediction-computed-diagnostics-heap',async()=>{
  });
  vm.runInContext(fs.readFileSync('src/admin/limbo.js','utf8'),context,{filename:'src/admin/limbo.js'});
  const before=process.memoryUsage().heapUsed;
- const snapshot=await context.adminLimboLoad({BUCKET:{get:async()=>{gets.push('get');return {text:async()=>'x'.repeat(2_000_000)};}}},false);
+ const snapshot=await context.adminLimboLoad({BUCKET:{get:async()=>{gets.push('get');return {text:async()=>'x'.repeat(2_000_000)};}}},NOW);
  const grown=process.memoryUsage().heapUsed-before;
  assert.equal(gets.length,0);
  assert.ok(snapshot.films.length>400,String(snapshot.films.length));

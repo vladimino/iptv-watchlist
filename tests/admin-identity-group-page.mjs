@@ -382,9 +382,9 @@ assert.match(html, /<a class="admin-more" href="\/admin\/identity" id="group-bac
   assert.equal(first.el('group-queue-more').hidden, false, 'a longer queue offers more, never claims to be complete');
   assert.equal(first.el('group-step2').hidden, true, 'step 2 appears only after a movie is chosen');
   assert.equal(first.el('group-confirm-form').hidden, true);
-  // More: the cursor travels with the pin; a different pin is a stale read and is said so.
+  // More: only the cursor travels; no list pin (ADR 0273 S7).
   first.el('group-queue-more').fire('click'); await first.settle();
-  assert.match(first.seen[first.seen.length - 1], /cursor=c2&pin=p1$/);
+  assert.match(first.seen[first.seen.length - 1], /cursor=c2$/);
   // Queue row -> search by its title -> pick a Film with a trusted id -> read-only preview.
   const journey = await make({
     'identity-work': ok({pin: 'p1', rows: [epgRow('Тихий берег')], nextCursor: null}),
@@ -461,7 +461,7 @@ assert.match(html, /<a class="admin-more" href="\/admin\/identity" id="group-bac
   staleLoad.el('group-queue-more').fire('click');
   await staleLoad.settle();
   assert.ok(staleLoad.seen.length >= 2);
-  const stale = await make({'identity-work': (() => { let n = 0; return () => (n++ ? {ok: false, status: 409, json: async () => ({error: 'stale_pin'})} : {ok: true, status: 200, json: async () => ({pin: 'p', rows: [epgRow('A')], nextCursor: 'c'})}); })()});
+  const stale = await make({'identity-work': (() => { let n = 0; return () => (n++ ? {ok: false, status: 400, json: async () => ({error: 'stale_cursor'})} : {ok: true, status: 200, json: async () => ({pin: 'p', rows: [epgRow('A')], nextCursor: 'c'})}); })()});
   stale.el('group-queue-more').fire('click'); await stale.settle();
   assert.match(stale.el('group-queue-error-text').textContent, /Очередь изменилась после первой страницы/);
   // Russian inline validation: the title search and the optional id. Nothing is requested for an invalid input.
