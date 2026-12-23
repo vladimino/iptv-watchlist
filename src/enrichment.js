@@ -2894,7 +2894,8 @@ async function footerViewIndex(env,docs){
  // failed and programme/watchlist are absent. A world without viewItems keeps derivedViewIndex.
  let derived;
  if(docs&&typeof overlayFindsRatings==='function'&&typeof findsRatingsOverlayReady==='function'&&findsRatingsOverlayReady()){
-  derived=await overlayFindsRatings(env,{catalog:docs.catalog,programme:docs.report,watchlist:docs.watchlist,metadata:docs.metadata});
+  // The footer keeps only FOOTER_INDEX_FIELDS, so no mood facet is derived for it.
+  derived=await overlayFindsRatings(env,{catalog:docs.catalog,programme:docs.report,watchlist:docs.watchlist,metadata:docs.metadata},{moodFacet:null});
   if(typeof RatingsD1!=='undefined'&&typeof RatingsD1.overlayFactView==='function')derived=await RatingsD1.overlayFactView(env,derived);
  }else{
   derived=await derivedViewIndex(env,{moodFacet:null});

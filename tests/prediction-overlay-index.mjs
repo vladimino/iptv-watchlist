@@ -142,4 +142,19 @@ for(const [fingerprints,pointers] of [[0,0],[PREDICTION_OVERLAY_PAGE-1,PREDICTIO
  assert.equal(alone,first,'a call without shared reads the marker itself');
 }
 
+// AIR-993: more ids than one statement takes parameters answer exactly what the small groups answer, from two statements.
+{
+ const {db,env}=await start();
+ fill(db,{fingerprints:150,pointers:130});
+ const ids=Array.from({length:260},(_,n)=>id(n));
+ let parts={};for(let at=0;at<ids.length;at+=80)parts=await projectItems(env,ids.slice(at,at+80),parts,null);
+ const shared={};await projectItems(env,[id(0)],{},null,shared);
+ let prepared=0;
+ const counting={...env,DB:new Proxy(env.DB,{get(target,prop){const value=Reflect.get(target,prop,target);if(prop==='prepare')return sql=>{prepared++;return value.call(target,sql);};return typeof value==='function'?value.bind(target):value;}})};
+ const whole=await projectItems(counting,ids,{},null,shared);
+ assert.equal(prepared,2);
+ assert.deepEqual(whole,parts);
+ assert.ok(whole[id(129)].prediction&&whole[id(149)].fingerprintHash!==undefined);
+}
+
 console.log('prediction overlay index tests passed');
