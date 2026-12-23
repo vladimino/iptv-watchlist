@@ -15,7 +15,7 @@ It is **inert** (ADR 0236 decision 11, step 1):
 - A canonical Person row minted later stores its own id in the legacy `person.role_id` column (which stays `UNIQUE NOT NULL`); the column stops being authority (decision 1). No rebuild of `person` is needed.
 - The Person revision fence is the existing `canonical_revision` (kind `person`) and the receipts are the existing `canonical_write_receipt` (target kind `person`).
 
-The repositories are `src/canonical-person-store.js`. The Worker does not import them and they are not bundled. Since AIR-1013 ([ADR 0276](../adr/0276-same-film-original-name-links-letterboxd-and-tmdb-person.md), Proposed) one writer, `writeRecordEvidence`, lives in `src/canonical-person-evidence-writer.js` (re-exported here), which the Worker bundles for the same-film name link; it writes only when the schema probe is ready and Person authority is canonical.
+The repositories are `src/canonical-person-store.js`. The Worker does not import them and they are not bundled. Since AIR-1013 ([ADR 0276](../adr/0276-same-film-original-name-links-letterboxd-and-tmdb-person.md), Accepted) one writer, `writeRecordEvidence`, lives in `src/canonical-person-evidence-writer.js` (re-exported here), which the Worker bundles for the same-film name link; it writes only when the schema probe is ready and Person authority is canonical.
 
 ## Prerequisites (checked immediately before the GO is used, not remembered)
 

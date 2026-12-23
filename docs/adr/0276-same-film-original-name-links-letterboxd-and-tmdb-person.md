@@ -1,9 +1,9 @@
 # ADR 0276: One Film's Letterboxd credit and TMDB `original_name` in the same role link the two source Persons of one human
 
-**Status:** Proposed  
-**Original decision date:** unknown (awaiting the Product Owner's decision on this record)  
+**Status:** Accepted  
+**Original decision date:** 2026-12-23 (Europe/Madrid). Selected option: **Accepted**, the option as recorded in this ADR at head `bd7cce10`  
 **Recorded at:** 2026-12-22  
-**Approval source:** not documented  
+**Approval source:** [Product Owner decision recorded by the Delivery Controller](https://github.com/vladimino/iptv-watchlist/pull/1938#issuecomment-7973705137)  
 **Related work:** [AIR-1013](https://trello.com/c/v0KwICCg)  
 **Supersedes:** None. Amends [ADR 0236](0236-canonical-person-lifecycle-and-person-enrichment.md) decision 3 (identity evidence) and, for bridge trust and admission, [ADR 0242](0242-native-person-key-is-role-neutral-identity.md)  
 **Superseded by:** None
@@ -49,7 +49,7 @@ The owner corrects a wrong link by rejecting the assertion and detaching the rec
 
 ## Evidence
 
-- **Original decision:** AIR-1013, owner choice of the matching rule, 2026-12-22; the text of this record is not yet accepted.
+- **Original decision:** AIR-1013, owner choice of the matching rule, 2026-12-22; the text of this record was accepted on 2026-12-23 ([Approval source](https://github.com/vladimino/iptv-watchlist/pull/1938#issuecomment-7973705137)).
 - **Implementation:** [`src/domain/person-name-link.js`](../../src/domain/person-name-link.js), [`src/canonical-person-name-link.js`](../../src/canonical-person-name-link.js), [`src/catalog-enrichment-producer.js`](../../src/catalog-enrichment-producer.js), [`tests/canonical-person-name-link.mjs`](../../tests/canonical-person-name-link.mjs), [`tests/canonical-person-name-link-producer.mjs`](../../tests/canonical-person-name-link-producer.mjs).
 - **Dated verification:** not recorded.
 - **Uncertainty:** how many existing duplicates the rule covers is not measured; a TMDB `original_name` in a non-Latin script never matches a Latin Letterboxd name.
