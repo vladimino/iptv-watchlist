@@ -45,6 +45,9 @@ run('render()');
 assert.deepEqual(visible(),[]);
 assert.equal(node('#result-count').textContent,'Список «Особо жду» недоступен');
 assert.equal(node('#empty h2').textContent,'Не удалось прочитать список «Особо жду»');
+run("findsSource={films:[],ready:false,error:true};renderFinds()");
+assert.equal(node('#empty').hidden,false,'a refused Finds read does not hide why the list is empty');
+assert.doesNotMatch(node('#finds-cards').innerHTML,/Каталог сейчас недоступен/);
 run('state.anticipatedOnly=false');assert.deepEqual(visible(),['tmdb_1','tmdb_2','tmdb_3'],'the filter off needs no list');
 
 // Ready: AND with the period and the counters; films outside the page are not added.

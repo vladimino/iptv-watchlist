@@ -1277,7 +1277,7 @@ function updateExecutionOptions(){
 }
 // AIR-1051 (ADR 0285 decision 6): «Особо жду» only narrows what the page already shows. A card carries programme ids (Letterboxd id or `tmdb_<n>`), never `film.id`,
 // so the match goes through the typed ids of the list. While the list is loading or unavailable nothing matches, and the page says why instead of showing all films or «не найдено».
-function isAnticipated(film){return typeof matchAnticipated==='function'&&!!matchAnticipated(anticipatedFilmIds(film));}
+function isAnticipated(film){return typeof matchAnticipated==='function'&&!!matchAnticipated(anticipationIds(film));}
 // The list changed (first read, a bell, a return to the tab): repaint only when the filter is on; the Finds page is cut by the list on the server, so it is read again.
 function onAnticipatedList(){if(!state.anticipatedOnly||!report)return;renderPreservingScroll();if(catalogFilterKey!==null)loadCatalog();}
 function anticipatedState(){return typeof anticipatedStatus==='function'?anticipatedStatus():'unavailable';}
@@ -2627,7 +2627,8 @@ function renderFinds(now=nowMs()){
  const person=context.people,blocked=!context.valid||context.startedOnly||context.viewing==='rewatch';
  const shown=!!(person?.active&&findsFresh()&&!blocked);
  const pending=shown&&person.pending;
- const catalogUnavailable=findsSource.error&&!findsSource.ready;
+ // AIR-1051: with «Особо жду» on and its list unread, the Finds route refuses too; the page already says why, so no second «каталог недоступен» hides that message.
+ const catalogUnavailable=findsSource.error&&!findsSource.ready&&!(context.anticipatedOnly&&anticipatedState()!=='ready');
  const status=catalogUnavailable?'<p class="finds-person-status" role="alert">Каталог сейчас недоступен. Это не пустой список.</p>':!shown?'':person.reason==='checking'?'<p class="finds-person-status" role="status">Проверяем фильмы этого человека…</p>':person.reason==='error'?'<p class="finds-person-status" role="alert">Не удалось проверить фильмы этого человека. Список watchlist не изменён.</p>':person.reason==='refused'?'<p class="finds-person-status" role="status">Связь этого человека с каталогом не подтверждена. Список watchlist не изменён.</p>':person.ready&&list.length===0?'<p class="finds-person-status" role="status">В «Находках» нет подходящих фильмов этого человека. Список watchlist не изменён.</p>':'';
  // A re-render replaces the buttons; keyboard focus on a mark or undo button is put back on its replacement.
  const active=document.activeElement,refocus=active?.dataset?.findsWatched?`[data-finds-watched="${active.dataset.findsWatched}"]`:active?.dataset?.findsUndo?`[data-finds-undo="${active.dataset.findsUndo}"]`:null;
@@ -3256,11 +3257,10 @@ function initCatalogSearch(){
  catalogSearch.start();
 }
 async function init(){
- if(typeof startAnticipated==='function'){onAnticipatedChange(onAnticipatedList);startAnticipated();}
  redirectCatalogLink();
  bindControls();
  initCatalogSearch();
- if(typeof startAnticipated==='function')startAnticipated();
+ if(typeof startAnticipated==='function'){onAnticipatedChange(onAnticipatedList);startAnticipated();}
  // A direct link or a reload marks its section before anything is read.
  syncReturnLink();
  if(eventsRequested()){const here=new URL(window.location.href);if((here.pathname.replace(/\/+$/,'')||'/')!=='/events'){window.history.replaceState(window.history.state,'',ReturnHome.withReturn('/events','/'+filmSearchFrom(here.href)));}applyEventsScreen(true);}
