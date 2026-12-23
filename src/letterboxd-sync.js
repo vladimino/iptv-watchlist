@@ -920,7 +920,13 @@ export async function run(env, payload, step, hooks = {}) {
   const watchlistFinal = admissionRan && (admissionStop || finalStatus !== undefined) ? {...watchlist, admission: aggregateAdmission(watchlist.admission, admissionSteps, admissionStop, finalStatus)} : watchlist;
   // Phase 3. Operational only: it never changes an Event outcome and never creates a third Event.
   // AIR-1054: a port that threw (no contract of its own) is tried again after a pause; an outcome the pipeline stated, including an interruption, is final.
-  const pause = async (name, ms) => { if (ctx.now() + ms >= ctx.deadline) return false; await step.sleepUntil(nameOf(name), new Date(ctx.now() + ms)); return true; };
+  // The wake time is decided inside a step: on a replay the clock is later, and the decision (and so every later step name) must not change.
+  const pause = async (name, ms) => {
+    const wake = await step.do(nameOf(name + '-at'), async () => ctx.now() + ms < ctx.deadline ? ctx.now() + ms : null);
+    if (wake === null) return false;
+    await step.sleepUntil(nameOf(name), new Date(wake));
+    return true;
+  };
   let reconcile = await runPhase(env, ports.reconcile, ctx, 'reconcile', ['done', 'deferred', 'error', 'skipped'], step, nameOf);
   for (const ms of RETRY_PAUSES_MS) {
     if (reconcile.outcome !== 'error' || reconcile.interrupted || !TRANSIENT.includes(reconcile.reason) || !await pause('reconcile-retry', ms)) break;

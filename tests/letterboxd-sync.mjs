@@ -926,6 +926,15 @@ async function wholeRun({ratings,watchlist,reconcile=okPort('done'),now=T('2026-
  {const f=fresh(),wf=workflow(),e=env({db:f.db,wf});await activate(e);const started=await Sync.ensure(e,{now});
   const r=await Sync.run(e,{slotKey:started.slot,series:0,epoch:1},stepsOf({n:1},slept),{now:()=>now+60000,ports:{ratings:okPort('finished'),watchlist:committed,reconcile:okPort('done')}});
   assert.equal(r.reason,'complete');assert.deepEqual(slept,['close-retry']);}
+ // A Workflows replay (cached step results, a later clock) keeps the retry it had decided on, with the same step names.
+ {const f=fresh(),wf=workflow(),e=env({db:f.db,wf});await activate(e);const started=await Sync.ensure(e,{now});
+  const cache=new Map(),names=[];let clock=now+60000;
+  const replay=(failures,crash)=>({async do(name,fn){names.push(name);if(cache.has(name))return cache.get(name);const out=name.startsWith('close-')&&!name.startsWith('close-retry')&&failures.n-->0?{closed:false,reason:'d1_unavailable'}:await fn();cache.set(name,out);return out;},async sleepUntil(name){if(crash)throw new Error('suspended');}});
+  const payload={slotKey:started.slot,series:0,epoch:1},hooks={now:()=>clock,ports:{ratings:okPort('finished'),watchlist:committed,reconcile:okPort('done')}};
+  await assert.rejects(Sync.run(e,payload,replay({n:1},true),hooks),/suspended/);
+  const before=names.splice(0);clock=T('2026-11-21T15:24:00Z');
+  const resumed=await Sync.run(e,payload,replay({n:0},false),hooks);
+  assert.equal(resumed.reason,'complete');assert.deepEqual(names.slice(0,before.length),before);}
  // The close keeps failing: the run ends unclosed, the successor series publishes the carried films and never scans again.
  const f=fresh(),wf=workflow(),e=env({db:f.db,wf});await activate(e);const started=await Sync.ensure(e,{now});
  const first=await Sync.run(e,{slotKey:started.slot,series:0,epoch:1},stepsOf({n:9},[]),{now:()=>now+60000,ports:{ratings:okPort('finished'),watchlist:committed,reconcile:okPort('done')}});
