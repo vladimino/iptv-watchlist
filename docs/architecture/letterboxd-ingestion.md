@@ -166,3 +166,9 @@ The proposal replaces the daily Ratings run and the Watchlist fetch inside the E
 ## Watchlist membership projection (AIR-582, [ADR 0203](../adr/0203-watchlist-membership-letterboxd-single-writer-projection.md), Accepted)
 
 Dormant until the owner switches the membership marker to `sync`. After that each published Watchlist version is applied to the canonical `watchlist_film` by the Letterboxd Sync itself: a fourth causal effect `membership` (in the existing effect drain, no new cron or Task) writes the added and removed ids of the version through a per-film version fence, only for a trusted canonical Film and never creating one. An id without a trusted Film goes to a durable handoff ledger and the version still drains, and so does every change beyond the first 60 of a version (one set-based statement), so a large valid diff never blocks the next scan; the next slot reconciles that ledger against the **current** snapshot. The EPG Producer no longer writes membership in that mode. The diagram is in [Film and Person lifecycle](film-person-lifecycle.md#canonical-watchlist-membership-projection-air-582-adr-0203-accepted).
+
+## A short storage fault during a Sync slot (AIR-1054)
+
+- A reconciliation whose step threw, and a close refused with `d1_unavailable`, are tried again in the same Workflow instance after 1 and then 5 minutes, never past the slot deadline. An outcome the Ratings pipeline stated itself, including an interruption, is not retried.
+- A successful Watchlist scan (`committed` or `no_change`) is kept on the slot row (`watchlist_summary`, `resume: 1`) until the close. A successor series publishes that observation and applies the pending effects of the snapshot; it does not scan again, so films added by the first run stay in the Event. The film lists are bounded by the column limit while the counts stay true.
+- A fault of the write that records the observation itself still leaves the successor to scan again.
