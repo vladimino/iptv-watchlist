@@ -46,7 +46,8 @@ export function d1Standin(file,{onBatch=null,maxBinds=null,latencyMs=0,onQuery=n
    calls.batches++;calls.statements+=statements.length;
    if(onBatch)await onBatch(statements);
    // A batch of reads only (ADR 0106's prefetch) answers with the rows of each statement, in order, as D1 does; a write batch is still one transaction.
-   if(statements.every(item=>/^\s*SELECT/i.test(item.text)))return statements.map(item=>({success:true,results:rows(item.text)}));
+   const reads=text=>/^\s*SELECT/i.test(text)||/^\s*WITH\b/i.test(text)&&!/\b(INSERT\s+(OR\s+\w+\s+)?INTO|REPLACE\s+INTO|UPDATE\s+\w+\s+SET|DELETE\s+FROM)\b/i.test(text);
+   if(statements.every(item=>reads(item.text)))return statements.map(item=>({success:true,results:rows(item.text)}));
    // A write batch that also contains SELECT statements (for example `SELECT changes()` after an UPDATE, as D1 allows) answers with the rows of each SELECT, in order, like D1's per-statement results.
    const selects=statements.map((item,index)=>/^\s*SELECT/i.test(item.text)?index:-1).filter(index=>index>=0);
    if(selects.length){

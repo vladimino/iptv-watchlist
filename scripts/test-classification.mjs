@@ -2417,6 +2417,9 @@ export const FILES={
  "film-page-sections.mjs": {
   "suite": "core"
  },
+ "film-page-availability.mjs": {
+  "suite": "core"
+ },
  "film-detail-credits.mjs": {
   "suite": "core"
  },

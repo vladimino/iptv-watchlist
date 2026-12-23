@@ -4,17 +4,18 @@
 // round trip: the identity fence of that resolution, and per requested domain its own statement with its authority marker inside. So no section needs a before/after read of its own: the markers, the rows and
 // the identity are the same snapshot. The one closing check left outside the batch is the Predictions route seam (`still()`): the route is a code seam without a D1 row today, and this module must not guess it.
 //
-// The SQL and the meaning of a row belong to the domain (`film…Statement` and its pure row function in watchlist-d1, published-epg, personal-aggregate, prediction-d1, film-prediction-repository and
+// The SQL and the meaning of a row belong to the domain (`film…Statement` and its pure row function in watchlist-d1, availability-reader, personal-aggregate, prediction-d1, film-prediction-repository and
 // prediction-recovery-intent). This module only batches, assembles and types a failure:
 //  - the batch failed, or the identity moved: the whole answer is `unavailable` (503). There is no saved copy, no mirror and no second attempt.
 //  - a domain is closed, held or malformed: only its section is `unavailable`, HTTP stays 200, and one bounded log line names it without an id.
-// Storage keys (a Letterboxd id, `tmdb_<n>`) come from the resolver's authorized claims, which the identity statement of the same batch proves again; they are not re-derived with a second join over
+// Availability is the shared by-film reader over `film.id` (ADR 0248, src/availability-reader.js), with the ADR 0267 carry-over; no storage key finds a show.
+// Storage keys of the Predictions section (a Letterboxd id, `tmdb_<n>`) come from the resolver's authorized claims, which the identity statement of the same batch proves again; they are not re-derived with a second join over
 // `film_external_id`, because retirement, redirect and ledger rules decide which claim is authorized. It reads no R2, no document, no ratings evidence, and writes nothing.
 import {database,readBatch} from './film-person-authority.js';
 import {identityFenceStatement} from './film-aggregate-resolver.js';
 import {aliases} from './film-aggregate.js';
 import {filmMembershipStatement,filmMembershipSection} from './watchlist-d1.js';
-import {filmShowsStatement,filmShowsOfRow} from './published-epg.js';
+import {availabilityOfResolution} from './availability-reader.js';
 import {personalFilmStatement,personalFilmSection} from './personal-aggregate.js';
 import {filmPredictionHeadStatement,filmPredictionRowsStatement,filmPredictionHead,filmPredictionItems} from './prediction-d1.js';
 import {filmOverlayStatement,filmOverlayOf} from './prediction-recovery-intent.js';
@@ -24,6 +25,8 @@ import {viewEntryOf} from './prediction-view-reader.js';
 export const FILM_PAGE_SECTIONS=Object.freeze(['watchlist','availability','personal','predictions']);
 // The measured maximum: identity, watchlist, availability, personal and three prediction statements on either route. It counts statements of the one batch, whatever the redirect chain cost the resolver before.
 export const FILM_PAGE_STATEMENTS=7;
+// The most showings the availability section serves.
+export const FILM_PAGE_SHOWS_MAX=100;
 const CODE=/^[a-z][a-z0-9_]{1,63}$/;
 const codeOf=(error,fallback)=>CODE.test(String(error?.code??''))?error.code:fallback;
 
@@ -45,15 +48,19 @@ const refused={
  predictions:(reason,route='unknown')=>({state:'unavailable',route,prediction:null,fingerprint:null,freshness:{state:'unknown',reason},reason}),
 };
 
-function availabilitySection(row,set,{runtime,now,present}){
- // A Film without a movie id or Letterboxd id has no key a showing could be stored under: nothing is known, which is not "no showings".
- const read=filmShowsOfRow(row);
- if(!read.ok)return refused.availability(read.reason);
- const list=present.shows(read.shows),{shows,...lifecycle}=present.lifecycle(list,runtime,now),next=shows.find(show=>show.start>now);
- const base={coverage:'known_only',programmeRunId:read.programmeRunId,generation:read.generation,...(read.carryRunId?{carryRunId:read.carryRunId}:{}),shows,lifecycle:{...lifecycle,nextStart:next?next.start:null}};
- if(!set.storageIds.length)return {state:'unknown',...base,lifecycle:null,reason:'no_verified_alias'};
- if(read.cut)return {state:'partial',...base,reason:'shows_limit'};
+// The rows of the reader in the page's layout and under the page's rules. `incomplete` coverage is `partial`: the known showings stay, and an empty list then proves nothing.
+function availabilitySection(row,statement,resolution,set,{runtime,now,present}){
+ const answer=statement.read(row,now);
+ if(answer.status==='unavailable')return refused.availability(answer.reason==='published_marker_invalid'?'published_epg_unavailable':answer.reason);
+ const {film,marker}=answer;
+ const list=present.shows(film.shows.map(show=>({channelId:show.channelId,channel:show.channel,start:show.startMs,end:show.endMs}))),{shows,...lifecycle}=present.lifecycle(list,runtime,now),next=shows.find(show=>show.start>now);
+ const carried=film.shows.find(show=>show.programmeRunId!==marker.programmeRunId);
+ const base={coverage:film.coverage,...(film.partial?{coverageReasons:film.reasons}:{}),programmeRunId:marker.programmeRunId,generation:marker.generation,...(carried?{carryRunId:carried.programmeRunId}:{}),shows,lifecycle:{...lifecycle,nextStart:next?next.start:null}};
+ // A Film without a movie id or Letterboxd id cannot own a referenced row: nothing is known, which is not "no showings".
+ if(!resolution.authorized.letterboxd_lid.length&&!resolution.authorized.tmdb_movie.length)return {state:'unknown',...base,lifecycle:null,reason:'no_verified_alias'};
+ if(film.reasons.includes('cap_exhausted'))return {state:'partial',...base,reason:'shows_limit'};
  if(set.overflow)return {state:'partial',...base,reason:'alias_overflow'};
+ if(film.partial)return {state:'partial',...base,reason:film.reasons[0]};
  return {state:'present',...base,...(shows.length?{}:{reason:'no_known_shows'})};
 }
 
@@ -109,11 +116,12 @@ export async function readFilmPageSections(env,resolution,names,{metadata=null,n
  const {filmId}=resolution,set=aliases(resolution),keys=predictionKeys(set);
  const fence=identityFenceStatement(resolution);
  if(!fence)return {ok:false,reason:'canonical_read_unavailable'};
+ const shows=names.includes('availability')?availabilityOfResolution(resolution,{perFilmMax:FILM_PAGE_SHOWS_MAX,carry:true}):null;
  let scope=null,routeProblem=null;
  if(names.includes('predictions')){try{scope=await selectPredictions(env);}catch(error){routeProblem=codeOf(error,'prediction_view_route_unreadable');}}
  const plan={
   watchlist:()=>[filmMembershipStatement(filmId)],
-  availability:()=>[filmShowsStatement(set.storageIds)],
+  availability:()=>[[shows.sql,shows.params]],
   personal:()=>[personalFilmStatement(filmId)],
   predictions:()=>routeProblem?[]:[filmPredictionHeadStatement(),...(scope.legacy?[filmPredictionRowsStatement(keys),filmOverlayStatement(keys,now)]:filmViewStatements(filmId))],
  };
@@ -128,7 +136,7 @@ export async function readFilmPageSections(env,resolution,names,{metadata=null,n
  const resolved=metadata?.state==='resolved',runtime=resolved?metadata.runtime:null,genres=resolved&&Array.isArray(metadata.genres)?metadata.genres:null;
  const read={
   watchlist:([rows])=>filmMembershipSection(rows[0]),
-  availability:([rows])=>availabilitySection(rows[0],set,{runtime,now,present}),
+  availability:([rows])=>availabilitySection(rows[0],shows,resolution,set,{runtime,now,present}),
   personal:([rows])=>personalFilmSection(filmId,rows[0]),
   predictions:async([headRows,first,second])=>{
    if(routeProblem)return refused.predictions(routeProblem);
