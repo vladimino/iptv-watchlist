@@ -23,6 +23,7 @@ export const PREDICTION_INDEX_LIMIT=5000;
 // The overlay reads the D1 prediction rows in keyset pages. Its cost is the number of rows, not the number of view-index keys.
 export const PREDICTION_OVERLAY_PAGE=300;
 export const PREDICTION_OVERLAY_ROWS=20000;
+const OVERLAY_MARKS_MAX=100;
 export const PREDICTION_BIND_LIMIT=100;
 export const PREDICTION_STATEMENT_BYTES=100*1024;
 export const PREDICTION_QUEUE_CHUNK=40000;
@@ -1195,9 +1196,10 @@ export async function projectItems(env,ids,base,moodFacet,shared={}){
  if(authority.mode!=='d1')return base;
  const list=[...new Set(ids)].filter(id=>typeof id==='string'&&id);
  if(!list.length)return base;
- const marks=list.map(()=>'?').join(',');
+ // AIR-993: a large set of ids goes as one JSON parameter (a statement takes at most 100 parameters), so it is two statements, not two per 80 ids.
+ const bulk=list.length>OVERLAY_MARKS_MAX,marks=bulk?'SELECT value FROM json_each(?)':list.map(()=>'?').join(','),params=bulk?[JSON.stringify(list)]:list;
  let fingerprints,pointers;
- try{[fingerprints,pointers]=await Promise.all([many(db,'SELECT film_id AS filmId, features_json AS features FROM prediction_fingerprint WHERE film_id IN ('+marks+')',list),many(db,'SELECT film_id AS filmId, display_json AS display FROM prediction_pointer WHERE film_id IN ('+marks+')',list)]);}
+ try{[fingerprints,pointers]=await Promise.all([many(db,'SELECT film_id AS filmId, features_json AS features FROM prediction_fingerprint WHERE film_id IN ('+marks+')',params),many(db,'SELECT film_id AS filmId, display_json AS display FROM prediction_pointer WHERE film_id IN ('+marks+')',params)]);}
  catch(error){throw failed('prediction_domain_unavailable',error);}
  const byFilm=new Map();
  for(const row of fingerprints){let features;try{features=JSON.parse(row.features);}catch{throw failed('prediction_domain_unavailable');}byFilm.set(row.filmId,{...(byFilm.get(row.filmId)||{}),features});}
