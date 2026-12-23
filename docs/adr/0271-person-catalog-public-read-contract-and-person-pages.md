@@ -6,6 +6,8 @@
 **Approval source:** [Product Owner decision recorded by the Controller, 2026-12-22](https://github.com/vladimino/iptv-watchlist/pull/1872#issuecomment-7941082549)  
 **Amendment:** 2026-12-22, how the programme set is read and when it is complete (section 7 Bounds, Uncertainty; see "Amendment 2026-12-22"). Status remains **Accepted**; the original approval above is unchanged.  
 **Amendment approval source:** [Product Owner decision recorded by the Delivery Controller, 2026-12-22](https://github.com/vladimino/iptv-watchlist/pull/1923#issuecomment-7964423870)  
+**Amendment:** 2026-12-23, the default catalog order without text is the watched count, most first (decision 2, Sorts; see "Amendment 2026-12-23"). Status remains **Accepted**.  
+**Amendment 2026-12-23 approval source:** [PR comment](https://github.com/vladimino/iptv-watchlist/pull/2004#issuecomment-7995072663)  
 **Related work:** [AIR-1001](https://trello.com/c/4kZccJ4o) (P1, this record); AIR-997 to AIR-1000 (P2 to P5); [AIR-982](https://trello.com/c/vgbkePXK) (shared index and reader). Builds on [ADR 0236](0236-canonical-person-lifecycle-and-person-enrichment.md), [ADR 0242](0242-native-person-key-is-role-neutral-identity.md), [ADR 0243](0243-canonical-film-search-and-read-contract.md) and [ADR 0270](0270-canonical-person-search-detail-and-owner-editor-in-admin.md)  
 **Supersedes:** None  
 **Superseded by:** None  
@@ -160,3 +162,17 @@ ADR 0236 and ADR 0270 carry cross-references to this record.
 **Alternatives rejected.** A superset of raw stored ids without the identity check (33,922 instead of 33,581 persons in the mixed test world); a per-Film check of each result (755 statements for the largest person); a limit of 50 Films; hiding the filter for now; leaving it unavailable. Measurements and their limits: [evidence](../evidence/film-person/air-997-programme-window-one-batch-2026-12-22.md).
 
 **Not authorized by this amendment.** No migration, flag, Task or production operation.
+
+## Amendment 2026-12-23: the default order is the watched count
+
+**Approval source:** [PR comment](https://github.com/vladimino/iptv-watchlist/pull/2004#issuecomment-7995072663). **Decision:** the Product Owner approved in chat on 23 December 2026 changing the default order of the catalog to the number of watched films, after using that order in production.
+
+**What changes.** In decision 2, *Sorts*: without `q` the default is `watched`, descending, ties by name then id, in the API and on the screen (it was `name`). With `q` the default stays `relevance`. An explicit `sort` wins, and `name` is an explicit choice kept in the URL.
+
+**Consequences.**
+
+- A link without `sort` now opens in the watched order.
+- The default is a count order, but it is not a requested one. When the request names no `sort` and no `dir` and the personal authority cannot be read or moves during the read, the list is served in name order, says so (`fallbackSort`), and keeps that order through its cursor. An explicit `sort=watched` and the watched filter keep the typed refusal of decision 6.
+- Cost: a count sort reads the whole set. The [offline measurement](../evidence/film-person/air-997-person-catalog-list-cost-2026-12-22.md) gives the first page 425,040 rows and 187 ms of statement time against 61,975 rows and 6 ms by name, at 57,225 named Persons; production holds more, and its latency of this read is not measured. The threshold of decision 7 (a catalog read above 1 s at p95) is unchanged.
+
+**What does not change.** Filters, counters, the other orders, cursors and typed states. No migration, flag or production operation.

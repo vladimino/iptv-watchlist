@@ -384,7 +384,7 @@ Persons without a usable name are excluded from the list, search and totals; `GE
 
 - **While the Person index is absent or not `open`** every browse, text and count request answers 503 `person_search_index_unbuilt`. A query that is a Person id or an external key reads no index and still answers.
 - **Parameters.** `role`, `watched`, `watchlist`, `programme`, `sort`, `dir`, `limit`, `q`, `cursor`; an empty value is an absent one, unknown parameters are ignored, any other value is 400 `invalid_request` with `reason` `invalid_role`, `invalid_watched`, `invalid_watchlist`, `invalid_programme`, `invalid_sort`, `invalid_direction` or `invalid_limit`, or the search reader's `query_too_long`, `query_too_many_tokens`, `sort_requires_query`, `direction_not_supported` (relevance has no `desc`).
-- **Defaults.** `sort=relevance` with a text query, otherwise `name`; `dir=desc` for `films` and `watched`, otherwise `asc`. Equal counts are always ordered by name, then id.
+- **Defaults.** `sort=relevance` with a text query, otherwise `watched` (most watched first, [ADR 0271 amendment of 2026-12-23](../../adr/0271-person-catalog-public-read-contract-and-person-pages.md#amendment-2026-12-23-the-default-order-is-the-watched-count)); `dir=desc` for `films` and `watched`, otherwise `asc`. The default is used only when the request names neither `sort` nor `dir`. If the personal authority then cannot be read, or moves during the read, the answer is the name order with `fallbackSort: 'name'` (counters `null` as usual); its cursor continues by name, and a watched-count cursor that can no longer be served is 409 `stale_cursor`, `order_unavailable`. An explicit `sort=watched` still refuses. Equal counts are always ordered by name, then id.
 - **`programme=1`** reads the whole pinned window as one D1 batch ([contract](../domain/film-availability.md)). `programme.state` is `complete` only when the pinned run completed its Discovery replay, no window row is unattached or refused and no row of the run is without a source reference. Otherwise it is `incomplete`: the answer is a 200 with true members, and the rest is not proven. When the window cannot be read the request is 503 `unavailable`, never an empty list. Requests without the filter do not read the window.
 - **A text that is empty after the search fold** (`!!!`) matches nobody: an empty list with `total` 0. Blank text is no text. Facts named by its filters are still read, so it can be 503.
 - **Count sorts with text** need the complete match set of the shared reader (at most 500 index candidates, counted before the filters); otherwise 422 `sort_unavailable`, `query_too_broad`.
@@ -489,7 +489,8 @@ Programme     {state:'complete'|'incomplete'}
 `GET /api/catalog/persons` (`person-catalog/1`):
 
 ```
-200  {contract, state:'ok', items:[PersonSummary], next?, total?, programme?:Programme}
+200  {contract, state:'ok', items:[PersonSummary], next?, total?, programme?:Programme, fallbackSort?:'name'}
+     fallbackSort: the default order was replaced by the name order (personal facts not readable)
      total: first page of a non-text query; programme: when the programme filter is applied; next absent only on the last page
 else {contract, state:'error', error:{code, reason}}
 ```
@@ -542,9 +543,11 @@ The Film detail `sections.credits` shape is delivered and specified under [Film 
 
 `/people` (`public/person-catalog.js`, layout in `public/person-catalog.css`) is the consumer of `GET /api/catalog/persons`. While the route is absent or refuses, the screen shows the failure, never an empty list.
 
-- **State and request.** The URL parameters `q`, `role`, `watched`, `watchlist`, `programme`, `sort`, `dir` are sent to the route unchanged; `cursor` is added for a continuation and never appears in the URL. Defaults are left out of both: `sort=name` without `q`, `sort=relevance` with it, `dir=asc` for `name` and `dir=desc` for `films` and `watched`. `limit` is not sent. An unknown value is read as the default. A new text keeps an order the owner chose. The control offers the ascending count orders only when the URL already names one.
+- **State and request.** The URL parameters `q`, `role`, `watched`, `watchlist`, `programme`, `sort`, `dir` are sent to the route unchanged; `cursor` is added for a continuation and never appears in the URL. Defaults are left out of both: `sort=watched` without `q`, `sort=relevance` with it, `dir=asc` for `name` and `dir=desc` for `films` and `watched`. `limit` is not sent. An unknown value is read as the default. A new text keeps an order the owner chose. The control offers the ascending count orders only when the URL already names one.
 - **Requests.** Typing waits 300 ms (Enter does not); a changed filter, order or text aborts the running request, and only the newest one may paint. The previous cards stay dimmed until the answer. Pages merge by `personId`; a repeated Person is dropped. A page that adds nobody and has `next` is continued up to three times, then «Продолжить поиск» is offered; «никого» is said only without `next`.
 - **Counts.** `total` is shown as «Найдено: N»; without it «Показано: N, есть ещё», and «Найдено: N» once `next` is absent. A `null` counter is «нет данных» on the card and is explained above the list. `programme.state` `incomplete` is said beside the list, also when it is empty.
+
+With `fallbackSort` the order control shows «Имя: А-Я», a note says why, the address is unchanged, and choosing «Просмотрено» asks again.
 
 | Answer | Screen |
 | --- | --- |
