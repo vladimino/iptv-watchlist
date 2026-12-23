@@ -268,63 +268,107 @@ function adminCanonicalPanel(detail) {
     ? '<p class="muted admin-outside-note">Фильма нет в опубликованной программе: действия владельца над названием и метаданными недоступны, показано только каноническое чтение.</p>'
     : (detail.review && detail.review.state === 'unavailable' ? `<p class="muted admin-outside-note" data-admin-review-unavailable="${adminEscape(detail.review.reason || '')}">Запись владельца недоступна (${adminEscape(detail.review.reason || '')}): действия владельца скрыты, каноническое чтение показано.</p>` : '');
   const head = `<p class="eyebrow">ФИЛЬМ · ${adminEscape(verdictText)}</p>${titleLine}`;
-  return `<section class="admin-canonical" data-admin-canonical="found">${head}${original ? `<p class="admin-original">Оригинал: ${adminEscape(original)}</p>` : ''}${conflict}${aliases}${redirected}<dl><div><dt>film.id</dt><dd>${adminEscape(detail.filmId)}</dd></div>${claims ? `<div><dt>подтверждённые id</dt><dd>${claims}</dd></div>` : ''}</dl>${adminCatalogOverlayMarkup(detail.catalogOverlay)}${outside}</section>`;
+  return `<section class="admin-canonical" data-admin-canonical="found">${head}${original ? `<p class="admin-original">Оригинал: ${adminEscape(original)}</p>` : ''}${conflict}${aliases}${redirected}<dl><div><dt>film.id</dt><dd>${adminEscape(detail.filmId)}</dd></div>${claims ? `<div><dt>подтверждённые id</dt><dd>${claims}</dd></div>` : ''}</dl>${adminFilmReadMarkup(detail.filmRead)}${outside}</section>`;
 }
 
-function adminCatalogOverlayMarkup(overlay) {
-  const state = overlay && overlay.state ? overlay.state : 'missing';
-  const film = overlay && overlay.state === 'found' ? overlay.film : null;
-  return adminCatalogScoreMarkup(film, state) + adminCatalogPeopleMarkup(film, state) + adminCatalogShowsMarkup(film, state);
+// The facts of the typed Film read (AIR-649). A fact that was not proved is «неизвестно» or «не удалось прочитать», never «нет»;
+// server reason codes are not shown. A read or a section that failed offers one retry of the same read.
+const ADMIN_FILM_SECTION_NAMES = ['credits', 'personal', 'predictions', 'availability'];
+
+function adminFilmReadFailed(read) {
+  if (!read || read.state !== 'found') return true;
+  return ADMIN_FILM_SECTION_NAMES.some(name => (read.sections[name]?.state || 'unavailable') === 'unavailable');
 }
 
-function adminCatalogScoreMarkup(film, overlayState) {
-  if (!film) {
-    return `<section class="admin-catalog-score" data-admin-catalog-overlay="${adminEscape(overlayState)}" aria-label="Оценка и прогноз"><h3>Оценка и прогноз</h3><p class="muted">Оценка и прогноз для этой страницы не собраны</p></section>`;
-  }
-  const actual = film.actualRating;
-  const rated = actual !== null && actual !== undefined && Number.isFinite(Number(actual));
-  const prediction = film.prediction && Number.isFinite(Number(film.prediction.predictedRating)) ? film.prediction : null;
-  const chance = prediction && Number.isFinite(Number(prediction.probability4Plus)) ? ` · ${Math.round(Number(prediction.probability4Plus) * 100)}%` : '';
-  const rating = rated
-    ? `<div><dt>оценка Letterboxd</dt><dd>${Number(actual).toFixed(1)}${film.watched === true ? ' · просмотрен' : ''}</dd></div>`
-    : '<div><dt>оценка Letterboxd</dt><dd>нет</dd></div>';
-  const forecast = prediction
-    ? `<div><dt>прогноз</dt><dd>${Number(prediction.predictedRating).toFixed(1)}${chance}</dd></div>`
-    : '<div><dt>прогноз</dt><dd>нет</dd></div>';
-  return `<section class="admin-catalog-score" data-admin-catalog-overlay="found" aria-label="Оценка и прогноз"><h3>Оценка и прогноз</h3><dl>${rating}${forecast}</dl></section>`;
+function adminFilmReadMarkup(read) {
+  if (!read) return '';
+  return `<div class="admin-film-read" data-admin-film-read="${adminEscape(read.filmId)}" tabindex="-1">${adminFilmReadBody(read)}</div>`;
 }
 
-function adminCatalogPeopleMarkup(film, overlayState) {
-  if (!film) {
-    return `<section class="admin-catalog-people" data-admin-catalog-people="${adminEscape(overlayState)}" aria-label="Люди"><h3>Люди</h3><p class="muted">Сведения о людях недоступны</p></section>`;
+function adminFilmReadBody(read) {
+  const retry = adminFilmReadFailed(read) ? '<button type="button" data-admin-film-read-retry>Попробуй ещё раз</button>' : '';
+  if (read.state !== 'found') {
+    return `<section data-admin-film-read-state="${adminEscape(read.state)}" aria-label="Сведения о фильме"><p class="muted" role="status">Не удалось прочитать оценку, прогноз, людей и показы. Это не значит, что их нет.</p>${retry}</section>`;
   }
-  const names = list => (Array.isArray(list) ? list : []).map(person => (person && (person.name || person.id)) || '').filter(Boolean).map(adminEscape);
-  const directors = names(film.directors);
-  const actors = names(film.actors);
-  if (!directors.length && !actors.length) {
-    return '<section class="admin-catalog-people" data-admin-catalog-people="found" aria-label="Люди"><h3>Люди</h3><p class="muted">Режиссёр и актёры не указаны</p></section>';
-  }
-  const rows = [];
-  if (directors.length) rows.push(`<div><dt>${directors.length > 1 ? 'Режиссёры' : 'Режиссёр'}</dt><dd>${directors.join(', ')}</dd></div>`);
-  if (actors.length) rows.push(`<div><dt>В ролях</dt><dd>${actors.join(', ')}</dd></div>`);
-  return `<section class="admin-catalog-people" data-admin-catalog-people="found" aria-label="Люди"><h3>Люди</h3><dl>${rows.join('')}</dl></section>`;
+  const lost = retry ? '<p class="muted" role="status">Часть сведений прочитать не удалось.</p>' : '';
+  return lost + retry + adminFilmScoreMarkup(read.sections) + adminFilmPeopleMarkup(read.sections.credits) + adminFilmShowsMarkup(read.sections.availability);
 }
 
-function adminCatalogShowsMarkup(film, overlayState) {
-  if (!film) {
-    return `<section class="admin-catalog-shows" data-admin-catalog-shows="${adminEscape(overlayState)}" aria-label="Показы"><h3>Показы</h3><p class="muted">Показы для этой страницы не собраны</p></section>`;
-  }
-  const shows = Array.isArray(film.shows) ? film.shows : [];
-  if (!shows.length) {
-    return '<section class="admin-catalog-shows" data-admin-catalog-shows="found" aria-label="Показы"><h3>Показы</h3><p class="muted">Нет показов в текущем окне программы</p></section>';
-  }
+function adminFilmScoreMarkup(sections) {
+  const personal = sections.personal || {state: 'unavailable'};
+  const predictions = sections.predictions || {state: 'unavailable'};
+  const rating = personal.rating?.state === 'present' ? Number(personal.rating.value) : NaN;
+  const complete = personal.coverage?.state === 'complete' && (personal.state === 'present' || personal.state === 'unknown');
+  const watched = personal.watched?.state === 'present' && personal.watched.value === true ? ' · просмотрен' : '';
+  const partial = personal.state === 'partial' || personal.state === 'conflict' ? ' · сведения неполные' : '';
+  let score;
+  if (Number.isFinite(rating)) score = rating.toFixed(1);
+  else if (personal.state === 'unavailable') score = 'не удалось прочитать';
+  else score = personal.rating?.state === 'absent' || complete ? 'нет' : 'неизвестно';
+  const stored = predictions.prediction;
+  let forecast;
+  if (stored && Number.isFinite(Number(stored.predictedRating))) {
+    const chance = Number.isFinite(stored.probability4Plus) ? ` · ${Math.round(stored.probability4Plus * 100)}%` : '';
+    const fresh = predictions.freshness?.state;
+    const note = fresh === 'stale' ? ' · ожидает пересчёта' : (fresh === 'current' || fresh === 'compatible' ? '' : ' · актуальность неизвестна');
+    forecast = `${Number(stored.predictedRating).toFixed(1)}${chance}${note}${predictions.state === 'partial' && !Array.isArray(predictions.candidates) ? ' · сведения неполные' : ''}`;
+  } else if (predictions.state === 'unavailable') forecast = 'не удалось прочитать';
+  else forecast = predictions.state === 'absent' || predictions.state === 'present' ? 'нет' : 'неизвестно';
+  return `<section class="admin-catalog-score" aria-label="Оценка и прогноз"><h3>Оценка и прогноз</h3><dl><div><dt>оценка Letterboxd</dt><dd>${score}${watched}${partial}</dd></div><div><dt>прогноз</dt><dd>${forecast}</dd></div></dl></section>`;
+}
+
+function adminFilmPeopleMarkup(credits) {
+  const wrap = (state, body) => `<section class="admin-catalog-people" data-admin-catalog-people="${state}" aria-label="Люди"><h3>Люди</h3>${body}</section>`;
+  if (credits?.state !== 'resolved' || !Array.isArray(credits.people)) return wrap('unavailable', '<p class="muted">Сведения о людях недоступны</p>');
+  const personName = person => [person?.name?.value ?? person?.name, person?.originalName, person?.original].find(value => typeof value === 'string' && value.trim());
+  const roles = ['director', 'actor'].map(role => {
+    const own = credits.people.filter(person => person?.role === role);
+    const names = own.map(personName).filter(Boolean).map(name => adminEscape(name.trim()));
+    const summary = credits.roles?.[role];
+    const incomplete = names.length < own.length || summary?.unnamed > 0 || summary?.truncated === true;
+    return {role, names, incomplete, empty: !names.length && !incomplete && !!summary};
+  });
+  if (roles.every(item => item.empty)) return wrap('found', '<p class="muted">Режиссёр и актёры не указаны</p>');
+  const rows = roles.map(item => {
+    const label = item.role === 'actor' ? 'В ролях' : (item.names.length > 1 ? 'Режиссёры' : 'Режиссёр');
+    let value = item.names.join(', ');
+    if (!value) value = item.empty ? 'не указаны' : 'неизвестно';
+    else if (item.incomplete) value += ' · список неполный';
+    return `<div><dt>${label}</dt><dd>${value}</dd></div>`;
+  }).join('');
+  return wrap('found', `<dl>${rows}</dl>`);
+}
+
+function adminFilmShowsMarkup(availability) {
+  const state = availability?.state || 'unavailable';
+  const wrap = body => `<section class="admin-catalog-shows" data-admin-catalog-shows="${adminEscape(state)}" aria-label="Показы"><h3>Показы</h3>${body}</section>`;
+  const shows = (state === 'present' || state === 'partial') && Array.isArray(availability.shows) ? availability.shows : null;
+  if (state === 'unavailable') return wrap('<p class="muted">Показы сейчас прочитать не удалось</p>');
+  if (!shows || (!shows.length && state === 'partial')) return wrap('<p class="muted">Показы неизвестны: неполное расписание не значит, что показов нет</p>');
+  if (!shows.length) return wrap('<p class="muted">Нет показов в текущем окне программы</p>');
   const rows = shows.slice(0, 8).map(show => {
     const channel = adminEscape(show && show.channel ? show.channel : 'канал');
-    const when = adminMadridWhen(show && show.start) || adminEscape(String(show && show.start != null ? show.start : ''));
+    const when = adminMadridWhen(show && show.start) || 'время неизвестно';
     return `<div><dt>${channel}</dt><dd>${when}</dd></div>`;
   }).join('');
   const more = shows.length > 8 ? `<p class="muted">ещё ${shows.length - 8}</p>` : '';
-  return `<section class="admin-catalog-shows" data-admin-catalog-shows="found" aria-label="Показы"><h3>Показы</h3><dl>${rows}</dl>${more}</section>`;
+  const cut = state === 'partial' ? `<p class="muted">${availability.reason === 'shows_limit' ? 'Показана только часть показов' : 'Список показов может быть неполным'}</p>` : '';
+  return wrap(`${cut}<dl>${rows}</dl>${more}`);
+}
+
+// Reads the same typed Film read again and repaints only that block, so a title draft on the card stays.
+function onAdminFilmReadRetry(button) {
+  const block = button.closest('[data-admin-film-read]');
+  const filmId = block && block.getAttribute('data-admin-film-read');
+  if (!filmId) return null;
+  button.disabled = true;
+  const seq = adminLive.seq;
+  return adminFilmRead(filmId).then(read => {
+    if (seq !== adminLive.seq) return read;
+    block.innerHTML = adminFilmReadBody(read);
+    block.focus?.({preventScroll: true});
+    return read;
+  });
 }
 
 function adminFacts(record, kind) {
@@ -1813,6 +1857,11 @@ function onAdminDetailClick(event) {
   if (target.closest('[data-admin-person-films-restart]')) {
     event.preventDefault();
     return adminRender();
+  }
+  const retry = target.closest('[data-admin-film-read-retry]');
+  if (retry) {
+    event.preventDefault();
+    return onAdminFilmReadRetry(retry);
   }
   const link = target.closest('[data-admin-id]');
   if (link && target.closest('[data-admin-person-detail]')) return onAdminResult(event);

@@ -330,7 +330,7 @@ flowchart TD
   paths["Paths that know a lid:<br/>Diary, Watchlist, rated step, inferred import"] -->|"reserve admission:lid:LID"| key[("Receipt key<br/>one unresolved attempt per lid")]
   older["Older keys of the code:<br/>short_code and inferred_import"] -->|"reconcile first, never reserved again"| key
   page["H1 page check:<br/>complete page, positively absent TMDB relation"] -->|"tmdb_none"| batch
-  key --> batch["lid_only canonical batch<br/>marker d1, revision, absences, links.json etag"]
+  key --> batch["lid_only canonical batch<br/>marker d1, revision, absences,<br/>Stage A flip, or links.json etag before it"]
   batch -->|"one fenced batch writes"| film["Film film:lb:LID<br/>trusted letterboxd claim<br/>film_lid_admission proof row<br/>applied receipt"]
   inferred["Inferred import, new admission:<br/>reserve first, then mark and link<br/>inside the owned attempt (each batch asserts it)"] -->|"canonical batch settles the same receipt"| key
   tmdb["TMDB-proved or inferred path<br/>meets film_lid_admission"] -->|"never attaches or duplicates"| refused["present_lid_only, needs_review or conflict"]
