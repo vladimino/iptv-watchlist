@@ -115,6 +115,18 @@ const {env,seen,stats}=counting(file);
  assert.deepEqual([row(40).programme,row(41).programme,row(42).programme,row(43).programme],['archive','soon',null,null]);
  assert.equal((await list(env,SURVIVOR)).body.programme.state,'complete','the marks of a page are a complete read of its Films');
  assert.ok(films.every(film=>film.prediction.state==='unavailable'),'no prediction route: typed, never a substitute');
+ // AIR-1030: directors by the canonical credit name, stored genres, and link facts from trusted claims only.
+ assert.deepEqual([row(45).directors,row(58).genres,row(1).genres],[[],[],['Drama']]);
+ assert.deepEqual([row(35).directors.length,row(1).directors.length],[1,1],'duplicate credits of one holder give one name');
+ assert.equal(row(1).directors[0],'Клинт Иствуд');
+ assert.deepEqual([row(1).tmdbId,row(1).letterboxdLid],['1001',null]);
+ const claims=copy('claims',`INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting) VALUES (${q(F[56])},'letterboxd','aB1',1,0),(${q(F[55])},'letterboxd','cD2',0,0),(${q(F[54])},'letterboxd','eF3',1,1);`);
+ const linked=(await list({DB:d1Standin(claims)},SURVIVOR,{limit:'3'})).body.films;
+ assert.deepEqual(linked.map(film=>film.letterboxdLid),['aB1',null,null]);
+ const failed=(await list(broken(file,'ROW_NUMBER() OVER (PARTITION BY film_id','NO_SUCH() OVER (PARTITION BY film_id'),SURVIVOR,{limit:'3'})).body;
+ assert.deepEqual(failed.films?.map(film=>film.directors),[null,null,null],'a failed optional read leaves the list');
+ const unlinked=(await list(broken(file,'HAVING COUNT(*)=1','HAVING NO_SUCH()'),SURVIVOR,{limit:'3'})).body;
+ assert.deepEqual(unlinked.films.map(film=>film.tmdbId),[null,null,null]);
  const redirected=(await list(env,SOURCE,{limit:'2'})).body;
  assert.deepEqual([redirected.verdict,redirected.requestedId,redirected.personId],['redirected',SOURCE,SURVIVOR]);
  // The screen replaces the address on a redirect and sends the retired id's `next` to the survivor: the walk goes on with no gap, repeat or stale error, filtered or not.
@@ -355,5 +367,11 @@ for(const params of [{},{status:'unmarked'},{watchlist:'1'}]){const answer=await
  assert.ok(seen.statements.every(statement=>/^\s*(SELECT|WITH)/i.test(statement)));
  assert.equal(seen.statements.some(statement=>/person_search_/.test(statement)),false);
  assert.equal(sha(fs.readFileSync(file)),before,'the reads left the database byte for byte unchanged');
+}
+// AIR-1030: the two row reads seek the page's Films, never scan the credit, record or claim tables.
+for(const mark of [/AS first FROM film_person_credit_record c /,/GROUP BY film_id,scheme HAVING COUNT/]){
+ const text=seen.statements.find(statement=>mark.test(statement));assert.ok(text,String(mark));
+ const plan=(await d1Standin(file).prepare('EXPLAIN QUERY PLAN '+text).all()).results.map(row=>row.detail).join('\n');
+ assert.doesNotMatch(plan,/SCAN (c|r|film_person_credit_record|person_record|film_external_id)\b/,plan);
 }
 console.log('person-page-route: PASS');

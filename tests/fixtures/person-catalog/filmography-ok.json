@@ -15,6 +15,15 @@
    "originalTitle": "Star Example",
    "year": 1977,
    "poster": "https://image.tmdb.org/t/p/w342/p.jpg",
+   "directors": [
+    "Анна Пример"
+   ],
+   "genres": [
+    "Фантастика",
+    "Приключения"
+   ],
+   "letterboxdLid": "aB12",
+   "tmdbId": "11",
    "watched": {
     "mark": "watched",
     "coverage": "complete"
@@ -42,6 +51,10 @@
    "originalTitle": "Untitled Original",
    "year": null,
    "poster": null,
+   "directors": null,
+   "genres": [],
+   "letterboxdLid": null,
+   "tmdbId": null,
    "watched": {
     "mark": "unmarked",
     "coverage": "partial"

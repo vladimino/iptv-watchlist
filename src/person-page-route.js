@@ -11,7 +11,9 @@
 // - The Person, its films and their order come from the S7 reader; the facts from src/person-film-facts.js. A mark that cannot be read is its typed `unavailable`/null on a normal answer; a FILTER whose
 //   authority cannot be read refuses the request, because an empty list would be a false statement.
 // - Unfiltered, the programme marks are read for the Films of the page only. With `programme=1` the whole pinned window decides (ADR 0271 decision 3), and it refuses when that window cannot be read.
-import {database,many,one} from './film-person-authority.js';
+import {database,many,one,PERSON_NAME_FACTS_SQL,PERSON_ORIGINAL_SQL} from './film-person-authority.js';
+import {canonicalCreditName} from './domain/canonical-person-read-model.js';
+import {declaredLanguage} from './localization-resolution.js';
 import {openPersonGate,readCanonicalPerson} from './canonical-person-reader.js';
 import {PERSON_FILM_ID_SQL,readAllPersonFilms,readPersonFilmsByYear} from './person-filmography-reader.js';
 import {displayTitles as canonicalDisplayTitles} from './canonical-read-model.js';
@@ -127,6 +129,23 @@ async function filtersOf(env,query,authorities,nowMs){
 }
 const FILM_ROWS_SQL='SELECT f.id AS film_id,f.original_title,m.poster,m.genres_json FROM film f LEFT JOIN film_metadata m ON m.film_id=f.id WHERE f.id IN (SELECT value FROM json_each(?))';
 const genresOf=value=>{try{const list=JSON.parse(value);return Array.isArray(list)?list:[];}catch{return [];}};
+// AIR-1030. The directors of the page Films in ONE statement with one bind: the source order of the canonical credit selection (legacy rows first), one row per holder, at most
+// PERSON_PAGE_DIRECTOR_CAP per Film; the name is the shared credit name policy (canonicalCreditName), as on the Film page. A holder without a usable name is left out.
+export const PERSON_PAGE_DIRECTOR_CAP=3;
+const CREDIT_ORDER="CASE WHEN c.source='legacy' THEN 0 ELSE 1 END,c.source_ordinal,c.record_id,c.source";
+const DIRECTORS_SQL=`SELECT u.film_id,NULL AS name,${PERSON_NAME_FACTS_SQL('u.person_id')} AS name_facts,${PERSON_ORIGINAL_SQL('u.person_id')} AS original FROM (SELECT film_id,person_id,ROW_NUMBER() OVER (PARTITION BY film_id ORDER BY sr,source_ordinal,record_id,source) AS ordinal FROM (SELECT c.film_id,r.person_id,CASE WHEN c.source='legacy' THEN 0 ELSE 1 END AS sr,c.source_ordinal,c.record_id,c.source,ROW_NUMBER() OVER (PARTITION BY c.film_id,r.person_id ORDER BY ${CREDIT_ORDER}) AS first FROM film_person_credit_record c INNER JOIN person_record r ON r.record_id=c.record_id WHERE c.role='director' AND c.film_id IN (SELECT value FROM json_each(?))) WHERE first=1) u WHERE u.ordinal<=${PERSON_PAGE_DIRECTOR_CAP} ORDER BY u.film_id,u.ordinal`;
+async function directorsOf(env,ids){
+ const names=new Map(ids.map(id=>[id,[]]));
+ for(const row of await many(database(env),DIRECTORS_SQL,[JSON.stringify(ids)])){const name=text(canonicalCreditName(row,declaredLanguage).name);if(name)names.get(row.film_id).push(name);}
+ return names;
+}
+// The Letterboxd link facts: only trusted, non-conflicting claims, and only when a scheme names exactly one value. Never derived from a title.
+const LINK_CLAIMS_SQL="SELECT film_id,scheme,MIN(value) AS value FROM film_external_id WHERE film_id IN (SELECT value FROM json_each(?)) AND scheme IN ('letterboxd','tmdb') GROUP BY film_id,scheme HAVING COUNT(*)=1 AND MIN(trusted)=1 AND MAX(conflicting)=0";
+async function linksOf(env,ids){
+ const links=new Map();
+ for(const claim of await many(database(env),LINK_CLAIMS_SQL,[JSON.stringify(ids)]))links.set(claim.film_id,{...links.get(claim.film_id),[claim.scheme]:claim.value});
+ return links;
+}
 function titleOf(entry){
  if(entry?.tier==='owner_conflict')return {title:null,titleState:'title_conflict'};
  return text(entry?.value)?{title:entry.value,titleState:'resolved'}:{title:null,titleState:'title_missing'};
@@ -138,13 +157,15 @@ async function filmsOf(env,page,{authorities,programme,nowMs,predictions}){
  const ids=page.map(film=>film.filmId);
  if(!ids.length)return {films:[],programme:programme||{state:'complete'}};
  const filmRows=many(database(env),FILM_ROWS_SQL,[JSON.stringify(ids)]).then(list=>new Map(list.map(row=>[row.film_id,row])));
- const [rows,titled,personal,listed,marks,forecast]=await Promise.all([filmRows,
+ const [rows,titled,personal,listed,marks,forecast,directors,links]=await Promise.all([filmRows,
   orNull(canonicalDisplayTitles(env,ids)),readPersonalMarks(env,ids),readWatchlistMarks(env,ids,authorities),programme||readProgrammeMarks(env,ids,{nowMs}),
   predictions?orNull(filmRows.then(rows=>predictions(ids.map(filmId=>({filmId,genres:genresOf(rows.get(filmId)?.genres_json)}))))):null,
+  orNull(directorsOf(env,ids)),orNull(linksOf(env,ids)),
  ]);
  return {programme:marks,films:page.map(({filmId,roles,year})=>{
   const row=rows.get(filmId);
   return {filmId,roles,...(titled?titleOf(titled.titles.get(filmId)):{title:null,titleState:'unavailable'}),originalTitle:text(row?.original_title),year,poster:text(row?.poster),
+   directors:directors?.get(filmId)??null,genres:genresOf(row?.genres_json).filter(text),letterboxdLid:links?.get(filmId)?.letterboxd??null,tmdbId:links?.get(filmId)?.tmdb??null,
    ...personal.get(filmId),prediction:forecast?.get(filmId)||{...UNREAD_PREDICTION},watchlist:listed.get(filmId),programme:marks.marks.get(filmId)??null};
  })};
 }
