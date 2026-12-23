@@ -191,13 +191,19 @@ export async function relevanceFacts(env,filmIds,{universal=false,occurrences=nu
 // for availability. Backed-off rows, typed blockers (an identity disagreement, an owner lock) and redirected Films are not
 // addressed either. Ordered by the occurrence's due time, then Film. Bounded by the page. -> [{filmId, personal:true, available:null, addressed:true}]
 // `ignoreRetry`: Person-lane deferral (AIR-815 22:30) still treats a future `retry_at` as an outstanding Watchlist core obligation. The pick keeps `ignoreRetry` off, so a backed-off Film is not fetched.
+// ADR 0281: the bounds of a Diary obligation. Only a viewing FIRST observed within a day (history and imports keep their original observation time), read from the newest `DIARY_TAIL` stored viewings only (rowid order,
+// so the cost does not grow with history), at most `DIARY_WINDOW` Films, and only until the Film's core work has failed `DIARY_FAST_ATTEMPTS` times in a row (transport or throw), after which it is ordinary work.
 export const DIARY_PERSON_HOLD_MS=10*60000;
-// ADR 0281: the Films of the Letterboxd Diary (a `personal_viewing` row) with first-core work, derived from the facts and nothing stored. Driven from the viewings (a small table). Only a `due` core row or a pending anchor
-// check counts: a core that failed and waits for repair goes back to the ordinary service. -> [{filmId, dueAt}], oldest observation first. An unreadable source selects nothing (the ordinary service still works the Film).
-async function diaryCoreWork(handle,{until,skip}){
+export const DIARY_FRESH_MS=24*3600000;
+export const DIARY_TAIL=100;
+export const DIARY_WINDOW=10;
+export const DIARY_FAST_ATTEMPTS=3;
+// The Diary Films with first-core work, derived from the facts and nothing stored. Only a `due` core row or a pending anchor check counts: a core that failed and waits for repair goes back to the ordinary service.
+// -> [{filmId, dueAt}], newest observation first. An unreadable source selects nothing (the ordinary service still works the Film).
+async function diaryCoreWork(handle,{now,until,skip}){
  try{
-  const rows=await many(handle,`SELECT v.film_id AS film_id,MIN(v.first_observed_at) AS seen FROM personal_viewing v WHERE EXISTS (SELECT 1 FROM catalog_enrichment_state s WHERE s.film_id=v.film_id AND s.held=0 AND COALESCE(s.retry_at,'')<=? AND ((s.part='film' AND s.status='active' AND s.reason='check_anchors') OR (s.part='core' AND s.status='due' AND NOT ${LOCKED_CORE})) AND NOT ${DISAGREES}) AND NOT EXISTS (SELECT 1 FROM film_redirect r WHERE r.from_id=v.film_id) GROUP BY v.film_id ORDER BY seen,v.film_id`,[until]);
-  return rows.filter(row=>!skip.has(row.film_id)).map(row=>({filmId:row.film_id,dueAt:row.seen}));
+  const rows=await many(handle,`SELECT v.film_id AS film_id,MAX(v.first_observed_at) AS seen FROM (SELECT film_id,first_observed_at FROM personal_viewing ORDER BY rowid DESC LIMIT ${DIARY_TAIL}) v WHERE v.first_observed_at>? AND v.film_id NOT IN (SELECT value FROM json_each(?)) AND EXISTS (SELECT 1 FROM catalog_enrichment_state s WHERE s.film_id=v.film_id AND s.held=0 AND COALESCE(s.retry_at,'')<=? AND ((s.part='film' AND s.status='active' AND s.reason='check_anchors') OR (s.part='core' AND s.status='due' AND NOT ${LOCKED_CORE})) AND NOT ${DISAGREES}) AND NOT EXISTS (SELECT 1 FROM catalog_enrichment_state t WHERE t.film_id=v.film_id AND t.part IN ('core','film') AND t.transport_streak>=${DIARY_FAST_ATTEMPTS} AND t.status IN ('due','deferred_repair','active')) AND NOT EXISTS (SELECT 1 FROM film_redirect r WHERE r.from_id=v.film_id) GROUP BY v.film_id ORDER BY seen DESC,v.film_id`,[new Date(Date.parse(now)-DIARY_FRESH_MS).toISOString(),JSON.stringify([...skip]),until]);
+  return rows.map(row=>({filmId:row.film_id,dueAt:row.seen}));
  }catch{return [];}
 }
 export async function addressedFilms(env,{now,occurrences,skip=new Set(),limit=BUDGET.window,ignoreRetry=false}){
@@ -212,7 +218,7 @@ export async function addressedFilms(env,{now,occurrences,skip=new Set(),limit=B
   }catch{rows=[];}
  }
  // The Person lane defers for a Diary Film only while its next attempt is near, so a long backoff never holds Person work.
- const diary=await diaryCoreWork(handle,{until:ignoreRetry?new Date(Date.parse(now)+DIARY_PERSON_HOLD_MS).toISOString():now,skip});
+ const diary=await diaryCoreWork(handle,{now,until:ignoreRetry?new Date(Date.parse(now)+DIARY_PERSON_HOLD_MS).toISOString():now,skip});
  // Readiness is the ONE canonical derivation (ADR 0244 decision 7, `usableCoreReadiness`), evaluated per candidate from indexed facts keyed by `film.id`: a stable alias, the `core` rows across sources and the usable fields. A terminal
  // core row alone is not readiness: terminal-but-empty metadata with another core still due stays an obligation, while a ready Film with only a refresh or another source's due core row earns no precedence. An unreadable fact is unsettled
  // and never selects (the ordinary service still works the Film).
@@ -280,7 +286,7 @@ export async function addressedFilms(env,{now,occurrences,skip=new Set(),limit=B
  // Watchlist obligations first, whole; the Diary follows and never stands before a Watchlist Film.
  const watchlist=[...listed.filter(item=>due.has(item.filmId)&&wanted(item)),...listed.filter(item=>titles.has(item.filmId)&&wanted(item))];
  const taken=new Set(watchlist.map(item=>item.filmId));
- return [...watchlist,...diary.filter(item=>due.has(item.filmId)&&!taken.has(item.filmId)).map(item=>({...item,diary:true}))].slice(0,limit).map(item=>({filmId:item.filmId,dueSince:item.dueAt??now,personal:true,available:null,addressed:true,...(item.diary?{diary:true}:{})}));
+ return [...watchlist,...diary.filter(item=>due.has(item.filmId)&&!taken.has(item.filmId)).slice(0,DIARY_WINDOW).map(item=>({...item,diary:true}))].slice(0,limit).map(item=>({filmId:item.filmId,dueSince:item.dueAt??now,personal:true,available:null,addressed:true,...(item.diary?{diary:true}:{})}));
 }
 // ADR 0281: a Diary Film's first core is outstanding in the same way (while its next attempt is within ten minutes).
 // Person skip must hold while a Watchlist occurrence's FIRST core is outstanding, not only while that core is currently runnable. The pick used to key the skip on `addressedFilms` (`retry_at<=now`). After a `processFilm` error the
@@ -773,7 +779,10 @@ export async function drain(rawEnv,{runId,clock=()=>new Date().toISOString(),too
    // the next iteration continues with the ordinary classes.
    // The precedence lives INSIDE the live class: the class is chosen first by the committed-unit share (a due background Film keeps its guaranteed share however many obligations are added), and only a `live` pick takes the
    // addressed Film ahead of the paged live head. No hard quota is invented: with no background work due the live class runs as before.
-   const addressed=due.addressed.find(item=>!skip.has(item.filmId))||null;
+   // ADR 0280: the other work keeps its share of committed units. A Diary obligation yields it (ADR 0281); a Watchlist one stays ahead.
+   const restTurn=(baseRest+counts.committedRest)*7<baseCore+counts.committedCore;
+   const yieldDiary=restTurn&&due.live.some(item=>!item.core);
+   const addressed=due.addressed.find(item=>!skip.has(item.filmId)&&!(item.diary&&yieldDiary))||null;
    const waiting=lane=>due[lane].length>0||due.core[lane].length>0;
    filmWaiting=waiting('live')||waiting('background')||!!addressed;
    const klass=nextLane({filmLive:waiting('live')||!!addressed,filmBackground:waiting('background'),personLive:!!personPicks.live,personHistory:!!personPicks.background,committedLive:baseLive+counts.committedLive,committedBackground:baseBackground+counts.committedBackground});
@@ -787,7 +796,6 @@ export async function drain(rawEnv,{runId,clock=()=>new Date().toISOString(),too
    if(counts.films>=maxFilms)return finish('handover');
    const personPick=personPicks[klass];
    // ADR 0280: within a class, Films that lack core go first; while others wait too, they keep about one committed unit (or attempt) in eight. The addressed obligation stays ahead of both.
-   const restTurn=(baseRest+counts.committedRest)*7<baseCore+counts.committedCore;
    const ordinaryHead=lane=>{
     const rest=due[lane].find(item=>!item.core),lacking=[...due[lane].filter(item=>item.core),...due.core[lane]];
     if(!due.preferMarked)lacking.sort(byDueSince);
