@@ -115,12 +115,12 @@ const PageTitle = (() => {
   // only the address path selects it, so a query (filters, a channel, a sort) never changes a title. `film` and `person` are the names while loading.
   const SECTIONS = {
     home: {path: '/', name: ''},
-    films: {path: '/films', name: 'Каталог фильмов'},
-    people: {path: '/people', name: 'Каталог персон'},
+    films: {path: '/films', name: 'Фильмы'},
+    people: {path: '/people', name: 'Люди'},
     events: {path: '/events', name: 'События'},
-    programme: {name: 'Программа передач'},
+    programme: {name: 'Программа'},
     film: {name: 'Фильм'},
-    person: {name: 'Персона'},
+    person: {name: 'Человек'},
   };
   return {
     of,

@@ -15,7 +15,7 @@ assert.equal(PageTitle.film('Интерстеллар',2014),'Интерстел
 for(const unknown of [undefined,null,0,''])assert.equal(PageTitle.film('Интерстеллар',unknown),'Интерстеллар · В эфире','an unknown year is never written');
 assert.equal(PageTitle.admin(),'Админка · В эфире');
 assert.deepEqual(['home','films','people','events','programme','film','person'].map(PageTitle.section),
- ['В эфире','Каталог фильмов · В эфире','Каталог персон · В эфире','События · В эфире','Программа передач · В эфире','Фильм · В эфире','Персона · В эфире']);
+ ['В эфире','Фильмы · В эфире','Люди · В эфире','События · В эфире','Программа · В эфире','Фильм · В эфире','Человек · В эфире']);
 assert.deepEqual(['/','/films','/people','/events','/unknown'].map(PageTitle.sectionAt),['home','films','people','events','home']);
 assert.equal(PageTitle.admin('Каталог'),'Админка: Каталог · В эфире');
 
@@ -96,13 +96,24 @@ const header=async(page,id,body,status)=>{
  await page.go(`selectEventType('all')`);
  assert.equal(page.title,'В эфире');
 }
-// The section comes from the address path alone: a query (the home catalog switch, a filter, a channel) changes nothing, and `/films` has its row.
+// The section comes from the address path alone: a query (the home catalog switch, a filter, a channel) changes nothing.
 {
  const page=open('/?q=a&channel=one&catalog=all');await tick();
  assert.equal(page.title,'В эфире');
- await page.go(`window.history.replaceState(null,'','/films?channel=one');syncPageTitle()`);
- assert.equal(page.title,'Каталог фильмов · В эфире');
+ await page.go(`openFilmsScreen()`);
+ assert.deepEqual([page.path,page.title],['/films','Фильмы · В эфире']);
+ await page.go(`openFilm('tmdb_1')`);
+ await page.answer(FILM+'1',film(1,'Интерстеллар',2014));
+ await page.go('window.history.back()');
+ assert.equal(page.title,'Фильмы · В эфире');
+ await page.go('window.history.back()');
+ assert.equal(page.title,'В эфире');
+ await page.go('window.history.forward()');
+ assert.equal(page.title,'Фильмы · В эфире');
+ await page.go(`showHome('/')`);
+ assert.equal(page.title,'В эфире');
 }
+{const page=open('/films?q=a');await tick();assert.equal(page.title,'Фильмы · В эфире');}
 // Film: loading, then the canonical title and year; home, events, person and back through the history.
 {
  const page=open('/film/tmdb_1');
@@ -117,11 +128,11 @@ const header=async(page,id,body,status)=>{
  assert.equal(page.title,'Без года · В эфире');
 
  await page.go(`openPersonRoute('/person/p1')`);
- assert.equal(page.title,'Персона · В эфире');
+ assert.equal(page.title,'Человек · В эфире');
  await header(page,'p1',person('p1','Кристофер Нолан'));
  assert.equal(page.title,'Кристофер Нолан · В эфире');
  await page.go(`openPersonRoute('/person/p2')`);
- assert.equal(page.title,'Персона · В эфире');
+ assert.equal(page.title,'Человек · В эфире');
  await header(page,'p2',person('p2','Грета Гервиг'));
  assert.equal(page.title,'Грета Гервиг · В эфире');
 
@@ -132,18 +143,18 @@ const header=async(page,id,body,status)=>{
  await page.go(`showHome('/')`);
  assert.equal(page.title,'В эфире');
  await page.go(`openPersonRoute('/people')`);
- assert.equal(page.title,'Каталог персон · В эфире');
+ assert.equal(page.title,'Люди · В эфире');
 
  const back=[['/','В эфире'],['/events','События · В эфире'],['/person/p2','Грета Гервиг · В эфире'],['/person/p1','Кристофер Нолан · В эфире'],['/film/tmdb_2','Без года · В эфире'],['/film/tmdb_1','Интерстеллар (2014) · В эфире']];
- // A Person page that had not shown its films is read again, so it says «Персона» until its header answers.
+ // A Person page that had not shown its films is read again, so it says «Человек» until its header answers.
  const step=async(move,path,title)=>{
   await page.go('window.history.'+move+'()');
   const id=path.match(/^\/person\/(.+)$/)?.[1];
-  if(id){assert.equal(page.title,'Персона · В эфире');await header(page,id,person(id,title.split(' · ')[0]));}
+  if(id){assert.equal(page.title,'Человек · В эфире');await header(page,id,person(id,title.split(' · ')[0]));}
   assert.deepEqual([page.path,page.title],[path,title],move+' to '+path);
  };
  for(const [path,title] of back)await step('back',path,title);
- for(const [path,title] of [...back.slice(0,-1).reverse(),['/people','Каталог персон · В эфире']])await step('forward',path,title);
+ for(const [path,title] of [...back.slice(0,-1).reverse(),['/people','Люди · В эфире']])await step('forward',path,title);
 }
 // A Person page restored from memory on Back shows its name at once.
 {
@@ -195,12 +206,12 @@ for(const [body,status,title] of [
 }
 for(const [body,title] of [[{verdict:'absent'},'Персона не найдена'],[{verdict:'invalid'},'Персона не найдена'],[{verdict:'unavailable'},'Персона временно недоступна']]){
  const page=open('/person/p1');
- assert.equal(page.title,'Персона · В эфире');
+ assert.equal(page.title,'Человек · В эфире');
  await header(page,'p1',{contract:'person-detail/1',...body});
  assert.equal(page.title,title+' · В эфире');
 }
 {const page=open('/person/%zz');assert.equal(page.title,'Персона не найдена · В эфире');}
-{const page=open('/people');assert.equal(page.title,'Каталог персон · В эфире');}
+{const page=open('/people');assert.equal(page.title,'Люди · В эфире');}
 {const page=open('/events');assert.equal(page.title,'События · В эфире');}
 
 // The titles come from what is shown: the writer itself reads nothing, and navigation asks only the reads of the screen it opens.

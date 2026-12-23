@@ -234,7 +234,6 @@ function applyEventsScreen(on){
  resetEventPrefetch();
  if(eventsScreen)syncEventTypeFromUrl();else{cancelEventSearch();renderActivity();}
  syncReturnLink();
- syncPageTitle();
  if(typeof window.scrollTo==='function')window.scrollTo(0,eventsScreen?0:movieScrollY||0);
 }
 function openEventsScreen(trigger){
@@ -261,11 +260,6 @@ function personScreenModule(route){
  if(route.kind==='people')return typeof PersonCatalog==='undefined'?null:PersonCatalog;
  return typeof PersonPage==='undefined'?null:PersonPage;
 }
-// AIR-1021: the title of a screen that names no object. The Film screen (renderFilmShell) and the Person screens write their own.
-function syncPageTitle(){
- if(filmScreen||personScreen)return;
- PageTitle.set(PageTitle.section(eventsScreen?'events':PageTitle.sectionAt(currentPathname())));
-}
 function applyPersonScreen(route,navigation){
  const previous=personScreen;
  if(!route&&!previous)return;
@@ -280,7 +274,7 @@ function applyPersonScreen(route,navigation){
  syncReturnLink();
  markNav();
  if(typeof window.scrollTo==='function')window.scrollTo(0,personScreen?0:movieScrollY||0);
- if(!personScreen){syncPageTitle();return;}
+ if(!personScreen)return;
  // Replaces the previous screen's title at once; PersonPage then writes the name it paints.
  PageTitle.set(PageTitle.section(personScreen.kind));
  personScreenModule(personScreen)?.show?.($(personScreen.kind==='people'?'#people-screen':'#person-screen'),{
@@ -298,6 +292,12 @@ function markNav(){
   if(current?.[0]===name)link.setAttribute?.('aria-current',current[1]);else link.removeAttribute?.('aria-current');
  }
  document.documentElement?.classList?.toggle('films-screen',path==='/films'&&!personScreen&&!filmScreen&&!eventsScreen);
+ syncPageTitle(path);
+}
+// AIR-1021: the title of a screen that names no object. The Film screen (renderFilmShell) and the Person screens write their own.
+function syncPageTitle(path){
+ if(filmScreen||personScreen)return;
+ PageTitle.set(PageTitle.section(eventsScreen?'events':PageTitle.sectionAt(path)));
 }
 // «Фильмы»: the full-catalog browse on its own address. The programme filters stay in the `return` target.
 function openFilmsScreen(){
@@ -651,7 +651,7 @@ function applyFilmScreen(id){
  document.documentElement?.classList?.toggle('film-screen',!!filmScreen);
  const screen=$('#film-screen');
  if(screen)screen.hidden=!filmScreen;
- if(filmScreen)renderFilmShell();else syncPageTitle();
+ if(filmScreen)renderFilmShell();
  const remembered=next&&filmScrollById.has(String(next))?filmScrollById.get(String(next)):0;
  if(next)filmScrollById.delete(String(next));
  if(typeof window.scrollTo==='function')window.scrollTo(0,filmScreen?remembered:movieScrollY||0);
