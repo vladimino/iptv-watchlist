@@ -57,6 +57,15 @@ const value = (file, id) => sql(file, `SELECT personal_updated_at AS at FROM fil
   assert.equal((await search(env, {sort: 'recent', q: 'alpha'})).body.error.reason, 'sort_requires_browse');
 }
 {
+  // A rating filter keeps the order: changed Films first, then the others, read from their Personal facts.
+  const {file, env} = world();
+  exec(file, `INSERT INTO personal_stage (stage,state,generation,flip_generation,updated_at) VALUES ('A','open',1,1,'${T}');` +
+    ['a', 'c', 'e'].map(id => `INSERT INTO personal_fact (film_id,kind,value,observed_at,source,source_ref,source_key,ingested_at,observation_id,effective_on,rev,updated_at) VALUES ('film:${id}','rating',5,'${T}','owner',NULL,'k',NULL,'${id.repeat(64)}',NULL,1,'${T}');`).join(''));
+  touch(file, 'e', '2026-12-20T00:00:00.000Z');
+  touch(file, 'b', '2026-12-21T00:00:00.000Z');
+  for (const limit of [1, 25]) assert.deepEqual(await all(env, {sort: 'recent', rated: 'true', limit}), {ids: 'eac', plan: 'walk:recent'});
+}
+{
   // Before 0096 the recent order is the alphabetical one.
   const {env} = world(95);
   assert.equal((await all(env, {sort: 'recent', limit: 2})).ids, 'abcde');
