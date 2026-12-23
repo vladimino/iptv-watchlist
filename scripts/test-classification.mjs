@@ -85,6 +85,14 @@ export const FILES={
  "admin-live-health.mjs": {
   "suite": "core"
  },
+ "admin-live-limbo-mutation.mjs": {
+  "suite": "non-functional",
+  "kind": "mutation",
+  "note": "AIR-1030: one-rule mutants of live Limbo and identity work in the built bundle; each is killed by admin-live-limbo."
+ },
+ "admin-live-limbo.mjs": {
+  "suite": "core"
+ },
  "admin-live-person-queues-mutation.mjs": {
   "suite": "non-functional",
   "kind": "mutation",
@@ -1448,6 +1456,9 @@ export const FILES={
   "suite": "core"
  },
  "availability-window.mjs": {
+  "suite": "core"
+ },
+ "guide-window.mjs": {
   "suite": "core"
  },
  "availability-parity.mjs": {

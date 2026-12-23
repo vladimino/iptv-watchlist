@@ -17,10 +17,12 @@ export const ENDED = ['complete', 'errored', 'terminated', 'absent'];
 // AIR-571 E: the independent cron of the Letterboxd Sync `ensure`, at minute 30 UTC (a Madrid `:30` in CET and CEST). The Worker dispatches it in `scheduled`; the cron itself is NOT in wrangler.jsonc until the owner's
 // activation GO (the three existing triggers are unchanged), so this constant and the dispatch are dormant until then.
 export const CRON = '30 * * * *';
-export const LIMITS = {stepCap: 200, sleepFloorMs: 1000, deadlineMarginMs: 5 * 60000, startupGraceMs: 15 * 60000, eventBatch: 4, eventAttempts: 12, missedBack: 4, watchlistStaleMs: 24 * 3600000, mirrorStaleMs: 2 * 3600000, mirrorStaleAttempts: 3, controlAttempts: 4};
+export const LIMITS = {stepCap: 200, sleepFloorMs: 1000, deadlineMarginMs: 5 * 60000, startupGraceMs: 15 * 60000, eventBatch: 4, eventAttempts: 12, missedBack: 4, watchlistStaleMs: 24 * 3600000, mirrorStaleMs: 2 * 3600000, mirrorStaleAttempts: 3, controlAttempts: 4, effectsRetryMs: [60000, 5 * 60000, 15 * 60000]};
 export const RATINGS_OUTCOMES = ['finished', 'rate_limited', 'blocked', 'error', 'interrupted', 'skipped_missed', 'noop'];
 export const WATCHLIST_OUTCOMES = ['committed', 'no_change', 'incomplete', 'unavailable', 'rate_limited', 'error', 'interrupted', 'skipped_missed', 'disabled'];
 const TERMINAL = ['finished', 'error', 'interrupted', 'skipped_missed'];
+// The pre-scan drain outcomes that mean "an effect is still owed" (letterboxd-sync-repository.js drainEffects).
+const EFFECT_HELD = ['effect_failed', 'effects_failed', 'effects_unreadable', 'effects_backlog', 'effect_unavailable'];
 const iso = ms => new Date(ms).toISOString();
 const uuid = () => crypto.randomUUID();
 const dbOf = env => (env && env.DB && typeof env.DB.prepare === 'function') ? env.DB : null;
@@ -816,6 +818,29 @@ async function runPhase(env, port, ctx, name, allowed, step, nameOf) {
   }
   return {outcome: 'interrupted', at: iso(ctx.now()), reason: 'step_cap'};
 }
+// AIR-1054: a short storage fault is retried inside the SAME run (these pauses, never past the slot deadline) instead of waiting for the next hourly `ensure`.
+const RETRY_PAUSES_MS = [60000, 5 * 60000];
+const TRANSIENT = ['d1_unavailable', 'step_failed'];
+// AIR-1054: what the Watchlist phase observed, kept on the slot until it closes, so a successor run publishes it instead of scanning again and reporting «no change». Bounded to the column limit: the film lists
+// are cut from the end, the counts stay true.
+function watchlistCarry(watchlist) {
+  if (!['committed', 'no_change'].includes(watchlist.outcome)) return null;
+  const carry = {resume: 1, snapshotVersion: watchlist.snapshotVersion ?? null, lastSuccessAt: watchlist.lastSuccessAt ?? null, total: watchlist.total ?? null, baseline: watchlist.baseline === true,
+    addedCount: watchlist.addedCount ?? (watchlist.added?.length ?? 0), removedCount: watchlist.removedCount ?? (watchlist.removed?.length ?? 0), added: filmsOf(watchlist.added), removed: filmsOf(watchlist.removed),
+    admission: admissionSummary(watchlist.admission), facts: watchlist.facts ?? null};
+  let text = JSON.stringify(carry);
+  while (text.length > 4000 && (carry.added.length || carry.removed.length)) {
+    (carry.added.length >= carry.removed.length ? carry.added : carry.removed).pop();
+    text = JSON.stringify(carry);
+  }
+  return text.length <= 4000 ? text : null;
+}
+function carriedWatchlist(slot) {
+  const {outcome, at, summary} = slot.watchlist;
+  if (!summary || summary.resume !== 1 || !['committed', 'no_change'].includes(outcome)) return null;
+  const {resume, ...rest} = summary;
+  return {...rest, done: true, outcome, at};
+}
 function watchlistWakeLog(outcome, reason) {
   try { console.log(JSON.stringify({event: 'watchlist_discovery_wake', outcome, reason: typeof reason === 'string' ? reason.slice(0, 48) : null})); } catch {}
 }
@@ -842,7 +867,7 @@ export async function run(env, payload, step, hooks = {}) {
     if (!adm.ok) return {ok: false, reason: adm.reason};
     if (adm.slot.closedAt) return {ok: false, reason: 'complete'};
     const moved = await updateSlot(env, adm.slot, epoch, {status: 'running', phase: 'ratings', started_at: adm.slot.startedAt || iso(now()), updated_at: iso(now())}).catch(() => null);
-    return moved ? {ok: true, runId: moved.runId || ('lbrun-' + key + '-' + series)} : {ok: false, reason: 'write_conflict'};
+    return moved ? {ok: true, runId: moved.runId || ('lbrun-' + key + '-' + series), watchlist: carriedWatchlist(adm.slot)} : {ok: false, reason: 'write_conflict'};
   });
   if (!entry.ok) return {stopped: true, reason: entry.reason, slotKey: key};
   const ctx = {slotKey: key, series, epoch, runId: entry.runId, now, clock: hooks.clock || now, deadline: nextDue - LIMITS.deadlineMarginMs, env};
@@ -854,14 +879,15 @@ export async function run(env, payload, step, hooks = {}) {
   // Phase 1. A failure here never blocks phase 2 (T7).
   const ratings = await runPhase(env, ports.ratings, ctx, 'ratings', RATINGS_OUTCOMES, step, nameOf);
   await advance({phase: 'watchlist', ratings_outcome: ratings.outcome, ratings_at: ratings.at});
-  // Phase 2. Attempted once per run; a Diary failure or rate limit does not cancel it, and its failure does not undo phase 1 (T8).
-  const watchlist = await runPhase(env, ports.watchlist, ctx, 'watchlist', WATCHLIST_OUTCOMES, step, nameOf);
-  await advance({phase: 'reconciliation', watchlist_outcome: watchlist.outcome, watchlist_at: watchlist.at});
+  // Phase 2. Attempted once per slot once it succeeded; a Diary failure or rate limit does not cancel it, and its failure does not undo phase 1 (T8).
+  const watchlist = entry.watchlist || await runPhase(env, ports.watchlist, ctx, 'watchlist', WATCHLIST_OUTCOMES, step, nameOf);
+  const carry = watchlistCarry(watchlist);
+  await advance({phase: 'reconciliation', watchlist_outcome: watchlist.outcome, watchlist_at: watchlist.at, ...(carry ? {watchlist_summary: carry} : {})});
   if (['committed', 'no_change'].includes(watchlist.outcome)) await noteWatchlistWake(env, now());
   // Between the scan and the reconciliation: the causal effects of the snapshot this run just promoted are applied NOW, so the films it removed are in the Ratings queue before phase 3 looks them up (the accepted
   // sequence). Best effort and bounded: an effect that cannot be applied stays pending and is retried by the next run; it never fails the slot.
   let effectsResult = null;
-  if (isPort(ports.watchlist) && typeof ports.watchlist.afterRecorded === 'function' && watchlist.outcome === 'committed') {
+  if (isPort(ports.watchlist) && typeof ports.watchlist.afterRecorded === 'function' && (watchlist.outcome === 'committed' || entry.watchlist)) {
     effectsResult = await step.do(nameOf('effects'), () => ports.watchlist.afterRecorded(ctx).catch(() => ({drained: false}))).catch(() => null);
   }
   // AIR-697: the admission ledger continues in the SAME run, as bounded durable steps. One admission step resolves at most three ids; without this a slot with more than three new films would
@@ -895,11 +921,23 @@ export async function run(env, payload, step, hooks = {}) {
   }
   const watchlistFinal = admissionRan && (admissionStop || finalStatus !== undefined) ? {...watchlist, admission: aggregateAdmission(watchlist.admission, admissionSteps, admissionStop, finalStatus)} : watchlist;
   // Phase 3. Operational only: it never changes an Event outcome and never creates a third Event.
-  const reconcile = await runPhase(env, ports.reconcile, ctx, 'reconcile', ['done', 'deferred', 'error', 'skipped'], step, nameOf);
+  // AIR-1054: a port that threw (no contract of its own) is tried again after a pause; an outcome the pipeline stated, including an interruption, is final.
+  // The wake time is decided inside a step: on a replay the clock is later, and the decision (and so every later step name) must not change.
+  const pause = async (name, ms) => {
+    const wake = await step.do(nameOf(name + '-at'), async () => ctx.now() + ms < ctx.deadline ? ctx.now() + ms : null);
+    if (wake === null) return false;
+    await step.sleepUntil(nameOf(name), new Date(wake));
+    return true;
+  };
+  let reconcile = await runPhase(env, ports.reconcile, ctx, 'reconcile', ['done', 'deferred', 'error', 'skipped'], step, nameOf);
+  for (const ms of RETRY_PAUSES_MS) {
+    if (reconcile.outcome !== 'error' || reconcile.interrupted || !TRANSIENT.includes(reconcile.reason) || !await pause('reconcile-retry', ms)) break;
+    reconcile = await runPhase(env, ports.reconcile, ctx, 'reconcile', ['done', 'deferred', 'error', 'skipped'], step, nameOf);
+  }
   // The AIR-361 contract is complete only when the run ended, which phase 3 does; either phase may hand it over.
   // An interruption the reconciliation phase met (its own run record, or a lost lease in the removal phase) travels beside the Ratings outcome; it never changes a finished Diary outcome and never adds a third Event.
   const ratingsFinal = {...ratings, event: ratings.event || reconcile.event || null, ...(reconcile.interrupted && ratings.outcome !== 'interrupted' ? {interruption: reconcile.interrupted} : {})};
-  const closed = await step.do(nameOf('close'), async () => {
+  const close = () => step.do(nameOf('close'), async () => {
     const adm = await admit(env, {slotKey: key, series, epoch});
     if (!adm.ok) return {closed: false, reason: adm.reason};
     if (adm.slot.closedAt) return {closed: true, again: true};
@@ -908,8 +946,22 @@ export async function run(env, payload, step, hooks = {}) {
     const result = await closeSlot(env, adm.slot, {status, ratings: ratingsFinal, watchlist: watchlistFinal, reconciliation: ['done', 'deferred', 'error', 'skipped'].includes(reconcile.outcome) ? reconcile.outcome : 'deferred', epoch, now: now()}).catch(error => ({closed: false, reason: classifyThrown(error)}));
     return {closed: result.closed === true, status, reason: result.reason};
   });
+  let closed = await close();
+  for (const ms of RETRY_PAUSES_MS) {
+    if (closed.closed || closed.reason !== 'd1_unavailable' || !await pause('close-retry', ms)) break;
+    closed = await close();
+  }
   // Delivery follows the close but never gates it: a pending Event is delivered by this call, by a later run or by `ensure`.
   await step.do(nameOf('deliver'), () => deliverEvents(env, {now: now()}).catch(() => ({delivered: 0, failed: 0, pending: 0})));
+  // A causal effect that failed (a D1 overload, say) is not left to the next six-hour slot: AFTER the slot is closed and delivered, the drain is tried again a bounded number of times, inside this slot's window.
+  if (isPort(ports.watchlist) && typeof ports.watchlist.afterRecorded === 'function' && (effectsResult ? effectsResult.drained === false : EFFECT_HELD.includes(watchlist.reason) || (watchlist.outcome === 'committed'))) {
+    for (const delay of LIMITS.effectsRetryMs) {
+      if (ctx.now() + delay >= ctx.deadline) break;
+      await step.sleepUntil(nameOf('effects-retry-sleep'), new Date(ctx.now() + delay));
+      const retried = await step.do(nameOf('effects-retry'), () => ports.watchlist.afterRecorded(ctx).catch(() => ({drained: false}))).catch(() => null);
+      if (retried?.drained) break;
+    }
+  }
   return {stopped: !closed.closed, reason: closed.closed ? 'complete' : closed.reason, slotKey: key, status: closed.status};
 }
 

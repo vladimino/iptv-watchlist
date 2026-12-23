@@ -1,7 +1,7 @@
-// GET /api/admin/limbo: the published snapshot of the admin read plus two bounded enrichment objects (the prediction queue
-// and the view index), evaluated by the pure data health model and paged under an extended pin. Covers the card's cases:
-// 14+ days without progress, a retry due tomorrow, progress today, projection lag, observations without a Film, a stale
-// pin, missing evidence, a changing generation, partial pages, and no bucket listing, no write, no outbound request.
+// GET /api/admin/limbo: the live programme Film records (a stand-in for `AdminLiveReader` here; the real reader is covered by
+// tests/admin-live-limbo.mjs) plus two bounded enrichment objects (the prediction queue and the view index), evaluated by the
+// pure data health model and paged by keyset with no pin (ADR 0273 S7). Covers the card's cases: 14+ days without progress,
+// a retry due tomorrow, progress today, projection lag, observations without a Film, changes between pages, missing evidence, a changing generation, partial pages, and no bucket listing, no write, no outbound request.
 import fs from 'node:fs';
 import vm from 'node:vm';
 import {installViewIndexFixture} from './view-index-fixture.mjs';
@@ -9,12 +9,14 @@ import assert from 'node:assert/strict';
 import {webcrypto} from 'node:crypto';
 import {createHash} from 'node:crypto';
 import {scoped,scopedImports,scopedReplacing} from '../scripts/bundle-scope.mjs';
+import {standinProgramme} from './support/admin-live-standin.mjs';
 import * as DI from '../src/domain/discovery-observation-index.js';
 
 const source=fs.readFileSync('src/admin/limbo.js','utf8');
 assert.doesNotMatch(source,/loadJSON|saveJSON|recoverStopEvents|enrichmentView|BUCKET\.(?:put|list|delete|head)|\.put\(|\.list\(|\.delete\(|\bfetch\(|waitUntil|discovery-latest|discovery-resolution|discovered-films|enrichment\/films|get\('programme\.json'|\.prepare\(|readFilmState|refreshPredictionQueue/,'the limbo read never writes, lists, scans films, falls back or reaches another store');
 assert.match(source,/ENRICHMENT_KEY\+'prediction-queue\.json'/);
 assert.match(source,/ENRICHMENT_KEY\+'view-index\.json'/);
+assert.doesNotMatch(source,/adminLoadSnapshot|stale_pin|limboEncodePin/,'no snapshot and no list pin');
 assert.match(fs.readFileSync('src/worker.js','utf8'),/url\.pathname==='\/api\/admin\/limbo'\)return await adminLimboRoute\(request,env,url\)/);
 const build=fs.readFileSync('build.mjs','utf8');
 assert.match(build,/scoped\('src\/domain\/data-health\.js','DataHealth'\)/);
@@ -56,6 +58,7 @@ vm.runInContext(scoped('src/domain/data-health.js','DataHealth'),context);
 vm.runInContext(scoped('src/domain/limbo-inventory.js','LimboInventory'),context);
 vm.runInContext(fs.readFileSync('src/admin/owner-reviews.js','utf8'),context);
 vm.runInContext(fs.readFileSync('src/admin/read.js','utf8'),context);
+vm.runInContext(fs.readFileSync('src/admin/health.js','utf8'),context);
 vm.runInContext(source,context);
 vm.runInContext(scoped('src/domain/admin-actions.js','AdminActions'),context);
 vm.runInContext(scoped('src/domain/discovery-identity-review.js','DiscoveryIdentity'),context);
@@ -71,6 +74,7 @@ installViewIndexFixture(context);
 // AIR-558: the real token is a D1 read (D1 stays up when R2 fails); the seam's token opens an R2 body, so cancel it and tolerate an R2 outage.
 vm.runInContext("viewIndexD1Version=async function(env){let object=null;try{object=await env.BUCKET.get('enrichment/view-index.json');}catch{}try{await object?.body?.cancel?.();}catch{}return 'fixture:'+(object?.etag??'none');}",context);
 const worker=context.worker;
+context.AdminLiveReader=standinProgramme(()=>{const pointer=records.get(POINTER),programme=pointer&&records.get(programmeKey(pointer.programmeRunId));return programme?{runId:pointer.programmeRunId,publishedAt:pointer.publishedAt,films:programme.films}:null;});
 const resetCache=()=>vm.runInContext('ADMIN_SNAPSHOT_CACHE=null;ADMIN_LIMBO_CACHE=null',context);
 
 const POINTER='epg/published-generation.json',QUEUE='enrichment/prediction-queue.json',INDEX='enrichment/view-index.json';
@@ -126,23 +130,23 @@ const openStreams=()=>streams.opened.length-streams.consumed.length-streams.canc
 const resetStreams=()=>{streams.opened.length=0;streams.consumed.length=0;streams.cancelled.length=0;};
 const call=async(path,init)=>{const response=await worker.fetch(new Request('https://iptv.example'+path,init),env,{waitUntil(){throw new Error('background work on a GET');}});assert.equal(openStreams(),0,'every opened R2 body is consumed or cancelled after '+path);return {status:response.status,body:await response.json()};};
 const manifestKey=run=>DI.observationIndexManifestKey(run);
-const SNAPSHOT_KEYS=[POINTER,programmeKey(G1),POINTER,'titles.json','people.json','admin/owner-reviews.json',QUEUE,POINTER,manifestKey(G1)];
+const READ_KEYS=[QUEUE,POINTER,manifestKey(G1)];
 const byId=(r,id)=>r.body.items.find(item=>item.id===id);
 const q=object=>'?'+new URLSearchParams(object).toString();
 
-// 1. The whole inventory: the seven snapshot reads in order, then the pointer and the observation index manifest; no list,
+// 1. The whole inventory: the prediction queue, then the pointer and the observation index manifest; no list,
 // no write, no request, no ledger; the pin, the snapshot and the vocabularies.
 seed();
 let r=await call('/api/admin/limbo');
 assert.equal(r.status,200,JSON.stringify(r.body));
-assert.deepEqual(gets,SNAPSHOT_KEYS);
+assert.deepEqual(gets,READ_KEYS);
 assert.equal(lists,0);assert.deepEqual(puts,[]);assert.deepEqual(fetches,[]);assert.deepEqual(heads,[],'no index, nothing to compare');
 assert.ok(!gets.includes('epg/discovery-resolution.json')&&!gets.includes('programme.json'));
-assert.match(r.body.pin,/^L2\|2%7C/);
-assert.equal(r.body.snapshot.programmeRunId,G1);
-assert.equal(r.body.snapshot.evaluatedAt,NOW);
-assert.equal(r.body.snapshot.queuePresent,true);assert.equal(r.body.snapshot.queueRefreshedAt,at(-H));assert.equal(r.body.snapshot.queueProgrammeRunId,G1);assert.equal(r.body.snapshot.indexPresent,true);
-assert.deepEqual(r.body.snapshot.sources,[POINTER,'epg/generations/<programmeRunId>/programme.json','titles.json','people.json','admin/owner-reviews.json',QUEUE,INDEX,'epg/generations/<programmeRunId>/discovery-observations/manifest.json','epg/generations/<programmeRunId>/discovery-observations/shard-NN.json','epg/resolver-continuation.json','epg/discovery-status.json','epg/resolver-lease.json']);
+assert.deepEqual([Object.hasOwn(r.body,'pin'),Object.hasOwn(r.body,'snapshot')],[false,false],'no snapshot and no pin');
+assert.equal(r.body.filmRead.runId,G1);
+assert.equal(r.body.filmRead.evaluatedAt,NOW);
+assert.equal(r.body.filmRead.queuePresent,true);assert.equal(r.body.filmRead.queueRefreshedAt,at(-H));assert.equal(r.body.filmRead.queueProgrammeRunId,G1);assert.equal(r.body.filmRead.indexPresent,true);
+assert.deepEqual(r.body.filmRead.sources,['published_epg_authority','published_epg_member','film_facts','prediction facts (computed diagnostics, or '+QUEUE+' and '+INDEX+')','epg/generations/<programmeRunId>/discovery-observations/manifest.json','epg/generations/<programmeRunId>/discovery-observations/shard-NN.json','epg/resolver-continuation.json','epg/discovery-status.json','epg/resolver-lease.json']);
 assert.equal(r.body.attention.mode,'all');
 assert.equal(r.body.filmStates.comparable,true);
 assert.equal(r.body.filmStates.programmeRunId,G1);
@@ -160,11 +164,10 @@ assert.equal(r.body.coverage.films,'partial');
 assert.equal(r.body.coverage.filmsObserved,40,'39 programme films and one catalog film from the queue');
 assert.equal(r.body.total,r.body.counts.total);
 assert.ok(r.body.total<=25?r.body.nextCursor===null:typeof r.body.nextCursor==='string');
-const pin=r.body.pin;
 
 // 2. The card's cases, one film each. Causes come from the health model's progress rule.
 const all=[];let cursor=null;
-do{r=await call('/api/admin/limbo'+q({pin,...(cursor?{cursor}:{})}));assert.equal(r.status,200,JSON.stringify(r.body));all.push(...r.body.items);cursor=r.body.nextCursor;}while(cursor);
+do{r=await call('/api/admin/limbo'+q({...(cursor?{cursor}:{})}));assert.equal(r.status,200,JSON.stringify(r.body));all.push(...r.body.items);cursor=r.body.nextCursor;}while(cursor);
 assert.equal(new Set(all.map(item=>item.id)).size,all.length,'no duplicates across pages');
 const find=id=>all.find(item=>item.id===id);
 // 14+ days without progress: a queued film whose last prediction is 20 days old and has no retry is stalled.
@@ -191,9 +194,8 @@ assert.deepEqual([noEvidence.cause,noEvidence.progress.status,noEvidence.reason,
 // Overdue retry: due five hours ago, beyond the two-hour grace, eligible now.
 const overdue=find('prediction/stuck/film:film:overdue8');
 assert.deepEqual([overdue.cause,overdue.progress.status,overdue.reason,overdue.progress.overdueMs,overdue.action],['retry_eligible','overdue','retry_overdue',5*H,{suggested:'bounded_action',code:'prediction_retry',eligible:true,reason:'eligible'}]);
-// Metadata from the programme snapshot: stale and missing are actionable, fresh is silent.
-const staleMeta=find('metadata/stale/film:film:stale2');
-assert.deepEqual([staleMeta.cause,staleMeta.age.basis,staleMeta.age.days,staleMeta.action.code],['retry_eligible','freshness',40,'metadata_refresh']);
+// Metadata: missing is actionable; the age of stored metadata is not judged (D1 keeps no fetch time), as in Health.
+assert.equal(find('metadata/stale/film:film:stale2'),undefined,'an old programme copy is not judged stale');
 assert.equal(find('metadata/incomplete/film:film:blank3').cause,'retry_eligible');
 assert.equal(all.some(item=>item.subjectId==='film:fresh1'),false,'a healthy film is not in limbo');
 assert.equal(all.some(item=>item.subjectId==='film:blank3'&&item.subsystem==='identity'),false,'a Letterboxd film kept without TMDB is not an identity defect');
@@ -215,7 +217,7 @@ assert.deepEqual(r.body.unread.map(entry=>entry.subsystem),['discovery','letterb
 assert.equal(r.body.thresholds.stalledMs,14*D);
 
 // 3. Filters: by cause, subsystem, kind and age; unknown values are 400 before any read; observations are an honest empty list.
-for(const path of ['/api/admin/limbo?cause=nope','/api/admin/limbo?subsystem=poster','/api/admin/limbo?kind=person','/api/admin/limbo?age=-1','/api/admin/limbo?age=366','/api/admin/limbo?age=1.5','/api/admin/limbo?age=abc','/api/admin/limbo?limit=0','/api/admin/limbo?limit=26','/api/admin/limbo?pin=garbage','/api/admin/limbo?pin='+encodeURIComponent('1|a|b|c|d|e'),'/api/admin/limbo?cause=stalled&causes=backoff','/api/admin/limbo?attention=later','/api/admin/limbo?causes=nope']){
+for(const path of ['/api/admin/limbo?cause=nope','/api/admin/limbo?subsystem=poster','/api/admin/limbo?kind=person','/api/admin/limbo?age=-1','/api/admin/limbo?age=366','/api/admin/limbo?age=1.5','/api/admin/limbo?age=abc','/api/admin/limbo?limit=0','/api/admin/limbo?limit=26','/api/admin/limbo?cause=stalled&causes=backoff','/api/admin/limbo?attention=later','/api/admin/limbo?causes=nope']){
  gets=[];r=await call(path);assert.equal(r.status,400,path);assert.deepEqual(gets,[],path+' cost no read');
 }
 assert.equal((await call('/api/admin/limbo?cause=nope')).body.error,'unknown_cause');
@@ -223,7 +225,7 @@ assert.equal((await call('/api/admin/limbo?subsystem=poster')).body.error,'unkno
 assert.equal((await call('/api/admin/limbo?kind=person')).body.error,'unknown_kind');
 assert.equal((await call('/api/admin/limbo?age=366')).body.error,'invalid_age');
 assert.equal((await call('/api/admin/limbo?limit=26')).body.error,'invalid_limit');
-assert.equal((await call('/api/admin/limbo?pin=garbage')).body.error,'invalid_pin');
+assert.equal((await call('/api/admin/limbo?pin=garbage')).status,200,'a pin of an older page is ignored');
 assert.equal((await call('/api/admin/limbo?cause=stalled&causes=backoff')).body.error,'conflicting_cause');
 assert.equal((await call('/api/admin/limbo?attention=later')).body.error,'unknown_attention');
 assert.equal((await call('/api/admin/limbo?causes=nope')).body.error,'unknown_cause');
@@ -239,7 +241,7 @@ assert.equal(r.status,200);assert.deepEqual(r.body.items,[]);assert.equal(r.body
 assert.equal(r.body.counts.total,all.length,'attention mode does not call the unchecked inventory empty');
 r=await call('/api/admin/limbo?attention=all&cause=backoff');
 assert.deepEqual(r.body.items.map(item=>item.id),['prediction/incomplete/film:film:tomorrow5']);
-r=await call('/api/admin/limbo?cause=backoff&pin='+encodeURIComponent(pin));
+r=await call('/api/admin/limbo?cause=backoff&pin=of-an-older-page');
 assert.deepEqual(r.body.items.map(item=>item.id),['prediction/incomplete/film:film:tomorrow5']);assert.equal(r.body.total,1);assert.equal(r.body.cause,'backoff');
 assert.equal(r.body.counts.total,all.length,'counts stay those of the whole inventory');
 r=await call('/api/admin/limbo?subsystem=metadata');
@@ -256,45 +258,53 @@ r=await call('/api/admin/limbo?age=0');assert.equal(r.body.total,all.length);
 r=await call('/api/admin/limbo?cause=retry_eligible&subsystem=prediction&kind=film&age=0');
 assert.deepEqual(r.body.items.map(item=>item.id),['prediction/stuck/film:film:beyond9','prediction/stuck/film:film:overdue8'],'an overdue retry and one scheduled beyond the policy cap are both retryable');
 
-// 4. Partial pages: a cursor walks the filtered list under the pin without duplicates; another filter, limit or evaluation refuses it.
+// 4. Partial pages: a cursor walks the filtered list by key without duplicates; another filter or limit refuses it.
 const walked=[];cursor=null;let pages=0;
-do{r=await call('/api/admin/limbo'+q({limit:'2',pin,...(cursor?{cursor}:{})}));assert.equal(r.status,200,JSON.stringify(r.body));walked.push(...r.body.items.map(item=>item.id));cursor=r.body.nextCursor;pages++;}while(cursor);
+do{r=await call('/api/admin/limbo'+q({limit:'2',...(cursor?{cursor}:{})}));assert.equal(r.status,200,JSON.stringify(r.body));walked.push(...r.body.items.map(item=>item.id));cursor=r.body.nextCursor;pages++;}while(cursor);
 assert.deepEqual(walked,all.map(item=>item.id));assert.equal(pages,Math.ceil(all.length/2));
 r=await call('/api/admin/limbo?limit=2');const firstCursor=r.body.nextCursor;
 r=await call('/api/admin/limbo?limit=3&cursor='+encodeURIComponent(firstCursor));assert.equal(r.status,400);assert.equal(r.body.error,'stale_cursor','another limit');
 r=await call('/api/admin/limbo?limit=2&cause=backoff&cursor='+encodeURIComponent(firstCursor));assert.equal(r.status,400);assert.equal(r.body.error,'stale_cursor','another filter');
 r=await call('/api/admin/limbo?cursor=garbage');assert.equal(r.status,400);assert.equal(r.body.error,'stale_cursor');
 r=await call('/api/admin/limbo?cursor='+encodeURIComponent('x'.repeat(4001)));assert.equal(r.status,400);assert.equal(r.body.error,'stale_cursor');
-// The clock moves between pages: the cursor carries the evaluation clock, so page two is cut from the same evaluation.
+// The clock moves between pages: the cursor carries the evaluation clock, so page two is evaluated under the same clock.
 r=await call('/api/admin/limbo?limit=2');const page1=r.body.items.map(item=>item.id),cursor1=r.body.nextCursor;
 clockNow+=3*D;
 r=await call('/api/admin/limbo?limit=2&cursor='+encodeURIComponent(cursor1));assert.equal(r.status,200);
-assert.equal(r.body.snapshot.evaluatedAt,NOW,'the evaluation clock of the first page is reused');
+assert.equal(r.body.filmRead.evaluatedAt,NOW,'the evaluation clock of the first page is reused');
 assert.deepEqual([...page1,...r.body.items.map(item=>item.id)],all.map(item=>item.id).slice(0,4));
-r=await call('/api/admin/limbo?limit=2');assert.equal(r.body.snapshot.evaluatedAt,at(3*D),'a fresh first page evaluates at the current clock');
+r=await call('/api/admin/limbo?limit=2');assert.equal(r.body.filmRead.evaluatedAt,at(3*D),'a fresh first page evaluates at the current clock');
 clockNow=Date.parse(NOW);
 
-// 5. Stale pin: the queue changed under the held pin; the admin pin alone is not enough; the base objects still refuse too.
-seed();r=await call('/api/admin/limbo?limit=5');const pinA=r.body.pin,cursorA=r.body.nextCursor;
-etags.set(QUEUE,'queue-2');
-r=await call('/api/admin/limbo?pin='+encodeURIComponent(pinA));assert.equal(r.status,409);assert.equal(r.body.error,'stale_pin');assert.equal(Object.hasOwn(r.body,'items'),false);
-r=await call('/api/admin/limbo?limit=5&pin='+encodeURIComponent(pinA)+'&cursor='+encodeURIComponent(cursorA));assert.equal(r.status,409);
-r=await call('/api/admin/limbo?limit=5&cursor='+encodeURIComponent(cursorA));assert.equal(r.status,400);assert.equal(r.body.error,'stale_cursor','a cursor of the older queue version without a pin');
-r=await call('/api/admin/limbo?limit=5');assert.equal(r.status,200);const pinB=r.body.pin;assert.notEqual(pinB,pinA);
-etags.set(INDEX,'index-2');
-r=await call('/api/admin/limbo?pin='+encodeURIComponent(pinB));assert.equal(r.status,409,'the view index alone');
-r=await call('/api/admin/limbo');const pinC=r.body.pin;
-etags.set('titles.json','titles-2');
-r=await call('/api/admin/limbo?pin='+encodeURIComponent(pinC));assert.equal(r.status,409,'a dictionary of the base snapshot');
-const adminPin=(await call('/api/admin/overview')).body.pin;
-r=await call('/api/admin/limbo?pin='+encodeURIComponent(adminPin));assert.equal(r.status,400);assert.equal(r.body.error,'invalid_pin','an admin pin is not a limbo pin');
+// 5. No pin: facts may change between pages and the walk goes on. The cursor starts after the key of the last item served, so a
+// changed queue version, view index, dictionary or publication never answers 409, and a removed or added item shifts no page.
+const COMBINED=()=>walkAll('/api/admin/limbo?limit=25');
+seed();const before=(await COMBINED()).map(item=>item.id);
+r=await call('/api/admin/limbo?limit=3');const served=r.body.items.map(item=>item.id),next=r.body.nextCursor;
+assert.deepEqual(served,before.slice(0,3));
+etags.set(QUEUE,'queue-2');etags.set(INDEX,'index-2');etags.set('titles.json','titles-2');
+records.set(POINTER,{phase:'published',programmeRunId:G2,publishedAt:NOW});etags.set(POINTER,'ptr-'+G2);
+records.set(programmeKey(G2),programmeOf(G2));etags.set(programmeKey(G2),'prog-'+G2);
+r=await call('/api/admin/limbo?limit=3&cursor='+encodeURIComponent(next));
+assert.equal(r.status,200,JSON.stringify(r.body));assert.equal(r.body.filmRead.runId,G2,'the next page reads the run that is current now');
+// The first served item and the last one (the cursor position) leave the list: the next page still starts after that position.
+seed();r=await call('/api/admin/limbo?limit=3');const cursor2=r.body.nextCursor,first=r.body.items;
+const gone=new Set(first.filter((item,index)=>index!==1).map(item=>item.film.storedId));
+records.set(programmeKey(G1),{...programmeOf(G1),films:programmeOf(G1).films.filter(film=>!gone.has(film.id))});
+const queueNow=queueOf(G1);for(const name of ['hotPending','coldPending','pending'])queueNow[name]=queueNow[name].filter(id=>!gone.has(id));records.set(QUEUE,queueNow);etags.set(QUEUE,'queue-4');
+const remaining=(await COMBINED()).map(item=>item.id);
+r=await call('/api/admin/limbo?limit=3&cursor='+encodeURIComponent(cursor2));
+assert.equal(r.status,200);
+const expected=before.slice(3).filter(id=>remaining.includes(id)).slice(0,3);
+assert.deepEqual(r.body.items.map(item=>item.id),expected,'no item is skipped or repeated when items before the cursor leave');
+assert.equal(r.body.total,remaining.length,'totals are those of this request');
 
 // 6. Projection lag: the queue was built for the previous generation. Its films are stale projections, not eligible, and the context says so.
 seed({queueRun:G2});
 r=await call('/api/admin/limbo');
 assert.equal(r.status,200);
 assert.ok(r.body.context.some(issue=>issue.id==='prediction_queue/stale/queue:prediction'&&issue.reason==='projection_generation_differs'),JSON.stringify(r.body.context));
-assert.equal(r.body.snapshot.queueProgrammeRunId,G2);
+assert.equal(r.body.filmRead.queueProgrammeRunId,G2);
 const lagging=await walkAll('/api/admin/limbo?limit=25');
 const laggingCatalog=lagging.find(item=>item.id==='prediction/stuck/film:film:tmdb:5551');
 assert.deepEqual([laggingCatalog.cause,laggingCatalog.action.reason,laggingCatalog.evidence.anomalies],['stale_projection','generation_changed',['projection_generation_differs']]);
@@ -310,32 +320,28 @@ for(const item of queueDerived){
 for(const id of ['prediction/stuck/film:film:overdue8','prediction/stuck/film:film:beyond9','prediction/stuck/film:film:stalled4'])assert.ok(queueDerived.some(item=>item.id===id),id);
 assert.equal(lagging.some(item=>item.action.eligible===true&&(item.subsystem==='prediction'||item.subsystem==='fingerprint')),false,'no queue-derived item is actionable');
 // Programme-derived diagnoses of the published generation keep their own verdict.
-const laggingMeta=lagging.find(item=>item.id==='metadata/stale/film:film:stale2');
+const laggingMeta=lagging.find(item=>item.id==='metadata/incomplete/film:film:blank3');
 assert.deepEqual([laggingMeta.cause,laggingMeta.action.eligible,laggingMeta.evidence.anomalies],['retry_eligible',true,[]]);
 r=await walkAll('/api/admin/limbo?cause=stale_projection&limit=25');
 assert.deepEqual(r.map(item=>item.id).sort(),queueDerived.map(item=>item.id).sort());
 
-// 7. Changing generation: the pointer moves to a generation whose programme object is absent; no root fallback, no items.
-seed();r=await call('/api/admin/limbo');const pinG1=r.body.pin;
-records.set(POINTER,{phase:'published',programmeRunId:G2,publishedAt:NOW});etags.set(POINTER,'ptr-'+G2);
-r=await call('/api/admin/limbo?pin='+encodeURIComponent(pinG1));assert.equal(r.status,503);assert.equal(r.body.error,'programme_unavailable');
+// 7. A new publication without its programme is unavailable: nothing stands in.
+seed();records.set(POINTER,{phase:'published',programmeRunId:G2,publishedAt:NOW});etags.set(POINTER,'ptr-'+G2);
+r=await call('/api/admin/limbo');assert.equal(r.status,503);assert.equal(r.body.error,'programme_unavailable');
 assert.ok(!gets.includes('programme.json'));
 records.set(programmeKey(G2),programmeOf(G2));etags.set(programmeKey(G2),'prog-'+G2);
-r=await call('/api/admin/limbo?pin='+encodeURIComponent(pinG1));assert.equal(r.status,409);assert.equal(r.body.error,'stale_pin');
-r=await call('/api/admin/limbo');assert.equal(r.status,200);assert.equal(r.body.snapshot.programmeRunId,G2);
+r=await call('/api/admin/limbo');assert.equal(r.status,200);assert.equal(r.body.filmRead.runId,G2);
 assert.ok(r.body.context.some(issue=>issue.id==='prediction_queue/stale/queue:prediction'),'the queue of the old generation is now a stale projection');
 
 // 8. Missing objects: no queue is reported as missing evidence, never as a clear queue; no index leaves predictions without a clock.
 seed({queue:false});
 r=await call('/api/admin/limbo');
 assert.equal(r.status,200);
-assert.equal(r.body.snapshot.queuePresent,false);
+assert.equal(r.body.filmRead.queuePresent,false);
 assert.ok(r.body.unread.some(entry=>entry.subsystem==='prediction_queue'&&entry.evidence==='object_missing'),JSON.stringify(r.body.unread));
 assert.equal(r.body.context.some(issue=>issue.subsystem==='prediction_queue'),false,'an absent queue is unread, not a clear queue');
 assert.equal(r.body.items.some(item=>item.subsystem==='prediction'),false,'without the queue no prediction state is observed');
-assert.ok((await walkAll('/api/admin/limbo?limit=25')).some(item=>item.id==='metadata/stale/film:film:stale2'),'the programme part still answers');
-r=await call('/api/admin/limbo');
-assert.match(r.body.pin,/\|\|fixture%3Aindex-1\|$/,'a missing queue is an empty version in the pin');
+assert.ok((await walkAll('/api/admin/limbo?limit=25')).some(item=>item.id==='metadata/incomplete/film:film:blank3'),'the programme part still answers');
 // AIR-558: an absent view-index object is no longer a state (the D1-derived index is always present, possibly empty), so the indexPresent=false assertions were removed.
 
 // 9. Unavailable programme and storage: the same codes as the admin read.
@@ -347,18 +353,17 @@ assert.equal(response.status,503);assert.equal((await response.json()).error,'st
 seed();
 r=await call('/api/admin/limbo',{method:'POST'});assert.equal(r.status,405);assert.equal(r.body.error,'method_not_allowed');
 
-// 10. Warm isolate: the same tuple re-reads the versions and reuses the parsed bodies; a changed queue is reparsed alone.
+// 10. Warm isolate: the queue body is reused while its etag stands, and reparsed when it moves.
 seed();await call('/api/admin/limbo');
 resetStreams();gets=[];
 r=await call('/api/admin/limbo');
-assert.deepEqual(gets,SNAPSHOT_KEYS);
-assert.deepEqual(streams.consumed.sort(),[POINTER,POINTER,POINTER],'only the pointers are parsed on a warm read');
-assert.equal(streams.cancelled.length,5,'the five reused bodies are cancelled');
+assert.deepEqual(gets,READ_KEYS);
+assert.deepEqual(streams.consumed.sort(),[POINTER],'only the observation pointer is parsed on a warm read');
 // The isolate keeps one snapshot: the three view index facts the inventory reads, not whole entries.
 assert.deepEqual(JSON.parse(vm.runInContext('JSON.stringify(ADMIN_LIMBO_CACHE.index.body.stalled4)',context)),{prediction:{generatedAt:at(-20*D)},fingerprintHash:'f4'});
 etags.set(QUEUE,'queue-3');resetStreams();
 r=await call('/api/admin/limbo');
-assert.deepEqual(streams.consumed.sort(),[POINTER,POINTER,POINTER,QUEUE].sort());
+assert.deepEqual(streams.consumed.sort(),[POINTER,QUEUE].sort());
 
 // 11. The observation index of the published generation: observation items with their titles, the index's own coverage,
 // shards read only where the manifest names records, the resolution map and the ledger compared by `head` only, and
@@ -385,7 +390,7 @@ seed();const obsShards=seedIndex();gets=[];heads=[];
 r=await call('/api/admin/limbo?kind=observation');
 assert.equal(r.status,200,JSON.stringify(r.body));
 const withRecords=obsShards.map((shard,index)=>shard.items.length?DI.observationIndexShardKey(G1,index):null).filter(Boolean);
-assert.deepEqual(gets.slice(SNAPSHOT_KEYS.length),[...withRecords,'epg/resolver-continuation.json','epg/discovery-status.json','epg/resolver-lease.json'],'shards that hold records, then one read of the coordination objects');
+assert.deepEqual(gets.slice(READ_KEYS.length),[...withRecords,'epg/resolver-continuation.json','epg/discovery-status.json','epg/resolver-lease.json'],'shards that hold records, then one read of the coordination objects');
 assert.deepEqual(heads.sort(),[LEDGER(G1),RESOLUTION].sort(),'the resolution map and the ledger by head only');
 assert.ok(!gets.includes(RESOLUTION)&&!gets.includes(LEDGER(G1))&&lists===0&&puts.length===0);
 assert.deepEqual(r.body.items.map(item=>[item.subjectId,item.observation.title,item.kind]).sort(),[['двойник|2001','Двойник','observation'],['тихий|2001','Тихий','observation']]);
@@ -393,18 +398,12 @@ assert.equal(r.body.items.find(item=>item.subjectId==='тихий|2001').cause,'
 assert.equal(r.body.items.find(item=>item.subjectId==='двойник|2001').reason,'identity_ambiguous');
 assert.deepEqual(r.body.coverage.observations,{available:true,state:'fresh',reasons:[],programmeRunId:G1,writtenAt:at(-H),writer:'resolver_chunk',scope:'current_unresolved_with_decision',indexed:2,eligible:2,omitted:{cap:0,oversized:0,malformed:0},complete:true,awaitingFirstLookup:4});
 assert.equal(r.body.coverage.observationsObserved,2);
-const obsPin=r.body.pin;
-assert.match(obsPin,/^L3\|/,'a judged index pins the coordination objects too');
-assert.match(obsPin,/manifest-1/,'the manifest version is part of the pin');
 // Warm: the same manifest reuses the parsed shards and cancels its body. The coordination objects are read again.
 gets=[];resetStreams();
-r=await call('/api/admin/limbo?kind=observation&pin='+encodeURIComponent(obsPin));
+r=await call('/api/admin/limbo?kind=observation');
 assert.equal(r.status,200);
-assert.deepEqual(gets.slice(SNAPSHOT_KEYS.length),['epg/resolver-continuation.json','epg/discovery-status.json','epg/resolver-lease.json'],'no shard is read again');
+assert.deepEqual(gets.slice(READ_KEYS.length),['epg/resolver-continuation.json','epg/discovery-status.json','epg/resolver-lease.json'],'no shard is read again');
 assert.ok(streams.cancelled.includes(manifestKey(G1)));
-// A chunk rewrote the index: the pin is stale.
-etags.set(manifestKey(G1),'manifest-2');
-r=await call('/api/admin/limbo?pin='+encodeURIComponent(obsPin));assert.equal(r.status,409);assert.equal(r.body.error,'stale_pin');
 // The resolution map moved since the index was written: stale, still shown, and said so.
 etags.set(RESOLUTION,'res-2');
 r=await call('/api/admin/limbo?kind=observation');
@@ -463,7 +462,6 @@ assert.ok(r.body.counts.total>1,'the inventory count is not the action count');
 assert.deepEqual(r.body.items.map(item=>item.observation.title),['Тихий дождь']);
 assert.equal(r.body.items[0].cause,'manual_review');
 assert.deepEqual(r.body.items[0].ownerAction,{now:true,checked:true,capability:'discovery_reconsider',reason:'eligible'});
-const actionPin=r.body.pin;
 r=await call('/api/admin/limbo?attention=all&kind=observation');
 assert.deepEqual(r.body.items.map(item=>item.observation.title).sort(),['Исчезнувшая','Тихий дождь']);
 const disappeared=r.body.items.find(item=>item.observation.title==='Исчезнувшая');
@@ -483,15 +481,6 @@ assert.equal(r.body.counts.actionNow,0);
 r=await call('/api/admin/limbo?attention=all&kind=observation');
 assert.equal(r.body.items.length,2);
 assert.ok(r.body.items.every(item=>item.ownerAction.now===false&&item.ownerAction.reason==='index_not_current'));
-r=await call('/api/admin/limbo?attention=now&pin='+encodeURIComponent(actionPin));
-assert.equal(r.status,200,'a moved resolution etag is index freshness, not a pin component');
-assert.equal(r.body.pin,actionPin);
-records.set('epg/resolver-continuation.json',{programmeRunId:G1,hop:1});
-etags.set('epg/resolver-continuation.json','cont-2');
-resetCache();
-r=await call('/api/admin/limbo?attention=now&pin='+encodeURIComponent(actionPin));
-assert.equal(r.status,409);assert.equal(r.body.error,'stale_pin','a changed continuation is part of the coordination pin');
-
 // 13. Mode d1 is a completed check: an otherwise eligible reconsider is not an owner action. The writers are not called.
 function epgDb(mode,{throwAuthority=false}={}){
  const tables=['published_epg_authority','published_epg_cas','published_epg_generation','published_epg_document','published_epg_member','published_epg_show','published_epg_stage','published_epg_stage_chunk','published_epg_stage_row'];
@@ -516,7 +505,6 @@ assert.equal(r.body.attention.reason,null);
 assert.equal(r.body.attention.now,0);
 assert.equal(r.body.counts.actionNow,0);
 assert.deepEqual(r.body.items,[]);
-assert.match(decodeURIComponent(r.body.pin),/~d1$/);
 r=await callEnv('/api/admin/limbo?attention=all&kind=observation',{DB:epgDb('d1')});
 assert.equal(r.body.items.length,2);
 const quietD1=r.body.items.find(item=>item.observation.title==='Тихий дождь');
@@ -540,18 +528,13 @@ async function unreadCoordination(key,reason){
  assert.equal(now.body.counts.actionNowByCause,null);
  assert.deepEqual(now.body.items,[]);
  assert.ok(now.body.counts.total>0,'an unreadable coordination object does not drop the inventory');
- assert.match(decodeURIComponent(now.body.pin),/unavailable/);
  const all=await callEnv('/api/admin/limbo?attention=all&kind=observation',{BUCKET:failing});
  assert.equal(all.body.items.length,2);
  assert.ok(all.body.items.every(item=>item.ownerAction.now===false&&item.ownerAction.checked===false&&item.ownerAction.reason==='not_checked'));
- return now.body.pin;
 }
-const statusPin=await unreadCoordination('epg/discovery-status.json','coordination_status');
+await unreadCoordination('epg/discovery-status.json','coordination_status');
 await unreadCoordination('epg/resolver-continuation.json','coordination_continuation');
 await unreadCoordination('epg/resolver-lease.json','coordination_lease');
-seedActionable();
-r=await call('/api/admin/limbo?attention=now&pin='+encodeURIComponent(statusPin));
-assert.equal(r.status,409);assert.equal(r.body.error,'stale_pin','a later readable status refuses the pin taken while it was unreadable');
 seedActionable();
 r=await callEnv('/api/admin/limbo?attention=now',{DB:epgDb('r2',{throwAuthority:true})});
 assert.equal(r.body.attention.checked,false);
@@ -643,11 +626,11 @@ for(const mode of ['moved','index_flips_between_calls']){
   assert.equal(r.body.coverage.film.state,'partial','Film lane answers');
   assert.equal(r.body.coverage.letterboxd_rated_candidate.enumeration.state,'complete','Letterboxd enumeration stays truthful');
   assert.ok(r.body.rows.some(row=>row.type==='film'),'Film rows remain');
-  // The first page is full of Film rows, so the candidate lane is reached by following the cursor under the same pin.
+  // The first page is full of Film rows, so the candidate lane is reached by following the cursor with no pin.
   const first=r.body;let all=[...first.rows],page=first,guard=0;
   while(page.nextCursor&&guard++<20){
    setIndexMode('moved');
-   const next=await callEnv('/api/admin/identity-work?pin='+encodeURIComponent(page.pin)+'&cursor='+encodeURIComponent(page.nextCursor),{BUCKET:listing});
+   const next=await callEnv('/api/admin/identity-work?cursor='+encodeURIComponent(page.nextCursor),{BUCKET:listing});
    assert.equal(next.status,200,mode+': later pages answer 200 '+JSON.stringify(next.body).slice(0,200));
    page=next.body;all=all.concat(page.rows);
   }
@@ -666,8 +649,7 @@ assert.equal(r.status,200);assert.equal(r.body.coverage.epg_observation.state,'p
 setIndexMode('real');
 r=await call('/api/admin/limbo');assert.equal(r.body.coverage.observations.available,true,'the index is read again once the generation settles');
 
-// ADR 0183: with the D1 read source selected the raw index object is never read. The index body comes from the D1-derived reader (stubbed here with the same fixture),
-// the pin's index version is the D1 token instead of an ETag, and the snapshot cache follows the token. Any other selector value keeps the raw object.
+// ADR 0183: the raw index object is never read. The index body comes from the D1-derived reader (stubbed here with the same fixture) and is reused while the D1 token stands.
 {
  const realDerived=context.derivedViewIndex,realVersion=context.viewIndexD1Version;
  let token='d1:p1.q1.r1',derivedCalls=0;
@@ -680,16 +662,13 @@ r=await call('/api/admin/limbo');assert.equal(r.body.coverage.observations.avail
   assert.equal(gets.includes(INDEX),false,'the raw index is not read under d1');
   assert.ok(derivedCalls>=1,'the D1 derived index was used');
   assert.ok(r.body.coverage&&r.body.items.length>0,'the inventory is built from the derived body');
-  const pinD=r.body.pin,callsBefore=derivedCalls;
-  r=await call('/api/admin/limbo?pin='+encodeURIComponent(pinD));
-  assert.equal(r.status,200,'the pin is stable while the D1 token is unchanged');
+  const callsBefore=derivedCalls;
+  r=await call('/api/admin/limbo');
   assert.equal(derivedCalls,callsBefore,'the cached body is reused while the token is unchanged');
   token='d1:p2.q1.r1';
-  r=await call('/api/admin/limbo?pin='+encodeURIComponent(pinD));
-  assert.equal(r.status,409);assert.equal(r.body.error,'stale_pin','a committed prediction or ratings write moves the pin');
-  assert.equal(gets.includes(INDEX),false,'still no raw read');
-  // AIR-558: the VIEW_INDEX_SOURCE selector is retired; there is no raw-object fallback to assert any more.
+  r=await call('/api/admin/limbo');
+  assert.equal(r.status,200);assert.equal(derivedCalls,callsBefore+1,'a committed prediction or ratings write is read again');
  }finally{context.derivedViewIndex=realDerived;context.viewIndexD1Version=realVersion;resetCache();}
 }
 
-console.log('Admin limbo API: reads, causes, filters, pages, stale pin, projection lag, changing generation, missing objects, warm isolate and the observation index passed');
+console.log('Admin limbo API: reads, causes, filters, keyset pages, changes between pages, projection lag, missing objects, warm isolate and the observation index passed');

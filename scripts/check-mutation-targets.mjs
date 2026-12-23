@@ -33,6 +33,7 @@ const HARNESSES=[
  harness('admin-live-person-queues-mutation',([name,from,,file])=>({name,file,anchors:[from]})),
  harness('admin-live-review-mutation',FIXED('src/admin-live-reader.js')),
  harness('admin-live-health-mutation',FIXED('src/admin/health.js')),
+ harness('admin-live-limbo-mutation',FIXED('src/admin/limbo.js')),
  harness('admin-person-merge-mutation',PATH_FIRST),
  harness('admin-person-queue-mutation',PATH_FIRST),
  harness('person-search-index-inputs-golden-mutation',PATH_FIRST),

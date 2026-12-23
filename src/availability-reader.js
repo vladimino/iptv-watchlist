@@ -24,6 +24,7 @@
 import {database,many,one,readAuthority,readBatch} from './film-person-authority.js';
 import {resolveFilmIdentityBatch,createStatementBudget,parseTypedFilmId,IDENTITY_MAX_FILMS,IDENTITY_MAX_REDIRECT_HOPS,IDENTITY_MAX_ROUNDS,captureGuardPayload,captureGuardSql,heldIdentityRead,identityOfSet,identitySetSpecs,IDENTITY_GATE_STATEMENTS,IDENTITY_SET_STATEMENTS} from './film-aggregate-resolver.js';
 import {sha256Hex} from './sha256-sync.js';
+import {carryRunSql,effectiveRowsOf} from './published-epg.js';
 import {filmAvailability,AVAILABILITY_ARCHIVE_MS,AVAILABILITY_SOON_MS} from './domain/film-availability.js';
 
 export const AVAILABILITY_READ_PER_FILM_MAX=50;
@@ -247,9 +248,9 @@ export function availabilityOfResolution(resolution,{perFilmMax=AVAILABILITY_REA
 // - removing rows never makes a recording, so a Film with no candidate recording is not `available`, and a Film whose candidate state is `unavailable` stays so. Only `soon` can appear by refusing a recording.
 // Whatever differs beyond that moved while the request was running: the request ends typed and is repeated, it never skips or repeats a Film on a mixed read.
 
-// The product window of the driver at an instant: rows whose start is in [asOf - 72 h, asOf + 24 h).
-export function availabilityWindowRange(asOfMs){
- return {fromMs:asOfMs-AVAILABILITY_ARCHIVE_MS,toMs:asOfMs+AVAILABILITY_SOON_MS,archiveMs:AVAILABILITY_ARCHIVE_MS,soonMs:AVAILABILITY_SOON_MS};
+// The product window of the driver at an instant: rows whose start is in [asOf - 72 h, asOf + futureMs), 24 h unless a caller asks for more (only the «Программа» window does, ADR 0284).
+export function availabilityWindowRange(asOfMs,{futureMs=AVAILABILITY_SOON_MS}={}){
+ return {fromMs:asOfMs-AVAILABILITY_ARCHIVE_MS,toMs:asOfMs+futureMs,archiveMs:AVAILABILITY_ARCHIVE_MS,soonMs:AVAILABILITY_SOON_MS};
 }
 // The sort value of one read Film, or null when it has none: only a `known_only` Film in the ADR 0114 `available` or `soon` state carries a value (rank 0/1, then
 // archiveUntil resp. appearsAt ascending; a `soon` with no known hour sorts after the known hours of its rank). Films with no known show, an `unavailable` state,
@@ -432,11 +433,56 @@ function ancestorsOverflow(filmId,sources){
  }
  return false;
 }
+// ---- The «Программа» window (AIR-1041, ADR 0284): the same batch over the effective rows of ADR 0267, answering the accepted shows ----
+// The window reaches the stored future (EPG_RETAIN_FUTURE_MS of src/sources.js; a test pins the two). The carry run is the ADR 0267 pick written over the pin subquery inside each statement, never a bound run id.
+export const GUIDE_WINDOW_FUTURE_MS=7*24*3600000;
+const CARRY_RUN=carryRunSql(PINNED_RUN);
+// Every row of the pinned run and, while it is not marked replayed, the carried discovery rows. The index is named for the same reason as in the candidates statement.
+const GUIDE_ROWS='FROM published_epg_show s INDEXED BY published_epg_show_by_generation WHERE '+effectiveRowsOf('s',PINNED_RUN,CARRY_RUN)+' AND (s.programme_run_id='+PINNED_RUN+" OR s.basis='discovery') AND s.start_ms>=? AND s.start_ms<?";
+// The identity superset: the stored Films of both runs in the window, without the carry predicate. Verdicts are used only for returned rows.
+const GUIDE_STORED='SELECT DISTINCT s.canonical_film_id FROM published_epg_show s INDEXED BY published_epg_show_by_generation WHERE s.programme_run_id IN ('+PINNED_RUN+','+CARRY_RUN+') AND s.start_ms>=? AND s.start_ms<? AND s.canonical_film_id IS NOT NULL';
+const GUIDE_HEAD_SQL=WINDOW_HEAD_SQL+','+CARRY_RUN+' AS carry';
+const ROW_COLUMNS='SELECT s.canonical_film_id AS stored,s.start_ms AS start,s.end_ms AS end,s.source_lid AS sourceLid,s.source_tmdb AS sourceTmdb';
+const GUIDE_ROWS_SQL=ROW_COLUMNS+',s.channel_id AS channelId,s.channel AS channel,s.match_reason AS matchReason,s.basis AS basis,s.film_id AS storageId '+GUIDE_ROWS+' LIMIT ?';
+// The freshness hint of the section: pinned run, generation, carry run, replay mark. Compared as a whole by the client; not a correctness condition.
+const epochOf=(marker,head)=>JSON.stringify([marker.programmeRunId,marker.generation,head.carry??null,!!head.replayed]);
+// The epoch alone, one statement, for an answer that carries no show (the card route).
+export async function readGuideEpoch(env){
+ const db=database(env);
+ if(!db)return {status:'unavailable',http:503,reason:'canonical_read_unavailable'};
+ let head;
+ try{head=await one(db,GUIDE_HEAD_SQL);}
+ catch(error){return {status:'unavailable',http:503,reason:/no such column/i.test(String(error?.message))?'availability_schema_absent':'canonical_read_unavailable'};}
+ const marker=markerOf(head);
+ if(!markerUsable(marker))return {status:'unavailable',http:503,reason:marker?.mode==='d1'&&marker.cutover==='open'?'no_published_generation':'published_marker_invalid'};
+ return {status:'ok',http:200,epoch:epochOf(marker,head)};
+}
+// One Show per (start, channel, survivor): rows that differ only by the storage key collapse, a non-discovery row first, as in the completed read; then the smaller key, so the pick is deterministic.
+function guideShows(groups){
+ const shows=[];
+ for(const [filmId,group] of groups){
+  const slots=new Map();
+  const rank=row=>(row.basis==='discovery'?'1':'0')+row.storageId;
+  for(const row of group.shows){
+   const key=row.start+'\n'+row.channelId,held=slots.get(key);
+   if(!held||rank(row)<rank(held))slots.set(key,row);
+  }
+  for(const row of slots.values())shows.push({filmId,channelId:String(row.channelId),channel:row.channel??null,startMs:Number(row.start),endMs:row.end==null?null:Number(row.end),matchReason:row.matchReason??null,basis:row.basis??null});
+ }
+ const text=(a,b)=>a<b?-1:a>b?1:0;
+ return shows.sort((a,b)=>a.startMs-b.startMs||text(a.channelId,b.channelId)||text(a.filmId,b.filmId));
+}
+// The window index of «Программа». Answers like readAvailabilityWindow (same states, reasons, caps and unavailable reasons, plus `no_published_generation`), with in addition
+// `epoch` (opaque string) and `shows`: [{filmId (survivor), channelId, channel (the name on the row), startMs, endMs|null, matchReason|null, basis|null}] ordered by (startMs, channelId, filmId);
+// `films` holds only the Films that have a show. Channel names and categories of the catalog are the caller's join by channelId.
+export async function readGuideWindow(env,options={}){
+ return readAvailabilityWindow(env,{...options,futureMs:GUIDE_WINDOW_FUTURE_MS,guide:true});
+}
 export const AVAILABILITY_WINDOW_STATEMENTS=IDENTITY_GATE_STATEMENTS+3+IDENTITY_SET_STATEMENTS;
-export async function readAvailabilityWindow(env,{nowMs,asOfMs,rowMax=AVAILABILITY_WINDOW_ROW_MAX,budgetLimit,budget:givenBudget}={}){
+export async function readAvailabilityWindow(env,{nowMs,asOfMs,rowMax=AVAILABILITY_WINDOW_ROW_MAX,budgetLimit,budget:givenBudget,futureMs,guide=false}={}){
  const asOf=asOfMs??nowMs;
  if(!Number.isFinite(asOf))return {status:'invalid',http:400,reason:'invalid_now',films:[],incompleteFilms:[]};
- const {fromMs,toMs}=availabilityWindowRange(asOf);
+ const {fromMs,toMs}=availabilityWindowRange(asOf,{futureMs});
  const budget=givenBudget||createStatementBudget(budgetLimit??AVAILABILITY_READ_STATEMENT_BUDGET),db=database(env);
  const refuse=(reason,extra={})=>unavailable(reason,{incompleteFilms:[],statements:budget.used,...extra});
  if(!db)return refuse('canonical_read_unavailable');
@@ -447,13 +493,14 @@ export async function readAvailabilityWindow(env,{nowMs,asOfMs,rowMax=AVAILABILI
  const range=[fromMs,toMs];
  try{
   answers=await readBatch(db,[
-   [WINDOW_HEAD_SQL,[],'one'],
-   ['SELECT s.canonical_film_id AS stored,s.start_ms AS start,s.end_ms AS end,s.source_lid AS sourceLid,s.source_tmdb AS sourceTmdb '+WINDOW_ROWS+' LIMIT ?',[...range,rowMax+1],'many'],
+   [guide?GUIDE_HEAD_SQL:WINDOW_HEAD_SQL,[],'one'],
+   [guide?GUIDE_ROWS_SQL:ROW_COLUMNS+' '+WINDOW_ROWS+' LIMIT ?',[...range,rowMax+1],'many'],
    [RUN_UNATTACHED_SQL,[rowMax+1],'many'],
-   ...identitySetSpecs(WINDOW_STORED,range,rowMax,WINDOW_RUNTIME),
+   ...identitySetSpecs(guide?GUIDE_STORED:WINDOW_STORED,range,rowMax,WINDOW_RUNTIME),
   ]);
  }catch(error){return refuse(/no such column/i.test(String(error?.message))?'availability_schema_absent':'canonical_read_unavailable');}
  const [head,rows,runUnattached,...identity]=answers,marker=markerOf(head);
+ if(guide&&marker&&marker.mode==='d1'&&marker.cutover==='open'&&!marker.programmeRunId)return refuse('no_published_generation',{marker});
  if(!markerUsable(marker))return refuse('published_marker_invalid',{marker});
  if(answers.some(answer=>Array.isArray(answer)&&answer.length>rowMax))return refuse('window_truncated',{marker,caps:{rowMax}});
  const [,films,redirects]=identity;
@@ -499,5 +546,6 @@ export async function readAvailabilityWindow(env,{nowMs,asOfMs,rowMax=AVAILABILI
   const runtimeMinutes=runtimes.get(filmId)??null,partial=group.reasons.size>0;
   return {filmId,storedFilmIds:[...group.storedFilmIds].sort(),coverage:partial?AVAILABILITY_COVERAGE_INCOMPLETE:AVAILABILITY_COVERAGE_KNOWN_ONLY,reasons:[...group.reasons],partial,availability:filmAvailability(group.shows,asOf,{runtimeMinutes}),runtimeMinutes};
  });
- return {status:reasons.length?'partial':'ok',http:200,marker,asOf,window:{fromMs,toMs},reasons,films:read.sort(byValueThenId),incompleteFilms:[...refused].map(([filmId,why])=>({filmId,reasons:why})),statements:budget.used,caps:{rowMax}};
+ const shows=guide?guideShows(groups):null,shown=guide?new Set(shows.map(show=>show.filmId)):null;
+ return {status:reasons.length?'partial':'ok',http:200,marker,asOf,window:{fromMs,toMs},reasons,...(guide?{epoch:epochOf(marker,head),shows}:{}),films:(guide?read.filter(film=>shown.has(film.filmId)):read).sort(byValueThenId),incompleteFilms:[...refused].map(([filmId,why])=>({filmId,reasons:why})),statements:budget.used,caps:{rowMax}};
 }

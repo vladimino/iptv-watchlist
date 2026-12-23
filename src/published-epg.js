@@ -328,6 +328,9 @@ export const effectiveParams=(run,carry)=>[run,carry,run,run,run,run];
 // a scalar subquery, not a joined column, so the member list of the carry rule is built once, not per row. The carry pick and the effective-row rule are the two texts above with the pin's columns in place of their binds, not a second rule;
 // a carried row is a Discovery row, as in the completed read. `limit`+1 rows are read, so a cut list is known as cut.
 const withColumns=(sql,columns)=>{let at=0;return sql.replace(/\?/g,()=>columns[at++]);};
+// AIR-1041 / ADR 0284: the carry pick and the effective-row rule of ADR 0267 over SQL expressions instead of binds, for a reader whose batch takes the pinned run from the marker inside each statement. Same two texts, no second rule.
+export const carryRunSql=run=>'('+withColumns(CARRY_PICK_SQL,[run,run])+')';
+export const effectiveRowsOf=(a,run,carry)=>withColumns(effectiveRows(a),effectiveParams(run,carry));
 export const FILM_SHOWS_MAX=100;
 export const FILM_SHOWS_SQL="SELECT marker,shows FROM (WITH pin AS MATERIALIZED (SELECT a.mode AS mode,a.cutover AS cutover,a.generation AS generation,a.programme_run_id AS run,("+withColumns(CARRY_PICK_SQL,['a.programme_run_id','a.programme_run_id'])+") AS carry FROM published_epg_authority a WHERE a.id=1) "
  +"SELECT (SELECT json_object('mode',mode,'cutover',cutover,'generation',generation,'run',run) FROM pin) AS marker,"
@@ -459,12 +462,12 @@ export async function readSealedDocumentAt(env,programmeRunId,kind,generation){
 // of the window”. D1 returns the page of film_ids; identity SEARCH of those ids is a later
 // statement. `findsTitleSuppressor` is the only post-LIMIT uniqueness step. Cross-domain reads of
 // `prediction_pointer` / `discovery_admission` / `ratings_view` / `personal_fact` / `film_external_id` /
-// `watchlist_member` do not change those domains' authority. The GET does not dump the Watchlist
+// `watchlist_film` do not change those domains' authority. The GET does not dump the Watchlist
 // snapshot or the published watchlist JSON. Membership is indexed EXISTS before LIMIT:
 // generation `published_epg_member` by `film_id` and by trusted lid↔TMDB claims (ADR 0142 d4:
-// members are Watchlist lids, discovery shows are `tmdb_<n>`); current snapshot
-// (`watchlist_current` ⋈ `watchlist_member.lid`) through the same claims when the Watchlist
-// marker is `d1` (ADR 0186, not a `readCurrent` dump); consumed facts as a PK lookup on the show
+// members are Watchlist lids, discovery shows are `tmdb_<n>`), the dedup against the cards of
+// that generation; Watchlist membership is the show Film's `watchlist_film` row (ADR 0216,
+// amendment of 2026-12-23); consumed facts as a PK lookup on the show
 // `film_id` plus an indexed claim EXISTS. Until Stage A is open that is `ratings_view`
 // (watched / rating / watchlist). AIR-905 (G5) switches to `personal_fact` (watched=1 or a
 // known rating; membership is the Watchlist EXISTS, not a Personal watchlist flag). Never `FROM ratings_view` with
@@ -485,7 +488,8 @@ const FINDS_LID_ON_TMDB="lid.film_id=tmdb.film_id AND lid.scheme='letterboxd' AN
 // AIR-993: CROSS JOIN pins the join order tmdb -> lid -> member. Without table statistics (D1 does not always have them) the planner put `m` before `lid` and read every member of the
 // generation for each show (about 650 rows read per show, 11.3M for one Finds page, which blocked D1 for seconds and surfaced as d1_overloaded). The set of rows is unchanged.
 const FINDS_GENERATION_MEMBER=" AND s.film_id NOT IN (SELECT film_id FROM published_epg_member WHERE programme_run_id=?) AND NOT EXISTS (SELECT 1 FROM film_external_id tmdb CROSS JOIN film_external_id lid ON "+FINDS_LID_ON_TMDB+" CROSS JOIN published_epg_member m ON m.programme_run_id=? AND m.kind IN ('programme','watchlist') AND m.film_id=lid.value WHERE "+FINDS_TMDB_CLAIM+")";
-const FINDS_CURRENT_MEMBER=" AND NOT EXISTS (SELECT 1 FROM watchlist_authority a JOIN watchlist_current c ON c.id=1 AND a.id=1 AND a.mode='d1' JOIN film_external_id tmdb ON "+FINDS_TMDB_CLAIM+" JOIN film_external_id lid ON "+FINDS_LID_ON_TMDB+" JOIN watchlist_member w ON w.snapshot_id=c.snapshot_id AND w.lid=lid.value)";
+// Watchlist membership is an attribute of the Film (ADR 0216, amendment of 2026-12-23): the claim only recognises the show's Film, the answer is its `watchlist_film` row.
+const FINDS_CURRENT_MEMBER=" AND NOT EXISTS (SELECT 1 FROM film_external_id tmdb CROSS JOIN watchlist_film w ON w.film_id=tmdb.film_id WHERE "+FINDS_TMDB_CLAIM+")";
 const FINDS_FACT="(r.watched=1 OR r.actual_rating IS NOT NULL OR r.watchlist IS NOT NULL)";
 const FINDS_CONSUMED=" AND NOT EXISTS (SELECT 1 FROM ratings_view r WHERE r.alias_id=s.film_id AND "+FINDS_FACT+") AND NOT EXISTS (SELECT 1 FROM film_external_id tmdb JOIN film_external_id lid ON "+FINDS_LID_ON_TMDB+" JOIN ratings_view r ON r.alias_id=lid.value AND "+FINDS_FACT+" WHERE "+FINDS_TMDB_CLAIM+")";
 const FINDS_PERSONAL_CONSUMED="((pf.kind='watched' AND CAST(pf.value AS INTEGER)=1) OR (pf.kind='rating' AND pf.value IS NOT NULL))";

@@ -72,6 +72,7 @@ const pointer=(file,storageId,rating,{sha='c'.repeat(64)}={})=>sqlite(file,`INSE
 const show=(file,storageId,start,channel='ch1')=>sqlite(file,`INSERT INTO published_epg_show (programme_run_id,film_id,channel_id,start_ms,end_ms,channel,epg_title,basis,match_reason) VALUES ('${RUN}',${q(storageId)},${q(channel)},${start},${start+5400000},'Channel','T','programme',NULL)`);
 let snapshotVersion=0;
 // A complete current Watchlist snapshot holding `lids`, published through the guarded pointer (revision + 1, version + 1).
+const member=(file,on=true,id='film:tmdb:5')=>sqlite(file,on?`INSERT OR IGNORE INTO watchlist_film (film_id,updated_at) VALUES (${q(id)},'${AT}')`:`DELETE FROM watchlist_film WHERE film_id=${q(id)}`);
 function watchlist(file,lids,{drained=true}={}){
  const version=Number(JSON.parse(sqliteSync(['-json',file],{input:'SELECT version FROM watchlist_current WHERE id=1;',encoding:'utf8'}).stdout)[0].version)+1;
  const id='snap-'+version+'-'+(snapshotVersion++),sum='b'.repeat(64);
@@ -185,20 +186,14 @@ function world({lids=['l5'],links=null,records=true}={}){
  assert.ok(!tvOut.body.predictions.current?.length,'nor its prediction');
 }
 
-// Test 4: left the Watchlist and re-added: the source follows the version; the Film is retained in between.
+// Test 4: left the Watchlist and re-added: the answer follows the Film's own row; the Film is retained in between.
 {
  const file=world();
- watchlist(file,['l5']);
- const in1=await read(file,'tmdb_5');
- assert.deepEqual([in1.body.watchlist.status,in1.body.watchlist.source.member,in1.body.watchlist.source.lids],['present',true,['l5']]);
- const v1=in1.body.watchlist.source.version;
- watchlist(file,['other']);
- const out=await read(file,'tmdb_5');
- assert.deepEqual([out.body.identity.verdict,out.body.watchlist.source.member],['found',false],'retained Film, proved not a member');
- watchlist(file,['l5','other']);
- const back=await read(file,'tmdb_5');
- assert.equal(back.body.watchlist.source.member,true);
- assert.equal(back.body.watchlist.source.version,v1+2);
+ for(const on of [true,false,true]){
+  member(file,on);
+  const out=await read(file,'tmdb_5');
+  assert.deepEqual([out.body.identity.verdict,out.body.watchlist.status,out.body.watchlist.member],['found','present',on]);
+ }
 }
 
 // Test 9: ratings domain held: personal unavailable; predictions keep authorized values with coverage incomplete (partial, or conflict when they disagree);
@@ -206,13 +201,13 @@ function world({lids=['l5'],links=null,records=true}={}){
 {
  const file=world({lids:['h1','h2']});
  pointer(file,'h1',3);
- watchlist(file,['h1']);
+ member(file);
  sqlite(file,"UPDATE ratings_domain_authority SET cutover='held' WHERE id=1");
  const out=await read(file,'tmdb_5');
  assert.deepEqual([out.body.personal.status,out.body.personal.reason],['unavailable','ratings_held']);
  assert.deepEqual([out.body.predictions.status,out.body.predictions.coverage.status,out.body.predictions.coverage.reason],['partial','incomplete','ratings_evidence_unavailable']);
  assert.deepEqual(out.body.predictions.current.map(p=>p.storageId),['h1'],'authorized values are returned as read');
- assert.equal(out.body.watchlist.source.member,true);
+ assert.equal(out.body.watchlist.member,true);
  assert.equal(out.body.availability.status,'present');
  pointer(file,'h2',4);
  assert.equal((await read(file,'tmdb_5')).body.predictions.status,'conflict','test 23: a known conflict is never erased by incomplete coverage');
@@ -255,7 +250,7 @@ function world({lids=['l5'],links=null,records=true}={}){
  assert.equal((await readFilmAggregate(e4,'tmdb_5')).body.personal.reason,'generation_moved');
  // Test 15b: a prediction pointer content changes without a generation move.
  const pc=world();pointer(pc,'l5',3);
- const e5=moving(pc,t=>t.includes('FROM watchlist_authority'),()=>pointer(pc,'l5',3,{sha:'e'.repeat(64)}));
+ const e5=moving(pc,t=>t.includes('FROM watchlist_membership_authority'),()=>pointer(pc,'l5',3,{sha:'e'.repeat(64)}));
  assert.deepEqual([(await readFilmAggregate(e5,'tmdb_5')).body.predictions.reason],['generation_moved']);
  // Test 25 (G1): a canonical claim changes during the read: 503 identity_moved, no section.
  const id=world();
@@ -264,7 +259,7 @@ function world({lids=['l5'],links=null,records=true}={}){
  assert.deepEqual([o6.http,o6.body.identity.reason,Object.keys(o6.body).sort()],[503,'identity_moved',['contract','identity']]);
  // Test 8 for the full aggregate: a merge during the sections.
  const merge=world();film(merge,'film:other:1');
- const e7=moving(merge,t=>t.includes('FROM watchlist_authority'),()=>sqlite(merge,`INSERT INTO film_redirect VALUES ('film:tmdb:5','film:other:1','${AT}')`));
+ const e7=moving(merge,t=>t.includes('FROM watchlist_membership_authority'),()=>sqlite(merge,`INSERT INTO film_redirect VALUES ('film:tmdb:5','film:other:1','${AT}')`));
  assert.deepEqual([(await readFilmAggregate(e7,'tmdb_5')).http],[503]);
 }
 
@@ -361,57 +356,21 @@ function world({lids=['l5'],links=null,records=true}={}){
  }
 }
 
-// Test 13: a stale membership projection (drained effects with an owed per-Film write): lag true, source.member from the source authority.
+// Watchlist (amendment of 2026-12-23): in or not in by `film.id`. Listed or unresolved Letterboxd ids, the Watchlist source authority and the number of lids change nothing;
+// only a relation without its ADR 0203 writer marker is unavailable.
 {
- const file=world();
- watchlist(file,['l5']);
- const out=await read(file,'tmdb_5');
- assert.deepEqual([out.body.watchlist.source.member,out.body.watchlist.projection.member,out.body.watchlist.lag],[true,false,true]);
- assert.equal(out.body.watchlist.projection.authority,'producer');
- sqlite(file,`INSERT INTO watchlist_film (film_id,updated_at) VALUES ('film:tmdb:5','${AT}')`);
- const synced=await read(file,'tmdb_5');
- assert.deepEqual([synced.body.watchlist.projection.member,synced.body.watchlist.lag],[true,false]);
- // Effects not drained for the current version: lag, even when the per-Film rows agree.
- watchlist(file,['l5','x'],{drained:false});
- assert.equal((await read(file,'tmdb_5')).body.watchlist.lag,true);
- // The projection never strengthens the source: producer mode with a projected row and a source that cannot prove membership stays unknown.
+ const answer=async(f,id='tmdb_5')=>{const b=(await read(f,id)).body.watchlist;return [b.status,b.member??null,b.reason??null];};
+ const file=world();watchlist(file,['l5'],{drained:false});
+ assert.deepEqual(await answer(file),['present',false,null],'a listed lid of the Film does not make it a member');
+ member(file);
+ sqlite(file,`INSERT INTO watchlist_admission_pending (lid,first_seen_snapshot_id,first_seen_version,state,attempts,updated_at) VALUES ('other','s',1,'terminal',9,'${AT}')`);
  sqlite(file,"UPDATE watchlist_authority SET mode='epg' WHERE id=1");
- const epg=await read(file,'tmdb_5');
- assert.deepEqual([epg.body.watchlist.source.member,epg.body.watchlist.source.reason,epg.body.watchlist.projection.member],['unknown','source_epg_mode',true]);
-}
-
-// Test 14: the Watchlist negative proof: each unsettled state gives member unknown with its reason, never false.
-{
- const base=()=>{const f=world();watchlist(f,['other','other2']);return f;};
- const member=async(f,id='tmdb_5')=>{const b=(await read(f,id)).body.watchlist.source;return [b.member,b.reason??null];};
- assert.deepEqual(await member(base()),[false,null],'complete snapshot, every lid checked, nothing unsettled: false');
- // Empty alias set: a Film with only a TV identity.
- const tv=blank();film(tv,'film:tv:9',[['tmdb_tv','9']]);watchlist(tv,['other']);
- assert.deepEqual(await member(tv,'tmdb_tv:9'),['unknown','no_verified_alias']);
- const epg=base();sqlite(epg,"UPDATE watchlist_authority SET mode='epg' WHERE id=1");
- assert.deepEqual(await member(epg),['unknown','source_epg_mode']);
- // A pending admission in backoff (not yet due) for an unrelated listed lid.
- const backoff=base();sqlite(backoff,`INSERT INTO watchlist_admission_pending (lid,first_seen_snapshot_id,first_seen_version,state,attempts,next_retry_at,updated_at) VALUES ('other','s',1,'pending',3,'2099-01-01T00:00:00.000Z','${AT}')`);
- assert.deepEqual(await member(backoff),['unknown','unresolved_listed_ids']);
- const terminal=base();sqlite(terminal,`INSERT INTO watchlist_admission_pending (lid,first_seen_snapshot_id,first_seen_version,state,attempts,updated_at) VALUES ('other2','s',1,'terminal',9,'${AT}')`);
- assert.deepEqual(await member(terminal),['unknown','unresolved_listed_ids']);
- // Resolved and superseded admissions settle.
- const resolved=base();sqlite(resolved,`INSERT INTO watchlist_admission_pending (lid,first_seen_snapshot_id,first_seen_version,state,attempts,updated_at) VALUES ('other','s',1,'resolved',1,'${AT}'),('other2','s',1,'superseded',1,'${AT}')`);
- assert.deepEqual(await member(resolved),[false,null]);
- // A handoff row of any due time and attempt count.
- for(const [state,due] of [['pending','2099-01-01T00:00:00.000Z'],['pending',null],['terminal',null]]){
-  const handoff=base();sqlite(handoff,`INSERT INTO watchlist_membership_handoff (lid,first_version,state,attempts,next_retry_at,updated_at) VALUES ('other',1,'${state}',0,${q(due)},'${AT}')`);
-  assert.deepEqual(await member(handoff),['unknown','unresolved_listed_ids'],state);
- }
- // Incomplete snapshot: a member row missing for the recorded count.
- const incomplete=base();sqlite(incomplete,"DELETE FROM watchlist_member WHERE lid='other2'");
- assert.deepEqual(await member(incomplete),['unknown','snapshot_incomplete']);
- // No snapshot at all.
- const empty=world();
- assert.deepEqual(await member(empty),['unknown','snapshot_incomplete']);
- // Held writes are not served.
- const held=base();sqlite(held,"UPDATE watchlist_authority SET writes='held' WHERE id=1");
- assert.deepEqual(await member(held),['unknown','source_held']);
+ assert.deepEqual(await answer(file),['present',true,null]);
+ assert.equal((await read(file,'tmdb_5')).body.watchlist.authority,'producer');
+ const tv=blank();film(tv,'film:tv:9',[['tmdb_tv','9']]);
+ assert.deepEqual(await answer(tv,'tmdb_tv:9'),['present',false,null],'a Film without a Letterboxd id is not unknown');
+ sqlite(file,'DROP TRIGGER IF EXISTS watchlist_membership_authority_required; DELETE FROM watchlist_membership_authority');
+ assert.deepEqual(await answer(file),['unavailable',null,'watchlist_unavailable']);
 }
 
 // Test 15: budgets. Identity fan-out: 409 with no section. The statement limit: unread sections unavailable budget_exceeded, the identity capture still
@@ -809,23 +768,15 @@ function rows_(file,text){const r=sqliteSync(['-json',file],{input:text+';',enco
 {
  const lids=Array.from({length:AUTHORIZED_ALIASES_PER_SCHEME+1},(_,i)=>'m'+i);
  const omitted=lids[AUTHORIZED_ALIASES_PER_SCHEME];
- // Only the omitted ninth lid is listed: the eight read lids are not listed, and that is not proof that none is.
  const file=world({lids});
  watchlist(file,[omitted]);
  const out=await read(file,'tmdb_5');
- assert.deepEqual([out.body.watchlist.status,out.body.watchlist.source.member,out.body.watchlist.source.reason],['unknown','unknown','alias_overflow']);
+ assert.deepEqual([out.body.watchlist.status,out.body.watchlist.member],['present',false],'alias overflow does not touch membership');
  assert.deepEqual([coverageOf(out).status,coverageOf(out).reason,coverageOf(out).skippedAliases],['incomplete','discovery_cap',true]);
  assert.equal(out.body.predictions.status,'partial');
  assert.notEqual(out.body.personal.fields.watched.status,'absent');
  assert.equal(out.body.personal.status,'partial');
- // A checked lid that IS listed proves membership even with an overflow (the section is still partial, never complete).
- const listed=world({lids});watchlist(listed,['m0']);
- const yes=await read(listed,'tmdb_5');
- assert.deepEqual([yes.body.watchlist.source.member,yes.body.watchlist.status],[true,'partial']);
- // Eight lids exactly: no overflow, the negative stays provable.
- const eight=world({lids:lids.slice(0,AUTHORIZED_ALIASES_PER_SCHEME)});watchlist(eight,['other']);
- assert.equal((await read(eight,'tmdb_5')).body.watchlist.source.member,false);
- // Overflow of the movie scheme alone affects the storage-id sections, not the Watchlist (which reads lids).
+ // Overflow of an alias scheme affects the storage-id sections only.
  // Mixed negative and unknown rows on two distinct fact keys.
  const mixed=()=>{const f=world({lids:['x1','x2'],links:{'tmdb:5':'tmdb-5','letterboxd:x1':'tmdb-5','letterboxd:x2':'lb-x2'}});putRecord(f,'lb-x2',{letterboxd:'x2'});view(f,'tmdb_5','tmdb-5',{watched:0,rating:null,known:1});view(f,'x1','tmdb-5',{watched:0,rating:null,known:1});return f;};
  const unknown=mixed();view(unknown,'x2','lb-x2',{watched:null,known:0});
@@ -1183,7 +1134,7 @@ function rows_(file,text){const r=sqliteSync(['-json',file],{input:text+';',enco
  // A display failure (a malformed ancestry column) is typed and does not touch the other sections or the identity fence.
  const broken=env(tree,{rewrite:sql=>sql.replace("(SELECT json_group_array(json_array(id,parent,depth)) FROM anc) AS ancestors","'{bad' AS ancestors")});
  const b=await readFilmAggregate(broken,'tmdb_5');
- assert.deepEqual([b.http,b.body.display.status,b.body.display.reason,b.body.personal.status,b.body.watchlist.status,b.body.availability.status],[200,'unavailable','display_unavailable','present','unknown','present']);
+ assert.deepEqual([b.http,b.body.display.status,b.body.display.reason,b.body.personal.status,b.body.watchlist.status,b.body.availability.status],[200,'unavailable','display_unavailable','present','present','present']);
 }
 
 // EXPLAIN QUERY PLAN of every statement of the aggregate (ADR 0216 decision 7): each lookup is a primary-key or index SEARCH, no base table and no index is
@@ -1294,7 +1245,7 @@ function rows_(file,text){const r=sqliteSync(['-json',file],{input:text+';',enco
  // Moved section: the prediction pointer changes during the read: the section is unavailable (P1).
  const mv=world();pointer(mv,'l5',3);
  let moved=false;
- const em=env(mv,{onQuery:t=>{if(!moved&&t.includes('FROM watchlist_authority')){moved=true;pointer(mv,'l5',3,{sha:'e'.repeat(64)});}}});
+ const em=env(mv,{onQuery:t=>{if(!moved&&t.includes('FROM watchlist_membership_authority')){moved=true;pointer(mv,'l5',3,{sha:'e'.repeat(64)});}}});
  const movedOut=await readFilmReadiness(em,'tmdb_5',{prediction:prediction()});
  assert.deepEqual([movedOut.readiness.predictionReady.rule,movedOut.readiness.predictionReady.reason],['P1','prediction_unavailable']);
  // Identity moved during the read: 503, identity only: G1.
@@ -2051,4 +2002,4 @@ const bundled=loadBundledFilmScopes();
  assert.ok([403,503].includes(internal[0]),'a refusal of the credential, not an answer of the aggregate: '+internal[0]);
 }
 
-console.log('film-aggregate: FilmAggregateV1 sections (display, watchlist, availability, personal, predictions, history) over the AIR-646 resolver; G1 candidate discovery and coverage with its bounds; per-section before/after tokens (generation_moved), identity_moved with no section, the 80-statement budget with the reserved fence, C2 dedup and conflicts, the Watchlist negative proof, the on-demand history pointer; dormant and read-only');
+console.log('film-aggregate: FilmAggregateV1 sections (display, watchlist, availability, personal, predictions, history) over the AIR-646 resolver; G1 candidate discovery and coverage with its bounds; per-section before/after tokens (generation_moved), identity_moved with no section, the 80-statement budget with the reserved fence, C2 dedup and conflicts, Watchlist membership by film_id, the on-demand history pointer; dormant and read-only');
