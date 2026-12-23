@@ -217,7 +217,10 @@ function openGuide(channel){
  const fromHome=onHomeScreen(),target=ReturnHome.homeOf(homeTarget());
  saveGuide();
  if(filmScreen)filmScrollById.set(String(filmScreen),window.scrollY||0);
- window.history.pushState({iptvGuide:true,iptvHome:fromHome?target:null},'',ReturnHome.withReturn('/guide'+(channel?'?channel='+encodeURIComponent(channel):''),target));
+ // A channel chosen on the guide keeps its «Особо жду» filter; a link from another screen starts without it.
+ const only=guideScreen&&guideRequested()&&new URL(window.location.href).searchParams.get('anticipated')==='1';
+ const query=[channel?'channel='+encodeURIComponent(channel):'',only?'anticipated=1':''].filter(Boolean).join('&');
+ window.history.pushState({iptvGuide:true,iptvHome:fromHome?target:null},'',ReturnHome.withReturn('/guide'+(query?'?'+query:''),target));
  if(filmScreen)applyFilmScreen(null);
  if(eventsScreen)applyEventsScreen(false);
  applyPersonScreen(null);

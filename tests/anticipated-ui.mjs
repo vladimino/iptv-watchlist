@@ -202,5 +202,10 @@ for(const before of [[],[ITEM]]){
  assert.equal((guide.match(/class="anticipated-button"/g)||[]).length,1);
  for(const code of ['guideCard(null,show,show.start)',"guideCard({state:'unavailable'},show,show.start)"])assert.doesNotMatch(vm.runInContext(code,ctx),/anticipated/,code);
 }
+// The guide keeps its filter when a channel is chosen on it; a link from another screen starts without it.
+{
+ const app=fs.readFileSync('public/app.js','utf8');
+ assert.match(app,/searchParams\.get\('anticipated'\)==='1';\n const query=\[channel/);
+}
 assert.match(fs.readFileSync('public/index.html','utf8'),/anticipated\.js"><\/script>[\s\S]*app\.js/);
 console.log('anticipated-ui ok');
