@@ -1385,7 +1385,20 @@ function filmWhy(prediction){if(!prediction||!Number.isFinite(prediction.predict
 // A three-segment scale; the word beside it carries the meaning, the bars are decoration.
 function scaleHtml(level){return `<span class="film-scale" aria-hidden="true" data-level="${level}">${[1,2,3].map(step=>`<i${step<=level?' class="on"':''}></i>`).join('')}</span>`;}
 const CONFIDENCE_LEVEL={low:1,medium:2,high:3};
-function setFilmHtml(id,html){const node=$('#'+id);if(node)node.innerHTML=html;}
+const filmMarkup=new WeakMap();
+// A repaint with the same markup touches nothing; a changed one keeps the focused control and the open folds.
+function setFilmHtml(id,html){
+ const node=$('#'+id);if(!node||filmMarkup.get(node)===html)return;
+ const active=document.activeElement,held=active&&active!==node&&node.contains?.(active)?filmFocusKey(active):null;
+ const at=held?[...node.querySelectorAll(held)].indexOf(active):-1,folds=[...(node.querySelectorAll?.('details')||[])].map(item=>item.open);
+ filmMarkup.set(node,html);node.innerHTML=html;
+ [...(node.querySelectorAll?.('details')||[])].forEach((item,i)=>{if(folds[i])item.open=true;});
+ if(held){const same=node.querySelectorAll(held);(same[at]||same[0])?.focus?.({preventScroll:true});}
+}
+function filmFocusKey(element){
+ const marks=[...(element.attributes||[])].filter(item=>item.name==='id'||item.name.startsWith('data-')).map(item=>`[${item.name}="${String(item.value).replace(/["\\]/g,'\\$&')}"]`).join('');
+ return String(element.tagName||'').toLowerCase()+marks;
+}
 function availableShows(film,now=viewingClock()){const model=viewingWindow(now);return (film?.shows||[]).map(show=>({...show,start:showStart(show)})).filter(show=>show.start!==null&&(inArchive(model,show)||inFuture(model,show))).sort((a,b)=>a.start-b.start||String(a.channel||'').localeCompare(String(b.channel||''),'ru'));}
 // AIR-649: a section that is not present or absent did not prove a negative. The page must not say the fact is missing.
 function aggregateUnproved(film,section,field){
@@ -1398,7 +1411,14 @@ function aggregateUnproved(film,section,field){
 // A typed or Finds film page carries its own forecast, fingerprint and owner facts (from the typed read's sections once it answered); a loaded programme film before that reads the view index.
 function filmItem(film){return film?.catalogRoute||film?.read?{prediction:film.prediction||undefined,fingerprint:film.fingerprint||undefined,moodIds:film.fingerprint?.moodIds,actualRating:film.actualRating??undefined,...(film.watched===true||film.watched===false?{watched:film.watched}:{})}:filmEnrichmentItem(film);}
 // «Для тебя»: the owner's rating first; «ещё не ставил» only when the read proves there is none, never for an unread or incomplete fact.
+// Whether anything has answered for this film's facts: the typed read, its own catalog row or the enrichment view. Before that nothing is absent.
+function filmAnswered(film){return !!(film?.read||film?.catalogRoute||ratingsLoaded||Object.keys(filmItem(film)||{}).length);}
+function filmWaiting(film){return film?.detailCredits?.state==='loading'||!enrichmentUnavailable;}
 function filmScore(film){
+ if(!filmAnswered(film)){
+  const waiting=filmWaiting(film),line=text=>`<p class="film-missing"${waiting?' role="status"':''}>${waiting?'Загружаем…':text}</p>`,retry=waiting?'':'<button type="button" class="history-action" data-score-retry>Повторить</button>';
+  return `<section class="film-section film-score" aria-label="Оценка и прогноз"><h2>Для тебя</h2><div class="film-score-card"><div class="film-mine is-empty"><span class="film-mine-label">Моя оценка</span><strong>—</strong>${line('Оценка не загрузилась')}${retry}</div><div class="film-forecast is-empty"><p class="film-forecast-head">прогноз</p>${line('Прогноз не загрузился')}</div></div></section>`;
+ }
  const personalState=film?.read?.personal.state,forecastState=film?.read?.predictions;
  const item=filmItem(film),actual=item.actualRating,prediction=item.prediction;
  const typedFilm=film?.catalogRoute&&film.rating&&typeof film.rating==='object'?typedPersonalOf({personal:{watched:film.watched,rating:film.rating,coverage:film.coverage}}):typedPersonalOf(item),ratingUnproved=typedFilm==='malformed'||!!typedFilm&&(typedFilm.rating.state==='unknown'||typedFilm.coverage.state!=='complete');
@@ -1457,7 +1477,7 @@ function renderFilmPeople(film){
  filmPeopleMarkup.set(node,html);node.innerHTML=html;
  if(heading)$('#film-people-title')?.focus?.({preventScroll:true});
 }
-function retryFilmRead(){const id=filmScreen||'';if(id&&acceptsTypedDetail(id))ensureTypedFilm(id,{refresh:true});else loadProgramme({quiet:true});}
+function retryFilmRead(){const id=filmScreen||'';if(!ratingsLoaded)loadEnrichment();if(id&&acceptsTypedDetail(id))ensureTypedFilm(id,{refresh:true});else loadProgramme({quiet:true});}
 function retryFilmPeople(){
  const id=String(filmScreen||'');
  if(!acceptsTypedDetail(id))return;
@@ -1473,16 +1493,16 @@ function filmChips(film){const {mechanics,moods}=filmFingerprintFacts(film);retu
 const EXECUTION_LEVELS={none:0,weak:1,low:1,medium:2,mixed:2,strong:3,high:3};
 function executionScale(dimension,value){return dimension!=='pace'&&Object.hasOwn(EXECUTION_LEVELS,value)?scaleHtml(EXECUTION_LEVELS[value]):'';}
 function filmFingerprint(film){const {mechanics,moods,execution}=filmFingerprintFacts(film),ordered=[...execution.filter(item=>item.id!=='pace'),...execution.filter(item=>item.id==='pace')];const body=ordered.length?`<div class="film-execution">${ordered.map(item=>`<button type="button" class="film-trait is-${item.id==='pace'?'text':'scale'}" data-facet-kind="execution" data-facet-value="${escapeHTML(item.value)}" data-facet-dimension="${escapeHTML(item.id)}"><span class="film-trait-name">${escapeHTML(item.name)}</span>${executionScale(item.id,item.value)}<span class="film-trait-value">${escapeHTML(item.label)}</span></button>`).join('')}</div>`:`<p class="film-missing">${mechanics.length||moods.length?'Уровни характеристик не сохранены':fingerprintMissing(film)}</p>`;return `<section class="film-section film-fingerprint" aria-label="Характер фильма"><h2>Характер фильма</h2>${body}</section>`;}
-function fingerprintMissing(film){const read=film?.read?.predictions;if(!read||read.state==='present'||read.state==='absent')return 'Характеристики не сохранены';return read.state==='unavailable'?'Характеристики сейчас прочитать не удалось':'Характеристики неизвестны';}
+function fingerprintMissing(film){if(!filmAnswered(film))return filmWaiting(film)?'Загружаем…':'Характеристики не загрузились';const read=film?.read?.predictions;if(!read||read.state==='present'||read.state==='absent')return 'Характеристики не сохранены';return read.state==='unavailable'?'Характеристики сейчас прочитать не удалось':'Характеристики неизвестны';}
 function selectFacet(kind,value,dimension){if(kind==='mechanics'){if(!Object.hasOwn(MECHANIC_LABELS,value))return;state.mechanics.add(value);}else if(kind==='moods'){if(!Object.hasOwn(MOOD_LABELS,value))return;state.moods.add(value);}else if(kind==='execution'){if(!dimension||!Object.hasOwn(EXECUTION_VALUES,dimension)||!Object.hasOwn(EXECUTION_VALUES[dimension],value))return;state.execution[dimension].add(value);}else return;render();}
-function storedComparable(film){const item=enrichment.films?.[String(film?.id)]||{},fingerprint=item.fingerprint&&typeof item.fingerprint==='object'?item.fingerprint:null,mechanics=knownFacetIds(fingerprint?.plotMechanics,MECHANIC_LABELS),moods=knownFacetIds(fingerprint?.moodIds||item.moodIds,MOOD_LABELS),stored=fingerprint?.execution&&typeof fingerprint.execution==='object'?fingerprint.execution:{},execution=new Map();for(const dimension of EXECUTION_FILTERS){const value=stored[dimension.id];if(!value||value==='unknown'||value==='not_applicable'||!EXECUTION_VALUES[dimension.id]?.[value])continue;execution.set(dimension.id,value);}return {mechanics,moods,execution,empty:!mechanics.length&&!moods.length&&!execution.size};}
 function filmCompareLabel(film){const view=filmTitleView(film),title=normalizeTitle(view.text);const ambiguous=films.some(other=>String(other.id)!==String(film.id)&&normalizeTitle(filmTitleView(other).text)===title);return `${view.text}${film.year?` · ${film.year}`:''}${ambiguous?` · ${film.id}`:''}`;}
 function showFacetValue(text){const value=String(text||'');return value?value.charAt(0).toLocaleUpperCase('ru')+value.slice(1):'';}
-function savedForecast(film){const prediction=enrichment.films?.[String(film?.id)]?.prediction;if(!prediction||!Number.isFinite(prediction.predictedRating))return null;const chance=Number.isFinite(prediction.probability4Plus)?`${Math.round(prediction.probability4Plus*100)}%`:'';return `${Number(prediction.predictedRating).toFixed(1)}${chance?` · ${chance}`:''}`;}
 function filmCompare(film){
  const others=filmCompareIds.map(id=>films.find(item=>String(item.id)===String(id))).filter(item=>item&&String(item.id)!==String(film.id));
+ const viewless=!ratingsLoaded&&!Object.keys(enrichment.films||{}).length;
+ if(others.length&&viewless)return enrichmentUnavailable?'<p class="film-missing" role="alert">Сравнение не загрузилось</p><button type="button" class="history-action" data-score-retry>Повторить</button>':'<p class="film-missing" role="status">Загружаем…</p>';
  if(!others.length)return '<p class="film-missing">Выбери до трёх фильмов из загруженной программы. Это сравнение сохранённых характеристик, не подбор похожих.</p>';
- const columns=[film,...others].map((entry,index)=>{const item=index?enrichment.films?.[String(entry.id)]||{}:filmItem(entry),stored=item.fingerprint?.execution&&typeof item.fingerprint.execution==='object'?item.fingerprint.execution:{},prediction=item.prediction;return {entry,stored,forecast:prediction&&Number.isFinite(prediction.predictedRating)?`${Number(prediction.predictedRating).toFixed(1)}${Number.isFinite(prediction.probability4Plus)?` · ${Math.round(prediction.probability4Plus*100)}%`:''}${prediction.stale?' · ожидает пересчёта':''}`:''};});
+ const columns=[film,...others].map((entry,index)=>{const item=index?filmEnrichmentItem(entry):filmItem(entry),stored=item.fingerprint?.execution&&typeof item.fingerprint.execution==='object'?item.fingerprint.execution:{},prediction=item.prediction;return {entry,stored,forecast:prediction&&Number.isFinite(prediction.predictedRating)?`${Number(prediction.predictedRating).toFixed(1)}${Number.isFinite(prediction.probability4Plus)?` · ${Math.round(prediction.probability4Plus*100)}%`:''}${prediction.stale?' · ожидает пересчёта':''}`:''};});
  const missing='<td class="is-missing">нет данных</td>';
  const rows=[...EXECUTION_FILTERS.filter(dimension=>dimension.id==='pace'),...EXECUTION_FILTERS.filter(dimension=>dimension.id!=='pace')].flatMap(dimension=>{const values=columns.map(column=>{const value=column.stored[dimension.id];return value!=='unknown'&&value!=='not_applicable'&&EXECUTION_VALUES[dimension.id][value]?value:null;});if(values.every(value=>value===null))return [];const cells=values.map(value=>{if(value===null)return missing;const word=escapeHTML(EXECUTION_VALUES[dimension.id][value]),scale=executionScale(dimension.id,value);return `<td>${scale?`${scale}<span class="visually-hidden">${word}</span>`:word}</td>`;});return [`<tr><th scope="row">${escapeHTML(dimension.label)}</th>${cells.join('')}</tr>`];});
  const forecast=columns.some(column=>column.forecast)?`<tr><th scope="row">Прогноз</th>${columns.map(column=>column.forecast?`<td><strong class="film-compare-score">${escapeHTML(column.forecast)}</strong></td>`:missing).join('')}</tr>`:'';
@@ -1498,8 +1518,13 @@ function renderFilmCompare(){
  if(input){input.disabled=full;input.placeholder=full?'Выбрано три фильма':'Название другого фильма';}
  setFilmHtml('film-compare-result',filmCompare(film));
 }
-function openFilmCompare(){const dialog=$('#film-compare'),film=currentFilm();if(!dialog||!film||film.catalogRoute)return;renderFilmCompare();if(!dialog.open)dialog.showModal?.();const input=$('#film-compare-input');if(input&&!input.disabled)input.focus?.();else $('#film-compare-close')?.focus?.();}
-function closeFilmCompare(){const dialog=$('#film-compare');if(dialog?.open)dialog.close?.();}
+function openFilmCompare(){const dialog=$('#film-compare'),film=currentFilm();if(!dialog||!film||film.catalogRoute)return;
+ // A film page holds the view back for a moment; comparing needs it now.
+ if(!ratingsLoaded){if(deferredLoads)runDeferredLoads();else loadEnrichment();}
+ renderFilmCompare();if(!dialog.open){filmCompareReturns=true;dialog.showModal?.();}const input=$('#film-compare-input');if(input&&!input.disabled)input.focus?.();else $('#film-compare-close')?.focus?.();}
+let filmCompareReturns=false;
+// `user` is a close the owner asked for; a close by navigation leaves the focus where the new page put it.
+function closeFilmCompare(user=false){const dialog=$('#film-compare');if(dialog?.open){filmCompareReturns=user===true;dialog.close?.();}}
 function removeComparedFilm(id){filmCompareIds=filmCompareIds.filter(item=>item!==String(id));renderFilmCompare();const input=$('#film-compare-input');input?.focus?.();}
 
 // AIR-436: the film page «Показы» block. State and per-show phases come only from the shared lifecycle (ADR 0114): `filmAvail` for the film and
@@ -1532,7 +1557,7 @@ function filmAvailability(film){
  const soon=avail?.state==='soon'?`<p class="film-hint">${escapeHTML(showFacetValue(soonTail(avail)))}. Расчёт по расписанию: наличие записи у провайдера не проверяется.</p>`:'';
  return section(`${cut}<div class="film-show-list"${avail?` data-availability="${avail.state}"`:''}>${rows.slice(0,FILM_SHOW_CAP).join('')}${rest.length?`<details class="more"><summary>Ещё ${rest.length} ${showWord(rest.length)}</summary>${rest.join('')}</details>`:''}</div>${soon}`);
 }
-function refreshFilmAvailability(){const node=$('#film-screen-availability'),film=typeof currentFilm==='function'?currentFilm():null;if(node&&film)node.innerHTML=filmAvailability(film);}
+function refreshFilmAvailability(){const node=$('#film-screen-availability'),film=typeof currentFilm==='function'?currentFilm():null;if(node&&film)setFilmHtml('film-screen-availability',filmAvailability(film));}
 // Film timeline: predictions, rating observations and Diary viewings of one film, read on demand from the read-only
 // GET /api/enrichment/history (contract: docs/reference/api/film-history.md). The rest of the page renders without it,
 // and a failure stays inside this section. Shown in the API's order; nothing is merged, filled or invented here.
@@ -1632,13 +1657,14 @@ function historyPayload(page){
 }
 // The Personal part (ratings, legacy log, Diary) and the Predictions part are read independently; a part the route withdrew carries a status other than `read` and its reason.
 const historyWithdrawn=part=>!!part&&typeof part==='object'&&part.status!=='read';
+const HISTORY_FAILURES=new Set(['source_unreadable','history_source_unavailable','history_source_over_cap','over_cap','history_too_large','budget_exceeded','generation_moved']);
 // A part that was not read is a load failure worth another try. A film with no authorized lid has nothing to retry: the summary says «неизвестно».
 function historyFailedText(data){
  const failed=part=>historyWithdrawn(part)&&part.reason!=='no_authorized_alias';
  const personal=failed(data.personal),predictions=failed(data.predictions);
  if(personal||predictions)return personal&&predictions?'Не удалось загрузить историю.':personal?'Не удалось загрузить оценки и просмотры.':'Не удалось загрузить прогнозы.';
  if(['unreadable','invalid'].includes(data.snapshot?.sources?.diary?.status))return 'Не удалось загрузить просмотры.';
- return ['source_unreadable','history_source_unavailable'].includes(data.reason)?'Часть истории не загрузилась.':'';
+ return HISTORY_FAILURES.has(data.reason)?'Часть истории не загрузилась.':'';
 }
 function historyValueText(field,read){
  if(!historyTyped(field))return null;
@@ -1649,18 +1675,22 @@ function historyValueText(field,read){
  return text+(field.status==='partial'?' · не полностью подтверждён':'');
 }
 function historySummary(data,events){
+ // A partial answer proves no absence, unless what makes it partial is that the other part was withdrawn.
+ const proven=(part,other)=>!data.partial||!historyWithdrawn(part)&&historyWithdrawn(other);
+ const predictionProven=proven(data.predictions,data.personal),personalProven=proven(data.personal,data.predictions);
+ const noForecast=text=>predictionProven?text:'неизвестно',gone=text=>personalProven?text:'неизвестно';
  const current=data.current||{},noPersonal=historyWithdrawn(data.personal),noPredictions=historyWithdrawn(data.predictions),legacyPrediction=events.find(event=>event.type==='prediction'&&event.position==='current'),diary=current.diary,source=data.snapshot?.sources?.diary;
- const typedForecast=historyValueText(current.prediction,item=>{const rating=item.value?.predictedRating,chance=item.value?.probability4Plus,confidence=item.value?.confidence;return [Number.isFinite(rating)?Number(rating).toFixed(1):'',Number.isFinite(chance)?`шанс ${Math.round(chance*100)}%`:'',confidenceText(confidence)?`уверенность ${confidenceText(confidence)}`:''].filter(Boolean).join(' ');});
+ const typedForecast=!predictionProven&&current.prediction?.status==='absent'?null:historyValueText(current.prediction,item=>{const rating=item.value?.predictedRating,chance=item.value?.probability4Plus,confidence=item.value?.confidence;return [Number.isFinite(rating)?Number(rating).toFixed(1):'',Number.isFinite(chance)?`шанс ${Math.round(chance*100)}%`:'',confidenceText(confidence)?`уверенность ${confidenceText(confidence)}`:''].filter(Boolean).join(' ');});
  // A withdrawn part is unknown, never "none": not "not stored", not "no observations", not "no entries".
- const forecast=noPredictions?'неизвестно: прогнозы не прочитаны':typedForecast!=null?escapeHTML(typedForecast):legacyPrediction&&Number.isFinite(legacyPrediction.predictedRating)?`${Number(legacyPrediction.predictedRating).toFixed(1)}${legacyPrediction.generatedAt?` · ${historyInstant(legacyPrediction.generatedAt)}`:''}`:'не сохранён';
- const typedRating=historyValueText(current.rating,item=>`${historyRating(item.value)} · ${historySource(item.provenance?.source)}${item.provenance?.observedAt?` · ${item.provenance.source==='letterboxd_diary'?'дата просмотра':'замечена'} ${historyObserved(item.provenance.observedAt,item.provenance.source)}`:''}`);
- const rating=noPersonal?'неизвестно: оценки не прочитаны':typedRating!=null?typedRating:current.rating&&current.rating.value!==undefined?`${historyRating(current.rating.value)} · ${historySource(current.rating.source)}${current.rating.observedAt?` · ${current.rating.source==='letterboxd_diary'?'дата просмотра':'замечена'} ${historyObserved(current.rating.observedAt,current.rating.source)}`:''}`:'наблюдений нет';
+ const forecast=noPredictions?'неизвестно: прогнозы не прочитаны':typedForecast!=null?escapeHTML(typedForecast):legacyPrediction&&Number.isFinite(legacyPrediction.predictedRating)?`${Number(legacyPrediction.predictedRating).toFixed(1)}${legacyPrediction.generatedAt?` · ${historyInstant(legacyPrediction.generatedAt)}`:''}`:noForecast('не сохранён');
+ const typedRating=!personalProven&&current.rating?.status==='absent'?null:historyValueText(current.rating,item=>`${historyRating(item.value)} · ${historySource(item.provenance?.source)}${item.provenance?.observedAt?` · ${item.provenance.source==='letterboxd_diary'?'дата просмотра':'замечена'} ${historyObserved(item.provenance.observedAt,item.provenance.source)}`:''}`);
+ const rating=noPersonal?'неизвестно: оценки не прочитаны':typedRating!=null?typedRating:current.rating&&current.rating.value!==undefined?`${historyRating(current.rating.value)} · ${historySource(current.rating.source)}${current.rating.observedAt?` · ${current.rating.source==='letterboxd_diary'?'дата просмотра':'замечена'} ${historyObserved(current.rating.observedAt,current.rating.source)}`:''}`:gone('наблюдений нет');
  const viewings=events.filter(event=>event.type==='diary_viewing');
  const diaryLower=!diary&&viewings.length&&(!!data.partial||!!data.truncated||viewings.some(event=>event.viewingsCertain!==true)||viewings.some(event=>event.rewatch==='unknown'));
  const diaryFromEvents=!diary&&viewings.length?{viewingCount:viewings.reduce((n,event)=>n+(Number.isInteger(event.viewings)?event.viewings:1),0),viewingCountExact:!diaryLower,lastWatchedAt:viewings.map(event=>event.watchedDate).filter(Boolean).sort().at(-1)||null,rewatches:viewings.reduce((n,event)=>n+(Number.isInteger(event.rewatchRows)?event.rewatchRows:0),0),rewatchesExact:!diaryLower&&viewings.every(event=>event.rewatch!=='unknown')}:null;
  const diaryShown=diary||diaryFromEvents;
- const diaryText=noPersonal?'неизвестно: просмотры не прочитаны':diaryShown?(diaryShown.viewingCount?`${diaryShown.viewingCount}${diaryShown.viewingCountExact?'':'+'} ${viewingWord(diaryShown.viewingCount)}${diaryShown.lastWatchedAt?` · последний ${historyDay(diaryShown.lastWatchedAt)}`:''}${diaryShown.rewatches||!diaryShown.rewatchesExact?` · пересмотров ${diaryShown.rewatches}${diaryShown.rewatchesExact?'':'+'}`:''}`:'записей нет')
-  :source?.status==='missing'?'история Diary не сохранена':source?.status==='unreadable'||source?.status==='invalid'?'история Diary не читается':source?.link?.status==='ambiguous'?'не показан: идентификаторы расходятся':source?.link?.status==='unlinked'?'не привязан к фильму':'нет данных';
+ const diaryText=noPersonal?'неизвестно: просмотры не прочитаны':diaryShown?(diaryShown.viewingCount?`${diaryShown.viewingCount}${diaryShown.viewingCountExact?'':'+'} ${viewingWord(diaryShown.viewingCount)}${diaryShown.lastWatchedAt?` · последний ${historyDay(diaryShown.lastWatchedAt)}`:''}${diaryShown.rewatches||!diaryShown.rewatchesExact?` · пересмотров ${diaryShown.rewatches}${diaryShown.rewatchesExact?'':'+'}`:''}`:gone('записей нет'))
+  :source?.status==='missing'?gone('история Diary не сохранена'):source?.status==='unreadable'||source?.status==='invalid'?'история Diary не читается':source?.link?.status==='ambiguous'?'не показан: идентификаторы расходятся':source?.link?.status==='unlinked'?'не привязан к фильму':gone('нет данных');
  return `<dl class="history-summary"><div><dt>Прогноз</dt><dd>${forecast}</dd></div><div><dt>Оценка</dt><dd>${rating}</dd></div><div><dt>Diary</dt><dd>${diaryText}</dd></div></dl>`;
 }
 function filmHistoryBody(){
@@ -1671,7 +1701,7 @@ function filmHistoryBody(){
   :`${hidden?`<details class="history-earlier"><summary>Ранние события · ${hidden}</summary><ol class="history-list">${items.slice(0,hidden).join('')}</ol></details>`:''}<ol class="history-list"${hidden?` start="${hidden+1}"`:''}>${items.slice(hidden).join('')}</ol>`;
  return historySummary(data,events)
   +(failed?`<p class="history-warn" role="alert">${failed}</p><button type="button" class="history-action" data-history-action="open">Повторить</button>`:'')
-  +(filmHistory.truncated?'<p class="history-warn" role="status">Показана только начальная часть длинной истории.</p>':'')
+  +(filmHistory.truncated||items.length&&data.reason==='coverage_incomplete'?'<p class="history-warn" role="status">Показаны не все записи</p>':'')
   +list;
 }
 function historyFilmIdValid(id){
@@ -1729,7 +1759,7 @@ function filmHistoryAction(action){
 }
 // The film page poster with the shared «Скоро» badge over all of the film's shows; also refreshed on its own when the clock moves a film out of `soon`.
 function filmPosterHTML(film){return (film.poster?`<img class="film-page-poster" src="${escapeHTML(film.poster)}" alt="Постер ${escapeHTML(film.original||film.title||'')}" width="220" height="330" referrerpolicy="no-referrer">`:`<div class="film-page-poster no-poster" aria-label="Постер недоступен">${escapeHTML(film.year||'Кино')}</div>`)+soonBadge(film);}
-function refreshFilmPoster(){const poster=$('#film-poster'),film=typeof currentFilm==='function'?currentFilm():null;if(poster&&film)poster.innerHTML=filmPosterHTML(film);}
+function refreshFilmPoster(){const poster=$('#film-poster'),film=typeof currentFilm==='function'?currentFilm():null;if(poster&&film)setFilmHtml('film-poster',filmPosterHTML(film));}
 function fillFilmPage(film){
  const poster=$('#film-poster'),original=$('#film-screen-original'),meta=$('#film-screen-meta'),genres=$('#film-screen-genres'),actions=$('#film-screen-actions'),links=$('#film-screen-compare-link');
  if(!film){
@@ -1737,12 +1767,12 @@ function fillFilmPage(film){
   renderFilmPeople(null);const similar=$('#film-similar');if(similar)similar.hidden=true;similarMarkup='';if(links)links.hidden=true;closeFilmCompare();
   if(original)original.textContent='';if(meta)meta.textContent='';if(genres)genres.textContent='';return;
  }
- if(poster)poster.innerHTML=filmPosterHTML(film);
+ setFilmHtml('film-poster',filmPosterHTML(film));
  if(original)original.textContent=film.original&&film.original!==filmTitleView(film).text?film.original:'';
  const bits=[];if(film.year)bits.push(String(film.year));if(Number(film.runtime)>0)bits.push(`${Math.round(Number(film.runtime))} мин`);if(meta)meta.textContent=bits.join(' · ');
  if(genres)genres.textContent=(film.genres||[]).filter(Boolean).join(' · ');
  const catalogRoute=!!film.catalogRoute;if(links)links.hidden=catalogRoute;
- if(actions)actions.innerHTML=filmActions(film);
+ setFilmHtml('film-screen-actions',filmActions(film));
  setFilmHtml('film-screen-chips',filmChips(film));setFilmHtml('film-screen-score',filmScore(film));setFilmHtml('film-screen-history',filmHistorySection(film));setFilmHtml('film-screen-synopsis',catalogRoute&&!film.typedDetail&&!film.read?'':filmSynopsis(film));renderFilmPeople(film);setFilmHtml('film-screen-fingerprint',filmFingerprint(film));
  if(catalogRoute){closeFilmCompare();setFilmHtml('film-compare-result','');}else if($('#film-compare')?.open)renderFilmCompare();
  setFilmHtml('film-screen-availability',filmAvailability(film));renderSimilar();
@@ -2919,7 +2949,7 @@ function onMovieClick(event){
  if(event.target.closest?.('[data-score-retry]')){retryFilmRead();return;}
  if(event.target.closest?.('[data-cast-toggle]')){toggleFilmCast();return;}
  if(event.target.closest?.('[data-compare-launch]')){openFilmCompare();return;}
- if(event.target.closest?.('[data-compare-close]')){closeFilmCompare();return;}
+ if(event.target.closest?.('[data-compare-close]')){closeFilmCompare(true);return;}
  const dropped=event.target.closest?.('[data-compare-remove]');
  if(dropped){removeComparedFilm(dropped.dataset.compareRemove);return;}
  const facet=event.target.closest?.('[data-facet-kind]');
@@ -4118,9 +4148,9 @@ function initFilmCompare(){
  input.addEventListener('keydown',e=>{if(e.key==='Escape'){if(!list.hidden){e.preventDefault();close();}return;}if(e.key==='ArrowDown'||e.key==='ArrowUp'){e.preventDefault();if(list.hidden)open();if(!matches.length)return;active=(active+(e.key==='ArrowDown'?1:-1)+matches.length)%matches.length;list.querySelectorAll('[role="option"]').forEach((el,i)=>el.classList.toggle('active',i===active));const el=$('#film-compare-option-'+active);input.setAttribute('aria-activedescendant',el.id);el.scrollIntoView({block:'nearest'});}else if(e.key==='Enter'&&!list.hidden){e.preventDefault();choose(active>=0?active:0);}else if(e.key==='Tab')close();});
  list.addEventListener('mousedown',e=>e.preventDefault());
  list.addEventListener('click',e=>{const el=e.target.closest?.('[data-index]');if(el)choose(Number(el.dataset.index));});
- dialog.addEventListener('close',()=>{close();input.value='';$('#film-screen-compare-link')?.focus?.({preventScroll:true});});
+ dialog.addEventListener('close',()=>{close();input.value='';if(filmCompareReturns)$('#film-screen-compare-link')?.focus?.({preventScroll:true});});
  // A press on the backdrop lands on the dialog itself.
- dialog.addEventListener('click',e=>{if(e.target===dialog)closeFilmCompare();});
+ dialog.addEventListener('click',e=>{if(e.target===dialog)closeFilmCompare(true);});
  document.addEventListener('click',e=>{if(!root.contains?.(e.target))close();});
 }
 function initPeopleFilters(){

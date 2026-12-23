@@ -18,7 +18,8 @@ The film page (`/film/<id>`) shows this chronology in its **История** sec
 - shows a `legacy_rating` as what that check saw, never as proof of a change: an arrow only between two different values; a repeated value as recorded again; a value after none as recorded with no earlier data; none after a value as not found at that check (never removed or unwatched); none on both sides as no rating recorded at that check;
 - of a prediction's lineage shows only the taste model version: no fingerprint or prompt version, run id, trigger, version status, storage id, Diary lid or slug;
 - shows no `notes`, no reason or note code and no incompleteness disclaimer. A lower bound stays on the value itself («1+», «возможно, больше»), and a withdrawn part reads «неизвестно» in the summary, never "not stored" or "no entries";
-- shows one short message with «Повторить» for a real load failure: a failed request or refused history («Не удалось загрузить историю.»), a withdrawn part (except `no_authorized_alias`, which a repeat cannot change), an unreadable Diary, or a source the reader could not read. A cut long history says that only its start is shown.
+- shows one short message with «Повторить» for a real load failure: a failed request or refused history («Не удалось загрузить историю.»), a withdrawn part (except `no_authorized_alias`, which a repeat cannot change), an unreadable Diary, or a source the reader could not read. A cut list (the page cap, or `coverage_incomplete` with events) says «Показаны не все записи»;
+- a partial answer prints «неизвестно», not an absence, unless what makes it partial is that only the other part was withdrawn; a partial answer whose reason is a failure (an unreadable or unavailable source, a cap or budget, `generation_moved`) shows «Часть истории не загрузилась.» with «Повторить».
 
 An invalid id, an error status or an unreadable answer stays inside the section; the rest of the film page is unaffected.
 

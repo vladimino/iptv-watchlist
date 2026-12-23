@@ -266,6 +266,22 @@ assert.match(text(),/Событий в истории нет/);assert.match(text
  scripted=null;
 }
 
+const respondPartial=history=>new Response(JSON.stringify({contract:'film-history-aggregate/v1',identity:{verdict:'found'},history}),{status:200,headers:{'Content-Type':'application/json'}});
+// A partial answer with a failure reason and no events never reads as «nothing»: short line and retry.
+for(const reason of ['history_too_large','budget_exceeded','history_source_over_cap','over_cap','generation_moved','source_unreadable']){
+ scripted=()=>respondPartial({status:'partial',reason,current:{prediction:{status:'absent',values:[]},rating:{status:'absent',values:[]}},events:[],page:{nextCursor:null},notes:[]});
+ await open('dia');
+ assert.match(text(),/Часть истории не загрузилась\./,reason);assert.match(html(),/data-history-action="open">Повторить/,reason);
+ assert.doesNotMatch(text(),/не сохран|наблюдений нет|записей нет|Событий в истории нет/,reason);
+}
+// A cut list with events says so in one line; a healthy incomplete Diary adds nothing and still proves no absence.
+const kept=[{type:'rating',kind:'changed',value:4.5,previous:{value:4},observationId:'o2',identity:'r1',source:'owner',at:'2026-06-22T10:00:00Z'}];
+scripted=()=>respondPartial({status:'partial',reason:'coverage_incomplete',current:{},events:kept,page:{nextCursor:null},notes:[]});
+await open('dia');assert.match(text(),/Показаны не все записи/);assert.doesNotMatch(text(),/наблюдений нет|не сохран/);
+scripted=()=>respondPartial({status:'partial',reason:'diary_coverage_partial',current:{prediction:{status:'absent',values:[]},rating:{status:'absent',values:[]}},events:[],page:{nextCursor:null},notes:[]});
+await open('dia');assert.doesNotMatch(text(),/не сохран|наблюдений нет|записей нет|Не удалось|Повторить|не все записи/);
+scripted=null;
+
 // An id the API would refuse: no request, a plain message.
 requests.length=0;run(`filmScreen='bad.id';renderFilmShell()`);
 assert.match(text(),/История недоступна для этого идентификатора/);assert.doesNotMatch(html(),/data-history-action/);assert.equal(requests.length,0);

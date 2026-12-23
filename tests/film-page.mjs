@@ -396,6 +396,29 @@ assert.equal(window.scrollY,480);
 assert.equal(run('filmCompareIds.join()'),'other-1');
 assert.equal(fetches.length,0,'opening the compared film does not fetch');
 
+// Nothing has answered for the film: a neutral loading line, never an absence; a failed view says so and offers a retry.
+{const before=run('[ratingsLoaded,enrichmentUnavailable]'),card=()=>run(`filmScore({id:'unanswered',detailCredits:{state:'loading'}})`);
+ run('ratingsLoaded=false;enrichmentUnavailable=false');
+ assert.match(card(),/Загружаем…/);assert.doesNotMatch(card(),/ещё не ставил|Прогноза пока нет|Повторить/);
+ assert.match(run(`fingerprintMissing({id:'unanswered'})`),/Загружаем…/);
+ run('enrichmentUnavailable=true');
+ const failed=run(`filmScore({id:'unanswered'})`);
+ assert.match(failed,/Оценка не загрузилась[\s\S]*data-score-retry>Повторить[\s\S]*Прогноз не загрузился/);assert.doesNotMatch(failed,/ещё не ставил|Прогноза пока нет/);
+ run('ratingsLoaded=true;enrichmentUnavailable=false');
+ assert.match(run(`filmScore({id:'unanswered'})`),/ещё не ставил[\s\S]*Прогноза пока нет/,'absence is said once the view answered');
+ run(`ratingsLoaded=${before[0]};enrichmentUnavailable=${before[1]}`);}
+
+{const fold={open:true},next={open:false},focused=[];let markup='';
+ const button={tagName:'BUTTON',attributes:[{name:'data-facet-value',value:'x'}],focus(){}},twin={focus(){focused.push('twin');}};
+ let folds=[fold];
+ const node={get innerHTML(){return markup;},set innerHTML(value){markup=value;folds=[next];},contains:target=>target===button,querySelectorAll:selector=>selector==='details'?folds:markup==='a'?[button]:[twin]};
+ nodes.set('#repaint-probe',node);
+ run(`setFilmHtml('repaint-probe','a')`);next.open=false;folds=[fold];
+ run(`document.activeElement=null`);live.button=button;run('document.activeElement=button');
+ run(`setFilmHtml('repaint-probe','a')`);assert.equal(folds[0],fold,'the same markup is not written again');
+ run(`setFilmHtml('repaint-probe','b')`);assert.equal(next.open,true,'an open fold stays open');assert.deepEqual(focused,['twin'],'focus moves to the same control');
+ run('document.activeElement=null');nodes.delete('#repaint-probe');}
+
 const css=fs.readFileSync('public/styles.css','utf8');
 const html=fs.readFileSync('public/index.html','utf8');
 assert.match(css,/@media\(max-width:760px\)\{\s*\.film-hero\{grid-template-columns:minmax\(0,1fr\)/);

@@ -114,23 +114,27 @@ html.film-screen .status-footer,html.events-screen .status-footer{margin-top:28p
 .film-screen .started-button.icon-action[aria-pressed=true]{background:var(--lime);border-color:var(--lime);color:#1b2515}
 .icon-action:focus-visible,.film-link:focus-visible,.film-trait:focus-visible{outline:2px solid var(--lime);outline-offset:2px}
 .film-screen .letterboxd-link{width:40px;height:28px;margin:0;align-self:center}
-.film-facts-line{display:flex;flex-wrap:wrap;color:var(--muted)}
+.film-facts-line{display:flex;flex-wrap:wrap;color:var(--muted);margin-left:-18px;clip-path:inset(0 0 0 18px)}
 .film-facts-line:empty{display:none}
-.film-facts-line>p:not(:empty)~p:not(:empty)::before{content:"·";margin:0 8px}
+/* Every fact carries its separator on the left; the one that starts a line falls into the clipped strip, so a wrap leaves no stray dot. */
+.film-facts-line>p:not(:empty){position:relative;padding-left:18px}
+.film-facts-line>p:not(:empty)::before{content:"·";position:absolute;left:6px}
 .film-hero .film-chips:empty{display:none}
 .film-page-synopsis{margin:4px 0 0;font-size:16px;line-height:1.6;overflow-wrap:anywhere}
 .film-columns{display:grid;grid-template-columns:minmax(0,1.05fr) minmax(0,1fr);gap:0 28px;align-items:start}
 .film-columns>div{min-width:0}
 .film-columns:has(>div:empty){display:block}
-.film-score-card{display:flex;align-items:center;gap:24px;padding:14px 18px;border:1px solid var(--line);border-radius:12px;background:var(--surface)}
-.film-mine{flex:0 0 130px;min-width:0}
+.film-score-card{display:flex;align-items:center;gap:16px;padding:14px 18px;border:1px solid var(--line);border-radius:12px;background:var(--surface)}
+.film-mine{flex:0 0 108px;min-width:0}
 .film-mine-label{display:block;color:var(--lime);font-size:11px;letter-spacing:.08em;text-transform:uppercase}
 .film-mine strong{display:block;color:var(--lime);font-size:44px;line-height:1.15}
 .film-mine p{margin:2px 0 0;font-size:12px;color:var(--muted)}
-.film-forecast{flex:1;min-width:0;border-left:1px solid var(--line);padding-left:24px;color:var(--muted);font-size:13px}
+.film-forecast{flex:1;min-width:0;border-left:1px solid var(--line);padding-left:16px;color:var(--muted);font-size:13px}
 .film-forecast p{margin:4px 0 0}
 .film-forecast .film-forecast-head strong{color:var(--text);font-size:20px}
-.film-meters{display:grid;grid-template-columns:max-content minmax(60px,140px) max-content;gap:8px 12px;align-items:center;margin-top:8px}
+/* Label and value share a line and the bar takes the next one, so the card fits a narrow column. */
+.film-meters{display:grid;grid-template-columns:minmax(0,1fr) auto;grid-auto-flow:row dense;gap:4px 8px;align-items:center;max-width:240px;margin-top:8px}
+.film-meters>.film-chance,.film-meters>.film-scale{grid-column:1/-1;margin-bottom:4px}
 .film-meters b{color:var(--text)}
 .film-chance{height:8px;border-radius:4px;background:var(--line);overflow:hidden}
 .film-chance i{display:block;height:100%;background:var(--blue)}
@@ -164,7 +168,7 @@ html.film-screen .status-footer,html.events-screen .status-footer{margin-top:28p
 .film-compare .person-options{position:static;max-height:220px}
 .film-compare-scroll{overflow-x:auto}
 .film-compare-matrix{width:100%;margin-top:14px;border-collapse:collapse}
-.film-compare-matrix th,.film-compare-matrix td{min-width:84px;padding:8px;text-align:left;vertical-align:middle;border-bottom:1px solid var(--line);font-size:14px;overflow-wrap:anywhere}
+.film-compare-matrix th,.film-compare-matrix td{min-width:96px;padding:8px;text-align:left;vertical-align:middle;border-bottom:1px solid var(--line);font-size:14px;overflow-wrap:normal;word-break:keep-all}
 .film-compare-matrix tbody th{color:var(--muted);font-size:13px;font-weight:500}
 .film-compare-matrix td.is-missing{color:var(--muted)}
 .film-compare-open{padding:0;border:0;background:none;color:var(--lime);font:inherit;font-weight:650;text-align:left;text-decoration:underline;text-underline-offset:3px}
@@ -221,6 +225,8 @@ html.film-screen .status-footer,html.events-screen .status-footer{margin-top:28p
 .film-people-tiles .credit-filter::before{inset:0 4px 8px}
 @media(max-width:760px){.film-people-tiles .credit-filter{width:44px;height:44px;margin:-1px -12px -25px -4px;padding:0 0 20px}.film-people-tiles .credit-filter::before{inset:0 10px 20px}}
 @media(max-width:760px){.film-people-tiles{grid-template-columns:repeat(auto-fill,minmax(92px,1fr))}}
+/* Ten actors in one row on a wide screen; narrower ones fit as many as the column holds. */
+@media(min-width:1200px){.film-people-tiles{grid-template-columns:repeat(10,minmax(0,1fr));gap:12px 8px}.film-people-tiles .person-card-name{font-size:12px;line-height:1.3}}
 .film-people-names{margin:0;line-height:1.9}
 #film-people-title:focus{outline:none}
 .credit-name{color:#d3dfc8;overflow-wrap:anywhere}

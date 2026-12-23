@@ -147,4 +147,16 @@ click('[data-compare-launch]');
 assert.match(result.innerHTML,/data-level="2"><i class="on"><\/i><i class="on"><\/i><i><\/i><\/span><span class="visually-hidden">средние<\/span>/);
 assert.match(result.innerHTML,/film-compare-score">3\.5 · 41%</);
 assert.match(result.innerHTML,/нет данных/);
+// The view not read yet or failed: said so, never «нет данных»; the alias spelling of a film is merged like on its page.
+run(`var kept=enrichment;enrichment={profile:null,films:{}};ratingsLoaded=false;enrichmentUnavailable=false;filmCompareIds=['other-1'];renderFilmCompare()`);
+assert.match(result.innerHTML,/Загружаем…/);assert.doesNotMatch(result.innerHTML,/нет данных|<table/);
+run(`enrichmentUnavailable=true;renderFilmCompare()`);
+assert.match(result.innerHTML,/Сравнение не загрузилось[\s\S]*data-score-retry/);
+run(`enrichment=kept;ratingsLoaded=true;enrichmentUnavailable=false`);
+run(`var aliasFilm=films.find(item=>item.id==='other-1');aliasFilm.tmdbId='77';aliasFilm.tmdbLink={status:'resolved',link:{type:'movie',id:'77'}};enrichment.films['tmdb_77']={prediction:{predictedRating:2.5}};delete enrichment.films['other-1'].prediction;renderFilmCompare()`);
+assert.match(result.innerHTML,/film-compare-score">2\.5</);
+// Only a close the owner asked for takes the focus back to the link.
+click('[data-compare-launch]');focused.length=0;run('closeFilmCompare()');assert.deepEqual(focused,[],'a navigation close leaves the focus alone');
+click('[data-compare-launch]');focused.length=0;run('closeFilmCompare(true)');assert.equal(focused.at(-1),'#film-screen-compare-link');
+
 console.log('Film compare: dialog focus, typed title, arrows, Enter, click, three-film limit, removal, Escape, scales and canonical id passed');
