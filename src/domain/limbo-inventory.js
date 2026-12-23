@@ -67,11 +67,11 @@ function limboAge(issue) {
 
 const LIMBO_DIAGNOSTIC_KEYS = ['status', 'nextAction', 'failureReason', 'retryScope', 'lastRunId', 'queued', 'terminalReason', 'queueRefreshedAt'];
 
-function limboDiagnostics(issue) {
-  const provenance = limboObject(issue.provenance) ? issue.provenance : {};
+function limboDiagnostics(source, attempts) {
+  const provenance = limboObject(source) ? source : {};
   const picked = {};
   for (const key of LIMBO_DIAGNOSTIC_KEYS) if (provenance[key] !== undefined) picked[key] = provenance[key];
-  picked.attempts = issue.progress?.attempts ?? null;
+  picked.attempts = attempts;
   picked.rule = provenance.rule ?? null;
   return picked;
 }
@@ -91,6 +91,28 @@ function limboObservation(key, record) {
   return {key, title: typeof record?.title === 'string' ? record.title : null, year: record?.year ?? null, programmeRunId: record?.programmeRunId ?? null};
 }
 
+// The evaluation shares one frozen object between the issues that carry an equal value. What an item derives from such a part is built once and shared the same way; a part that belongs to one
+// issue is not kept here.
+function limboOnce(build) {
+  const built = new Map();
+  return (part, ...rest) => {
+    if (!part || !Object.isFrozen(part)) return build(part, ...rest);
+    let known = built.get(part);
+    if (!known) built.set(part, known = new Map());
+    const key = JSON.stringify(rest);
+    if (!known.has(key)) known.set(key, Object.freeze(build(part, ...rest)));
+    return known.get(key);
+  };
+}
+
+function limboProgress(progress) {
+  return {status: progress?.status ?? 'not_applicable', reason: progress?.reason ?? null, retryAt: progress?.retryAt ?? null, attempts: progress?.attempts ?? null, thresholdMs: progress?.thresholdMs ?? null, overdueMs: progress?.overdueMs ?? null};
+}
+
+function limboFilm(issue, record) {
+  return {id: record?.id ?? issue.subject.id, storedId: record?.storedId ?? null, title: limboTitle(record), year: record?.year ?? null, inProgramme: Boolean(record && record.storedId && record.inProgramme !== false), identity: limboIdentity(record)};
+}
+
 // One item per film or observation issue of the inventory subsystems, in the order of the health result. `context.films`
 // maps a record id to the Film record the evaluation saw, so an item can name the film and link to it; `context.observations`
 // lists the observation index records the evaluation saw, so an observation item can name its title.
@@ -99,6 +121,15 @@ export function limboItems(health, context) {
   const films = context?.films instanceof Map ? context.films : new Map((Array.isArray(context?.films) ? context.films : []).filter(record => record && typeof record.id === 'string').map(record => [record.id, record]));
   const observations = new Map((Array.isArray(context?.observations) ? context.observations : []).filter(record => record && typeof record.key === 'string').map(record => [record.key, record]));
   const items = [];
+  const progressOf = limboOnce(limboProgress);
+  const evidenceOf = limboOnce((evidence, observedAt) => ({...(evidence || {}), observedAt}));
+  const diagnosticsOf = limboOnce(limboDiagnostics);
+  // Several issues of one film name the same film: its description and its links are one object.
+  const described = new Map();
+  const filmOf = (issue, record) => {
+    if (!described.has(issue.subject.id)) described.set(issue.subject.id, {film: limboFilm(issue, record), links: limboLinks('film', record)});
+    return described.get(issue.subject.id);
+  };
   // `release` lets a caller that owns the issue array drop each issue once its item exists, so the two lists are never both whole.
   const release = context?.release === true;
   for (let index = 0; index < issues.length; index++) {
@@ -107,7 +138,7 @@ export function limboItems(health, context) {
     const kind = issue?.subject?.kind;
     if (!LIMBO_KINDS.includes(kind) || !LIMBO_SUBSYSTEMS.includes(issue.subsystem)) continue;
     const record = kind === 'film' ? films.get(issue.subject.id) || null : null;
-    const progress = issue.progress || {};
+    const about = kind === 'film' ? filmOf(issue, record) : {film: null, links: limboLinks(kind, record)};
     items.push({
       id: issue.id,
       kind,
@@ -117,16 +148,16 @@ export function limboItems(health, context) {
       category: issue.category,
       severity: issue.severity,
       reason: issue.reason,
-      film: kind === 'film' ? {id: record?.id ?? issue.subject.id, storedId: record?.storedId ?? null, title: limboTitle(record), year: record?.year ?? null, inProgramme: Boolean(record && record.storedId && record.inProgramme !== false), identity: limboIdentity(record)} : null,
+      film: about.film,
       age: limboAge(issue),
-      progress: {status: progress.status ?? 'not_applicable', reason: progress.reason ?? null, retryAt: progress.retryAt ?? null, attempts: progress.attempts ?? null, thresholdMs: progress.thresholdMs ?? null, overdueMs: progress.overdueMs ?? null},
+      progress: progressOf(issue.progress),
       freshness: issue.freshness ?? null,
       action: issue.action,
-      evidence: {...(issue.evidence || {}), observedAt: issue.observedAt ?? null},
+      evidence: evidenceOf(issue.evidence, issue.observedAt ?? null),
       threshold: issue.threshold ?? null,
-      diagnostics: limboDiagnostics(issue),
+      diagnostics: diagnosticsOf(issue.provenance, issue.progress?.attempts ?? null),
       affected: issue.affected ?? null,
-      links: limboLinks(kind, record),
+      links: about.links,
       ...(kind === 'observation' ? {observation: limboObservation(issue.subject.id, observations.get(issue.subject.id))} : {}),
     });
   }

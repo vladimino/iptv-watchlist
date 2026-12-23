@@ -133,6 +133,14 @@ async function identityWorkReadDiary(env){
   return {doc:main.doc,version:main.version,backlog:backlog.doc,backlogVersion:backlog.version,cap:LetterboxdFacts.DIARY_IDENTITY_CAP,backlogCap:LetterboxdFacts.DIARY_BACKLOG_CAP};
  }catch(error){return {error:typeof error?.code==='string'?error.code:'unavailable'};}
 }
+// One page of an in-memory lane. A function of its own: the rows of the whole lane end with it instead of staying beside the reads that follow the page.
+function identityWorkMemoryPage(lane,query,{limbo,diaryRead,nowMs,classify,position,room}){
+ const items=limbo&&!limbo.error?limbo.items:[];
+ const laneRows=lane==='diary_identity'
+  ?IdentityWorkInventory.filterRows(diaryRead&&!diaryRead.error?IdentityWorkInventory.diaryRows(diaryRead.doc,diaryRead.backlog,{nowMs,maxAttempts:typeof LetterboxdDiaryIdentity!=='undefined'?LetterboxdDiaryIdentity.MAX_ATTEMPTS:6,classify}):[],query)
+  :IdentityWorkInventory.filterRows(IdentityWorkInventory.sortLaneRows(lane==='film'?IdentityWorkInventory.filmRows(items):lane==='epg_observation'?IdentityWorkInventory.observationRows(items):[]),query);
+ return IdentityWorkInventory.pageMemoryLane(laneRows,position,room);
+}
 async function adminIdentityWorkRoute(request,env,url){
  if(request.method!=='GET')return adminError('method_not_allowed',405);
  const params=url.searchParams;
@@ -185,12 +193,8 @@ async function adminIdentityWorkRoute(request,env,url){
    continue;
   }
   if(lane!=='letterboxd_rated_candidate'){
-   const source=lane==='watchlist_admission'?(admissions&&!admissions.error?IdentityWorkInventory.admissionRows(admissions.rows,{nowMs}):[]):limbo&&!limbo.error?(lane==='film'?IdentityWorkInventory.filmRows(limbo.items):IdentityWorkInventory.observationRows(limbo.items)):[];
-   const laneRows=lane==='diary_identity'
-    ?IdentityWorkInventory.filterRows(diaryRead&&!diaryRead.error?IdentityWorkInventory.diaryRows(diaryRead.doc,diaryRead.backlog,{nowMs,maxAttempts:typeof LetterboxdDiaryIdentity!=='undefined'?LetterboxdDiaryIdentity.MAX_ATTEMPTS:6,classify}):[],query)
-    :IdentityWorkInventory.filterRows(IdentityWorkInventory.sortLaneRows(source),query);
    if(limit-rows.length<=0){next=startOf(lane);break;}
-   const served=IdentityWorkInventory.pageMemoryLane(laneRows,same?position:{index:-1},limit-rows.length);
+   const served=identityWorkMemoryPage(lane,query,{limbo,diaryRead,nowMs,classify,position:same?position:{index:-1},room:limit-rows.length});
    if(served.error)return adminError('stale_cursor',400);
    rows.push(...served.rows);
    if(!served.exhausted){next={lane,...served.last};break;}

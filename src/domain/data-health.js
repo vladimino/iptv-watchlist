@@ -228,6 +228,30 @@ function evidenceOf(completeness, source, extra) {
   return {completeness, source, missing: extra?.missing ?? [], anomalies: extra?.anomalies ?? []};
 }
 
+// Thousands of issues of one evaluation carry equal evidence, actions and provenance. The evaluation keeps one frozen object per distinct value and the issues share it: equal values, not a
+// copy each. `seen` lives as long as one evaluation. Only values with few distinct forms are shared: one with a timestamp of its own stays the issue's own object.
+function createSharing() {
+  const seen = new Map();
+  return value => {
+    const key = JSON.stringify(value);
+    const kept = seen.get(key);
+    if (kept) return kept;
+    for (const part of Object.values(value)) if (Array.isArray(part)) Object.freeze(part);
+    seen.set(key, Object.freeze(value));
+    return value;
+  };
+}
+
+function shareIssueParts(item, share) {
+  item.evidence = share(item.evidence);
+  item.provenance = share(item.provenance);
+  item.action = share(item.action);
+  if (item.threshold) item.threshold = share(item.threshold);
+  if (item.freshness.ageMs === null) item.freshness = share(item.freshness);
+  if (item.progress.retryAt === null && item.progress.sinceProgressMs === null && !item.progress.lastProgressAt) item.progress = share(item.progress);
+  return item;
+}
+
 // One issue. Every field is explicit so a consumer never has to guess a default. An action is eligible only on
 // complete evidence: a missing observation time or a skewed timestamp downgrades it to `investigate` with
 // `eligible: null`; the code still names the action that would apply.
@@ -945,19 +969,21 @@ export function evaluateDataHealth(snapshot, options) {
   const context = {snapshot, clock, thresholds, published: published ?? null, queue: queueView(snapshot.predictionQueue), discovery: snapshot.discovery};
 
   const collected = [];
+  const share = createSharing();
+  const collect = issues => {for (const item of issues) collected.push(shareIssueParts(item, share));};
   const filmIds = new Set(), observationKeys = new Set(), filmFields = {};
   collected.push(...coverageIssues(context));
   if (published) collected.push(...programmeIssues(snapshot, context));
   for (const record of snapshot.films || []) {
     if (!isObject(record) || typeof record.id !== 'string' || !record.id) continue;
     filmIds.add(record.id);
-    filmFields[record.id] = observedFilmFields(record, filmFields[record.id]);
-    collected.push(...filmIssues(record, context));
+    filmFields[record.id] = share(observedFilmFields(record, filmFields[record.id]));
+    collect(filmIssues(record, context));
   }
   for (const entry of snapshot.observations || []) {
     if (!isObject(entry) || typeof entry.key !== 'string' || !entry.key) continue;
     observationKeys.add(entry.key);
-    collected.push(...observationIssues(entry, context));
+    collect(observationIssues(entry, context));
   }
   collected.push(...metadataAgeIssues(context));
   collected.push(...queueIssues(context));
