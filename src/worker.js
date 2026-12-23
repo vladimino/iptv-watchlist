@@ -237,6 +237,7 @@ async function applyEmbeddedCast(env,data){
  if(proof?.mode==='canonical')dropCatalogCast(data.catalogFilms);
  return proof;
 }
+const PROGRAMME_CAST_IDS=1000;
 async function titleReadFinish(env,gate,response,castProof){
  if(gate)await CanonicalCatalogReader.catalogReaderStill(env,gate);
  if(castProof&&typeof CanonicalCatalogReader.catalogCastStill==='function')await CanonicalCatalogReader.catalogCastStill(env,castProof);
@@ -4031,6 +4032,18 @@ async function routeRequest(request,env,execution){
   if(url.pathname==='/api/events/bootstrap'&&request.method==='POST'){let boot;try{boot=await bootstrapEvents(env);}catch(error){if(error instanceof StartedStorageError)return json({error:STARTED_UNAVAILABLE},503);if(error?.code==='event_publication_unavailable')return json({error:'Events are not readable right now',code:error.code},503,{'Retry-After':'1'});throw error;}return json(boot==='retired'?{ok:true,retired:true}:{ok:true});}
   if(url.pathname==='/api/started'&&request.method==='GET'){try{return json({ids:await startedFilms(env)});}catch(error){if(error instanceof StartedStorageError)return json({error:STARTED_UNAVAILABLE},503);throw error;}}
   if(url.pathname==='/api/started'&&request.method==='POST'){let body;try{body=await request.json();}catch{return json({error:'Invalid JSON'},400);}if(!body||typeof body!=='object')return json({error:'Invalid request'},400);return await setStarted(env,body);}
+  // The second half of `?cast=defer`: the cast of the named programme Films, read by the same reader and proof as the whole answer. It reads no programme and no Watchlist.
+  if(url.pathname==='/api/programme'&&request.method==='GET'&&url.searchParams.get('cast')==='only'){
+   const ids=[...new Set((url.searchParams.get('ids')||'').split(',').filter(Boolean))];
+   if(!ids.length||ids.length>PROGRAMME_CAST_IDS)return json({error:'Invalid ids'},400);
+   try{
+    const at=Date.now(),data={films:ids.map(id=>({id}))};
+    const castProof=await applyEmbeddedCast(env,data);
+    const answer=await titleReadFinish(env,null,json({films:data.films,...(castProof?.kind==='fenced'?{personReader:{mode:castProof.mode,generation:castProof.generation}}:{})}),castProof);
+    try{console.log(JSON.stringify({event:'programme_cast',cast:Date.now()-at,films:ids.length}));}catch{/* a log line is never part of the answer */}
+    return answer;
+   }catch(error){const refused=titleReadRefusal(error);if(refused)return refused;throw error;}
+  }
   if(url.pathname==='/api/programme'&&request.method==='GET'){
    // AIR-993: how long each sequential step of this read takes (fixed stage names and milliseconds only), so the next saving is chosen by measurement.
    const stages={};let stageAt=Date.now();const stageDone=name=>{const at=Date.now();stages[name]=at-stageAt;stageAt=at;};
@@ -4063,7 +4076,12 @@ async function routeRequest(request,env,execution){
     const publishedAt=typeof epgUxPublishedAt==='function'?epgUxPublishedAt(sync,data):null;
     if(publishedAt)presented.publishedAt=publishedAt;else delete presented.publishedAt;
     stageDone('reviews');
-    const castProof=await applyEmbeddedCast(env,presented);
+    // `?cast=defer`: in canonical person mode the list is answered without any cast and the page asks for it next (`?cast=only`). An empty Film list gives the
+    // mode proof without a credit read, and drops the catalog cast as the whole answer does. Any other mode keeps the stored cast, so nothing is deferred.
+    const defer=url.searchParams.get('cast')==='defer';
+    let castProof=await applyEmbeddedCast(env,defer?{films:[],catalogFilms:presented.catalogFilms}:presented);
+    if(defer&&castProof?.mode==='canonical'){dropCatalogCast(presented.films);delete presented.people;presented.castDeferred=true;}
+    else if(defer)castProof=await applyEmbeddedCast(env,presented);
     stageDone('cast');
     if(castProof?.kind==='fenced')presented.personReader={mode:castProof.mode,generation:castProof.generation};
     degradedRecovered('programme');

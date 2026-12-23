@@ -1180,4 +1180,29 @@ await nonFunctional('watchlist-cast-cohort',async()=>{
  const legacyHeap=await heapProbe('legacy',legacyMade);
  console.log('AIR-946 cohort heap '+JSON.stringify({canonicalHeap,legacyHeap}));
 });
+// ===== cast=defer + cast=only: the two reads together are the whole answer, and the first one reads no credit =====
+{
+ const made=await arrange({typed:true,cohort:3,storedCast:true});
+ made.db.sql("INSERT INTO person (id,role_id,contract_version,updated_at) VALUES ('person:pa','actor/pa',1,'"+PAST+"');INSERT INTO person_record (record_id,person_id,source,created_at,updated_at) VALUES ('person:pa','person:pa','tmdb','"+PAST+"','"+PAST+"');INSERT INTO person_record_alias (record_id,person_id,kind,value,source,type,observed_at) VALUES ('person:pa','person:pa','name','Actor Pa','tmdb','original','"+PAST+"');INSERT INTO film_person_credit_record (film_id,record_id,person_id,role,source,source_ordinal,observed_at) VALUES ('film:tmdb:1000','person:pa','person:pa','actor','tmdb',0,'"+PAST+"');");
+ const split=async()=>{
+  const whole=await call('/api/programme',made);
+  let credits=0;const list=await call('/api/programme?cast=defer',made,{after:async text=>{if(/holder_revision/.test(text))credits++;}});
+  const rest=await call('/api/programme?cast=only&ids='+whole.body.films.map(film=>film.id).join(','),made);
+  assert.deepEqual([whole.status,list.status,rest.status],[200,200,200],JSON.stringify([whole.body,list.body,rest.body]).slice(0,300));
+  assert.deepEqual([list.writes,rest.writes,made.bucket.writes],[[],[],[]]);
+  return {whole:whole.body,list:list.body,rest:rest.body,credits};
+ };
+ // Legacy person mode keeps the stored cast: nothing is deferred and the list is the whole answer.
+ let r=await split();
+ assert.equal(r.list.castDeferred,undefined);assert.deepEqual(r.list.films,r.whole.films);
+ made.db.sql("UPDATE canonical_person_authority SET mode='canonical',generation=1 WHERE id=1;");
+ r=await split();
+ assert.ok(r.whole.films.some(film=>film.actors?.some(person=>person.holder==='person:pa')),'the whole answer carries the canonical cast');
+ assert.equal(r.list.castDeferred,true);assert.equal(r.credits,0,'the list reads no credit');assert.equal(r.list.people,undefined);
+ assert.deepEqual(r.list.personReader,r.whole.personReader);assert.deepEqual(r.rest.personReader,r.whole.personReader);
+ const byId=new Map(r.rest.films.map(({id,...cast})=>[id,cast]));
+ assert.ok(r.list.films.every(film=>!('directors' in film)&&!('actors' in film)),'no stored cast in the list');
+ assert.deepEqual(r.list.films.map(film=>({...film,...byId.get(film.id)})),r.whole.films,'list plus cast equals the whole answer');
+ assert.equal((await call('/api/programme?cast=only',made)).status,400);
+}
 console.log('watchlist-routes: ok');
