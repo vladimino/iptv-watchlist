@@ -291,7 +291,7 @@ function markNav(){
  }
  document.documentElement?.classList?.toggle('films-screen',path==='/films'&&!personScreen&&!filmScreen&&!eventsScreen);
 }
-// «Фильмы»: the full-catalog browse of the home page on its own address. The programme filters stay in the `return` target.
+// «Фильмы»: the full-catalog browse on its own address. The programme filters stay in the `return` target.
 function openFilmsScreen(){
  const fromHome=onHomeScreen(),target=homeTarget();
  if(filmScreen)filmScrollById.set(String(filmScreen),window.scrollY||0);
@@ -305,6 +305,11 @@ function openFilmsScreen(){
  syncReturnLink();
  window.scrollTo?.(0,0);
  $('#search')?.focus?.({preventScroll:true});
+}
+// AIR-1035: catalog search lives only on /films, so an old home link to the catalog mode moves there in the same history entry.
+function redirectCatalogLink(){
+ const next=typeof CatalogSearch==='undefined'?null:CatalogSearch.legacyFilmsHref(window.location.href);
+ if(next)window.history.replaceState(window.history.state,'',next);
 }
 function openPersonRoute(href){
  const route=personRouteFromLocation(href);
@@ -576,6 +581,7 @@ function showHome(target){
  const next=ReturnHome.parseTarget(target)||ReturnHome.HOME;
  const leavingFilm=!!filmScreen,returnId=filmReturnId,filtersChanged=filmFiltersChanged();
  window.history.pushState({iptvHome:true},'',next);
+ redirectCatalogLink();
  applyPersonScreen(null);
  applyEventsScreen(false);
  if(filmScreen)applyFilmScreen(null);
@@ -671,7 +677,16 @@ function returnHome(){
  if(state&&(state.iptvFilm||state.iptvEvents||state.iptvPerson||state.iptvFilms)&&state.iptvHome===target){window.history.back();return;}
  showHome(target);
 }
+// On /films the search text belongs to the address: a Reset made on a Film screen must not leave the input and the list naming different queries.
+function restoreFilmsQuery(){
+ if(currentPathname()!=='/films')return;
+ const query=new URL(window.location.href).searchParams.get('q')||'';
+ if(query===state.query)return;
+ applySearchInput(query);const input=$('#search');if(input)input.value=state.query;
+ render();
+}
 function onHistoryNavigation(){
+ redirectCatalogLink();
  const person=personRouteFromLocation();
  if(person){if(eventsScreen)applyEventsScreen(false);if(filmScreen)applyFilmScreen(null);applyPersonScreen(person,'pop');return;}
  applyPersonScreen(null);
@@ -681,7 +696,7 @@ function onHistoryNavigation(){
  if(filmId){if(eventsScreen)applyEventsScreen(false);applyFilmScreen(filmId);return;}
  if(filmScreen)applyFilmScreen(null);
  const onEvents=eventsRequested();
- if(!onEvents){const next=readUrlState(new URL(window.location.href));if(leavingFilm&&filtersChanged)render();else if(filterStateKey(next)!==filterStateKey(state))restoreUrl();catalogSearch?.syncFromLocation();}
+ if(!onEvents){const next=readUrlState(new URL(window.location.href));if(leavingFilm&&filtersChanged)render();else if(filterStateKey(next)!==filterStateKey(state))restoreUrl();restoreFilmsQuery();catalogSearch?.syncFromLocation();}
  if(onEvents!==eventsScreen)applyEventsScreen(onEvents);else if(onEvents)syncEventTypeFromUrl();
  if(eventsScreen)$('#activity-title')?.focus?.({preventScroll:true});
  else if(leavingFilm)focusFilmReturn(returnId);
@@ -3261,26 +3276,25 @@ function stopLiveRefresh(){
  document.removeEventListener('visibilitychange',liveHandlers.onVisibility);
  liveHandlers=null;
 }
-// AIR-935 (ADR 0243 S7): the Main catalog search. The controller is created and the «Весь каталог» switch is shown.
+// AIR-935 (ADR 0243 S7): the Main catalog search, on /films only (AIR-1035).
 // A script that is not loaded (older test harnesses, the admin pages) creates nothing and leaves the programme page unchanged.
 let catalogSearch=null;
 function initCatalogSearch(){
  if(typeof CatalogSearch==='undefined')return;
- const root=$('#catalog-search'),switcher=$('#catalog-switch'),scopes=document.querySelector('.search-scopes');
- if(!root||!switcher)return;
+ const root=$('#catalog-search'),scopes=document.querySelector('.search-scopes');
+ if(!root)return;
  catalogSearch=CatalogSearch.create({
   root,searchInput:$('#search'),container:document.querySelector('.workspace'),hideInCatalog:scopes?[scopes]:[],
-  modeButtons:[...document.querySelectorAll('[data-catalog-mode]')],
   fetch:(url,options)=>fetch(url,options),href:()=>window.location.href,replace:url=>window.history.replaceState(window.history.state,'',url),
   getQuery:()=>state.query,
  });
- switcher.hidden=false;
- // A deep link `?catalog=1&q=…` opens before the programme is read: the query is taken from the URL now, the programme's own restore later finds the same value.
+ // A deep link `/films?q=…` opens before the programme is read: the query is taken from the URL now, the programme's own restore later finds the same value.
  if(CatalogSearch.readHref(window.location.href).on){applySearchInput(new URL(window.location.href).searchParams.get('q')||'');const input=$('#search');if(input)input.value=state.query;}
  catalogSearch.bind();
  catalogSearch.start();
 }
 async function init(){
+ redirectCatalogLink();
  bindControls();
  initCatalogSearch();
  // A direct link or a reload marks its section before anything is read.
