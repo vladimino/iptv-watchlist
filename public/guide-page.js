@@ -2,7 +2,7 @@
 // ADR 0284 decisions 4 to 6, amended by ADR 0287: the «Программа» section. The window index of shows is read as a whole, the browser orders, filters,
 // counts and pages it, one channel at a time, and card facts are read by `film.id` for the cards of the view only. No server cursor, no polling. Rendering of one card belongs to app.js.
 const GuideModel = (() => {
-  const ARCHIVE_MS = 72 * 3600000, PAGE = 24, BEFORE_NOW = 16, AFTER_NOW = 8, VIEW_MAX = 240;
+  const ARCHIVE_MS = 72 * 3600000, PAGE = 24, BEFORE_NOW = 2, AFTER_NOW = 8, VIEW_MAX = 240;
   const cmp = (a, b) => a < b ? -1 : a > b ? 1 : 0;
   // The total order of decision 4: (start, channelId, filmId). It also orders a Show key that is no longer in the list.
   const compare = (a, b) => a.start - b.start || cmp(String(a.channelId), String(b.channelId)) || cmp(String(a.filmId), String(b.filmId));
@@ -112,7 +112,9 @@ const GuidePage = (() => {
   let root = null, hooks = null, active = false, channel = null, view = null;
   let index = null, shows = [], indexPromise = null, indexError = false, unavailable = false;
   const cards = new Map(), stale = new Map(), requested = new Set();
-  let search = '', panelOpen = false, scrollNow = false, restore = null, noPast = false;
+  let search = '', panelOpen = false, restore = null, noPast = false;
+  // True from opening on top of the page until the owner does something: arriving cards then never scroll the header away.
+  let onTop = false;
   // `filters` is the owner's choice; `picked` is true while the channel came from the storage or from the first category, not from the address.
   let filters = {watchlist: 'all', watched: 'all'}, picked = false, openSelected = false;
   const expanded = new Set();
@@ -185,7 +187,7 @@ const GuidePage = (() => {
     if (!active || !index) return;
     const current = list(), {from, to} = M.range(current, view);
     const wanted = [...new Set(current.slice(from, to).map(show => show.filmId))].filter(id => !cards.has(id) && !requested.has(id));
-    if (!wanted.length) {settle(); return;}
+    if (!wanted.length) return;
     const chunks = [];
     for (let i = 0; i < wanted.length; i += M.PAGE) chunks.push(wanted.slice(i, i + M.PAGE));
     wanted.forEach(id => requested.add(id));
@@ -204,12 +206,7 @@ const GuidePage = (() => {
         await readIndex();
       }
     }));
-    settle();
   }
-  function settle() {
-    if (!requested.size) scrollNow = false;
-  }
-
   function dropCards() {
     for (const [id, card] of cards) stale.set(id, card);
     cards.clear();
@@ -411,19 +408,10 @@ const GuidePage = (() => {
       bar.firstElementChild.style.width = Math.min(100, Math.max(0, (now() - start) / (end - start) * 100)) + '%';
     }
   }
-  // The screen opens at the show on air (else the next one) with the show before it above; at the start of a channel the page stays on top.
-  function toNow() {
-    const nodes = items(), time = now();
-    let next = nodes.findIndex(node => Number(node.dataset.start) > time);
-    if (next < 0) next = nodes.length;
-    if (next > 2) nodes[next - 2].scrollIntoView({block: 'start'});
-    else window.scrollTo(0, 0);
-  }
-
-  // Every repaint keeps the first visible card at the same screen position, except while the page is being placed at «Сейчас».
+  // Every repaint keeps the first visible card at the same screen position.
   function paint(keep) {
     if (!active || !root) return;
-    const anchor = keep || (restore ? null : anchorCard());
+    const anchor = keep || (restore || onTop ? null : anchorCard());
     if (index) {
       const settled = M.settle(list(), view, restore?.anchor?.key, now());
       view = settled.view;
@@ -437,8 +425,7 @@ const GuidePage = (() => {
       if (restore.anchor) place(restore.anchor);
       // Repeated while the cards arrive and change the heights above.
       if (!requested.size && list().slice(...Object.values(M.range(list(), view))).every(show => cards.has(show.filmId))) restore = null;
-    } else if (scrollNow && index) toNow();
-    else if (anchor) place(anchor);
+    } else if (anchor) place(anchor);
     arm();
   }
 
@@ -462,7 +449,7 @@ const GuidePage = (() => {
   }
 
   function release() {
-    scrollNow = false;
+    onTop = false;
     restore = null;
   }
 
@@ -477,7 +464,7 @@ const GuidePage = (() => {
       if (id !== channel) hooks.select(id); else paint();
       return;
     }
-    if (target.closest?.('.guide-toggle')) {panelOpen = !panelOpen; paint(); return;}
+    if (target.closest?.('.guide-toggle')) {panelOpen = !panelOpen; paintChannels(); return;}
     const category = target.closest?.('[data-guide-category]');
     if (category) {
       const saved = openCategories();
@@ -525,12 +512,15 @@ const GuidePage = (() => {
     const nextList = list();
     noPast = false;
     let keep = null;
-    if (view && position) {
+    // On top of the page the view opens around now again and the page stays on top; further down it keeps the place.
+    const top = !(window.scrollY > 0);
+    if (!top && view && position) {
       const moved = M.reanchor(oldList, view, position.key, nextList);
       view = moved.view;
       keep = moved.anchor && {key: moved.anchor, top: position.top};
     } else view = M.initialView(nextList, now());
     paint(keep);
+    if (top) {onTop = true; window.scrollTo(0, 0);}
     save();
     readCards();
   }
@@ -571,7 +561,7 @@ const GuidePage = (() => {
     for (const name of ['wheel', 'touchstart', 'keydown', 'mousedown']) window.addEventListener(name, () => {if (active) release();}, {passive: true});
   }
 
-  // `navigation` is 'load', 'push' or 'pop'. A load and a pop return to the view of the history entry; a push starts at the show on air.
+  // `navigation` is 'load', 'push' or 'pop'. A load and a pop return to the view of the history entry; a push opens on top of the page, with the view around now.
   function show(element, options) {
     root = element;
     hooks = options.hooks;
@@ -585,13 +575,13 @@ const GuidePage = (() => {
     const saved = options.navigation === 'push' ? null : window.history.state?.guide;
     filters = {watchlist: 'all', watched: 'all', ...storedFilters(), ...saved?.filters};
     restore = saved?.view ? saved : null;
-    scrollNow = !restore;
     noPast = false;
     panelOpen = false;
     openSelected = true;
     if (channel && !named) address();
     chooseChannel();
     view = restore ? restore.view : index ? M.initialView(list(), now()) : null;
+    onTop = !restore;
     if (!restore) window.scrollTo(0, 0);
     paint();
     const empty = index && channel && !whole().length;

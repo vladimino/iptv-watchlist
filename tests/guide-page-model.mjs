@@ -18,11 +18,11 @@ const series = (n, from = NOW - 100 * HOUR) => Array.from({length: n}, (_, i) =>
 }
 // The 72-hour edge is exact to the millisecond.
 assert.equal(M.alive([show(NOW - 72 * HOUR), show(NOW - 72 * HOUR + 1)], NOW).length, 1);
-// First view: up to 16 shows at or before now and up to 8 after it.
+// First view (ADR 0287): the current show with one before it, and up to 8 after it.
 {
   const list = series(200);
-  assert.deepEqual(M.range(list, M.initialView(list, list[100].start)), {from: 85, to: 109});
-  assert.deepEqual(M.range(list, M.initialView(list, NOW + 1000 * HOUR)), {from: 184, to: 200});
+  assert.deepEqual(M.range(list, M.initialView(list, list[100].start)), {from: 99, to: 109});
+  assert.deepEqual(M.range(list, M.initialView(list, NOW + 1000 * HOUR)), {from: 198, to: 200});
   assert.equal(M.initialView([], NOW), null);
 }
 // Pages of 24 in both directions, trimmed at the far end above 240.

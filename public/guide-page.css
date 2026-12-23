@@ -27,7 +27,6 @@ html.guide-screen .status-footer{margin-top:28px}
 .guide-heading h1{font-size:21px;letter-spacing:0;margin:0}
 .guide-window{font-size:13px;color:var(--muted)}
 .guide-feed{display:flex;flex-direction:column;gap:8px;min-width:0;overflow-anchor:none}
-.guide-item{scroll-margin-top:12px}
 .guide-day{display:flex;align-items:center;gap:10px;margin:8px 0 2px;font-size:12px;font-weight:700;letter-spacing:1px;text-transform:uppercase;color:#cdd6c4}
 .guide-day:after{content:"";flex:1;height:1px;background:var(--line)}
 .movie-card.guide-card{display:grid;grid-template-columns:64px 64px minmax(0,1fr);gap:0 12px;align-items:start;padding:10px 12px;border-radius:10px;border:1px solid #3b5a40;background:#1a2a1d}
@@ -78,7 +77,6 @@ div.guide-skeleton{border:1px solid var(--line);border-radius:10px}
 .guide-side[data-open=true]>*{flex:none}
 .guide-filter button,.guide-ch,.guide-cat{min-height:44px}
 .guide-main{padding-top:0}
-.guide-item{scroll-margin-top:60px}
 .movie-card.guide-card{grid-template-columns:52px minmax(0,1fr);gap:6px 10px;padding:9px}
 .guide-when{grid-column:1/-1;display:flex;align-items:center;gap:4px 10px;flex-wrap:wrap}
 .guide-time{font-size:16px}

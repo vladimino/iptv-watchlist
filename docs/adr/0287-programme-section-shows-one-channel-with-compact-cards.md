@@ -28,7 +28,7 @@ Each `films` entry of `GET /api/guide/index` is `[filmId, runtimeMinutes|null, w
 
 ### Consequences for the screen of ADR 0284
 
-As in the accepted mockup, the feed has no «Сейчас» line: it opens at the show on air, with the show before it above. The horizon note of ADR 0284 decision 4 stays at the end of the feed and in an empty feed, and is no longer repeated at the start of the future part.
+As in the accepted mockup, the feed has no «Сейчас» line and the page opens on top, with the header visible: the first view is the latest started show (the one on air) with one show before it, and up to 8 after it, instead of 16 before now and a scroll to «Сейчас» (decisions 4 and 7 of ADR 0284). Earlier shows come by «Более ранние», 24 at a time as before. Back and a reload still return to the saved position. The horizon note of ADR 0284 decision 4 stays at the end of the feed and in an empty feed, and is no longer repeated at the start of the future part.
 
 ## Unchanged
 
