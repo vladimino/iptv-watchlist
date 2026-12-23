@@ -5162,6 +5162,7 @@ async function filmHistoryRoute(env,url){
   const code=String(error?.code||'');
   if(code.startsWith('prediction_'))return json({error:'prediction_unavailable',reason:code},503);
   if(code.startsWith('ratings_'))return json({error:'ratings_unavailable',reason:code},503);
+  if(code==='stage_a_unavailable')return json({error:'ratings_unavailable',reason:code},503);
   throw error;
  }
 }
@@ -5185,6 +5186,8 @@ async function filmHistoryRouteRead(env,url){
  if(tmdb&&bridge.state==='unavailable')return json({error:'identity_unavailable',reason:bridge.reason},503);
  const extra=[];
  for(const id of bridge.ids)extra.push({id,bundle:await read(filmKey(id)+'predictions.json')});
+ // AIR-996: this page is built from the Letterboxd documents, which are frozen at the Stage A flip and then deleted. After the flip it is refused, never answered without them.
+ if(await LetterboxdFacts.stageAIsOpen(env))return json({error:'identity_unavailable',reason:'film_person_not_open'},503);
  const links=await read(LetterboxdFacts.FACTS_KEYS.links);
  let factKey=links.value?.[alias]||null,fact={status:'missing',etag:null,value:null};
  // Diary lid candidates: the requested id when it is a lid, and the lid of every fact record read (both sides of a convergence).
