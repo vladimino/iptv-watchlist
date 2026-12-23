@@ -325,7 +325,7 @@ The scored resolver ([AIR-69](https://trello.com/c/FlcWZX7W)) was accepted befor
 
 ## Canonical Person reads (Accepted target, AIR-982)
 
-[ADR 0270](../../adr/0270-canonical-person-search-detail-and-owner-editor-in-admin.md) (**Accepted** 2026-12-21) adds Person search, detail and filmography reads over the shared canonical reader; they write nothing, are bounded and indexed, branch on `canonical_person_authority.mode` and answer typed `unavailable` instead of reading the programme snapshot. **Deployed** (22 December 2026); [0092 is applied](../../evidence/d1-migration/air-982-0092-apply-2026-12-22.md), but name search and browse are still unbuilt until the term index is [backfilled and its marker opened](../../runbooks/person-search-index-backfill.md). Id, key and roleId lookups, detail and filmography do not use the index.
+[ADR 0270](../../adr/0270-canonical-person-search-detail-and-owner-editor-in-admin.md) (**Accepted** 2026-12-21) adds Person search, detail and filmography reads over the shared canonical reader; they write nothing, are bounded and indexed, branch on `canonical_person_authority.mode` and answer typed `unavailable` instead of reading the programme snapshot. **Deployed** (22 December 2026); [0092 is applied](../../evidence/d1-migration/air-982-0092-apply-2026-12-22.md), and the term index was [backfilled and its marker opened](../../evidence/d1-migration/air-982-backfill-marker-open-2026-12-23.md) on 23 December 2026 (name search in the Admin UI not yet verified). Id, key and roleId lookups, detail and filmography do not use the index.
 
 ## Live reads of owning facts (Accepted target, [ADR 0273](../../adr/0273-admin-reads-owning-d1-facts-live-and-by-bounded-reads.md))
 
