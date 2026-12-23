@@ -747,12 +747,15 @@ for(const rule of css.match(/[^{}]*\.workspace\.is-catalog[^{]*\{/g)||[])assert.
 }
 // AIR-1035: Watchlist, genre and year filters are the reader's own parameters, kept in the address and restored from it.
 {
- const filters={watchlist:'1',genre:'Драма',yearFrom:'1990',yearTo:'1999'};
+ const filters={watchlist:'1',genre:'Драма',yearFrom:'1990',yearTo:'1999',seen:'',rate:''};
+ assert.match(CS.requestPath({query:'',sort:'alphabetical',filters:{rate:'3'}}),/rating_min=3&rating_max=3\.5/);
+ assert.match(CS.requestPath({query:'',sort:'alphabetical',filters:{rate:'none',seen:'yes'}}),/watched=true&rated=false/);
+ assert.equal(CS.readHref('https://iptv.example/films?cseen=no&crate=junk').filters.seen,'no');
  assert.equal(CS.requestPath({query:'',sort:'alphabetical',filters}),'/api/catalog/search?sort=alphabetical&watchlist=1&genre=%D0%94%D1%80%D0%B0%D0%BC%D0%B0&year_min=1990&year_max=1999&limit=25');
  const address=CS.locationFor('/films',{sort:'relevance',filters});
  assert.deepEqual(plain(CS.readHref('https://iptv.example'+address).filters),filters,'Back and reload restore the filters');
  assert.equal(CS.readHref('https://iptv.example/films?cgenre=junk&cyfrom=19').filters,undefined,'a value the panel cannot show is no filter');
- assert.equal(CS.locationFor(address,{sort:'relevance',filters:{watchlist:'',genre:'',yearFrom:'',yearTo:''}}),'/films');
+ assert.equal(CS.locationFor(address,{sort:'relevance',filters:{}}),'/films');
  assert.match(CS.statusText({phase:'ready',films:0,verdicts:false,hasNext:false,browse:true,filtered:true}),/По этим фильтрам/);
  const h=harness({href:'https://iptv.example/films?cwatch=1',query:''});
  queued(h,200,page(['film:a']));queued(h,200,page(['film:b']));
