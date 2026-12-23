@@ -1,10 +1,9 @@
-// AIR-856 (ADR 0248 decision 10, ADR 0243 decision 4): the availability filter and sort of the canonical Film search over the page read of the availability reader, on the full migration chain. DORMANT: the
+// AIR-856 (ADR 0248 decision 10, ADR 0243 decision 4): the availability filter and sort of the canonical Film search over the window read of the availability reader, on the full migration chain. DORMANT: the
 // capability exists only through the injected `deps.availability`; the first section proves that the served search does not have it. Every page sequence is compared with a brute-force answer computed from the
 // fixture model (tests/support/film-search-availability-fixture.mjs), not from a reader's SQL. Offline only.
 // FILM_SEARCH_AVAILABILITY_FULL=1 runs the same file with the size of a production generation on the local workerd D1 engine and prints the cost of single pages.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import {sqliteSync} from './sqlite-session.mjs';
 import {d1Standin} from './d1-standin.mjs';
 import {sql} from './prediction-d1-flow-lib.mjs';
 import {workerdD1} from './support/workerd-d1.mjs';
@@ -21,10 +20,13 @@ const env={DB:engine?engine.DB:standin(file)};
 const copy=change=>{const target=file+'.'+(copy.n=(copy.n||0)+1);fs.copyFileSync(file,target);if(change)sql(target,change);return {file:target,env:{DB:standin(target)}};};
 const titles=async ids=>({titles:new Map(ids.map(id=>[id,{value:'Title '+id,tier:'canonical',source:'test'}])),resolverVersion:1});
 let clock=NOW;
-const deps=(extra={})=>({availability:Availability.openAvailabilityPage,displayTitles:titles,now:()=>clock,...extra});
+const deps=(extra={})=>({availability:Availability.openAvailabilityWindow,displayTitles:titles,now:()=>clock,...extra});
 const search=(input,extra,on=env)=>Search.filmSearchResponse(on,input,deps(extra));
 const text=(a,b)=>a<b?-1:a>b?1:0;
 const idsOf=page=>page.body.items.map(item=>item.filmId);
+
+// The one batch of the window read, seen by its head statement.
+const windowReads=()=>seen.filter(query=>query.includes('AS replayed')).length;
 
 // Follows `next` to the end. Every page advances, and `workBound` pages may be short or empty but always carry a cursor.
 async function drain(input,extra,on=env){
@@ -74,32 +76,20 @@ async function drain(input,extra,on=env){
 // ---- 2. The model says what the named cases are meant to be ------------------------------------------------------------------------------
 {
  const of=name=>{const {state,coverage,value}=answer.get(world.named[name].id);return [state,coverage,value?.[1]??null];};
- assert.deepEqual(of('manyRows'),['available','incomplete',null]);
+ assert.deepEqual(of('manyRows').slice(0,2),['available','known_only'],'the window read has no row cap per Film');
  assert.deepEqual(of('staleArchive'),['soon','incomplete',null],'refusing a stale recording leaves the coming show');
  assert.deepEqual(of('staleOnly'),['unavailable','incomplete',null]);
  assert.deepEqual(of('unbound'),['available','incomplete',null]);
  assert.deepEqual(of('unboundOnly'),['unavailable','incomplete',null]);
  for(const name of ['conflict','refuted','fanout'])assert.deepEqual(of(name),['unavailable','incomplete',null]);
- for(const name of ['windowEdge','dayAhead','startedNoEnd'])assert.deepEqual(of(name),['unavailable','known_only',null]);
+ for(const name of ['windowEdge','startedNoEnd'])assert.deepEqual(of(name),['unavailable','known_only',null]);
+ assert.deepEqual(of('dayAhead'),['unavailable','incomplete',null],'no window row, and a partial set proves nothing about such a Film');
  assert.deepEqual(of('lastArchiveMs'),['available','known_only',NOW+1]);
  assert.deepEqual(of('insideDay'),['soon','known_only',NOW+24*HOUR-1+105*60000]);
  assert.deepEqual(of('onAir'),['soon','known_only',NOW+75*60000]);
  assert.deepEqual(of('soonNoEnd'),['soon','known_only',Infinity]);
  assert.deepEqual(of('endByRuntime'),['available','known_only',NOW+62*HOUR]);
  assert.deepEqual(of('twoHop'),['available','known_only',NOW+63*HOUR]);
-}
-
-// The whole-window read of the same module answers the same, Film by Film. Its one difference is accepted (ADR 0248, amendment of 22 December 2026): it has no row cap per Film, so the capped Film is complete there.
-{
- const read=await Availability.readAvailabilityWindow(env,{nowMs:NOW}),byId=new Map(read.films.map(film=>[film.filmId,film])),differ=[];
- assert.equal(read.status,'partial');
- for(const [id,want] of answer){
-  const film=byId.get(id),key=film&&Availability.availabilitySortKey(film);
-  const got=[film?.availability.state??'unavailable',film?.coverage??null,key?[key.rank,key.valueMs??Infinity]:null];
-  if(JSON.stringify(got)!==JSON.stringify([want.state,film?want.coverage:null,want.value]))differ.push([id,...got]);
- }
- assert.deepEqual(differ.map(([id,,coverage])=>[id,coverage]),[[world.named.manyRows.id,'known_only']]);
- assert.ok(read.films.length>100);
 }
 
 // ---- 3. Parity with the brute-force answer, page by page, on every plan --------------------------------------------------------------------
@@ -128,6 +118,8 @@ async function parity(input,options){
   assert.deepEqual({...rest,coverage:coverage.status},wanted(item.filmId),name+' '+item.filmId);
   assert.equal(coverage.reasons.length>0,coverage.status==='incomplete');
  }
+ // Where the candidate list is complete and exact, no traversal ends in an empty page.
+ if(pages.length>1&&pages[0].work.plan.startsWith('set:'))assert.ok(pages.at(-1).items.length,'no empty tail '+name);
  traversals++;requests+=pages.length;
  return pages;
 }
@@ -160,7 +152,7 @@ if(FULL){
  await parity({sort:'availability',soon:'true',direction:'desc',limit:'2'},{workBound:3});
  await parity({q:'signal',available:'true',limit:'2'},{workBound:3});
 }
-for(const plan of ['window','relevance','walk','set:gram'])assert.ok(plans.has(plan),plan+' was exercised: '+[...plans]);
+for(const plan of ['window','relevance','walk','set:gram',...(FULL?[]:['set:availability'])])assert.ok(plans.has(plan),plan+' was exercised: '+[...plans]);
 {
  const ties=['tieA','tieB','tieC'].map(name=>world.named[name].id).sort(text),order=await expected({sort:'availability'});
  assert.deepEqual(order.filter(id=>ties.includes(id)),ties,'equal values are in film_id order');
@@ -171,36 +163,30 @@ for(const plan of ['window','relevance','walk','set:gram'])assert.ok(plans.has(p
  assert.ok(!order.includes(world.named.notIndexed.id)&&!answer.has(world.named.notIndexed.id),'a broadcast Film without a catalog row is no result');
 }
 
-// ---- 4. Bounded work: a page ends typed and resumable, whatever the statement budget ----------------------------------------------------------
+// ---- 4. One window read per page, whatever the plan and the depth; typed caps ------------------------------------------------------------------
 {
- const tight=limit=>(on,input)=>Availability.openAvailabilityPage(on,{...input,statementLimit:limit});
- for(const [limit,input] of [[1,{sort:'availability',q:'harbor',limit:'5',...scope}],[9,{sort:'availability',q:'harbor',limit:'50',...scope}],[12,{available:'false',limit:'50',...(FULL?{q:'harbor'}:{})}]]){
-  const {ids,pages}=await drain(input,{availability:tight(limit)});
-  assert.deepEqual(ids,await expected(input),'a budget of '+limit+' statements loses and repeats nothing');
-  assert.ok(pages.some(page=>page.workBound),'the budget of '+limit+' was the bound');
-  if(limit===12)assert.ok(pages[0].items.length>=8,'a small budget is spent on Films it can finish, not on a start of each: '+pages[0].items.length);
- }
- // A Film whose ancestors overflow one walk is its own fan-out only: its neighbours in the same statement are answered as if it were not there.
- const page=await Availability.openAvailabilityPage(env,{nowMs:NOW}),fan=world.named.fanout.id,near=world.named.tieA.id;
- const [first,second]=await page.read([fan,near]);
- assert.deepEqual([first.coverage,second.coverage,second.key.rank],['incomplete','known_only',0]);
- const small=await Availability.openAvailabilityPage(env,{nowMs:NOW,perFilmMax:2}),many=world.named.manyRows.id;
- const [capped,untouched]=await small.read([many,near]);
- assert.deepEqual([capped.reasons,capped.shows.length,capped.key,untouched.coverage],[['cap_exhausted'],2,null,'known_only'],'the row cap is per Film');
- // No request reads more Films than it needs by more than the driver rows it visited.
  for(const input of [{sort:'availability'},{available:'true'},{sort:'availability',available:'false'},{q:'harbor',available:'true'}]){
+  seen.length=0;
   const {body}=await search(input);
   assert.ok(body.items.length===25||body.workBound||!body.next,'the page is full, bounded or the last one');
-  assert.ok(body.work.availability.filmsRead<=60,JSON.stringify([input,body.work.availability]));
-  assert.ok(body.work.availability.statements<=60,JSON.stringify([input,body.work.availability]));
+  if(!engine)assert.equal(windowReads(),1,JSON.stringify(input));
+  assert.deepEqual([body.work.availability.statements,body.work.availability.status],[Availability.AVAILABILITY_WINDOW_STATEMENTS,'partial']);
+  assert.ok(body.work.availability.reasons.length);
+  if(body.next&&!engine){seen.length=0;await search({...input,cursor:body.next});assert.equal(windowReads(),1,'the next page reads the window again and nothing is kept');}
  }
- // In the missing phase the candidates name the valued Films in advance, so one read serves a page although it steps over them.
- let body=null,cursor=null;
- do{({body}=await search({sort:'availability',limit:'10',...scope,...(cursor?{cursor}:{})}));cursor=body.next;}while(Search.decodeFilmSearchCursor(cursor,{availability:true}).ph===0);
- seen.length=0;
- ({body}=await search({sort:'availability',limit:'10',...scope,cursor}));
- assert.ok(body.items.length===10||!body.next);
- if(!engine)assert.deepEqual(['guardFailed','json_array(film,end_ms'].map(part=>seen.filter(query=>query.includes(part)).length),[1,1]);
+ // Above the row cap the facet is refused with a typed reason: never a cut list.
+ const capped={availability:(on,input)=>Availability.openAvailabilityWindow(on,{...input,rowMax:5})};
+ assert.deepEqual((await search({sort:'availability'},capped)).body.unavailable,[{kind:'sort',facet:'availability',capability:'unavailable',reason:'window_truncated'}]);
+ const cursor=(await search({available:'true',limit:'5'})).body.next;
+ assert.equal((await search({available:'true',limit:'5',cursor},capped)).body.unavailable[0].reason,'window_truncated');
+ // A complete set: the replay is marked and every window row is attached and accepted. A Film without a known show is then proven, not merely unknown.
+ const owner=world.films.find(film=>film.id===world.named.tieA.id);
+ const clean=copy(`UPDATE published_epg_generation SET discovery_replayed_at='2026-12-22T10:00:00.000Z' WHERE programme_run_id='${RUN}';DELETE FROM published_epg_show WHERE programme_run_id='${RUN}' AND canonical_film_id IS NOT ${lit(owner.id)}`);
+ const complete=(await drain({sort:'availability',limit:'50',q:'harbor'},{},clean.env));
+ const model=answers({...world,rows:world.rows.filter(row=>row.stored===owner.id)},NOW,{complete:true});
+ assert.ok(complete.items.every(item=>item.availability.coverage.status===model.get(item.filmId).coverage&&item.availability.state===model.get(item.filmId).state));
+ assert.ok(complete.items.every(item=>item.availability.coverage.status==='known_only'&&!item.availability.coverage.reasons.length));
+ assert.deepEqual(complete.pages[0].work.availability.reasons,[]);
 }
 
 // ---- 5. The cursor pins the instant and the published generation ------------------------------------------------------------------------------
@@ -248,68 +234,42 @@ for(const plan of ['window','relevance','walk','set:gram'])assert.ok(plans.has(p
   assert.deepEqual((await search({soon:'true'},{},broken.env)).body.unavailable,[{kind:'filter',...facet}]);
   assert.deepEqual(idsOf(await search({q:'harbor'},{},broken.env)),idsOf(await search({q:'harbor'})),'basic search is independent of '+change);
  }
+ // The domain's own typed reasons, one by one. A held Film/Person marker is refused by the search itself first, so it is asked here directly.
+ const refused=(on,input,reason)=>assert.rejects(Availability.openAvailabilityWindow(on,input),{code:'availability_unavailable',reason});
+ await refused(copy('UPDATE published_epg_authority SET programme_run_id=NULL').env,{nowMs:NOW},'no_published_generation');
+ await refused(copy("UPDATE film_person_authority SET cutover='held',generation=3 WHERE id=1").env,{nowMs:NOW},'film_person_held');
+ await refused(env,{},'invalid_now');
+ await refused({},{nowMs:NOW},'canonical_read_unavailable');
  // One reference-less row of the run: nothing has a proven value, known shows still filter.
  const blind=copy(`UPDATE published_epg_show SET source_lid=NULL,source_tmdb=NULL,canonical_film_id=NULL WHERE rowid=(SELECT MIN(rowid) FROM published_epg_show WHERE programme_run_id='${RUN}' AND canonical_film_id IS NULL)`);
  const unattached=world.rows.findIndex(row=>row.stored===null),model=answers({...world,rows:world.rows.filter((_,i)=>i!==unattached)},NOW,{referenceLess:true});
- const {items:all,pages}=await drain({sort:'availability',limit:'50',...scope},{},blind.env),inScope=(await expected({sort:'availability',...scope})).sort(text);
- for(const page of pages)assert.equal(page.work.availability.filmsRead,page.items.length,'no Film is read for a value it cannot have');
+ const {items:all}=await drain({sort:'availability',limit:'50',...scope},{},blind.env),inScope=(await expected({sort:'availability',...scope})).sort(text);
  assert.deepEqual(all.map(item=>item.filmId),inScope);
  assert.ok(all.every(item=>item.availability.coverage.status==='incomplete'&&item.availability.state===model.get(item.filmId).state));
  assert.deepEqual((await drain({sort:'availability',available:'true',limit:'50',...scope},{},blind.env)).ids,inScope.filter(id=>model.get(id).state==='available'));
 }
 
-// ---- 7. What moves while a traversal runs ----------------------------------------------------------------------------------------------------------
+// ---- 7. Rows appended to the pinned run between pages, without a generation change ------------------------------------------------------------------
+// Discovery assigns rows to the pinned run. The cursor stays valid and the keyset stays live: a Film whose availability did not change is seen exactly once; a moved one may be seen twice or not at all.
 {
- // A row bound between the candidates and the answers of one request: the order of that page is no longer one order, so the request ends typed and its repetition is right.
- const raced=copy(),order=await expected({sort:'availability',...scope}),target=order[2],film=world.films.find(item=>item.id===target);
- const bind=`INSERT INTO published_epg_show (programme_run_id,film_id,channel_id,start_ms,end_ms,channel,epg_title,basis,source_lid,source_tmdb,canonical_film_id) VALUES ('${RUN}',${lit(film.lid)},'late',${NOW-3*HOUR},${NOW-HOUR},'C','T','discovery',${lit(film.lid)},${lit(film.tmdb)},${lit(film.id)})`;
- let done=false;
- const racing={DB:d1Standin(raced.file,{...LIMITS,onQuery:async query=>{if(!done&&query.includes('guardFailed')){done=true;sql(raced.file,bind);}}})};
- const torn=await search({sort:'availability',limit:'5',...scope},{},racing);
- assert.ok(done);
- assert.deepEqual([torn.http,torn.body.items,torn.body.unavailable[0].reason],[200,[],'availability_moved']);
- const world2={...world,rows:[...world.rows,{run:RUN,owner:film,stored:film.id,start:NOW-3*HOUR,end:NOW-HOUR,lid:film.lid,tmdb:film.tmdb,channel:'late'}]},model=answers(world2);
- assert.deepEqual((await drain({sort:'availability',limit:'50',...scope},{},raced.env)).ids,availabilityOrder(model,order));
- // The ledger moves after the verdict and before the snapshot: the guard refuses the mixed read.
- const ledger=copy();done=false;
- const refute=`INSERT INTO film_identity_evidence (evidence_key,film_id,subject_kind,subject_value,relation,object_kind,object_value,polarity,route,method,source_root,observed_at,origin,request_id,recorded_at) VALUES ('${'c'.repeat(64)}',${lit(film.id)},'letterboxd_lid',${lit(film.lid)},'same_work','tmdb_movie',${lit(film.tmdb)},'refutes','ratings_diary','page_check','${'d'.repeat(64)}','2026-12-22T10:00:00.000Z','live','req-9','2026-12-22T10:00:00.000Z')`;
- const fencing={DB:d1Standin(ledger.file,{...LIMITS,onQuery:async query=>{if(!done&&query.includes('guardFailed')){done=true;sql(ledger.file,refute);}}})};
- assert.equal((await search({sort:'availability',limit:'5',...scope},{},fencing)).body.unavailable[0].reason,'identity_moved');
- // The generation flips after the first statement: the closing fence refuses the page.
- const flipped=copy();done=false;
- const flipping={DB:d1Standin(flipped.file,{...LIMITS,onQuery:async query=>{if(!done&&query.includes('json_array(film,end_ms')){done=true;sql(flipped.file,`UPDATE published_epg_authority SET generation=${GENERATION+1}`);}}})};
- assert.equal((await search({q:'zzzz',available:'true'},{},flipping)).body.unavailable,undefined,'nothing was read for a query without a match');
- assert.equal((await search({sort:'availability',limit:'5'},{},flipping)).body.unavailable[0].reason,'generation_moved','the snapshot sees the flip');
- // A page whose candidates rule every Film out reads no snapshot: only the closing fence can refuse it.
- const quiet=copy();done=false;
- const quieting={DB:d1Standin(quiet.file,{...LIMITS,onQuery:async query=>{if(!done&&query.includes('json_array(film,end_ms')){done=true;sql(quiet.file,`UPDATE published_epg_authority SET generation=${GENERATION+1}`);}}})};
- const none=await search({q:world.named.windowEdge.title,available:'true'},{},quieting);
- assert.ok(done);
- assert.deepEqual([none.body.items,none.body.unavailable?.[0].reason],[[],'generation_moved']);
- // Between pages: a Film that moves may be seen twice or not at all; every other Film is seen exactly once.
- const live=copy(),half=[];
+ const live=copy(),order=await expected({sort:'availability',...scope}),seenFirst=world.films.find(item=>item.id===order[2]);
+ const quiet=world.films.find(item=>item.indexed&&!world.rows.some(row=>row.owner===item)&&order.includes(item.id));
+ const bind=(film,startH,channel)=>`INSERT INTO published_epg_show (programme_run_id,film_id,channel_id,start_ms,end_ms,channel,epg_title,basis,source_lid,source_tmdb,canonical_film_id) VALUES ('${RUN}',${lit(film.lid)},'${channel}',${NOW+startH*HOUR},${NOW+startH*HOUR+HOUR},'C','T','discovery',${lit(film.lid)},${lit(film.tmdb)},${lit(film.id)})`;
+ const half=[];
  let cursor=null,step=0;
  do{
-  const {body}=await search({sort:'availability',limit:'25',...scope,...(cursor?{cursor}:{})},{},live.env);
+  const {http,body}=await search({sort:'availability',limit:FULL?'2':'25',...scope,...(cursor?{cursor}:{})},{},live.env);
+  assert.deepEqual([http,body.unavailable,body.error],[200,undefined,undefined]);
   half.push(...idsOf({body}));cursor=body.next??null;
-  if(step++===0)sql(live.file,bind.replace(`'late'`,`'late2'`));
+  // One row moves a Film already seen further down; one gives a Film of the missing phase a value that sorts before the cursor.
+  if(step++===0)sql(live.file,bind(seenFirst,-2,'late')+';'+bind(quiet,-71,'late2'));
  }while(cursor);
- const still=order.filter(id=>id!==film.id);
- assert.deepEqual(half.filter(id=>id!==film.id).sort(text),still.sort(text));
-}
-
-// ---- 8. Plans on the real schema, without statistics ---------------------------------------------------------------------------------------------------
-{
- assert.deepEqual(sql(file,"SELECT name FROM sqlite_master WHERE name='sqlite_stat1'"),[],'as in production, the planner has no statistics');
- const explain=(query,params)=>{let i=0;const out=sqliteSync([file],{input:'EXPLAIN QUERY PLAN '+query.replace(/\?/g,()=>lit(params[i++]))+';',encoding:'utf8'});assert.equal(out.status,0,out.stderr);assert.equal(i,params.length);return String(out.stdout);};
- const window=explain(Availability.AVAILABILITY_WINDOW_CANDIDATES_SQL,[RUN,NOW-72*HOUR,NOW+24*HOUR]);
- assert.match(window,/SEARCH s USING INDEX published_epg_show_by_generation \(programme_run_id=\? AND start_ms>\? AND start_ms<\?\)/);
- const films=explain(Availability.AVAILABILITY_FILM_CANDIDATES_SQL,[JSON.stringify([world.films[0].id]),RUN,NOW-72*HOUR,NOW+24*HOUR]);
- assert.match(films,/SEARCH s USING INDEX published_epg_show_by_film \(canonical_film_id=\? AND programme_run_id=\? AND start_ms>\? AND start_ms<\?\)/);
- const roots=JSON.stringify([[world.films[0].id,world.films[0].id]]);
- const snapshot=explain(Availability.availabilityByFilmSnapshotSql(18,null,true),[roots,RUN,NOW-72*HOUR,NOW+24*HOUR,51,52,'[]',RUN,'[]',RUN,RUN,'[]',RUN,NOW-72*HOUR,NOW+24*HOUR]);
- assert.equal(snapshot.match(/published_epg_show_by_film \(canonical_film_id=\? AND programme_run_id=\? AND start_ms>\? AND start_ms<\?\)/g).length,2);
- for(const plan of [window,films,snapshot])assert.doesNotMatch(plan,/SCAN (s|r|n|film|film_metadata|film_redirect|published_epg_show|film_search_sort)\b/);
+ const moved=[seenFirst.id,quiet.id];
+ assert.deepEqual(half.filter(id=>!moved.includes(id)).sort(text),order.filter(id=>!moved.includes(id)).sort(text),'every unmoved Film exactly once');
+ assert.ok(!half.includes(quiet.id),'it moved behind the cursor');
+ // A new traversal has both at their new places.
+ const world2={...world,rows:[...world.rows,...[[seenFirst,-2,'late'],[quiet,-71,'late2']].map(([film,h,channel])=>({run:RUN,owner:film,stored:film.id,start:NOW+h*HOUR,end:NOW+(h+1)*HOUR,lid:film.lid,tmdb:film.tmdb,channel}))]};
+ assert.deepEqual((await drain({sort:'availability',limit:'50',...scope},{},live.env)).ids,availabilityOrder(answers(world2),order));
 }
 
 // ---- 9. The cost of single pages at production size (local workerd D1) ------------------------------------------------------------------------------------
@@ -320,18 +280,17 @@ if(engine){
   for(let i=0;i<pages;i++){
    engine.take();const started=performance.now();
    ({body}=await search({...input,...(cursor?{cursor}:{})},real));
+   assert.ok(body.work,name+' '+JSON.stringify(body));
    wall=performance.now()-started;taken=engine.take();cursor=body.next??null;
    if(!cursor)break;
   }
-  console.log(`cost | ${name} | plan ${body.work.plan} | items ${body.items.length} | workBound ${body.workBound} | rows_read ${taken.rowsRead} | statements ${taken.statements} | trips ${taken.trips} | sql ms ${Math.round(taken.sqlMs)} | wall ms ${Math.round(wall)} | films read ${body.work.availability?.filmsRead??0}`);
+  console.log(`cost | ${name} | plan ${body.work.plan} | items ${body.items.length} | workBound ${body.workBound} | rows_read ${taken.rowsRead} | statements ${taken.statements} | trips ${taken.trips} | sql ms ${Math.round(taken.sqlMs)} | wall ms ${Math.round(wall)} | window films ${body.work.availability?.films??0}`);
  };
  await measure('basic browse',{});
  await measure('sort, first page',{sort:'availability'});
  await measure('sort desc, first page',{sort:'availability',direction:'desc'});
- await measure('sort, page 150',{sort:'availability'},150);
- await measure('sort, missing phase (page 290)',{sort:'availability'},290);
+ await measure('sort, page 5',{sort:'availability'},5);
  await measure('sort + available',{sort:'availability',available:'true'});
- await measure('sort + available, last pages',{sort:'availability',available:'true'},240);
  await measure('sort + soon',{sort:'availability',soon:'true'});
  await measure('sort + not available',{sort:'availability',available:'false'});
  await measure('sort + selective q',{sort:'availability',q:'harbor 152'});
