@@ -873,7 +873,7 @@ assert.equal(rolledBack.reason,'authority_not_ready');assert.equal(creates.lengt
  let windowUntil=0;
  const record=()=>records.get('epg/discovery-workflow.json');
  const open=ms=>{windowUntil=Date.now()+ms;return windowUntil;};
- const armWindow=()=>{context.DiscoveryAuthority.writeWorkflow=async()=>{if(windowUntil>Date.now())throw Object.assign(new Error('discovery_window'),{code:'discovery_window',window:{expiresAt:windowUntil,state:'held'}});return {handled:false,saved:false};};};
+ const armWindow=()=>{context.DiscoveryAuthority.writeWorkflow=async()=>{if(windowUntil>Date.now())throw Object.assign(new Error('discovery_epg_priority'),{code:'discovery_epg_priority',priority:{nextCatchUpAt:new Date(windowUntil).toISOString()}});return {handled:false,saved:false};};};
  const fresh=({elected=true,count=48}={})=>{
   skew=0;windowUntil=0;seed({count});armWorkflowAdmission();armWindow();if(elected)elect();
   Object.assign(env,{DISCOVERY_EXECUTOR:'workflow'});creates.length=0;
@@ -951,13 +951,12 @@ assert.equal(rolledBack.reason,'authority_not_ready');assert.equal(creates.lengt
   assert.equal(h.names.findIndex(name=>name.startsWith('chunk'))>h.names.findIndex(name=>name.startsWith('wait')),true,'no chunk runs before the wait');assert.equal(record().recovery??null,null);
 
   // (b2) A busy chunk carries the hourly gate in its `until`; its checkpoint is refused by a held window. The wake is the window's one expiry (capped),
-  // not that hour. Without a window, with an unreadable deadline and with a window beyond the cap the other waits are unchanged.
-  const busyRun=async({openMs=0,unreadable=false}={})=>{
+  // not that hour. Without a window, and with a window beyond the cap the other waits are unchanged.
+  const busyRun=async({openMs=0}={})=>{
    fresh();
    const hour=new Date(Date.now()+3600000).toISOString();
    context.advanceDiscovery=async()=>({stage:'busy',discovery:{reason:'busy',nextCatchUpAt:hour}});
    let expiry=0,owners=0;const chunkAt=[];
-   if(unreadable)context.DiscoveryAuthority.writeWorkflow=async()=>{if(!expiry){expiry=-1;throw Object.assign(new Error('discovery_window'),{code:'discovery_window',window:{expiresAt:null,state:'held'}});}return {handled:false,saved:false};};
    const h=harness({before:async name=>{
     if(name.startsWith('busy')&&!expiry&&openMs)expiry=open(openMs);
     if(name.startsWith('chunk'))chunkAt.push(h.slept.length);
@@ -982,10 +981,6 @@ assert.equal(rolledBack.reason,'authority_not_ready');assert.equal(creates.lengt
    assert.equal(r.h.slept[0].name.startsWith('busy-sleep'),true);assert.equal(r.h.slept[0].at,r.hour,'a normal busy still waits for the hourly gate');
   }
   {
-   const r=await busyRun({unreadable:true});
-   assert.equal(r.h.slept[0].at,r.hour,'a window refusal without a readable deadline keeps the previous wait');
-  }
-  {
    const r=await busyRun({openMs:1200000});
    assert.ok(r.h.slept[0].at<=r.started+330000+5000,'a window beyond the cap is capped like every window wait: '+(r.h.slept[0].at-r.started));
    assert.ok(r.h.slept[0].at<r.expiry&&r.h.slept[0].at<r.hour);
@@ -996,7 +991,7 @@ assert.equal(rolledBack.reason,'authority_not_ready');assert.equal(creates.lengt
   records.delete('epg/discovery-workflow.json');etags.delete('epg/discovery-workflow.json');
   const until=open(60000);
   let result=await call('reconcileDiscoveryWorkflow')(workflowEnv('workflow'));
-  assert.equal(result.started,false);assert.equal(result.reason,'projector_window');assert.equal(result.windowUntil,until);
+  assert.equal(result.started,false);assert.equal(result.reason,'epg_priority');assert.equal(result.windowUntil,until);
   assert.equal(creates.length,0);assert.equal(record()?.recovery??null,null);
   skew=until-realNow()+1;
   result=await call('reconcileDiscoveryWorkflow')(workflowEnv('workflow'));
@@ -1148,34 +1143,16 @@ assert.equal(rolledBack.reason,'authority_not_ready');assert.equal(creates.lengt
   assert.notEqual(again.reason,'started');assert.equal(creates.length,1);
 
   let windowUntil=0;
-  const holdWindow=()=>{context.DiscoveryAuthority.writeWorkflow=async()=>{if(windowUntil>Date.now())throw Object.assign(new Error('discovery_window'),{code:'discovery_window',window:{expiresAt:windowUntil,state:'held'}});return {handled:false,saved:false};};};
+  const holdWindow=()=>{context.DiscoveryAuthority.writeWorkflow=async()=>{if(windowUntil>Date.now())throw Object.assign(new Error('discovery_epg_priority'),{code:'discovery_epg_priority',priority:{nextCatchUpAt:new Date(windowUntil).toISOString()}});return {handled:false,saved:false};};};
+  // A pause refusal is not retried in the same tick: one attempt, one log line, no instance; a later tick starts it once the pause is over.
   halt();
   windowUntil=Date.now()+60000;holdWindow();
-  const waits=[];
-  result=await call('reconcileDiscoveryWorkflow')(workflowEnv('workflow'),{scheduled:true,now:Date.now(),wait:async(outcome,now)=>{waits.push({reason:outcome.reason,windowUntil:outcome.windowUntil,now});windowUntil=0;}});
-  assert.equal(result.started,true);assert.equal(result.series,1);assert.equal(creates.length,1);
-  assert.equal(waits.length,1);assert.equal(waits[0].reason,'projector_window');
-  assert.equal(logs.length,2);assert.equal(logs[0].reason,'projector_window');assert.equal(logs[1].reason,'started');assert.equal(logs[1].scheduled,true);
-
-  halt();
-  windowUntil=Date.now()+60000;holdWindow();
+  result=await call('reconcileDiscoveryWorkflow')(workflowEnv('workflow'),{scheduled:true,now:Date.now(),wait:async()=>assert.fail('no same-tick wait')});
+  assert.equal(result.started,false);assert.equal(result.reason,'epg_priority');assert.equal(result.windowUntil,windowUntil);assert.equal(creates.length,0);
+  assert.equal(logs.length,1);assert.equal(logs[0].reason,'epg_priority');assert.equal(logs[0].scheduled,true);
+  windowUntil=0;
   result=await call('reconcileDiscoveryWorkflow')(workflowEnv('workflow'));
-  assert.equal(result.started,false);assert.equal(result.reason,'projector_window');assert.equal(creates.length,0);assert.equal(logs.length,1);
-
-  halt();
-  windowUntil=Date.now()+60000;holdWindow();
-  const stubborn=await call('reconcileDiscoveryWorkflow')(workflowEnv('workflow'),{scheduled:true,now:Date.now(),wait:async()=>{}});
-  assert.equal(stubborn.reason,'projector_window');assert.equal(creates.length,0);assert.equal(logs.length,3);
-
-  halt();
-  const scheduledTime=Date.now()-400000,holdMs=60000;
-  windowUntil=Date.now()+holdMs;holdWindow();
-  const delayed=[];
-  result=await call('reconcileDiscoveryWorkflow')(workflowEnv('workflow'),{scheduled:true,now:scheduledTime,wait:async(outcome,now)=>{delayed.push({now,windowUntil:outcome.windowUntil,waitMs:outcome.windowUntil-now});windowUntil=0;}});
   assert.equal(result.started,true);assert.equal(creates.length,1);
-  assert.equal(delayed.length,1);
-  assert.ok(delayed[0].now-scheduledTime>350000,'wait clock is Date.now, not the stale scheduledTime');
-  assert.ok(delayed[0].waitMs>10000&&delayed[0].waitMs<120000,'remaining window from wall clock, not the 330s cap from scheduledTime: '+delayed[0].waitMs);
 
   halt();
   context.DiscoveryAuthority.readAuthority=async()=>{throw Object.assign(new Error('d1'),{code:'d1_unavailable'});};
@@ -1261,31 +1238,31 @@ assert.equal(rolledBack.reason,'authority_not_ready');assert.equal(creates.lengt
  const waits=[];
  const scheduled=()=>call('reconcileDiscoveryWorkflow')(env,{scheduled:true,wait:async outcome=>{waits.push(outcome.reason);}});
 
- // Held projector window: nothing is created or overwritten while it is held; the bounded same-tick retry recovers after expiry.
+ // EPG-priority pause: nothing is created or overwritten while it refuses; a later tick recovers once it is over.
  incident();
- refuseWith=refusal('discovery_window',{window:{expiresAt:Date.now()+1000,state:'held'}});
+ refuseWith=refusal('discovery_epg_priority',{priority:{nextCatchUpAt:new Date(Date.now()+1000).toISOString()}});
  const before=JSON.stringify(continuation());
  const held=await call('reconcileDiscoveryWorkflow')(env);
- assert.equal(held.reason,'projector_window');assert.equal(held.started,false);assert.ok(held.windowUntil>0);
+ assert.equal(held.reason,'epg_priority');assert.equal(held.started,false);assert.ok(held.windowUntil>0);
  assert.equal(creates.length,0);assert.equal(JSON.stringify(continuation()),before);assert.ok(refusedWrites>=1);
- waits.length=0;refusedWrites=0;
- let ticks=0;
- const out=await call('reconcileDiscoveryWorkflow')(env,{scheduled:true,wait:async()=>{waits.push('wait');if(++ticks===1)refuseWith=null;}});
- assert.equal(out.started,true,JSON.stringify(out));assert.equal(waits.length,1);assert.ok(refusedWrites>=1);
+ refuseWith=null;refusedWrites=0;
+ const out=await scheduled();
+ assert.equal(out.started,true,JSON.stringify(out));
  assert.equal(creates.length,1);assert.equal(creates[0].params.programmeRunId,GENERATION);assert.equal(creates[0].params.series,0);
  assert.equal(continuation().reason,'epg_committed');assert.equal(continuation().programmeRunId,GENERATION);assert.equal(continuation().remainingChunks,12);
  const again=await scheduled();
  assert.equal(creates.length,1,'a later tick attaches or waits and never creates a second instance: '+JSON.stringify(again));
 
- // Incident shape with owner state: series 9 stopped with reason programme_changed. Held window -> typed retry -> intent readback -> durable
+ // Incident shape with owner state: series 9 stopped with reason programme_changed. Pause refusal -> later tick -> intent readback -> durable
  // recovery arm (recovery_waiting) -> once due, exactly one successor series 10; the published and pinned generation never changes.
  incident();
  set('epg/discovery-workflow.json',{schemaVersion:1,programmeRunId:GENERATION,series:9,instanceId:'discovery_'+GENERATION.replace(/[^0-9A-Za-z]/g,'').slice(0,32)+'_9',phase:'stopped',updatedAt:iso,waitingUntil:null,reason:'programme_changed',chunksThisInstance:3,lastProgress:null,recovery:null});
- refuseWith=refusal('discovery_window',{window:{expiresAt:Date.now()+1000,state:'held'}});
- waits.length=0;
- let released=0;
- const armed9=await call('reconcileDiscoveryWorkflow')(env,{scheduled:true,wait:async()=>{waits.push('wait');if(++released===1)refuseWith=null;}});
- assert.equal(armed9.reason,'recovery_waiting',JSON.stringify(armed9));assert.equal(waits.length,1);assert.equal(creates.length,0);
+ refuseWith=refusal('discovery_epg_priority',{priority:{nextCatchUpAt:new Date(Date.now()+1000).toISOString()}});
+ const paused9=await scheduled();
+ assert.equal(paused9.reason,'epg_priority',JSON.stringify(paused9));assert.equal(creates.length,0);
+ refuseWith=null;
+ const armed9=await scheduled();
+ assert.equal(armed9.reason,'recovery_waiting',JSON.stringify(armed9));assert.equal(creates.length,0);
  assert.equal(continuation().reason,'epg_committed');
  assert.equal(records.get('epg/discovery-workflow.json').series,9);assert.ok(records.get('epg/discovery-workflow.json').recovery?.dueAt);
  const stillWaiting=await scheduled();
@@ -1297,13 +1274,6 @@ assert.equal(rolledBack.reason,'authority_not_ready');assert.equal(creates.lengt
  await scheduled();
  assert.equal(creates.length,1,'no second successor');
  assert.equal(records.get('epg/published-generation.json').programmeRunId,GENERATION);
-
- // A window that stays held is bounded to RECONCILE_WINDOW_ATTEMPTS attempts and never creates an instance.
- incident();
- refuseWith=refusal('discovery_window',{window:{expiresAt:Date.now()+1000,state:'held'}});
- waits.length=0;
- const stuck=await scheduled();
- assert.equal(stuck.reason,'projector_window');assert.equal(waits.length,2);assert.equal(creates.length,0);
 
  // Hard authority refusal: fail-closed, no retry, no instance.
  incident();
@@ -1464,12 +1434,12 @@ assert.equal(rolledBack.reason,'authority_not_ready');assert.equal(creates.lengt
  const originalPut=binding&&bucket.put;
  let windows=0;
  bucket.put=async(key,value,options)=>{
-  if(windows>0&&key==='epg/discovery-workflow.json'){windows--;throw Object.assign(new Error('discovery_window'),{code:'discovery_window',window:{expiresAt:Date.now()+400}});}
+  if(windows>0&&key==='epg/discovery-workflow.json'){windows--;throw Object.assign(new Error('discovery_epg_priority'),{code:'discovery_epg_priority',priority:{nextCatchUpAt:new Date(Date.now()+400).toISOString()}});}
   return originalPut.call(bucket,key,value,options);
  };
  windows=1;
  const refused=await call('reconcileDiscoveryWorkflowAttempt')(env,{scheduled:false,now:Date.now()});
- assert.equal(refused.reason,'projector_window',JSON.stringify(refused));
+ assert.equal(refused.reason,'epg_priority',JSON.stringify(refused));
  assert.equal(records.get('epg/discovery-workflow.json').recovery.attempts,4);
  assert.equal(creates.length,0);
  const waited=await call('reconcileDiscoveryWorkflowAttempt')(env,{scheduled:false,now:Date.now()});
@@ -1493,7 +1463,7 @@ assert.equal(rolledBack.reason,'authority_not_ready');assert.equal(creates.lengt
  clearWorkflowAdmission();
 }
 
-// AIR-744. The same fast tick on the D1 authority: a lost workflow write and a held projector window do not spend attempt 4.
+// AIR-744. The same fast tick on the D1 authority: a lost workflow write and an EPG-priority pause do not spend attempt 4.
 {
  const chain=fs.readdirSync('migrations').filter(name=>/^\d{4}_.*\.sql$/.test(name)).sort();
  const root=fs.mkdtempSync(path.join(os.tmpdir(),'iptv-air744-'));
@@ -1535,23 +1505,22 @@ assert.equal(rolledBack.reason,'authority_not_ready');assert.equal(creates.lengt
  assert.equal(after.recovery.wait,'lease_live');
  assert.equal(creates.length,0);
  db.sql("UPDATE discovery_lease SET lease_id=NULL, expires_at=0 WHERE id=1");
- const openedAt=Date.now();
- db.sql("UPDATE projector_window SET state='held', owner='air744', requested_at="+openedAt+", expires_at="+(openedAt+60000)+" WHERE id=1");
+ db.sql("UPDATE published_epg_authority SET finalized_run_id=NULL WHERE id=1");
  const running={...after,phase:'running',recovery:attempts4};
  db.sql("UPDATE discovery_workflow SET payload_json="+quote(JSON.stringify(running))+" WHERE id=1");
  const windowed=await call('reconcileDiscoveryWorkflowAttempt')(env,{scheduled:false,now:Date.now()});
- assert.equal(windowed.reason,'projector_window',JSON.stringify(windowed));
+ assert.equal(windowed.reason,'epg_priority',JSON.stringify(windowed));
  const heldRow=JSON.parse(db.sql('SELECT payload_json FROM discovery_workflow WHERE id=1')[0].payload_json);
  assert.equal(heldRow.recovery.attempts,4);
  assert.equal(creates.length,0);
- db.sql("UPDATE projector_window SET state='idle', owner=NULL, requested_at=NULL, expires_at=0 WHERE id=1");
+ db.sql("UPDATE published_epg_authority SET finalized_run_id="+quote(GENERATION)+" WHERE id=1");
  db.sql("UPDATE discovery_lease SET lease_id=NULL, expires_at=0 WHERE id=1");
  db.sql("UPDATE epg_checkpoint_authority SET mode='r2', writes='open' WHERE id=1");
  db.sql("UPDATE discovery_status SET programme_run_id="+quote(GENERATION)+", generation=1, payload_json="+quote(JSON.stringify({hopId:continuation.hopId,programmeRunId:GENERATION,checkpoint:'cheap_pass',checked:0}))+" WHERE id=1");
  const cleared={...workflow,phase:'running',recovery:attempts4,updatedAt:new Date().toISOString()};
  db.sql("UPDATE discovery_workflow SET payload_json="+quote(JSON.stringify(cleared))+" WHERE id=1");
  env.EPG_CHECKPOINT_DB_OPTIONAL='standin';
- // AIR-988: a 2100 ms real wait stood here (AIR-744). It guarded no time-dependent assertion: every expiry in this block is a stored absolute value (dueAt, lease expires_at=0, projector window), not a delay; removed, see docs/evidence/ci/air-988.
+ // AIR-988: a 2100 ms real wait stood here (AIR-744). It guarded no time-dependent assertion: every expiry in this block is a stored absolute value (dueAt, lease expires_at=0), not a delay; removed, see docs/evidence/ci/air-988.
  const before=creates.length;
  const readmitted=await call('reconcileDiscoveryWorkflowAttempt')(env,{scheduled:false,now:Date.now()});
  const readmittedRow=JSON.parse(db.sql('SELECT payload_json FROM discovery_workflow WHERE id=1')[0].payload_json);

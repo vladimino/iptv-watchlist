@@ -154,6 +154,8 @@ Historical (the tooling below was removed in AIR-537 slice 2; the move is comple
 
 ## Projector window (schema 18)
 
+**Retired.** Since AIR-1064 ([ADR 0288](../adr/0288-retire-the-exclusive-projector-window-fences.md), Proposed) no code reads or writes the table; the paragraphs below record the historical contract. Dropping it is a later migration.
+
 Migration `0018` ([migration index](../../migrations/README.md)) adds `projector_window`, one seeded `idle` row (`state` `idle`, `requested` or `held`, an `owner`, and one absolute `expires_at`). It follows a complete version 17, writes nothing else, and was applied to production on 2026-11-08 ([apply record](../evidence/d1-migration/air-383-0018-apply-2026-11-08.md)); the code treats an absent table as no window ([ADR 0103](../adr/0103-projector-exclusive-window.md)), and the flag that requests a window is off. The row is a mutual-exclusion flag with an expiry and is never compared to data. The retired projector was its only writer (request, grant and release, moving the existing `discovery_lease` row with it in one batch); it was removed in AIR-537 slice 3 and `D1_ENRICHMENT_WINDOW` is ignored, so nothing requests a window now. The table and the Discovery admission fence that refuses admission while a row is `held` are retained; no Film, Person or Discovery document changes owner.
 
 ## Canonical producer run tables (schema 20, applied 13 Nov 2026)

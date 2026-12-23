@@ -2866,7 +2866,7 @@ async function publicationRunKey(env,run,runId){
 // `ledger` (AIR-220): `{latest, meta, mode}` lets the generation's discovery ledger be planned under this lease, fenced on the
 // published pointer read here; without it `files` already carry the ledger (full mode, unchanged).
 async function publishD1Generation(env,runId,files,ledger,watchlist,publication){
- const lease=await leaseOrWindowBusy(env);
+ const lease=await leaseOrBusy(env);
  try{
   const next={...files};
   if(ledger){
@@ -2888,7 +2888,7 @@ async function publishD1Generation(env,runId,files,ledger,watchlist,publication)
 }
 async function publishEpgGeneration(env,runId,files,ledger=null,watchlist=null){
  if(typeof PublishedEpg!=='undefined'){const publication=await PublishedEpg.currentGeneration(env);if(publication)return publishD1Generation(env,runId,files,ledger,watchlist,publication);}
- const lease=await leaseOrWindowBusy(env);
+ const lease=await leaseOrBusy(env);
  try{
   const next={...files};
   let fencedEtag;
@@ -2933,11 +2933,6 @@ const SEAL_FLUSH_ITEMS=400;
 const SEAL_CATALOG_FLUSH=2000;
 // AIR-362: a seal step that finds the lease held answers `wait` with the holder's real expiry plus this margin, never more
 // than one lease TTL from now. A cancelled step keeps its lease until it expires; the caller waits for that, once.
-// ADR 0103 (AIR-383). A projector window is not a failure of the EPG publication. The three publication paths that take the Discovery
-// lease throw this typed error instead of the generic `Resolver is writing the catalog`, and `syncStep` turns it into a structured,
-// non-failure `busy` answer whose `nextCatchUpAt` is the window's absolute deadline. Nothing is persisted on the run for it: no
-// `run.error`, no retry budget, no stage change. Any other missing lease keeps the old error.
-class ProjectorWindowBusy extends Error{constructor(busy){super('projector_window');this.name='ProjectorWindowBusy';this.busy=busy;}}
 // ADR 0135 (AIR-459): a live Discovery lease, or a lost race for it, is a collision with another writer and not a fault of the publication. The
 // publication paths answer it as a structured, non-failure busy as well; only a missing busy answer keeps the old generic error.
 class ResolverBusy extends Error{constructor(busy){super(busy.kind);this.name='ResolverBusy';this.busy=busy;}}
@@ -2952,27 +2947,18 @@ async function requirePausePresence(env){
  if(present===null)throw Object.assign(new Error('epg_priority_presence_unreadable'),{status:503,code:'epg_priority_presence_unreadable'});
  return present;
 }
-async function leaseOrWindowBusy(env){
+async function leaseOrBusy(env){
  // The publication is the EPG side: `role: 'epg'` is exempt from the Discovery pause.
  const taken=await takeDiscoveryLease(env,'epg');
  if(taken.lease)return taken.lease;
- if(taken.busy?.kind==='projector_window'&&Number.isFinite(taken.busy.expiresAt))throw new ProjectorWindowBusy(taken.busy);
  if((taken.busy?.kind==='lease_held'||taken.busy?.kind==='lost_race')&&await epgPausePresence(env)===true)throw new ResolverBusy(taken.busy);
  throw new Error('Resolver is writing the catalog');
 }
-// A window that is already requested or held is known before the heavy EPG work starts, so the step answers busy without it.
-async function epgWindowPrecheck(env){
- if(typeof DiscoveryAuthority==='undefined'||typeof DiscoveryAuthority.readProjectorWindow!=='function')return;
- const gate=await DiscoveryAuthority.readAuthority(env);
- if(!gate.ready||!gate.windowTable)return;
- const window=await DiscoveryAuthority.readProjectorWindow(env);
- if(window.active)throw new ProjectorWindowBusy({kind:'projector_window',expiresAt:window.expiresAt,state:window.state});
-}
-function windowBusyResponse(run,busy,now=Date.now()){
- // `projector_window`: the window's own absolute deadline. `lease_held`: the holder's expiry, never more than one lease TTL away. `lost_race`: a short fixed wait.
+function resolverBusyResponse(run,busy,now=Date.now()){
+ // `lease_held`: the holder's expiry, never more than one lease TTL away. `lost_race` (also a `lease_held` without a usable expiry): a short fixed wait.
  const raw=Number(busy.expiresAt),finite=Number.isFinite(raw)&&raw>0;
- const kind=busy.kind==='lease_held'?(finite?'lease_held':'lost_race'):busy.kind==='lost_race'?'lost_race':'projector_window';
- const bounded=kind==='projector_window'?raw+SEAL_BUSY_MARGIN_MS:kind==='lease_held'?Math.min(raw,now+DiscoveryAuthority.LEASE_TTL_MS)+SEAL_BUSY_MARGIN_MS:now+SEAL_BUSY_LOST_RACE_MS;
+ const kind=busy.kind==='lease_held'&&finite?'lease_held':'lost_race';
+ const bounded=kind==='lease_held'?Math.min(raw,now+DiscoveryAuthority.LEASE_TTL_MS)+SEAL_BUSY_MARGIN_MS:now+SEAL_BUSY_LOST_RACE_MS;
  const until=Math.max(bounded,now+1000);
  return {runId:run.runId,stage:run.stage,remaining:run.remaining??0,failures:run.failures?.length??0,discovery:{state:'busy',remainingChunks:null,nextAction:'wait',reason:'busy',busyKind:kind,at:new Date(now).toISOString(),nextCatchUpAt:new Date(until).toISOString(),nextScheduledRunAt:null,retryAt:null,retryAfterSec:Math.ceil((until-now)/1000),programmeRunId:run.runId}};
 }
@@ -2985,12 +2971,6 @@ function sealBusyResponse(run,taken,now=Date.now()){
  // Only a finite, positive expiry is evidence for a lease-based wait; anything else is treated as a lost race.
  const raw=taken?.busy?.expiresAt;
  const expiresAt=typeof raw==='number'&&Number.isFinite(raw)&&raw>0?raw:null;
- if(kind==='projector_window'&&expiresAt!==null){
-  // ADR 0103: the window's own absolute deadline, not the lease TTL cap, and its own busy kind. It is a wait for the executor; the
-  // external Task contract waits only for `lease_held` within about 93 s, so for it this is a stop that it reports, never a failure.
-  const until=Math.max(expiresAt+SEAL_BUSY_MARGIN_MS,now+1000);
-  return sealResponse(run,{state:'busy',nextAction:'wait',reason:'busy',busyKind:'projector_window',nextCatchUpAt:new Date(until).toISOString(),retryAfterSec:Math.ceil((until-now)/1000),...sealBusyTelemetry(run,taken,'projector_window',expiresAt,until,now)});
- }
  const held=kind==='lease_held'&&expiresAt!==null;
  const bounded=held?Math.min(expiresAt,now+DiscoveryAuthority.LEASE_TTL_MS)+SEAL_BUSY_MARGIN_MS:now+SEAL_BUSY_LOST_RACE_MS;
  const until=Math.max(bounded,now+1000);
@@ -3020,7 +3000,7 @@ function sealResponse(run,discovery,extra={}){
 // `seal`. It writes nothing to the D1 ledger and does not touch the lease row beyond holding it for the duration.
 async function stageSealedGeneration(env,run,{holder,meta,pending,nextWatchlist,uncertain,publication}){
  await epgStepGuard(env);
- const lease=await leaseOrWindowBusy(env);
+ const lease=await leaseOrBusy(env);
  let planned=null;
  try{
   planned=await observedLedgerPlan(env,{runId:run.runId,latest:holder.discovery,mode:discoveryLedgerMode(env),lease,pointerEtag:publication.fence,publishedRunId:publication.phase==='published'?publication.programmeRunId||null:null,holder});
@@ -3483,12 +3463,11 @@ async function syncStep(env,pathname,body,step,entryAt=Date.now()){
  if(run.stage==='seal'){step.branch='seal';try{const result=await sealStep(env,run,entryAt);if(result.stage!=='complete'){step.discovery=discoverySummary(result.discovery);return json(result);}const presented=await presentQueuedDiscovery(env,await queueDiscovery(env,'epg_committed',run.runId));step.discovery=discoverySummary(presented.discovery);return json({...result,...presented});}catch(e){run.error=String(e.message).slice(0,200);run.updatedAt=new Date().toISOString();await saveJSON(env,'sync.json',run);throw e;}}
  if(run.stage!=='epg'){step.branch='stage_mismatch';return json({error:'Metadata stage is not complete'},409);}
  step.branch='epg_commit';
- try{const result=await epgSync(env,run);if(result.stage!=='complete')return json(result);const presented=await presentQueuedDiscovery(env,await queueDiscovery(env,'epg_committed',run.runId));step.discovery=discoverySummary(presented.discovery);return json({...result,...presented});}catch(e){if(e instanceof ProjectorWindowBusy||e instanceof ResolverBusy){step.branch=e instanceof ResolverBusy?'resolver_busy':'projector_window';step.discovery=discoverySummary(windowBusyResponse(run,e.busy).discovery);return json(windowBusyResponse(run,e.busy));}run.error=e.message;run.updatedAt=new Date().toISOString();await saveJSON(env,'sync.json',run);throw e;}
+ try{const result=await epgSync(env,run);if(result.stage!=='complete')return json(result);const presented=await presentQueuedDiscovery(env,await queueDiscovery(env,'epg_committed',run.runId));step.discovery=discoverySummary(presented.discovery);return json({...result,...presented});}catch(e){if(e instanceof ResolverBusy){step.branch='resolver_busy';step.discovery=discoverySummary(resolverBusyResponse(run,e.busy).discovery);return json(resolverBusyResponse(run,e.busy));}run.error=e.message;run.updatedAt=new Date().toISOString();await saveJSON(env,'sync.json',run);throw e;}
 }
 async function epgSync(env,run){
  await epgStepGuard(env);
  if(run.events){const committed=await loadJSON(env,'programme.json');if(committed?.runId===run.runId){await tracedPhase(run.runId,'generation_copy',()=>copyEpgGeneration(env,run.runId));await queueCommittedDiscovery(env,run);return completeWithRatings(env,run,committed);}}
- await epgWindowPrecheck(env);
  const freeze=await frozenCanonicalMirrorsLocked(env);
  // AIR-917: `titles`, `people`, `scanned` and the catalog of a sealed publication are dead once localization and the scan are done, but they live in this frame until the step returns, that is
  // through the whole `seal_stage` (plan, archive, emit), the span that is killed by the memory limit. Each is dropped as soon as its last reader is done (no later code reads them).

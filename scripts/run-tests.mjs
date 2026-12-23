@@ -166,7 +166,7 @@ export const WEIGHTS={
  'discovery-operational-status.mjs':2,
  'lifecycle-diagnostics.mjs':2,
  'prediction-assessment.mjs':2,
- 'projector-window.mjs':2,
+ 'discovery-lease-fences.mjs':2,
  'ratings-orchestration.mjs':2,
  'ratings-run.mjs':2,
 };

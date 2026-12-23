@@ -43,7 +43,7 @@ const hotItem=(spec)=>({key:spec.key,title:'Film '+spec.key,normalizedTitle:'fil
 // AIR-903 producer pins are bound PK / pragma probes, not modelled 50 ms work reads. Charging them as work
 // exhausts the 32 s candidate window, writes wall_budget retryAt, and later hops never start TMDB.
 function isSchemaPinSql(text){
- return /AS s0\b/.test(text)||/pragma_table_info\('projector_window'\)/.test(text)||/AS marker_rows/.test(text)||/FROM schema_contract WHERE id=1/.test(text);
+ return /AS s0\b/.test(text)||/pragma_table_info\('discovery_epg_priority'\)/.test(text)||/AS marker_rows/.test(text)||/FROM schema_contract WHERE id=1/.test(text);
 }
 
 // One migrated, opened, loaded database. `extraHot` adds more actionable candidates; `decisions` is the stored map.

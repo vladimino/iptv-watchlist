@@ -11,7 +11,7 @@ The one-time `prepared` to `open` flip was executed on 16 Nov 2026 UTC and is no
 
 It never supported `held` to `open` or any reverse move, so no recovery path depended on it. The record of what it did is the [16 Nov 2026 evidence](../evidence/d1-migration/air-499-film-person-open-2026-11-16.md) and the [AIR-537 slice 2 ledger](../evidence/d1-migration/air-537-film-person-operator-tooling-retirement-2026-11-18.md); the procedure itself is in git history before slice 2 and is historical, not a runbook.
 
-**Retained on purpose:** `readMarker`, `transitionAuthority` and the `open`/`held` state machine with its SQL triggers and fences (`src/film-person-authority.js`), the fenced canonical adapters, the projector window, and the `held` forward-fix below. The Worker's serving reader refuses an installed `r2` or `prepared` marker with `film_person_unavailable`; `held` and `unavailable` stop with no R2 fallback.
+**Retained on purpose:** `readMarker`, `transitionAuthority` and the `open`/`held` state machine with its SQL triggers and fences (`src/film-person-authority.js`), the fenced canonical adapters, the projector window (retired later by AIR-1064, ([ADR 0288](../adr/0288-retire-the-exclusive-projector-window-fences.md), Proposed)), and the `held` forward-fix below. The Worker's serving reader refuses an installed `r2` or `prepared` marker with `film_person_unavailable`; `held` and `unavailable` stop with no R2 fallback.
 
 Counts and digests only in any evidence; no ids, titles, payloads or credentials.
 
