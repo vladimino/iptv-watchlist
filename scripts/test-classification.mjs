@@ -3472,9 +3472,6 @@ export const FILES={
   "suite": "core",
   "note": "Published-generation start boundaries. No wall-clock bound."
  },
- "prediction-quality.mjs": {
-  "suite": "core"
- },
  "prediction-queue-budget.mjs": {
   "suite": "core",
   "note": "The encoded queue must fit the character cap. Write time is only logged."

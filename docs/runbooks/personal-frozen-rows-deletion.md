@@ -67,7 +67,6 @@ Do not run these after the deletion, or first make them refuse. The GO must name
 | --- | --- | --- |
 | D1 `letterboxd/facts/links.json` | film history route while the Film/Person marker is closed; readers with a pre-flip path, which refuse when the flipped marker is held or unreadable and never fall back to it | the closed-marker history route loses the record link |
 | D1 `letterboxd/facts/films/*` | film history route while the Film/Person marker is closed | that route loses the record |
-| R2 `letterboxd/facts/films/*` | `GET /api/enrichment/quality` lists and reads the prefix | quality statistics become empty |
 
 D1 `letterboxd/facts/scans/watchlist.json` has no runtime reader after the flip. It stays outside slice 1, whose exact keys are already pinned, and joins the next slice.
 
