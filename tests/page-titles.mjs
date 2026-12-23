@@ -16,7 +16,7 @@ for(const unknown of [undefined,null,0,''])assert.equal(PageTitle.film('Инте
 assert.equal(PageTitle.admin(),'Админка · В эфире');
 assert.deepEqual(['home','films','people','events','programme','film','person'].map(PageTitle.section),
  ['В эфире','Фильмы · В эфире','Люди · В эфире','События · В эфире','Программа · В эфире','Фильм · В эфире','Человек · В эфире']);
-assert.deepEqual(['/','/films','/people','/events','/unknown'].map(PageTitle.sectionAt),['home','films','people','events','home']);
+assert.deepEqual(['/','/films','/people','/events','/guide','/unknown'].map(PageTitle.sectionAt),['home','films','people','events','programme','home']);
 assert.equal(PageTitle.admin('Каталог'),'Админка: Каталог · В эфире');
 
 // 2. Every HTML entrypoint states its title before any script.
@@ -224,3 +224,4 @@ assert.doesNotMatch(read('public/return-home.js').match(/const PageTitle[\s\S]*?
  assert.equal(page.pending.length,asked);
 }
 console.log('Page titles: format, every HTML entrypoint, film/person/events lifecycle, history, late answers and failure states passed');
+{const page=open('/guide?channel=one');await tick();assert.equal(page.title,'Программа · В эфире');}

@@ -13,6 +13,10 @@ const MUTANTS=[
  ['a Film cursor is bound to its population',"const bound={v:ADMIN_LIVE_FILM_CURSOR,route:'films',population,","const bound={v:ADMIN_LIVE_FILM_CURSOR,route:'films',",'src/admin/read.js'],
  ['a search match outside the queue is not a row',"const found=AdminQuery.filmQueueMatches(adminLiveDistinct(facts.items),queue,searched?null:query);","const found=searched?adminLiveDistinct(facts.items):AdminQuery.filmQueueMatches(adminLiveDistinct(facts.items),queue,query);",'src/admin/read.js'],
  ['a closed Person index is typed unavailable',"if(body.state==='unavailable')return {unavailable:body.reason};","if(body.state==='unavailable')return {ids:[],next:null};",'src/admin/read.js'],
+ ['AIR-1053: punctuation only is not a browse of the whole catalogue'," if(!AdminQuery.queryHasText(query))return {ids:[],next:null,typed:[]};","",'src/admin/read.js'],
+ ['AIR-1053: a verdict that names no Film is typed, not nothing',"const typed=kind!=='film'?[]:","const typed=true?[]:",'src/admin/read.js'],
+ ['AIR-1053: a proven absence is not a typed row',"const ADMIN_LIVE_EMPTY_VERDICTS=['absent','invalid'];","const ADMIN_LIVE_EMPTY_VERDICTS=[];",'src/admin/read.js'],
+ ['AIR-1053: a cut Film page counts up to its cursor',"const examined=cut?members.items.findIndex(member=>member.key===next)+1:members.items.length;","const examined=members.items.length;",'src/admin/read.js'],
 ];
 // The anchor is checked in the source; the test itself refuses a text that is not exactly once in the built bundle.
 for(const [name,from,,file] of MUTANTS)assert.equal(fs.readFileSync(file,'utf8').split(from).length,2,'the mutation text of "'+name+'" must occur exactly once in '+file);

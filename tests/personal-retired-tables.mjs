@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {overlayFactView,overlayView,projectView,readRatingsAuthority,viewItems} from '../src/ratings-d1.js';
 import {planLetterboxdClaim} from '../src/canonical-letterboxd-claim.js';
+import {readFilmAggregate} from '../src/film-aggregate.js';
 import {currentGeneration,readFindsPage} from '../src/published-epg.js';
 import {installLocalD1} from '../scripts/local-d1.mjs';
 import {loadLocalCatalog} from '../scripts/local-fixtures.mjs';
@@ -42,6 +43,12 @@ await assert.rejects(readRatingsAuthority(d1,env),error=>error.code==='ratings_d
  assert.ok(Array.isArray(page.tmdbIds));
  const claim=await planLetterboxdClaim(local,{lid:'movie-1',tmdb:'900001'});
  assert.deepEqual([claim.verdict,claim.reason],['not_proved','lineage_absent'],'the relational planner answered from the Personal rows');
+ // The Film aggregate without the view table: identity and sections are served, and the unflipped Personal path (this module has no Worker scope) refuses.
+ const aggregate=await readFilmAggregate(local,'movie-1');
+ assert.equal(aggregate.http,200);
+ assert.deepEqual([aggregate.body.personal.status,aggregate.body.personal.reason],['unavailable','personal_unavailable']);
+ assert.equal(aggregate.body.predictions.coverage.status!==undefined,true,'the coverage read did not need the view table');
+ assert.notEqual(aggregate.body.predictions.status,'unavailable');
  // Without the flip the Finds page has no source of consumed facts: a typed refusal, never a page that treats every Film as unconsumed.
  await db.prepare("DELETE FROM personal_stage WHERE stage='A'").run();
  await assert.rejects(readFindsPage(local,{programmeRunId:pin.programmeRunId,generation:pin.generation,from:0,to:now,now,predictionAuthority:'film_id'}),error=>error.code==='published_epg_unavailable');

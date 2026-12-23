@@ -123,7 +123,7 @@ export function aliases(resolution){
  const movieOverflow=over.has('tmdb_movie');
  return {
   lids:[...a.letterboxd_lid],movies:[...a.tmdb_movie],overflow:movieOverflow||over.has('letterboxd_lid'),
-  // Prediction pointers, published EPG film ids and ratings_view alias ids: the lid itself and tmdb_<n>.
+  // Prediction pointers and published EPG film ids: the lid itself and tmdb_<n>.
   storageIds:[...a.letterboxd_lid,...a.tmdb_movie.map(n=>'tmdb_'+n)].sort(),
   // The ratings link index form.
   seeds:[...a.letterboxd_lid.map(l=>'letterboxd:'+l),...a.tmdb_movie.map(n=>'tmdb:'+n)].sort(),
@@ -131,9 +131,8 @@ export function aliases(resolution){
 }
 
 // ---- ratings evidence: personal facts and candidate coverage (decision 6b) ----
-// R1: the ratings marker and the ratings_view rows of the authorized aliases (primary key lookups).
-export const RATINGS_HEAD_SQL="SELECT (SELECT json_object('rows',COUNT(*),'mode',MAX(mode),'cutover',MAX(cutover),'generation',MAX(generation)) FROM ratings_domain_authority WHERE id=1) AS marker,"
- +'(SELECT json_group_array(json_array(alias_id,fact_key,watched,actual_rating,watchlist,rating_known,updated_at)) FROM ratings_view WHERE alias_id IN (SELECT value FROM json_each(?))) AS view';
+// R1: the ratings marker.
+export const RATINGS_HEAD_SQL="SELECT (SELECT json_object('rows',COUNT(*),'mode',MAX(mode),'cutover',MAX(cutover),'generation',MAX(generation)) FROM ratings_domain_authority WHERE id=1) AS marker";
 // R2/R3: the parts of owned documents, BOUNDED IN THE SAME STATEMENT that returns them. The CTE measures each key (parts, bytes, distinct etags) over
 // ratings_document's primary key; the LEFT JOIN returns the part rows only for a key that is within the caps AND has one etag, evaluated in one snapshot, so a
 // document that was replaced by a larger one is never materialized (it answers one row with no body, whose measure shows the overflow). A key with no part
@@ -147,10 +146,9 @@ const SETTLEMENT_COLUMNS="(SELECT json_group_array(json_array(film_id,scheme,val
  // The decisions are read by movie id and superseded in memory, as the resolver does: supersedes_seq has no index.
  +'(SELECT json_group_array(json_array(seq,kind,movie_id,supersedes_seq)) FROM (SELECT seq,kind,movie_id,supersedes_seq FROM tmdb_retirement_decision WHERE movie_id IN (SELECT value FROM json_each(?)) LIMIT ?)) AS retired';
 export const SETTLEMENT_SQL='SELECT '+SETTLEMENT_COLUMNS;
-// The after-statement of the ratings sections: the marker, the etag of every document read (part 0), the ratings_view rows and the settlement rows.
+// The after-statement of the ratings sections: the marker, the etag of every document read (part 0) and the settlement rows.
 export const RATINGS_AFTER_SQL="SELECT (SELECT json_object('rows',COUNT(*),'mode',MAX(mode),'cutover',MAX(cutover),'generation',MAX(generation)) FROM ratings_domain_authority WHERE id=1) AS marker,"
  +'(SELECT json_group_array(json_array(key,etag)) FROM ratings_document WHERE part=0 AND key IN (SELECT value FROM json_each(?))) AS etags,'
- +'(SELECT json_group_array(json_array(alias_id,fact_key,watched,actual_rating,watchlist,rating_known,updated_at)) FROM ratings_view WHERE alias_id IN (SELECT value FROM json_each(?))) AS view,'
  +SETTLEMENT_COLUMNS;
 
 // The owned-document check of src/ratings-d1.js (readParts): parts 0..n-1, one etag, the etag is the SHA-256 of the joined text, the text is JSON.
@@ -207,7 +205,6 @@ export function recordEdge(record,key){
  if(typeof hop!=='string'||!FACT_KEY.test(hop))throw sectionError('ratings_document_malformed');
  return hop;
 }
-const viewRow=r=>({aliasId:String(r[0]),factKey:String(r[1]),watched:r[2]==null?null:Number(r[2]),rating:r[3]==null?null:Number(r[3]),watchlist:r[4]==null?null:Number(r[4]),ratingKnown:Number(r[5])===1,updatedAt:r[6]??null});
 export const candidatePair=alias=>{
  const at=alias.indexOf(':');
  const scheme=alias.slice(0,at),value=alias.slice(at+1);
@@ -244,17 +241,16 @@ export function claimCoverage(set){
 }
 
 // Reads the ratings evidence once for both ratings-dependent sections. Before the Stage A flip only. Never throws: -> {state:'open'|'unavailable'|'budget', ...}. A failure to read or parse
-// the EVIDENCE (documents, index, records, settlement) is coverage `incomplete`, never a lost section; only the marker and the ratings_view rows decide the state.
+// the EVIDENCE (documents, index, records, settlement) is coverage `incomplete`, never a lost section; only the marker decides the state.
 export async function readRatings(db,budget,resolution,set){
  const fence=fenceOf(budget,1);
  if(!fence)return {state:'budget'};
  try{
-  const head=await row(db,RATINGS_HEAD_SQL,[JSON.stringify(set.storageIds)]);
+  const head=await row(db,RATINGS_HEAD_SQL,[]);
   const marker=json(head.marker);
   if(Number(marker?.rows)!==1||marker.mode!=='d1'){fence.release();return {state:'unavailable',reason:'ratings_unavailable'};}
   if(marker.cutover!=='open'){fence.release();return {state:'unavailable',reason:'ratings_held'};}
   const generation=Number(marker.generation);
-  const view=list(head.view).map(viewRow).sort((a,b)=>a.aliasId<b.aliasId?-1:1);
   const reasons=new Set(),documents=new Map(),seedAbsent=[],notes=[];
   // The bounded G1 evidence a history reader shares (AIR-650): each seed's fact key, the one-hop path walked from it and the records as read (etag and parsed value).
   const evidence={seedRoots:{},paths:{},records:{}};
@@ -358,59 +354,18 @@ export async function readRatings(db,budget,resolution,set){
   const order=['ratings_evidence_unavailable','discovery_cap','seed_absent_unproved','unresolved_candidate'];
   const reason=order.find(item=>reasons.has(item))??null;
   const coverage={status:reason?'incomplete':'complete',...(reason?{reason}:{}),token:coverageToken(),candidates:candidates.length,...(set.overflow?{skippedAliases:true}:{}),...(notes.length?{notes}:{})};
-  const before={marker,etags:[...documents].sort(),view,settlement};
+  const before={marker,etags:[...documents].sort(),settlement};
   const after=async()=>{
    if(!fence.redeem())return false;
-   const r=await row(db,RATINGS_AFTER_SQL,[JSON.stringify([...documents.keys()].sort()),JSON.stringify(set.storageIds),JSON.stringify(proofPairs),SETTLEMENT_ROWS_MAX+1,JSON.stringify(proofMovies),SETTLEMENT_ROWS_MAX+1]);
-   const now={marker:json(r.marker),etags:list(r.etags).map(e=>[String(e[0]),String(e[1])]).sort(),view:list(r.view).map(viewRow).sort((a,b)=>a.aliasId<b.aliasId?-1:1),settlement:settlementOf(r)};
+   const r=await row(db,RATINGS_AFTER_SQL,[JSON.stringify([...documents.keys()].sort()),JSON.stringify(proofPairs),SETTLEMENT_ROWS_MAX+1,JSON.stringify(proofMovies),SETTLEMENT_ROWS_MAX+1]);
+   const now={marker:json(r.marker),etags:list(r.etags).map(e=>[String(e[0]),String(e[1])]).sort(),settlement:settlementOf(r)};
    return digestOf(now)===digestOf(before);
   };
-  return {state:'open',generation,view,coverage,after,evidence};
+  return {state:'open',generation,coverage,after,evidence};
  }catch(error){
   fence.release();
   return overBudget(error)?{state:'budget'}:{state:'unavailable',reason:'ratings_unavailable'};
  }
-}
-
-// Decision 6 / C2: values per distinct fact key (one fact reachable through two aliases counts once), a conflict when two values disagree, no winner.
-// An alias whose row says nothing (NULL watched, rating not known) or that has no row is UNKNOWN, never a negative: a value or a negative is stated only when
-// every authorized alias is known and coverage is complete; a known conflict is kept whatever else is unknown.
-function personalSection(ratings,set){
- const token={generation:ratings.generation,view:digestOf(ratings.view),coverage:ratings.coverage.token};
- if(!set.storageIds.length)return {status:'unknown',reason:'no_authorized_alias',source:'d1:ratings_view',token,coverage:ratings.coverage};
- const complete=ratings.coverage.status==='complete';
- const rows=ratings.view;
- const missing=set.storageIds.filter(id=>!rows.some(item=>item.aliasId===id));
- const field=(pick,negative)=>{
-  const known=[],unknown=[];
-  for(const item of rows){
-   const value=pick(item);
-   if(value===undefined)unknown.push(item.aliasId);
-   else known.push({value,storageId:item.aliasId,factKey:item.factKey});
-  }
-  const grouped=new Map();
-  for(const item of known){
-   const key=item.factKey+'\u0000'+JSON.stringify(item.value);
-   if(!grouped.has(key))grouped.set(key,{value:item.value,factKey:item.factKey,storageIds:[]});
-   grouped.get(key).storageIds.push(item.storageId);
-  }
-  const values=[...grouped.values()].map(v=>({...v,storageIds:v.storageIds.sort()}));
-  const unknownAliases=[...new Set([...unknown,...missing])].sort();
-  if(new Set(known.map(k=>JSON.stringify(k.value))).size>1)return {status:'conflict',values,...(unknownAliases.length?{unknownAliases}:{})};
-  if(!known.length)return {status:'unknown',...(unknownAliases.length?{unknownAliases}:{})};
-  if(!complete||unknownAliases.length)return {status:'partial',values,...(unknownAliases.length?{unknownAliases}:{})};
-  const value=known[0].value,storageIds=known.map(k=>k.storageId).sort();
-  return negative(value)?{status:'absent',storageIds}:{status:'present',value,storageIds};
- };
- const fields={
-  // watched:false is a value (present), proved by watched=0 rows over every alias; it is never inferred from a missing row or a missing Diary entry.
-  watched:field(r=>r.watched==null?undefined:r.watched===1,()=>false),
-  // A known rating of null is "not rated" (absent), stated only over every alias.
-  rating:field(r=>r.ratingKnown?r.rating:undefined,v=>v===null),
- };
- const statuses=Object.values(fields).map(f=>f.status);
- const status=statuses.includes('conflict')?'conflict':statuses.every(x=>x==='present'||x==='absent')&&complete&&!missing.length?'present':'partial';
- return {status,source:'d1:ratings_view',token,fields,...(missing.length?{missingAliases:missing}:{}),...(set.overflow?{reason:'budget_exceeded'}:{}),coverage:ratings.coverage,diary:{status:'unavailable',reason:'history_on_demand'}};
 }
 
 // ---- predictions (decision 5: prediction_pointer of the authorized storage ids; never prediction_current) ----
@@ -626,11 +581,8 @@ export async function readSections(env,resolution,budget,{predictionRead=null,ex
  const ratings=relationalPersonal?null:await readRatings(db,budget,resolution,set);
  const ratingsAvailable=ratings?.state==='open';
  const coverage=relationalPersonal?claimCoverage(set):ratingsAvailable?ratings.coverage:{status:'incomplete',reason:'ratings_evidence_unavailable',token:null,tokenStatus:'unavailable'};
- if(relationalPersonal)out.personal=relationalPersonal;
- else if(ratingsAvailable){
-  try{out.personal=personalSection(ratings,set);}
-  catch{out.personal=unavailable('personal_unavailable');}
- }else out.personal=unavailable(ratings.state==='budget'?'budget_exceeded':ratings.reason);
+ // AIR-1039: before the flip there is no Personal source (the retired Ratings projection is never read), so the section refuses; it is never an empty or `absent` fact.
+ out.personal=relationalPersonal||unavailable('personal_unavailable');
  // AIR-887: the route of the Predictions read. No injected facade (the default) is the legacy route and costs no statement. A route that cannot be read is typed unavailable, never a fallback.
  let predictionFacade=null,predictionRouteProblem=false,predictionRouteMoved=false,routePin=null,routeCost=0,legacyFacade=null;
  // An opening pin that could not be read (expectedRoute.failed) refuses the Predictions section without observing a new route: no authority is read under an unreadable pin.
@@ -681,13 +633,13 @@ export async function readSections(env,resolution,budget,{predictionRead=null,ex
  const display=await guarded(budget,'display_unavailable',fence=>displaySection(db,fence,resolution,policy));
  out.display=display.section;
  if(display.after)afters.push(['display',display.after]);
- // The after-reads of every section (E1). A ratings movement degrades both ratings-dependent sections (G1: ratings evidence is not identity); the history pointer reads no evidence and is not moved by it.
+ // The after-reads of every section (E1). A ratings movement degrades the coverage-carrying Predictions section (G1: ratings evidence is not identity); the history pointer reads no evidence and is not moved by it.
  for(const [name,after] of afters){
   let same;
   try{same=await after();}catch{same=false;}
   if(same)continue;
   const moved=unavailable('generation_moved');
-  if(name==='ratings'){out.personal=moved;if(out.predictions.coverage)out.predictions=moved;}
+  if(name==='ratings'){if(out.predictions.coverage)out.predictions=moved;}
   else out[name]=moved;
  }
  // AIR-673: attached after the after-reads, so a section that moved stays `unavailable` and carries nothing.

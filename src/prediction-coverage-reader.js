@@ -139,7 +139,7 @@ export async function readPredictionCoverage(env,observations){
  });
  let marker=null,index=null,linkEtag=null,linkState='unread';
  try{
-  const head=await strictAll(db,RATINGS_HEAD_SQL,[JSON.stringify([])]);
+  const head=await strictAll(db,RATINGS_HEAD_SQL,[]);
   if(head.length!==1)throw new Error('read_incomplete');
   marker=markerOf(head[0].marker);
   if(!marker)linkState=typeof head[0].marker==='string'&&head[0].marker.includes('"held"')?'held':'unavailable';
@@ -272,7 +272,7 @@ export async function readPredictionCoverage(env,observations){
   const movies=[...new Set(pairs.filter(pair=>pair[0]==='tmdb').map(pair=>pair[1]))];
   let row;
   try{
-   const rows=await strictAll(db,RATINGS_AFTER_SQL,[JSON.stringify(docs),JSON.stringify([]),JSON.stringify(pairs),SETTLEMENT_ROWS_MAX+1,JSON.stringify(movies),SETTLEMENT_ROWS_MAX+1]);
+   const rows=await strictAll(db,RATINGS_AFTER_SQL,[JSON.stringify(docs),JSON.stringify(pairs),SETTLEMENT_ROWS_MAX+1,JSON.stringify(movies),SETTLEMENT_ROWS_MAX+1]);
    if(rows.length!==1||rows[0].claims==null||rows[0].retired==null||rows[0].etags==null||rows[0].marker==null)throw new Error('read_incomplete');
    row=rows[0];
   }catch{for(const plan of group)plan.failed=true;return;}

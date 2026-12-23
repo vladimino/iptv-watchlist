@@ -121,12 +121,15 @@ export function canonicalStatements({films=[],titles={},people:names={}},{at=new
   if(!people.has(id)||!name||!localization(item))continue;
   statements.push({sql:"INSERT INTO person_dimension (person_id, dimension, status, source, value, attempts, updated_at) VALUES (?,'localization',?,'local-store',?,0,?)",params:['person:'+id,item.status||'provisional',name,at]});
  }
- const claimed=new Set();
+ const claimed=new Set(),emitted=new Set();
  for(const film of list){
   const tmdb=film.tmdbId==null||film.tmdbId===''?null:String(film.tmdbId);
   const trusted=tmdb&&!claimed.has(tmdb);
-  if(trusted)claimed.add(tmdb);
   const id=trusted&&claims.get(tmdb)||'film:'+film.id;
+  // An operator claim can name the Film id of another document: one Film gets one set of rows, the later document is skipped.
+  if(emitted.has(id))continue;
+  emitted.add(id);
+  if(trusted)claimed.add(tmdb);
   statements.push({sql:'INSERT INTO film (id, contract_version, canonical_identity, original_title, updated_at) VALUES (?,1,?,?,?) ON CONFLICT(id) DO UPDATE SET canonical_identity=excluded.canonical_identity, original_title=excluded.original_title, updated_at=excluded.updated_at',params:[id,trusted?'tmdb:'+tmdb:null,q(film.original),at]});
   statements.push({sql:'INSERT INTO film_metadata (film_id, schema_version, year, runtime, synopsis, poster, url, genres_json, people_version, payload_json, updated_at) VALUES (?,1,?,?,?,NULL,NULL,?,1,?,?)',params:[id,q(film.year),q(film.runtime),q(film.synopsis),JSON.stringify(film.genres||[]),JSON.stringify({id:film.id,title:film.title}),at]});
   if(trusted)statements.push({sql:"INSERT INTO film_external_id (film_id, scheme, value, trusted, conflicting, provenance_json) VALUES (?,'tmdb',?,1,0,NULL) ON CONFLICT DO NOTHING",params:[id,tmdb]});

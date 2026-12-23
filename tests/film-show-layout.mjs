@@ -9,16 +9,17 @@ import {scoped} from '../scripts/bundle-scope.mjs';
 const hour=3600000,min=60000;
 const app=fs.readFileSync('public/app.js','utf8'),css=fs.readFileSync('public/styles.css','utf8');
 const nodes=new Map(),node=()=>({hidden:false,textContent:'',innerHTML:''});
-const ui=vm.createContext({Date,Intl,Set,Map,console,document:{querySelector:selector=>{if(!nodes.has(selector))nodes.set(selector,node());return nodes.get(selector);},querySelectorAll:()=>[]}});
+const ui=vm.createContext({Date,Intl,Set,Map,URL,URLSearchParams,console,window:{location:{href:'https://iptv.example/film/f1'}},document:{querySelector:selector=>{if(!nodes.has(selector))nodes.set(selector,node());return nodes.get(selector);},querySelectorAll:()=>[]}});
 vm.runInContext(scoped('src/domain/film-availability.js','FilmAvailability')+'\n'+scoped('src/domain/film-search.js','FilmSearch'),ui);
+vm.runInContext(fs.readFileSync('public/return-home.js','utf8'),ui);
 vm.runInContext(app.replace(/init\(\);\s*$/,''),ui);
 const at=(iso)=>{const now=Date.parse(iso);vm.runInContext(`viewClock=${now};report={runId:'G1',films:[],window:{from:${now-72*hour},to:${now+24*hour}},cutoff:${now}};`,ui);return now;};
 let now=at('2026-06-15T10:00:00Z');
-const show=(offsetHours,channel='Один',length=2,extra={})=>({channel,start:now+offsetHours*hour,end:now+(offsetHours+length)*hour,...extra});
+const show=(offsetHours,channel='Один',length=2,extra={})=>({channelId:'id-'+channel,channel,start:now+offsetHours*hour,end:now+(offsetHours+length)*hour,...extra});
 const film=(shows,extra={})=>({id:'f1',title:'Фильм',original:'Film',year:2020,runtime:100,genres:[],directors:[],actors:[],poster:null,shows,...extra});
 const block=f=>{ui.f=f;return vm.runInContext('filmAvailability(f)',ui);};
 const count=(html,re)=>(html.match(re)||[]).length;
-const rows=html=>count(html,/class="show-row/g),channels=(html,name)=>count(html,new RegExp(`data-channel="${name}"`,'g'));
+const rows=html=>count(html,/class="show-row/g),channels=(html,name)=>count(html,new RegExp(`data-film-channel="id-${name}"`,'g'));
 const state=html=>(html.match(/data-availability="(\w+)"/)||[])[1];
 
 // ---- one show: one row, no head, no repeated date ----
@@ -64,20 +65,20 @@ assert.match(live,/>в эфире до /);
 assert.match(live,/class="show-day">сейчас<\/span>/);
 assert.match(live,/show-row is-on-air/);
 assert.doesNotMatch(live,/архив до/,'a live show is not an archive');
-assert.ok(live.indexOf('data-channel="Эфир"')<live.indexOf('data-channel="Повтор"'),'the show on air is first');
+assert.ok(live.indexOf('data-film-channel="id-Эфир"')<live.indexOf('data-film-channel="id-Повтор"'),'the show on air is first');
 assert.match(css,/\.film-show-list \.is-on-air\{background:/,'and highlighted');
 // ongoing -> available at the effective end, with no reload
 const ongoing=film([show(-1,'Эфир',2)]);
 assert.equal(state(block(ongoing)),'soon');
 now=at('2026-06-15T11:00:00Z');                                         // exactly the end
-ongoing.shows=[{channel:'Эфир',start:now-3*hour,end:now}];
+ongoing.shows=[{channelId:'id-Эфир',channel:'Эфир',start:now-3*hour,end:now}];
 assert.equal(state(block(ongoing)),'available');
 now=at('2026-06-15T10:59:59Z');
 assert.equal(state(block(ongoing)),'soon','one second before the end the show is still on air');
 
 // ---- unknown end, runtime fallback, no runtime ----
 now=at('2026-06-15T10:00:00Z');
-const noEnd=(offset,extra)=>film([{channel:'Один',start:now+offset*hour}],extra);
+const noEnd=(offset,extra)=>film([{channelId:'id-Один',channel:'Один',start:now+offset*hour}],extra);
 const estimated=block(noEnd(2,{runtime:90}));
 assert.equal(state(estimated),'soon');
 assert.match(estimated,/по длительности фильма/,'an estimated end says so');

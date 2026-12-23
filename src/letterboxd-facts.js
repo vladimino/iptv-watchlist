@@ -483,10 +483,10 @@ function recordRatingChange(record,incoming,effective){
   return (back.inferredPairs||[]).some(entry=>namesPair(entry,links))||statesPair(back,links);
  }
  // Writes observations into one record. A redirected record is followed once; a fenced one sends the write to its target.
- async function recordObservations(env,factKey,links,observations,{floors={},identity=null,extra=[],lidOnly=false,attach=null,rewrite=false,archive=false}={}){
+ async function recordObservations(env,factKey,links,observations,{floors={},identity=null,extra=[],lidOnly=false,attach=null,rewrite=false,archive=false,companions=null}={}){
   // AIR-903: after Stage A is open at its flip generation, rating and watched observations are relational writes. Before that flip this returns handled:false and the document path below is unchanged. A flipped stage that is not open fails closed.
   if(typeof PersonalStageA!=='undefined'){
-   const routed=await PersonalStageA.writeObservations(env,{factKey,links,observations,floors,extra,identity,lidOnly,attach,rewrite,archive});
+   const routed=await PersonalStageA.writeObservations(env,{factKey,links,observations,floors,extra,identity,lidOnly,attach,rewrite,archive,companions});
    if(routed.handled)return routed.result;
   }
   let key=factKey;
@@ -796,17 +796,26 @@ function recordRatingChange(record,incoming,effective){
  }
  // Writes only the `watched` fact from the owner. A value equal to the current effective value (stored, or the films-list scan
  // summary of a linked Letterboxd id) writes nothing, so a repeated click or a retry is `unchanged`.
+ // ADR 0285 decision 4: a manual `watched: true` removes the Film's «Особо жду» subscription. While the table is absent nothing changes.
  async function recordOwnerWatchedMark(env,tmdb,watched,{observedAt}){
   if(typeof watched!=='boolean')throw new FactsError('invalid_observation','watched must be a boolean');
+  const anticipating=watched&&typeof FilmAnticipation!=='undefined'&&await FilmAnticipation.anticipationPresent(env);
+  // The mark that writes nothing (already watched): the delete is the only statement.
+  const clearOnly=async()=>{
+   const owner=await PersonalStageA.claimedFilm(env,{tmdb:String(tmdb)});
+   if(owner.state==='owned')await FilmAnticipation.clearAnticipation(env,owner.filmId);
+  };
   if(typeof PersonalStageA!=='undefined'){
    const marker=await PersonalStageA.stageAMarker(env);
    if(marker.authority==='unavailable')throw new FactsError('stage_a_unavailable','Stage A is not open');
    if(marker.authority==='d1'){
     const current=await PersonalStageA.effectiveWatched(env,String(tmdb));
-    if(current&&current.value===watched)return {factKey:'tmdb:'+tmdb,outcome:'unchanged',watched};
+    if(current&&current.value===watched){if(anticipating)await clearOnly();return {factKey:'tmdb:'+tmdb,outcome:'unchanged',watched};}
     const incoming=await observation({factKey:'tmdb:'+tmdb,fact:'watched',value:watched,observedAt,source:'owner'});
-    const result=await recordObservations(env,'tmdb:'+tmdb,{tmdb:String(tmdb)},[{fact:'watched',observation:incoming}],{floors:{}});
+    const result=await recordObservations(env,'tmdb:'+tmdb,{tmdb:String(tmdb)},[{fact:'watched',observation:incoming}],{floors:{},companions:anticipating?(fact,filmId)=>fact==='watched'?FilmAnticipation.anticipationClearStatements(filmId):[]:null});
     const outcome=result.outcomes[0]?.outcome;
+    // Nothing was written but the effective value is true (a concurrent writer): the delete stands alone. An effective `false` deletes nothing.
+    if(anticipating&&(outcome==='unchanged'||outcome==='older'&&current?.value===true))await clearOnly();
     return {factKey:result.factKey,outcome:outcome==='new'||outcome==='replaces'?'saved':outcome==='older'?'older':'unchanged',watched:outcome==='older'&&current?current.value:watched};
    }
   }
@@ -815,14 +824,17 @@ function recordRatingChange(record,incoming,effective){
   if(next){key=next;({value:record}=await readJSON(env,recordKey(key)));}
   const lid=record?.links?.letterboxd||null,{value:filmsList}=lid?await readJSON(env,FACTS_KEYS.filmsList):{value:null};
   const floor=(await summaryObservations('films-list',filmsList,lid,key)).watched||null,effective=greater(record?.watched||null,floor);
-  if(effective&&effective.value===watched)return {factKey:key,outcome:'unchanged',watched};
+  // Before the Stage A flip the fact is a document, so the delete cannot share its batch; it follows the accepted mark.
+  const legacyClear=async()=>{if(anticipating&&typeof PersonalStageA!=='undefined')await clearOnly();};
+  if(effective&&effective.value===watched){await legacyClear();return {factKey:key,outcome:'unchanged',watched};}
   const incoming=await observation({factKey:key,fact:'watched',value:watched,observedAt,source:'owner'});
   const result=await recordObservations(env,key,{tmdb:String(tmdb)},[{fact:'watched',observation:incoming}],{floors:{watched:floor}});
   const outcome=result.outcomes[0]?.outcome;
   const saved=outcome==='new'||outcome==='replaces'?'saved':outcome==='older'?'older':'unchanged';
-  if(result.relational)return {factKey:result.factKey,outcome:saved,watched:saved==='saved'?watched:(effective?effective.value:null)};
+  if(result.relational){if(saved!=='older'||effective?.value===true)await legacyClear();return {factKey:result.factKey,outcome:saved,watched:saved==='saved'?watched:(effective?effective.value:null)};}
   await projectRecords(env,[result.record]);
   const current=greater(result.record?.watched||null,floor);
+  if(current?.value===true)await legacyClear();
   return {factKey:result.factKey,outcome:saved,watched:current?current.value:null};
  }
 

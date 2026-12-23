@@ -159,7 +159,9 @@ assert.equal(run('heavyActive'),0);
  assert.equal(run('films[0].actors[0].name'),'Новый');
 }
 // AIR-993: a page opened on a film reads the rest of the main page only after it has stayed open, or when it is left for the main page.
+const store=new Map();window.localStorage={getItem:key=>store.get(key)??null,setItem:(key,value)=>{store.set(key,value);}};
 for(const leave of [false,true]){
+ store.clear();
  for(const list of [calls,pending,timers,urls])list.length=0;heavyInFlight=0;programmeFailures=0;nodes.clear();
  window.location.href='https://iptv.example/film/film-1';
  programme.castDeferred=true;programme.personReader={mode:'canonical',generation:1};castAnswer={films:[{id:'film-1',directors:[],actors:[]}],personReader:{mode:'canonical',generation:1}};
@@ -179,6 +181,20 @@ for(const leave of [false,true]){
  assert.equal(castReads(),1);
  const again=vm.runInContext('loadProgramme({quiet:true})',page);await tickOver();await tick();await again;await tick();
  assert.equal(castReads(),1,'an unchanged list does not read the names again');
+ // the next page of the same browser takes the stored read
+ urls.length=0;const next=newPage();vm.runInContext('deepPageReleased=true',next);
+ const opened=vm.runInContext('init()',next);await tickOver();await tick();await opened;await tick();
+ assert.equal(castReads(),0,'another page does not read the names again');
+}
+
+// AIR-993: a background tab starts its dwell only once it is seen.
+{
+ timers.length=0;calls.length=0;pending.length=0;window.location.href='https://iptv.example/film/film-1';document.hidden=true;
+ const page=newPage(),tick=async()=>{for(let i=0;i<8;i++){for(const item of pending.splice(0))item.finish();await tickOver();}};
+ const opening=vm.runInContext('init()',page);await tickOver();await tick();await opening;
+ assert.equal(timers.some(timer=>timer.ms===3000),false,'a hidden tab does not count the dwell');
+ document.hidden=false;vm.runInContext('armDeferredLoads()',page);
+ assert.equal(timers.filter(timer=>timer.ms===3000).length,1);
 }
 
 console.log('Heavy read turns: the first load, a focus/visibility refresh and the cold retry share one turn (never two large reads at once), waiting loaders are shared, a hung read is cancelled before the next one starts, and the page recovers passed');

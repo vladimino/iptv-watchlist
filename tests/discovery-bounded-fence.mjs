@@ -62,8 +62,8 @@ function record(state){
  const tail=rec.events.slice(-4);
  assert.deepEqual(tail.slice(-3),['manifest','fence','pointer'],'the manifest, a full fence and then the pointer swap: '+tail.join(','));
  assert.equal(rec.events[rec.events.lastIndexOf('manifest')-1],'fence','the manifest write is fenced too');
- for(const field of ['elapsedMs','fenceMs','readMs','putMs','bytes'])assert.ok(Number.isFinite(archive[field])&&archive[field]>=0,field+' is a number');
- assert.deepEqual(Object.keys(archive).sort(),['at','bytes','edge','elapsedMs','event','fenceMs','fences','fencesSkipped','phase','putMs','readMs','runId','segments'].sort(),'sanitized: counts and milliseconds only, no key, title or payload');
+ for(const field of ['elapsedMs','fenceMs','verifyMs','readMs','putMs','bytes'])assert.ok(Number.isFinite(archive[field])&&archive[field]>=0,field+' is a number');
+ assert.deepEqual(Object.keys(archive).sort(),['at','bytes','edge','elapsedMs','event','fenceMs','fences','fencesSkipped','phase','putMs','readMs','runId','segments','verifyMs'].sort(),'sanitized: counts and milliseconds only, no key, title or payload');
  const [plan]=phase('seal_stage_plan');assert.ok(plan&&plan.departures>0&&Number.isFinite(plan.elapsedMs));
  const [emit]=phase('seal_stage_emit');assert.ok(emit&&emit.items>0&&emit.bytes>0);
 }
@@ -112,7 +112,10 @@ function record(state){
  try{await stage(state,{latest:scan(3).slice(0,5),day:3});}finally{context.Date=RealDate;state.bkt.get=realGet;}
  const [archive]=phase('seal_stage_archive');
  assert.ok(reads>=1&&archive,'segments were read: '+reads);
- assert.ok(archive.readMs>=reads*700-400&&archive.readMs<=reads*700*2+400,'readMs is the segment reads alone (summed time of overlapping reads): '+archive.readMs+' for '+reads);
+ // AIR-1056: every rewritten segment is read twice, once to verify it before the first write (`verifyMs`) and once by the write loop (`readMs`).
+ const each=reads/2;
+ assert.ok(Number.isInteger(each),'two reads of every rewritten segment: '+reads);
+ for(const field of ['readMs','verifyMs'])assert.ok(archive[field]>=each*700-400&&archive[field]<=each*700*2+400,field+' is its segment reads alone: '+archive[field]+' for '+each);
  assert.ok(archive.fenceMs<archive.readMs,'and not part of the fences');
 }
 
@@ -174,9 +177,9 @@ for(const [label,arm,reason] of [
  const errors=phase('seal_stage_archive','error');
  assert.equal(errors.length,1,label+': one error marker');
  assert.equal(errors[0].reason,reason,label);
- for(const field of ['elapsedMs','segments','fences','fencesSkipped','fenceMs','readMs','putMs','bytes'])assert.ok(Number.isFinite(errors[0][field])&&errors[0][field]>=0,label+': '+field);
+ for(const field of ['elapsedMs','segments','fences','fencesSkipped','fenceMs','verifyMs','readMs','putMs','bytes'])assert.ok(Number.isFinite(errors[0][field])&&errors[0][field]>=0,label+': '+field);
  assert.ok(errors[0].fences>=1,label+': the counters so far are there');
- assert.deepEqual(Object.keys(errors[0]).sort(),['at','bytes','edge','elapsedMs','event','fenceMs','fences','fencesSkipped','phase','putMs','readMs','reason','runId','segments'].sort(),label+': sanitized');
+ assert.deepEqual(Object.keys(errors[0]).sort(),['at','bytes','edge','elapsedMs','event','fenceMs','fences','fencesSkipped','phase','putMs','readMs','reason','runId','segments','verifyMs'].sort(),label+': sanitized');
  assert.equal(phase('seal_stage_archive').length,0,label+': no exit marker after a stop');
  assert.equal(state.bkt.objects.get(POINTER)?.etag??null,null,label+': the pointer did not move');
 }

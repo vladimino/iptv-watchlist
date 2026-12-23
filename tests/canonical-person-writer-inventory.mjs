@@ -14,6 +14,7 @@ const CLASSES = {
   'synthetic offline measurement (AIR-1023; builds a disposable local D1, no production operation)': ['scripts/air-1023-admin-live-workerd.mjs'],
   'synthetic offline measurement (AIR-1024; builds a disposable local D1, no production operation)': ['scripts/air-1024-admin-live-routes-workerd.mjs'],
   'synthetic offline measurement (AIR-1025; builds a disposable local D1, no production operation)': ['scripts/air-1025-admin-live-person-workerd.mjs'],
+  'synthetic offline measurement (AIR-1031; builds a disposable local D1, no production operation)': ['scripts/air-1031-admin-archive-preview-workerd.mjs'],
   'synthetic offline measurement (AIR-1026; builds a disposable local D1, no production operation)': ['scripts/air-1026-admin-all-catalogue-workerd.mjs'],
   'synthetic offline measurement (AIR-1027; builds a disposable local D1, no production operation)': ['scripts/air-1027-review-workerd.mjs'],
   'synthetic offline measurement (AIR-1028; builds a disposable local D1, no production operation)': ['scripts/air-1028-health-workerd.mjs'],

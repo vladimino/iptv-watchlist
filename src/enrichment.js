@@ -2949,7 +2949,7 @@ async function footerStatus(env,part=null){
   const filmPersonStarted=Date.now();
   try{filmPersonGate=await CanonicalCatalogReader.catalogReaderGate(env);}
   catch(error){
-   if(error?.temporary===true&&error?.code==='film_person_unavailable'){filmPersonRefused=true;degraded.push('film_person');footerSourceNote('film_person','film_person_unavailable',filmPersonStarted,'opening');}
+   if(error?.temporary===true&&error?.code==='film_person_unavailable'){degraded.push('film_person');footerSourceNote('film_person','film_person_unavailable',filmPersonStarted,'opening');}
    else throw error;
   }
  }
@@ -2967,13 +2967,11 @@ async function footerStatus(env,part=null){
  const ledgerBudget=Date.now()+(Number(env?.FOOTER_SOURCE_TIMEOUT_MS)>0?Number(env.FOOTER_SOURCE_TIMEOUT_MS):FOOTER_SOURCE_TIMEOUT_MS);
  const ledger=!recognitionRead?null:await guard('ledger',()=>ledgerStatusAggregates(pinned,decisions||{},Date.now(),{deadline:ledgerBudget}));
  // The small records are read together; the four large documents are then read one at a time and projected as each arrives (AIR-519).
- const [profile,queueLoad,run,lease,sync,ratings,discoveryRead,watchlistIngest,metadataR2,predictionRuns]=await Promise.all([
+ const [profile,queueLoad,run,lease,sync,ratings,discoveryRead,watchlistIngest,predictionRuns]=await Promise.all([
   (stateRead||indexRead)&&guard('profile',()=>loadJSON(env,profileKey)),
   stateRead&&guard('queue',()=>footerQueueLoad(env)),stateRead&&guard('run',()=>loadJSON(env,ENRICHMENT_KEY+'latest-run.json')),stateRead&&guard('lease',()=>loadJSON(env,RUNNER_LEASE_KEY)),stateRead&&guard('sync',()=>loadJSON(env,'sync.json')),stateRead&&guard('ratings_status',()=>loadJSON(env,RATINGS_STATUS_KEY)),
   // AIR-598: the Discovery records of one consistent snapshot through the shared reader, classified once (src/discovery.js `readDiscoveryQueue`).
   stateRead&&guard('discovery_queue',()=>readDiscoveryQueue(env)),stateRead&&guard('watchlist_ingest',()=>loadJSON(env,'watchlist-ingest.json')),
-  // AIR-389 / AIR-499: metadata.json is frozen at open, so D1 replaces it after the large reads name the ids.
-  !indexRead||filmPersonGate?.mode==='d1'||filmPersonRefused?Promise.resolve(undefined):guard('metadata',async()=>footerMetadataProjection(await loadJSON(env,'metadata.json'))),
   stateRead&&guard('prediction_runs',async()=>(await diagnosticHistory(env,8)).runs)
  ]);
  const discoveryStatus=discoveryRead?.evidence?.records?.status??null,continuation=discoveryRead?.evidence?.records?.continuation??null,discoveryQueue=discoveryRead?.queue??null;
@@ -2990,9 +2988,10 @@ async function footerStatus(env,part=null){
   if((stateRead||indexRead)&&!degraded.includes('programme'))degraded.push('programme');
   if(indexRead&&!degraded.includes('watchlist'))degraded.push('watchlist');
  }
- let index=!indexRead||canonicalIndex||(typeof PredictionViewRead!=='undefined'&&!viewScope)?null:await guard('index',()=>footerViewIndex(env,{catalog,report,watchlist,metadata:metadataR2||{}}));
+ let index=!indexRead||canonicalIndex||(typeof PredictionViewRead!=='undefined'&&!viewScope)?null:await guard('index',()=>footerViewIndex(env,{catalog,report,watchlist,metadata:{}}));
  if(canonicalIndex)index=await guard('index',()=>canonicalFooterIndex(env,viewScope,[report,catalog,watchlist],stages));
- let metadata=filmPersonRefused?null:metadataR2;
+ // AIR-819: the identity metadata is canonical D1 only, read after the large documents name the ids. Without it (the local stand-in, a refused or failed read) it is unknown, never empty.
+ let metadata=null;
  if(filmPersonGate?.mode==='d1'){
   const metadataStarted=Date.now();
   try{metadata=footerMetadataProjection(await CanonicalCatalogReader.catalogMetadataFromD1(env,footerMetadataIds([report,catalog,watchlist,index]),filmPersonGate,{identityOnly:true}));stages.canonical_metadata=Date.now()-metadataStarted;}
@@ -5316,14 +5315,15 @@ if(['POST','PUT'].includes(request.method)){try{body=await request.json();}catch
   try{
    const keys=['enrichment/diagnostics/baseline.json','enrichment/diagnostics/rating-observations.json','enrichment/profile/current.json','epg/discovered-films.json','programme.json','watchlist.json','metadata.json','titles.json'];
    const filmPersonGate=typeof CanonicalCatalogReader==='undefined'?null:await CanonicalCatalogReader.catalogReaderGate(env);
-   const frozen=new Set(['metadata.json','titles.json']);
+   // AIR-819: these two record names stay in the export contract; their values are canonical D1 only and `null` where the domain is not installed (the local stand-in).
+   const canonical=new Set(['metadata.json','titles.json']);
    const records=await Promise.all(keys.map(async key=>{
-    if(filmPersonGate?.mode==='d1'&&frozen.has(key))return {key,uploadedAt:null,etag:'d1:'+filmPersonGate.generation,value:null};
+    if(canonical.has(key))return {key,uploadedAt:null,etag:filmPersonGate?.mode==='d1'?'d1:'+filmPersonGate.generation:null,value:null};
     const object=await env.BUCKET.get(key);
     return {key,uploadedAt:object?.uploaded?.toISOString?.()||null,etag:object?.etag||null,value:object?await object.json():null};
    }));
    if(filmPersonGate?.mode==='d1'){
-    const wanted=canonicalIdentityIds(records.filter(item=>item.value&&!frozen.has(item.key)).map(item=>item.value));
+    const wanted=canonicalIdentityIds(records.filter(item=>item.value&&!canonical.has(item.key)).map(item=>item.value));
     const meta=await CanonicalCatalogReader.catalogMetadataFromD1(env,wanted,filmPersonGate);
     const titles=await CanonicalCatalogReader.catalogTitlesFromD1(env,wanted.map(id=>({id,tmdbId:meta[id]?.tmdbId})),filmPersonGate);
     for(const item of records){

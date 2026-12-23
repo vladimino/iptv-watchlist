@@ -81,7 +81,7 @@ if(ONLY!=='route'){
  assert.equal(await reader.canonicalMirrorsWritable({DB:windowFail,FILM_PERSON_DB_OPTIONAL:'standin'}),false,'unreadable projector_window is not permission to write');
  {
   const worker=fs.readFileSync('src/worker.js','utf8');
-  const freeze=worker.slice(worker.indexOf('async function frozenCanonicalMirrorsLocked'),worker.indexOf('async function localizedTitleStore'));
+  const freeze=worker.slice(worker.indexOf('async function frozenCanonicalMirrorsLocked'),worker.indexOf('function paintEmbeddedCast'));
   const save=worker.slice(worker.indexOf('async function epgStepGuard'),worker.indexOf('function confirmedHalfStar'));
   const puts=[];
   const env={

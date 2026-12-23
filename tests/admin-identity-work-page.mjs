@@ -109,6 +109,8 @@ const row = extra => ({key: 'lbc:' + SHA + ':Aa1', type: 'letterboxd_rated_candi
   assert.match(api.iwEmptyText({rows: [], nextCursor: null, coverage: evidenceLane({status: 'incomplete', reason: 'code_over_budget', blocked: 'Aa1'})}), /Проверка evidence не завершена или прочитана не полностью, пустота не доказана/);
   assert.doesNotMatch(api.iwEmptyText({rows: [], nextCursor: null, coverage: evidenceLane({status: 'ok', verified: 5, unreadable: 0, byReason: {}})}), /Проверка evidence/);
   assert.match(api.iwErrorText('storage_unavailable'), /Хранилище сейчас недоступно/); assert.match(api.iwErrorText('weird<'), /weird&lt;/);
+  // AIR-1053: every 503 a later page can answer (identity-work route) has its own Russian text.
+  for (const code of ['observation_index_unavailable', 'localization_unavailable', 'metadata_unavailable', 'diary_unavailable', 'admission_unavailable', 'archive_list_unavailable', 'archive_unavailable']) assert.match(api.iwErrorText(code), /[А-Я].*Это не конец списка/, code);
 }
 // client: params, pin only with a cursor, stale and error mapping, no write
 {

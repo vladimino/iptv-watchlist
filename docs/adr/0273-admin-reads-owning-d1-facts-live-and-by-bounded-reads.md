@@ -277,3 +277,12 @@ Product Owner decision of 2026-12-23 for slice S6b ([AIR-1029](https://trello.co
 - **S6b will not be built.** Data Health (`/admin/health`, `GET /api/admin/health`) covers the programme only. The "all catalogue" filter of choice P1 applies to the quality queues, not to Data Health.
 - The all-catalogue Health bullet of section 5 and the "Health, all catalogue, one batch" row of section 7 are withdrawn. The Delivery graph and table no longer contain S6b, and S9 no longer waits for it.
 - **Reason:** the full poster coverage of such a batch alone reads 41,984 rows (read-only production measurement, `main` `de345268`), over the limit of 20,000 rows for one all-catalogue Health batch.
+
+## Amendment 2026-12-23 (5): the archive preview with claim links
+
+Product Owner decision of 2026-12-23 for slice S8 ([AIR-1031](https://trello.com/c/vSrTTnNw)), [approval source](https://github.com/vladimino/iptv-watchlist/pull/2045#issuecomment-8004653428). Where the text above differs, this section applies.
+
+- **The preview switches although four matches change.** The delivery table says that the slice does not switch if one archive cannot give the same matches. A read-only production comparison found four programme mini-series (`daU4`, `g97G`, `3tCe`, `1IUo`) whose programme document holds a movie TMDB id that their claims do not trust. With that id the preview held them as identity conflicts; with claim links they have no movie id, are compared and belong to the apply batches. The other 392 programme films are unchanged. The Product Owner selected: accept and switch ([evidence](../evidence/architecture/air-1031-admin-live-archive-preview-2026-12-23.md)).
+- **What the run's programme document still supplies:** the title inputs (title, original, Russian title, aliases, year). Its TMDB id is not a link.
+- **Not covered by this decision:** with the published EPG in D1 every preview reports drift, so no chunk is confirmable. That behaviour predates the slice and is unchanged.
+

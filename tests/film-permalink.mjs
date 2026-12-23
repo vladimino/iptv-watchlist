@@ -188,6 +188,15 @@ await open('tmdb_50');assert.equal(fetches.length,1,'the keyed read is not repea
  assert.doesNotMatch(html('#film-screen-score')+html('#film-screen-availability')+html('#film-screen-fingerprint'),/не собраны/);
 }
 
+// AIR-1055: an incomplete read with no known showing is unknown, not an empty programme; with a known showing the list stays, marked as possibly incomplete.
+for(const [shows,expected] of [[[],/Показы неизвестны/],[[{channelId:'ch1',channel:'Канал',start:Date.now()+3600000,end:Date.now()+7200000}],/Список показов может быть неполным/]]){
+ reset();
+ plan.set('/api/catalog/film-id/film%3Apart',{status:200,body:{contract:'film-detail/1',verdict:'found',filmId:'film:part',requested:{scheme:'film',value:'part'},display:{state:'resolved',title:{value:'Неполный'}},claims:[],sections:{availability:{state:'partial',coverage:'incomplete',reason:'reference_less_run',shows}}}});
+ await open('film:part');
+ assert.match(html('#film-screen-availability'),expected);
+ assert.doesNotMatch(html('#film-screen-availability'),/Нет показов в текущем окне программы/);
+}
+
 // A watchlist film keeps everything it had: started control, compare, synopsis.
 reset();setFilms([lid('plain','77',undefined)]);
 run('filmScreen=null;applyFilmScreen("plain")');

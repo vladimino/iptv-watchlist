@@ -82,7 +82,7 @@ html.film-screen .status-footer,html.events-screen .status-footer{margin-top:28p
 .demo-badge.is-critical,.demo-badge.is-error{background:#3a2420;color:#f0c2b4}
 .window-note{margin:0 0 14px;color:var(--muted);font-size:14px}
 .main-nav{display:flex;margin-right:auto;margin-left:28px}.main-nav a{display:inline-flex;align-items:center;min-height:40px;padding:0 12px;border:1px solid transparent;border-radius:8px;color:var(--muted);font-size:14px;text-decoration:none;white-space:nowrap}.main-nav a:hover{color:var(--lime)}.main-nav a[aria-current]{border-color:#465044;background:var(--raised);color:var(--text)}.main-nav a:focus-visible{outline:2px solid var(--lime);outline-offset:2px}
-@media(max-width:760px){.masthead{flex-wrap:wrap;gap:4px 8px}.main-nav{order:3;width:100%;margin:0;justify-content:space-between}}
+@media(max-width:760px){.masthead{flex-wrap:wrap;gap:4px 8px}.main-nav{order:3;width:100%;margin:0;justify-content:space-between}.main-nav a{padding:0 6px}}
 @media(max-width:760px){.masthead{height:auto;min-height:64px;padding-top:10px;padding-bottom:10px}.snapshot,.snapshot-coverage{align-items:flex-start;text-align:left;max-width:100%}.demo-badge{max-width:46%;white-space:normal;text-align:right}}
 @media(max-width:620px){.footer-details-body{grid-template-columns:minmax(0,1fr);gap:20px;max-width:440px}}
 @media(max-width:520px){.status-row{display:block}.status-row>span,.status-row>strong{display:block;text-align:left}.status-row>strong{margin-top:1px}.footer-details-body dl>div{grid-template-columns:minmax(0,1fr);gap:1px}.footer-details-body dd{text-align:left}}
@@ -108,7 +108,7 @@ html.film-screen .status-footer,html.events-screen .status-footer{margin-top:28p
 .film-hero-copy{min-width:0;display:flex;flex-direction:column;align-items:flex-start;gap:10px}
 .film-title-row{display:flex;justify-content:space-between;align-items:flex-start;gap:16px;width:100%}
 .film-title-row h1{min-width:0}
-.film-hero-actions{display:flex;flex:none;align-items:center;gap:8px}
+.film-hero-actions{display:flex;flex:none;flex-wrap:wrap;justify-content:flex-end;align-items:center;gap:8px}
 .icon-action,.film-screen .started-button.icon-action{width:40px;height:40px;min-height:40px;display:grid;place-items:center;padding:0;border-radius:10px;border:1px solid var(--line);background:var(--surface);color:var(--text);cursor:pointer}
 .icon-action:hover,.film-screen .started-button.icon-action:hover{border-color:var(--lime);color:var(--lime)}
 .film-screen .started-button.icon-action[aria-pressed=true]{background:var(--lime);border-color:var(--lime);color:#1b2515}
@@ -166,7 +166,7 @@ html.film-screen .status-footer,html.events-screen .status-footer{margin-top:28p
 .film-compare ul.film-chips:empty{display:none}
 .film-compare .person-input,.film-compare .person-options{width:100%;max-width:none}
 .film-compare .person-options{position:static;max-height:220px}
-.film-compare-scroll{overflow-x:auto}
+.film-compare-scroll{position:relative;overflow-x:auto}
 .film-compare-matrix{width:100%;margin-top:14px;border-collapse:collapse}
 .film-compare-matrix th,.film-compare-matrix td{min-width:96px;padding:8px;text-align:left;vertical-align:middle;border-bottom:1px solid var(--line);font-size:14px;overflow-wrap:normal;word-break:keep-all}
 .film-compare-matrix tbody th{color:var(--muted);font-size:13px;font-weight:500}
@@ -178,6 +178,7 @@ html.film-screen .status-footer,html.events-screen .status-footer{margin-top:28p
 .film-show-list .show-day{color:var(--muted)}
 .film-show-list .show-time{font-size:14px;font-weight:700;font-variant-numeric:tabular-nums;text-align:left}
 .film-show-list .channel{min-width:0;overflow-wrap:anywhere}
+.film-show-list a.channel-filter{text-decoration:none}
 .film-show-list .show-phase{color:var(--muted);font-size:13px;text-align:right}
 .film-show-list .is-on-air{background:#26301f;border-radius:8px}
 .film-show-list .is-on-air .show-phase{color:var(--lime)}
@@ -237,6 +238,7 @@ html.film-screen .status-footer,html.events-screen .status-footer{margin-top:28p
 /* In the narrow tiles the reserved room split a long surname mid-word: the word stays whole there and the control wraps alone when it does not fit. */
 .film-people-tiles .person-card-name{overflow-wrap:break-word}
 .film-people-tiles .person-card-name>:has(+.credit-filter){display:inline-block;width:min-content;max-width:100%;padding-right:0;vertical-align:bottom}
+.film-people-tiles .person-card-name:not(:has(.credit-filter)){width:min-content;max-width:100%}
 .credit-filter{display:inline-flex;align-items:center;justify-content:center;isolation:isolate;position:relative;width:32px;height:32px;margin:-4px -4px -4px -26px;padding:0;border:0;border-radius:50%;background:none;color:var(--muted);vertical-align:middle}
 .credit-filter::before{content:"";position:absolute;inset:4px;z-index:-1;border:1px solid #465044;border-radius:50%}
 .credit-filter:hover{color:var(--lime)}
@@ -340,6 +342,9 @@ html:not(.film-screen):not(.events-screen) .workspace.is-catalog .results>:not(#
 .catalog-search[hidden]{display:none}
 .catalog-head{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px 16px;margin:0 0 8px}
 .catalog-head h2{font-size:18px;margin:0}
+.catalog-anticipated{display:flex;align-items:center;gap:8px;margin-left:auto;font-size:14px;cursor:pointer}
+.catalog-anticipated input{width:18px;height:18px;accent-color:var(--lime)}
+.catalog-anticipated input:focus-visible{outline:2px solid var(--lime);outline-offset:3px}
 .catalog-sort{display:flex;align-items:center;gap:8px;font-size:13px;color:var(--muted)}
 .catalog-sort select{font:inherit;font-size:14px;color:var(--text);background:var(--surface);border:1px solid #465044;border-radius:6px;padding:8px;max-width:100%;cursor:pointer}
 .catalog-status{min-height:1.5em;margin:0 0 14px;font-size:14px;color:var(--muted)}
@@ -382,3 +387,25 @@ html:not(.film-screen):not(.events-screen) .workspace.is-catalog .results>:not(#
 .catalog-card .poster{width:78px;height:117px}.catalog-button{width:100%}}
 
 .search-scopes[hidden]{display:none}
+/* AIR-1050: the «Особо жду» bell (public/anticipated.js). */
+.anticipated{display:inline-flex;flex-wrap:wrap;align-items:center;gap:6px 10px;position:relative;z-index:2}
+.anticipated-button{width:42px;height:42px;flex:none;display:inline-flex;align-items:center;justify-content:center;gap:8px;padding:0;border:1px solid #46594b;border-radius:10px;background:#202a20;color:var(--lime);font:inherit;cursor:pointer}
+.anticipated-button:hover:not([aria-disabled=true]){border-color:var(--lime);background:#2d3b25}
+.anticipated-button:focus-visible{outline:2px solid var(--lime);outline-offset:2px}
+.anticipated-button[aria-pressed=true],.anticipated-button[aria-pressed=true]:hover:not([aria-disabled=true]){background:var(--lime);border-color:var(--lime);color:#1b2515}
+.anticipated-button[aria-pressed=true] .anticipated-shape{fill:currentColor}
+.anticipated-button[aria-disabled=true]{opacity:.45;border-style:dashed;cursor:not-allowed}
+.anticipated-button[aria-busy=true]{opacity:.55;border-style:solid;cursor:progress}
+.anticipated-message{font-size:12px;color:#ffb4a8}.anticipated-message[hidden]{display:none}
+.movie-card .anticipated{position:absolute;right:18px;bottom:16px}
+.movie-card>.started-action~.anticipated{right:68px}
+.movie-card .anticipated-message{position:absolute;right:0;bottom:calc(100% + 4px);width:max-content;max-width:230px;padding:5px 9px;border-radius:7px;background:#2c211d}
+.finds-actions .anticipated{margin-left:auto;justify-content:flex-end}
+.finds-actions .anticipated-message{order:-1}
+/* Film page: the bell is an icon action beside the eye; its words (date, reason, failure) take their own line without widening the actions. */
+.film-hero-actions .anticipated{display:contents}
+.film-hero-actions .anticipated-button{width:40px;height:40px;border-color:var(--line);background:var(--surface);color:var(--text)}
+.film-hero-actions .anticipated-button[aria-pressed=true]{background:var(--lime);border-color:var(--lime);color:#1b2515}
+.film-hero-actions .anticipated-message,.film-hero-actions .anticipated-note{order:1;width:0;min-width:100%;text-align:right}
+.anticipated-note{flex-basis:100%;margin:0;font-size:13px;color:var(--muted)}.anticipated-note[hidden]{display:none}
+@media(max-width:760px){.movie-card .anticipated{right:16px;bottom:14px}.movie-card>.started-action~.anticipated{right:66px}}

@@ -297,10 +297,10 @@ function ownerChecks(body){
 const ownerProgramme=await sameForEveryFlag('/api/programme',ownerPayload,null,body=>{ownerChecks(body);assert.equal(body.runId,generation.runId);assert.equal(body.updatedAt,generation.updatedAt);assert.equal(body.watchlistCount,1);});
 assert.equal(ownerProgramme.films[0].shows.length,0);
 await sameForEveryFlag('/api/watchlist',ownerPayload,null,body=>{ownerChecks(body);assert.equal(body.updatedAt,generation.updatedAt);});
-// A cached automatic title goes through the guarded transition: applied, but never promoted to a reviewed status.
+// AIR-819: the stand-in reads have no cached automatic title. A leftover titles.json is not read, so the document title stays. The guarded transition itself is a writer rule, covered above.
 const cachePayload={id:'fresh',tmdbId:'1',title:'English',original:'English',aliases:[],shows:[],directors:[],actors:[]};
 const cachedTitles={fresh:{tmdbId:'1',title:'Из кэша',status:'verified',sources:[source]}};
-for(const path of ['/api/programme','/api/watchlist'])await sameForEveryFlag(path,cachePayload,cachedTitles,body=>{assert.equal(body.films[0].title,'Из кэша');assert.equal(body.films[0].titleRu,'Из кэша');assert.equal(body.films[0].titleStatus,'provisional');assert.equal(body.films[0].aliases.includes('English'),true);});
+for(const path of ['/api/programme','/api/watchlist'])await sameForEveryFlag(path,cachePayload,cachedTitles,body=>{assert.equal(body.films[0].title,'English');assert.equal(body.films[0].titleRu,undefined);assert.equal(body.films[0].titleStatus,undefined);});
 // A reviewed dictionary title wins over a competing cache entry, and the competing value is not kept as an alias.
 const approved={id:'28nq',tmdbId:'1656',title:'English',original:'The Legend of Zorro',aliases:['English'],shows:[],directors:[],actors:[]};
 const competing={'28nq':{tmdbId:'1656',title:'Чужой кэш',status:'provisional',sources:[source]}};

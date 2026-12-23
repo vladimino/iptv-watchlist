@@ -76,6 +76,7 @@ vm.runInContext(scoped('src/domain/discovery-observation-index.js','DiscoveryInd
 vm.runInContext(scoped('src/domain/limbo-inventory.js','LimboInventory'),ctx);
 vm.runInContext(fs.readFileSync('src/admin/limbo.js','utf8'),ctx);
 for(const [file,name] of [['src/letterboxd-export.js','LetterboxdExport'],['src/letterboxd-match.js','LetterboxdMatch'],['src/domain/letterboxd-archive-zip.js','LetterboxdArchiveZip'],['src/domain/letterboxd-archive-preview.js','LetterboxdArchivePreview'],['src/domain/letterboxd-archive-apply.js','LetterboxdArchiveApply'],['src/domain/admin-actions.js','AdminActions'],['src/domain/letterboxd-rated-admission.js','LetterboxdRatedAdmission']])vm.runInContext(scoped(file,name),ctx);
+vm.runInContext('globalThis.LetterboxdMatchSpy=LetterboxdMatch',ctx);
 vm.runInContext(fs.readFileSync('src/admin/letterboxd-archive.js','utf8'),ctx);
 vm.runInContext(fs.readFileSync('src/admin/letterboxd-archive-apply.js','utf8'),ctx);
 vm.runInContext(fs.readFileSync('src/worker.js','utf8').replace('export default','globalThis.worker='),ctx);
@@ -189,6 +190,65 @@ async function preview(env,films){
  const r=await preview(env,[{code:'h95',name:'Heat',year:1995,watched:true,watchedDate:'2026-01-01'}]);
  assert.equal(r.status,503,'preview rechecks the marker after lbaAttachBatches');
  assert.equal(r.body.reason,'film_person_generation_moved');
+}
+
+// ADR 0273 S8: with the published EPG in D1 the preview takes the programme members from published_epg_member of the current run and each member's TMDB link from its
+// Film's claims. The run's copy supplies only the title inputs: its own TMDB id is not a link, so a mini-series whose movie id is untrusted gets none, and a film the
+// copy names but the run does not is not a member.
+{
+ const mini={id:'mini',tmdbId:'555',title:'Copy Only Title',original:'Mini',year:1995,shows:[]};
+ const stale={id:'h95',tmdbId:'999',title:'Heat',original:'Heat',year:1995,shows:[]};
+ const gone={id:'gone',title:'Not A Member',original:'Not A Member',year:2000,shows:[]};
+ const file=database('open');seedAdmin();
+ const document=JSON.stringify({runId:G1,updatedAt:T,films:[stale,mini,gone]});
+ sqlite(file,`INSERT INTO film (id,contract_version,original_title,updated_at) VALUES ('film:mini',1,'Mini','${T}');
+INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting) VALUES ('film:mini','letterboxd','mini',1,0),('film:mini','tmdb','555',0,0),('film:mini','tmdb_tv','9',1,0);
+INSERT INTO film_metadata (film_id,schema_version,year,genres_json,payload_json,updated_at) VALUES ('film:mini',1,1995,'[]','{}','${T}');
+INSERT INTO published_epg_generation (programme_run_id,phase,published_at,payload_sha256,created_at) VALUES ('${G1}','published','${T}','${'b'.repeat(64)}','${T}');
+INSERT INTO published_epg_member (programme_run_id,kind,ordinal,film_id) VALUES ('${G1}','programme',0,'h95'),('${G1}','programme',1,'mini');
+INSERT INTO published_epg_document (programme_run_id,kind,ordinal,payload_json) VALUES ('${G1}','programme',0,'${document}');
+UPDATE published_epg_authority SET mode='d1',cutover='open',programme_run_id='${G1}',generation=5 WHERE id=1;`);
+ const match=ctx.LetterboxdMatchSpy;let matched=null;
+ const original=match.matchExport;
+ match.matchExport=(...args)=>(matched=original(...args));
+ ctx.PublishedEpg=await import('../src/published-epg.js');
+ try{
+  const r=await preview({DB:standin(file,'open')},[{code:'h95',name:'Heat',year:1995,watched:true},{code:'mini',name:'Mini',year:1995,watched:true},{code:'zz1',name:'Copy Only Title',year:1995,watched:true},{code:'zz2',name:'Not A Member',year:2000,watched:true}]);
+  assert.equal(r.status,200,JSON.stringify(r.body).slice(0,500));
+  const programme=r.body.matching.sources.programme;
+  assert.deepEqual([programme.evidence,programme.key,programme.programmeRunId,programme.films],['observed','published_epg_member',G1,2]);
+  const rows=Object.fromEntries(Array.from(matched,row=>[row.code,[row.status,row.filmId,row.tmdbId]]));
+  assert.deepEqual(rows.h95,['accepted','h95','7'],'the claim is the link, not the id of the copy');
+  assert.deepEqual(rows.mini,['accepted','mini',null],'an untrusted movie id of the copy is not a link');
+  assert.deepEqual(rows.zz1,['candidate','mini',null],'the title of the copy is still a matching input');
+  assert.deepEqual(rows.zz2,['unmatched',null,null],'a film of the copy that the run does not list is not a member');
+ }finally{delete ctx.PublishedEpg;match.matchExport=original;}
+}
+
+// AIR-819: failed reads, the local stand-in and parity with the former mirror documents.
+const MIRRORS=['titles.json','people.json','metadata.json'],noMirror=label=>assert.deepEqual(reads.filter(key=>MIRRORS.includes(key)),[],label+' reads no R2 mirror');
+for(const route of ['/api/admin/people?q=mira']){
+ for(const table of ['film_dimension','person_dimension']){
+  seedAdmin();const r=await ask(route,{DB:standin(database('open'),'open',{onQuery(text){if(new RegExp('FROM '+table).test(text))throw new Error('D1 is down');}})});
+  assert.equal(r.status,503,route+' '+table+' '+JSON.stringify(r.body).slice(0,200));noMirror(route+' '+table);
+ }
+ seedAdmin();const r=await ask(route,{FILM_PERSON_DB_OPTIONAL:'standin'});
+ assert.equal(r.status,200,route+' stand-in '+JSON.stringify(r.body).slice(0,200));assert.deepEqual(r.body.snapshot.skewReasons,['dictionary_missing'],route);noMirror(route+' stand-in');
+ for(const listed of [r.body.reads,r.body.snapshot.sources])if(listed)assert.ok(!listed.some(key=>MIRRORS.includes(key)||/_dimension$/.test(key)),route+' names no source it did not read');
+}
+{
+ const film=[{code:'h95',name:'Heat',year:1995,watched:true,watchedDate:'2026-01-01'}];
+ seedAdmin();const failed=await preview({DB:standin(database('open'),'open',{onQuery(text){if(/LEFT JOIN film_metadata/.test(text))throw new Error('D1 is down');}})},film);
+ assert.deepEqual([failed.status,failed.body.reason],[503,'canonical_read_unavailable'],'a failed metadata read refuses the preview');noMirror('a failed preview');
+ seedAdmin();const local=await preview({FILM_PERSON_DB_OPTIONAL:'standin'},film);
+ assert.equal(local.status,200,JSON.stringify(local.body).slice(0,200));assert.deepEqual(local.body.matching.sources.metadata,{evidence:'unavailable',key:'film_metadata'});assert.equal(local.body.matching.status,'partial');noMirror('the stand-in preview');
+}
+{
+ seedAdmin();
+ const env={DB:standin(database('open'),'open')},load=vm.runInContext('adminLoadDictionaries',ctx),gate=await vm.runInContext('CanonicalCatalogReader',ctx).catalogReaderGate(env);
+ const read=JSON.parse(JSON.stringify(await load(env,{body:records.get('epg/generations/'+G1+'/programme.json')},gate)));
+ assert.deepEqual(read.titles.body,{h95:{title:'Жара',tmdbId:'7',status:'provisional',sources:[]}},'the D1 titles equal the titles.json record of the same facts');
+ assert.deepEqual(Object.keys(read.people.body),['actor/mira-sol']);assert.equal(read.people.body['actor/mira-sol'].name,'Мира D1','the D1 name of the role the people.json record held');
 }
 
 {

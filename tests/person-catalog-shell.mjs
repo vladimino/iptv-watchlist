@@ -15,7 +15,7 @@ for(const name of ['person-card','person-catalog','person-page']){
  assert.ok(html.indexOf('/'+name+'.js')>0&&html.indexOf('/'+name+'.js')<html.indexOf('/app.js'),name+'.js loads before app.js');
  assert.ok(html.includes('href="/'+name+'.css"'),name+'.css is linked');
 }
-assert.deepEqual([...html.match(/<nav class="main-nav" aria-label="Основная навигация">(.*?)<\/nav>/)[1].matchAll(/href="([^"]*)"[^>]*>([^<]*)</g)].map(m=>[m[1],m[2]]),[['/','Главная'],['/films','Фильмы'],['/people','Люди'],['/events','События']]);
+assert.deepEqual([...html.match(/<nav class="main-nav" aria-label="Основная навигация">(.*?)<\/nav>/)[1].matchAll(/href="([^"]*)"[^>]*>([^<]*)</g)].map(m=>[m[1],m[2]]),[['/','Главная'],['/films','Фильмы'],['/people','Люди'],['/events','События'],['/guide','Программа']]);
 assert.doesNotMatch(html,/href="\/person\/|status-integrations-events/,'no Person link in the static page, no events link in the footer');
 
 // Both Person screens keep the programme's sidebar with only the events feed, the same node and button as on /films.
@@ -55,7 +55,7 @@ for(const item of fixture('list-ok').items){
 }
 assert.ok(!Card.portrait({status:'present',reference:'https://example.com/a.jpg'}).includes('<img'),'an unknown host is unusable');
 assert.ok(!Card.portrait(null).includes('<img'));
-assert.ok(Card.card(fixture('list-ok').items[2]).includes('Просмотрено: нет данных'),'an unknown counter is not zero');
+assert.ok(Card.card(fixture('list-ok').items[2]).includes('Видел: нет данных'),'an unknown counter is not zero');
 assert.ok(Card.card(fixture('detail-unnamed').person).includes('Имя неизвестно'));
 assert.ok(!Card.card({name:'<x>'}).includes('<x>')&&Card.card({name:'A'}).startsWith('<span'),'no id, no link');
 assert.equal(Card.href('person:\ud800'),null);
@@ -80,7 +80,7 @@ function hook(modules){
   document:{documentElement:{classList:{toggle(){}}}},$:selector=>nodes[selector]??null,
   ...new Function(read('public/return-home.js')+'\nreturn {ReturnHome,PageTitle};')(),...modules(calls)};
  vm.createContext(context);
- vm.runInContext('let personScreen=null,filmScreen=null,eventsScreen=false,movieScrollY=0;const filmScrollById=new Map();function syncReturnLink(){}function refreshReturnLinks(){}function onHomeScreen(){return new URL(window.location.href).pathname==="/"}function homeTarget(){return "/"}function openFilm(){}\n'+app.slice(start,end),context);
+ vm.runInContext('let personScreen=null,filmScreen=null,eventsScreen=false,movieScrollY=0;const filmScrollById=new Map();function syncReturnLink(){}function refreshReturnLinks(){}function onHomeScreen(){return new URL(window.location.href).pathname==="/"}function homeTarget(){return "/"}function openFilm(){}function fromStartScreen(){return onHomeScreen();}function originTarget(){return homeTarget();}function saveGuide(){}function applyGuideScreen(){}function guideRequested(){return false;}\n'+app.slice(start,end),context);
  return {context,calls,nodes,location};
 }
 const modules=calls=>{
