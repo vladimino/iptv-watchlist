@@ -118,6 +118,8 @@ async function viewPredictionMerge(scope,index,keys,{sameFilm=[]}={}){
 }
 // ADR 0271: the prediction marks of one filmography page, through the same scoped reader and currency rule as every view consumer. At the `legacy` route there is no scope and the marks stay `unavailable`.
 const personPagePredictions=async(env,films)=>PersonPageRoute.filmPredictionMarks(env,films,{scope:await viewPredictionSelect(env),freshnessOf:async recovery=>predictionFreshnessWith(recovery,await loadJSON(env,profileKey))});
+// ADR 0284: the marks of the «Программа» cards, the same reader with the chip inputs of the stored fingerprint.
+const guideCardPredictions=async(env,films)=>PersonPageRoute.filmPredictionMarks(env,films,{scope:await viewPredictionSelect(env),freshnessOf:async recovery=>predictionFreshnessWith(recovery,await loadJSON(env,profileKey)),presentation:{moodFacet:canonicalMoodFacet,moodGroups:moodPresentationGroups}});
 const loadJSON=async(env,key,options=null)=>{
  if(EPG_CHECKPOINT_KEYS.has(key)){
   const gate=await epgCheckpointState(env);
@@ -3590,7 +3592,7 @@ async fetch(request,env,execution){return observeUserRead(request,await routeReq
 // out of memory) writes one line naming its refusal: the path and the codes of its JSON body, each only when it has the shape of an internal code (lower-case
 // letters, digits and underscores), so never a film id, a title, a payload or a message text. A single-Film path is written as its fixed label, never with its segment.
 // Nothing else is logged and the answer is returned unchanged.
-const USER_READ_PATHS=new Set(['/api/programme','/api/enrichment/view','/api/catalog/available','/api/enrichment/footer/status']);
+const USER_READ_PATHS=new Set(['/api/programme','/api/enrichment/view','/api/catalog/available','/api/enrichment/footer/status','/api/guide/index','/api/guide/cards']);
 const USER_READ_FILM_PATHS=[[/^\/api\/catalog\/film-id\/[^/]+$/,'/api/catalog/film-id/:id']];
 const userReadLabel=pathname=>USER_READ_PATHS.has(pathname)?pathname:USER_READ_FILM_PATHS.find(([shape])=>shape.test(pathname))?.[1]??null;
 async function observeUserRead(request,response){
@@ -3753,6 +3755,13 @@ async function routeRequest(request,env,execution){
    const answered=await FilmSearchReader.filmSearchResponse(env,Object.fromEntries(url.searchParams.entries()));
    if(request.method==='HEAD')return new Response(null,{status:answered.http,headers:{'Cache-Control':'no-store'}});
    return json(answered.body,answered.http);
+  }
+  // AIR-1043 (ADR 0284): the window index and the cards of «Программа». Read routes that write nothing (ADR 0107).
+  if((url.pathname==='/api/guide/index'||url.pathname==='/api/guide/cards')&&(request.method==='GET'||request.method==='HEAD')){
+   if(typeof GuideRoute==='undefined')return json({state:'unavailable',reason:'route_unloaded'},503);
+   const answered=url.pathname==='/api/guide/index'?await GuideRoute.guideIndex(env,url.searchParams):await GuideRoute.guideCards(env,url.searchParams,{predictions:films=>guideCardPredictions(env,films)});
+   if(request.method==='HEAD')return new Response(null,{status:answered.status,headers:{'Cache-Control':'no-store'}});
+   return json(answered.body,answered.status);
   }
   // AIR-1035: the facts of the /films cards, keyed by the ids of one search page. A read route that writes nothing (ADR 0107).
   if(url.pathname==='/api/catalog/film-cards'&&(request.method==='GET'||request.method==='HEAD')){

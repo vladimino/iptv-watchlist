@@ -1461,6 +1461,9 @@ export const FILES={
  "availability-window.mjs": {
   "suite": "core"
  },
+ "guide-route.mjs": {
+  "suite": "core"
+ },
  "guide-window.mjs": {
   "suite": "core"
  },

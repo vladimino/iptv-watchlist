@@ -14,8 +14,9 @@ import {sqliteSync} from './sqlite-session.mjs';
 import {nonFunctional} from './suite-gate.mjs';
 import {
  readFilmAggregate,readSections,handleFilmAggregateRequest,countedDatabase,ownerEvidenceProof,FILM_AGGREGATE_ROUTE,DISPLAY_SQL,
- LINK_DOCUMENT_MAX_PARTS,LINK_INDEX_MAX_ENTRIES,FACT_RECORDS_MAX,FACT_RECORD_MAX_PARTS,SETTLEMENT_ROWS_MAX,CANDIDATES_MAX,CURRENT_SHOWS_MAX,CREDITS_MAX,OWNER_ANCESTOR_DEPTH,OWNER_ANCESTORS_MAX,OWNER_ENTRIES_MAX,
+ LINK_DOCUMENT_MAX_PARTS,LINK_INDEX_MAX_ENTRIES,FACT_RECORDS_MAX,FACT_RECORD_MAX_PARTS,SETTLEMENT_ROWS_MAX,CANDIDATES_MAX,CREDITS_MAX,OWNER_ANCESTOR_DEPTH,OWNER_ANCESTORS_MAX,OWNER_ENTRIES_MAX,
 } from '../src/film-aggregate.js';
+import {AVAILABILITY_READ_PER_FILM_MAX} from '../src/availability-reader.js';
 import {createStatementBudget,REQUEST_STATEMENT_BUDGET,AUTHORIZED_ALIASES_PER_SCHEME} from '../src/film-aggregate-resolver.js';
 import {readFilmReadiness} from '../src/film-readiness-composition.js';
 import {beginPredictionEvidence,finishPredictionEvidence,PREDICTION_EVIDENCE_SQL,PREDICTION_EVIDENCE_STATEMENTS} from '../src/film-readiness-reader.js';
@@ -69,7 +70,11 @@ const putRecord=(file,factKey,links,extra)=>putDocument(file,'letterboxd/facts/f
 const putLinks=(file,index)=>putDocument(file,'letterboxd/facts/links.json',index);
 const view=(file,alias,factKey,{watched=null,rating=null,known=0}={})=>sqlite(file,`INSERT OR REPLACE INTO ratings_view (alias_id,fact_key,watched,actual_rating,watchlist,rating_known,updated_at) VALUES (${q(alias)},${q(factKey)},${q(watched)},${q(rating)},NULL,${known},${q(AT)})`);
 const pointer=(file,storageId,rating,{sha='c'.repeat(64)}={})=>sqlite(file,`INSERT OR REPLACE INTO prediction_pointer (film_id,taste_profile_version,taste_profile_hash,fingerprint_hash,fingerprint_schema_version,prediction_prompt_version,predicted_rating,r2_key,content_sha256,updated_at,display_json) VALUES (${q(storageId)},3,'h','f',1,1,${q(rating)},${q('enrichment/films/'+storageId+'/predictions/x.json')},${q(sha)},${q(AT)},'{"band":"x"}')`);
-const show=(file,storageId,start,channel='ch1')=>sqlite(file,`INSERT INTO published_epg_show (programme_run_id,film_id,channel_id,start_ms,end_ms,channel,epg_title,basis,match_reason) VALUES ('${RUN}',${q(storageId)},${q(channel)},${start},${start+5400000},'Channel','T','programme',NULL)`);
+// A row as the publish and Discovery binders leave it (ADR 0248 decision 3): the source reference of its storage key and, where a Film owns that claim, the Film it is bound to.
+const show=(file,storageId,start,channel='ch1')=>{
+ const movie=/^tmdb_(\d+)$/.exec(storageId)?.[1]??null,[scheme,value]=movie?['tmdb',movie]:['letterboxd',storageId];
+ sqlite(file,`INSERT INTO published_epg_show (programme_run_id,film_id,channel_id,start_ms,end_ms,channel,epg_title,basis,match_reason,source_lid,source_tmdb,canonical_film_id) VALUES ('${RUN}',${q(storageId)},${q(channel)},${start},${start+5400000},'Channel','T','programme',NULL,${q(movie?null:storageId)},${q(movie)},(SELECT film_id FROM film_external_id WHERE scheme=${q(scheme)} AND value=${q(value)} AND trusted=1 AND conflicting=0 ORDER BY film_id LIMIT 1))`);
+};
 let snapshotVersion=0;
 // A complete current Watchlist snapshot holding `lids`, published through the guarded pointer (revision + 1, version + 1).
 const member=(file,on=true,id='film:tmdb:5')=>sqlite(file,on?`INSERT OR IGNORE INTO watchlist_film (film_id,updated_at) VALUES (${q(id)},'${AT}')`:`DELETE FROM watchlist_film WHERE film_id=${q(id)}`);
@@ -396,9 +401,9 @@ function world({lids=['l5'],links=null,records=true}={}){
  if(process.env.FILM_AGGREGATE_REPORT)console.log('statements',full.calls.queries);
  // Shows over the cap.
  const many=world();
- for(let i=0;i<=CURRENT_SHOWS_MAX;i++)show(many,'l5',1000+i);
+ for(let i=0;i<=AVAILABILITY_READ_PER_FILM_MAX;i++)show(many,'l5',1000+i);
  const shows=await read(many,'tmdb_5');
- assert.deepEqual([shows.body.availability.status,shows.body.availability.current.length,shows.body.availability.reason],['partial',CURRENT_SHOWS_MAX,'shows_limit']);
+ assert.deepEqual([shows.body.availability.status,shows.body.availability.current.length,shows.body.availability.reason],['partial',AVAILABILITY_READ_PER_FILM_MAX,'shows_limit']);
  // More than 8 authorized lids: partial, budget_exceeded, never none.
  const lids=Array.from({length:9},(_,i)=>'m'+i);
  const wide=world({lids});
@@ -1138,7 +1143,7 @@ function rows_(file,text){const r=sqliteSync(['-json',file],{input:text+';',enco
 }
 
 // EXPLAIN QUERY PLAN of every statement of the aggregate (ADR 0216 decision 7): each lookup is a primary-key or index SEARCH, no base table and no index is
-// scanned (the bound json_each key lists, a constant row, derived tables and the measuring CTE of the bounded document read are the only SCANs). A scan of
+// scanned (the bound json_each key lists, a constant row, derived tables, the small CTEs of the by-film availability statement (ADR 0248) and the measuring CTE of the bounded document read are the only SCANs). A scan of
 // film_redirect is never scanned: its ancestry step is a SEARCH through film_redirect_by_target (migration 0043, part of the real chain this fixture is built from).
 {
  const file=world({links:{'tmdb:5':'tmdb-5','letterboxd:l5':'tmdb-5','letterboxd:own2':'tmdb-5','tmdb:66':'tmdb-5'}});
@@ -1157,7 +1162,7 @@ function rows_(file,text){const r=sqliteSync(['-json',file],{input:text+';',enco
   const out=sqliteSync([file],{input:'EXPLAIN QUERY PLAN '+text+';',encoding:'utf8'});
   assert.equal(out.status,0,out.stderr);
   const plan=out.stdout.split('\n').map(line=>line.replace(/^[\s|`-]+/,'').trim()).filter(Boolean);
-  const scans=plan.filter(d=>/^SCAN /.test(d)&&!/json_each|^SCAN j\b|SCAN CONSTANT ROW|^SCAN \(subquery-\d+\)$|^SCAN (g|a|anc|c)$/.test(d));
+  const scans=plan.filter(d=>/^SCAN /.test(d)&&!/json_each|VIRTUAL TABLE|^SCAN j\b|SCAN CONSTANT ROW|^SCAN \(subquery-\d+\)$|^SCAN (g|a|anc|c|anc_ids|capped)$/.test(d));
   assert.deepEqual(scans,[],text.slice(0,160)+'\n'+plan.join('\n'));
   assert.ok(!plan.some(d=>/film_redirect/.test(d)&&/^SCAN /.test(d)),'film_redirect is never scanned');
   if(text.startsWith('WITH RECURSIVE anc')){
