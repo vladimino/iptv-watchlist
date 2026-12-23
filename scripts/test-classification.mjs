@@ -199,6 +199,9 @@ export const FILES={
  "alias-provenance.mjs": {
   "suite": "core"
  },
+ "anticipated-ui.mjs": {
+  "suite": "core"
+ },
  "build-atomic-dist.mjs": {
   "suite": "core"
  },
