@@ -108,6 +108,32 @@ export async function fetchTmdb(env,{id,coordinator=null,fetchImpl=fetch,timeout
  return {status:'ok',httpStatus:response.status,...parsed,hints:[]};
 }
 
+// ---- TMDB TV: evidence of the name link only (ADR 0283) ----
+// `aggregate_credits` holds the cast of every regular season, guest and single-episode players included (specials of season 0 are not all there); crew entries carry `jobs`, and a director of ANY episode is a director.
+// Nothing here is stored or written as a credit, so a list without a director is simply a list without one.
+function readTvCredits(credits){
+ const unreadable={status:'unreadable',items:[]};
+ if(!plainObject(credits)||!Array.isArray(credits.cast)||!Array.isArray(credits.crew))return unreadable;
+ if(!credits.cast.every(hasId)||!credits.crew.every(item=>plainObject(item)&&Array.isArray(item.jobs)&&item.jobs.every(plainObject)))return unreadable;
+ const directors=credits.crew.filter(item=>item.jobs.some(job=>job.job==='Director'));
+ if(!directors.every(hasId))return unreadable;
+ const credit=(role,item)=>({role,key:String(item.id),name:item.name??null,originalName:item.original_name??null});
+ return {status:'ok',items:[...directors.map(item=>credit('director',item)),...credits.cast.map(item=>credit('actor',item))]};
+}
+export async function fetchTmdbTv(env,{id,coordinator=null,fetchImpl=fetch,timeoutMs=TIMEOUT_MS.tmdb}){
+ if(!/^[1-9]\d{0,11}$/.test(String(id)))return failedAnswer('invalid_anchor');
+ const token=typeof env?.TMDB_API_READ_ACCESS_TOKEN==='string'?env.TMDB_API_READ_ACCESS_TOKEN:'';
+ const url='https://api.themoviedb.org/3/tv/'+id+'?append_to_response=aggregate_credits';
+ const sent=await send({coordinator,fetchImpl,url,init:{headers:{accept:'application/json',...(token?{authorization:'Bearer '+token}:{})}},timeoutMs});
+ if(sent.answer)return sent.answer;
+ const {response}=sent;
+ if(!response.ok)return failureOf(response.status);
+ let json;
+ try{json=JSON.parse(await textOf(response));}catch{return failedAnswer('unparsable_response',{httpStatus:response.status});}
+ if(!plainObject(json)||String(json.id)!==String(id))return failedAnswer('unexpected_document',{httpStatus:response.status});
+ return {status:'ok',httpStatus:response.status,credits:readTvCredits(json.aggregate_credits)};
+}
+
 // ---- Wikidata (the Russian film title, keyed by the TMDB id P4947) ----
 export async function fetchWikidata(env,{tmdbId,coordinator=null,fetchImpl=fetch,timeoutMs=TIMEOUT_MS.wikidata}){
  if(!/^[1-9]\d{0,11}$/.test(String(tmdbId)))return failedAnswer('invalid_anchor');
