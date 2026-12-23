@@ -207,8 +207,27 @@ for(const leave of [false,true]){
  assert.equal(vm.runInContext("keptFooterPart('state',FOOTER_SHARE_MS).data.part",shared),'state');
  assert.equal(vm.runInContext("keptFooterPart('index',FOOTER_SHARE_MS)",shared),null);
  kept.set('iptv.footer',JSON.stringify({state:{at:Date.now()-120000,data:{part:'state'}}}));
- assert.equal(vm.runInContext("keptFooterPart('state',FOOTER_SHARE_MS)",shared),null,'a minute-old answer is read again');
+ assert.equal(vm.runInContext("keptFooterPart('state',FOOTER_SHARE_MS)",shared),null,'a two-minute-old answer is read again');
  assert.equal(vm.runInContext("keptFooterPart('state',FOOTER_KEEP_MS).data.part",shared),'state','and stands in if that read fails');
+}
+
+// AIR-993: the shared «Особо жду» list is not stored by a read that began before a change, nor reused while a change is being written.
+{
+ const code=(await import('node:fs')).readFileSync('public/anticipated.js','utf8');
+ const kept=new Map(),storage={getItem:key=>kept.get(key)??null,setItem:(key,value)=>{kept.set(key,value);},removeItem:key=>{kept.delete(key);}};
+ let release,reads=0;
+ const open=()=>{const context=vm.createContext({window:{localStorage:storage},Date,Intl,console,document:{addEventListener(){},querySelectorAll:()=>[],hidden:false},fetch:()=>{reads++;return new Promise(resolve=>{release=()=>resolve({ok:true,json:async()=>({contract:'anticipated/1',items:[]})});});}});vm.runInContext(code,context);return context;};
+ const first=open(),reading=vm.runInContext('loadAnticipated()',first);
+ kept.set('iptv.anticipated.write',JSON.stringify({n:1,busy:0}));// another tab changed the list meanwhile
+ release();await reading;
+ assert.equal(kept.has('iptv.anticipated'),false,'an answer older than a change is not stored');
+ const again=vm.runInContext('loadAnticipated()',first);release();await again;
+ assert.equal(kept.has('iptv.anticipated'),true);
+ reads=0;vm.runInContext('startAnticipated()',open());
+ assert.equal(reads,0,'the next page takes the stored list');
+ kept.set('iptv.anticipated.write',JSON.stringify({n:2,busy:Date.now()}));
+ vm.runInContext('startAnticipated()',open());
+ assert.equal(reads,1,'not while a change is being written');
 }
 
 console.log('Heavy read turns: the first load, a focus/visibility refresh and the cold retry share one turn (never two large reads at once), waiting loaders are shared, a hung read is cancelled before the next one starts, and the page recovers passed');

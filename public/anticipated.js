@@ -27,12 +27,19 @@ const Anticipated=(()=>{
  let items=[],status='loading',loading=null,writeCount=0,started=false,retried=false;
  const listeners=new Set(),pending=new Set(),unknown=new Set(),failed=new Map();// failed: id -> the state the refused write wanted
  const RETRY_MS=5000;
- // The pages of one browser share the last list: a minute-old one is used without a read, an older one stands in when the read fails.
- const STORE='iptv.anticipated',SHARE_MS=60000,KEEP_MS=86400000;
- function kept(maxAge){
-  try{const value=JSON.parse(window.localStorage?.getItem(STORE)||'null'),age=Date.now()-value?.at;return Array.isArray(value?.items)&&value.items.every(validItem)&&age>=0&&age<maxAge?value.items:null;}catch{return null;}
+ // The pages of one browser share a recently read list. `mark` moves on every change, so a read that began before one is never stored,
+ // and nothing is stored or reused while a change is being written. A failed read still says the list is unavailable.
+ const STORE='iptv.anticipated',MARK='iptv.anticipated.write',SHARE_MS=300000,WRITE_MS=30000;
+ const stored=key=>{try{return JSON.parse(window.localStorage?.getItem(key)||'null');}catch{return null;}};
+ const put=(key,value)=>{try{window.localStorage?.setItem(key,JSON.stringify(value));}catch{}};
+ const mark=()=>stored(MARK)?.n??0;
+ const writing=()=>Date.now()-(stored(MARK)?.busy??0)<WRITE_MS;
+ function changing(busy){put(MARK,{n:mark()+1,busy:busy?Date.now():0});try{window.localStorage?.removeItem(STORE);}catch{}}
+ function kept(){
+  const value=stored(STORE),age=Date.now()-value?.at;
+  return !writing()&&Array.isArray(value?.items)&&value.items.every(validItem)&&age>=0&&age<SHARE_MS?value.items:null;
  }
- function keep(list){try{if(list)window.localStorage?.setItem(STORE,JSON.stringify({at:Date.now(),items:list}));else window.localStorage?.removeItem(STORE);}catch{}}
+ function keep(list,since){if(mark()===since&&!writing())put(STORE,{at:Date.now(),items:list});}
 
  function typedId(value){
   const id=String(value??'');
@@ -110,16 +117,15 @@ const Anticipated=(()=>{
  const validItem=item=>!!item&&typeof item.filmId==='string'&&Array.isArray(item.ids);
  async function read(){
   // An answer that was in flight across a write may be older than the write: it is dropped and the write reads again.
-  const writes=writeCount;
+  const writes=writeCount,since=mark();
   let next=null;
   try{
    const response=await fetch(URL_PATH,{cache:'no-store'});
    if(response.ok){const data=await response.json();if(data?.contract==='anticipated/1'&&Array.isArray(data.items)&&data.items.every(validItem))next=data.items;}
   }catch{}
   if(writes!==writeCount||pending.size)return status==='ready';
-  const stored=next?null:kept(KEEP_MS);
-  items=next||stored||[];status=next||stored?'ready':'unavailable';
-  if(next)keep(next);
+  items=next||[];status=next?'ready':'unavailable';
+  if(next)keep(next,since);
   if(next){
    retried=false;unknown.clear();
    for(const [id,wanted] of failed)if(!!find([id])===wanted)failed.delete(id);
@@ -134,13 +140,13 @@ const Anticipated=(()=>{
   return run;
  }
  function loadShared(){
-  const shared=loading?null:kept(SHARE_MS);
+  const shared=loading||pending.size?null:kept();
   if(!shared)return load();
   items=shared;status='ready';changed();
   return Promise.resolve(true);
  }
  // A read that must not reuse one already in flight: something else on the page has just changed the list.
- function reload(){writeCount++;loading=null;return load();}
+ function reload(){changing(false);writeCount++;loading=null;return load();}
  const madridToday=()=>new Intl.DateTimeFormat('en-CA',{timeZone:'Europe/Madrid',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
 
  async function toggle(ids){
@@ -151,8 +157,7 @@ const Anticipated=(()=>{
   const optimistic=anticipated?{filmId:'',ids:list,subscribedAt:null,subscribedOn:madridToday()}:null;
   for(const id of list){pending.add(id);failed.delete(id);}
   writeCount++;
-  // No page may take the stored list while, or after, it is being changed.
-  keep(null);
+  changing(true);
   items=anticipated?[...items,optimistic]:items.filter(item=>item!==previous);
   changed();
   let saved=false,absent=false;
@@ -165,6 +170,7 @@ const Anticipated=(()=>{
    }else absent=response.status===409&&data?.code==='film_not_in_catalog';
   }catch{}
   writeCount++;
+  changing(false);
   for(const id of list)pending.delete(id);
   if(!saved){
    // Restore the previous state of this Film only: another bell may have been saved meanwhile.
