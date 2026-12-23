@@ -5,7 +5,6 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import {DatabaseSync} from 'node:sqlite';
 import {d1Standin} from './d1-standin.mjs';
 import {migratedCopy} from './schema-template.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
@@ -157,11 +156,11 @@ const keys=shows=>shows.map(show=>[show.channelId,(show.startMs-NOW)/H,show.film
 
  // ---- 6. Query plans on the real migration chain: the show table and the identity tables are only sought ----
  const db=counted(w.file);await readGuideWindow({DB:db.DB},{nowMs:NOW});await readGuideEpoch({DB:db.DB});
- const statements=db.trips.slice(2).flat(),plans=new DatabaseSync(w.file,{readOnly:true});
+ const statements=db.trips.slice(2).flat(),plans=d1Standin(w.file,{exprDepth:100});
  assert.equal(statements.length,AVAILABILITY_WINDOW_STATEMENTS-2+1);
  for(const {sql,params} of statements){
   let at=0;const bound=sql.replace(/\?/g,()=>q(params[at++]));
-  const plan=plans.prepare('EXPLAIN QUERY PLAN '+bound).all().map(row=>row.detail);
+  const plan=(await plans.prepare('EXPLAIN QUERY PLAN '+bound).all()).results.map(row=>row.detail);
   const scans=plan.filter(line=>/\bSCAN (s|o|published_epg_\w+|film|film_external_id|film_redirect|film_identity_evidence|film_metadata|e|x|r)\b/.test(line));
   assert.deepEqual(scans,[],sql.slice(0,120)+'\n'+plan.join('\n'));
   if(/s\.source_lid AS sourceLid/.test(sql))assert.ok(plan.some(line=>/SEARCH s USING INDEX published_epg_show_by_generation \(programme_run_id=\? AND start_ms>\? AND start_ms<\?\)/.test(line)),plan.join('\n'));
