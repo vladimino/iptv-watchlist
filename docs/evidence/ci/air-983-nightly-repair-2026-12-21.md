@@ -71,3 +71,36 @@ Owner decision (21 Dec 2026): exclude `tests/catalog-available-retention.mjs` fr
 - `--self-test` fails the check on an uncovered new file (by name and by registered kind), a missing anchor and a duplicated anchor, among other cases.
 
 **Limits.** The check proves that an anchor is found, not that its mutant is killed or still means the same rule; that stays with the nightly. No existing harness declares an expected number of occurrences, so no such option was added. For the few schema mutators that do not use the shared `once` helper, the check applies what the mutator itself asserts and that it changes the text.
+
+## Limbo pair out of memory at 70 MB: the reads hold less (addendum, 23 Dec 2026)
+
+**Failure.** Scheduled nightly [51321544695](https://github.com/vladimino/iptv-watchlist/actions/runs/51321544695) on `7eaceb60` failed only `prediction-p17e-profile.mjs`: V8 heap out of memory in the sequential pair `/api/admin/limbo?limit=25&attention=now`, `/api/admin/identity-work?limit=25`, route `film_id`, at `--max-old-space-size=70`. There was no margin before: the last green commit `213d256d` passed at 70 and failed at 69.
+
+**Cause.** Two things, measured on the 9,300-row fixtures of `scripts/footer-memory-profile.mjs`:
+
+- *Threshold, 70 to 71 (`7eaceb60`) to 72 (`b0356204`).* The heap before the first request grew from 35.4 to 36.7 MB between `213d256d` and `85f108e3`, and every step of the pair moved up by about the same 1.1 to 1.3 MB. This is code growth of the bundle, not a new structure in the request.
+- *Live peak, 72.1 to 78.1 MB.* At the same steps the two trees differ only by that baseline (72.1 against 73.2 MB after the evaluation). The other 4.9 MB is a new sample: AIR-1033 added a D1 statement after the identity-work page is cut, `--phases` measures at statements, and at that point the async route still held the rows of the whole Film lane.
+
+What the pair held (forced GC at each step, `film_id`, second request): about 13.5 MB for some 11,400 evaluated issues, nearly 1.2 KB each, because every issue had its own copy of equal evidence, action, threshold, provenance and empty progress objects; the items copied them again. **The first request did leave something for the second to pay for:** the isolate's cached snapshot kept its own observation records beside the list the second request had just read, and the overlay it had already turned into Film records. On the legacy route it kept the whole derived view index (about 12 MB), of which three facts per entry are read.
+
+**Change** (no contract, statement, state, flag or fallback changed):
+
+- `src/domain/data-health.js`: Film and observation issues of one evaluation share one frozen object per equal evidence, action, threshold and provenance, and per undated progress or freshness.
+- `src/domain/limbo-inventory.js`: items share what they derive from those parts, and the issues of one Film share its description and links.
+- `src/admin/limbo.js`: the cached snapshot takes over the observations just read, does not keep the overlay, and keeps three facts of a view index entry; Film items share one owner-action verdict.
+- `src/admin/identity-work.js`: the rows of an in-memory lane live in a function of their own and end with the page.
+
+**Result** (pair, `b0356204` against this change on top of it; MB of `--max-old-space-size`, `--max-semi-space-size=1`; live peak is `--expose-gc --phases` at 128):
+
+| Route | Lowest passing heap before | After | Live peak before | After | Statements / invocations / rows |
+| --- | --- | --- | --- | --- | --- |
+| `film_id` | 72 (71 fails) | 64 (63 fails) | 78.2 MB | 68.6 MB | 1,430 / 924 / 77,064, unchanged |
+| legacy | 70 (69 fails) | 62 (61 fails) | 72.9 MB | 61.2 MB | 252 / 242 / 42,372, unchanged |
+
+The live peak is now in the second load (the observation list is read while the cached one is still held), no longer in the evaluation.
+
+**Same answers.** Status and body of 69 legacy and 61 `film_id` requests are byte-identical before and after on the same fixtures with a frozen clock, and so are the statements, invocations and rows of each request: admin health, Limbo (unfiltered, attention, kind, subsystem, cause, several causes, age, an invalid cause) and identity-work (every lane, dispositions, resolved, search), with their next-cursor pages and, on legacy, a pinned page. The Limbo next-cursor requests of that set all answer `400 stale_cursor`, before and after (see the finding below), so Limbo paging was compared separately with the `~` of the pin escaped: 24 legacy and 18 `film_id` requests, all `200`, byte-identical. `prediction-p17e-profile.mjs` and the nightly scenarios of `footer-memory.mjs` pass with their 70 MB cap and assertions unchanged.
+
+**Limits.** Synthetic fixtures; Node with a capped old space, not workerd; production memory was not measured. The margin at 70 MB is 6 MB on `film_id`; bundle growth will keep consuming it. A cold-isolate request still holds the published programme, its records and the observation list in the isolate caches by design.
+
+**Finding, not fixed here (existing behaviour).** With a coordination read the Limbo pin is `L3|...|absent~absent~absent~d1`. `encodeURIComponent` leaves `~` as it is, and `limboDecodeCursor` splits the cursor at the first `~`, inside the pin, so every Limbo next page is refused with `stale_cursor` while the observation index is readable and holds records. Reproduced on the fixtures at `b0356204` on both routes; not checked in production.
