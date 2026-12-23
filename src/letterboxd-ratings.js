@@ -126,7 +126,8 @@ const LetterboxdRatings=(()=>{
    ...(Number(run.publicationMode)===2?{pub:2}:{}),
    coverage:diary?.historicalCoverage==='incomplete'?'recent_window':null,
    ...(unknownRun&&['diary','removal'].includes(run.interruptedPhase)?{interruptedPhase:run.interruptedPhase}:{}),
-   diary:diary&&diaryKnown?{pages:n(counts.pages),rows:n(counts.rows),added:n(counts.added),updated:n(counts.updated),written:n(facts.written),unchanged:n(facts.unchanged),skipped:n(facts.skipped),conflicts:n(facts.conflicts)}:null,
+   diary:diary&&diaryKnown?{pages:n(counts.pages),rows:n(counts.rows),added:n(counts.added),updated:n(counts.updated),written:n(facts.written),unchanged:n(facts.unchanged),skipped:n(facts.skipped),conflicts:n(facts.conflicts),...(n(counts.tv)?{tv:counts.tv}:{}),...(n(counts.unresolved)?{unresolved:counts.unresolved}:{})}:null,
+   ...(diary?.feedGap?{feed_gap:diary.feedGap}:{}),
    removal:removalKnown?{pending:n(run.pinned?.removalPending),checked:n(lookup.checked),rated:n(diary?.removalResolved)+n(lookup.rated),resolved:n(run.removal?.settled?.resolved)}:null,
    ...detailsOf(run)};
  }
@@ -382,14 +383,15 @@ const LetterboxdRatings=(()=>{
   const stored=prior?.pageChanges&&typeof prior.pageChanges==='object'?prior.pageChanges:{},pageNow={},planned={};
   const afterPage=async({page,rows,next,history,readAt})=>{
   mark('pageRead');
-   const lids=new Set(rows.filter(row=>row.lid&&row.key).map(row=>row.lid));if(!lids.size)return;
-   const evidence=LetterboxdDiary.ratingEvidence(history,lids,{page,rows,next}).map(item=>({...item,readAt}));
+   if(!rows.length)return;
+   const evidence=LetterboxdDiary.ratingEvidence(history,null,{page,rows,next}).map(item=>({...item,readAt}));
    for(const item of evidence)facts[item.ratingState]++;
    const key=String(page??1),earlier=stored[key]&&stored[key].state==='planned'?stored[key]:null;let plan=earlier,incomplete=false;const fresh=!earlier;
    if(fresh){
     try{
      const groups={added:[],updated:[],rated:[],resolved:[]};
-     for(const change of await LetterboxdFacts.planDiaryChanges(env,evidence))(change.kind==='added'?groups.added:groups.updated).push({id:change.lid,rating:change.rating,...(change.kind==='updated'?{from:change.from}:{})});
+     const named=new Map(evidence.filter(item=>!item.lid).map(item=>[item.ref,{title:item.title,year:item.year,tmdb:item.tmdb}]));
+     for(const change of await LetterboxdFacts.planDiaryChanges(env,evidence))(change.kind==='added'?groups.added:groups.updated).push({id:change.lid,...(named.get(change.lid)||{}),rating:change.rating,...(change.kind==='updated'?{from:change.from}:{})});
      // AIR-443: a removed film whose rating the Diary supplies is not news here: a first fact is already `added` and a fact that exists is a rating the user was told about earlier.
      if(changeCount(groups)){
       plan={...mergeChanges(null,await labelledChanges(env,groups),STORE_CAP),state:'planned',news:2};planned[key]=plan;
@@ -406,7 +408,7 @@ const LetterboxdRatings=(()=>{
    if(typeof LetterboxdDiaryIdentity!=='undefined'){
     try{
      const slugs=new Map(rows.filter(row=>row.lid&&row.slug).map(row=>[row.lid,row.slug]));
-     const found=await LetterboxdDiaryIdentity.resolve(env,evidence.map(item=>({lid:item.lid,slug:slugs.get(item.lid)||null})),{clock,remaining});
+     const found=await LetterboxdDiaryIdentity.resolve(env,evidence.filter(item=>item.lid).map(item=>({lid:item.lid,slug:slugs.get(item.lid)||null})),{clock,remaining});
      identityLabels=found.labels;identityCounts=addCounts(identityCounts,found.counts);
     }catch{}
    }
@@ -419,7 +421,7 @@ const LetterboxdRatings=(()=>{
    if(unresolved.length)facts.unresolved=(facts.unresolved||0)+unresolved.length;
    unratedLids=[...new Set(evidence.filter(item=>item.rating==null&&item.lid).map(item=>item.lid))];
    // A rating that was only kept as a source observation is not stored as a fact, so it settles no removal entry.
-   const proved=evidence.filter(item=>item.rating!=null&&!unresolved.includes(item.lid)).map(item=>({lid:item.lid,rating:isLate(item.lid)?late.settled[item.lid]:result.ratings[item.lid]??item.rating})).filter(item=>item.rating!=null);
+   const proved=evidence.filter(item=>item.lid&&item.rating!=null&&!unresolved.includes(item.lid)).map(item=>({lid:item.lid,rating:isLate(item.lid)?late.settled[item.lid]:result.ratings[item.lid]??item.rating})).filter(item=>item.rating!=null);
    let resolvedLids=new Set();
    if(proved.length){const at=iso(clock());await mergeStoredJSON(env,REMOVAL_LOOKUP_KEY,REMOVAL_QUEUE_EMPTY,q=>{let changed=false;resolvedLids=new Set();for(const item of proved)if(resolveRemovalByDiary(q,item.lid,item.rating,at)){changed=true;resolved++;resolvedLids.add(item.lid);}return changed?q:null;});}
    if(!plan&&!incomplete&&attributed.length)plan={added:[],updated:[],rated:[],resolved:[],more:{},news:2};
@@ -447,10 +449,12 @@ const LetterboxdRatings=(()=>{
    try{await own(current=>({...current,updatedAt:iso(clock()),...(Object.keys(pageNow).length?{diary:{...(current.diary||{}),pageChanges:{...(current.diary?.pageChanges||{}),...pageNow}}}:{}),checkpoint:{...current.checkpoint,diaryPagesRead:pagesRead,diaryNextPage:next?.page??null,diaryMode:next?.mode??current.checkpoint.diaryMode}}));return true;}
    catch(e){if(e instanceof LeaseLost){leaseLost=e.how;return false;}throw e;}
   };
-  const diary=await LetterboxdDiary.syncHistory(env,{now:clock(),afterPage,beforePage:async()=>remaining()>LEASE_MARGIN_MS,onPage,writer:{runId:run.runId,step:stepId},progressWrites:true});
+  // ADR 0275 decision 6: the gap is on the run record before the merge, so a killed step cannot lose it.
+  const onGap=async gap=>{await own(current=>({...current,updatedAt:iso(clock()),diary:{...(current.diary||{}),feedGap:current.diary?.feedGap||gap}}));};
+  const diary=await LetterboxdDiary.syncHistory(env,{now:clock(),afterPage,onGap,remaining:()=>remaining()-LEASE_MARGIN_MS,beforePage:async()=>remaining()>LEASE_MARGIN_MS,onPage,writer:{runId:run.runId,step:stepId},progressWrites:true});
   if(leaseLost)throw new LeaseLost(typeof leaseLost==='string'?leaseLost:'expired');
   const failed=DIARY_ERRORS.includes(diary.lastOutcome),more=!failed&&!!diary.next;
-  const summary={outcome:diary.lastOutcome,stopReason:diary.stopReason,pagesRead,historicalCoverage:'incomplete',counts:addCounts(prior?.counts,{pages:diary.counts.pages,rows:diary.counts.rows,added:diary.counts.added,updated:diary.counts.updated,conflicts:diary.counts.conflicts,overflowSuspected:diary.counts.overflowSuspected?1:0}),
+  const summary={outcome:diary.lastOutcome,stopReason:diary.stopReason,pagesRead,historicalCoverage:'incomplete',...(prior?.feedGap||diary.feedGap?{feedGap:prior?.feedGap||diary.feedGap}:{}),counts:addCounts(prior?.counts,{pages:diary.counts.pages,rows:diary.counts.rows,added:diary.counts.added,updated:diary.counts.updated,tv:diary.counts.tv,unresolved:diary.counts.unresolved,conflicts:diary.counts.conflicts,overflowSuspected:diary.counts.overflowSuspected?1:0}),
    facts:addCounts(prior?.facts,{...facts,enabled:true}),...(Object.keys(identityCounts).length||prior?.identity?{identity:addCounts(prior?.identity,identityCounts)}:{}),removalResolved:(prior?.removalResolved||0)+resolved,...(Object.keys({...stored,...planned,...pageNow}).length?{pageChanges:{...stored,...planned,...pageNow}}:{}),unratedLids,resumePage:diary.cursor.resumePage??null,coverage:diary.cursor.coverage||null,at:diary.lastAttemptAt};
   return {pages:stepPages,more,next:diary.next,summary};
  }
