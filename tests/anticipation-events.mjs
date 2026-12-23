@@ -106,6 +106,15 @@ const subscriptions = file => sql(file, 'SELECT * FROM film_anticipation ORDER B
   assert.deepEqual(types(file), ['anticipated', 'unanticipated']);
 }
 
+{
+  // A TV-only Film has no linkable id and no title refresh on read: the Event keeps its original title.
+  const {file, env} = world({films: film('t') + claim('t', 'tmdb_tv', '7')});
+  assert.equal((await post(env, 'tmdb_tv:7', true)).status, 200);
+  assert.deepEqual(sql(file, 'SELECT source_kind,source_ref,title FROM event_ref'), [{source_kind: 'film_id', source_ref: 'film:t', title: 'Film t'}]);
+  const served = (await call(env, '/api/events')).body.events.find(event => event.type === 'anticipated');
+  assert.equal(served.film.title, 'Film t');
+}
+
 // ---- the events screen: filter, words, link ----
 {
   const app = fs.readFileSync('public/app.js', 'utf8');

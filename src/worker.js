@@ -736,7 +736,9 @@ async function anticipationEventFilm(env,found){
   const shown=await CanonicalCatalogReader.catalogStartedTitle(env,{filmId:found.filmId,year,originalTitle},ids=>canonicalDisplayTitles(env,ids));
   if(!(shown.titleState==='title_conflict'||shown.titleState==='unavailable'||(shown.titleState==='title_missing'&&shown.titleFallback)))title=shown.title||'Фильм';
  }catch{}
- return {filmId:found.filmId,lid:one('letterboxd_lid'),tmdb:one('tmdb_movie'),title,year};
+ const lid=one('letterboxd_lid'),tmdb=one('tmdb_movie');
+ // A film-id reference gets no current title on read, so it keeps the original title rather than none.
+ return {filmId:found.filmId,lid,tmdb,title:title??(lid||tmdb?null:originalTitle),year};
 }
 // The generation's own copy of a published document, strictly pinned: with a published pointer an absent copy fails closed instead of
 // falling back to the shared public keys (the shared `loadJSON` fallback is unchanged for other routes). Shared by the catalog routes.
