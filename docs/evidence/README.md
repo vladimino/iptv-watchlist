@@ -6,6 +6,7 @@ This is the canonical GitHub folder index; `index.md` is a compatibility link. *
 
 | Area | Reports and decisions |
 | --- | --- |
+| [AIR-872: legacy projector residue disposition](architecture/air-872-projector-retirement-disposition-2026-12-23.md) | 23 Dec 2026, offline planning on `ddbcab3a`: per table, row, read, write and fence; `projection_run` stays, `projection_state`/`projection_fence`/the `enrichment` row are residue, `projector_window` has a dead writer and live fences. No code, migration or production access |
 | [AIR-1030: the two row reads of the Person filmography (offline)](film-person/air-1030-person-film-rows-2026-12-23.md) | 23 Dec 2026, offline: synthetic world in local D1. A page adds two one-bind statements (directors, link claims) beside the existing reads, both by index; sequential round trips unchanged. Not live latency |
 | [AIR-1020: cost of the Person statistics reads (offline)](film-person/air-1020-person-stats-2026-12-22.md) | 22 Dec 2026, offline: synthetic 60-Film Person in local D1. `stats` 28 statements in 20 round trips, `to-watch` 30 in 23, no write. Not live latency |
 | [AIR-997: the programme window as one D1 batch (offline)](film-person/air-997-programme-window-one-batch-2026-12-22.md) | 22 Dec 2026, offline: synthetic data at the recorded production size (14,158 rows, 6,453 Films) in local D1. The batch reader returns the same Films and states as the strict by-Film reader in five worlds, in 11 statements and 3 round trips, median 573 ms; the previous reader stopped at its budget. Not production latency |
