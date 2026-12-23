@@ -193,7 +193,7 @@ async function preview(env,films){
 
 // AIR-819: failed reads, the local stand-in and parity with the former mirror documents.
 const MIRRORS=['titles.json','people.json','metadata.json'],noMirror=label=>assert.deepEqual(reads.filter(key=>MIRRORS.includes(key)),[],label+' reads no R2 mirror');
-for(const route of ['/api/admin/limbo']){
+for(const route of ['/api/admin/people?q=mira']){
  for(const table of ['film_dimension','person_dimension']){
   seedAdmin();const r=await ask(route,{DB:standin(database('open'),'open',{onQuery(text){if(new RegExp('FROM '+table).test(text))throw new Error('D1 is down');}})});
   assert.equal(r.status,503,route+' '+table+' '+JSON.stringify(r.body).slice(0,200));noMirror(route+' '+table);

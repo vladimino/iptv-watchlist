@@ -1,7 +1,7 @@
 # AIR-819: the ordinary readers of the R2 catalogue mirrors (ADR 0244 node D8d1)
 
 **Date:** 2026-12-22 (UTC). **Card:** [AIR-819](https://trello.com/c/yIs9S6AZ). **Decision record:** [ADR 0244](../../adr/0244-universal-film-enrichment-lifecycle-and-receipt-measured-provenance-accounting.md) (Accepted; decisions 6 and 7, node D8d1). Its earlier slices are AIR-499, AIR-516, AIR-721, [AIR-937](../architecture/air-937-s9a-surface-cutover-2026-12-13.md) and [AIR-939](../architecture/air-939-ratings-bridge-titles-2026-12-13.md).
-**Code state:** the change of this record, rebased on 2026-12-23 onto `main` `046e281e`; line numbers are of that tree.
+**Code state:** the change of this record, rebased on 2026-12-23 onto `main` `2d2d952f`; line numbers are of that tree.
 **Kind:** offline only. Source reading and local tests. No production read or write, no migration, flag, Scheduled Task or deletion. What production holds in the three objects was not looked at.
 
 ## Verdict
@@ -22,8 +22,8 @@ Classes: **reader** (ordinary runtime reader), **writer** (a writer's own read-m
 | `ratingsFilmLabels`, `src/ratings-film-labels.js` | metadata, titles | reader | Already moved (AIR-939). No work |
 | `POST /api/started` | metadata | reader | Already moved (AIR-516). No work |
 | `GET /api/events` titles | metadata, titles | reader | Already moved (AIR-721). No work |
-| `adminLoadSnapshot`, `src/admin/read.js` (quality queues, search, film detail, title and name review) | titles, people | reader | D1 since AIR-499. **R2 arm and the mirror clock comparison removed here** |
-| `src/admin/limbo.js` | titles, people | reader | Same snapshot. **The source list names `film_dimension` and `person_dimension`** |
+| `adminLoadSnapshot`, `src/admin/read.js` (snapshot search, film and person detail) | titles, people | reader | D1 since AIR-499. **R2 arm and the mirror clock comparison removed here** |
+| `src/admin/limbo.js` | none | not a reader | Since AIR-1030 a live D1 read. No change here |
 | `src/admin/health.js` | none | not a reader | Since AIR-1028 a live D1 read. No change here |
 | `lbaCompare`, `src/admin/letterboxd-archive.js` (archive preview) | metadata | reader | D1 since AIR-499. **R2 arm removed; the source is `film_metadata` and its version is the D1 generation** |
 | Footer status, `src/enrichment.js` | metadata | reader | D1 since AIR-499. **R2 arm removed** |
@@ -49,10 +49,10 @@ Classes: **reader** (ordinary runtime reader), **writer** (a writer's own read-m
 | --- | --- |
 | Marker `open` | Unchanged: bounded D1 SELECTs of the ids the request names |
 | Marker `held`, `r2`, `prepared` or unreadable, or a generation move | Unchanged: typed `503`, no R2 read |
-| A failed D1 read at `open` | Finds, Admin limbo and snapshot reads, archive preview and export: `503`. Footer: the blocks that need the metadata are `unknown` and `degraded` names `metadata`. Never an empty answer |
+| A failed D1 read at `open` | Finds, Admin snapshot reads, archive preview and export: `503`. Footer: the blocks that need the metadata are `unknown` and `degraded` names `metadata`. Never an empty answer |
 | The explicit local stand-in | No canonical facts: document titles, no metadata poster or Letterboxd link, `dictionary_missing` in Admin, `unavailable` metadata in the archive preview, `unknown` in the footer, `null` in the export |
 
-Visible differences in production are two source labels: Admin limbo lists the D1 tables among their reads, and the archive preview names its metadata source `film_metadata` («метаданные фильмов»). `titlesUpdatedAt` and `peopleUpdatedAt` stay in the Admin snapshot and are `null`, as they already were at `open`.
+The visible difference in production is one source label: the archive preview names its metadata source `film_metadata` («метаданные фильмов»). `titlesUpdatedAt` and `peopleUpdatedAt` stay in the Admin snapshot and are `null`, as they already were at `open`.
 
 ## Proof
 
