@@ -91,7 +91,7 @@ assert.doesNotMatch(page+app,/Сохран[её]нная копия|сохран
 reset();plan.set('/api/catalog/film-id/tmdb_51',{status:503,body:{contract:'film-detail/1',verdict:'unavailable',reason:'film_page_read_unavailable'}});await open('tmdb_51');
 assert.equal(query('#film-screen-title').textContent,'Не удалось загрузить фильм');
 assert.match(query('#film-screen-status').textContent,/Попробуй ещё раз.*не значит, что фильма нет/);assert.doesNotMatch(query('#film-screen-status').textContent,/film_page/);
-assert.equal(query('#film-screen-retry').hidden,false,'a retry is offered');assert.equal(query('#film-compare').hidden,true);
+assert.equal(query('#film-screen-retry').hidden,false,'a retry is offered');assert.equal(query('#film-screen-compare-link').hidden,true);
 plan.set('/api/catalog/film-id/tmdb_51',{status:200,body:{contract:'film-detail/1',verdict:'found',filmId:'film:tmdb:51',display:{state:'resolved',title:{value:'Каталожный 51'}},claims:[{scheme:'tmdb',value:'51'}],sections:sectionsOf({shows:[]})}});
 run('ensureTypedFilm("tmdb_51",{refresh:true})');for(let i=0;i<6;i++)await tick();
 assert.equal(query('#film-screen-title').textContent,'Каталожный 51');assert.equal(query('#film-screen-retry').hidden,true);

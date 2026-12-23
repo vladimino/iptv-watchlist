@@ -14,7 +14,7 @@ Answers to read from the report:
 
 ## Fence semantics (AIR-915)
 
-- Handover: before Stage C is open, `readHandoverStatus` preserves Watchlist authority, Ratings authority and the mode/control/run document etags, plus the Stage A marker. After C is open it skips `ratings_document`, pins I5b executor/orchestration/current-run revs, and asserts ratings `d1`/`open` without generation. A control write trips the fence; a fact write does not.
+- Handover: only an open Stage C has a proof (AIR-1039); otherwise `readHandoverStatus` answers `ok:false` with no evidence. It pins I5b executor/orchestration/current-run revs, and asserts ratings `d1`/`open` without generation. A control write trips the fence; a fact write does not.
 - ZIP preview: after Stage A is open, `capturePreview` before computing outcomes and `checkPreviewToken` after. The capture reads marker, facts and floors in one D1 batch. `drift` with `personal_facts_revision` means a previewed fact or floor changed; `personal_stage_generation` means the marker moved; `unavailable` means the preview must refuse like a broken legacy marker. Identity/coverage resolution and the preview's other fences stay the live preview's.
 - Version token: there is deliberately no Personal `r` replacement. A count/rev-sum aggregate over `personal_fact` is not a change token. After Stage A is open the view-index token omits leftover `r` rather than inventing a global sequence.
 

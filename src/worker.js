@@ -3568,7 +3568,7 @@ async function letterboxdTmdbOf(env,lids){
 // `switching`) and drained (no step lease live, no instance live), the legacy Ratings start/step gate (`externalGate`) answers `external_writer_fenced` (that happens while the Letterboxd mode is
 // `switching`, which `complete` requires), the Watchlist authority is an open `d1` and the three phase ports exist. Any unreadable piece is false.
 // AIR-571 D / AIR-915. The facts a handover proof rests on, read as ONE unit via PersonalConsumerExits when bundled:
-// Watchlist marker, Ratings domain authority, and either the three control-document etags (pre-C) or I5b revs (C open).
+// Watchlist marker, Ratings domain authority and the I5b revs of an open Stage C (AIR-1039: without one there is no proof).
 // Live Personal writers no longer bump ratings generation. null = any required segment could not be read.
 async function letterboxdHandoverFacts(env){
  try{
@@ -3578,22 +3578,11 @@ async function letterboxdHandoverFacts(env){
    return {
     watchlist:{state:status.watchlist.mode,writes:status.watchlist.writes,generation:status.watchlist.generation},
     ratings:{mode:status.ratings.mode,cutover:status.ratings.cutover,generation:status.ratings.generation},
-    keys:status.evidence.keys||[],
-    etags:status.evidence.etags||[],
     pin:status.evidence,
     personal:status.personal,
    };
   }
-  const db=WatchlistD1.bindingOf(env);
-  if(!db||typeof db.prepare!=='function')return null;
-  const authority=await WatchlistD1.readAuthority(env);
-  if(!authority||!Number.isInteger(authority.generation))return null;
-  const keys=[RatingsOrchestration.MODE_KEY,RatingsOrchestration.CONTROL_KEY,LetterboxdRatings.KEYS.run];
-  const read=await db.prepare('SELECT key, etag FROM ratings_document WHERE part=0 AND key IN (?,?,?)').bind(...keys).all();
-  const etags=new Map((read.results||[]).map(row=>[row.key,row.etag]));
-  const ratings=await db.prepare('SELECT mode, cutover, generation FROM ratings_domain_authority WHERE id=1').first();
-  if(!ratings||!Number.isInteger(ratings.generation))return null;
-  return {watchlist:{state:authority.state,writes:authority.writes,generation:authority.generation},ratings:{mode:ratings.mode,cutover:ratings.cutover,generation:ratings.generation},keys,etags:keys.map(key=>etags.get(key)??'')};
+  return null;
  }catch{return null;}
 }
 const sameFacts=(a,b)=>!!a&&!!b&&JSON.stringify(a)===JSON.stringify(b);
@@ -3619,9 +3608,8 @@ async function letterboxdHandover(env,now=Date.now()){
  return proof;
 }
 // AIR-571 D / AIR-915. The pins of the proof, built from the evidence the proof itself captured (never from a new read).
-// Pre-C: Watchlist generation, Ratings generation, and the three control-document etags. After C open: Watchlist generation,
-// ratings d1/open without generation, and I5b executor/orchestration/current-run revs. They are asserted in the SAME batch
-// that writes the mode row. null = no evidence: the proof stays unprotected and the handover is refused.
+// The pins are the Watchlist generation, ratings d1/open without generation and the I5b executor/orchestration/current-run
+// revs. They are asserted in the SAME batch that writes the mode row. null = no evidence: the proof stays unprotected and the handover is refused.
 async function letterboxdHandoverGuards(env,handover){
  const facts=handover?.evidence;
  if(!facts||facts.watchlist.state!=='d1'||facts.watchlist.writes!=='open')return null;
@@ -3629,9 +3617,7 @@ async function letterboxdHandoverGuards(env,handover){
   const personalGeneration=facts.personal?.state==='open'&&Number.isInteger(facts.personal.generation)?facts.personal.generation:null;
   return PersonalConsumerExits.combinedFenceStatements(facts.pin,personalGeneration);
  }
- const expression="(SELECT COUNT(*) FROM watchlist_authority WHERE id=1 AND mode='d1' AND writes='open' AND generation=?)=1 AND (SELECT COUNT(*) FROM ratings_domain_authority WHERE id=1 AND mode='d1' AND cutover='open' AND generation=?)=1"+facts.keys.map(()=>" AND COALESCE((SELECT etag FROM ratings_document WHERE key=? AND part=0),'')=?").join('');
- const params=[facts.watchlist.generation,facts.ratings.generation,...facts.keys.flatMap((key,index)=>[key,facts.etags[index]])];
- return [["INSERT INTO letterboxd_sync_fence (id, ok) SELECT 1, CASE WHEN "+expression+" THEN 1 ELSE 0 END WHERE true ON CONFLICT (id) DO UPDATE SET ok = excluded.ok",params]];
+ return null;
 }
 // AIR-571 D. The durable causal effects of the current snapshot (facts, retention, removal queue): done before a running writer is closed. Mirror delivery, Events and pending admission are not part of it.
 // `guard` re-asserts exactly what was read, at the version read, in the batch that closes the epoch: a promotion committed after the read (a new version or a new undone effect) aborts the close.

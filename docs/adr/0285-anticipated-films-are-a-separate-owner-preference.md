@@ -7,7 +7,7 @@
 **Amendment 1:** Accepted 2026-12-23 (AIR-1067); [Approval source](https://github.com/vladimino/iptv-watchlist/pull/2067#issuecomment-8008977149); see [Amendment 1](#amendment-1-2026-12-23-the-bell-and-the-filter-are-also-on-программа)  
 **Amendment 2:** Accepted 2026-12-23 (AIR-1066); [Approval source](https://github.com/vladimino/iptv-watchlist/pull/2073#issuecomment-8009989816); see [Amendment 2](#amendment-2-2026-12-23-a-bell-click-that-changes-the-subscription-publishes-an-event)  
 **Related work:** [AIR-1011](https://trello.com/c/w37bpych); [AIR-1012](https://trello.com/c/FnrrjF0f) (reads the contract defined here); [ADR 0246](0246-personal-facts-are-d1-native-relational-facts-by-film-id.md) (viewing and fact authority)  
-**Supersedes:** None  
+**Supersedes:** None. Amended on 2026-12-23 by the [Film page amendment](#amendment-3-2026-12-23-the-film-page-controls-are-icons) (Film page presentation of the bell and the «Начал просмотр» control only).  
 **Superseded by:** None
 
 Nothing in this record is implemented, deployed or activated.
@@ -102,6 +102,8 @@ The delete is explicit and not derived from `personal_fact`, because of the two 
 - There is no Film split operation. Undoing a wrong merge is manual; the subscription stays on the survivor.
 
 ### 6. UI
+
+> **Amended 2026-12-23:** on the Film page the labelled controls, the «Особо жду с <date>» line and the worded reason described below are replaced by the [amendment](#amendment-3-2026-12-23-the-film-page-controls-are-icons). The text below is the original decision.
 
 Controls: one bell toggle, the same component on programme cards, Finds cards and the Film page. `aria-pressed`; tooltip «Особо жду» when off and «Особо жду с <date>. Нажми, чтобы убрать» when on. While the list is loading or unavailable, or on a saved copy, it is disabled and says why. It never shows "off" for an unknown list. The list cannot tell whether an unsubscribed card resolves to a canonical Film, so that bell is enabled; a `409 film_not_in_catalog` answer then disables it with «Фильм ещё не в каталоге».
 
@@ -272,3 +274,19 @@ AIR-1012 reads the predicate of decision 2.
 
 **Film relationship.** The reference carries no `event_ref.film_id`: its foreign key would refuse deleting a merged Film, while decision 5 moves the subscription. The canonical id is stored in the Event details (`filmId`).
 
+## Amendment 3 (2026-12-23): the Film page controls are icons
+
+**Status:** Accepted.  
+**Decision date:** 2026-12-23 (Europe/Madrid).  
+**Approval source:** [Product Owner acceptance of the amendment](https://github.com/vladimino/iptv-watchlist/pull/2082#issuecomment-8011202653).  
+**Selected option:** icon-only controls with no text line on the Film page.
+
+**Decision, as amended, for the Film page only.**
+
+- «Особо жду» and «Начал просмотр» are icon-only controls. Each keeps its accessible name and tooltip.
+- The subscription date and the reason a control is unavailable live in its hover tooltip and accessible name. There is no visible date or reason line.
+- A failed or refused press shows a floating hint at the icon that dismisses itself, announced through a polite live region, without moving the layout. A press on a dimmed control shows its reason the same way.
+
+**Accepted trade-off.** On touch devices, which have no hover, the subscription date is not visible on the Film page.
+
+**What does not change.** The preference, its relation and API, the toggle states, programme and Finds cards, the catalog list and the filter.
