@@ -377,7 +377,7 @@ const faulty=(env,pattern)=>({DB:new Proxy(env.DB,{get(target,prop){if(prop==='p
  for(const id of Object.values(names))seed+=tmdbFilm(id);
  seed+=filmRow('film:tmdb:300',{reason:null,due:LATE})+partRow('film:tmdb:300',{due:LATE});                                // unfinished core: due
  seed+=filmRow('film:tmdb:301',{reason:'check_anchors',due:LATE});                                                         // a new Film: only its anchor row is due
- seed+=filmRow('film:tmdb:302',{reason:null,due:LATE})+partRow('film:tmdb:302',{status:'complete',due:LATE})+partRow('film:tmdb:302',{part:'localization',source:'wikidata',status:'due',due:LATE}); // core ready, only other work pending (availability-only acknowledgement)
+ seed+=filmRow('film:tmdb:302',{reason:null,due:LATE})+partRow('film:tmdb:302',{status:'complete',due:LATE})+partRow('film:tmdb:302',{part:'localization',source:'wikidata',status:'due',due:LATE}); // core ready, only a title never fetched (ADR 0279: addressed, not outstanding)
  seed+=filmRow('film:tmdb:303',{reason:null,due:LATE})+partRow('film:tmdb:303',{status:'complete',due:LATE})+partRow('film:tmdb:303',{part:'credits',status:'due',due:LATE});                  // credits-only work
  seed+=filmRow('film:tmdb:304',{reason:null,due:LATE})+partRow('film:tmdb:304',{due:LATE,retry:FUTURE});                    // backed off
  seed+=filmRow('film:tmdb:305',{reason:null,status:'identity_disagreement',due:LATE})+partRow('film:tmdb:305',{due:LATE}); // typed blocker
@@ -391,13 +391,13 @@ const faulty=(env,pattern)=>({DB:new Proxy(env.DB,{get(target,prop){if(prop==='p
  const ordinary=[...picked.live,...picked.background].map(item=>item.filmId);
  assert.ok(ordinary.length>=1&&ordinary.length<films.length,'the ordinary window is a bounded part of the backlog');
  assert.equal(ordinary.some(id=>/:(300|301)$/.test(id)),false,'the obligations sit behind the window');
- // addressed: ONLY due unfinished identity or core work; in occurrence order; none of the negatives
- assert.deepEqual(picked.addressed.map(item=>item.filmId),['film:tmdb:300','film:tmdb:301'],'a due core item and a new Film behind its anchor row are addressed by film_id');
+ // addressed: due unfinished identity or core work first, then a never-fetched title (ADR 0279); in occurrence order; none of the negatives
+ assert.deepEqual(picked.addressed.map(item=>item.filmId),['film:tmdb:300','film:tmdb:301','film:tmdb:302'],'a due core item, a new Film behind its anchor row and then a Film without its title are addressed by film_id');
  assert.ok(picked.addressed.every(item=>item.personal===true),'a known unsettled occurrence is a positive fact');
  {
   const outstanding=await D.outstandingWatchlistCore(w.env,{now:clock(),occurrences});
   assert.ok(outstanding.some(item=>item.filmId==='film:tmdb:304'),'Person skip still sees a backed-off Watchlist core as outstanding');
-  assert.equal(outstanding.some(item=>item.filmId==='film:tmdb:302'),false,'availability-only pending (usable core already present) is not outstanding');
+  assert.equal(outstanding.some(item=>item.filmId==='film:tmdb:302'),false,'a ready core with only its title missing is not outstanding');
   assert.equal(picked.addressed.some(item=>item.filmId==='film:tmdb:304'),false,'the pick still excludes the backed-off Film');
  }
  // B: terminal core is not readiness. A terminal-but-EMPTY core with another source's core still due stays an obligation; a Film with usable fields and a terminal core earns no precedence for another due core
@@ -442,7 +442,7 @@ const faulty=(env,pattern)=>({DB:new Proxy(env.DB,{get(target,prop){if(prop==='p
  assert.deepEqual((await D.dueFilms(w.env,{now:clock(),window:3,universal:true,occurrences:{state:'unknown'}})).addressed,[]);
  assert.deepEqual((await D.dueFilms(w.env,{now:clock(),window:3,universal:true,occurrences:{state:'absent'}})).addressed,[]);
  // a Film skipped in this run is not addressed again
- assert.deepEqual((await D.dueFilms(w.env,{now:clock(),window:3,universal:true,occurrences,skip:new Set(['film:tmdb:300'])})).addressed.map(item=>item.filmId),['film:tmdb:301']);
+ assert.deepEqual((await D.dueFilms(w.env,{now:clock(),window:3,universal:true,occurrences,skip:new Set(['film:tmdb:300'])})).addressed.map(item=>item.filmId),['film:tmdb:301','film:tmdb:302']);
  // the flag off: no addressed selection at all (the scoped behaviour)
  assert.deepEqual((await D.dueFilms(w.env,{now:clock(),window:3,universal:false,occurrences})).addressed,[]);
  // the blocked rows are reported for the existing durable deferral exactly as before
@@ -710,6 +710,10 @@ const enriched=file=>rows(file,'SELECT film_id FROM film_metadata ORDER BY updat
  assert.equal(first.stop,'handover');
  assert.ok(first.counts.addressed>=1,'the pick was an addressed obligation');
  assert.equal(order[0],127,'the unfinished obligation is worked FIRST although six Films are due earlier');
+ // ADR 0279: the SAME addressed step fetches the TMDB and Wikidata titles right after core, so coverage is not judged without them and they do not wait in the FIFO backlog.
+ console.log('ADR 0279 addressed Film step',JSON.stringify({statements:first.counts.statements,requests:first.counts.requests,units:first.counts.units}));
+ assert.deepEqual(state(a.file,'film:tmdb:127').filter(row=>row.part==='localization').map(row=>[row.source,row.status]).sort(),[['tmdb','complete'],['wikidata','complete_with_gaps']]);
+ assert.deepEqual(rows(a.file,"SELECT source,value FROM film_localization_source WHERE film_id='film:tmdb:127' AND source='tmdb'"),[{source:'tmdb',value:'Т127'}]);
  // work-conserving: the next runs continue with the ordinary paged work and finish everything; no Film is lost
  let guard=0,last;
  do{last=await drain(a,upA,{budget,maxFilms:2,handoff});guard++;}while(last.stop==='handover'&&guard<12);
