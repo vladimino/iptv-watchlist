@@ -94,18 +94,18 @@ const base = await world();
   const extra = full.texts.slice(-FILM_PAGE_STATEMENTS).join('\n');
   assert.ok(!/ratings_view|ratings_document|published_epg_document|watchlist_document/.test(extra), 'no ratings evidence and no stored document');
 
-  // One batch of seven statements, and the default answer's own closing fence is inside it.
+  // One batch of seven statements. The default answer carries its own closing fence inside its base batch; here the domain batch carries it instead.
   assert.equal(FILM_PAGE_STATEMENTS, 7);
   assert.equal(full.calls.batches - plainAnswer.calls.batches, 1, 'one more round trip for four domains');
-  assert.equal(plainAnswer.calls.queries - full.calls.queries, 1, 'and one fewer: the separate identity fence is not run');
-  assert.equal(full.calls.statements - plainAnswer.calls.statements, 7);
+  assert.equal(full.calls.queries, plainAnswer.calls.queries, 'no read outside a batch is added');
+  assert.equal(full.calls.statements - plainAnswer.calls.statements, 6, 'seven domain statements, minus the fence the base batch does not repeat');
   console.log('measured: default ' + JSON.stringify(plainAnswer.calls) + ', all sections ' + JSON.stringify(full.calls));
 
   const head = await ask(legacy, base, 'tmdb_5', undefined, {method: 'HEAD'});
   assert.deepEqual([head.http, head.text], [200, '']);
   const one = await ask(legacy, base, 'tmdb_5', '?sections=watchlist');
   assert.deepEqual(Object.keys(one.body.sections), ['metadata', 'credits', 'watchlist']);
-  assert.equal(one.calls.statements - plainAnswer.calls.statements, 2, 'only the asked domain is read');
+  assert.equal(one.calls.statements - plainAnswer.calls.statements, 1, 'only the asked domain is read: its fence and statement, minus the base fence');
 
   for (const bad of ['?sections=history', '?sections=', '?sections=watchlist,nope']) {
     const refused = await ask(legacy, base, 'tmdb_5', bad);
@@ -272,7 +272,7 @@ const base = await world();
     const plainAnswer = await ask(legacy, file, segment, ''), got = await ask(legacy, file, segment);
     assert.deepEqual([got.http, got.body.verdict], [http, verdict], segment);
     assert.equal(got.text, plainAnswer.text, 'no surviving Film: the ordinary answer, and no domain read');
-    assert.equal(got.calls.batches, 0);
+    assert.equal(got.calls.batches, 1, 'the identity read\'s own first batch and no other');
   }
 
   // The identity moves between the resolver and the batch.

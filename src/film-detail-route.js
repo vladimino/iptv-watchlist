@@ -27,6 +27,8 @@
 //    `retired` 410, `conflict`/`unverified`/`cycle` 409, `invalid` 404 (a malformed id is outside every accepted grammar, as
 //    today; the 400 of the API twin is not a document status), `unavailable` 200 (the shell: nothing is proven absent).
 //    API twin: the same except `invalid` 400 and `unavailable` 503.
+//  - ROUND TRIPS (AIR-649): the identity read, then title, metadata, credits and the closing fence in one batch (`detailBase`); the separate readers below run only when a read
+//    is injected or that batch cannot answer the ordinary case (docs/reference/api/catalog.md "Film detail base read").
 //  - READ ONLY. The identity read and the title read are SELECTs; this module writes nothing, repairs nothing and calls nothing
 //    external. A failing identity read is the typed `unavailable` verdict; a failing title read leaves the identity verdict intact
 //    with a typed `unavailable` display, never a fabricated title.
@@ -34,9 +36,10 @@
 // Exit: registration is the separately approved activation slice. It wires `filmDetailVerdict` behind the existing document/twin
 // dispatch, keeps every current consumer link unchanged until that deployed route passes the parity fixture of
 // `tests/film-detail-route.mjs`, and widens nothing else. The held aggregate activations this record does not revive stay held.
-import {parseTypedFilmId,resolveFilmIdentity,createStatementBudget,fenceFilmIdentity,IDENTITY_FENCE_STATEMENTS} from './film-aggregate-resolver.js';
-import {displayTitles as canonicalDisplayTitles, readFilms as canonicalReadFilms} from './canonical-read-model.js';
-import {catalogFilmCredits,creditRoleState} from './film-credits-reader.js';
+import {parseTypedFilmId,resolveFilmIdentity,createStatementBudget,fenceFilmIdentity,IDENTITY_FENCE_STATEMENTS,identityFenceStatement} from './film-aggregate-resolver.js';
+import {database,readBatch} from './film-person-authority.js';
+import {displayTitles as canonicalDisplayTitles, readFilms as canonicalReadFilms, filmDetailRead} from './canonical-read-model.js';
+import {catalogFilmCredits,creditRoleState,filmCreditsRead,PERSON_MODE_SPEC} from './film-credits-reader.js';
 
 export const FILM_DETAIL_ROUTE_CONTRACT='film-detail/1';
 // The raw segment bound: the longest accepted decoded grammar is the `film:` form (205 chars), whose fully percent-encoded
@@ -92,7 +95,9 @@ async function detailDisplay(env,filmId,deps){
   return {state:'unavailable',title:null,reason:code||'title_unavailable'};
  }
  const titles=answer?.titles instanceof Map?answer.titles:new Map(Object.entries(answer?.titles||{}));
- const entry=titles.get(filmId);
+ return displayState(titles.get(filmId));
+}
+function displayState(entry){
  if(entry&&entry.tier==='owner_conflict')return {state:'title_conflict',title:null,conflict:{candidates:(entry.ownerConflict||[]).map(item=>({value:item.value}))}};
  if(entry&&typeof entry.value==='string'&&entry.value)return {state:'resolved',title:{value:entry.value,tier:entry.tier,source:entry.source??null}};
  return {state:'title_missing',title:null};
@@ -114,16 +119,39 @@ function storedCredits(item){
 async function detailSections(env,filmId,readFilms=canonicalReadFilms){
  const canonical=await catalogFilmCredits(env,filmId);
  const read=await readFilms(env,[filmId],{withCredits:canonical.state==='legacy'});
- const item=read?.items?.get?.(filmId);
+ return sectionsOf(filmId,read?.items?.get?.(filmId),canonical);
+}
+function sectionsOf(filmId,item,canonical){
  if(!item||item.state==='cycle'||item.state==='too_deep'||item.redirect||item.id!==filmId)return {metadata:{state:'unavailable',reason:'survivor_moved'},credits:{state:'unavailable',reason:'survivor_moved'}};
  const meta=item.metadata;
  return {metadata:meta||item.originalTitle?{state:'resolved',year:meta?.year??null,runtime:meta?.runtime??null,genres:Array.isArray(meta?.genres)?meta.genres:[],url:meta?.url??null,originalTitle:item.originalTitle??null,poster:meta?.poster??null,synopsis:meta?.synopsis??null}:{state:'unavailable',reason:'metadata_absent'},credits:canonical.state==='legacy'?storedCredits(item):canonical};
 }
 
+// The base part of a found verdict in ONE round trip: title, metadata, credits and, unless the domain batch carries it, the closing identity fence, all one snapshot.
+// null: something is not ordinary (a statement failed, the Film or the Person authority moved, a chain the readers refuse); the caller then runs those readers one by one,
+// which keeps each part's own failure to itself.
+async function detailBase(env,result,fence){
+ try{
+  const credits=filmCreditsRead(result.filmId,result.seedAnswers?.[0]?.mode);
+  const base=filmDetailRead(result.filmId,{withCredits:result.seedAnswers[0].mode==='legacy'});
+  const specs=[...(fence?[[fence.sql,fence.params,'many']]:[]),...credits.specs,...base.specs];
+  const answers=await readBatch(database(env),specs);
+  if(fence){
+   const checked=fence.check(answers.shift());
+   if(!checked.ok)return {refused:checked.reason};
+  }
+  const canonical=credits.assemble(answers.slice(0,credits.specs.length));
+  const {title,item}=base.assemble(answers.slice(credits.specs.length));
+  return {display:displayState(title),sections:sectionsOf(result.filmId,item,canonical)};
+ }catch{return null;}
+}
+
 // The detail verdict of one raw segment. `deps.identity` is the typed identity read (default the existing resolver over `env`);
 // `deps.displayTitles` is the canonical title read (default the shared responsibility). The parse is pure and runs before any
 // read, so a malformed spelling is `invalid` even when no database answers. A verdict outside the ADR table (a broken injected
-// read) is refused as `unavailable`, never passed through as a success.
+// read) is refused as `unavailable`, never passed through as a success. `deps.statusOnly` (the HTML document) stops at the identity: no later read can change `htmlStatus`
+// of a found Film, because `unavailable` is 200 too.
+// AIR-649: with no injected read, a found Film costs three round trips (authority with the key proposal, the identity snapshot, the base batch).
 export async function filmDetailVerdict(env,segment,deps={}){
  const parsed=parseFilmDetailSegment(segment);
  const base={contract:FILM_DETAIL_ROUTE_CONTRACT,requested:parsed?{scheme:parsed.scheme,value:parsed.value}:null};
@@ -131,7 +159,7 @@ export async function filmDetailVerdict(env,segment,deps={}){
  const budget=deps.budget||createStatementBudget();
  if(!deps.budget&&!budget.reserve(IDENTITY_FENCE_STATEMENTS))
   return {...base,verdict:'unavailable',reason:'budget_exceeded',apiStatus:FILM_DETAIL_API_STATUS.unavailable,htmlStatus:FILM_DETAIL_HTML_STATUS.unavailable};
- const identity=deps.identity||(input=>resolveFilmIdentity(env,input,{budget}));
+ const identity=deps.identity||(input=>resolveFilmIdentity(env,input,{budget,seed:{specs:[PERSON_MODE_SPEC]}}));
  let result;
  try{result=await identity(parsed.input);}
  catch{result={verdict:'unavailable',reason:'canonical_read_unavailable'};}
@@ -140,20 +168,27 @@ export async function filmDetailVerdict(env,segment,deps={}){
   return {...base,verdict:'unavailable',reason:'canonical_read_unavailable',apiStatus:FILM_DETAIL_API_STATUS.unavailable,htmlStatus:FILM_DETAIL_HTML_STATUS.unavailable};
  if(verdict!=='found'&&verdict!=='redirected')
   return {...base,verdict,reason:result.reason??null,apiStatus:FILM_DETAIL_API_STATUS[verdict],htmlStatus:FILM_DETAIL_HTML_STATUS[verdict]};
- const display=await detailDisplay(env,result.filmId,deps);
- let sections=null;
- const readSections=typeof deps.sections==='function'?deps.sections:(env,filmId)=>detailSections(env,filmId,deps.readFilms);
- try{sections=await readSections(env,result.filmId);}
- catch{sections={metadata:{state:'unavailable',reason:'metadata_unavailable'},credits:{state:'unavailable',reason:'credits_unavailable'}};}
+ if(deps.statusOnly)return {...base,verdict,htmlStatus:FILM_DETAIL_HTML_STATUS[verdict]};
+ // AIR-649: the one-batch read, only where no read is injected (an injected reader must be the one that answers).
+ const fence=typeof deps.domainSections!=='function'&&result.fence?identityFenceStatement(result):null;
+ const batched=result.seedAnswers&&!deps.displayTitles&&!deps.readFilms&&!deps.sections?await detailBase(env,result,fence):null;
+ if(batched?.refused)return {...base,verdict:'unavailable',reason:batched.refused,apiStatus:FILM_DETAIL_API_STATUS.unavailable,htmlStatus:FILM_DETAIL_HTML_STATUS.unavailable};
+ const display=batched?batched.display:await detailDisplay(env,result.filmId,deps);
+ let sections=batched?batched.sections:null;
+ if(!batched){
+  const readSections=typeof deps.sections==='function'?deps.sections:(env,filmId)=>detailSections(env,filmId,deps.readFilms);
+  try{sections=await readSections(env,result.filmId);}
+  catch{sections={metadata:{state:'unavailable',reason:'metadata_unavailable'},credits:{state:'unavailable',reason:'credits_unavailable'}};}
+ }
  let domains=null;
  // AIR-649: the opt-in domain sections run last. Their one D1 batch carries the same identity fence statement, so it closes this answer too and the separate fence below is not run.
  if(typeof deps.domainSections==='function'){
   domains=await deps.domainSections(env,result,sections);
   if(!domains.ok)return {...base,verdict:'unavailable',reason:domains.reason,apiStatus:FILM_DETAIL_API_STATUS.unavailable,htmlStatus:FILM_DETAIL_HTML_STATUS.unavailable};
  }
- else if(result.fence){
-  const fence=await fenceFilmIdentity(env,result,budget);
-  if(!fence.ok)return {...base,verdict:'unavailable',reason:fence.reason||'identity_moved',apiStatus:FILM_DETAIL_API_STATUS.unavailable,htmlStatus:FILM_DETAIL_HTML_STATUS.unavailable};
+ else if(result.fence&&!batched){
+  const closing=await fenceFilmIdentity(env,result,budget);
+  if(!closing.ok)return {...base,verdict:'unavailable',reason:closing.reason||'identity_moved',apiStatus:FILM_DETAIL_API_STATUS.unavailable,htmlStatus:FILM_DETAIL_HTML_STATUS.unavailable};
  }
  const claims=(Array.isArray(result.claims)?result.claims:[]).filter(item=>item&&item.trusted&&!item.conflicting&&!item.retired&&typeof item.value==='string').map(item=>({scheme:item.scheme,value:item.value}));
  const answer={...base,verdict,reason:null,apiStatus:FILM_DETAIL_API_STATUS[verdict],htmlStatus:FILM_DETAIL_HTML_STATUS[verdict],

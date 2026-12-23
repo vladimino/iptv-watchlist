@@ -318,7 +318,7 @@ writeAtomic('dist/server/index.js',[
   'const {FILMOGRAPHY_MAX_LIMIT,readCanonicalPerson,readPersonFilmography}=CanonicalPersonReader;\n'),
  scopedImports('src/canonical-read-model.js','CanonicalReadModel','const {database,failed,many,readAuthority,readServedMarker,readSource}=FilmPersonAuthority;\n'+
   'const {FILM_TITLE_POLICY,filmTitlePolicyId,ACTIVE_FILM_TITLE_POLICY}=FilmTitlePolicy;\n'+
-  'const {loadLocalizationInputs,ownerCandidatesFromEntries,resolveLocalization,resolveFilmTitle}=LocalizationSources;\n'+
+  'const {loadLocalizationInputs,localizationInputsFromRows,ownerCandidatesFromEntries,resolveLocalization,resolveFilmTitle}=LocalizationSources;\n'+
   'const {catalogReaderGate}=CanonicalCatalogReader;'),
  scoped('src/domain/letterboxd-lid-only-digest.js','LetterboxdLidOnlyDigest'),
  scopedImports('src/film-admission.js','CanonicalFilmAdmission','const {assertWritable,database,failed,many,one,readAuthority}=FilmPersonAuthority;\n'+
@@ -390,9 +390,10 @@ writeAtomic('dist/server/index.js',[
  scopedImports('src/film-credits-reader.js','FilmCredits','const {CANONICAL_CREDIT_SELECTION_SQL,database,many,one,readBatch}=FilmPersonAuthority;\n'+
   'const {projectCastRows}=CanonicalCatalogReader;\n'+
   'const {effectivePortrait}=CanonicalPersonReadModel;'),
- scopedImports('src/film-detail-route.js','FilmDetailRoute','const {parseTypedFilmId,resolveFilmIdentity,createStatementBudget,fenceFilmIdentity,IDENTITY_FENCE_STATEMENTS}=FilmAggregateResolver;\n'+
-  'const {displayTitles:canonicalDisplayTitles,readFilms:canonicalReadFilms}=CanonicalReadModel;\n'+
-  'const {catalogFilmCredits,creditRoleState}=FilmCredits;'),
+ scopedImports('src/film-detail-route.js','FilmDetailRoute','const {parseTypedFilmId,resolveFilmIdentity,createStatementBudget,fenceFilmIdentity,IDENTITY_FENCE_STATEMENTS,identityFenceStatement}=FilmAggregateResolver;\n'+
+  'const {database,readBatch}=FilmPersonAuthority;\n'+
+  'const {displayTitles:canonicalDisplayTitles,readFilms:canonicalReadFilms,filmDetailRead}=CanonicalReadModel;\n'+
+  'const {catalogFilmCredits,creditRoleState,filmCreditsRead,PERSON_MODE_SPEC}=FilmCredits;'),
  scopedImports('src/ratings-film-labels.js','RatingsFilmLabels','const {catalogFilmFactsById,catalogReaderGate,catalogReaderStill}=CanonicalCatalogReader;\n'+
   'const {CANONICAL_READ_MAX_IDS,displayTitles}=CanonicalReadModel;\n'+
   'const {createStatementBudget,IDENTITY_GATE_STATEMENTS,IDENTITY_MAX_ROUNDS,resolveFilmIdentityBatch}=FilmAggregateResolver;'),

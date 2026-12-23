@@ -16,7 +16,7 @@
 // - The final fence (decision 4) runs the SAME statement over the SAME key set after every section read and compares the digest. Its statement is reserved from
 //   the request budget before any section read. A different digest, a moved marker, or a fence that cannot run is 503 with no section.
 import {sha256Hex} from './sha256-sync.js';
-import {database,many,readAuthority,readBatch} from './film-person-authority.js';
+import {database,many,readAuthority,readAuthorityWith,readBatch} from './film-person-authority.js';
 import {classifyClaimLedger} from './claim-ledger-veto.js';
 import {ledgerRowShapeValid} from './identity-evidence-vocabulary.js';
 
@@ -404,18 +404,50 @@ export async function resolveFilmIdentityBatch(env,inputs,{budget=createStatemen
  return {results,generation:gate.generation};
 }
 
-export async function resolveFilmIdentity(env,input,{budget=createStatementBudget(),pairVeto=false}={}){
+// AIR-649: the keys the first rounds would discover one by one, read in one statement: the single trusted owner of a requested claim (or the requested Film), its redirect chain,
+// the claims of the Film at its end and every Film that claims one of those values. It only proposes keys: the verdict still comes from a full snapshot of them, judged by `evaluate`, and a key it
+// missed is found by a further round as before. Nothing is proposed for a claim with no single trusted owner, or past a cap, so those verdicts are decided from the same key set as without it.
+function identitySeedSpec(request){
+ const external=request.scheme!=='film';
+ const start=external
+  ?'SELECT film FROM (SELECT MIN(film_id) AS film,COUNT(DISTINCT film_id) AS owners,MIN(CASE WHEN trusted=1 AND conflicting=0 THEN 1 ELSE 0 END) AS settled FROM film_external_id WHERE scheme=? AND value=?) WHERE owners=1 AND settled=1'
+  :'SELECT ?';
+ return ['SELECT * FROM (WITH RECURSIVE start(id) AS ('+start+'),'
+  +'chain(id,d) AS (SELECT id,0 FROM start UNION ALL SELECT r.to_film_id,c.d+1 FROM chain c CROSS JOIN film_redirect r ON r.from_id=c.id WHERE c.d<'+IDENTITY_MAX_REDIRECT_HOPS+'),'
+  +'survivor(id) AS (SELECT c.id FROM chain c WHERE NOT EXISTS (SELECT 1 FROM film_redirect r WHERE r.from_id=c.id) LIMIT 1),'
+  +'own(scheme,value) AS MATERIALIZED (SELECT e.scheme,e.value FROM survivor s CROSS JOIN film_external_id e ON e.film_id=s.id LIMIT '+ROW_LIMIT+')'
+  +' SELECT (SELECT json_group_array(id) FROM chain) AS films,(SELECT json_group_array(json_array(scheme,value)) FROM own) AS pairs,'
+  +'(SELECT json_group_array(film) FROM (SELECT DISTINCT e.film_id AS film FROM own o CROSS JOIN film_external_id e ON e.scheme=o.scheme AND e.value=o.value LIMIT '+(IDENTITY_MAX_FILMS+1)+')) AS claimants)',
+  external?[DB_SCHEME[request.scheme],request.value]:[request.value],'one'];
+}
+function seeded(keys,row){
+ try{
+  const pairs=parseColumn(row?.pairs);
+  if(pairs.length>IDENTITY_MAX_CLAIM_ROWS)return keys;
+  const next={films:new Set(keys.films),pairs:new Set(keys.pairs),movies:new Set(keys.movies),ledger:new Set(keys.ledger)};
+  for(const id of [...parseColumn(row.films),...parseColumn(row.claimants)])next.films.add(String(id));
+  for(const [scheme,value] of pairs){next.pairs.add(pairKey(scheme,value));if(String(scheme)==='tmdb')next.movies.add(String(value));}
+  return keysOverflow(next)?keys:next;
+ }catch{return keys;}
+}
+
+// `seed:{specs}` (the typed Film detail read) sends the authority read, the key proposal above and the caller's `specs` in one round trip; a found result then carries their answers as `seedAnswers`.
+export async function resolveFilmIdentity(env,input,{budget=createStatementBudget(),pairVeto=false,seed=null}={}){
  let request;
  try{request=parseTypedFilmId(input);}catch{return {verdict:'invalid',reason:'not_a_typed_id',http:400,requested:null};}
  const requested={scheme:request.scheme,value:request.value};
  const failure=(verdict,reason)=>({verdict,reason,http:HTTP[verdict],requested});
  // The gate's statements are charged before they run, so a budget never overspends.
  if(!budget.take(IDENTITY_GATE_STATEMENTS))return failure('unavailable','budget_exceeded');
- let gate;
- try{gate=await readAuthority(env);}catch(error){return failure('unavailable',error?.code==='film_person_held'?'film_person_held':'film_person_unavailable');}
+ let gate,answers=null;
+ try{
+  if(seed&&budget.take(1))({gate,answers}=await readAuthorityWith(env,[identitySeedSpec(request),...(seed.specs||[])]));
+  else gate=await readAuthority(env);
+ }catch(error){return failure('unavailable',error?.code==='film_person_held'?'film_person_held':'film_person_unavailable');}
  if(gate.state==='held')return failure('unavailable','film_person_held');
  if(gate.state!=='open')return failure('unavailable','film_person_unavailable');
- const db=database(env),keys=requestKeys(request);
+ const db=database(env);
+ const keys=answers?seeded(requestKeys(request),answers[0]):requestKeys(request);
  for(let round=0;round<IDENTITY_MAX_ROUNDS;round++){
   if(!budget.take(1))return failure('unavailable','budget_exceeded');
   let snapshot;
@@ -425,7 +457,7 @@ export async function resolveFilmIdentity(env,input,{budget=createStatementBudge
   const {result}=step;
   if(result.verdict!=='found'&&result.verdict!=='redirected')return failure(result.verdict,result.reason);
   const digest=identityDigest(keys,snapshot);
-  return {...result,http:200,requested,token:{generation:gate.generation,readSet:digest},fence:{keys:keyLists(keys,pairVeto),digest,generation:gate.generation,...(pairVeto?{ledger:ledgerContract(snapshot,keys)}:{})}};
+  return {...result,http:200,requested,token:{generation:gate.generation,readSet:digest},fence:{keys:keyLists(keys,pairVeto),digest,generation:gate.generation,...(pairVeto?{ledger:ledgerContract(snapshot,keys)}:{})},...(answers?{seedAnswers:answers.slice(1)}:{})};
  }
  return failure('conflict','identity_fanout');
 }

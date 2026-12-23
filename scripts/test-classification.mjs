@@ -2368,6 +2368,9 @@ export const FILES={
  "film-detail-credits.mjs": {
   "suite": "core"
  },
+ "film-detail-base-read.mjs": {
+  "suite": "core"
+ },
  "film-search-parity-roundtrips.mjs": {
   "suite": "core"
  },

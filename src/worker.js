@@ -744,7 +744,7 @@ const catalogItemFingerprint=item=>item?.fingerprint&&typeof item.fingerprint===
 async function filmDocumentStatus(env,id){
  if(typeof FilmDetailRoute==='undefined'||typeof FilmDetailRoute.parseFilmDetailSegment!=='function'||typeof FilmDetailRoute.filmDetailVerdict!=='function')return 200;
  if(!FilmDetailRoute.parseFilmDetailSegment(id))return 404;
- const verdict=await FilmDetailRoute.filmDetailVerdict(env,id);
+ const verdict=await FilmDetailRoute.filmDetailVerdict(env,id,{statusOnly:true});
  return verdict.htmlStatus;
 }
 // AIR-649: `GET|HEAD /api/catalog/film-id/<segment>?sections=…`. The verdict is the ordinary typed Film read; the requested domain sections are one more D1 batch (src/film-page-sections.js).
