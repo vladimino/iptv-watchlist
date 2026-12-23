@@ -10,7 +10,7 @@ import {MemoryBucket} from './memory-bucket.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
 import {loadLocalCatalog} from '../scripts/local-fixtures.mjs';
 import {importFixtures} from '../scripts/local-store.mjs';
-import {applyMigrations,canonicalRowsFromBucket,fixtureRows,installLocalD1,LocalD1Error,migrationFiles,migrationsIdentity,operatorRowsIdentity,readLocalD1Ready,readOperatorRows,splitStatements,startedRowsFromBucket} from '../scripts/local-d1.mjs';
+import {applyMigrations,canonicalRowsFromBucket,canonicalStatements,fixtureRows,installLocalD1,LocalD1Error,migrationFiles,migrationsIdentity,operatorRowsIdentity,readLocalD1Ready,readOperatorRows,splitStatements,startedRowsFromBucket} from '../scripts/local-d1.mjs';
 
 const root=fs.mkdtempSync(path.join(os.tmpdir(),'iptv-local-d1-'));
 const sqlite=(file,text,json=false)=>{const result=sqliteSync([...(json?['-json']:[]),'-bail',file],{input:text,encoding:'utf8',maxBuffer:1<<26});if(result.status!==0)throw new Error(result.stderr);return result.stdout;};
@@ -197,3 +197,12 @@ try{
  fs.rmSync(root,{recursive:true,force:true});
 }
 console.log('Local D1: splitter parity with sqlite3, guarded marker activation, synthetic rows with verified bodies, readiness refusals and operator input passed');
+
+// AIR-1039: an operator claim can name the Film id of another document that shares its TMDB id. That Film gets one set of rows and the load does not abort.
+{
+ const films=[{id:'claimed',title:'First',tmdbId:'900001'},{id:'target',title:'Second',tmdbId:'900001'}];
+ const statements=canonicalStatements({films},{claims:new Map([['900001','film:target']])});
+ const metadata=statements.filter(item=>/INTO film_metadata/.test(item.sql));
+ assert.deepEqual(metadata.map(item=>item.params[0]),['film:target'],'the later document whose Film id was already emitted is skipped');
+ assert.equal(statements.filter(item=>/INTO film_external_id/.test(item.sql)).length,1);
+}

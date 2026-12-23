@@ -908,9 +908,9 @@ const changed=(out,reason)=>{assert.equal(out.http,409,JSON.stringify(out.body).
  // The aggregate under the same ceiling: sections served; under a ceiling too small for them the sections degrade typed, never a partial value presented as complete.
  const full=await readFilmAggregate(env(file),'tmdb_5');
  assert.equal(full.http,200);
- assert.equal(full.body.personal.status,'present');
+ for(const name of ['display','predictions'])assert.notEqual(full.body[name].status,'unavailable',name);
  const tight=await readFilmAggregate(env(file),'tmdb_5',{budgetLimit:6});
- assert.notEqual(tight.body.personal?.status,'present');
+ for(const name of ['display','watchlist','availability','predictions'])assert.notEqual(tight.body[name]?.status,'present',name+': never presented as complete under a tight ceiling');
 }
 
 console.log('film-history-aggregate: multi-alias history over the AIR-646 resolver and the AIR-647 candidate coverage; fact records are the shared G1 evidence; stable <storageId>|<sourceEventId> identities with deduplication; cursor bound to survivor, alias set, identity read-set, coverage token and source tokens; typed 409 history_changed (identity_moved, alias_set_changed, coverage_changed, source_changed); mandatory source tokens and E1 recheck incl. version evidence; bounded sources; value-based current status; incomplete coverage or Diary never present; pure read; dormant.');
