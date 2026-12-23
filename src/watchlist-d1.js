@@ -815,7 +815,7 @@ export async function currentMemberUrls(source,lids){
  }catch{return {ok:false,reason:'unavailable'};}
 }
 // AIR-599: the ledger facts of the Monitor (read only): pending rows that are due now, and pending rows whose first-seen snapshot committed before `overdueBefore` (reported, never terminated).
-// `lastAnswerAt` (AIR-951): the newest `resolved` row, i.e. the last time the shared check is known to have succeeded for a Watchlist id (only a settlement writes it).
+// `lastAnswerAt` (AIR-951): the newest `resolved` row, the last Watchlist id settled (only a settlement writes it; one settled from an existing link sent no request).
 // -> {ok:true,pendingDue,oldestWorkAt,lastAnswerAt,overdue,overdueUnknown} | {ok:false,reason}
 export async function admissionReport(source,{now=Date.now(),overdueBefore,retainedReasons=[]}){
  const db=database(source);
