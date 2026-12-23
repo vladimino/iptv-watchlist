@@ -160,7 +160,7 @@ const FOOTER_MARKUP = `<footer class="status-footer" aria-label="Состоян�
               <div data-integration="predictions"><dt>Прогнозы</dt><dd id="integration-predictions">—</dd></div>
               <div data-integration="posters" hidden><dt>Постеры</dt><dd id="integration-posters">—</dd></div>
               <div data-integration="metadata" hidden><dt>Метаданные</dt><dd id="integration-metadata">—</dd></div>
-            </dl><a class="status-events-link" id="status-integrations-events" href="/events" data-return-carry>События</a><a class="status-events-link" id="status-health-link" href="/admin/health" data-return-carry>Диагностика</a></section>
+            </dl><a class="status-events-link" id="status-health-link" href="/admin/health" data-return-carry>Диагностика</a></section>
           </div>
         </details>
         <a class="footer-admin-link" href="/admin" data-return-carry>Админка</a>
