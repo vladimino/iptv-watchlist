@@ -108,7 +108,10 @@ function adminPersonGroup(group, next, state) {
   const pending = !rows.length
     ? (next ? '<p class="muted admin-continues" role="status">На этой странице совпадений нет, поиск продолжается: нажмите «Показать ещё».</p>' : '<p class="muted admin-continues" role="status" data-admin-exhausted="true">Людей по этому запросу нет: обход завершён.</p>')
     : '';
-  const lag = group.indexLag ? `<p class="muted admin-person-lag" data-admin-person-lag="${adminEscape(group.indexLag)}">Индекс отстаёт от каталога: ${adminEscape(group.indexLag)} запис. не показано до пересборки.</p>` : '';
+  // `indexLag` counts both kinds of lag; `indexDropped` is the part that is not on the page.
+  const dropped = group.indexDropped || 0, former = (group.indexLag || 0) - dropped;
+  const lagText = [former > 0 ? `${former} запис. показано по прежнему имени` : '', dropped > 0 ? `${dropped} запис. не показано` : ''].filter(Boolean).join(', ');
+  const lag = lagText ? `<p class="muted admin-person-lag" data-admin-person-lag="${adminEscape(group.indexLag)}">Индекс отстаёт от каталога до пересборки: ${adminEscape(lagText)}.</p>` : '';
   return `<section class="admin-group" data-admin-group="person"><h3>Люди <small>${rows.length}${next ? '+' : ''}</small></h3><div data-admin-person-notice>${adminPersonNotice(group.notice)}</div>${lag}${pending}<div class="admin-group-items">${rows.map(row => adminPersonHit(row, state)).join('')}</div>${more}</section>`;
 }
 

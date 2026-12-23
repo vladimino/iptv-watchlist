@@ -20,8 +20,10 @@
 //    complete bounded candidate set; a request visits at most `workBound` raw driver rows; `next` is absent only when the driver has no row after it; a live keyset, not a snapshot). The cursor binds sort, direction,
 //    phase, position, the text driver, the query digest and the Person authority generation: malformed 400 `invalid_cursor`, another query 400 `cursor_mismatch`, a moved authority 409 `stale_cursor`.
 //  - ITEM. The Person id, the S7 display name (`preferredName`: value, status, tier; a missing name shows the original-alphabet name with an explicit label; a same-tier conflict stays typed and nothing is elected),
-//    roles, matched kind, `indexed: complete|partial`. A matched term that is not among the Person's CURRENT names is `matchedStale: true` and counted in `indexLag`, never dropped. A Person that holds no
-//    record or is a redirect source is never its own result (an index lag, counted).
+//    roles, matched kind, `indexed: complete|partial`. A matched term that is not among the Person's CURRENT names (every stored
+//    name fact, accepted or not, as the index builder takes them) is `matchedStale: true` and counted in `indexLag`, never dropped. A Person that holds no
+//    record or is a redirect source is never its own result (an index lag, counted in `indexLag` and
+//    in `indexDropped`, the rows not shown).
 //  - FAIL CLOSED, TYPED STATES. Person schema absent/invalid, a held marker, a legacy authority mode (when the caller requires canonical, as Admin does) or a failing statement are typed 503 `unavailable` with a
 //    reason; an unbuilt term index answers 503 `{state:'unavailable', reason:'person_search_index_unbuilt'}` for a name or browse query and still answers id/key/roleId queries. There is NO programme fallback.
 //  - CONSUMERS. The user catalog (src/person-catalog-reader.js, ADR 0271) uses this same search with a few in-code options of `deps` (never request input): `accept(ctx, ids)` keeps only the candidates that pass its
@@ -32,7 +34,7 @@ import {database,many} from './film-person-authority.js';
 import {readPersonGate,resolvePersonByKey} from './canonical-person-reader.js';
 import {resolvePersonId,validKey} from './canonical-person-key.js';
 import {declaredLanguage} from './localization-sources.js';
-import {groupOfFact,nameFactOf,originalName,preferredName,ROLES} from './domain/canonical-person-read-model.js';
+import {nameFactOf,originalName,preferredName,ROLES} from './domain/canonical-person-read-model.js';
 import {PersonSearchIndex,readyVerdict,NAMED_PERSONS_RELATION,READY_SQL,NO_SUCH_SCHEMA} from './person-search-index-access.js';
 
 // The named Persons as a relation (person_id, sort_key), for the catalog's own filters and orders: a consumer never names an index table.
@@ -180,7 +182,7 @@ export function personSearchContext(env,request,deps={}){
  return {env,request,deps,db:sessionOf(env,deps),stats,now:deps.now||(()=>Date.now()),
   workBound:clamp(Number.isInteger(options.workBound)?options.workBound:PERSON_SEARCH_WORK_BOUND,1),
   setMax:clamp(Number.isInteger(options.setMax)?options.setMax:PERSON_SEARCH_SET_MAX,1),
-  spent:0,plan:null,driver:null,selectivity:null,indexLag:0,fullNames:new Map()};
+  spent:0,plan:null,driver:null,selectivity:null,indexLag:0,indexDropped:0,fullNames:new Map()};
 }
 // One round trip for a list of read statements ({sql, params}); a failing statement fails the request closed.
 export async function personSearchReads(ctx,statements,bucket){
@@ -531,7 +533,7 @@ const LIVE_AND_ROLES="SELECT j.value AS person_id,EXISTS (SELECT 1 FROM person_r
 const group=(rows,key='person_id')=>{const out=new Map();for(const row of rows){if(!out.has(row[key]))out.set(row[key],[]);out.get(row[key]).push(row);}return out;};
 const adminPath=personId=>'/api/admin/person-id/'+encodeURIComponent(personId);
 
-// The cards of up to 50 Persons: current authority names (S7 hierarchy), roles, liveness, the sort row's `partial` flag. A Person that holds no record or is a redirect source is NOT a result.
+// The cards of up to 50 Persons: the display name (S7 hierarchy), every current stored name, roles, liveness, the sort row's `partial` flag. A Person that holds no record or is a redirect source is NOT a result.
 export async function hydratePersonCards(ctx,personIds){
  const ids=[...new Set(personIds)];
  const cards=new Map();
@@ -551,7 +553,7 @@ export async function hydratePersonCards(ctx,personIds){
   const aliasRows=byAlias.get(personId)||[];
   const original=originalName(aliasRows.map(item=>({kind:'name',value:item.value,type:item.type,recordId:item.record_id})));
   const name=preferredName(facts,original);
-  const set=personSearchNames({preferred:name.value,original,facts:facts.filter(fact=>groupOfFact(fact)!==null).map(fact=>fact.value),aliases:aliasRows.map(item=>item.value)},normalizeFilmSearchText);
+  const set=personSearchNames({preferred:name.value,original,facts:facts.map(fact=>fact.value),aliases:aliasRows.map(item=>item.value)},normalizeFilmSearchText);
   const sortRow=bySort.get(personId);
   cards.set(personId,{
    personId,
@@ -630,7 +632,7 @@ export async function searchPersons(env,input,deps={}){
  }
  for(const found of traversal.emitted){
   const card=cards.get(found.personId);
-  if(!card){ctx.indexLag+=1;continue;}
+  if(!card){ctx.indexLag+=1;ctx.indexDropped+=1;continue;}
   items.push(cardItem(ctx,card,found));
  }
  const again=await personSearchGate(ctx);
@@ -641,6 +643,7 @@ export async function searchPersons(env,input,deps={}){
  }
  body.workBound=traversal.workBound;
  body.indexLag=ctx.indexLag;
+ body.indexDropped=ctx.indexDropped;
  body.work=finish(ctx,started,{plan,empty:items.filter(item=>item.kind!=='identity').length===0&&Boolean(traversal.next)});
  return {http:200,body};
 }
