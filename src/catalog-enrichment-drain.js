@@ -323,6 +323,8 @@ const STREAMS=Object.freeze({
  runnable:{where:RUNNABLE_PART_WHERE,key:'COALESCE(s.retry_at,\'\'),s.due_since,s.film_id,s.part,s.source,s.slot',cursor:['','','','','',0],extra:`, ${LOCKED_CORE} AS locked, ${DISAGREES} AS disagree`},
  occupancy:{where:OCCUPANCY_PART_WHERE,key:'COALESCE(s.retry_at,\'\'),s.due_since,s.film_id,s.part,s.source,s.slot',cursor:['','','','','',0],extra:`, ${LOCKED_CORE} AS locked, ${DISAGREES} AS disagree`},
  anchor:{where:ANCHOR_WHERE,key:'COALESCE(s.retry_at,\'\'),s.due_since,s.film_id',cursor:['','',''],extra:', 0 AS locked, 0 AS disagree'},
+ // ADR 0280: the due core rows of Films that have no terminal core, read from the runnable index with its own window, so an old credits or translation backlog cannot hide them behind the runnable head. Universal mode only.
+ core:{where:RUNNABLE_PART_WHERE+" AND +s.part='core' AND NOT EXISTS (SELECT 1 FROM catalog_enrichment_state t WHERE t.film_id=s.film_id AND t.part='core' AND t.status IN ('complete','complete_with_gaps'))",key:'COALESCE(s.retry_at,\'\'),s.due_since,s.film_id,s.part,s.source,s.slot',cursor:['','','','','',0],extra:`, ${LOCKED_CORE} AS locked, ${DISAGREES} AS disagree`},
 });
 // AIR-816 (ADR 0244 decision 5 as amended 2026-12-22): `retry_at` decides WHEN a deferred item is eligible again, never its place. Both partial indexes start with COALESCE(retry_at,''), so one scan from the head serves every
 // never-deferred row before any row that was deferred once, however long ago its retry passed: with more never-deferred Films than the window, a deferred Film was never read. Each indexed stream is therefore read as two ranges of the
@@ -338,7 +340,7 @@ const RANGES=Object.freeze({
  all:{where:RETRY_KEY+'<=?',bounds:now=>[now],key:stream=>stream.key,start:stream=>stream.cursor,at:cursor=>cursor},
 });
 const rangesOf=stream=>stream===STREAMS.occupancy?['all']:['fresh','ripe'];
-const streamName=stream=>stream===STREAMS.anchor?'anchor':stream===STREAMS.occupancy?'occupancy':'runnable';
+const streamName=stream=>stream===STREAMS.anchor?'anchor':stream===STREAMS.occupancy?'occupancy':stream===STREAMS.core?'core':'runnable';
 const byDueSince=(a,b)=>a.dueSince<b.dueSince?-1:a.dueSince>b.dueSince?1:a.filmId<b.filmId?-1:1;
 function orderDueEntries(entries,preferMarked){
  if(!preferMarked)return [...entries].sort(byDueSince);
@@ -348,10 +350,10 @@ function orderDueEntries(entries,preferMarked){
 // `cursors` map for the run: an incomplete stream continues from its cursor at the next pick (real forward progress past a head of rows that are not runnable), and a stream that found work or exhausted its range starts again at its head.
 export async function dueFilms(env,{now,window=BUDGET.window,skip=new Set(),addressedSkip=new Set(),maxPages=MAX_PAGES,cursors=null,universal=false,occurrences=null}){
  const handle=database(env);
- const examined={live:0,history:0},picked=new Map(),blocked=[];
+ const examined={live:0,history:0},picked=new Map(),coreOnly=new Map(),blocked=[]; // `coreOnly`: the heads of the core stream, never merged into the ordinary window
  let pages=0,incomplete=false;
  for(const cohort of ['live','history']){
-  for(const stream of Object.values(STREAMS))for(const rangeName of rangesOf(stream)){
+  for(const stream of Object.values(STREAMS).filter(item=>universal||item!==STREAMS.core))for(const rangeName of rangesOf(stream)){
    const range=RANGES[rangeName],key=range.key(stream);
    const cursorKey=[cohort,streamName(stream),rangeName].join(':');
    const fromAnchor=stream===STREAMS.anchor;
@@ -361,33 +363,43 @@ export async function dueFilms(env,{now,window=BUDGET.window,skip=new Set(),addr
     // AIR-811 (decision 4): the `enabled` predicate is the control predicate while the universal flag is on (no membership join); the scoped membership EXISTS is unchanged while it is off.
     const enabledSql=universal?UNIVERSAL_SQL:'EXISTS (SELECT 1 FROM catalog_enrichment_member m JOIN catalog_enrichment_scope c ON c.scope=m.scope AND c.enabled=1 WHERE m.film_id=r.film_id)';
     const rows=await many(handle,`SELECT r.*, ${enabledSql} AS enabled FROM (SELECT s.film_id AS film_id,s.part AS part,s.source AS source,s.slot AS slot,s.due_since AS due_since,s.retry_at AS retry_at,COALESCE(s.retry_at,'') AS ra${stream.extra} FROM catalog_enrichment_state s WHERE s.cohort=? AND ${stream.where} AND ${range.where} AND (${key})>(${tuple}) ORDER BY ${key} LIMIT ?) AS r ORDER BY r.ra,r.due_since,r.film_id,r.part,r.source,r.slot`,[cohort,...range.bounds(now,cursor),...cursor,window]);
-    pages++;examined[cohort]+=rows.length;
+    pages++;if(stream!==STREAMS.core)examined[cohort]+=rows.length;
+    const into=stream===STREAMS.core?coreOnly:picked;
     for(const row of rows){
      if(!Number(row.enabled)||skip.has(row.film_id))continue; // a disabled scope holds its work; a Film skipped in this run stays out of the run
      if(Number(row.disagree)||Number(row.locked)){blocked.push({filmId:row.film_id,part:row.part,why:Number(row.disagree)?'identity_disagreement':'owner_locked'});continue;}
-     const known=picked.get(row.film_id);
+     const known=into.get(row.film_id);
      if(!known){ // DISTINCT Films: the repeated slots of one Film are one Film
       found++;
-      picked.set(row.film_id,{filmId:row.film_id,dueSince:row.due_since,marked:fromAnchor});
+      into.set(row.film_id,{filmId:row.film_id,dueSince:row.due_since,marked:fromAnchor,core:fromAnchor||row.part==='core'});
      }else{
       if(row.due_since<known.dueSince)known.dueSince=row.due_since;
       if(fromAnchor)known.marked=true;
+      if(fromAnchor||row.part==='core')known.core=true;
      }
     }
     if(rows.length<window){exhausted=true;break;} // the index range is exhausted
     const last=rows[rows.length-1];
     cursor=range.at(stream===STREAMS.anchor?[last.ra,last.due_since,last.film_id]:[last.ra,last.due_since,last.film_id,last.part,last.source,Number(last.slot)]);
    }
+   // the core stream is a preference over rows the runnable stream also reads: it keeps no cursor and never makes a pick `incomplete`
+   if(stream===STREAMS.core)continue;
    if(!exhausted&&found===0){incomplete=true;cursors?.set(cursorKey,cursor);}else cursors?.delete(cursorKey);
   }
  }
+ for(const [filmId] of coreOnly)if(picked.has(filmId))coreOnly.delete(filmId);
  const preferMarked=universal&&picked.size>0&&await catchupMarkedPreference(env);
- const facts=await relevanceFacts(handle,[...picked.keys()],{universal,occurrences});
- const out={live:[],background:[],blocked,examined,pages,incomplete,addressed:[],preferMarked};
- for(const entry of orderDueEntries(picked.values(),preferMarked)){
+ const facts=await relevanceFacts(handle,[...picked.keys(),...coreOnly.keys()],{universal,occurrences});
+ // ADR 0280: "lacks core" is derived from the state rows: a due core row or a pending anchor check, and no terminal core of any source.
+ if(universal){
+  const candidates=[...picked.values()].filter(item=>item.core).map(item=>item.filmId); // the core stream excludes terminal cores itself
+  if(candidates.length)for(const row of await many(handle,"SELECT DISTINCT film_id FROM catalog_enrichment_state WHERE film_id IN (SELECT value FROM json_each(?)) AND part='core' AND status IN ('complete','complete_with_gaps')",[JSON.stringify(candidates)]))picked.get(row.film_id).core=false;
+ }
+ const out={live:[],background:[],blocked,examined,pages,incomplete,addressed:[],preferMarked,core:{live:[],background:[]}};
+ for(const entry of orderDueEntries([...picked.values(),...coreOnly.values()],preferMarked)){
   const fact=facts.get(entry.filmId);
   const klass=universal?universalPriorityClass({personal:fact.personal,available:fact.available}):priorityClass({cohorts:fact.cohorts,personal:fact.personal,available:fact.available});
-  out[klass].push({filmId:entry.filmId,dueSince:entry.dueSince,personal:fact.personal,available:fact.available});
+  (coreOnly.has(entry.filmId)?out.core:out)[klass].push({filmId:entry.filmId,dueSince:entry.dueSince,personal:fact.personal,available:fact.available,...(universal&&entry.core?{core:true}:{})});
  }
  // AIR-811 (O-2a): addressed obligations are selected by film_id AHEAD of the window; the caller works them first and then continues with the ordinary classes in the same pick (work-conserving).
  if(universal)out.addressed=await addressedFilms(handle,{now,occurrences,skip:new Set([...skip,...addressedSkip]),limit:window});
@@ -494,7 +506,7 @@ export async function hasRunnableWork(env,{now,reader=undefined,state=null,aiOn=
  if(!outstanding.length&&await hasPersonRunnable(env,{now,aiOn}))return true; // scope off or a pre-0065 schema reads false inside the store; any other failure makes the proof unknown, as for the Film side
  const due=await dueFilms(env,{now,universal,occurrences});
  // The leased drain always performs the version wake. Only probe it here if it could change the decision.
- return due.live.length+due.background.length+due.addressed.length>0||due.incomplete||repairPending(env);
+ return due.live.length+due.background.length+due.core.live.length+due.core.background.length+due.addressed.length>0||due.incomplete||repairPending(env);
 }
 
 // The PROVEN idle verdict of ADR 0247 decision 4: 'idle' only when the capability is known, nothing is runnable (the drain's own eligibility) AND nothing is deferred to a future retry (`earliestWake`).
@@ -525,10 +537,10 @@ export async function drain(rawEnv,{runId,clock=()=>new Date().toISOString(),too
  // AIR-688: ONE time-bounded gate scope per drain (see createGateReuse); `gateReuse:false` is the measured baseline. Every batch still asserts the marker in its own transaction.
  if(gateReuse)env.gateReuse=createGateReuse();
  // The background share is measured in COMMITTED units across runs (a handover must not reset it): the recent runs' outbox entries are the baseline.
- let baseLive=0,baseBackground=0;
+ let baseLive=0,baseBackground=0,baseCore=0,baseRest=0;
  let holdSuspected=false,newest=true;
- try{for(const row of await many(database(rawEnv),'SELECT counts_json FROM catalog_enrichment_tick ORDER BY started_at DESC LIMIT 20')){try{const c=JSON.parse(row.counts_json);if(newest){holdSuspected=c.stop==='yield';newest=false;}baseLive+=Number(c.committedLive)||0;baseBackground+=Number(c.committedBackground)||0;}catch{/* a malformed entry counts as nothing */}}}catch{/* no outbox: no baseline */}
- const counts={personUnits:0,personSignals:0,personRearmed:0,personSettled:0,personAi:0,personErrors:0,personAiTokens:0,personAiMicroUsd:0,personAiUnknown:0,films:0,signals:0,units:0,addressed:0,catchupPages:0,moot:0,committedLive:0,committedBackground:0,statements:0,failedStatements:0,requests:0,transport:0,failed:0,disagreements:0,steps:0,errors:0,yields:0,deferred:0,stepStates:{},gapSettled:0,zeroUnitSteps:0,provenance:emptyProvenanceCounts(),bySource:{}};
+ try{for(const row of await many(database(rawEnv),'SELECT counts_json FROM catalog_enrichment_tick ORDER BY started_at DESC LIMIT 20')){try{const c=JSON.parse(row.counts_json);if(newest){holdSuspected=c.stop==='yield';newest=false;}baseLive+=Number(c.committedLive)||0;baseBackground+=Number(c.committedBackground)||0;baseCore+=Number(c.committedCore)||0;baseRest+=Number(c.committedRest)||0;}catch{/* a malformed entry counts as nothing */}}}catch{/* no outbox: no baseline */}
+ const counts={personUnits:0,personSignals:0,personRearmed:0,personSettled:0,personAi:0,personErrors:0,personAiTokens:0,personAiMicroUsd:0,personAiUnknown:0,films:0,signals:0,units:0,addressed:0,catchupPages:0,moot:0,committedLive:0,committedBackground:0,committedCore:0,committedRest:0,statements:0,failedStatements:0,requests:0,transport:0,failed:0,disagreements:0,steps:0,errors:0,yields:0,deferred:0,stepStates:{},gapSettled:0,zeroUnitSteps:0,provenance:emptyProvenanceCounts(),bySource:{}};
  const holdCache={at:null,value:null},cursors=new Map();
  // The occurrence list is read forward from a CURSOR that survives iterations, steps and handovers (the run record carries it): a head of ineligible, availability-only or backed-off occurrences is passed over, never re-read forever.
  let occAfter=typeof occurrenceAfter==='string'||(occurrenceAfter&&typeof occurrenceAfter==='object')?occurrenceAfter:null;
@@ -746,8 +758,9 @@ export async function drain(rawEnv,{runId,clock=()=>new Date().toISOString(),too
    // The precedence lives INSIDE the live class: the class is chosen first by the committed-unit share (a due background Film keeps its guaranteed share however many obligations are added), and only a `live` pick takes the
    // addressed Film ahead of the paged live head. No hard quota is invented: with no background work due the live class runs as before.
    const addressed=due.addressed.find(item=>!skip.has(item.filmId))||null;
-   filmWaiting=due.live.length>0||due.background.length>0||!!addressed;
-   const klass=nextLane({filmLive:due.live.length>0||!!addressed,filmBackground:due.background.length>0,personLive:!!personPicks.live,personHistory:!!personPicks.background,committedLive:baseLive+counts.committedLive,committedBackground:baseBackground+counts.committedBackground});
+   const waiting=lane=>due[lane].length>0||due.core[lane].length>0;
+   filmWaiting=waiting('live')||waiting('background')||!!addressed;
+   const klass=nextLane({filmLive:waiting('live')||!!addressed,filmBackground:waiting('background'),personLive:!!personPicks.live,personHistory:!!personPicks.background,committedLive:baseLive+counts.committedLive,committedBackground:baseBackground+counts.committedBackground});
    if(!klass){
     if(consumed||caught||admissionCapped)continue; // new work may have become due by the signals just consumed, or by the catch-up page just written; a capped inbox is admitted now that no Film waits
     // progress without a pick is still progress: rows were deferred out of the head, or a stream stopped at its page budget and continues from its cursor; both are bounded by the statement budget, which hands over
@@ -757,7 +770,14 @@ export async function drain(rawEnv,{runId,clock=()=>new Date().toISOString(),too
    }
    if(counts.films>=maxFilms)return finish('handover');
    const personPick=personPicks[klass];
-   const headOf=lane=>(lane==='live'&&addressed)||due[lane][0]||null;
+   // ADR 0280: within a class, Films that lack core go first; while others wait too, they keep about one committed unit (or attempt) in eight. The addressed obligation stays ahead of both.
+   const restTurn=(baseRest+counts.committedRest)*7<baseCore+counts.committedCore;
+   const ordinaryHead=lane=>{
+    const rest=due[lane].find(item=>!item.core),lacking=[...due[lane].filter(item=>item.core),...due.core[lane]];
+    if(!due.preferMarked)lacking.sort(byDueSince);
+    return (restTurn?rest||lacking[0]:lacking[0]||rest)||null;
+   };
+   const headOf=lane=>(lane==='live'&&addressed)||ordinaryHead(lane);
    // AIR-816: Person units never hold due Films (ADR 0236 section 5). The class may be chosen for a Person alone while the only due Films are of the OTHER class; the Person bound is then measured against those Films too.
    const filmClass=headOf(klass)?klass:headOf(klass==='live'?'background':'live')?(klass==='live'?'background':'live'):klass;
    const filmPick=headOf(filmClass);
@@ -767,7 +787,9 @@ export async function drain(rawEnv,{runId,clock=()=>new Date().toISOString(),too
     continue;
    }
    const pickAddressed=filmClass==='live'&&addressed?addressed:null;
-   const pick=pickAddressed||due[filmClass][0];
+   const pick=pickAddressed||ordinaryHead(filmClass);
+   // a Film that lacks core gets core only (its credits and translations wait their turn as ordinary work)
+   const coreTurn=!pickAddressed&&!!pick.core;
    const firstCore=outstanding.some(item=>item.filmId===pick.filmId);
    if(pickAddressed)counts.addressed++;
    let step;
@@ -784,7 +806,7 @@ export async function drain(rawEnv,{runId,clock=()=>new Date().toISOString(),too
      if(hold){held=hold;return true;}
      gate.holdSuspected=false;return false;}};
    const progress={};
-   try{step=await processFilm(env,{progress,filmId:pick.filmId,leaseId,generation,now:clock(),tools,fetchImpl,coordinator,budget:gate,universal,firstCore,...(pickAddressed?{parts:ADDRESSED_PARTS}:{})});}
+   try{step=await processFilm(env,{progress,filmId:pick.filmId,leaseId,generation,now:clock(),tools,fetchImpl,coordinator,budget:gate,universal,firstCore,...(pickAddressed?{parts:ADDRESSED_PARTS}:coreTurn?{parts:['core'],coreTurn}:{})});}
    catch(error){
     // Reactive yield (ADR 0219 decision 6): a storage or authority failure defers THIS Film for the rest of the run and the independent work continues; repeated failures back the whole run off. Never a crash.
     // AIR-816: the tick keeps `<code or error name>@<stage>` and each throw is one log line, so a defect that repeats is not the bare word "error".
@@ -807,6 +829,8 @@ export async function drain(rawEnv,{runId,clock=()=>new Date().toISOString(),too
     const committed=step.report.units.filter(unit=>['applied'].includes(unit.state)).length;
     counts.units+=committed;
     if(filmClass==='live')counts.committedLive+=committed;else counts.committedBackground+=committed;
+    // an attempt counts as one, so a blocked head of either kind cannot hold the turn
+    if(pickAddressed||coreTurn)counts.committedCore+=Math.max(1,committed);else counts.committedRest+=Math.max(1,committed);
     addProvenance(counts.provenance,step.report.provenance);
     counts.transport+=step.report.transport.length;counts.failed+=step.report.failed.length;if(step.report.disagreement)counts.disagreements++;
     // per SOURCE: requests actually asked (a cooldown skip sends none), transport outcomes, definite failures and cooldown skips
