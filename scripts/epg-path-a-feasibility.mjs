@@ -95,7 +95,7 @@ export function fileBucket(dir,{chunk=65536}={}){
     },
     cancel(){if(handle!==null){fs.closeSync(handle);handle=null;}},
    },{highWaterMark:1});
-   return {etag,size,text:async()=>read().toString('utf8'),json:async()=>JSON.parse(read().toString('utf8')),body};
+   return {etag,size,text:async()=>read().toString('utf8'),json:async()=>JSON.parse(read().toString('utf8')),arrayBuffer:async()=>new Uint8Array(read()).buffer,body};
   },
  };
  return store;

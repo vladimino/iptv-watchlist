@@ -2383,8 +2383,49 @@ async function writeLedgerSegment(env,key,value,fence,timing=null){
  if(saved===null)throw new Error('Discovery archive version already exists');
  return {sha256:await bytesSha256(bytes),bytes:bytes.byteLength};
 }
-async function readLedgerManifest(env,manifestId){return manifestId?loadJSON(env,ledgerArchiveManifestKey(manifestId)):null;}
-async function readLedgerSegment(env,manifest,segment){const entry=manifest?.segments?.[segment];return entry?.object?(await loadJSON(env,entry.object))?.items||{}:{};}
+// AIR-1056: the archive is read fail-closed. Something the pointer or a manifest NAMES and that is absent, unreadable or different from its recorded sha256 is a typed failure, never an empty
+// archive or segment: the next version of a segment is built from the one read here, so an empty stand-in would drop the older records. Only a proven absent pointer means an empty archive.
+const LEDGER_INTEGRITY_MESSAGES={pointer_unreadable:'Discovery archive pointer has no readable manifestId',manifest_missing:'Discovery archive manifest missing',manifest_invalid:'Discovery archive manifest is invalid',segment_missing:'Discovery archive segment missing',segment_corrupt:'Discovery archive segment differs from its recorded sha256',segment_invalid:'Discovery archive segment is invalid'};
+function ledgerIntegrityError(reason,segment=null){return Object.assign(new Error(LEDGER_INTEGRITY_MESSAGES[reason]+(segment===null?'':' (segment '+segment+')')),{code:'discovery_archive_integrity',reason,segment});}
+async function readLedgerPointer(env){
+ const object=await env.BUCKET.get(LEDGER_ARCHIVE_POINTER);
+ if(!object)return {etag:null,manifestId:null};
+ let value;try{value=await object.json();}catch(error){if(error?.name==='SyntaxError')throw ledgerIntegrityError('pointer_unreadable');throw error;}
+ if(typeof value?.manifestId!=='string'||!value.manifestId)throw ledgerIntegrityError('pointer_unreadable');
+ return {etag:object.etag??null,manifestId:value.manifestId};
+}
+// No digest of a manifest is recorded anywhere, so it is checked for identity and shape: an entry that lost its object or its digest would otherwise read as an empty segment.
+// Returns null only when the manifest object is absent; the caller decides what that means.
+async function readLedgerManifest(env,manifestId){
+ if(!manifestId)return null;
+ let manifest;try{manifest=await loadJSON(env,ledgerArchiveManifestKey(manifestId));}catch(error){if(error?.name==='SyntaxError')throw ledgerIntegrityError('manifest_invalid');throw error;}
+ if(manifest===null||manifest===undefined)return null;
+ const count=manifest.segmentCount,segments=manifest.segments;
+ const valid=manifest.manifestId===manifestId&&Number.isSafeInteger(count)&&count>0&&Array.isArray(segments)&&segments.length===count
+  &&segments.every((entry,segment)=>entry?.segment===segment&&(entry.object===null?entry.items===0:typeof entry.object==='string'&&entry.object.length>0&&/^[0-9a-f]{64}$/.test(entry.sha256)));
+ if(!valid)throw ledgerIntegrityError('manifest_invalid');
+ return manifest;
+}
+// The stored bytes of the segment version a manifest names, verified against the digest it records; null for a segment the manifest records as never written.
+// Every writer (the Worker before and after AIR-917, the offline split) hashed exactly the bytes it stored.
+async function readLedgerSegmentBytes(env,manifest,segment){
+ const entry=manifest?.segments[segment];
+ if(!entry?.object)return null;
+ const object=await env.BUCKET.get(entry.object);
+ if(!object)throw ledgerIntegrityError('segment_missing',segment);
+ const bytes=await object.arrayBuffer();
+ if(await bytesSha256(bytes)!==entry.sha256)throw ledgerIntegrityError('segment_corrupt',segment);
+ return bytes;
+}
+async function readLedgerSegment(env,manifest,segment){
+ let bytes=await readLedgerSegmentBytes(env,manifest,segment);
+ if(bytes===null)return {};
+ let text=new TextDecoder().decode(bytes);bytes=null;
+ let items;try{items=JSON.parse(text)?.items;}catch{throw ledgerIntegrityError('segment_invalid',segment);}
+ text=null;
+ if(!items||typeof items!=='object'||Array.isArray(items))throw ledgerIntegrityError('segment_invalid',segment);
+ return items;
+}
 function discoveryHolder(value){
  if(value&&typeof value==='object'&&!Array.isArray(value)&&Object.prototype.hasOwnProperty.call(value,'discovery'))return value;
  return {discovery:value||[]};
@@ -2626,14 +2667,23 @@ async function* iterateLedgerItems(env,view,holder,reentry,options,active){
   }
  }finally{stopped=true;release();kick();try{await task;}catch{}}
 }
+// AIR-1056: the one place an integrity failure of the plan becomes observable, whichever read found it.
+async function observedLedgerPlan(env,options){
+ try{return await planDiscoveryLedger(env,options);}
+ catch(error){
+  if(error?.code==='discovery_archive_integrity')console.error(JSON.stringify({event:'discovery_archive_integrity',runId:options.runId||null,kind:options.kind||'commit',reason:error.reason,segment:error.segment}));
+  throw error;
+ }
+}
 // AIR-444: the segment writes of one archive commit take the full fence at most this many writes or milliseconds apart (see planDiscoveryLedger).
 const ARCHIVE_SEGMENT_FENCE_EVERY=8,ARCHIVE_SEGMENT_FENCE_MS=20000,ARCHIVE_SEGMENT_CONCURRENCY=1;
 // Sanitized counters of the archive loop, for its exit and its error marker. The four times do not overlap: `fenceMs` is every full fence of the
 // commit (segments, manifest and pointer), `readMs` the reads of the existing segments, `putMs` the bucket puts of the segments alone; what is left of
 // `elapsedMs` is serialization, hashing and the manifest and pointer puts.
-function archiveCounters(tally,startedAt){return {elapsedMs:Date.now()-startedAt,segments:tally.segments,fences:tally.fences,fencesSkipped:tally.skipped,fenceMs:tally.fenceMs,readMs:tally.readMs,putMs:tally.putMs,bytes:tally.bytes};}
+function archiveCounters(tally,startedAt){return {elapsedMs:Date.now()-startedAt,segments:tally.segments,fences:tally.fences,fencesSkipped:tally.skipped,fenceMs:tally.fenceMs,verifyMs:tally.verifyMs,readMs:tally.readMs,putMs:tally.putMs,bytes:tally.bytes};}
 // A closed vocabulary for the error marker; never the message of the error.
 function archiveStopReason(error){
+ if(error?.code==='discovery_archive_integrity')return error.reason;
  if(error?.code==='epg_step_fenced')return error.detail==='lease_expired'?'step_lease_expired':'step_fenced';
  const message=String(error?.message||'');
  if(/fence lost: lease/i.test(message))return 'discovery_lease';
@@ -2648,7 +2698,7 @@ async function planDiscoveryLedger(env,{runId,latest,mode,lease,pointerEtag,publ
  const planClock={startedAt:Date.now()};const planMark=name=>{planClock[name]=Date.now();};
  epgBoundary(runId,'seal_stage_plan_view','enter');
  const view=await readLedgerView(env,()=>epgBoundary(runId,'seal_stage_plan_locate','exit',{elapsedMs:Date.now()-planClock.startedAt}));planMark('view');epgBoundary(runId,'seal_stage_plan_view','exit',{elapsedMs:Date.now()-planClock.startedAt,count:view.prevKeys?.size,items:view.backlog?.size});
- const archivePointer=await env.BUCKET.get(LEDGER_ARCHIVE_POINTER),archiveEtag=archivePointer?.etag??null,startId=archivePointer?(await archivePointer.json())?.manifestId||null:null;
+ const {etag:archiveEtag,manifestId:startId}=await readLedgerPointer(env);
  // Without an archive, `frozen` (and `full`) is the single growing ledger. Once an archive exists, `full` acts as `frozen`:
  // the full ledger is never rebuilt inside the Worker (ADR 0034, rollback R1).
  const effective=mode==='bounded'?'bounded':startId?'frozen':'full';
@@ -2663,7 +2713,7 @@ async function planDiscoveryLedger(env,{runId,latest,mode,lease,pointerEtag,publ
  }
  // AIR-444: every archive fence is also a mutation boundary of the EPG step, so a step that keeps working keeps its step lease (assertStep renews it
  // once half of it is spent) and one that lost it stops here, before the next write, as `epg_step_fenced`.
- const planStarted=Date.now(),tally={fences:0,skipped:0,fenceMs:0,readMs:0,segments:0,putMs:0,bytes:0};
+ const planStarted=Date.now(),tally={fences:0,skipped:0,fenceMs:0,verifyMs:0,readMs:0,segments:0,putMs:0,bytes:0};
  const fenceChecks=async()=>{
   await epgStepGuard(env);
   if(!await renewDiscoveryLease(env,lease))throw new Error('Discovery archive fence lost: lease');
@@ -2680,12 +2730,12 @@ async function planDiscoveryLedger(env,{runId,latest,mode,lease,pointerEtag,publ
  const segmentFence=async(writes=1)=>{if(sinceFence+writes<=ARCHIVE_SEGMENT_FENCE_EVERY&&Date.now()-lastFenceAt<ARCHIVE_SEGMENT_FENCE_MS){sinceFence+=writes;tally.skipped+=writes;return;}await fence();tally.skipped+=writes-1;sinceFence=writes;};
  const prevKeys=view.prevKeys;
  const start=await readLedgerManifest(env,startId);
- if(startId&&!start)throw new Error('Discovery archive manifest missing');
+ if(startId&&!start)throw ledgerIntegrityError('manifest_missing');
  planMark('manifest');epgBoundary(runId,'seal_stage_plan_manifest','exit',{elapsedMs:Date.now()-planClock.startedAt,segments:start?.segmentCount});
  // Re-entry: keys of the new scan that are not in P's active ledger, read from the segments the starting manifest names.
- const reentry=[],found=new Set(),wanted=new Map();
+ const reentry=[],found=new Set(),wanted=new Map(),verified=new Set();
  for(const key of latestKeys)if(!prevKeys.has(key)){const segment=ledgerArchiveSegment(key,start?.segmentCount||LEDGER_ARCHIVE_SEGMENTS);if(!wanted.has(segment))wanted.set(segment,[]);wanted.get(segment).push(key);}
- if(start)for(const [segment,keys] of wanted){const items=await readLedgerSegment(env,start,segment);for(const key of keys)if(items[key]){reentry.push(items[key].payload);found.add(key);}}
+ if(start)for(const [segment,keys] of wanted){const items=await readLedgerSegment(env,start,segment);verified.add(segment);for(const key of keys)if(items[key]){reentry.push(items[key].payload);found.add(key);}}
  planMark('reentry');epgBoundary(runId,'seal_stage_plan_reentry','exit',{elapsedMs:Date.now()-planClock.startedAt,items:reentry.length,count:wanted.size});
  // AIR-429: a bounded active ledger is the scan plus the part of the backlog that this commit does not archive yet (see planLedgerDrain).
  const drain=effective==='bounded'?planLedgerDrain(view.backlog,latestKeys,ledgerDrainCap()):null;
@@ -2712,7 +2762,7 @@ async function planDiscoveryLedger(env,{runId,latest,mode,lease,pointerEtag,publ
   let current=start,steps=0;
   while(current&&current.manifestId!==named&&steps<LEDGER_ARCHIVE_CHAIN_LIMIT){for(const key of current.upsertedKeys||[])if(prevKeys.has(key))also.add(key);current=current.parentManifestId?await readLedgerManifest(env,current.parentManifestId):null;steps++;}
   const reached=current?current.manifestId===named:named===null&&steps<=LEDGER_ARCHIVE_CHAIN_LIMIT;
-  if(!reached){also.clear();for(let segment=0;segment<start.segmentCount;segment++){const segmentItems=await readLedgerSegment(env,start,segment);for(const key of Object.keys(segmentItems))if(prevKeys.has(key))also.add(key);}}
+  if(!reached){also.clear();for(let segment=0;segment<start.segmentCount;segment++){const segmentItems=await readLedgerSegment(env,start,segment);verified.add(segment);for(const key of Object.keys(segmentItems))if(prevKeys.has(key))also.add(key);}}
  }
  planMark('merge');epgBoundary(runId,'seal_stage_plan_chain','exit',{elapsedMs:Date.now()-planClock.startedAt,count:also.size});
  for(const key of found)also.add(key);
@@ -2739,6 +2789,9 @@ async function planDiscoveryLedger(env,{runId,latest,mode,lease,pointerEtag,publ
   // fence count of a window is its size, so the fence cadence of AIR-444 is unchanged), each is a create-only object under the write id that nothing
   // reads before the pointer moves, and the manifest still names the segments in order, so a failed window leaves only unreferenced objects.
   const ordered=[...bySegment].sort((a,b)=>a[0]-b[0]);
+  // AIR-1056: every segment this commit rewrites is verified before the first write, so a damaged one leaves no new object behind (one at a time, bytes dropped at once). The write loop
+  // reads and verifies each again.
+  if(start){const verifyAt=Date.now();for(const [segment] of ordered)if(!verified.has(segment))await readLedgerSegmentBytes(env,start,segment);tally.verifyMs=Date.now()-verifyAt;}
   // The window is joined before any error leaves it (the caller releases the Discovery lease in its `finally`), and every put re-checks, immediately before it
   // starts, that no sibling has failed and that the last full fence is younger than ARCHIVE_SEGMENT_FENCE_MS (one shared refresh for the whole window).
   let windowFailed=null,refreshing=null,windowSize=0;
@@ -2795,7 +2848,7 @@ async function publishD1Generation(env,runId,files,ledger,watchlist,publication)
  try{
   const next={...files};
   if(ledger){
-   const planned=await planDiscoveryLedger(env,{runId,latest:ledger.holder?.discovery??ledger.latest,mode:ledger.mode,lease,pointerEtag:publication.fence,publishedRunId:publication.phase==='published'?publication.programmeRunId||null:null,holder:ledger.holder||null});
+   const planned=await observedLedgerPlan(env,{runId,latest:ledger.holder?.discovery??ledger.latest,mode:ledger.mode,lease,pointerEtag:publication.fence,publishedRunId:publication.phase==='published'?publication.programmeRunId||null:null,holder:ledger.holder||null});
    await storePlannedDiscovery(env,runId,ledger.meta,planned,next,lease);
   }
   if(next['discovered-films.json']){const pinned=await pinEpg(env);next['discovered-films.json']=mergeCatalogIdentity(next['discovered-films.json'],await loadJSON(pinned,'epg/discovered-films.json'),runId,{writeAvailability:false});}
@@ -2819,7 +2872,7 @@ async function publishEpgGeneration(env,runId,files,ledger=null,watchlist=null){
   let fencedEtag;
   if(ledger){
    const pointer=await env.BUCKET.get(EPG_GENERATION_KEY),published=pointer?await pointer.json():null;fencedEtag=pointer?.etag??null;
-   const planned=await planDiscoveryLedger(env,{runId,latest:ledger.holder?.discovery??ledger.latest,mode:ledger.mode,lease,pointerEtag:fencedEtag,publishedRunId:published?.phase==='published'?published.programmeRunId||null:null,holder:ledger.holder||null});
+   const planned=await observedLedgerPlan(env,{runId,latest:ledger.holder?.discovery??ledger.latest,mode:ledger.mode,lease,pointerEtag:fencedEtag,publishedRunId:published?.phase==='published'?published.programmeRunId||null:null,holder:ledger.holder||null});
    await storePlannedDiscovery(env,runId,ledger.meta,planned,next,lease);
   }
   if(next['discovered-films.json']){const pinned=await pinEpg(env);next['discovered-films.json']=mergeCatalogIdentity(next['discovered-films.json'],await loadJSON(pinned,'epg/discovered-films.json'),runId);}
@@ -2948,7 +3001,7 @@ async function stageSealedGeneration(env,run,{holder,meta,pending,nextWatchlist,
  const lease=await leaseOrWindowBusy(env);
  let planned=null;
  try{
-  planned=await planDiscoveryLedger(env,{runId:run.runId,latest:holder.discovery,mode:discoveryLedgerMode(env),lease,pointerEtag:publication.fence,publishedRunId:publication.phase==='published'?publication.programmeRunId||null:null,holder});
+  planned=await observedLedgerPlan(env,{runId:run.runId,latest:holder.discovery,mode:discoveryLedgerMode(env),lease,pointerEtag:publication.fence,publishedRunId:publication.phase==='published'?publication.programmeRunId||null:null,holder});
   const encoder=new TextEncoder();
   const framing=discoveryDocumentFraming(meta,planned.ledger);
   let source,itemBytes,itemCount;
