@@ -36,11 +36,11 @@ Made by the owner on 23 December 2026, as relayed by the coordinating session; t
 
 - Page `/guide` (nav label «Программа»), served by the same single-page document. `/guide?channel=<channel_id>` is the permanent link of a filter; no channel parameter means all channels. It is not a channel page.
 - Two read-only routes, GET and HEAD, under the existing Access boundary. The name `guide` avoids the existing `/api/programme`.
-  - `GET /api/guide/index` → the **window index**: every accepted show of the window, without card facts. `{asOf, epoch, state, reasons, window:{fromMs, toMs}, categories:[{key, name, position}], channels:[{channelId, name, category, shows:[[start, end, film, flags]]}], films:[[filmId, runtime]]}`. `start` and `end` are Unix seconds (`start_ms / 1000`, `end` may be `null`), `film` is a position in `films`, `flags` carries `matchReason` and `basis`.
+  - `GET /api/guide/index[?channel=<channel_id>]` → the **window index**: every accepted show of the window, without card facts. `{asOf, epoch, state, reasons, window:{fromMs, toMs}, categories:[{key, name, position}], channels:[{channelId, name, category, shows:[[start, end, film, flags]]}], films:[[filmId, runtime]], selected}`. The parameter does not filter the index; it only makes the answer name that channel from the channel snapshot, `selected:{channelId, name, known}`, so a permalink to a channel with no show has a name. `start` and `end` are Unix seconds (`start_ms / 1000`, `end` may be `null`), `film` is a position in `films`, `flags` carries `matchReason` and `basis`.
   - `GET /api/guide/cards?film=<filmId>&film=…` (1 to 24 ids) → `{asOf, epoch, films:{<requested id>: card | {state:'unavailable', reason}}}`. A card holds facts of the Film and of the owner's relation to it, and **no show data**.
 - The server decides which shows are accepted. The browser orders, filters, counts and pages the index, and computes show phase and labels with the shared `/film-availability.js`, so no state about the present is stored or baked into an answer.
 - Page size (24 cards) and the bound of one card request (24 Films) are tuning defaults, not product constraints.
-- Malformed `film` or more than 24 → `400`. A channel parameter naming no channel of the index is an empty filtered feed that keeps the selection.
+- Malformed `channel` or `film`, or more than 24 ids → `400`. A well-formed channel unknown to the catalog and to the index is `known:false`: an empty feed «Канал не найден» that keeps the selection.
 
 ### 2. Identity of a Film and of a show; effective rows
 
@@ -54,7 +54,7 @@ Made by the owner on 23 December 2026, as relayed by the coordinating session; t
 
 The read contract stays in `src/availability-reader.js`; no second identity or availability rule is written.
 
-- **Window index (the existing whole-window read, extended).** After the shared Film/Person gate, **one D1 batch** of a fixed statement count, that is one snapshot. No statement takes a value from an earlier execution: the pin is read by each statement as a subquery, and the carry run is the ADR 0267 pick written over that subquery (the existing exported text, as the by-film statement already does), never a bound run id. Statements: (a) the head, `mode`, `cutover`, `generation`, pinned run, carry run, replay mark, reference-less probe; (b) the window rows under the shared effective-row predicate, a carried row only with `basis='discovery'`; (c) the unattached keys of the run; (d) `identitySetSpecs` over the stored Films of **both** runs in the window, without the carry predicate (a superset, harmless because verdicts are used only for returned rows, so the predicate is evaluated once). Above 40,000 rows in any statement the read is `unavailable`, never truncated.
+- **Window index (the existing whole-window read, extended).** After the shared Film/Person gate, **one D1 batch** of a fixed statement count, that is one snapshot. No statement takes a value from an earlier execution: the pin is read by each statement as a subquery, and the carry run is the ADR 0267 pick written over that subquery, never a bound run id. `FILM_SHOWS_SQL` already does this for the by-film read with carry-over; the pick text `CARRY_PICK_SQL` is private to `src/published-epg.js`, so the statement is composed there or the text is exported, not copied. Statements: (a) the head, `mode`, `cutover`, `generation`, pinned run, carry run, replay mark, reference-less probe; (b) the window rows under the shared effective-row predicate, a carried row only with `basis='discovery'`; (c) the unattached keys of the run; (d) `identitySetSpecs` over the stored Films of **both** runs in the window, without the carry predicate (a superset, harmless because verdicts are used only for returned rows, so the predicate is evaluated once). Above 40,000 rows in any statement the read is `unavailable`, never truncated.
 - **Channels.** Names and effective categories come from the existing channel snapshot (at most 4,000 channels, 100 categories), joined by `channel_id`. Only channels with at least one accepted show are listed. A channel without a category goes to «Без категории», listed last. If the channel catalog cannot be read, the channels are listed in one group by the name on the show row, with reason `channel_catalog_unavailable`.
 - **Film cards (new bounded composition).** For at most 24 requested Films, set-wise reads by `film.id` through the existing owners: redirect to the survivor, canonical display title and original, year, runtime, genres, synopsis, poster, credits, external links, the prediction mark and presentation chips, personal rating and watched, Watchlist membership, started mark. Each optional section carries its own state (`present`, `absent`, `unavailable`); a failed section never fails the request. Statement count does not grow with the number of ids. The answer also carries the current `epoch`, one statement.
 
@@ -72,7 +72,7 @@ The read contract stays in `src/availability-reader.js`; no second identity or a
 - **Order:** `(start, channelId, filmId)` over the index, total and stable for equal starts.
 - **Client state:** one index (replaced only as a whole), a card cache by `filmId`, and the **view**: a contiguous range of the ordered, channel-filtered index, named by the Show keys of its ends, never by array positions.
 - **One index request at a time.** An answer replaces the index atomically, so shows of two publications are never listed together. Cards hold no show data, so a card read at another moment cannot put a show under the wrong publication.
-- **Keeping the view across a replacement:** it starts at the first key of the old view, or at the next show in order if that one is gone, and keeps the old length (at least one page, clipped at the end). The card that was first on screen keeps its screen position when it survives.
+- **Keeping the view across a replacement:** the anchor is the Show key of the first **visible** card. The new view keeps as many shows before the anchor and from it onwards as the old one had (clipped at the ends of the index, at least one page in total), and the anchor card keeps its screen position. If the anchor show is gone, the next show in order takes its place. Shows inserted before the anchor therefore never push it out; shows that fall off an end are reached again by the buttons.
 - **Epoch:** `(pinned run, generation, carry run or none, replay mark set or not)`. It is a freshness hint, not a correctness condition.
 
 | Event | Client action |
@@ -103,7 +103,7 @@ The protocol was run as a throwaway model on the real migration chain ([evidence
 The mockup is [assets/0284-programme-mockup.html](assets/0284-programme-mockup.html) (open locally; it uses `public/styles.css`).
 
 - **Card.** The existing Film Card composition (poster, predicted and actual rating, personal and started flags, title link, facts, mood chips, synopsis, credits) with the screenings block replaced by exactly one show: channel, date, time, status. The shared markup is extracted from `card()`; no second card design. The channel name on it selects that channel. The main page's sidebar filters do not apply here.
-- **Sidebar.** Search filters channel names on the client. Categories collapse; the state is kept in browser storage; by default only the selected channel's category is open, and with «Все каналы» only the first; a search opens the matching ones. A channel's number is its shows in the whole index, archive **and** future, counted from the same list the feed shows; a category header's number is the number of channels listed in it; «Все каналы» shows the total of shows. «Без категории» is last. «Все каналы» clears the filter. A selected channel with no show stays visible as selected with 0. A category with no listed channel is not drawn.
+- **Sidebar.** Search filters channel names on the client. Categories collapse; the state is kept in browser storage; by default only the selected channel's category is open, and with «Все каналы» only the first; a search opens the matching ones. A channel's number is its shows in the whole index, archive **and** future, counted from the same list the feed shows; a category header's number is the number of channels listed in it; «Все каналы» shows the total of shows. «Без категории» is last. «Все каналы» clears the filter. A selected channel with no show stays visible as selected with 0, named by `selected` of the index answer (without the channel catalog, by its id). A category with no listed channel is not drawn.
 - **Paging controls.** «Показать раньше» on top, «Показать позже» at the bottom; on demand, not infinite scroll. Prepending keeps the first visible card at the same screen position (measure before, correct after; posters have fixed dimensions). The view is trimmed at the far end above 240 cards and extended again on demand (a tuning default).
 - **Refresh.** As in the protocol of decision 4: return to a hidden tab and «Обновить». No polling.
 - **Film Detail and back.** A film opened from the section carries `return=/guide…`; `ReturnHome` accepts the closed set of paths `/` and `/guide` (never another path or origin) and labels the link «К программе». Back restores the index, view and scroll from memory; after a reload it reads the index again and places the view at the Show key kept in history state.
@@ -118,8 +118,8 @@ The mockup is [assets/0284-programme-mockup.html](assets/0284-programme-mockup.h
 | --- | --- | --- |
 | loading | request in flight | skeleton channel list and cards |
 | complete and empty | read complete, no accepted show | «В этом окне нет известных показов фильмов на этом канале», with the horizon note |
-| partial | `reference_less_run`, `unbound_rows`, `stale_binding`, `identity_fanout`, `channel_catalog_unavailable` | notice «Показаны не все фильмы»; an empty feed says «Показы неизвестны: расписание неполное», never «нет показов» |
-| updating | pinned run not marked replayed (`replay_not_complete`) | notice «Программа обновляется», carried rows shown |
+| partial | `replay_not_complete`, `reference_less_run`, `unbound_rows`, `stale_binding`, `identity_fanout`, `channel_catalog_unavailable` | notice «Показаны не все фильмы»; an empty feed says «Показы неизвестны: расписание неполное», never «нет показов» |
+| updating | pinned run not marked replayed (`replay_not_complete`) | notice «Программа обновляется», carried rows shown; also `partial`, so an empty feed says «Показы неизвестны: расписание неполное», never «нет показов» |
 | unavailable | marker not `d1`/`open`, no published generation, Film/Person gate closed, schema absent, read error, row cap | `503` with the typed reason; «Программу сейчас прочитать не удалось» and «Повторить». A loaded index stays, labelled as possibly outdated |
 | card unavailable | a requested Film is refused or its read failed | the card says so; the show stays in the feed |
 
@@ -181,6 +181,8 @@ Code only. Rollout in the order of the implementation cards; readers and API are
 | --- | --- |
 | Repeats of one Film, same and other channel | one card per show, own status and deadline; another repeat changes neither |
 | Two storage keys, one survivor, one slot; two survivors at one slot | one card; two cards |
+| 8 or more shows inserted before the visible card, then an index replacement; the visible show removed | the visible card stays with the same count before and after it; the next show takes its place |
+| Permalink to a channel with 0 shows; unknown channel; empty feed while updating | named, 0; «Канал не найден»; «Показы неизвестны» |
 | Tie group of equal `start_ms` larger than a page | stable order, full walk both directions without duplicate or gap |
 | Refused and unattached rows | not listed, `partial`; counters equal the full walk per channel |
 | Pin move or replay mark between index and card reads | card answer shows another epoch; the index is replaced as a whole; the view keeps its place |
@@ -196,7 +198,7 @@ Code only. Rollout in the order of the implementation cards; readers and API are
 | Show without end and runtime; on air; runtime-estimated end | the four labels; no progress bar |
 | Marker held or not `d1`; no generation; cap exceeded; a card section failing; a refused Film | typed `503`; per-section or per-card `unavailable`; never an empty list as proof |
 | Partial and empty | «неизвестны», not «нет» |
-| Unknown channel; malformed or more than 24 film ids | empty filtered feed; `400` |
+| Malformed channel or film id; more than 24 ids | `400` |
 | Redirected and retired Film | survivor card or refusal, per resolver |
 | GET and HEAD | no write (`tests/get-write-audit.mjs`) |
 | Query plans on the real migration chain | index seeks; no catalog or all-run scan |
