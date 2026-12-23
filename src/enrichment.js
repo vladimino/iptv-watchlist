@@ -2771,7 +2771,7 @@ function footerSourceNote(source,kind,started,stage,error){
  const place=/^(opening|closing|storage|guard)$/.test(stage)?stage:'guard';
  try{console.log(JSON.stringify({event:'footer_source_degraded',source:name,class:failure,stage:place,elapsedMs:Math.max(0,Date.now()-(started||Date.now())),...(error?footerFailureCause(error):{})}));}catch{/* a log line is never part of the answer */}
 }
-function footerGuard(env,degraded){
+function footerGuard(env,degraded,stages={}){
  const limit=Number(env?.FOOTER_SOURCE_TIMEOUT_MS)>0?Number(env.FOOTER_SOURCE_TIMEOUT_MS):FOOTER_SOURCE_TIMEOUT_MS;
  return async(name,load)=>{
   let timer=null;
@@ -2792,7 +2792,7 @@ function footerGuard(env,degraded){
    if(['film_person_held','film_person_unavailable','film_person_generation_moved','canonical_read_unavailable','canonical_read_not_authoritative'].includes(error?.code))throw error;
    if(!degraded.includes(name))degraded.push(name);return null;
   }
-  finally{if(timer!==null&&typeof clearTimeout==='function')clearTimeout(timer);}
+  finally{stages[name]=Date.now()-started;if(timer!==null&&typeof clearTimeout==='function')clearTimeout(timer);}
  };
 }
 // The published programme and watchlist of a D1 generation, read with SELECTs only and fenced at the pinned generation. `loadJSON` reads the same documents
@@ -2926,7 +2926,8 @@ function footerCompute(degraded,name,compute,fallback){
  catch{if(!degraded.includes(name))degraded.push(name);return fallback;}
 }
 async function footerStatus(env){
- const degraded=[],guard=footerGuard(env,degraded);
+ // AIR-993: how long each source of this read took (source names and milliseconds only), so the next saving is chosen by measurement. Sources read together overlap.
+ const degraded=[],stages={},startedAt=Date.now(),guard=footerGuard(env,degraded,stages);
  let filmPersonGate=null,filmPersonRefused=false;
  if(typeof CanonicalCatalogReader!=='undefined'){
   const filmPersonStarted=Date.now();
@@ -2977,7 +2978,8 @@ async function footerStatus(env){
  if(canonicalIndex)index=await guard('index',()=>canonicalFooterIndex(env,viewScope,[report,catalog,watchlist]));
  let metadata=filmPersonRefused?null:metadataR2;
  if(filmPersonGate?.mode==='d1'){
-  try{metadata=footerMetadataProjection(await CanonicalCatalogReader.catalogMetadataFromD1(env,footerMetadataIds([report,catalog,watchlist,index]),filmPersonGate,{identityOnly:true}));}
+  const metadataStarted=Date.now();
+  try{metadata=footerMetadataProjection(await CanonicalCatalogReader.catalogMetadataFromD1(env,footerMetadataIds([report,catalog,watchlist,index]),filmPersonGate,{identityOnly:true}));stages.canonical_metadata=Date.now()-metadataStarted;}
   catch(error){
    if(error?.temporary===true&&['film_person_unavailable','canonical_read_unavailable'].includes(error?.code)){metadata=null;if(!degraded.includes('metadata'))degraded.push('metadata');}
    else throw error;
@@ -3037,6 +3039,8 @@ async function footerStatus(env){
    }
   }catch{newUnseen={state:'unknown',rating40to44:null,rating45plus:null};if(!degraded.includes('recommendations'))degraded.push('recommendations');}
  }
+ stages.total=Date.now()-startedAt;
+ try{console.log(JSON.stringify({event:'footer_stages',...stages}));}catch{/* a log line is never part of the answer */}
  const recognized=ledger?.recognized??null,counts=ledger?.counts??null;
  const pendingRecognition=counts?counts.currentUnresolved:null,historicalUnresolved=counts?counts.historicalUnresolved+counts.expiredInactive:null;
  const difference=(total,current)=>Number.isInteger(total)&&Number.isInteger(current)?total-current:null;
