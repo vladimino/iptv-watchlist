@@ -287,7 +287,7 @@ const states=file=>rows(file,"SELECT part,source,status,reason FROM person_enric
  assert.equal(retried.counts.personErrors,0,String(retried.counts.lastError));
  assert.ok(names(w.file).some(r=>r.source==='ai'&&r.value==='Сон Кан'),'the retry went to the AI step and wrote the name');
  assert.ok(seen.every(url=>!/ai/.test(url.replace(/wikidata|Special|EntityData/g,''))),'no lookup was ever made for source ai');
- assert.ok(retried.counts.personAiWrittenByAttempt?.[1]>=1&&retried.counts.personAiExhausted===0,'written answers are counted by attempt: a broken response was not one');
+ assert.ok(retried.counts.personAiWrittenByAttempt?.[1]>=1&&retried.counts.personAiExhausted===0&&retried.counts.personAiBrokenExhausted===0,'written answers are counted by attempt: a broken response was not one');
  assert.ok(retried.counts.personAiTokens>=1&&retried.counts.personAiMicroUsd>=0,'measured tokens and cost are counted');
  {const stored=JSON.parse(rows(w.file,"SELECT * FROM catalog_enrichment_tick ORDER BY started_at DESC LIMIT 1")[0].counts_json);assert.ok(stored.personAiTokens>=1,'the tick diagnostics carry the measured AI tokens');assert.ok(stored.personTotal>=1&&stored.personBacklog>=0&&stored.personRetries>=1,'and the coverage, backlog and retries of the Person state');}
 }

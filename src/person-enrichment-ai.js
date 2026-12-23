@@ -16,6 +16,9 @@ export const DEFAULT_MODEL='@cf/google/gemma-4-26b-a4b-it';
 export const MAX_BATCH=20;
 // AIR-1003 (owner decision): after this many readable answers that did not settle the Person, the model is not asked about the same input again. A broken response or a thrown runner is not an attempt.
 export const ATTEMPT_CAP=5;
+// The second cap (owner decision): after this many BROKEN answers to a request for one Person alone (wrong id, prose, malformed or cut JSON, refused, filtered, wrong shape) the model is not asked about that input again.
+// A thrown runner and a broken answer to a batch of several Persons count for nobody.
+export const BROKEN_CAP=20;
 
 export function assertModel(model){
  if(RETIRED_MODELS.includes(model))throw Object.assign(new Error('person_ai_model_retired'),{code:'person_ai_model_retired',model});

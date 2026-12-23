@@ -151,11 +151,12 @@ export async function recordOutcome(env,{work,outcome,generation,leaseId,now}){
  return moved?{recorded:true}:{recorded:false,reason:'guarded_out'};
 }
 // The durable outcome of ONE Workers AI item (the `name`/`ai` row is created on first use). `work` carries the parent epoch the plan saw; the same guards as every other outcome.
-// The AI row of one Person, as the caller read it: {revision, status, sourceVersion, planEpoch, failures, attempts} or null.
-// `attempts` (AIR-1003) counts the readable model answers for `sourceVersion`, kept as `attempts:N` in `gaps_json`: unlike `failures` it survives a causal re-arm, and rows written before it read as 0.
+// The AI row of one Person, as the caller read it: {revision, status, sourceVersion, planEpoch, failures, attempts, broken} or null.
+// `attempts` (AIR-1003) counts the readable model answers for `sourceVersion`, kept as `attempts:N` in `gaps_json`: unlike `failures` it survives a causal re-arm, and rows written before it read as 0. `broken` counts, the same way, the broken answers to requests for this Person alone.
+const countOf=(row,name)=>Number(new RegExp('"'+name+':(\\d+)"').exec(row.gaps_json||'')?.[1]||0);
 export async function readAiState(env,personId){
  const row=await one(db(env),"SELECT revision,status,source_version,plan_epoch,failures,gaps_json FROM person_enrichment_state WHERE person_id=? AND part='name' AND source='ai'",[personId]);
- return row?{revision:Number(row.revision),status:row.status,sourceVersion:row.source_version??null,planEpoch:Number(row.plan_epoch),failures:Number(row.failures),attempts:Number(/"attempts:(\d+)"/.exec(row.gaps_json||'')?.[1]||0)}:null;
+ return row?{revision:Number(row.revision),status:row.status,sourceVersion:row.source_version??null,planEpoch:Number(row.plan_epoch),failures:Number(row.failures),attempts:countOf(row,'attempts'),broken:countOf(row,'broken')}:null;
 }
 // A TERMINAL answer only: a due / deferred_repair row is a failed attempt, never an answer, so it never suppresses a retry.
 export const answeredDigestOf=row=>row&&(row.status==='complete'||row.status==='complete_with_gaps')?row.sourceVersion:null;
