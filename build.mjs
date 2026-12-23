@@ -653,6 +653,9 @@ writeAtomic('dist/server/index.js',[
  scopedImports('src/discovery-unified-admission.js','DiscoveryUnifiedAdmission','const {database,failed,many,one}=FilmPersonAuthority;\n'+
   'const {TMDB_MOVIE_PROOF_KIND,admitUnified,proofFromDiscoveryRow,tmdbMovieProofDigest}=FilmAdmissionUnified;\n'+
   'const presentedFilmPolicy=policyExcludedPresentedFilm;'),
+ scopedImports('src/letterboxd-diary-feed.js','LetterboxdDiaryFeed','const {database,many,one}=FilmPersonAuthority;\n'+
+  'const {TMDB_DIARY_PROOF_KIND,admitUnified,tmdbDiaryProofDigest}=FilmAdmissionUnified;\n'+
+  'const presentedFilmPolicy=policyExcludedPresentedFilm;'),
  scopedImports('src/identity-evidence-refusal.js','IdentityEvidenceRefusal','const {assertWritable,database,failed,one,readAuthority}=FilmPersonAuthority;\n'+
   'const {fenced}=CanonicalMutations;\n'+
   'const {ownedAttemptCondition}=ReceiptOperationKey;\n'+
