@@ -23,14 +23,16 @@ const CatalogSearch=(()=>{
 
  // ---- filters (AIR-1035): the reader's own parameters; an empty value is no filter ------------------------------------------------
  const GENRES=['Боевик','Вестерн','Военный','Детектив','Документальный','Драма','Исторический','Комедия','Криминал','Мелодрама','Музыкальный','Мультфильм','Приключения','Семейный','Телефильм','Триллер','Ужасы','Фантастика','Фэнтези'];
- const NO_FILTERS=Object.freeze({watchlist:'',genre:'',yearFrom:'',yearTo:''});
- const FILTER_KEYS={watchlist:'cwatch',genre:'cgenre',yearFrom:'cyfrom',yearTo:'cyto'};
+ const NO_FILTERS=Object.freeze({watchlist:'',genre:'',yearFrom:'',yearTo:'',seen:'',rate:''});
+ const SEEN_PARAMS={yes:{watched:'true'},no:{watched:'false'}};
+ const RATE_PARAMS={'4':{rating_min:'4'},'3':{rating_min:'3',rating_max:'3.5'},low:{rating_max:'2.5'},none:{watched:'true',rated:'false'}};
+ const FILTER_KEYS={watchlist:'cwatch',genre:'cgenre',yearFrom:'cyfrom',yearTo:'cyto',seen:'cseen',rate:'crate'};
  const FILTER_PARAMS={watchlist:'watchlist',genre:'genre',yearFrom:'year_min',yearTo:'year_max'};
  const year=value=>/^(19|20)\d\d$/.test(String(value??''))?String(value):'';
  // A value the panel cannot show is no filter.
  function filtersOf(read){
   const genre=String(read('genre')??'');
-  return {watchlist:read('watchlist')==='1'?'1':'',genre:GENRES.includes(genre)?genre:'',yearFrom:year(read('yearFrom')),yearTo:year(read('yearTo'))};
+  return {watchlist:read('watchlist')==='1'?'1':'',genre:GENRES.includes(genre)?genre:'',yearFrom:year(read('yearFrom')),yearTo:year(read('yearTo')),seen:Object.hasOwn(SEEN_PARAMS,read('seen'))?read('seen'):'',rate:Object.hasOwn(RATE_PARAMS,read('rate'))?read('rate'):''};
  }
  const activeCount=filters=>Object.values(filters||{}).filter(Boolean).length;
 
@@ -74,6 +76,7 @@ const CatalogSearch=(()=>{
   if(!q||effectiveSort(q,sort)==='alphabetical')params.set('sort','alphabetical');
   if(anticipated)params.set('anticipated','true');
   for(const [name,param] of Object.entries(FILTER_PARAMS))if(filters?.[name])params.set(param,filters[name]);
+  for(const [param,value] of Object.entries({...SEEN_PARAMS[filters?.seen],...RATE_PARAMS[filters?.rate]}))params.set(param,value);
   params.set('limit',String(LIMIT));
   if(cursor)params.set('cursor',cursor);
   return PATH+'?'+params.toString();
@@ -133,7 +136,7 @@ const CatalogSearch=(()=>{
   return {list:merged,added};
  }
  const INVALID_TEXT={query_too_long:`Запрос длиннее ${QUERY_MAX_CHARS} символов.`,query_too_many_tokens:'В запросе больше 8 слов. Сократи его.'};
- const REFUSED_TEXT={anticipated:'Не удалось прочитать список «Особо жду». Это не значит, что он пуст.'};
+ const REFUSED_TEXT={watched:'Не удалось прочитать просмотры и оценки. Это не значит, что фильмов нет.',anticipated:'Не удалось прочитать список «Особо жду». Это не значит, что он пуст.'};
  // A refused facet (200 with `unavailable`) is not an empty result (ADR 0243 decision 4, ADR 0285 decision 6).
  function refusal(body){
   const refused=Array.isArray(body?.unavailable)?body.unavailable[0]:null;
@@ -241,7 +244,8 @@ const CatalogSearch=(()=>{
    for(const name of Object.keys(NO_FILTERS)){
     const control=field(name);
     if(!control)continue;
-    if(name==='watchlist')control.setAttribute('aria-pressed',String(!!model.filters.watchlist));
+    if(name==='seen'||name==='rate'){for(const button of control.querySelectorAll?.('button')||[])button.setAttribute('aria-pressed',String(button.dataset.value===model.filters[name]));}
+    else if(name==='watchlist')control.setAttribute('aria-pressed',String(!!model.filters.watchlist));
     // A year still being typed is left alone.
     else if(name==='genre'||control!==globalThis.document?.activeElement)control.value=model.filters[name];
    }
@@ -398,6 +402,12 @@ const CatalogSearch=(()=>{
     if(genre&&!(genre.options?.length>1))genre.innerHTML='<option value="">Все жанры</option>'+GENRES.map(name=>`<option value="${name}">${name}</option>`).join('');
     field('watchlist')?.addEventListener?.('click',()=>this.setFilters({watchlist:model.filters.watchlist?'':'1'}));
     genre?.addEventListener?.('change',event=>this.setFilters({genre:event.target.value}));
+    // «Не смотрел» and a rating exclude each other: choosing one drops the other.
+    for(const name of ['seen','rate'])field(name)?.addEventListener?.('click',event=>{
+     const value=event.target?.closest?.('button')?.dataset.value;
+     if(value===undefined)return;
+     this.setFilters({[name]:value,...(name==='seen'&&value==='no'?{rate:''}:{}),...(name==='rate'&&value&&model.filters.seen==='no'?{seen:''}:{})});
+    });
     // A year applies when it is complete or emptied.
     for(const name of ['yearFrom','yearTo'])field(name)?.addEventListener?.('input',event=>{const value=event.target.value;if(!value||year(value))this.setFilters({[name]:value});});
     panel?.querySelector?.('[data-catalog-filter-reset]')?.addEventListener?.('click',()=>this.setFilters(NO_FILTERS));

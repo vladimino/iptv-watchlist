@@ -61,15 +61,15 @@ const TOP=FILM_SEARCH_PREFIX_TOP;
 
 // Capabilities (decision 4). Basic search needs only the Film tables; everything keyed by another domain is typed unavailable until that domain delivers it.
 export const FILM_SEARCH_SORTS=Object.freeze({relevance:'available',alphabetical:'available',predicted_rating:'unavailable',own_rating:'unavailable',year:'unavailable',availability:'unavailable'});
-export const FILM_SEARCH_FILTERS=Object.freeze({watchlist:'available',anticipated:'available',year:'available',runtime:'available',genre:'available',available:'unavailable',rated:'unavailable',watched:'unavailable',has_prediction:'unavailable'});
-const FACETS=Object.freeze({watchlist:'available',anticipated:'available',year:'available',runtime:'available',genre:'available',availability:'unavailable',rated:'unavailable',watched:'unavailable',prediction:'unavailable'});
+export const FILM_SEARCH_FILTERS=Object.freeze({watchlist:'available',anticipated:'available',year:'available',runtime:'available',genre:'available',available:'unavailable',rated:'available',watched:'available',has_prediction:'unavailable'});
+const FACETS=Object.freeze({watchlist:'available',anticipated:'available',year:'available',runtime:'available',genre:'available',availability:'unavailable',rated:'available',watched:'available',prediction:'unavailable'});
 // The same tables when the availability domain is injected.
 const WITH_AVAILABILITY=Object.freeze({
  sorts:Object.freeze({...FILM_SEARCH_SORTS,availability:'available'}),
  filters:Object.freeze({...FILM_SEARCH_FILTERS,available:'available',soon:'available'}),
  facets:Object.freeze({...FACETS,availability:'available'}),
 });
-const UNAVAILABLE_FILTER_PARAMS=Object.freeze({available:'availability',rated:'rated',watched:'watched',has_prediction:'prediction'});
+const UNAVAILABLE_FILTER_PARAMS=Object.freeze({available:'availability',has_prediction:'prediction'});
 const SCHEMA_OBJECTS=['film_search_term','film_search_term_by_film','film_search_sort','film_search_sort_order'];
 const SCHEMA_PIN_SQL="SELECT (SELECT 1 FROM film_search_term INDEXED BY film_search_term_by_film LIMIT 1) AS term,(SELECT 1 FROM film_search_sort INDEXED BY film_search_sort_order LIMIT 1) AS sort";
 const NO_SUCH_SCHEMA=/no such (table|index)/i;
@@ -127,6 +127,12 @@ const bool=(value,code)=>{
  throw bad('invalid_request',code);
 };
 
+const ratingOf=value=>{
+ const n=typeof value==='number'?value:typeof value==='string'&&/^[0-5](\.[05])?$/.test(value)?Number(value):NaN;
+ if(n>=0.5&&n<=5&&Number.isInteger(n*2))return n;
+ throw bad('invalid_request','invalid_rating');
+};
+
 // Accepts a URLSearchParams-like or a plain object. Unknown parameters (UTM keys and any other unrecognized name) are ignored: they are not validated, not bound into the query digest or cursor, and never reach SQL, plan selection or the work budget. Known parameters stay strictly validated. Write and control APIs keep their own contracts.
 // `availability` is whether the caller injected that domain; without it its filters and its sort are refused.
 export function parseFilmSearchRequest(input={},{availability=false}={}){
@@ -162,6 +168,9 @@ export function parseFilmSearchRequest(input={},{availability=false}={}){
   if(!genre)throw bad('invalid_request','invalid_genre');
   filters.genre=genre;
  }
+ for(const param of ['watched','rated'])if(source[param]!=null&&source[param]!=='')filters[param]=bool(source[param],'invalid_'+param);
+ if(source.rating_min!=null&&source.rating_min!=='')filters.ratingMin=ratingOf(source.rating_min);
+ if(source.rating_max!=null&&source.rating_max!=='')filters.ratingMax=ratingOf(source.rating_max);
  // Present only when used, so the query digest of every other request is unchanged.
  if(availability)for(const param of ['available','soon'])if(source[param]!=null&&source[param]!=='')filters[param]=bool(source[param],'invalid_'+param);
  const refused=[];
@@ -358,10 +367,51 @@ async function openAnticipation(ctx){
  ctx.anticipated=new Set(items.map(item=>item.filmId));
 }
 
+// ---- watched and rating (AIR-1035) ------------------------------------------------------------------------------------------------
+// Both are facts of Personal keyed by film.id. «Watched» is a watched fact or a known rating, as on the Person page; no fact is «not watched» here.
+class PersonalUnavailable extends Error{}
+const STAGE_A_SQL="SELECT state,generation,flip_generation AS flip FROM personal_stage WHERE stage='A'";
+const WATCHED_ROW="((x.kind='watched' AND x.value=1) OR (x.kind='rating' AND x.value IS NOT NULL))";
+const personalFilters=f=>f.watched!=null||f.rated!=null||f.ratingMin!=null||f.ratingMax!=null;
+async function openPersonal(ctx){
+ let marker;
+ try{marker=await ctx.db.prepare(STAGE_A_SQL).bind().first();}catch{throw new PersonalUnavailable();}
+ ctx.stats.roundTrips+=1;ctx.stats.statements+=1;ctx.stats.probeStatements+=1;
+ if(!marker||marker.state!=='open'||marker.flip==null||Number(marker.generation)!==Number(marker.flip))throw new PersonalUnavailable();
+}
+function passesPersonal(f,fact){
+ const rating=fact?.rating??null;
+ if(f.watched!=null&&!!fact?.watched!==f.watched)return false;
+ if(f.rated!=null&&(rating!==null)!==f.rated)return false;
+ if(f.ratingMin!=null&&!(rating!==null&&rating>=f.ratingMin))return false;
+ if(f.ratingMax!=null&&!(rating!==null&&rating<=f.ratingMax))return false;
+ return true;
+}
+// A filter that keeps only Films with a personal fact is driven by the sort rows of those Films, in one statement per page, not by a walk of the catalog.
+function personalSource(f){
+ if(f.ratingMin!=null||f.ratingMax!=null||f.rated===true){
+  const where=["x.kind='rating' AND x.value IS NOT NULL"],params=[];
+  if(f.ratingMin!=null){where.push('x.value>=?');params.push(f.ratingMin);}
+  if(f.ratingMax!=null){where.push('x.value<=?');params.push(f.ratingMax);}
+  return {where:where.join(' AND '),params};
+ }
+ return f.watched===true?{where:WATCHED_ROW,params:[]}:null;
+}
+const personalSpec=source=>({phases:2,decide:(ctx,ph,rows)=>decideAlphabetical(ctx,rows),fetch:async(ctx,ph,pos,n)=>{
+ const desc=ctx.request.direction==='desc',after=desc?'<':'>',order=desc?' DESC':'';
+ const films='film_id IN (SELECT x.film_id FROM personal_fact x WHERE '+source.where+')';
+ if(ph===0){
+  const sql='SELECT sort_key,film_id FROM film_search_sort WHERE unnamed=0 AND '+films+(pos?` AND (sort_key,film_id)${after}(?,?)`:'')+` ORDER BY sort_key${order},film_id${order} LIMIT ?`;
+  return (await read(ctx,sql,[...source.params,...(pos||[]),n],'probeStatements')).map(row=>({pos:[row.sort_key,row.film_id],filmId:row.film_id}));
+ }
+ const sql="SELECT film_id FROM film_search_sort WHERE unnamed=1 AND sort_key='' AND "+films+(pos?` AND film_id${after}?`:'')+` ORDER BY film_id${order} LIMIT ?`;
+ return (await read(ctx,sql,[...source.params,...(pos||[]),n],'probeStatements')).map(row=>({pos:[row.film_id],filmId:row.film_id}));
+}});
+
 // ---- per-candidate probes, one batch for a chunk of Films --------------------------------------------------------------------------
 async function probe(ctx,filmIds,{names=false,sort=false}={}){
  const ids=[...new Set(filmIds)];
- const out={names:new Map(),sort:new Map(),watch:new Set(),meta:new Map()};
+ const out={names:new Map(),sort:new Map(),watch:new Set(),meta:new Map(),personal:new Map()};
  const f=ctx.request.filters;
  const wantMeta=f.yearMin!==null||f.yearMax!==null||f.runtimeMin!==null||f.runtimeMax!==null||f.genre!==null;
  for(const group of chunks(ids)){
@@ -371,6 +421,7 @@ async function probe(ctx,filmIds,{names=false,sort=false}={}){
   if(sort){statements.push({sql:`SELECT film_id,sort_key,unnamed FROM film_search_sort WHERE film_id IN (${marks})`,params:group});kinds.push('sort');}
   if(f.watchlist!==null){statements.push({sql:`SELECT film_id FROM watchlist_film WHERE film_id IN (${marks})`,params:group});kinds.push('watch');}
   if(wantMeta){statements.push({sql:`SELECT film_id,year,runtime,genres_json FROM film_metadata WHERE film_id IN (${marks})`,params:group});kinds.push('meta');}
+  if(personalFilters(f)){statements.push({sql:`SELECT film_id,kind,value FROM personal_fact WHERE film_id IN (${marks})`,params:group});kinds.push('personal');}
   if(!statements.length)continue;
   const results=await reads(ctx,statements,'probeStatements');
   results.forEach((rows,i)=>{
@@ -379,7 +430,12 @@ async function probe(ctx,filmIds,{names=false,sort=false}={}){
     if(kind==='names'){if(!out.names.has(row.film_id))out.names.set(row.film_id,[]);out.names.get(row.film_id).push({nameId:Number(row.name_id),text:row.term,mask:Number(row.src_mask)});}
     else if(kind==='sort')out.sort.set(row.film_id,{sortKey:row.sort_key,unnamed:Number(row.unnamed)});
     else if(kind==='watch')out.watch.add(row.film_id);
-    else out.meta.set(row.film_id,row);
+    else if(kind==='personal'){
+     const fact=out.personal.get(row.film_id)||{watched:false,rating:null};
+     if(row.kind==='rating'&&row.value!==null){fact.rating=Number(row.value);fact.watched=true;}
+     if(row.kind==='watched'&&Number(row.value)===1)fact.watched=true;
+     out.personal.set(row.film_id,fact);
+    }else out.meta.set(row.film_id,row);
    }
   });
  }
@@ -398,6 +454,7 @@ const genreKey=name=>GENRE_SYNONYMS.find(group=>group.includes(name))?.[0]??name
 function passesFilters(filters,filmId,probed,anticipated){
  if(filters.watchlist!==null&&probed.watch.has(filmId)!==filters.watchlist)return false;
  if(filters.anticipated!=null&&anticipated.has(filmId)!==filters.anticipated)return false;
+ if(personalFilters(filters)&&!passesPersonal(filters,probed.personal.get(filmId)))return false;
  const meta=probed.meta.get(filmId);
  if(filters.yearMin!==null||filters.yearMax!==null||filters.runtimeMin!==null||filters.runtimeMax!==null||filters.genre!==null){
   if(!meta)return false;
@@ -830,6 +887,12 @@ export async function searchFilms(env,input,deps={}){
   return refusal([...(request.sort==='availability'?[{kind:'sort',facet:'availability',...facet}]:[]),...(['available','soon'].some(param=>Object.hasOwn(request.filters,param))?[{kind:'filter',facet:'availability',...facet}]:[])],{sorts:FILM_SEARCH_SORTS,filters:FILM_SEARCH_FILTERS});
  };
  // An identity lookup applies no filter.
+ if(personalFilters(request.filters)&&request.mode!=='identity'){
+  try{await openPersonal(ctx);}catch(error){
+   if(!(error instanceof PersonalUnavailable))throw error;
+   return refusal(['watched','rated'].map(facet=>({kind:'filter',facet,capability:'unavailable',reason:'personal_unavailable'})),{sorts:ctx.capabilities.sorts,filters:{...ctx.capabilities.filters,watched:'unavailable',rated:'unavailable'}});
+  }
+ }
  if(request.filters.anticipated!=null&&request.mode!=='identity'){
   try{await openAnticipation(ctx);}catch(error){
    if(!(error instanceof AnticipationUnavailable))throw error;
@@ -852,6 +915,7 @@ export async function searchFilms(env,input,deps={}){
   try{({plan,traversal}=await searchWithAvailability(ctx));}catch(error){return refuseAvailability(error);}
  }else if(request.mode!=='identity'){
   if(request.sort==='relevance'){plan='relevance';traversal=await walk(ctx,RELEVANCE_SPEC);}
+  else if(personalSource(request.filters)){plan='personal';traversal=await walk(ctx,personalSpec(personalSource(request.filters)));}
   else{
    const source=await setSource(ctx);
    let done=null;
