@@ -61,6 +61,20 @@ const canonical=async(file,filmId)=>{const answer=(await ReadModel.displayTitles
  assert.deepEqual(r.writes,[]);
 }
 
+{// 1c. a Ratings reference of a Film with no localization yet (a Diary admission before enrichment) reads its labelled original title, only while the stored title is blank
+ const file=world();
+ run(file,"UPDATE film SET original_title='Kandahar' WHERE id='film:tmdb:104';");
+ const events=[{id:'rb',type:'ratings',at:AT,details:{added:[{id:'tmdb_104',title:null,tmdb:'104',rating:3}],updated:[{id:'tmdb_104',title:'Kept Snapshot'}]}}];
+ const r=route(file,await seed(file,events)),details=async()=>by((await r.get()).body,'rb').details;
+ let got=await details();
+ assert.deepEqual([got.added[0].title,got.added[0].titleLabel],['Kandahar','original_title']);
+ assert.deepEqual([got.updated[0].title,got.updated[0].titleLabel],['Kept Snapshot',undefined],'a stored title is kept and not labelled');
+ run(file,`INSERT INTO film_dimension (film_id,dimension,status,source,source_version,provenance_json,value,authority,updated_at) VALUES ('film:tmdb:104','localization','provisional','wikidata','v1','{"sources":["x"]}','Кандагар',NULL,'${PAST}');`);
+ got=await details();
+ assert.deepEqual([got.added[0].title,got.added[0].titleLabel],['Кандагар',undefined],'the current title replaces the fallback on the next read');
+ assert.deepEqual(r.writes,[]);
+}
+
 {// 2. a later localization changes only the next read; the event list, ids and cursor are the same
  const file=world(),records=await seed(file,eventsOf()),r=route(file,records);
  const first=(await r.get()).body;

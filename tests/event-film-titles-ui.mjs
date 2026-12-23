@@ -74,6 +74,8 @@ assert.equal(ctx.api.toastQueue.length,0);
 assert.deepEqual([...ctx.loadedEvents.keys()].sort(),localized.events.map(e=>e.id).sort(),'the journal holds the same events, by the same ids');
 assert.equal(eventToastDetail(by(localized,'st')),'Эпидемия (1995)','the toast line shows the current title');
 assert.equal(eventToastDetail(by(plain,'st')),'Outcast (1995)');
+page.o={added:[{id:'tmdb_104',title:'Kandahar',titleLabel:'original_title',tmdb:'104',rating:3}]};
+assert.match(vm.runInContext('ratingsDetailsHTML(o)',page),/>Kandahar, исходное название<\/a> · 3\.0 ★/,'a Ratings line labels the original title');
 const blank={id:'blank-started',type:'started',at:'2026-11-29T14:00:00.000Z',film:{id:'one',title:null,year:1999,tmdb:'11'}};
 const blankCard=card(blank);
 assert.match(blankCard,/Название недоступно \(1999\)/,'a started event with no stored title says so and keeps the year');

@@ -1741,9 +1741,10 @@ async function presentEventFilmTitles(env,events){
    const blank=!(typeof ref.film.title==='string'&&ref.film.title.trim());
    const state=titles.states instanceof Map?titles.states.get(ref.key):null;
    // A proven owner conflict is response-only. Ratings, including a tmdb_<n> reference, show it even when a stored
-   // title string remains. Started keeps its blank-title rule and is the only consumer of the original-title fallback.
+   // title string remains. Started keeps its blank-title rule. A blank Started or Ratings title of a title_missing Film
+   // is the only consumer of the labelled original-title fallback (ADR 0243 decision 2).
    if(state==='title_conflict'&&(ref.eventType==='ratings'||((ref.eventType==='started'||ref.eventType==='unstarted')&&blank)))ref.film.titleState='title_conflict';
-   else if((ref.eventType==='started'||ref.eventType==='unstarted')&&blank&&state==='title_missing'&&titles.fallbacks instanceof Map){
+   else if((ref.eventType==='started'||ref.eventType==='unstarted'||ref.eventType==='ratings')&&blank&&state==='title_missing'&&titles.fallbacks instanceof Map){
     const fallback=titles.fallbacks.get(ref.key);
     if(fallback&&fallback.label==='original_title'&&typeof fallback.value==='string'&&fallback.value){ref.film.title=fallback.value;ref.film.titleLabel='original_title';}
    }
