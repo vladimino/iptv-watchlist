@@ -28,11 +28,11 @@ const PersonCatalog=(()=>{
 
  // ---- state and its URL (pure) ---------------------------------------------------------------------------------------------------
  // {q, role, watched, watchlist, programme, sort, dir}: sort and dir are always effective; the defaults are left out of the URL.
- const defaultSort=q=>q?'relevance':'name';
+ const defaultSort=q=>q?'relevance':'watched';
  function normalize(input={}){
   const q=String(input.q??'').trim();
   let sort=Object.hasOwn(NATURAL,input.sort)?input.sort:defaultSort(q);
-  if(sort==='relevance'&&!q)sort='name';
+  if(sort==='relevance'&&!q)sort=defaultSort(q);
   const dir=sort!=='relevance'&&(input.dir==='asc'||input.dir==='desc')?input.dir:NATURAL[sort];
   return {q,role:ROLES.some(([id])=>id&&id===input.role)?input.role:'',watched:!!input.watched,watchlist:!!input.watchlist,programme:!!input.programme,sort,dir};
  }
@@ -53,7 +53,7 @@ const PersonCatalog=(()=>{
  const withParams=(path,query)=>{const text=query.toString();return path+(text?'?'+text:'');};
  const pageHref=state=>withParams(PAGE,params(state));
  function requestPath(state,cursor){const query=params(state);if(cursor)query.set('cursor',cursor);return withParams(API,query);}
- // A changed text keeps an order the owner chose; the default order follows the text (relevance with it, name without).
+ // A changed text keeps an order the owner chose; the default order follows the text (relevance with it, the watched count without).
  function change(state,patch){
   const wasDefault=state.sort===defaultSort(state.q)&&state.dir===NATURAL[state.sort];
   return normalize({...state,...('q' in patch&&wasDefault?{sort:undefined,dir:undefined}:{}),...patch});

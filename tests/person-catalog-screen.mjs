@@ -15,7 +15,10 @@ const url=search=>Screen.pageHref(Screen.parse(search));
 const request=(search,cursor)=>Screen.requestPath(Screen.parse(search),cursor);
 assert.equal(url(''),'/people');
 assert.equal(url('?q=%20&role=x&watched=yes&sort=junk&dir=up&return=%2F'),'/people','unknown values are the defaults');
-assert.equal(url('?dir=desc&programme=1&watchlist=1&watched=1&role=both'),'/people?role=both&watched=1&watchlist=1&programme=1&sort=name&dir=desc');
+assert.equal(url('?dir=desc&sort=name&programme=1&watchlist=1&watched=1&role=both'),'/people?role=both&watched=1&watchlist=1&programme=1&sort=name&dir=desc');
+assert.equal(Screen.parse('').sort,'watched','the default order without a text is the watched count');
+assert.equal(url('?sort=watched'),'/people');
+assert.equal(url('?sort=name'),'/people?sort=name','an explicit order stays in the address');
 assert.equal(url('?sort=relevance'),'/people','relevance has no meaning without text');
 assert.equal(url('?q=a&sort=relevance&dir=desc'),'/people?q=a');
 assert.equal(url('?q=a&sort=name'),'/people?q=a&sort=name');
@@ -26,7 +29,7 @@ assert.equal(request(''),'/api/catalog/persons');
 const state=Screen.parse('');
 assert.equal(Screen.change(state,{q:'a'}).sort,'relevance','a text brings its default order');
 assert.equal(Screen.change(Screen.parse('?sort=films'),{q:'a'}).sort,'films','a chosen order is kept');
-assert.equal(Screen.change(Screen.parse('?q=a'),{q:''}).sort,'name');
+assert.equal(Screen.change(Screen.parse('?q=a'),{q:''}).sort,'watched');
 assert.equal(Screen.change(state,{q:'a',sort:'name',dir:'desc'}).dir,'desc');
 
 const refusal=(code,reason=null)=>{const body={contract:'person-catalog/1',state:'error',error:{code,reason}};frozen(body);return body;};
@@ -35,11 +38,12 @@ for(const code of ['stale_cursor','invalid_cursor','cursor_mismatch'])assert.equ
 assert.match(fail(503,'person_search_index_unbuilt').text,/Поиск по имени и список сейчас недоступны/);
 assert.match(fail(422,'sort_unavailable','query_too_broad','?q=a&sort=films').text,/числу фильмов доступна для более точного запроса/);
 assert.match(fail(422,'sort_unavailable','query_too_broad','?q=a&sort=watched').text,/числу просмотренных/);
-assert.deepEqual(fail(503,'unavailable','x','?watched=1').actions.map(item=>item[0]),['retry','reset']);
+assert.deepEqual(fail(503,'unavailable','x','?watched=1&sort=name').actions.map(item=>item[0]),['retry','reset']);
+assert.deepEqual(fail(503,'unavailable','x').actions.map(item=>item[0]),['retry','by-name'],'the default order is a count order: the name order stays reachable');
 assert.deepEqual(fail(503,'unavailable','x','?sort=films').actions.map(item=>item[0]),['retry','by-name']);
 assert.deepEqual(fail(503,'unavailable','x','?role=actor&sort=watched').actions.map(item=>item[0]),['retry','reset','by-name'],'a filter does not hide the way out of an unread count order');
-assert.match(fail(503,'unavailable','secret_reason').text,/не значит, что людей в нём нет/);
-assert.doesNotMatch(fail(503,'unavailable','secret_reason').text,/secret/);
+assert.match(fail(503,'unavailable','secret_reason','?sort=name').text,/не значит, что людей в нём нет/);
+assert.doesNotMatch(fail(503,'unavailable','secret_reason','?sort=name').text,/secret/);
 assert.match(fail(400,'invalid_request','query_too_long','?q=a').text,/длиннее 200/);
 assert.equal(Screen.failure(0,null,state).text,'Не удалось загрузить список.');
 assert.equal(Screen.failure(502,{error:{code:'stale_cursor'}},state).kind,'error','only the contract names a typed error');
@@ -183,7 +187,7 @@ function open(search='',{navigation='push'}={}){
  await app.calls.at(-1).answer(page([]));
  assert.match(app.status(),/Никого не нашли/);
  await app.act('clear');
- assert.equal(app.current,'/people');assert.equal(app.at('query').value,'');
+ assert.equal(app.current,'/people?sort=name');assert.equal(app.at('query').value,'');
 }
 { // an empty page that has `next` is continued, then handed to the owner; «никого» only at the end
  const app=open('?q=a');

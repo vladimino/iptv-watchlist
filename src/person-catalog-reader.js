@@ -35,12 +35,13 @@ export function parsePersonCatalogRequest(input={}){
   if(given(key)!==null&&given(key)!=='1')throw invalid('invalid_'+key);
   flags[key]=given(key)==='1';
  }
- const wanted=given('sort');
+ // A text with nothing left after the search fold («!!!») matches nobody. The shared parser reads it as no text at all, which would answer it with the whole catalog.
+ const typed=typeof source.q==='string'&&source.q.trim()!=='';
+ // Without a text the default order is the watched count, most first (ADR 0271, amendment of 2026-12-23); a text keeps relevance.
+ const wanted=given('sort')??(typed?null:'watched');
  if(wanted!==null&&!Object.hasOwn(SHARED_SORTS,wanted)&&!COUNT_SORTS.includes(wanted))throw invalid('invalid_sort');
  const counted=COUNT_SORTS.includes(wanted),dir=given('dir');
  if(dir!==null&&dir!=='asc'&&dir!=='desc')throw invalid('invalid_direction');
- // A text with nothing left after the search fold («!!!») matches nobody. The shared parser reads it as no text at all, which would answer it with the whole catalog.
- const typed=typeof source.q==='string'&&source.q.trim()!=='';
  const shared=parsePersonSearchRequest({q:source.q,limit:source.limit,cursor:source.cursor,sort:wanted===null||counted||wanted==='relevance'&&typed?null:SHARED_SORTS[wanted],direction:counted?null:dir});
  const nothing=typed&&shared.mode==='browse',relevance=!counted&&(wanted==='relevance'||wanted===null&&(nothing||shared.sort==='relevance'));
  if(relevance&&dir==='desc')throw invalid('direction_not_supported');
