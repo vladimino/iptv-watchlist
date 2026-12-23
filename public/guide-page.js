@@ -200,6 +200,8 @@ const GuidePage = (() => {
       try {body = await getJson('/api/guide/cards?' + ids.map(id => 'film=' + encodeURIComponent(id)).join('&'));} catch {}
       for (const id of ids) {
         requested.delete(id);
+        // A failed read keeps the card the reader has, outside `cards`, so the next tick asks for it again.
+        if (!body?.films?.[id] && stale.has(id)) continue;
         stale.delete(id);
         cards.set(id, body?.films?.[id] || {state: 'unavailable'});
       }
@@ -387,6 +389,8 @@ const GuidePage = (() => {
     if (!current.length) return [...blocks, block('empty', `<p class="guide-empty">${partial() ? 'Показы неизвестны: расписание неполное' : 'В этом окне нет известных показов фильмов' + (channel ? ' на этом канале' : '')}</p>`), note('horizon-end', HORIZON + '.')];
     blocks.push(from === 0 && noPast ? note('no-past', HEAD_NOTE) : more('earlier', 'data-guide-earlier', 'Более ранние'));
     let day = null;
+    // The start of the latest film show of the channel that has begun: whatever started before it is over.
+    const latest = whole().reduce((max, show) => show.start <= time ? Math.max(max, show.start) : max, 0);
     for (let i = from; i < to; i++) {
       const show = current[i], key = M.idOf(show);
       if (dayKey(show.start) !== day) {
@@ -394,7 +398,7 @@ const GuidePage = (() => {
         blocks.push(block('day' + day, `<h3 class="guide-day"><span>${escape(capital(madrid(show.start, {weekday: 'long', day: 'numeric', month: 'long'})))}</span></h3>`));
       }
       const card = cards.get(show.filmId) || stale.get(show.filmId) || null;
-      blocks.push(block(key, `<div class="guide-item" data-key="${escape(key)}" data-start="${show.start}" data-channel-id="${escape(show.channelId)}" data-film-id="${escape(show.filmId)}">${hooks.card(card, show, time)}</div>`));
+      blocks.push(block(key, `<div class="guide-item" data-key="${escape(key)}" data-start="${show.start}" data-channel-id="${escape(show.channelId)}" data-film-id="${escape(show.filmId)}">${hooks.card(card, show, time, show.start < latest)}</div>`));
     }
     blocks.push(more('later', 'data-guide-later', 'Более поздние'));
     if (to === current.length) blocks.push(note('horizon-end', 'Позже показы пока не известны. ' + HORIZON + '.'));
@@ -438,9 +442,11 @@ const GuidePage = (() => {
   const due = () => !document.hidden && now() - readAt >= M.REFRESH_MS;
   function tick() {
     if (!active) return;
-    if (due() && !indexPromise) refresh();
+    // A refresh reads the cards itself once the index has answered; after a failed one the next tick does.
+    const refreshing = due() && !indexPromise;
+    if (refreshing) refresh();
     paint();
-    readCards();
+    if (!refreshing) readCards();
   }
   function arm() {
     clearTimeout(timer);
@@ -587,6 +593,8 @@ const GuidePage = (() => {
     channel = named || stored(CHANNEL_KEY) || null;
     const saved = options.navigation === 'push' ? null : window.history.state?.guide;
     filters = {watchlist: 'all', watched: 'all', ...storedFilters(), ...saved?.filters};
+    // Filters returned by Back are the current choice again, also for the next visit.
+    if (saved?.filters) store(FILTER_KEY, JSON.stringify(filters));
     restore = saved?.view ? saved : null;
     noPast = false;
     panelOpen = false;

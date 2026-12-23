@@ -1940,17 +1940,19 @@ function card(film){
   tail:`<div class="screenings">${state.period!=='soon'?group(film,'archive'):''}${state.period!=='archive'?group(film,'future'):''}</div>${!periodShows(film,'all').length?'<p class="archive-only">Нет показов в текущем окне программы</p>':''}${filmSupportsStarted(film)?startedButton(film):''}${bellHTML(film)}`});
 }
 // One show of the guide: the time column. A status is said only for the show on air (ADR 0288); an estimated end is marked «≈».
-function guideTimeColumn(show,runtime,now){
+function guideTimeColumn(show,runtime,now,over=false){
  const lib=availabilityLib(),info=lib?lib.showPhase({start:show.start,end:show.end},now,{runtimeMinutes:runtime}):{phase:'unknown',end:null};
  const time=madridStamp(show.start,{hour:'2-digit',minute:'2-digit'}),live=info.phase==='on_air'&&info.end!==null;
  const hint=show.basis==='title_duration'?`<span class="match-hint" title="${escapeHTML(matchHintText(show.matchReason))}" aria-label="${escapeHTML(matchHintText(show.matchReason))}"> ≈</span>`:'';
  const status=live?`<p class="guide-status">В эфире · запись ≈ ${madridStamp(info.end,{hour:'2-digit',minute:'2-digit'})}</p><div class="guide-progress" data-guide-progress data-start="${show.start}" data-end="${info.end}"><i></i></div>`:'';
- return {kind:live?'is-live':show.start>now?'is-future':'is-past',html:`<time class="guide-time" datetime="${new Date(show.start).toISOString()}">${time}</time>${hint}${status}`};
+ // With no known end a started show is not dimmed until a later show of the channel has begun.
+ const past=show.start<=now&&(info.phase!=='unknown'||over);
+ return {kind:live?'is-live':past?'is-past':'is-future',html:`<time class="guide-time" datetime="${new Date(show.start).toISOString()}">${time}</time>${hint}${status}`};
 }
 // The compact card of one show from the card facts of GET /api/guide/cards (ADR 0288). `card` is null while it is read; an unread section is named,
 // never drawn as none, except the forecast, which the card only shows when it exists.
-function guideCard(data,show,now){
- const column=guideTimeColumn(show,data?.runtime??show.runtime,now);
+function guideCard(data,show,now,over){
+ const column=guideTimeColumn(show,data?.runtime??show.runtime,now,over);
  const article=(classes,id,body,action='')=>`<article class="movie-card guide-card ${column.kind}${classes}"${id?` data-film-id="${escapeHTML(id)}"`:''}><div class="guide-when">${column.html}${action}</div>${body}</article>`;
  if(!data)return article(' guide-skeleton','','<div class="guide-body"></div>');
  if(data.state==='unavailable'||!data.filmId)return article('','','<div class="guide-body"><p class="guide-missing">Данные о фильме сейчас недоступны</p></div>');
