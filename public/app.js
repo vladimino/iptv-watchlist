@@ -618,7 +618,7 @@ function filmListNote(film){
  if(!list)return film.catalogOnly?'Только в каталоге':'';
  if(list.member===true)return '';
  if(list.member===false)return film.catalogOnly?'Только в каталоге':'Не в watchlist';
- return list.state==='unavailable'?'Watchlist сейчас прочитать не удалось':'Неизвестно, есть ли фильм в watchlist';
+ return 'Watchlist сейчас прочитать не удалось';
 }
 function renderFilmShell(){
  const id=filmScreen,screen=$('#film-screen');
@@ -1927,12 +1927,16 @@ function guideCard(data,show,now){
   catalogOnly:data.watchlist?.state==='absent'||data.watchlist?.member===false,url:links.url,letterboxdUrl:links.letterboxdUrl,letterboxdLid:links.letterboxdLid,tmdbId:tmdb||undefined,canonicalIdentity:tmdb?'tmdb:'+tmdb:undefined};
  const item={prediction,actualRating:actual,moodGroups:data.chips?.moodGroups||[],fingerprint:{plotMechanics:data.chips?.plotMechanics||[]}};
  const started=data.started?.state==='present'&&data.started.id?String(data.started.id):'';
- const unread=[[data.prediction,'Прогноз'],[data.personal,'Оценки'],[data.watchlist,'Watchlist'],[credit,'Участники'],[data.started,'Отметка о просмотре']].filter(([section])=>section?.state==='unavailable').map(([,label])=>label);
+ const unrated=[data.prediction,data.chips,data.personal].some(section=>section?.state==='unavailable');
+ const unread=[[data.metadata,'Сведения о фильме'],[data.watchlist,'Watchlist'],[credit,'Участники'],[data.started,'Отметка о просмотре']].filter(([section])=>section?.state==='unavailable').map(([,label])=>label);
+ // A role that is credited but could not be named is not an empty role.
+ const roles=credit.state==='unavailable'?[]:[[credit.roles?.directors,'Режиссёр'],[credit.roles?.actors,'В ролях']].filter(([state])=>state==='unavailable').map(([,label])=>`<p class="guide-missing">${label}: сейчас недоступно</p>`);
  const href=ReturnHome.withReturn(filmHref(film.id),guideTarget());
  return cardShell(film,{item,filterableCredits:false,
   classes:`${film.catalogOnly?' is-catalog':''}${started&&startedIds.has(started)?' is-started':''}${actual!==null||prediction?' has-score':''}`,
   titleLink:`<a class="film-open" href="${escapeHTML(href)}" data-film-id="${escapeHTML(film.id)}">${filmTitleHTML(film)}</a>`,
-  tail:`${unread.length?`<p class="guide-missing">Сейчас недоступны: ${unread.join(', ').toLocaleLowerCase('ru')}</p>`:''}${guideShowBlock(show,film.runtime,now)}${started?startedButton({id:started,title:film.title,original:film.original,titleState:film.titleState}):''}`});
+  flags:unrated?'<p class="guide-unrated">Оценки сейчас недоступны</p>':'',
+  tail:`${roles.join('')}${unread.length?`<p class="guide-missing">Сейчас недоступны: ${unread.join(', ').toLocaleLowerCase('ru')}</p>`:''}${guideShowBlock(show,film.runtime,now)}${started?startedButton({id:started,title:film.title,original:film.original,titleState:film.titleState}):''}`});
 }
 function onGuideClick(event){
  const personLink=event.target.closest?.('a[data-person-link]');

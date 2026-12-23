@@ -161,7 +161,7 @@ const GuidePage = (() => {
       }
       if (active) paint();
       // Another publication than the one of the index: read it again, once per epoch; the card cache stays.
-      if (body?.epoch !== undefined && index && JSON.stringify(body.epoch) !== JSON.stringify(index.epoch) && JSON.stringify(body.epoch) !== epochAsked) {
+      if (body?.epoch != null && index && JSON.stringify(body.epoch) !== JSON.stringify(index.epoch) && JSON.stringify(body.epoch) !== epochAsked) {
         epochAsked = JSON.stringify(body.epoch);
         await readIndex();
       }

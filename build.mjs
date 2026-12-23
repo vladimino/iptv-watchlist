@@ -461,10 +461,11 @@ writeAtomic('dist/server/index.js',[
   'const {declaredLanguage}=LocalizationResolution;\n'+
   'const {openPersonGate,readCanonicalPerson}=CanonicalPersonReader;\n'+
   'const {PERSON_FILM_ID_SQL,readAllPersonFilms,readPersonFilmsByYear}=PersonFilmographyReader;\n'+
-  'const {displayTitles:canonicalDisplayTitles}=CanonicalReadModel;\n'+
+  'const {displayTitles:canonicalDisplayTitles,resolveRedirects,canonicalReaderMode}=CanonicalReadModel;\n'+
+  'const {listStartedIds,readAuthority:readStartedAuthority}=StartedD1;\n'+
   'const {personFaultReason,resolvePersonInput}=PersonSearchReader;\n'+
   'const {personDetailEntry}=PersonDetailRoute;\n'+
-  'const {PROGRAMME_MARKS_MAX,filmInJsonSql,programmeState,readFactAuthorities,readPersonalMarks,readProgrammeMarks,readProgrammeSet,readWatchlistMarks,sameFactAuthorities,watchedFilmSql,watchlistFilmSql}=PersonFilmFacts;'),
+  'const {PROGRAMME_MARKS_MAX,UNREAD_PERSONAL,filmInJsonSql,programmeState,readFactAuthorities,readPersonalMarks,readProgrammeMarks,readProgrammeSet,readWatchlistMarks,sameFactAuthorities,watchedFilmSql,watchlistFilmSql}=PersonFilmFacts;'),
  scopedImports('src/person-document-route.js','PersonDocumentRoute','const {personPageIdentity}=PersonPageRoute;'),
  scopedImports('src/person-catalog-reader.js','PersonCatalogReader','const {normalizeFilmSearchText}=FilmSearch;\n'+
   'const {NAMED_PERSONS_SQL,PersonSearchError,encodePersonSearchCursor,hydratePersonCards,openPersonSearchCursor,parsePersonSearchRequest,personQueryDigest,personSearchCompleteSet,personSearchContext,personSearchGate,personSearchIndexVerdict,personSearchReads,searchPersons}=PersonSearchReader;\n'+
@@ -635,12 +636,15 @@ writeAtomic('dist/server/index.js',[
   'const {database,many}=FilmPersonAuthority;'),
  scopedImports('src/person-enrichment-counters.js','PersonEnrichmentCounters',''),
  scopedImports('src/person-enrichment-status.js','PersonEnrichmentStatus','const {database}=FilmPersonAuthority;'),
+ scopedImports('src/catalog-enrichment-availability.js','CatalogEnrichmentAvailability','const {database,one}=FilmPersonAuthority;\n'+
+  'const {readAvailabilityByFilm}=AvailabilityReader;'),
  scopedImports('src/catalog-enrichment-drain.js','CatalogEnrichmentDrain','const {initPersonTick,tallyPersonUnit,tallyPersonAi}=PersonEnrichmentCounters;\n'+
   'const {createGateReuse,database,many,one}=FilmPersonAuthority;\n'+
   'const {reportTick,admissionOpen}=CatalogEnrichmentEpisodeD1;\n'+
   'const {ANCHOR_WHERE,DISAGREES,LOCKED_CORE,OCCUPANCY_PART_WHERE,RUNNABLE_PART_WHERE,UNIVERSAL_SQL,acquireLease,catchupMarkedPreference,catchupStep,consumeSignal,justifiedFilms,mootPending,mootPresent,readCatchup,readControl,readUniversal,releaseLease,renewLease,runnableSignals,seedAhead}=CatalogEnrichmentStore;\n'+
   'const {anchorDigest,applicableSources,computeAnchors,nextClass,priorityClass,universalPriorityClass}=CatalogEnrichmentPlan;\n'+
   'const {usableCoreField,usableCoreReadiness}=FilmReadiness;\n'+
+  'const {AVAILABILITY_PRIORITY_PAGE,availabilityPriorityFacts,openAvailabilityPriority}=CatalogEnrichmentAvailability;\n'+
   'const {processFilm,CODE_VERSION}=CatalogEnrichmentProducer;\n'+
   'const {filmFailure,logFilmFailure}=CatalogEnrichmentProducer;\n'+
   'const {addCounts:addProvenance,emptyCounts:emptyProvenanceCounts}=FilmMetadataProvenance;\n'+
@@ -715,6 +719,9 @@ writeAtomic('dist/server/index.js',[
  fs.readFileSync('src/admin/letterboxd-archive.js','utf8'),
  scoped('src/epg-channel-d1.js','EpgChannelD1'),
  scoped('src/domain/epg-channel-admin.js','EpgChannelAdmin'),
+ scopedImports('src/guide-route.js','GuideRoute','const {readGuideEpoch,readGuideWindow}=AvailabilityReader;\n'+
+  'const {guideFilmCards}=PersonPageRoute;\n'+
+  'const {readSnapshot}=EpgChannelD1;'),
  fs.readFileSync('src/admin/channels.js','utf8'),
  scoped('src/domain/limbo-inventory.js','LimboInventory'),
  fs.readFileSync('src/admin/limbo.js','utf8'),

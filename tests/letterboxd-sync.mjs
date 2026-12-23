@@ -335,6 +335,15 @@ async function wholeRun({ratings,watchlist,reconcile=okPort('done'),now=T('2026-
  const r=await wholeRun({ratings:okPort('finished'),watchlist:failing,reconcile:okPort('done')});assert.equal(r.result.reason,'complete','a failing effects hook never fails the slot');
  assert.equal(r.b.map.size,2);
 }
+// 5c4. A failed effects drain is retried in the same run, after the slot is closed, a bounded number of times; a drained retry ends it.
+{
+ for(const [answers,expected] of [[[false,false,true],3],[[false,false,false,false,false],1+Sync.LIMITS.effectsRetryMs.length],[[true],1]]){
+  let calls=0;
+  const watchlist={run:async()=>({done:true,outcome:'committed'}),afterRecorded:async()=>({drained:answers[calls++]===true})};
+  const r=await wholeRun({ratings:okPort('finished'),watchlist,reconcile:okPort('done')});
+  assert.equal(r.result.reason,'complete');assert.equal(calls,expected);
+ }
+}
 // 5d. Multi-action phase with a wake, and the deadline: no retry crosses the next slot's due instant.
 {
  const f=fresh(),wf=workflow(),e=env({db:f.db,wf});await activate(e);
@@ -911,5 +920,73 @@ async function wholeRun({ratings,watchlist,reconcile=okPort('done'),now=T('2026-
   const o=await portsOf(other).ratings.run({env:{},slotKey:'2026-11-21T1030',epoch:1,now:()=>T('2026-11-21T09:40:00Z')});
   assert.deepEqual([o.outcome,o.counts,o.event],['interrupted',null,undefined]);
  }
+}
+// AIR-1054: a short D1 fault. The reconciliation and the close are tried again in the SAME run; a successor run publishes what the first scan observed instead of scanning again.
+{
+ const films=[{id:'3oAs',title:'Teenage Mutant Ninja Turtles',year:2014}];
+ const committed=okPort('committed',{snapshotVersion:41,total:396,added:films,addedCount:1,removed:[],removedCount:0});
+ const stepsOf=(failures,slept)=>({async do(name,fn){if(name.startsWith('close-')&&failures.n>0){failures.n--;return {closed:false,reason:'d1_unavailable'};}return fn();},async sleepUntil(name){slept.push(name.replace(/-\d+$/,''));}});
+ const events=f=>f.db.sql("SELECT type,payload_json AS p FROM letterboxd_slot_event ORDER BY type").map(r=>JSON.parse(r.p));
+ // One failed reconciliation and one failed close: one run, two pauses, the slot closes.
+ let thrown=0;const slept=[],flaky={run:async()=>{if(!thrown++)throw new Error('D1 outage');return {done:true,outcome:'done'};}};
+ const now=T('2026-11-21T09:40:00Z');
+ const one=await wholeRun({ratings:okPort('finished'),watchlist:committed,reconcile:flaky,hooks:{},now,b:bucket()});
+ assert.equal(one.result.status,'finished');assert.equal(thrown,2,'the thrown reconciliation is tried again');
+ {const f=fresh(),wf=workflow(),e=env({db:f.db,wf});await activate(e);const started=await Sync.ensure(e,{now});
+  const r=await Sync.run(e,{slotKey:started.slot,series:0,epoch:1},stepsOf({n:1},slept),{now:()=>now+60000,ports:{ratings:okPort('finished'),watchlist:committed,reconcile:okPort('done')}});
+  assert.equal(r.reason,'complete');assert.deepEqual(slept,['close-retry']);}
+ // A Workflows replay (cached step results, a later clock) keeps the retry it had decided on, with the same step names.
+ {const f=fresh(),wf=workflow(),e=env({db:f.db,wf});await activate(e);const started=await Sync.ensure(e,{now});
+  const cache=new Map(),names=[];let clock=now+60000;
+  const replay=(failures,crash)=>({async do(name,fn){names.push(name);if(cache.has(name))return cache.get(name);const out=name.startsWith('close-')&&!name.startsWith('close-retry')&&failures.n-->0?{closed:false,reason:'d1_unavailable'}:await fn();cache.set(name,out);return out;},async sleepUntil(name){if(crash)throw new Error('suspended');}});
+  const payload={slotKey:started.slot,series:0,epoch:1},hooks={now:()=>clock,ports:{ratings:okPort('finished'),watchlist:committed,reconcile:okPort('done')}};
+  await assert.rejects(Sync.run(e,payload,replay({n:1},true),hooks),/suspended/);
+  const before=names.splice(0);clock=T('2026-11-21T15:24:00Z');
+  const resumed=await Sync.run(e,payload,replay({n:0},false),hooks);
+  assert.equal(resumed.reason,'complete');assert.deepEqual(names.slice(0,before.length),before);}
+ // The close keeps failing: the run ends unclosed, the successor series publishes the carried films and never scans again.
+ const f=fresh(),wf=workflow(),e=env({db:f.db,wf});await activate(e);const started=await Sync.ensure(e,{now});
+ const first=await Sync.run(e,{slotKey:started.slot,series:0,epoch:1},stepsOf({n:9},[]),{now:()=>now+60000,ports:{ratings:okPort('finished'),watchlist:committed,reconcile:okPort('done')}});
+ assert.equal(first.stopped,true);assert.equal(events(f).length,0);
+ wf.instances.get('lbsync_20261121_1030_0').status='complete';
+ const again=await Sync.ensure(e,{now:now+3600000});assert.equal(again.series,1);
+ let scans=0,drains=0;
+ const rescan={run:async()=>{scans++;return {done:true,outcome:'no_change'};},afterRecorded:async()=>{drains++;return {drained:true};}};
+ const second=await Sync.run(e,{slotKey:started.slot,series:1,epoch:1},step(),{now:()=>now+3660000,ports:{ratings:okPort('finished'),watchlist:rescan,reconcile:okPort('done')}});
+ assert.equal(second.reason,'complete');assert.equal(scans,0,'no second scan');assert.equal(drains,1,'the pending effects of the snapshot are applied');
+ const wl=events(f).find(x=>x.type==='watchlist');
+ assert.deepEqual([wl.outcome,wl.addedCount,wl.added.map(x=>x.id),wl.snapshotVersion],['committed',1,['3oAs'],41]);
+}
+// AIR-1054: the database itself fails from the reconciliation on, as on 2026-12-23. The real error classification, `admit` and `closeSlot` run; only D1 answers with its network error.
+// The third case fails only the read of the Events authority marker inside the close, which carries its own error code.
+for(const [what,fails] of [['the marker read only',(method,sql)=>/event_authority/.test(sql||'')],['reads and writes',()=>true],['writes only',method=>method==='batch']]){
+ const run=async({healsOnPause})=>{
+  const f=fresh(),wf=workflow(),e=env({db:f.db,wf});await activate(e);
+  const now=T('2026-11-21T09:40:00Z'),started=await Sync.ensure(e,{now});
+  const state={down:false,refused:0},slept=[];
+  const guard=(method,fn,sql)=>async(...args)=>{if(state.down&&fails(method,sql)){state.refused++;throw new Error('D1_ERROR: Network connection lost.');}return fn(...args);};
+  const wrap=(statement,sql)=>({inner:statement,bind:(...params)=>wrap(statement.bind(...params),sql),first:guard('first',()=>statement.first(),sql),all:guard('all',()=>statement.all(),sql),run:guard('run',()=>statement.run(),sql)});
+  const db={prepare:sql=>wrap(f.db.prepare(sql),sql),batch:guard('batch',statements=>f.db.batch(statements.map(x=>x.inner||x)))};
+  const steps={async do(name,fn){if(name.startsWith('reconcile-')&&!name.startsWith('reconcile-retry')&&!slept.length)state.down=true;return fn();},async sleepUntil(name){slept.push(name.replace(/-\d+$/,''));if(healsOnPause)state.down=false;}};
+  const watchlist=okPort('committed',{snapshotVersion:41,total:396,added:[{id:'3oAs',title:'Teenage Mutant Ninja Turtles',year:2014}],addedCount:1,removed:[],removedCount:0});
+  const reconcile={run:async()=>{if(state.down)throw new Error('D1_ERROR: Network connection lost.');return {done:true,outcome:'done'};}};
+  const result=await Sync.run({...e,DB:db},{slotKey:started.slot,series:0,epoch:1},steps,{now:()=>now+60000,ports:{ratings:okPort('finished'),watchlist,reconcile}});
+  state.down=false;
+  return {f,e,wf,now,started,result,slept,state};
+ };
+ const events=f=>f.db.sql("SELECT payload_json AS p FROM letterboxd_slot_event WHERE type='watchlist'").map(r=>JSON.parse(r.p));
+ // A fault that ends within the first pause: the same run closes the slot with the films.
+ const short=await run({healsOnPause:true});
+ assert.deepEqual([short.result.reason,short.result.status],['complete','finished'],what);
+ assert.deepEqual(events(short.f)[0].added.map(x=>x.id),['3oAs'],what);
+ // A fault that outlasts the run: every pause is taken, the slot stays open, and the successor publishes the films without a second scan.
+ const long=await run({healsOnPause:false});
+ assert.ok(long.state.refused>0,what);assert.equal(long.result.stopped,true,what);assert.equal(events(long.f).length,0,what);
+ assert.deepEqual(long.slept,['reconcile-retry','reconcile-retry','close-retry','close-retry'],what);
+ long.wf.instances.get('lbsync_20261121_1030_0').status='complete';
+ assert.equal((await Sync.ensure(long.e,{now:long.now+3600000})).series,1,what);
+ let scans=0;
+ await Sync.run(long.e,{slotKey:long.started.slot,series:1,epoch:1},step(),{now:()=>long.now+3660000,ports:{ratings:okPort('finished'),watchlist:{run:async()=>{scans++;return {done:true,outcome:'no_change'};}},reconcile:okPort('done')}});
+ assert.equal(scans,0,what);assert.deepEqual(events(long.f)[0].added.map(x=>x.id),['3oAs'],what);
 }
 console.log('letterboxd-sync ok');

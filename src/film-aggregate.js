@@ -25,6 +25,7 @@ import {CREDIT_SELECTION_SQL,database} from './film-person-authority.js';
 import {declaredLanguage,localizationInputsFromRows,ownerCandidatesFromEntries,resolveFilmTitle} from './localization-sources.js';
 import {canonicalCreditName} from './domain/canonical-person-read-model.js';
 import {readFilmAggregateIdentity,REQUEST_STATEMENT_BUDGET,FILM_AGGREGATE_CONTRACT} from './film-aggregate-resolver.js';
+import {filmMembershipStatement,filmMembershipSection} from './watchlist-d1.js';
 import {COHORT_SQL,MISSING_LID_ADMISSION,predictionEligibility} from './prediction-lid-only-exclusion.js';
 
 export {FILM_AGGREGATE_CONTRACT};
@@ -119,9 +120,9 @@ export function aliases(resolution){
  const a=resolution.authorized||{tmdb_movie:[],tmdb_tv:[],letterboxd_lid:[]};
  const over=new Set(resolution.aliasOverflow||[]);
  // The resolver keeps at most 8 aliases per scheme; the others are not read. Only the schemes a section reads count (a TV number is never a storage key).
- const lidOverflow=over.has('letterboxd_lid'),movieOverflow=over.has('tmdb_movie');
+ const movieOverflow=over.has('tmdb_movie');
  return {
-  lids:[...a.letterboxd_lid],movies:[...a.tmdb_movie],lidOverflow,overflow:lidOverflow||movieOverflow,
+  lids:[...a.letterboxd_lid],movies:[...a.tmdb_movie],overflow:movieOverflow||over.has('letterboxd_lid'),
   // Prediction pointers, published EPG film ids and ratings_view alias ids: the lid itself and tmdb_<n>.
   storageIds:[...a.letterboxd_lid,...a.tmdb_movie.map(n=>'tmdb_'+n)].sort(),
   // The ratings link index form.
@@ -493,41 +494,14 @@ async function eligibilitySection(db,resolution){
  return predictionEligibility({inCohort});
 }
 
-// ---- Watchlist (decision 5: source authority ADR 0186 vs projection ADR 0203, and the negative proof) ----
-const CURRENT_SNAPSHOT='(SELECT snapshot_id FROM watchlist_current WHERE id=1)';
-const WATCHLIST_SQL="SELECT (SELECT json_object('rows',COUNT(*),'mode',MAX(mode),'generation',MAX(generation),'writes',MAX(writes)) FROM watchlist_authority WHERE id=1) AS source,"
- +"(SELECT json_object('version',version,'snapshotId',snapshot_id,'listSha256',list_sha256,'filmCount',film_count,'drained',effects_drained_version) FROM watchlist_current WHERE id=1) AS pointer,"
- +'(SELECT COUNT(*) FROM watchlist_member WHERE snapshot_id='+CURRENT_SNAPSHOT+') AS members,'
- +'(SELECT json_group_array(lid) FROM watchlist_member WHERE snapshot_id='+CURRENT_SNAPSHOT+' AND lid IN (SELECT value FROM json_each(?))) AS listed,'
- +"(SELECT COUNT(*) FROM watchlist_member m INNER JOIN watchlist_admission_pending p ON p.lid=m.lid WHERE m.snapshot_id="+CURRENT_SNAPSHOT+" AND p.state NOT IN ('resolved','superseded')) AS admissions,"
- +"(SELECT COUNT(*) FROM watchlist_member m INNER JOIN watchlist_membership_handoff h ON h.lid=m.lid WHERE m.snapshot_id="+CURRENT_SNAPSHOT+" AND h.state<>'settled') AS handoffs,"
- +"(SELECT json_object('rows',COUNT(*),'mode',MAX(mode),'generation',MAX(generation)) FROM watchlist_membership_authority WHERE id=1) AS projection,"
- +'(SELECT COUNT(*) FROM watchlist_film WHERE film_id=?) AS projected,'
- +"(SELECT json_object('version',version,'member',member) FROM watchlist_film_fence WHERE film_id=?) AS filmFence";
-async function watchlistSection(db,fence,set,filmId){
- const params=[JSON.stringify(set.lids),filmId,filmId];
- const read=x=>({source:json(x.source),pointer:json(x.pointer),members:Number(x.members),listed:list(x.listed).map(String).sort(),admissions:Number(x.admissions),handoffs:Number(x.handoffs),projection:json(x.projection),projected:Number(x.projected),filmFence:json(x.filmFence)});
- const s=read(await row(db,WATCHLIST_SQL,params));
- if(Number(s.source?.rows)!==1||(s.source.mode!=='d1'&&s.source.mode!=='epg'))return {section:unavailable('watchlist_unavailable')};
- const p=s.pointer;
- const token={generation:Number(s.source.generation),version:p?Number(p.version):null,snapshotId:p?.snapshotId??null,listSha256:p?.listSha256??null,projection:s.projection&&Number(s.projection.rows)===1?{mode:s.projection.mode,generation:Number(s.projection.generation)}:null};
- let member,reason=null;
- if(s.source.mode!=='d1'){member=null;reason='source_epg_mode';}
- else if(s.source.writes!=='open'){member=null;reason='source_held';}
- else if(!p||!p.snapshotId||Number(p.version)===0||s.members!==Number(p.filmCount)){member=null;reason='snapshot_incomplete';}
- else if(s.listed.length)member=true;
- else if(!set.lids.length){member=null;reason='no_verified_alias';}
- // Only the first eight verified lids were checked: a lid that was not is a lid that might be listed, so a negative is never stated.
- else if(set.lidOverflow){member=null;reason='alias_overflow';}
- // A listed lid that is not settled might be this Film: false is never stated while one exists.
- else if(s.admissions>0||s.handoffs>0){member=null;reason='unresolved_listed_ids';}
- else member=false;
- const source={member:member??'unknown',...(reason?{reason}:{}),lids:s.listed,authority:s.source.mode,generation:token.generation,version:token.version,snapshotId:token.snapshotId,listSha256:token.listSha256};
- const projection=token.projection?{member:s.projected>0,authority:token.projection.mode,generation:token.projection.generation,...(s.filmFence?{fence:{version:Number(s.filmFence.version),member:Number(s.filmFence.member)===1}}:{})}:{member:'unknown',reason:'projection_unavailable'};
- // A difference between the source and the projection, or effects not yet drained for the current version, is lag (never a correction of either).
- const lag=(typeof member==='boolean'&&typeof projection.member==='boolean'&&member!==projection.member)||(p!=null&&Number(p.drained)<Number(p.version));
- const section={status:member===null?'unknown':set.lidOverflow?'partial':'present',source,projection,lag,token,...(set.lidOverflow?{reason:'budget_exceeded'}:{})};
- const after=async()=>{if(!fence.redeem())return false;return digestOf(read(await row(db,WATCHLIST_SQL,params)))===digestOf(s);};
+// ---- Watchlist (amendment of 2026-12-23): the `watchlist_film` row of the survivor, under the ADR 0203 marker. ----
+async function watchlistSection(db,fence,filmId){
+ const [sql,params]=filmMembershipStatement(filmId);
+ const read=async()=>{const r=await row(db,sql,params);return {mode:r.mode??null,generation:r.generation==null?null:Number(r.generation),member:Number(r.member)};};
+ const s=await read(),{state,member,reason}=filmMembershipSection(s);
+ if(state!=='present')return {section:unavailable(reason)};
+ const section={status:'present',member,authority:s.mode,generation:s.generation,token:{mode:s.mode,generation:s.generation}};
+ const after=async()=>{if(!fence.redeem())return false;return digestOf(await read())===digestOf(s);};
  return {section,after};
 }
 
@@ -720,7 +694,7 @@ export async function readSections(env,resolution,budget,{predictionRead=null,ex
  }
  if(legacyRoute)afters.push(['predictions',legacyRoute]);
  if(ratingsAvailable)afters.push(['ratings',ratings.after]);
- const watchlist=await guarded(budget,'watchlist_unavailable',fence=>watchlistSection(db,fence,set,resolution.filmId));
+ const watchlist=await guarded(budget,'watchlist_unavailable',fence=>watchlistSection(db,fence,resolution.filmId));
  out.watchlist=watchlist.section;
  if(watchlist.after)afters.push(['watchlist',watchlist.after]);
  const display=await guarded(budget,'display_unavailable',fence=>displaySection(db,fence,resolution,policy));

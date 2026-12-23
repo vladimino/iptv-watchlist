@@ -18,6 +18,7 @@ html.guide-screen .status-footer{margin-top:28px}
 .guide-warning{border-color:#6d6436;color:#e6dba8}
 .guide-status{margin:2px 0 0;font-size:12px;color:var(--muted)}
 .guide-missing{margin:6px 0;padding:0 19px;font-size:13px;color:var(--muted)}
+.guide-unrated{margin:6px 0 0;font-size:11px;color:var(--muted);opacity:.75}
 .guide-feed .screenings.guide-one{display:block}
 .guide-feed .movie-card{padding-bottom:58px}
 .guide-feed .channel-filter{text-decoration:none}

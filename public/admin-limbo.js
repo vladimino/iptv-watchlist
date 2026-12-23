@@ -101,6 +101,10 @@ const LIMBO_ERROR_TEXT = {
   unknown_attention: 'Такого режима очереди нет.',
   stale_cursor: 'Страница устарела. Откройте список заново.',
   evaluation_failed: 'Модель не смогла оценить снимок. Ничего не изменено.',
+  observation_index_unavailable: 'Индекс наблюдений сейчас не прочитан, поэтому следующая страница не показана. Это не конец списка: загруженные строки остаются, повторите «Показать ещё».',
+  coordination_unavailable: 'Состояние discovery сейчас не прочитано, поэтому следующая страница очереди действий не показана. Это не конец списка: загруженные строки остаются, повторите «Показать ещё».',
+  localization_unavailable: 'Конфликты локализации сейчас не прочитаны, поэтому следующая страница не показана. Это не конец списка: загруженные строки остаются, повторите «Показать ещё».',
+  metadata_unavailable: 'Состояние метаданных сейчас не прочитано, поэтому следующая страница не показана. Это не конец списка: загруженные строки остаются, повторите «Показать ещё».',
   method_not_allowed: 'Страница делает только GET-запросы.',
 };
 const LIMBO_DEBOUNCE_MS = 200;
@@ -117,7 +121,7 @@ const LIMBO_RECOVERY_FILM_ID = /^[A-Za-z0-9_-]{1,80}$/;
 
 const LIMBO_FRESH_MS = 60 * 60 * 1000;
 const LIMBO_FILM_CHANGES = 50;
-const limboLive = {pin: null, snapshot: null, counts: null, filmStates: null, shownAt: null, filmNotice: null, adoptBaseline: false, seq: 0, controller: null, timer: null, pending: null, stale: false, next: null, state: null, selected: null};
+const limboLive = {filmRead: null, ids: new Set(), counts: null, filmStates: null, shownAt: null, filmNotice: null, adoptBaseline: false, seq: 0, controller: null, timer: null, pending: null, next: null, state: null, selected: null};
 // One entry per rendered «Разобрать прогноз» panel: the stored film id it reads, whether it is open, the pin of its last
 // answer and a sequence number so that an older answer never replaces a newer one.
 const limboRecovery = new Map();
@@ -205,17 +209,17 @@ function limboDays(ms) {
   return hours >= 1 ? hours + ' ч.' : 'меньше часа';
 }
 
-function limboSnapshotText(snapshot) {
-  if (!snapshot) return 'Снимок ещё не прочитан.';
-  const generation = String(snapshot.programmeRunId || '').slice(0, 8) || '—';
+function limboReadText(read) {
+  if (!read) return 'Данные ещё не прочитаны.';
+  const generation = String(read.runId || '').slice(0, 8) || '—';
   const parts = [
-    'Поколение ' + generation + ', программа от ' + limboDate(snapshot.programmeUpdatedAt),
-    'оценка на ' + limboDate(snapshot.evaluatedAt),
-    snapshot.queuePresent === false ? 'очереди прогнозов нет в хранилище' : 'очередь прогнозов от ' + limboDate(snapshot.queueRefreshedAt) + (snapshot.queueProgrammeRunId && snapshot.queueProgrammeRunId !== snapshot.programmeRunId ? ' (поколение ' + String(snapshot.queueProgrammeRunId).slice(0, 8) + ')' : ''),
-    snapshot.indexPresent === false ? 'индекса прогнозов нет в хранилище' : 'индекс прогнозов прочитан',
+    'Поколение ' + generation + ', опубликовано ' + limboDate(read.publishedAt),
+    'оценка на ' + limboDate(read.evaluatedAt),
+    read.queuePresent === false ? 'очереди прогнозов нет в хранилище' : 'очередь прогнозов от ' + limboDate(read.queueRefreshedAt) + (read.queueProgrammeRunId && read.queueProgrammeRunId !== read.runId ? ' (поколение ' + String(read.queueProgrammeRunId).slice(0, 8) + ')' : ''),
+    read.indexPresent === false ? 'индекса прогнозов нет в хранилище' : 'индекс прогнозов прочитан',
   ];
   let text = parts.join(' · ') + '.';
-  if (snapshot.clock && snapshot.clock.anomalies && snapshot.clock.anomalies.length) text += ' Часы: ' + snapshot.clock.anomalies.map(code => LIMBO_ANOMALY_TEXT[code] || code).join(', ') + '.';
+  if (read.clock && read.clock.anomalies && read.clock.anomalies.length) text += ' Часы: ' + read.clock.anomalies.map(code => LIMBO_ANOMALY_TEXT[code] || code).join(', ') + '.';
   return text;
 }
 
@@ -1132,17 +1136,15 @@ function limboContextHtml(view) {
 function limboShow(view, state) {
   const loading = document.querySelector('#limbo-loading');
   const error = document.querySelector('#limbo-error');
-  const stale = document.querySelector('#limbo-stale');
   const empty = document.querySelector('#limbo-empty');
   const results = document.querySelector('#limbo-results');
   const total = document.querySelector('#limbo-total');
   loading.hidden = true;
-  stale.hidden = !limboLive.stale;
   limboPaintCoverage(view);
   const verdict = document.querySelector('#limbo-verdict');
   if (verdict) verdict.textContent = limboVerdict(view, state);
   limboNoteFreshness();
-  document.querySelector('#limbo-snapshot-text').textContent = limboSnapshotText(limboLive.snapshot);
+  document.querySelector('#limbo-snapshot-text').textContent = limboReadText(limboLive.filmRead);
   limboRenderFilters(state);
   error.hidden = view.mode !== 'error';
   error.textContent = view.mode === 'error' ? limboErrorText(view.error) : '';
@@ -1155,6 +1157,7 @@ function limboShow(view, state) {
     return;
   }
   total.textContent = view.total ? String(view.total) : '';
+  limboLive.ids = new Set(view.items.map(item => item.id));
   empty.hidden = view.items.length > 0;
   limboRecovery.clear();
   obsRecovery.clear();
@@ -1173,50 +1176,14 @@ function limboShow(view, state) {
   document.querySelector('#limbo-context-body').innerHTML = limboContextHtml(view);
 }
 
-function limboRead(state, pin, signal) {
-  return loadLimboLive(state, {pin: pin || null, snapshot: limboLive.snapshot, signal});
-}
-
-function limboShowLimited() {
-  document.querySelector('#limbo-loading').hidden = true;
-  document.querySelector('#limbo-error').hidden = true;
-  const stale = document.querySelector('#limbo-stale');
-  const text = document.querySelector('#limbo-stale-text');
-  if (text) text.textContent = 'Список не удалось перечитать. Прежние строки не показаны как актуальные.';
-  if (stale) stale.hidden = false;
-  const results = document.querySelector('#limbo-results');
-  if (results) results.innerHTML = '';
-  const empty = document.querySelector('#limbo-empty');
-  if (empty) empty.hidden = true;
-  const total = document.querySelector('#limbo-total');
-  if (total) total.textContent = '';
-  limboClearFocus();
-  limboRecovery.clear();
-  obsRecovery.clear();
-  limboSelect.clear();
-  limboLive.selected = null;
-  limboLive.pin = null;
-  limboLive.snapshot = null;
-  limboLive.counts = null;
-  limboLive.next = null;
-  limboLive.stale = true;
-  limboLive.filmNotice = null;
-  const verdict = document.querySelector('#limbo-verdict');
-  if (verdict) verdict.textContent = 'Список недоступен. Доступные действия не проверены.';
-  const actionCount = document.querySelector('#limbo-action-count');
-  if (actionCount) actionCount.textContent = '';
-  limboPaintCoverage(null);
-  const snapshot = document.querySelector('#limbo-snapshot-text');
-  if (snapshot) snapshot.textContent = 'Снимок ещё не прочитан.';
-  limboNoteFreshness();
+function limboRead(state, signal) {
+  return loadLimboLive(state, {signal});
 }
 
 function limboAccept(view) {
-  limboLive.pin = view.pin || null;
-  limboLive.snapshot = view.snapshot || limboLive.snapshot;
+  limboLive.filmRead = view.filmRead || limboLive.filmRead;
   limboLive.counts = view.counts || limboLive.counts;
   limboLive.next = view.nextCursor;
-  limboLive.stale = false;
   limboRememberFilms(view);
 }
 
@@ -1230,19 +1197,9 @@ function limboRender() {
   const signal = controller ? controller.signal : undefined;
   document.querySelector('#limbo-loading').hidden = false;
   limboNoteFreshness();
-  const pending = limboRead(state, limboLive.pin, signal).then(async view => {
+  const pending = limboRead(state, signal).then(view => {
     if (seq !== limboLive.seq || view.mode === 'aborted') return view;
-    if (view.mode === 'stale') {
-      const fresh = await limboRead(state, null, signal);
-      if (seq !== limboLive.seq || fresh.mode === 'aborted') return fresh;
-      if (fresh.mode !== 'ready') {
-        limboShowLimited();
-        return fresh;
-      }
-      view = fresh;
-    }
     if (view.mode === 'ready') limboAccept(view);
-    else limboLive.stale = false;
     limboShow(view, state);
     return view;
   });
@@ -1259,15 +1216,11 @@ function limboSchedule() {
 }
 
 function onLimboRefresh() {
-  limboLive.pin = null;
-  limboLive.snapshot = null;
+  limboLive.filmRead = null;
   limboLive.counts = null;
-  limboLive.stale = false;
   limboLive.next = null;
   limboLive.filmNotice = null;
   limboLive.adoptBaseline = true;
-  const stale = document.querySelector('#limbo-stale');
-  if (stale) stale.hidden = true;
   return limboRender();
 }
 
@@ -1278,11 +1231,10 @@ function onLimboMore() {
   const button = document.querySelector('[data-limbo-more="items"]');
   if (button) button.disabled = true;
   const seq = limboLive.seq;
-  const pending = loadLimboMore(state, cursor, {pin: limboLive.pin}).then(page => {
+  const pending = loadLimboMore(state, cursor).then(page => {
     if (seq !== limboLive.seq) return page;
     if (page.mode === 'stale') {
       if (button) button.disabled = false;
-      limboLive.pin = null;
       limboLive.next = null;
       return limboRender();
     }
@@ -1294,9 +1246,13 @@ function onLimboMore() {
       return page;
     }
     limboLive.next = page.nextCursor;
+    document.querySelector('#limbo-error').hidden = true;
     const results = document.querySelector('#limbo-results');
     if (button) button.remove();
-    limboAppendGrouped(results, page.items);
+    // Live keyset pages: an item whose severity changed between pages may be served twice, and is shown once.
+    const added = page.items.filter(item => !limboLive.ids.has(item.id));
+    for (const item of added) limboLive.ids.add(item.id);
+    limboAppendGrouped(results, added);
     if (page.nextCursor) results.insertAdjacentHTML('beforeend', '<button type="button" class="admin-more" data-limbo-more="items">Показать ещё</button>');
     limboApplyFind();
     return page;

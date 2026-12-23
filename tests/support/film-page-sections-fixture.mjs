@@ -5,7 +5,7 @@ export function sectionsOf(row,item={}){
  const fact=value=>value===undefined||value===null?{state:'unknown'}:{state:'present',value};
  const prediction=item.prediction||null,fingerprint=item.fingerprint||null;
  return {
-  watchlist:{state:'present',member:!row?.catalogOnly,lag:false},
+  watchlist:{state:'present',member:!row?.catalogOnly},
   availability:{state:'present',coverage:'known_only',programmeRunId:'G1',generation:1,shows:(row?.shows||[]).map(({channel,channelId,start,end})=>({channelId:channelId??channel,channel,start,end})),lifecycle:null},
   personal:{state:'present',watched:fact(item.watched),rating:fact(item.actualRating),coverage:{state:'complete'}},
   predictions:{state:'present',route:'legacy',prediction,fingerprint:fingerprint?{plotMechanics:fingerprint.plotMechanics||[],moodIds:fingerprint.moodIds||item.moodIds||[],execution:fingerprint.execution||{}}:null,freshness:{state:prediction?.stale?'stale':prediction?.compatibility==='compatible'?'compatible':'current'}},

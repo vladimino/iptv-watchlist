@@ -78,6 +78,9 @@ const INVENTORY = [
   ['scripts/air-1028-health-workerd.mjs', 'film_alias', 'INSERT INTO', 1, SCRIPT],
   ['scripts/air-1028-health-workerd.mjs', 'film_dimension', 'INSERT INTO', 1, SCRIPT],
   ['scripts/air-1028-health-workerd.mjs', 'film', 'INSERT INTO', 1, SCRIPT],
+  ['scripts/air-1030-limbo-workerd.mjs', 'film_alias', 'INSERT INTO', 1, SCRIPT],
+  ['scripts/air-1030-limbo-workerd.mjs', 'film_dimension', 'INSERT INTO', 1, SCRIPT],
+  ['scripts/air-1030-limbo-workerd.mjs', 'film', 'INSERT INTO', 1, SCRIPT],
   ['scripts/prediction-view-scoped-measure.mjs', 'film', 'INSERT INTO', 1, SCRIPT],
   ['scripts/canonical-person-v1-scale-measure.mjs', 'film', 'INSERT INTO', 1, SCRIPT],
   ['scripts/catalog-enrichment-harness.mjs', 'film', 'INSERT INTO', 3, SCRIPT],
@@ -99,8 +102,8 @@ const INVENTORY = [
   ['scripts/epg-producer-m2b-synthetic.mjs', 'film_redirect', 'INSERT INTO', 1, SCRIPT],
   ['scripts/footer-memory-profile.mjs', 'film', 'INSERT INTO', 1, SCRIPT],
   ['scripts/footer-memory-profile.mjs', 'film_dimension', 'INSERT INTO', 1, SCRIPT],
-  ['scripts/local-d1.mjs', 'film', 'INSERT INTO', 1, SCRIPT],
-  ['scripts/local-d1.mjs', 'film_dimension', 'INSERT INTO', 1, SCRIPT],
+  ['scripts/local-d1.mjs', 'film', 'INSERT INTO', 2, SCRIPT],
+  ['scripts/local-d1.mjs', 'film_dimension', 'INSERT INTO', 2, SCRIPT],
 ];
 // Statements whose table is a template placeholder (a Film or Person shared helper). Each names the placeholder, the verb and the Film table it reaches.
 const DYNAMIC_INVENTORY = [

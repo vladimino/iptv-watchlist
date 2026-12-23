@@ -9,6 +9,7 @@
 //  6. With the REAL P5 planner (test providers standing in for the P11 X1-X4 relations) the queue and footer diagnostics under `film_id` are computed from the 0064 tables, no legacy read.
 import assert from 'node:assert/strict';
 import * as L from './prediction-p17e-bundle-lib.mjs';
+import {ratedFactSql,STAGE_A_OPEN_SQL} from './stage-a-consumed.mjs';
 import {PREDICTION_WIRING_LINE,PREDICTION_READER_GLOBALS} from '../scripts/bundle-scope.mjs';
 import * as S from '../src/film-prediction-selection.js';
 import crypto from 'node:crypto';
@@ -291,6 +292,8 @@ const CLOCK=new Set(['generatedAt','evaluatedAt','observedAt','checkedAt','nextS
  // Personal-only: ratings facts under l9, a Film without any prediction row.
  L.film(file,'film:tmdb:9',[['tmdb','9'],['letterboxd','l9']]);L.putLinks(file,{'tmdb:5':'tmdb-5','letterboxd:l5':'tmdb-5','tmdb:9':'tmdb-9','letterboxd:l9':'tmdb-9'});L.putRecord(file,'tmdb-9',{letterboxd:'l9',tmdb:'9'});
  L.view(file,'l9','tmdb-9',{watched:1,rating:5,known:1});
+ // AIR-1039: the Finds page reads consumed facts from the Stage A rows only, so Personal facts come from `personal_fact` after the flip.
+ L.sqlite(file,STAGE_A_OPEN_SQL+ratedFactSql('film:tmdb:5',4)+ratedFactSql('film:tmdb:9',5));
  // Prediction-only: a relational Film with a TMDB id and no Personal row. No-holder: a relational Film without any external id. Conflict: a conflicted relational Film.
  L.film(file,'film:tmdb:6',[['tmdb','6']]);await L.relational(file,'film:tmdb:6',{rating:3,content:'c6'});
  L.film(file,'film:orphan:1');await L.relational(file,'film:orphan:1',{rating:2,content:'co'});
@@ -300,7 +303,7 @@ const CLOCK=new Set(['generatedAt','evaluatedAt','observedAt','checkedAt','nextS
  const films=v.out.films;
  assert.equal(films.tmdb_5.prediction.predictedRating,4,'dual holder: the relational answer, never the legacy 1');assert.equal(films.l5.prediction.predictedRating,4,'the Letterboxd alias of the same Film');
  assert.equal(films.tmdb_5.actualRating,4);assert.equal(films.tmdb_5.watched,true);
- assert.equal(films.l9.prediction,null,'Personal-only: no prediction');assert.equal(films.l9.actualRating,5,'Personal-only keeps its rating');assert.equal(films.l9.watched,true);
+ assert.equal(films.l9,undefined,'Personal-only without a prediction is not listed: after the Stage A flip Personal facts are attached to listed entries only');
  assert.equal(films.tmdb_6.prediction.predictedRating,3,'prediction-only Film under its proven TMDB key');assert.equal(films.tmdb_6.actualRating,null);
  assert.equal(Object.keys(films).some(key=>/orphan/.test(key)),false,'no phantom key for a Film with no public id');
  assert.equal(films.tmdb_8,undefined,'a conflicted prediction with no Personal facts lists nothing');

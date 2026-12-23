@@ -250,6 +250,7 @@ function adminProjection(programme,titles,people,clock,reviews){
 }
 // While the published EPG marker is d1, the pointer and the programme body come from D1.
 // A missing document or a failed read does not fall through to another R2 generation.
+// The body is the sealed document: no Admin answer uses a show field, so the shows Discovery assigned are not read (ADR 0248 decision 14, AIR-857).
 // Dictionaries: at open they come from bounded D1; only the explicit local stand-in (legacy marker state, ADR 0162) still answers from the frozen R2 titles.json/people.json.
 // PublishedEpg is absent in tests that load this file alone.
 async function adminD1Programme(env){
@@ -258,7 +259,7 @@ async function adminD1Programme(env){
  if(!live)return null;
  const run=typeof live.programmeRunId==='string'&&ADMIN_RUN_ID.test(live.programmeRunId)?live.programmeRunId:null;
  if(!run)return {error:'programme_unavailable'};
- const body=typeof PublishedEpg.readCompletedProgramme==='function'?await PublishedEpg.readCompletedProgramme(env,run):await PublishedEpg.readDocument(env,run,'programme');
+ const body=await PublishedEpg.readDocument(env,run,'programme');
  if(!body||body.runId!==run)return {error:'programme_unavailable'};
  const again=await PublishedEpg.currentGeneration(env);
  if(!again||again.fence!==live.fence||again.programmeRunId!==run)return {moved:true};
