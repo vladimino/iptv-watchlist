@@ -203,12 +203,14 @@ export async function readAdminLiveFilms(env,members,{runId=null,readAt=new Date
  await filmStill(env,gate);
  return {...answer,readAt};
 }
-async function filmRecords(env,gate,members,reviews,copy){
+// The extra columns of one Film the data health model reads (AIR-1028), asked only by Health: what the metadata row holds, never its age, because D1 keeps no fetch time.
+const HEALTH_COLUMNS=",m.people_version AS people_version,COALESCE(m.synopsis,'')<>'' AS has_synopsis,m.genres_json AS genres_json,EXISTS (SELECT 1 FROM film_person_credit_record k WHERE k.film_id=f.id) AS has_credits";
+async function filmRecords(env,gate,members,reviews,copy,health=false){
  const db=database(env),unavailable={};
  if(reviews.reason)for(const code of LOCALIZATION_QUEUES)unavailable[code]=reviews.reason;
  const requested=[...new Set(members.map(item=>item.filmId).filter(Boolean))],bound=[json(requested)];
  const redirects=new Map((await read(db,'SELECT r.from_id AS from_id,r.to_film_id AS to_film_id FROM json_each(?) j CROSS JOIN film_redirect r ON r.from_id=j.value',bound)).map(row=>[row.from_id,row.to_film_id]));
- const films=new Map((await read(db,'SELECT f.id AS id,f.original_title AS original_title,m.film_id IS NOT NULL AS has_metadata,m.year AS year FROM json_each(?) j CROSS JOIN film f ON f.id=j.value LEFT JOIN film_metadata m ON m.film_id=f.id',bound)).map(row=>[row.id,row]));
+ const films=new Map((await read(db,'SELECT f.id AS id,f.original_title AS original_title,m.film_id IS NOT NULL AS has_metadata,m.year AS year'+(health?HEALTH_COLUMNS:'')+' FROM json_each(?) j CROSS JOIN film f ON f.id=j.value LEFT JOIN film_metadata m ON m.film_id=f.id',bound)).map(row=>[row.id,row]));
  const ids=requested.filter(id=>films.has(id)&&!redirects.has(id)),live=[json(ids)];
  const claims=groupBy(await read(db,'SELECT c.film_id AS film_id,c.scheme AS scheme,c.value AS value,c.trusted AS trusted,c.conflicting AS conflicting FROM json_each(?) j CROSS JOIN film_external_id c ON c.film_id=j.value ORDER BY c.film_id,c.scheme,c.value',live),'film_id');
  const aliases=groupBy(await read(db,'SELECT a.film_id AS film_id,a.value AS value FROM json_each(?) j CROSS JOIN film_alias a ON a.film_id=j.value ORDER BY a.film_id,a.kind,a.value',live),'film_id');
@@ -253,6 +255,7 @@ async function filmRecords(env,gate,members,reviews,copy){
   };
   if(titles&&!reviews.reason){record.localization=owner?{status:'reviewed',value:owner}:named.localization;record.localizationConflicts=conflicts;}
   record.todayConflict=overlaid(copied?.conflicts||[]).length>0;
+  if(health&&flag(row.has_metadata))record.stored={peopleVersion:row.people_version??null,synopsisPresent:flag(row.has_synopsis),creditsPresent:flag(row.has_credits),genres:parsed(row.genres_json)};
   return record;
  });
  return {items,unavailable};
@@ -384,7 +387,8 @@ async function personRecords(env,list,wantAliases,reviews,copy,readAt){
 const slices=list=>Array.from({length:Math.ceil(list.length/ADMIN_LIVE_BATCH)},(_,at)=>list.slice(at*ADMIN_LIVE_BATCH,(at+1)*ADMIN_LIVE_BATCH));
 // Every programme record of one kind: the gates, the membership, the owner reviews and the programme copy are read ONCE, then the facts in batches. -> {kind, runId, readAt, items, unavailable}
 // `programmeInputs:false` leaves the programme document unread: its records carry no search inputs, programme stand-ins or `todayConflict` of the copy. Enough for counting queues.
-export async function readAdminLiveProgramme(env,{kind,aliases=false,programmeInputs=true,readAt=new Date().toISOString()}={}){
+// `health:true` (Film records only, AIR-1028) adds `stored` to a record with a metadata row and `publishedAt` of the run to the answer.
+export async function readAdminLiveProgramme(env,{kind,aliases=false,programmeInputs=true,health=false,readAt=new Date().toISOString()}={}){
  if(kind!=='film'&&kind!=='person')throw failed('admin_live_invalid');
  const held=kind==='person'?await personGate(env):null,gate=await filmGate(env),db=database(env);
  const {runId,keys}=await programmeKeys(env),reviews=await reviewsOf(env),copy=programmeInputs?await programmeCopy(env,runId):null;
@@ -396,13 +400,14 @@ export async function readAdminLiveProgramme(env,{kind,aliases=false,programmeIn
  let items=[];
  const unavailable={};
  for(const batch of batches){
-  const answer=kind==='film'?await filmRecords(env,gate,batch,reviews,copy):await personRecords(env,batch,aliases,reviews,copy,readAt);
+  const answer=kind==='film'?await filmRecords(env,gate,batch,reviews,copy,health):await personRecords(env,batch,aliases,reviews,copy,readAt);
   items=items.concat(answer.items);
   Object.assign(unavailable,answer.unavailable);
  }
+ const published=health?(await read(db,'SELECT g.published_at AS published_at FROM published_epg_generation g WHERE g.programme_run_id=?',[runId]))[0]?.published_at??null:undefined;
  await filmStill(env,gate);
  if(held)await personStill(held);
- return {kind,runId,readAt,items,unavailable};
+ return {kind,runId,readAt,items,unavailable,...(health?{publishedAt:published}:{})};
 }
 
 // What the live `localization-conflict` queue holds that today's does not, over the programme: the numbers the owner decides on before S2. Read-only. -> {films, people}, each {today, live, added, addedOnlyByHeld}

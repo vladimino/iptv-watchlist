@@ -69,6 +69,14 @@ export const FILES={
  "admin-live-film-queues.mjs": {
   "suite": "core"
  },
+ "admin-live-health-mutation.mjs": {
+  "suite": "non-functional",
+  "kind": "mutation",
+  "note": "AIR-1028: one-rule mutants of live programme Health in the built bundle; each is killed by admin-live-health."
+ },
+ "admin-live-health.mjs": {
+  "suite": "core"
+ },
  "admin-live-reader-mutation.mjs": {
   "suite": "non-functional",
   "kind": "mutation",

@@ -83,6 +83,7 @@ export const ACTION_ISSUE_REASON_COPY = Object.freeze({
   metadata_stale: 'метаданные давно не обновлялись',
   metadata_partial: 'метаданные заполнены не полностью',
   metadata_missing: 'метаданных нет совсем',
+  metadata_age_unknown: 'возраст метаданных не оценивается',
   eligible_work_without_runs: 'есть готовая работа, но обработка не запускалась',
   all_deferred_by_retry: 'вся работа отложена до повторных попыток',
   prediction_retry_exhausted: 'десять ошибок прогноза исчерпали автоматический повтор',
