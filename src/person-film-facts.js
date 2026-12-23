@@ -22,6 +22,7 @@
 // 5. Per-Film projection in the frozen shape of docs/reference/api/catalog.md, for a page of Films:
 //      await readPersonalMarks(env,filmIds)              -> Map(filmId -> {watched:{mark,coverage}, rating:{state,value}})   (never throws)
 //      await readWatchlistMarks(env,filmIds,authority)   -> Map(filmId -> true|false|null)                                  (never throws)
+//      await readWatchedMarks(env,filmIds,authority)     -> the same shape: only the watched mark, by the set predicate, for a whole window (AIR-1044)
 import {database,many,one} from './film-person-authority.js';
 import {readPersonalConsumerAuthority,readPersonalConsumerTerms} from './personal-consumers.js';
 import {readAvailabilityByFilm,readAvailabilityWindow} from './availability-reader.js';
@@ -111,5 +112,14 @@ export async function readWatchlistMarks(env,filmIds,authority){
  try{
   const members=new Set((await many(database(env),'SELECT film_id FROM watchlist_film WHERE film_id IN (SELECT value FROM json_each(?))',[JSON.stringify(filmIds)])).map(row=>row.film_id));
   return new Map(filmIds.map(id=>[id,members.has(id)]));
+ }catch{return unread();}
+}
+// The watched mark alone, as one set statement: true is the mark of watchedFilmSql, false is "no mark" (also on incomplete history coverage), null is unread.
+export async function readWatchedMarks(env,filmIds,authority){
+ const unread=()=>new Map(filmIds.map(id=>[id,null]));
+ if(!filmIds.length||authority?.personal?.ok!==true)return unread();
+ try{
+  const watched=new Set((await many(database(env),'SELECT j.value AS film_id FROM json_each(?) j WHERE '+watchedFilmSql('j.value'),[JSON.stringify(filmIds)])).map(row=>row.film_id));
+  return new Map(filmIds.map(id=>[id,watched.has(id)]));
  }catch{return unread();}
 }
