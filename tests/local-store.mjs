@@ -34,7 +34,7 @@ try{
  const snapshotDir=path.join(root,'snapshot');
  await writeSnapshot(snapshotDir);
  const d1Sql=path.join(root,'snapshot-d1.sql');
- await writeFile(d1Sql,"INSERT INTO prediction_profile (version, profile_hash, active, created_at, r2_key, content_sha256) VALUES (1,'snap-profile',1,'2026-10-01T00:00:00.000Z','enrichment/profile/versions/1.json','"+await sha({version:1,profileHash:'snap-profile'})+"');\nINSERT INTO ratings_view (alias_id, fact_key, watched, actual_rating, watchlist, rating_known, updated_at) VALUES ('private-1','snap:private-1',1,5,NULL,1,'2026-10-01T00:00:00.000Z');\n");
+ await writeFile(d1Sql,"INSERT INTO prediction_profile (version, profile_hash, active, created_at, r2_key, content_sha256) VALUES (1,'snap-profile',1,'2026-10-01T00:00:00.000Z','enrichment/profile/versions/1.json','"+await sha({version:1,profileHash:'snap-profile'})+"');\nINSERT INTO personal_fact (film_id, kind, value, observed_at, source, source_key, observation_id, rev, updated_at) VALUES ('film:private-1','rating',5,'2026-10-01T00:00:00.000Z','owner','snap:private-1','aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',1,'2026-10-01T00:00:00.000Z');\n");
  const state=path.join(root,'state');
  const fixtureDir=persistDirectory(state,identity);
  const snapshotIdentity={snapshot:snapshotDir,manifestBytes:2,manifestMtimeMs:2,migrations,d1Sql:'input:1:1'};
@@ -118,8 +118,8 @@ try{
  assert.equal(JSON.parse(snapshotBucket.objects.get('enrichment/view-index.json').text)['private-1'].fingerprint.execution.pace,'fast');
  assert.equal(JSON.parse(fixtureBucket.objects.get('programme.json').text).films[0].title,'Movie1');
  // The two D1 stores hold their own rows: the snapshot's ratings are the operator's input, the fixture's are the synthetic ones.
- assert.deepEqual(rows(snapshotFile,'SELECT alias_id FROM ratings_view').map(row=>row.alias_id),['private-1']);
- assert.deepEqual(rows(fixtureFile,'SELECT alias_id FROM ratings_view').map(row=>row.alias_id),['movie-1']);
+ assert.deepEqual(rows(snapshotFile,'SELECT source_key FROM personal_fact').map(row=>row.source_key),['snap:private-1']);
+ assert.deepEqual(rows(fixtureFile,'SELECT DISTINCT source_key FROM personal_fact').map(row=>row.source_key),['local-fixture:movie-1']);
  assert.deepEqual(rows(snapshotFile,'SELECT programme_run_id FROM published_epg_authority').map(row=>row.programme_run_id),['snap']);
  assert.deepEqual(rows(fixtureFile,'SELECT programme_run_id FROM published_epg_authority').map(row=>row.programme_run_id),['local-fixture']);
 
@@ -129,7 +129,7 @@ try{
  assert.equal(stores.get(fixtureDir).bucket.objects.has('events/personal.json'),false);
  assert.equal(snapshotBucket.objects.has('events/personal.json'),true);
  assert.deepEqual(rows(stores.get(fixtureDir).file,'SELECT id FROM started_mark').map(row=>row.id),['movie-1'],'--refresh rebuilds the selected store only: the extra row is gone');
- assert.deepEqual(rows(snapshotFile,'SELECT alias_id FROM ratings_view').map(row=>row.alias_id),['private-1'],'the other store is left in place');
+ assert.deepEqual(rows(snapshotFile,'SELECT source_key FROM personal_fact').map(row=>row.source_key),['snap:private-1'],'the other store is left in place');
 
  snapshotBucket.objects.set('started/movie-1.json',{text:'{"id":"movie-1"}',customMetadata:{}});
  await prepareLocalStore({

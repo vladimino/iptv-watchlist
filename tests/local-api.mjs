@@ -39,7 +39,7 @@ const started=await get('/api/started');
 assert.deepEqual(started.ids,['movie-1'],'the started mark is a D1 row');
 
 // AIR-903. GET /api/enrichment/view overlays the Finds page UNION current Watchlist lids.
-// Local fixture films are members; movie-1 has a ratings_view fact, movie-2 a prediction.
+// Local fixture films are members; movie-1 has a relational Personal fact, movie-2 a prediction.
 const view=await get('/api/enrichment/view');
 assert.equal(view.profile.version,1);
 assert.equal(view.films['movie-1'].actualRating,4.5,'a Watchlist member rating stays on the view body');
@@ -56,13 +56,13 @@ const events=await get('/api/events');
 assert.deepEqual(events.events.map(event=>event.type).sort(),['epg','started','unstarted','watchlist']);
 assert.deepEqual((await get('/api/ui/filter-presets')).presets,[]);
 
-// ADR 0273: the Film queues find a programme member's Film by its claim. The local seed writes TMDB claims only, so the Letterboxd claim a production Film carries is added here.
-for(const id of ['movie-1','movie-2','movie-3'])await db.prepare("INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting) VALUES (?,'letterboxd',?,1,0)").bind('film:'+id,id).run();
+// ADR 0273: the Film queues find a programme member's Film by its claim. The local seed writes a Letterboxd claim only for the Film with a Personal fact, so the others are added here.
+for(const id of ['movie-2','movie-3'])await db.prepare("INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting) VALUES (?,'letterboxd',?,1,0)").bind('film:'+id,id).run();
 const overview=await get('/api/admin/overview');
 assert.equal(overview.filmRead.runId,'local-fixture');
 assert.deepEqual(overview.counts,{films:3,people:null},'the local seed keeps Person authority legacy: the Person queues are unavailable, not empty');
 assert.equal(overview.queues.find(item=>item.kind==='film'&&item.code==='identity-unresolved').count,2,'movie-2 and movie-3 carry no TMDB id');
-assert.equal(overview.queues.find(item=>item.kind==='film'&&item.code==='localization-missing').count,3,'the shared title resolver: the seeded local rows are no title candidate');
+assert.equal(overview.queues.find(item=>item.kind==='film'&&item.code==='localization-missing').count,2,'the shared title resolver: the seeded local rows are no title candidate, and movie-1 carries its reviewed title');
 const unresolved=await get('/api/admin/films?queue=identity-unresolved');
 assert.deepEqual(unresolved.items.map(item=>[item.id,item.identity.status,item.localization.status]),[['film:movie-2','unresolved','missing'],['film:movie-3','unresolved','missing']]);
 const movie1=await get('/api/admin/films/film:movie-1');
@@ -134,7 +134,7 @@ assert.equal(blockedBody.films,undefined);
   let n=0;
   for(const [key,json] of Object.entries(objects)){const name=String(++n).padStart(4,'0');fs.writeFileSync(path.join(dir,'objects',name+'.json'),JSON.stringify(json));fs.writeFileSync(path.join(dir,'entries',name+'.json'),JSON.stringify({key,file:'objects/'+name+'.json',metadata:{httpMetadata:{contentType:'application/json'}}}));}
   const sql=path.join(dir,'rows.sql');
-  fs.writeFileSync(sql,"INSERT INTO prediction_profile (version, profile_hash, active, created_at, r2_key, content_sha256) VALUES (1,'snap-profile',1,'2026-10-01T00:00:00.000Z','enrichment/profile/versions/1.json','"+await fingerprintContentHash(objects['enrichment/profile/versions/1.json'])+"');\nINSERT INTO ratings_view (alias_id, fact_key, watched, actual_rating, watchlist, rating_known, updated_at) VALUES ('snap-1','snap:1',1,3.5,NULL,1,'2026-10-01T00:00:00.000Z');\n");
+  fs.writeFileSync(sql,"INSERT INTO prediction_profile (version, profile_hash, active, created_at, r2_key, content_sha256) VALUES (1,'snap-profile',1,'2026-10-01T00:00:00.000Z','enrichment/profile/versions/1.json','"+await fingerprintContentHash(objects['enrichment/profile/versions/1.json'])+"');\nINSERT INTO personal_fact (film_id, kind, value, observed_at, source, source_key, observation_id, rev, updated_at) VALUES ('film:snap-1','rating',3.5,'2026-10-01T00:00:00.000Z','owner','snap:1','aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',1,'2026-10-01T00:00:00.000Z');\n");
   const snapFile=path.join(os.tmpdir(),'iptv-local-snapdb-'+process.pid+'.sqlite');
   fs.rmSync(snapFile,{force:true});
   const snapEnv={BUCKET:new MemoryBucket(),DB:d1Standin(snapFile)};
@@ -150,7 +150,8 @@ assert.equal(blockedBody.films,undefined);
   assert.deepEqual(snapPeople.items.map(item=>[item.id,item.preferred,item.localization.status]),[['person:actor/snap-a','Снимок Актёр','provisional'],['person:director/snap-d',null,'missing']]);
   assert.equal((await get('/api/started',snapEnv)).ids[0],'snap-1');
   const snapView=await get('/api/enrichment/view',snapEnv);
-  assert.equal(snapView.films['snap-1'].actualRating,3.5,'a snapshot Watchlist member rating stays on the view body');
+  // The operator's Personal row is what the footer counts; a member without a prediction entry has no view entry (as for any flipped store).
+  assert.equal((await get('/api/enrichment/footer/status',snapEnv)).collection.rated,1,'the snapshot operator rating is read from personal_fact');
   fs.rmSync(snapFile,{force:true});
  }finally{fs.rmSync(dir,{recursive:true,force:true});}
 }

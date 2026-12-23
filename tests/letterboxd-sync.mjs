@@ -957,4 +957,36 @@ async function wholeRun({ratings,watchlist,reconcile=okPort('done'),now=T('2026-
  const wl=events(f).find(x=>x.type==='watchlist');
  assert.deepEqual([wl.outcome,wl.addedCount,wl.added.map(x=>x.id),wl.snapshotVersion],['committed',1,['3oAs'],41]);
 }
+// AIR-1054: the database itself fails from the reconciliation on, as on 2026-12-23. The real error classification, `admit` and `closeSlot` run; only D1 answers with its network error.
+// The third case fails only the read of the Events authority marker inside the close, which carries its own error code.
+for(const [what,fails] of [['the marker read only',(method,sql)=>/event_authority/.test(sql||'')],['reads and writes',()=>true],['writes only',method=>method==='batch']]){
+ const run=async({healsOnPause})=>{
+  const f=fresh(),wf=workflow(),e=env({db:f.db,wf});await activate(e);
+  const now=T('2026-11-21T09:40:00Z'),started=await Sync.ensure(e,{now});
+  const state={down:false,refused:0},slept=[];
+  const guard=(method,fn,sql)=>async(...args)=>{if(state.down&&fails(method,sql)){state.refused++;throw new Error('D1_ERROR: Network connection lost.');}return fn(...args);};
+  const wrap=(statement,sql)=>({inner:statement,bind:(...params)=>wrap(statement.bind(...params),sql),first:guard('first',()=>statement.first(),sql),all:guard('all',()=>statement.all(),sql),run:guard('run',()=>statement.run(),sql)});
+  const db={prepare:sql=>wrap(f.db.prepare(sql),sql),batch:guard('batch',statements=>f.db.batch(statements.map(x=>x.inner||x)))};
+  const steps={async do(name,fn){if(name.startsWith('reconcile-')&&!name.startsWith('reconcile-retry')&&!slept.length)state.down=true;return fn();},async sleepUntil(name){slept.push(name.replace(/-\d+$/,''));if(healsOnPause)state.down=false;}};
+  const watchlist=okPort('committed',{snapshotVersion:41,total:396,added:[{id:'3oAs',title:'Teenage Mutant Ninja Turtles',year:2014}],addedCount:1,removed:[],removedCount:0});
+  const reconcile={run:async()=>{if(state.down)throw new Error('D1_ERROR: Network connection lost.');return {done:true,outcome:'done'};}};
+  const result=await Sync.run({...e,DB:db},{slotKey:started.slot,series:0,epoch:1},steps,{now:()=>now+60000,ports:{ratings:okPort('finished'),watchlist,reconcile}});
+  state.down=false;
+  return {f,e,wf,now,started,result,slept,state};
+ };
+ const events=f=>f.db.sql("SELECT payload_json AS p FROM letterboxd_slot_event WHERE type='watchlist'").map(r=>JSON.parse(r.p));
+ // A fault that ends within the first pause: the same run closes the slot with the films.
+ const short=await run({healsOnPause:true});
+ assert.deepEqual([short.result.reason,short.result.status],['complete','finished'],what);
+ assert.deepEqual(events(short.f)[0].added.map(x=>x.id),['3oAs'],what);
+ // A fault that outlasts the run: every pause is taken, the slot stays open, and the successor publishes the films without a second scan.
+ const long=await run({healsOnPause:false});
+ assert.ok(long.state.refused>0,what);assert.equal(long.result.stopped,true,what);assert.equal(events(long.f).length,0,what);
+ assert.deepEqual(long.slept,['reconcile-retry','reconcile-retry','close-retry','close-retry'],what);
+ long.wf.instances.get('lbsync_20261121_1030_0').status='complete';
+ assert.equal((await Sync.ensure(long.e,{now:long.now+3600000})).series,1,what);
+ let scans=0;
+ await Sync.run(long.e,{slotKey:long.started.slot,series:1,epoch:1},step(),{now:()=>long.now+3660000,ports:{ratings:okPort('finished'),watchlist:{run:async()=>{scans++;return {done:true,outcome:'no_change'};}},reconcile:okPort('done')}});
+ assert.equal(scans,0,what);assert.deepEqual(events(long.f)[0].added.map(x=>x.id),['3oAs'],what);
+}
 console.log('letterboxd-sync ok');

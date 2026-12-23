@@ -118,9 +118,8 @@ export async function importSnapshotStore(env,snapshot,{shift=null,d1Sql=''}={})
  const rows=await readOperatorRows(d1Sql);
  const r2=await importSnapshot(env.BUCKET,snapshot,{shift});
  const started=await startedRowsFromBucket(env.BUCKET);
- const canonical=await canonicalRowsFromBucket(env.BUCKET);
- const d1=await installLocalD1(env,{canonical,statements:[...rows.statements,...started]});
- return {objects:r2.objects,patched:r2.patched,message:`${r2.message} Local D1 at schema version ${d1.schemaVersion}: ${canonical.length} canonical Film/Person rows from the snapshot, ${rows.statements.length} operator rows, ${started.length} started marks, generation ${d1.programmeRunId} published.`};
+ const d1=await installLocalD1(env,{canonical:claims=>canonicalRowsFromBucket(env.BUCKET,{claims}),statements:[...rows.statements,...started]});
+ return {objects:r2.objects,patched:r2.patched,message:`${r2.message} Local D1 at schema version ${d1.schemaVersion}: ${d1.canonicalRows} canonical Film/Person rows from the snapshot, ${rows.statements.length} operator rows, ${started.length} started marks, generation ${d1.programmeRunId} published.`};
 }
 export async function prepareLocalStore({refresh=false,identity,persistDir,openStore,importInto}){
  const markerFile=markerPath(persistDir);
