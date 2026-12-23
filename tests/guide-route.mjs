@@ -42,10 +42,11 @@ const sec=ms=>ms/1000;
 {
  const {status,body}=await guideIndex(db,params(''),{nowMs:NOW});
  assert.equal(status,200);
- assert.deepEqual(Object.keys(body),['asOf','epoch','state','reasons','window','categories','channels','films','selected']);
+ assert.deepEqual(Object.keys(body),['asOf','epoch','state','reasons','window','categories','channels','films','facts','selected']);
  assert.deepEqual([body.asOf,body.state,body.reasons,body.window,body.selected],[NOW,'complete',[],{fromMs:NOW-72*H,toMs:NOW+168*H},null]);
  assert.deepEqual(body.categories,[{key:'кино',name:'Кино',position:0},{key:'спорт',name:'Спорт',position:1}]);
- assert.deepEqual(body.films,[[F[0],100],[F[1],null],[F[2],null]]);
+ assert.deepEqual(body.films,[[F[0],100,0,null],[F[1],null,0,null],[F[2],null,0,null]]);
+ assert.deepEqual(body.facts,{watchlist:'ok',watched:'unavailable'});
  const flags={basis:'discovery',matchReason:null};
  assert.deepEqual(body.channels,[
   {channelId:'ch001',name:'Первый',category:'спорт',shows:[[sec(BASE-4*H),sec(BASE-2*H),0,flags]]},
@@ -66,6 +67,29 @@ const sec=ms=>ms/1000;
 
  assert.deepEqual(await guideIndex({DB:d1Standin(copy('none','UPDATE published_epg_authority SET programme_run_id=NULL;'))},params('')),{status:503,body:{state:'unavailable',reason:'no_published_generation'}});
  assert.equal((await guideIndex({},params(''))).status,503);
+}
+
+// ---- index: the Watchlist and watched marks (AIR-1044) ----
+{
+ const fact=(film,kind,value,n)=>`INSERT INTO personal_fact (film_id,kind,value,observed_at,source,source_key,observation_id,rev,updated_at) VALUES (${q(film)},'${kind}',${value},'${AT}','letterboxd_export','k','${String(n).padStart(64,'0')}',1,'${AT}');`;
+ // F0: in the Watchlist, explicit watched=0. F1: watched. F2: a stored rating only.
+ const marked=copy('facts',`INSERT OR REPLACE INTO personal_stage (stage,state,generation,flip_generation,updated_at) VALUES ('A','open',3,3,'${AT}');`
+  +`INSERT INTO watchlist_film (film_id,updated_at) VALUES (${q(F[0])},'${AT}');`+fact(F[0],'watched',0,1)+fact(F[1],'watched',1,2)+fact(F[2],'rating',4,3));
+ const read=async rewrite=>{
+  const {status,body}=await guideIndex({DB:d1Standin(marked,rewrite?{rewrite}:{})},params(''),{nowMs:NOW});
+  assert.deepEqual([status,body.state,body.reasons],[200,'complete',[]]);
+  return [body.facts,body.films.map(film=>film.slice(2))];
+ };
+ const both={watchlist:'ok',watched:'ok'},noList={watchlist:'unavailable',watched:'ok'},noWatched={watchlist:'ok',watched:'unavailable'};
+ assert.deepEqual(await read(),[both,[[1,0],[0,1],[0,1]]]);
+ const listless=[noList,[[null,0],[null,1],[null,1]]],unseen=[noWatched,[[1,null],[0,null],[0,null]]];
+ assert.deepEqual(await read(sql=>sql.replaceAll('watchlist_membership_authority','no_such_table')),listless,'no Watchlist marker');
+ assert.deepEqual(await read(sql=>sql.replace('SELECT film_id FROM watchlist_film','SELECT film_id FROM no_such_table')),listless,'the membership statement fails');
+ assert.deepEqual(await read(sql=>sql.replace('FROM personal_stage WHERE','FROM no_such_table WHERE')),unseen,'no Personal authority');
+ assert.deepEqual(await read(sql=>sql.replace('FROM personal_fact x','FROM no_such_table x')),unseen,'the watched statement fails');
+ // The closing fence: an authority that moved between the two reads says nothing.
+ let asked=0;
+ assert.deepEqual(await read(sql=>sql.startsWith('SELECT mode,generation FROM watchlist_membership_authority')&&++asked>1?sql.replace('generation FROM','generation+1 AS generation FROM'):sql),listless,'the Watchlist marker moved');
 }
 
 // ---- cards ----
@@ -109,6 +133,13 @@ const built=workerBundle().index;
  const again=(await (await ask('/api/guide/cards?film='+encodeURIComponent(F[1]))).json()).films[F[1]];
  assert.deepEqual(again.started,{state:'present',id:'tmdb_1002'});
  assert.deepEqual((await (await ask('/api/started')).json()).ids,['tmdb_1002'],'on or off is read from the existing route');
+}
+// The marks through the bundled Worker: its own scope supplies the fact readers.
+{
+ const worker=(await import(pathToFileURL(built))).default,store=bucket();
+ const ask=served(worker,{DB:d1Standin(file.replace(/\.sqlite$/,'-facts.sqlite')),BUCKET:store,IPTV_DATA:store,R2:store});
+ const listed=await (await ask('/api/guide/index')).json();
+ assert.deepEqual([listed.facts,listed.films.map(film=>film.slice(2))],[{watchlist:'ok',watched:'ok'},[[1,0],[0,1],[0,1]]]);
 }
 // The `film_id` route of the same bundle (the seam of the wiring line replaced): the card route reaches the scoped prediction reader with the Worker's chip functions.
 {

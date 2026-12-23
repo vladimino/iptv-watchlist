@@ -230,6 +230,7 @@
  "migration-0095-film-anticipation.mjs": 8,
  "film-anticipation.mjs": 15,
  "migration-0097-discovery-archive-head.mjs": 8,
+  "anticipation-events.mjs": 8,
  "prediction-shadow-ack-candidate.mjs": 7,
  "event-authority.mjs": 7,
  "events-history-command-deadline.mjs": 2,

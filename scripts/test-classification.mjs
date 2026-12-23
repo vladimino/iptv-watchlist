@@ -472,6 +472,9 @@ export const FILES={
  "guide-page-model.mjs": {
   "suite": "core"
  },
+ "guide-page-refresh.mjs": {
+  "suite": "core"
+ },
  "page-titles.mjs": {
   "suite": "core"
  },
@@ -956,6 +959,10 @@ export const FILES={
  "migration-0097-discovery-archive-head.mjs": {
   "suite": "core",
   "note": "AIR-1057. Numbered 0097 Discovery archive head columns, held in migrations/staged until 0096 is on main: design DDL equality, refusals (version 95, partial schema, repeat, missing trigger, table or marker row), populated marker preserved, constraints, defaults r2, no downgrade. Assignment is not an apply GO."
+ },
+ "anticipation-events.mjs": {
+  "suite": "core",
+  "note": "AIR-1066. One Event per bell change in the same D1 batch: repeats, automatic removal and a lost reply publish nothing more; an Event failure changes nothing."
  },
  "film-anticipation.mjs": {
   "suite": "core",
@@ -2248,6 +2255,9 @@ export const FILES={
  "epg-orchestration.mjs": {
   "suite": "core"
  },
+ "epg-uncertain-writer-retirement.mjs": {
+  "suite": "core"
+ },
  "epg-workflow-rollover.mjs": {
   "suite": "core"
  },
@@ -2546,6 +2556,10 @@ export const FILES={
  },
  "film-search-availability.mjs": {
   "suite": "core"
+ },
+ "film-search-personal.mjs": {
+  "suite": "core",
+  "note": "AIR-1035. The watched and rating filters of film-search/1: predicate, complete traversal, refusal while Personal is not open, reads only."
  },
  "film-search-reader.mjs": {
   "suite": "core"
