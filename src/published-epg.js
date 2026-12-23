@@ -1276,14 +1276,3 @@ export async function repairMirrors(env){
  const mirrored=await writeMirrors(env,{programmeRunId:run,programme,watchlist,phase:'published'});
  return {mirrored,aligned:false,wrote:!!mirrored,authority:await readAuthority(env)};
 }
-
-export async function authoritativeSnapshot(env){
- const current=await currentGeneration(env);
- if(!current)return null;
- if(!current.programmeRunId)return {programmeRunId:null,programme:null,watchlist:null,generation:current.generation};
- const programme=await readCompletedProgramme(env,current.programmeRunId);
- const watchlist=await readDocument(env,current.programmeRunId,'watchlist');
- const after=await currentGeneration(env);
- if(!after||after.generation!==current.generation||after.programmeRunId!==current.programmeRunId)throw failed('published_epg_fence');
- return {programmeRunId:current.programmeRunId,programme,watchlist,generation:current.generation};
-}
