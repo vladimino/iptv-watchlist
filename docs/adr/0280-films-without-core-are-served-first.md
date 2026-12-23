@@ -3,7 +3,7 @@
 **Status:** Accepted
 **Original decision date:** 2026-12-23
 **Recorded at:** 2026-12-23
-**Approval source:** [Product Owner decision](APPROVAL_URL): core data and posters (about 620 Films) are filled first; actors and translations for the rest later.
+**Approval source:** [Product Owner decision](https://github.com/vladimino/iptv-watchlist/pull/1978#issuecomment-7988614012): core data and posters (about 620 Films) are filled first; actors and translations for the rest later.
 **Related work:** [AIR-816](https://trello.com/c/xuJ72JqK)
 **Supersedes:** None. It amends the service order of [ADR 0244](0244-universal-film-enrichment-lifecycle-and-receipt-measured-provenance-accounting.md) decision 5; its other rules stand.
 **Superseded by:** None
