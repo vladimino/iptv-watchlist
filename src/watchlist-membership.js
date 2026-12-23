@@ -8,7 +8,7 @@ import {proofGatedOpenSql,readLedgerState} from './canonical-producer-fence.js';
 //  - The effect reads the DURABLE change rows of its version (added/removed), resolves each Letterboxd id to a TRUSTED canonical Film (one trusted, non-conflicting `letterboxd` claim, or an existing Film of that exact name,
 //    redirect followed one hop; never a guess, never a created Film) and writes membership through `setFilmMembership`, whose per-film VERSION FENCE refuses a write older than the newest applied one.
 //  - An id that cannot be resolved or written for a reason that is about THAT id (unresolved, ambiguous, redirect chain, proof changed) never holds the version: an added id goes to the durable handoff ledger and the effect
-//    completes. A reason that is about the system (D1 unavailable, writer fence, revision conflict) holds the effect for a bounded number of attempts (one per 4/day slot); after that the not yet applied ids are handed off and
+//    completes. A reason that is about the system (D1 unavailable, writer fence, revision conflict) holds the effect for a bounded number of attempts (one per 4/day slot, plus that run's retries); after that the not yet applied ids are handed off and
 //    the effect completes, so a persistent fault can never block the next Watchlist publication for ever.
 //  - The handoff ledger is reconciled against the CURRENT snapshot (never against the version that first listed the id), with a bounded backoff, a bounded number of attempts, then `terminal` (left for the baseline operator).
 // Everything is injected: the Watchlist repository, the identity resolver and the Film writer. No import (the module is bundled in its own scope).
