@@ -273,4 +273,107 @@ assert.equal(nextClass({hasLive:false,hasBackground:true,committedLive:0,committ
  assert.ok(picked.background.every(item=>item.personal===false&&item.available===false));
 }
 
-console.log('catalog-enrichment D7 SLA: numbered-chain handoff, three Film cases inside 10 min, K≤5, live backlog O-2a, no-fact background, typed absence, unknown≠absent, ceiling breach, fairness');
+// ---- L. ADR 0281: a Diary Film without core is an addressed obligation of the facts alone, behind every Watchlist one ----
+const seen=(file,n,at=CLOSED)=>sqlite(file,`INSERT INTO personal_viewing (film_id,viewing_key,key_basis,viewing_id,watched_date,viewings,viewings_certain,ratings_at_entry_json,rewatch,aliases_json,changes_json,first_observed_at,observed_at,page,rev,updated_at) VALUES ('film:tmdb_${n}','viewing:${n}','viewing_id','${n}','2026-12-20',1,1,'[]','false','[]','[]','${at}','${at}',1,1,'${at}');`);
+const listing=ids=>({state:'present',complete:true,films:new Set(ids),ordered:ids.map(filmId=>({filmId,dueAt:CLOSED}))});
+const idsOf=list=>list.map(item=>item.filmId);
+{
+ const {file,db}=await world();
+ const later=minutes=>new Date(CLOSED_MS+minutes*60000).toISOString();
+ for(const n of [301,302,304,305,306]){addFilm(file,n,{ready:false,core:false});sqlite(file,coreRow('film:tmdb_'+n,'due'));}
+ addFilm(file,303); // a Diary Film with usable core
+ sqlite(file,coreRow('film:tmdb_303','due').replace("'tmdb',0","'letterboxd',0"));
+ for(const [n,at] of [[302,later(-600)],[303,CLOSED],[304,CLOSED],[305,CLOSED],[306,CLOSED]])seen(file,n,at);
+ sqlite(file,`UPDATE catalog_enrichment_state SET status='deferred_repair' WHERE film_id='film:tmdb_304';UPDATE catalog_enrichment_state SET retry_at='${later(5)}' WHERE film_id='film:tmdb_305';UPDATE catalog_enrichment_state SET retry_at='${later(60)}' WHERE film_id='film:tmdb_306';`);
+ for(const occurrences of [{state:'absent'},{state:'unknown'},null])assert.deepEqual(idsOf(await Drain.addressedFilms(db,{now:CLOSED,occurrences})),['film:tmdb_302'],'derived from the viewings: not the ready, repairing, backed-off or never-watched Film');
+ const both=await Drain.addressedFilms(db,{now:CLOSED,occurrences:listing(['film:tmdb_301'])});
+ assert.deepEqual(idsOf(both),['film:tmdb_301','film:tmdb_302'],'Watchlist stands first although the Diary observation is older');
+ assert.equal(both[1].diary,true);
+ assert.deepEqual(idsOf(await Drain.addressedFilms(db,{now:CLOSED,occurrences:listing(['film:tmdb_301']),limit:1})),['film:tmdb_301'],'the Diary never takes a Watchlist place');
+ assert.deepEqual(idsOf(await Drain.outstandingWatchlistCore(db,{now:CLOSED,occurrences:{state:'absent'}})),['film:tmdb_305','film:tmdb_302'],'Person waits for a near Diary retry, never for a long backoff');
+}
+{
+ const {file,db}=await world();
+ const EMPTY='4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945';
+ for(const text of ["UPDATE film_person_baseline SET state='loading',reference='t' WHERE id=1;UPDATE film_person_baseline SET state='verified' WHERE id=1","UPDATE film_person_authority SET mode='prepared',generation=1 WHERE id=1","UPDATE film_person_authority SET mode='d1',generation=2 WHERE id=1","INSERT INTO canonical_receipt_watermark (id,marker_generation,entries,film_count,film_max_revision,person_count,person_max_revision,taken_at) VALUES (1,2,0,0,0,0,0,'"+CLOSED+"');INSERT INTO canonical_receipt_baseline_seal (id,film_digest,person_digest,sealed_at) VALUES (1,'"+EMPTY+"','"+EMPTY+"','"+CLOSED+"')"])sqlite(file,text);
+ for(let n=311;n<=316;n++){addFilm(file,n,{ready:false,core:false});sqlite(file,coreRow('film:tmdb_'+n,'due')+`UPDATE catalog_enrichment_state SET due_since='2026-12-01T00:00:00.000Z' WHERE film_id='film:tmdb_${n}';`);}
+ addFilm(file,320,{ready:false,core:false});
+ sqlite(file,coreRow('film:tmdb_320','due'));
+ seen(file,320);
+ const asked=[];
+ const res=(status,body='')=>({status,ok:status<300,headers:{get:()=>null},text:async()=>body,body:null});
+ const fetchImpl=async url=>{
+  url=String(url);
+  if(url.startsWith('https://api.themoviedb.org/')){const id=Number(/movie\/(\d+)/.exec(url)[1]);asked.push(id);return res(200,JSON.stringify({id,release_date:'1999-03-30',runtime:100,overview:'s',poster_path:'/p.jpg',genres:[{id:18,name:'G'}],credits:{cast:[],crew:[]},translations:{translations:[]},images:{posters:[]}}));}
+  if(url.startsWith('https://query.wikidata.org/'))return res(200,JSON.stringify({results:{bindings:[]}}));
+  return res(503); // Letterboxd is down: the Watchlist first-core rule fills from TMDB at once
+ };
+ const out=await Drain.drain(db,{runId:'diary-first',clock:()=>CLOSED,tools:{parseFilm:()=>{throw new Error('no page on 503');}},fetchImpl,maxFilms:1});
+ assert.ok(out.counts.addressed>=1,JSON.stringify(out));
+ assert.equal(asked[0],320,'the Diary Film is fetched before six Films due twenty days earlier');
+ assert.equal(rows(file,"SELECT film_id FROM film_metadata WHERE film_id='film:tmdb_320'").length,1,'core is written without the 72 h Letterboxd wait');
+}
+
+// ---- M. ADR 0281 bounds: freshness, newest first, a bounded window and tail, the backoff ladder, the ADR 0280 rest share ----
+const ago=minutes=>new Date(CLOSED_MS-minutes*60000).toISOString();
+const lacking=(file,n)=>{addFilm(file,n,{ready:false,core:false});sqlite(file,coreRow('film:tmdb_'+n,'due'));};
+const absent={state:'absent'};
+const res=(status,body='')=>({status,ok:status<300,headers:{get:()=>null},text:async()=>body,body:null});
+const movie=id=>res(200,JSON.stringify({id,release_date:'1999-03-30',runtime:100,overview:'s',poster_path:'/p.jpg',genres:[{id:18,name:'G'}],credits:{cast:[],crew:[]},translations:{translations:[]},images:{posters:[]}}));
+const noPage={parseFilm:()=>{throw new Error('no page on 503');}};
+const canonicalOpen=file=>{
+ const EMPTY='4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945';
+ for(const text of ["UPDATE film_person_baseline SET state='loading',reference='t' WHERE id=1;UPDATE film_person_baseline SET state='verified' WHERE id=1","UPDATE film_person_authority SET mode='prepared',generation=1 WHERE id=1","UPDATE film_person_authority SET mode='d1',generation=2 WHERE id=1","INSERT INTO canonical_receipt_watermark (id,marker_generation,entries,film_count,film_max_revision,person_count,person_max_revision,taken_at) VALUES (1,2,0,0,0,0,0,'"+CLOSED+"');INSERT INTO canonical_receipt_baseline_seal (id,film_digest,person_digest,sealed_at) VALUES (1,'"+EMPTY+"','"+EMPTY+"','"+CLOSED+"')"])sqlite(file,text);
+};
+{ // old history never queues; a bulk of 35 is addressed ten at a time, newest first; only the newest stored viewings are read
+ const {file,db}=await world();
+ for(let n=401;n<=435;n++){lacking(file,n);seen(file,n,ago(500-(n-400)));}
+ for(const n of [440,441]){lacking(file,n);seen(file,n,ago(25*60));}
+ const got=idsOf(await Drain.addressedFilms(db,{now:CLOSED,occurrences:absent}));
+ assert.deepEqual(got,[...Array(Drain.DIARY_WINDOW)].map((_,i)=>'film:tmdb_'+(435-i)),'newest first, a bounded window, nothing older than a day');
+ for(let i=0;i<Drain.DIARY_TAIL;i++)sqlite(file,`INSERT INTO personal_viewing (film_id,viewing_key,key_basis,viewing_id,watched_date,viewings,viewings_certain,ratings_at_entry_json,rewatch,aliases_json,changes_json,first_observed_at,observed_at,page,rev,updated_at) VALUES ('film:tmdb_440','viewing:h${i}','viewing_id','${9000+i}','2020-01-01',1,1,'[]','false','[]','[]','${ago(30*24*60)}','${CLOSED}',1,1,'${CLOSED}');`);
+ assert.deepEqual(idsOf(await Drain.addressedFilms(db,{now:CLOSED,occurrences:absent})),[],'the read is the bounded tail of the table, whatever the history holds');
+}
+{ // a viewing older than a day alone queues nothing
+ const {file,db}=await world();
+ lacking(file,442);seen(file,442,ago(25*60));
+ assert.deepEqual(await Drain.addressedFilms(db,{now:CLOSED,occurrences:absent}),[]);
+ assert.deepEqual(await Drain.outstandingWatchlistCore(db,{now:CLOSED,occurrences:absent}),[]);
+}
+{ // a step that throws defers through `deferFilm`: after the fast attempts the obligation ends
+ const {file,db}=await world();
+ lacking(file,443);seen(file,443);
+ sqlite(file,"UPDATE catalog_enrichment_state SET transport_streak="+(Drain.DIARY_FAST_ATTEMPTS-1)+" WHERE film_id='film:tmdb_443'");
+ assert.equal((await Drain.addressedFilms(db,{now:CLOSED,occurrences:absent})).length,1);
+ sqlite(file,"UPDATE catalog_enrichment_state SET transport_streak="+Drain.DIARY_FAST_ATTEMPTS+" WHERE film_id='film:tmdb_443'");
+ assert.deepEqual(await Drain.addressedFilms(db,{now:CLOSED,occurrences:absent}),[],'ordinary work after the fast attempts');
+}
+{ // a persistent TMDB 500 (with Letterboxd down) and a persistent throw: a few immediate attempts, then the ordinary ladder, no Person hold
+ for(const [label,failing] of [['500',async()=>res(500)],['throw',async()=>{throw new Error('boom');}]]){
+  const {file,db}=await world();
+  canonicalOpen(file);
+  lacking(file,450);seen(file,450);
+  let asked=0,nowMs=CLOSED_MS;
+  const fetchImpl=async url=>{url=String(url);if(url.startsWith('https://api.themoviedb.org/')){asked++;return failing();}if(url.startsWith('https://query.wikidata.org/'))return res(200,JSON.stringify({results:{bindings:[]}}));return res(503);};
+  for(let i=0;i<8;i++){await Drain.drain(db,{runId:'diary-'+label+'-'+i,clock:()=>new Date(nowMs).toISOString(),tools:noPage,fetchImpl});nowMs+=2*60000;}
+  const row=rows(file,"SELECT retry_at,transport_streak FROM catalog_enrichment_state WHERE film_id='film:tmdb_450' AND part='core'")[0];
+  assert.ok(asked<=Drain.DIARY_FAST_ATTEMPTS+2,label+': no hot loop over eight ticks, asked '+asked);
+  assert.ok(Date.parse(row.retry_at)-nowMs>Drain.DIARY_PERSON_HOLD_MS,label+': the ordinary backoff ladder '+JSON.stringify(row));
+  assert.deepEqual(idsOf(await Drain.outstandingWatchlistCore(db,{now:new Date(nowMs).toISOString(),occurrences:absent})),[],label+': the Person lane is released');
+ }
+}
+{ // ADR 0280 share: other live work is served while many Diary obligations wait
+ const {file,db}=await world();
+ canonicalOpen(file);
+ for(let n=461;n<=472;n++){lacking(file,n);seen(file,n);}
+ addFilm(file,480);
+ sqlite(file,coreRow('film:tmdb_480','due').replace("'core','tmdb'","'localization','tmdb'")+`INSERT INTO watchlist_film (film_id, updated_at) VALUES ('film:tmdb_480','${CLOSED}');`);
+ const asked=[];
+ const fetchImpl=async url=>{url=String(url);if(url.startsWith('https://api.themoviedb.org/')){const id=Number(/movie\/(\d+)/.exec(url)[1]);asked.push(id);return movie(id);}if(url.startsWith('https://query.wikidata.org/'))return res(200,JSON.stringify({results:{bindings:[]}}));return res(503);};
+ await Drain.drain(db,{runId:'diary-share',clock:()=>CLOSED,tools:noPage,fetchImpl});
+ const at=asked.indexOf(480);
+ assert.ok(at>=0&&asked.slice(at+1).some(id=>id>=461&&id<=472),'the other work runs before the Diary batch is finished: '+asked.join(','));
+ assert.ok(at<=8,'within about one unit in eight: '+asked.join(','));
+}
+
+console.log('catalog-enrichment D7 SLA: numbered-chain handoff, three Film cases inside 10 min, K≤5, live backlog O-2a, no-fact background, typed absence, unknown≠absent, ceiling breach, fairness, Diary precedence behind Watchlist');
