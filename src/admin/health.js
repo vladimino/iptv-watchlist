@@ -99,6 +99,12 @@ function adminHealthGroups(issues){
  }
  return [...groups.values()].map(group=>({...group,observedAt:adminHealthBoundsIso(group.observedAt),lastProgressAt:adminHealthBoundsIso(group.lastProgressAt),retryAt:adminHealthBoundsIso(group.retryAt)}));
 }
+// A sample id of a film group is a record id; the card link needs the stored key of the same record (ADR 0273 S0, see
+// limboLinks). `sampleKeys` is parallel to `sample`; a subject that is no programme record keeps its own id.
+function adminHealthLinkKeys(groups,films){
+ const stored=new Map(films.map(record=>[record.id,record.storedId]));
+ return groups.map(group=>group.subjectKind==='film'?{...group,sampleKeys:group.sample.map(id=>stored.get(id)||id)}:group);
+}
 async function adminHealthRoute(request,env,url){
  if(request.method!=='GET')return adminError('method_not_allowed',405);
  let pin=null;
@@ -187,7 +193,7 @@ async function adminHealthRoute(request,env,url){
  // The fingerprint and prediction dimensions are derived from the view index and the profile. Without either the
  // films carry no such envelope, so the subsystems are unknown, not clear.
  if(!freshness)for(const name of ['fingerprint','prediction'])subsystems[name]={...subsystems[name],evidence:index===null||profileBody===null?'object_missing':'not_supplied',status:'unknown',derived:'view_index'};
- const groups=adminHealthGroups(result.issues);
+ const groups=adminHealthLinkKeys(adminHealthGroups(result.issues),films);
  const whole=result.issues.filter(item=>item.subject.kind!=='film'&&item.subject.kind!=='observation');
  return json({
   pin:adminEncodePin(snapshot.tuple),snapshot:snapshot.info,catalogPosters:posters.coverage,

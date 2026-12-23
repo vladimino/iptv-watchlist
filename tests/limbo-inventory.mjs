@@ -63,7 +63,7 @@ assert.deepEqual(items.map(item => item.id), evaluation.issues.filter(issue => i
 const stalled = items.find(item => item.id === 'identity/stuck/film:film:stalled');
 assert.deepEqual(stalled.age, {ms: 20 * D, days: 20, lastProgressAt: at(-20 * D), basis: 'progress'});
 assert.deepEqual(stalled.film, {id: 'film:stalled', storedId: 'stalled', title: 'Title film:stalled', year: 2020, inProgramme: true, identity: {status: 'unresolved', canonicalIdentity: null, trustedExternalIds: ['tmdb:1'], conflicting: false}});
-assert.equal(stalled.links.film, '/admin?kind=film&id=film%3Astalled');
+assert.equal(stalled.links.film, '/admin?kind=film&id=stalled');
 assert.equal(stalled.diagnostics.nextAction, 'wait_new_evidence');
 assert.equal(stalled.evidence.observedAt, NOW);
 assert.equal(items.find(item => item.id === 'identity/incomplete/film:film:nodate').age.ms, null);
