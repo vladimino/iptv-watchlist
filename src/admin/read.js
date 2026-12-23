@@ -327,40 +327,53 @@ async function adminCanonicalSearch(env,url){
  const answered=await FilmSearchReader.filmSearchResponse(env,Object.fromEntries(url.searchParams.entries()));
  return json(answered.body,answered.http);
 }
-// The snapshot record (review overlay and review actions) of one canonical Film. The overlay is attached only when the exact review subject is proven:
-//  - candidates are the snapshot records whose stored id is one of the verdict's trusted, non-conflicting claims (a snapshot record id is derived from document data and proves nothing);
-//  - none is `not_in_snapshot`, several is `ambiguous_review_subject`: no action target is ever chosen among candidates;
-//  - the record's own external ids must not contradict those claims (an inconsistent Letterboxd/TMDB pair is refused);
-//  - the record's own stored id is resolved through the existing typed identity read and must name the same canonical Film (a stale or reassigned record fails here);
-//  - a held pin must equal the snapshot read now, and the Film/Person marker is re-checked after the reads, as every snapshot answer does.
-// Any failed proof leaves the canonical verdict untouched with a typed `unavailable` review and no record, so no owner action is exposed.
-function adminStoredInput(storedId){return typeof storedId==='string'&&storedId?storedId:null;}
-async function adminCanonicalReview(env,verdict,heldPin,witness){
- const trusted={letterboxd:new Set(),tmdb:new Set()};
- const stored=new Set();
- for(const claim of Array.isArray(verdict.claims)?verdict.claims:[]){
-  if(claim.scheme==='letterboxd'){trusted.letterboxd.add(claim.value);stored.add(claim.value);}
-  else if(claim.scheme==='tmdb'){trusted.tmdb.add(claim.value);stored.add('tmdb_'+claim.value);}
- }
+// ---- the review record (AIR-1027, ADR 0273 slice S5): a point read of one Film, never the programme snapshot ----
+// The owner-review document with the revision the title review writes against. The R2 object answers only for the explicit local stand-in, as in the snapshot.
+async function adminLoadReviews(env){
+ let reviews=null;
+ if(typeof OwnerReview!=='undefined'&&typeof OwnerReview.loadSnapshotReviews==='function')reviews=await OwnerReview.loadSnapshotReviews(env);
+ return reviews||await adminReadObject(env.BUCKET,'admin/owner-reviews.json',null);
+}
+// The Film record the review shows and changes, from the owning facts. The effective title is the shared display title; the variants are persisted ones only (effective, original, `film_alias` rows,
+// owner-stored aliases). Nothing comes from the programme document or the built-in dictionary. `id` and the overlay follow the stored member key, as the stored reviews do.
+// `updatedAt` stays null: the version token covers the localization envelope and must not move between two reads of the same facts.
+function adminReviewRecord(found,entry){
+ const {facts,key}=found,{tier,value,source}=facts.title;
+ const status=tier==='owner'||tier==='reviewed'?'reviewed':tier==='automatic'?'provisional':'missing';
+ const authority=tier==='owner'?'owner':null;
+ const localization=dimensionState('localization',{status,updatedAt:null,source:tier==='owner'?'owner':source,value,provenance:value===null?null:{value,...(authority?{authority}:{})}});
+ const tmdb=facts.externalIds.find(item=>item.scheme==='tmdb'&&item.trusted&&!item.conflicting);
+ const original=facts.originalTitle;
+ const variants=[...(original?[{value:original,provenance:{source:'letterboxd'}}]:[]),...found.aliases].filter(alias=>alias.value&&alias.value!==value).map(alias=>({kind:'title',value:alias.value,provenance:alias.provenance}));
+ return adminApplyOwnerFilm({contractVersion:DOMAIN_CONTRACT_VERSION,id:canonicalFilmId(key),canonicalIdentity:facts.identity.status==='resolved'&&tmdb?'tmdb:'+tmdb.value:null,externalIds:facts.externalIds,
+  aliases:mergeAliases([],variants),originalTitle:original,epgTitle:null,
+  // A held automatic candidate is not a conflict of this record: the title review would store it as owner evidence.
+  localizationConflicts:adminConflicts(facts.localizationConflicts.filter(item=>item.origin!=='held')),
+  identity:dimensionState('identity',{status:facts.identity.status}),metadata:{dimension:'metadata',status:facts.metadata.status,nextAction:'none'},localization,redirects:[],storedId:key,preferred:value,year:facts.year},entry);
+}
+// {filmId} or {storedId} -> {state:'member', record, reviews} | {state:'not_member'} | {state:'ambiguous'}. The reviews are read FIRST: a write between the two reads fails the compare-and-set.
+async function adminReviewSubject(env,subject){
+ const reviews=await adminLoadReviews(env);
+ const found=await AdminLiveReader.readAdminLiveReview(env,subject);
+ if(found.state!=='member')return found;
+ const films=reviews.present&&reviews.body&&typeof reviews.body.films==='object'&&!Array.isArray(reviews.body.films)?reviews.body.films:{};
+ return {state:'member',record:adminReviewRecord(found,films?.[found.key]),reviews};
+}
+// The review record (review overlay and review actions) of one canonical Film, attached only when the subject is proven:
+//  - exactly one `programme` member of the current published run maps to the Film; none is `not_in_snapshot`, several is `ambiguous_review_subject`: no action target is ever chosen among them;
+//  - the member's stored key is resolved through the existing typed identity read and must name the same canonical Film;
+//  - that read and the one the detail verdict was built on are fenced again after the record, so a claim moved in between withdraws the overlay.
+// Any failed proof leaves the canonical verdict untouched with a typed `unavailable` review and no record, so no owner action is exposed. There is no pin: a `pin` of an older page is ignored.
+async function adminCanonicalReview(env,verdict,witness){
  const refuse=reason=>({state:'unavailable',reason});
  try{
-  const snapshot=await adminLoadSnapshot(env,heldPin!==null&&heldPin!==undefined);
-  if(snapshot.error)return refuse(snapshot.error);
-  if(heldPin&&!adminSameTuple(heldPin,snapshot.tuple))return refuse('stale_pin');
-  const candidates=snapshot.records.films.filter(item=>stored.has(item.storedId));
-  if(candidates.length===0)return {state:'not_in_snapshot'};
-  if(candidates.length>1)return refuse('ambiguous_review_subject');
-  const record=candidates[0];
-  for(const external of Array.isArray(record.externalIds)?record.externalIds:[]){
-   if(external.scheme==='letterboxd'&&!trusted.letterboxd.has(external.value))return refuse('review_identity_mismatch');
-   if(external.scheme==='tmdb'&&external.trusted&&!external.conflicting&&!trusted.tmdb.has(external.value))return refuse('review_identity_mismatch');
-  }
-  const input=adminStoredInput(record.storedId);
-  if(!input||typeof FilmAggregateResolver==='undefined')return refuse('review_identity_unproven');
-  const proof=await FilmAggregateResolver.resolveFilmIdentity(env,input,{budget:FilmAggregateResolver.createStatementBudget()});
+  const subject=await adminReviewSubject(env,{filmId:verdict.filmId});
+  if(subject.state==='not_member')return {state:'not_in_snapshot'};
+  if(subject.state==='ambiguous')return refuse('ambiguous_review_subject');
+  const record=subject.record;
+  if(typeof FilmAggregateResolver==='undefined')return refuse('review_identity_unproven');
+  const proof=await FilmAggregateResolver.resolveFilmIdentity(env,record.storedId,{budget:FilmAggregateResolver.createStatementBudget()});
   if(!proof||(proof.verdict!=='found'&&proof.verdict!=='redirected')||proof.filmId!==verdict.filmId)return refuse('review_identity_mismatch');
-  // Closing boundary of the whole read-set: the identity witness the detail verdict was built on and the one that proved the review subject are both re-read
-  // under the existing resolver fence (same keys, digest and generation), so a claim moved after either read, or a generation change before the snapshot was taken, withdraws the overlay.
   if(!witness||typeof FilmAggregateResolver.fenceFilmIdentity!=='function')return refuse('review_identity_unproven');
   const closing=FilmAggregateResolver.createStatementBudget();
   if(!closing.reserve(2*FilmAggregateResolver.IDENTITY_FENCE_STATEMENTS))return refuse('budget_exceeded');
@@ -368,15 +381,14 @@ async function adminCanonicalReview(env,verdict,heldPin,witness){
    const fenced=await FilmAggregateResolver.fenceFilmIdentity(env,resolution,closing);
    if(!fenced.ok)return refuse(fenced.reason==='identity_moved'?'identity_moved':'review_identity_unproven');
   }
-  if(snapshot.filmPersonGate&&typeof CanonicalCatalogReader!=='undefined')await CanonicalCatalogReader.catalogReaderStill(env,snapshot.filmPersonGate);
-  return {state:'member',pin:adminEncodePin(snapshot.tuple),item:{...record,titleReview:adminTitleReview(record)}};
+  return {state:'member',item:{...record,titleReview:adminTitleReview(record)}};
  }catch(error){
   return refuse(typeof error?.code==='string'?error.code:'snapshot_unavailable');
  }
 }
 // DETAIL: the shared identity verdict and display title (`film-detail/1`) plus the Film's aliases from the same canonical read the verdict's
 // sections make (captured, not read twice). A conflict or unverified verdict carries only the resolver's reason code, never a competing id.
-async function adminCanonicalDetail(env,segment,heldPin){
+async function adminCanonicalDetail(env,segment){
  if(typeof FilmDetailRoute==='undefined'||typeof FilmDetailRoute.filmDetailVerdict!=='function')return json({contract:'admin-film-detail/1',verdict:{verdict:'unavailable',reason:'route_unloaded'}},503);
  let captured=null;
  const deps=typeof CanonicalReadModel!=='undefined'&&typeof CanonicalReadModel.readFilms==='function'
@@ -395,7 +407,7 @@ async function adminCanonicalDetail(env,segment,heldPin){
  const body={contract:'admin-film-detail/1',verdict};
  if(verdict.verdict==='found'||verdict.verdict==='redirected'){
   body.aliases=captured&&captured.id===verdict.filmId&&Array.isArray(captured.aliases)?captured.aliases:null;
-  body.review=heldPin===false?{state:'unavailable',reason:'invalid_pin'}:await adminCanonicalReview(env,verdict,heldPin,witness);
+  body.review=await adminCanonicalReview(env,verdict,witness);
  }
  return json(body,verdict.apiStatus);
 }
@@ -423,9 +435,7 @@ async function adminReadRoute(request,env,url){
  if(rest.startsWith('film-id/')){
   const segment=rest.slice('film-id/'.length);
   if(!segment||segment.includes('/'))return adminError('not_found',404);
-  let heldPin=null;
-  if(url.searchParams.has('pin')){heldPin=adminDecodePin(url.searchParams.get('pin'));if(!heldPin)heldPin=false;}
-  try{return await adminCanonicalDetail(env,segment,heldPin);}
+  try{return await adminCanonicalDetail(env,segment);}
   catch(error){return json({contract:'admin-film-detail/1',verdict:{verdict:'unavailable',reason:'canonical_read_unavailable'}},503);}
  }
  if(rest==='person-search'){
@@ -483,7 +493,12 @@ async function adminReadRoute(request,env,url){
   if(id!==null){
    const item=kind==='film'?AdminQuery.getFilm(films,id):AdminQuery.getPerson(people,id);
    if(!item)return await finish({...base,error:'not_found'},404);
-   if(kind==='film')return await finish({...base,kind,item:{...item,titleReview:adminTitleReview(item)}});
+   if(kind==='film'){
+    // AIR-1027: the queue card posts the same title review, so its form and version come from the same point read. No subject or an unreadable one: no form.
+    let titleReview=null;
+    try{const subject=await adminReviewSubject(env,{storedId:item.storedId});if(subject.state==='member')titleReview=adminTitleReview(subject.record);}catch{titleReview=null;}
+    return await finish({...base,kind,item:{...item,titleReview}});
+   }
    // AIR-982: in canonical authority mode the snapshot name review is retired (the same predicate as its POST), so the record carries no `nameReview` and tells the page to open the canonical Person card.
    if(kind==='person'&&typeof CanonicalPersonOwnerPreview!=='undefined'&&await CanonicalPersonOwnerPreview.canonicalMode(env))return await finish({...base,kind,item:{...item,canonicalPerson:true}});
    if(kind==='person'&&typeof personNameState==='function'){

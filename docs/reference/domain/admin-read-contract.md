@@ -336,14 +336,15 @@ Not current behavior: the sections above stay the contract until a surface switc
 - **Cursors:** keyset, bound to the query and not to any data version. A publication or edit never makes one stale; counts and pages may drift.
 - **Writes:** unchanged, with their own version checks. The title review stays limited to Films in the programme.
 
-### The live reader (AIR-1023, slice S1: **not connected**)
+### The live reader (AIR-1023)
 
-`src/admin-live-reader.js` implements the population and fact reads of ADR 0273. `build.mjs` does not bundle it and no route calls it, so no Admin answer changes. It reads only D1 and writes nothing. It takes no pin; every gate refusal (`film_person_held`, `film_person_unavailable`, `film_person_generation_moved`, `person_authority_legacy`, `programme_unavailable`) throws for the caller to answer as a typed 503.
+`src/admin-live-reader.js` implements the population and fact reads of ADR 0273. `build.mjs` bundles it; the only connected read is the [title review record](../api/admin.md#review-record-air-1027) (slice S5, AIR-1027: `readAdminLiveReview`), and every other Admin surface still reads the snapshot. It reads only D1 and writes nothing. It takes no pin; every gate refusal (`film_person_held`, `film_person_unavailable`, `film_person_generation_moved`, `person_authority_legacy`, `programme_unavailable`) throws for the caller to answer as a typed 503.
 
 | Function | Answer |
 | --- | --- |
 | `readAdminLiveProgramme(env, {kind, aliases})` | every programme record of one kind under one gate: `{kind, runId, readAt, items, unavailable}` |
 | `readAdminLivePopulation(env, {kind, population, after, limit})` | one keyset page of at most 500: `{kind, population, runId, readAt, items, next}`. Programme Films are keyed by the stored member key; programme People and both all-catalogue lists by canonical id. `next` is null only at exhaustion. |
+| `readAdminLiveReview(env, {filmId} or {storedId})` | the one mapped `programme` member of a Film by point reads: `member` with its facts and stored title aliases, `not_member` or `ambiguous` |
 | `readAdminLiveFilms(env, members, {runId})` | records in the shape `src/domain/admin-query.js` judges, plus `unavailable` |
 | `readAdminLiveNameFacts(env, personIds, {aliases})` | per Person the shared preferred name, the key states of the canonical Person card, or `redirected` / `not_found`; four statements per batch, one more for aliases |
 | `readAdminLivePeople(env, personIds, {aliases, runId})` | the queue-library records over those facts |

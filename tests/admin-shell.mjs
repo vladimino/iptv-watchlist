@@ -8,6 +8,7 @@ import assert from 'node:assert/strict';
 import {webcrypto} from 'node:crypto';
 import {bundleAdmin} from '../src/admin/bundle.js';
 import {scoped,scopedImports} from '../scripts/bundle-scope.mjs';
+import {standinLiveReader} from './support/admin-live-standin.mjs';
 
 const html = fs.readFileSync('public/admin.html', 'utf8');
 const page = fs.readFileSync('public/return-home.js', 'utf8') + '\n' + fs.readFileSync('public/admin.js', 'utf8');
@@ -191,6 +192,9 @@ workerContext.FilmDetailRoute = {
     };
   },
 };
+workerContext.AdminLiveReader = standinLiveReader(() => canonicalCorpus, {
+  titleOf: film => (film.titleStatus === 'verified' || film.id === 'north' ? {tier: 'reviewed', value: film.titleRu || film.title, source: 'dictionary'} : film.titleRu ? {tier: 'automatic', value: film.titleRu, source: 'wikidata'} : {tier: 'none', value: null, source: null}),
+});
 workerContext.FilmAggregateResolver = {
   IDENTITY_FENCE_STATEMENTS: 1,
   createStatementBudget() { return {reserve() { return true; }}; },

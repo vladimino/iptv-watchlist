@@ -208,7 +208,7 @@ try {
   }
   // (b) The three statements of the assigned shows are gone; every other statement is the same, in the same order.
   const SHOW_READS = [/pragma_table_info\('published_epg_generation'\)/, /AS carry\b/, /FROM published_epg_show s? ?WHERE/];
-  for (const route of ['/api/admin/overview', '/api/admin/films/film%3AL7', '/api/admin/film-id/L1', '/api/admin/health', '/api/admin/limbo']) {
+  for (const route of ['/api/admin/overview', '/api/admin/films/film%3AL7', '/api/admin/health', '/api/admin/limbo']) {
     const {before, after} = answers.get(route), isShow = text => SHOW_READS.some(pattern => pattern.test(text));
     assert.equal(before.texts.filter(isShow).length, 3, route + ': carry probe, carry pick, assigned rows');
     assert.deepEqual(after.texts, before.texts.filter(text => !isShow(text)), route);

@@ -1,4 +1,4 @@
-// AIR-1023 / ADR 0273 slice S1: the Admin live read model. It is not connected, so this test scopes it into a copy of the BUILT Worker bundle exactly as build.mjs would (a binding the preamble
+// AIR-1023 / ADR 0273 slice S1: the Admin live read model. A second copy of it is scoped into a copy of the BUILT Worker bundle exactly as build.mjs would (a binding the preamble
 // does not provide is a ReferenceError here, not after S2 wires it) and runs it over the real migration chain. Parity is measured against TODAY's projection of the same data: the programme
 // document of the published run, the D1 dictionaries of the current Admin snapshot and `adminProjection`, counted by the same queue library. Every difference is listed below. Offline only.
 import assert from 'node:assert/strict';
@@ -13,9 +13,9 @@ import {world, seedPerson, bulkPersons, ownerName, canonize, credit, exec, count
 
 // ---- the bundle: nothing calls the module, so the production bundle must not contain it ----
 const built = fs.readFileSync(workerBundle().index, 'utf8');
-assert.ok(!built.includes('readAdminLivePopulation'), 'S1 is not connected: the Worker bundle does not carry the live reader');
+assert.ok(built.includes('AdminLiveReader.readAdminLiveReview('), 'AIR-1027: the Worker bundle carries the live reader and the Admin routes call its review read');
 // The mutation check (tests/admin-live-reader-mutation.mjs) points this at a mutated copy.
-const scope = scopedImports(process.env.ADMIN_LIVE_READER_FILE || 'src/admin-live-reader.js', 'AdminLiveReader', [
+const scope = scopedImports(process.env.ADMIN_LIVE_READER_FILE || 'src/admin-live-reader.js', 'AdminLiveReaderUnderTest', [
   'const {PROGRAMME_CREDITS_SQL,programmeHolders,PERSON_NAME_FACTS_SQL,PERSON_ORIGINAL_SQL,database,failed,many,readAuthority,readServedMarker,readSource}=FilmPersonAuthority;',
   'const {typedClaimVerdict}=CanonicalCatalogReader;',
   'const {displayTitles}=CanonicalReadModel;',
@@ -28,7 +28,7 @@ const scope = scopedImports(process.env.ADMIN_LIVE_READER_FILE || 'src/admin-liv
   'const {loadSnapshotReviews,ownerText}=OwnerReview;',
 ].join('\n'));
 const script = built.replace(/^export default /m, 'globalThis.__default=').replace(/^export\s*\{[^}]*\};?/gm, '').replace(/^export\s+/gm, '')
-  + '\n' + scope + '\nglobalThis.__t={parseFilm,AdminLiveReader,AdminQuery,adminProjection,adminProgrammePeople,CanonicalCatalogReader,FilmPersonAuthority};';
+  + '\n' + scope + '\nglobalThis.__t={parseFilm,AdminLiveReader:AdminLiveReaderUnderTest,AdminQuery,adminProjection,adminProgrammePeople,CanonicalCatalogReader,FilmPersonAuthority};';
 const context = vm.createContext({console, crypto: webcrypto, TextEncoder, TextDecoder, URL, URLSearchParams, Response, Request, Headers, fetch: async () => { throw new Error('no network'); }, setTimeout, clearTimeout, AbortController, AbortSignal, atob, btoa, structuredClone, performance});
 vm.runInContext(script, context, {filename: path.join(os.tmpdir(), 'admin-live-bundle.js')});
 const {parseFilm, AdminLiveReader: Live, AdminQuery, adminProjection, adminProgrammePeople, CanonicalCatalogReader, FilmPersonAuthority} = context.__t;

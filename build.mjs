@@ -493,6 +493,17 @@ writeAtomic('dist/server/index.js',[
  scopePersonIdentity(['src/domain/canonical-person.js','src/domain/person-identity-projection.js']),
  fs.readFileSync('src/catalog-d1.js','utf8'),
  scopedImports('src/domain/admin-query.js','AdminQuery','const {normalizeFilmSearchText:fold}=FilmSearch;'),
+ // AIR-1027 (ADR 0273 S5): the Admin live reader; src/admin/read.js calls it.
+ scopedImports('src/admin-live-reader.js','AdminLiveReader','const {PROGRAMME_CREDITS_SQL,programmeHolders,PERSON_NAME_FACTS_SQL,PERSON_ORIGINAL_SQL,database,failed,many,readAuthority,readServedMarker,readSource}=FilmPersonAuthority;'+'\n'+
+  'const {typedClaimVerdict}=CanonicalCatalogReader;'+'\n'+
+  'const {displayTitles}=CanonicalReadModel;'+'\n'+
+  'const {parseTypedFilmId}=FilmAggregateResolver;'+'\n'+
+  'const {externalIdProjectionBatch}=PersonKeys;'+'\n'+
+  'const {openPersonGate}=CanonicalPersonReader;'+'\n'+
+  'const {canonicalCreditName,dictionaryNameStatus}=CanonicalPersonReadModel;'+'\n'+
+  'const {declaredLanguage}=LocalizationResolution;'+'\n'+
+  'const {currentGeneration,readDocument,readMembers}=PublishedEpg;'+'\n'+
+  'const {loadSnapshotReviews,ownerText}=OwnerReview;'),
  fs.readFileSync('src/admin/read.js','utf8'),
  scoped('src/domain/data-health.js','DataHealth'),
  fs.readFileSync('src/admin/health.js','utf8'),

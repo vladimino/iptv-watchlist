@@ -52,11 +52,13 @@ async function filmTitleReviewRoute(request,env,url){
  if(!command||typeof command!=='object'||Array.isArray(command))return json({error:'invalid_command',reason:'invalid_command'},400);
  const bucket=env.BUCKET;
  for(let attempt=0;attempt<2;attempt++){
-  ADMIN_SNAPSHOT_CACHE=null;
-  let snapshot;try{snapshot=await adminLoadSnapshot(env,false);}catch{return adminError('storage_unavailable',503);}
-  if(snapshot.error)return adminError(snapshot.error,snapshot.error==='stale_pin'?409:503);
-  const film=(snapshot.records.films||[]).find(item=>item.storedId===storedId);
-  if(!film)return json({error:'not_found',reason:'missing_film',pin:adminEncodePin(snapshot.tuple)},404);
+  let subject;
+  try{subject=await adminReviewSubject(env,{storedId});}
+  catch(error){return error?.code==='programme_unavailable'||error?.code==='published_epg_unavailable'?adminError('programme_unavailable',503):adminError('storage_unavailable',503);}
+  // AIR-1027: allowed only when exactly one member of the current published run maps to the Film.
+  if(subject.state==='ambiguous')return json({error:'ambiguous_review_subject',reason:'ambiguous_review_subject'},409);
+  if(subject.state!=='member')return json({error:'not_found',reason:'missing_film'},404);
+  const film=subject.record,snapshot={reviews:subject.reviews,tuple:{reviewsVersion:subject.reviews.present?subject.reviews.version:null}};
   const applied=applyTitleReview(film,{...command,filmId:command.filmId},new Date().toISOString());
   if(!applied.ok)return json(filmTitleError(applied),filmTitleStatus(applied.reason));
   if(!applied.changed){const body={ok:true,changed:false,idempotent:!!applied.idempotent,version:applied.version,readback:true,titleReview:titleReviewState(applied.film)};if(applied.reason)body.reason=applied.reason;return json(body);}
