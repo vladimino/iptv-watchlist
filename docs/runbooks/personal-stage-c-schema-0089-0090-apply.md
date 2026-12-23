@@ -1,6 +1,13 @@
-# Personal Stage C schema, migrations 0089 and 0090: numbered 21 Dec 2026, not applied (AIR-913)
+# Personal Stage C schema, migrations 0089 and 0090: applied 21 Dec 2026 (AIR-913)
 
-**Status:** the Product Owner assigned 0089 and 0090 on 21 Dec 2026. This page is the apply plan only. **Neither file is applied.** Assignment, merge and deploy are not an apply GO. A deploy does not apply either file. This page authorizes no production write, no Stage flip, no producer run and no import. Present schema state is read live before any later apply.
+**Status: applied; do not re-apply.** The Product Owner assigned 0089 and 0090 on 21 Dec 2026. This page is the historical apply plan and authorizes no production write. The apply record is in the [AIR-913 card comments](https://trello.com/c/HrmByKKq):
+
+| Migration | Owner GO (Madrid) | Apply (UTC) | Readback (UTC) |
+| --- | --- | --- | --- |
+| 0089 | 21 Dec 2026 02:19 | 01:19:54 | 01:20:04, schema 89, `working_json` present |
+| 0090 | 21 Dec 2026 02:22 | 01:23:26 | 01:23:29, schema 90, candidates table present, 0 rows |
+
+The sections below keep the wording of the plan written before the apply. Present schema state is read live.
 
 Work item: [AIR-913](https://trello.com/c/HrmByKKq). Contract: [ADR 0246](../adr/0246-personal-facts-are-d1-native-relational-facts-by-film-id.md), Accepted. Predecessor of 0089: migration 0088, applied to production D1 and independently Controller-accepted on 20 Dec 2026 at 20:58:34 UTC. Predecessor of 0090: migration 0089. Apply 0090 only after 0089 is applied and accepted, unless a later owner GO names a coordinated window that includes both files.
 
@@ -29,7 +36,7 @@ The operator SHA-256 and each manifest digest change with any operator or refere
 node -e "import('./scripts/d1-migration-window-production.mjs').then(o=>console.log('v88',o.v88ManifestSha256(),'v89',o.v89ManifestSha256(),'operator',o.operatorSha256()))"
 ```
 
-## Command (after a separate owner GO)
+## Command (historical; already run)
 
 `--status` writes nothing. `--apply` is not authorized until the owner GO names the checkout, the digests, and the exact start and through versions. Apply one window at a time.
 
