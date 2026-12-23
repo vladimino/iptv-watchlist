@@ -12,6 +12,7 @@ import * as Members from '../src/canonical-person-store.js';
 import * as Membership from '../src/canonical-person-membership.js';
 import * as PStore from '../src/person-enrichment-store.js';
 import * as Lane from '../src/person-enrichment-lane.js';
+import * as Priority from '../src/person-enrichment-priority.js';
 import {readPersonForEnrichment} from '../src/canonical-person-reader.js';
 import * as UpstreamCooldown from '../src/upstream-cooldown.js';
 
@@ -375,6 +376,54 @@ const named=w=>one(w,`SELECT COUNT(*) n FROM person_localization_source WHERE pe
   assert.equal(calls,1,'the bad row is asked once a step');assert.equal(result.counts.personErrors,1,JSON.stringify(result.counts));
  }}finally{console.warn=warn;}
  for(const n of [951,952])assert.equal(one(w,`SELECT COUNT(*) n FROM person_localization_source WHERE person_id='person:tmdb_actor/${n}' AND source='ai'`),1,'named: '+n);
+}
+// 20. ADR 0287: a Person credited on a Watchlist Film is looked up first wherever it stands in the backlog, an unadmitted one included (its pending signal is consumed ahead of the FIFO)
+{
+ const w=await starved({history:150,films:[850]});
+ const credit=n=>[{filmId:'film:tmdb:850',role:'actor',source:'tmdb',sourceOrdinal:n}];
+ // 990 is admitted and due behind 150 history Persons; 991 is still a pending signal behind a 300-Person FIFO
+ await addPerson(w,{id:'person:tmdb_actor/990',roleId:'tmdb_actor/990',tmdb:'990',credits:credit(0)});
+ const lease='lease-seed2';
+ exec(w,`UPDATE enrichment_signal SET cause_ref='bootstrap' WHERE subject='person:tmdb_actor/990';UPDATE projection_run SET lease_id='${lease}',lease_until='2099-01-01T00:00:00.000Z' WHERE projection='catalog_enrichment';`);
+ await PStore.consumeSignal(w.env,{signal:{kind:'person_admitted',subject:'person:tmdb_actor/990',source:'',part:'',version:1,cause:'bootstrap'},generation:Number(rows(w.file,'SELECT generation g FROM catalog_enrichment_control')[0].g),leaseId:lease,now:clock(),cohort:'history'});
+ exec(w,"UPDATE projection_run SET lease_id=NULL,lease_until=NULL WHERE projection='catalog_enrichment'");
+ exec(w,[...Array(300)].map((_,i)=>`INSERT INTO person (id,role_id,contract_version,updated_at) VALUES ('person:tmdb_actor/${6000+i}','tmdb_actor/${6000+i}',1,'${T}');`).join('')+"UPDATE enrichment_signal SET cause_ref='bootstrap',armed_at='2026-12-01T00:00:00.000Z' WHERE state='pending';");
+ await addPerson(w,{id:'person:tmdb_actor/991',roleId:'tmdb_actor/991',tmdb:'991',credits:credit(1)});
+ exec(w,"UPDATE enrichment_signal SET cause_ref='bootstrap',armed_at='2026-12-02T00:00:00.000Z' WHERE subject='person:tmdb_actor/991'");
+ exec(w,`INSERT INTO watchlist_film (film_id,updated_at) VALUES ('film:tmdb:850','${T}')`);
+ const fetchImpl=provider();
+ for(let step=0;step<3;step++)await run(w,fetchImpl,{budget:STEP});
+ for(const n of [990,991])assert.equal(one(w,`SELECT COUNT(*) n FROM person_localization_source WHERE person_id='person:tmdb_actor/${n}' AND source='tmdb'`),1,'named within three steps: '+n+' looked up '+fetchImpl.persons().join(','));
+}
+// 21. ADR 0287 order: the most watched Person among the Watchlist Persons first; a most-watched Person outside tier 1 after tier 1; TMDB units (portrait, then name) precede Wikidata ones
+{
+ const w=await starved({history:40,films:[860,861,862]});
+ const credit=(n,ordinal=0)=>({filmId:'film:tmdb:'+n,role:'actor',source:'tmdb',sourceOrdinal:ordinal});
+ await addPerson(w,{id:'person:tmdb_actor/970',roleId:'tmdb_actor/970',tmdb:'970',credits:[credit(860,0)]});
+ await addPerson(w,{id:'person:tmdb_actor/971',roleId:'tmdb_actor/971',tmdb:'971',credits:[credit(860,1),credit(861),credit(862)]});
+ await addPerson(w,{id:'person:tmdb_actor/972',roleId:'tmdb_actor/972',tmdb:'972',credits:[credit(861,1),credit(862,1)]});
+ exec(w,`INSERT INTO watchlist_film (film_id,updated_at) VALUES ('film:tmdb:860','2026-11-01T00:00:00.000Z');`);
+ exec(w,['861','862'].map(n=>`INSERT INTO personal_fact (film_id,kind,value,observed_at,source,source_key,observation_id,rev,updated_at) VALUES ('film:tmdb:${n}','watched',1,'${T}','owner','k','${n.padStart(64,'0')}',1,'${T}');`).join(''));
+ const generation=Number(rows(w.file,'SELECT generation g FROM catalog_enrichment_control')[0].g);
+ const select=()=>Priority.priorityWork(w.env,{now:clock(),skip:new Set(),key:Lane.unitKey,consume:async ids=>{
+  const lease='lease-p';
+  exec(w,`UPDATE projection_run SET lease_id='${lease}',lease_until='2099-01-01T00:00:00.000Z' WHERE projection='catalog_enrichment'`);
+  return Lane.consumeDemoted(w.env,{ids,generation,leaseId:lease,now:clock(),canStart:()=>true,limit:100});}});
+ exec(w,"DELETE FROM projection_run WHERE projection='person_enrichment_priority_cursor'"); // the ranking is cached for hours
+ const first=(await select()).queue;
+ assert.equal(first[0].personId,'person:tmdb_actor/971','the most watched tier-1 Person first');
+ assert.deepEqual(first.slice(0,2).map(u=>u.part+':'+u.source),['portrait:tmdb','name:tmdb']);
+ assert.ok(!first.some(u=>u.personId==='person:tmdb_actor/972'),'tier 2 waits');
+ exec(w,"UPDATE person_enrichment_state SET status='complete' WHERE person_id='person:tmdb_actor/971' AND part<>'person'");
+ assert.equal((await select()).queue[0].personId,'person:tmdb_actor/970','then the other tier-1 Persons');
+ exec(w,"UPDATE person_enrichment_state SET status='complete' WHERE person_id='person:tmdb_actor/970' AND part<>'person'");
+ let tier2=[];for(let i=0;i<8&&!tier2.length;i++)tier2=(await select()).queue;
+ assert.equal(tier2[0]?.personId,'person:tmdb_actor/972','tier 2 once a whole tier-1 walk found nothing');
+ // bounded access: every Person, credit and signal table is reached by an index, never scanned
+ for(const sql of [Priority.WORK_SQL,Priority.personsSql(true),Priority.TIER1_SQL,Priority.PROGRAMME_PAGE_SQL,Priority.WATCHLIST_PAGE_SQL]){
+  const explained=sqlite(w.file,'EXPLAIN QUERY PLAN '+sql.replaceAll('?',"'1'")+';');assert.equal(explained.status,0,explained.stderr);const plan=String(explained.stdout);
+  assert.ok(!/SCAN (person_enrichment_state|film_person_credit_record|enrichment_signal|published_epg_member|person_record|c|w|g|k|m)\b/.test(plan),plan);
+ }
 }
 if(!APPLIED){
  const second=spawnSync(process.execPath,[fileURLToPath(import.meta.url)],{env:{...process.env,PERSON_SEARCH_0092:'1'},stdio:'inherit'});
