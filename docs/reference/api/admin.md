@@ -644,8 +644,8 @@ Through a bucket wrapper that exposes only `get`; no key is listed:
 
 | Read | Use |
 | --- | --- |
-| The admin snapshot (six reads above) | The published programme for the matcher; failure leaves matching `partial` |
-| `metadata.json` | The frozen catalog metadata for the matcher. Only at `open` are the same fields served, from bounded D1 (`catalogMetadataFromD1` of the ZIP and programme ids). `held` / `r2` / `prepared` / unreadable / generation move refuse the preview with `503` `storage_unavailable`; only the explicit local stand-in reads the object |
+| `published_epg_authority`, `published_epg_member` (`programme`) and `published_epg_document` of the current run (D1; [ADR 0273](../../adr/0273-admin-reads-owning-d1-facts-live-and-by-bounded-reads.md) slice S8) | The members are the programme films of the matcher. A member's TMDB link is its Film's claim (the metadata row below), never the id the run's document holds: an unconfirmed movie id there is not a link. The document supplies only the title inputs (title, original, Russian title, aliases, year). `matching.sources.programme.key` is `published_epg_member`; failure leaves matching `partial`. Only the explicit local stand-in without claims or a D1 publication reads the admin snapshot |
+| `metadata.json` | The frozen catalog metadata for the matcher. Only at `open` are the same fields served, from bounded D1 (`catalogMetadataFromD1` of the ZIP and programme member ids). `held` / `r2` / `prepared` / unreadable / generation move refuse the preview with `503` `storage_unavailable`; only the explicit local stand-in reads the object |
 | `enrichment/ratings/published.json`, then its generation when `projected: true` | The ratings the matcher uses as evidence |
 | `letterboxd/facts/links.json` | The link index: which films already have a fact record and under which key |
 | `letterboxd/facts/scans/films-list.json`, `letterboxd/facts/scans/watchlist.json` | The scan summaries, the floor of every observation ([ADR 0024](../../adr/0024-letterboxd-scan-summary.md)) |

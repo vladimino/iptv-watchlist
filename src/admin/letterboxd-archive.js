@@ -145,6 +145,27 @@ async function lbaOutcomes(item,record,floors,origin){
  return outcomes;
 }
 
+// The programme films of the comparison (ADR 0273 slice S8). With Film/Person and the published EPG in D1, they are the `programme` members of the current run, and a
+// member's TMDB link is its Film's claim (the `catalogMetadataFromD1` records below), never the id the programme copy holds. The copy of that run still supplies the
+// title inputs: title, original, Russian title, aliases and year. A moved publication is caught by the fence of `lbaCompare`. The explicit local stand-in (no claims
+// or no D1 publication, ADR 0162) keeps the snapshot's programme document.
+async function lbaProgramme(env,readEnv,filmPersonGate){
+ const live=filmPersonGate?.mode==='d1'&&typeof PublishedEpg!=='undefined'&&typeof PublishedEpg.currentGeneration==='function'?await PublishedEpg.currentGeneration(env):null;
+ if(!live){
+  const snapshot=await adminLoadSnapshot(readEnv,false,filmPersonGate);
+  if(snapshot.error)return {error:snapshot.error};
+  const run=snapshot.tuple.programmeRunId;
+  return {run,key:snapshot.pointer?.authority==='d1'?'published_epg_document':epgGenerationKey(run,'programme.json'),body:snapshot.programme.body};
+ }
+ const run=live.programmeRunId;
+ if(!run)return {error:'programme_unavailable'};
+ const [members,document]=await Promise.all([PublishedEpg.readMembers(env,run,'programme'),PublishedEpg.readDocument(env,run,'programme')]);
+ if(!document||document.runId!==run)return {error:'programme_unavailable'};
+ const copies=new Map((Array.isArray(document.films)?document.films:[]).map(film=>[String(film?.id),film]));
+ const films=members.map(({filmId})=>{const {tmdbId,...titles}=copies.get(String(filmId))||{};return {...titles,id:String(filmId)};});
+ return {run,key:'published_epg_member',body:{films}};
+}
+
 async function lbaCompare(env,parsed,origin){
  const {env:readEnv,versions}=lbaReadOnly(env);
  const filmPersonGate=typeof CanonicalCatalogReader==='undefined'?null:await CanonicalCatalogReader.catalogReaderGate(env);
@@ -158,9 +179,9 @@ async function lbaCompare(env,parsed,origin){
   }
  }catch{sources.programme={evidence:'unavailable',reason:'storage_unavailable'};}
  try{
-  const snapshot=await adminLoadSnapshot(readEnv,false,filmPersonGate);
-  if(snapshot.error)sources.programme={evidence:'unavailable',reason:snapshot.error};
-  else{programme=snapshot.programme.body;sources.programme={evidence:'observed',key:snapshot.pointer?.authority==='d1'?'published_epg_document':epgGenerationKey(snapshot.tuple.programmeRunId,'programme.json'),programmeRunId:snapshot.tuple.programmeRunId,films:Array.isArray(programme?.films)?programme.films.length:0};}
+  const loaded=await lbaProgramme(env,readEnv,filmPersonGate);
+  if(loaded.error)sources.programme={evidence:'unavailable',reason:loaded.error};
+  else{programme=loaded.body;sources.programme={evidence:'observed',key:loaded.key,programmeRunId:loaded.run,films:Array.isArray(programme?.films)?programme.films.length:0};}
  }catch(error){if(ADMIN_FILM_PERSON_REFUSALS.includes(error?.code))throw error;sources.programme={evidence:'unavailable',reason:'storage_unavailable'};}
  const ids=[...new Set((parsed.films||[]).map(film=>film.letterboxdId||film.id||film.code).filter(Boolean).map(String))];
  for(const film of Array.isArray(programme?.films)?programme.films:[])if(film?.id!=null)ids.push(String(film.id));
