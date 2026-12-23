@@ -124,9 +124,12 @@ for(const alias of [{['letterboxd:'+LID]:'tmdb-5','tmdb:5':'tmdb-5'},{['letterbo
  const w=world({lid:LID,linked:alias}),frozen=await w.links(),out=await step(w,LID,'tv');
  assert.equal(out.verified,true,JSON.stringify(out));assert.deepEqual(await w.facts(),written(FILM.tv));assert.equal(await w.links(),frozen);
  await assert.rejects(step(world({lid:LID,flip:false,linked:alias}),LID,'tv'),{code:'alias_conflict'});
- // A lid-only admission is another matter: it would create a second Film for a movie the owner's data already names, so it is held and retried with the bounded backoff.
- const held=world({lid:LID,linked:alias}),answer=await step(held,LID,'none');
- assert.equal(answer.verified,false);assert.deepEqual(await held.facts(),[]);assert.equal((await held.row()).sourceReason,'ratings_tmdb_link');
+ // A lid-only admission no longer reads the frozen index after the flip either (ADR 0274): the alias judges nothing and the Film is created.
+ const admitted=world({lid:LID,linked:alias}),kept=await admitted.links(),answer=await step(admitted,LID,'none');
+ assert.equal(answer.verified,true,JSON.stringify(answer));assert.deepEqual(await admitted.facts(),written(FILM.none));assert.equal(await admitted.links(),kept);
+ // Before the flip it is still held: it would create a second Film for a movie the owner's data already names.
+ const held=world({lid:LID,flip:false,linked:alias}),refused=await step(held,LID,'none');
+ assert.equal(refused.verified,false);assert.deepEqual(await held.facts(),[]);assert.equal((await held.row()).sourceReason,'ratings_tmdb_link');
  assert.equal((await held.all("SELECT COUNT(*) AS n FROM film_external_id WHERE scheme='letterboxd'"))[0].n,0);
 }
 // The id moves to another Film after the admission and before the fact writer resolves it: the facts of this TV Film are not written to that one.
@@ -144,10 +147,13 @@ for(const alias of [{['letterboxd:'+LID]:'tmdb-5','tmdb:5':'tmdb-5'},{['letterbo
  assert.deepEqual([out.verified,out.reason],[false,'claim_missing'],JSON.stringify(out));
  assert.deepEqual(await w.facts(),[]);
 }
-// A recorded Stage A flip that is not open writes no fact.
+// A recorded Stage A flip that is not open admits no Film and writes no fact; the row waits (ADR 0274: the admission reads the stage first).
 {
  const w=world({lid:LID,flip:false});w.raw.sql(markerSql('A',{state:'held'}));
- await assert.rejects(step(w,LID,'none'),{code:'stage_a_unavailable'});assert.deepEqual(await w.facts(),[]);assert.equal((await w.row()).state,'admitting');
+ const out=await step(w,LID,'none');
+ assert.deepEqual([out.verified,out.reason,out.writes],[false,'source_unavailable',false],JSON.stringify(out));
+ assert.equal((await w.all('SELECT COUNT(*) AS n FROM film_lid_admission'))[0].n,0);
+ assert.deepEqual(await w.facts(),[]);assert.equal((await w.row()).state,'admitting');
 }
 // A refused guard is a typed error in the bundle, not a TypeError.
 {
