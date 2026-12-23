@@ -15,7 +15,18 @@ import {matchCreditNames} from './domain/person-name-link.js';
 export const NAME_LINK_RULE='film_original_name';
 
 const FILM_ANCHOR="EXISTS (SELECT 1 FROM film_external_id WHERE film_id=? AND scheme='tmdb' AND value=? AND trusted=1 AND conflicting=0) AND NOT EXISTS (SELECT 1 FROM film_external_id WHERE scheme='tmdb' AND value=? AND trusted=1 AND film_id<>?) AND NOT EXISTS (SELECT 1 FROM tmdb_retirement_decision r WHERE r.film_id=? AND r.movie_id=? AND r.kind='retire' AND NOT EXISTS (SELECT 1 FROM tmdb_retirement_decision s WHERE s.supersedes_seq=r.seq))";
-const anchorGuard=(filmId,tmdbId)=>({sql:FILM_ANCHOR,params:[filmId,tmdbId,tmdbId,filmId,filmId,tmdbId]});
+// ADR 0283: a Film admitted as TMDB TV (ADR 0262). Exactly ONE trusted TMDB row of either kind exists on the Film and it is this `tmdb_tv` id, not conflicting and held by no other Film; an untrusted movie id changes
+// nothing. The id is an anchor of this link only: it is not an enrichment source (`computeAnchors`, `applicableSources`).
+const TV_ANCHOR="EXISTS (SELECT 1 FROM film_external_id WHERE film_id=? AND scheme='tmdb_tv' AND value=? AND trusted=1 AND conflicting=0) AND (SELECT COUNT(*) FROM film_external_id WHERE film_id=? AND scheme IN ('tmdb','tmdb_tv') AND trusted=1)=1 AND NOT EXISTS (SELECT 1 FROM film_external_id WHERE scheme='tmdb_tv' AND value=? AND trusted=1 AND film_id<>?)";
+const anchorGuard=(filmId,tmdbId,scheme)=>scheme==='tmdb_tv'?{sql:TV_ANCHOR,params:[filmId,tmdbId,filmId,tmdbId,filmId]}:{sql:FILM_ANCHOR,params:[filmId,tmdbId,tmdbId,filmId,filmId,tmdbId]};
+// -> the TV id the link of this Film may use, or null. One indexed read.
+export async function readTvLinkAnchor(db,filmId){
+ const out=await db.prepare("SELECT value FROM film_external_id WHERE film_id=? AND scheme='tmdb_tv' AND trusted=1").bind(filmId).all();
+ if(out?.results?.length!==1)return null;
+ const id=String(out.results[0].value),anchor=anchorGuard(filmId,id,'tmdb_tv');
+ const check=await db.prepare('SELECT CASE WHEN '+anchor.sql+' THEN 1 ELSE 0 END AS ok').bind(...anchor.params).all();
+ return Number(check?.results?.[0]?.ok)===1?id:null;
+}
 const IN_LIST='(SELECT value FROM json_each(?))';
 const unique=values=>[...new Set(values)];
 const letterboxdRecords=slug=>['person:actor/'+slug,'person:director/'+slug];
@@ -68,11 +79,11 @@ function judge(pair,facts){
 }
 
 // The facts of `judge`, asserted again inside the writing batch (the revisions of both Persons are fenced by the writers themselves).
-function guardsFor(filmId,tmdbId,pair,plan,fence){
+function guardsFor(filmId,tmdbId,scheme,pair,plan,fence){
  const left=letterboxdRecords(pair.slug),right=tmdbRecords(pair.tmdbId),holders=JSON.stringify([plan.letterboxd,...(plan.tmdb?[plan.tmdb]:[])]);
  return [
   ...fence,
-  anchorGuard(filmId,tmdbId),
+  anchorGuard(filmId,tmdbId,scheme),
   {sql:'EXISTS (SELECT 1 FROM film_person_credit_record WHERE film_id=? AND record_id=? AND role=?)',params:[filmId,plan.recordId,plan.role]},
   {sql:"NOT EXISTS (SELECT 1 FROM person_record_external_id WHERE record_id IN (SELECT record_id FROM person_record WHERE person_id IN "+IN_LIST+") AND conflicting=1 AND ((scheme='tmdb_person' AND value=?) OR (scheme='letterboxd_person' AND value=?)))",params:[holders,pair.tmdbId,pair.slug]},
   {sql:"NOT EXISTS (SELECT 1 FROM person_merge_member m JOIN person_merge p ON p.merge_id=m.merge_id WHERE m.record_id IN "+IN_LIST+" AND p.kind='split')",params:[JSON.stringify([...left,...right])]},
@@ -84,11 +95,11 @@ function guardsFor(filmId,tmdbId,pair,plan,fence){
 }
 
 // -> false when `canWrite` stopped the pair between its two writes (the evidence is kept and the next run merges from it).
-async function apply(env,{filmId,tmdbId,at,canWrite,guards:fence=[]},pair,plan,revisions){
- const guards=guardsFor(filmId,tmdbId,pair,plan,fence);
+async function apply(env,{filmId,tmdbId,scheme,at,canWrite,guards:fence=[]},pair,plan,revisions){
+ const guards=guardsFor(filmId,tmdbId,scheme,pair,plan,fence);
  let revision=revisions.get(plan.letterboxd)??0;
  if(!plan.stored){
-  const written=await writeRecordEvidence(env,{personId:plan.letterboxd,expectedRevision:revision,at,guards,records:[{recordId:plan.recordId,source:'letterboxd',externalIds:[{scheme:'tmdb_person',value:pair.tmdbId,trusted:true,source:'tmdb',obtained:'bridge',observedAt:at,provenance:{rule:NAME_LINK_RULE,film:filmId,tmdbMovie:tmdbId,role:plan.role,names:pair.names}}]}]});
+  const written=await writeRecordEvidence(env,{personId:plan.letterboxd,expectedRevision:revision,at,guards,records:[{recordId:plan.recordId,source:'letterboxd',externalIds:[{scheme:'tmdb_person',value:pair.tmdbId,trusted:true,source:'tmdb',obtained:'bridge',observedAt:at,provenance:{rule:NAME_LINK_RULE,film:filmId,...(scheme==='tmdb_tv'?{tmdbTv:tmdbId}:{tmdbMovie:tmdbId}),role:plan.role,names:pair.names}}]}]});
   revision=written.revision;
  }
  if(!plan.tmdb)return true;
@@ -100,13 +111,13 @@ async function apply(env,{filmId,tmdbId,at,canWrite,guards:fence=[]},pair,plan,r
 }
 
 // THE PER-FILM ENTRY POINT (C1 credits step, and the later backfill over existing Films: it depends on no tick, lease or plan). `letterboxd` and `tmdb` are the complete credit lists of the two sources for this Film
-// ([{role,key,name,nameOnly?}] and [{role,key,name,originalName}]); `tmdbId` is the movie the TMDB list answers for, and must be the Film's trusted TMDB movie. The Letterboxd credits must already be stored.
+// ([{role,key,name,nameOnly?}] and [{role,key,name,originalName}]); `tmdbId` is what the TMDB list answers for: the Film's trusted TMDB movie, or with `tmdbScheme:'tmdb_tv'` its TV anchor (ADR 0283). The Letterboxd credits must already be stored.
 // `limit` bounds how many pairs are WRITTEN by this call (D1 bounds the queries of one invocation; a failing pair does not use it up, and at most four times `limit` are attempted), and `canWrite` (optional, async) is asked before
 // every writing batch (a pair has two: the evidence and the merge); `guards` (optional, [{sql,params}]) are the caller's fence, asserted inside every batch; the rest are returned as `deferred` and are decided again by the next run. A merge the stored evidence refuses (`person_merge_unproven`) is a conflict, not a failure: a retry cannot change it.
 // Returns {state: 'done'|'inactive'|'unanchored'|'unavailable', linked, claimed, already, skipped, conflicts, ambiguous, failed, deferred}; it throws only for an invalid call.
 export async function linkFilmCreditNames(env,input){
- const filmId=input?.filmId,tmdbId=String(input?.tmdbId??''),at=input?.at,limit=input?.limit??null;
- if(typeof filmId!=='string'||!filmId.startsWith('film:')||!/^[1-9][0-9]*$/.test(tmdbId)||typeof at!=='string'||!at||!Array.isArray(input.letterboxd)||!Array.isArray(input.tmdb)||(limit!==null&&!(Number.isInteger(limit)&&limit>=0)))throw failed('film_person_invalid');
+ const filmId=input?.filmId,tmdbId=String(input?.tmdbId??''),at=input?.at,limit=input?.limit??null,scheme=input?.tmdbScheme??'tmdb';
+ if(!['tmdb','tmdb_tv'].includes(scheme)||typeof filmId!=='string'||!filmId.startsWith('film:')||!/^[1-9][0-9]*$/.test(tmdbId)||typeof at!=='string'||!at||!Array.isArray(input.letterboxd)||!Array.isArray(input.tmdb)||(limit!==null&&!(Number.isInteger(limit)&&limit>=0)))throw failed('film_person_invalid');
  const matched=matchCreditNames({letterboxd:input.letterboxd,tmdb:input.tmdb});
  const out={state:'done',linked:[],claimed:[],already:[],skipped:[],conflicts:[...matched.conflicts],ambiguous:matched.ambiguous,failed:[],deferred:[]};
  if(!matched.pairs.length)return out;
@@ -116,7 +127,7 @@ export async function linkFilmCreditNames(env,input){
   const schema=await readPersonSchema(env);
   // The merge has no legacy projection and the claim rules are enforced in canonical mode only: before the switch nothing is linked.
   if(schema.verdict!=='ready'||schema.mode!=='canonical')return {...out,state:'inactive'};
-  const db=database(env),anchor=anchorGuard(filmId,tmdbId);
+  const db=database(env),anchor=anchorGuard(filmId,tmdbId,scheme);
   if(Number((await one(db,'SELECT CASE WHEN '+anchor.sql+' THEN 1 ELSE 0 END AS ok',anchor.params))?.ok)!==1)return {...out,state:'unanchored'};
   facts=await readFacts(db,filmId,matched.pairs);
  }catch(error){return {...out,state:'unavailable',failed:[{code:codeOf(error)}]};}
@@ -128,7 +139,7 @@ export async function linkFilmCreditNames(env,input){
   if((limit!==null&&(writes>=limit||attempts>=limit*4))||(input.canWrite&&!await input.canWrite())){out.deferred.push(ref);continue;}
   attempts+=1;
   try{
-   if(!await apply(env,{filmId,tmdbId,at,canWrite:input.canWrite,guards:input.guards},pair,plan,facts.revisions)){out.deferred.push(ref);continue;}
+   if(!await apply(env,{filmId,tmdbId,scheme,at,canWrite:input.canWrite,guards:input.guards},pair,plan,facts.revisions)){out.deferred.push(ref);continue;}
    out[plan.status].push({...ref,personId:plan.letterboxd});
    writes+=1;
   }catch(error){
