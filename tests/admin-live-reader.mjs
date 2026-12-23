@@ -14,6 +14,7 @@ import {world, seedPerson, bulkPersons, ownerName, canonize, credit, exec, count
 // ---- the bundle carries the module once (AIR-1024 connects it) ----
 const built = fs.readFileSync(workerBundle().index, 'utf8');
 assert.equal(built.split('function readAdminLivePopulation(').length, 2, 'the Worker bundle carries the live reader once');
+assert.ok(built.includes('AdminLiveReader.readAdminLiveReview('), 'AIR-1027: the Admin routes call the review read');
 // The mutation check (tests/admin-live-reader-mutation.mjs) points this at a mutated copy.
 const scope = scopedImports(process.env.ADMIN_LIVE_READER_FILE || 'src/admin-live-reader.js', 'AdminLiveReaderUnderTest', [
   'const {PROGRAMME_CREDITS_SQL,programmeHolders,PERSON_NAME_FACTS_SQL,PERSON_ORIGINAL_SQL,database,failed,many,readAuthority,readServedMarker,readSource}=FilmPersonAuthority;',

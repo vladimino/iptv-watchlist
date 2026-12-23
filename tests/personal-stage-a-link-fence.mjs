@@ -387,6 +387,9 @@ for(const [name,write] of Object.entries({...writers,
  assert.deepEqual(JSON.parse(JSON.stringify(after)),{fence:{key:'letterboxd/facts/links.json',flipped:true},tmdbAlias:null,factKey:'lb-a9'});
  const held=await world({flipped:true,marker:markerSql('A',{state:'held'})});
  await assert.rejects(Facts.linksObservation(held,'old1'),error=>error.code==='stage_a_unavailable');
+ // AIR-996: no reader with a pre-flip path falls back to the frozen documents for a held flipped stage.
+ for(const read of [()=>Facts.resolveAlias(held,'letterboxd:old1'),()=>Facts.confirmedFilmRating(held,'old1'),()=>Facts.knownMovieIds(held),()=>Ratings.overlayFactView(held,{})])
+  await assert.rejects(read(),error=>['stage_a_unavailable','ratings_domain_unavailable'].includes(error.code));
 }
 
 console.log('personal stage A link fence: ok');

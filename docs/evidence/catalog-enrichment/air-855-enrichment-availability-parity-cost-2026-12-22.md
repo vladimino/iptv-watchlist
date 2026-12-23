@@ -91,20 +91,18 @@ Reading:
 
 ## The lazy pick (23 Dec 2026, offline)
 
-The table above classifies every Film of a pick. The drain reads only the next `live` and the next `background` Film, so it now asks in due order (12 dependent Films, then pages of 50) and stops at both. `node tests/catalog-enrichment-availability.mjs` compares its two heads, their emptiness and the addressed Films with the whole classification over several layouts, both flag states, two window sizes and skipped Films. Same script, catalog and level L0; "whole" is the classification of the previous section, and the order of the synthetic pick stands for its due order.
+The table above classifies every Film of a pick. The drain reads only heads, so it asks in due order (12 dependent Films, then pages of 50) and stops when it has them. Since [ADR 0280](../../adr/0280-films-without-core-are-served-first.md) a class has three heads, one for each kind of Film: the core stream's, the window's that lack core, and the others. A kind whose two classes are both found is passed over. `node tests/catalog-enrichment-availability.mjs` compares what the drain takes from a pick with the whole classification over several layouts, both flag states, two window sizes, skipped Films and the catch-up order. Same script, catalog and level L0; "whole" is the classification of the previous section, the order of the synthetic pick stands for its due order, and "three kinds" gives runs of seven Films to each kind in turn.
 
-| Films in the pick | Mix | Statements before / whole / lazy | `rows_read` before / whole / lazy |
+| Films in the pick | Mix | Statements before / whole / lazy one kind / lazy three kinds | `rows_read`, the same order |
 | --- | --- | --- | --- |
-| 50 | none personal | 7 / 28 / 16 | 754 / 29,135 / 8,852 |
-| 50 | half personal | 7 / 20 / 16 | 779 / 15,707 / 8,760 |
-| 50 | all personal | 7 / 5 / 5 | 804 / 700 / 700 |
-| 100 | none personal | 7 / 50 / 16 | 1,504 / 58,226 / 9,502 |
-| 100 | half personal | 7 / 28 / 16 | 1,554 / 29,347 / 9,435 |
-| 300 | none personal | 7 / 138 / 16 | 4,504 / 174,780 / 12,102 |
-| 300 | half personal | 7 / 72 / 16 | 4,654 / 88,025 / 12,135 |
-| 500 | none personal | 7 / 226 / 16 | 7,504 / 291,268 / 14,702 |
-| 500 | half personal | 7 / 116 / 16 | 7,754 / 146,643 / 14,835 |
-| 500 | all personal | 7 / 5 / 5 | 8,004 / 7,000 / 7,000 |
+| 50 | none personal | 7 / 28 / 16 / 26 | 754 / 29,135 / 8,852 / 19,000 |
+| 100 | none personal | 7 / 50 / 16 / 30 | 1,504 / 58,226 / 9,502 / 29,902 |
+| 300 | none personal | 7 / 138 / 16 / 38 | 4,504 / 174,780 / 12,102 / 40,531 |
+| 500 | none personal | 7 / 226 / 16 / 38 | 7,504 / 291,268 / 14,702 / 43,131 |
+| 50 | half personal | 7 / 20 / 16 / 16 | 779 / 15,707 / 8,760 / 8,760 |
+| 300 | half personal | 7 / 72 / 16 / 16 | 4,654 / 88,025 / 12,135 / 12,135 |
+| 500 | half personal | 7 / 116 / 16 / 16 | 7,754 / 146,643 / 14,835 / 14,835 |
+| 500 | all personal | 7 / 5 / 5 / 5 | 8,004 / 7,000 / 7,000 / 7,000 |
 
 Worst case, a pick with no Film of one class (no personal Film, and every Film or no Film with a show): the whole pick must be read.
 
@@ -115,4 +113,4 @@ Worst case, a pick with no Film of one class (no personal Film, and every Film o
 | 300 | 148 / 148 | 176,043 / 169,779 |
 | 500 | 236 / 236 | 294,809 / 284,302 |
 
-A pick with both classes near its head costs 16 statements whatever its size, which by the facts of the pick alone is a ceiling of about 310 picks in one run (710 before the switch). How often a production pick lacks one class is not known.
+A pick whose three kinds each have both classes near their head costs at most 38 statements in these rows, which by the facts of the pick alone is a ceiling of about 130 picks in one run (710 before the switch); the 500-Film worst case is about 21. How often a kind of a production pick lacks one class is not known. A universal pick can also hold the core stream's Films beside the window, so it can be larger than before ADR 0280.

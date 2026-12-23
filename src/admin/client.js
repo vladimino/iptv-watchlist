@@ -83,7 +83,7 @@ function adminCanonicalDetailView(result,heldPin){
  let review=body.review&&typeof body.review==='object'?{state:body.review.state,reason:body.review.reason||null}:null;
  const detail={verdict:verdict?.verdict||'unavailable',reason:verdict?.reason||null,filmId:verdict?.filmId||null,redirectedFrom:Array.isArray(verdict?.redirectedFrom)?verdict.redirectedFrom:[],permalink:verdict?.permalink||null,display:verdict?.display||null,claims:Array.isArray(verdict?.claims)?verdict.claims:[],sections:verdict?.sections||null,aliases:Array.isArray(body.aliases)?body.aliases:null,review};
  const entity=body.review&&body.review.state==='member'?body.review.item||null:null;
- return {detail,entity,pin:entity&&typeof body.review.pin==='string'?body.review.pin:null,missing:detail.verdict==='absent'||detail.verdict==='invalid',hasVerdict:!!verdict};
+ return {detail,entity,missing:detail.verdict==='absent'||detail.verdict==='invalid',hasVerdict:!!verdict};
 }
 // AIR-649: the facts under the canonical Film card (score, forecast, people, showings) are the typed Film read of the public film page,
 // `GET /api/catalog/film-id/<film.id>` with its four domain sections. Nothing is saved; a failed or foreign answer is a typed state with

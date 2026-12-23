@@ -1,0 +1,95 @@
+// AIR-1027: the title review subject by point read over the real migration chain: membership of the current published run, the persisted title options, the POST over the same
+// record (write, conflict, replay, readback), a GET that writes nothing, and reads that never touch the programme document, object storage or credits.
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import vm from 'node:vm';
+import {d1Standin} from './d1-standin.mjs';
+import {context, env, file, get, counters, sqlite, T} from './support/admin-canonical-fixture.mjs';
+
+for (const source of ['src/domain/film-title-review.js', 'src/admin/owner-reviews.js', 'src/admin/film-title-route.js']) vm.runInContext(fs.readFileSync(source, 'utf8'), context);
+const rowStats = {read: 0, written: 0}, statements = [];
+const db = d1Standin(file, {rowStats});
+const prepare = db.prepare.bind(db);
+db.prepare = sql => { statements.push(sql); return prepare(sql); };
+env.DB = db;
+const ORIGIN = 'https://example.test';
+const post = async (storedId, command) => {
+  const url = new URL(ORIGIN + '/api/admin/films/' + encodeURIComponent(storedId) + '/title-review');
+  const request = new Request(url, {method: 'POST', headers: {'Content-Type': 'application/json', Origin: ORIGIN, 'Cf-Access-Jwt-Assertion': 'owner', 'X-IPTV-Admin-Action': 'film_title_review'}, body: JSON.stringify(command)});
+  const response = await vm.runInContext('filmTitleReviewRoute', context)(request, env, url);
+  return {status: response.status, body: await response.json()};
+};
+const card = async (query = '') => (await get('/api/admin/film-id/' + encodeURIComponent('film:m1') + query)).body.review;
+sqlite(file, `INSERT INTO film_alias (film_id,kind,value,provenance_json) VALUES ('film:m1','title','Схватка','{"source":"programme"}'),('film:m1','title','Heat','{"source":"epg"}'),('film:m1','letterboxd_short_code','zz9',NULL);`);
+
+// stored conflicts of automatic sources only (ADR 0273 amendment 2), next to one that displaced the owner's value
+sqlite(file, `INSERT INTO localization_conflict (id,entity_kind,entity_id,value,source,authority,reason,at) VALUES ('k-auto','film','film:m1','Автоматическое','tmdb','automatic','unresolved','${T}'),('k-human','film','film:m1','Старое владельца','tmdb','owner','owner_kept','${T}');`);
+
+// ---- the record: persisted options only, no programme document, no credit read, no write -----------------------------------------------------------------------------------------
+statements.length = 0; rowStats.written = 0;
+let review = await card('?pin=2%7Cold');
+assert.equal(review.state, 'member', 'a pin of an older tab is ignored');
+const item = review.item;
+assert.equal(item.storedId, 'heatlid');
+assert.equal(item.id, 'film:heatlid');
+assert.equal(item.preferred, 'Жара');
+assert.deepEqual(item.localizationConflicts.map(conflict => conflict.value), ['Старое владельца'], 'a stored conflict of automatic sources is not a conflict of the record');
+const values = item.titleReview.options.map(option => option.value);
+assert.deepEqual([...values].sort(), ['Heat', 'Жара', 'Схватка'].sort(), 'effective, original and the stored title rows; an alias of another kind is not a title variant');
+assert.equal(item.titleReview.options.find(option => option.value === 'Схватка').provenance?.source, 'programme');
+// the detail verdict around it reads credits for its own sections; the record itself does not
+const beforeRecord = statements.length;
+assert.equal((await vm.runInContext('adminReviewSubject', context)(env, {filmId: 'film:m1'})).state, 'member');
+assert.ok(statements.length > beforeRecord);
+assert.equal(statements.slice(beforeRecord).some(sql => /credit/i.test(sql)), false, 'a review record reads no credits');
+assert.equal(statements.some(sql => /^\s*(INSERT|UPDATE|DELETE|REPLACE)/i.test(sql)), false, 'a card read writes nothing');
+assert.equal(rowStats.written, 0);
+assert.equal(counters.snapshot, 0, 'the snapshot is never loaded');
+
+// ---- the write, its readback, the replay and the conflict -------------------------------------------------------------------------------------------------------------------------
+const command = {filmId: item.id, requestId: 'req-1', mode: 'alias', value: 'Схватка', expectedVersion: item.titleReview.version};
+const written = await post('heatlid', command);
+assert.equal(written.status, 200, JSON.stringify(written.body));
+assert.equal(written.body.changed, true);
+assert.equal(written.body.readback, true);
+assert.equal(written.body.titleReview.preferred.value, 'Схватка');
+assert.equal(written.body.titleReview.preferred.authority, 'owner');
+review = await card();
+assert.equal(review.item.preferred, 'Схватка');
+assert.equal(review.item.titleReview.version, written.body.version, 'the next card read carries the version the write returned');
+assert.equal(review.item.titleReview.reviews.length, 1);
+const stored = JSON.stringify((await vm.runInContext('adminLoadReviews', context)(env)).body.films.heatlid.localizationConflicts);
+assert.equal(stored.includes('Старое владельца'), true, 'the human conflict is kept in the owner review');
+assert.equal(stored.includes('Автоматическое'), false, 'an automatic stored conflict is not copied into the owner review');
+const replay = await post('heatlid', command);
+assert.equal(replay.status, 200, JSON.stringify(replay.body));
+assert.equal(replay.body.idempotent, true);
+assert.equal(replay.body.changed, false);
+const stale = await post('heatlid', {...command, requestId: 'req-2', value: 'Heat'});
+assert.equal(stale.status, 409);
+assert.equal(stale.body.reason, 'version_conflict');
+const second = await post('heatlid', {...command, requestId: 'req-3', value: 'Жара', expectedVersion: written.body.version});
+assert.equal(second.status, 200, JSON.stringify(second.body));
+assert.equal(second.body.titleReview.preferred.value, 'Жара', 'a variant stored by the first review stays selectable');
+
+// ---- membership -------------------------------------------------------------------------------------------------------------------------------------------------------------------
+assert.equal((await get('/api/admin/film-id/' + encodeURIComponent('film:n1'))).body.review.state, 'not_in_snapshot');
+const outsider = await post('tmdb_5150', {filmId: 'film:tmdb_5150', requestId: 'req-4', mode: 'manual', value: 'Нет', expectedVersion: 'x'});
+assert.equal(outsider.status, 404);
+assert.equal(outsider.body.reason, 'missing_film');
+sqlite(file, "INSERT INTO published_epg_member (programme_run_id,kind,ordinal,film_id) VALUES ('run-1','programme',1,'tmdb_949')");
+assert.equal((await card()).reason, 'ambiguous_review_subject');
+const two = await post('heatlid', {...command, requestId: 'req-5'});
+assert.equal(two.status, 409);
+assert.equal(two.body.reason, 'ambiguous_review_subject');
+sqlite(file, "DELETE FROM published_epg_member WHERE film_id='tmdb_949'");
+// a member of an older run is not a member
+sqlite(file, `INSERT INTO published_epg_generation (programme_run_id,phase,published_at,payload_sha256,created_at) VALUES ('run-2','published','${T}','y','${T}');UPDATE published_epg_authority SET programme_run_id='run-2',generation=2 WHERE id=1;`);
+assert.equal((await card()).state, 'not_in_snapshot');
+assert.equal((await post('heatlid', {...command, requestId: 'req-6'})).status, 404);
+sqlite(file, "UPDATE published_epg_authority SET cutover='held' WHERE id=1");
+const held = await post('heatlid', {...command, requestId: 'req-7'});
+assert.equal(held.status, 503);
+assert.equal(held.body.error, 'programme_unavailable');
+assert.equal(counters.snapshot, 0);
+console.log('admin-live-review: ok');

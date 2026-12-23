@@ -234,7 +234,11 @@ const due=n=>`INSERT INTO catalog_enrichment_state (film_id,part,source,slot,sta
 }
 
 // ---- 10. The drain's lazy pick (`availability:'heads'`) picks the same Films as a whole classification --------------------------------------------------------------------------------------------------------------
-const heads=due=>({live:due.live[0]?.filmId??null,background:due.background[0]?.filmId??null,addressed:due.addressed.map(item=>item.filmId),runnable:due.live.length+due.background.length>0});
+// Everything the drain takes from a pick (ADR 0280): in each class the first Film that lacks core and the first that does not, the head of the core stream, and so whether the class has any.
+const laneHeads=(due,lane)=>({rest:due[lane].find(item=>!item.core)?.filmId??null,lacking:due[lane].find(item=>item.core)?.filmId??null,stream:due.core[lane][0]?.filmId??null});
+const heads=due=>({live:laneHeads(due,'live'),background:laneHeads(due,'background'),addressed:due.addressed.map(item=>item.filmId),preferMarked:due.preferMarked});
+const lists=due=>({live:due.live,background:due.background,coreLive:due.core.live,coreBackground:due.core.background});
+const total=due=>Object.values(lists(due)).reduce((sum,list)=>sum+list.length,0);
 {
  const count=180,all=Array.from({length:count},(_,i)=>i+1),stamp=minute=>new Date(Date.parse(AT)-3600000+minute*1000).toISOString();
  const template=world();
@@ -254,42 +258,57 @@ const heads=due=>({live:due.live[0]?.filmId??null,background:due.background[0]?.
   ['only the last due Film has a show',n=>n===count,()=>false,()=>false],
   ['every Film personal',()=>false,()=>true,()=>false],
  ];
- let compared=0,shorter=0;
+ let compared=0,shorter=0;const seen=new Set();
  for(const [label,shows,personal,unbound] of layouts){
   const file=copyOf(template);
   const withShow=all.filter(n=>shows(n)),watched=all.filter(n=>personal(n)),partial=all.filter(n=>unbound(n));
   const id=await publish(file,withShow.map(n=>docFilm(n)));
   if(watched.length)exec(file,...watched.map(n=>`INSERT INTO watchlist_film (film_id,updated_at) VALUES (${q(film(n))},${q(AT)})`));
   if(partial.length)exec(file,...partial.map(n=>slotSql(id,{canon:null,tmdb:String(n)})));
-  // both cohorts, fresh and ripe ranges, so that a pick holds more Films than one window; due order is not id order
-  exec(file,...all.map(n=>`INSERT INTO catalog_enrichment_state (film_id,part,source,slot,status,cohort,retry_at,due_since,updated_at) VALUES (${q(film(n))},'core','tmdb',0,'due',${q(n%2?'live':'history')},${n%3?'NULL':q(stamp(0))},${q(stamp(label.startsWith('only')?n:(n*71)%count))},${q(AT)})`),
+  // both cohorts, fresh and ripe ranges, so that a pick holds more Films than one window; due order is not id order. `terminal` Films have a core and owe credits, the others lack core; `old` ones are due first, so the Films that
+  // lack core and are not old reach the pick through the core stream only
+  const stateSql=(n,{terminal,old})=>{const part=(name,source,status)=>`INSERT INTO catalog_enrichment_state (film_id,part,source,slot,status,cohort,retry_at,due_since,updated_at) VALUES (${q(film(n))},'${name}','${source}',0,'${status}',${q(n%2?'live':'history')},${n%3||status!=='due'?'NULL':q(stamp(0))},${q(stamp((old?0:200)+(label.startsWith('only')?n:(n*71)%count)))},${q(AT)})`;
+   return terminal?[part('core','letterboxd','complete'),part('credits','tmdb','due')]:[part('core','tmdb','due')];};
+  const terminal=n=>n%7<3,old=n=>n%5<3;
+  exec(file,...all.flatMap(n=>stateSql(n,{terminal:terminal(n),old:old(n)})),
    ...all.map(n=>`INSERT INTO catalog_enrichment_member (film_id,scope,admitted_at,signal_key) VALUES (${q(film(n))},${q(n%2?'discovery':'c3a')},${q(AT)},'k${n}')`));
+  // the catch-up preference for marked Films, which reorders the pick (on in every second layout)
+  if(layouts.findIndex(item=>item[0]===label)%2===0)exec(file,`INSERT INTO catalog_enrichment_catchup (id,cursor,pass,pass_started_at,trigger_witness_at,revision,updated_at) VALUES (1,'',1,${q(AT)},${q(AT)},1,${q(AT)})`,
+   ...all.filter(n=>n%11===0).map(n=>`INSERT INTO catalog_enrichment_state (film_id,part,source,slot,status,reason,cohort,due_since,updated_at) VALUES (${q(film(n))},'film','*',0,'active','check_anchors',${q(n%2?'live':'history')},${q(stamp(150+n%13))},${q(AT)})`));
   for(const universal of [true,false])for(const window of [50,7])for(const skip of [new Set(),new Set(all.filter(()=>!random(4)).map(film))]){
-   const asked={whole:0,lazy:0};
-   const pickOf=(availability,key)=>dueFilms(envOf(file,{onQuery:(text,params)=>{if(text.includes('guardFailed'))asked[key]++;}}),{now:'2026-12-20T11:00:00.000Z',universal,window,skip,occurrences:{state:'absent'},availability});
-   const whole=await pickOf('all','whole'),lazy=await pickOf('heads','lazy'),none=await pickOf('none','whole');
+   const pickOf=availability=>dueFilms(envOf(file),{now:'2026-12-20T16:00:00.000Z',universal,window,skip,occurrences:{state:'absent'},availability});
+   const whole=await pickOf('all'),lazy=await pickOf('heads'),none=await pickOf('none');
    assert.deepEqual(heads(lazy),heads(whole),`${label}, universal ${universal}, window ${window}`);
-   for(const klass of ['live','background'])assert.deepEqual(lazy[klass],whole[klass].slice(0,lazy[klass].length),label+': what is classified agrees with the whole classification');
-   assert.equal(none.live.length+none.background.length,whole.live.length+whole.background.length,'the runnable check sees the same Films');
-   compared++;if(lazy.live.length+lazy.background.length<whole.live.length+whole.background.length)shorter++;
+   for(const [name,list] of Object.entries(lists(lazy))){
+    let at=0;for(const item of list){while(at<lists(whole)[name].length&&lists(whole)[name][at].filmId!==item.filmId)at++;assert.deepEqual(item,lists(whole)[name][at],label+': what is classified agrees with the whole classification, in its order');}
+   }
+   assert.equal(total(none),total(whole),'the runnable check sees the same Films');
+   compared++;if(total(lazy)<total(whole))shorter++;
+   for(const item of whole.core.live.concat(whole.core.background))seen.add('stream');
+   for(const item of whole.live.concat(whole.background))seen.add(item.core?'lacking':'rest');
+   if(whole.preferMarked)seen.add('marked');
   }
   if(label==='mixed'){
    let reads=0;
-   const got=await dueFilms(envOf(file,{onQuery:text=>{if(text.includes('guardFailed'))reads++;}}),{now:'2026-12-20T11:00:00.000Z',universal:true,occurrences:{state:'absent'},availability:'heads'});
-   assert.equal(reads,1,'a mixed pick stops after the first slice');
-   assert.ok(got.live.length+got.background.length<count/2,'and classifies only a head of the pick: '+(got.live.length+got.background.length));
+   const pickOf=(availability,onQuery=null)=>dueFilms(envOf(file,{onQuery}),{now:'2026-12-20T16:00:00.000Z',universal:true,occurrences:{state:'absent'},availability});
+   const got=await pickOf('heads',text=>{if(text.includes('guardFailed'))reads++;}),whole=await pickOf('all');
+   assert.ok(reads<=2&&total(got)<total(whole)/2,'a mixed pick classifies only its head: '+reads+' reads, '+total(got)+' of '+total(whole));
   }
   if(label==='only the last due Film has no show'){
    // the pin moves between two slices: the whole pick is unknown, as one read of the whole pick would be
    const moving=copyOf(file);let snaps=0,done=false;
-   const got=await dueFilms(envOf(moving,{onQuery:text=>{if(text.includes('guardFailed'))snaps++;else if(snaps===1&&!done&&text===AVAILABILITY_COLUMNS_PROBE_SQL){done=true;exec(moving,`INSERT INTO published_epg_generation (programme_run_id,phase,published_at,payload_sha256,created_at,discovery_replayed_at) VALUES ('next','published',${q(AT)},'${'b'.repeat(64)}',${q(AT)},${q(AT)});UPDATE published_epg_authority SET programme_run_id='next',generation=generation+1 WHERE id=1`);}}}),{now:'2026-12-20T11:00:00.000Z',universal:true,occurrences:{state:'absent'},availability:'heads'});
-   assert.deepEqual([done,got.background,got.live.length>HEAD_FIRST_SLICE,got.live.every(item=>item.available===null)],[true,[],true,true]);
+   const got=await dueFilms(envOf(moving,{onQuery:text=>{if(text.includes('guardFailed'))snaps++;else if(snaps===1&&!done&&text===AVAILABILITY_COLUMNS_PROBE_SQL){done=true;exec(moving,`INSERT INTO published_epg_generation (programme_run_id,phase,published_at,payload_sha256,created_at,discovery_replayed_at) VALUES ('next','published',${q(AT)},'${'b'.repeat(64)}',${q(AT)},${q(AT)});UPDATE published_epg_authority SET programme_run_id='next',generation=generation+1 WHERE id=1`);}}}),{now:'2026-12-20T16:00:00.000Z',universal:true,occurrences:{state:'absent'},availability:'heads'});
+   const left=got.live.concat(got.core.live);
+   assert.deepEqual([done,got.background,got.core.background,left.length>HEAD_FIRST_SLICE,left.every(item=>item.available===null)],[true,[],[],true,true]);
   }
  }
  assert.ok(compared===layouts.length*8&&shorter>0,'the lazy pick was really shorter somewhere');
- // the drain reads only the head and the emptiness of the two lists, which is what `heads` promises
+ assert.deepEqual([...seen].sort(),['lacking','marked','rest','stream'],'every kind of Film and the catch-up order were compared');
+ // the drain reads from a pick only what `heads` promises: the length of a list, the heads of the two kinds of a class and the head of its core stream
  const drain=fs.readFileSync('src/catalog-enrichment-drain.js','utf8');
- for(const use of drain.match(/due(\.(live|background)\b|\[[a-zA-Z]+\])[^,;)}|?&+]*/g))assert.match(use,/^due(\.(live|background)\.length(>0)?|\[(lane|filmClass)\]\[0\])$/,use);
+ const uses=drain.match(/\bdue(\.core)?(\.(live|background)\b|\[[a-zA-Z]+\])(\.[a-zA-Z]+(\([^()]*\))?)?/g);
+ assert.ok(uses.length>=8);
+ for(const use of uses)assert.match(use,/^(\.\.\.)?due(\.core)?(\.(live|background)|\[lane\])(\.length|\.find\(item=>!item\.core\)|\.filter\(item=>item\.core\))?$/,use);
 }
 
 // ---- 11. Wired and read-only ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------

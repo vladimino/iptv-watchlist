@@ -31,6 +31,7 @@ const STATUS_TEXT = {
   unresolved: 'не сопоставлено',
   resolving: 'сопоставляется',
   resolved: 'сопоставлено',
+  present: 'есть',
   ambiguous: 'неоднозначно',
   rejected: 'отклонено',
   fresh: 'свежие',
@@ -572,7 +573,7 @@ function adminDetail(view) {
     : `<p class="admin-provenance">Происхождение локализации: ${adminSource(record.localization)}. Происхождение идентичности: ${adminSource(record.identity)}.</p>`;
   const canonicalPanel = kind === 'film' && view.canonicalDetail ? adminCanonicalPanel(view.canonicalDetail) : '';
   const ownerHeading = canonicalPanel
-    ? `<h3 class="admin-owner-record">Запись владельца в снимке программы</h3><p class="admin-original">Название в снимке: ${adminEscape(title)}</p>`
+    ? `<h3 class="admin-owner-record">Запись владельца</h3><p class="admin-original">Название в записи: ${adminEscape(title)}</p>`
     : `<p class="eyebrow">${kind === 'person' ? 'ЧЕЛОВЕК' : 'ФИЛЬМ'}</p><h2 id="admin-detail-title" tabindex="-1">${adminEscape(title)}</h2>`;
   host.innerHTML = canonicalPanel + `${ownerHeading}${kind === 'film' && !canonicalPanel ? originalLine : ''}<div class="admin-badges">${adminStatus('локализация', record.localization?.status)}${adminStatus('идентичность', record.identity?.status)}${(record.externalIds || []).some(entry => entry?.conflicting) ? '<span class="admin-status admin-status-conflict">конфликт внешнего id</span>' : ''}</div>${provenance}${filmForm}<h3>Сводка</h3><dl>${adminFacts(record, kind)}</dl>${diagnostics}${filmTail}${filmJournal}${filmMetadata}${personForm}`;
   if (kind === 'film') { adminBindTitleReview(host); adminBindFilmMetadata(host); }
