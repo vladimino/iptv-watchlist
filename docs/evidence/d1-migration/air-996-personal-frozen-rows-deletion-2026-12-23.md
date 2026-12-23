@@ -25,9 +25,15 @@ The Product Owner answered the explicit slice 1 question in the working chat on 
 - Unchanged against the baseline taken before the batch: 2287 retained `ratings_document` rows (`links.json`, `scans/watchlist.json`, `facts/films/*`), `personal_fact` 3968, stage and Ratings markers, 467 R2 objects under `letterboxd/facts/films/`.
 - Worker logs from 11:35 to 11:36 UTC: no error event; sampled footer status requests answered 200.
 
+## Deviations from the plan
+
+- Execution step 1: the deployed Worker version was not read (the deployments API answered 403). Instead, the last successful `main` deploy seen ([run 51318431274](https://github.com/vladimino/iptv-watchlist/actions/runs/51318431274), `3466f3e8`) contains `4febb5e` and `3235ef0f`.
+- Execution step 3: no HTTP sample of a Film page, Finds or footer counts was taken.
+- Execution step 7: the readback was run by the same session that deleted, with the same throwaway script, not independently.
+
 ## Limits
 
-No before and after sample of a Film page, Finds or footer counts over HTTP was taken: the session has no Access login. The log window is about one minute. The deployed Worker version was not read through the deployments API (403); the last `main` deploy seen succeeded and contains `4febb5e`. The export and deletion script was a throwaway and is not committed.
+No before and after sample of a Film page, Finds or footer counts over HTTP was taken: the session has no Access login. The log window is about one minute. The export and deletion script was a throwaway and is not committed.
 
 ## Remaining
 
