@@ -21,7 +21,7 @@ A broadcast slot is addressed by `(channel_id, start_ms)` within a run ([ADR 014
 
 - The same owner repeated on a slot is ignored, so a feed that lists a programme twice gives one show.
 - Two different owners on one slot are both discarded after the stream: the slot is removed from the Film and from the observation, and a Film or observation left with no slot is not retained. There is no first-wins.
-- `stats.duplicate_slot` carries the complete number of discarded slots. The `uncertain` list is a diagnostic sample capped at 100 entries and carries these slots with the reason `duplicate_slot`; `stats.uncertain` counts the ordinary uncertain matches only. The count is the measure, not the list.
+- `stats.duplicate_slot` carries the complete number of discarded slots. The `uncertain` list is a diagnostic sample capped at 100 entries and carries these slots with the reason `duplicate_slot`; `stats.uncertain` counts the ordinary uncertain matches only. The count is the measure, not the list. The list is not persisted for reading: the EPG commit writes no R2 object with it (AIR-871), and the published `stats` carry the counts.
 
 Only shows that really exist in the XMLTV feed are stored. Nothing is generated or extrapolated. Channels whose feed is shallower simply have fewer future shows; the published `stats.epgEnd` is the feed's last show start.
 
