@@ -266,3 +266,11 @@ Product Owner decision of 2026-12-23, reported by the Delivery Controller for [A
 - `localization-conflict` keeps **today's meaning** for Films and People: a conflict that involves a human decision (the owner's or a review), as today's projection shows it. It holds the resolver's owner conflict (Films), a canonical name conflict of the owner tier (People), a `localization_conflict` row with `authority = 'owner'` or reason `owner_kept` / `reviewed_kept`, and the conflicts of an owner review as today's view applies them.
 - A value an automatic source holds against the accepted title or name does **not** enter the queue: neither the resolver's held values, nor two automatic names of one tier, nor a stored conflict of automatic sources.
 - Production read of 2026-12-23 before the decision was applied: 0 Films in the queue today; held values would have added 65 of 390 programme Films, 34 of them differing only in spelling. People: 1 today, nothing added.
+
+## Amendment 2026-12-23 (3): the overview time at the second switch
+
+Product Owner decision of 2026-12-23 for slice S3 ([AIR-1025](https://trello.com/c/RNE658lu)), [approval source](https://github.com/vladimino/iptv-watchlist/pull/2002#issuecomment-7994548929). Where section 7 ("the whole overview must not take longer than the baseline measured before the first") differs, this section applies.
+
+- At the S3 switch the whole programme overview may take longer than the baseline measured before the first switch (631 ms, local workerd D1), as long as it is not slower than `main` before this slice (958 ms). The change measures 947 ms ([evidence](../evidence/architecture/air-1025-admin-live-person-queues-2026-12-23.md)).
+- The row and statement limits of section 7, and every other time rule, are unchanged.
+- Making the overview faster is a separate card, [AIR-1037](https://trello.com/c/StKeIkOV).

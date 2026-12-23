@@ -144,8 +144,7 @@ assert.ok(listed.body.items.some(item=>item.id==='person:actor/mira-sol'));
 assert.ok(listed.body.items.some(item=>item.id==='person:director/mira-sol'));
 const byOld=await call('/api/admin/people?q=Mira');
 assert.ok(byOld.body.items.some(item=>item.id==='person:actor/mira-sol'),'the previous name stays searchable as an alias');
-const reviewedQueue=await call('/api/admin/people?queue=localization-reviewed'.replace('localization-reviewed','localization-missing'));
-assert.ok(!reviewedQueue.body.items.some(item=>item.id==='person:actor/mira-sol'));
+assert.equal(listed.body.items.find(item=>item.id==='person:actor/mira-sol').localization.status,'reviewed','a saved name is not a missing one');
 
 const programme=await call('/api/programme');
 assert.equal(programme.status,200);
@@ -179,8 +178,9 @@ const deliaSecond=await post({personId:'person:actor/delia-enea',requestId:'req-
 assert.equal(deliaSecond.status,200,JSON.stringify(deliaSecond.body));
 assert.equal(deliaSecond.body.changed,true,'a second edit still writes');
 assert.equal(records.get('admin/owner-reviews.json').people['person:actor/delia-enea'].localizationConflicts.filter(item=>item.reason==='owner_kept'&&item.value==='Делия Энеа').length,1);
-const deliaQueue=await call('/api/admin/people?queue=localization-conflict');
-assert.ok(deliaQueue.body.items.some(item=>item.id==='person:actor/delia-enea'));
+// The live conflict queue (tests/admin-live-person-queues.mjs) judges this same record.
+const deliaListed=await call('/api/admin/people?q='+encodeURIComponent('Делия'));
+assert.ok(deliaListed.body.items.find(item=>item.id==='person:actor/delia-enea').localizationConflicts.length>0);
 
 const broken={...structuredClone(stored),films:{'kept-film':{filmId:'film:kept',localization:{status:'reviewed',value:'Сохранённое'}}},people:{...stored.people,'person:director/mira-sol':{...stored.people['person:director/mira-sol'],localization:{...stored.people['person:director/mira-sol'].localization,value:'Чужое'},nameReviews:[]}}};
 records.set('admin/owner-reviews.json',broken);etags.set('admin/owner-reviews.json','rev-diverged');resetCache();
