@@ -1,4 +1,4 @@
-// AIR-1015 (ADR 0272 node N1): the staged (unnumbered) Monitor control-state carrier on the REAL migration chain. Offline scratch sqlite only.
+// AIR-1015 (ADR 0272 node N1): the staged Monitor control-state carrier (byte source of 0094) on the REAL migration chain before 0094. Offline scratch sqlite only.
 // Additive and inert apply, the one seeded control row, a second apply refused, and the constraints of both tables.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -16,13 +16,13 @@ const contract = file => sql(file, 'SELECT * FROM schema_contract');
 let copies = 0;
 const copyOf = file => { const target = file.replace(/\.sqlite$/, '-m' + (copies++) + '.sqlite'); fs.copyFileSync(file, target); return target; };
 
-// Staged discipline: no number, no version, no trigger, one seed write.
+// Staged discipline: no version, no trigger, one seed write.
 assert.doesNotMatch(STATEMENTS, /schema_contract|CREATE\s+TRIGGER|ALTER\s|DROP\s|UPDATE\s|DELETE\s/i);
 assert.equal(STATEMENTS.match(/INSERT\s/gi).length, 1);
-assert.deepEqual(fs.readdirSync('migrations').filter(n => /monitor.control/i.test(n.replace(/_/g, '-'))), [], 'not numbered');
+assert.deepEqual(fs.readdirSync('migrations').filter(n => /monitor.control/i.test(n.replace(/_/g, '-'))), ['0094_monitor_control_state.sql'], 'numbered once');
 
 // Additive apply on the complete chain.
-const chain = migrated();
+const chain = migrated(93);
 const full = copyOf(chain);
 exec(full, STAGED);
 assert.deepEqual(names(full).filter(n => !names(chain).includes(n)), ['monitor_control', 'monitor_incident']);
