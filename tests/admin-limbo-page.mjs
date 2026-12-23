@@ -1,6 +1,7 @@
 // The /admin/limb page on the live route: the page bundle runs against a DOM stand-in and its fetch goes to the Worker bundle
 // over an R2 stand-in. Covers the filter state in the URL, history, pagination under the pin, and the states the owner must
 // tell apart: empty, error, stale snapshot, unavailable observations.
+import {standinProgramme} from './support/admin-live-standin.mjs';
 import fs from 'node:fs';
 import vm from 'node:vm';
 import {installViewIndexFixture} from './view-index-fixture.mjs';
@@ -20,11 +21,11 @@ const bundle = bundleAdmin([client, limboClient, fs.readFileSync('src/admin/pred
 // Static boundary: reads go through the client; the two write methods are the guarded discovery posts on their own
 // route; no token, no other API, no generic action button.
 assert.match(html, /ЧТЕНИЕ И ДЕЙСТВИЯ С ПОДТВЕРЖДЕНИЕМ/);
-for (const id of ['limbo-snapshot-text', 'limbo-causes', 'limbo-subsystems', 'limbo-form', 'limbo-kind', 'limbo-age', 'limbo-reset', 'limbo-loading', 'limbo-stale', 'limbo-refresh', 'limbo-error', 'limbo-empty', 'limbo-results', 'limbo-total', 'limbo-context-body', 'limbo-coverage', 'limbo-coverage-title', 'limbo-coverage-text', 'limbo-find', 'limbo-find-note']) assert.match(html, new RegExp(`id="${id}"`), id);
+for (const id of ['limbo-snapshot-text', 'limbo-causes', 'limbo-subsystems', 'limbo-form', 'limbo-kind', 'limbo-age', 'limbo-reset', 'limbo-loading', 'limbo-refresh', 'limbo-error', 'limbo-empty', 'limbo-results', 'limbo-total', 'limbo-context-body', 'limbo-coverage', 'limbo-coverage-title', 'limbo-coverage-text', 'limbo-find', 'limbo-find-note']) assert.match(html, new RegExp(`id="${id}"`), id);
 assert.ok(html.indexOf('id="limbo-mode-now"') < html.indexOf('id="limbo-verdict"') && html.indexOf('id="limbo-verdict"') < html.indexOf('id="limbo-results"') && html.indexOf('id="limbo-results"') < html.indexOf('id="limbo-find"') && html.indexOf('id="limbo-find"') < html.indexOf('id="limbo-causes"'), 'the verdict and the queue sit above the filters');
 assert.match(html, /id="limbo-focus"/);
 assert.match(html, /id="limbo-focus-body"/);
-assert.match(html, /<summary>Снимок и дополнительные фильтры<\/summary>/);
+assert.match(html, /<summary>Время чтения и дополнительные фильтры<\/summary>/);
 assert.match(html, /<label class="limbo-field limbo-find-field" for="limbo-find">Найти запись/);
 assert.match(html, /<div id="limbo-causes" class="limbo-causes" role="group" aria-label="Причины">/);
 assert.match(html, /id="limbo-mode-now"[^>]*aria-pressed="true">Требует моего внимания/);
@@ -33,7 +34,7 @@ assert.match(html, /id="limbo-causes-all">Все причины/);
 assert.match(html, /id="limbo-causes-none">Снять выбор/);
 assert.doesNotMatch(html, /class="limbo-primary"/);
 assert.match(html, /id="limbo-refresh"[^>]*>Обновить</);
-assert.doesNotMatch(html.slice(html.indexOf('id="limbo-stale"'), html.indexOf('id="limbo-error"')), /limbo-refresh/);
+assert.doesNotMatch(html, /id="limbo-stale"/, 'no list pin, no stale-snapshot banner');
 assert.match(html, /Discovery, TMDB и синхронизация не запускаются/);
 assert.match(html, /<summary>Контекст конвейера и пороги<\/summary>/);
 assert.match(html, /<h2 id="limbo-focus-title">Выбранная запись<\/h2>/);
@@ -108,6 +109,7 @@ vm.runInContext(scoped('src/domain/data-health.js', 'DataHealth'), workerContext
 vm.runInContext(scoped('src/domain/limbo-inventory.js', 'LimboInventory'), workerContext);
 vm.runInContext(fs.readFileSync('src/admin/owner-reviews.js', 'utf8'), workerContext);
 vm.runInContext(fs.readFileSync('src/admin/read.js', 'utf8'), workerContext);
+vm.runInContext(fs.readFileSync('src/admin/health.js', 'utf8'), workerContext);
 vm.runInContext(fs.readFileSync('src/admin/limbo.js', 'utf8'), workerContext);
 vm.runInContext(scoped('src/domain/admin-actions.js', 'AdminActions'), workerContext);
 vm.runInContext(scoped('src/domain/discovery-identity-review.js', 'DiscoveryIdentity'), workerContext);
@@ -115,6 +117,11 @@ vm.runInContext(scoped('src/domain/discovery-recovery.js', 'DiscoveryRecovery'),
 vm.runInContext(fs.readFileSync('src/admin/discovery-recovery.js', 'utf8'), workerContext);
 vm.runInContext(fs.readFileSync('src/worker.js', 'utf8').replace('export default', 'globalThis.worker='), workerContext);
 installViewIndexFixture(workerContext);
+// AIR-1030: the live Film records of the fixture programme (the real reader is covered by tests/admin-live-limbo.mjs).
+workerContext.AdminLiveReader = standinProgramme(async () => {
+  const pointer = records.get('epg/published-generation.json'), programme = pointer && records.get('epg/generations/' + pointer.programmeRunId + '/programme.json');
+  return programme ? {runId: pointer.programmeRunId, publishedAt: pointer.publishedAt, films: programme.films} : null;
+});
 
 const G1 = '11111111-1111-4111-8111-111111111111';
 function seed() {
@@ -133,9 +140,11 @@ function seed() {
   records.set('enrichment/view-index.json', {stuck: {fingerprintHash: 'f', prediction: {generatedAt: iso(-20 * D)}}, later: {fingerprintHash: 'g', prediction: {generatedAt: iso(-D)}}, tmdb_77: {fingerprintHash: 'c', prediction: {generatedAt: iso(-25 * D)}}}); etags.set('enrichment/view-index.json', 'index-1');
 }
 seed();
+let refuseNext = null;
 const fakeFetch = async (input, init = {}) => {
   const url = new URL(String(input), 'http://127.0.0.1');
   requests.push({method: init.method || 'GET', path: url.pathname + url.search, credentials: init.credentials});
+  if (refuseNext) {const error = refuseNext; refuseNext = null; return new Response(JSON.stringify({error}), {status: 503});}
   return workerContext.worker.fetch(new Request('http://127.0.0.1' + url.pathname + url.search, {method: init.method || 'GET', headers: init.headers}), {BUCKET: bucket}, {waitUntil() {throw new Error('background work');}});
 };
 
@@ -153,7 +162,7 @@ function element(selector) {
     addEventListener(type, fn) {const list = listeners.get(selector) || []; list.push({type, fn}); listeners.set(selector, list);},
   };
 }
-const nodes = new Map(['#limbo-snapshot-text', '#limbo-causes', '#limbo-subsystems', '#limbo-form', '#limbo-kind', '#limbo-age', '#limbo-reset', '#limbo-loading', '#limbo-stale', '#limbo-stale-text', '#limbo-refresh', '#limbo-error', '#limbo-empty', '#limbo-results', '#limbo-total', '#limbo-context-body', '#verified-open', '#verified-key', '#verified-panel', '#verified-open-hint', '#limbo-coverage', '#limbo-coverage-title', '#limbo-coverage-text', '#limbo-coverage-line', '#limbo-find', '#limbo-find-note', '#limbo-find-form', '#limbo-focus-empty', '#limbo-mode-now', '#limbo-mode-all', '#limbo-causes-all', '#limbo-causes-none', '#limbo-action-count', '#limbo-verdict', '#limbo-freshness', '#limbo-freshness-text', '#limbo-filters-panel'].map(selector => [selector, element(selector)]));
+const nodes = new Map(['#limbo-snapshot-text', '#limbo-causes', '#limbo-subsystems', '#limbo-form', '#limbo-kind', '#limbo-age', '#limbo-reset', '#limbo-loading', '#limbo-stale', '#limbo-refresh', '#limbo-error', '#limbo-empty', '#limbo-results', '#limbo-total', '#limbo-context-body', '#verified-open', '#verified-key', '#verified-panel', '#verified-open-hint', '#limbo-coverage', '#limbo-coverage-title', '#limbo-coverage-text', '#limbo-coverage-line', '#limbo-find', '#limbo-find-note', '#limbo-find-form', '#limbo-focus-empty', '#limbo-mode-now', '#limbo-mode-all', '#limbo-causes-all', '#limbo-causes-none', '#limbo-action-count', '#limbo-verdict', '#limbo-freshness', '#limbo-freshness-text', '#limbo-filters-panel'].map(selector => [selector, element(selector)]));
 const moreButton = element('[data-limbo-more="items"]');
 const document = {
   body: {name: 'body'}, activeElement: null,
@@ -179,7 +188,7 @@ vm.runInContext(bundle, ctx);
 const run = code => vm.runInContext(code, ctx);
 const settle = async () => {await run('limboLive.pending'); await new Promise(resolve => setTimeout(resolve, 0));};
 const url = () => new URL(window.location.href);
-const results = nodes.get('#limbo-results'), empty = nodes.get('#limbo-empty'), error = nodes.get('#limbo-error'), stale = nodes.get('#limbo-stale'), loading = nodes.get('#limbo-loading');
+const results = nodes.get('#limbo-results'), empty = nodes.get('#limbo-empty'), error = nodes.get('#limbo-error'), loading = nodes.get('#limbo-loading');
 
 // 1. Deep link with a cause: one GET with the filter, the stalled film with why and since when, the context panel.
 await settle();
@@ -238,19 +247,17 @@ assert.equal(requests.length, 1);
 assert.equal(requests[0].method, 'GET');
 assert.doesNotMatch(requests[0].path, /(?:^|[?&])(?:q|pin)=/);
 assert.match(requests[0].path, /\/api\/admin\/limbo/);
-assert.equal(stale.hidden, true);
 assert.match(nodes.get('#limbo-coverage-title').textContent, /Наблюдения не проверены/);
 assert.match(nodes.get('#limbo-context-body').innerHTML, /Нерешённые наблюдения EPG недоступны: индекса наблюдений для опубликованного поколения ещё нет/, 'observations are honestly unavailable');
 assert.match(nodes.get('#limbo-context-body').innerHTML, /неизвестны, а не здоровы/);
-assert.equal(loading.hidden, true); assert.equal(error.hidden, true); assert.equal(stale.hidden, true); assert.equal(empty.hidden, true);
-const heldPin = run('limboLive.pin');
-assert.match(heldPin, /^L2\|/);
+assert.equal(loading.hidden, true); assert.equal(error.hidden, true); assert.equal(empty.hidden, true);
+assert.equal(run('limboLive.filmRead.runId'), G1);
 
-// 2. Pressing another cause keeps the first: the selection is an OR, the request sends the held pin, and the added row says it is a normal wait.
+// 2. Pressing another cause keeps the first: the selection is an OR, the request carries no pin, and the added row says it is a normal wait.
 requests = [];
 await run(`onLimboCauseToggle('backoff')`);
 assert.deepEqual(url().searchParams.getAll('causes').sort(), ['backoff', 'stalled']);
-assert.match(requests[0].path, /pin=/);
+assert.doesNotMatch(requests[0].path, /(?:^|[?&])pin=/);
 assert.match(results.innerHTML, /Позже/);
 assert.match(results.innerHTML, /повтор назначен и ещё не наступил/);
 assert.match(results.innerHTML, /parse_error/);
@@ -295,7 +302,7 @@ assert.match(unreadCopy.text, /состояние discovery не прочита�
 assert.match(unreadCopy.text, /не значит, что проблем нет/);
 assert.equal(results.innerHTML, '');
 assert.equal(nodes.get('#limbo-mode-now').getAttribute('aria-pressed'), 'true');
-// Pagination under the pin, in the full register: 30 films without metadata plus the two prediction items, 25 then the rest.
+// Pagination by cursor, with no list pin, in the full register: 30 films without metadata plus the two prediction items, 25 then the rest.
 requests = [];
 window.location.href = 'http://127.0.0.1/admin/limbo?attention=all';
 await run('limboRender()');
@@ -303,12 +310,22 @@ await settle();
 assert.equal((results.innerHTML.match(/class="admin-hit limbo-item"/g) || []).length, 25);
 assert.match(results.innerHTML, /data-limbo-more="items"/);
 assert.equal(nodes.get('#limbo-total').textContent, '33');
+// AIR-1030: a refused next page keeps the rows and the cursor, says why, and the same button repeats it.
+ctx.refusals = () => {refuseNext = 'observation_index_unavailable';};
+run('refusals()');
+await run('onLimboMore()');
+await settle();
+assert.equal((results.innerHTML.match(/class="admin-hit limbo-item"/g) || []).length, 25);
+assert.match(results.innerHTML, /data-limbo-more="items"/);
+assert.equal(error.hidden, false);
+assert.match(error.textContent, /Индекс наблюдений.*не конец списка/);
 requests = [];
 await run('onLimboMore()');
 await settle();
+assert.equal(error.hidden, true);
 assert.equal(requests.length, 1);
 assert.match(requests[0].path, /cursor=/);
-assert.match(requests[0].path, /pin=/);
+assert.doesNotMatch(requests[0].path, /(?:^|[?&])pin=/);
 assert.equal((results.innerHTML.match(/class="admin-hit limbo-item"/g) || []).length, 33);
 const queueIds = [...results.innerHTML.matchAll(/<section class="limbo-queue" data-limbo-queue="([^"]+)"/g)].map(match => match[1]);
 assert.deepEqual(queueIds, ['owner', 'stalled', 'automatic', 'unverified'].filter(id => queueIds.includes(id)), 'later pages join the existing queues in order: ' + queueIds.join(','));
@@ -375,7 +392,7 @@ assert.match(empty.innerHTML, /Нельзя подтвердить, что за�
 assert.match(empty.innerHTML, /индекса наблюдений для опубликованного поколения ещё нет/);
 assert.doesNotMatch(empty.innerHTML, /В лимбе ничего нет/);
 
-// 7. A changed pin on a filter read is one bounded retry without the old pin. The new list replaces the old one.
+// 7. A changed queue version is no refusal (ADR 0273 S7): one read, the new list replaces the old one.
 // An etag change that does not change a film's diagnostic state is not a freshness warning.
 window.location.href = 'http://127.0.0.1/admin/limbo?cause=stalled';
 await run('limboRender()');
@@ -386,24 +403,18 @@ window.location.href = 'http://127.0.0.1/admin/limbo?cause=backoff';
 requests = [];
 await run('limboRender()');
 await settle();
-assert.equal(requests.length, 2, 'a stale pin is retried once');
-assert.match(requests[0].path, /pin=/);
-assert.doesNotMatch(requests[1].path, /(?:^|[?&])pin=/);
-assert.equal(stale.hidden, true);
+assert.equal(requests.length, 1);
+assert.doesNotMatch(requests[0].path, /(?:^|[?&])pin=/);
 assert.equal(error.hidden, true);
 assert.match(results.innerHTML, /Позже/);
 assert.doesNotMatch(results.innerHTML, /Застрявший/);
 assert.equal(nodes.get('#limbo-freshness').hidden, true);
-assert.notEqual(run('limboLive.pin'), heldPin);
-await run('globalThis._loadLimboLive = loadLimboLive; loadLimboLive = (state, options) => options && options.pin ? Promise.resolve({mode:\'stale\', error:\'stale_pin\'}) : Promise.resolve({mode:\'error\', error:\'storage_unavailable\'})');
+await run('globalThis._loadLimboLive = loadLimboLive; loadLimboLive = () => Promise.resolve({mode:\'error\', error:\'storage_unavailable\'})');
 await run('limboRender()');
 await settle();
-assert.equal(results.innerHTML, '', 'a failed retry does not keep the previous rows');
-assert.equal(stale.hidden, false);
-assert.match(nodes.get('#limbo-stale-text').textContent, /не удалось перечитать/);
-assert.match(nodes.get('#limbo-verdict').textContent, /Список недоступен/);
-assert.match(nodes.get('#limbo-verdict').textContent, /не проверены/);
-assert.equal(run('limboLive.pin'), null, 'a failed retry drops the old pin');
+assert.equal(results.innerHTML, '', 'a failed read does not keep the previous rows');
+assert.equal(error.hidden, false);
+assert.equal(nodes.get('#limbo-verdict').textContent, 'Очередь ещё не прочитана.');
 await run('loadLimboLive = globalThis._loadLimboLive');
 
 // 8. Error: no published programme; no results, no fallback.
@@ -664,52 +675,15 @@ assert.equal(run('limboPosts.execute'), 0);
 assert.equal(run(`obsRecovery.get('queue').accepted`), false);
 assert.equal(run(`obsRecovery.get('queue').confirmation`), null);
 
-// 15. A 409 whose unpinned retry fails drops the desktop detail and its action controls. Refresh is the way back.
-const focusPanel = nodes.get('#limbo-focus-body');
-focusPanel.innerHTML = '<section class="limbo-detail"><button type="button" data-obs-recovery-confirm>Подтвердить</button><button type="button" data-obs-recovery-execute>Выполнить</button></section>';
-nodes.get('#limbo-verdict').textContent = 'Подтверждённых действий: 1. Выберите запись.';
-nodes.get('#limbo-action-count').textContent = 'Подтверждённых действий во всём снимке: 1.';
-nodes.get('#limbo-coverage-line').textContent = 'Покрытие частичное.';
-await run(`globalThis.limboPosts = {confirm:0, execute:0}; confirmDiscoveryReconsider = () => { limboPosts.confirm++; return Promise.resolve({ok:true, body:{confirmation:{id:'c'}}}); }; executeDiscoveryReconsider = () => { limboPosts.execute++; return Promise.resolve({ok:true, body:{}}); }; globalThis._loadLimboLive = loadLimboLive; limboLive.selected = 'obs-1'; limboLive.pin = 'old-pin'; limboLive.next = 'cursor-old'; limboLive.snapshot = {programmeRunId:'g1'}; limboLive.counts = {total:10, actionNow:1, actionNowByCause:{manual_review:1}}; obsRecovery.set('queue', {key:'alpha|2014', pin:'old', accepted:true, busy:false, open:true, confirmation:{id:'c'}}); limboRecovery.set('pred', {filmId:'tmdb_1', pin:'p', open:true}); limboSelect.set('tok', 'obs-1'); loadLimboLive = (state, options) => options && options.pin ? Promise.resolve({mode:'stale', error:'stale_pin'}) : Promise.resolve({mode:'error', error:'http_503'});`);
-await run('limboRender()');
-await settle();
-assert.equal(run('limboPosts.confirm'), 0, 'a failed list retry does not confirm');
-assert.equal(run('limboPosts.execute'), 0, 'a failed list retry does not execute');
-assert.equal(focusPanel.innerHTML, '');
-assert.doesNotMatch(focusPanel.innerHTML, /Подтвердить|Выполнить|data-obs-recovery/);
-assert.equal(run('obsRecovery.size'), 0);
-assert.equal(run('limboRecovery.size'), 0);
-assert.equal(run('limboSelect.size'), 0);
-assert.equal(run('limboLive.selected'), null);
-assert.equal(run('limboLive.pin'), null);
-assert.equal(run('limboLive.next'), null);
-assert.equal(run('limboLive.snapshot'), null);
-assert.equal(results.innerHTML, '');
-assert.match(nodes.get('#limbo-verdict').textContent, /Список недоступен\. Доступные действия не проверены/);
-assert.doesNotMatch(nodes.get('#limbo-verdict').textContent, /Подтверждённых действий: 1/);
-assert.equal(nodes.get('#limbo-action-count').textContent, '');
-assert.match(nodes.get('#limbo-coverage-line').textContent, /Покрытие не прочитано/);
-assert.doesNotMatch(nodes.get('#limbo-coverage-line').textContent, /частичное/);
-await run('loadLimboLive = globalThis._loadLimboLive');
-await run('onLimboRefresh()');
-await settle();
-assert.equal(stale.hidden, true);
-assert.doesNotMatch(nodes.get('#limbo-verdict').textContent, /Список недоступен/);
-assert.equal(typeof run('limboLive.pin'), 'string');
-assert.doesNotMatch(focusPanel.innerHTML, /Подтвердить|Выполнить/);
-assert.equal(run('limboPosts.confirm'), 0);
-assert.equal(run('limboPosts.execute'), 0);
-
-// 16. A successful unpinned retry that changes 50 films does not ask for another refresh.
-await run(`globalThis._loadLimboLive = loadLimboLive; limboLive.pin = 'held'; limboLive.adoptBaseline = false; limboLive.filmNotice = null; limboLive.filmStates = {comparable:true, programmeRunId:'g-delta', count:0, films:[]}; limboLive.shownAt = Date.now(); const films = ${JSON.stringify(filmSet(50))}; loadLimboLive = (state, options) => options && options.pin ? Promise.resolve({mode:'stale', error:'stale_pin'}) : Promise.resolve({mode:'ready', pin:'fresh-pin', snapshot:{programmeRunId:'g-delta', evaluatedAt:'2026-11-03T14:00:00.000Z', sources:[], clock:{}}, attention:{mode:'now', checked:true, reason:null, now:0}, items:[], nextCursor:null, total:0, counts:{total:0, actionNow:0, byCause:{}, bySubsystem:{identity:0, metadata:0, localization:0, fingerprint:0, prediction:0}, byKind:{film:0, observation:0}, actionNowByCause:{}}, filmStates:{comparable:true, programmeRunId:'g-delta', count:50, films}, coverage:{films:'partial', filmsObserved:0, observations:null}, context:[], unread:[], thresholds:null});`);
+// 16. A successful read that changes 50 films does not ask for another refresh.
+await run(`globalThis.limboPosts = {confirm:0, execute:0}; globalThis._loadLimboLive = loadLimboLive; limboLive.adoptBaseline = false; limboLive.filmNotice = null; limboLive.filmStates = {comparable:true, programmeRunId:'g-delta', count:0, films:[]}; limboLive.shownAt = Date.now(); const films = ${JSON.stringify(filmSet(50))}; loadLimboLive = () => Promise.resolve({mode:'ready', filmRead:{programmeRunId:'g-delta', evaluatedAt:'2026-11-03T14:00:00.000Z', sources:[], clock:{}}, attention:{mode:'now', checked:true, reason:null, now:0}, items:[], nextCursor:null, total:0, counts:{total:0, actionNow:0, byCause:{}, bySubsystem:{identity:0, metadata:0, localization:0, fingerprint:0, prediction:0}, byKind:{film:0, observation:0}, actionNowByCause:{}}, filmStates:{comparable:true, programmeRunId:'g-delta', count:50, films}, coverage:{films:'partial', filmsObserved:0, observations:null}, context:[], unread:[], thresholds:null});`);
 await run('limboRender()');
 await settle();
 assert.equal(nodes.get('#limbo-freshness').hidden, false);
 assert.match(nodes.get('#limbo-freshness-text').textContent, /Список обновлён: изменилось состояние не меньше 50 фильмов/);
 assert.doesNotMatch(nodes.get('#limbo-freshness-text').textContent, /можно обновить/);
-assert.equal(stale.hidden, true);
 assert.equal(run('limboPosts.confirm'), 0);
 assert.equal(run('limboPosts.execute'), 0);
 await run('loadLimboLive = globalThis._loadLimboLive');
 
-console.log('Admin limbo page: URL filters, history, pagination under the pin, empty, error, stale snapshot and keyboard passed');
+console.log('Admin limbo page: URL filters, history, pagination by cursor, empty, error and keyboard passed');

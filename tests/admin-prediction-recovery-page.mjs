@@ -4,6 +4,7 @@
 // fingerprint subsystem, toggles with aria-expanded, reads through the client with the held pin, and after a change says
 // so and shows the fresh state. The prediction panel has no write method and no action control; the bundle's writes
 // are the two separate discovery action POSTs.
+import {standinProgramme} from './support/admin-live-standin.mjs';
 import fs from 'node:fs';
 import vm from 'node:vm';
 import {installViewIndexFixture} from './view-index-fixture.mjs';
@@ -171,6 +172,7 @@ vm.runInContext(scoped('src/domain/data-health.js', 'DataHealth'), workerContext
 vm.runInContext(scoped('src/domain/limbo-inventory.js', 'LimboInventory'), workerContext);
 vm.runInContext(fs.readFileSync('src/admin/owner-reviews.js', 'utf8'), workerContext);
 vm.runInContext(fs.readFileSync('src/admin/read.js', 'utf8'), workerContext);
+vm.runInContext(fs.readFileSync('src/admin/health.js', 'utf8'), workerContext);
 vm.runInContext(fs.readFileSync('src/admin/limbo.js', 'utf8'), workerContext);
 vm.runInContext(fs.readFileSync('src/prediction-diagnostics.js', 'utf8'), workerContext);
 vm.runInContext(scoped('src/domain/prediction-recovery.js', 'PredictionRecovery'), workerContext);
@@ -181,6 +183,11 @@ vm.runInContext(scoped('src/domain/discovery-recovery.js', 'DiscoveryRecovery'),
 vm.runInContext(fs.readFileSync('src/admin/discovery-recovery.js', 'utf8'), workerContext);
 vm.runInContext(fs.readFileSync('src/worker.js', 'utf8').replace('export default', 'globalThis.worker='), workerContext);
 installViewIndexFixture(workerContext);
+// AIR-1030: the live Film records of the fixture programme (the real reader is covered by tests/admin-live-limbo.mjs).
+workerContext.AdminLiveReader = standinProgramme(async () => {
+  const pointer = records.get('epg/published-generation.json'), programme = pointer && records.get('epg/generations/' + pointer.programmeRunId + '/programme.json');
+  return programme ? {runId: pointer.programmeRunId, publishedAt: pointer.publishedAt, films: programme.films} : null;
+});
 const G1 = '11111111-1111-4111-8111-111111111111';
 const QUEUE = 'enrichment/prediction-queue.json';
 function seed() {

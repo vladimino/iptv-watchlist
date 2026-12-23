@@ -58,6 +58,8 @@ const INVENTORY = [
   ['scripts/air-1027-review-workerd.mjs', 'person_record_alias', 'INSERT INTO', 1, SCRIPT],
   ['scripts/air-1028-health-workerd.mjs', 'person_record_alias', 'INSERT INTO', 1, SCRIPT],
   ['scripts/air-1028-health-workerd.mjs', 'person_record', 'INSERT INTO', 1, SCRIPT],
+  ['scripts/air-1030-limbo-workerd.mjs', 'person_record_alias', 'INSERT INTO', 1, SCRIPT],
+  ['scripts/air-1030-limbo-workerd.mjs', 'person_record', 'INSERT INTO', 1, SCRIPT],
   ['scripts/epg-producer-m2b-synthetic.mjs', 'person_alias', 'INSERT INTO', 1, SCRIPT],
   ['scripts/local-d1.mjs', 'person_dimension', 'INSERT INTO', 1, SCRIPT],
   ['scripts/tmdb-watchlist-credits.mjs', 'person_alias', 'INSERT INTO', 1, SCRIPT],
