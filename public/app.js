@@ -3319,6 +3319,8 @@ const FOOTER_VALUES=[['summary-collection','collectionSummary'],['summary-foreca
 const FOOTER_READ_PARTS=['state','recognition','index'];
 const FOOTER_PART_IDS={state:['summary-epg','summary-automation','detail-taste','detail-epg-updated','detail-epg-horizon'],recognition:['detail-epg-recognized','detail-epg-pending'],
  index:['summary-collection','summary-forecast','summary-new','detail-collection-total','detail-collection-watched','detail-collection-rated','detail-collection-watchlist','detail-forecast-local','detail-forecast-window','detail-new-45','detail-new-40']};
+// The parts that have been on screen at least once: a later failure of such a part is a stale reading, not a missing one.
+const footerShown=new Set();
 const FOOTER_INTEGRATIONS=[['integration-watchlist','letterboxd_watchlist'],['integration-ratings','letterboxd_ratings'],['integration-epg','epg'],['integration-resolver','resolver'],['integration-producer','canonical_producer'],['integration-person','person_enrichment'],['integration-predictions','predictions'],['integration-posters','posters'],['integration-metadata','metadata']];
 function renderFooterStatus(data){
  const text=footerStatusText(data);
@@ -3351,12 +3353,16 @@ async function loadPredictionQueue(options={}){
  try{
   for(const part of FOOTER_READ_PARTS){
    let failure='network';
-   try{const response=await fetch('/api/enrichment/footer/status?part='+part,controller?{signal:controller.signal}:undefined);if(!response.ok){failure='http_'+(Number.isInteger(response.status)?response.status:'error');throw new Error(failure);}failure='bad_json';const data=await response.json();failure='render';renderFooterStatus(data);}
-   catch{failed.push(part);kind=controller?.signal?.aborted?'timeout':failure;}
+   try{const response=await fetch('/api/enrichment/footer/status?part='+part,controller?{signal:controller.signal}:undefined);if(!response.ok){failure='http_'+(Number.isInteger(response.status)?response.status:'error');throw new Error(failure);}failure='bad_json';const data=await response.json();failure='render';renderFooterStatus(data);footerShown.add(part);}
+   catch{failed.push(part);kind=controller?.signal?.aborted?'timeout':failure;
+    // Health already on screen stops being current at once, not after the slower parts.
+    if(part==='state'&&footerShown.has(part))markFooterUnreadable();}
   }
   if(!failed.length){footerReady=true;footerReadAt=Date.now();footerFailure(null);return true;}
   footerFailure(kind);
-  if(footerReady){if(failed.includes('state'))markFooterUnreadable();else markFooterStale();}else if(!options.quiet)markFooterUnavailable(failed);
+  if(failed.includes('state')&&footerShown.has('state'))markFooterUnreadable();else if(footerShown.size)markFooterStale();
+  const missing=failed.filter(part=>!footerShown.has(part));
+  if(!options.quiet&&missing.length)markFooterUnavailable(missing);
   return false;
  }finally{if(timer!==null&&typeof clearTimeout==='function')clearTimeout(timer);footerLoading=false;}
 }
