@@ -394,6 +394,16 @@ Persons without a usable name are excluded from the list, search and totals; `GE
 
 Measured cost: [AIR-997 evidence](../../evidence/film-person/air-997-person-catalog-list-cost-2026-12-22.md).
 
+### Film detail base read (AIR-649)
+
+A `found` or `redirected` `GET /api/catalog/film-id/<segment>` costs three D1 round trips; `retired`, `conflict`, `unverified`, `cycle` and `absent` cost two. `HEAD` costs the same as `GET`; the `/film/<segment>` document asks for the status only and costs two.
+
+1. One batch: the Film/Person authority gate, the Person authority mode and one statement that proposes the identity keys (the single trusted owner of the requested claim, its redirect chain and claims, and the other Films that claim those values). The proposal decides nothing: the verdict still comes from the snapshot, and a missed key is found by a further identity round.
+2. The identity snapshot statement.
+3. One batch, that is one snapshot: the closing identity fence, the display title with its owner evidence, metadata and credits. With `?sections=` the fence is left to the domain batch, the fourth round trip.
+
+The answer is byte for byte that of the separate readers. If the base batch fails, or finds something the separate readers treat specially (a moved Film or Person authority, a too deep or too wide set of retired ids), those readers run one by one as before, so an unreadable part is still `unavailable` on its own and the other parts are served. That path costs more statements. `tests/film-detail-base-read.mjs` pins the budget and the equivalence. The Admin Film detail injects its own readers and keeps the separate reads.
+
 ### Film detail credits (AIR-997)
 
 `sections.credits` of `GET /api/catalog/film-id/<segment>` (contract stays `film-detail/1`; Admin `GET /api/admin/film-id/<segment>` carries the same section). Verdicts and statuses are unchanged; a non-`found`/`redirected` verdict has no sections. The Film page People block reads this section for every overlaid row ([states](../../architecture/ui-and-read-models.md#film-page-people-block-air-1000)); `roleId` is the id of the programme filter, never a Person link.
@@ -417,7 +427,7 @@ Measured cost: [AIR-997 evidence](../../evidence/film-person/air-997-person-cata
 | `roles.<role>.state` | `ready`, `partial` (`unnamed` > 0 or `truncated`), `empty` (no credit). `loading` is a client state |
 | `roles.<role>.truncated` | The read did not reach every participant; no number is claimed. `unnamed` counts blank-named credits within the read |
 
-In canonical authority the section is the bounded cast selection of the embedded cast (at most 200 holders per role, `CANONICAL_CREDIT_SELECTION_SQL`), and the route reads no `film_person_credit` row. It costs: two authority reads, one selection statement, one portrait statement and one revision statement per started 100 Persons, all GET with no write and no provider call. The legacy path keeps today's uncapped read.
+In canonical authority the section is the bounded cast selection of the embedded cast (at most 200 holders per role, `CANONICAL_CREDIT_SELECTION_SQL`), and the route reads no `film_person_credit` row. On the public route it is the authority mode, the selection statement and one portrait statement keyed by the Film, all inside the [base batch](#film-detail-base-read-air-649) (one snapshot, so no revision recheck); the separate reader (Admin, and the fallback) costs two authority reads, one selection statement, one portrait statement and one revision statement per started 100 Persons. All are GET with no write and no provider call. The legacy path keeps today's uncapped read.
 
 ### Film page sections (AIR-649)
 

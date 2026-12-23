@@ -164,7 +164,7 @@ export function scopedFilmAggregate(){
  const resolver='src/film-aggregate-resolver.js',aggregate='src/film-aggregate.js',history='src/film-history-aggregate.js';
  return scoped('src/sha256-sync.js','Sha256Sync')+'\n'
   +scopedImports('src/claim-ledger-veto.js','ClaimLedgerVeto','const {failed,one}=FilmPersonAuthority;\nconst {HISTORICAL_INFERRED_RULE}=IdentityEvidenceVocabulary;')+'\n'
-  +scopedImports(resolver,'FilmAggregateResolver','const {sha256Hex}=Sha256Sync;\nconst {database,many,readAuthority,readBatch}=FilmPersonAuthority;\nconst {classifyClaimLedger}=ClaimLedgerVeto;\nconst {ledgerRowShapeValid}=IdentityEvidenceVocabulary;',{extra:exportedClasses(resolver)})+'\n'
+  +scopedImports(resolver,'FilmAggregateResolver','const {sha256Hex}=Sha256Sync;\nconst {database,many,readAuthority,readAuthorityWith,readBatch}=FilmPersonAuthority;\nconst {classifyClaimLedger}=ClaimLedgerVeto;\nconst {ledgerRowShapeValid}=IdentityEvidenceVocabulary;',{extra:exportedClasses(resolver)})+'\n'
   // AIR-848: the availability binder (publish attachment plans, Discovery late attachment) reads the resolver's guard and batch; PublishedEpg and DiscoveryAuthority, scoped earlier, late-bind it by name.
   +scopedImports('src/availability-binding.js','AvailabilityBinding','const {resolveFilmIdentityBatch,createStatementBudget,captureGuardPayload,captureGuardSql}=FilmAggregateResolver;\nconst {database,many,one}=FilmPersonAuthority;')+'\n'
   // AIR-849/AIR-853: the by-film availability reader and the dormant aggregate section over it, in front of the aggregate: no scope names the section until the switch adds it to the aggregate's preamble. `FilmAvailability` is scoped by build.mjs just before this call.

@@ -366,6 +366,7 @@
  "film-russian-first-integration.mjs": 5,
  "availability-reader.mjs": 5,
  "film-detail-route.mjs": 5,
+"film-detail-base-read.mjs": 8,
  "film-history-personal.mjs": 9,
  "film-history-sources.mjs": 5,
  "film-search-index-unit.mjs": 5,

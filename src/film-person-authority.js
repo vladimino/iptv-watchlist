@@ -52,6 +52,17 @@ function legacy(version=null){return {state:'legacy',r2Allowed:true,open:false,h
 // The explicit local stand-in (FILM_PERSON_DB_OPTIONAL set to standin, never set in the deployed configuration) answers `legacy` (R2 allowed) only for a domain that is not
 // installed at all: no binding, no schema_contract, or a contract below 13 with none of the tables.
 export async function readAuthority(env){return readState(env,{servedOnly:true});}
+// AIR-649: readAuthority in ONE round trip together with a caller's own reads: {gate, answers} (the answers of `specs`, in order). Anything but a served, installed gate in that
+// one batch (a failed statement, an absent table, a refused marker or version) reads the gate again by readAuthority alone, so its verdict and errors are unchanged; answers is then null.
+export async function readAuthorityWith(env,specs){
+ const db=database(env);
+ if(db)try{
+  const [read,contract,...answers]=await readBatch(db,[[MARKER_ROWS_SQL,[],'one'],['SELECT version FROM schema_contract WHERE id=1',[],'one'],...specs]);
+  const version=Number(contract?.version);
+  if(Number.isFinite(version)&&version>=FILM_PERSON_MIN_VERSION)return {gate:servedFrom(read,{servedOnly:true,version,reused:false}),answers};
+ }catch{/* the separate read below decides */}
+ return {gate:await readAuthority(env),answers:null};
+}
 // AIR-946 O3b. The post-read fence of a catalog read compares state and generation only. It reads the marker, fence and baseline rows fresh and does not walk sqlite_master or schema_contract again: those facts were already proven by the opening readAuthority, and a missing table here fails the row read closed. It is not the writer snapshot and it does not answer a version.
 export async function readServedMarker(env){
  const db=database(env);
