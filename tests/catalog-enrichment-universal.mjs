@@ -592,6 +592,69 @@ function upstream({onFilm=null}={}){
 }
 const drain=(w,fetchImpl,over={})=>D.drain(w.env,{runId:'run-'+(tick++)+'-'+Math.random().toString(16).slice(2,8),clock,tools:{},fetchImpl,...over});
 const enriched=file=>rows(file,'SELECT film_id FROM film_metadata ORDER BY updated_at,film_id').map(row=>row.film_id);
+// ---- ADR 0286: a recent Watchlist add is addressed for identity, core, titles AND credits, ahead of the backlog, after its showings receipt settled. ----
+const lbPage=(code,tmdbId,cast)=>`<html><head><link rel="shortlink" href="https://boxd.it/${code}"><link rel="canonical" href="https://letterboxd.com/film/f-${code}/"><meta property="og:title" content="F (1999)"><script type="application/ld+json">${JSON.stringify({name:'F',year:1999,director:[{name:'Lana',url:'/director/lana/'}],actor:Array.from({length:cast},(_,i)=>({name:'Actor '+i,url:`/actor/a-${i}/`}))})}</script></head><body><div data-tmdb-id="${tmdbId}" data-tmdb-type="movie"></div></body></html>`;
+const lbTools={attr:(tag,name)=>new RegExp(name+'="([^"]*)"').exec(tag)?.[1]??'',extractYear:text=>Number(/\((\d{4})\)/.exec(String(text))?.[1])||null,
+ parseFilm:html=>{const meta=JSON.parse(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/.exec(html)[1]),person=(list,role)=>list.map(item=>({id:role+'/'+item.url.split('/')[2],name:item.name,original:item.name}));
+  return {creditsComplete:true,original:meta.name,year:meta.year,runtime:null,synopsis:null,poster:null,genres:[],directors:person(meta.director,'director'),actors:person(meta.actor,'actor')};}};
+// A Watchlist change of one added lid, committed at `at`, that is (or is no longer) a member of the current list.
+const addedChange=(lid,at,{version=1,member=true}={})=>`INSERT INTO watchlist_staging (snapshot_id,attempt_id,expected_count,expected_sha256,started_at) VALUES ('snap-${version}','a-${version}',1,'${'a'.repeat(64)}','${at}');INSERT INTO watchlist_snapshot (snapshot_id,version,scan_id,observed_at,committed_at,film_count,list_sha256,prev_version) VALUES ('snap-${version}',${version},'scan','${at}','${at}',1,'${'a'.repeat(64)}',${version-1});INSERT INTO watchlist_change (snapshot_id,kind,lid,ordinal) VALUES ('snap-${version}','added','${lid}',0);${member?`INSERT INTO watchlist_member (snapshot_id,ordinal,lid,title,url) VALUES ('snap-${version}',0,'${lid}','F','https://boxd.it/${lid}');`:''}UPDATE watchlist_current SET version=${version},snapshot_id='snap-${version}',list_sha256='${'a'.repeat(64)}',film_count=1,revision=revision+1;`;
+const addedFilm=(id,lid)=>tmdbFilm(id)+`INSERT INTO film_external_id VALUES ('film:tmdb:${id}','letterboxd','${lid}',1,0,NULL);`;
+const settledReader=async()=>({ok:true,present:true,films:[],complete:true,unresolved:0}); // the showings receipt of the add is settled: no occurrence lists the Film
+async function recentWorld({cast=3,addedAt=T,member=true}={}){
+ const w=world(),backlog=[141,142,143,144,145,146];
+ sql(w.file,backlog.map(tmdbFilm).join('')+addedFilm(540,'abc')+addedChange('abc',addedAt,{member}));
+ const held=await lease(w);
+ for(const signal of await S.runnableSignals(w.env,{now:clock(),limit:100}))await S.consumeSignal(w.env,{signal,generation:generationOf(w.file),leaseId:held,now:clock()});
+ await S.releaseLease(w.env,{leaseId:held,now:clock()});
+ sql(w.file,"UPDATE catalog_enrichment_state SET due_since='2026-12-01T00:00:00.000Z' WHERE film_id<>'film:tmdb:540';UPDATE catalog_enrichment_state SET due_since='2026-12-04T00:00:00.000Z' WHERE film_id='film:tmdb:540';");
+ const base=upstream(),order=[];
+ const up=async(url,init)=>{
+  url=String(url);
+  if(url==='https://boxd.it/abc')return res(301,'',{location:'https://letterboxd.com/film/f-abc/'});
+  if(url==='https://letterboxd.com/film/f-abc/')return res(200,lbPage('abc',540,cast));
+  const got=await base(url,init),id=/movie\/(\d+)/.exec(url)?.[1];if(id&&!order.includes(Number(id)))order.push(Number(id));return got;
+ };
+ return {w,up,order};
+}
+const creditsOf=file=>rows(file,"SELECT COUNT(*) AS n FROM film_person_credit WHERE film_id='film:tmdb:540'")[0].n;
+const creditRows=file=>state(file,'film:tmdb:540').filter(row=>row.part==='credits').map(row=>row.source+':'+row.status);
+const addressedOf=async w=>(await D.dueFilms(w.env,{now:clock(),universal:true,occurrences:{state:'present',films:new Set(),ordered:[],complete:true}})).addressed.map(item=>item.filmId);
+const recentDrain=(w,up,over={})=>drain(w,up,{tools:lbTools,handoff:settledReader,...over});
+{ // a new add: the whole of it in its first addressed steps, before any backlog Film
+ const {w,up,order}=await recentWorld();
+ let guard=0,out;
+ do{out=await recentDrain(w,up,{maxFilms:1});guard++;}while(creditsOf(w.file)<4&&guard<3);
+ assert.equal(creditsOf(w.file),4,'director and cast are stored: '+JSON.stringify(creditRows(w.file)));
+ assert.ok(!order.some(id=>id!==540),'no backlog Film was fetched first');
+ assert.deepEqual(rows(w.file,"SELECT value FROM film_localization_source WHERE film_id='film:tmdb:540' AND source='tmdb'"),[{value:'Т540'}]);
+ assert.deepEqual(await addressedOf(w),[],'nothing of it is due: it leaves the addressed set');
+}
+{ // the stuck shape: core and titles settled, only the credits rows left due, no occurrence
+ const {w,up}=await recentWorld();
+ await recentDrain(w,up,{maxFilms:1});
+ sql(w.file,"DELETE FROM film_person_credit WHERE film_id='film:tmdb:540';UPDATE catalog_enrichment_state SET status='due',reason=NULL,expected_json=NULL,retry_at=NULL WHERE film_id='film:tmdb:540' AND part='credits' AND source='letterboxd';");
+ assert.deepEqual(await addressedOf(w),['film:tmdb:540']);
+ const out=await recentDrain(w,up,{maxFilms:1});
+ assert.equal(out.counts.addressed,1,JSON.stringify(out.counts));
+ assert.equal(creditsOf(w.file),4);
+}
+{ // parked, held, old and removed: not addressed
+ for(const [label,options,change] of [['future retry',{},"UPDATE catalog_enrichment_state SET retry_at='2027-06-01T00:00:00.000Z' WHERE film_id='film:tmdb:540';"],['held',{},"UPDATE catalog_enrichment_state SET held=1 WHERE film_id='film:tmdb:540';"],['older than the window',{addedAt:new Date(Date.parse(T)-D.RECENT_ADD_MS-60000).toISOString()},''],['no longer a member',{member:false},'']]){
+  const {w}=await recentWorld(options);
+  if(change)sql(w.file,change);
+  assert.deepEqual(await addressedOf(w),[],label);
+ }
+}
+{ // a large cast never blows the slice: the steps hand over and resume, and the add still ends complete
+ const {w,up}=await recentWorld({cast:120});
+ const budget={...D.BUDGET,statements:1500,handoverAt:900,reserve:200};
+ let guard=0,out;const spent=[];
+ do{out=await recentDrain(w,up,{budget,maxFilms:1});spent.push(out.counts.statements);guard++;}while(creditsOf(w.file)<121&&guard<20);
+ assert.equal(creditsOf(w.file),121,JSON.stringify(spent));
+ assert.ok(guard>1&&spent.every(n=>n<budget.statements),JSON.stringify(spent));
+ console.log('ADR 0286 large cast',JSON.stringify({runs:guard,statements:spent}));
+}
 {
  // The proof belongs to one pick, not to each inbox row or to the lifetime of the binding.
  const w=world(),probes=[];

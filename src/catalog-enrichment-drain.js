@@ -211,7 +211,7 @@ export async function relevanceFacts(env,filmIds,{universal=false,occurrences=nu
  return facts;
 }
 
-// AIR-811 (ADR 0244 decision 6, owner choice O-2a; ADR 0281 adds the Diary Films behind them): ADDRESSED selection of unfinished readiness obligations. The Films of KNOWN unsettled ADR 0232 occurrences are looked up BY `film_id` (not through the paged window). A Film is an
+// AIR-811 (ADR 0244 decision 6, owner choice O-2a; ADR 0281 adds the Diary Films behind them, ADR 0286 the recent adds): ADDRESSED selection of unfinished readiness obligations. The Films of KNOWN unsettled ADR 0232 occurrences are looked up BY `film_id` (not through the paged window). A Film is an
 // OBLIGATION only while its FIRST readiness is outstanding (the canonical `usableCoreReadiness` derivation reads `not_ready`): due identity (`check_anchors`) or core work AND no terminal core with usable canonical fields. A Film that
 // already earned a terminal core with usable fields is READY: a refresh, another source's due core row, credits and localization earn no precedence (the ordinary service still works them), and neither does an occurrence pending solely
 // for availability. Backed-off rows, typed blockers (an identity disagreement, an owner lock) and redirected Films are not
@@ -232,9 +232,25 @@ async function diaryCoreWork(handle,{now,until,skip}){
   return rows.map(row=>({filmId:row.film_id,dueAt:row.seen}));
  }catch{return [];}
 }
+// ADR 0286: a recent Watchlist add stays addressed for its titles and credits after its showings receipt settled. Derived from the change facts and nothing stored: a `letterboxd` id `added` by a snapshot committed inside
+// RECENT_ADD_MS (the 72 h of the source fallback, so every gate that fallback opens is behind it) that is still a member. Bounded: the newest RECENT_ADD_SNAPSHOTS versions, RECENT_ADD_CHANGES changes and the page of Films,
+// newest first. An unreadable source selects nothing (the ordinary service still works the Film). -> [{filmId, dueAt}]
+export const RECENT_ADD_MS=72*3600000;
+export const RECENT_ADD_SNAPSHOTS=50;
+export const RECENT_ADD_CHANGES=200;
+async function recentAdds(handle,{now,limit}){
+ try{
+  const rows=await many(handle,`SELECT e.film_id AS film_id,MAX(a.seen) AS seen FROM (SELECT c.lid AS lid,s.committed_at AS seen FROM (SELECT snapshot_id,version,committed_at FROM watchlist_snapshot ORDER BY version DESC LIMIT ${RECENT_ADD_SNAPSHOTS}) s CROSS JOIN watchlist_change c ON c.snapshot_id=s.snapshot_id AND c.kind='added' WHERE s.committed_at>? ORDER BY s.version DESC,c.lid LIMIT ${RECENT_ADD_CHANGES}) a CROSS JOIN film_external_id e ON e.scheme='letterboxd' AND e.value=a.lid AND e.trusted=1 AND e.conflicting=0 WHERE EXISTS (SELECT 1 FROM watchlist_current cur JOIN watchlist_snapshot v ON v.version=cur.version JOIN watchlist_member m ON m.snapshot_id=v.snapshot_id WHERE cur.id=1 AND m.lid=a.lid) GROUP BY e.film_id ORDER BY seen DESC,e.film_id LIMIT ?`,[new Date(Date.parse(now)-RECENT_ADD_MS).toISOString(),limit]);
+  return rows.map(row=>({filmId:row.film_id,dueAt:row.seen}));
+ }catch{return [];}
+}
 export async function addressedFilms(env,{now,occurrences,skip=new Set(),limit=BUDGET.window,ignoreRetry=false}){
  const handle=database(env);
- const listed=occurrences?.state==='present'?occurrences.ordered||[]:[];
+ const occurrenceItems=occurrences?.state==='present'?occurrences.ordered||[]:[];
+ const added=await recentAdds(handle,{now,limit});
+ const recent=new Set(added.map(item=>item.filmId)),known=new Set(occurrenceItems.map(item=>item.filmId));
+ // unsettled occurrences first, in their own order; then the recent adds no occurrence lists any more, newest first
+ const listed=[...occurrenceItems,...added.filter(item=>!known.has(item.filmId))];
  const ids=listed.map(item=>item.filmId).filter(id=>!skip.has(id));
  let rows=[];
  if(ids.length){
@@ -306,13 +322,14 @@ export async function addressedFilms(env,{now,occurrences,skip=new Set(),limit=B
  // ADR 0279: an unsettled occurrence whose TMDB or Wikidata title was never fetched is addressed too, behind every first-core obligation. Not for `ignoreRetry`: the Person lane defers for a first core only.
  const titles=new Set();
  if(!ignoreRetry&&ids.length){
-  try{for(const row of await many(handle,`SELECT DISTINCT s.film_id AS film_id FROM catalog_enrichment_state s WHERE s.film_id IN (SELECT value FROM json_each(?)) AND s.part='localization' AND s.source IN ('tmdb','wikidata') AND s.status IN ('due','deferred_repair') AND s.source_version IS NULL AND s.held=0 AND COALESCE(s.retry_at,'')<=? AND NOT ${DISAGREES} AND NOT EXISTS (SELECT 1 FROM film_redirect r WHERE r.from_id=s.film_id)`,[JSON.stringify(ids),now]))if(!due.has(row.film_id))titles.add(row.film_id);}catch{/* the ordinary service still fetches them */}
+  // ADR 0286: the credits of a recent add are addressed with its titles; a parked (future retry), held or needs_attention row is not
+  try{for(const row of await many(handle,`SELECT DISTINCT s.film_id AS film_id FROM catalog_enrichment_state s WHERE s.film_id IN (SELECT value FROM json_each(?)) AND ((s.part='localization' AND s.source IN ('tmdb','wikidata') AND s.source_version IS NULL) OR (s.part='credits' AND s.film_id IN (SELECT value FROM json_each(?)))) AND s.status IN ('due','deferred_repair') AND s.held=0 AND COALESCE(s.retry_at,'')<=? AND NOT ${DISAGREES} AND NOT EXISTS (SELECT 1 FROM film_redirect r WHERE r.from_id=s.film_id)`,[JSON.stringify(ids),JSON.stringify([...recent]),now]))if(!due.has(row.film_id))titles.add(row.film_id);}catch{/* the ordinary service still fetches them */}
  }
  const wanted=item=>!skip.has(item.filmId);
  // Watchlist obligations first, whole; the Diary follows and never stands before a Watchlist Film.
  const watchlist=[...listed.filter(item=>due.has(item.filmId)&&wanted(item)),...listed.filter(item=>titles.has(item.filmId)&&wanted(item))];
  const taken=new Set(watchlist.map(item=>item.filmId));
- return [...watchlist,...diary.filter(item=>due.has(item.filmId)&&!taken.has(item.filmId)).slice(0,DIARY_WINDOW).map(item=>({...item,diary:true}))].slice(0,limit).map(item=>({filmId:item.filmId,dueSince:item.dueAt??now,personal:true,available:null,addressed:true,...(item.diary?{diary:true}:{})}));
+ return [...watchlist,...diary.filter(item=>due.has(item.filmId)&&!taken.has(item.filmId)).slice(0,DIARY_WINDOW).map(item=>({...item,diary:true}))].slice(0,limit).map(item=>({filmId:item.filmId,dueSince:item.dueAt??now,personal:true,available:null,addressed:true,...(item.diary?{diary:true}:{}),...(recent.has(item.filmId)?{recent:true}:{})}));
 }
 // ADR 0281: a Diary Film's first core is outstanding in the same way (while its next attempt is within ten minutes).
 // Person skip must hold while a Watchlist occurrence's FIRST core is outstanding, not only while that core is currently runnable. The pick used to key the skip on `addressedFilms` (`retry_at<=now`). After a `processFilm` error the
@@ -367,6 +384,8 @@ export async function readAllOccurrences(reader,{limit=BUDGET.window,source=null
 export const MAX_PAGES=4;
 // The units an addressed pick may run: identity (the anchor check), the required core and, right after it, the titles (ADR 0279: showings are not judged absent before the TMDB and Wikidata titles are known). Credits and every other due row stay due for the ordinary service.
 export const ADDRESSED_PARTS=Object.freeze(['core','localization']);
+// ADR 0286: a recent Watchlist add runs its credits in the addressed pick too, so nothing of it waits behind the backlog.
+export const RECENT_ADD_PARTS=Object.freeze(['core','localization','credits']);
 // AIR-816: the live-class facts that can be stated in SQL (Watchlist member, rated admission, a show attached to the Film in the pinned published generation).
 const LIVE_FACT="(EXISTS (SELECT 1 FROM watchlist_film w WHERE w.film_id=s.film_id) OR EXISTS (SELECT 1 FROM film_rated_admission a WHERE a.film_id=s.film_id) OR EXISTS (SELECT 1 FROM published_epg_show h WHERE h.canonical_film_id=s.film_id AND h.programme_run_id=(SELECT programme_run_id FROM published_epg_authority WHERE id=1 AND mode='d1' AND cutover='open')))";
 const CORE_WHERE=RUNNABLE_PART_WHERE+" AND +s.part='core' AND NOT EXISTS (SELECT 1 FROM catalog_enrichment_state t WHERE t.film_id=s.film_id AND t.part='core' AND t.status IN ('complete','complete_with_gaps'))";
@@ -900,7 +919,7 @@ export async function drain(rawEnv,{runId,clock=()=>new Date().toISOString(),too
      if(hold){held=hold;return true;}
      gate.holdSuspected=false;return false;}};
    const progress={};
-   try{step=await processFilm(env,{progress,filmId:pick.filmId,leaseId,generation,now:clock(),tools,fetchImpl,coordinator,budget:gate,universal,firstCore,...(pickAddressed?{parts:ADDRESSED_PARTS}:coreTurn?{parts:['core'],coreTurn}:{})});}
+   try{step=await processFilm(env,{progress,filmId:pick.filmId,leaseId,generation,now:clock(),tools,fetchImpl,coordinator,budget:gate,universal,firstCore,...(pickAddressed?{parts:pickAddressed.recent?RECENT_ADD_PARTS:ADDRESSED_PARTS}:coreTurn?{parts:['core'],coreTurn}:{})});}
    catch(error){
     // Reactive yield (ADR 0219 decision 6): a storage or authority failure defers THIS Film for the rest of the run and the independent work continues; repeated failures back the whole run off. Never a crash.
     // AIR-816: the tick keeps `<code or error name>@<stage>` and each throw is one log line, so a defect that repeats is not the bare word "error".
@@ -924,7 +943,8 @@ export async function drain(rawEnv,{runId,clock=()=>new Date().toISOString(),too
     counts.units+=committed;
     if(filmClass==='live')counts.committedLive+=committed;else counts.committedBackground+=committed;
     // an attempt counts as one, so a blocked head of either kind cannot hold the turn
-    if(pickAddressed||coreTurn)counts.committedCore+=Math.max(1,committed);else counts.committedRest+=Math.max(1,committed);
+    // ADR 0286: an addressed pick is one turn of the eighth, whatever it committed: a large cast must not hand the other work a long run ahead of the Films that lack core
+    if(pickAddressed||coreTurn)counts.committedCore+=pickAddressed?1:Math.max(1,committed);else counts.committedRest+=Math.max(1,committed);
     addProvenance(counts.provenance,step.report.provenance);
     counts.transport+=step.report.transport.length;counts.failed+=step.report.failed.length;if(step.report.disagreement)counts.disagreements++;
     // per SOURCE: requests actually asked (a cooldown skip sends none), transport outcomes, definite failures and cooldown skips
