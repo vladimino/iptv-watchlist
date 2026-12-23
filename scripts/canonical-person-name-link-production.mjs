@@ -84,9 +84,10 @@ export async function backfill({db,writeDb,env,apply,at,after='',limit=null,fetc
  const films=[],writablePairs=new Set();
  let cursor=after,stopped=null,done=false;
  while(limit===null||totals.films<limit){
-  const filmId=await nextFilm(db,cursor);
-  if(!filmId){done=true;break;}
+  let filmId=null;
   try{
+  filmId=await nextFilm(db,cursor);
+  if(!filmId){done=true;break;}
   const entry={filmId};
   const skip=reason=>{entry.reason=reason;films.push(entry);totals.films++;cursor=filmId;};
   const anchors=await anchorsOf(db,filmId);

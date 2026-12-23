@@ -100,6 +100,16 @@ assert.throws(() => Op.parseArgs(['node', 'op', '--dry-run']), error => error.re
   assert.deepEqual([out.exit, out.result.stopped.filmId, out.result.next, out.result.films], [3, FILM, '', []], JSON.stringify(out.result));
 }
 
+// ---- so does a failure while picking the next Film ----
+{
+  const file = await world();
+  const db = d1Standin(file);
+  let picks = 0;
+  const binding = {...db, prepare: text => { if (text.startsWith('SELECT c.film_id FROM film_person_credit_record') && ++picks === 2) throw new Error('D1 down'); return db.prepare(text); }, batch: list => db.batch(list)};
+  const out = await Op.runNameLinkProduction({argv: argv(...applyArgs), env: {TMDB_API_READ_ACCESS_TOKEN: 't'}, fetchImpl: sources(), deps: {binding, tools, sleep: async () => {}}});
+  assert.deepEqual([out.exit, out.result.stopped.filmId, out.result.next, out.result.films.length], [3, null, FILM, 1], JSON.stringify(out.result));
+}
+
 // ---- a split pair and a rejected pair are left alone ----
 for (const [reason, undo] of [
   ['split', file => splitPerson({DB: d1Standin(file)}, {splitId: 'split:1', personId: LA, expectedRevision: rev(file, 'person', LA), separate: [TA], at: AT})],
