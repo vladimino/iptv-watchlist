@@ -21,7 +21,7 @@ A broadcast slot is addressed by `(channel_id, start_ms)` within a run ([ADR 014
 
 - The same owner repeated on a slot is ignored, so a feed that lists a programme twice gives one show.
 - Two different owners on one slot are both discarded after the stream: the slot is removed from the Film and from the observation, and a Film or observation left with no slot is not retained. There is no first-wins.
-- `stats.duplicate_slot` carries the complete number of discarded slots. The `uncertain` list is a diagnostic sample capped at 100 entries and carries these slots with the reason `duplicate_slot`; `stats.uncertain` counts the ordinary uncertain matches only. The count is the measure, not the list.
+- `stats.duplicate_slot` carries the complete number of discarded slots. The `uncertain` list is a diagnostic sample capped at 100 entries and carries these slots with the reason `duplicate_slot`; `stats.uncertain` counts the ordinary uncertain matches only. The count is the measure, not the list. The list is not persisted for reading: the EPG commit writes no R2 object with it (AIR-871), and the published `stats` carry the counts.
 
 Only shows that really exist in the XMLTV feed are stored. Nothing is generated or extrapolated. Channels whose feed is shallower simply have fewer future shows; the published `stats.epgEnd` is the feed's last show start.
 
@@ -68,7 +68,7 @@ The known end is the feed's last show (from `retained`), never the display edge,
 
 ## The «Программа» section
 
-The one exception to the rolling +24 hours above is `/guide` ([ADR 0284](../../adr/0284-programme-section-choose-films-by-tv-channel.md) decision 4): it shows the stored rows of `[asOf − 72 h, asOf + 168 h)`. Beyond publication + 24 hours only Watchlist matches are stored, and the feed says so at the start of its future part and at its end. It shows the phase of each show, never a film state, and changes no storage, matching or other display horizon.
+The one exception to the rolling +24 hours above is `/guide` ([ADR 0284](../../adr/0284-programme-section-choose-films-by-tv-channel.md) decision 4): it shows the stored rows of `[asOf − 72 h, asOf + 168 h)`. Beyond publication + 24 hours only Watchlist matches are stored, and the feed says so at its end ([ADR 0288](../../adr/0288-programme-section-shows-one-channel-with-compact-cards.md)). It shows the show on air, never a film state, and changes no storage, matching or other display horizon.
 
 ## Film availability on these horizons
 

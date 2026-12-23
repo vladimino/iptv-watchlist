@@ -1,6 +1,6 @@
 # Film anticipation, migration 0095: apply plan (AIR-1047)
 
-**Status:** numbered, not applied. Number assignment (Product Owner, 23 Dec 2026), merge and deploy are not an apply GO. The apply needs its own owner operation approval under the [schema delivery gate](../process/agent-workflow.md#global-d1-schema-delivery-from-migration-0068).
+**Status: applied 23 Dec 2026 20:28 UTC, schema 95. Do not re-apply.** The apply ran once under its own owner GO, as the [schema delivery gate](../process/agent-workflow.md#global-d1-schema-delivery-from-migration-0068) requires ([evidence](../evidence/d1-migration/air-1048-0095-apply-2026-12-23.md)). The plan below is historical.
 
 ## Scope and pins
 

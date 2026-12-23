@@ -6,6 +6,8 @@
 
 ## Why
 
+> AIR-1039 removed the planner read and the AIR-652/653 capture described here; no code reads the projection for claims any more.
+
 The Letterboxd claim planner ([ADR 0184](../adr/0184-ratings-confirmed-letterboxd-claim-on-existing-film.md), `src/canonical-letterboxd-claim.js`) corroborates the Ratings projection with `SELECT alias_id,fact_key FROM ratings_view WHERE alias_id=? OR alias_id=? OR fact_key=?`, and the bounded private capture of [AIR-652](../evidence/film-person/air-652-prediction-alias-bridge-cohort-preflight-2026-11-25.md) reads the same projection by `fact_key`. `alias_id` is the primary key; `fact_key` had no index, so SQLite had to `SCAN ratings_view` (the OR cannot use only one of its terms). The AIR-652 evidence recorded that as a live-run blocker; the owner decided on 28 Nov 2026 to remove it with this index inside AIR-653, not with a new card, a new dependency, a new limit or a planner change. The blocker of the earlier evidence page is historical: it stays as written, and this runbook is the current applicability.
 
 ## What the apply does, and does not

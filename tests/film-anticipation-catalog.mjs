@@ -5,7 +5,7 @@ import {migrated,sql} from './prediction-d1-flow-lib.mjs';
 import {d1Standin} from './d1-standin.mjs';
 import * as Index from '../src/domain/film-search-index.js';
 import * as Reader from '../src/film-search-reader.js';
-import {ACTIVE_ANTICIPATION_SQL,setAnticipation} from '../src/film-anticipation.js';
+import {ACTIVE_ANTICIPATION_SQL,clearAnticipation} from '../src/film-anticipation.js';
 
 const T='2026-12-05T00:00:00.000Z',SUBSCRIBED='2026-12-10T12:00:00.000Z';
 const lit=value=>value==null?'NULL':typeof value==='number'?String(value):"'"+String(value).replace(/'/g,"''")+"'";
@@ -105,7 +105,7 @@ const w=world();
  const removed=world();
  const first=await search(removed,{anticipated:'true',limit:'2'});
  assert.deepEqual(first.items.map(item=>item.filmId),['film:a01','film:a04']);
- for(const id of ['film:a01','film:a17'])await setAnticipation(removed.env,id,false);
+ for(const id of ['film:a01','film:a17'])await clearAnticipation(removed.env,id);
  assert.deepEqual((await search(removed,{anticipated:'true',limit:'2',cursor:first.next})).items.map(item=>item.filmId),['film:a09','film:a25']);
  assert.deepEqual((await all(removed,{anticipated:'true'})).ids,['film:a04','film:a09','film:a25','film:a28']);
  assert.equal((await search(removed,{})).items.length,25);

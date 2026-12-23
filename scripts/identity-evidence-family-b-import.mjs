@@ -25,7 +25,7 @@ import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {createD1Adapter,D1Error,renderSql} from './d1-adapter.mjs';
 import {productionTarget,OperatorStop,PRODUCTION_DATABASE_ID,PRODUCTION_DATABASE_NAME,STATEMENT_BYTES,BATCH_STATEMENTS,BATCH_BYTES} from './published-epg-production.mjs';
-import {ControlledError,UsageError,controlled,describeError} from './letterboxd-claim-cohort-preflight-production.mjs';
+import {ControlledError,UsageError,controlled,describeError} from './production-operator-support.mjs';
 import * as ER from '../src/identity-evidence-import.js';
 import {FAMILY} from '../src/identity-evidence-family-b.js';
 

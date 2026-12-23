@@ -1,14 +1,25 @@
 'use strict';
-// ADR 0284 decisions 4 to 6: the «Программа» section. The window index of shows is read as a whole, the browser orders, filters, counts and pages it,
-// and card facts are read by `film.id` for the cards of the view only. No server cursor, no polling. Rendering of one card belongs to app.js.
+// ADR 0284 decisions 4 to 6, amended by ADR 0288: the «Программа» section. The window index of shows is read as a whole, the browser orders, filters,
+// counts and pages it, one channel at a time, and card facts are read by `film.id` for the cards of the view only. No server cursor, no polling. Rendering of one card belongs to app.js.
 const GuideModel = (() => {
-  const ARCHIVE_MS = 72 * 3600000, PAGE = 24, BEFORE_NOW = 16, AFTER_NOW = 8, VIEW_MAX = 240;
+  const ARCHIVE_MS = 72 * 3600000, REFRESH_MS = 600000, PAGE = 24, BEFORE_NOW = 2, AFTER_NOW = 8, VIEW_MAX = 240;
   const cmp = (a, b) => a < b ? -1 : a > b ? 1 : 0;
   // The total order of decision 4: (start, channelId, filmId). It also orders a Show key that is no longer in the list.
   const compare = (a, b) => a.start - b.start || cmp(String(a.channelId), String(b.channelId)) || cmp(String(a.filmId), String(b.filmId));
   const keyOf = show => ({start: show.start, channelId: show.channelId, filmId: show.filmId});
   const idOf = show => show.start + '|' + show.channelId + '|' + show.filmId;
 
+  const fact = value => value === 1 || value === 0 ? value : null;
+  // ADR 0288: «В Watchlist» and «Просмотрено», each 'all' | 'yes' | 'no'. An unknown fact (null) matches «Все» only; a fact the index does not
+  // report as 'ok' cannot filter, so its choice counts as «Все».
+  function effective(filters, facts) {
+    const pick = name => facts?.[name] === 'ok' && (filters?.[name] === 'yes' || filters?.[name] === 'no') ? filters[name] : 'all';
+    return {watchlist: pick('watchlist'), watched: pick('watched')};
+  }
+  function matching(shows, filters, facts) {
+    const chosen = Object.entries(effective(filters, facts)).filter(([, value]) => value !== 'all');
+    return chosen.length ? shows.filter(show => chosen.every(([name, value]) => show[name] === (value === 'yes' ? 1 : 0))) : shows;
+  }
   // `flags` of a show: an object {basis, matchReason}.
   function flatten(index) {
     const films = Array.isArray(index?.films) ? index.films : [], seen = new Set(), out = [];
@@ -17,7 +28,8 @@ const GuideModel = (() => {
         const [start, end, position, flags] = row, film = films[position];
         if (!Number.isFinite(start) || !film) continue;
         const show = {start: start * 1000, end: Number.isFinite(end) ? end * 1000 : null, filmId: String(film[0]), runtime: film[1] ?? null,
-          channelId: String(channel.channelId), channelName: String(channel.name || channel.channelId), basis: flags?.basis ?? null, matchReason: flags?.matchReason ?? null};
+          channelId: String(channel.channelId), channelName: String(channel.name || channel.channelId), basis: flags?.basis ?? null, matchReason: flags?.matchReason ?? null,
+          watchlist: fact(film[2]), watched: fact(film[3])};
         const id = idOf(show);
         if (seen.has(id)) continue;
         seen.add(id);
@@ -57,7 +69,8 @@ const GuideModel = (() => {
     const {from, to} = range(list, view), start = Math.max(0, from - PAGE);
     return viewOf(list, start, Math.min(to, start + VIEW_MAX));
   }
-  // The index was replaced: keep as many shows before the anchor and from it onwards as the old view had; at least one page.
+  // The index was replaced: keep as many shows before the anchor and from it onwards as the old view had. A smaller view is filled to a page
+  // with later shows only, so a repeated read never grows the feed above the anchor.
   // A missing anchor gives its place to the next show in order.
   function reanchor(oldList, view, anchor, newList) {
     const old = range(oldList, view);
@@ -67,7 +80,7 @@ const GuideModel = (() => {
     const before = at - old.from, after = old.to - at;
     const next = Math.min(lowerBound(newList, anchor), newList.length - 1);
     let from = Math.max(0, next - before), to = Math.min(newList.length, next + after);
-    if (to - from < PAGE) {to = Math.min(newList.length, from + PAGE); from = Math.max(0, to - PAGE);}
+    if (to - from < PAGE) {to = Math.min(newList.length, from + PAGE); from = Math.max(0, Math.min(from, to - Math.min(PAGE, before + after)));}
     return {view: viewOf(newList, from, to), anchor: keyOf(newList[next])};
   }
   // The next show in order for a key that may be gone: the first one not before it, else the last one; -1 in an empty list.
@@ -83,14 +96,17 @@ const GuideModel = (() => {
     const at = nextAt(list, anchor);
     return {view: viewOf(list, Math.min(from, at), Math.max(to, at + 1)), anchor: keyOf(list[at])};
   }
-  return {ARCHIVE_MS, PAGE, VIEW_MAX, nextAt, settle, compare, keyOf, idOf, flatten, alive, byChannel, range, initialView, extendLater, extendEarlier, reanchor};
+  // A bell patches its own element in place (anticipated.js), so its state is no part of what makes a card another card.
+  const blockIdentity = html => html.replace(/(<span class="anticipated[ "][^>]*>)[\s\S]*?<\/span><\/span>/g, '$1');
+  return {blockIdentity, effective, matching, REFRESH_MS, ARCHIVE_MS, PAGE, VIEW_MAX, nextAt, settle, compare, keyOf, idOf, flatten, alive, byChannel, range, initialView, extendLater, extendEarlier, reanchor};
 })();
 
 const GuidePage = (() => {
   const M = GuideModel;
   const HORIZON = 'Дальше суток в программе только фильмы из Watchlist: другие фильмы пока известны лишь на сутки после обновления программы';
   const PARTIAL = new Set(['replay_not_complete', 'reference_less_run', 'unbound_rows', 'stale_binding', 'identity_fanout', 'channel_catalog_unavailable']);
-  const CATEGORY_KEY = 'guide.categories', NONE = '';
+  const CATEGORY_KEY = 'guide.categories', CHANNEL_KEY = 'guide.channel', FILTER_KEY = 'guide.filters', NONE = '';
+  const FILTERS = [['watchlist', 'В Watchlist'], ['watched', 'Просмотрено']], CHOICES = [['all', 'Все'], ['yes', 'Да'], ['no', 'Нет']];
   const escape = value => String(value).replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
   const madrid = (ms, options) => new Intl.DateTimeFormat('ru', {timeZone: 'Europe/Madrid', ...options}).format(new Date(ms));
   const dayKey = ms => new Intl.DateTimeFormat('en-CA', {timeZone: 'Europe/Madrid', year: 'numeric', month: '2-digit', day: '2-digit'}).format(new Date(ms));
@@ -99,11 +115,32 @@ const GuidePage = (() => {
   let root = null, hooks = null, active = false, channel = null, view = null;
   let index = null, shows = [], indexPromise = null, indexError = false, unavailable = false;
   const cards = new Map(), stale = new Map(), requested = new Set();
-  let search = '', panelOpen = false, scrollNow = false, restore = null, noPast = false;
+  // ADR 0285 amendment 1: the «Особо жду» filter, kept in the address as `anticipated=1`. It only narrows the shows of the index.
+  let only = false;
+  let search = '', panelOpen = false, restore = null, noPast = false;
+  // When the index was last asked for: a visible guide asks again after GuideModel.REFRESH_MS (ADR 0288).
+  let readAt = 0;
+  // True from opening on top of the page until the owner does something: arriving cards then never scroll the header away.
+  let onTop = false;
+  // `filters` is the owner's choice; `picked` is true while the channel came from the storage or from the first category, not from the address.
+  let filters = {watchlist: 'all', watched: 'all'}, picked = false, openSelected = false;
+  const expanded = new Set();
   let timer = null, saveTimer = null, epochAsked = null, listening = false;
 
   const now = () => Date.now();
-  const list = () => M.byChannel(M.alive(shows, now()), channel);
+  // With the filter on and the list not read, nothing is known about the shows: neither all of them nor none.
+  const listStatus = () => typeof anticipatedStatus !== 'function' ? 'unavailable' : anticipatedStatus();
+  const gap = () => !only || listStatus() === 'ready' ? null : listStatus();
+  const narrow = all => !only ? all : gap() ? [] : all.filter(show => matchAnticipated(show.filmId));
+  // Every show of the one channel of the view, and the ones the filters leave.
+  const whole = () => channel ? M.byChannel(M.alive(shows, now()), channel) : [];
+  const filtered = all => narrow(M.matching(all, filters, index?.facts));
+  const list = () => filtered(whole());
+  const stored = key => {try {return localStorage.getItem(key);} catch {return null;}};
+  const store = (key, value) => {try {localStorage.setItem(key, value);} catch {}};
+  function storedFilters() {
+    try {return JSON.parse(stored(FILTER_KEY)) || {};} catch {return {};}
+  }
   const $ = selector => root?.querySelector(selector);
 
   async function getJson(url) {
@@ -118,6 +155,7 @@ const GuidePage = (() => {
   function readIndex() {
     if (indexPromise) return indexPromise;
     const asked = channel;
+    readAt = now();
     indexPromise = (async () => {
       try {
         const body = await getJson('/api/guide/index' + (asked ? '?channel=' + encodeURIComponent(asked) : ''));
@@ -134,7 +172,7 @@ const GuidePage = (() => {
       } finally {
         indexPromise = null;
         // The channel changed while this read was in flight: ask again when the answer cannot name the new one.
-        if (active && !indexError && channel !== asked && !list().length) readIndex();
+        if (active && !indexError && channel !== asked && !whole().length) readIndex();
       }
     })();
     return indexPromise;
@@ -144,6 +182,7 @@ const GuidePage = (() => {
     index = body;
     shows = M.flatten(body);
     if (!active) return;
+    chooseChannel();
     const nextList = list();
     let keep = null;
     if (restore) view = restore.view;
@@ -160,7 +199,7 @@ const GuidePage = (() => {
     if (!active || !index) return;
     const current = list(), {from, to} = M.range(current, view);
     const wanted = [...new Set(current.slice(from, to).map(show => show.filmId))].filter(id => !cards.has(id) && !requested.has(id));
-    if (!wanted.length) {settle(); return;}
+    if (!wanted.length) return;
     const chunks = [];
     for (let i = 0; i < wanted.length; i += M.PAGE) chunks.push(wanted.slice(i, i + M.PAGE));
     wanted.forEach(id => requested.add(id));
@@ -169,6 +208,8 @@ const GuidePage = (() => {
       try {body = await getJson('/api/guide/cards?' + ids.map(id => 'film=' + encodeURIComponent(id)).join('&'));} catch {}
       for (const id of ids) {
         requested.delete(id);
+        // A failed read keeps the card the reader has, outside `cards`, so the next tick asks for it again.
+        if (!body?.films?.[id] && stale.has(id)) continue;
         stale.delete(id);
         cards.set(id, body?.films?.[id] || {state: 'unavailable'});
       }
@@ -179,12 +220,7 @@ const GuidePage = (() => {
         await readIndex();
       }
     }));
-    settle();
   }
-  function settle() {
-    if (!requested.size) scrollNow = false;
-  }
-
   function dropCards() {
     for (const [id, card] of cards) stale.set(id, card);
     cards.clear();
@@ -215,12 +251,13 @@ const GuidePage = (() => {
     let cursor = container.firstElementChild;
     for (const [key, html] of blocks) {
       let node = old.get(key);
-      if (!node || node.guideHtml !== html) {
+      const identity = M.blockIdentity(html);
+      if (!node || node.guideHtml !== identity) {
         const template = document.createElement('template');
         template.innerHTML = html;
         const fresh = template.content.firstElementChild;
         fresh.dataset.block = key;
-        fresh.guideHtml = html;
+        fresh.guideHtml = identity;
         if (node) {if (cursor === node) cursor = fresh; node.replaceWith(fresh);}
         node = fresh;
       }
@@ -239,38 +276,115 @@ const GuidePage = (() => {
   }
 
   function openCategories() {
-    try {return JSON.parse(localStorage.getItem(CATEGORY_KEY)) || {};} catch {return {};}
+    try {return JSON.parse(stored(CATEGORY_KEY)) || {};} catch {return {};}
   }
-  function paintChannels() {
-    const counts = new Map(), all = M.alive(shows, now());
-    for (const show of all) counts.set(show.channelId, (counts.get(show.channelId) || 0) + 1);
+  // The channels of the index under their categories, in the order of the sidebar. A channel is listed while it has a show in the window.
+  function groups() {
+    const listed = new Set(M.alive(shows, now()).map(show => show.channelId));
     const categories = [...(index?.categories || [])].sort((a, b) => a.position - b.position), known = new Set(categories.map(item => String(item.key)));
-    const groups = new Map([...categories.map(item => [String(item.key), {name: item.name, channels: []}]), [NONE, {name: 'Без категории', channels: []}]]);
+    const map = new Map([...categories.map(item => [String(item.key), {name: item.name, channels: []}]), [NONE, {name: 'Без категории', channels: []}]]);
     for (const item of index?.channels || []) {
       const id = String(item.channelId);
-      if (!counts.has(id) && id !== channel) continue;
+      if (!listed.has(id) && id !== channel) continue;
       const category = item.category != null && known.has(String(item.category)) ? String(item.category) : NONE;
-      groups.get(category).channels.push({id, name: item.name || id, count: counts.get(id) || 0});
+      map.get(category).channels.push({id, name: item.name || id});
     }
-    const drawn = [...groups].filter(([, group]) => group.channels.length);
-    const selectedGroup = drawn.find(([, group]) => group.channels.some(item => item.id === channel))?.[0] ?? drawn[0]?.[0];
-    const saved = openCategories(), query = search.trim().toLocaleLowerCase('ru');
-    const button = item => `<button type="button" class="guide-ch" data-guide-channel="${escape(item.id)}" aria-pressed="${item.id === channel}"><span>${escape(item.name)}</span><span class="genre-count">${item.count}</span></button>`;
+    const drawn = [...map].filter(([, group]) => group.channels.length);
+    for (const [, group] of drawn) group.channels.sort((a, b) => a.name.localeCompare(b.name, 'ru'));
+    return drawn;
+  }
+  // The feed always shows one channel (ADR 0288): without one in the address it is the last chosen, else the first of the first category.
+  // The choice is written into the address, so it is a permanent link and travels to a Film page and back.
+  function chooseChannel() {
+    if (!index) return;
+    const has = id => index.channels.some(item => String(item.channelId) === id);
+    if (!channel || picked && !has(channel)) {
+      channel = groups()[0]?.[1].channels[0]?.id ?? null;
+      if (!channel) return;
+      address();
+    }
+    if (has(channel)) store(CHANNEL_KEY, channel);
+  }
+  function address() {
+    if (window.location.pathname.replace(/\/+$/, '') !== '/guide') return;
+    const url = new URL(window.location.href);
+    url.searchParams.set('channel', channel);
+    window.history.replaceState(window.history.state, '', url.pathname + url.search + url.hash);
+    hooks.addressed?.();
+  }
+
+  const arrow = open => `<span aria-hidden="true">${open ? '▾' : '▸'}</span>`;
+  const head = (attrs, open, name, count) => `<button type="button" class="guide-cat" ${attrs} aria-expanded="${open}">${arrow(open)}<span>${escape(name)}</span><span class="guide-count">${count}</span></button>`;
+  function paintChannels() {
+    const counts = new Map(), counted = filtered(M.alive(shows, now()));
+    for (const show of counted) counts.set(show.channelId, (counts.get(show.channelId) || 0) + 1);
+    // Under «Особо жду» with an unread list nothing is counted.
+    const count = value => gap() ? '—' : value;
+    const drawn = groups(), saved = openCategories(), query = search.trim().toLocaleLowerCase('ru');
+    const selected = drawn.find(([, group]) => group.channels.some(item => item.id === channel))?.[0];
+    // The category of the selected channel is open when the screen opens or the channel changes; after that the owner's choice holds.
+    if (openSelected && selected !== undefined) {openSelected = false; saved[selected] = true; store(CATEGORY_KEY, JSON.stringify(saved));}
+    const open = key => query ? true : saved[key] ?? key === selected;
+    const button = item => `<button type="button" class="guide-ch" data-guide-channel="${escape(item.id)}" aria-pressed="${item.id === channel}"><span>${escape(item.name)}</span><span class="guide-count">${count(counts.get(item.id) || 0)}</span></button>`;
     const info = channel ? channelInfo(channel) : null;
-    let html = `<button type="button" class="guide-ch" data-guide-channel="" aria-pressed="${!channel}"><span>Все каналы</span><span class="genre-count">${index ? all.length : ''}</span></button>`;
-    if (channel && index && !index.channels.some(item => String(item.channelId) === channel)) html += button({id: channel, name: info.name, count: 0});
+    let html = head('data-guide-all', drawn.some(([key]) => open(key)), 'Все каналы', index ? count(counted.length) : '');
+    // A permanent link to a channel without a show keeps the selection visible.
+    if (channel && index && !index.channels.some(item => String(item.channelId) === channel)) html += button({id: channel, name: info.name});
     for (const [key, group] of drawn) {
       const matches = query ? group.channels.filter(item => item.name.toLocaleLowerCase('ru').includes(query)) : group.channels;
       if (!matches.length) continue;
-      const open = query ? true : saved[key] ?? key === selectedGroup;
-      html += `<details data-guide-category="${escape(key)}"${open ? ' open' : ''}><summary>${escape(group.name)}<span class="genre-count">${group.channels.length}</span></summary>${matches.sort((a, b) => a.name.localeCompare(b.name, 'ru')).map(button).join('')}</details>`;
+      const total = group.channels.reduce((sum, item) => sum + (counts.get(item.id) || 0), 0);
+      html += `<div class="guide-group">${head(`data-guide-category="${escape(key)}"`, open(key), group.name, count(total))}`
+        + `${open(key) ? `<div class="guide-group-channels">${matches.map(button).join('')}</div>` : ''}</div>`;
     }
     const node = $('.guide-channels');
-    if (node.guideHtml !== html) {node.innerHTML = html; node.guideHtml = html;}
+    if (node.guideHtml !== html) {
+      const focused = node.contains(document.activeElement) ? document.activeElement : null;
+      const selector = focused && ['data-guide-category', 'data-guide-channel'].map(name => focused.hasAttribute(name) ? `[${name}="${CSS.escape(focused.getAttribute(name))}"]` : null).find(Boolean)
+        || focused?.hasAttribute('data-guide-all') && '[data-guide-all]';
+      node.innerHTML = html;
+      node.guideHtml = html;
+      if (selector) node.querySelector(selector)?.focus({preventScroll: true});
+    }
+    paintFilters();
     const toggle = $('.guide-toggle');
     toggle.setAttribute('aria-expanded', String(panelOpen));
-    toggle.querySelector('span').textContent = channel ? info.name : 'Все каналы';
+    toggle.querySelector('span').textContent = (channel ? info.name : 'Каналы') + (only ? ' · Особо жду' : '');
     $('.guide-side').dataset.open = String(panelOpen);
+  }
+  // A fact the index cannot report disables its filter; the owner's choice is kept for the next index.
+  function paintFilters() {
+    const chosen = M.effective(filters, index?.facts);
+    for (const [name] of FILTERS) {
+      const row = $(`[data-guide-filter="${name}"]`), usable = index?.facts?.[name] === 'ok';
+      row.querySelector('.guide-filter-note').hidden = usable || !index;
+      for (const button of row.querySelectorAll('button')) {
+        button.disabled = !usable;
+        button.setAttribute('aria-pressed', String(button.value === chosen[name]));
+      }
+    }
+    paintAnticipatedFilter();
+  }
+  // ADR 0285 amendment 1: an unread list disables the filter; a filter named by the address stays on and can be left.
+  function paintAnticipatedFilter() {
+    const row = $('[data-guide-filter="anticipated"]'), status = listStatus(), note = row.querySelector('.guide-filter-note');
+    note.hidden = status === 'ready';
+    note.textContent = status === 'loading' ? 'загружается…' : 'сейчас недоступно';
+    for (const button of row.querySelectorAll('button')) {
+      button.disabled = status !== 'ready' && !only;
+      button.setAttribute('aria-pressed', String(button.value === (only ? 'yes' : 'all')));
+    }
+  }
+  // The availability window of the loaded index, as the main page words it: the 72-hour catch-up and the last show the index really holds.
+  function paintWindow() {
+    const node = $('.guide-window');
+    let text = '';
+    if (index?.window) {
+      const time = now(), stamp = ms => madrid(ms, {day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit'});
+      const last = shows.reduce((max, show) => Math.max(max, show.start), 0), until = Math.min(last, index.window.toMs);
+      text = `Архив с ${stamp(Math.max(index.window.fromMs, time - M.ARCHIVE_MS))}` + (until > time ? ` · Программа до ${stamp(until)}` : ' · расписание дальше неизвестно');
+    }
+    if (node.textContent !== text) node.textContent = text;
   }
 
   const block = (key, html) => [key, html];
@@ -284,79 +398,104 @@ const GuidePage = (() => {
   const partial = () => index?.state === 'partial' || (index?.reasons || []).some(reason => PARTIAL.has(reason));
   const note = (key, text) => block(key, `<p class="guide-note">${text}</p>`);
 
+  const HEAD_NOTE = 'Дальше в прошлое записей нет: архив хранится 72 часа';
+  const more = (key, name, text) => block(key, `<div class="guide-more"><button type="button" class="catalog-button" ${name}>${text}</button></div>`);
   function feedBlocks() {
     if (unavailable) return [block('failed', '<div class="guide-empty"><p>Программу сейчас прочитать не удалось</p><button type="button" class="catalog-button" data-guide-retry>Повторить</button></div>')];
     if (!index) return Array.from({length: 3}, (_, i) => block('skeleton' + i, '<div class="movie-card guide-skeleton" aria-hidden="true"></div>'));
     const current = list(), {from, to} = M.range(current, view), time = now();
     const blocks = status(), warning = hooks.warning?.();
     if (warning) blocks.push(block('warning', `<p class="guide-note guide-warning" role="alert">${escape(warning)}</p>`));
-    if (channel && !current.length && !channelInfo(channel).known) return [...blocks, block('empty', '<p class="guide-empty">Канал не найден</p>')];
+    if (channel && !whole().length && !channelInfo(channel).known) return [...blocks, block('empty', '<p class="guide-empty">Канал не найден</p>')];
+    if (gap() === 'loading') return [...blocks, block('empty', '<p class="guide-empty" role="status">Загружаем «Особо жду»…</p>')];
+    if (gap()) return [...blocks, block('empty', '<div class="guide-empty" role="alert"><p>Список «Особо жду» недоступен. Это не пустая программа.</p><button type="button" class="catalog-button" data-guide-anticipated-retry>Повторить</button></div>')];
+    if (only && whole().length && !narrow(whole()).length) return [...blocks, block('empty', `<p class="guide-empty">${partial() ? 'Показы неизвестны: расписание неполное' : 'Среди известных показов этого канала нет фильмов из «Особо жду»'}</p>`), note('horizon-end', HORIZON + '.')];
+    if (!current.length && whole().length) return [...blocks, block('empty', '<p class="guide-empty">На этом канале нет показов под выбранные фильтры.</p>')];
     if (!current.length) return [...blocks, block('empty', `<p class="guide-empty">${partial() ? 'Показы неизвестны: расписание неполное' : 'В этом окне нет известных показов фильмов' + (channel ? ' на этом канале' : '')}</p>`), note('horizon-end', HORIZON + '.')];
-    blocks.push(from === 0 && noPast ? note('no-past', 'Дальше в прошлое записей нет: архив хранится 72 часа')
-      : block('earlier', '<div class="guide-more"><button type="button" class="catalog-button" data-guide-earlier>Показать раньше</button></div>'));
-    let day = null, marked = false;
-    const marker = () => {
-      marked = true;
-      blocks.push(block('now', `<p class="guide-now"><span>Сейчас · ${escape(madrid(time, {day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit'}))}</span></p>`));
-      blocks.push(note('horizon-future', HORIZON + '.'));
-    };
+    blocks.push(from === 0 && noPast ? note('no-past', HEAD_NOTE) : more('earlier', 'data-guide-earlier', 'Более ранние'));
+    let day = null;
+    // The start of the latest film show of the channel that has begun: whatever started before it is over.
+    const latest = whole().reduce((max, show) => show.start <= time ? Math.max(max, show.start) : max, 0);
     for (let i = from; i < to; i++) {
       const show = current[i], key = M.idOf(show);
-      if (!marked && show.start > time) marker();
       if (dayKey(show.start) !== day) {
         day = dayKey(show.start);
-        blocks.push(block('day' + day, `<h3 class="guide-day">${escape(capital(madrid(show.start, {weekday: 'long', day: 'numeric', month: 'long'})))}</h3>`));
+        blocks.push(block('day' + day, `<h3 class="guide-day"><span>${escape(capital(madrid(show.start, {weekday: 'long', day: 'numeric', month: 'long'})))}</span></h3>`));
       }
       const card = cards.get(show.filmId) || stale.get(show.filmId) || null;
-      blocks.push(block(key, `<div class="guide-item" data-key="${escape(key)}" data-start="${show.start}" data-channel-id="${escape(show.channelId)}" data-film-id="${escape(show.filmId)}">${hooks.card(card, show, time)}</div>`));
+      blocks.push(block(key, `<div class="guide-item" data-key="${escape(key)}" data-start="${show.start}" data-channel-id="${escape(show.channelId)}" data-film-id="${escape(show.filmId)}">${hooks.card(card, show, time, show.start < latest)}</div>`));
     }
-    if (!marked && to === current.length) marker();
-    blocks.push(block('later', '<div class="guide-more"><button type="button" class="catalog-button" data-guide-later>Показать позже</button></div>'));
+    blocks.push(more('later', 'data-guide-later', 'Более поздние'));
     if (to === current.length) blocks.push(note('horizon-end', 'Позже показы пока не известны. ' + HORIZON + '.'));
     return blocks;
   }
-
-  // Every repaint keeps the first visible card at the same screen position, except while the page is being placed at «Сейчас».
+  // State the card markup does not carry, so a repaint keeps it: the opened cards, and the progress of the show on air.
+  function dress() {
+    for (const item of items()) {
+      const open = expanded.has(item.dataset.key), button = item.querySelector('[data-guide-more]');
+      item.classList.toggle('is-open', open);
+      if (button) {button.textContent = open ? 'Свернуть' : 'Ещё'; button.setAttribute('aria-expanded', String(open));}
+    }
+    for (const bar of root.querySelectorAll('[data-guide-progress]')) {
+      const start = Number(bar.dataset.start), end = Number(bar.dataset.end);
+      bar.firstElementChild.style.width = Math.min(100, Math.max(0, (now() - start) / (end - start) * 100)) + '%';
+    }
+  }
+  // Every repaint keeps the first visible card at the same screen position.
   function paint(keep) {
     if (!active || !root) return;
-    const anchor = keep || (restore ? null : anchorCard());
-    if (index) {
+    const anchor = keep || (restore || onTop && !(window.scrollY > 0) ? null : anchorCard());
+    if (index && !gap()) {
       const settled = M.settle(list(), view, restore?.anchor?.key, now());
-      view = settled.view;
+      // Under the filter the ends of the view stay while it still shows something: a card a refused write brings back is inside it again.
+      const held = only && !restore && view && M.range(list(), view);
+      if (!held || held.from >= held.to) view = settled.view;
       if (settled.anchor) restore.anchor = {key: settled.anchor, top: restore.anchor.top};
     }
     paintChannels();
-    $('[data-guide-refresh]').disabled = !index && !unavailable;
+    paintWindow();
     reconcile($('.guide-feed'), feedBlocks());
-    if (restore && index) {
+    dress();
+    if (restore && index && !gap()) {
       if (restore.anchor) place(restore.anchor);
       // Repeated while the cards arrive and change the heights above.
       if (!requested.size && list().slice(...Object.values(M.range(list(), view))).every(show => cards.has(show.filmId))) restore = null;
-    } else if (scrollNow && index) $('.guide-now')?.scrollIntoView({block: 'center'});
-    else if (anchor) place(anchor);
+    } else if (anchor) place(anchor);
     arm();
   }
 
-  // One timer to the next moment a label changes or a show leaves the window.
+  // One timer to the next moment a label changes, a show leaves the window or the index is due to be read again. No read while the tab is hidden:
+  // the return to it reads at once.
+  const due = () => !document.hidden && now() - readAt >= M.REFRESH_MS;
+  function tick() {
+    if (!active) return;
+    // A refresh reads the cards itself once the index has answered; after a failed one the next tick does.
+    const refreshing = due() && !indexPromise;
+    if (refreshing) refresh();
+    paint();
+    if (!refreshing) readCards();
+  }
   function arm() {
     clearTimeout(timer);
     const time = now();
-    let next = Infinity;
+    // Once a minute the window line and the progress of the show on air move.
+    let next = index ? time + 60000 : Infinity;
+    if (index && readAt + M.REFRESH_MS > time) next = Math.min(next, readAt + M.REFRESH_MS);
     for (const show of M.alive(shows, time)) {
       for (const at of [show.start, show.end ?? (show.runtime > 0 ? show.start + show.runtime * 60000 : null), show.start + M.ARCHIVE_MS]) if (at > time && at < next) next = at;
     }
-    if (next !== Infinity) timer = setTimeout(() => {paint(); readCards();}, Math.min(next - time + 20, 3600000));
+    if (next !== Infinity) timer = setTimeout(tick, Math.min(next - time + 20, 3600000));
   }
 
   // The view and the first visible show live in the history entry, so Back and a reload return to them.
   function save() {
     clearTimeout(saveTimer);
-    if (!active || !index || !view || restore || window.location.pathname.replace(/\/+$/, '') !== '/guide') return;
-    window.history.replaceState({...window.history.state, guide: {view, anchor: anchorCard()}}, '', window.location.href);
+    if (!active || !index || restore || gap() || window.location.pathname.replace(/\/+$/, '') !== '/guide') return;
+    window.history.replaceState({...window.history.state, guide: {view, anchor: view ? anchorCard() : null, filters}}, '', window.location.href);
   }
 
   function release() {
-    scrollNow = false;
+    onTop = false;
     restore = null;
   }
 
@@ -367,20 +506,43 @@ const GuidePage = (() => {
       if (event.button || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
       event.preventDefault();
       panelOpen = false;
-      const id = channelLink.dataset.guideChannel || null;
+      const id = channelLink.dataset.guideChannel;
       if (id !== channel) hooks.select(id); else paint();
       return;
     }
-    if (target.closest?.('.guide-toggle')) {panelOpen = !panelOpen; paint(); return;}
-    const summary = target.closest?.('summary');
-    if (summary && summary.parentElement.dataset.guideCategory !== undefined) {
+    if (target.closest?.('.guide-toggle')) {panelOpen = !panelOpen; paintChannels(); return;}
+    const category = target.closest?.('[data-guide-category]');
+    if (category) {
       const saved = openCategories();
-      saved[summary.parentElement.dataset.guideCategory] = !summary.parentElement.open;
-      try {localStorage.setItem(CATEGORY_KEY, JSON.stringify(saved));} catch {}
+      saved[category.dataset.guideCategory] = category.getAttribute('aria-expanded') !== 'true';
+      store(CATEGORY_KEY, JSON.stringify(saved));
+      paintChannels();
       return;
     }
+    const all = target.closest?.('[data-guide-all]');
+    if (all) {
+      const saved = openCategories(), open = all.getAttribute('aria-expanded') !== 'true';
+      for (const [key] of groups()) saved[key] = open;
+      store(CATEGORY_KEY, JSON.stringify(saved));
+      paintChannels();
+      return;
+    }
+    const choice = target.closest?.('[data-guide-filter] button');
+    if (choice) {
+      const name = choice.closest('[data-guide-filter]').dataset.guideFilter;
+      if (name === 'anticipated') filter(choice.value === 'yes'); else setFilter(name, choice.value);
+      return;
+    }
+    const moreButton = target.closest?.('[data-guide-more]');
+    if (moreButton) {
+      const key = moreButton.closest('.guide-item').dataset.key;
+      if (!expanded.delete(key)) expanded.add(key);
+      release();
+      dress();
+      return;
+    }
+    if (target.closest?.('[data-guide-anticipated-retry]')) {loadAnticipated(); return;}
     if (target.closest?.('[data-guide-retry]')) {unavailable = false; paint(); readIndex(); return;}
-    if (target.closest?.('[data-guide-refresh]')) {release(); refresh(); return;}
     if (target.closest?.('[data-guide-earlier]')) {
       release();
       if (M.range(list(), view).from === 0) noPast = true;
@@ -392,6 +554,52 @@ const GuidePage = (() => {
     if (target.closest?.('[data-guide-later]')) {release(); later(); return;}
     hooks.click(event);
   }
+  // Another filter keeps the first visible show, or gives its place to the next one that passes.
+  function setFilter(name, value) {
+    release();
+    const oldList = list(), position = anchorCard();
+    filters = {...filters, [name]: value};
+    store(FILTER_KEY, JSON.stringify(filters));
+    const nextList = list();
+    noPast = false;
+    let keep = null;
+    // On top of the page the view opens around now again and the page stays on top; further down it keeps the place.
+    const top = !(window.scrollY > 0);
+    if (!top && view && position) {
+      const moved = M.reanchor(oldList, view, position.key, nextList);
+      view = moved.view;
+      keep = moved.anchor && {key: moved.anchor, top: position.top};
+    } else view = M.initialView(nextList, now());
+    paint(keep);
+    if (top) {onTop = true; window.scrollTo(0, 0);}
+    save();
+    readCards();
+  }
+  // The «Особо жду» filter rewrites the current history entry and starts the view at now, on top of the page.
+  function filter(on) {
+    if (on === only) return;
+    only = on;
+    release();
+    const url = new URL(window.location.href);
+    if (on) url.searchParams.set('anticipated', '1'); else url.searchParams.delete('anticipated');
+    const {guide, ...state} = window.history.state || {};
+    window.history.replaceState(state, '', url.pathname + url.search + url.hash);
+    hooks.addressed?.();
+    noPast = false;
+    view = index ? M.initialView(list(), now()) : null;
+    onTop = true;
+    paint();
+    window.scrollTo(0, 0);
+    save();
+    readCards();
+  }
+  // The list was read, lost or changed by a bell. Without the filter only its control changes: the bells patch themselves.
+  function onAnticipated() {
+    if (!active) return;
+    if (!only) {paintFilters(); return;}
+    paint();
+    readCards();
+  }
   // At the end of the index it is read again first: shows that entered the 168 hours meanwhile appear.
   async function later() {
     const current = list();
@@ -401,18 +609,22 @@ const GuidePage = (() => {
     readCards();
   }
 
+  const filterRow = (name, label, choices) => `<div class="guide-filter" data-guide-filter="${name}"><span>${label}</span><div role="group" aria-label="${label}">`
+    + choices.map(([value, text]) => `<button type="button" value="${value}" aria-pressed="${value === 'all'}">${text}</button>`).join('')
+    + '</div><small class="guide-filter-note" hidden>сейчас недоступно</small></div>';
   function mount() {
     if (root.querySelector('.guide-feed')) return;
-    root.innerHTML = '<section class="page-heading"><div><p class="eyebrow">ФИЛЬМЫ ПО КАНАЛАМ</p><h1>Программа</h1><p class="intro">Архив за 72 часа и то, что уже известно на 7 дней вперёд.</p></div><button type="button" class="catalog-button" data-guide-refresh>Обновить</button></section>'
-      + '<div class="workspace guide-workspace"><button type="button" class="filter-toggle guide-toggle" aria-expanded="false" aria-controls="guide-side">Каналы: <span></span></button>'
-      + '<aside class="filters guide-side" id="guide-side" aria-label="Каналы"><div class="filter-title"><h2>Каналы</h2></div><input type="search" class="facet-search guide-search" placeholder="Найти канал" aria-label="Найти канал"><div class="guide-channels"></div></aside>'
-      + '<section class="guide-feed" aria-label="Показы"></section></div>';
+    root.innerHTML = '<div class="guide-workspace"><button type="button" class="guide-toggle" aria-expanded="false" aria-controls="guide-side"><span></span> · фильтры</button>'
+      + '<aside class="guide-side" id="guide-side" aria-label="Каналы и фильтры"><input type="search" class="facet-search guide-search" placeholder="Найти канал" aria-label="Найти канал">'
+      + FILTERS.map(([name, label]) => filterRow(name, label, CHOICES)).join('') + filterRow('anticipated', 'Особо жду', CHOICES.slice(0, 2)) + '<div class="guide-channels"></div></aside>'
+      + '<div class="guide-main"><div class="guide-heading"><h1>Программа</h1><span class="guide-window"></span></div><section class="guide-feed" aria-label="Показы"></section></div></div>';
     root.querySelector('.guide-search').addEventListener('input', event => {search = event.target.value; paintChannels();});
     root.addEventListener('click', onClick);
   }
   function listen() {
     if (listening) return;
     listening = true;
+    if (typeof onAnticipatedChange === 'function') onAnticipatedChange(onAnticipated);
     document.addEventListener('visibilitychange', () => {
       if (!active) return;
       if (document.hidden) save(); else refresh();
@@ -426,7 +638,7 @@ const GuidePage = (() => {
     for (const name of ['wheel', 'touchstart', 'keydown', 'mousedown']) window.addEventListener(name, () => {if (active) release();}, {passive: true});
   }
 
-  // `navigation` is 'load', 'push' or 'pop'. A load and a pop return to the view of the history entry; a push starts at «Сейчас».
+  // `navigation` is 'load', 'push' or 'pop'. A load and a pop return to the view of the history entry; a push opens on top of the page, with the view around now.
   function show(element, options) {
     root = element;
     hooks = options.hooks;
@@ -434,16 +646,25 @@ const GuidePage = (() => {
     listen();
     active = true;
     clearTimeout(saveTimer);
-    channel = options.url.searchParams.get('channel') || null;
+    const named = options.url.searchParams.get('channel') || null;
+    picked = !named;
+    channel = named || stored(CHANNEL_KEY) || null;
+    only = options.url.searchParams.get('anticipated') === '1';
     const saved = options.navigation === 'push' ? null : window.history.state?.guide;
+    filters = {watchlist: 'all', watched: 'all', ...storedFilters(), ...saved?.filters};
+    // Filters returned by Back are the current choice again, also for the next visit.
+    if (saved?.filters) store(FILTER_KEY, JSON.stringify(filters));
     restore = saved?.view ? saved : null;
-    scrollNow = !restore;
     noPast = false;
     panelOpen = false;
+    openSelected = true;
+    if (channel && !named) address();
+    chooseChannel();
     view = restore ? restore.view : index ? M.initialView(list(), now()) : null;
+    onTop = !restore;
     if (!restore) window.scrollTo(0, 0);
     paint();
-    const empty = index && channel && !list().length;
+    const empty = index && channel && !whole().length;
     // A history navigation to a channel without a show reads the index again, as does a name the index in memory does not hold.
     if (!index || empty && (options.navigation === 'pop' || String(index.selected?.channelId ?? '') !== channel)) readIndex();
     else readCards();

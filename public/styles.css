@@ -339,8 +339,15 @@ html.events-screen .event-head{display:flex;flex-wrap:wrap;align-items:center;ju
 /* AIR-935 (ADR 0243 S7): «Весь каталог», on /films only (AIR-1035). Elsewhere the markup is `hidden`. */
 .search-scope:focus-visible,.catalog-button:focus-visible,.catalog-sort select:focus-visible{outline:2px solid var(--lime);outline-offset:3px}
 /* Film and Events screens keep the established live sidebar: the catalog presentation only applies on the home screen. */
-html:not(.film-screen):not(.events-screen) .workspace.is-catalog .filters>:not(.activity){display:none}
-html:not(.film-screen):not(.events-screen) .workspace.is-catalog .filter-toggle{display:none}
+html:not(.film-screen):not(.events-screen) .workspace.is-catalog .filters>:not(.activity):not(.catalog-filters){display:none}
+html:not(.film-screen):not(.events-screen) .workspace.is-catalog #filter-summary{display:none}
+html.film-screen .catalog-filters,html.events-screen .catalog-filters,.catalog-filters[hidden]{display:none}
+.catalog-filter-group{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin:0 0 18px}
+.catalog-filter-label{width:100%;font-size:14px;font-weight:600}
+.catalog-filter-group .search-scope{min-height:34px}
+.catalog-filter-group select,.catalog-filter-group input{min-height:36px;font:inherit;font-size:14px;color:var(--text);background:var(--surface);border:1px solid #465044;border-radius:6px;padding:6px 8px}
+.catalog-filter-group select{width:100%}.catalog-filter-group input{width:74px}
+@media(max-width:760px){.catalog-filter-group .search-scope,.catalog-filter-group select,.catalog-filter-group input{min-height:40px}.catalog-filter-group select,.catalog-filter-group input{font-size:16px}}
 html:not(.film-screen):not(.events-screen) .workspace.is-catalog .results>:not(#catalog-search){display:none!important}
 .catalog-search[hidden]{display:none}
 .catalog-head{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px 16px;margin:0 0 8px}

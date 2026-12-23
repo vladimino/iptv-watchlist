@@ -11,7 +11,7 @@
 //  - an exact-id verdict is its own typed line (`absent`, `retired`, `conflict`, `unverified`, `cycle`, `unavailable`) and is never shown as «не найдено» for text;
 //  - `title_conflict` is shown as a conflict, `title_missing` as the labelled original, never a guessed title; a stale matched term is shown as a former name;
 //  - a 503 or a network fault is «недоступно», never an empty catalog; a moved authority (409) restarts the list once, loudly;
-//  - unavailable facets are not offered (no domain filter or sort is shown), so nothing can broaden silently.
+//  - only the filters the reader answers are offered (Watchlist, genre, year; AIR-1035), so nothing can broaden silently.
 const CatalogSearch=(()=>{
  const PATH='/api/catalog/search',CARDS_PATH='/api/catalog/film-cards',CARDS_MAX=50,LIMIT=25,DEBOUNCE_MS=300,AUTO_CONTINUE_MAX=3,QUERY_MAX_CHARS=200;
  const SORTS=['relevance','alphabetical'];
@@ -21,19 +21,35 @@ const CatalogSearch=(()=>{
  const esc=value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
  const text=value=>typeof value==='string'?value:'';
 
+ // ---- filters (AIR-1035): the reader's own parameters; an empty value is no filter ------------------------------------------------
+ const GENRES=['Боевик','Вестерн','Военный','Детектив','Документальный','Драма','Исторический','Комедия','Криминал','Мелодрама','Музыкальный','Мультфильм','Приключения','Семейный','Телефильм','Триллер','Ужасы','Фантастика','Фэнтези'];
+ const NO_FILTERS=Object.freeze({watchlist:'',genre:'',yearFrom:'',yearTo:'',seen:'',rate:''});
+ const SEEN_PARAMS={yes:{watched:'true'},no:{watched:'false'}};
+ const RATE_PARAMS={'4':{rating_min:'4'},'3':{rating_min:'3',rating_max:'3.5'},low:{rating_max:'2.5'},none:{watched:'true',rated:'false'}};
+ const FILTER_KEYS={watchlist:'cwatch',genre:'cgenre',yearFrom:'cyfrom',yearTo:'cyto',seen:'cseen',rate:'crate'};
+ const FILTER_PARAMS={watchlist:'watchlist',genre:'genre',yearFrom:'year_min',yearTo:'year_max'};
+ const year=value=>/^(19|20)\d\d$/.test(String(value??''))?String(value):'';
+ // A value the panel cannot show is no filter.
+ function filtersOf(read){
+  const genre=String(read('genre')??'');
+  return {watchlist:read('watchlist')==='1'?'1':'',genre:GENRES.includes(genre)?genre:'',yearFrom:year(read('yearFrom')),yearTo:year(read('yearTo')),seen:Object.hasOwn(SEEN_PARAMS,read('seen'))?read('seen'):'',rate:Object.hasOwn(RATE_PARAMS,read('rate'))?read('rate'):''};
+ }
+ const activeCount=filters=>Object.values(filters||{}).filter(Boolean).length;
+
  // ---- location (the catalog's own address is `/films`; the programme's `urlForState` keeps every parameter it does not own) --------------
  const isFilms=url=>url.pathname.replace(/\/+$/,'')==='/films';
  const sortOf=params=>params.get('csort')==='alphabetical'?'alphabetical':'relevance';
- function readHref(href){const url=new URL(href,'https://iptv.local');return {on:isFilms(url),sort:sortOf(url.searchParams),anticipated:url.searchParams.get('canticipated')==='1'};}
+ function readHref(href){const url=new URL(href,'https://iptv.local');const filters=filtersOf(name=>url.searchParams.get(FILTER_KEYS[name]));return {on:isFilms(url),sort:sortOf(url.searchParams),anticipated:url.searchParams.get('canticipated')==='1',...(activeCount(filters)?{filters}:{})};}
  // While the surface is open it also owns `q` (the shared search text), so the URL and the `return` target of an opened Film are right even when the
  // programme has not finished loading and its own URL writer (`syncUrl`) is still refusing to run. Only `q` is written, never a programme filter.
  // `catalog=1` belongs to the retired home mode and is never written.
- function locationFor(href,{sort,query,anticipated}){
+ function locationFor(href,{sort,query,anticipated,filters}){
   const url=new URL(href,'https://iptv.local');
   url.searchParams.delete('catalog');url.searchParams.delete('csort');url.searchParams.delete('canticipated');
   if(sort==='alphabetical')url.searchParams.set('csort','alphabetical');
   // ADR 0285: the «Особо жду» filter of this list only, never a programme filter or preset.
   if(anticipated)url.searchParams.set('canticipated','1');
+  for(const [name,key] of Object.entries(FILTER_KEYS)){url.searchParams.delete(key);if(filters?.[name])url.searchParams.set(key,filters[name]);}
   if(typeof query==='string'){url.searchParams.delete('q');if(query)url.searchParams.set('q',query);}
   return url.pathname+url.search+url.hash;
  }
@@ -53,12 +69,14 @@ const CatalogSearch=(()=>{
  // Relevance has no meaning without text (the reader answers 400 `sort_requires_query`), so a browse is always alphabetical and relevance is never sent.
  const trimmed=query=>String(query??'').trim();
  const effectiveSort=(query,sort)=>trimmed(query)&&sort!=='alphabetical'?'relevance':'alphabetical';
- function requestPath({query,sort,anticipated,cursor}={}){
+ function requestPath({query,sort,anticipated,filters,cursor}={}){
   const params=new URLSearchParams();
   const q=trimmed(query);
   if(q)params.set('q',q);
   if(!q||effectiveSort(q,sort)==='alphabetical')params.set('sort','alphabetical');
   if(anticipated)params.set('anticipated','true');
+  for(const [name,param] of Object.entries(FILTER_PARAMS))if(filters?.[name])params.set(param,filters[name]);
+  for(const [param,value] of Object.entries({...SEEN_PARAMS[filters?.seen],...RATE_PARAMS[filters?.rate]}))params.set(param,value);
   params.set('limit',String(LIMIT));
   if(cursor)params.set('cursor',cursor);
   return PATH+'?'+params.toString();
@@ -118,7 +136,7 @@ const CatalogSearch=(()=>{
   return {list:merged,added};
  }
  const INVALID_TEXT={query_too_long:`Запрос длиннее ${QUERY_MAX_CHARS} символов.`,query_too_many_tokens:'В запросе больше 8 слов. Сократи его.'};
- const REFUSED_TEXT={anticipated:'Не удалось прочитать список «Особо жду». Это не значит, что он пуст.'};
+ const REFUSED_TEXT={watched:'Не удалось прочитать просмотры и оценки. Это не значит, что фильмов нет.',anticipated:'Не удалось прочитать список «Особо жду». Это не значит, что он пуст.'};
  // A refused facet (200 with `unavailable`) is not an empty result (ADR 0243 decision 4, ADR 0285 decision 6).
  function refusal(body){
   const refused=Array.isArray(body?.unavailable)?body.unavailable[0]:null;
@@ -137,7 +155,7 @@ const CatalogSearch=(()=>{
   if(model.pending||model.phase==='loading'&&!model.films)return lead+'Ищу в каталоге…';
   if(model.phase==='failed')return model.failure?.text||'';
   const films=model.films;
-  if(!films&&!model.verdicts)return lead+(model.hasNext?'Страница пока пустая, поиск не закончен.':model.anticipated?(model.browse?'Пока ни одного фильма «Особо жду».':'Среди «Особо жду» ничего не найдено.'):model.browse?'Каталог пуст.':'Ничего не найдено. Попробуй другое написание или идентификатор.');
+  if(!films&&!model.verdicts)return lead+(model.hasNext?'Страница пока пустая, поиск не закончен.':model.filtered?'По этим фильтрам ничего не найдено.':model.anticipated?(model.browse?'Пока ни одного фильма «Особо жду».':'Среди «Особо жду» ничего не найдено.'):model.browse?'Каталог пуст.':'Ничего не найдено. Попробуй другое написание или идентификатор.');
   const shown=films?`Показано: ${films} ${filmWord(films)}`:'';
   return lead+shown+(model.hasNext?(shown?'. ':'')+'Есть ещё.':shown?'.':'');
  }
@@ -184,7 +202,8 @@ const CatalogSearch=(()=>{
   const fetcher=deps.fetch,setTimer=deps.setTimeout||setTimeout,clearTimer=deps.clearTimeout||clearTimeout;
   const root=deps.root,node=selector=>root?.querySelector?.(selector);
   const view={list:node('[data-catalog-list]'),status:node('[data-catalog-status]'),more:node('[data-catalog-more]'),retry:node('[data-catalog-retry]'),sentinel:node('[data-catalog-sentinel]'),loading:node('[data-catalog-loading]'),programme:node('[data-catalog-programme]'),sort:deps.sortSelect||node('[data-catalog-sort]'),anticipated:node('[data-catalog-anticipated]')};
-  const model={on:false,sort:'relevance',anticipated:false,query:'',list:[],next:null,phase:'idle',failure:null,notice:'',pending:false,loading:false,seq:0,controller:null,timer:null,bound:false,filmCount:0,autoPages:0,hold:false,auto:false,incomplete:false};
+  const panel=deps.panel,field=name=>panel?.querySelector?.(`[data-catalog-filter="${name}"]`);
+  const model={on:false,sort:'relevance',anticipated:false,filters:{...NO_FILTERS},query:'',list:[],next:null,phase:'idle',failure:null,notice:'',pending:false,loading:false,seq:0,controller:null,timer:null,bound:false,filmCount:0,autoPages:0,hold:false,auto:false,incomplete:false};
   const browse=()=>!trimmed(model.query);
   // The next page loads by scrolling (the Events loader). `hold` stops it until the owner presses the button: after a restart or a search that found nothing yet.
   const scrollTail=deps.scrollTail??(typeof ScrollTail==='undefined'?null:ScrollTail);
@@ -192,7 +211,7 @@ const CatalogSearch=(()=>{
   function waiting(){return !!tail&&model.on&&model.phase==='ready'&&!!model.next&&!model.loading&&!model.pending&&!model.hold&&model.autoPages<scrollTail.AUTO_PAGES;}
   function statusModel(){
    const verdicts=model.list.some(entry=>entry.type==='verdict');
-   return {phase:model.phase,failure:model.failure,notice:model.notice,pending:model.pending,films:model.filmCount,verdicts,hasNext:!!model.next,browse:browse(),anticipated:model.anticipated};
+   return {phase:model.phase,failure:model.failure,notice:model.notice,pending:model.pending,films:model.filmCount,verdicts,hasNext:!!model.next,browse:browse(),anticipated:model.anticipated,filtered:activeCount(model.filters)>0};
   }
   function paint(){
    if(!root)return;
@@ -206,6 +225,7 @@ const CatalogSearch=(()=>{
     if(relevance)relevance.disabled=browse();
    }
    if(view.anticipated)view.anticipated.checked=model.anticipated;
+   paintFilters();
    if(view.list)paintList();
    if(view.programme)view.programme.hidden=!(model.on&&model.incomplete);
    if(view.status)view.status.textContent=model.on?statusText(statusModel()):'';
@@ -216,6 +236,25 @@ const CatalogSearch=(()=>{
    if(root)root.setAttribute('aria-busy',String(model.loading));
    if(view.loading)view.loading.hidden=!(model.loading&&model.auto);
    tail?.arm(view.sentinel,waiting());
+  }
+  function paintFilters(){
+   if(deps.filterSummary){const count=activeCount(model.filters);deps.filterSummary.hidden=!model.on;deps.filterSummary.textContent=count?'выбрано: '+count:'Все фильмы';}
+   if(!panel)return;
+   panel.hidden=!model.on;
+   for(const name of Object.keys(NO_FILTERS)){
+    const control=field(name);
+    if(!control)continue;
+    if(name==='seen'||name==='rate'){for(const button of control.querySelectorAll?.('button')||[])button.setAttribute('aria-pressed',String(button.dataset.value===model.filters[name]));}
+    else if(name==='watchlist')control.setAttribute('aria-pressed',String(!!model.filters.watchlist));
+    // A year still being typed is left alone.
+    else if(name==='genre'||control!==globalThis.document?.activeElement)control.value=model.filters[name];
+   }
+  }
+  // A changed filter starts the list over, like a changed order.
+  function setFilters(next){
+   const filters=filtersOf(name=>({...model.filters,...next})[name]);
+   if(Object.keys(NO_FILTERS).every(name=>filters[name]===model.filters[name]))return false;
+   model.filters=filters;return true;
   }
   // The list is rewritten whole: a focused card link keeps the focus when the facts of its page arrive.
   function paintList(){
@@ -245,13 +284,13 @@ const CatalogSearch=(()=>{
    if(!deps.href||!deps.replace)return;
    // Only /films is ever rewritten: a programme, Film or Events URL never receives catalog parameters.
    if(!isFilms(new URL(deps.href(),'https://iptv.local')))return;
-   const target=locationFor(deps.href(),{sort:model.sort,query:model.query,anticipated:model.anticipated});
+   const target=locationFor(deps.href(),{sort:model.sort,query:model.query,anticipated:model.anticipated,filters:model.filters});
    const here=(()=>{const url=new URL(deps.href(),'https://iptv.local');return url.pathname+url.search+url.hash;})();
    if(target!==here)deps.replace(target);
   }
   // The request identity (query, order, cursor) is captured when a chain starts and never re-read from the mutable model.
   async function fetchPage(identity,cursor,signal){
-   const response=await fetcher(requestPath({query:identity.query,sort:identity.sort,anticipated:identity.anticipated,cursor}),{headers:{Accept:'application/json'},signal});
+   const response=await fetcher(requestPath({query:identity.query,sort:identity.sort,anticipated:identity.anticipated,filters:identity.filters,cursor}),{headers:{Accept:'application/json'},signal});
    let body=null;try{body=await response.json();}catch{}
    return {http:response.status,body};
   }
@@ -263,7 +302,7 @@ const CatalogSearch=(()=>{
    else if(model.loading||model.pending||!model.next)return;
    if(!keepNotice)model.notice='';
    clearTimer(model.timer);model.timer=null;model.pending=false;
-   const token=++model.seq,controller=typeof AbortController==='function'?new AbortController():null,identity={query:model.query,sort:model.sort,anticipated:model.anticipated};
+   const token=++model.seq,controller=typeof AbortController==='function'?new AbortController():null,identity={query:model.query,sort:model.sort,anticipated:model.anticipated,filters:model.filters};
    if(scrolled)model.autoPages++;else if(!reset){model.autoPages=0;model.hold=false;}
    model.auto=scrolled;model.controller=controller;model.loading=true;model.phase='loading';paint();
    let cursor=reset?null:model.next,auto=0,firstNew=null;
@@ -337,12 +376,17 @@ const CatalogSearch=(()=>{
     if(next===model.anticipated)return;
     model.anticipated=next;writeLocation();if(model.on){invalidate();clearTimer(model.timer);model.timer=null;}paint();if(model.on)load({reset:true});
    },
+   setFilters(next){
+    if(!setFilters(next))return;
+    writeLocation();if(model.on){invalidate();clearTimer(model.timer);model.timer=null;}paint();if(model.on)load({reset:true});
+   },
    // Back, forward and a reload restore the mode from the URL; the list itself is kept while the same query, order and filter are still shown.
    // Mode, order, filter and query are restored together from the incoming URL and never written back over it.
    syncFromLocation(){
     const search=new URL(deps.href(),'https://iptv.local').search;
     const read=readHref(deps.href()),query=new URLSearchParams(search.replace(/^\?/,'')).get('q')||'';
-    const changed=read.sort!==model.sort||read.anticipated!==model.anticipated;
+    const filtered=setFilters(read.filters||NO_FILTERS);
+    const changed=filtered||read.sort!==model.sort||read.anticipated!==model.anticipated;
     model.sort=read.sort;model.anticipated=read.anticipated;
     if(read.on!==model.on){this.setMode(read.on,{query:read.on?query:undefined});return;}
     if(model.on&&(changed||query!==model.query)){model.query=query;invalidate();load({reset:true});}
@@ -354,17 +398,30 @@ const CatalogSearch=(()=>{
     if(view.sort&&!(view.sort.options?.length))view.sort.innerHTML=SORTS.map(id=>`<option value="${id}">${SORT_LABELS[id]}</option>`).join('');
     view.sort?.addEventListener?.('change',event=>this.setSort(event.target.value));
     view.anticipated?.addEventListener?.('change',event=>this.setAnticipated(event.target.checked));
+    const genre=field('genre');
+    if(genre&&!(genre.options?.length>1))genre.innerHTML='<option value="">Все жанры</option>'+GENRES.map(name=>`<option value="${name}">${name}</option>`).join('');
+    field('watchlist')?.addEventListener?.('click',()=>this.setFilters({watchlist:model.filters.watchlist?'':'1'}));
+    genre?.addEventListener?.('change',event=>this.setFilters({genre:event.target.value}));
+    // «Не смотрел» and a rating exclude each other: choosing one drops the other.
+    for(const name of ['seen','rate'])field(name)?.addEventListener?.('click',event=>{
+     const value=event.target?.closest?.('button')?.dataset.value;
+     if(value===undefined)return;
+     this.setFilters({[name]:value,...(name==='seen'&&value==='no'?{rate:''}:{}),...(name==='rate'&&value&&model.filters.seen==='no'?{seen:''}:{})});
+    });
+    // A year applies when it is complete or emptied.
+    for(const name of ['yearFrom','yearTo'])field(name)?.addEventListener?.('input',event=>{const value=event.target.value;if(!value||year(value))this.setFilters({[name]:value});});
+    panel?.querySelector?.('[data-catalog-filter-reset]')?.addEventListener?.('click',()=>this.setFilters(NO_FILTERS));
     view.more?.addEventListener?.('click',()=>this.loadMore());
     view.retry?.addEventListener?.('click',()=>this.retry());
    },
    // Initial state: the URL decides, so a bookmark or a return target opens the same view.
    start(){
     const read=readHref(deps.href());
-    model.sort=read.sort;model.anticipated=read.anticipated;model.query=String(deps.getQuery?.()??'');
+    model.sort=read.sort;model.anticipated=read.anticipated;model.filters={...NO_FILTERS,...read.filters};model.query=String(deps.getQuery?.()??'');
     if(read.on)this.setMode(true);else paint();
    },
   };
  }
 
- return {PATH,CARDS_PATH,CARDS_MAX,cardsPath,LIMIT,DEBOUNCE_MS,AUTO_CONTINUE_MAX,readHref,locationFor,legacyFilmsHref,requestPath,effectiveSort,titleView,matchNote,filmLink,posterSrc,verdictView,entriesOf,mergeEntries,failure,statusText,filmWord,cardHTML,verdictHTML,listHTML,create};
+ return {GENRES,PATH,CARDS_PATH,CARDS_MAX,cardsPath,LIMIT,DEBOUNCE_MS,AUTO_CONTINUE_MAX,readHref,locationFor,legacyFilmsHref,requestPath,effectiveSort,titleView,matchNote,filmLink,posterSrc,verdictView,entriesOf,mergeEntries,failure,statusText,filmWord,cardHTML,verdictHTML,listHTML,create};
 })();
