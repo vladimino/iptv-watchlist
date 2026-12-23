@@ -3,7 +3,7 @@
 **Status:** Accepted
 **Original decision date:** 2026-12-23
 **Recorded at:** 2026-12-23
-**Approval source:** [Product Owner decision](APPROVAL_URL): all Films without core data go first, background ones included.
+**Approval source:** [Product Owner decision](https://github.com/vladimino/iptv-watchlist/pull/1996#issuecomment-7993070538): all Films without core data go first, background ones included.
 **Related work:** [AIR-816](https://trello.com/c/xuJ72JqK)
 **Supersedes:** None. It amends points 2 and 3 of [ADR 0280](0280-films-without-core-are-served-first.md); its other rules stand.
 **Superseded by:** None
