@@ -4,6 +4,7 @@ import {bundleAdmin} from './src/admin/bundle.js';
 import {scoped,scopedImports,scopedReplacing,scopePersonIdentity,scopedEpgPriority,scopedDiscoveryAuthority,scopedIdentityEvidence,scopedFilmAggregate,scopedCanonicalPosters,scopedPredictionReaders,scopedPersonSearchOperator} from './scripts/bundle-scope.mjs';
 const assets={};
 for(const [path,file,type] of [['/','index.html','text/html'],['/styles.css','styles.css','text/css'],['/app.js','app.js','text/javascript'],['/admin','admin.html','text/html'],['/admin.css','admin.css','text/css']]) assets[path]={body:fs.readFileSync('public/'+file,'utf8'),type};
+assets['/scroll-tail.js']={body:fs.readFileSync('public/scroll-tail.js','utf8'),type:'text/javascript'};
 assets['/return-home.js']={body:fs.readFileSync('public/return-home.js','utf8'),type:'text/javascript'};
 // AIR-433 (ADR 0114): the film availability lifecycle, one pure module for the browser and the Worker; the same source is scoped into the Worker bundle below.
 assets['/film-availability.js']={body:scoped('src/domain/film-availability.js','FilmAvailability'),type:'text/javascript'};
@@ -494,7 +495,7 @@ writeAtomic('dist/server/index.js',[
  fs.readFileSync('src/catalog-d1.js','utf8'),
  scopedImports('src/domain/admin-query.js','AdminQuery','const {normalizeFilmSearchText:fold}=FilmSearch;'),
  // ADR 0273: the live Admin reader over the owning D1 facts; the Film queues (AIR-1024) and the review record (AIR-1027) of src/admin/read.js use it.
- scopedImports('src/admin-live-reader.js','AdminLiveReader','const {PROGRAMME_CREDITS_SQL,programmeHolders,PERSON_NAME_FACTS_SQL,PERSON_ORIGINAL_SQL,database,failed,many,readAuthority,readServedMarker,readSource}=FilmPersonAuthority;\n'+
+ scopedImports('src/admin-live-reader.js','AdminLiveReader','const {PROGRAMME_CAST_HEAD_SQL,PROGRAMME_CAST_SQL,PROGRAMME_ORDINAL_BOUND,PROGRAMME_ACTOR_LIMIT,programmeHolders,PERSON_NAME_FACTS_SQL,PERSON_ORIGINAL_SQL,database,failed,many,readAuthority,readServedMarker,readSource}=FilmPersonAuthority;\n'+
   'const {typedClaimVerdict}=CanonicalCatalogReader;\n'+
   'const {displayTitles}=CanonicalReadModel;\n'+
   'const {parseTypedFilmId}=FilmAggregateResolver;\n'+
@@ -549,7 +550,7 @@ writeAtomic('dist/server/index.js',[
   'const backoff=retryAt;\n'+
   'const {declaredLanguage}=LocalizationResolution;\n'+
   'const {lookup,lookupPortrait}=PersonEnrichmentSources;\n'+
-  'const {runBatch,PROMPT_VERSION,DEFAULT_MODEL,inputDigest,scriptOf}=PersonEnrichmentAi;\n'+
+  'const {runBatch,ATTEMPT_CAP,BROKEN_CAP,PROMPT_VERSION,DEFAULT_MODEL,inputDigest,scriptOf}=PersonEnrichmentAi;\n'+
   'const {readScope,recordOutcome,outcomeStatement,aiOutcomeStatement,readAiState,answeredDigestOf}=PersonEnrichmentStore;'),
  scopedImports('src/person-enrichment-writer.js','PersonEnrichmentWriter','const {database,failed,many,one,assertWritable,readAuthority}=FilmPersonAuthority;\n'+
   'const {fenced}=CanonicalMutations;\n'+
@@ -642,12 +643,11 @@ writeAtomic('dist/server/index.js',[
   'const {filmFailure,logFilmFailure}=CatalogEnrichmentProducer;\n'+
   'const {addCounts:addProvenance,emptyCounts:emptyProvenanceCounts}=FilmMetadataProvenance;\n'+
   'const {scopeOn:personScopeOn,consumeSignals:consumePersonSignals,consumeDemoted:consumeDemotedSignals,peekDue:peekPersonDue,settleNameReceipts:settlePersonReceipts,runUnit:runPersonUnit,unitKey:personUnitKey,aiPage:personAiPage,runAi:runPersonAi}=PersonEnrichmentLane;\n'+
-  'const {demotedIds,demotedWork,rearmRechecks:rearmPersonRechecks,nextWake:nextPersonWake,hasRunnable:hasPersonRunnable,metrics:personMetrics,claimMetrics:claimPersonMetrics}=PersonEnrichmentStore;\n'+
+  'const {readAiCursor,writeAiCursor,AI_REST_MS,demotedIds,demotedWork,rearmRechecks:rearmPersonRechecks,nextWake:nextPersonWake,hasRunnable:hasPersonRunnable,metrics:personMetrics,claimMetrics:claimPersonMetrics}=PersonEnrichmentStore;\n'+
   'const {nextLane,pickInLane}=PersonEnrichmentPlan;\n'),
  scopedImports('src/catalog-enrichment-workflow.js','CatalogEnrichmentRunner','const {drain,hasRunnableWork,idleProof,BUDGET,DEFER_MINUTES,countingEnv}=CatalogEnrichmentDrain;\n'+
   'const {readControl,readUniversal}=CatalogEnrichmentStore;\n'+
   'const {closeHourlyEpisodeProgress,deliverEpisodes,sealEpisode,readAttemptGenChecked}=CatalogEnrichmentEpisodeD1;\n'),
- scoped('src/mirror-read.js','MirrorRead'),
  scoped('src/domain/letterboxd-rated-admission.js','LetterboxdRatedAdmission'),
  scopedImports('src/domain/letterboxd-attach-root.js','LetterboxdAttachRoot','const {agreementNorm}=LetterboxdRatedAdmission;\n'+
   'const {normalizeFilmUrl}=LetterboxdLidOnlyDigest;'),

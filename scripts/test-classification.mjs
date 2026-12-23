@@ -85,6 +85,14 @@ export const FILES={
  "admin-live-limbo.mjs": {
   "suite": "core"
  },
+ "admin-live-person-queues-mutation.mjs": {
+  "suite": "non-functional",
+  "kind": "mutation",
+  "note": "AIR-1025: one-rule mutants of the live Person queue reads in the built bundle; each is killed by admin-live-person-queues."
+ },
+ "admin-live-person-queues.mjs": {
+  "suite": "core"
+ },
  "admin-live-reader-mutation.mjs": {
   "suite": "non-functional",
   "kind": "mutation",
@@ -1362,6 +1370,9 @@ export const FILES={
   "suite": "core"
  },
  "personal-guards.mjs": {
+  "suite": "core"
+ },
+ "personal-retired-tables.mjs": {
   "suite": "core"
  },
  "personal-claim-planner.mjs": {
@@ -3212,25 +3223,19 @@ export const FILES={
  "migration-pattern-limit.mjs": {
   "suite": "core"
  },
- "mirror-fallback-client.mjs": {
-  "suite": "core"
- },
- "mirror-fallback-routes.mjs": {
-  "suite": "core"
- },
  "cohort-fanout.mjs": {
   "suite": "core"
  },
  "cohort-memory-harness-validation.mjs": {
   "suite": "core"
  },
- "mirror-fault-classifier.mjs": {
+ "programme-load-failure-client.mjs": {
   "suite": "core"
  },
- "mirror-read-write-fence.mjs": {
+ "programme-load-failure-routes.mjs": {
   "suite": "core"
  },
- "mirror-read.mjs": {
+ "storage-fault-classifier.mjs": {
   "suite": "core"
  },
  "monitor-policy.mjs": {

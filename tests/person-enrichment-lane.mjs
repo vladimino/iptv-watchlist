@@ -146,6 +146,73 @@ const states=file=>rows(file,"SELECT part,source,status,reason FROM person_enric
  assert.equal(Lane.COHORT_CLASS.history,'background');
 }
 
+// AIR-1003: the AI page cursor is durable. Persons that stay selectable and are never answered (here: no readable original) fill many pages ahead of an eligible Person; steps too small to walk them all still reach it,
+// and after the end of the list the walk starts again, so a Person that appears behind the cursor is found
+{
+ const w=await world();
+ sqlite(w.file,"UPDATE enrichment_signal SET cause_ref='bootstrap' WHERE kind='person_admitted'");
+ const fetchImpl=async()=>res({id:62,name:'Song',translations:{translations:[]},also_known_as:[],external_ids:{}});
+ await run(w,fetchImpl);
+ const filler=(prefix,count)=>{const ids=Array.from({length:count},(_,i)=>`person:actor/${prefix}${String(i).padStart(3,'0')}`);
+  assert.equal(sqlite(w.file,ids.map(id=>`INSERT INTO person (id,role_id,contract_version,updated_at) VALUES ('${id}','${id.slice(7)}',1,'${T}');INSERT INTO person_enrichment_state (person_id,part,source,status,reason,cohort,due_since,updated_at) VALUES ('${id}','person','*','active','check_membership','history','${T}','${T}');`).join('')+"UPDATE enrichment_signal SET acked_version=version,state='consumed' WHERE state='pending';").status,0);};
+ filler('a',200);
+ const asked=[];
+ const runner=async(model,body)=>{const ids=[...body.messages[1].content.matchAll(/"id":"([^"]+)"/g)].map(m=>m[1]);asked.push(...ids);return {response:JSON.stringify(ids.map(id=>({id,ru:'Сон Кан Хо',confidence:'high'}))),usage:{prompt_tokens:10,completion_tokens:5}};};
+ const small={...D.BUDGET,statements:1400,handoverAt:250,reserve:100};
+ const step=()=>run(w,fetchImpl,{personAi:runner,budget:small});
+ const first=await step();
+ assert.equal(first.counts.personErrors,0,String(first.counts.lastError));assert.deepEqual(asked,[],'one step does not get past the Persons ahead');
+ for(let i=0;i<40&&!asked.includes(PID);i++)await step();
+ assert.ok(asked.includes(PID),'later steps continue from the stored cursor and reach the Person behind them');
+ const cursor=()=>JSON.parse(rows(w.file,"SELECT summary_json FROM projection_run WHERE projection='person_enrichment_ai_cursor'")[0].summary_json);
+ // a Person behind the cursor (ahead of every filler) is found after the walk wraps
+ sqlite(w.file,`DELETE FROM person_enrichment_state WHERE person_id='${PID}' AND source='ai';DELETE FROM person_localization_source WHERE person_id='${PID}' AND source='ai'`);
+ const before=asked.length;
+ for(let i=0;i<60&&asked.length===before;i++)await step();
+ assert.equal(asked.length,before+1,'the walk wraps around');
+ // the demoted page keeps its own position
+ filler('b',100);
+ assert.equal(sqlite(w.file,"INSERT INTO enrichment_signal (kind,subject,source,part,version,acked_version,state,cause_ref,armed_at) SELECT 'person_changed',id,'','',1,1,'consumed','dictionary_demotion','"+T+"' FROM person WHERE id GLOB 'person:actor/b*';").status,0);
+ await step();
+ const demotedFirst=cursor().demoted.after;
+ assert.match(String(demotedFirst),/^person:actor\/b/);
+ await step();
+ assert.ok(cursor().demoted.after>demotedFirst,'the next step goes on behind it: '+demotedFirst+' -> '+cursor().demoted.after);
+}
+
+// AIR-1003: one step walks the list once; a whole pass that asked nothing rests for an hour; a Person with a verified name is not selected at all
+{
+ const w=await world();
+ sqlite(w.file,"UPDATE enrichment_signal SET cause_ref='bootstrap' WHERE kind='person_admitted'");
+ const fetchImpl=async()=>res({id:62,name:'Song',translations:{translations:[]},also_known_as:[],external_ids:{}});
+ await run(w,fetchImpl);
+ const ids=Array.from({length:100},(_,i)=>`person:actor/c${String(i).padStart(3,'0')}`);
+ assert.equal(sqlite(w.file,ids.map(id=>`INSERT INTO person (id,role_id,contract_version,updated_at) VALUES ('${id}','${id.slice(7)}',1,'${T}');INSERT INTO person_enrichment_state (person_id,part,source,status,reason,cohort,due_since,updated_at) VALUES ('${id}','person','*','active','check_membership','history','${T}','${T}');`).join('')+`UPDATE enrichment_signal SET acked_version=version,state='consumed' WHERE state='pending';UPDATE person_enrichment_state SET status='not_applicable' WHERE person_id='${PID}' AND source='ai';INSERT OR IGNORE INTO person_enrichment_state (person_id,part,source,status,reason,cohort,due_since,updated_at) VALUES ('${PID}','name','ai','not_applicable','x','history','${T}','${T}');`).status,0);
+ let pages=0,pageSql='';const prepare=w.env.DB.prepare.bind(w.env.DB);
+ w.env.DB.prepare=text=>{if(text.includes('ORDER BY p.person_id LIMIT ?')){pages++;pageSql=text;}return prepare(text);};
+ const runner=async()=>{throw new Error('nobody to ask');};
+ let now=Date.parse(T)+60e3;
+ const step=async()=>{pages=0;const result=await run(w,fetchImpl,{personAi:runner,clock:()=>new Date(now+=10).toISOString()});assert.equal(result.counts.personErrors,0,String(result.counts.lastError));return pages;};
+ assert.equal(await step(),6,'100 Persons are one walk of pages, not two');
+ assert.equal(await step(),0,'a pass that asked nothing rests');
+ now+=PStore.AI_REST_MS;
+ assert.equal(await step(),6,'and starts again after the pause');
+ // from a stored middle position: to the end, then from the head up to it
+ sqlite(w.file,`UPDATE projection_run SET summary_json='{"ordinary":{"after":"person:actor/c049","asked":true}}' WHERE projection='person_enrichment_ai_cursor'`);
+ const wrapped=await step();assert.ok(wrapped>=6&&wrapped<=7,'one walk from the middle: '+wrapped);
+ // a verified Russian name takes a Person off the page; an unverified one does not
+ const listed=async()=>(await Lane.aiPage(w.env,{now:new Date(now).toISOString(),after:'person:t',limit:5})).persons.map(person=>person.personId);
+ sqlite(w.file,`DELETE FROM person_enrichment_state WHERE person_id='${PID}' AND source='ai'`);
+ const source=provenance=>sqlite(w.file,`DELETE FROM person_localization_source WHERE person_id='${PID}';INSERT INTO person_localization_source (person_id,source,value,source_version,provenance_json,request_id,observed_at,updated_at) VALUES ('${PID}','tmdb','Сон Кан Хо','v','${JSON.stringify(provenance)}','r','${T}','${T}')`).status;
+ const verified={kind:'ru_translation',language:'ru',languageBasis:'explicit',languageValue:'Сон Кан Хо',proof:{key:'62',responseDigest:'d'.repeat(64)}};
+ assert.equal(source({...verified,proof:undefined}),0);assert.deepEqual(await listed(),[PID]);
+ assert.equal(source(verified),0);assert.deepEqual(await listed(),[]);
+ // the exclusion is two index seeks per Person, never a scan of the source table
+ const plan=(await w.env.DB.prepare('EXPLAIN QUERY PLAN '+pageSql).bind('',new Date(now).toISOString(),5).all()).results.map(row=>row.detail).join('\n');
+ assert.match(plan,/SEARCH r USING COVERING INDEX person_record_by_person/,plan);assert.match(plan,/SEARCH l USING .*person_localization_source_1 \(person_id=\?/,plan);assert.doesNotMatch(plan,/SCAN (r|l)\b/,plan);
+ console.log(plan);
+}
+
 // P1.1: production-shaped provider requests. TMDB carries the read-access Bearer token, Wikidata the identifying User-Agent, both through the shared upstream cooldown coordinator under a timeout signal; an enforced cooldown is a wait
 // that sends nothing and counts no failure.
 {
@@ -202,6 +269,7 @@ const states=file=>rows(file,"SELECT part,source,status,reason FROM person_enric
  const aiRow=()=>rows(w.file,"SELECT person_id,status,reason,failures,retry_at FROM person_enrichment_state WHERE source='ai' ORDER BY person_id");
  assert.ok(aiRow().length>=1&&aiRow().every(r=>r.status==='due'&&Number(r.failures)>=1&&r.retry_at),'the AI rows are due with a retry time');
  assert.ok(first.counts.personAiUnknown>=0);
+ assert.ok(first.counts.personAiUnusable>=1,'a batch that settled nothing is counted on the tick');
  const urls=seen.length;
  // no runner: nothing runnable for the AI rows, no lookup of source ai, no model call
  const askedBefore=asked;
@@ -219,6 +287,7 @@ const states=file=>rows(file,"SELECT part,source,status,reason FROM person_enric
  assert.equal(retried.counts.personErrors,0,String(retried.counts.lastError));
  assert.ok(names(w.file).some(r=>r.source==='ai'&&r.value==='Сон Кан'),'the retry went to the AI step and wrote the name');
  assert.ok(seen.every(url=>!/ai/.test(url.replace(/wikidata|Special|EntityData/g,''))),'no lookup was ever made for source ai');
+ assert.ok(retried.counts.personAiWrittenByAttempt?.[1]>=1&&retried.counts.personAiExhausted===0&&retried.counts.personAiBrokenExhausted===0,'written answers are counted by attempt: a broken response was not one');
  assert.ok(retried.counts.personAiTokens>=1&&retried.counts.personAiMicroUsd>=0,'measured tokens and cost are counted');
  {const stored=JSON.parse(rows(w.file,"SELECT * FROM catalog_enrichment_tick ORDER BY started_at DESC LIMIT 1")[0].counts_json);assert.ok(stored.personAiTokens>=1,'the tick diagnostics carry the measured AI tokens');assert.ok(stored.personTotal>=1&&stored.personBacklog>=0&&stored.personRetries>=1,'and the coverage, backlog and retries of the Person state');}
 }

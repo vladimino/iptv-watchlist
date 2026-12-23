@@ -81,6 +81,8 @@ html.film-screen .status-footer,html.events-screen .status-footer{margin-top:28p
 .demo-badge.is-warning{background:#3a3218;color:#f3dd9a}
 .demo-badge.is-critical,.demo-badge.is-error{background:#3a2420;color:#f0c2b4}
 .window-note{margin:0 0 14px;color:var(--muted);font-size:14px}
+.main-nav{display:flex;margin-right:auto;margin-left:28px}.main-nav a{display:inline-flex;align-items:center;min-height:40px;padding:0 12px;border:1px solid transparent;border-radius:8px;color:var(--muted);font-size:14px;text-decoration:none;white-space:nowrap}.main-nav a:hover{color:var(--lime)}.main-nav a[aria-current]{border-color:#465044;background:var(--raised);color:var(--text)}.main-nav a:focus-visible{outline:2px solid var(--lime);outline-offset:2px}
+@media(max-width:760px){.masthead{flex-wrap:wrap;gap:4px 8px}.main-nav{order:3;width:100%;margin:0;justify-content:space-between}}
 @media(max-width:760px){.masthead{height:auto;min-height:64px;padding-top:10px;padding-bottom:10px}.snapshot,.snapshot-coverage{align-items:flex-start;text-align:left;max-width:100%}.demo-badge{max-width:46%;white-space:normal;text-align:right}}
 @media(max-width:620px){.footer-details-body{grid-template-columns:minmax(0,1fr);gap:20px;max-width:440px}}
 @media(max-width:520px){.status-row{display:block}.status-row>span,.status-row>strong{display:block;text-align:left}.status-row>strong{margin-top:1px}.footer-details-body dl>div{grid-template-columns:minmax(0,1fr);gap:1px}.footer-details-body dd{text-align:left}}
@@ -296,7 +298,8 @@ html.film-screen .page-heading,html.film-screen .demo-note,html.film-screen .sea
 /* AIR-393: film links inside a ratings event follow the event text, not the browser's default link colour. */
 .activity-event li a{color:#dce8d2;text-decoration:underline;text-decoration-color:#566450;text-underline-offset:2px}.activity-event li a:hover{color:var(--lime);text-decoration-color:var(--lime)}.activity-event li a:focus-visible{outline:1px solid var(--lime);outline-offset:2px;border-radius:2px}
 
-.degraded-note{display:inline-block;margin:0 0 12px;padding:4px 10px;border:1px solid #4b5447;border-radius:999px;font-size:13px;color:var(--muted);background:transparent}.degraded-note[hidden]{display:none}.film-retry{margin:8px 0;padding:8px 14px;border:1px solid #465044;border-radius:7px;background:transparent;color:var(--text);font-size:14px}.film-retry:hover{border-color:var(--lime);color:var(--lime)}.film-retry[hidden]{display:none}.started-button:disabled,.finds-watched:disabled{opacity:.6;cursor:not-allowed}
+.refresh-note{display:flex;flex-wrap:wrap;align-items:center;gap:4px 12px;margin:0 0 12px;font-size:14px;color:var(--muted)}.refresh-note[hidden]{display:none}.refresh-note button{min-height:40px;padding:8px 14px;border:1px solid #465044;border-radius:7px;background:transparent;color:var(--text);font-size:14px}.refresh-note button:hover{border-color:var(--lime);color:var(--lime)}.refresh-note button:disabled{opacity:.6}
+.film-retry{margin:8px 0;padding:8px 14px;border:1px solid #465044;border-radius:7px;background:transparent;color:var(--text);font-size:14px}.film-retry:hover{border-color:var(--lime);color:var(--lime)}.film-retry[hidden]{display:none}.started-button:disabled,.finds-watched:disabled{opacity:.6;cursor:not-allowed}
 /* AIR-557: result marker of an event: icon + text + a restrained colour accent, never colour alone. Shared by the compact feed and /events. */
 .event-status{--st:#a2ada2;display:inline-flex;align-items:center;gap:6px;margin:0 0 7px;padding:1px 9px 1px 3px;border:1px solid var(--st);border-radius:999px;color:var(--st);font-size:12px;line-height:1.5;font-weight:500}.event-status-icon{display:inline-grid;place-items:center;width:16px;height:16px;border-radius:50%;background:var(--st);color:#101411;font-size:10px;font-weight:700;line-height:1}.event-status-success{--st:#9fd47a}.event-status-warning{--st:#e6c35c}.event-status-interrupted{--st:#abc7e0}.event-status-error{--st:#f08a7e}
 .events-results{margin-top:-8px}html.events-screen .activity-event .event-status{font-size:13px}
@@ -313,9 +316,7 @@ html.events-screen .event-head{display:flex;flex-wrap:wrap;align-items:center;ju
 @media(prefers-reduced-motion:reduce){.toast{animation:none}}
 .title-note{display:block;margin-top:2px;color:var(--muted);font-size:12px;font-weight:450;line-height:1.3}
 
-/* AIR-935 (ADR 0243 S7): «Весь каталог». Dark until the consumer switch of public/catalog-search.js is flipped: the markup is `hidden` and none of this applies. */
-.catalog-switch{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}.catalog-switch[hidden]{display:none}
-.catalog-switch .search-scope{min-height:32px}
+/* AIR-935 (ADR 0243 S7): «Весь каталог», on /films only (AIR-1035). Elsewhere the markup is `hidden`. */
 .search-scope:focus-visible,.catalog-button:focus-visible,.catalog-sort select:focus-visible{outline:2px solid var(--lime);outline-offset:3px}
 /* Film and Events screens keep the established live sidebar: the catalog presentation only applies on the home screen. */
 html:not(.film-screen):not(.events-screen) .workspace.is-catalog .filters>:not(.activity){display:none}
@@ -347,6 +348,6 @@ html:not(.film-screen):not(.events-screen) .workspace.is-catalog .results>:not(#
 .catalog-actions{display:flex;gap:10px;margin:16px 0 4px}.catalog-actions [hidden]{display:none}
 .catalog-button{min-height:44px;padding:9px 18px;border:1px solid #748e47;border-radius:8px;background:#293821;color:var(--lime);font-size:14px}
 .catalog-button:hover{border-color:var(--lime)}
-@media(max-width:760px){.catalog-list{grid-template-columns:minmax(0,1fr)}.catalog-button{width:100%}.catalog-switch .search-scope{min-height:40px}}
+@media(max-width:760px){.catalog-list{grid-template-columns:minmax(0,1fr)}.catalog-button{width:100%}}
 
 .search-scopes[hidden]{display:none}

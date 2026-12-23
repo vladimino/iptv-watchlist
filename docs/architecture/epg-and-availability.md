@@ -125,50 +125,7 @@ The EPG Workflow instance runs the Worker version it was created on. The owner-o
 
 ## Degraded read from R2 mirrors ([ADR 0177](../adr/0177-read-only-mirror-fallback-for-film-and-programme.md))
 
-D1 remains the only authority. When the authoritative read of the programme or the watchlist fails for a **temporary** storage reason, the Worker may answer from the R2 compatibility mirrors that the hourly `ensure` and the publication tail already maintain ([ADR 0108](../adr/0108-epg-mirror-reconciliation-writer.md)). The answer is read-only, labelled and never a confirmed absence. Contract: [degraded reads](../reference/api/degraded-reads.md); diagnosis: [runbook](../runbooks/mirror-fallback-diagnostics.md).
-
-```mermaid
-flowchart TD
-    read["GET programme or watchlist"]
-    d1{"Authoritative D1 read"}
-    normal["Normal answer, no source field, no R2 mirror read"]
-    cls{"Class of the failure, taken from its cause at the throw site"}
-    hard["Structural or authority refusal: 503 as before, no mirror read"]
-    fence["published_epg_fence: 409, the client retries D1"]
-    temp["Temporary: transport, timeout, overload, fence moved, load in progress"]
-    objects["Bounded read-only R2 reads: pointer, its generation copy, root; older copies only if both fail, found by listing at most 5 pages of 1000 and ranked by upload time, at most 6 read"]
-    valid{"Each object validated alone"}
-    degraded["200 with source mirror, readOnly, runId, asOf, joined, reason"]
-    shell["Typed refusal as before: nothing invented, never 404 or 410"]
-    read --> d1
-    d1 -->|"answers"| normal
-    d1 -->|"fails"| cls
-    cls -->|"structural"| hard
-    cls -->|"fence"| fence
-    cls -->|"temporary"| temp
-    temp --> objects --> valid
-    valid -->|"at least one usable object"| degraded
-    valid -->|"no usable object"| shell
-```
-
-The mirror is read per object. The root `programme.json` is valid by its own `runId` even when `epg/published-generation.json` lags it; a programme and a watchlist are joined only as a best-effort heuristic (same run key, or the root pair of the pointer's run), and the response says so. Older generation copies are ranked by their upload time, not by their UUID run id. No `available`, `soon`, hot or last-chance state is recomputed from a stale snapshot: the schedule is shown as saved at its own time.
-
-```mermaid
-flowchart LR
-    saved["Page rendered from a saved copy"]
-    live["Page rendered from D1"]
-    fence["Write fence before every API handler"]
-    handler["Route handler with its own authoritative D1 read and fence"]
-    refused["409 degraded_origin_write_refused: nothing written, even when D1 has recovered"]
-    typed["Existing typed 503 when D1 cannot answer: no mirror read, no PUT"]
-    saved -->|"write with X-Data-Origin mirror"| fence
-    fence --> refused
-    live -->|"write without the header"| fence
-    fence -->|"passes"| handler
-    handler -->|"D1 cannot answer"| typed
-```
-
-The page keeps the last good authoritative result only in memory. A saved-copy answer never replaces it, but any failed refresh makes the page read-only until an authoritative read succeeds; the normal source and the write actions return only then. The write fence is global, but the loss of present-tense claims is scoped to the data being rendered: a saved programme, or one film that came from a saved copy, keeps its historical schedule without archive, on-air, soon or last-chance claims, while a separately valid authoritative programme keeps its availability even when another film is shown from a mirror. When D1 answers again, films shown from a saved copy are asked again.
+Retired (AIR-649): no read is answered from the R2 compatibility mirrors. A failed programme or Watchlist read is a typed refusal and the page offers a retry ([failed reads](../reference/api/degraded-reads.md)). The mirrors are still written and still have their other readers.
 
 ## Accepted design (not implemented): the EPG reads one Watchlist snapshot ([ADR 0186](../adr/0186-letterboxd-sync-and-independent-watchlist-authority.md), Accepted; not implemented)
 
@@ -324,6 +281,6 @@ flowchart TD
 
 **Enrichment priority consumer (E5c): dormant.** The availability fact of the Catalog Enrichment priority also exists as a caller of the by-film reader (`src/catalog-enrichment-availability.js`, contract in [film availability](../reference/domain/film-availability.md)). The runner does not call it: it still reads the members of the pinned generation. The switch waits for a complete Discovery replay in ordinary operation and a fresh parity check.
 
-The programme document stays the sealed record of one publication and the source of the `/api/programme` and `/api/watchlist` published view; availability consumers stop decoding it. User-visible archive readiness (ADR 0114) and the Predictions Hot priority (ADR 0245, ADR 0154) stay separate functions of the same rows. The R2 mirrors and their degraded read ([ADR 0177](../adr/0177-read-only-mirror-fallback-for-film-and-programme.md)) are unchanged by the proposal.
+The programme document stays the sealed record of one publication and the source of the `/api/programme` and `/api/watchlist` published view; availability consumers stop decoding it. User-visible archive readiness (ADR 0114) and the Predictions Hot priority (ADR 0245, ADR 0154) stay separate functions of the same rows. The R2 mirrors are unchanged by the proposal; their degraded read is retired ([ADR 0177](../adr/0177-read-only-mirror-fallback-for-film-and-programme.md)).
 
 **Status of the target after AIR-846 (E1a), AIR-848 (E1b) and AIR-849 (E1c).** Everything in the diagram except the typed-reference and `canonical_film_id` writes of `publish`, `assign` and the `binder`, the by-film/window read, the dormant page read and the named correction, is target, not implemented. What exists is the numbered schema file `migrations/0069_availability_source_refs.sql` (applied 8 Dec 2026) and the flag-gated reference writers, off by default until the E3 activation below; rows published before activation still carry only the legacy key (the schema itself was applied on 8 Dec 2026). The `publish` and `assign` boxes above may record `source_lid` and `source_tmdb` when `AVAILABILITY_SOURCE_REFS` is `on` and the columns are present; after AIR-848 (E1b) the `resolver` and `binder` boxes are implemented behind the same predicate (the shared resolver binds `canonical_film_id` at publish and at Discovery's slot insert and replay under an in-statement guard, and the binder moves `NULL` to survivor in the Discovery cheap pass; both are inert while the setting is off or the columns are absent; since AIR-1005 the publish resolves all its references in one resolver call, and a Discovery series does not complete while the replay or binder lap of the pinned run is open, so a slow D1 delays the attachment instead of leaving it undone, [evidence](../evidence/discovery/air-1005-replay-binder-lap-2026-12-22.md)); after AIR-849 (E1c) the `stale` and `correction` boxes and the second diagram's read are implemented (`src/availability-reader.js`; its only consumer is the Person catalog, AIR-997; the named correction runs only behind the same predicate after the owner-gated identity correction's fenced batch), so no existing production reader changed. See the [schema contract](../reference/data/d1-schema.md#availability-typed-source-references-air-846-e1a-numbered-migration-0069-applied-2026-12-08-inert) and the [availability reference](../reference/domain/film-availability.md). AIR-850 applied migration 0069 on 8 Dec 2026 under the exact operator package (setting then still off; [apply runbook](../runbooks/availability-source-refs-apply.md)). The E3 activation of the same predicate was executed under [AIR-851](https://trello.com/c/qQWKb04u) on 8 Dec 2026 (owner GO, with a recorded deployment deviation and recovery; [execution evidence](../evidence/d1-migration/air-851-e3-activation-execution-2026-12-08.md)) — the `publish`/`assign`/`binder` writes are now live on the next natural publication, evidence delivery is pending Controller merge and natural-generation acceptance is pending after it, and no diagram boundary changes until parity and cutover.

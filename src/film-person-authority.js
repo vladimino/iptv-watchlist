@@ -9,7 +9,7 @@ const STATES=['legacy','r2','prepared','open','held'];
 // The states a caller may be in and the single move each allows. The migration's trigger enforces the same table in SQL.
 export const FILM_PERSON_TRANSITIONS={r2:['prepared'],prepared:['r2','open'],open:['held'],held:['open']};
 
-// AIR-541 (ADR 0177): a caught storage error is a TEMPORARY outage only when its own text names a transport, timeout or overload failure. An unknown error, a missing table or column,
+// A caught storage error is a TEMPORARY outage only when its own text names a transport, timeout or overload failure. An unknown error, a missing table or column,
 // a schema, syntax or constraint error is structural and stays a hard refusal. The same function is kept in src/published-epg.js, src/discovery-authority.js and src/film-person-authority.js (tests/mirror-fault-classifier.mjs asserts they agree).
 const STRUCTURAL_STORAGE_ERROR=/no such (table|column)|has no column|syntax error|SQLITE_ERROR|SQLITE_CONSTRAINT|constraint failed|datatype mismatch|malformed|no such|not authorized|SQLITE_AUTH|SQLITE_READONLY|SQLITE_CORRUPT/i;
 const TRANSIENT_STORAGE_ERROR=/overloaded|timed? ?out|timeout|network connection lost|connection (lost|reset|closed)|temporar|too many requests|try again|SQLITE_BUSY|database is locked|durable object.*(reset|overloaded)|internal error|service unavailable|storage operation exceeded/i;
@@ -342,6 +342,12 @@ export const PROGRAMME_ACTOR_LIMIT=10;
 // The canonical credit rows of a SET of Films (bound as one JSON id list), for the programme People: one statement that reads one row per credit and no other table (`person_id` is the maintained copy of the
 // record's current Person). The order, the one-holder-per-role rule and the cap of the per-Film selection above are applied by programmeHolders. Canonical mode only: the caller proves the mode.
 export const PROGRAMME_CREDITS_SQL="SELECT c.film_id AS film_id,c.role AS role,c.person_id AS person_id,c.record_id AS record_id,c.source AS source,c.source_ordinal AS source_ordinal FROM json_each(?) f CROSS JOIN film_person_credit_record c ON c.film_id=f.value AND c.role IN ('director','actor')";
+// AIR-1025. The same rows cut to what `programmeHolders` can use, so a page of the programme People does not read every cast: all directors, and of the actors the legacy rows below the source ordinal bound.
+// Those rows sort before every other actor row, so a Film that gives PROGRAMME_ACTOR_LIMIT distinct actors within them is complete; any other Film is read whole (PROGRAMME_CAST_SQL).
+export const PROGRAMME_ORDINAL_BOUND=12;
+const CREDIT_ROW_SQL="SELECT c.film_id AS film_id,c.role AS role,c.person_id AS person_id,c.record_id AS record_id,c.source AS source,c.source_ordinal AS source_ordinal FROM json_each(?) f CROSS JOIN film_person_credit_record c ON c.film_id=f.value";
+export const PROGRAMME_CAST_HEAD_SQL=CREDIT_ROW_SQL+" AND c.role='director' UNION ALL "+CREDIT_ROW_SQL+" AND c.role='actor' AND (CASE WHEN c.source='legacy' THEN 0 ELSE 1 END)=0 AND c.source_ordinal<?";
+export const PROGRAMME_CAST_SQL=CREDIT_ROW_SQL+" AND c.role='actor'";
 // The holders those rows give a programme record: every director and the first PROGRAMME_ACTOR_LIMIT actors of each Film, in the selection's order (source rank, source ordinal, record id, source). Sorted by
 // Person id. tests/admin-live-reader.mjs holds it equal to the selection.
 export function programmeHolders(rows){

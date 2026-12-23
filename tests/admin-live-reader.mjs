@@ -17,7 +17,7 @@ assert.equal(built.split('function readAdminLivePopulation(').length, 2, 'the Wo
 assert.ok(built.includes('AdminLiveReader.readAdminLiveReview('), 'AIR-1027: the Admin routes call the review read');
 // The mutation check (tests/admin-live-reader-mutation.mjs) points this at a mutated copy.
 const scope = scopedImports(process.env.ADMIN_LIVE_READER_FILE || 'src/admin-live-reader.js', 'AdminLiveReaderUnderTest', [
-  'const {PROGRAMME_CREDITS_SQL,programmeHolders,PERSON_NAME_FACTS_SQL,PERSON_ORIGINAL_SQL,database,failed,many,readAuthority,readServedMarker,readSource}=FilmPersonAuthority;',
+  'const {PROGRAMME_CAST_HEAD_SQL,PROGRAMME_CAST_SQL,PROGRAMME_ORDINAL_BOUND,PROGRAMME_ACTOR_LIMIT,programmeHolders,PERSON_NAME_FACTS_SQL,PERSON_ORIGINAL_SQL,database,failed,many,readAuthority,readServedMarker,readSource}=FilmPersonAuthority;',
   'const {typedClaimVerdict}=CanonicalCatalogReader;',
   'const {displayTitles}=CanonicalReadModel;',
   'const {parseTypedFilmId}=FilmAggregateResolver;',
@@ -284,7 +284,7 @@ exec(file, 'ALTER TABLE catalog_enrichment_state_x RENAME TO catalog_enrichment_
 const holderless = {DB: new Proxy(env.DB, {get(target, name) {
   const member = Reflect.get(target, name);
   if (typeof member !== 'function') return member;
-  return (...args) => { if (name === 'prepare' && /AS native_held/.test(args[0])) throw new Error('boom'); return member.apply(target, args); };
+  return (...args) => { if (name === 'prepare' && /AS director,CASE/.test(args[0])) throw new Error('boom'); return member.apply(target, args); };
 }})};
 const keyless = plain(await Live.readAdminLivePeople(holderless, [B]));
 assert.deepEqual(Object.keys(keyless.unavailable), ['external-id-conflict']);

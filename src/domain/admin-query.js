@@ -320,11 +320,11 @@ export function personQueueCounts(records) {
 }
 
 // ADR 0273: one batch of a live keyset. The queue predicate and, with a query, the same text match as the search, in the ORDER of the records (the stored key), with no snapshot cursor of its own.
-export function filmQueueMatches(records, queue, query) {
-  if (!Array.isArray(records) || !FILM_QUEUES.has(queue)) return [];
+function matches(records, queue, query, kind, allowed) {
+  if (!Array.isArray(records) || !allowed.has(queue)) return [];
   const normalized = fold(query);
   const tokens = normalized ? normalized.split(' ') : [];
-  const rows = records.filter(record => record && typeof record === 'object' && queueMatch(record, queue) && (!tokens.length || matchRank(record, 'film', normalized, tokens) !== null));
+  const rows = records.filter(record => record && typeof record === 'object' && queueMatch(record, queue) && (!tokens.length || matchRank(record, kind, normalized, tokens) !== null));
   if (!tokens.length) return rows;
   const titles = new Map();
   for (const row of rows) {
@@ -332,6 +332,14 @@ export function filmQueueMatches(records, queue, query) {
     if (title) titles.set(title, (titles.get(title) || 0) + 1);
   }
   return rows.map(row => ({...row, collision: (titles.get(fold(row.preferred)) || 0) > 1}));
+}
+
+export function filmQueueMatches(records, queue, query) {
+  return matches(records, queue, query, 'film', FILM_QUEUES);
+}
+
+export function personQueueMatches(records, queue, query) {
+  return matches(records, queue, query, 'person', PERSON_QUEUES);
 }
 
 export function getFilm(records, id) {
