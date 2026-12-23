@@ -510,3 +510,7 @@
 .admin-owner-refused{background:#3a2420}
 .admin-owner-confirm{font-weight:600}
 @media (max-width:520px){.admin-owner-editor{padding:8px}.admin-owner-editor input[type=text]{width:100%}.admin-owner-editor button{width:100%;margin:4px 0}}
+.admin-film-read button{min-height:44px;margin:4px 0;background:var(--surface);color:var(--text);border:1px solid #465044;border-radius:8px;padding:9px 14px;font:inherit}
+.admin-film-read:focus{outline:2px solid var(--lime);outline-offset:2px}
+.admin-film-read{overflow-wrap:anywhere}
+@media(max-width:800px){.admin-film-read button{width:100%}}

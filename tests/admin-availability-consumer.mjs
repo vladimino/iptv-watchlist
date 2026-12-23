@@ -261,8 +261,8 @@ try {
     const [before, after] = [await ask('running', main, route), await ask('switched', main, route)];
     assert.equal(before.status, 200, route + ' ' + before.error); assert.deepEqual([after.status, after.body, after.texts.length], [before.status, before.body, before.texts.length], route);
   }
-  // The shows on the Admin Film card come from the browser's own request to the shared Film page route, so the card keeps them.
-  assert.match(fs.readFileSync('src/admin/client.js', 'utf8'), /\/api\/catalog\/film\//);
+  // The shows on the Admin Film card come from the browser's own typed Film read, not from an Admin route; the numeric page route still answers until its removal.
+  assert.match(fs.readFileSync('src/admin/client.js', 'utf8'), /\/api\/catalog\/film-id\//);
   assert.ok((await ask('switched', main, '/api/catalog/film/101')).body.film.shows.length > 0);
   // The Predictions diagnostic still loads the completed programme (its bridge ends with the queue document), but its Admin answer says nothing about shows.
   {
