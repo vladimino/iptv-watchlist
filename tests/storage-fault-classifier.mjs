@@ -1,13 +1,12 @@
-// AIR-541 (ADR 0177): a caught storage error is a TEMPORARY outage only by its own cause. The same classifier is kept in four modules; they must agree, and a structural
+// A caught storage error is a TEMPORARY outage only by its own cause. The same classifier is kept in three modules; they must agree, and a structural
 // SQL error (a missing table or column, a syntax or constraint error) must never be classed as temporary even when it arises inside a wrapped SELECT.
 import assert from 'node:assert/strict';
 import * as PublishedEpg from '../src/published-epg.js';
 import * as FilmPerson from '../src/film-person-authority.js';
-import * as MirrorRead from '../src/mirror-read.js';
 import fs from 'node:fs';
 
 const classifiers={published:PublishedEpg.transientStorageCause,filmPerson:FilmPerson.transientStorageCause};
-for(const [file,name] of [['src/discovery-authority.js','discovery'],['src/owner-review-d1.js','ownerReview']]){
+for(const [file,name] of [['src/discovery-authority.js','discovery']]){
  const source=fs.readFileSync(file,'utf8');
  const match=/const STRUCTURAL_STORAGE_ERROR=(\/.*\/i);\nconst TRANSIENT_STORAGE_ERROR=(\/.*\/i);/.exec(source);
  assert.ok(match,file+' carries the classifier');
@@ -52,11 +51,4 @@ const run=async handler=>{try{await PublishedEpg.readAuthority({DB:binding(handl
  assert.notEqual(oldSchema?.temporary,true,'a schema version below 8 is structural');
 }
 
-// isTemporaryReadFault: the marked error, or a state that is transient by definition; never a bare top-level code.
-for(const code of ['published_epg_unavailable','canonical_read_unavailable','discovery_unavailable','film_person_unavailable','film_person_held','discovery_not_authoritative','film_person_not_open_read','canonical_read_not_authoritative','admission_unavailable'])
- assert.equal(MirrorRead.isTemporaryReadFault(Object.assign(new Error(code),{code})),false,code+' alone is not temporary');
-for(const code of ['discovery_fence','discovery_incomplete','film_person_generation_moved'])assert.equal(MirrorRead.isTemporaryReadFault({code}),true,code+' is transient by definition');
-assert.equal(MirrorRead.isTemporaryReadFault(Object.assign(new Error('x'),{code:'canonical_read_unavailable',temporary:true})),true);
-assert.equal(MirrorRead.isTemporaryReadFault(null),false);assert.equal(MirrorRead.isTemporaryReadFault('text'),false);
-assert.equal(MirrorRead.isTemporaryReadFault({code:'published_epg_fence'}),false,'a fence is never answered from a mirror on first sight');
-console.log('mirror fault classifier: temporary vs structural by cause, four copies agree, no top-level code is enough');
+console.log('storage fault classifier: temporary vs structural by cause, three copies agree');

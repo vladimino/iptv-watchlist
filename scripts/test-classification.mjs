@@ -447,6 +447,9 @@ export const FILES={
  "person-catalog-shapes.mjs": {
   "suite": "core"
  },
+ "page-titles.mjs": {
+  "suite": "core"
+ },
  "person-catalog-shell.mjs": {
   "suite": "core"
  },
@@ -3215,25 +3218,19 @@ export const FILES={
  "migration-pattern-limit.mjs": {
   "suite": "core"
  },
- "mirror-fallback-client.mjs": {
-  "suite": "core"
- },
- "mirror-fallback-routes.mjs": {
-  "suite": "core"
- },
  "cohort-fanout.mjs": {
   "suite": "core"
  },
  "cohort-memory-harness-validation.mjs": {
   "suite": "core"
  },
- "mirror-fault-classifier.mjs": {
+ "programme-load-failure-client.mjs": {
   "suite": "core"
  },
- "mirror-read-write-fence.mjs": {
+ "programme-load-failure-routes.mjs": {
   "suite": "core"
  },
- "mirror-read.mjs": {
+ "storage-fault-classifier.mjs": {
   "suite": "core"
  },
  "monitor-policy.mjs": {

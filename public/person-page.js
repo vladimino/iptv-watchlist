@@ -199,6 +199,7 @@ const PersonPage=(()=>{
   part('portrait').innerHTML=PersonCard.portrait(found?person.portrait:null);
   part('portrait').hidden=!found&&state!=='loading';
   part('name').textContent=name;
+  PageTitle.set(state==='loading'?PageTitle.section('person'):PageTitle.of(name));
   part('original').textContent=original===name?'':original;
   part('roles').textContent=found?person.roles.map(role=>ROLE_TEXT[role]).filter(Boolean).join(' · '):'';
   paintStats();

@@ -106,6 +106,34 @@ const ReturnHome = (() => {
   return {PARAM, HOME, LABEL, parseTarget, fromSearch, ofHomeLocation, stripReturn, withReturn, keep, linkHtml, decorate, init};
 })();
 
+// AIR-1021. The one convention of `document.title`, kept in this file because every page already loads it. Pages build the title from the name
+// they are showing and write it here; nothing is read for it. See docs/architecture/ui-and-read-models.md («Page titles»).
+const PageTitle = (() => {
+  const SITE = 'В эфире';
+  const of = name => name ? name + ' · ' + SITE : SITE;
+  // The one table of the sections that name no object: a new or renamed section changes one row. A section with its own address has `path`;
+  // only the address path selects it, so a query (filters, a channel, a sort) never changes a title. `film` and `person` are the names while loading.
+  const SECTIONS = {
+    home: {path: '/', name: ''},
+    films: {path: '/films', name: 'Фильмы'},
+    people: {path: '/people', name: 'Люди'},
+    events: {path: '/events', name: 'События'},
+    programme: {name: 'Программа'},
+    film: {name: 'Фильм'},
+    person: {name: 'Человек'},
+  };
+  return {
+    of,
+    section: key => of(SECTIONS[key].name),
+    // The section at an address path; any other path is the home page.
+    sectionAt: path => Object.keys(SECTIONS).find(key => SECTIONS[key].path === path) || 'home',
+    // The year only when the Film has one.
+    film: (name, year) => of(year ? name + ' (' + year + ')' : name),
+    admin: section => of(section ? 'Админка: ' + section : 'Админка'),
+    set(title) {if (typeof document !== 'undefined') document.title = title;},
+  };
+})();
+
 // In a browser the script runs once while the page is built; tests load the file without a current script and call the functions directly.
 if (typeof document !== 'undefined' && document.currentScript) {
   try {ReturnHome.init();} catch {}
