@@ -203,6 +203,15 @@ for(const before of [[],[ITEM]]){
  ok=true;await page.module.toggle(['1Vuo']);
  assert.equal(page.run('seen.length'),1);
 }
+// A press on a dimmed Film page bell reports the reason for the floating hint; a card's bell does not.
+{
+ const page=load(()=>json({},503));
+ await page.run('loadAnticipated()');
+ page.run('var seen=[];onAnticipatedFailure((message,ids)=>seen.push(message+"|"+ids.join()))');
+ const press=film=>{const node={getAttribute:name=>name==='data-anticipated'?'1Vuo':film?'':null},control={getAttribute:name=>({'aria-disabled':'true','aria-busy':'false',title:'Список «Особо жду» недоступен'})[name],closest:()=>node};page.module.onClick({target:{closest:()=>control},preventDefault(){}});};
+ press(false);assert.equal(page.run('seen.length'),0);
+ press(true);assert.deepEqual([...page.run('seen')],['Список «Особо жду» недоступен|1Vuo']);
+}
 // The three places in app.js.
 {
  const ctx=vm.createContext({Date,Intl,Set,Map,URL,console,document:{querySelector:()=>({})}});

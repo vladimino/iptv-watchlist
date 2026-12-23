@@ -557,4 +557,9 @@ assert.equal(query('#film-action-hint').textContent,'Не удалось сох�
 assert.equal(run('timers[0][1]'),5000);
 run('timers[0][0]();globalThis.setTimeout=realSet');
 assert.equal(query('#film-action-hint').textContent,'');
+// A press on a dimmed icon says why in the same hint.
+await run(`(async()=>{const ready=startedReady,loading=startedLoading,screen=filmScreen;globalThis.saved={ready,loading,screen};startedReady=false;startedLoading=true;filmScreen='heat-1995';await toggleStarted('heat-1995');})()`);
+assert.equal(query('#film-action-hint').textContent,'Отметки просмотра загружаются');
+run(`startedReady=saved.ready;startedLoading=saved.loading;filmScreen=saved.screen;filmActionHint('','')`);
+assert.match(fs.readFileSync('public/styles.css','utf8'),/\.film-title-row\{flex-wrap:wrap\}/,'on a narrow screen the actions drop below a long title');
 console.log('Film page: metadata, scores, full showings, partial data and no render fetch passed');

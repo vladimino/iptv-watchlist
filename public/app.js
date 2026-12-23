@@ -1424,7 +1424,7 @@ const ACTION_HINT_MS=5000;
 let actionHintTimer=null;
 function filmActionHint(selector,message){
  const hint=$('#film-action-hint');if(!hint)return;
- if(actionHintTimer){clearTimeout(actionHintTimer);actionHintTimer=null;}hint.textContent=message;
+ if(actionHintTimer&&typeof clearTimeout==='function'){clearTimeout(actionHintTimer);actionHintTimer=null;}hint.textContent=message;
  if(!message)return;
  const button=document.querySelector('#film-screen-actions '+selector),row=hint.parentNode;
  if(button?.getBoundingClientRect&&row?.getBoundingClientRect){const at=button.getBoundingClientRect(),box=row.getBoundingClientRect();hint.style.top=`${at.bottom-box.top+6}px`;hint.style.right=`${Math.max(0,box.right-at.right)}px`;}
@@ -1432,7 +1432,10 @@ function filmActionHint(selector,message){
 }
 function onAnticipatedPressFailed(message,ids){const film=currentFilm();if(film&&anticipationIds(film,filmScreen).some(id=>ids.includes(id)))filmActionHint('.anticipated-button',message);}
 function paintFilmActions(){const film=filmScreen?currentFilm():null;if(film&&filmSupportsStarted(film))setFilmHtml('film-screen-actions',filmActions(film));}
-async function toggleStarted(id){if(!startedReady&&filmScreen&&!startedLoading){await loadStarted();return;}if(!startedReady||startedLoading||savingStarted.has(id))return;const film=(films||[]).find(item=>String(item.id)===String(id));if(film&&!filmSupportsStarted(film))return;const next=!startedIds.has(id);savingStarted.add(id);progressError('');render();refreshFilmStarted(id);try{const r=await fetch('/api/started',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id,started:next})});if(!r.ok)throw new Error();const data=await r.json();if(data.id!==id||data.started!==next)throw new Error();next?startedIds.add(id):startedIds.delete(id);loadEvents();}catch{const message='Не удалось сохранить отметку. Нажми на глаз ещё раз, чтобы повторить.';progressError(message);if(String(currentFilm()?.id)===String(id))filmActionHint('.started-button',message);}finally{savingStarted.delete(id);render();refreshFilmStarted(id);}}
+async function toggleStarted(id){if(!startedReady&&filmScreen){
+ // A touch screen has no tooltip: a press on the dimmed eye says why, and reads again.
+ const why=()=>filmActionHint('.started-button',startedReady?'':startedLoading?'Отметки просмотра загружаются':'Отметки просмотра недоступны');
+ if(startedLoading){why();return;}const read=loadStarted();why();await read;why();return;}if(!startedReady||startedLoading||savingStarted.has(id))return;const film=(films||[]).find(item=>String(item.id)===String(id));if(film&&!filmSupportsStarted(film))return;const next=!startedIds.has(id);savingStarted.add(id);progressError('');render();refreshFilmStarted(id);try{const r=await fetch('/api/started',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id,started:next})});if(!r.ok)throw new Error();const data=await r.json();if(data.id!==id||data.started!==next)throw new Error();next?startedIds.add(id):startedIds.delete(id);loadEvents();}catch{const message='Не удалось сохранить отметку. Нажми на глаз ещё раз, чтобы повторить.';progressError(message);if(String(currentFilm()?.id)===String(id))filmActionHint('.started-button',message);}finally{savingStarted.delete(id);render();refreshFilmStarted(id);}}
 function confidenceText(value){return {low:'низкая',medium:'средняя',high:'высокая'}[value]||'';}
 // Optional evidence assessment. Absent on every live DTO today, so the forecast line stays the model
 // field. A present object is rendered from this allowlist only; the page does not compute or fetch it.

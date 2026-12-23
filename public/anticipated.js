@@ -6,7 +6,7 @@
 //   anticipatedStatus()    'loading' | 'ready' | 'unavailable'
 //   matchAnticipated(ids)  the active item of a typed id (or a list of them), else null. Always null unless 'ready'.
 //   onAnticipatedChange(fn) calls fn() after every change of status or list; returns an unsubscribe function.
-//   onAnticipatedFailure(fn) calls fn(message,ids) after a write that did not take effect.
+//   onAnticipatedFailure(fn) calls fn(message,ids) after a write that did not take effect, and on a press of a dimmed Film page bell.
 //   anticipatedFilmIds(film) the typed ids of a film object, for matching and for the bell.
 //   anticipatedButton(ids,{title,explain}) the bell's HTML; `filmPage` draws the icon with no text line and names the date of an active one.
 //   startAnticipated()     binds clicks and the return to a visible tab, then reads the list (once per page).
@@ -152,15 +152,20 @@ const Anticipated=(()=>{
   loading=null;
   if(!absent)await load();
   // A read after the failure may show that the write took effect: then there is nothing to report.
-  if(!saved&&(absent||list.some(id=>failed.has(id))))for(const listener of [...failureListeners])listener(absent?TEXT.unknownFilm:TEXT.failed,list);
+  if(!saved&&(absent||list.some(id=>failed.has(id))))report(absent?TEXT.unknownFilm:TEXT.failed,list);
   return saved;
  }
+ function report(message,ids){for(const listener of [...failureListeners])listener(message,ids);}
  function onClick(event){
   const control=event.target?.closest?.('.anticipated-button');
   if(!control)return;
   event.preventDefault?.();
-  if(control.getAttribute('aria-disabled')==='true'){if(status==='unavailable')load();return;}
-  const node=control.closest('[data-anticipated]');
+  const node=control.closest?.('[data-anticipated]');
+  if(control.getAttribute('aria-disabled')==='true'){
+   // A touch screen has no tooltip: a press on a dimmed Film page bell says why.
+   if(node&&node.getAttribute('data-anticipated-film')!==null&&control.getAttribute('aria-busy')!=='true')report(control.getAttribute('title'),node.getAttribute('data-anticipated').split(' '));
+   if(status==='unavailable')load();return;
+  }
   if(node)toggle(node.getAttribute('data-anticipated').split(' '));
  }
  function start(){
