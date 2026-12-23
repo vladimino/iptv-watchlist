@@ -9,6 +9,8 @@ const plain=value=>JSON.parse(JSON.stringify(value));
 const settle=async()=>{for(let i=0;i<5;i++)await new Promise(resolve=>setImmediate(resolve));};
 
 // ---- a DOM just large enough for the page: parsed markup, attribute selectors, bubbling events and focus --------------------------------
+// The film cards' own Letterboxd mark and target rules, as app.js ships them.
+const letterboxdSource=['const LETTERBOXD_FILM_URL=','function letterboxdTarget(','function letterboxdHref(','function letterboxdLink('].map(start=>{const app=read('public/app.js'),from=app.indexOf('\n'+start);assert.ok(from>=0,start);const body=app.slice(from+1);return start==='function letterboxdTarget('?body.slice(0,body.indexOf('\n}')+2):body.slice(0,body.indexOf('\n'));}).join('\n')+'\nfunction escapeHTML(value){return String(value).replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",\'"\':"&quot;"}[c]));}';
 const unescape=text=>text.replace(/&(amp|lt|gt|quot|#39);/g,(_,name)=>({amp:'&',lt:'<',gt:'>',quot:'"','#39':"'"}[name]));
 class Node{
  constructor(doc,tag,attributes={}){Object.assign(this,{doc,tag,attributes,children:[],parentElement:null,listeners:[]});this.hidden='hidden' in attributes;this.value='';}
@@ -20,6 +22,7 @@ class Node{
  set textContent(value){this.children=value===''?[]:[String(value)];}
  set innerHTML(html){
   this.children=[];let at=this;
+  html=html.replace(/<svg[\s\S]*?<\/svg>/g,'');
   for(const [,close,tag,raw,text] of html.matchAll(/<(\/?)([a-z0-9]+)((?:\s+[a-z-]+(?:="[^"]*")?)*)\s*>|([^<]+)/g)){
    if(text!==undefined){at.children.push(unescape(text));continue;}
    if(close){assert.equal(at.tag,tag,'balanced markup');at=at.parentElement;continue;}
@@ -54,6 +57,7 @@ function open(){
   (/\/(stats|to-watch)$/.test(path)?blocks:pending).push({path,signal,resolve,reject});
  });
  const context=vm.createContext({document,window,fetch,URL,URLSearchParams,AbortController,setTimeout,clearTimeout});
+ vm.runInContext(letterboxdSource,context);
  vm.runInContext(['catalog-search','person-card','person-page'].map(name=>read('public/'+name+'.js')).join('\n')+'\nglobalThis.Page=PersonPage;',context);
  const page={
   Page:context.Page,root,window,document,pending,blocks,replaced,
@@ -103,31 +107,46 @@ async function opened(films,options,href=HREF){
  assert.deepEqual(page.films(),['film:tmdb:11','film:l5']);
  assert.equal(page.root.querySelector('a.film-open').getAttribute('href'),'/film/film%3Atmdb%3A11');
  const rows=page.root.querySelectorAll('li').map(row=>row.textContent);
- for(const part of ['Звёздный пример','Star Example · 1977','Режиссёр, актёр','Архив','Просмотрен','В Watchlist','4.5','4.1 ожидает пересчёта'])assert.ok(rows[0].includes(part),part);
- for(const part of ['Untitled Original','оригинальное название','Без отметки о просмотре · данные неполные','Watchlist: нет данных','Моя оценканет данных','нет прогноза','Нет постера'])assert.ok(rows[1].includes(part),part);
+ for(const part of ['Звёздный пример','Star Example · 1977','Режиссёр, актёр','Реж. Анна Пример · фантастика, приключения','В архиве','Watchlist','4,5','★★★★½','Прогноз 4,1 · ожидает пересчёта'])assert.ok(rows[0].includes(part),part);
+ for(const part of ['Untitled Original','оригинальное название','Просмотр: данные неполные','Watchlist: нет данных','Нет постера'])assert.ok(rows[1].includes(part),part);
+ for(const part of ['Без отметки о просмотре','нет прогноза','без оценки','Реж.','Прогноз'])assert.ok(!rows[1].includes(part),part);
  assert.ok(!rows[0].includes('72%'),'a stale prediction claims no chance');
+ const items=page.root.querySelectorAll('li');
+ assert.deepEqual(items.map(item=>item.classList.contains('is-watched')),[true,false]);
+ assert.equal(items[0].querySelector('span.person-film-check').getAttribute('aria-label'),'Просмотрен');
+ assert.equal(items[0].querySelector('div.person-film-badge').getAttribute('aria-label'),'Моя оценка 4,5 из 5');
+ assert.equal(items[1].querySelector('div.person-film-badge'),null);
+ assert.equal(items[0].querySelector('a.letterboxd-link').getAttribute('href'),'https://boxd.it/aB12');
+ assert.equal(items[1].querySelector('a.letterboxd-link'),null,'no claim, no link: never a slug from a title');
  assert.match(page.text('status'),/Показано: 2 фильма\. Есть ещё\./);
  assert.equal(page.part('programme').hidden,true);
 }
 {
  const {Page}=open();
- assert.equal(Page.watchedText({mark:'watched',coverage:'complete'}),'Просмотрен');
- assert.equal(Page.watchedText({mark:'watched',coverage:'conflict'}),'Просмотрен · данные расходятся');
- assert.equal(Page.watchedText({mark:'unmarked',coverage:'complete'}),'Без отметки о просмотре');
- for(const value of [{mark:'unavailable',coverage:'unavailable'},{mark:'unmarked',coverage:'unavailable'},null])assert.equal(Page.watchedText(value),'Просмотр: нет данных');
- const none={state:'none',value:null};
- assert.equal(Page.ratingText({state:'unavailable',value:null},'complete'),'нет данных');
- assert.equal(Page.ratingText(none,'complete'),'нет оценки');
- for(const coverage of ['partial','conflict','unavailable',undefined])assert.equal(Page.ratingText(none,coverage),'нет данных','an unread or conflicting rating is not «нет оценки»: '+coverage);
- assert.equal(Page.ratingText({state:'rated',value:4.5},'partial'),'4.5','a stored rating is a fact under any coverage');
- for(const [coverage,shown] of [['complete','нет оценки'],['conflict','нет данных']])assert.ok(Page.filmHTML(film('r',{rating:none,watched:{mark:'unmarked',coverage}})).includes('<dt>Моя оценка</dt><dd>'+shown),coverage);
- assert.deepEqual(plain(Page.predictionView({state:'current',predictedRating:4,probability4Plus:.716})),{text:'4.0',note:'72% на 4.0+'});
- assert.deepEqual(plain(Page.predictionView({state:'unavailable',predictedRating:null})),{text:'нет данных',note:''});
+ const seen={mark:'watched',coverage:'complete'},unseen={mark:'unmarked',coverage:'complete'},none={state:'none',value:null},rated=value=>({state:'rated',value});
+ const html=change=>Page.filmHTML(film('r',{watched:unseen,rating:none,...change}));
+ // Watched without a rating is a proven state; not watched is silent; an unread fact is never either of them.
+ assert.ok(html({watched:seen}).includes('person-film-badge is-unrated'));
+ assert.ok(!/person-film-badge|person-film-note">(Просмотр|Оценка)|is-watched|Без отметки/.test(html({})));
+ for(const [watched,note] of [[{mark:'unmarked',coverage:'partial'},'Просмотр: данные неполные'],[{mark:'unmarked',coverage:'conflict'},'Просмотр: данные расходятся'],[{mark:'unmarked',coverage:'unavailable'},'Просмотр: нет данных'],
+  [{mark:'unavailable',coverage:'unavailable'},'Просмотр: нет данных'],[{mark:'watched',coverage:'partial'},'Оценка: данные неполные'],[{mark:'watched',coverage:'conflict'},'Оценка: данные расходятся']]){
+  const shown=html({watched});assert.ok(shown.includes(note),note+' '+watched.mark);assert.ok(!shown.includes('person-film-badge'),'an unknown rating is not «без оценки»: '+note);
+ }
+ assert.ok(html({watched:seen,rating:{state:'unavailable',value:null}}).includes('Оценка: нет данных'));
+ assert.ok(html({watched:{mark:'watched',coverage:'partial'},rating:rated(4)}).includes('Просмотр: данные неполные'),'a stored rating is a fact under any coverage');
+ for(const [value,band,text,stars] of [[4,'high','4,0','★★★★'],[3.5,'mid','3,5','★★★½'],[3,'mid','3,0','★★★'],[2.5,'low','2,5','★★½'],[.5,'low','0,5','½']]){
+  const shown=html({watched:seen,rating:rated(value)});assert.ok(shown.includes('is-'+band+'" role="img" aria-label="Моя оценка '+text+' из 5"><b>'+text+'</b><span>'+stars+'<'),text);
+ }
+ assert.equal(Page.predictionText({state:'current',predictedRating:4,probability4Plus:.716}),'Прогноз 4,0 · 72% на 4.0+');
+ for(const state of ['unavailable','none'])assert.equal(Page.predictionText({state,predictedRating:null}),'');
+ assert.ok(html({programme:'soon',watchlist:true}).includes('person-film-now is-soon" title="В текущей программе">Скоро<'));
+ const redirect=Page.filmHTML(film('t',{letterboxdLid:null,tmdbId:'11'}));
+ assert.ok(redirect.includes('href="https://letterboxd.com/tmdb/11"'));
  assert.equal(Page.titleView({titleState:'title_conflict',title:null,originalTitle:'X'}).text,'Название не согласовано');
  assert.equal(Page.titleView({titleState:'unavailable',title:null}).text,'Название недоступно');
- const hostile=Page.filmHTML(film('x"y',{title:'<img src=x onerror=1>',originalTitle:'"><b>',poster:'https://a.test/"onerror="1'}));
+ const hostile=Page.filmHTML(film('x"y',{title:'<img src=x onerror=1>',originalTitle:'"><b>',poster:'https://a.test/"onerror="1',rating:{state:'unavailable',value:null}}));
  assert.ok(!/<img|<b>/.test(hostile)&&hostile.includes('&lt;img'),'all text is escaped and an unsafe poster is not used');
- assert.ok(!Page.filmHTML(film('a',{filmId:'javascript:1'})).includes('<a '),'an id that is no film.id gives no link');
+ assert.ok(!Page.filmHTML(film('a',{filmId:'javascript:1'})).includes('film-open'),'an id that is no film.id gives no link');
 }
 {
  const page=open();page.show('/person/person%3Aactor%2F9');

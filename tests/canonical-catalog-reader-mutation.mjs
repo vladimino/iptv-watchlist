@@ -18,7 +18,7 @@ const READER=[
  ['retirement ledger decides',"if(retired)result={state:'retired'};","if(false)result={state:'retired'};"],
  ['a restore lifts a retire',"AND NOT EXISTS (SELECT 1 FROM tmdb_retirement_decision s WHERE s.supersedes_seq=r.seq)",''],
  ['only retire decisions retire',"r.movie_id=? AND r.kind='retire' AND NOT","r.movie_id=? AND NOT"],
- ['a foreign claim holds the identity',"if(rows.some(row=>!(isOwn(row)&&row.film_id===owner)))result={state:'conflict'};","if(false)result={state:'conflict'};"],
+ ['a foreign claim holds the identity',"if(rows.some(row=>!(isOwn(row)&&row.film_id===owner)))return {state:'conflict',owner:null};",""],
  ['a trusted claim is the owner',"const isOwn=row=>Number(row.trusted)===1&&Number(row.conflicting)===0,owner=rows.find(isOwn)?.film_id??null;","const isOwn=row=>Number(row.conflicting)===0,owner=rows.find(isOwn)?.film_id??null;"],
  ['a non-conflicting claim is the owner',"const isOwn=row=>Number(row.trusted)===1&&Number(row.conflicting)===0,owner=rows.find(isOwn)?.film_id??null;","const isOwn=row=>Number(row.trusted)===1,owner=rows.find(isOwn)?.film_id??null;"],
  ['a redirect source is retired',"else if(await one(db,'SELECT 1 AS hit FROM film_redirect WHERE from_id=? LIMIT 1',[owner]))result={state:'retired'};",''],
