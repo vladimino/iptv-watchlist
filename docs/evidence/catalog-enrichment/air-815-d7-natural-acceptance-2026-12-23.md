@@ -12,6 +12,6 @@ Read-only production D1 SELECTs; no forced Sync, no manual write. Times are UTC.
 
 ## What the measurement does not cover
 
-- Slot `2026-12-23T1630` closed about an hour after it started: the ratings step ended `abandoned` in its removal phase and reconciliation ended `error`. The Watchlist step committed at 15:32:13, the unenriched Film had core at 15:32:33, but the final ack could only be written after the close. The ratings behaviour is outside AIR-815 and is not diagnosed here.
+- Slot `2026-12-23T1630` closed about an hour after it started: the ratings step ended `abandoned` in its removal phase and reconciliation ended `error`. The Watchlist step committed at 15:32:13, the unenriched Film had core at 15:32:33, but the final ack could only be written after the close. The ratings behaviour is outside AIR-815, is owned by [AIR-1004](https://trello.com/search?q=AIR-1004) and is not diagnosed here.
 - Latency, cost, fairness, retry and backlog behaviour are covered by the offline proof (`tests/catalog-enrichment-d7-sla.mjs`), not by these three additions.
 - A released Film without showings (ADR 0279) was observed separately (`sDAi`, settled `absent` at 10:43:29).
