@@ -3,7 +3,7 @@
 **Status:** Accepted
 **Original decision date:** 2026-12-23
 **Recorded at:** 2026-12-23
-**Approval source:** PR comment
+**Approval source:** [PR comment](https://github.com/vladimino/iptv-watchlist/pull/1986#issuecomment-7991600707)
 **Related work:** [AIR-815](https://trello.com/c/tUbTyFQe), [AIR-697](https://trello.com/c/hgcBWBXg); [ADR 0275](0275-letterboxd-diary-is-read-from-the-public-profile-rss-feed.md)
 **Supersedes:** None. It extends the addressed selection of [ADR 0244](0244-universal-film-enrichment-lifecycle-and-receipt-measured-provenance-accounting.md) decision 6 to a second source; its other rules and [ADR 0280](0280-films-without-core-are-served-first.md) stand.
 **Superseded by:** None
