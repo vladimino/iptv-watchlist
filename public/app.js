@@ -212,7 +212,7 @@ function applyGuideScreen(on,navigation){
  if(!guideScreen){if(typeof GuidePage!=='undefined')GuidePage.hide();window.scrollTo?.(0,movieScrollY||0);return;}
  if(typeof GuidePage!=='undefined'&&root)GuidePage.show(root,{navigation,url:new URL(window.location.href),hooks:GUIDE_HOOKS});
 }
-// Opens the guide on a channel (null: all channels) as a new history entry that keeps the home target.
+// Opens the guide on a channel (null: the last chosen one) as a new history entry that keeps the home target.
 function openGuide(channel){
  const fromHome=onHomeScreen(),target=ReturnHome.homeOf(homeTarget());
  saveGuide();
@@ -1924,7 +1924,7 @@ function filmSortName(film){
  return film?.title||film?.original||'';
 }
 function filmTitleHTML(film){const view=filmTitleView(film);return escapeHTML(view.text)+(view.note?`<span class="title-note">${escapeHTML(view.note)}</span>`:'');}
-// The one Film Card composition, used by the programme page and by the guide (ADR 0284 decision 5). Every argument is ready markup except `film` and `item`.
+// The one Film Card composition of the programme page. The guide draws its own compact card (ADR 0287). Every argument is ready markup except `film` and `item`.
 function cardShell(film,{item=filmEnrichmentItem(film),classes='',badges='',titleLink,flags='',filterableCredits=true,tail=''}){
  const poster=film.poster?`<img class="poster" src="${escapeHTML(film.poster)}" alt="Постер ${escapeHTML(film.original||filmTitleView(film).text)}" width="78" height="117" loading="lazy" referrerpolicy="no-referrer">`:`<div class="poster no-poster" aria-label="Постер недоступен">${film.year||"Кино"}</div>`;
  const view=filmTitleView(film),originalLine=film.original&&film.original!==view.text?film.original:'';
@@ -1939,37 +1939,44 @@ function card(film){
   flags:lastChanceBadge(film),
   tail:`<div class="screenings">${state.period!=='soon'?group(film,'archive'):''}${state.period!=='archive'?group(film,'future'):''}</div>${!periodShows(film,'all').length?'<p class="archive-only">Нет показов в текущем окне программы</p>':''}${filmSupportsStarted(film)?startedButton(film):''}${bellHTML(film)}`});
 }
-// One show of the guide: channel, date, time, status. Labels come from the shared per-show phase; an estimated end is marked «≈».
-function guideShowBlock(show,runtime,now){
+// One show of the guide: the time column. A status is said only for the show on air (ADR 0287); an estimated end is marked «≈».
+function guideTimeColumn(show,runtime,now){
  const lib=availabilityLib(),info=lib?lib.showPhase({start:show.start,end:show.end},now,{runtimeMinutes:runtime}):{phase:'unknown',end:null};
- const time=madridStamp(show.start,{hour:'2-digit',minute:'2-digit'});
- const status=info.phase==='archive'?`Запись до ${madridStamp(show.start+72*3600000)}`:info.phase==='unknown'||info.end===null?'Окончание неизвестно':info.phase==='on_air'?`Идёт, запись должна появиться ≈ ${madridStamp(info.end,{hour:'2-digit',minute:'2-digit'})}`:`Запись должна появиться ≈ ${madridStamp(info.end,{hour:'2-digit',minute:'2-digit'})}`;
- const kind=info.phase==='archive'?'archive':'future',title=info.phase==='archive'?'АРХИВ':info.phase==='on_air'?'В ЭФИРЕ':info.phase==='unknown'?'ПОКАЗ':'ДАЛЬШЕ';
+ const time=madridStamp(show.start,{hour:'2-digit',minute:'2-digit'}),live=info.phase==='on_air'&&info.end!==null;
  const hint=show.basis==='title_duration'?`<span class="match-hint" title="${escapeHTML(matchHintText(show.matchReason))}" aria-label="${escapeHTML(matchHintText(show.matchReason))}"> ≈</span>`:'';
- const channelLink=`<a class="channel-filter" href="/guide?channel=${encodeURIComponent(show.channelId)}" data-guide-channel="${escapeHTML(show.channelId)}">${escapeHTML(show.channelName)}</a>`;
- return `<div class="screenings guide-one"><section class="show-group ${kind}"><div class="group-title"><span>${title}</span></div><div class="show-row"><span class="channel">${channelLink}${hint}</span><time class="show-time" datetime="${new Date(show.start).toISOString()}">${madridStamp(show.start,{day:'numeric',month:'short'})}<b>${time}</b></time></div><p class="guide-status">${status}</p></section></div>`;
+ const status=live?`<p class="guide-status">В эфире · запись ≈ ${madridStamp(info.end,{hour:'2-digit',minute:'2-digit'})}</p><div class="guide-progress" data-guide-progress data-start="${show.start}" data-end="${info.end}"><i></i></div>`:'';
+ return {kind:live?'is-live':show.start>now?'is-future':'is-past',html:`<time class="guide-time" datetime="${new Date(show.start).toISOString()}">${time}</time>${hint}${status}`};
 }
-// The card of one show from the card facts of GET /api/guide/cards. `card` is null while it is read; an unread section is named, never drawn as none.
+// The compact card of one show from the card facts of GET /api/guide/cards (ADR 0287). `card` is null while it is read; an unread section is named,
+// never drawn as none, except the forecast, which the card only shows when it exists.
 function guideCard(data,show,now){
- if(!data)return `<article class="movie-card guide-skeleton">${guideShowBlock(show,show.runtime,now)}</article>`;
- if(data.state==='unavailable'||!data.filmId)return `<article class="movie-card"><p class="guide-missing">Данные о фильме сейчас недоступны</p>${guideShowBlock(show,show.runtime,now)}</article>`;
+ const column=guideTimeColumn(show,data?.runtime??show.runtime,now);
+ const article=(classes,id,body,action='')=>`<article class="movie-card guide-card ${column.kind}${classes}"${id?` data-film-id="${escapeHTML(id)}"`:''}><div class="guide-when">${column.html}${action}</div>${body}</article>`;
+ if(!data)return article(' guide-skeleton','','<div class="guide-body"></div>');
+ if(data.state==='unavailable'||!data.filmId)return article('','','<div class="guide-body"><p class="guide-missing">Данные о фильме сейчас недоступны</p></div>');
  const prediction=data.prediction?.state==='present'?data.prediction.value:null,actual=data.personal?.state==='present'?data.personal.rating??null:null;
  const links=data.links||{},tmdb=links.tmdbId==null?'':String(links.tmdbId),credit=data.credits||{};
  const film={id:data.filmId,title:data.title||'',original:data.originalTitle||'',titleState:data.titleState||null,year:data.year??null,runtime:data.runtime??show.runtime,genres:data.genres||[],synopsis:data.synopsis||'',poster:data.poster||null,directors:credit.directors||[],actors:credit.actors||[],
   catalogOnly:data.watchlist?.state==='absent'||data.watchlist?.member===false,url:links.url,letterboxdUrl:links.letterboxdUrl,letterboxdLid:links.letterboxdLid,tmdbId:tmdb||undefined,canonicalIdentity:tmdb?'tmdb:'+tmdb:undefined};
  const item={prediction,actualRating:actual,moodGroups:data.chips?.moodGroups||[],fingerprint:{plotMechanics:data.chips?.plotMechanics||[]}};
  const started=data.started?.state==='present'&&data.started.id?String(data.started.id):'';
- const noForecast=[data.prediction,data.chips].some(section=>section?.state==='unavailable'),noRating=data.personal?.state==='unavailable';
- const unrated=noForecast&&noRating?'Оценки сейчас недоступны':noForecast?'Прогноз сейчас недоступен':noRating?'Моя оценка сейчас недоступна':'';
  const unread=[[data.metadata,'Сведения о фильме'],[data.watchlist,'Watchlist'],[credit,'Участники'],[data.started,'Отметка о просмотре']].filter(([section])=>section?.state==='unavailable').map(([,label])=>label);
  // A role that is credited but could not be named is not an empty role.
- const roles=credit.state==='unavailable'?[]:[[credit.roles?.directors,'Режиссёр'],[credit.roles?.actors,'В ролях']].filter(([state])=>state==='unavailable').map(([,label])=>`<p class="guide-missing">${label}: сейчас недоступно</p>`);
- const href=ReturnHome.withReturn(filmHref(film.id),guideTarget());
- return cardShell(film,{item,filterableCredits:false,
-  classes:`${film.catalogOnly?' is-catalog':''}${started&&startedIds.has(started)?' is-started':''}${actual!==null||prediction?' has-score':''}`,
-  titleLink:`<a class="film-open" href="${escapeHTML(href)}" data-film-id="${escapeHTML(film.id)}">${filmTitleHTML(film)}</a>`,
-  flags:unrated?`<p class="guide-unrated">${unrated}</p>`:'',
-  tail:`${roles.join('')}${unread.length?`<p class="guide-missing">Сейчас недоступны: ${unread.join(', ').toLocaleLowerCase('ru')}</p>`:''}${guideShowBlock(show,film.runtime,now)}${started?startedButton({id:started,title:film.title,original:film.original,titleState:film.titleState}):''}`});
+ const roles=credit.state==='unavailable'?[]:[[credit.roles?.directors,'Режиссёр'],[credit.roles?.actors,'В ролях']].filter(([state])=>state==='unavailable').map(([,label])=>`${label}: сейчас недоступно`);
+ const notes=[...roles,...(unread.length?[`Сейчас недоступны: ${unread.join(', ').toLocaleLowerCase('ru')}`]:[]),...(data.personal?.state==='unavailable'?['Моя оценка сейчас недоступна']:[])];
+ const chance=prediction&&!prediction.stale?chance4Plus(prediction):null;
+ const scores=(actual===null?'':`<span class="guide-score is-actual" aria-label="Моя оценка ${Number(actual).toFixed(1)} из 5">моя ${Number(actual).toFixed(1)}</span>`)
+  +(prediction&&Number.isFinite(prediction.predictedRating)?`<span class="guide-score" aria-label="Прогноз ${Number(prediction.predictedRating).toFixed(1)} из 5">прогноз ${Number(prediction.predictedRating).toFixed(1)}${prediction.stale?' · ожидает пересчёта':chance===null?'':` · ${chance}%`}</span>`:'');
+ const facts=[film.year,film.runtime?`${Math.round(film.runtime)} мин`:null,film.genres.join(', ')].filter(Boolean).join(' · ');
+ const view=filmTitleView(film),href=ReturnHome.withReturn(filmHref(film.id),guideTarget());
+ const poster=film.poster?`<img class="poster" src="${escapeHTML(film.poster)}" alt="Постер ${escapeHTML(film.original||view.text)}" width="64" height="96" loading="lazy" referrerpolicy="no-referrer">`:`<div class="poster no-poster" aria-label="Постер недоступен">${film.year||'Кино'}</div>`;
+ const text=String(film.synopsis).trim();
+ const people=[[namedCredits(film.directors),'directors','Режиссёр','Режиссёры'],[namedCredits(film.actors),'actors','В ролях','В ролях']].filter(([list])=>list.length)
+  .map(([list,key,one,many])=>`<span class="credit-label">${list.length>1?many:one}</span> ${creditLinks(list,key,false)}`).join(' · ');
+ const body=`<div class="guide-body"><div class="guide-title"><h3><a class="film-open" href="${escapeHTML(href)}" data-film-id="${escapeHTML(film.id)}">${filmTitleHTML(film)}</a></h3>${letterboxdLink(film,{catalog:!!film.catalogOnly})}<span class="guide-facts">${escapeHTML(facts)}</span>${scores}${moodTags(film,item)}</div>`
+  +`${text?`<p class="guide-synopsis">${escapeHTML(text)}</p>`:''}${people?`<p class="guide-people">${people}</p>`:''}${notes.map(note=>`<p class="guide-missing">${escapeHTML(note)}</p>`).join('')}`
+  +`${text||people?'<button type="button" class="guide-expand" data-guide-more aria-expanded="false">Ещё</button>':''}</div>`;
+ return article(`${started&&startedIds.has(started)?' is-started':''}`,film.id,poster+body,started?startedButton({id:started,title:film.title,original:film.original,titleState:film.titleState}):'');
 }
 function onGuideClick(event){
  const personLink=event.target.closest?.('a[data-person-link]');
@@ -1982,7 +1989,7 @@ function onGuideClick(event){
  const node=event.target.closest?.('article.movie-card');
  if(node?.dataset?.filmId)openFilm(node.dataset.filmId);
 }
-const GUIDE_HOOKS={card:guideCard,click:onGuideClick,select:openGuide,warning:()=>$('#progress-error')?.hidden===false?$('#progress-error-text')?.textContent||'':''};
+const GUIDE_HOOKS={card:guideCard,click:onGuideClick,select:openGuide,addressed:refreshReturnLinks,warning:()=>$('#progress-error')?.hidden===false?$('#progress-error-text')?.textContent||'':''};
 function visibleFilms(){const now=nowMs();return films.filter(eligible).filter(f=>inSelectedScope(f)).sort((a,b)=>{const title=filmSortName(a).localeCompare(filmSortName(b),'ru',{sensitivity:'base'})||String(a.id).localeCompare(String(b.id));if(state.sort==='title')return title;if(state.sort==='personal'){const x=personal(a),y=personal(b);if(x.rating===null)return y.rating===null?title:1;if(y.rating===null)return -1;return y.rating-x.rating||Number(y.actual)-Number(x.actual)||y.probability-x.probability||title;}if(state.sort==='expiring'){const deadline=f=>{const time=archiveDeadline(f);return time!==null&&time>now?time:Infinity;};return deadline(a)-deadline(b)||title;}return title;});}
 
 // AIR-434 (ADR 0114): the shortlist is two disjoint sets of FILMS, «Доступно» (film-level `available`: a ready archive) and «Скоро» (film-level `soon`: no ready
@@ -3142,7 +3149,7 @@ function bindControls(){
  // The other entries of the main navigation: a plain click stays in the page, a modified one is the browser's.
  const navEntry=(name,open)=>{const link=$('#nav-'+name);if(!link)return;for(const type of ['pointerdown','focusin','contextmenu'])link.addEventListener(type,refreshReturnLinks);link.addEventListener('click',event=>{if(!plainFilmActivation(event))return;event.preventDefault();open(link);});};
  navEntry('home',()=>{if(onHomeScreen())return;const target=homeTarget(),home=ReturnHome.homeOf(target);if(home!==target)showHome(home);else returnHome();});
- navEntry('guide',()=>{if(!guideScreen||new URL(window.location.href).searchParams.get('channel'))openGuide(null);});
+ navEntry('guide',()=>{if(!guideScreen)openGuide(null);});
  navEntry('films',()=>{if(filmScreen||eventsScreen||personScreen||currentPathname()!=='/films')openFilmsScreen();});
  navEntry('events',link=>openEventsScreen(link));
  const returnLink=$('#return-home');if(returnLink)returnLink.addEventListener('click',event=>{if(!plainFilmActivation(event))return;event.preventDefault();returnHome();});

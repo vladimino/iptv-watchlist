@@ -76,4 +76,20 @@ assert.equal(M.alive([show(NOW - 72 * HOUR), show(NOW - 72 * HOUR + 1)], NOW).le
   assert.deepEqual([tail.anchor.filmId, tail.view.last.filmId], ['f21', 'f21']);
   assert.equal(M.nextAt(list.slice(0, 5), M.keyOf(list[90])), 4);
 }
-console.log('Guide page model: order, 72-hour edge, first view, paging, trim, tie group and anchoring passed');
+// ADR 0287: the index film entry is [filmId, runtime, watchlist, watched]; null matches «Все» only, an unavailable fact does not filter.
+{
+  const list = M.flatten({films: [['a', 90, 1, 0], ['b', 90, 0, 1], ['c', 90, null, null], ['d', 90]], channels: [
+    {channelId: 'c1', shows: [0, 1, 2, 3].map(i => [sec(NOW) + i, null, i])}]});
+  assert.deepEqual(list.map(s => [s.watchlist, s.watched]), [[1, 0], [0, 1], [null, null], [null, null]]);
+  const ok = {watchlist: 'ok', watched: 'ok'}, ids = (filters, facts = ok) => M.matching(list, filters, facts).map(s => s.filmId).join('');
+  assert.equal(ids({watchlist: 'all', watched: 'all'}), 'abcd');
+  assert.equal(ids({watchlist: 'yes', watched: 'all'}), 'a');
+  assert.equal(ids({watchlist: 'no', watched: 'all'}), 'b');
+  assert.equal(ids({watchlist: 'all', watched: 'yes'}), 'b');
+  assert.equal(ids({watchlist: 'yes', watched: 'yes'}), '');
+  assert.equal(ids({watchlist: 'yes', watched: 'no'}), 'a');
+  assert.equal(ids({watchlist: 'yes', watched: 'no'}, {watchlist: 'unavailable', watched: 'ok'}), 'a');
+  assert.equal(ids({watchlist: 'yes', watched: 'all'}, {watchlist: 'unavailable', watched: 'ok'}), 'abcd');
+  assert.deepEqual(M.effective({watchlist: 'yes', watched: 'no'}, undefined), {watchlist: 'all', watched: 'all'});
+}
+console.log('Guide page model: order, 72-hour edge, first view, paging, trim, tie group, anchoring and filters passed');
