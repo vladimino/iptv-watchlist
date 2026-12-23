@@ -272,12 +272,29 @@ The two standing Person producers pass the names their source gave to `person_mu
 
 | Alias kind | Value | Writers |
 | --- | --- | --- |
-| `name` | the source credit name; TMDB `name` of the `ru-RU` answer, or `original_name` when `name` is blank; the Letterboxd name. The EPG producer uses the EPG copy's `original`, else `name` | Catalog Enrichment, EPG producer |
+| `name` | the source credit name; TMDB `name` of the `ru-RU` answer, or `original_name` when `name` is blank; the Letterboxd name. The EPG producer uses the EPG copy's `original`, else `name`; for a TMDB id `name`, else `original` | Catalog Enrichment, EPG producer |
 | `original_name` | TMDB `original_name`, stored also when it equals `name` | Catalog Enrichment only (the EPG copy does not carry it) |
 
 Both are **fill-only**: an alias is added only when the record holds no alias of that kind, so a later answer or a changed translation never adds a second spelling. A value longer than the 300-character column limit is not stored. A record whose legacy table already holds another `name` is left alone.
 
 **Display is unchanged.** Every display, search and co-credit reader selects `kind='name'`, so a TMDB Person with a Russian `name` keeps showing it as the fallback; `original_name` never takes part in the name hierarchy and is not in the Person search index. The Person detail alias list shows both. The original name of one TMDB record is one indexed read: `SELECT value FROM person_record_alias WHERE record_id=? AND kind='original_name'` (by holder: `WHERE person_id=? AND kind='original_name'`). A Person that had no name before appears in the cast once it gets one. Nothing here links or merges Persons.
+
+## Linking the Letterboxd and TMDB records of one human (AIR-1013)
+
+The rule and its limits are [ADR 0276](../../adr/0276-same-film-original-name-links-letterboxd-and-tmdb-person.md) (Accepted): on one Film with a trusted TMDB movie, in the same role, the Letterboxd credit name equals the TMDB `original_name`, one person on each side.
+
+| Part | Module |
+| --- | --- |
+| Pure matcher of the two credit lists: pairs, ambiguous names, conflicts | `matchCreditNames`, `src/domain/person-name-link.js` |
+| Per-Film writer: bridge assertion `tmdb_person` on the Letterboxd record, then `mergePersons` (basis `external_bridge`) when the TMDB Person exists, otherwise the claim of its key | `linkFilmCreditNames`, `src/canonical-person-name-link.js` |
+| The bridge-evidence writer the link uses (out of the unbundled store) | `writeRecordEvidence`, `src/canonical-person-evidence-writer.js` |
+| Admission of a new TMDB record joins the Person that claims its native key | `planRecord`, `src/canonical-person-shadow.js` |
+
+`linkFilmCreditNames(env,{filmId,tmdbId,letterboxd,tmdb,at,limit})` takes the complete credit lists of both sources; the Letterboxd credits must already be stored. It depends on no tick, lease or plan. It writes only in canonical Person mode (`inactive` otherwise) and only while `tmdbId` is the Film's trusted movie (`unanchored` otherwise). `limit` bounds the pairs written by one call (at most four times as many are attempted) and the optional `canWrite` is asked before every pair; the rest are `deferred`. A refused merge (`person_merge_unproven`) is reported in `conflicts`. It returns `linked`, `claimed`, `already`, `skipped`, `conflicts`, `ambiguous`, `failed`, `deferred` and reports failures instead of throwing. The runtime caller is the [Catalog Enrichment credits step](catalog-enrichment.md#credits).
+
+**Display fallback.** For a Person without an accepted name, a Cyrillic `name` alias of a TMDB record comes before the other source names (`originalName` in `src/domain/canonical-person-read-model.js`, `PERSON_ORIGINAL_SQL`, and the Person reader use this order), so a join does not replace the Russian spelling with the Latin Letterboxd one. This also applies to Persons joined earlier. The hierarchy above the fallback is unchanged.
+
+Proof: `tests/canonical-person-name-link.mjs`, `tests/canonical-person-name-link-producer.mjs`.
 
 ## Identity-first writers and the causal shadow (S4, AIR-755)
 

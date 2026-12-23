@@ -6,7 +6,8 @@
 **Approval source:** [Product Owner decision recorded by the Controller, 2026-12-21](https://github.com/vladimino/iptv-watchlist/pull/1842#issuecomment-7926648754)  
 **Related work:** [AIR-982](https://trello.com/c/vgbkePXK); builds on [ADR 0236](0236-canonical-person-lifecycle-and-person-enrichment.md) (Accepted) and [ADR 0242](0242-native-person-key-is-role-neutral-identity.md) (Accepted); mirrors [ADR 0243](0243-canonical-film-search-and-read-contract.md) (Accepted); inputs: the dormant owner command contract of AIR-765 and the S7 reader of AIR-758. Out of scope: AIR-868 (cross-domain Admin ADR), AIR-980, AIR-981, any public Person page.  
 **Supersedes:** None. It amends ADR 0236 decision 1 narrowly (decision 7) and no other Accepted record.  
-**Superseded by:** None
+**Superseded by:** None  
+**Amended by:** [ADR 0273](0273-admin-reads-owning-d1-facts-live-and-by-bounded-reads.md) (Accepted 2026-12-23; [owner decision](https://github.com/vladimino/iptv-watchlist/pull/1932#issuecomment-7973116129)): Admin queues, health and limbo stop keeping the pinned snapshot and read the owning D1 facts live, once the corresponding slice switches.
 **Amends:** [ADR 0236](0236-canonical-person-lifecycle-and-person-enrichment.md) decision 1, narrowly (decision 7): a merged-away Person id may return only through the exact undo of that merge
 **Extended by ADR 0271:** [ADR 0271](0271-person-catalog-public-read-contract-and-person-pages.md) (Accepted 2026-12-22) adds the public Person catalog and page that this record keeps out of its scope
 
