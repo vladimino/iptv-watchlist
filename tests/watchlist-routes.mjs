@@ -1,6 +1,7 @@
 // ADR 0186 (AIR-569), review of PR 845: the Watchlist read routes through the PRODUCTION BUNDLE against an instrumented sqlite D1 and R2 (the harness of AIR-412/AIR-541). Offline: no Cloudflare,
 // Letterboxd, TMDB or production. Covered: the joined shows of a new trusted member survive GET /api/programme with `availableUntil`; a blocked identity claim attaches nothing; a held authority is a
 // typed 503 and never degrades into the programme or an EPG copy; a transient D1 fault answers only from a validated standalone Watchlist mirror; the marker move after the read is a retryable 409.
+import {LISTING_SEALED_SQL,ratedFactSql,STAGE_A_OPEN_SQL} from './stage-a-consumed.mjs';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import fs from 'node:fs';
@@ -315,7 +316,7 @@ async function call(pathname,made,{fail=null,failBatch=null,message='D1 DB is ov
  const display=JSON.stringify({predictedRating:4.5,probability4Plus:0.89,confidence:'high',fingerprintHash:hash,tasteProfileVersion:1,tasteProfileHash:'p',fingerprintSchemaVersion:1,predictionPromptVersion:1,generatedAt:'2026-11-01T00:00:00.000Z'}).replaceAll("'","''");
  const features=JSON.stringify({fingerprintHash:hash,fingerprintSchemaVersion:1,fingerprintPromptVersion:1,invalidatedAt:null,plotMechanics:['investigation'],moodLabels:[],execution:{}}).replaceAll("'","''");
  const forecast=(id,rating)=>"INSERT INTO prediction_pointer (film_id,taste_profile_version,taste_profile_hash,fingerprint_hash,fingerprint_schema_version,prediction_prompt_version,predicted_rating,r2_key,content_sha256,updated_at,display_json) VALUES ('"+id+"',1,'p1','"+hash+"',1,1,"+rating+",'pv/"+id+"','sha','2026-11-01T00:00:00.000Z','"+display.replace('4.5',String(rating))+"');INSERT INTO prediction_fingerprint (film_id,fingerprint_hash,schema_version,prompt_version,generated_at,invalidated_at,r2_key,content_sha256,features_json) VALUES ('"+id+"','"+hash+"',1,1,'2026-11-01T00:00:00.000Z',NULL,'fp/"+id+"','"+"a".repeat(64)+"','"+features+"')";
- const made=await arrange({typed:true,fresh:true});made.db.sql(forecast('tmdb_90',4.5));
+ const made=await arrange({typed:true,fresh:true});made.db.sql(STAGE_A_OPEN_SQL+forecast('tmdb_90',4.5));
  const profileBody=JSON.parse(made.bucket.objects.get('enrichment/profile/current.json').text);
  const canon=value=>Array.isArray(value)?value.map(canon):value&&typeof value==='object'?Object.fromEntries(Object.keys(value).sort().map(key=>[key,canon(value[key])])):value;
  made.db.sql("INSERT INTO prediction_profile (version,profile_hash,active,created_at,r2_key,content_sha256) VALUES (1,'p',1,'2026-11-01T00:00:00.000Z','enrichment/profile/current.json','"+createHash('sha256').update(JSON.stringify(canon(profileBody))).digest('hex')+"')");
@@ -331,7 +332,7 @@ async function call(pathname,made,{fail=null,failBatch=null,message='D1 DB is ov
  assert.deepEqual(view.bucket.writes,[]);
  const rated=await arrange({typed:true});
  rated.db.sql(forecast('tmdb_90',4.5));
- rated.db.sql("INSERT INTO ratings_view (alias_id,fact_key,watched,actual_rating,watchlist,rating_known,updated_at) VALUES ('new1','fact:new1',1,3.5,1,1,'2026-11-01T00:00:00.000Z')");
+ rated.db.sql(STAGE_A_OPEN_SQL+ratedFactSql('film:tmdb:90',3.5));
  const keptFacts=await call('/api/enrichment/view',rated);
  assert.equal(keptFacts.status,200);
  assert.equal(keptFacts.body.films?.new1?.actualRating,3.5,'a rated current lid stays on the view body');
@@ -447,10 +448,12 @@ async function call(pathname,made,{fail=null,failBatch=null,message='D1 DB is ov
  // Finds D1 page path does not dump watchlist_member/watchlist_current, so that snapshot-read
  // wrap is the Watchlist GET's 503, not this GET. The Watchlist pin (MARKER_SQL sibling probe)
  // still refuses the GET with the same typed status.
- const finds=await call('/api/catalog/available',await arrange(),{failBatch:transient});
+ // AIR-1039: the Finds page needs an open Stage A for its consumed facts.
+ const flipped=async()=>{const made=await arrange();made.db.sql(STAGE_A_OPEN_SQL);return made;};
+ const finds=await call('/api/catalog/available',await flipped(),{failBatch:transient});
  assert.equal(finds.status,200,'GET /api/catalog/available does not dump the Watchlist snapshot');
  assert.ok(Array.isArray(finds.body.films));
- const pin=await call('/api/catalog/available',await arrange(),{fail:text=>/FROM watchlist_member LIMIT 1/.test(text)});
+ const pin=await call('/api/catalog/available',await flipped(),{fail:text=>/FROM watchlist_member LIMIT 1/.test(text)});
  assert.equal(pin.status,503,'GET /api/catalog/available keeps the typed refusal when the Watchlist pin wraps');
  assert.equal(pin.body.reason,'watchlist_unavailable');
 }
@@ -950,9 +953,10 @@ async function call(pathname,made,{fail=null,failBatch=null,message='D1 DB is ov
   assert.deepEqual(legacyProgramme.body.catalogFilms.find(film=>film.id==='tmdb_90')?.directors,[{id:'actor/old',name:'Legacy'}],'AIR-993: outside canonical mode the stored cast stays');
   const offerShow={channelId:'c1',channel:'Ch 1',start:NOW-3600000,end:NOW+3600000};
   const offerFilm={id:'tmdb_91',tmdbId:'91',canonicalIdentity:'tmdb:91',title:'Off List',original:'Off List',year:2020,runtime:100,genres:[],poster:null,directors:[{id:'actor/old',name:'Legacy'}],actors:[{id:'actor/old2',name:'Stored'}],shows:[offerShow],showsProgrammeRunId:RUN2};
-  const offerSql=catalogSql+`INSERT INTO film (id,contract_version,updated_at) VALUES ('film:tmdb:91',1,'${AT}');INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting,provenance_json) VALUES ('film:tmdb:91','tmdb','91',1,0,NULL);INSERT INTO film_person_credit_record (film_id,record_id,person_id,role,source,source_ordinal,observed_at) VALUES ('film:tmdb:91','person:tmdb_actor/1','person:keep','director','legacy',5,'${AT}');INSERT INTO discovery_admission (film_id,tmdb_id,media_kind,canonical_identity,generation,state,payload_json) VALUES ('tmdb_91','91','movie','tmdb:91',1,'current','${JSON.stringify(offerFilm).replace(/'/g,"''")}');`;
+  const offerSql=STAGE_A_OPEN_SQL+catalogSql+`INSERT INTO film (id,contract_version,updated_at) VALUES ('film:tmdb:91',1,'${AT}');INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting,provenance_json) VALUES ('film:tmdb:91','tmdb','91',1,0,NULL);INSERT INTO film_person_credit_record (film_id,record_id,person_id,role,source,source_ordinal,observed_at) VALUES ('film:tmdb:91','person:tmdb_actor/1','person:keep','director','legacy',5,'${AT}');INSERT INTO discovery_admission (film_id,tmdb_id,media_kind,canonical_identity,generation,state,payload_json) VALUES ('tmdb_91','91','movie','tmdb:91',1,'current','${JSON.stringify(offerFilm).replace(/'/g,"''")}');`;
   const available=async mode=>{
    const made=await seed(offerSql+(mode==='canonical'?'':`UPDATE canonical_person_authority SET mode='legacy',generation=2 WHERE id=1;`));
+   made.db.sql(LISTING_SEALED_SQL);
    const discovered={...JSON.parse(catalogPayload),tmdb_91:offerFilm};
    made.bucket.objects.set('epg/generations/'+RUN2+'/discovered-films.json',{text:JSON.stringify(discovered),customMetadata:{}});
    made.bucket.objects.set('epg/discovered-films.json',{text:JSON.stringify(discovered),customMetadata:{}});

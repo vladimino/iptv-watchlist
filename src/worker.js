@@ -1078,7 +1078,7 @@ async function presentAvailableTitles(env,answer){
 // AIR-586. `catalogAvailable` offers a catalog film only when it has a show in the window: with a D1 published run the shows come from the
 // page of `published_epg_show` rows (`completedShowsByTmdb` over that page), otherwise from the record's own `shows`. On that D1 path the
 // catalog snapshot is identity SEARCH of the page TMDB ids (`readFindsPage`: window, channel, watchlist member, watched/rated or a
-// recorded watchlist fact as ratings_view PK plus indexed lid EXISTS, Finds floor, genre/actor/director, period/lastChance lifecycle
+// recorded Personal fact as a relational Personal lookup plus indexed lid EXISTS, Finds floor, genre/actor/director, period/lastChance lifecycle
 // over channel-scoped shows in SQL, sort by predicted rating, LIMIT), not the 96h `catalogFilms` dump, not the Watchlist snapshot,
 // and not a title-witness UNION ALL. `finds_stage` `page` is that SQL; a D1 timeout there is `published_epg_unavailable`, not catalog.
 // `findsTitleSuppressor` then runs on that page. Uniqueness among the page, rather than among every current admission, is a product fork
@@ -1826,7 +1826,7 @@ const watchlistSameGate=(a,b)=>a.state===b.state&&a.writes===b.writes&&a.generat
 // AIR-903. Finds D1 page path: pin Watchlist authority without dumping the current snapshot or the
 // published EPG watchlist JSON. Membership and watchlist facts are SQL EXISTS before LIMIT
 // (`published_epg_member` plus trusted lid↔TMDB, current `watchlist_member` when the marker is
-// `d1`, `ratings_view` on the show id and lid aliases). GET /api/watchlist and GET /api/programme
+// `d1`, the relational Personal facts of the show id and its claims). GET /api/watchlist and GET /api/programme
 // keep `composeWatchlistRead`. A refused pin still skips the catalog snapshot.
 async function pinWatchlistForFinds(env,box){
  const gate=await watchlistAuthorityState(env);

@@ -52,7 +52,6 @@ Do not run these after the deletion, or first make them refuse. The GO must name
 | `view-index-d1-export.mjs`, and every script that takes its output through `--view-index-d1` | `ratings_view` | exports every film as unrated and drops the ids that exist only in the view, no error; the consumers accept that file |
 | `view-index-membership-parity.mjs` | `ratings_view` | compares against an empty view |
 | `letterboxd-claim-cohort-preflight-production.mjs` (module `letterboxd-claim-cohort-preflight.mjs`) | `ratings_view` | its private snapshot has no view rows, so the alias conflict refusals cannot fire and a pair can be reported eligible that is refused today |
-| `local-d1.mjs` with a `d1Sql` export taken after the deletion | `ratings_view` | refuses the export: it requires view rows |
 | `letterboxd-claim-historical-production.mjs` | `ratings_view` | the before/after view comparison is empty on both sides and proves nothing |
 | `letterboxd-inferred-pair-repair.mjs` | `ratings_view` | none in practice: its write is already refused since the Stage A flip |
 | `letterboxd-reconcile.mjs` with a snapshot that holds R2 `facts/links.json` | the R2 copy | the inferred pair policy no longer sees a contradiction with a stored link |

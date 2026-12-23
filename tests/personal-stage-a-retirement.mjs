@@ -76,13 +76,10 @@ const AT=STAMP;
 }
 
 {
- const personal=PublishedEpg.findsPageQuery({programmeRunId:'g',from:1,to:2,now:3,minRating:4,minProbability:.7,limit:16,personalFacts:true});
- assert.match(personal.sql,/personal_fact/);
- assert.doesNotMatch(personal.sql,/ratings_view/);
- assert.doesNotMatch(personal.sql,/r\.watchlist IS NOT NULL/);
- const legacy=PublishedEpg.findsPageQuery({programmeRunId:'g',from:1,to:2,now:3,minRating:4,minProbability:.7,limit:16});
- assert.match(legacy.sql,/ratings_view/);
- assert.doesNotMatch(legacy.sql,/personal_fact/);
+ const query=PublishedEpg.findsPageQuery({programmeRunId:'g',from:1,to:2,now:3,minRating:4,minProbability:.7,limit:16});
+ assert.match(query.sql,/personal_fact/);
+ assert.doesNotMatch(query.sql,/ratings_view/);
+ assert.doesNotMatch(query.sql,/r\.watchlist IS NOT NULL/);
 }
 
 console.log('personal-stage-a-retirement: leftover A readers/writers skip after Stage A open; scan_facts retired; compat bump retired at AIR-915');
