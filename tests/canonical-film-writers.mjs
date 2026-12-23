@@ -409,7 +409,7 @@ if(section('9')){
 // provenance titleSource (stripped by the dump), the canonical writers produce exactly the rows the retired projector repository produced. The literal
 // snapshots below are that projector oracle's rows, captured before its deletion; the clear path is pinned the same way.
 if(section('10')){
- const discovery=['discovered_at_ms','discovery_source','discovery_generation','discovery_programme_run_id','discovery_proof_digest'];
+ const discovery=['discovered_at_ms','discovery_source','discovery_generation','discovery_programme_run_id','discovery_proof_digest','personal_updated_at'];
  const stage2=text=>JSON.stringify(JSON.parse(text).map(([table,list])=>[table,table==='film'?list.map(item=>{const copy={...item};for(const name of discovery)delete copy[name];return copy;}):table==='film_dimension'?list.filter(item=>item.dimension!=='metadata').map(item=>item.dimension==='identity'?{...item,next_action:null,last_error:null,failure_reason:null,retry_at:null,attempts:0}:item):list]));
  const {env,file}=fresh('open');
  await seed(env);
