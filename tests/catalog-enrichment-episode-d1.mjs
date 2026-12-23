@@ -527,7 +527,7 @@ const throughTicks=(file,env,rows)=>{rows.forEach(([gen,counts,stop,state])=>tic
  const agg=queries.filter(text=>/AS hour_key/.test(text));
  assert.equal(agg.length,1);
  assert.ok(!/\bLIMIT\b/.test(agg[0]));
- const body=queries.filter(text=>/FROM catalog_enrichment_tick/.test(text)&&/finished_at>=/.test(text));
+ const body=queries.filter(text=>/FROM catalog_enrichment_tick/.test(text)&&/finished_at>=/.test(text)&&!/'person:'/.test(text));
  assert.equal(body.length,1,'full tick rows are fetched once, only for hours this invocation will mint');
  assert.equal((body[0].match(/finished_at>=/g)||[]).length,1);
  const tickRows=sql(file,"SELECT COUNT(*) AS n FROM catalog_enrichment_tick WHERE attempt_gen>=2")[0].n;

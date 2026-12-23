@@ -416,6 +416,8 @@ const HOUR_EPISODES_QUERY="SELECT lower_gen,closed_through,closed_at FROM catalo
 const PERSON_USEFUL_SQL=PERSON_SUM_KEYS.map(k=>`json_type(counts_json,'$.${k}')='integer'`).join(' AND ')+" AND json_extract(counts_json,'$.personCommitted')>0";
 const HOUR_TICKS_QUERY="SELECT substr(finished_at,1,4)||substr(finished_at,6,2)||substr(finished_at,9,2)||'t'||substr(finished_at,12,2) AS hour_key, MAX(CASE WHEN json_extract(counts_json,'$.units')>0 OR json_extract(counts_json,'$.steps')>0 OR json_extract(counts_json,'$.errors')>0 OR json_extract(counts_json,'$.failedStatements')>0 OR ("+PERSON_USEFUL_SQL+") THEN 1 ELSE 0 END) AS useful FROM catalog_enrichment_tick WHERE attempt_gen>=? AND (? IS NULL OR attempt_gen<=?) AND finished_at IS NOT NULL AND state IN ('finished','stopped') GROUP BY 1 ORDER BY 1";
 const HOUR_BODY_SQL=n=>"SELECT attempt_gen,state,counts_json,finished_at FROM catalog_enrichment_tick WHERE attempt_gen>=? AND (? IS NULL OR attempt_gen<=?) AND finished_at IS NOT NULL AND state IN ('finished','stopped') AND ("+Array.from({length:Math.max(1,n|0)},()=>'(finished_at>=? AND finished_at<?)').join(' OR ')+')';
+// ADR 0290: the Person section of an hour comes from the Person executor's ticks (no episode generation), bounded by the start index over the hour and the minute before it
+const PERSON_HOUR_SQL="SELECT state,counts_json,finished_at FROM catalog_enrichment_tick WHERE started_at>=? AND started_at<? AND tick_id>='person:' AND tick_id<'person;' AND finished_at>=? AND finished_at<? AND state IN ('finished','stopped')";
 async function existingHourEventIds(handle,ids){
  const found=new Set();
  for(let i=0;i<ids.length;i+=EPISODE_HOUR_ID_CHUNK){
@@ -485,7 +487,10 @@ export async function closeHourlyEpisodeProgress(env,{nowMs=Date.now(),limit=EPI
    const hourTicks=byHour.get(hour)||[];
    if(!ticksHaveProgress(hourTicks))continue;
    const frozen=freezeHour(hourTicks);
-   const input=progressEventInput(row,hour,frozen,freezePersonHour(hourTicks));
+   let personTicks=[];
+   const from=hourStartOf(hour),until=new Date(Date.parse(from)+HOUR_MS).toISOString();
+   try{personTicks=await many(handle,PERSON_HOUR_SQL,[new Date(Date.parse(from)-60000).toISOString(),until,from,until]);}catch{/* no Person section, never a zero */}
+   const input=progressEventInput(row,hour,frozen,freezePersonHour([...hourTicks,...personTicks]));
    if(!input)continue;
    stats.taken++;
    let ok=false;

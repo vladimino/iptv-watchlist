@@ -609,13 +609,13 @@ const walk = async (env, input) => {
   const enrichmentImporters = [];
   const walkEnrichment = dir => { for (const entry of fs.readdirSync(dir, {withFileTypes: true})) { const full = path.join(dir, entry.name); if (entry.isDirectory()) walkEnrichment(full); else if (/\.(js|mjs)$/.test(entry.name) && !/^person-enrichment-[a-z]+\.js$/.test(entry.name) && /person-enrichment-(plan|store|producer|ai|sources)/.test(fs.readFileSync(full, 'utf8'))) enrichmentImporters.push(full); } };
   walkEnrichment('src');
-  // the ONE Worker integration point is the Catalog Enrichment drain, which runs the Person lane only while the `person` scope row is on (default off; see tests/person-enrichment-lane.mjs)
+  // the ONE Worker integration point is the Person executor, which runs only while the `person` scope row is on (default off; see tests/person-enrichment-lane.mjs)
   // AIR-767 O5: the dormant dictionary-demotion operator also imports person-enrichment-store (emitStatement). It is not bundled and the Worker does not import it.
-  assert.deepEqual(enrichmentImporters.slice().sort(), ['src/catalog-enrichment-drain.js', 'src/person-dictionary-demotion.js'].sort(), 'only the Catalog Enrichment drain and the dormant O5 operator import the Person Enrichment modules');
+  assert.deepEqual(enrichmentImporters.slice().sort(), ['src/person-dictionary-demotion.js'], 'only the Person Enrichment modules themselves (the executor, ADR 0290) and the dormant O5 operator import the Person Enrichment modules');
   assert.doesNotMatch(build, /person-dictionary-demotion/, 'the dormant O5 operator is not bundled');
   // AIR-756: they are bundled as scopes in front of the drain, which is their only caller (the lane is a no-op while the `person` scope row is off)
   for (const name of ['store', 'producer', 'writer', 'lane', 'plan', 'sources', 'ai']) assert.ok(build.includes("'src/person-enrichment-" + name + ".js'"), 'the build scopes person-enrichment-' + name);
-  assert.ok(build.indexOf("'src/person-enrichment-lane.js'") < build.indexOf("'src/catalog-enrichment-drain.js'"), 'the lane is scoped before the drain that calls it');
+  assert.ok(build.indexOf("'src/person-enrichment-lane.js'") < build.indexOf("'src/person-enrichment-executor.js'"), 'the lane is scoped before the executor that calls it');
   // the owner `same` evidence module (AIR-756 S5) is read only by the dormant membership writers; nothing else in src imports it and the build does not bundle it
   const ownerImporters = [];
   const walkOwner = dir => { for (const entry of fs.readdirSync(dir, {withFileTypes: true})) { const full = path.join(dir, entry.name); if (entry.isDirectory()) walkOwner(full); else if (/\.(js|mjs)$/.test(entry.name) && entry.name !== 'canonical-person-owner.js' && /canonical-person-owner/.test(fs.readFileSync(full, 'utf8'))) ownerImporters.push(entry.name); } };
