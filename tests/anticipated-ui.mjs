@@ -8,11 +8,11 @@ import {scoped} from '../scripts/bundle-scope.mjs';
 const source=fs.readFileSync('public/anticipated.js','utf8');
 const json=(body,status=200)=>({ok:status>=200&&status<300,status,json:async()=>body});
 const list=items=>json({contract:'anticipated/1',items});
-const ITEM={filmId:'f1',ids:['1Vuo','tmdb_603'],subscribedAt:'2026-12-23T09:00:00.000Z',subscribedOn:'2026-12-23'};
-function load(handler){
+const ITEM={filmId:'film:f1',ids:['1Vuo','tmdb_603'],subscribedAt:'2026-12-23T09:00:00.000Z',subscribedOn:'2026-12-23'};
+function load(handler,extra={}){
  const calls=[],listeners={};
  const document={hidden:false,addEventListener:(type,fn)=>{listeners[type]=fn;},querySelectorAll:()=>[]};
- const ctx=vm.createContext({console,Intl,Date,URL,document,fetch:async(url,options={})=>{calls.push({url,method:options.method||'GET',body:options.body&&JSON.parse(options.body)});return handler(calls.at(-1));}});
+ const ctx=vm.createContext({...extra,console,Intl,Date,URL,document,fetch:async(url,options={})=>{calls.push({url,method:options.method||'GET',body:options.body&&JSON.parse(options.body)});return handler(calls.at(-1));}});
  vm.runInContext(source,ctx);
  const run=code=>vm.runInContext(code,ctx);
  return {ctx,run,calls,listeners,module:run('Anticipated')};
@@ -24,11 +24,11 @@ const pressed=html=>/aria-pressed="(\w+)"/.exec(html)?.[1]??null;
  const page=load(()=>json({code:'anticipated_unavailable'},503));
  assert.equal(page.run('anticipatedStatus()'),'loading');
  let html=page.run("anticipatedButton(['1Vuo'])");
- assert.match(html,/disabled/);assert.match(html,/загружается/);assert.equal(pressed(html),null);
+ assert.match(html,/aria-disabled="true"/);assert.match(html,/загружается/);assert.equal(pressed(html),null);
  assert.equal(await page.run('loadAnticipated()'),false);
  assert.equal(page.run('anticipatedStatus()'),'unavailable');
  html=page.run("anticipatedButton(['1Vuo'])");
- assert.match(html,/disabled/);assert.match(html,/недоступен/);assert.equal(pressed(html),null);
+ assert.match(html,/aria-disabled="true"/);assert.match(html,/недоступен/);assert.equal(pressed(html),null);
  assert.equal(page.run("matchAnticipated(['1Vuo'])"),null);
  assert.equal(await page.module.toggle(['1Vuo']),false);
  assert.equal(page.calls.filter(call=>call.method==='POST').length,0);
@@ -43,7 +43,7 @@ for(const handler of [()=>json({items:[]}),()=>json({contract:'anticipated/1',it
  let changes=0;page.ctx.seen=()=>changes++;const off=page.run('onAnticipatedChange(seen)');
  await page.run('loadAnticipated()');
  assert.equal(page.run('anticipatedStatus()'),'ready');assert.equal(changes,1);
- for(const ids of ["'tmdb_603'","['x','1Vuo']","'film:f1'"])assert.equal(page.run(`matchAnticipated(${ids}).filmId`),'f1');
+ for(const ids of ["'tmdb_603'","['x','1Vuo']","'film:f1'"])assert.equal(page.run(`matchAnticipated(${ids}).filmId`),'film:f1');
  assert.equal(page.run("matchAnticipated(['tmdb_604'])"),null);
  assert.equal(page.run("matchAnticipated(['tmdb_tv:603'])"),null,'a TV id is not the movie id');
  const html=page.run("anticipatedButton('tmdb_603',{title:'Матрица'})");
@@ -67,13 +67,13 @@ for(const handler of [()=>json({items:[]}),()=>json({contract:'anticipated/1',it
  const page=load(call=>{
   if(call.method==='GET')return list(items);
   items=call.body.anticipated?[ITEM]:[];
-  return json({filmId:'f1',anticipated:call.body.anticipated,subscribedAt:call.body.anticipated?ITEM.subscribedAt:null});
+  return json({filmId:'film:f1',anticipated:call.body.anticipated,subscribedAt:call.body.anticipated?ITEM.subscribedAt:null});
  });
  await page.run('loadAnticipated()');
  assert.equal(await page.module.toggle(['1Vuo','tmdb_603']),true);
  assert.deepEqual(page.calls[1].body,{id:'1Vuo',anticipated:true});
  assert.equal(page.calls[2].method,'GET');
- assert.equal(page.run("matchAnticipated('tmdb_603').filmId"),'f1');
+ assert.equal(page.run("matchAnticipated('tmdb_603').filmId"),'film:f1');
  assert.equal(await page.module.toggle(['tmdb_603']),true);
  assert.deepEqual(page.calls[3].body,{id:'tmdb_603',anticipated:false});
  assert.equal(page.run("matchAnticipated('1Vuo')"),null);
@@ -84,7 +84,7 @@ for(const before of [[],[ITEM]]){
  await page.run('loadAnticipated()');
  assert.equal(await page.module.toggle(['1Vuo']),false);
  const html=page.run("anticipatedButton('1Vuo')");
- assert.equal(pressed(html),String(!!before.length));assert.match(html,/Не удалось сохранить/);assert.doesNotMatch(html,/ disabled/);
+ assert.equal(pressed(html),String(!!before.length));assert.match(html,/Не удалось сохранить/);assert.doesNotMatch(html,/aria-disabled/);
 }
 // 409 film_not_in_catalog disables that bell with the reason, and only that one.
 {
@@ -92,14 +92,14 @@ for(const before of [[],[ITEM]]){
  await page.run('loadAnticipated()');
  await page.module.toggle(['tmdb_5']);
  const html=page.run("anticipatedButton('tmdb_5')");
- assert.match(html,/ disabled/);assert.match(html,/Фильм ещё не в каталоге/);assert.equal(pressed(html),'false');
- assert.doesNotMatch(page.run("anticipatedButton('tmdb_6')"),/ disabled/);
+ assert.match(html,/aria-disabled="true"/);assert.match(html,/Фильм ещё не в каталоге/);assert.equal(pressed(html),'false');
+ assert.doesNotMatch(page.run("anticipatedButton('tmdb_6')"),/aria-disabled/);
 }
 // A read that started before a write cannot overwrite it; a second press while saving is ignored.
 {
  let release,reads=0;
  const page=load(call=>{
-  if(call.method==='POST')return json({filmId:'f1',anticipated:true,subscribedAt:ITEM.subscribedAt});
+  if(call.method==='POST')return json({filmId:'film:f1',anticipated:true,subscribedAt:ITEM.subscribedAt});
   reads++;
   if(reads===2)return new Promise(resolve=>{release=resolve;});
   return list(reads>2?[ITEM]:[]);
@@ -110,7 +110,7 @@ for(const before of [[],[ITEM]]){
  assert.equal(await page.module.toggle(['1Vuo']),false);
  await saving;
  release(list([]));await stale;
- assert.equal(page.run("matchAnticipated('1Vuo').filmId"),'f1');
+ assert.equal(page.run("matchAnticipated('1Vuo').filmId"),'film:f1');
  assert.equal(page.calls.filter(call=>call.method==='POST').length,1);
 }
 // Start: one click binding, one read, and a read on return to a visible tab only.
@@ -128,13 +128,62 @@ for(const before of [[],[ITEM]]){
 // refresh() patches bells already on the page, so they stay in sync without a re-render.
 {
  const attrs=new Map([['aria-pressed','false']]);
- const control={disabled:false,setAttribute:(k,v)=>attrs.set(k,v),removeAttribute:k=>attrs.delete(k)},message={textContent:'',hidden:true},note={textContent:'',hidden:true,getAttribute:()=>'1Vuo'};
- const node={getAttribute:name=>name==='data-anticipated'?'1Vuo':'Матрица',querySelector:s=>s==='.anticipated-button'?control:message};
+ const control={setAttribute:(k,v)=>attrs.set(k,v),removeAttribute:k=>attrs.delete(k)},message={textContent:'',hidden:true},note={textContent:'',hidden:true,getAttribute:()=>'1Vuo'};
+ const node={getAttribute:name=>name==='data-anticipated'?'1Vuo':name==='data-anticipated-labeled'?null:'Матрица',querySelector:s=>s==='.anticipated-button'?control:message};
  const page=load(()=>list([ITEM]));
  page.ctx.document.querySelectorAll=selector=>selector==='[data-anticipated]'?[node,node]:[note];
  await page.run('loadAnticipated()');
- assert.equal(attrs.get('aria-pressed'),'true');assert.equal(control.disabled,false);
+ assert.equal(attrs.get('aria-pressed'),'true');assert.equal(attrs.has('aria-disabled'),false);
  assert.equal(note.hidden,false);assert.equal(note.textContent,'Особо жду с 23.12.2026');
+}
+// A Film without external ids is matched by its own id, `film:` prefix included.
+{
+ const page=load(()=>list([{...ITEM,ids:[]}]));
+ await page.run('loadAnticipated()');
+ assert.equal(page.run("matchAnticipated('film:f1').filmId"),'film:f1');
+ assert.equal(page.run("anticipatedFilmIds({id:'1Vuo',filmId:'film:f1',tmdbId:'7',tmdbLink:{status:'resolved',link:{type:'tv',id:7}}}).join()"),'1Vuo,film:f1,tmdb_tv:7');
+}
+// A fresh list that already shows the wanted state clears the retry message; a successful load forgets a 409.
+{
+ let items=[],code=503;
+ const page=load(call=>call.method==='GET'?list(items):json({code:code===409?'film_not_in_catalog':'x'},code));
+ await page.run('loadAnticipated()');
+ await page.module.toggle(['1Vuo']);
+ assert.match(page.run("anticipatedButton('1Vuo')"),/Не удалось сохранить/);
+ items=[ITEM];await page.run('loadAnticipated()');
+ assert.doesNotMatch(page.run("anticipatedButton('1Vuo')"),/Не удалось сохранить/);
+ code=409;await page.module.toggle(['tmdb_5']);
+ assert.match(page.run("anticipatedButton('tmdb_5')"),/aria-disabled/);
+ await page.run('loadAnticipated()');
+ assert.doesNotMatch(page.run("anticipatedButton('tmdb_5')"),/aria-disabled|каталоге/);
+}
+// The Film page says why its bell is off; a card keeps the reason in the tooltip.
+{
+ const page=load(()=>json({},503));
+ await page.run('loadAnticipated()');
+ assert.match(page.run("anticipatedButton('1Vuo',{labeled:true})"),/role="status">Список «Особо жду» недоступен</);
+ assert.match(page.run("anticipatedButton('1Vuo')"),/role="status" hidden></);
+}
+// A failed read is retried once after a delay, and again by a press on the unavailable bell.
+{
+ const timers=[];
+ const page=load(()=>json({},503),{setTimeout:(fn,ms)=>timers.push({fn,ms})});
+ await page.run('loadAnticipated()');
+ assert.equal(timers.length,1);assert.equal(timers[0].ms,5000);
+ await timers[0].fn();
+ assert.equal(page.calls.length,2);assert.equal(timers.length,1,'only once');
+ page.module.onClick({target:{closest:()=>({getAttribute:()=>'true'})}});
+ await page.run('loadAnticipated()');
+ assert.equal(page.calls.length,3);
+}
+// A manual watched mark, and its undo, read the list again.
+{
+ const ctx=vm.createContext({Date,Intl,Set,Map,URL,console,document:{querySelector:()=>({})},fetch:async()=>json({watched:true})});
+ let reads=0;
+ vm.runInContext(scoped('src/domain/film-search.js','FilmSearch')+'\n'+fs.readFileSync('public/return-home.js','utf8')+'\n'+fs.readFileSync('public/app.js','utf8').replace(/init\(\);\s*$/,''),ctx);
+ ctx.reloadAnticipated=()=>reads++;
+ await vm.runInContext("postWatchedMark('603',true)",ctx);
+ assert.equal(reads,1);
 }
 // The three places in app.js.
 {

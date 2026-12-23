@@ -2656,6 +2656,8 @@ async function postWatchedMark(tmdbId,watched){
  const response=await fetch('/api/catalog/watched',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({tmdbId,watched})});
  const data=await response.json().catch(()=>null);
  if(!response.ok||!data||typeof data.watched!=='boolean')throw new Error(data?.code==='film_not_in_catalog'?'Фильм уже не в каталоге, обновляю «Находки»':'Не удалось сохранить, попробуй ещё раз');
+ // A «смотрел» mark ends an «Особо жду» subscription on the server (ADR 0285 decision 4).
+ if(typeof reloadAnticipated==='function')reloadAnticipated();
  return data;
 }
 async function markFindWatched(tmdbId){

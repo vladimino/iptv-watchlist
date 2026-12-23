@@ -24,8 +24,9 @@ const Anticipated=(()=>{
  };
  const BELL='<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path class="anticipated-shape" d="M18 16V11a6 6 0 0 0-12 0v5l-2 2h16z"/><path d="M10 21a2.2 2.2 0 0 0 4 0"/></svg>';
  const escape=value=>String(value??'').replace(/[&<>"']/g,char=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[char]));
- let items=[],status='loading',loading=null,writeCount=0,started=false;
- const listeners=new Set(),pending=new Set(),unknown=new Set(),failed=new Set();
+ let items=[],status='loading',loading=null,writeCount=0,started=false,retried=false;
+ const listeners=new Set(),pending=new Set(),unknown=new Set(),failed=new Map();// failed: id -> the state the refused write wanted
+ const RETRY_MS=5000;
 
  function typedId(value){
   const id=String(value??'');
@@ -36,17 +37,18 @@ const Anticipated=(()=>{
  function filmIds(film){
   if(!film)return [];
   const tmdb=film.tmdbId==null?'':String(film.tmdbId),link=film.tmdbLink;
-  // Only a proven movie identity adds a TMDB spelling: a guessed one could light the bell of another Film.
-  const proven=film.canonicalIdentity==='tmdb:'+tmdb||(link?.status==='resolved'&&link.link?.type==='movie'&&String(link.link.id)===tmdb);
-  return idList([film.id,proven?'tmdb_'+tmdb:null]);
+  // Only a proven identity adds a TMDB spelling: a guessed one could light the bell of another Film.
+  const linked=link?.status==='resolved'&&String(link.link?.id)===tmdb?link.link.type:null;
+  const movie=linked==='movie'||film.canonicalIdentity==='tmdb:'+tmdb;
+  return idList([film.id,film.filmId,movie?'tmdb_'+tmdb:linked==='tv'?'tmdb_tv:'+tmdb:null]);
  }
  function find(ids){
-  return items.find(item=>ids.some(id=>item.ids.includes(id)||(id.startsWith('film:')&&item.filmId===id.slice(5))))||null;
+  return items.find(item=>ids.some(id=>item.ids.includes(id)||item.filmId===id))||null;
  }
  function match(ids){return status==='ready'?find(idList(ids)):null;}
 
  function dateText(value){const match=/^(\d{4})-(\d\d)-(\d\d)$/.exec(String(value??''));return match?`${match[3]}.${match[2]}.${match[1]}`:'';}
- function view(ids){
+ function view(ids,labeled=false){
   const known=status==='ready',item=known?find(ids):null,busy=ids.some(id=>pending.has(id));
   const absent=!item&&ids.some(id=>unknown.has(id)),error=ids.some(id=>failed.has(id));
   const reason=!known?TEXT[status]:absent?TEXT.unknownFilm:'';
@@ -55,7 +57,8 @@ const Anticipated=(()=>{
    pressed:known?!!item:null,
    busy,disabled:!known||busy||absent,
    title:reason||(item?TEXT.on(dateText(item.subscribedOn)):TEXT.off),
-   message:absent?TEXT.unknownFilm:error?TEXT.failed:'',
+   // The Film page also says in words why its bell is off.
+   message:absent?TEXT.unknownFilm:error?TEXT.failed:labeled?reason:'',
    date:item?dateText(item.subscribedOn):'',
   };
  }
@@ -63,10 +66,10 @@ const Anticipated=(()=>{
 
  function button(ids,{title='',labeled=false}={}){
   const list=idList(ids);if(!list.length)return '';
-  const state=view(list);
-  return `<span class="anticipated${labeled?' is-labeled':''}" data-anticipated="${escape(list.join(' '))}" data-anticipated-title="${escape(title)}">`
-   +`<button type="button" class="anticipated-button"${state.pressed===null?'':` aria-pressed="${state.pressed}"`} aria-busy="${state.busy}" aria-label="${escape(label(state,title))}" title="${escape(state.title)}"${state.disabled?' disabled':''}>${BELL}${labeled?'<span>Особо жду</span>':''}</button>`
-   +`<span class="anticipated-message" role="alert"${state.message?'':' hidden'}>${escape(state.message)}</span></span>`;
+  const state=view(list,labeled);
+  return `<span class="anticipated${labeled?' is-labeled':''}" data-anticipated="${escape(list.join(' '))}" data-anticipated-title="${escape(title)}"${labeled?' data-anticipated-labeled':''}>`
+   +`<button type="button" class="anticipated-button"${state.pressed===null?'':` aria-pressed="${state.pressed}"`} aria-busy="${state.busy}" aria-label="${escape(label(state,title))}" title="${escape(state.title)}"${state.disabled?' aria-disabled="true"':''}>${BELL}${labeled?'<span>Особо жду</span>':''}</button>`
+   +`<span class="anticipated-message" role="status"${state.message?'':' hidden'}>${escape(state.message)}</span></span>`;
  }
  function note(ids){
   const list=idList(ids);if(!list.length)return '';
@@ -76,13 +79,14 @@ const Anticipated=(()=>{
  function refresh(root){
   if(!root?.querySelectorAll)return;
   for(const node of root.querySelectorAll('[data-anticipated]')){
-   const state=view(idList(node.getAttribute('data-anticipated').split(' '))),control=node.querySelector('.anticipated-button'),message=node.querySelector('.anticipated-message');
+   const state=view(idList(node.getAttribute('data-anticipated').split(' ')),node.getAttribute('data-anticipated-labeled')!==null),control=node.querySelector('.anticipated-button'),message=node.querySelector('.anticipated-message');
    if(control){
     if(state.pressed===null)control.removeAttribute('aria-pressed');else control.setAttribute('aria-pressed',String(state.pressed));
     control.setAttribute('aria-busy',String(state.busy));
     control.setAttribute('aria-label',label(state,node.getAttribute('data-anticipated-title')));
     control.setAttribute('title',state.title);
-    control.disabled=state.disabled;
+    // aria-disabled, not disabled: a disabled button drops keyboard focus while its write is running.
+    if(state.disabled)control.setAttribute('aria-disabled','true');else control.removeAttribute('aria-disabled');
    }
    if(message){message.textContent=state.message;message.hidden=!state.message;}
   }
@@ -107,7 +111,12 @@ const Anticipated=(()=>{
    if(response.ok){const data=await response.json();if(data?.contract==='anticipated/1'&&Array.isArray(data.items)&&data.items.every(validItem))next=data.items;}
   }catch{}
   if(writes!==writeCount||pending.size)return status==='ready';
-  items=next||[];status=next?'ready':'unavailable';changed();
+  items=next||[];status=next?'ready':'unavailable';
+  if(next){
+   retried=false;unknown.clear();
+   for(const [id,wanted] of failed)if(!!find([id])===wanted)failed.delete(id);
+  }else if(!retried&&typeof setTimeout==='function'){retried=true;setTimeout(load,RETRY_MS);}
+  changed();
   return !!next;
  }
  function load(){
@@ -116,6 +125,8 @@ const Anticipated=(()=>{
   loading=run;
   return run;
  }
+ // A read that must not reuse one already in flight: something else on the page has just changed the list.
+ function reload(){writeCount++;loading=null;return load();}
  const madridToday=()=>new Intl.DateTimeFormat('en-CA',{timeZone:'Europe/Madrid',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
 
  async function toggle(ids){
@@ -142,7 +153,7 @@ const Anticipated=(()=>{
   if(!saved){
    // Restore the previous state of this Film only: another bell may have been saved meanwhile.
    items=anticipated?items.filter(item=>item!==optimistic):[...items,previous];
-   for(const id of list)(absent?unknown:failed).add(id);
+   for(const id of list){if(absent)unknown.add(id);else failed.set(id,anticipated);}
   }
   changed();
   // The server's list is the truth (ids, epoch); a read started before this write is not reused.
@@ -152,8 +163,9 @@ const Anticipated=(()=>{
  }
  function onClick(event){
   const control=event.target?.closest?.('.anticipated-button');
-  if(!control||control.disabled)return;
+  if(!control)return;
   event.preventDefault?.();
+  if(control.getAttribute('aria-disabled')==='true'){if(status==='unavailable')load();return;}
   const node=control.closest('[data-anticipated]');
   if(node)toggle(node.getAttribute('data-anticipated').split(' '));
  }
@@ -164,10 +176,11 @@ const Anticipated=(()=>{
   document.addEventListener('visibilitychange',()=>{if(!document.hidden)load();});
   load();
  }
- return {load,status:()=>status,match,subscribe,filmIds,button,note,refresh,toggle,start,onClick};
+ return {load,reload,status:()=>status,match,subscribe,filmIds,button,note,refresh,toggle,start,onClick};
 })();
 
 function loadAnticipated(){return Anticipated.load();}
+function reloadAnticipated(){return Anticipated.reload();}
 function anticipatedStatus(){return Anticipated.status();}
 function matchAnticipated(ids){return Anticipated.match(ids);}
 function onAnticipatedChange(listener){return Anticipated.subscribe(listener);}
