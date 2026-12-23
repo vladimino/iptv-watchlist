@@ -1,6 +1,6 @@
 # «Особо жду» (`anticipated/1`)
 
-The owner's subscription to a canonical Film ([ADR 0285](../../adr/0285-anticipated-films-are-a-separate-owner-preference.md)). Stored in `film_anticipation` (migration 0095, [schema](../data/d1-schema.md)). The routes sit behind the Worker's owner-only Access application, are not MCP tools and are called by no Scheduled Task. No UI calls them yet.
+The owner's subscription to a canonical Film ([ADR 0285](../../adr/0285-anticipated-films-are-a-separate-owner-preference.md)). Stored in `film_anticipation` (migration 0095, [schema](../data/d1-schema.md)). The routes sit behind the Worker's owner-only Access application, are not MCP tools and are called by no Scheduled Task. The bell of `public/anticipated.js` reads and writes them on the programme cards, Finds cards and Film page ([UI projections](../../architecture/ui-and-read-models.md)).
 
 ## Read
 
