@@ -324,6 +324,9 @@ const pending=(file,id,key,next,target='film:lb:Ab1')=>sqlite(file,"INSERT INTO 
  const file=fresh();sqlite(file,markerSql('A'));
  sqlite(file,"INSERT INTO ratings_document (key,part,body,etag,updated_at) VALUES ('"+LINKS_KEY+"',0,'{\"letterboxd:Ab1\":\"tmdb-603\",\"tmdb:603\":\"tmdb-603\"}','"+sha('1')+"','"+STAMP+"')");
  assert.equal((await run(file,'Ab1',{extra:{links:flippedLinks}})).out.outcome,'admitted_lid_only');
+ // AIR-1039: nothing on this path reads the retired documents table
+ const bare=fresh();sqlite(bare,markerSql('A')+';DROP TABLE ratings_document;');
+ assert.equal((await run(bare,'Ab1',{extra:{links:flippedLinks}})).out.outcome,'admitted_lid_only');
  // without a recorded flip, and with a held stage, the flipped fence refuses the whole batch
  for(const setup of ['',markerSql('A')+";UPDATE personal_stage SET state='held' WHERE stage='A'"]){
   const other=fresh();if(setup)sqlite(other,setup);
