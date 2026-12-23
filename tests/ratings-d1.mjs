@@ -8,7 +8,7 @@ import path from 'node:path';
 import vm from 'node:vm';
 import {webcrypto} from 'node:crypto';
 import * as RatingsD1 from '../src/ratings-d1.js';
-import {casOwned, listDocuments, overlayView, viewItems, projectView, putOwned, readOwned, readRatingsAuthority, readRatingsRun, ratingsRunActivity, routeRead} from '../src/ratings-d1.js';
+import {casOwned, overlayView, viewItems, projectView, putOwned, readOwned, readRatingsAuthority, readRatingsRun, ratingsRunActivity, routeRead} from '../src/ratings-d1.js';
 import {d1Standin} from './d1-standin.mjs';
 import {applyDecision, ratingsStatements, runRatingsProduction} from '../scripts/ratings-domain-production.mjs';
 
@@ -222,8 +222,6 @@ const docs=[{key:'letterboxd/facts/films/lb-abc.json',text:filmText},{key:'lette
  assert.equal(live.source,'d1');
  assert.equal(ratingsRunActivity(live.value,Date.now()),'active');
  assert.equal(ratingsRunActivity(env.BUCKET.records.get('letterboxd/ratings/run.json'),Date.now()),'idle');
- const copied=await listDocuments(env);
- assert.equal(copied.mode,'d1');
  const raced=await putOwned(env,'letterboxd/ratings/run.json',running.saved.etag,{schemaVersion:1,state:'running',lease:{step:'step-2',expiresAt},checkpoint:{diaryPagesRead:2}});
  assert.ok(raced.saved);
  const still=await readRatingsAuthority(db,env);

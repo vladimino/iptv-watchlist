@@ -12,7 +12,7 @@ import {usableCoreField,usableCoreReadiness} from './film-readiness.js';
 import {reportTick,admissionOpen} from './catalog-enrichment-episode-d1.js';
 import {processFilm,CODE_VERSION} from './catalog-enrichment-producer.js';
 import {scopeOn as personScopeOn,consumeSignals as consumePersonSignals,consumeDemoted as consumeDemotedSignals,peekDue as peekPersonDue,settleNameReceipts as settlePersonReceipts,runUnit as runPersonUnit,unitKey as personUnitKey,aiPage as personAiPage,runAi as runPersonAi} from './person-enrichment-lane.js';
-import {demotedIds,demotedWork,rearmRechecks as rearmPersonRechecks,nextWake as nextPersonWake,hasRunnable as hasPersonRunnable,metrics as personMetrics,claimMetrics as claimPersonMetrics} from './person-enrichment-store.js';
+import {readAiCursor,writeAiCursor,AI_REST_MS,demotedIds,demotedWork,rearmRechecks as rearmPersonRechecks,nextWake as nextPersonWake,hasRunnable as hasPersonRunnable,metrics as personMetrics,claimMetrics as claimPersonMetrics} from './person-enrichment-store.js';
 import {nextLane,pickInLane} from './person-enrichment-plan.js';
 import {initPersonTick,tallyPersonUnit,tallyPersonAi} from './person-enrichment-counters.js';
 import {addCounts as addProvenance,emptyCounts as emptyProvenanceCounts} from './film-metadata-provenance.js';
@@ -571,7 +571,7 @@ export async function drain(rawEnv,{runId,clock=()=>new Date().toISOString(),too
  let baseLive=0,baseBackground=0,baseCore=0,baseRest=0;
  let holdSuspected=false,newest=true;
  try{for(const row of await many(database(rawEnv),'SELECT counts_json FROM catalog_enrichment_tick ORDER BY started_at DESC LIMIT 20')){try{const c=JSON.parse(row.counts_json);if(newest){holdSuspected=c.stop==='yield';newest=false;}baseLive+=Number(c.committedLive)||0;baseBackground+=Number(c.committedBackground)||0;baseCore+=Number(c.committedCore)||0;baseRest+=Number(c.committedRest)||0;}catch{/* a malformed entry counts as nothing */}}}catch{/* no outbox: no baseline */}
- const counts={personUnits:0,personSignals:0,personRearmed:0,personSettled:0,personAi:0,personErrors:0,personAiTokens:0,personAiMicroUsd:0,personAiUnknown:0,films:0,signals:0,units:0,addressed:0,catchupPages:0,moot:0,committedLive:0,committedBackground:0,committedCore:0,committedRest:0,statements:0,failedStatements:0,requests:0,transport:0,failed:0,disagreements:0,steps:0,errors:0,yields:0,deferred:0,stepStates:{},gapSettled:0,zeroUnitSteps:0,provenance:emptyProvenanceCounts(),bySource:{}};
+ const counts={personUnits:0,personSignals:0,personRearmed:0,personSettled:0,personAi:0,personErrors:0,personAiTokens:0,personAiMicroUsd:0,personAiUnknown:0,personAiUnusable:0,personAiExhausted:0,personAiBrokenExhausted:0,films:0,signals:0,units:0,addressed:0,catchupPages:0,moot:0,committedLive:0,committedBackground:0,committedCore:0,committedRest:0,statements:0,failedStatements:0,requests:0,transport:0,failed:0,disagreements:0,steps:0,errors:0,yields:0,deferred:0,stepStates:{},gapSettled:0,zeroUnitSteps:0,provenance:emptyProvenanceCounts(),bySource:{}};
  const holdCache={at:null,value:null},cursors=new Map();
  // The occurrence list is read forward from a CURSOR that survives iterations, steps and handovers (the run record carries it): a head of ineligible, availability-only or backed-off occurrences is passed over, never re-read forever.
  let occAfter=typeof occurrenceAfter==='string'||(occurrenceAfter&&typeof occurrenceAfter==='object')?occurrenceAfter:null;
@@ -601,13 +601,25 @@ export async function drain(rawEnv,{runId,clock=()=>new Date().toISOString(),too
  }catch{/* a repair wake never blocks the run */}
  let result;
  // Films this run processed without any progress (blocked, waiting, nothing due): not picked again in this run, so a deferred or blocked Film can never keep a run spinning.
- const personSkip=new Set();let aiAfter=null,aiSettled=false,receiptsSettled=false,personDown=false,personMeasured=false;
+ const personSkip=new Set();let aiCursor=null,aiSettled=false,receiptsSettled=false,personDown=false,personMeasured=false;
  // measured tokens and cost of a model batch are summed as they are; an unknown usage is counted as unknown, never as zero (ADR 0236: measured/unknown token and cost contract)
+ // AIR-1003: `personAiWrittenByAttempt` {"1".."5": committed answers} appears only once one was written
+ const addPersonAi=ran=>{
+  if(ran.unusable)counts.personAiUnusable++;
+  counts.personAiExhausted+=ran.exhausted||0;
+  counts.personAiBrokenExhausted+=ran.brokenExhausted||0;
+  for(const [attempt,n] of Object.entries(ran.writtenByAttempt||{})){const by=counts.personAiWrittenByAttempt||={};by[attempt]=(by[attempt]||0)+n;}
+  addPersonCost(ran.cost);
+ };
  const addPersonCost=cost=>{if(!cost)return;if(cost.known){counts.personAiTokens+=cost.inputTokens+cost.outputTokens;counts.personAiMicroUsd+=Math.round(cost.usd*1e6);}else counts.personAiUnknown++;};
  // AIR-1003: the step's Person floor and the demoted queue (read once per step).
  let floorUnits=0,floorAttempts=0,demoted=null,sparedErrors=0,aiThrows=0;
  // a thrown AI unit leaves its row unchanged (no `retry_at`, no failure count): the first one of a step only skips that row or page, so one bad input does not hold back the others; the second turns AI off for the step
  const aiOn=()=>typeof personAi==='function'&&aiThrows<2;
+ // AIR-1003: one step walks the AI page list at most once: from where this step began to the end, then from the head up to that place
+ const walks={ordinary:{start:undefined,wrapped:false},demoted:{start:undefined,wrapped:false}};
+ // only the ordinary walk rests: the demoted one is a small set whose Persons become askable as soon as their lookups recover
+ const resting=()=>{const w=aiCursor.ordinary;return w.after===null&&w.restUntil!==null&&w.restUntil>clock();};
  const skip=new Set(),addressedSkip=new Set(); // `addressedSkip`: a core-only (addressed) pick that came back idle is not a reason to skip the Film's other runnable parts
  // AIR-816: what Person signal admission has spent in this step, and whether the last pick saw Film work (assumed until the first pick has looked)
  let signalStatements=0,filmWaiting=true;
@@ -644,11 +656,29 @@ export async function drain(rawEnv,{runId,clock=()=>new Date().toISOString(),too
   try{
    if(personPick.aiPage){
     // one page of the AI fallback (historical Persons the lookups left without a name), as the unit of the historical share
-    const page=await personAiPage(env,personPick.demoted?{now:clock(),after:demoted.aiAfter,ids:demoted.ids}:{now:clock(),after:aiAfter});
-    if(personPick.demoted){demoted.aiAfter=page.next;if(page.next===null)demoted.queue=demoted.queue.filter(work=>work!==personPick);}
-    else{aiAfter=page.next;if(page.next===null)aiSettled=true;}
-    const ran=await runPersonAi(env,{persons:page.persons,aiRunner:personAi,generation,leaseId,now:clock()});
-    if(ran.ran){counts.personAi+=ran.results.length;addPersonCost(ran.cost);progressed=true;}
+    // the walk continues where the last step left it (stored before the model call, so a thrown page is passed by it too)
+    const key=personPick.demoted?'demoted':'ordinary',w=aiCursor[key],walk=walks[key];
+    if(walk.start===undefined)walk.start=w.after;
+    const from=w.after;
+    if(from===null)w.asked=false;
+    const page=await personAiPage(env,{now:clock(),after:from,until:walk.wrapped?walk.start:null,...(personPick.demoted?{ids:demoted.ids}:{})});
+    w.after=page.next??(walk.wrapped?walk.start:null);
+    await writeAiCursor(env,aiCursor);
+    let ran;
+    try{ran=await runPersonAi(env,{persons:page.persons,aiRunner:personAi,generation,leaseId,now:clock()});}
+    finally{
+     const asked=w.asked;
+     if(!ran||ran.ran)w.asked=true;
+     if(page.next===null){
+      // the end of the list: a whole pass that asked nothing rests; else a walk that began past the head goes on from the head
+      if(key==='ordinary'&&!walk.wrapped&&!w.asked)w.restUntil=new Date(Date.parse(clock())+AI_REST_MS).toISOString();
+      if(!walk.wrapped&&(w.asked||key==='demoted')&&walk.start!==null)walk.wrapped=true;
+      else if(personPick.demoted)demoted.queue=demoted.queue.filter(work=>work!==personPick);
+      else aiSettled=true;
+     }
+     if(asked!==w.asked||(page.next===null&&w.restUntil!==null))await writeAiCursor(env,aiCursor);
+    }
+    if(ran.ran){counts.personAi+=ran.results.length;addPersonAi(ran);progressed=true;}
     tallyPersonAi(counts,{ran,at:clock()});
     if(ran.settled>0)progressed=true;
     counts.steps++;
@@ -656,7 +686,7 @@ export async function drain(rawEnv,{runId,clock=()=>new Date().toISOString(),too
    }else{
     const result=await runPersonUnit(env,{work:personPick,generation,leaseId,now:clock(),fetchImpl,coordinator,aiRunner:typeof personAi==='function'?personAi:null});
     counts.steps++;
-    if(personPick.source==='ai'){if(result.ran){counts.personAi+=result.results?.length||0;addPersonCost(result.cost);}tallyPersonAi(counts,{ran:result,at:clock()});}
+    if(personPick.source==='ai'){if(result.ran){counts.personAi+=result.results?.length||0;addPersonAi(result);}tallyPersonAi(counts,{ran:result,at:clock()});}
     else tallyPersonUnit(counts,{work:personPick,result,at:clock()});
     progressed=personPick.source==='ai'?(result.ran===true&&result.results?.some(item=>item.status==='applied'))||result.settled>0:result.recorded===true||result.status==='applied';
     if(progressed)commit();
@@ -735,7 +765,7 @@ export async function drain(rawEnv,{runId,clock=()=>new Date().toISOString(),too
      personStage='signals';
      // AIR-1003: the demoted Persons first (their inventory is read once per step), then the FIFO inbox inside the step's admission share
      if(!demoted){
-      demoted={ids:[],queue:null,aiAfter:null};
+      demoted={ids:[],queue:null};
       try{
        demoted.ids=await demotedIds(env);
        const early=await consumeDemotedSignals(env,{ids:demoted.ids,generation,leaseId,now:clock(),canStart:room,limit:budget.demotedSignals??BUDGET.demotedSignals});
@@ -755,6 +785,7 @@ export async function drain(rawEnv,{runId,clock=()=>new Date().toISOString(),too
      // coverage, retries and backlog of the Person state by the existing `metrics` read. It scans the whole state table, so it runs at most about once an hour across instances (`claimMetrics`). A tick without the keys was not measured: never 0.
      if(!personMeasured&&room()){personMeasured=true;try{if(await claimPersonMetrics(env,{now:clock()})){const m=await personMetrics(env);counts.personBacklog=m.backlog;counts.personComplete=m.complete;counts.personTotal=m.total;counts.personRetries=m.rows.reduce((sum,row)=>sum+row.retries,0);counts.personPortraitPresent=m.portrait?.present??0;counts.personPortraitAbsent=m.portrait?.absent??0;counts.personPortraitUnusable=m.portrait?.unusable??0;counts.personPortraitFailing=m.portrait?.failing??0;counts.personPortraitSourcesPresent=m.portraitSources?.present??0;counts.personPortraitSourcesAbsent=m.portraitSources?.absent??0;counts.personPortraitSourcesUnusable=m.portraitSources?.unusable??0;}}catch{/* a failed measurement is simply not reported */}}
      personStage='select';
+     if(aiOn()&&!aiCursor)aiCursor=await readAiCursor(env);
      personPicks=await peekPersonDue(env,{now:clock(),skip:personSkip,aiOn:aiOn()});
      // AIR-1003: the floor below serves the demoted Persons without an external name first: their due external name lookups and (with a runner) AI retries, then (with a runner) their AI page. Their rows are reopened as `new`, so the ordinary picks already order them ahead of history.
      if(!demoted.queue)try{
@@ -764,7 +795,7 @@ export async function drain(rawEnv,{runId,clock=()=>new Date().toISOString(),too
      }catch(error){demotedOff(error);}
      demoted.queue=demoted.queue.filter(work=>!personSkip.has(personUnitKey(work)));
      // the Workers AI fallback takes its turn through the SAME class pick, as a unit of the historical share (a Person the lookups left without a name; only with an injected runner, none while AI is off)
-     if(aiOn()&&!aiSettled&&!personPicks.background&&room())personPicks.background={source:'ai-page',personId:'',part:'name',dueSince:'',aiPage:true};
+     if(aiOn()&&!aiSettled&&!personPicks.background&&room()&&!resting())personPicks.background={source:'ai-page',personId:'',part:'name',dueSince:'',aiPage:true};
     }
    }catch(error){counts.personErrors++;counts.lastError=String(error?.code||'person_lane').slice(0,80);logPersonFailure(personStage,error);personPicks={live:null,background:null};}
    if(personDown)personPicks={live:null,background:null};

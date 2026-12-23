@@ -1,7 +1,7 @@
 // AIR-648: the GET/HEAD read-side-effect audit (ADR 0107) of the REGISTERED internal FilmAggregateV1 route. It runs the real built Worker (`dist/server/index.js`, the production bundle through
 // `Worker.fetch`, the real dispatch and the Worker-side Access JWT check), not a re-assembled handler, against the instrumented R2 and D1 of tests/get-write-audit-lib.mjs, in the same realm as the
 // recorders (R2 attempts to read, list and head, caught or not; every D1 statement; every outbound request; background work, dispatches and Workflows).
-//  1. The dispatch: the exact path is registered in the bundle before the storage gate and the write fence, as a path-only route that the generic audit inventory (tests/get-write-audit.mjs) lists.
+//  1. The dispatch: the exact path is registered in the bundle before the storage gate, as a path-only route that the generic audit inventory (tests/get-write-audit.mjs) lists.
 //  2. A seeded canonical Film world (D1, Film/Person d1/open on a verified baseline): real GET and HEAD 200 with their body, status and headers checked; the exact 400, 404, 409, 410, 503 and 405 answers.
 //  3. A refused method reads NOTHING: no D1 statement and no R2 attempt. A refused credential (missing, expired, wrong audience, wrong issuer, not the owner, unconfigured) reads no storage either.
 //  4. All eight generic storage scenarios: a typed answer for every request, and no R2 read or write, no D1 write or changed file, no domain outbound request, background task, dispatch or Workflow.
@@ -21,7 +21,6 @@ const dispatch="if(url.pathname==='"+ROUTE+"')return await filmAggregateInternal
 assert.equal(source.split(dispatch).length-1,1,'the exact path is dispatched once');
 const at=source.indexOf(dispatch);
 assert.ok(source.indexOf("if(!env.BUCKET)return json({error:'Storage unavailable'},503);",at)>at,'the route is dispatched before the storage gate of the routing function');
-assert.ok(source.indexOf('{const fenced=await degradedWriteFence(request,env,url);',at)>at,'the route is dispatched before the write fence');
 assert.match(source,/url\.pathname==='\/api\/internal\/film-aggregate'\)return/,'the generic audit inventory lists the path (path-only route)');
 assert.equal((source.match(/FilmAggregateRoute\.handleFilmAggregateRoute\(/g)||[]).length,1,'one registration of the handler');
 // The public consumers are not switched: no other route or page names the aggregate route.

@@ -314,9 +314,6 @@ export const FILES={
  "letterboxd-admission-closed.mjs": {
   "suite": "core"
  },
- "letterboxd-admission-cutover-operator.mjs": {
-  "suite": "core"
- },
  "letterboxd-admission-documents.mjs": {
   "suite": "core"
  },
@@ -445,6 +442,9 @@ export const FILES={
   "suite": "core"
  },
  "person-catalog-shapes.mjs": {
+  "suite": "core"
+ },
+ "page-titles.mjs": {
   "suite": "core"
  },
  "person-catalog-shell.mjs": {
@@ -1148,9 +1148,6 @@ export const FILES={
  "letterboxd-claim-historical-production.mjs": {
   "suite": "core"
  },
- "letterboxd-frozen-pair-claim.mjs": {
-  "suite": "core"
- },
  "film-metadata-provenance.mjs": {
   "suite": "core"
  },
@@ -1550,9 +1547,6 @@ export const FILES={
   "suite": "core"
  },
  "film-aggregate-bundle-scope.mjs": {
-  "suite": "core"
- },
- "film-aggregate-activation-preflight-production.mjs": {
   "suite": "core"
  },
  "film-aggregate-prediction-route.mjs": {
@@ -2043,9 +2037,6 @@ export const FILES={
   "note": "AIR-903. GET /api/enrichment/view overlays sealed programme members, published watchlist, current lids and verified movie TMDB holders of those lids; it does not dump discovered-films.json, composeWatchlistRead, or completed catalogFilms."
  },
  "letterboxd-claim-provenance-d1.mjs": {
-  "suite": "core"
- },
- "letterboxd-inferred-pair-repair.mjs": {
   "suite": "core"
  },
  "letterboxd-view-double.mjs": {
@@ -3215,25 +3206,19 @@ export const FILES={
  "migration-pattern-limit.mjs": {
   "suite": "core"
  },
- "mirror-fallback-client.mjs": {
-  "suite": "core"
- },
- "mirror-fallback-routes.mjs": {
-  "suite": "core"
- },
  "cohort-fanout.mjs": {
   "suite": "core"
  },
  "cohort-memory-harness-validation.mjs": {
   "suite": "core"
  },
- "mirror-fault-classifier.mjs": {
+ "programme-load-failure-client.mjs": {
   "suite": "core"
  },
- "mirror-read-write-fence.mjs": {
+ "programme-load-failure-routes.mjs": {
   "suite": "core"
  },
- "mirror-read.mjs": {
+ "storage-fault-classifier.mjs": {
   "suite": "core"
  },
  "monitor-policy.mjs": {
@@ -3547,9 +3532,6 @@ export const FILES={
   "suite": "core"
  },
  "prediction-recovery-intent.mjs": {
-  "suite": "core"
- },
- "prediction-alias-census.mjs": {
   "suite": "core"
  },
  "prediction-recovery-slots.mjs": {

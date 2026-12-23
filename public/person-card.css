@@ -1,7 +1,7 @@
 /* ADR 0271: the Person screens' frame and the shared card and portrait. Page layout lives in person-catalog.css and person-page.css. */
-html.people-screen .page-heading,html.people-screen .demo-note,html.people-screen .search-panel,html.people-screen .results,html.people-screen .filter-toggle,html.people-screen .filters,
-html.person-screen .page-heading,html.person-screen .demo-note,html.person-screen .search-panel,html.person-screen .results,html.person-screen .filter-toggle,html.person-screen .filters{display:none!important}
-html.people-screen .workspace,html.person-screen .workspace{display:block}
+/* The programme's two-column frame stays: the sidebar holds only the compact events feed, as on /films (and, as there, is not shown on a phone). */
+html.people-screen .page-heading,html.people-screen .demo-note,html.people-screen .search-panel,html.people-screen .results,html.people-screen .filter-toggle,html.people-screen .filters>:not(.activity),
+html.person-screen .page-heading,html.person-screen .demo-note,html.person-screen .search-panel,html.person-screen .results,html.person-screen .filter-toggle,html.person-screen .filters>:not(.activity){display:none!important}
 .person-screen-root{min-width:0}
 .person-screen-root h1:focus{outline:none}
 .person-portrait{position:relative;display:block;flex:none;width:100%;aspect-ratio:2/3;overflow:hidden;border-radius:8px;background:var(--raised)}
