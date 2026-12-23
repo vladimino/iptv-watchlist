@@ -11,10 +11,11 @@
 //              back with a second no-write pass; anything not reported `already` stops the run.
 //   Both walk the Films with Letterboxd credits by id (--after <filmId> resumes; `next` in the report is that cursor).
 //
-// Letterboxd names of one Film: the stored records when every Letterboxd credits row of the Film is `complete` (no name
-// gap) and every stored Letterboxd record holds exactly one name; otherwise the Film page through the Worker's own
-// fetcher and the shared upstream cooldown. The TMDB response is always read live. A transport answer (challenge, 403,
-// 429, 5xx, timeout, active cooldown) stops the run without trying again. See docs/runbooks/canonical-person-name-link.md.
+// The Letterboxd credit list of a Film is ALWAYS its live Film page (the Worker's own fetcher, through the shared
+// upstream cooldown): D1 cannot prove a stored list complete (a `complete` row may carry a name_only_credit gap), and a
+// missing namesake would break the one-candidate rule of ADR 0276. The TMDB response is read live too. A transport
+// answer (challenge, 403, 429, 5xx, timeout, active cooldown) or a thrown error stops the run without trying again; the
+// report of the Films already done is kept. See docs/runbooks/canonical-person-name-link.md.
 import {createHash} from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -71,17 +72,6 @@ const anchorsOf=async(db,filmId)=>{
  return {tmdb:only('tmdb'),letterboxd:only('letterboxd')};
 };
 
-// -> the complete Letterboxd credit list from D1, or null when D1 cannot prove it is complete and named.
-export async function storedCredits(db,filmId){
- const state=await rowsOf(db,"SELECT status,reason FROM catalog_enrichment_state WHERE film_id=? AND part='credits' AND source='letterboxd' AND status<>'not_applicable'",[filmId]);
- if(!state.length||state.some(row=>row.status!=='complete'||row.reason))return null;
- const rows=await rowsOf(db,"SELECT DISTINCT c.record_id,c.role,a.value AS name FROM film_person_credit_record c LEFT JOIN person_record_alias a ON a.record_id=c.record_id AND a.kind='name' WHERE c.film_id=? AND "+LETTERBOXD_RECORD,[filmId]);
- const names=new Map();
- for(const row of rows){const key=row.record_id+'\n'+row.role;if(!names.has(key))names.set(key,[]);if(row.name)names.get(key).push(row.name);}
- if(!names.size||[...names.values()].some(list=>new Set(list).size!==1))return null;
- return [...names].map(([key,list])=>{const [recordId,role]=key.split('\n');return {role,key:recordId.slice(recordId.indexOf('/')+1),name:list[0],nameOnly:false};});
-}
-
 const VERDICTS=['already','skipped','conflicts','failed'];
 export async function backfill({db,writeDb,env,apply,at,after='',limit=null,fetchImpl=fetch,tools=loadPageTools(),sleep}){
  const schema=await readPersonSchema({DB:db});
@@ -90,31 +80,29 @@ export async function backfill({db,writeDb,env,apply,at,after='',limit=null,fetc
  const coordinator=createCoordinator({DB:apply?writeDb:db},{caller:CALLER,traffic:false});
  const sourceFetch=pacedSources(fetchImpl,sleep?{sleep}:{});
  const linkEnv={DB:apply?writeDb:db};
- const totals={films:0,stored:0,fetched:0,writable:0,linked:0,claimed:0,already:0,skipped:0,conflicts:0,ambiguous:0,failed:0};
+ const totals={films:0,fetched:0,writable:0,linked:0,claimed:0,already:0,skipped:0,conflicts:0,ambiguous:0,failed:0};
  const films=[],writablePairs=new Set();
  let cursor=after,stopped=null,done=false;
  while(limit===null||totals.films<limit){
   const filmId=await nextFilm(db,cursor);
   if(!filmId){done=true;break;}
+  try{
   const entry={filmId};
   const skip=reason=>{entry.reason=reason;films.push(entry);totals.films++;cursor=filmId;};
   const anchors=await anchorsOf(db,filmId);
   if(!anchors.tmdb){skip('no_trusted_tmdb');continue;}
-  let letterboxd=await storedCredits(db,filmId),fromPage=false;
-  if(!letterboxd){
-   if(!anchors.letterboxd){skip('no_letterboxd_anchor');continue;}
-   const cooling=await coordinator.peek('letterboxd');
-   if(cooling.skip||cooling.wouldSkip){stopped={source:'letterboxd',reason:'upstream_cooldown',filmId};break;}
-   const page=await fetchLetterboxd({DB:linkEnv.DB},{lid:anchors.letterboxd,tmdbAnchor:anchors.tmdb,coordinator,fetchImpl:sourceFetch,tools});
-   if(page.status==='transport'){stopped={source:'letterboxd',reason:page.reason,filmId};break;}
-   if(page.status!=='ok'||page.credits.status!=='ok'){skip('letterboxd_'+(page.status!=='ok'?page.reason:'credits_unreadable'));continue;}
-   letterboxd=page.credits.items;fromPage=true;
-  }
+  if(!anchors.letterboxd){skip('no_letterboxd_anchor');continue;}
+  const cooling=await coordinator.peek('letterboxd');
+  if(cooling.skip||cooling.wouldSkip){stopped={source:'letterboxd',reason:'upstream_cooldown',filmId};break;}
+  const page=await fetchLetterboxd({DB:linkEnv.DB},{lid:anchors.letterboxd,tmdbAnchor:anchors.tmdb,coordinator,fetchImpl:sourceFetch,tools});
+  if(page.status==='transport'){stopped={source:'letterboxd',reason:page.reason,filmId};break;}
+  if(page.status!=='ok'||page.credits.status!=='ok'){skip('letterboxd_'+(page.status!=='ok'?page.reason:'credits_unreadable'));continue;}
+  const letterboxd=page.credits.items;
   const answer=await fetchTmdb(env,{id:anchors.tmdb,coordinator,fetchImpl:sourceFetch});
   if(answer.status==='transport'){stopped={source:'tmdb',reason:answer.reason,filmId};break;}
   if(answer.httpStatus===401)throw stop('tmdb_token_rejected');
   if(answer.status!=='ok'||answer.credits.status!=='ok'){skip('tmdb_'+(answer.status!=='ok'?answer.reason:'credits_unreadable'));continue;}
-  totals[fromPage?'fetched':'stored']++;
+  totals.fetched++;
   const input={filmId,tmdbId:anchors.tmdb,letterboxd,tmdb:answer.credits.items,at};
   const result=await linkFilmCreditNames(linkEnv,apply?input:{...input,canWrite:async()=>false});
   if(result.state==='unanchored'){skip('unanchored');continue;}
@@ -136,6 +124,12 @@ export async function backfill({db,writeDb,env,apply,at,after='',limit=null,fetc
    if(stopped){films.push(entry);break;}
   }
   films.push(entry);totals.films++;cursor=filmId;
+  }catch(error){
+   // the Films already done stay in the report; this one is not passed by the cursor
+   const thrown=normalize(error);
+   stopped={source:'error',reason:thrown.reason,filmId,...(thrown.details&&Object.keys(thrown.details).length?{details:thrown.details}:{})};
+   break;
+  }
  }
  return {operation:apply?'apply':'dry-run',complete:done&&!stopped,stopped,next:cursor,totals:{...totals,...(apply?{}:{writablePairs:writablePairs.size})},films};
 }
@@ -185,7 +179,7 @@ export async function runNameLinkProduction({argv=process.argv,env=process.env,f
   const result=await backfill({db:readOnly(unbound(binding)),writeDb:apply?unbound(binding):null,env,apply,at:params.at??new Date().toISOString(),after:params.after,limit:params.limit,fetchImpl,tools:deps?.tools,sleep:deps?.sleep});
   let afterMark=null;
   if(apply&&target)try{afterMark=await readBookmark(target,paced);}catch{afterMark=null;}
-  return {exit:result.stopped?3:0,result:{...result,operatorSha256:operatorSha256(),...(ctx.bookmark?{bookmarkBefore:ctx.bookmark}:{}),...(afterMark?{bookmarkAfter:afterMark}:{})}};
+  return {exit:result.stopped?3:0,result:{...result,writeState:ctx.writeState,operatorSha256:operatorSha256(),...(ctx.bookmark?{bookmarkBefore:ctx.bookmark}:{}),...(afterMark?{bookmarkAfter:afterMark}:{})}};
  }catch(error){
   const stopError=normalize(error);
   return {exit:stopError.exit,result:{reason:stopError.reason,writeState:ctx.writeState,...(stopError.details&&Object.keys(stopError.details).length?{details:stopError.details}:{})}};

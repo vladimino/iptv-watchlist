@@ -6,7 +6,7 @@ Operator: [`scripts/canonical-person-name-link-production.mjs`](../../scripts/ca
 
 ## What it does
 
-It walks the Films that have Letterboxd credit records, by Film id. Per Film it takes the complete Letterboxd credit names (from D1 when the Film's Letterboxd credits rows are all `complete` and every record holds exactly one name, otherwise from the Film page) and the live TMDB response, and calls `linkFilmCreditNames`. It has no matching or merge logic of its own, and no migration, queue, flag or Task. It stores no names: the writer does not need them.
+It walks the Films that have Letterboxd credit records, by Film id. Per Film it takes the Letterboxd credit list from the live Film page and the live TMDB response, and calls `linkFilmCreditNames`. It never takes the list from D1: a stored `complete` credits row can still carry a `name_only_credit` gap, and a missing namesake would break the one-candidate rule. So each Film costs one Letterboxd page read, on every run including a replay. It has no matching or merge logic of its own, and no migration, queue, flag or Task. It stores no names: the writer does not need them.
 
 Films skipped with a reason: `no_trusted_tmdb`, `no_letterboxd_anchor`, `unanchored`, `letterboxd_<reason>` (not found, disagreement, unreadable), `tmdb_<reason>`.
 
@@ -23,12 +23,13 @@ node scripts/canonical-person-name-link-production.mjs --target iptv --apply --c
 The report is the last line of standard output (the shared cooldown may log lines before it). It holds `films` (per-Film `writable`, `linked`, `claimed`, `already`, `skipped`, `conflicts`, `ambiguous`, `failed`), `totals`, `next`, `complete` and `stopped`. Keep it outside the repository: it names people.
 
 - The dry run writes nothing, so it cannot record a challenge in the shared cooldown: after a Letterboxd stop, wait before any further Letterboxd work. `writable` means the writer would attempt the pair; `merge_unproven` shows only at apply.
+- Run outside the EPG publication windows: this operator takes no publication hold.
 - Apply one bounded window at a time and pass `next` as `--after`. A replay writes nothing.
 - Requests are sequential: at least 2 s between Letterboxd requests and 250 ms between TMDB requests. An active Letterboxd cooldown stops before the request.
 
 ## Stops
 
-Exit 3 with `stopped`: a transport answer (`challenge`, `forbidden`, `rate_limited`, `upstream_cooldown`, 5xx, timeout), `link_write_failed` or `readback_mismatch`. Exit 3 with `reason`: authority, token, pin or D1 failures; `writeState` says whether anything may have been written. No automatic retry. On a challenge, do not rerun until the cooldown has passed and the owner agrees (AIR-951). After a D1 stop, read back first; a rerun from the same `--after` is safe.
+Exit 3 with `stopped`: a transport answer (`challenge`, `forbidden`, `rate_limited`, `upstream_cooldown`, 5xx, timeout), `link_write_failed`, `readback_mismatch` or a thrown error (D1, token); the report of the Films already done is kept and `next` does not pass the stopped Film. Exit 3 with `reason`: failures before the walk (authority, token, pin, target); `writeState` says whether anything may have been written. No automatic retry. On a challenge, do not rerun until the cooldown has passed and the owner agrees (AIR-951). After a D1 stop, read back first; a rerun from the same `--after` is safe.
 
 ## Readback
 

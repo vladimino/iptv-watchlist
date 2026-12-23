@@ -22,7 +22,7 @@ const holder = (file, record) => one(file, `SELECT person_id FROM person_record 
 const TABLES = ['person', 'person_record', 'person_record_external_id', 'person_record_alias', 'person_redirect', 'person_merge', 'person_merge_member', 'person_key_claim', 'canonical_revision', 'film_person_credit_record', 'catalog_enrichment_state', 'upstream_cooldown'];
 const dump = file => JSON.stringify(TABLES.map(table => sql(file, 'SELECT * FROM ' + table + ' ORDER BY 1,2,3')));
 
-// Both Persons of one human exist; the Film's credits are the Letterboxd ones. `stored`: the Film row says they are complete and named.
+// Both Persons of one human exist; the Film's credits are the Letterboxd ones. `stored`: D1 holds a name and a `complete` credits row.
 async function world({stored = false} = {}) {
   const file = chain.replace(/\.sqlite$/, '-op' + (copies++) + '.sqlite');
   fs.copyFileSync(chain, file);
@@ -80,12 +80,24 @@ assert.throws(() => Op.parseArgs(['node', 'op', '--dry-run']), error => error.re
   assert.deepEqual([resumed.result.totals.films, resumed.result.complete], [0, true]);
 }
 
-// ---- complete named stored records need no Letterboxd request ----
+// ---- D1 is never the credit list: a `complete` row with a name-only gap still fetches the page, and the slugless namesake blocks the pair ----
 {
   const file = await world({stored: true});
-  const impl = sources();
-  const applied = await run(file, applyArgs, impl);
-  assert.deepEqual([applied.result.totals.stored, applied.result.totals.linked, letterboxdCalls(impl)], [1, 1, 0], JSON.stringify(applied.result));
+  exec(file, `UPDATE catalog_enrichment_state SET gaps_json='[{"gap":"name_only_credit","name":"Kiefer Sutherland"}]' WHERE film_id='${FILM}'`);
+  const before = dump(file);
+  const impl = sources({lb: lbPage({tmdb: ['31017'], actors: [{name: 'Kiefer Sutherland', url: '/actor/kiefer-sutherland/'}, {name: 'Kiefer Sutherland'}]})});
+  const out = await run(file, applyArgs, impl);
+  assert.deepEqual([out.exit, out.result.totals.linked, out.result.totals.ambiguous, letterboxdCalls(impl)], [0, 0, 1, 2], JSON.stringify(out.result));
+  assert.equal(dump(file), before);
+}
+
+// ---- a thrown D1 error stops with the report kept and the cursor before the Film ----
+{
+  const file = await world();
+  const db = d1Standin(file);
+  const binding = {...db, prepare: text => { if (text.includes('FROM film_external_id WHERE film_id=? AND scheme IN')) throw new Error('D1 down'); return db.prepare(text); }, batch: list => db.batch(list)};
+  const out = await Op.runNameLinkProduction({argv: argv(...applyArgs), env: {TMDB_API_READ_ACCESS_TOKEN: 't'}, fetchImpl: sources(), deps: {binding, tools, sleep: async () => {}}});
+  assert.deepEqual([out.exit, out.result.stopped.filmId, out.result.next, out.result.films], [3, FILM, '', []], JSON.stringify(out.result));
 }
 
 // ---- a split pair and a rejected pair are left alone ----
