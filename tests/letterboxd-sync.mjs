@@ -912,4 +912,31 @@ async function wholeRun({ratings,watchlist,reconcile=okPort('done'),now=T('2026-
   assert.deepEqual([o.outcome,o.counts,o.event],['interrupted',null,undefined]);
  }
 }
+// AIR-1054: a short D1 fault. The reconciliation and the close are tried again in the SAME run; a successor run publishes what the first scan observed instead of scanning again.
+{
+ const films=[{id:'3oAs',title:'Teenage Mutant Ninja Turtles',year:2014}];
+ const committed=okPort('committed',{snapshotVersion:41,total:396,added:films,addedCount:1,removed:[],removedCount:0});
+ const stepsOf=(failures,slept)=>({async do(name,fn){if(name.startsWith('close-')&&failures.n>0){failures.n--;return {closed:false,reason:'d1_unavailable'};}return fn();},async sleepUntil(name){slept.push(name.replace(/-\d+$/,''));}});
+ const events=f=>f.db.sql("SELECT type,payload_json AS p FROM letterboxd_slot_event ORDER BY type").map(r=>JSON.parse(r.p));
+ // One failed reconciliation and one failed close: one run, two pauses, the slot closes.
+ let thrown=0;const slept=[],flaky={run:async()=>{if(!thrown++)throw new Error('D1 outage');return {done:true,outcome:'done'};}};
+ const now=T('2026-11-21T09:40:00Z');
+ const one=await wholeRun({ratings:okPort('finished'),watchlist:committed,reconcile:flaky,hooks:{},now,b:bucket()});
+ assert.equal(one.result.status,'finished');assert.equal(thrown,2,'the thrown reconciliation is tried again');
+ {const f=fresh(),wf=workflow(),e=env({db:f.db,wf});await activate(e);const started=await Sync.ensure(e,{now});
+  const r=await Sync.run(e,{slotKey:started.slot,series:0,epoch:1},stepsOf({n:1},slept),{now:()=>now+60000,ports:{ratings:okPort('finished'),watchlist:committed,reconcile:okPort('done')}});
+  assert.equal(r.reason,'complete');assert.deepEqual(slept,['close-retry']);}
+ // The close keeps failing: the run ends unclosed, the successor series publishes the carried films and never scans again.
+ const f=fresh(),wf=workflow(),e=env({db:f.db,wf});await activate(e);const started=await Sync.ensure(e,{now});
+ const first=await Sync.run(e,{slotKey:started.slot,series:0,epoch:1},stepsOf({n:9},[]),{now:()=>now+60000,ports:{ratings:okPort('finished'),watchlist:committed,reconcile:okPort('done')}});
+ assert.equal(first.stopped,true);assert.equal(events(f).length,0);
+ wf.instances.get('lbsync_20261121_1030_0').status='complete';
+ const again=await Sync.ensure(e,{now:now+3600000});assert.equal(again.series,1);
+ let scans=0,drains=0;
+ const rescan={run:async()=>{scans++;return {done:true,outcome:'no_change'};},afterRecorded:async()=>{drains++;return {drained:true};}};
+ const second=await Sync.run(e,{slotKey:started.slot,series:1,epoch:1},step(),{now:()=>now+3660000,ports:{ratings:okPort('finished'),watchlist:rescan,reconcile:okPort('done')}});
+ assert.equal(second.reason,'complete');assert.equal(scans,0,'no second scan');assert.equal(drains,1,'the pending effects of the snapshot are applied');
+ const wl=events(f).find(x=>x.type==='watchlist');
+ assert.deepEqual([wl.outcome,wl.addedCount,wl.added.map(x=>x.id),wl.snapshotVersion],['committed',1,['3oAs'],41]);
+}
 console.log('letterboxd-sync ok');
