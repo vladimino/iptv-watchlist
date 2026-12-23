@@ -301,9 +301,9 @@ flowchart LR
     obs --> answer
 ```
 
-## Not implemented (except the inert card composition): the «Программа» section ([ADR 0284](../adr/0284-programme-section-choose-films-by-tv-channel.md), Accepted)
+## Not implemented (except two inert readers): the «Программа» section ([ADR 0284](../adr/0284-programme-section-choose-films-by-tv-channel.md), Accepted)
 
-**Future design.** The ADR is accepted and implementation is separate work. Only the card composition by `film.id` exists (`guideFilmCards` in `src/person-page-route.js`), and it is inert: no route or page calls it. Nothing else below exists in the code. A page `/guide` to choose films by TV channel: a sidebar of channels by category with showing counters, and a feed with one full Film Card per show, opened around now and extended in both directions on the client. One read returns the window index of accepted shows, the other composes up to 24 cards; both compose everything by `film.id` from the published show rows and the owning domains; no programme document, R2 copy or storage-key bridge is read ([mockup](../adr/assets/0284-programme-mockup.html)).
+**Future design.** The ADR is accepted and implementation is separate work. Only two inert readers exist, called by no route or page: the window read and epoch (`readGuideWindow`, `readGuideEpoch` in `src/availability-reader.js`) and the card composition by `film.id` (`guideFilmCards` in `src/person-page-route.js`). Nothing else below exists in the code. A page `/guide` to choose films by TV channel: a sidebar of channels by category with showing counters, and a feed with one full Film Card per show, opened around now and extended in both directions on the client. One read returns the window index of accepted shows, the other composes up to 24 cards; both compose everything by `film.id` from the published show rows and the owning domains; no programme document, R2 copy or storage-key bridge is read ([mockup](../adr/assets/0284-programme-mockup.html)).
 
 ```mermaid
 flowchart LR
