@@ -112,6 +112,10 @@ async function stageWorld({columns=true,onBatch=null}={}){
  const out=await Candidates.identityStep(w.env,{sha:SHA,fetchImpl:async()=>{fetched++;return http(404,'');},lidOnlyRules:RULES});
  assert.deepEqual([out.pending,out.remaining,fetched],[false,0,0],JSON.stringify(out));
  assert.deepEqual(w.row(),before);assert.deepEqual(w.facts(),[]);
+ // An explicit code is no way around it: the row would collide with itself and be written as same_title_year.
+ const named=await Candidates.identityStep(w.env,{sha:SHA,code:LID,fetchImpl:async()=>{fetched++;return http(404,'');},lidOnlyRules:RULES});
+ assert.deepEqual([named.error,fetched],['not_eligible',0],JSON.stringify(named));
+ assert.deepEqual(w.row(),before);assert.deepEqual(w.facts(),[]);
 }
 
 // With the columns: a movie, a Film without a TMDB id and a TV Film each reach `verified` with both facts.
