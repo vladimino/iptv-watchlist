@@ -488,11 +488,55 @@ const ready = copy(base);
   assert.ok(read.body.next, 'the last settled cursor is kept');
 
   const dry = envOf(copy(base));
-  let page = 0;
-  const moving = async (db, options) => { const result = await planPersonSearchBackfillPage(db, options); if (++page === 2) result.pins.start = {...result.pins.start, persons: 0}; result.unavailableByCode = {'Yolkin Test!': 1}; return result; };
-  const answer = await run(dry, {mode: 'dry_run', limit: 2, pages: 20}, {planPage: moving});
-  assert.equal(answer.body.pinsStable, false);
+  const coded = async (db, options) => { const result = await planPersonSearchBackfillPage(db, options); result.unavailableByCode = {'Yolkin Test!': 1}; return result; };
+  const answer = await run(dry, {mode: 'dry_run', limit: 2, pages: 20}, {planPage: coded});
   assert.deepEqual(Object.keys(answer.body.unavailableByCode), ['person_search_unit_unbuildable']);
-  assert.equal((await run(dry, {mode: 'dry_run', limit: 2, pages: 20})).body.pinsStable, true);
+  // pinsStable is about the hard pins only: a data writer does not move it, a pin that moves during the call does
+  for (const [change, stable] of [[`UPDATE canonical_revision SET revision=revision+1 WHERE kind='person' AND id=${q(H)}`, true], [MOVE_GENERATION, false], [HOLD, false]]) {
+    const file = copy(base);
+    let pages = 0;
+    const moving = async (db, options) => { const result = await planPersonSearchBackfillPage(db, options); if (++pages === 2) exec(file, change); return result; };
+    assert.equal((await run(envOf(file), {mode: 'dry_run', limit: 2, pages: 20}, {planPage: moving})).body.pinsStable, stable, change);
+  }
+}
+
+// ---- 15. cost: a page reads rows in proportion to the page. No statement of dry_run, apply or a parity range walk scans a stored table (production holds 241 000 Persons) ----
+{
+  const file = copy(base);
+  let seen = [];
+  const env = envOf(file, {onQuery: text => { seen.push(text); }, onBatch: statements => { seen.push(...statements.map(item => item.text)); }});
+  const scans = async (args, expected) => {
+    seen = [];
+    const out = await run(env, args);
+    assert.equal(out.status, 200, JSON.stringify(out.body));
+    const statements = [...seen];
+    assert.ok(statements.length > 5, args.mode);
+    const found = [];
+    for (const text of statements) {
+      for (const {detail} of (await env.DB.prepare('EXPLAIN QUERY PLAN ' + text).all()).results) {
+        // json_each over a bound list and a VALUES list are not stored tables
+        if (/\bSCAN (?!(\d+ )?CONSTANT|\d+-ROW VALUES)/.test(detail) && !/VIRTUAL TABLE/.test(detail)) found.push(detail.replace(/^\W+/, '').split(' ').slice(0, 2).join(' '));
+      }
+    }
+    assert.deepEqual([...new Set(found)], expected, args.mode + ' scans');
+    return out;
+  };
+  await scans({mode: 'dry_run', limit: 2}, []);
+  await scans(await write(env, {mode: 'apply', limit: 2}), []);
+  await scans(await write(env, {mode: 'apply', limit: 2}), []);
+  // the one count of the Persons starts a pass; a continued pass reads it from its checkpoint
+  const started = await scans({mode: 'parity', limit: 2}, ['SCAN person']);
+  await scans({mode: 'parity', passId: started.body.passId, limit: 2}, []);
+}
+
+// ---- 16. under a writer that never stops, one parity call reads the whole catalog at most twice ----
+{
+  const file = copy(base);
+  await applyAll(envOf(file));
+  let settles = 0;
+  // a settle binds several ranges, a range walk one
+  const env = envOf(file, {onQuery: text => { if (text.includes('AS members') && text.includes('],[')) { settles += 1; exec(file, `UPDATE canonical_revision SET revision=revision+1 WHERE kind='person' AND id=${q(H)}`); } }});
+  const out = await run(env, {mode: 'parity', limit: 2, pages: 20});
+  assert.deepEqual([out.status, out.body.complete, settles], [200, false, 2], JSON.stringify(out.body));
 }
 process.stdout.write('person-search-index-operator: ok\n');

@@ -64,3 +64,21 @@ export async function readPersonFilmsByYear(env, input = {}) {
   const last = films[films.length - 1];
   return {found: true, moved: false, id: located.id, redirected: located.redirected, films, nextCursor: rows.length > limit ? encodeCursor({kind: 'film', personId: located.id, role, after: JSON.stringify([scope, last.year, last.filmId]), member}) : null};
 }
+// AIR-1020. The WHOLE filtered filmography for the Person statistics: the same statement as a page, so a number and the list it describes never disagree. Above the cap the read is refused, never cut.
+export const PERSON_STATS_MAX_FILMS = 2000;
+// -> {found, moved, id, films:[{filmId,year}]} in the default page order (new to old, unknown year last).
+export async function readAllPersonFilms(env, {personId, filters = [], max = PERSON_STATS_MAX_FILMS}) {
+  const db = database(env);
+  const located = await locatePerson(db, env, personId);
+  if (!located.found) return {found: false, moved: false, id: located.id, films: []};
+  const query = personFilmsByYearSql({filters, limit: max});
+  const [rows, members, retired] = await readBatch(db, [
+    [query.sql, [located.id, ...query.params], 'many'],
+    ['SELECT record_id FROM person_record WHERE person_id=? ORDER BY record_id', [located.id], 'many'],
+    [RETIRED_CREDIT_SQL, [located.id], 'one'],
+  ]);
+  if (await membershipDigest(located.id, located.recordIds) !== await membershipDigest(located.id, members.map(row => row.record_id))) return {found: true, moved: true, id: located.id, films: []};
+  if (retired) { const error = failed('person_filmography_noncanonical'); error.filmId = retired.film_id; error.redirectedTo = retired.to_film_id; throw error; }
+  if (rows.length > max) return {found: true, moved: false, tooLarge: true, id: located.id, films: []};
+  return {found: true, moved: false, id: located.id, films: rows.map(row => ({filmId: row.film_id, year: row.year === null || row.year === undefined ? null : Number(row.year)}))};
+}

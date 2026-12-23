@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
-import {fixture,detail as checkDetail,filmography as checkFilmography} from './support/person-catalog-shapes.mjs';
+import {fixture,detail as checkDetail,filmography as checkFilmography,stats as checkStats,toWatch as checkToWatch} from './support/person-catalog-shapes.mjs';
 
 const read=path=>fs.readFileSync(path,'utf8');
 const plain=value=>JSON.parse(JSON.stringify(value));
@@ -47,25 +47,26 @@ class Node{
 // ---- the page under test: requests wait until the test answers them ---------------------------------------------------------------------
 function open(){
  const document={activeElement:null,addEventListener(){}},window={scrollY:0,scrollTo:(x,y)=>{window.scrollY=y;window.onscroll?.();},addEventListener:(type,listener)=>{window.onscroll=listener;},removeEventListener:(type,listener)=>{assert.equal(listener,window.onscroll);window.onscroll=null;}};
- const pending=[],replaced=[],root=new Node(document,'section');
+ // The statistics reads wait apart, so that the header and filmography expectations stay about those two.
+ const pending=[],blocks=[],replaced=[],root=new Node(document,'section');
  const fetch=(path,{signal})=>new Promise((resolve,reject)=>{
   assert.ok(path.startsWith('/api/catalog/person/'),path);
-  pending.push({path,signal,resolve,reject});
+  (/\/(stats|to-watch)$/.test(path)?blocks:pending).push({path,signal,resolve,reject});
  });
  const context=vm.createContext({document,window,fetch,URL,URLSearchParams,AbortController,setTimeout,clearTimeout});
  vm.runInContext(['catalog-search','person-card','person-page'].map(name=>read('public/'+name+'.js')).join('\n')+'\nglobalThis.Page=PersonPage;',context);
  const page={
-  Page:context.Page,root,window,document,pending,replaced,
+  Page:context.Page,root,window,document,pending,blocks,replaced,
   show(href,navigation='load',personId){
    const url=new URL(href,'https://iptv.test'),segment=url.pathname.split('/')[2];
    context.Page.show(root,{navigation,url,segment,personId:personId===undefined?decodeURIComponent(segment):personId,replace:value=>replaced.push(value)});
   },
   async answer(match,body,{status=200,check=true}={}){
-   const index=pending.findIndex(item=>typeof match==='string'?item.path===match:match.test(item.path));
-   assert.ok(index>=0,'no request '+match+' among '+pending.map(item=>item.path).join(' '));
-   const [request]=pending.splice(index,1);
+   const fits=item=>typeof match==='string'?item.path===match:match.test(item.path),queue=pending.some(fits)?pending:blocks,index=queue.findIndex(fits);
+   assert.ok(index>=0,'no request '+match+' among '+[...pending,...blocks].map(item=>item.path).join(' '));
+   const [request]=queue.splice(index,1);
    if(body instanceof Error)request.reject(body);
-   else{if(check)(body.contract==='person-detail/1'?checkDetail:checkFilmography)(body);request.resolve({status,json:async()=>body});}
+   else{if(check)({'person-detail/1':checkDetail,'person-stats/1':checkStats,'person-to-watch/1':checkToWatch}[body.contract]||checkFilmography)(body);request.resolve({status,json:async()=>body});}
    await settle();
   },
   part:name=>root.querySelector(`[data-person-part="${name}"]`),
@@ -95,7 +96,7 @@ async function opened(films,options,href=HREF){
  assert.equal(page.text('name'),'Персоналия');assert.match(page.text('state'),/Загружаем/);assert.match(page.text('status'),/Загружаем фильмографию/);
  assert.equal(page.part('portrait').textContent,'Нет фото','the box is there while loading');
  await page.answer(API,found);
- assert.deepEqual(['name','original','roles','counters'].map(page.text),['Анна Пример','Anna Example','Актёр · Режиссёр','Фильмов в каталоге: 12 · Просмотрено: 3']);
+ assert.deepEqual(['name','original','roles','counters'].map(page.text),['Анна Пример','Anna Example','Актёр · Режиссёр','Фильмов в каталоге: 12']);
  assert.match(page.text('attribution'),/TMDB/);assert.equal(page.part('portrait').querySelectorAll('img').length,1);
  await page.answer(LIST,fixture('filmography-ok'));
  assert.deepEqual(page.years(),['1977','Год неизвестен']);
@@ -131,12 +132,14 @@ async function opened(films,options,href=HREF){
 {
  const page=open();page.show('/person/person%3Aactor%2F9');
  await page.answer(/9$/,fixture('detail-unnamed'));await page.answer(/filmography/,list([],{personId:'person:actor/9'}));
- assert.equal(page.text('name'),'Имя неизвестно');assert.equal(page.text('counters'),'Фильмов в каталоге: 1 · Просмотрено: 0','a known zero is a zero');
+ assert.equal(page.text('name'),'Имя неизвестно');await page.answer(/stats$/,{...fixture('stats-ok'),personId:'person:actor/9',watched:{films:1,watched:0,uncertain:0}});
+ assert.match(page.text('counters'),/Просмотрено 0 из 1 · 0%/,'a known zero is a zero');
  assert.equal(page.text('status'),'В каталоге пока нет фильмов этой персоны.');assert.equal(page.action('reset').hidden,true);
 }
 {
  const page=open();page.show(HREF);
  await page.answer(API,{...found,person:{...found.person,counters:{films:null,watched:null},originalName:found.person.name}});
+ await page.answer(/stats$/,new Error('offline'),{check:false});
  assert.equal(page.text('counters'),'Фильмов в каталоге: нет данных · Просмотрено: нет данных');assert.equal(page.text('original'),'');
 }
 
@@ -172,7 +175,7 @@ for(const [body,options,name,reload] of [
  await page.answer(/7$/,fixture('detail-redirected'));
  assert.deepEqual(page.replaced,[HREF+'?role=actor']);assert.deepEqual(page.films(),['film:a']);
  page.action('more').fire('click');
- assert.equal(page.pending[0].path,LIST+'?role=actor&cursor=c1','the survivor is asked from now on');
+ assert.equal(page.pending.at(-1).path,LIST+'?role=actor&cursor=c1','the survivor is asked from now on');
  await page.answer(LIST+'?role=actor&cursor=c1',list([film('b')]));
  assert.deepEqual(page.films(),['film:a','film:b'],'the cursor given under the old id continues at the survivor');assert.equal(page.action('more').hidden,true);
 }
@@ -314,6 +317,54 @@ for(const reason of ['person_cursor_stale','person_cursor_invalid']){
  assert.equal(page.replaced.length,1,'one set of listeners per root');
 }
 
+// ---- statistics blocks (AIR-1020) -------------------------------------------------------------------------------------------------------
+const statsBody=(change={})=>({...fixture('stats-ok'),personId:ID,...change}),toWatchBody=(change={})=>({...fixture('to-watch-ok'),personId:ID,...change});
+async function withStats(stats,toWatch){
+ const page=open();page.show(HREF);
+ await page.answer(API,found);await page.answer(LIST,list([film('a')]));
+ assert.deepEqual(page.blocks.map(item=>item.path),[API+'/stats',API+'/to-watch'],'two separate reads once the Person is known');
+ await page.answer(/stats$/,stats,{check:!(stats instanceof Error)});await page.answer(/to-watch$/,toWatch,{check:!(toWatch instanceof Error)});
+ return page;
+}
+{
+ const page=await withStats(statsBody(),toWatchBody());
+ assert.match(page.text('counters'),/Просмотрено 16 из 29 · 55%13 без отметки о просмотре/);
+ assert.equal(page.part('counters').querySelector('div.person-bar').getAttribute('aria-valuenow'),'16');
+ assert.match(page.text('stats'),/Моя средняя оценка4,1 ★по 16 оценкамЛучший: Лучший пример · 5,0Худший: Худший пример и ещё 2 · 3,0/);
+ assert.equal(page.part('stats').querySelectorAll('li').length,10);
+ assert.deepEqual(page.part('stats').querySelectorAll('a.film-open').map(link=>link.getAttribute('href')),['/film/film%3Atmdb%3A11','/film/film%3Al5']);
+ assert.match(page.text('towatch'),/Можно досмотреть: 6 фильмов в программеПервый, Второй, Третий и ещё 3Показать/);
+ page.filter('role','actor').fire('click');page.filter('watchlist').fire('click');
+ page.action('towatch').fire('click');
+ assert.equal(page.replaced.at(-1),HREF+'?status=unmarked&programme=1','the button sets exactly the counted set');
+ assert.equal(page.pending.at(-1).path,LIST+'?status=unmarked&programme=1');
+ await page.answer(LIST+'?status=unmarked&programme=1',list([film('a')]));
+ page.Page.hide();page.show(HREF+'?status=unmarked&programme=1','pop');
+ assert.deepEqual([page.blocks.length,page.pending.filter(item=>!item.signal.aborted).length],[0,0],'Back keeps the statistics without reading them again');
+ assert.match(page.text('towatch'),/Можно досмотреть: 6/);
+}
+{
+ const none={count:0,average:null,unread:0,histogram:Array(10).fill(0),best:null,worst:null};
+ const page=await withStats(statsBody({watched:{films:3,watched:0,uncertain:0},ratings:none}),toWatchBody({count:0,films:[]}));
+ assert.equal(page.text('stats'),'','no ratings, no rating blocks');assert.equal(page.text('towatch'),'');
+ assert.match(page.text('counters'),/Просмотрено 0 из 3 · 0%/);
+}
+{
+ const page=await withStats(statsBody({watched:{films:3,watched:0,uncertain:2},ratings:{count:0,average:null,unread:2,histogram:Array(10).fill(0),best:null,worst:null}}),toWatchBody({count:0,films:[],programme:{state:'incomplete'}}));
+ assert.equal(page.text('counters'),'Фильмов в каталоге: 3 · Просмотрено: нет полных данных','incomplete coverage is never a zero');
+ assert.equal(page.text('stats'),'Мои оценки: нет полных данных');assert.equal(page.text('towatch'),'Можно досмотреть: программа: данные неполные.');
+}
+{
+ const page=await withStats(statsBody({watched:{films:4,watched:1,uncertain:2}}),toWatchBody({count:1,films:[toWatchBody().films[0]],uncertain:1,programme:{state:'incomplete'}}));
+ assert.match(page.text('counters'),/^Просмотрено не меньше 1 из 43 без отметки о просмотре, из них у 2 данные неполные$/);
+ assert.match(page.text('towatch'),/не меньше 1 фильм в программеПервыйУ 1 из них данные о просмотре неполные\. Программа: данные неполные\./);
+}
+{
+ const page=await withStats(new Error('offline'),new Error('offline'));
+ assert.equal(page.text('counters'),'Фильмов в каталоге: 12 · Просмотрено: нет данных');
+ assert.equal(page.text('stats'),'Мои оценки: нет данных');assert.equal(page.text('towatch'),'Можно досмотреть: нет данных');
+}
+
 // ---- the parts outside this module that it relies on ----------------------------------------------------------------------------------------
 // Every way out of a Person screen: a browser stores the scroll of the entry it leaves at pushState, and closing the screen moves the page.
 {
@@ -336,5 +387,6 @@ function filmFiltersChanged(){return false;}function readUrlState(){return {};}f
 }
 const css=read('public/person-page.css');
 assert.match(css,/\.person-film-poster\{[^}]*width:64px;height:96px/);
+assert.match(css,/\.person-card-stat a\.film-open::after\{content:none\}/,'a title inside a statistics card does not cover the page');
 assert.doesNotMatch(read('public/person-page.js'),/localStorage|sessionStorage|setInterval|method:/,'reads only, no storage');
 console.log('Person page: header, filmography, filters, pages, redirect, typed states, late answers, Back');

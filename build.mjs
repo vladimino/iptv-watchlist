@@ -455,7 +455,7 @@ writeAtomic('dist/server/index.js',[
   'const {decodeCursor,encodeCursor,membershipDigest,pageLimit,ROLES}=CanonicalPersonReadModel;'),
  scopedImports('src/person-page-route.js','PersonPageRoute','const {database,many,one}=FilmPersonAuthority;\n'+
   'const {openPersonGate,readCanonicalPerson}=CanonicalPersonReader;\n'+
-  'const {PERSON_FILM_ID_SQL,readPersonFilmsByYear}=PersonFilmographyReader;\n'+
+  'const {PERSON_FILM_ID_SQL,readAllPersonFilms,readPersonFilmsByYear}=PersonFilmographyReader;\n'+
   'const {displayTitles:canonicalDisplayTitles}=CanonicalReadModel;\n'+
   'const {personFaultReason,resolvePersonInput}=PersonSearchReader;\n'+
   'const {personDetailEntry}=PersonDetailRoute;\n'+
