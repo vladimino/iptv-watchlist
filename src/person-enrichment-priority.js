@@ -30,6 +30,8 @@ export const RANK_SQL=`SELECT c.person_id,COUNT(DISTINCT c.film_id) AS n FROM ($
 export const TIER1_SQL="SELECT j.value AS person_id FROM json_each(?) j WHERE EXISTS (SELECT 1 FROM film_person_credit_record c WHERE c.person_id=j.value AND (EXISTS (SELECT 1 FROM watchlist_film w WHERE w.film_id=c.film_id) OR EXISTS (SELECT 1 FROM published_epg_member m WHERE m.film_id=c.film_id AND m.kind IN ('programme','watchlist') AND m.programme_run_id=(SELECT programme_run_id FROM published_epg_authority WHERE id=1 AND mode='d1' AND cutover='open' AND programme_run_id IS NOT NULL)))) ORDER BY j.key";
 // billing order across the page: every Film's director and first actors before any Film's later ones
 export const personsSql=top=>`SELECT c.person_id FROM json_each(?) j CROSS JOIN film_person_credit_record c ON c.film_id=j.value${top?` WHERE (c.role='director' OR c.source_ordinal<${TOP_BILLED})`:''} GROUP BY c.person_id ORDER BY MIN(c.source_ordinal),c.person_id`;
+// a merge retires Persons into a survivor (`person_redirect`, repointed on a later merge, so one hop): the cached ranking follows it at once, by primary-key seeks
+export const REDIRECT_SQL='SELECT r.from_id,r.to_person_id FROM json_each(?) j CROSS JOIN person_redirect r ON r.from_id=j.value';
 export const WORK_SQL=`SELECT w.person_id,w.part,w.source,w.status,w.cohort,w.plan_epoch,w.refresh_epoch,w.revision,w.failures,w.retry_at,w.due_since,w.source_version,(SELECT plan_epoch FROM person_enrichment_state p WHERE p.person_id=w.person_id AND p.part='person') AS parent_epoch FROM json_each(?) j CROSS JOIN person_enrichment_state w ON w.person_id=j.value AND w.part IN ('name','portrait') WHERE w.source IN ('ai','tmdb','wikidata') AND w.status IN ('due','deferred_repair') AND COALESCE(w.retry_at,'')<=? AND EXISTS (SELECT 1 FROM catalog_enrichment_scope WHERE scope='person' AND activated=1 AND enabled=1) AND (w.source<>'ai' OR (?=1 AND NOT EXISTS (SELECT 1 FROM person_enrichment_state k WHERE k.person_id=w.person_id AND k.part='name' AND k.source IN ('tmdb','wikidata') AND k.status IN ('due','deferred_repair','needs_attention')))) AND NOT EXISTS (SELECT 1 FROM enrichment_signal g INDEXED BY sqlite_autoindex_enrichment_signal_1 WHERE g.kind IN ('person_admitted','person_changed') AND g.subject=w.person_id AND g.state='pending' AND g.acked_version<g.version) ORDER BY w.source='ai',w.source<>'tmdb',j.key,w.part DESC LIMIT ?`;
 
 const START=Object.freeze({band:0,after:'',found:false,restUntil:null,rankedAt:null,aiTop:'',aiAfter:'',top:[],tier1:[],others:[]});
@@ -75,6 +77,10 @@ export async function priorityWork(env,{now,aiOn=false,skip,key,consume,aiItem=n
  const stored=await readCursor(handle);
  const next={...stored};
  if(!stored.rankedAt||Date.parse(now)-Date.parse(stored.rankedAt)>=RANK_MS)Object.assign(next,await ranking(handle,now));
+ else{
+  const moved=new Map((await many(handle,REDIRECT_SQL,[JSON.stringify([...stored.top,...stored.tier1,...stored.others])])).map(row=>[row.from_id,row.to_person_id]));
+  if(moved.size)for(const set of ['top','tier1','others'])next[set]=[...new Set(stored[set].map(id=>moved.get(id)??id))];
+ }
  const save=async()=>{if(JSON.stringify(next)!==JSON.stringify(stored))await writeCursor(handle,next);};
  const first=await look(next.top,next.aiTop);
  if(first.aiNext!==undefined)next.aiTop=first.aiNext;

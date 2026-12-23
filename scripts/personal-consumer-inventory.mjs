@@ -16,9 +16,9 @@ import {database} from '../src/film-person-authority.js';
 import {readStageStatus} from '../src/personal-consumer-exits.js';
 
 export const CONSUMER_INVENTORY=Object.freeze([
- {file:'src/worker.js',consumer:'letterboxdHandoverFacts status evidence (Watchlist + Ratings + control etags)',disposition:'adopted-g5',exit:'readHandoverStatus: after C open pins I5b revs and skips ratings_document; pre-C keeps etags'},
- {file:'src/worker.js',consumer:'letterboxdHandoverGuards combined fence',disposition:'adopted-g5',exit:'combinedFenceStatements: after C open ratings d1/open without generation; fact writes do not trip the fence'},
- {file:'src/worker.js',consumer:'viewIndexD1Version token segment r<generation>',disposition:'retired-g5',exit:'after Stage A is open the leftover r segment is omitted; COUNT+SUM(rev) is still not a token (regression in tests/personal-consumer-exits.mjs D)'},
+ {file:'src/personal-consumer-exits.js',consumer:'letterboxdHandoverFacts (src/worker.js) status evidence (Watchlist + Ratings + control etags)',disposition:'adopted-g5',exit:'readHandoverStatus: C open pins I5b revs; without an open Stage C there is no proof (AIR-1039)'},
+ {file:'src/personal-consumer-exits.js',consumer:'letterboxdHandoverGuards combined fence (src/worker.js)',disposition:'adopted-g5',exit:'combinedFenceStatements: ratings d1/open without generation; fact writes do not trip the fence'},
+ {file:'src/personal-consumer-exits.js',consumer:'viewIndexD1Version (src/worker.js) token segment r<generation>',disposition:'retired-g5',exit:'after Stage A is open the leftover r segment is omitted; COUNT+SUM(rev) is still not a token (regression in tests/personal-consumer-exits.mjs D)'},
  {file:'src/ratings-d1.js',consumer:'ratingsGate ZIP preview generation source',disposition:'adopted-g5',exit:'after A open letterboxd-archive.js uses capturePreview + checkPreviewToken; ratingsGate generation remains the pre-A pin'},
  {file:'src/admin/letterboxd-archive.js',consumer:'lbaCompare preview re-read drift check',disposition:'adopted-g5',exit:'checkPreviewToken vocabulary maps ratings_domain_generation -> personal_facts_revision / personal_stage_generation; identity, coverage and the other preview fences remain the live preview\'s',indirect:true},
  {file:'src/ratings-d1.js',consumer:'authorityWhere/FENCE_SQL fences and the generation bump of the legacy writers',disposition:'retained-compat',exit:'retires with the legacy writers at G5'},

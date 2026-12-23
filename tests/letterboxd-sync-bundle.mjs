@@ -69,6 +69,9 @@ const step={async do(name,fn){return fn();},async sleepUntil(){}};
  const facts0=await run('Monitor.collect(__env,'+T('2026-11-21T09:30:00Z')+',null)');
  assert.ok(!('letterboxd' in facts0),'a dormant executor adds no monitor stream');
 }
+// AIR-1039: a handover is provable only over an open Stage C (the I5b control rows), so sections 2 and 2a run with it flipped, as production is. The later slot sections
+// still run the unflipped document stores and remove the flip again.
+db.sql("INSERT INTO personal_stage (stage,state,generation,flip_generation,updated_at) VALUES ('C','open',1,1,'2026-11-01T00:00:00.000Z')");
 // 2. Activation is decided by LIVE evidence, nothing is injected: while the Letterboxd mode is not switching the legacy entry is not fenced, so the switch is refused; once admission is closed
 // (`switching`) the legacy Ratings entry is fenced, Ratings is closed and drained, the Watchlist authority is an open d1 and all phases exist, so `complete` is admitted.
 {
@@ -146,7 +149,7 @@ const step={async do(name,fn){return fn();},async sleepUntil(){}};
   const proofNow=await ports.handover(env);
   const guards=await ports.handoverGuards(env,proofNow);
   assert.equal(Array.isArray(guards)&&guards.length,1,'the real port pins the facts of its proof');
-  assert.match(guards[0][0],/watchlist_authority/);assert.match(guards[0][0],/ratings_document/);assert.match(guards[0][0],/ratings_domain_authority/);
+  assert.match(guards[0][0],/watchlist_authority/);assert.match(guards[0][0],/personal_executor/);assert.match(guards[0][0],/personal_orchestration/);assert.match(guards[0][0],/personal_sync_run/);assert.match(guards[0][0],/ratings_domain_authority/);assert.doesNotMatch(guards[0][0],/ratings_document/);
   assert.equal(await ports.handoverGuards(env,{...proofNow}),null,'a proof copied without its captured evidence cannot be pinned');
   assert.equal(await ports.handoverGuards(env),null,'no proof, no pins');
   const before=await LetterboxdSync.readMode(env);
@@ -156,16 +159,18 @@ const step={async do(name,fn){return fn();},async sleepUntil(){}};
   const moving=mutate=>({handover:async e=>{const proof=await ports.handover(e);mutate();return proof;},handoverGuards:ports.handoverGuards,effects:ports.effects});
   for(const [name,mutate,restore] of [
    ['the Watchlist marker generation',()=>db.sql("UPDATE watchlist_authority SET generation=generation+1 WHERE id=1"),()=>db.sql("UPDATE watchlist_authority SET generation=generation-1 WHERE id=1")],
-   ['the Ratings domain generation (any Ratings commit)',()=>db.sql("UPDATE ratings_domain_authority SET generation=generation+1 WHERE id=1"),()=>db.sql("UPDATE ratings_domain_authority SET generation=generation-1 WHERE id=1")],
-   ['the Ratings run record etag',()=>db.sql("UPDATE ratings_document SET etag='moved' WHERE key='letterboxd/ratings/run.json' AND part=0"),null],
+   ['a Ratings domain hold',()=>db.sql("UPDATE ratings_domain_authority SET cutover='held' WHERE id=1"),()=>db.sql("UPDATE ratings_domain_authority SET cutover='open' WHERE id=1")],
+   ['the executor revision',()=>db.sql("UPDATE personal_executor SET rev=rev+1 WHERE id=1"),()=>db.sql("UPDATE personal_executor SET rev=rev-1 WHERE id=1")],
   ]){
-   const hadRun=db.sql("SELECT 1 AS x FROM ratings_document WHERE key='letterboxd/ratings/run.json' AND part=0").length>0;
-   if(!hadRun&&!restore){continue;}
    const result=await LetterboxdSync.switchMode(env,{action:'complete',...asOwner},moving(mutate),now);
-   if(restore)restore();
+   restore();
    assert.equal(result.refused,'handover_changed',name+' '+JSON.stringify(result));
    assert.equal((await LetterboxdSync.readMode(env)).mode,'switching','nothing was written');
   }
+  // AIR-1039: without an open Stage C there is no handover proof at all, never a fence over the retired control documents
+  db.sql("UPDATE personal_stage SET generation=2 WHERE stage='C'");
+  assert.equal(Object.values(JSON.parse(JSON.stringify(await ports.handover(env)))).some(Boolean),false,'a held Stage C proves nothing');
+  db.sql("UPDATE personal_stage SET generation=1 WHERE stage='C'");
   // the proof itself is unstable when a fact moves WHILE it is read: it reads as false, never as a partly proven handover
   {
    let calls=0;
@@ -202,6 +207,7 @@ const step={async do(name,fn){return fn();},async sleepUntil(){}};
  assert.equal(stale.status,200);assert.deepEqual([stale.body.refused,stale.body.pin],['pin_mismatch','epoch']);
  assert.equal((await LetterboxdSync.readMode(env)).revision,rowBefore.revision,'a stale pin changed nothing');
 }
+for(const table of ['personal_stage','personal_executor','personal_orchestration','personal_sync_run'])db.sql('DELETE FROM '+table);
 // 2b. Active: the same status and monitor facts now carry the slot read model, read only.
 {
  const model=await run('LetterboxdRatings.status(__env,'+T('2026-11-21T09:45:00Z')+').then(s=>s.letterboxdSync)');

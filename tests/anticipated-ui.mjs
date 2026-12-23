@@ -48,8 +48,12 @@ for(const handler of [()=>json({items:[]}),()=>json({contract:'anticipated/1',it
  assert.equal(page.run("matchAnticipated(['tmdb_tv:603'])"),null,'a TV id is not the movie id');
  const html=page.run("anticipatedButton('tmdb_603',{title:'Матрица'})");
  assert.equal(pressed(html),'true');assert.match(html,/Особо жду с 23\.12\.2026\. Нажми, чтобы убрать/);
- assert.match(page.run("anticipatedNote('1Vuo')"),/>Особо жду с 23\.12\.2026</);
- assert.match(page.run("anticipatedNote('zzz')"),/ hidden></);
+ // The Film page bell names the date in its tooltip and its accessible name; there is no separate line.
+ const filmBell=page.run("anticipatedButton('1Vuo',{title:'Матрица',filmPage:true})");
+ assert.match(filmBell,/aria-label="Особо жду с 23\.12\.2026: Матрица"/);
+ assert.match(filmBell,/title="Особо жду с 23\.12\.2026\. Нажми, чтобы убрать"/);
+ assert.doesNotMatch(filmBell,/<p |>Особо жду с/);
+ assert.match(html,/aria-label="Особо жду: Матрица"/,'cards keep their name');
  assert.equal(pressed(page.run("anticipatedButton('zzz')")),'false');
  assert.equal(page.run("anticipatedButton('tmdb_x')"),'','no typed id, no bell');
  off();await page.run('loadAnticipated()');assert.equal(changes,1);
@@ -128,13 +132,13 @@ for(const before of [[],[ITEM]]){
 // refresh() patches bells already on the page, so they stay in sync without a re-render.
 {
  const attrs=new Map([['aria-pressed','false']]);
- const control={setAttribute:(k,v)=>attrs.set(k,v),removeAttribute:k=>attrs.delete(k)},message={textContent:'',hidden:true},note={textContent:'',hidden:true,getAttribute:()=>'1Vuo'};
- const node={getAttribute:name=>name==='data-anticipated'?'1Vuo':name==='data-anticipated-labeled'?null:'Матрица',querySelector:s=>s==='.anticipated-button'?control:message};
+ const control={setAttribute:(k,v)=>attrs.set(k,v),removeAttribute:k=>attrs.delete(k)},message={textContent:'',hidden:true};
+ const node={getAttribute:name=>name==='data-anticipated'?'1Vuo':name==='data-anticipated-film'?'':'Матрица',querySelector:s=>s==='.anticipated-button'?control:message};
  const page=load(()=>list([ITEM]));
- page.ctx.document.querySelectorAll=selector=>selector==='[data-anticipated]'?[node,node]:[note];
+ page.ctx.document.querySelectorAll=selector=>selector==='[data-anticipated]'?[node,node]:[];
  await page.run('loadAnticipated()');
  assert.equal(attrs.get('aria-pressed'),'true');assert.equal(attrs.has('aria-disabled'),false);
- assert.equal(note.hidden,false);assert.equal(note.textContent,'Особо жду с 23.12.2026');
+ assert.equal(attrs.get('aria-label'),'Особо жду с 23.12.2026: Матрица','a patched Film page bell names the date');
 }
 // A Film without external ids is matched by its own id, `film:` prefix included.
 {
@@ -157,11 +161,13 @@ for(const before of [[],[ITEM]]){
  await page.run('loadAnticipated()');
  assert.doesNotMatch(page.run("anticipatedButton('tmdb_5')"),/aria-disabled|каталоге/);
 }
-// The Film page says why its bell is off; a card keeps the reason in the tooltip.
+// The Film page bell draws no text line: why it is off is its tooltip and accessible name.
 {
  const page=load(()=>json({},503));
  await page.run('loadAnticipated()');
- assert.match(page.run("anticipatedButton('1Vuo',{labeled:true})"),/role="status">Список «Особо жду» недоступен</);
+ const off=page.run("anticipatedButton('1Vuo',{filmPage:true})");
+ assert.match(off,/aria-disabled="true"/);assert.match(off,/title="Список «Особо жду» недоступен"/);assert.match(off,/aria-label="Список «Особо жду» недоступен"/);
+ assert.doesNotMatch(off,/anticipated-message|role="status"/);
  assert.match(page.run("anticipatedButton('1Vuo')"),/role="status" hidden></);
 }
 // A failed read is retried once after a delay, and again by a press on the unavailable bell.
@@ -185,15 +191,36 @@ for(const before of [[],[ITEM]]){
  await vm.runInContext("postWatchedMark('603',true)",ctx);
  assert.equal(reads,1);
 }
+// A press that did not take effect is reported once to the listener, for the Film page's floating hint; a saved one is not.
+{
+ let ok=false;
+ const page=load(call=>call.method==='GET'?list([]):ok?json({filmId:'film:f1',anticipated:true,subscribedAt:'2026-12-23T00:00:00Z'}):json({},503));
+ await page.run('loadAnticipated()');
+ page.run('var seen=[];onAnticipatedFailure((message,ids)=>seen.push(message+"|"+ids.join()))');
+ await page.module.toggle(['1Vuo']);
+ assert.deepEqual([...page.run('seen')],['Не удалось сохранить. Нажми на колокольчик ещё раз.|1Vuo']);
+ assert.doesNotMatch(page.run("anticipatedButton('1Vuo',{filmPage:true})"),/Не удалось/,'no line under the Film page icon');
+ ok=true;await page.module.toggle(['1Vuo']);
+ assert.equal(page.run('seen.length'),1);
+}
+// A press on a dimmed Film page bell reports the reason for the floating hint; a card's bell does not.
+{
+ const page=load(()=>json({},503));
+ await page.run('loadAnticipated()');
+ page.run('var seen=[];onAnticipatedFailure((message,ids)=>seen.push(message+"|"+ids.join()))');
+ const press=film=>{const node={getAttribute:name=>name==='data-anticipated'?'1Vuo':film?'':null},control={getAttribute:name=>({'aria-disabled':'true','aria-busy':'false',title:'Список «Особо жду» недоступен'})[name],closest:()=>node};page.module.onClick({target:{closest:()=>control},preventDefault(){}});};
+ press(false);assert.equal(page.run('seen.length'),0);
+ press(true);assert.deepEqual([...page.run('seen')],['Список «Особо жду» недоступен|1Vuo']);
+}
 // The bell places in app.js.
 {
  const ctx=vm.createContext({Date,Intl,Set,Map,URL,console,document:{querySelector:()=>({})}});
  vm.runInContext(scoped('src/domain/film-search.js','FilmSearch')+'\n'+fs.readFileSync('public/return-home.js','utf8')+'\n'+source+'\n'+fs.readFileSync('public/app.js','utf8').replace(/init\(\);\s*$/,''),ctx);
  const film={id:'1Vuo',tmdbId:'603',title:'Матрица',original:'The Matrix',year:1999,runtime:136,genres:[],shows:[],directors:[],actors:[],url:'https://letterboxd.com/film/the-matrix/'};
  ctx.film=film;ctx.input={profile:null,films:{}};vm.runInContext('enrichment=input;films=[film]',ctx);
- for(const code of ['card(film)','findsCard({...film,canonicalIdentity:"tmdb:603"})','filmActionsHTML(film)'])assert.match(vm.runInContext(code,ctx),/class="anticipated-button"/,code);
- assert.match(vm.runInContext('filmActionsHTML(film)',ctx),/data-anticipated-note=/);
- assert.match(vm.runInContext('filmActionsHTML({...film,catalogOnly:true,catalogRoute:true})',ctx),/class="anticipated-button"/,'a catalog Film has the bell too');
+ for(const code of ['card(film)','findsCard({...film,canonicalIdentity:"tmdb:603"})','filmActions(film)'])assert.match(vm.runInContext(code,ctx),/class="anticipated-button"/,code);
+ assert.doesNotMatch(vm.runInContext('filmActions(film)',ctx),/anticipated-note|<p /,'the Film page has no date line');
+ assert.match(vm.runInContext('filmActions({...film,catalogOnly:true,catalogRoute:true})',ctx),/class="anticipated-button"/,'a catalog Film has the bell too');
  // ADR 0285 amendment 1 (AIR-1067): the «Программа» card has the same bell, written by the canonical film.id; a card without Film facts has none.
  Object.assign(ctx,{window:{location:{href:'https://iptv.local/guide'}},show:{start:Date.UTC(2026,11,23,9),end:null,channelId:'c1',channelName:'One',runtime:100,basis:null,matchReason:null},
   data:{state:'ok',filmId:'film:tmdb:603',title:'Матрица',links:{state:'present',tmdbId:'603'},credits:{state:'absent'}}});

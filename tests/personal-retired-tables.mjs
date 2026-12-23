@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {overlayFactView,overlayView,projectView,readRatingsAuthority,viewItems} from '../src/ratings-d1.js';
+import {combinedFenceStatements,readHandoverStatus} from '../src/personal-consumer-exits.js';
 import {planLetterboxdClaim} from '../src/canonical-letterboxd-claim.js';
 import {readFilmAggregate} from '../src/film-aggregate.js';
 import {currentGeneration,readFindsPage} from '../src/published-epg.js';
@@ -22,6 +23,16 @@ const d1=d1Standin(file),env={RATINGS_DB_REQUIRED:'on'};
 assert.equal((await readRatingsAuthority(d1,env)).ready,true);
 run('DROP TABLE ratings_view;DROP TABLE ratings_document;');
 assert.equal((await readRatingsAuthority(d1,env)).ready,true,'the Ratings domain does not depend on the retired tables');
+// The handover proof and its fence run without the tables: only an open Stage C proves anything.
+run("INSERT INTO watchlist_authority VALUES (1,'d1',1,'open') ON CONFLICT(id) DO UPDATE SET mode='d1',generation=1,writes='open';");
+assert.deepEqual([(await readHandoverStatus({DB:d1})).ok,(await readHandoverStatus({DB:d1})).evidence],[false,null]);
+run("INSERT INTO personal_stage (stage,state,generation,flip_generation,updated_at) VALUES ('C','open',1,1,'2026-12-01T00:00:00.000Z');");
+{
+ const proof=await readHandoverStatus({DB:d1});
+ assert.equal(proof.ok,true);
+ await d1.batch(combinedFenceStatements(proof.evidence).map(([sql,params])=>d1.prepare(sql).bind(...params)));
+}
+run('DELETE FROM personal_stage;');
 run('DROP TABLE ratings_domain_cas;');
 await assert.rejects(readRatingsAuthority(d1,env),error=>error.code==='ratings_domain_unavailable','a missing CAS table is still a partial schema');
 
