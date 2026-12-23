@@ -234,6 +234,7 @@ function applyEventsScreen(on){
  resetEventPrefetch();
  if(eventsScreen)syncEventTypeFromUrl();else{cancelEventSearch();renderActivity();}
  syncReturnLink();
+ syncPageTitle();
  if(typeof window.scrollTo==='function')window.scrollTo(0,eventsScreen?0:movieScrollY||0);
 }
 function openEventsScreen(trigger){
@@ -260,6 +261,11 @@ function personScreenModule(route){
  if(route.kind==='people')return typeof PersonCatalog==='undefined'?null:PersonCatalog;
  return typeof PersonPage==='undefined'?null:PersonPage;
 }
+// AIR-1021: the title of a screen that names no object. The Film screen (renderFilmShell) and the Person screens write their own.
+function syncPageTitle(){
+ if(filmScreen||personScreen)return;
+ PageTitle.set(PageTitle.section(eventsScreen?'events':PageTitle.sectionAt(currentPathname())));
+}
 function applyPersonScreen(route,navigation){
  const previous=personScreen;
  if(!route&&!previous)return;
@@ -274,7 +280,9 @@ function applyPersonScreen(route,navigation){
  syncReturnLink();
  markNav();
  if(typeof window.scrollTo==='function')window.scrollTo(0,personScreen?0:movieScrollY||0);
- if(!personScreen)return;
+ if(!personScreen){syncPageTitle();return;}
+ // Replaces the previous screen's title at once; PersonPage then writes the name it paints.
+ PageTitle.set(PageTitle.section(personScreen.kind));
  personScreenModule(personScreen)?.show?.($(personScreen.kind==='people'?'#people-screen':'#person-screen'),{
   navigation,url:new URL(window.location.href),segment:personScreen.segment,personId:personScreen.personId,
   replace(href){window.history.replaceState(window.history.state,'',ReturnHome.keep(href,new URL(window.location.href).search));refreshReturnLinks();},
@@ -619,6 +627,9 @@ function renderFilmShell(){
  const title=$('#film-screen-title'),identity=$('#film-screen-identity'),status=$('#film-screen-status');
  const text=FILM_STATUS_TEXT[resolved.status]||FILM_STATUS_TEXT.missing;
  if(title)title.textContent=film?filmTitleView(film).text:id?text[0]:'Фильм не найден';
+ // A conflicting or unread title is a status on the page, not a name; the original name is shown under it.
+ const name=film&&(['title_conflict','unavailable'].includes(film.titleState)||film.titleState==='title_missing'&&!film.original?film.original||'Фильм':filmTitleView(film).text);
+ PageTitle.set(film?PageTitle.film(name,film.year):PageTitle.of(id?text[0]:'Фильм не найден'));
  if(identity)identity.textContent=filmScreen||'';
  if(status)status.textContent=film?filmListNote(film):id?text[1]:'';
  if(!film&&id&&resolved.status!=='loading'&&(filmCompareId||filmCompareById.has(String(id)))){filmCompareId=null;filmCompareById.delete(String(id));filmCompareFilm=null;const input=$('#film-compare-input');if(input)input.value='';}
@@ -640,7 +651,7 @@ function applyFilmScreen(id){
  document.documentElement?.classList?.toggle('film-screen',!!filmScreen);
  const screen=$('#film-screen');
  if(screen)screen.hidden=!filmScreen;
- if(filmScreen)renderFilmShell();
+ if(filmScreen)renderFilmShell();else syncPageTitle();
  const remembered=next&&filmScrollById.has(String(next))?filmScrollById.get(String(next)):0;
  if(next)filmScrollById.delete(String(next));
  if(typeof window.scrollTo==='function')window.scrollTo(0,filmScreen?remembered:movieScrollY||0);

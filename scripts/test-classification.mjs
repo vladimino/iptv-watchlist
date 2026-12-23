@@ -447,6 +447,9 @@ export const FILES={
  "person-catalog-shapes.mjs": {
   "suite": "core"
  },
+ "page-titles.mjs": {
+  "suite": "core"
+ },
  "person-catalog-shell.mjs": {
   "suite": "core"
  },
