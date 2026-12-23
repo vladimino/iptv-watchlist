@@ -18,7 +18,7 @@ const series = (n, from = NOW - 100 * HOUR) => Array.from({length: n}, (_, i) =>
 }
 // The 72-hour edge is exact to the millisecond.
 assert.equal(M.alive([show(NOW - 72 * HOUR), show(NOW - 72 * HOUR + 1)], NOW).length, 1);
-// First view (ADR 0287): the current show with one before it, and up to 8 after it.
+// First view (ADR 0288): the current show with one before it, and up to 8 after it.
 {
   const list = series(200);
   assert.deepEqual(M.range(list, M.initialView(list, list[100].start)), {from: 99, to: 109});
@@ -79,7 +79,7 @@ assert.equal(M.alive([show(NOW - 72 * HOUR), show(NOW - 72 * HOUR + 1)], NOW).le
   assert.deepEqual([tail.anchor.filmId, tail.view.last.filmId], ['f21', 'f21']);
   assert.equal(M.nextAt(list.slice(0, 5), M.keyOf(list[90])), 4);
 }
-// ADR 0287: the index film entry is [filmId, runtime, watchlist, watched]; null matches «Все» only, an unavailable fact does not filter.
+// ADR 0288: the index film entry is [filmId, runtime, watchlist, watched]; null matches «Все» only, an unavailable fact does not filter.
 {
   const list = M.flatten({films: [['a', 90, 1, 0], ['b', 90, 0, 1], ['c', 90, null, null], ['d', 90]], channels: [
     {channelId: 'c1', shows: [0, 1, 2, 3].map(i => [sec(NOW) + i, null, i])}]});

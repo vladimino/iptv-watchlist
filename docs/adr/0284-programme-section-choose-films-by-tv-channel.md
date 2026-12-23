@@ -7,7 +7,7 @@
 **Related work:** [AIR-1009](https://trello.com/c/XVycwjvf); favourite channels are out of scope (separate card AIR-1010); [ADR 0114](0114-film-availability-lifecycle.md), [ADR 0248](0248-availability-is-the-published-generation-related-to-film-id-at-write-and-read-by-film-id.md), [ADR 0267](0267-finds-keep-the-last-replayed-discovery-slots-until-the-pinned-run-replays.md)  
 **Supersedes:** None. It qualifies, for this section only: ADR 0114 decision 5 and the [EPG horizons](../reference/domain/epg-horizons.md) contract (decision 4 below), ADR 0248 (decision 3), ADR 0267 decision 1 (decision 2) and the four-entry navigation of the ADR 0271 amendment (decision 5).  
 **Superseded by:** None  
-**Amended by:** [ADR 0287](0287-programme-section-shows-one-channel-with-compact-cards.md) (decisions 1, 4, 5 and 7: one channel at a time, owner filters, compact card, navigation order)
+**Amended by:** [ADR 0288](0288-programme-section-shows-one-channel-with-compact-cards.md) (decisions 1, 4, 5 and 7: one channel at a time, owner filters, compact card, navigation order)
 
 ## Context
 

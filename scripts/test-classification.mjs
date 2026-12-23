@@ -1238,6 +1238,9 @@ export const FILES={
  "discovery-archive-head-contract.mjs": {
   "suite": "core"
  },
+ "discovery-archive-fail-closed.mjs": {
+  "suite": "core"
+ },
  "discovery-ledger-archive-optout.mjs": {
   "suite": "core"
  },

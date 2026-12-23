@@ -392,6 +392,9 @@ function genresOf(json){
   return (Array.isArray(list)?list:[]).map(item=>normalizeFilmSearchText(typeof item==='string'?item:item?.name??'')).filter(Boolean);
  }catch{return [];}
 }
+// One genre has several stored names (TMDB ru-RU, the Letterboxd mapping and English); the groups follow PROFILE_GENRE_ALIASES of src/domain/prediction-compatibility.js.
+const GENRE_SYNONYMS=[['история','исторический','history'],['музыка','музыкальный','music'],['телевизионный фильм','телефильм','tv movie']];
+const genreKey=name=>GENRE_SYNONYMS.find(group=>group.includes(name))?.[0]??name;
 function passesFilters(filters,filmId,probed,anticipated){
  if(filters.watchlist!==null&&probed.watch.has(filmId)!==filters.watchlist)return false;
  if(filters.anticipated!=null&&anticipated.has(filmId)!==filters.anticipated)return false;
@@ -402,7 +405,7 @@ function passesFilters(filters,filmId,probed,anticipated){
   if(filters.yearMax!==null&&!(meta.year!=null&&meta.year<=filters.yearMax))return false;
   if(filters.runtimeMin!==null&&!(meta.runtime!=null&&meta.runtime>=filters.runtimeMin))return false;
   if(filters.runtimeMax!==null&&!(meta.runtime!=null&&meta.runtime<=filters.runtimeMax))return false;
-  if(filters.genre!==null&&!genresOf(meta.genres_json).includes(filters.genre))return false;
+  if(filters.genre!==null&&!genresOf(meta.genres_json).map(genreKey).includes(genreKey(filters.genre)))return false;
  }
  return true;
 }

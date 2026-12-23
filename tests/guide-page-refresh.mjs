@@ -1,4 +1,4 @@
-// ADR 0287 (AIR-1044): a visible «Программа» reads its index again every 10 minutes, on the shipped public/guide-page.js with a controlled clock.
+// ADR 0288 (AIR-1044): a visible «Программа» reads its index again every 10 minutes, on the shipped public/guide-page.js with a controlled clock.
 import fs from 'node:fs';
 import assert from 'node:assert/strict';
 

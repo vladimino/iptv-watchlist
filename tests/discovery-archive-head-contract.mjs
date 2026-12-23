@@ -16,7 +16,7 @@ import * as Head from './support/discovery-archive-head.mjs';
 function makeStore(){
  const records=new Map(),etags=new Map(),puts=[];let revision=0;
  const store={records,etags,puts,onPut:null,
-  async get(key){return records.has(key)?{etag:etags.get(key),json:async()=>structuredClone(records.get(key))}:null;},
+  async get(key){return records.has(key)?{etag:etags.get(key),json:async()=>structuredClone(records.get(key)),arrayBuffer:async()=>new TextEncoder().encode(JSON.stringify(records.get(key))).buffer}:null;},
   async put(key,value,options={}){
    if(store.onPut)await store.onPut(key);
    const c=options.onlyIf;if(c?.etagDoesNotMatch==='*'&&records.has(key)||c?.etagMatches&&c.etagMatches!==etags.get(key))return null;

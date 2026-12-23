@@ -1,5 +1,5 @@
 'use strict';
-// ADR 0284 decisions 4 to 6, amended by ADR 0287: the «Программа» section. The window index of shows is read as a whole, the browser orders, filters,
+// ADR 0284 decisions 4 to 6, amended by ADR 0288: the «Программа» section. The window index of shows is read as a whole, the browser orders, filters,
 // counts and pages it, one channel at a time, and card facts are read by `film.id` for the cards of the view only. No server cursor, no polling. Rendering of one card belongs to app.js.
 const GuideModel = (() => {
   const ARCHIVE_MS = 72 * 3600000, REFRESH_MS = 600000, PAGE = 24, BEFORE_NOW = 2, AFTER_NOW = 8, VIEW_MAX = 240;
@@ -10,7 +10,7 @@ const GuideModel = (() => {
   const idOf = show => show.start + '|' + show.channelId + '|' + show.filmId;
 
   const fact = value => value === 1 || value === 0 ? value : null;
-  // ADR 0287: «В Watchlist» and «Просмотрено», each 'all' | 'yes' | 'no'. An unknown fact (null) matches «Все» only; a fact the index does not
+  // ADR 0288: «В Watchlist» and «Просмотрено», each 'all' | 'yes' | 'no'. An unknown fact (null) matches «Все» only; a fact the index does not
   // report as 'ok' cannot filter, so its choice counts as «Все».
   function effective(filters, facts) {
     const pick = name => facts?.[name] === 'ok' && (filters?.[name] === 'yes' || filters?.[name] === 'no') ? filters[name] : 'all';
@@ -114,7 +114,7 @@ const GuidePage = (() => {
   let index = null, shows = [], indexPromise = null, indexError = false, unavailable = false;
   const cards = new Map(), stale = new Map(), requested = new Set();
   let search = '', panelOpen = false, restore = null, noPast = false;
-  // When the index was last asked for: a visible guide asks again after GuideModel.REFRESH_MS (ADR 0287).
+  // When the index was last asked for: a visible guide asks again after GuideModel.REFRESH_MS (ADR 0288).
   let readAt = 0;
   // True from opening on top of the page until the owner does something: arriving cards then never scroll the header away.
   let onTop = false;
@@ -282,7 +282,7 @@ const GuidePage = (() => {
     for (const [, group] of drawn) group.channels.sort((a, b) => a.name.localeCompare(b.name, 'ru'));
     return drawn;
   }
-  // The feed always shows one channel (ADR 0287): without one in the address it is the last chosen, else the first of the first category.
+  // The feed always shows one channel (ADR 0288): without one in the address it is the last chosen, else the first of the first category.
   // The choice is written into the address, so it is a permanent link and travels to a Film page and back.
   function chooseChannel() {
     if (!index) return;

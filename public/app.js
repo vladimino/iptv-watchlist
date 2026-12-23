@@ -1924,7 +1924,7 @@ function filmSortName(film){
  return film?.title||film?.original||'';
 }
 function filmTitleHTML(film){const view=filmTitleView(film);return escapeHTML(view.text)+(view.note?`<span class="title-note">${escapeHTML(view.note)}</span>`:'');}
-// The one Film Card composition of the programme page. The guide draws its own compact card (ADR 0287). Every argument is ready markup except `film` and `item`.
+// The one Film Card composition of the programme page. The guide draws its own compact card (ADR 0288). Every argument is ready markup except `film` and `item`.
 function cardShell(film,{item=filmEnrichmentItem(film),classes='',badges='',titleLink,flags='',filterableCredits=true,tail=''}){
  const poster=film.poster?`<img class="poster" src="${escapeHTML(film.poster)}" alt="Постер ${escapeHTML(film.original||filmTitleView(film).text)}" width="78" height="117" loading="lazy" referrerpolicy="no-referrer">`:`<div class="poster no-poster" aria-label="Постер недоступен">${film.year||"Кино"}</div>`;
  const view=filmTitleView(film),originalLine=film.original&&film.original!==view.text?film.original:'';
@@ -1939,7 +1939,7 @@ function card(film){
   flags:lastChanceBadge(film),
   tail:`<div class="screenings">${state.period!=='soon'?group(film,'archive'):''}${state.period!=='archive'?group(film,'future'):''}</div>${!periodShows(film,'all').length?'<p class="archive-only">Нет показов в текущем окне программы</p>':''}${filmSupportsStarted(film)?startedButton(film):''}${bellHTML(film)}`});
 }
-// One show of the guide: the time column. A status is said only for the show on air (ADR 0287); an estimated end is marked «≈».
+// One show of the guide: the time column. A status is said only for the show on air (ADR 0288); an estimated end is marked «≈».
 function guideTimeColumn(show,runtime,now){
  const lib=availabilityLib(),info=lib?lib.showPhase({start:show.start,end:show.end},now,{runtimeMinutes:runtime}):{phase:'unknown',end:null};
  const time=madridStamp(show.start,{hour:'2-digit',minute:'2-digit'}),live=info.phase==='on_air'&&info.end!==null;
@@ -1947,7 +1947,7 @@ function guideTimeColumn(show,runtime,now){
  const status=live?`<p class="guide-status">В эфире · запись ≈ ${madridStamp(info.end,{hour:'2-digit',minute:'2-digit'})}</p><div class="guide-progress" data-guide-progress data-start="${show.start}" data-end="${info.end}"><i></i></div>`:'';
  return {kind:live?'is-live':show.start>now?'is-future':'is-past',html:`<time class="guide-time" datetime="${new Date(show.start).toISOString()}">${time}</time>${hint}${status}`};
 }
-// The compact card of one show from the card facts of GET /api/guide/cards (ADR 0287). `card` is null while it is read; an unread section is named,
+// The compact card of one show from the card facts of GET /api/guide/cards (ADR 0288). `card` is null while it is read; an unread section is named,
 // never drawn as none, except the forecast, which the card only shows when it exists.
 function guideCard(data,show,now){
  const column=guideTimeColumn(show,data?.runtime??show.runtime,now);
@@ -3387,6 +3387,7 @@ function initCatalogSearch(){
  const root=$('#catalog-search'),scopes=document.querySelector('.search-scopes');
  if(!root)return;
  catalogSearch=CatalogSearch.create({
+  panel:document.querySelector('[data-catalog-filters]'),filterSummary:document.querySelector('[data-catalog-filter-summary]'),
   root,searchInput:$('#search'),container:document.querySelector('.workspace'),hideInCatalog:scopes?[scopes]:[],
   fetch:(url,options)=>fetch(url,options),href:()=>window.location.href,replace:url=>window.history.replaceState(window.history.state,'',url),
   getQuery:()=>state.query,

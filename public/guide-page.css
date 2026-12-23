@@ -1,4 +1,4 @@
-/* ADR 0284, ADR 0287: the «Программа» screen with its compact card. */
+/* ADR 0284, ADR 0288: the «Программа» screen with its compact card. */
 html.guide-screen main>:not(#guide-screen):not(.status-footer){display:none!important}
 html.guide-screen main{padding-top:0}
 html.guide-screen .status-footer{margin-top:28px}

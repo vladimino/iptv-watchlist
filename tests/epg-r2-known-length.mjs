@@ -59,8 +59,10 @@ async function publishSynthetic(env,full){
  const reentry=reentryRow();
  const segment=ledgerArchiveSegment(reentry.key),segmentKey=ledgerArchiveSegmentKey(segment,'write-1'),manifestId='manifest-known-length';
  const archive={version:'v1',manifestId,segments:64,items:ARCHIVED,bytes:10,alsoArchived:[],uniqueArchivedItems:ARCHIVED};
- const manifest={schemaVersion:1,manifestId,parentManifestId:null,segmentCount:64,hash:'fnv1a32-utf8',segments:Array.from({length:64},(_,index)=>({segment:index,object:index===segment?segmentKey:null,sha256:null,items:index===segment?1:0,bytes:0})),totals:{items:ARCHIVED,bytes:10},upsertedKeys:[reentry.key],writer:{runId:OLD,kind:'split'}};
- await env.BUCKET.put(segmentKey,JSON.stringify({schemaVersion:1,segment,writeId:'write-1',items:{[reentry.key]:{payload:reentry,envelope:{archivedAt:'2026-10-28T00:00:00.000Z',archivedFromProgrammeRunId:OLD,archiveWriteId:'write-1'}}}}),{httpMetadata:{contentType:'application/json'}});
+ const segmentText=JSON.stringify({schemaVersion:1,segment,writeId:'write-1',items:{[reentry.key]:{payload:reentry,envelope:{archivedAt:'2026-10-28T00:00:00.000Z',archivedFromProgrammeRunId:OLD,archiveWriteId:'write-1'}}}});
+ const segmentSha=[...new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(segmentText)))].map(b=>b.toString(16).padStart(2,'0')).join('');
+ const manifest={schemaVersion:1,manifestId,parentManifestId:null,segmentCount:64,hash:'fnv1a32-utf8',segments:Array.from({length:64},(_,index)=>({segment:index,object:index===segment?segmentKey:null,sha256:index===segment?segmentSha:null,items:index===segment?1:0,bytes:0})),totals:{items:ARCHIVED,bytes:10},upsertedKeys:[reentry.key],writer:{runId:OLD,kind:'split'}};
+ await env.BUCKET.put(segmentKey,segmentText,{httpMetadata:{contentType:'application/json'}});
  await env.BUCKET.put(ledgerArchiveManifestKey(manifestId),JSON.stringify(manifest),{httpMetadata:{contentType:'application/json'}});
  await env.BUCKET.put('epg/discovery-archive/v1/current.json',JSON.stringify({manifestId}),{httpMetadata:{contentType:'application/json'}});
  const sample=new TextEncoder().encode(JSON.stringify(storedRow(0,1))).byteLength;

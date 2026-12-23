@@ -15,6 +15,7 @@ import {processFilm,CODE_VERSION} from './catalog-enrichment-producer.js';
 import {scopeOn as personScopeOn,consumeSignals as consumePersonSignals,consumeDemoted as consumeDemotedSignals,peekDue as peekPersonDue,settleNameReceipts as settlePersonReceipts,runUnit as runPersonUnit,unitKey as personUnitKey,aiPage as personAiPage,runAi as runPersonAi} from './person-enrichment-lane.js';
 import {readAiCursor,writeAiCursor,AI_REST_MS,demotedIds,demotedWork,rearmRechecks as rearmPersonRechecks,nextWake as nextPersonWake,hasRunnable as hasPersonRunnable,metrics as personMetrics,claimMetrics as claimPersonMetrics} from './person-enrichment-store.js';
 import {nextLane,pickInLane} from './person-enrichment-plan.js';
+import {priorityWork as priorityPersonWork} from './person-enrichment-priority.js';
 import {initPersonTick,tallyPersonUnit,tallyPersonAi} from './person-enrichment-counters.js';
 import {addCounts as addProvenance,emptyCounts as emptyProvenanceCounts} from './film-metadata-provenance.js';
 import {filmFailure,logFilmFailure} from './catalog-enrichment-producer.js';
@@ -26,7 +27,7 @@ import {filmFailure,logFilmFailure} from './catalog-enrichment-producer.js';
 export const BUDGET=Object.freeze({statements:6000,handoverAt:5000,reserve:1000,window:50,stepEstimate:150,unitEstimate:60,requests:400,requestsHandoverAt:350,
  // AIR-816: one drain step's Person signal admission stops at this share of the step's handover budget while Film work is due (ADR 0236 section 5: Person work takes a bounded share of a run). Not a quota: with no Film due it lapses.
  // AIR-1003: `personFloor` committed Person units run ahead of the Film pick while Person work is due (outside the ADR 0236 shares, which order every other pick); `demotedSignals` pending signals of demoted Persons are consumed ahead of the FIFO inbox.
- personSignalShare:1/3,personFloor:5,demotedSignals:10,demotedWindow:25});
+ personSignalShare:1/3,personFloor:5,demotedSignals:10,demotedWindow:25,prioritySignals:10});
 // A fixed vocabulary for a swallowed Person lane failure: never a message, a payload or an id.
 const personFailureClass=error=>{const text=String(error?.message??'')+' '+String(error?.cause?.message??'');return /overloaded/i.test(text)?'d1_overloaded':/D1_|\bD1\b|SQLITE|database|no such/i.test(text)?'d1_error':'other';};
 const SAFE_CODE=/^[a-z0-9_]{1,60}$/i;
@@ -663,6 +664,8 @@ export async function drain(rawEnv,{runId,clock=()=>new Date().toISOString(),too
  const addPersonCost=cost=>{if(!cost)return;if(cost.known){counts.personAiTokens+=cost.inputTokens+cost.outputTokens;counts.personAiMicroUsd+=Math.round(cost.usd*1e6);}else counts.personAiUnknown++;};
  // AIR-1003: the step's Person floor and the demoted queue (read once per step).
  let floorUnits=0,floorAttempts=0,demoted=null,sparedErrors=0,aiThrows=0;
+ // ADR 0287: the queue of the Persons of Watchlist and programme Films; `done` once a load found nothing (or failed) in this step
+ let priority={queue:[],done:false};
  // a thrown AI unit leaves its row unchanged (no `retry_at`, no failure count): the first one of a step only skips that row or page, so one bad input does not hold back the others; the second turns AI off for the step
  const aiOn=()=>typeof personAi==='function'&&aiThrows<2;
  // AIR-1003: one step walks the AI page list at most once: from where this step began to the end, then from the head up to that place
@@ -701,9 +704,17 @@ export async function drain(rawEnv,{runId,clock=()=>new Date().toISOString(),too
  async function runPersonPick(personPick,klass){
   let progressed=false;
   if(demoted?.queue&&!personPick.aiPage)demoted.queue=demoted.queue.filter(work=>personUnitKey(work)!==personUnitKey(personPick));
+  priority.queue=priority.queue.filter(work=>work!==personPick&&(work.aiPage||personUnitKey(work)!==personUnitKey(personPick)));
   const commit=()=>{counts.personUnits++;if(klass==='live')counts.committedLive++;else if(klass)counts.committedBackground++;};
   try{
-   if(personPick.aiPage){
+   if(personPick.priority&&personPick.aiPage){
+    const ran=await runPersonAi(env,{persons:personPick.persons,aiRunner:personAi,generation,leaseId,now:clock()});
+    if(ran.ran){counts.personAi+=ran.results.length;addPersonAi(ran);}
+    tallyPersonAi(counts,{ran,at:clock()});
+    progressed=ran.ran===true||ran.settled>0;
+    counts.steps++;
+    if(progressed)commit();
+   }else if(personPick.aiPage){
     // one page of the AI fallback (historical Persons the lookups left without a name), as the unit of the historical share
     // the walk continues where the last step left it (stored before the model call, so a thrown page is passed by it too)
     const key=personPick.demoted?'demoted':'ordinary',w=aiCursor[key],walk=walks[key];
@@ -746,6 +757,7 @@ export async function drain(rawEnv,{runId,clock=()=>new Date().toISOString(),too
    counts.personErrors++;
    if(personPick.source==='ai'||personPick.aiPage){
     aiThrows++;sparedErrors++; // counted and logged, not one of the three that stop the lane
+    if(!aiOn())priority.queue=priority.queue.filter(work=>work.source!=='ai'&&!work.aiPage);
     if(!personPick.aiPage)personSkip.add(personUnitKey(personPick)); // a thrown page is passed by its cursor
     if(!aiOn()&&demoted?.queue)demoted.queue=demoted.queue.filter(work=>work.source!=='ai'&&!work.aiPage);
    }else personSkip.add(personUnitKey(personPick));
@@ -836,6 +848,20 @@ export async function drain(rawEnv,{runId,clock=()=>new Date().toISOString(),too
      personStage='select';
      if(aiOn()&&!aiCursor)aiCursor=await readAiCursor(env);
      personPicks=await peekPersonDue(env,{now:clock(),skip:personSkip,aiOn:aiOn()});
+     priority.queue=priority.queue.filter(work=>work.aiPage||!personSkip.has(personUnitKey(work)));
+     // while Film work waits the selection follows the step's first Film: its reads must not cost that Film its unit (AIR-816)
+     const spare=counts.films||!filmWaiting;
+     if(!priority.queue.length&&!priority.done&&spare&&room())try{
+      const loaded=await priorityPersonWork(env,{now:clock(),aiOn:aiOn(),skip:personSkip,key:personUnitKey,
+       consume:async ids=>{const n=await consumeDemotedSignals(env,{ids,generation,leaseId,now:clock(),canStart:room,limit:budget.prioritySignals??BUDGET.prioritySignals});counts.personSignals+=n;consumed+=n;return n;},
+       aiItem:async(ids,after)=>{const {persons,next}=await personAiPage(env,{now:clock(),ids,after,unnamed:false});return {next,item:persons.length?{source:'ai-page',personId:'',part:'name',dueSince:'',aiPage:true,priority:true,persons}:null};}});
+      priority.queue=loaded.queue;priority.done=!loaded.queue.length;
+     }catch(error){
+      // a failed priority read turns the priority off for this step; the ordinary picks go on
+      priority.done=true;sparedErrors++;counts.personErrors++;counts.lastError=String(error?.code||'person_priority').slice(0,80);
+      logPersonFailure('priority',error);
+     }
+     if(priority.queue.length)personPicks.live=priority.queue[0];
      // AIR-1003: the floor below serves the demoted Persons without an external name first: their due external name lookups and (with a runner) AI retries, then (with a runner) their AI page. Their rows are reopened as `new`, so the ordinary picks already order them ahead of history.
      if(!demoted.queue)try{
       demoted.queue=await demotedWork(env,{ids:demoted.ids,now:clock(),limit:budget.demotedWindow??BUDGET.demotedWindow,aiOn:aiOn()});

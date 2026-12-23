@@ -19,15 +19,23 @@ No status read, resolver chunk, restore or rollback client reads the pointer. Re
 
 **Current handling of bad state.**
 
-| State | Behaviour today |
-| --- | --- |
-| Manifest named by the pointer is missing | Fails: `Discovery archive manifest missing` |
-| Pointer present, body without `manifestId` | **Treated as no archive**; a commit with departures starts a new chain with no parent (from code reading) |
-| Segment named by the manifest is missing | **Read as empty** (`readLedgerSegment`); a commit that touches that segment publishes a new version holding only its departures, so the older records leave the chain (reproduced offline, [evidence](../../evidence/discovery/air-870-archive-head-design-2026-12-23.md)) |
-| Segment or manifest bytes differ from the recorded `sha256` | Not checked on read |
-| Objects of a failed or raced attempt | Unreferenced, kept, harmless |
+Every archive read of the planner is fail-closed ([AIR-1056](https://trello.com/c/rmkfwM9c)). A failure has `code` `discovery_archive_integrity`, stops the commit before any archive write or publication, and is logged as one `discovery_archive_integrity` line (`runId`, `kind`, `reason`, `segment`). Nothing repairs it automatically.
 
-The two silent cases are defects independent of this migration. No production occurrence was looked for.
+| State | Behaviour | `reason` |
+| --- | --- | --- |
+| Pointer object absent | Empty archive | - |
+| Pointer present without a non-empty string `manifestId`, or not JSON | Fails | `pointer_unreadable` |
+| Manifest named by the pointer is missing | Fails | `manifest_missing` |
+| Manifest has another `manifestId`, is not JSON, or its `segments` do not match `segmentCount`, their positions, or (object and 64-hex `sha256`) or (`object: null` and no items) | Fails | `manifest_invalid` |
+| Segment object named by the manifest is missing | Fails | `segment_missing` |
+| Segment bytes differ from the recorded `sha256` | Fails | `segment_corrupt` |
+| Segment bytes match but hold no `items` object | Fails | `segment_invalid` |
+| A parent manifest is missing in the `alsoArchived` chain walk | As before: every segment is recounted, each verified | - |
+| Objects of a failed or raced attempt | Unreferenced, kept, harmless | - |
+
+A commit verifies what it reads or rewrites, not all 64 segments. Before the first write it verifies every segment it is about to rewrite, so each of those is read twice (`verifyMs` and `readMs` of `seal_stage_archive`). No digest of a manifest is recorded anywhere today, so a manifest is checked for identity and shape only; the D1 head below would record one.
+
+The digest is the SHA-256 of the stored bytes: the Worker writer (before and after AIR-917) and the offline split hash exactly the bytes they put.
 
 ## Reuse or new schema
 
@@ -66,7 +74,7 @@ Writer identity, parent and totals stay in the immutable manifest; they are not 
 
 | Step | Change | Gate |
 | --- | --- | --- |
-| 0 (independent) | Fail closed on a missing or mismatching segment and on a pointer without `manifestId` | Ordinary reviewed delivery; changes behaviour |
+| 0 (independent) | Fail closed on a missing or mismatching segment and on a pointer without `manifestId` (implemented, AIR-1056) | Ordinary reviewed delivery; changes behaviour |
 | 1 | Numbered additive migration for the four columns, with schema preflight and window references | [Global schema delivery](../../process/agent-workflow.md#global-d1-schema-delivery-from-migration-0068); exact owner GO for the apply |
 | 2 | Head-aware code: `planDiscoveryLedger` and the two `409` guards select by `archive_head_state`; ships with state `r2`, so behaviour is unchanged | Ordinary reviewed delivery, inert |
 | 3 | Owner operator for the cutover below, with a dry run | Delivery inert; execution needs its own owner GO |

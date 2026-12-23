@@ -1,4 +1,4 @@
-# ADR 0287: «Программа» shows one channel at a time, with owner filters and compact cards
+# ADR 0288: «Программа» shows one channel at a time, with owner filters and compact cards
 
 **Status:** Accepted
 **Original decision date:** 2026-12-23
