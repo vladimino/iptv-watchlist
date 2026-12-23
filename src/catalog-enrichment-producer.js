@@ -578,7 +578,7 @@ export async function processFilm(env,{filmId,leaseId,generation,now,tools,fetch
  progress.stage='localization';
  // ---- localization: each applicable source writes its OWN row, needing only its own anchor ----
  for(const source of Plan.SOURCES){
-  if(onlyParts&&!onlyParts.includes('localization'))break; // an addressed pick runs identity and core only; localization stays due for the ordinary service
+  if(onlyParts&&!onlyParts.includes('localization'))break; // a pick restricted to other parts leaves localization due for the ordinary service
   const row=rowOf('localization',source);
   const answer=answers[source];
   if(!row||!answer||answer.status!=='ok'||!['due','deferred_repair'].includes(row.status))continue;
