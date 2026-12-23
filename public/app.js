@@ -1927,7 +1927,8 @@ function guideCard(data,show,now){
   catalogOnly:data.watchlist?.state==='absent'||data.watchlist?.member===false,url:links.url,letterboxdUrl:links.letterboxdUrl,letterboxdLid:links.letterboxdLid,tmdbId:tmdb||undefined,canonicalIdentity:tmdb?'tmdb:'+tmdb:undefined};
  const item={prediction,actualRating:actual,moodGroups:data.chips?.moodGroups||[],fingerprint:{plotMechanics:data.chips?.plotMechanics||[]}};
  const started=data.started?.state==='present'&&data.started.id?String(data.started.id):'';
- const unrated=[data.prediction,data.chips,data.personal].some(section=>section?.state==='unavailable');
+ const noForecast=[data.prediction,data.chips].some(section=>section?.state==='unavailable'),noRating=data.personal?.state==='unavailable';
+ const unrated=noForecast&&noRating?'Оценки сейчас недоступны':noForecast?'Прогноз сейчас недоступен':noRating?'Моя оценка сейчас недоступна':'';
  const unread=[[data.metadata,'Сведения о фильме'],[data.watchlist,'Watchlist'],[credit,'Участники'],[data.started,'Отметка о просмотре']].filter(([section])=>section?.state==='unavailable').map(([,label])=>label);
  // A role that is credited but could not be named is not an empty role.
  const roles=credit.state==='unavailable'?[]:[[credit.roles?.directors,'Режиссёр'],[credit.roles?.actors,'В ролях']].filter(([state])=>state==='unavailable').map(([,label])=>`<p class="guide-missing">${label}: сейчас недоступно</p>`);
@@ -1935,7 +1936,7 @@ function guideCard(data,show,now){
  return cardShell(film,{item,filterableCredits:false,
   classes:`${film.catalogOnly?' is-catalog':''}${started&&startedIds.has(started)?' is-started':''}${actual!==null||prediction?' has-score':''}`,
   titleLink:`<a class="film-open" href="${escapeHTML(href)}" data-film-id="${escapeHTML(film.id)}">${filmTitleHTML(film)}</a>`,
-  flags:unrated?'<p class="guide-unrated">Оценки сейчас недоступны</p>':'',
+  flags:unrated?`<p class="guide-unrated">${unrated}</p>`:'',
   tail:`${roles.join('')}${unread.length?`<p class="guide-missing">Сейчас недоступны: ${unread.join(', ').toLocaleLowerCase('ru')}</p>`:''}${guideShowBlock(show,film.runtime,now)}${started?startedButton({id:started,title:film.title,original:film.original,titleState:film.titleState}):''}`});
 }
 function onGuideClick(event){
