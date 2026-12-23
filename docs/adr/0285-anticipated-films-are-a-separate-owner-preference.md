@@ -5,7 +5,7 @@
 **Recorded at:** 2026-12-23  
 **Approval source:** [Product Owner decision](https://github.com/vladimino/iptv-watchlist/pull/2027#issuecomment-7998864314) (2026-12-23; option as recorded at `908f059d`)  
 **Related work:** [AIR-1011](https://trello.com/c/w37bpych); [AIR-1012](https://trello.com/c/FnrrjF0f) (reads the contract defined here); [ADR 0246](0246-personal-facts-are-d1-native-relational-facts-by-film-id.md) (viewing and fact authority)  
-**Supersedes:** None  
+**Supersedes:** None. Amended on 2026-12-23 by the [Film page amendment](#amendment-2026-12-23-the-film-page-controls-are-icons) (Film page presentation of the bell and the «Начал просмотр» control only).  
 **Superseded by:** None
 
 Nothing in this record is implemented, deployed or activated.
@@ -100,6 +100,8 @@ The delete is explicit and not derived from `personal_fact`, because of the two 
 - There is no Film split operation. Undoing a wrong merge is manual; the subscription stays on the survivor.
 
 ### 6. UI
+
+> **Amended 2026-12-23:** on the Film page the labelled controls, the «Особо жду с <date>» line and the worded reason described below are replaced by the [amendment](#amendment-2026-12-23-the-film-page-controls-are-icons). The text below is the original decision.
 
 Controls: one bell toggle, the same component on programme cards, Finds cards and the Film page. `aria-pressed`; tooltip «Особо жду» when off and «Особо жду с <date>. Нажми, чтобы убрать» when on. While the list is loading or unavailable, or on a saved copy, it is disabled and says why. It never shows "off" for an unknown list. The list cannot tell whether an unsubscribed card resolves to a canonical Film, so that bell is enabled; a `409 film_not_in_catalog` answer then disables it with «Фильм ещё не в каталоге».
 
@@ -243,3 +245,20 @@ No data is moved or backfilled; the table starts empty. This record authorizes n
 ## Follow-ups
 
 AIR-1012 reads the predicate of decision 2.
+
+## Amendment 2026-12-23: the Film page controls are icons
+
+**Status:** Accepted.  
+**Decision date:** 2026-12-23 (Europe/Madrid).  
+**Approval source:** [Product Owner acceptance of the amendment](APPROVAL_SOURCE_URL).  
+**Selected option:** icon-only controls with no text line on the Film page.
+
+**Decision, as amended, for the Film page only.**
+
+- «Особо жду» and «Начал просмотр» are icon-only controls. Each keeps its accessible name and tooltip.
+- The subscription date and the reason a control is unavailable live in its hover tooltip and accessible name. There is no visible date or reason line.
+- A failed or refused press shows a floating hint at the icon that dismisses itself, announced through a polite live region, without moving the layout. A press on a dimmed control shows its reason the same way.
+
+**Accepted trade-off.** On touch devices, which have no hover, the subscription date is not visible on the Film page.
+
+**What does not change.** The preference, its relation and API, the toggle states, programme and Finds cards, the catalog list and the filter.
