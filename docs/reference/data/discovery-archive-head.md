@@ -1,6 +1,6 @@
-# Discovery archive head: D1 ownership of the current pointer (design, not implemented)
+# Discovery archive head: D1 ownership of the current pointer (design; schema numbered, not applied)
 
-[AIR-870](https://trello.com/c/M6cShAeU). This is the technical contract for moving the one mutable object of the Discovery archive, `epg/discovery-archive/v1/current.json`, to D1. **Nothing here is implemented, numbered, applied or activated.** Today the R2 object is the authority and the [ADR 0034](../../adr/0034-bounded-discovery-ledger.md) protocol applies unchanged. Segments and manifests stay write-once R2 objects; retention does not change. The direction comes from [ADR 0237](../../adr/0237-d1-native-target-architecture.md) (mutable R2 control families are migrated "each by its own design"; R2 payloads are reached "via a D1 pointer").
+[AIR-870](https://trello.com/c/M6cShAeU). This is the technical contract for moving the one mutable object of the Discovery archive, `epg/discovery-archive/v1/current.json`, to D1. **The columns are numbered 0097 ([AIR-1057](https://trello.com/c/TThdTDQ7)) but held in `migrations/staged` until 0096 is in the chain; nothing is applied or activated, and no runtime code uses them.** Today the R2 object is the authority and the [ADR 0034](../../adr/0034-bounded-discovery-ledger.md) protocol applies unchanged. Segments and manifests stay write-once R2 objects; retention does not change. The direction comes from [ADR 0237](../../adr/0237-d1-native-target-architecture.md) (mutable R2 control families are migrated "each by its own design"; R2 payloads are reached "via a D1 pointer").
 
 ## Current readers and writers (main at `280fb224`)
 
@@ -50,7 +50,7 @@ No existing D1 column can hold "the current manifest", so **additive schema is n
 | **Columns on the `discovery_authority` row** | **Recommended:** reuses the marker, cutover hold and CAS table of the domain |
 | A new one-row table | Works, but adds a second Discovery marker to fence and restore for the same owner |
 
-Proposed DDL (the executable copy is `PROPOSED_DDL` in [the offline reference model](../../../tests/support/discovery-archive-head.mjs); it reserves no migration number):
+DDL (the numbered file is [`0097_discovery_archive_head.sql`](../../../migrations/staged/0097_discovery_archive_head.sql); [the offline reference model](../../../tests/support/discovery-archive-head.mjs) holds the same statements as `PROPOSED_DDL`):
 
 - `archive_head_state` `'r2'` (default), `'held'` or `'d1'`;
 - `archive_manifest_id` (null with state `d1` means a proven empty archive);

@@ -953,6 +953,10 @@ export const FILES={
   "suite": "core",
   "note": "AIR-1047. Numbered 0095 film anticipation: refusals (wrong predecessor, partial schema, repeat, missing trigger, incomplete 0094), no existing object changed, constraints, no backfill, no downgrade. Assignment is not an apply GO."
  },
+ "migration-0097-discovery-archive-head.mjs": {
+  "suite": "core",
+  "note": "AIR-1057. Numbered 0097 Discovery archive head columns, held in migrations/staged until 0096 is on main: design DDL equality, refusals (version 95, partial schema, repeat, missing trigger, table or marker row), populated marker preserved, constraints, defaults r2, no downgrade. Assignment is not an apply GO."
+ },
  "film-anticipation.mjs": {
   "suite": "core",
   "note": "AIR-1047/AIR-1049, ADR 0285. The active predicate (dates, epoch, timestamp formats, Madrid midnight and DST), writes, merge rule, routes, the manual mark delete and the Diary writer on scratch sqlite."
