@@ -7,7 +7,7 @@
 **Related work:** [AIR-284](https://trello.com/c/Y9udReUR) (this preview); [AIR-285](https://trello.com/c/FFMUP4qm) (the later, separately approved apply step); [AIR-277](https://trello.com/c/H8OhqtXa), [AIR-278](https://trello.com/c/OES5oHbm) (data health); [ADR 0004](0004-mcp-access-boundary.md); [ADR 0023](0023-letterboxd-user-facts.md); [ADR 0024](0024-letterboxd-scan-summary.md); [ADR 0053](0053-permanent-letterboxd-baseline-import-route.md); [feasibility evidence](../evidence/letterboxd/air-284-archive-preview-feasibility-2026-10-31.md)  
 **Supersedes:** None  
 **Superseded by:** None  
-**Amended by:** [ADR 0273](0273-admin-reads-owning-d1-facts-live-and-by-bounded-reads.md) (Accepted 2026-12-23; [owner decision](https://github.com/vladimino/iptv-watchlist/pull/1932#issuecomment-7973116129)): the archive preview takes programme members and their links from claims; matcher, matching inputs and the no-write preview are unchanged, once the corresponding slice switches.
+**Amended by:** [ADR 0273](0273-admin-reads-owning-d1-facts-live-and-by-bounded-reads.md) (Accepted 2026-12-23; [owner decision](https://github.com/vladimino/iptv-watchlist/pull/1932#issuecomment-7973116129)): the archive preview takes programme members and their links from claims; matcher, matching inputs and the no-write preview are unchanged, once the corresponding slice switches. Switched by slice S8 with [amendment (5) of ADR 0273](0273-admin-reads-owning-d1-facts-live-and-by-bounded-reads.md#amendment-2026-12-23-5-the-archive-preview-with-claim-links) ([owner decision](https://github.com/vladimino/iptv-watchlist/pull/2045#issuecomment-8004653428)).
 
 ## Context
 
