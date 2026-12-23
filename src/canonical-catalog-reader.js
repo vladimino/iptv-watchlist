@@ -1317,6 +1317,56 @@ export async function catalogMetadataFromD1(env,ids,gate,options={}){
  return out;
 }
 
+// AIR-697. The canonical facts of the Watchlist members an EPG run scans with, set-wise by `film.id` (set statements per chunk of TITLE_READ_CHUNK ids, never one per member).
+// Identity is the verified bridge's rule: one trusted, non-conflicting owner of the Letterboxd id that is no redirect source; its one movie claim, unshared and not retired. A conflicting claim
+// is `blocked`; a member with no proven Film has no entry. `title` is the display localization; the other search titles are the caller's read (this identity module reads no alias). Cast is not read: the read routes overlay it.
+// -> Map lid -> {blocked:true}|{filmId,tmdbId,tv,title,original,year,runtime,synopsis,poster,genres}
+const MEMBER_EXT_SQL="SELECT film_id,scheme,value,trusted,conflicting FROM film_external_id WHERE scheme IN ('tmdb','tmdb_tv','letterboxd') AND film_id IN (SELECT value FROM json_each(?))";
+const MEMBER_REDIRECT_SQL='SELECT from_id FROM film_redirect WHERE from_id IN (SELECT value FROM json_each(?))';
+const MEMBER_FACTS_SQL=`SELECT f.id AS film_id,f.original_title AS original_title,m.year AS year,m.runtime AS runtime,m.synopsis AS synopsis,m.poster AS poster,m.genres_json AS genres_json,(SELECT d.value FROM film_dimension d WHERE d.film_id=f.id AND d.dimension='localization' AND d.status IN ('provisional','reviewed') AND d.value IS NOT NULL AND d.value<>'' ORDER BY CASE d.status WHEN 'reviewed' THEN 0 ELSE 1 END LIMIT 1) AS title FROM film f LEFT JOIN film_metadata m ON m.film_id=f.id WHERE f.id IN (SELECT value FROM json_each(?))`;
+export async function catalogWatchlistFactsFromD1(env,lids,gate){
+ if(gate?.mode!=='d1')throw failed('canonical_read_not_authoritative');
+ const db=database(env);
+ if(!db)throw failed('film_person_unavailable');
+ const wanted=[...new Set((lids||[]).map(String).filter(Boolean))];
+ if(wanted.length>TITLE_READ_MAX_FILMS)throw failed('canonical_read_unavailable');
+ const out=new Map();
+ const read=async(sql,values)=>{
+  const rows=[];
+  for(let at=0;at<values.length;at+=TITLE_READ_CHUNK)rows.push(...await many(db,sql,[JSON.stringify(values.slice(at,at+TITLE_READ_CHUNK))]));
+  return rows;
+ };
+ const group=rows=>{const map=new Map();for(const row of rows){if(!map.has(row.film_id))map.set(row.film_id,[]);map.get(row.film_id).push(row);}return map;};
+ try{
+  const lidRows=await read(EXT_VALUE_SQL,wanted),owners=new Map();
+  for(const lid of wanted){
+   const claim=identityClaim(lidRows,'letterboxd',lid);
+   if(claim.conflict)out.set(lid,{blocked:true});
+   else if(claim.filmId)owners.set(lid,claim.filmId);
+  }
+  const redirected=new Set((await read(MEMBER_REDIRECT_SQL,[...new Set(owners.values())])).map(row=>row.from_id));
+  const proven=[...owners].filter(([,filmId])=>!redirected.has(filmId)),filmIds=[...new Set(proven.map(([,filmId])=>filmId))];
+  const claims=group(await read(MEMBER_EXT_SQL,filmIds));
+  const movies=[...new Set([...claims.values()].flat().filter(row=>row.scheme==='tmdb').map(row=>String(row.value)))];
+  const movieRows=await read(EXT_VALUE_SQL,movies);
+  const retired=new Set((await read(RETIRED_MOVIES_SQL,movies)).map(row=>String(row.movie_id)));
+  const facts=group(await read(MEMBER_FACTS_SQL,filmIds));
+  const text=value=>typeof value==='string'&&value?value:null,integer=value=>Number.isInteger(value)?value:null;
+  for(const [lid,filmId] of proven){
+   const row=facts.get(filmId)?.[0],own=claims.get(filmId)||[];
+   if(!row)continue;
+   const lidLocal=identityClaim(own,'letterboxd'),local=identityClaim(own,'tmdb'),movie=local.value==null?local:identityClaim(movieRows,'tmdb',local.value);
+   if(lidLocal.conflict||local.conflict||movie.conflict){out.set(lid,{blocked:true});continue;}
+   let genres=[];
+   try{const parsed=JSON.parse(row.genres_json||'[]');if(Array.isArray(parsed))genres=parsed.filter(genre=>typeof genre==='string'&&genre);}catch{genres=[];}
+   out.set(lid,{filmId,title:text(row.title),tmdbId:movie.value!=null&&!retired.has(movie.value)?movie.value:null,tv:own.some(item=>item.scheme==='tmdb_tv'),
+    original:text(row.original_title),year:integer(row.year),runtime:integer(row.runtime),synopsis:text(row.synopsis),poster:text(row.poster),genres});
+  }
+ }catch(error){throw failed('canonical_read_unavailable',error);}
+ await catalogReaderStill(env,gate);
+ return out;
+}
+
 // Rich text for Films already chosen by one identity resolution. The film ids are that resolution's physical rows. This SELECT does not read claims and does not decide identity.
 export async function catalogMetadataTextByFilmId(env,filmIds,gate){
  if(gate?.mode!=='d1')throw failed('canonical_read_not_authoritative');

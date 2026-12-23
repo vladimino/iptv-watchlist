@@ -2000,6 +2000,28 @@ async function watchlistQueueMembership(env,source){
  const doc=await composeWatchlistRead(env,legacy,source,null);
  return doc===legacy?null:{films:doc.films};
 }
+// AIR-697: a run pinned to a Watchlist snapshot gets `{lid,title,year,url}` from it, and `metadata_cache` has no writer for a new member. The scan needs ids and titles, so they come from canonical
+// D1 by `film.id`; the cache record only fills what canonical does not have, and its alternative titles stay search keys. Cast is never invented here: the read routes overlay canonical cast.
+function epgMemberRecord(member,film,facts,titles=[]){
+ if(!facts||facts.blocked){
+  // A conflicting identity is not repaired from the cache. A member nothing describes is still searched by its own Watchlist title.
+  const {tmdbId,...rest}=film,out=facts?rest:film;
+  return out.aliases||out.original?out:{...out,original:member.title,aliases:[member.title]};
+ }
+ const out={...film};
+ for(const key of ['original','year','runtime','synopsis','poster'])if(facts[key]!=null)out[key]=facts[key];
+ if(facts.genres.length)out.genres=facts.genres;
+ if(facts.tmdbId!=null)out.tmdbId=facts.tmdbId;else if(facts.tv)delete out.tmdbId;
+ out.aliases=[...new Set([member.title,...(film.aliases||[]),out.original,facts.title,...titles].filter(Boolean))];
+ return out;
+}
+async function epgMemberRecords(env,members,films){
+ if(typeof CanonicalCatalogReader==='undefined'||typeof CanonicalCatalogReader.catalogWatchlistFactsFromD1!=='function')return films;
+ const gate=await CanonicalCatalogReader.catalogReaderGate(env);
+ const facts=gate.mode==='d1'?await CanonicalCatalogReader.catalogWatchlistFactsFromD1(env,members.map(member=>member.id),gate):new Map();
+ const titles=await WatchlistDiscoveryCoverage.readSearchTitles(env,[...facts.values()].map(item=>item.filmId).filter(Boolean));
+ return films.map((film,index)=>{const found=facts.get(String(members[index].id));return epgMemberRecord(members[index],film,found,titles.get(found?.filmId));});
+}
 async function beginSync(env){
  // ADR 0185: every attempt has an id and a start time taken before the fetch; the ingest status is ordered by them, not by when an attempt finishes.
  const attempt={id:crypto.randomUUID(),startedAt:new Date().toISOString()};
@@ -2024,7 +2046,7 @@ async function beginSync(env){
  if(films.size!==total)throw new Error(`Incomplete watchlist: ${films.size}/${total}`);
  const verify=parseWatchlist(await getHTML(sources.watchlist,letterboxdScope));if(verify.total!==total||verify.films.some((f,i)=>f.id!==[...films.values()][i]?.id))throw new Error('Watchlist changed during synchronization; retry');
  }
- const working=await MetadataCache.loadMetadataWorkingSet(env);const cache=working.records;const now=Date.now();const all=[...films.values()].map(f=>MetadataCache.mergeWatchlistFilm(f,cache[f.id]));// ADR 0186: the metadata stage fetches every not-fresh member's Letterboxd page. A run pinned to a Watchlist snapshot never does: it starts at `epg`, and the canonical metadata and admission path belongs to the Letterboxd Sync (AIR-570).
+ const working=await MetadataCache.loadMetadataWorkingSet(env);const cache=working.records;const now=Date.now();const members=[...films.values()],merged=members.map(f=>MetadataCache.mergeWatchlistFilm(f,cache[f.id]));const all=snapshotPin?await epgMemberRecords(env,members,merged):merged;// ADR 0186: the metadata stage fetches every not-fresh member's Letterboxd page. A run pinned to a Watchlist snapshot never does: it starts at `epg`, and the canonical metadata and admission path belongs to the Letterboxd Sync (AIR-570).
  const pending=snapshotPin?[]:all.filter(f=>MetadataCache.metadataPending(f,now)).map(f=>f.id);
  const gate=await ratingsGate(env);
  if(gate.active&&current)await flushRemovalHandover(env,current);
