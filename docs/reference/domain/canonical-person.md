@@ -281,7 +281,7 @@ Both are **fill-only**: an alias is added only when the record holds no alias of
 
 ## Linking the Letterboxd and TMDB records of one human (AIR-1013)
 
-The rule and its limits are [ADR 0276](../../adr/0276-same-film-original-name-links-letterboxd-and-tmdb-person.md) (Accepted): on one Film with a trusted TMDB movie, in the same role, the Letterboxd credit name equals the TMDB `original_name`, one person on each side.
+The rule and its limits are [ADR 0276](../../adr/0276-same-film-original-name-links-letterboxd-and-tmdb-person.md) (Accepted): on one Film with a trusted TMDB movie, in the same role, the Letterboxd credit name equals the TMDB `original_name`, one person on each side. [ADR 0283](../../adr/0283-a-tmdb-tv-film-links-letterboxd-and-tmdb-persons.md) (Proposed) applies the same rule to a Film whose only trusted TMDB id is one `tmdb_tv` id, with the series' `aggregate_credits` (all cast, directors of any episode) as evidence.
 
 | Part | Module |
 | --- | --- |
@@ -290,7 +290,7 @@ The rule and its limits are [ADR 0276](../../adr/0276-same-film-original-name-li
 | The bridge-evidence writer the link uses (out of the unbundled store) | `writeRecordEvidence`, `src/canonical-person-evidence-writer.js` |
 | Admission of a new TMDB record joins the Person that claims its native key | `planRecord`, `src/canonical-person-shadow.js` |
 
-`linkFilmCreditNames(env,{filmId,tmdbId,letterboxd,tmdb,at,limit})` takes the complete credit lists of both sources; the Letterboxd credits must already be stored. It depends on no tick, lease or plan. It writes only in canonical Person mode (`inactive` otherwise) and only while `tmdbId` is the Film's trusted movie (`unanchored` otherwise). `limit` bounds the pairs written by one call (at most four times as many are attempted) and the optional `canWrite` is asked before every pair; the rest are `deferred`. A refused merge (`person_merge_unproven`) is reported in `conflicts`. It returns `linked`, `claimed`, `already`, `skipped`, `conflicts`, `ambiguous`, `failed`, `deferred` and reports failures instead of throwing. The runtime caller is the [Catalog Enrichment credits step](catalog-enrichment.md#credits).
+`linkFilmCreditNames(env,{filmId,tmdbId,letterboxd,tmdb,at,limit})` takes the complete credit lists of both sources; the Letterboxd credits must already be stored. It depends on no tick, lease or plan. It writes only in canonical Person mode (`inactive` otherwise) and only while `tmdbId` is the Film's trusted movie (`unanchored` otherwise). With `tmdbScheme:'tmdb_tv'` the id is the TV anchor instead (`readTvLinkAnchor`), and the provenance holds `tmdbTv`. `limit` bounds the pairs written by one call (at most four times as many are attempted) and the optional `canWrite` is asked before every pair; the rest are `deferred`. A refused merge (`person_merge_unproven`) is reported in `conflicts`. It returns `linked`, `claimed`, `already`, `skipped`, `conflicts`, `ambiguous`, `failed`, `deferred` and reports failures instead of throwing. The runtime caller is the [Catalog Enrichment credits step](catalog-enrichment.md#credits).
 
 **Display fallback.** For a Person without an accepted name, a Cyrillic `name` alias of a TMDB record comes before the other source names (`originalName` in `src/domain/canonical-person-read-model.js`, `PERSON_ORIGINAL_SQL`, and the Person reader use this order), so a join does not replace the Russian spelling with the Latin Letterboxd one. This also applies to Persons joined earlier. The hierarchy above the fallback is unchanged.
 
