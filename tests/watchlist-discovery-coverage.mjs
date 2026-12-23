@@ -1,4 +1,4 @@
-// AIR-697 / ADR 0232 decision 6: the bounded candidate lookup rides existing indexes (query-plan evidence), returns typed coverage, and never reports absence.
+// AIR-697 / ADR 0232 decision 6: the bounded candidate lookup rides existing indexes (query-plan evidence), returns typed coverage, and reports absence only for an unreleased Film (ADR 0278).
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -37,7 +37,14 @@ const look=(extra={})=>Coverage.lookupCoverage(db,{filmId:'film:tmdb_1',programm
 
 // Nothing found: complete, no candidate, no showing, and never a claim of absence.
 const empty=await look();
-assert.deepEqual(empty,{complete:true,keys:[],unresolved:0,held:false,plan:null,validitySql:null,nextDueMs:null,absentProven:false});
+assert.deepEqual(empty,{complete:true,keys:[],unresolved:0,held:false,heldUnverified:false,plan:null,validitySql:null,nextDueMs:null,unreleased:false,absentProven:false});
+// ADR 0278: a year later than the current Madrid year, or no year, is proven absent; the current year is not. The year turns at Madrid midnight, not at UTC midnight.
+for(const [year,now,expected] of [['2027','2026-12-23T00:00:00.000Z',true],['NULL','2026-12-23T00:00:00.000Z',true],['2026','2026-12-23T00:00:00.000Z',false],['2027','2026-12-31T22:59:59.000Z',true],['2027','2026-12-31T23:00:00.000Z',false]]){
+ sql(`UPDATE film_metadata SET year=${year} WHERE film_id='film:tmdb_1'`);
+ const got=await look({now:Date.parse(now)});
+ assert.deepEqual([got.unreleased,got.absentProven],[expected,expected],year+' at '+now);
+}
+sql(`UPDATE film_metadata SET year=2000 WHERE film_id='film:tmdb_1'`);
 // Title ranges: every year of a title, every alias; a longer title that merely starts with the same letters is NOT matched.
 observe('film 1|2000',{status:'verified',film:'film:tmdb_1'});
 observe('film 1|',{year:null});
@@ -118,7 +125,7 @@ const attached=await typedLook();
 assert.equal(attached.held,true,'a canonical attachment the binder still authorizes is the assigned side');
 assert.equal(typeof attached.plan,'string');
 sql(`INSERT INTO tmdb_retirement_decision (request_id,film_id,kind,lid,movie_id,tv_id,evidence_json,confirmation_json,origin,payload_json,recorded_at) VALUES ('ret-cov','film:tmdb_1','retire','lb1','1','9','{}','{"by":"owner","at":"${T}","source":"t"}','owner_request','{}','${T}')`);
-assert.equal((await typedLook()).held,false,'an active retirement leaves the stored attachment unauthorized');
+{const got=await typedLook();assert.equal(got.held,false,'an active retirement leaves the stored attachment unauthorized');assert.equal(got.heldUnverified,true,'a held row the binder does not prove is unknown');}
 sql(`INSERT INTO tmdb_retirement_decision (request_id,film_id,kind,lid,movie_id,tv_id,evidence_json,confirmation_json,origin,supersedes_seq,payload_json,recorded_at) VALUES ('restore-cov','film:tmdb_1','restore','lb1','1','9','{}','{"by":"owner","at":"${T}","source":"t"}','owner_request',(SELECT seq FROM tmdb_retirement_decision WHERE request_id='ret-cov'),'{}','${T}')`);
 sql(`UPDATE published_epg_show SET canonical_film_id=NULL WHERE film_id='mem1'`);
 assert.equal((await typedLook()).held,false,'a NULL attachment is late binding, not positive proof');
