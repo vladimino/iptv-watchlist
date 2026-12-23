@@ -1328,11 +1328,9 @@ export async function catalogMetadataTextByFilmId(env,filmIds,gate){
 // (stays as it is: an independent mirror, an input artifact, an immutable source or receipt, view-index prediction retention). Plain data, no imports: the computed handoff readiness
 // (P6) consumes it. `moved:true` means the reader is marker-gated and reads D1 at open (proved by tests/canonical-catalog-titles.mjs, tests/canonical-catalog-metadata.mjs, tests/canonical-admin-dictionaries.mjs, tests/canonical-footer-export.mjs or tests/catalog-film.mjs).
 export const CANONICAL_READER_REGISTRY=[
- {name:'catalog film route canonical fallback (identity claim, retirements, metadata, credits)',file:'src/worker.js',class:'freeze',moved:true},
  {name:'/api/d1/* catalog routes',file:'src/catalog-d1.js',class:'freeze',moved:true},
  {name:'GET /api/programme titles.json',file:'src/worker.js',class:'freeze',moved:true},
  {name:'GET /api/watchlist titles.json',file:'src/worker.js',class:'freeze',moved:true},
- {name:'catalog film route optional metadata.json',file:'src/worker.js',class:'freeze',moved:true},
  {name:'POST /api/started film identity (was metadata.json and programme.json)',file:'src/worker.js',class:'freeze',moved:true},
  {name:'catalog available route metadata.json',file:'src/worker.js',class:'freeze',moved:true},
  {name:'GET /api/events film titles (AIR-721, presentation only)',file:'src/worker.js',class:'freeze',moved:true},

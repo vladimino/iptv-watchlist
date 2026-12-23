@@ -143,7 +143,7 @@ const item=(key,filmId,sourceKeys=[])=>({key,filmId,sourceKeys});
  assert.equal(keyless.terms.get('k').listedUnknown,true);
 }
 
-// ---- C  Film Page fields, enrichment attach, footer, diagnostics ----
+// ---- C  Typed fields, enrichment attach, footer, diagnostics ----
 {
  const w=world({films:['film:rated','film:empty','film:none','film:pending']});
  await write(w.env,'film:rated','rating',await R(4,'2026-12-01T10:00:00.000Z','owner',{sourceRef:'1'}));
@@ -155,17 +155,12 @@ const item=(key,filmId,sourceKeys=[])=>({key,filmId,sourceKeys});
  assert.deepEqual(personalFieldsOf(rated),{watched:'unknown',rating:{state:'known',value:4},consumed:true,firstWatchCandidate:false,coverage:{state:'complete'},history:{state:'partial',reason:'history_migration_pending'}});
  assert.deepEqual(personalFieldsOf(empty).watched,'unknown','missing watched is the string unknown, never boolean false');
  assert.deepEqual(personalFieldsOf(none).rating,{state:'none'});
- const page={id:'tmdb_42',tmdbId:'42',title:'Film',actualRating:1.5,watched:true,prediction:{predictedRating:4.4},shows:[{start:1}]};
- const applied=applyFilmPagePersonal(page,rated);
- assert.deepEqual([applied.watched,applied.rating,applied.actualRating,applied.consumed],['unknown',{state:'known',value:4},4,true]);
- assert.deepEqual([applied.prediction,applied.shows,applied.title],[page.prediction,page.shows,page.title],'non-Personal fields are preserved untouched');
- assert.equal(page.watched,true,'the input page is not mutated');
- // unavailable hides the facts on the page too
+ // unavailable hides the facts too
  const closed=world({films:['film:a']});
  await write(closed.env,'film:a','rating',await R(5,'2026-12-01T10:00:00.000Z','owner',{sourceRef:'1'}));
  sql(closed.file,"DELETE FROM personal_stage WHERE stage='A';");
- const hidden=applyFilmPagePersonal(page,await readFilm(closed.env,'film:a'));
- assert.deepEqual([hidden.watched,hidden.rating,hidden.actualRating,hidden.coverage.state],['unknown',{state:'unknown'},null,'unavailable']);
+ const hidden=personalFieldsOf(await readFilm(closed.env,'film:a'));
+ assert.deepEqual([hidden.watched,hidden.rating,hidden.coverage.state],['unknown',{state:'unknown'},'unavailable']);
 
  const entries={a:{actualRating:4,prediction:{predictedRating:4.4}},b:{actualRating:null}};
  const beforeEntries=JSON.stringify(entries);
@@ -233,7 +228,7 @@ const item=(key,filmId,sourceKeys=[])=>({key,filmId,sourceKeys});
  assert.ok(fs.readFileSync('build.mjs','utf8').includes('personal-consumers.js'),'the build names the consumer module');
  const WB=workerBundle();
  const bundle=fs.readFileSync(WB.index,'utf8');
- for(const name of ['readPersonalConsumerAuthority','readPersonalConsumerTerms','findsPersonalExclusions','readFindsPersonalExclusions','applyFilmPagePersonal','personalViewEntry','attachPersonalToEntries','footerPersonalCounts','readFooterPersonalCounts','diagnosticsRatingDisposition','consumerBucket'])
+ for(const name of ['readPersonalConsumerAuthority','readPersonalConsumerTerms','findsPersonalExclusions','readFindsPersonalExclusions','personalViewEntry','attachPersonalToEntries','footerPersonalCounts','readFooterPersonalCounts','diagnosticsRatingDisposition','consumerBucket'])
   assert.ok(bundle.includes(name),'the bundle contains '+name);
  // the legacy authority and schema version are untouched by importing and reading
  const w=world({films:['film:a']});
