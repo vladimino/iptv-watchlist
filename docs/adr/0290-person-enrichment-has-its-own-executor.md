@@ -1,9 +1,9 @@
 # ADR 0290: Person enrichment has its own executor, independent of the Film queue
 
-**Status:** Proposed  
+**Status:** Accepted  
 **Original decision date:** 2026-12-23  
 **Recorded at:** 2026-12-23  
-**Approval source:** PENDING (owner approved the direction on 2026-12-23; the text is not yet accepted)  
+**Approval source:** [PR 2075 decision comment](https://github.com/vladimino/iptv-watchlist/pull/2075#issuecomment-8011582001)  
 **Related work:** [AIR-697](https://trello.com/c/hgcBWBXg)  
 **Supersedes:** None. It amends section 5 of [ADR 0236](0236-canonical-person-lifecycle-and-person-enrichment.md) ("existing orchestrator"), and retires the AIR-816 admission and unit shares and the AIR-1003 Person floor inside the Film drain.  
 **Superseded by:** None
