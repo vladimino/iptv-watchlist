@@ -904,4 +904,67 @@ const OCC = {firstSeenSnapshotId: 'snap-9', firstSeenVersion: 4, queuedAt: STAMP
   assert.deepEqual(rows(f.file, 'SELECT lid FROM personal_diary_backlog UNION ALL SELECT lid FROM personal_diary_identity'), []);
 }
 
+// ===== 27. AIR-815 / ADR 0277: a movie page with no year (the real shape of `Ebcw`, "Death Stranding") =====
+// Real markup (no rel tags), `data-tmdb-id` of type movie, no year anywhere; TMDB holds release_date "" and status Planned.
+const yearless = (lid, slug, {tmdbAttrs = 'data-tmdb-type="movie" data-tmdb-id="1061741"', title = 'Death Stranding', years = [], extra = ''} = {}) => {
+  const og = years[0] ? title + ' (' + years[0] + ')' : title;
+  const ld = {'@type': 'Movie', name: title, ...(years[1] ? {releasedEvent: [{startDate: String(years[1])}]} : {})};
+  site.set(lid, {slug, html: `<html><head><meta property="og:url" content="https://letterboxd.com/film/${slug}/"><meta property="og:title" content="${og}"><script type="application/ld+json">${JSON.stringify(ld)}</script></head><body ${tmdbAttrs}><input type="text" id="url-field-film-7" value="https://boxd.it/${lid}">${extra}</body></html>`});
+};
+const movieDoc = (id, title = 'Death Stranding', release = '') => movies.set(String(id), JSON.stringify({id: Number(id), title, original_title: title, release_date: release, status: release ? 'Released' : 'Planned'}));
+const watchRow = lid => ({lid, slug: lid === 'Ebcw' ? 'death-stranding' : 'fixture-' + lid.toLowerCase(), ...OCC});
+for (const route of ['watchlist_admission', 'ratings_diary']) {
+  resetNet();
+  const f = fresh();
+  await Facts.applyDiaryEvidence(f.env, [{lid: 'Ebcw', watchedDate: '2026-12-07', rating: 4, ratingState: 'rated', sourceRef: 'diary:viewing:ebcw'}]);
+  yearless('Ebcw', 'death-stranding'); movieDoc(1061741);
+  const out = await Identity.resolve(f.env, [watchRow('Ebcw')], opts(NOW, {route}));
+  assert.equal(out.counts.verified, 1, route + ' ' + JSON.stringify([out.counts, await pendingOf(f.env, 'Ebcw')]));
+  assert.deepEqual(filmRows(f).map(r => r.id), ['film:tmdb:1061741'], route);
+  assert.deepEqual(claimRows(f).map(r => [r.scheme, r.value, r.trusted]), [['letterboxd', 'Ebcw', 1], ['tmdb', '1061741', 1]], route);
+  assert.deepEqual(rows(f.file, 'SELECT source_code,title,year FROM film_rated_admission'), [{source_code: 'Ebcw', title: 'Death Stranding', year: null}], 'the year stays unknown');
+  assert.equal(evidenceRows(f).length, 1, route);
+  assert.equal((await Facts.diaryLinks(f.env, ['Ebcw'])).get('Ebcw')?.tmdb, '1061741', route);
+  assert.equal(await pendingOf(f.env, 'Ebcw'), undefined, route);
+}
+// The pending item of the old rule is settled by its ordinary retry: the same stored entry, no requeue, no rule-version change.
+{
+  resetNet();
+  const f = fresh();
+  yearless('Ebcw', 'death-stranding'); movieDoc(1061741);
+  await Facts.updateDiaryIdentity(f.env, {set: {Ebcw: {reason: 'page_year_missing', class: 'definite', slug: 'death-stranding', attempts: 2, streak: 0, queuedAt: STAMP, lastAttemptAt: STAMP, nextRetryAt: new Date(NOW - 1000).toISOString()}}});
+  const out = await Identity.resolve(f.env, [watchRow('Ebcw')], opts());
+  assert.equal(out.counts.verified, 1, JSON.stringify([out.counts, await pendingOf(f.env, 'Ebcw')]));
+  assert.deepEqual(filmRows(f).map(r => r.id), ['film:tmdb:1061741']);
+}
+// A page without a year while TMDB already has a release date: admitted, the page-derived year stays unknown.
+{
+  resetNet();
+  const f = fresh();
+  yearless('Ebcw', 'death-stranding'); movieDoc(1061741, 'Death Stranding', '2027-03-01');
+  const out = await Identity.resolve(f.env, [watchRow('Ebcw')], opts());
+  assert.equal(out.counts.verified, 1, JSON.stringify(out.counts));
+  assert.deepEqual(rows(f.file, 'SELECT year FROM film_rated_admission'), [{year: null}]);
+}
+// Refusals that stay: two years, another title, no id, two ids, a TV page without a year.
+for (const route of ['watchlist_admission', 'ratings_diary']) {
+  for (const [label, page, doc, reason] of [
+    ['two years', {years: [2027, 2029]}, 'Death Stranding', 'page_year_inconsistent'],
+    ['another title', {}, 'Something Else', 'detail_title_mismatch'],
+    ['no TMDB id', {tmdbAttrs: ''}, 'Death Stranding', 'tmdb_missing|page_unreadable'],
+    ['two TMDB ids', {extra: '<div data-tmdb-id="5"></div>'}, 'Death Stranding', 'tmdb_multiple|page_unreadable'],
+    ['TV without a year', {tmdbAttrs: 'data-tmdb-type="tv" data-tmdb-id="1061741"'}, 'Death Stranding', 'page_year_missing'],
+  ]) {
+    resetNet();
+    const f = fresh();
+    await Facts.applyDiaryEvidence(f.env, [{lid: 'Ebcw', watchedDate: '2026-12-07', rating: 4, ratingState: 'rated', sourceRef: 'diary:viewing:ebcw'}]);
+    yearless('Ebcw', 'death-stranding', page); movieDoc(1061741, doc);
+    const out = await Identity.resolve(f.env, [watchRow('Ebcw')], opts(NOW, {route}));
+    assert.equal(out.counts.verified, 0, route + ' ' + label);
+    assert.deepEqual(filmRows(f), [], route + ' ' + label);
+    const got = out.outcomes.get('Ebcw')?.reason;
+    assert.ok(reason.split('|').includes(got), route + ' ' + label + ': ' + got);
+  }
+}
+
 console.log('letterboxd-watchlist-unified-wiring: ok');

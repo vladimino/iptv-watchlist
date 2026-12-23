@@ -1,6 +1,7 @@
--- STAGED CARRIER of the nullable Stage C row fields of the rated-archive candidate and the Diary identity entry (ADR 0246 Stage C, AIR-1007).
--- The owner assigned 0093 on 22 Dec 2026, queued after 0092. Assignment is not an apply GO. Not applied.
--- This file is the byte source of the DDL and writes no schema_contract row. A deploy does not apply it.
+-- STAGED CARRIER of the nullable Stage C row fields of the rated-archive candidate and the Diary identity entry (ADR 0246 Stage C, AIR-1007):
+-- the byte source of numbered migration 0093_personal_stage_c_fields.sql. NOT APPLIED.
+-- The owner assigned 0093 on 22 Dec 2026. Assignment is not an apply GO. A deploy does not apply either file.
+-- This file writes no schema_contract row; the numbered file adds the guard and the version step around exactly these statements.
 -- Additive columns only: no backfill, no row written. While they are absent the Worker reads and writes the rows as before
 -- and the rated-archive identity step starts no candidate.
 
