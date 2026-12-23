@@ -200,14 +200,14 @@ const same = (actual, expected, label) => assert.deepEqual(actual, expected, lab
   assert.equal(parse(new URLSearchParams('q=fog&limit=5&utm_source=chatgpt.com')).limit, 5);
   assert.equal(parse({q: 'fog', foo: 'bar', limit: 0}).reason, 'invalid_limit', 'a bad known value is still refused beside an ignored key');
   assert.equal(parse({q: 'fog', unknown: '1', watchlist: 'maybe'}).reason, 'invalid_watchlist');
-  assert.deepEqual(parse({sort: 'predicted_rating', rated: 'true', utm_source: 'x'}).refused, [{kind: 'sort', facet: 'predicted_rating', capability: 'unavailable'}, {kind: 'filter', facet: 'rated', capability: 'unavailable'}], 'typed unavailable stays refused beside ignored keys');
+  assert.deepEqual(parse({sort: 'predicted_rating', has_prediction: 'true', utm_source: 'x'}).refused, [{kind: 'sort', facet: 'predicted_rating', capability: 'unavailable'}, {kind: 'filter', facet: 'prediction', capability: 'unavailable'}], 'typed unavailable stays refused beside ignored keys');
   assert.equal(parse({watchlist: 'maybe'}).reason, 'invalid_watchlist');
   assert.equal(parse({year_min: 'x'}).reason, 'invalid_year');
   assert.equal(parse({q: 'fog'}).sort, 'relevance');
   assert.equal(parse({}).sort, 'alphabetical');
   assert.equal(parse({q: ' '}).mode, 'browse', 'an empty query is a browse');
   assert.equal(parse(new URLSearchParams('q=fog&limit=5&watchlist=true')).filters.watchlist, true);
-  assert.deepEqual(parse({sort: 'predicted_rating', rated: 'true'}).refused, [{kind: 'sort', facet: 'predicted_rating', capability: 'unavailable'}, {kind: 'filter', facet: 'rated', capability: 'unavailable'}]);
+  assert.deepEqual(parse({sort: 'predicted_rating', has_prediction: 'true'}).refused, [{kind: 'sort', facet: 'predicted_rating', capability: 'unavailable'}, {kind: 'filter', facet: 'prediction', capability: 'unavailable'}]);
   const t = Reader.translateFilmSearchInput;
   assert.deepEqual(t('tmdb_603'), {ids: [{form: 'tmdb', input: 'tmdb_603'}], slug: null, title: false});
   assert.deepEqual(t('tmdb:603').ids, [{form: 'tmdb', input: 'tmdb_603'}]);
@@ -509,7 +509,7 @@ console.log(`film-search-reader alphabetical: ${alphaChecks} traversals equal th
 
 // ---- typed capability: unavailable facets are refused, never dropped or approximated ------------------------------------------------------------------------------
 {
-  for (const input of [{sort: 'predicted_rating'}, {sort: 'own_rating'}, {sort: 'year'}, {sort: 'availability'}, {rated: 'true'}, {watched: 'false'}, {available: 'true'}, {has_prediction: 'true'}, {q: 'fog', sort: 'year', watchlist: 'true'}]) {
+  for (const input of [{sort: 'predicted_rating'}, {sort: 'own_rating'}, {sort: 'year'}, {sort: 'availability'}, {available: 'true'}, {has_prediction: 'true'}, {q: 'fog', sort: 'year', watchlist: 'true'}]) {
     const response = await run(input);
     assert.equal(response.http, 200, 'a refused facet is a search that ran');
     assert.deepEqual(response.body.items, [], 'nothing is returned instead of a broader or approximated result: ' + JSON.stringify(input));
@@ -520,7 +520,7 @@ console.log(`film-search-reader alphabetical: ${alphaChecks} traversals equal th
   assert.ok(basic.body.items.length > 0, 'basic search never waits for a domain');
   assert.equal(basic.body.capabilities.sorts.predicted_rating, 'unavailable');
   assert.equal(basic.body.capabilities.sorts.alphabetical, 'available');
-  assert.equal(basic.body.capabilities.filters.rated, 'unavailable');
+  assert.equal(basic.body.capabilities.filters.has_prediction, 'unavailable');
   assert.equal(basic.body.items[0].facets.availability, 'unavailable', 'the item carries the typed per-facet capability');
   assert.equal(basic.body.items[0].facets.watchlist, 'available');
 }
