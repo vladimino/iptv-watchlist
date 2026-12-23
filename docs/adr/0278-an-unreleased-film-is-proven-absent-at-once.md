@@ -3,7 +3,7 @@
 **Status:** Accepted
 **Original decision date:** 2026-12-23
 **Recorded at:** 2026-12-23
-**Approval source:** [Product Owner decision](APPROVAL_URL): a Film with a year later than the current one, or with no year, immediately gets "no showings".
+**Approval source:** [Product Owner decision](https://github.com/vladimino/iptv-watchlist/pull/1970#issuecomment-7985274397): a Film with a year later than the current one, or with no year, immediately gets "no showings".
 **Related work:** [AIR-697](https://trello.com/c/hgcBWBXg)
 **Supersedes:** None. It amends decision 6 of [ADR 0232](0232-watchlist-admission-wakes-discovery.md) for unreleased Films only.
 **Superseded by:** None
