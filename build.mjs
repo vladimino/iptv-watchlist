@@ -549,7 +549,7 @@ writeAtomic('dist/server/index.js',[
   'const backoff=retryAt;\n'+
   'const {declaredLanguage}=LocalizationResolution;\n'+
   'const {lookup,lookupPortrait}=PersonEnrichmentSources;\n'+
-  'const {runBatch,PROMPT_VERSION,DEFAULT_MODEL,inputDigest,scriptOf}=PersonEnrichmentAi;\n'+
+  'const {runBatch,ATTEMPT_CAP,PROMPT_VERSION,DEFAULT_MODEL,inputDigest,scriptOf}=PersonEnrichmentAi;\n'+
   'const {readScope,recordOutcome,outcomeStatement,aiOutcomeStatement,readAiState,answeredDigestOf}=PersonEnrichmentStore;'),
  scopedImports('src/person-enrichment-writer.js','PersonEnrichmentWriter','const {database,failed,many,one,assertWritable,readAuthority}=FilmPersonAuthority;\n'+
   'const {fenced}=CanonicalMutations;\n'+
