@@ -665,7 +665,7 @@ async function filmPageSectionsRoute(request,env,url,segment){
    return answer;
   }});
  if(request.method==='HEAD')return new Response(null,{status:verdict.apiStatus,headers:{'Cache-Control':'no-store'}});
- return json(verdict,verdict.apiStatus);
+ return json(verdict,verdict.apiStatus,verdict.apiStatus===503?{'Retry-After':'1'}:undefined);
 }
 // The owner's watched mark on a Finds card (ADR-0032 and its 2026-12-22 amendment): one canonical Film, named by its TMDB movie id only.
 // It writes the owner's `watched` fact through the fact records and nothing else. It has no switch: the former
@@ -3811,7 +3811,7 @@ async function routeRequest(request,env,execution){
    if(request.method==='HEAD')return new Response(null,{status:answered.http,headers:{'Cache-Control':'no-store'}});
    return json(answered.body,answered.http);
   }
-  {const typed=/^\/api\/catalog\/film-id\/([^/]+)$/.exec(url.pathname);if(typed&&(request.method==='GET'||request.method==='HEAD')){if(typeof FilmDetailRoute==='undefined'||typeof FilmDetailRoute.filmDetailVerdict!=='function')return json({contract:'film-detail/1',verdict:'unavailable',reason:'route_unloaded'},503);const verdict=await FilmDetailRoute.filmDetailVerdict(env,typed[1]);if(request.method==='HEAD')return new Response(null,{status:verdict.apiStatus,headers:{'Cache-Control':'no-store'}});return json(verdict,verdict.apiStatus);}}
+  {const typed=/^\/api\/catalog\/film-id\/([^/]+)$/.exec(url.pathname);if(typed&&(request.method==='GET'||request.method==='HEAD')){if(typeof FilmDetailRoute==='undefined'||typeof FilmDetailRoute.filmDetailVerdict!=='function')return json({contract:'film-detail/1',verdict:'unavailable',reason:'route_unloaded'},503);const verdict=await FilmDetailRoute.filmDetailVerdict(env,typed[1]);if(request.method==='HEAD')return new Response(null,{status:verdict.apiStatus,headers:{'Cache-Control':'no-store'}});return json(verdict,verdict.apiStatus,verdict.apiStatus===503?{'Retry-After':'1'}:undefined);}}
   // ADR 0271: one Person, its header and its filmography. The module answers the frozen shapes; the status follows the verdict.
   {const person=/^\/api\/catalog\/person\/([^/]+)(?:\/(filmography|stats|to-watch))?$/.exec(url.pathname);if(person&&(request.method==='GET'||request.method==='HEAD')){
    if(typeof PersonPageRoute==='undefined')return json({contract:'person-'+(person[2]||'detail')+'/1',verdict:'unavailable',reason:'route_unloaded'},503);

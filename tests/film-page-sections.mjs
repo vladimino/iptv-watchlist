@@ -6,8 +6,7 @@ import * as L from './prediction-p17e-bundle-lib.mjs';
 import {plan, markerSql, obs} from './personal-facts-support.mjs';
 import {d1Standin} from './d1-standin.mjs';
 import {writeObservation} from '../src/personal-facts.js';
-import {FILM_PAGE_SECTIONS, FILM_PAGE_STATEMENTS, parseFilmPageSections} from '../src/film-page-sections.js';
-import {FILM_SHOWS_MAX} from '../src/published-epg.js';
+import {FILM_PAGE_SECTIONS, FILM_PAGE_STATEMENTS, FILM_PAGE_SHOWS_MAX as FILM_SHOWS_MAX, parseFilmPageSections} from '../src/film-page-sections.js';
 
 const {q, AT, sqlite, plain, sha256} = L;
 const ALL = FILM_PAGE_SECTIONS.join(',');
@@ -32,7 +31,8 @@ async function ask(bundle, file, segment, query = '?sections=' + ALL, {method = 
 const display = (rating, extra = {}) => ({predictedRating: rating, probability4Plus: 0.6, confidence: 'medium', matchSignals: ['twist'], mainRisk: 'slow', tasteProfileVersion: 1, tasteProfileHash: HASH, fingerprintHash: 'f1', fingerprintSchemaVersion: 1, fingerprintPromptVersion: 1, predictionPromptVersion: 1, generatedAt: AT, ...extra});
 const pointer = (file, key, value) => sqlite(file, `INSERT OR REPLACE INTO prediction_pointer (film_id,taste_profile_version,taste_profile_hash,fingerprint_hash,fingerprint_schema_version,prediction_prompt_version,predicted_rating,r2_key,content_sha256,updated_at,display_json) VALUES (${q(key)},1,${q(HASH)},'f1',1,1,${q(value.predictedRating)},'k','${'c'.repeat(64)}',${q(AT)},${q(JSON.stringify(value))});`);
 const fingerprint = (file, key, mechanic = 'twist') => sqlite(file, `INSERT OR REPLACE INTO prediction_fingerprint (film_id,fingerprint_hash,schema_version,prompt_version,generated_at,r2_key,content_sha256,features_json) VALUES (${q(key)},'f1',1,1,${q(AT)},'k','${'c'.repeat(64)}',${q(JSON.stringify({fingerprintHash: 'f1', fingerprintSchemaVersion: 1, fingerprintPromptVersion: 1, plotMechanics: [mechanic], moodLabels: [], execution: {}}))});`);
-const show = (file, key, start, {channel = 'ch1', run = 'run-1', basis = 'programme'} = {}) => sqlite(file, `INSERT INTO published_epg_show (programme_run_id,film_id,channel_id,start_ms,end_ms,channel,epg_title,basis,match_reason) VALUES (${q(run)},${q(key)},${q(channel)},${start},${start + 2 * HOUR},'Channel','T',${q(basis)},NULL);`);
+// A showing as the writers store it: the storage key, its typed source reference and the Film it was bound to.
+const show = (file, key, start, {channel = 'ch1', run = 'run-1', basis = 'programme', film = 'film:tmdb:5'} = {}) => sqlite(file, `INSERT INTO published_epg_show (programme_run_id,film_id,channel_id,start_ms,end_ms,channel,epg_title,basis,match_reason,source_lid,source_tmdb,canonical_film_id) VALUES (${q(run)},${q(key)},${q(channel)},${start},${start + 2 * HOUR},'Channel','T',${q(basis)},NULL,${q(key.startsWith('tmdb_') ? null : key)},${q(key.startsWith('tmdb_') ? key.slice(5) : null)},${q(film)});`);
 const metadata = (file, id, genres = ['Drama']) => sqlite(file, `INSERT OR REPLACE INTO film_metadata (film_id,schema_version,year,runtime,synopsis,poster,url,genres_json,payload_json,content_sha256,updated_at) VALUES (${q(id)},1,2000,100,'S',NULL,NULL,${q(JSON.stringify(genres))},'{}','${'d'.repeat(64)}',${q(AT)});`);
 let snapshots = 0;
 function watchlist(file, lids, {drained = true, count = lids.length} = {}) {
@@ -117,9 +117,9 @@ const base = await world();
 
 // ---- every statement is a seek ----
 {
-  // The marker rows and the current pointer are one-row tables; json_each and the materialized pin are the driving sets. Nothing else may be scanned.
+  // The marker rows and the current pointer are one-row tables; json_each, the materialized pin and the CTEs of the by-film read (anc, its alias a, anc_ids, capped, roots) are the driving sets. Nothing else may be scanned.
   // `g` is the ADR 0267 carry pick over `published_epg_generation` (one narrow row per published run, no showings): the text the Finds page already runs, asked only while the pinned run has no replay mark.
-  const small = /^SCAN (j|k|pin|g|\(subquery-\d+\)|(\d+-ROW|CONSTANT) .*|json_each|.*VIRTUAL TABLE INDEX.*)/;
+  const small = /^SCAN (j|k|pin|g|a|c|v|r|anc|anc_ids|capped|\(subquery-\d+\)|(\d+-ROW|CONSTANT) .*|json_each|.*VIRTUAL TABLE INDEX.*)/;
   const planOf = async (bundle, file) => {
     const answer = await ask(bundle, file, 'tmdb_5');
     const seen = [];
@@ -136,7 +136,7 @@ const base = await world();
   };
   const plans = await planOf(legacy, base);
   const has = pattern => assert.ok(plans.flat().some(step => pattern.test(step)), String(pattern) + '\n' + plans.flat().join('\n'));
-  has(/^SEARCH s USING .*published_epg_show_1 \(programme_run_id=\? AND film_id=\?\)/);
+  has(/^SEARCH s USING INDEX published_epg_show_by_film \(canonical_film_id=\? AND programme_run_id=\?\)/);
   has(/^SEARCH watchlist_film USING .*\(film_id=\?\)/);
   has(/^SEARCH i USING .*prediction_recovery_intent_one_active \(film_id=\?\)/);
   has(/^SEARCH p USING .*prediction_pointer_1 \(film_id=\?\)/);

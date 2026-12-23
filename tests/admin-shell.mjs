@@ -306,7 +306,7 @@ seed();
 vm.runInContext('ADMIN_SNAPSHOT_CACHE=null', workerContext);
 let pauseAdminReads = null;
 const fakeFetch = async (input, init = {}) => {
-  if (pauseAdminReads) await pauseAdminReads(init);
+  if (pauseAdminReads) await pauseAdminReads(init, input);
   const url = new URL(String(input), 'http://127.0.0.1');
   requests.push({method: init.method || 'GET', path: url.pathname + url.search, credentials: init.credentials});
   return workerContext.worker.fetch(new Request('http://127.0.0.1' + url.pathname + url.search, {method: init.method || 'GET', headers: init.headers}), {BUCKET: bucket}, {waitUntil() {throw new Error('background work');}});
@@ -1693,6 +1693,100 @@ await settle();
 assert.equal(url().searchParams.has('population'), false);
 assert.ok(requests.some(request => request.path === '/api/admin/overview'));
 assert.doesNotMatch(nodes.get('#admin-queues').innerHTML, /без числа/);
+livePersonPage = null;
+
+// 18. AIR-1053: opening, leaving and going Back from a found row changes only id/kind, so the walk and its pages stay; the list is not read again.
+seed();
+const listReads = () => requests.filter(request => /\/api\/admin\/(films|people)\?/.test(request.path));
+livePersonPage = (_queue, after) => after === null ? walkPage([livePerson('actor/first', 'missing')], 'c1') : walkPage([livePerson('actor/second', 'missing')], 'c2');
+window.location.href = 'http://127.0.0.1/admin?queue=localization-missing';
+await run('adminRender()');
+await settle();
+await run("onAdminMore('person')");
+const examinedBefore = run('adminLive.walk.person.examined'), cursorBefore = run('adminLive.next.person');
+assert.ok(cursorBefore);
+requests = [];
+await run(`onAdminResult({target:{closest(selector){return selector==='[data-admin-id]'?{getAttribute(name){return name==='data-admin-kind'?'person':'person:actor/second';},closest(){return null;}}:null;}},preventDefault(){},button:0})`);
+await settle();
+assert.equal(url().searchParams.get('id'), 'person:actor/second');
+assert.equal(listReads().length, 0, 'opening a row reads the card only');
+assert.equal(detail.hidden, false);
+assert.equal(run('adminLive.walk.person.examined'), examinedBefore);
+assert.deepEqual(run('adminLive.walk.person.rows.map(row => row.id).join()'), 'person:actor/first,person:actor/second');
+assert.equal(run('adminLive.next.person'), cursorBefore);
+await run('onAdminDetailBack()');
+await settle();
+assert.equal(detail.hidden, true);
+window.location.href = 'http://127.0.0.1/admin?queue=localization-missing&kind=person&id=person:actor/first';
+await run('onAdminHistory()');
+await settle();
+assert.equal(listReads().length, 0, 'Back and Forward between records keep the walk');
+assert.equal(run('adminLive.next.person'), cursorBefore);
+// A running walk goes on under an opened card.
+livePersonPage = (_queue, after) => walkPage([], after === null ? 'c1' : after.length < 6 ? after + 'x' : null);
+let releaseKept;
+const keptHeld = new Promise(resolve => {releaseKept = resolve;});
+let keptReads = 0;
+pauseAdminReads = async (_init, input) => {if (/\/people\?/.test(String(input)) && ++keptReads === 3) await keptHeld;};
+requests = [];
+window.location.href = 'http://127.0.0.1/admin?queue=localization-missing';
+const keptWalk = run('adminRender()');
+for (let turn = 0; turn < 500 && keptReads < 3; turn++) await new Promise(resolve => setTimeout(resolve, 0));
+window.location.href = 'http://127.0.0.1/admin?queue=localization-missing&kind=person&id=person:actor/first';
+await run('onAdminHistory()');
+assert.equal(run('adminLive.walk.person.walking'), true, 'the walk is still running');
+releaseKept();
+await keptWalk;
+pauseAdminReads = null;
+assert.equal(run('adminLive.next.person'), null, 'the same walk reached the end');
+// The refresh button, and a change of the queue, still read from the first page.
+requests = [];
+await run('onAdminRefresh()');
+await settle();
+assert.equal(listReads().filter(request => !request.path.includes('cursor=')).length, 2);
+livePersonPage = null;
+
+// 18b. AIR-1053 review: every owner command of the page, sent or settled, with any answer, drops the held walk, so Back reads the list again.
+for (const [name, command] of [
+  ['metadata', "adminWriteFilmMetadata('film:x', {})"],
+  ['title', "adminSaveFilmTitle('x', {})"],
+  ['person name, owner and merge', "adminPost('/people/person%3Ax/name-review', {})"],
+  ['network failure', "adminPost('/people/person%3Ax/name-review', {}, {fetch: async () => {throw new Error('offline');}})"],
+]) {
+  livePersonPage = () => walkPage([livePerson('actor/first', 'missing')], null);
+  window.location.href = 'http://127.0.0.1/admin?queue=localization-missing';
+  await run('adminRender()');
+  await settle();
+  await run(command);
+  requests = [];
+  await run('onAdminHistory()');
+  await settle();
+  assert.equal(listReads().length, 2, name);
+}
+// A list read that a command overtakes is not held either.
+let releaseList;
+const listHeld = new Promise(resolve => {releaseList = resolve;});
+pauseAdminReads = async (_init, input) => {if (/\/people\?/.test(String(input))) await listHeld;};
+const overtaken = run('adminRender()');
+run('adminForgetWalk()');
+pauseAdminReads = null;
+releaseList();
+await overtaken;
+requests = [];
+await run('onAdminHistory()');
+await settle();
+assert.equal(listReads().length, 2, 'overtaken read');
+livePersonPage = null;
+
+// 19. AIR-1053: an id search whose identity verdict names no Film is a typed row, never "nothing found".
+seed();
+livePersonPage = () => ({...walkPage([], null), total: null, examined: 0});
+run("globalThis.__typed = {rows: [], examined: 0, total: null, unavailable: null, pages: 1, walking: false, error: null, reason: null, token: 0, typed: [{verdict: 'conflict', reason: 'identity_conflict', requested: {form: 'film_id', input: 'film:<x>'}}]}");
+const typedHtml = run("adminQueueGroup('film', __typed, null, {queue: 'identity-unresolved', q: 'film:<x>', population: 'all', kind: 'film', id: '', view: 'catalog'})");
+assert.match(typedHtml, /data-admin-verdict="conflict"/);
+assert.match(typedHtml, /film:&lt;x&gt;/);
+assert.match(typedHtml, /конфликт идентичности · identity_conflict/);
+assert.doesNotMatch(typedHtml, /Совпадений нет/);
 livePersonPage = null;
 
 console.log('Admin shell: live snapshot, URL state, history, pagination, empty, error, stale-pin and health view states passed');

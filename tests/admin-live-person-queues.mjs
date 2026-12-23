@@ -94,6 +94,18 @@ assert.deepEqual([emptyFirst.items, typeof emptyFirst.nextCursor, emptyFirst.exa
 const row = missing.pages.flatMap(page => page.items).find(item => item.id === NAMELESS);
 assert.deepEqual([row.live, row.canonicalPerson, row.original, row.localization.status], [true, true, 'No Name', 'missing']);
 
+// AIR-1053: a page cut at the limit counts only the People up to its cursor, so "examined N of M" never exceeds M.
+for (const limit of [1, 3, 25]) {
+  const {pages} = await walk('localization-missing', limit);
+  assert.equal(pages.reduce((sum, page) => sum + page.examined, 0), overview.counts.people, 'examined adds up at limit ' + limit);
+}
+// AIR-1053: punctuation only is a text that names nobody.
+assert.deepEqual((await walk('localization-missing', 25, '&q=' + encodeURIComponent('!!'))).found, []);
+// AIR-1053 (documented difference): the programme stand-in name exists over the programme only.
+assert.equal((await walk('localization-missing', 25)).found.includes(PROG), false);
+assert.equal((await walk('localization-missing', 25, '&population=all')).found.includes(PROG), true);
+assert.equal((await walk('localization-provisional', 25, '&population=all')).found.includes(PROG), false);
+
 // ---- queue search ----
 assert.deepEqual((await walk('localization-missing', 1, '&q=' + encodeURIComponent('twin'))).found, [TWIN_A, TWIN_B]);
 assert.deepEqual((await walk('localization-missing', 2, '&q=nothing')).found, []);

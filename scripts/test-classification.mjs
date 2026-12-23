@@ -1232,6 +1232,9 @@ export const FILES={
   "suite": "core",
   "note": "AIR-968: Discovery, Watchlist and fence schema probes scan sqlite_master once and reuse only a positive answer inside an existing operation-scoped gateReuse."
  },
+ "discovery-archive-head-contract.mjs": {
+  "suite": "core"
+ },
  "discovery-ledger-archive-optout.mjs": {
   "suite": "core"
  },
@@ -2438,6 +2441,9 @@ export const FILES={
  "film-page-sections.mjs": {
   "suite": "core"
  },
+ "film-page-availability.mjs": {
+  "suite": "core"
+ },
  "film-detail-credits.mjs": {
   "suite": "core"
  },
@@ -2533,6 +2539,9 @@ export const FILES={
  "admin-person-bundle.mjs": {
   "suite": "core",
   "note": "AIR-982 S4: the same routes through the built Worker bundle; zero D1/R2/fetch effects."
+ },
+ "film-anticipation-catalog.mjs": {
+  "suite": "core"
  },
  "film-search-availability.mjs": {
   "suite": "core"

@@ -378,7 +378,8 @@ writeAtomic('dist/server/index.js',[
  scopedImports('src/film-search-reader.js','FilmSearchReader','const {normalizeFilmSearchText,parseFilmSearchQuery,filmSearchNameTier,filmSearchBestMatch,FILM_SEARCH_SUBSTRING_MIN}=FilmSearch;\n'+
   'const {parseTypedFilmId,resolveFilmIdentity}=FilmAggregateResolver;\n'+
   'const {readAuthority,readServedMarker}=FilmPersonAuthority;\n'+
-  'const {displayTitles:canonicalDisplayTitles}=CanonicalReadModel;'),
+  'const {displayTitles:canonicalDisplayTitles}=CanonicalReadModel;\n'+
+  'const {listAnticipated}=FilmAnticipation;'),
  scoped('src/domain/person-search-names.js','PersonSearchNames'),
  scoped('src/person-search-index-access.js','PersonSearchIndexAccess'),
  scopedImports('src/person-search-reader.js','PersonSearchReader','const {normalizeFilmSearchText,parseFilmSearchQuery,filmSearchNameTier,filmSearchBestMatch,FILM_SEARCH_SUBSTRING_MIN}=FilmSearch;\n'+
@@ -487,7 +488,7 @@ writeAtomic('dist/server/index.js',[
   'const {identityFenceStatement}=FilmAggregateResolver;\n'+
   'const {aliases}=FilmAggregate;\n'+
   'const {filmMembershipStatement,filmMembershipSection}=WatchlistD1;\n'+
-  'const {filmShowsStatement,filmShowsOfRow}=PublishedEpg;\n'+
+  'const {availabilityOfResolution}=AvailabilityReader;\n'+
   'const {personalFilmStatement,personalFilmSection}=PersonalAggregate;\n'+
   'const {filmPredictionHeadStatement,filmPredictionRowsStatement,filmPredictionHead,filmPredictionItems}=PredictionD1;\n'+
   'const {filmOverlayStatement,filmOverlayOf}=PredictionRecoveryIntent;\n'+
