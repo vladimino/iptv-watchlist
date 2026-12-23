@@ -1,6 +1,6 @@
 # Deletion of frozen Personal rows and R2 copies
 
-**Status: plan only. Nothing here is authorized.** Running any step that deletes needs an exact Product Owner GO that names this plan, the slice and the pinned digests. A deploy or a merge of this page is not a GO.
+**Status: slice 1 was executed on 23 December 2026 ([evidence](../evidence/d1-migration/air-996-personal-frozen-rows-deletion-2026-12-23.md)); do not run it again. Nothing else is authorized.** Any further slice needs its own exact Product Owner GO that names this plan, the slice and the pinned digests. A deploy or a merge of this page is not a GO.
 
 Scope is row deletion (`DELETE`) and exact-key object deletion. `DROP TABLE` is **not** possible: the Worker still issues SQL against `ratings_view` and `ratings_document`, and a schema change is a separate numbered migration.
 
@@ -28,7 +28,7 @@ D1 `ratings_document`, exactly these keys:
 - `letterboxd/ratings/executor.json`
 - `letterboxd/imports/documents-manifest.json`
 
-D1 `ratings_view`: all rows. The Film aggregate and the prediction diagnostics do not select them once the Stage A flip is recorded. If reading `personal_stage` fails, `stageAOpen` and `stageAFactsOpen` fall back to this view: after deletion Finds would then show consumed films as unseen for that request.
+D1 `ratings_view`: all rows. The Film aggregate and the prediction diagnostics do not select them once the Stage A flip is recorded. An unreadable or held `personal_stage` refuses the request instead of reading this view.
 
 R2, exactly these keys:
 
@@ -76,7 +76,7 @@ Never in scope: `letterboxd/ratings/raw/*`, `letterboxd/imports/*/raw/*`, `lette
 
 ## Execution
 
-1. Preflight (read only): preconditions, the deployed Worker version, inventory, digests, R2 size and ETag per key. Any drift stops the run and needs a new GO. The deployed version must be built from commit `4febb5e` or a descendant (the final Personal retirement); after deletion, never roll back below that code.
+1. Preflight (read only): preconditions, the deployed Worker version, inventory, digests, R2 size and ETag per key. Any drift stops the run and needs a new GO. The deployed version must be built from commit `3235ef0f` or a descendant (after the final Personal retirement, it also removes the fallback to the deleted view); after deletion, never roll back below that code.
 2. Before-image: export the exact D1 rows (all columns) and the six R2 objects with their HTTP and custom metadata to a private location outside the repository. Verify that the export reproduces the pinned digests and ETags. Record the D1 Time Travel bookmark.
 3. Capture the readback baseline: row count and SHA-256 of `JSON.stringify` of `SELECT key,part,etag FROM ratings_document WHERE key IN ('letterboxd/facts/links.json','letterboxd/facts/scans/watchlist.json') OR key GLOB 'letterboxd/facts/films/*' ORDER BY key,part`, `personal_fact` count, the markers, the count and SHA-256 of the sorted `key,size,etag` listing of R2 `letterboxd/facts/films/*`, and the responses for a named sample (one Film page with rating history, Finds, the footer counts).
 4. D1: read the database name and UUID back through the adapter and stop unless they are the pinned `iptv` values of `scripts/published-epg-production.mjs`. Split the block below with `splitStatements` (`scripts/local-d1.mjs`) and stop unless it yields exactly five statements; never split on `;` by hand. Send them as **one** request through `createD1Adapter(...).executeRendered` (`scripts/d1-adapter.mjs`; REST `/query`, `{batch}`, writes are never retried). Do not use `wrangler d1 execute --remote --file`: it goes through the D1 import path, and wrangler warns that the database cannot serve queries while it runs. Rollback of this request shape was [observed on a real scratch D1](../evidence/d1-migration/air-603-d1-rest-batch-atomicity-scratch-2026-11-27.md), and the exact statements were [rehearsed on local workerd D1](../evidence/d1-migration/air-996-personal-frozen-rows-inventory-2026-12-22.md#guard-rehearsal). Neither covers a lost connection, so step 6 applies. A failed guard is a `CHECK` violation that aborts the whole batch. `executeRendered` proves that every statement succeeded but returns no change counts: the guards prove the counts before the deletes (10 documents, 4547 view rows) and step 7 proves absence.
