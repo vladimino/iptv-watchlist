@@ -88,7 +88,15 @@ for(const authority of ['canonical','legacy']){
 }
 {
  const w=await page(section(Array.from({length:200},(_,i)=>person('actor',i+1,'Актёр '+(i+1))),role('empty'),role()));
- assert.equal(w.people().match(/<li>/g).length,200,'every actor is shown');
+ assert.equal(w.people().match(/<li>/g).length,10,'the first ten actors are drawn');
+ assert.match(w.people(),/data-cast-toggle aria-expanded="false">Показать всех \(200\)</);
+ const before=w.fetches.length;
+ w.click('[data-cast-toggle]',{});
+ assert.equal(w.people().match(/<li>/g).length,200,'every actor is one press away');
+ assert.match(w.people(),/data-cast-toggle aria-expanded="true">Свернуть</);
+ assert.equal(w.fetches.length,before,'unfolding asks nothing');
+ w.click('[data-cast-toggle]',{});
+ assert.equal(w.people().match(/<li>/g).length,10);
  assert.equal(w.people().match(/class="credit-filter"/g).length,1,'a person outside the programme list has no control that would do nothing');
 }
 { // names outside the canonical authority: no links and no portraits, the filter stays

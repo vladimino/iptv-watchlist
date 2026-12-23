@@ -79,9 +79,10 @@ await run("LetterboxdRatings.writeDocument(__env,'enrichment/removal-rating-look
 await run("LetterboxdRatings.writeDocument(__env,'letterboxd/diary/state.json',null,{schemaVersion:2,coverage:{newestWatchedDate:null,oldestWatchedDate:null,reachedEnd:false},resumePage:null,writer:{runId:'ratings-storage-migrate',step:'migrate'}})");
 const step = {async do(name, fn) { return fn(); }, async sleepUntil() {}};
 
-// The executor is switched to `cloudflare` the way production does it: close admission, then complete on the live handover proof.
+// The executor is switched to `cloudflare`: close admission, then the mode row takes the form `complete` writes. This chain holds no Personal stage, so no handover can be proven here (AIR-1039);
+// the live proof and its pins are covered in letterboxd-sync-bundle.mjs.
 await LetterboxdSync.switchMode(env, {action: 'close_admission', target: 'cloudflare'}, ports, clock);
-{ const mode = await LetterboxdSync.readMode(env); const done = await LetterboxdSync.switchMode(env, {action: 'complete', expectEpoch: mode.epoch, expectRevision: mode.revision}, ports, clock); assert.equal(done.completed, true, JSON.stringify(done)); }
+db.sql("UPDATE letterboxd_sync_mode SET mode='cloudflare', target=NULL, from_mode=NULL, epoch=1, revision=revision+1 WHERE id=1");
 
 // The receipt activation baseline is recorded by the same code the owner operation runs (no receipt may exist before it).
 await run("CanonicalReceipts.recordBaseline(__env)");
@@ -360,7 +361,7 @@ await run("LetterboxdRatings.writeDocument(__env,'enrichment/removal-rating-look
 await run("LetterboxdRatings.writeDocument(__env,'letterboxd/diary/state.json',null,{schemaVersion:2,coverage:{newestWatchedDate:null,oldestWatchedDate:null,reachedEnd:false},resumePage:null,writer:{runId:'ratings-storage-migrate',step:'migrate'}})");
 const partialPorts = run('letterboxdPorts')(partialEnv);
 await LetterboxdSync.switchMode(partialEnv, {action: 'close_admission', target: 'cloudflare'}, partialPorts, T('2026-11-30T08:00:00Z'));
-{ const mode = await LetterboxdSync.readMode(partialEnv); const done = await LetterboxdSync.switchMode(partialEnv, {action: 'complete', expectEpoch: mode.epoch, expectRevision: mode.revision}, partialPorts, T('2026-11-30T08:00:00Z')); assert.equal(done.completed, true, JSON.stringify(done)); }
+partial.sql("UPDATE letterboxd_sync_mode SET mode='cloudflare', target=NULL, from_mode=NULL, epoch=1, revision=revision+1 WHERE id=1");
 clock = T('2026-11-30T14:30:00Z');
 const partialStarted = await LetterboxdSync.ensure(partialEnv, {now: clock});
 const partialRun = await LetterboxdSync.run(partialEnv, {slotKey: partialStarted.slot, series: 0, epoch: 1}, step, {now: () => clock, ports: partialPorts});

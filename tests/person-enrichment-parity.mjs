@@ -59,7 +59,7 @@ for(const [name,o] of Object.entries(sc)){
  const counted=()=>{const log=[];return {env:{DB:d1Standin(file,{onQuery:q=>log.push(q)})},log};};
  const M=counted(),F=counted();
  const lane=await Store.readMonitorFacts(M.env,{now:T0});
- const m=await Model.readPersonEnrichmentStatus(M.env,{now:T0,sharedLane:lane,tickProgressAt:typeof lane?.personProgressAt==='string'?lane.personProgressAt:null});
+ const m=await Model.readPersonEnrichmentStatus(M.env,{now:T0,sharedLane:lane?.configured?await Store.readPersonLane(M.env,lane.control?.state):lane,tickProgressAt:typeof lane?.personProgressAt==='string'?lane.personProgressAt:null});
  const nowIso=iso(T0);
  const inp=await Store.readPersonStatusInputs(F.env,{now:nowIso});
  const f=await Model.readPersonEnrichmentStatus(F.env,{now:nowIso,sharedLane:inp.sharedLane,tickProgressAt:inp.tickProgressAt,deep:false});
