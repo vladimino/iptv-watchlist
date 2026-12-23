@@ -197,4 +197,18 @@ for(const leave of [false,true]){
  assert.equal(timers.filter(timer=>timer.ms===3000).length,1);
 }
 
+// AIR-993: pages of one browser share the footer: a fresh stored part is not read again, an old one stands in when the read fails.
+{
+ const source=(await import('node:fs')).readFileSync('public/app.js','utf8');
+ const piece=source.slice(source.indexOf("const FOOTER_STORE="),source.indexOf('function showFooterPart'));
+ const kept=new Map(),shared={window:{localStorage:{getItem:key=>kept.get(key)??null,setItem:(key,value)=>{kept.set(key,value);}}},Date};
+ vm.createContext(shared);vm.runInContext(piece,shared);
+ vm.runInContext("storeFooterPart('state',{part:'state'})",shared);
+ assert.equal(vm.runInContext("keptFooterPart('state',FOOTER_SHARE_MS).data.part",shared),'state');
+ assert.equal(vm.runInContext("keptFooterPart('index',FOOTER_SHARE_MS)",shared),null);
+ kept.set('iptv.footer',JSON.stringify({state:{at:Date.now()-120000,data:{part:'state'}}}));
+ assert.equal(vm.runInContext("keptFooterPart('state',FOOTER_SHARE_MS)",shared),null,'a minute-old answer is read again');
+ assert.equal(vm.runInContext("keptFooterPart('state',FOOTER_KEEP_MS).data.part",shared),'state','and stands in if that read fails');
+}
+
 console.log('Heavy read turns: the first load, a focus/visibility refresh and the cold retry share one turn (never two large reads at once), waiting loaders are shared, a hung read is cancelled before the next one starts, and the page recovers passed');

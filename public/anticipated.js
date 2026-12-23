@@ -27,6 +27,12 @@ const Anticipated=(()=>{
  let items=[],status='loading',loading=null,writeCount=0,started=false,retried=false;
  const listeners=new Set(),pending=new Set(),unknown=new Set(),failed=new Map();// failed: id -> the state the refused write wanted
  const RETRY_MS=5000;
+ // The pages of one browser share the last list: a minute-old one is used without a read, an older one stands in when the read fails.
+ const STORE='iptv.anticipated',SHARE_MS=60000,KEEP_MS=86400000;
+ function kept(maxAge){
+  try{const value=JSON.parse(window.localStorage?.getItem(STORE)||'null'),age=Date.now()-value?.at;return Array.isArray(value?.items)&&value.items.every(validItem)&&age>=0&&age<maxAge?value.items:null;}catch{return null;}
+ }
+ function keep(list){try{if(list)window.localStorage?.setItem(STORE,JSON.stringify({at:Date.now(),items:list}));else window.localStorage?.removeItem(STORE);}catch{}}
 
  function typedId(value){
   const id=String(value??'');
@@ -111,7 +117,9 @@ const Anticipated=(()=>{
    if(response.ok){const data=await response.json();if(data?.contract==='anticipated/1'&&Array.isArray(data.items)&&data.items.every(validItem))next=data.items;}
   }catch{}
   if(writes!==writeCount||pending.size)return status==='ready';
-  items=next||[];status=next?'ready':'unavailable';
+  const stored=next?null:kept(KEEP_MS);
+  items=next||stored||[];status=next||stored?'ready':'unavailable';
+  if(next)keep(next);
   if(next){
    retried=false;unknown.clear();
    for(const [id,wanted] of failed)if(!!find([id])===wanted)failed.delete(id);
@@ -125,6 +133,12 @@ const Anticipated=(()=>{
   loading=run;
   return run;
  }
+ function loadShared(){
+  const shared=loading?null:kept(SHARE_MS);
+  if(!shared)return load();
+  items=shared;status='ready';changed();
+  return Promise.resolve(true);
+ }
  // A read that must not reuse one already in flight: something else on the page has just changed the list.
  function reload(){writeCount++;loading=null;return load();}
  const madridToday=()=>new Intl.DateTimeFormat('en-CA',{timeZone:'Europe/Madrid',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
@@ -137,6 +151,8 @@ const Anticipated=(()=>{
   const optimistic=anticipated?{filmId:'',ids:list,subscribedAt:null,subscribedOn:madridToday()}:null;
   for(const id of list){pending.add(id);failed.delete(id);}
   writeCount++;
+  // No page may take the stored list while, or after, it is being changed.
+  keep(null);
   items=anticipated?[...items,optimistic]:items.filter(item=>item!==previous);
   changed();
   let saved=false,absent=false;
@@ -173,8 +189,8 @@ const Anticipated=(()=>{
   if(started||typeof document==='undefined')return;
   started=true;
   document.addEventListener('click',onClick);
-  document.addEventListener('visibilitychange',()=>{if(!document.hidden)load();});
-  load();
+  document.addEventListener('visibilitychange',()=>{if(!document.hidden)loadShared();});
+  loadShared();
  }
  return {load,reload,status:()=>status,match,subscribe,filmIds,button,note,refresh,toggle,start,onClick};
 })();
