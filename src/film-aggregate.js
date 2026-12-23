@@ -120,9 +120,9 @@ export function aliases(resolution){
  const a=resolution.authorized||{tmdb_movie:[],tmdb_tv:[],letterboxd_lid:[]};
  const over=new Set(resolution.aliasOverflow||[]);
  // The resolver keeps at most 8 aliases per scheme; the others are not read. Only the schemes a section reads count (a TV number is never a storage key).
- const lidOverflow=over.has('letterboxd_lid'),movieOverflow=over.has('tmdb_movie');
+ const movieOverflow=over.has('tmdb_movie');
  return {
-  lids:[...a.letterboxd_lid],movies:[...a.tmdb_movie],lidOverflow,overflow:lidOverflow||movieOverflow,
+  lids:[...a.letterboxd_lid],movies:[...a.tmdb_movie],overflow:movieOverflow||over.has('letterboxd_lid'),
   // Prediction pointers, published EPG film ids and ratings_view alias ids: the lid itself and tmdb_<n>.
   storageIds:[...a.letterboxd_lid,...a.tmdb_movie.map(n=>'tmdb_'+n)].sort(),
   // The ratings link index form.

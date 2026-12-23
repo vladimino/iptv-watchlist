@@ -16,11 +16,16 @@ export const MEMBERSHIP_LIDS_PER_CALL=60;
 export const MEMBERSHIP_EFFECT_MAX_ATTEMPTS=6;
 export const HANDOFF_STEP_LIMIT=25;
 export const HANDOFF_MAX_ATTEMPTS=12;
+export const REPAIR_STEP_LIMIT=60;
 const HOUR=3600000;
 const BACKOFF_MS=[1*HOUR,3*HOUR,12*HOUR];
 const SOFT=new Set(['film_person_precondition','film_person_redirect','film_person_reference','identity_collision']);
 const TRANSIENT=new Set(['film_person_unavailable','film_person_held','film_person_fence','film_person_revision_conflict','film_person_membership_closed','film_person_bounded']);
 const codeOf=error=>String(error?.code||'');
+// A D1 overload hides behind `film_person_unavailable`: the bounded class is read from the error and its cause so the log names it. Never the message itself.
+const overloaded=error=>/overloaded/i.test(String(error?.message||'')+' '+String(error?.cause?.message||''));
+// The effect is not finished and stays pending. It is ALWAYS thrown with a bounded code (never a bare null), so the drain log names why.
+const held=reason=>Object.assign(new Error('membership_'+reason),{code:'membership_'+reason});
 // The identity resolver is bounded (1000 distinct lids per call) while a valid Watchlist may hold up to 5000: a whole list is resolved in chunks of at most RESOLVE_CHUNK and the per-id answers are merged. A chunk that fails
 // fails the whole answer (`ok:false`, never a partial "not referenced"). Trust, proofs and guards are exactly those of the resolver, chunk by chunk.
 export const RESOLVE_CHUNK=1000;
@@ -57,6 +62,7 @@ async function applyOne(deps,env,{lid,member,version,at,resolution}){
    // One in-line retry for a lost revision race (another writer bumped the Film between the read and the batch).
    if(code==='film_person_revision_conflict'&&attempt===0)continue;
    if(SOFT.has(code))return {kind:'soft',reason:code.replace(/^film_person_/,'').slice(0,60)};
+   if(overloaded(error))return {kind:'transient',reason:'d1_overloaded'};
    if(TRANSIENT.has(code))return {kind:'transient',reason:code.replace(/^film_person_/,'').slice(0,60)};
    return {kind:'transient',reason:'error'};
   }
@@ -64,17 +70,18 @@ async function applyOne(deps,env,{lid,member,version,at,resolution}){
  return {kind:'transient',reason:'revision_conflict'};
 }
 
-// The `membership` effect writer (the same `(ctx, effect) -> receipt | null` shape as the three legacy ones). `effect.attempts` counts the earlier failed calls of THIS effect.
+// The `membership` effect writer (the `(ctx, effect) -> receipt` shape of the other effect writers; an unfinished call throws a coded error, `null` only means the marker is not `sync`). `effect.attempts` counts the earlier failed calls of THIS effect.
 export function membershipEffect(deps){
  const {repository,fenceEnv=env=>env,epochGuard,slice=MEMBERSHIP_LIDS_PER_CALL,maxAttempts=MEMBERSHIP_EFFECT_MAX_ATTEMPTS}=deps;
  return async function membership(ctx,effect){
   const marker=await repository.readMembershipAuthority(ctx.env);
-  if(!marker.ok||!marker.present||marker.mode!=='sync')return null;
+  if(!marker.ok)throw held('marker_unreadable');
+  if(!marker.present||marker.mode!=='sync')return null;
   const read=await repository.readSnapshot(ctx.env,effect.snapshotId);
-  if(!read.ok)return null;
+  if(!read.ok)throw held('snapshot_unreadable');
   const snapshot=read.snapshot;
   const changes=await repository.readChanges(ctx.env,effect.snapshotId);
-  if(!changes.ok)return null;
+  if(!changes.ok)throw held('changes_unreadable');
   // Deterministic queue (added, then removed, in the stored order of the change rows). ONE call applies at most `slice` of them inline; every later change row of the version is handed to the durable ledger in ONE
   // set-based statement (no resolution, no Film write), so the effect completes in a bounded number of calls however large a valid diff is and routine catch-up can never starve the next scan behind the strict
   // drain-before-scan rule. The ledger is reconciled against the CURRENT snapshot, a few rows per slot (no id is lost, none is applied from a stale version).
@@ -84,7 +91,7 @@ export function membershipEffect(deps){
   const writeEnv=fenceEnv(ctx.env,ctx.epoch);
   const at=new Date(ctx.now()).toISOString();
   const guards=typeof epochGuard==='function'&&Number.isInteger(ctx.epoch)?[epochGuard(ctx.epoch)]:null;
-  if(!guards)return null;
+  if(!guards)throw held('epoch_guard_absent');
   const resolved=part.length?await deps.resolve(ctx.env,part.map(item=>item.lid)):{ok:true,byId:new Map()};
   const exhausted=Number(effect.attempts)>=maxAttempts;
   const handoff=[];
@@ -118,36 +125,65 @@ export function membershipEffect(deps){
     for(let from=0;from<handoff.length;from+=50){
       const chunk=handoff.slice(from,from+50);
       const out=await repository.recordMembershipHandoff(ctx.env,{lids:chunk.map(item=>item.lid),version:snapshot.version,reason:chunk[0].reason,now:ctx.now()},{guards});
-      if(!out.ok)return null;
+      if(!out.ok)throw held('handoff_failed');
     }
   }
-  if(transient&&!exhausted)return null;
+  if(transient&&!exhausted)throw held(transient);
   // The rest of the version is made durable BEFORE the effect can complete; if that cannot be recorded the effect is held (nothing is lost).
   if(deferred>0){
    const out=await repository.handoffVersionRemainder(ctx.env,{snapshotId:effect.snapshotId,version:snapshot.version,offset:part.length,reason:'remainder',now:ctx.now()},{guards});
-   if(!out.ok)return null;
+   if(!out.ok)throw held('handoff_failed');
   }
   return ('membership:'+snapshot.scanId+':w'+written+':s'+(stale+skipped)+':h'+handoff.length+':q'+deferred).slice(0,200);
  };
 }
 
-// ONE bounded reconcile step of the handoff ledger, against the CURRENT snapshot. Called by the Sync slot after the scan (never before the drain, never when the marker is not `sync`). Its failure never undoes anything and
+// The Films `watchlist_film` states now (a plain bounded read).
+export const storedMembers=async env=>((await env.DB.prepare('SELECT film_id FROM watchlist_film').bind().all()).results||[]).map(row=>row.film_id);
+
+// THE INVARIANT: `watchlist_film` holds exactly the Films of the resolved entries of the CURRENT list. The effects and the ledger apply changes; this step compares the two SETS (the baseline planner: every current id
+// resolved by key, against the stored rows) and writes only the difference, so a drift left by anything (a `terminal` handoff whose Film appeared later, a removal whose id no longer resolves) is repaired without
+// the change that caused it. Bounded per call, version-fenced by the Film writer, and nothing is written when the list or the identities cannot be read. -> {added,removed,failed,remaining} | {error}
+async function repairMembership(deps,env,writeEnv,{current,at,limit}){
+ let stored;
+ try{stored=await (deps.readStored||storedMembers)(env);}catch{return {error:'stored_unreadable'};}
+ const resolved=await resolveInChunks(deps.resolve,env,[...current.lids]);
+ if(!resolved.ok)return {error:'identity_unreadable'};
+ const plan=planBaseline({current:[...current.lids],stored,byId:resolved.byId});
+ const work=[...plan.add.map(item=>({lid:item.lid,member:true,resolution:{target:item.filmId,guards:item.guards}})),...plan.remove.map(id=>({member:false,resolution:{target:id,guards:[]}}))];
+ let added=0,removed=0,failed=0,reason;
+ for(const item of work.slice(0,limit)){
+  const out=await applyOne(deps,writeEnv,{...item,version:current.version,at});
+  if(out.kind==='written'){if(item.member)added++;else removed++;}
+  else if(out.kind==='soft'||out.kind==='transient'){failed++;reason=out.reason;}
+ }
+ return {added,removed,failed,remaining:Math.max(0,work.length-limit),...(reason?{reason}:{})};
+}
+const logRepair=out=>{if(out.error||out.added||out.removed||out.failed||out.remaining)try{console.log(JSON.stringify({event:'membership_repair',...out}));}catch{/* logging must not change the step */}};
+
+// ONE bounded reconcile step of the handoff ledger, against the CURRENT snapshot, followed by the set-wise repair above. Called by the Sync slot after the scan (never before the drain, never when the marker is not `sync`). Its failure never undoes anything and
 // never blocks a slot. -> {processed,settled,pending,terminal} | {skipped:true,reason}
 export function membershipReconcile(deps){
- const {repository,fenceEnv=env=>env,epochGuard,limit=HANDOFF_STEP_LIMIT,maxAttempts=HANDOFF_MAX_ATTEMPTS}=deps;
+ const {repository,fenceEnv=env=>env,epochGuard,limit=HANDOFF_STEP_LIMIT,maxAttempts=HANDOFF_MAX_ATTEMPTS,repairLimit=REPAIR_STEP_LIMIT}=deps;
  return async function reconcile(ctx,{now=ctx.now(),limit:cap=limit}={}){
   const marker=await repository.readMembershipAuthority(ctx.env);
   if(!marker.ok||!marker.present||marker.mode!=='sync')return {skipped:true,reason:'marker_not_sync'};
   const guards=typeof epochGuard==='function'&&Number.isInteger(ctx.epoch)?[epochGuard(ctx.epoch)]:null;
   if(!guards)return {skipped:true,reason:'epoch_guard_absent'};
+  const writeEnv=fenceEnv(ctx.env,ctx.epoch);
+  const at=new Date(now).toISOString();
+  const repair=async current=>{
+   if(!current?.ok||current.version<1)return {error:'current_unreadable'};
+   const out=await repairMembership(deps,ctx.env,writeEnv,{current,at,limit:repairLimit});
+   logRepair(out);
+   return out;
+  };
   const due=await repository.dueMembershipHandoffs(ctx.env,{now,limit:Math.min(cap,limit)});
   if(!due.ok)return {skipped:true,reason:'ledger_unreadable'};
-  if(!due.rows.length)return {processed:0,settled:0,pending:due.pending,terminal:due.terminal};
+  if(!due.rows.length)return {processed:0,settled:0,pending:due.pending,terminal:due.terminal,repair:await repair(await repository.readCurrentMembers(ctx.env))};
   const current=await repository.readCurrentMembers(ctx.env);
   if(!current.ok||current.version<1)return {skipped:true,reason:'current_unreadable'};
   const resolved=await deps.resolve(ctx.env,due.rows.map(row=>row.lid));
-  const writeEnv=fenceEnv(ctx.env,ctx.epoch);
-  const at=new Date(now).toISOString();
   let settled=0,terminal=0;
   // Every due attempt uses the retry budget, whatever failed (a system fault included), so a row can never stay pending for ever at its first attempt count.
   const retry=async(row,reason)=>{
@@ -175,7 +211,7 @@ export function membershipReconcile(deps){
    if(!member&&out.kind==='soft'){if((await repository.settleMembershipHandoff(ctx.env,{lid:row.lid,state:'settled',attempts:row.attempts,reason:'not_listed',now},{guards})).ok)settled++;continue;}
    await retry(row,out.reason);
   }
-  return {processed:due.rows.length,settled,pending:Math.max(0,due.pending-settled-terminal),terminal:due.terminal+terminal};
+  return {processed:due.rows.length,settled,pending:Math.max(0,due.pending-settled-terminal),terminal:due.terminal+terminal,repair:await repair(current)};
  };
 }
 
@@ -346,6 +382,6 @@ export function operatorReads({held}){
    const row=await first(env,producerOpenChainsSql(state));
    return {ok:true,held:held()===true,nonTerminal:Number(row?.n??0)};
   },
-  readStored:async env=>((await env.DB.prepare('SELECT film_id FROM watchlist_film').bind().all()).results||[]).map(row=>row.film_id),
+  readStored:storedMembers,
  };
 }

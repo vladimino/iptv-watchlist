@@ -101,3 +101,15 @@ Code rollback does not revert D1 rows, the marker or the fences. Before step 3 t
 
 - The owner-only production operator for `dryRun`/`apply`/switch (separate card, L2/L3 GO).
 - The narrow hold-lift PR and natural-run acceptance in [AIR-572](https://trello.com/c/ugyHjnc4).
+
+## Amendment 2026-12-23: the relation is repaired set-wise and a held effect is retried in the run
+
+**Status:** Proposed. It needs the Product Owner's decision before this change may merge; nothing above is rewritten.
+
+**Evidence.** For Watchlist version 41 (2026-12-23) the `membership` effect wrote one of three added Films, failed on the next while D1 reported overload in the same second, returned no reason, and its attempt was not counted. The relation stayed two Films short until the next slot, an hour later. Two permanent holes were also found in the code: a `terminal` handoff is never tried again although its Film may appear later, and a removed id that no longer resolves is dropped, leaving its row for ever.
+
+**Changes.**
+- **Invariant.** `watchlist_film` holds the Films of the resolved ids of the current list. Every reconcile step, and one more after the drain of a new snapshot, compares the two sets (the baseline planner: indexed identity reads of all current ids, then the stored rows) and writes only the difference through the same version-fenced writer, at most 60 Films per step. Unreadable list or identities write nothing. This covers both holes; the ledger and its `terminal` state stay. A listed id that stops resolving (for example a conflicting claim) removes its Film until it resolves again.
+- **A held effect** throws a bounded reason instead of returning nothing, and its attempt is recorded with two retries.
+- **In-run retry** (decision 6): after the slot is closed, an undrained run retries the drain after 1, 5 and 15 minutes within its window. `MEMBERSHIP_EFFECT_MAX_ATTEMPTS` still counts calls, so it can now be reached within one slot, after which the ids are handed off and repaired as above.
+

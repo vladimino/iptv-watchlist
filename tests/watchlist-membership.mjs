@@ -231,8 +231,7 @@ const drainOne=async(made,writer)=>{const {next,receipt}=await runMembership(mad
  await completeLegacy(made);
  const first=(await Watchlist.pendingEffects(made.env)).effects[0];
  for(let attempt=0;attempt<MEMBERSHIP_EFFECT_MAX_ATTEMPTS;attempt++){
-  const out=await writer(ctxOf(made.env),{...first,attempts:attempt});
-  assert.equal(out,null,'a system fault holds the effect for a bounded number of attempts: '+attempt);
+  await assert.rejects(()=>writer(ctxOf(made.env),{...first,attempts:attempt}),{code:'membership_unavailable'},'a system fault holds the effect, with a named reason, for a bounded number of attempts: '+attempt);
   assert.equal((await Watchlist.recordEffectAttempt(made.env,first,{now:NOW,guards:[GUARD]})).ok,true);
  }
  assert.equal(rows(made.file,"SELECT attempts FROM watchlist_effect WHERE effect='membership'")[0].attempts,MEMBERSHIP_EFFECT_MAX_ATTEMPTS);
@@ -375,14 +374,14 @@ const drainOne=async(made,writer)=>{const {next,receipt}=await runMembership(mad
  addFilm(lost.file,'lb3');
  const pend=(await Watchlist.pendingEffects(lost.env)).effects[0];
  const blind=membershipEffect(deps({resolve:async()=>({ok:false,code:'producer_identity_unreadable'})}));
- for(let attempt=0;attempt<MEMBERSHIP_EFFECT_MAX_ATTEMPTS;attempt++)assert.equal(await blind(ctxOf(lost.env),{...pend,attempts:attempt}),null,'held while the budget lasts');
+ for(let attempt=0;attempt<MEMBERSHIP_EFFECT_MAX_ATTEMPTS;attempt++)await assert.rejects(()=>blind(ctxOf(lost.env),{...pend,attempts:attempt}),{code:'membership_identity_unreadable'},'held while the budget lasts');
  assert.deepEqual(handoff(lost.file).map(row=>row.lid),[],'nothing is recorded before the bound');
  const exhausted=await blind(ctxOf(lost.env),{...pend,attempts:MEMBERSHIP_EFFECT_MAX_ATTEMPTS});
  assert.match(exhausted,/:h2:q0$/,'every unprocessed id (the addition lb3 and the removal lb1) is handed off');
  assert.deepEqual(handoff(lost.file).map(row=>[row.lid,row.state]),[['lb1','pending'],['lb3','pending']]);
  // a handoff that cannot be recorded holds the effect (never a successful receipt)
  const unrecordable=membershipEffect(deps({resolve:async()=>({ok:false}),repository:{...Watchlist,recordMembershipHandoff:async()=>({ok:false,reason:'unavailable'})}}));
- assert.equal(await unrecordable(ctxOf(lost.env),{...pend,attempts:MEMBERSHIP_EFFECT_MAX_ATTEMPTS}),null);
+ await assert.rejects(()=>unrecordable(ctxOf(lost.env),{...pend,attempts:MEMBERSHIP_EFFECT_MAX_ATTEMPTS}),{code:'membership_handoff_failed'});
  await Watchlist.completeEffect(lost.env,{snapshotId:pend.snapshotId,effect:'membership',receipt:exhausted},{now:NOW,guards:[GUARD]});
  assert.equal((await membershipReconcile(deps())(ctxOf(lost.env),{now:NOW})).settled,2);
  assert.deepEqual(members(lost.file),['film:lb2','film:lb3'],'both ids were recovered against the CURRENT snapshot: lb1 removed, lb3 added');
@@ -509,8 +508,8 @@ const drainOne=async(made,writer)=>{const {next,receipt}=await runMembership(mad
  // nothing is lost: every one of the 1001 removed lids is either already cleared or still owed in the durable ledger, and the ledger shrinks by the bounded step per slot
  const owed=rows(made.file,"SELECT COUNT(*) AS n FROM watchlist_membership_handoff WHERE state='pending'")[0].n;
  const stillMember=rows(made.file,"SELECT COUNT(*) AS n FROM watchlist_film WHERE film_id LIKE 'film:lb%' AND CAST(substr(film_id,8) AS INTEGER)<=1001 AND CAST(substr(film_id,8) AS INTEGER)>2")[0].n;
- assert.equal(owed,1041-60-2*25,'981 changes were deferred after the inline 60 (40 additions and 20 removals); the bounded reconcile step of 25 in each of the two following slots leaves 931 owed');
- assert.equal(stillMember,owed,'every removed film is either cleared or owed in the ledger: nothing is lost');
+ assert.equal(owed,1041-60-3*25,'981 changes were deferred after the inline 60; the bounded ledger step runs after the drain of slot 1 and in slots 2 and 3');
+ assert.ok(stillMember<=owed,'every removed film is cleared, or owed in the ledger: nothing is lost (the set-wise repair may clear some ahead of their ledger row)');
  assert.equal(rows(made.file,"SELECT COUNT(*) AS n FROM watchlist_film WHERE film_id='film:shared'")[0].n,0,'the shared Film (lb1, lb2 both gone) is cleared');
 }
 
@@ -685,6 +684,49 @@ const drainOne=async(made,writer)=>{const {next,receipt}=await runMembership(mad
  assert.deepEqual(members(made.file),['film:lb:lo1']);
  assert.deepEqual(fences(made.file),[['film:lb:lo1',1,1]]);
  assert.equal((await setFilmMembership(made.env,{id:'film:lb:lo1',member:false,version:2,at:T})).written,true,'and removed again by the same typed id');
+ assert.deepEqual(members(made.file),[]);
+}
+
+// ===== 14. the v41 failure (2026-12-23): D1 overloads after the first Film write. The reason is logged, the attempt is counted even when its first write fails too, and the next drain converges =====
+{
+ const made=open('sync');for(const i of [1,2,3])addFilm(made.file,'lb'+i);
+ let writes=0,overload=true,countFails=1;
+ const writer=membershipEffect(deps({setMembership:async(env,input)=>{if(overload&&++writes>1)throw Object.assign(new Error('film_person_unavailable'),{code:'film_person_unavailable',cause:new Error('D1_ERROR: D1 DB is overloaded. Requests queued for too long.')});return setFilmMembership(env,input);}}));
+ await publish(made,list(1,2,3));await completeLegacy(made);
+ const flaky={...Watchlist,recordEffectAttempt:async(...args)=>countFails-->0?{ok:false,reason:'unavailable'}:Watchlist.recordEffectAttempt(...args)};
+ const adapter=watchlistRepository(flaky,{epochGuard:()=>GUARD,effectWriters:{membership:writer},sleep:async()=>{}});
+ const lines=[],log=console.log;console.log=line=>lines.push(line);
+ let first,second;
+ try{first=await adapter.drainEffects(ctxOf(made.env),{now:NOW});overload=false;second=await adapter.drainEffects(ctxOf(made.env),{now:NOW});}finally{console.log=log;}
+ assert.deepEqual(first,{drained:false,code:'effect_failed'});
+ const failed=lines.map(line=>JSON.parse(line)).find(line=>line.outcome==='failed');
+ assert.deepEqual([failed.errorClass,failed.attemptCounted],['d1_overloaded',true],'a named reason and a counted attempt');
+ assert.deepEqual(second,{drained:true});
+ assert.equal(rows(made.file,"SELECT attempts FROM watchlist_effect WHERE effect='membership'")[0].attempts,2,'the failed attempt and the completion');
+ assert.deepEqual(members(made.file),['film:lb1','film:lb2','film:lb3']);
+}
+
+// ===== 15. the invariant is repaired set-wise: a `terminal` id whose Film appears later, and a removed id that no longer resolves =====
+{
+ const made=open('sync');addFilm(made.file,'lb9',{owner:'film:tmdb:9'});
+ const writer=membershipEffect(deps());
+ await publish(made,list(9,2));await drainOne(made,writer);
+ sqlite(made.file,"UPDATE watchlist_membership_handoff SET state='terminal',attempts="+HANDOFF_MAX_ATTEMPTS+" WHERE lid='lb2'");
+ addFilm(made.file,'lb2');
+ const lines=[],log=console.log;
+ const step=async(reconcile=membershipReconcile(deps()))=>{console.log=line=>lines.push(line);try{return await reconcile(ctxOf(made.env),{now:NOW});}finally{console.log=log;}};
+ assert.deepEqual((await step()).repair,{added:1,removed:0,failed:0,remaining:0});
+ assert.deepEqual(members(made.file),['film:lb2','film:tmdb:9']);
+ assert.equal(JSON.parse(lines.at(-1)).event,'membership_repair','a repaired drift is logged');
+ // the claim of lb9 goes and lb9 leaves the list: the effect cannot tell which Film that was
+ sqlite(made.file,"DELETE FROM film_external_id WHERE film_id='film:tmdb:9'");
+ await publish(made,list(2));await drainOne(made,writer);
+ assert.deepEqual(members(made.file),['film:lb2','film:tmdb:9'],'the effect alone drops the unresolvable removal');
+ assert.deepEqual((await step()).repair,{added:0,removed:1,failed:0,remaining:0});
+ assert.deepEqual(members(made.file),['film:lb2']);
+ // unreadable identities change nothing
+ sqlite(made.file,"DELETE FROM watchlist_film");
+ assert.deepEqual((await step(membershipReconcile(deps({resolve:async()=>({ok:false})})))).repair,{error:'identity_unreadable'});
  assert.deepEqual(members(made.file),[]);
 }
 

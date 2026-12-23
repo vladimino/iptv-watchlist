@@ -7,12 +7,16 @@ const ERROR_CLASS = /^[a-z][a-z0-9_]{0,63}$/;
 // A failure class only. The D1 compound-SELECT refusal is named so the next slot is diagnosable; the message and the SQL stay off the log.
 function effectErrorClass(error) {
   const text = String(error?.cause?.message || error?.message || '');
+  if (/overloaded/i.test(text)) return 'd1_overloaded';
   if (/too many terms in compound SELECT/i.test(text)) return 'd1_compound_select';
   const code = typeof error?.code === 'string' ? error.code : '';
   return ERROR_CLASS.test(code) ? code : 'unclassified';
 }
 
-export function watchlistRepository(WatchlistD1, {epochGuard, scanGuard = null, effectWriters = {}, admitNew = null, admissionStatus = null, reconcileMembership = null} = {}) {
+// The attempt counter bounds how long an effect may be held, so it must survive the outage that failed the effect: the write is tried again after a short wait.
+export const ATTEMPT_RECORD_WAITS_MS = [0, 1000, 4000];
+
+export function watchlistRepository(WatchlistD1, {epochGuard, scanGuard = null, effectWriters = {}, admitNew = null, admissionStatus = null, reconcileMembership = null, sleep = ms => new Promise(resolve => setTimeout(resolve, ms))} = {}) {
   const guards = ctx => {
     if (typeof epochGuard !== 'function' || !Number.isInteger(ctx?.epoch)) return null;
     const guard = epochGuard(ctx.epoch);
@@ -23,6 +27,16 @@ export function watchlistRepository(WatchlistD1, {epochGuard, scanGuard = null, 
     if (typeof scanGuard !== 'function' || !Number.isInteger(ctx?.epoch)) return guards(ctx);
     const guard = scanGuard(ctx.epoch);
     return Array.isArray(guard) ? [guard] : null;
+  };
+  // -> the last answer of recordEffectAttempt. A `conflict` (a closed mode epoch) or a `shape` refusal is final.
+  const countAttempt = async (ctx, effect, ctxArg) => {
+    let kept = null;
+    for (const wait of ATTEMPT_RECORD_WAITS_MS) {
+      if (wait) await sleep(wait);
+      kept = await WatchlistD1.recordEffectAttempt(ctx.env, effect, ctxArg).catch(() => null);
+      if (kept?.ok || kept?.reason === 'conflict' || kept?.reason === 'shape') break;
+    }
+    return kept;
   };
   return {
     // Ready only for an open `d1` authority AND a Workflow epoch guard: without either, the phase is disabled and nothing is fetched.
@@ -50,21 +64,21 @@ export function watchlistRepository(WatchlistD1, {epochGuard, scanGuard = null, 
         const started = Date.now();
         try { receipt = await writer(ctx, next); } catch (error) { receipt = null; writerError = error; }
         // One aggregate line per effect attempt, after the durable write of this attempt. `done` means completeEffect stored the receipt; `resume` means the cursor was stored; `failed` means the writer or that write did not stick. A failure adds a bounded error class and never the message or the SQL. The line covers every pending effect, including `membership` when that effect is on the snapshot. No film ids and no payloads.
-        const logEffect = (outcome, error) => { try { console.log(JSON.stringify({event: 'letterboxd_effect', effect: next.effect, version: next.version ?? null, ms: Date.now() - started, outcome, ...(outcome === 'failed' ? {errorClass: effectErrorClass(error)} : {})})); } catch { /* logging must not change the drain */ } };
+        const logEffect = (outcome, error, extra = {}) => { try { console.log(JSON.stringify({event: 'letterboxd_effect', effect: next.effect, version: next.version ?? null, ms: Date.now() - started, outcome, ...(outcome === 'failed' ? {errorClass: error ? effectErrorClass(error) : 'writer_returned_nothing', ...extra} : {})})); } catch { /* logging must not change the drain */ } };
         if (receipt && typeof receipt === 'object' && typeof receipt.progress === 'string' && receipt.progress) {
-          const kept = await WatchlistD1.recordEffectAttempt(ctx.env, {snapshotId: next.snapshotId, effect: next.effect, progress: receipt.progress}, {now, guards: g}).catch(() => null);
-          if (!kept?.ok) { logEffect('failed', writerError); return {drained: false, code: 'effect_failed'}; }
-          logEffect(receipt.more === true ? 'resume' : 'failed', writerError);
+          const kept = await countAttempt(ctx, {snapshotId: next.snapshotId, effect: next.effect, progress: receipt.progress}, {now, guards: g});
+          if (!kept?.ok) { logEffect('failed', {code: 'progress_not_stored'}); return {drained: false, code: 'effect_failed'}; }
+          logEffect(receipt.more === true ? 'resume' : 'failed', writerError || {code: 'progress_incomplete'});
           if (receipt.more === true) continue;
           return {drained: false, code: 'effect_failed'};
         }
         if (typeof receipt !== 'string' || !receipt) {
-          await WatchlistD1.recordEffectAttempt(ctx.env, next, {now, guards: g}).catch(() => null);
-          logEffect('failed', writerError);
+          const kept = await countAttempt(ctx, {snapshotId: next.snapshotId, effect: next.effect}, {now, guards: g});
+          logEffect('failed', writerError, {attemptCounted: kept?.ok === true});
           return {drained: false, code: 'effect_failed'};
         }
         const done = await WatchlistD1.completeEffect(ctx.env, {snapshotId: next.snapshotId, effect: next.effect, receipt}, {now, guards: g});
-        if (!done.ok) { logEffect('failed'); return {drained: false, code: done.reason === 'out_of_order' ? 'effect_out_of_order' : 'effect_unavailable'}; }
+        if (!done.ok) { logEffect('failed', {code: 'complete_' + done.reason}); return {drained: false, code: done.reason === 'out_of_order' ? 'effect_out_of_order' : 'effect_unavailable'}; }
         logEffect('done');
       }
       return {drained: false, code: 'effects_backlog'};
