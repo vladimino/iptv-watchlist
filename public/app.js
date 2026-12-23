@@ -266,7 +266,7 @@ function applyPersonScreen(route,navigation){
  if(previous)personScreenModule(previous)?.hide?.();
  else movieScrollY=window.scrollY||0;
  personScreen=route||null;
- if(!personScreen&&!filmScreen&&typeof runDeferredLoads==='function')runDeferredLoads();
+ if(typeof runDeferredLoadsOnLeaving==='function')runDeferredLoadsOnLeaving();
  for(const [kind,name] of [['people','people-screen'],['person','person-screen']]){
   document.documentElement?.classList?.toggle(name,personScreen?.kind===kind);
   const root=$('#'+name);if(root)root.hidden=personScreen?.kind!==kind;
@@ -603,7 +603,7 @@ function applyFilmScreen(id){
  if(next&&!filmScreen){movieScrollY=window.scrollY||0;filmFiltersAtOpen=filterStateKey(state);}
  if(!next)filmFiltersAtOpen=null;
  filmScreen=next;
- if(!filmScreen&&!personScreen&&typeof runDeferredLoads==='function')runDeferredLoads();
+ if(typeof runDeferredLoadsOnLeaving==='function')runDeferredLoadsOnLeaving();
  document.documentElement?.classList?.toggle('film-screen',!!filmScreen);
  const screen=$('#film-screen');
  if(screen)screen.hidden=!filmScreen;
@@ -3264,6 +3264,8 @@ function loadPageBackground(){
  // AIR-586: the remaining large reads take their turns after the programme (see heavyTurn), in this order.
  loadEnrichment();loadCatalog();loadFooterTurn();
 }
+// A step from a film to a person (or back) closes one screen before it opens the other, so the check waits until the whole step is done.
+function runDeferredLoadsOnLeaving(){Promise.resolve().then(()=>{if(!filmScreen&&!personScreen)runDeferredLoads();});}
 function runDeferredLoads(){
  const load=deferredLoads;if(!load)return;deferredLoads=null;
  if(deferredTimer!==null&&typeof clearTimeout==='function')clearTimeout(deferredTimer);deferredTimer=null;

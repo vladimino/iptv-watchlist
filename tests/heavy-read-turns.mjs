@@ -167,6 +167,9 @@ for(const leave of [false,true]){
  const background=['/api/enrichment/view','/api/catalog/available','/api/enrichment/footer/status','/api/events'];
  assert.deepEqual(calls.filter(path=>background.includes(path)),[],'a film page does not start the main page reads at once');
  assert.ok(calls.includes('/api/programme'));
+ // A step to a person and back to a film stays off the main page.
+ for(const step of ["applyFilmScreen(null);applyPersonScreen({kind:'people'},'open')","applyPersonScreen(null);applyFilmScreen('film-1')"]){vm.runInContext(step,page);await tick();}
+ assert.deepEqual(calls.filter(path=>background.includes(path)),[],'moving between a film and a person does not start them');
  if(leave)vm.runInContext('applyFilmScreen(null)',page);else timers.find(timer=>timer.ms===3000).fn();
  await tick();
  for(const path of background)assert.ok(calls.includes(path),path+(leave?' on leaving':' after the dwell'));
