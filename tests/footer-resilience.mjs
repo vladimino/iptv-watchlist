@@ -222,10 +222,10 @@ const NULL_COVERAGE=['confirmedFilmsTotal','currentPredictionsTotal','windowFilm
   return {status:response.status,logs:[...logs],line:logs.length?JSON.parse(logs[0]):null,raw:logs.join('\n')};
  };
  // An internal code passes, and so does the name of the error class.
- let r=await failWith(Object.assign(new Error('discovery_incomplete'),{code:'discovery_fence'}));
+ let r=await failWith(Object.assign(new Error('discovery_incomplete'),{code:'probe_fault'}));
  assert.equal(r.status,502);assert.equal(r.logs.length,1,'one structured line');
  assert.deepEqual(Object.keys(r.line).sort(),['code','event','message','method','name','path']);
- assert.deepEqual([r.line.event,r.line.method,r.line.path,r.line.code,r.line.message,r.line.name],['route_error','GET','/api/watchlist','discovery_fence','discovery_incomplete','Error']);
+ assert.deepEqual([r.line.event,r.line.method,r.line.path,r.line.code,r.line.message,r.line.name],['route_error','GET','/api/watchlist','probe_fault','discovery_incomplete','Error']);
  // Everything else is dropped: a film id, SQL, a path, a secret, a library message, a non-Error value, a code that is not code-shaped.
  const private_=['film:tmdb_1234567 failed','SELECT payload_json FROM discovery_admission WHERE film_id=\'x\'','epg/generations/22222222-2222-4222-8222-222222222222/programme.json is missing','Bearer abc.def.ghi rejected','D1_ERROR: no such table: film_person','Letterboxd lid heat-1995 not found','R2 write in a GET: programme.json','Discovery_Incomplete','x'.repeat(200)];
  for(const text of private_){

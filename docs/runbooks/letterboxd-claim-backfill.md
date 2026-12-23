@@ -53,42 +53,7 @@ A zero cohort in the backfill `dry_run` does not by itself show that the produce
 
 ## One-record repair of the legacy inferred pair (AIR-559)
 
-`scripts/letterboxd-inferred-pair-repair.mjs` appends the missing `inferredPairs` entry to the ONE fact record the audit detected. The claim planner then refuses that pair (`not_proved / ratings_link_inferred`) like every other inferred pair. The script is single-purpose: it is not a generic operator, adds no runtime writer, reads no R2 object and sends no hand-written SQL write. The pair and its provenance archive are owner-private inputs taken from the audit's private output; the repository and every report hold only counts, hashes and verdicts. The owner's GO of 24 November 2026 covers the implementation, the offline tests, the PR and read-only dry runs. **The single apply needs its own owner GO on the pins of a fresh dry run.**
-
-Credentials: the D1 API token variables of the [credential conventions](../../.claude/skills/iptv-credentials/SKILL.md) (`D1_BACKFILL_*`); behind a proxy add `NODE_USE_ENV_PROXY=1`. The script checks the account and the database identity before any read.
-
-1. **Dry run** (default, read-only): `node scripts/letterboxd-inferred-pair-repair.mjs --lid <lid> --tmdb <n> --archive <sha256>`.
-   - It reads the ratings marker (`d1/open`), the link index, the record, the D1 `film_rated_admission` row and the canonical `letterboxd` claims of the lid.
-   - `decision` is one of:
-     - `eligible`: the record states exactly this pair, the index agrees and is unambiguous, and the record is settled and stored in canonical JSON; it has no `identity`, no entry for the pair, a readable list with fewer than 8 entries, exactly one admission row with this lid, movie and archive, and no canonical lid claim;
-     - `already_marked`: nothing to do;
-     - `refused` with a typed reason.
-   - `expect` holds the four pins: `generation`, `recordEtag`, `linksEtag`, `planDigest`. `planner` shows today's verdict, which is `pass` before the repair.
-2. **Owner GO** on that dry run's decision and four pins, for one apply.
-3. **Apply:** `… --apply --confirm-go --request-id <id> --expected-generation <g> --expected-record-etag <e> --expected-links-etag <l> --expected-plan-digest <d>`.
-   - It re-reads everything and refuses with zero writes (`not_attempted`) on any pin difference or on any decision other than `eligible`.
-   - It then makes ONE RatingsD1 `putOwned` call. It never uses `casOwned`, so there is no automatic rebase or retry.
-   - That call is one atomic D1 batch. It carries the existing fences (the record etag compare-and-swap with the `changes()` fence, the marker `d1/open`, the generation bump) and four guards asserted **inside** the batch: the exact ratings generation, the link-index etag, the admission row (lid, movie, archive) and the absence of any canonical `letterboxd` claim of the lid.
-4. **Outcomes** (the exit code in brackets; every apply answer also carries the connection's tracked `writeState`: `none`, `unknown` while a write is in flight or after it failed, `committed` once a write was proved):
-   - `applied` (0): the batch committed, the record reads back as planned and every readback check passed.
-   - `not_attempted` (3): a pin or the decision did not hold at the re-read; nothing was sent.
-   - `refused_in_batch` (3): a fence or guard of the batch did not hold (RatingsD1 reports `refused`); the whole batch rolled back and nothing was written.
-   - `committed_unverified` (4): the batch **committed** (one write), but a later write replaced the record before the read-back (RatingsD1 reports `committed`), the read-back threw, or a readback check failed. It is never reported as zero writes. Run the dry run, compare, and bring the result to the owner.
-   - `unknown` (5): the batch failed or its response was lost after it was sent. Run the dry run, which answers `already_marked` if the batch committed.
-   - **Never repeat apply** after any outcome other than `applied`; a new apply needs fresh pins and a new GO.
-5. **Readback** (part of the apply answer):
-   - the stored record equals the plan, and only `inferredPairs` grew, by this one entry with the archive as `sourceRef`;
-   - the ratings generation moved by exactly one;
-   - the link index, the two `ratings_view` rows and the lid's canonical claims are unchanged;
-   - the planner answers `not_proved / ratings_link_inferred`.
-
-   After the apply, run a fresh dry run (`already_marked`) as the independent read-only check.
-
-**Expected change:** one `ratings_document` record rewritten with one appended list entry, and the ratings generation +1. No fact, link, view row, admission, Film or claim changes.
-
-**Stop rules:** stop on any `refused` or `not_attempted`, on `refused_in_batch`, on `committed_unverified` and on `unknown`. Each needs a fresh dry run and a new owner decision; there is no automatic retry.
-
-**Rollback limits:** the entry is append-only by design, and a code rollback does not remove it. Removing it would be a separate, case-specific owner decision and its own compare-and-swap. The repair does not activate the producer or write any claim.
+The repair was [applied and read back](../evidence/d1-migration/air-559-inferred-pair-repair-apply-2026-11-24.md) on 24 November 2026. Its single-purpose script was removed by AIR-1039; it lives only in git history and is not to be run again.
 
 ## The operator: MCP tool `letterboxd_claim_backfill`
 
@@ -147,21 +112,9 @@ NODE_USE_ENV_PROXY=1 node scripts/letterboxd-claim-historical-production.mjs --a
 - **Rollback and recovery.** A claim written by mistake is corrected case by case after a separate owner decision (ADR 0192); a code revert does not remove it. A reserved receipt without its claim, or any unknown outcome, is settled by a read-only dry run and an owner decision, never by repeating the apply. Nothing here writes a Started mark, Event, alias, rating or Film row of its own; the writer itself updates the Film's write time and revision and its receipts, as it does for every producer.
 - Tests: `tests/letterboxd-claim-historical-production.mjs` (offline: the real writer, receipt protocol and planner over a sqlite world, and the real REST adapter with strict reads over a stub transport).
 
-## Nine pairs named only by the frozen link index (ADR 0274, apply needs its own owner GO)
+## Nine pairs named only by the frozen link index (ADR 0274)
 
-`scripts/letterboxd-frozen-pair-claim.mjs` writes their trusted `letterboxd` claims by the rule `frozen_index_pair_v1` ([ADR 0274](../adr/0274-pinned-frozen-index-pair-claims-then-lid-only-fence-on-film-claims.md)). It accepts only the pinned cohort, from a private allowlist file outside the repository. `dry_run` is the default.
-
-```bash
-NODE_USE_ENV_PROXY=1 node scripts/letterboxd-frozen-pair-claim.mjs --allowlist <private file>
-```
-
-After the owner's GO:
-
-```bash
-NODE_USE_ENV_PROXY=1 node scripts/letterboxd-frozen-pair-claim.mjs --allowlist <private file> --apply --confirm-go --request-id <id>
-```
-
-Writes go through the claim writer (receipt, fenced batch, readback), one pair after another; it stops at the first pair not proved afterwards and is never repeated blindly. Exit codes: 0 done or dry run, 1 another failure with nothing written, 2 input, 3 refused with nothing written, 4 partial (a claim or a receipt may be stored), 5 write state unknown. After a non-zero exit run `dry_run` first; a new run takes a new request id. A wrong claim needs a separate owner decision (ADR 0192).
+The one-off operator of the rule `frozen_index_pair_v1` ([ADR 0274](../adr/0274-pinned-frozen-index-pair-claims-then-lid-only-fence-on-film-claims.md)) was removed by AIR-1039: its input, `letterboxd/facts/links.json`, was [deleted on 23 December 2026](../evidence/d1-migration/air-996-personal-fact-records-deletion-2026-12-23.md). The claims it wrote are ordinary `film_external_id` rows; a wrong one needs a separate owner decision (ADR 0192).
 
 ## When this applies
 

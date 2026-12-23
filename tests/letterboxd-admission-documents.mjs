@@ -178,4 +178,14 @@ const code=expected=>error=>{assert.equal(error.code,expected,String(error?.stac
  const bare=fresh();await assert.rejects(()=>Docs.listCandidateArchives({DB:d1Standin(bare)},10),code('admission_documents_not_imported'));
 }
 
+// ===== a committed write whose own read-back sees another writer's version is not retried: the mutator must not run a second time over a write that happened =====
+{
+ const file=fresh();setDoc(file,MANIFEST,EMPTY);
+ const inner=d1Standin(file);let raced=false,applied=0;
+ const db={prepare:text=>inner.prepare(text),batch:async statements=>{const result=await inner.batch(statements);if(!raced){raced=true;setDoc(file,KEY,{writer:'other'});}return result;}};
+ await assert.rejects(()=>Docs.casDocument({DB:db},KEY,{},d=>{applied++;return {...d,a:1};}),code('write_contention'));
+ assert.equal(applied,1,'one application, no retry after a committed batch');
+ assert.deepEqual(getDoc(file,KEY),{writer:'other'});
+}
+
 console.log('Letterboxd admission documents (AIR-602, ADR 0222): keys, routes, fail-closed manifest, atomic refusal, bounds passed.');

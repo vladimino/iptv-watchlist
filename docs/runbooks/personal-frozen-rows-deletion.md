@@ -43,6 +43,8 @@ The legacy executor guard (`src/personal-guards.js`) would fail closed without `
 
 ## Operator tools that lose their input
 
+AIR-1039 removed these scripts: `letterboxd-admission-cutover-production.mjs`, `letterboxd-admission-freeze-audit.mjs`, `letterboxd-frozen-pair-claim.mjs`, `letterboxd-inferred-pair-repair.mjs`, `prediction-alias-census.mjs` and `film-aggregate-activation-preflight-production.mjs`.
+
 Do not run these after the deletion, or first make them refuse. The GO must name this acceptance.
 
 | Script | Lost input | Result without it |
