@@ -147,7 +147,7 @@ export const NAME_LINK_LIMIT=5;
 // predicate. `parts` (an ADDRESSED pick) restricts the units this step may run to those parts; every other due row stays due for the ordinary service. Anchor planning always runs.
 // `firstCore` (Watchlist first-core outstanding, no usable core): a transport outcome uses afterOutcome `immediate` even when this pick is ordinary live, so a follow-up Wikidata pick cannot apply 15 min · 2^(streak−1). A successful TMDB observation may fill while Letterboxd is pending transport, without waiting 72 h.
 // `progress` (optional): an object whose `stage` always names the stage the step is in (FILM_STAGES), so the caller of a step that threw can say where.
-export async function processFilm(env,{filmId,leaseId,generation,now,tools,fetchImpl=fetch,coordinator=null,budget=null,sources=REAL_SOURCES,universal=false,parts:onlyParts=null,firstCore=false,progress={}}){
+export async function processFilm(env,{filmId,leaseId,generation,now,tools,fetchImpl=fetch,coordinator=null,budget=null,sources=REAL_SOURCES,universal=false,parts:onlyParts=null,firstCore=false,coreTurn=false,progress={}}){
  progress.stage='read';
  const canStart=()=>!budget||budget.canStart();
  const partial=(report,reason='budget')=>({state:'partial',report:{...report,partial:reason}});
@@ -324,7 +324,7 @@ export async function processFilm(env,{filmId,leaseId,generation,now,tools,fetch
  const lbAnchor=context.anchors.letterboxd,tmdbAnchor=context.anchors.tmdb;
  const answers={};
  // Watchlist first-core: retry_at = now unless an upstream cooldown is later. Keyed on outstanding first-core (no usable core), not on this pick using parts:['core'] — an ordinary live re-pick of the same Film must not apply the 15 min · 2^(streak−1) ladder.
- const immediateCore=!!firstCore||!!(onlyParts&&onlyParts.length===1&&onlyParts[0]==='core');
+ const immediateCore=!!firstCore||!!(!coreTurn&&onlyParts&&onlyParts.length===1&&onlyParts[0]==='core');
  await Promise.all(toFetch.map(async source=>{
   try{
    if(source==='letterboxd')answers.letterboxd=await sources.fetchLetterboxd(env,{lid:lbAnchor.value,tmdbAnchor:tmdbAnchor?.value??null,coordinator,fetchImpl,tools});
