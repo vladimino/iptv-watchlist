@@ -23,13 +23,13 @@ const CatalogSearch=(()=>{
 
  // ---- filters (AIR-1035): the reader's own parameters; an empty value is no filter ------------------------------------------------
  const GENRES=['Боевик','Вестерн','Военный','Детектив','Документальный','Драма','Исторический','Комедия','Криминал','Мелодрама','Музыкальный','Мультфильм','Приключения','Семейный','Телефильм','Триллер','Ужасы','Фантастика','Фэнтези'];
- const NO_FILTERS=Object.freeze({watchlist:'',anticipated:'',started:'',genre:'',yearFrom:'',yearTo:'',seen:'',rate:''});
+ const NO_FILTERS=Object.freeze({watchlist:'',anticipated:'',started:'',archive:'',genre:'',yearFrom:'',yearTo:'',seen:'',rate:''});
  const SEEN_PARAMS={yes:{watched:'true'},no:{watched:'false'}};
  const RATE_PARAMS={'4':{rating_min:'4'},'3':{rating_min:'3',rating_max:'3.5'},low:{rating_max:'2.5'},none:{watched:'true',rated:'false'}};
- const TOGGLES=['watchlist','anticipated','started'];
+ const TOGGLES=['watchlist','anticipated','started','archive'];
  // «Особо жду» keeps the address key it had as a separate control (ADR 0285): an old link still opens the same list.
- const FILTER_KEYS={watchlist:'cwatch',anticipated:'canticipated',started:'cstarted',genre:'cgenre',yearFrom:'cyfrom',yearTo:'cyto',seen:'cseen',rate:'crate'};
- const FILTER_PARAMS={watchlist:'watchlist',anticipated:'anticipated',started:'started',genre:'genre',yearFrom:'year_min',yearTo:'year_max'};
+ const FILTER_KEYS={watchlist:'cwatch',anticipated:'canticipated',started:'cstarted',archive:'carchive',genre:'cgenre',yearFrom:'cyfrom',yearTo:'cyto',seen:'cseen',rate:'crate'};
+ const FILTER_PARAMS={watchlist:'watchlist',anticipated:'anticipated',started:'started',archive:'archive',genre:'genre',yearFrom:'year_min',yearTo:'year_max'};
  const year=value=>/^(19|20)\d\d$/.test(String(value??''))?String(value):'';
  // A value the panel cannot show is no filter.
  function filtersOf(read){
@@ -74,7 +74,7 @@ const CatalogSearch=(()=>{
   const q=trimmed(query);
   if(q)params.set('q',q);
   if(!q||effectiveSort(q,sort)==='alphabetical')params.set('sort','alphabetical');
-  for(const [name,param] of Object.entries(FILTER_PARAMS))if(filters?.[name])params.set(param,name==='anticipated'||name==='started'?'true':filters[name]);
+  for(const [name,param] of Object.entries(FILTER_PARAMS))if(filters?.[name])params.set(param,name==='watchlist'?filters[name]:TOGGLES.includes(name)?'true':filters[name]);
   for(const [param,value] of Object.entries({...SEEN_PARAMS[filters?.seen],...RATE_PARAMS[filters?.rate]}))params.set(param,value);
   params.set('limit',String(LIMIT));
   if(cursor)params.set('cursor',cursor);
@@ -135,7 +135,7 @@ const CatalogSearch=(()=>{
   return {list:merged,added};
  }
  const INVALID_TEXT={query_too_long:`Запрос длиннее ${QUERY_MAX_CHARS} символов.`,query_too_many_tokens:'В запросе больше 8 слов. Сократи его.'};
- const REFUSED_TEXT={watched:'Не удалось прочитать просмотры и оценки. Это не значит, что фильмов нет.',anticipated:'Не удалось прочитать список «Особо жду». Это не значит, что он пуст.',started:'Не удалось прочитать отметки «Начал просмотр». Это не значит, что их нет.'};
+ const REFUSED_TEXT={watched:'Не удалось прочитать просмотры и оценки. Это не значит, что фильмов нет.',anticipated:'Не удалось прочитать список «Особо жду». Это не значит, что он пуст.',archive:'Не удалось прочитать программу. Это не значит, что в архиве ничего нет.',started:'Не удалось прочитать отметки «Начал просмотр». Это не значит, что их нет.'};
  // A refused facet (200 with `unavailable`) is not an empty result (ADR 0243 decision 4, ADR 0285 decision 6).
  function refusal(body){
   const refused=Array.isArray(body?.unavailable)?body.unavailable[0]:null;
@@ -318,6 +318,7 @@ const CatalogSearch=(()=>{
      if(refused){model.failure=refused;model.phase='failed';model.loading=false;paint();return;}
      const merged=mergeEntries(model.list,entriesOf(page.body));
      if(firstNew===null&&merged.added>0)firstNew=model.list.length;
+     if(page.body.programme?.state==='incomplete')model.incomplete=true;
      model.list=merged.list;model.filmCount+=merged.added;model.next=typeof page.body.next==='string'&&page.body.next?page.body.next:null;
      model.phase='ready';model.failure=null;
      if(model.next&&merged.added===0&&auto<AUTO_CONTINUE_MAX){auto++;cursor=model.next;paint();continue;}

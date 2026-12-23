@@ -139,4 +139,20 @@ const w=world();
   assert.deepEqual([body.items,body.unavailable],[[],[{kind:'filter',facet:'started',capability:'unavailable',reason:'started_unavailable'}]]);
  }
 }
+// AIR-1035 «Есть в архиве»: only the `archive` marks of the injected programme set; the same sequence by the set plan and by the driver of a large set.
+{
+ const w3=world();
+ const marks=new Map([['film:a02','archive'],['film:a05','soon'],['film:a07','archive'],['film:a11','archive']]);
+ const programme=state=>async()=>({state,marks});
+ const run=(input,read,options)=>Reader.searchFilms(w3.env,input,{...deps(options),programme:read}).then(answer=>answer.body);
+ const got=await run({archive:'true'},programme('complete'));
+ assert.deepEqual([got.items.map(item=>item.filmId),got.work.plan,got.programme],[['film:a02','film:a07','film:a11'],'set:archive',{state:'complete'}]);
+ const first=await run({archive:'true',limit:'2'},programme('incomplete'),{setMax:2});
+ assert.deepEqual([first.items.map(item=>item.filmId),first.work.plan,first.programme],[['film:a02','film:a07'],'archive',{state:'incomplete'}]);
+ assert.deepEqual((await run({archive:'true',limit:'2',cursor:first.next},programme('complete'),{setMax:2})).items.map(item=>item.filmId),['film:a11']);
+ for(const broken of [programme('unavailable'),async()=>{throw new Error('boom');},undefined]){
+  const body=await run({archive:'true'},broken);
+  assert.deepEqual([body.items,body.unavailable],[[],[{kind:'filter',facet:'archive',capability:'unavailable',reason:'programme_unavailable'}]]);
+ }
+}
 console.log('film-anticipation-catalog: ok');
