@@ -135,8 +135,8 @@ const enc = encodeURIComponent;
 // ---- the Film routes and the snapshot people routes keep their own dispatch ----
 {
   const before = counters.snapshot;
-  const people = await call('/api/admin/people?queue=localization-missing').catch(() => ({status: 500}));
-  assert.ok(counters.snapshot > before, 'the legacy people queue still reads the pinned snapshot (queues, health and programme views are not migrated here)');
+  const people = await call('/api/admin/people?q=zed').catch(() => ({status: 500}));
+  assert.ok(counters.snapshot > before, 'the legacy people search still reads the pinned snapshot (health and programme views are not migrated here)');
   assert.ok(people.status >= 400);
   const filmSearch = await call('/api/admin/film-search?q=heat');
   assert.ok([200, 503].includes(filmSearch.status));

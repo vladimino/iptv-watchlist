@@ -68,8 +68,10 @@ const fetchImpl = async (input, init = {}) => {
   if (url.pathname === '/api/admin/film-search') return new Response(JSON.stringify(FILM_SEARCH), {status: 200});
   if (url.pathname === '/api/admin/overview' && !url.search && !queueWorld) return new Response(JSON.stringify({error: 'programme_unavailable'}), {status: 503});
   if (!url.pathname.startsWith('/api/admin/person-') && !url.pathname.startsWith('/api/admin/people') && url.pathname !== '/api/admin/overview' && url.pathname !== '/api/admin/films') throw new Error('unexpected request ' + url.pathname);
-  // ADR 0273: the Film half of a queue is a live D1 read (tests/admin-live-film-queues.mjs); this Person fixture has no published programme for it.
+  // ADR 0273: the queues and the overview are live reads of the published programme (tests/admin-live-person-queues.mjs); this Person fixture has none, so they are answered here.
   if (queueWorld && url.pathname === '/api/admin/films') return new Response(JSON.stringify({items: [], nextCursor: null}), {status: 200});
+  if (queueWorld && url.pathname === '/api/admin/overview') return new Response(JSON.stringify({queues: [], unavailableQueues: []}), {status: 200});
+  if (queueWorld && url.pathname === '/api/admin/people') return new Response(JSON.stringify(queueWorld), {status: 200});
   return fetchRoute(url, init);
 };
 const window = {location, history, addEventListener() {}, matchMedia: null};
@@ -422,23 +424,24 @@ await open('?kind=person&id=' + enc(SURVIVOR));
   // no programme scan and no legacy cache in the UI path
   for (const file of ['src/admin/person-client.js', 'src/admin/person-view.js']) assert.doesNotMatch(fs.readFileSync(file, 'utf8'), /\/api\/admin\/people|adminLoadSnapshot|programme\.json|localStorage|sessionStorage|caches\.|method:\s*'(POST|PUT|PATCH|DELETE)'/, file);
 }
-// ================= 9. a quality queue (AIR-982): canonical mode opens the canonical Person card, never the retired snapshot name form; legacy keeps the form =================
+// ================= 9. a quality queue (AIR-982): a row opens the canonical Person card, never the retired snapshot name form; legacy authority says unavailable =================
 {
   const person = {id: 'tmdb_actor/190', name: 'Clint Eastwood', original: 'Clint Eastwood'};
   const programme = {films: [], people: {directors: [], actors: [person]}};
   const queued = '?queue=localization-missing&kind=person&id=' + enc(TA);
-  queueWorld = true;
+  const row = {live: true, canonicalPerson: true, id: TA, personId: TA, preferred: 'Clint Eastwood', original: 'Clint Eastwood', localization: {status: 'missing'}, localizationConflicts: [], externalIds: []};
+  queueWorld = {items: [row], nextCursor: null, examined: 1, total: 1};
   const canonical = adminRoute(file, {programme});
   fetchRoute = (url, init) => canonical.handle(url, init);
   await open(queued);
-  assert.deepEqual(ids(group()), [TA], 'the queue group is unchanged');
+  assert.deepEqual(ids(group()), [TA], 'the queue lists the Person by canonical id');
   let html = card();
   assert.doesNotMatch(html, /admin-name-form/, 'the retired snapshot name form is not rendered');
   assert.match(html, /data-admin-person-detail="found"/);
   assert.match(html, /data-owner-editor/);
   assert.match(html, /data-merge-editor/);
   assert.match(html, /Клинт Иствуд/);
-  assert.doesNotMatch(html, /queue=/, 'a link of the canonical card leaves the queue: a queue reads film and person ids of the snapshot only');
+  assert.doesNotMatch(html, /queue=/, 'a link of the canonical card leaves the queue: a queue reads programme Films and People only');
   // the link to another holder of a key leaves the queue too
   const held = vm.runInContext('adminLive.personFilms', context);
   const other = {...held, detail: {...held.detail, person: {...held.detail.person, externalIds: [{scheme: 'wikidata', value: 'Q1', holder: 'other', holderPersonId: Y, assertions: []}]}}};
@@ -453,12 +456,11 @@ await open('?kind=person&id=' + enc(SURVIVOR));
 
   const legacy = adminRoute(variant(file, 'queue-legacy', "UPDATE canonical_person_authority SET mode='legacy',generation=2 WHERE id=1;"), {programme});
   fetchRoute = (url, init) => legacy.handle(url, init);
-  const before = requests.length;
+  queueWorld = {items: [], nextCursor: null, unavailable: {reason: 'person_authority_legacy'}};
   await open(queued);
-  html = card();
-  assert.match(html, /id="admin-name-form"/, 'legacy mode keeps the snapshot name form');
-  assert.doesNotMatch(html, /data-admin-person-detail=/);
-  assert.equal(requests.slice(before).some(item => item.path.startsWith('/api/admin/person-id/')), false, 'legacy asks no canonical read');
+  assert.equal(ids(group()).length, 0);
+  assert.match(group(), /person_authority_legacy/, 'the queue says why it is unavailable, not that it is empty');
+  assert.doesNotMatch(card(), /data-admin-person-detail="found"/);
   fetchRoute = (url, init) => live.handle(url, init);
   queueWorld = false;
 }

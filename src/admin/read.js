@@ -427,7 +427,7 @@ async function adminPersonDetail(env,segment,url,filmography){
 }
 // AIR-1024 / ADR 0273 slice S2: the Film quality queues of `GET /api/admin/overview` and `GET /api/admin/films`, read live from the owning D1 facts over the programme of the current published run.
 // The facts are `AdminLiveReader`'s and the predicates `AdminQuery`'s: this code states no rule about a Film. No snapshot, pin or data version; a keyset cursor over the stored member key. SELECTs only.
-// The Person queues stay on the snapshot until slice S3, and the queue card of a Film is the canonical Film card (`film-id/<film.id>`).
+// The queue card of a Film is the canonical Film card (`film-id/<film.id>`).
 const ADMIN_LIVE_FILM_CURSOR='admin-live-films/1';
 // ADR 0245 owns the facts of these two; Admin does not read them, so they are visible and unavailable, never zero.
 const ADMIN_LIVE_FILM_UNAVAILABLE={'fingerprint-not-current':'predictions_domain_not_read','prediction-not-current':'predictions_domain_not_read'};
@@ -503,6 +503,64 @@ async function adminLiveFilmQueue(env,url){
   return adminError('storage_unavailable',503);
  }
 }
+// AIR-1025 / ADR 0273 slice S3: the Person quality queues, read live the same way. Programme People are listed by canonical Person id; the queue card is the canonical Person card (`person-id/<id>`).
+// Both reads require the canonical Person authority: in any other mode a queue is visible and `unavailable`, never a programme fallback and never zero.
+const ADMIN_LIVE_PERSON_CURSOR='admin-live-people/1';
+function adminLivePersonRow(record){
+ const {id,preferred,original,localization,localizationConflicts,externalIds,collision}=record;
+ return {live:true,canonicalPerson:true,id,personId:id,preferred:preferred??null,original:original??null,localization:localization??null,
+  localizationConflicts:localizationConflicts||[],externalIds:externalIds||[],...(collision?{collision:true}:{})};
+}
+async function adminLivePersonOverview(env){
+ const unavailableOf=(reason,code)=>({code,kind:'person',count:null,unavailable:reason});
+ const none=reason=>({people:null,runId:null,readAt:null,queues:ADMIN_PERSON_QUEUES.map(code=>unavailableOf(reason,code))});
+ if(!adminLiveLoaded())return none('reader_unloaded');
+ let read;
+ try{read=await AdminLiveReader.readAdminLiveProgramme(env,{kind:'person',counting:true});}
+ catch(error){if(error?.code==='person_authority_legacy')return none(error.code);throw error;}
+ const records=read.items.filter(record=>!record.state),counts=AdminQuery.personQueueCounts(records);
+ return {people:records.length,runId:read.runId,readAt:read.readAt,queues:ADMIN_PERSON_QUEUES.map(code=>read.unavailable[code]?unavailableOf(read.unavailable[code],code):{code,kind:'person',count:counts[code]})};
+}
+async function adminLivePersonQueue(env,url){
+ const params=url.searchParams;
+ let limit=ADMIN_LIMIT_DEFAULT,query=null;
+ if(params.has('limit')){const raw=params.get('limit');if(!/^(?:[1-9]|1\d|2[0-5])$/.test(raw))return adminError('invalid_limit',400);limit=Number(raw);}
+ if(params.has('q')){query=params.get('q');if(query.trim()===''||query.length>ADMIN_QUERY_MAX)return adminError('invalid_query',400);}
+ const queue=params.get('queue');
+ if(ADMIN_UNAVAILABLE_QUEUES.includes(queue))return adminError('queue_unavailable',400);
+ if(!ADMIN_PERSON_QUEUES.includes(queue))return adminError('unknown_queue',400);
+ const bound={v:ADMIN_LIVE_PERSON_CURSOR,route:'people',population:'programme',queue,query,limit};
+ let after=null;
+ if(params.has('cursor')){
+  const raw=params.get('cursor');
+  after=raw&&raw.length<=ADMIN_CURSOR_MAX?adminLiveDecodeCursor(raw,bound):null;
+  if(after===null)return adminError('stale_cursor',400);
+ }
+ const base={kind:'person',population:'programme',queue,query,limit};
+ const unavailable=reason=>json({...base,runId:null,readAt:new Date().toISOString(),items:[],nextCursor:null,unavailable:{reason}});
+ if(!adminLiveLoaded())return json({error:'storage_unavailable',reason:'reader_unloaded'},503);
+ try{
+  const page=await AdminLiveReader.readAdminLivePersonQueue(env,{queue,query,after,limit,matches:(records,text)=>AdminQuery.personQueueMatches(records,queue,text)});
+  if(page.unavailable[queue])return unavailable(page.unavailable[queue]);
+  return json({...base,runId:page.runId,readAt:page.readAt,examined:page.examined,total:page.total,items:page.items.map(adminLivePersonRow),nextCursor:page.next===null?null:adminLiveEncodeCursor({...bound,after:page.next})});
+ }catch(error){
+  if(error?.code==='person_authority_legacy')return unavailable(error.code);
+  const refused=adminStorageRefusal(error);if(refused)return refused;
+  if(error?.code==='programme_unavailable')return adminError('programme_unavailable',503);
+  return adminError('storage_unavailable',503);
+ }
+}
+// The overview reads no snapshot: both halves are live (ADR 0273 S2 and S3).
+async function adminLiveOverview(env){
+ try{
+  const [films,people]=await Promise.all([adminLiveFilmOverview(env),adminLivePersonOverview(env)]);
+  return json({counts:{films:films.films,people:people.people},filmRead:{runId:films.runId,readAt:films.readAt},personRead:{runId:people.runId,readAt:people.readAt},queues:[...films.queues,...people.queues],unavailableQueues:ADMIN_UNAVAILABLE_QUEUES});
+ }catch(error){
+  const refused=adminStorageRefusal(error);if(refused)return refused;
+  if(error?.code==='programme_unavailable')return adminError('programme_unavailable',503);
+  return adminError('storage_unavailable',503);
+ }
+}
 async function adminReadRoute(request,env,url){
  if(request.method!=='GET')return adminError('method_not_allowed',405);
  const rest=url.pathname.slice('/api/admin/'.length);
@@ -529,9 +587,11 @@ async function adminReadRoute(request,env,url){
  }
  // ADR 0273 (AIR-1024): the Film queues are read live from the owning facts, without a snapshot or a pin.
  if(rest==='films')return adminLiveFilmQueue(env,url);
- let kind=null,id=null,overview=false;
- if(rest==='overview')overview=true;
- else if(rest==='people')kind='person';
+ // ADR 0273 (AIR-1025): so are the Person queues and the overview. `people` without a queue and `people/<id>` stay on the snapshot until slice S9.
+ if(rest==='people'&&url.searchParams.has('queue'))return adminLivePersonQueue(env,url);
+ if(rest==='overview')return adminLiveOverview(env);
+ let kind=null,id=null;
+ if(rest==='people')kind='person';
  else if(rest.startsWith('films/')){kind='film';id=rest.slice('films/'.length);}
  else if(rest.startsWith('people/')){kind='person';id=rest.slice('people/'.length);}
  else return adminError('not_found',404);
@@ -542,16 +602,11 @@ async function adminReadRoute(request,env,url){
  const params=url.searchParams;
  let pin=null;
  if(params.has('pin')){pin=adminDecodePin(params.get('pin'));if(!pin)return adminError('invalid_pin',400);}
- let limit=ADMIN_LIMIT_DEFAULT,query=null,queue=null,cursor=null;
+ let limit=ADMIN_LIMIT_DEFAULT,query=null,cursor=null;
  if(kind&&id===null){
   if(params.has('limit')){const raw=params.get('limit');if(!/^(?:[1-9]|1\d|2[0-5])$/.test(raw))return adminError('invalid_limit',400);limit=Number(raw);}
   if(params.has('q')){query=params.get('q');if(query.trim()===''||query.length>ADMIN_QUERY_MAX)return adminError('invalid_query',400);}
-  if(params.has('queue')){
-   queue=params.get('queue');
-   if(ADMIN_UNAVAILABLE_QUEUES.includes(queue))return adminError('queue_unavailable',400);
-   if(!ADMIN_PERSON_QUEUES.includes(queue))return adminError('unknown_queue',400);
-  }
-  if(query===null&&queue===null)return adminError('invalid_query',400);
+  if(query===null)return adminError('invalid_query',400);
   if(params.has('cursor')){cursor=params.get('cursor');if(!cursor||cursor.length>ADMIN_CURSOR_MAX)return adminError('stale_cursor',400);}
  }
  let snapshot;
@@ -563,12 +618,6 @@ async function adminReadRoute(request,env,url){
  try{
   const base={pin:adminEncodePin(snapshot.tuple),snapshot:snapshot.info};
   const {films,people}=snapshot.records;
-  if(overview){
-   // Film counts are live (ADR 0273 S2); the Person counts stay on the snapshot until slice S3.
-   const live=await adminLiveFilmOverview(env),personCounts=AdminQuery.personQueueCounts(people);
-   const queues=[...live.queues,...ADMIN_PERSON_QUEUES.map(code=>({code,kind:'person',count:personCounts[code]}))];
-   return await finish({...base,counts:{films:live.films,people:people.length},filmRead:{runId:live.runId,readAt:live.readAt},queues,unavailableQueues:ADMIN_UNAVAILABLE_QUEUES});
-  }
   if(id!==null){
    const item=kind==='film'?AdminQuery.getFilm(films,id):AdminQuery.getPerson(people,id);
    if(!item)return await finish({...base,error:'not_found'},404);
@@ -587,17 +636,10 @@ async function adminReadRoute(request,env,url){
    }
    return await finish({...base,kind,item});
   }
-  let records=people,result;
   const options={limit};
   if(cursor!==null){const inner=adminDecodeCursor(cursor,snapshot.tuple);if(!inner)return adminError('stale_cursor',400);options.cursor=inner;}
-  if(query!==null){
-   if(queue!==null){
-    records=AdminQuery.personQueueRecords(records,queue);
-    if(records.error)return adminError(records.error,400);
-   }
-   result=AdminQuery.searchPeople(records,{...options,query});
-  }else result=AdminQuery.personQueue(records,{...options,queue});
+  const result=AdminQuery.searchPeople(people,{...options,query});
   if(result.error)return adminError(result.error,400);
-  return await finish({...base,kind,query,queue,limit,items:result.items,nextCursor:result.nextCursor?adminEncodeCursor(snapshot.tuple,result.nextCursor):null});
+  return await finish({...base,kind,query,queue:null,limit,items:result.items,nextCursor:result.nextCursor?adminEncodeCursor(snapshot.tuple,result.nextCursor):null});
  }catch(error){const refused=adminStorageRefusal(error);if(refused)return refused;if(error?.code==='programme_unavailable')return adminError('programme_unavailable',503);throw error;}
 }
