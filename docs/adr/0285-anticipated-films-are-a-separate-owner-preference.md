@@ -4,6 +4,7 @@
 **Original decision date:** 2026-12-23  
 **Recorded at:** 2026-12-23  
 **Approval source:** [Product Owner decision](https://github.com/vladimino/iptv-watchlist/pull/2027#issuecomment-7998864314) (2026-12-23; option as recorded at `908f059d`)  
+**Amendment 1:** Proposed 2026-12-23 (AIR-1067), awaiting the Product Owner's decision; see [Amendment 1](#amendment-1-2026-12-23-the-bell-is-also-on-the-программа-cards)  
 **Related work:** [AIR-1011](https://trello.com/c/w37bpych); [AIR-1012](https://trello.com/c/FnrrjF0f) (reads the contract defined here); [ADR 0246](0246-personal-facts-are-d1-native-relational-facts-by-film-id.md) (viewing and fact authority)  
 **Supersedes:** None  
 **Superseded by:** None
@@ -228,6 +229,17 @@ One small table, one read and write route pair and one merge rule. Consumption n
 6. Owner-approved schema apply, then acceptance on real use, including one Diary-driven removal (`Верификация`).
 
 Steps 1 and 2 may be one pull request; the merge rule ships no later than the first writer.
+
+## Amendment 1 (2026-12-23): the bell is also on the «Программа» cards
+
+**Status:** Proposed. Awaiting the Product Owner's decision; no approval source is recorded yet. Card: [AIR-1067](https://trello.com/c/z9ZA1u8G).
+
+Proposed wording: the «Особо жду» bell is on programme cards, Finds cards, the Film page **and the Film cards of the «Программа» section** (`/guide`, [ADR 0284](0284-programme-section-choose-films-by-tv-channel.md)), and nowhere else.
+
+- This changes only the list of bell places in Product Owner decision 4, in the first sentence of decision 6 and in the last sentence of «Consequences».
+- The «Программа» card uses the same toggle, states, API and synchronization as the other places (`public/anticipated.js`). A card whose Film facts could not be read draws no bell.
+- The main-page filter «Особо жду» is still not on «Программа». The bell is still not added to shortlist cards, catalog result rows, Person page rows or similar-Film cards.
+- No change to the relation, predicate, API, manual mark, merge rule or schema.
 
 ## Recovery and migration boundary
 
