@@ -3217,7 +3217,6 @@ async function sealPublishStep(env,run,lease,deadline=Infinity){
   {name:'intent',phase:'publish_intent',work:async()=>{
    await queueCommittedDiscovery(env,run);
    if(run.seal.units.mirrors!=='ok'&&await epgMayWriteWatchlistRoot(env,run))await saveJSON(env,'watchlist.json',{updatedAt:report?.updatedAt,films:payload.watchlist?.films||run.watchlist});
-   await saveJSON(env,'uncertain.json',{updatedAt:report?.updatedAt,items:payload.uncertain});
    return 'ok';
   }},
  ]);
@@ -3552,7 +3551,7 @@ async function epgSync(env,run){
  if(catalogProjected)pending['discovered-films.json']=replaceCatalogAvailability(await loadJSON(env,'epg/discovered-films.json')||{},discoveryHolder.discovery,run.runId,{writeAvailability:false}).catalog;
  let published;try{published=await tracedPhase(run.runId,'generation_publish',()=>publishGenerationWithLedger(env,run.runId,discoveryHolder,{programmeRunId:run.runId,updatedAt:report.updatedAt,rawCandidates:result.stats.rawCandidates,filteredNonMovies:result.stats.filteredNonMovies},pending,nextWatchlist));}catch(e){run.discoveryError=String(e.message).slice(0,160);throw e;}
  await queueCommittedDiscovery(env,run);
- if((!published?.authoritative||!published.mirrored)&&await epgMayWriteWatchlistRoot(env,run))await saveJSON(env,'watchlist.json',{updatedAt:report.updatedAt,films:run.watchlist});await saveJSON(env,'uncertain.json',{updatedAt:report.updatedAt,items:result.uncertain});return completeWithRatings(env,run,report);
+ if((!published?.authoritative||!published.mirrored)&&await epgMayWriteWatchlistRoot(env,run))await saveJSON(env,'watchlist.json',{updatedAt:report.updatedAt,films:run.watchlist});return completeWithRatings(env,run,report);
 }
 // AIR-570 (ADR 0186): the phase ports of the dormant Letterboxd Sync Workflow, assembled from the modules already in this scope. Nothing here runs unless the Letterboxd mode row says `cloudflare`
 // (the owner's switch refuses that without a proven handover). A port a deployment cannot supply stays absent and fails closed.

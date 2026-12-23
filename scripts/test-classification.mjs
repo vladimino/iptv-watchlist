@@ -2248,6 +2248,9 @@ export const FILES={
  "epg-orchestration.mjs": {
   "suite": "core"
  },
+ "epg-uncertain-writer-retirement.mjs": {
+  "suite": "core"
+ },
  "epg-workflow-rollover.mjs": {
   "suite": "core"
  },
@@ -2546,6 +2549,10 @@ export const FILES={
  },
  "film-search-availability.mjs": {
   "suite": "core"
+ },
+ "film-search-personal.mjs": {
+  "suite": "core",
+  "note": "AIR-1035. The watched and rating filters of film-search/1: predicate, complete traversal, refusal while Personal is not open, reads only."
  },
  "film-search-reader.mjs": {
   "suite": "core"
