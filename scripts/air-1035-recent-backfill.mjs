@@ -1,6 +1,6 @@
 // AIR-1035: the ONE-OFF start value of film.personal_updated_at (migration 0096) from the owner's actions of the last 30 days. Dry run unless --apply --confirm apply.
 // Never run by a deploy or a schedule; a production run is a separate owner operation approval.
-// Bulk imports are excluded (personal_fact source 'letterboxd_export'; a Watchlist bootstrap has no change rows). Idempotent: it never lowers a stored value.
+// Bulk imports are excluded (personal_fact sources 'letterboxd_export' and 'letterboxd_films_list'; a Watchlist bootstrap has no change rows). Idempotent: it never lowers a stored value.
 //   node scripts/air-1035-recent-backfill.mjs                          counts only
 //   node scripts/air-1035-recent-backfill.mjs --apply --confirm apply
 //   --since <ISO>   start of the window (default: 30 days before now); pin it to repeat the reviewed dry run exactly.
@@ -15,7 +15,7 @@ const BY_LID=value=>"JOIN film_external_id e ON e.scheme='letterboxd' AND e.valu
 // One row per action: (source, film_id, at). The one `?` inside it is the start of the window.
 const ACTIONS='WITH actions(source,film_id,at) AS ('
  +"SELECT 'watchlist',e.film_id,"+ISO('s.observed_at')+' FROM watchlist_change c JOIN watchlist_snapshot s ON s.snapshot_id=c.snapshot_id '+BY_LID('c.lid')
- +" UNION ALL SELECT 'fact:'||kind||':'||source,film_id,"+ISO('observed_at')+" FROM personal_fact WHERE source<>'letterboxd_export'"
+ +" UNION ALL SELECT 'fact:'||kind||':'||source,film_id,"+ISO('observed_at')+" FROM personal_fact WHERE source NOT IN ('letterboxd_export','letterboxd_films_list')"
  +" UNION ALL SELECT 'started',e.film_id,"+ISO("json_extract(m.last_event_json,'$.at')")+' FROM started_mark m JOIN film_external_id e ON e.trusted=1 AND e.conflicting=0 '
  +"AND ((e.scheme='letterboxd' AND e.value=m.id) OR (e.scheme='tmdb' AND e.value=CAST(json_extract(m.last_event_json,'$.film.tmdb') AS TEXT)))"
  +" UNION ALL SELECT 'anticipated',film_id,"+ISO('subscribed_at')+' FROM film_anticipation'

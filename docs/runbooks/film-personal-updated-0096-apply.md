@@ -27,7 +27,7 @@ Compatible additive: one nullable column and one partial index, empty at creatio
 
 ## Backfill (separate GO, after the accepted apply)
 
-[`scripts/air-1035-recent-backfill.mjs`](../../scripts/air-1035-recent-backfill.mjs) fills the value from the actions of the last 30 days: Watchlist changes, personal facts (not `letterboxd_export`), «Начал просмотр» and «Особо жду». It never lowers a stored value, so it can be repeated.
+[`scripts/air-1035-recent-backfill.mjs`](../../scripts/air-1035-recent-backfill.mjs) fills the value from the actions of the last 30 days: Watchlist changes, personal facts (not `letterboxd_export` or `letterboxd_films_list`), «Начал просмотр» and «Особо жду». It never lowers a stored value, so it can be repeated.
 
 ```sh
 node scripts/air-1035-recent-backfill.mjs                                   # dry run: counts per source, films, wouldChange

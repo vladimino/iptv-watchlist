@@ -7,7 +7,7 @@ import {d1Standin} from './d1-standin.mjs';
 import * as Index from '../src/domain/film-search-index.js';
 import * as Reader from '../src/film-search-reader.js';
 import {setAnticipationVisible} from '../src/anticipation-events.js';
-import {writeObservation, observe} from '../src/personal-facts.js';
+import {writeObservation, publishFloor, observe} from '../src/personal-facts.js';
 import {personalTouchStatements} from '../src/personal-updated.js';
 import {backfill, parseArgs} from '../scripts/air-1035-recent-backfill.mjs';
 import CatalogSource from 'node:fs';
@@ -67,6 +67,20 @@ const value = (file, id) => sql(file, `SELECT personal_updated_at AS at FROM fil
   for (const limit of [1, 25]) assert.deepEqual(await all(env, {sort: 'recent', rated: 'true', limit}), {ids: 'eac', plan: 'walk:recent'});
 }
 {
+  // An injected availability domain that the request does not use keeps the recent cursor.
+  const {file, env} = world();
+  touch(file, 'd', '2026-12-02T00:00:00.000Z');
+  const injected = {...deps, availability: async () => assert.fail('not used')};
+  const ids = [];
+  for (let cursor = null, i = 0; i < 10; i++) {
+    const {http, body} = await Reader.filmSearchResponse(env, {sort: 'recent', limit: 2, ...(cursor ? {cursor} : {})}, injected);
+    assert.equal(http, 200, JSON.stringify(body));
+    ids.push(...body.items.map(item => item.filmId.slice(5)));
+    if (!(cursor = body.next)) break;
+  }
+  assert.equal(ids.join(''), 'dabce');
+}
+{
   // Before 0096 the recent order is the alphabetical one.
   const {env} = world(95);
   assert.equal((await all(env, {sort: 'recent', limit: 2})).ids, 'abcde');
@@ -94,6 +108,13 @@ const value = (file, id) => sql(file, `SELECT personal_updated_at AS at FROM fil
   assert.equal(value(file, 'b'), '2026-12-15T00:00:00.000Z', 'rating change');
   await rate('c', 3, '2026-12-01T00:00:00.000Z', 'letterboxd_export', '2026-12-13T00:00:00.000Z');
   assert.equal(value(file, 'c'), null, 'a bulk export import does not set it');
+  const scanned = async (publisher, film, rating, observedAt) => publisher(env, {filmId: 'film:' + film, kind: 'rating', sourceKey: 'tmdb:1', now: () => '2026-12-16T00:00:00.000Z',
+    observation: await observe({factKey: 'tmdb:1', fact: 'rating', value: rating, observedAt, source: 'letterboxd_films_list', sourceRef: 'scan'})});
+  await scanned(writeObservation, 'd', 3, '2026-12-05T00:00:00.000Z');
+  await scanned(publishFloor, 'e', 3, '2026-12-05T00:00:00.000Z');
+  assert.deepEqual([value(file, 'd'), value(file, 'e')], [null, null], 'a first observation from a films-list scan does not set it');
+  await scanned(writeObservation, 'd', 4, '2026-12-06T00:00:00.000Z');
+  assert.equal(value(file, 'd'), '2026-12-16T00:00:00.000Z', 'a films-list change of a stored value does');
 }
 
 // ---- the one-off backfill ----
@@ -101,7 +122,7 @@ const value = (file, id) => sql(file, `SELECT personal_updated_at AS at FROM fil
   const {file} = world();
   const fact = (id, at, source) => `INSERT INTO personal_fact (film_id,kind,value,observed_at,source,source_ref,source_key,ingested_at,observation_id,effective_on,rev,updated_at) VALUES ('film:${id}','watched',1,'${at}','${source}',NULL,'tmdb:1',NULL,'${'a'.repeat(64)}',NULL,1,'${at}');`;
   exec(file, `INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting) VALUES ('film:c','tmdb','30',1,0);
-    ${fact('a', '2026-12-10T00:00:00Z', 'owner')}${fact('b', '2026-12-11T00:00:00.000Z', 'letterboxd_export')}${fact('d', '2026-10-01T00:00:00.000Z', 'owner')}
+    ${fact('a', '2026-12-10T00:00:00Z', 'owner')}${fact('c', '2026-12-21T00:00:00.000Z', 'letterboxd_films_list')}${fact('b', '2026-12-11T00:00:00.000Z', 'letterboxd_export')}${fact('d', '2026-10-01T00:00:00.000Z', 'owner')}
     INSERT INTO started_mark (id,started,started_at,last_event_json,rev) VALUES ('tmdb_30',0,NULL,'{"id":"x","at":"2026-12-12T00:00:00.000Z","film":{"id":"tmdb_30","tmdb":30}}',1);
     INSERT INTO film_anticipation VALUES ('film:e','2026-12-05T00:00:00.000Z','2026-12-05');`);
   touch(file, 'e', '2026-12-20T00:00:00.000Z');

@@ -5,7 +5,7 @@
 **Recorded at:** 2026-12-05, from `main` `2c5a063`; revised 2026-12-05 after the design review of PR 1250 (HEAD `c81656a`) and narrowed again after the re-review (HEAD `0efcdbf`) and revised to embody the owner's product selections (HEAD `21eb3b4`)  
 **Approval source:** [Product Owner final disposition, option A, Accepted, 5 December 2026](https://github.com/vladimino/iptv-watchlist/pull/1250#issuecomment-7439443538), recorded by the Delivery Controller after the [consolidated design review PASS](https://github.com/vladimino/iptv-watchlist/pull/1250#pullrequestreview-6203552985); the product selections C1.1 to C1.5 and C2 are recorded in the [PR comment](https://github.com/vladimino/iptv-watchlist/pull/1250#issuecomment-7439145365)  
 **Amendment:** Accepted 2026-12-14. Approval source: [Controller record of the owner decision](https://trello.com/c/dBmAI1Jw#comment-6b201addc2e7e182d70b38a6)  
-**Amendment:** Accepted 2026-12-23 (AIR-1035, the «Недавно изменялись» order). Approval source: APPROVAL_SOURCE_URL_PENDING  
+**Amendment:** Accepted 2026-12-23 (AIR-1035, the «Недавно изменялись» order). Approval source: [owner decision](https://github.com/vladimino/iptv-watchlist/pull/2080#issuecomment-8011756796)  
 **Related work:** [AIR-654](https://trello.com/c/ikRazN31); realizes decision 7 and INV-1, INV-3, INV-4, INV-5, INV-10, INV-12, INV-14 of [ADR 0237](0237-d1-native-target-architecture.md) (Accepted); inputs: the [accepted AIR-749 audit](https://github.com/vladimino/iptv-watchlist/blob/02515ef014efc843f450354811a92cff2e63b372/docs/evidence/architecture/air-749-d1-native-architecture-audit-2026-12-04.md) (sections 4.4, 5, F3 to F9) and the [traversal and query plan fixture](../evidence/architecture/air-654-canonical-search-query-plan-2026-12-05.md); parallel design, interface only and not an activation condition: [AIR-775](https://trello.com/c/JrqUlFXd) (Proposed ADR 0241, one Film admission); held consumer migrations that this record neither revives nor waits for: [AIR-649](https://trello.com/c/AmxRHJOS), [AIR-651](https://trello.com/c/qOmC8529); independent: [AIR-623](https://trello.com/c/ogwMreGD), AIR-774 and AIR-721 (Event consumers)  
 **Supersedes:** None. It amends no Accepted record (decision 11).  
 **Superseded by:** None  
@@ -442,12 +442,12 @@ The per-class D1 logical page work was not retained: empty continuations, driver
 
 ## Amendment of 23 December 2026: the «Недавно изменялись» order
 
-Accepted. Decision date 2026-12-23. Approval source: APPROVAL_SOURCE_URL_PENDING. Card [AIR-1035](https://trello.com/c/Db80UEVv).
+Accepted. Decision date 2026-12-23. Approval source: [owner decision](https://github.com/vladimino/iptv-watchlist/pull/2080#issuecomment-8011756796). Card [AIR-1035](https://trello.com/c/Db80UEVv).
 
 The Product Owner, verbatim: «все можно сделать очень просто: при каждом из важных для фильтра действиях обновлять одно поле, что-то вроде personal_updated_at, а потом по нему сортировать. ничего более комплесного наворачивать не надо» and «конечно одобряю вариант с одним полем, предложенный мной. бери следующий свободный номер, вероятно, 0096».
 
 - One nullable `film.personal_updated_at` with a partial index (migration 0096). It is a display-order timestamp, not an authority for any fact.
-- Set only by a real change: Watchlist add and remove (the membership writer of the sync), watched and unwatched, rating set, change and remove, «Начал просмотр» set and unset, «Особо жду» set and remove. A no-op re-sync, the one-time membership baseline and a bulk export import do not set it. A merge keeps the later value on the survivor.
+- Set only by a real change: Watchlist add and remove (the membership writer of the sync), watched and unwatched, rating set, change and remove, «Начал просмотр» set and unset, «Особо жду» set and remove. A no-op re-sync, the one-time membership baseline and a bulk export import do not set it. A films-list scan sets it only when it replaces a stored rating or watched value, never on a first observation; so a first rating or viewing that arrives only through the films list does not move the Film. A merge keeps the later value on the survivor.
 - The reader gets the sort `recent`, for a browse only: changed Films by time (newest first), then all others alphabetically. It is the default of `/films` without a text query. Each page stays a bounded indexed keyset read.
 - Before the migration every writer behaves as before and `recent` answers the alphabetical order.
 - A one-off script fills the value from the actions of the last 30 days, under its own owner operation approval.

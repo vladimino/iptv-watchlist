@@ -906,7 +906,7 @@ export async function searchFilms(env,input,deps={}){
  ctx.capabilities=deps.availability?WITH_AVAILABILITY:{sorts:FILM_SEARCH_SORTS,filters:FILM_SEARCH_FILTERS,facets:FACETS};
  // An identity lookup has no order and no filter to apply.
  const usesAvailability=Boolean(deps.availability)&&request.mode!=='identity'&&(request.sort==='availability'||Object.hasOwn(request.filters,'available')||Object.hasOwn(request.filters,'soon'));
- const cursorSort=request.sort==='relevance'||(request.sort==='recent'&&!deps.availability)||(request.sort==='availability'&&usesAvailability)?request.sort:'alphabetical';
+ const cursorSort=request.sort==='relevance'||(request.sort==='recent'&&!usesAvailability)||(request.sort==='availability'&&usesAvailability)?request.sort:'alphabetical';
  const started=ctx.now();
  const digest=queryDigest(request);
  let cursor=null;
