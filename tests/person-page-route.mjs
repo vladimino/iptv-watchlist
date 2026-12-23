@@ -8,7 +8,7 @@ import {d1Standin} from './d1-standin.mjs';
 import {workerBundle} from './worker-bundle.mjs';
 import * as Shape from './support/person-catalog-shapes.mjs';
 import {world,canonize,seedPerson,ownerName,credit,exec,rows,merge,counting,rev,writeEnv,AT,q} from './support/person-search-fixture.mjs';
-import {filmPredictionMarks,personPageDetail,personPageFilmography,personPageStats,personPageToWatch} from '../src/person-page-route.js';
+import {filmCardFacts,filmPredictionMarks,personPageDetail,personPageFilmography,personPageStats,personPageToWatch} from '../src/person-page-route.js';
 import {readPersonGate} from '../src/canonical-person-reader.js';
 import {personDocumentStatus} from '../src/person-document-route.js';
 import {personFilmsByYearSql} from '../src/person-filmography-reader.js';
@@ -366,6 +366,22 @@ for(const params of [{},{status:'unmarked'},{watchlist:'1'}]){const answer=await
  assert.equal(stats.written,0);
  assert.ok(seen.statements.every(statement=>/^\s*(SELECT|WITH)/i.test(statement)));
  assert.equal(seen.statements.some(statement=>/person_search_/.test(statement)),false);
+// ---- the /films card facts (AIR-1035): the same facts, keyed by the ids of one search page ----
+{
+ const ask=async(env,list,deps={})=>filmCardFacts(env,new URLSearchParams(list.map(value=>['id',value])),{nowMs:NOW,...deps});
+ const {env,stats}=counting(file);
+ const answer=await ask(env,[F[50],F[51],F[41],F[40],F[1]]);
+ assert.deepEqual([answer.status,answer.body.contract,answer.body.verdict,answer.body.programme.state],[200,'film-cards/1','found','complete']);
+ const by=new Map(answer.body.films.map(film=>[film.filmId,film]));
+ assert.deepEqual([by.get(F[50]).watched.mark,by.get(F[50]).watchlist,by.get(F[51]).rating,by.get(F[40]).programme,by.get(F[41]).programme],['watched',true,{state:'rated',value:4.5},'archive','soon']);
+ const unknown=(await ask(env,['film:tmdb:absent'])).body.films[0];
+ assert.deepEqual([unknown.watched.mark,unknown.directors,unknown.prediction.state,unknown.programme],['unmarked',[],'unavailable',null]);
+ const row=(await list(env,SURVIVOR,{limit:50})).body.films.find(film=>film.filmId===F[50]);
+ for(const [key,value] of Object.entries(by.get(F[50])))assert.deepEqual(value,row[key],'the same fact as on the Person page: '+key);
+ for(const bad of [[],['tmdb_1'],Array.from({length:51},(_,n)=>id(n))])assert.equal((await ask(env,bad)).status,400,String(bad.length));
+ const unread=await ask(broken(file,'FROM watchlist_film'),[F[50]]);
+ assert.deepEqual([unread.status,unread.body.films[0].watchlist,unread.body.films[0].watched.mark],[200,null,'watched'],'one unread fact does not break the others');
+}
  assert.equal(sha(fs.readFileSync(file)),before,'the reads left the database byte for byte unchanged');
 }
 // AIR-1030: the two row reads seek the page's Films, never scan the credit, record or claim tables.

@@ -39,7 +39,7 @@ export function parseFilmPageSections(searchParams){
 const predictionKeys=set=>[...set.movies].sort((a,b)=>Number(a)-Number(b)).map(movie=>'tmdb_'+movie).concat([...set.lids].sort());
 
 const refused={
- watchlist:reason=>({state:'unavailable',member:'unknown',lag:null,reason}),
+ watchlist:reason=>({state:'unavailable',member:'unknown',reason}),
  availability:reason=>({state:'unavailable',coverage:null,programmeRunId:null,generation:null,shows:null,lifecycle:null,reason}),
  personal:reason=>({state:'unavailable',watched:{state:'unknown'},rating:{state:'unknown'},coverage:{state:'unavailable',reason},reason}),
  predictions:(reason,route='unknown')=>({state:'unavailable',route,prediction:null,fingerprint:null,freshness:{state:'unknown',reason},reason}),
@@ -112,7 +112,7 @@ export async function readFilmPageSections(env,resolution,names,{metadata=null,n
  let scope=null,routeProblem=null;
  if(names.includes('predictions')){try{scope=await selectPredictions(env);}catch(error){routeProblem=codeOf(error,'prediction_view_route_unreadable');}}
  const plan={
-  watchlist:()=>[filmMembershipStatement({filmId,lids:set.lids})],
+  watchlist:()=>[filmMembershipStatement(filmId)],
   availability:()=>[filmShowsStatement(set.storageIds)],
   personal:()=>[personalFilmStatement(filmId)],
   predictions:()=>routeProblem?[]:[filmPredictionHeadStatement(),...(scope.legacy?[filmPredictionRowsStatement(keys),filmOverlayStatement(keys,now)]:filmViewStatements(filmId))],
@@ -127,7 +127,7 @@ export async function readFilmPageSections(env,resolution,names,{metadata=null,n
  if(!identity.ok)return {ok:false,reason:identity.reason};
  const resolved=metadata?.state==='resolved',runtime=resolved?metadata.runtime:null,genres=resolved&&Array.isArray(metadata.genres)?metadata.genres:null;
  const read={
-  watchlist:([rows])=>filmMembershipSection(rows[0],set),
+  watchlist:([rows])=>filmMembershipSection(rows[0]),
   availability:([rows])=>availabilitySection(rows[0],set,{runtime,now,present}),
   personal:([rows])=>personalFilmSection(filmId,rows[0]),
   predictions:async([headRows,first,second])=>{

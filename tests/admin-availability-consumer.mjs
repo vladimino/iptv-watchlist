@@ -173,10 +173,10 @@ try {
   assert.equal(got('/api/admin/health').status, 200); assert.equal(got('/api/admin/limbo').status, 200); assert.equal(got('/api/admin/identity-work').status, 200);
   assert.equal(got('POST /api/admin/letterboxd-archive/preview').status, 200); assert.equal(got('POST /api/admin/films/L1/title-review').status, 409);
 
-  // A pin and a cursor of one Worker serve its next page, and a real owner title write ends the same in both.
+  // A cursor of one Worker serves its next page, and a real owner title write ends the same in both.
   for (const which of ['previous', 'switched']) {
     const first = await ask(which, main, '/api/admin/limbo?limit=1'); assert.equal(first.status, 200); assert.ok(first.body.nextCursor, 'more than one page');
-    const next = await ask(which, main, '/api/admin/limbo?limit=1&pin=' + encodeURIComponent(first.body.pin) + '&cursor=' + encodeURIComponent(first.body.nextCursor));
+    const next = await ask(which, main, '/api/admin/limbo?limit=1&cursor=' + encodeURIComponent(first.body.nextCursor));
     assert.equal(next.status, 200); assert.notDeepEqual(next.body.items, first.body.items);
   }
   {
@@ -212,11 +212,13 @@ try {
   const SHOW_READS = [/pragma_table_info\('published_epg_generation'\)/, /AS carry\b/, /FROM published_epg_show s? ?WHERE/];
   // Health is a live read (AIR-1028): neither the programme document nor a show of the assigned rows.
   assert.ok(!answers.get('/api/admin/health').before.texts.some(text => /published_epg_document|published_epg_show/.test(text)), 'health reads no programme document and no show');
-  for (const route of [SNAPSHOT_ROUTE, '/api/admin/films/film%3AL7', '/api/admin/limbo']) {
+  for (const route of [SNAPSHOT_ROUTE, '/api/admin/films/film%3AL7']) {
     const {before, after} = answers.get(route), isShow = text => SHOW_READS.some(pattern => pattern.test(text));
     assert.equal(before.texts.filter(isShow).length, 3, route + ': carry probe, carry pick, assigned rows');
     assert.deepEqual(after.texts, before.texts.filter(text => !isShow(text)), route);
   }
+  // Limbo and identity work are live reads (AIR-1030): neither the programme document nor a show of the assigned rows.
+  assert.ok(!answers.get('/api/admin/limbo').before.texts.some(text => /published_epg_document|published_epg_show/.test(text)), 'limbo reads no programme document and no show');
   // (c) An unreadable show read no longer closes Admin; it is never turned into an answer about shows, because no answer has any.
   const failing = (scenario, pattern) => ({env: {DB: d1Standin(scenario.dbFile, {rewrite: sql => pattern.test(sql) ? 'SELECT nope FROM nowhere' : sql})}});
   for (const pattern of SHOW_READS) assert.deepEqual([(await ask('previous', main, SNAPSHOT_ROUTE, failing(main, pattern))).status, (await ask('switched', main, SNAPSHOT_ROUTE, failing(main, pattern))).status], [503, 200], String(pattern));

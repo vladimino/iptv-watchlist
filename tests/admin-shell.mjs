@@ -52,7 +52,7 @@ assert.doesNotMatch(healthView, /\bfetch\(|\/api\//, 'the health view renders an
 for (const id of ['admin-health', 'admin-catalog', 'admin-view-catalog', 'admin-view-health', 'admin-health-refresh', 'admin-health-summary', 'admin-health-sources', 'admin-health-subsystems', 'admin-health-issues', 'admin-health-empty', 'admin-health-loading', 'admin-health-error', 'admin-catalog-page-title', 'admin-health-page-title', 'admin-catalog-page-intro', 'admin-health-page-intro', 'admin-health-title']) assert.match(html, new RegExp(`id="${id}"`), id);
 const healthDescription = 'Страница владельца: ограниченное чтение текущей программы: что требует внимания и какие источники эта страница не читает. Чтение ничего не меняет.';
 const healthIntro = 'Ограниченное чтение текущей программы: что требует внимания и какие источники эта страница не читает. Чтение ничего не меняет.';
-assert.match(html, /<title>Данные каталога<\/title>/);
+assert.match(html, /<title>Админка: Каталог · В эфире<\/title>/);
 assert.match(html, /<h1 id="admin-catalog-page-title">Каталог данных<\/h1>/);
 assert.match(html, /<h1 id="admin-health-page-title">Здоровье данных<\/h1>/);
 assert.match(html, new RegExp(healthIntro.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
@@ -61,7 +61,7 @@ assert.ok(page.includes(healthDescription), 'the view switch uses the same healt
 assert.match(html, /var path = location\.pathname/);
 assert.match(html, /path === '\/admin\/health' \|\| \(path === '\/admin' && new URLSearchParams\(location\.search\)\.get\('view'\) === 'health'\)/);
 assert.match(html, /documentElement\.classList\.add\(health \? 'admin-is-health' : 'admin-is-catalog'\)/);
-assert.ok(html.indexOf('<title>Данные каталога</title>') < html.indexOf('documentElement.classList.add'), 'the route class is set from the head, before the body');
+assert.ok(html.indexOf('<title>Админка: Каталог · В эфире</title>') < html.indexOf('documentElement.classList.add'), 'the route class is set from the head, before the body');
 assert.ok(html.indexOf('id="admin-catalog-page-title"') < html.indexOf('class="admin-views"') && html.indexOf('id="admin-health-page-title"') < html.indexOf('class="admin-views"') && html.indexOf('class="admin-views"') < html.indexOf('id="admin-health-title"'), 'both page headings sit above the nav; the section heading stays inside the health view');
 assert.ok(html.indexOf('id="admin-health-summary"') < html.indexOf('id="admin-health-issues"') && html.indexOf('id="admin-health-issues"') < html.indexOf('id="admin-health-subsystems"') && html.indexOf('id="admin-health-subsystems"') < html.indexOf('id="admin-health-sources"'), 'issues come before subsystem cards and sources');
 assert.match(css, /html\.admin-is-health \.admin-catalog-heading,html\.admin-is-health \.brand-sub-catalog\{display:none\}/);
@@ -230,6 +230,7 @@ workerContext.AdminLiveReader = {
   async readAdminLivePopulation(_env, {after}) {
     return {items: canonicalCorpus.map(liveRecord).filter(record => after === null || record.key > after).sort((a, b) => (a.key < b.key ? -1 : 1)), next: null, runId: 'live-run', readAt: liveAt};
   },
+  async countAdminLiveCatalogue() { return {films: 40, people: 90, counts: {'identity-unresolved': 3, 'metadata-missing': 0, 'metadata-failed': 0, 'external-id-conflict': 0}, evaluated: 40, unavailable: {}, personUnavailable: null, readAt: liveAt}; },
   async readAdminLiveFilms(_env, members) { return {items: members, unavailable: {}}; },
 };
 workerContext.ASSETS['/admin'] = {body: html, type: 'text/html'};
@@ -336,7 +337,7 @@ function element(selector) {
     },
   };
 }
-const nodes = new Map(['#admin-search', '#admin-queues', '#admin-results', '#admin-results-section', '#admin-detail', '#admin-loading', '#admin-error', '#admin-stale', '#admin-refresh', '#admin-empty', '#admin-snapshot', '#admin-snapshot-text', '#admin-detail-title', '#admin-health', '#admin-catalog', '#admin-view-catalog', '#admin-view-health', '.admin-views', '#admin-health-refresh', '#admin-health-stale-refresh', '#admin-health-summary', '#admin-health-sources', '#admin-health-subsystems', '#admin-health-issues', '#admin-health-empty', '#admin-health-loading', '#admin-health-error', '#admin-health-stale', '#admin-health-kpis', '#admin-health-detail', '#admin-health-detail-body', '#admin-health-wait', '#admin-health-wait-list', '.health-master', 'meta[name="description"]'].map(selector => [selector, element(selector)]));
+const nodes = new Map(['#admin-search', '#admin-population', '#admin-queues', '#admin-results', '#admin-results-section', '#admin-detail', '#admin-loading', '#admin-error', '#admin-stale', '#admin-refresh', '#admin-empty', '#admin-snapshot', '#admin-snapshot-text', '#admin-detail-title', '#admin-health', '#admin-catalog', '#admin-view-catalog', '#admin-view-health', '.admin-views', '#admin-health-refresh', '#admin-health-stale-refresh', '#admin-health-summary', '#admin-health-sources', '#admin-health-subsystems', '#admin-health-issues', '#admin-health-empty', '#admin-health-loading', '#admin-health-error', '#admin-health-stale', '#admin-health-kpis', '#admin-health-detail', '#admin-health-detail-body', '#admin-health-wait', '#admin-health-wait-list', '.health-master', 'meta[name="description"]'].map(selector => [selector, element(selector)]));
 function detachNode(node) {
   const parent = node && node.parentElement;
   if (!parent || !parent.childNodes) return;
@@ -532,7 +533,7 @@ assert.equal(error.hidden, true);
 assert.equal(run('adminLive.pin') || null, null, 'no live read pins anything');
 assert.ok(requests.every(request => request.method === 'GET' && request.path.startsWith('/api/admin/') && request.credentials === 'same-origin'), JSON.stringify(requests));
 assert.deepEqual([...new Set(requests.map(request => request.path.split('?')[0]))].filter(path => !path.startsWith('/api/admin/person-id/')).sort(), ['/api/admin/films', '/api/admin/overview', '/api/admin/people', '/api/admin/people/person%3Aactor%2Fmira-sol'], 'the last one is the explicit legacy read above');
-assert.deepEqual(chrome(), {title: 'Данные каталога', health: false, catalog: true, label: 'admin-health-title', description: CATALOG_DESCRIPTION}, 'a catalogue deep link keeps the catalogue title and heading');
+assert.deepEqual(chrome(), {title: 'Админка: Каталог · В эфире', health: false, catalog: true, label: 'admin-health-title', description: CATALOG_DESCRIPTION}, 'a catalogue deep link keeps the catalogue title and heading');
 
 // 2. Back to the catalogue: no detail, queues still shown without a second overview read. Empty catalogue is alphabetical browse.
 requests = [];
@@ -862,7 +863,7 @@ assert.equal(healthNode.hidden, false);
 assert.equal(catalogNode.hidden, true);
 assert.equal(attrs.get('#admin-view-health:aria-current'), 'page');
 assert.equal(attrs.get('#admin-view-catalog:aria-current'), 'false');
-assert.deepEqual(chrome(), {title: 'Здоровье данных', health: true, catalog: false, label: 'admin-health-page-title', description: HEALTH_DESCRIPTION}, 'the old health alias paints the health title before it is canonicalised');
+assert.deepEqual(chrome(), {title: 'Админка: Здоровье данных · В эфире', health: true, catalog: false, label: 'admin-health-page-title', description: HEALTH_DESCRIPTION}, 'the old health alias paints the health title before it is canonicalised');
 assert.deepEqual(requests.map(request => request.path.split('?')[0]), ['/api/admin/health']);
 assert.ok(requests.every(request => request.method === 'GET'));
 const healthSummary = nodes.get('#admin-health-summary').innerHTML;
@@ -988,7 +989,7 @@ assert.equal(url().searchParams.get('view'), null);
 assert.equal(url().searchParams.get('id'), 'film:blank');
 assert.equal(healthNode.hidden, true);
 assert.equal(catalogNode.hidden, false);
-assert.equal(chrome().title, 'Данные каталога');
+assert.equal(chrome().title, 'Админка: Каталог · В эфире');
 assert.equal(chrome().catalog, true);
 assert.equal(chrome().health, false);
 assert.match(detail.innerHTML, /Blank Reel/);
@@ -996,13 +997,13 @@ window.history.back();
 await settle();
 assert.equal(url().searchParams.get('view'), 'health');
 assert.equal(healthNode.hidden, false);
-assert.equal(chrome().title, 'Здоровье данных', 'Back restores the health title');
+assert.equal(chrome().title, 'Админка: Здоровье данных · В эфире', 'Back restores the health title');
 assert.equal(chrome().health, true);
 await run(`onAdminView({target:{closest(){return {getAttribute(){return 'catalog';}};}},preventDefault(){},metaKey:false,ctrlKey:false,shiftKey:false,altKey:false,button:0})`);
 await settle();
 assert.equal(url().searchParams.get('view'), null);
 assert.equal(catalogNode.hidden, false);
-assert.equal(chrome().title, 'Данные каталога');
+assert.equal(chrome().title, 'Админка: Каталог · В эфире');
 assert.equal(chrome().catalog, true);
 window.location.href = 'http://127.0.0.1/admin?view=health';
 await run('adminRender()');
@@ -1157,6 +1158,7 @@ assert.doesNotMatch(buriedDetail, /Затронуто: 4/);
 assert.equal(run(`healthGroupBody({severity:'warning',subsystem:'prediction_queue',reason:'progress_unknown',subjectKind:'queue',affected:4,sample:['prediction'],action:{suggested:'investigate',code:'supply_evidence',eligible:null,reason:'evidence_incomplete'},evidence:{partial:1},progress:{},freshness:{},category:'incomplete'}, '2026-11-02T21:00:00.000Z').includes('Затронуто: 4 (очередь)')`), true);
 assert.equal(run(`healthAffectedText({reason:'progress_unknown',subjectKind:'catalog',affected:0,evidence:{partial:1,missing:1}})`), 'Неизвестно, сколько затронуто.');
 assert.equal(run(`healthAffectedText({reason:'progress_unknown',subjectKind:'queue',affected:4,evidence:{partial:1}})`), 'Затронуто: 4 (очередь).');
+assert.equal(run(`healthAffectedText({reason:'metadata_age_unknown',subjectKind:'subsystem',affected:0,evidence:{complete:1}})`), 'Неизвестно, сколько затронуто.', 'the unevaluated metadata age has no affected count');
 run(`renderAdminHealth({health:{now:'2026-11-02T21:00:00.000Z',published:{programmeRunId:'11111111-1111-4111-8111-111111111111'},scope:{coverage:{films:'complete'},subjects:{films:2}},subsystems:{prediction:{status:'attention',evidence:'observed'},letterboxd_archive:{status:'unknown',evidence:'not_supplied'}},groups:[{severity:'info',subsystem:'prediction',category:'incomplete',reason:'work_queued',subjectKind:'film',issues:1,affected:1,sample:['film:q'],action:{suggested:'wait',code:'prediction_retry',eligible:false,reason:'already_queued'},evidence:{complete:1},progress:{},freshness:{}},{severity:'info',subsystem:'letterboxd_archive',category:'incomplete',reason:'evidence_not_supplied',subjectKind:'archive',issues:1,affected:0,sample:['letterboxd'],action:{suggested:'investigate',code:'supply_evidence',eligible:null,reason:'evidence_incomplete'},evidence:{missing:1},progress:{},freshness:{}}]},sources:{letterboxd:{evidence:'not_supplied'}}})`);
 const calm = nodes.get('#admin-health-summary').innerHTML;
 assert.match(calm, /data-lead="calm"/);
@@ -1196,28 +1198,28 @@ await run('adminRender()');
 await settle();
 assert.equal(url().pathname, '/admin/health', 'rendering a direct health URL does not rewrite it to /admin');
 assert.equal(url().searchParams.get('q'), 'мост');
-assert.deepEqual(chrome(), {title: 'Здоровье данных', health: true, catalog: false, label: 'admin-health-page-title', description: HEALTH_DESCRIPTION}, 'a direct /admin/health load uses the health title, heading class and description');
+assert.deepEqual(chrome(), {title: 'Админка: Здоровье данных · В эфире', health: true, catalog: false, label: 'admin-health-page-title', description: HEALTH_DESCRIPTION}, 'a direct /admin/health load uses the health title, heading class and description');
 assert.deepEqual(requests.map(request => request.path.split('?')[0]), ['/api/admin/health']);
 window.history.pushState(null, '', '/admin?q=одинаковый');
 await run('onAdminHistory()');
 await settle();
 assert.equal(url().pathname, '/admin');
 assert.equal(url().searchParams.get('q'), 'одинаковый');
-assert.equal(chrome().title, 'Данные каталога', 'a catalogue history entry restores its title');
+assert.equal(chrome().title, 'Админка: Каталог · В эфире', 'a catalogue history entry restores its title');
 assert.equal(chrome().catalog, true);
 await run(`onAdminView({target:{closest(){return {getAttribute(){return 'health';}};}},preventDefault(){},metaKey:false,ctrlKey:false,shiftKey:false,altKey:false,button:0})`);
 await settle();
 assert.equal(url().pathname, '/admin/health');
 assert.equal(url().searchParams.get('q'), 'одинаковый');
 assert.equal(url().searchParams.get('view'), null);
-assert.equal(chrome().title, 'Здоровье данных');
+assert.equal(chrome().title, 'Админка: Здоровье данных · В эфире');
 assert.equal(chrome().health, true);
 assert.equal(attrs.get('#admin-view-health:aria-current'), 'page');
 window.history.back();
 await settle();
 assert.equal(url().pathname, '/admin');
 assert.equal(url().searchParams.get('q'), 'одинаковый', 'Back restores the catalogue search');
-assert.equal(chrome().title, 'Данные каталога');
+assert.equal(chrome().title, 'Админка: Каталог · В эфире');
 assert.equal(chrome().health, false);
 assert.equal(attrs.get('#admin-view-catalog:aria-current'), 'page');
 const modifiedClick = run(`(() => { const event = {target:{closest(){return {getAttribute(){return 'health';}};}},preventDefault(){this.prevented=true;},metaKey:false,ctrlKey:true,shiftKey:false,altKey:false,button:0}; const before = window.location.href; const result = onAdminView(event); return {prevented: event.prevented === true, same: window.location.href === before, untouched: result == null}; })()`);
@@ -1651,6 +1653,45 @@ await walking;
 await settle();
 assert.ok(personReads().length <= readsAtStop + 1, 'no page is asked after the held one');
 assert.equal(url().pathname, '/admin/health');
+livePersonPage = null;
+
+// 17. AIR-1026: "all catalogue" is an explicit choice in the URL. Its uncounted queues are visible and open; a walk that finds nothing says so and how much of the catalogue it examined.
+seed();
+livePersonPage = (_queue, after) => ({...walkPage([], after === null ? 'c1' : null), total: null, examined: 45});
+requests = [];
+window.location.href = 'http://127.0.0.1/admin';
+await run('onAdminRefresh()');
+await settle();
+assert.ok(requests.some(request => request.path === '/api/admin/overview'), 'the default asks for no population');
+requests = [];
+await run("onAdminPopulation({target:{value:'all'}})");
+await settle();
+assert.equal(url().searchParams.get('population'), 'all');
+assert.equal(nodes.get('#admin-population').value, 'all');
+assert.ok(requests.some(request => request.path === '/api/admin/overview?population=all'), 'the held numbers of the programme are dropped');
+const allQueues = nodes.get('#admin-queues').innerHTML;
+assert.match(allQueues, /Локализация отсутствует<\/span><small>люди · без числа/);
+assert.match(allQueues, /Локализация отсутствует<\/span><small>фильмы · без числа/);
+assert.match(allQueues, /Идентичность не сопоставлена<\/span><small>фильмы · 3/);
+assert.match(allQueues, /Отпечаток не актуален<\/span><small>фильмы · недоступна/);
+assert.doesNotMatch(allQueues, /Метаданные отсутствуют/, 'a counted zero stays hidden');
+requests = [];
+window.location.href = 'http://127.0.0.1/admin?population=all&queue=external-id-conflict';
+await run('adminRender()');
+await settle();
+assert.ok(requests.filter(request => /\/api\/admin\/(films|people)\?/.test(request.path)).every(request => new URL(request.path, 'http://127.0.0.1').searchParams.get('population') === 'all'), 'every page asks for all catalogue');
+assert.equal(personReads().length, 2, 'the walk continues over the empty batch');
+assert.match(personGroupHtml(), /data-admin-exhausted="true">Совпадений нет: обход завершён\. Просмотрено: 90 из 90\./);
+livePersonPage = () => ({...walkPage([], null), total: null, examined: 90});
+await run('adminRender()');
+await settle();
+assert.match(personGroupHtml(), /data-admin-exhausted="true"/, 'one empty batch that ends the queue still says so');
+requests = [];
+await run("onAdminPopulation({target:{value:''}})");
+await settle();
+assert.equal(url().searchParams.has('population'), false);
+assert.ok(requests.some(request => request.path === '/api/admin/overview'));
+assert.doesNotMatch(nodes.get('#admin-queues').innerHTML, /без числа/);
 livePersonPage = null;
 
 console.log('Admin shell: live snapshot, URL state, history, pagination, empty, error, stale-pin and health view states passed');

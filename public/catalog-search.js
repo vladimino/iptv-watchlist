@@ -1,4 +1,4 @@
-// AIR-935 (ADR 0243 decisions 4, 5, 7 and 10, slice S7): the Main «Весь каталог» surface. It is the consumer of the read contract that AIR-934 registered
+// AIR-935 (ADR 0243 decisions 4, 5, 7 and 10, slice S7): the Main «Весь каталог» surface, since AIR-1035 only on `/films`. It is the consumer of the read contract that AIR-934 registered
 // (`GET /api/catalog/search`, `film-search/1`) and of the compatible permalink route (`/film/film%3A<id>`, `film-detail/1`). It adds no endpoint, no query shape,
 // no ranking, no cap and no storage of its own: every Film, its order, its typed title state and its match provenance come from the reader, and this file only
 // asks for pages and presents them. AIR-940 (S10) retired the temporary consumer constant: the surface is ordinary Main search.
@@ -13,7 +13,7 @@
 //  - a 503 or a network fault is «недоступно», never an empty catalog; a moved authority (409) restarts the list once, loudly;
 //  - unavailable facets are not offered (no domain filter or sort is shown), so nothing can broaden silently.
 const CatalogSearch=(()=>{
- const PATH='/api/catalog/search',LIMIT=25,DEBOUNCE_MS=300,AUTO_CONTINUE_MAX=3,QUERY_MAX_CHARS=200;
+ const PATH='/api/catalog/search',CARDS_PATH='/api/catalog/film-cards',CARDS_MAX=50,LIMIT=25,DEBOUNCE_MS=300,AUTO_CONTINUE_MAX=3,QUERY_MAX_CHARS=200;
  const SORTS=['relevance','alphabetical'];
  // The order options are built here, not in the page markup: the programme page keeps no `relevance` sort in its markup (AIR-626), this is the catalog's own order.
  const SORT_LABELS={relevance:'По релевантности',alphabetical:'По названию'};
@@ -21,24 +21,30 @@ const CatalogSearch=(()=>{
  const esc=value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
  const text=value=>typeof value==='string'?value:'';
 
- // ---- location (its own two parameters; the programme's `urlForState` keeps every parameter it does not own) -------------------------
- function readLocation(search){
-  const params=new URLSearchParams(String(search||'').replace(/^\?/,''));
-  return {on:params.get('catalog')==='1',sort:params.get('csort')==='alphabetical'?'alphabetical':'relevance'};
- }
+ // ---- location (the catalog's own address is `/films`; the programme's `urlForState` keeps every parameter it does not own) --------------
+ const isFilms=url=>url.pathname.replace(/\/+$/,'')==='/films';
+ const sortOf=params=>params.get('csort')==='alphabetical'?'alphabetical':'relevance';
+ function readHref(href){const url=new URL(href,'https://iptv.local');return {on:isFilms(url),sort:sortOf(url.searchParams)};}
  // While the surface is open it also owns `q` (the shared search text), so the URL and the `return` target of an opened Film are right even when the
  // programme has not finished loading and its own URL writer (`syncUrl`) is still refusing to run. Only `q` is written, never a programme filter.
- // `/films` is the catalog's own address: it is on by path and needs no `catalog=1`.
- const isFilms=url=>url.pathname.replace(/\/+$/,'')==='/films';
- function readHref(href){const url=new URL(href,'https://iptv.local'),read=readLocation(url.search);return isFilms(url)?{...read,on:true}:read;}
- function locationFor(href,{on,sort,query}){
+ // `catalog=1` belongs to the retired home mode and is never written.
+ function locationFor(href,{sort,query}){
   const url=new URL(href,'https://iptv.local');
   url.searchParams.delete('catalog');url.searchParams.delete('csort');
-  if(on){
-   if(!isFilms(url))url.searchParams.set('catalog','1');if(sort==='alphabetical')url.searchParams.set('csort','alphabetical');
-   if(typeof query==='string'){url.searchParams.delete('q');if(query)url.searchParams.set('q',query);}
-  }
+  if(sort==='alphabetical')url.searchParams.set('csort','alphabetical');
+  if(typeof query==='string'){url.searchParams.delete('q');if(query)url.searchParams.set('q',query);}
   return url.pathname+url.search+url.hash;
+ }
+ // AIR-1035: an old home link to the catalog mode (`/?catalog=1&q=…&csort=…`) names the /films address of the same search. The query and the order move
+ // over; the other programme parameters wait in `return`, as when «Фильмы» is opened from the programme. Any other address answers null.
+ function legacyFilmsHref(href){
+  const url=new URL(href,'https://iptv.local'),params=url.searchParams;
+  if(url.pathname!=='/'||params.get('catalog')!=='1'||params.has('screen'))return null;
+  const films=new URL('/films',url),home=new URL(url);
+  for(const key of ['q','csort'])if(params.has(key))films.searchParams.set(key,params.get(key));
+  for(const key of ['catalog','csort','q','return'])home.searchParams.delete(key);
+  const target=home.search?home.pathname+home.search:ReturnHome.fromSearch(url.search);
+  return ReturnHome.withReturn(films.pathname+films.search+url.hash,target);
  }
 
  // ---- request --------------------------------------------------------------------------------------------------------------------
@@ -127,19 +133,35 @@ const CatalogSearch=(()=>{
   return lead+shown+(model.hasNext?(shown?'. ':'')+'Есть ещё.':shown?'.':'');
  }
 
+ // ---- card facts (AIR-1035) --------------------------------------------------------------------------------------------------------
+ // `film-cards/1`, read after a search page is painted, keyed by its film ids. An unread answer is shown as «нет данных», never as a zero or an absence.
+ const UNREAD_FACTS=Object.freeze({directors:null,genres:[],letterboxdLid:null,tmdbId:null,watched:{mark:'unavailable',coverage:'unavailable'},rating:{state:'unavailable',value:null},prediction:null,watchlist:null,programme:null});
+ const cardsPath=ids=>CARDS_PATH+'?'+new URLSearchParams(ids.map(id=>['id',id])).toString();
+
  // ---- markup ---------------------------------------------------------------------------------------------------------------------
+ // The wording of every fact is the Person page's (public/person-page.js); without it (or before the facts arrive) the card holds what the search answered.
  function cardHTML(entry){
-  const item=entry.item,view=titleView(item),href=filmLink(item.filmId),poster=posterSrc(item.poster),original=text(item.originalTitle);
+  const item=entry.item,facts=entry.facts,view=titleView(item),href=filmLink(item.filmId),poster=posterSrc(item.poster),original=text(item.originalTitle);
+  const person=typeof PersonPage==='undefined'?null:PersonPage;
   const label=`<span>${esc(view.text)}</span>${view.note?`<span class="title-note">${esc(view.note)}</span>`:''}`;
   const title=href?`<a class="film-open" href="${esc(href)}" data-film-id="${esc(item.filmId)}">${label}</a>`:label;
-  const art=poster?`<img class="poster" src="${esc(poster)}" alt="Постер ${esc(original||view.text)}" width="78" height="117" loading="lazy" referrerpolicy="no-referrer">`:`<div class="poster no-poster" aria-label="Постер недоступен">${esc(Number.isInteger(item.year)?item.year:'Кино')}</div>`;
-  const tags=[];
-  if(item.inWatchlist)tags.push('<span class="catalog-tag catalog-tag-watchlist">В watchlist</span>');
+  const art=poster?`<img class="poster" src="${esc(poster)}" alt="Постер ${esc(original||view.text)}" width="90" height="135" loading="lazy" referrerpolicy="no-referrer">`:`<div class="poster no-poster" aria-label="Постер недоступен">${esc(Number.isInteger(item.year)?item.year:'Кино')}</div>`;
+  const watched=facts?.watched?.mark==='watched';
+  const listed=facts?.watchlist??item.inWatchlist;
+  const tags=[],programme={archive:'В архиве',soon:'Скоро'}[facts?.programme];
+  if(programme)tags.push(`<span class="catalog-tag person-film-now is-${facts.programme}" title="В текущей программе">${programme}</span>`);
+  if(listed)tags.push('<span class="catalog-tag catalog-tag-watchlist">Watchlist</span>');
   if(item.titleState==='title_conflict')tags.push('<span class="catalog-tag catalog-tag-warn">Названия расходятся</span>');
+  const note=facts&&person?person.noteText(facts.watched,facts.rating):'';
+  if(note)tags.push(`<span class="person-film-note">${esc(note)}</span>`);
+  const meta=[original&&original!==view.text?original:'',Number.isInteger(item.year)?String(item.year):''].filter(Boolean).join(' · ');
+  const credits=facts&&person?person.creditsText(facts):'';
+  const badge=facts&&person?person.badgeHTML(facts.rating,facts.watched):'';
+  const prediction=facts&&person?person.predictionText(facts.prediction):'';
+  const letterboxd=facts&&person?person.letterboxdHTML(facts):'';
   const match=matchNote(item),how=entry.how;
   const notes=[how,match].filter(Boolean).map(line=>`<p class="catalog-note${item.matchedStale&&line===match?' catalog-note-stale':''}">${esc(line)}</p>`).join('');
-  const sameAsTitle=original&&original===view.text;
-  return `<li class="catalog-item"><article class="movie-card catalog-card" data-film-id="${esc(item.filmId)}"><div class="film-head">${art}<div class="film-info"><h3>${title}</h3>${original&&!sameAsTitle?`<p class="original">${esc(original)}</p>`:''}<span class="film-year">${Number.isInteger(item.year)?item.year:''}</span>${tags.length?`<div class="film-tags">${tags.join('')}</div>`:''}${notes}</div></div></article></li>`;
+  return `<li class="catalog-item"><article class="movie-card catalog-card${watched?' is-watched':''}${badge?' has-badge':''}" data-film-id="${esc(item.filmId)}">${art}<div class="film-info"><h3>${title}${letterboxd}</h3>${watched?'<span class="person-film-seen">Просмотрен</span>':''}${meta?`<p class="original">${esc(meta)}</p>`:''}${credits?`<p class="catalog-credits">${esc(credits)}</p>`:''}${tags.length?`<div class="film-tags">${tags.join('')}</div>`:''}${prediction?`<p class="catalog-prediction">${esc(prediction)}</p>`:''}${notes}</div>${badge?`<div class="catalog-card-mine">${badge}</div>`:''}</article></li>`;
  }
  function verdictHTML(entry){
   const view=verdictView(entry.entry);
@@ -148,12 +170,12 @@ const CatalogSearch=(()=>{
  const listHTML=list=>list.map(entry=>entry.type==='film'?cardHTML(entry):verdictHTML(entry)).join('');
 
  // ---- controller -----------------------------------------------------------------------------------------------------------------
- // deps: root (the section), modeButtons, sortSelect, searchInput, container (toggles `is-catalog`), href()/replace(url) for the location, fetch, timers, getQuery().
+ // deps: root (the section), sortSelect, searchInput, container (toggles `is-catalog`), href()/replace(url) for the location, fetch, timers, getQuery().
  function create(deps){
   const fetcher=deps.fetch,setTimer=deps.setTimeout||setTimeout,clearTimer=deps.clearTimeout||clearTimeout;
   const root=deps.root,node=selector=>root?.querySelector?.(selector);
-  const view={list:node('[data-catalog-list]'),status:node('[data-catalog-status]'),more:node('[data-catalog-more]'),retry:node('[data-catalog-retry]'),sentinel:node('[data-catalog-sentinel]'),loading:node('[data-catalog-loading]'),sort:deps.sortSelect||node('[data-catalog-sort]')};
-  const model={on:false,sort:'relevance',query:'',list:[],next:null,phase:'idle',failure:null,notice:'',pending:false,loading:false,seq:0,controller:null,timer:null,bound:false,filmCount:0,autoPages:0,hold:false,auto:false};
+  const view={list:node('[data-catalog-list]'),status:node('[data-catalog-status]'),more:node('[data-catalog-more]'),retry:node('[data-catalog-retry]'),sentinel:node('[data-catalog-sentinel]'),loading:node('[data-catalog-loading]'),programme:node('[data-catalog-programme]'),sort:deps.sortSelect||node('[data-catalog-sort]')};
+  const model={on:false,sort:'relevance',query:'',list:[],next:null,phase:'idle',failure:null,notice:'',pending:false,loading:false,seq:0,controller:null,timer:null,bound:false,filmCount:0,autoPages:0,hold:false,auto:false,incomplete:false};
   const browse=()=>!trimmed(model.query);
   // The next page loads by scrolling (the Events loader). `hold` stops it until the owner presses the button: after a restart or a search that found nothing yet.
   const scrollTail=deps.scrollTail??(typeof ScrollTail==='undefined'?null:ScrollTail);
@@ -167,7 +189,6 @@ const CatalogSearch=(()=>{
    if(!root)return;
    root.hidden=!model.on;
    deps.container?.classList?.toggle?.('is-catalog',model.on);
-   for(const button of deps.modeButtons||[])button.setAttribute('aria-pressed',String((button.dataset.catalogMode==='catalog')===model.on));
    for(const element of deps.hideInCatalog||[])element.hidden=model.on;
    if(deps.searchInput){deps.searchInput.setAttribute('placeholder',model.on?'Название или id: tmdb_603, film:…, lid:…':'Найти фильм');}
    if(view.sort){
@@ -175,7 +196,8 @@ const CatalogSearch=(()=>{
     const relevance=[...(view.sort.options||[])].find(option=>option.value==='relevance');
     if(relevance)relevance.disabled=browse();
    }
-   if(view.list)view.list.innerHTML=listHTML(model.list);
+   if(view.list)paintList();
+   if(view.programme)view.programme.hidden=!(model.on&&model.incomplete);
    if(view.status)view.status.textContent=model.on?statusText(statusModel()):'';
    if(view.status)view.status.dataset.phase=model.phase;
    const exhaustedAfterWork=model.phase==='ready'&&model.next&&!model.pending;
@@ -185,11 +207,35 @@ const CatalogSearch=(()=>{
    if(view.loading)view.loading.hidden=!(model.loading&&model.auto);
    tail?.arm(view.sentinel,waiting());
   }
+  // The list is rewritten whole: a focused card link keeps the focus when the facts of its page arrive.
+  function paintList(){
+   const active=globalThis.document?.activeElement,id=view.list.contains?.(active)&&active.matches?.('a.film-open')?active.getAttribute('data-film-id'):'';
+   view.list.innerHTML=listHTML(model.list);
+   if(id)[...view.list.querySelectorAll('a.film-open')].find(link=>link.getAttribute('data-film-id')===id)?.focus({preventScroll:true});
+  }
+  // Never awaited by the list: the cards are shown first and a failed read leaves them in place. Each entry is asked once.
+  async function readFacts(){
+   const wanted=model.list.filter(entry=>entry.type==='film'&&!entry.asked&&filmLink(entry.item.filmId));
+   for(const entry of wanted)entry.asked=true;
+   for(let at=0;at<wanted.length;at+=CARDS_MAX){
+    const batch=wanted.slice(at,at+CARDS_MAX);
+    let body=null;
+    try{
+     const response=await fetcher(cardsPath(batch.map(entry=>entry.item.filmId)),{headers:{Accept:'application/json'}});
+     const answered=await response.json();
+     if(response.status===200&&answered?.contract==='film-cards/1'&&answered.verdict==='found')body=answered;
+    }catch{}
+    const facts=new Map((body?.films||[]).map(film=>[film.filmId,film]));
+    for(const entry of batch)entry.facts=facts.get(entry.item.filmId)||UNREAD_FACTS;
+    if(body?.programme?.state==='incomplete')model.incomplete=true;
+    if(batch.some(entry=>model.list.includes(entry)))paint();
+   }
+  }
   function writeLocation(){
    if(!deps.href||!deps.replace)return;
-   // Only the home route and /films are ever rewritten: a Film or Events URL never receives catalog parameters.
-   if(!['','/films'].includes(new URL(deps.href(),'https://iptv.local').pathname.replace(/\/+$/,'')))return;
-   const target=locationFor(deps.href(),{on:model.on,sort:model.sort,query:model.query});
+   // Only /films is ever rewritten: a programme, Film or Events URL never receives catalog parameters.
+   if(!isFilms(new URL(deps.href(),'https://iptv.local')))return;
+   const target=locationFor(deps.href(),{sort:model.sort,query:model.query});
    const here=(()=>{const url=new URL(deps.href(),'https://iptv.local');return url.pathname+url.search+url.hash;})();
    if(target!==here)deps.replace(target);
   }
@@ -203,7 +249,7 @@ const CatalogSearch=(()=>{
   // `restarts` belongs to one user action: a stale cursor may restart the chain once, however many empty pages came before it.
   async function load({reset,keepNotice=false,restarts=0,auto:scrolled=false}){
    if(!model.on)return;
-   if(reset){model.controller?.abort?.();model.list=[];model.next=null;model.filmCount=0;model.failure=null;model.autoPages=0;model.hold=restarts>0;}
+   if(reset){model.controller?.abort?.();model.list=[];model.next=null;model.filmCount=0;model.failure=null;model.autoPages=0;model.hold=restarts>0;model.incomplete=false;}
    else if(model.loading||model.pending||!model.next)return;
    if(!keepNotice)model.notice='';
    clearTimer(model.timer);model.timer=null;model.pending=false;
@@ -234,6 +280,7 @@ const CatalogSearch=(()=>{
    // Nothing new although more is announced: scrolling must not walk the whole catalog by itself.
    if(model.next&&firstNew===null)model.hold=true;
    model.loading=false;paint();
+   readFacts();
    if(!reset&&!scrolled&&firstNew!==null)view.list?.children?.[firstNew]?.querySelector?.('a.film-open')?.focus?.();
   }
   function schedule(){
@@ -250,7 +297,7 @@ const CatalogSearch=(()=>{
   return {
    model,
    // The programme's search box is the one input. `app.js` calls this after every render; only a changed query starts a request.
-   // `write` is true only for the owner's own typing on the home screen. Renders, URL restoration and the Film sidebar call it without `write`, so they
+   // `write` is true only for the owner's own typing. Renders, URL restoration and the Film sidebar call it without `write`, so they
    // can never overwrite an incoming location (mode, order and query are restored from it by `syncFromLocation`).
    sync(query,{write=false}={}){
     const next=String(query??'');
@@ -260,11 +307,11 @@ const CatalogSearch=(()=>{
     }
     if(write&&model.on)writeLocation();
    },
-   setMode(on,{write=true,query}={}){
+   // The mode follows the address (`/films`): nothing here writes the URL.
+   setMode(on,{query}={}){
     const flag=!!on;
     if(flag===model.on)return;
     model.on=flag;model.query=typeof query==='string'?query:String(deps.getQuery?.()??model.query);
-    if(write)writeLocation();
     if(flag){model.phase='idle';paint();load({reset:true});}
     else{clearTimer(model.timer);model.timer=null;model.pending=false;model.controller?.abort?.();model.seq++;model.loading=false;paint();}
    },
@@ -274,13 +321,13 @@ const CatalogSearch=(()=>{
     model.sort=next;writeLocation();if(model.on){invalidate();clearTimer(model.timer);model.timer=null;}paint();if(model.on)load({reset:true});
    },
    // Back, forward and a reload restore the mode from the URL; the list itself is kept while the same query and order are still shown.
-   // Mode, order and query are restored together from the incoming home URL and never written back over it.
+   // Mode, order and query are restored together from the incoming URL and never written back over it.
    syncFromLocation(){
     const search=new URL(deps.href(),'https://iptv.local').search;
     const read=readHref(deps.href()),query=new URLSearchParams(search.replace(/^\?/,'')).get('q')||'';
     const sortChanged=read.sort!==model.sort;
     model.sort=read.sort;
-    if(read.on!==model.on){this.setMode(read.on,{write:false,query:read.on?query:undefined});return;}
+    if(read.on!==model.on){this.setMode(read.on,{query:read.on?query:undefined});return;}
     if(model.on&&(sortChanged||query!==model.query)){model.query=query;invalidate();load({reset:true});}
    },
    loadMore(){return load({reset:false});},
@@ -288,7 +335,6 @@ const CatalogSearch=(()=>{
    bind(){
     if(model.bound)return;model.bound=true;
     if(view.sort&&!(view.sort.options?.length))view.sort.innerHTML=SORTS.map(id=>`<option value="${id}">${SORT_LABELS[id]}</option>`).join('');
-    for(const button of deps.modeButtons||[])button.addEventListener('click',()=>this.setMode(button.dataset.catalogMode==='catalog'));
     view.sort?.addEventListener?.('change',event=>this.setSort(event.target.value));
     view.more?.addEventListener?.('click',()=>this.loadMore());
     view.retry?.addEventListener?.('click',()=>this.retry());
@@ -297,10 +343,10 @@ const CatalogSearch=(()=>{
    start(){
     const read=readHref(deps.href());
     model.sort=read.sort;model.query=String(deps.getQuery?.()??'');
-    if(read.on)this.setMode(true,{write:false});else paint();
+    if(read.on)this.setMode(true);else paint();
    },
   };
  }
 
- return {PATH,LIMIT,DEBOUNCE_MS,AUTO_CONTINUE_MAX,readLocation,readHref,locationFor,requestPath,effectiveSort,titleView,matchNote,filmLink,posterSrc,verdictView,entriesOf,mergeEntries,failure,statusText,filmWord,cardHTML,verdictHTML,listHTML,create};
+ return {PATH,CARDS_PATH,CARDS_MAX,cardsPath,LIMIT,DEBOUNCE_MS,AUTO_CONTINUE_MAX,readHref,locationFor,legacyFilmsHref,requestPath,effectiveSort,titleView,matchNote,filmLink,posterSrc,verdictView,entriesOf,mergeEntries,failure,statusText,filmWord,cardHTML,verdictHTML,listHTML,create};
 })();

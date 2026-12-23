@@ -217,6 +217,97 @@ const aiFacts=async(over={})=>{
  assert.deepEqual(stale.written,[]);assert.equal(effects(file2).length,0);assert.equal(sql(file2,"SELECT COUNT(*) n FROM person_enrichment_state WHERE source='ai'")[0].n,0);
 }
 
+// AIR-1003: the chat-completion shape of the configured model writes the name; a response that cannot be read is recorded with its reason, retried after the backoff and logged without payload or names
+{
+ const file=world();const env=await prime(file);
+ const completion=(content,finish_reason)=>({choices:[{index:0,message:{role:'assistant',content,refusal:null},finish_reason}],usage:{prompt_tokens:200,completion_tokens:120}});
+ const answer=JSON.stringify([{id:'person:tmdb_actor/62',ru:'Сон Кан Хо',confidence:'high'}]);
+ const step=async(output,now)=>stepAi(env,{persons:[await aiFacts()],deps:{aiRunner:async()=>output,commit:portOf(file)},generation:7,leaseId:LEASE,now});
+ const logged=[];const warn=console.warn;console.warn=line=>logged.push(String(line));
+ let cut,done;
+ try{cut=await step(completion(null,'length'),AT);done=await step(completion(answer,'stop'),'2026-12-05T10:30:00.000Z');}finally{console.warn=warn;}
+ assert.equal(cut.unusable,'truncated');assert.equal(done.unusable,null);
+ assert.deepEqual(logged.map(line=>JSON.parse(line)),[{event:'person_ai_batch_unusable',reason:'truncated',model:DEFAULT_MODEL,items:1,outputTokens:120}]);
+ assert.deepEqual(done.written,['person:tmdb_actor/62'],'the row a cut answer left due is written by the next readable answer');
+ assert.equal(state(file,'ai').status,'complete');assert.equal(effects(file)[0].display,'Сон Кан Хо');
+}
+
+// AIR-1003: the attempt cap. Five readable answers close the row; broken responses and failures of the old parser are not attempts
+{
+ const file=world();const env=await prime(file);
+ const id='person:tmdb_actor/62';
+ const usage={prompt_tokens:1,completion_tokens:1};
+ let calls=0,hour=0;
+ const step=async(response,facts={})=>stepAi(env,{persons:[await aiFacts(facts)],deps:{aiRunner:async()=>{calls++;return {response,usage};},commit:portOf(file)},generation:7,leaseId:LEASE,now:new Date(Date.parse(AT)+(hour++)*60e3).toISOString()});
+ const row=()=>sql(file,"SELECT status,reason,failures,gaps_json,retry_at FROM person_enrichment_state WHERE source='ai'")[0];
+ const low=JSON.stringify([{id,ru:'Сон Кан Хо',confidence:'low'}]);
+ const warn=console.warn;const logged=[];console.warn=line=>logged.push(line);
+ try{
+  // a row as the broken parser left it: many failures, no attempt count
+  await step('not json');
+  sql(file,"UPDATE person_enrichment_state SET failures=7,gaps_json=NULL,reason='unanswered' WHERE source='ai'");
+  for(let i=0;i<6;i++)assert.equal((await step('not json')).exhausted,0);
+  assert.deepEqual([row().status,row().failures,row().gaps_json],['due',13,'["broken:6"]'],'broken responses keep the backoff and count no attempt');
+  await assert.rejects(async()=>stepAi(env,{persons:[await aiFacts()],deps:{aiRunner:async()=>{throw new Error('down');},commit:portOf(file)},generation:7,leaseId:LEASE,now:AT}),/down/);
+  assert.equal(row().gaps_json,'["broken:6"]','a thrown runner records nothing');
+  logged.length=0;
+  for(const [i,answer] of [low,'[]',JSON.stringify([{id,ru:'Song',confidence:'high'}]),low].entries()){
+   const result=await step(answer);
+   assert.equal(result.unusable,null);assert.deepEqual([row().status,row().gaps_json],['due',JSON.stringify(['attempts:'+(i+1),'broken:6'])]);
+  }
+  assert.deepEqual(logged,[],'a low-confidence or unanswered single retry is not a broken response');
+  const fifth=await step(low);
+  assert.equal(fifth.exhausted,1);
+  assert.deepEqual([row().status,row().reason,row().gaps_json,row().retry_at],['complete_with_gaps','model_exhausted','["model_exhausted","attempts:5","broken:6"]',null]);
+  const asked=calls;
+  assert.equal((await step(low)).reason,'none_eligible');assert.equal(calls,asked,'never asked again');
+  // a re-arm with the same input reopens the row and closes it again without a call
+  const rearm=()=>sql(file,"UPDATE person_enrichment_state SET status='due',reason='causal_rearm',failures=0,retry_at=NULL,revision=revision+1 WHERE source='ai'");
+  rearm();
+  assert.equal((await step(low)).closed,1);assert.equal(calls,asked);assert.equal(row().reason,'model_exhausted');
+  // a changed input starts a fresh count, and the written row keeps its attempt number
+  rearm();
+  await step(low,{original:'송강호 배우'});
+  assert.equal(calls,asked+1);assert.equal(row().gaps_json,'["attempts:1"]');
+  const written=await step(JSON.stringify([{id,ru:'Сон Кан Хо',confidence:'high'}]),{original:'송강호 배우'});
+  assert.deepEqual(written.writtenByAttempt,{2:1});
+  assert.deepEqual([row().status,row().gaps_json],['complete','["attempts:2"]']);
+ }finally{console.warn=warn;}
+}
+
+// AIR-1003: the second cap. Twenty broken answers to a request for one Person close the row with their own reason; a thrown runner and a broken batch of several count for nobody
+{
+ const file=world();const env=await prime(file);
+ exec(file,"INSERT INTO person (id,role_id,contract_version,updated_at) VALUES ('person:tmdb_actor/63','tmdb_actor/63',1,'"+AT+"');");
+ await prime(file);
+ const id='person:tmdb_actor/62',ids=[id,'person:tmdb_actor/63'];
+ let calls=0,hour=0;
+ const completion=(content,finish_reason='stop',refusal=null)=>({choices:[{index:0,message:{role:'assistant',content,refusal},finish_reason}]});
+ const step=async(output,{people=[id],facts={}}={})=>stepAi(env,{persons:await Promise.all(people.map(personId=>aiFacts({personId,...facts}))),deps:{aiRunner:async()=>{calls++;if(output instanceof Error)throw output;return output;},commit:portOf(file)},generation:7,leaseId:LEASE,now:new Date(Date.parse(AT)+(hour++)*60e3).toISOString()});
+ const row=(personId=id)=>sql(file,"SELECT status,reason,gaps_json,retry_at FROM person_enrichment_state WHERE source='ai' AND person_id='"+personId+"'")[0];
+ const warn=console.warn;console.warn=()=>{};
+ try{
+  await step(completion('Sorry'),{people:ids});
+  assert.deepEqual(ids.map(personId=>row(personId).gaps_json),[null,null],'a broken batch of several counts for nobody');
+  await assert.rejects(()=>step(new Error('down')),/down/);
+  const broken=[completion('Sorry'),completion('[{"id":"x","ru":"Икс","confidence":"high"}]'),completion('[{"id"'),completion(null,'length'),completion(null,'stop','no'),completion(null,'content_filter'),completion('[{"id":"'+id+'","name_ru":"Икс","confidence":"high"}]')];
+  for(let i=0;i<19;i++){
+   const result=await step(broken[i%broken.length]);
+   assert.equal(result.brokenExhausted,0);assert.deepEqual([row().status,row().gaps_json],['due',JSON.stringify(['broken:'+(i+1)])]);
+  }
+  const last=await step(completion('Sorry'));
+  assert.deepEqual([last.brokenExhausted,last.exhausted],[1,0],'counted apart from the answered cap');
+  assert.deepEqual([row().status,row().reason,row().gaps_json,row().retry_at],['complete_with_gaps','model_broken_exhausted','["model_broken_exhausted","broken:20"]',null]);
+  const asked=calls;
+  const rearm=()=>sql(file,"UPDATE person_enrichment_state SET status='due',reason='causal_rearm',failures=0,retry_at=NULL,revision=revision+1 WHERE source='ai' AND person_id='"+id+"'");
+  rearm();
+  assert.equal((await step(completion('Sorry'))).closed,1);assert.equal(calls,asked,'the same input is not asked again');assert.equal(row().reason,'model_broken_exhausted');
+  rearm();
+  await step(completion('Sorry'),{facts:{original:'송강호 배우'}});
+  assert.equal(row().gaps_json,'["broken:1"]','a changed input starts again');
+ }finally{console.warn=warn;}
+}
+
 // ---- review residuals: original-only acquisition, malformed vs missing, AI outcome contract ----
 // original-only: a verified entity with just its original name keeps that original (variant) and records a gap; nothing is lost
 {

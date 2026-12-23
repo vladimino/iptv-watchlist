@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
-  <title>Данные каталога</title>
+  <title>Админка: Каталог · В эфире</title>
   <meta name="description" content="Страница владельца: поиск фильмов и людей и очереди качества по опубликованной программе. Название одного фильма и русское имя человека записываются только после подтверждения.">
   <script>
     (function () {
@@ -11,7 +11,7 @@
       var health = path === '/admin/health' || (path === '/admin' && new URLSearchParams(location.search).get('view') === 'health');
       document.documentElement.classList.add(health ? 'admin-is-health' : 'admin-is-catalog');
       if (!health) return;
-      document.title = 'Здоровье данных';
+      document.title = 'Админка: Здоровье данных · В эфире';
       var meta = document.querySelector('meta[name="description"]');
       if (meta) meta.setAttribute('content', 'Страница владельца: ограниченное чтение текущей программы: что требует внимания и какие источники эта страница не читает. Чтение ничего не меняет.');
     })();
@@ -80,6 +80,7 @@
     </form>
     <details id="admin-queues-panel" class="admin-queues-panel">
       <summary id="admin-queues-summary">Очереди качества</summary>
+      <label class="admin-sort">Кого проверять <select id="admin-population"><option value="">программу</option><option value="all">весь каталог</option></select></label>
       <div id="admin-queues" class="admin-queues" role="group" aria-label="Очереди качества"></div>
     </details>
     <p id="admin-loading" class="admin-state" role="status" aria-busy="true" hidden>Читаем опубликованный снимок…</p>

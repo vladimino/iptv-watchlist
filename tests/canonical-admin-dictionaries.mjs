@@ -162,21 +162,7 @@ async function preview(env,films){
  assert.equal(r.body.reason,'film_person_generation_moved');
 }
 
-{
- seedAdmin();
- const r=await ask('/api/admin/limbo',{DB:standin(database('open'),'open')});
- assert.equal(r.status,200,JSON.stringify(r.body).slice(0,400));
- assert.ok(!reads.includes('titles.json'),'open limbo does not read frozen titles.json');
- assert.ok(!reads.includes('people.json'));
- assert.equal(r.body.snapshot.skew,false);
-}
-
-{
- seedAdmin();
- const r=await ask('/api/admin/limbo',{DB:standin(database('held'),'held')});
- assert.equal(r.status,503);
- assert.equal(r.body.reason,'film_person_held');
-}
+// Limbo reads no dictionary object and no programme snapshot since AIR-1030 (tests/admin-live-limbo.mjs covers its reads and its held refusal).
 
 {
  seedAdmin();

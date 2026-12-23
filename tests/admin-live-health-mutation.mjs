@@ -4,7 +4,8 @@ import {spawnSync} from 'node:child_process';
 import fs from 'node:fs';
 
 const MUTANTS=[
- ['the composer declares the metadata age unevaluated',"metadataAge:'unevaluated',",""],
+ // The anchor holds the Health coverage too: Limbo declares the same age in the same bundle (AIR-1030).
+ ['the composer declares the metadata age unevaluated',"coverage:{films:'complete'},metadataAge:'unevaluated',","coverage:{films:'complete'},"],
  ['metadataState makes no freshness judgement',"present:!!stored,ageUnevaluated:true,","present:!!stored,"],
  ['canonical credits stand for the missing format stamp',"stored?.peopleVersion??(stored?.creditsPresent?1:null)","stored?.peopleVersion"],
  ['a row without a synopsis is partial',"synopsisPresent:stored?.synopsisPresent===true","synopsisPresent:true"],
