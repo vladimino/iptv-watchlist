@@ -212,6 +212,10 @@ function context(){
  const t=context();t.records.set(HISTORY,history);
  const body=await t.D.readHistory(t.env,{filmId:'film:seen'});
  assert.deepEqual([body.films,body.film.viewingCount,body.film.lastWatchedAt,body.film.entries.length],[2,1,'2026-10-03',1]);
+ // Entries with and without a lid under one film id: the totals count what the answer lists.
+ t.records.set(HISTORY,{schemaVersion:1,entries:{...history.entries,'viewing:72':{...lidless,key:'viewing:72',viewingId:'72',watchedDate:'2026-10-04',identity:{type:'letterboxd_lid',value:'Mix'}}}});
+ const mixed=await t.D.readHistory(t.env,{filmId:'film:seen'});
+ assert.deepEqual([mixed.film.viewingCount,mixed.film.lastWatchedAt,mixed.film.entries.length],[2,'2026-10-04',2]);
  const built=buildAliasHistory({filmId:'film:seen',lids:[],movies:['500'],diary:{history}});
  assert.deepEqual(built.events.map(e=>[e.type,e.watchedDate,e.lid,e.linkedVia]),[['diary_viewing','2026-10-03',null,'film_id']]);
  const DB=d1Standin(world().file);

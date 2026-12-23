@@ -412,7 +412,12 @@ const LetterboxdDiary=(()=>{
   const [state,history]=await Promise.all([loadJSON(env,KEYS.state),loadJSON(env,KEYS.history)]);
   const films=summarize(history),entries=Object.values(history?.entries||{});
   const body={schemaVersion:1,enabled:enabled(env),state:state||null,entries:entries.length,unresolvedEntries:entries.filter(entry=>!entry.identity&&!entry.filmId).length,films:Object.keys(films).length};
-  if(filmId!=null)body.film={filmId,...(films[filmId]||{viewingCount:0,viewingCountExact:true,lastWatchedAt:null,rewatches:0,rewatchesExact:true}),entries:entries.filter(entry=>entry.identity?.value===filmId||entry.filmId===filmId).sort((a,b)=>a.watchedDate<b.watchedDate?1:a.watchedDate>b.watchedDate?-1:0)};
+  if(filmId!=null){
+   // The totals are of the entries listed: asked by film id, entries with and without a lid are one Film's.
+   const own=entries.filter(entry=>entry.identity?.value===filmId||entry.filmId===filmId);
+   const totals=summarize({entries:own.map(entry=>({...entry,identity:{value:filmId}}))})[filmId];
+   body.film={filmId,...(totals||{viewingCount:0,viewingCountExact:true,lastWatchedAt:null,rewatches:0,rewatchesExact:true}),entries:own.sort((a,b)=>a.watchedDate<b.watchedDate?1:a.watchedDate>b.watchedDate?-1:0)};
+  }
   return body;
  }
  return {KEYS,enabled,pageUrl,feedUrl,parsePage,parseFeed,feedConflicts,feedGap,keyRows,dayGroups,mergeRows,summarize,ratingEvidence,syncHistory,readHistory,loadHistory:env=>loadJSON(env,KEYS.history),
