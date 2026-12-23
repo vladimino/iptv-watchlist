@@ -2714,7 +2714,7 @@ export async function releaseProjectorWindow(env,{owner}={}){
  ]);
  return {released:true};
 }
-// The window is the lease row while held; the projector's own batches assert it (src/d1-enrichment.js).
+// The window is the lease row while held.
 export async function releaseLease(env,lease){
  const gate=await readAuthority(env);
  if(!gate.ready||!lease?.id)return {handled:!!gate.ready};
