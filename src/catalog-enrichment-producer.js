@@ -6,6 +6,7 @@ import {database,failed,many,one} from './film-person-authority.js';
 import {Plan} from './catalog-enrichment-plan.js';
 import {readControl,emitUpgradeStatement} from './catalog-enrichment-store.js';
 import {runUnit as runUnitRaw,unitKeys} from './catalog-enrichment-units.js';
+import {mutateFilm} from './canonical-mutations.js';
 import {aliasGaps,sourceNameAliases} from './canonical-person-mutation-producer.js';
 import {fetchLetterboxd,fetchTmdb,fetchWikidata} from './catalog-enrichment-sources.js';
 import {linkFilmCreditNames} from './canonical-person-name-link.js';
@@ -579,6 +580,17 @@ export async function processFilm(env,{filmId,leaseId,generation,now,tools,fetch
   const title=answer.title;
   // a missing or malformed section is a REPAIRABLE failure: it backs off (1 h, 6 h, 24 h at the cap) and counts, never an immediate endless retry
   if(!title||title.status==='unreadable'){await putRow(env,ctx,{...Plan.afterOutcome(row,{type:'repairable',signature:'unreadable_translations',responseDigest:await sha({source,reason:'unreadable_translations'})},now),reason:'unreadable_translations'},{expectEpoch:row.refreshEpoch});continue;}
+  // ADR 0279: the other distribution titles are written BEFORE the row can turn terminal, so "titles fetched" covers them. Aliases only, through the fenced Film writer (idempotent in content): the display title is not touched.
+  if(answer.alternatives?.length){
+   const stored=new Set((await many(database(env),"SELECT value FROM film_alias WHERE film_id=? AND kind='alternative_ru'",[filmId])).map(item=>item.value));
+   const missing=answer.alternatives.filter(value=>!stored.has(value));
+   if(missing.length){
+    {const stop=await mayWrite();if(stop)return partial(report,stop);}
+    const revision=Number((await one(database(env),"SELECT revision FROM canonical_revision WHERE kind='film' AND id=?",[filmId]))?.revision??0);
+    await mutateFilm(env,{id:filmId,expectedRevision:revision,at:now,requireExisting:true,film:{contractVersion:context.film.contractVersion,aliases:missing.map(value=>({kind:'alternative_ru',value,provenance:{source,anchor:row.anchor}}))},
+     guards:[Plan.anchorSetGuard(filmId,context.anchors),Plan.epochGuard(filmId,{part:'localization',source,refreshEpoch:row.refreshEpoch,planEpoch:filmRow.planEpoch}),Plan.leaseGuard(leaseId,now),Plan.controlGuard(generation)]});
+   }
+  }
   if(title.status==='ambiguous'){await putRow(env,ctx,{...row,status:'needs_attention',reason:'ambiguous_translation',failureClass:'owner_required'},{expectEpoch:row.refreshEpoch});continue;}
   // unsupported coverage (the Letterboxd page has no typed title): the source cannot supply this part, which is neither a failure nor a verified absence
   if(title.status==='unsupported'){await putRow(env,ctx,{...row,status:'not_applicable',reason:'no_typed_title_in_source',failures:0,retryAt:null,pendingSince:null},{expectEpoch:row.refreshEpoch});continue;}

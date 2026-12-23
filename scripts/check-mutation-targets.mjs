@@ -31,6 +31,7 @@ const HARNESSES=[
  harness('admin-live-film-queues-mutation',FIXED('src/admin/read.js')),
  harness('admin-person-merge-mutation',PATH_FIRST),
  harness('admin-person-queue-mutation',PATH_FIRST),
+ harness('person-search-index-inputs-golden-mutation',PATH_FIRST),
  targets('canonical-catalog-reader-mutation'),
  targets('canonical-catalog-titles-mutation'),
  harness('canonical-dictionary-producer-mutation',SRC),

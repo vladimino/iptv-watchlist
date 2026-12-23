@@ -481,5 +481,17 @@ assert.notEqual(state('lb54').state,'settled');
  for(const lid of ['lb71','lb72'])assert.deepEqual([state(lid).state,state(lid).serving_state],['settled','absent'],lid);
  assert.deepEqual([state('lb73').state,state('lb73').reason],['pending','showings_unknown']);
  assert.deepEqual([state('lb74').state,state('lb74').reason],['pending','showings_unknown']);
+ // A LATER publication holds a showing of the settled `absent` Film: the Watchlist read joins it by the TMDB id and reads no receipt, and the readout lists no receipt for the Film.
+ const {composeWatchlist}=await import('../src/domain/watchlist-composition.js');
+ const later3={channel:'Ch',channelId:'c',start:Date.now()+86400000,end:Date.now()+93600000};
+ const shown=composeWatchlist({snapshot:{version:1,films:[{ordinal:0,lid:'lb71',title:'Future',year:later2,url:'https://letterboxd.com/film/future/'}],observedAt:FRESH,filmCount:1},generation:{watchlist:{films:[]},programme:{films:[],catalogFilms:[{id:'tmdb_71',tmdbId:71,shows:[later3]}]}},identityByLid:{lb71:71}});
+ assert.equal(shown.doc.films[0].shows.length,1,'a showing of a later publication is displayed after an `absent` settlement');
+ const {readServingReadout}=await import('../src/watchlist-discovery-serving.js');
+ sqlite(file,"CREATE INDEX IF NOT EXISTS watchlist_discovery_ack_lid ON watchlist_discovery_ack(lid, watchlist_version); CREATE INDEX IF NOT EXISTS watchlist_change_lid ON watchlist_change(lid)");
+ const pin=rows(file,"SELECT s.version AS version, s.snapshot_id AS snapshotId FROM watchlist_current c JOIN watchlist_snapshot s ON s.version=c.version")[0];
+ const readout=await readServingReadout(db,{programmeGeneration:'prog-2',snapshot:pin,memberLids:['lb71','lb72','lb73','lb74']});
+ assert.equal(readout.ok,true,JSON.stringify(readout));
+ assert.equal(JSON.stringify(readout).includes('"lb73"'),true,'control: a pending receipt is listed');
+ assert.equal(JSON.stringify(readout).includes('"lb71"'),false);
 }
 console.log('watchlist discovery settle ok');

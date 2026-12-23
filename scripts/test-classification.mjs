@@ -2483,6 +2483,15 @@ export const FILES={
  "person-search-index-builder.mjs": {
   "suite": "core"
  },
+ "person-search-index-inputs-golden.mjs": {
+  "suite": "core",
+  "note": "AIR-1034: golden digests of the stored Person search unit derived from fixture records through the writer's reads and the builder, pinned per builder version."
+ },
+ "person-search-index-inputs-golden-mutation.mjs": {
+  "suite": "non-functional",
+  "kind": "mutation",
+  "note": "Every assertion is that a one-rule mutant of a module feeding the Person search builder is reported by the golden guard."
+ },
  "person-search-index-schema.mjs": {
   "suite": "core"
  },
