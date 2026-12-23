@@ -30,7 +30,7 @@ import {createD1Adapter,D1Error} from './d1-adapter.mjs';
 import {productionTarget,OperatorStop,PRODUCTION_ACCOUNT_ID,PRODUCTION_DATABASE_ID,PRODUCTION_DATABASE_NAME} from './published-epg-production.mjs';
 import {readCredentials,createReadOnlyClient,collectPages} from './r2-snapshot-export.mjs';
 import {ExportError} from './migration-export.mjs';
-import {ControlledError,UsageError,controlled,describeError,privatePath,writePrivate,readOnlyTransport} from './letterboxd-claim-cohort-preflight-production.mjs';
+import {ControlledError,UsageError,controlled,describeError,privatePath,writePrivate,readOnlyTransport} from './production-operator-support.mjs';
 import {readFamilyBSources,dryRunFamilyB,R2_ACTION_PREFIX,FAMILY,OWNER_WRITERS,NON_IDENTITY_WRITERS,DECISION_WRITERS} from '../src/identity-evidence-family-b.js';
 import {planManifest} from '../src/identity-evidence-import.js';
 

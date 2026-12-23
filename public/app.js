@@ -217,7 +217,10 @@ function openGuide(channel){
  const fromHome=onHomeScreen(),target=ReturnHome.homeOf(homeTarget());
  saveGuide();
  if(filmScreen)filmScrollById.set(String(filmScreen),window.scrollY||0);
- window.history.pushState({iptvGuide:true,iptvHome:fromHome?target:null},'',ReturnHome.withReturn('/guide'+(channel?'?channel='+encodeURIComponent(channel):''),target));
+ // A channel chosen on the guide keeps its «Особо жду» filter; a link from another screen starts without it.
+ const only=guideScreen&&guideRequested()&&new URL(window.location.href).searchParams.get('anticipated')==='1';
+ const query=[channel?'channel='+encodeURIComponent(channel):'',only?'anticipated=1':''].filter(Boolean).join('&');
+ window.history.pushState({iptvGuide:true,iptvHome:fromHome?target:null},'',ReturnHome.withReturn('/guide'+(query?'?'+query:''),target));
  if(filmScreen)applyFilmScreen(null);
  if(eventsScreen)applyEventsScreen(false);
  applyPersonScreen(null);
@@ -1953,7 +1956,7 @@ function guideTimeColumn(show,runtime,now,over=false){
 // never drawn as none, except the forecast, which the card only shows when it exists.
 function guideCard(data,show,now,over){
  const column=guideTimeColumn(show,data?.runtime??show.runtime,now,over);
- const article=(classes,id,body,action='')=>`<article class="movie-card guide-card ${column.kind}${classes}"${id?` data-film-id="${escapeHTML(id)}"`:''}><div class="guide-when">${column.html}${action}</div>${body}</article>`;
+ const article=(classes,id,body,action='')=>`<article class="movie-card guide-card ${column.kind}${classes}"${id?` data-film-id="${escapeHTML(id)}"`:''}><div class="guide-when">${column.html}${action?`<div class="guide-actions">${action}</div>`:''}</div>${body}</article>`;
  if(!data)return article(' guide-skeleton','','<div class="guide-body"></div>');
  if(data.state==='unavailable'||!data.filmId)return article('','','<div class="guide-body"><p class="guide-missing">Данные о фильме сейчас недоступны</p></div>');
  const prediction=data.prediction?.state==='present'?data.prediction.value:null,actual=data.personal?.state==='present'?data.personal.rating??null:null;
@@ -1978,7 +1981,7 @@ function guideCard(data,show,now,over){
  const body=`<div class="guide-body"><div class="guide-title"><h3><a class="film-open" href="${escapeHTML(href)}" data-film-id="${escapeHTML(film.id)}">${filmTitleHTML(film)}</a></h3>${letterboxdLink(film,{catalog:!!film.catalogOnly})}<span class="guide-facts">${escapeHTML(facts)}</span>${scores}${moodTags(film,item)}</div>`
   +`${text?`<p class="guide-synopsis">${escapeHTML(text)}</p>`:''}${people?`<p class="guide-people">${people}</p>`:''}${notes.map(note=>`<p class="guide-missing">${escapeHTML(note)}</p>`).join('')}`
   +`${text||people?'<button type="button" class="guide-expand" data-guide-more aria-expanded="false">Ещё</button>':''}</div>`;
- return article(`${started&&startedIds.has(started)?' is-started':''}`,film.id,poster+body,started?startedButton({id:started,title:film.title,original:film.original,titleState:film.titleState}):'');
+ return article(`${started&&startedIds.has(started)?' is-started':''}`,film.id,poster+body,(started?startedButton({id:started,title:film.title,original:film.original,titleState:film.titleState}):'')+bellHTML(film));
 }
 function onGuideClick(event){
  const personLink=event.target.closest?.('a[data-person-link]');

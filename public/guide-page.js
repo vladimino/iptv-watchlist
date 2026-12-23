@@ -96,7 +96,9 @@ const GuideModel = (() => {
     const at = nextAt(list, anchor);
     return {view: viewOf(list, Math.min(from, at), Math.max(to, at + 1)), anchor: keyOf(list[at])};
   }
-  return {effective, matching, REFRESH_MS, ARCHIVE_MS, PAGE, VIEW_MAX, nextAt, settle, compare, keyOf, idOf, flatten, alive, byChannel, range, initialView, extendLater, extendEarlier, reanchor};
+  // A bell patches its own element in place (anticipated.js), so its state is no part of what makes a card another card.
+  const blockIdentity = html => html.replace(/(<span class="anticipated[ "][^>]*>)[\s\S]*?<\/span><\/span>/g, '$1');
+  return {blockIdentity, effective, matching, REFRESH_MS, ARCHIVE_MS, PAGE, VIEW_MAX, nextAt, settle, compare, keyOf, idOf, flatten, alive, byChannel, range, initialView, extendLater, extendEarlier, reanchor};
 })();
 
 const GuidePage = (() => {
@@ -113,6 +115,8 @@ const GuidePage = (() => {
   let root = null, hooks = null, active = false, channel = null, view = null;
   let index = null, shows = [], indexPromise = null, indexError = false, unavailable = false;
   const cards = new Map(), stale = new Map(), requested = new Set();
+  // ADR 0285 amendment 1: the «Особо жду» filter, kept in the address as `anticipated=1`. It only narrows the shows of the index.
+  let only = false;
   let search = '', panelOpen = false, restore = null, noPast = false;
   // When the index was last asked for: a visible guide asks again after GuideModel.REFRESH_MS (ADR 0288).
   let readAt = 0;
@@ -124,9 +128,13 @@ const GuidePage = (() => {
   let timer = null, saveTimer = null, epochAsked = null, listening = false;
 
   const now = () => Date.now();
+  // With the filter on and the list not read, nothing is known about the shows: neither all of them nor none.
+  const listStatus = () => typeof anticipatedStatus !== 'function' ? 'unavailable' : anticipatedStatus();
+  const gap = () => !only || listStatus() === 'ready' ? null : listStatus();
+  const narrow = all => !only ? all : gap() ? [] : all.filter(show => matchAnticipated(show.filmId));
   // Every show of the one channel of the view, and the ones the filters leave.
   const whole = () => channel ? M.byChannel(M.alive(shows, now()), channel) : [];
-  const filtered = all => M.matching(all, filters, index?.facts);
+  const filtered = all => narrow(M.matching(all, filters, index?.facts));
   const list = () => filtered(whole());
   const stored = key => {try {return localStorage.getItem(key);} catch {return null;}};
   const store = (key, value) => {try {localStorage.setItem(key, value);} catch {}};
@@ -243,12 +251,13 @@ const GuidePage = (() => {
     let cursor = container.firstElementChild;
     for (const [key, html] of blocks) {
       let node = old.get(key);
-      if (!node || node.guideHtml !== html) {
+      const identity = M.blockIdentity(html);
+      if (!node || node.guideHtml !== identity) {
         const template = document.createElement('template');
         template.innerHTML = html;
         const fresh = template.content.firstElementChild;
         fresh.dataset.block = key;
-        fresh.guideHtml = html;
+        fresh.guideHtml = identity;
         if (node) {if (cursor === node) cursor = fresh; node.replaceWith(fresh);}
         node = fresh;
       }
@@ -309,21 +318,23 @@ const GuidePage = (() => {
   function paintChannels() {
     const counts = new Map(), counted = filtered(M.alive(shows, now()));
     for (const show of counted) counts.set(show.channelId, (counts.get(show.channelId) || 0) + 1);
+    // Under «Особо жду» with an unread list nothing is counted.
+    const count = value => gap() ? '—' : value;
     const drawn = groups(), saved = openCategories(), query = search.trim().toLocaleLowerCase('ru');
     const selected = drawn.find(([, group]) => group.channels.some(item => item.id === channel))?.[0];
     // The category of the selected channel is open when the screen opens or the channel changes; after that the owner's choice holds.
     if (openSelected && selected !== undefined) {openSelected = false; saved[selected] = true; store(CATEGORY_KEY, JSON.stringify(saved));}
     const open = key => query ? true : saved[key] ?? key === selected;
-    const button = item => `<button type="button" class="guide-ch" data-guide-channel="${escape(item.id)}" aria-pressed="${item.id === channel}"><span>${escape(item.name)}</span><span class="guide-count">${counts.get(item.id) || 0}</span></button>`;
+    const button = item => `<button type="button" class="guide-ch" data-guide-channel="${escape(item.id)}" aria-pressed="${item.id === channel}"><span>${escape(item.name)}</span><span class="guide-count">${count(counts.get(item.id) || 0)}</span></button>`;
     const info = channel ? channelInfo(channel) : null;
-    let html = head('data-guide-all', drawn.some(([key]) => open(key)), 'Все каналы', index ? counted.length : '');
+    let html = head('data-guide-all', drawn.some(([key]) => open(key)), 'Все каналы', index ? count(counted.length) : '');
     // A permanent link to a channel without a show keeps the selection visible.
     if (channel && index && !index.channels.some(item => String(item.channelId) === channel)) html += button({id: channel, name: info.name});
     for (const [key, group] of drawn) {
       const matches = query ? group.channels.filter(item => item.name.toLocaleLowerCase('ru').includes(query)) : group.channels;
       if (!matches.length) continue;
       const total = group.channels.reduce((sum, item) => sum + (counts.get(item.id) || 0), 0);
-      html += `<div class="guide-group">${head(`data-guide-category="${escape(key)}"`, open(key), group.name, total)}`
+      html += `<div class="guide-group">${head(`data-guide-category="${escape(key)}"`, open(key), group.name, count(total))}`
         + `${open(key) ? `<div class="guide-group-channels">${matches.map(button).join('')}</div>` : ''}</div>`;
     }
     const node = $('.guide-channels');
@@ -338,7 +349,7 @@ const GuidePage = (() => {
     paintFilters();
     const toggle = $('.guide-toggle');
     toggle.setAttribute('aria-expanded', String(panelOpen));
-    toggle.querySelector('span').textContent = channel ? info.name : 'Каналы';
+    toggle.querySelector('span').textContent = (channel ? info.name : 'Каналы') + (only ? ' · Особо жду' : '');
     $('.guide-side').dataset.open = String(panelOpen);
   }
   // A fact the index cannot report disables its filter; the owner's choice is kept for the next index.
@@ -351,6 +362,17 @@ const GuidePage = (() => {
         button.disabled = !usable;
         button.setAttribute('aria-pressed', String(button.value === chosen[name]));
       }
+    }
+    paintAnticipatedFilter();
+  }
+  // ADR 0285 amendment 1: an unread list disables the filter; a filter named by the address stays on and can be left.
+  function paintAnticipatedFilter() {
+    const row = $('[data-guide-filter="anticipated"]'), status = listStatus(), note = row.querySelector('.guide-filter-note');
+    note.hidden = status === 'ready';
+    note.textContent = status === 'loading' ? 'загружается…' : 'сейчас недоступно';
+    for (const button of row.querySelectorAll('button')) {
+      button.disabled = status !== 'ready' && !only;
+      button.setAttribute('aria-pressed', String(button.value === (only ? 'yes' : 'all')));
     }
   }
   // The availability window of the loaded index, as the main page words it: the 72-hour catch-up and the last show the index really holds.
@@ -385,6 +407,9 @@ const GuidePage = (() => {
     const blocks = status(), warning = hooks.warning?.();
     if (warning) blocks.push(block('warning', `<p class="guide-note guide-warning" role="alert">${escape(warning)}</p>`));
     if (channel && !whole().length && !channelInfo(channel).known) return [...blocks, block('empty', '<p class="guide-empty">Канал не найден</p>')];
+    if (gap() === 'loading') return [...blocks, block('empty', '<p class="guide-empty" role="status">Загружаем «Особо жду»…</p>')];
+    if (gap()) return [...blocks, block('empty', '<div class="guide-empty" role="alert"><p>Список «Особо жду» недоступен. Это не пустая программа.</p><button type="button" class="catalog-button" data-guide-anticipated-retry>Повторить</button></div>')];
+    if (only && whole().length && !narrow(whole()).length) return [...blocks, block('empty', `<p class="guide-empty">${partial() ? 'Показы неизвестны: расписание неполное' : 'Среди известных показов этого канала нет фильмов из «Особо жду»'}</p>`), note('horizon-end', HORIZON + '.')];
     if (!current.length && whole().length) return [...blocks, block('empty', '<p class="guide-empty">На этом канале нет показов под выбранные фильтры.</p>')];
     if (!current.length) return [...blocks, block('empty', `<p class="guide-empty">${partial() ? 'Показы неизвестны: расписание неполное' : 'В этом окне нет известных показов фильмов' + (channel ? ' на этом канале' : '')}</p>`), note('horizon-end', HORIZON + '.')];
     blocks.push(from === 0 && noPast ? note('no-past', HEAD_NOTE) : more('earlier', 'data-guide-earlier', 'Более ранние'));
@@ -420,16 +445,18 @@ const GuidePage = (() => {
   function paint(keep) {
     if (!active || !root) return;
     const anchor = keep || (restore || onTop && !(window.scrollY > 0) ? null : anchorCard());
-    if (index) {
+    if (index && !gap()) {
       const settled = M.settle(list(), view, restore?.anchor?.key, now());
-      view = settled.view;
+      // Under the filter the ends of the view stay while it still shows something: a card a refused write brings back is inside it again.
+      const held = only && !restore && view && M.range(list(), view);
+      if (!held || held.from >= held.to) view = settled.view;
       if (settled.anchor) restore.anchor = {key: settled.anchor, top: restore.anchor.top};
     }
     paintChannels();
     paintWindow();
     reconcile($('.guide-feed'), feedBlocks());
     dress();
-    if (restore && index) {
+    if (restore && index && !gap()) {
       if (restore.anchor) place(restore.anchor);
       // Repeated while the cards arrive and change the heights above.
       if (!requested.size && list().slice(...Object.values(M.range(list(), view))).every(show => cards.has(show.filmId))) restore = null;
@@ -463,7 +490,7 @@ const GuidePage = (() => {
   // The view and the first visible show live in the history entry, so Back and a reload return to them.
   function save() {
     clearTimeout(saveTimer);
-    if (!active || !index || restore || window.location.pathname.replace(/\/+$/, '') !== '/guide') return;
+    if (!active || !index || restore || gap() || window.location.pathname.replace(/\/+$/, '') !== '/guide') return;
     window.history.replaceState({...window.history.state, guide: {view, anchor: view ? anchorCard() : null, filters}}, '', window.location.href);
   }
 
@@ -501,7 +528,11 @@ const GuidePage = (() => {
       return;
     }
     const choice = target.closest?.('[data-guide-filter] button');
-    if (choice) {setFilter(choice.closest('[data-guide-filter]').dataset.guideFilter, choice.value); return;}
+    if (choice) {
+      const name = choice.closest('[data-guide-filter]').dataset.guideFilter;
+      if (name === 'anticipated') filter(choice.value === 'yes'); else setFilter(name, choice.value);
+      return;
+    }
     const moreButton = target.closest?.('[data-guide-more]');
     if (moreButton) {
       const key = moreButton.closest('.guide-item').dataset.key;
@@ -510,6 +541,7 @@ const GuidePage = (() => {
       dress();
       return;
     }
+    if (target.closest?.('[data-guide-anticipated-retry]')) {loadAnticipated(); return;}
     if (target.closest?.('[data-guide-retry]')) {unavailable = false; paint(); readIndex(); return;}
     if (target.closest?.('[data-guide-earlier]')) {
       release();
@@ -543,6 +575,31 @@ const GuidePage = (() => {
     save();
     readCards();
   }
+  // The «Особо жду» filter rewrites the current history entry and starts the view at now, on top of the page.
+  function filter(on) {
+    if (on === only) return;
+    only = on;
+    release();
+    const url = new URL(window.location.href);
+    if (on) url.searchParams.set('anticipated', '1'); else url.searchParams.delete('anticipated');
+    const {guide, ...state} = window.history.state || {};
+    window.history.replaceState(state, '', url.pathname + url.search + url.hash);
+    hooks.addressed?.();
+    noPast = false;
+    view = index ? M.initialView(list(), now()) : null;
+    onTop = true;
+    paint();
+    window.scrollTo(0, 0);
+    save();
+    readCards();
+  }
+  // The list was read, lost or changed by a bell. Without the filter only its control changes: the bells patch themselves.
+  function onAnticipated() {
+    if (!active) return;
+    if (!only) {paintFilters(); return;}
+    paint();
+    readCards();
+  }
   // At the end of the index it is read again first: shows that entered the 168 hours meanwhile appear.
   async function later() {
     const current = list();
@@ -552,14 +609,14 @@ const GuidePage = (() => {
     readCards();
   }
 
-  const filterRow = ([name, label]) => `<div class="guide-filter" data-guide-filter="${name}"><span>${label}</span><div role="group" aria-label="${label}">`
-    + CHOICES.map(([value, text]) => `<button type="button" value="${value}" aria-pressed="${value === 'all'}">${text}</button>`).join('')
+  const filterRow = (name, label, choices) => `<div class="guide-filter" data-guide-filter="${name}"><span>${label}</span><div role="group" aria-label="${label}">`
+    + choices.map(([value, text]) => `<button type="button" value="${value}" aria-pressed="${value === 'all'}">${text}</button>`).join('')
     + '</div><small class="guide-filter-note" hidden>сейчас недоступно</small></div>';
   function mount() {
     if (root.querySelector('.guide-feed')) return;
     root.innerHTML = '<div class="guide-workspace"><button type="button" class="guide-toggle" aria-expanded="false" aria-controls="guide-side"><span></span> · фильтры</button>'
       + '<aside class="guide-side" id="guide-side" aria-label="Каналы и фильтры"><input type="search" class="facet-search guide-search" placeholder="Найти канал" aria-label="Найти канал">'
-      + FILTERS.map(filterRow).join('') + '<div class="guide-channels"></div></aside>'
+      + FILTERS.map(([name, label]) => filterRow(name, label, CHOICES)).join('') + filterRow('anticipated', 'Особо жду', CHOICES.slice(0, 2)) + '<div class="guide-channels"></div></aside>'
       + '<div class="guide-main"><div class="guide-heading"><h1>Программа</h1><span class="guide-window"></span></div><section class="guide-feed" aria-label="Показы"></section></div></div>';
     root.querySelector('.guide-search').addEventListener('input', event => {search = event.target.value; paintChannels();});
     root.addEventListener('click', onClick);
@@ -567,6 +624,7 @@ const GuidePage = (() => {
   function listen() {
     if (listening) return;
     listening = true;
+    if (typeof onAnticipatedChange === 'function') onAnticipatedChange(onAnticipated);
     document.addEventListener('visibilitychange', () => {
       if (!active) return;
       if (document.hidden) save(); else refresh();
@@ -591,6 +649,7 @@ const GuidePage = (() => {
     const named = options.url.searchParams.get('channel') || null;
     picked = !named;
     channel = named || stored(CHANNEL_KEY) || null;
+    only = options.url.searchParams.get('anticipated') === '1';
     const saved = options.navigation === 'push' ? null : window.history.state?.guide;
     filters = {watchlist: 'all', watched: 'all', ...storedFilters(), ...saved?.filters};
     // Filters returned by Back are the current choice again, also for the next visit.

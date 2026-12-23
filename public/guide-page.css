@@ -58,7 +58,11 @@ html.guide-screen .status-footer{margin-top:28px}
 .guide-item.is-open .guide-people{white-space:normal}
 .guide-expand{border:0;background:transparent;cursor:pointer;font:inherit;font-size:12px;color:var(--lime);padding:0;min-height:24px}
 .guide-card a:not(.film-open),.guide-card button{position:relative;z-index:1}
-.guide-card .started-action{position:relative;right:auto;bottom:auto;margin-top:6px}
+.guide-actions{display:flex;gap:4px;align-items:center;margin-top:6px}
+.guide-card .started-action{position:relative;right:auto;bottom:auto}
+.movie-card.guide-card .anticipated{position:relative;right:auto;bottom:auto}
+.movie-card.guide-card .anticipated-message{left:0;right:auto}
+.guide-card .anticipated-button{width:30px;height:30px;border-radius:7px}
 .guide-card .started-button{width:30px;height:30px;min-height:30px;border-radius:7px}
 .guide-note{font-size:13px;color:#bdc9b7;border:1px solid #35412f;border-radius:8px;padding:9px 13px;margin:0}
 .guide-warning{border-color:#6d6436;color:#e6dba8}
@@ -81,11 +85,12 @@ div.guide-skeleton{border:1px solid var(--line);border-radius:10px}
 .guide-when{grid-column:1/-1;display:flex;align-items:center;gap:4px 10px;flex-wrap:wrap}
 .guide-time{font-size:16px}
 .guide-status{margin:0}
-.guide-progress{order:9;width:calc(100% - 52px);margin:0}
+.guide-progress{order:9;width:calc(100% - 104px);margin:0}
 .guide-card .poster{grid-column:1;width:52px;height:78px}
 .guide-body{grid-column:2}
-.guide-card .started-action{margin:0 0 0 auto}
-.guide-card .started-button{width:44px;height:44px;min-height:44px;margin:-8px -4px -8px 0}
+.guide-actions{margin:-8px -4px -4px auto}
+.guide-card .started-button,.guide-card .anticipated-button{width:44px;height:44px;min-height:44px}
+.movie-card.guide-card .anticipated-message{left:auto;right:0}
 .guide-expand{min-height:44px;min-width:44px;text-align:left}
 .movie-card.guide-skeleton{min-height:110px}
 .guide-more .catalog-button{min-height:44px}}

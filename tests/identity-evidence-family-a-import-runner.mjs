@@ -8,7 +8,7 @@ import {planManifest} from '../src/identity-evidence-import.js';
 import {dryRunFamilyA,ADMISSIONS_KEY} from '../src/identity-evidence-family-a.js';
 import {parseArgs,readManifest,run,isAllowedWrite,describeFailure} from '../scripts/identity-evidence-family-a-import.mjs';
 import {PRODUCTION_ACCOUNT_ID,PRODUCTION_DATABASE_ID,PRODUCTION_DATABASE_NAME} from '../scripts/published-epg-production.mjs';
-import {ControlledError,UsageError} from '../scripts/letterboxd-claim-cohort-preflight-production.mjs';
+import {ControlledError,UsageError} from '../scripts/production-operator-support.mjs';
 
 const NEW='0056_identity_evidence_commit_witness_fence.sql';
 const files=fs.readdirSync('migrations').filter(name=>/^\d{4}_.*\.sql$/.test(name)).sort();

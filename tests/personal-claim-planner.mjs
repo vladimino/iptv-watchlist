@@ -13,7 +13,7 @@
 //  D  stale/closed/absent stage fails closed typed (never a verdict); the Film/Person gate is reused (held throws even for `already`, a marker
 //     moved mid-plan throws); the write-time guards pin stage + lineage + eligible pair proof + claims in NINE conditions that fit the real
 //     writer cap with the backfill caller's three pins, and name no legacy table; concurrent writes refuse the combined guard
-//  E  bounded indexed point lookups (query plans); dormancy (bundle/build hold none of it, the live planner unchanged)
+//  E  bounded indexed point lookups (query plans); dormancy (only the claim module imports it and reads no legacy Ratings store)
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -81,7 +81,7 @@ const guardHolds=async(w,guard)=>{const row=await w.env.DB.prepare('SELECT ('+gu
   'both generations ride on a pass: the Personal stage generation and the Film/Person gate generation (the live result contract)');
  assert.deepEqual(proved.lineage,{lidKey:'lb-AAA1',tmdbKey:'tmdb-5',filmId:F});
  // Nine guards: the combined stage+lineage+evidence predicate plus the live planner's eight Film-side conditions. Nine plus the backfill
- // caller's three pins (Film/Person, ratings, publication — `letterboxd-claim-backfill.js` guardsOf) is exactly the writer cap of 12
+ // caller's three pins (Film/Person, ratings, publication — the pins of the retired AIR-559 backfill) is exactly the writer cap of 12
  // (`canonical-mutations.js` guardsOf refuses more), with no check dropped.
  assert.equal(proved.guards.length,9);
  assert.ok(proved.guards.length+3<=RELATIONAL_CLAIM_GUARD_CAP&&RELATIONAL_CLAIM_GUARD_CAP===12,'the composed batch fits the real writer cap');
@@ -295,8 +295,8 @@ const guardHolds=async(w,guard)=>{const row=await w.env.DB.prepare('SELECT ('+gu
  const bundle=fs.readFileSync(WB.index,'utf8');
  assert.ok(bundle.includes('planRelationalLetterboxdClaim'),'the Stage A claim exit is in the bundle');
  const live=fs.readFileSync('src/canonical-letterboxd-claim.js','utf8');
- assert.ok(live.includes("FROM ratings_view WHERE alias_id=? OR alias_id=? OR fact_key=?"),'the live planner still corroborates on ratings_view (legacy path unchanged)');
- assert.ok(!live.includes('personal_lineage'),'the live planner does not read lineage (no dual authority)');
+ assert.ok(!/ratings_view|ratings_document|ratings_domain_authority/.test(live),'the claim module reads no legacy Ratings store (AIR-1039)');
+ assert.ok(!live.includes('personal_lineage'),'the claim module reads lineage only through the relational planner (one proof)');
 }
 {
  const w=await verified();

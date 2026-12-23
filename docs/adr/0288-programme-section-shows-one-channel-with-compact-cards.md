@@ -32,6 +32,10 @@ Each `films` entry of `GET /api/guide/index` is `[filmId, runtimeMinutes|null, w
 
 As in the accepted mockup, the feed has no «Сейчас» line and the page opens on top, with the header visible: the first view is the latest started show (the one on air) with one show before it, and up to 8 after it, instead of 16 before now and a scroll to «Сейчас» (decisions 4 and 7 of ADR 0284). Earlier shows come by «Более ранние», 24 at a time as before. Back and a reload still return to the saved position. The horizon note of ADR 0284 decision 4 stays at the end of the feed and in an empty feed, and is no longer repeated at the start of the future part.
 
+## Kept from ADR 0285 Amendment 1
+
+The «Особо жду» bell and filter that [ADR 0285](0285-anticipated-films-are-a-separate-owner-preference.md#amendment-1-2026-12-23-the-bell-and-the-filter-are-also-on-программа) Amendment 1 puts on this section are kept as that amendment decides; this record takes no new owner decision on them. In the compact design the bell is under the «started» control of the card, and the filter is a third sidebar control, «Все / Да», beside the two filters of decision 2. Its «Да» works over the whole feed of the channel together with them (decision 6), counters included.
+
 ## Unchanged
 
 The window of the index, the reads, show and Film identity, the effective rows, the order, paging sizes, and the failure states are those of ADR 0284.

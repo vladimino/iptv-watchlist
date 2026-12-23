@@ -12,7 +12,7 @@ import {d1Standin} from './d1-standin.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
 import {parseArgs,acquireAndPlan,sanitize,run,r2Source,readCapture,replayCapture,describeFailure} from '../scripts/identity-evidence-family-a-dry-run.mjs';
 import {ADMISSIONS_KEY} from '../src/identity-evidence-family-a.js';
-import {ControlledError,UsageError} from '../scripts/letterboxd-claim-cohort-preflight-production.mjs';
+import {ControlledError,UsageError} from '../scripts/production-operator-support.mjs';
 import {ExportError} from '../scripts/migration-export.mjs';
 
 const NEW='0046_letterboxd_admission_authority.sql';

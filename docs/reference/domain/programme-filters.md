@@ -61,6 +61,7 @@ The checkbox «Особо жду» after «Последний шанс» (AIR-10
 - If the filtered Finds read fails after an earlier one, the page says the Finds list may be incomplete.
 - While the list is loading or unavailable, no film matches, the period counters show «—», and the page says the list is loading or could not be read: never all films and never «Таких фильмов не найдено». With the list read and nothing matching, the empty state says the filter covers only Films already on the main page.
 - The list is read again when the tab becomes visible and after each bell write; with the filter on, the grid and the Finds follow.
+- «Программа» (`/guide`) has its own «Особо жду» control («Все / Да», third sidebar filter) ([ADR 0285](../../adr/0285-anticipated-films-are-a-separate-owner-preference.md) amendment 1), `anticipated=1` in its own address, not shared with the main page or presets. The browser narrows the window index by `filmId`; the API is unchanged. Loading and unavailable are said as such, with no counters.
 - It is kept by filter presets, «Сбросить» turns it off, and the mobile filter summary names it.
 
 ## Saved filter presets: API and storage contract
