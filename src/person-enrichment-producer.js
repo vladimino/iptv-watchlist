@@ -139,6 +139,8 @@ export async function stepAi(env,{persons,deps,generation,leaseId,now,model=DEFA
  if(!eligible.length)return {ran:false,reason:'none_eligible',skipped:persons.length,settled:skippedSettled.length,closed};
  const batch=await runBatch({runner:deps.aiRunner,model,items:eligible.map(entry=>entry.item)});
  const byId=new Map(eligible.map(entry=>[entry.item.id,entry]));
+ // AIR-1003: a billed call that settled nothing must not be silent. Counts and a fixed reason only: no payload, no ids, no names.
+ if(batch.unusable)try{console.warn(JSON.stringify({event:'person_ai_batch_unusable',reason:batch.unusable,model,items:eligible.length,outputTokens:batch.cost.outputTokens}));}catch{/* logging never changes the outcome */}
  const results=[];
  const acceptedIds=new Set(batch.accepted.map(item=>item.id));
  for(const accepted of batch.accepted){
@@ -163,8 +165,8 @@ export async function stepAi(env,{persons,deps,generation,leaseId,now,model=DEFA
  for(const id of batch.retry){
   const entry=byId.get(id);
   if(!entry)continue;
-  const reason=(batch.rejected.find(item=>item.id===id)||{}).reason||'unanswered';
+  const reason=(batch.rejected.find(item=>item.id===id)||{}).reason||batch.batchFailure||'unanswered';
   results.push(await stateOnly(entry,{status:'due',reason,failureClass:'repairable',failureSignature:reason,retryAt:backoff(now,entry.person.aiFailures+1),sourceVersion:entry.digest,codeVersion:PROMPT_VERSION}));
  }
- return {ran:true,results,closed,written:results.filter(item=>item.status==='applied'&&acceptedIds.has(item.id)&&!item.outcome).map(item=>item.id),retry:batch.retry,rejected:batch.rejected,cost:batch.cost,model,inputDigest:batch.inputDigest};
+ return {ran:true,results,closed,written:results.filter(item=>item.status==='applied'&&acceptedIds.has(item.id)&&!item.outcome).map(item=>item.id),retry:batch.retry,rejected:batch.rejected,cost:batch.cost,unusable:batch.unusable,model,inputDigest:batch.inputDigest};
 }

@@ -217,6 +217,21 @@ const aiFacts=async(over={})=>{
  assert.deepEqual(stale.written,[]);assert.equal(effects(file2).length,0);assert.equal(sql(file2,"SELECT COUNT(*) n FROM person_enrichment_state WHERE source='ai'")[0].n,0);
 }
 
+// AIR-1003: the chat-completion shape of the configured model writes the name; a response that cannot be read is recorded with its reason, retried after the backoff and logged without payload or names
+{
+ const file=world();const env=await prime(file);
+ const completion=(content,finish_reason)=>({choices:[{index:0,message:{role:'assistant',content,refusal:null},finish_reason}],usage:{prompt_tokens:200,completion_tokens:120}});
+ const answer=JSON.stringify([{id:'person:tmdb_actor/62',ru:'Сон Кан Хо',confidence:'high'}]);
+ const step=async(output,now)=>stepAi(env,{persons:[await aiFacts()],deps:{aiRunner:async()=>output,commit:portOf(file)},generation:7,leaseId:LEASE,now});
+ const logged=[];const warn=console.warn;console.warn=line=>logged.push(String(line));
+ let cut,done;
+ try{cut=await step(completion(null,'length'),AT);done=await step(completion(answer,'stop'),'2026-12-05T10:30:00.000Z');}finally{console.warn=warn;}
+ assert.equal(cut.unusable,'truncated');assert.equal(done.unusable,null);
+ assert.deepEqual(logged.map(line=>JSON.parse(line)),[{event:'person_ai_batch_unusable',reason:'truncated',model:DEFAULT_MODEL,items:1,outputTokens:120}]);
+ assert.deepEqual(done.written,['person:tmdb_actor/62'],'the row a cut answer left due is written by the next readable answer');
+ assert.equal(state(file,'ai').status,'complete');assert.equal(effects(file)[0].display,'Сон Кан Хо');
+}
+
 // ---- review residuals: original-only acquisition, malformed vs missing, AI outcome contract ----
 // original-only: a verified entity with just its original name keeps that original (variant) and records a gap; nothing is lost
 {

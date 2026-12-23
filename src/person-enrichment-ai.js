@@ -90,15 +90,36 @@ export function costOf(model,usage){
  if(!Number.isFinite(Number(input))||!Number.isFinite(Number(output))||input===undefined||output===undefined||input===null||output===null)return {known:false,inputTokens:null,outputTokens:null,usd:null,neurons:null,usage:usage??null};
  return {known:true,inputTokens:Number(input),outputTokens:Number(output),usd:(input*price.input+output*price.output)/1e6,neurons:(input*price.neuronsInput+output*price.neuronsOutput)/1e6,usage};
 }
-// One batch through an injected runner: runner(model,{messages}) -> {response|result, usage}. Nothing is retried here (the durable step owns retry); the outcome says which ids to retry.
+// The answer text of one model response. The configured models answer an OpenAI chat completion (`choices[0].message.content`); older Workers AI models answer `{response}`. A completion that was cut off, refused,
+// filtered or empty has no answer to validate: `failure` names why, and every id of the batch is retried.
+export function readReply(output){
+ const choices=output?.choices??output?.result?.choices;
+ if(Array.isArray(choices)){
+  const choice=choices[0],message=choice?.message;
+  if(choice?.finish_reason==='length')return {raw:null,failure:'truncated'};
+  if(choice?.finish_reason==='content_filter')return {raw:null,failure:'content_filter'};
+  if(message?.refusal)return {raw:null,failure:'refusal'};
+  return typeof message?.content==='string'&&message.content.trim()?{raw:message.content,failure:null}:{raw:null,failure:'no_content'};
+ }
+ const raw=output?.response??output?.result?.response??output?.result??null;
+ return raw===null?{raw,failure:'unknown_shape'}:{raw,failure:null};
+}
+// Room for the longest ids and names of a full batch. It is an upper bound only: the billed cost follows the tokens actually generated.
+export const maxTokensFor=count=>Math.min(4096,256+count*150);
+// One batch through an injected runner: runner(model,{messages}) -> chat completion or {response|result}, with usage. Nothing is retried here (the durable step owns retry); the outcome says which ids to retry.
+// `batchFailure` says the response as a whole could not be read; `unusable` is set whenever the call settled no id at all (a billed call with nothing to show).
 export async function runBatch({runner,model=DEFAULT_MODEL,items,promptVersion=PROMPT_VERSION}){
  assertModel(model);
  const prompt=buildPrompt(items,{promptVersion});
  const digest=await inputDigest({model,promptVersion,items});
- const output=await runner(model,{messages:[{role:'system',content:prompt.system},{role:'user',content:prompt.user}],max_tokens:Math.min(2048,60+items.length*60),temperature:0});
- const raw=output?.response??output?.result?.response??output?.result??null;
- const verdict=validateBatch(items,raw);
- return {...verdict,model,promptVersion:prompt.version,inputDigest:digest,cost:costOf(model,output?.usage)};
+ const output=await runner(model,{messages:[{role:'system',content:prompt.system},{role:'user',content:prompt.user}],max_tokens:maxTokensFor(items.length),temperature:0,
+  // Both priced models reason by default and their reasoning tokens are spent from `max_tokens` (model input schema: `chat_template_kwargs.enable_thinking`, default true).
+  chat_template_kwargs:{enable_thinking:false}});
+ const {raw,failure}=readReply(output);
+ const verdict=failure?{accepted:[],retry:items.map(item=>item.id),rejected:[{id:null,reason:failure}],complete:false}:validateBatch(items,raw);
+ const batchFailure=failure??verdict.rejected.find(entry=>entry.reason==='malformed_json'||entry.reason==='not_array')?.reason??null;
+ const unusable=verdict.retry.length===items.length?batchFailure??'no_usable_item':null;
+ return {...verdict,batchFailure,unusable,model,promptVersion:prompt.version,inputDigest:digest,cost:costOf(model,output?.usage)};
 }
 // Offline evaluation over a fixture set: expected is Map id -> acceptable Russian spellings. Quality = accepted-and-correct / items; cost is the billable token cost, not the free allowance.
 export function evaluate(items,expected,verdict){

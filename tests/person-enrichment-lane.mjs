@@ -202,6 +202,7 @@ const states=file=>rows(file,"SELECT part,source,status,reason FROM person_enric
  const aiRow=()=>rows(w.file,"SELECT person_id,status,reason,failures,retry_at FROM person_enrichment_state WHERE source='ai' ORDER BY person_id");
  assert.ok(aiRow().length>=1&&aiRow().every(r=>r.status==='due'&&Number(r.failures)>=1&&r.retry_at),'the AI rows are due with a retry time');
  assert.ok(first.counts.personAiUnknown>=0);
+ assert.ok(first.counts.personAiUnusable>=1,'a batch that settled nothing is counted on the tick');
  const urls=seen.length;
  // no runner: nothing runnable for the AI rows, no lookup of source ai, no model call
  const askedBefore=asked;

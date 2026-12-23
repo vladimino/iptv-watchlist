@@ -86,4 +86,18 @@ assert.equal(bad.wrong,1);assert.equal(bad.missing,5);
 // evaluation of a run without usage reports unknown cost, not zero
 const noUsage=await runBatch({runner:async()=>({response:JSON.stringify(good)}),items});
 assert.equal(evaluate(items,expected,noUsage).usd,null);assert.equal(noUsage.cost.known,false);
+// AIR-1003: the configured model answers an OpenAI chat completion; the text is `choices[0].message.content` (the shape of the Workers AI output schema)
+const completion=(content,{finish_reason='stop',refusal=null}={})=>({id:'chatcmpl-1',object:'chat.completion',created:1,model:DEFAULT_MODEL,choices:[{index:0,message:{role:'assistant',content,refusal},finish_reason,logprobs:null}],usage:{prompt_tokens:420,completion_tokens:180,total_tokens:600}});
+let sent;
+const chat=await runBatch({runner:async(model,body)=>{sent=body;return completion(JSON.stringify(good));},items});
+assert.equal(chat.accepted.length,6);assert.equal(chat.complete,true);assert.equal(chat.unusable,null);assert.equal(chat.cost.outputTokens,180);
+assert.deepEqual(sent.chat_template_kwargs,{enable_thinking:false});
+const full=Array.from({length:MAX_BATCH},(_,i)=>({id:'person:h/'+String(i).padStart(64,'0'),original:'Name '+i}));
+await runBatch({runner:async(model,body)=>{sent=body;return completion('[]');},items:full});
+assert.ok(sent.max_tokens>=MAX_BATCH*120,'room for a full batch: '+sent.max_tokens);
+for(const [output,reason] of [[completion(JSON.stringify(good).slice(0,80),{finish_reason:'length'}),'truncated'],[completion(null,{finish_reason:'length'}),'truncated'],[completion(null),'no_content'],[completion(null,{refusal:'I cannot help with that'}),'refusal'],[completion(null,{finish_reason:'content_filter'}),'content_filter'],[{choices:[]},'no_content'],[{},'unknown_shape'],[completion('Sorry'),'malformed_json'],[completion('[]'),'no_usable_item']]){
+ const verdict=await runBatch({runner:async()=>output,items});
+ assert.equal(verdict.unusable,reason);assert.equal(verdict.accepted.length,0);assert.equal(verdict.retry.length,6,reason);
+ assert.equal(verdict.batchFailure,reason==='no_usable_item'?null:reason);
+}
 console.log('person enrichment ai: ok');
