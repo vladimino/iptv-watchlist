@@ -184,8 +184,8 @@ async function publishedOwnerReviews(env){
  if(typeof OwnerReview==='undefined'||typeof OwnerReview.loadForRead!=='function')return {ok:true,body:await loadJSON(env,'admin/owner-reviews.json')};
  return OwnerReview.loadForRead(env);
 }
-// AIR-374 P4b (owner decision 4): the titles.json dictionary behind GET /api/programme and GET /api/watchlist. The marker is read FIRST on every GET: legacy (the explicit local stand-in only; r2 and prepared markers are refused, ADR 0162) reads the
-// R2 mirror exactly as before; at `open` the mirror is frozen and the same rows come from D1 (one bounded SELECT); held and an unreadable marker throw before any read and never reach R2.
+// AIR-374 P4b, AIR-937, AIR-819: the film titles of GET /api/programme and GET /api/watchlist. The marker is read FIRST on every GET: at `open` the canonical titles are painted from D1; held and an unreadable marker throw
+// before any read. legacy (the explicit local stand-in only: the Film/Person domain is not installed; ADR 0162) has no canonical title, so the document title stays. No state reads the R2 mirror titles.json.
 // The marker is read again after the reads, so a move to open (or held) mid-request is a 503, never a stale R2 answer. The bundle always defines CanonicalCatalogReader (the guard
 // serves only the vm-scoped tests that load the Worker without it; tests/canonical-catalog-titles.mjs asserts the bundle).
 const TITLE_READ_REFUSALS=['film_person_held','film_person_unavailable','film_person_generation_moved','canonical_read_unavailable','canonical_read_not_authoritative'];
@@ -205,11 +205,6 @@ async function saveCanonicalMirror(env,key,value){
  if(await frozenCanonicalMirrorsLocked(env))return false;
  const saved=await saveJSON(env,key,value);
  return saved?.skipped!=='canonical_mirror_frozen';
-}
-async function localizedTitleStore(env,pinned,gate,films){
- if(!gate)return (await loadJSON(pinned,'titles.json'))||{};
- if(gate.mode==='d1')return CanonicalCatalogReader.catalogTitlesFromD1(env,films,gate);
- return (await loadJSON(pinned,'titles.json'))||{};
 }
 // The LAST async boundary: after every awaited read of the route (titles, owner reviews, sync.json, documents) and right before a successful answer, the marker is read again
 // and must still have the state AND generation the first read saw, on the open path and on the legacy (local stand-in) path alike. A 200 shape that carries no title (the empty
@@ -330,10 +325,10 @@ async function findsCatalogMetadata(env,catalog,programme,watchlist,index,airing
  const text=filmIds.length?await CanonicalCatalogReader.catalogMetadataTextByFilmId(env,filmIds,gate):new Map();
  return {gate,records:findsHydratedRecords(identity,resolvedFilmIds,text)};
 }
+// The canonical metadata of the named ids. AIR-819: D1 is the only source. The explicit local stand-in (the domain is not installed; ADR 0162) has no canonical metadata; held, unreadable and failed reads throw.
 async function catalogMetadataRead(env,ids){
- if(typeof CanonicalCatalogReader==='undefined')return {gate:null,records:(await loadJSON(env,'metadata.json'))||{}};
- const gate=await CanonicalCatalogReader.catalogReaderGate(env);
- if(gate.mode!=='d1')return {gate,records:(await loadJSON(env,'metadata.json'))||{}};
+ const gate=typeof CanonicalCatalogReader==='undefined'?null:await CanonicalCatalogReader.catalogReaderGate(env);
+ if(gate?.mode!=='d1')return {gate,records:{}};
  const resolvedFilmIds=new Map();
  const records=await CanonicalCatalogReader.catalogMetadataFromD1(env,ids,gate,{resolvedFilmIds});
  return {gate,records,resolvedFilmIds};
@@ -3440,7 +3435,7 @@ async function epgSync(env,run){
 // AIR-570 (ADR 0186): the phase ports of the dormant Letterboxd Sync Workflow, assembled from the modules already in this scope. Nothing here runs unless the Letterboxd mode row says `cloudflare`
 // (the owner's switch refuses that without a proven handover). A port a deployment cannot supply stays absent and fails closed.
 async function letterboxdTmdbOf(env,lids){
- const working=await MetadataCache.loadMetadataWorkingSet(env),records=working?.records||{},map=new Map();
+ const records=await MetadataCache.loadMetadataRecords(env,lids),map=new Map();
  for(const lid of lids){const id=records[lid]?.tmdbId;map.set(lid,id==null?null:String(id));}
  return map;
 }
@@ -3545,7 +3540,7 @@ function letterboxdPorts(env){
  const repository=LetterboxdSyncRepository.watchlistRepository(WatchlistD1,{epochGuard:epoch=>[LetterboxdSync.FENCE_GUARD_SQL,[epoch]],scanGuard:epoch=>[LetterboxdSync.SCAN_GUARD_SQL,[epoch]],effectWriters:effects,admitNew,admissionStatus,reconcileMembership});
  const fenceGuard=epoch=>[LetterboxdSync.FENCE_GUARD_SQL,[epoch]];
  const describeFilms=async(e,{added,removed})=>{
-  const working=await MetadataCache.loadMetadataWorkingSet(e).catch(()=>null),records=working?.records||{};
+  const records=await MetadataCache.loadMetadataRecords(e,[...added,...removed].map(film=>film.id)).catch(()=>({}));
   const known=film=>({...film,...(records[film.id]||{}),id:film.id,title:film.title||records[film.id]?.title,year:film.year??records[film.id]?.year});
   const rated=await storedRemovalRatings(e,{type:'watchlist',removed:removed.map(film=>eventRemovedFilm(known(film)))}).catch(()=>null);
   return {added:added.map(film=>eventFilm(known(film))),removed:rated?.event?.removed||removed.map(film=>eventRemovedFilm(known(film)))};
@@ -3703,12 +3698,11 @@ async function routeRequest(request,env,execution){
     // AIR-937: an open marker paints the canonical title onto the films the page shows. The local stand-in keeps the provisional overlay.
     // AIR-993: `catalogFilms` keeps the title of its catalog record (docs/reference/api/catalog.md); the page does not show it.
     if(gate?.mode==='d1')await presentSurfaceTitles(env,presented.films||[]);
-    const titles=gate?.mode==='d1'?null:await localizedTitleStore(env,pinned,gate,[...(data?.films||[]),...(watchlist?.films||[])]);
     stageDone('titles');
     const reviews=await publishedOwnerReviews(pinned);
     if(!reviews.ok)return json({error:'storage_unavailable',reason:'owner_review_unavailable'},503);
     if(gate?.mode==='d1')overlaySurfacePeople(presented,reviews.body);
-    else presentLocalized(presented,titles,reviews.body);
+    else presentLocalized(presented,{},reviews.body);
     const sync=await loadJSON(env,'sync.json');
     const publishedAt=typeof epgUxPublishedAt==='function'?epgUxPublishedAt(sync,data):null;
     if(publishedAt)presented.publishedAt=publishedAt;else delete presented.publishedAt;
@@ -3745,11 +3739,10 @@ async function routeRequest(request,env,execution){
     const wbox={};data=await composeWatchlistRead(env,data,programme,wbox);
     if(!data){const castProof=await applyEmbeddedCast(env,{films:[]});return await titleReadFinish(env,gate,json({films:[]}),castProof);}
     if(gate?.mode==='d1')await presentSurfaceTitles(env,data.films||[]);
-    const titles=gate?.mode==='d1'?null:await localizedTitleStore(env,pinned,gate,data?.films||[]);
     const reviews=await publishedOwnerReviews(pinned);
     if(!reviews.ok)return json({error:'storage_unavailable',reason:'owner_review_unavailable'},503);
     data=await watchlistDiscoveryReadout(env,data,pinned);
-    const presented=gate?.mode==='d1'?(overlaySurfacePeople(data,reviews.body),data):presentLocalized(data,titles,reviews.body);
+    const presented=gate?.mode==='d1'?(overlaySurfacePeople(data,reviews.body),data):presentLocalized(data,{},reviews.body);
     const castProof=await applyEmbeddedCast(env,presented);
     if(castProof?.kind==='fenced')presented.personReader={mode:castProof.mode,generation:castProof.generation};
     await watchlistStill(env,wbox);
@@ -3811,7 +3804,7 @@ async function routeRequest(request,env,execution){
  }
  if((request.method==='GET'||request.method==='HEAD')&&url.pathname==='/admin/limbo'){const target=new URL(request.url);target.pathname='/admin/limb';return new Response(null,{status:302,headers:{Location:target.pathname+target.search,'Cache-Control':'no-store'}});}
  const filmDocument=/^\/film\/([^/]{1,1024})$/.exec(url.pathname);
- const page=url.pathname==='/events'?'/':filmDocument?'/':url.pathname==='/films'?'/':url.pathname,personDocument=/^\/person\/([^/]{1,1024})$/.exec(url.pathname),asset=ASSETS[url.pathname==='/people'||personDocument?'/':page];
+ const page=url.pathname==='/events'?'/':filmDocument?'/':url.pathname==='/films'||url.pathname==='/guide'?'/':url.pathname,personDocument=/^\/person\/([^/]{1,1024})$/.exec(url.pathname),asset=ASSETS[url.pathname==='/people'||personDocument?'/':page];
  if(asset&&(request.method==='GET'||request.method==='HEAD')){
   // AIR-531: the HTTP status of a film permalink document follows what the page will say (404 absent, 410 retired, 409 conflict, 503/500 unavailable); the shell is the same.
   // ADR 0271: the Person document's status (and a redirect's location) is decided by its own module.

@@ -66,6 +66,10 @@ The snapshot age is measured from `GET /api/programme` `publishedAt`, the confir
 
 The known end is the feed's last show (from `retained`), never the display edge, so an older programme is not passed off as fresh and no show is invented.
 
+## The «Программа» section
+
+The one exception to the rolling +24 hours above is `/guide` ([ADR 0284](../../adr/0284-programme-section-choose-films-by-tv-channel.md) decision 4): it shows the stored rows of `[asOf − 72 h, asOf + 168 h)`. Beyond publication + 24 hours only Watchlist matches are stored, and the feed says so at the start of its future part and at its end. It shows the phase of each show, never a film state, and changes no storage, matching or other display horizon.
+
 ## Film availability on these horizons
 
 The product reads two of the horizons above: the 72-hour catch-up and a rolling next 24 hours (the hot edge). The 168-hour retention is storage and is never a product horizon. The film-level lifecycle on them (`available`, `soon`, `unavailable`; an archive outranks live and future; `soon` is ready at the end of the show) is the [film availability lifecycle](film-availability.md) ([ADR 0114](../../adr/0114-film-availability-lifecycle.md)). It changes none of the horizons above.

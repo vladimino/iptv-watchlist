@@ -36,12 +36,17 @@ const baselineFor=(table,method,route,scenario)=>{
  const entry=table.find(item=>item.routes.includes(method+' '+route));
  return entry?{entry,effects:entry.effects[scenario]||[],sql:entry.sql?.[scenario]||[]}:{entry:null,effects:[],sql:[]};
 };
+// AIR-819 (ADR 0244, node D8d1): no read route, page or read tool reads a former catalogue mirror, in any scenario (D1 or the local stand-in). The canonical owner of these facts is D1.
+const MIRROR_KEYS=['metadata.json','titles.json','people.json'];
+let mirrorProbes=0;
+const noMirrorRead=(label,result)=>{mirrorProbes++;const found=result.r2Reads.filter(item=>MIRROR_KEYS.includes(item.slice(item.indexOf(':')+1)));if(found.length)failures.push(label+' reads a former R2 mirror: '+found.join(', '));};
 const scenarios={};
 for(const name of names){
  const scenario=scenarios[name]=await buildScenario(name);
  for(const route of readRoutes)for(const method of ['GET','HEAD']){
   const result=await probe.run(scenario,[route,{method}]);
   const found=effectsOf(result);
+  noMirrorRead(key(method,route,name),result);
   observed[key(method,route,name)]=found;statuses[key(method,route,name)]=result.status;
   if(method==='GET'&&route==='/api/enrichment/view')viewProbe[name]=result;
   const {entry,effects,sql}=baselineFor(BASELINE,method,route,name),statements=[...new Set(result.statements)];
@@ -62,6 +67,7 @@ for(const name of names){
  for(const page of PAGES)for(const method of ['GET','HEAD']){
   const result=await probe.run(scenario,[page,{method}]);
   const found=effectsOf(result);
+  noMirrorRead(method+' '+page+' @ '+name,result);
   if(found.length)failures.push(method+' '+page+' @ '+name+' has effects: '+found.join(', '));
  }
  // MCP: the tool list is the inventory; a tool the registry does not name fails; a read-only tool never has an effect.
@@ -76,6 +82,7 @@ for(const name of names){
   const found=effectsOf(result);
   // AIR-683: the bundled diagnosis must reach the reconciler module (its scope exists and its authority gate answers); it is never the 'unavailable.' of a missing scope.
   if(tool.name==='film_localization_diagnose'&&!/"complete"|film_person_unavailable|Film localization diagnosis unavailable \(/.test(result.body||''))failures.push('film_localization_diagnose does not reach the reconciler in the bundle @ '+name+': '+String(result.body).slice(0,200));
+  noMirrorRead(key('MCP',tool.name,name),result);
   observed[key('MCP',tool.name,name)]=found;statuses[key('MCP',tool.name,name)]=result.status;
   const {entry,effects,sql}=baselineFor(MCP_BASELINE,'MCP',tool.name,name),statements=[...new Set(result.statements)];
   if(entry&&effects.length&&same(found,effects)&&same(statements,sql))consumed.add(entry.id+'@'+name);
@@ -124,5 +131,6 @@ if(process.env.AUDIT_PRINT){
  console.log(JSON.stringify(grouped,null,1));
  console.log(JSON.stringify(Object.fromEntries(Object.entries(statuses).filter(([id,status])=>status>=500&&id.startsWith('GET')&&/@ (r2|d1)$/.test(id))),null,1));
 }
+assert.ok(mirrorProbes>=names.length*readRoutes.length*2,'the mirror guard looked at every read');
 assert.equal(failures.length,0,failures.length+' read-side-effect finding(s):\n'+failures.join('\n'));
 console.log('GET/HEAD audit: '+readRoutes.length+' read routes, '+postOnly.size+' POST-only routes asked with GET, '+PAGES.length+' pages, '+Object.keys(MCP_READ_TOOLS).length+' MCP read tools and '+MCP_WRITE_TOOLS.length+' write tools, '+names.length+' scenarios; '+(BASELINE.length+MCP_BASELINE.length)+' documented writer families');

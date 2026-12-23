@@ -460,6 +460,9 @@ export const FILES={
  "person-catalog-shapes.mjs": {
   "suite": "core"
  },
+ "guide-page-model.mjs": {
+  "suite": "core"
+ },
  "page-titles.mjs": {
   "suite": "core"
  },
@@ -2074,6 +2077,9 @@ export const FILES={
   "suite": "core"
  },
  "view-index-fixture.mjs": {
+  "suite": "core"
+ },
+ "film-metadata-fixture.mjs": {
   "suite": "core"
  },
  "watchlist-composition.mjs": {

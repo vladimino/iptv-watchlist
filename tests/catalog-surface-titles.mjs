@@ -206,13 +206,13 @@ assert.equal(applied.get('missing').display.title.value,'Владелец 104','
  assert.equal(down[0].title,null);assert.equal(down[0].titleState,'unavailable');assert.equal(down[0].titleReason,'canonical_read_unavailable');assert.equal(down[0].original,'Outbreak');assert.equal(down[0].shows[0].channel,'kept');
  assert.equal(painted[3].title,'Unknown snapshot');assert.equal(painted[3].titleState,'unproven');assert.equal(painted[3].shows,shows[3]);
 }
-{// the routes paint at an open marker; the stand-in still has the provisional store; suppression still sees the record title
+{// the routes paint at an open marker; the stand-in keeps the document title; suppression still sees the record title
  const worker=fs.readFileSync('src/worker.js','utf8');
  const reader=fs.readFileSync('src/canonical-catalog-reader.js','utf8');
  const app=fs.readFileSync('public/app.js','utf8');
  assert.equal((worker.match(/await presentSurfaceTitles\(env,/g)||[]).length,3,'programme, Watchlist and Finds each paint once');
  assert.equal((worker.match(/await presentSurfacePosters\(env,/g)||[]).length,0,'no route adds a second identity pass for posters');
- assert.equal((worker.match(/await localizedTitleStore\(env,pinned,gate,/g)||[]).length,2,'the local stand-in still reads the provisional title store');
+ assert.equal(/localizedTitleStore|loadJSON\(pinned,'titles\.json'\)/.test(worker),false,'AIR-819: no state reads the R2 title mirror');
  assert.equal((worker.match(/title:film\.title\|\|null/g)||[]).length,1,'the Finds entry still starts from the record title');
  assert.match(worker,/const findsTitleKey=/);
  assert.match(worker,/findsTitleKey\(film\.original\),findsTitleKey\(film\.title\)/);

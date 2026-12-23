@@ -83,9 +83,6 @@ const ERROR_TEXT = {
   roles_not_allowed: 'Добавление варианта не связывает роли. Снимите роли или нажмите «Сделать предпочтительным».',
 };
 const SKEW_TEXT = {
-  titles_newer: 'словарь названий новее программы',
-  people_newer: 'словарь имён новее программы',
-  dictionary_older: 'словарь старше программы',
   dictionary_missing: 'словаря нет в хранилище',
   timestamp_missing: 'у объекта нет отметки времени',
 };

@@ -14,6 +14,7 @@ import {normTitle} from '../src/letterboxd-match.js';
 import {plan} from '../scripts/letterboxd-baseline-import.mjs';
 import {RULE,build,namesakesDistinct} from '../scripts/letterboxd-display-exclusion.mjs';
 import {installViewIndexFixture} from './view-index-fixture.mjs';
+import {FILM_METADATA_FIXTURE_KEY,installFilmMetadataFixture} from './film-metadata-fixture.mjs';
 import {writeD1Input} from './view-index-d1-input.mjs';// AIR-558
 
 const sha256=value=>createHash('sha256').update(value).digest('hex');
@@ -29,7 +30,7 @@ const context=vm.createContext({Response,Request,Headers,URL,URLSearchParams,Abo
 vm.runInContext(fs.readFileSync('src/domain/film-person.js','utf8'),context);
 vm.runInContext(scoped('src/domain/film-availability.js','FilmAvailability'),context);
 for(const file of ['src/domain/profile-impact.js','src/domain/prediction-compatibility.js','src/domain/fingerprint-compatibility.js','src/sources.js','src/discovery.js','src/domain/prediction-confidence.js','src/enrichment.js','src/letterboxd-diary.js','src/worker.js'])vm.runInContext(fs.readFileSync(file,'utf8').replace('export default','globalThis.worker='),context);
-installViewIndexFixture(context);
+installViewIndexFixture(context);installFilmMetadataFixture(context);// AIR-819
 const worker=context.worker,constant=name=>vm.runInContext(name,context);
 
 // Normalization parity: the Worker key and the builder's normTitle are the same function (normTitle_v1).
@@ -58,7 +59,7 @@ function seed({catalog=CATALOG,generation=G1,exclusion=list()}={}){
  put('epg/generations/'+generation+'/programme.json',{runId:generation,films:[]});
  put('epg/generations/'+generation+'/discovered-films.json',Object.fromEntries(Object.entries(catalog).map(([id,item])=>[id,{...item,showsProgrammeRunId:generation}])));
  put('watchlist.json',{films:[]});
- put('metadata.json',{lbx6:{id:'lbx6',tmdbId:'6',title:'Linked Film',year:2006}});
+ put(FILM_METADATA_FIXTURE_KEY,{lbx6:{id:'lbx6',tmdbId:'6',title:'Linked Film',year:2006}});
  put(constant('profileKey'),{version:1,profileHash:'p1'});
  put(constant('ENRICHMENT_KEY')+'view-index.json',Object.fromEntries(Object.keys(catalog).map(id=>[id,current])));
  if(exclusion!==null)raw.set(KEY,typeof exclusion==='string'?exclusion:JSON.stringify(exclusion));

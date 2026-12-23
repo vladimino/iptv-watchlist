@@ -1,0 +1,31 @@
+/* ADR 0284: the «Программа» screen. The card itself is styled by styles.css. */
+html.guide-screen main>:not(#guide-screen):not(.status-footer){display:none!important}
+html.guide-screen .status-footer{margin-top:28px}
+#guide-screen[hidden]{display:none}
+.guide-workspace{align-items:start}
+.guide-ch{display:flex;gap:8px;width:100%;text-align:left;background:none;border:0;color:var(--text);padding:6px 0;font-size:14px}
+.guide-ch span:first-child{min-width:0;overflow-wrap:anywhere}
+.guide-ch[aria-pressed=true]{color:var(--lime)}
+.guide-side .genre-count{display:inline;margin-left:auto}
+.guide-side summary{display:flex;gap:8px;cursor:pointer;padding:9px 0;font-weight:600;font-size:14px}
+.guide-side details{border-top:1px solid var(--line)}
+.guide-side .guide-search{width:100%}
+.guide-feed{display:flex;flex-direction:column;gap:14px;min-width:0;max-width:760px;overflow-anchor:none}
+.guide-day{font-size:13px;color:var(--muted);margin:10px 0 0;text-transform:uppercase;letter-spacing:1px}
+.guide-now{display:flex;align-items:center;gap:10px;color:var(--lime);font-size:13px;margin:4px 0}
+.guide-now:after{content:"";flex:1;border-top:1px solid var(--lime)}
+.guide-note{font-size:13px;color:#bdc9b7;border:1px solid #35412f;border-radius:8px;padding:9px 13px;margin:0}
+.guide-warning{border-color:#6d6436;color:#e6dba8}
+.guide-status{margin:2px 0 0;font-size:12px;color:var(--muted)}
+.guide-missing{margin:6px 0;padding:0 19px;font-size:13px;color:var(--muted)}
+.guide-unrated{margin:6px 0 0;font-size:11px;color:var(--muted);opacity:.75}
+.guide-feed .screenings.guide-one{display:block}
+.guide-feed .movie-card{padding-bottom:58px}
+.guide-feed .channel-filter{text-decoration:none}
+.guide-more{text-align:center}
+.guide-empty{margin:24px 0;color:var(--muted)}
+.guide-skeleton{min-height:200px;border:1px solid var(--line);border-radius:12px;padding:14px}
+.guide-toggle{display:none}
+@media(min-width:761px){.guide-side{position:sticky;top:12px;max-height:calc(100dvh - 24px);overflow-y:auto}}
+@media(max-width:760px){.guide-workspace{display:block}.guide-toggle{display:flex;position:sticky;top:0;z-index:5;margin-bottom:14px}.guide-side{display:none}
+.guide-side[data-open=true]{display:block;position:sticky;top:54px;z-index:4;max-height:70dvh;overflow-y:auto;background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:0 12px 12px;margin-bottom:14px}}

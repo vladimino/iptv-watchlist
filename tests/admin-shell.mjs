@@ -4,6 +4,7 @@
 import fs from 'node:fs';
 import vm from 'node:vm';
 import {installViewIndexFixture} from './view-index-fixture.mjs';
+import {installAdminDictionaryFixture} from './film-metadata-fixture.mjs';
 import assert from 'node:assert/strict';
 import {webcrypto} from 'node:crypto';
 import {bundleAdmin} from '../src/admin/bundle.js';
@@ -141,6 +142,7 @@ vm.runInContext(scoped('src/domain/data-health.js', 'DataHealth'), workerContext
 vm.runInContext(fs.readFileSync('src/admin/health.js', 'utf8') + '\n' + fs.readFileSync('src/admin/posters.js', 'utf8'), workerContext);
 vm.runInContext(worker.replace('export default', 'globalThis.worker='), workerContext);
 installViewIndexFixture(workerContext);
+const dictionaries = installAdminDictionaryFixture(workerContext); // AIR-819
 const foldText = value => vm.runInContext('FilmSearch.normalizeFilmSearchText(' + JSON.stringify(String(value ?? '')) + ')', workerContext);
 const filmMatchesQuery = (film, query) => {
   const tokens = foldText(query).split(/\s+/).filter(Boolean);
@@ -293,8 +295,7 @@ function seed() {
   for (let index = 0; index < 30; index++) films.push({id: 'p' + String(index).padStart(2, '0'), tmdbId: String(7000 + index), title: 'Маяк ' + index, original: 'Beacon ' + index, titleRu: 'Маяк ' + index, titleStatus: 'verified', metadataAt: AT, synopsis: 's', peopleVersion: 1, directors: [], actors: [], shows: []});
   records.set('epg/published-generation.json', {phase: 'published', programmeRunId: G1}); etags.set('epg/published-generation.json', 'ptr-1');
   records.set('epg/generations/' + G1 + '/programme.json', {runId: G1, updatedAt: AT, watchlistCount: films.length, films, people: {directors: [lea], actors: [mira, extra]}, stats: {}}); etags.set('epg/generations/' + G1 + '/programme.json', 'prog-1');
-  records.set('titles.json', {quiet: {tmdbId: '900002', title: 'Тихая гавань', status: 'provisional', sources: ['https://www.wikidata.org/wiki/Q2']}}); etags.set('titles.json', 'titles-1');
-  records.set('people.json', {'actor/mira-sol': {name: 'Мира Соль', original: 'Mira Sol'}}); etags.set('people.json', 'people-1');
+  Object.assign(dictionaries, {generation: 1, titles: {quiet: {tmdbId: '900002', title: 'Тихая гавань', status: 'provisional', sources: ['https://www.wikidata.org/wiki/Q2']}}, people: {'actor/mira-sol': {name: 'Мира Соль', original: 'Mira Sol'}}});
   records.set('enrichment/prediction-queue.json', {schemaVersion: 3, programmeRunId: G1, hotPending: ['quiet'], coldPending: [], pending: ['quiet'], retries: {}, lastCheckAt: new Date(Date.now() - 3600000).toISOString(), lastBatch: {finishedAt: new Date(Date.now() - 3600000).toISOString(), stage: 'complete'}}); etags.set('enrichment/prediction-queue.json', 'queue-1');
   records.set('epg/resolver-continuation.json', {stage: 'complete', reason: null, at: new Date(Date.now() - 3600000).toISOString(), remainingChunks: 0, programmeRunId: G1, hopId: 'hop-1'}); etags.set('epg/resolver-continuation.json', 'cont-1');
   // AIR-598: the health view classifies the queue with the shared Discovery rule: a complete series is proven empty by the zero reading of its own generation.

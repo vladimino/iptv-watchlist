@@ -151,6 +151,8 @@ const record=(body,key)=>(body.records||[]).find(item=>item.key===key);
  assert.ok(!reads.includes('metadata.json'));
  assert.equal(mid.body.collection.state,'ok','identity timeout stubs metadata, not collection facts already in the index');
  assert.ok(mid.body.collection.total>=1,'collection total stays live from the index');
+ assert.ok(mid.body.degraded.includes('metadata'),'the failed identity read is named');
+ assert.equal(mid.body.recommendations.newUnseen.state,'unknown','a failed identity read is unknown, never an empty link set');
 }
 {
  seedFooter();
@@ -204,6 +206,19 @@ const record=(body,key)=>(body.records||[]).find(item=>item.key===key);
  const r=await exported(env);
  assert.equal(r.status,503,'open export rechecks the marker after the D1 projection');
  assert.equal(r.body.reason,'film_person_generation_moved');
+}
+
+{// AIR-819: a failed export read is a refusal; the local stand-in has no canonical value and says null; neither reads a mirror
+ const MIRRORS=['metadata.json','titles.json','people.json'],noMirror=label=>assert.deepEqual(reads.filter(key=>MIRRORS.includes(key)),[],label+' reads no R2 mirror');
+ seedFooter();
+ const failed=await exported({DB:standin(database('open'),'open',{onQuery(text){if(/LEFT JOIN film_metadata/.test(text))throw new Error('D1 is down');}})});
+ assert.deepEqual([failed.status,failed.body.reason],[503,'canonical_read_unavailable'],JSON.stringify(failed.body).slice(0,200));noMirror('a failed export');
+ seedFooter();
+ const local=await exported({FILM_PERSON_DB_OPTIONAL:'standin'});assert.equal(local.status,200);noMirror('the stand-in export');
+ for(const key of ['metadata.json','titles.json'])assert.deepEqual(record(local.body,key),{key,uploadedAt:null,etag:null,value:null},key);
+ seedFooter();
+ const shown=await footer({FILM_PERSON_DB_OPTIONAL:'standin'});assert.equal(shown.status,200);noMirror('the stand-in footer');
+ assert.equal(shown.body.recommendations.newUnseen.state,'unknown','no canonical metadata is unknown, never "nothing is linked"');assert.equal(shown.body.collection.state,'ok');
 }
 
 function seedH95Footer(){
@@ -278,5 +293,5 @@ function assertUnbridgedFooter(body,label){
  assert.equal(record(dump.body,'metadata.json').value['heat-1995'].identityBlocked,undefined);
 }
 
-console.log('canonical-footer-export: footer/status and diagnostics/export?group=global keep R2 at prepared, bounded D1 at open, STOP on held/unreadable/generation move without frozen-key GET');
+console.log('canonical-footer-export: footer/status and diagnostics/export?group=global refuse prepared, read bounded D1 at open, STOP on held/unreadable/generation move without frozen-key GET');
 
