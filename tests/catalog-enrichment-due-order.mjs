@@ -177,12 +177,14 @@ const throwFor=films=>text=>{if(/^SELECT .* FROM catalog_enrichment_state WHERE 
  const pinned="UPDATE published_epg_authority SET mode='d1',cutover='open',programme_run_id='p' WHERE id=1;";
  const rated=number=>`INSERT INTO film_rated_admission (film_id,tmdb,source_code,archive_sha256,title,year,receipt_key,receipt_film_key,verified_at,request_id,updated_at) VALUES ('${id(number)}','${number}','c${number}','${'a'.repeat(64)}','T',2000,'k','tmdb_${number}','${NOW}','q','${NOW}');`;
  const retried=(number,day)=>state(number,'core',{due:'2026-12-0'+day+'T00:00:00.000Z',retry:minutes('2026-12-0'+day+'T00:00:00.000Z',1)});
+ // live by a show only: the row is attached to the Film by film.id, whatever its storage id
+ const shown=number=>`INSERT INTO published_epg_show (programme_run_id,film_id,channel_id,start_ms,end_ms,basis,source_tmdb,canonical_film_id) VALUES ('p','tmdb_${number}','c1',${Date.parse(NOW)+3600000},${Date.parse(NOW)+7200000},'discovery','${number}','${id(number)}');`;
  // 30 background Films lack core and passed their retry earlier than the rated Film; an older live Film only needs credits
  const w=world(`INSERT INTO published_epg_generation (programme_run_id,phase,published_at,payload_sha256,created_at,discovery_replayed_at) VALUES ('p','published','${NOW}','${'b'.repeat(64)}','${NOW}','${NOW}');`+pinned
-  +range(30,i=>film(1000+i)+retried(1000+i,1))+film(2000)+rated(2000)+retried(2000,5)+film(3000)+rated(3000)+state(3000,'credits',{due:'2026-12-01T00:00:00.000Z'}));
+  +range(30,i=>film(1000+i)+retried(1000+i,1))+film(2000)+rated(2000)+retried(2000,5)+film(2001)+shown(2001)+retried(2001,6)+film(3000)+rated(3000)+state(3000,'credits',{due:'2026-12-01T00:00:00.000Z'}));
  const due=await pick(w,{window:5});
  assert.ok(due.background.length>0,'the Films without a live fact are background');
- assert.deepEqual([...due.live,...due.core.live].filter(item=>item.core).map(item=>item.filmId),[id(2000)],'the live Film that lacks core is found behind the background head');
+ assert.deepEqual([...due.live,...due.core.live].filter(item=>item.core).map(item=>item.filmId),[id(2000),id(2001)],'the live Films that lack core are found behind the background head');
  // the same Film seen by the ordinary window through a credits row only still lacks core
  const split=world(film(1)+state(1,'credits',{due:'2026-12-01T00:00:00.000Z'})+state(1,'core',{due:'2026-12-20T00:00:00.000Z'})+film(2)+state(2,'credits',{due:'2026-12-02T00:00:00.000Z'})+film(10)+state(10,'core',{due:'2026-12-10T00:00:00.000Z'}));
  const seen=await pick(split,{window:2});

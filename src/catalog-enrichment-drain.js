@@ -9,6 +9,7 @@ import {createGateReuse,database,many,one} from './film-person-authority.js';
 import {ANCHOR_WHERE,DISAGREES,LOCKED_CORE,OCCUPANCY_PART_WHERE,RUNNABLE_PART_WHERE,UNIVERSAL_SQL,acquireLease,catchupMarkedPreference,catchupStep,consumeSignal,justifiedFilms,mootPending,mootPresent,readCatchup,readControl,readUniversal,releaseLease,renewLease,runnableSignals,seedAhead} from './catalog-enrichment-store.js';
 import {anchorDigest,applicableSources,computeAnchors,nextClass,priorityClass,universalPriorityClass} from './catalog-enrichment-plan.js';
 import {usableCoreField,usableCoreReadiness} from './film-readiness.js';
+import {AVAILABILITY_PRIORITY_PAGE,availabilityPriorityFacts,openAvailabilityPriority} from './catalog-enrichment-availability.js';
 import {reportTick,admissionOpen} from './catalog-enrichment-episode-d1.js';
 import {processFilm,CODE_VERSION} from './catalog-enrichment-producer.js';
 import {scopeOn as personScopeOn,consumeSignals as consumePersonSignals,consumeDemoted as consumeDemotedSignals,peekDue as peekPersonDue,settleNameReceipts as settlePersonReceipts,runUnit as runPersonUnit,unitKey as personUnitKey,aiPage as personAiPage,runAi as runPersonAi} from './person-enrichment-lane.js';
@@ -63,12 +64,13 @@ export function countingEnv(env){
 // The AUTHORITATIVE relevance facts of ADR 0219 decision 5, read for the Films one pick examined. UNKNOWN IS NOT FALSE: a fact that cannot be established is null, and a Film with a null fact is live.
 //  personal   true: an authoritative Watchlist member or a verified rated admission. false: a Film held ONLY by the Discovery scope that has neither. A missing Watchlist projection row is never read as a negative for a Film
 //             any other scope holds (the projection lags its authority by design).
-//  available  true: a member of the pinned PUBLISHED EPG generation; false: the pinned generation is readable and the Film is not in it; null: no readable pinned generation.
+//  available  `availabilityPriorityFacts` (catalog-enrichment-availability.js), by `film.id`. true: a known show in the pinned generation; false: none, with complete coverage and a finished Discovery replay; null: unknown, or not asked
+//             because the class does not depend on it.
 // AIR-811 (ADR 0244 decision 5, owner choice O-1b): with `universal` on, the facts are THREE-VALUED and scope-independent.
 //  personal   true: a `watchlist_film` row, a `film_rated_admission` row, a KNOWN unsettled ADR 0232 occurrence of the Film, or (ADR 0264 option A) a Watchlist add observation while core is not yet usable.
 //             false only when every table that could hold those facts was readable and holds none, or when (1)–(3) are absent and the only remaining add observation is for a Film whose core is already usable.
 //             An unreadable add-observation source is unknown. Otherwise null (unknown).
-//  available  unchanged: true or false from the pinned generation, null when it is not readable.
+//  available  the same three-valued fact as above.
 //  `occurrences` is the outcome of the injected reader: {state:'absent'} | {state:'present', films:Set, complete} | {state:'unknown'} | null (no reader: unknown). Membership rows are not read and `cohorts` is empty: the cohort is a
 //  retained index key and no input of the class.
 const NO_SUCH_TABLE=/no such table/i;
@@ -128,7 +130,35 @@ async function addObservationCoreStates(handle,filmIds){
   return {ok:true,states};
  }catch{return {ok:false,states};}
 }
-export async function relevanceFacts(env,filmIds,{universal=false,occurrences=null}={}){
+// The Films whose class the availability fact can change: a personal Film is live whatever it says, and so is a universal Film with an unknown personal fact.
+const dependsOnAvailability=(universal,personal)=>universal?personal===false:personal!==true;
+const classOf=(universal,fact)=>universal?universalPriorityClass({personal:fact.personal,available:fact.available}):priorityClass({cohorts:fact.cohorts,personal:fact.personal,available:fact.available});
+// The first slice of dependent Films a head search asks for; later slices are a whole page of the reader. Engineering default: a small first slice finds both heads of a mixed pick.
+export const HEAD_FIRST_SLICE=12;
+// The entries a pick must classify to know, for every kind of Film (`kindOf`), its next live and its next background one. `ordered` (due order) is walked once, slice by slice: a kind whose two heads are known is passed over, and only
+// the whole of a kind proves that one of its classes is empty. In each kind every entry before a head is classified, so the heads are those of a whole classification. A pin that moves leaves every Film unknown, as one read of the
+// whole pick would. Nothing is kept between picks.
+export async function classifyToHeads(env,ordered,facts,universal,kindOf=()=>'rest'){
+ const read=openAvailabilityPriority(env),heads=new Map(ordered.map(entry=>[kindOf(entry),new Set()])),classified=[];
+ const done=()=>[...heads.values()].every(found=>found.size===2);
+ let at=0,size=HEAD_FIRST_SLICE;
+ while(at<ordered.length&&!done()){
+  const slice=[],asked=[];
+  for(;at<ordered.length&&asked.length<size;at++){
+   const entry=ordered[at];
+   if(heads.get(kindOf(entry)).size===2)continue;
+   slice.push(entry);
+   if(dependsOnAvailability(universal,facts.get(entry.filmId).personal))asked.push(entry.filmId);
+  }
+  const known=await read(asked);
+  if(!known){for(const fact of facts.values())fact.available=null;return ordered;}
+  for(const [id,available] of known)facts.get(id).available=available;
+  for(const entry of slice){heads.get(kindOf(entry)).add(classOf(universal,facts.get(entry.filmId)));classified.push(entry);}
+  size=AVAILABILITY_PRIORITY_PAGE;
+ }
+ return classified;
+}
+export async function relevanceFacts(env,filmIds,{universal=false,occurrences=null,availability=true}={}){
  const handle=database(env);
  const facts=new Map(filmIds.map(id=>[id,{personal:null,available:null,cohorts:new Set()}]));
  if(!filmIds.length)return facts;
@@ -160,12 +190,6 @@ export async function relevanceFacts(env,filmIds,{universal=false,occurrences=nu
  const negativeReadable=watch.ok&&rated.ok&&scopes.ok&&(!universal||(occurrenceReadable&&clause4Readable)); // a "not personal" claim needs every source of personal facts to have been readable
  const held=new Map();
  for(const row of scopes.rows){if(!held.has(row.film_id))held.set(row.film_id,new Set());held.get(row.film_id).add(row.scope);}
- // The PUBLISHED EPG programme facts of the pinned generation. null: the authority or its members are unreadable, not pinned to a D1 generation, or the generation is not open (a projection or authority lag is unknown, never a negative).
- let members=null;
- try{
-  const pinned=await one(handle,"SELECT programme_run_id FROM published_epg_authority WHERE id=1 AND mode='d1' AND cutover='open' AND programme_run_id IS NOT NULL");
-  if(pinned)members=new Set((await many(handle,"SELECT DISTINCT film_id FROM published_epg_member WHERE programme_run_id=? AND kind IN ('programme','watchlist') AND film_id IN (SELECT value FROM json_each(?))",[pinned.programme_run_id,json])).map(row=>row.film_id));
- }catch{members=null;}
  for(const id of filmIds){
   const fact=facts.get(id),scopeSet=held.get(id)||new Set();
   if(universal){
@@ -180,8 +204,10 @@ export async function relevanceFacts(env,filmIds,{universal=false,occurrences=nu
    if(!scopeSet.size)fact.cohorts.add('live'); // an unreadable or empty membership is live by default
    fact.personal=positive.has(id)?true:(negativeReadable&&scopeSet.size&&[...scopeSet].every(scope=>scope==='discovery')?false:null);
   }
-  fact.available=members?members.has(id):null;
  }
+ // The availability fact is read LAST, by `film.id` (AIR-855, ADR 0248), and only for the Films whose class depends on it. A Film that is not asked keeps `available:null`.
+ const asked=availability?filmIds.filter(id=>dependsOnAvailability(universal,facts.get(id).personal)):[];
+ for(const [id,available] of await availabilityPriorityFacts(handle,asked))facts.get(id).available=available;
  return facts;
 }
 
@@ -341,8 +367,8 @@ export async function readAllOccurrences(reader,{limit=BUDGET.window,source=null
 export const MAX_PAGES=4;
 // The units an addressed pick may run: identity (the anchor check), the required core and, right after it, the titles (ADR 0279: showings are not judged absent before the TMDB and Wikidata titles are known). Credits and every other due row stay due for the ordinary service.
 export const ADDRESSED_PARTS=Object.freeze(['core','localization']);
-// AIR-816: the live-class facts that can be stated in SQL (Watchlist member, rated admission, member of the pinned published generation).
-const LIVE_FACT="(EXISTS (SELECT 1 FROM watchlist_film w WHERE w.film_id=s.film_id) OR EXISTS (SELECT 1 FROM film_rated_admission a WHERE a.film_id=s.film_id) OR EXISTS (SELECT 1 FROM published_epg_member m WHERE m.film_id=s.film_id AND m.kind IN ('programme','watchlist') AND m.programme_run_id=(SELECT programme_run_id FROM published_epg_authority WHERE id=1 AND mode='d1' AND cutover='open')))";
+// AIR-816: the live-class facts that can be stated in SQL (Watchlist member, rated admission, a show attached to the Film in the pinned published generation).
+const LIVE_FACT="(EXISTS (SELECT 1 FROM watchlist_film w WHERE w.film_id=s.film_id) OR EXISTS (SELECT 1 FROM film_rated_admission a WHERE a.film_id=s.film_id) OR EXISTS (SELECT 1 FROM published_epg_show h WHERE h.canonical_film_id=s.film_id AND h.programme_run_id=(SELECT programme_run_id FROM published_epg_authority WHERE id=1 AND mode='d1' AND cutover='open')))";
 const CORE_WHERE=RUNNABLE_PART_WHERE+" AND +s.part='core' AND NOT EXISTS (SELECT 1 FROM catalog_enrichment_state t WHERE t.film_id=s.film_id AND t.part='core' AND t.status IN ('complete','complete_with_gaps'))";
 const STREAMS=Object.freeze({
  runnable:{where:RUNNABLE_PART_WHERE,key:'COALESCE(s.retry_at,\'\'),s.due_since,s.film_id,s.part,s.source,s.slot',cursor:['','','','','',0],extra:`, ${LOCKED_CORE} AS locked, ${DISAGREES} AS disagree`},
@@ -373,9 +399,11 @@ function orderDueEntries(entries,preferMarked){
  if(!preferMarked)return [...entries].sort(byDueSince);
  return [...entries].sort((a,b)=>(b.marked?1:0)-(a.marked?1:0)||byDueSince(a,b));
 }
+// `availability` says how much of the by-film fact a caller needs (AIR-855). 'all' (the default): every Film is classified. 'heads' (the drain's pick): `live`, `background` and the two `core` lists hold the Films classified until the heads the
+// drain takes are known, so each has the head and the emptiness of the whole classification, per kind of Film, and nothing else is promised. 'none' (the runnable check): nothing is read and only the total of the lists means anything.
 // RANGE EXHAUSTED is distinguished from PAGE BUDGET EXHAUSTED: `incomplete` is true when a stream stopped at its page budget with more of its range unread and found nothing, so "nothing found" is not "nothing there". The caller keeps a
 // `cursors` map for the run: an incomplete stream continues from its cursor at the next pick (real forward progress past a head of rows that are not runnable), and a stream that found work or exhausted its range starts again at its head.
-export async function dueFilms(env,{now,window=BUDGET.window,skip=new Set(),addressedSkip=new Set(),maxPages=MAX_PAGES,cursors=null,universal=false,occurrences=null}){
+export async function dueFilms(env,{now,window=BUDGET.window,skip=new Set(),addressedSkip=new Set(),maxPages=MAX_PAGES,cursors=null,universal=false,occurrences=null,availability='all'}){
  const handle=database(env);
  const examined={live:0,history:0},picked=new Map(),coreOnly=new Map(),blocked=[]; // `coreOnly`: the heads of the core stream, never merged into the ordinary window
  const coreFull=new Set(); // the cohort ranges whose core window did not reach the end of the range
@@ -420,17 +448,19 @@ export async function dueFilms(env,{now,window=BUDGET.window,skip=new Set(),addr
  // a Film of the ordinary window whose core row lies outside that window still lacks core
  for(const [filmId] of coreOnly)if(picked.has(filmId)){picked.get(filmId).core=true;coreOnly.delete(filmId);}
  const preferMarked=universal&&picked.size>0&&await catchupMarkedPreference(env);
- const facts=await relevanceFacts(handle,[...picked.keys(),...coreOnly.keys()],{universal,occurrences});
+ const facts=await relevanceFacts(handle,[...picked.keys(),...coreOnly.keys()],{universal,occurrences,availability:availability==='all'});
  // ADR 0280: "lacks core" is derived from the state rows: a due core row or a pending anchor check, and no terminal core of any source.
  if(universal){
   const candidates=[...picked.values()].filter(item=>item.core).map(item=>item.filmId); // the core stream excludes terminal cores itself
   if(candidates.length)for(const row of await many(handle,"SELECT DISTINCT film_id FROM catalog_enrichment_state WHERE film_id IN (SELECT value FROM json_each(?)) AND part='core' AND status IN ('complete','complete_with_gaps')",[JSON.stringify(candidates)]))picked.get(row.film_id).core=false;
  }
  const out={live:[],background:[],blocked,examined,pages,incomplete,addressed:[],preferMarked,core:{live:[],background:[]}};
- for(const entry of orderDueEntries([...picked.values(),...coreOnly.values()],preferMarked)){
+ const ordered=orderDueEntries([...picked.values(),...coreOnly.values()],preferMarked);
+ // The three kinds of Film the drain takes a separate head from in each class (ADR 0280): the core stream's own, the window's Films that lack core, and the others.
+ const kindOf=entry=>coreOnly.has(entry.filmId)?'stream':universal&&entry.core?'lacking':'rest';
+ for(const entry of availability==='heads'?await classifyToHeads(handle,ordered,facts,universal,kindOf):ordered){
   const fact=facts.get(entry.filmId);
-  const klass=universal?universalPriorityClass({personal:fact.personal,available:fact.available}):priorityClass({cohorts:fact.cohorts,personal:fact.personal,available:fact.available});
-  (coreOnly.has(entry.filmId)?out.core:out)[klass].push({filmId:entry.filmId,dueSince:entry.dueSince,personal:fact.personal,available:fact.available,...(universal&&entry.core?{core:true}:{})});
+  (coreOnly.has(entry.filmId)?out.core:out)[classOf(universal,fact)].push({filmId:entry.filmId,dueSince:entry.dueSince,personal:fact.personal,available:fact.available,...(universal&&entry.core?{core:true}:{})});
  }
  // AIR-811 (O-2a): addressed obligations are selected by film_id AHEAD of the window; the caller works them first and then continues with the ordinary classes in the same pick (work-conserving).
  if(universal)out.addressed=await addressedFilms(handle,{now,occurrences,skip:new Set([...skip,...addressedSkip]),limit:window});
@@ -535,7 +565,7 @@ export async function hasRunnableWork(env,{now,reader=undefined,state=null,aiOn=
  }
  // Person is not a reason to stay runnable while a Watchlist first-core obligation exists (including backoff); otherwise park recheck cancels a backoff park and the inbox eats the next slice
  if(!outstanding.length&&await hasPersonRunnable(env,{now,aiOn}))return true; // scope off or a pre-0065 schema reads false inside the store; any other failure makes the proof unknown, as for the Film side
- const due=await dueFilms(env,{now,universal,occurrences});
+ const due=await dueFilms(env,{now,universal,occurrences,availability:'none'});
  // The leased drain always performs the version wake. Only probe it here if it could change the decision.
  return due.live.length+due.background.length+due.core.live.length+due.core.background.length+due.addressed.length>0||due.incomplete||repairPending(env);
 }
@@ -810,7 +840,7 @@ export async function drain(rawEnv,{runId,clock=()=>new Date().toISOString(),too
     if(await runPersonPick(floorPick,null))floorUnits++;
     continue;
    }
-   const due=await dueFilms(env,{now:clock(),skip,addressedSkip,cursors,universal,occurrences,window:budget.window||BUDGET.window});
+   const due=await dueFilms(env,{now:clock(),skip,addressedSkip,cursors,universal,occurrences,window:budget.window||BUDGET.window,availability:'heads'});
    // forward progress: a window with no addressed candidate is passed over (the cursor moves to the continuation; the end of the list wraps to the head), a window with one stays until it is worked
    if(universal&&occurrences?.state==='present'&&!due.addressed.some(item=>!item.diary))occAfter=occurrences.next;
    let cleared=0;
