@@ -4,6 +4,7 @@
 import fs from 'node:fs';
 import vm from 'node:vm';
 import {installViewIndexFixture} from './view-index-fixture.mjs';
+import {installAdminDictionaryFixture} from './film-metadata-fixture.mjs';
 import assert from 'node:assert/strict';
 import {webcrypto} from 'node:crypto';
 import {scoped,scopedImports} from '../scripts/bundle-scope.mjs';
@@ -47,6 +48,7 @@ vm.runInContext(fs.readFileSync('src/worker.js','utf8').replace('export default'
 installViewIndexFixture(context);
 // AIR-558: the real token is a D1 read (D1 stays up when R2 fails); the seam's token opens an R2 body, so cancel it and tolerate an R2 outage.
 vm.runInContext("viewIndexD1Version=async function(env){let object=null;try{object=await env.BUCKET.get('enrichment/view-index.json');}catch{}try{await object?.body?.cancel?.();}catch{}return 'fixture:'+(object?.etag??'none');}",context);
+const dictionaries=installAdminDictionaryFixture(context);// AIR-819
 const worker=context.worker,constant=name=>vm.runInContext(name,context);
 const resetCache=()=>vm.runInContext('ADMIN_SNAPSHOT_CACHE=null',context);
 
@@ -97,8 +99,6 @@ function seed(){
  ];
  records.set(POINTER,{phase:'published',programmeRunId:G1,publishedAt:ago(5*H)});etags.set(POINTER,'ptr-1');
  records.set(programmeKey(G1),{runId:G1,updatedAt:ago(5*H),watchlistCount:films.length,films,people:{directors:[],actors:[]},stats:{}});etags.set(programmeKey(G1),'prog-1');
- records.set('titles.json',{});etags.set('titles.json','titles-1');
- records.set('people.json',{});etags.set('people.json','people-1');
  records.set(VIEW_INDEX,{p00:current(),p01:current({tasteProfileHash:'old'}),q2:{actualRating:3}});etags.set(VIEW_INDEX,'view-1');
  records.set(PROFILE,profile);etags.set(PROFILE,'profile-1');
  records.set(QUEUE,{schemaVersion:3,programmeRunId:G1,hotPending:['q2'],coldPending:['b3','c4','d5'],pending:['q2'],retries:{c4:{attempts:2,retryAt:NOW+10*H,failedAt:ago(H),kind:'model'},d5:{attempts:1,retryAt:NOW+H,failedAt:ago(H),kind:'quota'}},lastCheckAt:ago(H),lastBatch:{finishedAt:ago(H),stage:'complete'},refreshedAt:ago(H)});etags.set(QUEUE,'queue-1');

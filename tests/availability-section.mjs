@@ -1,5 +1,5 @@
-// AIR-853 (ADR 0248 decisions 6 to 8 and 14; E5a, offline part): the dormant by-film `availability` section of FilmAggregateV1 (src/availability-section.js) against the storage-id section the
-// aggregate still serves. The later switch is applied here to a temporary copy of `src`, so both forms run through the REAL readFilmAggregate and readFilmReadiness on the same database.
+// AIR-853 (ADR 0248 decisions 6 to 8 and 14; E5a, offline part): the by-film `availability` section of FilmAggregateV1 (src/availability-section.js) against the storage-id section the
+// aggregate served before. The previous form is restored in a temporary copy of `src`, so both forms run through the REAL readFilmAggregate and readFilmReadiness on the same database.
 // Synthetic fixtures on the full migration chain with the D1 limits that matter to one large statement. Nothing here calls Cloudflare, R2, TMDB or production D1.
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
@@ -9,11 +9,11 @@ import path from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {d1Standin} from './d1-standin.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
-import {readFilmAggregate,countedDatabase,fenceOf,CURRENT_SHOWS_MAX} from '../src/film-aggregate.js';
+import {readFilmAggregate,countedDatabase,fenceOf} from '../src/film-aggregate.js';
 import {readFilmReadiness} from '../src/film-readiness-composition.js';
 import {resolveFilmIdentity,createStatementBudget,REQUEST_STATEMENT_BUDGET} from '../src/film-aggregate-resolver.js';
 import {availabilitySectionByFilmId} from '../src/availability-section.js';
-import {availabilityOfResolution,readAvailabilityByFilm} from '../src/availability-reader.js';
+import {availabilityOfResolution,readAvailabilityByFilm,AVAILABILITY_READ_PER_FILM_MAX} from '../src/availability-reader.js';
 
 const root=fs.mkdtempSync(path.join(os.tmpdir(),'iptv-availability-section-'));
 process.on('exit',()=>{try{fs.rmSync(root,{recursive:true,force:true});}catch{/* best effort */}});
@@ -52,24 +52,40 @@ async function section(file,id,{between=null,budget=createStatementBudget(REQUES
  return {...out.section,holds,statements:executed(env)-before,resolution};
 }
 
-// ---- The later switch, applied to a temporary copy of the sources: one import and one call. ----
-const SWITCH=[
- ['fence=>availabilitySection(db,fence,set)','fence=>availabilitySectionByFilmId(db,fence,resolution)'],
- ["\nexport {FILM_AGGREGATE_CONTRACT};","\nimport {availabilitySectionByFilmId} from './availability-section.js';\nexport {FILM_AGGREGATE_CONTRACT};"],
-];
-const switched=path.join(root,'src');
-fs.cpSync('src',switched,{recursive:true});
+// ---- The reference: the storage-id section the aggregate served before the switch (verbatim), put back into a temporary copy of the sources. It exists only here, to compare answers. ----
+const PREVIOUS=String.raw`const CURRENT_SHOWS_MAX=50;
+const AVAILABILITY_SQL="SELECT (SELECT json_object('rows',COUNT(*),'mode',MAX(mode),'cutover',MAX(cutover),'programmeRunId',MAX(programme_run_id),'generation',MAX(generation)) FROM published_epg_authority WHERE id=1) AS marker,"
+ +'(SELECT json_group_array(json_array(film_id,channel_id,channel,start_ms,end_ms,epg_title,basis)) FROM (SELECT film_id,channel_id,channel,start_ms,end_ms,epg_title,basis FROM published_epg_show WHERE programme_run_id=(SELECT programme_run_id FROM published_epg_authority WHERE id=1) AND film_id IN (SELECT value FROM json_each(?)) ORDER BY start_ms,channel_id,film_id LIMIT ?)) AS shows';
+async function availabilitySection(db,fence,set){
+ const params=[JSON.stringify(set.storageIds),CURRENT_SHOWS_MAX+1];
+ const r=await row(db,AVAILABILITY_SQL,params);
+ const marker=json(r.marker),shows=list(r.shows);
+ if(Number(marker?.rows)!==1||marker.mode!=='d1'||marker.cutover!=='open')return {section:unavailable('published_epg_unavailable')};
+ if(!marker.programmeRunId)return {section:unavailable('no_published_generation')};
+ const truncated=shows.length>CURRENT_SHOWS_MAX;
+ const current=shows.slice(0,CURRENT_SHOWS_MAX).map(s=>({storageId:String(s[0]),channelId:String(s[1]),channel:s[2]??null,startMs:Number(s[3]),endMs:s[4]==null?null:Number(s[4]),epgTitle:s[5]??null,basis:s[6]??null}));
+ const token={programmeRunId:marker.programmeRunId,generation:Number(marker.generation),shows:digestOf(shows)};
+ const status=truncated||set.overflow?'partial':'present';
+ const section={status,source:'published_epg',token,current,...(truncated?{reason:'shows_limit'}:set.overflow?{reason:'budget_exceeded'}:{})};
+ // The generation alone does not move when Discovery assigns or revalidates shows of a run (AIR-529): the show rows read are part of the fence.
+ const after=async()=>{if(!fence.redeem())return false;const a=await row(db,AVAILABILITY_SQL,params);return digestOf({m:json(a.marker),s:list(a.shows)})===digestOf({m:marker,s:shows});};
+ return {section,after};
+}
+`;
+const previous=path.join(root,'src');
+fs.cpSync('src',previous,{recursive:true});
 fs.writeFileSync(path.join(root,'package.json'),'{"type":"module"}');
 {
  let text=fs.readFileSync('src/film-aggregate.js','utf8');
- for(const [from,to] of SWITCH){assert.equal(text.split(from).length,2,'the switch has exactly one anchor: '+from);text=text.replace(from,()=>to);}
- fs.writeFileSync(path.join(switched,'film-aggregate.js'),text);
+ for(const [from,to] of [['fence=>availabilitySectionByFilmId(db,fence,resolution)','fence=>availabilitySection(db,fence,set)'],['// ---- display (decision 5',PREVIOUS+'// ---- display (decision 5']]){assert.equal(text.split(from).length,2,'one anchor: '+from);text=text.replace(from,()=>to);}
+ fs.writeFileSync(path.join(previous,'film-aggregate.js'),text);
 }
-const after={aggregate:(await import(pathToFileURL(path.join(switched,'film-aggregate.js')))).readFilmAggregate,readiness:(await import(pathToFileURL(path.join(switched,'film-readiness-composition.js')))).readFilmReadiness};
+const before={aggregate:(await import(pathToFileURL(path.join(previous,'film-aggregate.js')))).readFilmAggregate,readiness:(await import(pathToFileURL(path.join(previous,'film-readiness-composition.js')))).readFilmReadiness};
+const after={aggregate:readFilmAggregate,readiness:readFilmReadiness};
 // Every other byte of the response is the same; of the section only the two added fields and the content of the show digest differ.
 const comparable=body=>{const {coverage,lifecycle,...availability}=body.availability;return {...body,availability:{...availability,token:availability.token&&{...availability.token,shows:'digest'}}};};
 async function both(file,id){
- const a=envOf(file),b=envOf(file),old=await readFilmAggregate(a,id),neu=await after.aggregate(b,id);
+ const a=envOf(file),b=envOf(file),old=await before.aggregate(a,id),neu=await after.aggregate(b,id);
  return {old,neu,cost:[executed(a),executed(b)]};
 }
 async function equal(file,id,shows,label){
@@ -81,7 +97,7 @@ async function equal(file,id,shows,label){
  assert.equal(cost[1],cost[0],label+': the whole request costs the same number of statements');
  assert.ok(cost[1]<=REQUEST_STATEMENT_BUDGET,label);
  // The served route composes the same sections with the readiness evidence.
- const [ra,rb]=[await readFilmReadiness(envOf(file),id),await after.readiness(envOf(file),id)];
+ const [ra,rb]=[await before.readiness(envOf(file),id),await after.readiness(envOf(file),id)];
  assert.deepEqual(comparable(rb.body),comparable(ra.body),label+': readiness route');assert.deepEqual(rb.readiness,ra.readiness,label+': readiness');
  return neu.body.availability;
 }
@@ -173,8 +189,8 @@ async function equal(file,id,shows,label){
 // ---- 4. Caps ----
 {
  const file=blank();film(file,'film:a',{lids:['L1']});
- for(let i=0;i<CURRENT_SHOWS_MAX;i++)show(file,'L1',{canon:'film:a',lid:'L1',start:NOW-10*H+i*60000,channel:'c'+String(i).padStart(2,'0')});
- await equal(file,'film:a',CURRENT_SHOWS_MAX,'exactly the cap');
+ for(let i=0;i<AVAILABILITY_READ_PER_FILM_MAX;i++)show(file,'L1',{canon:'film:a',lid:'L1',start:NOW-10*H+i*60000,channel:'c'+String(i).padStart(2,'0')});
+ await equal(file,'film:a',AVAILABILITY_READ_PER_FILM_MAX,'exactly the cap');
  show(file,'L1',{canon:'film:a',lid:'L1',start:NOW,end:null,channel:'over'});
  const {old,neu}=await both(file,'film:a');
  assert.deepEqual([neu.body.availability.status,neu.body.availability.reason,neu.body.availability.current],[old.body.availability.status,old.body.availability.reason,old.body.availability.current],'one row over the cap: the same prefix and the same reason');
@@ -202,10 +218,10 @@ async function equal(file,id,shows,label){
  assert.deepEqual([broken.http,...gone(broken.body.availability)],[200,'unavailable','published_epg_unavailable',null,'unavailable',undefined]);
  assert.equal(broken.body.display.status!==undefined,true);
  // Every request budget: the same section is the first to go without, and no other section changes because of the new one.
- const file=base(),full=envOf(file);await readFilmAggregate(full,'film:a');
+ const file=base(),full=envOf(file);await before.aggregate(full,'film:a');
  let starved=0;
  for(let budgetLimit=executed(full)-8;budgetLimit<=executed(full)+2;budgetLimit++){
-  const [old,neu]=[await readFilmAggregate(envOf(file),'film:a',{budgetLimit}),await after.aggregate(envOf(file),'film:a',{budgetLimit})];
+  const [old,neu]=[await before.aggregate(envOf(file),'film:a',{budgetLimit}),await after.aggregate(envOf(file),'film:a',{budgetLimit})];
   assert.equal(neu.http,old.http,'budget '+budgetLimit);
   if(old.body.availability){assert.deepEqual(comparable(neu.body),comparable(old.body),'budget '+budgetLimit);if(neu.body.availability.reason==='budget_exceeded')starved++;}
  }
@@ -302,17 +318,27 @@ COMMIT;`);
  assert.ok(partly.steps<=bound.steps*1.2,`steps ${bound.steps} bound, ${partly.steps} with every other row of the generation unbound`);
 }
 
-// ---- 9. Dormant: production output cannot come from the new section yet ----
+// ---- 9. Wired: the aggregate serves this section and holds no storage-id availability statement ----
 {
  const aggregate=fs.readFileSync('src/film-aggregate.js','utf8');
- assert.ok(!/availability-section|availability-reader|availabilitySectionByFilmId/.test(aggregate),'the aggregate does not name the section');
- for(const name of fs.readdirSync('src',{recursive:true}).filter(name=>String(name).endsWith('.js')&&String(name)!=='availability-section.js'))
-  assert.ok(!/availability-section|AvailabilitySection|availabilitySectionByFilmId/.test(fs.readFileSync(path.join('src',String(name)),'utf8')),name+' does not reach the section');
- const scopes=fs.readFileSync('scripts/bundle-scope.mjs','utf8')+fs.readFileSync('build.mjs','utf8');
- assert.ok(!/=AvailabilitySection\b/.test(scopes),'no bundled scope takes a name from the section');
- assert.ok(scopes.indexOf("'AvailabilitySection'")<scopes.indexOf("scopedImports(aggregate,'FilmAggregate'"),'it is already in front of the aggregate, so the switch moves nothing');
+ assert.equal(aggregate.split('availabilitySectionByFilmId(db,fence,resolution)').length,2,'exactly one call');
+ assert.ok(!/AVAILABILITY_SQL|function availabilitySection\b|published_epg_show/.test(aggregate),'the replaced path is gone');
+ const scopes=fs.readFileSync('scripts/bundle-scope.mjs','utf8');
+ assert.ok(scopes.includes('const {availabilitySectionByFilmId}=AvailabilitySection;'),'the bundled aggregate takes the name from the section');
+ assert.ok(scopes.indexOf("'AvailabilitySection'")<scopes.indexOf("scopedImports(aggregate,'FilmAggregate'"),'which is scoped before it');
  const source=fs.readFileSync('src/availability-section.js','utf8').replace(/\/\/.*$/gm,'');
  assert.ok(!/\benv\b|process\.|\bflag/i.test(source),'no setting and no flag');
  assert.ok(!/\b(INSERT|UPDATE|DELETE|REPLACE)\b/.test(source),'read-only');
+}
+
+// ---- 10. A consumer that wants the shows of a `partial` Film gets them: every bound show stays in `current`. What is withheld is exactly the unbound row, which the previous section listed. ----
+{
+ const file=blank();film(file,'film:a',{lids:['L1'],movies:['10']});
+ show(file,'L1',{canon:'film:a',lid:'L1',channel:'known-1'});show(file,'tmdb_10',{canon:'film:a',tmdb:'10',start:NOW+H,channel:'known-2'});show(file,'L1',{lid:'L1',channel:'unbound'});
+ const {old,neu}=await both(file,'film:a');
+ assert.deepEqual([neu.body.availability.status,neu.body.availability.reason,neu.body.availability.current.map(s=>s.channelId)],['partial','unbound_rows',['known-1','known-2']]);
+ assert.deepEqual([old.body.availability.status,old.body.availability.current.map(s=>s.channelId)],['present',['known-1','unbound','known-2']]);
+ const served=await after.readiness(envOf(file),'film:a');
+ assert.deepEqual(served.body.availability.current.map(s=>s.channelId),['known-1','known-2'],'the served route keeps the shows of a partial Film');
 }
 console.log('availability-section: all sections passed');

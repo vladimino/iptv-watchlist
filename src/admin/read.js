@@ -1,11 +1,10 @@
 // Owner-only read API behind the existing Cloudflare Access application: GET /api/admin/*. One request reads one published
-// snapshot, the generation pointer, that generation's programme object, the two localization dictionaries (titles.json,
-// people.json) and the owner-review overlay (admin/owner-reviews.json), projects Film and Person records from it in
+// snapshot, the generation pointer, that generation's programme object, the two localization dictionaries (canonical D1
+// only, AIR-819) and the owner-review overlay (admin/owner-reviews.json), projects Film and Person records from it in
 // memory and pages them with the pure query library (AdminQuery).
 // Nothing here lists the bucket, falls back to the root programme object, reads a lease, the resolution ledger, the
 // discovery snapshot or an enrichment object, writes, starts work or calls another service. The contract is
 // docs/reference/api/admin.md; the read model is docs/reference/domain/admin-read-contract.md.
-const ADMIN_TITLES_KEY='titles.json',ADMIN_PEOPLE_KEY='people.json';
 const ADMIN_FILM_PERSON_REFUSALS=['film_person_held','film_person_unavailable','film_person_generation_moved','canonical_read_unavailable','canonical_read_not_authoritative'];
 const adminStorageRefusal=error=>ADMIN_FILM_PERSON_REFUSALS.includes(error?.code)?json({error:'storage_unavailable',reason:error.code},503):null;
 function adminProgrammePeople(programme){
@@ -19,7 +18,8 @@ async function adminFinish(env,gate,response){
  if(gate&&typeof CanonicalCatalogReader!=='undefined')await CanonicalCatalogReader.catalogReaderStill(env,gate);
  return response;
 }
-async function adminLoadDictionaries(env,bucket,programme,cache,gate){
+// The provisional titles and Person names of the snapshot. D1 is the only source; the explicit local stand-in (the Film/Person domain is not installed, ADR 0162) has no dictionary and says so (`dictionary_missing`).
+async function adminLoadDictionaries(env,programme,gate){
  if(gate?.mode==='d1'){
   const films=Array.isArray(programme.body?.films)?programme.body.films:[];
   const titlesBody=await CanonicalCatalogReader.catalogTitlesFromD1(env,films,gate);
@@ -27,9 +27,8 @@ async function adminLoadDictionaries(env,bucket,programme,cache,gate){
   const version='d1:'+gate.generation;
   return {titles:{present:true,version,etag:version,uploaded:null,body:titlesBody},people:{present:true,version,etag:version,uploaded:null,body:peopleBody}};
  }
- const titles=await adminReadObject(bucket,ADMIN_TITLES_KEY,cache?.titles||null);
- const people=await adminReadObject(bucket,ADMIN_PEOPLE_KEY,cache?.people||null);
- return {titles,people};
+ const none=()=>({present:false,version:null,etag:null,uploaded:null,body:null});
+ return {titles:none(),people:none()};
 }
 const ADMIN_LIMIT_DEFAULT=25,ADMIN_QUERY_MAX=200,ADMIN_CURSOR_MAX=4000,ADMIN_PIN_MAX=2000,ADMIN_ID_MAX=200;
 const ADMIN_RUN_ID=/^[A-Za-z0-9_-]{1,80}$/;
@@ -97,15 +96,10 @@ function adminDecodeCursor(raw,tuple){
  if(!pin||!adminSameTuple(pin,tuple))return null;
  return raw.slice(at+1)||null;
 }
-function adminSkew(programmeAt,titles,titlesAt,people,peopleAt){
- const reasons=[];
- const programme=adminClock(programmeAt),titlesClock=adminClock(titlesAt),peopleClock=adminClock(peopleAt);
- if(programme!==null&&titlesClock!==null&&titlesClock>programme)reasons.push('titles_newer');
- if(programme!==null&&peopleClock!==null&&peopleClock>programme)reasons.push('people_newer');
- if(programme!==null&&((titlesClock!==null&&titlesClock<programme)||(peopleClock!==null&&peopleClock<programme)))reasons.push('dictionary_older');
- if(!titles.present||!people.present)reasons.push('dictionary_missing');
- if(programme===null||(titles.present&&titlesClock===null)||(people.present&&peopleClock===null))reasons.push('timestamp_missing');
- return reasons;
+// D1 dictionaries are read with the snapshot and have no clock of their own, so they cannot be skewed. Only the local stand-in, which has none, reports a reason.
+function adminSkew(programmeAt,gate){
+ if(gate?.mode==='d1')return [];
+ return ['dictionary_missing',...(adminClock(programmeAt)===null?['timestamp_missing']:[])];
 }
 function adminConflicts(list){
  return (Array.isArray(list)?list:[]).filter(item=>item&&typeof item==='object').map(item=>({value:item.value??null,source:item.source??null,reason:item.reason??null,authority:item.authority??null}));
@@ -251,7 +245,7 @@ function adminProjection(programme,titles,people,clock,reviews){
 // While the published EPG marker is d1, the pointer and the programme body come from D1.
 // A missing document or a failed read does not fall through to another R2 generation.
 // The body is the sealed document: no Admin answer uses a show field, so the shows Discovery assigned are not read (ADR 0248 decision 14, AIR-857).
-// Dictionaries: at open they come from bounded D1; only the explicit local stand-in (legacy marker state, ADR 0162) still answers from the frozen R2 titles.json/people.json.
+// Dictionaries: canonical D1 only (AIR-819).
 // PublishedEpg is absent in tests that load this file alone.
 async function adminD1Programme(env){
  if(typeof PublishedEpg==='undefined'||typeof PublishedEpg.currentGeneration!=='function')return null;
@@ -295,7 +289,7 @@ async function adminLoadSnapshot(env,hasPin,passedGate){
     return {error:hasPin?'stale_pin':'programme_unavailable'};
    }
   }
-  const dictionaries=await adminLoadDictionaries(env,bucket,programme,cache,filmPersonGate);
+  const dictionaries=await adminLoadDictionaries(env,programme,filmPersonGate);
   const titles=dictionaries.titles,people=dictionaries.people;
   let reviews=null;
   if(typeof OwnerReview!=='undefined'&&typeof OwnerReview.loadSnapshotReviews==='function')reviews=await OwnerReview.loadSnapshotReviews(env,cache?.reviews||null);
@@ -303,15 +297,13 @@ async function adminLoadSnapshot(env,hasPin,passedGate){
   const tuple=adminTuple(run,pointer,programme,titles,people,reviews);
   if(cache&&adminSameTuple(cache.tuple,tuple))return cache;
   const programmeUpdatedAt=typeof programme.body.updatedAt==='string'&&programme.body.updatedAt?programme.body.updatedAt:programme.uploaded||(typeof pointer.body.publishedAt==='string'?pointer.body.publishedAt:null);
-  const titlesUpdatedAt=titles.present?(typeof titles.body?.updatedAt==='string'&&titles.body.updatedAt?titles.body.updatedAt:titles.uploaded):null;
-  const peopleUpdatedAt=people.present?(typeof people.body?.updatedAt==='string'&&people.body.updatedAt?people.body.updatedAt:people.uploaded):null;
-  const skewReasons=filmPersonGate?.mode==='d1'?[]:adminSkew(programmeUpdatedAt,titles,titlesUpdatedAt,people,peopleUpdatedAt);
+  const skewReasons=adminSkew(programmeUpdatedAt,filmPersonGate);
   const clockMs=adminClock(programmeUpdatedAt),clock=clockMs===null?null:new Date(clockMs).toISOString();
   const reviewBody=reviews.present&&reviews.body&&typeof reviews.body==='object'&&!Array.isArray(reviews.body)?reviews.body:{};
   const records=adminProjection(programme.body,titles.present&&titles.body&&typeof titles.body==='object'?titles.body:{},people.present&&people.body&&typeof people.body==='object'?people.body:{},clock,reviewBody);
   const snapshot={
    tuple,filmPersonGate,reviewEtag:reviews.etag||null,reviewCache:reviews.present?{version:reviews.version,body:reviews.body}:null,pointer:{version:pointer.version,body:pointer.body,...(pointer.authority?{authority:pointer.authority}:{})},programme:{version:programme.version,body:programme.body},titles:{version:titles.version,body:titles.body},people:{version:people.version,body:people.body},reviews:{version:reviews.version,body:reviews.present?reviews.body:null,present:reviews.present},records,
-   info:{programmeRunId:run,programmeUpdatedAt,titlesUpdatedAt,peopleUpdatedAt,skew:skewReasons.length>0,skewReasons,films:records.films.length,people:records.people.length},
+   info:{programmeRunId:run,programmeUpdatedAt,titlesUpdatedAt:null,peopleUpdatedAt:null,skew:skewReasons.length>0,skewReasons,films:records.films.length,people:records.people.length},
   };
   ADMIN_SNAPSHOT_CACHE=snapshot;
   return snapshot;

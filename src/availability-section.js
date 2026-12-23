@@ -1,7 +1,6 @@
-// ADR 0248 decisions 6 to 8 and 14: the `availability` section of FilmAggregateV1 read by `film.id`. DORMANT: nothing calls it; the aggregate still serves its storage-id section.
-// It takes the place of that section's one call and has its signature apart from the last argument: (counted db, the section's reserved fence, the request's own identity resolution).
-// It reads the shared by-film reader for the resolved survivor and never a legacy storage key: one statement before, the same statement after every other section read, the same number of statements as the
-// section it replaces. Every D1 failure other than absent columns is thrown to the aggregate's section guard, which types it and returns the reservation.
+// ADR 0248 decisions 6 to 8 and 14: the `availability` section of FilmAggregateV1 read by `film.id`. `readSections` of the aggregate calls it.
+// Arguments: (counted db, the section's reserved fence, the request's own identity resolution).
+// It reads the shared by-film reader for the resolved survivor and never a legacy storage key: one statement before, the same statement after every other section read. Every D1 failure other than absent columns is thrown to the aggregate's section guard, which types it and returns the reservation.
 //
 // Consumers of the section keep what they read: `status`, `source`, `reason`, `token` {programmeRunId, generation, shows} and `current` with the same seven fields and order. Added are
 // - `coverage` {status: 'known_only'|'incomplete', reasons}: `incomplete` always comes with `status: 'partial'`, so a consumer that accepts only `present` treats the shows as unproved;
@@ -12,7 +11,7 @@ import {one} from './film-person-authority.js';
 
 const SOURCE='published_epg';
 const unavailable=reason=>({status:'unavailable',reason,token:null,tokenStatus:'unavailable'});
-// The reasons the replaced section already had keep their names; every other coverage reason is served under its own.
+// The reasons of the section's earlier storage-id form keep their names; every other coverage reason is served under its own.
 const SECTION_REASON={cap_exhausted:'shows_limit',alias_overflow:'budget_exceeded'};
 const MARKER_REASON={published_marker_invalid:'published_epg_unavailable'};
 const reasonOf=reasons=>SECTION_REASON[Object.keys(SECTION_REASON).find(reason=>reasons.includes(reason))]??reasons[0];

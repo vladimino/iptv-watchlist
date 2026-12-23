@@ -7,6 +7,7 @@ import assert from 'node:assert/strict';
 import {webcrypto} from 'node:crypto';
 import {bundleAdmin} from '../src/admin/bundle.js';
 import {loadArchiveWorker} from './fixtures/letterboxd-archive-worker.mjs';
+import {installAdminDictionaryFixture} from './film-metadata-fixture.mjs';
 import {exportArchive, zipArchive} from './fixtures/letterboxd-archive.mjs';
 
 const html = fs.readFileSync('public/admin-letterboxd.html', 'utf8');
@@ -57,7 +58,8 @@ const bucket = {
   async list() {throw new Error('the page never lists');},
 };
 const put = (key, value) => records.set(key, JSON.stringify(value));
-const {worker, facts} = loadArchiveWorker({now: NOW, console: {log() {throw new Error('log');}, warn() {throw new Error('log');}, error() {throw new Error('log');}, info() {throw new Error('log');}}, fetch: async () => {throw new Error('no outbound request');}});
+const {context, worker, facts} = loadArchiveWorker({now: NOW, console: {log() {throw new Error('log');}, warn() {throw new Error('log');}, error() {throw new Error('log');}, info() {throw new Error('log');}}, fetch: async () => {throw new Error('no outbound request');}});
+installAdminDictionaryFixture(context); // AIR-819: the preview reads canonical metadata; the local stand-in has none and answers partial
 const film = (id, title, year) => ({id, tmdbId: null, title, original: title, titleRu: title, titleStatus: 'verified', year, directors: [], actors: [], shows: []});
 put('epg/published-generation.json', {phase: 'published', programmeRunId: G1, publishedAt: new Date(NOW - D).toISOString()});
 put('epg/generations/' + G1 + '/programme.json', {runId: G1, updatedAt: new Date(NOW - D).toISOString(), films: [film('a1', 'Alpha <b>', 2001), film('b2', 'Beta', 2002)], people: {directors: [], actors: []}, stats: {}});

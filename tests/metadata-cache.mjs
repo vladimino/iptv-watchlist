@@ -7,7 +7,7 @@ import {spawnSync} from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import {commitMetadataCache,loadMetadataWorkingSet,mergeWatchlistFilm,metadataCacheColumns,metadataPending,readAuthority,saveMetadataWorkingSet,METADATA_FRESH_MS} from '../src/metadata-cache.js';
+import {commitMetadataCache,loadMetadataRecords,loadMetadataWorkingSet,mergeWatchlistFilm,metadataCacheColumns,metadataPending,readAuthority,saveMetadataWorkingSet,METADATA_FRESH_MS} from '../src/metadata-cache.js';
 import {MemoryBucket} from './memory-bucket.mjs';
 import {d1Standin} from './d1-standin.mjs';
 
@@ -389,6 +389,31 @@ function pauseAuthoritySelect(db,nth){
  assert.equal(rejected||loaded.records.heat.synopsis==='g3-distinct',true);
  assert.equal(payload(db,'heat').synopsis,'g3-distinct');
  assert.equal(payload(db,'heat').stamp,'g3');
+}
+
+// AIR-819: the Letterboxd ports read the records of the films they name, never the whole cache.
+{
+ const db=migrated();
+ const bucket=mirrorOf({heat:record('heat'),ronin:record('ronin'),other:record('other')});
+ await seed(db,bucket);
+ const statements=[];
+ const spy={prepare:sql=>{statements.push(sql);return db.prepare(sql);}};
+ const env={DB:spy,BUCKET:{get:()=>assert.fail('a bounded read never touches the mirror'),put:()=>assert.fail('a bounded read never writes the mirror')}};
+ assert.deepEqual(Object.keys(await loadMetadataRecords(env,['ronin','heat','absent','heat'])).sort(),['heat','ronin']);
+ const reads=statements.filter(sql=>/FROM metadata_cache\b/.test(sql));
+ assert.equal(reads.length,1,'one statement for the named keys');
+ assert.match(reads[0],/cache_key IN \(SELECT value FROM json_each\(\?\)\)/);
+ statements.length=0;
+ assert.deepEqual(await loadMetadataRecords(env,[]),{});
+ assert.equal(statements.some(sql=>/FROM metadata_cache\b/.test(sql)),false);
+ db.sql("UPDATE metadata_cache SET payload_json='{' WHERE cache_key='heat'");
+ await assert.rejects(loadMetadataRecords(env,['heat']),/metadata_cache_unavailable/,'an unreadable row is not an absent film');
+ const local={DB:migrated(['0001_schema_v1']),BUCKET:mirrorOf({heat:record('heat'),other:record('other')}),...STANDIN};
+ assert.deepEqual(Object.keys(await loadMetadataRecords(local,['heat'])),['heat'],'the local stand-in answers from its object');
+ for(const name of ['async function letterboxdTmdbOf(','const describeFilms=']){
+  const at=worker.indexOf(name),body=worker.slice(at,worker.indexOf('\n };',at)>-1&&name.startsWith('const')?worker.indexOf('\n };',at):worker.indexOf('\n}',at));
+  assert.ok(at>=0&&/MetadataCache\.loadMetadataRecords\(/.test(body)&&!/loadMetadataWorkingSet/.test(body),name+' reads only the named records');
+ }
 }
 
 console.log('metadata cache: r2 until the marker is d1, full records including orphans, fenced commit, mirror repair, no phantom Film');
