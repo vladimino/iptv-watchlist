@@ -433,7 +433,8 @@ function claimedMovie(body){const movies=[...verifiedClaimValues(body,'tmdb')];r
 function sectionFields(body){
  const section=name=>body?.sections?.[name]||{state:'unavailable'};
  const watchlist=section('watchlist'),availability=section('availability'),personal=section('personal'),predictions=section('predictions');
- const shows=(availability.state==='present'||availability.state==='partial')&&Array.isArray(availability.shows)?availability.shows:null;
+ // An incomplete read with no known showing proves nothing, so it reads as unknown, as on the Admin card.
+ const shows=(availability.state==='present'||availability.state==='partial'&&availability.shows?.length)&&Array.isArray(availability.shows)?availability.shows:null;
  const rating=personal.rating?.state,watched=personal.watched?.state;
  const stored=predictions.prediction||null,fresh=predictions.freshness?.state;
  const prediction=stored?{...stored,...(fresh==='stale'?{stale:true}:fresh==='compatible'?{compatibility:'compatible'}:fresh==='current'?{}:{freshnessUnknown:true})}:null;

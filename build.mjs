@@ -487,7 +487,7 @@ writeAtomic('dist/server/index.js',[
   'const {identityFenceStatement}=FilmAggregateResolver;\n'+
   'const {aliases}=FilmAggregate;\n'+
   'const {filmMembershipStatement,filmMembershipSection}=WatchlistD1;\n'+
-  'const {filmShowsStatement,filmShowsOfRow}=PublishedEpg;\n'+
+  'const {availabilityOfResolution}=AvailabilityReader;\n'+
   'const {personalFilmStatement,personalFilmSection}=PersonalAggregate;\n'+
   'const {filmPredictionHeadStatement,filmPredictionRowsStatement,filmPredictionHead,filmPredictionItems}=PredictionD1;\n'+
   'const {filmOverlayStatement,filmOverlayOf}=PredictionRecoveryIntent;\n'+
