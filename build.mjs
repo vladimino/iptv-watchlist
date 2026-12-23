@@ -369,10 +369,13 @@ writeAtomic('dist/server/index.js',[
  scopedFilmAggregate(),
  scopedCanonicalPosters(),
  personalStageBundle(),
+ scopedImports('src/film-anticipation.js','FilmAnticipation','const {database,many,one}=FilmPersonAuthority;\n'+
+  'const {madridDayKey}=OrchestrationPolicy;'),
  scopedImports('src/film-search-reader.js','FilmSearchReader','const {normalizeFilmSearchText,parseFilmSearchQuery,filmSearchNameTier,filmSearchBestMatch,FILM_SEARCH_SUBSTRING_MIN}=FilmSearch;\n'+
   'const {parseTypedFilmId,resolveFilmIdentity}=FilmAggregateResolver;\n'+
   'const {readAuthority,readServedMarker}=FilmPersonAuthority;\n'+
-  'const {displayTitles:canonicalDisplayTitles}=CanonicalReadModel;'),
+  'const {displayTitles:canonicalDisplayTitles}=CanonicalReadModel;\n'+
+  'const {listAnticipated}=FilmAnticipation;'),
  scoped('src/domain/person-search-names.js','PersonSearchNames'),
  scoped('src/person-search-index-access.js','PersonSearchIndexAccess'),
  scopedImports('src/person-search-reader.js','PersonSearchReader','const {normalizeFilmSearchText,parseFilmSearchQuery,filmSearchNameTier,filmSearchBestMatch,FILM_SEARCH_SUBSTRING_MIN}=FilmSearch;\n'+

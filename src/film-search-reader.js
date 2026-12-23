@@ -36,15 +36,15 @@
 //  - AVAILABILITY (AIR-856, ADR 0248 decision 10). The filters `available` and `soon` and the sort `availability` exist only when the caller injects `deps.availability` (`openAvailabilityPage` of the
 //    availability reader). The served route injects nothing, so the facet stays `unavailable` there and a basic request issues the same statements with or without the injection. The domain owns the
 //    window, the order and the verdict; this reader owns the page: matching, the other filters, the cursor and the work bound. When the domain cannot answer, only this facet is refused.
-//  - «ОСОБО ЖДУ» (ADR 0285 decision 6). `anticipated` filters like `watchlist`, through the one active-subscription predicate of film-anticipation.js. At most `setMax`+1 active ids are read first:
-//    a set that fits is the membership test and a candidate source of the set plan; a larger one is probed per chunk. A failed read refuses this facet alone (`anticipation_unavailable`).
+//  - «ОСОБО ЖДУ» (ADR 0285 decision 6). `anticipated` filters like `watchlist`, through film-anticipation.js, which owns the one active-subscription predicate. The active list is read once, first:
+//    it is the membership test, and a candidate source of the set plan when it fits `setMax`. A failed read refuses this facet alone (`anticipation_unavailable`).
 //  - INSTRUMENTATION. Every response carries `work`: statements, round trips, rows read, raw driver rows, probe and hydration statements, the selectivity probe, the plan, whether
 //    the page was an empty continuation, and the observed latency. That is an OBSERVATION of the logical page work on whatever database ran it; it is not a D1 performance claim.
 import {normalizeFilmSearchText,parseFilmSearchQuery,filmSearchNameTier,filmSearchBestMatch,FILM_SEARCH_SUBSTRING_MIN} from './domain/film-search.js';
 import {parseTypedFilmId,resolveFilmIdentity} from './film-aggregate-resolver.js';
 import {readAuthority,readServedMarker} from './film-person-authority.js';
 import {displayTitles as canonicalDisplayTitles} from './canonical-read-model.js';
-import {ACTIVE_ANTICIPATION_SQL} from './film-anticipation.js';
+import {listAnticipated} from './film-anticipation.js';
 
 export const FILM_SEARCH_CONTRACT='film-search/1';
 export const FILM_SEARCH_QUERY_MAX_CHARS=200;
@@ -348,27 +348,21 @@ async function fetchSort(ctx,ph,pos,n){
 
 // ---- «Особо жду» (ADR 0285) -------------------------------------------------------------------------------------------------------
 class AnticipationUnavailable extends Error{}
-async function anticipationRead(ctx,sql,params){
- try{return await read(ctx,sql,params,'probeStatements');}catch{throw new AnticipationUnavailable();}
-}
-// Before any traversal: an absent or unreadable preference refuses the facet even when no row of the page would reach it.
+// Before any traversal, through the module that owns the predicate: an absent table or a Diary domain that cannot answer refuses the facet even when no row of the page would reach it.
+// The owner's rows are few and bounded by that module (it refuses, never truncates), so the list is the whole membership.
 async function openAnticipation(ctx){
- const rows=await anticipationRead(ctx,`SELECT film_id FROM (${ACTIVE_ANTICIPATION_SQL}) LIMIT ?`,[ctx.setMax+1]);
- ctx.anticipation={ids:new Set(rows.map(row=>row.film_id)),complete:rows.length<=ctx.setMax};
-}
-async function anticipatedAmong(ctx,ids){
- if(ctx.anticipation.complete)return ctx.anticipation.ids;
- const out=new Set();
- for(const group of chunks(ids))for(const row of await anticipationRead(ctx,`SELECT film_id FROM (${ACTIVE_ANTICIPATION_SQL}) WHERE film_id IN (${placeholders(group)})`,group))out.add(row.film_id);
- return out;
+ let items;
+ try{items=await listAnticipated(ctx.db);}catch{throw new AnticipationUnavailable();}
+ ctx.stats.roundTrips+=1;ctx.stats.statements+=2;ctx.stats.probeStatements+=2;
+ ctx.stats.rowsRead+=items.length;
+ ctx.anticipated=new Set(items.map(item=>item.filmId));
 }
 
 // ---- per-candidate probes, one batch for a chunk of Films --------------------------------------------------------------------------
 async function probe(ctx,filmIds,{names=false,sort=false}={}){
  const ids=[...new Set(filmIds)];
- const out={names:new Map(),sort:new Map(),watch:new Set(),meta:new Map(),anticipated:new Set()};
+ const out={names:new Map(),sort:new Map(),watch:new Set(),meta:new Map()};
  const f=ctx.request.filters;
- if(f.anticipated!=null&&ids.length)out.anticipated=await anticipatedAmong(ctx,ids);
  const wantMeta=f.yearMin!==null||f.yearMax!==null||f.runtimeMin!==null||f.runtimeMax!==null||f.genre!==null;
  for(const group of chunks(ids)){
   const marks=placeholders(group);
@@ -398,9 +392,9 @@ function genresOf(json){
   return (Array.isArray(list)?list:[]).map(item=>normalizeFilmSearchText(typeof item==='string'?item:item?.name??'')).filter(Boolean);
  }catch{return [];}
 }
-function passesFilters(filters,filmId,probed){
+function passesFilters(filters,filmId,probed,anticipated){
  if(filters.watchlist!==null&&probed.watch.has(filmId)!==filters.watchlist)return false;
- if(filters.anticipated!=null&&probed.anticipated.has(filmId)!==filters.anticipated)return false;
+ if(filters.anticipated!=null&&anticipated.has(filmId)!==filters.anticipated)return false;
  const meta=probed.meta.get(filmId);
  if(filters.yearMin!==null||filters.yearMax!==null||filters.runtimeMin!==null||filters.runtimeMax!==null||filters.genre!==null){
   if(!meta)return false;
@@ -447,7 +441,7 @@ async function decideRelevance(ctx,ph,rows){
  const probed=await probe(ctx,rows.map(row=>row.filmId),{names:true});
  return rows.map(row=>{
   const decision=relevanceDecision(ctx,ph,row,probed.names.get(row.filmId));
-  return decision&&passesFilters(ctx.request.filters,row.filmId,probed)?decision:null;
+  return decision&&passesFilters(ctx.request.filters,row.filmId,probed,ctx.anticipated)?decision:null;
  });
 }
 // `member`: the rows come from another domain, so each must also be a row of the search catalog.
@@ -457,7 +451,7 @@ async function decideAlphabetical(ctx,rows,{member=false}={}){
  const parsed={normalized:ctx.request.normalized,tokens:ctx.request.tokens};
  return rows.map(row=>{
   if(member&&!probed.sort.has(row.filmId))return null;
-  if(!passesFilters(ctx.request.filters,row.filmId,probed))return null;
+  if(!passesFilters(ctx.request.filters,row.filmId,probed,ctx.anticipated))return null;
   if(!text)return {filmId:row.filmId,tier:null,name:null};
   const names=(probed.names.get(row.filmId)||[]).slice().sort((a,b)=>a.nameId-b.nameId);
   const best=filmSearchBestMatch(names.map(name=>name.text),parsed);
@@ -531,8 +525,8 @@ async function setSource(ctx){
   const count=Number((await read(ctx,'SELECT COUNT(*) AS n FROM (SELECT 1 FROM watchlist_film LIMIT ?)',[cap],'selectivityStatements'))[0]?.n)||0;
   sources.push({kind:'watchlist',count,sql:'SELECT film_id FROM watchlist_film LIMIT ?',params:[cap]});
  }
- if(request.filters.anticipated===true&&ctx.anticipation.complete){
-  const ids=[...ctx.anticipation.ids];
+ if(request.filters.anticipated===true){
+  const ids=[...ctx.anticipated];
   sources.push({kind:'anticipated',count:ids.length,rows:ids.map(film_id=>({film_id}))});
  }
  if(!sources.length)return null;
@@ -561,7 +555,7 @@ async function setSurvivors(ctx,source){
  const survivors=[];
  for(const id of ids){
   const sort=probed.sort.get(id);
-  if(!sort||!passesFilters(request.filters,id,probed))continue;
+  if(!sort||!passesFilters(request.filters,id,probed,ctx.anticipated))continue;
   let name=null,tier=null;
   if(request.mode==='text'){
    const names=(probed.names.get(id)||[]).slice().sort((a,b)=>a.nameId-b.nameId);
@@ -832,13 +826,12 @@ export async function searchFilms(env,input,deps={}){
   const facet={capability:'unavailable',reason:error.reason};
   return refusal([...(request.sort==='availability'?[{kind:'sort',facet:'availability',...facet}]:[]),...(['available','soon'].some(param=>Object.hasOwn(request.filters,param))?[{kind:'filter',facet:'availability',...facet}]:[])],{sorts:FILM_SEARCH_SORTS,filters:FILM_SEARCH_FILTERS});
  };
- const refuseAnticipation=error=>{
-  if(!(error instanceof AnticipationUnavailable))throw error;
-  return refusal([{kind:'filter',facet:'anticipated',capability:'unavailable',reason:'anticipation_unavailable'}],{sorts:ctx.capabilities.sorts,filters:{...ctx.capabilities.filters,anticipated:'unavailable'}});
- };
  // An identity lookup applies no filter.
  if(request.filters.anticipated!=null&&request.mode!=='identity'){
-  try{await openAnticipation(ctx);}catch(error){return refuseAnticipation(error);}
+  try{await openAnticipation(ctx);}catch(error){
+   if(!(error instanceof AnticipationUnavailable))throw error;
+   return refusal([{kind:'filter',facet:'anticipated',capability:'unavailable',reason:'anticipation_unavailable'}],{sorts:ctx.capabilities.sorts,filters:{...ctx.capabilities.filters,anticipated:'unavailable'}});
+  }
  }
  if(usesAvailability){
   try{ctx.availability=await deps.availability(env,{nowMs:ctx.now(),binding:cursor?.a??null});}catch(error){return refuseAvailability(error);}
@@ -853,8 +846,8 @@ export async function searchFilms(env,input,deps={}){
  let traversal={emitted:[],next:null,workBound:false};
  let plan='none';
  if(ctx.availability){
-  try{({plan,traversal}=await searchWithAvailability(ctx));}catch(error){return error instanceof AnticipationUnavailable?refuseAnticipation(error):refuseAvailability(error);}
- }else if(request.mode!=='identity')try{
+  try{({plan,traversal}=await searchWithAvailability(ctx));}catch(error){return refuseAvailability(error);}
+ }else if(request.mode!=='identity'){
   if(request.sort==='relevance'){plan='relevance';traversal=await walk(ctx,RELEVANCE_SPEC);}
   else{
    const source=await setSource(ctx);
@@ -862,7 +855,7 @@ export async function searchFilms(env,input,deps={}){
    if(source){done=await setPlan(ctx,source);if(done){plan='set:'+source.kind;traversal=done;}}
    if(!done){plan='walk';traversal=await walk(ctx,ALPHA_SPEC);}
   }
- }catch(error){return refuseAnticipation(error);}
+ }
  const foundAll=[...identity.items.filter(item=>item.filmId).map(item=>({filmId:item.filmId,kind:'identity',name:null,tier:null})),...traversal.emitted];
  const {info,titles}=foundAll.length?await hydrate(ctx,foundAll):{info:new Map(),titles:new Map()};
  const items=[];
