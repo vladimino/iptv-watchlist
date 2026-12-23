@@ -21,7 +21,9 @@ const PersonCard=(()=>{
  function href(personId){try{return '/person/'+encodeURIComponent(String(personId));}catch{return null;}}
  // License attribution under a portrait that needs it; empty otherwise. Not placed inside a card link.
  function attribution(value){
-  if(!portraitUrl(value))return '';
+  const url=portraitUrl(value);
+  // TMDB portraits carry no line under them (owner, 23 Dec 2026); other sources keep their licence line.
+  if(!url||new URL(url).hostname==='image.tmdb.org')return '';
   const parts=[text(value.attribution),text(value.license)].filter(Boolean).join(' · ');
   if(!parts)return '';
   const link=/^https:\/\//.test(value.licenseUrl||'')?` <a href="${escape(value.licenseUrl)}" target="_blank" rel="noopener noreferrer">лицензия</a>`:'';
