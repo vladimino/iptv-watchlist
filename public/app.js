@@ -1277,8 +1277,9 @@ function updateExecutionOptions(){
 }
 // AIR-1051 (ADR 0285 decision 6): «Особо жду» only narrows what the page already shows. A card carries programme ids (Letterboxd id or `tmdb_<n>`), never `film.id`,
 // so the match goes through the typed ids of the list. While the list is loading or unavailable nothing matches, and the page says why instead of showing all films or «не найдено».
-function anticipatedCardIds(film){return [String(film.id),film.tmdbId?'tmdb_'+film.tmdbId:null].filter(Boolean);}
-function isAnticipated(film){return typeof matchAnticipated==='function'&&!!matchAnticipated(anticipatedCardIds(film));}
+function isAnticipated(film){return typeof matchAnticipated==='function'&&!!matchAnticipated(anticipatedFilmIds(film));}
+// The list changed (first read, a bell, a return to the tab): repaint only when the filter is on; the Finds page is cut by the list on the server, so it is read again.
+function onAnticipatedList(){if(!state.anticipatedOnly||!report)return;renderPreservingScroll();if(catalogFilterKey!==null)loadCatalog();}
 function anticipatedState(){return typeof anticipatedStatus==='function'?anticipatedStatus():'unavailable';}
 function eligible(film) { const parsed=searchTokens(state.query); const matched=searchRank(film,parsed.normalized,parsed.tokens)!==null; const prediction=enrichment.films[String(film.id)]?.prediction,facets=filmFacets(film); return matched && (state.viewing==='any'||viewingMatches(film)) && (state.minPrediction===null||Number.isFinite(prediction?.predictedRating)&&prediction.predictedRating>=state.minPrediction) && (state.minProbability===null||Number.isFinite(prediction?.probability4Plus)&&prediction.probability4Plus>=state.minProbability) && meetsActualRating(film) && (!state.startedOnly||startedIds.has(String(film.id))) && (!state.lastChanceOnly||isLastChance(film)) && (!state.anticipatedOnly||isAnticipated(film)) && ['directors','actors'].every(key=>!state[key]||(film[key]||[]).some(p=>p.id===state[key])) && ((film.year >= state.from && film.year <= state.to)||(!film.year&&state.from===1900&&state.to===MAX_YEAR)) && (state.maxRuntime===null||(Number(film.runtime)>0&&Number(film.runtime)<=state.maxRuntime)) && (!state.genres.size || film.genres.some(g => state.genres.has(g))) && (!state.mechanics.size||[...state.mechanics].some(m=>facets.mechanics.has(m))) && (!state.moods.size||[...state.moods].some(m=>facets.moods.has(m))) && matchesChannels(film) && matchesExecution(film); }
 // The lifecycle of a film at the viewing clock over its shows inside the product windows and the loaded programme (`findsWindowShows` and the envelope: none in the black zone),
@@ -3250,6 +3251,7 @@ function initCatalogSearch(){
  catalogSearch.start();
 }
 async function init(){
+ if(typeof startAnticipated==='function'){onAnticipatedChange(onAnticipatedList);startAnticipated();}
  redirectCatalogLink();
  bindControls();
  initCatalogSearch();

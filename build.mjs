@@ -410,6 +410,7 @@ writeAtomic('dist/server/index.js',[
  fs.readFileSync('src/letterboxd-ratings.js','utf8'),
  fs.readFileSync('src/ratings-orchestration.js','utf8'),
  scopedImports('src/domain/letterboxd-slots.js','LetterboxdSlots','const {madridDayKey,madridInstant}=OrchestrationPolicy;'),
+ scopedImports('src/film-anticipation.js','FilmAnticipation','const {database,many,one}=FilmPersonAuthority;\nconst {madridDayKey}=OrchestrationPolicy;'),
  scoped('src/letterboxd-sync-watchlist.js','LetterboxdSyncWatchlist'),
  scoped('src/watchlist-mirror.js','WatchlistMirror'),
  scoped('src/letterboxd-sync-repository.js','LetterboxdSyncRepository'),
