@@ -3039,7 +3039,7 @@ async function loadProgrammeNow({quiet,signal}={}){
  if(programmeLoading)return 'busy';
  programmeLoading=true;
  try{
-  const response=await fetch('/api/programme',signal?{signal}:undefined);
+  const response=await fetch(programmeUrl(),signal?{signal}:undefined);
   if(!response.ok)throw new Error(await programmeFailureMessage(response));
   const data=await response.json();
   if(!data||!Array.isArray(data.films))throw new Error(PROGRAMME_NOT_READY);
@@ -3058,12 +3058,14 @@ async function loadProgrammeNow({quiet,signal}={}){
   if(recovered)loadStarted({quiet:true});
   if(!(data.source==='mirror'&&data.readOnly===true))programmeLoadedAt=Date.now();
   programmeRefreshError=false;
-  const changed=installProgramme(data);
+  const castDeferred=data.castDeferred===true;
+  const changed=installProgramme(castDeferred?withCast(data):data);
   if(recovered&&!changed&&programmeReady)refreshDegradedViews();
   if(!programmeReady)await finishProgrammeUi();
   else if(changed){refreshGenreOptions();updateFacetOptions();updateSourceInfo();renderPreservingScroll();if(filmScreen)renderFilmShell();}
   else updateSourceInfo();
   renderFinds();
+  if(castDeferred)loadProgrammeCast();
   return true;
  }catch(error){
   if(signal?.aborted)error=new Error(PROGRAMME_TIMED_OUT);
@@ -3077,6 +3079,40 @@ async function loadProgrammeNow({quiet,signal}={}){
   return false;
  }finally{programmeLoading=false;}
 }
+// The list is shown first and the cast follows in a second read. A link that filters by a person, and a person page, need the names at once and read the whole answer.
+function programmeUrl(){
+ const params=new URL(window.location.href).searchParams;
+ return params.get('director')||params.get('actor')||personRouteFromLocation()?'/api/programme':'/api/programme?cast=defer';
+}
+const CAST_FIELDS=['directors','actors','creditsPartial','creditsUnnamed','creditsUnavailable'];
+// The last cast read, by Film id: a refresh of the list keeps showing the names already read until the new ones arrive.
+let programmeCast=new Map();
+function withCast(data){
+ const films=(data.films||[]).map(film=>{const cast=programmeCast.get(String(film.id));return cast?{...film,...cast}:film;});
+ const collect=key=>[...new Map(films.flatMap(film=>film[key]||[]).map(person=>[person.id,person])).values()];
+ return {...data,films,people:{directors:collect('directors'),actors:collect('actors')}};
+}
+// It takes its own turn after the list and is not awaited by it. A failed read keeps what is shown; the next refresh asks again.
+function loadProgrammeCast(){
+ return heavyTurn('cast',async signal=>{
+  try{
+   const ids=(report?.films||[]).map(film=>String(film.id)),next=new Map();
+   let personReader=null;
+   for(let at=0;at<ids.length;at+=CAST_IDS_PER_READ){
+    const response=await fetch('/api/programme?cast=only&ids='+encodeURIComponent(ids.slice(at,at+CAST_IDS_PER_READ).join(',')),signal?{signal}:undefined);
+    if(!response.ok)return false;
+    const body=await response.json();
+    for(const {id,...cast} of body.films)next.set(String(id),cast);
+    personReader=body.personReader??personReader;
+   }
+   programmeCast=next;
+   const films=report.films.map(film=>{const bare={...film};for(const field of CAST_FIELDS)delete bare[field];return bare;});
+   if(installProgramme(withCast({...report,films,...(personReader?{personReader}:{})}))&&programmeReady){updateFacetOptions();renderPreservingScroll();if(filmScreen)renderFilmShell();}
+   return true;
+  }catch{return false;}
+ });
+}
+const CAST_IDS_PER_READ=800;
 function armLiveTimer(){
  if(liveTimer)clearInterval(liveTimer);
  liveTimer=setInterval(()=>{if(!document.hidden)runLiveRefresh();},LIVE_REFRESH_MS);

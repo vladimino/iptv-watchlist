@@ -19,8 +19,8 @@ const document={hidden:false,addEventListener(type,fn){add(listeners.document,ty
 const window={scrollY:0,scrollTo(){},addEventListener(type,fn){add(listeners.window,type,fn);},removeEventListener(){},location:{href:'https://iptv.example/'},history:{state:null,replaceState(_s,_t,url){window.location.href=new URL(url,window.location.href).href;}}};
 
 const HEAVY=new Set(['/api/programme','/api/enrichment/view','/api/catalog/available','/api/enrichment/footer/status']);
-const pending=[],calls=[],timers=[],aborted=[];
-let heavyInFlight=0,maxHeavyInFlight=0,programmeFailures=1;
+const urls=[],pending=[],calls=[],timers=[],aborted=[];
+let castAnswer=null,heavyInFlight=0,maxHeavyInFlight=0,programmeFailures=1;
 const programme={updatedAt:'2026-10-18T12:00:00Z',publishedAt:'2026-10-18T12:00:00Z',window:{from:Date.parse('2026-10-15T12:00:00Z'),to:Date.parse('2026-10-19T12:00:00Z')},films:[{id:'film-1',title:'Первый',original:'First',year:2020,runtime:100,genres:['Драма'],shows:[]}],people:{directors:[],actors:[]}};
 function payload(path){
  if(path==='/api/programme')return programme;
@@ -38,7 +38,7 @@ const context=vm.createContext({
  setTimeout(fn,ms){timers.push({fn,ms});return timers.length;},clearTimeout(){},
  fetch(url,init){
   const path=String(url).split('?')[0];
-  calls.push(path);
+  calls.push(path);urls.push(String(url));
   const heavy=HEAVY.has(path);
   if(heavy){heavyInFlight++;maxHeavyInFlight=Math.max(maxHeavyInFlight,heavyInFlight);}
   // As a browser does: an aborted request rejects and is no longer open.
@@ -46,7 +46,7 @@ const context=vm.createContext({
    if(!open)return;open=false;
    if(heavy)heavyInFlight--;
    const fail=path==='/api/programme'&&programmeFailures>0&&programmeFailures--;
-   resolve({ok:!fail,status:fail?503:200,headers:{get(){return null;}},json:async()=>fail?{}:payload(path)});
+   resolve({ok:!fail,status:fail?503:200,headers:{get(){return null;}},json:async()=>fail?{}:String(url).includes('cast=only')?castAnswer:payload(path)});
   }};
   pending.push(item);
   init?.signal?.addEventListener('abort',()=>{if(!open)return;open=false;if(heavy)heavyInFlight--;aborted.push(path);const at=pending.indexOf(item);if(at>=0)pending.splice(at,1);reject(Object.assign(new Error('aborted'),{name:'AbortError'}));},{once:true});
@@ -115,5 +115,31 @@ assert.equal(run('heavyActive'),0);
  await recovered;
  assert.equal(run('enrichmentUnavailable'),false,'the next refresh recovers the view');
  assert.equal(maxHeavyInFlight,1);
+}
+// The list is installed before its cast arrives; the cast read takes its own turn, and a later refresh keeps the names on screen.
+{
+ assert.ok(urls.includes('/api/programme?cast=defer'),'the list is asked without the cast');
+ programme.castDeferred=true;programme.updatedAt='2026-10-18T13:00:00Z';
+ castAnswer={films:[{id:'film-1',directors:[{id:'d1',name:'Режиссёр'}],actors:[{id:'a1',name:'Актёр'}]}],personReader:{mode:'canonical',generation:1}};
+ const settle=async hold=>{for(let i=0;i<200&&(pending.length||run('heavyActive')>0||run('liveRunning')||run('livePending'));i++){await step(hold);if(hold&&pending.length&&pending.every(item=>hold(item.path)))break;}};
+ const load=run('loadProgramme()');
+ await settle(path=>path==='/api/programme'&&urls.at(-1).includes('cast=only'));
+ await load;
+ assert.equal(run('report.updatedAt'),'2026-10-18T13:00:00Z','the list is installed while the cast read is still open');
+ assert.equal(run('films[0].actors?.length||0'),0);
+ await settle();
+ assert.equal(run('films[0].actors[0].name'),'Актёр');
+ assert.equal(run('peopleSources.directors[0].name'),'Режиссёр');
+ assert.equal(run('report.personReader.mode'),'canonical');
+ assert.ok(urls.includes('/api/programme?cast=only&ids=film-1'));
+ assert.equal(maxHeavyInFlight,1,'the cast read shares the one turn');
+ programme.updatedAt='2026-10-18T14:00:00Z';
+ const again=run('loadProgramme()');
+ await settle(path=>path==='/api/programme'&&urls.at(-1).includes('cast=only'));
+ await again;
+ assert.equal(run('films[0].actors[0].name'),'Актёр','a refresh keeps the names read before');
+ await settle();
+ run("window.location.href='https://iptv.example/?actor=a1'");
+ assert.equal(run('programmeUrl()'),'/api/programme','a person filter reads the whole answer at once');
 }
 console.log('Heavy read turns: the first load, a focus/visibility refresh and the cold retry share one turn (never two large reads at once), waiting loaders are shared, a hung read is cancelled before the next one starts, and the page recovers passed');
