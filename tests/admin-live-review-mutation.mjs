@@ -14,6 +14,7 @@ const MUTANTS=[
  ['only title rows are title variants',".filter(row=>TITLE_ALIAS_KINDS.includes(row.kind))",""],
  ['a variant keeps its provenance',"provenance:parsed(row.provenance_json)","provenance:null"],
  ['a member is found under its Letterboxd key',"letterboxd:value=>value,","letterboxd:value=>'x'+value,"],
+ ['an automatic stored conflict never reaches the review',"conflictItems((stored||[]).filter(HUMAN_CONFLICT),'stored')","conflictItems(stored,'stored')"],
  ['the persisted variants are offered',"facts:items[0],aliases});","facts:items[0],aliases:[]});"],
 ];
 const original=fs.readFileSync(SOURCE,'utf8');

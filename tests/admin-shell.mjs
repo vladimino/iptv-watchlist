@@ -31,7 +31,7 @@ const bundle = bundleAdmin([client, titleClient, metadataClient, nameClient, per
 // write in this bundle is the confirmed film title. No token, no other API.
 assert.doesNotMatch(html, /демонстрационные|Это демонстрационные данные/i);
 assert.match(html, /ТОЛЬКО ЧТЕНИЕ/);
-for (const id of ['admin-search', 'admin-queues', 'admin-queues-note', 'admin-results', 'admin-detail', 'admin-empty', 'admin-error', 'admin-loading', 'admin-stale', 'admin-refresh', 'admin-snapshot', 'admin-snapshot-text']) assert.match(html, new RegExp(`id="${id}"`), id);
+for (const id of ['admin-search', 'admin-queues', 'admin-results', 'admin-detail', 'admin-empty', 'admin-error', 'admin-loading', 'admin-stale', 'admin-refresh', 'admin-snapshot', 'admin-snapshot-text']) assert.match(html, new RegExp(`id="${id}"`), id);
 assert.ok(html.indexOf('id="admin-search"') < html.indexOf('id="admin-queues"') && html.indexOf('id="admin-queues"') < html.indexOf('id="admin-results"'));
 assert.match(html, /<script src="\/admin\.js"><\/script>/);
 assert.doesNotMatch(html, /type="module"|fetch\(|\/api\/|programme\.json/);
@@ -205,6 +205,19 @@ workerContext.FilmAggregateResolver = {
   async fenceFilmIdentity() { return {ok: true}; },
 };
 
+// ADR 0273: the Film queues are live reads of D1 facts. The page is what this test proves, so the reader is a stand-in over the same corpus (the reader itself: tests/admin-live-film-queues.mjs).
+const liveRecord = film => ({id: 'film:' + film.id, storedId: film.id, key: film.id, filmId: 'film:' + film.id, mapping: 'mapped', preferred: film.titleRu || null, originalTitle: film.original || null, epgTitle: null, year: film.year || null,
+  localization: {status: film.id === 'north' ? 'reviewed' : !film.titleRu ? 'missing' : film.titleStatus === 'provisional' ? 'provisional' : 'reviewed'}, identity: {status: film.tmdbId ? 'resolved' : 'unresolved'}, metadata: {status: film.metadataAt ? 'present' : 'missing', failed: false, enrichmentState: false},
+  localizationConflicts: [], externalIds: []});
+const liveAt = '2026-10-29T10:00:00.000Z';
+workerContext.AdminLiveReader = {
+  ...workerContext.AdminLiveReader, // the review record stand-in above (AIR-1027)
+  async readAdminLiveProgramme() { return {items: canonicalCorpus.map(liveRecord), unavailable: {}, runId: 'live-run', readAt: liveAt}; },
+  async readAdminLivePopulation(_env, {after}) {
+    return {items: canonicalCorpus.map(liveRecord).filter(record => after === null || record.key > after).sort((a, b) => (a.key < b.key ? -1 : 1)), next: null, runId: 'live-run', readAt: liveAt};
+  },
+  async readAdminLiveFilms(_env, members) { return {items: members, unavailable: {}}; },
+};
 workerContext.ASSETS['/admin'] = {body: html, type: 'text/html'};
 workerContext.ASSETS['/admin/health'] = workerContext.ASSETS['/admin'];
 workerContext.ASSETS['/admin/limb'] = {body: limboHtml, type: 'text/html'};
@@ -309,7 +322,7 @@ function element(selector) {
     },
   };
 }
-const nodes = new Map(['#admin-search', '#admin-queues', '#admin-queues-note', '#admin-results', '#admin-results-section', '#admin-detail', '#admin-loading', '#admin-error', '#admin-stale', '#admin-refresh', '#admin-empty', '#admin-snapshot', '#admin-snapshot-text', '#admin-detail-title', '#admin-health', '#admin-catalog', '#admin-view-catalog', '#admin-view-health', '.admin-views', '#admin-health-refresh', '#admin-health-stale-refresh', '#admin-health-summary', '#admin-health-sources', '#admin-health-subsystems', '#admin-health-issues', '#admin-health-empty', '#admin-health-loading', '#admin-health-error', '#admin-health-stale', '#admin-health-kpis', '#admin-health-detail', '#admin-health-detail-body', '#admin-health-wait', '#admin-health-wait-list', '.health-master', 'meta[name="description"]'].map(selector => [selector, element(selector)]));
+const nodes = new Map(['#admin-search', '#admin-queues', '#admin-results', '#admin-results-section', '#admin-detail', '#admin-loading', '#admin-error', '#admin-stale', '#admin-refresh', '#admin-empty', '#admin-snapshot', '#admin-snapshot-text', '#admin-detail-title', '#admin-health', '#admin-catalog', '#admin-view-catalog', '#admin-view-health', '.admin-views', '#admin-health-refresh', '#admin-health-stale-refresh', '#admin-health-summary', '#admin-health-sources', '#admin-health-subsystems', '#admin-health-issues', '#admin-health-empty', '#admin-health-loading', '#admin-health-error', '#admin-health-stale', '#admin-health-kpis', '#admin-health-detail', '#admin-health-detail-body', '#admin-health-wait', '#admin-health-wait-list', '.health-master', 'meta[name="description"]'].map(selector => [selector, element(selector)]));
 function detachNode(node) {
   const parent = node && node.parentElement;
   if (!parent || !parent.childNodes) return;
@@ -494,9 +507,8 @@ assert.match(nodes.get('#admin-queues').innerHTML, /Локализация от�
 assert.match(nodes.get('#admin-queues').innerHTML, /Черновая локализация<\/span><small>фильмы · 1/);
 assert.match(nodes.get('#admin-queues').innerHTML, /Идентичность не сопоставлена<\/span><small>фильмы · 1/);
 assert.match(nodes.get('#admin-queues').innerHTML, /Локализация отсутствует<\/span><small>люди · 1/);
-assert.doesNotMatch(nodes.get('#admin-queues').innerHTML, /Отпечаток|Прогноз/);
-assert.match(nodes.get('#admin-queues-note').textContent, /Отпечаток не актуален, Прогноз не актуален/);
-assert.equal(nodes.get('#admin-queues-note').hidden, false);
+assert.match(nodes.get('#admin-queues').innerHTML, /Отпечаток не актуален<\/span><small>фильмы · недоступна/);
+assert.match(nodes.get('#admin-queues').innerHTML, /Прогноз не актуален<\/span><small>фильмы · недоступна/);
 assert.equal(loading.hidden, true);
 assert.equal(stale.hidden, true);
 assert.equal(error.hidden, true);

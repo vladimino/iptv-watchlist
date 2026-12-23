@@ -206,12 +206,18 @@ const ids = list => JSON.stringify(Array.from(list, item => item.id));
   assert.equal(outsider.canonicalDetail.review.state, 'not_in_snapshot');
   const member = await load({...base, id: 'film:m1', canonical: true});
   assert.equal(member.entity.storedId, 'heatlid');
-  assert.equal(member.pin, PIN, 'the pin is the overview one: the review carries none');
-  // a held overview pin does not refuse the review overlay: it is a point read of the live facts
-  const held = await load({...base, id: 'film:m1', canonical: true}, {pin: '2|run-1|g2|p1|||', queues: [{code: 'x'}]});
-  assert.equal(held.mode, 'ready');
+  assert.equal(member.pin, PIN);
+  // AIR-1024: the Film card carries no page pin; a held pin of the Person parts is neither sent with it nor replaced by the review overlay's snapshot
+  calls.length = 0;
+  const held = await load({...base, id: 'film:m1', canonical: true}, {pin: PIN, queues: [{code: 'x'}]});
+  assert.doesNotMatch(calls.find(call => call.startsWith('/api/admin/film-id/')), /pin=/, 'no pin travels with the detail request');
   assert.equal(held.entity.storedId, 'heatlid');
-  assert.equal(held.pin, '2|run-1|g2|p1|||', 'the held pin is kept');
+  const other = '2|run-1|g2|p1|||';
+  const drifted = await load({...base, id: 'film:m1', canonical: true}, {pin: other, queues: [{code: 'x'}]});
+  assert.equal(drifted.mode, 'ready');
+  assert.equal(drifted.entity.storedId, 'heatlid', 'the Film card does not depend on the Person snapshot pin');
+  assert.equal(drifted.canonicalDetail.verdict, 'found');
+  assert.equal(drifted.pin, other, 'the held pin is not replaced by the snapshot of the overlay');
   const missing = await load({...base, id: 'tmdb_424242', canonical: true});
   assert.equal(missing.entityMissing, true);
   assert.equal(missing.canonicalDetail.verdict, 'absent');

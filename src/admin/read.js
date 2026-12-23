@@ -33,9 +33,9 @@ async function adminLoadDictionaries(env,bucket,programme,cache,gate){
 }
 const ADMIN_LIMIT_DEFAULT=25,ADMIN_QUERY_MAX=200,ADMIN_CURSOR_MAX=4000,ADMIN_PIN_MAX=2000,ADMIN_ID_MAX=200;
 const ADMIN_RUN_ID=/^[A-Za-z0-9_-]{1,80}$/;
-const ADMIN_FILM_QUEUES=['localization-missing','localization-provisional','localization-conflict','identity-unresolved','identity-ambiguous','identity-rejected','metadata-missing','metadata-stale','metadata-failed','external-id-conflict'];
+const ADMIN_FILM_QUEUES=['localization-missing','localization-provisional','localization-conflict','identity-unresolved','metadata-missing','metadata-failed','external-id-conflict'];
 const ADMIN_PERSON_QUEUES=['localization-missing','localization-provisional','localization-conflict','external-id-conflict'];
-// The programme snapshot carries no fingerprint or prediction state; those queues live in enrichment objects this read does not load.
+// Neither the programme snapshot nor the live Film facts carry fingerprint or prediction state; those queues live in facts this read does not load.
 const ADMIN_UNAVAILABLE_QUEUES=['fingerprint-not-current','prediction-not-current'];
 let ADMIN_SNAPSHOT_CACHE=null;
 
@@ -347,8 +347,8 @@ function adminReviewRecord(found,entry){
  const variants=[...(original?[{value:original,provenance:{source:'letterboxd'}}]:[]),...found.aliases].filter(alias=>alias.value&&alias.value!==value).map(alias=>({kind:'title',value:alias.value,provenance:alias.provenance}));
  return adminApplyOwnerFilm({contractVersion:DOMAIN_CONTRACT_VERSION,id:canonicalFilmId(key),canonicalIdentity:facts.identity.status==='resolved'&&tmdb?'tmdb:'+tmdb.value:null,externalIds:facts.externalIds,
   aliases:mergeAliases([],variants),originalTitle:original,epgTitle:null,
-  // A held automatic candidate is not a conflict of this record: the title review would store it as owner evidence.
-  localizationConflicts:adminConflicts(facts.localizationConflicts.filter(item=>item.origin!=='held')),
+  // The reader's conflicts only (AIR-1024): an owner conflict and stored rows that involve a human decision. The title review copies them into the owner review.
+  localizationConflicts:adminConflicts(facts.localizationConflicts),
   identity:dimensionState('identity',{status:facts.identity.status}),metadata:{dimension:'metadata',status:facts.metadata.status,nextAction:'none'},localization,redirects:[],storedId:key,preferred:value,year:facts.year},entry);
 }
 // {filmId} or {storedId} -> {state:'member', record, reviews} | {state:'not_member'} | {state:'ambiguous'}. The reviews are read FIRST: a write between the two reads fails the compare-and-set.
@@ -425,6 +425,84 @@ async function adminPersonDetail(env,segment,url,filmography){
  const {apiStatus,...body}=verdict;
  return json(body,apiStatus);
 }
+// AIR-1024 / ADR 0273 slice S2: the Film quality queues of `GET /api/admin/overview` and `GET /api/admin/films`, read live from the owning D1 facts over the programme of the current published run.
+// The facts are `AdminLiveReader`'s and the predicates `AdminQuery`'s: this code states no rule about a Film. No snapshot, pin or data version; a keyset cursor over the stored member key. SELECTs only.
+// The Person queues stay on the snapshot until slice S3, and the queue card of a Film is the canonical Film card (`film-id/<film.id>`).
+const ADMIN_LIVE_FILM_CURSOR='admin-live-films/1';
+// ADR 0245 owns the facts of these two; Admin does not read them, so they are visible and unavailable, never zero.
+const ADMIN_LIVE_FILM_UNAVAILABLE={'fingerprint-not-current':'predictions_domain_not_read','prediction-not-current':'predictions_domain_not_read'};
+const adminLiveLoaded=()=>typeof AdminLiveReader!=='undefined';
+// Two members of one Film are one row.
+function adminLiveDistinct(records){
+ const seen=new Set();
+ return records.filter(record=>!seen.has(record.id)&&seen.add(record.id));
+}
+function adminLiveFilmRow(record){
+ const {id,storedId,filmId,mapping,preferred,originalTitle,epgTitle,year,localization,identity,metadata,localizationConflicts,externalIds,collision}=record;
+ return {live:true,id,storedId,filmId,mapping,preferred:preferred??null,originalTitle:originalTitle??null,epgTitle:epgTitle??null,year:year??null,localization:localization??null,identity:identity??null,metadata:metadata??null,
+  localizationConflicts:localizationConflicts||[],externalIds:externalIds||[],...(collision?{collision:true}:{})};
+}
+// The Film half of the overview. A count is the number of distinct records the queue's list would serve; a predicate that could not be read is `count:null` with its reason.
+async function adminLiveFilmOverview(env){
+ const unavailableOf=(reason,code)=>({code,kind:'film',count:null,unavailable:ADMIN_LIVE_FILM_UNAVAILABLE[code]||reason});
+ const codes=[...ADMIN_FILM_QUEUES,...ADMIN_UNAVAILABLE_QUEUES];
+ if(!adminLiveLoaded())return {films:null,runId:null,readAt:null,queues:codes.map(code=>unavailableOf('reader_unloaded',code))};
+ const read=await AdminLiveReader.readAdminLiveProgramme(env,{kind:'film',programmeInputs:false});
+ const records=adminLiveDistinct(read.items),counts=AdminQuery.filmQueueCounts(records);
+ const queues=codes.map(code=>{
+  const reason=ADMIN_LIVE_FILM_UNAVAILABLE[code]||read.unavailable[code];
+  if(reason)return unavailableOf(reason,code);
+  // `metadata-failed` covers only the Films the enrichment producer has a state for: the answer says how many of the population that is.
+  return {code,kind:'film',count:counts[code],...(code==='metadata-failed'?{evaluated:records.filter(record=>record.metadata?.enrichmentState===true).length,population:records.length}:{})};
+ });
+ return {films:records.length,runId:read.runId,readAt:read.readAt,queues};
+}
+function adminLiveEncodeCursor(value){
+ return btoa(String.fromCharCode(...new TextEncoder().encode(JSON.stringify(value)))).replaceAll('+','-').replaceAll('/','_').replace(/=+$/,'');
+}
+function adminLiveDecodeCursor(raw,bound){
+ try{
+  const text=atob(raw.replaceAll('-','+').replaceAll('_','/'));
+  const value=JSON.parse(new TextDecoder().decode(Uint8Array.from(text,char=>char.charCodeAt(0))));
+  return Object.keys(bound).every(name=>value?.[name]===bound[name])&&typeof value.after==='string'&&value.after?value.after:null;
+ }catch{return null;}
+}
+// One page: at most ADMIN_LIVE_BATCH members after the cursor are examined, so a page may be empty and still have a next cursor. The programme document is read only for a queue-scoped search, whose inputs
+// (EPG title, programme aliases) no owning fact holds. A `pin` of an older tab is ignored.
+async function adminLiveFilmQueue(env,url){
+ const params=url.searchParams;
+ let limit=ADMIN_LIMIT_DEFAULT,query=null;
+ if(params.has('limit')){const raw=params.get('limit');if(!/^(?:[1-9]|1\d|2[0-5])$/.test(raw))return adminError('invalid_limit',400);limit=Number(raw);}
+ if(params.has('q')){query=params.get('q');if(query.trim()===''||query.length>ADMIN_QUERY_MAX)return adminError('invalid_query',400);}
+ const queue=params.get('queue');
+ // Catalogue Film search is `film-search`: without a queue there is no list here.
+ if(queue===null)return adminError('invalid_query',400);
+ if(!ADMIN_FILM_QUEUES.includes(queue)&&!ADMIN_UNAVAILABLE_QUEUES.includes(queue))return adminError('unknown_queue',400);
+ const bound={v:ADMIN_LIVE_FILM_CURSOR,route:'films',population:'programme',queue,query,limit};
+ let after=null;
+ if(params.has('cursor')){
+  const raw=params.get('cursor');
+  after=raw&&raw.length<=ADMIN_CURSOR_MAX?adminLiveDecodeCursor(raw,bound):null;
+  if(after===null)return adminError('stale_cursor',400);
+ }
+ const base={kind:'film',population:'programme',queue,query,limit};
+ const unavailable=reason=>json({...base,runId:null,readAt:new Date().toISOString(),items:[],nextCursor:null,unavailable:{reason}});
+ if(ADMIN_LIVE_FILM_UNAVAILABLE[queue])return unavailable(ADMIN_LIVE_FILM_UNAVAILABLE[queue]);
+ if(!adminLiveLoaded())return json({error:'storage_unavailable',reason:'reader_unloaded'},503);
+ try{
+  const members=await AdminLiveReader.readAdminLivePopulation(env,{kind:'film',after});
+  const facts=await AdminLiveReader.readAdminLiveFilms(env,members.items,{runId:query===null?null:members.runId,readAt:members.readAt});
+  if(facts.unavailable[queue])return unavailable(facts.unavailable[queue]);
+  const found=AdminQuery.filmQueueMatches(adminLiveDistinct(facts.items),queue,query);
+  const items=found.slice(0,limit);
+  const next=found.length>limit?items[limit-1].storedId:members.next;
+  return json({...base,runId:members.runId,readAt:members.readAt,examined:members.items.length,items:items.map(adminLiveFilmRow),nextCursor:next===null?null:adminLiveEncodeCursor({...bound,after:next})});
+ }catch(error){
+  const refused=adminStorageRefusal(error);if(refused)return refused;
+  if(error?.code==='programme_unavailable')return adminError('programme_unavailable',503);
+  return adminError('storage_unavailable',503);
+ }
+}
 async function adminReadRoute(request,env,url){
  if(request.method!=='GET')return adminError('method_not_allowed',405);
  const rest=url.pathname.slice('/api/admin/'.length);
@@ -449,9 +527,10 @@ async function adminReadRoute(request,env,url){
   try{return await adminPersonDetail(env,parts[0],url,filmography);}
   catch(error){return json({contract:filmography?'admin-person-filmography/1':'admin-person-detail/1',verdict:'unavailable',reason:'person_read_unavailable'},503);}
  }
+ // ADR 0273 (AIR-1024): the Film queues are read live from the owning facts, without a snapshot or a pin.
+ if(rest==='films')return adminLiveFilmQueue(env,url);
  let kind=null,id=null,overview=false;
  if(rest==='overview')overview=true;
- else if(rest==='films')kind='film';
  else if(rest==='people')kind='person';
  else if(rest.startsWith('films/')){kind='film';id=rest.slice('films/'.length);}
  else if(rest.startsWith('people/')){kind='person';id=rest.slice('people/'.length);}
@@ -470,10 +549,9 @@ async function adminReadRoute(request,env,url){
   if(params.has('queue')){
    queue=params.get('queue');
    if(ADMIN_UNAVAILABLE_QUEUES.includes(queue))return adminError('queue_unavailable',400);
-   if(!(kind==='film'?ADMIN_FILM_QUEUES:ADMIN_PERSON_QUEUES).includes(queue))return adminError('unknown_queue',400);
+   if(!ADMIN_PERSON_QUEUES.includes(queue))return adminError('unknown_queue',400);
   }
   if(query===null&&queue===null)return adminError('invalid_query',400);
-  if(kind==='film'&&query!==null&&queue===null)return adminError('invalid_query',400);
   if(params.has('cursor')){cursor=params.get('cursor');if(!cursor||cursor.length>ADMIN_CURSOR_MAX)return adminError('stale_cursor',400);}
  }
  let snapshot;
@@ -486,15 +564,16 @@ async function adminReadRoute(request,env,url){
   const base={pin:adminEncodePin(snapshot.tuple),snapshot:snapshot.info};
   const {films,people}=snapshot.records;
   if(overview){
-   const filmCounts=AdminQuery.filmQueueCounts(films),personCounts=AdminQuery.personQueueCounts(people);
-   const queues=[...ADMIN_FILM_QUEUES.map(code=>({code,kind:'film',count:filmCounts[code]})),...ADMIN_PERSON_QUEUES.map(code=>({code,kind:'person',count:personCounts[code]}))];
-   return await finish({...base,counts:{films:films.length,people:people.length},queues,unavailableQueues:ADMIN_UNAVAILABLE_QUEUES});
+   // Film counts are live (ADR 0273 S2); the Person counts stay on the snapshot until slice S3.
+   const live=await adminLiveFilmOverview(env),personCounts=AdminQuery.personQueueCounts(people);
+   const queues=[...live.queues,...ADMIN_PERSON_QUEUES.map(code=>({code,kind:'person',count:personCounts[code]}))];
+   return await finish({...base,counts:{films:live.films,people:people.length},filmRead:{runId:live.runId,readAt:live.readAt},queues,unavailableQueues:ADMIN_UNAVAILABLE_QUEUES});
   }
   if(id!==null){
    const item=kind==='film'?AdminQuery.getFilm(films,id):AdminQuery.getPerson(people,id);
    if(!item)return await finish({...base,error:'not_found'},404);
    if(kind==='film'){
-    // AIR-1027: the queue card posts the same title review, so its form and version come from the same point read. No subject or an unreadable one: no form.
+    // AIR-1027: the Film page no longer calls this route (AIR-1024), but it still answers `titleReview`, and the title review POST checks that version. It comes from the same point read. No subject or an unreadable one: no form.
     let titleReview=null;
     try{const subject=await adminReviewSubject(env,{storedId:item.storedId});if(subject.state==='member')titleReview=adminTitleReview(subject.record);}catch{titleReview=null;}
     return await finish({...base,kind,item:{...item,titleReview}});
@@ -508,17 +587,17 @@ async function adminReadRoute(request,env,url){
    }
    return await finish({...base,kind,item});
   }
-  let records=kind==='film'?films:people,result;
+  let records=people,result;
   const options={limit};
   if(cursor!==null){const inner=adminDecodeCursor(cursor,snapshot.tuple);if(!inner)return adminError('stale_cursor',400);options.cursor=inner;}
   if(query!==null){
    if(queue!==null){
-    records=kind==='film'?AdminQuery.filmQueueRecords(records,queue):AdminQuery.personQueueRecords(records,queue);
+    records=AdminQuery.personQueueRecords(records,queue);
     if(records.error)return adminError(records.error,400);
    }
-   result=kind==='film'?AdminQuery.searchFilms(records,{...options,query}):AdminQuery.searchPeople(records,{...options,query});
-  }else result=kind==='film'?AdminQuery.filmQueue(records,{...options,queue}):AdminQuery.personQueue(records,{...options,queue});
+   result=AdminQuery.searchPeople(records,{...options,query});
+  }else result=AdminQuery.personQueue(records,{...options,queue});
   if(result.error)return adminError(result.error,400);
   return await finish({...base,kind,query,queue,limit,items:result.items,nextCursor:result.nextCursor?adminEncodeCursor(snapshot.tuple,result.nextCursor):null});
- }catch(error){const refused=adminStorageRefusal(error);if(refused)return refused;throw error;}
+ }catch(error){const refused=adminStorageRefusal(error);if(refused)return refused;if(error?.code==='programme_unavailable')return adminError('programme_unavailable',503);throw error;}
 }

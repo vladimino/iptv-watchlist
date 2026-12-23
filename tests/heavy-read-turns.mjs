@@ -118,7 +118,7 @@ assert.equal(run('heavyActive'),0);
 }
 // The list is installed before its cast arrives; the cast read takes its own turn, and a later refresh keeps the names on screen.
 {
- assert.ok(urls.includes('/api/programme?cast=defer'),'the list is asked without the cast');
+ assert.ok(urls.includes('/api/programme?catalog=none&cast=defer'),'the list is asked without the cast');
  programme.castDeferred=true;programme.updatedAt='2026-10-18T13:00:00Z';programme.personReader={mode:'canonical',generation:1};// as the server: a deferred list carries the fence
  castAnswer={films:[{id:'film-1',directors:[{id:'d1',name:'Режиссёр'}],actors:[{id:'a1',name:'Актёр'}]}],personReader:{mode:'canonical',generation:1}};
  const settle=async hold=>{for(let i=0;i<200&&(pending.length||run('heavyActive')>0||run('liveRunning')||run('livePending'));i++){await step(hold);if(hold&&pending.length&&pending.every(item=>hold(item.path)))break;}};
@@ -140,7 +140,7 @@ assert.equal(run('heavyActive'),0);
  assert.equal(run('films[0].actors[0].name'),'Актёр','a refresh keeps the names read before');
  await settle();
  run("window.location.href='https://iptv.example/?actor=a1'");
- assert.equal(run('programmeUrl()'),'/api/programme','a person filter reads the whole answer at once');
+ assert.equal(run('programmeUrl()'),'/api/programme?catalog=none','a person filter reads the whole answer at once');
  // The names of a whole answer are kept: the deferred list that follows it (the filter cleared, a film opened) does not drop them.
  delete programme.castDeferred;programme.updatedAt='2026-10-18T15:00:00Z';programme.personReader={mode:'canonical',generation:1};
  programme.films[0].actors=[{id:'a2',name:'Новый'}];

@@ -51,7 +51,7 @@ async function finishDiary(R,env,runId){
  assert.equal(started.reason,'started');assert.equal(started.nextAction,'continue');assert.equal(started.created,true);
  const replies=await drain(R,env,started.runId);
  eq(replies.map(reply=>[reply.nextAction,reply.reason,reply.step?.diaryPages??null]),[['continue','more_work',1],['stop','finished',0]]);
- eq(net.diaryFetches(),['https://letterboxd.com/demo-user/diary/']);
+ eq(net.diaryFetches(),['https://letterboxd.com/demo-user/rss/']);
  const run=bucket.value(RUN);
  assert.equal(run.state,'finished');assert.equal(run.phase,'done');assert.equal(run.checkpoint.diaryPagesRead,1);assert.equal(run.checkpoint.diaryNextPage,null);
  assert.equal(run.diary.outcome,'recent_window');assert.equal(run.diary.stopReason,'recent_window_only');assert.equal(run.diary.historicalCoverage,'incomplete');
@@ -63,14 +63,14 @@ async function finishDiary(R,env,runId){
  assert.equal(cursor.resumePage,2,'the stored resume page is kept and is not a fetch plan');
  assert.equal(cursor.coverage.window,'recent');assert.equal(cursor.coverage.reachedEnd,false);
  assert.equal(cursor.lastOutcome,'recent_window');assert.ok(cursor.lastSuccessAt);
- assert.equal(cursor.counts.overflowSuspected,true,'a full page of new rows with a next link is the overflow fact');
+ assert.equal(cursor.counts.overflowSuspected,false,'ADR 0275: the overflow fact is a feed gap, and a first read into an empty history has none');
  assert.ok([...bucket.records.keys()].some(key=>key.startsWith('letterboxd/facts/')),'the rating facts of the page are written');
  assert.equal(net.watchlistFetches().length,0,'the ratings run never reads the watchlist');
  assert.ok(!bucket.log.some(item=>item.key==='watchlist.json'||item.key==='sync.json'||item.key==='programme.json'),'nor the sync or EPG objects');
  net.fetches.length=0;
  const second=plain(await R.start(env,{trigger:'manual'}));
  const more=await drain(R,env,second.runId);
- eq(net.diaryFetches(),['https://letterboxd.com/demo-user/diary/']);
+ eq(net.diaryFetches(),['https://letterboxd.com/demo-user/rss/']);
  assert.equal(more.at(-1).reason,'finished');
  assert.equal(bucket.value(CURSOR).coverage.reachedEnd,false);assert.equal(bucket.value(CURSOR).resumePage,2);
  assert.equal(bucket.value(RUN).diary.outcome,'recent_window');
@@ -86,7 +86,7 @@ for(const value of [undefined,'on','off','garbage','']){
  assert.equal(bucket.value(RUN).phase,'diary',String(value));
  const replies=await drain(R,env,started.runId);
  eq(replies.map(reply=>[reply.nextAction,reply.reason,reply.step?.diaryPages??null]),[['continue','more_work',1],['stop','finished',0]],String(value));
- eq(net.diaryFetches(),['https://letterboxd.com/demo-user/diary/']);
+ eq(net.diaryFetches(),['https://letterboxd.com/demo-user/rss/']);
  const run=bucket.value(RUN);
  assert.equal(run.diary.outcome,'recent_window');assert.equal(run.cause,null);assert.equal(run.state,'finished');
  assert.equal(plain(await R.status(env)).diary.enabled,true);
@@ -103,7 +103,7 @@ for(const value of [undefined,'on','off','garbage','']){
  assert.equal(bucket.value(CURSOR).stopReason,'step_budget');assert.equal(net.diaryFetches().length,0);
  const next=plain(await R.step(env,{runId}));
  assert.equal(next.step.diaryPages,1);
- eq(net.diaryFetches(),['https://letterboxd.com/demo-user/diary/']);
+ eq(net.diaryFetches(),['https://letterboxd.com/demo-user/rss/']);
 }
 
 // 4. Diary failures of page 1 end the Diary phase and the run is an error; the removal phase still runs, and no later
@@ -120,7 +120,7 @@ for(const [status,outcome,code,state] of [[403,'blocked','ratings_blocked','degr
  assert.equal(replies.at(-1).state,'error',outcome);
  const run=bucket.value(RUN);
  assert.equal(run.state,'error');assert.equal(run.diary.outcome,outcome);assert.equal(run.cause,outcome);assert.equal(run.diary.pagesRead,0);
- eq(net.diaryFetches(),['https://letterboxd.com/demo-user/diary/']);
+ eq(net.diaryFetches(),['https://letterboxd.com/demo-user/rss/']);
  assert.equal(bucket.value(CURSOR).lastSuccessAt,null);
  eq(R.health(run,T0),{lastSuccessAt:null,lastFailureAt:run.finishedAt,state,code});
 }
@@ -143,7 +143,7 @@ for(const [status,outcome,code,state] of [[403,'blocked','ratings_blocked','degr
  assert.equal(replies[0].phase,'removal');assert.equal(replies[0].step.diaryPages,0);
  assert.equal(replies.at(-1).reason,'error');assert.equal(replies.at(-1).state,'error');
  assert.equal(bucket.value(RUN).state,'error');assert.equal(bucket.value(RUN).cause,'blocked');assert.equal(bucket.value(RUN).diary.outcome,'blocked');
- eq(net.diaryFetches(),['https://letterboxd.com/demo-user/diary/']);
+ eq(net.diaryFetches(),['https://letterboxd.com/demo-user/rss/']);
 }
 
 // 5. The removal phase: settle first, then at most five lookups with claim tokens; a rating reaches every unresolved
@@ -641,6 +641,19 @@ for(const [status,outcome,code,state] of [[403,'blocked','ratings_blocked','degr
  assert.equal(bucket.value(eventKeyOf(eventAt,'run-edit-watchlist')).removed[0].rating,4.5);
  assert.equal(net.memberFetches().length,0,'the later page rates the removal; no member lookup');
  assert.equal(net.diaryFetches().length,2);
+}
+
+// ADR 0275 decision 6: a feed that shares no viewing id with a non-empty history records `feed_gap` on the run and in its ratings Event; a later run without a gap records none.
+{
+ const {bucket,env,R,net,clock}=setup({pages:0});
+ migrated(bucket);
+ const round=async(id,date)=>{net.diary.set(1,diaryPage([diaryRow(id,8,date,id==='first'?'601':'602')],false));const started=plain(await R.start(env,{trigger:'manual'}));await drain(R,env,started.runId);clock.now+=MIN;return bucket.value(RUN);};
+ const events=()=>Object.entries(bucket.snapshot()).filter(([key])=>key.startsWith('events/items/')).map(([,value])=>value).filter(value=>value.type==='ratings');
+ assert.equal((await round('first','2026-10-01')).diary.feedGap,undefined);
+ const gap={lastStoredDate:'2026-10-01',feedOldestDate:'2026-10-20',feedNewestDate:'2026-10-20'};
+ assert.deepEqual(plain((await round('second','2026-10-20')).diary.feedGap),gap);
+ assert.equal((await round('second','2026-10-20')).diary.feedGap,undefined);
+ assert.deepEqual(events().filter(event=>event.feed_gap).map(event=>plain(event.feed_gap)),[gap],'the fact stays on that Event');
 }
 
 console.log('Ratings run (ADR 0060, ADR 0067, ADR 0069): disabled and storage_unsupported write nothing, one Diary page per run even with a stored resume page, step_budget retries that same page, Diary blocked/rate-limited/failed and a recent window, five lookups with a 403 pause, the retired binding still looks up an unrated film and skips one the Diary rated, a stored fact rates a reopened entry without a member-page GET, fact probes stay within five films a step and yield on a short lease, Diary-resolved queue entries, a rating revised days later replaces the fact and the removal event, racing starts, a leased step, lost responses, run_mismatch, interrupted and abandoned runs closed as unknown, isolation and its manual clearing, lease_lost keeping progress, scheduled starts with no minimum interval, busy while a run is live, a stale compare-and-swap leaving the newer run, and a run without EPG passed');

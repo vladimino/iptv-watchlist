@@ -6,6 +6,7 @@ import vm from 'node:vm';
 import {installViewIndexFixture} from './view-index-fixture.mjs';
 import {webcrypto} from 'node:crypto';
 import {scoped} from '../scripts/bundle-scope.mjs';
+import {feedOfPage,stubDiaryFeed} from './letterboxd-feed-fixture.mjs';
 
 export const QUEUE='enrichment/removal-rating-lookups.json';
 export const CURSOR='letterboxd/diary/state.json';
@@ -59,6 +60,7 @@ export function makeNetwork(){
  net.fetch=async input=>{
   const url=String(input);net.fetches.push(url);
   if(net.hang&&net.hang(url))throw new Error('network down');
+  if(url===`https://letterboxd.com/${USER}/rss/`){const value=net.diary.get(1);return typeof value==='string'?new Response(feedOfPage(value,USER)):new Response(value===403||value===429?'<title>Just a moment...</title>':'',{status:typeof value==='number'?value:404});}
   const diary=url.match(new RegExp(`^https://letterboxd\\.com/${USER}/diary/(?:page/(\\d+)/)?$`));
   if(diary){const page=Number(diary[1]||1),value=net.diary.get(page);return typeof value==='string'?new Response(value):new Response(value===403||value===429?'<title>Just a moment...</title>':'',{status:typeof value==='number'?value:404});}
   const member=url.match(new RegExp(`^https://letterboxd\\.com/${USER}/film/([a-z0-9-]+)/$`));
@@ -69,7 +71,7 @@ export function makeNetwork(){
   if(url.startsWith('https://query.wikidata.org/sparql'))return Response.json({results:{bindings:[]}});
   throw new Error('Unexpected network access '+url);
  };
- net.diaryFetches=()=>net.fetches.filter(url=>url.includes(`/${USER}/diary/`));
+ net.diaryFetches=()=>net.fetches.filter(url=>url===`https://letterboxd.com/${USER}/rss/`);
  net.memberFetches=()=>net.fetches.filter(url=>url.includes(`/${USER}/film/`));
  net.watchlistFetches=()=>net.fetches.filter(url=>url.includes('/watchlist/'));
  return net;
@@ -111,6 +113,7 @@ export function installProjectionStandin(context,records=null){
 // One Worker context from the given server files (read from `root`, the repository by default).
 export function loadContext({net,clock,FakeDate,crypto,root='.',files=SERVER_FILES,extra={}}){
  const context=vm.createContext({Response,Request,Headers,URL,URLSearchParams,AbortSignal,Date:FakeDate||Date,Intl,Map,Set,JSON,Math,TextEncoder,TextDecoder,Uint8Array,atob,btoa,encodeURIComponent,decodeURIComponent,structuredClone,crypto:crypto||webcrypto,console:{log(){},warn(){},error(){}},setTimeout,ASSETS:{},fetch:net.fetch,...extra});
+ context.LetterboxdDiaryFeed=stubDiaryFeed;
  vm.runInContext(fs.readFileSync(root+'/src/domain/film-person.js','utf8'),context);
  if(fs.existsSync(root+'/src/domain/discovery-observation-index.js'))vm.runInContext(scoped(root+'/src/domain/discovery-observation-index.js','DiscoveryIndex'),context);
  if(fs.existsSync(root+'/src/metadata-cache.js'))vm.runInContext(scoped(root+'/src/metadata-cache.js','MetadataCache'),context);

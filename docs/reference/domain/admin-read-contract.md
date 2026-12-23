@@ -204,7 +204,7 @@ The page was `public/admin.html`, `public/admin.css`, and `public/admin.js`, and
 
 These are the design constraints the live route satisfies; `src/admin/read.js` implements them and [the route contract](../api/admin.md) is the request-level description. The route is a read-only adapter behind the existing Access application. Routes, all `GET` (the implementation adds `/api/admin/overview` for the queue counts):
 
-- `/api/admin/films?q=&queue=&limit=&cursor=&pin=` — `q` without `queue` is 400 `invalid_query` ([AIR-940](https://trello.com/c/vNY1z8kR)); catalogue Film search is `GET /api/admin/film-search`. Queue listing and queue-scoped snapshot search stay.
+- `/api/admin/films?q=&queue=&limit=&cursor=` — `q` without `queue` is 400 `invalid_query` ([AIR-940](https://trello.com/c/vNY1z8kR)); catalogue Film search is `GET /api/admin/film-search`. Queue listing and queue-scoped search are live reads with no pin ([ADR 0273](../../adr/0273-admin-reads-owning-d1-facts-live-and-by-bounded-reads.md), AIR-1024).
 - `/api/admin/films/:id?pin=`
 - `/api/admin/people?q=&queue=&limit=&cursor=&pin=`
 - `/api/admin/people/:id?pin=`
@@ -329,16 +329,18 @@ The scored resolver ([AIR-69](https://trello.com/c/FlcWZX7W)) was accepted befor
 
 ## Live reads of owning facts (Accepted target, [ADR 0273](../../adr/0273-admin-reads-owning-d1-facts-live-and-by-bounded-reads.md))
 
-Not current behavior: the sections above stay the contract until a surface switches. The accepted target replaces the pinned snapshot and in-memory paging with:
+Current behavior for the **Film quality queues** since [AIR-1024](https://trello.com/c/Mw2z3pt8) (slice S2); for every other surface the sections above stay the contract until it switches. The target replaces the pinned snapshot and in-memory paging with:
 
 - **Population:** programme members of the current published run, read per request (default), or all admitted Films and People (explicit filter). An unmapped or doubly owned member is a typed row without an action.
 - **Queues:** predicates over current facts. A predicate that cannot be evaluated is `unavailable`, never `0`.
 - **Cursors:** keyset, bound to the query and not to any data version. A publication or edit never makes one stale; counts and pages may drift.
 - **Writes:** unchanged, with their own version checks. The title review stays limited to Films in the programme.
 
-### The live reader (AIR-1023)
+### The live reader (AIR-1023) and the Film queues (AIR-1024)
 
-`src/admin-live-reader.js` implements the population and fact reads of ADR 0273. `build.mjs` bundles it; the only connected read is the [title review record](../api/admin.md#review-record-air-1027) (slice S5, AIR-1027: `readAdminLiveReview`), and every other Admin surface still reads the snapshot. It reads only D1 and writes nothing. It takes no pin; every gate refusal (`film_person_held`, `film_person_unavailable`, `film_person_generation_moved`, `person_authority_legacy`, `programme_unavailable`) throws for the caller to answer as a typed 503.
+`src/admin-live-reader.js` implements the population and fact reads of ADR 0273. `build.mjs` bundles it as `AdminLiveReader`; the Film half of `GET /api/admin/overview` and `GET /api/admin/films` call it ([route contract](../api/admin.md#routes)), and so does the [title review record](../api/admin.md#review-record-air-1027) (slice S5, AIR-1027: `readAdminLiveReview`). It reads only D1 and writes nothing. It takes no pin; every gate refusal (`film_person_held`, `film_person_unavailable`, `film_person_generation_moved`, `person_authority_legacy`, `programme_unavailable`) throws for the caller to answer as a typed 503.
+
+The Film queues are `localization-missing`, `localization-provisional`, `localization-conflict`, `identity-unresolved`, `metadata-missing`, `metadata-failed` and `external-id-conflict`, plus `fingerprint-not-current` and `prediction-not-current`, which are visible and unavailable (`predictions_domain_not_read`). `identity-ambiguous`, `identity-rejected` and `metadata-stale` were removed. The table of queue codes above still describes the Person queues and the pure library.
 
 | Function | Answer |
 | --- | --- |
@@ -352,10 +354,10 @@ Not current behavior: the sections above stay the contract until a surface switc
 
 - **Mapping.** A member whose key has no claim, a claim held by more than one Film, a retired owner or an unreadable key stays a row with `filmId: null` and `mapping` `no_film`, `claim_conflict`, `retired` or `invalid_key`. It has identity `unresolved` and nothing else to judge. The claim rule is the admission writer's (`typedClaimVerdict`).
 - **Programme People.** The holders of the mapped Films' canonical credits: every director and the first ten actors of each Film.
-- **Films.** Titles are the shared display title resolver's (`title.state` `value`, `absent`, `conflict` or `unavailable`). `localization-conflict` is its owner conflict, its held values (lower automatic sources included), `localization_conflict` rows and the conflicts of an owner review that today's view applies (one with an owner title, aliases or title reviews; a review holding only conflicts is ignored); each item names its `origin`. For today's count, an applied review's conflicts replace the programme copy's ones. Metadata is missing when there is no `film_metadata` row; `failed` is a `needs_attention` `core` or `credits` state, with `enrichmentState` saying whether the Film has any state.
-- **People.** The preferred value is the owner-reviewed or accepted name; without one, a programme name that differs from the original stands in as `provisional`. Owner and external names are `reviewed`, AI and historical names `provisional`.
+- **Films.** Titles are the shared display title resolver's (`title.state` `value`, `absent`, `conflict` or `unavailable`). `localization-conflict` is its owner conflict, the `localization_conflict` rows of an owner or a review (`authority` `owner`, reason `owner_kept` or `reviewed_kept`) and the conflicts of an owner review that today's view applies (one with an owner title, aliases or title reviews; a review holding only conflicts is ignored); each item names its `origin`. A value held by an automatic source does not enter ([ADR 0273 amendment 2](../../adr/0273-admin-reads-owning-d1-facts-live-and-by-bounded-reads.md#amendment-2026-12-23-2-what-enters-the-localization-conflict-queue)). For today's count, an applied review's conflicts replace the programme copy's ones. Metadata is missing when there is no `film_metadata` row; `failed` is a `needs_attention` `core` or `credits` state, with `enrichmentState` saying whether the Film has any state.
+- **People.** `localization-conflict` is a canonical name conflict of the owner tier and the conflicts of an applied owner review. The preferred value is the owner-reviewed or accepted name; without one, a programme name that differs from the original stands in as `provisional`. Owner and external names are `reviewed`, AI and historical names `provisional`.
 - **Programme copy.** With a `runId` (and always in the whole-programme read) the run's programme document adds search inputs and the stand-in name. All-catalogue records have no such inputs, so their search finds canonical values, claims, record role ids and owner-review aliases only.
 - **Owner-reviewed Person names.** The owner overlay is today's `adminPersonSubject` with the shared `reconcilePersonName`: a live name (accepted, else the programme stand-in) that differs from the owner's reviewed one adds an `owner_kept` conflict and stays a searchable alias. A caller outside the Worker bundle loads those sources with `scripts/admin-live-domain.mjs`.
 - **Unreadable facts.** The record omits the field (or carries `null`) and `unavailable` names the queue code with a reason: it must never be counted as zero. Unreadable owner reviews make the three localization queues unavailable.
 
-`tests/admin-live-reader.mjs` compares the reader with today's projection of the same data and lists every intended queue and population difference. Cost: [measurement](../../evidence/architecture/air-1023-admin-live-reader-cost-2026-12-23.md).
+`tests/admin-live-reader.mjs` compares the reader with today's projection of the same data and lists every intended queue and population difference; `tests/admin-live-film-queues.mjs` covers the routes. Cost: [reader](../../evidence/architecture/air-1023-admin-live-reader-cost-2026-12-23.md), [routes and production comparison](../../evidence/architecture/air-1024-admin-live-film-queues-2026-12-23.md).

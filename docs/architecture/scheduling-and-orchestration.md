@@ -297,7 +297,7 @@ sequenceDiagram
         Ratings->>MCP: ratings_sync_step(runId)
         MCP->>Run: Lease the run document
         alt Diary phase
-            MCP->>LB: Diary page 1 only
+            MCP->>LB: Diary profile feed, once
             MCP->>D1: History, facts, then cursor merge, forward only
             MCP->>D1: Queue entry the Diary rated becomes rated
         else Removal phase

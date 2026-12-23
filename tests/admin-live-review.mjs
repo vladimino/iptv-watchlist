@@ -22,6 +22,9 @@ const post = async (storedId, command) => {
 const card = async (query = '') => (await get('/api/admin/film-id/' + encodeURIComponent('film:m1') + query)).body.review;
 sqlite(file, `INSERT INTO film_alias (film_id,kind,value,provenance_json) VALUES ('film:m1','title','Схватка','{"source":"programme"}'),('film:m1','title','Heat','{"source":"epg"}'),('film:m1','letterboxd_short_code','zz9',NULL);`);
 
+// stored conflicts of automatic sources only (ADR 0273 amendment 2), next to one that displaced the owner's value
+sqlite(file, `INSERT INTO localization_conflict (id,entity_kind,entity_id,value,source,authority,reason,at) VALUES ('k-auto','film','film:m1','Автоматическое','tmdb','automatic','unresolved','${T}'),('k-human','film','film:m1','Старое владельца','tmdb','owner','owner_kept','${T}');`);
+
 // ---- the record: persisted options only, no programme document, no credit read, no write -----------------------------------------------------------------------------------------
 statements.length = 0; rowStats.written = 0;
 let review = await card('?pin=2%7Cold');
@@ -30,6 +33,7 @@ const item = review.item;
 assert.equal(item.storedId, 'heatlid');
 assert.equal(item.id, 'film:heatlid');
 assert.equal(item.preferred, 'Жара');
+assert.deepEqual(item.localizationConflicts.map(conflict => conflict.value), ['Старое владельца'], 'a stored conflict of automatic sources is not a conflict of the record');
 const values = item.titleReview.options.map(option => option.value);
 assert.deepEqual([...values].sort(), ['Heat', 'Жара', 'Схватка'].sort(), 'effective, original and the stored title rows; an alias of another kind is not a title variant');
 assert.equal(item.titleReview.options.find(option => option.value === 'Схватка').provenance?.source, 'programme');
@@ -54,6 +58,9 @@ review = await card();
 assert.equal(review.item.preferred, 'Схватка');
 assert.equal(review.item.titleReview.version, written.body.version, 'the next card read carries the version the write returned');
 assert.equal(review.item.titleReview.reviews.length, 1);
+const stored = JSON.stringify((await vm.runInContext('adminLoadReviews', context)(env)).body.films.heatlid.localizationConflicts);
+assert.equal(stored.includes('Старое владельца'), true, 'the human conflict is kept in the owner review');
+assert.equal(stored.includes('Автоматическое'), false, 'an automatic stored conflict is not copied into the owner review');
 const replay = await post('heatlid', command);
 assert.equal(replay.status, 200, JSON.stringify(replay.body));
 assert.equal(replay.body.idempotent, true);

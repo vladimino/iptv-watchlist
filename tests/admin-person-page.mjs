@@ -68,6 +68,8 @@ const fetchImpl = async (input, init = {}) => {
   if (url.pathname === '/api/admin/film-search') return new Response(JSON.stringify(FILM_SEARCH), {status: 200});
   if (url.pathname === '/api/admin/overview' && !url.search && !queueWorld) return new Response(JSON.stringify({error: 'programme_unavailable'}), {status: 503});
   if (!url.pathname.startsWith('/api/admin/person-') && !url.pathname.startsWith('/api/admin/people') && url.pathname !== '/api/admin/overview' && url.pathname !== '/api/admin/films') throw new Error('unexpected request ' + url.pathname);
+  // ADR 0273: the Film half of a queue is a live D1 read (tests/admin-live-film-queues.mjs); this Person fixture has no published programme for it.
+  if (queueWorld && url.pathname === '/api/admin/films') return new Response(JSON.stringify({items: [], nextCursor: null}), {status: 200});
   return fetchRoute(url, init);
 };
 const window = {location, history, addEventListener() {}, matchMedia: null};

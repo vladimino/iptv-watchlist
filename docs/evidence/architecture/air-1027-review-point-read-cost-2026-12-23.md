@@ -36,6 +36,23 @@ The review record alone, measured from the source over the same database: the ow
 - Local medians are not above the baseline. They are not production time, and the runs vary by up to 100 ms.
 - 1,023 of the owner review load's rows are one `sqlite_master` existence check in the existing owner review reader. The POST runs it seven times, in the baseline too. It is not changed here.
 
+## Title option differences (ADR 0273 section 6)
+
+Measured read-only on the current published run by an independent reviewer, not by the author of the change.
+
+| Difference from the previous record | Count |
+| --- | --- |
+| Members of the current run | 390 |
+| Films with a built-in dictionary alias / of those, with an alias stored nowhere (no longer offered) | 21 / 15 |
+| API `alias` mode: Cyrillic programme alias strings no longer accepted (`titleRu` excluded; includes non-Russian strings) | 1,127 strings across 353 Films |
+| Films whose EPG title differs from both `titleRu` and the original title (no longer offered) | 101 |
+
+Manual entry accepts any text, so each of these titles can still be typed.
+
+## Reading of the section 7 row limit
+
+The ADR 0273 section 7 limit of 2,000 rows for one record or card review is read as applying to the review record (1,218 rows above), not to the whole card or POST, whose other rows belong to the unchanged Film detail and write paths.
+
 ## Not measured
 
-Production latency, and how many title variants differ per Film between the two builds on production data.
+Production latency. The request table above was measured before `main` with [AIR-1024](air-1024-admin-live-film-queues-2026-12-23.md) was merged into the branch and was not repeated.
