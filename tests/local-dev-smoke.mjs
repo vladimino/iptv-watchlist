@@ -110,7 +110,7 @@ async function assertFixtureSite(currentPort){
  const movie1=await getJson(currentPort,'/api/admin/films/film:movie-1');
  assert.deepEqual([movie1.item.id,movie1.item.identity.status],['film:movie-1','resolved']);
  assert.equal((await getJson(currentPort,'/api/admin/people?q=actor')).items.length,2);
- assert.equal((await getJson(currentPort,'/api/admin/health')).snapshot.programmeRunId,'local-fixture');
+ assert.equal((await getJson(currentPort,'/api/admin/health')).filmRead.runId,'local-fixture');
  await getJson(currentPort,'/api/admin/limbo');
  assert.deepEqual((await getJson(currentPort,'/api/ui/filter-presets')).presets,[]);
 }

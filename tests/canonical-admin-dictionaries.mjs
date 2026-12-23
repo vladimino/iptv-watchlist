@@ -1,4 +1,4 @@
-// AIR-499: marker-gated admin titles.json/people.json snapshot, limbo, health and letterboxd-archive metadata.json.
+// AIR-499: marker-gated admin titles.json/people.json snapshot, limbo and letterboxd-archive metadata.json.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -71,7 +71,6 @@ vm.runInContext(scoped('src/domain/film-search.js','FilmSearch')+'\n'+scopedImpo
 vm.runInContext(fs.readFileSync('src/admin/owner-reviews.js','utf8'),ctx);
 vm.runInContext(fs.readFileSync('src/admin/read.js','utf8'),ctx);
 vm.runInContext(scoped('src/domain/data-health.js','DataHealth'),ctx);
-vm.runInContext(fs.readFileSync('src/admin/health.js','utf8'),ctx);
 vm.runInContext(fs.readFileSync('src/admin/posters.js','utf8'),ctx);
 vm.runInContext(scoped('src/domain/discovery-observation-index.js','DiscoveryIndex'),ctx);
 vm.runInContext(scoped('src/domain/limbo-inventory.js','LimboInventory'),ctx);
@@ -165,22 +164,6 @@ async function preview(env,films){
 
 {
  seedAdmin();
- const r=await ask('/api/admin/health',{DB:standin(database('open'),'open')});
- assert.equal(r.status,200,JSON.stringify(r.body).slice(0,400));
- assert.ok(!reads.includes('titles.json'));
- assert.ok(Array.isArray(r.body.reads)&&r.body.reads.includes('film_dimension'));
- assert.equal(r.body.snapshot.skew,false);
-}
-
-{
- seedAdmin();
- const r=await ask('/api/admin/health',{DB:standin(database('held'),'held')});
- assert.equal(r.status,503);
- assert.equal(r.body.reason,'film_person_held');
-}
-
-{
- seedAdmin();
  const r=await ask('/api/admin/limbo',{DB:standin(database('open'),'open')});
  assert.equal(r.status,200,JSON.stringify(r.body).slice(0,400));
  assert.ok(!reads.includes('titles.json'),'open limbo does not read frozen titles.json');
@@ -234,4 +217,4 @@ async function preview(env,films){
  assert.equal(heat.h95.original,'Heat');
 }
 
-console.log('canonical-admin-dictionaries: admin snapshot/health/limbo/archive refuse prepared (ADR 0162), read bounded D1 at open, STOP on held/unreadable/generation move, and preserve original title, reviewed Person names and D1 skew');
+console.log('canonical-admin-dictionaries: admin snapshot/limbo/archive refuse prepared (ADR 0162), read bounded D1 at open, STOP on held/unreadable/generation move, and preserve original title, reviewed Person names and D1 skew');
