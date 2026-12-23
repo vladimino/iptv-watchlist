@@ -472,6 +472,9 @@ export const FILES={
  "guide-page-model.mjs": {
   "suite": "core"
  },
+ "guide-page-refresh.mjs": {
+  "suite": "core"
+ },
  "page-titles.mjs": {
   "suite": "core"
  },

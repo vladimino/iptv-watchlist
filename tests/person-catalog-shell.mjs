@@ -15,7 +15,7 @@ for(const name of ['person-card','person-catalog','person-page']){
  assert.ok(html.indexOf('/'+name+'.js')>0&&html.indexOf('/'+name+'.js')<html.indexOf('/app.js'),name+'.js loads before app.js');
  assert.ok(html.includes('href="/'+name+'.css"'),name+'.css is linked');
 }
-assert.deepEqual([...html.match(/<nav class="main-nav" aria-label="Основная навигация">(.*?)<\/nav>/)[1].matchAll(/href="([^"]*)"[^>]*>([^<]*)</g)].map(m=>[m[1],m[2]]),[['/','Главная'],['/films','Фильмы'],['/people','Люди'],['/events','События'],['/guide','Программа']]);
+assert.deepEqual([...html.match(/<nav class="main-nav" aria-label="Основная навигация">(.*?)<\/nav>/)[1].matchAll(/href="([^"]*)"[^>]*>([^<]*)</g)].map(m=>[m[1],m[2]]),[['/','Главная'],['/guide','Программа'],['/films','Фильмы'],['/people','Люди'],['/events','События']]);
 assert.doesNotMatch(html,/href="\/person\/|status-integrations-events/,'no Person link in the static page, no events link in the footer');
 
 // Both Person screens keep the programme's sidebar with only the events feed, the same node and button as on /films.
