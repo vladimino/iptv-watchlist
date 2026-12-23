@@ -63,8 +63,8 @@ const Monitor=(()=>{
   // A CONFIRMED external selection is a fact of its own (`{mode:'external'}`), distinct from absent facts (null: no reader or no database) and from an unreadable model (an error).
   return model.mode==='external'?{mode:'external'}:{...model,identityCheck:await identityCheckFacts(env,now)};
  });
- // AIR-599 / ADR 0207 decision 4b: ONE fact reader of the shared Letterboxd check (both callers), read only: the newest real check that got an answer, the due Diary entries, the backlog (a cap refusal only when the document has no free place for it: `capFull`; at its bound: `backlog_full`), the due ledger rows and the ledger rows pending longer than 14 days. A missing `lastCheckAt` falls back to the newest charged
- // check of the entries; with neither, the age is unknown and not reported as stale.
+ // AIR-599 / ADR 0207 decision 4b: ONE fact reader of the shared Letterboxd check (both callers), read only: the newest evidence of an answered check, the due Diary entries, the backlog (a cap refusal only when the document has no free place for it: `capFull`; at its bound: `backlog_full`), the due ledger rows and the ledger rows pending longer than 14 days. The last answer (`lastCheckAt`) is the LATEST of the document's `lastCheckAt` (not stored by
+ // the Stage C rows), the newest charged check of the entries (both callers) and the newest resolved ledger row (Watchlist successes). A Diary success deletes its entry and leaves no time, so it is not seen. With none, the clock starts at the oldest owed item.
  const identityCheckFacts=async(env,now)=>{
   if(typeof LetterboxdFacts==='undefined'||typeof LetterboxdDiaryIdentity==='undefined'||typeof LetterboxdFacts.readDiaryIdentity!=='function')return null;
   try{
@@ -84,7 +84,8 @@ const Monitor=(()=>{
    const capacity=Number.isInteger(LetterboxdFacts.DIARY_IDENTITY_CAP)?LetterboxdFacts.DIARY_IDENTITY_CAP:200,held=entries.length,capFull=backlogCount>0&&held>=capacity;
    // The oldest place of any owed work: the baseline of "never answered" (every owed item has a durable queue time: its entry, its backlog record or its first-seen snapshot header).
    const times=[...owed.map(stamp),...backlogEntries.map(item=>String(item.queuedAt||'')),ledger.ok&&ledger.oldestWorkAt?String(ledger.oldestWorkAt):''].filter(Boolean).sort();
-   return {lastCheckAt:typeof doc.lastCheckAt==='string'?doc.lastCheckAt:charged.at(-1)||null,work:owed.length+backlogCount+(ledger.ok?ledger.pendingDue:0),oldestWorkAt:times[0]||null,atCap:entries.filter(entry=>(Number(entry.attempts)||0)>=cap).length,backlog:backlogCount,capHeld:held,capacity,capFull,backlogFull:backlogCount>=LetterboxdFacts.DIARY_BACKLOG_CAP,ledgerUnreadable:!ledger.ok,overdue:ledger.ok?ledger.overdue:null,overdueUnknown:ledger.ok?ledger.overdueUnknown:null};
+   const answers=[typeof doc.lastCheckAt==='string'?doc.lastCheckAt:'',charged.at(-1)||'',ledger.ok&&ledger.lastAnswerAt?String(ledger.lastAnswerAt):''].filter(Boolean).sort();
+   return {lastCheckAt:answers.at(-1)||null,work:owed.length+backlogCount+(ledger.ok?ledger.pendingDue:0),oldestWorkAt:times[0]||null,atCap:entries.filter(entry=>(Number(entry.attempts)||0)>=cap).length,backlog:backlogCount,capHeld:held,capacity,capFull,backlogFull:backlogCount>=LetterboxdFacts.DIARY_BACKLOG_CAP,ledgerUnreadable:!ledger.ok,overdue:ledger.ok?ledger.overdue:null,overdueUnknown:ledger.ok?ledger.overdueUnknown:null};
   }catch{return {error:'unreadable'};}
  };
  // AIR-556. Prediction progress is confirmed work only, read through the same helpers as the Footer (enrichment.js: queue slices, retry budget, run

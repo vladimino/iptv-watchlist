@@ -205,4 +205,27 @@ for(const columns of [true,false]){
  assert.deepEqual(rows(file,'SELECT MAX(rev) AS rev FROM personal_diary_identity'),[{rev:1}],'an unchanged entry is not rewritten');
 }
 
+// AIR-951: the Monitor on the row-backed Stage C document. The rows hold no `lastCheckAt`, so an answered check must be read from the facts that survive: a resolved ledger row or a charged entry.
+{
+ const file=fresh();sqlite(file,markerSql('C')+CARRIER);
+ const env=world(file),monitorAt=Date.parse('2026-12-09T12:00:00.000Z'),hoursAgo=hours=>new Date(monitorAt-hours*3600000).toISOString();
+ const Monitor=vm.runInContext('Monitor',ctx),Policy=vm.runInContext('MonitorPolicy',ctx),Sync=vm.runInContext('LetterboxdSync',ctx);
+ const readModel=Sync.readModel;Sync.readModel=async()=>({mode:'cloudflare'});
+ const judge=async()=>{const facts=await Monitor.collect(env,monitorAt,null),check=facts.letterboxd.identityCheck;
+  return {check,stale:Policy.evaluateLetterboxd(facts.letterboxd,monitorAt).issues.some(issue=>issue.key==='letterboxd_identity_check_stale')};};
+ const waiting={reason:'deferred',class:'not_now',attempts:0,streak:0,queuedAt:hoursAgo(30),lastAttemptAt:hoursAgo(30),nextAttemptAt:hoursAgo(30)};
+ await Facts.updateDiaryIdentity(env,{set:{wait1:waiting},checkedAt:hoursAgo(1)});
+ let seen=await judge();
+ assert.equal((await Facts.readDiaryIdentity(env)).lastCheckAt,undefined,'the rows do not keep lastCheckAt');
+ assert.deepEqual([seen.check.work,seen.stale],[1,true],'no surviving answer: waiting work older than 24 h alerts');
+ const ledgerRow=(lid,state,at)=>sqlite(file,"INSERT INTO watchlist_admission_pending (lid,first_seen_snapshot_id,first_seen_version,state,attempts,next_retry_at,last_reason,resolved_by,updated_at) VALUES ('"+lid+"','pruned',1,'"+state+"',0,NULL,NULL,"+(state==='resolved'?"'identity:900001'":'NULL')+",'"+at+"')");
+ ledgerRow('old','resolved',hoursAgo(25));ledgerRow('dismissed','terminal',hoursAgo(1));
+ seen=await judge();assert.deepEqual([seen.check.lastCheckAt,seen.stale],[hoursAgo(25),true],'an old success and a fresh owner dismissal are no progress');
+ ledgerRow('done','resolved',hoursAgo(1));
+ seen=await judge();assert.deepEqual([seen.check.lastCheckAt,seen.stale],[hoursAgo(1),false],'a resolved Watchlist row is an answered check: '+JSON.stringify(seen.check));
+ await Facts.updateDiaryIdentity(env,{set:{gone1:{...waiting,reason:'not_found',class:'gone',attempts:1,lastAttemptAt:hoursAgo(0.5),nextAttemptAt:hoursAgo(-12)}}});
+ seen=await judge();assert.deepEqual([seen.check.lastCheckAt,seen.stale],[hoursAgo(0.5),false],'the newest of the two sources wins');
+ Sync.readModel=readModel;
+}
+
 console.log('letterboxd-rated-stage-c: ok');
