@@ -251,10 +251,21 @@ const ok = (rows, next, pin = 'P1') => ({status: 200, body: {pin, snapshot: {}, 
   assert.match(view.calls[2], /type=film/); assert.equal(view.live.mode, 'ready');
 }
 {
-  // a failed or stale "show more" hides paging; reload starts over
+  // a failed "show more" keeps paging, a stale one hides it
   const view = await runController([ok([row()], 'n1'), {status: 503, body: {error: 'network'}}]);
   view.nodes['iw-more'].listeners.click(); await view.settle();
-  assert.equal(view.live.mode, 'error'); assert.equal(view.nodes['iw-more'].hidden, true);
+  assert.equal(view.live.mode, 'error'); assert.equal(view.nodes['iw-more'].hidden, false);
+  // AIR-1030: the refusal of an unread source keeps the rows and the cursor, says why, and either button repeats the same page.
+  for (const button of ['iw-more', 'iw-retry']) {
+    const walk = await runController([ok([row()], 'n1'), {status: 503, body: {error: 'diary_unavailable'}}, ok([row({key: 'lbc:second'})], null)]);
+    walk.nodes['iw-more'].listeners.click(); await walk.settle();
+    assert.equal(walk.live.rows.length, 1); assert.equal(walk.live.next, 'n1');
+    assert.match(walk.nodes['iw-error-text'].textContent, /Diary.*не конец списка/);
+    assert.match(walk.nodes['iw-verdict'].textContent, /Следующая страница не прочитана/);
+    walk.nodes[button].listeners.click(); await walk.settle();
+    assert.match(walk.calls[2], /cursor=n1/, button);
+    assert.equal(walk.live.rows.length, 2);
+  }
   const stale = await runController([ok([row()], 'n1'), {status: 400, body: {error: 'stale_cursor'}}]);
   stale.nodes['iw-more'].listeners.click(); await stale.settle();
   assert.equal(stale.live.mode, 'stale'); assert.equal(stale.nodes['iw-more'].hidden, true);

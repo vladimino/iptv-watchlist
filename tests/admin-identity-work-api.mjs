@@ -380,6 +380,60 @@ limboItems = [issue('tmdb_1', 'stalled', 3 * DAY), issue('tmdb_2', 'pending', 8 
   context.Date.now = realNow; limboItemsFn = null;
 }
 
+// ---- AIR-1030: a later page that depends on a source it cannot read is a typed 503, never an empty end of the list ----
+{
+  reset();
+  limboMode = 'ok';
+  const after = (query, first) => get(query + '&cursor=' + encodeURIComponent(first.body.nextCursor));
+  const refused = (result, error) => assert.deepEqual([result.status, result.body.error], [503, error]);
+  const coverage = context.limboObservationCoverage, broken = () => ({available: false, reason: 'index_stale', state: 'stale'});
+  limboItems = [issue('tmdb_1', 'stalled', 3 * DAY), obs('k1', 'pending', 2 * DAY), obs('k2', 'pending', DAY)];
+  const inLane = await get('?type=epg_observation&limit=1'), before = await get('?limit=1');
+  assert.ok(inLane.body.nextCursor && before.body.nextCursor);
+  context.limboObservationCoverage = broken;
+  refused(await after('?type=epg_observation&limit=1', inLane), 'observation_index_unavailable');
+  refused(await after('?limit=1', before), 'observation_index_unavailable');
+  // a walk that began without the index keeps going: its first page said so in its coverage
+  const without = await get('?limit=1&type=film');
+  assert.equal(without.status, 200);
+  context.limboObservationCoverage = coverage;
+  assert.deepEqual((await after('?type=epg_observation&limit=1', inLane)).body.rows.map(row => row.key), ['epg:k2'], 'the same cursor serves once the index is read again');
+
+  const diary = context.identityWorkReadDiary;
+  context.identityWorkReadDiary = async () => ({doc: {films: {d1: {queuedAt: iso(3)}, d2: {queuedAt: iso(2)}}}, version: 'v', backlog: {ids: {}}, backlogVersion: 'w', cap: 9, backlogCap: 9});
+  const midDiary = await get('?type=diary_identity&limit=1'), beforeDiary = await get('?limit=1');
+  assert.equal(midDiary.body.rows.length, 1);
+  context.identityWorkReadDiary = async () => ({error: 'unavailable'});
+  refused(await after('?type=diary_identity&limit=1', midDiary), 'diary_unavailable');
+  refused(await after('?limit=1', beforeDiary), 'diary_unavailable');
+  context.identityWorkReadDiary = diary;
+
+  let ledgerDown = false;
+  context.WatchlistD1 = {admissionInventory: async (_env, {after: position}) => (ledgerDown ? {ok: false, reason: 'unavailable'} : {ok: true, generation: 1, more: !position, rows: [{lid: position ? 'w2' : 'w1', firstSeenVersion: position ? 2 : 1, state: 'pending', firstSeenAt: iso(1)}]})};
+  const ledger = await get('?type=watchlist_admission&limit=1');
+  ledgerDown = true;
+  refused(await after('?type=watchlist_admission&limit=1', ledger), 'admission_unavailable');
+  delete context.WatchlistD1;
+
+  reset();
+  seed(docKey(SHA.A), doc(SHA.A, [candidate('Aa1', 'pending'), candidate('Bb2', 'pending')]));
+  putRegistry({[SHA.A]: registryRow(SHA.A, 2, records.get(docKey(SHA.A)).etag)});
+  const archive = await lbc('&limit=1');
+  assert.ok(archive.body.nextCursor);
+  const good = records.get(docKey(SHA.A)), registry = records.get(REGISTRY), list = bucket.list;
+  records.set(docKey(SHA.A), {text: '{"broken":', etag: good.etag});
+  refused(await after('?type=letterboxd_rated_candidate&limit=1', archive), 'archive_unavailable');
+  records.set(docKey(SHA.A), good);
+  records.set(REGISTRY, {text: '{"broken":', etag: 'x'});
+  refused(await after('?type=letterboxd_rated_candidate&limit=1', archive), 'archive_list_unavailable');
+  records.set(REGISTRY, registry);
+  bucket.list = async () => {throw new Error('r2 down');};
+  refused(await after('?type=letterboxd_rated_candidate&limit=1', archive), 'archive_list_unavailable');
+  bucket.list = list;
+  assert.deepEqual((await after('?type=letterboxd_rated_candidate&limit=1', archive)).body.rows.map(row => row.shortCode), ['Bb2']);
+  reset();
+}
+
 // ---- ADR 0222: at marker `d1` the candidate documents are D1 Ratings documents: the archive list and the document come from D1 (the seam is tested in letterboxd-admission-documents.mjs), R2 is not read, the registry projection is frozen ----
 {
   reset();

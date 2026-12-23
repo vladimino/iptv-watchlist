@@ -154,6 +154,16 @@ async function adminIdentityWorkRoute(request,env,url){
  const registryRead=wantsCandidates?await identityWorkReadRegistry(env):{state:'not_read',registry:null,etag:null,token:'not_read'};
  const listing=wantsCandidates?await identityWorkListArchives(env):null;
  const order=wantsCandidates?identityWorkOrder(registryRead,listing,query.archive):[];
+ // AIR-1030: what the first page of the walk could read travels in the cursor. A later page that depends on such a source and cannot read it is refused (retryable),
+ // never answered as if the lane had ended.
+ const observed=Boolean(limbo&&!limbo.error&&limbo.observationCoverage.available),diaryOk=Boolean(diaryRead&&!diaryRead.error),registryBroken=!['present','absent','not_read'].includes(registryRead.state);
+ const had=decoded?decoded.had||'':(observed?'o':'')+(wantsDiary&&diaryOk?'d':'')+(registryRead.state==='present'?'r':'')+(listing?'l':'');
+ if(decoded){
+  const at=decoded.cursor.lane;
+  if(had.includes('o')&&(at==='film'||at==='epg_observation')&&IdentityWorkInventory.laneEnabled(query,'epg_observation')&&!observed)return adminError('observation_index_unavailable',503);
+  if(had.includes('d')&&at!=='letterboxd_rated_candidate'&&wantsDiary&&!diaryOk)return adminError('diary_unavailable',503);
+  if(wantsCandidates&&!query.archive&&((had.includes('r')&&registryBroken)||(had.includes('l')&&!listing)))return adminError('archive_list_unavailable',503);
+ }
  const lanes=IdentityWorkInventory.IDENTITY_LANES.filter(lane=>IdentityWorkInventory.laneEnabled(query,lane));
  const startOf=lane=>lane==='letterboxd_rated_candidate'?{lane,sha:null,after:'',etag:null}:lane==='watchlist_admission'?{lane,version:-1,lid:'',gen:null}:{lane,age:null,id:''};
  const position=decoded?decoded.cursor:startOf(lanes[0]);
@@ -171,6 +181,7 @@ async function adminIdentityWorkRoute(request,env,url){
    const place=same?position:startOf(lane);
    let read;
    try{read=typeof WatchlistD1==='undefined'?{ok:false,reason:'repository_unavailable'}:await WatchlistD1.admissionInventory(env,{filter,after:place.version>=0?{version:place.version,lid:place.lid}:null,limit:limit-rows.length,now:nowMs});}catch{read={ok:false,reason:'unavailable'};}
+   if(!read.ok&&same&&decoded&&place.version>=0)return adminError('admission_unavailable',503);
    if(!read.ok){admissionCoverage={state:'unavailable',reason:read.reason||'unavailable'};continue;}
    if(place.gen!==null&&place.gen!==read.generation)return adminError('stale_cursor',400);
    const served=IdentityWorkInventory.filterRows(IdentityWorkInventory.admissionRows(read.rows,{nowMs,classify,diary:diaryRead&&!diaryRead.error?diaryRead.doc:null}),query);
@@ -197,6 +208,8 @@ async function adminIdentityWorkRoute(request,env,url){
   const at=order.indexOf(sha);
   if(at<0)return adminError('stale_cursor',400);
   const read=await identityWorkReadDocument(env,sha);
+  // Mid-document: the rows after the cursor are unread, so moving on would drop them.
+  if(place.etag!==null&&read.state==='unreadable')return adminError('archive_unavailable',503);
   if(place.etag!==null&&place.etag!==read.etag)return adminError('stale_cursor',400);
   const row=registryRead.registry?.archives?.[sha]||null;
   const indexed=row!==null;
@@ -232,7 +245,7 @@ async function adminIdentityWorkRoute(request,env,url){
   snapshot:{sources:IDENTITY_WORK_SOURCES,evaluatedAt:new Date(nowMs).toISOString(),scope:'per_archive'},
   type:query.type,disposition:query.disposition,include:query.includeResolved?'resolved':null,archive:query.archive,q:query.q,limit,
   rows:outRows,
-  nextCursor:next?IdentityWorkInventory.encodeCursor({...next,key:query.key,limit,nowMs}):null,
+  nextCursor:next?IdentityWorkInventory.encodeCursor({...next,key:query.key,limit,nowMs,...(had?{had}:{})}):null,
   coverage,
   vocabulary:{types:IdentityWorkInventory.IDENTITY_LANES,dispositions:IdentityWorkInventory.IDENTITY_DISPOSITIONS},
  });

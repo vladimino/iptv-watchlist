@@ -272,5 +272,5 @@ export function pageLimboItems(items, options) {
   }
   const slice = items.slice(start, start + limit);
   const more = start + slice.length < items.length;
-  return {items: slice, total: items.length, nextCursor: more ? limboEncode({v: LIMBO_INVENTORY_VERSION, key, limit, now, last: limboOrder(slice.at(-1))}) : null};
+  return {items: slice, total: items.length, nextCursor: more ? limboEncode({v: LIMBO_INVENTORY_VERSION, key, limit, now, last: limboOrder(slice.at(-1)), ...(options.observed === true ? {o: 1} : {})}) : null};
 }

@@ -101,6 +101,8 @@ const LIMBO_ERROR_TEXT = {
   unknown_attention: 'Такого режима очереди нет.',
   stale_cursor: 'Страница устарела. Откройте список заново.',
   evaluation_failed: 'Модель не смогла оценить снимок. Ничего не изменено.',
+  observation_index_unavailable: 'Индекс наблюдений сейчас не прочитан, поэтому следующая страница не показана. Это не конец списка: загруженные строки остаются, повторите «Показать ещё».',
+  coordination_unavailable: 'Состояние discovery сейчас не прочитано, поэтому следующая страница очереди действий не показана. Это не конец списка: загруженные строки остаются, повторите «Показать ещё».',
   method_not_allowed: 'Страница делает только GET-запросы.',
 };
 const LIMBO_DEBOUNCE_MS = 200;
@@ -1242,6 +1244,7 @@ function onLimboMore() {
       return page;
     }
     limboLive.next = page.nextCursor;
+    document.querySelector('#limbo-error').hidden = true;
     const results = document.querySelector('#limbo-results');
     if (button) button.remove();
     // Live keyset pages: an item whose severity changed between pages may be served twice, and is shown once.

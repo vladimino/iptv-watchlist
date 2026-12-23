@@ -266,8 +266,13 @@ async function adminLimboRoute(request,env,url){
  const health=evaluated.summary,all=limboWithActions(evaluated.items,snapshot,nowMs);
  const filtered=LimboInventory.filterLimboItems(all,filter);
  if(filtered.error)return adminError(filtered.error,400);
- const page=LimboInventory.pageLimboItems(filtered.items,{limit,key:filtered.key,cursor,now:nowMs,compare:DataHealth.compareHealthIssues});
+ const readable=limboIndexReadable(snapshot.observations),observed=cursor?LimboInventory.limboCursor(cursor,{key:filter.key,limit}).o===1:readable;
+ const page=LimboInventory.pageLimboItems(filtered.items,{limit,key:filtered.key,cursor,now:nowMs,compare:DataHealth.compareHealthIssues,observed});
  if(page.error)return adminError(page.error,400);
+ // A cursor page that depends on a source it cannot read is refused (retryable, the cursor stays good), never answered as an empty end of the list: the action queue needs the
+ // judged observations, and a walk that began with observations needs them until it ends.
+ if(cursor&&filter.attention==='now'&&snapshot.coordination?.judged!==true)return adminError(readable?'coordination_unavailable':'observation_index_unavailable',503);
+ if(cursor&&observed&&filter.kind!=='film'&&!readable)return adminError('observation_index_unavailable',503);
  const context=health.context;
  const attentionView=limboAttentionView(filter,snapshot,all);
  const counts=LimboInventory.limboCounts(all);

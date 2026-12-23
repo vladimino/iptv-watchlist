@@ -251,7 +251,7 @@ Film records are the live records of the programme members (each Film once) with
 | `attention` | Omitted or `all` is the full register. `now` keeps only items whose `ownerAction.now` is true. Anything else is 400 `unknown_attention`. The route does not default to `now` |
 | `age` | Minimum days without progress, digits `0`–`365`; otherwise 400 `invalid_age`. Items of unknown age are kept |
 | `limit` | As for the collection routes: omitted is 25, present must be `1`–`25` |
-| `cursor` | The `nextCursor` of the previous page of the same filter, including the cause set and `attention`, and the same limit; otherwise 400 `stale_cursor` |
+| `cursor` | The `nextCursor` of the previous page of the same filter, including the cause set and `attention`, and the same limit; otherwise 400 `stale_cursor`. A later page that depends on a source it cannot read is a retryable 503, never an empty end of the list: `observation_index_unavailable` when the first page of the walk had the observation index (or `attention=now`), `coordination_unavailable` when `attention=now` cannot judge the actions. The same cursor serves once the source is read again; the page keeps its rows |
 
 Parameters are validated before any read. No filter is required: the whole inventory is bounded by the programme. Omitting `cause` and `causes` keeps every cause. An empty `causes` selection does not.
 

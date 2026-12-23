@@ -227,13 +227,13 @@ function gpQueuePaint() {
   gpEl('group-queue-loading').setAttribute('aria-busy', busy ? 'true' : 'false');
   const failed = queue.mode === 'error' || queue.mode === 'stale';
   gpShow('group-queue-error', failed);
-  gpEl('group-queue-error-text').textContent = failed ? groupValidationText(queue.mode === 'stale' ? 'stale_cursor' : 'queue_failed') : '';
+  gpEl('group-queue-error-text').textContent = failed ? groupValidationText(queue.mode === 'stale' ? 'stale_cursor' : queue.reason || 'queue_failed') : '';
   const empty = queue.mode === 'ready' && !queue.rows.length;
   gpShow('group-queue-empty', empty);
   gpEl('group-queue-empty-text').textContent = empty ? ' ' + groupValidationText('queue_empty') : '';
   gpEl('group-queue-list').innerHTML = groupQueueHtml(queue.rows);
   const more = gpEl('group-queue-more');
-  more.hidden = !queue.next || failed;
+  more.hidden = !queue.next || (failed && !queue.moreFailed);
   more.disabled = busy;
 }
 async function gpQueueLoad(more) {
@@ -242,13 +242,20 @@ async function gpQueueLoad(more) {
   const seq = ++queue.seq;
   const cursor = more ? queue.next : null;
   queue.mode = more ? 'more' : 'loading';
+  queue.reason = null; queue.moreFailed = false;
   if (!more) { queue.rows = []; queue.next = null; }
   gpQueuePaint();
   const result = await groupQueueGet({cursor});
   if (seq !== queue.seq) return result;
   const body = result.body || {};
   if (result.status === 400 && result.error === 'stale_cursor') { queue.mode = 'stale'; gpQueuePaint(); return result; }
-  if (!result.ok) { queue.mode = 'error'; gpQueuePaint(); return result; }
+  // An unread observation index is a failed read, never an empty queue: the server refuses a later page, and the first page says it in its coverage.
+  const unread = result.ok && !(body.rows || []).length && body.coverage?.epg_observation?.state === 'unavailable';
+  if (!result.ok || unread) {
+    queue.mode = 'error'; queue.moreFailed = !!more;
+    queue.reason = unread || result.error === 'observation_index_unavailable' ? 'observation_index_unavailable' : null;
+    gpQueuePaint(); return result;
+  }
   const shown = new Set((more ? queue.rows : []).map(row => row.key));
   queue.rows = (more ? queue.rows : []).concat((Array.isArray(body.rows) ? body.rows : []).filter(row => !shown.has(row.key)));
   queue.next = body.nextCursor || null;
@@ -328,7 +335,7 @@ function gpStart() {
   gpEl('group-queue-list').addEventListener('click', event => { const button = event.target && event.target.closest ? event.target.closest('[data-group-find]') : null; if (button) gpFind(button.getAttribute('data-group-find'), button.getAttribute('data-group-key')); });
   gpEl('group-task-clear').addEventListener('click', () => { gpLive.task = null; gpPaint(); });
   gpEl('group-queue-more').addEventListener('click', () => { gpQueueLoad(true); });
-  gpEl('group-queue-retry').addEventListener('click', () => { gpQueueLoad(false); });
+  gpEl('group-queue-retry').addEventListener('click', () => { gpQueueLoad(!!gpLive.queue.moreFailed); });
   gpEl('group-list').addEventListener('change', gpToggle);
   gpEl('group-confirm-form').addEventListener('submit', event => { event.preventDefault(); gpConfirm(); });
   gpEl('group-execute-button').addEventListener('click', () => { gpExecute(); });

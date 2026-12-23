@@ -85,6 +85,29 @@ exec(file, "UPDATE film_person_authority SET cutover='held',generation=generatio
 const held = await limbo('?limit=2');
 assert.deepEqual([held.status, held.body.reason], [503, 'film_person_held']);
 assert.equal((await identity('&limit=2' + next(work))).status, 503, 'the walk is refused, not ended early');
+// A later page that depends on the observation index or the coordination objects is a typed 503, never an empty end of the list.
+exec(file, "UPDATE film_person_authority SET cutover='open',generation=generation+1 WHERE id=1;");
+vm.runInContext(`var __index = 'ok', __judged = true;
+discoveryIndexRead = async () => __index === 'ok' ? {state: 'fresh', reasons: [], programmeRunId: 'run2', records: ['k1', 'k2', 'k3'].map(key => ({key, programmeRunId: 'run2', normalizedTitle: key, shows: [], decision: {status: 'needs_verification'}})), manifest: {programmeRunId: 'run2', writtenAt: new Date().toISOString(), writer: {kind: 'd1'}, coverage: {complete: true}, counts: null}}
+  : {state: 'stale', reasons: ['generation_moved'], programmeRunId: 'run2', manifest: null, records: []};
+limboReadCoordination = async (env, index) => ({judged: limboIndexReadable(index) && __judged, reason: __judged ? null : 'coordination_status', continuation: {}});
+limboJudgeRecord = () => ({now: true, checked: true});`, context);
+const source = async (index, judged = true) => vm.runInContext(`__index = '${index}'; __judged = ${judged};`, context);
+const observed = await limbo('?kind=observation&limit=1'), mixed = await limbo('?limit=1'), action = await limbo('?attention=now&limit=1');
+assert.ok(observed.body.nextCursor && mixed.body.nextCursor && action.body.nextCursor, JSON.stringify([observed.body.total, action.body.total]));
+const refused = async (query, first, error) => { const r = await limbo(query + next(first)); assert.deepEqual([r.status, r.body.error], [503, error], query); };
+await source('moved');
+await refused('?kind=observation&limit=1', observed, 'observation_index_unavailable');
+await refused('?limit=1', mixed, 'observation_index_unavailable');
+await refused('?attention=now&limit=1', action, 'observation_index_unavailable');
+// a walk that began without the index is not refused: its first page said what it could not read
+const without = await limbo('?limit=1');
+assert.equal((await limbo('?limit=1' + next(without))).status, 200);
+await source('ok', false);
+await refused('?attention=now&limit=1', action, 'coordination_unavailable');
+await source('ok');
+assert.equal((await limbo('?attention=now&limit=1' + next(action))).body.items.length, 1, 'the same cursor serves once the sources are read again');
+
 assert.equal(access.stats.written, 0, 'every read above wrote nothing');
 assert.ok(access.seen.statements.every(text => /^\s*(SELECT|WITH)/i.test(text)), 'only SELECT statements reach the database');
 console.log('admin-live-limbo: ok');

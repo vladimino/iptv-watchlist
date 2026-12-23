@@ -288,8 +288,8 @@ function decode(cursor) {
 export function encodeCursor(cursor) {
   return encode({v: IDENTITY_WORK_VERSION, ...cursor});
 }
-export function decodeCursor(raw, {key, limit}) {
-  const payload = decode(raw);
+// `had` names the sources that were read on the first page of the walk (o observations, d Diary documents, r archive registry, l archive listing).
+function decodePosition(payload, {key, limit}) {
   if (!object(payload) || payload.v !== IDENTITY_WORK_VERSION || payload.key !== key || payload.limit !== limit || !Number.isInteger(payload.nowMs) || payload.nowMs <= 0 || !IDENTITY_LANES.includes(payload.lane)) return {error: 'stale_cursor'};
   if (payload.lane === 'letterboxd_rated_candidate') {
     if (typeof payload.after !== 'string' || (payload.sha !== null && !HEX64.test(String(payload.sha))) || (payload.etag !== null && typeof payload.etag !== 'string')) return {error: 'stale_cursor'};
@@ -305,6 +305,12 @@ export function decodeCursor(raw, {key, limit}) {
   }
   if ((payload.age !== null && !(Number.isFinite(payload.age) && payload.age >= 0)) || typeof payload.id !== 'string') return {error: 'stale_cursor'};
   return {nowMs: payload.nowMs, cursor: {lane: payload.lane, age: payload.age, id: payload.id}};
+}
+
+export function decodeCursor(raw, expected) {
+  const payload = decode(raw);
+  const read = decodePosition(payload, expected);
+  return read.error || typeof payload.had !== 'string' || !payload.had ? read : {...read, had: payload.had};
 }
 
 export const START = {lane: 'film', age: null, id: ''};

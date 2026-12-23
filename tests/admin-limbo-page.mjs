@@ -140,9 +140,11 @@ function seed() {
   records.set('enrichment/view-index.json', {stuck: {fingerprintHash: 'f', prediction: {generatedAt: iso(-20 * D)}}, later: {fingerprintHash: 'g', prediction: {generatedAt: iso(-D)}}, tmdb_77: {fingerprintHash: 'c', prediction: {generatedAt: iso(-25 * D)}}}); etags.set('enrichment/view-index.json', 'index-1');
 }
 seed();
+let refuseNext = null;
 const fakeFetch = async (input, init = {}) => {
   const url = new URL(String(input), 'http://127.0.0.1');
   requests.push({method: init.method || 'GET', path: url.pathname + url.search, credentials: init.credentials});
+  if (refuseNext) {const error = refuseNext; refuseNext = null; return new Response(JSON.stringify({error}), {status: 503});}
   return workerContext.worker.fetch(new Request('http://127.0.0.1' + url.pathname + url.search, {method: init.method || 'GET', headers: init.headers}), {BUCKET: bucket}, {waitUntil() {throw new Error('background work');}});
 };
 
@@ -308,9 +310,19 @@ await settle();
 assert.equal((results.innerHTML.match(/class="admin-hit limbo-item"/g) || []).length, 25);
 assert.match(results.innerHTML, /data-limbo-more="items"/);
 assert.equal(nodes.get('#limbo-total').textContent, '33');
+// AIR-1030: a refused next page keeps the rows and the cursor, says why, and the same button repeats it.
+ctx.refusals = () => {refuseNext = 'observation_index_unavailable';};
+run('refusals()');
+await run('onLimboMore()');
+await settle();
+assert.equal((results.innerHTML.match(/class="admin-hit limbo-item"/g) || []).length, 25);
+assert.match(results.innerHTML, /data-limbo-more="items"/);
+assert.equal(error.hidden, false);
+assert.match(error.textContent, /Индекс наблюдений.*не конец списка/);
 requests = [];
 await run('onLimboMore()');
 await settle();
+assert.equal(error.hidden, true);
 assert.equal(requests.length, 1);
 assert.match(requests[0].path, /cursor=/);
 assert.doesNotMatch(requests[0].path, /(?:^|[?&])pin=/);

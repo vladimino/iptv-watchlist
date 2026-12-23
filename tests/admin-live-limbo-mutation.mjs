@@ -11,6 +11,10 @@ const MUTANTS=[
  ['an unreadable domain is unread',"context.unread.push({subsystem:name,evidence:'unreadable'})",'null'],
  ['a held authority keeps its typed refusal',"snapshot=await adminLimboLoad(env,nowMs);}\n catch(error){const refused=adminStorageRefusal(error);if(refused)return refused;","snapshot=await adminLimboLoad(env,nowMs);}\n catch(error){"],
 ];
+MUTANTS.push(
+ ['the action queue refuses a later page it cannot judge',"if(cursor&&filter.attention==='now'&&snapshot.coordination?.judged!==true)","if(false)"],
+ ['a walk that began with observations refuses a page without them',"if(cursor&&observed&&filter.kind!=='film'&&!readable)","if(false)"],
+);
 const original=fs.readFileSync('src/admin/limbo.js','utf8');
 for(const [name,from] of MUTANTS)assert.equal(original.split(from).length,2,'the mutation text of "'+name+'" must occur exactly once in src/admin/limbo.js');
 const run=env=>spawnSync(process.execPath,['--import','./tests/tmp-scope.mjs','tests/admin-live-limbo.mjs'],{env:{...process.env,...env},encoding:'utf8',maxBuffer:1<<28});
