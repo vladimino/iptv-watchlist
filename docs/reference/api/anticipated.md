@@ -27,6 +27,10 @@ The owner's subscription to a canonical Film ([ADR 0285](../../adr/0285-anticipa
 
 `true` inserts a row, or replaces it only when it is not active: an active row keeps its epoch. `false` deletes the row; no row is success. The answer is `{"filmId","anticipated","subscribedAt"}` read back after the write (`subscribedAt` is null when off). Writes are idempotent set-state and resolve in D1 commit order.
 
+## Events
+
+A write that changes the active state publishes one `anticipated` or `unanticipated` [Event](../domain/events.md#anticipation-events-anticipated-unanticipated) in the same D1 batch as the change ([ADR 0285 amendment](../../adr/0285-anticipated-films-are-a-separate-owner-preference.md#amendment-proposed-air-1066-a-bell-click-that-changes-the-subscription-publishes-an-event), Proposed). If the Event cannot be written, nothing changes and the answer is `503`, `anticipated_unavailable`. A request that changes nothing publishes nothing and does not depend on Events. The manual watched mark, the Diary and a merge publish nothing.
+
 ## Manual watched mark
 
 After a [`watched: true` mark](catalog.md#owner-watched-mark) the Film's subscription is deleted: in the same D1 batch as the fact when the mark writes it, alone when the value already was `true`. A refused or failed mark, or an effective value that stays `false`, deletes nothing. `watched: false` restores nothing. A client retry of a mark whose answer was lost repeats the delete.

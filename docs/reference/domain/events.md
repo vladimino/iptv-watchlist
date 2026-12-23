@@ -75,6 +75,14 @@ Written, read and unchanged are different numbers: 50 rows checked with one new 
 
 The events screen and the compact feed draw each non-empty group as an expandable list like the watchlist event. A film is a local link to `/film/tmdb_<id>` only when `tmdb` is present; without a stored title it reads «Название недоступно», never its id; a rating is shown only when it is a half-star between 0.5 and 5.
 
+## Anticipation events (`anticipated`, `unanticipated`)
+
+A click on the [«Особо жду» bell](../api/anticipated.md) that changes the subscription publishes `anticipated` («Подписался на уведомления про …») or `unanticipated` («Отменил подписку на уведомления про …»). The events screen shows both in the filter «Watchlist и просмотр», and the toast uses the same words.
+
+- **Shape.** A random UUID `id`; `occurred_at` is the click (for `anticipated`, the subscription's `subscribed_at`); one `film` reference (Letterboxd id, else `tmdb_<n>`, else the film id, which has no link) with the canonical title and year of the moment; `details.filmId`. The reference has no `film_id` column, so it never blocks a merge. The list shows the current title as for Started.
+- **One batch.** `src/anticipation-events.js` calls `publishEvent` with the subscription statement as its witness, which must change exactly one row. The Event and the change commit together or not at all, so there is no owed state, repair path or census carrier. There is no legacy writer: a route other than `d1` refuses the change.
+- **No Event** for a request that changes nothing, a lost-reply retry, the manual watched mark, Diary consumption or a merge.
+
 ## Discovery hourly report (`discovery`)
 
 **Boundary ([ADR 0111](../../adr/0111-discovery-hourly-reports.md), narrowed by [ADR 0239](../../adr/0239-discovery-reports-a-change-of-state-not-an-unchanged-idle.md)).** Every **real scheduled hourly cron** of the Worker writes exactly one `discovery` event for its UTC hour, whatever the Discovery pipeline is doing, **except one case**: a proven-empty hour that repeats a published proven-empty report (see **Quiet idle** below) writes no event (it is still handled, see **Quiet idle** below). The states are: a Workflow chain that runs for hours across rollovers (with or without results in the hour), a wait for a successor, a typed refusal (`projector_window`, authority held, generation handoff...), exhausted recovery, a generation handoff, nothing to run, or a confirmed empty queue. The chain and its terminal stop write no event of their own. An unscheduled caller (an operator or MCP reconcile, a test) writes none, a cron tick without Workflow admission writes the report of its hour as the typed refusal, and no report is invented for an hour in which the cron did not fire: a missed hour is not backfilled (a gap is for the Monitor), and the next report says how far back it reaches in `from`.

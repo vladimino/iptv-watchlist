@@ -724,7 +724,19 @@ async function anticipatedRoute(request,env,url){
  if(found.verdict==='invalid')return invalid();
  if(found.verdict==='unavailable')return fault();
  if(found.verdict!=='found'&&found.verdict!=='redirected')return json({error:'Film is not a canonical Film',code:'film_not_in_catalog'},409);
- try{return json(await FilmAnticipation.setAnticipation(env,found.filmId,body.anticipated));}catch{return fault();}
+ // AIR-1066: a real change publishes its Event in the same batch; a request that changes nothing reads no title and publishes nothing.
+ try{return json(await AnticipationEvents.setAnticipationVisible(env,found.filmId,body.anticipated,()=>anticipationEventFilm(env,found)));}catch{return fault();}
+}
+// The Film of a bell Event: the resolver's trusted ids and the current canonical display title, under the label rule of a Started mark. An unreadable title stores no label, the list shows the current one.
+async function anticipationEventFilm(env,found){
+ const one=scheme=>found.authorized?.[scheme]?.length===1?found.authorized[scheme][0]:null;
+ const {originalTitle,year}=await AnticipationEvents.readAnticipationFilmFacts(env,found.filmId);
+ let title=null;
+ try{
+  const shown=await CanonicalCatalogReader.catalogStartedTitle(env,{filmId:found.filmId,year,originalTitle},ids=>canonicalDisplayTitles(env,ids));
+  if(!(shown.titleState==='title_conflict'||shown.titleState==='unavailable'||(shown.titleState==='title_missing'&&shown.titleFallback)))title=shown.title||'Фильм';
+ }catch{}
+ return {filmId:found.filmId,lid:one('letterboxd_lid'),tmdb:one('tmdb_movie'),title,year};
 }
 // The generation's own copy of a published document, strictly pinned: with a published pointer an absent copy fails closed instead of
 // falling back to the shared public keys (the shared `loadJSON` fallback is unchanged for other routes). Shared by the catalog routes.
@@ -1622,7 +1634,7 @@ function eventFilmRefs(events){
  const refs=[],take=(event,film,idKey)=>{if(film&&typeof film==='object'&&!Array.isArray(film))refs.push({film,id:film[idKey],eventType:event.type});};
  for(const event of events||[]){
   if(!event||typeof event!=='object')continue;
-  if(event.type==='started'||event.type==='unstarted')take(event,event.film,'id');
+  if(['started','unstarted','anticipated','unanticipated'].includes(event.type))take(event,event.film,'id');
   else if(event.type==='watchlist'){for(const group of ['added','removed'])if(Array.isArray(event[group]))for(const film of event[group])take(event,film,'id');}
   else if(event.type==='ratings'&&event.details&&typeof event.details==='object'){for(const group of ['added','updated','rated','resolved'])if(Array.isArray(event.details[group]))for(const film of event.details[group])take(event,film,'id');}
   else if(event.type==='enrichment'&&event.details&&typeof event.details==='object'){for(const group of ['success','failure'])if(Array.isArray(event.details[group]))for(const film of event.details[group])take(event,film,'filmId');}
@@ -1684,8 +1696,8 @@ async function presentEventFilmTitles(env,events){
    // A proven owner conflict is response-only. Ratings, including a tmdb_<n> reference, show it even when a stored
    // title string remains. Started keeps its blank-title rule. A blank Started or Ratings title of a title_missing Film
    // is the only consumer of the labelled original-title fallback (ADR 0243 decision 2).
-   if(state==='title_conflict'&&(ref.eventType==='ratings'||((ref.eventType==='started'||ref.eventType==='unstarted')&&blank)))ref.film.titleState='title_conflict';
-   else if((ref.eventType==='started'||ref.eventType==='unstarted'||ref.eventType==='ratings')&&blank&&state==='title_missing'&&titles.fallbacks instanceof Map){
+   if(state==='title_conflict'&&(ref.eventType==='ratings'||(ref.eventType!=='enrichment'&&ref.eventType!=='watchlist'&&blank)))ref.film.titleState='title_conflict';
+   else if(ref.eventType!=='enrichment'&&ref.eventType!=='watchlist'&&blank&&state==='title_missing'&&titles.fallbacks instanceof Map){
     const fallback=titles.fallbacks.get(ref.key);
     if(fallback&&fallback.label==='original_title'&&typeof fallback.value==='string'&&fallback.value){ref.film.title=fallback.value;ref.film.titleLabel='original_title';}
    }

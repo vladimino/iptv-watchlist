@@ -115,6 +115,7 @@ writeAtomic('dist/server/index.js',[
  scoped('src/catalog-enrichment-plan.js','CatalogEnrichmentPlan'),
  scopedImports('src/event-authority.js','EventAuthority','const {database,failed,one,many}=FilmPersonAuthority;'),
  scopedImports('src/event-record-store.js','EventRecordStore','const {requireD1Route,d1BatchCondition,legacyBatchCondition,fenceStatement,FENCE_VIOLATION}=EventAuthority;'),
+ scopedImports('src/anticipation-events.js','AnticipationEvents','const {database}=FilmPersonAuthority;\nconst {publishEvent}=EventRecordStore;\nconst {anticipationChangeStatement,clearAnticipation,readAnticipation}=FilmAnticipation;'),
  scopedImports('src/event-legacy-shape.js','EventLegacyShape',''),
  scopedImports('src/event-record-reader.js','EventRecordReader','const {eventRecordSchemaVerdict,PROBE_SQL,INLINE_MAX_REFS}=EventRecordStore;\n'+
   'const {requireD1Route}=EventAuthority;'),

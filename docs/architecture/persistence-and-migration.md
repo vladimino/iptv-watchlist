@@ -320,5 +320,7 @@ flowchart LR
 
 ## «Особо жду» preference ([ADR 0285](../adr/0285-anticipated-films-are-a-separate-owner-preference.md))
 
+A bell click that changes the subscription also writes its [Event](../reference/domain/events.md#anticipation-events-anticipated-unanticipated) in the same D1 batch (AIR-1066); no other writer of the table publishes one.
+
 A `film_anticipation` row keyed by `film.id` (migration 0095, [applied](../evidence/d1-migration/air-1048-0095-apply-2026-12-23.md)) holds the subscription epoch and its Europe/Madrid date; the [API contract](../reference/api/anticipated.md) serves it. It owns the owner's intent only. A subscription is active unless `personal_viewing` holds a viewing of that Film dated after that date and first observed after the epoch; this one predicate is computed at read time and no viewing writer changes the row. The manual watched mark deletes the row in the same batch as the fact it writes, and `mergeFilms` moves the row to the survivor. An absent table or failed read is unavailable, not empty.
 

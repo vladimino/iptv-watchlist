@@ -53,13 +53,13 @@ export async function readAnticipation(env,filmId){
  return {filmId,anticipated:!!row,subscribedAt:row?.subscribed_at??null};
 }
 
-export async function setAnticipation(env,filmId,anticipated,{now=Date.now}={}){
+// Decision 3 as ONE statement of one change, for the writer that publishes the change's Event in the same batch (src/anticipation-events.js). `changes()` is 1 exactly when the active state changed:
+// "on" inserts or replaces a row that is not active, "off" deletes only an active row. A consumed row is inert, so deleting it changes nothing the owner sees (`clearAnticipation`).
+export function anticipationChangeStatement(env,filmId,anticipated,ms){
  const db=database(env);
- if(anticipated){
-  const ms=now();
-  await db.prepare(SUBSCRIBE_SQL).bind(filmId,new Date(ms).toISOString(),madridDayKey(ms)).run();
- }else await clearAnticipation(env,filmId);
- return readAnticipation(env,filmId);
+ return anticipated
+  ?db.prepare(SUBSCRIBE_SQL).bind(filmId,new Date(ms).toISOString(),madridDayKey(ms))
+  :db.prepare(DELETE_SQL+' AND EXISTS ('+ACTIVE_FOR_FILM+'film_anticipation.film_id)').bind(filmId);
 }
 
 function unavailable(){const error=new Error('anticipated_unavailable');error.code='anticipated_unavailable';return error;}

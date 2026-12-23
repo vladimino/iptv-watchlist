@@ -34,7 +34,7 @@ export function legacyShape(event,refs=event.refs){
   const groups={};
   for(const role of LISTS.ratings)if(by.has(role)){groups[role]=by.get(role).map(ref=>filmOf(ref,{ratings:true}));used.add(role);}
   body.details={...body.details,...groups};
- }else if((event.type==='started'||event.type==='unstarted')&&by.has('film')){
+ }else if(['started','unstarted','anticipated','unanticipated'].includes(event.type)&&by.has('film')){
   const {id,title,year,tmdb}=filmOf(by.get('film')[0]);
   body.film={id,title,year,...(tmdb!==undefined?{tmdb}:{})};used.add('film');
  }
