@@ -385,7 +385,7 @@ async function openStarted(ctx){
 }
 
 // ---- «Есть в архиве» (AIR-1035) ---------------------------------------------------------------------------------------------------
-// The programme set of the Person catalog (ADR 0271: `readProgrammeSet`, the one whole-window read of src/availability-reader.js, injected as `deps.programme`), narrowed to
+// The programme set of the Person catalog (ADR 0271: `readProgrammeSet`, the one whole-window read of the availability reader, injected as `deps.programme`), narrowed to
 // the Films in state `available`, the «В архиве» of the card. It is not the dormant `available` facet of ADR 0248. An incomplete read keeps its true members and says so.
 class ProgrammeUnavailable extends Error{}
 async function openArchive(ctx){
