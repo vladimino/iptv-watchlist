@@ -720,12 +720,17 @@ async function anticipatedRoute(request,env,url){
  const keys=body&&typeof body==='object'&&!Array.isArray(body)?Object.keys(body).sort():[];
  if(keys.join()!=='anticipated,id'||typeof body.id!=='string'||typeof body.anticipated!=='boolean')return invalid();
  let found;
- try{found=await FilmAggregateResolver.resolveFilmIdentity(env,body.id);}catch{return fault();}
+ try{found=await FilmAggregateResolver.resolveFilmIdentity(env,body.id);}catch(error){logAnticipatedFault('resolve',error);return fault();}
  if(found.verdict==='invalid')return invalid();
- if(found.verdict==='unavailable')return fault();
+ if(found.verdict==='unavailable'){logAnticipatedFault('resolve',{code:found.reason});return fault();}
  if(found.verdict!=='found'&&found.verdict!=='redirected')return json({error:'Film is not a canonical Film',code:'film_not_in_catalog'},409);
  // AIR-1066: a real change publishes its Event in the same batch; a request that changes nothing reads no title and publishes nothing.
- try{return json(await AnticipationEvents.setAnticipationVisible(env,found.filmId,body.anticipated,()=>anticipationEventFilm(env,found)));}catch{return fault();}
+ try{return json(await AnticipationEvents.setAnticipationVisible(env,found.filmId,body.anticipated,()=>anticipationEventFilm(env,found)));}catch(error){logAnticipatedFault('write',error);return fault();}
+}
+// The only record of why a bell click answered 503: the typed code, the message and the underlying database error. Bounded; no request content.
+function logAnticipatedFault(stage,error){
+ const text=value=>value==null?null:String(value).slice(0,300);
+ console.error(JSON.stringify({event:'anticipated_unavailable',stage,code:text(error?.code),message:text(error?.message),cause:text(error?.cause?.message)}));
 }
 // The Film of a bell Event: the resolver's trusted ids and the current canonical display title, under the label rule of a Started mark. An unreadable title stores no label, the list shows the current one.
 async function anticipationEventFilm(env,found){

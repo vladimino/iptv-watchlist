@@ -115,6 +115,21 @@ const subscriptions = file => sql(file, 'SELECT * FROM film_anticipation ORDER B
   assert.equal(served.film.title, 'Film t');
 }
 
+{
+  // A 503 leaves its cause in the log: the publisher's typed code and the database message, and nothing is half-written.
+  const {file, env} = world();
+  const real = env.DB;
+  const DB = {prepare: sqlText => real.prepare(sqlText), async batch(statements) {
+    if (statements.some(item => /INSERT INTO film_anticipation/.test(item.text))) throw new Error('D1_ERROR: scripted batch failure');
+    return real.batch(statements);
+  }};
+  const lines = [], original = console.error;
+  console.error = line => lines.push(String(line));
+  try { assert.equal((await post({DB}, 'lidA', true)).status, 503); } finally { console.error = original; }
+  assert.deepEqual(lines.map(line => JSON.parse(line)), [{event: 'anticipated_unavailable', stage: 'write', code: 'event_record_unavailable', message: 'event_record_unavailable', cause: 'D1_ERROR: scripted batch failure'}]);
+  assert.deepEqual([types(file), subscriptions(file)], [[], []]);
+}
+
 // ---- the events screen: filter, words, link ----
 {
   const app = fs.readFileSync('public/app.js', 'utf8');
