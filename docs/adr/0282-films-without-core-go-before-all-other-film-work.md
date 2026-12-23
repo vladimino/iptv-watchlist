@@ -17,7 +17,7 @@ ADR 0280 put Films without core first only within a live or background class, an
 1. A Film that lacks core (the ADR 0280 definition), live or background, goes before any other Film work, and is served `core` only.
 2. Among the Films that lack core, the live/background share applies as before. A class with none does not take the turn from the other.
 3. While other Film work waits, it keeps about one committed unit or attempt in eight (ADR 0280 point 3); the live/background share applies among it.
-4. The addressed obligations, the Person lane bounds, retries and blockers are unchanged. The order applies in universal mode only.
+4. The addressed obligations (including the yield of a Diary one to the share, [ADR 0281](0281-diary-films-without-core-are-addressed-like-watchlist.md)), the Person lane bounds, retries and blockers are unchanged. The order applies in universal mode only.
 
 ## Alternatives considered
 

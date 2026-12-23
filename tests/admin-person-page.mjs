@@ -144,6 +144,17 @@ await open('?q=' + enc('клинт'));
   assert.deepEqual(ids(group()), [Y]);
 }
 
+// ---- the lag notice words the two kinds apart: "не показано" counts only rows that are not on the page ----
+{
+  const notice = (indexLag, indexDropped) => call('adminPersonGroup', {state: 'ready', rows: [], indexLag, indexDropped}, null, {}).match(/<p class="muted admin-person-lag"[^>]*>(.*?)<\/p>/)?.[1];
+  assert.equal(notice(1, 0), 'Индекс отстаёт от каталога до пересборки: 1 запис. показано по прежнему имени.');
+  assert.equal(notice(2, 2), 'Индекс отстаёт от каталога до пересборки: 2 запис. не показано.');
+  assert.equal(notice(3, 1), 'Индекс отстаёт от каталога до пересборки: 2 запис. показано по прежнему имени, 1 запис. не показано.');
+  assert.equal(notice(0, 0), undefined);
+  const view = call('adminPersonSearchView', {ok: true, body: {contract: 'person-search/1', items: [], indexLag: 3, indexDropped: 1}});
+  assert.equal(view.indexDropped, 1, 'the client keeps the dropped count');
+}
+
 // ================= 4. typed search states are states, never an empty list =================
 {
   // the typed envelope views, including the ones that need a state no fixture row can produce
