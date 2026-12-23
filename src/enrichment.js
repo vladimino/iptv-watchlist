@@ -2894,7 +2894,8 @@ async function footerViewIndex(env,docs){
  // failed and programme/watchlist are absent. A world without viewItems keeps derivedViewIndex.
  let derived;
  if(docs&&typeof overlayFindsRatings==='function'&&typeof findsRatingsOverlayReady==='function'&&findsRatingsOverlayReady()){
-  derived=await overlayFindsRatings(env,{catalog:docs.catalog,programme:docs.report,watchlist:docs.watchlist,metadata:docs.metadata});
+  // The footer keeps only FOOTER_INDEX_FIELDS, so no mood facet is derived for it.
+  derived=await overlayFindsRatings(env,{catalog:docs.catalog,programme:docs.report,watchlist:docs.watchlist,metadata:docs.metadata},{moodFacet:null});
   if(typeof RatingsD1!=='undefined'&&typeof RatingsD1.overlayFactView==='function')derived=await RatingsD1.overlayFactView(env,derived);
  }else{
   derived=await derivedViewIndex(env,{moodFacet:null});
@@ -3054,8 +3055,6 @@ async function footerStatus(env,part=null){
    }
   }catch{newUnseen={state:'unknown',rating40to44:null,rating45plus:null};if(!degraded.includes('recommendations'))degraded.push('recommendations');}
  }
- stages.total=Date.now()-startedAt;
- try{console.log(JSON.stringify({event:'footer_stages',...(part?{part}:{}),...stages}));}catch{/* a log line is never part of the answer */}
  const recognized=ledger?.recognized??null,counts=ledger?.counts??null;
  const pendingRecognition=counts?counts.currentUnresolved:null,historicalUnresolved=counts?counts.historicalUnresolved+counts.expiredInactive:null;
  const difference=(total,current)=>Number.isInteger(total)&&Number.isInteger(current)?total-current:null;
@@ -3067,7 +3066,12 @@ async function footerStatus(env,part=null){
   watchlistMembership=await guard('watchlist_membership',()=>WatchlistD1.membershipFreshness(env));
   if(!watchlistMembership)watchlistMembership={authority:'unreadable'};
  }
- return footerPartAnswer(part,{schemaVersion:1,generatedAt:new Date().toISOString(),profile:profile?{version:profile.version,updatedAt:profile.updatedAt}:null,collection,recommendations:{newUnseen},coverage:coverageKnown?{...coverage,localPercent:coveragePercent(coverage.currentPredictionsTotal,coverage.confirmedFilmsTotal),windowPercent:coveragePercent(coverage.windowCurrentPredictions,coverage.windowFilmsTotal),windowPendingTotal:coverage.windowFilmsTotal-coverage.windowCurrentPredictions}:{...coverage,localPercent:null,windowPercent:null,windowPendingTotal:null},predictions:{pendingHot:filmIdQueue?(queue?.hotRemaining??null):(queue?.hotRemaining??difference(coverage.windowFilmsTotal,coverage.windowCurrentPredictions)),pendingCold:filmIdQueue?(queue?.coldRemaining??null):(queue?.coldRemaining??coverage.pendingOffWindowTotal),outstanding:slices.outstanding,eligibleNow:slices.eligibleNow,deferredByRetry:slices.deferredByRetry,retryExhausted:slices.retryExhausted,nextRetryAt:slices.nextRetryAt,pendingOffWindow:coverage.pendingOffWindowTotal,currentBatch:live?{size:run.batchSize??run.selectedIds?.length??null}:null,nextBatchSize:filmIdQueue?null:(queue?.adaptiveBatch?.batchSize??0),nextScheduledRun:null},epgTmdb:{recognizedFilms:recognized?recognized.size:null,pendingRecognition,historicalUnresolved,ledgerTotal:counts?counts.ledgerTotal:null,confirmedMovies:coverage.confirmedFilmsTotal,cacheOffWindow:coverage.cacheOffWindowTotal,epgStart:report?.stats?.epgStart??null,epgEnd:report?.stats?.epgEnd??null,channels:report?.stats?.channels??null,checkedTransmissions:report?.stats?.scanned??null},watchlist:{films:report?(report.watchlistCount??report.films?.length??0):null,updatedAt:report?.watchlistUpdatedAt||report?.updatedAt||null,titleMissing:report?.stats?.titleMissing??0,titleProvisional:report?.stats?.titleProvisional??0,metadataMissing:report?.stats?.metadataMissing??0},lastRun:run?{status:runStatus,reason,startedAt:run.createdAt||null,finishedAt:run.completedAt||null,added:summary?summary.added:null,failed:summary?summary.failed:null}:null,integrations:!stateRead?null:footerCompute(degraded,'integrations',()=>integrationHealth({posters,producer,person,sync,ratings,enabled:false,report,continuation,discoveryStatus,discoveryQueue,run,live,now:Date.now(),watchlistIngest,watchlistMembership,ratingsRun,ratingsBlocked,ratingsUnread,recentRuns:predictionRuns,queue:filmIdQueue?{lastBatch:null}:storedQueue,slices:filmIdQueue?slices:null,predictionClock}),{aggregate:'unknown',attentionCount:null,failedCount:null,sources:[]}),...(degraded.length?{degraded:[...degraded]}:{})});
+ const answer=footerPartAnswer(part,{schemaVersion:1,generatedAt:new Date().toISOString(),profile:profile?{version:profile.version,updatedAt:profile.updatedAt}:null,collection,recommendations:{newUnseen},coverage:coverageKnown?{...coverage,localPercent:coveragePercent(coverage.currentPredictionsTotal,coverage.confirmedFilmsTotal),windowPercent:coveragePercent(coverage.windowCurrentPredictions,coverage.windowFilmsTotal),windowPendingTotal:coverage.windowFilmsTotal-coverage.windowCurrentPredictions}:{...coverage,localPercent:null,windowPercent:null,windowPendingTotal:null},predictions:{pendingHot:filmIdQueue?(queue?.hotRemaining??null):(queue?.hotRemaining??difference(coverage.windowFilmsTotal,coverage.windowCurrentPredictions)),pendingCold:filmIdQueue?(queue?.coldRemaining??null):(queue?.coldRemaining??coverage.pendingOffWindowTotal),outstanding:slices.outstanding,eligibleNow:slices.eligibleNow,deferredByRetry:slices.deferredByRetry,retryExhausted:slices.retryExhausted,nextRetryAt:slices.nextRetryAt,pendingOffWindow:coverage.pendingOffWindowTotal,currentBatch:live?{size:run.batchSize??run.selectedIds?.length??null}:null,nextBatchSize:filmIdQueue?null:(queue?.adaptiveBatch?.batchSize??0),nextScheduledRun:null},epgTmdb:{recognizedFilms:recognized?recognized.size:null,pendingRecognition,historicalUnresolved,ledgerTotal:counts?counts.ledgerTotal:null,confirmedMovies:coverage.confirmedFilmsTotal,cacheOffWindow:coverage.cacheOffWindowTotal,epgStart:report?.stats?.epgStart??null,epgEnd:report?.stats?.epgEnd??null,channels:report?.stats?.channels??null,checkedTransmissions:report?.stats?.scanned??null},watchlist:{films:report?(report.watchlistCount??report.films?.length??0):null,updatedAt:report?.watchlistUpdatedAt||report?.updatedAt||null,titleMissing:report?.stats?.titleMissing??0,titleProvisional:report?.stats?.titleProvisional??0,metadataMissing:report?.stats?.metadataMissing??0},lastRun:run?{status:runStatus,reason,startedAt:run.createdAt||null,finishedAt:run.completedAt||null,added:summary?summary.added:null,failed:summary?summary.failed:null}:null,integrations:!stateRead?null:footerCompute(degraded,'integrations',()=>integrationHealth({posters,producer,person,sync,ratings,enabled:false,report,continuation,discoveryStatus,discoveryQueue,run,live,now:Date.now(),watchlistIngest,watchlistMembership,ratingsRun,ratingsBlocked,ratingsUnread,recentRuns:predictionRuns,queue:filmIdQueue?{lastBatch:null}:storedQueue,slices:filmIdQueue?slices:null,predictionClock}),{aggregate:'unknown',attentionCount:null,failedCount:null,sources:[]}),...(degraded.length?{degraded:[...degraded]}:{})});
+ // AIR-993: the line also names what the answer shows as unknown (source and block names only), so «нет данных» on a page has a cause in the logs.
+ const unknownBlocks=[collection&&collection.state!=='ok'&&'collection',newUnseen&&newUnseen.state!=='ok'&&'recommendations',indexRead&&!coverageKnown&&'coverage'].filter(Boolean);
+ stages.total=Date.now()-startedAt;
+ try{console.log(JSON.stringify({event:'footer_stages',...(part?{part}:{}),...stages,...(degraded.length?{degraded}:{}),...(unknownBlocks.length?{unknown:unknownBlocks}:{})}));}catch{/* a log line is never part of the answer */}
+ return answer;
 }
 function queueLaneIds(queue,exclude=new Set()){
  const skip=id=>exclude.has(id)||retryBudgetExhausted(queue.retries?.[id]);
@@ -5165,6 +5169,7 @@ async function filmHistoryRoute(env,url){
   const code=String(error?.code||'');
   if(code.startsWith('prediction_'))return json({error:'prediction_unavailable',reason:code},503);
   if(code.startsWith('ratings_'))return json({error:'ratings_unavailable',reason:code},503);
+  if(code==='stage_a_unavailable')return json({error:'ratings_unavailable',reason:code},503);
   throw error;
  }
 }
@@ -5188,6 +5193,8 @@ async function filmHistoryRouteRead(env,url){
  if(tmdb&&bridge.state==='unavailable')return json({error:'identity_unavailable',reason:bridge.reason},503);
  const extra=[];
  for(const id of bridge.ids)extra.push({id,bundle:await read(filmKey(id)+'predictions.json')});
+ // AIR-996: this page is built from the Letterboxd documents, which are frozen at the Stage A flip and then deleted. After the flip it is refused, never answered without them.
+ if(await LetterboxdFacts.stageAIsOpen(env))return json({error:'identity_unavailable',reason:'film_person_not_open'},503);
  const links=await read(LetterboxdFacts.FACTS_KEYS.links);
  let factKey=links.value?.[alias]||null,fact={status:'missing',etag:null,value:null};
  // Diary lid candidates: the requested id when it is a lid, and the lid of every fact record read (both sides of a convergence).

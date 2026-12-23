@@ -61,20 +61,51 @@ Do not run these after the deletion, or first make them refuse. The GO must name
 
 `ratings-domain-production.mjs` (`run.json`) and `letterboxd-claim-producer-status.mjs` (`diary-identity.json`) read through `src/ratings-d1.js`, which after the flips uses the stage route or refuses and does not read these rows, so they lose nothing. The removal queue fetch of the Events history import already refuses once Stage B is flipped, so it loses nothing; confirm that no open legacy-link obligation needs the queue as evidence.
 
-## Excluded until the readers are retired
+## Slice 2: the fact records and the two scan and link documents
 
-| Data | Live reader | Effect of deleting today |
-| --- | --- | --- |
-| D1 `letterboxd/facts/links.json` | film history route while the Film/Person marker is closed; readers with a pre-flip path, which refuse when the flipped marker is held or unreadable and never fall back to it | the closed-marker history route loses the record link |
-| D1 `letterboxd/facts/films/*` | film history route while the Film/Person marker is closed | that route loses the record |
+**Not authorized until the Product Owner gives a GO that names this slice and its digests.** Pins and the coverage check are in the [23 Dec observation](../evidence/d1-migration/air-996-personal-fact-records-preflight-2026-12-23.md).
 
-D1 `letterboxd/facts/scans/watchlist.json` has no runtime reader after the flip. It stays outside slice 1, whose exact keys are already pinned, and joins the next slice.
+Scope: every `ratings_document` row of `letterboxd/facts/links.json`, `letterboxd/facts/scans/watchlist.json` and `letterboxd/facts/films/*` (2287 rows, 2285 keys, digest `70a6cabd…`), and the 467 R2 objects under `letterboxd/facts/films/` (listing digest `d2d93756…`).
 
-Retiring these readers needs code, review and deploy first. Film history reads the rating events and the current rating from the relational rows ([contract](../reference/api/film-history.md#rating-rows-after-the-stage-a-flip)). Before deleting `films/*`, prove again that every `ratingHistory` entry has its `personal_rating_history` row; do not delete to make a reader go quiet.
+Accepted with the GO, because after the deletion these live only in the before-image:
+
+- the six Letterboxd-to-TMDB pairs that have no `letterboxd` claim;
+- the `watchlist`, `identity` and `inferredPairs` marks of the records, which were not compared with any table.
+
+Tools that lose their input. Do not run them after this slice, or first make them refuse:
+
+- `letterboxd-claim-producer-status.mjs`: its `producerWrites` plans from `links.json` and the record, so every written claim would be reported as `ratings_link_absent`, a false alarm;
+- `historical-inferred-runner.mjs`: the retained pairs of the completed historical apply are its source, which is gone for good;
+- `letterboxd-admission-freeze-audit.mjs` and `letterboxd-admission-cutover-production.mjs`, which consumes it;
+- `letterboxd-claim-cohort-preflight.mjs`, `letterboxd-claim-historical-production.mjs`, `letterboxd-frozen-pair-claim.mjs`, `letterboxd-inferred-pair-repair.mjs`, `letterboxd-reconcile.mjs`, `prediction-alias-census.mjs`, `film-aggregate-activation-preflight-production.mjs`;
+- the `personal-baseline-*` and `personal-stage-a-*` freeze and package tools.
+
+### Slice 2 steps
+
+1. Preflight (read only): stages and Ratings open, no trigger on `ratings_document`, both digests equal the pins. The deployed Worker must be built from `fa3fbf7e` or a descendant; never roll back below it. Any drift stops the run and needs a new GO.
+2. Before-image: all columns of the 2287 rows and the 467 objects with their HTTP and custom metadata, outside the repository; record the D1 Time Travel bookmark.
+3. Baseline: `personal_fact` and `personal_rating_history` counts and the stage and Ratings markers.
+4. D1: check the database name and UUID, split the block below with `splitStatements`, stop unless it yields exactly **three** statements, and send them as one `executeRendered` batch.
+5. R2: delete the 467 listed keys one by one, each after re-checking its ETag. No prefix or bucket deletion.
+6. Do not retry blindly; after an unknown outcome read back first.
+7. Readback: no target row or object remains and the baseline is unchanged.
+
+Recovery is the one described under [Recovery](#recovery), under a separate GO.
+
+```sql
+INSERT INTO film_person_cas (id,ok) VALUES (1, CASE WHEN (SELECT COUNT(*) FROM personal_stage WHERE stage IN ('A','B','C') AND state='open' AND generation=flip_generation)=3
+ AND EXISTS (SELECT 1 FROM ratings_domain_authority WHERE id=1 AND mode='d1' AND cutover='open') THEN 1 ELSE 0 END)
+ ON CONFLICT(id) DO UPDATE SET ok=excluded.ok;
+INSERT INTO film_person_cas (id,ok) VALUES (1, CASE WHEN (SELECT json_array(COUNT(*),COUNT(DISTINCT key),SUM(part),SUM(length(CAST(body AS BLOB))),SUM(unicode(etag)),SUM(unicode(substr(etag,64))),MIN(etag),MAX(etag))
+  FROM ratings_document WHERE key IN ('letterboxd/facts/links.json','letterboxd/facts/scans/watchlist.json') OR key GLOB 'letterboxd/facts/films/*')
+ =json_array(2287,2285,3,2678791,158805,160014,'002527c5e2b2f539a61763b2507771fd54d4a23c2f9028e714d650347527d91d','fffe8e4ece41935ff463b7bdd980d4107169d40f577b4acd7803780da6284790') THEN 1 ELSE 0 END)
+ ON CONFLICT(id) DO UPDATE SET ok=excluded.ok;
+DELETE FROM ratings_document WHERE key IN ('letterboxd/facts/links.json','letterboxd/facts/scans/watchlist.json') OR key GLOB 'letterboxd/facts/films/*';
+```
 
 Never in scope: `letterboxd/ratings/raw/*`, `letterboxd/imports/*/raw/*`, `letterboxd/admissions/verified-films.json`, `letterboxd/display-exclusion.json`, `admin/actions/letterboxd_*`, `enrichment/films/*`, and every R2 object not listed above.
 
-## Execution
+## Slice 1 execution
 
 1. Preflight (read only): preconditions, the deployed Worker version, inventory, digests, R2 size and ETag per key. Any drift stops the run and needs a new GO. The deployed version must be built from commit `3235ef0f` or a descendant (after the final Personal retirement, it also removes the fallback to the deleted view); after deletion, never roll back below that code.
 2. Before-image: export the exact D1 rows (all columns) and the six R2 objects with their HTTP and custom metadata to a private location outside the repository. Verify that the export reproduces the pinned digests and ETags. Record the D1 Time Travel bookmark.

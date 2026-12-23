@@ -390,5 +390,13 @@ INSERT INTO prediction_lineage (film_id,replaced_at,predicted_rating,taste_profi
  vm.runInContext('CanonicalCatalogReader.catalogReaderGate=globalThis.__gate;',ctx);
  const legacy=await history('filmId=nothing');
  assert.equal(legacy.status,200);assert.ok(legacy.data.schemaVersion);assert.equal(legacy.data.contract,undefined);
+ // AIR-996: with Stage A flipped the document-built page is refused, never answered without the documents; a held stage refuses too.
+ vm.runInContext('globalThis.__stage=LetterboxdFacts.stageAIsOpen;LetterboxdFacts.stageAIsOpen=async()=>true;',ctx);
+ const flipped=await history('filmId=nothing');
+ assert.deepEqual([flipped.status,flipped.data.error,flipped.data.reason],[503,'identity_unavailable','film_person_not_open']);
+ vm.runInContext(`LetterboxdFacts.stageAIsOpen=async()=>{throw Object.assign(new Error('held'),{code:'stage_a_unavailable'});};`,ctx);
+ const heldStage=await history('filmId=nothing');
+ assert.deepEqual([heldStage.status,heldStage.data.reason],[503,'stage_a_unavailable']);
+ vm.runInContext('LetterboxdFacts.stageAIsOpen=globalThis.__stage;',ctx);
 }
 console.log('Film history: validation, empty film, chronology, lineage gaps, version links, rationale per version, legacy log by both ids, no account URL, watchedAt unknown, rollback and re-apply, idempotent reads, paging and change refusal, ties, redirect, unreadable bundle, convergence overlay, Diary viewings by lid only (never slug), day-only ordering, day counts, lower bounds, unknown re-watch, undated entries, identity disagreement, Diary paging and change refusal, coverage and unreadable Diary passed');

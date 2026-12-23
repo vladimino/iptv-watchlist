@@ -586,7 +586,7 @@ One durable cooldown per upstream scope (`tmdb`, `letterboxd`, `wikidata`), read
 
 ## Catalog Enrichment Producer
 
-**Pick order ([ADR 0280](../adr/0280-films-without-core-are-served-first.md), universal mode).** Within a live or background class the drain serves Films without a terminal core first, `core` only, read through a separate bounded stream of due core rows; other Films' credits and localization keep about one unit in eight. The addressed Watchlist obligation stays ahead (a Diary one yields the share). Rules: [priority and fairness](../reference/domain/catalog-enrichment.md#priority-and-fairness).
+**Pick order ([ADR 0280](../adr/0280-films-without-core-are-served-first.md), [ADR 0282](../adr/0282-films-without-core-go-before-all-other-film-work.md), universal mode).** The drain serves Films without a terminal core, live and background, before all other Film work, `core` only, read through a separate bounded stream of due core rows; other work keeps about one unit in eight. The addressed Watchlist obligation stays ahead (a Diary one yields the share). Rules: [priority and fairness](../reference/domain/catalog-enrichment.md#priority-and-fairness).
 
 **Diary Films ([ADR 0281](../adr/0281-diary-films-without-core-are-addressed-like-watchlist.md)).** The addressed obligations also hold the Diary Films without usable core viewed in the last day (bounded, ADR 0281), after all Watchlist ones; no occurrence, acknowledgement or ten-minute breach record exists for them.
 
