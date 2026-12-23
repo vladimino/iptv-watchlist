@@ -1653,11 +1653,11 @@ function adminShow(view, state) {
 
 const ADMIN_CHROME = {
   catalog: {
-    title: 'Данные каталога',
+    section: 'Каталог',
     description: 'Страница владельца: поиск фильмов и людей и очереди качества по опубликованной программе. Название одного фильма и русское имя человека записываются только после подтверждения.',
   },
   health: {
-    title: 'Здоровье данных',
+    section: 'Здоровье данных',
     description: 'Страница владельца: ограниченное чтение текущей программы: что требует внимания и какие источники эта страница не читает. Чтение ничего не меняет.',
   },
 };
@@ -1670,7 +1670,7 @@ function adminApplyChrome(view) {
     root.classList.toggle('admin-is-catalog', !health);
   }
   const chrome = ADMIN_CHROME[health ? 'health' : 'catalog'];
-  document.title = chrome.title;
+  PageTitle.set(PageTitle.admin(chrome.section));
   const meta = document.querySelector('meta[name="description"]');
   if (meta) meta.setAttribute('content', chrome.description);
   const section = document.querySelector('#admin-health');

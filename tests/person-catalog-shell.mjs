@@ -78,7 +78,7 @@ function hook(modules){
  const go=href=>{location.href=new URL(href,location.href).href;};
  const context={URL,window:{location,scrollY:40,scrollTo:(x,y)=>calls.push(['scroll',y]),history:{state:null,pushState:(state,_,url)=>{calls.push(['push',state]);go(url);},replaceState:(state,_,url)=>{calls.push(['replace']);go(url);}}},
   document:{documentElement:{classList:{toggle(){}}}},$:selector=>nodes[selector]??null,
-  ReturnHome:new Function(read('public/return-home.js')+'\nreturn ReturnHome;')(),...modules(calls)};
+  ...new Function(read('public/return-home.js')+'\nreturn {ReturnHome,PageTitle};')(),...modules(calls)};
  vm.createContext(context);
  vm.runInContext('let personScreen=null,filmScreen=null,eventsScreen=false,movieScrollY=0;const filmScrollById=new Map();function syncReturnLink(){}function refreshReturnLinks(){}function onHomeScreen(){return new URL(window.location.href).pathname==="/"}function homeTarget(){return "/"}function openFilm(){}\n'+app.slice(start,end),context);
  return {context,calls,nodes,location};
