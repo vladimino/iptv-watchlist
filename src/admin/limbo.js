@@ -59,6 +59,17 @@ function limboDecodeCursor(raw,tuple){
  return inner?{nowMs,inner}:null;
 }
 function limboStrings(list){return Array.isArray(list)?list.filter(id=>typeof id==='string'||typeof id==='number').map(id=>String(id)):[];}
+// The derived view index carries whole display entries (the largest object of this read). The inventory reads three facts of an entry, so only those are kept with the snapshot.
+function limboIndexFacts(body){
+ if(!body||typeof body!=='object'||Array.isArray(body))return body;
+ const facts={};
+ for(const storedId of Object.keys(body)){
+  const entry=body[storedId];
+  if(!entry||typeof entry!=='object')continue;
+  facts[storedId]={prediction:entry.prediction?{generatedAt:entry.prediction.generatedAt}:null,fingerprintHash:entry.fingerprintHash};
+ }
+ return facts;
+}
 // Film records for the health model: every programme record of the snapshot, plus a minimal record for a queued film the
 // programme does not carry (a catalog film). Fingerprint and prediction state is attached only to outstanding queue films,
 // from the queue's own verdict and the view index entry; a film the queue does not list keeps those fields unobserved.
@@ -122,6 +133,12 @@ function limboComputedQueue(base,overlay,now){
  }
  return {computed:true,membership,retries,counts:overlay.counts,sample:overlay.sample||[],sampleFrontier:overlay.sampleFrontier||[],sampleDeferred:[],sampleExhausted:[],programmeRunId:null,observedAt:now,lastCheckAt:null,lastBatch:null,refreshedAt:null,frontier:overlay.frontier??null,hotPending:[],coldPending:[],pending:[]};
 }
+// The cached snapshot under the observations just read. The cache keeps these records from now on, not a second list of the same version beside them.
+function limboReuse(cache,observations,coordination,tuple){
+ const snapshot={...cache,observations,coordination,tuple};
+ ADMIN_LIMBO_CACHE=snapshot;
+ return snapshot;
+}
 async function adminLimboLoadComputed(env,base,overlay){
  const cache=ADMIN_LIMBO_CACHE;
  let observations;
@@ -130,9 +147,9 @@ async function adminLimboLoadComputed(env,base,overlay){
  const readable=limboIndexReadable(observations);
  const coordination=await limboReadCoordination(env,observations);
  const tuple={...base.tuple,queueVersion:overlay.version,indexVersion:'computed',observationsVersion:readable?observations.manifestEtag:null,coordinationVersion:coordination.version||null};
- if(cache?.computed&&limboSameTuple(cache.tuple,tuple))return {...cache,observations,coordination,tuple};
+ if(cache?.computed&&limboSameTuple(cache.tuple,tuple))return limboReuse(cache,observations,coordination,tuple);
  const films=limboFilmsComputed(base,overlay);
- const snapshot={tuple,base,computed:true,queue:{version:overlay.version,body:overlay,present:true},index:{version:'computed',body:null,present:false},queueBody:limboComputedQueue(base,overlay,null),films,observations,coordination,info:{...base.info,queuePresent:true,queueRefreshedAt:null,queueProgrammeRunId:null,queueLastCheckAt:null,queueUploadedAt:null,indexPresent:false,indexUploadedAt:null}};
+ const snapshot={tuple,base,computed:true,queue:{version:overlay.version,body:null,present:true},index:{version:'computed',body:null,present:false},queueBody:limboComputedQueue(base,overlay,null),films,observations,coordination,info:{...base.info,queuePresent:true,queueRefreshedAt:null,queueProgrammeRunId:null,queueLastCheckAt:null,queueUploadedAt:null,indexPresent:false,indexUploadedAt:null}};
  ADMIN_LIMBO_CACHE=snapshot;
  return snapshot;
 }
@@ -154,7 +171,7 @@ async function adminLimboLoad(env,hasPin){
  // ADR 0183 / AIR-558: the index is always derived from D1 and its version in the pin is the D1 token (it changes whenever the prediction or ratings
  // domain commits), reused from the cache while unchanged.
  const token=await viewIndexD1Version(env);
- const index=cache?.index&&cache.index.version===token?{present:cache.index.present,body:cache.index.body,version:token}:{present:true,body:await derivedViewIndex(env),version:token};
+ const index=cache?.index&&cache.index.version===token?{present:cache.index.present,body:cache.index.body,version:token}:{present:true,body:limboIndexFacts(await derivedViewIndex(env)),version:token};
  let observations;
  try{observations=await discoveryIndexRead(env.BUCKET,{cached:cache?.observations||null,env});}
  catch{observations={state:'unavailable',reasons:['storage_unavailable'],programmeRunId:null,manifest:null,manifestEtag:null,records:[]};}
@@ -162,7 +179,7 @@ async function adminLimboLoad(env,hasPin){
  const coordination=await limboReadCoordination(env,observations);
  const tuple={...base.tuple,queueVersion:queue.present?queue.version:null,indexVersion:index.present?index.version:null,observationsVersion:readable?observations.manifestEtag:null,coordinationVersion:coordination.version||null};
  // The index's freshness is judged on every request; only its records are reused with the rest of the snapshot.
- if(cache&&limboSameTuple(cache.tuple,tuple))return {...cache,observations,coordination,tuple};
+ if(cache&&limboSameTuple(cache.tuple,tuple))return limboReuse(cache,observations,coordination,tuple);
  const queueBody=queue.present&&queue.body&&typeof queue.body==='object'&&!Array.isArray(queue.body)?queue.body:null;
  const indexBody=index.present&&index.body&&typeof index.body==='object'&&!Array.isArray(index.body)?index.body:null;
  const snapshot={
@@ -251,7 +268,8 @@ function limboWithActions(items,snapshot,nowMs){
  }
  const checked=coordination?.judged===true;
  // The items are the caller's own fresh array: the action is attached in place, never by copying every item again.
- for(const item of items)item.ownerAction=item.kind!=='observation'?{now:false,checked:true,capability:null,reason:'not_this_page'}:byKey.get(item.subjectId)||{now:false,checked,capability:null,reason:checked?'not_indexed':'not_checked'};
+ const elsewhere={now:false,checked:true,capability:null,reason:'not_this_page'},absent={now:false,checked,capability:null,reason:checked?'not_indexed':'not_checked'};
+ for(const item of items)item.ownerAction=item.kind!=='observation'?elsewhere:byKey.get(item.subjectId)||absent;
  return items;
 }
 // One evaluation turned into Limbo items without holding the whole evaluation beside them: the summary keeps what the routes answer from it, and each issue is released once its item exists.

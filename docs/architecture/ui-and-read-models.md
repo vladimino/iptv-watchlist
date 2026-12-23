@@ -100,6 +100,22 @@ The header of the programme document holds exactly four entries, in this order: 
 
 **Returning to the programme.** The film screen, the events screen and every admin page show one link, «На главную», first in the content container under the header (`public/return-home.js`; the same label, style and place everywhere). The programme's own path, query and hash travel in the URL of each page opened from it as the single `return` parameter, encoded once: on the film and events URLs, on the footer events and admin links, on the admin section links and in the admin catalogue and limbo URLs. Nested navigation (film to events to film, between admin sections) and a reload keep it because it is in the URL, not in script state or storage. Only a canonical internal home target is accepted: pathname exactly `/`, no scheme, host, `//`, backslash or control character. A missing or rejected value means `/`, the canonical home, so a bookmark or a deep link never restores an old session and there is no open redirect. A screen opened straight from the programme page returns by Back (scroll kept, no extra history entry); in every other case the link is a plain navigation to the target. A film card link takes the programme's current state as its target before a new-tab open or a copy.
 
+**Page titles (AIR-1021).** `document.title` is «<name> · В эфире»; the home page is «В эфире». The convention has one owner, `PageTitle` in `public/return-home.js` (every page already loads that file). It is built only from what the page shows and starts no read. Query strings (filters, sorting, a channel, the catalog switch) never change it.
+
+| Screen | Title |
+| --- | --- |
+| Home | «В эфире» |
+| Film | «<title> (<year>) · В эфире»; no year when it is unknown. The page heading is the name; for a conflicting or unread title it is the original name, else «Фильм» |
+| Film loading; not found; other failures | «Фильм · В эфире»; «Фильм не найден · В эфире»; the page heading of that state («Запись каталога снята», «Идентичность фильма не подтверждена», «Не удалось загрузить фильм») |
+| Person | «<display name> · В эфире», no role |
+| Person loading; not found; unreadable | «Человек · В эфире» (the page heading); «Персона не найдена · В эфире»; «Персона временно недоступна · В эфире» |
+| `/films`; `/people` (the menu names) | «Фильмы · В эфире»; «Люди · В эфире» |
+| Events | «События · В эфире» |
+| Programme (no screen yet) | «Программа · В эфире» |
+| Admin | «Админка: <section> · В эфире» («Админка · В эфире» for a page without a section). Sections: Каталог, Здоровье данных, Архив Letterboxd, Лимб, Идентификация, Постеры, Каналы, Настройки (the admin navigation), and Группа совпадений, Отзыв коррекции, Ручные операции |
+
+Rules for a new page: a section without an object name is one row of the `SECTIONS` table (its address `path` selects it) which `markNav()` applies on every route change; a page about an object writes its name where it paints the heading, only for the route now on screen, and writes its loading name as soon as that route opens. An admin HTML document carries its title in its own `<title>`. For AIR-1035, `/films` already has its row; moving the catalog search there needs no title change on the home page. For AIR-1009, «Программа» takes the `programme` row with its address; the channel stays a query parameter and does not enter the title.
+
 **One frame for the programme, the film page and the events screen.** These three routes share the programme's two-column workspace, with the same sidebar width, left offset and main column, so moving between them changes the content and not the layout (on narrow screens the sidebar stacks above the main column, as on the programme). On the film page the sidebar stays whole, with every filter and the compact event feed, and the film replaces only the programme column; a filter changed there (a person, a facet, a channel) is applied at once and is part of the return target in the film URL, so «На главную» returns to the set actually chosen. On the events screen the sidebar shows only «Тип событий» and the full feed is in the main column. The feed is one node that moves between the sidebar and the main column, so it is never rendered twice and there is one fetch. The type choice and the guarded automatic search it starts are described in the [events reference](../reference/domain/events.md#type-filter-on-the-events-screen).
 
 **People screens in the same frame.** `/people` and `/person/<id>` use the same two columns. Their sidebar holds only the compact event feed (the same node, loader and «Развернуть» as on `/films`); programme filters are not shown. On a phone the sidebar is not shown, as on `/films`. No request is added: a Person screen still defers the background reads, the feed included, for three seconds (AIR-993).
@@ -146,6 +162,10 @@ flowchart LR
     cp --> proj --> footerApi --> footerUi
     cp -->|"delivered event objects"| eventsApi --> eventsUi
 ```
+
+#### Film cards on `/films` (AIR-1035)
+
+A card shows the poster, the title with the Letterboxd mark, original title and year, directors and genres, a green bar for a watched Film (no mark on the poster), the rating badge (or «без оценки»), «В архиве»/«Скоро», Watchlist and the prediction line. The list is painted from the `film-search/1` page; the other facts follow from one [`film-cards/1` read](../reference/api/catalog.md#film-cards-air-1035) keyed by the page's ids, so a slow or failed fact read never blocks or empties the list. An unread fact is «нет данных», with the wording of the Person page. The grid is as many 340 px columns as fit beside the sidebar (one on a phone, two at 1280, three at 1920).
 
 ## Loading long lists by scrolling
 
@@ -280,3 +300,22 @@ flowchart LR
     api --> obs["current observation index (R2); its actions keep their pins"]
     obs --> answer
 ```
+
+## Not implemented: the «Программа» section ([ADR 0284](../adr/0284-programme-section-choose-films-by-tv-channel.md), Accepted)
+
+**Future design.** Nothing below exists in the code; the ADR is accepted and implementation is separate work. A page `/guide` to choose films by TV channel: a sidebar of channels by category with showing counters, and a feed with one full Film Card per show, opened around now and extended in both directions on the client. One read returns the window index of accepted shows, the other composes up to 24 cards; both compose everything by `film.id` from the published show rows and the owning domains; no programme document, R2 copy or storage-key bridge is read ([mockup](../adr/assets/0284-programme-mockup.html)).
+
+```mermaid
+flowchart LR
+    page["Future page /guide"] --> index["Future GET /api/guide/index"]
+    page --> cards["Future GET /api/guide/cards"]
+    index --> batch["One D1 batch: head, window rows, identity"]
+    batch --> rows["published_epg_show (pinned run, carry-over)"]
+    batch --> claims["film, film_redirect and identity claims"]
+    index --> channels["epg_channel and categories"]
+    cards --> facts["Card facts of up to 24 Films by film.id"]
+```
+
+## «Особо жду» (Accepted, not implemented; [ADR 0285](../adr/0285-anticipated-films-are-a-separate-owner-preference.md))
+
+Accepted target, not current behavior. A bell toggle on programme cards, Finds cards and the Film page sets one owner preference per canonical Film. The browser would read `GET /api/anticipated` and match cards by the returned typed ids; an unknown state is shown as disabled, never as off. A main-page filter «Особо жду» (`anticipated=1`, kept by filter presets) would only narrow the programme cards, shortlist and Finds, with their counters; it adds no Films. A separate `/films` catalog filter «Особо жду» (`canticipated=1`, search filter `anticipated=true`) lists every active subscription; a subscribed Film outside the main-page set is managed on its Film page.

@@ -537,6 +537,20 @@ assert.deepEqual(original, copy, 'the snapshot is not modified');
 assert.deepEqual(plain(evaluateDataHealth(original)), plain(evaluateDataHealth(structuredClone(original))), 'the same snapshot gives the same result');
 assert.equal(JSON.stringify(evaluateDataHealth(original)).includes('undefined'), false);
 
+// Issues of one evaluation share one frozen object per equal evidence, action and provenance; a part with a timestamp of its own stays the issue's own.
+{
+  const stuck = id => film(id, {metadata: {status: 'missing'}, identity: {status: 'unresolved', updatedAt: at(id === 'film:s1' ? -20 * D : -21 * D)}});
+  const {issues} = evaluateDataHealth(complete({films: [stuck('film:s1'), stuck('film:s2')]}));
+  const [m1, m2] = issues.filter(item => item.subsystem === 'metadata' && item.subject.kind === 'film'), [i1, i2] = issues.filter(item => item.subsystem === 'identity' && item.subject.kind === 'film');
+  for (const part of ['evidence', 'action', 'provenance', 'threshold', 'freshness', 'progress']) {
+    assert.equal(m1[part], m2[part], part + ' is one object');
+    assert.ok(Object.isFrozen(m1[part]));
+  }
+  assert.ok(Object.isFrozen(m1.evidence.missing) && Object.isFrozen(m1.evidence.anomalies));
+  assert.notEqual(i1.progress.sinceProgressMs, i2.progress.sinceProgressMs);
+  assert.ok(!Object.isFrozen(i1.progress), 'a dated progress is not kept in the shared set');
+}
+
 // Stable ids and the comparator.
 assert.equal(healthIssueId('identity', 'stuck', {kind: 'film', id: 'film:x'}), 'identity/stuck/film:film:x');
 assert.equal(compareHealthIssues({severity: 'warning', category: 'stuck', subsystem: 'identity', subject: {kind: 'film', id: 'a'}, id: '1'}, {severity: 'info', category: 'conflict', subsystem: 'programme', subject: {kind: 'generation', id: 'a'}, id: '0'}) < 0, true, 'severity first');

@@ -19,7 +19,7 @@ import {PERSON_FILM_ID_SQL,readAllPersonFilms,readPersonFilmsByYear} from './per
 import {displayTitles as canonicalDisplayTitles} from './canonical-read-model.js';
 import {personFaultReason,resolvePersonInput} from './person-search-reader.js';
 import {personDetailEntry} from './person-detail-route.js';
-import {filmInJsonSql,programmeState,readFactAuthorities,readPersonalMarks,readProgrammeMarks,readProgrammeSet,readWatchlistMarks,sameFactAuthorities,watchedFilmSql,watchlistFilmSql} from './person-film-facts.js';
+import {PROGRAMME_MARKS_MAX,filmInJsonSql,programmeState,readFactAuthorities,readPersonalMarks,readProgrammeMarks,readProgrammeSet,readWatchlistMarks,sameFactAuthorities,watchedFilmSql,watchlistFilmSql} from './person-film-facts.js';
 
 export const PERSON_PAGE_DETAIL_CONTRACT='person-detail/1';
 export const PERSON_PAGE_FILMOGRAPHY_CONTRACT='person-filmography/1';
@@ -153,22 +153,51 @@ function titleOf(entry){
 const NO_PREDICTION=Object.freeze({predictedRating:null,probability4Plus:null,confidence:null});
 const UNREAD_PREDICTION=Object.freeze({state:'unavailable',...NO_PREDICTION});
 const orNull=promise=>promise.catch(()=>null);
-async function filmsOf(env,page,{authorities,programme,nowMs,predictions}){
- const ids=page.map(film=>film.filmId);
- if(!ids.length)return {films:[],programme:programme||{state:'complete'}};
- const filmRows=many(database(env),FILM_ROWS_SQL,[JSON.stringify(ids)]).then(list=>new Map(list.map(row=>[row.film_id,row])));
- const [rows,titled,personal,listed,marks,forecast,directors,links]=await Promise.all([filmRows,
-  orNull(canonicalDisplayTitles(env,ids)),readPersonalMarks(env,ids),readWatchlistMarks(env,ids,authorities),programme||readProgrammeMarks(env,ids,{nowMs}),
-  predictions?orNull(filmRows.then(rows=>predictions(ids.map(filmId=>({filmId,genres:genresOf(rows.get(filmId)?.genres_json)}))))):null,
-  orNull(directorsOf(env,ids)),orNull(linksOf(env,ids)),
+// The facts of a page of Films, shared by the filmography and the /films cards: Map-free `of(filmId)` in the order of the public row, and the programme set the marks came from.
+// `rows` is the FILM_ROWS_SQL read of the same ids; `directors` is false where no canonical Person read is allowed.
+async function factsOf(env,ids,rows,{authorities,programme,nowMs,predictions,directors=true}){
+ const [byId,personal,listed,marks,forecast,named,links]=await Promise.all([rows,
+  readPersonalMarks(env,ids),readWatchlistMarks(env,ids,authorities),programme||readProgrammeMarks(env,ids,{nowMs}),
+  predictions?orNull(rows.then(byId=>predictions(ids.map(filmId=>({filmId,genres:genresOf(byId.get(filmId)?.genres_json)}))))):null,
+  directors?orNull(directorsOf(env,ids)):null,orNull(linksOf(env,ids)),
  ]);
- return {programme:marks,films:page.map(({filmId,roles,year})=>{
+ const of=filmId=>({directors:named?.get(filmId)??null,genres:genresOf(byId.get(filmId)?.genres_json).filter(text),letterboxdLid:links?.get(filmId)?.letterboxd??null,tmdbId:links?.get(filmId)?.tmdb??null,
+  ...personal.get(filmId),prediction:forecast?.get(filmId)||{...UNREAD_PREDICTION},watchlist:listed.get(filmId),programme:marks.marks.get(filmId)??null});
+ return {programme:marks,of};
+}
+const filmRowsOf=(env,ids)=>many(database(env),FILM_ROWS_SQL,[JSON.stringify(ids)]).then(list=>new Map(list.map(row=>[row.film_id,row])));
+async function filmsOf(env,page,options){
+ const ids=page.map(film=>film.filmId);
+ if(!ids.length)return {films:[],programme:options.programme||{state:'complete'}};
+ const filmRows=filmRowsOf(env,ids);
+ const [rows,titled,facts]=await Promise.all([filmRows,orNull(canonicalDisplayTitles(env,ids)),factsOf(env,ids,filmRows,options)]);
+ return {programme:facts.programme,films:page.map(({filmId,roles,year})=>{
   const row=rows.get(filmId);
-  return {filmId,roles,...(titled?titleOf(titled.titles.get(filmId)):{title:null,titleState:'unavailable'}),originalTitle:text(row?.original_title),year,poster:text(row?.poster),
-   directors:directors?.get(filmId)??null,genres:genresOf(row?.genres_json).filter(text),letterboxdLid:links?.get(filmId)?.letterboxd??null,tmdbId:links?.get(filmId)?.tmdb??null,
-   ...personal.get(filmId),prediction:forecast?.get(filmId)||{...UNREAD_PREDICTION},watchlist:listed.get(filmId),programme:marks.marks.get(filmId)??null};
+  return {filmId,roles,...(titled?titleOf(titled.titles.get(filmId)):{title:null,titleState:'unavailable'}),originalTitle:text(row?.original_title),year,poster:text(row?.poster),...facts.of(filmId)};
  })};
 }
+
+// ---- the card facts of /films (AIR-1035) ----
+//   GET|HEAD /api/catalog/film-cards?id=<filmId>[&id=…]   `film-cards/1`
+// The facts beside the `film-search/1` items of one page: the caller already holds title, original title, year and poster, so none is read or answered here.
+// Bounded by FILM_CARDS_MAX ids; every statement is keyed by those ids. Directors need the canonical Person authority and are `null` without it.
+export const FILM_CARDS_CONTRACT='film-cards/1';
+export const FILM_CARDS_MAX=PROGRAMME_MARKS_MAX;
+const FILM_CARD_ID=/^film:[\x21-\x7e]{1,200}$/;
+export async function filmCardFacts(rawEnv,params,{predictions=null,nowMs=Date.now()}={}){
+ const contract=FILM_CARDS_CONTRACT;
+ try{
+  const ids=[...new Set(params.getAll('id'))];
+  if(!ids.length||ids.length>FILM_CARDS_MAX||!ids.every(id=>FILM_CARD_ID.test(id)))throw refuse('invalid','invalid_id');
+  const gate=await orNull(opening(rawEnv)),env=gate?.env??rawEnv,authorities=await readFactAuthorities(env);
+  const facts=await factsOf(env,ids,filmRowsOf(env,ids),{authorities,nowMs,predictions,directors:!!gate});
+  const [factsNow,moved]=await Promise.all([readFactAuthorities(env),gate?gate.unmoved().then(same=>!same):false]);
+  if(!sameFactAuthorities(authorities,factsNow))throw refuse('unavailable','film_facts_moved');
+  if(moved)throw refuse('unavailable','person_authority_moved');
+  return reply(contract,'found',{films:ids.map(filmId=>({filmId,...facts.of(filmId)})),programme:programmeState(facts.programme)});
+ }catch(error){return refusalOf(contract,error);}
+}
+
 // `deps.predictions([{filmId,genres}])` -> Map(filmId -> prediction mark) | null; the Worker passes the one prediction reader (filmPredictionMarks below). Without it every mark is `unavailable`.
 export async function personPageFilmography(rawEnv,segment,params,{predictions=null,nowMs=Date.now()}={}){
  const contract=PERSON_PAGE_FILMOGRAPHY_CONTRACT;

@@ -2,7 +2,7 @@
 <html lang="ru">
 <head>
   <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-  <title>В эфире — твой watchlist</title>
+  <title>В эфире</title>
   <meta name="description" content="Фильмы из твоего watchlist: прошедшие показы за три дня и программа на следующие сутки. Актуальная программа из EPG и публичного watchlist Letterboxd.">
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='9' fill='%23d9f279'/%3E%3Cpath d='M11 8v16l13-8z' fill='%23171b17'/%3E%3C/svg%3E">
   <link rel="stylesheet" href="/styles.css">
@@ -92,6 +92,7 @@
             <label class="catalog-sort"><span>Порядок</span><select data-catalog-sort aria-label="Порядок результатов каталога"></select></label>
           </div>
           <p class="catalog-status" role="status" aria-live="polite" data-catalog-status></p>
+          <p class="person-warning" data-catalog-programme hidden>Программа: данные неполные. Отсутствие отметки «В архиве» или «Скоро» не значит, что фильма нет в программе.</p>
           <ul class="catalog-list" data-catalog-list></ul>
           <div class="activity-tail" data-catalog-sentinel aria-hidden="true"></div>
           <p class="activity-loading" role="status" data-catalog-loading hidden><span class="activity-spinner" aria-hidden="true"></span>Загружаем ещё фильмы…</p>

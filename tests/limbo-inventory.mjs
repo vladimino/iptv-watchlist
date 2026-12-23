@@ -38,6 +38,18 @@ const items = limboItems(evaluation, {films});
   assert.ok(owned.every(issue => issue === undefined));
   assert.ok(evaluation.issues.every(issue => issue !== undefined), 'without release the evaluation stays whole');
 }
+// What the evaluation shares, the items share; issues that share nothing give equal items.
+{
+  assert.deepEqual(limboItems(structuredClone({issues: evaluation.issues}), {films}), items);
+  const both = limboItems(health([film('film:two', {metadata: {status: 'missing'}, prediction: {status: 'failed', updatedAt: at(-H)}}), film('film:other', {metadata: {status: 'missing'}})]), {films: [film('film:two')]});
+  const [first, second] = both.filter(item => item.subjectId === 'film:two'), other = both.find(item => item.subjectId === 'film:other' && item.subsystem === 'metadata');
+  assert.equal(first.film, second.film, 'one film is described once');
+  assert.equal(first.links, second.links);
+  assert.notEqual(other.film, first.film);
+  const metadata = [first, second].find(item => item.subsystem === 'metadata');
+  assert.equal(metadata.evidence, other.evidence);
+  assert.equal(metadata.diagnostics, other.diagnostics);
+}
 const cause = id => items.find(item => item.id === id)?.cause;
 assert.equal(cause('identity/stuck/film:film:stalled'), 'stalled');
 assert.equal(cause('identity/incomplete/film:film:due'), 'retry_eligible');
