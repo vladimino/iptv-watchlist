@@ -1,6 +1,5 @@
-// AIR-756 (ADR 0236 section 5-7). The PERSON LANE of the existing Catalog Enrichment drain: the glue between the drain loop and the Person Enrichment storage, producer and writer. DORMANT: with the `person` scope row off
-// (the default) every entry point reads that one row and answers "nothing", so the drain behaves exactly as before; nothing here writes while the scope is off. There is NO second scheduler, queue or lease: the lane runs inside
-// the drain's own lease, control generation, statement budget and handover, and the Film side keeps its priority (Person history shares the one-in-eight background share, see person-enrichment-plan.js).
+// AIR-756 (ADR 0236 section 5-7). The PERSON LANE: the glue between the Person executor (`person-enrichment-executor.js`, ADR 0290) and the Person Enrichment storage, producer and writer. With the `person` scope row off every
+// entry point reads that one row and answers "nothing"; nothing here writes while the scope is off.
 //   consume   one Person signal inbox pass (the shared inbox, guarded, exactly once);
 //   peek      the next due unit per class (live: cohorts live and new, background: history), by the indexed due selection;
 //   run       ONE unit through stepWork and the production writer port, with the production reader;

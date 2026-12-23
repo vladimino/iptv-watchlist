@@ -61,7 +61,7 @@ assert.ok(!Card.card({name:'<x>'}).includes('<x>')&&Card.card({name:'A'}).starts
 assert.equal(Card.href('person:\ud800'),null);
 assert.ok(Card.card({personId:'person:\ud800',name:'A'}).startsWith('<span'),'an id that cannot be encoded has no link and does not throw');
 for(const credit of fixture('film-credits-canonical').people)assert.ok(Card.card(credit).includes(credit.name.value),'the card renders a Film credit');
-assert.ok(Card.attribution(fixture('list-ok').items[0].portrait).includes('TMDB · TMDB API Terms of Use'));
+assert.equal(Card.attribution(fixture('list-ok').items[0].portrait),'','a TMDB portrait carries no line (owner, 23 Dec 2026)');
 assert.equal(Card.attribution(fixture('list-ok').items[1].portrait),'','no portrait, no attribution');
 assert.ok(Card.attribution(fixture('list-ok').items[3].portrait).includes('CC BY-SA 4.0'));
 {

@@ -120,36 +120,47 @@
         <section class="finds" id="finds" hidden aria-labelledby="finds-title"><div class="finds-heading"><div><h2 id="finds-title">Находки</h2><p id="finds-caption" class="finds-caption"></p></div><span class="finds-hint" title="NEW означает фильм вне твоего watchlist, а не новинку проката">Вне watchlist</span></div><p class="finds-notice" id="finds-notice" role="status" aria-live="polite" hidden></p><div class="finds-cards" id="finds-cards"></div></section>
       </section>
       <section id="film-screen" class="film-screen" hidden aria-labelledby="film-screen-title">
-        <div class="film-read">
         <div class="film-hero">
           <div id="film-poster"></div>
           <div class="film-hero-copy">
-            <p class="eyebrow">ФИЛЬМ</p>
-            <h1 id="film-screen-title" tabindex="-1">Фильм</h1>
-            <p id="film-screen-original"></p>
-            <p id="film-screen-meta"></p>
-            <p id="film-screen-genres"></p>
+            <div class="film-title-row">
+              <h1 id="film-screen-title" tabindex="-1">Фильм</h1>
+              <div id="film-screen-actions" class="film-hero-actions"></div>
+              <p id="film-action-hint" class="action-hint" role="status" aria-live="polite"></p>
+            </div>
+            <div class="film-facts-line">
+              <p id="film-screen-original"></p>
+              <p id="film-screen-meta"></p>
+              <p id="film-screen-genres"></p>
+            </div>
             <p id="film-screen-status" role="status"></p>
             <button type="button" id="film-screen-retry" class="film-retry" hidden>Повторить</button>
-            <div id="film-screen-actions" class="film-hero-actions"></div>
-            <p id="film-screen-progress" class="film-progress" role="alert" hidden></p>
+            <div id="film-screen-chips" class="film-chips"></div>
+            <div id="film-screen-synopsis"></div>
           </div>
         </div>
-        <div id="film-screen-score"></div>
-        <div id="film-screen-history"></div>
-        <div id="film-screen-synopsis"></div>
+        <div class="film-columns">
+          <div id="film-screen-score"></div>
+          <div id="film-screen-fingerprint"></div>
+        </div>
+        <div id="film-screen-availability"></div>
         <div id="film-screen-credits"></div>
-        <div id="film-screen-fingerprint"></div>
-        <section id="film-compare" class="film-section film-compare" aria-label="Сравнение характеристик">
-          <h2>Сравнение</h2>
+        <div class="film-links">
+          <div id="film-screen-history"></div>
+          <button type="button" id="film-screen-compare-link" class="film-link" data-compare-launch aria-haspopup="dialog" hidden>Сравнить с другими фильмами</button>
+        </div>
+        <dialog id="film-compare" class="film-compare" aria-labelledby="film-compare-title">
+          <div class="film-compare-head">
+            <h2 id="film-compare-title">Сравнить</h2>
+            <button type="button" id="film-compare-close" class="icon-action" data-compare-close aria-label="Закрыть">×</button>
+          </div>
+          <ul id="film-compare-chosen" class="film-chips"></ul>
           <div class="person-combo" id="film-compare-combo">
-            <div class="person-input"><input id="film-compare-input" type="text" role="combobox" aria-label="Сравнить с фильмом" aria-autocomplete="list" aria-expanded="false" aria-controls="film-compare-options" autocomplete="off" placeholder="Название другого фильма"><button type="button" id="film-compare-clear" class="person-clear" aria-label="Сбросить сравнение">×</button></div>
+            <div class="person-input"><input id="film-compare-input" type="text" role="combobox" aria-label="Добавить фильм для сравнения" aria-autocomplete="list" aria-expanded="false" aria-controls="film-compare-options" autocomplete="off" placeholder="Название другого фильма"></div>
             <ul id="film-compare-options" class="person-options" role="listbox" aria-label="Фильмы" hidden></ul>
           </div>
           <div id="film-compare-result"></div>
-        </section>
-        <div id="film-screen-availability"></div>
-        </div>
+        </dialog>
         <section id="film-similar" class="film-section film-similar" hidden aria-label="Похожие фильмы">
           <h2>Похожие фильмы</h2>
           <div id="film-similar-cards" class="film-similar-cards"></div>

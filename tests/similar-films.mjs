@@ -23,13 +23,14 @@ assert.match(css,/@media\(max-width:410px\)\{\.film-similar-card\.has-score \.fi
 assert.match(css,/\.film-similar-open:focus-visible\{outline:2px solid var\(--lime\)/);
 assert.doesNotMatch(css,/film-similar-external|film-similar-out|finds-title-link/,'AIR-382: no external-link affordance is left in the styles');
 assert.match(css,/\.film-similar-open\{[^}]*overflow-wrap:anywhere/);
-assert.match(css,/#film-screen\{max-width:1280px\}/);
-assert.doesNotMatch(css,/\.film-screen\{[^}]*max-width/,'the film route sets this class on the document element, so the width cap stays on the section');
-assert.match(css,/\.film-read\{max-width:760px\}/);
+// The film page uses the full content width: no narrow reading column above «Похожие фильмы».
+assert.doesNotMatch(css,/#film-screen\{max-width|\.film-read\{|\.film-screen\{[^}]*max-width/);
+assert.doesNotMatch(html,/class="film-read"/);
 assert.match(css,/\.film-similar-card\{[^}]*max-width:none;justify-self:stretch\}/);
-const readOpen=html.indexOf('<div class="film-read">'),similarAt=html.indexOf('id="film-similar"'),readSlice=html.slice(readOpen,similarAt);
-assert(readOpen>0&&readOpen<html.indexOf('class="film-hero"')&&similarAt>readOpen,'the readable column opens before the film body and closes before similar films');
-assert.equal((readSlice.match(/<div\b/g)||[]).length,(readSlice.match(/<\/div>/g)||[]).length,'the readable column is closed before similar films');
+assert.match(css,/\.film-columns\{display:grid;grid-template-columns:minmax\(0,1\.05fr\) minmax\(0,1fr\)/);
+assert.match(css,/@media\(max-width:1100px\)\{\.film-columns\{grid-template-columns:minmax\(0,1fr\)\}\}/,'one column on a narrow screen');
+const order=['film-hero"','film-screen-score"','film-screen-fingerprint"','film-screen-availability"','film-screen-credits"','film-screen-history"','film-similar"'].map(mark=>html.indexOf(mark));
+assert.ok(order[0]>0&&order.every((at,i)=>!i||at>order[i-1]),'hero, «Для тебя», character, showings, people, links, similar');
 assert.match(css,/color-scheme:dark/);
 assert.doesNotMatch(css,/prefers-color-scheme:\s*light/);
 

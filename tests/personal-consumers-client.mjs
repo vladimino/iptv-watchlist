@@ -160,17 +160,18 @@ const MALFORMED={watched:null,rating:{state:'bogus'},coverage:{state:'complete'}
  const pageFilm=extra=>({id:'tmdb_42',tmdbId:'42',catalogRoute:true,title:'Страница',original:'Page',year:2020,runtime:100,genres:[],directors:[],actors:[],shows:[],prediction:null,fingerprint:null,...extra});
  const unknown=run('filmScore(input)',pageFilm({actualRating:null,watched:'unknown',rating:{state:'unknown'},coverage:{state:'unavailable',reason:'stage_not_open'},consumed:false,firstWatchCandidate:false}));
  assert.match(unknown,/Оценка неизвестна/,'typed unknown reads as unknown on the Film Page, never as missing');
- assert.doesNotMatch(unknown,/Оценка Letterboxd не сохранена/);
+ assert.doesNotMatch(unknown,/ещё не ставил/);
  const partial=run('filmScore(input)',pageFilm({actualRating:4,watched:'unknown',rating:{state:'known',value:4},coverage:{state:'partial',reason:'open_source_observation'},consumed:true,firstWatchCandidate:false}));
  assert.match(partial,/>4\.0</,'a partial read still exposes its proven fact with the adapter-consistent shadow');
  const none=run('filmScore(input)',pageFilm({actualRating:null,watched:false,rating:{state:'none'},coverage:{state:'complete'},consumed:false,firstWatchCandidate:true}));
- assert.match(none,/Оценка Letterboxd не сохранена/,'typed none keeps the not-saved text, distinct from unknown');
+ assert.match(none,/ещё не ставил/,'typed none reads as not rated, distinct from unknown');
  assert.doesNotMatch(none,/Оценка неизвестна/);
  const known=run('filmScore(input)',pageFilm({actualRating:4.5,watched:true,rating:{state:'known',value:4.5},coverage:{state:'complete'},consumed:true,firstWatchCandidate:false}));
  assert.match(known,/>4\.5</,'a known typed rating renders its value');
  assert.match(known,/Просмотрен/);
  const legacy=run('filmScore(input)',pageFilm({actualRating:null,watched:false}));
- assert.doesNotMatch(legacy,/Оценка Letterboxd/,'legacy catalog suppression unchanged when no typed fields are present');
+ assert.doesNotMatch(legacy,/ещё не ставил/,'a catalog page with no typed fields claims no absent rating');
+ assert.match(legacy,/Оценка неизвестна/);
 }
 
 // ---- Review P1.3: Finds alias addressing and the actual buildSimilar catalog gate ----
@@ -209,10 +210,10 @@ const MALFORMED={watched:null,rating:{state:'bogus'},coverage:{state:'complete'}
  setEnrichment({lidW:{personal:typed('unknown',KNOWN.unknown,'unavailable'),actualRating:null}});
  let score=run('filmScore(input)',watchFilm());
  assert.match(score,/Оценка неизвестна/,'Watchlist Film Page: typed unavailable reads as unknown, not as not-saved');
- assert.doesNotMatch(score,/Оценка Letterboxd не сохранена/);
+ assert.doesNotMatch(score,/ещё не ставил/);
  setEnrichment({lidW:{personal:typed(false,KNOWN.none,'complete'),actualRating:null,watched:false}});
  score=run('filmScore(input)',watchFilm());
- assert.match(score,/Оценка Letterboxd не сохранена/,'Watchlist Film Page: typed none keeps the not-saved text');
+ assert.match(score,/ещё не ставил/,'Watchlist Film Page: typed none reads as not rated');
  assert.doesNotMatch(score,/Оценка неизвестна/);
  setEnrichment({lidW:{personal:typed(true,KNOWN.known35,'complete'),actualRating:3.5,watched:true}});
  score=run('filmScore(input)',watchFilm());
