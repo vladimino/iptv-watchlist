@@ -143,7 +143,7 @@ const req=over=>({action:'pause',expectedRevision:2,requestId:'req-00000001',...
  assert.deepEqual([prov.history.capped,prov.history.total],[false,0],'the history read is bounded and says whether it was capped');
  assert.ok(!JSON.stringify(prov).match(/film:|synopsis/),'counts only: no Film id and no field text');
  // a failed read is reported as unavailable, never as zero
- const broken=await call(baseEnv({DB:d1Standin(file,{rewrite:text=>/FROM catalog_enrichment_tick WHERE tick_id NOT LIKE 'person:%' AND state IN/.test(text)?'SELECT * FROM no_such_table_x':text})}),'/api/admin/settings',{method:'GET',payload:undefined,type:null,action:null,token:null,origin:null});
+ const broken=await call(baseEnv({DB:d1Standin(file,{rewrite:text=>/FROM catalog_enrichment_tick WHERE state IN/.test(text)?'SELECT * FROM no_such_table_x':text})}),'/api/admin/settings',{method:'GET',payload:undefined,type:null,action:null,token:null,origin:null});
  assert.equal(broken.body.provenance?.outcomes?.unavailable,true,'an unreadable outbox is "unavailable", not zeros');
  const list=active.body.attention;
  assert.deepEqual(list.map(item=>item.part+':'+item.status),['film:identity_disagreement','credits:deferred_repair'].sort((a,b)=>list.findIndex(x=>x.part+':'+x.status===a)-list.findIndex(x=>x.part+':'+x.status===b)));

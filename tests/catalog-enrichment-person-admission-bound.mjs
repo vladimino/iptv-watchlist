@@ -1,4 +1,4 @@
-// AIR-697 (ADR 0290; replaces the AIR-816 admission share): the Film drain does no Person work at all, so a Person backlog cannot take any of a Film slice. The Person executor owns the Person signals.
+// AIR-816: Person signal admission is bounded to a share of a drain step while Film work is due (ADR 0236 section 5: Person work takes "a bounded share of a run" and a Person backlog cannot delay a Film item).
 // The real migration chain, the real drain at the Workflow's step budget, a large pending Person backlog and due Films. Providers are injected: no network, no model, no production.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -46,17 +46,56 @@ const fetchImpl=async url=>{const match=/\/3\/movie\/(\d+)/.exec(String(url));if
 const step=(w,over={})=>D.drain(w.env,{runId:'r'+(tick++),clock,tools:{},fetchImpl,budget:{...D.BUDGET,...STEP_BUDGET},...over});
 const pending=file=>rows(file,"SELECT COUNT(*) n FROM enrichment_signal WHERE kind='person_admitted' AND state='pending'")[0].n;
 
-// a large Person backlog and due Films: the slices are the same as without it, and not one Person signal is consumed
+// a large backlog and due Films: Film units in EVERY slice, Person admission progresses in every slice too and stays inside its share
 {
- const run4=async persons=>{const w=world({persons,films:80});const out=[];for(let i=0;i<4;i++){const s=await step(w);out.push(s.counts.units);assert.equal(s.stop,'handover');assert.equal(Object.keys(s.counts).some(key=>key.startsWith('person')),false);}return {w,out};};
- const quiet=await run4(0),loaded=await run4(1500);
- assert.deepEqual(loaded.out,quiet.out,'Film units per slice do not depend on the Person backlog');
- assert.ok(pending(loaded.w.file)>=1500,'the Person signals stay for the executor');
- assert.equal(rows(loaded.w.file,"SELECT COUNT(*) n FROM enrichment_signal WHERE kind LIKE 'person_%' AND state<>'pending'")[0].n,0);
- assert.equal(rows(loaded.w.file,"SELECT COUNT(*) n FROM person_enrichment_state")[0].n,0);
+ // the same slices without any Person backlog are the yardstick: the statement cost per unit moves with the schema, the share Films keep must not
+ const quiet=world({persons:0,films:80});let baseline=0;
+ for(let i=0;i<4;i++){const out=await step(quiet);if(i>=2)baseline+=out.counts.units/2;}
+ const w=world({persons:1500,films:80});const slices=[];
+ for(let i=0;i<4;i++){const before=pending(w.file);const out=await step(w);assert.equal(out.stop,'handover');slices.push({films:out.counts.films,filmUnits:out.counts.units,personSignals:before-pending(w.file),personUnits:out.counts.personUnits,statements:out.counts.statements});}
+ console.log(JSON.stringify(slices));
+ // one consumed admission signal is 8 statements (1 read, 6 writes, 1 readback); the share is a third of the slice's handover budget and at most one signal crosses it
+ const bound=Math.ceil(STEP_BUDGET.handoverAt*D.BUDGET.personSignalShare/8);
+ // the first slice also drains the Film inbox
+ for(const slice of slices.slice(2)){
+  assert.ok(slice.films>=(APPLIED?2:3),'Films keep their throughput: '+JSON.stringify(slice));
+  assert.ok(slice.filmUnits>=baseline*0.6,'Films keep most of the slice: '+JSON.stringify({...slice,baseline}));
+ }
+ for(const slice of slices){
+  assert.ok(slice.filmUnits>0,'a Film unit runs in every slice: '+JSON.stringify(slice));
+  assert.ok(slice.personSignals>0,'Person admission still progresses');
+  assert.ok(slice.personSignals<=bound,'Person admission stays inside its share');
+ }
 }
-console.log('catalog enrichment person retirement ok'+(APPLIED?' (0092 applied)':''));
+// no Film work: the share holds nothing back (work-conserving), admission uses the whole slice
+{
+ const w=world({persons:600,films:0});
+ const out=await step(w);
+ assert.ok(out.counts.personSignals>Math.ceil(STEP_BUDGET.handoverAt*D.BUDGET.personSignalShare/8)+10,'admission is not capped without Film work: '+out.counts.personSignals);
+}
+console.log('catalog enrichment person admission bound ok');
+
+// Person units of the live class never hold due background Films (production 22 Dec 2026: the waiting Films were background, so live Persons took the slice while the episode's background share was spent).
+{
+ const w=world({persons:0,films:20});
+ run1(w.file,`INSERT INTO catalog_enrichment_scope (scope,activated,enabled,revision,updated_at) VALUES ('c3a',1,1,1,'${T}');`);
+ await step(w,{maxFilms:1}); // the Film inbox is admitted
+ run1(w.file,"UPDATE catalog_enrichment_member SET scope='c3a';"); // a history membership with no live fact: background
+ run1(w.file,'BEGIN;'+Array.from({length:40},(_,i)=>`INSERT INTO person (id,role_id,contract_version,updated_at) VALUES ('person:b${i}','tmdb_actor/${5000+i}',1,'${T}');`).join('')+'COMMIT;');
+ // earlier ticks committed many background units (one Film commits many), so the episode's background share is spent
+ run1(w.file,"UPDATE catalog_enrichment_tick SET counts_json=json_set(counts_json,'$.committedBackground',500,'$.committedLive',0);");
+ const slices=[];
+ for(let i=0;i<3;i++){const out=await step(w);slices.push({films:out.counts.films,filmUnits:out.counts.units,personUnits:out.counts.personUnits,background:out.counts.committedBackground});}
+ console.log(JSON.stringify(slices));
+ assert.ok(slices.some(slice=>slice.personUnits>0),'the Person lane ran: '+JSON.stringify(slices));
+ for(const slice of slices){
+  assert.ok(slice.filmUnits>0,'due background Films are worked in every slice: '+JSON.stringify(slice));
+  // the AIR-1003 floor is outside the ADR 0236 shares; only the units past it are measured against the Films
+  assert.ok(slice.personUnits<=D.BUDGET.personFloor+Math.ceil(slice.filmUnits/3)+1,'Person units stay a bounded share: '+JSON.stringify(slice));
+ }
+}
 if(!APPLIED){
  const second=spawnSync(process.execPath,[fileURLToPath(import.meta.url)],{env:{...process.env,PERSON_SEARCH_0092:'1'},stdio:'inherit'});
  assert.equal(second.status,0,'the same guarantees with 0092 applied');
 }
+console.log('catalog enrichment person units bound ok'+(APPLIED?' (0092 applied)':''));

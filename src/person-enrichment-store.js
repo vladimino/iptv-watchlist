@@ -2,7 +2,7 @@
 // due selection and the guarded outcome of one unit of work. Inert while the `person` scope row is off: the drain's Person lane is its only caller. Every function reads the `person` scope row first; a missing, inactive or disabled scope means no effect.
 // Writes touch only `enrichment_signal`, `person_enrichment_state` and the scope cursor; the canonical name write is the producer's, through the existing fenced Person writers.
 import {database,failed,many,one} from './film-person-authority.js';
-import {controlGuard,personLeaseGuard as leaseGuard} from './catalog-enrichment-plan.js';
+import {controlGuard,leaseGuard} from './catalog-enrichment-plan.js';
 
 export const KINDS=Object.freeze(['person_admitted','person_changed']);
 const ISO=/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;

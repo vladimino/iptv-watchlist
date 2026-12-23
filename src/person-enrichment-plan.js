@@ -81,8 +81,9 @@ export function aiEligible(facts){
  return {eligible:true,reason:'no_sufficient_name'};
 }
 
-// ---- cohorts and fairness of the Person executor ----
-// A Person is `live` when it has a credit on a live Film, `new` when admitted after the bootstrap cutoff, otherwise `history`. History takes the background share only.
+// ---- cohorts and fairness inside the existing Catalog Enrichment drain ----
+// A Person is `live` when it has a credit on a live Film, `new` when admitted after the bootstrap cutoff, otherwise `history`. Film work has priority over background Person work in every pick these functions order: history
+// takes the background share only. Beside them the drain runs a small bounded Person floor per step (AIR-1003, `BUDGET.personFloor`), charged to no share; Watchlist first-core still precedes it.
 export function cohortOf({liveCredit=false,admittedAt=null,cutoffAt=null}){
  if(liveCredit)return 'live';
  if(admittedAt&&cutoffAt&&admittedAt>cutoffAt)return 'new';
@@ -92,6 +93,13 @@ export const personClass=cohort=>cohort==='history'?'background':'live';
 // The next lane among Film live, Person live/new and background (Film background and Person history share the one-in-eight share).
 export function nextLane({filmLive,filmBackground,personLive,personHistory,committedLive=0,committedBackground=0}){
  return nextClass({hasLive:Boolean(filmLive||personLive),hasBackground:Boolean(filmBackground||personHistory),committedLive,committedBackground});
+}
+// The in-class fairness of the drain's Person lane: Person takes at most one pick in four while Film work is due.
+export function pickInLane({filmDue,personDue,committedFilm=0,committedPerson=0}){
+ if(!filmDue&&!personDue)return null;
+ if(!personDue)return 'film';
+ if(!filmDue)return 'person';
+ return committedPerson*3<committedFilm?'person':'film';
 }
 
 // ---- retry and recheck ----
