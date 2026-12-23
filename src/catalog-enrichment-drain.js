@@ -319,12 +319,17 @@ export async function readAllOccurrences(reader,{limit=BUDGET.window,source=null
 export const MAX_PAGES=4;
 // The units an addressed pick may run: identity (the anchor check), the required core and, right after it, the titles (ADR 0279: showings are not judged absent before the TMDB and Wikidata titles are known). Credits and every other due row stay due for the ordinary service.
 export const ADDRESSED_PARTS=Object.freeze(['core','localization']);
+// AIR-816: the live-class facts that can be stated in SQL (Watchlist member, rated admission, member of the pinned published generation).
+const LIVE_FACT="(EXISTS (SELECT 1 FROM watchlist_film w WHERE w.film_id=s.film_id) OR EXISTS (SELECT 1 FROM film_rated_admission a WHERE a.film_id=s.film_id) OR EXISTS (SELECT 1 FROM published_epg_member m WHERE m.film_id=s.film_id AND m.kind IN ('programme','watchlist') AND m.programme_run_id=(SELECT programme_run_id FROM published_epg_authority WHERE id=1 AND mode='d1' AND cutover='open')))";
+const CORE_WHERE=RUNNABLE_PART_WHERE+" AND +s.part='core' AND NOT EXISTS (SELECT 1 FROM catalog_enrichment_state t WHERE t.film_id=s.film_id AND t.part='core' AND t.status IN ('complete','complete_with_gaps'))";
 const STREAMS=Object.freeze({
  runnable:{where:RUNNABLE_PART_WHERE,key:'COALESCE(s.retry_at,\'\'),s.due_since,s.film_id,s.part,s.source,s.slot',cursor:['','','','','',0],extra:`, ${LOCKED_CORE} AS locked, ${DISAGREES} AS disagree`},
  occupancy:{where:OCCUPANCY_PART_WHERE,key:'COALESCE(s.retry_at,\'\'),s.due_since,s.film_id,s.part,s.source,s.slot',cursor:['','','','','',0],extra:`, ${LOCKED_CORE} AS locked, ${DISAGREES} AS disagree`},
  anchor:{where:ANCHOR_WHERE,key:'COALESCE(s.retry_at,\'\'),s.due_since,s.film_id',cursor:['','',''],extra:', 0 AS locked, 0 AS disagree'},
  // ADR 0280: the due core rows of Films that have no terminal core, read from the runnable index with its own window, so an old credits or translation backlog cannot hide them behind the runnable head. Universal mode only.
- core:{where:RUNNABLE_PART_WHERE+" AND +s.part='core' AND NOT EXISTS (SELECT 1 FROM catalog_enrichment_state t WHERE t.film_id=s.film_id AND t.part='core' AND t.status IN ('complete','complete_with_gaps'))",key:'COALESCE(s.retry_at,\'\'),s.due_since,s.film_id,s.part,s.source,s.slot',cursor:['','','','','',0],extra:`, ${LOCKED_CORE} AS locked, ${DISAGREES} AS disagree`},
+ core:{where:CORE_WHERE,key:'COALESCE(s.retry_at,\'\'),s.due_since,s.film_id,s.part,s.source,s.slot',cursor:['','','','','',0],extra:`, ${LOCKED_CORE} AS locked, ${DISAGREES} AS disagree`},
+ // AIR-816: the core window holds rows of both classes, and the class is chosen after the read, so a long background head hid every live Film that lacks core. Read only when the core window of that range came back full.
+ coreLive:{where:CORE_WHERE+' AND '+LIVE_FACT,key:'COALESCE(s.retry_at,\'\'),s.due_since,s.film_id,s.part,s.source,s.slot',cursor:['','','','','',0],extra:`, ${LOCKED_CORE} AS locked, ${DISAGREES} AS disagree`},
 });
 // AIR-816 (ADR 0244 decision 5 as amended 2026-12-22): `retry_at` decides WHEN a deferred item is eligible again, never its place. Both partial indexes start with COALESCE(retry_at,''), so one scan from the head serves every
 // never-deferred row before any row that was deferred once, however long ago its retry passed: with more never-deferred Films than the window, a deferred Film was never read. Each indexed stream is therefore read as two ranges of the
@@ -340,7 +345,7 @@ const RANGES=Object.freeze({
  all:{where:RETRY_KEY+'<=?',bounds:now=>[now],key:stream=>stream.key,start:stream=>stream.cursor,at:cursor=>cursor},
 });
 const rangesOf=stream=>stream===STREAMS.occupancy?['all']:['fresh','ripe'];
-const streamName=stream=>stream===STREAMS.anchor?'anchor':stream===STREAMS.occupancy?'occupancy':stream===STREAMS.core?'core':'runnable';
+const streamName=stream=>stream===STREAMS.anchor?'anchor':stream===STREAMS.occupancy?'occupancy':stream===STREAMS.core?'core':stream===STREAMS.coreLive?'core_live':'runnable';
 const byDueSince=(a,b)=>a.dueSince<b.dueSince?-1:a.dueSince>b.dueSince?1:a.filmId<b.filmId?-1:1;
 function orderDueEntries(entries,preferMarked){
  if(!preferMarked)return [...entries].sort(byDueSince);
@@ -351,9 +356,12 @@ function orderDueEntries(entries,preferMarked){
 export async function dueFilms(env,{now,window=BUDGET.window,skip=new Set(),addressedSkip=new Set(),maxPages=MAX_PAGES,cursors=null,universal=false,occurrences=null}){
  const handle=database(env);
  const examined={live:0,history:0},picked=new Map(),coreOnly=new Map(),blocked=[]; // `coreOnly`: the heads of the core stream, never merged into the ordinary window
+ const coreFull=new Set(); // the cohort ranges whose core window did not reach the end of the range
  let pages=0,incomplete=false;
  for(const cohort of ['live','history']){
-  for(const stream of Object.values(STREAMS).filter(item=>universal||item!==STREAMS.core))for(const rangeName of rangesOf(stream)){
+  for(const stream of Object.values(STREAMS).filter(item=>universal||(item!==STREAMS.core&&item!==STREAMS.coreLive)))for(const rangeName of rangesOf(stream)){
+   if(stream===STREAMS.coreLive&&!coreFull.has(cohort+':'+rangeName))continue;
+   const corePreference=stream===STREAMS.core||stream===STREAMS.coreLive;
    const range=RANGES[rangeName],key=range.key(stream);
    const cursorKey=[cohort,streamName(stream),rangeName].join(':');
    const fromAnchor=stream===STREAMS.anchor;
@@ -363,8 +371,8 @@ export async function dueFilms(env,{now,window=BUDGET.window,skip=new Set(),addr
     // AIR-811 (decision 4): the `enabled` predicate is the control predicate while the universal flag is on (no membership join); the scoped membership EXISTS is unchanged while it is off.
     const enabledSql=universal?UNIVERSAL_SQL:'EXISTS (SELECT 1 FROM catalog_enrichment_member m JOIN catalog_enrichment_scope c ON c.scope=m.scope AND c.enabled=1 WHERE m.film_id=r.film_id)';
     const rows=await many(handle,`SELECT r.*, ${enabledSql} AS enabled FROM (SELECT s.film_id AS film_id,s.part AS part,s.source AS source,s.slot AS slot,s.due_since AS due_since,s.retry_at AS retry_at,COALESCE(s.retry_at,'') AS ra${stream.extra} FROM catalog_enrichment_state s WHERE s.cohort=? AND ${stream.where} AND ${range.where} AND (${key})>(${tuple}) ORDER BY ${key} LIMIT ?) AS r ORDER BY r.ra,r.due_since,r.film_id,r.part,r.source,r.slot`,[cohort,...range.bounds(now,cursor),...cursor,window]);
-    pages++;if(stream!==STREAMS.core)examined[cohort]+=rows.length;
-    const into=stream===STREAMS.core?coreOnly:picked;
+    pages++;if(!corePreference)examined[cohort]+=rows.length;
+    const into=corePreference?coreOnly:picked;
     for(const row of rows){
      if(!Number(row.enabled)||skip.has(row.film_id))continue; // a disabled scope holds its work; a Film skipped in this run stays out of the run
      if(Number(row.disagree)||Number(row.locked)){blocked.push({filmId:row.film_id,part:row.part,why:Number(row.disagree)?'identity_disagreement':'owner_locked'});continue;}
@@ -383,11 +391,12 @@ export async function dueFilms(env,{now,window=BUDGET.window,skip=new Set(),addr
     cursor=range.at(stream===STREAMS.anchor?[last.ra,last.due_since,last.film_id]:[last.ra,last.due_since,last.film_id,last.part,last.source,Number(last.slot)]);
    }
    // the core stream is a preference over rows the runnable stream also reads: it keeps no cursor and never makes a pick `incomplete`
-   if(stream===STREAMS.core)continue;
+   if(corePreference){if(stream===STREAMS.core&&!exhausted)coreFull.add(cohort+':'+rangeName);continue;}
    if(!exhausted&&found===0){incomplete=true;cursors?.set(cursorKey,cursor);}else cursors?.delete(cursorKey);
   }
  }
- for(const [filmId] of coreOnly)if(picked.has(filmId))coreOnly.delete(filmId);
+ // a Film of the ordinary window whose core row lies outside that window still lacks core
+ for(const [filmId] of coreOnly)if(picked.has(filmId)){picked.get(filmId).core=true;coreOnly.delete(filmId);}
  const preferMarked=universal&&picked.size>0&&await catchupMarkedPreference(env);
  const facts=await relevanceFacts(handle,[...picked.keys(),...coreOnly.keys()],{universal,occurrences});
  // ADR 0280: "lacks core" is derived from the state rows: a due core row or a pending anchor check, and no terminal core of any source.
