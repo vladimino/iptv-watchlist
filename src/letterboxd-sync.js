@@ -948,7 +948,7 @@ export async function run(env, payload, step, hooks = {}) {
   });
   let closed = await close();
   for (const ms of RETRY_PAUSES_MS) {
-    if (closed.closed || closed.reason !== 'd1_unavailable' || !await pause('close-retry', ms)) break;
+    if (closed.closed || !TRANSIENT.includes(closed.reason) || !await pause('close-retry', ms)) break;
     closed = await close();
   }
   // Delivery follows the close but never gates it: a pending Event is delivered by this call, by a later run or by `ensure`.
