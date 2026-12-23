@@ -51,9 +51,9 @@ function buildStore(runId){
   'letterboxd/facts/links.json':Object.fromEntries(watch.map(f=>['letterboxd:'+f.id,'lb-'+f.id]))
  },watch};
 }
-// The diary page: fifty rows in the parsed structure, padded to a realistic page size.
-const diaryRow=i=>{const d=String(1+i%28).padStart(2,'0');return `<tr class="diary-entry-row"><td><a href="/owner/diary/films/for/2026/10/${d}/">${d}</a></td><td><div data-postered-identifier="{&quot;lid&quot;:&quot;lid${i}&quot;}"></div><h3><a href="/owner/film/film-${i}/">t</a></h3></td><td><span class="rating rated-${1+i%10}"></span></td><td>${pad(2500)}</td></tr>`;};
-const diaryHtml='<html><head><title>Diary</title></head><body><table>'+Array.from({length:50},(_,i)=>diaryRow(i)).join('')+'</table><a class="next" href="#">Older</a></body></html>';
+// The Diary feed: fifty viewings, padded to a realistic document size.
+const diaryItem=i=>{const d=String(1+i%28).padStart(2,'0');return `<item><link>https://letterboxd.com/owner/film/film-${i}/</link><guid>letterboxd-watch-${1000+i}</guid><letterboxd:watchedDate>2026-10-${d}</letterboxd:watchedDate><letterboxd:memberRating>${((1+i%10)/2).toFixed(1)}</letterboxd:memberRating><tmdb:movieId>${1000+i}</tmdb:movieId><description>${pad(2500)}</description></item>`;};
+const diaryFeed='<rss version="2.0"><channel>'+Array.from({length:50},(_,i)=>diaryItem(i)).join('')+'</channel></rss>';
 
 function bucketFor(objects){
  const bodies=new Map(Object.entries(objects).map(([key,value])=>[key,Buffer.from(JSON.stringify(value))]));let revision=0;const etags=new Map();
@@ -77,7 +77,7 @@ const record=(name,edge)=>{
 const sampler=setInterval(()=>{const m=process.memoryUsage(),entry=samples.get(phase);if(entry){entry.peakHeapMB=Math.max(entry.peakHeapMB,MB(m.heapUsed));entry.peakRssMB=Math.max(entry.peakRssMB,MB(m.rss));}},1);
 const ctx=vm.createContext({Response,Request,Headers,URL,URLSearchParams,Date,Map,Set,JSON,TextEncoder,TextDecoder,Uint8Array,ArrayBuffer,AbortSignal,AbortController,crypto:webcrypto,structuredClone,ReadableStream,setTimeout,clearTimeout,Promise,
  console:{...console,log:line=>{try{const entry=JSON.parse(String(line));if(entry.event==='epg_phase'){phase=entry.phase;record(entry.phase,entry.edge);}}catch{}}},
- fetch:async url=>String(url).includes('/diary/')?new Response(diaryHtml,{status:200}):String(url).startsWith('https://epg.invalid/')?new Response(epgBody,{status:200}):new Response('',{status:404})});
+ fetch:async url=>String(url).includes('/rss/')?new Response(diaryFeed,{status:200}):String(url).startsWith('https://epg.invalid/')?new Response(epgBody,{status:200}):new Response('',{status:404})});
 let epgBody='';
 vm.runInContext(fs.readFileSync('dist/server/index.js','utf8').replace(/export \{[^}]+\};/g,'').replace('export const DiscoveryContinuation=','globalThis.DiscoveryContinuation=').replace('export default','globalThis.worker='),ctx);
 
@@ -98,4 +98,4 @@ const results=await Promise.all(Array.from({length:CONCURRENCY},(_,i)=>one(i)));
 clearInterval(sampler);
 const order=['baseline','epg_input_scan','generation_publish','generation_copy','finish_sync','queue_refresh','diary_state_load','diary_page_fetch','diary_page_parse','diary_history_merge','diary_facts_apply','diary_facts_result','diary_state_save','removal'];
 const table=[...samples.values()].sort((a,b)=>(order.indexOf(a.phase)+1||99)-(order.indexOf(b.phase)+1||99));
-console.log(JSON.stringify({full:FULL,gcAtMarkers:GC_AT_MARKERS,concurrency:CONCURRENCY,scale:SCALE,inputMB:Object.fromEntries(Object.entries(SIZES).map(([k,v])=>[k,MB(v*SCALE)])),diaryPageKB:Math.round(diaryHtml.length/1024),results,phases:table},null,1));
+console.log(JSON.stringify({full:FULL,gcAtMarkers:GC_AT_MARKERS,concurrency:CONCURRENCY,scale:SCALE,inputMB:Object.fromEntries(Object.entries(SIZES).map(([k,v])=>[k,MB(v*SCALE)])),diaryFeedKB:Math.round(diaryFeed.length/1024),results,phases:table},null,1));

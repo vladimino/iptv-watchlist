@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import vm from 'node:vm';
 import assert from 'node:assert/strict';
+import {feedPage} from './letterboxd-feed-fixture.mjs';
 import {webcrypto} from 'node:crypto';
 
 // AIR-270: the post-commit ratings work carries a durable attempt marker; a killed request is closed as `unknown` by the
@@ -18,14 +19,13 @@ const bucket={
 function Clock(...args){const date=args.length?new Date(...args):new Date(clock);Object.setPrototypeOf(date,Clock.prototype);return date;}
 Clock.prototype=Date.prototype;Clock.now=()=>clock;Clock.parse=Date.parse;Clock.UTC=Date.UTC;
 const page=films=>`<h1 title="${films.length}&nbsp;films"></h1>`+films.map(film=>`<li class="griditem"><div data-postered-identifier='{&quot;lid&quot;:&quot;${film.id}&quot;}'></div><span class="rating rated-${film.stars}"></span></li>`).join('');
-let diaryHtml=null,phaseAtDiary=null;
-const diaryRow=(lid,stars,date)=>{const [y,m,d]=date.split('-');return `<tr class="diary-entry-row"><td><a href="/demo-user/diary/films/for/${y}/${m}/${d}/">${d}</a></td><td><div data-postered-identifier="{&quot;lid&quot;:&quot;${lid}&quot;}"></div></td><td><span class="rating rated-${stars}"></span></td></tr>`;};
+let diaryFeed=null,phaseAtDiary=null;
 const ctx=vm.createContext({Response,Request,URL,Date:Clock,Map,Set,JSON,TextEncoder,Uint8Array,AbortSignal,crypto:webcrypto,setTimeout:fn=>fn(),
  console:{...console,log:line=>logs.push(String(line))},
  fetch:async url=>{
   url=String(url);fetches.push(url);
   if(url.includes('/films/'))return {ok:false,status:403,text:async()=>'<title>Just a moment...</title>'};
-  if(url.includes('/diary/')){phaseAtDiary=records.get('sync.json')?.ratingAttempt?.phase;if(!diaryHtml)return {ok:false,status:403,text:async()=>'<title>Just a moment...</title>'};const html=diaryHtml();return {ok:true,status:200,text:async()=>html};}
+  if(url.includes('/rss/')){phaseAtDiary=records.get('sync.json')?.ratingAttempt?.phase;if(!diaryFeed)return {ok:false,status:403,text:async()=>'<title>Just a moment...</title>'};const xml=diaryFeed();return {ok:true,status:200,text:async()=>xml};}
   return {ok:false,status:404,text:async()=>''};
  }});
 vm.runInContext(fs.readFileSync('src/domain/film-person.js','utf8'),ctx);
@@ -43,14 +43,14 @@ const snapshot=()=>JSON.stringify([...records.entries()].filter(([key])=>key.sta
 
 // 1. The commit publishes without a Diary read and without opening a ratings attempt (ADR 0074). A page that would
 // answer, and a page that would be blocked, are both unrequested.
-diaryHtml=()=>'<html><head><title>Diary</title></head><table>'+diaryRow('w1',8,'2026-10-28')+'</table></html>';
+diaryFeed=()=>feedPage([{lid:'w1',stars:4,date:'2026-10-28'}]);
 records.set('programme.json',report('run-ok'));
 await ctx.completeWithRatings(env,newRun('run-ok'),report('run-ok'));
 assert.equal(lbFetches().length,0,'no Letterboxd request');
 assert.equal(sync().ratingAttempt,undefined);
 assert.equal(sync().ratingPending,undefined);
 assert.equal(sync().ratingsPipeline,'blocked');
-logs.length=0;fetches.length=0;diaryHtml=null;
+logs.length=0;fetches.length=0;diaryFeed=null;
 await ctx.completeWithRatings(env,newRun('run-403'),report('run-403'));
 assert.equal(lbFetches().length,0,'a blocked diary page is not requested');
 assert.equal(sync().ratingAttempt,undefined);

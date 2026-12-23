@@ -27,7 +27,7 @@ const env=baseEnv(bucket,SEPARATE),R=g(ctx,'LetterboxdRatings');
 const entries={};
 for(let n=0;n<HISTORY_ENTRIES;n++){const date=new Date(Date.parse('2026-01-01')-n*DAY/4).toISOString().slice(0,10);entries['viewing:'+(900000+n)]={key:'viewing:'+(900000+n),keyBasis:'viewing_id',identity:{type:'letterboxd_lid',value:'old'+n},watchedDate:date,ratingAtEntry:3.5,rewatch:'unknown',firstSeenAt:new Date(T0-30*DAY).toISOString(),lastSeenAt:new Date(T0-30*DAY).toISOString(),page:4};}
 bucket.set(HISTORY,{schemaVersion:1,entries});
-diaryPages(net,{pages:4,perPage:PER_PAGE});
+diaryPages(net,{entries:PER_PAGE});
 // The queue at its limits: 100 finished entries, 20 pending entries with 20 unresolved references each, the events stored.
 const films={};
 for(let n=0;n<100;n++)films['done'+n]={url:film('done'+n).url,state:'rated',rating:3,attempts:1,enqueuedAt:new Date(T0-DAY).toISOString(),nextAttemptAt:null,lastAttemptAt:null,lastResult:'saved',claim:null,refs:[{eventKey:eventKeyOf(new Date(T0-DAY).toISOString(),'d'+n),sourceRunId:'d'+n,at:new Date(T0-DAY).toISOString(),resolved:true}]};
@@ -42,7 +42,7 @@ migrated(bucket,{films});
 const queueBytes=JSON.stringify(bucket.value(QUEUE)).length,historyBytes=JSON.stringify(bucket.value(HISTORY)).length;
 
 const {runId}=await R.start(env,{trigger:'manual'});
-const diary=await measure('diary step: 3 pages x '+PER_PAGE+' rows over '+HISTORY_ENTRIES+' stored entries',async()=>{const reply=await R.step(env,{runId});return {nextAction:reply.nextAction,reason:reply.reason,pages:reply.step.diaryPages};},bucket);
+const diary=await measure('diary step: one feed of '+PER_PAGE+' viewings over '+HISTORY_ENTRIES+' stored entries',async()=>{const reply=await R.step(env,{runId});return {nextAction:reply.nextAction,reason:reply.reason,pages:reply.step.diaryPages};},bucket);
 // Straight to the removal phase of the same run.
 bucket.set('letterboxd/ratings/run.json',{...bucket.value('letterboxd/ratings/run.json'),phase:'removal'});
 const settle=await measure('removal step: 100 settlements (event write and reference resolution), queue at its limits',async()=>{const reply=await R.step(env,{runId});return {nextAction:reply.nextAction,reason:reply.reason,lookups:reply.step.lookups,settled:reply.summary.removal.settled};},bucket);

@@ -1,5 +1,4 @@
 // ADR 0275: synthetic profile feeds built from the ADR's field list; no real feed text and no request to Letterboxd.
-// Tests that describe a viewing as a Diary HTML row serve it as a feed item with the same facts.
 const escape=value=>String(value).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;');
 const lidByTmdb=new Map();
 // One stable synthetic TMDB movie id per lid.
@@ -17,22 +16,13 @@ export function feedItem({lid=null,slug=lid?.toLowerCase(),date='2026-10-29',sta
   tag('letterboxd:memberRating',stars===null?null:stars.toFixed(1))+tag('tmdb:movieId',tvId===null?tmdb:null)+tag('tmdb:tvId',tvId)+'</item>';
 }
 export const feedXml=items=>'<?xml version="1.0" encoding="utf-8"?><rss version="2.0" xmlns:letterboxd="https://letterboxd.com" xmlns:tmdb="https://themoviedb.org"><channel><title>Letterboxd</title>'+items.join('')+'</channel></rss>';
-// `stars` above is out of 5; a Diary row helper counts half stars out of 10.
-
-// The same viewings as a Diary page, as a feed. A page without rows stays what it was (a challenge or an unknown page). A row without a viewing id gets a stable synthetic one.
-export function feedOfPage(html,user='fixture'){
- const rows=[...String(html).matchAll(/<tr\b[^>]*diary-entry-row[^>]*>[\s\S]*?<\/tr>/g)];
- if(!rows.length)return String(html);
+// Viewings (the facts of `feedItem`, `stars` out of 5) as one feed. A viewing without an id gets a stable synthetic one per lid, date and position.
+export function feedPage(viewings,user='fixture'){
  const seen=new Map();
- return feedXml(rows.map(([row])=>{
-  const lid=row.match(/(?:"|&quot;)lid(?:"|&quot;):\s*(?:"|&quot;)([A-Za-z0-9]+)/)?.[1]??null;
-  const slug=row.match(/\/film\/([a-z0-9-]+)\/["']/)?.[1]??lid?.toLowerCase();
-  const date=row.match(/for\/(\d{4})\/(\d{2})\/(\d{2})/);
-  const rated=row.match(/rated-(\d+)/)?.[1],explicit=row.match(/data-viewing-id="(\d+)"/)?.[1];
-  const base=(lid??slug)+'|'+(date?date.slice(1).join('-'):'');
+ return feedXml(viewings.map(item=>{
+  const base=(item.lid??item.slug)+'|'+(item.date??'');
   const n=seen.get(base)||0;seen.set(base,n+1);
-  const viewing=explicit??String(5_000_000_000+Number(tmdbOf(base+'|'+n)));
-  return feedItem({lid,slug,user,viewing,date:date?date.slice(1).join('-'):null,stars:rated?Number(rated)/2:null,rewatch:/icon-rewatch/.test(row)?true:/icon-status-off/.test(row)?false:undefined});
+  return feedItem({...item,user,viewing:item.viewing??String(5_000_000_000+Number(tmdbOf(base+'|'+n)))});
  }));
 }
 // The resolver seam for vm tests without a canonical store: the Film of a fixture id is the Film of its lid.

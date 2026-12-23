@@ -2,7 +2,7 @@
 // instead and never write that document; a Diary film without a Film claim is kept as a source observation and does not cost the rest of the page.
 // Real built Worker bundle, scratch SQLite on the active migration chain, synthetic data only.
 import assert from 'node:assert/strict';
-import {feedOfPage,tmdbOf} from './letterboxd-feed-fixture.mjs';
+import {tmdbOf} from './letterboxd-feed-fixture.mjs';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -306,7 +306,7 @@ for(const [name,stored,at,expected] of [
  // ADR 0275: the step reads the feed. The resolver seam gives each item a Film and the lid the claims below are about.
 
  env.DB.sql(`INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting) VALUES ('film:old','tmdb','${tmdbOf('old1')}',1,0);`+['none','bare'].map(lid=>filmSql('film:'+lid)+claimSql('film:'+lid,'tmdb',tmdbOf(lid))).join(''));
- network=async url=>new Response(feedOfPage(diaryPage([diaryRow('old1',8,day,'901'),diaryRow('none',7,day,'902'),diaryRow('bare',6,day,'903')]),'example'),{status:200,headers:{'content-type':'application/rss+xml'}});
+ network=async url=>new Response(diaryPage([diaryRow('old1',8,day,'901'),diaryRow('none',7,day,'902'),diaryRow('bare',6,day,'903')]),{status:200,headers:{'content-type':'application/rss+xml'}});
  await Facts.applyDiaryEvidence(env,[item('earlier')]);env.DB.sql(filmSql('film:earlier')+claimSql('film:earlier','letterboxd','earlier'));
  let offered=null;
  Identity.resolve=async(_env,items)=>{offered=items.map(item=>item.lid);return {labels:new Map(),counts:{}};};

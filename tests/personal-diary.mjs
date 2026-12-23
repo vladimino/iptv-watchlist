@@ -22,8 +22,8 @@ const rejects=async(promise,code,detail=undefined)=>{await assert.rejects(promis
 // A baseline (G2) world: Stage B pinned pre-flip at generation 1, never opened; ordinary writers stay closed.
 const baselineWorld=(options={})=>{const w=world({stageB:false,...options});sql(w.file,markerSql('B',{state:'closed',generation:1,flip:null}));return w;};
 const diarySource=fs.readFileSync('src/letterboxd-diary.js','utf8');
-assert.match(diarySource,/return \{KEYS,enabled,pageUrl/,'the retained Diary seam the dormant module loads is present');
-const LegacyDiary=vm.runInNewContext(diarySource.replace('return {KEYS,enabled,pageUrl','return {dayGroups,KEYS,enabled,pageUrl')+'\n;LetterboxdDiary',{crypto:globalThis.crypto,TextEncoder});
+assert.match(diarySource,/return \{KEYS,enabled,feedUrl/,'the retained Diary seam the dormant module loads is present');
+const LegacyDiary=vm.runInNewContext(diarySource+'\n;LetterboxdDiary',{crypto:globalThis.crypto,TextEncoder});
 const legacyGroups=(rawRows,page,last)=>LegacyDiary.dayGroups(LegacyDiary.keyRows(rawRows),{page,last});
 const legacyEntryToRow=entry=>({viewing_key:entry.key,key_basis:entry.keyBasis,viewing_id:entry.viewingId,watched_date:entry.watchedDate,viewings:entry.viewings,viewings_certain:entry.viewingsCertain?1:0,rating_at_entry:entry.ratingAtEntry,ratings_at_entry_json:JSON.stringify(entry.ratingsAtEntry),rewatch:entry.rewatch===true?'true':entry.rewatch===false?'false':'unknown',rewatch_rows:entry.rewatchRows??null,rewatch_unknown_rows:entry.rewatchUnknownRows??null,identity_lid:entry.identity?.value??null,first_observed_at:entry.firstObservedAt,observed_at:entry.observedAt,page:entry.page});
 const viewingRows=(file,film)=>rows(file,`SELECT * FROM personal_viewing WHERE film_id='${film}' ORDER BY viewing_key`);
