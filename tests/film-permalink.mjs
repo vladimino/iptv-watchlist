@@ -147,15 +147,15 @@ await open('tmdb_50');
 assert.deepEqual(fetches.map(f=>f.url),['/api/catalog/film-id/tmdb_50'+FILM_SECTIONS_QUERY],'one keyed read, no legacy catalog read');
 assert.equal(query('#film-screen-title').textContent,'Каталожный 50');
 assert.equal(query('#film-screen-status').textContent,'Только в каталоге');
-assert.match(html('#film-screen-score'),/Прогноз<\/span><strong>4\.6<\/strong>/,'the current prediction');
-assert.match(html('#film-screen-score'),/Оценка Letterboxd не сохранена/,'complete coverage with no recorded fact');
-assert.match(html('#film-screen-fingerprint'),/Расследование|investigation|Механика/i);
+assert.match(html('#film-screen-score'),/прогноз <strong>4\.6<\/strong>/,'the current prediction');
+assert.match(html('#film-screen-score'),/ещё не ставил/,'complete coverage with no recorded fact');
+assert.match(html('#film-screen-chips'),/Расследование/);
 assert.match(html('#film-screen-credits'),/Режиссёр/);assert.match(html('#film-screen-credits'),/Актёр/);
-assert.match(html('#film-screen-availability'),/Нет показов в текущем окне программы/,'zero shows is an honest placeholder');
+assert.match(html('#film-screen-availability'),/Показов в программе нет\./,'zero shows is an honest placeholder');
 assert.doesNotMatch(html('#film-screen-availability'),/Осталось показов/);
 assert.match(html('#film-screen-synopsis'),/Синопсис не сохранён/);
 assert.equal(html('#film-compare-result'),'','no compare result');
-assert.equal(query('#film-compare').hidden,true,'the compare block is hidden');
+assert.equal(query('#film-screen-compare-link').hidden,true,'the comparison link is hidden');
 assert.doesNotMatch(html('#film-screen-actions'),/data-started-id|Начал/,'no started control');
 assert.match(html('#film-screen-actions'),/class="letterboxd-link" href="https:\/\/letterboxd\.com\/tmdb\/50"/,'the AIR-384 redirect for a verified catalog film');
 assert.doesNotMatch(html('#film-screen-actions'),/themoviedb\.org/,'the TMDB url is never the Letterboxd link');
@@ -173,17 +173,17 @@ await open('tmdb_50');assert.equal(fetches.length,1,'the keyed read is not repea
  assert.equal(new URL(window.location.href).pathname,'/film/film%3A20o6','the film: permalink is not rewritten to tmdb_');
  assert.equal(run('filmScreen'),'film:20o6');
  assert.equal(query('#film-screen-title').textContent,'Кровь за кровь');
- assert.match(html('#film-screen-score'),/Прогноз<\/span><strong>4\.6<\/strong>/);
- assert.match(html('#film-screen-fingerprint'),/Расследование|investigation|Механика/i);
+ assert.match(html('#film-screen-score'),/прогноз <strong>4\.6<\/strong>/);
+ assert.match(html('#film-screen-chips'),/Расследование/);
  assert.match(html('#film-screen-credits'),/Режиссёр/);assert.match(html('#film-screen-credits'),/Актёр/);
- assert.match(html('#film-screen-availability'),/Нет показов в текущем окне программы/);
+ assert.match(html('#film-screen-availability'),/Показов в программе нет\./);
 }
 {
  reset();
  plan.set('/api/catalog/film-id/film%3Anoclaim',{status:200,body:{contract:'film-detail/1',verdict:'found',filmId:'film:noclaim',requested:{scheme:'film',value:'noclaim'},display:{state:'resolved',title:{value:'Без TMDB'}},claims:[]}});
  await open('film:noclaim');
  assert.equal(fetches.length,1);
- assert.match(html('#film-screen-score'),/Прогноз сейчас прочитать не удалось/,'a section the answer lacks is unavailable');
+ assert.match(html('#film-screen-score'),/Прогноз не загрузился/,'a section the answer lacks is unavailable');
  assert.match(html('#film-screen-availability'),/Показы сейчас прочитать не удалось/);
  assert.doesNotMatch(html('#film-screen-score')+html('#film-screen-availability')+html('#film-screen-fingerprint'),/не собраны/);
 }
@@ -192,32 +192,32 @@ await open('tmdb_50');assert.equal(fetches.length,1,'the keyed read is not repea
 reset();setFilms([lid('plain','77',undefined)]);
 run('filmScreen=null;applyFilmScreen("plain")');
 await tick();await tick();
-assert.equal(query('#film-compare').hidden,false);assert.match(html('#film-screen-synopsis'),/секретный сюжет/);assert.match(html('#film-screen-actions'),/data-started-id/);
+assert.equal(query('#film-screen-compare-link').hidden,false);assert.match(html('#film-screen-synopsis'),/секретный сюжет/);assert.match(html('#film-screen-actions'),/data-started-id/);
 
 // AIR-531 review: hidden is not cleared. The comparison chosen for a film id is dropped when that id's page is a terminal error, so it does not come back when the id is valid again;
 // the selection of another, valid film is its own and stays.
 {
  reset();setFilms([lid('plain','77',undefined),lid('other','78',undefined)]);
  run('filmScreen=null;applyFilmScreen("plain")');
- run('filmCompareId="other";filmCompareFilm="plain"');query('#film-compare-input').value='Фильм other';
- run('filmCompareById.set("tmdb_60","other")');
+ run('filmCompareIds=["other"];filmCompareFilm="plain"');query('#film-compare-input').value='Фильм other';
+ run('filmCompareById.set("tmdb_60",["other"])');
  plan.set('/api/catalog/film-id/tmdb_60',{status:200,body:{contract:'film-detail/1',verdict:'absent',requested:{scheme:'tmdb_movie',value:'60'}}});
  run('applyFilmScreen("tmdb_60")');await tick();await tick();
- assert.equal(query('#film-compare').hidden,true,'the error page has no comparison');
- assert.equal(run('filmCompareId'),null,'the error page has no selection');assert.equal(query('#film-compare-input').value,'');
+ assert.equal(query('#film-screen-compare-link').hidden,true,'the error page has no comparison');
+ assert.equal(run('filmCompareIds.length'),0,'the error page has no selection');assert.equal(query('#film-compare-input').value,'');
  assert.equal(run('filmCompareById.has("tmdb_60")'),false,'the selection saved for the errored id is dropped');
  run('applyFilmScreen("plain")');
  await tick();await tick();
- assert.equal(run('filmCompareId'),'other','another valid film keeps its own selection');
+ assert.equal(run('filmCompareIds.join()'),'other','another valid film keeps its own selection');
  setFilms([lid('plain','77',undefined),lid('tmdb_60','60',undefined)]);
  plan.set('/api/catalog/film-id/tmdb_60',{status:200,body:{contract:'film-detail/1',verdict:'found',filmId:'film:tmdb:60',requested:{scheme:'tmdb_movie',value:'60'},display:{state:'resolved',title:{value:'Снова'}},claims:[{scheme:'tmdb',value:'60'}]}});
  run('applyFilmScreen("tmdb_60")');
  await tick();await tick();
- assert.equal(run('filmCompareId'),null,'valid -> error -> valid: no stale selection');assert.equal(query('#film-compare-input').value,'');
+ assert.equal(run('filmCompareIds.length'),0,'valid -> error -> valid: no stale selection');assert.equal(query('#film-compare-input').value,'');
  // A page that is only still loading is not an error: its saved selection stays.
- reset({programmeReady:false});setFilms([]);run('filmCompareById.set("tmdb_61","x")');
+ reset({programmeReady:false});setFilms([]);run('filmCompareById.set("tmdb_61",["x"])');
  run('filmScreen=null;applyFilmScreen("tmdb_61")');
- assert.equal(run('resolveFilm("tmdb_61").status'),'loading');assert.equal(run('filmCompareById.get("tmdb_61")'),'x','a loading film keeps its saved selection');
+ assert.equal(run('resolveFilm("tmdb_61").status'),'loading');assert.equal(run('filmCompareById.get("tmdb_61").join()'),'x','a loading film keeps its saved selection');
 }
 
 // AIR-649: a failed read shows «Попробуй ещё раз» with a retry and nothing else, not even the loaded programme row; an earlier answer is not kept.
@@ -242,9 +242,9 @@ reset();setFilms([lid('heat-1995','52',movie(52),{shows:[{channel:'Старый 
 run(`enrichment={profile:null,films:{'heat-1995':{actualRating:2,prediction:{predictedRating:1.1,probability4Plus:.1,confidence:'low',matchSignals:[],mainRisk:null}}}}`);
 plan.set('/api/catalog/film-id/heat-1995',found(52,{actualRating:4.5,watched:true,shows:[{channel:'Новый канал',channelId:'n',start:Date.now()+3600000,end:Date.now()+7200000}]}));
 run('filmScreen=null;applyFilmScreen("heat-1995")');
-assert.match(html('#film-screen-score'),/>1\.1<[\s\S]*>2\.0</,'instant paint from the row');
+assert.match(html('#film-screen-score'),/>2\.0<[\s\S]*>1\.1</,'instant paint from the row');
 await tick();await tick();
-assert.match(html('#film-screen-score'),/>4\.6<[\s\S]*>4\.5</);
+assert.match(html('#film-screen-score'),/>4\.5<[\s\S]*>4\.6</);
 assert.doesNotMatch(html('#film-screen-score'),/>1\.1<|>2\.0</);
 assert.match(html('#film-screen-availability'),/Новый канал/);
 assert.doesNotMatch(html('#film-screen-availability'),/Старый канал/);
@@ -259,20 +259,20 @@ assert.equal(run('currentFilm()'),null);
 reset();
 planFilm(51,{actualRating:4.5,watched:true});
 await open('tmdb_51');
-assert.match(html('#film-screen-score'),/Оценка Letterboxd<\/span><strong>4\.5<\/strong>/,'the known rating');assert.match(html('#film-screen-score'),/Просмотрен/,'the watched mark');
+assert.match(html('#film-screen-score'),/Моя оценка<\/span><strong>4\.5<\/strong>/,'the known rating');assert.match(html('#film-screen-score'),/Просмотрен/,'the watched mark');
 reset();
 planFilm(52,{actualRating:null,watched:true});
 await open('tmdb_52');
-assert.match(html('#film-screen-score'),/Оценка Letterboxd не сохранена/,'watched with complete coverage and no stored rating');assert.match(html('#film-screen-score'),/Просмотрен/);
+assert.match(html('#film-screen-score'),/ещё не ставил/,'watched with complete coverage and no stored rating');assert.match(html('#film-screen-score'),/Просмотрен/);
 // A forecast the evaluator calls compatible shows its profile provenance; a stale one says it awaits recalculation; the fingerprint shows either way.
 reset();
 planFilm(53,{prediction:{predictedRating:4.1,probability4Plus:.7,confidence:'medium',matchSignals:['a'],mainRisk:'b',moodIds:[],tasteProfileVersion:1,compatibility:'compatible'}});
 await open('tmdb_53');
-assert.match(html('#film-screen-score'),/Прогноз<\/span><strong>4\.1<\/strong>/);assert.match(html('#film-screen-score'),/по профилю v1/,'the stored forecast keeps v1 as its provenance');assert.doesNotMatch(html('#film-screen-score'),/ожидает пересчёта/);
+assert.match(html('#film-screen-score'),/прогноз <strong>4\.1<\/strong>/);assert.match(html('#film-screen-score'),/по профилю v1/,'the stored forecast keeps v1 as its provenance');assert.doesNotMatch(html('#film-screen-score'),/ожидает пересчёта/);
 reset();
 planFilm(54,{prediction:{predictedRating:3.4,probability4Plus:.4,confidence:'low',matchSignals:[],mainRisk:null,moodIds:[],tasteProfileVersion:1,stale:true,staleReason:'profile_impacted'}});
 await open('tmdb_54');
-assert.match(html('#film-screen-score'),/ожидает пересчёта/);assert.match(html('#film-screen-fingerprint'),/Расследование|investigation|Механика/i,'the stored fingerprint shows although the forecast is stale');
+assert.match(html('#film-screen-score'),/ожидает пересчёта/);assert.match(html('#film-screen-chips'),/Расследование/,'the stored fingerprint shows although the forecast is stale');
 
 // ---- 4. No flicker and no second source mixed in ----
 reset({programmeReady:false});

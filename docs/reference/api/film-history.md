@@ -8,17 +8,17 @@ Implementation: `filmHistoryRoute` in `src/enrichment.js` (reads), `buildFilmHis
 
 ## Film page
 
-The film page (`/film/<id>`) shows this chronology in its **История** section, read only when the owner presses «Показать историю»; rendering the page never requests it. The page:
+The film page (`/film/<id>`) shows this chronology in its **История** section, read only when the owner presses «История прогноза и просмотров»; rendering the page never requests it. The page:
 
-- reads every page of one version (up to 20 pages of 100 events) and keeps each `identity` once; a 409 `history_changed` restarts from the first page (at most two restarts, then an explicit message), so two versions are never mixed;
+- reads every page of one version (up to 20 pages of 100 events) and keeps each `identity` once; a 409 `history_changed` restarts from the first page (at most two restarts, then the load failure message), so two versions are never mixed;
 - shows the events in the API's order, the latest eight visible and the earlier ones folded under «Ранние события»;
 - marks as current the `position: current` prediction and the last event that applied `current.rating.observationId`;
 - shows a `diary_viewing` date, and a `letterboxd_diary` rating observation's `observedAt`, as a calendar day without a time of day;
 - shows `ratingAtEntry` only on its Diary event and the summary rating only from `current.rating`;
 - shows a `legacy_rating` as what that check saw, never as proof of a change: an arrow only between two different values; a repeated value as recorded again; a value after none as recorded with no earlier data; none after a value as not found at that check (never removed or unwatched); none on both sides as no rating recorded at that check;
-- names a withdrawn part of a partly read history («Оценки и просмотры сейчас не прочитаны, прогнозы показаны.» for `history.personal`, «Прогнозы сейчас не прочитаны, оценки и просмотры показаны.» for `history.predictions`), keeps the events of the other part, and says «неизвестно» in the summary for the withdrawn values, never "not stored" or "no entries";
-- lists `notes` as «Ограничения данных»;
-- shows no reason or note code: each one has Russian text in `HISTORY_NOTES` (`public/app.js`), and a code without its own text gets one generic sentence. `tests/film-timeline.mjs` scans the readers for their codes, so a new code needs its text.
+- of a prediction's lineage shows only the taste model version: no fingerprint or prompt version, run id, trigger, version status, storage id, Diary lid or slug;
+- shows no `notes`, no reason or note code and no incompleteness disclaimer. A lower bound stays on the value itself («1+», «возможно, больше»), and a withdrawn part reads «неизвестно» in the summary, never "not stored" or "no entries";
+- shows one short message with «Повторить» for a real load failure: a failed request or refused history («Не удалось загрузить историю.»), a withdrawn part (except `no_authorized_alias`, which a repeat cannot change), an unreadable Diary, or a source the reader could not read. A cut long history says that only its start is shown.
 
 An invalid id, an error status or an unreadable answer stays inside the section; the rest of the film page is unaffected.
 
