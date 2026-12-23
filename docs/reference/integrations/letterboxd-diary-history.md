@@ -1,26 +1,19 @@
 # Letterboxd Diary viewing history — contract
 
-[AIR-51](https://trello.com/c/33d4hKJ3), [ADR 0049](../../adr/0049-letterboxd-diary-viewing-history.md). The routine read is the first page only ([ADR 0067](../../adr/0067-diary-recent-window.md)). Code: [`src/letterboxd-diary.js`](../../../src/letterboxd-diary.js). `LETTERBOXD_DIARY_HISTORY` is retired ([ADR 0075](../../adr/0075-retire-letterboxd-diary-history-switch.md), [feature flags](../feature-flags.md)): a migrated ratings run reads page 1 whatever the binding holds.
+[AIR-51](https://trello.com/c/33d4hKJ3), [ADR 0049](../../adr/0049-letterboxd-diary-viewing-history.md). The routine read is the profile RSS feed ([ADR 0275](../../adr/0275-letterboxd-diary-is-read-from-the-public-profile-rss-feed.md)); descriptions of day entries and pages below apply to entries the earlier page reader stored. Code: [`src/letterboxd-diary.js`](../../../src/letterboxd-diary.js). `LETTERBOXD_DIARY_HISTORY` is retired ([ADR 0075](../../adr/0075-retire-letterboxd-diary-history-switch.md), [feature flags](../feature-flags.md)): a migrated ratings run reads the feed whatever the binding holds.
 
 The owner's public Letterboxd Diary is read into a viewing history. A row with a viewing id is its own entry; rows without one become one entry per film and day that counts its viewings, a lower bound unless one page held the whole day. Without a viewing id the per-viewing granularity is lost: two viewings of a film on one day keep only their count, their ratings in page order and how many rows were marked re-watch, not which viewing was which. The history is kept apart from the current rating. The ratings run turns what page 1 proves into watched and rating facts ([ADR 0054](../../adr/0054-diary-first-epg-ratings.md), [ADR 0074](../../adr/0074-retire-ratings-pipeline-switch.md), [below](#rating-facts)). The EPG commit does not. Absence from the diary means nothing.
 
 ## Source
 
-A run also probes the profile RSS feed before the page and stores nothing from it ([ADR 0275](../../adr/0275-letterboxd-diary-is-read-from-the-public-profile-rss-feed.md) step 1; [runbook](../../runbooks/letterboxd-sync.md)).
+The routine source is the profile RSS feed ([ADR 0275](../../adr/0275-letterboxd-diary-is-read-from-the-public-profile-rss-feed.md) step 2). The HTML Diary page is no longer requested; its row parser stays in the code until step 3, and the merge functions `src/personal-diary.js` loads stay.
 
-- **Pages read.** Exactly one request per run: `https://letterboxd.com/<user>/diary/`, from the Worker, with the production headers. No `/diary/page/<n>/`, no retry, no redirect followed, no challenge handling. A stored `resumePage`, an HTML next link, a page of entirely new rows and a previous error do not select another URL.
-- **Row parsing.** A row is a `tr.diary-entry-row`:
-  - **lid:** from the poster's `data-postered-identifier` JSON;
-  - **film slug:** from a same-origin `/<user>/film/<slug>/` link;
-  - **watched date:** from a same-origin `/<user>/diary/films/for/YYYY/MM/DD/` link, kept only if it is a real calendar date;
-  - **rating at that entry:** `rated-N`, as N/2 stars, or `null`.
-- **Confirmed on production.** On 2026-10-29 the production Worker read page 1 with HTTP 200 and no challenge: 50 rows, 50 lids, 50 dates, 50 ratings ([AIR-273](https://trello.com/c/TVB01Xm0)).
-- **Read only when explicitly present (not confirmed):**
-  - a viewing id (`data-viewing-id`, or `data-object-id="viewing:<n>"`);
-  - a re-watch marker (`data-rewatch`, or a `td-rewatch` cell with `icon-rewatch` / `icon-status-off`).
-
-  Otherwise the re-watch value is `unknown`.
-- **Page 2.** On 2026-10-31 a separate ratings run received HTTP 403 on page 2 after a useful page 1 ([evidence](../../evidence/letterboxd/air-304-diary-page-2-blocked-2026-10-31.md)). The routine reader does not request that page.
+- **One request per run:** `GET https://letterboxd.com/<user>/rss/` from the Worker, with a 15 s timeout, no redirect followed, no retry, no challenge handling and no header, address or browser imitation beyond the reader's existing ones. The shared cooldown coordinator applies; the URL is in the `letterboxd:diary` class. A challenge or refusal is `blocked`.
+- **Viewings:** only items with a valid `letterboxd:watchedDate`; every other item is ignored. Fields read: `guid`, `link` (slug), `letterboxd:watchedDate`, `letterboxd:memberRating` (0.5 to 5 in half steps), `letterboxd:rewatch` (`Yes`, `No`, else `unknown`), `letterboxd:filmTitle`, `letterboxd:filmYear`, `tmdb:movieId`, `tmdb:tvId`.
+- **Viewing id:** the number of a `guid` `letterboxd-watch-<n>` keys the entry as `viewing:<n>`. The number of a `letterboxd-review-<n>` item is keyed the same way, but it is **not verified** to be a viewing id, so such an item has the stricter merge rule below. An item with neither form is counted `unresolved` and not stored.
+- **Film:** `tmdb:movieId` is resolved to `film.id` through the trusted, non-conflicting `tmdb` claim (`src/letterboxd-diary-feed.js`). A movie no Film claims is admitted through canonical Film admission from the verified TMDB movie (proof kind `letterboxd_diary_tmdb`, claim source `letterboxd_diary`; documentaries, concerts and adult titles are not admitted). The entry's `lid` is the Film's one trusted Letterboxd id, or none. No Letterboxd film page is read and nothing is guessed from a title or slug.
+- **Not stored:** a TV item (`counts.tv`), and a movie that cannot be resolved or admitted now (`counts.unresolved`). Each is tried again while it stays in the feed.
+- **Window and gaps:** the feed holds the latest entries (10 observed), without paging. When the history is not empty and no viewing id of the feed is already stored, the read still succeeds, and the run and its ratings Event record `feed_gap {lastStoredDate, feedOldestDate, feedNewestDate}`, written to the run record before the history. A gap is filled from the owner's export. Absence from the feed proves nothing, and an edit of an entry that has left the window is not seen.
 
 ## Records — `letterboxd/diary/history.json`
 
@@ -41,7 +34,10 @@ A run also probes the profile RSS feed before the page and stores nothing from i
 | `firstObservedAt`, `observedAt`, `page` | First and latest read, and the page it was seen on |
 | `changes` | Up to ten `{field, from, to, observedAt}`, recorded when the entry's rating or re-watch marker changed |
 
+Every entry written from the feed also names its Film (`filmId`); in D1 that is the row's `film_id`, and `identity_lid` may be empty.
+
 **Merge rules:**
+- **Across both key bases (ADR 0275 decision 3).** Before merging, the stored entries of the same Film and watched date are looked up. A feed item whose key is not stored is a `conflict` and changes nothing when that Film and date already have a `day:` entry, or when it is a review item and they have any entry. A key stored under another Film is a `conflict` too. A refused item proves no fact.
 - **A new key** is added.
 - **A known viewing id** keeps its identity. A row with another lid or date under the same id is counted as a `conflict` and changes nothing.
 - **A day entry's count only grows.** A cut read (lower bound) never lowers it. A page shift or a row repeated by a diary change between two page requests never adds a viewing, because a day is counted within one page, never summed across pages. A count grown by an uncertain read sets `viewingsCertain` back to false. A certain count below the stored count, certain or not, is a `conflict` and changes nothing, so a stored lower bound is never turned into a false exact count. Ratings and re-watch rows follow the latest certain read.
@@ -54,20 +50,21 @@ A run also probes the profile RSS feed before the page and stores nothing from i
 | Field | Meaning |
 | --- | --- |
 | `lastAttemptAt`, `lastSuccessAt`, `lastFailureAt` | A failed, blocked or rate-limited run moves only `lastFailureAt` |
-| `lastOutcome` | `recent_window` (page 1 was read; the daily window, not a complete diary), `partial` (the page was not read), `blocked` (403 or challenge), `rate_limited` (429), `failed` (other HTTP, a fetch or body-read error, a facts-write error, or a page without diary rows). A page without rows is never read as an empty diary: no empty-diary layout is known, so it fails and keeps the coverage. A stored `complete` from an older reader is left as stored and does not plan a read |
-| `stopReason` | `recent_window_only`, `step_budget` (the lease was too short to start the request), `lease_lost`, `http_<status>_page_1`, `challenge_page_1`, `fetch:<message>`, `read:<message>_page_1`, `unrecognized_page_1`, `after_page:<message>_page_1`. A stored cursor may still say `page_budget`, `overlap` or `page_limit`; those do not select a URL |
-| `counts` | `pages`, `rows`, `added`, `unchanged`, `updated`, `conflicts`, `unresolved`, `undated` of the run, and `overflowSuspected`: true only when the page linked a next page, held at least 50 keyed rows, and every one of those keys was new. It is not a count of missed rows |
+| `lastOutcome` | `recent_window` (the feed was read; the daily window, not a complete diary), `partial` (the feed was not read), `blocked` (403 or challenge), `rate_limited` (429), `failed` (other HTTP, a fetch or body-read error, a facts-write error, or a document that is not a complete RSS feed with items). Such an answer is never read as an empty diary, so it fails and keeps the coverage; a feed whose items are all non-viewings is a successful empty read. A stored `complete` from an older reader is left as stored and does not plan a read |
+| `stopReason` | `recent_window_only`, `step_budget` (the lease was too short to start the request), `lease_lost`, `http_<status>_page_1`, `challenge_page_1`, `resolve:<message>_page_1`, `fetch:<message>`, `read:<message>_page_1`, `unrecognized_page_1`, `after_page:<message>_page_1`. A stored cursor may still say `page_budget`, `overlap` or `page_limit`; those do not select a URL |
+| `counts` | `pages`, `rows` (viewing items), `added`, `unchanged`, `updated`, `conflicts`, `unresolved`, `tv`, `undated` of the run, and `overflowSuspected`: true exactly when the read recorded `feed_gap`. It is not a count of missed viewings |
 | `coverage` | `newestWatchedDate`, `oldestWatchedDate`, `reachedEnd` (this reader never sets it), `window` (`recent` after a write of this reader) |
 | `resumePage` | Kept as stored, including a page number written by the older reader. This reader never advances it and never fetches it. `null` when none is stored |
 
-**Run order, one page:**
-1. Read `https://letterboxd.com/<user>/diary/`, unless `beforePage` returns false: then `partial` / `step_budget`, and `next` asks the caller to try this same page again.
-2. Commit the history, then the facts, then the cursor. `onPage` returning false after that read ends `lease_lost` and does not request another page.
-3. A page that was read is `recent_window` / `recent_window_only`. `lastSuccessAt` moves only then. `historicalCoverage` is `incomplete` when `coverage.window` is `recent`, and `unknown` when a cursor has no `window`.
+**Run order, one feed read:**
+1. Read the feed, unless `beforePage` returns false: then `partial` / `step_budget`, and `next` asks the caller to try again. (Stop reasons keep the `_page_1` suffix their readers match.)
+2. Resolve each movie item to its Film (admitting unknown movies while the step has time).
+3. Record a `feed_gap`, then commit the history, the facts and the cursor. `onPage` returning false ends `lease_lost`.
+4. A read is `recent_window` / `recent_window_only`. `lastSuccessAt` moves only then.
 
 **Crash and failure behavior:**
-- The page is committed before the state write. A killed run repeats that same page and adds nothing already stored.
-- A failure stops the run at once. It keeps the history and `lastSuccessAt`. It does not request page 2.
+- The history is committed before the state write. A killed run repeats the read and adds nothing already stored.
+- A failure stops the run at once. It keeps the history and `lastSuccessAt`.
 
 **Conditional writes and the merge form.** Every `state.json` write is a compare-and-swap on the version read, retried on a conflict.
 - **Version 1** (no `writer`): the run's state replaces the stored one, last writer wins, as before the merge form existed.
@@ -78,11 +75,11 @@ A run also probes the profile RSS feed before the page and stores nothing from i
   - **Per-page joins.** The separate run joins progress after each page; such a join carries no `lastAttemptAt` and never wins the diagnostics. On a version 1 cursor it writes nothing.
 - **No write turns a merge-form cursor back into version 1.** A cursor found at version 1 after the migration recorded it is reported `migration: regressed` by `ratings_sync_status`.
 
-**Coverage limit.** A backdated entry is found when it lands on page 1. Page 1 holds at most 50 rows, so more than 50 new viewings between successful runs can miss this window. Those rows belong to a separate archive import, which this path does not start. `overflowSuspected` is the only automatic signal, and only in the case in the table above. A periodic full rescan is not part of this contract, and `reachedEnd` is not a claim that one happened.
+**Coverage limit.** A bulk back-dated log or many missed slots can exceed the feed window. `feed_gap` is the only automatic signal; those viewings come from the owner's export, which this path does not import. `reachedEnd` is not a claim of a full scan.
 
 ## In the ratings run
 
-The EPG commit does not run this stage ([ADR 0074](../../adr/0074-retire-ratings-pipeline-switch.md)). The [ratings run](letterboxd-ratings.md#separate-ratings-pipeline) reads Diary page 1 once on supported storage, whatever the retired `RATINGS_PIPELINE` and `LETTERBOXD_DIARY_HISTORY` bindings hold ([ADR 0075](../../adr/0075-retire-letterboxd-diary-history-switch.md)). The public films list is not requested ([ADR 0054](../../adr/0054-diary-first-epg-ratings.md)). A step that already checkpointed that page does not fetch again. `more` retries the same page only when it was not started. After the page it joins its progress into the cursor, so a killed step loses at most the page in flight. A `recent_window` is a finished diary phase, not an error. When migration is not complete the commit publishes and does not read Diary. `enabled` on the read API is this capability. It is not a fetch and not proof the binding is absent.
+The EPG commit does not run this stage ([ADR 0074](../../adr/0074-retire-ratings-pipeline-switch.md)). The [ratings run](letterboxd-ratings.md#separate-ratings-pipeline) reads the Diary feed once on supported storage, whatever the retired `RATINGS_PIPELINE` and `LETTERBOXD_DIARY_HISTORY` bindings hold ([ADR 0075](../../adr/0075-retire-letterboxd-diary-history-switch.md)). The public films list is not requested ([ADR 0054](../../adr/0054-diary-first-epg-ratings.md)). A step that already checkpointed that page does not fetch again. `more` retries the same page only when it was not started. After the page it joins its progress into the cursor, so a killed step loses at most the page in flight. A `recent_window` is a finished diary phase, not an error. When migration is not complete the commit publishes and does not read Diary. `enabled` on the read API is this capability. It is not a fetch and not proof the binding is absent.
 
 - **Summary.** It is on the ratings run record, not in `sync.json`. It holds `outcome`, `stopReason`, `counts`, `resumePage`, `coverage` and `at`, plus `facts`:
   - `rated`, `unrated`, and `ambiguous` / `partial` (both stay 0: this reader does not produce those states);
@@ -93,17 +90,17 @@ The EPG commit does not run this stage ([ADR 0074](../../adr/0074-retire-ratings
 
 ## Rating facts
 
-After the page's history commit, the films on that page become facts. `LetterboxdDiary.ratingEvidence` reads the page rows in display order, by lid only. The stored history is not the evidence.
+After the history commit, the films of the read become facts, by Film: keyed by lid, or `tmdb:<n>` when the Film has none. `LetterboxdDiary.ratingEvidence` reads the items of this read only.
 
 | Evidence | Condition | Fact |
 | --- | --- | --- |
-| `rated` | The film's latest watched date on the page has a row with a rating. The value is the first such row, top to bottom. A later row of that day, a next link, an open edge or an inexact viewing count does not hide it | `watched: true` and `rating` |
-| `unrated` | That date's rows on the page show no rating | `watched: true` only |
+| `rated` | The Film's latest watched date in the read has an item with a rating. The value is that of the **highest viewing id** that shows one (ADR 0275 decision 5); the feed order is not used | `watched: true` and `rating` |
+| `unrated` | No item of that date shows a rating | `watched: true` only |
 
 `ambiguous` and `partial` are not produced. The summary counters stay and stay 0. A same-day disagreement is not a conflict and not a reason to skip the rating. Both viewing-id rows stay in the history. `viewingCountExact: false` is reported on its own and does not cancel the rating.
 
 - **Never an older day.** An older day on the page never stands in for the latest one.
-- **Unresolved entries.** An entry without a lid links nothing, and a slug never links ([ADR 0052](../../adr/0052-letterboxd-slug-film-alias.md)).
+- **Films without a lid.** Their facts are written by the TMDB claim of the same Film. Readers that attribute by lid (the film history API, the removal lookup) do not show such viewings yet. A slug never links ([ADR 0052](../../adr/0052-letterboxd-slug-film-alias.md)).
 - **Observation.** Both facts are observations with `source: letterboxd_diary`, `observedAt` set to the watched date at `00:00:00.000Z`, and `sourceRef: diary:<entry keys>`. The rating observation also carries `ingestedAt`, the attempt's start.
   - A reread of the same value and source reference is the same observation (`ingestedAt` is not part of the observation id), so nothing is written.
   - A later read of a different rating on that same watched date replaces the earlier diary rating, including when the second read is days afterwards and the Diary row still shows the original watched date. A late write of an earlier read does not. A diary rating stored without `ingestedAt` loses to one that has it. The same value read again is the same observation.
@@ -113,7 +110,7 @@ After the page's history commit, the films on that page become facts. `Letterbox
   - one links compare-and-swap;
   - one record compare-and-swap per film whose derived view index does not already show the same watched and rating;
   - one `ratings_view` projection through the ratings domain.
-- **Failure.** A failed write stops the run (`stopReason: after_page:<message>_page_1`), so the next run reads page 1 again.
+- **Failure.** A failed write stops the run (`stopReason: after_page:<message>_page_1`), so the next run reads the feed again.
 - **Removal events.** They get the proved ratings first, as the film's effective rating. The removal lookup then runs only for removed films without one. A stored rating without diary proof does not spare the lookup.
 
 ## Read API
@@ -134,7 +131,7 @@ R2 is the authority for these objects. A D1 projection follows the storage-neutr
 
 ## Rollback
 
-Setting `LETTERBOXD_DIARY_HISTORY` to `off`, or deleting the binding, does not stop Diary page 1 on a ratings run ([ADR 0075](../../adr/0075-retire-letterboxd-diary-history-switch.md)). After the binding is deleted, code from before that retirement skips Diary when the binding is absent, so that code must not be deployed until `LETTERBOXD_DIARY_HISTORY=on` is restored and read back. A code revert does not restore R2 history, the cursor, facts or the removal queue.
+Setting `LETTERBOXD_DIARY_HISTORY` to `off`, or deleting the binding, does not stop the Diary read on a ratings run ([ADR 0075](../../adr/0075-retire-letterboxd-diary-history-switch.md)). After the binding is deleted, code from before that retirement skips Diary when the binding is absent, so that code must not be deployed until `LETTERBOXD_DIARY_HISTORY=on` is restored and read back. A code revert of ADR 0275 step 2 restores the Diary page read; viewings stored from the feed stay and share the same keys. A code revert does not restore R2 history, the cursor, facts or the removal queue.
 
 - **Facts written from the diary:** kept. They are ordinary observations that newer ones replace.
 - **Stored history:** kept.
