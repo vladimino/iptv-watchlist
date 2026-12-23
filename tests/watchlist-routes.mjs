@@ -387,13 +387,11 @@ async function call(pathname,made,{fail=null,failBatch=null,message='D1 DB is ov
  // The show statement fails: a refusal, never a member with a false "unknown" schedule.
  const keyedFault=text=>/k CROSS JOIN published_epg_show/.test(text);
  const failing=await call('/api/watchlist',await arrange(),{fail:keyedFault});
- assert.equal(failing.status,502,'no eligible mirror: the same refusal a failed programme read had');assert.equal(failing.body.error,'published_epg_unavailable');assert.equal(failing.body.films,undefined);
- const mirrored=await call('/api/watchlist',await arrange({mirrors:bucket=>put(bucket,'watchlist.json',{updatedAt:PAST,source:'watchlist_authority',snapshotId:'snap',snapshotVersion:4,lastSuccessAt:PAST,films:[member('w1','Hot Film'),member('new1','New Film')]})}),{fail:keyedFault});
- assert.equal(mirrored.status,200);assert.equal(mirrored.body.source,'mirror','a temporary fault degrades to the validated standalone mirror');assert.deepEqual(mirrored.bucket.writes,[]);
+ assert.equal(failing.status,503,'the typed refusal of a failed programme read');assert.equal(failing.body.code,'published_epg_unavailable');assert.equal(failing.body.films,undefined);
  // A published run without its watchlist part is a broken install, not an empty list.
  const partial=await arrange();partial.db.sql("DELETE FROM published_epg_document WHERE programme_run_id='"+RUN2+"' AND kind='watchlist'");
  const broken=await call('/api/watchlist',partial);
- assert.equal(broken.status,502,'the structural refusal of an unreadable published part, as for the programme document');assert.equal(broken.body.error,'published_epg_unavailable');assert.equal(broken.body.films,undefined);
+ assert.equal(broken.status,503,'the structural refusal of an unreadable published part, as for the programme document');assert.equal(broken.body.code,'published_epg_unavailable');assert.equal(broken.body.films,undefined);
 }
 
 // ===== 2. P1: a blocked (conflicting) Letterboxd claim is not an identity =====
@@ -434,28 +432,18 @@ async function call(pathname,made,{fail=null,failBatch=null,message='D1 DB is ov
  assert.equal(absent.status,503);assert.equal(absent.body.reason,'watchlist_snapshot_absent');assert.equal(absent.body.films,undefined);
 }
 
-// ===== 4. P1: a transient D1 fault answers only from a validated STANDALONE Watchlist mirror =====
+// ===== 4. P1: a transient D1 fault is a typed 503; no R2 mirror answers it (ADR 0177 retired, AIR-649) =====
 {
  const transient=text=>/FROM watchlist_member/.test(text)&&/FROM watchlist_current/.test(text);
- const epgOnly=bucket=>{
-  put(bucket,'epg/published-generation.json',{programmeRunId:RUN2,phase:'published'});
-  put(bucket,'epg/generations/'+RUN2+'/programme.json',{runId:RUN2,updatedAt:PAST,watchlistCount:1,films:[w1],stats:{}});
+ const mirrors=bucket=>{
   put(bucket,'programme.json',{runId:RUN2,updatedAt:PAST,watchlistCount:1,films:[w1],stats:{}});
-  put(bucket,'watchlist.json',{updatedAt:PAST,films:[w1]});
+  put(bucket,'watchlist.json',{updatedAt:PAST,source:'watchlist_authority',snapshotId:'snap',snapshotVersion:4,lastSuccessAt:PAST,films:[member('w1','Hot Film')]});
  };
- const noStandalone=await call('/api/watchlist',await arrange({mirrors:epgOnly}),{failBatch:transient});
- assert.equal(noStandalone.status,503,'no eligible standalone mirror: the typed refusal, not a generic 502');assert.equal(noStandalone.body.error,'storage_unavailable');assert.equal(noStandalone.body.reason,'watchlist_unavailable');assert.equal(noStandalone.body.source,undefined);assert.equal(noStandalone.body.films,undefined);
- const missing=await call('/api/watchlist',await arrange({mirrors:bucket=>{put(bucket,'programme.json',{runId:RUN2,updatedAt:PAST,watchlistCount:1,films:[w1],stats:{}});}}),{failBatch:transient});
- assert.equal(missing.status,503,'only a programme exists: membership is never synthesized from it, the typed refusal answers');assert.equal(missing.body.reason,'watchlist_unavailable');assert.equal(missing.body.films,undefined);
- const standalone={updatedAt:PAST,source:'watchlist_authority',snapshotId:'snap',snapshotVersion:4,lastSuccessAt:PAST,films:[member('w1','Hot Film'),member('new1','New Film')]};
- const ok=await call('/api/watchlist',await arrange({mirrors:bucket=>{epgOnly(bucket);put(bucket,'watchlist.json',standalone);}}),{failBatch:transient});
- assert.equal(ok.status,200);assert.equal(ok.body.source,'mirror');assert.equal(ok.body.snapshotVersion,4,'labelled with its snapshot version');assert.equal(ok.body.lastSuccessAt,PAST);
- assert.deepEqual(ok.body.films.map(film=>film.id),['w1','new1']);assert.deepEqual(ok.bucket.writes,[],'a degraded read writes nothing');
- // a degraded /api/programme never joins the root watchlist, and a watchlist-only mirror never becomes a programme
- const prog=await call('/api/programme',await arrange({mirrors:bucket=>{epgOnly(bucket);put(bucket,'watchlist.json',standalone);}}),{failBatch:transient});
- assert.equal(prog.status,200);assert.equal(prog.body.source,'mirror');assert.equal(prog.body.joined,'none','the standalone root mirror is not a same-run pair');assert.deepEqual(prog.body.films.map(film=>film.id),['w1']);
- const only=await call('/api/programme',await arrange({mirrors:bucket=>{put(bucket,'watchlist.json',standalone);}}),{failBatch:transient});
- assert.equal(only.status,503);assert.equal(only.body.reason,'watchlist_unavailable');assert.equal(only.body.scheduleUnavailable,undefined);
+ for(const route of ['/api/watchlist','/api/programme']){
+  const r=await call(route,await arrange({mirrors}),{failBatch:transient});
+  assert.equal(r.status,503,route);assert.equal(r.body.reason,'watchlist_unavailable',route);assert.equal(r.body.films,undefined);assert.equal(r.body.source,undefined);
+  assert.deepEqual(r.bucket.gets.filter(MIRROR),[],route+': no mirror object is read');assert.deepEqual(r.bucket.writes,[]);
+ }
  // Finds D1 page path does not dump watchlist_member/watchlist_current, so that snapshot-read
  // wrap is the Watchlist GET's 503, not this GET. The Watchlist pin (MARKER_SQL sibling probe)
  // still refuses the GET with the same typed status.

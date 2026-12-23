@@ -24,7 +24,7 @@ function logFilmReadCause(reason,klass,temporary,path){
 // GET /api/catalog/available and GET /api/enrichment/view pin the published generation first (`epgPublication` / `pinEpg` → `currentGeneration` → `readAuthority`).
 // That pin is the bound `published_epg_authority` row; it does not scan `sqlite_master LIKE 'published_epg%'` on an installed domain.
 // `published_epg_unavailable` (D1 storage, a marker that is not d1/open, a partial install) and `published_epg_fence` are typed user-read refusals, same shape as Discovery.
-// They are not a generation-copy 409, not a mirror fallback (ADR 0177 does not degrade Finds/view) and must not fall through to the outer `route_error` 502.
+// They are not a generation-copy 409, and must not fall through to the outer `route_error` 502.
 function publishedEpgUserReadRefusal(error){
  if(error?.code==='published_epg_fence')return json({error:'published_epg_fence',retry:true},409);
  if(error?.code==='published_epg_unavailable'){
@@ -244,108 +244,12 @@ async function titleReadFinish(env,gate,response,castProof){
  return response;
 }
 const titleReadRefusal=error=>TITLE_READ_REFUSALS.includes(error?.code)?json({error:'storage_unavailable',reason:error.code},503):null;
-// AIR-541 (ADR 0177): the degraded, read-only answer from the R2 compatibility mirrors. Reached only from the read handlers below, after a TYPED TEMPORARY authoritative failure
-// (`MirrorRead.isTemporaryReadFault`); a healthy D1, a structural refusal, a fence (409 retry) and a confirmed absence/retirement/conflict never come here. The healthy response shape is
-// unchanged: a body without `source` is authoritative. Nothing in this block writes (R2, D1 or anywhere else); the write routes do not call these functions.
-// The bundle always defines MirrorRead; the guard serves only the vm-scoped tests that load the Worker without it (no degraded answer is then possible).
-const isTemporaryReadFault=error=>typeof MirrorRead==='undefined'?false:MirrorRead.isTemporaryReadFault(error);
-const DEGRADED_EVENT_WINDOW_MS=60000,DEGRADED_RUN_ID=/^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/;
-const degradedSeen=new Map();let degradedLastAt=0;
-function degradedEvent(event,fields){
- try{
-  const key=event+':'+(fields.route||'')+':'+(fields.reason||''),now=Date.now();
-  if(now-(degradedSeen.get(key)||0)<DEGRADED_EVENT_WINDOW_MS)return;
-  if(degradedSeen.size>64)degradedSeen.clear();
-  degradedSeen.set(key,now);
-  console.log(JSON.stringify({event,at:new Date(now).toISOString(),...fields}));
- }catch{}
-}
-// An authoritative read that succeeds after a degraded one: one `mirror_fallback_recovered` event (per window), no personal data.
-function degradedRecovered(route){
- if(!degradedLastAt)return;
- const afterMs=Date.now()-degradedLastAt;degradedLastAt=0;
- degradedEvent('mirror_fallback_recovered',{route,afterMs});
-}
-function degradedReason(error){return typeof error?.code==='string'?error.code.slice(0,64):'temporary_read_fault';}
-function degradedResponse(body,snapshot,error,route){
- const meta=MirrorRead.mirrorMeta(snapshot,degradedReason(error));
- degradedLastAt=Date.now();
- const age=meta.asOf?Math.max(0,Math.round((Date.now()-Date.parse(meta.asOf))/1000)):null;
- degradedEvent('mirror_fallback_activated',{route,reason:meta.reason,runId:meta.runId,asOf:meta.asOf,ageSeconds:age,joined:meta.joined});
- return json({...body,...meta,availability:'unverified'},200,{'X-Data-Origin':'mirror'});
-}
-async function degradedSnapshot(env,error,route){
- let snapshot=null;
- try{snapshot=await MirrorRead.readMirrorSnapshot(env);}catch{snapshot=null;}
- if(!snapshot||(!snapshot.programme&&!snapshot.watchlist)){
-  degradedEvent('mirror_fallback_unusable',{route,reason:degradedReason(error),rejected:(snapshot?.rejected||[]).map(item=>item.reason).slice(0,8)});
-  return null;
- }
- for(const item of snapshot.rejected)if(item.reason!=='absent')degradedEvent('mirror_validation_failed',{route,reason:item.reason,key:item.key});
- return snapshot;
-}
-// ADR 0186: the answer of a read route to a Watchlist authority fault. A move is a retryable 409; a temporary fault (a D1 storage error) continues to the degraded path, which accepts only a validated
-// standalone Watchlist mirror; every other fault (held, closed, absent, malformed) is a typed 503 and never degrades into another source.
+// ADR 0186: the answer of a read route to a Watchlist authority fault. A move is a retryable 409; every other fault (unreadable, held, closed, absent, malformed) is a typed 503 and
+// never becomes an answer from another source.
 function watchlistRouteFault(error){
  if(!error?.watchlistAuthority)return null;
  if(error.code==='watchlist_authority_moved')return json({error:'watchlist_authority_moved',retry:true},409);
- if(error.temporary===true)return null;
  return json({error:'storage_unavailable',reason:error.code},503);
-}
-// GET /api/programme from the mirrors. D1-owned overlays (localized titles, owner reviews) are not applied: they are not read here.
-async function degradedProgrammeResponse(env,error){
- const snapshot=await degradedSnapshot(env,error,'programme');
- if(!snapshot)return null;
- let body;
- if(snapshot.programme){
-  // ADR 0186 decision 8.6: with a Watchlist authority fault the root watchlist is never joined to the programme as a same-run pair; the programme answers alone.
-  const watchlist=snapshot.joined==='best_effort'&&!error?.watchlistAuthority?snapshot.watchlist.doc:null;
-  body={...programmeWithWatchlist(JSON.parse(JSON.stringify(snapshot.programme.doc)),watchlist&&JSON.parse(JSON.stringify(watchlist))),publishedAt:snapshot.programme.asOf};
- }else{
-  // A watchlist alone has no schedule: `shows` are unknown (not empty) and the page labels them so. Not for a Watchlist authority fault: membership is never rebuilt from a mirror here.
-  if(error?.watchlistAuthority){degradedEvent('mirror_fallback_unusable',{route:'programme',reason:'watchlist_authority_fault'});return null;}
-  const stamp=snapshot.watchlist.doc.updatedAt??snapshot.watchlist.asOf;
-  if(!stamp){degradedEvent('mirror_fallback_unusable',{route:'programme',reason:'no_snapshot_time'});return null;}
-  const films=snapshot.watchlist.doc.films.map(film=>({...film,shows:Array.isArray(film.shows)?film.shows:[]}));
-  body={runId:null,updatedAt:stamp,publishedAt:snapshot.watchlist.asOf,films,watchlistCount:films.length,scheduleUnavailable:true};
- }
- return degradedResponse(body,error?.watchlistAuthority?{...snapshot,joined:'none'}:snapshot,error,'programme');
-}
-async function degradedWatchlistResponse(env,error){
- const snapshot=await degradedSnapshot(env,error,'watchlist');
- if(!snapshot)return null;
- let body;
- if(error?.watchlistAuthority){
-  // ADR 0186 decision 8.6: only a validated STANDALONE current Watchlist mirror (labelled with its snapshot version and success time) may answer; membership is never built from a programme or an EPG copy.
-  const doc=snapshot.watchlist?.doc;
-  if(!(doc&&doc.source==='watchlist_authority'&&Number.isInteger(doc.snapshotVersion)&&typeof doc.lastSuccessAt==='string')){degradedEvent('mirror_fallback_unusable',{route:'watchlist',reason:'no_standalone_watchlist_mirror'});return null;}
-  body={...doc};
- }else body=snapshot.watchlist?{...snapshot.watchlist.doc}:{updatedAt:snapshot.programme.doc.updatedAt??null,films:snapshot.programme.doc.films};
- return degradedResponse(body,snapshot,error,'watchlist');
-}
-// The server-side write fence (ADR 0177 decision 7). A client that rendered from a mirror labels every mutating request `X-Data-Origin: mirror`: it is refused even when D1 has recovered, so a
-// stale degraded page cannot write before it has completed an authoritative refresh. Film-dependent writes may also send `X-Expected-Run`: a different current run is a 409, an unreadable one a 503.
-// Requests without these headers are not touched. This runs before any handler, so no route can be skipped.
-const DEGRADED_WRITE_RUN_ROUTES=['/api/started','/api/catalog/watched'];
-async function degradedWriteFence(request,env,url){
- if(['GET','HEAD','OPTIONS'].includes(request.method))return null;
- const origin=request.headers.get('X-Data-Origin');
- if(origin!==null&&origin!=='authoritative'){
-  degradedEvent('degraded_write_refused',{route:'write',reason:origin==='mirror'?'degraded_origin':'invalid_origin_header'});
-  return json({error:'Writes are refused for data read from a saved copy; refresh first',code:'degraded_origin_write_refused'},409);
- }
- const expected=request.headers.get('X-Expected-Run');
- if(expected!==null&&DEGRADED_WRITE_RUN_ROUTES.includes(url.pathname)){
-  if(!DEGRADED_RUN_ID.test(expected))return json({error:'Invalid X-Expected-Run',code:'invalid_expected_run'},400);
-  let current;
-  try{current=await epgPublicationReadOnly(env);}
-  catch{return json({error:'The published generation is not readable right now',code:'published_epg_unavailable'},503);}
-  if(current?.programmeRunId!==expected){
-   degradedEvent('degraded_write_refused',{route:'write',reason:'published_generation_changed'});
-   return json({error:'The published generation changed; refresh and try again',code:'published_generation_changed'},409);
-  }
- }
- return null;
 }
 function catalogBridgeIds({catalog,programme,watchlist,index,film}){
  const ids=[];
@@ -1038,8 +942,8 @@ async function catalogAvailableRoute(env,request){
   if(findsStage)try{logFindsStage(findsStage,'error');}catch{/* the refusal below is the answer */}
   const refused=publishedEpgUserReadRefusal(error)||discoveryUserReadRefusal(error)||titleReadRefusal(error)||viewPredictionRefusal(error)||ratingsViewUserReadRefusal(error);
   if(refused)return refused;
-  // ADR 0186: a Watchlist authority fault keeps its typed answer (409 moved, 503 otherwise); there is no mirror for this route.
-  const faulted=watchlistRouteFault(error)||(error?.watchlistAuthority?json({error:'storage_unavailable',reason:error.code},503):null);
+  // ADR 0186: a Watchlist authority fault keeps its typed answer (409 moved, 503 otherwise).
+  const faulted=watchlistRouteFault(error);
   if(faulted)return faulted;
   throw error;
  }
@@ -1906,9 +1810,9 @@ async function recordCheckpointIngestFailure(env,attempt,lastSuccessAt){
 // EPG generation serves the membership and the EPG run fetches Letterboxd exactly as before. A `held` marker, a contradicting state and an unreadable snapshot are refused and never fall back to the EPG
 // generation. The marker is read FRESH at every request boundary (no cache), the snapshot read is fenced on the generation it saw, and the route re-reads the marker after its last async step
 // (`watchlistStill`), so a switch or a hold between the first read and the answer is never served as the old state.
-function watchlistError(code,{temporary=false}={}){const error=new Error(code);error.code=code;error.status=503;error.watchlistAuthority=true;if(temporary)error.temporary=true;return error;}
-// A storage error of the marker read is a retryable fault; every other refusal is structural.
-function watchlistClosed(gate){return watchlistError(gate.reason==='unavailable'?'watchlist_unavailable':'watchlist_authority_closed',{temporary:gate.reason==='unavailable'});}
+function watchlistError(code){const error=new Error(code);error.code=code;error.status=503;error.watchlistAuthority=true;return error;}
+// A storage error of the marker read is `watchlist_unavailable`; every other refusal is structural.
+function watchlistClosed(gate){return watchlistError(gate.reason==='unavailable'?'watchlist_unavailable':'watchlist_authority_closed');}
 async function watchlistAuthorityState(env){
  if(typeof WatchlistD1==='undefined')return {state:'legacy'};
  const db=WatchlistD1.bindingOf(env);
@@ -1934,11 +1838,11 @@ async function pinWatchlistForFinds(env,box){
  return {films:[]};
 }
 // The last async boundary of a read route: the marker must still be what the composition saw. A move is a retryable 409, never an answer in the old state.
-// A D1 storage error on this re-read is `watchlist_unavailable` (temporary), not `watchlist_authority_moved`: `watchlistAuthorityState` maps it to `{state:'closed'}`, which is not a generation/writes change.
+// A D1 storage error on this re-read is `watchlist_unavailable`, not `watchlist_authority_moved`: `watchlistAuthorityState` maps it to `{state:'closed'}`, which is not a generation/writes change.
 async function watchlistStill(env,box){
  if(!box?.gate)return;
  const now=await watchlistAuthorityState(env);
- if(now.state==='closed'&&now.reason==='unavailable')throw watchlistError('watchlist_unavailable',{temporary:true});
+ if(now.state==='closed'&&now.reason==='unavailable')throw watchlistError('watchlist_unavailable');
  if(!watchlistSameGate(box.gate,now))throw watchlistError('watchlist_authority_moved');
 }
 // AIR-903. Lid pin of the current Watchlist snapshot (SELECT lid FROM watchlist_member).
@@ -2009,7 +1913,7 @@ async function composeWatchlistRead(env,legacy,programme=null,box=null){
   if(out.reason==='held')throw watchlistError('watchlist_writes_held');
   if(out.reason==='moved')throw watchlistError('watchlist_authority_moved');
   if(out.reason==='closed')throw watchlistError('watchlist_authority_closed');
-  throw watchlistError('watchlist_unavailable',{temporary:out.reason==='unavailable'});
+  throw watchlistError('watchlist_unavailable');
  }
  const stored=new Set((legacy?.films||[]).map(film=>String(film.id)));
  const placeholders=new Set((legacy?.films||[]).filter(film=>WatchlistComposition.isPlaceholder(film)).map(film=>String(film.id)));
@@ -3722,13 +3626,11 @@ async function routeRequest(request,env,execution){
  const url=new URL(request.url);
  try{
  if(url.pathname==='/mcp')return await mcpRoute(request,env,execution);
- // AIR-648 (ADR 0216, ADR 0107): the internal FilmAggregateV1 read. Registered BEFORE the storage gate and the write fence below: a refused request (credential, method) must touch no storage at all.
+ // AIR-648 (ADR 0216, ADR 0107): the internal FilmAggregateV1 read. Registered BEFORE the storage gate below: a refused request (credential, method) must touch no storage at all.
  if(url.pathname==='/api/internal/film-aggregate')return await filmAggregateInternalRoute(request,env);
  if(url.pathname.startsWith('/api/')){
   if(!env.BUCKET)return json({error:'Storage unavailable'},503);
   if(['POST','PUT'].includes(request.method)&&request.headers.get('Origin')&&request.headers.get('Origin')!==url.origin)return json({error:'Origin not allowed'},403);
-  // AIR-541 (ADR 0177): the degraded-origin / expected-run write fence runs before any handler, so no mutating route can skip it.
-  {const fenced=await degradedWriteFence(request,env,url);if(fenced)return fenced;}
   if(url.pathname.startsWith('/api/enrichment/'))return await enrichmentRoute(request,env,url,execution);
   if(url.pathname.startsWith('/api/d1/'))return await catalogD1Route(request,env,url);
   if(url.pathname==='/api/admin/health')return await adminHealthRoute(request,env,url);
@@ -3802,7 +3704,7 @@ async function routeRequest(request,env,execution){
     const titles=gate?.mode==='d1'?null:await localizedTitleStore(env,pinned,gate,[...(data?.films||[]),...(watchlist?.films||[])]);
     stageDone('titles');
     const reviews=await publishedOwnerReviews(pinned);
-    if(!reviews.ok){if(reviews.temporary){const degraded=await degradedProgrammeResponse(env,{code:'owner_review_unavailable',temporary:true});if(degraded)return degraded;}return json({error:'storage_unavailable',reason:'owner_review_unavailable'},503);}
+    if(!reviews.ok)return json({error:'storage_unavailable',reason:'owner_review_unavailable'},503);
     if(gate?.mode==='d1')overlaySurfacePeople(presented,reviews.body);
     else presentLocalized(presented,titles,reviews.body);
     const sync=await loadJSON(env,'sync.json');
@@ -3817,13 +3719,12 @@ async function routeRequest(request,env,execution){
     else if(defer)castProof=await applyEmbeddedCast(env,presented);
     stageDone('cast');
     if(castProof?.kind==='fenced')presented.personReader={mode:castProof.mode,generation:castProof.generation};
-    degradedRecovered('programme');
     await watchlistStill(env,wbox);
     const answer=await titleReadFinish(env,gate,json(presented),castProof);
     stageDone('finish');
     try{console.log(JSON.stringify({event:'programme_stages',...stages}));}catch{/* a log line is never part of the answer */}
     return answer;
-   }catch(error){if(error?.code==='published_epg_fence')return json({error:'published_epg_fence',retry:true},409);{const faulted=watchlistRouteFault(error);if(faulted)return faulted;}if(isTemporaryReadFault(error)){const degraded=await degradedProgrammeResponse(env,error);if(degraded)return degraded;if(error?.watchlistAuthority)return json({error:'storage_unavailable',reason:error.code},503);}const refused=titleReadRefusal(error);if(refused)return refused;throw error;}
+   }catch(error){{const faulted=publishedEpgUserReadRefusal(error)||watchlistRouteFault(error)||discoveryUserReadRefusal(error);if(faulted)return faulted;}const refused=titleReadRefusal(error);if(refused)return refused;throw error;}
   }
   if(url.pathname==='/api/watchlist'&&request.method==='GET'){
    try{
@@ -3844,15 +3745,14 @@ async function routeRequest(request,env,execution){
     if(gate?.mode==='d1')await presentSurfaceTitles(env,data.films||[]);
     const titles=gate?.mode==='d1'?null:await localizedTitleStore(env,pinned,gate,data?.films||[]);
     const reviews=await publishedOwnerReviews(pinned);
-    if(!reviews.ok){if(reviews.temporary){const degraded=await degradedWatchlistResponse(env,{code:'owner_review_unavailable',temporary:true});if(degraded)return degraded;}return json({error:'storage_unavailable',reason:'owner_review_unavailable'},503);}
+    if(!reviews.ok)return json({error:'storage_unavailable',reason:'owner_review_unavailable'},503);
     data=await watchlistDiscoveryReadout(env,data,pinned);
     const presented=gate?.mode==='d1'?(overlaySurfacePeople(data,reviews.body),data):presentLocalized(data,titles,reviews.body);
     const castProof=await applyEmbeddedCast(env,presented);
     if(castProof?.kind==='fenced')presented.personReader={mode:castProof.mode,generation:castProof.generation};
-    degradedRecovered('watchlist');
     await watchlistStill(env,wbox);
     return await titleReadFinish(env,gate,json(presented),castProof);
-   }catch(error){if(error?.code==='published_epg_fence')return json({error:'published_epg_fence',retry:true},409);{const faulted=watchlistRouteFault(error);if(faulted)return faulted;}if(isTemporaryReadFault(error)){const degraded=await degradedWatchlistResponse(env,error);if(degraded)return degraded;if(error?.watchlistAuthority)return json({error:'storage_unavailable',reason:error.code},503);}const refused=titleReadRefusal(error);if(refused)return refused;throw error;}
+   }catch(error){{const faulted=publishedEpgUserReadRefusal(error)||watchlistRouteFault(error)||discoveryUserReadRefusal(error);if(faulted)return faulted;}const refused=titleReadRefusal(error);if(refused)return refused;throw error;}
   }
   if(url.pathname==='/api/catalog/available'&&request.method==='GET')return await catalogAvailableRoute(env,request);
   if(url.searchParams.has('sections')&&(request.method==='GET'||request.method==='HEAD')){const typed=/^\/api\/catalog\/film-id\/([^/]+)$/.exec(url.pathname);if(typed)return await filmPageSectionsRoute(request,env,url,typed[1]);}
