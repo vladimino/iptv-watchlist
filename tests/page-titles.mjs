@@ -113,6 +113,7 @@ const header=async(page,id,body,status)=>{
  await page.go(`showHome('/')`);
  assert.equal(page.title,'В эфире');
 }
+{const page=open('/?catalog=1&q=a');await tick();assert.deepEqual([page.path,page.title],['/films','Фильмы · В эфире'],'an old home catalog link');}
 {const page=open('/films?q=a');await tick();assert.equal(page.title,'Фильмы · В эфире');}
 // Film: loading, then the canonical title and year; home, events, person and back through the history.
 {
