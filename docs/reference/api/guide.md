@@ -4,18 +4,21 @@ Two read-only routes of the «Программа» section ([ADR 0284](../../adr
 
 ## `GET /api/guide/index[?channel=<channel_id>]`
 
-Every accepted show of the window `[asOf − 72 h, asOf + 168 h)`, without card facts. The read is `readGuideWindow` ([availability contract](../domain/film-availability.md)); channel names and categories are joined from the channel snapshot (`epg_channel`, `epg_channel_category`) by `channelId`.
+Every accepted show of the window `[asOf − 72 h, asOf + 168 h)`, without card facts beyond the two marks a client filters by (Watchlist, watched). The read is `readGuideWindow` ([availability contract](../domain/film-availability.md)); channel names and categories are joined from the channel snapshot (`epg_channel`, `epg_channel_category`) by `channelId`.
 
 ```json
 {"asOf": 1766400000000, "epoch": "[\"run\",5,null,true]", "state": "complete", "reasons": [],
  "window": {"fromMs": 1766140800000, "toMs": 1767004800000},
  "categories": [{"key": "кино", "name": "Кино", "position": 0}],
  "channels": [{"channelId": "ch001", "name": "Первый", "category": "кино", "shows": [[1766390000, 1766397200, 0, {"basis": "discovery", "matchReason": null}]]}],
- "films": [["film:tmdb:1", 100]],
+ "films": [["film:tmdb:1", 100, 1, 0]],
+ "facts": {"watchlist": "ok", "watched": "ok"},
  "selected": null}
 ```
 
-- `asOf`, `window` are milliseconds; `start` and `end` of a show are Unix seconds, `end` may be `null`. The third element is a position in `films`; `films` holds `[filmId, runtimeMinutes|null]`.
+- `asOf`, `window` are milliseconds; `start` and `end` of a show are Unix seconds, `end` may be `null`. The third element is a position in `films`; `films` holds `[filmId, runtimeMinutes|null, watchlist, watched]`.
+- `watchlist` and `watched` are `1`, `0` or `null`. `watchlist` is membership (`watchlist_film`, under its authority marker); `watched` is the watched mark of the cards (a watched fact or a stored rating, `personal_fact`, only while Personal Stage A is open). `watched: 0` means "no watched mark", also when the history coverage of the Film is incomplete.
+- `facts` is `{watchlist, watched}`, each `ok` or `unavailable`. `unavailable` (authority closed, unreadable or moved during the read, or the read failed) makes that element `null` on every Film; it does not fail the request and changes neither `state` nor `reasons`. `epoch` does not cover these two marks.
 - `epoch` is opaque: compare it as a whole. It is a freshness hint.
 - `state` is `complete` or `partial`. `reasons`: `replay_not_complete`, `reference_less_run`, `unbound_rows`, `stale_binding`, `identity_fanout`, `channel_catalog_unavailable`.
 - Only channels with a show are listed, ordered by `channelId`; the client orders them for display. `category` is the key of the effective category (owner, else provider) or `null` («Без категории»). `categories` holds only the categories of listed channels, ordered by position.

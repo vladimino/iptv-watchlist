@@ -18,11 +18,11 @@ const series = (n, from = NOW - 100 * HOUR) => Array.from({length: n}, (_, i) =>
 }
 // The 72-hour edge is exact to the millisecond.
 assert.equal(M.alive([show(NOW - 72 * HOUR), show(NOW - 72 * HOUR + 1)], NOW).length, 1);
-// First view: up to 16 shows at or before now and up to 8 after it.
+// First view (ADR 0288): the current show with one before it, and up to 8 after it.
 {
   const list = series(200);
-  assert.deepEqual(M.range(list, M.initialView(list, list[100].start)), {from: 85, to: 109});
-  assert.deepEqual(M.range(list, M.initialView(list, NOW + 1000 * HOUR)), {from: 184, to: 200});
+  assert.deepEqual(M.range(list, M.initialView(list, list[100].start)), {from: 99, to: 109});
+  assert.deepEqual(M.range(list, M.initialView(list, NOW + 1000 * HOUR)), {from: 198, to: 200});
   assert.equal(M.initialView([], NOW), null);
 }
 // Pages of 24 in both directions, trimmed at the far end above 240.
@@ -50,6 +50,9 @@ assert.equal(M.alive([show(NOW - 72 * HOUR), show(NOW - 72 * HOUR + 1)], NOW).le
   const next = [...list, ...inserted].sort(M.compare);
   const moved = M.reanchor(list, view, anchor, next), {from, to} = M.range(next, moved.view), at = next.findIndex(s => s.filmId === 'f50');
   assert.deepEqual([at - from, to - at, M.compare(moved.anchor, anchor)], [10, 20, 0]);
+  // Near the end of the list a small view (the first one) gains no earlier show.
+  const end = M.initialView(list, list[90].start), again = M.reanchor(list, end, M.keyOf(list[89]), list);
+  assert.equal(M.range(list, again.view).from, M.range(list, end).from);
   // A removed anchor gives its place to the next show; an index that shrank keeps at least a page.
   assert.equal(M.reanchor(list, view, anchor, list.filter((_, i) => i !== 50)).anchor.filmId, 'f51');
   const small = M.reanchor(list, {first: M.keyOf(list[50]), last: M.keyOf(list[52])}, M.keyOf(list[51]), list);
@@ -76,7 +79,23 @@ assert.equal(M.alive([show(NOW - 72 * HOUR), show(NOW - 72 * HOUR + 1)], NOW).le
   assert.deepEqual([tail.anchor.filmId, tail.view.last.filmId], ['f21', 'f21']);
   assert.equal(M.nextAt(list.slice(0, 5), M.keyOf(list[90])), 4);
 }
-console.log('Guide page model: order, 72-hour edge, first view, paging, trim, tie group and anchoring passed');
+// ADR 0288: the index film entry is [filmId, runtime, watchlist, watched]; null matches «Все» only, an unavailable fact does not filter.
+{
+  const list = M.flatten({films: [['a', 90, 1, 0], ['b', 90, 0, 1], ['c', 90, null, null], ['d', 90]], channels: [
+    {channelId: 'c1', shows: [0, 1, 2, 3].map(i => [sec(NOW) + i, null, i])}]});
+  assert.deepEqual(list.map(s => [s.watchlist, s.watched]), [[1, 0], [0, 1], [null, null], [null, null]]);
+  const ok = {watchlist: 'ok', watched: 'ok'}, ids = (filters, facts = ok) => M.matching(list, filters, facts).map(s => s.filmId).join('');
+  assert.equal(ids({watchlist: 'all', watched: 'all'}), 'abcd');
+  assert.equal(ids({watchlist: 'yes', watched: 'all'}), 'a');
+  assert.equal(ids({watchlist: 'no', watched: 'all'}), 'b');
+  assert.equal(ids({watchlist: 'all', watched: 'yes'}), 'b');
+  assert.equal(ids({watchlist: 'yes', watched: 'yes'}), '');
+  assert.equal(ids({watchlist: 'yes', watched: 'no'}), 'a');
+  assert.equal(ids({watchlist: 'yes', watched: 'no'}, {watchlist: 'unavailable', watched: 'ok'}), 'a');
+  assert.equal(ids({watchlist: 'yes', watched: 'all'}, {watchlist: 'unavailable', watched: 'ok'}), 'abcd');
+  assert.deepEqual(M.effective({watchlist: 'yes', watched: 'no'}, undefined), {watchlist: 'all', watched: 'all'});
+}
+console.log('Guide page model: order, 72-hour edge, first view, paging, trim, tie group, anchoring and filters passed');
 
 // ADR 0285 amendment 1 (AIR-1067): a bell's state is no part of a card's identity, so a press or the list load keeps the card node.
 {

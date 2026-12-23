@@ -3,6 +3,7 @@
 // It only reads D1: no write, no repair, no R2, no network. Each function answers {status, body}; the Worker serves it (a HEAD drops the body).
 import {readGuideEpoch,readGuideWindow} from './availability-reader.js';
 import {guideFilmCards} from './person-page-route.js';
+import {readFactAuthorities,readWatchedMarks,readWatchlistMarks,sameFactAuthorities} from './person-film-facts.js';
 import {readSnapshot} from './epg-channel-d1.js';
 
 export const GUIDE_CHANNEL_CATALOG_UNAVAILABLE='channel_catalog_unavailable';
@@ -14,6 +15,19 @@ const invalid=reason=>({status:400,body:{state:'invalid',reason}});
 async function channelCatalog(env){
  try{const snapshot=await readSnapshot(env);return snapshot.ok?snapshot:null;}
  catch{return null;}
+}
+
+// AIR-1044: the Watchlist and watched marks of every Film of the window, one set statement per fact, fenced by the authorities as the cards are.
+// A fact whose authority is closed, unreadable or moved during the read, or whose statement failed, is null on every Film: never 0.
+async function windowFacts(env,filmIds){
+ const before=await readFactAuthorities(env);
+ const [watchlist,watched]=await Promise.all([readWatchlistMarks(env,filmIds,before),readWatchedMarks(env,filmIds,before)]);
+ const after=await readFactAuthorities(env);
+ const fact=(name,authority,marks)=>{
+  const ok=before[authority].ok&&sameFactAuthorities({[authority]:before[authority]},{[authority]:after[authority]})&&filmIds.every(id=>marks.get(id)!==null);
+  return {state:ok?'ok':'unavailable',of:id=>ok?(marks.get(id)?1:0):null};
+ };
+ return {watchlist:fact('watchlist','watchlist',watchlist),watched:fact('watched','personal',watched)};
 }
 
 export async function guideIndex(env,params,{nowMs=Date.now()}={}){
@@ -35,6 +49,9 @@ export async function guideIndex(env,params,{nowMs=Date.now()}={}){
   channel.shows.push([show.startMs/1000,show.endMs===null?null:show.endMs/1000,position,{basis:show.basis,matchReason:show.matchReason}]);
  }
 
+ const facts=await windowFacts(env,films.map(([filmId])=>filmId));
+ for(const film of films)film.push(facts.watchlist.of(film[0]),facts.watched.of(film[0]));
+
  const used=new Set();
  const listed=[...channels].sort((a,b)=>text(a[0],b[0])).map(([channelId,{rowName,shows}])=>{
   const known=catalog?.channels.get(channelId);
@@ -52,7 +69,7 @@ export async function guideIndex(env,params,{nowMs=Date.now()}={}){
   // Without the catalog nothing proves a channel unknown.
   selected={channelId,name:known?.name||inIndex?.rowName||null,known:!catalog||!!known||!!inIndex};
  }
- return {status:200,body:{asOf:read.asOf,epoch:read.epoch,state:reasons.length?'partial':'complete',reasons,window:read.window,categories,channels:listed,films,selected}};
+ return {status:200,body:{asOf:read.asOf,epoch:read.epoch,state:reasons.length?'partial':'complete',reasons,window:read.window,categories,channels:listed,films,facts:{watchlist:facts.watchlist.state,watched:facts.watched.state},selected}};
 }
 
 // The card of the wire: guideFilmCards' sections flattened to the Film card the page draws, each section keeping its state (ADR 0284 decision 3).
