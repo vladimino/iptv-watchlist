@@ -9,16 +9,17 @@ import {scoped} from '../scripts/bundle-scope.mjs';
 const hour=3600000,min=60000;
 const app=fs.readFileSync('public/app.js','utf8'),css=fs.readFileSync('public/styles.css','utf8');
 const nodes=new Map(),node=()=>({hidden:false,textContent:'',innerHTML:''});
-const ui=vm.createContext({Date,Intl,Set,Map,console,document:{querySelector:selector=>{if(!nodes.has(selector))nodes.set(selector,node());return nodes.get(selector);},querySelectorAll:()=>[]}});
+const ui=vm.createContext({Date,Intl,Set,Map,URL,URLSearchParams,console,window:{location:{href:'https://iptv.example/film/f1'}},document:{querySelector:selector=>{if(!nodes.has(selector))nodes.set(selector,node());return nodes.get(selector);},querySelectorAll:()=>[]}});
 vm.runInContext(scoped('src/domain/film-availability.js','FilmAvailability')+'\n'+scoped('src/domain/film-search.js','FilmSearch'),ui);
+vm.runInContext(fs.readFileSync('public/return-home.js','utf8'),ui);
 vm.runInContext(app.replace(/init\(\);\s*$/,''),ui);
 const at=(iso)=>{const now=Date.parse(iso);vm.runInContext(`viewClock=${now};report={runId:'G1',films:[],window:{from:${now-72*hour},to:${now+24*hour}},cutoff:${now}};`,ui);return now;};
 let now=at('2026-06-15T10:00:00Z');
-const show=(offsetHours,channel='Один',length=2,extra={})=>({channel,start:now+offsetHours*hour,end:now+(offsetHours+length)*hour,...extra});
+const show=(offsetHours,channel='Один',length=2,extra={})=>({channelId:'id-'+channel,channel,start:now+offsetHours*hour,end:now+(offsetHours+length)*hour,...extra});
 const film=(shows,extra={})=>({id:'f1',title:'Фильм',original:'Film',year:2020,runtime:100,genres:[],directors:[],actors:[],poster:null,shows,...extra});
 const block=f=>{ui.f=f;return vm.runInContext('filmAvailability(f)',ui);};
 const count=(html,re)=>(html.match(re)||[]).length;
-const rows=html=>count(html,/class="show-row/g),channels=(html,name)=>count(html,new RegExp(`data-channel="${name}"`,'g'));
+const rows=html=>count(html,/class="show-row/g),channels=(html,name)=>count(html,new RegExp(`data-film-channel="id-${name}"`,'g'));
 const state=html=>(html.match(/data-availability="(\w+)"/)||[])[1];
 
 // ---- one show: one compact line, no counter, no nearest panel, no repeated date ----
@@ -70,14 +71,14 @@ assert.ok(live.indexOf('В эфире')<live.indexOf('Дальше'));
 const ongoing=film([show(-1,'Эфир',2)]);
 assert.equal(state(block(ongoing)),'soon');
 now=at('2026-06-15T11:00:00Z');                                         // exactly the end
-ongoing.shows=[{channel:'Эфир',start:now-3*hour,end:now}];
+ongoing.shows=[{channelId:'id-Эфир',channel:'Эфир',start:now-3*hour,end:now}];
 assert.equal(state(block(ongoing)),'available');
 now=at('2026-06-15T10:59:59Z');
 assert.equal(state(block(ongoing)),'soon','one second before the end the show is still on air');
 
 // ---- unknown end, runtime fallback, no runtime ----
 now=at('2026-06-15T10:00:00Z');
-const noEnd=(offset,extra)=>film([{channel:'Один',start:now+offset*hour}],extra);
+const noEnd=(offset,extra)=>film([{channelId:'id-Один',channel:'Один',start:now+offset*hour}],extra);
 const estimated=block(noEnd(2,{runtime:90}));
 assert.equal(state(estimated),'soon');
 assert.match(estimated,/по длительности фильма/,'an estimated end says so');
@@ -100,7 +101,7 @@ assert.doesNotMatch(none,/film-show-list|Осталось показов/);
 const stale=film([show(-100,'Старый',2)]);
 const staleHtml=block(stale);
 assert.equal(state(staleHtml),'unavailable','a recording older than 72 h from its start is gone');
-assert.doesNotMatch(staleHtml,/data-channel="Старый"/,'a show outside the programme window is not listed');
+assert.doesNotMatch(staleHtml,/data-film-channel="id-Старый"/,'a show outside the programme window is not listed');
 const edge=block(film([show(-72,'Граница',2)]));
 assert.equal(state(edge),'unavailable','at exactly start + 72 h the recording is gone');
 assert.equal(state(block(film([show(-71.99,'Граница',2)]))),'available');
@@ -110,8 +111,8 @@ assert.equal(rows(catalogOnly),1);
 
 // ---- the rolling 24 hours, 23:50 Madrid ----
 now=at('2026-06-15T21:50:00Z');                                         // 23:50 Madrid
-assert.equal(state(block(film([{channel:'Один',start:now+30*min,end:now+150*min}]))),'soon','a show after midnight is inside the rolling 24 h');
-assert.equal(state(block(film([{channel:'Один',start:now+24*hour,end:now+26*hour}]))),'unavailable','exactly 24 h ahead is outside');
+assert.equal(state(block(film([{channelId:'id-Один',channel:'Один',start:now+30*min,end:now+150*min}]))),'soon','a show after midnight is inside the rolling 24 h');
+assert.equal(state(block(film([{channelId:'id-Один',channel:'Один',start:now+24*hour,end:now+26*hour}]))),'unavailable','exactly 24 h ahead is outside');
 
 // ---- many shows fold, one group keeps its order ----
 now=at('2026-06-15T10:00:00Z');

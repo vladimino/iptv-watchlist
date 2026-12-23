@@ -235,6 +235,7 @@ html.film-screen .status-footer,html.events-screen .status-footer{margin-top:28p
 .film-show-list{display:flex;flex-direction:column;margin-top:8px}
 .film-show-list .show-row{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:12px;align-items:baseline;border-top:1px solid var(--line);padding:10px 0}
 .film-show-list .channel{min-width:0;overflow-wrap:anywhere}
+.film-show-list a.channel-filter{text-decoration:none}
 .film-show-list .is-on-air{background:#232b22;margin:0 -8px;padding-left:8px;padding-right:8px;border-radius:8px}
 #film-screen-identity{display:none}
 .film-similar[hidden]{display:none}
