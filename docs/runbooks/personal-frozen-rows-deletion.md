@@ -70,7 +70,28 @@ Do not run these after the deletion, or first make them refuse. The GO must name
 | D1 `letterboxd/facts/scans/watchlist.json` | none after the flip | none found by static trace |
 | R2 `letterboxd/facts/films/*` | none reachable after the flip | none found by static trace |
 
-The film history page built from these documents refuses once Stage A is flipped ([contract](../reference/api/film-history.md)); the deployed Worker must contain that change before the deletion, and no rollback may go below it. The operator scripts that read these documents have not been re-traced for this slice: do that before asking for a GO. Before deleting `films/*`, prove again that every `ratingHistory` entry has its `personal_rating_history` row.
+The film history page built from these documents refuses once Stage A is flipped ([contract](../reference/api/film-history.md)); the deployed Worker must be built from commit `fa3fbf7e` or a descendant, and no rollback may go below it.
+
+## Slice 2: the fact records and the two scan and link documents
+
+**Not authorized until the Product Owner gives a GO that names this slice and its digests.** Pins and the coverage check are in the [23 Dec observation](../evidence/d1-migration/air-996-personal-fact-records-preflight-2026-12-23.md).
+
+Scope: every `ratings_document` row of `letterboxd/facts/links.json`, `letterboxd/facts/scans/watchlist.json` and `letterboxd/facts/films/*` (2287 rows, 2285 keys, digest `70a6cabd…`), and the 467 R2 objects under `letterboxd/facts/films/` (listing digest `d2d93756…`).
+
+Accepted with the GO: six Letterboxd-to-TMDB pairs that have no `letterboxd` claim then live only in the before-image, and these scripts name the documents and must be treated as having lost their input: `air-930-historical-workerd.mjs`, `epg-memory-profile.mjs`, `film-aggregate-activation-preflight-production.mjs`, `letterboxd-admission-freeze-audit.mjs`, `letterboxd-archive-probe.mjs`, `letterboxd-claim-cohort-preflight.mjs`, `letterboxd-claim-historical-production.mjs`, `letterboxd-frozen-pair-claim.mjs`, `letterboxd-inferred-pair-repair.mjs`, `letterboxd-reconcile.mjs`, `prediction-alias-census.mjs`.
+
+Execution follows the steps of slice 1 (preflight with full digests, before-image, baseline, one batch, R2 keys one by one with their ETags, readback), with this block. The baseline is the `personal_fact` and `personal_rating_history` counts and the stage and Ratings markers.
+
+```sql
+INSERT INTO film_person_cas (id,ok) VALUES (1, CASE WHEN (SELECT COUNT(*) FROM personal_stage WHERE stage IN ('A','B','C') AND state='open' AND generation=flip_generation)=3
+ AND EXISTS (SELECT 1 FROM ratings_domain_authority WHERE id=1 AND mode='d1' AND cutover='open') THEN 1 ELSE 0 END)
+ ON CONFLICT(id) DO UPDATE SET ok=excluded.ok;
+INSERT INTO film_person_cas (id,ok) VALUES (1, CASE WHEN (SELECT json_array(COUNT(*),COUNT(DISTINCT key),SUM(part),SUM(length(CAST(body AS BLOB))),SUM(unicode(etag)),SUM(unicode(substr(etag,64))),MIN(etag),MAX(etag))
+  FROM ratings_document WHERE key IN ('letterboxd/facts/links.json','letterboxd/facts/scans/watchlist.json') OR key GLOB 'letterboxd/facts/films/*')
+ =json_array(2287,2285,3,2678791,158805,160014,'002527c5e2b2f539a61763b2507771fd54d4a23c2f9028e714d650347527d91d','fffe8e4ece41935ff463b7bdd980d4107169d40f577b4acd7803780da6284790') THEN 1 ELSE 0 END)
+ ON CONFLICT(id) DO UPDATE SET ok=excluded.ok;
+DELETE FROM ratings_document WHERE key IN ('letterboxd/facts/links.json','letterboxd/facts/scans/watchlist.json') OR key GLOB 'letterboxd/facts/films/*';
+```
 
 Never in scope: `letterboxd/ratings/raw/*`, `letterboxd/imports/*/raw/*`, `letterboxd/admissions/verified-films.json`, `letterboxd/display-exclusion.json`, `admin/actions/letterboxd_*`, `enrichment/films/*`, and every R2 object not listed above.
 
