@@ -367,8 +367,8 @@ export async function readAllOccurrences(reader,{limit=BUDGET.window,source=null
 export const MAX_PAGES=4;
 // The units an addressed pick may run: identity (the anchor check), the required core and, right after it, the titles (ADR 0279: showings are not judged absent before the TMDB and Wikidata titles are known). Credits and every other due row stay due for the ordinary service.
 export const ADDRESSED_PARTS=Object.freeze(['core','localization']);
-// AIR-816: the live-class facts that can be stated in SQL (Watchlist member, rated admission, member of the pinned published generation).
-const LIVE_FACT="(EXISTS (SELECT 1 FROM watchlist_film w WHERE w.film_id=s.film_id) OR EXISTS (SELECT 1 FROM film_rated_admission a WHERE a.film_id=s.film_id) OR EXISTS (SELECT 1 FROM published_epg_member m WHERE m.film_id=s.film_id AND m.kind IN ('programme','watchlist') AND m.programme_run_id=(SELECT programme_run_id FROM published_epg_authority WHERE id=1 AND mode='d1' AND cutover='open')))";
+// AIR-816: the live-class facts that can be stated in SQL (Watchlist member, rated admission, a show attached to the Film in the pinned published generation).
+const LIVE_FACT="(EXISTS (SELECT 1 FROM watchlist_film w WHERE w.film_id=s.film_id) OR EXISTS (SELECT 1 FROM film_rated_admission a WHERE a.film_id=s.film_id) OR EXISTS (SELECT 1 FROM published_epg_show h WHERE h.canonical_film_id=s.film_id AND h.programme_run_id=(SELECT programme_run_id FROM published_epg_authority WHERE id=1 AND mode='d1' AND cutover='open')))";
 const CORE_WHERE=RUNNABLE_PART_WHERE+" AND +s.part='core' AND NOT EXISTS (SELECT 1 FROM catalog_enrichment_state t WHERE t.film_id=s.film_id AND t.part='core' AND t.status IN ('complete','complete_with_gaps'))";
 const STREAMS=Object.freeze({
  runnable:{where:RUNNABLE_PART_WHERE,key:'COALESCE(s.retry_at,\'\'),s.due_since,s.film_id,s.part,s.source,s.slot',cursor:['','','','','',0],extra:`, ${LOCKED_CORE} AS locked, ${DISAGREES} AS disagree`},

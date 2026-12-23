@@ -308,7 +308,7 @@ const total=due=>Object.values(lists(due)).reduce((sum,list)=>sum+list.length,0)
  const drain=fs.readFileSync('src/catalog-enrichment-drain.js','utf8');
  const uses=drain.match(/\bdue(\.core)?(\.(live|background)\b|\[[a-zA-Z]+\])(\.[a-zA-Z]+(\([^()]*\))?)?/g);
  assert.ok(uses.length>=8);
- for(const use of uses)assert.match(use,/^(\.\.\.)?due(\.core)?(\.(live|background)|\[lane\])(\.length|\.find\(item=>!item\.core\)|\.filter\(item=>item\.core\))?$/,use);
+ for(const use of uses)assert.match(use,/^(\.\.\.)?due(\.core)?(\.(live|background)|\[lane\])(\.length|\.find\(item=>!item\.core\)|\.filter\(item=>item\.core\)|\.some\(item=>!item\.core\))?$/,use);
 }
 
 // ---- 11. Wired and read-only ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
