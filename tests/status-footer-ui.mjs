@@ -288,7 +288,7 @@ async function drain(){for(let i=0;i<40;i++)await new Promise(resolve=>setImmedi
 vm.runInContext(adminFooterJs, adminContext);
 const textOf=id=>nodes.get(id).textContent;
 await drain();
-assert.deepEqual(calls, ['state','recognition','index'].map(part=>'/api/enrichment/footer/status?part='+part),'three parts, one after another');
+assert.deepEqual(calls, ['state','index','recognition'].map(part=>'/api/enrichment/footer/status?part='+part),'three parts, one after another');
 for(const id of ['summary-collection','summary-forecast','summary-new','summary-epg','summary-automation'])assert.equal(textOf(id), 'статус недоступен', id);
 assert.equal(nodes.has('detail-taste')?textOf('detail-taste'):'', '', 'a failed read does not invent a taste profile');
 assert.equal(timers.length, 1);assert.equal(timers[0].ms, 60000);
