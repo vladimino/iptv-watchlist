@@ -108,6 +108,8 @@ writeAtomic('dist/server/index.js',[
  scoped('src/domain/discovery-observation-index.js','DiscoveryIndex'),
  scoped('src/published-epg.js','PublishedEpg'),
  scoped('src/film-person-authority.js','FilmPersonAuthority'),
+ // ADR 0285: the «Особо жду» preference; canonical-mutations (merge) and letterboxd-facts (manual mark) below use it.
+ scopedImports('src/film-anticipation.js','FilmAnticipation','const {database,many,one}=FilmPersonAuthority;\nconst madridDayKey=(...args)=>OrchestrationPolicy.madridDayKey(...args);'),
  scopedImports('src/prediction-lid-only-exclusion.js','PredictionLidOnly','const {database,failed,many}=FilmPersonAuthority;'),
  scoped('src/catalog-enrichment-plan.js','CatalogEnrichmentPlan'),
  scopedImports('src/event-authority.js','EventAuthority','const {database,failed,one,many}=FilmPersonAuthority;'),
@@ -161,7 +163,8 @@ writeAtomic('dist/server/index.js',[
   'const {mergeIndexRefusal,planFilmSearchIndexUnit,planFilmSearchMergeUnit}=FilmSearchIndexUnit;\n'+
   'const {assertNoCreditConflict,creditShadowStatements,mergeFilmShadowStatements,personShadowStatements,plannedHolderOf,readCreditAdmissionModel,readShadowPlan,shadowAliasRowsOf}=PersonShadow;\n'+
   'const {personSearchIndexPresent,personSearchIndexUnplanned,planPersonSearchMaintenance}=PersonSearchIndexWriter;\n'+
-  'const {discoveryOrderMergeStatement}=FilmDiscoveryOrder;'),
+  'const {discoveryOrderMergeStatement}=FilmDiscoveryOrder;\n'+
+  'const {anticipationMergeStatements}=FilmAnticipation;'),
  scopedImports('src/letterboxd-admission-authority.js','LetterboxdAdmissionAuthority','const {database,failed,one}=FilmPersonAuthority;'),
  scopedPersonSearchOperator(),
  scopedImports('src/canonical-receipt-measure.js','CanonicalReceiptMeasure','const {failed,many,one}=FilmPersonAuthority;\nconst {fenced}=CanonicalMutations;'),

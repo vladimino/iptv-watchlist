@@ -7,6 +7,7 @@
 // watchlist link, a fingerprint or a prediction (a reviewed or owner value is never touched). Credits are keyed upserts: an existing
 // (film, person, role) keeps its ordinal, a new one is appended or takes a free explicit ordinal, nothing is renumbered, and the
 // D1-only TMDB credits (AIR-286) are never deleted by a roster write.
+import {anticipationMergeStatements} from './film-anticipation.js';
 import {assertWritable,database,dropGateReuse,failed,many,one,readAuthority,readWriterGate} from './film-person-authority.js';
 import {bindProducerFence,fenceStatements} from './canonical-producer-fence.js';
 import {readControl,reconcileMetadata} from './film-metadata-provenance.js';
@@ -491,6 +492,9 @@ export async function mergeFilms(env,input){
   s.push(['DELETE FROM catalog_enrichment_member WHERE film_id=?',[from]]);
  }
  s.push(...shadow.retire);
+ // ADR 0285 decision 5 (AIR-1047): the owner's «Особо жду» row follows the merge to the survivor in this SAME batch, before the retired Film's delete (the foreign key would refuse it). None while the table is absent.
+ const anticipation=await anticipationMergeStatements(db,from,to);
+ s.push(...anticipation);
  const FILM_ROW_DELETE='DELETE FROM film WHERE id=?';
  let filmDeleteAt=-1;
  for(const sql of [
@@ -521,9 +525,9 @@ export async function mergeFilms(env,input){
   // While the index exists, ordinary aliases keep the original contract (the survivor row wins) and the generated merged-name aliases are appended losslessly; without the index the
   // original single copy above is the whole behavior (no unapproved change of the legacy path).
   s.splice(copyAt,1,[s[copyAt][0].replace('WHERE film_id=? ON CONFLICT',"WHERE film_id=? AND kind NOT IN ('merged_title','merged_owner_candidate') ON CONFLICT"),s[copyAt][1]],[MERGED_ALIAS_COPY,[to,from]]);
-  try{await commit(env,gate,s,entities,[],{insert:[[proofAt,index.proof],[namesAt+1,index.names],[filmDeleteAt+1,index.removal],...peopleAt,[unitAt+1,index.unit]]},MUTATION_STATEMENT_CAP+shadow.proof.length+shadow.adopt.length+shadow.retire.length+(discoveryOrder?1:0));}
+  try{await commit(env,gate,s,entities,[],{insert:[[proofAt,index.proof],[namesAt+1,index.names],[filmDeleteAt+1,index.removal],...peopleAt,[unitAt+1,index.unit]]},MUTATION_STATEMENT_CAP+shadow.proof.length+shadow.adopt.length+shadow.retire.length+(discoveryOrder?1:0)+anticipation.length);}
   catch(error){throw await mergeIndexRefusal(error,index);}
- }else await commit(env,gate,s,entities,[],peopleAt.length?{insert:peopleAt}:[],MUTATION_STATEMENT_CAP+shadow.proof.length+shadow.adopt.length+shadow.retire.length+(discoveryOrder?1:0));
+ }else await commit(env,gate,s,entities,[],peopleAt.length?{insert:peopleAt}:[],MUTATION_STATEMENT_CAP+shadow.proof.length+shadow.adopt.length+shadow.retire.length+(discoveryOrder?1:0)+anticipation.length);
  return {merged:true,from,to,revisions:{from:expectedFrom+1,to:expectedTo+1},discarded};
 }
 
