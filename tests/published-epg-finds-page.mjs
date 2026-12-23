@@ -51,9 +51,8 @@ assert.match(query.sql,/GROUP BY s\.film_id/);
 assert.match(query.sql,/ORDER BY MAX\(p\.predicted_rating\) DESC/);
 assert.doesNotMatch(query.sql,/UNION ALL/);
 assert.match(query.sql,/film_external_id/);
-assert.match(query.sql,/watchlist_member/);
-assert.match(query.sql,/watchlist_current/);
-assert.match(query.sql,/a\.mode='d1'/);
+assert.match(query.sql,/watchlist_film w ON w\.film_id=tmdb\.film_id/);
+assert.doesNotMatch(query.sql,/watchlist_member|watchlist_current/);
 assert.match(query.sql,/pf\.film_id=s\.film_id/);
 assert.match(query.sql,/pf\.film_id=tmdb\.film_id/);
 assert.doesNotMatch(query.sql,/ratings_view/);
@@ -135,7 +134,7 @@ assert.doesNotMatch(filmIdQuery.sql,/prediction_pointer/);
 assert.doesNotMatch(filmIdQuery.sql,/film_prediction_/);
 assert.match(filmIdQuery.sql,/personal_fact/);
 assert.match(filmIdQuery.sql,/film_external_id/);
-assert.match(filmIdQuery.sql,/watchlist_member/);
+assert.match(filmIdQuery.sql,/watchlist_film/);
 assert.match(filmIdQuery.sql,/GROUP BY s\.film_id/);
 assert.match(filmIdQuery.sql,/LIMIT \?/);
 assert.equal(filmIdQuery.params.at(-1),16);
@@ -207,12 +206,11 @@ sql(snapFile,`INSERT INTO watchlist_snapshot (snapshot_id,version,scan_id,observ
 sql(snapFile,'INSERT INTO watchlist_member (snapshot_id,ordinal,lid,title,url) VALUES '+memberRows.join(','));
 sql(snapFile,`UPDATE watchlist_current SET version=1,snapshot_id='snap-lid',list_sha256=${q(SHA)},film_count=16,revision=revision+1,updated_at=${q(AT)} WHERE id=1`);
 const snapEnv={DB:d1Standin(snapFile)};
-const epgSnap=await PublishedEpg.readFindsPage(snapEnv,{programmeRunId:G1,generation:1,from,to,now,minRating:4,minProbability:.7,limit:16});
-assert.ok(epgSnap.tmdbIds.includes('7201'),'current snapshot membership is not applied while the Watchlist marker is epg');
-sql(snapFile,"UPDATE watchlist_authority SET mode='d1'");
+const listedOnly=await PublishedEpg.readFindsPage(snapEnv,{programmeRunId:G1,generation:1,from,to,now,minRating:4,minProbability:.7,limit:16});
+assert.ok(listedOnly.tmdbIds.includes('7201'),'a listed Letterboxd id alone is not membership');
+sql(snapFile,`INSERT INTO watchlist_film (film_id,updated_at) SELECT film_id,${q(AT)} FROM film_external_id WHERE scheme='letterboxd' AND value LIKE 'cur72%'`);
 const d1Snap=await PublishedEpg.readFindsPage(snapEnv,{programmeRunId:G1,generation:1,from,to,now,minRating:4,minProbability:.7,limit:16});
-assert.deepEqual(d1Snap.tmdbIds,snapOpen.map(id=>id.slice(5)),'when the marker is d1, current snapshot lids exclude tmdb_<n> shows before LIMIT');
-assert.ok(!d1Snap.tmdbIds.includes('7201'),'a current-snapshot lid member is not a Find');
+assert.deepEqual(d1Snap.tmdbIds,snapOpen.map(id=>id.slice(5)),'member Films exclude their tmdb_<n> shows before LIMIT');
 
 const factFile=migrated();
 sql(factFile,STAGE_A_OPEN_SQL);
@@ -222,6 +220,16 @@ seedShows(factFile,['tmdb_7401','tmdb_7402'],id=>id==='tmdb_7401'?4.9:4.8);
 sql(factFile,watchedFactSql('film:tmdb:7401'));
 const factPage=await PublishedEpg.readFindsPage({DB:d1Standin(factFile)},{programmeRunId:G1,generation:1,from,to,now,minRating:4,minProbability:.7,limit:16});
 assert.deepEqual(factPage.tmdbIds,['7402'],'a fact of the Film that owns the TMDB movie excludes the bridged tmdb_<n> show');
+
+// A rating alone is consumption; `watched` = 0 is not.
+for(const [kind,value,expected] of [['rating',3.5,['7402']],['watched',0,['7401','7402']]]){
+ const kindFile=migrated();
+ sql(kindFile,STAGE_A_OPEN_SQL);seedPublished(kindFile);seedClaims(kindFile,7401,'kind7401');
+ seedShows(kindFile,['tmdb_7401','tmdb_7402'],id=>id==='tmdb_7401'?4.9:4.8);
+ sql(kindFile,watchedFactSql('film:tmdb:7401').replace("'watched',1,",`'${kind}',${value},`));
+ const page=await PublishedEpg.readFindsPage({DB:d1Standin(kindFile)},{programmeRunId:G1,generation:1,from,to,now,minRating:4,minProbability:.7,limit:16});
+ assert.deepEqual(page.tmdbIds,expected,kind+' '+value);
+}
 
 const scaleFile=migrated();
 sql(scaleFile,STAGE_A_OPEN_SQL);
@@ -239,7 +247,7 @@ const scalePage=await PublishedEpg.readFindsPage({DB:d1Standin(scaleFile)},{prog
 assert.equal(scalePage.tmdbIds.length,16);
 
 // Without an open Stage A there is no source of consumed facts: the page is refused, never served as if nothing was watched.
-for(const statement of ["DELETE FROM personal_stage","UPDATE personal_stage SET state='held'"]){
+for(const statement of ["DELETE FROM personal_stage","UPDATE personal_stage SET state='held'","UPDATE personal_stage SET generation=2"]){
  const closedFile=migrated();
  sql(closedFile,STAGE_A_OPEN_SQL);seedPublished(closedFile);sql(closedFile,statement+" WHERE stage='A'");
  await assert.rejects(()=>PublishedEpg.readFindsPage({DB:d1Standin(closedFile)},{programmeRunId:G1,generation:1,from,to,now,minRating:4,minProbability:.7,limit:16}),error=>error.code==='published_epg_unavailable',statement);

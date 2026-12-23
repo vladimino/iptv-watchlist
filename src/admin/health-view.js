@@ -204,7 +204,7 @@ function healthAffectedText(group) {
   const evidence = group.evidence || {};
   const observed = (evidence.complete || 0) + (evidence.partial || 0);
   const posterUnknown = group.reason === 'progress_unknown' && group.subjectKind === 'catalog' && !(group.affected > 0);
-  const gap = group.reason === 'evidence_not_supplied' || group.reason === 'evidence_object_missing' || (!observed && (evidence.missing || 0) > 0) || posterUnknown;
+  const gap = group.reason === 'evidence_not_supplied' || group.reason === 'evidence_object_missing' || group.reason === 'metadata_age_unknown' || (!observed && (evidence.missing || 0) > 0) || posterUnknown;
   if (gap) return 'Неизвестно, сколько затронуто.';
   if (group.subjectKind === 'film') return healthPlural(group.affected || 0, 'фильм', 'фильма', 'фильмов');
   const kind = HEALTH_SUBJECT_TEXT[group.subjectKind] || group.subjectKind || 'запись';

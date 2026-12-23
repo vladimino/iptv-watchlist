@@ -71,6 +71,7 @@ A snapshot is an R2 export and holds no D1. The snapshot store therefore needs i
 
 - **Required tables:** `prediction_profile` (the active profile) and `personal_fact`. A snapshot store whose ratings or prediction domain would be empty is refused, not served as healthy.
 - **Optional tables:** `film_external_id` (the Letterboxd claims the Personal reads resolve keys through), `ratings_document`, `prediction_fingerprint`, `prediction_pointer`, `prediction_lineage`.
+- `personal_fact.film_id` and `film_external_id.film_id` reference `film(id)`, which is not an operator table. You do not supply Films: a `film.id` your rows name and the store lacks gets a bare Film row. Where your rows hold a trusted TMDB claim that the snapshot documents also claim, your `film.id` wins: the documents' metadata, credits and titles are attached to that Film instead of a `film:<document id>` one, and the claim is written once. A Film known only to your rows has no title or metadata.
 - Only `INSERT INTO <those tables>` statements are accepted. DDL, `UPDATE`, `DELETE`, markers and every other table are refused, so the file cannot change the schema or an authority marker. The file is read locally and never uploaded.
 - The `r2_key` and `content_sha256` of each row must name an immutable body that the snapshot's R2 objects hold (`enrichment/profile/versions/<n>.json`, `enrichment/films/<film>/fingerprints/<hash>.json`, the prediction versions): the Worker verifies the body by SHA-256 when it reads the row.
 
@@ -115,7 +116,7 @@ The tests of this tooling:
 | Test | What it proves |
 | --- | --- |
 | `tests/test-pass-record.mjs` | Optional local pass records still attest only unchanged tested trees; raw paths and coverage checks are exercised in throwaway repositories. The tracked pre-push hook allows executable changes, other refs and dirty worktrees without invoking npm, even with the legacy rerun variable set |
-| `tests/local-d1.mjs` | The migration splitter reads every migration like sqlite3 does; the guarded marker activation; synthetic rows whose R2 bodies match their SHA-256; readiness refusals; the snapshot `d1Sql` input rules |
+| `tests/local-d1.mjs` | The migration splitter reads every migration like sqlite3 does; the guarded marker activation; synthetic rows whose R2 bodies match their SHA-256; readiness refusals (an unopened Personal Stage A included); operator rows that name unknown Films or an already claimed TMDB id; the snapshot `d1Sql` input rules |
 | `tests/local-store.mjs` | Fixture and snapshot stores are isolated (R2 and D1), `--refresh` replaces only the selected store, a changed migration chain, a deleted directory, an incomplete D1 or a failed import imports again |
 | `tests/local-api.mjs` | The built Worker answers the programme, started, view, Finds, footer and admin reads from the installed D1 with the fixture data, and refuses an absent, old, not-authoritative or body-mismatched D1 |
 | `tests/local-dev-smoke.mjs` | `npm run dev` on the real Miniflare D1 and R2: the same reads over HTTP, a second start without import, an import after a stale migration marker, and `--refresh` |

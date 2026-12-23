@@ -42,13 +42,14 @@ function watchlist(file, lids, {drained = true, count = lids.length} = {}) {
     + `INSERT INTO watchlist_snapshot (snapshot_id,version,scan_id,observed_at,committed_at,film_count,list_sha256,prev_version) VALUES (${q(id)},${version},'scan',${q(AT)},${q(AT)},${count},${q(sum)},${version - 1});`
     + `UPDATE watchlist_current SET version=${version},snapshot_id=${q(id)},list_sha256=${q(sum)},film_count=${lids.length},last_success_at=${q(AT)},effects_drained_version=${drained ? version : 'effects_drained_version'},revision=revision+1,updated_at=${q(AT)} WHERE id=1;`);
 }
+const member = (file, filmId, on = true) => sqlite(file, on ? `INSERT OR IGNORE INTO watchlist_film (film_id,updated_at) VALUES (${q(filmId)},${q(AT)});` : `DELETE FROM watchlist_film WHERE film_id=${q(filmId)};`);
 const pending = (file, lid, state = 'pending') => sqlite(file, `INSERT OR REPLACE INTO watchlist_admission_pending (lid,first_seen_snapshot_id,first_seen_version,state,attempts,updated_at) VALUES (${q(lid)},'s',1,${q(state)},0,${q(AT)});`);
 const profile = file => { L.activeProfile(file); sqlite(file, `UPDATE prediction_profile SET lineage_json=NULL;`); };
 let tick = 0;
 const clock = () => new Date(Date.parse(AT) + 1000 * tick++).toISOString();
 const personal = async (file, filmId, kind, value) => writeObservation({DB: d1Standin(file)}, {filmId, kind, observation: await obs('k-' + filmId, kind, value, '2026-12-01T10:00:00.000Z', 'owner', {sourceRef: kind}), sourceKey: 'letterboxd:' + filmId, now: clock});
 // A Film with every domain answering. There is no links.json, no ratings_view row and no ratings coverage anywhere: a proved prediction never depends on them.
-async function world({id = 'film:tmdb:5', claims = [['tmdb', '5'], ['letterboxd', 'l5']], predict = ['tmdb_5'], listed = ['l5', 'other'], shows = true, facts = true} = {}) {
+async function world({id = 'film:tmdb:5', claims = [['tmdb', '5'], ['letterboxd', 'l5']], predict = ['tmdb_5'], listed = ['l5', 'other'], inWatchlist = true, shows = true, facts = true} = {}) {
   const file = L.blank();
   L.film(file, id, claims);
   sqlite(file, markerSql('A'));
@@ -56,6 +57,7 @@ async function world({id = 'film:tmdb:5', claims = [['tmdb', '5'], ['letterboxd'
   profile(file);
   for (const key of predict) { pointer(file, key, display(4)); fingerprint(file, key); }
   watchlist(file, listed);
+  if (inWatchlist) member(file, id);
   if (shows) { show(file, 'l5', now + 3 * HOUR); show(file, 'tmdb_5', now - 5 * HOUR, {channel: 'ch2', basis: 'discovery'}); }
   if (facts) { await personal(file, id, 'watched', true); await personal(file, id, 'rating', 4.5); }
   return file;
@@ -81,7 +83,7 @@ const base = await world();
   assert.deepEqual(Object.keys(plainAnswer.body.sections), ['metadata', 'credits'], 'no domain section without the parameter');
   assert.equal(plainAnswer.text, JSON.stringify({...full.body, sections: {metadata: full.body.sections.metadata, credits: full.body.sections.credits}}), 'the rest of the answer is byte-identical');
   const s = full.body.sections;
-  assert.deepEqual(s.watchlist, {state: 'present', member: true, lag: s.watchlist.lag});
+  assert.deepEqual(s.watchlist, {state: 'present', member: true});
   assert.deepEqual([s.availability.state, s.availability.coverage, s.availability.programmeRunId, s.availability.generation], ['present', 'known_only', 'run-1', 1]);
   assert.deepEqual(s.availability.shows.map(item => item.channelId), ['ch2', 'ch1'], 'the showings of both stored keys, by start');
   assert.equal(s.availability.lifecycle.nextStart, now + 3 * HOUR);
@@ -135,9 +137,7 @@ const base = await world();
   const plans = await planOf(legacy, base);
   const has = pattern => assert.ok(plans.flat().some(step => pattern.test(step)), String(pattern) + '\n' + plans.flat().join('\n'));
   has(/^SEARCH s USING .*published_epg_show_1 \(programme_run_id=\? AND film_id=\?\)/);
-  has(/^SEARCH m USING .*watchlist_member.*\(snapshot_id=\? AND lid=\?\)/);
-  has(/^SEARCH o USING .*watchlist_admission_due \(state=\?\)/);
-  has(/^SEARCH o USING .*watchlist_membership_handoff_due \(state=\?\)/);
+  has(/^SEARCH watchlist_film USING .*\(film_id=\?\)/);
   has(/^SEARCH i USING .*prediction_recovery_intent_one_active \(film_id=\?\)/);
   has(/^SEARCH p USING .*prediction_pointer_1 \(film_id=\?\)/);
   has(/^SEARCH f USING .*prediction_fingerprint_1 \(film_id=\?\)/);
@@ -146,10 +146,10 @@ const base = await world();
 
 // ---- a proved prediction needs no ratings link, showing, membership or personal fact (films shaped like 319341 and 734044) ----
 {
-  const file = await world({listed: ['other'], shows: false, facts: false});
+  const file = await world({listed: ['other'], inWatchlist: false, shows: false, facts: false});
   const {http, body} = await ask(legacy, file, 'tmdb_5'), s = body.sections;
   assert.deepEqual([http, s.predictions.state, s.predictions.prediction.predictedRating], [200, 'present', 4]);
-  assert.deepEqual(s.watchlist, {state: 'present', member: false, lag: s.watchlist.lag});
+  assert.deepEqual(s.watchlist, {state: 'present', member: false});
   assert.deepEqual([s.availability.state, s.availability.coverage, s.availability.shows, s.availability.reason, s.availability.lifecycle.nextStart], ['present', 'known_only', [], 'no_known_shows', null], 'a retained Film without showings is never absent');
   assert.deepEqual(s.personal, {state: 'unknown', watched: {state: 'unknown'}, rating: {state: 'unknown'}, coverage: {state: 'complete'}, reason: 'no_recorded_fact'}, 'unknown is never false');
 
@@ -158,13 +158,21 @@ const base = await world();
   const facts = (await ask(legacy, file, 'tmdb_5', '?sections=personal')).body.sections.personal;
   assert.deepEqual([facts.state, facts.watched, facts.rating], ['present', {state: 'present', value: false}, {state: 'absent'}]);
 
-  // A listed id that is still being resolved could be this Film: membership is unknown, not false. A settled one is not.
+  // Membership is the Film's own row: a listed or unresolved Letterboxd id neither adds it nor makes the answer unknown.
   pending(file, 'other');
-  assert.deepEqual((await ask(legacy, file, 'tmdb_5', '?sections=watchlist')).body.sections.watchlist, {state: 'unknown', member: 'unknown', lag: s.watchlist.lag, reason: 'unresolved_listed_ids'});
-  pending(file, 'other', 'resolved');
-  assert.equal((await ask(legacy, file, 'tmdb_5', '?sections=watchlist')).body.sections.watchlist.member, false);
   watchlist(file, ['l5'], {drained: false});
-  assert.deepEqual((await ask(legacy, file, 'tmdb_5', '?sections=watchlist')).body.sections.watchlist, {state: 'present', member: true, lag: true});
+  const ask1 = async () => (await ask(legacy, file, 'tmdb_5', '?sections=watchlist')).body.sections.watchlist;
+  assert.deepEqual(await ask1(), {state: 'present', member: false});
+  member(file, 'film:tmdb:5');
+  assert.deepEqual(await ask1(), {state: 'present', member: true});
+  member(file, 'film:tmdb:5', false);
+  assert.deepEqual(await ask1(), {state: 'present', member: false});
+
+  // A Film without any Letterboxd id (the reported case) is answered like any other.
+  const noLid = await world({claims: [['tmdb', '5']], listed: ['other'], inWatchlist: false});
+  assert.deepEqual((await ask(legacy, noLid, 'tmdb_5', '?sections=watchlist')).body.sections.watchlist, {state: 'present', member: false});
+  member(noLid, 'film:tmdb:5');
+  assert.deepEqual((await ask(legacy, noLid, 'tmdb_5', '?sections=watchlist')).body.sections.watchlist, {state: 'present', member: true});
 }
 
 // ---- no stored prediction; a TV-only Film; a cut list ----
@@ -175,7 +183,7 @@ const base = await world();
 
   const tv = await world({id: 'film:tv:9', claims: [['tmdb_tv', '9']], predict: [], shows: false, facts: false});
   const {body} = await ask(legacy, tv, encodeURIComponent('film:tv:9')), s = body.sections;
-  assert.deepEqual([s.watchlist.state, s.watchlist.member, s.watchlist.reason], ['unknown', 'unknown', 'no_verified_alias']);
+  assert.deepEqual(s.watchlist, {state: 'present', member: true});
   assert.deepEqual([s.availability.state, s.availability.reason, s.availability.shows], ['unknown', 'no_verified_alias', []]);
   assert.deepEqual([s.predictions.state, s.predictions.reason], ['unknown', 'no_verified_alias']);
   assert.equal(s.personal.state, 'unknown');
@@ -241,7 +249,7 @@ const base = await world();
   const full = pinned((await ask(legacy, base, 'tmdb_5')).body.sections);
   const copy = () => { const file = L.blank(); fs.copyFileSync(base, file); return file; };
   for (const [section, reason, text] of [
-    ['watchlist', 'source_held', "UPDATE watchlist_authority SET writes='held' WHERE id=1;"],
+    ['watchlist', 'watchlist_unavailable', 'DROP TRIGGER IF EXISTS watchlist_membership_authority_required; DELETE FROM watchlist_membership_authority;'],
     ['availability', 'published_epg_unavailable', "UPDATE published_epg_authority SET cutover='held' WHERE id=1;"],
     ['personal', 'stage_not_open', "UPDATE personal_stage SET state='held' WHERE stage='A';"],
     ['predictions', 'prediction_domain_unavailable', "UPDATE prediction_pointer SET display_json='{' WHERE film_id='tmdb_5';"],

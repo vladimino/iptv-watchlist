@@ -3,6 +3,7 @@
 // only for an eligible preview. The page over the Worker bundle: an observation item opens its panel; the checkbox names
 // the exact observation and only enables «Подтвердить»; the server-issued confirmation, then one execution, then a fresh
 // read beside the receipt; cancel and refusals keep the owner in control; focus follows the step.
+import {standinProgramme} from './support/admin-live-standin.mjs';
 import fs from 'node:fs';
 import vm from 'node:vm';
 import {installViewIndexFixture} from './view-index-fixture.mjs';
@@ -116,6 +117,7 @@ vm.runInContext(scoped('src/domain/data-health.js', 'DataHealth'), workerContext
 vm.runInContext(scoped('src/domain/limbo-inventory.js', 'LimboInventory'), workerContext);
 vm.runInContext(fs.readFileSync('src/admin/owner-reviews.js', 'utf8'), workerContext);
 vm.runInContext(fs.readFileSync('src/admin/read.js', 'utf8'), workerContext);
+vm.runInContext(fs.readFileSync('src/admin/health.js', 'utf8'), workerContext);
 vm.runInContext(fs.readFileSync('src/admin/limbo.js', 'utf8'), workerContext);
 vm.runInContext(scoped('src/domain/admin-actions.js', 'AdminActions'), workerContext);
 vm.runInContext(scoped('src/domain/discovery-identity-review.js', 'DiscoveryIdentity'), workerContext);
@@ -123,6 +125,12 @@ vm.runInContext(scoped('src/domain/discovery-recovery.js', 'DiscoveryRecovery'),
 vm.runInContext(fs.readFileSync('src/admin/discovery-recovery.js', 'utf8'), workerContext);
 vm.runInContext(fs.readFileSync('src/worker.js', 'utf8').replace('export default', 'globalThis.worker='), workerContext);
 installViewIndexFixture(workerContext);
+// AIR-1030: the live Film records of the fixture programme (the real reader is covered by tests/admin-live-limbo.mjs).
+workerContext.AdminLiveReader = standinProgramme(async () => {
+  const read = async key => {const object = await memory.get(key); return object ? object.json() : null;};
+  const pointer = await read('epg/published-generation.json'), programme = pointer && await read('epg/generations/' + pointer.programmeRunId + '/programme.json');
+  return programme ? {runId: pointer.programmeRunId, publishedAt: pointer.publishedAt, films: programme.films} : null;
+});
 const env = {BUCKET: memory};
 workerContext.env = env;
 const RUN = '11111111-1111-4111-8111-111111111111', H = 3600000, D = 86400000;

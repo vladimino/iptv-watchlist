@@ -17,10 +17,12 @@ export const ENDED = ['complete', 'errored', 'terminated', 'absent'];
 // AIR-571 E: the independent cron of the Letterboxd Sync `ensure`, at minute 30 UTC (a Madrid `:30` in CET and CEST). The Worker dispatches it in `scheduled`; the cron itself is NOT in wrangler.jsonc until the owner's
 // activation GO (the three existing triggers are unchanged), so this constant and the dispatch are dormant until then.
 export const CRON = '30 * * * *';
-export const LIMITS = {stepCap: 200, sleepFloorMs: 1000, deadlineMarginMs: 5 * 60000, startupGraceMs: 15 * 60000, eventBatch: 4, eventAttempts: 12, missedBack: 4, watchlistStaleMs: 24 * 3600000, mirrorStaleMs: 2 * 3600000, mirrorStaleAttempts: 3, controlAttempts: 4};
+export const LIMITS = {stepCap: 200, sleepFloorMs: 1000, deadlineMarginMs: 5 * 60000, startupGraceMs: 15 * 60000, eventBatch: 4, eventAttempts: 12, missedBack: 4, watchlistStaleMs: 24 * 3600000, mirrorStaleMs: 2 * 3600000, mirrorStaleAttempts: 3, controlAttempts: 4, effectsRetryMs: [60000, 5 * 60000, 15 * 60000]};
 export const RATINGS_OUTCOMES = ['finished', 'rate_limited', 'blocked', 'error', 'interrupted', 'skipped_missed', 'noop'];
 export const WATCHLIST_OUTCOMES = ['committed', 'no_change', 'incomplete', 'unavailable', 'rate_limited', 'error', 'interrupted', 'skipped_missed', 'disabled'];
 const TERMINAL = ['finished', 'error', 'interrupted', 'skipped_missed'];
+// The pre-scan drain outcomes that mean "an effect is still owed" (letterboxd-sync-repository.js drainEffects).
+const EFFECT_HELD = ['effect_failed', 'effects_failed', 'effects_unreadable', 'effects_backlog', 'effect_unavailable'];
 const iso = ms => new Date(ms).toISOString();
 const uuid = () => crypto.randomUUID();
 const dbOf = env => (env && env.DB && typeof env.DB.prepare === 'function') ? env.DB : null;
@@ -951,6 +953,15 @@ export async function run(env, payload, step, hooks = {}) {
   }
   // Delivery follows the close but never gates it: a pending Event is delivered by this call, by a later run or by `ensure`.
   await step.do(nameOf('deliver'), () => deliverEvents(env, {now: now()}).catch(() => ({delivered: 0, failed: 0, pending: 0})));
+  // A causal effect that failed (a D1 overload, say) is not left to the next six-hour slot: AFTER the slot is closed and delivered, the drain is tried again a bounded number of times, inside this slot's window.
+  if (isPort(ports.watchlist) && typeof ports.watchlist.afterRecorded === 'function' && (effectsResult ? effectsResult.drained === false : EFFECT_HELD.includes(watchlist.reason) || (watchlist.outcome === 'committed'))) {
+    for (const delay of LIMITS.effectsRetryMs) {
+      if (ctx.now() + delay >= ctx.deadline) break;
+      await step.sleepUntil(nameOf('effects-retry-sleep'), new Date(ctx.now() + delay));
+      const retried = await step.do(nameOf('effects-retry'), () => ports.watchlist.afterRecorded(ctx).catch(() => ({drained: false}))).catch(() => null);
+      if (retried?.drained) break;
+    }
+  }
   return {stopped: !closed.closed, reason: closed.closed ? 'complete' : closed.reason, slotKey: key, status: closed.status};
 }
 

@@ -1,6 +1,6 @@
 // AIR-527 (ADR 0170): GET /api/admin/identity-work over a fake R2 and a fake D1. Covers leftover registry reads,
 // unindexed archives, registry orphans, registry_stale, oversized and unreadable documents, a truncated listing, admission proof by
-// archive AND short code, per-archive paging with one candidate document per request, stale_cursor / stale_pin, lane order with the Limbo
+// archive AND short code, per-archive paging with one candidate document per request, stale_cursor, no list pin (ADR 0273 S7), lane order with the Limbo
 // lanes, and the read-only boundary: no put, no delete, one delimiter list, only SELECT statements, no outbound request.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -60,17 +60,17 @@ const DB = {rows: async (statement, params) => {tally.sql.push(statement); retur
 const env = {BUCKET: bucket, DB};
 
 const {context} = loadArchiveWorker({now: NOW, console: {log() {}, warn() {}, error() {}}, fetch: async () => {tally.fetches++; throw new Error('no outbound request');}});
-let limboMode = 'unavailable', limboItems = [], limboPinValue = 'L:1', limboItemsFn = null;
+let limboMode = 'unavailable', limboItems = [], limboItemsFn = null;
 context.__stub = {
-  load: async () => {if (limboMode === 'unavailable') return {error: 'programme_unavailable'}; if (limboMode === 'throws') throw new Error('boom'); return {tuple: {n: 1}, observations: {state: 'fresh'}};},
-  items: now => (limboItemsFn ? limboItemsFn(now) : limboItems), pin: () => limboPinValue,
+  load: async () => {if (limboMode === 'unavailable') throw Object.assign(new Error('programme_unavailable'), {code: 'programme_unavailable'}); if (limboMode === 'throws') throw new Error('boom'); return {observations: {state: 'fresh'}};},
+  items: now => (limboItemsFn ? limboItemsFn(now) : limboItems),
 };
 vm.runInContext(`
-var adminLimboLoad = (env, hasPin) => __stub.load(env, hasPin);
+var adminLimboLoad = (env, nowMs) => __stub.load(env, nowMs);
 var limboEvaluateItems = (snapshot, nowMs) => ({summary: {now: nowMs, coverage: {films: 'partial'}, filmsObserved: 2, observationsObserved: 1}, items: __stub.items(nowMs)});
 var limboIndexReadable = index => ['fresh', 'stale'].includes(index?.state);
-var limboEncodePin = () => __stub.pin();
 var limboObservationCoverage = () => ({available: true, state: 'fresh', complete: false});
+var limboUnreadDomains = () => [];
 var LimboInventory = {};
 var FilmPersonAuthority = {database: env => env.DB, many: (db, sql, params) => db.rows(sql, params)};
 `, context);
@@ -94,7 +94,7 @@ const docReads = () => tally.gets.filter(key => key.endsWith('/rated-candidates.
 // ---- validation, method ----
 reset();
 assert.equal((await get('', 'POST')).status, 405);
-for (const [query, error] of [['?type=tv', 'unknown_type'], ['?disposition=done', 'unknown_disposition'], ['?include=all', 'unknown_include'], ['?archive=xyz', 'invalid_archive'], ['?limit=26', 'invalid_limit'], ['?q=', 'invalid_query'], ['?pin=nope', 'invalid_pin'], ['?cursor=garbage', 'stale_cursor']]) {
+for (const [query, error] of [['?type=tv', 'unknown_type'], ['?disposition=done', 'unknown_disposition'], ['?include=all', 'unknown_include'], ['?archive=xyz', 'invalid_archive'], ['?limit=26', 'invalid_limit'], ['?q=', 'invalid_query'], ['?cursor=garbage', 'stale_cursor']]) {
   const result = await get(query);
   assert.deepEqual([query, result.status, result.body.error], [query, 400, error]);
 }
@@ -227,7 +227,7 @@ admissionsTable.push({film_id: 'film:Aa1', tmdb: '603', source_code: 'Aa1', arch
   assert.deepEqual([down.body.coverage.letterboxd_rated_candidate.page.admissions, down.body.rows.find(row => row.shortCode === 'Aa1').disposition, down.body.rows.find(row => row.shortCode === 'Aa1').film], ['unavailable', 'waiting', null]);
 }
 
-// ---- paging: one candidate document per request, stale_cursor, stale_pin ----
+// ---- paging: one candidate document per request, stale_cursor, no list pin ----
 reset();
 seed(docKey(SHA.A), doc(SHA.A, [candidate('Aa1', 'pending'), candidate('Bb2', 'pending'), candidate('Cc3', 'pending')]));
 seed(docKey(SHA.B), doc(SHA.B, [candidate('Dd4', 'pending')]));
@@ -243,7 +243,7 @@ putRegistry({[SHA.A]: registryRow(SHA.A, 3, records.get(docKey(SHA.A)).etag, iso
   const three = await lbc('&limit=2&cursor=' + encodeURIComponent(two.body.nextCursor));
   assert.deepEqual(three.body.rows.map(row => row.key), ['lbc:' + SHA.B + ':Dd4']);
   assert.equal(three.body.nextCursor, null);
-  assert.equal(three.body.pin, one.body.pin);
+  assert.equal(Object.hasOwn(three.body, 'pin'), false);
   // a cursor of another filter or limit is refused
   assert.equal((await lbc('&limit=3&cursor=' + encodeURIComponent(one.body.nextCursor))).body.error, 'stale_cursor');
   assert.equal((await get('?type=film&limit=2&cursor=' + encodeURIComponent(one.body.nextCursor))).body.error, 'stale_cursor');
@@ -251,13 +251,11 @@ putRegistry({[SHA.A]: registryRow(SHA.A, 3, records.get(docKey(SHA.A)).etag, iso
   seed(docKey(SHA.A), doc(SHA.A, [candidate('Aa1', 'pending'), candidate('Bb2', 'pending'), candidate('Cc3', 'pending'), candidate('Zz9', 'pending')]));
   const changed = await lbc('&limit=2&cursor=' + encodeURIComponent(one.body.nextCursor));
   assert.deepEqual([changed.status, changed.body.error], [400, 'stale_cursor']);
-  // the registry moved: stale_pin (409), for a cursor and for a pin parameter
+  // the registry moving is no refusal: the cursor still names its archive, and a pin of an older page is ignored
   putRegistry({[SHA.A]: registryRow(SHA.A, 4, records.get(docKey(SHA.A)).etag, iso(9)), [SHA.B]: registryRow(SHA.B, 1, records.get(docKey(SHA.B)).etag, iso(8))});
   const moved = await lbc('&limit=2&cursor=' + encodeURIComponent(two.body.nextCursor));
-  assert.deepEqual([moved.status, moved.body.error], [409, 'stale_pin']);
-  assert.equal((await lbc('&pin=' + encodeURIComponent(one.body.pin))).status, 409);
-  const fresh = await lbc('&limit=2');
-  assert.equal((await lbc('&pin=' + encodeURIComponent(fresh.body.pin))).status, 200);
+  assert.deepEqual([moved.status, moved.body.rows.map(row => row.key)], [200, ['lbc:' + SHA.B + ':Dd4']]);
+  assert.equal((await lbc('&pin=of-an-older-page')).status, 200);
   // the archive filter restricts the candidate lane and still reports global enumeration
   const only = await lbc('&archive=' + SHA.B);
   assert.deepEqual(only.body.rows.map(row => row.key), ['lbc:' + SHA.B + ':Dd4']);
@@ -297,7 +295,10 @@ limboItems = [issue('tmdb_1', 'stalled', 3 * DAY), issue('tmdb_2', 'pending', 8 
   const exact = await get('?limit=4');
   assert.deepEqual(exact.body.rows.map(row => row.type), ['film', 'film', 'epg_observation', 'epg_observation']);
   assert.equal(docReads().length, 0); assert.notEqual(exact.body.nextCursor, null);
+  // the next page starts at the admission ledger, which must answer: this offline world has no repository, so an empty ledger stands in
+  context.WatchlistD1 = {admissionInventory: async () => ({ok: true, generation: 1, more: false, rows: []})};
   assert.equal((await get('?limit=4&cursor=' + encodeURIComponent(exact.body.nextCursor))).body.rows.length, 2);
+  delete context.WatchlistD1;
   // hints only between rows of one response
   limboItems = [obs('k9', 'pending', DAY)];
   limboItems[0].observation = {title: 'Film Aa1', year: 2001};
@@ -314,13 +315,17 @@ limboItems = [issue('tmdb_1', 'stalled', 3 * DAY), issue('tmdb_2', 'pending', 8 
   assert.deepEqual([down.body.coverage.film.state, down.body.coverage.film.reason, down.body.coverage.epg_observation.state], ['unavailable', 'programme_unavailable', 'unavailable']);
   limboMode = 'throws';
   assert.equal((await get('?limit=5')).body.coverage.film.state, 'unavailable');
-  // a pin that names a Limbo tuple that moved
-  limboMode = 'ok'; limboPinValue = 'L:1';
-  const pinned = await get('?limit=2');
-  limboPinValue = 'L:2';
-  assert.equal((await get('?limit=2&pin=' + encodeURIComponent(pinned.body.pin))).status, 409);
-  assert.equal((await get('?limit=2&cursor=' + encodeURIComponent(pinned.body.nextCursor))).status, 409);
-  limboPinValue = 'L:1';
+  // rows that leave or appear between pages never refuse the cursor; a cursor inside a lane whose facts cannot be read is refused, not skipped
+  limboMode = 'ok';
+  limboItems = [issue('tmdb_1', 'stalled', 3 * DAY), issue('tmdb_2', 'pending', 8 * DAY), issue('tmdb_3', 'pending', 1 * DAY)];
+  const paged = await get('?type=film&limit=2');
+  assert.deepEqual(paged.body.rows.map(row => row.key), ['film:tmdb_2', 'film:tmdb_1']);
+  limboItems = [issue('tmdb_3', 'pending', 1 * DAY), issue('tmdb_4', 'pending', 9 * DAY)];
+  assert.deepEqual((await get('?type=film&limit=2&cursor=' + encodeURIComponent(paged.body.nextCursor))).body.rows.map(row => row.key), ['film:tmdb_3']);
+  limboMode = 'unavailable';
+  const lost = await get('?type=film&limit=2&cursor=' + encodeURIComponent(paged.body.nextCursor));
+  assert.deepEqual([lost.status, lost.body.error], [503, 'programme_unavailable']);
+  limboMode = 'ok';
   // a film-only request never lists or reads the candidate store
   limboItems = [issue('tmdb_1', 'stalled', 3 * DAY), issue('tmdb_2', 'pending', 8 * DAY)];
   tally.lists.length = 0; tally.gets.length = 0; tally.heads.length = 0;
@@ -356,7 +361,7 @@ limboItems = [issue('tmdb_1', 'stalled', 3 * DAY), issue('tmdb_2', 'pending', 8 
   assert.ok(down.body.rows.every(row => !('tmdbId' in row.film)), 'an unreadable claim table offers no id and does not fail the list');
 }
 
-// ---- the evaluation clock is pinned in the cursor: a threshold crossed between pages changes nothing ----
+// ---- the evaluation clock travels in the cursor: a threshold crossed between pages changes nothing ----
 {
   reset();
   limboMode = 'ok';
@@ -370,13 +375,73 @@ limboItems = [issue('tmdb_1', 'stalled', 3 * DAY), issue('tmdb_2', 'pending', 8 
   assert.equal(one.body.snapshot.evaluatedAt, new Date(NOW).toISOString());
   context.Date.now = () => THRESHOLD + 5 * 60 * 1000;
   const two = await get('?type=film&disposition=waiting&limit=2&cursor=' + encodeURIComponent(one.body.nextCursor));
-  assert.equal(two.status, 200, 'the threshold was crossed, the source versions did not move: the cursor stays valid');
+  assert.equal(two.status, 200, 'the threshold was crossed, the cursor stays valid');
   assert.deepEqual(two.body.rows.map(row => [row.key, row.disposition]), [['film:tmdb_3', 'waiting']], 'the same evaluation as the first page');
   assert.equal(two.body.snapshot.evaluatedAt, new Date(NOW).toISOString(), 'the first page\'s clock is reported');
   const fresh = await get('?type=film&disposition=waiting&limit=2');
   assert.deepEqual(fresh.body.rows, [], 'a new first request evaluates at the new time: the films are blocked now');
   assert.equal(fresh.body.snapshot.evaluatedAt, new Date(THRESHOLD + 5 * 60 * 1000).toISOString());
   context.Date.now = realNow; limboItemsFn = null;
+}
+
+// ---- AIR-1030: a later page that depends on a source it cannot read is a typed 503, never an empty end of the list ----
+{
+  reset();
+  limboMode = 'ok';
+  const after = (query, first) => get(query + '&cursor=' + encodeURIComponent(first.body.nextCursor));
+  const refused = (result, error) => assert.deepEqual([result.status, result.body.error], [503, error]);
+  const coverage = context.limboObservationCoverage, broken = () => ({available: false, reason: 'index_stale', state: 'stale'});
+  limboItems = [issue('tmdb_1', 'stalled', 3 * DAY), obs('k1', 'pending', 2 * DAY), obs('k2', 'pending', DAY)];
+  const inLane = await get('?type=epg_observation&limit=1'), before = await get('?limit=1');
+  assert.ok(inLane.body.nextCursor && before.body.nextCursor);
+  context.limboObservationCoverage = broken;
+  refused(await after('?type=epg_observation&limit=1', inLane), 'observation_index_unavailable');
+  refused(await after('?limit=1', before), 'observation_index_unavailable');
+  // a walk that began without the index keeps going: its first page said so in its coverage
+  const without = await get('?limit=1&type=film');
+  assert.equal(without.status, 200);
+  context.limboObservationCoverage = coverage;
+  assert.deepEqual((await after('?type=epg_observation&limit=1', inLane)).body.rows.map(row => row.key), ['epg:k2'], 'the same cursor serves once the index is read again');
+
+  const diary = context.identityWorkReadDiary;
+  context.identityWorkReadDiary = async () => ({doc: {films: {d1: {queuedAt: iso(3)}, d2: {queuedAt: iso(2)}}}, version: 'v', backlog: {ids: {}}, backlogVersion: 'w', cap: 9, backlogCap: 9});
+  const midDiary = await get('?type=diary_identity&limit=1'), beforeDiary = await get('?limit=1');
+  assert.equal(midDiary.body.rows.length, 1);
+  context.identityWorkReadDiary = async () => ({error: 'unavailable'});
+  refused(await after('?type=diary_identity&limit=1', midDiary), 'diary_unavailable');
+  refused(await after('?limit=1', beforeDiary), 'diary_unavailable');
+  context.identityWorkReadDiary = diary;
+
+  let ledgerDown = false;
+  context.WatchlistD1 = {admissionInventory: async (_env, {after: position}) => (ledgerDown ? {ok: false, reason: 'unavailable'} : {ok: true, generation: 1, more: !position, rows: [{lid: position ? 'w2' : 'w1', firstSeenVersion: position ? 2 : 1, state: 'pending', firstSeenAt: iso(1)}]})};
+  const ledger = await get('?type=watchlist_admission&limit=1');
+  ledgerDown = true;
+  refused(await after('?type=watchlist_admission&limit=1', ledger), 'admission_unavailable');
+  // a cursor at the very start of the lane (the page was full before it) is refused too, never moved past the lane
+  ledgerDown = false;
+  const atStart = await get('?limit=3');
+  assert.ok(atStart.body.nextCursor && atStart.body.rows.every(row => row.type !== 'watchlist_admission'), JSON.stringify(atStart.body.rows.map(row => row.key)));
+  ledgerDown = true;
+  refused(await after('?limit=3', atStart), 'admission_unavailable');
+  delete context.WatchlistD1;
+
+  reset();
+  seed(docKey(SHA.A), doc(SHA.A, [candidate('Aa1', 'pending'), candidate('Bb2', 'pending')]));
+  putRegistry({[SHA.A]: registryRow(SHA.A, 2, records.get(docKey(SHA.A)).etag)});
+  const archive = await lbc('&limit=1');
+  assert.ok(archive.body.nextCursor);
+  const good = records.get(docKey(SHA.A)), registry = records.get(REGISTRY), list = bucket.list;
+  records.set(docKey(SHA.A), {text: '{"broken":', etag: good.etag});
+  refused(await after('?type=letterboxd_rated_candidate&limit=1', archive), 'archive_unavailable');
+  records.set(docKey(SHA.A), good);
+  records.set(REGISTRY, {text: '{"broken":', etag: 'x'});
+  refused(await after('?type=letterboxd_rated_candidate&limit=1', archive), 'archive_list_unavailable');
+  records.set(REGISTRY, registry);
+  bucket.list = async () => {throw new Error('r2 down');};
+  refused(await after('?type=letterboxd_rated_candidate&limit=1', archive), 'archive_list_unavailable');
+  bucket.list = list;
+  assert.deepEqual((await after('?type=letterboxd_rated_candidate&limit=1', archive)).body.rows.map(row => row.shortCode), ['Bb2']);
+  reset();
 }
 
 // ---- ADR 0222: at marker `d1` the candidate documents are D1 Ratings documents: the archive list and the document come from D1 (the seam is tested in letterboxd-admission-documents.mjs), R2 is not read, the registry projection is frozen ----

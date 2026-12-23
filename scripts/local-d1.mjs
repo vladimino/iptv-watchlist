@@ -106,7 +106,9 @@ async function predictionModule(){return import(pathToFileURL(path.join(root,'sr
 // a Film per programme film with its metadata, TMDB claim and credits, a Person per credited name, and the localization rows behind the provisional titles and
 // the cached names (`titles.json` / `people.json`, the frozen mirrors). Nothing is invented: a film, person, title or name the documents do not hold gets no row.
 // They are written while the marker is still r2 (the guarded activation follows), the way a baseline load fills them.
-export function canonicalStatements({films=[],titles={},people:names={}},{at=new Date().toISOString()}={}){
+// `claims` (TMDB id -> film.id) are the trusted TMDB claims the operator's rows already hold: the documents' Film of such an id is that Film, so the operator's
+// facts, the metadata and the credits meet on one row and the trusted claim is never written twice. The operator's row (possibly a bare stub) is completed.
+export function canonicalStatements({films=[],titles={},people:names={}},{at=new Date().toISOString(),claims=new Map()}={}){
  const statements=[];
  const people=new Map();
  const seenFilms=new Set();
@@ -121,13 +123,13 @@ export function canonicalStatements({films=[],titles={},people:names={}},{at=new
  }
  const claimed=new Set();
  for(const film of list){
-  const id='film:'+film.id;
   const tmdb=film.tmdbId==null||film.tmdbId===''?null:String(film.tmdbId);
   const trusted=tmdb&&!claimed.has(tmdb);
   if(trusted)claimed.add(tmdb);
-  statements.push({sql:'INSERT INTO film (id, contract_version, canonical_identity, original_title, updated_at) VALUES (?,1,?,?,?)',params:[id,trusted?'tmdb:'+tmdb:null,q(film.original),at]});
+  const id=trusted&&claims.get(tmdb)||'film:'+film.id;
+  statements.push({sql:'INSERT INTO film (id, contract_version, canonical_identity, original_title, updated_at) VALUES (?,1,?,?,?) ON CONFLICT(id) DO UPDATE SET canonical_identity=excluded.canonical_identity, original_title=excluded.original_title, updated_at=excluded.updated_at',params:[id,trusted?'tmdb:'+tmdb:null,q(film.original),at]});
   statements.push({sql:'INSERT INTO film_metadata (film_id, schema_version, year, runtime, synopsis, poster, url, genres_json, people_version, payload_json, updated_at) VALUES (?,1,?,?,?,NULL,NULL,?,1,?,?)',params:[id,q(film.year),q(film.runtime),q(film.synopsis),JSON.stringify(film.genres||[]),JSON.stringify({id:film.id,title:film.title}),at]});
-  if(trusted)statements.push({sql:"INSERT INTO film_external_id (film_id, scheme, value, trusted, conflicting, provenance_json) VALUES (?,'tmdb',?,1,0,NULL)",params:[id,tmdb]});
+  if(trusted)statements.push({sql:"INSERT INTO film_external_id (film_id, scheme, value, trusted, conflicting, provenance_json) VALUES (?,'tmdb',?,1,0,NULL) ON CONFLICT DO NOTHING",params:[id,tmdb]});
   for(const role of ['director','actor']){
    const seen=new Set();
    (film[role+'s']||[]).filter(person=>person?.id&&!seen.has(String(person.id))&&seen.add(String(person.id))).forEach((person,ordinal)=>statements.push({sql:'INSERT INTO film_person_credit (film_id, person_id, role, ordinal) VALUES (?,?,?,?)',params:[id,'person:'+person.id,role,ordinal]}));
@@ -138,13 +140,13 @@ export function canonicalStatements({films=[],titles={},people:names={}},{at=new
  return statements;
 }
 // The same rows for a snapshot store, strictly from the documents its own R2 holds: the programme (and watchlist films the programme lacks), titles.json and people.json.
-export async function canonicalRowsFromBucket(bucket,{at=new Date().toISOString()}={}){
+export async function canonicalRowsFromBucket(bucket,{at=new Date().toISOString(),claims}={}){
  const read=async key=>{const object=await bucket.get(key);if(!object)return null;try{return await object.json();}catch{return null;}};
  const programme=await read('programme.json'),watchlist=await read('watchlist.json');
  if(!Array.isArray(programme?.films))throw new LocalD1Error('programme.json is not a programme.');
  const known=new Set(programme.films.map(film=>String(film?.id)));
  const films=[...programme.films,...(Array.isArray(watchlist?.films)?watchlist.films:[]).filter(film=>film&&!known.has(String(film.id)))];
- return canonicalStatements({films,titles:await read('titles.json')||{},people:await read('people.json')||{}},{at});
+ return canonicalStatements({films,titles:await read('titles.json')||{},people:await read('people.json')||{}},{at,claims});
 }
 
 // The synthetic rows of the dummy catalog (fixtures/local-site/catalog.json): the Personal facts, the active prediction profile, fingerprints and pointers, and the
@@ -206,13 +208,27 @@ export async function publishFromBucket(env){
  return programme.runId;
 }
 
+// `film` is not an operator table, but `personal_fact` and `film_external_id` reference it and D1 enforces the key: while the operator's rows are written, a
+// `film.id` they name and the store lacks gets a bare Film row first. The triggers exist only for that write.
+const STUB_TABLES=['personal_fact','film_external_id'];
+async function writeOperatorRows(db,statements,at){
+ const moment=new Date(at).toISOString();
+ await run(db,STUB_TABLES.map(table=>`CREATE TRIGGER local_operator_film_${table} BEFORE INSERT ON ${table} WHEN NOT EXISTS (SELECT 1 FROM film WHERE id=NEW.film_id) BEGIN INSERT INTO film (id, contract_version, updated_at) VALUES (NEW.film_id,1,'${moment}'); END`));
+ await run(db,statements);
+ await run(db,STUB_TABLES.map(table=>`DROP TRIGGER local_operator_film_${table}`));
+ const claims=await db.prepare("SELECT value, film_id FROM film_external_id WHERE scheme='tmdb' AND trusted=1 AND conflicting=0").bind().all();
+ return new Map((claims.results||[]).map(row=>[String(row.value),row.film_id]));
+}
+
 // Installs the schema and the domains of one local store, then seeds the synthetic rows when a catalog is given. A snapshot store passes `statements` instead
 // (see `readSnapshotSql`): its rows are the operator's own local input.
 export async function installLocalD1(env,{catalog=null,statements=[],canonical=[],at=new Date().toISOString()}={}){
  const db=env.DB;
  if(!db)throw new LocalD1Error('The local stack has no D1 binding.');
  const migrated=await applyMigrations(db);
- let rows=[...canonical,...statements];
+ // The operator's rows go first: the documents' Films then adopt the Film ids their trusted TMDB claims already name (`canonical` may be a function of them).
+ const claims=await writeOperatorRows(db,statements,at);
+ let rows=typeof canonical==='function'?await canonical(claims):canonical;
  if(catalog){
   const built=await fixtureRows(catalog,{at});
   for(const item of built.objects)await env.BUCKET.put(item.key,JSON.stringify(item.json),{httpMetadata:{contentType:'application/json'}});
@@ -220,11 +236,12 @@ export async function installLocalD1(env,{catalog=null,statements=[],canonical=[
  }
  // Rows first, markers after: the guarded transitions of the migrations are the only path to d1, and a marker at d1 refuses the plain writes of a load.
  await run(db,rows);
+ const count=rows.length+statements.length;
  await run(db,activationStatements({}));
  const programmeRunId=await publishFromBucket(env);
  await run(db,[{sql:"UPDATE discovery_authority SET mode='d1', cutover='open', programme_run_id=?, published_programme_run_id=? WHERE id=1",params:[programmeRunId,programmeRunId]}]);
  if(catalog)await seedLocalEvents(env,{catalog,at});
- return {schemaVersion:migrated.version,migrations:migrated.files,rows:rows.length,programmeRunId};
+ return {schemaVersion:migrated.version,migrations:migrated.files,rows:count,canonicalRows:catalog?0:rows.length,programmeRunId};
 }
 
 // AIR-797: local GET /api/events is D1-only. Publish the dummy journal as live Event rows after the Events marker is d1.
@@ -265,6 +282,8 @@ export async function readLocalD1Ready(env,{directory=MIGRATIONS_DIRECTORY}={}){
   for(const [table,where] of checks)if(!await first(db,`SELECT 1 AS ok FROM ${table} WHERE id=1 AND ${where}`))return false;
   const pointer=await first(db,'SELECT programme_run_id FROM published_epg_authority WHERE id=1');
   if(!await first(db,'SELECT 1 AS ok FROM published_epg_generation WHERE programme_run_id=? AND phase=?',[pointer.programme_run_id,'published']))return false;
+  // Personal reads are served only from an open Stage A; a fixture store built before the seed opened it is imported again (the migration chain did not change).
+  if(!await first(db,"SELECT 1 AS ok FROM personal_stage WHERE stage='A' AND state='open' AND flip_generation=generation"))return false;
   return await bodiesConsistent(env);
  }catch{return false;}
 }

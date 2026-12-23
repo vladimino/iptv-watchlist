@@ -459,12 +459,12 @@ export async function readSealedDocumentAt(env,programmeRunId,kind,generation){
 // of the window”. D1 returns the page of film_ids; identity SEARCH of those ids is a later
 // statement. `findsTitleSuppressor` is the only post-LIMIT uniqueness step. Cross-domain reads of
 // `prediction_pointer` / `discovery_admission` / `personal_fact` / `film_external_id` /
-// `watchlist_member` do not change those domains' authority. The GET does not dump the Watchlist
+// `watchlist_film` do not change those domains' authority. The GET does not dump the Watchlist
 // snapshot or the published watchlist JSON. Membership is indexed EXISTS before LIMIT:
 // generation `published_epg_member` by `film_id` and by trusted lid↔TMDB claims (ADR 0142 d4:
-// members are Watchlist lids, discovery shows are `tmdb_<n>`); current snapshot
-// (`watchlist_current` ⋈ `watchlist_member.lid`) through the same claims when the Watchlist
-// marker is `d1` (ADR 0186, not a `readCurrent` dump); consumed facts as a PK lookup on the show
+// members are Watchlist lids, discovery shows are `tmdb_<n>`), the dedup against the cards of
+// that generation; Watchlist membership is the show Film's `watchlist_film` row (ADR 0216,
+// amendment of 2026-12-23); consumed facts as a PK lookup on the show
 // `film_id` plus an indexed claim EXISTS, read from `personal_fact` (watched=1 or a known rating; membership is the Watchlist EXISTS, not a
 // Personal watchlist flag). A Stage A that is not recorded and open refuses the page (AIR-1039: there is no other source). Never test the
 // claim alias with `alias_id=s.film_id OR EXISTS (...)`: that nested-loop scan of every fact row per window show is the live wrap of a D1
@@ -483,7 +483,8 @@ const FINDS_LID_ON_TMDB="lid.film_id=tmdb.film_id AND lid.scheme='letterboxd' AN
 // AIR-993: CROSS JOIN pins the join order tmdb -> lid -> member. Without table statistics (D1 does not always have them) the planner put `m` before `lid` and read every member of the
 // generation for each show (about 650 rows read per show, 11.3M for one Finds page, which blocked D1 for seconds and surfaced as d1_overloaded). The set of rows is unchanged.
 const FINDS_GENERATION_MEMBER=" AND s.film_id NOT IN (SELECT film_id FROM published_epg_member WHERE programme_run_id=?) AND NOT EXISTS (SELECT 1 FROM film_external_id tmdb CROSS JOIN film_external_id lid ON "+FINDS_LID_ON_TMDB+" CROSS JOIN published_epg_member m ON m.programme_run_id=? AND m.kind IN ('programme','watchlist') AND m.film_id=lid.value WHERE "+FINDS_TMDB_CLAIM+")";
-const FINDS_CURRENT_MEMBER=" AND NOT EXISTS (SELECT 1 FROM watchlist_authority a JOIN watchlist_current c ON c.id=1 AND a.id=1 AND a.mode='d1' JOIN film_external_id tmdb ON "+FINDS_TMDB_CLAIM+" JOIN film_external_id lid ON "+FINDS_LID_ON_TMDB+" JOIN watchlist_member w ON w.snapshot_id=c.snapshot_id AND w.lid=lid.value)";
+// Watchlist membership is an attribute of the Film (ADR 0216, amendment of 2026-12-23): the claim only recognises the show's Film, the answer is its `watchlist_film` row.
+const FINDS_CURRENT_MEMBER=" AND NOT EXISTS (SELECT 1 FROM film_external_id tmdb CROSS JOIN watchlist_film w ON w.film_id=tmdb.film_id WHERE "+FINDS_TMDB_CLAIM+")";
 const FINDS_PERSONAL_CONSUMED="((pf.kind='watched' AND CAST(pf.value AS INTEGER)=1) OR (pf.kind='rating' AND pf.value IS NOT NULL))";
 const FINDS_CONSUMED_PERSONAL=" AND NOT EXISTS (SELECT 1 FROM personal_fact pf WHERE pf.film_id=s.film_id AND "+FINDS_PERSONAL_CONSUMED+") AND NOT EXISTS (SELECT 1 FROM film_external_id tmdb JOIN personal_fact pf ON pf.film_id=tmdb.film_id AND "+FINDS_PERSONAL_CONSUMED+" WHERE "+FINDS_TMDB_CLAIM+")";
 // AIR-996 / AIR-1039: consumed facts are the Stage A relational rows. A missing or unreadable marker, or a flip that is not recorded and open, refuses the page.

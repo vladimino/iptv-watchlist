@@ -98,6 +98,8 @@ try{
   ['started authority back on r2',"DROP TRIGGER IF EXISTS started_authority_transition;UPDATE started_authority SET mode='r2'"],
   ['no published generation',"DELETE FROM published_epg_generation"],
   ['discovery pointer cleared',"UPDATE discovery_authority SET programme_run_id=NULL"],
+  ['no Stage A row (a store seeded before the seed opened it)',"DELETE FROM personal_stage"],
+  ['Stage A moved past its flip generation',"UPDATE personal_stage SET generation=2 WHERE stage='A'"],
  ]){
   const broken=fresh();
   fs.copyFileSync(file,broken);
@@ -140,6 +142,22 @@ try{
  await installLocalD1(snapshotEnv,{canonical,statements:[{sql:'INSERT INTO prediction_profile (version, profile_hash, active, created_at, r2_key, content_sha256) VALUES (?,?,1,?,?,?)',params:[1,'h','2026-01-01T00:00:00.000Z','enrichment/profile/versions/1.json',profileSha]}]});
  assert.equal(await readLocalD1Ready(snapshotEnv),true);
  assert.deepEqual(rows(snapshotFile,"SELECT film_id, value FROM film_dimension WHERE dimension='localization'"),[{film_id:'film:a',value:'Название'}]);
+
+ // 4d. Operator rows name Films the store does not hold (`film` is no operator table) and may claim a TMDB id the documents claim too: the key is satisfied
+ // by a bare Film row, and the documents' Film of that id is the operator's Film, with its metadata and one trusted claim.
+ const operatorFile=fresh();
+ const operatorEnv={BUCKET:documents,DB:d1Standin(operatorFile)};
+ const fact=(film,n)=>({sql:"INSERT INTO personal_fact (film_id, kind, value, observed_at, source, source_key, observation_id, rev, updated_at) VALUES (?,'watched',1,'2026-01-01T00:00:00.000Z','owner','k',?,1,'2026-01-01T00:00:00.000Z')",params:[film,String(n).repeat(64)]});
+ const claim=(film,scheme,value)=>({sql:'INSERT INTO film_external_id (film_id, scheme, value, trusted, conflicting) VALUES (?,?,?,1,0)',params:[film,scheme,value]});
+ const operator=await installLocalD1(operatorEnv,{canonical:claims=>canonicalRowsFromBucket(documents,{claims}),statements:[fact('film:seen-elsewhere',1),claim('film:real','tmdb','11'),fact('film:real',2),claim('film:real','letterboxd','a-lid'),
+  {sql:'INSERT INTO prediction_profile (version, profile_hash, active, created_at, r2_key, content_sha256) VALUES (?,?,1,?,?,?)',params:[1,'h','2026-01-01T00:00:00.000Z','enrichment/profile/versions/1.json',profileSha]}]});
+ assert.ok(operator.canonicalRows>0);
+ assert.equal(await readLocalD1Ready(operatorEnv),true);
+ assert.deepEqual(rows(operatorFile,'PRAGMA foreign_key_check'),[],'every operator row has its Film');
+ assert.deepEqual(rows(operatorFile,'SELECT id FROM film ORDER BY id').map(row=>row.id),['film:b','film:c','film:real','film:seen-elsewhere']);
+ assert.deepEqual(rows(operatorFile,"SELECT film_id FROM film_external_id WHERE scheme='tmdb' AND value='11'"),[{film_id:'film:real'}]);
+ assert.deepEqual(rows(operatorFile,"SELECT original_title FROM film WHERE id='film:real'"),[{original_title:'A'}]);
+ assert.deepEqual(rows(operatorFile,"SELECT name FROM sqlite_master WHERE name LIKE 'local_operator_%'"),[],'the stub triggers do not survive the import');
 
  // 5. The fixture rows are built from the catalog alone: no film without data gets a row.
  const built=await fixtureRows({films:[{id:'only-a-title',title:'X'}]},{at:'2026-01-01T00:00:00.000Z'});

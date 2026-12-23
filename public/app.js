@@ -579,7 +579,7 @@ function filmListNote(film){
  if(!list)return film.catalogOnly?'Только в каталоге':'';
  if(list.member===true)return '';
  if(list.member===false)return film.catalogOnly?'Только в каталоге':'Не в watchlist';
- return list.state==='unavailable'?'Watchlist сейчас прочитать не удалось':'Неизвестно, есть ли фильм в watchlist';
+ return 'Watchlist сейчас прочитать не удалось';
 }
 function renderFilmShell(){
  const id=filmScreen,screen=$('#film-screen');
