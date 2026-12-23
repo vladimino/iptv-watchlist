@@ -2,6 +2,7 @@
 
 | Report | Capture and scope | Verdict | Used by | Later / authority |
 | --- | --- | --- | --- | --- |
+| [AIR-1038: frozen Stage C copies in R2](air-1038-personal-ratings-r2-copies-deletion-2026-12-23.md) | 23 Dec 2026, owner-authorized deletion of two R2 objects with readback | Executed | [AIR-1038](https://trello.com/c/c1yCGzQT) | Production state read live |
 | [AIR-996: slice 2 deletion of fact records](air-996-personal-fact-records-deletion-2026-12-23.md) | 23 Dec 2026, owner-authorized production deletion of 2287 rows and 467 R2 objects, with independent readback | Executed; relational facts unchanged | [AIR-996](https://trello.com/c/gGJNCd75), deletion plan | Production state read live |
 | [AIR-996: fact records before slice 2](air-996-personal-fact-records-preflight-2026-12-23.md) | 23 Dec 2026, read-only pins and coverage of the remaining frozen documents | No write or deletion; ratings, watched marks and rating history covered by relational rows | [AIR-996](https://trello.com/c/gGJNCd75), deletion plan | Slice 2 executed 23 Dec 2026; production state read live |
 | [AIR-996: slice 1 deletion of frozen Personal rows](air-996-personal-frozen-rows-deletion-2026-12-23.md) | 23 Dec 2026, owner-authorized production deletion of 10 documents, 4547 view rows and six R2 objects, with readback | Executed; retained data unchanged; some plan steps not done as written | [AIR-996](https://trello.com/c/gGJNCd75), deletion plan | Slice 2 executed 23 Dec 2026; production state read live |

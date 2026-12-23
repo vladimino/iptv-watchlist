@@ -77,4 +77,15 @@ for(const headers of [{'X-Data-Origin':'mirror'},{'X-Expected-Run':'11111111-111
  const r=await call('/api/started',post);
  assert.equal(r.status,400,'the handler validates the request: '+Object.keys(headers)[0]);
 }
+// ---- Finds and the view are the same typed 503 with Retry-After, never a generic 502 or an empty list ----
+for(const [route,fail,message] of [
+ ['/api/catalog/available',sql=>/FROM published_epg_authority/.test(sql)],
+ ['/api/catalog/available',documentSelect],
+ ['/api/catalog/available',documentSelect,'D1_ERROR: no such column: payload_json at offset 7: SQLITE_ERROR'],
+ ['/api/enrichment/view',sql=>/FROM published_epg_authority/.test(sql)],
+]){
+ const r=await call(route,{fail,...(message?{message}:{})});
+ assert.equal(r.status,503,route);assert.equal(r.body.code,'published_epg_unavailable',route);assert.equal(r.headers.get('Retry-After'),'1',route);assert.equal(r.body.films,undefined,route);
+ assert.deepEqual(r.bucket.writes,[]);assert.deepEqual(r.writes,[]);
+}
 console.log('programme load failure: typed 503 with no mirror read and no write; retired fence headers are ignored');

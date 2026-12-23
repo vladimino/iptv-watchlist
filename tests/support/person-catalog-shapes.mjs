@@ -34,7 +34,7 @@ const errorBody=(value,at)=>exact(value,{code:string,reason:nullable(string)},at
 
 export function list(body){
  if(body.state!=='ok')return exact(body,{contract:oneOf('person-catalog/1'),state:oneOf('error'),error:errorBody},'list');
- exact(body,{contract:oneOf('person-catalog/1'),state:oneOf('ok'),items:each(personSummary)},'list',{next:string,total:count,programme});
+ exact(body,{contract:oneOf('person-catalog/1'),state:oneOf('ok'),items:each(personSummary)},'list',{next:string,total:count,programme,fallbackSort:oneOf('name')});
  assert.ok(body.items.every(item=>item.name!==null||item.originalName!==null),'the list never holds an unnamed Person');
 }
 export function detail(body){
