@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import vm from 'node:vm';
 import assert from 'node:assert/strict';
 import {scoped} from '../scripts/bundle-scope.mjs';
+import {attachMonitor} from './monitor-d1.mjs';
 import {makeBucket,makeClock,makeNetwork,loadContext,baseEnv,plain,g} from './ratings-harness.mjs';
 import {evaluateCatalogPosters,LEGACY_CATALOG_POSTER_KEYS} from '../src/domain/monitor-policy.js';
 import {unknownPosterCoverage} from '../src/canonical-poster-read.js';
@@ -35,9 +36,10 @@ function setup(answer){
  bucket.set('enrichment/prediction-queue.json',{pending:[],refreshedAt:at(T0-3*H),lastBatch:null});
  const env=baseEnv(bucket,{MONITOR:'on',MONITOR_WEBHOOK_URL:'https://hooks.example/alert'}),reads=[];
  const get=env.BUCKET.get.bind(env.BUCKET);env.BUCKET.get=async(key,...rest)=>{reads.push(key);return get(key,...rest);};
- return {bucket,env,world,sent,reads,M:g(ctx,'Monitor')};
+ const store=attachMonitor({ctx,env,bucket});
+ return {store,bucket,env,world,sent,reads,M:g(ctx,'Monitor')};
 }
-const state=bucket=>bucket.snapshot()[KEY],posters=doc=>doc.streams.find(item=>item.stream==='catalog_posters');
+const state=bucket=>bucket.value(KEY),posters=doc=>doc.streams.find(item=>item.stream==='catalog_posters');
 
 // 1. The numbers reach the Monitor document and the read-only status; no legacy poster object is read, only the Monitor's own document is written.
 {
@@ -64,10 +66,10 @@ const state=bucket=>bucket.snapshot()[KEY],posters=doc=>doc.streams.find(item=>i
  const {bucket,env,M}=setup(undefined);await M.run(env,{now:T0});
  assert.equal(posters(state(bucket)),undefined,'without the reader in the bundle there is no poster stream, as for the other optional modules; never a healthy one');
 }
-// 3. The markers of the footer are carried unchanged and never created here; an open or queued alert of the retired checkpoint states leaves without a message.
+// 3. The import mark keeps the two poster markers of the document it replaced, for a rolled-back Worker (ADR 0272 decision 6); an open or queued alert of the retired checkpoint states leaves without a message.
 {
  const {bucket,env,M}=setup(read);await M.run(env,{now:T0});
- assert.deepEqual([state(bucket).catalogPostersBaselineAt,state(bucket).catalogPostersSeenAt],[null,null]);
+ const mark=bucket.snapshot()[KEY];assert.deepEqual([mark.catalogPostersBaselineAt,mark.catalogPostersSeenAt],[null,null]);
 }
 {
  const {bucket,env,M,sent}=setup(read);await M.run(env,{now:T0});
@@ -77,7 +79,7 @@ const state=bucket=>bucket.snapshot()[KEY],posters=doc=>doc.streams.find(item=>i
   outbox:[{key,kind:'reminder',severity:'degraded',stream:'catalog_posters',message:'old',id:key+'|reminder|x',queuedAt:at(T0-H)}]});
  sent.length=0;await M.run(env,{now:T0+H});
  const next=state(bucket);
- assert.deepEqual([next.catalogPostersBaselineAt,next.catalogPostersSeenAt],[at(T0-9*H),at(T0-8*H)]);
+ const mark=bucket.snapshot()[KEY];assert.deepEqual([mark.catalogPostersBaselineAt,mark.catalogPostersSeenAt],[at(T0-9*H),at(T0-8*H)]);
  assert.equal(next.alerts.issues[key],undefined);assert.equal(next.outbox.some(item=>item.key===key),false);
  assert.equal(sent.some(body=>body.includes(key)||/Постеры/.test(body)),false,'neither the old alert nor a recovery is sent');
 }

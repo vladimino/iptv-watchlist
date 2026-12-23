@@ -61,12 +61,44 @@ export const FILES={
  "admin-limbo-api.mjs": {
   "suite": "core"
  },
+ "admin-live-all-catalogue-mutation.mjs": {
+  "suite": "non-functional",
+  "kind": "mutation",
+  "note": "AIR-1026: one-rule mutants of the all-catalogue Admin reads in the built bundle; each is killed by admin-live-all-catalogue."
+ },
+ "admin-live-all-catalogue.mjs": {
+  "suite": "core"
+ },
  "admin-live-film-queues-mutation.mjs": {
   "suite": "non-functional",
   "kind": "mutation",
   "note": "AIR-1024: one-rule mutants of the live Film queue routes in the built bundle; each is killed by admin-live-film-queues."
  },
  "admin-live-film-queues.mjs": {
+  "suite": "core"
+ },
+ "admin-live-health-mutation.mjs": {
+  "suite": "non-functional",
+  "kind": "mutation",
+  "note": "AIR-1028: one-rule mutants of live programme Health in the built bundle; each is killed by admin-live-health."
+ },
+ "admin-live-health.mjs": {
+  "suite": "core"
+ },
+ "admin-live-limbo-mutation.mjs": {
+  "suite": "non-functional",
+  "kind": "mutation",
+  "note": "AIR-1030: one-rule mutants of live Limbo and identity work in the built bundle; each is killed by admin-live-limbo."
+ },
+ "admin-live-limbo.mjs": {
+  "suite": "core"
+ },
+ "admin-live-person-queues-mutation.mjs": {
+  "suite": "non-functional",
+  "kind": "mutation",
+  "note": "AIR-1025: one-rule mutants of the live Person queue reads in the built bundle; each is killed by admin-live-person-queues."
+ },
+ "admin-live-person-queues.mjs": {
   "suite": "core"
  },
  "admin-live-reader-mutation.mjs": {
@@ -298,9 +330,6 @@ export const FILES={
  "letterboxd-admission-closed.mjs": {
   "suite": "core"
  },
- "letterboxd-admission-cutover-operator.mjs": {
-  "suite": "core"
- },
  "letterboxd-admission-documents.mjs": {
   "suite": "core"
  },
@@ -431,6 +460,9 @@ export const FILES={
  "person-catalog-shapes.mjs": {
   "suite": "core"
  },
+ "page-titles.mjs": {
+  "suite": "core"
+ },
  "person-catalog-shell.mjs": {
   "suite": "core"
  },
@@ -505,6 +537,9 @@ export const FILES={
   "suite": "core"
  },
  "canonical-person-name-link-rearm.mjs": {
+  "suite": "core"
+ },
+ "canonical-person-name-link-tv.mjs": {
   "suite": "core"
  },
  "canonical-person-admin-identity.mjs": {
@@ -893,6 +928,14 @@ export const FILES={
   "suite": "core",
   "note": "AIR-1007. Numbered 0093 Stage C row fields: staged carrier equality, refusals (wrong predecessor, partial schema, repeat, missing trigger or table), populated v92 preserved, no backfill, CHECKs, no downgrade. Assignment is not an apply GO."
  },
+ "d1-migration-window-v93.mjs": {
+  "suite": "core",
+  "note": "AIR-1015. The shared operator window v93 to v94 for numbered 0094 (Monitor control state, assigned, not applied; 0093 must already be applied): pins and reference, status, one atomic apply, refusals before any write, lost-response classification."
+ },
+ "migration-0094-monitor-control-state.mjs": {
+  "suite": "core",
+  "note": "AIR-1015. Numbered 0094 Monitor control state: staged carrier equality, refusals (wrong predecessor, partial schema, repeat, missing trigger, incomplete 0093), no existing object changed, seed row, no downgrade. Assignment is not an apply GO."
+ },
  "events-d1-http-env.mjs": {
   "suite": "core",
   "note": "AIR-948 CI-3: retain. world() is about 31 ms per call on a cached migration; the limited D1 stand-in calls now use the persistent SQLite helper through an explicit limit tuple (36 s to 10 s). Every assertion is unchanged."
@@ -1121,9 +1164,6 @@ export const FILES={
  "letterboxd-claim-historical-production.mjs": {
   "suite": "core"
  },
- "letterboxd-frozen-pair-claim.mjs": {
-  "suite": "core"
- },
  "film-metadata-provenance.mjs": {
   "suite": "core"
  },
@@ -1337,6 +1377,9 @@ export const FILES={
  "personal-guards.mjs": {
   "suite": "core"
  },
+ "personal-retired-tables.mjs": {
+  "suite": "core"
+ },
  "personal-claim-planner.mjs": {
   "suite": "core"
  },
@@ -1413,6 +1456,9 @@ export const FILES={
   "suite": "core"
  },
  "availability-window.mjs": {
+  "suite": "core"
+ },
+ "guide-window.mjs": {
   "suite": "core"
  },
  "availability-parity.mjs": {
@@ -1520,9 +1566,6 @@ export const FILES={
   "suite": "core"
  },
  "film-aggregate-bundle-scope.mjs": {
-  "suite": "core"
- },
- "film-aggregate-activation-preflight-production.mjs": {
   "suite": "core"
  },
  "film-aggregate-prediction-route.mjs": {
@@ -2015,9 +2058,6 @@ export const FILES={
  "letterboxd-claim-provenance-d1.mjs": {
   "suite": "core"
  },
- "letterboxd-inferred-pair-repair.mjs": {
-  "suite": "core"
- },
  "letterboxd-view-double.mjs": {
   "suite": "core"
  },
@@ -2366,6 +2406,9 @@ export const FILES={
   "suite": "core"
  },
  "film-detail-credits.mjs": {
+  "suite": "core"
+ },
+ "film-detail-base-read.mjs": {
   "suite": "core"
  },
  "film-search-parity-roundtrips.mjs": {
@@ -3182,25 +3225,19 @@ export const FILES={
  "migration-pattern-limit.mjs": {
   "suite": "core"
  },
- "mirror-fallback-client.mjs": {
-  "suite": "core"
- },
- "mirror-fallback-routes.mjs": {
-  "suite": "core"
- },
  "cohort-fanout.mjs": {
   "suite": "core"
  },
  "cohort-memory-harness-validation.mjs": {
   "suite": "core"
  },
- "mirror-fault-classifier.mjs": {
+ "programme-load-failure-client.mjs": {
   "suite": "core"
  },
- "mirror-read-write-fence.mjs": {
+ "programme-load-failure-routes.mjs": {
   "suite": "core"
  },
- "mirror-read.mjs": {
+ "storage-fault-classifier.mjs": {
   "suite": "core"
  },
  "monitor-policy.mjs": {
@@ -3222,6 +3259,13 @@ export const FILES={
   "suite": "core"
  },
  "monitor-telegram.mjs": {
+  "suite": "core"
+ },
+ "monitor-d1.mjs": {
+  "suite": "support",
+  "note": "AIR-1017 library: the Monitor D1 tables of the real migration chain on the sqlite D1 stand-in, and the document view of the rows that the Monitor tests read. Executing this file runs no check."
+ },
+ "monitor-d1-runtime.mjs": {
   "suite": "core"
  },
  "mood-vocabulary.mjs": {
@@ -3472,9 +3516,6 @@ export const FILES={
   "suite": "core",
   "note": "Published-generation start boundaries. No wall-clock bound."
  },
- "prediction-quality.mjs": {
-  "suite": "core"
- },
  "prediction-queue-budget.mjs": {
   "suite": "core",
   "note": "The encoded queue must fit the character cap. Write time is only logged."
@@ -3510,9 +3551,6 @@ export const FILES={
   "suite": "core"
  },
  "prediction-recovery-intent.mjs": {
-  "suite": "core"
- },
- "prediction-alias-census.mjs": {
   "suite": "core"
  },
  "prediction-recovery-slots.mjs": {

@@ -61,8 +61,6 @@ const assignRow=(file,film,channel,start,key='obs-1')=>sql(file,`INSERT INTO pub
  assert.deepEqual(at,read,'readDocumentAt of the programme is the completed read');
  const watch=await PublishedEpg.readDocumentAt(env,'run-c','watchlist',7);
  assert.deepEqual(watch.films.map(film=>film.id),['member-1','member-2'],'the watchlist document never gains a catalog Film');
- const snapshot=await PublishedEpg.authoritativeSnapshot(env);
- assert.deepEqual(snapshot.programme,read,'the projector snapshot is the completed programme');
  assert.equal(sql(file,'SELECT generation FROM published_epg_authority')[0].generation,7,'assigned rows never move the published generation');
  assert.equal(sql(file,"SELECT COUNT(*) AS n FROM published_epg_member WHERE kind='programme'")[0].n,2,'a catalog Film is not a member');
 }

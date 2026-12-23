@@ -6,11 +6,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-const READ = 'src/admin/read.js', CL = 'src/admin/client.js', PV = 'src/admin/person-view.js', PAGE = 'public/admin.js';
+const CL = 'src/admin/client.js', PV = 'src/admin/person-view.js', PAGE = 'public/admin.js';
 const MUTANTS = [
-  [READ, 'a canonical-mode queue record keeps the snapshot name review', "&&await CanonicalPersonOwnerPreview.canonicalMode(env))return", "&&false)return"],
-  [READ, 'a legacy-mode record is marked canonical', "&&await CanonicalPersonOwnerPreview.canonicalMode(env))return", "&&true)return"],
-  [CL, 'the queue view does not open the canonical card', "if(state.kind==='person'&&view.entity?.canonicalPerson){", "if(false){"],
+  [CL, 'the queue view does not open the canonical card', "calls.push(['canonicalPerson',loadAdminPersonDetail(", "void(['canonicalPerson',loadAdminPersonDetail("],
   [PV, 'the card links keep the queue', "state = {...state, queue: ''};\n  if (!detail", "if (!detail"],
   [PAGE, 'a click on a card link keeps the queue', "if (link.closest && link.closest('[data-admin-person-detail]')) state.queue = '';", ""],
 ];

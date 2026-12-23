@@ -1,10 +1,10 @@
 // Limbo inventory: the per-subject view of a data health evaluation. It takes the issues the health model produced
 // for films and unresolved observations, names the cause each subject is waiting on, keeps the model's order, and
-// filters and pages the list deterministically. No I/O, no clock: the evaluation already carries `now`, and every
-// page of one evaluation is cut from the same list. Nothing here retries, resets or writes; `action` is a statement
+// filters and pages the list deterministically by keyset. No I/O, no clock: the evaluation already carries `now`, and a
+// later page is evaluated under the clock of the first one. Nothing here retries, resets or writes; `action` is a statement
 // about the subject, not a button.
 
-export const LIMBO_INVENTORY_VERSION = 1;
+export const LIMBO_INVENTORY_VERSION = 2;
 export const LIMBO_KINDS = ['film', 'observation'];
 export const LIMBO_SUBSYSTEMS = ['identity', 'metadata', 'localization', 'fingerprint', 'prediction'];
 export const LIMBO_CAUSES = ['retry_eligible', 'stalled', 'backoff', 'pending', 'manual_review', 'stale_projection', 'external_archive', 'unknown'];
@@ -67,11 +67,11 @@ function limboAge(issue) {
 
 const LIMBO_DIAGNOSTIC_KEYS = ['status', 'nextAction', 'failureReason', 'retryScope', 'lastRunId', 'queued', 'terminalReason', 'queueRefreshedAt'];
 
-function limboDiagnostics(issue) {
-  const provenance = limboObject(issue.provenance) ? issue.provenance : {};
+function limboDiagnostics(source, attempts) {
+  const provenance = limboObject(source) ? source : {};
   const picked = {};
   for (const key of LIMBO_DIAGNOSTIC_KEYS) if (provenance[key] !== undefined) picked[key] = provenance[key];
-  picked.attempts = issue.progress?.attempts ?? null;
+  picked.attempts = attempts;
   picked.rule = provenance.rule ?? null;
   return picked;
 }
@@ -91,6 +91,28 @@ function limboObservation(key, record) {
   return {key, title: typeof record?.title === 'string' ? record.title : null, year: record?.year ?? null, programmeRunId: record?.programmeRunId ?? null};
 }
 
+// The evaluation shares one frozen object between the issues that carry an equal value. What an item derives from such a part is built once and shared the same way; a part that belongs to one
+// issue is not kept here.
+function limboOnce(build) {
+  const built = new Map();
+  return (part, ...rest) => {
+    if (!part || !Object.isFrozen(part)) return build(part, ...rest);
+    let known = built.get(part);
+    if (!known) built.set(part, known = new Map());
+    const key = JSON.stringify(rest);
+    if (!known.has(key)) known.set(key, Object.freeze(build(part, ...rest)));
+    return known.get(key);
+  };
+}
+
+function limboProgress(progress) {
+  return {status: progress?.status ?? 'not_applicable', reason: progress?.reason ?? null, retryAt: progress?.retryAt ?? null, attempts: progress?.attempts ?? null, thresholdMs: progress?.thresholdMs ?? null, overdueMs: progress?.overdueMs ?? null};
+}
+
+function limboFilm(issue, record) {
+  return {id: record?.id ?? issue.subject.id, storedId: record?.storedId ?? null, title: limboTitle(record), year: record?.year ?? null, inProgramme: Boolean(record && record.storedId && record.inProgramme !== false), identity: limboIdentity(record)};
+}
+
 // One item per film or observation issue of the inventory subsystems, in the order of the health result. `context.films`
 // maps a record id to the Film record the evaluation saw, so an item can name the film and link to it; `context.observations`
 // lists the observation index records the evaluation saw, so an observation item can name its title.
@@ -99,6 +121,15 @@ export function limboItems(health, context) {
   const films = context?.films instanceof Map ? context.films : new Map((Array.isArray(context?.films) ? context.films : []).filter(record => record && typeof record.id === 'string').map(record => [record.id, record]));
   const observations = new Map((Array.isArray(context?.observations) ? context.observations : []).filter(record => record && typeof record.key === 'string').map(record => [record.key, record]));
   const items = [];
+  const progressOf = limboOnce(limboProgress);
+  const evidenceOf = limboOnce((evidence, observedAt) => ({...(evidence || {}), observedAt}));
+  const diagnosticsOf = limboOnce(limboDiagnostics);
+  // Several issues of one film name the same film: its description and its links are one object.
+  const described = new Map();
+  const filmOf = (issue, record) => {
+    if (!described.has(issue.subject.id)) described.set(issue.subject.id, {film: limboFilm(issue, record), links: limboLinks('film', record)});
+    return described.get(issue.subject.id);
+  };
   // `release` lets a caller that owns the issue array drop each issue once its item exists, so the two lists are never both whole.
   const release = context?.release === true;
   for (let index = 0; index < issues.length; index++) {
@@ -107,7 +138,7 @@ export function limboItems(health, context) {
     const kind = issue?.subject?.kind;
     if (!LIMBO_KINDS.includes(kind) || !LIMBO_SUBSYSTEMS.includes(issue.subsystem)) continue;
     const record = kind === 'film' ? films.get(issue.subject.id) || null : null;
-    const progress = issue.progress || {};
+    const about = kind === 'film' ? filmOf(issue, record) : {film: null, links: limboLinks(kind, record)};
     items.push({
       id: issue.id,
       kind,
@@ -117,16 +148,16 @@ export function limboItems(health, context) {
       category: issue.category,
       severity: issue.severity,
       reason: issue.reason,
-      film: kind === 'film' ? {id: record?.id ?? issue.subject.id, storedId: record?.storedId ?? null, title: limboTitle(record), year: record?.year ?? null, inProgramme: Boolean(record && record.storedId && record.inProgramme !== false), identity: limboIdentity(record)} : null,
+      film: about.film,
       age: limboAge(issue),
-      progress: {status: progress.status ?? 'not_applicable', reason: progress.reason ?? null, retryAt: progress.retryAt ?? null, attempts: progress.attempts ?? null, thresholdMs: progress.thresholdMs ?? null, overdueMs: progress.overdueMs ?? null},
+      progress: progressOf(issue.progress),
       freshness: issue.freshness ?? null,
       action: issue.action,
-      evidence: {...(issue.evidence || {}), observedAt: issue.observedAt ?? null},
+      evidence: evidenceOf(issue.evidence, issue.observedAt ?? null),
       threshold: issue.threshold ?? null,
-      diagnostics: limboDiagnostics(issue),
+      diagnostics: diagnosticsOf(issue.provenance, issue.progress?.attempts ?? null),
       affected: issue.affected ?? null,
-      links: limboLinks(kind, record),
+      links: about.links,
       ...(kind === 'observation' ? {observation: limboObservation(issue.subject.id, observations.get(issue.subject.id))} : {}),
     });
   }
@@ -231,35 +262,46 @@ function limboEncode(payload) {
   return btoa(binary).replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/g, '');
 }
 
-function limboDecode(cursor) {
-  if (typeof cursor !== 'string' || !cursor) return null;
+// The contract, the filter key, the limit, the evaluation clock of the first page and the order key of the last item served.
+// Anything else (another contract, filter or limit, a damaged value) is null.
+export function limboCursor(raw, {key, limit}) {
+  if (typeof raw !== 'string' || !raw) return null;
   try {
-    const padded = cursor.replaceAll('-', '+').replaceAll('_', '/') + '='.repeat((4 - cursor.length % 4) % 4);
+    const padded = raw.replaceAll('-', '+').replaceAll('_', '/') + '='.repeat((4 - raw.length % 4) % 4);
     const bytes = Uint8Array.from(atob(padded), char => char.charCodeAt(0));
     const payload = JSON.parse(new TextDecoder().decode(bytes));
-    if (payload?.v !== 1 || typeof payload.key !== 'string' || typeof payload.id !== 'string' || !Number.isInteger(payload.index) || payload.index < 0 || !Number.isInteger(payload.limit) || !Number.isInteger(payload.total)) return null;
+    if (payload?.v !== LIMBO_INVENTORY_VERSION || payload.key !== key || payload.limit !== limit || !Number.isInteger(payload.now) || payload.now <= 0) return null;
+    if (!Array.isArray(payload.last) || payload.last.length !== 6 || payload.last.some(part => typeof part !== 'string')) return null;
     return payload;
   } catch {
     return null;
   }
 }
 
-// One page of an already filtered list. `limit` is required, an integer from 1 to 25. The cursor binds the filter key,
-// the limit, the list length and the id at its position, so a cursor from another filter, another limit or another
-// evaluation is `stale_cursor`, not a page from the wrong place.
+// The health model's order key of an item: severity, category, subsystem, subject kind, subject id, issue id.
+const limboOrder = item => [item.severity, item.category, item.subsystem, item.kind, String(item.subjectId), item.id];
+const limboIssue = ([severity, category, subsystem, kind, subject, id]) => ({severity, category, subsystem, subject: {kind, id: subject}, id});
+
+// One page of an already filtered list in the health model's order; `compare` is that model's comparator. `limit` is
+// required, an integer from 1 to 25. The next page starts strictly after the order key of the last item served, so an
+// item that appears, leaves or changes elsewhere in the list never invalidates the cursor.
 export function pageLimboItems(items, options) {
   if (!Array.isArray(items)) return {error: 'invalid_items'};
   const limit = options?.limit;
   if (!Number.isInteger(limit) || limit < 1 || limit > LIMBO_LIMIT_MAX) return {error: 'invalid_limit'};
   const key = typeof options?.key === 'string' ? options.key : '';
+  const compare = options.compare;
   let start = 0;
-  if (options?.cursor !== undefined && options.cursor !== null) {
-    const payload = limboDecode(options.cursor);
-    if (!payload || payload.key !== key || payload.limit !== limit || payload.total !== items.length || items[payload.index]?.id !== payload.id) return {error: 'stale_cursor'};
-    start = payload.index + 1;
+  let now = options.now;
+  if (options.cursor !== undefined && options.cursor !== null) {
+    const payload = limboCursor(options.cursor, {key, limit});
+    if (!payload) return {error: 'stale_cursor'};
+    now = payload.now;
+    const last = limboIssue(payload.last);
+    start = items.findIndex(item => compare(limboIssue(limboOrder(item)), last) > 0);
+    if (start < 0) start = items.length;
   }
   const slice = items.slice(start, start + limit);
-  const last = start + slice.length - 1;
-  const next = items[last + 1];
-  return {items: slice, total: items.length, nextCursor: next ? limboEncode({v: 1, key, limit, total: items.length, index: last, id: items[last].id}) : null};
+  const more = start + slice.length < items.length;
+  return {items: slice, total: items.length, nextCursor: more ? limboEncode({v: LIMBO_INVENTORY_VERSION, key, limit, now, last: limboOrder(slice.at(-1)), ...(options.observed === true ? {o: 1} : {}), ...(options.unread?.length ? {u: options.unread} : {})}) : null};
 }

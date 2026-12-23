@@ -92,11 +92,14 @@ export function viewEntryOf(facts,moodFacet=null){
 // The scoped read: for the keys a consumer actually needs, the typed state per key and the view entry. `facade` is the P17a facade. Nothing is read for a key that is not `resolved`, and one Film reached by two keys
 // is read once. Films are read in pages of the facade's allowance under ONE route observation (a page that answers another route or token refuses the whole answer): the candidate set is never truncated.
 // A route or token problem is every key's `unknown`, never a partial or mixed answer.
-export async function readViewEntries({env,facade,keys,moodFacet=null,budget=null,pageSize=MAX_FILMS_PER_CALL}){
+export async function readViewEntries({env,facade,keys,moodFacet=null,budget=null,pageSize=MAX_FILMS_PER_CALL,timings=null}){
+ // AIR-993: `timings`, when given, receives the milliseconds of the identity, facts and spelling steps (no key or payload).
+ let mark=Date.now();const took=name=>{if(timings){const now=Date.now();timings[name]=now-mark;mark=now;}};
  const db=env?.DB??null;
  if(!db||typeof db.prepare!=='function')throw new PredictionViewError('d1_binding_required');
  if(!facade||typeof facade.viewFacts!=='function')throw new PredictionViewError('facade_required');
  const {byKey:resolved,captures}=await resolveStorageKeys(env,keys,{budget});
+ took('identity');
  const filmIds=[...new Set(Object.values(resolved).filter(row=>row.state==='resolved').map(row=>row.filmId))];
  const films={};let route=null,token=null;
  for(let at=0;at<filmIds.length;at+=pageSize){
@@ -105,6 +108,7 @@ export async function readViewEntries({env,facade,keys,moodFacet=null,budget=nul
   route=page.route;token=page.token;
   Object.assign(films,page.films);
  }
+ took('facts');
  // A historical payload spelling of an imported version is proved through the SAME shared identity contract (one batch for all such spellings): it must resolve to exactly the Film that owns the version. A spelling that
  // resolves elsewhere, is retired, conflicting, absent or unreadable leaves the version unproved (typed `unknown`, never guessed). Its read-set is closed with the others.
  const spellings=[...new Set(Object.values(films).map(f=>f.payloadFilmSpelling).filter(Boolean))];
@@ -118,6 +122,7 @@ export async function readViewEntries({env,facade,keys,moodFacet=null,budget=nul
    if(answer?.state!=='resolved'||answer.filmId!==filmId){films[filmId]={...facts,state:'unknown',reason:'payload_film',prediction:null};}
   }
  }
+ took('spellings');
  const byKey=Object.create(null);
  for(const key of new Set(keys)){
   const mapping=resolved[key];
@@ -190,8 +195,8 @@ export function createPredictionViewRead({facadeFor,recoveryFor=null}){
    let provider=null,pinnedRevision=null;
    return {
     token:pinned.token,
-    async read(keys,moodFacet=null){
-     const answer=await readViewEntries({env,facade,keys,moodFacet});
+    async read(keys,moodFacet=null,timings=null){
+     const answer=await readViewEntries({env,facade,keys,moodFacet,timings});
      if(answer.route!==null&&(answer.route!==pinned.route||answer.token!==pinned.token))throw refuse('prediction_view_route_moved');
      for(const capture of answer.captures)captures.set(capture.digest,capture);
      for(const [key,state] of Object.entries(answer.byKey))if(state.filmId)owners.set(key,ownerRecordOf(state.filmId,state));

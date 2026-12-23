@@ -214,6 +214,16 @@ const undated = one(checkResult(evaluate(complete({letterboxd: {observedAt: NOW,
 assert.deepEqual([undated.reason, undated.freshness.status, undated.evidence.completeness, undated.evidence.missing], ['baseline_age_unknown', 'unknown', 'partial', ['baseline.confirmedAt']]);
 const noBaseline = one(checkResult(evaluate(complete({letterboxd: {observedAt: NOW, baseline: null}}))), 'letterboxd_archive/external_refresh/archive:letterboxd');
 assert.deepEqual([noBaseline.severity, noBaseline.reason, noBaseline.evidence.completeness], ['warning', 'baseline_missing', 'complete']);
+// AIR-1028: records without a retrieval time. No freshness judgement, one subsystem issue, and the subsystem is never clear; missing and partial are still reported.
+const unevaluated = checkResult(evaluate(complete({metadataAge: 'unevaluated', films: [film('film:ok', {metadata: {status: 'present'}})]})));
+assert.deepEqual(unevaluated.issues.map(item => [item.id, item.category, item.reason, item.severity, item.affected.count]), [['metadata/incomplete/subsystem:metadata', 'incomplete', 'metadata_age_unknown', 'info', 0]]);
+assert.deepEqual([unevaluated.subsystems.metadata.status, unevaluated.subsystems.identity.status], ['attention', 'clear']);
+for (const coverage of [{films: 'complete'}, undefined]) assert.equal(evaluate(complete({metadataAge: 'unevaluated', coverage, films: []})).subsystems.metadata.status, 'attention', 'never clear and never clear_in_scope');
+const gaps = evaluate(complete({metadataAge: 'unevaluated', films: [film('film:gone', {metadata: {status: 'missing'}}), film('film:half', {metadata: {status: 'partial'}})]}));
+assert.deepEqual(only(gaps, 'metadata').map(item => item.reason).sort(), ['metadata_age_unknown', 'metadata_missing', 'metadata_partial']);
+assert.deepEqual(only(evaluate(complete({metadataAge: 'unevaluated', films: undefined})), 'metadata').filter(item => item.reason === 'metadata_age_unknown'), [], 'no Films read, nothing to declare');
+assert.ok(!evaluate(complete({films: []})).issues.some(item => item.reason === 'metadata_age_unknown'), 'only the composer declares it');
+
 // A pointer that is not published is critical, and a missing publication time is incomplete rather than stale.
 const withheld = one(checkResult(evaluate(complete({published: {...published, phase: 'withheld'}}))), 'programme/incomplete/generation:gen-2');
 assert.deepEqual([withheld.severity, withheld.reason], ['critical', 'generation_not_published']);
@@ -526,6 +536,20 @@ evaluateDataHealth(original);
 assert.deepEqual(original, copy, 'the snapshot is not modified');
 assert.deepEqual(plain(evaluateDataHealth(original)), plain(evaluateDataHealth(structuredClone(original))), 'the same snapshot gives the same result');
 assert.equal(JSON.stringify(evaluateDataHealth(original)).includes('undefined'), false);
+
+// Issues of one evaluation share one frozen object per equal evidence, action and provenance; a part with a timestamp of its own stays the issue's own.
+{
+  const stuck = id => film(id, {metadata: {status: 'missing'}, identity: {status: 'unresolved', updatedAt: at(id === 'film:s1' ? -20 * D : -21 * D)}});
+  const {issues} = evaluateDataHealth(complete({films: [stuck('film:s1'), stuck('film:s2')]}));
+  const [m1, m2] = issues.filter(item => item.subsystem === 'metadata' && item.subject.kind === 'film'), [i1, i2] = issues.filter(item => item.subsystem === 'identity' && item.subject.kind === 'film');
+  for (const part of ['evidence', 'action', 'provenance', 'threshold', 'freshness', 'progress']) {
+    assert.equal(m1[part], m2[part], part + ' is one object');
+    assert.ok(Object.isFrozen(m1[part]));
+  }
+  assert.ok(Object.isFrozen(m1.evidence.missing) && Object.isFrozen(m1.evidence.anomalies));
+  assert.notEqual(i1.progress.sinceProgressMs, i2.progress.sinceProgressMs);
+  assert.ok(!Object.isFrozen(i1.progress), 'a dated progress is not kept in the shared set');
+}
 
 // Stable ids and the comparator.
 assert.equal(healthIssueId('identity', 'stuck', {kind: 'film', id: 'film:x'}), 'identity/stuck/film:film:x');

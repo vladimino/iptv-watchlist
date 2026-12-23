@@ -34,6 +34,7 @@ const HEALTH_REASON_TEXT = {
   metadata_stale: 'Метаданные старше окна свежести.',
   metadata_partial: 'Метаданные неполные.',
   metadata_missing: 'Метаданные отсутствуют.',
+  metadata_age_unknown: 'Возраст метаданных не оценивается: время загрузки не хранится.',
   eligible_work_without_runs: 'Есть работа для прогнозов, но запусков или проверок не было.',
   all_deferred_by_retry: 'Вся оставшаяся работа отложена повторами.',
   prediction_retry_exhausted: 'Автоматический повтор прогноза исчерпан; нужен разбор владельца.',
@@ -123,7 +124,7 @@ function healthSubsystemCard(name, entry, derived) {
 const HEALTH_LIMB_SUBSYSTEMS = new Set(['identity', 'metadata', 'localization', 'fingerprint', 'prediction']);
 
 function healthSituation(group) {
-  if (group.reason === 'evidence_not_supplied' || group.reason === 'evidence_object_missing' || group.reason === 'progress_unknown') return 'неизвестно';
+  if (group.reason === 'evidence_not_supplied' || group.reason === 'evidence_object_missing' || group.reason === 'progress_unknown' || group.reason === 'metadata_age_unknown') return 'неизвестно';
   if ((group.freshness || {}).unknown || (group.progress || {}).unknown) return 'неизвестно';
   if (group.reason === 'retry_waiting' || (group.progress || {}).waiting) return 'ожидание';
   if (group.category === 'stale' || (group.freshness || {}).stale) return 'устарело';
@@ -136,7 +137,7 @@ const HEALTH_ELIGIBILITY_SHORT = {
   evidence_incomplete: 'данных мало', generation_changed: 'поколение сменилось', manual_review_required: 'нужна ручная проверка',
   identity_unverified: 'идентичность не подтверждена', terminal: 'терминально', owner_input_required: 'нужен ввод', already_queued: 'уже в очереди',
 };
-const HEALTH_GAP_REASONS = new Set(['evidence_not_supplied', 'evidence_object_missing', 'progress_unknown']);
+const HEALTH_GAP_REASONS = new Set(['evidence_not_supplied', 'evidence_object_missing', 'progress_unknown', 'metadata_age_unknown']);
 const HEALTH_WAIT_REASONS = new Set(['retry_waiting', 'work_pending', 'work_queued', 'all_deferred_by_retry']);
 const HEALTH_WAIT_ELIGIBILITY = new Set(['in_backoff', 'awaiting_progress', 'already_queued']);
 
@@ -172,7 +173,7 @@ function healthNextStep(group) {
     const changed = action.reason === 'generation_changed' ? 'Поколение сменилось. ' : '';
     return `${changed}Обновить оценку можно кнопкой «Перечитать».${links}`;
   }
-  if (group.reason === 'evidence_not_supplied' || group.reason === 'evidence_object_missing' || (group.reason === 'progress_unknown' && group.subjectKind === 'catalog' && !(group.affected > 0))) {
+  if (group.reason === 'evidence_not_supplied' || group.reason === 'evidence_object_missing' || group.reason === 'metadata_age_unknown' || (group.reason === 'progress_unknown' && group.subjectKind === 'catalog' && !(group.affected > 0))) {
     return `Проверить нельзя: данных не хватает.${links}`;
   }
   if (healthRoutine(group)) {
@@ -203,7 +204,7 @@ function healthAffectedText(group) {
   const evidence = group.evidence || {};
   const observed = (evidence.complete || 0) + (evidence.partial || 0);
   const posterUnknown = group.reason === 'progress_unknown' && group.subjectKind === 'catalog' && !(group.affected > 0);
-  const gap = group.reason === 'evidence_not_supplied' || group.reason === 'evidence_object_missing' || (!observed && (evidence.missing || 0) > 0) || posterUnknown;
+  const gap = group.reason === 'evidence_not_supplied' || group.reason === 'evidence_object_missing' || group.reason === 'metadata_age_unknown' || (!observed && (evidence.missing || 0) > 0) || posterUnknown;
   if (gap) return 'Неизвестно, сколько затронуто.';
   if (group.subjectKind === 'film') return healthPlural(group.affected || 0, 'фильм', 'фильма', 'фильмов');
   const kind = HEALTH_SUBJECT_TEXT[group.subjectKind] || group.subjectKind || 'запись';
@@ -467,9 +468,7 @@ function renderAdminHealth(body) {
 function healthState(mode, text) {
   const loading = document.querySelector('#admin-health-loading');
   const error = document.querySelector('#admin-health-error');
-  const stale = document.querySelector('#admin-health-stale');
   loading.hidden = mode !== 'loading';
   error.hidden = mode !== 'error';
   error.textContent = mode === 'error' ? text : '';
-  stale.hidden = mode !== 'stale';
 }

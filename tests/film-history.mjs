@@ -364,7 +364,7 @@ INSERT INTO prediction_lineage (film_id,replaced_at,predicted_rating,taste_profi
   ({data}=await history('filmId=lone4600',ratingsEnv()));assert.equal(data.events.filter(e=>e.type==='diary_viewing').length,3);
   // A held ratings domain refuses; an unreadable one is a typed 503; neither falls back to the stale R2 Diary.
   {const file=database('open',ratingsRows+"UPDATE ratings_domain_authority SET cutover='held' WHERE id=1;");({status,data}=await history('filmId=tmdb_4600',{...env,DB:d1Standin(file)}));assert.deepEqual([status,data.error,data.reason],[503,'ratings_unavailable','ratings_domain_not_authoritative']);}
-  {const file=database('open',ratingsRows+"DROP TABLE ratings_view;");({status,data}=await history('filmId=tmdb_4600',{...env,DB:d1Standin(file)}));assert.deepEqual([status,data.error],[503,'ratings_unavailable'],'a half-installed ratings domain fails closed');}
+  {const file=database('open',ratingsRows+"DROP TABLE ratings_domain_cas;");({status,data}=await history('filmId=tmdb_4600',{...env,DB:d1Standin(file)}));assert.deepEqual([status,data.error],[503,'ratings_unavailable'],'a half-installed ratings domain fails closed');}
   // ADR 0162: a ratings marker left in mode r2 is refused too, never read from R2.
   {const file=database('open',"UPDATE ratings_domain_authority SET generation=0 WHERE id=1;");({status,data}=await history('filmId=tmdb_4600',{...env,DB:d1Standin(file)}));assert.deepEqual([status,data.error],[503,'ratings_unavailable'],'a ratings marker in mode r2 is refused');}
   // Where the domain is not installed (the local stand-in), the R2 objects are read exactly as before.
@@ -390,5 +390,13 @@ INSERT INTO prediction_lineage (film_id,replaced_at,predicted_rating,taste_profi
  vm.runInContext('CanonicalCatalogReader.catalogReaderGate=globalThis.__gate;',ctx);
  const legacy=await history('filmId=nothing');
  assert.equal(legacy.status,200);assert.ok(legacy.data.schemaVersion);assert.equal(legacy.data.contract,undefined);
+ // AIR-996: with Stage A flipped the document-built page is refused, never answered without the documents; a held stage refuses too.
+ vm.runInContext('globalThis.__stage=LetterboxdFacts.stageAIsOpen;LetterboxdFacts.stageAIsOpen=async()=>true;',ctx);
+ const flipped=await history('filmId=nothing');
+ assert.deepEqual([flipped.status,flipped.data.error,flipped.data.reason],[503,'identity_unavailable','film_person_not_open']);
+ vm.runInContext(`LetterboxdFacts.stageAIsOpen=async()=>{throw Object.assign(new Error('held'),{code:'stage_a_unavailable'});};`,ctx);
+ const heldStage=await history('filmId=nothing');
+ assert.deepEqual([heldStage.status,heldStage.data.reason],[503,'stage_a_unavailable']);
+ vm.runInContext('LetterboxdFacts.stageAIsOpen=globalThis.__stage;',ctx);
 }
 console.log('Film history: validation, empty film, chronology, lineage gaps, version links, rationale per version, legacy log by both ids, no account URL, watchedAt unknown, rollback and re-apply, idempotent reads, paging and change refusal, ties, redirect, unreadable bundle, convergence overlay, Diary viewings by lid only (never slug), day-only ordering, day counts, lower bounds, unknown re-watch, undated entries, identity disagreement, Diary paging and change refusal, coverage and unreadable Diary passed');

@@ -15,7 +15,10 @@ const url=search=>Screen.pageHref(Screen.parse(search));
 const request=(search,cursor)=>Screen.requestPath(Screen.parse(search),cursor);
 assert.equal(url(''),'/people');
 assert.equal(url('?q=%20&role=x&watched=yes&sort=junk&dir=up&return=%2F'),'/people','unknown values are the defaults');
-assert.equal(url('?dir=desc&programme=1&watchlist=1&watched=1&role=both'),'/people?role=both&watched=1&watchlist=1&programme=1&sort=name&dir=desc');
+assert.equal(url('?dir=desc&sort=name&programme=1&watchlist=1&watched=1&role=both'),'/people?role=both&watched=1&watchlist=1&programme=1&sort=name&dir=desc');
+assert.equal(Screen.parse('').sort,'watched','the default order without a text is the watched count');
+assert.equal(url('?sort=watched'),'/people');
+assert.equal(url('?sort=name'),'/people?sort=name','an explicit order stays in the address');
 assert.equal(url('?sort=relevance'),'/people','relevance has no meaning without text');
 assert.equal(url('?q=a&sort=relevance&dir=desc'),'/people?q=a');
 assert.equal(url('?q=a&sort=name'),'/people?q=a&sort=name');
@@ -26,7 +29,7 @@ assert.equal(request(''),'/api/catalog/persons');
 const state=Screen.parse('');
 assert.equal(Screen.change(state,{q:'a'}).sort,'relevance','a text brings its default order');
 assert.equal(Screen.change(Screen.parse('?sort=films'),{q:'a'}).sort,'films','a chosen order is kept');
-assert.equal(Screen.change(Screen.parse('?q=a'),{q:''}).sort,'name');
+assert.equal(Screen.change(Screen.parse('?q=a'),{q:''}).sort,'watched');
 assert.equal(Screen.change(state,{q:'a',sort:'name',dir:'desc'}).dir,'desc');
 
 const refusal=(code,reason=null)=>{const body={contract:'person-catalog/1',state:'error',error:{code,reason}};frozen(body);return body;};
@@ -35,11 +38,12 @@ for(const code of ['stale_cursor','invalid_cursor','cursor_mismatch'])assert.equ
 assert.match(fail(503,'person_search_index_unbuilt').text,/Поиск по имени и список сейчас недоступны/);
 assert.match(fail(422,'sort_unavailable','query_too_broad','?q=a&sort=films').text,/числу фильмов доступна для более точного запроса/);
 assert.match(fail(422,'sort_unavailable','query_too_broad','?q=a&sort=watched').text,/числу просмотренных/);
-assert.deepEqual(fail(503,'unavailable','x','?watched=1').actions.map(item=>item[0]),['retry','reset']);
+assert.deepEqual(fail(503,'unavailable','x','?watched=1&sort=name').actions.map(item=>item[0]),['retry','reset']);
+assert.deepEqual(fail(503,'unavailable','x').actions.map(item=>item[0]),['retry','by-name'],'the default order is a count order: the name order stays reachable');
 assert.deepEqual(fail(503,'unavailable','x','?sort=films').actions.map(item=>item[0]),['retry','by-name']);
 assert.deepEqual(fail(503,'unavailable','x','?role=actor&sort=watched').actions.map(item=>item[0]),['retry','reset','by-name'],'a filter does not hide the way out of an unread count order');
-assert.match(fail(503,'unavailable','secret_reason').text,/не значит, что людей в нём нет/);
-assert.doesNotMatch(fail(503,'unavailable','secret_reason').text,/secret/);
+assert.match(fail(503,'unavailable','secret_reason','?sort=name').text,/не значит, что людей в нём нет/);
+assert.doesNotMatch(fail(503,'unavailable','secret_reason','?sort=name').text,/secret/);
 assert.match(fail(400,'invalid_request','query_too_long','?q=a').text,/длиннее 200/);
 assert.equal(Screen.failure(0,null,state).text,'Не удалось загрузить список.');
 assert.equal(Screen.failure(502,{error:{code:'stale_cursor'}},state).kind,'error','only the contract names a typed error');
@@ -83,10 +87,10 @@ const portrait=fixture('list-ok').items[1].portrait;
 const person=(id,extra={})=>({personId:'person:actor/'+id,name:'Человек '+id,originalName:null,roles:['actor'],counters:{films:2,watched:0},portrait,...extra});
 const page=(ids,extra={})=>({contract:'person-catalog/1',state:'ok',items:ids.map(id=>typeof id==='object'?id:person(id)),...extra});
 
-function open(search='',{navigation='push'}={}){
+function open(search='',{navigation='push',observer}={}){
  const calls=[],timers=new Map();let timerId=0;
  const window={scrollY:0,listeners:new Set(),addEventListener(_,listener){this.listeners.add(listener);},removeEventListener(_,listener){this.listeners.delete(listener);},scrollTo(_,y){this.scrollY=y;}};
- const screen=Screen.create({window,document:doc,setTimeout:(run,ms)=>{assert.equal(ms,Screen.DEBOUNCE_MS);timers.set(++timerId,run);return timerId;},clearTimeout:id=>timers.delete(id),
+ const screen=Screen.create({window,document:doc,...(observer?{scrollTail:Tail,IntersectionObserver:observer}:{}),setTimeout:(run,ms)=>{assert.equal(ms,Screen.DEBOUNCE_MS);timers.set(++timerId,run);return timerId;},clearTimeout:id=>timers.delete(id),
   fetch:(path,options)=>new Promise((resolve,reject)=>{
    calls.push({path,signal:options.signal,
     answer:async(body,http=200)=>{frozen(body);resolve({status:http,json:async()=>body});await tick();},
@@ -107,6 +111,14 @@ function open(search='',{navigation='push'}={}){
   async act(id){app.root.querySelectorAll('[data-people-action]').find(item=>item.getAttribute('data-people-action')===id).fire('click');await tick();}};
  app.show('/people'+search,navigation);
  return app;
+}
+
+const Tail=new Function(fs.readFileSync('public/scroll-tail.js','utf8')+'\nreturn ScrollTail;')();
+// The browser's observer: `end()` reports the sentinel as visible only while it is observed.
+function fakeObserver(){
+ const seen=new Set();let report=null,alive=true;
+ function Observer(callback){report=callback;alive=true;return {observe:node=>seen.add(node),unobserve:node=>seen.delete(node),disconnect(){seen.clear();alive=false;}};}
+ return {Observer,armed:()=>seen.size>0,alive:()=>alive,end:async()=>{if(seen.size)report([{isIntersecting:true}]);await tick();}};
 }
 
 // ---- 2. the controller ----------------------------------------------------------------------------------------------------------
@@ -143,6 +155,18 @@ function open(search='',{navigation='push'}={}){
  assert.deepEqual(app.names(),['<b onclick=x>','<b onclick=x>'],'markup is text, and two people of one name are two cards');
  assert.equal(app.notes(),'');
  assert.equal(app.status(),'Найдено: 2','an exhausted text search is a known count');
+}
+{ // names stand in for the default order: the control says so, the address does not change, and the default can be asked for again
+ const app=open();
+ await app.calls[0].answer(page([1],{total:1,fallbackSort:'name'}));
+ assert.equal(app.at('sort').value,'name:asc');
+ assert.match(app.notes(),/по имени/);
+ assert.equal(app.current,'/people');
+ app.at('sort').value='watched:desc';app.at('sort').fire('change');
+ assert.equal(app.calls.length,2);
+ await app.calls[1].answer(page([1],{total:1}));
+ assert.equal(app.at('sort').value,'watched:desc');
+ assert.equal(app.notes().includes('по имени'),false);
 }
 { // typing waits, the newest answer wins, filters and the order go to the server and the URL
  const app=open();
@@ -183,7 +207,7 @@ function open(search='',{navigation='push'}={}){
  await app.calls.at(-1).answer(page([]));
  assert.match(app.status(),/Никого не нашли/);
  await app.act('clear');
- assert.equal(app.current,'/people');assert.equal(app.at('query').value,'');
+ assert.equal(app.current,'/people?sort=name');assert.equal(app.at('query').value,'');
 }
 { // an empty page that has `next` is continued, then handed to the owner; «никого» only at the end
  const app=open('?q=a');
@@ -295,5 +319,32 @@ function open(search='',{navigation='push'}={}){
  const options=search=>open(search).at('sort').querySelectorAll('option').map(item=>item.getAttribute('value'));
  assert.deepEqual(options(''),['name:asc','name:desc','films:desc','watched:desc']);
  assert.deepEqual(options('?q=a&sort=films&dir=asc'),['relevance:asc','name:asc','name:desc','films:desc','films:asc','watched:desc']);
+}
+{ // the next pages load by scrolling: one request at a time, a bounded run, no retry of a failure, nothing after the screen is left
+ const eye=fakeObserver(),app=open('',{observer:eye.Observer});
+ await app.calls[0].answer(page([0],{next:'c0'}));
+ assert.ok(eye.armed()&&app.at('more').hidden,'the sentinel waits, no button');
+ await eye.end();await eye.end();
+ assert.equal(app.calls.length,2,'one request in flight');
+ assert.equal(app.at('loading').hidden,false);
+ for(let i=1;i<=Tail.AUTO_PAGES;i++){await app.calls[i].answer(page([i],{next:'c'+i}));if(i<Tail.AUTO_PAGES)await eye.end();}
+ assert.ok(!eye.armed()&&!app.at('more').hidden,'after the run the button returns, so the footer can be reached');
+ app.at('more').fire('click');await tick();
+ await app.calls.at(-1).answer(page([99],{next:'z'}));
+ assert.ok(eye.armed(),'a press starts a new run');
+ await eye.end();await app.calls.at(-1).drop();
+ assert.ok(!eye.armed()&&!app.at('more').hidden&&app.at('more').textContent==='Повторить','a failure is never repeated by scrolling');
+ app.screen.hide();
+ assert.equal(eye.alive(),false,'a left screen observes nothing');
+}
+{ // a restart after a stale cursor, and a page that adds nobody, wait for the button
+ const eye=fakeObserver(),app=open('',{observer:eye.Observer});
+ await app.calls[0].answer(page([1],{next:'c1'}));
+ await eye.end();await app.calls[1].answer(refusal('stale_cursor'),409);
+ await app.calls[2].answer(page([1],{next:'c1'}));
+ assert.ok(!eye.armed()&&!app.at('more').hidden);
+ const other=fakeObserver(),empty=open('',{observer:other.Observer});
+ for(let i=0;i<=Screen.AUTO_CONTINUE_MAX;i++)await empty.calls[i].answer(page([],{next:'e'+i}));
+ assert.ok(!other.armed()&&empty.calls.length===1+Screen.AUTO_CONTINUE_MAX);
 }
 console.log('Person catalog screen: URL state, paging, late answers, typed states, Back and Forward');

@@ -1,4 +1,4 @@
-// AIR-499: marker-gated admin titles.json/people.json snapshot, limbo, health and letterboxd-archive metadata.json.
+// AIR-499: marker-gated admin titles.json/people.json snapshot, limbo and letterboxd-archive metadata.json.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -66,12 +66,11 @@ vm.runInContext(fs.readFileSync('src/domain/film-person.js','utf8'),ctx);
 vm.runInContext(scoped('src/film-person-authority.js','FilmPersonAuthority'),ctx);
 vm.runInContext(catalogReaderScope(ctx),ctx);
 vm.runInContext(fs.readFileSync('src/domain/tmdb-tv-identity.js','utf8'),ctx);
-for(const file of ['src/domain/profile-impact.js','src/domain/prediction-compatibility.js','src/domain/fingerprint-compatibility.js','src/domain/prediction-versions.js','src/domain/film-history.js','src/domain/prediction-quality.js','src/sources.js','src/discovery.js','src/letterboxd-facts.js','src/domain/prediction-confidence.js','src/enrichment.js','src/letterboxd-diary.js','src/filter-presets.js'])vm.runInContext(fs.readFileSync(file,'utf8'),ctx);
+for(const file of ['src/domain/profile-impact.js','src/domain/prediction-compatibility.js','src/domain/fingerprint-compatibility.js','src/domain/prediction-versions.js','src/domain/film-history.js','src/sources.js','src/discovery.js','src/letterboxd-facts.js','src/domain/prediction-confidence.js','src/enrichment.js','src/letterboxd-diary.js','src/filter-presets.js'])vm.runInContext(fs.readFileSync(file,'utf8'),ctx);
 vm.runInContext(scoped('src/domain/film-search.js','FilmSearch')+'\n'+scopedImports('src/domain/admin-query.js','AdminQuery','const {normalizeFilmSearchText:fold}=FilmSearch;'),ctx);
 vm.runInContext(fs.readFileSync('src/admin/owner-reviews.js','utf8'),ctx);
 vm.runInContext(fs.readFileSync('src/admin/read.js','utf8'),ctx);
 vm.runInContext(scoped('src/domain/data-health.js','DataHealth'),ctx);
-vm.runInContext(fs.readFileSync('src/admin/health.js','utf8'),ctx);
 vm.runInContext(fs.readFileSync('src/admin/posters.js','utf8'),ctx);
 vm.runInContext(scoped('src/domain/discovery-observation-index.js','DiscoveryIndex'),ctx);
 vm.runInContext(scoped('src/domain/limbo-inventory.js','LimboInventory'),ctx);
@@ -116,14 +115,14 @@ async function preview(env,films){
 {
  seedAdmin();
  reads.length=0;
- const r=await ask('/api/admin/overview',{DB:standin(database('prepared'),'prepared')});
+ const r=await ask('/api/admin/people?q=mira',{DB:standin(database('prepared'),'prepared')});
  assert.equal(r.status,503,'prepared is not served (ADR 0162)');
  assert.ok(!reads.includes('titles.json')&&!reads.includes('people.json'),'prepared reads no frozen mirror');
 }
 
 {
  seedAdmin();
- const r=await ask('/api/admin/overview',{DB:standin(database('open'),'open')});
+ const r=await ask('/api/admin/people?q=mira',{DB:standin(database('open'),'open')});
  assert.equal(r.status,200,JSON.stringify(r.body).slice(0,400));
  assert.ok(!reads.includes('titles.json'),'open does not read frozen titles.json');
  assert.ok(!reads.includes('people.json'),'open does not read frozen people.json');
@@ -141,7 +140,7 @@ async function preview(env,films){
 
 {
  seedAdmin();
- const r=await ask('/api/admin/overview',{DB:standin(database('held'),'held')});
+ const r=await ask('/api/admin/people?q=mira',{DB:standin(database('held'),'held')});
  assert.equal(r.status,503);
  assert.equal(r.body.reason,'film_person_held');
  assert.ok(!reads.includes('titles.json'));
@@ -149,7 +148,7 @@ async function preview(env,films){
 
 {
  seedAdmin();
- const r=await ask('/api/admin/overview',{DB:standin(database('unknown-read'),'unknown-read')});
+ const r=await ask('/api/admin/people?q=mira',{DB:standin(database('unknown-read'),'unknown-read')});
  assert.equal(r.status,503);
  assert.equal(r.body.reason,'film_person_unavailable');
 }
@@ -158,42 +157,12 @@ async function preview(env,films){
  const file=database('open');seedAdmin();
  let gates=0;
  const env={BUCKET:bucket,DB:standin(file,'open',{onQuery:async text=>{if(/FROM film_person_authority/.test(text)){gates++;if(gates===4)sqlite(file,TO_HELD);}}})};
- const r=await ask('/api/admin/overview',env);
+ const r=await ask('/api/admin/people?q=mira',env);
  assert.equal(r.status,503,'open admin rechecks the marker before a 200');
  assert.equal(r.body.reason,'film_person_generation_moved');
 }
 
-{
- seedAdmin();
- const r=await ask('/api/admin/health',{DB:standin(database('open'),'open')});
- assert.equal(r.status,200,JSON.stringify(r.body).slice(0,400));
- assert.ok(!reads.includes('titles.json'));
- assert.ok(Array.isArray(r.body.reads)&&r.body.reads.includes('film_dimension'));
- assert.equal(r.body.snapshot.skew,false);
-}
-
-{
- seedAdmin();
- const r=await ask('/api/admin/health',{DB:standin(database('held'),'held')});
- assert.equal(r.status,503);
- assert.equal(r.body.reason,'film_person_held');
-}
-
-{
- seedAdmin();
- const r=await ask('/api/admin/limbo',{DB:standin(database('open'),'open')});
- assert.equal(r.status,200,JSON.stringify(r.body).slice(0,400));
- assert.ok(!reads.includes('titles.json'),'open limbo does not read frozen titles.json');
- assert.ok(!reads.includes('people.json'));
- assert.equal(r.body.snapshot.skew,false);
-}
-
-{
- seedAdmin();
- const r=await ask('/api/admin/limbo',{DB:standin(database('held'),'held')});
- assert.equal(r.status,503);
- assert.equal(r.body.reason,'film_person_held');
-}
+// Limbo reads no dictionary object and no programme snapshot since AIR-1030 (tests/admin-live-limbo.mjs covers its reads and its held refusal).
 
 {
  seedAdmin();
@@ -234,4 +203,4 @@ async function preview(env,films){
  assert.equal(heat.h95.original,'Heat');
 }
 
-console.log('canonical-admin-dictionaries: admin snapshot/health/limbo/archive refuse prepared (ADR 0162), read bounded D1 at open, STOP on held/unreadable/generation move, and preserve original title, reviewed Person names and D1 skew');
+console.log('canonical-admin-dictionaries: admin snapshot/limbo/archive refuse prepared (ADR 0162), read bounded D1 at open, STOP on held/unreadable/generation move, and preserve original title, reviewed Person names and D1 skew');

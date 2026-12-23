@@ -815,7 +815,8 @@ export async function currentMemberUrls(source,lids){
  }catch{return {ok:false,reason:'unavailable'};}
 }
 // AIR-599: the ledger facts of the Monitor (read only): pending rows that are due now, and pending rows whose first-seen snapshot committed before `overdueBefore` (reported, never terminated).
-// -> {ok:true,pendingDue,overdue} | {ok:false,reason}
+// `lastAnswerAt` (AIR-951): the newest `resolved` row, the last Watchlist id settled (only a settlement writes it; one settled from an existing link sent no request).
+// -> {ok:true,pendingDue,oldestWorkAt,lastAnswerAt,overdue,overdueUnknown} | {ok:false,reason}
 export async function admissionReport(source,{now=Date.now(),overdueBefore,retainedReasons=[]}){
  const db=database(source);
  if(!db)return {ok:false,reason:'unavailable'};
@@ -826,7 +827,8 @@ export async function admissionReport(source,{now=Date.now(),overdueBefore,retai
   const work=await one(db,"SELECT COUNT(*) AS n, MIN(s.committed_at) AS oldest, COALESCE(SUM(s.snapshot_id IS NULL),0) AS unknown FROM watchlist_admission_pending a LEFT JOIN watchlist_snapshot s ON s.snapshot_id=a.first_seen_snapshot_id WHERE "+workSql,[iso(now),...retainedReasons]);
   // LEFT JOIN: a row whose first-seen snapshot is gone (legacy rows pruned before AIR-599) has an UNKNOWN age; it is counted apart, never dropped from the report.
   const late=await one(db,"SELECT COALESCE(SUM(s.committed_at<?),0) AS late, COALESCE(SUM(s.snapshot_id IS NULL),0) AS unknown FROM watchlist_admission_pending a LEFT JOIN watchlist_snapshot s ON s.snapshot_id=a.first_seen_snapshot_id WHERE a.state='pending'",[overdueBefore]);
-  return {ok:true,pendingDue:Number(work?.n)||0,oldestWorkAt:work?.oldest??null,overdue:Number(late?.late)||0,overdueUnknown:Number(late?.unknown)||0};
+  const answer=await one(db,"SELECT MAX(updated_at) AS at FROM watchlist_admission_pending WHERE state='resolved'");
+  return {ok:true,pendingDue:Number(work?.n)||0,oldestWorkAt:work?.oldest??null,lastAnswerAt:answer?.at??null,overdue:Number(late?.late)||0,overdueUnknown:Number(late?.unknown)||0};
  }catch{return {ok:false,reason:'unavailable'};}
 }
 // AIR-599 / ADR 0207 decision 4b (review of PR #1009): the owner `requeue` and `dismiss` of ledger rows are PLANNED here and COMMITTED by the caller in the same D1 batch as the write of the shared Diary check document
@@ -1078,38 +1080,14 @@ export async function activateMembershipSync(source,{expectedGeneration,version,
  return outcome==='ok'?{ok:true}:{ok:false,reason:outcome==='conflict'?'conflict':'unavailable'};
 }
 
-// ---- one Film of the current list (AIR-649, the Film page) ----
-// One statement by key for ONE resolved Film: the source marker, the current pointer with its snapshot head, the Film's own proved Letterboxd ids inside the current snapshot (UNIQUE (snapshot_id, lid)),
-// whether any LISTED id is still unresolved (driven from the small non-final admission and handoff rows, never from the members), and the membership projection of the Film. It reads no list and counts no member:
-// publishSnapshot proves in its own batch that the snapshot holds exactly `film_count` members, and a snapshot is immutable, so an equal head is that proof.
-const CURRENT_ID='(SELECT snapshot_id FROM watchlist_current WHERE id=1)';
-const listedOpen=table=>'EXISTS(SELECT 1 FROM '+table+" o WHERE o.state IN ('pending','terminal') AND EXISTS(SELECT 1 FROM watchlist_member m WHERE m.snapshot_id="+CURRENT_ID+' AND m.lid=o.lid))';
-export const FILM_MEMBERSHIP_SQL="SELECT (SELECT json_object('mode',mode,'writes',writes,'generation',generation) FROM watchlist_authority WHERE id=1) AS source,"
- +"(SELECT json_object('version',c.version,'snapshotId',c.snapshot_id,'filmCount',c.film_count,'drained',c.effects_drained_version,'headVersion',s.version,'headCount',s.film_count) FROM watchlist_current c LEFT JOIN watchlist_snapshot s ON s.snapshot_id=c.snapshot_id WHERE c.id=1) AS pointer,"
- +'EXISTS(SELECT 1 FROM json_each(?) j CROSS JOIN watchlist_member m ON m.snapshot_id='+CURRENT_ID+' AND m.lid=j.value) AS listed,'
- +listedOpen('watchlist_admission_pending')+' AS admissions,'
- +listedOpen('watchlist_membership_handoff')+' AS handoffs,'
- +'(SELECT mode FROM watchlist_membership_authority WHERE id=1) AS projection,'
- +'EXISTS(SELECT 1 FROM watchlist_film WHERE film_id=?) AS projected';
-export const filmMembershipStatement=({filmId,lids})=>[FILM_MEMBERSHIP_SQL,[JSON.stringify(lids),filmId]];
-// Pure: that row -> {state, member, lag, reason?}. `member:false` only when nothing listed could still be this Film; everything unproved is `unknown`, and a source that is not served is `unavailable`.
-// `lag` is true when the projection by `film.id` disagrees with the source, or the effects of the current version are not drained; it corrects neither side.
-export function filmMembershipSection(row,{lids,lidOverflow=false}){
- const parse=value=>value==null?null:typeof value==='string'?JSON.parse(value):value;
- const source=parse(row?.source),p=parse(row?.pointer);
- const closed=reason=>({state:'unavailable',member:'unknown',lag:null,reason});
- if(source?.mode==='epg')return closed('source_epg_mode');
- if(source?.mode!=='d1')return closed('watchlist_unavailable');
- if(source.writes!=='open')return closed('source_held');
- const lagging=p!=null&&Number(p.drained)<Number(p.version);
- const unknown=reason=>({state:'unknown',member:'unknown',lag:lagging,reason});
- if(!p?.snapshotId||Number(p.version)===0||Number(p.headVersion)!==Number(p.version)||p.headCount==null||Number(p.headCount)!==Number(p.filmCount))return unknown('snapshot_incomplete');
- const member=Number(row.listed)===1;
- if(!member){
-  if(!lids.length)return unknown('no_verified_alias');
-  if(lidOverflow)return unknown('alias_overflow');
-  if(Number(row.admissions)===1||Number(row.handoffs)===1)return unknown('unresolved_listed_ids');
- }
- const projected=row.projection==null?null:Number(row.projected)===1;
- return {state:'present',member,lag:lagging||(projected!==null&&projected!==member)};
+// ---- is one Film in the Watchlist (ADR 0216, amendment of 2026-12-23) ----
+// Membership is an attribute of the canonical `film.id`: a `watchlist_film` row. No Letterboxd or TMDB id is compared; external ids only recognise a Film when it is written. The relation is authoritative
+// while the ADR 0203 marker names its single writer (`sync`, or `producer` before the switch). The marker and the row are one statement, so one snapshot.
+export const FILM_MEMBERSHIP_SQL='SELECT (SELECT mode FROM watchlist_membership_authority WHERE id=1) AS mode,(SELECT generation FROM watchlist_membership_authority WHERE id=1) AS generation,'
+ +'EXISTS(SELECT 1 FROM watchlist_film WHERE film_id=?) AS member';
+export const filmMembershipStatement=filmId=>[FILM_MEMBERSHIP_SQL,[filmId]];
+// Pure: that row -> {state:'present', member} | {state:'unavailable', member:'unknown', reason}. A Film is in or not in; `unknown` only when the relation is not authoritative.
+export function filmMembershipSection(row){
+ if(row?.mode!=='sync'&&row?.mode!=='producer')return {state:'unavailable',member:'unknown',reason:'watchlist_unavailable'};
+ return {state:'present',member:Number(row.member)===1};
 }

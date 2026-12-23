@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import vm from 'node:vm';
 import assert from 'node:assert/strict';
 import {scoped} from '../scripts/bundle-scope.mjs';
+import {attachMonitor} from './monitor-d1.mjs';
 import {makeBucket,makeClock,makeNetwork,loadContext,baseEnv,plain,g} from './ratings-harness.mjs';
 
 const H=3600000,MIN=60000,at=ms=>new Date(ms).toISOString();
@@ -33,7 +34,8 @@ function setup(extraEnv={},{bucket=makeBucket(),policyFile='src/domain/monitor-p
  };
  ctx.RatingsOrchestration={async readModel(){return ctx.model;}};ctx.model={mode:'cloudflare',health:'healthy',failure:null};
  const env=baseEnv(bucket,{MONITOR:'on',MONITOR_TRANSPORT:'telegram',MONITOR_TELEGRAM_BOT_TOKEN:TOKEN,MONITOR_TELEGRAM_CHAT_ID:CHAT,MONITOR_HEARTBEAT_URL:'https://beat.example/ping',...extraEnv});
- return {clock,bucket,ctx,env,calls,logs,M:g(ctx,'Monitor'),answer:fn=>{script=fn;}};
+ const store=attachMonitor({ctx,env,bucket});
+ return {store,clock,bucket,ctx,env,calls,logs,M:g(ctx,'Monitor'),answer:fn=>{script=fn;}};
 }
 function healthy(bucket,{publishedAt=at(T0-3*H),runId='run-a'}={}){
  bucket.set('sync.json',{runId,stage:'complete',updatedAt:publishedAt,failures:[]});
@@ -197,7 +199,7 @@ const seedRecoveries=(t,count)=>{const doc=t.bucket.value(KEY);doc.outbox=Array.
 {
  const t=setup();healthy(t.bucket);await t.M.run(t.env,{now:T0});owner(t);
  const results=plain(await Promise.all([t.M.run(t.env,{now:T0+H}),t.M.run(t.env,{now:T0+H})]));
- assert.equal(tg(t.calls).length,1,'two ticks that read the same snapshot send once');assert.equal(results.filter(item=>item.saved===false).length,1);
+ assert.equal(tg(t.calls).length,1,'two ticks that read the same snapshot send once');assert.equal(results.filter(item=>item.reason==='lease_held').length,1,'the second tick does not get the lease');
 }
 
 // 11. The synthetic test goes through Telegram, claims its cooldown first, and a failed delivery restores the stamp.
@@ -231,9 +233,8 @@ const seedRecoveries=(t,count)=>{const doc=t.bucket.value(KEY);doc.outbox=Array.
   outbox:[{kind:'reminder',key:issue,severity:'needs_owner',stream:'ratings',message:'The Ratings run is quarantined (budget_exhausted)',firstSeenAt:at(T0-3*H),id:pendingId,queuedAt:at(T0-H),after:{lastSentAt:at(T0-H),sendCount:2,sendDay:day,sendsToday:2}}],
   cancelledUndelivered:0,holdUntil:null,lastDeliveryFailure:{at:at(T0-H),reason:'http_500'},predictions:null,epgSeen:null,lastTestAt:null});
  const read=plain(await t.M.status(t.env,T0));
- assert.equal(read.overall,'degraded');assert.deepEqual(read.openIssues.map(item=>[item.key,item.severity,item.critical,item.sendCount]),[[issue,'degraded',true,1]]);
- assert.deepEqual(read.streams.map(item=>[item.stream,item.state,item.issues.map(entry=>[entry.severity,entry.critical])]),[['ratings','degraded',[['degraded',true]]]]);
- assert.equal(t.bucket.value(KEY).overall,'needs_owner','the status read writes nothing');
+ assert.deepEqual([read.stored,read.overall,read.openIssues],[false,null,[]],'before the import the status shows no stored state (ADR 0272)');
+ assert.equal(t.bucket.records.get(KEY).overall,'needs_owner','the status read writes nothing');
  await t.M.run(t.env,{now:T0});
  const sent=tg(t.calls);assert.equal(sent.length,1,'only the undelivered message: no new alert, escalation or recovery because the enum changed');
  const lines=sent[0].body.text.split('\n');assert.equal(lines[0],'🔁 Напоминание · Оценки');assert.equal(lines.at(-1),'Ref: '+pendingId,'the receiver can still drop a repeat by its id');
@@ -285,33 +286,5 @@ const seedRecoveries=(t,count)=>{const doc=t.bucket.value(KEY);doc.outbox=Array.
  await b.M.run(b.env,{now:T0+20*H});assert.equal(issueSends(b).length,afterLate+1,'the next reminder 6 h after the late delivery');
 }
 
-// 15. Rollback replay (ADR 0206, recovery boundary): the previous policy and runtime, kept verbatim as fixtures, run over a document written by the new code
-// with an open critical issue and a pending message. History and keys are kept, nothing recovers, the pending message is sent once under its own id, and the one
-// bounded difference is visible: the old code sends one ESCALATION (needs_owner) for the open critical issue, then reminds every 2 h.
-{
- const fresh=setup();healthy(fresh.bucket);owner(fresh);await fresh.M.run(fresh.env,{now:T0});
- fresh.answer(()=>({status:500,raw:''}));await fresh.M.run(fresh.env,{now:T0+6*H});
- const written=fresh.bucket.value(KEY);const pending=written.outbox[0];
- assert.deepEqual([written.outbox.length,pending.kind,pending.severity,pending.critical],[1,'reminder','degraded',true],'the new code left one pending critical reminder');
- assert.deepEqual([written.alerts.issues.ratings_quarantined.severity,written.alerts.issues.ratings_quarantined.critical,written.alerts.issues.ratings_quarantined.sendCount],['degraded',true,1]);
- const old=setup({},{bucket:fresh.bucket,policyFile:'tests/fixtures/monitor-policy-pre-air-592.js',monitorFile:'tests/fixtures/monitor-pre-air-592.js'});old.ctx.model=fresh.ctx.model;
- const read=plain(await old.M.status(old.env,T0+6*H+MIN));assert.deepEqual(read.openIssues.map(item=>[item.key,item.severity,item.sendCount]),[['ratings_quarantined','degraded',1]],'the old status reads the new document');
- await old.M.run(old.env,{now:T0+7*H});
- const sent=tg(old.calls);assert.equal(sent.length,1,'one message, no duplicate of the pending one and no recovery');
- const lines=sent[0].body.text.split('\n');
- assert.equal(lines[0],'IPTV monitor: ESCALATION (needs_owner)','the stated bounded rollback difference: one escalation for the open critical issue');
- assert.equal(lines.at(-1),'Ref: '+pending.id,'sent under the id of the pending message, so a receiver keeps one');
- const doc=old.bucket.value(KEY),kept=doc.alerts.issues.ratings_quarantined;
- assert.deepEqual([kept.firstSeenAt,kept.sendCount,kept.severity,doc.outbox.length],[written.alerts.issues.ratings_quarantined.firstSeenAt,2,'needs_owner',0],'history kept, the key is the same issue');
- await old.M.run(old.env,{now:T0+8*H});assert.equal(tg(old.calls).length,1,'no further escalation');
- await old.M.run(old.env,{now:T0+9*H});assert.deepEqual(tg(old.calls).slice(1).map(item=>item.body.text.split('\n')[0]),['IPTV monitor: REMINDER (needs_owner)'],'then the old 2 h reminder');
- // Roll forward again: the new code reads the old document as critical, without a new alert, escalation or recovery.
- const again=setup({},{bucket:old.bucket});again.ctx.model=old.ctx.model;await again.M.run(again.env,{now:T0+10*H});
- assert.equal(tg(again.calls).length,0,'roll-forward sends nothing because of the format');
- assert.deepEqual([again.bucket.value(KEY).alerts.issues.ratings_quarantined.critical,again.bucket.value(KEY).alerts.issues.ratings_quarantined.sendCount],[true,3]);
- // The issue clears under the old code: one recovery, as for any delivered issue.
- old.ctx.model={mode:'cloudflare',health:'healthy',failure:null};await old.M.run(old.env,{now:T0+11*H});
- assert.deepEqual(tg(old.calls).slice(2).map(item=>item.body.text.split('\n')[0]),['IPTV monitor: RECOVERED (healthy)']);
-}
 
-console.log('Monitor Telegram: fixed endpoint and plain text, ok:false/401/403/429/timeout/malformed/network never count as delivered, retry_after hold without sleeping, fail-closed configuration, no leak, transport choice, off no-op (the retired dry token included), AIR-349 outbox budget and CAS over Telegram, ADR 0206 rollout over a needs_owner state, delivery-time settlement across midnight and long outages, rollback replay on the previous code passed');
+console.log('Monitor Telegram: fixed endpoint and plain text, ok:false/401/403/429/timeout/malformed/network never count as delivered, retry_after hold without sleeping, fail-closed configuration, no leak, transport choice, off no-op (the retired dry token included), AIR-349 outbox budget and CAS over Telegram, ADR 0206 rollout over a needs_owner state, delivery-time settlement across midnight and long outages passed');

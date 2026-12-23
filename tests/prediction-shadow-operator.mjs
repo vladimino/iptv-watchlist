@@ -150,6 +150,86 @@ const refused = await OP.runOfflineCycle({...ctx, operation: stale, commit: true
 assert.equal(refused.problem, 'snapshot_moved');
 assert.equal(pointers(), 0);
 assert.equal(ackCount(), 0);
+
+{
+ const leg = legacyWorld();
+ for(const [id, label] of [['tmdb_1', 'f1'], ['tmdb_2', 'f2']]){
+  const fp = leg.fingerprintOf(id, label);
+  leg.writeFingerprintRow(id, fp);
+  leg.writePointer(id, leg.predictionOf(id, fp), fp);
+ }
+ const w = relationalWorld();
+ const local = {...ctx, legacyDb: leg.db, readObject: leg.readObject, relationalDb: w.db, repo: w.repo};
+ const rev = await OP.runOfflineCycle(local);
+ assert.equal(rev.review && rev.review.ok, true, JSON.stringify({problem: rev.problem, dry: rev.dry, review: rev.review && {ok: rev.review.ok, problem: rev.review.problem}}));
+ const opening = rev.review.token.source.inventoryDigest;
+ assert.notEqual(rev.review.extra.inventoryDigest, opening, 'loader chain extra.inventoryDigest differs from the opening token source');
+ assert.equal(rev.review.extra.closeInventoryDigest, opening, 'quiet close identity pin equals the opening pin');
+ assert.equal(rev.review.operation.closeInventoryDigest, opening);
+ assert.equal(OP.closeInventoryDigestOf(rev.review.operation, rev.review.extra), opening);
+ assert.equal(rev.review.extra.closeComparison, compatibility.pin);
+ assert.equal(rev.review.operation.closeComparison, compatibility.pin);
+ assert.equal(OP.closeComparisonOf(rev.review.operation, rev.review.extra), compatibility.pin);
+ const mappingStill = await OP.runOfflineCycle({...local, operation: rev.review.operation, commit: true, consume: true, readMappingDigest: async () => 'other-digest'});
+ assert.equal(mappingStill.problem, 'mapping_moved', 'mapping_moved is unchanged');
+ assert.equal(sql(w.file, 'SELECT COUNT(*) n FROM film_prediction_pointer')[0].n, 0);
+ const {closeInventoryDigest: _drop, ...bare} = rev.review.operation;
+ const missing = await OP.runOfflineCycle({...local, operation: bare, commit: true, consume: true});
+ assert.equal(missing.problem, 'snapshot_moved', 'a missing close pin fail-closes');
+ assert.equal(sql(w.file, 'SELECT COUNT(*) n FROM film_prediction_pointer')[0].n, 0);
+ sql(leg.file, 'UPDATE prediction_domain_authority SET generation=generation+1 WHERE id=1');
+ const closeLive = L.sourcePinOf(await L.readInventoryIdentity(leg.db), MAPPING, compatibility.pin);
+ assert.notEqual(closeLive.inventoryDigest, opening);
+ const pinnedClose = {...rev.review.operation, closeInventoryDigest: closeLive.inventoryDigest};
+ const ok = await OP.runOfflineCycle({...local, operation: pinnedClose, commit: true, consume: true});
+ assert.notEqual(ok.problem, 'snapshot_moved', JSON.stringify({problem: ok.problem, phase: ok.phase, detail: ok.detail}));
+ console.log('PROOF --commit after review whose extra.inventoryDigest≠opening token source does not snapshot_moved when live equals close: ' + JSON.stringify({opening: opening.slice(0, 8), extraInventoryDigest: rev.review.extra.inventoryDigest.slice(0, 8), close: closeLive.inventoryDigest.slice(0, 8), problem: ok.problem || null, phase: ok.phase, wrote: ok.wrote}));
+ sql(leg.file, 'UPDATE prediction_domain_authority SET generation=generation+1 WHERE id=1');
+ const movedLive = await OP.runOfflineCycle({...local, operation: pinnedClose, commit: true, consume: true});
+ assert.equal(movedLive.problem, 'snapshot_moved');
+ assert.equal(movedLive.wrote, false);
+ console.log('PROOF snapshot_moved still fires when live ≠ close: ' + JSON.stringify({close: closeLive.inventoryDigest.slice(0, 8), problem: movedLive.problem, wrote: movedLive.wrote}));
+ const identityBeforeCompose = await L.readInventoryIdentity(leg.db);
+ const digestBeforeCompose = L.sourcePinOf(identityBeforeCompose, MAPPING, compatibility.pin).inventoryDigest;
+ sql(leg.file, 'UPDATE prediction_domain_authority SET generation=generation+1 WHERE id=1');
+ const remintedCompat = Object.assign(async (...a) => compatibility(...a), compatibility, {pin: 'f'.repeat(64)});
+ const skippedCompose = await OP.runOfflineCycle({
+  ...local,
+  compatibility: remintedCompat,
+  inventoryIdentity: identityBeforeCompose,
+  operation: {...rev.review.operation, closeInventoryDigest: digestBeforeCompose},
+  commit: true,
+  consume: true,
+ });
+ assert.notEqual(skippedCompose.problem, 'snapshot_moved', JSON.stringify({problem: skippedCompose.problem, phase: skippedCompose.phase, detail: skippedCompose.detail}));
+ assert.notEqual(skippedCompose.problem, 'fence_required', JSON.stringify({problem: skippedCompose.problem, phase: skippedCompose.phase, detail: skippedCompose.detail, filmId: skippedCompose.filmId}));
+ assert.notEqual(skippedCompose.detail, 'source_observation_mismatch');
+ console.log('PROOF --commit does not remint identity or comparison after compose: ' + JSON.stringify({problem: skippedCompose.problem || null, phase: skippedCompose.phase, wrote: skippedCompose.wrote}));
+ console.log('PROOF --commit import does not refuse source_observation_mismatch after compose remint when mapping is quiet: ' + JSON.stringify({problem: skippedCompose.problem || null, detail: skippedCompose.detail || null, filmId: skippedCompose.filmId || null, phase: skippedCompose.phase, wrote: skippedCompose.wrote}));
+ const remintedObservation = {loaderVersion: rev.review.token.source.loaderVersion, inventoryDigest: '9'.repeat(64)};
+ assert.notEqual(remintedObservation.inventoryDigest, rev.review.token.source.inventoryDigest);
+ const aligned = OP.historicalInput({filmId: 'film:1', item: {holders: []}, operation: rev.review.operation, sourcePin: remintedObservation, resolve, assess, spellingsOf, expected: {state: 'absent'}});
+ assert.equal(aligned.sourceObservation.inventoryDigest, rev.review.token.source.inventoryDigest, 'import sourceObservation uses token.source, not a reminted pin');
+ assert.equal(aligned.provider.sourcePin.inventoryDigest, rev.review.token.source.inventoryDigest);
+ const writerMismatch = await w.repo.planHistoricalImport({
+  filmId: 'film:1', expected: {state: 'absent'}, holders: [], reconciled: {decision: 'unavailable'},
+  identity: {spellings: spellingsOf('film:1')},
+  provider: {recompute: async () => ({decision: 'unavailable'}), sourcePin: remintedObservation},
+  sourceObservation: remintedObservation,
+  fence: {control: {journalActive: true, operation: rev.review.operation}},
+ });
+ assert.equal(writerMismatch.ok, false);
+ assert.equal(writerMismatch.refusal, 'fence_required');
+ assert.match(String(writerMismatch.detail), /source_observation_mismatch/, 'the writer still refuses a reminted observation that is not token.source');
+ const remintedLive = await OP.runOfflineCycle({
+  ...local,
+  operation: {...rev.review.operation, closeInventoryDigest: digestBeforeCompose},
+  commit: true,
+  consume: true,
+ });
+ assert.equal(remintedLive.problem, 'snapshot_moved', 'live identity reminted after close still snapshot_moved');
+ assert.equal(remintedLive.wrote, false);
+}
 const substituted = await OP.runOfflineCycle({...ctx, operation: reviewed.review.operation, commit: true, consume: true, resume: page.checkpoint, maxPages: 1, loaderLimits: {pageKeys: 1}});
 assert.equal(substituted.problem, 'checkpoint_kind', JSON.stringify(substituted));
 assert.equal(pointers(), 0, 'a read-only checkpoint cannot resume an import');

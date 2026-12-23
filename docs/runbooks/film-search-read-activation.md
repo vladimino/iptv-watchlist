@@ -32,7 +32,7 @@ not from this page.
 The mechanisms differ, so they are separate owner GOs. Neither is granted by this page.
 Main and Admin search stay on their current code. This plan does not authorize registration.
 
-**Main consumer ([AIR-935](https://trello.com/c/QjnkoWUB), retired switch [AIR-940](https://trello.com/c/vNY1z8kR)).** «Весь каталог» is ordinary Main search. There is no `CatalogSearch.CONSUMER` constant. Catalog reads go to `GET /api/catalog/search`. Rollback of S10 is a full PR revert, not a constant flip.
+**Main consumer ([AIR-935](https://trello.com/c/QjnkoWUB), retired switch [AIR-940](https://trello.com/c/vNY1z8kR)).** «Весь каталог» is ordinary Main search, shown on `/films` only since [AIR-1035](https://trello.com/c/Db80UEVv) (the home page has no scope switch). There is no `CatalogSearch.CONSUMER` constant. Catalog reads go to `GET /api/catalog/search`. Rollback of S10 is a full PR revert, not a constant flip.
 
 **Admin consumer ([AIR-936](https://trello.com/c/JbaMmIU0), retired dual path [AIR-940](https://trello.com/c/vNY1z8kR)).** The Admin Film catalogue uses `GET /api/admin/film-search` and `GET /api/admin/film-id/<segment>` whenever no quality queue is chosen. There is no `ADMIN_CANONICAL_CONSUMER_ENABLED` constant and no `?search=canonical` dual path; a leftover bookmark is ignored. When that verdict is found or redirected, the Admin card then reads `GET /api/catalog/film-id/<film.id>?sections=watchlist,availability,personal,predictions` (AIR-649, the read of the Main film page) so scores, people and shows match `/film/film:<id>`. The `film:` spelling is not rewritten. A Film outside the published programme still has no title or metadata actions. A quality queue keeps the snapshot routes. Rollback of S10 is a full PR revert.
 

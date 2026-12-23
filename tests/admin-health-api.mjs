@@ -36,7 +36,7 @@ const env={BUCKET:bucket};
 const context=vm.createContext({Response,Request,Headers,URL,URLSearchParams,AbortSignal,Date,Intl,Map,Set,JSON,TextEncoder,TextDecoder,Uint8Array,Uint32Array,DataView,atob,btoa,crypto:webcrypto,console,setTimeout,structuredClone,Number,Math,
  ASSETS:{},INITIAL_PERSONAL_RATINGS:{},
  fetch:async input=>{fetches.push(String(input instanceof Request?input.url:input));return new Response('unexpected',{status:599});}});
-for(const file of ['src/domain/film-person.js','src/domain/prediction-versions.js','src/domain/film-history.js','src/domain/prediction-quality.js','src/domain/profile-impact.js','src/domain/prediction-compatibility.js','src/domain/fingerprint-compatibility.js','src/domain/scored-resolution.js','src/domain/resolution-acceptance.js','src/sources.js','src/ratings-seed.js','src/discovery.js','src/letterboxd-facts.js','src/domain/prediction-confidence.js','src/enrichment.js','src/letterboxd-diary.js','src/filter-presets.js'])vm.runInContext(fs.readFileSync(file,'utf8'),context);
+for(const file of ['src/domain/film-person.js','src/domain/prediction-versions.js','src/domain/film-history.js','src/domain/profile-impact.js','src/domain/prediction-compatibility.js','src/domain/fingerprint-compatibility.js','src/domain/scored-resolution.js','src/domain/resolution-acceptance.js','src/sources.js','src/ratings-seed.js','src/discovery.js','src/letterboxd-facts.js','src/domain/prediction-confidence.js','src/enrichment.js','src/letterboxd-diary.js','src/filter-presets.js'])vm.runInContext(fs.readFileSync(file,'utf8'),context);
 vm.runInContext(scoped('src/domain/film-search.js','FilmSearch')+'\n'+scopedImports('src/domain/admin-query.js','AdminQuery','const {normalizeFilmSearchText:fold}=FilmSearch;'),context);
 vm.runInContext(fs.readFileSync('src/admin/owner-reviews.js','utf8'),context);
 vm.runInContext(fs.readFileSync('src/admin/read.js','utf8'),context);
@@ -58,14 +58,27 @@ const ago=ms=>new Date(NOW-ms).toISOString(),ahead=ms=>new Date(NOW+ms).toISOStr
 // AIR-598: the Discovery continuation is read through the shared Discovery reader (one snapshot of the small records; outside D1 authority the five small R2
 // objects below), named `discovery_records` in the answer, never the frozen R2 continuation alone.
 const DISCOVERY_STATUS='epg/discovery-status.json',WORKFLOW='epg/discovery-workflow.json',LEASE='epg/resolver-lease.json';
-const HEALTH_READS=[POINTER,programmeKey(G1),POINTER,'titles.json','people.json','admin/owner-reviews.json',VIEW_INDEX,PROFILE,QUEUE,'discovery_records','film_metadata'];
+const HEALTH_READS=['published_epg_authority','published_epg_member','film_facts',VIEW_INDEX,PROFILE,QUEUE,'discovery_records','film_metadata'];
 // AIR-558: the view index is still a named source of the answer but no R2 read: R2 gets are the same list without it.
-const HEALTH_KEYS=[POINTER,programmeKey(G1),POINTER,'titles.json','people.json','admin/owner-reviews.json',PROFILE,QUEUE,DISCOVERY_STATUS,CONTINUATION,WORKFLOW,LEASE,POINTER];
+const HEALTH_KEYS=[PROFILE,QUEUE,DISCOVERY_STATUS,CONTINUATION,WORKFLOW,LEASE,POINTER];
 // AIR-816: the canonical poster coverage is D1 (`CanonicalPosterRead`, proven on the real schema by tests/canonical-poster-read.mjs). Here it is the seam: the coverage object and the posters of the programme's Letterboxd ids.
 const coverageOf=(over={})=>({contract:'canonical-poster-coverage/v1',complete:true,problems:[],films:10,withPoster:6,withoutPoster:4,awaitingCore:2,noPosterAtSource:1,unproved:1,reasons:{},sample:{awaitingCore:[{filmId:'film:q2',reason:'core_due'},{filmId:'film:z',reason:'core_due'}],noPosterAtSource:[{filmId:'film:n',reason:'typed_absence'}],unproved:[{filmId:'film:u',reason:'null_unproved'}]},...over});
 const unreadCoverage=problem=>({contract:'canonical-poster-coverage/v1',complete:false,problems:[problem],films:null,withPoster:null,withoutPoster:null,awaitingCore:null,noPosterAtSource:null,unproved:null,reasons:{awaitingCore:null,noPosterAtSource:null,unproved:null},sample:{awaitingCore:[],noPosterAtSource:[],unproved:[]}});
 let posterWorld=null;
 const defaultPosters=()=>({coverage:coverageOf(),gaps:new Map([['F-q2',{kind:'awaitingCore',reason:'core_due'}],['F-c4',{kind:'noPosterAtSource',reason:'typed_absence'}]]),films:new Map([['p00',{filmId:'F-p00',poster:'https://image.example/p00.jpg'}],['q2',{filmId:'F-q2',poster:null}],['c4',{filmId:'F-c4',poster:null}]])});
+// AIR-1028: the live Film read (`AdminLiveReader`, proven on the real schema by tests/admin-live-health.mjs) is the seam here: the records of a fixture programme, the run and its publication time.
+const liveFilm=item=>({id:'film:'+item.id,storedId:item.id,filmId:'film:'+item.id,mapping:'mapped',
+ externalIds:[{scheme:'letterboxd',value:item.id,trusted:true,conflicting:false},...(item.tmdbId?[{scheme:'tmdb',value:item.tmdbId,trusted:true,conflicting:false}]:[])],
+ metadata:{status:item.metadataAt?'present':'missing',failed:false},localizationConflicts:item.titleConflicts||[],
+ ...(item.metadataAt?{stored:{peopleVersion:item.peopleVersion??null,synopsisPresent:!!item.synopsis,creditsPresent:item.peopleVersion===1,genres:item.genres}}:{})});
+let liveFailure=null,liveUnavailable={};
+context.AdminLiveReader={readAdminLiveProgramme:async(readEnv,options)=>{
+ assert.equal(JSON.stringify(options),JSON.stringify({kind:'film',programmeInputs:false,health:true}));
+ if(liveFailure)throw Object.assign(new Error(liveFailure),{code:liveFailure});
+ const pointer=records.get(POINTER);
+ if(!pointer)throw Object.assign(new Error('programme_unavailable'),{code:'programme_unavailable'});
+ return {kind:'film',runId:pointer.programmeRunId,readAt:new Date().toISOString(),publishedAt:pointer.publishedAt??null,unavailable:liveUnavailable,items:records.get(programmeKey(pointer.programmeRunId)).films.map(liveFilm)};
+}};
 context.CanonicalPosterRead={canonicalPosterCoverage:async()=>({coverage:posterWorld.coverage,gaps:posterWorld.gaps}),readLetterboxdPosters:async()=>{if(posterWorld.films instanceof Error)throw posterWorld.films;return posterWorld.films;}};
 const profile={version:1,profileHash:'p1'};
 const prediction=(extra={})=>({predictedRating:4.2,probability4Plus:.7,confidence:'high',matchSignals:['x'],mainRisk:'y',moodLabels:['мрачный'],tasteProfileVersion:1,tasteProfileHash:'p1',fingerprintHash:'f',fingerprintSchemaVersion:1,predictionPromptVersion:1,generatedAt:ago(2*D),...extra});
@@ -103,10 +116,8 @@ assert.equal(r.status,200,JSON.stringify(r.body).slice(0,400));
 assert.deepEqual(gets,HEALTH_KEYS);
 assert.deepEqual(r.body.reads,HEALTH_READS);
 assert.equal(lists,0);assert.deepEqual(puts,[]);assert.deepEqual(fetches,[]);
-assert.equal(gets.includes('programme.json'),false);
-const overview=await call('/api/admin/overview');
-assert.equal(r.body.pin,overview.body.pin,'the health answer carries the admin snapshot pin');
-assert.equal(r.body.snapshot.programmeRunId,G1);
+assert.equal(gets.some(key=>/programme\.json|titles\.json|people\.json|owner-reviews|published-generation/.test(key)&&!/^epg\/(discovery|resolver)/.test(key)&&key!==POINTER),false,'no programme document, dictionary or review object is read');
+assert.deepEqual([Object.hasOwn(r.body,'pin'),Object.hasOwn(r.body,'snapshot'),r.body.filmRead.runId],[false,false,G1],'no snapshot and no pin');
 const health=r.body.health;
 assert.equal(health.schemaVersion,1);
 assert.equal(health.scope.coverage.films,'complete');
@@ -138,8 +149,9 @@ const rank={critical:0,warning:1,info:2};
 for(let index=1;index<groups.length;index++)assert.ok(rank[groups[index-1].severity]<=rank[groups[index].severity],'groups keep the severity order');
 const metadataMissing=oneGroup(r.body,item=>item.subsystem==='metadata'&&item.reason==='metadata_missing','metadata missing');
 assert.equal(metadataMissing.severity,'warning');assert.deepEqual(metadataMissing.sample,['film:b3']);assert.equal(metadataMissing.issues,1);assert.equal(metadataMissing.action.code,'metadata_refresh');assert.equal(metadataMissing.action.eligible,true);
-const metadataStale=oneGroup(r.body,item=>item.subsystem==='metadata'&&item.reason==='metadata_stale','metadata stale');
-assert.deepEqual(metadataStale.sample,['film:q2']);assert.deepEqual(metadataStale.freshness,{stale:1});
+assert.equal(group(r.body,item=>item.reason==='metadata_stale').length,0,'the age of stored metadata is not judged');
+const ageUnknown=oneGroup(r.body,item=>item.reason==='metadata_age_unknown','metadata age unknown');
+assert.deepEqual([ageUnknown.subsystem,ageUnknown.category,ageUnknown.severity,ageUnknown.subjectKind,ageUnknown.issues,ageUnknown.affected],['metadata','incomplete','info','subsystem',1,0]);
 assert.equal(group(r.body,item=>item.subsystem==='identity').length,0,'a Letterboxd film kept without TMDB is not an identity issue');
 const localization=oneGroup(r.body,item=>item.subsystem==='localization','localization conflict');
 assert.deepEqual(localization.sample,['film:c4']);assert.equal(localization.action.code,'manual_review');
@@ -165,7 +177,7 @@ const queueWhole=group(r.body,item=>item.subsystem==='prediction_queue');
 assert.equal(queueWhole.length,1);assert.equal(queueWhole[0].reason,'work_pending');
 const archive=oneGroup(r.body,item=>item.subsystem==='letterboxd_archive','archive coverage');
 assert.equal(archive.reason,'evidence_not_supplied');assert.equal(archive.subjectKind,'subsystem');assert.equal(archive.action.eligible,null);
-assert.deepEqual(health.issues.map(item=>item.subject.kind).sort(),['archive','catalog','continuation','queue','subsystem'].filter(kind=>kind!=='archive'),'whole-object issues are returned in full');
+assert.deepEqual(health.issues.map(item=>item.subject.kind).sort(),['catalog','continuation','queue','subsystem','subsystem'],'whole-object issues are returned in full');
 assert.ok(health.issues.every(item=>item.subject.kind!=='film'));
 for(const item of groups)assert.ok(item.sample.length<=10&&item.ids.length<=10);
 assert.equal(health.counts.bySeverity.critical,0);
@@ -199,18 +211,15 @@ assert.deepEqual(r.body.health.clock.anomalies,['clock_skew']);
 assert.equal(oneGroup(r.body,item=>item.subsystem==='programme','future programme').reason,'progress_unknown');
 seed();records.set(POINTER,{phase:'published',programmeRunId:G1});
 r=await call('/api/admin/health');
-assert.equal(r.body.health.published.publishedAt,records.get(programmeKey(G1)).updatedAt,'without a pointer clock the programme clock stands in');
+assert.equal(oneGroup(r.body,item=>item.subsystem==='programme','run without a publication time').reason,'progress_unknown');
 
-// 6. Pin, method and failures follow the admin read contract.
-seed();r=await call('/api/admin/health');const pin=r.body.pin;
-r=await call('/api/admin/health?pin='+encodeURIComponent(pin));assert.equal(r.status,200);
-etags.set('titles.json','titles-2');
-r=await call('/api/admin/health?pin='+encodeURIComponent(pin));assert.equal(r.status,409);assert.equal(r.body.error,'stale_pin');assert.equal(Object.hasOwn(r.body,'health'),false);
-r=await call('/api/admin/health');assert.equal(r.status,200);assert.notEqual(r.body.pin,pin);
-r=await call('/api/admin/health?pin=garbage');assert.equal(r.status,400);assert.equal(r.body.error,'invalid_pin');
+// 6. No pin, method and failures.
+seed();r=await call('/api/admin/health?pin=an-older-tab');assert.equal(r.status,200,'a pin of an older page is ignored');
 r=await call('/api/admin/health',{method:'POST'});assert.equal(r.status,405);
 seed();records.delete(POINTER);
 r=await call('/api/admin/health');assert.equal(r.status,503);assert.equal(r.body.error,'programme_unavailable');
+for(const code of ['film_person_held','canonical_read_not_authoritative','something_else']){seed();liveFailure=code;r=await call('/api/admin/health');assert.deepEqual([r.status,r.body.error],[503,'storage_unavailable'],code);liveFailure=null;}
+for(const [code,name] of [['localization-conflict','localization'],['metadata-failed','metadata']]){seed();liveUnavailable={[code]:'canonical_read_unavailable'};r=await call('/api/admin/health');assert.deepEqual([r.status,r.body.health.subsystems[name].status,r.body.health.subsystems[name].evidence],[200,'unknown','unreadable'],code+' unread is never a clear subsystem');liveUnavailable={};}
 seed();const realGet=bucket.get;bucket.get=async key=>{if(key===VIEW_INDEX)throw new Error('R2 is down');return realGet(key);};
 r=await call('/api/admin/health');assert.equal(r.status,503);assert.equal(r.body.error,'storage_unavailable');
 bucket.get=realGet;
@@ -222,7 +231,7 @@ records.set(CONTINUATION,{stage:'complete',reason:null,at:ago(H),remainingChunks
 records.set(DISCOVERY_STATUS,{stage:'complete',programmeRunId:G1,hopId:'hop-9',finishedAt:ago(H),remaining:0,cheapRemaining:0,deferred:0,waitingRetry:0,error:null});
 posterWorld={coverage:coverageOf({films:7,withPoster:6,withoutPoster:1,awaitingCore:0,unproved:0}),gaps:new Map(),films:new Map()};
 r=await call('/api/admin/health');assert.equal(r.status,200);
-assert.deepEqual(r.body.health.groups.map(item=>item.reason),['evidence_not_supplied'],'only the unread archive remains, as unknown');
+assert.deepEqual(r.body.health.groups.map(item=>item.reason).sort(),['evidence_not_supplied','metadata_age_unknown'],'only the unread archive and the unevaluated metadata age remain, as unknown');
 assert.equal(r.body.health.subsystems.prediction_queue.status,'clear');
 assert.equal(r.body.health.subsystems.discovery.status,'clear');
 assert.equal(r.body.health.subsystems.poster.status,'clear');
@@ -270,4 +279,4 @@ assert.deepEqual(puts,[]);
  }finally{context.derivedViewIndex=realDerived;context.viewIndexD1Version=realVersion;resetCache();}
 }
 
-console.log('Admin health API: bounded reads, grouped issues, unknown sources, generations, clocks, pin and failures passed');
+console.log('Admin health API: bounded reads, grouped issues, unknown sources, generations, clocks, no pin and failures passed');

@@ -320,7 +320,7 @@ vm.runInContext(fs.readFileSync('src/admin/letterboxd-archive-view.js', 'utf8'),
   assert.equal(calls.some(call => call === 'get:' + Facts.recordKey('tmdb-55')), false, 'a held marker does not read the R2 fact');
   assert.ok(held.body.consistency.changed.includes('ratings_domain_unavailable'), 'a held marker is reported as an unavailable ratings domain');
 
-  db.sql('DROP TABLE ratings_view');
+  db.sql('DROP TABLE ratings_domain_cas');
   db.sql("UPDATE ratings_domain_authority SET mode='d1', cutover='open'");
   resetCache();
   const broken = await preview(bytes);

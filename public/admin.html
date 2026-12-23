@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
-  <title>Данные каталога</title>
+  <title>Админка: Каталог · В эфире</title>
   <meta name="description" content="Страница владельца: поиск фильмов и людей и очереди качества по опубликованной программе. Название одного фильма и русское имя человека записываются только после подтверждения.">
   <script>
     (function () {
@@ -11,9 +11,9 @@
       var health = path === '/admin/health' || (path === '/admin' && new URLSearchParams(location.search).get('view') === 'health');
       document.documentElement.classList.add(health ? 'admin-is-health' : 'admin-is-catalog');
       if (!health) return;
-      document.title = 'Здоровье данных';
+      document.title = 'Админка: Здоровье данных · В эфире';
       var meta = document.querySelector('meta[name="description"]');
-      if (meta) meta.setAttribute('content', 'Страница владельца: ограниченное чтение опубликованного снимка: что требует внимания и какие источники эта страница не читает. Чтение ничего не меняет.');
+      if (meta) meta.setAttribute('content', 'Страница владельца: ограниченное чтение текущей программы: что требует внимания и какие источники эта страница не читает. Чтение ничего не меняет.');
     })();
   </script>
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='9' fill='%23d9f279'/%3E%3Cpath d='M11 8v16l13-8z' fill='%23171b17'/%3E%3C/svg%3E">
@@ -35,7 +35,7 @@
         </div>
         <div class="admin-health-heading">
           <h1 id="admin-health-page-title">Здоровье данных</h1>
-          <p id="admin-health-page-intro" class="admin-intro">Ограниченное чтение опубликованного снимка: что требует внимания и какие источники эта страница не читает. Чтение ничего не меняет.</p>
+          <p id="admin-health-page-intro" class="admin-intro">Ограниченное чтение текущей программы: что требует внимания и какие источники эта страница не читает. Чтение ничего не меняет.</p>
         </div>
       </div>
     </section>
@@ -51,7 +51,6 @@
       </div>
       <div id="admin-health-kpis"></div>
       <p id="admin-health-loading" class="admin-state" role="status" aria-busy="true" hidden>Читаем ограниченные источники здоровья…</p>
-      <div id="admin-health-stale" class="admin-state admin-state-stale" role="alert" hidden><span>Опубликованный снимок изменился с прошлого чтения. Оценка ниже относится к прежнему поколению.</span><button type="button" id="admin-health-stale-refresh" class="admin-refresh">Перечитать снимок</button></div>
       <p id="admin-health-error" class="admin-state admin-state-error" role="alert" hidden></p>
       <p id="admin-health-empty" class="admin-state admin-health-empty" role="status" hidden></p>
       <div class="health-master">
@@ -81,6 +80,7 @@
     </form>
     <details id="admin-queues-panel" class="admin-queues-panel">
       <summary id="admin-queues-summary">Очереди качества</summary>
+      <label class="admin-sort">Кого проверять <select id="admin-population"><option value="">программу</option><option value="all">весь каталог</option></select></label>
       <div id="admin-queues" class="admin-queues" role="group" aria-label="Очереди качества"></div>
     </details>
     <p id="admin-loading" class="admin-state" role="status" aria-busy="true" hidden>Читаем опубликованный снимок…</p>

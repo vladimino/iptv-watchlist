@@ -104,13 +104,13 @@ flowchart LR
 
 The published programme has two reads. The **sealed read** (`PublishedEpg.readDocument`) returns the document the EPG sync stored; it is internal to publication (staging, the publish commit, the watchlist part, membership checks). The **completed read** (`PublishedEpg.readCompletedProgramme`, and `readDocumentAt` for the `programme` kind) adds the rows Discovery assigned to the run (`published_epg_show.basis = 'discovery'`) with one statement: each member's `shows` are completed and sorted by `(start, channelId)` with `availableUntil` recomputed, and the Films of the run that are not members are listed in the additive `catalogFilms` (identity and shows only; no Film data yet). With no assigned row the completed programme equals the sealed document. Assigned rows never change `published_epg_authority.generation`, the members or the watchlist document, so the existing generation check around a read still proves the sealed part, and every Discovery writer changes the assigned rows of an observation in one transaction. The **keyed read** (`PublishedEpg.readKeyedShowsAt`, AIR-867) returns the shows the completed read would hold for a given list of storage keys, from the show rows only, with the same fence and the same carry-over predicate; the Watchlist composition uses it for members without a stored record. It is a narrower form of the completed read, not the `film.id` availability reader of [ADR 0248](../adr/0248-availability-is-the-published-generation-related-to-film-id-at-write-and-read-by-film-id.md): it decides no identity, uses no `canonical_film_id`, and retires with the other storage-key readers (E6) when the composition moves to that reader.
 
-Everything a reader or an R2 mirror sees is the completed programme: `GET /api/programme`, the catalog routes through `readDocumentAt`, the Admin snapshot, `repairMirrors` (the hourly reconcile rewrites the R2 programme mirrors when an assignment landed since the last write; that lag is accepted). the revert that carried a Discovery generation guard is retired ([ADR 0162](../adr/0162-d1-only-authority-retire-rollback-toolchain.md)), so no flip of the marker exists to guard. `authoritativeSnapshot` also returns the completed programme, but nothing calls it any more. Because the offline connector copy must hold what the projector reads, `published_epg_show` joined the moving Discovery copy tables (`DISCOVERY_COPY_TABLES`: copied last and re-read by the resync, so the copy is 40 tables). The prediction queue rebuild (`buildPredictionQueue`) under a D1 pin takes each Film's showings from the same completed programme (`films` and `catalogFilms` by TMDB id) and never reads `hotEnteredAt`: the late tie-break is the earliest start among those showings, then `discoveredAt`, then the id. A D1 pin whose `programmeRunId` is not the caller's completed programme is not treated as R2: the rebuild reloads that pinned generation, or fails closed (`published_epg_unavailable`) and writes no queue. Outside D1 the record's own `shows` still rank the queue, still without `hotEnteredAt`. Under a live D1 pin, `replaceCatalogAvailability`, `mergeCatalogIdentity` (the D1 publish/seal catalog path) and `touchCanonicalFilm` / `catalogFilmFromDetail` keep identity data and aliases and do not rewrite `shows`, `availableUntil`, `showsProgrammeRunId`, `epgLastAiring` or `hotEnteredAt`; R2 still stamps those fields. Discovery assignment, replay and those catalog writers execute no statement on `film_alias` (owner decision R3).
+Everything a reader or an R2 mirror sees is the completed programme: `GET /api/programme`, the catalog routes through `readDocumentAt`, `repairMirrors` (the hourly reconcile rewrites the R2 programme mirrors when an assignment landed since the last write; that lag is accepted). the revert that carried a Discovery generation guard is retired ([ADR 0162](../adr/0162-d1-only-authority-retire-rollback-toolchain.md)), so no flip of the marker exists to guard. The Admin snapshot uses no show field and reads the sealed document. Because the offline connector copy must hold what the projector reads, `published_epg_show` joined the moving Discovery copy tables (`DISCOVERY_COPY_TABLES`: copied last and re-read by the resync, so the copy is 40 tables). The prediction queue rebuild (`buildPredictionQueue`) under a D1 pin takes each Film's showings from the same completed programme (`films` and `catalogFilms` by TMDB id) and never reads `hotEnteredAt`: the late tie-break is the earliest start among those showings, then `discoveredAt`, then the id. A D1 pin whose `programmeRunId` is not the caller's completed programme is not treated as R2: the rebuild reloads that pinned generation, or fails closed (`published_epg_unavailable`) and writes no queue. Outside D1 the record's own `shows` still rank the queue, still without `hotEnteredAt`. Under a live D1 pin, `replaceCatalogAvailability`, `mergeCatalogIdentity` (the D1 publish/seal catalog path) and `touchCanonicalFilm` / `catalogFilmFromDetail` keep identity data and aliases and do not rewrite `shows`, `availableUntil`, `showsProgrammeRunId`, `epgLastAiring` or `hotEnteredAt`; R2 still stamps those fields. Discovery assignment, replay and those catalog writers execute no statement on `film_alias` (owner decision R3).
 
 ### Availability-field consumers
 
 | Field | D1 published authority | R2 published authority |
 | --- | --- | --- |
-| `shows` | Completed programme (`films` + `catalogFilms`) for `GET /api/programme` (`presentCatalogFilms`), Finds (`catalogAvailable` via `withCompletedShows`), the prediction queue (`buildPredictionQueue`), prediction coverage (`canonicalCoverageSummary` / footer and Event snapshots / MCP diagnostics), Admin snapshot (loaded with it, no show field used), Film/Person `observedShows` (members and `catalogFilms`, matched by id or TMDB), and mirror repair. Catalog record `shows` are not a second source. | Record `shows` of `epg/discovered-films.json` / admission payload for Finds, the film page, the prediction queue, coverage and Film/Person when the sealed programme has no `catalogFilms`. EPG sync (`replaceCatalogAvailability`) and Discovery (`touchCanonicalFilm`) still write them. |
+| `shows` | Completed programme (`films` + `catalogFilms`) for `GET /api/programme` (`presentCatalogFilms`), Finds (`catalogAvailable` via `withCompletedShows`), the prediction queue (`buildPredictionQueue`), prediction coverage (`canonicalCoverageSummary` / footer and Event snapshots / MCP diagnostics), Film/Person `observedShows` (members and `catalogFilms`, matched by id or TMDB), and mirror repair. Catalog record `shows` are not a second source. | Record `shows` of `epg/discovered-films.json` / admission payload for Finds, the film page, the prediction queue, coverage and Film/Person when the sealed programme has no `catalogFilms`. EPG sync (`replaceCatalogAvailability`) and Discovery (`touchCanonicalFilm`) still write them. |
 | `availableUntil` | Recomputed from completed `shows` on the programme route. | `withAvailability` / `availabilityDeadline` on watchlist/programme Films. |
 | `showsProgrammeRunId` | Pin of the completed read. Finds/film page still require the overlaid run id to equal the pin. | Same-run gate on the record. |
 | `epgLastAiring` | Derived from completed `shows` where a reader needs a latest start. `predictionPriority` may still fall back to a stored value when `shows` are empty (R2). | `filmIsHot` fallback and `replaceCatalogAvailability` / `touchCanonicalFilm` writes. |
@@ -125,50 +125,7 @@ The EPG Workflow instance runs the Worker version it was created on. The owner-o
 
 ## Degraded read from R2 mirrors ([ADR 0177](../adr/0177-read-only-mirror-fallback-for-film-and-programme.md))
 
-D1 remains the only authority. When the authoritative read of the programme or the watchlist fails for a **temporary** storage reason, the Worker may answer from the R2 compatibility mirrors that the hourly `ensure` and the publication tail already maintain ([ADR 0108](../adr/0108-epg-mirror-reconciliation-writer.md)). The answer is read-only, labelled and never a confirmed absence. Contract: [degraded reads](../reference/api/degraded-reads.md); diagnosis: [runbook](../runbooks/mirror-fallback-diagnostics.md).
-
-```mermaid
-flowchart TD
-    read["GET programme or watchlist"]
-    d1{"Authoritative D1 read"}
-    normal["Normal answer, no source field, no R2 mirror read"]
-    cls{"Class of the failure, taken from its cause at the throw site"}
-    hard["Structural or authority refusal: 503 as before, no mirror read"]
-    fence["published_epg_fence: 409, the client retries D1"]
-    temp["Temporary: transport, timeout, overload, fence moved, load in progress"]
-    objects["Bounded read-only R2 reads: pointer, its generation copy, root; older copies only if both fail, found by listing at most 5 pages of 1000 and ranked by upload time, at most 6 read"]
-    valid{"Each object validated alone"}
-    degraded["200 with source mirror, readOnly, runId, asOf, joined, reason"]
-    shell["Typed refusal as before: nothing invented, never 404 or 410"]
-    read --> d1
-    d1 -->|"answers"| normal
-    d1 -->|"fails"| cls
-    cls -->|"structural"| hard
-    cls -->|"fence"| fence
-    cls -->|"temporary"| temp
-    temp --> objects --> valid
-    valid -->|"at least one usable object"| degraded
-    valid -->|"no usable object"| shell
-```
-
-The mirror is read per object. The root `programme.json` is valid by its own `runId` even when `epg/published-generation.json` lags it; a programme and a watchlist are joined only as a best-effort heuristic (same run key, or the root pair of the pointer's run), and the response says so. Older generation copies are ranked by their upload time, not by their UUID run id. No `available`, `soon`, hot or last-chance state is recomputed from a stale snapshot: the schedule is shown as saved at its own time.
-
-```mermaid
-flowchart LR
-    saved["Page rendered from a saved copy"]
-    live["Page rendered from D1"]
-    fence["Write fence before every API handler"]
-    handler["Route handler with its own authoritative D1 read and fence"]
-    refused["409 degraded_origin_write_refused: nothing written, even when D1 has recovered"]
-    typed["Existing typed 503 when D1 cannot answer: no mirror read, no PUT"]
-    saved -->|"write with X-Data-Origin mirror"| fence
-    fence --> refused
-    live -->|"write without the header"| fence
-    fence -->|"passes"| handler
-    handler -->|"D1 cannot answer"| typed
-```
-
-The page keeps the last good authoritative result only in memory. A saved-copy answer never replaces it, but any failed refresh makes the page read-only until an authoritative read succeeds; the normal source and the write actions return only then. The write fence is global, but the loss of present-tense claims is scoped to the data being rendered: a saved programme, or one film that came from a saved copy, keeps its historical schedule without archive, on-air, soon or last-chance claims, while a separately valid authoritative programme keeps its availability even when another film is shown from a mirror. When D1 answers again, films shown from a saved copy are asked again.
+Retired (AIR-649): no read is answered from the R2 compatibility mirrors. A failed programme or Watchlist read is a typed refusal and the page offers a retry ([failed reads](../reference/api/degraded-reads.md)). The mirrors are still written and still have their other readers.
 
 ## Accepted design (not implemented): the EPG reads one Watchlist snapshot ([ADR 0186](../adr/0186-letterboxd-sync-and-independent-watchlist-authority.md), Accepted; not implemented)
 
@@ -316,7 +273,7 @@ flowchart TD
 **Film aggregate consumer (E5a): dormant.** The read of the diagram above also exists as a Film aggregate section over the resolution the request already holds (`src/availability-section.js`; [contract](../reference/api/film-aggregate.md#availability-by-filmid-adr-0248-dormant)). It is in the bundle and nothing calls it: the aggregate still reads show rows by `storageIds`, so no boundary of the diagrams changes until the switch.
 
 
-**Admin snapshot consumer (E5e): prepared, not switched.** No answer built from the Admin snapshot uses a show field, so its later switch is to read the sealed document. The [availability reference](../reference/domain/film-availability.md) lists every reader. No boundary of the diagrams changes.
+**Admin snapshot consumer (E5e): switched.** No answer built from the Admin snapshot uses a show field, so it reads the sealed document. The [availability reference](../reference/domain/film-availability.md) lists every reader. No boundary of the diagrams changes.
 
 **Predictions priority consumer (E5b): dormant.** The Hot priority and the earliest start also exist as relations over the same rows by `film.id` (`src/film-prediction-availability-provider.js`; [contract](../reference/domain/film-availability.md)). It is not in the bundle and nothing calls it: Predictions ranks from the completed programme, so no boundary of the diagrams changes until the Predictions cutover.
 
@@ -324,6 +281,15 @@ flowchart TD
 
 **Enrichment priority consumer (E5c).** The Catalog Enrichment drain asks the by-film reader for the availability fact of its priority (`src/catalog-enrichment-availability.js`, contract in [film availability](../reference/domain/film-availability.md)), only for the Films of a pick whose class depends on it, in due order and only until it knows the next live and the next background Film of each kind it picks from. It no longer reads the members of the pinned generation. The boundaries of the diagram do not change.
 
-The programme document stays the sealed record of one publication and the source of the `/api/programme` and `/api/watchlist` published view; availability consumers stop decoding it. User-visible archive readiness (ADR 0114) and the Predictions Hot priority (ADR 0245, ADR 0154) stay separate functions of the same rows. The R2 mirrors and their degraded read ([ADR 0177](../adr/0177-read-only-mirror-fallback-for-film-and-programme.md)) are unchanged by the proposal.
+The programme document stays the sealed record of one publication and the source of the `/api/programme` and `/api/watchlist` published view; availability consumers stop decoding it. User-visible archive readiness (ADR 0114) and the Predictions Hot priority (ADR 0245, ADR 0154) stay separate functions of the same rows. The R2 mirrors are unchanged by the proposal; their degraded read is retired ([ADR 0177](../adr/0177-read-only-mirror-fallback-for-film-and-programme.md)).
 
 **Status of the target after AIR-846 (E1a), AIR-848 (E1b) and AIR-849 (E1c).** Everything in the diagram except the typed-reference and `canonical_film_id` writes of `publish`, `assign` and the `binder`, the by-film/window read, the dormant page read and the named correction, is target, not implemented. What exists is the numbered schema file `migrations/0069_availability_source_refs.sql` (applied 8 Dec 2026) and the flag-gated reference writers, off by default until the E3 activation below; rows published before activation still carry only the legacy key (the schema itself was applied on 8 Dec 2026). The `publish` and `assign` boxes above may record `source_lid` and `source_tmdb` when `AVAILABILITY_SOURCE_REFS` is `on` and the columns are present; after AIR-848 (E1b) the `resolver` and `binder` boxes are implemented behind the same predicate (the shared resolver binds `canonical_film_id` at publish and at Discovery's slot insert and replay under an in-statement guard, and the binder moves `NULL` to survivor in the Discovery cheap pass; both are inert while the setting is off or the columns are absent; since AIR-1005 the publish resolves all its references in one resolver call, and a Discovery series does not complete while the replay or binder lap of the pinned run is open, so a slow D1 delays the attachment instead of leaving it undone, [evidence](../evidence/discovery/air-1005-replay-binder-lap-2026-12-22.md)); after AIR-849 (E1c) the `stale` and `correction` boxes and the second diagram's read are implemented (`src/availability-reader.js`; its only consumer is the Person catalog, AIR-997; the named correction runs only behind the same predicate after the owner-gated identity correction's fenced batch), so no existing production reader changed. See the [schema contract](../reference/data/d1-schema.md#availability-typed-source-references-air-846-e1a-numbered-migration-0069-applied-2026-12-08-inert) and the [availability reference](../reference/domain/film-availability.md). AIR-850 applied migration 0069 on 8 Dec 2026 under the exact operator package (setting then still off; [apply runbook](../runbooks/availability-source-refs-apply.md)). The E3 activation of the same predicate was executed under [AIR-851](https://trello.com/c/qQWKb04u) on 8 Dec 2026 (owner GO, with a recorded deployment deviation and recovery; [execution evidence](../evidence/d1-migration/air-851-e3-activation-execution-2026-12-08.md)) — the `publish`/`assign`/`binder` writes are now live on the next natural publication, evidence delivery is pending Controller merge and natural-generation acceptance is pending after it, and no diagram boundary changes until parity and cutover.
+
+## Not implemented: the window index for «Программа» ([ADR 0284](../adr/0284-programme-section-choose-films-by-tv-channel.md), Accepted)
+
+**Future design.** Nothing below exists in the code; the ADR is accepted and the horizons and readers described above are unchanged.
+
+- The existing whole-window read of the availability reader would also return its accepted shows: one D1 batch that picks the pinned and carry runs inside its own statements. The browser orders and pages that list; there are no server cursors.
+- For that section only, the window would be `[now − 72 h, now + 168 h)` over stored rows: Watchlist title matches reach +168 h from publication, other Films only publication + 24 h. The main page, Finds, the catalog API and the film availability states keep their 24 hours. No scan, matching or retention horizon changes.
+- The carry-over between the pin and the replay would apply through the same shared predicate as the Finds readers.
+- The answer names `(pinned run, generation, carry run, replay mark)`, a hint that makes the client read the list again; rows that move inside one of those appear at the next read. Nothing is persisted.

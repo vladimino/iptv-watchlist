@@ -6,6 +6,8 @@ import {d1Standin} from './d1-standin.mjs';
 import {AT, world, canonize, seedPerson, bulkPersons, ownerName, films, credit, exec, rows, reindex, merge, counting, INDEX_DDL, plain} from './support/person-search-fixture.mjs';
 import * as Search from '../src/person-search-reader.js';
 import {PersonSearchIndex, READY_SQL, readyVerdict} from '../src/person-search-index-access.js';
+import {buildPersonSearchRows, planPersonSearchReplace} from '../src/domain/person-search-index.js';
+import {personSearchInputsOf, readPersonSearchWorld} from '../src/person-search-index-writer.js';
 import {personSearchNames, PERSON_SEARCH_MAX_NAMES, PERSON_SEARCH_MAX_NAME_LENGTH, truncateName} from '../src/domain/person-search-names.js';
 import {normalizeFilmSearchText} from '../src/domain/film-search.js';
 
@@ -270,6 +272,7 @@ exec(file, "UPDATE person_search_state SET state='open'");
   assert.deepEqual(ids(hit.body), [H]);
   assert.equal(hit.body.items[0].matchedStale, true, 'a matched term that is no longer a current name is flagged, never dropped');
   assert.equal(hit.body.indexLag, 1);
+  assert.equal(hit.body.indexDropped, 0, 'a stale hit is shown, so it is not a dropped row');
   exec(staleFile, `DELETE FROM person_search_term WHERE person_id='${H}' AND kind IN ('gram','token')`);
   assert.deepEqual(ids((await respond(stale.env, {q: 'gil dong'})).body), [], 'a MISSING term is invisible to a search (only the parity report sees it)');
   // index rows of a Person with no record, and of a redirect source, are lag and never a result
@@ -279,12 +282,34 @@ exec(file, "UPDATE person_search_state SET state='open'");
   const ghosts = await respond(stale.env, {q: 'ghostname'});
   assert.deepEqual(ids(ghosts.body), [], 'a ghost and a redirect source are never results');
   assert.equal(ghosts.body.indexLag, 2);
+  assert.equal(ghosts.body.indexDropped, 2);
   // a partial Person (more names than the builder indexes) is reported as such and is never called stale for a name the cut removed
   exec(staleFile, `UPDATE person_search_sort SET indexed_partial=1 WHERE person_id='${Y}'`);
   exec(staleFile, `INSERT INTO person_search_term (kind,term,person_id,name_id,src_mask) VALUES ('name','cut name',${"'" + Y + "'"},9,8),('gram','cut',${"'" + Y + "'"},9,8)`);
   const partial = await respond(stale.env, {q: 'cut name'});
   assert.equal(partial.body.items[0].indexed, 'partial');
   assert.equal(partial.body.items[0].matchedStale, undefined);
+}
+
+// ---- 7b. the builder indexes EVERY fact, accepted or not (ADR 0270 decision 3): a hit on an unaccepted one is a current name, not a former one ----
+{
+  const factFile = file.replace(/\.sqlite$/, '-fact.sqlite');
+  fs.copyFileSync(file, factFile);
+  const unverified = 'Непроверенный Вариант', long = 'Длинный Непроверенный ' + 'о'.repeat(PERSON_SEARCH_MAX_NAME_LENGTH);
+  const fact = (source, value) => `INSERT INTO person_localization_source (person_id,source,value,source_version,provenance_json,request_id,observed_at,updated_at) VALUES ('${H}','${source}','${value}','1','{}','r-${source}','2026-12-22T00:00:00.000Z','2026-12-22T00:00:00.000Z');`;
+  exec(factFile, fact('wikidata', unverified) + fact('imdb', long));
+  const {env} = counting(factFile);
+  const input = personSearchInputsOf((await readPersonSearchWorld(env.DB, [H])).before.get(H));
+  assert.deepEqual(input.nameFacts.map(item => item.tier), ['unverified', 'unverified'], 'the premise: the facts are not accepted');
+  await env.DB.batch(planPersonSearchReplace(buildPersonSearchRows(input)).map(item => env.DB.prepare(item.sql).bind(...item.params)));
+  for (const [q, label] of [['непроверенный вар', 'a short name'], [long.slice(0, 150), 'a name cut at the bound']]) {
+    const found = (await respond(env, {q})).body;
+    assert.deepEqual(ids(found), [H], label);
+    assert.equal(found.items[0].matched.kind, 'name_fact', label);
+    assert.equal(found.items[0].matchedStale, undefined, label + ': not a former name');
+    assert.equal(found.indexLag, 0, label);
+    assert.equal(found.indexDropped, 0, label);
+  }
 }
 
 // ---- 8. cursor and authority errors ----

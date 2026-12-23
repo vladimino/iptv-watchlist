@@ -31,13 +31,13 @@ export const PREFIX_ROUTES={
  '/api/ui/filter-presets/':['/api/ui/filter-presets/abc'],
 };
 // Reads the dispatcher serves through a pattern, not a prefix: the typed Film read, and the operational Discovery status view (AIR-430), a query variant of two audited routes.
-export const SAMPLES=['/api/enrichment/pipeline/status?view=operational','/api/enrichment/discovery/status?view=operational','/api/catalog/film-id/tmdb_42?sections=watchlist,availability,personal,predictions','/api/catalog/search?limit=1','/api/catalog/film-id/tmdb_11','/api/catalog/film-id/12345678',
+export const SAMPLES=['/api/enrichment/pipeline/status?view=operational','/api/enrichment/discovery/status?view=operational','/api/catalog/film-id/tmdb_42?sections=watchlist,availability,personal,predictions','/api/catalog/search?limit=1','/api/catalog/film-cards?id=film%3Aone','/api/catalog/film-id/tmdb_11','/api/catalog/film-id/12345678',
  '/api/catalog/persons','/api/catalog/persons?role=both&watched=1&watchlist=1&programme=1&sort=watched','/api/catalog/persons?q=tmdb_person%3A1',
   '/api/catalog/person/person%3Aactor%2Fone','/api/catalog/person/tmdb_person%3A1','/api/catalog/person/person%3Aactor%2Fone/filmography','/api/catalog/person/person%3Aactor%2Fone/stats','/api/catalog/person/person%3Aactor%2Fone/to-watch','/api/catalog/person/person%3Aactor%2Fone/filmography?role=actor&status=watched&watchlist=1&programme=1&order=old&limit=5'];
 // A query a route needs to reach its real code (without it the route answers 400).
-export const QUERY={'/api/enrichment/history':'?filmId=w1','/api/letterboxd/diary':'?filmId=w1'};
+export const QUERY={'/api/catalog/film-cards':'?id=film%3Aone','/api/enrichment/history':'?filmId=w1','/api/letterboxd/diary':'?filmId=w1'};
 // Static pages: assets, never storage.
-export const PAGES=['/','/admin','/admin/health','/admin/limb','/admin/limbo','/admin/identity','/admin/posters','/admin/channels','/admin/settings','/admin/letterboxd','/admin/actions','/events','/film/w1','/styles.css','/app.js','/admin.js','/return-home.js','/status-footer.js','/people','/person/person%3Aactor%2Fone','/person-card.js','/person-card.css','/person-catalog.js','/person-catalog.css','/person-page.js','/person-page.css'];
+export const PAGES=['/','/admin','/admin/health','/admin/limb','/admin/limbo','/admin/identity','/admin/posters','/admin/channels','/admin/settings','/admin/letterboxd','/admin/actions','/events','/films','/film/w1','/styles.css','/app.js','/admin.js','/return-home.js','/status-footer.js','/people','/person/person%3Aactor%2Fone','/person-card.js','/person-card.css','/person-catalog.js','/person-catalog.css','/person-page.js','/person-page.css'];
 // MCP: every tool in tools/list is one of these. A read tool is called with these arguments in every scenario; a write tool is never called (it writes by contract).
 export const MCP_READ_TOOLS={
  probe_read:{},feature_flags:{},epg_status:{},epg_pipeline_status:{},enrichment_schema:{},enrichment_profile:{},enrichment_runner:{},enrichment_queue:{},enrichment_status:{},

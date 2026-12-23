@@ -15,7 +15,7 @@ function element(selector){
 }
 const document={
  events:false,active:null,
- documentElement:{classList:{toggle(_name,on){document.events=!!on;}}},
+ documentElement:{classList:{toggle(name,on){if(name==='events-screen')document.events=!!on;}}},
  querySelector:element,querySelectorAll(){return [];},addEventListener(){},
 };
 const filmHref='https://iptv.example/?q=%D0%BD%D0%BE%D0%BB%D0%B0%D0%BD&sort=relevance&campaign=save';

@@ -19,6 +19,7 @@ export const DATA_HEALTH_REASONS = [
   'projection_generation_differs', 'identity_conflict', 'identity_ambiguous', 'localization_conflict', 'queue_disagreement',
   'retry_waiting', 'retry_due', 'retry_overdue', 'backoff_beyond_policy', 'no_progress', 'terminal_without_resolution',
   'progress_unknown', 'work_pending', 'work_queued', 'repeated_failures', 'metadata_stale', 'metadata_partial', 'metadata_missing',
+  'metadata_age_unknown',
   'eligible_work_without_runs', 'all_deferred_by_retry', 'prediction_retry_exhausted', 'continuation_running_stale', 'continuation_not_advanced',
   'poster_missing', 'posters_missing', 'baseline_missing', 'baseline_age_unknown', 'baseline_stale', 'clock_skew',
 ];
@@ -225,6 +226,30 @@ function sample(ids, thresholds) {
 
 function evidenceOf(completeness, source, extra) {
   return {completeness, source, missing: extra?.missing ?? [], anomalies: extra?.anomalies ?? []};
+}
+
+// Thousands of issues of one evaluation carry equal evidence, actions and provenance. The evaluation keeps one frozen object per distinct value and the issues share it: equal values, not a
+// copy each. `seen` lives as long as one evaluation. Only values with few distinct forms are shared: one with a timestamp of its own stays the issue's own object.
+function createSharing() {
+  const seen = new Map();
+  return value => {
+    const key = JSON.stringify(value);
+    const kept = seen.get(key);
+    if (kept) return kept;
+    for (const part of Object.values(value)) if (Array.isArray(part)) Object.freeze(part);
+    seen.set(key, Object.freeze(value));
+    return value;
+  };
+}
+
+function shareIssueParts(item, share) {
+  item.evidence = share(item.evidence);
+  item.provenance = share(item.provenance);
+  item.action = share(item.action);
+  if (item.threshold) item.threshold = share(item.threshold);
+  if (item.freshness.ageMs === null) item.freshness = share(item.freshness);
+  if (item.progress.retryAt === null && item.progress.sinceProgressMs === null && !item.progress.lastProgressAt) item.progress = share(item.progress);
+  return item;
 }
 
 // One issue. Every field is explicit so a consumer never has to guess a default. An action is eligible only on
@@ -889,6 +914,19 @@ function coverageIssues(context) {
   return issues;
 }
 
+// A composer whose Film records carry no retrieval time declares `metadataAge: 'unevaluated'` (ADR 0273 section 5): the metadata subsystem gets one issue, so it is never read as clear.
+function metadataAgeIssues(context) {
+  const {snapshot, clock} = context;
+  if (snapshot.metadataAge !== 'unevaluated' || !Array.isArray(snapshot.films)) return [];
+  return [issue({
+    subsystem: 'metadata', category: 'incomplete', severity: 'info', reason: 'metadata_age_unknown',
+    subject: {kind: 'subsystem', id: 'metadata'}, evidence: evidenceOf('partial', 'films', {missing: ['metadata.updatedAt']}),
+    observedAt: iso(clock.nowMs), freshness: {status: 'unknown', ageMs: null, thresholdMs: null},
+    provenance: {source: 'films', rule: 'metadata.age'}, affected: {count: 0, sample: []},
+    action: action('investigate', 'supply_evidence', null, 'evidence_incomplete'),
+  })];
+}
+
 // Two issues with one id describe one problem. The more severe wins; on equal severity the weaker evidence and
 // the earlier input win, so a repeated record never doubles a count.
 function dedupe(issues) {
@@ -931,20 +969,23 @@ export function evaluateDataHealth(snapshot, options) {
   const context = {snapshot, clock, thresholds, published: published ?? null, queue: queueView(snapshot.predictionQueue), discovery: snapshot.discovery};
 
   const collected = [];
+  const share = createSharing();
+  const collect = issues => {for (const item of issues) collected.push(shareIssueParts(item, share));};
   const filmIds = new Set(), observationKeys = new Set(), filmFields = {};
   collected.push(...coverageIssues(context));
   if (published) collected.push(...programmeIssues(snapshot, context));
   for (const record of snapshot.films || []) {
     if (!isObject(record) || typeof record.id !== 'string' || !record.id) continue;
     filmIds.add(record.id);
-    filmFields[record.id] = observedFilmFields(record, filmFields[record.id]);
-    collected.push(...filmIssues(record, context));
+    filmFields[record.id] = share(observedFilmFields(record, filmFields[record.id]));
+    collect(filmIssues(record, context));
   }
   for (const entry of snapshot.observations || []) {
     if (!isObject(entry) || typeof entry.key !== 'string' || !entry.key) continue;
     observationKeys.add(entry.key);
-    collected.push(...observationIssues(entry, context));
+    collect(observationIssues(entry, context));
   }
+  collected.push(...metadataAgeIssues(context));
   collected.push(...queueIssues(context));
   collected.push(...discoveryIssues(context));
   collected.push(...posterSummaryIssues(context));

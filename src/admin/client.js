@@ -39,7 +39,7 @@ function adminEmptyView(state,options){
 }
 // Canonical Film search and detail by film.id over the shared read contract (ADR 0243 S8, S10).
 // The Film group and Film detail use GET /api/admin/film-search and GET /api/admin/film-id/<segment> whenever no quality queue is chosen.
-// A queue shows its own lists: Film queues are live reads of the owning facts with no pin (ADR 0273), Person queues keep the pinned snapshot. There is no consumer constant and no `?search=canonical` dual path.
+// A queue shows its own lists, live reads of the owning facts with no pin (ADR 0273): a Film queue row opens the canonical Film card, a Person queue row the canonical Person card. There is no consumer constant and no `?search=canonical` dual path.
 const ADMIN_CANONICAL_SEARCH='/film-search';
 const ADMIN_CANONICAL_CONTRACT='film-search/1';
 function adminCanonicalOn(state){return !!state&&!state.queue;}
@@ -123,7 +123,7 @@ async function loadAdminCanonical(state,options={}){
  const plain={fetch:options.fetch,signal:options.signal};
  const calls=[];
  calls.push(['canonicalFilms',adminCall(ADMIN_CANONICAL_SEARCH,adminCanonicalParams(state),plain)]);
- if(!options.queues)calls.push(['overview',adminCall('/overview',{},common)]);
+ if(!options.queues)calls.push(['overview',adminCall('/overview',{population:state.population||null},common)]);
  // AIR-982 S5: the Person group and the Person card are the canonical Person reads (person-search, person-id), never the programme snapshot. They carry no pin and their typed states stay on screen as such.
  const settled=promise=>promise.then(value=>value.state==='aborted'?{error:'aborted'}:{ok:true,view:value});
  calls.push(['canonicalPeople',settled(loadAdminPersonSearch(state,plain))]);
@@ -156,11 +156,11 @@ async function loadAdminCanonical(state,options={}){
   if(!result.ok){view.partial[name]=result.status===409?'stale_pin':result.error;continue;}
   if(disagree){view.partial[name]='stale_pin';continue;}
   const body=result.body||{};
-  if(name==='overview'){view.queues=body.queues||[];view.unavailableQueues=body.unavailableQueues||[];}
+  if(name==='overview'){view.queues=body.queues||[];view.unavailableQueues=body.unavailableQueues||[];view.counts=body.counts||null;}
   if(body.snapshot)view.snapshot=body.snapshot;
  }
  const people=by.canonicalPeople.view;
- view.personCanonical=people.state==='ready'?{state:'ready',rows:people.items,indexLag:people.indexLag,workBound:people.workBound,notice:null}:{...people,rows:[],notice:null};
+ view.personCanonical=people.state==='ready'?{state:'ready',rows:people.items,indexLag:people.indexLag,indexDropped:people.indexDropped,workBound:people.workBound,notice:null}:{...people,rows:[],notice:null};
  view.personResults=view.personCanonical.rows;view.personNext=people.state==='ready'?people.next:null;
  if(by.canonicalPerson){
   adminPersonDetailInto(view,by.canonicalPerson.view);
@@ -183,50 +183,31 @@ async function adminAttachFilmRead(view,options){
  view.canonicalDetail={...view.canonicalDetail,filmRead};
  return true;
 }
-// The page view for one URL state. `options.pin`, `options.queues` and `options.snapshot` are what the page already holds;
-// the overview is fetched only when no queue list is held. Answers from different snapshots, or a 409, make the view
-// `stale`: the page keeps what it shows and asks the owner to reload without the pin.
+// The page view for one URL state. `options.queues` is what the page already holds; the overview is fetched only when no queue list is held. A queue carries no snapshot pin (ADR 0273): its pages are live reads,
+// each of one bounded batch (`examined`, of `total` People), so a page may be empty and still continue.
 async function loadAdminLive(state,options={}){
  if(adminCanonicalOn(state))return loadAdminCanonical(state,options);
  const view=adminEmptyView(state,options);
- const pin=options.pin||null,common={fetch:options.fetch,signal:options.signal,pin};
+ const plain={fetch:options.fetch,signal:options.signal};
  const kinds=adminQueueKinds(state.queue);
  if(state.queue&&!kinds.film&&!kinds.person){view.mode='error';view.error='unknown_queue';return view;}
  const calls=[];
- if(!options.queues)calls.push(['overview',adminCall('/overview',{},common)]);
- // ADR 0273: a Film queue is a live read (no pin) and its card is the canonical Film card by film.id; a Person queue and card stay on the snapshot.
- const plain={fetch:options.fetch,signal:options.signal};
- if(state.q||state.queue){
-  const params={q:state.q||null,queue:state.queue||null,limit:ADMIN_PAGE_LIMIT};
-  if(kinds.film)calls.push(['films',adminCall('/films',params,plain)]);
-  if(kinds.person)calls.push(['people',adminCall('/people',params,common)]);
- }
- if(state.id&&state.kind==='person')calls.push(['detail',adminCall(adminDetailPath(state.kind,state.id),{},common)]);
+ if(!options.queues)calls.push(['overview',adminCall('/overview',{population:state.population||null},plain)]);
+ const params={q:state.q||null,queue:state.queue||null,limit:ADMIN_PAGE_LIMIT,population:state.population||null};
+ if(kinds.film)calls.push(['films',adminCall('/films',params,plain)]);
+ if(kinds.person)calls.push(['people',adminCall('/people',params,plain)]);
+ if(state.id&&state.kind==='person')calls.push(['canonicalPerson',loadAdminPersonDetail(state.id,plain).then(value=>value.state==='aborted'?{error:'aborted'}:{ok:true,view:value})]);
  else if(state.id)calls.push(['canonicalDetail',adminCall('/film-id/'+encodeURIComponent(state.id),{},plain)]);
  const answers=await Promise.all(calls.map(([name,promise])=>promise.then(result=>[name,result])));
  if(answers.some(([,result])=>result.error==='aborted')){view.mode='aborted';return view;}
- const pins=new Set();
- for(const [name,result] of answers){
-  if(name==='canonicalDetail')continue;
-  if(result.status===409||(name==='detail'&&result.status===404&&result.body?.pin&&pin&&result.body.pin!==pin)){view.mode='stale';view.error='stale_pin';return view;}
-  if(result.body&&typeof result.body.pin==='string')pins.add(result.body.pin);
- }
- if(pins.size>1){view.mode='stale';view.error='stale_pin';return view;}
- const failed=answers.find(([name,result])=>!result.ok&&name!=='canonicalDetail'&&!(name==='detail'&&result.status===404));
- if(failed){view.mode='error';view.error=failed[1].error;view.pin=pin;return view;}
+ const failed=answers.find(([name,result])=>!result.ok&&name!=='canonicalDetail'&&name!=='canonicalPerson');
+ if(failed){view.mode='error';view.error=failed[1].error;return view;}
  for(const [name,result] of answers){
   const body=result.body||{};
-  if(body.pin){view.pin=body.pin;view.snapshot=body.snapshot||view.snapshot;}
-  if(name==='overview'){view.queues=body.queues||[];view.unavailableQueues=body.unavailableQueues||[];}
-  if(name==='films'){view.filmResults=body.items||[];view.filmNext=body.nextCursor||null;view.filmUnavailable=body.unavailable?.reason||null;}
-  if(name==='people'){view.personResults=body.items||[];view.personNext=body.nextCursor||null;}
-  if(name==='detail'){if(result.status===404)view.entityMissing=true;else view.entity=body.item||null;}
- }
- // AIR-982: a queue keeps its snapshot groups, but a canonical-mode Person opens the canonical Person card (the server marks the record).
- if(state.kind==='person'&&view.entity?.canonicalPerson){
-  const loaded=await loadAdminPersonDetail(state.id,{fetch:options.fetch,signal:options.signal});
-  if(loaded.state==='aborted'){view.mode='aborted';return view;}
-  adminPersonDetailInto(view,loaded);
+  if(name==='overview'){view.queues=body.queues||[];view.unavailableQueues=body.unavailableQueues||[];view.counts=body.counts||null;}
+  if(name==='films'){view.filmResults=body.items||[];view.filmNext=body.nextCursor||null;view.filmUnavailable=body.unavailable?.reason||null;view.filmExamined=body.examined||0;}
+  if(name==='people'){view.personResults=body.items||[];view.personNext=body.nextCursor||null;view.personUnavailable=body.unavailable?.reason||null;view.personExamined=body.examined||0;view.personTotal=body.total??null;}
+  if(name==='canonicalPerson')adminPersonDetailInto(view,result.view);
  }
  const card=answers.find(([name])=>name==='canonicalDetail')?.[1];
  if(card){
@@ -238,7 +219,7 @@ async function loadAdminLive(state,options={}){
  }
  return view;
 }
-// The next page of one group under the held pin. A 409 or a stale cursor is reported, never silently refilled.
+// The next page of one group. A stale cursor or a failed read is reported, never silently refilled.
 async function loadAdminMore(state,kind,cursor,options={}){
  if(kind==='film'&&adminCanonicalOn(state)){
   const canonical=await adminCall(ADMIN_CANONICAL_SEARCH,adminCanonicalParams(state,cursor),{fetch:options.fetch,signal:options.signal});
@@ -254,10 +235,9 @@ async function loadAdminMore(state,kind,cursor,options={}){
   if(page.state==='stale_cursor')return {mode:'person_stale',error:'stale_cursor',items:[],nextCursor:null,person:true};
   return {mode:'error',error:page.reason||page.code||'person_search_unavailable',items:[],nextCursor:null,person:true};
  }
- const held=kind==='person'?options.pin:null;
- const result=await adminCall(kind==='person'?'/people':'/films',{q:state.q||null,queue:state.queue||null,limit:ADMIN_PAGE_LIMIT,cursor},{fetch:options.fetch,signal:options.signal,pin:held});
- if(result.status===409)return {mode:'stale',error:'stale_pin',items:[],nextCursor:null};
+ const result=await adminCall(kind==='person'?'/people':'/films',{q:state.q||null,queue:state.queue||null,limit:ADMIN_PAGE_LIMIT,cursor,population:state.population||null},{fetch:options.fetch,signal:options.signal});
  if(!result.ok)return {mode:'error',error:result.error,items:[],nextCursor:null};
- if(held&&result.body?.pin&&result.body.pin!==held)return {mode:'stale',error:'stale_pin',items:[],nextCursor:null};
- return {mode:'ready',error:null,items:result.body.items||[],nextCursor:result.body.nextCursor||null};
+ // A queue that stopped being readable answers 200 with no rows and no cursor: that is a reason, never the end of the walk (ADR 0273).
+ if(result.body?.unavailable)return {mode:'unavailable',error:result.body.unavailable.reason,items:[],nextCursor:null};
+ return {mode:'ready',error:null,items:result.body.items||[],nextCursor:result.body.nextCursor||null,examined:result.body.examined||0};
 }

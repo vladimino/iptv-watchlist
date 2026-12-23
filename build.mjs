@@ -4,6 +4,7 @@ import {bundleAdmin} from './src/admin/bundle.js';
 import {scoped,scopedImports,scopedReplacing,scopePersonIdentity,scopedEpgPriority,scopedDiscoveryAuthority,scopedIdentityEvidence,scopedFilmAggregate,scopedCanonicalPosters,scopedPredictionReaders,scopedPersonSearchOperator} from './scripts/bundle-scope.mjs';
 const assets={};
 for(const [path,file,type] of [['/','index.html','text/html'],['/styles.css','styles.css','text/css'],['/app.js','app.js','text/javascript'],['/admin','admin.html','text/html'],['/admin.css','admin.css','text/css']]) assets[path]={body:fs.readFileSync('public/'+file,'utf8'),type};
+assets['/scroll-tail.js']={body:fs.readFileSync('public/scroll-tail.js','utf8'),type:'text/javascript'};
 assets['/return-home.js']={body:fs.readFileSync('public/return-home.js','utf8'),type:'text/javascript'};
 // AIR-433 (ADR 0114): the film availability lifecycle, one pure module for the browser and the Worker; the same source is scoped into the Worker bundle below.
 assets['/film-availability.js']={body:scoped('src/domain/film-availability.js','FilmAvailability'),type:'text/javascript'};
@@ -93,7 +94,6 @@ writeAtomic('dist/server/index.js',[
  fs.readFileSync('src/domain/tmdb-tv-identity.js','utf8'),
  fs.readFileSync('src/domain/prediction-versions.js','utf8'),
  fs.readFileSync('src/domain/film-history.js','utf8'),
- fs.readFileSync('src/domain/prediction-quality.js','utf8'),
  fs.readFileSync('src/domain/profile-impact.js','utf8'),
  fs.readFileSync('src/domain/prediction-compatibility.js','utf8'),
  fs.readFileSync('src/domain/fingerprint-compatibility.js','utf8'),
@@ -319,7 +319,7 @@ writeAtomic('dist/server/index.js',[
   'const {FILMOGRAPHY_MAX_LIMIT,readCanonicalPerson,readPersonFilmography}=CanonicalPersonReader;\n'),
  scopedImports('src/canonical-read-model.js','CanonicalReadModel','const {database,failed,many,readAuthority,readServedMarker,readSource}=FilmPersonAuthority;\n'+
   'const {FILM_TITLE_POLICY,filmTitlePolicyId,ACTIVE_FILM_TITLE_POLICY}=FilmTitlePolicy;\n'+
-  'const {loadLocalizationInputs,ownerCandidatesFromEntries,resolveLocalization,resolveFilmTitle}=LocalizationSources;\n'+
+  'const {loadLocalizationInputs,localizationInputsFromRows,ownerCandidatesFromEntries,resolveLocalization,resolveFilmTitle}=LocalizationSources;\n'+
   'const {catalogReaderGate}=CanonicalCatalogReader;'),
  scoped('src/domain/letterboxd-lid-only-digest.js','LetterboxdLidOnlyDigest'),
  scopedImports('src/film-admission.js','CanonicalFilmAdmission','const {assertWritable,database,failed,many,one,readAuthority}=FilmPersonAuthority;\n'+
@@ -391,9 +391,10 @@ writeAtomic('dist/server/index.js',[
  scopedImports('src/film-credits-reader.js','FilmCredits','const {CANONICAL_CREDIT_SELECTION_SQL,database,many,one,readBatch}=FilmPersonAuthority;\n'+
   'const {projectCastRows}=CanonicalCatalogReader;\n'+
   'const {effectivePortrait}=CanonicalPersonReadModel;'),
- scopedImports('src/film-detail-route.js','FilmDetailRoute','const {parseTypedFilmId,resolveFilmIdentity,createStatementBudget,fenceFilmIdentity,IDENTITY_FENCE_STATEMENTS}=FilmAggregateResolver;\n'+
-  'const {displayTitles:canonicalDisplayTitles,readFilms:canonicalReadFilms}=CanonicalReadModel;\n'+
-  'const {catalogFilmCredits,creditRoleState}=FilmCredits;'),
+ scopedImports('src/film-detail-route.js','FilmDetailRoute','const {parseTypedFilmId,resolveFilmIdentity,createStatementBudget,fenceFilmIdentity,IDENTITY_FENCE_STATEMENTS,identityFenceStatement}=FilmAggregateResolver;\n'+
+  'const {database,readBatch}=FilmPersonAuthority;\n'+
+  'const {displayTitles:canonicalDisplayTitles,readFilms:canonicalReadFilms,filmDetailRead}=CanonicalReadModel;\n'+
+  'const {catalogFilmCredits,creditRoleState,filmCreditsRead,PERSON_MODE_SPEC}=FilmCredits;'),
  scopedImports('src/ratings-film-labels.js','RatingsFilmLabels','const {catalogFilmFactsById,catalogReaderGate,catalogReaderStill}=CanonicalCatalogReader;\n'+
   'const {CANONICAL_READ_MAX_IDS,displayTitles}=CanonicalReadModel;\n'+
   'const {createStatementBudget,IDENTITY_GATE_STATEMENTS,IDENTITY_MAX_ROUNDS,resolveFilmIdentityBatch}=FilmAggregateResolver;'),
@@ -461,7 +462,7 @@ writeAtomic('dist/server/index.js',[
   'const {displayTitles:canonicalDisplayTitles}=CanonicalReadModel;\n'+
   'const {personFaultReason,resolvePersonInput}=PersonSearchReader;\n'+
   'const {personDetailEntry}=PersonDetailRoute;\n'+
-  'const {filmInJsonSql,programmeState,readFactAuthorities,readPersonalMarks,readProgrammeMarks,readProgrammeSet,readWatchlistMarks,sameFactAuthorities,watchedFilmSql,watchlistFilmSql}=PersonFilmFacts;'),
+  'const {PROGRAMME_MARKS_MAX,filmInJsonSql,programmeState,readFactAuthorities,readPersonalMarks,readProgrammeMarks,readProgrammeSet,readWatchlistMarks,sameFactAuthorities,watchedFilmSql,watchlistFilmSql}=PersonFilmFacts;'),
  scopedImports('src/person-document-route.js','PersonDocumentRoute','const {personPageIdentity}=PersonPageRoute;'),
  scopedImports('src/person-catalog-reader.js','PersonCatalogReader','const {normalizeFilmSearchText}=FilmSearch;\n'+
   'const {NAMED_PERSONS_SQL,PersonSearchError,encodePersonSearchCursor,hydratePersonCards,openPersonSearchCursor,parsePersonSearchRequest,personQueryDigest,personSearchCompleteSet,personSearchContext,personSearchGate,personSearchIndexVerdict,personSearchReads,searchPersons}=PersonSearchReader;\n'+
@@ -494,7 +495,7 @@ writeAtomic('dist/server/index.js',[
  fs.readFileSync('src/catalog-d1.js','utf8'),
  scopedImports('src/domain/admin-query.js','AdminQuery','const {normalizeFilmSearchText:fold}=FilmSearch;'),
  // ADR 0273: the live Admin reader over the owning D1 facts; the Film queues (AIR-1024) and the review record (AIR-1027) of src/admin/read.js use it.
- scopedImports('src/admin-live-reader.js','AdminLiveReader','const {PROGRAMME_CREDITS_SQL,programmeHolders,PERSON_NAME_FACTS_SQL,PERSON_ORIGINAL_SQL,database,failed,many,readAuthority,readServedMarker,readSource}=FilmPersonAuthority;\n'+
+ scopedImports('src/admin-live-reader.js','AdminLiveReader','const {PROGRAMME_CAST_HEAD_SQL,PROGRAMME_CAST_SQL,PROGRAMME_ORDINAL_BOUND,PROGRAMME_ACTOR_LIMIT,programmeHolders,PERSON_NAME_FACTS_SQL,PERSON_ORIGINAL_SQL,database,failed,many,readAuthority,readServedMarker,readSource}=FilmPersonAuthority;\n'+
   'const {typedClaimVerdict}=CanonicalCatalogReader;\n'+
   'const {displayTitles}=CanonicalReadModel;\n'+
   'const {parseTypedFilmId}=FilmAggregateResolver;\n'+
@@ -531,7 +532,8 @@ writeAtomic('dist/server/index.js',[
   'const {mutateFilm}=CanonicalMutations;\n'+
  'const {readPersonSchema}=PersonKeys;\n'+
  'const linkFilmCreditNames=(...args)=>CanonicalPersonNameLink.linkFilmCreditNames(...args);\n'+
-  'const {fetchLetterboxd,fetchTmdb,fetchWikidata}=CatalogEnrichmentSources;\n'+
+ 'const readTvLinkAnchor=(...args)=>CanonicalPersonNameLink.readTvLinkAnchor(...args);\n'+
+  'const {fetchLetterboxd,fetchTmdb,fetchTmdbTv,fetchWikidata}=CatalogEnrichmentSources;\n'+
   'const {readProvenance,confidenceOf,storedValue,valueDigest,addCounts:addProvenance,emptyCounts:emptyProvenanceCounts}=FilmMetadataProvenance;\n'+
   'const {readTitleSource,classifyStoredOriginalTitleG2}=TitleSourceCarrier;\n'),
  scopedImports('src/catalog-enrichment-episode-d1.js','CatalogEnrichmentEpisodeD1','const {database,many,one}=FilmPersonAuthority;\n'+
@@ -548,7 +550,7 @@ writeAtomic('dist/server/index.js',[
   'const backoff=retryAt;\n'+
   'const {declaredLanguage}=LocalizationResolution;\n'+
   'const {lookup,lookupPortrait}=PersonEnrichmentSources;\n'+
-  'const {runBatch,PROMPT_VERSION,DEFAULT_MODEL,inputDigest,scriptOf}=PersonEnrichmentAi;\n'+
+  'const {runBatch,ATTEMPT_CAP,BROKEN_CAP,PROMPT_VERSION,DEFAULT_MODEL,inputDigest,scriptOf}=PersonEnrichmentAi;\n'+
   'const {readScope,recordOutcome,outcomeStatement,aiOutcomeStatement,readAiState,answeredDigestOf}=PersonEnrichmentStore;'),
  scopedImports('src/person-enrichment-writer.js','PersonEnrichmentWriter','const {database,failed,many,one,assertWritable,readAuthority}=FilmPersonAuthority;\n'+
   'const {fenced}=CanonicalMutations;\n'+
@@ -644,12 +646,11 @@ writeAtomic('dist/server/index.js',[
   'const {filmFailure,logFilmFailure}=CatalogEnrichmentProducer;\n'+
   'const {addCounts:addProvenance,emptyCounts:emptyProvenanceCounts}=FilmMetadataProvenance;\n'+
   'const {scopeOn:personScopeOn,consumeSignals:consumePersonSignals,consumeDemoted:consumeDemotedSignals,peekDue:peekPersonDue,settleNameReceipts:settlePersonReceipts,runUnit:runPersonUnit,unitKey:personUnitKey,aiPage:personAiPage,runAi:runPersonAi}=PersonEnrichmentLane;\n'+
-  'const {demotedIds,demotedWork,rearmRechecks:rearmPersonRechecks,nextWake:nextPersonWake,hasRunnable:hasPersonRunnable,metrics:personMetrics}=PersonEnrichmentStore;\n'+
+  'const {readAiCursor,writeAiCursor,AI_REST_MS,demotedIds,demotedWork,rearmRechecks:rearmPersonRechecks,nextWake:nextPersonWake,hasRunnable:hasPersonRunnable,metrics:personMetrics,claimMetrics:claimPersonMetrics}=PersonEnrichmentStore;\n'+
   'const {nextLane,pickInLane}=PersonEnrichmentPlan;\n'),
  scopedImports('src/catalog-enrichment-workflow.js','CatalogEnrichmentRunner','const {drain,hasRunnableWork,idleProof,BUDGET,DEFER_MINUTES,countingEnv}=CatalogEnrichmentDrain;\n'+
   'const {readControl,readUniversal}=CatalogEnrichmentStore;\n'+
   'const {closeHourlyEpisodeProgress,deliverEpisodes,sealEpisode,readAttemptGenChecked}=CatalogEnrichmentEpisodeD1;\n'),
- scoped('src/mirror-read.js','MirrorRead'),
  scoped('src/domain/letterboxd-rated-admission.js','LetterboxdRatedAdmission'),
  scopedImports('src/domain/letterboxd-attach-root.js','LetterboxdAttachRoot','const {agreementNorm}=LetterboxdRatedAdmission;\n'+
   'const {normalizeFilmUrl}=LetterboxdLidOnlyDigest;'),

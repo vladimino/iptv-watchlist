@@ -5,7 +5,7 @@
 // The owner-review overlay is today's own: `adminPersonSubject` / `adminApplyOwnerFilm` (src/admin/read.js) over `personView` (src/domain/film-person.js) and the shared `reconcilePersonName`. Those sources are
 // plain scripts of the Worker scope, not modules: the bundle provides the names, and an offline caller loads them first (scripts/admin-live-domain.mjs). A missing one is a ReferenceError, never a skipped rule.
 // What could not be read is typed, never zero: the field is left off the record and the queue code is named in `unavailable` with the reason. A held or moved authority throws (the caller answers 503).
-import {PROGRAMME_CREDITS_SQL,programmeHolders,PERSON_NAME_FACTS_SQL,PERSON_ORIGINAL_SQL,database,failed,many,readAuthority,readServedMarker,readSource} from './film-person-authority.js';
+import {PROGRAMME_CAST_HEAD_SQL,PROGRAMME_CAST_SQL,PROGRAMME_ORDINAL_BOUND,PROGRAMME_ACTOR_LIMIT,programmeHolders,PERSON_NAME_FACTS_SQL,PERSON_ORIGINAL_SQL,database,failed,many,readAuthority,readServedMarker,readSource} from './film-person-authority.js';
 import {typedClaimVerdict} from './canonical-catalog-reader.js';
 import {displayTitles} from './canonical-read-model.js';
 import {parseTypedFilmId} from './film-aggregate-resolver.js';
@@ -143,8 +143,18 @@ async function filmPage(env,db,population,from,limit){
  return {runId,items:await mapKeys(db,found.items),next:found.next};
 }
 const mappedFilms=members=>[...new Set(members.map(item=>item.filmId).filter(Boolean))];
-const holdersOf=async(db,films)=>programmeHolders(await read(db,PROGRAMME_CREDITS_SQL,[json(films)]));
+// The programme People of these Films by two bounded statements (AIR-1025): the head of each cast, then the whole cast of the Films the head did not fill.
+async function holdersOf(db,films){
+ const head=await read(db,PROGRAMME_CAST_HEAD_SQL,[json(films),json(films),PROGRAMME_ORDINAL_BOUND]);
+ const actors=new Map(films.map(id=>[id,new Set()]));
+ for(const row of head)if(row.role==='actor')actors.get(row.film_id).add(row.person_id);
+ const short=[...actors].filter(([,found])=>found.size<PROGRAMME_ACTOR_LIMIT).map(([id])=>id);
+ if(!short.length)return programmeHolders(head);
+ const whole=new Set(short);
+ return programmeHolders(head.filter(row=>row.role!=='actor'||!whole.has(row.film_id)).concat(await read(db,PROGRAMME_CAST_SQL,[json(short)])));
+}
 const personItem=row=>({key:row.person_id,personId:row.person_id});
+const ALL_PEOPLE_SQL='SELECT p.id AS person_id FROM person p WHERE p.id>? AND EXISTS (SELECT 1 FROM person_record r WHERE r.person_id=p.id) ORDER BY p.id LIMIT ?';
 // One keyset page of a population: {kind, population, runId, readAt, items, next}. `after` is the last `key` served, `next` is null only at exhaustion.
 // Film items {key, filmId, mapping}: the key is the stored member key (programme) or film.id (all). Person items {key, personId}.
 export async function readAdminLivePopulation(env,{kind,population='programme',after=null,limit=ADMIN_LIVE_BATCH,readAt=new Date().toISOString()}={}){
@@ -159,7 +169,7 @@ export async function readAdminLivePopulation(env,{kind,population='programme',a
  const held=await personGate(env),gate=await filmGate(env);
  let rows;
  if(population==='all'){
-  rows=await read(db,'SELECT p.id AS person_id FROM person p WHERE p.id>? AND EXISTS (SELECT 1 FROM person_record r WHERE r.person_id=p.id) ORDER BY p.id LIMIT ?',[from,limit+1]);
+  rows=await read(db,ALL_PEOPLE_SQL,[from,limit+1]);
  }else{
   const {runId,keys}=await programmeKeys(env);
   head.runId=runId;
@@ -203,12 +213,14 @@ export async function readAdminLiveFilms(env,members,{runId=null,readAt=new Date
  await filmStill(env,gate);
  return {...answer,readAt};
 }
-async function filmRecords(env,gate,members,reviews,copy){
+// The extra columns of one Film the data health model reads (AIR-1028), asked only by Health: what the metadata row holds, never its age, because D1 keeps no fetch time.
+const HEALTH_COLUMNS=",m.people_version AS people_version,COALESCE(m.synopsis,'')<>'' AS has_synopsis,m.genres_json AS genres_json,EXISTS (SELECT 1 FROM film_person_credit_record k WHERE k.film_id=f.id) AS has_credits";
+async function filmRecords(env,gate,members,reviews,copy,health=false){
  const db=database(env),unavailable={};
  if(reviews.reason)for(const code of LOCALIZATION_QUEUES)unavailable[code]=reviews.reason;
  const requested=[...new Set(members.map(item=>item.filmId).filter(Boolean))],bound=[json(requested)];
  const redirects=new Map((await read(db,'SELECT r.from_id AS from_id,r.to_film_id AS to_film_id FROM json_each(?) j CROSS JOIN film_redirect r ON r.from_id=j.value',bound)).map(row=>[row.from_id,row.to_film_id]));
- const films=new Map((await read(db,'SELECT f.id AS id,f.original_title AS original_title,m.film_id IS NOT NULL AS has_metadata,m.year AS year FROM json_each(?) j CROSS JOIN film f ON f.id=j.value LEFT JOIN film_metadata m ON m.film_id=f.id',bound)).map(row=>[row.id,row]));
+ const films=new Map((await read(db,'SELECT f.id AS id,f.original_title AS original_title,m.film_id IS NOT NULL AS has_metadata,m.year AS year'+(health?HEALTH_COLUMNS:'')+' FROM json_each(?) j CROSS JOIN film f ON f.id=j.value LEFT JOIN film_metadata m ON m.film_id=f.id',bound)).map(row=>[row.id,row]));
  const ids=requested.filter(id=>films.has(id)&&!redirects.has(id)),live=[json(ids)];
  const claims=groupBy(await read(db,'SELECT c.film_id AS film_id,c.scheme AS scheme,c.value AS value,c.trusted AS trusted,c.conflicting AS conflicting FROM json_each(?) j CROSS JOIN film_external_id c ON c.film_id=j.value ORDER BY c.film_id,c.scheme,c.value',live),'film_id');
  const aliases=groupBy(await read(db,'SELECT a.film_id AS film_id,a.value AS value FROM json_each(?) j CROSS JOIN film_alias a ON a.film_id=j.value ORDER BY a.film_id,a.kind,a.value',live),'film_id');
@@ -253,6 +265,7 @@ async function filmRecords(env,gate,members,reviews,copy){
   };
   if(titles&&!reviews.reason){record.localization=owner?{status:'reviewed',value:owner}:named.localization;record.localizationConflicts=conflicts;}
   record.todayConflict=overlaid(copied?.conflicts||[]).length>0;
+  if(health&&flag(row.has_metadata))record.stored={peopleVersion:row.people_version??null,synopsisPresent:flag(row.has_synopsis),creditsPresent:flag(row.has_credits),genres:parsed(row.genres_json)};
   return record;
  });
  return {items,unavailable};
@@ -304,21 +317,35 @@ function parsed(value){try{return value?JSON.parse(value):null;}catch{return nul
 // -> Map(personId -> {state:'found', name, externalIds, aliases} | {state:'redirected', to} | {state:'not_found'}), plus `unavailable`.
 export async function readAdminLiveNameFacts(env,ids,{aliases=false}={}){
  const held=await personGate(env),gate=await filmGate(env);
- const answer=await nameFacts(env,idList(ids),aliases);
+ const answer=await nameFacts(env,idList(ids),{aliases});
  await filmStill(env,gate);
  await personStill(held);
  return answer;
 }
-async function nameFacts(env,list,aliases){
- const db=database(env),bound=[json(list)],unavailable={};
- const redirects=new Map((await read(db,'SELECT r.from_id AS from_id,r.to_person_id AS to_person_id FROM json_each(?) j CROSS JOIN person_redirect r ON r.from_id=j.value',bound)).map(row=>[row.from_id,row.to_person_id]));
- const records=groupBy(await read(db,'SELECT r.person_id AS person_id,r.record_id AS record_id,e.scheme AS scheme,e.value AS value,e.trusted AS trusted,e.conflicting AS conflicting,e.source AS source,e.obtained AS obtained,e.observed_at AS observed_at FROM json_each(?) j CROSS JOIN person_record r ON r.person_id=j.value LEFT JOIN person_record_external_id e ON e.record_id=r.record_id ORDER BY r.person_id,r.record_id,e.scheme,e.value',bound),'person_id');
- const found=list.filter(id=>records.has(id)),live=[json(found)];
+// `names:false` and `keys:false` leave a kind of fact unread, for a predicate that does not ask it (AIR-1025). `originalFor(recordIds)` limits the original-name read to the Persons it answers true for.
+const RECORD_SQL={
+ keys:'SELECT r.person_id AS person_id,r.record_id AS record_id,e.scheme AS scheme,e.value AS value,e.trusted AS trusted,e.conflicting AS conflicting,e.source AS source,e.obtained AS obtained,e.observed_at AS observed_at FROM json_each(?) j CROSS JOIN person_record r ON r.person_id=j.value LEFT JOIN person_record_external_id e ON e.record_id=r.record_id',
+ bare:'SELECT r.person_id AS person_id,r.record_id AS record_id,NULL AS scheme,NULL AS value FROM json_each(?) j CROSS JOIN person_record r ON r.person_id=j.value',
+};
+// Sorted here: an ORDER BY in the statement costs rows.
+const byRecord=(a,b)=>byText(a.record_id,b.record_id)||byText(a.scheme??'',b.scheme??'')||byText(a.value??'',b.value??'');
+async function nameFacts(env,list,{aliases=false,names:wantNames=true,keys:wantKeys=true,originalFor=null}={}){
+ const db=database(env),unavailable={};
+ const records=groupBy((await read(db,wantKeys?RECORD_SQL.keys:RECORD_SQL.bare,[json(list)])).sort(byRecord),'person_id');
+ const found=list.filter(id=>records.has(id)),recordIdsOf=id=>[...new Set(records.get(id).map(row=>row.record_id))];
+ const live=[json(found)];
+ // A retired Person holds no record, so only an id without one can be a redirect.
+ const missing=list.filter(id=>!records.has(id));
+ const redirects=new Map(missing.length?(await read(db,'SELECT r.from_id AS from_id,r.to_person_id AS to_person_id FROM json_each(?) j CROSS JOIN person_redirect r ON r.from_id=j.value',[json(missing)])).map(row=>[row.from_id,row.to_person_id]):[]);
  let keys=null,names=null,named=new Map();
- try{keys=await externalIdProjectionBatch(db,found.map(personId=>({personId,recordIds:[...new Set(records.get(personId).map(row=>row.record_id))],assertions:records.get(personId).filter(row=>row.scheme!==null)})));}
- catch(error){unavailable['external-id-conflict']=error?.code||'canonical_read_unavailable';}
- try{
-  const rows=await read(db,'SELECT k.value AS person_id,'+PERSON_NAME_FACTS_SQL('k.value')+' AS name_facts,'+PERSON_ORIGINAL_SQL('k.value')+' AS original FROM json_each(?) k',live);
+ if(wantKeys){
+  try{keys=await externalIdProjectionBatch(db,found.map(personId=>({personId,recordIds:recordIdsOf(personId),assertions:records.get(personId).filter(row=>row.scheme!==null)})));}
+  catch(error){unavailable['external-id-conflict']=error?.code||'canonical_read_unavailable';}
+ }
+ if(wantNames)try{
+  const some=originalFor?found.filter(id=>originalFor([id,...recordIdsOf(id)])):null;
+  const original=some===null?PERSON_ORIGINAL_SQL('k.value'):some.length?'CASE WHEN k.value IN (SELECT value FROM json_each(?)) THEN '+PERSON_ORIGINAL_SQL('k.value')+' END':'NULL';
+  const rows=await read(db,'SELECT k.value AS person_id,'+PERSON_NAME_FACTS_SQL('k.value')+' AS name_facts,'+original+' AS original FROM json_each(?) k',some?.length?[json(some),...live]:live);
   names=new Map(rows.map(row=>[row.person_id,canonicalCreditName(row,declaredLanguage)]));
   if(aliases)named=groupBy(await read(db,"SELECT r.person_id AS person_id,a.value AS value FROM json_each(?) j CROSS JOIN person_record r ON r.person_id=j.value INNER JOIN person_record_alias a ON a.record_id=r.record_id WHERE a.kind='name' ORDER BY r.person_id,a.record_id,a.value",live),'person_id');
  }catch(error){
@@ -328,7 +355,7 @@ async function nameFacts(env,list,aliases){
  const items=new Map(list.map(id=>{
   if(redirects.has(id))return [id,{state:'redirected',to:redirects.get(id)}];
   if(!records.has(id))return [id,{state:'not_found'}];
-  return [id,{state:'found',name:names?names.get(id):null,externalIds:keys?keys.get(id):null,recordIds:[...new Set(records.get(id).map(row=>row.record_id))],aliases:aliases&&names?(named.get(id)||[]).map(row=>row.value):null}];
+  return [id,{state:'found',name:names?names.get(id):null,externalIds:keys?keys.get(id):null,recordIds:recordIdsOf(id),aliases:aliases&&names?(named.get(id)||[]).map(row=>row.value):null}];
  }));
  return {items,unavailable};
 }
@@ -336,7 +363,7 @@ async function nameFacts(env,list,aliases){
 // The Person records of the queue library over the facts above. -> {items, unavailable, readAt}. Pass the `runId` of a programme page to get today's programme inputs.
 export async function readAdminLivePeople(env,ids,{aliases=false,runId=null,readAt=new Date().toISOString()}={}){
  const list=idList(ids),held=await personGate(env),gate=await filmGate(env),reviews=await reviewsOf(env),copy=runId?await programmeCopy(env,runId):null;
- const answer=await personRecords(env,list,aliases,reviews,copy,readAt);
+ const answer=await personRecords(env,list,{aliases},reviews,copy,readAt);
  await filmStill(env,gate);
  await personStill(held);
  return {...answer,readAt};
@@ -347,8 +374,9 @@ function reviewedSubject(personId,{name,original,programmeName},entry,at){
  const view=personView({roleId:personId.slice(7),original,cacheName:stored?null:name?.accepted??programmeName,storedReviewed:stored,now:at});
  return adminPersonSubject(view,entry,at);
 }
-async function personRecords(env,list,wantAliases,reviews,copy,readAt){
- const facts=await nameFacts(env,list,wantAliases),unavailable={...facts.unavailable};
+async function personRecords(env,list,{aliases:wantAliases=false,names=true,keys=true,reviewedOriginals=false}={},reviews,copy,readAt){
+ const originalFor=reviewedOriginals?ids=>ids.some(id=>reviews.people?.[id]):null;
+ const facts=await nameFacts(env,list,{aliases:wantAliases,names,keys,originalFor}),unavailable={...facts.unavailable};
  if(reviews.reason)for(const code of LOCALIZATION_QUEUES)unavailable[code]=reviews.reason;
  const items=[...facts.items].map(([personId,person])=>{
   const base={id:personId,personId};
@@ -383,8 +411,10 @@ async function personRecords(env,list,wantAliases,reviews,copy,readAt){
 
 const slices=list=>Array.from({length:Math.ceil(list.length/ADMIN_LIVE_BATCH)},(_,at)=>list.slice(at*ADMIN_LIVE_BATCH,(at+1)*ADMIN_LIVE_BATCH));
 // Every programme record of one kind: the gates, the membership, the owner reviews and the programme copy are read ONCE, then the facts in batches. -> {kind, runId, readAt, items, unavailable}
+// `counting:true` reads a Person's original name only where an owner review needs it: enough for the queue predicates, not for a row on screen.
 // `programmeInputs:false` leaves the programme document unread: its records carry no search inputs, programme stand-ins or `todayConflict` of the copy. Enough for counting queues.
-export async function readAdminLiveProgramme(env,{kind,aliases=false,programmeInputs=true,readAt=new Date().toISOString()}={}){
+// `health:true` (Film records only, AIR-1028) adds `stored` to a record with a metadata row and `publishedAt` of the run to the answer.
+export async function readAdminLiveProgramme(env,{kind,aliases=false,programmeInputs=true,health=false,counting=false,readAt=new Date().toISOString()}={}){
  if(kind!=='film'&&kind!=='person')throw failed('admin_live_invalid');
  const held=kind==='person'?await personGate(env):null,gate=await filmGate(env),db=database(env);
  const {runId,keys}=await programmeKeys(env),reviews=await reviewsOf(env),copy=programmeInputs?await programmeCopy(env,runId):null;
@@ -396,13 +426,84 @@ export async function readAdminLiveProgramme(env,{kind,aliases=false,programmeIn
  let items=[];
  const unavailable={};
  for(const batch of batches){
-  const answer=kind==='film'?await filmRecords(env,gate,batch,reviews,copy):await personRecords(env,batch,aliases,reviews,copy,readAt);
+  const answer=kind==='film'?await filmRecords(env,gate,batch,reviews,copy,health):await personRecords(env,batch,{aliases,reviewedOriginals:counting},reviews,copy,readAt);
   items=items.concat(answer.items);
   Object.assign(unavailable,answer.unavailable);
  }
+ const published=health?(await read(db,'SELECT g.published_at AS published_at FROM published_epg_generation g WHERE g.programme_run_id=?',[runId]))[0]?.published_at??null:undefined;
  await filmStill(env,gate);
  if(held)await personStill(held);
- return {kind,runId,readAt,items,unavailable};
+ return {kind,runId,readAt,items,unavailable,...(health?{publishedAt:published}:{})};
+}
+
+// ---- the all-catalogue counts (AIR-1026) ----
+
+// The counts of the queues SQL can compute without restating a shared rule (ADR 0273 section 4): Film identity, metadata and external id. Each repeats, as one predicate, what `filmRecords` puts on a record for
+// src/domain/admin-query.js; tests/admin-live-all-catalogue.mjs holds each count equal to the walk of its list. A retired Film is not counted. Title and name queues are not counted at all.
+const ALL_LIVE_FILM='NOT EXISTS (SELECT 1 FROM film_redirect r WHERE r.from_id=f.id)';
+const PROVEN=scheme=>"EXISTS (SELECT 1 FROM film_external_id c WHERE c.film_id=f.id AND c.scheme='"+scheme+"' AND c.trusted=1 AND c.conflicting=0)";
+const ALL_FILM_COUNTS_SQL='SELECT COUNT(*) AS films,TOTAL(NOT ('+PROVEN('letterboxd')+' AND '+PROVEN('tmdb')+')) AS identity_unresolved,TOTAL(NOT EXISTS (SELECT 1 FROM film_metadata m WHERE m.film_id=f.id)) AS metadata_missing,'
+ +'TOTAL(EXISTS (SELECT 1 FROM film_external_id c WHERE c.film_id=f.id AND c.conflicting=1)) AS external_id_conflict FROM film f WHERE '+ALL_LIVE_FILM;
+const ALL_ENRICHMENT_COUNTS_SQL="SELECT COUNT(DISTINCT f.film_id) AS evaluated,COUNT(DISTINCT CASE WHEN f.part IN ('core','credits') AND f.status='needs_attention' THEN f.film_id END) AS failed FROM catalog_enrichment_state f WHERE NOT EXISTS (SELECT 1 FROM film_redirect r WHERE r.from_id=f.film_id)";
+// The Person total is one index count. -> {films, people, counts, evaluated, unavailable, personUnavailable, readAt}. A count that could not be read is absent and named in `unavailable`, never zero.
+export async function countAdminLiveCatalogue(env,{readAt=new Date().toISOString()}={}){
+ const gate=await filmGate(env),db=database(env),unavailable={},counts={};
+ const row=(await read(db,ALL_FILM_COUNTS_SQL,[]))[0];
+ counts['identity-unresolved']=Number(row.identity_unresolved);
+ counts['metadata-missing']=Number(row.metadata_missing);
+ counts['external-id-conflict']=Number(row.external_id_conflict);
+ let evaluated=null;
+ try{
+  const state=(await read(db,ALL_ENRICHMENT_COUNTS_SQL,[]))[0];
+  counts['metadata-failed']=Number(state.failed);evaluated=Number(state.evaluated);
+ }catch(fault){unavailable['metadata-failed']=fault.code;}
+ let people=null,personUnavailable=null;
+ try{
+  const held=await personGate(env);
+  people=Number((await read(db,'SELECT COUNT(DISTINCT r.person_id) AS n FROM person_record r',[]))[0].n);
+  await personStill(held);
+ }catch(error){
+  if(error?.code!=='person_authority_legacy')throw error;
+  personUnavailable=error.code;
+ }
+ await filmStill(env,gate);
+ return {films:Number(row.films),people,counts,evaluated,unavailable,personUnavailable,readAt};
+}
+
+// ---- one page of a Person queue (AIR-1025; all catalogue AIR-1026) ----
+
+// 200 keeps a page of People under the row limit of ADR 0273 section 7; a queue-scoped search reads the whole facts of every match of the batch.
+export const ADMIN_LIVE_PERSON_BATCH=200;
+// One keyset batch of the programme People, or of all catalogue People (`population:'all'`, ADR 0273 section 4: at most ADMIN_LIVE_BATCH, no total), under ONE gate. `matches(records, query)` is the caller's queue predicate (and text match). The batch is judged on the facts the queue asks (`names` / `keys`);
+// only the Persons that will be served (or, with a query, the queue matches of the batch) are read whole. -> {runId, readAt, total, examined, items, next, unavailable}
+export async function readAdminLivePersonQueue(env,{queue,population='programme',query=null,after=null,limit,matches,readAt=new Date().toISOString()}){
+ const held=await personGate(env),gate=await filmGate(env),db=database(env);
+ const all=population==='all',size=all?ADMIN_LIVE_BATCH:ADMIN_LIVE_PERSON_BATCH;
+ let runId=null,holders=null,rest;
+ if(all)rest=(await read(db,ALL_PEOPLE_SQL,[after??'',size+1])).map(row=>row.person_id);
+ else{
+  const programme=await programmeKeys(env);
+  runId=programme.runId;
+  holders=await holdersOf(db,mappedFilms(await mapKeys(db,programme.keys)));
+  rest=holders.filter(id=>byText(id,after??'')>0);
+ }
+ const batch=rest.slice(0,size);
+ const byKeys=queue==='external-id-conflict',reviews=await reviewsOf(env);
+ const copy=!all&&(!byKeys||query!==null)?await programmeCopy(env,runId):null;
+ const judged=await personRecords(env,batch,{names:!byKeys,keys:byKeys,reviewedOriginals:true},reviews,copy,readAt);
+ let items=[];
+ if(!judged.unavailable[queue]){
+  const chosen=matches(judged.items,null).map(item=>item.id),wanted=query===null?chosen.slice(0,limit):chosen;
+  if(wanted.length){
+   const whole=await personRecords(env,wanted,{aliases:query!==null},reviews,copy,readAt);
+   items=matches(whole.items,query);
+  }
+  judged.more=query===null&&chosen.length>limit;
+ }
+ await filmStill(env,gate);
+ await personStill(held);
+ const next=judged.more||items.length>limit?items[Math.min(items.length,limit)-1]?.id??null:rest.length>batch.length?batch[batch.length-1]:null;
+ return {runId,readAt,total:holders?holders.length:null,examined:batch.length,items:items.slice(0,limit),next,unavailable:judged.unavailable};
 }
 
 // What the live `localization-conflict` queue holds that today's does not, over the programme: the numbers the owner decides on before S2. Read-only. -> {films, people}, each {today, live, added, addedOnlyByHeld}

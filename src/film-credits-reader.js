@@ -23,11 +23,15 @@ async function authority(db){
 const chunks=list=>{const out=[];for(let at=0;at<list.length;at+=FILM_CREDITS_PORTRAIT_CHUNK)out.push(list.slice(at,at+FILM_CREDITS_PORTRAIT_CHUNK));return out;};
 // -> Map(holder -> portrait), or null when the portraits cannot be read. A schema without the portrait table is the proven absent portrait.
 export async function personPortraits(db,holders){
- const rows=new Map(holders.map(holder=>[holder,[]]));
+ const read=[];
  try{
-  for(const chunk of chunks(holders))for(const row of await many(db,FILM_CREDITS_PORTRAIT_SQL,[JSON.stringify(chunk)]))
-   rows.get(row.holder)?.push({recordId:row.record_id,source:row.source,status:row.status,reference:row.reference,license:row.license,licenseUrl:row.license_url,attribution:row.attribution,observedAt:row.observed_at});
+  for(const chunk of chunks(holders))read.push(...await many(db,FILM_CREDITS_PORTRAIT_SQL,[JSON.stringify(chunk)]));
  }catch(error){if(!absentTable(error,'person_portrait_source'))return null;}
+ return portraitsOf(holders,read);
+}
+function portraitsOf(holders,read){
+ const rows=new Map(holders.map(holder=>[holder,[]]));
+ for(const row of read)rows.get(row.holder)?.push({recordId:row.record_id,source:row.source,status:row.status,reference:row.reference,license:row.license,licenseUrl:row.license_url,attribution:row.attribution,observedAt:row.observed_at});
  return new Map([...rows].map(([holder,list])=>{const {recordId,...portrait}=effectivePortrait(list);return [holder,portrait];}));
 }
 export const UNREAD_PORTRAIT=Object.freeze({reference:null,source:null,license:null,attribution:null,licenseUrl:null,status:'unavailable'});
@@ -46,14 +50,7 @@ export async function catalogFilmCredits(env,filmId){
   if(before?.mode!=='canonical')return unavailable('person_authority_unreadable');
   const [rows]=await readBatch(db,[[SELECT_SQL,[filmId,FILM_CREDITS_ROLE_CAP+1,filmId,FILM_CREDITS_ROLE_CAP+1],'many']]);
   if(rows.some(row=>Number(row.rank)<0))return unavailable('person_authority_moved');
-  const people=[],roles={},served=[];
-  for(const role of ['director','actor']){
-   const own=rows.filter(row=>row.role===role),view=projectCastRows(own),list=role==='director'?view.directors:view.actors;
-   const ordinals=new Map(own.map(row=>[String(row.person_id),Number(row.ordinal)]));
-   for(const person of list)people.push({personId:person.holder,role,ordinal:ordinals.get(person.holder),roleId:person.id,name:{value:person.name},originalName:person.original??null});
-   roles[role]=creditRoleState(list.length,view.creditsUnnamed,view.creditsPartial);
-   served.push(...view.holders);
-  }
+  const {people,roles,served}=selectedCredits(rows);
   const holders=[...new Set(people.map(person=>person.personId))];
   const images=await personPortraits(db,holders);
   // Names, portraits and membership must describe one state of each Person, and the authority must not have moved.
@@ -62,6 +59,35 @@ export async function catalogFilmCredits(env,filmId){
   if(served.some(item=>item.name&&(revisions.get(item.id)??null)!==item.revision))return unavailable('person_moved');
   const after=await authority(db);
   if(after?.mode!==before.mode||after?.generation!==before.generation)return unavailable('person_authority_moved');
-  return {state:'resolved',authority:'canonical',people:people.map(person=>({...person,portrait:images?images.get(person.personId):{...UNREAD_PORTRAIT}})),roles};
+  return canonicalAnswer(people,roles,images);
  }catch{return unavailable('canonical_read_unavailable');}
+}
+function selectedCredits(rows){
+ const people=[],roles={},served=[];
+ for(const role of ['director','actor']){
+  const own=rows.filter(row=>row.role===role),view=projectCastRows(own),list=role==='director'?view.directors:view.actors;
+  const ordinals=new Map(own.map(row=>[String(row.person_id),Number(row.ordinal)]));
+  for(const person of list)people.push({personId:person.holder,role,ordinal:ordinals.get(person.holder),roleId:person.id,name:{value:person.name},originalName:person.original??null});
+  roles[role]=creditRoleState(list.length,view.creditsUnnamed,view.creditsPartial);
+  served.push(...view.holders);
+ }
+ return {people,roles,served};
+}
+const canonicalAnswer=(people,roles,images)=>({state:'resolved',authority:'canonical',people:people.map(person=>({...person,portrait:images?images.get(person.personId):{...UNREAD_PORTRAIT}})),roles});
+// AIR-649: the same credits as statements for the caller's ONE batch, under the Person mode it already read. One snapshot: the mode, the selection, the revisions and the portraits
+// cannot disagree. The portraits are keyed by the Film (every record credited to it), not by the served holders, which are not known before the batch.
+// `assemble` THROWS when the mode is not the one given; the caller then runs catalogFilmCredits, which also types every failure.
+export const PERSON_MODE_SPEC=Object.freeze([MODE_SQL,Object.freeze([]),'one']);
+const FILM_PORTRAIT_SQL=FILM_CREDITS_PORTRAIT_SQL.replace('(SELECT value FROM json_each(?))',"(SELECT m.person_id FROM film_person_credit_record c CROSS JOIN person_record m ON m.record_id=c.record_id WHERE c.film_id=? AND c.role IN ('director','actor'))");
+export function filmCreditsRead(filmId,mode){
+ if(mode!=='legacy'&&mode!=='canonical')throw new Error('person_authority_unreadable');
+ const cap=FILM_CREDITS_ROLE_CAP+1;
+ return {specs:[PERSON_MODE_SPEC,...(mode==='canonical'?[[SELECT_SQL,[filmId,cap,filmId,cap],'many'],[FILM_PORTRAIT_SQL,[filmId],'many']]:[])],
+  assemble([read,rows,portraits]){
+   if(read?.mode!==mode)throw new Error('person_authority_moved');
+   if(mode==='legacy')return {state:'legacy'};
+   if(rows.some(row=>Number(row.rank)<0))throw new Error('person_authority_moved');
+   const {people,roles}=selectedCredits(rows);
+   return canonicalAnswer(people,roles,portraitsOf([...new Set(people.map(person=>person.personId))],portraits));
+  }};
 }

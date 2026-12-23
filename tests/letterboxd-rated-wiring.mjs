@@ -585,7 +585,7 @@ console.log('letterboxd-rated-wiring: ok');
   const setRow = patch => {const nowDoc = getDocD1(file, KEY); nowDoc.candidates.wr21 = {...nowDoc.candidates.wr21, ...patch}; setDocD1(file, KEY, nowDoc);};
   const racing = {...env, DB: {prepare: sql => {
     if (stage === 0 && /film_rated_admission/.test(sql)) {stage = 1; setRow({state: 'verified', tmdb: '910021', intendedTmdb: null});}
-    else if (stage === 1 && /ratings_document/.test(sql) && /SELECT/i.test(sql)) {
+    else if (stage === 1 && /ratings_document|sqlite_master.*ratings_domain_cas/.test(sql) && /SELECT/i.test(sql)) {
       selects++;
       if (selects === 5) // the 5th document read is the post-decision readback of the already branch
        {stage = 2; setRow({state: 'admitting', tmdb: null, intendedTmdb: '910021'});}

@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import {evaluateDataHealth} from '../src/domain/data-health.js';
+import {compareHealthIssues} from '../src/domain/data-health.js';
 import {
-  LIMBO_CAUSES, LIMBO_KINDS, LIMBO_SUBSYSTEMS, filterLimboItems, limboCause, limboContext, limboCounts, limboFilmDelta, limboFilmStates, limboFilter, limboItems, pageLimboItems,
-} from '../src/domain/limbo-inventory.js';
+  LIMBO_CAUSES, LIMBO_KINDS, LIMBO_SUBSYSTEMS, filterLimboItems, limboCause, limboContext, limboCounts, limboFilmDelta, limboFilmStates, limboFilter, limboItems, pageLimboItems, limboCursor} from '../src/domain/limbo-inventory.js';
 
 // Pure and offline: no storage, network or clock of its own.
 const source = fs.readFileSync('src/domain/limbo-inventory.js', 'utf8');
@@ -37,6 +37,18 @@ const items = limboItems(evaluation, {films});
   assert.deepEqual(limboItems({issues: owned}, {films, release: true}), items);
   assert.ok(owned.every(issue => issue === undefined));
   assert.ok(evaluation.issues.every(issue => issue !== undefined), 'without release the evaluation stays whole');
+}
+// What the evaluation shares, the items share; issues that share nothing give equal items.
+{
+  assert.deepEqual(limboItems(structuredClone({issues: evaluation.issues}), {films}), items);
+  const both = limboItems(health([film('film:two', {metadata: {status: 'missing'}, prediction: {status: 'failed', updatedAt: at(-H)}}), film('film:other', {metadata: {status: 'missing'}})]), {films: [film('film:two')]});
+  const [first, second] = both.filter(item => item.subjectId === 'film:two'), other = both.find(item => item.subjectId === 'film:other' && item.subsystem === 'metadata');
+  assert.equal(first.film, second.film, 'one film is described once');
+  assert.equal(first.links, second.links);
+  assert.notEqual(other.film, first.film);
+  const metadata = [first, second].find(item => item.subsystem === 'metadata');
+  assert.equal(metadata.evidence, other.evidence);
+  assert.equal(metadata.diagnostics, other.diagnostics);
 }
 const cause = id => items.find(item => item.id === id)?.cause;
 assert.equal(cause('identity/stuck/film:film:stalled'), 'stalled');
@@ -120,13 +132,13 @@ assert.equal(filterLimboItems(marked, {attention: 'now'}).items.some(item => ite
 assert.equal(filterLimboItems(items, {attention: 'now'}).items.length, 0, 'an item without a confirmed action is not in the attention queue');
 assert.equal(filterLimboItems(marked, {}).items.length, marked.length);
 
-// 5. Pages: bounded, deterministic, cursor bound to filter key, limit and list.
+// 5. Pages: bounded, deterministic keyset pages; the cursor binds the contract, filter key, limit, clock and last order key.
 assert.deepEqual(pageLimboItems(null, {limit: 5}), {error: 'invalid_items'});
 for (const limit of [undefined, 0, 26, 1.5]) assert.deepEqual(pageLimboItems(items, {limit}), {error: 'invalid_limit'}, String(limit));
 const walked = [];
 let cursor = null, pages = 0;
 do {
-  const page = pageLimboItems(items, {limit: 2, key: 'k', cursor});
+  const page = pageLimboItems(items, {limit: 2, key: 'k', cursor, now: 1000, compare: compareHealthIssues});
   assert.equal(page.total, items.length);
   walked.push(...page.items.map(item => item.id));
   cursor = page.nextCursor;
@@ -134,11 +146,15 @@ do {
 } while (cursor);
 assert.deepEqual(walked, items.map(item => item.id));
 assert.equal(pages, Math.ceil(items.length / 2));
-const first = pageLimboItems(items, {limit: 2, key: 'k'});
-assert.deepEqual(pageLimboItems(items, {limit: 3, key: 'k', cursor: first.nextCursor}), {error: 'stale_cursor'}, 'another limit');
-assert.deepEqual(pageLimboItems(items, {limit: 2, key: 'other', cursor: first.nextCursor}), {error: 'stale_cursor'}, 'another filter');
-assert.deepEqual(pageLimboItems(items.slice(1), {limit: 2, key: 'k', cursor: first.nextCursor}), {error: 'stale_cursor'}, 'another list');
-assert.deepEqual(pageLimboItems(items, {limit: 2, key: 'k', cursor: 'garbage'}), {error: 'stale_cursor'});
+const options = {limit: 2, key: 'k', now: 1000, compare: compareHealthIssues};
+const first = pageLimboItems(items, options);
+assert.deepEqual(pageLimboItems(items, {...options, limit: 3, cursor: first.nextCursor}), {error: 'stale_cursor'}, 'another limit');
+assert.deepEqual(pageLimboItems(items, {...options, key: 'other', cursor: first.nextCursor}), {error: 'stale_cursor'}, 'another filter');
+assert.deepEqual(pageLimboItems(items, {...options, cursor: 'garbage'}), {error: 'stale_cursor'});
+assert.equal(limboCursor(first.nextCursor, {key: 'k', limit: 2}).now, 1000, 'the clock of the first page travels in the cursor');
+// Served items leave between pages: the next page still starts after the last key served.
+assert.deepEqual(pageLimboItems(items.slice(2), {...options, cursor: first.nextCursor}).items.map(item => item.id), items.slice(2, 4).map(item => item.id));
+assert.deepEqual(pageLimboItems(items.filter((_, index) => index !== 2), {...options, cursor: first.nextCursor}).items.map(item => item.id), items.slice(3, 5).map(item => item.id));
 assert.deepEqual(pageLimboItems([], {limit: 25}), {items: [], total: 0, nextCursor: null});
 
 // 6. Determinism: the same evaluation gives the same items; the input is not modified.

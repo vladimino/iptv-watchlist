@@ -2,6 +2,7 @@
 
 These pages describe maintained operational boundaries under [authorization levels L0–L3](../process/authorization-and-escalation.md). Proven L0 reads and scoped L1 delivery need no repeated owner prompt; no new automatic L2 production writer is authorized by the policy change, and L3 retains owner-approved plans and holdpoints. Check each operation-specific runbook and accepted safeguards.
 
+- [Mirror fallback diagnostics: retired with ADR 0177](mirror-fallback-diagnostics.md)
 - [Deployment and Cloudflare operations](deployment.md)
 - [View index read source: retired selector, binding removal and recovery boundary](view-index-source.md) (`VIEW_INDEX_SOURCE`, [ADR 0192](../adr/0192-retire-view-index-selector-and-raw-object.md), [ADR 0183](../adr/0183-view-index-membership-from-d1-rows.md))
 - [Historical, superseded and non-executable: Discovery pause window for the retired D1 enrichment projector](d1-projector-discovery-freeze.md) (AIR-383; superseded by ADR 0155 and AIR-512)
@@ -10,7 +11,6 @@ These pages describe maintained operational boundaries under [authorization leve
 - [Film/Person baseline: parity ledger, bounded import and the `prepared` gate](film-person-baseline.md) (historical; tooling retired in AIR-537 slice 2)
 - [Film/Person `prepared` loader: rated admission, retention and TMDB retirement](film-person-prepared-loader.md) (AIR-374 P5; historical, tooling retired in AIR-537 slice 2)
 - [Production monitor and incident response](monitoring.md)
-- [Mirror fallback diagnostics: reading a saved-copy answer, the Worker events and why a failure was not degraded (read-only, ADR 0177)](mirror-fallback-diagnostics.md)
 - [EPG Channel migration 0032 and the first import: owner GOs, preconditions, readback, rollback (0032 applied; first import done)](channel-0032-apply.md)
 - [Channel management: owner `/admin/channels`, Channel policy and M3U import (the saved policy applies to the next natural EPG generation)](channel-management.md)
 - [Shared upstream cooldown: `observe` rollout, operator, evidence aggregation and rollback (UC2, AIR-609; dormant, every mode change needs its own owner GO)](upstream-cooldown-observe.md)
@@ -43,8 +43,9 @@ These pages describe maintained operational boundaries under [authorization leve
 - [Events publication split retirement, migration 0087: applied 20 Dec 2026 (AIR-800)](events-split-retirement-apply.md)
 - [Catalog Enrichment episode schema, migration 0088: applied 20 Dec 2026 (AIR-738; ADR 0247). Do not re-apply. AIR-739 owner product acceptance 21 Dec 2026; this package does not activate reporting](catalog-enrichment-episode-0088-apply.md)
 - [Discovery replayed-mark schema, migration 0091: applied 21 Dec 2026 (v91, AIR-976; ADR 0267 Accepted). Do not re-apply](discovery-replayed-mark-schema-0091-apply.md)
+- [Monitor control state, migration 0094: applied 23 Dec 2026 (AIR-1016). Do not re-apply](monitor-control-state-0094-apply.md)
 - [Personal Stage C row fields, migration 0093: applied 23 Dec 2026 (AIR-1007). Do not re-apply](personal-stage-c-fields-0093-apply.md)
-- [Personal Stage C schema, migrations 0089 and 0090: numbered 21 Dec 2026, not applied (AIR-913). A deploy does not apply them. Apply needs a separate owner GO](personal-stage-c-schema-0089-0090-apply.md)
+- [Personal Stage C schema, migrations 0089 and 0090: applied 21 Dec 2026 (AIR-913); historical apply plan, do not re-apply](personal-stage-c-schema-0089-0090-apply.md)
 - [Catalog Enrichment episode admission: dormant L3 operator, hourly progress after the first open row (AIR-739; ADR 0268 Accepted). Merge authorizes no insert](catalog-enrichment-episode-admission.md)
 - [Catalog Enrichment repair index, migration 0077: applied 14 Dec 2026 20:13:06 UTC (AIR-946 O2b; no repeat)](catalog-enrichment-repair-index-0077-apply.md)
 - [Receipt effect measurement schema, migration 0063: prerequisites, readback, gate order and forward-only rollback (applied 7 Dec 2026 under AIR-873; ADR 0244), and the node D4 gate flip preparation (AIR-729)](receipt-effect-measurement-apply.md)
@@ -79,7 +80,7 @@ These pages describe maintained operational boundaries under [authorization leve
 - [Production R2 snapshot export, read-only (owner approval required)](r2-snapshot-export.md)
 - [Letterboxd claim backfill: read-only preflight, L3 plan and readback (owner approval required, ADR 0184 Accepted)](letterboxd-claim-backfill.md)
 - [Letterboxd baseline import (owner approval required)](letterboxd-baseline-import.md)
-- [Deletion of frozen Personal rows and R2 copies (plan only; any deletion needs an exact owner GO)](personal-frozen-rows-deletion.md)
+- [Deletion of frozen Personal rows and R2 copies (executed 23 Dec 2026; kept for recovery and history)](personal-frozen-rows-deletion.md)
 - [Personal baseline dry run over a frozen export (ADR 0246 node I3; offline planner, no live mode; producing the export and G2/G3 stay owner-gated)](personal-baseline-dry-run.md)
 - [Personal G2 Stage A: frozen inventory, create-only baseline import package, chunk readback and delta plan (ADR 0246, AIR-902; offline preparation, the L3 import needs its own owner GO)](personal-baseline-import.md)
 - [Personal G2 Stage B: frozen Diary inventory, create-only import package, named production operator, chunk readback and delta plan (ADR 0246, AIR-906; offline preparation, the L3 import needs its own owner GO)](personal-diary-import.md)

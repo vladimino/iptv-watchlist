@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import {scoped} from '../scripts/bundle-scope.mjs';
 import {makeBucket,makeClock,makeNetwork,loadContext,baseEnv,plain,g} from './ratings-harness.mjs';
 
-const H=3600000,at=ms=>new Date(ms).toISOString(),T0=Date.parse('2026-11-17T10:00:00Z'),MON='monitor/state.json',CP='epg/catalog-poster-weekly.json';
+const H=3600000,at=ms=>new Date(ms).toISOString(),T0=Date.parse('2026-11-17T10:00:00Z'),CP='epg/catalog-poster-weekly.json';
 function setup(extra={}){
  const {clock,FakeDate,crypto}=makeClock(T0),net=makeNetwork(),bucket=makeBucket();
  const ctx=loadContext({net,clock,FakeDate,crypto});
@@ -20,18 +20,17 @@ const posters=async(ctx,env)=>{const body=plain(await ctx.footerStatus(env));ret
 const CASES=[
  ['healthy_idle',{cp:cp()},['healthy','poster_idle']],
  ['healthy_idle with hydration',{cp:cp({summary:{...cp().summary,hydrated:2}})},['healthy','poster_hydrated']],
- ['grace',{markers:{catalogPostersBaselineAt:at(T0-H)}},['waiting','poster_first_run']],
  ['waiting',{cp:cp({status:'pending',weekStart:'2026-11-15T00:00:00.000Z',nextRetryAt:at(T0+2*H),cursor:'c',summary:{...cp().summary,pending:4}})},['waiting','poster_retry_scheduled']],
- ['overdue (no first checkpoint)',{markers:{catalogPostersBaselineAt:at(T0-10*24*H)}},['degraded','poster_overdue']],
+ ['overdue (the weekly sweep was missed)',{cp:cp({weekStart:'2026-11-08T00:00:00.000Z'})},['degraded','poster_overdue']],
  ['stalled',{cp:cp({status:'pending',nextRetryAt:at(T0-40*H),cursor:'c'})},['degraded','poster_stalled']],
- ['lost',{markers:{catalogPostersBaselineAt:at(T0-9*24*H),catalogPostersSeenAt:at(T0-3*24*H)}},['degraded','poster_lost']],
+ // ADR 0272 decision 7 (A14): no checkpoint while the Monitor is on is lost; there is no first-run grace and no marker.
+ ['lost (checkpoint absent)',{},['degraded','poster_lost']],
  ['failed',{cp:cp({status:'failed',retryAttempts:6})},['failed','poster_failed']],
  ['unknown (corrupt checkpoint)',{cp:{schemaVersion:99}},['unknown','no_data']],
 ];
 for(const [name,spec,[state,code]] of CASES){
  const {ctx,env,bucket}=setup();
  if(spec.cp)bucket.set(CP,spec.cp);
- bucket.set(MON,{schemaVersion:1,...(spec.markers||{})});
  const before=JSON.stringify(bucket.snapshot());
  const {body,source}=await posters(ctx,env);
  assert.deepEqual([source.state,source.code,source.role],[state,code,'source'],name);
@@ -44,7 +43,7 @@ for(const [name,spec,[state,code]] of CASES){
 }
 // Counts, next attempt and a truthful freshness: lastSuccessAt only for a completed, healthy receipt.
 {
- const {ctx,env,bucket}=setup();bucket.set(MON,{schemaVersion:1});
+ const {ctx,env,bucket}=setup();
  bucket.set(CP,cp({summary:{...cp().summary,hydrated:2}}));
  let {source}=await posters(ctx,env);
  assert.deepEqual(source.lastWeek,{weekStart:'2026-11-15T00:00:00.000Z',checked:5,hydrated:2,noPoster:3,pending:0});
@@ -57,15 +56,15 @@ for(const [name,spec,[state,code]] of CASES){
  source=(await posters(ctx,env)).source;
  assert.deepEqual([source.state,source.code],['healthy','poster_idle'],'a week of only no-poster verdicts is not a fault');
 }
-// Monitor off: absence reads unknown, never grace/green.
+// Monitor off: absence reads unknown, never green (ADR 0272, A14).
 {
- const {ctx,env,bucket}=setup({MONITOR:'off'});bucket.set(MON,{schemaVersion:1});
+ const {ctx,env,bucket}=setup({MONITOR:'off'});
  const {source,body}=await posters(ctx,env);
  assert.deepEqual([source.state,source.code],['unknown','no_data']);assert.notEqual(body.integrations.aggregate,'healthy');
 }
 // An unreadable checkpoint read leaves the source unknown, never healthy and never dropped.
 {
- const {ctx,env,bucket}=setup();bucket.set(MON,{schemaVersion:1});
+ const {ctx,env,bucket}=setup();
  const real=env.BUCKET.get.bind(env.BUCKET);env.BUCKET.get=async key=>{if(key===CP)throw new Error('r2 down');return real(key);};
  const {source}=await posters(ctx,env);assert.deepEqual([source.state,source.code],['unknown','no_data']);
 }
@@ -75,7 +74,7 @@ const html=fs.readFileSync('public/index.html','utf8'),inject=fs.readFileSync('p
 for(const [name,text] of [['index.html',html],['status-footer.js',inject]])assert.match(text,/<div data-integration="posters"[^>]*><dt>Постеры<\/dt><dd id="integration-posters">/,name+': the Постеры row');
 for(const [name,text] of [['app.js',app],['status-footer.js',inject]]){
  assert.match(text,/\['integration-posters','posters'\]/,name);
- for(const code of ['poster_idle','poster_hydrated','poster_first_run','poster_retry_scheduled','poster_overdue','poster_stalled','poster_lost','poster_failed'])assert.match(text,new RegExp(code+':'),name+' '+code);
+ for(const code of ['poster_idle','poster_hydrated','poster_retry_scheduled','poster_overdue','poster_stalled','poster_lost','poster_failed'])assert.match(text,new RegExp(code+':'),name+' '+code);
 }
 const unwrapped=inject.replace(/^\(\(\) => \{/m,'').replace(/\}\)\(\);\s*$/,''),appJs=app.replace(/init\(\);\s*$/,'');
 const line=(source,file)=>{
@@ -88,7 +87,6 @@ const stateless={id:'posters',role:'source',lastSuccessAt:null,lastFailureAt:nul
 const expectations=[
  [{state:'healthy',code:'poster_idle',lastSuccessAt:'2026-11-15T03:24:00.000Z',freshnessAt:'2026-11-15T03:24:00.000Z',lastWeek:{checked:5,hydrated:0,noPoster:3,pending:0},nextAttemptAt:'2026-11-22T03:24:00.000Z'},/^работает/,/проверено 5 · новых постеров 0 · без постера 3 · ждут 0/],
  [{state:'waiting',code:'poster_retry_scheduled',nextAttemptAt:'2026-11-17T12:00:00.000Z'},/^ожидает · повторная попытка запланирована/,/следующая попытка/],
- [{state:'waiting',code:'poster_first_run'},/первая проверка ещё впереди/,/./],
  [{state:'degraded',code:'poster_overdue'},/^требует внимания · еженедельная проверка не выполнена вовремя/,/./],
  [{state:'degraded',code:'poster_stalled'},/зависла или отчёт не доставлен/,/./],
  [{state:'degraded',code:'poster_lost'},/пропали/,/./],

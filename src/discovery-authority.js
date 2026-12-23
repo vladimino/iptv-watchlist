@@ -142,8 +142,6 @@ export const INDEX_CAP=3000;
 const READ_CAP=20000;
 export const LEDGER_PAGE=500;
 export const BIND_CAP=100;
-// A statement binds at most BIND_CAP (100) parameters on D1: the shows are read BIND_CAP-20 keys at a time.
-const SHOW_READ_CHUNK=BIND_CAP-20;
 export const POLICY_EXCLUDE_OVERHEAD=4;
 export const POLICY_EXCLUDE_STATEMENTS_PER=3;
 export const POLICY_EXCLUDE_CAP=Math.floor((STATEMENT_CAP-POLICY_EXCLUDE_OVERHEAD)/POLICY_EXCLUDE_STATEMENTS_PER);
@@ -201,7 +199,7 @@ function uniqueConstraintCategory(message){
  for(const table of UNIQUE_TABLES)if(text.includes(table))return 'unique.'+table;
  return 'unique.other';
 }
-// AIR-541 (ADR 0177): a caught storage error is a TEMPORARY outage only when its own text names a transport, timeout or overload failure. An unknown error, a missing table or column,
+// A caught storage error is a TEMPORARY outage only when its own text names a transport, timeout or overload failure. An unknown error, a missing table or column,
 // a schema, syntax or constraint error is structural and stays a hard refusal. The same function is kept in src/published-epg.js, src/discovery-authority.js and src/film-person-authority.js (tests/mirror-fault-classifier.mjs asserts they agree).
 const STRUCTURAL_STORAGE_ERROR=/no such (table|column)|has no column|syntax error|SQLITE_ERROR|SQLITE_CONSTRAINT|constraint failed|datatype mismatch|malformed|no such|not authorized|SQLITE_AUTH|SQLITE_READONLY|SQLITE_CORRUPT/i;
 const TRANSIENT_STORAGE_ERROR=/overloaded|timed? ?out|timeout|network connection lost|connection (lost|reset|closed)|temporar|too many requests|try again|SQLITE_BUSY|database is locked|durable object.*(reset|overloaded)|internal error|service unavailable|storage operation exceeded/i;
@@ -285,7 +283,7 @@ export async function readFilmAdmission(env,tmdbId){
   if(!await loadingIsLedgerSeal(env))throw failed('discovery_incomplete');
   sealing=true;
  }
- // AIR-541 (ADR 0177): a failed SELECT is wrapped at its own throw site, so its cause (a transport/timeout failure or a structural SQL error) decides whether the failure is temporary.
+ // A failed SELECT is wrapped at its own throw site, so its cause (a transport/timeout failure or a structural SQL error) decides whether the failure is temporary.
  let rows;
  try{rows=await many(database(env),"SELECT film_id, payload_json, canonical_identity, tmdb_id, state FROM discovery_admission WHERE media_kind='movie' AND tmdb_id=? ORDER BY film_id",[id]);}
  catch(error){throw error?.code?error:failed('discovery_unavailable',error);}
@@ -3018,12 +3016,11 @@ export async function readObservationIndex(env,options={}){
   :await many(database(env),`SELECT o.observation_key, o.payload_json, o.evidence_key, d.payload_json AS decision_json, d.decision_hash, d.status, d.terminal_reason FROM discovery_observation o JOIN discovery_decision d ON d.observation_key=o.observation_key WHERE o.source_key='active' AND o.residence='active' AND d.status IS NOT NULL AND d.status<>'excluded_nonfilm' AND ${verified?'d.status=\'verified\'':'d.status<>\'verified\''} ORDER BY CASE WHEN d.terminal_reason IS NOT NULL THEN 0 ELSE 1 END, o.observation_key LIMIT ?`,[limit+1]);
  const capped=!keyed&&rows.length>limit;
  const wanted=keyed?rows:rows.slice(0,limit);
- // The shows of the wanted observations are read in a few chunked statements, not one statement per observation: the owner Limbo reads up to INDEX_CAP
- // records, and a statement each kept every row alive for thousands of sequential round trips (tens of seconds of wall) and doubled that cost per concurrent reader.
+ // The shows of the wanted observations are read by ONE statement that takes the keys as one JSON parameter (D1 binds at most 100 parameters): the owner Limbo reads up to INDEX_CAP
+ // records, and a statement each 80 keys was 38 of the statements of one identity work load (AIR-1030, ADR 0273 section 7).
  const showsByKey=new Map();
- for(let at=0;at<wanted.length;at+=SHOW_READ_CHUNK){
-  const keys=wanted.slice(at,at+SHOW_READ_CHUNK).map(row=>row.observation_key);
-  const found=await many(database(env),"SELECT observation_key, channel_id, channel, start_ms, end_ms FROM discovery_observation_show WHERE source_key='active' AND observation_key IN ("+keys.map(()=>'?').join(',')+") ORDER BY observation_key, ordinal",keys);
+ if(wanted.length){
+  const found=await many(database(env),"SELECT observation_key, channel_id, channel, start_ms, end_ms FROM discovery_observation_show WHERE source_key='active' AND observation_key IN (SELECT value FROM json_each(?)) ORDER BY observation_key, ordinal",[JSON.stringify(wanted.map(row=>row.observation_key))]);
   for(const show of found){
    const list=showsByKey.get(show.observation_key);
    if(list)list.push(show);else showsByKey.set(show.observation_key,[show]);

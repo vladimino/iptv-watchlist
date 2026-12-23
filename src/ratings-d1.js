@@ -20,7 +20,8 @@ export const CONTRACT=10;
 export const RATINGS_OVERLAY_PAGE=300;
 export const RATINGS_OVERLAY_ROWS=20000;
 const FENCE_SQL='UPDATE ratings_domain_cas SET ok=changes() WHERE id=1';
-const TABLES=['ratings_domain_authority','ratings_domain_cas','ratings_document','ratings_view'];
+// AIR-1039: the domain is its marker and its CAS row. `ratings_document` and `ratings_view` are empty and are going to be dropped, so their presence says nothing about it.
+const TABLES=['ratings_domain_authority','ratings_domain_cas'];
 const EXACT=new Set([
  'letterboxd/facts/links.json',
  'letterboxd/facts/conflicts.json',
@@ -413,8 +414,7 @@ function epochFenceBase(env){
 
 // `saved` keeps its meaning for every caller (the stored etag, or null). AIR-559 adds an explicit, backward-compatible account of WHY it is null, for a caller that must not
 // confuse a rollback with a write: `refused: true` when a fence or guard of the batch did not hold (the batch rolled back, nothing was written), `committed: true`
-// when the batch committed but the read-back found another etag (a later write replaced it; the write happened). A read-back that throws after a committed
-// batch is rethrown with `ratingsCommitted: true` on the error, so such a caller can tell it from a failure before or during the batch.
+// when the batch committed but the read-back found another etag (a later write replaced it; the write happened).
 export async function putOwned(env,key,previousEtag,value,{extra=[],admission=false}={}){
  if(!ownsKey(key,admission))return {owned:false};
  const mode='d1';
@@ -443,9 +443,7 @@ export async function putOwned(env,key,previousEtag,value,{extra=[],admission=fa
   if(error.code==='ratings_domain_fence')return {owned:true,saved:null,refused:true};
   throw error;
  }
- let stored;
- try{stored=await readParts(gate.db,key);}
- catch(error){if(error&&typeof error==='object')error.ratingsCommitted=true;throw error;}
+ const stored=await readParts(gate.db,key);
  if(stored.etag!==etag)return {owned:true,saved:null,committed:true};
  return {owned:true,saved:{etag}};
 }
@@ -681,20 +679,6 @@ export async function listAdmissionArchives(env,limit){
  const shas=rows.map(row=>row.key).filter(admissionDocumentKey).map(key=>key.split('/')[2]);
  return {shas:shas.slice(0,limit),truncated:shas.length>limit};
 }
-export async function listDocuments(env){
- const db=database(env);
- const authority=await readRatingsAuthority(db,env);
- if(!authority.tables)throw failed('ratings_domain_not_ready');
- const open={db,authority};
- const keys=(await many(open.db,'SELECT DISTINCT key FROM ratings_document ORDER BY key')).map(row=>row.key);
- const documents=[];
- for(const key of keys){
-  const document=await readParts(open.db,key);
-  documents.push({key,text:document.text,etag:document.etag});
- }
- return {generation:open.authority.generation,mode:open.authority.mode,cutover:open.authority.cutover,documents};
-}
-
 export function ratingsRunActivity(value,now){
  if(!value)return 'absent';
  return value.state==='running'&&Date.parse(value.lease?.expiresAt)>now?'active':'idle';

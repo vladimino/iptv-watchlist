@@ -52,7 +52,7 @@ function adminPersonSearchView(result){
  const body=result&&result.body&&typeof result.body==='object'?result.body:null;
  if(result&&result.ok){
   if(!adminPersonSearchEnvelope(body))return {state:'error',code:'bad_envelope',reason:null};
-  return {state:'ready',items:body.items.map(adminPersonRow).filter(Boolean),next:typeof body.next==='string'&&body.next?body.next:null,workBound:body.workBound===true,indexLag:Number(body.indexLag)||0};
+  return {state:'ready',items:body.items.map(adminPersonRow).filter(Boolean),next:typeof body.next==='string'&&body.next?body.next:null,workBound:body.workBound===true,indexLag:Number(body.indexLag)||0,indexDropped:Number(body.indexDropped)||0};
  }
  if(body&&body.state==='unavailable'&&typeof body.reason==='string')return {state:'unavailable',reason:body.reason,unaffected:Array.isArray(body.unaffected)?body.unaffected.filter(item=>typeof item==='string'):[]};
  const error=body&&body.error&&typeof body.error==='object'?body.error:null;

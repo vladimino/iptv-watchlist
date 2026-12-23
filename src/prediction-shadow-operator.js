@@ -29,6 +29,19 @@ export class ShadowOperatorError extends Error {
  constructor(code, detail){ super(code + (detail ? ': ' + detail : '')); this.name = 'ShadowOperatorError'; this.code = code; }
 }
 const failed = (code, detail) => new ShadowOperatorError(code, detail);
+const HEX64 = /^[a-f0-9]{64}$/;
+// Close identity pin carried beside a verified operation (not part of the binding digest). Prefer the operation field, then review extra.
+export function closeInventoryDigestOf(operation, extra){
+ if(operation && HEX64.test(String(operation.closeInventoryDigest || ''))) return operation.closeInventoryDigest;
+ if(extra && HEX64.test(String(extra.closeInventoryDigest || ''))) return extra.closeInventoryDigest;
+ return null;
+}
+// Comparison pin the close identity digest was hashed with. Commit snapshot_moved must not remint this the way composeCycle remints compatibility.
+export function closeComparisonOf(operation, extra){
+ if(operation && HEX64.test(String(operation.closeComparison || ''))) return operation.closeComparison;
+ if(extra && HEX64.test(String(extra.closeComparison || ''))) return extra.closeComparison;
+ return null;
+}
 
 // Every P18 family has one disposition. `applied` is reconciled into shadow rows from the journal evidence.
 // `outside_scope` is owned by another gate (G4/P11 for the stage) and is not a shadow write.
@@ -85,7 +98,13 @@ export function reviewBaseline({control, sourcePin, baseline, limits}){
  }catch(error){
   return {ok: false, problem: error.code || 'binding_failed', detail: String(error.message || error), receipt: null};
  }
- return {ok: true, token, operation, receipt: null, counts: baseline.counts, extra: baseline.extra, envelopes: {enable: SB.enableEnvelope({control}), shadow: SB.shadowWriteEnvelope({token, manifestDigest: operation.manifestDigest, counts: operation.counts, limits: operation.limits})}};
+ const closeInventoryDigest = closeInventoryDigestOf(null, baseline.extra);
+ const closeComparison = closeComparisonOf(null, baseline.extra);
+ const closePins = {};
+ if(closeInventoryDigest) closePins.closeInventoryDigest = closeInventoryDigest;
+ if(closeComparison) closePins.closeComparison = closeComparison;
+ if(Object.keys(closePins).length) operation = {...operation, ...closePins};
+ return {ok: true, token, operation, receipt: null, counts: baseline.counts, extra: {...(baseline.extra || {}), ...closePins}, envelopes: {enable: SB.enableEnvelope({control}), shadow: SB.shadowWriteEnvelope({token, manifestDigest: operation.manifestDigest, counts: operation.counts, limits: operation.limits})}};
 }
 
 export function completedReceipt(operation, measured){
@@ -94,12 +113,15 @@ export function completedReceipt(operation, measured){
 }
 
 export function historicalInput({filmId, item, operation, sourcePin, resolve, assess, spellingsOf, expected, controlRecords = null}){
+ // The writer requires sourceObservation === token.source. A reminted inventoryPin after
+ // compose is not a different observation unless mapping moved (already fenced).
+ const observation = operation?.token?.source || sourcePin;
  const reconciled = reconcileHolders({film: filmId, holders: item.holders}, {resolve, assess});
  return {
   filmId, expected, holders: item.holders, reconciled,
   identity: {spellings: spellingsOf(filmId)},
-  provider: {recompute: async () => reconcileHolders({film: filmId, holders: item.holders}, {resolve, assess}), sourcePin},
-  sourceObservation: sourcePin,
+  provider: {recompute: async () => reconcileHolders({film: filmId, holders: item.holders}, {resolve, assess}), sourcePin: observation},
+  sourceObservation: observation,
   fence: {control: {journalActive: true, operation}},
   ...(controlRecords ? {controlRecords} : {}),
  };
@@ -707,9 +729,24 @@ export async function runOfflineCycle(ctx){
  if(ctx.commit && !bound) return {phase: 'review', problem: 'operation_required', receipt: null, wrote: false};
  // Every commit uses the reviewed operation. There is no second import path.
  if(bound && ctx.commit){
-  if(sourcePin.inventoryDigest !== bound.token.source.inventoryDigest) return {phase: 'review', problem: 'snapshot_moved', receipt: null, wrote: false};
+  // snapshot_moved pins live identity to the review-close digest, not the opening token source.
+  // extra.inventoryDigest is the loader chain and is a different construction; do not compare it here.
+  // Do not remint identity or comparison on the composeCycle pin: use the pre-compose identity when
+  // the caller captured it, and the stored close comparison. mapping_moved still remints mapping.
+  // Import sourceObservation uses token.source (the identity this fence accepted when close is quiet),
+  // not the post-compose inventoryPin remint.
+  const closeDigest = closeInventoryDigestOf(bound, bound.extra);
+  const closeComparison = closeComparisonOf(bound, bound.extra);
+  const liveIdentity = ctx.inventoryIdentity || opened.identity;
+  const liveComparison = closeComparison || ctx.compatibility.pin;
+  const liveFence = L.sourcePinOf(liveIdentity, ctx.mappingDigest, liveComparison);
+  if(!closeDigest || liveFence.inventoryDigest !== closeDigest) return {phase: 'review', problem: 'snapshot_moved', receipt: null, wrote: false};
   const recomputed = SB.operationBinding({token: bound.token, manifestDigest: bound.manifestDigest, counts: bound.counts, limits: ctx.journalLimits});
   if(recomputed.digest !== bound.digest) return {phase: 'review', problem: 'snapshot_moved', receipt: null, wrote: false};
+  // Import pins the identity the inventory fence already accepted (token.source /
+  // stored close pin). inventoryPin still remints identity after compose; that remint
+  // is not a new observation when mapping did not move. mapping_moved already returned.
+  const importSourcePin = bound.token.source;
   const control = await L.loadControlState({db: ctx.legacyDb, resolve: ctx.resolve, pin, limits: ctx.loaderLimits});
   const openedGate = controlGate(control, null);
   if(openedGate.problem && openedGate.problem !== 'control_film_uninventoried') return {phase: 'review', problem: openedGate.problem, receipt: null, wrote: false, control: openedGate};
@@ -718,11 +755,11 @@ export async function runOfflineCycle(ctx){
    const proof = await ctx.repo.recoveryBaselineProof({revision: control.recovery.revision, cohorts: control.recovery.cohorts || [], intentCount: (control.recovery.facts || []).length});
    if(proof.problem) return {phase: 'review', problem: proof.problem, receipt: null, wrote: false, control: proof};
   }
-  const writePass = await traverse(ctx, pin, {resume: ctx.resume || null, write: true, operation: bound, sourcePin, control});
+  const writePass = await traverse(ctx, pin, {resume: ctx.resume || null, write: true, operation: bound, sourcePin: importSourcePin, control});
   if(writePass.refused) return {phase: 'review', problem: writePass.refused, filmId: writePass.filmId || null, receipt: null, wrote: false};
   const measured = L.baselineCountsOf({reconcile: writePass.reconcile, loader: writePass.loader});
   const stopped = writePass.stopped;
-  const partial = {phase: writePass.loader?.status === 'holdpoint' ? 'holdpoint' : 'import', problem: stopped?.code || stopped?.problem || writePass.loader?.status || null, ...(stopped?.filmId || stopped?.film ? {filmId: stopped.filmId || stopped.film} : {}), ...(stopped?.detail != null && stopped.detail !== '' ? {detail: stopped.detail} : {}), receipt: null, wrote: writePass.costs.committed > 0, checkpoint: writePass.checkpoint, artifact: writePass.artifact, films: writePass.films, costs: {import: writePass.costs, review: writePass.work, statements: writePass.costs.statements, bytes: writePass.costs.bytes}, sourcePin, baseline: measured};
+  const partial = {phase: writePass.loader?.status === 'holdpoint' ? 'holdpoint' : 'import', problem: stopped?.code || stopped?.problem || writePass.loader?.status || null, ...(stopped?.filmId || stopped?.film ? {filmId: stopped.filmId || stopped.film} : {}), ...(stopped?.detail != null && stopped.detail !== '' ? {detail: stopped.detail} : {}), receipt: null, wrote: writePass.costs.committed > 0, checkpoint: writePass.checkpoint, artifact: writePass.artifact, films: writePass.films, costs: {import: writePass.costs, review: writePass.work, statements: writePass.costs.statements, bytes: writePass.costs.bytes}, sourcePin: importSourcePin, baseline: measured};
   if(writePass.stopped || writePass.error || writePass.loader?.status !== 'complete' || writePass.loader?.coverage?.proven !== true) return partial;
   const gate = controlGate(control, new Set(writePass.films));
   if(gate.problem) return {...partial, problem: gate.problem, control: gate};
@@ -731,7 +768,7 @@ export async function runOfflineCycle(ctx){
   let controlOnlyCount = 0;
   for(const film of gate.controlOnly || []){
    try{
-    const row = await importOneFilm(ctx, {film, item: emptyItem(film), operation: bound, sourcePin, control, costs: writePass.costs, onStop: v => { writePass.stopped = v; }});
+    const row = await importOneFilm(ctx, {film, item: emptyItem(film), operation: bound, sourcePin: importSourcePin, control, costs: writePass.costs, onStop: v => { writePass.stopped = v; }});
     writePass.films.push(film); writePass.artifact.push(row); controlOnlyCount++;
    }catch(error){
     return {...partial, wrote: writePass.costs.committed > 0, problem: error.code || 'control_only_import_failed', filmId: film, detail: String(error.message || error)};
@@ -753,7 +790,7 @@ export async function runOfflineCycle(ctx){
   }
   if(storedEarly && !ctx.consume) return {...partial, phase: 'replay', problem: null, receipt: storedEarly.baselineReceipt};
   const done = storedEarly ? null : completedReceipt(bound, measured.counts);
-  const base = {receipt: storedEarly ? storedEarly.baselineReceipt : done.receipt, review: {ok: true, operation: bound, receipt: storedEarly ? storedEarly.baselineReceipt : done.receipt, go: done ? done.go : null, counts: measured.counts}, wrote: writePass.costs.committed > 0, artifact: writePass.artifact, films: writePass.films, costs: partial.costs, sourcePin};
+  const base = {receipt: storedEarly ? storedEarly.baselineReceipt : done.receipt, review: {ok: true, operation: bound, receipt: storedEarly ? storedEarly.baselineReceipt : done.receipt, go: done ? done.go : null, counts: measured.counts}, wrote: writePass.costs.committed > 0, artifact: writePass.artifact, films: writePass.films, costs: partial.costs, sourcePin: importSourcePin};
   if(!ctx.consume) return {phase: 'committed', ...base};
   const classified = [];
   if(!storedEarly){
@@ -763,7 +800,7 @@ export async function runOfflineCycle(ctx){
   const art = await verifyArtifact(ctx.repo, bound.token.passId, await retainedItems(ctx, pin, control));
   if(art.problem) return {phase: 'consume', ...base, receipt: null, problem: art.problem, filmId: art.filmId || null};
   const evolved = new Map();
-  const apply = journalApply({operation: bound, snapshotItems: art.items, sourcePin, repo: ctx.repo, resolve: ctx.resolve, assess: ctx.assess, spellingsOf: ctx.spellingsOf, readObject: ctx.readObject, compatibility: ctx.compatibility, loaderLimits: ctx.loaderLimits, classified, evolved, baselineFilms: new Set(art.witness.keys()), witness: art.witness});
+  const apply = journalApply({operation: bound, snapshotItems: art.items, sourcePin: importSourcePin, repo: ctx.repo, resolve: ctx.resolve, assess: ctx.assess, spellingsOf: ctx.spellingsOf, readObject: ctx.readObject, compatibility: ctx.compatibility, loaderLimits: ctx.loaderLimits, classified, evolved, baselineFilms: new Set(art.witness.keys()), witness: art.witness});
   try{
    const consumed = await SB.consumeJournal({db: ctx.relationalDb, ledger: ackLedger(ctx.relationalDb), apply, operation: bound, baselineReceipt: storedEarly ? null : done.receipt, initialGuard, now: ctx.now || (() => new Date().toISOString())});
    return {phase: 'consume', ...base, ...evolveArtifact(art.items, art.witness, evolved), consume: {status: consumed.status, acknowledgedToWatermark: consumed.acknowledgedToWatermark, cutoverReady: consumed.cutoverReady, ack: consumed.ack, report: consumed.report, classified}};
