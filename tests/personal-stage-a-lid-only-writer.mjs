@@ -147,11 +147,10 @@ for(const alias of [{['letterboxd:'+LID]:'tmdb-5','tmdb:5':'tmdb-5'},{['letterbo
  assert.deepEqual([out.verified,out.reason],[false,'claim_missing'],JSON.stringify(out));
  assert.deepEqual(await w.facts(),[]);
 }
-// A recorded Stage A flip that is not open admits no Film and writes no fact; the row waits (ADR 0274: the admission reads the stage first).
+// A recorded Stage A flip that is not open stops the step before any Film or fact (AIR-996: no reader of it falls back to the frozen documents); the row waits.
 {
  const w=world({lid:LID,flip:false});w.raw.sql(markerSql('A',{state:'held'}));
- const out=await step(w,LID,'none');
- assert.deepEqual([out.verified,out.reason,out.writes],[false,'source_unavailable',false],JSON.stringify(out));
+ await assert.rejects(step(w,LID,'none'),{code:'stage_a_unavailable'});
  assert.equal((await w.all('SELECT COUNT(*) AS n FROM film_lid_admission'))[0].n,0);
  assert.deepEqual(await w.facts(),[]);assert.equal((await w.row()).state,'admitting');
 }

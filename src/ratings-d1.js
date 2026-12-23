@@ -75,14 +75,18 @@ async function sliceFenceStatements(db,stage){
 }
 // AIR-905 / ADR 0246 G5: leftover `ratings_view` readers and the projection writer succeed until this
 // predicate. After Stage A is open at its flip generation they skip the table; I2 / `personal_fact` serve.
+// AIR-996: false only when no flip is recorded. A marker that cannot be read, or a recorded flip that is not open, is a typed refusal, never the frozen table.
 async function stageAOpen(db){
  if(!db)return false;
+ let row;
  try{
   const present=await many(db,"SELECT name FROM sqlite_master WHERE type='table' AND name='personal_stage'");
   if(!present.length)return false;
-  const row=await one(db,"SELECT state,generation,flip_generation AS flip FROM personal_stage WHERE stage='A'");
-  return !!(row&&row.flip!=null&&row.state==='open'&&Number(row.generation)===Number(row.flip));
- }catch{return false;}
+  row=await one(db,"SELECT state,generation,flip_generation AS flip FROM personal_stage WHERE stage='A'");
+ }catch(error){throw failed('ratings_domain_unavailable',error);}
+ if(!row||row.flip==null)return false;
+ if(row.state!=='open'||Number(row.generation)!==Number(row.flip))throw failed('ratings_domain_unavailable');
+ return true;
 }
 function stripPersonalFields(item){
  const copy=item&&typeof item==='object'&&!Array.isArray(item)?{...item}:{};
@@ -510,7 +514,8 @@ async function viewWrites(db,records){
 export async function projectView(env,records,{extra=[]}={}){
  const gate=await requireOpen(env,'d1');
  if(!gate.open)return {owned:false,changed:0};
- if(await stageAOpen(gate.db))return {owned:true,changed:0};
+ // The writer is not stopped here: for a held flipped stage the slice fence refuses its batch.
+ if(await stageAOpen(gate.db).catch(()=>false))return {owned:true,changed:0};
  const statements=await viewWrites(gate.db,records);
  if(!statements.length)return {owned:true,changed:0};
  const slice=await sliceFenceStatements(gate.db,'A');
