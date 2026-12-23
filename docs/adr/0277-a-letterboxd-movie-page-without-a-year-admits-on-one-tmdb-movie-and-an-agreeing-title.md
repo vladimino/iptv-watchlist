@@ -3,7 +3,7 @@
 **Status:** Accepted  
 **Original decision date:** 2026-12-22 (Product Owner)  
 **Recorded at:** 2026-12-22  
-**Approval source:** APPROVAL_URL  
+**Approval source:** https://github.com/vladimino/iptv-watchlist/pull/1957#issuecomment-7973861070  
 **Selected option:** admit a film without a year on the single TMDB movie link with a matching title, in all Letterboxd admission paths  
 **Related work:** [AIR-815](https://trello.com/c/tUbTyFQe); [ADR 0217](0217-source-independent-film-admission.md); [ADR 0262](0262-letterboxd-first-admission-may-verify-a-tmdb-tv-id.md)  
 **Supersedes:** None. It **amends** the one-year page rule of ADR 0217 decision 3 ("the existing movie path keeps its one-year requirement unchanged") and of the LID-first page rules of ADR 0262 ("exactly one page year"), for movie pages only.  
