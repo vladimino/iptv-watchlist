@@ -226,7 +226,7 @@ function openGuide(channel){
  applyPersonScreen(null);
  applyGuideScreen(true,'push');
 }
-let personScreen=null,eventsScreen=false,filmScreen=null,filmReturnId=null,filmFiltersAtOpen=null,filmCompareId=null,filmCompareFilm=null,filmCompareById=new Map(),filmScrollById=new Map(),movieScrollY=0,eventsTrigger=null;
+let personScreen=null,eventsScreen=false,filmScreen=null,filmReturnId=null,filmFiltersAtOpen=null,filmCompareIds=[],filmCompareFilm=null,filmCompareById=new Map(),filmScrollById=new Map(),movieScrollY=0,eventsTrigger=null;
 // The feed is a single node: in the sidebar (compact) on the programme and film pages, in the main column on the events screen.
 function placeActivity(){
  const activity=document.querySelector('.activity'),host=eventsScreen?$('#events-screen'):$('#filters');
@@ -648,7 +648,7 @@ function renderFilmShell(){
  PageTitle.set(film?PageTitle.film(name,film.year):PageTitle.of(id?text[0]:'Фильм не найден'));
  if(identity)identity.textContent=filmScreen||'';
  if(status)status.textContent=film?filmListNote(film):id?text[1]:'';
- if(!film&&id&&resolved.status!=='loading'&&(filmCompareId||filmCompareById.has(String(id)))){filmCompareId=null;filmCompareById.delete(String(id));filmCompareFilm=null;const input=$('#film-compare-input');if(input)input.value='';}
+ if(!film&&id&&resolved.status!=='loading'&&(filmCompareIds.length||filmCompareById.has(String(id)))){filmCompareIds=[];filmCompareById.delete(String(id));filmCompareFilm=null;closeFilmCompare();const input=$('#film-compare-input');if(input)input.value='';}
  const retry=$('#film-screen-retry');
  if(retry)retry.hidden=!(!film&&id&&(resolved.status==='unavailable'||resolved.status==='error'));
  fillFilmPage(film);
@@ -657,8 +657,8 @@ function renderFilmShell(){
 function applyFilmScreen(id){
  const next=id||null;
  const previous=filmScreen;
- if(previous&&String(previous)!==String(next||'')){if(filmCompareId)filmCompareById.set(String(previous),String(filmCompareId));else filmCompareById.delete(String(previous));}
- if(next&&String(next)!==String(filmCompareFilm||'')){filmCompareFilm=next;filmCompareId=filmCompareById.get(String(next))||null;const input=$('#film-compare-input'),chosen=filmCompareId?films.find(item=>String(item.id)===String(filmCompareId)):null;if(input)input.value=chosen?filmCompareLabel(chosen):'';}
+ if(previous&&String(previous)!==String(next||'')){filmActionHint('','');closeFilmCompare();if(filmCompareIds.length)filmCompareById.set(String(previous),[...filmCompareIds]);else filmCompareById.delete(String(previous));}
+ if(next&&String(next)!==String(filmCompareFilm||'')){filmCompareFilm=next;filmCompareIds=[...(filmCompareById.get(String(next))||[])];const input=$('#film-compare-input');if(input)input.value='';}
  if(next&&!filmScreen){movieScrollY=window.scrollY||0;filmFiltersAtOpen=filterStateKey(state);}
  if(!next)filmFiltersAtOpen=null;
  filmScreen=next;
@@ -677,7 +677,7 @@ function openComparedFilm(id){
  const filmId=filmIdFromLocation('https://iptv.local/film/'+encodeURIComponent(String(id??'')));
  if(!filmId||!filmScreen||filmId===String(filmScreen))return;
  filmScrollById.set(String(filmScreen),window.scrollY||0);
- if(filmCompareId)filmCompareById.set(String(filmScreen),String(filmCompareId));
+ if(filmCompareIds.length)filmCompareById.set(String(filmScreen),[...filmCompareIds]);
  openFilm(filmId);
 }
 function openFilm(id){
@@ -1409,19 +1409,36 @@ function row(show){const start=showStart(show),date=new Date(start),time=new Int
 function compareShows(type){return (a,b)=>{const rank=(state.channels.has(a.channel)?0:1)-(state.channels.has(b.channel)?0:1);if(rank)return rank;return type==='archive'?showStart(b)-showStart(a):showStart(a)-showStart(b);};}
 function group(film,type){const life=filmLifecycle(film);const shows=[...(type==='archive'?life.archive:life.ahead)].sort(compareShows(type));if(!shows.length)return '';return `<section class="show-group ${type}"><div class="group-title"><span>${type==='archive'?'АРХИВ':'ДАЛЬШЕ'}</span><span class="show-count">${shows.length} ${showWord(shows.length)}</span></div>${row(shows[0])}${shows.length>1?`<details class="more"><summary>Ещё ${shows.length-1} ${showWord(shows.length-1)}</summary>${shows.slice(1).map(row).join('')}</details>`:''}</section>`;}
 function filmSupportsStarted(film){return !!(film&&!film.catalogOnly&&!film.catalogRoute);}
-function startedButton(film,labeled=false){
+function startedButton(film,extra=''){
  const id=String(film.id),on=startedIds.has(id),busy=savingStarted.has(id);
- const caption=on?'Просмотр начат':'Начал просмотр';
- return `<div class="started-action"><button type="button" class="started-button" data-started-id="${escapeHTML(id)}" aria-pressed="${on}" aria-busy="${busy}" aria-label="${labeled?caption:on?'Снять отметку «Начал смотреть»':'Начал смотреть'}: ${escapeHTML(filmTitleView(film).text)}" title="${labeled?caption:on?'Снять отметку «Начал смотреть»':'Отметить начатый просмотр'}" ${!startedReady||busy?'disabled':''}><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></svg>${labeled?`<span>${caption}</span>`:''}</button></div>`;
+ // The Film page icon has no text beside it: why it is off goes into its tooltip and name, and pressing it reads again.
+ const icon=extra==='icon-action',reason=icon&&!startedReady?(startedLoading?'Отметки просмотра загружаются':'Отметки просмотра недоступны'):'';
+ return `<div class="started-action"><button type="button" class="started-button${extra?' '+extra:''}" data-started-id="${escapeHTML(id)}" aria-pressed="${on}" aria-busy="${busy}" aria-label="${reason||(on?'Снять отметку «Начал смотреть»':'Начал смотреть')}: ${escapeHTML(filmTitleView(film).text)}" title="${reason||(on?'Снять отметку «Начал смотреть»':'Отметить начатый просмотр')}" ${reason||icon&&busy?'aria-disabled="true"':!startedReady||busy?'disabled':''}><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></svg></button></div>`;
 }
-// AIR-1050 (ADR 0285): the «Особо жду» bell and its line, from public/anticipated.js. A page without that script draws neither.
+// AIR-1050 (ADR 0285): the «Особо жду» bell, from public/anticipated.js. A page without that script draws none.
 const anticipationIds=(film,routeId)=>[routeId||filmPermalinkId(film),...anticipatedFilmIds(film)];
 function bellHTML(film,options={},routeId){return typeof anticipatedButton==='function'?anticipatedButton(anticipationIds(film,routeId),{title:filmTitleView(film).text,...options}):'';}
-function filmActionsHTML(film){return `${letterboxdLink(film,{catalog:!!film.catalogRoute||!!film.catalogOnly})}${filmSupportsStarted(film)?startedButton(film,true):''}${bellHTML(film,{labeled:true},filmScreen)}${typeof anticipatedNote==='function'?anticipatedNote(anticipationIds(film,filmScreen)):''}`;}
-function progressError(message){const text=$('#progress-error-text'),box=$('#progress-error');if(text)text.textContent=message;if(box)box.hidden=!message;const film=$('#film-screen-progress');if(film){film.textContent=message;film.hidden=!message;}}
-async function loadStarted(options={}){if(startedLoading||savingStarted.size)return 'busy';startedLoading=true;try{const r=await fetch('/api/started');if(!r.ok)throw new Error();const data=await r.json();if(!Array.isArray(data.ids))throw new Error();const next=new Set(data.ids.map(String)),wasReady=startedReady,same=next.size===startedIds.size&&[...next].every(id=>startedIds.has(id));startedIds=next;startedReady=true;$('#started-only').disabled=false;progressError('');if(!same||!wasReady){renderPreservingScroll();if(guideScreen&&typeof GuidePage!=='undefined')GuidePage.paint();}return true;}catch{if(!options.quiet)progressError('Не удалось загрузить отметки просмотра. Повтори попытку.');return false;}finally{startedLoading=false;}}
-function refreshFilmStarted(id){if(guideScreen&&typeof GuidePage!=='undefined')GuidePage.paint();const film=currentFilm(),actions=$('#film-screen-actions');if(!filmScreen||!film||!filmSupportsStarted(film)||String(film.id)!==String(id))return;if(!film||!actions)return;actions.innerHTML=filmActionsHTML(film);const button=document.querySelector(`#film-screen [data-started-id="${String(id).replace(/"/g,'')}"]`);button?.focus?.({preventScroll:true});}
-async function toggleStarted(id){if(!startedReady||startedLoading||savingStarted.has(id))return;const film=(films||[]).find(item=>String(item.id)===String(id));if(film&&!filmSupportsStarted(film))return;const next=!startedIds.has(id);savingStarted.add(id);progressError('');render();refreshFilmStarted(id);try{const r=await fetch('/api/started',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id,started:next})});if(!r.ok)throw new Error();const data=await r.json();if(data.id!==id||data.started!==next)throw new Error();next?startedIds.add(id):startedIds.delete(id);loadEvents();}catch{progressError('Не удалось сохранить отметку. Нажми на глаз ещё раз, чтобы повторить.');}finally{savingStarted.delete(id);render();refreshFilmStarted(id);}}
+function progressError(message){const text=$('#progress-error-text'),box=$('#progress-error');if(text)text.textContent=message;if(box)box.hidden=!message;}
+async function loadStarted(options={}){if(startedLoading||savingStarted.size)return 'busy';startedLoading=true;try{const r=await fetch('/api/started');if(!r.ok)throw new Error();const data=await r.json();if(!Array.isArray(data.ids))throw new Error();const next=new Set(data.ids.map(String)),wasReady=startedReady,same=next.size===startedIds.size&&[...next].every(id=>startedIds.has(id));startedIds=next;startedReady=true;$('#started-only').disabled=false;progressError('');if(!same||!wasReady){renderPreservingScroll();if(guideScreen&&typeof GuidePage!=='undefined')GuidePage.paint();}return true;}catch{if(!options.quiet)progressError('Не удалось загрузить отметки просмотра. Повтори попытку.');return false;}finally{startedLoading=false;paintFilmActions();}}
+function filmActions(film){return `${letterboxdLink(film,{catalog:!!(film.catalogRoute||film.catalogOnly)})}${filmSupportsStarted(film)?startedButton(film,'icon-action'):''}${bellHTML(film,{filmPage:true},filmScreen)}`;}
+function refreshFilmStarted(id){if(guideScreen&&typeof GuidePage!=='undefined')GuidePage.paint();const film=currentFilm(),actions=$('#film-screen-actions');if(!filmScreen||!film||!actions||!filmSupportsStarted(film)||String(film.id)!==String(id))return;setFilmHtml('film-screen-actions',filmActions(film));const button=document.querySelector(`#film-screen [data-started-id="${String(id).replace(/"/g,'')}"]`);button?.focus?.({preventScroll:true});}
+// A failed press on a Film page icon: a floating hint beside that icon, read out politely, gone by itself. It moves nothing.
+const ACTION_HINT_MS=5000;
+let actionHintTimer=null;
+function filmActionHint(selector,message){
+ const hint=$('#film-action-hint');if(!hint)return;
+ if(actionHintTimer&&typeof clearTimeout==='function'){clearTimeout(actionHintTimer);actionHintTimer=null;}hint.textContent=message;
+ if(!message)return;
+ const button=document.querySelector('#film-screen-actions '+selector),row=hint.parentNode;
+ if(button?.getBoundingClientRect&&row?.getBoundingClientRect){const at=button.getBoundingClientRect(),box=row.getBoundingClientRect();hint.style.top=`${at.bottom-box.top+6}px`;hint.style.right=`${Math.max(0,box.right-at.right)}px`;}
+ if(typeof setTimeout==='function')actionHintTimer=setTimeout(()=>{hint.textContent='';},ACTION_HINT_MS);
+}
+function onAnticipatedPressFailed(message,ids){const film=currentFilm();if(film&&anticipationIds(film,filmScreen).some(id=>ids.includes(id)))filmActionHint('.anticipated-button',message);}
+function paintFilmActions(){const film=filmScreen?currentFilm():null;if(film&&filmSupportsStarted(film))setFilmHtml('film-screen-actions',filmActions(film));}
+async function toggleStarted(id){if(!startedReady&&filmScreen){
+ // A touch screen has no tooltip: a press on the dimmed eye says why, and reads again.
+ const why=()=>filmActionHint('.started-button',startedReady?'':startedLoading?'Отметки просмотра загружаются':'Отметки просмотра недоступны');
+ if(startedLoading){why();return;}const read=loadStarted();why();await read;why();return;}if(!startedReady||startedLoading||savingStarted.has(id))return;const film=(films||[]).find(item=>String(item.id)===String(id));if(film&&!filmSupportsStarted(film))return;const next=!startedIds.has(id);savingStarted.add(id);progressError('');render();refreshFilmStarted(id);try{const r=await fetch('/api/started',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id,started:next})});if(!r.ok)throw new Error();const data=await r.json();if(data.id!==id||data.started!==next)throw new Error();next?startedIds.add(id):startedIds.delete(id);loadEvents();}catch{const message='Не удалось сохранить отметку. Нажми на глаз ещё раз, чтобы повторить.';progressError(message);if(String(currentFilm()?.id)===String(id))filmActionHint('.started-button',message);}finally{savingStarted.delete(id);render();refreshFilmStarted(id);}}
 function confidenceText(value){return {low:'низкая',medium:'средняя',high:'высокая'}[value]||'';}
 // Optional evidence assessment. Absent on every live DTO today, so the forecast line stays the model
 // field. A present object is rendered from this allowlist only; the page does not compute or fetch it.
@@ -1462,8 +1479,24 @@ function evidenceConfidenceHtml(value,fingerprintHash){
  const visible=notes.slice(0,3).join(' '),title=notes.join(' ');
  return `<div class="evidence-confidence" data-level="${value.level}" data-status="${value.status}"${title?` title="${escapeHTML(title)}"`:''}><p class="evidence-confidence-level">Качество доказательств: <strong>${level}</strong></p>${visible?`<p class="evidence-confidence-limits">${escapeHTML(visible)}</p>`:''}</div>`;
 }
-function filmWhy(prediction){if(!prediction||!Number.isFinite(prediction.predictedRating))return '';const signals=(Array.isArray(prediction.matchSignals)?prediction.matchSignals:[]).filter(item=>typeof item==='string'&&item.trim()).slice(0,3).map(item=>item.trim());const risk=typeof prediction.mainRisk==='string'?prediction.mainRisk.trim():'';if(!signals.length&&!risk)return '';const signalText=signals.length<2?escapeHTML(signals[0]||''):signals.length===2?`${escapeHTML(signals[0])} и ${escapeHTML(signals[1])}`:`${signals.slice(0,-1).map(item=>escapeHTML(item)).join(', ')} и ${escapeHTML(signals.at(-1))}`;return `<div class="film-why">${signals.length?`<p><span>Совпадает со вкусом</span> ${signalText}</p>`:''}${risk?`<p><span>Основной риск</span> ${escapeHTML(risk)}</p>`:''}</div>`;}
-function setFilmHtml(id,html){const node=$('#'+id);if(node)node.innerHTML=html;}
+function filmWhy(prediction){if(!prediction||!Number.isFinite(prediction.predictedRating))return '';const signals=(Array.isArray(prediction.matchSignals)?prediction.matchSignals:[]).filter(item=>typeof item==='string'&&item.trim()).slice(0,3).map(item=>item.trim());const risk=typeof prediction.mainRisk==='string'?prediction.mainRisk.trim():'';if(!signals.length&&!risk)return '';const signalText=signals.length<2?escapeHTML(signals[0]||''):signals.length===2?`${escapeHTML(signals[0])} и ${escapeHTML(signals[1])}`:`${signals.slice(0,-1).map(item=>escapeHTML(item)).join(', ')} и ${escapeHTML(signals.at(-1))}`;const note=(kind,mark,label,text)=>`<p class="film-why-item is-${kind}"><span class="film-why-mark" role="img" aria-label="${label}">${mark}</span><span>${text}</span></p>`;return `<div class="film-why">${signals.length?note('plus','+','Почему может понравиться',signalText):''}${risk?note('minus','−','Основной риск',escapeHTML(risk)):''}</div>`;}
+// A three-segment scale; the word beside it carries the meaning, the bars are decoration.
+function scaleHtml(level){return `<span class="film-scale" aria-hidden="true" data-level="${level}">${[1,2,3].map(step=>`<i${step<=level?' class="on"':''}></i>`).join('')}</span>`;}
+const CONFIDENCE_LEVEL={low:1,medium:2,high:3};
+const filmMarkup=new WeakMap();
+// A repaint of the same Film with the same markup touches nothing; a changed one keeps the focused control and, within one Film, the open folds.
+function setFilmHtml(id,html){
+ const node=$('#'+id),last=node&&filmMarkup.get(node),sameFilm=last?.film===filmScreen;if(!node||sameFilm&&last.html===html)return;
+ const active=document.activeElement,held=active&&active!==node&&node.contains?.(active)?filmFocusKey(active):null;
+ const at=held?[...node.querySelectorAll(held)].indexOf(active):-1,folds=sameFilm?[...(node.querySelectorAll?.('details')||[])].map(item=>item.open):[];
+ filmMarkup.set(node,{html,film:filmScreen});node.innerHTML=html;
+ [...(node.querySelectorAll?.('details')||[])].forEach((item,i)=>{if(folds[i])item.open=true;});
+ if(held){const same=node.querySelectorAll(held);(same[at]||same[0])?.focus?.({preventScroll:true});}
+}
+function filmFocusKey(element){
+ const marks=[...(element.attributes||[])].filter(item=>item.name==='id'||item.name.startsWith('data-')).map(item=>`[${item.name}="${String(item.value).replace(/["\\]/g,'\\$&')}"]`).join('');
+ return String(element.tagName||'').toLowerCase()+marks;
+}
 function availableShows(film,now=viewingClock()){const model=viewingWindow(now);return (film?.shows||[]).map(show=>({...show,start:showStart(show)})).filter(show=>show.start!==null&&(inArchive(model,show)||inFuture(model,show))).sort((a,b)=>a.start-b.start||String(a.channel||'').localeCompare(String(b.channel||''),'ru'));}
 // AIR-649: a section that is not present or absent did not prove a negative. The page must not say the fact is missing.
 function aggregateUnproved(film,section,field){
@@ -1475,9 +1508,42 @@ function aggregateUnproved(film,section,field){
 }
 // A typed or Finds film page carries its own forecast, fingerprint and owner facts (from the typed read's sections once it answered); a loaded programme film before that reads the view index.
 function filmItem(film){return film?.catalogRoute||film?.read?{prediction:film.prediction||undefined,fingerprint:film.fingerprint||undefined,moodIds:film.fingerprint?.moodIds,actualRating:film.actualRating??undefined,...(film.watched===true||film.watched===false?{watched:film.watched}:{})}:filmEnrichmentItem(film);}
-function filmScore(film){const personalState=film?.read?.personal.state,forecastState=film?.read?.predictions;const item=filmItem(film),actual=item.actualRating,prediction=item.prediction;const typedFilm=film?.catalogRoute&&film.rating&&typeof film.rating==='object'?typedPersonalOf({personal:{watched:film.watched,rating:film.rating,coverage:film.coverage}}):typedPersonalOf(item),ratingUnproved=typedFilm==='malformed'||!!typedFilm&&(typedFilm.rating.state==='unknown'||typedFilm.coverage.state!=='complete');const rated=actual!==null&&actual!==undefined&&Number.isFinite(Number(actual)),rating=rated?`<article class="film-score-card"><span>Оценка Letterboxd</span><strong>${Number(actual).toFixed(1)}</strong>${item.watched===true?'<p><span>Просмотрен</span></p>':''}${personalState==='partial'||personalState==='conflict'?'<p><span>Сведения неполные</span></p>':''}</article>`:`<article class="film-score-card is-empty"><span>Оценка Letterboxd</span><p class="film-missing">${personalState==='unavailable'?'Оценку сейчас прочитать не удалось':!film?.read?.personal.complete&&(ratingUnproved||aggregateUnproved(film,'personal','rating'))?'Оценка неизвестна — неполная запись не значит, что оценки нет':'Оценка Letterboxd не сохранена'}</p>${item.watched===true?'<p><span>Просмотрен</span></p>':''}</article>`;const forecast=prediction&&Number.isFinite(prediction.predictedRating)?(()=>{const chance=Number.isFinite(prediction.probability4Plus)?`${Math.round(prediction.probability4Plus*100)}%`:'',confidence=confidenceText(prediction.confidence),assessed=evidenceConfidenceHtml(prediction.confidenceAssessment,prediction.fingerprintHash),model=confidence?(assessed?`уверенность модели ${escapeHTML(confidence)}`:`уверенность ${escapeHTML(confidence)}`):'';return `<article class="film-score-card"><span>Прогноз</span><strong>${Number(prediction.predictedRating).toFixed(1)}</strong><p>${chance?`<span>шанс 4.0+ ${chance}</span>`:''}${model?`<span>${model}</span>`:''}${prediction.freshnessUnknown?'<span>актуальность неизвестна</span>':prediction.stale?'<span>ожидает пересчёта</span>':prediction.compatibility==='compatible'&&Number.isInteger(prediction.tasteProfileVersion)?`<span>по профилю v${prediction.tasteProfileVersion}</span>`:''}</p>${forecastState?.state==='partial'&&!forecastState.candidates?'<p><span>Сведения неполные</span></p>':''}${assessed}</article>`;})():'<article class="film-score-card is-empty"><span>Прогноз</span><p class="film-missing">'+(forecastState?.state==='unavailable'?'Прогноз сейчас прочитать не удалось':aggregateUnproved(film,'predictions')?'Прогноз неизвестен — неполная запись не значит, что прогноза нет':'Прогноз ещё не готов')+'</p></article>';return `<section class="film-score" aria-label="Оценка и прогноз"><div class="film-score-row">${forecast}${film.catalogRoute&&!film.read&&!rated&&item.watched!==true&&!typedFilm&&!aggregateUnproved(film,'personal','rating')?'':rating}</div>${filmWhy(prediction)}</section>`;}
-function filmSynopsis(film){const text=String(film.synopsis||'').trim();return `<section class="film-section"><h2>Синопсис</h2>${text?`<p class="film-page-synopsis">${escapeHTML(text)}</p>`:'<p class="film-missing">Синопсис не сохранён</p>'}</section>`;}
+// «Для тебя»: the owner's rating first; «ещё не ставил» only when the read proves there is none, never for an unread or incomplete fact.
+// Whether anything has answered for this film's facts: the typed read, its own catalog row or the enrichment view. Before that nothing is absent.
+// The view is page-bounded: a film it does not carry is not answered by it while that film's own typed read is pending or after it failed.
+function filmTypedPending(){return !!filmScreen&&typedFilmReads.get(filmScreen)?.state==='loading';}
+function filmTypedFailed(){return !!filmScreen&&['unavailable','error'].includes(typedFilmReads.get(filmScreen)?.state);}
+function filmAnswered(film){return !!(film?.read||film?.catalogRoute||Object.keys(filmItem(film)||{}).length||ratingsLoaded&&!filmTypedPending()&&!filmTypedFailed());}
+function filmWaiting(film){return film?.detailCredits?.state==='loading'||filmTypedPending()||!filmTypedFailed()&&!enrichmentUnavailable;}
+function filmScore(film){
+ if(!filmAnswered(film)){
+  const waiting=filmWaiting(film),line=text=>`<p class="film-missing"${waiting?' role="status"':''}>${waiting?'Загружаем…':text}</p>`,retry=waiting?'':'<button type="button" class="history-action" data-score-retry>Повторить</button>';
+  return `<section class="film-section film-score" aria-label="Оценка и прогноз"><h2>Для тебя</h2><div class="film-score-card"><div class="film-mine is-empty"><span class="film-mine-label">Моя оценка</span><strong>—</strong>${line('Оценка не загрузилась')}${retry}</div><div class="film-forecast is-empty"><p class="film-forecast-head">прогноз</p>${line('Прогноз не загрузился')}</div></div></section>`;
+ }
+ const personalState=film?.read?.personal.state,forecastState=film?.read?.predictions;
+ const item=filmItem(film),actual=item.actualRating,prediction=item.prediction;
+ const typedFilm=film?.catalogRoute&&film.rating&&typeof film.rating==='object'?typedPersonalOf({personal:{watched:film.watched,rating:film.rating,coverage:film.coverage}}):typedPersonalOf(item),ratingUnproved=typedFilm==='malformed'||!!typedFilm&&(typedFilm.rating.state==='unknown'||typedFilm.coverage.state!=='complete');
+ const rated=actual!==null&&actual!==undefined&&Number.isFinite(Number(actual));
+ const unread=!!film.catalogRoute&&!film.read&&item.watched!==true&&!typedFilm&&!aggregateUnproved(film,'personal','rating');
+ // One short line: a value that is not known is never «ещё не ставил», and only a failed read offers a retry. No explanation of incomplete records.
+ const retry='<button type="button" class="history-action" data-score-retry>Повторить</button>';
+ const note=rated?'':personalState==='unavailable'?'Оценка не загрузилась':unread||!film?.read?.personal.complete&&(ratingUnproved||aggregateUnproved(film,'personal','rating'))?'Оценка неизвестна':'ещё не ставил';
+ const seen=item.watched===true?'<p><span>Просмотрен</span></p>':'',noteLine=note?`<p class="film-missing">${note}</p>${personalState==='unavailable'?retry:''}`:'';
+ const rating=`<div class="film-mine${rated?'':' is-empty'}"><span class="film-mine-label">Моя оценка</span><strong>${rated?Number(actual).toFixed(1):'—'}</strong>${rated?seen+noteLine:noteLine+seen}</div>`;
+ let forecast;
+ if(prediction&&Number.isFinite(prediction.predictedRating)){
+  const chance=Number.isFinite(prediction.probability4Plus)?Math.max(0,Math.min(100,Math.round(prediction.probability4Plus*100))):null,confidence=confidenceText(prediction.confidence),assessed=evidenceConfidenceHtml(prediction.confidenceAssessment,prediction.fingerprintHash);
+  const state=prediction.freshnessUnknown?'актуальность неизвестна':prediction.stale?'ожидает пересчёта':prediction.compatibility==='compatible'&&Number.isInteger(prediction.tasteProfileVersion)?`по профилю v${prediction.tasteProfileVersion}`:'';
+  const meters=(chance===null?'':`<span>шанс 4.0+</span><span class="film-chance" role="img" aria-label="Шанс 4.0 и выше: ${chance}%"><i style="width:${chance}%"></i></span><b>${chance}%</b>`)+(confidence?`<span>${assessed?'уверенность модели':'уверенность'}</span>${scaleHtml(CONFIDENCE_LEVEL[prediction.confidence]||0)}<b>${escapeHTML(confidence)}</b>`:'');
+  forecast=`<div class="film-forecast"><p class="film-forecast-head">прогноз <strong>${Number(prediction.predictedRating).toFixed(1)}</strong></p>${meters?`<div class="film-meters">${meters}</div>`:''}${state?`<p class="film-missing">${state}</p>`:''}${assessed}</div>`;
+ }else forecast=`<div class="film-forecast is-empty"><p class="film-forecast-head">прогноз</p><p class="film-missing">${forecastState?.state==='unavailable'?'Прогноз не загрузился':'Прогноза пока нет'}</p>${forecastState?.state==='unavailable'?retry:''}</div>`;
+ return `<section class="film-section film-score" aria-label="Оценка и прогноз"><h2>Для тебя</h2><div class="film-score-card">${rating}${forecast}</div>${filmWhy(prediction)}</section>`;
+}
+function filmSynopsis(film){const text=String(film.synopsis||'').trim();return text?`<p class="film-page-synopsis">${escapeHTML(text)}</p>`:'<p class="film-missing">Синопсис не сохранён</p>';}
 const PEOPLE_BLOCKS=[{key:'directors',label:'Режиссёр',plural:'Режиссёры',empty:'Режиссёр пока неизвестен'},{key:'actors',label:'В ролях',plural:'В ролях',empty:'Актёры пока неизвестны'}];
+const CAST_VISIBLE=10;
+let castOpenFor=null;
+function toggleFilmCast(){const film=currentFilm();if(!film)return;castOpenFor=castOpenFor===String(film.id)?null:String(film.id);renderFilmPeople(film);$('#film-screen-credits [data-cast-toggle]')?.focus?.({preventScroll:true});}
 // Without the section the names of the loaded row stay as plain text: the row does not confirm who they are.
 function filmPeopleBlock(film,block){
  const detail=film.detailCredits,role=detail?.state==='resolved'?detail[block.key]:null,people=role?role.people:namedCredits(film[block.key]).map(person=>({...person,holder:null}));
@@ -1491,7 +1557,9 @@ function filmPeopleBlock(film,block){
   if(role?.truncated)notes.push('Показаны не все участники');
  }
  const tiles=!!role&&detail.canonical&&typeof PersonCard!=='undefined';
- const list=!people.length?'':tiles?`<ul class="film-people-tiles">${people.map(person=>`<li>${PersonCard.card({personId:person.holder,name:person.name,portrait:person.portrait},creditFilter(person,block.key))}</li>`).join('')}</ul>`:`<p class="film-people-names">${creditLinks(people,block.key)}</p>`;
+ const folds=block.key==='actors'&&people.length>CAST_VISIBLE,open=folds&&castOpenFor===String(film.id),shown=folds&&!open?people.slice(0,CAST_VISIBLE):people;
+ // The folded cards are not in the page at all, so their portraits are not asked for; unfolding draws from the answer already held.
+ const list=!people.length?'':(tiles?`<ul class="film-people-tiles">${shown.map(person=>`<li>${PersonCard.card({personId:person.holder,name:person.name,portrait:person.portrait},creditFilter(person,block.key))}</li>`).join('')}</ul>`:`<p class="film-people-names">${creditLinks(shown,block.key)}</p>`)+(folds?`<button type="button" class="film-link" data-cast-toggle aria-expanded="${open}">${open?'Свернуть':`Показать всех (${people.length})`}</button>`:'');
  return {state:blockState,html:`<div class="film-people" data-people-role="${block.key}" data-people-state="${blockState}"><h3>${people.length>1?block.plural:block.label}</h3>${list}${notes.map(note=>`<p class="film-missing">${note}</p>`).join('')}</div>`};
 }
 // Both blocks unread is one fact, so it is said once. The repeat asks the same detail read again; a page without that read has nothing to repeat.
@@ -1510,6 +1578,7 @@ function renderFilmPeople(film){
  filmPeopleMarkup.set(node,html);node.innerHTML=html;
  if(heading)$('#film-people-title')?.focus?.({preventScroll:true});
 }
+function retryFilmRead(){const id=filmScreen||'';if(!ratingsLoaded)loadEnrichment();if(id&&acceptsTypedDetail(id))ensureTypedFilm(id,{refresh:true});else loadProgramme({quiet:true});}
 function retryFilmPeople(){
  const id=String(filmScreen||'');
  if(!acceptsTypedDetail(id))return;
@@ -1519,116 +1588,83 @@ function retryFilmPeople(){
 }
 function knownFacetIds(values,labels){const seen=new Set(),out=[];for(const value of values||[]){if(typeof value!=='string'||!Object.hasOwn(labels,value)||seen.has(value))continue;seen.add(value);out.push(value);}return out;}
 function filmFacetChip(kind,value,label,dimension){return `<button type="button" class="film-chip" data-facet-kind="${kind}" data-facet-value="${escapeHTML(value)}"${dimension?` data-facet-dimension="${escapeHTML(dimension)}"`:''}>${escapeHTML(label)}</button>`;}
-function filmFingerprint(film){const item=filmItem(film),fingerprint=item.fingerprint&&typeof item.fingerprint==='object'?item.fingerprint:null,mechanics=knownFacetIds(fingerprint?.plotMechanics,MECHANIC_LABELS),moods=knownFacetIds(fingerprint?.moodIds||item.moodIds,MOOD_LABELS),stored=fingerprint?.execution&&typeof fingerprint.execution==='object'?fingerprint.execution:{},execution=EXECUTION_FILTERS.flatMap(dimension=>{const value=stored[dimension.id];if(value==='unknown'||value==='not_applicable')return [];const label=EXECUTION_VALUES[dimension.id]?.[value];return label?[{id:dimension.id,name:dimension.label,value,label}]:[];});if(!mechanics.length&&!moods.length&&!execution.length)return `<section class="film-section film-fingerprint" aria-label="Характеристики"><h2>Характеристики</h2><p class="film-missing">${fingerprintMissing(film)}</p></section>`;const row=(title,html)=>`<div class="film-facet-row"><h3>${title}</h3><div class="film-chips">${html}</div></div>`;return `<section class="film-section film-fingerprint" aria-label="Характеристики"><h2>Характеристики</h2>${mechanics.length?row('Механика',mechanics.map(id=>filmFacetChip('mechanics',id,MECHANIC_LABELS[id])).join('')):''}${moods.length?row('Настроение',moods.map(id=>filmFacetChip('moods',id,moodLabel(id))).join('')):''}${execution.length?`<div class="film-execution">${execution.map(item=>`<div class="film-execution-item"><h3>${escapeHTML(item.name)}</h3>${filmFacetChip('execution',item.value,item.label,item.id)}</div>`).join('')}</div>`:''}</section>`;}
-function fingerprintMissing(film){const read=film?.read?.predictions;if(!read||read.state==='present'||read.state==='absent')return 'Характеристики не сохранены';return read.state==='unavailable'?'Характеристики сейчас прочитать не удалось':'Характеристики неизвестны';}
+function filmFingerprintFacts(film){const item=filmItem(film),fingerprint=item.fingerprint&&typeof item.fingerprint==='object'?item.fingerprint:null,mechanics=knownFacetIds(fingerprint?.plotMechanics,MECHANIC_LABELS),moods=knownFacetIds(fingerprint?.moodIds||item.moodIds,MOOD_LABELS),stored=fingerprint?.execution&&typeof fingerprint.execution==='object'?fingerprint.execution:{},execution=EXECUTION_FILTERS.flatMap(dimension=>{const value=stored[dimension.id];if(value==='unknown'||value==='not_applicable')return [];const label=EXECUTION_VALUES[dimension.id]?.[value];return label?[{id:dimension.id,name:dimension.label,value,label}]:[];});return {mechanics,moods,execution};}
+function filmChips(film){const {mechanics,moods}=filmFingerprintFacts(film);return mechanics.map(id=>filmFacetChip('mechanics',id,MECHANIC_LABELS[id])).join('')+moods.map(id=>filmFacetChip('moods',id,moodLabel(id))).join('');}
+// The level comes from the stored fingerprint value, never from the shown word. Pace has no order and stays text.
+const EXECUTION_LEVELS={none:0,weak:1,low:1,medium:2,mixed:2,strong:3,high:3};
+function executionScale(dimension,value){return dimension!=='pace'&&Object.hasOwn(EXECUTION_LEVELS,value)?scaleHtml(EXECUTION_LEVELS[value]):'';}
+function filmFingerprint(film){const {mechanics,moods,execution}=filmFingerprintFacts(film),ordered=[...execution.filter(item=>item.id!=='pace'),...execution.filter(item=>item.id==='pace')];const body=ordered.length?`<div class="film-execution">${ordered.map(item=>`<button type="button" class="film-trait is-${item.id==='pace'?'text':'scale'}" data-facet-kind="execution" data-facet-value="${escapeHTML(item.value)}" data-facet-dimension="${escapeHTML(item.id)}"><span class="film-trait-name">${escapeHTML(item.name)}</span>${executionScale(item.id,item.value)}<span class="film-trait-value">${escapeHTML(item.label)}</span></button>`).join('')}</div>`:`<p class="film-missing">${mechanics.length||moods.length?'Уровни характеристик не сохранены':fingerprintMissing(film)}</p>`;return `<section class="film-section film-fingerprint" aria-label="Характер фильма"><h2>Характер фильма</h2>${body}</section>`;}
+function fingerprintMissing(film){if(!filmAnswered(film))return filmWaiting(film)?'Загружаем…':'Характеристики не загрузились';const read=film?.read?.predictions;if(!read||read.state==='present'||read.state==='absent')return 'Характеристики не сохранены';return read.state==='unavailable'?'Характеристики сейчас прочитать не удалось':'Характеристики неизвестны';}
 function selectFacet(kind,value,dimension){if(kind==='mechanics'){if(!Object.hasOwn(MECHANIC_LABELS,value))return;state.mechanics.add(value);}else if(kind==='moods'){if(!Object.hasOwn(MOOD_LABELS,value))return;state.moods.add(value);}else if(kind==='execution'){if(!dimension||!Object.hasOwn(EXECUTION_VALUES,dimension)||!Object.hasOwn(EXECUTION_VALUES[dimension],value))return;state.execution[dimension].add(value);}else return;render();}
-function storedComparable(film){const item=enrichment.films?.[String(film?.id)]||{},fingerprint=item.fingerprint&&typeof item.fingerprint==='object'?item.fingerprint:null,mechanics=knownFacetIds(fingerprint?.plotMechanics,MECHANIC_LABELS),moods=knownFacetIds(fingerprint?.moodIds||item.moodIds,MOOD_LABELS),stored=fingerprint?.execution&&typeof fingerprint.execution==='object'?fingerprint.execution:{},execution=new Map();for(const dimension of EXECUTION_FILTERS){const value=stored[dimension.id];if(!value||value==='unknown'||value==='not_applicable'||!EXECUTION_VALUES[dimension.id]?.[value])continue;execution.set(dimension.id,value);}return {mechanics,moods,execution,empty:!mechanics.length&&!moods.length&&!execution.size};}
 function filmCompareLabel(film){const view=filmTitleView(film),title=normalizeTitle(view.text);const ambiguous=films.some(other=>String(other.id)!==String(film.id)&&normalizeTitle(filmTitleView(other).text)===title);return `${view.text}${film.year?` · ${film.year}`:''}${ambiguous?` · ${film.id}`:''}`;}
 function showFacetValue(text){const value=String(text||'');return value?value.charAt(0).toLocaleUpperCase('ru')+value.slice(1):'';}
-function savedForecast(film){const prediction=enrichment.films?.[String(film?.id)]?.prediction;if(!prediction||!Number.isFinite(prediction.predictedRating))return null;const chance=Number.isFinite(prediction.probability4Plus)?`${Math.round(prediction.probability4Plus*100)}%`:'';return `${Number(prediction.predictedRating).toFixed(1)}${chance?` · ${chance}`:''}`;}
-function filmCompare(film){if(!filmCompareId)return '<p class="film-missing">Выбери другой фильм из загруженной программы. Это сравнение сохранённых характеристик, не подбор похожих.</p>';if(String(filmCompareId)===String(film.id))return '<p class="film-missing">Это тот же фильм. Для сравнения нужен другой.</p>';const other=films.find(item=>String(item.id)===String(filmCompareId));if(!other)return '<p class="film-missing">Этого фильма нет в загруженной программе.</p>';const left=storedComparable(film),right=storedComparable(other);if(left.empty)return '<p class="film-missing">У этого фильма нет сохранённых характеристик для сравнения.</p>';if(right.empty)return `<p class="film-missing">У «${escapeHTML(other.title)}» нет сохранённых характеристик для сравнения.</p>`;const sharedMechanics=left.mechanics.filter(id=>right.mechanics.includes(id)),sharedMoods=left.moods.filter(id=>right.moods.includes(id));const rows=[];for(const dimension of EXECUTION_FILTERS){const a=left.execution.get(dimension.id),b=right.execution.get(dimension.id);if(!a&&!b)continue;const scale=EXECUTION_RANK[dimension.id];let markA='',markB='',kind='is-gap';if(a&&b){kind=a===b?'is-same':'is-diff';if(scale&&a!==b){const higher=scale.indexOf(a)>scale.indexOf(b);if(scale.includes(a)&&scale.includes(b)){markA=higher?'лучше':'хуже';markB=higher?'хуже':'лучше';}}}rows.push({label:dimension.label,a:a?showFacetValue(EXECUTION_VALUES[dimension.id][a]):'',b:b?showFacetValue(EXECUTION_VALUES[dimension.id][b]):'',markA,markB,kind});}const canMechanics=left.mechanics.length&&right.mechanics.length,canMoods=left.moods.length&&right.moods.length,forecastA=savedForecast(film),forecastB=savedForecast(other);if(!canMechanics&&!canMoods&&!rows.length&&!forecastA&&!forecastB)return '<p class="film-missing">Сравнить нельзя: у фильмов нет общих групп сохранённых характеристик. Неизвестные значения не считаются различием.</p>';const chips=(ids,label)=>ids.map(id=>`<span class="film-compare-chip">${escapeHTML(label(id))}</span>`).join('');const blocks=[];if(canMechanics)blocks.push(`<div class="film-compare-block"><h3>Общая механика</h3>${sharedMechanics.length?`<div class="film-chips">${chips(sharedMechanics,id=>MECHANIC_LABELS[id])}</div>`:'<p class="film-missing">Общих механик нет</p>'}</div>`);if(canMoods)blocks.push(`<div class="film-compare-block"><h3>Общее настроение</h3>${sharedMoods.length?`<div class="film-chips">${chips(sharedMoods,moodLabel)}</div>`:'<p class="film-missing">Общих настроений нет</p>'}</div>`);const rankClass=mark=>mark==='лучше'?' is-better':mark==='хуже'?' is-worse':'';const cell=(value,mark)=>`<td>${value?`${escapeHTML(value)}${mark?`<small class="film-compare-rank${rankClass(mark)}">${mark}</small>`:''}`:'нет данных'}</td>`;const forecastCell=value=>value?`<td><strong class="film-compare-score">${escapeHTML(value)}</strong></td>`:'<td class="is-missing">нет данных</td>';const forecast=forecastA||forecastB?`<tr class="film-compare-forecast"><th scope="row">Мой прогноз</th>${forecastCell(forecastA)}${forecastCell(forecastB)}</tr>`:'';const body=rows.map(row=>`<tr class="${row.kind}"><th scope="row">${escapeHTML(row.label)}</th>${cell(row.a,row.markA)}${cell(row.b,row.markB)}</tr>`).join('');const matrix=forecast||body?`<table class="film-compare-matrix"><thead><tr><th scope="col">Характеристика</th><th scope="col">${escapeHTML(filmCompareLabel(film))}</th><th scope="col"><button type="button" class="film-compare-open" data-compare-open="${escapeHTML(String(other.id))}">${escapeHTML(filmCompareLabel(other))}</button></th></tr></thead><tbody>${forecast}${body}</tbody></table>`:'';return `<div class="film-compare-body">${blocks.join('')}${matrix}</div>`;}
+function filmCompare(film){
+ const others=filmCompareIds.map(id=>films.find(item=>String(item.id)===String(id))).filter(item=>item&&String(item.id)!==String(film.id));
+ const viewless=!ratingsLoaded&&!Object.keys(enrichment.films||{}).length;
+ if(others.length&&viewless)return enrichmentUnavailable?'<p class="film-missing" role="alert">Сравнение не загрузилось</p><button type="button" class="history-action" data-score-retry>Повторить</button>':'<p class="film-missing" role="status">Загружаем…</p>';
+ if(!others.length)return '<p class="film-missing">Выбери до трёх фильмов из загруженной программы. Это сравнение сохранённых характеристик, не подбор похожих.</p>';
+ const columns=[film,...others].map((entry,index)=>{const item=index?filmEnrichmentItem(entry):filmItem(entry),stored=item.fingerprint?.execution&&typeof item.fingerprint.execution==='object'?item.fingerprint.execution:{},prediction=item.prediction;return {entry,stored,forecast:prediction&&Number.isFinite(prediction.predictedRating)?`${Number(prediction.predictedRating).toFixed(1)}${Number.isFinite(prediction.probability4Plus)?` · ${Math.round(prediction.probability4Plus*100)}%`:''}${prediction.stale?' · ожидает пересчёта':''}`:''};});
+ const missing='<td class="is-missing">нет данных</td>';
+ const rows=[...EXECUTION_FILTERS.filter(dimension=>dimension.id==='pace'),...EXECUTION_FILTERS.filter(dimension=>dimension.id!=='pace')].flatMap(dimension=>{const values=columns.map(column=>{const value=column.stored[dimension.id];return value!=='unknown'&&value!=='not_applicable'&&EXECUTION_VALUES[dimension.id][value]?value:null;});if(values.every(value=>value===null))return [];const cells=values.map(value=>{if(value===null)return missing;const word=escapeHTML(EXECUTION_VALUES[dimension.id][value]),scale=executionScale(dimension.id,value);return `<td>${scale?`${scale}<span class="visually-hidden">${word}</span>`:word}</td>`;});return [`<tr><th scope="row">${escapeHTML(dimension.label)}</th>${cells.join('')}</tr>`];});
+ const forecast=columns.some(column=>column.forecast)?`<tr><th scope="row">Прогноз</th>${columns.map(column=>column.forecast?`<td><strong class="film-compare-score">${escapeHTML(column.forecast)}</strong></td>`:missing).join('')}</tr>`:'';
+ if(!forecast&&!rows.length)return '<p class="film-missing">Сравнить нельзя: у этих фильмов нет сохранённых характеристик и прогнозов.</p>';
+ const head=columns.map((column,index)=>`<th scope="col">${index?`<button type="button" class="film-compare-open" data-compare-open="${escapeHTML(String(column.entry.id))}">${escapeHTML(filmCompareLabel(column.entry))}</button>`:escapeHTML(filmCompareLabel(column.entry))}</th>`).join('');
+ return `<div class="film-compare-scroll"><table class="film-compare-matrix"><thead><tr><th scope="col"><span class="visually-hidden">Характеристика</span></th>${head}</tr></thead><tbody>${forecast}${rows.join('')}</tbody></table></div>`;
+}
+const FILM_COMPARE_MAX=3;
+function renderFilmCompare(){
+ const film=currentFilm();if(!film)return;
+ const chosen=filmCompareIds.map(id=>films.find(item=>String(item.id)===String(id))).filter(Boolean),full=chosen.length>=FILM_COMPARE_MAX,input=$('#film-compare-input');
+ setFilmHtml('film-compare-chosen',chosen.map(item=>`<li><button type="button" class="film-chip" data-compare-remove="${escapeHTML(String(item.id))}" aria-label="Убрать из сравнения: ${escapeHTML(filmCompareLabel(item))}">${escapeHTML(filmCompareLabel(item))} ×</button></li>`).join(''));
+ if(input){input.disabled=full;input.placeholder=full?'Выбрано три фильма':'Название другого фильма';}
+ setFilmHtml('film-compare-result',filmCompare(film));
+}
+function openFilmCompare(){const dialog=$('#film-compare'),film=currentFilm();if(!dialog||!film||film.catalogRoute)return;
+ // A film page holds the view back for a moment; comparing needs it now.
+ if(!ratingsLoaded){if(deferredLoads)runDeferredLoads();else loadEnrichment();}
+ renderFilmCompare();if(!dialog.open){filmCompareReturns=true;dialog.showModal?.();}const input=$('#film-compare-input');if(input&&!input.disabled)input.focus?.();else $('#film-compare-close')?.focus?.();}
+let filmCompareReturns=false;
+// `user` is a close the owner asked for; a close by navigation leaves the focus where the new page put it.
+function closeFilmCompare(user=false){const dialog=$('#film-compare');if(dialog?.open){filmCompareReturns=user===true;dialog.close?.();}}
+function removeComparedFilm(id){filmCompareIds=filmCompareIds.filter(item=>item!==String(id));renderFilmCompare();const input=$('#film-compare-input');input?.focus?.();}
 
 // AIR-436: the film page «Показы» block. State and per-show phases come only from the shared lifecycle (ADR 0114): `filmAvail` for the film and
-// `FilmAvailability.showPhase` for each show, both with the film runtime. The block lists the shows the programme window still holds (`availableShows`) and reads the
-// state of exactly those, so the pill never contradicts its own list. It claims no archive from `start <= now` alone, and the «до» of an archive is the 72 h counted from
+// `FilmAvailability.showPhase` for each show, both with the film runtime. The block lists the shows the programme window still holds (`availableShows`), one row
+// each: on air first, then what is ahead, then the archive. It claims no archive from `start <= now` alone, and the «до» of an archive is the 72 h counted from
 // the show START; an expected archive time is a schedule-based calculation, never a provider check.
-const FILM_SHOW_CAP=3;
+const FILM_SHOW_CAP=5;
+const FILM_SHOW_ORDER={on_air:0,unknown:1,future:2,archive:3};
 function filmShowInfo(film,show,now){const lib=availabilityLib();return lib?lib.showPhase({start:show.start,end:show.end},now,{runtimeMinutes:film?.runtime}):null;}
-function filmShowRow(show,info,{until=false}={}){
+function filmShowDay(time,now){const day=value=>madridStamp(value,{year:'numeric',month:'2-digit',day:'2-digit'});if(day(time)===day(now))return 'сегодня';if(day(time)===day(now+24*3600000))return 'завтра';return madridStamp(time,{day:'numeric',month:'short'});}
+function filmShowRow(show,info,now,avail){
  const phase=info?.phase||'',hm={hour:'2-digit',minute:'2-digit'};
  let note='';
- if(phase==='on_air')note=`<span class="show-phase">В эфире${info.end!==null?` до ${madridStamp(info.end,hm)}`:''}</span>`;
- else if(phase==='unknown')note='<span class="show-phase">Окончание неизвестно</span>';
- else if(phase==='archive'&&until)note=`<span class="show-phase">архив до ${madridStamp(show.start+72*3600000)}</span>`;
- return `<div class="show-row${phase?` is-${phase.replace('_','-')}`:''}"${phase?` data-phase="${phase}"`:''}>${filmChannelLink(show)}<time class="show-time" datetime="${new Date(show.start).toISOString()}">${madridStamp(show.start,{day:'numeric',month:'short'})}<b>${madridStamp(show.start,hm)}</b></time>${note}</div>`;
-}
-function filmShowGroup(title,kind,rows,cap=FILM_SHOW_CAP){
- if(!rows.length)return '';
- const rest=rows.slice(cap);
- return `<section class="film-show-group is-${kind}" aria-label="${title}"><h3>${title}${rows.length>1?` <span>${rows.length}</span>`:''}</h3><div class="film-show-list">${rows.slice(0,cap).join('')}${rest.length?`<details class="more"><summary>Ещё ${rest.length} ${showWord(rest.length)}</summary>${rest.join('')}</details>`:''}</div></section>`;
-}
-function filmAvailabilityHead(avail,now,count){
- if(!avail)return '';
- const pill=`<span class="film-avail-pill is-${avail.state}">${escapeHTML(avail.label)}</span>`;
- let note='',hint='';
- if(avail.state==='available'){
-  const until=avail.archiveUntil,left=until-now;
-  note=`<p class="film-fact">Архив доступен до <time datetime="${new Date(until).toISOString()}">${escapeHTML(madridStamp(until))}</time></p>${left>0&&left<8*3600000?lastChanceMark(until):''}`;
- }else if(avail.state==='soon'){
-  note=`<p class="film-fact">${escapeHTML(showFacetValue(soonTail(avail)))}</p>`;
-  hint='<p class="film-hint">Расчёт по расписанию: наличие записи у провайдера не проверяется.</p>';
- }else note=`<p class="film-fact">${count?'Готового архива нет':'Нет показов в текущем окне программы'}</p>`;
- return `<div class="film-avail-head" data-availability="${avail.state}">${pill}${note}</div>${hint}`;
+ if(phase==='on_air')note=`в эфире${info.end!==null?` до ${madridStamp(info.end,hm)}`:''}`;
+ else if(phase==='unknown')note='окончание неизвестно';
+ else if(phase==='future')note=avail?.state==='available'?'повтор':'впереди';
+ else if(phase==='archive'){const until=show.start+72*3600000,day=filmShowDay(until,now);note=day==='сегодня'?`архив, сегодня до ${madridStamp(until,hm)}`:`архив до ${madridStamp(until)}`;if(until===avail?.archiveUntil&&until>now&&until-now<8*3600000)note+=' '+lastChanceMark(until);}
+ return `<div class="show-row${phase?` is-${phase.replace('_','-')}`:''}"${phase?` data-phase="${phase}"`:''}><span class="show-day">${phase==='on_air'?'сейчас':filmShowDay(show.start,now)}</span><time class="show-time" datetime="${new Date(show.start).toISOString()}">${madridStamp(show.start,hm)}</time>${filmChannelLink(show)}<span class="show-phase">${note}</span></div>`;
 }
 function filmAvailability(film){
- const read=film?.read?.availability;
- if(film?.showsUnknown)return `<section class="film-section film-availability" aria-label="Показы"><h2>Показы</h2><p class="film-missing">${read?.state==='unavailable'?'Показы сейчас прочитать не удалось':'Показы неизвестны: неполное расписание не значит, что показов нет'}</p></section>`;
+ const read=film?.read?.availability,section=body=>`<section class="film-section film-availability" aria-label="Показы"><h2>Показы</h2>${body}</section>`;
+ if(film?.showsUnknown)return section(`<p class="film-missing">${read?.state==='unavailable'?'Показы сейчас прочитать не удалось':'Показы неизвестны: неполное расписание не значит, что показов нет'}</p>`);
  const cut=read?.state==='partial'?`<p class="film-hint">${read.reason==='shows_limit'?'Показана только часть показов':'Список показов может быть неполным'}</p>`:'';
- const now=viewingClock(),shows=availableShows(film,now),avail=filmAvail(film,now,shows),infos=shows.map(show=>filmShowInfo(film,show,now));
- const by=phase=>shows.map((show,i)=>({show,info:infos[i]})).filter(item=>(item.info?.phase||'')===phase);
- const archive=by('archive'),future=by('future'),live=[...by('on_air'),...by('unknown')];
- const render=(items,until=false)=>items.map(item=>filmShowRow(item.show,item.info,{until}));
- let body='';
- if(shows.length===1&&avail)body=`<div class="film-show-list">${render(archive.concat(live,future),false).join('')}</div>`;
- else if(!avail)body=shows.length?`<div class="film-show-list">${shows.map(show=>filmShowRow(show,null)).join('')}</div>`:'<p class="film-missing">Нет показов в текущем окне программы</p>';
- else body=filmShowGroup('Архив','archive',render(archive,archive.length>1))+filmShowGroup('В эфире','live',render(live))+filmShowGroup(avail.state==='available'?'Повтор в эфире':'Дальше','future',render(future),avail.state==='available'?1:FILM_SHOW_CAP);
- return `<section class="film-section film-availability" aria-label="Показы"><h2>Показы</h2>${cut}${filmAvailabilityHead(avail,now,shows.length)}${body}</section>`;
+ const now=viewingClock(),shows=availableShows(film,now),avail=filmAvail(film,now,shows);
+ // A cut list with nothing in it proves nothing.
+ if(!shows.length)return section(cut||'<p class="film-missing">Показов в программе нет.</p>');
+ const items=shows.map(show=>({show,info:filmShowInfo(film,show,now)}));
+ items.sort((a,b)=>(FILM_SHOW_ORDER[a.info?.phase]??4)-(FILM_SHOW_ORDER[b.info?.phase]??4)||a.show.start-b.show.start);
+ const rows=items.map(item=>filmShowRow(item.show,item.info,now,avail)),rest=rows.slice(FILM_SHOW_CAP);
+ const soon=avail?.state==='soon'?`<p class="film-hint">${escapeHTML(showFacetValue(soonTail(avail)))}. Расчёт по расписанию: наличие записи у провайдера не проверяется.</p>`:'';
+ return section(`${cut}<div class="film-show-list"${avail?` data-availability="${avail.state}"`:''}>${rows.slice(0,FILM_SHOW_CAP).join('')}${rest.length?`<details class="more"><summary>Ещё ${rest.length} ${showWord(rest.length)}</summary>${rest.join('')}</details>`:''}</div>${soon}`);
 }
-function refreshFilmAvailability(){const node=$('#film-screen-availability'),film=typeof currentFilm==='function'?currentFilm():null;if(node&&film)node.innerHTML=filmAvailability(film);}
+function refreshFilmAvailability(){const node=$('#film-screen-availability'),film=typeof currentFilm==='function'?currentFilm():null;if(node&&film)setFilmHtml('film-screen-availability',filmAvailability(film));}
 // Film timeline: predictions, rating observations and Diary viewings of one film, read on demand from the read-only
 // GET /api/enrichment/history (contract: docs/reference/api/film-history.md). The rest of the page renders without it,
 // and a failure stays inside this section. Shown in the API's order; nothing is merged, filled or invented here.
 const FILM_HISTORY_PAGE=100,FILM_HISTORY_MAX_PAGES=20,FILM_HISTORY_RESTARTS=2,FILM_HISTORY_VISIBLE=8;
 let filmHistory={filmId:null,status:'idle',events:[],data:null,error:null,truncated:false,token:0};
 const HISTORY_SOURCES={owner:'вручную',letterboxd_export:'экспорт Letterboxd',letterboxd_films_list:'список фильмов Letterboxd',letterboxd_film_page:'страница фильма Letterboxd',letterboxd_member_film:'страница фильма Letterboxd',letterboxd_public_films:'список фильмов Letterboxd',letterboxd_diary:'Diary Letterboxd'};
-const HISTORY_NOTES={
- prediction_lineage_unknown:'У части прогнозов не сохранено, каким запуском и версией промпта они сделаны.',
- prediction_without_time:'У части прогнозов нет времени создания — они в конце хронологии.',
- rating_history_starts_after_current_value:'Текущая оценка поставлена до начала записи истории: её более ранние изменения неизвестны.',
- first_observed_is_not_a_rating_date:'«Впервые замечена» — дата наблюдения, а не дата, когда поставлена оценка.',
- diary_absence_is_not_unwatched:'Нет записи в Diary — не значит, что фильм не смотрели; нет истории оценок — не значит, что оценки не было.',
- diary_history_missing:'История Diary ещё не сохранена.',
- diary_history_unreadable:'История Diary не читается — просмотры не показаны.',
- diary_coverage_partial:'Diary прочитан не полностью: более ранние просмотры могут отсутствовать.',
- diary_unlinked:'У фильма нет подтверждённого Letterboxd lid — просмотры Diary не привязаны.',
- diary_identity_disagreement:'Идентификаторы Letterboxd расходятся — просмотры Diary не показаны, чтобы не подставить чужую историю.',
- diary_viewings_lower_bound:'Число просмотров за некоторые дни — нижняя граница.',
- diary_rewatch_unknown:'Для части записей неизвестно, был ли это пересмотр.',
- diary_entry_without_date:'У части записей Diary нет даты — они в конце хронологии.',
- diary_same_day_order_unknown:'Просмотр стоит после событий того же дня: время просмотра неизвестно.',
- diary_entries_may_overlap:'Записи Diary с номером просмотра и без него за один день могут описывать один и тот же просмотр.',
- coverage_incomplete:'Покрытие источников неполное.',
- source_unreadable:'Один из источников истории не прочитан.',
- ratings_facts_unproven:'Факты оценки не подтверждены.',
- version_unverified:'Версия одного из прогнозов не подтверждена.',
- history_too_large:'История слишком большая и не отдана целиком.',
- over_cap:'Источник больше допустимого размера и не прочитан.',
- history_source_over_cap:'Источник больше допустимого размера и не прочитан.',
- budget_exceeded:'Запрос истории не уложился в бюджет чтения.',
- generation_moved:'Данные изменились во время чтения. Попробуй ещё раз.',
- history_source_unavailable:'Источник истории недоступен.',
- prediction_unavailable:'Прогнозы сейчас недоступны.',
- ratings_unavailable:'Оценки сейчас недоступны.',
- no_authorized_alias:'У фильма нет подтверждённого идентификатора Letterboxd или TMDB, под которым хранятся эти записи.',
- source_recheck_missing:'Проверка источников недоступна.',
- personal_unavailable:'Оценки сейчас недоступны.',
- ratings_held:'Хранилище оценок временно закрыто для чтения.',
- ratings_document_malformed:'Записи оценок не читаются.',
- ratings_document_cyclic:'Записи оценок не читаются.',
- ratings_evidence_unavailable:'Записи оценок не читаются.',
- stage_not_open:'Хранилище оценок временно закрыто для чтения.',
- marker_generation_mismatch:'Хранилище оценок временно закрыто для чтения.',
- diary_history_invalid:'История Diary не читается — просмотры не показаны.',
- diary_history_over_cap:'История Diary больше допустимого размера и не прочитана.',
- diary_lid_not_authorized:'Часть записей Diary относится к другому идентификатору Letterboxd и не показана.',
- prediction_current_in_several_storage_ids:'Текущий прогноз сохранён под несколькими идентификаторами фильма.',
- profile_match_unknown:'Неизвестно, сделан ли прогноз для текущей модели вкуса.',
- identity_bridge_conflict:'Идентификаторы фильма расходятся — часть записей могла не попасть в историю.',
- identity_bridge_retired:'Один из идентификаторов фильма больше не используется — часть записей могла не попасть в историю.',
- identity_bridge_unavailable:'Связь идентификаторов фильма не проверена — часть записей могла не попасть в историю.'};
-const HISTORY_NOTE_UNKNOWN='Часть данных истории не удалось прочитать или проверить.';
-// A reason or note code never reaches the page: a code may carry a detail after a colon, and one without its own text gets the generic sentence.
-function historyNoteText(code){const key=String(code??'').split(':')[0];return Object.hasOwn(HISTORY_NOTES,key)?HISTORY_NOTES[key]:HISTORY_NOTE_UNKNOWN;}
 function viewingWord(n){return n%10===1&&n%100!==11?'просмотр':n%10>=2&&n%10<=4&&(n%100<12||n%100>14)?'просмотра':'просмотров';}
 const historyRating=value=>Number.isFinite(value)?Number(value).toFixed(1):'без оценки';
 // An instant in Madrid time; a Diary calendar day as written, never shifted by a time zone.
@@ -1637,18 +1673,16 @@ function historyDay(value){const day=typeof value==='string'&&/^(\d{4})-(\d{2})-
 // A Diary rating observation is dated at the entry's watched date (midnight UTC): shown as that day, not as a time.
 const historyObserved=(value,source)=>source==='letterboxd_diary'&&typeof value==='string'?historyDay(value.slice(0,10)):historyInstant(value);
 const historySource=value=>value==null?'источник неизвестен':escapeHTML(HISTORY_SOURCES[value]||value);
-function historyPredictionEvent(event,current){
+// Of the lineage only the taste model version is shown.
+function historyPredictionEvent(event){
  const chance=Number.isFinite(event.probability4Plus)?`шанс 4.0+ ${Math.round(event.probability4Plus*100)}%`:'',confidence=confidenceText(event.confidence);
- const version={linked:'версия подтверждена',none:'без неизменяемой версии',missing:'версия не найдена',mismatch:'версия не совпадает',invalid:'неверная ссылка на версию',unreadable:'версия не прочитана',unchecked:'версия не проверена'}[event.version?.status]||'';
  const signals=(Array.isArray(event.matchSignals)?event.matchSignals:[]).filter(item=>typeof item==='string'&&item.trim());
  const moods=(Array.isArray(event.moodLabels)?event.moodLabels:[]).map(item=>MOOD_LABELS[item]||item);
- const lineage=[event.tasteProfileVersion!=null?`модель вкуса v${event.tasteProfileVersion}`:'',event.fingerprintSchemaVersion!=null?`отпечаток v${event.fingerprintSchemaVersion}`:'',event.predictionPromptVersion!=null?`промпт v${event.predictionPromptVersion}`:'',event.trigger==='scheduled'?'по расписанию':event.trigger==='manual'?'вручную':''].filter(Boolean);
  return `<p class="history-headline"><strong>Прогноз ${Number.isFinite(event.predictedRating)?Number(event.predictedRating).toFixed(1):'—'}</strong>${chance?` · ${chance}`:''}${confidence?` · уверенность ${escapeHTML(confidence)}`:''}</p>`
   +(signals.length?`<p><span class="history-label">Совпадает со вкусом</span> ${signals.map(escapeHTML).join(', ')}</p>`:'')
   +(typeof event.mainRisk==='string'&&event.mainRisk.trim()?`<p><span class="history-label">Основной риск</span> ${escapeHTML(event.mainRisk.trim())}</p>`:'')
   +(moods.length?`<p><span class="history-label">Настроение</span> ${moods.map(escapeHTML).join(', ')}</p>`:'')
-  +`<p class="history-meta">${[...lineage.map(escapeHTML),version?`<span class="${['missing','mismatch','invalid','unreadable','unchecked'].includes(event.version?.status)?'history-warn':''}">${version}</span>`:'',event.replacedAt?`заменён ${historyInstant(event.replacedAt)}`:'',current&&current.matchesCurrentProfile===false?'<span class="history-warn">сделан для прежней модели вкуса</span>':''].filter(Boolean).join(' · ')}</p>`
-  +(Array.isArray(event.missingFields)&&event.missingFields.length?`<p class="history-meta">Не сохранено в этой версии: ${event.missingFields.map(escapeHTML).join(', ')}</p>`:'');
+  +(event.tasteProfileVersion!=null?`<p class="history-meta">модель вкуса v${escapeHTML(String(event.tasteProfileVersion))}</p>`:'');
 }
 function historyRatingEvent(event){
  const observed=event.observedAt?` · ${event.source==='letterboxd_diary'?'дата просмотра':'замечена'} ${historyObserved(event.observedAt,event.source)}`:'';
@@ -1675,17 +1709,14 @@ function historyDiaryEvent(event){
  const changes=(Array.isArray(event.changes)?event.changes:[]).filter(change=>change.field==='ratingAtEntry'||change.field==='rewatch'||change.field==='viewings');
  const changeValue=(field,value)=>field==='ratingAtEntry'?historyRating(value):field==='rewatch'?(value===true?'да':value===false?'нет':'неизвестно'):escapeHTML(String(value));
  const changeText=changes.map(change=>`${change.field==='ratingAtEntry'?'оценка':change.field==='rewatch'?'пересмотр':'просмотры'}: ${changeValue(change.field,change.from)} → ${changeValue(change.field,change.to)}${change.observedAt?` (${historyInstant(change.observedAt)})`:''}`);
- const slugs=(Array.isArray(event.slugs)?event.slugs:[]).map(slug=>escapeHTML(slug.value)).filter(Boolean);
  return `<p class="history-headline"><strong>${title}</strong>${lower&&count===1?' · <span class="history-warn">возможно, больше</span>':''}</p>`
   +`<p>${escapeHTML(ratings)}${rewatch?` · ${escapeHTML(rewatch)}`:''}</p>`
-  +(changeText.length?`<p class="history-meta">Изменения записи: ${changeText.join('; ')}</p>`:'')
-  +`<p class="history-meta">Diary · lid ${escapeHTML(event.lid||'—')}${slugs.length?` · slug ${slugs.join(', ')}`:''}${event.observedAt?` · прочитано ${historyInstant(event.observedAt)}`:''}</p>`;
+  +(changeText.length?`<p class="history-meta">Изменения записи: ${changeText.join('; ')}</p>`:'');
 }
 const HISTORY_TYPES={prediction:'Прогноз',rating:'Оценка',legacy_rating:'Оценка',diary_viewing:'Diary'};
-function historyEventHTML(event,currentIds,current){
+function historyEventHTML(event,currentIds){
  const when=event.atPrecision==='day'?(historyDay(event.at)||'дата неизвестна'):(historyInstant(event.at)||'время неизвестно');
- const predictionNow=currentIds.has(event.identity)?(historyTyped(current.prediction)?current.prediction.values.find(item=>item.storageId===event.storageId)||null:current.prediction):null;
- const body=event.type==='prediction'?historyPredictionEvent(event,predictionNow):event.type==='rating'?historyRatingEvent(event):event.type==='legacy_rating'?historyLegacyEvent(event):event.type==='diary_viewing'?historyDiaryEvent(event):'';
+ const body=event.type==='prediction'?historyPredictionEvent(event):event.type==='rating'?historyRatingEvent(event):event.type==='legacy_rating'?historyLegacyEvent(event):event.type==='diary_viewing'?historyDiaryEvent(event):'';
  if(!body)return '';
  const isCurrent=currentIds.has(event.identity);
  return `<li class="history-event history-${escapeHTML(event.type)}${isCurrent?' is-current':''}"><div class="history-when"><span class="history-type">${HISTORY_TYPES[event.type]}</span>${when}${isCurrent?'<span class="history-current">сейчас</span>':''}</div><div class="history-body">${body}</div></li>`;
@@ -1727,17 +1758,14 @@ function historyPayload(page){
 }
 // The Personal part (ratings, legacy log, Diary) and the Predictions part are read independently; a part the route withdrew carries a status other than `read` and its reason.
 const historyWithdrawn=part=>!!part&&typeof part==='object'&&part.status!=='read';
-// What was not read, what is shown instead, and why. The other part is called shown only when it has events on this page.
-function historyWithdrawnText(data,events){
- const personal=historyWithdrawn(data.personal),predictions=historyWithdrawn(data.predictions);
- if(!personal&&!predictions)return '';
- const part=personal?data.personal:data.predictions,now=part.reason==='no_authorized_alias'?'':' сейчас';
- const forecasts=events.some(event=>event.type==='prediction'),facts=events.some(event=>event.type!=='prediction'),diary=data.snapshot?.sources?.diary?.status==='recorded';
- const head=personal&&predictions?'Оценки, просмотры и прогнозы'+now+' не прочитаны.'
-  :personal?'Оценки и просмотры'+now+' не прочитаны'+(forecasts?', прогнозы показаны.':'.')
-  :'Прогнозы'+now+' не прочитаны'+(facts?diary?', оценки и просмотры показаны.':', оценки показаны.':'.');
- // These two reasons say the same as the sentence above.
- return head+(['prediction_unavailable','ratings_unavailable','personal_unavailable'].includes(part.reason)?'':' '+historyNoteText(part.reason));
+const HISTORY_FAILURES=new Set(['source_unreadable','history_source_unavailable','history_source_over_cap','over_cap','history_too_large','budget_exceeded','generation_moved']);
+// A part that was not read is a load failure worth another try. A film with no authorized lid has nothing to retry: the summary says «неизвестно».
+function historyFailedText(data){
+ const failed=part=>historyWithdrawn(part)&&part.reason!=='no_authorized_alias';
+ const personal=failed(data.personal),predictions=failed(data.predictions);
+ if(personal||predictions)return personal&&predictions?'Не удалось загрузить историю.':personal?'Не удалось загрузить оценки и просмотры.':'Не удалось загрузить прогнозы.';
+ if(['unreadable','invalid'].includes(data.snapshot?.sources?.diary?.status))return 'Не удалось загрузить просмотры.';
+ return HISTORY_FAILURES.has(data.reason)?'Часть истории не загрузилась.':'';
 }
 function historyValueText(field,read){
  if(!historyTyped(field))return null;
@@ -1748,31 +1776,34 @@ function historyValueText(field,read){
  return text+(field.status==='partial'?' · не полностью подтверждён':'');
 }
 function historySummary(data,events){
+ // A partial answer proves no absence, unless what makes it partial is that the other part was withdrawn.
+ const proven=(part,other)=>!data.partial||!historyWithdrawn(part)&&historyWithdrawn(other);
+ const predictionProven=proven(data.predictions,data.personal),personalProven=proven(data.personal,data.predictions);
+ const noForecast=text=>predictionProven?text:'неизвестно',gone=text=>personalProven?text:'неизвестно';
  const current=data.current||{},noPersonal=historyWithdrawn(data.personal),noPredictions=historyWithdrawn(data.predictions),legacyPrediction=events.find(event=>event.type==='prediction'&&event.position==='current'),diary=current.diary,source=data.snapshot?.sources?.diary;
- const typedForecast=historyValueText(current.prediction,item=>{const rating=item.value?.predictedRating,chance=item.value?.probability4Plus,confidence=item.value?.confidence;return [Number.isFinite(rating)?Number(rating).toFixed(1):'',Number.isFinite(chance)?`шанс ${Math.round(chance*100)}%`:'',confidenceText(confidence)?`уверенность ${confidenceText(confidence)}`:'',item.storageId?`(${item.storageId})`:''].filter(Boolean).join(' ');});
+ const typedForecast=!predictionProven&&current.prediction?.status==='absent'?null:historyValueText(current.prediction,item=>{const rating=item.value?.predictedRating,chance=item.value?.probability4Plus,confidence=item.value?.confidence;return [Number.isFinite(rating)?Number(rating).toFixed(1):'',Number.isFinite(chance)?`шанс ${Math.round(chance*100)}%`:'',confidenceText(confidence)?`уверенность ${confidenceText(confidence)}`:''].filter(Boolean).join(' ');});
  // A withdrawn part is unknown, never "none": not "not stored", not "no observations", not "no entries".
- const forecast=noPredictions?'неизвестно: прогнозы не прочитаны':typedForecast!=null?escapeHTML(typedForecast):legacyPrediction&&Number.isFinite(legacyPrediction.predictedRating)?`${Number(legacyPrediction.predictedRating).toFixed(1)}${legacyPrediction.generatedAt?` · ${historyInstant(legacyPrediction.generatedAt)}`:''}`:'не сохранён';
- const typedRating=historyValueText(current.rating,item=>`${historyRating(item.value)} · ${historySource(item.provenance?.source)}${item.provenance?.observedAt?` · ${item.provenance.source==='letterboxd_diary'?'дата просмотра':'замечена'} ${historyObserved(item.provenance.observedAt,item.provenance.source)}`:''}`);
- const rating=noPersonal?'неизвестно: оценки не прочитаны':typedRating!=null?typedRating:current.rating&&current.rating.value!==undefined?`${historyRating(current.rating.value)} · ${historySource(current.rating.source)}${current.rating.observedAt?` · ${current.rating.source==='letterboxd_diary'?'дата просмотра':'замечена'} ${historyObserved(current.rating.observedAt,current.rating.source)}`:''}`:'наблюдений нет';
+ const forecast=noPredictions?'неизвестно: прогнозы не прочитаны':typedForecast!=null?escapeHTML(typedForecast):legacyPrediction&&Number.isFinite(legacyPrediction.predictedRating)?`${Number(legacyPrediction.predictedRating).toFixed(1)}${legacyPrediction.generatedAt?` · ${historyInstant(legacyPrediction.generatedAt)}`:''}`:noForecast('не сохранён');
+ const typedRating=!personalProven&&current.rating?.status==='absent'?null:historyValueText(current.rating,item=>`${historyRating(item.value)} · ${historySource(item.provenance?.source)}${item.provenance?.observedAt?` · ${item.provenance.source==='letterboxd_diary'?'дата просмотра':'замечена'} ${historyObserved(item.provenance.observedAt,item.provenance.source)}`:''}`);
+ const rating=noPersonal?'неизвестно: оценки не прочитаны':typedRating!=null?typedRating:current.rating&&current.rating.value!==undefined?`${historyRating(current.rating.value)} · ${historySource(current.rating.source)}${current.rating.observedAt?` · ${current.rating.source==='letterboxd_diary'?'дата просмотра':'замечена'} ${historyObserved(current.rating.observedAt,current.rating.source)}`:''}`:gone('наблюдений нет');
  const viewings=events.filter(event=>event.type==='diary_viewing');
  const diaryLower=!diary&&viewings.length&&(!!data.partial||!!data.truncated||viewings.some(event=>event.viewingsCertain!==true)||viewings.some(event=>event.rewatch==='unknown'));
  const diaryFromEvents=!diary&&viewings.length?{viewingCount:viewings.reduce((n,event)=>n+(Number.isInteger(event.viewings)?event.viewings:1),0),viewingCountExact:!diaryLower,lastWatchedAt:viewings.map(event=>event.watchedDate).filter(Boolean).sort().at(-1)||null,rewatches:viewings.reduce((n,event)=>n+(Number.isInteger(event.rewatchRows)?event.rewatchRows:0),0),rewatchesExact:!diaryLower&&viewings.every(event=>event.rewatch!=='unknown')}:null;
  const diaryShown=diary||diaryFromEvents;
- const diaryText=noPersonal?'неизвестно: просмотры не прочитаны':diaryShown?(diaryShown.viewingCount?`${diaryShown.viewingCount}${diaryShown.viewingCountExact?'':'+'} ${viewingWord(diaryShown.viewingCount)}${diaryShown.lastWatchedAt?` · последний ${historyDay(diaryShown.lastWatchedAt)}`:''}${diaryShown.rewatches||!diaryShown.rewatchesExact?` · пересмотров ${diaryShown.rewatches}${diaryShown.rewatchesExact?'':'+'}`:''}`:'записей нет')
-  :source?.status==='missing'?'история Diary не сохранена':source?.status==='unreadable'||source?.status==='invalid'?'история Diary не читается':source?.link?.status==='ambiguous'?'не показан: идентификаторы расходятся':source?.link?.status==='unlinked'?'не привязан к фильму':'нет данных';
+ const diaryText=noPersonal?'неизвестно: просмотры не прочитаны':diaryShown?(diaryShown.viewingCount?`${diaryShown.viewingCount}${diaryShown.viewingCountExact?'':'+'} ${viewingWord(diaryShown.viewingCount)}${diaryShown.lastWatchedAt?` · последний ${historyDay(diaryShown.lastWatchedAt)}`:''}${diaryShown.rewatches||!diaryShown.rewatchesExact?` · пересмотров ${diaryShown.rewatches}${diaryShown.rewatchesExact?'':'+'}`:''}`:gone('записей нет'))
+  :source?.status==='missing'?gone('история Diary не сохранена'):source?.status==='unreadable'||source?.status==='invalid'?'история Diary не читается':source?.link?.status==='ambiguous'?'не показан: идентификаторы расходятся':source?.link?.status==='unlinked'?'не привязан к фильму':gone('нет данных');
  return `<dl class="history-summary"><div><dt>Прогноз</dt><dd>${forecast}</dd></div><div><dt>Оценка</dt><dd>${rating}</dd></div><div><dt>Diary</dt><dd>${diaryText}</dd></div></dl>`;
 }
 function filmHistoryBody(){
  const {events,data}=filmHistory,current=data.current||{},currentIds=historyCurrentIds(events,current);
- const items=events.map(event=>historyEventHTML(event,currentIds,current)).filter(Boolean),hidden=Math.max(0,items.length-FILM_HISTORY_VISIBLE);
- const notes=[...new Set((Array.isArray(data.notes)?data.notes:[]).map(historyNoteText))].map(note=>`<li>${escapeHTML(note)}</li>`).join('');
- const withdrawn=historyWithdrawnText(data,events);
- const list=!items.length?(data.partial?'<p class="history-warn" role="status">На этой странице нет событий: история неполная.</p>':'<p class="film-missing">Событий в истории нет</p>')
+ const items=events.map(event=>historyEventHTML(event,currentIds)).filter(Boolean),hidden=Math.max(0,items.length-FILM_HISTORY_VISIBLE);
+ const failed=historyFailedText(data);
+ const list=!items.length?(data.partial?'':'<p class="film-missing">Событий в истории нет</p>')
   :`${hidden?`<details class="history-earlier"><summary>Ранние события · ${hidden}</summary><ol class="history-list">${items.slice(0,hidden).join('')}</ol></details>`:''}<ol class="history-list"${hidden?` start="${hidden+1}"`:''}>${items.slice(hidden).join('')}</ol>`;
  return historySummary(data,events)
-  +(data.partial?'<p class="history-warn" role="status">'+(withdrawn?escapeHTML('История неполная. '+withdrawn):'История неполная: часть источников или версий не прочитана.'+(data.reason?' '+escapeHTML(historyNoteText(data.reason)):''))+'</p>':'')
-  +(filmHistory.truncated?'<p class="history-warn" role="status">Показана только начальная часть длинной истории.</p>':'')
-  +list+(notes?`<details class="history-notes"><summary>Ограничения данных</summary><ul>${notes}</ul></details>`:'');
+  +(failed?`<p class="history-warn" role="alert">${failed}</p><button type="button" class="history-action" data-history-action="open">Повторить</button>`:'')
+  +(filmHistory.truncated||items.length&&data.reason==='coverage_incomplete'?'<p class="history-warn" role="status">Показаны не все записи</p>':'')
+  +list;
 }
 function historyFilmIdValid(id){
  const value=String(id??'');
@@ -1783,9 +1814,9 @@ function filmHistorySection(film){
  const id=String(film.id),valid=historyFilmIdValid(id),mine=filmHistory.filmId===id;
  const head='<h2 tabindex="-1">История</h2>';
  if(!valid)return `<section class="film-section film-history" aria-label="История">${head}<p class="film-missing">История недоступна для этого идентификатора</p></section>`;
- if(!mine||filmHistory.status==='idle')return `<section class="film-section film-history" aria-label="История">${head}<p class="film-missing">Прогнозы, изменения оценки и просмотры из Diary в одной хронологии.</p><button type="button" class="history-action" data-history-action="open">Показать историю</button></section>`;
+ if(!mine||filmHistory.status==='idle')return '<button type="button" class="film-link" data-history-action="open">История прогноза и просмотров</button>';
  if(filmHistory.status==='loading')return `<section class="film-section film-history" aria-label="История" aria-busy="true">${head}<p class="film-missing" role="status">Загружаем историю…</p></section>`;
- if(filmHistory.status==='error')return `<section class="film-section film-history" aria-label="История">${head}<p class="film-missing" role="alert">${filmHistory.error==='history_changed'?'История менялась между страницами.':filmHistory.error==='degraded'?`История не собрана. ${escapeHTML(historyNoteText(filmHistory.reason))}`:filmHistory.error===503?'История сейчас недоступна: идентичность фильма не подтверждена.':filmHistory.error===400||filmHistory.error===404?'История для этого фильма недоступна.':'Не удалось загрузить историю.'}</p><button type="button" class="history-action" data-history-action="open">Повторить</button></section>`;
+ if(filmHistory.status==='error')return `<section class="film-section film-history" aria-label="История">${head}<p class="film-missing" role="alert">${filmHistory.error===400||filmHistory.error===404?'История для этого фильма недоступна.':'Не удалось загрузить историю.'}</p><button type="button" class="history-action" data-history-action="open">Повторить</button></section>`;
  return `<section class="film-section film-history" aria-label="История">${head}${filmHistoryBody()}<button type="button" class="history-action" data-history-action="close">Скрыть историю</button></section>`;
 }
 function renderFilmHistory(){const film=currentFilm();if(film)setFilmHtml('film-screen-history',filmHistorySection(film));}
@@ -1817,7 +1848,7 @@ async function loadFilmHistory(filmId){
    filmHistory={...filmHistory,status:'ready',events:[...seen.values()],data,truncated:!!cursor};
    break;
   }
- }catch(error){if(token!==filmHistory.token)return;const code=error?.status==='history_changed'?'history_changed':error?.status==='degraded'?'degraded':error?.status??null;filmHistory={...filmHistory,status:'error',events:[],data:null,error:code,reason:error?.reason||null};}
+ }catch(error){if(token!==filmHistory.token)return;const code=error?.status==='history_changed'?'history_changed':error?.status==='degraded'?'degraded':error?.status??null;filmHistory={...filmHistory,status:'error',events:[],data:null,error:code};}
  renderFilmHistory();
  // The pressed button is gone: keep keyboard focus in the section, on its heading.
  if(String(currentFilm()?.id??'')===String(filmId))$('#film-screen-history h2')?.focus?.({preventScroll:true});
@@ -1829,8 +1860,24 @@ function filmHistoryAction(action){
 }
 // The film page poster with the shared «Скоро» badge over all of the film's shows; also refreshed on its own when the clock moves a film out of `soon`.
 function filmPosterHTML(film){return (film.poster?`<img class="film-page-poster" src="${escapeHTML(film.poster)}" alt="Постер ${escapeHTML(film.original||film.title||'')}" width="220" height="330" referrerpolicy="no-referrer">`:`<div class="film-page-poster no-poster" aria-label="Постер недоступен">${escapeHTML(film.year||'Кино')}</div>`)+soonBadge(film);}
-function refreshFilmPoster(){const poster=$('#film-poster'),film=typeof currentFilm==='function'?currentFilm():null;if(poster&&film)poster.innerHTML=filmPosterHTML(film);}
-function fillFilmPage(film){const poster=$('#film-poster'),original=$('#film-screen-original'),meta=$('#film-screen-meta'),genres=$('#film-screen-genres'),actions=$('#film-screen-actions');if(!film){for(const id of ['film-poster','film-screen-original','film-screen-meta','film-screen-genres','film-screen-actions','film-screen-score','film-screen-history','film-screen-synopsis','film-screen-fingerprint','film-compare-result','film-screen-availability','film-similar-cards'])setFilmHtml(id,'');renderFilmPeople(null);const similar=$('#film-similar');if(similar)similar.hidden=true;similarMarkup='';{const compare=$('#film-compare');if(compare)compare.hidden=true;}if(original)original.textContent='';if(meta)meta.textContent='';if(genres)genres.textContent='';return;}if(poster)poster.innerHTML=filmPosterHTML(film);if(original)original.textContent=film.original&&film.original!==filmTitleView(film).text?film.original:'';const bits=[];if(film.year)bits.push(String(film.year));if(Number(film.runtime)>0)bits.push(`${Math.round(Number(film.runtime))} мин`);if(meta)meta.textContent=bits.join(' · ');if(genres)genres.textContent=(film.genres||[]).filter(Boolean).join(' · ');const catalogRoute=!!film.catalogRoute,compare=$('#film-compare');if(compare)compare.hidden=catalogRoute;if(actions)actions.innerHTML=filmActionsHTML(film);setFilmHtml('film-screen-score',filmScore(film));setFilmHtml('film-screen-history',filmHistorySection(film));setFilmHtml('film-screen-synopsis',catalogRoute&&!film.typedDetail&&!film.read?'':filmSynopsis(film));renderFilmPeople(film);setFilmHtml('film-screen-fingerprint',filmFingerprint(film));setFilmHtml('film-compare-result',catalogRoute?'':filmCompare(film));setFilmHtml('film-screen-availability',filmAvailability(film));renderSimilar();}
+function refreshFilmPoster(){const poster=$('#film-poster'),film=typeof currentFilm==='function'?currentFilm():null;if(poster&&film)setFilmHtml('film-poster',filmPosterHTML(film));}
+function fillFilmPage(film){
+ const poster=$('#film-poster'),original=$('#film-screen-original'),meta=$('#film-screen-meta'),genres=$('#film-screen-genres'),actions=$('#film-screen-actions'),links=$('#film-screen-compare-link');
+ if(!film){
+  for(const id of ['film-poster','film-screen-original','film-screen-meta','film-screen-genres','film-screen-chips','film-screen-actions','film-screen-score','film-screen-history','film-screen-synopsis','film-screen-fingerprint','film-compare-chosen','film-compare-result','film-screen-availability','film-similar-cards'])setFilmHtml(id,'');
+  renderFilmPeople(null);const similar=$('#film-similar');if(similar)similar.hidden=true;similarMarkup='';if(links)links.hidden=true;closeFilmCompare();
+  if(original)original.textContent='';if(meta)meta.textContent='';if(genres)genres.textContent='';return;
+ }
+ setFilmHtml('film-poster',filmPosterHTML(film));
+ if(original)original.textContent=film.original&&film.original!==filmTitleView(film).text?film.original:'';
+ const bits=[];if(film.year)bits.push(String(film.year));if(Number(film.runtime)>0)bits.push(`${Math.round(Number(film.runtime))} мин`);if(meta)meta.textContent=bits.join(' · ');
+ if(genres)genres.textContent=(film.genres||[]).filter(Boolean).join(' · ');
+ const catalogRoute=!!film.catalogRoute;if(links)links.hidden=catalogRoute;
+ setFilmHtml('film-screen-actions',filmActions(film));
+ setFilmHtml('film-screen-chips',filmChips(film));setFilmHtml('film-screen-score',filmScore(film));setFilmHtml('film-screen-history',filmHistorySection(film));setFilmHtml('film-screen-synopsis',catalogRoute&&!film.typedDetail&&!film.read?'':filmSynopsis(film));renderFilmPeople(film);setFilmHtml('film-screen-fingerprint',filmFingerprint(film));
+ if(catalogRoute){closeFilmCompare();setFilmHtml('film-compare-result','');}else if($('#film-compare')?.open)renderFilmCompare();
+ setFilmHtml('film-screen-availability',filmAvailability(film));renderSimilar();
+}
 // The programme filter knows only the people of the loaded programme: for anyone else the control would do nothing, so it is not drawn.
 const creditFilterIds=new WeakMap();
 function creditFilterable(key,id){
@@ -3072,6 +3119,12 @@ function onMovieClick(event){
  const credit=event.target.closest?.('[data-credit-id]');
  if(credit){selectPerson(credit.dataset.creditKind,credit.dataset.creditId);return;}
  if(event.target.closest?.('[data-people-retry]')){retryFilmPeople();return;}
+ if(event.target.closest?.('[data-score-retry]')){retryFilmRead();return;}
+ if(event.target.closest?.('[data-cast-toggle]')){toggleFilmCast();return;}
+ if(event.target.closest?.('[data-compare-launch]')){openFilmCompare();return;}
+ if(event.target.closest?.('[data-compare-close]')){closeFilmCompare(true);return;}
+ const dropped=event.target.closest?.('[data-compare-remove]');
+ if(dropped){removeComparedFilm(dropped.dataset.compareRemove);return;}
  const facet=event.target.closest?.('[data-facet-kind]');
  if(facet){selectFacet(facet.dataset.facetKind,facet.dataset.facetValue,facet.dataset.facetDimension);return;}
  const historyAction=event.target.closest?.('[data-history-action]');
@@ -3101,7 +3154,7 @@ function bindControls(){
  $('#progress-retry').addEventListener('click',()=>loadStarted());
  $('#refresh-retry')?.addEventListener('click',()=>retryProgramme());
  // AIR-541: the neutral film shell's retry asks for the same film again; it never turns "cannot read" into "absent".
- $('#film-screen-retry')?.addEventListener('click',()=>{const id=filmScreen||'';if(id&&acceptsTypedDetail(id))ensureTypedFilm(id,{refresh:true});else loadProgramme({quiet:true});});
+ $('#film-screen-retry')?.addEventListener('click',retryFilmRead);
  // A film card is a real link: before a new-tab open or a copy it takes the programme's current state as its return target.
  const refreshFilmLink=event=>{const link=event.target.closest?.('a.film-open');if(!link||!onHomeScreen()&&currentPathname()!=='/films')return;const id=link.dataset?.filmId;if(id)link.setAttribute('href',ReturnHome.withReturn(filmHref(id),homeTarget()));};
  for(const type of ['pointerdown','focusin','contextmenu'])$('#movies').addEventListener(type,refreshFilmLink);
@@ -3406,7 +3459,7 @@ async function init(){
  redirectCatalogLink();
  bindControls();
  initCatalogSearch();
- if(typeof startAnticipated==='function'){onAnticipatedChange(onAnticipatedList);startAnticipated();}
+ if(typeof startAnticipated==='function'){onAnticipatedChange(onAnticipatedList);onAnticipatedFailure(onAnticipatedPressFailed);startAnticipated();}
  // A direct link or a reload marks its section before anything is read.
  syncReturnLink();
  if(guideRequested())applyGuideScreen(true,'load');
@@ -4288,19 +4341,21 @@ async function loadEvents(more=false,options={}){
  }
 }
 function initFilmCompare(){
- const input=$('#film-compare-input'),list=$('#film-compare-options'),clear=$('#film-compare-clear'),root=$('#film-compare-combo');
- if(!input||!list||!clear||!root||typeof input.addEventListener!=='function')return;
+ const input=$('#film-compare-input'),list=$('#film-compare-options'),dialog=$('#film-compare'),root=$('#film-compare-combo');
+ if(!input||!list||!dialog||!root||typeof input.addEventListener!=='function')return;
  let matches=[],active=-1;
- const showResult=()=>{const current=currentFilm();if(current)setFilmHtml('film-compare-result',filmCompare(current));};
  const close=()=>{list.hidden=true;input.setAttribute('aria-expanded','false');input.removeAttribute('aria-activedescendant');active=-1;};
- const open=()=>{const q=normalizeTitle(input.value);const pool=q?films.filter(film=>[film.title,film.original].some(name=>normalizeTitle(name||'').includes(q))):[];matches=pool.slice(0,12);active=-1;const more=pool.length>matches.length;list.innerHTML=matches.length?matches.map((film,i)=>`<li role="option" id="film-compare-option-${i}" data-index="${i}" aria-selected="${String(film.id)===String(filmCompareId)}">${escapeHTML(filmCompareLabel(film))}</li>`).join('')+(more?'<li class="no-options" role="presentation">Уточни название</li>':''):(q?'<li class="no-options" role="presentation">Нет совпадений</li>':'<li class="no-options" role="presentation">Начни вводить название</li>');list.hidden=false;input.setAttribute('aria-expanded','true');input.removeAttribute('aria-activedescendant');};
- const choose=i=>{const film=matches[i];if(!film)return;filmCompareId=String(film.id);input.value=filmCompareLabel(film);close();showResult();};
- input.addEventListener('focus',open);
- input.addEventListener('input',()=>{filmCompareId=null;open();showResult();});
- input.addEventListener('keydown',e=>{if(e.key==='Escape'){close();return;}if(e.key==='ArrowDown'||e.key==='ArrowUp'){e.preventDefault();if(list.hidden)open();if(!matches.length)return;active=(active+(e.key==='ArrowDown'?1:-1)+matches.length)%matches.length;list.querySelectorAll('[role="option"]').forEach((el,i)=>el.classList.toggle('active',i===active));const el=$('#film-compare-option-'+active);input.setAttribute('aria-activedescendant',el.id);el.scrollIntoView({block:'nearest'});}else if(e.key==='Enter'&&!list.hidden){e.preventDefault();choose(active>=0?active:0);}else if(e.key==='Tab')close();});
+ const open=()=>{const q=normalizeTitle(input.value),current=String(currentFilm()?.id??'');const pool=q?films.filter(film=>String(film.id)!==current&&!filmCompareIds.includes(String(film.id))&&[film.title,film.original].some(name=>normalizeTitle(name||'').includes(q))):[];matches=pool.slice(0,12);active=-1;const more=pool.length>matches.length;list.innerHTML=matches.length?matches.map((film,i)=>`<li role="option" id="film-compare-option-${i}" data-index="${i}" aria-selected="false">${escapeHTML(filmCompareLabel(film))}</li>`).join('')+(more?'<li class="no-options" role="presentation">Уточни название</li>':''):(q?'<li class="no-options" role="presentation">Нет совпадений</li>':'<li class="no-options" role="presentation">Начни вводить название</li>');list.hidden=false;input.setAttribute('aria-expanded','true');input.removeAttribute('aria-activedescendant');};
+ const choose=i=>{const film=matches[i];if(!film||filmCompareIds.length>=FILM_COMPARE_MAX)return;filmCompareIds=[...filmCompareIds,String(film.id)];input.value='';close();renderFilmCompare();if(input.disabled)$('#film-compare-close')?.focus?.();};
+ input.addEventListener('click',open);
+ input.addEventListener('input',open);
+ // Escape closes the open list first; the next one is the dialog's own.
+ input.addEventListener('keydown',e=>{if(e.key==='Escape'){if(!list.hidden){e.preventDefault();close();}return;}if(e.key==='ArrowDown'||e.key==='ArrowUp'){e.preventDefault();if(list.hidden)open();if(!matches.length)return;active=(active+(e.key==='ArrowDown'?1:-1)+matches.length)%matches.length;list.querySelectorAll('[role="option"]').forEach((el,i)=>el.classList.toggle('active',i===active));const el=$('#film-compare-option-'+active);input.setAttribute('aria-activedescendant',el.id);el.scrollIntoView({block:'nearest'});}else if(e.key==='Enter'&&!list.hidden){e.preventDefault();choose(active>=0?active:0);}else if(e.key==='Tab')close();});
  list.addEventListener('mousedown',e=>e.preventDefault());
  list.addEventListener('click',e=>{const el=e.target.closest?.('[data-index]');if(el)choose(Number(el.dataset.index));});
- clear.addEventListener('click',()=>{filmCompareId=null;input.value='';close();showResult();input.focus?.();});
+ dialog.addEventListener('close',()=>{close();input.value='';if(filmCompareReturns)$('#film-screen-compare-link')?.focus?.({preventScroll:true});});
+ // A press on the backdrop lands on the dialog itself.
+ dialog.addEventListener('click',e=>{if(e.target===dialog)closeFilmCompare(true);});
  document.addEventListener('click',e=>{if(!root.contains?.(e.target))close();});
 }
 function initPeopleFilters(){
