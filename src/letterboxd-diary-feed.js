@@ -36,26 +36,78 @@ async function admit(env,tmdb){
  await admitUnified(env,{tmdb,proof:{tmdb,kind:TMDB_DIARY_PROOF_KIND,source:'letterboxd_diary',canonicalIdentity:'tmdb:'+tmdb,title,proofDigest:await tmdbDiaryProofDigest({tmdb,title})}});
 }
 
-async function resolveOne(env,db,tmdb,remaining){
+// The Film's trusted movie id the facts of a viewing are keyed by: the item's own when the Film claims it, else its only one, else none.
+async function movieOf(db,filmId,tmdb){
+ const rows=(await many(db,"SELECT value,trusted,conflicting FROM film_external_id WHERE film_id=? AND scheme='tmdb'",[filmId])).filter(trusted).map(row=>row.value);
+ return rows.includes(tmdb)?tmdb:rows.length===1?rows[0]:null;
+}
+const answer=async(db,filmId,tmdb)=>({filmId,lid:await lidOf(db,filmId),tmdb:await movieOf(db,filmId,tmdb)});
+
+// A stored viewing names its Film: by its film id, or for an entry of the page reader by the trusted claim of its lid.
+async function storedFilm(db,entry){
+ if(entry.filmId)return filmOf(db,entry.filmId);
+ const lid=entry.identity?.value;
+ if(!lid)return null;
+ const claims=(await many(db,"SELECT film_id,trusted,conflicting FROM film_external_id WHERE scheme='letterboxd' AND value=?",[lid])).filter(trusted);
+ return claims.length===1?filmOf(db,claims[0].film_id):null;
+}
+
+// A slug already tied to something known: a stored viewing, a slug alias of a Film, a lid-only admission, or a Film's own Letterboxd permalink. Such a movie may be a Film under
+// another id, so it is never admitted. A lid-only Film that carries none of these cannot be tied from stored data.
+async function slugTied(db,slug,entries){
+ if(!slug)return false;
+ if(entries.some(entry=>(entry.aliases||[]).some(alias=>alias?.type==='letterboxd_slug'&&alias.value===slug)))return true;
+ return !!(await one(db,"SELECT 1 AS hit FROM film_external_id WHERE scheme='letterboxd_slug' AND value=?",[slug])
+  ||await one(db,'SELECT 1 AS hit FROM film_lid_admission WHERE slug=?',[slug])
+  ||await one(db,'SELECT 1 AS hit FROM film_metadata WHERE url=?',['https://letterboxd.com/film/'+slug+'/']));
+}
+
+async function resolveOne(env,db,tmdb,tied,remaining){
  let claims=await claimsOf(db,tmdb);
  if(!claims.length){
-  if(remaining()<ADMIT_MARGIN_MS)return null;
+  if(await tied()||remaining()<ADMIT_MARGIN_MS)return null;
   // A refusal, a closed admission marker, an unavailable or cooled-down TMDB and a lost race all leave the item for a later read.
   try{await admit(env,tmdb);}catch(error){console.warn(JSON.stringify({event:'diary_feed_admission_failed',code:String(error?.code||error?.name||'error').slice(0,60)}));return null;}
   claims=await claimsOf(db,tmdb);
  }
  if(claims.length!==1||!trusted(claims[0]))return null;
  const filmId=await filmOf(db,claims[0].film_id);
- return filmId?{filmId,lid:await lidOf(db,filmId)}:null;
+ return filmId?answer(db,filmId,tmdb):null;
 }
 
-// -> one entry per row: {filmId, lid} or null. A database failure is thrown: the read fails and is repeated.
-export async function resolveFeedFilms(env,rows,{remaining=()=>Infinity}={}){
- const db=database(env),seen=new Map(),out=[];
+// -> one entry per row: {filmId, lid, tmdb} or null. `entries` is the stored history, read first: a stored viewing id names its Film whatever the item's movie id says.
+// A database failure is thrown: the read fails and is repeated.
+export async function resolveFeedFilms(env,rows,{remaining=()=>Infinity,entries={}}={}){
+ const db=database(env),seen=new Map(),out=[],stored=Object.values(entries);
+ const own=row=>row.viewingId?entries['viewing:'+row.viewingId]:undefined;
+ // A movie id of which one item is a stored viewing, or has a known slug, is not an unknown movie.
+ const tied=async tmdb=>{for(const row of rows.filter(row=>row.tmdb===tmdb))if(own(row)||await slugTied(db,row.slug,stored))return true;return false;};
  for(const row of rows){
-  if(!db||row.mediaType!=='movie'||!row.tmdb){out.push(null);continue;}
-  if(!seen.has(row.tmdb))seen.set(row.tmdb,await resolveOne(env,db,row.tmdb,remaining));
+  if(!db||row.mediaType!=='movie'){out.push(null);continue;}
+  const entry=own(row);
+  if(entry){const filmId=await storedFilm(db,entry);out.push(filmId?await answer(db,filmId,row.tmdb):null);continue;}
+  if(!row.tmdb){out.push(null);continue;}
+  if(!seen.has(row.tmdb))seen.set(row.tmdb,await resolveOne(env,db,row.tmdb,()=>tied(row.tmdb),remaining));
   out.push(seen.get(row.tmdb));
  }
  return out;
+}
+
+// Stored film ids that a merge has since redirected: Map old -> survivor.
+export async function survivingFilms(env,filmIds){
+ const db=database(env),out=new Map();
+ if(db)for(const id of new Set(filmIds)){const survivor=await filmOf(db,id);if(survivor&&survivor!==id)out.set(id,survivor);}
+ return out;
+}
+
+// The Film a lid or a `tmdb_<n>` id names, by its one trusted claim (indexed), and the trusted lids of a Film.
+export async function filmOfId(env,id){
+ const db=database(env);if(!db)return null;
+ const movie=/^tmdb_([1-9]\d{0,11})$/.exec(id);
+ const claims=(await many(db,'SELECT film_id,trusted,conflicting FROM film_external_id WHERE scheme=? AND value=?',[movie?'tmdb':'letterboxd',movie?movie[1]:id])).filter(trusted);
+ return claims.length===1?filmOf(db,claims[0].film_id):null;
+}
+export async function lidsOfFilm(env,filmId){
+ const db=database(env);if(!db||!filmId)return [];
+ return (await many(db,"SELECT value,trusted,conflicting FROM film_external_id WHERE film_id=? AND scheme='letterboxd'",[filmId])).filter(trusted).map(row=>row.value);
 }

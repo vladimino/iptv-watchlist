@@ -421,7 +421,9 @@ const LetterboxdRatings=(()=>{
    if(unresolved.length)facts.unresolved=(facts.unresolved||0)+unresolved.length;
    unratedLids=[...new Set(evidence.filter(item=>item.rating==null&&item.lid).map(item=>item.lid))];
    // A rating that was only kept as a source observation is not stored as a fact, so it settles no removal entry.
-   const proved=evidence.filter(item=>item.lid&&item.rating!=null&&!unresolved.includes(item.lid)).map(item=>({lid:item.lid,rating:isLate(item.lid)?late.settled[item.lid]:result.ratings[item.lid]??item.rating})).filter(item=>item.rating!=null);
+   // A viewing of a Film without a single lid still settles the removal of any lid that Film claims (ADR 0275 decision 4).
+   const byLid=[];for(const item of evidence)if(item.lid)byLid.push(item);else for(const lid of await LetterboxdDiaryFeed.lidsOfFilm?.(env,item.filmId)??[])byLid.push({...item,lid});
+   const proved=byLid.filter(item=>item.lid&&item.rating!=null&&!unresolved.includes(item.lid)).map(item=>({lid:item.lid,rating:isLate(item.lid)?late.settled[item.lid]:result.ratings[item.lid]??item.rating})).filter(item=>item.rating!=null);
    let resolvedLids=new Set();
    if(proved.length){const at=iso(clock());await mergeStoredJSON(env,REMOVAL_LOOKUP_KEY,REMOVAL_QUEUE_EMPTY,q=>{let changed=false;resolvedLids=new Set();for(const item of proved)if(resolveRemovalByDiary(q,item.lid,item.rating,at)){changed=true;resolved++;resolvedLids.add(item.lid);}return changed?q:null;});}
    if(!plan&&!incomplete&&attributed.length)plan={added:[],updated:[],rated:[],resolved:[],more:{},news:2};

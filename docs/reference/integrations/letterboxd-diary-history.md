@@ -11,6 +11,8 @@ The routine source is the profile RSS feed ([ADR 0275](../../adr/0275-letterboxd
 - **One request per run:** `GET https://letterboxd.com/<user>/rss/` from the Worker, with a 15 s timeout, no redirect followed, no retry, no challenge handling and no header, address or browser imitation beyond the reader's existing ones. The shared cooldown coordinator applies; the URL is in the `letterboxd:diary` class. A challenge or refusal is `blocked`.
 - **Viewings:** only items with a valid `letterboxd:watchedDate`; every other item is ignored. Fields read: `guid`, `link` (slug), `letterboxd:watchedDate`, `letterboxd:memberRating` (0.5 to 5 in half steps), `letterboxd:rewatch` (`Yes`, `No`, else `unknown`), `letterboxd:filmTitle`, `letterboxd:filmYear`, `tmdb:movieId`, `tmdb:tvId`.
 - **Viewing id:** the number of a `guid` `letterboxd-watch-<n>` keys the entry as `viewing:<n>`. The number of a `letterboxd-review-<n>` item is keyed the same way, but it is **not verified** to be a viewing id, so such an item has the stricter merge rule below. An item with neither form is counted `unresolved` and not stored.
+- **Stored history first:** an entry `viewing:<id>` of the item's viewing id names the Film, whatever movie id the item states now.
+- **No duplicate Film:** a movie no Film claims by TMDB id is **not** admitted (counted `unresolved`) when an item with that movie id has a stored viewing, or its slug is tied to a stored entry, a `letterboxd_slug` claim, a lid-only admission (`film_lid_admission`) or a Film's Letterboxd permalink (`film_metadata.url`). Nothing is tied by title. **Limit:** a Film known only by a lid with none of these slug records cannot be tied from stored data, and the movie would be admitted again.
 - **Film:** `tmdb:movieId` is resolved to `film.id` through the trusted, non-conflicting `tmdb` claim (`src/letterboxd-diary-feed.js`). A movie no Film claims is admitted through canonical Film admission from the verified TMDB movie (proof kind `letterboxd_diary_tmdb`, claim source `letterboxd_diary`; documentaries, concerts and adult titles are not admitted). The entry's `lid` is the Film's one trusted Letterboxd id, or none. No Letterboxd film page is read and nothing is guessed from a title or slug.
 - **Not stored:** a TV item (`counts.tv`), and a movie that cannot be resolved or admitted now (`counts.unresolved`). Each is tried again while it stays in the feed.
 - **Window and gaps:** the feed holds the latest entries (10 observed), without paging. When the history is not empty and no viewing id of the feed is already stored, the read still succeeds, and the run and its ratings Event record `feed_gap {lastStoredDate, feedOldestDate, feedNewestDate}`, written to the run record before the history. A gap is filled from the owner's export. Absence from the feed proves nothing, and an edit of an entry that has left the window is not seen.
@@ -90,7 +92,7 @@ The EPG commit does not run this stage ([ADR 0074](../../adr/0074-retire-ratings
 
 ## Rating facts
 
-After the history commit, the films of the read become facts, by Film: keyed by lid, or `tmdb:<n>` when the Film has none. `LetterboxdDiary.ratingEvidence` reads the items of this read only.
+After the history commit, the films of the read become facts, by Film: keyed by lid, or `tmdb_<n>` when the Film has none. `LetterboxdDiary.ratingEvidence` reads the items of this read only. An item refused by the merge rule proves nothing, and then the same Film's older days prove nothing either.
 
 | Evidence | Condition | Fact |
 | --- | --- | --- |
@@ -100,7 +102,7 @@ After the history commit, the films of the read become facts, by Film: keyed by 
 `ambiguous` and `partial` are not produced. The summary counters stay and stay 0. A same-day disagreement is not a conflict and not a reason to skip the rating. Both viewing-id rows stay in the history. `viewingCountExact: false` is reported on its own and does not cancel the rating.
 
 - **Never an older day.** An older day on the page never stands in for the latest one.
-- **Films without a lid.** Their facts are written by the TMDB claim of the same Film. Readers that attribute by lid (the film history API, the removal lookup) do not show such viewings yet. A slug never links ([ADR 0052](../../adr/0052-letterboxd-slug-film-alias.md)).
+- **Films without a lid.** Their facts are written by the TMDB claim of the same Film. Such viewings are read by film id: the film history API (and the film page's Diary block, which is built from it) and `GET /api/letterboxd/diary?filmId=film:…`. The removal lookup is keyed by the lid of a Watchlist removal and reads the facts of that lid's Film, so it needs no separate path. A slug never links ([ADR 0052](../../adr/0052-letterboxd-slug-film-alias.md)).
 - **Observation.** Both facts are observations with `source: letterboxd_diary`, `observedAt` set to the watched date at `00:00:00.000Z`, and `sourceRef: diary:<entry keys>`. The rating observation also carries `ingestedAt`, the attempt's start.
   - A reread of the same value and source reference is the same observation (`ingestedAt` is not part of the observation id), so nothing is written.
   - A later read of a different rating on that same watched date replaces the earlier diary rating, including when the second read is days afterwards and the Diary row still shows the original watched date. A late write of an earlier read does not. A diary rating stored without `ingestedAt` loses to one that has it. The same value read again is the same observation.
@@ -123,7 +125,7 @@ It returns:
 
 An invalid `filmId` answers 400.
 
-The [film history API](../api/film-history.md) reads the same history: entries whose `identity` lid is the film's, as `diary_viewing` events in its chronology. Entries without a lid are never attributed to a film there, and a slug alias never links one. The film page shows that chronology; Finds and predictions do not consume the Diary history.
+The [film history API](../api/film-history.md) reads the same history: entries whose `identity` lid is the film's, or whose stored film id is the film's (`linkedVia: film_id`), as `diary_viewing` events in its chronology. A slug alias never links one. The film page shows that chronology; Finds and predictions do not consume the Diary history.
 
 ## Storage authority and D1
 

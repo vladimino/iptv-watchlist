@@ -5230,12 +5230,14 @@ async function filmHistoryRouteRead(env,url){
  const digest=(await textSha256([bundle.etag,...extra.map(item=>item.bundle.etag),fact.etag,legacy.etag,...(diaryHistory.status==='missing'?[]:[diaryHistory.etag])].map(value=>value||'-').join('|'))).slice(0,16);
  if(page.digest&&page.digest!==digest)return json({error:'history_changed',detail:'The stored history changed since this cursor was issued; start again without a cursor.'},409);
  const link=diaryLink(lidCandidates);
- const built=buildFilmHistory({filmId,filmIds,bundle:bundle.value,factRecord:fact.value,legacyLog:legacy.value,profile:profile.value,diary:{history:diaryHistory.value,link}});
+ const diaryFilm=typeof LetterboxdDiaryFeed==='undefined'?null:(await LetterboxdDiaryFeed.filmOfId?.(env,filmId))??null;
+ const built=buildFilmHistory({filmId,filmIds,bundle:bundle.value,factRecord:fact.value,legacyLog:legacy.value,profile:profile.value,diary:{history:diaryHistory.value,link,filmId:diaryFilm}});
  if(diaryHistory.status!=='recorded')built.notes.push('diary_history_'+diaryHistory.status);
  const coverage=diaryState.value?.coverage||null,diaryComplete=diaryState.value?.lastOutcome==='complete'&&coverage?.reachedEnd===true&&!diaryState.value?.resumePage;
  if(diaryHistory.status==='recorded'&&!diaryComplete)built.notes.push('diary_coverage_partial');
  const diaryEntries=Object.values(diaryHistory.value?.entries||{});
- built.current.diary=link.status==='linked'&&diaryHistory.status==='recorded'?{lid:link.lid,...(LetterboxdDiary.summarize({entries:diaryEntries.filter(entry=>entry?.identity?.type==='letterboxd_lid'&&entry.identity.value===link.lid)})[link.lid]||{viewingCount:0,viewingCountExact:true,lastWatchedAt:null,rewatches:0,rewatchesExact:true})}:null;
+ const diaryOwn=diaryEntries.filter(entry=>link.status==='linked'&&entry?.identity?.type==='letterboxd_lid'&&entry.identity.value===link.lid||!!diaryFilm&&entry?.filmId===diaryFilm);
+ built.current.diary=(link.status==='linked'||diaryOwn.length)&&diaryHistory.status==='recorded'?{lid:link.lid,...(LetterboxdDiary.summarize({entries:diaryOwn.map(entry=>({...entry,identity:{value:'film'}}))}).film||{viewingCount:0,viewingCountExact:true,lastWatchedAt:null,rewatches:0,rewatchesExact:true})}:null;
  // The versions of the bridged storage ids join as prediction events of their own, identity-prefixed by the storage id so two bundles never collide; every version is checked against
  // the id it lies under. No version is regenerated, merged by content or matched by title.
  const records=new Map([...(Array.isArray(bundle.value?.history)?bundle.value.history:[]).map((record,i)=>['prediction|history|'+i,{record,holder:filmId}]),...(bundle.value?.current?[['prediction|current|0',{record:bundle.value.current,holder:filmId}]]:[])]);

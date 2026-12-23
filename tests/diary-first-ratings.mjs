@@ -74,7 +74,7 @@ const pageRows=[
  {lid:'D',watchedDate:'2026-01-01',ratingAtEntry:2,viewingId:'5',key:'viewing:5'}
 ];
 assert.deepEqual(plain(D.ratingEvidence(H)),[]);
-const expected=[['A','2026-05-01',4.5,'rated'],['B','2026-05-01',3,'rated'],['C','2026-05-01',4,'rated'],['D','2026-06-01',null,'unrated'],['tmdb:77','2026-05-01',5,'rated']];
+const expected=[['A','2026-05-01',4.5,'rated'],['B','2026-05-01',3,'rated'],['C','2026-05-01',4,'rated'],['D','2026-06-01',null,'unrated'],['tmdb_77','2026-05-01',5,'rated']];
 for(const rows of [pageRows,[...pageRows].reverse()])assert.deepEqual(plain(D.ratingEvidence(H,null,{rows}).map(e=>[e.ref,e.watchedDate,e.rating,e.ratingState])),expected,'feed order never chooses the rating');
 assert.deepEqual(plain(D.ratingEvidence(H,new Set(['A']),{rows:pageRows}).map(e=>e.lid)),['A']);
 

@@ -56,7 +56,7 @@ Bridged versions join the one chronology as prediction events with `identity: "<
 
 ### Diary link
 
-Diary entries join a film only through their `identity` `{type: 'letterboxd_lid', value}`, never through a slug alias, a title or a TMDB id. The lid candidates are the requested `filmId` when it is not a `tmdb_<n>` id, and the `links.letterboxd` of the fact record read (after a redirect, the target; during a convergence, both source and target).
+Diary entries join a film through their `identity` `{type: 'letterboxd_lid', value}`, never through a slug alias, a title or a TMDB id. In the canonical Film reader (the marker open) an entry whose stored `filmId` is the Film's also joins, with or without a lid (ADR 0275; `linkedVia: film_id`, `lid` may be `null`). The lid candidates are the requested `filmId` when it is not a `tmdb_<n>` id, and the `links.letterboxd` of the fact record read (after a redirect, the target; during a convergence, both source and target).
 
 | `link.status` | When | Diary events |
 | --- | --- | --- |

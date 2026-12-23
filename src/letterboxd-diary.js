@@ -155,12 +155,13 @@ const LetterboxdDiary=(()=>{
  }
  // ADR 0275 decision 3, run BEFORE mergeRows: a feed item whose key is not stored conflicts, and changes nothing, when its Film and date already have a `day:` entry, or when it is
  // a review item and they have any entry. A key stored under another Film conflicts too. A stored entry names its Film by `filmId`, or else by its lid.
- function feedConflicts(history,rows){
+ function feedConflicts(history,rows,survivors=new Map()){
   const stored=Object.values(history.entries||{}),out=new Set();
-  const sameFilm=(entry,row)=>entry.filmId&&row.filmId?entry.filmId===row.filmId:!!row.lid&&entry.identity?.value===row.lid;
+  const film=id=>survivors.get(id)||id;
+  const sameFilm=(entry,row)=>!!(entry.filmId&&row.filmId&&film(entry.filmId)===film(row.filmId))||!!row.lid&&entry.identity?.value===row.lid;
   for(const row of rows){
    const own=history.entries[row.key];
-   if(own){if(own.filmId&&row.filmId&&own.filmId!==row.filmId)out.add(row.key);continue;}
+   if(own){if(own.filmId&&row.filmId&&!sameFilm(own,row))out.add(row.key);continue;}
    const same=stored.filter(entry=>entry.watchedDate===row.watchedDate&&sameFilm(entry,row));
    if(same.some(entry=>entry.keyBasis==='identity_date')||row.review&&same.length)out.add(row.key);
   }
@@ -168,7 +169,7 @@ const LetterboxdDiary=(()=>{
  }
  // ADR 0275 decision 6: the history is not empty and no viewing id of the feed is stored. Returns the dates of the hole, else null.
  function feedGap(history,rows){
-  const entries=Object.values(history?.entries||{});if(!entries.length)return null;
+  const entries=Object.values(history?.entries||{});if(!entries.length||!rows.length)return null;
   const ids=new Set(rows.map(row=>row.viewingId).filter(Boolean));
   if(entries.some(entry=>entry.viewingId&&ids.has(String(entry.viewingId))))return null;
   const dates=list=>list.map(item=>item.watchedDate).filter(Boolean).sort(),feed=dates(rows);
@@ -180,7 +181,8 @@ const LetterboxdDiary=(()=>{
  function summarize(history){
   const films={};
   for(const entry of Object.values(history?.entries||{})){
-   if(!entry.identity)continue;const id=entry.identity.value,film=films[id]||(films[id]={viewingCount:0,viewingCountExact:true,lastWatchedAt:null,rewatches:0,rewatchesExact:true});
+   // ADR 0275: a viewing without a lid is its Film's, under the film id.
+   const id=entry.identity?.value??entry.filmId;if(!id)continue;const film=films[id]||(films[id]={viewingCount:0,viewingCountExact:true,lastWatchedAt:null,rewatches:0,rewatchesExact:true});
    const day=entry.keyBasis==='identity_date';
    film.viewingCount+=entry.viewings||1;if(entry.viewingsCertain===false)film.viewingCountExact=false;
    film.rewatches+=day?entry.rewatchRows||0:entry.rewatch===true?1:0;
@@ -190,10 +192,10 @@ const LetterboxdDiary=(()=>{
   return films;
  }
  const emptyHistory=()=>({schemaVersion:1,entries:{}});
- // What the feed just read shows about one Film (ADR 0067, ADR 0275 decision 5). `ref` names it for the fact writer and the run: its lid, else `tmdb:<n>`. The candidate day is the
+ // What the feed just read shows about one Film (ADR 0067, ADR 0275 decision 5). `ref` names it for the fact writer and the run: its lid, else `tmdb_<n>`. The candidate day is the
  // Film's latest watched date in the read. The feed order is not documented, so the rating of that day is the one of the highest viewing id that shows one; an older day never stands in.
  // `history` is unused: the read is the evidence. The observation time is the watched date, so a newer observation from any source still wins over it.
- const refOf=row=>row?.lid?String(row.lid):row?.tmdb?'tmdb:'+row.tmdb:'';
+ const refOf=row=>row?.lid?String(row.lid):row?.tmdb?'tmdb_'+row.tmdb:'';
  function ratingEvidence(history,refs,page=null){
   const rows=Array.isArray(page?.rows)?page.rows:[],wanted=refs instanceof Set?refs:null,byRef=new Map();
   for(const row of rows){
@@ -205,7 +207,7 @@ const LetterboxdDiary=(()=>{
   for(const [ref,list] of byRef){
    const latest=list.reduce((max,row)=>row.watchedDate>max?row.watchedDate:max,'');
    const day=list.filter(row=>row.watchedDate===latest).sort((a,b)=>id(a)<id(b)?1:id(a)>id(b)?-1:0),chosen=day.find(row=>row.ratingAtEntry!=null)||null,first=list[0];
-   out.push({ref,lid:first.lid||null,tmdb:first.tmdb||null,title:first.title||null,year:first.year??null,watchedDate:latest,rating:chosen?chosen.ratingAtEntry:null,ratingState:chosen?'rated':'unrated',sourceRef:'diary:'+(chosen?.key||day.map(row=>row.key).filter(Boolean).join(','))});
+   out.push({ref,lid:first.lid||null,filmId:first.filmId||null,tmdb:first.tmdb||null,title:first.title||null,year:first.year??null,watchedDate:latest,rating:chosen?chosen.ratingAtEntry:null,ratingState:chosen?'rated':'unrated',sourceRef:'diary:'+(chosen?.key||day.map(row=>row.key).filter(Boolean).join(','))});
   }
   return out.sort((a,b)=>a.ref<b.ref?-1:a.ref>b.ref?1:0);
  }
@@ -346,7 +348,13 @@ const LetterboxdDiary=(()=>{
     counts.pages++;counts.rows=parsed.rows.length;
     // ADR 0275 decision 4: the Film is named by the TMDB id (admitted when unknown). A TV item, an item without a viewing id or a movie that cannot be resolved or admitted is counted and not stored.
     let films=[];
-    try{films=await LetterboxdDiaryFeed.resolveFeedFilms(env,parsed.rows,{remaining});}
+    let stored={},survivors=new Map();
+    try{
+     stored=(await loadJSON(env,KEYS.history))?.entries||{};
+     films=await LetterboxdDiaryFeed.resolveFeedFilms(env,parsed.rows,{remaining,entries:stored});
+     const dates=new Set(parsed.rows.map(row=>row.watchedDate));
+     survivors=await LetterboxdDiaryFeed.survivingFilms?.(env,Object.values(stored).filter(entry=>entry.filmId&&dates.has(entry.watchedDate)).map(entry=>entry.filmId))??survivors;
+    }
     catch(e){fail('failed','resolve:'+String(e.message).slice(0,120)+'_page_'+page);}
     if(!outcome){
      const resolved=[];
@@ -354,7 +362,7 @@ const LetterboxdDiary=(()=>{
       const film=films[i];
       if(row.mediaType==='tv')counts.tv++;
       else if(!film?.filmId||!row.viewingId)counts.unresolved++;
-      else resolved.push({...row,filmId:film.filmId,lid:film.lid||null});
+      else resolved.push({...row,filmId:film.filmId,lid:film.lid||null,tmdb:film.tmdb===undefined?row.tmdb:film.tmdb});
      });
      let rows=keyRows(resolved);firstRows=rows;
      const pageKeys=new Set(rows.map(row=>row.key)),observedAt=new Date(now).toISOString();
@@ -364,14 +372,16 @@ const LetterboxdDiary=(()=>{
      if(gap&&onGap)await onGap(gap);
      let refused=new Set();
      const merged=await mergeStoredJSON(env,KEYS.history,emptyHistory(),history=>{
-      refused=feedConflicts(history,rows);
+      refused=feedConflicts(history,rows,survivors);
       const accepted=rows.filter(row=>!refused.has(row.key)),fresh=accepted.filter(row=>!history.entries[row.key]);
       mergeRows(history,accepted,[],observedAt,page,tally);
       for(const row of fresh)history.entries[row.key].filmId=row.filmId;
       return accepted.length?history:null;
      });
      for(const key of refused)tally.conflicts.add(key);
-     rows=rows.filter(row=>!refused.has(row.key));
+     // A refused item of a newer day leaves that Film's older days unable to stand in for it: they prove no fact.
+     const held=rows.filter(row=>refused.has(row.key));
+     rows=rows.filter(row=>!refused.has(row.key)&&!held.some(other=>other.filmId===row.filmId&&other.watchedDate>row.watchedDate));
      mark('diary_history_merge','exit',{page,entries:Object.keys(merged?.entries||{}).length});
      if(afterPage&&pageKeys.size){mark('diary_facts_apply','enter',{page});try{await afterPage({page,rows,next:false,history:merged,readAt:startedAt});}catch(e){mark('diary_facts_apply','error',{page});fail('failed','after_page:'+String(e.message).slice(0,120)+'_page_'+page);}mark('diary_facts_apply','exit',{page});}
     }
@@ -402,7 +412,7 @@ const LetterboxdDiary=(()=>{
   const [state,history]=await Promise.all([loadJSON(env,KEYS.state),loadJSON(env,KEYS.history)]);
   const films=summarize(history),entries=Object.values(history?.entries||{});
   const body={schemaVersion:1,enabled:enabled(env),state:state||null,entries:entries.length,unresolvedEntries:entries.filter(entry=>!entry.identity&&!entry.filmId).length,films:Object.keys(films).length};
-  if(filmId!=null)body.film={filmId,...(films[filmId]||{viewingCount:0,viewingCountExact:true,lastWatchedAt:null,rewatches:0,rewatchesExact:true}),entries:entries.filter(entry=>entry.identity?.value===filmId).sort((a,b)=>a.watchedDate<b.watchedDate?1:a.watchedDate>b.watchedDate?-1:0)};
+  if(filmId!=null)body.film={filmId,...(films[filmId]||{viewingCount:0,viewingCountExact:true,lastWatchedAt:null,rewatches:0,rewatchesExact:true}),entries:entries.filter(entry=>entry.identity?.value===filmId||entry.filmId===filmId).sort((a,b)=>a.watchedDate<b.watchedDate?1:a.watchedDate>b.watchedDate?-1:0)};
   return body;
  }
  return {KEYS,enabled,pageUrl,feedUrl,parsePage,parseFeed,feedConflicts,feedGap,keyRows,dayGroups,mergeRows,summarize,ratingEvidence,syncHistory,readHistory,loadHistory:env=>loadJSON(env,KEYS.history),

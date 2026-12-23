@@ -220,13 +220,11 @@ function recordRatingChange(record,incoming,effective){
  }
  // What the given Letterboxd ids show now, as `{lid: {watched, actualRating, filmId}}`. Before the flip this is the view index; after it the relational facts of the Film the claims name
  // (the view index carries no personal field then). An id with no resolved Film is an empty entry.
- // A Diary `ref` is a lid, or `tmdb:<n>` for a Film without one (ADR 0275 decision 4).
- const diaryRefLinks=ref=>String(ref).startsWith('tmdb:')?{letterboxd:null,tmdb:String(ref).slice(5)}:{letterboxd:ref,tmdb:null};
+ // A Diary `ref` is a lid, or `tmdb_<n>` for a Film without one (ADR 0275 decision 4).
+ const diaryRefLinks=ref=>{const movie=/^tmdb_([1-9]\d{0,11})$/.exec(String(ref));return movie?{letterboxd:null,tmdb:movie[1]}:{letterboxd:ref,tmdb:null};};
  async function diaryView(env,refs){
   if(!await stageAIsOpen(env)){
-   const {value}=await readJSON(env,FACTS_KEYS.viewIndex),view={...(value||{})};
-   for(const ref of refs){const links=diaryRefLinks(ref);if(links.tmdb)view[ref]=view[projectionIds({tmdb:links.tmdb})[0]]||{};}
-   return view;
+   const {value}=await readJSON(env,FACTS_KEYS.viewIndex);return value||{};
   }
   // By the Letterboxd claim alone when there is one: the movie id a frozen alias names may have been corrected since.
   const unique=[...new Set(refs)],links=unique.map(diaryRefLinks);
@@ -679,7 +677,7 @@ function recordRatingChange(record,incoming,effective){
  // film whose projection already shows the same watched and rating is not written. One view-index projection for the batch.
  // AIR-393: what a Diary page is about to change, read from the view index before anything is written (a new watched fact, or a different
  // rating). The ratings run saves this plan on its record before applying the page, so a crash after the facts are written cannot lose it.
- const diaryItems=evidence=>(evidence||[]).map(item=>({...item,ref:item?.lid?String(item.lid):item?.tmdb?'tmdb:'+item.tmdb:''})).filter(item=>(item.lid?LID.test(String(item.lid)):TMDB.test(String(item.tmdb||'')))&&/^\d{4}-\d{2}-\d{2}$/.test(String(item.watchedDate||'')));
+ const diaryItems=evidence=>(evidence||[]).map(item=>({...item,ref:item?.lid?String(item.lid):item?.tmdb?'tmdb_'+item.tmdb:''})).filter(item=>(item.lid?LID.test(String(item.lid)):TMDB.test(String(item.tmdb||'')))&&/^\d{4}-\d{2}-\d{2}$/.test(String(item.watchedDate||'')));
  async function planDiaryChanges(env,evidence){
   const items=diaryItems(evidence);
   if(!items.length)return [];

@@ -319,7 +319,7 @@ for(const [name,stored,at,expected] of [
   assert.equal(run.diary.facts.written,4);assert.equal(run.diary.counts.unresolved,0);
   const page1=run.diary.pageChanges['1'];
   assert.equal(page1.state,'applied');assert.equal(page1.incomplete,undefined);
-  assert.deepEqual(page1.added.map(film=>[film.id,film.rating]).sort(),[['earlier',4],['old1',4],['tmdb:'+tmdbOf('bare'),3],['tmdb:'+tmdbOf('none'),3.5]]);
+  assert.deepEqual(page1.added.map(film=>[film.id,film.rating]).sort(),[['earlier',4],['old1',4],['tmdb_'+tmdbOf('bare'),3],['tmdb_'+tmdbOf('none'),3.5]]);
   assert.deepEqual(await aliases(env),FROZEN);
  }finally{Identity.resolve=resolve;network=()=>{throw new Error('no network');};}
 }

@@ -10,7 +10,11 @@ import {scoped} from '../scripts/bundle-scope.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
 import {d1Standin} from './d1-standin.mjs';
 import {feedItem,feedXml,lidOfTmdb,stubDiaryFeed,tmdbOf} from './letterboxd-feed-fixture.mjs';
-import {resolveFeedFilms} from '../src/letterboxd-diary-feed.js';
+import {resolveFeedFilms,survivingFilms,filmOfId,lidsOfFilm} from '../src/letterboxd-diary-feed.js';
+import {buildAliasHistory} from '../src/film-history-aggregate.js';
+import {createFilmHistorySources} from '../src/film-history-sources.js';
+import {createStatementBudget} from '../src/film-aggregate-resolver.js';
+import {HISTORY_SOURCE_LIMITS} from '../src/film-history-aggregate.js';
 import {world,sql,rows} from './personal-control-support.mjs';
 import {putOwned,readOwned} from '../src/ratings-d1.js';
 import * as PersonalStageB from '../src/personal-stage-b-route.js';
@@ -121,7 +125,7 @@ function context(){
  const asked=[];globalThis.tmdbRequest=async(_env,p)=>{const id=p.match(/^movie\/(\d+)\?/)[1];asked.push(id);if(!movies[id])throw new Error('TMDB HTTP 404');return movies[id];};
  const item=(tmdb,mediaType='movie')=>({tmdb,mediaType});
  const resolved=await resolveFeedFilms(env,[item('10'),item('20'),item('30'),item('40'),item('40'),item('50'),item('60'),item('70'),item(null,'tv'),item(null)]);
- assert.deepEqual(resolved.slice(0,3),[{filmId:'film:both',lid:'LidB'},{filmId:'film:nolid',lid:null},null],'a trusted claim names the Film; its lid is filled or empty; a conflicting claim names none');
+ assert.deepEqual(resolved.slice(0,3),[{filmId:'film:both',lid:'LidB',tmdb:'10'},{filmId:'film:nolid',lid:null,tmdb:'20'},null],'a trusted claim names the Film; its lid is filled or empty; a conflicting claim names none');
  assert.ok(resolved[3]?.filmId,'an unknown verified movie is admitted');assert.deepEqual([resolved[3].lid,resolved[4]],[null,resolved[3]]);
  assert.deepEqual(resolved.slice(5),[null,null,null,null,null],'documentary, adult, unreadable, TV and id-less items are not admitted');
  assert.deepEqual(asked,['40','50','60','70'],'TMDB is asked only about unclaimed movies, once each; no Letterboxd read exists');
@@ -130,8 +134,30 @@ function context(){
  assert.equal(read(file,'SELECT COUNT(*) AS n FROM film')[0].n,4,'exactly one Film was added');
  assert.deepEqual(await resolveFeedFilms(env,[item('40')]),[resolved[3]],'a later read resolves the same Film');
  assert.deepEqual(asked.length,4);
+ const count=()=>read(file,'SELECT COUNT(*) AS n FROM film')[0].n;
  // Without time left for an admission the item waits for a later read.
  assert.deepEqual(await resolveFeedFilms(env,[item('80')],{remaining:()=>0}),[null]);assert.equal(asked.length,4);
+
+ // No duplicate Film: a movie already known under a lid only, or under another TMDB id, is never admitted again.
+ for(const id of ['81','82','83','84','85'])movies[id]={id:Number(id),title:'Known',original_title:'Known',genres:[]};
+ film('film:lidonly',[['letterboxd','LidOnly'],['letterboxd_slug','by-claim',0,0]]);
+ film('film:lidurl',[['letterboxd','LidUrl']]);
+ run(file,"INSERT INTO film_metadata (film_id,schema_version,url,genres_json,payload_json,updated_at) VALUES ('film:lidurl',1,'https://letterboxd.com/film/by-permalink/','[]','{}','"+AT+"')");
+ const before=count(),row=(tmdb,slug,viewingId='7'+tmdb)=>({tmdb,mediaType:'movie',slug,viewingId});
+ const known={'viewing:1':{viewingId:'1',filmId:'film:both',identity:{type:'letterboxd_lid',value:'LidB'},aliases:[]},
+  'day:lid:LidUrl|2026-01-01':{identity:{type:'letterboxd_lid',value:'LidUrl'},aliases:[{type:'letterboxd_slug',value:'by-entry'}]},
+  'viewing:2':{viewingId:'2',filmId:'film:nolid',identity:null,aliases:[]}};
+ assert.deepEqual(await resolveFeedFilms(env,[row('81','by-claim'),row('82','by-permalink'),row('83','by-entry')],{entries:known}),[null,null,null],'a slug tie (claim, permalink, stored entry) blocks admission');
+ // A stored viewing id names its Film whatever movie id the item now states; another item of that movie id is not admitted either.
+ assert.deepEqual(await resolveFeedFilms(env,[row('84','x','1'),row('84','y','9'),row('85','z','2')],{entries:known}),
+  [{filmId:'film:both',lid:'LidB',tmdb:'10'},null,{filmId:'film:nolid',lid:null,tmdb:'20'}]);
+ assert.deepEqual([count(),asked.length],[before,4],'no Film was added and TMDB was not asked');
+
+ assert.deepEqual([await filmOfId(env,'tmdb_10'),await filmOfId(env,'LidB'),await filmOfId(env,'none'),await lidsOfFilm(env,'film:both')],['film:both','film:both',null,['LidB']]);
+
+ // A redirected stored film id is the survivor's in the merge rule.
+ run(file,"INSERT INTO film_redirect (from_id,to_film_id,at) VALUES ('film:old-id','film:both','"+AT+"')");
+ assert.deepEqual([...await survivingFilms(env,['film:old-id','film:both'])],[['film:old-id','film:both']]);
 }
 
 // Decision 4: a viewing of a Film without a lid is stored under its film id and survives later history writes.
@@ -149,6 +175,50 @@ function context(){
  assert.equal(value.entries['viewing:900'].filmId,'film:nolid-b');
  await putOwned(env,HISTORY,read.etag??first?.etag,value);
  assert.deepEqual(stored(),[['film:nolid-b','viewing:900',null]],'a rewrite of the read history keeps the row');
+}
+
+// The route of a closed catalog gate shows a lid-less viewing too.
+{
+ const vm=(await import('node:vm')).default,fs=(await import('node:fs')).default,ctx=vm.createContext({});
+ vm.runInContext(fs.readFileSync('src/domain/film-history.js','utf8'),ctx);
+ const {buildFilmHistory}=ctx;
+ const entry={key:'viewing:70',filmId:'film:seen',identity:null,watchedDate:'2026-10-03'};
+ const out=buildFilmHistory({filmId:'tmdb_500',diary:{history:{entries:{a:entry}},link:{status:'unlinked'},filmId:'film:seen'}});
+ assert.deepEqual(JSON.parse(JSON.stringify(out.events.map(e=>[e.type,e.linkedVia]))),[['diary_viewing','film_id']]);
+}
+
+// Decision 3 and 6 corner cases.
+{
+ const t=context(),{D}=t;
+ const entry={key:'day:x',keyBasis:'identity_date',watchedDate:'2026-10-01',filmId:'film:old-id',identity:{type:'letterboxd_lid',value:'Q'},aliases:[]};
+ const row={key:'viewing:5',watchedDate:'2026-10-01',filmId:'film:new',lid:null};
+ assert.equal(D.feedConflicts({entries:{'day:x':entry}},[row]).size,0);
+ assert.equal(D.feedConflicts({entries:{'day:x':entry}},[row],new Map([['film:old-id','film:new']])).size,1,'the merge rule follows a film redirect');
+ assert.equal(D.feedConflicts({entries:{'day:x':entry}},[{...row,lid:'Q'}]).size,1,'and falls back to the lid');
+ assert.equal(D.feedGap({entries:{'day:x':entry}},[]),null,'a feed with no viewing shows no gap');
+ // A refused item of a newer day leaves no older day to stand in.
+ t.records.set(HISTORY,{schemaVersion:1,conflicts:0,entries:{'day:lid:Held|2026-10-09':{...entry,key:'day:lid:Held|2026-10-09',filmId:undefined,watchedDate:'2026-10-09',identity:{type:'letterboxd_lid',value:'Held'},viewings:1,changes:[]}}});
+ let proved=null;
+ await t.sync([feedItem({lid:'Held',viewing:'61',date:'2026-10-09',stars:5}),feedItem({lid:'Held',viewing:'60',date:'2026-10-02',stars:1}),feedItem({lid:'Free',viewing:'62',date:'2026-10-02',stars:1})],
+  {afterPage:async({rows})=>{proved=plain(rows.map(r=>r.key));}});
+ assert.deepEqual(proved,['viewing:62']);
+}
+
+// Decision 4: a viewing without a lid is visible by its film id in the Diary read and in the Film history.
+{
+ const lidless={key:'viewing:70',keyBasis:'viewing_id',viewingId:'70',filmId:'film:seen',identity:null,aliases:[],watchedDate:'2026-10-03',viewings:1,viewingsCertain:true,ratingAtEntry:4,ratingsAtEntry:[4],rewatch:false,changes:[]};
+ const other={...lidless,key:'viewing:71',viewingId:'71',filmId:'film:else'};
+ const history={schemaVersion:1,entries:{'viewing:70':lidless,'viewing:71':other}};
+ const t=context();t.records.set(HISTORY,history);
+ const body=await t.D.readHistory(t.env,{filmId:'film:seen'});
+ assert.deepEqual([body.films,body.film.viewingCount,body.film.lastWatchedAt,body.film.entries.length],[2,1,'2026-10-03',1]);
+ const built=buildAliasHistory({filmId:'film:seen',lids:[],movies:['500'],diary:{history}});
+ assert.deepEqual(built.events.map(e=>[e.type,e.watchedDate,e.lid,e.linkedVia]),[['diary_viewing','2026-10-03',null,'film_id']]);
+ const DB=d1Standin(world().file);
+ DB.sql(`INSERT INTO ratings_document (key,part,body,etag,updated_at) VALUES ('${HISTORY}',0,'${JSON.stringify(history)}','e1','2026-12-21T08:00:00.000Z')`);
+ const sources=createFilmHistorySources({DB,BUCKET:{head(){throw new Error('r2');},get(){throw new Error('r2');}}});
+ const read=await sources.diaryHistory({lids:[],filmId:'film:seen'},{budget:createStatementBudget(80),limits:HISTORY_SOURCE_LIMITS.diaryHistory});
+ assert.deepEqual(Object.keys(read.value.entries),['viewing:70']);
 }
 
 assert.equal(lidOfTmdb(tmdbOf('A')),'A');
