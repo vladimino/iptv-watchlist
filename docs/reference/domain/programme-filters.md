@@ -57,6 +57,8 @@ The checkbox «Особо жду» after «Последний шанс» (AIR-10
 
 - A card matches through its typed ids (Letterboxd id and a proven `tmdb_<n>`) against the list of `GET /api/anticipated`, held by `public/anticipated.js`.
 - **The Finds page is cut before its limit.** `GET /api/catalog/available?anticipated=1` reads the active subscriptions and keeps only their movie `tmdb_<n>` shows in the page statement, so a subscribed find below the first page is not lost. When the list cannot be read the route answers `503 anticipated_unavailable`; an empty list is an empty page. `GET /api/enrichment/view` does not apply it.
+- **Limit of the path without D1.** The cut before the limit exists only where the Finds page is read from D1 (the published D1 authority). The other path ignores `anticipated=1` on the server, so the browser narrows only the returned page and a subscribed find outside it is not shown.
+- If the filtered Finds read fails after an earlier one, the page says the Finds list may be incomplete.
 - While the list is loading or unavailable, no film matches, the period counters show «—», and the page says the list is loading or could not be read: never all films and never «Таких фильмов не найдено». With the list read and nothing matching, the empty state says the filter covers only Films already on the main page.
 - The list is read again when the tab becomes visible and after each bell write; with the filter on, the grid and the Finds follow.
 - It is kept by filter presets, «Сбросить» turns it off, and the mobile filter summary names it.

@@ -63,6 +63,12 @@ run("state.period='archive'");assert.deepEqual(visible(),['tmdb_1']);
 assert.equal(run("findsMatchesContext({id:'tmdb_2',tmdbId:'2',title:'x',prediction:{}},findsContext(),Date.now(),null)"),false,'an unsubscribed find is cut');
 run("state.period='all'");
 
+// The filtered Finds read failed with the list read: the held page is not the complete filtered result.
+run("findsSource={films:[],programmeRunId:'r',ready:true,error:true};renderFinds()");
+assert.match(node('#finds-cards').innerHTML,/может быть неполным/);
+assert.equal(node('#finds').hidden,false);
+run("findsSource={films:[],ready:false,error:false}");
+
 // An honest empty result says what the filter covers.
 answer={ok:true,body:{contract:'anticipated/1',items:[]}};
 await run('loadAnticipated()');run('render()');

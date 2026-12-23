@@ -13,6 +13,9 @@ export const FILES={
  "actual-rating-filter.mjs": {
   "suite": "core"
  },
+ "anticipated-finds-route.mjs": {
+  "suite": "core"
+ },
  "anticipated-filter.mjs": {
   "suite": "core"
  },

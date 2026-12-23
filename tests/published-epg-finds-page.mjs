@@ -85,6 +85,12 @@ assert.ok(page.shows.length>=16,'the follow-up loads shows of the page film_ids 
 const pageFilms=new Set(page.tmdbIds.map(id=>'tmdb_'+id));
 assert.ok(page.shows.every(row=>pageFilms.has(String(row.film_id))),'follow-up shows are the page film_ids');
 
+// AIR-1051: «Особо жду» cuts the shows before the LIMIT, so a find ranked below the first page is still found.
+const wanted=await PublishedEpg.readFindsPage(env,{programmeRunId:G1,generation:1,from,to,now,minRating:4,minProbability:.7,limit:16,showFilmIds:['tmdb_1030']});
+assert.ok(!page.tmdbIds.includes('1030'),'rank 30 is outside the unfiltered page');
+assert.deepEqual(wanted.tmdbIds,['1030']);
+assert.deepEqual((await PublishedEpg.readFindsPage(env,{programmeRunId:G1,generation:1,from,to,now,minRating:4,minProbability:.7,limit:16,showFilmIds:[]})).tmdbIds,[]);
+
 const channelPage=await PublishedEpg.readFindsPage(env,{programmeRunId:G1,generation:1,from,to,now,channels:['Two'],minRating:4,minProbability:.7,limit:16});
 assert.deepEqual(channelPage.tmdbIds,['4002'],'channel is applied in SQL before LIMIT');
 
