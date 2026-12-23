@@ -3,7 +3,7 @@
 **Status:** Accepted
 **Original decision date:** 2026-12-23
 **Recorded at:** 2026-12-23
-**Approval source:** [Product Owner decision](APPROVAL_URL): new additions get their titles from TMDB and Wikidata at once; a released Film with no match in the programme shows "no showings" at once and is refined by later publications; a temporary false "no" is accepted.
+**Approval source:** [Product Owner decision](https://github.com/vladimino/iptv-watchlist/pull/1977#issuecomment-7987882575): new additions get their titles from TMDB and Wikidata at once; a released Film with no match in the programme shows "no showings" at once and is refined by later publications; a temporary false "no" is accepted.
 **Related work:** [AIR-697](https://trello.com/c/hgcBWBXg)
 **Supersedes:** None. It amends decision 6 of [ADR 0232](0232-watchlist-admission-wakes-discovery.md) for released Films and the addressed unit set of [ADR 0244](0244-universal-film-enrichment-lifecycle-and-receipt-measured-provenance-accounting.md) decision 6.
 **Superseded by:** None
