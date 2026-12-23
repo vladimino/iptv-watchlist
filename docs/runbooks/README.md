@@ -45,7 +45,7 @@ These pages describe maintained operational boundaries under [authorization leve
 - [Discovery replayed-mark schema, migration 0091: applied 21 Dec 2026 (v91, AIR-976; ADR 0267 Accepted). Do not re-apply](discovery-replayed-mark-schema-0091-apply.md)
 - [Monitor control state, migration 0094: numbered 23 Dec 2026, not applied (AIR-1015). A deploy does not apply it. Apply needs a separate owner GO](monitor-control-state-0094-apply.md)
 - [Personal Stage C row fields, migration 0093: applied 23 Dec 2026 (AIR-1007). Do not re-apply](personal-stage-c-fields-0093-apply.md)
-- [Personal Stage C schema, migrations 0089 and 0090: numbered 21 Dec 2026, not applied (AIR-913). A deploy does not apply them. Apply needs a separate owner GO](personal-stage-c-schema-0089-0090-apply.md)
+- [Personal Stage C schema, migrations 0089 and 0090: applied 21 Dec 2026 (AIR-913); historical apply plan, do not re-apply](personal-stage-c-schema-0089-0090-apply.md)
 - [Catalog Enrichment episode admission: dormant L3 operator, hourly progress after the first open row (AIR-739; ADR 0268 Accepted). Merge authorizes no insert](catalog-enrichment-episode-admission.md)
 - [Catalog Enrichment repair index, migration 0077: applied 14 Dec 2026 20:13:06 UTC (AIR-946 O2b; no repeat)](catalog-enrichment-repair-index-0077-apply.md)
 - [Receipt effect measurement schema, migration 0063: prerequisites, readback, gate order and forward-only rollback (applied 7 Dec 2026 under AIR-873; ADR 0244), and the node D4 gate flip preparation (AIR-729)](receipt-effect-measurement-apply.md)

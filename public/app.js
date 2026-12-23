@@ -3315,10 +3315,18 @@ const FOOTER_VALUES=[['summary-collection','collectionSummary'],['summary-foreca
  ['detail-collection-total','collectionTotal'],['detail-collection-watched','collectionWatched'],['detail-collection-rated','collectionRated'],['detail-collection-watchlist','collectionWatchlist'],
  ['detail-forecast-local','local'],['detail-forecast-window','windowCoverage'],['detail-new-45','new45'],['detail-new-40','new40'],['detail-taste','profile'],
  ['detail-epg-updated','epgUpdated'],['detail-epg-horizon','epgHorizon'],['detail-epg-recognized','epgRecognizedText'],['detail-epg-pending','epgPendingText']];
+// AIR-993: the footer is read in three parts, one after another, and each part fills only its own lines; the rest keep «загрузка…» until their part answers.
+const FOOTER_READ_PARTS=['state','recognition','index'];
+const FOOTER_PART_IDS={state:['summary-epg','summary-automation','detail-taste','detail-epg-updated','detail-epg-horizon'],recognition:['detail-epg-recognized','detail-epg-pending'],
+ index:['summary-collection','summary-forecast','summary-new','detail-collection-total','detail-collection-watched','detail-collection-rated','detail-collection-watchlist','detail-forecast-local','detail-forecast-window','detail-new-45','detail-new-40']};
+// The parts that have been on screen at least once: a later failure of such a part is a stale reading, not a missing one.
+const footerShown=new Set();
 const FOOTER_INTEGRATIONS=[['integration-watchlist','letterboxd_watchlist'],['integration-ratings','letterboxd_ratings'],['integration-epg','epg'],['integration-resolver','resolver'],['integration-producer','canonical_producer'],['integration-person','person_enrichment'],['integration-predictions','predictions'],['integration-posters','posters'],['integration-metadata','metadata']];
 function renderFooterStatus(data){
  const text=footerStatusText(data);
- for(const [id,key] of FOOTER_VALUES){const node=$('#'+id);if(node)node.textContent=text[key];}
+ const own=data.part?FOOTER_PART_IDS[data.part]||[]:null;
+ for(const [id,key] of FOOTER_VALUES){if(own&&!own.includes(id))continue;const node=$('#'+id);if(node)node.textContent=text[key];}
+ if(data.part&&data.part!=='state')return;
  const metadata=$('[data-integration="metadata"]');if(metadata)metadata.hidden=!text.integrations.metadata;
  const posterRow=$('[data-integration="posters"]');if(posterRow)posterRow.hidden=!text.integrations.posters;
  // AIR-593: the row is absent only when this Worker has no Producer source at all; an unreadable source stays visible as «нет данных».
@@ -3331,13 +3339,33 @@ function renderFooterStatus(data){
 }
 // A failed refresh keeps the last confirmed counts on screen as a stale snapshot, says how old it is, and shows health (EPG, automation) as unavailable:
 // an old "всё работает" is never presented as the current state.
-function markFooterUnreadable(){const unavailable='статус недоступен';const stale=$('#status-stale-note');if(stale){stale.hidden=false;stale.textContent=footerReadAt?`Не удалось обновить. Показаны данные от ${madridStamp(footerReadAt)}.`:'Не удалось обновить.';}for(const id of ['summary-epg','summary-automation']){const node=$('#'+id);if(node){node.classList.remove('is-failed');node.classList.add('is-attention');node.textContent=unavailable;}}for(const id of ['integration-watchlist','integration-ratings','integration-epg','integration-resolver','integration-producer','integration-predictions','integration-posters','integration-metadata']){const node=$('#'+id);if(!node)continue;node.classList.remove('is-failed','is-attention');node.classList.add('is-attention');node.textContent=unavailable;}}
-function markFooterUnavailable(){const unavailable='статус недоступен';for(const id of ['summary-collection','summary-forecast','summary-new','summary-epg','summary-automation']){const node=$('#'+id);if(node){node.textContent=unavailable;node.classList.remove('is-failed');node.classList.add('is-attention');}}}
+function markFooterStale(){const stale=$('#status-stale-note');if(stale){stale.hidden=false;stale.textContent=footerReadAt?`Не удалось обновить. Показаны данные от ${madridStamp(footerReadAt)}.`:'Не удалось обновить.';}}
+function markFooterUnreadable(){const unavailable='статус недоступен';markFooterStale();for(const id of ['summary-epg','summary-automation']){const node=$('#'+id);if(node){node.classList.remove('is-failed');node.classList.add('is-attention');node.textContent=unavailable;}}for(const id of ['integration-watchlist','integration-ratings','integration-epg','integration-resolver','integration-producer','integration-predictions','integration-posters','integration-metadata']){const node=$('#'+id);if(!node)continue;node.classList.remove('is-failed','is-attention');node.classList.add('is-attention');node.textContent=unavailable;}}
+function markFooterUnavailable(parts=FOOTER_READ_PARTS){const unavailable='статус недоступен';for(const id of parts.flatMap(part=>FOOTER_PART_IDS[part]).filter(id=>id.startsWith('summary-'))){const node=$('#'+id);if(node){node.textContent=unavailable;node.classList.remove('is-failed');node.classList.add('is-attention');}}}
 // AIR-519. The kind of the last failed read stays on the stale note as `data-failure` (http_<status>, timeout, network, bad_json, render) and is removed
 // by the next good read; nothing new is shown. A read that has not answered in FOOTER_READ_TIMEOUT_MS is aborted, so one hung request cannot stop the polling.
 const FOOTER_READ_TIMEOUT_MS=45000;
 function footerFailure(kind){const note=$('#status-stale-note');if(!note||!note.dataset)return;if(kind)note.dataset.failure=kind;else delete note.dataset.failure;}
-async function loadPredictionQueue(options={}){if(footerLoading)return 'busy';footerLoading=true;const controller=typeof AbortController==='function'?new AbortController():null,timer=controller&&typeof setTimeout==='function'?setTimeout(()=>controller.abort(),FOOTER_READ_TIMEOUT_MS):null,settle=()=>{if(timer!==null&&typeof clearTimeout==='function')clearTimeout(timer);};let failure='network';try{const response=await fetch('/api/enrichment/footer/status',controller?{signal:controller.signal}:undefined);if(!response.ok){failure='http_'+(Number.isInteger(response.status)?response.status:'error');throw new Error(failure);}failure='bad_json';const data=await response.json();settle();failure='render';renderFooterStatus(data);footerReady=true;footerReadAt=Date.now();footerFailure(null);return true;}catch{settle();if(controller?.signal?.aborted)failure='timeout';footerFailure(failure);if(footerReady)markFooterUnreadable();else if(!options.quiet)markFooterUnavailable();return false;}finally{footerLoading=false;}}
+async function loadPredictionQueue(options={}){
+ if(footerLoading)return 'busy';footerLoading=true;
+ const controller=typeof AbortController==='function'?new AbortController():null,timer=controller&&typeof setTimeout==='function'?setTimeout(()=>controller.abort(),FOOTER_READ_TIMEOUT_MS):null;
+ const failed=[];let kind=null;
+ try{
+  for(const part of FOOTER_READ_PARTS){
+   let failure='network';
+   try{const response=await fetch('/api/enrichment/footer/status?part='+part,controller?{signal:controller.signal}:undefined);if(!response.ok){failure='http_'+(Number.isInteger(response.status)?response.status:'error');throw new Error(failure);}failure='bad_json';const data=await response.json();failure='render';renderFooterStatus(data);footerShown.add(part);}
+   catch{failed.push(part);kind=controller?.signal?.aborted?'timeout':failure;
+    // Health already on screen stops being current at once, not after the slower parts.
+    if(part==='state'&&footerShown.has(part))markFooterUnreadable();}
+  }
+  if(!failed.length){footerReady=true;footerReadAt=Date.now();footerFailure(null);return true;}
+  footerFailure(kind);
+  if(failed.includes('state')&&footerShown.has('state'))markFooterUnreadable();else if(footerShown.size)markFooterStale();
+  const missing=failed.filter(part=>!footerShown.has(part));
+  if(!options.quiet&&missing.length)markFooterUnavailable(missing);
+  return false;
+ }finally{if(timer!==null&&typeof clearTimeout==='function')clearTimeout(timer);footerLoading=false;}
+}
 function endedPhrase(at,now){const hours=Math.max(0,Math.floor((now-at)/3600000));let previous=now;const today=madridDay(now);do{previous-=3600000;}while(madridDay(previous)===today);if(madridDay(at)===madridDay(previous))return 'вчера';if(hours<1)return 'только что';return `${hours} ч назад`;}
 function programmeStatus(model=viewingWindow()){
  const title='Границы сохранённого снимка. Это не гарантия, что у каждого канала есть передача до конца окна.';

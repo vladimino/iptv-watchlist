@@ -3,6 +3,7 @@
 // Commit also requires the L3 pins (--confirm shadow-write, binding digest) and the three numbered schema objects of 0084-0086.
 // Journal consume still needs pageLimit/maxPages on the bound object; omitted CLI flags default to 50/20 and are not L3 GO pins.
 // --commit does not remint a live inner --review: that mint moves with journal/counters and invalidates the owner GO pin.
+// It also does not remint inventory identity after composeCycle: identity is captured before the write compose.
 // It pins the GO binding/token against the reviewed operation (injected or --operation-file) and writes only through runOfflineCycle.
 // This script never applies schema, never ENABLES the journal, never flips a marker and never invents a second import path.
 // A later owner L3 GO is still required before any production write. Importing this module contacts nothing.
@@ -377,7 +378,13 @@ export function loadOperationFile(file) {
   try { payload = JSON.parse(raw); } catch { stop('operation_unreadable', file); }
   const operation = operationFrom(payload);
   if (!operation) stop('operation_required', file);
-  return operation;
+  const extra = payload?.result?.review?.extra || payload?.review?.extra || payload?.extra;
+  const closeInventoryDigest = OP.closeInventoryDigestOf(operation, extra);
+  const closeComparison = OP.closeComparisonOf(operation, extra);
+  const closePins = {};
+  if (closeInventoryDigest) closePins.closeInventoryDigest = closeInventoryDigest;
+  if (closeComparison) closePins.closeComparison = closeComparison;
+  return Object.keys(closePins).length ? {...operation, ...closePins} : operation;
 }
 
 // Pin the owner GO against the reviewed operation. Do not remint a live inner review: journal/counters
@@ -401,15 +408,19 @@ export async function runProduction({args, db, readObject, mapping = null, creat
   if (args.mode === 'commit') requireCommitGo(args);
   const limits = journalLimitsOf(args);
   if (args.mode === 'commit') {
-    const schema = await readSchemaState(gatedDb(db, {allowWrite: false}));
+    const peekDb = gatedDb(db, {allowWrite: false});
+    const schema = await readSchemaState(peekDb);
     if (!schema.ready) return {kind: 'commit', wrote: false, problem: 'schema_absent', schema};
     const bound = pinCommitOperation(args, operation || (args.operationFile ? loadOperationFile(args.operationFile) : null));
     if (bound.problem) return {kind: 'commit', wrote: false, ...bound};
     // After a successful pin remint (#1859) and observe opening skip (#1874): do not remint a live inner review.
+    // Do not remint identity after composeCycle either: that mapping+compatibility remint is the same class.
+    // Capture identity on this handle before the write compose; snapshot_moved hashes it with the stored close comparison.
+    const inventoryIdentity = await L.readInventoryIdentity(peekDb);
     // A fresh HTTP env (new CORPUS_BUDGET.requests counter). Do not pass a review mapping: that would echo the digest and skip the live holder pin.
     const writeDb = typeof createWriteDb === 'function' ? await createWriteDb() : db;
     const writable = await composeCycle({db: writeDb, readObject, allowWrite: true, journalLimits: limits});
-    const committed = await OP.runOfflineCycle({...writable.ctx, commit: true, consume: true, operation: bound.operation});
+    const committed = await OP.runOfflineCycle({...writable.ctx, commit: true, consume: true, operation: bound.operation, inventoryIdentity});
     return {kind: 'commit', wrote: committed.wrote === true, mappingDigest: writable.mapping.mappingDigest, result: committed};
   }
   const composed = await composeCycle({db, readObject, allowWrite: false, journalLimits: limits, mapping});
@@ -433,7 +444,7 @@ function usage() {
   node scripts/prediction-shadow-operator-production.mjs --commit --target iptv --confirm shadow-write --binding-digest HEX --operation-file review.json
   Optional: --token-digest HEX --manifest-digest HEX
   Optional: --page-limit N --max-pages N (both, else journal consume defaults to 50/20; not L3 GO pins)
-Writes only through runOfflineCycle, and only after a later L3 GO names the binding. --commit pins that binding against the reviewed operation; it does not remint a live inner review. This script applies no schema.`;
+Writes only through runOfflineCycle, and only after a later L3 GO names the binding. --commit pins that binding against the reviewed operation; it does not remint a live inner review or identity after composeCycle. This script applies no schema.`;
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url))) {

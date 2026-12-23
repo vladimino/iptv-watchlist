@@ -19,8 +19,8 @@ const collection=enrichment.slice(enrichment.indexOf('function footerCollection'
 const route=enrichment.slice(enrichment.indexOf("if(path==='/api/enrichment/footer/status'"),enrichment.indexOf("if(path==='/api/enrichment/complete'"));
 assert.equal(route.includes('publishedEpgUserReadRefusal'),false,'the footer does not map a pin failure to typed 503');
 assert.ok(footer.includes('publicationFailed'),'a failed pin is remembered so programme/watchlist are not re-pinned');
-assert.ok(footer.includes('publicationFailed?null:await guard(\'programme\''),'programme is skipped after a failed pin');
-assert.ok(footer.includes('publicationFailed?null:await guard(\'watchlist\''),'watchlist is skipped after a failed pin');
+assert.ok(footer.includes('publicationFailed||!(stateRead||indexRead)?null:await guard(\'programme\''),'programme is skipped after a failed pin');
+assert.ok(footer.includes('publicationFailed||!indexRead?null:await guard(\'watchlist\''),'watchlist is skipped after a failed pin');
 assert.ok(footer.includes("guard('catalog'"),'catalog still reads after a failed pin');
 assert.ok(footer.includes('footerViewIndex(env,{catalog,report,watchlist'),'the footer overlays after the documents that were read');
 assert.equal(footer.includes('derivedViewIndex'),false,'footerStatus itself does not call derivedViewIndex');

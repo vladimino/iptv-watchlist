@@ -93,7 +93,6 @@ writeAtomic('dist/server/index.js',[
  fs.readFileSync('src/domain/tmdb-tv-identity.js','utf8'),
  fs.readFileSync('src/domain/prediction-versions.js','utf8'),
  fs.readFileSync('src/domain/film-history.js','utf8'),
- fs.readFileSync('src/domain/prediction-quality.js','utf8'),
  fs.readFileSync('src/domain/profile-impact.js','utf8'),
  fs.readFileSync('src/domain/prediction-compatibility.js','utf8'),
  fs.readFileSync('src/domain/fingerprint-compatibility.js','utf8'),

@@ -127,7 +127,7 @@ assert.equal(hiddenTick,null);
 document.hidden=false;
 handler('document','visibilitychange')();
 await untilIdle();
-assert.equal(calls.length,6,'returning to a visible tab refreshes once');
+assert.equal(calls.length,8,'returning to a visible tab refreshes once');
 assert.deepEqual([...new Set(calls)].sort(),['/api/catalog/available','/api/enrichment/footer/status','/api/enrichment/view','/api/events','/api/programme','/api/started']);
 run('stopLiveRefresh()');
 
@@ -138,7 +138,7 @@ resetTraffic();
 handler('window','focus')();
 handler('document','visibilitychange')();
 await untilIdle();
-assert.equal(calls.length,6,'focus and visibility in the same turn share one refresh');
+assert.equal(calls.length,8,'focus and visibility in the same turn share one refresh');
 run('stopLiveRefresh()');
 
 resetTraffic();
@@ -148,7 +148,7 @@ const second=run('runLiveRefresh()');
 await tickOver();
 assert.deepEqual([...calls].sort(),['/api/events','/api/programme','/api/started']);
 await untilIdle();
-assert.equal(calls.length,12,'a refresh requested while one is running waits for a single follow-up');
+assert.equal(calls.length,16,'a refresh requested while one is running waits for a single follow-up');
 assert.equal(maxHeavyInFlight,1,'never two of the large reads at once');
 assert.ok(maxInFlight<=3,'one refresh does not overlap its own requests');
 assert.deepEqual(calls.filter(url=>HEAVY.has(url)).slice(0,4),['/api/programme','/api/enrichment/view','/api/catalog/available','/api/enrichment/footer/status'],'the programme first, then the view, Finds and the footer');
