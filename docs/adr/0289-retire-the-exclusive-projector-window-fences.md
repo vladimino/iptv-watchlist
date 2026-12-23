@@ -1,4 +1,4 @@
-# ADR 0288: Retire the exclusive projector window and its Discovery and EPG fences
+# ADR 0289: Retire the exclusive projector window and its Discovery and EPG fences
 
 **Status:** Proposed  
 **Original decision date:** unknown (not yet accepted)  
