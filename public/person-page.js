@@ -97,7 +97,7 @@ const PersonPage=(()=>{
   const tags=[programme?`<span class="catalog-tag person-film-now is-${film.programme}" title="В текущей программе">${programme}</span>`:'',
    film.watchlist===true?'<span class="catalog-tag person-film-listed">Watchlist</span>':film.watchlist===false?'':`<span class="person-film-note">Watchlist: ${NO_DATA}</span>`,
    note?`<span class="person-film-note">${esc(note)}</span>`:''].join('');
-  return `<li class="person-film${watched?' is-watched':''}"><span class="person-film-poster"><span class="person-film-poster-empty">Нет постера</span>${poster?`<img src="${esc(poster)}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer">`:''}${watched?'<span class="person-film-check" role="img" aria-label="Просмотрен">✓</span>':''}</span>`
+  return `<li class="person-film${watched?' is-watched':''}"><span class="person-film-poster"><span class="person-film-poster-empty">Нет постера</span>${poster?`<img src="${esc(poster)}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer">`:''}${watched?'<span class="person-film-seen">Просмотрен</span>':''}</span>`
    +`<div class="person-film-info"><h4>${href?`<a class="film-open" href="${esc(href)}" data-film-id="${esc(film.filmId)}">${label}</a>`:label}${letterboxdHTML(film)}</h4>`
    +`<p class="person-film-meta">${[title.text===original?'':original,Number.isInteger(film.year)?String(film.year):''].filter(Boolean).map(esc).join(' · ')}</p>`
    +`<p class="person-film-roles">${esc(roles)}</p><p class="person-film-credits">${esc(creditsText(film))}</p><p class="person-film-tags">${tags}</p></div>`

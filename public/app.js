@@ -3106,7 +3106,7 @@ async function loadProgrammeNow({quiet,signal}={}){
   else if(changed){refreshGenreOptions();updateFacetOptions();updateSourceInfo();renderPreservingScroll();if(filmScreen)renderFilmShell();}
   else updateSourceInfo();
   renderFinds();
-  if(castDeferred)loadProgrammeCast();
+  if(castDeferred){if(typeof deferCast==='function'&&deferCast())castWaiting=true;else loadProgrammeCast();}
   return true;
  }catch(error){
   if(signal?.aborted)error=new Error(PROGRAMME_TIMED_OUT);
@@ -3141,9 +3141,14 @@ function withCast(data){
  return {...data,films,people:{directors:collect('directors'),actors:collect('actors')}};
 }
 // It takes its own turn after the list and is not awaited by it. A failed read keeps what is shown; the next refresh asks again.
+// AIR-993: the names of an unchanged list are not read again for CAST_FRESH_MS: a read costs one database statement for every film of the programme.
+const CAST_FRESH_MS=15*60*1000;
+let castRead={key:'',at:0},castWaiting=false;
+const castKey=()=>JSON.stringify([report?.publishedAt??null,report?.personReader??null,(report?.films||[]).map(film=>String(film.id))]);
 function loadProgrammeCast(){
  return heavyTurn('cast',async signal=>{
   try{
+   if(castRead.key===castKey()&&Date.now()-castRead.at<CAST_FRESH_MS)return true;
    const ids=(report?.films||[]).map(film=>String(film.id)),next=new Map();
    let personReader=null;
    for(let at=0;at<ids.length;at+=CAST_IDS_PER_READ){
@@ -3158,6 +3163,7 @@ function loadProgrammeCast(){
    programmeCast=next;programmeCastFence=JSON.stringify(personReader);
    const films=report.films.map(film=>{const bare={...film};for(const field of CAST_FIELDS)delete bare[field];return bare;});
    if(installProgramme(withCast({...report,films,...(personReader?{personReader}:{})}))&&programmeReady){updateFacetOptions();renderPreservingScroll();if(filmScreen)renderFilmShell();}
+   castRead={key:castKey(),at:Date.now()};
    return true;
   }catch{return false;}
  });
@@ -3297,7 +3303,12 @@ async function init(){
 const COLD_PROGRAMME_RETRY_MS=5000;
 const DEEP_PAGE_DWELL_MS=3000;
 let deferredLoads=null,deferredTimer=null;
+// A film or person page that has not stayed open yet also leaves the programme's names for later.
+let deepPageReleased=false;
+function deferCast(){return !deepPageReleased&&!!(filmScreen||personScreen);}
 function loadPageBackground(){
+ deepPageReleased=true;
+ if(castWaiting){castWaiting=false;loadProgrammeCast();}
  loadPresets();
  loadEvents();
  // AIR-586: the remaining large reads take their turns after the programme (see heavyTurn), in this order.

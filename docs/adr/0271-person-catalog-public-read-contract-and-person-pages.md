@@ -9,7 +9,7 @@
 **Amendment:** 2026-12-23, the default catalog order without text is the watched count, most first (decision 2, Sorts; see "Amendment 2026-12-23"). Status remains **Accepted**.  
 **Amendment 2026-12-23 approval source:** [PR comment](https://github.com/vladimino/iptv-watchlist/pull/2004#issuecomment-7995072663)  
 **Amendment:** 2026-12-23, the main navigation and the name of the section (see "Amendment 2026-12-23: main navigation"). Status remains **Accepted**.  
-**Navigation amendment approval source:** _to be filled with the link of the Controller's PR comment recording the Product Owner decision_  
+**Navigation amendment approval source:** [PR comment](https://github.com/vladimino/iptv-watchlist/pull/2016#issuecomment-7996441433)  
 **Related work:** [AIR-1001](https://trello.com/c/4kZccJ4o) (P1, this record); AIR-997 to AIR-1000 (P2 to P5); [AIR-982](https://trello.com/c/vgbkePXK) (shared index and reader). Builds on [ADR 0236](0236-canonical-person-lifecycle-and-person-enrichment.md), [ADR 0242](0242-native-person-key-is-role-neutral-identity.md), [ADR 0243](0243-canonical-film-search-and-read-contract.md) and [ADR 0270](0270-canonical-person-search-detail-and-owner-editor-in-admin.md)  
 **Supersedes:** None  
 **Superseded by:** None  
@@ -181,7 +181,7 @@ ADR 0236 and ADR 0270 carry cross-references to this record.
 
 ## Amendment 2026-12-23: main navigation
 
-**Approval source:** _to be filled with the link of the Controller's PR comment_. **Decision:** Product Owner, in chat on 23 December 2026.
+**Approval source:** [PR comment](https://github.com/vladimino/iptv-watchlist/pull/2016#issuecomment-7996441433). **Decision:** Product Owner, in chat on 23 December 2026.
 
 - The main navigation is exactly «Главная» (`/`), «Фильмы» (`/films`), «Люди» (`/people`), «События» (`/events`), in that order. It replaces "the main navigation gets «Персоналии»" of decision 1.
 - The section is named «Люди» wherever it is visible; a single record is «Человек». Routes, API paths and contracts keep their names.
