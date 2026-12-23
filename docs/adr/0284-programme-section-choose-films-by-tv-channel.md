@@ -5,20 +5,21 @@
 **Recorded at:** 2026-12-23  
 **Approval source:** not documented. The UX scope was approved by the owner on 22 December 2026 on [AIR-1009](https://trello.com/c/XVycwjvf); two further choices were made by the owner on 23 December 2026 (see «Owner choices»). The decision on this ADR itself is pending.  
 **Related work:** [AIR-1009](https://trello.com/c/XVycwjvf); favourite channels are out of scope (separate card AIR-1010); [ADR 0114](0114-film-availability-lifecycle.md), [ADR 0248](0248-availability-is-the-published-generation-related-to-film-id-at-write-and-read-by-film-id.md), [ADR 0267](0267-finds-keep-the-last-replayed-discovery-slots-until-the-pinned-run-replays.md)  
-**Supersedes:** None. On acceptance it qualifies, for this section only: ADR 0114 decision 5 and the [EPG horizons](../reference/domain/epg-horizons.md) contract (decision 4 below), ADR 0248 (decision 3) and ADR 0267 decision 1 (decision 2).  
+**Supersedes:** None. On acceptance it qualifies, for this section only: ADR 0114 decision 5 and the [EPG horizons](../reference/domain/epg-horizons.md) contract (decision 4 below), ADR 0248 (decision 3), ADR 0267 decision 1 (decision 2) and the four-entry navigation of the ADR 0271 amendment (decision 5).  
 **Superseded by:** None
 
 ## Context
 
 The owner wants to choose catalog films by TV channel. It is a film picker over the catch-up archive, not linear TV. Approved UX: a section «Программа» with two panes; a sidebar of current channels grouped by collapsible categories with channel search and showing counters; a main feed of full Film Cards, one card per show, in one chronological order, opened around now with the archive visible, extended on demand in both directions; channel selection is a filter with a permanent URL.
 
-Facts on `main` at `85f108e`:
+Facts on `main` at `7ab8279`:
 
 - The published generation is the only availability authority: the D1 pin `published_epg_authority` and `published_epg_show` (primary key run, `film_id`, `channel_id`, `start_ms`; index `(programme_run_id, start_ms)`; `canonical_film_id`). Rows also change **inside** a generation (same-run replace, Discovery inserts and deletes, binding), and there is no show id across publications.
 - The scan reads 72 hours back and 7 days ahead. Reliable Watchlist title matches are stored up to +168 hours; Films outside the Watchlist only up to publication + 24 hours; the main page shows `[now − 72 h, now + 24 h)` ([EPG horizons](../reference/domain/epg-horizons.md), [ADR 0114](0114-film-availability-lifecycle.md)).
 - Channels and categories are D1 entities (`epg_channel`, `epg_channel_category`); the effective category is owner, else provider.
 - `src/availability-reader.js` owns the canonical read contract (resolver verdict, redirect to survivor, stale and incomplete coverage, never a claim of absence). It reads by Film or the whole window (`availabilityWindowRange`: 72 h back, 24 h ahead); it has no page of shows. `readAvailabilityWindow` validates the whole window set-wise in one D1 batch.
 - Finds, the programme and Film Detail still read by storage key. No bounded batch read composes card data for a list of `film.id`.
+- The main navigation holds exactly «Главная», «Фильмы», «Люди», «События», and «Программа» is reserved for this card ([ADR 0271, amendment of 23 December 2026](0271-person-catalog-public-read-contract-and-person-pages.md#amendment-2026-12-23-main-navigation)).
 - `card()` in `public/app.js` renders every show of a Film from global state. There is no per-show card. `ReturnHome` accepts only `/` as a return target. `/api/programme` already means the Watchlist programme.
 - Observed 23 December 2026: 19,214 show rows on 576 channels, the archive present in all three 24-hour bands, Watchlist matches stored for days 0 to 6 after publication ([evidence, with limits](../evidence/guide/air-1009-pinned-run-shape-2026-12-23.md)).
 
@@ -93,7 +94,7 @@ The mockup is [assets/0284-programme-mockup.html](assets/0284-programme-mockup.h
 - **Refresh.** On return to a hidden tab and on «Обновить», read the channel list and re-read around the visible slot. No polling.
 - **Film Detail and back.** A film opened from the section carries `return=/guide…`; `ReturnHome` accepts the closed set of paths `/` and `/guide` (never another path or origin) and labels the link «К программе». Back restores the loaded feed and scroll from memory; after a reload it re-reads around the slot kept in history state.
 - **Channel on Film Detail.** A show's channel name links to `/guide?channel=<channel_id>` by id, never by name, within the existing history handling. A show without a `channelId` (saved mirror copy) stays plain text.
-- **Navigation.** «Программа» is added to the main navigation. If the four-item navigation of AIR-1000 ([PR #2016](https://github.com/vladimino/iptv-watchlist/pull/2016), not merged at the time of writing) lands, this is a fifth item after «Главная», must still fit one row at 390 px, and qualifies the dated amendment of ADR 0271 made there.
+- **Navigation.** «Программа» becomes the fifth entry of the main navigation, after «События», with the same rules as the others (carries `return`, marked `aria-current`). It must still fit one row at 390 px. This qualifies the «exactly four entries» of the ADR 0271 amendment of 23 December 2026.
 - **Mobile (at most 760 px).** The sidebar is a «Каналы: <selected>» button that opens the same list as a panel, with its counters; the feed is one column.
 - **Missing data.** No poster: the existing placeholder. No prediction or rating: no badge. An unread section: named («Оценки сейчас недоступны»), never drawn as none.
 
@@ -190,7 +191,7 @@ Code only. Rollout in the order of the implementation cards; readers and API are
 1. **Reader:** page of shows, the window parameter and accepted rows of the window read, effective rows, revision token, tests and plans. Inert.
 2. **Card composition by `film.id`:** bounded batch with per-section states. Inert.
 3. **API:** the two routes, cursor, typed errors, GET audit, API reference.
-4. **UI section:** `/guide`, sidebar, feed, per-show card extracted from `card()`, horizon note, mobile, navigation, `ReturnHome`, EPG horizons reference, Visual QA. Depends on 1 to 3 and on the outcome of the navigation card.
+4. **UI section:** `/guide`, sidebar, feed, per-show card extracted from `card()`, horizon note, mobile, navigation, `ReturnHome`, EPG horizons reference, Visual QA. Depends on 1 to 3.
 5. **Film Detail channel link.** Depends on 4.
 6. **Acceptance:** natural-use check and production cost measurement by authorized read, across one publication.
 

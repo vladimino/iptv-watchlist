@@ -3,7 +3,6 @@
 <link rel="stylesheet" href="../../../public/styles.css">
 <style>
 /* Mockup-only rules; everything else comes from public/styles.css. All data is invented. */
-.guide-nav{display:flex;gap:16px;font-size:14px}.guide-nav a{color:var(--muted);text-decoration:none;white-space:nowrap}.guide-nav a[aria-current]{color:var(--lime)}
 .guide-ch{display:flex;gap:8px;width:100%;text-align:left;background:none;border:0;color:var(--text);padding:6px 0;font-size:14px}.guide-ch[aria-pressed=true]{color:var(--lime)}.guide-side .genre-count{display:inline;margin-left:auto}
 .guide-side summary{display:flex;gap:8px;cursor:pointer;padding:9px 0;font-weight:600;font-size:14px}.guide-side details{border-top:1px solid var(--line)}.guide-side input{width:100%}
 .guide-feed{display:flex;flex-direction:column;gap:14px;min-width:0;max-width:760px}.guide-day{font-size:13px;color:var(--muted);margin:10px 0 0;text-transform:uppercase;letter-spacing:1px}
@@ -11,9 +10,9 @@
 .guide-note{font-size:13px;color:#bdc9b7;border:1px solid #35412f;border-radius:8px;padding:9px 13px;margin:0}.guide-status{margin:2px 0 0;font-size:12px;color:var(--muted)}
 .guide-feed .screenings.guide-one{display:block}.guide-feed .movie-card{padding-bottom:6px}.guide-score{position:absolute;right:14px;top:14px;text-align:center}.guide-score span{display:block;font-size:11px;color:var(--muted)}
 .guide-feed .film-head{padding-right:80px}.guide-more{text-align:center}.guide-toggle{display:none}
-@media(max-width:760px){.guide-toggle{display:block}.guide-side{display:none}.guide-side[data-open=true]{display:block}.masthead{flex-wrap:wrap}.guide-nav{width:100%;justify-content:space-between;gap:6px;font-size:13px}}
+@media(max-width:760px){.guide-toggle{display:block}.guide-side{display:none}.guide-side[data-open=true]{display:block}.masthead{flex-wrap:wrap}.main-nav a{padding:0 6px}}
 </style></head><body>
-<header class="masthead"><div class="brand"><span class="brand-icon" aria-hidden="true">▶</span>в эфире</div><nav class="guide-nav" aria-label="Разделы"><a href="#">Главная</a><a href="#">Фильмы</a><a href="#">Люди</a><a href="#">События</a><a href="#" aria-current="page">Программа</a></nav></header>
+<header class="masthead"><div class="brand"><span class="brand-icon" aria-hidden="true">▶</span>в эфире</div><nav class="main-nav" aria-label="Основная навигация"><a href="#">Главная</a><a href="#">Фильмы</a><a href="#">Люди</a><a href="#">События</a><a href="#" aria-current="page">Программа</a></nav></header>
 <main><section class="page-heading"><div><p class="eyebrow">ФИЛЬМЫ ПО КАНАЛАМ</p><h1>Программа</h1><p class="intro">Архив за 72 часа и то, что уже известно на 7 дней вперёд.</p></div></section>
 <p class="demo-note">Макет предложения ADR 0284. Все фильмы, каналы и числа вымышлены.</p>
 <div class="workspace"><button type="button" class="filter-toggle guide-toggle" aria-expanded="false" aria-controls="side" onclick="const s=document.getElementById('side'),o=s.dataset.open!=='true';s.dataset.open=o;this.setAttribute('aria-expanded',o)">Каналы <span>Кинопремьера HD</span></button>
