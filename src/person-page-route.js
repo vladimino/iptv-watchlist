@@ -2,6 +2,8 @@
 //
 //   GET|HEAD /api/catalog/person/<segment>                `person-detail/1`       header, roles, counters, portrait
 //   GET|HEAD /api/catalog/person/<segment>/filmography    `person-filmography/1`  ?role ?status ?watchlist ?programme ?order ?limit ?cursor
+//   GET|HEAD /api/catalog/person/<segment>/stats          `person-stats/1`        watched progress and my ratings over the WHOLE filmography (AIR-1020)
+//   GET|HEAD /api/catalog/person/<segment>/to-watch       `person-to-watch/1`     unmarked films of the current programme; separate because the window read is slow
 //
 // It only reads D1: no write, no repair, no R2, no provider, and it never touches the derived Person search index (an unnamed Person opens here too).
 // - `<segment>` is a canonical Person id or a role id, percent-encoded once. A source key (`tmdb_person:…`) is an Admin input and is `invalid` here, so the frozen shape needs no `ambiguous`.
@@ -11,7 +13,7 @@
 // - Unfiltered, the programme marks are read for the Films of the page only. With `programme=1` the whole pinned window decides (ADR 0271 decision 3), and it refuses when that window cannot be read.
 import {database,many,one} from './film-person-authority.js';
 import {openPersonGate,readCanonicalPerson} from './canonical-person-reader.js';
-import {PERSON_FILM_ID_SQL,readPersonFilmsByYear} from './person-filmography-reader.js';
+import {PERSON_FILM_ID_SQL,readAllPersonFilms,readPersonFilmsByYear} from './person-filmography-reader.js';
 import {displayTitles as canonicalDisplayTitles} from './canonical-read-model.js';
 import {personFaultReason,resolvePersonInput} from './person-search-reader.js';
 import {personDetailEntry} from './person-detail-route.js';
@@ -166,6 +168,64 @@ export async function personPageFilmography(rawEnv,segment,params,{predictions=n
   if(person)throw person;
   return reply(contract,who.redirected?'redirected':'found',head(who,{order:query.order,films,...(page.nextCursor?{next:page.nextCursor}:{}),programme:programmeState(programme)}));
  }catch(error){return refusalOf(contract,error);}
+}
+
+// ---- statistics over the whole filmography (AIR-1020) ----
+export const PERSON_PAGE_STATS_CONTRACT='person-stats/1';
+export const PERSON_PAGE_TO_WATCH_CONTRACT='person-to-watch/1';
+const TO_WATCH_TITLES=3;
+// The same gate, identity, fact and membership fences as a filmography page; `build(env,who,authorities,films)` reads the body between them.
+async function overFilmography(contract,rawEnv,segment,filtersFor,build){
+ try{
+  const gate=await opening(rawEnv),env=gate.env,factsOpen=readFactAuthorities(env),who=await identify(env,segment);
+  const facts=await filtersFor(env,await factsOpen);
+  const all=await readAllPersonFilms(env,{personId:who.personId,filters:facts.filters});
+  if(!all.found||all.moved||all.id!==who.personId)throw refuse('unavailable','person_moved');
+  if(all.tooLarge)throw refuse('unavailable','person_filmography_too_large');
+  const body=await build(env,facts,all.films);
+  const [factsNow,person]=await Promise.all([readFactAuthorities(env),still(gate).then(()=>null,error=>error)]);
+  if(!sameFactAuthorities(facts.authorities,factsNow))throw refuse('unavailable','film_facts_moved');
+  if(person)throw person;
+  return reply(contract,who.redirected?'redirected':'found',head(who,body));
+ }catch(error){return refusalOf(contract,error);}
+}
+// Titles of a handful of Films, in the given order.
+async function namedFilms(env,filmIds){
+ if(!filmIds.length)return [];
+ const [rows,titled]=await Promise.all([many(database(env),FILM_ROWS_SQL,[JSON.stringify(filmIds)]).then(list=>new Map(list.map(row=>[row.film_id,row]))),orNull(canonicalDisplayTitles(env,filmIds))]);
+ return filmIds.map(filmId=>({filmId,...(titled?titleOf(titled.titles.get(filmId)):{title:null,titleState:'unavailable'}),originalTitle:text(rows.get(filmId)?.original_title)}));
+}
+const unreadWatched=mark=>mark.watched.mark!=='watched'&&mark.watched.coverage!=='complete';
+// `watched.watched` and `ratings` are null when Personal cannot be read. `uncertain`: films without a watched mark whose facts are not complete (not proven unwatched).
+// `ratings.unread`: films whose rating is not known and not proven absent. The histogram has ten half-star buckets, 0.5 to 5.
+export async function personPageStats(rawEnv,segment){
+ return overFilmography(PERSON_PAGE_STATS_CONTRACT,rawEnv,segment,async(env,authorities)=>({authorities,filters:[]}),async(env,{authorities},films)=>{
+  const ids=films.map(film=>film.filmId),marks=authorities.personal.ok?await readPersonalMarks(env,ids):null;
+  const list=marks?ids.map(id=>marks.get(id)):[];
+  // Not one Film could be read: the whole Personal answer is unknown, not a row of zeros.
+  if(!marks||ids.length&&list.every(mark=>mark.watched.mark==='unavailable'))return {watched:{films:ids.length,watched:null,uncertain:null},ratings:null};
+  const watched={films:ids.length,watched:list.filter(mark=>mark.watched.mark==='watched').length,uncertain:list.filter(unreadWatched).length};
+  const rated=ids.map(filmId=>({filmId,mark:marks.get(filmId)})).filter(item=>item.mark.rating.state==='rated').map(item=>({filmId:item.filmId,value:item.mark.rating.value}));
+  const unread=list.filter(mark=>mark.rating.state==='unavailable'||mark.rating.state==='none'&&mark.watched.coverage!=='complete').length;
+  const histogram=Array(10).fill(0);
+  for(const {value} of rated)histogram[Math.min(9,Math.max(0,Math.round(value*2)-1))]++;
+  const extreme=pick=>{
+   if(!rated.length)return null;
+   const value=pick(...rated.map(item=>item.value)),tied=rated.filter(item=>item.value===value);
+   return {value,filmId:tied[0].filmId,more:tied.length-1};
+  };
+  const best=extreme(Math.max),worst=extreme(Math.min);
+  const titles=new Map((await namedFilms(env,[...new Set([best,worst].filter(Boolean).map(item=>item.filmId))])).map(film=>[film.filmId,film]));
+  const withFilm=item=>item&&{value:item.value,more:item.more,film:titles.get(item.filmId)};
+  return {watched,ratings:{count:rated.length,average:rated.length?rated.reduce((sum,item)=>sum+item.value,0)/rated.length:null,unread,histogram,best:withFilm(best),worst:withFilm(worst)}};
+ });
+}
+// Exactly the filmography filters `status=unmarked&programme=1` (filtersOf), counted whole.
+export async function personPageToWatch(rawEnv,segment,{nowMs=Date.now()}={}){
+ return overFilmography(PERSON_PAGE_TO_WATCH_CONTRACT,rawEnv,segment,(env,authorities)=>filtersOf(env,{status:'unmarked',watchlist:false,programme:true},authorities,nowMs),async(env,{programme},films)=>{
+  const ids=films.map(film=>film.filmId),marks=await readPersonalMarks(env,ids);
+  return {count:ids.length,uncertain:ids.filter(id=>unreadWatched(marks.get(id))).length,films:await namedFilms(env,ids.slice(0,TO_WATCH_TITLES)),programme:programmeState(programme)};
+ });
 }
 
 // ---- the prediction mark of canonical Films, over the existing scoped prediction reader (src/prediction-view-reader.js) ----

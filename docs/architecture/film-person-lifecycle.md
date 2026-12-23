@@ -605,7 +605,9 @@ Person name enrichment is designed to run inside the existing Catalog Enrichment
 
 ## Canonical Person search, detail and owner editor in Admin (Accepted target, AIR-982)
 
-[ADR 0270](../adr/0270-canonical-person-search-detail-and-owner-editor-in-admin.md) (**Accepted** 2026-12-21; a target, not delivered runtime behavior, no schema applied, nothing activated) specifies one Person-owned derived term index, one shared Person read contract over the S7 reader, Admin routes over it, and the owner editor on the canonical Person, merge and undo included. The Film index tables are not touched. Production activation (migration apply, Person Enrichment scope, writer route, backfill execution, route enable, deploy) is a separate operation-specific owner GO per step.
+[ADR 0270](../adr/0270-canonical-person-search-detail-and-owner-editor-in-admin.md) (**Accepted** 2026-12-21) specifies one Person-owned derived term index, one shared Person read contract over the S7 reader, Admin routes over it, and the owner editor on the canonical Person, merge and undo included. The Film index tables are not touched. Each production operation needs its own operation-specific owner GO.
+
+**Deployment state (22 December 2026):** the writers, operator, read routes, Admin page and owner editor are deployed, [migration 0092 is applied](../evidence/d1-migration/air-982-0092-apply-2026-12-22.md) and the Person Enrichment scope reads activated and enabled. The term index is only partly backfilled and its marker is `closed`, so **name search and browse are still unbuilt**.
 
 ```mermaid
 flowchart LR
@@ -625,11 +627,11 @@ flowchart LR
     reader --> admin
     admin --> owner
     owner -->|"receipted, fenced command"| writers
-    classDef future fill:#fff3de,stroke:#a56c2b,color:#42300e
-    class unit,reader,admin,owner,recon future
+    classDef air982 fill:#fff3de,stroke:#a56c2b,color:#42300e
+    class unit,reader,admin,owner,recon air982
 ```
 
-The shaded nodes are the Accepted, undelivered target. The search read is index-driven and bounded; the detail and the filmography read the authority tables through the S7 reader and keep working while the index is unbackfilled; a name query then answers a typed `unavailable`, never a programme fallback.
+The shaded nodes are the parts AIR-982 added; they are deployed, and the term unit serves no search until the backfill and the marker. The search read is index-driven and bounded; the detail and the filmography read the authority tables through the S7 reader and keep working while the index is unbackfilled; a name query then answers a typed `unavailable`, never a programme fallback.
 
 The reconciler runs only through the owner-only MCP operator `person_search_index_operator` ([runbook](../runbooks/person-search-index-backfill.md)). It keeps no intent, receipt or recovery pre-image: it reads back and plans again from the authority (ADR 0270 decision 3, amendment of 2026-12-22).
 

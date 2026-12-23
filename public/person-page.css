@@ -1,5 +1,5 @@
 /* ADR 0271: layout of the /person/<id> screen (AIR-999). The shared card and portrait are in person-card.css; chips, tags and buttons are the site's own. */
-#person-screen{max-width:920px}
+#person-screen{max-width:920px;margin-inline:auto}
 #person-screen [hidden]{display:none}
 #person-screen h2:focus{outline:none}
 .person-back{margin:0 0 14px;font-size:14px}
@@ -12,6 +12,23 @@
 .person-header-copy h1{font-size:34px;line-height:1.15;letter-spacing:-.8px;margin:0 0 6px}
 .person-header-copy p{margin:0 0 6px}
 .person-header-copy p:empty{display:none}
+.person-bar{height:10px;max-width:420px;border-radius:5px;overflow:hidden;background:#2c342b;margin:6px 0}
+.person-bar span{display:block;height:100%;background:var(--lime)}
+.person-note{font-size:13px;color:var(--muted)}
+.person-cards{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.4fr);gap:12px;margin-top:20px}
+.person-card-stat{min-width:0;border:1px solid var(--line);border-radius:10px;padding:14px 16px;overflow-wrap:anywhere}
+.person-card-stat h2{font-size:15px;margin:0 0 6px}
+.person-card-stat p{margin:4px 0}
+.person-card-stat a{font-weight:650;text-decoration:underline}
+/* The site stretches a.film-open over its card; these links are words in a sentence. */
+.person-card-stat a.film-open::after{content:none}
+.person-average{font-size:40px;font-weight:700;line-height:1.1;color:var(--lime)}
+.person-hist{display:flex;gap:4px;align-items:flex-end;list-style:none;margin:10px 0 4px;padding:0}
+.person-hist li{flex:1;min-width:0;display:flex;flex-direction:column;align-items:center;justify-content:flex-end;font-size:11px;color:var(--muted)}
+.person-hist b{font-weight:500}
+.person-hist-bar{width:100%;min-height:2px;border-radius:3px 3px 0 0;background:var(--lime)}
+.person-towatch{display:flex;flex-wrap:wrap;gap:12px;align-items:center;justify-content:space-between;margin-top:12px}
+.person-towatch>div{min-width:0;flex:1 1 240px}
 .person-header-copy .person-original{color:var(--muted)}
 .person-header-copy .person-attribution{margin-top:10px}
 .person-header-copy .person-attribution a{color:inherit}
@@ -47,6 +64,7 @@
 .person-header{gap:14px;min-height:235px}
 .person-header-portrait{width:110px}
 .person-header-copy h1{font-size:26px;letter-spacing:-.4px}
+.person-cards{grid-template-columns:minmax(0,1fr)}
 .person-filmography .search-scope,.person-filmography .catalog-sort select{min-height:40px}
 .person-film{grid-template-columns:64px minmax(0,1fr)}
 .person-film-scores{grid-column:2;flex-direction:row;flex-wrap:wrap;gap:4px 16px}

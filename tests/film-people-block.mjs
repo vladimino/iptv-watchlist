@@ -73,11 +73,11 @@ for(const authority of ['canonical','legacy']){
 {
  const w=await page(fixture('film-credits-canonical')),html=w.people();
  assert.equal(stateOf(html,'directors'),'ready');assert.equal(stateOf(html,'actors'),'partial');
- assert.match(block(html,'actors'),/<a class="person-card" data-person-link href="\/person\/person%3Aactor%2F1">/);
+ assert.match(block(html,'actors'),/<span class="person-card-name"><a data-person-link href="\/person\/person%3Aactor%2F1">Анна Пример<\/a><button type="button" class="credit-filter"/,'the filter follows the name, outside its link');
  assert.match(block(html,'actors'),/<img src="https:\/\/image\.tmdb\.org\/t\/p\/w500\/abc123\.jpg" alt=""/);
  assert.match(block(html,'directors'),/data-person-portrait="none"><span class="person-portrait-empty">Нет фото/);
  assert.match(text(block(html,'actors')),/Ещё 2 без имени Показаны не все участники$/);
- assert.match(html,/<button type="button" class="credit-filter" data-credit-kind="actors" data-credit-id="actor\/1" aria-label="Показать фильмы программы с Анна Пример">Фильтр<\/button>/,'the filter uses the role id');
+ assert.match(html,/<button type="button" class="credit-filter" data-credit-kind="actors" data-credit-id="actor\/1" aria-label="Показать фильмы программы с Анна Пример" title="Показать фильмы программы с Анна Пример"><svg [^>]*aria-hidden="true"[^>]*><path [^>]*\/><\/svg><\/button>/,'the filter uses the role id');
  assert.doesNotMatch(html,/data-people-retry/);
  assert.equal(w.fetches.filter(url=>url.split('?')[0].includes('person')).length,0,'no request per person');
 }
@@ -93,13 +93,13 @@ for(const authority of ['canonical','legacy']){
 }
 { // names outside the canonical authority: no links and no portraits, the filter stays
  const w=await page(fixture('film-credits-legacy')),html=block(w.people(),'actors');
- assert.match(html,/<span class="credit-name">Анна Пример<\/span> <button type="button" class="credit-filter"[^>]*data-credit-id="actor\/1"/);
+ assert.match(html,/<span class="credit-name">Анна Пример<\/span><button type="button" class="credit-filter"[^>]*data-credit-id="actor\/1"/);
  assert.doesNotMatch(html,/<a |person-portrait/);
 }
 { // hostile and unencodable values
  const html=(await page(section([person('actor',1,'<img src=x onerror=a>'),person('actor',2,'Б',{personId:'person:\ud800'})],role('empty')))).people();
  assert.ok(html.includes('&lt;img src=x onerror=a&gt;')&&!html.includes('<img src=x'));
- assert.equal(html.match(/data-person-link/g).length,1,'an id without an address is not a link');
+ assert.equal(new Set(html.match(/href="[^"]*"/g)).size,1,'an id without an address is not a link');
 }
 
 // ---- 3. the detail answer wins over every loaded row; an unread section keeps the row names as text --------------------------------
@@ -119,7 +119,7 @@ for(const [name,setup] of Object.entries(overlays)){
 { // an id without a detail read
  const w=world();
  w.run("films=[{id:'tmdb_x',title:'Старый id',directors:[],actors:[{id:'actor/1',name:'Анна'}],shows:[]}];filmScreen='tmdb_x';renderFilmShell()");
- assert.match(text(w.people()),/^Люди Режиссёр Сведения о людях недоступны В ролях Анна Фильтр Список может быть неполным$/);
+ assert.match(text(w.people()),/^Люди Режиссёр Сведения о людях недоступны В ролях Анна Список может быть неполным$/);
  w.run("films[0].actors=[];renderFilmShell()");
  assert.equal(text(w.people()),'Люди Сведения о людях недоступны');
  assert.equal(w.fetches.length,0);
@@ -151,8 +151,8 @@ for(const [name,setup] of Object.entries(overlays)){
 {
  const w=world();
  const card=w.run(`credits({directors:[{id:'director/2',name:'Борис',holder:'person:h/1'}],actors:[{id:'actor/1',name:'Анна'},{id:'actor/404',name:'Вне списка',holder:'person:actor/404'}]})`);
- assert.match(card,/<a class="credit-link" data-person-link href="\/person\/person%3Ah%2F1">Борис<\/a> <button type="button" class="credit-filter" data-credit-kind="directors" data-credit-id="director\/2"/);
- assert.match(card,/<span class="credit-name">Анна<\/span> <button/,'a credit without a canonical Person is text with its filter');
+ assert.match(card,/<a class="credit-link" data-person-link href="\/person\/person%3Ah%2F1">Борис<\/a><button type="button" class="credit-filter" data-credit-kind="directors" data-credit-id="director\/2"/);
+ assert.match(card,/<span class="credit-name">Анна<\/span><button/,'a credit without a canonical Person is text with its filter');
  assert.match(card,/href="\/person\/person%3Aactor%2F404">Вне списка<\/a><\/span><\/p>/);
  assert.match(read('styles.css'),/\.movie-card \.credit-filter\{position:relative;z-index:1\}/,'the control is above the card link');
 }
