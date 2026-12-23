@@ -328,6 +328,9 @@ export const effectiveParams=(run,carry)=>[run,carry,run,run,run,run];
 // a scalar subquery, not a joined column, so the member list of the carry rule is built once, not per row. The carry pick and the effective-row rule are the two texts above with the pin's columns in place of their binds, not a second rule;
 // a carried row is a Discovery row, as in the completed read. `limit`+1 rows are read, so a cut list is known as cut.
 const withColumns=(sql,columns)=>{let at=0;return sql.replace(/\?/g,()=>columns[at++]);};
+// AIR-1041 / ADR 0284: the carry pick and the effective-row rule of ADR 0267 over SQL expressions instead of binds, for a reader whose batch takes the pinned run from the marker inside each statement. Same two texts, no second rule.
+export const carryRunSql=run=>'('+withColumns(CARRY_PICK_SQL,[run,run])+')';
+export const effectiveRowsOf=(a,run,carry)=>withColumns(effectiveRows(a),effectiveParams(run,carry));
 export const FILM_SHOWS_MAX=100;
 export const FILM_SHOWS_SQL="SELECT marker,shows FROM (WITH pin AS MATERIALIZED (SELECT a.mode AS mode,a.cutover AS cutover,a.generation AS generation,a.programme_run_id AS run,("+withColumns(CARRY_PICK_SQL,['a.programme_run_id','a.programme_run_id'])+") AS carry FROM published_epg_authority a WHERE a.id=1) "
  +"SELECT (SELECT json_object('mode',mode,'cutover',cutover,'generation',generation,'run',run) FROM pin) AS marker,"
