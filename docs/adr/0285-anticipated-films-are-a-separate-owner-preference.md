@@ -19,6 +19,9 @@ Product Owner decisions recorded in the card work of 23 December 2026, which thi
 1. A viewing dated the same Europe/Madrid day as the subscription does not remove it. The Diary removes it only through a viewing first observed after the subscription began, with a watched date strictly after the subscription's Madrid date. Historical ratings and watched facts, export or history imports, late matching of old records and rating-only changes never remove it. Subscribing again starts a new epoch that old facts cannot consume; repeating "on" keeps the current epoch.
 2. The manual «просмотрено» mark (`POST /api/catalog/watched` with `watched: true`) made after subscribing removes it, although it has no date. Imports are not the manual mark.
 3. The main-page filter only narrows what the page already shows. It adds no Films.
+4. The bell is on programme cards, Finds cards and the Film page, and nowhere else.
+5. All subscriptions can be listed now, by a filter «Особо жду» in the `/films` catalog.
+6. If the Diary viewing that consumed a subscription is later removed or re-dated, the subscription becomes active again by itself.
 
 Facts checked in the code at the time:
 
@@ -140,9 +143,22 @@ Film page (both widths; on mobile the actions wrap):
           Особо жду с 23.12.2026          <- only when active
 ```
 
-The Film page is where a subscribed Film outside the main-page set is seen and managed: it shows the pressed bell and the date, also for a watched Film with no showings.
+The Film page is where a subscribed Film outside the main-page set is managed: it shows the pressed bell and the date, also for a watched Film with no showings.
 
-Filter: a checkbox «Особо жду» after «Последний шанс», URL `anticipated=1`. It combines with every other filter and period by AND, applies to programme cards, the shortlist and Finds, and therefore to the period counters, the result count and the facet counts. It is part of `APP_QUERY_KEYS`, URL read and write, the filter state key, reset, the mobile filter summary and `normalizePresetQuery` in `src/filter-presets.js`, so presets keep it. It adds no Films and does not apply to «Весь каталог». With the filter on and the list unavailable, the page says the list could not be read; it does not show all Films or "nothing found". An honest empty result says that the filter covers only Films already on the main page. It is not on the future «Программа» page.
+Catalog list (`/films`): a checkbox «Особо жду» under the search field lists every active subscription, whether or not the Film is on the main page. Rows carry no bell; removing one means opening the Film.
+
+```text
+ФИЛЬМЫ
+[Найти фильм                          ]
+[x] Особо жду        Порядок [По названию v]
+  Название · 1999                         ->
+  Другое название · 2024                  ->
+                 [Показать ещё]
+```
+
+The page address keeps it as `canticipated=1` (beside `csort`), so Back and reload restore it; it is not a programme filter and not part of presets. It is the filter `anticipated=true` of `GET /api/catalog/search` (`film-search/1`, [ADR 0243](0243-canonical-film-search-read-model.md)): combined with `q` and the other filters by AND, using the predicate of decision 2, and driven from the owner's rows rather than by walking the catalog. When the preference cannot be read, the reader answers its typed `unavailable` facet refusal and the page says so; it never shows the unfiltered or an empty catalog as the answer. An empty result without a query says that nothing is subscribed yet.
+
+Filter: a checkbox «Особо жду» after «Последний шанс», URL `anticipated=1`. It combines with every other filter and period by AND, applies to programme cards, the shortlist and Finds, and therefore to the period counters, the result count and the facet counts. It is part of `APP_QUERY_KEYS`, URL read and write, the filter state key, reset, the mobile filter summary and `normalizePresetQuery` in `src/filter-presets.js`, so presets keep it. It adds no Films and does not apply to «Весь каталог», which has its own filter below. With the filter on and the list unavailable, the page says the list could not be read; it does not show all Films or "nothing found". An honest empty result says that the filter covers only Films already on the main page. It is not on the future «Программа» page.
 
 The list is read on page load, on return to a visible tab and after each write. A failed write restores the previous state and shows a retry message.
 
@@ -178,7 +194,7 @@ Known limits:
 
 ## Consequences
 
-One small table, one read and write route pair and one merge rule. Consumption needs no background work. A subscribed Film outside the main-page set is not visible under the filter (owner decision 3) and is found only through search and its Film page. The bell is not added to shortlist cards, catalog result rows, Person page rows or similar-Film cards.
+One small table, one read and write route pair and one merge rule. Consumption needs no background work. A subscribed Film outside the main-page set is not visible under the main filter (owner decision 3); it is listed by the catalog filter and managed on its Film page. The catalog reader gains one filter. The bell is not added to shortlist cards, catalog result rows, Person page rows or similar-Film cards (owner decision 4).
 
 ## Failure and rollback
 
@@ -196,6 +212,7 @@ One small table, one read and write route pair and one merge rule. Consumption n
 | Independence | Watchlist add and removal; no showings; watched Film; no prediction; ratings and imports leave it |
 | Manual mark | saved (one batch, injected failure changes neither); already watched; older; refused; unmark |
 | Diary | live `writeHistory` insert, update, delete and restore |
+| Catalog list | outside the main-page set listed; consumed and removed absent; with `q`, pagination and cursor mismatch; unavailable is not empty; indexed query plan |
 | Merge | one side, both active, one consumed, both consumed, absent table |
 | Reads | GET and HEAD pass `tests/get-write-audit.mjs`; absent table and failed read are `503`; indexed query plan |
 | UI | toggle on all three places stays in sync; disabled states; failed write; filter with each period, Finds and counters; URL, history and preset round trip; desktop and mobile visual QA |
@@ -206,7 +223,8 @@ One small table, one read and write route pair and one merge rule. Consumption n
 2. HTTP routes and the manual-mark delete, with the GET write audit and reference docs.
 3. UI bell on cards, Finds and Film page.
 4. Filter, URL and preset support, visual QA.
-5. Owner-approved schema apply, then acceptance on real use, including one Diary-driven removal (`Верификация`).
+5. The `/films` filter and the `anticipated` filter of the catalog search, with its contract and reference docs.
+6. Owner-approved schema apply, then acceptance on real use, including one Diary-driven removal (`Верификация`).
 
 Steps 1 and 2 may be one pull request; the merge rule ships no later than the first writer.
 
