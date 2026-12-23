@@ -1362,7 +1362,6 @@ export const CANONICAL_READER_REGISTRY=[
  {name:'footer metadata.json',file:'src/enrichment.js',class:'freeze',moved:true},
  {name:'migration export of the mirrors (group global)',file:'src/enrichment.js',class:'freeze',moved:true},
  {name:'metadata cache mirror object of the D1 metadata cache',file:'src/metadata-cache.js',class:'exception',moved:false},
- {name:'enrichment projector reads the mirror objects as its source until the producers are wired',file:'src/d1-enrichment.js',class:'exception',moved:false},
  {name:'programme.json and watchlist.json (independent EPG mirrors)',file:'src/worker.js',class:'exception',moved:false},
  {name:'view-index.json prediction retention',file:'src/enrichment.js',class:'exception',moved:false},
  {name:'immutable sources, receipts and input artifacts',file:'src/worker.js',class:'exception',moved:false},

@@ -498,7 +498,6 @@ writeAtomic('dist/server/index.js',[
   'const {FENCE_VIOLATION}=EventAuthority;\n'+
   'const {admissionVerdict,assertStatements,runBatch,planSettleOutbox,readOutboxRow,runNotSupersededGuard,sha256}=PredictionAux;'),
  scopedImports('src/taste-profile-event-d1.js','TasteProfileEventD1','const {publishEvent,readEvent,validateEvent,eventOccurredAt,digestOf,eventBody,INLINE_MAX_DETAILS_BYTES}=EventRecordStore;'),
- fs.readFileSync('src/d1-enrichment.js','utf8'),
  scopePersonIdentity(['src/domain/canonical-person.js','src/domain/person-identity-projection.js']),
  fs.readFileSync('src/catalog-d1.js','utf8'),
  scopedImports('src/domain/admin-query.js','AdminQuery','const {normalizeFilmSearchText:fold}=FilmSearch;'),

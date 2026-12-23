@@ -7,7 +7,6 @@ import path from 'node:path';
 import {openLease,openQueue,overlayIndex,readPredictionAuthority,routeRead,saveMutable,writeLease,writeQueue,PREDICTION_HISTORY_LIMIT} from '../src/prediction-d1.js';
 import {MemoryBucket} from './memory-bucket.mjs';
 import {d1Standin} from './d1-standin.mjs';
-import {statusContext} from './d1-status-context.mjs';
 
 assert.match(fs.readFileSync('build.mjs','utf8'),/scopedImports\('src\/prediction-d1\.js','PredictionD1'/);
 assert.match(fs.readFileSync('build.mjs','utf8'),/scopedImports\('src\/prediction-migration-control\.js','PredictionMigrationControl'/);
@@ -227,32 +226,8 @@ const unavailable=error=>error.code==='prediction_domain_unavailable';
  assert.equal((await routeRead(env,'enrichment/runs/run-8.json')).value.status,'partial');
 }
 
-// 4. The status reports a d1 prediction marker and later schemas, and does not report a partial prediction schema. The offline import script is
-// retired. AIR-537 slice 3: the projector runner that also refused a partial schema or a marker that is not d1 is retired with its scenarios.
+// 4. The offline import script is retired.
 {
- const projector=statusContext();
- const db=migrated('0007_prediction_authority');
- serve(db);
- const status=await projector.d1EnrichmentStatus(db,{D1_ENRICHMENT_WRITE:'on'});
- assert.equal(status.schema,true);
- assert.equal(status.schemaVersion,7);
- assert.equal(status.predictionMode,'d1');
- assert.equal(status.cacheMode,'d1','the fixture puts the metadata-cache marker at d1 (ADR 0162)');
- const partial=migrated('0007_prediction_authority');
- partial.sql('DROP TABLE prediction_queue');
- const blind=await projector.d1EnrichmentStatus(partial,{});
- assert.equal(blind.schema,false);
- const ahead=migrated('0006_metadata_cache');
- ahead.sql('UPDATE schema_contract SET version=8');
- const aheadStatus=await projector.d1EnrichmentStatus(ahead,{});
- assert.equal(aheadStatus.schema,true);
- assert.equal(aheadStatus.schemaVersion,8);
- assert.equal(aheadStatus.predictionMode,undefined);
- const v6=migrated('0006_metadata_cache');
- const v6Status=await projector.d1EnrichmentStatus(v6,{});
- assert.equal(v6Status.schema,true);
- assert.equal(v6Status.schemaVersion,6);
- assert.equal(v6Status.predictionMode,undefined);
  assert.equal(fs.existsSync('scripts/prediction-domain-authority.mjs'),false,'the offline import, activate and revert script is retired (ADR 0162)');
 }
 
@@ -310,16 +285,6 @@ const unavailable=error=>error.code==='prediction_domain_unavailable';
  v8.sql('DROP TABLE prediction_queue');
  await assert.rejects(routeRead({DB:v8,BUCKET:bucket},'enrichment/prediction-queue.json'),unavailable);
  assert.deepEqual(JSON.parse(bucket.objects.get('enrichment/prediction-queue.json').text).pending,['r2']);
- const projector=statusContext();
- const whole=migrated('0007_prediction_authority');
- whole.sql('UPDATE schema_contract SET version=8');
- serve(whole);
- const status=await projector.d1EnrichmentStatus(whole,{});
- assert.equal(status.schema,true);
- assert.equal(status.schemaVersion,8);
- assert.equal(status.predictionMode,'d1');
- whole.sql('DROP TABLE prediction_fingerprint');
- assert.equal((await projector.d1EnrichmentStatus(whole,{})).schema,false);
 }
 
-console.log('prediction domain marker: a marker that is not d1, missing tables and a missing binding are refused (the local stand-in keeps the objects), d1 owns mutable state, immutable bodies are verified first, the writers add no Film, the projector passed');
+console.log('prediction domain marker: a marker that is not d1, missing tables and a missing binding are refused (the local stand-in keeps the objects), d1 owns mutable state, immutable bodies are verified first, the writers add no Film');

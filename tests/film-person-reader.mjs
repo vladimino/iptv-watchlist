@@ -10,7 +10,6 @@ assert.doesNotMatch(reader,/chris-pratt|Крис Прэтт/);
 // AIR-537 slice 3 (ADR 0155): the enrichment projector was the only reader of the view inside the Worker. It is retired, so the
 // Worker bundle carries no copy of the lifecycle reader; the offline import, diagnostics and seed scripts keep using the module.
 assert.doesNotMatch(fs.readFileSync('build.mjs','utf8'),/film-person-reader/);
-assert.doesNotMatch(fs.readFileSync('src/d1-enrichment.js','utf8'),/LifecycleReader|readLifecycle/);
 for(const file of ['src/worker.js','src/discovery.js','src/domain/prediction-confidence.js','src/enrichment.js','src/letterboxd-diary.js','src/sources.js','src/mcp.js','src/continuation.js'])assert.doesNotMatch(fs.readFileSync(file,'utf8'),/film-person-reader|readLifecycle|shadowParity/,file);
 
 const ctx=vm.createContext({Date,Map,Set,JSON,Object,encodeURIComponent});

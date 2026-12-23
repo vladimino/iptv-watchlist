@@ -21,7 +21,6 @@ assert.doesNotMatch(worker,/METADATA_CACHE_DB_OPTIONAL/);
 assert.doesNotMatch(fs.readFileSync('wrangler.jsonc','utf8'),/METADATA_CACHE_DB_OPTIONAL/);
 assert.doesNotMatch(fs.readFileSync('scripts/local-dev.mjs','utf8'),/METADATA_CACHE_DB_OPTIONAL/,'AIR-576: the local stack runs a real D1 and opts into no stand-in');
 assert.equal(fs.existsSync('scripts/metadata-cache-authority.mjs'),false,'the offline load, activate and revert operator is retired');
-assert.doesNotMatch(fs.readFileSync('src/d1-enrichment.js','utf8'),/INSERT INTO metadata_cache|UPDATE metadata_cache /);
 
 const NOW=Date.parse('2026-10-31T12:00:00.000Z');
 const DAY=86400000;

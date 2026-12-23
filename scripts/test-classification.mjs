@@ -1813,16 +1813,10 @@ export const FILES={
  "d1-adapter.mjs": {
   "suite": "core"
  },
- "d1-enrichment.mjs": {
-  "suite": "core"
- },
  "d1-schema.mjs": {
   "suite": "core"
  },
  "d1-standin.mjs": {
-  "suite": "core"
- },
- "d1-status-context.mjs": {
   "suite": "core"
  },
  "daily-quality.mjs": {
@@ -3675,9 +3669,6 @@ export const FILES={
   "suite": "core"
  },
  "programme-policy-projection.mjs": {
-  "suite": "core"
- },
- "projector-marker-guard.mjs": {
   "suite": "core"
  },
  "projector-view-parity.mjs": {

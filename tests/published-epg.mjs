@@ -14,7 +14,6 @@ import {readAuthority as readCache} from '../src/metadata-cache.js';
 import {readPredictionAuthority, routeRead} from '../src/prediction-d1.js';
 import {MemoryBucket} from './memory-bucket.mjs';
 import {d1Standin} from './d1-standin.mjs';
-import {statusContext} from './d1-status-context.mjs';
 
 assert.equal(CHUNK_STATEMENTS,DEFAULT_CHUNK_STATEMENTS);
 assert.equal(CHUNK_BYTES,DEFAULT_CHUNK_BYTES);
@@ -184,12 +183,6 @@ function arm(db){db.sql("UPDATE published_epg_authority SET mode='d1' WHERE id=1
  chain.sql("UPDATE published_epg_authority SET mode='d1' WHERE id=1");
  assert.equal((await currentGeneration({DB:chain})).authority,'d1');
  assert.equal((await routeRead({DB:chain,...required},'enrichment/prediction-queue.json')).handled,true);
- const projector=statusContext();
- const status=await projector.d1EnrichmentStatus(chain,{});
- assert.equal(status.schema,true);
- assert.equal(status.schemaVersion,8);
- assert.equal(status.predictionMode,'d1');
- assert.equal(status.cacheMode,'r2');
 }
 
 {

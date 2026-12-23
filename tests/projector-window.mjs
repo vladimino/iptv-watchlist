@@ -249,7 +249,7 @@ assert.equal(DEADLINE,300000);assert.equal(MIN,120000);
   assert.ok(source.slice(start,end).some(line=>/windowHeldGuard\(|rearmWindowSql\(/.test(line)),name+' has the window predicate');
  }
  // No other module writes the authority row, so no other statement can move the generation.
- for(const file of ['src/discovery.js','src/discovery-workflow.js','src/worker.js','src/d1-enrichment.js','src/published-epg.js'])assert.doesNotMatch(fs.readFileSync(file,'utf8'),/UPDATE discovery_authority/,file);
+ for(const file of ['src/discovery.js','src/discovery-workflow.js','src/worker.js','src/published-epg.js'])assert.doesNotMatch(fs.readFileSync(file,'utf8'),/UPDATE discovery_authority/,file);
  // The only statements that touch the window table from Discovery's side are the admission refusal, the guard and the protocol.
  assert.match(fs.readFileSync('src/discovery-authority.js','utf8'),/WINDOW_ACTIVE_SQL/);
 }
