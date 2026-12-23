@@ -484,9 +484,6 @@ export const FILES={
  "person-source-names.mjs": {
   "suite": "core"
  },
- "prediction-alias-bridge-cohort.mjs": {
-  "suite": "core"
- },
  "canonical-film-writers-mutation.mjs": {
   "suite": "non-functional",
   "kind": "mutation",
@@ -1189,12 +1186,6 @@ export const FILES={
   "suite": "support",
   "note": "AIR-770 library: the historical chain (active files up to 0057 plus the on-hold files by their original numbers) that the dormant Watchlist handoff, acknowledgement and repair-outcome proofs build. Executing this file runs no check; those tests import it."
  },
- "letterboxd-claim-cohort-preflight-production.mjs": {
-  "suite": "core"
- },
- "letterboxd-claim-historical-production.mjs": {
-  "suite": "core"
- },
  "film-metadata-provenance.mjs": {
   "suite": "core"
  },
@@ -1231,6 +1222,9 @@ export const FILES={
  "air-965-receipt-probe.mjs": {
   "suite": "core",
   "note": "AIR-965: the receipt operation-key compatibility probe scans sqlite_master once and keeps ready/absent/invalid fail-closed classification."
+ },
+ "production-operator-support.mjs": {
+  "suite": "core"
  },
  "air-968-schema-probes.mjs": {
   "suite": "core",

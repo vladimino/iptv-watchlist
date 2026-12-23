@@ -34,8 +34,8 @@ assert.ok(!/\blid:/.test(discovery),'Discovery TMDB-first admission never names 
 assert.ok(!/ensureLetterboxdClaims/.test(discovery),'Discovery does not offer a lid claim');
 
 const claim=fs.readFileSync('src/canonical-letterboxd-claim.js','utf8');
-assert.ok(claim.includes('async function linkEvidence'),'ADR 0184 still requires the Ratings link as historical repair proof');
-assert.ok(claim.includes("reason:'ratings_link_absent'"));
+assert.ok(claim.includes('planRelationalLetterboxdClaim(env,{lid:l,tmdb:t})'),'the historical repair is proven by the Stage A relational planner (AIR-1039)');
+assert.ok(claim.includes("out('not_proved','stage_a_unavailable')"));
 assert.ok(claim.includes('LETTERBOXD_CLAIM_SOURCE'));
 
 const facts=fs.readFileSync('src/letterboxd-facts.js','utf8');

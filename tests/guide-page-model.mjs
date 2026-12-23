@@ -77,3 +77,11 @@ assert.equal(M.alive([show(NOW - 72 * HOUR), show(NOW - 72 * HOUR + 1)], NOW).le
   assert.equal(M.nextAt(list.slice(0, 5), M.keyOf(list[90])), 4);
 }
 console.log('Guide page model: order, 72-hour edge, first view, paging, trim, tie group and anchoring passed');
+
+// ADR 0285 amendment 1 (AIR-1067): a bell's state is no part of a card's identity, so a press or the list load keeps the card node.
+{
+ const card = (attrs, id = 'film:a') => `<article><span class="anticipated" data-anticipated="${id}" data-anticipated-title="T"><button ${attrs}><svg></svg></button><span class="anticipated-message" role="status" hidden></span></span></article><p class="x">t</p>`;
+ assert.equal(M.blockIdentity(card('aria-disabled="true"')), M.blockIdentity(card('aria-pressed="true"')));
+ assert.notEqual(M.blockIdentity(card('', 'film:a')), M.blockIdentity(card('', 'film:b')));
+ assert.ok(M.blockIdentity(card('')).endsWith('</article><p class="x">t</p>'));
+}

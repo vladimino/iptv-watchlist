@@ -29,7 +29,7 @@ The owner's subscription to a canonical Film ([ADR 0285](../../adr/0285-anticipa
 
 ## Events
 
-A write that changes the active state publishes one `anticipated` or `unanticipated` [Event](../domain/events.md#anticipation-events-anticipated-unanticipated) in the same D1 batch as the change ([ADR 0285 amendment](../../adr/0285-anticipated-films-are-a-separate-owner-preference.md#amendment-proposed-air-1066-a-bell-click-that-changes-the-subscription-publishes-an-event), Proposed). If the Event cannot be written, nothing changes and the answer is `503`, `anticipated_unavailable`. A request that changes nothing publishes nothing and does not depend on Events. The manual watched mark, the Diary and a merge publish nothing.
+A write that changes the active state publishes one `anticipated` or `unanticipated` [Event](../domain/events.md#anticipation-events-anticipated-unanticipated) in the same D1 batch as the change ([ADR 0285 Amendment 2](../../adr/0285-anticipated-films-are-a-separate-owner-preference.md#amendment-2-proposed-air-1066-a-bell-click-that-changes-the-subscription-publishes-an-event), Proposed). If the Event cannot be written, nothing changes and the answer is `503`, `anticipated_unavailable`. A request that changes nothing publishes nothing and does not depend on Events. The manual watched mark, the Diary and a merge publish nothing.
 
 ## Manual watched mark
 

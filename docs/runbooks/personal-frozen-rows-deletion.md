@@ -43,7 +43,7 @@ The legacy executor guard (`src/personal-guards.js`) would fail closed without `
 
 ## Operator tools that lose their input
 
-AIR-1039 removed these scripts: `letterboxd-admission-cutover-production.mjs`, `letterboxd-admission-freeze-audit.mjs`, `letterboxd-frozen-pair-claim.mjs`, `letterboxd-inferred-pair-repair.mjs`, `prediction-alias-census.mjs` and `film-aggregate-activation-preflight-production.mjs`.
+AIR-1039 removed these scripts: `letterboxd-admission-cutover-production.mjs`, `letterboxd-admission-freeze-audit.mjs`, `letterboxd-frozen-pair-claim.mjs`, `letterboxd-inferred-pair-repair.mjs`, `prediction-alias-census.mjs` and `film-aggregate-activation-preflight-production.mjs`, and later the AIR-652/653 `letterboxd-claim-cohort-preflight*.mjs` and `letterboxd-claim-historical-production.mjs`.
 
 Do not run these after the deletion, or first make them refuse. The GO must name this acceptance.
 
@@ -51,8 +51,6 @@ Do not run these after the deletion, or first make them refuse. The GO must name
 | --- | --- | --- |
 | `view-index-d1-export.mjs`, and every script that takes its output through `--view-index-d1` | `ratings_view` | exports every film as unrated and drops the ids that exist only in the view, no error; the consumers accept that file |
 | `view-index-membership-parity.mjs` | `ratings_view` | compares against an empty view |
-| `letterboxd-claim-cohort-preflight-production.mjs` (module `letterboxd-claim-cohort-preflight.mjs`) | `ratings_view` | its private snapshot has no view rows, so the alias conflict refusals cannot fire and a pair can be reported eligible that is refused today |
-| `letterboxd-claim-historical-production.mjs` | `ratings_view` | the before/after view comparison is empty on both sides and proves nothing |
 | `letterboxd-inferred-pair-repair.mjs` | `ratings_view` | none in practice: its write is already refused since the Stage A flip |
 | `letterboxd-reconcile.mjs` with a snapshot that holds R2 `facts/links.json` | the R2 copy | the inferred pair policy no longer sees a contradiction with a stored link |
 | `letterboxd-check-legacy-report.mjs` | `diary-identity.json` | no source document left to export for it |
@@ -75,10 +73,10 @@ Accepted with the GO, because after the deletion these live only in the before-i
 
 Tools that lose their input. Do not run them after this slice, or first make them refuse:
 
-- `letterboxd-claim-producer-status.mjs`: its `producerWrites` plans from `links.json` and the record, so every written claim would be reported as `ratings_link_absent`, a false alarm;
+- `letterboxd-claim-producer-status.mjs`: at deletion time its `producerWrites` planned from `links.json` and the record (a false `ratings_link_absent` alarm); since AIR-1039 the planner proves over Stage A lineage and the identity ledger;
 - `historical-inferred-runner.mjs`: the retained pairs of the completed historical apply are its source, which is gone for good;
 - `letterboxd-admission-freeze-audit.mjs` and `letterboxd-admission-cutover-production.mjs`, which consumes it;
-- `letterboxd-claim-cohort-preflight.mjs`, `letterboxd-claim-historical-production.mjs`, `letterboxd-frozen-pair-claim.mjs`, `letterboxd-inferred-pair-repair.mjs`, `letterboxd-reconcile.mjs`, `prediction-alias-census.mjs`, `film-aggregate-activation-preflight-production.mjs`;
+- `letterboxd-frozen-pair-claim.mjs`, `letterboxd-inferred-pair-repair.mjs`, `letterboxd-reconcile.mjs`, `prediction-alias-census.mjs`, `film-aggregate-activation-preflight-production.mjs`;
 - the `personal-baseline-*` and `personal-stage-a-*` freeze and package tools.
 
 ### Slice 2 steps

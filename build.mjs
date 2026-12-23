@@ -640,6 +640,9 @@ writeAtomic('dist/server/index.js',[
   'const {readPersonForEnrichment}=CanonicalPersonReader;\n'+
   'const {personClass}=PersonEnrichmentPlan;\n'+
   'const {database,many}=FilmPersonAuthority;'),
+ scopedImports('src/person-enrichment-priority.js','PersonEnrichmentPriority','const {database,many,one}=FilmPersonAuthority;\n'+
+  'const {demotedSignals}=PersonEnrichmentStore;\n'+
+  'const {WATCHED_FILM_IDS_SQL}=PersonFilmFacts;'),
  scopedImports('src/person-enrichment-counters.js','PersonEnrichmentCounters',''),
  scopedImports('src/person-enrichment-status.js','PersonEnrichmentStatus','const {database}=FilmPersonAuthority;'),
  scopedImports('src/catalog-enrichment-availability.js','CatalogEnrichmentAvailability','const {database,one}=FilmPersonAuthority;\n'+
@@ -656,7 +659,8 @@ writeAtomic('dist/server/index.js',[
   'const {addCounts:addProvenance,emptyCounts:emptyProvenanceCounts}=FilmMetadataProvenance;\n'+
   'const {scopeOn:personScopeOn,consumeSignals:consumePersonSignals,consumeDemoted:consumeDemotedSignals,peekDue:peekPersonDue,settleNameReceipts:settlePersonReceipts,runUnit:runPersonUnit,unitKey:personUnitKey,aiPage:personAiPage,runAi:runPersonAi}=PersonEnrichmentLane;\n'+
   'const {readAiCursor,writeAiCursor,AI_REST_MS,demotedIds,demotedWork,rearmRechecks:rearmPersonRechecks,nextWake:nextPersonWake,hasRunnable:hasPersonRunnable,metrics:personMetrics,claimMetrics:claimPersonMetrics}=PersonEnrichmentStore;\n'+
-  'const {nextLane,pickInLane}=PersonEnrichmentPlan;\n'),
+  'const {nextLane,pickInLane}=PersonEnrichmentPlan;\n'+
+  'const {priorityWork:priorityPersonWork}=PersonEnrichmentPriority;\n'),
  scopedImports('src/catalog-enrichment-workflow.js','CatalogEnrichmentRunner','const {drain,hasRunnableWork,idleProof,BUDGET,DEFER_MINUTES,countingEnv}=CatalogEnrichmentDrain;\n'+
   'const {readControl,readUniversal}=CatalogEnrichmentStore;\n'+
   'const {closeHourlyEpisodeProgress,deliverEpisodes,sealEpisode,readAttemptGenChecked}=CatalogEnrichmentEpisodeD1;\n'),

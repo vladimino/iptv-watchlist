@@ -5,6 +5,9 @@
 import fs from 'node:fs';import os from 'node:os';import path from 'node:path';import vm from 'node:vm';import assert from 'node:assert/strict';import {webcrypto} from 'node:crypto';
 import {scoped} from '../scripts/bundle-scope.mjs';import {d1Standin} from './d1-standin.mjs';import {sqliteSync} from './sqlite-session.mjs';
 import * as Watchlist from '../src/watchlist-d1.js';
+import * as CatalogReader from '../src/canonical-catalog-reader.js';
+import * as Coverage from '../src/watchlist-discovery-coverage.js';
+import * as Cache from '../src/metadata-cache.js';
 
 const root=fs.mkdtempSync(path.join(os.tmpdir(),'iptv-watchlist-worker-'));
 const names=fs.readdirSync('migrations').filter(name=>/^\d{4}_.*\.sql$/.test(name)).sort();
@@ -233,5 +236,46 @@ const seed=async(made,films,at=Date.parse(T))=>{const out=await Watchlist.publis
  await run('persistScan')({},legacyRun,report);
  assert.deepEqual(calls,['scan'],'an unpinned run (legacy or an EPG run in flight across a cutover) keeps today\'s tail');
  assert.equal(legacyRun.scanOutcome,'facts_only');
+}
+// ===== 9. AIR-697: a pinned run scans with the canonical ids and titles of its members, not only with `metadata_cache` =====
+{
+ const OPEN="UPDATE film_person_baseline SET state='loading',reference='t' WHERE id=1;UPDATE film_person_baseline SET state='verified' WHERE id=1;UPDATE film_person_authority SET mode='prepared',generation=1 WHERE id=1;UPDATE film_person_authority SET mode='d1',generation=2 WHERE id=1;";
+ const made=database(D1+OPEN);const env={DB:made.db,BUCKET:bucket,EPG_CHECKPOINT_DB_OPTIONAL:'standin'};reset();
+ const member=(lid,title,year)=>({id:lid,title,...(year?{year}:{}),url:'https://letterboxd.com/film/'+lid+'/'});
+ await seed(made,[member('new1','Anything but Ghosts',2027),member('old1','Cached Film',2000),member('bad1','Disputed Film',2001),member('none1','Unclaimed Film',2002),member('tv1','A Series',2016)]);
+ const filmRow=(id,original)=>`INSERT INTO film (id,contract_version,canonical_identity,original_title,updated_at) VALUES ('${id}',1,NULL,'${original}','${T}');`;
+ const claim=(id,scheme,value,trusted=1,conflicting=0)=>`INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting,provenance_json) VALUES ('${id}','${scheme}','${value}',${trusted},${conflicting},NULL);`;
+ const meta=(id,year,runtime)=>`INSERT INTO film_metadata (film_id,schema_version,year,runtime,synopsis,poster,url,genres_json,people_version,payload_json,r2_key,content_sha256,updated_at) VALUES ('${id}',1,${year},${runtime},'Синопсис','https://image.example/p.jpg',NULL,'["Драма"]',1,'{}',NULL,NULL,'${T}');`;
+ sqlite(made.file,filmRow('film:tmdb:1540936','Anything but Ghosts')+claim('film:tmdb:1540936','letterboxd','new1')+claim('film:tmdb:1540936','tmdb','1540936')+meta('film:tmdb:1540936',2027,100)
+  +`INSERT INTO film_alias VALUES ('film:tmdb:1540936','title','Кто угодно, только не призраки',NULL);INSERT INTO film_alias VALUES ('film:tmdb:1540936','letterboxd_short_code','XoYm',NULL);`
+  +`INSERT INTO film_localization_source (film_id,source,value,source_version,provenance_json,request_id,observed_at,updated_at) VALUES ('film:tmdb:1540936','tmdb','Что угодно, кроме призраков','1','{}','r','${T}','${T}');`
+  +filmRow('film:tmdb:10','Cached Film')+claim('film:tmdb:10','letterboxd','old1')+claim('film:tmdb:10','tmdb','10')+meta('film:tmdb:10',2000,'NULL')
+  +filmRow('film:tmdb:11','Disputed Film')+claim('film:tmdb:11','letterboxd','bad1',0,1)+claim('film:tmdb:11','tmdb','11')
+  +filmRow('film:tmdb_tv:61859','A Series')+claim('film:tmdb_tv:61859','letterboxd','tv1')+claim('film:tmdb_tv:61859','tmdb_tv','61859'));
+ const cached=(id,extra)=>({id,tmdbId:'10',original:'Cached Film',aliases:['Cached Film','Старый фильм'],runtime:95,peopleVersion:1,directors:[{id:'director/x',name:'X'}],...extra});
+ const cacheRecords={old1:cached('old1'),bad1:cached('bad1',{tmdbId:'11',aliases:['Disputed Film']}),tv1:cached('tv1',{tmdbId:'61859',aliases:['A Series']})};
+ const stubbed={MetadataCache:context.MetadataCache,CanonicalCatalogReader:context.CanonicalCatalogReader,WatchlistDiscoveryCoverage:context.WatchlistDiscoveryCoverage};
+ context.MetadataCache={loadMetadataWorkingSet:async()=>({records:structuredClone(cacheRecords)}),mergeWatchlistFilm:Cache.mergeWatchlistFilm,metadataPending:Cache.metadataPending};
+ context.CanonicalCatalogReader=CatalogReader;context.WatchlistDiscoveryCoverage=Coverage;
+ vm.runInContext(fs.readFileSync('src/domain/scored-resolution.js','utf8'),context);
+ await run('beginSync')(step(env));
+ const list=plain(records.get('sync.json').watchlist),by=Object.fromEntries(list.map(item=>[item.id,item]));
+ assert.equal(by.new1.tmdbId,'1540936');assert.equal(by.new1.original,'Anything but Ghosts');assert.equal(by.new1.runtime,100);assert.equal(by.new1.year,2027);assert.equal(by.new1.synopsis,'Синопсис');
+ assert.deepEqual(by.new1.genres,['Драма']);assert.equal(by.new1.url,'https://letterboxd.com/film/new1/','the Letterboxd url stays the member\'s');
+ assert.deepEqual(by.new1.aliases,['Anything but Ghosts','Кто угодно, только не призраки','Что угодно, кроме призраков']);
+ assert.equal(by.new1.directors,undefined,'cast is not invented here');
+ // a cached member keeps every cached search title, its cast and what canonical does not know
+ assert.equal(by.old1.tmdbId,'10');assert.equal(by.old1.runtime,95,'no canonical runtime: the cache fills');assert.ok(by.old1.aliases.includes('Старый фильм'));assert.equal(by.old1.directors.length,1);
+ assert.equal(by.bad1.tmdbId,undefined,'a conflicting claim is not repaired from the cache');
+ assert.equal(by.tv1.tmdbId,undefined,'a TV number is never a movie id');
+ assert.deepEqual(by.none1.aliases,['Unclaimed Film'],'a member nothing describes is still searched by its own title');
+ // the scan of the same run indexes them: a showing on day 3 is matched by the Russian title
+ const at=ms=>new Date(ms).toISOString().replace(/[-:T]/g,'').slice(0,14)+' +0000';
+ const start=Date.now()+48*3600000;
+ const programme=(title,offset)=>`<programme start="${at(start+offset)}" stop="${at(start+offset+100*60000)}" channel="c1"><title>${title}</title></programme>`;
+ const xml='<tv><channel id="c1"><display-name>One</display-name></channel>'+programme('Что угодно, кроме призраков (2027)',0)+programme('Unclaimed Film (2002)',3*3600000)+'</tv>';
+ const scanned=await run('scanEPG')(new Response(xml).body,records.get('sync.json').watchlist,Date.now());
+ assert.deepEqual(plain(scanned.films.map(item=>item.id).sort()),['new1','none1']);
+ Object.assign(context,stubbed);
 }
 console.log('watchlist-worker: ok');

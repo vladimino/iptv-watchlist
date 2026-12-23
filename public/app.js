@@ -217,7 +217,10 @@ function openGuide(channel){
  const fromHome=onHomeScreen(),target=ReturnHome.homeOf(homeTarget());
  saveGuide();
  if(filmScreen)filmScrollById.set(String(filmScreen),window.scrollY||0);
- window.history.pushState({iptvGuide:true,iptvHome:fromHome?target:null},'',ReturnHome.withReturn('/guide'+(channel?'?channel='+encodeURIComponent(channel):''),target));
+ // A channel chosen on the guide keeps its «Особо жду» filter; a link from another screen starts without it.
+ const only=guideScreen&&guideRequested()&&new URL(window.location.href).searchParams.get('anticipated')==='1';
+ const query=[channel?'channel='+encodeURIComponent(channel):'',only?'anticipated=1':''].filter(Boolean).join('&');
+ window.history.pushState({iptvGuide:true,iptvHome:fromHome?target:null},'',ReturnHome.withReturn('/guide'+(query?'?'+query:''),target));
  if(filmScreen)applyFilmScreen(null);
  if(eventsScreen)applyEventsScreen(false);
  applyPersonScreen(null);
@@ -1969,7 +1972,7 @@ function guideCard(data,show,now){
   classes:`${film.catalogOnly?' is-catalog':''}${started&&startedIds.has(started)?' is-started':''}${actual!==null||prediction?' has-score':''}`,
   titleLink:`<a class="film-open" href="${escapeHTML(href)}" data-film-id="${escapeHTML(film.id)}">${filmTitleHTML(film)}</a>`,
   flags:unrated?`<p class="guide-unrated">${unrated}</p>`:'',
-  tail:`${roles.join('')}${unread.length?`<p class="guide-missing">Сейчас недоступны: ${unread.join(', ').toLocaleLowerCase('ru')}</p>`:''}${guideShowBlock(show,film.runtime,now)}${started?startedButton({id:started,title:film.title,original:film.original,titleState:film.titleState}):''}`});
+  tail:`${roles.join('')}${unread.length?`<p class="guide-missing">Сейчас недоступны: ${unread.join(', ').toLocaleLowerCase('ru')}</p>`:''}${guideShowBlock(show,film.runtime,now)}${started?startedButton({id:started,title:film.title,original:film.original,titleState:film.titleState}):''}${bellHTML(film)}`});
 }
 function onGuideClick(event){
  const personLink=event.target.closest?.('a[data-person-link]');
@@ -3380,6 +3383,7 @@ function initCatalogSearch(){
  const root=$('#catalog-search'),scopes=document.querySelector('.search-scopes');
  if(!root)return;
  catalogSearch=CatalogSearch.create({
+  panel:document.querySelector('[data-catalog-filters]'),filterSummary:document.querySelector('[data-catalog-filter-summary]'),
   root,searchInput:$('#search'),container:document.querySelector('.workspace'),hideInCatalog:scopes?[scopes]:[],
   fetch:(url,options)=>fetch(url,options),href:()=>window.location.href,replace:url=>window.history.replaceState(window.history.state,'',url),
   getQuery:()=>state.query,

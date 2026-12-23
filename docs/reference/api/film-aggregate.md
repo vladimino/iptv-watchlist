@@ -33,7 +33,7 @@ Every section has a `status` (`present`, `absent`, `unknown`, `unavailable`, `pa
 | `predictions` | `prediction_pointer` of the storage ids (current only; the R2 body is named by `body.r2Key` and `body.contentSha256`, immutable, not read inline) | prediction generation, pointer-rows digest, coverage token ([coverage](#coverage-after-the-stage-a-flip)) | `absent` (`reason: none`) only with no pointer under any authorized key and complete coverage |
 | `history` | nothing (a pointer to the history route) | none | never `present` in v1 |
 
-**Storage ids** are each authorized lid and `tmdb_<n>` of the trusted, non-retired movie claim. A TV number is never a storage key. The resolver keeps at most 8 aliases per scheme; with more, the aliases that were not read are unexamined candidates: coverage is `incomplete` (`discovery_cap`, `skippedAliases: true`), the storage-id sections are `partial` with `reason: budget_exceeded`. The Watchlist section does not depend on aliases.
+**Storage ids** are each authorized lid and `tmdb_<n>` of the trusted, non-retired movie claim. A TV number is never a storage key. The resolver keeps at most 8 aliases per scheme; with more, the aliases that were not read are unexamined candidates: coverage is `incomplete` (`discovery_cap`, `skippedAliases: true`), the storage-id section (`predictions`) is `partial` with `reason: budget_exceeded`. The Watchlist section does not depend on aliases.
 
 **Several aliases (C2).** Two different current predictions under authorized keys are `conflict` with each value and its `storageId`; no value is chosen and no key is renamed. The `personal` section is addressed by `film.id` and has no alias grouping.
 

@@ -1,5 +1,5 @@
 // AIR-1050 (ADR 0285 decisions 3 and 6): the «Особо жду» client state and its one bell toggle, shared by the programme cards,
-// the Finds cards and the Film page (and reusable by any later page). A classic script loaded before app.js.
+// the Finds cards, the Film page and the «Программа» cards (ADR 0285 amendment 1). A classic script loaded before app.js.
 //
 // The interface other code uses (globals of the page):
 //   loadAnticipated()      reads GET /api/anticipated; resolves true when the list was read, false otherwise.

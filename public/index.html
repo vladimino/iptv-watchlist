@@ -25,8 +25,14 @@
       </div>
     </div>
     <div class="workspace">
-      <button class="filter-toggle" id="filter-toggle" aria-expanded="false" aria-controls="filters">Фильтры <span id="filter-summary">Все фильмы</span></button>
+      <button class="filter-toggle" id="filter-toggle" aria-expanded="false" aria-controls="filters">Фильтры <span id="filter-summary">Все фильмы</span><span data-catalog-filter-summary hidden></span></button>
       <aside class="filters" id="filters" aria-label="Фильтры фильмов">
+        <section class="catalog-filters" data-catalog-filters hidden aria-label="Фильтры каталога">
+          <div class="filter-title"><h2>Фильтры</h2><button type="button" class="reset" data-catalog-filter-reset>Сбросить</button></div>
+          <div class="catalog-filter-group"><span class="catalog-filter-label">Списки</span><button type="button" class="search-scope" data-catalog-filter="watchlist" aria-pressed="false">Только Watchlist</button></div>
+          <label class="catalog-filter-group"><span class="catalog-filter-label">Жанр</span><select data-catalog-filter="genre"><option value="">Все жанры</option></select></label>
+          <div class="catalog-filter-group"><span class="catalog-filter-label">Год выпуска</span><input data-catalog-filter="yearFrom" inputmode="numeric" maxlength="4" placeholder="с" aria-label="Год с" autocomplete="off"><span aria-hidden="true">–</span><input data-catalog-filter="yearTo" inputmode="numeric" maxlength="4" placeholder="по" aria-label="Год по" autocomplete="off"></div>
+        </section>
         <section class="events-types" id="events-types" hidden aria-labelledby="events-types-title">
           <h2 id="events-types-title">Тип событий</h2>
           <div class="events-type-options" role="group" aria-label="Тип событий">
