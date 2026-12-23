@@ -1,4 +1,4 @@
-// AIR-756 (ADR 0236 section 5-7). The PERSON LANE: the glue between the Person executor (`person-enrichment-executor.js`, ADR 0289) and the Person Enrichment storage, producer and writer. With the `person` scope row off every
+// AIR-756 (ADR 0236 section 5-7). The PERSON LANE: the glue between the Person executor (`person-enrichment-executor.js`, ADR 0290) and the Person Enrichment storage, producer and writer. With the `person` scope row off every
 // entry point reads that one row and answers "nothing"; nothing here writes while the scope is off.
 //   consume   one Person signal inbox pass (the shared inbox, guarded, exactly once);
 //   peek      the next due unit per class (live: cohorts live and new, background: history), by the indexed due selection;

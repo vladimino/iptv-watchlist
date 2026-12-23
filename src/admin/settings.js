@@ -101,7 +101,7 @@ async function catalogEnrichmentEffective(env){
  const out={configured:true,control:control?{state:control.state,generation:Number(control.generation),revision:Number(control.revision),updatedAt:control.updated_at,updatedBy:control.updated_by}:{state:'inactive',generation:0,revision:0,updatedAt:null,updatedBy:null}};
  out.scopes=(await all('SELECT scope,activated,enabled,cutoff_at,bootstrap_state,revision FROM catalog_enrichment_scope ORDER BY scope')).map(row=>({scope:row.scope,activated:!!row.activated,enabled:!!row.enabled,cutoffAt:row.cutoff_at,bootstrapState:row.bootstrap_state,revision:Number(row.revision)}));
  const tick=await first("SELECT tick_id,started_at,finished_at,state,counts_json FROM catalog_enrichment_tick WHERE tick_id NOT LIKE 'person:%' ORDER BY started_at DESC LIMIT 1");
- // ADR 0289: the Person executor: its pause switch, lease and newest run
+ // ADR 0290: the Person executor: its pause switch, lease and newest run
  out.personExecutor=await (async()=>{
   const row=await first("SELECT outcome FROM projection_run WHERE projection='person_enrichment_pause'");
   const held=await first("SELECT lease_until FROM projection_run WHERE projection='person_enrichment' AND lease_id IS NOT NULL");
@@ -133,7 +133,7 @@ function catalogEnrichmentRequest(body){
  const action=body.action;
  if(!['pause','resume','retry','pause_persons','resume_persons'].includes(action))return {error:'invalid_action'};
  if(typeof body.requestId!=='string'||!CATALOG_ENRICHMENT_REQUEST_ID.test(body.requestId))return {error:'invalid_request_id'};
- // ADR 0289: the Person executor's own switch is idempotent: no revision
+ // ADR 0290: the Person executor's own switch is idempotent: no revision
  if(action==='pause_persons'||action==='resume_persons'){
   const extra=Object.keys(body).filter(key=>!['action','requestId'].includes(key));
   return extra.length?{error:'unknown_field'}:{action,requestId:body.requestId};

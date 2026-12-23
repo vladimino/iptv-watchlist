@@ -1,4 +1,4 @@
-// AIR-697 (ADR 0289; replaces the AIR-816 admission share): the Film drain does no Person work at all, so a Person backlog cannot take any of a Film slice. The Person executor owns the Person signals.
+// AIR-697 (ADR 0290; replaces the AIR-816 admission share): the Film drain does no Person work at all, so a Person backlog cannot take any of a Film slice. The Person executor owns the Person signals.
 // The real migration chain, the real drain at the Workflow's step budget, a large pending Person backlog and due Films. Providers are injected: no network, no model, no production.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

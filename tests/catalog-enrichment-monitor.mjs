@@ -166,7 +166,7 @@ const base=(over={})=>({configured:true,control:{state:'active',generation:3},en
   return res(200,JSON.stringify(tmdb?{id,release_date:'1999-03-30',runtime:100,overview:'s',poster_path:'/p.jpg',genres:[{id:18,name:'G'}],credits:{cast:[],crew:[{id:id*10,name:'D',job:'Director'}]},translations:{translations:[{iso_639_1:'ru',iso_3166_1:'RU',data:{title:'T',overview:''}}]},images:{posters:[]}}:{results:{bindings:[]}}));
  };
  let runs=0;
- // ADR 0289: an hour is one Film drain and one Person executor slice
+ // ADR 0290: an hour is one Film drain and one Person executor slice
  const hour=async(w,h,failing,budget)=>{let k=0;const at=T0+h*HOUR,opts={runId:'mon-'+(runs++),clock:()=>new Date(at+(k++)).toISOString(),fetchImpl:async url=>answer(url,failing)};await drain(w.env,{...opts,tools:{},...(budget?{budget}:{})});await drainPerson(w.env,{...opts,...(budget?{budget:{statements:budget.handoverAt,sliceMs:1e9}}:{budget:{statements:6000,sliceMs:1e9}})});};
  const judge=async(w,h)=>P.evaluateCatalogEnrichment(await readMonitorFacts(w.env,{now:T0+h*HOUR+10*MIN}),T0+h*HOUR+10*MIN);
  const films=n=>Array.from({length:n},(_,i)=>100+i);

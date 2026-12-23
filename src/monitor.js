@@ -328,7 +328,7 @@ const Monitor=(()=>{
 const personEnrichmentFacts=(env,now,catalogEnrichment)=>guarded(async()=>{
  if(typeof PersonEnrichmentStatus==='undefined'||!env?.DB)return null;
  const catalog=catalogEnrichment&&!catalogEnrichment.error?catalogEnrichment:null;
- // ADR 0289: the lane of the status model is the Person executor's own; the progress clocks still come from the catalog read
+ // ADR 0290: the lane of the status model is the Person executor's own; the progress clocks still come from the catalog read
  const lane=catalog?.configured&&typeof CatalogEnrichmentStore?.readPersonLane==='function'?await CatalogEnrichmentStore.readPersonLane(env,catalog.control?.state):catalog;
  return PersonEnrichmentStatus.readPersonEnrichmentStatus(env,{now,sharedLane:lane,tickProgressAt:typeof catalog?.personProgressAt==='string'?catalog.personProgressAt:null,tickClosedAt:catalog?.personClosedAt??null});
 });

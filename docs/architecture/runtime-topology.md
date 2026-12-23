@@ -18,7 +18,7 @@ flowchart TB
         prediction["Prediction runner handlers"]
         discovery["Discovery chunk engine, called only by the Workflow"]
         catalogD1["src/catalog-d1.js: read-only relational views"]
-        persons["Person Enrichment Workflow, one paced instance (ADR 0289)"]
+        persons["Person Enrichment Workflow, one paced instance (ADR 0290)"]
         route --> sync
         route -->|GET /api/d1/*| catalogD1
         route --> prediction

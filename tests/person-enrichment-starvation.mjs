@@ -94,7 +94,7 @@ async function starved({history=0,backlog=0,demoted=[],films=[]}={}){
  return w;
 }
 
-// 1. A large pending Person backlog: EVERY slice commits Person units and admits signals inside its share and budget. No Film is involved (ADR 0289): the executor never touches the Film queue
+// 1. A large pending Person backlog: EVERY slice commits Person units and admits signals inside its share and budget. No Film is involved (ADR 0290): the executor never touches the Film queue
 {
  const w=await starved({history:40,backlog:1500,films:[700,701]});
  const fetchImpl=provider();
@@ -197,7 +197,7 @@ async function starved({history=0,backlog=0,demoted=[],films=[]}={}){
  assert.equal(result.counts.personErrors,3,JSON.stringify(result.counts));assert.ok(result.counts.personUnits>=UNITS,JSON.stringify(result.counts));
 }
 
-// 14a. ADR 0289: D1 answering `overloaded` stops the slice at once; the workflow then sleeps with a doubling pause, else as long as it worked
+// 14a. ADR 0290: D1 answering `overloaded` stops the slice at once; the workflow then sleeps with a doubling pause, else as long as it worked
 {
  const w=await starved({history:10});
  const real=w.env.DB;
@@ -213,7 +213,7 @@ async function starved({history=0,backlog=0,demoted=[],films=[]}={}){
  await assert.rejects(E.runPersonWorkflow(w2.env,{},{do:async(name,fn)=>fn(),sleep:async(name,ms)=>{healthy.push(ms);throw new Error('stop');}},{instanceId:'person-1',clock,fetchImpl:provider(),budget:STEP}),/stop/);
  assert.ok(healthy[0]>=E.MIN_SLEEP_MS&&healthy[0]<60e3*10,String(healthy));
 }
-// 14b. ADR 0289: one live lease admits one instance; the reconcile creates none while it lives, and none while paused
+// 14b. ADR 0290: one live lease admits one instance; the reconcile creates none while it lives, and none while paused
 {
  const w=await starved({history:10});
  assert.equal(await E.acquirePersonLease(w.env,{leaseId:'person-a',now:clock()}),true);
