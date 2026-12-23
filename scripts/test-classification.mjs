@@ -77,6 +77,14 @@ export const FILES={
  "admin-live-health.mjs": {
   "suite": "core"
  },
+ "admin-live-person-queues-mutation.mjs": {
+  "suite": "non-functional",
+  "kind": "mutation",
+  "note": "AIR-1025: one-rule mutants of the live Person queue reads in the built bundle; each is killed by admin-live-person-queues."
+ },
+ "admin-live-person-queues.mjs": {
+  "suite": "core"
+ },
  "admin-live-reader-mutation.mjs": {
   "suite": "non-functional",
   "kind": "mutation",

@@ -342,6 +342,12 @@ export const PROGRAMME_ACTOR_LIMIT=10;
 // The canonical credit rows of a SET of Films (bound as one JSON id list), for the programme People: one statement that reads one row per credit and no other table (`person_id` is the maintained copy of the
 // record's current Person). The order, the one-holder-per-role rule and the cap of the per-Film selection above are applied by programmeHolders. Canonical mode only: the caller proves the mode.
 export const PROGRAMME_CREDITS_SQL="SELECT c.film_id AS film_id,c.role AS role,c.person_id AS person_id,c.record_id AS record_id,c.source AS source,c.source_ordinal AS source_ordinal FROM json_each(?) f CROSS JOIN film_person_credit_record c ON c.film_id=f.value AND c.role IN ('director','actor')";
+// AIR-1025. The same rows cut to what `programmeHolders` can use, so a page of the programme People does not read every cast: all directors, and of the actors the legacy rows below the source ordinal bound.
+// Those rows sort before every other actor row, so a Film that gives PROGRAMME_ACTOR_LIMIT distinct actors within them is complete; any other Film is read whole (PROGRAMME_CAST_SQL).
+export const PROGRAMME_ORDINAL_BOUND=12;
+const CREDIT_ROW_SQL="SELECT c.film_id AS film_id,c.role AS role,c.person_id AS person_id,c.record_id AS record_id,c.source AS source,c.source_ordinal AS source_ordinal FROM json_each(?) f CROSS JOIN film_person_credit_record c ON c.film_id=f.value";
+export const PROGRAMME_CAST_HEAD_SQL=CREDIT_ROW_SQL+" AND c.role='director' UNION ALL "+CREDIT_ROW_SQL+" AND c.role='actor' AND (CASE WHEN c.source='legacy' THEN 0 ELSE 1 END)=0 AND c.source_ordinal<?";
+export const PROGRAMME_CAST_SQL=CREDIT_ROW_SQL+" AND c.role='actor'";
 // The holders those rows give a programme record: every director and the first PROGRAMME_ACTOR_LIMIT actors of each Film, in the selection's order (source rank, source ordinal, record id, source). Sorted by
 // Person id. tests/admin-live-reader.mjs holds it equal to the selection.
 export function programmeHolders(rows){

@@ -210,18 +210,23 @@ const liveRecord = film => ({id: 'film:' + film.id, storedId: film.id, key: film
   localization: {status: film.id === 'north' ? 'reviewed' : !film.titleRu ? 'missing' : film.titleStatus === 'provisional' ? 'provisional' : 'reviewed'}, identity: {status: film.tmdbId ? 'resolved' : 'unresolved'}, metadata: {status: film.metadataAt ? 'present' : 'missing', failed: false, enrichmentState: false},
   localizationConflicts: [], externalIds: []});
 const liveAt = '2026-10-29T10:00:00.000Z';
+// AIR-1025: the Person queues are live reads too (tests/admin-live-person-queues.mjs).
+const livePerson = (id, status) => ({id: 'person:' + id, preferred: null, original: id, localization: {status}, localizationConflicts: [], externalIds: []});
+const livePeople = [livePerson('actor/extra', 'missing'), livePerson('actor/mira-sol', 'provisional'), livePerson('director/lea', 'provisional')];
 let liveHealthFailure = null;
+let livePersonPage = null;
 workerContext.AdminLiveReader = {
   ...workerContext.AdminLiveReader, // the review record stand-in above (AIR-1027)
-  async readAdminLiveProgramme(_env, {health = false} = {}) {
+  async readAdminLiveProgramme(_env, {kind, health = false} = {}) {
     if (health && liveHealthFailure) throw Object.assign(new Error(liveHealthFailure), {code: liveHealthFailure});
-    if (!health) return {items: canonicalCorpus.map(liveRecord), unavailable: {}, runId: 'live-run', readAt: liveAt};
+    if (!health) return {items: kind === 'person' ? livePeople : canonicalCorpus.map(liveRecord), unavailable: {}, runId: 'live-run', readAt: liveAt};
     // AIR-1028: Health reads the trusted claims and what the metadata row holds, over the published run of this world.
     const claim = (scheme, value) => ({scheme, value: String(value), trusted: true, conflicting: false});
     return {unavailable: {}, runId: G1, readAt: liveAt, publishedAt: new Date().toISOString(), items: canonicalCorpus.map(film => ({...liveRecord(film),
       externalIds: [claim('letterboxd', film.id), ...(film.tmdbId ? [claim('tmdb', film.tmdbId)] : [])],
       ...(film.metadataAt ? {stored: {peopleVersion: 1, synopsisPresent: true, creditsPresent: true, genres: film.genres || []}} : {})}))};
   },
+  async readAdminLivePersonQueue(_env, {queue, after}) { if (livePersonPage) return livePersonPage(queue, after); return {items: livePeople.filter(record => ({'localization-missing': 'missing', 'localization-provisional': 'provisional'})[queue] === record.localization.status), unavailable: {}, examined: livePeople.length, total: livePeople.length, next: null, runId: 'live-run', readAt: liveAt}; },
   async readAdminLivePopulation(_env, {after}) {
     return {items: canonicalCorpus.map(liveRecord).filter(record => after === null || record.key > after).sort((a, b) => (a.key < b.key ? -1 : 1)), next: null, runId: 'live-run', readAt: liveAt};
   },
@@ -492,6 +497,13 @@ const results = nodes.get('#admin-results'), detail = nodes.get('#admin-detail')
 
 // 1. Initial load with a deep link: detail from the live snapshot, the snapshot line, queue counts.
 await settle();
+// AIR-1025: the queues are live and have no snapshot, so a selected Person of a queue is the canonical Person card (typed unavailable here: the reader is not loaded in this harness) and no snapshot line is shown.
+assert.match(detail.innerHTML, /data-admin-person-detail="unavailable"/);
+assert.equal(detail.hidden, false);
+assert.equal(nodes.get('#admin-snapshot').hidden, true);
+// The legacy name form renders from the legacy `people/<id>` record, which stays on the snapshot until slice S9.
+const legacyCard = await run("adminCall('/people/person%3Aactor%2Fmira-sol', {}, {})");
+run(`adminDetail({mode:'ready', kind:'person', id:'person:actor/mira-sol', entity:${JSON.stringify(legacyCard.body.item)}})`);
 assert.match(detail.innerHTML, /Мира Соль/);
 assert.match(detail.innerHTML, /Mira Sol/);
 assert.match(detail.innerHTML, /letterboxd/);
@@ -508,10 +520,6 @@ assert.match(detail.innerHTML, /name="person-name-alias" value="Мира Сол�
 assert.match(detail.innerHTML, /текущее предпочтительное/);
 assert.doesNotMatch(detail.innerHTML, /name="person-name-alias" value="Mira Sol"/, 'the Latin credit is not a radio');
 assert.doesNotMatch(detail.innerHTML, /Нет варианта с подтверждённым русским происхождением/);
-assert.equal(detail.hidden, false);
-assert.match(nodes.get('#admin-snapshot-text').textContent, /Поколение 11111111, программа от 29\.10\.2026/);
-assert.match(nodes.get('#admin-snapshot-text').textContent, /фильмов: 35, людей: 3/);
-assert.equal(attrs.get('#admin-snapshot:data-admin-skew'), 'false');
 assert.match(nodes.get('#admin-queues').innerHTML, /Локализация отсутствует<\/span><small>фильмы · 1/);
 assert.match(nodes.get('#admin-queues').innerHTML, /Черновая локализация<\/span><small>фильмы · 1/);
 assert.match(nodes.get('#admin-queues').innerHTML, /Идентичность не сопоставлена<\/span><small>фильмы · 1/);
@@ -521,9 +529,9 @@ assert.match(nodes.get('#admin-queues').innerHTML, /Прогноз не акту
 assert.equal(loading.hidden, true);
 assert.equal(stale.hidden, true);
 assert.equal(error.hidden, true);
-assert.equal(typeof run('adminLive.pin'), 'string');
+assert.equal(run('adminLive.pin') || null, null, 'no live read pins anything');
 assert.ok(requests.every(request => request.method === 'GET' && request.path.startsWith('/api/admin/') && request.credentials === 'same-origin'), JSON.stringify(requests));
-assert.deepEqual(requests.map(request => request.path.split('?')[0]).sort(), ['/api/admin/films', '/api/admin/overview', '/api/admin/people', '/api/admin/people/person%3Aactor%2Fmira-sol'], 'a quality queue keeps the pinned snapshot Person card (AIR-982 S5: the canonical Person card is the catalogue default)');
+assert.deepEqual([...new Set(requests.map(request => request.path.split('?')[0]))].filter(path => !path.startsWith('/api/admin/person-id/')).sort(), ['/api/admin/films', '/api/admin/overview', '/api/admin/people', '/api/admin/people/person%3Aactor%2Fmira-sol'], 'the last one is the explicit legacy read above');
 assert.deepEqual(chrome(), {title: 'Данные каталога', health: false, catalog: true, label: 'admin-health-title', description: CATALOG_DESCRIPTION}, 'a catalogue deep link keeps the catalogue title and heading');
 
 // 2. Back to the catalogue: no detail, queues still shown without a second overview read. Empty catalogue is alphabetical browse.
@@ -811,30 +819,21 @@ assert.doesNotMatch(results.innerHTML, /Часть страницы не обн�
 assert.match(results.innerHTML, /data-admin-group="person"/);
 assert.equal(loading.hidden, true);
 
-// 9. Stale snapshot: the dictionary version changes under the held pin; Film results still update, snapshot parts are marked stale.
+// 9. AIR-1025: no Admin catalogue answer is pinned, so a moved dictionary shows no stale banner in browse or in a queue.
 seed();
 vm.runInContext('ADMIN_SNAPSHOT_CACHE=null', workerContext);
-window.location.href = 'http://127.0.0.1/admin?q=beacon';
-await run('adminRender()');
-await settle();
-assert.equal(error.hidden, true);
-assert.match(results.innerHTML, /film:p00/);
-const heldPin = run('adminLive.pin');
 etags.set('titles.json', 'titles-2');
-// AIR-982 S5: in the catalogue default no answer depends on the snapshot pin any more (the held queue list is not re-read), so a moved dictionary shows no stale banner there;
-// the stale state is the one of a quality queue, whose answers are the pinned snapshot.
 window.location.href = 'http://127.0.0.1/admin?q=мост';
 await run('adminRender()');
 await settle();
 assert.equal(stale.hidden, true, 'the canonical catalogue reads no pinned answer');
 assert.equal(error.hidden, true);
-assert.match(results.innerHTML, /Северный мост/, 'canonical Film results are not held back by a stale snapshot');
+assert.match(results.innerHTML, /Северный мост/);
 window.location.href = 'http://127.0.0.1/admin?q=мост&queue=localization-missing';
 await run('adminRender()');
 await settle();
-assert.equal(stale.hidden, false, 'a 409 on a queue answer shows the stale state');
+assert.equal(stale.hidden, true, 'a live queue read has no pin to move under it');
 assert.equal(error.hidden, true);
-assert.equal(run('adminLive.pin'), heldPin);
 window.location.href = 'http://127.0.0.1/admin?q=мост';
 await run('onAdminRefresh()');
 await settle();
@@ -1251,6 +1250,7 @@ assert.equal(run(`adminNameCommitUnknown({ok:false,status:503,error:'storage_una
 window.location.href = 'http://127.0.0.1/admin?queue=localization-missing&kind=person&id=person:actor/mira-sol';
 await run('onAdminRefresh()');
 await settle();
+run(`adminLive.entity = ${JSON.stringify(legacyCard.body.item)}`); // AIR-1025: the queue shows the canonical card; the legacy form's submit is driven on its own record
 await run(`(async () => {
   globalThis.__namePosts = [];
   globalThis.__namePost = adminPost;
@@ -1280,12 +1280,14 @@ assert.equal(namePosts[1].requestId, namePosts[2].requestId);
 assert.equal(run('__nameForm.dataset.requestId'), namePosts[0].requestId);
 assert.equal(run('__nameStatus.textContent'), 'Неизвестно, записалось ли имя. Сверяю карточку.');
 assert.equal(run('__nameButton.disabled'), false);
+run(`adminLive.entity = ${JSON.stringify(legacyCard.body.item)}`);
 await run(`(async () => {
   adminPost = async (path, body) => { globalThis.__namePosts.push(JSON.parse(JSON.stringify(body))); return {ok:false, status:412, error:'version_conflict', body:{error:'version_conflict'}}; };
   await onAdminNameSubmit({target:__nameForm, preventDefault(){}});
 })()`);
 assert.equal(run('__nameForm.dataset.requestId'), undefined);
 assert.match(run('__nameStatus.textContent'), /Имя уже изменилось/);
+run(`adminLive.entity = ${JSON.stringify(legacyCard.body.item)}`);
 await run(`(async () => {
   adminPost = async (path, body) => { globalThis.__namePosts.push(JSON.parse(JSON.stringify(body))); return {ok:false, status:0, error:'network', body:null}; };
   await onAdminNameSubmit({target:__nameForm, preventDefault(){}});
@@ -1601,4 +1603,54 @@ assert.match(run('__activeZero'), /data-admin-queue="localization-missing"/);
 assert.match(run('__activeZero'), /фильмы · 0/);
 assert.equal(run('__unreadQueues'), '');
 assert.ok((listeners.get('#admin-detail') || []).some(item => item.type === 'submit' && item.fn === run('onAdminNameSubmit')));
+// 16. AIR-1025: a queue that turns unavailable inside a walk shows its reason and keeps the cursor; the Health view stops a running walk.
+seed();
+const walkPage = (items, next, unavailable = {}) => ({items, unavailable, examined: 1, total: 3, next, runId: 'live-run', readAt: liveAt});
+const personReads = () => requests.filter(request => request.path.startsWith('/api/admin/people?'));
+const personGroupHtml = () => run("adminQueueGroup('person', adminLive.walk.person, adminLive.next.person, adminState())");
+for (const reason of ['owner_review_unavailable', 'person_authority_legacy']) {
+  livePersonPage = (queue, after) => {
+    if (after === null) return walkPage([], 'c1');
+    if (reason === 'person_authority_legacy') throw Object.assign(new Error(reason), {code: reason});
+    return walkPage([], null, {[queue]: reason});
+  };
+  requests = [];
+  window.location.href = 'http://127.0.0.1/admin?queue=localization-missing';
+  await run('adminRender()');
+  await settle();
+  assert.equal(personReads().length, 2, reason);
+  const cursor = run('adminLive.next.person');
+  assert.ok(cursor, 'the old cursor is kept');
+  assert.match(personGroupHtml(), new RegExp(`data-admin-unavailable="${reason}">Очередь недоступна\\. [А-Я]`));
+  assert.doesNotMatch(personGroupHtml(), /data-admin-exhausted|обход завершён/);
+  assert.match(personGroupHtml(), /data-admin-more="person"/);
+  livePersonPage = () => walkPage([livePerson('actor/found', 'missing')], null);
+  requests = [];
+  await run("onAdminMore('person')");
+  assert.deepEqual(personReads().map(request => new URL(request.path, 'http://127.0.0.1').searchParams.get('cursor')), [cursor], 'the walk resumes from the kept cursor');
+  assert.match(personGroupHtml(), /person:actor\/found/);
+  assert.doesNotMatch(personGroupHtml(), /data-admin-unavailable/);
+}
+livePersonPage = (_queue, after) => walkPage([], after === null ? 'c1' : after + 'x');
+let releaseWalk;
+const walkHeld = new Promise(resolve => {releaseWalk = resolve;});
+let peopleReads = 0;
+pauseAdminReads = async () => {if (++peopleReads > 5) await walkHeld;};
+requests = [];
+window.location.href = 'http://127.0.0.1/admin?queue=localization-missing';
+const walking = run('adminRender()');
+for (let turn = 0; turn < 500 && peopleReads <= 5; turn++) await new Promise(resolve => setTimeout(resolve, 0));
+assert.ok(peopleReads > 5);
+assert.equal(run('adminLive.walk.person.walking'), true, 'the walk is running');
+pauseAdminReads = null;
+await run(`onAdminView({target:{closest(){return {getAttribute(){return 'health';}};}},preventDefault(){},metaKey:false,ctrlKey:false,shiftKey:false,altKey:false,button:0})`);
+assert.equal(run('adminLive.walk.person.walking'), false);
+const readsAtStop = personReads().length;
+releaseWalk();
+await walking;
+await settle();
+assert.ok(personReads().length <= readsAtStop + 1, 'no page is asked after the held one');
+assert.equal(url().pathname, '/admin/health');
+livePersonPage = null;
+
 console.log('Admin shell: live snapshot, URL state, history, pagination, empty, error, stale-pin and health view states passed');

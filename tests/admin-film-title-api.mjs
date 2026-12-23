@@ -218,10 +218,10 @@ const generationBefore = snapshotText(programmeKey);
   const found = await call('/api/admin/films/film%3Ad5');
   assert.equal(found.body.item.preferred, OWNER);
   assert.ok(found.body.item.aliases.some(alias => alias.value === DICTIONARY));
-  const stalePin = await call('/api/admin/overview?pin=' + encodeURIComponent(pin));
+  const stalePin = await call('/api/admin/people?q=kept&pin=' + encodeURIComponent(pin));
   assert.equal(stalePin.status, 409);
   assert.equal(stalePin.body.error, 'stale_pin');
-  const oldShape = await call('/api/admin/overview?pin=' + encodeURIComponent('1|' + G1 + '|ptr-1|prog-1|titles-1|people-1'));
+  const oldShape = await call('/api/admin/people?q=kept&pin=' + encodeURIComponent('1|' + G1 + '|ptr-1|prog-1|titles-1|people-1'));
   assert.equal(oldShape.status, 400);
   assert.equal(oldShape.body.error, 'invalid_pin');
 }
