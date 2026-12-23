@@ -180,6 +180,8 @@ const Anticipated=(()=>{
   changed();
   // The server's list is the truth (ids, epoch); a read started before this write is not reused.
   loading=null;
+  // AIR-1066: a saved change published its Event with it; the journal is read so its toast appears, as after a Started mark.
+  if(saved&&typeof loadEvents==='function')loadEvents();
   if(!absent)await load();
   return saved;
  }

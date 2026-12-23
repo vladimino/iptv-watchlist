@@ -472,6 +472,9 @@ export const FILES={
  "guide-page-model.mjs": {
   "suite": "core"
  },
+ "guide-page-refresh.mjs": {
+  "suite": "core"
+ },
  "page-titles.mjs": {
   "suite": "core"
  },
@@ -964,6 +967,10 @@ export const FILES={
  "migration-0095-film-anticipation.mjs": {
   "suite": "core",
   "note": "AIR-1047. Numbered 0095 film anticipation: refusals (wrong predecessor, partial schema, repeat, missing trigger, incomplete 0094), no existing object changed, constraints, no backfill, no downgrade. Assignment is not an apply GO."
+ },
+ "anticipation-events.mjs": {
+  "suite": "core",
+  "note": "AIR-1066. One Event per bell change in the same D1 batch: repeats, automatic removal and a lost reply publish nothing more; an Event failure changes nothing."
  },
  "film-anticipation.mjs": {
   "suite": "core",

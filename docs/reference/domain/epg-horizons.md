@@ -68,7 +68,7 @@ The known end is the feed's last show (from `retained`), never the display edge,
 
 ## The «Программа» section
 
-The one exception to the rolling +24 hours above is `/guide` ([ADR 0284](../../adr/0284-programme-section-choose-films-by-tv-channel.md) decision 4): it shows the stored rows of `[asOf − 72 h, asOf + 168 h)`. Beyond publication + 24 hours only Watchlist matches are stored, and the feed says so at the start of its future part and at its end. It shows the phase of each show, never a film state, and changes no storage, matching or other display horizon.
+The one exception to the rolling +24 hours above is `/guide` ([ADR 0284](../../adr/0284-programme-section-choose-films-by-tv-channel.md) decision 4): it shows the stored rows of `[asOf − 72 h, asOf + 168 h)`. Beyond publication + 24 hours only Watchlist matches are stored, and the feed says so at its end ([ADR 0288](../../adr/0288-programme-section-shows-one-channel-with-compact-cards.md)). It shows the show on air, never a film state, and changes no storage, matching or other display horizon.
 
 ## Film availability on these horizons
 

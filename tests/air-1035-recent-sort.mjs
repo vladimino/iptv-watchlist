@@ -6,7 +6,7 @@ import {sqliteSync} from './sqlite-session.mjs';
 import {d1Standin} from './d1-standin.mjs';
 import * as Index from '../src/domain/film-search-index.js';
 import * as Reader from '../src/film-search-reader.js';
-import * as Anticipation from '../src/film-anticipation.js';
+import {setAnticipationVisible} from '../src/anticipation-events.js';
 import {writeObservation, observe} from '../src/personal-facts.js';
 import {personalTouchStatements} from '../src/personal-updated.js';
 import {backfill, parseArgs} from '../scripts/air-1035-recent-backfill.mjs';
@@ -27,6 +27,7 @@ function world(upTo = Infinity) {
   exec(file, script);
   return {file, env: {DB: d1Standin(file)}};
 }
+const Anticipation = {setAnticipation: (env, filmId, anticipated, options) => setAnticipationVisible(env, filmId, anticipated, () => ({filmId, lid: null, tmdb: '10', title: 'Film', year: null}), options)};
 const deps = {authority: async () => ({state: 'open', generation: 2}), displayTitles: async ids => ({titles: new Map(ids.map(id => [id, {value: TITLES[id.slice(5)], tier: 'owner'}]))})};
 const search = (env, params) => Reader.filmSearchResponse(env, params, deps);
 async function all(env, params) {
@@ -75,7 +76,7 @@ const value = (file, id) => sql(file, `SELECT personal_updated_at AS at FROM fil
 // ---- writers: only a real change ----
 {
   const {file, env} = world();
-  exec(file, `INSERT INTO personal_stage (stage,state,generation,flip_generation,updated_at) VALUES ('A','open',1,1,'${T}'),('B','open',1,1,'${T}');`);
+  exec(file, `INSERT INTO personal_stage (stage,state,generation,flip_generation,updated_at) VALUES ('A','open',1,1,'${T}'),('B','open',1,1,'${T}');` + "UPDATE event_authority SET mode='d1',generation=1,switched_at='2026-12-08T11:00:00.000Z' WHERE id=1;");
   await Anticipation.setAnticipation(env, 'film:a', true, {now: () => Date.parse('2026-12-10T09:00:00.000Z')});
   assert.equal(value(file, 'a'), '2026-12-10T09:00:00.000Z');
   await Anticipation.setAnticipation(env, 'film:a', true, {now: () => Date.parse('2026-12-11T09:00:00.000Z')});
