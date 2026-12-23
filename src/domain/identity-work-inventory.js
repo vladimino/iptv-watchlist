@@ -103,12 +103,35 @@ export function candidateRows(doc, sha, {nowMs, admissions, isRetryable}) {
       title: typeof item.name === 'string' ? item.name : null, year: Number.isInteger(item.year) ? item.year : null, shortCode: code, archiveSha256: sha,
       provenance: [{source: 'letterboxd_archive', ref: sha}, ...(item.chunk !== undefined && item.chunk !== null ? [{source: 'archive_chunk', ref: String(item.chunk)}] : [])],
       observedAt, lastProgressAt, ageMs: ageOf(nowMs, observedAt || item.registeredAt),
-      film: confirmed === true && (item.state === 'verified' || item.state === 'removed') ? {filmId: link.filmId, proof: link.proof} : null,
+      film: confirmed === true && (item.state === 'verified' || item.state === 'removed') ? {filmId: link.filmId, proof: link.proof, tmdbId: link.tmdb} : null,
       observedHints: [],
       source: {chunk: item.chunk ?? null, rating: item.rating ?? null, enrichment: item.enrichment ?? null, retryOf: item.retryOf ?? null, historicalTmdb: item.historicalTmdb ?? null, stopped: stopped ? true : false},
     });
   }
   return rows;
+}
+
+// AIR-1033: the claim lookup of each Film lane row, as [filmId, scheme, value] by the key the row is stored under: a Film id names its Film; a `tmdb_<n>` or Letterboxd id is resolved through its claim.
+export function filmClaimKeys(rows) {
+  const keys = [];
+  for (const row of rows) {
+    if (row.type !== 'film') continue;
+    const key = row.film.storedId ?? row.film.filmId;
+    const tmdb = /^tmdb_([1-9]\d{0,11})$/.exec(key);
+    if (tmdb) keys.push([row.film.filmId, 'tmdb', tmdb[1]]);
+    else if (key.startsWith('film:')) keys.push([row.film.filmId, 'film', key]);
+    else if (!key.startsWith('tmdb_')) keys.push([row.film.filmId, 'letterboxd', key]);
+  }
+  return keys;
+}
+// `claims` are the trusted TMDB movie claims of those Films as {id, tmdb}. A Film with two different ids gets none.
+export function attachTmdbIds(rows, claims) {
+  const byFilm = new Map();
+  for (const claim of claims) if (MOVIE_ID.test(String(claim.tmdb))) (byFilm.get(claim.id) || byFilm.set(claim.id, new Set()).get(claim.id)).add(String(claim.tmdb));
+  return rows.map(row => {
+    const ids = row.type === 'film' ? byFilm.get(row.film.filmId) : null;
+    return ids?.size === 1 ? {...row, film: {...row.film, tmdbId: [...ids][0]}} : row;
+  });
 }
 
 // Limbo items become rows of their own lanes, unchanged inside `source`. Several issues of one Film are one row.

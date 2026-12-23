@@ -496,11 +496,14 @@ assert.match(html, /<a class="admin-more" href="\/admin\/identity" id="group-bac
 {
   const qctx = vm.createContext({});
   vm.runInContext(fs.readFileSync('src/admin/identity-work-view.js', 'utf8'), qctx);
-  const rowHtml = qctx.iwRowHtml({key: 'film:tmdb_500', type: 'film', status: 'x', reason: null, disposition: 'blocked', title: 'Тихий берег', year: 2001, film: {filmId: 'tmdb_500', proof: 'canonical'}, provenance: []});
+  // AIR-1033: the real id shape. The TMDB id is the row's own `film.tmdbId`, never read out of the Film id.
+  const filmRow = film => qctx.iwRowHtml({key: 'film:' + film.filmId, type: 'film', status: 'x', reason: null, disposition: 'blocked', title: 'Тихий берег', year: 2001, film: {proof: 'canonical_film', ...film}, provenance: []});
+  const rowHtml = filmRow({filmId: 'film:Ab1x', storedId: 'Ab1x', tmdbId: '500'});
   assert.match(rowHtml, /href="\/admin\/identity\/group\?tmdbId=500"/, 'a Film row links to the group page');
   assert.doesNotMatch(rowHtml, /<form|method=/, 'the queue gets an anchor, not a form');
   assert.doesNotMatch(qctx.iwRowHtml({key: 'epg:k', type: 'epg_observation', status: 'x', disposition: 'blocked', title: 't', provenance: []}), /identity\/group/, 'a row without a trusted movie has no link');
-  assert.doesNotMatch(qctx.iwRowHtml({key: 'film:tmdb_tv_5', type: 'film', status: 'x', disposition: 'blocked', title: 't', film: {filmId: 'tmdb_tv_5'}, provenance: []}), /identity\/group/, 'a television id has no link');
+  for (const film of [{filmId: 'film:Ab1x', storedId: 'Ab1x'}, {filmId: 'film:tmdb:500', storedId: 'tmdb_500'}, {filmId: 'film:Ab1x', tmdbId: '0'}, {filmId: 'film:Ab1x', tmdbId: '5"><x'}])
+    assert.doesNotMatch(filmRow(film), /identity\/group/, 'no confirmed TMDB movie id, no link: ' + JSON.stringify(film));
   const vctx = vm.createContext({});
   vm.runInContext(fs.readFileSync('src/admin/discovery-recovery-view.js', 'utf8').replace(/^export /gm, ''), vctx);
   const answer = trusted => ({identity: {available: false, reason: 'index_not_current', coverage: {}, trusted}, observation: {key: 'k|2001'}, target: {key: 'k|2001'}});
