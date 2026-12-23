@@ -326,3 +326,12 @@ The scored resolver ([AIR-69](https://trello.com/c/FlcWZX7W)) was accepted befor
 ## Canonical Person reads (Accepted target, AIR-982)
 
 [ADR 0270](../../adr/0270-canonical-person-search-detail-and-owner-editor-in-admin.md) (**Accepted** 2026-12-21) adds Person search, detail and filmography reads over the shared canonical reader; they write nothing, are bounded and indexed, branch on `canonical_person_authority.mode` and answer typed `unavailable` instead of reading the programme snapshot. **Deployed** (22 December 2026); [0092 is applied](../../evidence/d1-migration/air-982-0092-apply-2026-12-22.md), but name search and browse are still unbuilt until the term index is [backfilled and its marker opened](../../runbooks/person-search-index-backfill.md). Id, key and roleId lookups, detail and filmography do not use the index.
+
+## Live reads of owning facts (Proposed target, [ADR 0273](../../adr/0273-admin-reads-owning-d1-facts-live-and-by-bounded-reads.md))
+
+Not current behavior: the sections above stay the contract until a surface switches. The proposal replaces the pinned snapshot and in-memory paging with:
+
+- **Population:** programme members of the current published run, read per request (default), or all admitted Films and People (explicit filter). An unmapped or doubly owned member is a typed row without an action.
+- **Queues:** predicates over current facts. A predicate that cannot be evaluated is `unavailable`, never `0`.
+- **Cursors:** keyset, bound to the query and not to any data version. A publication or edit never makes one stale; counts and pages may drift.
+- **Writes:** unchanged, with their own version checks. The title review stays limited to Films in the programme.
