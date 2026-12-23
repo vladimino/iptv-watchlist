@@ -97,6 +97,8 @@
           </div>
           <p class="catalog-status" role="status" aria-live="polite" data-catalog-status></p>
           <ul class="catalog-list" data-catalog-list></ul>
+          <div class="activity-tail" data-catalog-sentinel aria-hidden="true"></div>
+          <p class="activity-loading" role="status" data-catalog-loading hidden><span class="activity-spinner" aria-hidden="true"></span>Загружаем ещё фильмы…</p>
           <div class="catalog-actions"><button type="button" class="catalog-button" data-catalog-more hidden>Показать ещё</button><button type="button" class="catalog-button" data-catalog-retry hidden>Повторить</button></div>
         </section>
         <div class="period-tabs" role="group" aria-label="Период показов"><button data-period="all" aria-pressed="true">Все показы <span id="count-all"></span></button><button data-period="archive" aria-pressed="false">Архив <span id="count-archive"></span></button><button data-period="soon" aria-pressed="false">Скоро <span id="count-soon"></span></button></div>
@@ -203,6 +205,7 @@
     </footer>
   </main>
   <script src="/return-home.js"></script>
+  <script src="/scroll-tail.js"></script>
   <script src="/film-availability.js"></script>
   <script src="/film-search.js"></script>
   <script src="/catalog-search.js"></script>

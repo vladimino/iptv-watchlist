@@ -7,7 +7,7 @@ import {scoped} from '../scripts/bundle-scope.mjs';
 
 const html = fs.readFileSync('public/index.html', 'utf8');
 const css = fs.readFileSync('public/styles.css', 'utf8');
-const app = scoped('src/domain/film-search.js','FilmSearch')+'\n'+fs.readFileSync('public/return-home.js', 'utf8') + '\n' + fs.readFileSync('public/app.js', 'utf8').replace(/init\(\);\s*$/, '');
+const app = scoped('src/domain/film-search.js','FilmSearch')+'\n'+fs.readFileSync('public/return-home.js', 'utf8') + '\n' + fs.readFileSync('public/scroll-tail.js', 'utf8') + '\n' + fs.readFileSync('public/app.js', 'utf8').replace(/init\(\);\s*$/, '');
 
 // 1. Markup and styles.
 {
