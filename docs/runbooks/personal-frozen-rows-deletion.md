@@ -105,7 +105,7 @@ DELETE FROM ratings_document WHERE key IN ('letterboxd/facts/links.json','letter
 
 Never in scope: `letterboxd/ratings/raw/*`, `letterboxd/imports/*/raw/*`, `letterboxd/admissions/verified-films.json`, `letterboxd/display-exclusion.json`, `admin/actions/letterboxd_*`, `enrichment/films/*`, and every R2 object not listed above.
 
-## Execution
+## Slice 1 execution
 
 1. Preflight (read only): preconditions, the deployed Worker version, inventory, digests, R2 size and ETag per key. Any drift stops the run and needs a new GO. The deployed version must be built from commit `3235ef0f` or a descendant (after the final Personal retirement, it also removes the fallback to the deleted view); after deletion, never roll back below that code.
 2. Before-image: export the exact D1 rows (all columns) and the six R2 objects with their HTTP and custom metadata to a private location outside the repository. Verify that the export reproduces the pinned digests and ETags. Record the D1 Time Travel bookmark.
