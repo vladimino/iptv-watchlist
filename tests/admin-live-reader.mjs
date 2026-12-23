@@ -68,6 +68,7 @@ exec(file, [
   // A second role record of C: today two programme People, live one.
   extraRecord(C, CL),
   dimension(H, 'Исторический', 'reviewed', 'dictionary', 'dictionary'),
+  personSource(EXTRA[0], 'wikidata', 'Экстра Словарная'),
   personSource(N, 'wikidata', 'Первое Имя'),
   extraRecord(N, 'person:actor/two-names-b'), personSource('person:actor/two-names-b', 'wikidata', 'Второе Имя'),
   credit(A, A, 'film:heat', 'actor'), credit(B, B, 'film:heat', 'actor', 1), credit(H, H, 'film:heat', 'actor', 2), credit(P, P, 'film:heat', 'actor', 3), credit(N, N, 'film:heat', 'actor', 4),
@@ -88,20 +89,26 @@ const body = {runId: 'run1', updatedAt: AT, films: [
   doc('tmdb_5', {tmdbId: '5', original: 'Five', ...synopsis, directors: [role(C, 'Carl Known')], actors: [role(CL, 'Carl Known')]}),
   doc('mess', {tmdbId: '66', original: 'Mess', ...synopsis, actors: [role(D, 'Dee Unnamed', 'Dee Unnamed', {nameConflicts: [{value: 'Ди', source: 'letterboxd', reason: 'name_conflict'}]})], directors: []}),
   // Today's programme record holds the first ten actors of a Film (parseFilm).
-  doc('held', {tmdbId: '70', original: 'Held', ...synopsis, directors: [], actors: EXTRA.slice(0, 10).map((id, i) => role(id, 'Extra ' + i))}),
+  doc('held', {tmdbId: '70', original: 'Held', ...synopsis, directors: [], actors: EXTRA.slice(0, 10).map((id, i) => role(id, 'Extra ' + i, i === 1 ? 'Экстра Из Программы' : 'Extra ' + i))}),
   doc('dual', {tmdbId: '71', original: 'Dual', ...synopsis}),
   doc('ghost', {original: 'Ghost'}),
   doc('old', {tmdbId: '80', original: 'Old', metadataAt: '2020-01-01T00:00:00.000Z'}),
   doc('bare', {original: 'Bare', ...synopsis}),
   doc('verified', {original: 'Verified', titleRu: 'Проверено', titleStatus: 'verified', ...synopsis}),
   doc('cached', {original: 'Cached', titleRu: 'Из Кэша', titleStatus: 'provisional', ...synopsis}),
-  doc('fresh', {original: 'Fresh', ...synopsis}),
+  doc('fresh', {original: 'Fresh', titleConflicts: [{value: 'Заменённый', source: 'dictionary', reason: 'unresolved'}], ...synopsis}),
   doc('clash', {original: 'Clash', titleConflicts: [{value: 'Из Программы', source: 'dictionary', reason: 'unresolved'}], ...synopsis}),
   doc('reviewed', {original: 'Reviewed', ...synopsis}),
 ]};
+// A review whose owner name differs from the live name: the shared rule keeps the displaced one as an `owner_kept` conflict and an alias. EXTRA[0] has an accepted name, EXTRA[1] only the programme one.
+const ownerEntry = value => ({localization: {status: 'reviewed', value, provenance: {authority: 'owner'}}});
 const reviews = {
-  films: {reviewed: {aliases: [{value: 'Owner Alias', provenance: {added: 'alias'}}], localizationConflicts: [{value: 'Спорно', source: 'wikidata', reason: 'owner_kept'}]}},
-  people: {[A]: {aliases: [{value: 'Anna Review Alias'}], localizationConflicts: [{value: 'Аня', source: 'wikidata', reason: 'owner_kept'}]}},
+  films: {
+    // Applied (it has an alias): its conflicts replace the programme copy's ones. Not applied (conflicts only): today ignores it.
+    fresh: {aliases: [{value: 'Fresh Alias', provenance: {added: 'alias'}}], localizationConflicts: []},
+    cached: {localizationConflicts: [{value: 'Не Применён', source: 'wikidata', reason: 'owner_kept'}]},
+    reviewed: {aliases: [{value: 'Owner Alias', provenance: {added: 'alias'}}], localizationConflicts: [{value: 'Спорно', source: 'wikidata', reason: 'owner_kept'}]}},
+  people: {[EXTRA[0]]: ownerEntry('Экстра Владельца'), [EXTRA[1]]: ownerEntry('Другой Владельца'), [A]: {aliases: [{value: 'Anna Review Alias'}], localizationConflicts: [{value: 'Аня', source: 'wikidata', reason: 'owner_kept'}]}},
 };
 const entry = (kind, key, value) => `INSERT INTO owner_review_entry (kind,source_key,payload_json,identity_link,identity_state,generation) VALUES (${q(kind)},${q(key)},${q(JSON.stringify(value))},NULL,'unlinked',1);`;
 exec(file, `INSERT INTO published_epg_generation (programme_run_id,phase,published_at,payload_sha256,created_at) VALUES ('run1','published',${q(AT)},'x',${q(AT)});`
@@ -176,8 +183,7 @@ const gate = await CanonicalCatalogReader.catalogReaderGate(env);
 const titles = plain(await CanonicalCatalogReader.catalogTitlesFromD1(env, body.films, gate));
 const names = plain(await CanonicalCatalogReader.catalogPeopleFromD1(env, plain(adminProgrammePeople(body)), gate));
 assert.equal(names[H.slice(7)].status, 'provisional', 'a historical name is provisional in today\'s dictionary');
-const owner = value => ({localization: {status: 'reviewed', value, provenance: {authority: 'owner'}}});
-const today = plain(adminProjection(body, titles, names, AT, {films: {...reviews.films, tmdb_5: owner('Пять'), held: owner('Решено')}, people: reviews.people}));
+const today = plain(adminProjection(body, titles, names, AT, {films: {...reviews.films, tmdb_5: ownerEntry('Пять'), held: ownerEntry('Решено')}, people: reviews.people}));
 
 const members = (records, queue, key, unit) => records.filter(item => AdminQuery[unit === 'film' ? 'filmQueueCounts' : 'personQueueCounts']([item])[queue] === 1).map(key).sort();
 const FILM_QUEUES = ['localization-missing', 'localization-provisional', 'localization-conflict', 'identity-unresolved', 'identity-ambiguous', 'identity-rejected', 'metadata-missing', 'metadata-stale', 'metadata-failed', 'external-id-conflict'];
@@ -226,6 +232,13 @@ assert.deepEqual(difference(PERSON_QUEUES, shared(today.people, item => 'person:
 });
 const liveOf = id => livePeople.items.find(item => item.personId === id), todayOf = id => today.people.find(item => 'person:' + item.roleId === id);
 for (const id of same) assert.deepEqual([liveOf(id).preferred, liveOf(id).localization.status], [todayOf(id).preferred, todayOf(id).localization.status], 'preferred name and status as today: ' + id);
+// The displaced name of an owner-reviewed Person stays a conflict and stays searchable.
+for (const [id, displaced] of [[EXTRA[0], 'Экстра Словарная'], [EXTRA[1], 'Экстра Из Программы']]) {
+  assert.deepEqual(liveOf(id).localizationConflicts.map(item => [item.value, item.reason, item.origin]), [[displaced, 'owner_kept', 'review']]);
+  assert.ok(liveOf(id).aliases.some(alias => alias.value === displaced), 'searchable by ' + displaced);
+  assert.ok(AdminQuery.personQueueCounts([todayOf(id)])['localization-conflict'] === 1 && todayOf(id).aliases.some(alias => alias.value === displaced), 'as today');
+}
+assert.deepEqual([record('cached').localizationConflicts, record('fresh').localizationConflicts, record('fresh').todayConflict], [[], [], false]);
 assert.deepEqual([liveOf(H).localization.status, liveOf(P).preferred, liveOf(P).localization.status, liveOf(D).preferred], ['provisional', 'Прог Из Программы', 'provisional', null]);
 
 // ---- search inputs: everything today's queue search reads is in the live record ----
@@ -239,8 +252,12 @@ assert.deepEqual(gaps(today.people, livePeople.items, {before: item => 'person:'
 // ---- what the live conflict queue adds over today ----
 assert.deepEqual(plain(await Live.countAdminLiveConflictAdditions(env)), {
   films: {population: 13, today: 2, live: 2, added: 1, addedOnlyByHeld: 1},
-  people: {population: 18, today: 2, live: 2, added: 1, addedOnlyByHeld: 0},
+  people: {population: 18, today: 4, live: 4, added: 1, addedOnlyByHeld: 0},
 });
+// The operator script runs the reader as a module, outside the bundle: the same counts through its read-only guard.
+const operator = await import('../scripts/admin-live-conflict-count.mjs');
+const offline = await import('../src/admin-live-reader.js');
+assert.deepEqual(await offline.countAdminLiveConflictAdditions(operator.readOnly(env)), plain(await Live.countAdminLiveConflictAdditions(env)));
 
 // ---- the batched name-fact reader: the statement count does not depend on the number of Persons ----
 const bulk = Array.from({length: 500}, (_, i) => ['person:tmdb_actor/' + (1000 + i), 'Bulk ' + i]);

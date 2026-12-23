@@ -2,6 +2,8 @@
 // slices S2, S3, S5 and S8 wire it. SELECTs only: no write, no R2, no provider call, no snapshot, pin or read model.
 // Admin states no rule of its own here. Titles come from the shared display title resolver (ADR 0243), Person names from the shared name policy, key holders from the canonical Person key rule, Film claims
 // from the admission writer's claim rule, and the queue predicates stay in src/domain/admin-query.js: the records below have the shape that library reads.
+// The owner-review overlay is today's own: `adminPersonSubject` / `adminApplyOwnerFilm` (src/admin/read.js) over `personView` (src/domain/film-person.js) and the shared `reconcilePersonName`. Those sources are
+// plain scripts of the Worker scope, not modules: the bundle provides the names, and an offline caller loads them first (scripts/admin-live-domain.mjs). A missing one is a ReferenceError, never a skipped rule.
 // What could not be read is typed, never zero: the field is left off the record and the queue code is named in `unavailable` with the reason. A held or moved authority throws (the caller answers 503).
 import {PROGRAMME_CREDITS_SQL,programmeHolders,PERSON_NAME_FACTS_SQL,PERSON_ORIGINAL_SQL,database,failed,many,readAuthority,readServedMarker,readSource} from './film-person-authority.js';
 import {typedClaimVerdict} from './canonical-catalog-reader.js';
@@ -115,7 +117,7 @@ async function programmeCopy(env,runId){
    epgTitle:title&&title!==film.original&&title!==film.titleRu?title:null,
    original:text(film.original),tmdbId:film.tmdbId==null||film.tmdbId===''?null:String(film.tmdbId),
    aliases:[text(film.titleRu),...(Array.isArray(film.aliases)?film.aliases:[]).map(item=>text(item)||text(item?.value))].filter(Boolean),
-   conflicted:Array.isArray(film.titleConflicts)&&film.titleConflicts.length>0,
+   conflicts:Array.isArray(film.titleConflicts)?film.titleConflicts:[],
   });
  }
  for(const item of [...(body.people?.directors||[]),...(body.people?.actors||[])])person(item);
@@ -236,7 +238,9 @@ async function filmRecords(env,gate,members,reviews,copy){
   const reviewKeys=[key,...externalIds.filter(item=>item.trusted&&!item.conflicting).map(item=>item.scheme==='letterboxd'?item.value:item.scheme==='tmdb'?'tmdb_'+item.value:null)];
   const entry=reviews.films?.[reviewKeys.find(item=>item&&reviews.films?.[item])]||null;
   const owner=ownerText(entry);
-  const conflicts=mergeConflicts(named.localizationConflicts,conflictItems(entry?.localizationConflicts,'review'));
+  // Today's Film overlay: an entry is applied only with an owner title, aliases or title reviews, and then its conflicts REPLACE the programme copy's ones.
+  const overlaid=list=>conflictItems(adminApplyOwnerFilm({aliases:[],localizationConflicts:list},entry).localizationConflicts,'review');
+  const conflicts=mergeConflicts(named.localizationConflicts,overlaid([]));
   const record={
    id:filmId,storedId:key,filmId,mapping:'mapped',
    originalTitle:row.original_title??null,epgTitle:copied?.epgTitle??null,preferred:owner??named.title.value??null,year:row.year??null,
@@ -246,7 +250,7 @@ async function filmRecords(env,gate,members,reviews,copy){
    title:named.title,
   };
   if(titles&&!reviews.reason){record.localization=owner?{status:'reviewed',value:owner}:named.localization;record.localizationConflicts=conflicts;}
-  record.todayConflict=!!copied?.conflicted||conflictItems(entry?.localizationConflicts,'review').length>0;
+  record.todayConflict=overlaid(copied?.conflicts||[]).length>0;
   return record;
  });
  return {items,unavailable};
@@ -291,12 +295,18 @@ async function nameFacts(env,list,aliases){
 // The Person records of the queue library over the facts above. -> {items, unavailable, readAt}. Pass the `runId` of a programme page to get today's programme inputs.
 export async function readAdminLivePeople(env,ids,{aliases=false,runId=null,readAt=new Date().toISOString()}={}){
  const list=idList(ids),held=await personGate(env),gate=await filmGate(env),reviews=await reviewsOf(env),copy=runId?await programmeCopy(env,runId):null;
- const answer=await personRecords(env,list,aliases,reviews,copy);
+ const answer=await personRecords(env,list,aliases,reviews,copy,readAt);
  await filmStill(env,gate);
  await personStill(held);
  return {...answer,readAt};
 }
-async function personRecords(env,list,wantAliases,reviews,copy){
+// Today's Person overlay of one owner-review entry over the live name (accepted, else the programme stand-in): the stored conflicts plus the `owner_kept` one for a name the owner's reviewed name displaced.
+function reviewedSubject(personId,{name,original,programmeName},entry,at){
+ const stored=name?.accepted!=null&&dictionaryNameStatus(name.status)==='reviewed'?{status:'reviewed',value:name.accepted,authority:name.status==='owner'?'owner':null}:null;
+ const view=personView({roleId:personId.slice(7),original,cacheName:stored?null:name?.accepted??programmeName,storedReviewed:stored,now:at});
+ return adminPersonSubject(view,entry,at);
+}
+async function personRecords(env,list,wantAliases,reviews,copy,readAt){
  const facts=await nameFacts(env,list,wantAliases),unavailable={...facts.unavailable};
  if(reviews.reason)for(const code of LOCALIZATION_QUEUES)unavailable[code]=reviews.reason;
  const items=[...facts.items].map(([personId,person])=>{
@@ -310,11 +320,13 @@ async function personRecords(env,list,wantAliases,reviews,copy){
   const accepted=owner??name?.accepted??null;
   const preferred=accepted??programmeName;
   const status=owner?'reviewed':name?.accepted!=null?dictionaryNameStatus(name.status):programmeName?'provisional':'missing';
-  const reviewed=conflictItems(entry?.localizationConflicts,'review');
+  const original=copied.map(item=>item.original).find(Boolean)??name?.original??null;
+  const subject=entry?reviewedSubject(personId,{name,original,programmeName},entry,readAt):null;
+  const reviewed=conflictItems(subject?.localizationConflicts,'review');
   const record={
    ...base,preferred:preferred??null,original:name?.original??copied.map(item=>item.original).find(Boolean)??null,
    name:name?{state:accepted===null?'absent':'value',value:accepted,tier:owner?'owner':name.status}:{state:'unavailable',value:null},
-   aliases:aliasItems([...(person.aliases||[]),...copied.flatMap(item=>[item.original,item.name]),...(Array.isArray(entry?.aliases)?entry.aliases.map(item=>text(item)||text(item?.value)):[])]),
+   aliases:aliasItems([...(person.aliases||[]),...copied.flatMap(item=>[item.original,item.name]),...(subject?.aliases||[]).map(item=>item.value),...(Array.isArray(entry?.aliases)?entry.aliases.map(item=>text(item)||text(item?.value)):[])]),
    // The key-conflict rule of the canonical Person card: a rejected assertion, or a key held by another or by several People. The role ids are today's search keys. Unreadable key holders are null, never "none".
    externalIds:externalIds?[...externalIds.map(item=>({scheme:item.scheme,value:item.value,holder:item.holder,conflicting:item.holder==='other'||item.holder==='ambiguous'||item.assertions.some(assertion=>assertion.conflicting)})),...recordIds.map(id=>({scheme:'letterboxd-role',value:id.slice(7),conflicting:false}))]:null,
    identity:{status:'resolved'},
@@ -342,7 +354,7 @@ export async function readAdminLiveProgramme(env,{kind,aliases=false,readAt=new 
  let items=[];
  const unavailable={};
  for(const batch of batches){
-  const answer=kind==='film'?await filmRecords(env,gate,batch,reviews,copy):await personRecords(env,batch,aliases,reviews,copy);
+  const answer=kind==='film'?await filmRecords(env,gate,batch,reviews,copy):await personRecords(env,batch,aliases,reviews,copy,readAt);
   items=items.concat(answer.items);
   Object.assign(unavailable,answer.unavailable);
  }
