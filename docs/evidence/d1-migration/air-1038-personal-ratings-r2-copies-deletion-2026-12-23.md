@@ -20,4 +20,4 @@ The Worker reads these keys from R2 only when the Ratings domain is not authorit
 
 ## Limits
 
-No independent second readback, HTTP sample or Worker log read was made for these two objects. The throwaway script is not committed.
+A separate agent repeated the readback with list and head only: both keys absent, the same two objects left under the prefix. No HTTP sample or Worker log read was made. The throwaway script is not committed.
