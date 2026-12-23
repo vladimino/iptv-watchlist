@@ -1,0 +1,35 @@
+# ADR 0287: «Программа» shows one channel at a time, with owner filters and compact cards
+
+**Status:** Accepted
+**Original decision date:** 2026-12-23
+**Recorded at:** 2026-12-23
+**Approval source:** APPROVAL_SOURCE_URL
+**Related work:** [AIR-1044](https://trello.com/c/UWepTRcF)
+**Supersedes:** None. It amends decisions 1, 4, 5 and 7 of [ADR 0284](0284-programme-section-choose-films-by-tv-channel.md).
+**Superseded by:** None
+
+## Context
+
+The owner saw the delivered «Программа» section of ADR 0284 and accepted a second mockup on 23 December 2026: the feed of all channels and the full Film Card made choosing slow.
+
+## Decision
+
+1. **Navigation order**, everywhere it exists: «Главная», «Программа», «Фильмы», «Люди», «События».
+2. **Sidebar:** channel search; two segmented filters «В Watchlist» and «Просмотрено», each «Все / Да / Нет», default «Все»; a header «Все каналы» styled as a category, which is not a selection and collapses or expands every category; collapsible categories with distinct uppercase header rows, channels indented. The selected channel is marked by a background tint and lime text. Its category is open initially.
+3. **The feed always shows exactly one channel.** `/guide` without `?channel=` selects the last chosen channel (kept in browser storage), else the first channel of the first category, and writes it into the address. `?channel=<channel_id>` stays the permanent link.
+4. **Header:** «Программа» and the live availability window of the loaded index («Архив с … · Программа до …»). No intro text and no «Обновить» button; the index is still read again on return to a hidden tab. Paging buttons are «Более ранние» and «Более поздние». Days have prominent separators with a rule.
+5. **Compact card** (about 130 px on a desktop, five on a 1400×850 screen): time column, small poster (64×96, 52×78 on a phone), title with year, runtime and genres, synopsis clamped to two lines, one line of director and cast with person links, «Ещё»/«Свернуть». A status only on the show on air («В эфире · запись ≈ HH:MM», a progress bar, a lime border); no status for past or future shows, no channel name, no «Прогноз сейчас недоступен» line. Past cards are dimmer. Existing mood chips, personal rating, forecast and the «started» control stay, compactly.
+6. **Filters work over the whole feed of the channel**, including paging, anchoring and restore on Back and reload. Sidebar channel and category counters count only the shows that match. An empty result says «На этом канале нет показов под выбранные фильтры.»
+7. **Phone** (at most 760 px): a button «<channel> · фильтры» opens the sidebar.
+
+### Data of the filters
+
+Each `films` entry of `GET /api/guide/index` is `[filmId, runtimeMinutes|null, watchlist, watched]`, `watchlist` and `watched` each `1`, `0` or `null`; `facts: {watchlist, watched}` is `'ok'` or `'unavailable'`. `null` matches «Все» only. A fact that is not `'ok'` disables its filter with «сейчас недоступно» and counts as «Все».
+
+### Consequences for the screen of ADR 0284
+
+As in the accepted mockup, the feed has no «Сейчас» line: it opens at the show on air, with the show before it above. The horizon note of ADR 0284 decision 4 stays at the end of the feed and in an empty feed, and is no longer repeated at the start of the future part.
+
+## Unchanged
+
+The window of the index, the reads, show and Film identity, the effective rows, the order, paging sizes, the failure states and the absence of polling are those of ADR 0284.
