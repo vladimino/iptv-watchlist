@@ -1,0 +1,64 @@
+// AIR-1043 (ADR 0284 decisions 1, 3, 4 and 6): the two read-only routes of «Программа», GET /api/guide/index and GET /api/guide/cards.
+// The index is the window read of src/availability-reader.js joined to the channel snapshot by channelId; the cards are guideFilmCards of src/person-page-route.js.
+// It only reads D1: no write, no repair, no R2, no network. Each function answers {status, body}; the Worker serves it (a HEAD drops the body).
+import {readGuideEpoch,readGuideWindow} from './availability-reader.js';
+import {guideFilmCards} from './person-page-route.js';
+import {readSnapshot} from './epg-channel-d1.js';
+
+export const GUIDE_CHANNEL_CATALOG_UNAVAILABLE='channel_catalog_unavailable';
+// A channel id is an XMLTV id as stored on the show row: any non-empty text without control characters, bounded.
+const CHANNEL_ID=/^[^\p{Cc}]{1,100}$/u;
+const text=(a,b)=>a<b?-1:a>b?1:0;
+const invalid=reason=>({status:400,body:{state:'invalid',reason}});
+
+async function channelCatalog(env){
+ try{const snapshot=await readSnapshot(env);return snapshot.ok?snapshot:null;}
+ catch{return null;}
+}
+
+export async function guideIndex(env,params,{nowMs=Date.now()}={}){
+ const asked=params.getAll('channel');
+ if(asked.length>1||(asked.length===1&&!CHANNEL_ID.test(asked[0])))return invalid('invalid_channel');
+ const read=await readGuideWindow(env,{nowMs});
+ if(read.status!=='ok'&&read.status!=='partial')return {status:read.http||503,body:{state:'unavailable',reason:read.reason}};
+ const catalog=await channelCatalog(env);
+ const reasons=catalog?[...read.reasons]:[...read.reasons,GUIDE_CHANNEL_CATALOG_UNAVAILABLE];
+
+ const runtimes=new Map(read.films.map(film=>[film.filmId,film.runtimeMinutes??null]));
+ const films=[],positions=new Map(),channels=new Map();
+ for(const show of read.shows){
+  let position=positions.get(show.filmId);
+  if(position===undefined){position=films.push([show.filmId,runtimes.get(show.filmId)??null])-1;positions.set(show.filmId,position);}
+  let channel=channels.get(show.channelId);
+  if(!channel)channels.set(show.channelId,channel={rowName:null,shows:[]});
+  channel.rowName??=show.channel;
+  channel.shows.push([show.startMs/1000,show.endMs===null?null:show.endMs/1000,position,{basis:show.basis,matchReason:show.matchReason}]);
+ }
+
+ const used=new Set();
+ const listed=[...channels].sort((a,b)=>text(a[0],b[0])).map(([channelId,{rowName,shows}])=>{
+  const known=catalog?.channels.get(channelId);
+  // The effective category is the owner's, else the provider's; none is «Без категории», which the client lists last.
+  const category=known?known.ownerCategoryKey??known.categoryKey??null:null;
+  if(category!==null)used.add(category);
+  return {channelId,name:known?.name||rowName||channelId,category,shows};
+ });
+ const categories=catalog?[...catalog.categories.values()].filter(category=>used.has(category.categoryKey))
+  .sort((a,b)=>a.position-b.position||text(a.categoryKey,b.categoryKey)).map(category=>({key:category.categoryKey,name:category.name,position:category.position})):[];
+
+ let selected=null;
+ if(asked.length){
+  const channelId=asked[0],known=catalog?.channels.get(channelId),inIndex=channels.get(channelId);
+  // Without the catalog nothing proves a channel unknown.
+  selected={channelId,name:known?.name||inIndex?.rowName||null,known:!catalog||!!known||!!inIndex};
+ }
+ return {status:200,body:{asOf:read.asOf,epoch:read.epoch,state:reasons.length?'partial':'ok',reasons,window:read.window,categories,channels:listed,films,selected}};
+}
+
+// `predictions` is guideFilmCards' dependency. The epoch is read after the cards; when it cannot be read it is null and the cards are still answered.
+export async function guideCards(env,params,{predictions=null,nowMs=Date.now()}={}){
+ const answered=await guideFilmCards(env,params.getAll('film'),{predictions});
+ if(!answered.ok)return invalid(answered.reason);
+ const epoch=await readGuideEpoch(env);
+ return {status:200,body:{asOf:nowMs,epoch:epoch.status==='ok'?epoch.epoch:null,films:answered.films}};
+}
