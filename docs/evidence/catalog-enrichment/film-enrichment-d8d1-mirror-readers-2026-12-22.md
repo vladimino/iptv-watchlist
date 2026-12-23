@@ -34,7 +34,7 @@ Classes: **reader** (ordinary runtime reader), **writer** (a writer's own read-m
 | `readMirror`, `sameMirror`, `publishMirror`, `src/metadata-cache.js` | metadata | writer | Unchanged. The one production read of `metadata.json` left: the cache writer compares the mirror before it replaces it |
 | `beginSync`, `src/worker.js:1990` | metadata cache (D1) | writer | Unchanged. Part of the `metadata_sync` stage |
 | `letterboxdTmdbOf`, `src/worker.js:3435`; `describeFilms`, `:3540` | metadata cache (D1) | reader of the D1 cache, not of an R2 object | Loaded the whole cache. **Now `loadMetadataRecords`: one statement over the named primary keys**, no mirror repair |
-| `src/mirror-read.js` (ADR 0177 degraded page) | none of the three | not a reader | Reads the published pointer, `programme.json` and `watchlist.json`. **Owner decision needed**, below |
+| `src/mirror-read.js` (ADR 0177 degraded page) | none of the three | gone | Removed by AIR-649 (#2023) before this change (ADR 0177 amended): a failed read is a typed `503`. Nothing to move |
 | `src/enrichment-projection.js:214`, `src/d1-enrichment.js` | metadata | text | A provenance label; the projector is retired (AIR-537) |
 | `src/domain/film-person-reader.js`, `src/domain/film-person-backfill.js` | all three | offline | Pure modules, not bundled |
 | `scripts/snapshot-store.mjs` and its importers `letterboxd-slug-inventory`, `lifecycle-diagnostics`, `lifecycle-parity`, `tmdb-tv-identity-plan` | all three | offline | Read a snapshot directory, not the Worker. Review before AIR-821 |
@@ -70,6 +70,5 @@ The parity is on synthetic rows in the real column shapes and the full migration
 ## Remaining work
 
 1. **Letterboxd Sync leaves the metadata cache.** `letterboxdTmdbOf` and `describeFilms` still take the TMDB id and label from the cache, now by key. Moving them to canonical D1 changes the identity a removal and rated-admission retention act on (a contested claim is `null` there, and a Film without a Letterboxd claim is not found by its lid), so it needs a decision and a read-only production comparison first. It blocks AIR-820.
-2. **The degraded page of ADR 0177** (`src/mirror-read.js`) is named by the D8d1 row but reads none of the three objects. Removing it changes what the page shows during a temporary D1 failure: a product decision, separate from the mirrors here.
-3. **AIR-820** stops the writers: the `metadata_sync` stage, the EPG localization mirror step and the metadata-cache mirror.
-4. **AIR-821** deletes the objects, after the offline scripts above have another source or are retired.
+2. **AIR-820** stops the writers: the `metadata_sync` stage, the EPG localization mirror step and the metadata-cache mirror.
+3. **AIR-821** deletes the objects, after the offline scripts above have another source or are retired.
