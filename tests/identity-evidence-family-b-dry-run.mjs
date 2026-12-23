@@ -12,7 +12,7 @@ import path from 'node:path';
 import {sqliteSync} from './sqlite-session.mjs';
 import {parseArgs,acquireAndPlan,sanitize,run,describeFailure,r2Source,strictBinding,r2Credentials,PRODUCTION_R2_ENDPOINT} from '../scripts/identity-evidence-family-b-dry-run.mjs';
 import {R2_ACTION_PREFIX,readFamilyBSources} from '../src/identity-evidence-family-b.js';
-import {ControlledError,UsageError} from '../scripts/letterboxd-claim-cohort-preflight-production.mjs';
+import {ControlledError,UsageError} from '../scripts/production-operator-support.mjs';
 import {PRODUCTION_ACCOUNT_ID,PRODUCTION_DATABASE_ID,PRODUCTION_DATABASE_NAME} from '../scripts/published-epg-production.mjs';
 
 const NEW='0044_identity_evidence_reconstruction_import.sql';
@@ -284,7 +284,7 @@ const mode=file=>fs.statSync(file).mode&0o777;
 
 // ---- 7b. a partial private write leaves no incomplete file ----
 {
- const {writePrivate}=await import('../scripts/letterboxd-claim-cohort-preflight-production.mjs');
+ const {writePrivate}=await import('../scripts/production-operator-support.mjs');
  const destination=path.join(root,'partial.json');const original=fs.writeSync;
  fs.writeSync=()=>{throw new Error('disk full');};
  try{assert.throws(()=>writePrivate(destination,'{"a":1}'),error=>error.code==='private_output_unavailable');}finally{fs.writeSync=original;}
