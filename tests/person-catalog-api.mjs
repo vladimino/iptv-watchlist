@@ -59,7 +59,8 @@ const idsOf = body => body.items.map(item => item.personId);
 {
   const parse = Catalog.parsePersonCatalogRequest;
   const shown = input => { const r = parse(input); return [r.order, r.direction, r.mode]; };
-  assert.deepEqual(shown({}), ['name', 'asc', 'browse']);
+  assert.deepEqual(shown({}), ['watched', 'desc', 'browse']);
+  assert.deepEqual(shown({sort: 'name'}), ['name', 'asc', 'browse']);
   assert.deepEqual(shown({q: 'clint'}), ['relevance', 'asc', 'text']);
   assert.deepEqual(shown({q: 'clint', sort: 'name', dir: 'desc'}), ['name', 'desc', 'text']);
   assert.deepEqual(shown({sort: 'films'}), ['films', 'desc', 'browse']);
@@ -96,19 +97,25 @@ exec(file, "UPDATE person_search_state SET state='open'");
 for (const q of ['!!!', ' … ', '—']) for (const rest of [{}, {sort: 'relevance'}, {sort: 'name', dir: 'desc'}, {sort: 'films'}, {role: 'actor', watchlist: '1'}]) {
   assert.deepEqual((await ask({q, ...rest})).body, {contract: 'person-catalog/1', state: 'ok', items: [], total: 0}, JSON.stringify([q, rest]));
 }
-assert.ok((await ask({q: '   '})).body.total > 0, 'blank text is no text, as in the /people screen');
+assert.ok((await ask({q: '   ', sort: 'name'})).body.total > 0, 'blank text is no text, as in the /people screen');
 assert.deepEqual(refusal(await ask({q: '!!!', dir: 'desc'})), [400, 'invalid_request', 'direction_not_supported']);
-assert.deepEqual(refusal(await ask({q: '!!!', cursor: (await ask({limit: '3'})).body.next})), [400, 'cursor_mismatch', 'query_digest']);
+assert.deepEqual(refusal(await ask({q: '!!!', cursor: (await ask({limit: '3', sort: 'name'})).body.next})), [400, 'cursor_mismatch', 'query_digest']);
 
 // ---- 3. the personal facts are not cut over: a null counter, and a typed refusal of what needs them ----
 {
-  const open = await ask({});
+  const open = await ask({sort: 'name'});
   assert.ok(open.body.items.length && open.body.items.every(item => item.counters.watched === null && Number.isInteger(item.counters.films)), 'an unreadable counter is null, never 0');
-  for (const input of [{watched: '1'}, {sort: 'watched'}, {q: 'common', watched: '1'}, {q: 'no such person at all', watched: '1'}]) {
+  for (const input of [{watched: '1'}, {sort: 'watched'}, {dir: 'desc'}, {q: 'common', watched: '1'}, {q: 'no such person at all', watched: '1'}]) {
     const answer = refusal(await ask(input));
     assert.deepEqual(answer.slice(0, 2), [503, 'unavailable'], JSON.stringify(input));
     assert.match(answer[2], /^personal_/, 'the reason names the authority');
   }
+  // The default order is our own choice: names stand in for it, with their own cursor.
+  const first = (await ask({limit: '3'})).body, byName = (await ask({limit: '3', sort: 'name'})).body;
+  assert.deepEqual([first.fallbackSort, idsOf(first)], ['name', idsOf(byName)]);
+  const second = (await ask({limit: '3', cursor: first.next})).body;
+  assert.deepEqual([second.fallbackSort, idsOf(second)], ['name', idsOf((await ask({limit: '3', sort: 'name', cursor: byName.next})).body)]);
+  assert.equal(byName.fallbackSort, undefined);
 }
 exec(file, `INSERT OR REPLACE INTO personal_stage (stage,state,generation,flip_generation,updated_at) VALUES ('A','open',3,3,'${AT}');`);
 
@@ -120,7 +127,7 @@ const stored = () => {
   return [...people.values()].map(person => ({...person, watched: [...person.films].filter(id => WATCHED.has(id)).length}));
 };
 const ON = new Set(PROGRAMME);
-function expected(people, {role, watched, watchlist, programme: current, sort = 'name', dir}) {
+function expected(people, {role, watched, watchlist, programme: current, sort = 'watched', dir}) {
   const has = (person, set) => [...person.films].some(id => set.has(id));
   const kept = people.filter(person => (!role || (role === 'both' ? person.roles.size === 2 : person.roles.has(role))) && (!watched || has(person, WATCHED)) && (!watchlist || has(person, WATCHLIST)) && (!current || has(person, ON)));
   const byName = (a, b) => Search.comparePersonSearchText(a.key, b.key) || Search.comparePersonSearchText(a.id, b.id);
@@ -214,8 +221,8 @@ async function walk(input, deps) {
 // ---- 7. cursors ----
 {
   const next = async input => (await ask({limit: '3', ...input})).body.next;
-  const browse = await next({}), text = await next({q: 'common'}), count = await next({sort: 'films'});
-  for (const [cursor, other] of [[browse, {role: 'actor'}], [browse, {dir: 'desc'}], [browse, {sort: 'films'}], [browse, {q: 'common'}], [text, {q: 'common', watched: '1'}], [text, {q: 'person'}], [text, {}], [count, {sort: 'watched'}], [count, {sort: 'films', programme: '1'}]]) {
+  const browse = await next({sort: 'name'}), text = await next({q: 'common'}), count = await next({sort: 'films'});
+  for (const [cursor, other] of [[browse, {sort: 'name', role: 'actor'}], [browse, {sort: 'name', dir: 'desc'}], [browse, {sort: 'films'}], [browse, {q: 'common'}], [text, {q: 'common', watched: '1'}], [text, {q: 'person'}], [text, {}], [count, {sort: 'watched'}], [count, {sort: 'films', programme: '1'}]]) {
     assert.deepEqual(refusal(await ask({...other, cursor})), [400, 'cursor_mismatch', 'query_digest'], JSON.stringify(other));
   }
   for (const cursor of ['x', browse + '0', 'a'.repeat(2001)]) assert.deepEqual(refusal(await ask({cursor})).slice(0, 2), [400, 'invalid_cursor']);
@@ -225,7 +232,7 @@ async function walk(input, deps) {
   assert.deepEqual(refusal(await ask({cursor: admin.body.next})).slice(0, 2), [400, 'cursor_mismatch'], 'an Admin cursor does not continue the catalog');
   // The generation of the Person authority moved.
   const moved = {gate: async () => ({authority: {mode: 'canonical', generation: 2}})};
-  for (const [input, cursor] of [[{}, browse], [{q: 'common'}, text], [{sort: 'films'}, count]]) assert.deepEqual(refusal(await ask({...input, cursor}, moved)), [409, 'stale_cursor', 'authority_moved']);
+  for (const [input, cursor] of [[{sort: 'name'}, browse], [{q: 'common'}, text], [{sort: 'films'}, count]]) assert.deepEqual(refusal(await ask({...input, cursor}, moved)), [409, 'stale_cursor', 'authority_moved']);
 }
 
 // ---- 8. a merge between two pages ----
@@ -271,14 +278,18 @@ for (const [preferred, original] of [[null, null], ['', ' '], ['!!!', null], [' 
   assert.deepEqual((await ask({programme: '1'}, {programme: programme('complete', [])})).body, {contract: 'person-catalog/1', state: 'ok', items: [], total: 0, programme: {state: 'complete'}}, 'a readable empty programme is a proven empty list');
   // An authority that moves during the read.
   const moving = () => { let calls = 0; return {authorities: async () => ({personal: {...personal, generation: (calls += 1)}, watchlist})}; };
-  assert.ok((await ask({}, moving())).body.items.every(item => item.counters.watched === null), 'an unfiltered page only loses the counter');
+  assert.ok((await ask({sort: 'name'}, moving())).body.items.every(item => item.counters.watched === null), 'an unfiltered page only loses the counter');
   for (const input of [{watched: '1'}, {sort: 'watched'}]) assert.deepEqual(refusal(await ask(input, moving())), [503, 'unavailable', 'film_facts_moved']);
   // Only the authority that moved counts: a moved Watchlist costs nothing but a Watchlist filter, and a moved personal authority does not refuse one.
   const listMoves = () => { let calls = 0; return {authorities: async () => ({personal, watchlist: {...watchlist, generation: (calls += 1)}})}; };
   assert.deepEqual((await ask({}, listMoves())).body, (await ask({})).body, 'the watched counters stay');
   assert.equal((await ask({watched: '1', sort: 'watched'}, listMoves())).http, 200);
-  assert.deepEqual(refusal(await ask({watchlist: '1'}, listMoves())), [503, 'unavailable', 'film_facts_moved']);
-  const listed = await ask({watchlist: '1'}, moving());
+  assert.deepEqual(refusal(await ask({sort: 'name', watchlist: '1'}, listMoves())), [503, 'unavailable', 'film_facts_moved']);
+  const stood = await ask({}, moving());
+  assert.deepEqual([stood.http, stood.body.fallbackSort, stood.body.items.every(item => item.counters.watched === null)], [200, 'name', true], 'facts that move mid-read cost the order and the counter, not the list');
+  const watchedCursor = (await ask({limit: '3'})).body.next;
+  assert.deepEqual(refusal(await ask({limit: '3', cursor: watchedCursor}, moving())), [409, 'stale_cursor', 'order_unavailable'], 'a list never changes order between pages');
+  const listed = await ask({sort: 'name', watchlist: '1'}, moving());
   assert.ok(listed.http === 200 && listed.body.items.length > 0 && listed.body.items.every(item => item.counters.watched === null && item.counters.films !== null));
   let generation = 0;
   assert.deepEqual(refusal(await ask({}, {gate: async () => ({authority: {mode: 'canonical', generation: (generation += 1)}})})), [503, 'unavailable', 'person_generation_moved']);
@@ -349,7 +360,7 @@ const NOW = Date.parse(AT), H = 3600000;
   // Every statement, those of a read batch included, under the D1 limits on bound parameters, compound SELECTs and expression depth.
   const statements = [], stats = {read: 0, written: 0};
   const env = {DB: d1Standin(file, {rowStats: stats, maxBinds: 100, compoundSelect: 5, exprDepth: 100, onQuery: text => { statements.push(text); }, onBatch: list => { statements.push(...list.map(item => item.text)); }})};
-  const requests = [{}, {role: 'both'}, {watched: '1'}, {watchlist: '1'}, {programme: '1'}, {watched: '1', watchlist: '1', programme: '1', role: 'both'}, {sort: 'films'}, {sort: 'watched', watched: '1'}, {sort: 'watched', programme: '1'}, {q: 'common', watched: '1', watchlist: '1', programme: '1'}, {q: 'common', sort: 'watched'}, {q: ALIASED}];
+  const requests = [{}, {sort: 'name'}, {sort: 'name', role: 'both'}, {role: 'both'}, {watched: '1'}, {watchlist: '1'}, {programme: '1'}, {watched: '1', watchlist: '1', programme: '1', role: 'both'}, {sort: 'films'}, {sort: 'watched', watched: '1'}, {sort: 'watched', programme: '1'}, {q: 'common', watched: '1', watchlist: '1', programme: '1'}, {q: 'common', sort: 'watched'}, {q: ALIASED}];
   for (const input of requests) {
     const before = statements.length;
     assert.equal((await ask({...input, limit: '3'}, {}, env)).http, 200);

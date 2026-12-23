@@ -20,6 +20,7 @@ import {accountedFetch,exactBinding} from './identity-evidence-writer-production
 import {pacedFetch} from './canonical-person-o2-production.mjs';
 import {readOnly,unbound} from './canonical-person-name-link-production.mjs';
 import {readPersonSchema} from '../src/canonical-person-key.js';
+import {readTvLinkAnchor} from '../src/canonical-person-name-link.js';
 import {emitStatement,readControl,readUniversal} from '../src/catalog-enrichment-store.js';
 import {createCoordinator} from '../src/upstream-cooldown.js';
 
@@ -37,7 +38,7 @@ const rowsOf=async(db,sql,params=[])=>{const out=await db.prepare(sql).bind(...p
 // Armed and not finished: the signal waits, or the Film's credits row it reopened is still due (a transport retry included).
 export const outstanding=async db=>Number((await rowsOf(db,`SELECT COUNT(*) AS n FROM enrichment_signal s WHERE ${OURS} AND s.cause_ref=? AND (s.state='pending' OR EXISTS (SELECT 1 FROM catalog_enrichment_state r WHERE r.film_id=s.subject AND r.part='credits' AND r.source='letterboxd' AND r.status='due'))`,[CAUSE]))[0]?.n);
 
-// -> {reason} (not armed) or {tmdb, rows} (the credits rows the consumed signal reopens)
+// -> {reason} (not armed) or {tmdb | tmdbTv, rows} (the credits rows the consumed signal reopens)
 export async function examine(db,filmId,{universal}){
  const state=await rowsOf(db,'SELECT part,source,slot,status,reason,held FROM catalog_enrichment_state WHERE film_id=? ORDER BY part,source,slot',[filmId]);
  const rows=state.filter(row=>row.part==='credits'&&row.source==='letterboxd'&&row.status!=='not_applicable');
@@ -47,14 +48,16 @@ export async function examine(db,filmId,{universal}){
  if(signal?.digest===causeDigest(filmId))return {reason:'already_armed'};
  const anchors=await rowsOf(db,"SELECT scheme,value FROM film_external_id WHERE film_id=? AND scheme IN ('tmdb','letterboxd') AND trusted=1 AND conflicting=0",[filmId]);
  const only=scheme=>{const values=anchors.filter(row=>row.scheme===scheme).map(row=>row.value);return values.length===1?values[0]:null;};
- if(!only('tmdb'))return {reason:'no_trusted_tmdb'};
+ // a Film admitted as TMDB TV is linked through its lone trusted TV id (ADR 0283)
+ const tv=only('tmdb')?null:await readTvLinkAnchor(db,filmId);
+ if(!only('tmdb')&&!tv)return {reason:'no_trusted_tmdb'};
  if(!only('letterboxd'))return {reason:'no_letterboxd_anchor'};
  if(state.some(row=>row.status==='identity_disagreement'))return {reason:'identity_disagreement'};
  if(rows.some(row=>Number(row.held)===1))return {reason:'held'};
  // an unfinished row is already the producer's work (it links on that pass), and an occupancy gap is reopened by the producer itself
  if(!rows.every(row=>['complete','complete_with_gaps'].includes(row.status)&&row.reason!=='credits_other_namespace'))return {reason:'not_complete'};
  if(!universal&&!(await rowsOf(db,'SELECT 1 AS x FROM catalog_enrichment_member m JOIN catalog_enrichment_scope c ON c.scope=m.scope AND c.enabled=1 WHERE m.film_id=? LIMIT 1',[filmId])).length)return {reason:'no_enabled_scope'};
- return {tmdb:only('tmdb'),rows:rows.map(row=>({slot:Number(row.slot),status:row.status}))};
+ return {...(tv?{tmdbTv:tv}:{tmdb:only('tmdb')}),rows:rows.map(row=>({slot:Number(row.slot),status:row.status}))};
 }
 
 async function* walk(db,{films,after}){
