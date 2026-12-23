@@ -301,7 +301,21 @@ flowchart LR
     obs --> answer
 ```
 
+## Not implemented: the «Программа» section ([ADR 0284](../adr/0284-programme-section-choose-films-by-tv-channel.md), Accepted)
+
+**Future design.** Nothing below exists in the code; the ADR is accepted and implementation is separate work. A page `/guide` to choose films by TV channel: a sidebar of channels by category with showing counters, and a feed with one full Film Card per show, opened around now and extended in both directions on the client. One read returns the window index of accepted shows, the other composes up to 24 cards; both compose everything by `film.id` from the published show rows and the owning domains; no programme document, R2 copy or storage-key bridge is read ([mockup](../adr/assets/0284-programme-mockup.html)).
+
+```mermaid
+flowchart LR
+    page["Future page /guide"] --> index["Future GET /api/guide/index"]
+    page --> cards["Future GET /api/guide/cards"]
+    index --> batch["One D1 batch: head, window rows, identity"]
+    batch --> rows["published_epg_show (pinned run, carry-over)"]
+    batch --> claims["film, film_redirect and identity claims"]
+    index --> channels["epg_channel and categories"]
+    cards --> facts["Card facts of up to 24 Films by film.id"]
+```
+
 ## «Особо жду» (Accepted, not implemented; [ADR 0285](../adr/0285-anticipated-films-are-a-separate-owner-preference.md))
 
 Accepted target, not current behavior. A bell toggle on programme cards, Finds cards and the Film page sets one owner preference per canonical Film. The browser would read `GET /api/anticipated` and match cards by the returned typed ids; an unknown state is shown as disabled, never as off. A main-page filter «Особо жду» (`anticipated=1`, kept by filter presets) would only narrow the programme cards, shortlist and Finds, with their counters; it adds no Films. A separate `/films` catalog filter «Особо жду» (`canticipated=1`, search filter `anticipated=true`) lists every active subscription; a subscribed Film outside the main-page set is managed on its Film page.
-
