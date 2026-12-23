@@ -182,6 +182,7 @@ html.film-screen .status-footer,html.events-screen .status-footer{margin-top:28p
 /* In the narrow tiles the reserved room split a long surname mid-word: the word stays whole there and the control wraps alone when it does not fit. */
 .film-people-tiles .person-card-name{overflow-wrap:break-word}
 .film-people-tiles .person-card-name>:has(+.credit-filter){display:inline-block;width:min-content;max-width:100%;padding-right:0;vertical-align:bottom}
+.film-people-tiles .person-card-name:not(:has(.credit-filter)){width:min-content;max-width:100%}
 .credit-filter{display:inline-flex;align-items:center;justify-content:center;isolation:isolate;position:relative;width:32px;height:32px;margin:-4px -4px -4px -26px;padding:0;border:0;border-radius:50%;background:none;color:var(--muted);vertical-align:middle}
 .credit-filter::before{content:"";position:absolute;inset:4px;z-index:-1;border:1px solid #465044;border-radius:50%}
 .credit-filter:hover{color:var(--lime)}
