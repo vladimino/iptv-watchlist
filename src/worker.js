@@ -3781,6 +3781,8 @@ async function routeRequest(request,env,execution){
     const wbox={},watchlist=await composeWatchlistRead(env,await loadJSON(pinned,'watchlist.json'),data,wbox);
     const merged=programmeWithWatchlist(data,watchlist);
     stageDone('watchlist');
+    // AIR-993: the page reads none of the catalog list (about 7 thousand Films, most of a 15 MB answer), so it asks without it and no catalog is read for it.
+    if(url.searchParams.get('catalog')==='none')delete merged.catalogFilms;
     let catalog=null;
     if(Array.isArray(merged.catalogFilms)&&merged.catalogFilms.length){
      try{const publication=await epgPublication(env);catalog=await catalogGenerationCopy(env,publication,data.runId||null,'discovered-films.json',programmeCatalogProjection(merged.catalogFilms));}
