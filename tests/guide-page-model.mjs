@@ -56,4 +56,24 @@ assert.equal(M.alive([show(NOW - 72 * HOUR), show(NOW - 72 * HOUR + 1)], NOW).le
   assert.equal(M.range(list, small.view).to - M.range(list, small.view).from, M.PAGE);
   assert.deepEqual(M.reanchor(list, view, anchor, []), {view: null, anchor: null});
 }
+// A restored view whose shows have all left is not blank: a page from the next show in order (AIR-1044 review).
+{
+  const list = series(100), gone = {first: M.keyOf(show(list[0].start - 50 * HOUR, 'a', 'old1')), last: M.keyOf(show(list[0].start - 40 * HOUR, 'a', 'old2'))};
+  const settled = M.settle(list, gone, gone.first, NOW);
+  assert.deepEqual([M.range(list, settled.view), settled.anchor.filmId], [{from: 0, to: M.PAGE}, 'f0']);
+  // Past the end of the list: the last page. Without a view: the first view. An empty list changes nothing.
+  const late = {first: M.keyOf(show(NOW + 500 * HOUR)), last: M.keyOf(show(NOW + 600 * HOUR))};
+  assert.deepEqual(M.range(list, M.settle(list, late, null, NOW).view), {from: 76, to: 100});
+  assert.deepEqual(M.settle(list, null, null, list[50].start).view, M.initialView(list, list[50].start));
+  assert.deepEqual(M.settle([], gone, gone.first, NOW), {view: gone, anchor: null});
+}
+// A restored anchor that no longer exists gives its place to the next show in order, which the view includes; a present one stays.
+{
+  const list = series(100), view = {first: M.keyOf(list[10]), last: M.keyOf(list[20])}, without = list.filter((_, i) => i !== 15);
+  assert.equal(M.settle(without, view, M.keyOf(list[15]), NOW).anchor.filmId, 'f16');
+  assert.equal(M.settle(list, view, M.keyOf(list[15]), NOW).anchor.filmId, 'f15');
+  const tail = M.settle(list.filter((_, i) => i !== 20), view, M.keyOf(list[20]), NOW);
+  assert.deepEqual([tail.anchor.filmId, tail.view.last.filmId], ['f21', 'f21']);
+  assert.equal(M.nextAt(list.slice(0, 5), M.keyOf(list[90])), 4);
+}
 console.log('Guide page model: order, 72-hour edge, first view, paging, trim, tie group and anchoring passed');

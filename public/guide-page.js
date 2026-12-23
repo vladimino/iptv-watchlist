@@ -70,7 +70,20 @@ const GuideModel = (() => {
     if (to - from < PAGE) {to = Math.min(newList.length, from + PAGE); from = Math.max(0, to - PAGE);}
     return {view: viewOf(newList, from, to), anchor: keyOf(newList[next])};
   }
-  return {ARCHIVE_MS, PAGE, VIEW_MAX, compare, keyOf, idOf, flatten, alive, byChannel, range, initialView, extendLater, extendEarlier, reanchor};
+  // The next show in order for a key that may be gone: the first one not before it, else the last one; -1 in an empty list.
+  const nextAt = (list, key) => Math.min(lowerBound(list, key), list.length - 1);
+  // A view kept from earlier (history state, or one the clock has emptied) is made to show something: when none of its shows is left, a page from
+  // the next show in order; a missing anchor gives its place to the next show in order, which the view then includes.
+  function settle(list, view, anchor, now) {
+    if (!list.length) return {view, anchor: null};
+    let {from, to} = range(list, view);
+    if (!view) ({from, to} = range(list, initialView(list, now)));
+    else if (from >= to) {from = Math.min(nextAt(list, view.first), Math.max(0, list.length - PAGE)); to = Math.min(list.length, from + PAGE);}
+    if (!anchor) return {view: viewOf(list, from, to), anchor: null};
+    const at = nextAt(list, anchor);
+    return {view: viewOf(list, Math.min(from, at), Math.max(to, at + 1)), anchor: keyOf(list[at])};
+  }
+  return {ARCHIVE_MS, PAGE, VIEW_MAX, nextAt, settle, compare, keyOf, idOf, flatten, alive, byChannel, range, initialView, extendLater, extendEarlier, reanchor};
 })();
 
 const GuidePage = (() => {
@@ -191,9 +204,9 @@ const GuidePage = (() => {
     return {key: {start: Number(node.dataset.start), channelId: node.dataset.channelId, filmId: node.dataset.filmId}, top: node.getBoundingClientRect().top};
   }
   function place(anchor) {
-    const id = M.idOf(anchor.key), node = items().find(item => item.dataset.key === id);
+    const nodes = items(), keys = nodes.map(item => ({start: Number(item.dataset.start), channelId: item.dataset.channelId, filmId: item.dataset.filmId}));
+    const node = nodes[M.nextAt(keys, anchor.key)];
     if (node) window.scrollBy(0, node.getBoundingClientRect().top - anchor.top);
-    return !!node;
   }
 
   // Keeps the nodes that did not change, so an opened synopsis and the focus survive a repaint.
@@ -307,6 +320,11 @@ const GuidePage = (() => {
   function paint(keep) {
     if (!active || !root) return;
     const anchor = keep || (restore ? null : anchorCard());
+    if (index) {
+      const settled = M.settle(list(), view, restore?.anchor?.key, now());
+      view = settled.view;
+      if (settled.anchor) restore.anchor = {key: settled.anchor, top: restore.anchor.top};
+    }
     paintChannels();
     $('[data-guide-refresh]').disabled = !index && !unavailable;
     reconcile($('.guide-feed'), feedBlocks());
@@ -327,7 +345,7 @@ const GuidePage = (() => {
     for (const show of M.alive(shows, time)) {
       for (const at of [show.start, show.end ?? (show.runtime > 0 ? show.start + show.runtime * 60000 : null), show.start + M.ARCHIVE_MS]) if (at > time && at < next) next = at;
     }
-    if (next !== Infinity) timer = setTimeout(() => paint(), Math.min(next - time + 20, 3600000));
+    if (next !== Infinity) timer = setTimeout(() => {paint(); readCards();}, Math.min(next - time + 20, 3600000));
   }
 
   // The view and the first visible show live in the history entry, so Back and a reload return to them.
