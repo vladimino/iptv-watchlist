@@ -15,7 +15,7 @@ import {changeWriter} from '../src/identity-evidence-writer.js';
 import {parseArgs,readManifest,run,guardedTransport,isAllowedWrite,isRead,preconditions,strictBinding,describeFailure} from '../scripts/identity-evidence-family-b-import.mjs';
 import {acquireAndPlan} from '../scripts/identity-evidence-family-b-dry-run.mjs';
 import {PRODUCTION_ACCOUNT_ID,PRODUCTION_DATABASE_ID,PRODUCTION_DATABASE_NAME} from '../scripts/published-epg-production.mjs';
-import {ControlledError,UsageError} from '../scripts/letterboxd-claim-cohort-preflight-production.mjs';
+import {ControlledError,UsageError} from '../scripts/production-operator-support.mjs';
 
 const NEW='0044_identity_evidence_reconstruction_import.sql';
 const files=fs.readdirSync('migrations').filter(name=>/^\d{4}_.*\.sql$/.test(name)).sort();

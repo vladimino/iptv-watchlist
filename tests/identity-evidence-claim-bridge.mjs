@@ -5,6 +5,7 @@
 // absent / off / pending / on (insert only while pending or on, decided at COMMIT time, so a flip between preparing and committing is honest); a schema without the control tables (one commit-time guard, never nothing);
 // atomicity (a failed guard or a colliding row rolls the claim back; nothing is half written); a valid duplicate (same event or a different event with the same root) adds nothing; a different root is a different key;
 // retries (first committed attempt decides, a lost hand-over stays rootless), and, through the REAL receipt protocol (section 13): a lost response after commit (rooted and rootless first commit, opposite hand-over on retry), a first rooted batch failed before commit and retried rootless or rooted once due, and the pre-0042 guard refusing a real receipted batch before the replan; statement counts; rollback of the writer to `off` keeps history; and the dormant wiring (nothing flips a writer, no reader).
+import {FACTS_SQL} from './personal-g1-numbered.mjs';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -33,7 +34,8 @@ assert.ok(chain.includes(WRITER_FILE));
 const full=path.join(root,'full.sqlite'),before=path.join(root,'before.sqlite');
 assert.equal(sqlite(full,chain.map(read).join('\n')).status,0);
 sqlite(full,"UPDATE owner_review_authority SET mode='d1',generation=1 WHERE id=1");
-assert.equal(sqlite(before,chain.slice(0,chain.indexOf(WRITER_FILE)).map(read).join('\n')).status,0);
+assert.equal(sqlite(before,chain.slice(0,chain.indexOf(WRITER_FILE)).map(read).join('\n')+'\n'+FACTS_SQL).status,0);
+for(const template of [full,before])assert.equal(sqlite(template,"INSERT INTO personal_stage (stage,state,generation,flip_generation,updated_at) VALUES ('A','open',1,1,'2026-11-01T00:00:00.000Z')").status,0);
 
 const VERIFY="UPDATE film_person_baseline SET state='loading',reference='t' WHERE id=1;UPDATE film_person_baseline SET state='verified' WHERE id=1;";
 const EMPTY='4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945';
@@ -51,19 +53,11 @@ function database(template=full){
  return file;
 }
 const envOf=(file,options)=>({DB:d1Standin(file,options)});
-const putDoc=(file,key,value)=>{const text=JSON.stringify(value);assert.equal(sqlite(file,"DELETE FROM ratings_document WHERE key="+q(key)+";INSERT INTO ratings_document (key,part,body,etag,updated_at) VALUES ("+q(key)+",0,"+q(text)+",'"+sha(text)+"','"+U+"');").status,0);};
-const getDoc=(file,key)=>{const r=rows(file,"SELECT body FROM ratings_document WHERE key="+q(key));return r.length?JSON.parse(r[0].body):null;};
 const seedFilm=(file,k)=>assert.equal(sqlite(file,"INSERT INTO film (id,contract_version,canonical_identity,original_title,updated_at) VALUES ('"+FID(k)+"',2,'tmdb:"+k+"','Kept Title','"+U+"');INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting,provenance_json) VALUES ('"+FID(k)+"','tmdb','"+k+"',1,0,NULL);").status,0);
-const seedRatings=(file,lid,k)=>{
- const key='tmdb-'+k;
- assert.equal(sqlite(file,"INSERT INTO ratings_view (alias_id,fact_key,watched,actual_rating,watchlist,rating_known,updated_at) VALUES ("+q(lid)+","+q(key)+",NULL,NULL,1,0,'"+U+"');INSERT OR IGNORE INTO ratings_view (alias_id,fact_key,watched,actual_rating,watchlist,rating_known,updated_at) VALUES ('tmdb_"+k+"',"+q(key)+",NULL,NULL,1,0,'"+U+"');").status,0);
- const index=getDoc(file,'letterboxd/facts/links.json')||{};
- index['letterboxd:'+lid]=key;index['tmdb:'+k]=key;
- putDoc(file,'letterboxd/facts/links.json',index);
- putDoc(file,'letterboxd/facts/films/'+key+'.json',{schemaVersion:1,factKey:key,links:{letterboxd:lid,tmdb:String(k)},redirectTo:null,migrating:null});
-};
-const proved=(template=full,lid='AAA1',k=1)=>{const file=database(template);seedFilm(file,k);seedRatings(file,lid,k);return file;};
-const ledger=file=>rows(file,'SELECT * FROM film_identity_evidence ORDER BY seq');
+// The Stage A side of one pair (AIR-1039, the only pair proof): the lineage of both legacy keys and an eligible ledger proof `same_work(lid, movie)`. Its row is a fixture, marked `seed-` so that `ledger` below lists only the rows the claim adds.
+const seedPair=(file,lid,k)=>assert.equal(sqlite(file,"INSERT INTO personal_lineage (legacy_key,film_id,manifest_id,created_at) VALUES ('lb-"+lid+"','"+FID(k)+"',NULL,'"+U+"'),('tmdb-"+k+"','"+FID(k)+"',NULL,'"+U+"');INSERT INTO film_identity_evidence (evidence_key,film_id,subject_kind,subject_value,relation,object_kind,object_value,polarity,route,method,source_root,observed_at,origin,request_id,recorded_at) VALUES ('"+sha('seed:'+lid+':'+k)+"','"+FID(k)+"','letterboxd_lid','"+lid+"','same_work','tmdb_movie','"+k+"','asserts','ratings_diary','page_check','"+sha('seed-root:'+lid)+"','"+U+"','live','seed-"+lid+"','"+U+"')").status,0);
+const proved=(template=full,lid='AAA1',k=1)=>{const file=database(template);seedFilm(file,k);seedPair(file,lid,k);return file;};
+const ledger=file=>rows(file,"SELECT * FROM film_identity_evidence WHERE request_id NOT LIKE 'seed-%' ORDER BY seq");
 const claims=(file,k=1)=>rows(file,"SELECT value FROM film_external_id WHERE film_id='"+FID(k)+"' AND scheme='letterboxd' ORDER BY value").map(row=>row.value);
 const receipts=file=>rows(file,'SELECT request_id,operation,origin,target_id,state FROM canonical_write_receipt ORDER BY created_at,request_id');
 const revision=(file,k=1)=>Number(one(file,"SELECT revision FROM canonical_revision WHERE kind='film' AND id='"+FID(k)+"'")??0);
@@ -269,7 +263,7 @@ for(const state of ['pending','on']){
  const out=await applyLetterboxdClaim(env,{...REQ,lid:'AAA1',tmdb:'1',root:ROOT_A});
  assert.equal(out.state,'written','the claim is written exactly as before on a schema without the ledger extensions');
  assert.equal(one(file,"SELECT COUNT(*) FROM sqlite_master WHERE name='identity_evidence_writer'"),0);
- assert.equal(one(file,'SELECT COUNT(*) FROM film_identity_evidence'),0);
+ assert.equal(ledger(file).length,0);
  // A batch prepared before 0042 cannot commit after it was applied (that would be a silent gap inside a coverage interval); it fails and the caller replans.
  const raced=proved(before),racedEnv=envOf(raced);
  const prepared=await claimBridgeEvidence(racedEnv,{filmId:FID(1),lid:'AAA1',root:ROOT_A})({requestId:'req-raced',at:T});
@@ -323,7 +317,7 @@ for(const state of ['pending','on']){
  assert.equal(typeof withRoot.evidence,'function');
  const bare=await replanLetterboxdClaim(renv,{lid:'AAA1',tmdb:'1',filmId:FID(1),now:()=>T});
  assert.equal(typeof bare.evidence,'function','a receipt reconciler that has no hand-over writes a rootless claim, which carries only its exempt witness (ADR 0227)');
- { const hook=await bare.evidence({requestId:'req-bare',at:T});assert.equal(hook.before.length,1,'one witness and no bridge row');assert.match(hook.before[0][0],/identity_evidence_commit_witness/);assert.ok(!hook.before.some(([sql])=>/INTO film_identity_evidence/.test(sql)));assert.equal(hook.after.length,1); }
+ { const hook=await bare.evidence({requestId:'req-bare',at:T});assert.equal(hook.before.length,2,'the hoisted pair-proof assertion, one witness and no bridge row');assert.match(hook.before[0][0],/^WITH RECURSIVE[\s\S]*INSERT INTO film_person_cas/);assert.match(hook.before[1][0],/identity_evidence_commit_witness/);assert.ok(!hook.before.some(([sql])=>/INTO film_identity_evidence/.test(sql)));assert.equal(hook.after.length,1); }
  assert.equal(await filmExternalIdsDigest(withRoot),await filmExternalIdsDigest(bare));
  assert.equal((await planLetterboxdClaim(renv,{lid:'AAA1',tmdb:'1'})).verdict,'pass');
 }
@@ -331,7 +325,7 @@ for(const state of ['pending','on']){
 // ===== 10. the producer path: ensureLetterboxdClaims hands each pair's own root; the owner backfill hands none =====
 {
  const file=proved(),env=envOf(file);
- seedFilm(file,2);seedRatings(file,'BBB2',2);seedFilm(file,3);seedRatings(file,'CCC3',3);
+ seedFilm(file,2);seedPair(file,'BBB2',2);seedFilm(file,3);seedPair(file,'CCC3',3);
  await setState(env,'on');
  const out=await ensureLetterboxdClaims(env,{enabled:true,now:()=>T,pairs:[
   {lid:'AAA1',tmdb:'1',root:ROOT_A},
@@ -352,7 +346,7 @@ for(const state of ['pending','on']){
 // ===== 11. rollback of the activation (writer off) keeps history; a code path that never hands a root never writes =====
 {
  const file=proved(),env=envOf(file);
- seedFilm(file,2);seedRatings(file,'BBB2',2);
+ seedFilm(file,2);seedPair(file,'BBB2',2);
  await setState(env,'on');
  assert.equal((await applyLetterboxdClaim(env,{...REQ,lid:'AAA1',tmdb:'1',root:ROOT_A})).state,'written');
  await op(env,WRITER,'break',{breakFrom:new Date(ISO0).toISOString()});
@@ -368,8 +362,6 @@ for(const state of ['pending','on']){
  assert.deepEqual(writers,['src/identity-evidence-writer.js'],'only the operator helper writes the transitions, and nothing in the Worker calls it');
  const readers=sources.filter(name=>/FROM film_identity_evidence/.test(fs.readFileSync(name,'utf8')));
  assert.deepEqual(readers,['src/claim-ledger-veto.js','src/film-aggregate-resolver.js','src/historical-inferred-ledger.js','src/identity-evidence-family-a.js','src/identity-evidence-fence.js','src/identity-evidence-import.js','src/identity-evidence-refusal.js','src/identity-evidence-writer.js','src/identity-evidence.js','src/identity-work-archive-evidence-read.js'],'AIR-847 adds the typed Film resolver as a reader of the same_work rows (opt-in pairVeto, no caller enables it); the AIR-624 veto query and the inert AIR-623 inventory read are not imported by the claim unit, the Worker or the identity-work route; Diary and facts never read the ledger');
- const backfill=fs.readFileSync('src/letterboxd-claim-backfill.js','utf8');
- assert.ok(!/\broot\b/.test(backfill.replace(/\/\/.*$/gm,'')),'the owner backfill hands over no root: its writes are ineligible for bridge evidence');
  const facts=fs.readFileSync('src/letterboxd-facts.js','utf8');
  assert.ok(/ensureLetterboxdClaims\(env,\{pairs\}\)/.test(facts),'the import path offers its pairs without a root (an archive digest is not a page check)');
  const claim=fs.readFileSync('src/canonical-letterboxd-claim.js','utf8');
@@ -500,6 +492,7 @@ for(const retryRoot of [ROOT_A,undefined]){
   assert.equal(claimed.state,'written');
   assert.equal(sqlite(file,"INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting,provenance_json) VALUES ('"+FID(2)+"','letterboxd','AAA1',0,0,NULL)").status,0,'an existing untrusted target row');
   const evidenceBefore=ledger(file).length;
+  assert.equal(sqlite(file,"DELETE FROM personal_lineage").status,0,'the merge under test is the Film merge; the Personal lineage fixture of the claim is not part of it');
   const merged=await mergeFilms(env,{from:FID(1),to:FID(2),expected:{from:revision(file,1),to:revision(file,2)},at:T,evidence:{verified:true}});
   assert.equal(merged.merged,true,state+': the merge commits');
   assert.equal(one(file,'SELECT COUNT(*) FROM identity_evidence_commit_witness'),0,'the merge leaves no witness');

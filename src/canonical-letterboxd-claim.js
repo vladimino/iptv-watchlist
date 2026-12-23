@@ -3,17 +3,15 @@
 // `catalogFilmIdentityBridge` / `catalogStartedFilm` answer `absent` for a published lid whose Film exists and whose Ratings alias is unambiguous (the AIR-549 acceptance 404 `Unknown film`).
 // WHAT. ONE targeted, fenced claim for an EXISTING Film, and nothing else: no Film is created, no alias, title, rating, membership or Started mark is touched, and no title/year/slug is ever used.
 // PROOF (all independent of the caller; every item must hold, otherwise the verdict is `conflict` or `not_proved` and NOTHING is written):
-//   1. both authorities are served: the Film/Person marker is `d1`/`open` and the ratings domain is `d1`/`open`, and neither generation moved between the first and the last read;
-//   2. the CURRENT, authoritative Ratings link is unambiguous: the facts link index maps `letterboxd:<lid>` and `tmdb:<n>` to the same key, no other alias carries it, and the fact record says the same (this lid, this movie, not redirected, not migrating, not an inferred title/year link); `ratings_view` is only a projection (it keeps an alias after an unlink) and can corroborate, never prove;
-//   3. canonical TMDB ownership: exactly one trusted, non-conflicting `tmdb` claim for <n> exists, its Film exists, is not a redirect source and its movie id is not retired (the reader's rule);
-//   4. no claim of the lid exists on another Film, no untrusted or conflicting claim of the lid or of the movie id exists anywhere, the Film has no other `letterboxd` claim and no untrusted or conflicting claim of either scheme, and its `canonical_identity` is null or exactly `tmdb:<n>`.
-// The proof that lives in this database is asserted AGAIN inside the fenced batch (write-time guards: ratings generation, retirement, competing claims, canonical identity); the link documents are covered by the ratings generation, which every ratings write bumps.
+//   1. the Film/Person marker is `d1`/`open` and its generation did not move between the first and the last read;
+//   2. the Personal Stage A flip is recorded and its stage is open at that generation. Before it (AIR-1039) every plan is `not_proved` / `stage_a_unavailable`;
+//   3. the relational proof of src/personal-claim-planner.js holds: lineage, canonical TMDB ownership, no competing claim and an accepted pair proof.
+// The proof that lives in this database is asserted AGAIN inside the fenced batch (write-time guards).
 // A Film that already holds the lid as its one trusted claim is `already` (a pass that writes nothing). The write is the EXISTING fenced receipted unit `film_external_ids` in its `addOnly` mode (no pruning),
 // so it is one `mutateFilm` batch with the marker generation, the Film revision (CAS) and the applied receipt; a replay with the same request id and content opens no second batch.
 // Refusals never write. `planLetterboxdClaim` is read-only (the offline/owner-private mapping and the dry run of the backfill are exactly its verdicts); `applyLetterboxdClaims` is bounded and idempotent.
 import {database,failed,many,one,readAuthority} from './film-person-authority.js';
 import {applyFilmExternalIds} from './canonical-film-external-ids-producer.js';
-import {readOwned} from './ratings-d1.js';
 import {claimFenceEvidence} from './identity-evidence-writer.js';
 import {planRelationalLetterboxdClaim} from './personal-claim-planner.js';
 
@@ -21,10 +19,7 @@ export const LETTERBOXD_CLAIM_ORIGIN='letterboxd_claim';
 export const LETTERBOXD_CLAIM_SOURCE='ratings_alias_bridge';
 export const LETTERBOXD_CLAIM_UNIT_CAP=12;
 export const VERDICTS=Object.freeze(['pass','conflict','not_proved']);
-const LINKS_KEY='letterboxd/facts/links.json';
-const FACTS_RECORD_PREFIX='letterboxd/facts/films/';
 const LID=/^[A-Za-z0-9_-]{1,80}$/;
-const FACT_KEY=/^[A-Za-z0-9_-]{1,100}$/;
 const TMDB=/^[1-9]\d{0,11}$/;
 const RETIRED_SQL="SELECT 1 AS hit FROM tmdb_retirement_decision r WHERE r.movie_id=? AND r.kind='retire' AND NOT EXISTS (SELECT 1 FROM tmdb_retirement_decision s WHERE s.supersedes_seq=r.seq) LIMIT 1";
 // AIR-618 (ADR 0215 decision 5, choice 0215-8b = C): the causal root of a bridge evidence row is the page-check digest of the very check that proved the link, handed over EXPLICITLY by the Diary or Watchlist caller that has just verified and linked
@@ -33,63 +28,6 @@ const ROOT=/^[0-9a-f]{64}$/;
 const rootOf=value=>typeof value==='string'&&ROOT.test(value)?value:null;
 const isOwn=row=>Number(row.trusted)===1&&Number(row.conflicting)===0;
 const verdict=(state,reason,extra={})=>({verdict:state,reason,...extra});
-
-async function ratingsGate(db){
- try{
-  const row=await one(db,'SELECT mode,cutover,generation FROM ratings_domain_authority WHERE id=1');
-  return row&&row.mode==='d1'&&row.cutover==='open'?{open:true,generation:Number(row.generation)}:{open:false,generation:null};
- }catch(error){
-  if(/no such table/i.test(String(error?.message||error)))return {open:false,generation:null};
-  throw failed('film_person_unavailable',error);
- }
-}
-
-// The AUTHORITATIVE current link evidence (never the projection): the Ratings facts link index and the fact record it names, both D1-owned documents read through the ratings domain. `ratings_view` is only a projection that
-// does not drop an alias on an unlink, so it can corroborate but never prove. Returns {ok:true} or {ok:false,verdict,reason}.
-async function linkEvidence(env,lid,tmdb){
- let index,record,key;
- try{
-  const links=await readOwned(env,LINKS_KEY);
-  if(!links.owned)return {ok:false,verdict:'not_proved',reason:'ratings_not_authoritative'};
-  index=links.value;
-  if(index===null||index===undefined)return {ok:false,verdict:'not_proved',reason:'ratings_link_absent'};
-  if(typeof index!=='object'||Array.isArray(index))return {ok:false,verdict:'not_proved',reason:'ratings_links_unreadable'};
-  // The record key is whatever the index says (a Diary-first link keeps `lb-<lid>` and later gains `tmdb:<n>` on the SAME key), never a key built from the movie id.
-  key=index['letterboxd:'+lid];
-  if(key===undefined)return {ok:false,verdict:'not_proved',reason:'ratings_link_absent'};
-  if(typeof key!=='string'||!FACT_KEY.test(key))return {ok:false,verdict:'conflict',reason:'ratings_link_malformed'};
-  const movie=index['tmdb:'+tmdb];
-  if(movie===undefined)return {ok:false,verdict:'not_proved',reason:'ratings_movie_link_absent'};
-  if(movie!==key)return {ok:false,verdict:'conflict',reason:'ratings_link_points_elsewhere'};
-  for(const [alias,target] of Object.entries(index))if(target===key&&alias!=='letterboxd:'+lid&&alias!=='tmdb:'+tmdb)return {ok:false,verdict:'conflict',reason:'ratings_link_ambiguous'};
-  const doc=await readOwned(env,FACTS_RECORD_PREFIX+key+'.json');
-  record=doc.value;
- }catch(error){
-  if(error?.code==='ratings_domain_not_authoritative')return {ok:false,verdict:'not_proved',reason:'ratings_not_authoritative'};
-  throw error?.code?error:failed('film_person_unavailable',error);
- }
- // The record must say the same thing as the index: this lid and this movie, not redirected and not mid-migration.
- if(!record||typeof record!=='object')return {ok:false,verdict:'not_proved',reason:'ratings_record_absent'};
- if(record.factKey!==undefined&&record.factKey!==key)return {ok:false,verdict:'conflict',reason:'ratings_record_disagrees'};
- if(record.links?.letterboxd!==lid||String(record.links?.tmdb)!==tmdb)return {ok:false,verdict:'conflict',reason:'ratings_record_disagrees'};
- if(record.redirectTo||record.migrating)return {ok:false,verdict:'conflict',reason:'ratings_record_not_settled'};
- // An INFERRED link (ADR 0104: one unique original title and year in a personal export) is a title/year match, not proof that this lid is this movie: it never yields a trusted claim, whichever flow offers it
- // (ADR 0184 decision 2b asks for an authoritative link). The import leaves two durable marks, and only it writes them: `identity` on a record that first received its lid from it, and `inferredPairs` (AIR-559),
- // an append-only list with one entry per exact lid/movie pair it attempted or linked on the record, each written and read back BEFORE the alias. A recorded `identity`, or an entry naming this pair, is refused;
- // an unknown kind or an unreadable list fails closed. Entries naming other pairs (attempts that conflicted) do not concern this link. LIMIT: a pair linked by the import before AIR-559 on a record that already
- // held facts and its lid carries neither mark and is NOT detected here; the producers therefore offer only pairs they verified themselves (see the Diary step), and the backfill needs the owner's decision.
- if(record.identity!=null)return {ok:false,verdict:'not_proved',reason:record.identity?.kind==='inferred'?'ratings_link_inferred':'ratings_link_unverified'};
- const pairs=record.inferredPairs;
- if(pairs!==undefined){
-  if(!Array.isArray(pairs))return {ok:false,verdict:'not_proved',reason:'ratings_link_unverified'};
-  for(const entry of pairs){
-   const readable=!!entry&&typeof entry==='object'&&!Array.isArray(entry)&&typeof entry.letterboxd==='string'&&entry.tmdb!=null;
-   if(!readable)return {ok:false,verdict:'not_proved',reason:'ratings_link_unverified'};
-   if(entry.letterboxd===lid&&String(entry.tmdb)===tmdb)return {ok:false,verdict:'not_proved',reason:entry.kind==='inferred'?'ratings_link_inferred':'ratings_link_unverified'};
-  }
- }
- return {ok:true,factKey:key};
-}
 
 // ADR 0255: the FILM-SIDE proof of a Letterboxd claim of an existing Film, shared (one text) by this planner and the historical rule: canonical TMDB ownership of the movie id, the Film's own identity, redirect and retirement, and no competing
 // claim of the lid or the Film. -> {refusal:{verdict,reason,filmId?}} | {owner, lids, guards}. `guards` are the write-time conditions of this part of the proof that live in this database. Read-only.
@@ -144,32 +82,13 @@ export async function planLetterboxdClaim(env,{lid,tmdb}={}){
  };
  try{
   const stage=await one(db,"SELECT state,generation,flip_generation AS flip FROM personal_stage WHERE stage='A'").catch(error=>{if(/no such table/i.test(String(error?.message||error)))return null;throw error;});
-  if(stage&&stage.flip!=null){
-   if(!(stage.state==='open'&&Number(stage.generation)===Number(stage.flip)))return await done(out('not_proved','stage_a_unavailable'));
-   const relational=await planRelationalLetterboxdClaim(env,{lid:l,tmdb:t});
-   if(relational.verdict!=='pass')return await done(out(relational.verdict,relational.reason,relational.filmId?{filmId:relational.filmId}:undefined));
-   if(relational.already)return await done(out('pass','already',{filmId:relational.filmId,already:true,generation:gate.generation}));
-   return await done(out('pass','proved',{filmId:relational.filmId,already:false,generation:gate.generation,guards:relational.guards||[],statements:relational.statements||[]}));
-  }
-  // 1. The Ratings side: a served domain, the authoritative link evidence, and the projection as corroboration only.
-  const ratings=await ratingsGate(db);
-  if(!ratings.open)return await done(out('not_proved','ratings_not_authoritative'));
-  const evidence=await linkEvidence(env,l,t);
-  if(!evidence.ok)return await done(out(evidence.verdict,evidence.reason));
-  const after=await ratingsGate(db);
-  if(!after.open||after.generation!==ratings.generation)throw failed('ratings_generation_moved');
-  const key=evidence.factKey;
-  // The projection corroborates and never proves: a row that exists must carry the authoritative key (both aliases), and no other alias may carry it; a missing row is not a conflict and not proof.
-  const views=await many(db,'SELECT alias_id,fact_key FROM ratings_view WHERE alias_id=? OR alias_id=? OR fact_key=?',[l,'tmdb_'+t,key]);
-  if(views.some(row=>(row.alias_id===l||row.alias_id==='tmdb_'+t)&&row.fact_key!==key))return await done(out('conflict','ratings_alias_points_elsewhere'));
-  if(views.some(row=>row.fact_key===key&&row.alias_id!==l&&row.alias_id!=='tmdb_'+t))return await done(out('conflict','ratings_alias_ambiguous'));
-  // 3 and 4. The Film side of the proof, shared with the historical rule (ADR 0255): canonical TMDB ownership of that movie id, and no competing claim of the lid or the Film.
-  const side=await proveFilmSide(db,l,t);
-  if(side.refusal)return await done(out(side.refusal.verdict,side.refusal.reason,side.refusal.filmId?{filmId:side.refusal.filmId}:undefined));
-  const {owner,lids}=side;
-  const guards=[{sql:"EXISTS (SELECT 1 FROM ratings_domain_authority WHERE id=1 AND mode='d1' AND cutover='open' AND generation=?)",params:[ratings.generation]},...side.guards];
-  if(lids.length)return await done(out('pass','already',{filmId:owner,already:true,generation:gate.generation}));
-  return await done(out('pass','proved',{filmId:owner,already:false,generation:gate.generation,guards}));
+  // AIR-1039: the only proof of the pair is the relational Stage A one. Before a recorded flip, on a held stage or on a schema without it, nothing is proved (the retired Ratings projection and link
+  // documents are never read).
+  if(!(stage&&stage.flip!=null&&stage.state==='open'&&Number(stage.generation)===Number(stage.flip)))return await done(out('not_proved','stage_a_unavailable'));
+  const relational=await planRelationalLetterboxdClaim(env,{lid:l,tmdb:t});
+  if(relational.verdict!=='pass')return await done(out(relational.verdict,relational.reason,relational.filmId?{filmId:relational.filmId}:undefined));
+  if(relational.already)return await done(out('pass','already',{filmId:relational.filmId,already:true,generation:gate.generation}));
+  return await done(out('pass','proved',{filmId:relational.filmId,already:false,generation:gate.generation,guards:relational.guards||[],statements:relational.statements||[]}));
  }catch(error){
   if(error?.code)throw error;
   throw failed('film_person_unavailable',error);

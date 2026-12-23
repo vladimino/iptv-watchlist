@@ -1,5 +1,5 @@
-// AIR-842 (ADR 0246 node I6a, decision 6.3/14). The DORMANT relational exit of the canonical Letterboxd claim planner: the same proof the live
-// planner module (deliberately UNCHANGED here) makes for a trusted `letterboxd` claim of an existing Film, with the ratings-side evidence replaced
+// AIR-842 (ADR 0246 node I6a, decision 6.3/14). The relational proof of the canonical Letterboxd claim planner (the live planner module routes to it, AIR-1039):
+// for a trusted `letterboxd` claim of an existing Film, with the ratings-side evidence replaced
 // by the Stage A relations —
 //   * the Film/Person authority gate is REUSED unchanged (`readAuthority`: `d1`/`open`, rechecked at return, its generation carried on a pass —
 //     ADR 0246 replaces the Ratings-side proof and pin, not the Film authority contract; an `already` pass is a no-write result the writer cannot
@@ -18,10 +18,7 @@
 // a trusted claim; its lineage and its facts stay preserved history, and its Personal attribution stays history too — it is not an additional proof
 // requirement when the pair is positively verified in the ledger. An already-trusted lid claim on the Film is its own evidence (`already`, as in
 // the live planner). There is no resolver: nothing here derives a Film from an alias spelling or a title, and no upstream call is made.
-// Nothing in the Worker imports this module (the acceptance tests prove the bundle holds none of it), it writes nothing. This is the exit ADR 0246
-// decision 6.3 names for the claim planner; the marker routing that would one day call it instead of the live planner is I2's, and the writer it
-// would feed exists only after Stage A — no activation here. The compat generation bump of decision 6.3 is NOT pinned by this planner: that is
-// the exit. The live planner keeps pinning it until the Stage A flip routes planning here, and the bump retires with its last consumer (I6b).
+// Only the live planner module imports this module, and it writes nothing. This is the exit ADR 0246 decision 6.3 names for the claim planner.
 //
 // The returned guards fit the REAL writer: `canonical-mutations.js` `guardsOf` refuses more than 12 conditions in one claim batch, and the
 // backfill contributes three caller pins (Film/Person generation, ratings generation, publication) on top of the planner's. This planner therefore

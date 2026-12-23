@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // ADR 0255 / AIR-930: the OPERATOR contract of the `historical_inferred_v1` claims for the later H2 (dry run) and H3 (owner-gated apply) STAGES of AIR-930. DORMANT: merging H1 authorizes NOTHING. H1 never runs it on production; the H3 GO is a separate
-// owner decision (not AIR-902's and not H1's). It calls no upstream and embeds no credential: the production binding is the existing strict, bounded, write-tracked D1 REST binding of scripts/letterboxd-claim-historical-production.mjs
+// owner decision (not AIR-902's and not H1's). It calls no upstream and embeds no credential: the production binding is the existing strict, bounded, write-tracked D1 REST binding of scripts/production-operator-support.mjs
 // (`--binding production`, the owner's authorized session credentials per the iptv-credentials convention), or a module exporting `createEnv()` for an offline rehearsal.
 //
 // ONE IMMUTABLE MANIFEST, MANY BOUNDED INVOCATIONS (review P1.2). `build` (H2, read only) plans the whole sealed freeze, selects the `pass` items and writes ONE private manifest: the stable per-item key, the exact item pins (Film, basis, evidence
@@ -446,13 +446,13 @@ async function main(argv){
  }
  let env,close=()=>{},candidatesOf=catalogCandidates,transport=null,halted=null;
  if(args.get('--binding')==='production'){
-  const {openProductionBinding}=await import('./letterboxd-claim-historical-production.mjs');
+  const {openProductionBinding}=await import('./production-operator-support.mjs');
   // optional pacing below the measured account rate: requests leave the process at least `--pace-ms` apart (one serial operator loop)
   const paceMs=args.has('--pace-ms')?Number(args.get('--pace-ms')):0;let nextAt=0;
   const paced=paceMs>0?async(...a)=>{const wait=Math.max(0,nextAt-Date.now());nextAt=Math.max(nextAt,Date.now())+paceMs;if(wait)await new Promise(r=>setTimeout(r,wait));return globalThis.fetch(...a);}:globalThis.fetch;
   const opened=await openProductionBinding(process.env,paced);
   env={DB:opened.binding};transport=opened.ctx?.transport??null;
-  const {writeStateOf}=await import('./letterboxd-claim-historical-production.mjs');
+  const {writeStateOf}=await import('./production-operator-support.mjs');
   halted=()=>transport?.halted?'rate_limited':(writeStateOf(opened.ctx)==='unknown'?'write_uncertain':null);
  }else{
   const mod=await import(pathToFileURL(need('--env-module')).href);

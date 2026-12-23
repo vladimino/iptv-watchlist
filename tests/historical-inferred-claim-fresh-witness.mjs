@@ -129,7 +129,7 @@ import {U,root,sqlite,rows,one,template,VERIFY,EMPTY,BASELINE,database,envOf,q,s
  }
  // G. the transport of main: strictBinding is rendered-only and the uncertainty latch has no bypass
  {
-  const Q=await import('../scripts/letterboxd-claim-historical-production.mjs');
+  const Q=await import('../scripts/production-operator-support.mjs');
   const calls=[];const adapter={describe:async()=>({}),allStrict:async()=>[],executeRendered:async()=>{calls.push('rendered');},executeEntries:async()=>{calls.push('entries');},run:async()=>{},get:async()=>null,all:async()=>[],readBatch:async()=>[]};
   const ctx={writeState:'none'};const tracked=await Q.trackWrites(adapter,ctx);
   assert.equal(tracked.executeEntries,undefined,'no bound-statement path in the operator transport');
