@@ -58,7 +58,7 @@ bad("UPDATE epg_channel_revision SET import_revision=9 WHERE id=1");
 // ===== 2. the scan path reads the policy only behind EPG_CHANNEL_POLICY (AIR-564): the owner Channel admin and the one gated Worker loader name the module =====
 const holders=[];
 for(const dir of ['src','src/admin','src/domain']){for(const name of fs.readdirSync(dir)){if(!name.endsWith('.js')||name==='epg-channel-d1.js')continue;const text=fs.readFileSync(path.join(dir,name),'utf8');if(/epg_channel|epg-channel-d1|EpgChannel/.test(text))holders.push(path.join(dir,name));}}
-assert.deepEqual(holders.sort(),['src/admin/channels-client.js','src/admin/channels.js','src/worker.js'],'only the owner-only Channel admin route (and its browser client, which names just the action header) and the flag-gated Worker loader mention the Channel module and tables');
+assert.deepEqual(holders.sort(),['src/admin/channels-client.js','src/admin/channels.js','src/guide-route.js','src/worker.js'],'only the owner-only Channel admin route (and its browser client, which names just the action header), the read-only «Программа» index (ADR 0284) and the Worker loader mention the Channel module and tables');
 for(const scan of ['src/discovery.js','src/epg-orchestration.js','src/enrichment.js','src/published-epg.js','src/discovery-workflow.js','src/mcp.js','src/monitor.js','src/continuation.js'])assert.ok(!/epg_channel|EpgChannel/.test(fs.readFileSync(scan,'utf8')),scan+' never reads the Channel policy: it is staged, not active');
 assert.ok(/scoped\('src\/epg-channel-d1\.js','EpgChannelD1'\)/.test(fs.readFileSync('build.mjs','utf8')),'the bundle includes the module for the admin route');
 {const worker=fs.readFileSync('src/worker.js','utf8');

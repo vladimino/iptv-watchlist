@@ -52,7 +52,27 @@ export async function guideIndex(env,params,{nowMs=Date.now()}={}){
   // Without the catalog nothing proves a channel unknown.
   selected={channelId,name:known?.name||inIndex?.rowName||null,known:!catalog||!!known||!!inIndex};
  }
- return {status:200,body:{asOf:read.asOf,epoch:read.epoch,state:reasons.length?'partial':'ok',reasons,window:read.window,categories,channels:listed,films,selected}};
+ return {status:200,body:{asOf:read.asOf,epoch:read.epoch,state:reasons.length?'partial':'complete',reasons,window:read.window,categories,channels:listed,films,selected}};
+}
+
+// The card of the wire: guideFilmCards' sections flattened to the Film card the page draws, each section keeping its state (ADR 0284 decision 3).
+function wireCard(card){
+ if(card.state==='unavailable')return card;
+ const {title,metadata,credits,links,prediction,presentation,personal,watchlist,started}=card;
+ const scored=prediction.mark.state==='current'||prediction.mark.state==='stale';
+ const {state:markState,...value}=prediction.mark;
+ const {state:chipState,...chips}=presentation;
+ return {filmId:card.filmId,title:title.value,titleState:title.titleState,
+  originalTitle:metadata.originalTitle??null,year:metadata.year??null,runtime:metadata.runtime??null,genres:metadata.genres??[],synopsis:metadata.synopsis??null,poster:metadata.poster??null,
+  metadata:{state:metadata.state},
+  links:{state:links.state,...(links.letterboxdLid?{letterboxdLid:links.letterboxdLid}:{}),...(links.tmdbId?{tmdbId:links.tmdbId}:{})},
+  credits,
+  prediction:{state:prediction.state,...(scored?{value:{...value,stale:markState==='stale'}}:{})},
+  chips:{state:chipState,moodIds:chips.moodIds??[],moodGroups:chips.moodGroups??[],plotMechanics:chips.plotMechanics??[]},
+  personal:{state:personal.state,rating:personal.rating.state==='rated'?personal.rating.value:null,ratingState:personal.rating.state,watched:personal.watched},
+  watchlist:{state:watchlist.state,member:watchlist.state==='unavailable'?null:watchlist.state==='present'},
+  // `present` means the control applies (`id` is what POST /api/started takes); whether the mark is on is read from GET /api/started.
+  started:{state:started.id?'present':started.state,id:started.id}};
 }
 
 // `predictions` is guideFilmCards' dependency. The epoch is read after the cards; when it cannot be read it is null and the cards are still answered.
@@ -60,5 +80,5 @@ export async function guideCards(env,params,{predictions=null,nowMs=Date.now()}=
  const answered=await guideFilmCards(env,params.getAll('film'),{predictions});
  if(!answered.ok)return invalid(answered.reason);
  const epoch=await readGuideEpoch(env);
- return {status:200,body:{asOf:nowMs,epoch:epoch.status==='ok'?epoch.epoch:null,films:answered.films}};
+ return {status:200,body:{asOf:nowMs,epoch:epoch.status==='ok'?epoch.epoch:null,films:Object.fromEntries(Object.entries(answered.films).map(([id,card])=>[id,wireCard(card)]))}};
 }

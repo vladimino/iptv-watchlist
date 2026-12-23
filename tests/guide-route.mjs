@@ -43,7 +43,7 @@ const sec=ms=>ms/1000;
  const {status,body}=await guideIndex(db,params(''),{nowMs:NOW});
  assert.equal(status,200);
  assert.deepEqual(Object.keys(body),['asOf','epoch','state','reasons','window','categories','channels','films','selected']);
- assert.deepEqual([body.asOf,body.state,body.reasons,body.window,body.selected],[NOW,'ok',[],{fromMs:NOW-72*H,toMs:NOW+168*H},null]);
+ assert.deepEqual([body.asOf,body.state,body.reasons,body.window,body.selected],[NOW,'complete',[],{fromMs:NOW-72*H,toMs:NOW+168*H},null]);
  assert.deepEqual(body.categories,[{key:'кино',name:'Кино',position:0},{key:'спорт',name:'Спорт',position:1}]);
  assert.deepEqual(body.films,[[F[0],100],[F[1],null],[F[2],null]]);
  const flags={basis:'discovery',matchReason:null};
@@ -73,7 +73,11 @@ const sec=ms=>ms/1000;
  const {status,body}=await guideCards(db,params([['film',F[0]],['film','film:tmdb:404']]),{nowMs:NOW});
  assert.deepEqual([status,Object.keys(body),body.asOf],[200,['asOf','epoch','films'],NOW]);
  assert.equal(body.epoch,(await guideIndex(db,params(''))).body.epoch);
- assert.equal(body.films[F[0]].filmId,F[0]);
+ const first=body.films[F[0]];
+ assert.deepEqual(Object.keys(first),['filmId','title','titleState','originalTitle','year','runtime','genres','synopsis','poster','metadata','links','credits','prediction','chips','personal','watchlist','started']);
+ assert.deepEqual([first.filmId,first.title,first.titleState,first.originalTitle,first.year,first.runtime,first.genres,first.links,first.prediction,first.chips,first.watchlist],
+  [F[0],null,'title_missing','Original 0',2020,100,['Drama'],{state:'present',tmdbId:'1001'},{state:'unavailable'},{state:'unavailable',moodIds:[],moodGroups:[],plotMechanics:[]},{state:'absent',member:false}]);
+ assert.deepEqual([first.personal.rating,first.started],[null,{state:'present',id:'tmdb_1001'}]);
  assert.deepEqual(body.films['film:tmdb:404'],{state:'unavailable',reason:'film_absent'});
  for(const bad of [[],[['film','tmdb_1']],Array.from({length:25},(_,n)=>['film','film:tmdb:'+n])])assert.deepEqual(await guideCards(db,params(bad)),{status:400,body:{state:'invalid',reason:'invalid_film'}});
  const moved=await guideCards({DB:d1Standin(bare,{rewrite:sql=>sql.replaceAll('published_epg_authority','no_such_table')})},params([['film',F[0]]]));
@@ -97,13 +101,14 @@ const built=workerBundle().index;
  const answer=await ask('/api/guide/cards?film='+encodeURIComponent(F[1])),cards=await answer.json(),card=cards.films[F[1]];
  assert.equal(answer.status,200);assert.equal(cards.epoch,listed.epoch);
  // The Worker's prediction seam is dormant (`legacy`), so there is no scoped prediction reader: typed unavailable, never "no prediction".
- assert.deepEqual([card.prediction.state,card.presentation.state],['unavailable','unavailable']);
+ assert.deepEqual([card.prediction.state,card.chips.state],['unavailable','unavailable']);
  // The «started» mark of a card of a Film outside the Watchlist is accepted by the existing POST /api/started.
- assert.deepEqual([card.watchlist.state,card.started],['absent',{state:'absent',id:'tmdb_1002'}]);
+ assert.deepEqual([card.watchlist.member,card.started],[false,{state:'present',id:'tmdb_1002'}]);
  const marked=await ask('/api/started',{method:'POST',body:JSON.stringify({id:card.started.id,started:true})});
  assert.deepEqual([marked.status,await marked.json()],[200,{id:'tmdb_1002',started:true}]);
  const again=(await (await ask('/api/guide/cards?film='+encodeURIComponent(F[1]))).json()).films[F[1]];
  assert.deepEqual(again.started,{state:'present',id:'tmdb_1002'});
+ assert.deepEqual((await (await ask('/api/started')).json()).ids,['tmdb_1002'],'on or off is read from the existing route');
 }
 // The `film_id` route of the same bundle (the seam of the wiring line replaced): the card route reaches the scoped prediction reader with the Worker's chip functions.
 {
@@ -114,6 +119,6 @@ const built=workerBundle().index;
  const worker=(await import(pathToFileURL(flipped))).default,store=bucket();
  const ask=served(worker,{DB:d1Standin(copy('film-id')),BUCKET:store,IPTV_DATA:store,R2:store});
  const card=(await (await ask('/api/guide/cards?film='+encodeURIComponent(F[0]))).json()).films[F[0]];
- assert.deepEqual([card.prediction.state,card.prediction.mark.state,card.presentation.state],['absent','none','absent']);
+ assert.deepEqual([card.prediction,card.chips.state],[{state:'absent'},'absent']);
 }
 console.log('guide-route: all sections passed');

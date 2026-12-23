@@ -7,7 +7,7 @@ Two read-only routes of the «Программа» section ([ADR 0284](../../adr
 Every accepted show of the window `[asOf − 72 h, asOf + 168 h)`, without card facts. The read is `readGuideWindow` ([availability contract](../domain/film-availability.md)); channel names and categories are joined from the channel snapshot (`epg_channel`, `epg_channel_category`) by `channelId`.
 
 ```json
-{"asOf": 1766400000000, "epoch": "[\"run\",5,null,true]", "state": "ok", "reasons": [],
+{"asOf": 1766400000000, "epoch": "[\"run\",5,null,true]", "state": "complete", "reasons": [],
  "window": {"fromMs": 1766140800000, "toMs": 1767004800000},
  "categories": [{"key": "кино", "name": "Кино", "position": 0}],
  "channels": [{"channelId": "ch001", "name": "Первый", "category": "кино", "shows": [[1766390000, 1766397200, 0, {"basis": "discovery", "matchReason": null}]]}],
@@ -17,7 +17,7 @@ Every accepted show of the window `[asOf − 72 h, asOf + 168 h)`, without card 
 
 - `asOf`, `window` are milliseconds; `start` and `end` of a show are Unix seconds, `end` may be `null`. The third element is a position in `films`; `films` holds `[filmId, runtimeMinutes|null]`.
 - `epoch` is opaque: compare it as a whole. It is a freshness hint.
-- `state` is `ok` or `partial`. `reasons`: `replay_not_complete`, `reference_less_run`, `unbound_rows`, `stale_binding`, `identity_fanout`, `channel_catalog_unavailable`.
+- `state` is `complete` or `partial`. `reasons`: `replay_not_complete`, `reference_less_run`, `unbound_rows`, `stale_binding`, `identity_fanout`, `channel_catalog_unavailable`.
 - Only channels with a show are listed, ordered by `channelId`; the client orders them for display. `category` is the key of the effective category (owner, else provider) or `null` («Без категории»). `categories` holds only the categories of listed channels, ordered by position.
 - A channel missing from a readable catalog keeps the name on the show row and no category. When the catalog cannot be read, `categories` is empty, every `category` is `null`, names are the row names, and `reasons` has `channel_catalog_unavailable`.
 - `channel` does not filter the answer. With it, `selected` is `{channelId, name, known}`; `name` may be `null`; `known` is `false` only when a readable catalog and the index both lack the channel. Without it `selected` is `null`.
@@ -37,18 +37,18 @@ A card:
 | Field | Shape |
 | --- | --- |
 | `filmId` | the survivor |
-| `title` | `{state, value, titleState}`; `titleState`: `resolved`, `title_missing`, `title_conflict`, `unavailable` |
-| `metadata` | `{state, originalTitle, year, runtime, genres, synopsis, poster}`; `null` is unknown |
+| `title`, `titleState` | the display title or `null`; `resolved`, `title_missing`, `title_conflict`, `unavailable` |
+| `originalTitle`, `year`, `runtime`, `genres`, `synopsis`, `poster` | `null` (or `[]` for genres) is unknown; `metadata: {state}` says whether they are stored |
+| `links` | `{state, letterboxdLid?, tmdbId?}` |
 | `credits` | `{state, directors: [{holder, name, originalName}], actors: […], roles: {directors, actors}}`; `roles.*` is `present`, `absent` or `unavailable` (credited but unnamed, or unread) |
-| `links` | `{state, letterboxdLid, tmdbId}` |
-| `prediction` | `{state, mark: {state: current\|stale\|none\|unavailable, predictedRating, probability4Plus, confidence}}` (the numbers only on `current` and `stale`) |
-| `presentation` | `{state}`, with `moodIds`, `moodGroups`, `plotMechanics` when `present` |
-| `personal` | `{state, watched: {mark, coverage}, rating: {state, value}}` |
-| `watchlist` | `{state}` |
-| `started` | `{state, id}`; `id` is what `POST /api/started` takes, or `null` |
+| `prediction` | `{state, value?: {predictedRating, probability4Plus, confidence, stale}}`; `value` only when a prediction is held |
+| `chips` | `{state, moodIds, moodGroups, plotMechanics}`; empty lists unless `state` is `present` |
+| `personal` | `{state, rating: number\|null, ratingState, watched: {mark, coverage}}` |
+| `watchlist` | `{state, member: boolean\|null}` |
+| `started` | `{state, id}`; `present`: the control applies and `id` is what `POST /api/started` takes. Whether the mark is on is read from `GET /api/started` |
 
 Every section `state` is `present`, `absent` or `unavailable`; `unavailable` proves nothing and one failed section never fails the request.
 
-`prediction` and `presentation` come from the scoped `film_id` Predictions reader. While the Worker's Predictions route seam is `legacy` there is no such reader, and both are `unavailable` on every card.
+`prediction` and `chips` come from the scoped `film_id` Predictions reader. While the Worker's Predictions route seam is `legacy` there is no such reader, and both are `unavailable` on every card.
 
 Errors: `400 {"state": "invalid", "reason": "invalid_film"}` for no id, a malformed id or more than 24.
