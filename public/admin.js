@@ -16,6 +16,7 @@ const ADMIN_LABELS = {
 const ADMIN_UNAVAILABLE_TEXT = {
   predictions_domain_not_read: 'Состояние отпечатков и прогнозов этим чтением не читается.',
   owner_review_unavailable: 'Решения владельца сейчас не читаются.',
+  person_authority_legacy: 'Каталог людей ещё не переведён на канонические записи.',
 };
 const ADMIN_MAPPING_TEXT = {
   no_film: 'нет карточки фильма',
@@ -281,8 +282,9 @@ function adminQueueGroup(kind, group, next, state) {
     ? `<p class="muted admin-continues" role="status" data-admin-walk="stopped">Совпадений пока нет, поиск не закончен. ${examined}</p>`
     : `<p class="muted admin-continues" role="status" data-admin-exhausted="true">Совпадений нет: обход завершён. ${examined}</p>`;
   const error = group.error ? `<p class="admin-state admin-state-error" role="alert">${adminEscape(adminErrorText(group.error))}</p>` : '';
+  const reason = group.reason ? `<p class="muted" role="status" data-admin-unavailable="${adminEscape(group.reason)}">Очередь недоступна. ${adminEscape(ADMIN_UNAVAILABLE_TEXT[group.reason] || group.reason)}</p>` : '';
   const more = next && !group.walking ? `<button type="button" class="admin-more" data-admin-more="${kind}">${group.rows.length ? 'Показать ещё' : 'Продолжить поиск'}</button>` : '';
-  return `<section class="admin-group" data-admin-group="${kind}"><h3>${heading} <small>${group.rows.length}${next ? '+' : ''}</small></h3>${status}${error}<div class="admin-group-items">${group.rows.map(item => adminHit(item, kind, state)).join('')}</div>${more}</section>`;
+  return `<section class="admin-group" data-admin-group="${kind}"><h3>${heading} <small>${group.rows.length}${next ? '+' : ''}</small></h3>${status}${reason}${error}<div class="admin-group-items">${group.rows.map(item => adminHit(item, kind, state)).join('')}</div>${more}</section>`;
 }
 
 function adminQueuePaint(kind) {
@@ -291,22 +293,25 @@ function adminQueuePaint(kind) {
   if (section && group) section.outerHTML = adminQueueGroup(kind, group, adminLive.next[kind], adminLive.state || adminState());
 }
 
-// Reads the next pages of one queue group until one brings a row, the queue ends, a read fails or the owner stops. A new render leaves the walk behind.
+// Reads the next pages of one queue group until one brings a row, the queue ends or turns unavailable, a read fails or the owner stops. A new render leaves the walk behind.
+// The cursor moves only over a page that was read, so a stopped or failed walk continues from where it was. No walk runs under the Health view.
 async function adminQueueAdvance(kind) {
   const group = adminLive.walk?.[kind];
-  if (!group || group.walking || !adminLive.next[kind]) return null;
+  if (!group || group.walking || !adminLive.next[kind] || adminLive.state?.view === 'health') return null;
   const seq = adminLive.seq;
   const token = ++group.token;
   const held = () => seq === adminLive.seq && adminLive.walk?.[kind] === group && group.token === token;
   const state = adminState();
   group.walking = true;
   group.error = null;
+  group.reason = null;
   adminQueuePaint(kind);
   while (held() && adminLive.next[kind]) {
     const page = await loadAdminMore(state, kind, adminLive.next[kind], {});
     if (!held()) return null;
     if (page.mode !== 'ready') {
-      group.error = page.error;
+      if (page.mode === 'unavailable') group.reason = page.error;
+      else group.error = page.error;
       break;
     }
     adminLive.next[kind] = page.nextCursor;
@@ -1719,6 +1724,7 @@ function adminRender() {
   adminLive.state = state;
   adminShowView(state.view);
   if (state.view === 'health') {
+    for (const kind of ['film', 'person']) adminQueueStop(kind);
     const pending = adminRenderHealth();
     adminLive.pending = pending;
     return pending;
@@ -1748,7 +1754,7 @@ function adminRender() {
         adminLive.unavailableQueues = view.unavailableQueues || [];
       }
       adminLive.next = {film: view.filmNext, person: view.personNext};
-      const walk = (rows, examined, total, unavailable) => ({rows: rows.slice(), examined: examined || 0, total: total ?? null, unavailable: unavailable || null, pages: 1, walking: false, error: null, token: 0});
+      const walk = (rows, examined, total, unavailable) => ({rows: rows.slice(), examined: examined || 0, total: total ?? null, unavailable: unavailable || null, pages: 1, walking: false, error: null, reason: null, token: 0});
       adminLive.walk = state.queue ? {film: walk(view.filmResults, view.filmExamined, null, view.filmUnavailable), person: walk(view.personResults, view.personExamined, view.personTotal, view.personUnavailable)} : null;
       adminLive.nextKey = view.canonicalKey || null;
       adminLive.shownFilms = view.filmResults.slice();

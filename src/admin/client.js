@@ -237,5 +237,7 @@ async function loadAdminMore(state,kind,cursor,options={}){
  }
  const result=await adminCall(kind==='person'?'/people':'/films',{q:state.q||null,queue:state.queue||null,limit:ADMIN_PAGE_LIMIT,cursor},{fetch:options.fetch,signal:options.signal});
  if(!result.ok)return {mode:'error',error:result.error,items:[],nextCursor:null};
+ // A queue that stopped being readable answers 200 with no rows and no cursor: that is a reason, never the end of the walk (ADR 0273).
+ if(result.body?.unavailable)return {mode:'unavailable',error:result.body.unavailable.reason,items:[],nextCursor:null};
  return {mode:'ready',error:null,items:result.body.items||[],nextCursor:result.body.nextCursor||null,examined:result.body.examined||0};
 }

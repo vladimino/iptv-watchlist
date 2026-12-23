@@ -2,7 +2,7 @@
 
 23 December 2026 (UTC). Gate of [ADR 0273](../../adr/0273-admin-reads-owning-d1-facts-live-and-by-bounded-reads.md) section 7 and amendment 1 point 6 for slice S3.
 
-**Result: the row and statement limits are met; the time rule of the second switch is not.** The whole overview takes 947 ms against 631 ms for the baseline measured before the first switch (same harness, same run). ADR 0273 section 7 says a slice does not merge over a limit: this needs an owner decision.
+**Result: the row and statement limits are met; the original time rule of the second switch is not.** The whole overview takes 947 ms against 631 ms for the baseline measured before the first switch (same harness, same run). The Product Owner relaxed that rule for S3 on 2026-12-23: not slower than `main` before the slice (958 ms) is enough ([ADR 0273 amendment 3](../../adr/0273-admin-reads-owning-d1-facts-live-and-by-bounded-reads.md#amendment-2026-12-23-3-the-overview-time-at-the-second-switch), follow-up [AIR-1037](https://trello.com/c/StKeIkOV)).
 
 ## Route cost on a local workerd D1
 
@@ -37,6 +37,12 @@ Against the limits: under 200 statements everywhere; the overview reads 79 thous
 | `external-id-conflict` | 0 | 0 |
 
 The difference is the population: canonical credits of the mapped programme Films instead of the roles embedded in the programme document. An earlier transition count the same day (before the data moved) found most entries into `localization-missing` were People absent from the snapshot, and 453 of 499 had no stored name at all.
+
+The reviewer of [PR #2002](https://github.com/vladimino/iptv-watchlist/pull/2002) broke the growth of `localization-missing` down further in a separate read-only production read (not repeated here; the groups overlap, and the figures marked "about" are approximate):
+
+- 417 canonical People in the queue are not in the programme document; 228 of them are directors.
+- About 350 have only TMDB records that carry a Russian TMDB name, which is not stored as a localization.
+- About 248 share an exact name with a Person of the programme document: likely unmerged duplicates (AIR-1013). A shared name is not proof of identity, and nothing was merged.
 
 Reading the programme document for the stand-in name is required: without it `localization-missing` and `localization-provisional` would be 2,704 and 708 instead of 500 and 2,912 (ADR 0273 amendment 1 point 5). The card asks that queue routes read no programme document; the ADR is followed.
 

@@ -214,6 +214,7 @@ const liveAt = '2026-10-29T10:00:00.000Z';
 const livePerson = (id, status) => ({id: 'person:' + id, preferred: null, original: id, localization: {status}, localizationConflicts: [], externalIds: []});
 const livePeople = [livePerson('actor/extra', 'missing'), livePerson('actor/mira-sol', 'provisional'), livePerson('director/lea', 'provisional')];
 let liveHealthFailure = null;
+let livePersonPage = null;
 workerContext.AdminLiveReader = {
   ...workerContext.AdminLiveReader, // the review record stand-in above (AIR-1027)
   async readAdminLiveProgramme(_env, {kind, health = false} = {}) {
@@ -225,7 +226,7 @@ workerContext.AdminLiveReader = {
       externalIds: [claim('letterboxd', film.id), ...(film.tmdbId ? [claim('tmdb', film.tmdbId)] : [])],
       ...(film.metadataAt ? {stored: {peopleVersion: 1, synopsisPresent: true, creditsPresent: true, genres: film.genres || []}} : {})}))};
   },
-  async readAdminLivePersonQueue(_env, {queue}) { return {items: livePeople.filter(record => ({'localization-missing': 'missing', 'localization-provisional': 'provisional'})[queue] === record.localization.status), unavailable: {}, examined: livePeople.length, total: livePeople.length, next: null, runId: 'live-run', readAt: liveAt}; },
+  async readAdminLivePersonQueue(_env, {queue, after}) { if (livePersonPage) return livePersonPage(queue, after); return {items: livePeople.filter(record => ({'localization-missing': 'missing', 'localization-provisional': 'provisional'})[queue] === record.localization.status), unavailable: {}, examined: livePeople.length, total: livePeople.length, next: null, runId: 'live-run', readAt: liveAt}; },
   async readAdminLivePopulation(_env, {after}) {
     return {items: canonicalCorpus.map(liveRecord).filter(record => after === null || record.key > after).sort((a, b) => (a.key < b.key ? -1 : 1)), next: null, runId: 'live-run', readAt: liveAt};
   },
@@ -1602,4 +1603,54 @@ assert.match(run('__activeZero'), /data-admin-queue="localization-missing"/);
 assert.match(run('__activeZero'), /фильмы · 0/);
 assert.equal(run('__unreadQueues'), '');
 assert.ok((listeners.get('#admin-detail') || []).some(item => item.type === 'submit' && item.fn === run('onAdminNameSubmit')));
+// 16. AIR-1025: a queue that turns unavailable inside a walk shows its reason and keeps the cursor; the Health view stops a running walk.
+seed();
+const walkPage = (items, next, unavailable = {}) => ({items, unavailable, examined: 1, total: 3, next, runId: 'live-run', readAt: liveAt});
+const personReads = () => requests.filter(request => request.path.startsWith('/api/admin/people?'));
+const personGroupHtml = () => run("adminQueueGroup('person', adminLive.walk.person, adminLive.next.person, adminState())");
+for (const reason of ['owner_review_unavailable', 'person_authority_legacy']) {
+  livePersonPage = (queue, after) => {
+    if (after === null) return walkPage([], 'c1');
+    if (reason === 'person_authority_legacy') throw Object.assign(new Error(reason), {code: reason});
+    return walkPage([], null, {[queue]: reason});
+  };
+  requests = [];
+  window.location.href = 'http://127.0.0.1/admin?queue=localization-missing';
+  await run('adminRender()');
+  await settle();
+  assert.equal(personReads().length, 2, reason);
+  const cursor = run('adminLive.next.person');
+  assert.ok(cursor, 'the old cursor is kept');
+  assert.match(personGroupHtml(), new RegExp(`data-admin-unavailable="${reason}">Очередь недоступна\\. [А-Я]`));
+  assert.doesNotMatch(personGroupHtml(), /data-admin-exhausted|обход завершён/);
+  assert.match(personGroupHtml(), /data-admin-more="person"/);
+  livePersonPage = () => walkPage([livePerson('actor/found', 'missing')], null);
+  requests = [];
+  await run("onAdminMore('person')");
+  assert.deepEqual(personReads().map(request => new URL(request.path, 'http://127.0.0.1').searchParams.get('cursor')), [cursor], 'the walk resumes from the kept cursor');
+  assert.match(personGroupHtml(), /person:actor\/found/);
+  assert.doesNotMatch(personGroupHtml(), /data-admin-unavailable/);
+}
+livePersonPage = (_queue, after) => walkPage([], after === null ? 'c1' : after + 'x');
+let releaseWalk;
+const walkHeld = new Promise(resolve => {releaseWalk = resolve;});
+let peopleReads = 0;
+pauseAdminReads = async () => {if (++peopleReads > 5) await walkHeld;};
+requests = [];
+window.location.href = 'http://127.0.0.1/admin?queue=localization-missing';
+const walking = run('adminRender()');
+for (let turn = 0; turn < 500 && peopleReads <= 5; turn++) await new Promise(resolve => setTimeout(resolve, 0));
+assert.ok(peopleReads > 5);
+assert.equal(run('adminLive.walk.person.walking'), true, 'the walk is running');
+pauseAdminReads = null;
+await run(`onAdminView({target:{closest(){return {getAttribute(){return 'health';}};}},preventDefault(){},metaKey:false,ctrlKey:false,shiftKey:false,altKey:false,button:0})`);
+assert.equal(run('adminLive.walk.person.walking'), false);
+const readsAtStop = personReads().length;
+releaseWalk();
+await walking;
+await settle();
+assert.ok(personReads().length <= readsAtStop + 1, 'no page is asked after the held one');
+assert.equal(url().pathname, '/admin/health');
+livePersonPage = null;
+
 console.log('Admin shell: live snapshot, URL state, history, pagination, empty, error, stale-pin and health view states passed');
