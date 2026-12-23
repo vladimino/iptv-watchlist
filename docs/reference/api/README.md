@@ -11,7 +11,7 @@ Current interface contracts, not a grant of production writer access:
 - [Run-step diagnostic provenance](run-diagnostics.md)
 - [Read-only prediction queue diagnostics](prediction-diagnostics.md)
 - [Read-only per-film prediction, rating and Diary viewing history](film-history.md)
-- [Read-only prediction quality: prospective metrics and calibration](prediction-quality.md)
+- `GET /api/enrichment/quality` is retired and answers `410` (AIR-996): the report read the frozen Letterboxd fact records.
 - [Prediction assessment contract (Accepted architecture, ADR 0132; implemented in code, no caller)](prediction-assessment.md)
 - [FilmAggregateV1: the unified read of one Film (internal, dormant; ADR 0216)](film-aggregate.md)
 - [Read-only D1 catalog views: persons, filmographies, duplicate review, and one derived Person identity read](d1-catalog.md)
