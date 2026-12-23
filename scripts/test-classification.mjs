@@ -61,6 +61,14 @@ export const FILES={
  "admin-limbo-api.mjs": {
   "suite": "core"
  },
+ "admin-live-reader-mutation.mjs": {
+  "suite": "non-functional",
+  "kind": "mutation",
+  "note": "AIR-1023: one-rule mutants of the unbundled Admin live reader; each is killed by admin-live-reader."
+ },
+ "admin-live-reader.mjs": {
+  "suite": "core"
+ },
  "admin-limbo-page.mjs": {
   "suite": "core"
  },

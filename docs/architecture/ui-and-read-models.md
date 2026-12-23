@@ -249,6 +249,8 @@ The block and its state come from `sections.credits` of the detail answer, also 
 
 Not current behavior. The Admin catalogue queues, health, limbo and identity work read the pinned programme snapshot described above. The accepted target composes each answer live from owning D1 facts, with no Admin snapshot, pin or read model. Programme is the default population and all catalogue an explicit filter. Versioned objects keep their pins.
 
+The population and fact reader of slice S1 (`src/admin-live-reader.js`, AIR-1023) exists but **is not connected**: it is not bundled and no route calls it ([contract](../reference/domain/admin-read-contract.md#the-live-reader-air-1023-slice-s1-not-connected)).
+
 ```mermaid
 flowchart LR
     page["/admin, /admin/health, /admin/limb, /admin/identity"] --> api["Worker: GET /api/admin/*"]

@@ -99,7 +99,8 @@ function queueMatch(record, queue) {
   if (queue === 'identity-rejected') return record?.identity?.status === 'rejected';
   if (queue === 'metadata-missing') return record?.metadata?.status === 'missing';
   if (queue === 'metadata-stale') return record?.metadata?.status === 'stale';
-  if (queue === 'metadata-failed') return record?.metadata?.status === 'failed';
+  // ADR 0273: a live record carries `failed` beside `status`, because missing and failed are separate predicates there.
+  if (queue === 'metadata-failed') return record?.metadata?.status === 'failed' || record?.metadata?.failed === true;
   if (queue === 'fingerprint-not-current') return record?.fingerprint?.status !== 'current';
   if (queue === 'prediction-not-current') return record?.prediction?.status !== 'current';
   if (queue === 'external-id-conflict') return (record?.externalIds || []).some(item => item?.conflicting === true);
