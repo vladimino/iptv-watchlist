@@ -12,7 +12,7 @@ import {webcrypto} from 'node:crypto';
 import {sqliteSync} from './sqlite-session.mjs';
 import {d1Standin} from './d1-standin.mjs';
 import {makeBucket,diaryPage,diaryRow} from './ratings-harness.mjs';
-import {feedOfPage,seedDiaryFilms} from './letterboxd-feed-fixture.mjs';
+import {seedDiaryFilms} from './letterboxd-feed-fixture.mjs';
 import {POST_G1_CAPTURE_SQL} from './personal-g1-numbered.mjs';
 import {evaluateLetterboxd} from '../src/domain/monitor-policy.js';
 import {workerBundle} from './worker-bundle.mjs';
@@ -36,7 +36,7 @@ let list=['f0','f1','f2','f3'];
 const poster=id=>`<div data-component-class="LazyPoster" data-item-name="Film ${id} (2001)" data-item-link="/film/${id}/" data-postered-identifier='{"lid":"${id}"}'></div>`;
 const page=n=>{const per=3,items=list.slice((n-1)*per,n*per),last=n*per>=list.length;return `<span class="js-watchlist-count">${list.length}</span>${items.map(poster).join('')}${last?'':`<a class="next" href="/demo-user/watchlist/page/${n+1}/">Next</a>`}`;};
 const fetched=[];
-const fakeFetch=async url=>{fetched.push(String(url));if(/\/demo-user\/rss\//.test(String(url)))return new Response(feedOfPage(diaryPage([diaryRow('f0',8,'2026-11-20','100001'),diaryRow('f3',8,'2026-11-19','100002')],false),'demo-user'),{status:200});const m=/\/demo-user\/watchlist\/(?:page\/(\d+)\/)?$/.exec(String(url));if(!m)return new Response('not found',{status:404});return new Response(page(Number(m[1]||1)),{status:200});};
+const fakeFetch=async url=>{fetched.push(String(url));if(/\/demo-user\/rss\//.test(String(url)))return new Response(diaryPage([diaryRow('f0',8,'2026-11-20','100001'),diaryRow('f3',8,'2026-11-19','100002')]),{status:200});const m=/\/demo-user\/watchlist\/(?:page\/(\d+)\/)?$/.exec(String(url));if(!m)return new Response('not found',{status:404});return new Response(page(Number(m[1]||1)),{status:200});};
 
 const bucket=makeBucket();
 const env={DB:db,BUCKET:bucket,LETTERBOXD_USERNAME:'demo-user',EPG_XML_URL:'https://epg.test/x.xml',METADATA_CACHE_DB_OPTIONAL:'standin'};

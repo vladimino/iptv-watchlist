@@ -6,7 +6,7 @@ import vm from 'node:vm';
 import {installViewIndexFixture} from './view-index-fixture.mjs';
 import {webcrypto} from 'node:crypto';
 import {scoped} from '../scripts/bundle-scope.mjs';
-import {feedOfPage,stubDiaryFeed} from './letterboxd-feed-fixture.mjs';
+import {feedPage,stubDiaryFeed} from './letterboxd-feed-fixture.mjs';
 
 export const QUEUE='enrichment/removal-rating-lookups.json';
 export const CURSOR='letterboxd/diary/state.json';
@@ -53,16 +53,14 @@ export function makeClock(start){
  return {clock,FakeDate,crypto};
 }
 
-// The Letterboxd network: diary pages by number (HTML, or a status code), member film pages by slug (a rating, 'none',
+// The Letterboxd network: the Diary feed under key 1 (XML, or a status code), member film pages by slug (a rating, 'none',
 // or a status code). Every request is logged; anything else is refused.
 export function makeNetwork(){
  const net={diary:new Map(),members:new Map(),fetches:[],epg:null,watchlist:null,films:new Map(),hang:null};
  net.fetch=async input=>{
   const url=String(input);net.fetches.push(url);
   if(net.hang&&net.hang(url))throw new Error('network down');
-  if(url===`https://letterboxd.com/${USER}/rss/`){const value=net.diary.get(1);return typeof value==='string'?new Response(feedOfPage(value,USER)):new Response(value===403||value===429?'<title>Just a moment...</title>':'',{status:typeof value==='number'?value:404});}
-  const diary=url.match(new RegExp(`^https://letterboxd\\.com/${USER}/diary/(?:page/(\\d+)/)?$`));
-  if(diary){const page=Number(diary[1]||1),value=net.diary.get(page);return typeof value==='string'?new Response(value):new Response(value===403||value===429?'<title>Just a moment...</title>':'',{status:typeof value==='number'?value:404});}
+  if(url===`https://letterboxd.com/${USER}/rss/`){const value=net.diary.get(1);return typeof value==='string'?new Response(value):new Response(value===403||value===429?'<title>Just a moment...</title>':'',{status:typeof value==='number'?value:404});}
   const member=url.match(new RegExp(`^https://letterboxd\\.com/${USER}/film/([a-z0-9-]+)/$`));
   if(member){const value=net.members.get(member[1]);if(value===403||value===429||value===404)return new Response('<title>Just a moment...</title>',{status:value});if(typeof value==='number')return new Response(review(member[1],value));return new Response('<html>no review</html>');}
   if(url===`https://letterboxd.com/${USER}/watchlist/`&&net.watchlist)return new Response(net.watchlist);
@@ -77,18 +75,14 @@ export function makeNetwork(){
  return net;
 }
 export const review=(slug,rating)=>`<script type="application/ld+json">{"@type":"Review","author":[{"sameAs":"https://letterboxd.com/${USER}/"}],"itemReviewed":{"sameAs":"https://letterboxd.com/film/${slug}/"},"reviewRating":{"ratingValue":${rating}}}</script>`;
-export function diaryRow(lid,stars,date,viewingId=null){
- const [y,m,d]=date.split('-');
- return `<tr class="diary-entry-row"${viewingId?` data-viewing-id="${viewingId}"`:''}><td><a href="/${USER}/diary/films/for/${y}/${m}/${d}/">${d}</a></td><td><div data-postered-identifier="{&quot;lid&quot;:&quot;${lid}&quot;}"></div><a href="/film/${lid}/">${lid}</a></td><td>${stars?`<span class="rating rated-${stars}"></span>`:''}</td></tr>`;
-}
-export const diaryPage=(rows,next)=>`<table>${rows.join('')}</table>${next?'<a class="next" href="#">Older</a>':''}`;
-// A diary of `pages` pages, `perPage` rows each, one viewing id per row, newest first from `newest`.
-export function diaryPages(net,{pages,perPage=50,newest='2026-10-30',stars=8,prefix='lid'}){
- let n=0;const base=Date.parse(newest+'T00:00:00Z');
- for(let page=1;page<=pages;page++){
-  const rows=[];for(let i=0;i<perPage;i++,n++)rows.push(diaryRow(`${prefix}${n}`,stars,new Date(base-Math.floor(n/2)*DAY).toISOString().slice(0,10),String(100000+n)));
-  net.diary.set(page,diaryPage(rows,page<pages));
- }
+// One Diary viewing and the feed that holds them. `stars` counts half stars out of 10.
+// A viewing id that is not a number stands for none: the feed then gets a stable synthetic one.
+export const diaryRow=(lid,stars,date,viewingId=null)=>({lid,date,stars:stars?stars/2:null,viewing:/^\d+$/.test(viewingId??'')?viewingId:null});
+export const diaryPage=rows=>feedPage(rows,USER);
+// A feed of `entries` viewings, one viewing id each, newest first from `newest`.
+export function diaryPages(net,{entries=50,newest='2026-10-30',stars=8,prefix='lid'}={}){
+ const base=Date.parse(newest+'T00:00:00Z');
+ net.diary.set(1,diaryPage(Array.from({length:entries},(_,n)=>diaryRow(`${prefix}${n}`,stars,new Date(base-Math.floor(n/2)*DAY).toISOString().slice(0,10),String(100000+n)))));
 }
 
 export const SERVER_FILES=['src/sources.js','src/ratings-seed.js','src/discovery.js','src/domain/profile-impact.js','src/domain/prediction-compatibility.js','src/domain/fingerprint-compatibility.js','src/domain/prediction-versions.js','src/domain/film-history.js','src/domain/prediction-quality.js','src/domain/scored-resolution.js','src/domain/resolution-acceptance.js','src/letterboxd-facts.js','src/domain/prediction-confidence.js','src/enrichment.js','src/letterboxd-diary.js','src/letterboxd-ratings.js','src/prediction-diagnostics.js','src/feature-flags.js','src/mcp.js','src/continuation.js','src/worker.js'];

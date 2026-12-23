@@ -57,6 +57,6 @@ No schema change is intended (`personal_viewing.identity_lid` already allows no 
 ## Evidence
 
 - **Original decision:** [AIR-951](https://trello.com/c/8afyVxpR) concept brief of 22 December 2026
-- **Implementation:** step 1 (probe) delivered; step 2 (switch) in the repository, its production acceptance pending a natural slot; step 3 not delivered
+- **Implementation:** step 1 (probe) delivered; step 2 (switch) delivered; step 3 (retire the HTML Diary request and row parser) in the repository, not yet merged or deployed
 - **Dated verification:** the owner's requests of 22 December 2026, about 21:49 Europe/Madrid, as summarized in Context
 - **Uncertainty:** the Worker's access to the feed; `letterboxd-review-` and TV items; the size of the window over time

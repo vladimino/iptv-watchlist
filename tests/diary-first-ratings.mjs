@@ -4,7 +4,7 @@ import vm from 'node:vm';
 import assert from 'node:assert/strict';
 import {webcrypto} from 'node:crypto';
 import {installViewIndexFixture} from './view-index-fixture.mjs';
-import {feedOfPage,stubDiaryFeed} from './letterboxd-feed-fixture.mjs';
+import {feedPage,stubDiaryFeed} from './letterboxd-feed-fixture.mjs';
 
 const USER='fixture';
 const records=new Map(),etags=new Map(),writes=[],requests=[];let revision=0,failFactsFor=null;
@@ -18,10 +18,10 @@ const bucket={
  },
  async list({prefix=''}={}){return {objects:[...records.keys()].filter(key=>key.startsWith(prefix)).sort().map(key=>({key})),truncated:false};}
 };
-const site=new Map(),feed=`https://letterboxd.com/${USER}/rss/`,url1=`https://letterboxd.com/${USER}/diary/`;
+const site=new Map(),feed=`https://letterboxd.com/${USER}/rss/`;
 const respond=(status,html)=>({ok:status===200,status,headers:new Headers(),text:async()=>html});
 const ctx=vm.createContext({Response,Request,Headers,URL,Date,Map,Set,JSON,TextEncoder,Uint8Array,AbortSignal,crypto:webcrypto,console:{...console,log:()=>{}},setTimeout:fn=>fn(),
- fetch:async url=>{url=String(url);requests.push(url);const page=site.get(url===feed?url1:url);if(typeof page==='function')return page();if(page!=null)return respond(200,url===feed?feedOfPage(page,USER):page);return respond(404,'');}});
+ fetch:async url=>{url=String(url);requests.push(url);const page=site.get(url);if(typeof page==='function')return page();if(page!=null)return respond(200,page);return respond(404,'');}});
 ctx.LetterboxdDiaryFeed=stubDiaryFeed;
 vm.runInContext(fs.readFileSync('src/domain/film-person.js','utf8'),ctx);
 for(const file of ['src/sources.js','src/discovery.js','src/letterboxd-facts.js','src/domain/prediction-confidence.js','src/enrichment.js','src/letterboxd-diary.js','src/letterboxd-ratings.js','src/worker.js'])vm.runInContext(fs.readFileSync(file,'utf8').replace('export default','globalThis.worker='),ctx);
@@ -30,10 +30,9 @@ installViewIndexFixture(ctx);ctx.RatingsD1=new Proxy({projectView:async(env,recs
 const D=vm.runInContext('LetterboxdDiary',ctx);
 const env={LETTERBOXD_USERNAME:USER,EPG_XML_URL:'https://epg.test/guide.xml',BUCKET:bucket,LETTERBOXD_DIARY_HISTORY:'on'};
 const plain=value=>JSON.parse(JSON.stringify(value));
-const row=({lid,date,stars=null,viewing=null})=>{const [y,m,d]=date.split('-');return `<tr class="diary-entry-row"${viewing?` data-viewing-id="${viewing}"`:''}><td><a href="/${USER}/diary/films/for/${y}/${m}/${d}/">${d}</a></td><td><div data-postered-identifier="{&quot;lid&quot;:&quot;${lid}&quot;}"></div><h3><a href="/${USER}/film/${lid.toLowerCase()}/">t</a></h3></td><td>${stars?`<span class="rating rated-${stars}"></span>`:''}</td></tr>`;};
-const url=n=>`https://letterboxd.com/${USER}/diary/`+(n>1?`page/${n}/`:'');
-const pageHtml=(rows,next)=>'<html><head><title>Diary</title></head><table>'+rows.map(row).join('')+'</table>'+(next?'<a class="next" href="#">Older</a>':'')+'</html>';
-function publish(entries){site.clear();const pages=Math.ceil(entries.length/50)||1;for(let p=1;p<=pages;p++)site.set(url(p),pageHtml(entries.slice((p-1)*50,p*50),p<pages));}
+const viewing=({lid,date,stars=null,viewing=null})=>({lid,date,stars:stars?stars/2:null,viewing});
+// The feed holds the latest 50 entries.
+function publish(entries){site.clear();site.set(feed,feedPage(entries.slice(0,50).map(viewing),USER));}
 const day=n=>new Date(Date.UTC(2026,9,29)-n*86400000).toISOString().slice(0,10);
 const record=lid=>records.get(`letterboxd/facts/films/lb-${lid}.json`);
 const view=()=>records.get('enrichment/view-index.json')||{};
@@ -132,12 +131,12 @@ assert.equal(record('R1').ratingHistory.filter(h=>h.kind==='changed').length,1,'
 
 // 5. Page 1 blocked keeps no new facts and names no resume page. A later run reads page 1 only; page 2 stays unread.
 records.clear();etags.clear();requests.length=0;
-publish(sixty);site.set(url(1),()=>respond(403,'<title>Just a moment...</title>'));
+publish(sixty);site.set(feed,()=>respond(403,'<title>Just a moment...</title>'));
 done=await commit('r5');
 sync=records.get('sync.json');
 assert.deepEqual([sync.diaryHistory.outcome,sync.diaryHistory.stopReason,sync.diaryHistory.resumePage,sync.ratingAttempt.state,sync.ratingAttempt.cause],['blocked','http_403_page_1',null,'error','blocked']);
 assert.equal(record('R0'),undefined);
-publish(sixty);site.set(url(2),()=>respond(403,'<title>Just a moment...</title>'));requests.length=0;
+publish(sixty);requests.length=0;
 done=await commit('r6');
 assert.deepEqual(requests,[feed]);assert.equal(record('R0').rating.value,0.5);assert.equal(record('R55'),undefined);
 
@@ -162,14 +161,13 @@ for(const stale of [undefined,'off','On',{token:'x'}]){
 }
 
 // 8. A rating on the last day of page 1 is used even when the viewing count is not exact. Two viewing ids of one film
-// on that day keep both history entries and the first visible rating. A published or blocked page 2 is not fetched.
+// on that day keep both history entries and the first visible rating. Only the feed is fetched.
 const fill=n=>Array.from({length:n},(_,i)=>({lid:'P'+i,date:day(i),stars:2}));
-for(const blocked of [false,true]){
+{
  records.clear();etags.clear();requests.length=0;
  publish([...fill(47),{lid:'Edge',date:day(80),stars:8},{lid:'Split',date:day(80),stars:6,viewing:'901'},{lid:'Split',date:day(80),stars:10,viewing:'902'},...fill(10).map(e=>({...e,lid:'Q'+e.lid,date:day(81)}))]);
- if(blocked)site.set(url(2),()=>respond(403,'<title>Just a moment...</title>'));
- await commit('split-'+blocked);
- assert.deepEqual(requests,[feed],'blocked='+blocked);
+ await commit('split');
+ assert.deepEqual(requests,[feed]);
  assert.equal(record('Edge').rating.value,4);
  const edge=(await D.readHistory(env,{filmId:'Edge'})).film;
  assert.equal(edge.viewingCountExact,true,'ADR 0275: a feed entry is one viewing id, so no day is cut');

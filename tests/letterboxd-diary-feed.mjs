@@ -132,6 +132,8 @@ function context(){
  const claim=read(file,"SELECT film_id,scheme,value,trusted,provenance_json FROM film_external_id WHERE film_id='"+resolved[3].filmId+"'");
  assert.deepEqual([claim.length,claim[0].scheme,claim[0].value,claim[0].trusted,JSON.parse(claim[0].provenance_json).source],[1,'tmdb','40',1,'letterboxd_diary']);
  assert.equal(read(file,'SELECT COUNT(*) AS n FROM film')[0].n,4,'exactly one Film was added');
+ // ADR 0244: the Film-insert carrier enrols the admitted Film for Catalog Enrichment in the admission's own transaction; no Diary-specific signal exists.
+ assert.deepEqual(read(file,"SELECT kind,state FROM enrichment_signal WHERE subject='"+resolved[3].filmId+"' AND kind='present'"),[{kind:'present',state:'pending'}]);
  assert.deepEqual(await resolveFeedFilms(env,[item('40')]),[resolved[3]],'a later read resolves the same Film');
  assert.deepEqual(asked.length,4);
  const count=()=>read(file,'SELECT COUNT(*) AS n FROM film')[0].n;

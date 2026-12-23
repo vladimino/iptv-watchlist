@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import {makeBucket,makeClock,makeNetwork,loadContext,baseEnv,CURSOR,plain,seeded,g} from './ratings-harness.mjs';
+import {makeBucket,makeClock,makeNetwork,loadContext,baseEnv,CURSOR,plain,seeded,g,diaryPage,diaryRow} from './ratings-harness.mjs';
 
 // ADR 0060 decision 6: the Diary cursor's merge form. The progress part is a join, the diagnostic part one record chosen
 // last-writer-wins by (lastAttemptAt, writer.runId, writer.step, content); serialization is canonical.
@@ -89,7 +89,7 @@ for(let round=0;round<50;round++){
 }
 // c) A per-page checkpoint writes nothing on a version 1 cursor (inline keeps one final write).
 bucket.set(CURSOR,v1);const before=bucket.writes().length;
-net.diary.set(1,'<table><tr class="diary-entry-row"><td><a href="/demo-user/diary/films/for/2026/10/30/">30</a></td><td><div data-postered-identifier="{&quot;lid&quot;:&quot;aa&quot;}"></div></td><td></td></tr></table>');
+net.diary.set(1,diaryPage([diaryRow('aa',null,'2026-10-30')]));
 await D.syncHistory({...env,LETTERBOXD_DIARY_HISTORY:'on'},{now:T0,maxPages:1,progressWrites:true});
 assert.equal(bucket.writes().slice(before).filter(item=>item.key===CURSOR).length,1,'one final write on version 1');
 assert.equal(bucket.value(CURSOR).schemaVersion,1);
