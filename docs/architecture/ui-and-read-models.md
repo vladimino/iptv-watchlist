@@ -297,14 +297,14 @@ flowchart LR
     obs --> answer
 ```
 
-## Proposed, not implemented: the «Программа» section ([ADR 0284](../adr/0284-programme-section-choose-films-by-tv-channel.md), Proposed)
+## Not implemented: the «Программа» section ([ADR 0284](../adr/0284-programme-section-choose-films-by-tv-channel.md), Accepted)
 
-**Future design.** Nothing below exists in the code and the ADR is not accepted. A page `/guide` to choose films by TV channel: a sidebar of channels by category with showing counters, and a feed with one full Film Card per show, opened around now and extended in both directions on the client. One read returns the window index of accepted shows, the other composes up to 24 cards; both compose everything by `film.id` from the published show rows and the owning domains; no programme document, R2 copy or storage-key bridge is read ([mockup](../adr/assets/0284-programme-mockup.html)).
+**Future design.** Nothing below exists in the code; the ADR is accepted and implementation is separate work. A page `/guide` to choose films by TV channel: a sidebar of channels by category with showing counters, and a feed with one full Film Card per show, opened around now and extended in both directions on the client. One read returns the window index of accepted shows, the other composes up to 24 cards; both compose everything by `film.id` from the published show rows and the owning domains; no programme document, R2 copy or storage-key bridge is read ([mockup](../adr/assets/0284-programme-mockup.html)).
 
 ```mermaid
 flowchart LR
-    page["Proposed page /guide"] --> index["Proposed GET /api/guide/index"]
-    page --> cards["Proposed GET /api/guide/cards"]
+    page["Future page /guide"] --> index["Future GET /api/guide/index"]
+    page --> cards["Future GET /api/guide/cards"]
     index --> batch["One D1 batch: head, window rows, identity"]
     batch --> rows["published_epg_show (pinned run, carry-over)"]
     batch --> claims["film, film_redirect and identity claims"]

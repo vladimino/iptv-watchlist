@@ -1,11 +1,11 @@
 # ADR 0284: A «Программа» section to choose films by TV channel, read as one window index of shows with cards by `film.id`
 
-**Status:** Proposed  
-**Original decision date:** `unknown (not decided)`  
+**Status:** Accepted  
+**Original decision date:** 2026-12-23 (Europe/Madrid). Selected option: **the design as recorded below** (as presented at head `4c147e69bfc90a23f7a54c2aff237512f50d8146`)  
 **Recorded at:** 2026-12-23  
-**Approval source:** not documented. The UX scope was approved by the owner on 22 December 2026 on [AIR-1009](https://trello.com/c/XVycwjvf); two further choices were made by the owner on 23 December 2026 (see «Owner choices»). The decision on this ADR itself is pending.  
+**Approval source:** [Product Owner decision recorded on the PR](https://github.com/vladimino/iptv-watchlist/pull/2020#issuecomment-7999086003). The UX scope was approved by the owner on 22 December 2026 on [AIR-1009](https://trello.com/c/XVycwjvf).  
 **Related work:** [AIR-1009](https://trello.com/c/XVycwjvf); favourite channels are out of scope (separate card AIR-1010); [ADR 0114](0114-film-availability-lifecycle.md), [ADR 0248](0248-availability-is-the-published-generation-related-to-film-id-at-write-and-read-by-film-id.md), [ADR 0267](0267-finds-keep-the-last-replayed-discovery-slots-until-the-pinned-run-replays.md)  
-**Supersedes:** None. On acceptance it qualifies, for this section only: ADR 0114 decision 5 and the [EPG horizons](../reference/domain/epg-horizons.md) contract (decision 4 below), ADR 0248 (decision 3), ADR 0267 decision 1 (decision 2) and the four-entry navigation of the ADR 0271 amendment (decision 5).  
+**Supersedes:** None. It qualifies, for this section only: ADR 0114 decision 5 and the [EPG horizons](../reference/domain/epg-horizons.md) contract (decision 4 below), ADR 0248 (decision 3), ADR 0267 decision 1 (decision 2) and the four-entry navigation of the ADR 0271 amendment (decision 5).  
 **Superseded by:** None
 
 ## Context
@@ -25,7 +25,7 @@ Facts on `main` at `7ab8279`:
 
 ## Owner choices
 
-Made by the owner on 23 December 2026, as relayed by the coordinating session; the formal record comes with the decision on this ADR.
+Made by the owner on 23 December 2026, as relayed by the coordinating session, and covered by the [recorded decision](https://github.com/vladimino/iptv-watchlist/pull/2020#issuecomment-7999086003).
 
 1. **Between an EPG publication and the Discovery replay** (observed once: about 30 minutes) the section follows the ADR 0267 rule, the same as the main page (decision 2).
 2. **«Программа» looks 7 days ahead at what is already stored:** Watchlist title matches up to +168 hours, other Films only up to publication + 24 hours. No new processing and no extension of non-Watchlist matching. The main page is unchanged (decision 4).
@@ -127,7 +127,7 @@ No R2 mirror, programme document or other legacy bridge is a fallback. No route 
 
 ### 7. Visible choices made here
 
-For the owner to confirm or change: the browser receives the whole window index of shows (about 120 KB compressed on 19,214 synthetic shows) and the feed waits for it, while cards are read 24 at a time; counters cover the whole window including the future; a category header counts channels; the default open category is the selected channel's, else the first; «Без категории» is last; the first view is 16 before now and 8 after; a page is 24 cards; the view is trimmed above 240; older and later cards load by buttons, not by scrolling; a changed publication is noticed only when a card is read, on return to the tab or on «Обновить», so what the replay added can stay unseen until then.
+Accepted with the design; the owner may change them: the browser receives the whole window index of shows (about 120 KB compressed on 19,214 synthetic shows) and the feed waits for it, while cards are read 24 at a time; counters cover the whole window including the future; a category header counts channels; the default open category is the selected channel's, else the first; «Без категории» is last; the first view is 16 before now and 8 after; a page is 24 cards; the view is trimmed above 240; older and later cards load by buttons, not by scrolling; a changed publication is noticed only when a card is read, on return to the tab or on «Обновить», so what the replay added can stay unseen until then.
 
 ### 8. Not decided here
 
@@ -216,7 +216,7 @@ Code only. Rollout in the order of the implementation cards; readers and API are
 
 ## Evidence
 
-- **Original decision:** not recorded (Proposed). UX scope: [AIR-1009](https://trello.com/c/XVycwjvf).
+- **Original decision:** [Product Owner decision, 23 December 2026](https://github.com/vladimino/iptv-watchlist/pull/2020#issuecomment-7999086003): Accepted. UX scope: [AIR-1009](https://trello.com/c/XVycwjvf).
 - **Implementation:** none.
 - **Dated verification:** [23 December 2026 observations and offline plans](../evidence/guide/air-1009-pinned-run-shape-2026-12-23.md).
 - **Uncertainty:** production latency, `rows_read` and payload of the index; the cost of card composition; how often the window read is `complete`; the replay duration; how many rows lie beyond +24 hours; whether the channel tables are fully populated in production; how often rows move inside a generation; D1 behaviour of the subquery-bound batch and its result size.
