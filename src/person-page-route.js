@@ -16,10 +16,11 @@ import {canonicalCreditName} from './domain/canonical-person-read-model.js';
 import {declaredLanguage} from './localization-resolution.js';
 import {openPersonGate,readCanonicalPerson} from './canonical-person-reader.js';
 import {PERSON_FILM_ID_SQL,readAllPersonFilms,readPersonFilmsByYear} from './person-filmography-reader.js';
-import {displayTitles as canonicalDisplayTitles} from './canonical-read-model.js';
+import {displayTitles as canonicalDisplayTitles,resolveRedirects} from './canonical-read-model.js';
 import {personFaultReason,resolvePersonInput} from './person-search-reader.js';
 import {personDetailEntry} from './person-detail-route.js';
-import {PROGRAMME_MARKS_MAX,filmInJsonSql,programmeState,readFactAuthorities,readPersonalMarks,readProgrammeMarks,readProgrammeSet,readWatchlistMarks,sameFactAuthorities,watchedFilmSql,watchlistFilmSql} from './person-film-facts.js';
+import {listStartedIds,readAuthority as readStartedAuthority} from './started-d1.js';
+import {PROGRAMME_MARKS_MAX,UNREAD_PERSONAL,filmInJsonSql,programmeState,readFactAuthorities,readPersonalMarks,readProgrammeMarks,readProgrammeSet,readWatchlistMarks,sameFactAuthorities,watchedFilmSql,watchlistFilmSql} from './person-film-facts.js';
 
 export const PERSON_PAGE_DETAIL_CONTRACT='person-detail/1';
 export const PERSON_PAGE_FILMOGRAPHY_CONTRACT='person-filmography/1';
@@ -133,12 +134,15 @@ const genresOf=value=>{try{const list=JSON.parse(value);return Array.isArray(lis
 // PERSON_PAGE_DIRECTOR_CAP per Film; the name is the shared credit name policy (canonicalCreditName), as on the Film page. A holder without a usable name is left out.
 export const PERSON_PAGE_DIRECTOR_CAP=3;
 const CREDIT_ORDER="CASE WHEN c.source='legacy' THEN 0 ELSE 1 END,c.source_ordinal,c.record_id,c.source";
-const DIRECTORS_SQL=`SELECT u.film_id,NULL AS name,${PERSON_NAME_FACTS_SQL('u.person_id')} AS name_facts,${PERSON_ORIGINAL_SQL('u.person_id')} AS original FROM (SELECT film_id,person_id,ROW_NUMBER() OVER (PARTITION BY film_id ORDER BY sr,source_ordinal,record_id,source) AS ordinal FROM (SELECT c.film_id,r.person_id,CASE WHEN c.source='legacy' THEN 0 ELSE 1 END AS sr,c.source_ordinal,c.record_id,c.source,ROW_NUMBER() OVER (PARTITION BY c.film_id,r.person_id ORDER BY ${CREDIT_ORDER}) AS first FROM film_person_credit_record c INNER JOIN person_record r ON r.record_id=c.record_id WHERE c.role='director' AND c.film_id IN (SELECT value FROM json_each(?))) WHERE first=1) u WHERE u.ordinal<=${PERSON_PAGE_DIRECTOR_CAP} ORDER BY u.film_id,u.ordinal`;
-async function directorsOf(env,ids){
- const names=new Map(ids.map(id=>[id,[]]));
- for(const row of await many(database(env),DIRECTORS_SQL,[JSON.stringify(ids)])){const name=text(canonicalCreditName(row,declaredLanguage).name);if(name)names.get(row.film_id).push(name);}
- return names;
+const creditsSql=(role,cap)=>`SELECT u.film_id,u.person_id,NULL AS name,${PERSON_NAME_FACTS_SQL('u.person_id')} AS name_facts,${PERSON_ORIGINAL_SQL('u.person_id')} AS original FROM (SELECT film_id,person_id,ROW_NUMBER() OVER (PARTITION BY film_id ORDER BY sr,source_ordinal,record_id,source) AS ordinal FROM (SELECT c.film_id,r.person_id,CASE WHEN c.source='legacy' THEN 0 ELSE 1 END AS sr,c.source_ordinal,c.record_id,c.source,ROW_NUMBER() OVER (PARTITION BY c.film_id,r.person_id ORDER BY ${CREDIT_ORDER}) AS first FROM film_person_credit_record c INNER JOIN person_record r ON r.record_id=c.record_id WHERE c.role='${role}' AND c.film_id IN (SELECT value FROM json_each(?))) WHERE first=1) u WHERE u.ordinal<=${cap} ORDER BY u.film_id,u.ordinal`;
+const DIRECTORS_SQL=creditsSql('director',PERSON_PAGE_DIRECTOR_CAP);
+// Map(filmId -> {credited, people:[{holder,name,originalName}]}): `credited` counts holders with and without a usable name, `people` only the named ones.
+async function creditsOf(env,ids,sql){
+ const found=new Map(ids.map(id=>[id,{credited:0,people:[]}]));
+ for(const row of await many(database(env),sql,[JSON.stringify(ids)])){const entry=found.get(row.film_id),credit=canonicalCreditName(row,declaredLanguage),name=text(credit.name);entry.credited++;if(name)entry.people.push({holder:row.person_id,name,originalName:text(row.original)});}
+ return found;
 }
+const directorsOf=async(env,ids)=>new Map([...await creditsOf(env,ids,DIRECTORS_SQL)].map(([id,entry])=>[id,entry.people.map(person=>person.name)]));
 // The Letterboxd link facts: only trusted, non-conflicting claims, and only when a scheme names exactly one value. Never derived from a title.
 const LINK_CLAIMS_SQL="SELECT film_id,scheme,MIN(value) AS value FROM film_external_id WHERE film_id IN (SELECT value FROM json_each(?)) AND scheme IN ('letterboxd','tmdb') GROUP BY film_id,scheme HAVING COUNT(*)=1 AND MIN(trusted)=1 AND MAX(conflicting)=0";
 async function linksOf(env,ids){
@@ -163,7 +167,7 @@ async function factsOf(env,ids,rows,{authorities,programme,nowMs,predictions,dir
  ]);
  const of=filmId=>({directors:named?.get(filmId)??null,genres:genresOf(byId.get(filmId)?.genres_json).filter(text),letterboxdLid:links?.get(filmId)?.letterboxd??null,tmdbId:links?.get(filmId)?.tmdb??null,
   ...personal.get(filmId),prediction:forecast?.get(filmId)||{...UNREAD_PREDICTION},watchlist:listed.get(filmId),programme:marks.marks.get(filmId)??null});
- return {programme:marks,of};
+ return {programme:marks,of,linksRead:!!links};
 }
 const filmRowsOf=(env,ids)=>many(database(env),FILM_ROWS_SQL,[JSON.stringify(ids)]).then(list=>new Map(list.map(row=>[row.film_id,row])));
 async function filmsOf(env,page,options){
@@ -284,11 +288,20 @@ export async function personPageToWatch(rawEnv,segment,{nowMs=Date.now()}={}){
 const CLAIMS_SQL="SELECT film_id,scheme,value FROM film_external_id WHERE film_id IN (SELECT value FROM json_each(?)) AND trusted=1 AND conflicting=0 AND scheme IN ('tmdb','letterboxd') ORDER BY film_id,scheme DESC,value";
 const storageKey=claim=>claim.scheme==='tmdb'?(/^[1-9]\d{0,11}$/.test(claim.value)?'tmdb_'+claim.value:null):claim.value;
 const finite=value=>Number.isFinite(value)?value:null;
-export async function filmPredictionMarks(env,films,{scope,freshnessOf}){
+function chipsOf(state,filmId,{moodGroups}){
+ if(!state||state.filmId!==filmId||state.state!=='present'&&state.state!=='absent')return {state:'unavailable'};
+ if(state.fingerprintState==='none')return {state:'absent'};
+ const entry=state.entry;
+ if(state.fingerprintState!=='current'||!entry?.fingerprint||!entry.moodFacet)return {state:'unavailable'};
+ return {state:'present',moodIds:entry.moodFacet.moodIds,moodGroups:moodGroups(entry.moodFacet.mapping),plotMechanics:entry.fingerprint.plotMechanics||[]};
+}
+// `presentation` (the guide cards only) is `{moodFacet,moodGroups}`, the Worker's canonicalMoodFacet and moodPresentationGroups: then each mark also carries `presentation`, the chip inputs of the stored
+// fingerprint of that Film: {state:'present',moodIds,moodGroups,plotMechanics} | {state:'absent'|'unavailable'}. Without it the answer is unchanged.
+export async function filmPredictionMarks(env,films,{scope,freshnessOf,presentation=null}){
  if(!scope)return null;
  const keys=new Map();
  for(const claim of await many(database(env),CLAIMS_SQL,[JSON.stringify(films.map(film=>film.filmId))])){const key=storageKey(claim);if(key&&!keys.has(claim.film_id))keys.set(claim.film_id,key);}
- const answer=await scope.read([...new Set(keys.values())]),marks=new Map();
+ const wanted=[...new Set(keys.values())],answer=await (presentation?scope.read(wanted,presentation.moodFacet):scope.read(wanted)),marks=new Map();
  const of=film=>answer.byKey[keys.get(film.filmId)];
  const present=films.filter(film=>of(film)?.state==='present'&&of(film).filmId===film.filmId&&of(film).entry?.prediction&&of(film).fingerprintState!=='unknown');
  const freshness=present.length?await freshnessOf(await scope.recovery()):null;
@@ -300,7 +313,109 @@ export async function filmPredictionMarks(env,films,{scope,freshnessOf}){
    marks.set(film.filmId,{state:freshness.indexed(state.entry,{id:keys.get(film.filmId),genres:film.genres})?'current':'stale',predictedRating:finite(prediction.predictedRating),probability4Plus:finite(prediction.probability4Plus),confidence:text(prediction.confidence)});
   }
   else marks.set(film.filmId,{...UNREAD_PREDICTION});
+  if(presentation)marks.set(film.filmId,{...marks.get(film.filmId),presentation:chipsOf(state,film.filmId,presentation)});
  }
  await scope.still();
  return marks;
+}
+
+// ---- the card composition of «Программа» (AIR-1042, ADR 0284 decision 3) ----
+// Facts of up to GUIDE_CARDS_MAX Films by film.id and of the owner's relation to them. No show data, no programme mark, no epoch: the caller holds those. It only reads D1.
+// It composes the readers above (factsOf); inert, no route calls it yet.
+//
+//   guideFilmCards(env,filmIds,{predictions?}) -> {ok:false,reason:'invalid_film'}            an empty, malformed or over-bound list (the caller's 400)
+//                                               | {ok:true,films:{<requested id>:card|{state:'unavailable',reason}}}
+//   reason: 'film_absent' | 'redirect_cycle' | 'redirect_too_deep' | 'film_read_unavailable'.
+//   card = {filmId (the survivor),
+//     title:     {state,value,titleState},                       titleState: resolved | title_missing | title_conflict | unavailable
+//     metadata:  {state,originalTitle,year,runtime,genres,synopsis,poster},   a null field is unknown, never "no"
+//     credits:   {state,directors:[{holder,name,originalName}],actors:[…]},   capped at PERSON_PAGE_DIRECTOR_CAP and GUIDE_CARD_ACTOR_CAP
+//     links:     {state,letterboxdLid,tmdbId},                   `absent`: no usable (trusted, unambiguous) claim
+//     prediction:{state,mark:{state:'current'|'stale'|'none'|'unavailable',predictedRating,probability4Plus,confidence}},
+//     presentation:{state,moodIds?,moodGroups?,plotMechanics?},  present only when `predictions` answers it (filmPredictionMarks, `presentation`)
+//     personal:  {state,watched:{mark,coverage},rating:{state,value}},         `absent` only on complete coverage
+//     watchlist: {state},                                        present: a member; absent: proven not a member
+//     started:   {state,id}}                                     present: started; `id` is the storage id the existing control takes, or null
+//   Every section `state` is 'present' | 'absent' | 'unavailable'. `unavailable` proves nothing.
+// `predictions` is the dependency of the other card reads: ([{filmId,genres}]) -> Map(filmId -> mark) | null.
+export const GUIDE_CARDS_MAX=24;
+export const GUIDE_CARD_ACTOR_CAP=10;
+const ACTORS_SQL=creditsSql('actor',GUIDE_CARD_ACTOR_CAP);
+const CARD_ROWS_SQL='SELECT f.id AS film_id,f.original_title,m.poster,m.genres_json,m.year,m.runtime,m.synopsis,m.film_id AS metadata_id FROM film f LEFT JOIN film_metadata m ON m.film_id=f.id WHERE f.id IN (SELECT value FROM json_each(?))';
+const UNREAD=Object.freeze({state:'unavailable'});
+function cardTitle(titled,filmId){
+ if(!titled)return {state:'unavailable',value:null,titleState:'unavailable'};
+ const {title,titleState}=titleOf(titled.titles.get(filmId));
+ return {state:titleState==='resolved'?'present':titleState==='title_missing'?'absent':'unavailable',value:title,titleState};
+}
+function cardCredits(directors,actors,filmId){
+ const none={state:'unavailable',directors:[],actors:[]};
+ if(!directors||!actors)return none;
+ const roles=[directors.get(filmId),actors.get(filmId)],people={directors:roles[0].people,actors:roles[1].people};
+ if(people.directors.length||people.actors.length)return {state:'present',...people};
+ return roles[0].credited||roles[1].credited?none:{state:'absent',...people};
+}
+function cardPersonal({watched,rating}){
+ const state=watched.mark==='watched'||rating.state==='rated'?'present':watched.coverage==='complete'&&rating.state==='none'?'absent':'unavailable';
+ return {state,watched,rating};
+}
+// The started marks name storage ids; a Film is started when a mark names one of its trusted claims. Without a claim or a readable D1 mark store nothing is proven.
+async function startedOf(env,ids){
+ if((await readStartedAuthority(env)).state!=='d1')return null;
+ const [read,claims]=await Promise.all([listStartedIds(env),many(database(env),CLAIMS_SQL,[JSON.stringify(ids)])]);
+ if(!read.ok)return null;
+ const marked=new Set(read.ids),keys=new Map(ids.map(id=>[id,[]]));
+ for(const claim of claims){const key=storageKey(claim);if(key)keys.get(claim.film_id).push({key,scheme:claim.scheme});}
+ return new Map(ids.map(id=>{
+  const own=keys.get(id),hit=own.find(item=>marked.has(item.key));
+  if(hit)return [id,{state:'present',id:hit.key}];
+  return [id,own.length?{state:'absent',id:(own.find(item=>item.scheme==='letterboxd')||own[0]).key}:{state:'unavailable',id:null}];
+ }));
+}
+export async function guideFilmCards(rawEnv,filmIds,{predictions=null}={}){
+ const requested=Array.isArray(filmIds)?[...new Set(filmIds)]:[];
+ if(!requested.length||requested.length>GUIDE_CARDS_MAX||!requested.every(id=>typeof id==='string'&&FILM_CARD_ID.test(id)))return {ok:false,reason:'invalid_film'};
+ const unavailable=reason=>({state:'unavailable',reason});
+ const failed=()=>({ok:true,films:Object.fromEntries(requested.map(id=>[id,unavailable('film_read_unavailable')]))});
+ const gate=await orNull(opening(rawEnv)),env=gate?.env??rawEnv;
+ let redirects,rows,ids;
+ try{
+  redirects=await resolveRedirects(env,requested);
+  ids=[...new Set([...redirects.values()].filter(item=>item.state==='direct'||item.state==='redirected').map(item=>item.id))];
+  rows=ids.length?new Map((await many(database(env),CARD_ROWS_SQL,[JSON.stringify(ids)])).map(row=>[row.film_id,row])):new Map();
+ }catch{return failed();}
+ const found=ids.filter(id=>rows.has(id));
+ let cards=new Map();
+ if(found.length){
+  const authorities=await readFactAuthorities(env);
+  const [facts,titled,directors,actors,started]=await Promise.all([
+   factsOf(env,found,Promise.resolve(rows),{authorities,programme:{state:'complete',marks:new Map()},predictions,directors:false}),
+   orNull(canonicalDisplayTitles(env,found)),
+   gate?orNull(creditsOf(env,found,DIRECTORS_SQL)):null,gate?orNull(creditsOf(env,found,ACTORS_SQL)):null,
+   orNull(startedOf(env,found)),
+  ]);
+  // Closing fences: a moved authority makes its own sections unavailable, never the whole answer.
+  const [factsNow,same]=await Promise.all([readFactAuthorities(env),gate?orNull(gate.unmoved()):false]);
+  const steady=name=>sameFactAuthorities({[name]:authorities[name]},{[name]:factsNow[name]});
+  const personalSteady=steady('personal'),watchlistSteady=steady('watchlist');
+  cards=new Map(found.map(filmId=>{
+   const row=rows.get(filmId),{prediction:answered,watched,rating,watchlist,letterboxdLid,tmdbId,genres}=facts.of(filmId),{presentation,...mark}=answered;
+   const stored=row.metadata_id!==null||text(row.original_title)!==null;
+   return [filmId,{filmId,title:cardTitle(titled,filmId),
+    metadata:{state:stored?'present':'absent',originalTitle:text(row.original_title),year:row.year??null,runtime:row.runtime??null,genres,synopsis:text(row.synopsis),poster:text(row.poster)},
+    credits:cardCredits(same?directors:null,same?actors:null,filmId),
+    links:{state:!facts.linksRead?'unavailable':letterboxdLid||tmdbId?'present':'absent',letterboxdLid,tmdbId},
+    prediction:{state:mark.state==='unavailable'?'unavailable':mark.state==='none'?'absent':'present',mark},
+    presentation:presentation??{...UNREAD},
+    personal:cardPersonal(personalSteady?{watched,rating}:UNREAD_PERSONAL),
+    watchlist:{state:watchlist===null||!watchlistSteady?'unavailable':watchlist?'present':'absent'},
+    started:started?.get(filmId)??{state:'unavailable',id:null}}];
+  }));
+ }
+ return {ok:true,films:Object.fromEntries(requested.map(id=>{
+  const redirect=redirects.get(id);
+  if(redirect.state==='cycle')return [id,unavailable('redirect_cycle')];
+  if(redirect.state==='too_deep')return [id,unavailable('redirect_too_deep')];
+  return [id,cards.get(redirect.id)??unavailable('film_absent')];
+ }))};
 }
