@@ -101,8 +101,8 @@ async function assertFixtureSite(currentPort){
  const events=await getJson(currentPort,'/api/events');
  assert.deepEqual(events.events.map(event=>event.type).sort(),['epg','started','unstarted','watchlist']);
  const overview=await getJson(currentPort,'/api/admin/overview');
- assert.equal(overview.snapshot.programmeRunId,'local-fixture');
- assert.deepEqual(overview.counts,{films:3,people:3});
+ assert.equal(overview.filmRead.runId,'local-fixture');
+ assert.deepEqual(overview.counts,{films:3,people:null},'the local seed keeps Person authority legacy: the Person queues are unavailable, not empty');
  // ADR 0273: the local seed writes no Letterboxd claim, so the three programme members have no Film to judge: typed rows with their stored keys.
  assert.equal(overview.queues.find(item=>item.kind==='film'&&item.code==='identity-unresolved').count,3);
  const unresolved=await getJson(currentPort,'/api/admin/films?queue=identity-unresolved');

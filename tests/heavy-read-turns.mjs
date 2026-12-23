@@ -162,17 +162,23 @@ assert.equal(run('heavyActive'),0);
 for(const leave of [false,true]){
  for(const list of [calls,pending,timers,urls])list.length=0;heavyInFlight=0;programmeFailures=0;nodes.clear();
  window.location.href='https://iptv.example/film/film-1';
+ programme.castDeferred=true;programme.personReader={mode:'canonical',generation:1};castAnswer={films:[{id:'film-1',directors:[],actors:[]}],personReader:{mode:'canonical',generation:1}};
+ const castReads=()=>urls.filter(url=>url.includes('cast=only')).length;
  const page=newPage(),tick=async()=>{for(let i=0;i<8;i++){for(const item of pending.splice(0))item.finish();await tickOver();}};
  const opening=vm.runInContext('init()',page);await tickOver();await tick();await opening;await tick();
  const background=['/api/enrichment/view','/api/catalog/available','/api/enrichment/footer/status','/api/events'];
  assert.deepEqual(calls.filter(path=>background.includes(path)),[],'a film page does not start the main page reads at once');
  assert.ok(calls.includes('/api/programme'));
+ assert.equal(castReads(),0,'the names of the whole programme wait too');
  // A step to a person and back to a film stays off the main page.
  for(const step of ["applyFilmScreen(null);applyPersonScreen({kind:'people'},'open')","applyPersonScreen(null);applyFilmScreen('film-1')"]){vm.runInContext(step,page);await tick();}
  assert.deepEqual(calls.filter(path=>background.includes(path)),[],'moving between a film and a person does not start them');
  if(leave)vm.runInContext('applyFilmScreen(null)',page);else timers.find(timer=>timer.ms===3000).fn();
  await tick();
  for(const path of background)assert.ok(calls.includes(path),path+(leave?' on leaving':' after the dwell'));
+ assert.equal(castReads(),1);
+ const again=vm.runInContext('loadProgramme({quiet:true})',page);await tickOver();await tick();await again;await tick();
+ assert.equal(castReads(),1,'an unchanged list does not read the names again');
 }
 
 console.log('Heavy read turns: the first load, a focus/visibility refresh and the cold retry share one turn (never two large reads at once), waiting loaders are shared, a hung read is cancelled before the next one starts, and the page recovers passed');

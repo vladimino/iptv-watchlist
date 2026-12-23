@@ -87,12 +87,20 @@ async function aiFacts(env,{personId,planEpoch,cohort}){
  return {personId,cohort,effective:person.effective,keys:person.keys,lookups,original:person.original,aliases:[],revision:person.revision,parentEpoch:Number(planEpoch),planEpoch:Number(planEpoch)};
 }
 // `ids` (AIR-1003): the same selection over these Persons only, and only over the ones that still have no external name.
-export async function aiPage(env,{now,after=null,limit=AI_PAGE,ids=null}){
+// A Person with a sufficient external name is left out in SQL (the producer would refuse them every time, `sufficient_name`). The predicate is deliberately no wider than the shared name policy: a Russian, value-bound,
+// verified TMDB or Wikidata source row of a member record. An unverified, Latin or bridge name does not exclude; a reviewed owner name is left to the producer. `until` bounds the wrapped part of one walk.
+const proofText=path=>`json_type(l.provenance_json,'${path}')='text' AND trim(json_extract(l.provenance_json,'${path}'))<>''`;
+const NAMED_SQL=`EXISTS (SELECT 1 FROM person_record r CROSS JOIN person_localization_source l ON l.person_id=r.record_id WHERE r.person_id=p.person_id AND l.source IN ('tmdb','wikidata')
+  AND ((l.source='wikidata' AND json_extract(l.provenance_json,'$.kind')='ru_label') OR (l.source='tmdb' AND json_extract(l.provenance_json,'$.kind') IN ('ru_translation','aka')))
+  AND json_extract(l.provenance_json,'$.language')='ru' AND json_extract(l.provenance_json,'$.languageBasis')='explicit' AND trim(json_extract(l.provenance_json,'$.languageValue'))=trim(l.value) AND l.value GLOB '*[А-Яа-яЁё]*'
+  AND ${proofText('$.proof.key')} AND ${proofText('$.proof.responseDigest')})`;
+export async function aiPage(env,{now,after=null,until=null,limit=AI_PAGE,ids=null}){
  const only=ids?` AND p.person_id IN (SELECT value FROM json_each(?)) AND NOT EXISTS (SELECT 1 FROM person_localization_source l WHERE l.person_id=p.person_id AND l.source IN ('tmdb','wikidata'))`:'';
- const rows=await many(database(env),`SELECT p.person_id,p.plan_epoch,p.cohort FROM person_enrichment_state p WHERE p.part='person' AND p.cohort='history' AND p.status='active' AND p.person_id>?
+ const rows=await many(database(env),`SELECT p.person_id,p.plan_epoch,p.cohort FROM person_enrichment_state p WHERE p.part='person' AND p.cohort='history' AND p.status='active' AND p.person_id>?${until===null?'':' AND p.person_id<=?'}
+  AND NOT ${NAMED_SQL}
   AND NOT EXISTS (SELECT 1 FROM person_enrichment_state w WHERE w.person_id=p.person_id AND w.part='name' AND w.source IN ('tmdb','wikidata') AND w.status IN ('due','deferred_repair','needs_attention'))
   AND NOT EXISTS (SELECT 1 FROM person_enrichment_state a WHERE a.person_id=p.person_id AND a.part='name' AND a.source='ai' AND (a.status IN ('complete','complete_with_gaps','not_applicable') OR COALESCE(a.retry_at,'')>? OR a.status='due'))${only}
-  ORDER BY p.person_id LIMIT ?`,[after??'',now,...(ids?[JSON.stringify(ids)]:[]),limit]);
+  ORDER BY p.person_id LIMIT ?`,[after??'',...(until===null?[]:[until]),now,...(ids?[JSON.stringify(ids)]:[]),limit]);
  const persons=[];
  for(const row of rows){
   const facts=await aiFacts(env,{personId:row.person_id,planEpoch:row.plan_epoch,cohort:row.cohort});

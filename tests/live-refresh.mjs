@@ -92,7 +92,7 @@ const failedProgramme=run('loadProgramme()');
 failedProgramme.catch(()=>{});
 await untilIdle();
 // AIR-586: a failed read is not «not ready»: only the route's own first-update answer says that.
-await assert.rejects(failedProgramme,/^Error: Не удалось загрузить программу \(HTTP 503\)\. Повторим автоматически\.$/);
+await assert.rejects(failedProgramme,/^Error: Не удалось загрузить программу\. Повторим автоматически\.$/);
 assert.equal(el('#result-count').textContent,'Программа временно недоступна');
 assert.doesNotMatch(el('#snapshot-updated').textContent,/не готова/,'a transient 503 is not shown as an absent programme');
 assert.equal(run('films.length'),0,'a failed programme read leaves the page without a snapshot');

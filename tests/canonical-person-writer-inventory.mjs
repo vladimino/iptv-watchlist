@@ -13,6 +13,7 @@ const CLASSES = {
   'operator script (offline or owner-run; guarded when the person schema exists)': ['scripts/tmdb-watchlist-credits.mjs', 'scripts/local-d1.mjs', 'scripts/epg-producer-m2b-synthetic.mjs'],
   'synthetic offline measurement (AIR-1023; builds a disposable local D1, no production operation)': ['scripts/air-1023-admin-live-workerd.mjs'],
   'synthetic offline measurement (AIR-1024; builds a disposable local D1, no production operation)': ['scripts/air-1024-admin-live-routes-workerd.mjs'],
+  'synthetic offline measurement (AIR-1025; builds a disposable local D1, no production operation)': ['scripts/air-1025-admin-live-person-workerd.mjs'],
   'synthetic offline measurement (AIR-1027; builds a disposable local D1, no production operation)': ['scripts/air-1027-review-workerd.mjs'],
   'synthetic offline measurement (AIR-1028; builds a disposable local D1, no production operation)': ['scripts/air-1028-health-workerd.mjs'],
   'O5 dictionary demotion (AIR-767; dormant GO-gated; retains person_alias provenance, does not mint identity; Worker does not import it)': ['src/person-dictionary-demotion.js'],

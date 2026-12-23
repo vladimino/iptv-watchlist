@@ -2,6 +2,7 @@
 
 These pages describe maintained operational boundaries under [authorization levels L0–L3](../process/authorization-and-escalation.md). Proven L0 reads and scoped L1 delivery need no repeated owner prompt; no new automatic L2 production writer is authorized by the policy change, and L3 retains owner-approved plans and holdpoints. Check each operation-specific runbook and accepted safeguards.
 
+- [Mirror fallback diagnostics: retired with ADR 0177](mirror-fallback-diagnostics.md)
 - [Deployment and Cloudflare operations](deployment.md)
 - [View index read source: retired selector, binding removal and recovery boundary](view-index-source.md) (`VIEW_INDEX_SOURCE`, [ADR 0192](../adr/0192-retire-view-index-selector-and-raw-object.md), [ADR 0183](../adr/0183-view-index-membership-from-d1-rows.md))
 - [Historical, superseded and non-executable: Discovery pause window for the retired D1 enrichment projector](d1-projector-discovery-freeze.md) (AIR-383; superseded by ADR 0155 and AIR-512)
@@ -10,7 +11,6 @@ These pages describe maintained operational boundaries under [authorization leve
 - [Film/Person baseline: parity ledger, bounded import and the `prepared` gate](film-person-baseline.md) (historical; tooling retired in AIR-537 slice 2)
 - [Film/Person `prepared` loader: rated admission, retention and TMDB retirement](film-person-prepared-loader.md) (AIR-374 P5; historical, tooling retired in AIR-537 slice 2)
 - [Production monitor and incident response](monitoring.md)
-- [Mirror fallback diagnostics: reading a saved-copy answer, the Worker events and why a failure was not degraded (read-only, ADR 0177)](mirror-fallback-diagnostics.md)
 - [EPG Channel migration 0032 and the first import: owner GOs, preconditions, readback, rollback (0032 applied; first import done)](channel-0032-apply.md)
 - [Channel management: owner `/admin/channels`, Channel policy and M3U import (the saved policy applies to the next natural EPG generation)](channel-management.md)
 - [Shared upstream cooldown: `observe` rollout, operator, evidence aggregation and rollback (UC2, AIR-609; dormant, every mode change needs its own owner GO)](upstream-cooldown-observe.md)
