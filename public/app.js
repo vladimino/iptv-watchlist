@@ -454,6 +454,7 @@ function acceptsTypedDetail(id){
  return /^[A-Za-z0-9_-]{1,80}$/.test(id);
 }
 function typedGeneration(typed){const run=typedRun();return !typed?.run||!run||typed.run===run;}
+const FILM_CARD_RETRY_MS=[1500,4000];
 async function ensureTypedFilm(segment,{refresh=false}={}){
  const known=typedFilmReads.get(segment);
  if(known?.state==='loading'||known?.refreshing)return;
@@ -466,7 +467,15 @@ async function ensureTypedFilm(segment,{refresh=false}={}){
  else typedFilmReads.set(segment,{state:'loading',token,askedRun});
  let next;
  try{
-  const response=await fetch('/api/catalog/film-id/'+encodeURIComponent(segment)+'?sections=watchlist,availability,personal,predictions',{headers:{Accept:'application/json'}});
+  const url='/api/catalog/film-id/'+encodeURIComponent(segment)+'?sections=watchlist,availability,personal,predictions';
+  let response=await fetch(url,{headers:{Accept:'application/json'}});
+  // AIR-993: a busy database refuses for a moment; the card stays «loading» and asks twice more before it says it could not be read.
+  for(const ms of FILM_CARD_RETRY_MS){
+   if(response.status!==503||typeof response.headers?.get!=='function'||response.headers.get('Retry-After')==null)break;
+   await new Promise(resolve=>setTimeout(resolve,ms));
+   if(typedFilmReads.get(segment)?.token!==token)return;
+   response=await fetch(url,{headers:{Accept:'application/json'}});
+  }
   let body=null;try{body=await response.json();}catch{}
   if(body?.contract==='film-detail/1'&&(body.verdict==='found'||body.verdict==='redirected'))next={state:'found',body};
   else if(body?.verdict==='absent')next={state:'absent',body};
@@ -3204,13 +3213,20 @@ function withCast(data){
 const CAST_FRESH_MS=15*60*1000;
 let castRead={key:'',at:0},castWaiting=false;
 const castKey=()=>JSON.stringify([report?.publishedAt??null,report?.personReader??null,(report?.films||[]).map(film=>String(film.id))]);
+const CAST_STORE='iptv.programmeCast';
+function storedCast(key){
+ try{const kept=JSON.parse(window.localStorage?.getItem(CAST_STORE)||'null');return kept?.key===key&&Date.now()-kept.at<CAST_FRESH_MS?kept:null;}catch{return null;}
+}
+function storeCast(value){try{window.localStorage?.setItem(CAST_STORE,JSON.stringify(value));}catch{/* a full or blocked store only costs the next page a read */}}
 function loadProgrammeCast(){
  return heavyTurn('cast',async signal=>{
   try{
    if(castRead.key===castKey()&&Date.now()-castRead.at<CAST_FRESH_MS)return true;
-   const ids=(report?.films||[]).map(film=>String(film.id)),next=new Map();
-   let personReader=null;
-   for(let at=0;at<ids.length;at+=CAST_IDS_PER_READ){
+   const ids=(report?.films||[]).map(film=>String(film.id));
+   // Every page of this browser shares the last read, so opening the next film page does not read the whole programme's names again.
+   const stored=storedCast(castKey());
+   let next=new Map(stored?.films||[]),personReader=stored?.personReader??null,readAt=stored?.at??null;
+   if(!stored)for(let at=0;at<ids.length;at+=CAST_IDS_PER_READ){
     const response=await fetch('/api/programme?cast=only&ids='+encodeURIComponent(ids.slice(at,at+CAST_IDS_PER_READ).join(',')),signal?{signal}:undefined);
     if(!response.ok)return false;
     const body=await response.json();
@@ -3222,7 +3238,8 @@ function loadProgrammeCast(){
    programmeCast=next;programmeCastFence=JSON.stringify(personReader);
    const films=report.films.map(film=>{const bare={...film};for(const field of CAST_FIELDS)delete bare[field];return bare;});
    if(installProgramme(withCast({...report,films,...(personReader?{personReader}:{})}))&&programmeReady){updateFacetOptions();renderPreservingScroll();if(filmScreen)renderFilmShell();}
-   castRead={key:castKey(),at:Date.now()};
+   castRead={key:castKey(),at:readAt??Date.now()};
+   if(!stored)storeCast({key:castRead.key,at:castRead.at,personReader,films:[...next]});
    return true;
   }catch{return false;}
  });
@@ -3353,7 +3370,7 @@ async function init(){
  loadStarted();
  // AIR-993: a page opened on a film or a person reads the rest of the main page only once it has stayed open for a moment (or is left for the main page or
  // Events), so passing through several pages does not start all the large reads for each of them.
- if(filmScreen||personScreen||guideScreen){deferredLoads=loadPageBackground;deferredTimer=typeof setTimeout==='function'?setTimeout(runDeferredLoads,DEEP_PAGE_DWELL_MS):null;if(deferredTimer===null)runDeferredLoads();}
+ if(filmScreen||personScreen||guideScreen){deferredLoads=loadPageBackground;armDeferredLoads();}
  else loadPageBackground();
  startLiveRefresh();
  // A failed first programme read is retried once soon instead of waiting for the next poll; a later success restores the normal view.
@@ -3375,6 +3392,13 @@ function loadPageBackground(){
 }
 // A step from a film to a person (or back) closes one screen before it opens the other, so the check waits until the whole step is done.
 function runDeferredLoadsOnLeaving(){Promise.resolve().then(()=>{if(!filmScreen&&!personScreen&&!guideScreen)runDeferredLoads();});}
+// The dwell counts only while the tab can be seen: pages opened into background tabs read nothing more until they are looked at.
+function armDeferredLoads(){
+ if(!deferredLoads||deferredTimer!==null)return;
+ if(document.hidden){document.addEventListener('visibilitychange',armDeferredLoads,{once:true});return;}
+ if(typeof setTimeout!=='function'){runDeferredLoads();return;}
+ deferredTimer=setTimeout(runDeferredLoads,DEEP_PAGE_DWELL_MS);
+}
 function runDeferredLoads(){
  const load=deferredLoads;if(!load)return;deferredLoads=null;
  if(deferredTimer!==null&&typeof clearTimeout==='function')clearTimeout(deferredTimer);deferredTimer=null;
