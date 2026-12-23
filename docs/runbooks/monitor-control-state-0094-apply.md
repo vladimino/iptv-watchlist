@@ -1,6 +1,6 @@
-# Monitor control state, migration 0094: numbered 23 Dec 2026, not applied (AIR-1015)
+# Monitor control state, migration 0094: applied 23 Dec 2026 (AIR-1016)
 
-**Status:** the Product Owner assigned 0094 on 23 Dec 2026. This page is the apply plan only. **The file is not applied.** Assignment, merge and deploy are not an apply GO. A deploy does not apply it. This page authorizes no production write, import or flag change. Present schema state is read live before any later apply.
+**Status: applied 23 Dec 2026 12:26 UTC under the owner GO ([evidence](../evidence/d1-migration/air-1016-0094-apply-2026-12-23.md)). Do not re-apply.** The rest of this page is the plan as it was used. It authorizes no production write, import or flag change.
 
 Contract: [ADR 0272](../adr/0272-monitor-control-state-in-d1-and-silence-when-d1-is-unavailable.md), Accepted (node N1; the apply is N2). Predecessor: [0093](personal-stage-c-fields-0093-apply.md), applied and accepted.
 
