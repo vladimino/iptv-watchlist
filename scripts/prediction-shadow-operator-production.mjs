@@ -2,6 +2,8 @@
 // Default invocation is inert. Status is a SELECT read. Review and commit refuse unless the matching confirm is present.
 // Commit also requires the L3 pins (--confirm shadow-write, binding digest) and the three numbered schema objects of 0084-0086.
 // Journal consume still needs pageLimit/maxPages on the bound object; omitted CLI flags default to 50/20 and are not L3 GO pins.
+// --commit does not remint a live inner --review: that mint moves with journal/counters and invalidates the owner GO pin.
+// It pins the GO binding/token against the reviewed operation (injected or --operation-file) and writes only through runOfflineCycle.
 // This script never applies schema, never ENABLES the journal, never flips a marker and never invents a second import path.
 // A later owner L3 GO is still required before any production write. Importing this module contacts nothing.
 import fs from 'node:fs';
@@ -62,7 +64,7 @@ const WRITE_SQL = sql => {
 const statementSql = item => item?.sql || item?.text || '';
 
 export function parseArgs(argv = process.argv.slice(2)) {
-  const out = {mode: 'inert', target: null, confirm: null, bindingDigest: null, tokenDigest: null, manifestDigest: null, pageLimit: null, maxPages: null, help: false};
+  const out = {mode: 'inert', target: null, confirm: null, bindingDigest: null, tokenDigest: null, manifestDigest: null, operationFile: null, pageLimit: null, maxPages: null, help: false};
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     if (arg === '--help' || arg === '-h') out.help = true;
@@ -74,6 +76,7 @@ export function parseArgs(argv = process.argv.slice(2)) {
     else if (arg === '--binding-digest') out.bindingDigest = argv[++i];
     else if (arg === '--token-digest') out.tokenDigest = argv[++i];
     else if (arg === '--manifest-digest') out.manifestDigest = argv[++i];
+    else if (arg === '--operation-file') out.operationFile = argv[++i];
     else if (arg === '--page-limit') out.pageLimit = Number(argv[++i]);
     else if (arg === '--max-pages') out.maxPages = Number(argv[++i]);
     else stop('argument_unknown', arg);
@@ -359,7 +362,36 @@ function requireCommitGo(args) {
   if (!HEX.test(String(args.bindingDigest || ''))) stop('l3_go_required', '--binding-digest');
 }
 
-export async function runProduction({args, db, readObject, mapping = null, createWriteDb = null} = {}) {
+// The reviewed operation body from a prior --review (raw operation, or the review stdout envelope).
+export function operationFrom(payload) {
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return null;
+  if (payload.token && typeof payload.digest === 'string' && typeof payload.manifestDigest === 'string') return payload;
+  const nested = payload.result?.review?.operation || payload.review?.operation || payload.operation;
+  return nested && typeof nested === 'object' && !Array.isArray(nested) ? nested : null;
+}
+
+export function loadOperationFile(file) {
+  let raw;
+  try { raw = fs.readFileSync(file, 'utf8'); } catch { stop('operation_unreadable', file); }
+  let payload;
+  try { payload = JSON.parse(raw); } catch { stop('operation_unreadable', file); }
+  const operation = operationFrom(payload);
+  if (!operation) stop('operation_required', file);
+  return operation;
+}
+
+// Pin the owner GO against the reviewed operation. Do not remint a live inner review: journal/counters
+// move during that pass and the new digest can never equal the GO pin. Holder movement is still a write-cycle pin.
+// Integrity of the body is still verifyOperation inside runOfflineCycle; this caller does not import that module.
+export function pinCommitOperation(args, operation) {
+  if (!operation || typeof operation !== 'object' || typeof operation.digest !== 'string') return {problem: 'operation_required'};
+  if (operation.digest !== args.bindingDigest) return {problem: 'binding_mismatch', expected: args.bindingDigest, observed: operation.digest};
+  if (args.tokenDigest && operation.token?.digest !== args.tokenDigest) return {problem: 'token_mismatch', expected: args.tokenDigest, observed: operation.token?.digest};
+  if (args.manifestDigest && operation.manifestDigest !== args.manifestDigest) return {problem: 'manifest_mismatch', expected: args.manifestDigest, observed: operation.manifestDigest};
+  return {operation};
+}
+
+export async function runProduction({args, db, readObject, mapping = null, createWriteDb = null, operation = null} = {}) {
   if (!args || args.mode === 'inert') return {kind: 'inert', wrote: false, problem: 'inert', detail: 'default invocation writes nothing and reads no corpus'};
   if (args.mode === 'status') {
     requireTarget(args);
@@ -371,24 +403,18 @@ export async function runProduction({args, db, readObject, mapping = null, creat
   if (args.mode === 'commit') {
     const schema = await readSchemaState(gatedDb(db, {allowWrite: false}));
     if (!schema.ready) return {kind: 'commit', wrote: false, problem: 'schema_absent', schema};
+    const bound = pinCommitOperation(args, operation || (args.operationFile ? loadOperationFile(args.operationFile) : null));
+    if (bound.problem) return {kind: 'commit', wrote: false, ...bound};
+    // After a successful pin remint (#1859) and observe opening skip (#1874): do not remint a live inner review.
+    // A fresh HTTP env (new CORPUS_BUDGET.requests counter). Do not pass a review mapping: that would echo the digest and skip the live holder pin.
+    const writeDb = typeof createWriteDb === 'function' ? await createWriteDb() : db;
+    const writable = await composeCycle({db: writeDb, readObject, allowWrite: true, journalLimits: limits});
+    const committed = await OP.runOfflineCycle({...writable.ctx, commit: true, consume: true, operation: bound.operation});
+    return {kind: 'commit', wrote: committed.wrote === true, mappingDigest: writable.mapping.mappingDigest, result: committed};
   }
-  // Review is always read-only. Writes open only after the L3 pins match the reviewed operation.
   const composed = await composeCycle({db, readObject, allowWrite: false, journalLimits: limits, mapping});
-  if (args.mode === 'review') {
-    const reviewed = await OP.runOfflineCycle(composed.ctx);
-    return {kind: 'review', wrote: false, mappingDigest: composed.mapping.mappingDigest, comparisonPin: composed.ctx.compatibility.pin, result: reviewed};
-  }
   const reviewed = await OP.runOfflineCycle(composed.ctx);
-  const operation = reviewed.review?.operation;
-  if (!operation) return {kind: 'commit', wrote: false, problem: reviewed.problem || 'review_unbound', result: reviewed};
-  if (operation.digest !== args.bindingDigest) return {kind: 'commit', wrote: false, problem: 'binding_mismatch', expected: args.bindingDigest, observed: operation.digest};
-  if (args.tokenDigest && operation.token?.digest !== args.tokenDigest) return {kind: 'commit', wrote: false, problem: 'token_mismatch', expected: args.tokenDigest, observed: operation.token?.digest};
-  if (args.manifestDigest && operation.manifestDigest !== args.manifestDigest) return {kind: 'commit', wrote: false, problem: 'manifest_mismatch', expected: args.manifestDigest, observed: operation.manifestDigest};
-  // A fresh HTTP env (new CORPUS_BUDGET.requests counter). Do not inherit the inner-review remainder, and do not pass composed.mapping: that would echo the digest and skip the live pin.
-  const writeDb = typeof createWriteDb === 'function' ? await createWriteDb() : db;
-  const writable = await composeCycle({db: writeDb, readObject, allowWrite: true, journalLimits: limits});
-  const committed = await OP.runOfflineCycle({...writable.ctx, commit: true, consume: true, operation});
-  return {kind: 'commit', wrote: committed.wrote === true, mappingDigest: writable.mapping.mappingDigest, result: committed};
+  return {kind: 'review', wrote: false, mappingDigest: composed.mapping.mappingDigest, comparisonPin: composed.ctx.compatibility.pin, result: reviewed};
 }
 
 async function productionHandles() {
@@ -404,9 +430,10 @@ function usage() {
   node scripts/prediction-shadow-operator-production.mjs
   node scripts/prediction-shadow-operator-production.mjs --status --target iptv
   node scripts/prediction-shadow-operator-production.mjs --review --target iptv --confirm review
-  node scripts/prediction-shadow-operator-production.mjs --commit --target iptv --confirm shadow-write --binding-digest HEX
+  node scripts/prediction-shadow-operator-production.mjs --commit --target iptv --confirm shadow-write --binding-digest HEX --operation-file review.json
+  Optional: --token-digest HEX --manifest-digest HEX
   Optional: --page-limit N --max-pages N (both, else journal consume defaults to 50/20; not L3 GO pins)
-Writes only through runOfflineCycle, and only after a later L3 GO names the binding. This script applies no schema.`;
+Writes only through runOfflineCycle, and only after a later L3 GO names the binding. --commit pins that binding against the reviewed operation; it does not remint a live inner review. This script applies no schema.`;
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url))) {

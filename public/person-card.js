@@ -29,11 +29,17 @@ const PersonCard=(()=>{
  }
  const count=value=>Number.isInteger(value)&&value>=0?String(value):'нет данных';
  // A whole card is one link. Without a canonical personId it is not a link (a name is never used to guess an identity).
- function card(person){
+ // With a `control` (HTML of a button, which a link may not contain) the portrait and the name are linked separately and the
+ // control follows the name; the portrait link stays out of the tab order, so the Person is one keyboard stop.
+ function card(person,control=''){
   const title=name(person),original=text(person?.originalName),roles=(person?.roles||[]).map(role=>ROLE_TEXT[role]).filter(Boolean).join(', ');
   const counters=person?.counters?`<span class="person-card-counts">Фильмов: ${count(person.counters.films)} · Просмотрено: ${count(person.counters.watched)}</span>`:'';
   const body=`${portrait(person?.portrait)}<span class="person-card-body"><span class="person-card-name">${escape(title)}</span>${original&&original!==title?`<span class="person-card-original">${escape(original)}</span>`:''}${roles?`<span class="person-card-roles">${escape(roles)}</span>`:''}${counters}</span>`;
   const link=text(person?.personId)?href(person.personId):null;
+  if(control){
+   const anchor=(content,attributes='')=>link?`<a data-person-link href="${escape(link)}"${attributes}>${content}</a>`:`<span>${content}</span>`;
+   return `<span class="person-card">${anchor(portrait(person?.portrait),' tabindex="-1" aria-hidden="true"')}<span class="person-card-body"><span class="person-card-name">${anchor(escape(title))}${control}</span>${original&&original!==title?`<span class="person-card-original">${escape(original)}</span>`:''}</span></span>`;
+  }
   return link?`<a class="person-card" data-person-link href="${escape(link)}">${body}</a>`:`<span class="person-card">${body}</span>`;
  }
  // A broken image is removed, which leaves the placeholder of the same box. `error` does not bubble, so it is captured.

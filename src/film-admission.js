@@ -245,7 +245,9 @@ async function checkedLidOnlyProof(lid,proof){
  if(!HEX64.test(String(proof.proofDigest))||await lidOnlyProofDigest(proof)!==proof.proofDigest)throw bad('proof_digest_mismatch');
  return proof;
 }
-// input: {lid, route, proof, expectedRevision, at, requestId, receiptMark, linksFence?:{key, parts, etag}, filmId?}. -> {id, revision, admitted:true}. Typed refusals (`error.reason`):
+// The fence of a flipped observation (ADR 0274): Stage A stays open at its flip generation at the write.
+const STAGE_A_FLIPPED="EXISTS (SELECT 1 FROM personal_stage WHERE stage='A' AND state='open' AND flip_generation IS NOT NULL AND generation=flip_generation)";
+// input: {lid, route, proof, expectedRevision, at, requestId, receiptMark, linksFence?:{key, parts, etag}|{key, flipped:true}, filmId?}. -> {id, revision, admitted:true}. Typed refusals (`error.reason`):
 //   `admission_conflict` with `lid_claim_present` (a `letterboxd` claim of the lid of ANY trust on any Film), `film_id_taken`, `lid_admission_present`, `rated_admission_present`;
 //   `film_person_redirect` (a redirect from the id), `admission_unavailable` (migration 0047 is not applied). The same conditions are asserted INSIDE the batch.
 export async function admitLidOnlyFilm(env,input){
@@ -254,7 +256,7 @@ export async function admitLidOnlyFilm(env,input){
  if(!LID_ONLY_ROUTES.includes(input.route))throw failed('film_person_invalid');
  const expected=fenced.revisionOf(input.expectedRevision),at=fenced.text(input.at),requestId=fenced.text(input.requestId);
  if(input.filmId!==undefined&&input.filmId!==id)throw failed('admission_target_changed');
- // ADR 0217 decisions 5b and 5c: BOTH fences are mandatory in every new admission, never optional. The exact `links.json` document the caller read (an absent document is `parts: 0`) and the exact owned receipt of
+ // ADR 0217 decisions 5b and 5c: BOTH fences are mandatory in every new admission, never optional. The exact `links.json` document the caller read (an absent document is `parts: 0`), or the recorded Stage A flip (ADR 0274), and the exact owned receipt of
  // the common lid key. A proof alone, or a call without a receipt mark, mints nothing.
  const mark=input.receiptMark;
  if(!mark||typeof mark!=='object'||mark.requestId!==input.requestId||!Number.isInteger(mark.attempt)||mark.attempt<1)throw failed('film_person_invalid');
@@ -287,7 +289,7 @@ export async function admitLidOnlyFilm(env,input){
  statements.push([fenced.assertSql('NOT EXISTS (SELECT 1 FROM film WHERE id=?) AND NOT EXISTS (SELECT 1 FROM film_redirect WHERE from_id=?)'),[id,id]]);
  statements.push([fenced.assertSql("NOT EXISTS (SELECT 1 FROM film_external_id WHERE scheme='letterboxd' AND value=?)"),[lid]]);
  statements.push([fenced.assertSql('NOT EXISTS (SELECT 1 FROM film_lid_admission WHERE lid=?) AND NOT EXISTS (SELECT 1 FROM film_rated_admission WHERE source_code=?)'),[lid,lid]]);
- {const [sql,params]=ratingsDocumentFence(input.linksFence);statements.push([fenced.assertSql(sql),params]);}
+ {const [sql,params]=input.linksFence.flipped===true?[STAGE_A_FLIPPED,[]]:ratingsDocumentFence(input.linksFence);statements.push([fenced.assertSql(sql),params]);}
  // The exact owned receipt of the COMMON lid key: pending, this request id, this attempt (the applied tail below then settles exactly that one receipt).
  statements.push([fenced.assertSql("EXISTS (SELECT 1 FROM canonical_write_receipt WHERE request_id=? AND origin='rated_admission_retention' AND operation_key=? AND state='pending' AND attempts=?)"),[requestId,'admission:lid:'+lid,mark.attempt]]);
  statements.push(["INSERT INTO film (id,contract_version,canonical_identity,original_title,updated_at) VALUES (?,1,NULL,?,?)",[id,proof.title,at]]);

@@ -3,6 +3,8 @@
 // Reads only, shapes in docs/reference/api/catalog.md («Frozen response shapes»):
 //   GET /api/catalog/person/<id>              header; the page-level states come from its typed verdict only
 //   GET /api/catalog/person/<id>/filmography  role, status, watchlist=1, programme=1, order=old, cursor
+//   GET /api/catalog/person/<id>/stats        progress and my ratings over the whole filmography
+//   GET /api/catalog/person/<id>/to-watch     unmarked films of the current programme (slow, so on its own)
 // Rules: only a typed `absent` or `invalid` verdict says that the Person does not exist, everything else unreadable is «временно недоступно»;
 // an unknown fact is «нет данных», never 0 and never «не просмотрено»; the order and the filters are the server's, `next` is the only
 // continuation. Two run counters (page, films) drop every answer that a newer action has outdated.
@@ -88,11 +90,60 @@ const PersonPage=(()=>{
   return [...groups].map(([year,list])=>`<section class="person-year"><h3>${year??'Год неизвестен'}</h3><ul class="person-films">${list.map(filmHTML).join('')}</ul></section>`).join('');
  }
 
+ // ---- statistics ----------------------------------------------------------------------------------------------------------------------
+ // Every number is the server's, over the whole filmography. An unknown is said, never drawn as a zero.
+ const plural=(n,one,few,many)=>{const a=n%100,b=n%10;return a>10&&a<15?many:b===1?one:b>1&&b<5?few:many;};
+ const films=n=>plural(n,'фильм','фильма','фильмов');
+ const decimal=value=>value.toFixed(1).replace('.',',');
+ const percent=(part,whole)=>part===whole?100:part?Math.min(99,Math.max(1,Math.round(part*100/whole))):0;
+ function progressHTML(watched){
+  const total=watched?.films;
+  if(!Number.isInteger(total))return `<p>Фильмов в каталоге: ${NO_DATA} · Просмотрено: ${NO_DATA}</p>`;
+  const catalog=`Фильмов в каталоге: ${total}`,seen=watched.watched,unsure=watched.uncertain;
+  if(!Number.isInteger(seen))return `<p>${catalog} · Просмотрено: ${NO_DATA}</p>`;
+  if(!total)return `<p>${catalog}</p>`;
+  if(!seen&&unsure)return `<p>${catalog} · Просмотрено: нет полных данных</p>`;
+  const share=percent(seen,total),rest=total-seen;
+  return `<p>Просмотрено ${unsure?'не меньше ':''}<strong>${seen} из ${total}</strong>${unsure?'':` · ${share}%`}</p>`
+   +`<div class="person-bar" role="progressbar" aria-label="Просмотрено" aria-valuemin="0" aria-valuemax="${total}" aria-valuenow="${seen}"><span style="width:${share}%"></span></div>`
+   +(rest?`<p class="person-note">${rest} без отметки о просмотре${unsure?`, из них у ${unsure} данные неполные`:''}</p>`:'');
+ }
+ function filmName(film){
+  const title=titleView(film),href=CatalogSearch.filmLink(film.filmId);
+  return href?`<a class="film-open" href="${esc(href)}" data-film-id="${esc(film.filmId)}">${esc(title.text)}</a>`:`<span>${esc(title.text)}</span>`;
+ }
+ const extremeHTML=(label,item)=>`<p>${label}: ${filmName(item.film)}${item.more?` и ещё ${item.more}`:''} · ${decimal(item.value)}</p>`;
+ function ratingsHTML(ratings){
+  if(ratings===undefined)return '';
+  const note=text=>`<p class="person-note">${text}</p>`;
+  if(ratings===null)return note(`Мои оценки: ${NO_DATA}`);
+  if(!ratings.count)return ratings.unread?note('Мои оценки: нет полных данных'):'';
+  const {count,average,histogram,best,worst,unread}=ratings,top=Math.max(...histogram);
+  const bars=histogram.map((n,index)=>{const step=String((index+1)/2).replace('.',',');return `<li aria-label="${step}: ${n}"><b>${n}</b><span class="person-hist-bar" style="height:${Math.round(n*64/top)}px"></span><span>${step}</span></li>`;}).join('');
+  return `<div class="person-cards"><section class="person-card-stat"><h2>Моя средняя оценка</h2><p class="person-average">${decimal(average)} ★</p>`
+   +note(`по ${count} ${plural(count,'оценке','оценкам','оценкам')}`)
+   +(best.value===worst.value?extremeHTML('Лучший и худший',best):extremeHTML('Лучший',best)+extremeHTML('Худший',worst))
+   +`</section><section class="person-card-stat"><h2>Мои оценки</h2><ul class="person-hist">${bars}</ul>`
+   +(unread?note(`У ${unread} ${plural(unread,'фильма','фильмов','фильмов')} оценка неизвестна, в расчёт не входит.`):'')+'</section></div>';
+ }
+ function toWatchHTML(value){
+  if(value===undefined)return '';
+  if(value===null)return `<p class="person-note">Можно досмотреть: ${NO_DATA}</p>`;
+  const {count,uncertain,films:first,programme}=value,complete=programme.state==='complete';
+  if(!count)return complete?'':'<p class="person-note">Можно досмотреть: программа: данные неполные.</p>';
+  const names=first.map(filmName).join(', ')+(count>first.length?` и ещё ${count-first.length}`:'');
+  const notes=[uncertain?`У ${uncertain} из них данные о просмотре неполные.`:'',complete?'':'Программа: данные неполные.'].filter(Boolean).join(' ');
+  return `<div class="person-card-stat person-towatch"><div><h2>Можно досмотреть: ${complete?'':'не меньше '}${count} ${films(count)} в программе</h2><p>${names}</p>${notes?`<p class="person-note">${notes}</p>`:''}</div>`
+   +'<button type="button" class="catalog-button" data-person-action="towatch">Показать</button></div>';
+ }
+
  // ---- the page ------------------------------------------------------------------------------------------------------------------------
  const chip=(name,value,label)=>`<button type="button" class="search-scope" data-person-filter="${name}" data-value="${value}" aria-pressed="false">${label}</button>`;
  const SHELL=`<p class="person-back"><a href="/people" data-person-link>Все персоналии</a></p>
-<div class="person-header"><div class="person-header-portrait" data-person-part="portrait"></div><div class="person-header-copy"><h1 id="person-title" tabindex="-1" data-person-part="name"></h1><p class="person-original" data-person-part="original"></p><p data-person-part="roles"></p><p data-person-part="counters"></p><div data-person-part="attribution"></div>
+<div class="person-header"><div class="person-header-portrait" data-person-part="portrait"></div><div class="person-header-copy"><h1 id="person-title" tabindex="-1" data-person-part="name"></h1><p class="person-original" data-person-part="original"></p><p data-person-part="roles"></p><div data-person-part="counters"></div><div data-person-part="attribution"></div>
 <p role="status" data-person-part="state"></p><div class="catalog-actions"><button type="button" class="catalog-button" data-person-action="reload" hidden>Повторить</button></div></div></div>
+<div data-person-part="stats"></div>
+<div data-person-part="towatch"></div>
 <section class="person-filmography" data-person-part="filmography" aria-labelledby="person-filmography-title"><h2 id="person-filmography-title" tabindex="-1" data-person-part="heading">Фильмография</h2>
 <div class="search-scopes" role="group" aria-label="Роль">${chip('role','','Все роли')}${ROLES.map(role=>chip('role',role,ROLE_TEXT[role])).join('')}</div>
 <div class="search-scopes" role="group" aria-label="Просмотр">${chip('status','','Все')}${chip('status','watched','Просмотренные')}${chip('status','unmarked','Без отметки о просмотре')}</div>
@@ -115,15 +166,22 @@ const PersonPage=(()=>{
  const action=name=>model.root.querySelector(`[data-person-action="${name}"]`);
  const noFilms=()=>({films:[],next:null,incomplete:false,loaded:false});
 
+ function paintStats(){
+  const {state,person,stats,toWatch}=model,found=state==='found';
+  // Until the statistics answer, only the catalog size is claimed; a failed read says so.
+  const size=person?.counters?.films;
+  part('counters').innerHTML=!found?'':stats===undefined?`<p>Фильмов в каталоге: ${Number.isInteger(size)?size:NO_DATA}</p>`:progressHTML(stats?stats.watched:{films:size,watched:null});
+  part('stats').innerHTML=!found?'':ratingsHTML(stats===undefined?undefined:stats?stats.ratings:null);
+  part('towatch').innerHTML=found?toWatchHTML(toWatch):'';
+ }
  function paintHeader(){
   const {state,person}=model,found=state==='found',name=found?PersonCard.name(person):STATE[state][0],original=found?text(person.originalName):'';
-  const count=value=>Number.isInteger(value)&&value>=0?String(value):NO_DATA;
   part('portrait').innerHTML=PersonCard.portrait(found?person.portrait:null);
   part('portrait').hidden=!found&&state!=='loading';
   part('name').textContent=name;
   part('original').textContent=original===name?'':original;
   part('roles').textContent=found?person.roles.map(role=>ROLE_TEXT[role]).filter(Boolean).join(' · '):'';
-  part('counters').textContent=found?`Фильмов в каталоге: ${count(person.counters?.films)} · Просмотрено: ${count(person.counters?.watched)}`:'';
+  paintStats();
   part('attribution').innerHTML=found?PersonCard.attribution(person.portrait):'';
   part('state').textContent=found?'':STATE[state][1];
   action('reload').hidden=state!=='unavailable';
@@ -171,12 +229,24 @@ const PersonPage=(()=>{
    if(body.personId!==current.personId){current.personId=body.personId;current.context.replace(pageHref(current.personId,current.filters));}
   }else current.state=body?.verdict==='absent'||body?.verdict==='invalid'?body.verdict:'unavailable';
   paintHeader();
+  if(current.state==='found')loadStats(current,page);
   return current.state==='found';
+ }
+ // `undefined` while loading, `null` when unreadable. Each block arrives on its own, so the slow one delays nothing.
+ function loadStats(current,page){
+  const load=async(name,contract,key,usable)=>{
+   const body=await read(detailPath(current.personId)+'/'+name,contract,current.pageAbort.signal);
+   if(model!==current||page!==current.page)return;
+   current[key]=answered(body)&&body.personId===current.personId&&usable(body)?body:null;
+   paintStats();
+  };
+  load('stats','person-stats/1','stats',body=>!!body.watched&&(body.ratings===null||Array.isArray(body.ratings?.histogram)));
+  load('to-watch','person-to-watch/1','toWatch',body=>Number.isInteger(body.count)&&Array.isArray(body.films)&&!!body.programme);
  }
  function loadPage(){
   const page=++model.page;
   model.pageAbort?.abort();model.pageAbort=new AbortController();
-  model.state='loading';model.person=null;model.list=noFilms();
+  model.state='loading';model.person=null;model.stats=model.toWatch=undefined;model.list=noFilms();
   paintHeader();
   model.header=loadHeader(model,page);
   return loadFilms();
@@ -209,12 +279,12 @@ const PersonPage=(()=>{
   paintFilms();
   // The pressed button was hidden while loading. A page that adds no film leaves the keyboard on the button, or on the last film without one.
   if(more&&!focusFilm(added[0]?.filmId)){
-   const target=current.list.next?action('more'):[...current.root.querySelectorAll('a.film-open')].at(-1)||part('heading');
+   const target=current.list.next?action('more'):[...part('films').querySelectorAll('a.film-open')].at(-1)||part('heading');
    target.focus({preventScroll:true});
   }
  }
  function focusFilm(filmId){
-  const link=filmId&&[...model.root.querySelectorAll('a.film-open')].find(item=>item.dataset.filmId===filmId);
+  const link=filmId&&[...part('films').querySelectorAll('a.film-open')].find(item=>item.dataset.filmId===filmId);
   link?.focus({preventScroll:true});
   return !!link;
  }
@@ -236,6 +306,8 @@ const PersonPage=(()=>{
    const name=button.dataset.personAction;
    if(name==='reset'){setFilters({role:'',status:'',watchlist:false,programme:false});part('heading').focus();}
    else if(name==='reload'){loadPage();part('name').focus();}
+   // All roles and no Watchlist filter, so that the list is the counted set.
+   else if(name==='towatch'){setFilters({role:'',status:'unmarked',watchlist:false,programme:true});part('heading').focus();}
    else if(name==='more'||model.failure==='more')loadFilms({more:true});
    else{loadFilms();part('heading').focus();}
   }
@@ -259,10 +331,12 @@ const PersonPage=(()=>{
   window.addEventListener('scroll',onScroll,{passive:true});
   paintFilters();
   if(memory){
-   Object.assign(model,{state:'found',person:memory.person,list:memory.list,header:Promise.resolve(true)});
+   Object.assign(model,{state:'found',person:memory.person,list:memory.list,stats:memory.stats,toWatch:memory.toWatch,header:Promise.resolve(true)});
    paintHeader();paintFilms();
    if(!focusFilm(memory.focus))part('name').focus({preventScroll:true});
    model.scroll=memory.scroll;window.scrollTo(0,memory.scroll);
+   // A block that had not arrived when the page was left is read again.
+   if(memory.stats===undefined||memory.toWatch===undefined){model.pageAbort=new AbortController();loadStats(model,model.page);}
    return;
   }
   if(personId===null){model.state='invalid';paintHeader();}else loadPage();
@@ -274,7 +348,7 @@ const PersonPage=(()=>{
   if(model.state==='found'&&model.list.loaded&&model.loading!=='first'){
    const key=pageHref(model.personId,model.filters),active=document.activeElement;
    remembered.delete(key);
-   remembered.set(key,{person:model.person,list:model.list,scroll:model.scroll,focus:model.root.contains(active)?active.dataset?.filmId:undefined});
+   remembered.set(key,{person:model.person,list:model.list,stats:model.stats,toWatch:model.toWatch,scroll:model.scroll,focus:model.root.contains(active)?active.dataset?.filmId:undefined});
    if(remembered.size>REMEMBERED_MAX)remembered.delete(remembered.keys().next().value);
   }
   model.pageAbort?.abort();model.filmsAbort?.abort();window.removeEventListener('scroll',onScroll);

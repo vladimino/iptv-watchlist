@@ -2,7 +2,7 @@
 // `person_search_index_operator`. INERT without a call: no cron, Workflow, Scheduled Task or route reaches it. It adds no planning rule and no unit SQL of its own. Answers carry counts and a cursor, never
 // a name or a term; the cursor is a base64url-encoded Person id (encoded, not encrypted).
 //   status       read only. Schema state, marker, Person and Film authority and the `expect` pins.
-//   dry_run      read only. At most `pages` pages of at most `limit` Persons after `after`.
+//   dry_run      read only. At most `pages` pages of at most `limit` Persons after `after`. `pinsStable` is about the hard pins (below) during the call, not about data writers.
 //   apply        confirmGo, requestId (a log correlation id only), the expect pins. Each planned batch is ONE D1 batch that asserts the Film/Person gate, the Person authority generation and the schema
 //                version first; the page is planned again as the readback. ADR 0270 decision 3 asks for an intent, receipt and pre-image; the owner accepted their absence here (amendment 2026-12-22).
 //   parity       one pass over all Persons, continued over calls, held in a private R2 checkpoint written only here. Persons are cut into id ranges; BEFORE a range is read, its fingerprint is stored (Person
@@ -12,6 +12,7 @@
 //                count and revision sums of that last fingerprint read and the structure of the index, and opens.
 // Why the fingerprints are enough (the member records' sum is needed): every writer of a name input or membership bumps, in its own batch, the revision of the holder Person or of one of its member records (some bump only the record), and it
 // keeps the unit of the holder exact in that same batch (S2).
+// Cost: a page of dry_run, apply or parity reads rows in proportion to the page. Whole-table reads are only the settle (fingerprints and strays), the opening batch and the one Person count that starts a pass.
 // Rollback (manual, one batch, in the runbook): close the marker and delete both derived tables.
 import {many, one} from './film-person-authority.js';
 import {fenced} from './canonical-mutations.js';
@@ -26,6 +27,8 @@ export const PERSON_SEARCH_PASS_MAX_AGE_MS = 60 * 60 * 1000;
 // A parity `limit` must keep the pass within this many ranges: the settle query binds them as one JSON value (D1 allows 2 MB, about 34 000 ranges).
 export const PERSON_SEARCH_PASS_RANGES_MAX = 10000;
 export const PERSON_SEARCH_OPEN_WALKS_MAX = 20;
+// A settle reads the whole catalog. A parity call does at most this many (the second one confirms what it walked again); what still moves waits for the next call.
+const PARITY_SETTLES_MAX = 2;
 const OPEN_ATTEMPTS = 3;
 // Above every text in binary order: the end of the last range.
 const END = '\u{10FFFF}';
@@ -116,16 +119,16 @@ const emptyTotals = () => ({counts: zero(DRY_COUNTS), unavailableByCode: {}, bat
 
 async function dryRun(db, context, {after, limit, pages, planPage}) {
   const totals = emptyTotals();
-  let cursor = after, reachedEnd = false, stable = true, pins = null, done = 0;
+  let cursor = after, reachedEnd = false, done = 0;
   while (done < pages && !reachedEnd) {
     const page = await planPage(db, {after: cursor, limit});
-    pins ??= page.pins.start;
-    stable &&= page.pinsStable && same(page.pins.start, pins);
     addPage(totals, page);
     cursor = page.cursor;
     reachedEnd = page.reachedEnd;
     done += 1;
   }
+  // The hard pins only: data writers are not detected (that would take whole-table counts); parity is what proves the data.
+  const stable = same(hardPins(await readContext(db)), hardPins(context));
   return reply(200, {ok: true, mode: 'dry_run', sideEffects: 'none', pages: done, fromStart: after === '', next: reachedEnd ? null : encodePersonSearchBackfillCursor(cursor), reachedEnd, pinsStable: stable, ...totals, marker: context.marker, expect: expectOf(context)});
 }
 
@@ -229,8 +232,6 @@ const passView = (passId, pass) => ({passId, complete: !!pass.completedAt, pinsS
 
 async function parity(env, db, context, args, {limit, pages, now}) {
   if (!env.BUCKET) return refuse(503, 'parity', 'storage_unavailable');
-  const minimumLimit = Math.ceil(Number((await one(db, 'SELECT COUNT(*) AS n FROM person')).n) / PERSON_SEARCH_PASS_RANGES_MAX);
-  if (limit < minimumLimit) return refuse(400, 'parity', 'invalid_limit', {minimumLimit});
   let passId = args.passId, pass, etag = null;
   if (passId === undefined) {
     passId = crypto.randomUUID();
@@ -241,7 +242,10 @@ async function parity(env, db, context, args, {limit, pages, now}) {
     if (!stored || stored.pass.version !== 2) return refuse(404, 'parity', 'pass_unknown');
     ({pass, etag} = stored);
   }
-  let done = 0, rewalked = 0, failure = null;
+  // Counted once per pass and kept in the checkpoint: the count reads every Person. The cap leaves about three times headroom in what the settle query can bind, so growth during a pass does not matter.
+  pass.minimumLimit ??= Math.ceil(Number((await one(db, 'SELECT COUNT(*) AS n FROM person')).n) / PERSON_SEARCH_PASS_RANGES_MAX);
+  if (limit < pass.minimumLimit) return refuse(400, 'parity', 'invalid_limit', {minimumLimit: pass.minimumLimit});
+  let done = 0, rewalked = 0, settles = 0, failure = null;
   pass.pinsStable &&= same(hardPins(context), pass.hard);
   try {
     // A completed pass is settled again on every call: its answer is never a stale claim.
@@ -249,6 +253,7 @@ async function parity(env, db, context, args, {limit, pages, now}) {
       while (done < pages && await walkOne(db, pass, limit)) done += 1;
       if (pendingCount(pass)) { pass.completedAt = null; break; }
       const {moved} = await settle(db, pass);
+      settles += 1;
       if (!moved) {
         pass.strays = await strayCount(db);
         pass.completedAt = new Date(now()).toISOString();
@@ -256,7 +261,7 @@ async function parity(env, db, context, args, {limit, pages, now}) {
       }
       rewalked += moved;
       pass.completedAt = null;
-      if (done >= pages) break;
+      if (done >= pages || settles >= PARITY_SETTLES_MAX) break;
     }
     if (pass.pinsStable) pass.pinsStable = same(hardPins(await readContext(db)), pass.hard);
   } catch (error) {

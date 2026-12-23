@@ -136,13 +136,15 @@ const asObjects = statements => statements.map(([sql, params]) => ({sql, params}
 // Read only. ONE bounded page of the backfill plan: at most `limit` Persons after `after`, planned (never executed). `withStatements` adds the exact statements of every batch (for the future
 // execution step and for the tests that apply them to a scratch database); the default dry run reports counts, bytes and ids only, never a name or a term. `assertSql` is the fence builder of the
 // writers (the canonical fenced assert by default).
+// `globalPins` reads the whole-table pins before and after the page, for a caller that aggregates pages itself (aggregatePersonSearchParity). They count every Person, record and Person revision, so the
+// operator never asks for them: a page without them costs rows in proportion to the page, not to the catalog.
 // `range` ({from, to}: from inclusive, to exclusive) replaces the `after` cursor for the operator's parity walk, which pins each range by its own fingerprint: no global pins are read then.
-export async function planPersonSearchBackfillPage(db, {after, limit, range = null, withStatements = false, assertSql = fenced.assertSql} = {}) {
+export async function planPersonSearchBackfillPage(db, {after, limit, range = null, withStatements = false, globalPins = false, assertSql = fenced.assertSql} = {}) {
   const size = limitOf(limit);
   const startCursor = cursorOf(after);
   const out = {operation: PERSON_SEARCH_RECONCILE_OPERATION, dryRun: true, wrote: 0, schemaState: 'unread', marker: 'unread', fromStart: startCursor === '', startedAfter: startCursor, cursor: startCursor, reachedEnd: false, failure: null,
     examined: 0, exact: 0, missing: 0, stale: 0, extra: 0, retired: 0, retiredWithoutRedirect: 0, unavailable: 0, indexedPartial: 0, missingRows: 0, extraRows: 0, sortDiffers: 0,
-    ids: {missing: [], stale: [], extra: [], unavailable: []}, idsTruncated: false, unavailableByCode: {}, actions: [], batches: [], overReferenceBatches: 0, d1Queries: 0, pins: {start: null, end: null}, pinsStable: false};
+    ids: {missing: [], stale: [], extra: [], unavailable: []}, idsTruncated: false, unavailableByCode: {}, actions: [], batches: [], overReferenceBatches: 0, d1Queries: 0, pins: {start: null, end: null}, pinsStable: null};
   const q = {n: 0};
   const raw = db;
   db = {prepare: sql => { q.n += 1; return raw.prepare(sql); }};
@@ -150,13 +152,13 @@ export async function planPersonSearchBackfillPage(db, {after, limit, range = nu
   const push = (list, id) => { if (out.ids[list].length < PERSON_SEARCH_IDS_MAX) out.ids[list].push(id); else out.idsTruncated = true; };
   out.schemaState = await personSearchIndexSchemaState(db);
   if (out.schemaState === 'inconsistent') throw failed('person_search_index_schema_inconsistent');
-  out.pins.start = range ? null : await readPersonSearchPins(db);
-  out.marker = range ? 'unread' : out.pins.start.marker;
+  if (globalPins) out.pins.start = await readPersonSearchPins(db);
+  out.marker = globalPins ? out.pins.start.marker : range ? 'unread' : await readPersonSearchMarker(db);
   if (out.schemaState !== 'present') {
     // A genuinely absent schema: nothing to plan, nothing examined, never a claim of zero differences.
     out.d1Queries = q.n;
     out.pins.end = out.pins.start;
-    out.pinsStable = true;
+    out.pinsStable = globalPins ? true : null;
     return out;
   }
   const columns = 'SELECT id, EXISTS (SELECT 1 FROM person_redirect r WHERE r.from_id=person.id) AS redirected FROM person WHERE ';
@@ -216,8 +218,10 @@ export async function planPersonSearchBackfillPage(db, {after, limit, range = nu
     out.overReferenceBatches = out.batches.filter(batch => batch.overReference).length;
     if (!withStatements) out.actions = out.actions.map(({statements, ...rest}) => rest);
   }
-  out.pins.end = range ? null : await readPersonSearchPins(db);
-  out.pinsStable = pinsEqual(out.pins.start, out.pins.end);
+  if (globalPins) {
+    out.pins.end = await readPersonSearchPins(db);
+    out.pinsStable = pinsEqual(out.pins.start, out.pins.end);
+  }
   out.d1Queries = q.n;
   return out;
 }
@@ -254,7 +258,7 @@ export function aggregatePersonSearchParity({pages = [], strayPages = []} = {}) 
   const persons = pages.length ? walk(pages) : {complete: false, contiguous: false};
   const strays = strayPages.length ? walk(strayPages) : {complete: false, contiguous: false};
   const pins = pages.flatMap(page => [page.pins.start, page.pins.end]);
-  const pinsStable = pins.length > 0 && pins.every(pin => pinsEqual(pin, pins[0])) && pages.every(page => page.pinsStable);
+  const pinsStable = pins.length > 0 && pins.every(pin => pin) && pins.every(pin => pinsEqual(pin, pins[0])) && pages.every(page => page.pinsStable);
   return {
     schemaState: pages.length && pages.every(page => page.schemaState === 'present') ? 'present' : pages[0]?.schemaState ?? 'unread',
     personsComplete: persons.complete, straysComplete: strays.complete, pinsStable, pins: pins[0] ?? null,

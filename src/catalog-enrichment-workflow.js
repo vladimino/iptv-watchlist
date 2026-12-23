@@ -121,13 +121,17 @@ export async function casRunRecord(env,before,next,claim=null){
  return after?.summary_json===body;
 }
 const instanceId=seq=>'ce-'+String(seq).padStart(8,'0');
+// AIR-816: the drain issues its D1 statements one after another (about 1,500 per step), so its speed is the round trip from the place the instance runs to the D1 primary (WEUR). The platform places an instance by itself unless asked:
+// on 22 Dec 2026 the same step took about 33 s from LHR/AMS, 85 s from US East and 170-220 s from ICN. Every create asks for a place next to the database. The hint is best effort, not a jurisdiction.
+export const INSTANCE_LOCATION='weur';
+const createOptions=id=>({id,params:{instance:id},locationHint:INSTANCE_LOCATION});
 
 // ---- instances ----
 async function createInstance(env,id){
  const binding=env.CATALOG_ENRICHMENT_WORKFLOW;
  if(!binding||typeof binding.create!=='function')return {ok:false,reason:'workflow_unavailable'};
  if(!ID.test(id))return {ok:false,reason:'invalid_id'};
- try{await binding.create({id,params:{instance:id}});return {ok:true,reason:'started'};}
+ try{await binding.create(createOptions(id));return {ok:true,reason:'started'};}
  catch(error){return /already.*(exist|running)|exists/i.test(String(error?.message||error))?{ok:true,reason:'attached'}:{ok:false,reason:'create_uncertain'};}
 }
 async function sendKick(env,id,now){
@@ -274,7 +278,7 @@ export async function reconcileFast(env,{clock=Date.now}={}){
  const binding=env.CATALOG_ENRICHMENT_WORKFLOW;
  try{
   if(!binding||typeof binding.create!=='function')return out('uncertain','create_workflow_unavailable',{...timing,platform,instance:next.instance});
-  await binding.create({id:next.instance,params:{instance:next.instance}});
+  await binding.create(createOptions(next.instance));
  }catch{return out('uncertain','create_failed',{...timing,platform,instance:next.instance});}
  return out('recovered','started',{...timing,platform,instance:next.instance});
 }

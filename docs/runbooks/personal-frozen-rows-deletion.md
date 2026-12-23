@@ -65,7 +65,7 @@ Do not run these after the deletion, or first make them refuse. The GO must name
 
 | Data | Live reader | Effect of deleting today |
 | --- | --- | --- |
-| D1 `letterboxd/facts/links.json` | `linksObservation`, lid-only admission fence, lid attach, catalog preload, film history route while the Film/Person marker is closed | the admission fence loses its evidence; the history route loses the record link |
+| D1 `letterboxd/facts/links.json` | lid attach, catalog preload, film history route while the Film/Person marker is closed (the lid-only admission reads it only before the Stage A flip, [ADR 0274](../adr/0274-pinned-frozen-index-pair-claims-then-lid-only-fence-on-film-claims.md)) | the history route loses the record link |
 | D1 `letterboxd/facts/films/*` | `linksObservation`, film history route while the Film/Person marker is closed | a movie id known only from the fact record is missed, so an id that has one can pass as lid-only |
 | R2 `letterboxd/facts/films/*` | `GET /api/enrichment/quality` lists and reads the prefix | quality statistics become empty |
 
