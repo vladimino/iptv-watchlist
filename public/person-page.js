@@ -159,7 +159,7 @@ const PersonPage=(()=>{
 
  // ---- the page ------------------------------------------------------------------------------------------------------------------------
  const chip=(name,value,label)=>`<button type="button" class="search-scope" data-person-filter="${name}" data-value="${value}" aria-pressed="false">${label}</button>`;
- const SHELL=`<p class="person-back"><a href="/people" data-person-link>Все персоналии</a></p>
+ const SHELL=`<p class="person-back"><a href="/people" data-person-link>Все люди</a></p>
 <div class="person-header"><div class="person-header-portrait" data-person-part="portrait"></div><div class="person-header-copy"><h1 id="person-title" tabindex="-1" data-person-part="name"></h1><p class="person-original" data-person-part="original"></p><p data-person-part="roles"></p><div data-person-part="counters"></div><div data-person-part="attribution"></div>
 <p role="status" data-person-part="state"></p><div class="catalog-actions"><button type="button" class="catalog-button" data-person-action="reload" hidden>Повторить</button></div></div></div>
 <div data-person-part="stats"></div>
@@ -174,7 +174,7 @@ const PersonPage=(()=>{
 <div class="catalog-actions"><button type="button" class="catalog-button" data-person-action="more" hidden>Показать ещё</button><button type="button" class="catalog-button" data-person-action="retry" hidden>Повторить</button><button type="button" class="catalog-button" data-person-action="reset" hidden>Сбросить фильтры</button></div></section>`;
  const SKELETON='<div class="person-skeleton" aria-hidden="true"><span></span><span></span><span></span></div>';
  const STATE={
-  loading:['Персоналия','Загружаем сведения…'],
+  loading:['Человек','Загружаем сведения…'],
   absent:['Персона не найдена','Такой персоны в каталоге нет.'],
   invalid:['Персона не найдена','Неверная ссылка: такой персоны в каталоге нет.'],
   unavailable:['Персона временно недоступна','Сведения сейчас не удалось прочитать. Это не значит, что такой персоны нет.']

@@ -9,19 +9,20 @@ import {workerBundle} from './worker-bundle.mjs';
 const read=path=>fs.readFileSync(path,'utf8');
 const html=read('public/index.html'),app=read('public/app.js');
 
-// The static page: the screens say they are unavailable before any script, the modules load before app.js, and no navigation entry points at them.
+// The static page: the screens say they are unavailable before any script, the modules load before app.js, and the main navigation has one entry, to /people.
 for(const id of ['people-screen','person-screen'])assert.match(html,new RegExp('<section id="'+id+'"[^>]* hidden[^>]*>.*недоступ'));
 for(const name of ['person-card','person-catalog','person-page']){
  assert.ok(html.indexOf('/'+name+'.js')>0&&html.indexOf('/'+name+'.js')<html.indexOf('/app.js'),name+'.js loads before app.js');
  assert.ok(html.includes('href="/'+name+'.css"'),name+'.css is linked');
 }
-assert.doesNotMatch(html,/href="\/people|href="\/person\/|Персоналии<\/a>/);
+assert.deepEqual([...html.match(/<nav class="main-nav" aria-label="Основная навигация">(.*?)<\/nav>/)[1].matchAll(/href="([^"]*)"[^>]*>([^<]*)</g)].map(m=>[m[1],m[2]]),[['/','Главная'],['/films','Фильмы'],['/people','Люди'],['/events','События']]);
+assert.doesNotMatch(html,/href="\/person\/|status-integrations-events/,'no Person link in the static page, no events link in the footer');
 
 // The documents and assets of the built Worker.
 const worker=(await import(pathToFileURL(workerBundle().index).href)).default;
 const get=path=>worker.fetch(new Request('https://iptv.test'+path),{},{waitUntil(){}});
 const home=await (await get('/')).text();
-for(const path of ['/people','/people?q=a','/person/person%3Aactor%2Fone','/person/bad%zz']){
+for(const path of ['/films','/films?q=a','/events','/people','/people?q=a','/person/person%3Aactor%2Fone','/person/bad%zz']){
  const response=await get(path);
  assert.equal(response.status,200,path);assert.equal(await response.text(),home,path);
 }
@@ -95,6 +96,26 @@ const modules=calls=>{
  assert.equal(nodes['#person-screen'].hidden,true);
  assert.deepEqual(calls.at(-1),['scroll',40],'the programme scroll is restored');
 }
+// The navigation entry is marked on every way into and out of the section, Back and Forward included (they end in applyPersonScreen).
+{
+ const {context,nodes}=hook(modules);
+ let current=null;
+ nodes['#nav-people']={setAttribute:(_,value)=>{current=value;},removeAttribute:()=>{current=null;}};
+ context.openPersonRoute('/people');assert.equal(current,'page');
+ context.openPersonRoute('/person/x');assert.equal(current,'true');
+ context.applyPersonScreen(null);assert.equal(current,null);
+ context.applyPersonScreen({kind:'people',segment:null,personId:null},'pop');assert.equal(current,'page');
+}
+// A plain click opens the screen in the page; a modified one stays native; on /people itself nothing is pushed.
+// /films is the catalog by path: on without `catalog=1`, and it never gains the parameter.
+{
+ const Search=new Function(read('public/catalog-search.js')+'\nreturn CatalogSearch;')();
+ assert.equal(Search.readHref('https://iptv.test/films?q=a').on,true);
+ assert.equal(Search.readHref('https://iptv.test/').on,false);
+ assert.equal(Search.locationFor('https://iptv.test/films?return=%2F%3Fq%3D1',{on:true,sort:'relevance',query:'a'}),'/films?return=%2F%3Fq%3D1&q=a');
+ assert.equal(Search.locationFor('https://iptv.test/',{on:true,sort:'relevance',query:''}),'/?catalog=1');
+}
+assert.match(app,/peopleLink\.addEventListener\('click',event=>\{if\(!plainFilmActivation\(event\)\)return;event\.preventDefault\(\);if\(personScreen\?\.kind!=='people'\)openPersonRoute\('\/people'\);\}\);/);
 {
  const {context,nodes}=hook(()=>({}));
  context.openPersonRoute('/person/x');context.openPersonRoute('/people');context.applyPersonScreen(null);

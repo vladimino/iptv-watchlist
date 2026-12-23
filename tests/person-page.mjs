@@ -97,7 +97,7 @@ async function opened(films,options,href=HREF){
 {
  const page=open();page.show(HREF);
  assert.deepEqual(page.pending.map(item=>item.path),[API,LIST],'one header read and one unfiltered first page');
- assert.equal(page.text('name'),'Персоналия');assert.match(page.text('state'),/Загружаем/);assert.match(page.text('status'),/Загружаем фильмографию/);
+ assert.equal(page.text('name'),'Человек');assert.match(page.text('state'),/Загружаем/);assert.match(page.text('status'),/Загружаем фильмографию/);
  assert.equal(page.part('portrait').textContent,'Нет фото','the box is there while loading');
  await page.answer(API,found);
  assert.deepEqual(['name','original','roles','counters'].map(page.text),['Анна Пример','Anna Example','Актёр · Режиссёр','Фильмов в каталоге: 12']);
@@ -321,7 +321,7 @@ for(const reason of ['person_cursor_stale','person_cursor_invalid']){
  assert.ok(page.pending.every(item=>item.signal.aborted));
  page.show('/person/person%3Aactor%2F2','push');
  await page.answer(API,found);await page.answer(LIST,list([film('late')]));
- assert.equal(page.text('name'),'Персоналия','an answer of the left page is dropped');
+ assert.equal(page.text('name'),'Человек','an answer of the left page is dropped');
  page.Page.hide();page.Page.hide();
  page.show('/person/person%3Aactor%2F2','pop');
  assert.equal(page.pending.filter(item=>!item.signal.aborted).length,2,'an unfinished page is not remembered');

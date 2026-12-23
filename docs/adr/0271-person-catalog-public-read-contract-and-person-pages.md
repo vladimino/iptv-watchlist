@@ -8,6 +8,8 @@
 **Amendment approval source:** [Product Owner decision recorded by the Delivery Controller, 2026-12-22](https://github.com/vladimino/iptv-watchlist/pull/1923#issuecomment-7964423870)  
 **Amendment:** 2026-12-23, the default catalog order without text is the watched count, most first (decision 2, Sorts; see "Amendment 2026-12-23"). Status remains **Accepted**.  
 **Amendment 2026-12-23 approval source:** [PR comment](https://github.com/vladimino/iptv-watchlist/pull/2004#issuecomment-7995072663)  
+**Amendment:** 2026-12-23, the main navigation and the name of the section (see "Amendment 2026-12-23: main navigation"). Status remains **Accepted**.  
+**Navigation amendment approval source:** _to be filled with the link of the Controller's PR comment recording the Product Owner decision_  
 **Related work:** [AIR-1001](https://trello.com/c/4kZccJ4o) (P1, this record); AIR-997 to AIR-1000 (P2 to P5); [AIR-982](https://trello.com/c/vgbkePXK) (shared index and reader). Builds on [ADR 0236](0236-canonical-person-lifecycle-and-person-enrichment.md), [ADR 0242](0242-native-person-key-is-role-neutral-identity.md), [ADR 0243](0243-canonical-film-search-and-read-contract.md) and [ADR 0270](0270-canonical-person-search-detail-and-owner-editor-in-admin.md)  
 **Supersedes:** None  
 **Superseded by:** None  
@@ -176,3 +178,12 @@ ADR 0236 and ADR 0270 carry cross-references to this record.
 - Cost: a count sort reads the whole set. The [offline measurement](../evidence/film-person/air-997-person-catalog-list-cost-2026-12-22.md) gives the first page 425,040 rows and 187 ms of statement time against 61,975 rows and 6 ms by name, at 57,225 named Persons; production holds more, and its latency of this read is not measured. The threshold of decision 7 (a catalog read above 1 s at p95) is unchanged.
 
 **What does not change.** Filters, counters, the other orders, cursors and typed states. No migration, flag or production operation.
+
+## Amendment 2026-12-23: main navigation
+
+**Approval source:** _to be filled with the link of the Controller's PR comment_. **Decision:** Product Owner, in chat on 23 December 2026.
+
+- The main navigation is exactly «Главная» (`/`), «Фильмы» (`/films`), «Люди» (`/people`), «События» (`/events`), in that order. It replaces "the main navigation gets «Персоналии»" of decision 1.
+- The section is named «Люди» wherever it is visible; a single record is «Человек». Routes, API paths and contracts keep their names.
+- `/films` is the existing full-catalog browse on its own address, with no new filter, sort or API. The footer events link is removed; «Админка» stays. «Программа» is reserved for AIR-1009. Splitting catalog search off the home page is a separate later card.
+

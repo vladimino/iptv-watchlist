@@ -28,11 +28,14 @@ const CatalogSearch=(()=>{
  }
  // While the surface is open it also owns `q` (the shared search text), so the URL and the `return` target of an opened Film are right even when the
  // programme has not finished loading and its own URL writer (`syncUrl`) is still refusing to run. Only `q` is written, never a programme filter.
+ // `/films` is the catalog's own address: it is on by path and needs no `catalog=1`.
+ const isFilms=url=>url.pathname.replace(/\/+$/,'')==='/films';
+ function readHref(href){const url=new URL(href,'https://iptv.local'),read=readLocation(url.search);return isFilms(url)?{...read,on:true}:read;}
  function locationFor(href,{on,sort,query}){
   const url=new URL(href,'https://iptv.local');
   url.searchParams.delete('catalog');url.searchParams.delete('csort');
   if(on){
-   url.searchParams.set('catalog','1');if(sort==='alphabetical')url.searchParams.set('csort','alphabetical');
+   if(!isFilms(url))url.searchParams.set('catalog','1');if(sort==='alphabetical')url.searchParams.set('csort','alphabetical');
    if(typeof query==='string'){url.searchParams.delete('q');if(query)url.searchParams.set('q',query);}
   }
   return url.pathname+url.search+url.hash;
@@ -178,8 +181,8 @@ const CatalogSearch=(()=>{
   }
   function writeLocation(){
    if(!deps.href||!deps.replace)return;
-   // Only the home route is ever rewritten: a Film or Events URL never receives catalog parameters.
-   if(new URL(deps.href(),'https://iptv.local').pathname.replace(/\/+$/,'')!=='')return;
+   // Only the home route and /films are ever rewritten: a Film or Events URL never receives catalog parameters.
+   if(!['','/films'].includes(new URL(deps.href(),'https://iptv.local').pathname.replace(/\/+$/,'')))return;
    const target=locationFor(deps.href(),{on:model.on,sort:model.sort,query:model.query});
    const here=(()=>{const url=new URL(deps.href(),'https://iptv.local');return url.pathname+url.search+url.hash;})();
    if(target!==here)deps.replace(target);
@@ -265,7 +268,7 @@ const CatalogSearch=(()=>{
    // Mode, order and query are restored together from the incoming home URL and never written back over it.
    syncFromLocation(){
     const search=new URL(deps.href(),'https://iptv.local').search;
-    const read=readLocation(search),query=new URLSearchParams(search.replace(/^\?/,'')).get('q')||'';
+    const read=readHref(deps.href()),query=new URLSearchParams(search.replace(/^\?/,'')).get('q')||'';
     const sortChanged=read.sort!==model.sort;
     model.sort=read.sort;
     if(read.on!==model.on){this.setMode(read.on,{write:false,query:read.on?query:undefined});return;}
@@ -283,12 +286,12 @@ const CatalogSearch=(()=>{
    },
    // Initial state: the URL decides, so a bookmark or a return target opens the same view.
    start(){
-    const read=readLocation(new URL(deps.href(),'https://iptv.local').search);
+    const read=readHref(deps.href());
     model.sort=read.sort;model.query=String(deps.getQuery?.()??'');
     if(read.on)this.setMode(true,{write:false});else paint();
    },
   };
  }
 
- return {PATH,LIMIT,DEBOUNCE_MS,AUTO_CONTINUE_MAX,readLocation,locationFor,requestPath,effectiveSort,titleView,matchNote,filmLink,posterSrc,verdictView,entriesOf,mergeEntries,failure,statusText,filmWord,cardHTML,verdictHTML,listHTML,create};
+ return {PATH,LIMIT,DEBOUNCE_MS,AUTO_CONTINUE_MAX,readLocation,readHref,locationFor,requestPath,effectiveSort,titleView,matchNote,filmLink,posterSrc,verdictView,entriesOf,mergeEntries,failure,statusText,filmWord,cardHTML,verdictHTML,listHTML,create};
 })();
