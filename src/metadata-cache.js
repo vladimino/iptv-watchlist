@@ -165,6 +165,27 @@ export async function loadMetadataWorkingSet(env){
  return {mode:'d1',records:snapshot.records,complete:true,authority:snapshot.authority};
 }
 
+// The records of the named films only (AIR-819): one statement over the primary key, no whole-cache load and no
+// mirror repair. An absent key has no entry; an unreadable row is a failure, never an absence.
+export async function loadMetadataRecords(env,keys){
+ const wanted=[...new Set((keys||[]).map(String).filter(Boolean))],records={};
+ const authority=await readAuthority(env);
+ if(authority.mode==='standin'){
+  const mirror=await readMirror(env);
+  for(const key of wanted)if(Object.hasOwn(mirror,key))records[key]=mirror[key];
+  return records;
+ }
+ if(!wanted.length)return records;
+ let rows;
+ try{rows=await many(env.DB,'SELECT cache_key, payload_json FROM metadata_cache WHERE cache_key IN (SELECT value FROM json_each(?))',[JSON.stringify(wanted)]);}
+ catch(error){throw failed('metadata_cache_unavailable',error);}
+ for(const row of rows){
+  try{records[row.cache_key]=JSON.parse(row.payload_json);}
+  catch{throw failed('metadata_cache_unavailable');}
+ }
+ return records;
+}
+
 async function fenced(db,statements){
  if(typeof db.batch!=='function')throw failed('metadata_cache_unavailable');
  if(statements.some(([,params])=>params.length>D1_BOUND_PARAMETERS))throw failed('metadata_cache_unavailable');

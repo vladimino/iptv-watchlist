@@ -2076,6 +2076,9 @@ export const FILES={
  "view-index-fixture.mjs": {
   "suite": "core"
  },
+ "film-metadata-fixture.mjs": {
+  "suite": "core"
+ },
  "watchlist-composition.mjs": {
   "suite": "core"
  },

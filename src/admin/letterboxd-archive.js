@@ -24,7 +24,7 @@ function lbaTrySlot(now){
  return true;
 }
 function lbaFreeSlot(token){if(LBA_ACTIVE_AT===token)LBA_ACTIVE_AT=0;}
-const LBA_METADATA_KEY='metadata.json',LBA_RATINGS_POINTER_KEY='enrichment/ratings/published.json';
+const LBA_METADATA_KEY='film_metadata',LBA_RATINGS_POINTER_KEY='enrichment/ratings/published.json';
 const lbaRatingsGenerationKey=id=>'enrichment/ratings/generations/'+encodeURIComponent(id)+'.json';
 const lbaImportKey=(sha,kind)=>'letterboxd/imports/'+sha+'/chunks/0.'+kind+'.json';
 // Not read, on purpose: each is several megabytes and contributes nothing to which films an import would accept.
@@ -82,6 +82,7 @@ async function lbaRead(env,key){
   return {evidence:'observed',value:await object.json(),etag:typeof object.etag==='string'?object.etag:null,authority:'r2'};
  }catch{return {evidence:'unavailable',value:null,etag:null,authority:'r2'};}
 }
+const lbaMetadataVersion=gate=>gate?.mode==='d1'?'d1:'+gate.generation:'absent';
 // The version of a key now, without parsing it: a changed etag between the first read and this one is drift.
 async function lbaVersion(env,key){
  if(typeof LetterboxdAdmissionDocuments!=='undefined'&&LetterboxdAdmissionDocuments.isAdmissionDocumentKey(key)){
@@ -90,11 +91,10 @@ async function lbaVersion(env,key){
    if(routed.d1)return (await LetterboxdAdmissionDocuments.readDocument(env,key)).etag||'absent';
   }catch{return 'unavailable';}
  }
- if(key===LBA_METADATA_KEY&&typeof CanonicalCatalogReader!=='undefined'){
-  try{
-   const gate=await CanonicalCatalogReader.catalogReaderGate(env);
-   if(gate.mode==='d1')return 'd1:'+gate.generation;
-  }catch{return 'unavailable';}
+ // Canonical metadata is D1 only (AIR-819): its version is the Film/Person generation, never an R2 etag.
+ if(key===LBA_METADATA_KEY){
+  try{return lbaMetadataVersion(typeof CanonicalCatalogReader==='undefined'?null:await CanonicalCatalogReader.catalogReaderGate(env));}
+  catch{return 'unavailable';}
  }
  if(typeof RatingsD1!=='undefined'&&RatingsD1.ratingsMutableKey(key)){
   try{
@@ -164,17 +164,14 @@ async function lbaCompare(env,parsed,origin){
  }catch(error){if(ADMIN_FILM_PERSON_REFUSALS.includes(error?.code))throw error;sources.programme={evidence:'unavailable',reason:'storage_unavailable'};}
  const ids=[...new Set((parsed.films||[]).map(film=>film.letterboxdId||film.id||film.code).filter(Boolean).map(String))];
  for(const film of Array.isArray(programme?.films)?programme.films:[])if(film?.id!=null)ids.push(String(film.id));
- let metadata;
- if(filmPersonGate?.mode==='d1'){
-  const records=await CanonicalCatalogReader.catalogMetadataFromD1(env,ids,filmPersonGate);
-  lbaNote(readEnv,LBA_METADATA_KEY,'d1:'+filmPersonGate.generation);
-  metadata={evidence:'observed',value:records,etag:'d1:'+filmPersonGate.generation,authority:'d1'};
- }else metadata=await lbaRead(readEnv,LBA_METADATA_KEY);
+ // The local stand-in has no canonical metadata: the source is `unavailable`, never empty. A failed D1 read throws and refuses the preview.
+ const records=filmPersonGate?.mode==='d1'?await CanonicalCatalogReader.catalogMetadataFromD1(env,ids,filmPersonGate):null;
+ lbaNote(readEnv,LBA_METADATA_KEY,lbaMetadataVersion(filmPersonGate));
  // After a recorded Stage A flip the link index and the scan summaries are frozen and take no part in the comparison (AIR-996): they are neither read nor fenced.
  const flipped=typeof PersonalStageA!=='undefined'&&typeof PersonalStageA.stageAMarker==='function'&&(await PersonalStageA.stageAMarker(env)).authority!=='legacy';
  const documentKeys=flipped?[]:[LetterboxdFacts.FACTS_KEYS.links,LetterboxdFacts.FACTS_KEYS.filmsList,LetterboxdFacts.FACTS_KEYS.watchlist];
  const [pointer,receipt,intent,links,filmsList,watchlist]=await Promise.all([LBA_RATINGS_POINTER_KEY,lbaImportKey(origin.sha256,'receipt'),lbaImportKey(origin.sha256,'intent'),...documentKeys].map(key=>lbaRead(readEnv,key)));
- sources.metadata={evidence:metadata.evidence,key:filmPersonGate?.mode==='d1'?'film_metadata':LBA_METADATA_KEY};
+ sources.metadata={evidence:records?'observed':'unavailable',key:LBA_METADATA_KEY};
  let ratings=null;
  if(pointer.evidence==='observed'&&pointer.value?.projected===true&&typeof pointer.value.generationId==='string'){
   const key=lbaRatingsGenerationKey(pointer.value.generationId),generation=await lbaRead(readEnv,key);
@@ -188,7 +185,7 @@ async function lbaCompare(env,parsed,origin){
  const receiptState=receipt.evidence==='unavailable'||intent.evidence==='unavailable'?{status:'unavailable',committedAt:null}
   :receipt.evidence==='observed'?{status:'committed',committedAt:typeof receipt.value?.committedAt==='string'?receipt.value.committedAt:null}
   :intent.evidence==='observed'?{status:'opened',committedAt:null}:{status:'absent',committedAt:null};
- const index=LetterboxdMatch.buildIndex({programme,metadata:metadata.value&&typeof metadata.value==='object'?metadata.value:{},ratings});
+ const index=LetterboxdMatch.buildIndex({programme,metadata:records||{},ratings});
  const matches=LetterboxdMatch.matchExport(parsed.films,index),hypothesis=LetterboxdMatch.lidHypothesis(matches,index);
  const films=new Map(parsed.films.map(film=>[film.code,film]));
  const linkIndex=lbaSummaryValue(links?.value)||{},factsReadable=links?.evidence!=='unavailable';

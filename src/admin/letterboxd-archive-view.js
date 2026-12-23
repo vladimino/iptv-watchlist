@@ -87,7 +87,7 @@ const ARCHIVE_HELD_TEXT = {
   record_not_read: 'запись не читалась',
 };
 const ARCHIVE_INVALID_TEXT = {missing_name: 'нет названия', missing_uri: 'нет ссылки', invalid_uri: 'недопустимая ссылка', invalid_year: 'недопустимый год', invalid_rating: 'недопустимая оценка', invalid_date: 'недопустимая дата', column_count: 'неверное число колонок', invalid_code: 'недопустимый код'};
-const ARCHIVE_SOURCE_TEXT = {programme: 'программа опубликованного поколения', metadata: 'metadata.json', ratingsGeneration: 'поколение оценок', links: 'индекс связей фактов', filmsListSummary: 'сводка списка фильмов', watchlistSummary: 'сводка watchlist'};
+const ARCHIVE_SOURCE_TEXT = {programme: 'программа опубликованного поколения', metadata: 'метаданные фильмов', ratingsGeneration: 'поколение оценок', links: 'индекс связей фактов', filmsListSummary: 'сводка списка фильмов', watchlistSummary: 'сводка watchlist'};
 const ARCHIVE_EVIDENCE_TEXT = {observed: 'прочитано', object_missing: 'объекта нет', unavailable: 'не прочиталось'};
 const ARCHIVE_SET_TEXT = {watched: 'просмотрено', rated: 'с оценкой', watchedUnrated: 'просмотрено без оценки', ratedNotWatched: 'оценено, но не в watched', watchlist: 'в watchlist', watchlistWatched: 'в watchlist и просмотрено'};
 const ARCHIVE_RECEIPT_TEXT = {committed: 'этот архив уже импортирован', opened: 'импорт этого архива начат, но не завершён', absent: 'этот архив не импортировался', unavailable: 'квитанция не прочиталась', not_read: 'квитанция не читалась'};
