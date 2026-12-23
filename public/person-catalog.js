@@ -105,6 +105,7 @@ const PersonCatalog=(()=>{
  function notes(model){
   const out=[];
   if(model.restarted)out.push('Каталог обновился, список загружен заново.');
+  if(model.fallback)out.push('Данные о просмотрах сейчас не читаются: список упорядочен по имени.');
   if(model.incomplete)out.push('Программа: данные неполные. Если человека нет в списке, это не значит, что его фильмов нет в программе.');
   if(model.items.some(item=>item.counters?.films==null||item.counters?.watched==null))out.push('Часть счётчиков сейчас не читается: вместо числа показано «нет данных», это не 0.');
   return out;
@@ -136,17 +137,19 @@ const PersonCatalog=(()=>{
   const memory=new Map();
   let root=null,context=null,view=null,model=null,timer=null,sequence=0,controller=null,scrollY=0;
   const node=name=>root.querySelector(`[data-people-${name}]`),nodes=name=>[...root.querySelectorAll(`[data-people-${name}]`)];
-  const fresh=state=>({state,items:[],next:null,total:null,incomplete:false,restarted:false,loading:false,failure:null});
+  const fresh=state=>({state,items:[],next:null,total:null,incomplete:false,fallback:false,restarted:false,loading:false,failure:null});
   // The scroll of this screen is followed while it is shown: on Back the browser may already have moved the page when hide() runs.
   const onScroll=()=>{scrollY=deps.window.scrollY||0;};
 
   const painted=new WeakMap();
   function setHTML(element,html){if(painted.get(element)===html)return;painted.set(element,html);element.innerHTML=html;}
+  // What the list is really ordered by: the name order can stand in for the default one.
+  const paintOrder=()=>{const shown=model.fallback?{...model.state,sort:'name',dir:'asc'}:model.state;setHTML(view.sort,ordersHTML(shown));view.sort.value=shown.sort+':'+shown.dir;};
   function paintControls(){
    const {state}=model;
    for(const button of nodes('role'))button.setAttribute('aria-pressed',String(button.dataset.peopleRole===state.role));
    for(const button of nodes('presence'))button.setAttribute('aria-pressed',String(state[button.dataset.peoplePresence]));
-   setHTML(view.sort,ordersHTML(state));view.sort.value=state.sort+':'+state.dir;
+   paintOrder();
   }
   function paintMessage(){
    const {kind,text,actions}=message(model),extra=notes(model);
@@ -202,6 +205,7 @@ const PersonCatalog=(()=>{
     model.next=typeof body.next==='string'&&body.next?body.next:null;
     if(Number.isInteger(body.total))model.total=body.total;
     if(body.programme?.state==='incomplete')model.incomplete=true;
+    if(body.fallbackSort==='name'){model.fallback=true;paintOrder();}
     if(!added.length&&model.next!==null&&continued<AUTO_CONTINUE_MAX){continued++;continue;}
     if(!first&&added.length)view.list.insertAdjacentHTML('beforeend',itemsHTML(added));
     const pressed=deps.document.activeElement===view.more;
@@ -214,8 +218,10 @@ const PersonCatalog=(()=>{
   function apply(patch){
    cancelTimer();
    const next=change(model.state,patch);
-   if(pageHref(next)===pageHref(model.state))return paintControls();
-   model.state=next;paintControls();
+   // Choosing the default order again while names stand in for it asks for it anew.
+   const again=model.fallback&&patch.sort==='watched';
+   if(pageHref(next)===pageHref(model.state)&&!again)return paintControls();
+   model.state=next;if(again)model.fallback=false;paintControls();
    context.replace(pageHref(next));
    load({reset:true});
   }

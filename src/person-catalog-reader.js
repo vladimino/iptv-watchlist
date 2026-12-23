@@ -45,7 +45,8 @@ export function parsePersonCatalogRequest(input={}){
  const shared=parsePersonSearchRequest({q:source.q,limit:source.limit,cursor:source.cursor,sort:wanted===null||counted||wanted==='relevance'&&typed?null:SHARED_SORTS[wanted],direction:counted?null:dir});
  const nothing=typed&&shared.mode==='browse',relevance=!counted&&(wanted==='relevance'||wanted===null&&(nothing||shared.sort==='relevance'));
  if(relevance&&dir==='desc')throw invalid('direction_not_supported');
- return {...shared,...(relevance&&!nothing?{sort:'relevance'}:{}),direction:dir??(counted?'desc':'asc'),order:counted?wanted:relevance&&!nothing?'relevance':'name',nothing,filters:{role,...flags},
+ // `defaulted`: the request names no order at all, so the watched count is our choice and may be replaced by the name order when it cannot be read.
+ return {...shared,defaulted:!typed&&given('sort')===null&&dir===null,...(relevance&&!nothing?{sort:'relevance'}:{}),direction:dir??(counted?'desc':'asc'),order:counted?wanted:relevance&&!nothing?'relevance':'name',nothing,filters:{role,...flags},
   scope:JSON.stringify(['catalog',role,flags.watched,flags.watchlist,flags.programme,...(nothing?['nothing']:[])])};
 }
 
@@ -191,8 +192,27 @@ async function ordered(ctx,request,facts){
  return {people,next,total:cursor||request.mode==='text'?null:Number((named?totals:rows)[0]?.total??0),generation};
 }
 
+// The name order standing in for the default one. Its cursor is that of `sort=name`.
+const byName=request=>({...request,order:'name',direction:'asc'});
+const personalUnread=error=>error instanceof PersonSearchError&&error.code==='unavailable'&&(String(error.reason).startsWith('personal_')||error.reason==='film_facts_moved');
+
+// The default order falls back to names when the personal facts cannot be read or move during the read: people with unknown counters are more use than a refusal.
+// A list keeps one order: a name cursor continues by name, and a watched-count cursor that can no longer be served is stale, so the client restarts from the first page.
 async function catalog(env,input,deps){
  const request=parsePersonCatalogRequest(input);
+ if(!request.defaulted)return answer(env,request,deps);
+ const after=request.cursor===null?null:openPersonSearchCursor(request.cursor)?.s;
+ if(after!=='name'){
+  try{return await answer(env,request,deps);}
+  catch(error){
+   if(!personalUnread(error))throw error;
+   if(after)throw refuse(409,'stale_cursor','order_unavailable');
+  }
+ }
+ const fallback=await answer(env,byName(request),deps);
+ return {...fallback,body:{...fallback.body,fallbackSort:'name'}};
+}
+async function answer(env,request,deps){
  const facts=factsOf(env,request,deps);
  const ctx=personSearchContext(env,request,{...deps,requireCanonical:true,accept:(inner,ids)=>matching(inner,request,facts,ids,true)});
  const own=request.mode==='browse'||request.mode==='text'&&COUNT_SORTS.includes(request.order);

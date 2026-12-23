@@ -148,6 +148,18 @@ function open(search='',{navigation='push'}={}){
  assert.equal(app.notes(),'');
  assert.equal(app.status(),'Найдено: 2','an exhausted text search is a known count');
 }
+{ // names stand in for the default order: the control says so, the address does not change, and the default can be asked for again
+ const app=open();
+ await app.calls[0].answer(page([1],{total:1,fallbackSort:'name'}));
+ assert.equal(app.at('sort').value,'name:asc');
+ assert.match(app.notes(),/по имени/);
+ assert.equal(app.current,'/people');
+ app.at('sort').value='watched:desc';app.at('sort').fire('change');
+ assert.equal(app.calls.length,2);
+ await app.calls[1].answer(page([1],{total:1}));
+ assert.equal(app.at('sort').value,'watched:desc');
+ assert.equal(app.notes().includes('по имени'),false);
+}
 { // typing waits, the newest answer wins, filters and the order go to the server and the URL
  const app=open();
  app.type('А');app.type('Ан');

@@ -105,11 +105,17 @@ assert.deepEqual(refusal(await ask({q: '!!!', cursor: (await ask({limit: '3', so
 {
   const open = await ask({sort: 'name'});
   assert.ok(open.body.items.length && open.body.items.every(item => item.counters.watched === null && Number.isInteger(item.counters.films)), 'an unreadable counter is null, never 0');
-  for (const input of [{}, {watched: '1'}, {sort: 'watched'}, {q: 'common', watched: '1'}, {q: 'no such person at all', watched: '1'}]) {
+  for (const input of [{watched: '1'}, {sort: 'watched'}, {dir: 'desc'}, {q: 'common', watched: '1'}, {q: 'no such person at all', watched: '1'}]) {
     const answer = refusal(await ask(input));
     assert.deepEqual(answer.slice(0, 2), [503, 'unavailable'], JSON.stringify(input));
     assert.match(answer[2], /^personal_/, 'the reason names the authority');
   }
+  // The default order is our own choice: names stand in for it, with their own cursor.
+  const first = (await ask({limit: '3'})).body, byName = (await ask({limit: '3', sort: 'name'})).body;
+  assert.deepEqual([first.fallbackSort, idsOf(first)], ['name', idsOf(byName)]);
+  const second = (await ask({limit: '3', cursor: first.next})).body;
+  assert.deepEqual([second.fallbackSort, idsOf(second)], ['name', idsOf((await ask({limit: '3', sort: 'name', cursor: byName.next})).body)]);
+  assert.equal(byName.fallbackSort, undefined);
 }
 exec(file, `INSERT OR REPLACE INTO personal_stage (stage,state,generation,flip_generation,updated_at) VALUES ('A','open',3,3,'${AT}');`);
 
@@ -216,7 +222,7 @@ async function walk(input, deps) {
 {
   const next = async input => (await ask({limit: '3', ...input})).body.next;
   const browse = await next({sort: 'name'}), text = await next({q: 'common'}), count = await next({sort: 'films'});
-  for (const [cursor, other] of [[browse, {sort: 'name', role: 'actor'}], [browse, {sort: 'name', dir: 'desc'}], [browse, {}], [browse, {sort: 'films'}], [browse, {q: 'common'}], [text, {q: 'common', watched: '1'}], [text, {q: 'person'}], [text, {}], [count, {sort: 'watched'}], [count, {sort: 'films', programme: '1'}]]) {
+  for (const [cursor, other] of [[browse, {sort: 'name', role: 'actor'}], [browse, {sort: 'name', dir: 'desc'}], [browse, {sort: 'films'}], [browse, {q: 'common'}], [text, {q: 'common', watched: '1'}], [text, {q: 'person'}], [text, {}], [count, {sort: 'watched'}], [count, {sort: 'films', programme: '1'}]]) {
     assert.deepEqual(refusal(await ask({...other, cursor})), [400, 'cursor_mismatch', 'query_digest'], JSON.stringify(other));
   }
   for (const cursor of ['x', browse + '0', 'a'.repeat(2001)]) assert.deepEqual(refusal(await ask({cursor})).slice(0, 2), [400, 'invalid_cursor']);
@@ -279,6 +285,10 @@ for (const [preferred, original] of [[null, null], ['', ' '], ['!!!', null], [' 
   assert.deepEqual((await ask({}, listMoves())).body, (await ask({})).body, 'the watched counters stay');
   assert.equal((await ask({watched: '1', sort: 'watched'}, listMoves())).http, 200);
   assert.deepEqual(refusal(await ask({sort: 'name', watchlist: '1'}, listMoves())), [503, 'unavailable', 'film_facts_moved']);
+  const stood = await ask({}, moving());
+  assert.deepEqual([stood.http, stood.body.fallbackSort, stood.body.items.every(item => item.counters.watched === null)], [200, 'name', true], 'facts that move mid-read cost the order and the counter, not the list');
+  const watchedCursor = (await ask({limit: '3'})).body.next;
+  assert.deepEqual(refusal(await ask({limit: '3', cursor: watchedCursor}, moving())), [409, 'stale_cursor', 'order_unavailable'], 'a list never changes order between pages');
   const listed = await ask({sort: 'name', watchlist: '1'}, moving());
   assert.ok(listed.http === 200 && listed.body.items.length > 0 && listed.body.items.every(item => item.counters.watched === null && item.counters.films !== null));
   let generation = 0;

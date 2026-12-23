@@ -172,7 +172,7 @@ ADR 0236 and ADR 0270 carry cross-references to this record.
 **Consequences.**
 
 - A link without `sort` now opens in the watched order.
-- The default is a count order. When the personal authority cannot be read, the default list is the typed refusal of decision 6 and the screen offers the name order.
+- The default is a count order, but it is not a requested one. When the request names no `sort` and no `dir` and the personal authority cannot be read or moves during the read, the list is served in name order, says so (`fallbackSort`), and keeps that order through its cursor. An explicit `sort=watched` and the watched filter keep the typed refusal of decision 6.
 - Cost: a count sort reads the whole set. The [offline measurement](../evidence/film-person/air-997-person-catalog-list-cost-2026-12-22.md) gives the first page 425,040 rows and 187 ms of statement time against 61,975 rows and 6 ms by name, at 57,225 named Persons; production holds more, and its latency of this read is not measured. The threshold of decision 7 (a catalog read above 1 s at p95) is unchanged.
 
 **What does not change.** Filters, counters, the other orders, cursors and typed states. No migration, flag or production operation.
