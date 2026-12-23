@@ -38,6 +38,7 @@ export const CONSUMER_INVENTORY=Object.freeze([
  {file:'scripts/letterboxd-claim-cohort-preflight.mjs',consumer:'cohort preflight table lists and stand-in wipe',disposition:'retained-compat',exit:'dev/test stand-in infrastructure; retires with the legacy tables'},
  {file:'scripts/local-d1.mjs',consumer:'local stand-in marker seeding',disposition:'retained-compat',exit:'dev-only stand-in; retires with the legacy tables'},
  {file:'scripts/footer-memory-profile.mjs',consumer:'generated dev profile marker SQL',disposition:'retained-compat',exit:'dev fixture; retires with the legacy tables'},
+ {file:'scripts/air-1031-admin-archive-preview-workerd.mjs',consumer:'synthetic measurement fixture marker seeding (AIR-1031)',disposition:'retained-compat',exit:'offline measurement fixture; retires with the legacy tables'},
  {file:'scripts/discovery-production.mjs',consumer:'production prerequisite table list and marker check',disposition:'retained-compat',exit:'retires at G5 with the legacy tables'},
  {file:'scripts/watchlist-authority-production.mjs',consumer:'OTHER_MARKERS untouched-marker assertion',disposition:'retained-compat',exit:'asserts other domains do not move; the ratings entry retires at G5'},
  {file:'src/personal-baseline-freeze.js',consumer:'G2 freeze stability read: the authority generation read before and after one frozen export (AIR-902)',disposition:'retained-compat',exit:'one-off G2 tooling; retires after the G3 flip and the stage retirements, it never writes the pin'},
