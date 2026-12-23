@@ -395,30 +395,36 @@ const named=w=>one(w,`SELECT COUNT(*) n FROM person_localization_source WHERE pe
  for(let step=0;step<3;step++)await run(w,fetchImpl,{budget:STEP});
  for(const n of [990,991])assert.equal(one(w,`SELECT COUNT(*) n FROM person_localization_source WHERE person_id='person:tmdb_actor/${n}' AND source='tmdb'`),1,'named within three steps: '+n+' looked up '+fetchImpl.persons().join(','));
 }
-// 21. ADR 0287 order: the most watched Person among the Watchlist Persons first; a most-watched Person outside tier 1 after tier 1; TMDB units (portrait, then name) precede Wikidata ones
+// 21. ADR 0287 order: the most watched Persons first, whether or not a Watchlist Film credits them; then the other Watchlist Persons; then the rest of the most watched. TMDB units (portrait, then name) precede Wikidata ones
 {
- const w=await starved({history:40,films:[860,861,862]});
+ const w=await starved({history:40,films:[860,861,862,863]});
  const credit=(n,ordinal=0)=>({filmId:'film:tmdb:'+n,role:'actor',source:'tmdb',sourceOrdinal:ordinal});
+ // 971 is watched three times, 972 twice; 970 is on the Watchlist only; 973 is watched once, outside the first set of 100
  await addPerson(w,{id:'person:tmdb_actor/970',roleId:'tmdb_actor/970',tmdb:'970',credits:[credit(860,0)]});
- await addPerson(w,{id:'person:tmdb_actor/971',roleId:'tmdb_actor/971',tmdb:'971',credits:[credit(860,1),credit(861),credit(862)]});
- await addPerson(w,{id:'person:tmdb_actor/972',roleId:'tmdb_actor/972',tmdb:'972',credits:[credit(861,1),credit(862,1)]});
+ await addPerson(w,{id:'person:tmdb_actor/971',roleId:'tmdb_actor/971',tmdb:'971',credits:[credit(861),credit(862),credit(863)]});
+ await addPerson(w,{id:'person:tmdb_actor/972',roleId:'tmdb_actor/972',tmdb:'972',credits:[credit(860,1),credit(861,1),credit(862,1)]});
+ // 99 more Persons with two watched Films fill the first set together with 971 and 972, so 973 falls outside it
+ exec(w,[...Array(99)].map((_,i)=>`INSERT INTO person (id,role_id,contract_version,updated_at) VALUES ('person:tmdb_actor/${7000+i}','tmdb_actor/${7000+i}',1,'${T}');`).join(''));
+ for(let i=0;i<99;i++)await Members.writeRecordEvidence(w.env,{at:T,personId:'person:tmdb_actor/'+(7000+i),expectedRevision:0,records:[{recordId:'person:tmdb_actor/'+(7000+i),source:'tmdb',externalIds:[],aliases:[],credits:[credit(861,2+i),credit(862,2+i)]}]});
+ await addPerson(w,{id:'person:tmdb_actor/973',roleId:'tmdb_actor/973',tmdb:'973',credits:[credit(861,200)]});
  exec(w,`INSERT INTO watchlist_film (film_id,updated_at) VALUES ('film:tmdb:860','2026-11-01T00:00:00.000Z');`);
- exec(w,['861','862'].map(n=>`INSERT INTO personal_fact (film_id,kind,value,observed_at,source,source_key,observation_id,rev,updated_at) VALUES ('film:tmdb:${n}','watched',1,'${T}','owner','k','${n.padStart(64,'0')}',1,'${T}');`).join(''));
+ exec(w,['861','862','863'].map(n=>`INSERT INTO personal_fact (film_id,kind,value,observed_at,source,source_key,observation_id,rev,updated_at) VALUES ('film:tmdb:${n}','watched',1,'${T}','owner','k','${n.padStart(64,'0')}',1,'${T}');`).join(''));
  const generation=Number(rows(w.file,'SELECT generation g FROM catalog_enrichment_control')[0].g);
  const select=()=>Priority.priorityWork(w.env,{now:clock(),skip:new Set(),key:Lane.unitKey,consume:async ids=>{
   const lease='lease-p';
   exec(w,`UPDATE projection_run SET lease_id='${lease}',lease_until='2099-01-01T00:00:00.000Z' WHERE projection='catalog_enrichment'`);
-  return Lane.consumeDemoted(w.env,{ids,generation,leaseId:lease,now:clock(),canStart:()=>true,limit:100});}});
+  return Lane.consumeDemoted(w.env,{ids,generation,leaseId:lease,now:clock(),canStart:()=>true,limit:200});}});
+ const done=ids=>exec(w,`UPDATE person_enrichment_state SET status='complete' WHERE person_id IN (${ids.map(id=>`'person:tmdb_actor/${id}'`).join(',')}) AND part<>'person'`);
  exec(w,"DELETE FROM projection_run WHERE projection='person_enrichment_priority_cursor'"); // the ranking is cached for hours
  const first=(await select()).queue;
- assert.equal(first[0].personId,'person:tmdb_actor/971','the most watched tier-1 Person first');
- assert.deepEqual(first.slice(0,2).map(u=>u.part+':'+u.source),['portrait:tmdb','name:tmdb']);
- assert.ok(!first.some(u=>u.personId==='person:tmdb_actor/972'),'tier 2 waits');
- exec(w,"UPDATE person_enrichment_state SET status='complete' WHERE person_id='person:tmdb_actor/971' AND part<>'person'");
- assert.equal((await select()).queue[0].personId,'person:tmdb_actor/970','then the other tier-1 Persons');
- exec(w,"UPDATE person_enrichment_state SET status='complete' WHERE person_id='person:tmdb_actor/970' AND part<>'person'");
- let tier2=[];for(let i=0;i<8&&!tier2.length;i++)tier2=(await select()).queue;
- assert.equal(tier2[0]?.personId,'person:tmdb_actor/972','tier 2 once a whole tier-1 walk found nothing');
+ assert.equal(first[0].personId,'person:tmdb_actor/971','the most watched first, on the Watchlist or not');
+ assert.deepEqual(first.slice(0,3).map(u=>u.personId.slice(-3)+':'+u.part+':'+u.source),['971:portrait:tmdb','971:name:tmdb','000:portrait:tmdb']);
+ assert.ok(!first.some(u=>/97[03]$/.test(u.personId)),'the others wait');
+ done([971,972,...Array.from({length:99},(_,i)=>7000+i)]);
+ assert.equal((await select()).queue[0].personId,'person:tmdb_actor/970','then the Watchlist Persons');
+ done([970]);
+ let rest=[];for(let i=0;i<8&&!rest.length;i++)rest=(await select()).queue;
+ assert.equal(rest[0]?.personId,'person:tmdb_actor/973','the rest of the most watched once a whole Watchlist walk found nothing');
  // bounded access: every Person, credit and signal table is reached by an index, never scanned
  for(const sql of [Priority.WORK_SQL,Priority.personsSql(true),Priority.TIER1_SQL,Priority.PROGRAMME_PAGE_SQL,Priority.WATCHLIST_PAGE_SQL]){
   const explained=sqlite(w.file,'EXPLAIN QUERY PLAN '+sql.replaceAll('?',"'1'")+';');assert.equal(explained.status,0,explained.stderr);const plan=String(explained.stdout);

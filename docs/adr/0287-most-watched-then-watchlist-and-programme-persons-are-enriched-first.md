@@ -1,4 +1,4 @@
-# ADR 0287: Persons of Watchlist and programme Films, then the most watched, are enriched first
+# ADR 0287: The most watched Persons, then Persons of Watchlist and programme Films, are enriched first
 
 **Status:** Accepted  
 **Original decision date:** 2026-12-23  
@@ -14,18 +14,18 @@ About 194,000 historical Persons had due name and portrait work, and about 48,00
 
 ## Decision
 
-1. Tier 1: Persons credited on Watchlist and current-programme Films. Tier 2: Persons with whom the owner watched the most Films. The rest of history stays background.
+1. First the 100 Persons with whom the owner watched the most Films (ties with the 100th included). Then the Persons credited on Watchlist and current-programme Films. Then the other most watched Persons (to rank 500). The rest of history stays background.
 2. The priority selection starts from Film credits and watched facts, with bounded indexed reads, independent of backlog position. It is derived at pick time; only the walk position and the ranking (recomputed every 6 hours) are stored, in one existing `projection_run` row.
-3. Within tier 1, the most watched Persons go first, then director and top-10 billing. TMDB portrait and name precede Wikidata. Tier 2 runs while tier 1 has nothing runnable.
+3. Inside the Watchlist and programme set: Films added in the last 72 hours, then the Persons among the 500 most watched, then director and top-10 billing. TMDB portrait and name precede Wikidata. The other most watched Persons run while that set has nothing runnable.
 4. Class shares, Watchlist first-core deferral, budgets and provider limits are unchanged. No migration.
 
 ## Alternatives considered
 
-Storing a priority column or cohort on the state rows needs a migration and writers on every Watchlist and viewing change. Widening the 25-row window still depends on backlog position. Putting the 100 most watched ahead of tier 1 would cover them within hours; the recorded order keeps tier 1 first.
+Storing a priority column or cohort on the state rows needs a migration and writers on every Watchlist and viewing change. Widening the 25-row window still depends on backlog position. Watchlist and programme first, then the most watched, was rejected by the owner: about 20 of the top 100 would have waited about two weeks.
 
 ## Consequences
 
-Most watched Persons who are also credited on Watchlist or programme Films are covered first. Most watched Persons outside them wait until tier 1 has nothing runnable, which at the current rate is about two weeks. The ranking costs about 230,000 rows read every 6 hours.
+The 100 most watched Persons are covered within hours of deployment (estimate, not measured). The Watchlist and programme set starts a few hours later than it otherwise would. The ranking costs about 230,000 rows read every 6 hours.
 
 ## Recovery and migration boundary
 
