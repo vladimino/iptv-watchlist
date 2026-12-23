@@ -1,9 +1,9 @@
 # ADR 0285: «Особо жду» is a minimal owner preference keyed by `film.id`, and viewing consumption is derived at read time
 
-**Status:** Proposed  
-**Original decision date:** `unknown (retrospective)`  
+**Status:** Accepted  
+**Original decision date:** 2026-12-23  
 **Recorded at:** 2026-12-23  
-**Approval source:** not documented  
+**Approval source:** [Product Owner decision](https://github.com/vladimino/iptv-watchlist/pull/2027#issuecomment-7998864314) (2026-12-23; option as recorded at `908f059d`)  
 **Related work:** [AIR-1011](https://trello.com/c/w37bpych); [AIR-1012](https://trello.com/c/FnrrjF0f) (reads the contract defined here); [ADR 0246](0246-personal-facts-are-d1-native-relational-facts-by-film-id.md) (viewing and fact authority)  
 **Supersedes:** None  
 **Superseded by:** None
@@ -235,7 +235,7 @@ No data is moved or backfilled; the table starts empty. This record authorizes n
 
 ## Evidence
 
-- **Original decision:** not documented
+- **Original decision:** https://github.com/vladimino/iptv-watchlist/pull/2027#issuecomment-7998864314
 - **Implementation:** none
 - **Dated verification:** not recorded
 - **Uncertainty:** code reading only; no production state was read
