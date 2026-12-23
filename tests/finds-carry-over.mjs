@@ -8,6 +8,7 @@ import {d1Standin} from './d1-standin.mjs';
 import {candidateOwedDay} from '../src/domain/epg-priority-pause.js';
 import {flowWorld, migrated, sql} from './prediction-d1-flow-lib.mjs';
 import * as PredictionD1 from '../src/prediction-d1.js';
+import {STAGE_A_OPEN_SQL,watchedMovieSql} from './stage-a-consumed.mjs';
 
 const hour = 3600000, now = Date.now(), from = now - 72 * hour, to = now + 24 * hour;
 const A = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', B = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb', C = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
@@ -18,6 +19,7 @@ const columnPresent = f => Number(sql(f, "SELECT COUNT(*) AS n FROM pragma_table
 const withoutColumn = f => { if (columnPresent(f)) sql(f, 'ALTER TABLE published_epg_generation DROP COLUMN discovery_replayed_at'); return f; };
 const withColumn = f => { if (!columnPresent(f)) sql(f, STAGED); return f; };
 const file = withoutColumn(migrated());
+sql(file, STAGE_A_OPEN_SQL);
 const q = value => "'" + String(value).replace(/'/g, "''") + "'";
 const env = {DB: d1Standin(file)};
 
@@ -119,6 +121,7 @@ assert.deepEqual(stored().map(row => row.at), [null, 'first'], 'write-once: the 
 // statement. The read is ONE statement now, so that statement never exists and the page Film keeps its show; a fresh read after the write shows the new state.
 {
  const file3 = migrated();
+ sql(file3, STAGE_A_OPEN_SQL);
  sql(file3, `INSERT INTO published_epg_generation (programme_run_id,phase,published_at,payload_sha256,created_at) VALUES (${q(A)},'published','2026-12-20T00:00:00Z','x','2026-12-20T00:00:00Z'),(${q(B)},'published','2026-12-20T15:00:00Z','x','2026-12-20T15:00:00Z')`);
  sql(file3, `UPDATE published_epg_authority SET mode='d1',cutover='open',programme_run_id=${q(B)},generation=2,watchlist_generation=2`);
  sql(file3, `INSERT INTO published_epg_show (programme_run_id,film_id,channel_id,start_ms,end_ms,channel,basis,match_reason) VALUES (${q(B)},'tmdb_2001','c-x',${now - hour},${now + hour},'X','discovery','slot')`);
@@ -157,6 +160,7 @@ for (const clockIso of ['2026-12-21T15:54:59.000Z', '2026-12-21T15:55:00.000Z'])
   .split("strftime('%s','now')").join(`'${Math.floor(clockMs / 1000)}'`)
   .split("strftime('%f','now')").join("'00.000'");
  const file2 = withoutColumn(migrated());
+ sql(file2, STAGE_A_OPEN_SQL);
  sql(file2, `INSERT INTO published_epg_generation (programme_run_id,phase,published_at,payload_sha256,created_at) VALUES (${q(A)},'published','2026-12-20T00:00:00Z','x','2026-12-20T00:00:00Z'),(${q(B)},'published','2026-12-20T15:00:00Z','x','2026-12-20T15:00:00Z')`);
  sql(file2, `UPDATE published_epg_authority SET mode='d1',cutover='open',programme_run_id=${q(B)},generation=2,watchlist_generation=2`);
  // The Discovery authority is bound to the run by the ledger hand-off before any replay runs; the writer ties the requested run to the lease and to that binding.
@@ -245,6 +249,7 @@ for (const [name, result, expected] of [
 // a generation change between the reads is a fence; the selector adds exactly one probe and one pick statement when the column is present.
 {
  const file4 = withColumn(migrated());
+ sql(file4, STAGE_A_OPEN_SQL);
  const C4 = C;
  sql(file4, `INSERT INTO published_epg_generation (programme_run_id,phase,published_at,payload_sha256,created_at,discovery_replayed_at) VALUES (${q(A)},'published','2026-12-19T00:00:00Z','x','2026-12-19T00:00:00Z','2026-12-19T05:00:00Z'),(${q(B)},'published','2026-12-20T00:00:00Z','x','2026-12-20T00:00:00Z','2026-12-20T05:00:00Z'),(${q(C4)},'published','2026-12-21T00:00:00Z','x','2026-12-21T00:00:00Z',NULL)`);
  sql(file4, `UPDATE published_epg_authority SET mode='d1',cutover='open',programme_run_id=${q(C4)},generation=3,watchlist_generation=3`);
@@ -258,7 +263,7 @@ for (const [name, result, expected] of [
  assert.deepEqual(onC.tmdbIds, ['3001', '3002', '3003'], 'C carries B only');
  assert.ok(onC.tmdbIds.every(id => onC.shows.some(row => String(row.film_id) === 'tmdb_' + id)));
  // Consumed exclusion: a watched Film is not a Find, carried or not.
- sql(file4, `INSERT INTO ratings_view (alias_id,fact_key,watched,actual_rating,watchlist,rating_known,updated_at) VALUES ('tmdb_3002','tmdb-3002',1,NULL,NULL,0,'2026-12-20T00:00:00.000Z')`);
+ sql(file4, watchedMovieSql(3002));
  assert.deepEqual((await PublishedEpg.readFindsPage(env4, input4)).tmdbIds, ['3001', '3003'], 'a consumed Film is excluded from the carried rows');
  // The selector query with the column present: one probe, one pick, one combined page statement.
  const seen = [];

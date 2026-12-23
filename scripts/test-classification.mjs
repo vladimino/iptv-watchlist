@@ -959,6 +959,9 @@ export const FILES={
  "discovery-notice-closed-window.mjs": {
   "suite": "core"
  },
+ "stage-a-consumed.mjs": {
+  "suite": "core"
+ },
  "started-window-d1.mjs": {
   "suite": "core"
  },

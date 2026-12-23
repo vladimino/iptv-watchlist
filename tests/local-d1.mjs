@@ -69,7 +69,8 @@ try{
  assert.equal(rows(file,'SELECT COUNT(*) AS n FROM event_record')[0].n,4,'local GET /api/events is seeded as D1 Event rows');
  assert.equal(marker('watchlist_authority').mode,'epg','the watchlist authority stays as migrated');
  assert.equal(marker('prediction_aux_authority').mode,'r2','the prediction auxiliary documents stay in the local bucket');
- assert.deepEqual(rows(file,'SELECT alias_id, watched, actual_rating, rating_known FROM ratings_view'),[{alias_id:'movie-1',watched:1,actual_rating:4.5,rating_known:1}]);
+ assert.deepEqual(rows(file,'SELECT film_id, kind, value FROM personal_fact ORDER BY kind'),[{film_id:'film:movie-1',kind:'rating',value:4.5},{film_id:'film:movie-1',kind:'watched',value:1}]);
+ assert.deepEqual(rows(file,"SELECT state, generation, flip_generation FROM personal_stage WHERE stage='A'"),[{state:'open',generation:1,flip_generation:1}],'the Personal reads of the local store are served only from an open Stage A');
  assert.deepEqual(rows(file,'SELECT film_id, predicted_rating FROM prediction_pointer'),[{film_id:'movie-2',predicted_rating:4}]);
  assert.deepEqual(rows(file,'SELECT film_id FROM prediction_fingerprint ORDER BY film_id').map(row=>row.film_id),['movie-1','movie-2']);
  assert.deepEqual(rows(file,'SELECT id, started FROM started_mark'),[{id:'movie-1',started:1}]);
@@ -147,7 +148,7 @@ try{
  // 6. The D1 input of a snapshot store: only INSERT into the tables a snapshot cannot supply, required tables present, absolute path.
  const input=name=>path.join(root,name);
  const good=input('good.sql');
- fs.writeFileSync(good,"-- operator rows\nINSERT INTO prediction_profile (version, profile_hash, active, created_at, r2_key, content_sha256) VALUES (1,'h; with semicolon',1,'2026-01-01T00:00:00.000Z','k','s');\nINSERT INTO \"ratings_view\" (alias_id, fact_key, watched, actual_rating, watchlist, rating_known, updated_at) VALUES ('a','f',1,4,NULL,1,'2026-01-01T00:00:00.000Z');\n");
+ fs.writeFileSync(good,"-- operator rows\nINSERT INTO prediction_profile (version, profile_hash, active, created_at, r2_key, content_sha256) VALUES (1,'h; with semicolon',1,'2026-01-01T00:00:00.000Z','k','s');\nINSERT INTO \"personal_fact\" (film_id, kind, value) VALUES ('film:a','rating',4);\n");
  const parsed=await readOperatorRows(good);
  assert.equal(parsed.statements.length,2);
  assert.ok(parsed.statements[0].includes("'h; with semicolon'"),'a semicolon inside a string literal does not split');
@@ -157,10 +158,11 @@ try{
  const refused=async(name,text,pattern)=>{fs.writeFileSync(input(name),text);await assert.rejects(()=>readOperatorRows(input(name)),pattern,name);};
  await refused('ddl.sql',"CREATE TABLE x (a TEXT);",/may only INSERT/);
  await refused('marker.sql',"UPDATE ratings_domain_authority SET mode='r2';",/may only INSERT/);
+ await refused('view.sql',"INSERT INTO ratings_view (alias_id) VALUES ('a');",/may only INSERT/);
  await refused('other-table.sql',"INSERT INTO started_mark (id, started, rev) VALUES ('a',1,1);",/may only INSERT/);
- await refused('no-ratings.sql',"INSERT INTO prediction_profile (version, profile_hash, active, created_at, r2_key, content_sha256) VALUES (1,'h',1,'t','k','s');",/no rows for ratings_view/);
- await refused('no-profile.sql',"INSERT INTO ratings_view (alias_id, fact_key, rating_known, updated_at) VALUES ('a','f',0,'t');",/no rows for prediction_profile/);
- await refused('open-string.sql',"INSERT INTO ratings_view (alias_id) VALUES ('a);",/ends inside a string/);
+ await refused('no-ratings.sql',"INSERT INTO prediction_profile (version, profile_hash, active, created_at, r2_key, content_sha256) VALUES (1,'h',1,'t','k','s');",/no rows for personal_fact/);
+ await refused('no-profile.sql',"INSERT INTO personal_fact (film_id, kind, value) VALUES ('a','rating',1);",/no rows for prediction_profile/);
+ await refused('open-string.sql',"INSERT INTO personal_fact (film_id) VALUES ('a);",/ends inside a string/);
  assert.equal(await operatorRowsIdentity(''),null);
  const before=await operatorRowsIdentity(good);
  fs.appendFileSync(good,'-- touched\n');

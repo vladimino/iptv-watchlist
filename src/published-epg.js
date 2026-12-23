@@ -458,19 +458,17 @@ export async function readSealedDocumentAt(env,programmeRunId,kind,generation){
 // channel-scoped window shows (a ready archive outranks a repeat), not “has a show in that half
 // of the window”. D1 returns the page of film_ids; identity SEARCH of those ids is a later
 // statement. `findsTitleSuppressor` is the only post-LIMIT uniqueness step. Cross-domain reads of
-// `prediction_pointer` / `discovery_admission` / `ratings_view` / `personal_fact` / `film_external_id` /
+// `prediction_pointer` / `discovery_admission` / `personal_fact` / `film_external_id` /
 // `watchlist_member` do not change those domains' authority. The GET does not dump the Watchlist
 // snapshot or the published watchlist JSON. Membership is indexed EXISTS before LIMIT:
 // generation `published_epg_member` by `film_id` and by trusted lid↔TMDB claims (ADR 0142 d4:
 // members are Watchlist lids, discovery shows are `tmdb_<n>`); current snapshot
 // (`watchlist_current` ⋈ `watchlist_member.lid`) through the same claims when the Watchlist
 // marker is `d1` (ADR 0186, not a `readCurrent` dump); consumed facts as a PK lookup on the show
-// `film_id` plus an indexed claim EXISTS. Until Stage A is open that is `ratings_view`
-// (watched / rating / watchlist). AIR-905 (G5) switches to `personal_fact` (watched=1 or a
-// known rating; membership is the Watchlist EXISTS, not a Personal watchlist flag). Never `FROM ratings_view` with
-// `alias_id=s.film_id OR EXISTS (...)`: that nested-loop scan of every fact row per window show
-// is the live wrap of a D1 ~30s timeout as `published_epg_unavailable` after `pinWatchlistForFinds`
-// (Worker 1552 / #1766).
+// `film_id` plus an indexed claim EXISTS, read from `personal_fact` (watched=1 or a known rating; membership is the Watchlist EXISTS, not a
+// Personal watchlist flag). A Stage A that is not recorded and open refuses the page (AIR-1039: there is no other source). Never test the
+// claim alias with `alias_id=s.film_id OR EXISTS (...)`: that nested-loop scan of every fact row per window show is the live wrap of a D1
+// ~30s timeout as `published_epg_unavailable` after `pinWatchlistForFinds` (Worker 1552 / #1766).
 // Production is DORMANT_SEAM (`predictionAuthority` omitted / `legacy`): JOIN `prediction_pointer`.
 // At the scoped `film_id` route the page SQL keeps window/channel/watchlist/watched/genre/credits
 // and never names a Predictions table (0064 stays inert in this module; AIR-921 P17e; the Finds
@@ -486,20 +484,16 @@ const FINDS_LID_ON_TMDB="lid.film_id=tmdb.film_id AND lid.scheme='letterboxd' AN
 // generation for each show (about 650 rows read per show, 11.3M for one Finds page, which blocked D1 for seconds and surfaced as d1_overloaded). The set of rows is unchanged.
 const FINDS_GENERATION_MEMBER=" AND s.film_id NOT IN (SELECT film_id FROM published_epg_member WHERE programme_run_id=?) AND NOT EXISTS (SELECT 1 FROM film_external_id tmdb CROSS JOIN film_external_id lid ON "+FINDS_LID_ON_TMDB+" CROSS JOIN published_epg_member m ON m.programme_run_id=? AND m.kind IN ('programme','watchlist') AND m.film_id=lid.value WHERE "+FINDS_TMDB_CLAIM+")";
 const FINDS_CURRENT_MEMBER=" AND NOT EXISTS (SELECT 1 FROM watchlist_authority a JOIN watchlist_current c ON c.id=1 AND a.id=1 AND a.mode='d1' JOIN film_external_id tmdb ON "+FINDS_TMDB_CLAIM+" JOIN film_external_id lid ON "+FINDS_LID_ON_TMDB+" JOIN watchlist_member w ON w.snapshot_id=c.snapshot_id AND w.lid=lid.value)";
-const FINDS_FACT="(r.watched=1 OR r.actual_rating IS NOT NULL OR r.watchlist IS NOT NULL)";
-const FINDS_CONSUMED=" AND NOT EXISTS (SELECT 1 FROM ratings_view r WHERE r.alias_id=s.film_id AND "+FINDS_FACT+") AND NOT EXISTS (SELECT 1 FROM film_external_id tmdb JOIN film_external_id lid ON "+FINDS_LID_ON_TMDB+" JOIN ratings_view r ON r.alias_id=lid.value AND "+FINDS_FACT+" WHERE "+FINDS_TMDB_CLAIM+")";
 const FINDS_PERSONAL_CONSUMED="((pf.kind='watched' AND CAST(pf.value AS INTEGER)=1) OR (pf.kind='rating' AND pf.value IS NOT NULL))";
 const FINDS_CONSUMED_PERSONAL=" AND NOT EXISTS (SELECT 1 FROM personal_fact pf WHERE pf.film_id=s.film_id AND "+FINDS_PERSONAL_CONSUMED+") AND NOT EXISTS (SELECT 1 FROM film_external_id tmdb JOIN personal_fact pf ON pf.film_id=tmdb.film_id AND "+FINDS_PERSONAL_CONSUMED+" WHERE "+FINDS_TMDB_CLAIM+")";
-// AIR-996: false only when no flip is recorded. A marker that cannot be read, or a recorded flip that is not open, refuses the page: the frozen `ratings_view` is never its fallback.
-async function stageAFactsOpen(env){
+// AIR-996 / AIR-1039: consumed facts are the Stage A relational rows. A missing or unreadable marker, or a flip that is not recorded and open, refuses the page.
+async function requireStageAFacts(env){
  const db=database(env);
- if(!db)return false;
+ if(!db)throw failed('published_epg_unavailable');
  let row;
  try{row=await one(db,"SELECT state,generation,flip_generation AS flip FROM personal_stage WHERE stage='A'");}
- catch(error){if(/no such table/i.test(String(error?.message||error)))return false;throw failed('published_epg_unavailable',error);}
- if(!row||row.flip==null)return false;
- if(row.state!=='open'||Number(row.generation)!==Number(row.flip))throw failed('published_epg_unavailable');
- return true;
+ catch(error){throw failed('published_epg_unavailable',error);}
+ if(!row||row.flip==null||row.state!=='open'||Number(row.generation)!==Number(row.flip))throw failed('published_epg_unavailable');
 }
 function findsAdmissionJsonEach(field,params,needles){
  params.push(JSON.stringify(needles));
@@ -517,7 +511,7 @@ export function findsPageQuery(input={}){
  const period=input.period==='archive'||input.period==='soon'?input.period:'all';
  const lastChanceOnly=input.lastChanceOnly===true;
  const filmId=input.predictionAuthority==='film_id';
- const consumed=input.personalFacts===true?FINDS_CONSUMED_PERSONAL:FINDS_CONSUMED;
+ const consumed=FINDS_CONSUMED_PERSONAL;
  const carry=typeof input.carryRunId==='string'&&input.carryRunId&&input.carryRunId!==programmeRunId?input.carryRunId:null;
  const head=carry?effectiveRows('s'):'s.programme_run_id=?',lead=carry?effectiveParams(programmeRunId,carry):[programmeRunId];
  const params=filmId?[...lead,from,to,programmeRunId,programmeRunId]:[...lead,from,to,programmeRunId,programmeRunId,minRating,minProbability];
@@ -567,8 +561,8 @@ export async function readFindsPage(env,input){
  const opened=await currentGeneration(env);
  if(!opened||opened.programmeRunId!==programmeRunId||opened.generation!==generation)throw failed('published_epg_fence');
  const carry=await resolveCarryOver(env,programmeRunId);
- const personalFacts=input?.personalFacts===true||await stageAFactsOpen(env);
- const query=findsPageQuery({...input,carryRunId:carry,personalFacts});
+ await requireStageAFacts(env);
+ const query=findsPageQuery({...input,carryRunId:carry});
  let rows,shows=[];
  try{
   const combined=findsCombined(query,{...input,programmeRunId});

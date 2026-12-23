@@ -94,6 +94,8 @@ export function activationStatements({programmeRunId}={}){
   "UPDATE published_epg_authority SET mode='d1', cutover='open' WHERE id=1",
   "UPDATE event_authority SET mode='d1', generation=1, switched_at='"+LOCAL_AT+"' WHERE id=1",
  ];
+ // Personal facts are served from the relational rows only, once Stage A is open at its flip generation.
+ statements.push("INSERT INTO personal_stage (stage,state,generation,flip_generation,updated_at) VALUES ('A','open',1,1,'"+LOCAL_AT+"')");
  if(programmeRunId)statements.push({sql:"UPDATE discovery_authority SET mode='d1', cutover='open', programme_run_id=?, published_programme_run_id=? WHERE id=1",params:[programmeRunId,programmeRunId]});
  return statements;
 }
@@ -145,7 +147,7 @@ export async function canonicalRowsFromBucket(bucket,{at=new Date().toISOString(
  return canonicalStatements({films,titles:await read('titles.json')||{},people:await read('people.json')||{}},{at});
 }
 
-// The synthetic rows of the dummy catalog (fixtures/local-site/catalog.json): the ratings view, the active prediction profile, fingerprints and pointers, and the
+// The synthetic rows of the dummy catalog (fixtures/local-site/catalog.json): the Personal facts, the active prediction profile, fingerprints and pointers, and the
 // started marks. The Worker verifies each prediction row against its immutable R2 body by SHA-256, so the bodies are built here with the Worker's own hash
 // function (`fingerprintContentHash`) and returned beside the rows; the caller writes them to the local bucket first. Every row has an owner table and the
 // readers' own shape; nothing is invented for a film the catalog does not describe.
@@ -179,7 +181,12 @@ export async function fixtureRows(catalog,{at=new Date().toISOString(),profile={
    statements.push({sql:'INSERT INTO prediction_pointer (film_id, taste_profile_version, taste_profile_hash, fingerprint_hash, fingerprint_schema_version, prediction_prompt_version, predicted_rating, r2_key, content_sha256, updated_at, display_json) VALUES (?,?,?,?,?,?,?,?,?,?,?)',params:[film.id,profile.version,profile.profileHash,fingerprintHash,1,1,p.predictedRating,key,sha,at,JSON.stringify(display)]});
   }
   if(film.actualRating!==undefined){
-   statements.push({sql:'INSERT INTO ratings_view (alias_id, fact_key, watched, actual_rating, watchlist, rating_known, updated_at) VALUES (?,?,1,?,NULL,1,?)',params:[film.id,'local-fixture:'+film.id,q(film.actualRating),at]});
+   // The Personal consumers resolve a catalog key through the Film's trusted claims; the dummy catalog ids are Letterboxd ids.
+   statements.push({sql:"INSERT INTO film_external_id (film_id, scheme, value, trusted, conflicting, provenance_json) VALUES (?,'letterboxd',?,1,0,NULL)",params:['film:'+film.id,film.id]});
+   // A Film proven by a claim takes its canonical title, so it needs one.
+   if(!LOCAL_TITLES[film.id])statements.push({sql:"INSERT INTO film_dimension (film_id, dimension, status, source, value, attempts, updated_at) VALUES (?,'localization','reviewed','local-store',?,0,?)",params:['film:'+film.id,film.title,at]});
+   const facts=[['watched',1],...(film.actualRating==null?[]:[['rating',film.actualRating]])];
+   for(const [kind,value] of facts)statements.push({sql:"INSERT INTO personal_fact (film_id, kind, value, observed_at, source, source_key, observation_id, rev, updated_at) VALUES (?,?,?,?,'owner',?,?,1,?)",params:['film:'+film.id,kind,value,at,'local-fixture:'+film.id,createHash('sha256').update(kind+':'+film.id).digest('hex'),at]});
   }
   if(film.started)statements.push({sql:'INSERT INTO started_mark (id, started, started_at, last_event_json, rev) VALUES (?,1,?,NULL,1)',params:[film.id,at]});
  }
@@ -284,8 +291,8 @@ export async function startedRowsFromBucket(bucket){
 // The D1 input of a private snapshot store: a local SQL file of INSERT statements the operator provides (`d1Sql` in .local-dev.json, an absolute path). Only the
 // tables a snapshot cannot supply are accepted, only INSERT, and nothing here can touch a marker, a schema or another table. The input must hold an active
 // prediction profile and ratings rows, so an empty or missing domain is refused instead of being served as healthy.
-export const OPERATOR_TABLES=['ratings_view','ratings_document','prediction_profile','prediction_fingerprint','prediction_pointer','prediction_lineage'];
-const REQUIRED_TABLES=['prediction_profile','ratings_view'];
+export const OPERATOR_TABLES=['personal_fact','film_external_id','ratings_document','prediction_profile','prediction_fingerprint','prediction_pointer','prediction_lineage'];
+const REQUIRED_TABLES=['prediction_profile','personal_fact'];
 function splitDataStatements(text){
  const out=[];
  let current='',quote=false;

@@ -39,7 +39,7 @@ R2 objects:
 D1 rows:
 
 - canonical Film/Person: a `film` per catalog film with metadata, credits and, for `Movie1`, a trusted TMDB claim (`Movie2` and `Movie3` carry none, so they read as identity-unresolved); a `person` per credited name; the provisional localization of `Movie2` and of `Actor2`, which the owner page at `http://127.0.0.1:8787/admin` shows as the provisional queue
-- `ratings_view`: the rating of `Movie1` (4.5, watched)
+- `personal_stage` A open, and `personal_fact`: the rating of `Movie1` (4.5, watched), with its Letterboxd claim and reviewed title
 - `prediction_profile` (active, version 1), `prediction_fingerprint` for `Movie1` and `Movie2`, `prediction_pointer` for `Movie2` (predicted 4.0, probability 0.7)
 - `started_mark`: `Movie1`
 - the published generation and its shows
@@ -69,8 +69,8 @@ A snapshot is an R2 export and holds no D1. The snapshot store therefore needs i
 
 `d1Sql` is a local SQL file of `INSERT` statements that you provide (for example from your own local D1 export of those tables). The store refuses to import without it:
 
-- **Required tables:** `prediction_profile` (the active profile) and `ratings_view`. A snapshot store whose ratings or prediction domain would be empty is refused, not served as healthy.
-- **Optional tables:** `ratings_document`, `prediction_fingerprint`, `prediction_pointer`, `prediction_lineage`.
+- **Required tables:** `prediction_profile` (the active profile) and `personal_fact`. A snapshot store whose ratings or prediction domain would be empty is refused, not served as healthy.
+- **Optional tables:** `film_external_id` (the Letterboxd claims the Personal reads resolve keys through), `ratings_document`, `prediction_fingerprint`, `prediction_pointer`, `prediction_lineage`.
 - Only `INSERT INTO <those tables>` statements are accepted. DDL, `UPDATE`, `DELETE`, markers and every other table are refused, so the file cannot change the schema or an authority marker. The file is read locally and never uploaded.
 - The `r2_key` and `content_sha256` of each row must name an immutable body that the snapshot's R2 objects hold (`enrichment/profile/versions/<n>.json`, `enrichment/films/<film>/fingerprints/<hash>.json`, the prediction versions): the Worker verifies the body by SHA-256 when it reads the row.
 

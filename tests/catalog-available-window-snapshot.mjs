@@ -13,6 +13,7 @@ import {scoped} from '../scripts/bundle-scope.mjs';
 import {d1Standin} from './d1-standin.mjs';
 import {migrated,sql} from './prediction-d1-flow-lib.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
+import {STAGE_A_OPEN_SQL,watchedMovieSql} from './stage-a-consumed.mjs';
 
 const source=fs.readFileSync('src/worker.js','utf8');
 assert.match(source,/function availableWindowTmdbIds\(/);
@@ -159,6 +160,7 @@ assert.equal(r.status,200,JSON.stringify(r.body));
 assert.deepEqual(r.body.films.map(f=>f.id),['tmdb_21'],'lastChance on A still sees the ready archive');
 
 const d1File=migrated();
+sql(d1File,STAGE_A_OPEN_SQL);
 sql(d1File,"UPDATE discovery_authority SET mode='d1', cutover='open', programme_run_id='"+G1+"' WHERE id=1");
 const splitFilm=film('tmdb_21',21,[archiveA,futureB],{title:'Split'});
 const noiseFilm=film('tmdb_99',99,[archiveA],{title:'Noise'});
@@ -210,6 +212,7 @@ function jsonEachArrays(text){
  return out;
 }
 const pageFile=migrated();
+sql(pageFile,STAGE_A_OPEN_SQL);
 sql(pageFile,"UPDATE discovery_authority SET mode='d1', cutover='open', programme_run_id='"+G1+"' WHERE id=1");
 sql(pageFile,`INSERT INTO published_epg_generation (programme_run_id, phase, published_at, payload_sha256, created_at) VALUES ('${G1}','published','2026-12-20T00:00:00Z','x','2026-12-20T00:00:00Z')`);
 sql(pageFile,"UPDATE published_epg_authority SET mode='d1', cutover='open', programme_run_id='"+G1+"', generation=1, watchlist_generation=1");
@@ -275,6 +278,7 @@ assert.equal(pagePlan.status,0,pagePlan.stderr);
 assert.ok(pagePlan.stdout.includes('discovery_admission_identity')&&pagePlan.stdout.includes('SEARCH'),pagePlan.stdout);
 
 function seedPublishedRun(file){
+ sql(file,STAGE_A_OPEN_SQL);
  sql(file,"UPDATE discovery_authority SET mode='d1', cutover='open', programme_run_id='"+G1+"' WHERE id=1");
  sql(file,`INSERT INTO published_epg_generation (programme_run_id, phase, published_at, payload_sha256, created_at) VALUES ('${G1}','published','2026-12-20T00:00:00Z','x','2026-12-20T00:00:00Z')`);
  sql(file,"UPDATE published_epg_authority SET mode='d1', cutover='open', programme_run_id='"+G1+"', generation=1, watchlist_generation=1");
@@ -318,8 +322,7 @@ for(let n=1;n<=16;n++){
  insertPageFilm(watchedFile,item,5-(n-1)*0.01,[archiveSlot]);
  watchedIndex[item.id]=current();
 }
-sql(watchedFile,"INSERT INTO ratings_view (alias_id,fact_key,watched,actual_rating,watchlist,rating_known,updated_at) VALUES "
- +Array.from({length:16},(_,i)=>"('tmdb_"+(3001+i)+"','tmdb-"+(3001+i)+"',1,NULL,NULL,0,'2026-12-20T00:00:00.000Z')").join(','));
+sql(watchedFile,Array.from({length:16},(_,i)=>watchedMovieSql(3001+i)).join(''));
 for(let n=1;n<=5;n++){
  const item=film('tmdb_'+(3100+n),3100+n,[archiveSlot],{title:'Open '+n});
  insertPageFilm(watchedFile,item,4.8-(n-1)*0.01,[archiveSlot]);
@@ -331,27 +334,6 @@ assert.equal(watchedGet.status,200,JSON.stringify(watchedGet.body));
 assert.deepEqual(watchedGet.body.films.map(item=>item.id),unwatchedIds,'16 watched floor-passing films do not starve the 5 unwatched');
 assert.equal(watchedGet.sql.filter(text=>/FROM published_epg_document/.test(text)).length,0,'D1 Finds GET does not dump published programme/watchlist JSON');
 assert.equal(watchedGet.sql.filter(text=>/FROM watchlist_member/.test(text)&&!/LIMIT 1/.test(text)).length,0,'D1 Finds GET does not dump watchlist_member');
-
-const listedFile=migrated();
-seedPublishedRun(listedFile);
-const listedIndex={};
-const listedOpen=[];
-for(let n=1;n<=16;n++){
- const item=film('tmdb_'+(3500+n),3500+n,[archiveSlot],{title:'Listed '+n});
- insertPageFilm(listedFile,item,5-(n-1)*0.01,[archiveSlot]);
- listedIndex[item.id]=current();
-}
-sql(listedFile,"INSERT INTO ratings_view (alias_id,fact_key,watched,actual_rating,watchlist,rating_known,updated_at) VALUES "
- +Array.from({length:16},(_,i)=>"('tmdb_"+(3501+i)+"','tmdb-"+(3501+i)+"',NULL,NULL,1,0,'2026-12-20T00:00:00.000Z')").join(','));
-for(let n=1;n<=5;n++){
- const item=film('tmdb_'+(3600+n),3600+n,[archiveSlot],{title:'Unlisted '+n});
- insertPageFilm(listedFile,item,4.8-(n-1)*0.01,[archiveSlot]);
- listedIndex[item.id]=current();
- listedOpen.push(item.id);
-}
-const listedGet=await fetchD1Available(listedFile,listedIndex);
-assert.equal(listedGet.status,200,JSON.stringify(listedGet.body));
-assert.deepEqual(listedGet.body.films.map(item=>item.id),listedOpen,'16 watchlist-fact floor-passing films do not starve the 5 unlisted');
 
 const AT='2026-12-20T00:00:00.000Z';
 const SHA='a'.repeat(64);

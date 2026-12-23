@@ -100,7 +100,7 @@ const INVENTORY = [
   ['scripts/footer-memory-profile.mjs', 'film', 'INSERT INTO', 1, SCRIPT],
   ['scripts/footer-memory-profile.mjs', 'film_dimension', 'INSERT INTO', 1, SCRIPT],
   ['scripts/local-d1.mjs', 'film', 'INSERT INTO', 1, SCRIPT],
-  ['scripts/local-d1.mjs', 'film_dimension', 'INSERT INTO', 1, SCRIPT],
+  ['scripts/local-d1.mjs', 'film_dimension', 'INSERT INTO', 2, SCRIPT],
 ];
 // Statements whose table is a template placeholder (a Film or Person shared helper). Each names the placeholder, the verb and the Film table it reaches.
 const DYNAMIC_INVENTORY = [
