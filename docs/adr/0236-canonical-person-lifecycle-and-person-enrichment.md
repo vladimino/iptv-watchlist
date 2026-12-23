@@ -261,10 +261,10 @@ Direction choices are recorded on the card (see above). The final disposition is
 
 **Proposal.** The retries of one Person for one input digest (model, prompt version and input) have two separate caps. Both count over the life of that input, not consecutively.
 
-1. **5 unsuccessful answers.** The response is readable and well formed, and it does not settle the Person: low confidence, an invalid name, or the Person's id left out. A `ru: null` entry of the right shape stays the final answer it is today. The fifth closes the `ai` row as `complete_with_gaps` with reason `model_exhausted`.
-2. **20 broken answers to a request for that Person alone.** A wrong or unknown id, prose, malformed or truncated JSON, a refusal, a content filter, an empty or unknown response, or an entry of the wrong shape. The twentieth closes the row as `complete_with_gaps` with reason `model_broken_exhausted`.
+1. **5 unsuccessful answers.** The response is readable and well formed, and it does not settle the Person: low confidence, an invalid name, or the Person's id left out of an otherwise readable response (for a single Person, an empty array). A `ru: null` entry of the right shape stays the final answer it is today. The fifth closes the `ai` row as `complete_with_gaps` with reason `model_exhausted`.
+2. **20 broken answers to a request for that Person alone.** A wrong or unknown id, prose, malformed or truncated JSON, a refusal, a content filter, an empty or unknown response shape, or an entry of the wrong shape. The twentieth closes the row as `complete_with_gaps` with reason `model_broken_exhausted`.
 
-**What does not count.** A thrown model call (transport, platform, quota). A broken answer to a request for several Persons. A reordered or duplicated entry. These keep the backoff of decision 5 and, on their own, never close a row.
+**What does not count.** A thrown model call (transport, platform, quota). A broken answer to a request for several Persons. In such a request, a reordered or duplicated entry (for a single Person, a response with only duplicated entries is broken and counts toward 20). These keep the backoff of decision 5 and, on their own, never close a row.
 
 **Terminal state and re-arm.** A closed row has no `retry_at` and no `recheck_at` and is not asked again. A causal re-arm (decision 5) reopens the row as it does today. With the same input digest it is closed again without a model call. With a changed digest (name, input, model or prompt version) both counts start at zero. A model or prompt change therefore reaches a closed Person only through a re-arm. Rows that failed before the caps carry no counts and start at zero.
 
