@@ -603,6 +603,8 @@ The O3 preflight causal delta still reads the five singleton marker rows, includ
 
 Person name enrichment is designed to run inside the existing Catalog Enrichment orchestrator: typed Person signals, a partial-index due selection per cohort and guarded outcomes. In this slice only the pure planner, stores and a producer with an injected atomic writer port exist; they are not in the Worker bundle and the drain is not wired. With the `person` scope off the runtime topology is unchanged, so no diagram changes; the contract and its deferred scope are in [Catalog Enrichment](../reference/domain/catalog-enrichment.md#person-enrichment-air-756-inert).
 
+**Order of Person work ([ADR 0287](../adr/0287-persons-of-watchlist-and-programme-films-and-most-watched-go-first.md)).** The lane selects priority Persons from the Watchlist and programme Films' credits and from the watched facts, not by scanning the Person backlog: the 100 most watched Persons, then the Persons of those Films, then the other most watched Persons, then history. Details: [catalog enrichment](../reference/domain/catalog-enrichment.md).
+
 ## Canonical Person search, detail and owner editor in Admin (Accepted target, AIR-982)
 
 [ADR 0270](../adr/0270-canonical-person-search-detail-and-owner-editor-in-admin.md) (**Accepted** 2026-12-21) specifies one Person-owned derived term index, one shared Person read contract over the S7 reader, Admin routes over it, and the owner editor on the canonical Person, merge and undo included. The Film index tables are not touched. Each production operation needs its own operation-specific owner GO.
