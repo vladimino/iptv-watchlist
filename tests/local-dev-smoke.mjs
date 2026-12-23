@@ -103,9 +103,10 @@ async function assertFixtureSite(currentPort){
  const overview=await getJson(currentPort,'/api/admin/overview');
  assert.equal(overview.snapshot.programmeRunId,'local-fixture');
  assert.deepEqual(overview.counts,{films:3,people:3});
- assert.equal(overview.queues.find(item=>item.kind==='film'&&item.code==='localization-provisional').count,1);
+ // ADR 0273: the local seed writes no Letterboxd claim, so the three programme members have no Film to judge: typed rows with their stored keys.
+ assert.equal(overview.queues.find(item=>item.kind==='film'&&item.code==='identity-unresolved').count,3);
  const unresolved=await getJson(currentPort,'/api/admin/films?queue=identity-unresolved');
- assert.deepEqual(unresolved.items.map(item=>[item.id,item.identity.status]),[['film:movie-2','unresolved'],['film:movie-3','unresolved']]);
+ assert.deepEqual(unresolved.items.map(item=>[item.id,item.filmId,item.mapping]),['movie-1','movie-2','movie-3'].map(key=>['member:'+key,null,'no_film']));
  const movie1=await getJson(currentPort,'/api/admin/films/film:movie-1');
  assert.deepEqual([movie1.item.id,movie1.item.identity.status],['film:movie-1','resolved']);
  assert.equal((await getJson(currentPort,'/api/admin/people?q=actor')).items.length,2);

@@ -61,6 +61,14 @@ export const FILES={
  "admin-limbo-api.mjs": {
   "suite": "core"
  },
+ "admin-live-film-queues-mutation.mjs": {
+  "suite": "non-functional",
+  "kind": "mutation",
+  "note": "AIR-1024: one-rule mutants of the live Film queue routes in the built bundle; each is killed by admin-live-film-queues."
+ },
+ "admin-live-film-queues.mjs": {
+  "suite": "core"
+ },
  "admin-live-reader-mutation.mjs": {
   "suite": "non-functional",
   "kind": "mutation",

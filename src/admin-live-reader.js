@@ -1,5 +1,5 @@
-// AIR-1023 / ADR 0273 (slice S1). The Admin live read of the owning D1 facts: population and per-record facts, by bounded reads. NOT CONNECTED: build.mjs does not bundle this module and no route calls it;
-// slices S2, S3, S5 and S8 wire it. SELECTs only: no write, no R2, no provider call, no snapshot, pin or read model.
+// AIR-1023 / ADR 0273 (slice S1). The Admin live read of the owning D1 facts: population and per-record facts, by bounded reads. build.mjs bundles it as `AdminLiveReader`; the Film queues
+// (slice S2, src/admin/read.js) call it, the Person queues, the review record and the archive preview follow in their slices. SELECTs only: no write, no R2, no provider call, no snapshot, pin or read model.
 // Admin states no rule of its own here. Titles come from the shared display title resolver (ADR 0243), Person names from the shared name policy, key holders from the canonical Person key rule, Film claims
 // from the admission writer's claim rule, and the queue predicates stay in src/domain/admin-query.js: the records below have the shape that library reads.
 // The owner-review overlay is today's own: `adminPersonSubject` / `adminApplyOwnerFilm` (src/admin/read.js) over `personView` (src/domain/film-person.js) and the shared `reconcilePersonName`. Those sources are
@@ -178,12 +178,14 @@ async function titlesOf(env,ids,gate){
  for(let at=0;at<ids.length;at+=TITLE_BATCH)for(const [id,title] of (await displayTitles(env,ids.slice(at,at+TITLE_BATCH),gate)).titles)titles.set(id,title);
  return titles;
 }
+// The owner decision of 2026-12-23 (ADR 0273 amendment 2): `localization-conflict` keeps today's meaning, a conflict that involves a human decision. A value held from an automatic source and a disagreement between
+// automatic sources of one tier are not conflicts of the queue. A stored row counts when the value it was displaced by is the owner's or a reviewed one.
+const HUMAN_CONFLICT=item=>item?.authority==='owner'||item?.reason==='owner_kept'||item?.reason==='reviewed_kept';
 const LOCALIZATION_STATUS={owner:'reviewed',reviewed:'reviewed',automatic:'provisional',none:'missing',owner_conflict:'conflict'};
 function titleFields(title,stored){
  const conflicts=[
   ...(title.ownerConflict||[]).map(item=>({value:item.value,source:'owner',reason:'owner_conflict',origin:'owner_conflict'})),
-  ...conflictItems(title.held,'held'),
-  ...conflictItems(stored,'stored'),
+  ...conflictItems((stored||[]).filter(HUMAN_CONFLICT),'stored'),
  ];
  return {
   title:{state:title.tier==='owner_conflict'?'conflict':title.value===null?'absent':'value',value:title.value,tier:title.tier,source:title.source},
@@ -214,7 +216,7 @@ async function filmRecords(env,gate,members,reviews,copy){
  try{states=groupBy(await read(db,'SELECT s.film_id AS film_id,s.part AS part,s.status AS status FROM json_each(?) j CROSS JOIN catalog_enrichment_state s ON s.film_id=j.value',live),'film_id');}
  catch(error){unavailable['metadata-failed']=error.code;}
  try{
-  stored=groupBy(await read(db,"SELECT c.entity_id AS film_id,c.value AS value,c.source AS source,c.reason AS reason FROM localization_conflict c WHERE c.entity_kind='film' AND c.entity_id IN (SELECT value FROM json_each(?)) ORDER BY c.entity_id,c.id",live),'film_id');
+  stored=groupBy(await read(db,"SELECT c.entity_id AS film_id,c.value AS value,c.source AS source,c.reason AS reason,c.authority AS authority FROM localization_conflict c WHERE c.entity_kind='film' AND c.entity_id IN (SELECT value FROM json_each(?)) ORDER BY c.entity_id,c.id",live),'film_id');
   titles=await titlesOf(env,ids,gate);
  }catch(error){
   if(FATAL.includes(error?.code))throw error;
@@ -332,7 +334,7 @@ async function personRecords(env,list,wantAliases,reviews,copy,readAt){
    identity:{status:'resolved'},
    todayConflict:copied.some(item=>item.conflicted)||reviewed.length>0,
   };
-  if(name&&!reviews.reason){record.localization={status,value:preferred??null};record.localizationConflicts=mergeConflicts(conflictItems(name.conflicts,'canonical'),reviewed);}
+  if(name&&!reviews.reason){record.localization={status,value:preferred??null};record.localizationConflicts=mergeConflicts(name.status==='owner'?conflictItems(name.conflicts,'canonical'):[],reviewed);}
   return record;
  });
  return {items,unavailable};
@@ -342,10 +344,11 @@ async function personRecords(env,list,wantAliases,reviews,copy,readAt){
 
 const slices=list=>Array.from({length:Math.ceil(list.length/ADMIN_LIVE_BATCH)},(_,at)=>list.slice(at*ADMIN_LIVE_BATCH,(at+1)*ADMIN_LIVE_BATCH));
 // Every programme record of one kind: the gates, the membership, the owner reviews and the programme copy are read ONCE, then the facts in batches. -> {kind, runId, readAt, items, unavailable}
-export async function readAdminLiveProgramme(env,{kind,aliases=false,readAt=new Date().toISOString()}={}){
+// `programmeInputs:false` leaves the programme document unread: its records carry no search inputs, programme stand-ins or `todayConflict` of the copy. Enough for counting queues.
+export async function readAdminLiveProgramme(env,{kind,aliases=false,programmeInputs=true,readAt=new Date().toISOString()}={}){
  if(kind!=='film'&&kind!=='person')throw failed('admin_live_invalid');
  const held=kind==='person'?await personGate(env):null,gate=await filmGate(env),db=database(env);
- const {runId,keys}=await programmeKeys(env),reviews=await reviewsOf(env),copy=await programmeCopy(env,runId);
+ const {runId,keys}=await programmeKeys(env),reviews=await reviewsOf(env),copy=programmeInputs?await programmeCopy(env,runId):null;
  let members=[];
  for(const batch of slices(keys))members=members.concat(await mapKeys(db,batch));
  let batches;

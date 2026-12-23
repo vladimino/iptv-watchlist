@@ -247,9 +247,9 @@ The block and its state come from `sections.credits` of the detail answer, also 
 
 ## Admin reads of owning facts (Accepted target, [ADR 0273](../adr/0273-admin-reads-owning-d1-facts-live-and-by-bounded-reads.md))
 
-Not current behavior. The Admin catalogue queues, health, limbo and identity work read the pinned programme snapshot described above. The accepted target composes each answer live from owning D1 facts, with no Admin snapshot, pin or read model. Programme is the default population and all catalogue an explicit filter. Versioned objects keep their pins.
+The Admin **Film** queues (counts, lists, queue search and queue card) read owning D1 facts live since [AIR-1024](https://trello.com/c/Mw2z3pt8); the Person queues, health, limbo and identity work still read the pinned programme snapshot described above. The target composes each answer live from owning D1 facts, with no Admin snapshot, pin or read model. Programme is the default population and all catalogue an explicit filter. Versioned objects keep their pins.
 
-The population and fact reader of slice S1 (`src/admin-live-reader.js`, AIR-1023) exists but **is not connected**: it is not bundled and no route calls it ([contract](../reference/domain/admin-read-contract.md#the-live-reader-air-1023-slice-s1-not-connected)).
+The population and fact reader (`src/admin-live-reader.js`, AIR-1023) serves the Film half of `GET /api/admin/overview` and `GET /api/admin/films`: no snapshot, pin or data version, keyset cursors over the stored member key, and typed `unavailable` queues instead of zero ([contract](../reference/domain/admin-read-contract.md#the-live-reader-air-1023-and-the-film-queues-air-1024)).
 
 ```mermaid
 flowchart LR
