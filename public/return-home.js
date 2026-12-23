@@ -2,7 +2,7 @@
 //
 // The home target (the programme's path, query and hash) travels in the URL of every page opened from it, as the single parameter `return`,
 // encoded once with encodeURIComponent. It survives nested navigation and a reload because it is in the URL, not in script state or storage.
-// Only a canonical internal home target is accepted: pathname exactly `/`, no scheme, no host, no `//`, no backslash, no control character.
+// Only a canonical internal target is accepted: pathname exactly `/` or `/guide` (the «Программа» section, ADR 0284), no scheme, no host, no `//`, no backslash, no control character.
 // Anything else (missing, malformed, external, `javascript:`) falls back to `/`, so there is no open redirect and no stale session state.
 //
 // Loaded as a classic script before app.js / the admin scripts and by tests; the top-level binding is shared by scripts of the same page.
@@ -10,6 +10,8 @@ const ReturnHome = (() => {
   const PARAM = 'return';
   const HOME = '/';
   const LABEL = 'На главную';
+  const GUIDE = '/guide';
+  const GUIDE_LABEL = 'К программе';
   const MAX_LENGTH = 2048;
   const PROBE = 'https://home.invalid';
 
@@ -20,7 +22,7 @@ const ReturnHome = (() => {
     if (value[0] !== '/' || value[1] === '/') return null;
     let url;
     try {url = new URL(value, PROBE);} catch {return null;}
-    if (url.origin !== PROBE || url.pathname !== HOME) return null;
+    if (url.origin !== PROBE || url.pathname !== HOME && url.pathname !== GUIDE) return null;
     return url.pathname + url.search + url.hash;
   }
 
@@ -34,6 +36,14 @@ const ReturnHome = (() => {
     }
     return HOME;
   }
+
+  // The home behind a target: a guide target carries its own, every other target is one.
+  function homeOf(target) {
+    const clean = parseTarget(target) || HOME;
+    const url = new URL(clean, PROBE);
+    return url.pathname === GUIDE ? homeOf(fromSearch(url.search)) : clean;
+  }
+  const labelOf = target => homeOf(target) === target ? LABEL : GUIDE_LABEL;
 
   // The home target of the programme page itself: its own path, query and hash.
   function ofHomeLocation(location) {
@@ -78,7 +88,8 @@ const ReturnHome = (() => {
 
   // The one link markup: label, class and the `data-return-home` hook are the same on every page.
   function linkHtml(target) {
-    return '<a class="return-home" data-return-home href="' + escapeAttribute(parseTarget(target) || HOME) + '">' + LABEL + '</a>';
+    const clean = parseTarget(target) || HOME;
+    return '<a class="return-home" data-return-home href="' + escapeAttribute(clean) + '">' + labelOf(clean) + '</a>';
   }
 
   // Points every `[data-return-home]` link at the target and every `[data-return-carry]` link at its own base href plus the target.
@@ -86,7 +97,11 @@ const ReturnHome = (() => {
   function decorate(root, target) {
     if (!root || typeof root.querySelectorAll !== 'function') return;
     const clean = parseTarget(target) || HOME;
-    for (const link of root.querySelectorAll('[data-return-home]')) link.setAttribute('href', clean);
+    for (const link of root.querySelectorAll('[data-return-home]')) {
+      // «Главная» of the navigation is always the home; only the return link leads back to the guide and says so.
+      link.setAttribute('href', link.dataset?.homeOnly !== undefined ? homeOf(clean) : clean);
+      if (link.classList?.contains('return-home')) link.textContent = labelOf(clean);
+    }
     for (const link of root.querySelectorAll('[data-return-carry]')) {
       if (link.dataset.returnBase === undefined) link.dataset.returnBase = stripReturn(link.getAttribute('href') || '');
       link.setAttribute('href', withReturn(link.dataset.returnBase, clean));
@@ -103,7 +118,7 @@ const ReturnHome = (() => {
     return target;
   }
 
-  return {PARAM, HOME, LABEL, parseTarget, fromSearch, ofHomeLocation, stripReturn, withReturn, keep, linkHtml, decorate, init};
+  return {PARAM, HOME, LABEL, homeOf, parseTarget, fromSearch, ofHomeLocation, stripReturn, withReturn, keep, linkHtml, decorate, init};
 })();
 
 // AIR-1021. The one convention of `document.title`, kept in this file because every page already loads it. Pages build the title from the name
@@ -118,7 +133,7 @@ const PageTitle = (() => {
     films: {path: '/films', name: 'Фильмы'},
     people: {path: '/people', name: 'Люди'},
     events: {path: '/events', name: 'События'},
-    programme: {name: 'Программа'},
+    programme: {path: '/guide', name: 'Программа'},
     film: {name: 'Фильм'},
     person: {name: 'Человек'},
   };

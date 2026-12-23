@@ -460,6 +460,9 @@ export const FILES={
  "person-catalog-shapes.mjs": {
   "suite": "core"
  },
+ "guide-page-model.mjs": {
+  "suite": "core"
+ },
  "page-titles.mjs": {
   "suite": "core"
  },
