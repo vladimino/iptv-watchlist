@@ -1,6 +1,6 @@
 # Person search index: schema apply, backfill and readiness marker (AIR-982, not a GO)
 
-**State (23 December 2026):** the backfill finished and the marker was opened ([evidence](../evidence/d1-migration/air-982-backfill-marker-open-2026-12-23.md)). Steps 1 to 5 are done; the text below remains the procedure for a repair or a rebuild, each under its own GO. A change to the rules the builder input depends on (for example `originalName()`) is [detected only by a parity pass](../evidence/d1-migration/air-982-backfill-marker-open-2026-12-23.md#gap-only-a-parity-pass-detects-such-a-change).
+**State (23 December 2026):** the backfill finished and the marker was opened ([evidence](../evidence/d1-migration/air-982-backfill-marker-open-2026-12-23.md)). Steps 1 to 5 are done; the text below remains the procedure for a repair or a rebuild, each under its own GO. A change to the rules the unit depends on (for example `originalName()`) does not show in production by itself ([gap](../evidence/d1-migration/air-982-backfill-marker-open-2026-12-23.md#gap-only-a-parity-pass-detects-such-a-change)): follow [After a change of the unit rules](#after-a-change-of-the-unit-rules).
 
 Status: **operator runbook for GO-gated steps; nothing on this page is authorized or executed by merging the code.** Steps 2 to 5 run through the owner-only MCP tool `person_search_index_operator` (`src/person-search-index-operator.js`) on the S3 planner (`src/person-search-index-reconciler.js`). The tool is inert: no route, Workflow, Scheduled Task or cron reaches either module, and nothing happens without a call. Every step that reads or writes production needs an operation-specific owner GO ([ADR 0270](../adr/0270-canonical-person-search-detail-and-owner-editor-in-admin.md) decision 9). Evidence: [planner (S3)](../evidence/d1-migration/person-search-index-s3-reconciler-2026-12-22.md), [operator](../evidence/d1-migration/person-search-index-operator-2026-12-22.md).
 
@@ -34,6 +34,26 @@ A mode refuses an argument it does not use (`argument_not_used_by_mode`). Absent
 | `unavailable` | unit unplannable (typed code, listed, never skipped silently) | none; blocks the gate |
 
 Actions are packed in id order into batches of at most 950 statements and 1 000 000 bytes (repository references, not provider limits), a unit never split; a unit alone above them is a batch flagged `overReference` for the owner to see (the provider limits, 100 bound parameters, 100 000 SQL bytes, 2 000 000 bytes per string or row, hold for every unit, see the S1/S2 evidence). `planPersonSearchStrayPage` is the second dimension: index rows whose Person row no longer exists. `aggregatePersonSearchParity` and `evaluatePersonSearchActivationGate` judge a whole pass. The planner never writes a unit, **never writes `person_search_state`** and opens no transaction.
+
+## After a change of the unit rules
+
+A stored unit is computed from the rules of the deployed code, but a deploy rewrites no unit and the open marker does not record the builder version. `tests/person-search-index-inputs-golden.mjs` fails when a change makes the unit of one of its fixture Persons differ (name choice, name policy, declared language, fold, builder, the writer's reads).
+
+**In the PR that changes the rules (author):**
+
+1. Raise `PERSON_SEARCH_BUILDER_VERSION` in `src/domain/person-search-index.js`.
+2. Add the new version's digests to the golden test (the failure message prints them) and to the builder's own digest table in `tests/person-search-index-builder.mjs`, even if that one is unchanged. Never replace the digests of a delivered version. Update the `builder version` mentions of any parity evidence, if the PR adds one.
+3. State in the PR that a parity pass is due after deploy.
+
+A new branch of a name rule that no fixture reaches is not detected: add a case for it in the same PR. If a case is added without a rule change, its digest is added to the current version.
+
+**After the deploy (the card's Delivery Controller):** the card stays in `Верификация` until the index matches the new rules.
+
+1. Ask the owner for one GO that covers the production reads of parity and, on differences, the `apply`.
+2. Run [step 4](#step-4-parity-pass-read-only-on-d1-same-go-as-step-2-or-its-own) with a new pass (a pass of the previous version ends on the version pin).
+3. If `gate.ok` is false with `missing`, `stale` or `extra` units, run [step 3](#step-3-backfill-apply-owner-go-run-the-backfill-per-bounded-campaign) and then a new parity pass, until `gate.ok`. Any other defect counter follows step 4.
+
+The marker stays `open` throughout (`apply` and `parity` do not need it closed). Until the repair ends, search answers from units of both rule sets. Nothing runs either step automatically.
 
 ## Preconditions common to every step
 
