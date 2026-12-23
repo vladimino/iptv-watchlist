@@ -67,6 +67,12 @@ export async function readAdmissions(env,ids){
 }
 
 const MOVIE_ID=/^[1-9]\d{0,11}$/;
+// The rule of the admission writer over ALL claim rows of ONE typed id: any row that is not the single owner's own trusted, non-conflicting one holds the identity. Read by the film route and by the Admin live reader (ADR 0273).
+export function typedClaimVerdict(rows){
+ const isOwn=row=>Number(row.trusted)===1&&Number(row.conflicting)===0,owner=rows.find(isOwn)?.film_id??null;
+ if(rows.some(row=>!(isOwn(row)&&row.film_id===owner)))return {state:'conflict',owner:null};
+ return owner===null?{state:'absent',owner:null}:{state:'found',owner};
+}
 // The owner's retirement ledger (append-only): a retire of a movie id that no restore supersedes retires it, whatever Film row exists. Read by the film route and by POST /api/started.
 const RETIREMENT_SQL="SELECT 1 AS hit FROM tmdb_retirement_decision r WHERE r.movie_id=? AND r.kind='retire' AND NOT EXISTS (SELECT 1 FROM tmdb_retirement_decision s WHERE s.supersedes_seq=r.seq) LIMIT 1";
 // AIR-475. The canonical Film behind one typed TMDB movie id, answered from D1 only: {state:'absent'|'retired'|'conflict'|'found',film?}. The film route calls it at `open`
@@ -88,10 +94,9 @@ export async function catalogCanonicalFilmFromD1(env,tmdbId,options={}){
   if(retired)result={state:'retired'};
   else{
    const rows=await many(db,'SELECT film_id,trusted,conflicting FROM film_external_id WHERE scheme=? AND value=?',[scheme,tmdbId]);
-   // The rule of the admission writer: ALL claims of the typed id are read; any claim that is not the one owner's own trusted, non-conflicting row holds the identity.
-   const isOwn=row=>Number(row.trusted)===1&&Number(row.conflicting)===0,owner=rows.find(isOwn)?.film_id??null;
-   if(rows.some(row=>!(isOwn(row)&&row.film_id===owner)))result={state:'conflict'};
-   else if(owner===null)result={state:'absent'};
+   // ALL claims of the typed id are read and judged by the shared rule.
+   const {state,owner}=typedClaimVerdict(rows);
+   if(state!=='found')result={state};
    else if(await one(db,'SELECT 1 AS hit FROM film_redirect WHERE from_id=? LIMIT 1',[owner]))result={state:'retired'};
    else result=options?.identityOnly?{state:'found'}:await canonicalFilmPage(env,db,owner,tmdbId,options,scheme);
   }

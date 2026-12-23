@@ -326,6 +326,9 @@ const CREDIT_ARGS=`a(film_d,limit_d,film_a,limit_a) AS (SELECT ?,?,?,?)`;
 const ARG=name=>`(SELECT ${name} FROM a)`;
 const CREDIT_COLUMNS='rank,role,ordinal,person_id,role_id,name,probe_full,name_facts,original';
 export const CREDIT_SELECTION_SQL=`SELECT ${CREDIT_COLUMNS} FROM (WITH ${CREDIT_ARGS} SELECT ${CREDIT_COLUMNS} FROM (${CREDIT_PROBE('director',0,ARG('film_d'),ARG('limit_d'))} UNION ALL ${CREDIT_PROBE('actor',1,ARG('film_a'),ARG('limit_a'))} UNION ALL ${CANONICAL_CREDIT_PROBE('director',0,ARG('film_d'),ARG('limit_d'))} UNION ALL ${CANONICAL_CREDIT_PROBE('actor',1,ARG('film_a'),ARG('limit_a'))})) ORDER BY rank,ordinal,person_id`;
+// The People of a SET of Films (bound as one JSON id list): the holders of the same canonical credit records and roles the selection above reads, without its display cap, because a population is never truncated
+// (ADR 0273 section 2). Keyset by Person id. Canonical mode only: the caller proves the mode. tests/admin-live-reader.mjs holds it equal to the union of the per-Film selection.
+export const CREDIT_HOLDERS_SQL="SELECT DISTINCT r.person_id AS person_id FROM json_each(?) f INNER JOIN film_person_credit_record c ON c.film_id=f.value AND c.role IN ('director','actor') INNER JOIN person_record r ON r.record_id=c.record_id WHERE r.person_id>? ORDER BY r.person_id LIMIT ?";
 // Canonical-mode statement for a reader that has already proven mode 'canonical' (catalogEmbeddedCast): the legacy probes are not sent, name facts and original
 // are computed once over the union of the two role arms, and a row of rank -1 and role 'guard' is returned when the mode is not 'canonical' at statement time
 // (the same-statement guard of CREDIT_SELECTION_SQL, which otherwise would answer with no rows). The caller must refuse a guard row and keeps its own

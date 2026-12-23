@@ -6,6 +6,7 @@
 **Approval source:** [Delivery Controller record of the Product Owner decision](https://github.com/vladimino/iptv-watchlist/pull/1932#issuecomment-7973116129) (selected option: accept ADR 0273 as proposed, 2026-12-23)  
 **Related work:** [AIR-868](https://trello.com/c/xcIAVP96); [ADR 0237](0237-d1-native-target-architecture.md) (target architecture), [ADR 0243](0243-canonical-film-search-and-read-contract.md), [ADR 0245](0245-d1-native-predictions-film-id-ownership-computed-selection-and-retirement-of-the-queue-document.md), [ADR 0248](0248-availability-is-the-published-generation-related-to-film-id-at-write-and-read-by-film-id.md), [ADR 0270](0270-canonical-person-search-detail-and-owner-editor-in-admin.md); [current-state inventory](../evidence/architecture/air-868-admin-read-inventory-2026-12-22.md)  
 **Supersedes:** None  
+**Amends:** [ADR 0066](0066-ephemeral-letterboxd-archive-preview.md), [ADR 0170](0170-unified-identity-work-inventory.md), [ADR 0243](0243-canonical-film-search-and-read-contract.md) and [ADR 0270](0270-canonical-person-search-detail-and-owner-editor-in-admin.md), as listed in [Retain, amend, supersede](#retain-amend-supersede)  
 **Superseded by:** None
 
 ## Context
@@ -209,7 +210,7 @@ flowchart TD
 | S0 | none | Health, Limbo and identity links use the stored key | sampled links open a found or redirected card |
 | S1 | acceptance of this record | nothing | none; fixtures prove parity with today's projection and list every intended difference |
 | S2 | S1; measurement gate | Live to the owner at once, no flag: Film counts, lists, queue search and queue card from D1; P3 Film changes and removal of `metadata-stale`; unavailable queues stay visible; Film pin handling gone from the page. Until the other of S2 and S3 lands, the overview still loads the snapshot for the other kind | each count equals a read-only SQL or resolver readback, or the difference is listed (titles, metadata-missing, identity); the Film queue routes read no programme document |
-| S3 | S1; measurement gate | batched name-fact reader; Person counts and lists from D1; the queue card is the canonical Person card | same checks for Person queues; within 200 statements for the real population |
+| S3 | S1; measurement gate | batched name-fact reader; Person counts and lists from D1; the queue card is the canonical Person card; the page walks empty batches by itself ([amendment](#amendment-2026-12-23-evidence-statement-count-and-the-owner-of-the-page-walk)) | same checks for Person queues; within 200 statements for the real population; a sparse queue continues over empty pages until a row or the end, shows how much was examined and can be stopped |
 | S4 | S2, S3; measurement gate | the "all catalogue" filter; uncounted queues visible and openable | default view unchanged; SQL counts match readbacks; a sparse queue walks to its end |
 | S5 | S1; measurement gate | review overlay and title precondition by point read | a member Film and a non-member Film card behave as before; title options compared with today's and differences listed; the owner's first title review shows conflict, replay and readback as before |
 | S6 | S2 (same facts and definitions); measurement gate | programme Health without the programme document; the `metadata_age_unknown` model change | same-day comparison of groups with the previous answer, differences explained |
@@ -246,3 +247,12 @@ The [AIR-857](https://trello.com/c/dGqVvdHr) switch edits the same loader. It is
 ## Follow-ups
 
 Implementation cards after acceptance, one per slice. Current state belongs to Trello and GitHub.
+
+## Amendment 2026-12-23: evidence, statement count and the owner of the page walk
+
+A review after the merge found the points below. They correct the record and assign work that was already decided. No product choice, limit or gate changes. Where the text above differs, this section applies.
+
+1. **Evidence.** "Population sizes are not measured" and "no production read" describe the [inventory](../evidence/architecture/air-868-admin-read-inventory-2026-12-22.md) only. Section 7 also rests on a read-only production read of 2026-12-22 by the coordinator: 241,102 `person` rows, none without a `person_record`, and 395 credits on the largest Film. Still not measured: the programme member and People counts, parity of canonical and programme values, the cost of member mapping and of live counts.
+2. **Section 7, batched name-fact reader.** "About 8 batches and 50 statements" does not follow from the four kinds it lists. One statement per kind (records with their external keys, key holders, names with sources and originals, redirects) is 4 per batch, so **about 32 statements** for the estimated 8 batches. A search over a queue's names adds one alias statement per batch. These are counts of the reader's statements, not a production measurement; the 200-statement budget is unchanged.
+3. **Section 2, programme People.** "Read through the shared credit selection" means its holder rule over the canonical credit records, **without its display cap**: a population is never truncated. The selection is written for one Film per statement, so about 390 members would not fit the statement budget; the reader uses one set-based statement kept beside the selection, and a test holds the two equal below the cap.
+4. **The page walk belongs to S3.** Section 4's behaviour (the page continues by itself over empty pages until it has a row or reaches the end, shows how much was examined and offers a stop) had no slice. S3 delivers it with the Person queues, the first sparse ones; S4 uses the same page behaviour for the uncounted queues over all catalogue. It is part of the S3 scope and acceptance in the delivery table.

@@ -335,3 +335,21 @@ Not current behavior: the sections above stay the contract until a surface switc
 - **Queues:** predicates over current facts. A predicate that cannot be evaluated is `unavailable`, never `0`.
 - **Cursors:** keyset, bound to the query and not to any data version. A publication or edit never makes one stale; counts and pages may drift.
 - **Writes:** unchanged, with their own version checks. The title review stays limited to Films in the programme.
+
+### The live reader (AIR-1023, slice S1: **not connected**)
+
+`src/admin-live-reader.js` implements the population and fact reads of ADR 0273. `build.mjs` does not bundle it and no route calls it, so no Admin answer changes. It reads only D1 and writes nothing. It takes no pin; every gate refusal (`film_person_held`, `film_person_unavailable`, `film_person_generation_moved`, `person_authority_legacy`, `programme_unavailable`) throws for the caller to answer as a typed 503.
+
+| Function | Answer |
+| --- | --- |
+| `readAdminLivePopulation(env, {kind, population, after, limit})` | one keyset page of at most 500: `{kind, population, runId, readAt, items, next}`. Programme Films are keyed by the stored member key; programme People (holders of the mapped Films' canonical credits) and both all-catalogue lists by canonical id. `next` is null only at exhaustion. |
+| `readAdminLiveFilms(env, members)` | records in the shape `src/domain/admin-query.js` judges, plus `unavailable` |
+| `readAdminLiveNameFacts(env, personIds, {aliases})` | per Person the shared preferred name, the key states of the canonical Person card, or `redirected` / `not_found`; four statements per batch, one more for aliases |
+| `readAdminLivePeople(env, personIds, {aliases})` | the queue-library records over those facts |
+
+- **Mapping.** A member whose key has no claim, a claim held by more than one Film, a retired owner or an unreadable key stays a row with `filmId: null` and `mapping` `no_film`, `claim_conflict`, `retired` or `invalid_key`. It has identity `unresolved` and no other fact. The claim rule is the admission writer's (`typedClaimVerdict`).
+- **Films.** Titles are the shared display title resolver's (`title.state` `value`, `absent`, `conflict` or `unavailable`). `localization-conflict` is its owner conflict, its held values (lower automatic sources included) and `localization_conflict` rows. Metadata is missing when there is no `film_metadata` row; `failed` is a `needs_attention` `core` or `credits` state, with `enrichmentState` saying whether the Film has any state.
+- **Unreadable facts.** The record omits the field (or carries `null`) and `unavailable` names the queue code with a reason: it must never be counted as zero.
+
+`tests/admin-live-reader.mjs` compares the reader with today's projection of the same data and lists every intended queue difference.
+
