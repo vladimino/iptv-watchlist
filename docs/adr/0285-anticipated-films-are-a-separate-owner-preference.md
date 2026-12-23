@@ -157,7 +157,7 @@ Catalog list (`/films`): a checkbox «Особо жду» under the search field
                  [Показать ещё]
 ```
 
-The page address keeps it as `canticipated=1` (beside `csort`), so Back and reload restore it; it is not a programme filter and not part of presets. It is the filter `anticipated=true` of `GET /api/catalog/search` (`film-search/1`, [ADR 0243](0243-canonical-film-search-read-model.md)): combined with `q` and the other filters by AND, using the predicate of decision 2. With this filter the order is alphabetical and «По релевантности» is not offered (a `relevance` request is answered in alphabetical order), and the reader plans from the owner's rows as its candidate set, not from the term index or a walk of the catalog. As for other filters, an exact typed-id verdict item is not removed ([ADR 0243](0243-canonical-film-search-read-model.md)); its row is not presented as subscribed. When the preference cannot be read, the reader answers its typed `unavailable` facet refusal and the page says so; it never shows the unfiltered or an empty catalog as the answer. An empty result without a query says that nothing is subscribed yet.
+The page address keeps it as `canticipated=1` (beside `csort`), so Back and reload restore it; it is not a programme filter and not part of presets. It is the filter `anticipated=true` of `GET /api/catalog/search` (`film-search/1`, [ADR 0243](0243-canonical-film-search-and-read-contract.md)): combined with `q` and the other filters by AND, using the predicate of decision 2. With this filter only the alphabetical order exists: it is the reader's default when `anticipated=true`, the client sends `sort=alphabetical` and does not offer «По релевантности», and an explicit `sort=relevance` gets the typed refusal of an unavailable sort, with no fallback to another order ([ADR 0243](0243-canonical-film-search-and-read-contract.md) decision 4). The client also learns to show a refused facet (`unavailable` in the answer) as unavailable, not as an empty result; the reader plans from the owner's rows as its candidate set, not from the term index or a walk of the catalog. As for other filters, an exact typed-id verdict item is not removed ([ADR 0243](0243-canonical-film-search-and-read-contract.md)); its row is not presented as subscribed. When the preference cannot be read, the reader answers its typed `unavailable` facet refusal and the page says so; it never shows the unfiltered or an empty catalog as the answer. An empty result without a query says that nothing is subscribed yet.
 
 Filter: a checkbox «Особо жду» after «Последний шанс», URL `anticipated=1`. It combines with every other filter and period by AND, applies to programme cards, the shortlist and Finds, and therefore to the period counters, the result count and the facet counts. It is part of `APP_QUERY_KEYS`, URL read and write, the filter state key, reset, the mobile filter summary and `normalizePresetQuery` in `src/filter-presets.js`, so presets keep it. It adds no Films and does not apply to «Весь каталог», which has its own filter below. With the filter on and the list unavailable, the page says the list could not be read; it does not show all Films or "nothing found". An honest empty result says that the filter covers only Films already on the main page. It is not on the future «Программа» page.
 
@@ -180,7 +180,7 @@ Known limits:
 
 - An old viewing logged on Letterboxd with today's default date, or deleted and logged again, looks new and consumes the subscription.
 - A viewing the feed never delivers leaves the bell on: it left the window of about ten entries, or it is a TV item, which is not stored ([ADR 0275](0275-letterboxd-diary-is-read-from-the-public-profile-rss-feed.md)).
-- Deleting or re-dating the consuming entry on Letterboxd changes nothing here, so the subscription stays off (owner decision 6). The one path that could make it active again is an audited personal reassignment that moves the stored viewing to another Film, which means it was never a viewing of this one.
+- Deleting or re-dating the consuming entry on Letterboxd changes nothing here, so the subscription stays off (owner decision 6). The one path that could make it active again is an audited personal reassignment that moves the stored viewing off the subscribed Film: either the viewing belonged to another Film, or the Film is a duplicate about to be merged, where it reads as active until the merge moves the subscription to the survivor that holds the viewing.
 - The bell goes off only when the next Diary read stores the viewing.
 
 ## Alternatives considered
@@ -213,7 +213,7 @@ One small table, one read and write route pair and one merge rule. Consumption n
 | Independence | Watchlist add and removal; no showings; watched Film; no prediction; ratings and imports leave it |
 | Manual mark | saved (one batch, injected failure changes neither); already watched; older; refused; unmark |
 | Diary | through the real feed merge and `writeHistory`: insert, update, a re-dated and a deleted entry leave the subscription off |
-| Catalog list | outside the main-page set listed; consumed and removed absent; with `q`, pagination and cursor mismatch; unavailable is not empty; indexed query plan |
+| Catalog list | refused facet shown as unavailable; explicit relevance refused; outside the main-page set listed; consumed and removed absent; with `q`, pagination and cursor mismatch; unavailable is not empty; indexed query plan |
 | Merge | one side, both active, one consumed, both consumed, absent table |
 | Reads | GET and HEAD pass `tests/get-write-audit.mjs`; absent table and failed read are `503`; indexed query plan |
 | UI | toggle on all three places stays in sync; disabled states; failed write; filter with each period, Finds and counters; URL, history and preset round trip; desktop and mobile visual QA |
@@ -224,7 +224,7 @@ One small table, one read and write route pair and one merge rule. Consumption n
 2. HTTP routes and the manual-mark delete, with the GET write audit and reference docs.
 3. UI bell on cards, Finds and Film page.
 4. Filter, URL and preset support, visual QA.
-5. The `/films` filter and the `anticipated` filter of the catalog search, with its contract and reference docs.
+5. The `/films` filter and the `anticipated` filter of the catalog search, including the client's handling of a refused facet, with its contract and reference docs.
 6. Owner-approved schema apply, then acceptance on real use, including one Diary-driven removal (`Верификация`).
 
 Steps 1 and 2 may be one pull request; the merge rule ships no later than the first writer.
