@@ -1,11 +1,11 @@
-// AIR-855 (ADR 0248 decisions 6 to 8 and 14, E5c): the availability fact of the Catalog Enrichment priority, read by `film.id` through the shared by-film reader. DORMANT: nothing calls it and it is not in the Worker bundle;
-// `relevanceFacts` (catalog-enrichment-drain.js) still reads `published_epg_member`. It is read-only and it is PRIORITY only: it never says whether a Film is eligible, and membership is not an input.
+// AIR-855 (ADR 0248 decisions 6 to 8 and 14, E5c): the availability fact of the Catalog Enrichment priority, read by `film.id` through the shared by-film reader. Its caller is `relevanceFacts`
+// (catalog-enrichment-drain.js), which asks only for the Films whose class depends on the fact. It is read-only and it is PRIORITY only: it never says whether a Film is eligible, and membership is not an input.
 //
 // The fact is three-valued, as `universalPriorityClass` reads it (ADR 0244 decision 5, O-1b):
 //   true   a valid known show of the Film in the pinned generation, whatever the coverage beside it;
 //   false  no known show, and the coverage of the Film is complete (`known_only`) on a pinned generation whose Discovery replay has finished. It is a priority fact and not the ADR 0232 proof of absence;
 //   null   unknown: anything else (marker, schema, read failure, moved pin, refused or moved identity, unbound, stale or reference-less rows, a cap, an unfinished replay). Unknown is live, never background.
-// There is no clock: like the fact it replaces, it is about the generation and not about the ADR 0114 state of a show at an instant.
+// There is no clock: it is about the generation and not about the ADR 0114 state of a show at an instant.
 import {database,one} from './film-person-authority.js';
 import {readAvailabilityByFilm} from './availability-reader.js';
 

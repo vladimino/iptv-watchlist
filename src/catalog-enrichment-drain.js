@@ -9,6 +9,7 @@ import {createGateReuse,database,many,one} from './film-person-authority.js';
 import {ANCHOR_WHERE,DISAGREES,LOCKED_CORE,OCCUPANCY_PART_WHERE,RUNNABLE_PART_WHERE,UNIVERSAL_SQL,acquireLease,catchupMarkedPreference,catchupStep,consumeSignal,justifiedFilms,mootPending,mootPresent,readCatchup,readControl,readUniversal,releaseLease,renewLease,runnableSignals,seedAhead} from './catalog-enrichment-store.js';
 import {anchorDigest,applicableSources,computeAnchors,nextClass,priorityClass,universalPriorityClass} from './catalog-enrichment-plan.js';
 import {usableCoreField,usableCoreReadiness} from './film-readiness.js';
+import {availabilityPriorityFacts} from './catalog-enrichment-availability.js';
 import {reportTick,admissionOpen} from './catalog-enrichment-episode-d1.js';
 import {processFilm,CODE_VERSION} from './catalog-enrichment-producer.js';
 import {scopeOn as personScopeOn,consumeSignals as consumePersonSignals,consumeDemoted as consumeDemotedSignals,peekDue as peekPersonDue,settleNameReceipts as settlePersonReceipts,runUnit as runPersonUnit,unitKey as personUnitKey,aiPage as personAiPage,runAi as runPersonAi} from './person-enrichment-lane.js';
@@ -63,12 +64,13 @@ export function countingEnv(env){
 // The AUTHORITATIVE relevance facts of ADR 0219 decision 5, read for the Films one pick examined. UNKNOWN IS NOT FALSE: a fact that cannot be established is null, and a Film with a null fact is live.
 //  personal   true: an authoritative Watchlist member or a verified rated admission. false: a Film held ONLY by the Discovery scope that has neither. A missing Watchlist projection row is never read as a negative for a Film
 //             any other scope holds (the projection lags its authority by design).
-//  available  true: a member of the pinned PUBLISHED EPG generation; false: the pinned generation is readable and the Film is not in it; null: no readable pinned generation.
+//  available  `availabilityPriorityFacts` (catalog-enrichment-availability.js), by `film.id`. true: a known show in the pinned generation; false: none, with complete coverage and a finished Discovery replay; null: unknown, or not asked
+//             because the class does not depend on it.
 // AIR-811 (ADR 0244 decision 5, owner choice O-1b): with `universal` on, the facts are THREE-VALUED and scope-independent.
 //  personal   true: a `watchlist_film` row, a `film_rated_admission` row, a KNOWN unsettled ADR 0232 occurrence of the Film, or (ADR 0264 option A) a Watchlist add observation while core is not yet usable.
 //             false only when every table that could hold those facts was readable and holds none, or when (1)–(3) are absent and the only remaining add observation is for a Film whose core is already usable.
 //             An unreadable add-observation source is unknown. Otherwise null (unknown).
-//  available  unchanged: true or false from the pinned generation, null when it is not readable.
+//  available  the same three-valued fact as above.
 //  `occurrences` is the outcome of the injected reader: {state:'absent'} | {state:'present', films:Set, complete} | {state:'unknown'} | null (no reader: unknown). Membership rows are not read and `cohorts` is empty: the cohort is a
 //  retained index key and no input of the class.
 const NO_SUCH_TABLE=/no such table/i;
@@ -160,12 +162,6 @@ export async function relevanceFacts(env,filmIds,{universal=false,occurrences=nu
  const negativeReadable=watch.ok&&rated.ok&&scopes.ok&&(!universal||(occurrenceReadable&&clause4Readable)); // a "not personal" claim needs every source of personal facts to have been readable
  const held=new Map();
  for(const row of scopes.rows){if(!held.has(row.film_id))held.set(row.film_id,new Set());held.get(row.film_id).add(row.scope);}
- // The PUBLISHED EPG programme facts of the pinned generation. null: the authority or its members are unreadable, not pinned to a D1 generation, or the generation is not open (a projection or authority lag is unknown, never a negative).
- let members=null;
- try{
-  const pinned=await one(handle,"SELECT programme_run_id FROM published_epg_authority WHERE id=1 AND mode='d1' AND cutover='open' AND programme_run_id IS NOT NULL");
-  if(pinned)members=new Set((await many(handle,"SELECT DISTINCT film_id FROM published_epg_member WHERE programme_run_id=? AND kind IN ('programme','watchlist') AND film_id IN (SELECT value FROM json_each(?))",[pinned.programme_run_id,json])).map(row=>row.film_id));
- }catch{members=null;}
  for(const id of filmIds){
   const fact=facts.get(id),scopeSet=held.get(id)||new Set();
   if(universal){
@@ -180,8 +176,11 @@ export async function relevanceFacts(env,filmIds,{universal=false,occurrences=nu
    if(!scopeSet.size)fact.cohorts.add('live'); // an unreadable or empty membership is live by default
    fact.personal=positive.has(id)?true:(negativeReadable&&scopeSet.size&&[...scopeSet].every(scope=>scope==='discovery')?false:null);
   }
-  fact.available=members?members.has(id):null;
  }
+ // The availability fact is read LAST, by `film.id` (AIR-855, ADR 0248), and only for the Films whose class depends on it: a personal Film is live whatever it says, and so is a universal Film with an unknown personal fact. A Film that
+ // is not asked keeps `available:null`.
+ const asked=filmIds.filter(id=>universal?facts.get(id).personal===false:facts.get(id).personal!==true);
+ for(const [id,available] of await availabilityPriorityFacts(handle,asked))facts.get(id).available=available;
  return facts;
 }
 

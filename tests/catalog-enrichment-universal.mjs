@@ -23,7 +23,7 @@ import * as Ack from '../src/watchlist-discovery-ack.js';
 import {usableCoreReadiness} from '../src/film-readiness.js';
 import {migrationStatements} from '../scripts/published-epg-production.mjs';
 import {universalPriorityClass,priorityClass,computeAnchors,anchorDigest} from '../src/catalog-enrichment-plan.js';
-import {migratedCopyOf} from './schema-template.mjs';
+import {migratedCopy,migratedCopyOf} from './schema-template.mjs';
 
 const root=fs.mkdtempSync(path.join(os.tmpdir(),'iptv-enrich-universal-'));
 process.on('exit',()=>{try{fs.rmSync(root,{recursive:true,force:true});}catch{/* best effort */}});
@@ -47,6 +47,8 @@ fs.copyFileSync(base,full);sql(full,NUMBERED);
 const heldDdl=name=>fs.readFileSync('migrations/on-hold/'+name,'utf8').replace(/INSERT INTO schema_contract.*?\n\);\n/s,'').replace(/UPDATE schema_contract.*?;\n/s,'');
 const fullAck=path.join(root,'full-ack.sqlite');      // the CURRENT chain plus the staged objects plus the frozen acknowledgement objects: the real producer and the real reader on one database
 fs.copyFileSync(full,fullAck);sql(fullAck,heldDdl('0058_watchlist_discovery_handoff.sql')+'\n'+heldDdl('0059_watchlist_discovery_ack.sql'));
+const current=path.join(root,'current.sqlite');      // the whole current chain: the availability fact by film.id needs the replay mark of the pinned generation (AIR-855)
+migratedCopy(current);
 const holdBase=holdMigrated(59);                    // the historical chain with the ADR 0232 acknowledgement objects (on hold), for the occurrence reader
 const hold=path.join(root,'hold.sqlite');
 fs.copyFileSync(holdBase,hold);sql(hold,UNIVERSAL_DDL);
@@ -239,15 +241,15 @@ const faulty=(env,pattern)=>({DB:new Proxy(env.DB,{get(target,prop){if(prop==='p
  assert.equal(priorityClass({cohorts:new Set(['history']),personal:null,available:null}),'background');
  assert.equal(universalPriorityClass({personal:null,available:null}),'live','an unknown fact stays live whatever the stored cohort says');
 
- const w=world();
- sql(w.file,tmdbFilm(1)+tmdbFilm(2)+tmdbFilm(3)+tmdbFilm(4)+"INSERT INTO watchlist_film (film_id,updated_at) VALUES ('film:tmdb:1','"+T+"');UPDATE published_epg_authority SET mode='d1',cutover='open',programme_run_id='prog-x' WHERE id=1;");
+ const w=world({template:current});
+ sql(w.file,tmdbFilm(1)+tmdbFilm(2)+tmdbFilm(3)+tmdbFilm(4)+"INSERT INTO watchlist_film (film_id,updated_at) VALUES ('film:tmdb:1','"+T+"');INSERT INTO published_epg_generation (programme_run_id,phase,published_at,payload_sha256,created_at,discovery_replayed_at) VALUES ('prog-x','published','"+T+"','"+'b'.repeat(64)+"','"+T+"','"+T+"');UPDATE published_epg_authority SET mode='d1',cutover='open',programme_run_id='prog-x' WHERE id=1;");
  const ids=['film:tmdb:1','film:tmdb:2','film:tmdb:3','film:tmdb:4'];
  const pinned=rows(w.file,'SELECT mode,cutover,programme_run_id FROM published_epg_authority')[0];
  assert.equal(pinned.mode,'d1');
  // 1: a Watchlist row is a positive fact; 2: nothing anywhere with every read successful and the capability PROVEN absent is an authoritative absence; 3: a KNOWN unsettled occurrence is a positive fact, not unknown
  let facts=await D.relevanceFacts(w.env,ids,{universal:true,occurrences:{state:'present',films:new Set(['film:tmdb:3']),complete:true}});
  assert.deepEqual([...ids].map(id=>facts.get(id).personal),[true,false,true,false]);
- assert.deepEqual([...ids].map(id=>facts.get(id).available),[false,false,false,false]);
+ assert.deepEqual([...ids].map(id=>facts.get(id).available),[null,false,null,false],'a personal Film is live whatever its availability, so it is not read');
  assert.equal(universalPriorityClass(facts.get('film:tmdb:2')),'background');
  assert.equal(universalPriorityClass(facts.get('film:tmdb:3')),'live');
  facts=await D.relevanceFacts(w.env,ids,{universal:true,occurrences:{state:'absent'}});
@@ -280,9 +282,9 @@ const faulty=(env,pattern)=>({DB:new Proxy(env.DB,{get(target,prop){if(prop==='p
 
 // D2. AIR-974 / ADR 0264 option A: a Watchlist add observation keeps personal/live until core is usable. Control lid 3mQy (not iX7A / film:tmdb:522241). Observation is ledger first-seen or change-row `added` (not I7 listing evidence).
 {
- const w=world();
+ const w=world({template:current});
  const id='film:lid:3mQy';
- sql(w.file,lidFilm('3mQy')+"UPDATE published_epg_authority SET mode='d1',cutover='open',programme_run_id='prog-x' WHERE id=1;INSERT INTO watchlist_admission_pending (lid, first_seen_snapshot_id, first_seen_version, state, attempts, next_retry_at, last_reason, resolved_by, updated_at) VALUES ('3mQy','snap',31,'pending',0,NULL,NULL,NULL,'"+T+"');");
+ sql(w.file,"INSERT INTO published_epg_generation (programme_run_id,phase,published_at,payload_sha256,created_at,discovery_replayed_at) VALUES ('prog-x','published','"+T+"','"+'b'.repeat(64)+"','"+T+"','"+T+"');"+lidFilm('3mQy')+"UPDATE published_epg_authority SET mode='d1',cutover='open',programme_run_id='prog-x' WHERE id=1;INSERT INTO watchlist_admission_pending (lid, first_seen_snapshot_id, first_seen_version, state, attempts, next_retry_at, last_reason, resolved_by, updated_at) VALUES ('3mQy','snap',31,'pending',0,NULL,NULL,NULL,'"+T+"');");
  let facts=await D.relevanceFacts(w.env,[id],{universal:true,occurrences:{state:'absent'}});
  assert.equal(facts.get(id).personal,true,'an add observation with core not usable is personal');
  assert.equal(universalPriorityClass(facts.get(id)),'live');

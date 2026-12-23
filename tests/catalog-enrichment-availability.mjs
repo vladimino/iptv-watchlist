@@ -1,6 +1,6 @@
-// AIR-855 (ADR 0248 decisions 6 to 8 and 14, E5c): the dormant by-film availability fact of the Catalog Enrichment priority (src/catalog-enrichment-availability.js) against the RUNNING one.
-// The oracle is the running code, not a copy: `relevanceFacts` and `universalPriorityClass` get the same synthetic publication, written by the real publisher (`publishGeneration` with the E1b binding) wherever the publisher can write it.
-// Every difference is asserted together with the decision that explains it. Full migration chain in scratch sqlite with the D1 limits that matter to one large statement; nothing here calls Cloudflare, R2, TMDB or production D1.
+// AIR-855 (ADR 0248 decisions 6 to 8 and 14, E5c): the by-film availability fact of the Catalog Enrichment priority (src/catalog-enrichment-availability.js) as the RUNNING `relevanceFacts` reads it.
+// The publication is synthetic and written by the real publisher (`publishGeneration` with the E1b binding) wherever the publisher can write it, so the member keys are Letterboxd ids as in production and never `film.id`.
+// Full migration chain in scratch sqlite with the D1 limits that matter to one large statement; nothing here calls Cloudflare, R2, TMDB or production D1.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -13,7 +13,7 @@ import * as Binding from '../src/availability-binding.js';
 import * as PublishedEpg from '../src/published-epg.js';
 import {availabilityPriorityFacts,AVAILABILITY_PRIORITY_PAGE} from '../src/catalog-enrichment-availability.js';
 import {AVAILABILITY_COLUMNS_PROBE_SQL} from '../src/availability-reader.js';
-import {relevanceFacts} from '../src/catalog-enrichment-drain.js';
+import {dueFilms,relevanceFacts} from '../src/catalog-enrichment-drain.js';
 import {universalPriorityClass} from '../src/catalog-enrichment-plan.js';
 
 const root=scratchDir('iptv-enrichment-availability-');
@@ -48,15 +48,16 @@ const mark=id=>`UPDATE published_epg_generation SET discovery_replayed_at=${q(AT
 // A Discovery slot: a show row only, never a member.
 let slot=0;
 const slotSql=(id,{canon=null,tmdb=null,source=null,key=null})=>`INSERT INTO published_epg_show (programme_run_id,film_id,channel_id,start_ms,channel,basis,source_lid,source_tmdb,canonical_film_id) VALUES (${q(id)},${q(key??source??'tmdb_'+tmdb)},'d${slot++}',5000,'D','discovery',${q(source)},${q(tmdb)},${q(canon)})`;
-// Both readings of the same database for the same Films, as today's drain asks them (nothing personal: `personal` is false for all).
-async function both(file,ids,options={}){
- const before=await relevanceFacts(envOf(file,options),ids,{universal:true,occurrences:{state:'absent'}}),after=await availabilityPriorityFacts(envOf(file,options),ids);
- assert.deepEqual([...after.keys()],[...new Set(ids)],'every asked Film has an answer');
+// What the running drain reads for these Films (nothing personal: `personal` is false, so every one of them is asked), which is the fact of the module itself.
+async function running(file,ids,options={}){
+ const facts=await relevanceFacts(envOf(file,options),ids,{universal:true,occurrences:{state:'absent'}}),direct=await availabilityPriorityFacts(envOf(file,options),ids);
+ assert.deepEqual([...direct.keys()],[...new Set(ids)],'every asked Film has an answer');
  const out={};
  for(const id of ids){
-  assert.equal(before.get(id).personal,false,id+': nothing personal in this fixture');
-  assert.ok([true,false,null].includes(after.get(id)));
-  out[id.slice(5)]=[before.get(id).available,after.get(id)];
+  assert.equal(facts.get(id).personal,false,id+': nothing personal in this fixture');
+  assert.ok([true,false,null].includes(facts.get(id).available));
+  assert.equal(facts.get(id).available,direct.get(id),id+': the drain reads the fact of the module');
+  out[id.slice(5)]=facts.get(id).available;
  }
  return out;
 }
@@ -70,23 +71,23 @@ const klass=available=>universalPriorityClass({personal:false,available});
  exec(file,slotSql(id,{canon:film(4),tmdb:'4'}));
  assert.deepEqual(rows(file,'SELECT DISTINCT film_id FROM published_epg_member ORDER BY 1').map(r=>r.film_id),['L1','L2','L3'],'the publisher keys members by the published document id, never by film.id');
  assert.deepEqual(rows(file,"SELECT canonical_film_id AS c FROM published_epg_show WHERE film_id='L1'"),[{c:film(1)}],'and binds the show to the canonical Film');
- const got=await both(file,[1,2,3,4,5].map(film));
+ const got=await running(file,[1,2,3,4,5].map(film));
  assert.deepEqual(got,{
-  1:[false,true],    // a known show. Today's read compares film.id with the member key and can never match: a false negative. By film: live (ADR 0244 table, ADR 0248 decision 2)
-  2:[false,false],   // a programme member without a show: membership is not an input (ADR 0248)
-  3:[false,false],   // a Watchlist member without a show: the personal fact covers it, not this one
-  4:[false,true],    // a Discovery slot, never a member (ADR 0248 decision 4)
-  5:[false,false],   // no show, complete coverage: both readings agree
+  1:true,    // a known show: live (ADR 0244 table, ADR 0248 decision 2). The member-keyed read this replaced answered false here
+  2:false,   // a programme member without a show: membership is not an input (ADR 0248)
+  3:false,   // a Watchlist member without a show: the personal fact covers it, not this one
+  4:true,    // a Discovery slot, never a member (ADR 0248 decision 4)
+  5:false,   // no show, complete coverage
  });
- assert.deepEqual(Object.values(got).map(([a,b])=>[klass(a),klass(b)].join('>')),['background>live','background>background','background>background','background>live','background>background']);
- // the running read matches only when the member key happens to BE a canonical id, which is what the older fixtures seed: then the two readings agree on a Film with a show and differ on a member without one
+ assert.deepEqual(Object.values(got).map(klass),['live','background','background','live','background']);
+ // a member row that happens to carry a canonical id changes nothing: membership is not read
  exec(file,`INSERT INTO published_epg_member (programme_run_id,kind,ordinal,film_id) VALUES (${q(id)},'programme',90,${q(film(1))}),(${q(id)},'programme',91,${q(film(5))})`);
- assert.deepEqual(await both(file,[film(1),film(5),film(6)]),{1:[true,true],5:[true,false],6:[false,false]});
+ assert.deepEqual(await running(file,[film(1),film(5),film(6)]),{1:true,5:false,6:false});
  // a personal Film is live whatever this fact says; the fact is no input of eligibility
  for(const available of [true,false,null])assert.equal(universalPriorityClass({personal:true,available}),'live');
 }
 
-// ---- 2. Incomplete coverage: today false, by film unknown. Unknown is live, never background ----------------------------------------------------------------------------------------------------------------
+// ---- 2. Incomplete coverage: unknown. Unknown is live, never background ----------------------------------------------------------------------------------------------------------------
 const incomplete=[
  ['an unbound row of the Film',(file,id)=>exec(file,slotSql(id,{canon:null,tmdb:'1'}))],
  ['an unbound row by its Letterboxd id',(file,id)=>exec(file,slotSql(id,{canon:null,source:lid(1)}))],
@@ -100,17 +101,17 @@ const incomplete=[
 for(const [label,change] of incomplete){
  const file=world();exec(file,filmSql(1),filmSql(9));
  const id=await publish(file,[]);
- assert.deepEqual((await both(file,[film(1)]))[1],[false,false],label+': complete before the change');
+ assert.equal((await running(file,[film(1)]))[1],false,label+': complete before the change');
  change(file,id);
- const [before,after]=(await both(file,[film(1)]))[1];
- assert.deepEqual([before,after,klass(after)],[false,null,'live'],label);
+ const after=(await running(file,[film(1)]))[1];
+ assert.deepEqual([after,klass(after)],[null,'live'],label);
 }
 {
  const file=world();exec(file,filmSql(1),filmSql(2));
  const id=await publish(file,[docFilm(1)]);
  exec(file,slotSql(id,{canon:null,tmdb:'1'}),slotSql(id,{canon:null,tmdb:'2'}));
- assert.deepEqual(await both(file,[film(1),film(2)]),{1:[false,true],2:[false,null]},'a valid known show stays a positive fact beside an unbound row; without one the Film is unknown');
- assert.deepEqual((await both(file,['film:none'])).none,[false,null],'a Film that does not exist is unknown, not a Film without shows');
+ assert.deepEqual(await running(file,[film(1),film(2)]),{1:true,2:null},'a valid known show stays a positive fact beside an unbound row; without one the Film is unknown');
+ assert.equal((await running(file,['film:none'])).none,null,'a Film that does not exist is unknown, not a Film without shows');
 }
 
 // ---- 3. A redirected Film answers for its survivor, in both directions ---------------------------------------------------------------------------------------------------------------------------------------
@@ -119,7 +120,7 @@ for(const [label,change] of incomplete){
  const id=await publish(file,[docFilm(1)]);
  const redirect=(from,to)=>`INSERT INTO film_redirect (from_id,to_film_id,at) VALUES (${q(film(from))},${q(film(to))},${q(AT)})`;
  exec(file,redirect(2,1),redirect(4,3),redirect(5,4),slotSql(id,{canon:film(5),tmdb:'3'}));
- assert.deepEqual(await both(file,[1,2,3,4,5].map(film)),{1:[false,true],2:[false,true],3:[false,true],4:[false,true],5:[false,true]},'the loser has the show of its survivor, and the survivor the row still bound to a loser two hops away');
+ assert.deepEqual(await running(file,[1,2,3,4,5].map(film)),{1:true,2:true,3:true,4:true,5:true},'the loser has the show of its survivor, and the survivor the row still bound to a loser two hops away');
 }
 
 // ---- 4. The cap: the row asked for is not enough to say no --------------------------------------------------------------------------------------------------------------------------------------------------
@@ -128,27 +129,26 @@ for(const [label,change] of incomplete){
  const id=await publish(file,[docFilm(1,[1,2,3,4].map(c=>showOf(c)))]);
  // the rows the read looks at (the cap and one more) are stale and the one valid row lies behind them: unknown, which has the class of a known show
  exec(file,slotSql(id,{canon:film(2),tmdb:'999'}),slotSql(id,{canon:film(2),tmdb:'999'}),slotSql(id,{canon:film(2),tmdb:'2'}));
- const got=await both(file,[film(1),film(2)]);
- assert.deepEqual(got,{1:[false,true],2:[false,null]});
- assert.equal(klass(got[2][1]),'live');
+ const got=await running(file,[film(1),film(2)]);
+ assert.deepEqual(got,{1:true,2:null});
+ assert.equal(klass(got[2]),'live');
 }
 
-// ---- 5. No readable pinned generation: unknown in both, for every Film ----------------------------------------------------------------------------------------------------------------------------------------
+// ---- 5. No readable pinned generation: unknown for every Film ----------------------------------------------------------------------------------------------------------------------------------------
 {
  const file=world();exec(file,filmSql(1),filmSql(2));
- const none={1:[null,null],2:[null,null]},ids=[film(1),film(2)];
- assert.deepEqual(await both(file,ids),none,'nothing was ever published');
+ const none={1:null,2:null},ids=[film(1),film(2)];
+ assert.deepEqual(await running(file,ids),none,'nothing was ever published');
  await publish(file,[docFilm(1)]);
- assert.deepEqual(await both(file,ids),{1:[false,true],2:[false,false]});
+ assert.deepEqual(await running(file,ids),{1:true,2:false});
  const fail=text=>({onQuery:sql=>{if(sql.includes(text))throw new Error('D1_ERROR: unavailable');}});
- assert.deepEqual(await both(file,ids,fail('published_epg_authority')),none,'the marker cannot be read');
- const lost=await both(file,ids,fail('published_epg_show'));
- assert.deepEqual([lost[1][1],lost[2][1]],[null,null],'the show rows cannot be read');
+ assert.deepEqual(await running(file,ids,fail('published_epg_authority')),none,'the marker cannot be read');
+ assert.deepEqual(await running(file,ids,fail('published_epg_show')),none,'the show rows cannot be read');
  const held=copyOf(file);exec(held,"UPDATE film_person_authority SET cutover='held',generation=generation+1 WHERE id=1");
- assert.deepEqual((await both(held,ids))[2],[false,null],'the canonical Film domain is not readable: today says no show, by film it is unknown');
+ assert.equal((await running(held,ids))[2],null,'the canonical Film domain is not readable: unknown');
  for(const change of ["cutover='held'","mode='r2'"]){
   const shut=copyOf(file);exec(shut,`UPDATE published_epg_authority SET ${change} WHERE id=1`);
-  assert.deepEqual(await both(shut,ids),none,change);
+  assert.deepEqual(await running(shut,ids),none,change);
  }
 }
 function copyOf(file){const to=path.join(root,'c'+(copies++)+'.sqlite');fs.copyFileSync(file,to);return to;}
@@ -158,11 +158,11 @@ function copyOf(file){const to=path.join(root,'c'+(copies++)+'.sqlite');fs.copyF
  const file=world();exec(file,filmSql(1),filmSql(2));
  const id=await publish(file,[docFilm(1)],{replayed:false});
  const ids=[film(1),film(2)],texts=[];
- assert.deepEqual(await both(file,ids),{1:[false,null],2:[false,null]},'today says no show although Discovery may still assign one');
+ assert.deepEqual(await running(file,ids),{1:null,2:null},'Discovery may still assign a slot');
  await availabilityPriorityFacts(envOf(file,{onQuery:text=>texts.push(text)}),ids);
  assert.equal(texts.length,1,'one statement, and no row is read');
  exec(file,mark(id));
- assert.deepEqual(await both(file,ids),{1:[false,true],2:[false,false]},'the mark settles it');
+ assert.deepEqual(await running(file,ids),{1:true,2:false},'the mark settles it');
  const older=migratedCopy(path.join(root,'v90.sqlite'),90);
  assert.deepEqual(await availabilityPriorityFacts(envOf(older),ids),new Map(ids.map(id=>[id,null])),'a schema without the mark: unknown');
 }
@@ -204,11 +204,43 @@ function copyOf(file){const to=path.join(root,'c'+(copies++)+'.sqlite');fs.copyF
  assert.deepEqual(await availabilityPriorityFacts({get DB(){throw new Error('not read');}},[]),new Map(),'no Film: nothing is read');
 }
 
-// ---- 8. Dormant and read-only -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+// ---- 8. The regression of the replaced read, through a real pick: real publisher keys, a Film with a show and no personal fact is `live` ---------------------------------------------------------------
+const due=n=>`INSERT INTO catalog_enrichment_state (film_id,part,source,slot,status,cohort,due_since,updated_at) VALUES (${q(film(n))},'core','tmdb',0,'due','live',${q(AT)},${q(AT)})`;
+{
+ const file=world();exec(file,filmSql(1),filmSql(2));
+ await publish(file,[docFilm(1),docFilm(2,[])]);
+ assert.deepEqual(rows(file,'SELECT film_id FROM published_epg_member ORDER BY 1').map(r=>r.film_id),['L1','L2'],'production-shaped member keys');
+ exec(file,"INSERT INTO catalog_enrichment_control (id,state,generation,revision,updated_at,updated_by) VALUES (1,'inactive',0,1,"+q(AT)+",'owner')","UPDATE catalog_enrichment_control SET state='active',generation=1,revision=2","UPDATE catalog_enrichment_control SET universal_enabled=1,generation=generation+1,revision=revision+1",due(1),due(2));
+ const picked=await dueFilms(envOf(file),{now:'2026-12-20T11:00:00.000Z',universal:true,occurrences:{state:'absent'}});
+ assert.deepEqual(picked.live.map(item=>[item.filmId,item.personal,item.available]),[[film(1),false,true]],'a Film with a show and no personal fact is live');
+ assert.deepEqual(picked.background.map(item=>[item.filmId,item.personal,item.available]),[[film(2),false,false]]);
+}
+
+// ---- 9. Only the Films whose class depends on the fact are asked ------------------------------------------------------------------------------------------------------------------------------------------
+{
+ const file=world();exec(file,filmSql(1),filmSql(2));
+ await publish(file,[docFilm(1),docFilm(2)]);
+ exec(file,`INSERT INTO watchlist_film (film_id,updated_at) VALUES (${q(film(1))},${q(AT)})`);
+ const ids=[film(1),film(2)];
+ const asked=async(options,only=ids)=>{const lists=[];const facts=await relevanceFacts(envOf(file,{onQuery:(text,params)=>{if(text.includes('guardFailed'))lists.push(params);}}),only,options);return {facts,reads:lists.length};};
+ const universal=await asked({universal:true,occurrences:{state:'absent'}});
+ assert.deepEqual(ids.map(id=>[universal.facts.get(id).personal,universal.facts.get(id).available]),[[true,null],[false,true]],'a personal Film is not asked');
+ assert.equal(universal.reads,1);
+ assert.equal((await asked({universal:true,occurrences:{state:'absent'}},[film(1)])).reads,0,'no Film depends on the fact: no by-film read');
+ const unknown=await asked({universal:true,occurrences:{state:'unknown'}});
+ assert.deepEqual([unknown.reads,...ids.map(id=>unknown.facts.get(id).available)],[0,null,null],'universal: an unknown personal fact is live already');
+ const scoped=await asked({universal:false,occurrences:{state:'absent'}});
+ assert.deepEqual(ids.map(id=>[scoped.facts.get(id).personal,scoped.facts.get(id).available]),[[true,null],[null,true]],'scoped: every Film that is not known personal is asked');
+}
+
+// ---- 10. Wired and read-only ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
 {
  const name='catalog-enrichment-availability';
- for(const file of fs.readdirSync('src',{recursive:true}).map(String).filter(f=>f.endsWith('.js')&&f!==name+'.js'))assert.ok(!fs.readFileSync('src/'+file,'utf8').includes(name),file+' must not use the dormant module');
- assert.ok(!fs.readFileSync('build.mjs','utf8').includes(name),'not in the bundle');
+ const users=fs.readdirSync('src',{recursive:true}).map(String).filter(f=>f.endsWith('.js')&&f!==name+'.js'&&new RegExp("from '[^']*"+name).test(fs.readFileSync('src/'+f,'utf8')));
+ assert.deepEqual(users,['catalog-enrichment-drain.js'],'one caller');
+ const build=fs.readFileSync('build.mjs','utf8');
+ assert.ok(build.indexOf("'src/"+name+".js'")>0&&build.indexOf("'src/"+name+".js'")<build.indexOf("'src/catalog-enrichment-drain.js'"),'scoped in the bundle before the drain');
+ assert.ok(!/published_epg_member/.test(fs.readFileSync('src/catalog-enrichment-drain.js','utf8')),'the drain reads no membership');
  const source=fs.readFileSync('src/'+name+'.js','utf8').replace(/\/\/.*$/gm,'');
  assert.ok(!/\b(INSERT|UPDATE|DELETE|REPLACE|CREATE)\b/.test(source),'read-only');
  assert.ok(!/published_epg_(show|member)/.test(source),'the show rows are read by the shared reader only, and membership is not read');

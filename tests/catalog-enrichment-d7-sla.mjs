@@ -46,6 +46,7 @@ const openAuthorities=file=>{
  sqlite(file,POST_G1_CAPTURE_SQL);
  sqlite(file,"UPDATE discovery_authority SET mode='d1', cutover='open', programme_run_id='"+PROG+"', published_programme_run_id='"+PROG+"' WHERE id=1");
  sqlite(file,"UPDATE discovery_lease SET lease_id='"+LEASE+"', expires_at="+(Date.now()+86400000*30)+", programme_run_id='"+PROG+"' WHERE id=1");
+ sqlite(file,"INSERT INTO published_epg_generation (programme_run_id,phase,published_at,payload_sha256,created_at,discovery_replayed_at) VALUES ('"+PROG+"','published','"+CLOSED+"','"+'b'.repeat(64)+"','"+CLOSED+"','"+CLOSED+"')");
  sqlite(file,"UPDATE published_epg_authority SET mode='d1', cutover='open', programme_run_id='"+PROG+"' WHERE id=1");
  sqlite(file,slotSql);
  sqlite(file,"INSERT INTO letterboxd_sync_mode (id, mode, target, from_mode, epoch, drain, quarantine_reason, quarantined_at, changed_at, revision, write_id) VALUES (1,'cloudflare',NULL,NULL,3,NULL,NULL,NULL,'"+CLOSED+"',1,'write');");
@@ -262,6 +263,8 @@ assert.equal(nextClass({hasLive:false,hasBackground:true,committedLive:0,committ
 // ---- K. Seeded no-fact backlog stays background and is not an O-2a addressed obligation ----
 {
  const {file,db}=await world();
+ // A known absence of a show is read by film.id (AIR-855), which needs the canonical Film domain to be served, as it is in production.
+ for(const text of ["UPDATE film_person_baseline SET state='loading',reference='t' WHERE id=1","UPDATE film_person_baseline SET state='verified' WHERE id=1","UPDATE film_person_authority SET mode='prepared',generation=1 WHERE id=1","UPDATE film_person_authority SET mode='d1',generation=2 WHERE id=1"])sqlite(file,text);
  for(let i=201;i<=206;i++){
   addFilm(file,i,{ready:false,core:false});
   sqlite(file,coreRow('film:tmdb_'+i,'due'));
