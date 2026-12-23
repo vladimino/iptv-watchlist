@@ -11,7 +11,7 @@ const LID_RECHECK_LID=/^[A-Za-z0-9_-]{1,80}$/;
 const LID_RECHECK_REQUEST=/^[\x21-\x7e]{1,200}$/;
 // The bounded source check of ONE lid, by the ACCEPTED verified movie check and nothing stricter (ADR 0217 decision 8b: "no new proof semantics"): `LetterboxdRatedCandidates.follow` (the boxd.it redirect, the ADR 0166 hop limits and hosts), the typed
 // TMDB state of the page (`tmdbCheckState`), then `LetterboxdDiaryIdentity.verifyPage` and `verify` (the very functions of the Diary and Watchlist check: the page's slug is the redirect's landing slug, a PRESENT shortlink that names another lid or a
-// canonical path that contradicts the landing is refused, exactly one movie id of type `movie`, a title and exactly one year; the TMDB movie document must agree). A real page may carry no `<link rel="shortlink">` and no canonical tag (AIR-678
+// canonical path that contradicts the landing is refused, exactly one movie id of type `movie`, a title and no contradicting page years (a movie page may show none, ADR 0277); the TMDB movie document must agree on the title). A real page may carry no `<link rel="shortlink">` and no canonical tag (AIR-678
 // captures): their absence is handled by the existing rules (it refuses nothing here), as it is by the Diary check; only a PRESENT contradiction refuses. The redirect binding is kept: the lid resolves through boxd.it to ONE film page and every
 // identity input is read from that landing. A typed state of ADR 0217 decision 3 other than `tmdb_movie` is returned as the state itself (the coordinator makes it a terminal outcome); a transport stop is `tmdb_unavailable` (non-terminal, no
 // attempt). No raw HTML is kept and H1 (`tmdb_none`) is NOT produced or relaxed here.
