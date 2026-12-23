@@ -152,7 +152,7 @@ for(const alias of [{['letterboxd:'+LID]:'tmdb-5','tmdb:5':'tmdb-5'},{['letterbo
  const w=world({lid:LID,flip:false});w.raw.sql(markerSql('A',{state:'held'}));
  await assert.rejects(step(w,LID,'none'),{code:'stage_a_unavailable'});
  assert.equal((await w.all('SELECT COUNT(*) AS n FROM film_lid_admission'))[0].n,0);
- assert.deepEqual(await w.facts(),[]);assert.equal((await w.row()).state,'admitting');
+ assert.deepEqual(await w.facts(),[]);assert.equal((await w.row()).state,'pending');
 }
 // A refused guard is a typed error in the bundle, not a TypeError.
 {
