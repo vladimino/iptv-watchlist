@@ -1,17 +1,15 @@
 // Letterboxd Diary viewing history (AIR-51, ADR 0049; the recent window is ADR 0067): one entry per diary row that
 // carries a viewing id, otherwise one entry per film and day that counts its viewings (a lower bound unless one page
-// proved it), kept apart from the current actualRating. A run reads the profile RSS feed once (ADR 0275; `parsePage` and
-// `pageUrl` wait for retirement in its step 3), same origin, no retry and no challenge handling. A row is never itself the rating fact, and absence from the diary never means "not watched".
+// proved it), kept apart from the current actualRating. A run reads the profile RSS feed once (ADR 0275), same origin, no
+// retry and no challenge handling. A viewing is never itself the rating fact, and absence from the diary never means "not watched".
 // LETTERBOXD_DIARY_HISTORY is retired (ADR 0075): enabled is the permanent capability and does not read a binding.
 // Contract: docs/reference/integrations/letterboxd-diary-history.md.
 // Concatenated into the Worker like the other server modules: one global, no exports.
 const LetterboxdDiary=(()=>{
  const KEYS={history:'letterboxd/diary/history.json',state:'letterboxd/diary/state.json'};
  const MAX_CHANGES=10;
- const LID=/^[A-Za-z0-9_-]{1,80}$/;
  const enabled=()=>true;
- const HEADERS={'User-Agent':'Mozilla/5.0 (compatible; WatchlistAirtime/1.0)','Accept':'text/html','Accept-Language':'en-US,en;q=0.9'};
- const pageUrl=(username,page)=>`https://letterboxd.com/${username}/diary/`+(page>1?`page/${page}/`:'');
+ const HEADERS={'User-Agent':'Mozilla/5.0 (compatible; WatchlistAirtime/1.0)','Accept':'application/rss+xml','Accept-Language':'en-US,en;q=0.9'};
  const feedUrl=username=>`https://letterboxd.com/${username}/rss/`;
  // ADR 0275: the routine read is the profile feed. Only an item with a `letterboxd:watchedDate` is a viewing; every other item (a list, a review without a date) is ignored.
  // The `guid` number of a `letterboxd-watch-` item is the viewing id. A `letterboxd-review-` number is not verified to be one, so `review` marks it for the stricter merge rule.
@@ -35,43 +33,6 @@ const LetterboxdDiary=(()=>{
     mediaType:tv!==null?'tv':'movie',tmdb:tv===null&&/^[1-9]\d{0,11}$/.test(movie||'')?movie:null,title:field('letterboxd:filmTitle')||null,year:Number.isInteger(year)&&year>=1888&&year<=2100?year:null});
   }
   return {recognized:true,items,rows};
- }
- const attr=(tag,name)=>tag.match(new RegExp('\\s'+name+'=(["\'])(.*?)\\1','i'))?.[2]??null;
- const decode=text=>String(text).replaceAll('&quot;','"').replaceAll('&#34;','"').replaceAll('&amp;','&');
-
- // Calendar date from a /<user>/diary/films/for/YYYY/MM/DD/ link; null unless it is a real date.
- function dayFrom(path){
-  const day=path.match(/^\/[A-Za-z0-9_-]+\/diary\/films\/for\/(\d{4})\/(\d{1,2})\/(\d{1,2})\/$/);if(!day)return null;
-  const value=day[1]+'-'+day[2].padStart(2,'0')+'-'+day[3].padStart(2,'0'),time=Date.parse(value+'T00:00:00Z');
-  return Number.isFinite(time)&&new Date(time).toISOString().slice(0,10)===value?value:null;
- }
- // Re-watch only when the row says so explicitly; otherwise unknown. Never inferred from rating or watchlist.
- function rewatchOf(row){
-  const flag=row.match(/\sdata-rewatch=(["'])(true|false)\1/i)?.[2];if(flag)return flag.toLowerCase()==='true';
-  const cell=row.match(/<td\b[^>]*class=(["'])([^"']*\btd-rewatch\b[^"']*)\1/i)?.[2];
-  if(cell)return /\bicon-status-off\b/.test(cell)?false:/\bicon-rewatch\b/.test(cell)?true:'unknown';
-  return 'unknown';
- }
- // One diary page: rows in page order. A row keeps only what it states: lid from the poster identifier, the film slug
- // and the watched date from same-origin links, the star rating at that entry, the re-watch marker, a viewing id.
- function parsePage(html){
-  const challenge=/<title>\s*Just a moment/i.test(html),rows=[];
-  for(const match of html.matchAll(/<tr\b([^>]*\bclass=(["'])[^"']*\bdiary-entry-row\b[^"']*\2[^>]*)>([\s\S]*?)<\/tr>/gi)){
-   const open=match[1],body=match[3],poster=decode(body.match(/data-postered-identifier=(["'])(.*?)\1/i)?.[2]||'');
-   let lid=null;try{const value=JSON.parse(poster)?.lid;if(LID.test(String(value||'')))lid=String(value);}catch{}
-   let slug=null,watchedDate=null;
-   for(const anchor of body.matchAll(/<a\b[^>]*\shref=(["'])(.*?)\1/gi)){
-    let link;try{link=new URL(decode(anchor[2]),'https://letterboxd.com');}catch{continue;}
-    if(link.origin!=='https://letterboxd.com')continue;
-    const film=link.pathname.match(/^\/(?:[A-Za-z0-9_-]+\/)?film\/([a-z0-9][a-z0-9-]*)\/(?:\d+\/)?$/i);
-    if(film&&!slug)slug=film[1].toLowerCase();
-    if(!watchedDate)watchedDate=dayFrom(link.pathname);
-   }
-   const stars=body.match(/\brated-(10|[1-9])\b/)?.[1];
-   const viewing=attr(open,'data-viewing-id')||decode(attr(open,'data-object-id')||'').match(/^viewing:(\d+)$/)?.[1]||null;
-   rows.push({lid,slug,watchedDate,ratingAtEntry:stars?Number(stars)/2:null,rewatch:rewatchOf(match[0]),viewingId:viewing&&/^\d{1,20}$/.test(viewing)?viewing:null});
-  }
-  return {challenge,rows,next:/<a\b[^>]*\bclass=(["'])[^"']*\bnext\b[^"']*\1/i.test(html)};
  }
  // The entry key. A row with a viewing id is its own entry. A row without one cannot be told apart from another viewing
  // of the same film on the same day, so it belongs to a day entry, `day:<lid:…|slug:…>|<date>`, that counts viewings.
@@ -299,7 +260,7 @@ const LetterboxdDiary=(()=>{
     mark('diary_page_fetch','enter',{page});
     // AIR-604 (ADR 0211 decision 5): the shared Letterboxd cooldown; the feed is a Diary-class URL (ADR 0275 decision 7). An enforced cooldown reads nothing and reports the existing non-charging `rate_limited` outcome.
     const coordinator=typeof UpstreamCooldown==='undefined'?null:UpstreamCooldown.createCoordinator(env,{caller:'letterboxd-diary',traffic:false});
-    let response;const request=[feedUrl(username),{headers:{...HEADERS,Accept:'application/rss+xml'},redirect:'manual',signal:AbortSignal.timeout(15000)}];const call=(...args)=>{invoked=true;invokedAt=Date.now();return fetch(...args);};try{response=await(coordinator?coordinator.guard(call):call)(...request);}catch(skip){if(skip?.code!=='upstream_cooldown')throw skip;response=null;blocked=skip;}
+    let response;const request=[feedUrl(username),{headers:{...HEADERS},redirect:'manual',signal:AbortSignal.timeout(15000)}];const call=(...args)=>{invoked=true;invokedAt=Date.now();return fetch(...args);};try{response=await(coordinator?coordinator.guard(call):call)(...request);}catch(skip){if(skip?.code!=='upstream_cooldown')throw skip;response=null;blocked=skip;}
     if(response)seen(response);
     if(!response){mark('diary_page_fetch','exit',{page,status:'cooldown'});receipt('cooldown_skip');
      // ADR 0260 decision 8: the bounded blocking key and deadline travel in the stop reason (`upstream_cooldown@<key>@<untilMs>@<reason>@_page_N`; the prefix `upstream_cooldown` is what every reader matches), so the slot Event and the read model can tell a general skip from a class skip.
@@ -320,8 +281,8 @@ const LetterboxdDiary=(()=>{
      if(challenge)fail('blocked','challenge_page_'+page);
      else fail(outcomeOf(response.status),'http_'+response.status+'_page_'+page);}
     else{
-     // A 200 with a known challenge signal is a BLOCKED answer, never a Diary page: the status and the headers are recorded first and alone (no body is read for them), and a failed body read
-     // cannot hide them. A challenge page behind a 200 without a header is found by the shared classifier in the one body read below, not only by the page parser's own marker.
+     // A 200 with a known challenge signal is a BLOCKED answer, never a feed: the status and the headers are recorded first and alone (no body is read for them), and a failed body read
+     // cannot hide them. A challenge page behind a 200 without a header is found by the shared classifier in the one body read below.
      const early=coordinator?await coordinator.after('letterboxd',{status:200,headers:response.headers,html:''}):null;
      if(early&&early.reason==='challenge'){mark('diary_page_fetch','exit',{page,status:200,challenge:true});receipt('challenge_200_header',{challenge:true,origin:'header'});fail('blocked','challenge_page_'+page);}
      else{
@@ -420,6 +381,6 @@ const LetterboxdDiary=(()=>{
   }
   return body;
  }
- return {KEYS,enabled,pageUrl,feedUrl,parsePage,parseFeed,feedConflicts,feedGap,keyRows,dayGroups,mergeRows,summarize,ratingEvidence,syncHistory,readHistory,loadHistory:env=>loadJSON(env,KEYS.history),
+ return {KEYS,enabled,feedUrl,parseFeed,feedConflicts,feedGap,keyRows,dayGroups,mergeRows,summarize,ratingEvidence,syncHistory,readHistory,loadHistory:env=>loadJSON(env,KEYS.history),
   cursorMigrated,joinProgress,mergeCursor,readCursor,putCursor,emptyState};
 })();

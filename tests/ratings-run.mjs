@@ -9,7 +9,7 @@ function setup({pages=12,extra={}}={}){
  const {clock,FakeDate,crypto}=makeClock(T0),net=makeNetwork(),bucket=makeBucket();
  const ctx=loadContext({net,clock,FakeDate,crypto});
  const env=baseEnv(bucket,{...SEPARATE,...extra});
- if(pages)diaryPages(net,{pages});
+ if(pages)diaryPages(net);
  return {clock,net,bucket,ctx,env,R:g(ctx,'LetterboxdRatings')};
 }
 const at=ms=>new Date(ms).toISOString();
