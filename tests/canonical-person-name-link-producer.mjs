@@ -147,6 +147,56 @@ const budgetOf=max=>{const gate={n:0,canStart:()=>++gate.n<=max};return gate;};
  assert.equal(done.report.nameLink?.claimed,3,JSON.stringify(done.report));
 }
 
+// ---- a LOCAL stop between any two link writes is not a failure of the link (ADR 0219): the step is partial, nothing is counted, and the next run finishes ----
+{
+ const lb=lbPage({actors:castOf(['Neo','Trinity'])}),tm=tmdbOf(['Neo','Trinity']);
+ const whole=budgetOf(Infinity);await quiet(async()=>step(await prepared(),upstream({lb,tm}),at(11),{budget:whole}));
+ const first=whole.n-2; // the linker's first question: the last three are one per pair
+ const holdAt=(k,onStop)=>{let asks=0;return {canStart:()=>true,writesHeld:async()=>++asks>=k&&(onStop?onStop():true)};};
+ const STOPS={budget:()=>({budget:budgetOf(first-1)}),held:()=>({budget:holdAt(first)}),
+  lease:w=>({budget:holdAt(first,()=>{sqlite(w.file,"UPDATE projection_run SET lease_id='lease-taken-aaaaaaaa' WHERE projection='catalog_enrichment'");return false;})}),
+  control:w=>({budget:holdAt(first,()=>{sqlite(w.file,'UPDATE catalog_enrichment_control SET generation=generation+1,revision=revision+1');return false;})})};
+ const counters=w=>rows(w.file,"SELECT json_extract(film_json,'$.nameLink.failures') AS f,json_extract(film_json,'$.nameLink.transportStreak') AS t FROM catalog_enrichment_state WHERE part='film'")[0];
+ for(const [reason,over] of Object.entries(STOPS)){
+  const w=await prepared();
+  const [cut]=await quiet(()=>step(w,upstream({lb,tm}),at(11),over(w)));
+  assert.equal(cut.state,'partial',reason+' '+JSON.stringify(cut));
+  assert.equal(cut.report.partial,reason);
+  assert.equal(cut.report.nameLink.deferred,3,reason);
+  assert.equal(cut.report.nameLink.claimed,0,reason);
+  assert.deepEqual(liveRow(w.file).map(row=>[row.status,row.reason,row.failures,row.retry_at]),[['due','name_link_pending',0,null]],reason);
+  assert.deepEqual(counters(w),{f:0,t:0},reason);
+ }
+ // between the two writes of one pair (an existing TMDB Person): the evidence is kept, the merge waits for the next run
+ const existing=async()=>{const w=await prepared();await mutatePerson(w.env,{id:'person:tmdb_actor/100',expectedRevision:0,at:T,person:{roleId:'tmdb_actor/100',contractVersion:1,aliases:[{kind:'name',value:'Neo'}]}});return w;};
+ const w=await existing(),one=lbPage({actors:castOf(['Neo'])}),oneTm=tmdbOf(['Neo']);
+ const uncut=budgetOf(Infinity);await quiet(async()=>step(await existing(),upstream({lb:one,tm:oneTm}),at(11),{budget:uncut}));
+ // the pair asks twice: find the question before its merge by the order of the pairs
+ let cut=null,target=null;
+ for(let k=uncut.n;k>0&&!target;k--){
+  const probe=await existing();
+  const [result]=await quiet(()=>step(probe,upstream({lb:one,tm:oneTm}),at(11),{budget:budgetOf(k-1)}));
+  if(result.state==='partial'&&rows(probe.file,"SELECT 1 AS x FROM person_record_external_id WHERE record_id='person:actor/neo' AND scheme='tmdb_person'").length&&holder(probe.file,'person:tmdb_actor/100')!=='person:actor/neo'){target=probe;cut=result;}
+ }
+ assert.ok(target,'a stop between the evidence and the merge was reached');
+ assert.equal(cut.report.partial,'budget');
+ assert.deepEqual(liveRow(target.file).map(row=>[row.status,row.failures,row.retry_at]),[['due',0,null]]);
+ const [done]=await quiet(()=>step(target,upstream({lb:one,tm:oneTm}),at(12)));
+ assert.equal(done.report.nameLink.linked,1,JSON.stringify(done.report));
+ assert.equal(holder(target.file,'person:tmdb_actor/100'),'person:actor/neo');
+}
+
+// ---- a signal that reopens the Film's credits drops the link's counters ----
+{
+ const w=await prepared();
+ const lb=lbPage({actors:castOf(['Neo'])}),noDirector=tmdbMovie([KEANU],[{id:12,name:'Лана',original_name:'Lana',job:'Writer'}]);
+ await quiet(()=>step(w,upstream({lb,tm:noDirector}),at(11)));
+ const link=()=>rows(w.file,"SELECT json_extract(film_json,'$.nameLink') AS link FROM catalog_enrichment_state WHERE part='film'")[0].link;
+ assert.ok(link());
+ await rearm(w,'letterboxd','b',at(20));
+ assert.equal(link(),null);
+}
+
 // ---- repeated failures back off and escalate (ADR 0219): the source's successful answers do not reset the link's counters ----
 const later=async(w,fetchImpl,seconds,over={})=>{const lease=await S.acquireLease(w.env,{leaseId:'lease-t'+seconds+'-aaaaaaaa',now:at(seconds-1)});if(lease.acquired)w.leaseId=lease.leaseId;return (await quiet(()=>step(w,fetchImpl,at(seconds),over)))[0];};
 const DAY=86400;

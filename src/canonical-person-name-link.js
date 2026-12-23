@@ -68,9 +68,10 @@ function judge(pair,facts){
 }
 
 // The facts of `judge`, asserted again inside the writing batch (the revisions of both Persons are fenced by the writers themselves).
-function guardsFor(filmId,tmdbId,pair,plan){
+function guardsFor(filmId,tmdbId,pair,plan,fence){
  const left=letterboxdRecords(pair.slug),right=tmdbRecords(pair.tmdbId),holders=JSON.stringify([plan.letterboxd,...(plan.tmdb?[plan.tmdb]:[])]);
  return [
+  ...fence,
   anchorGuard(filmId,tmdbId),
   {sql:'EXISTS (SELECT 1 FROM film_person_credit_record WHERE film_id=? AND record_id=? AND role=?)',params:[filmId,plan.recordId,plan.role]},
   {sql:"NOT EXISTS (SELECT 1 FROM person_record_external_id WHERE record_id IN (SELECT record_id FROM person_record WHERE person_id IN "+IN_LIST+") AND conflicting=1 AND ((scheme='tmdb_person' AND value=?) OR (scheme='letterboxd_person' AND value=?)))",params:[holders,pair.tmdbId,pair.slug]},
@@ -82,23 +83,26 @@ function guardsFor(filmId,tmdbId,pair,plan){
  ];
 }
 
-async function apply(env,{filmId,tmdbId,at},pair,plan,revisions){
- const guards=guardsFor(filmId,tmdbId,pair,plan);
+// -> false when `canWrite` stopped the pair between its two writes (the evidence is kept and the next run merges from it).
+async function apply(env,{filmId,tmdbId,at,canWrite,guards:fence=[]},pair,plan,revisions){
+ const guards=guardsFor(filmId,tmdbId,pair,plan,fence);
  let revision=revisions.get(plan.letterboxd)??0;
  if(!plan.stored){
   const written=await writeRecordEvidence(env,{personId:plan.letterboxd,expectedRevision:revision,at,guards,records:[{recordId:plan.recordId,source:'letterboxd',externalIds:[{scheme:'tmdb_person',value:pair.tmdbId,trusted:true,source:'tmdb',obtained:'bridge',observedAt:at,provenance:{rule:NAME_LINK_RULE,film:filmId,tmdbMovie:tmdbId,role:plan.role,names:pair.names}}]}]});
   revision=written.revision;
  }
- if(!plan.tmdb)return;
+ if(!plan.tmdb)return true;
+ if(!plan.stored&&canWrite&&!await canWrite())return false;
  const personIds=[plan.letterboxd,plan.tmdb];
  const mergeId=NAME_LINK_RULE+':'+await evidenceDigest({slug:pair.slug,tmdbId:pair.tmdbId,personIds:[...personIds].sort()});
  await mergePersons(env,{mergeId,personIds,expectedRevisions:{[plan.letterboxd]:revision,[plan.tmdb]:revisions.get(plan.tmdb)??0},basis:'external_bridge',guards,at});
+ return true;
 }
 
 // THE PER-FILM ENTRY POINT (C1 credits step, and the later backfill over existing Films: it depends on no tick, lease or plan). `letterboxd` and `tmdb` are the complete credit lists of the two sources for this Film
 // ([{role,key,name,nameOnly?}] and [{role,key,name,originalName}]); `tmdbId` is the movie the TMDB list answers for, and must be the Film's trusted TMDB movie. The Letterboxd credits must already be stored.
 // `limit` bounds how many pairs are WRITTEN by this call (D1 bounds the queries of one invocation; a failing pair does not use it up, and at most four times `limit` are attempted), and `canWrite` (optional, async) is asked before
-// every pair; the rest are returned as `deferred` and are decided again by the next run. A merge the stored evidence refuses (`person_merge_unproven`) is a conflict, not a failure: a retry cannot change it.
+// every writing batch (a pair has two: the evidence and the merge); `guards` (optional, [{sql,params}]) are the caller's fence, asserted inside every batch; the rest are returned as `deferred` and are decided again by the next run. A merge the stored evidence refuses (`person_merge_unproven`) is a conflict, not a failure: a retry cannot change it.
 // Returns {state: 'done'|'inactive'|'unanchored'|'unavailable', linked, claimed, already, skipped, conflicts, ambiguous, failed, deferred}; it throws only for an invalid call.
 export async function linkFilmCreditNames(env,input){
  const filmId=input?.filmId,tmdbId=String(input?.tmdbId??''),at=input?.at,limit=input?.limit??null;
@@ -124,7 +128,7 @@ export async function linkFilmCreditNames(env,input){
   if((limit!==null&&(writes>=limit||attempts>=limit*4))||(input.canWrite&&!await input.canWrite())){out.deferred.push(ref);continue;}
   attempts+=1;
   try{
-   await apply(env,{filmId,tmdbId,at},pair,plan,facts.revisions);
+   if(!await apply(env,{filmId,tmdbId,at,canWrite:input.canWrite,guards:input.guards},pair,plan,facts.revisions)){out.deferred.push(ref);continue;}
    out[plan.status].push({...ref,personId:plan.letterboxd});
    writes+=1;
   }catch(error){

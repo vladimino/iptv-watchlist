@@ -701,15 +701,23 @@ export async function processFilm(env,{filmId,leaseId,generation,now,tools,fetch
      if(!fresh)await putRow(env,ctx,waiting);
      else{
       {const stop=await mayWrite();if(stop)return partial(report,stop);}
+      // A local stop (budget, publication hold, lost lease or control) is not a failure of the link (ADR 0219): it is remembered, asked before every batch and returned as `partial`, leaving the row due and its counters as they are.
+      const lease=Plan.leaseGuard(leaseId,now),fence=Plan.controlGuard(generation);
+      let stopped=null;
+      const holds=async guard=>Number((await one(db(env),'SELECT CASE WHEN '+guard.sql+' THEN 1 ELSE 0 END AS ok',guard.params))?.ok)===1;
+      const localStop=async()=>stopped||=await mayWrite()||(!await holds(lease)?'lease':!await holds(fence)?'control':null);
       let answer=answers.tmdb;
       if(!answer){
        try{answer=await sources.fetchTmdb(env,{id:tmdbAnchor.value,coordinator,fetchImpl});}
        catch(error){logFilmFailure(filmId,filmFailure(error,'fetch'),{source:'tmdb'});answer={status:'transport',reason:'network_error'};}
        report.fetched.push('tmdb');
       }
-      const result=answer.status==='ok'&&answer.credits?.status==='ok'?await linkFilmCreditNames(env,{filmId,tmdbId:tmdbAnchor.value,letterboxd:fresh,tmdb:answer.credits.items,at:now,limit:NAME_LINK_LIMIT,canWrite:async()=>!await mayWrite()}):null;
+      const result=answer.status==='ok'&&answer.credits?.status==='ok'?await linkFilmCreditNames(env,{filmId,tmdbId:tmdbAnchor.value,letterboxd:fresh,tmdb:answer.credits.items,at:now,limit:NAME_LINK_LIMIT,guards:[lease,fence],canWrite:async()=>!await localStop()}):null;
       report.nameLink=nameLinkCounts(result);
       if(result&&['linked','claimed','ambiguous','conflicts','failed'].some(name=>report.nameLink[name]))console.log(JSON.stringify({event:'c1_name_link',filmId,...report.nameLink}));
+      // a batch refused by the fence itself arrives as a failed pair: ask again before counting it
+      if(result?.failed.length)await localStop();
+      if(stopped)return partial(report,stopped);
       // the ordinary outcome arithmetic (ADR 0219), over the link's OWN counters
       const settle=async(reason,outcome)=>{
        const next=Plan.afterOutcome({...waiting,failures:before.failures,transportStreak:before.transportStreak,pendingSince:before.pendingSince},outcome||{type:'repairable',signature:reason,responseDigest:await sha({source:'tmdb',reason})},now);
