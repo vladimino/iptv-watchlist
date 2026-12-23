@@ -1,12 +1,12 @@
 // Owner-only identity work inventory behind the existing Cloudflare Access application: GET /api/admin/identity-work (AIR-527, ADR 0170).
 // Four typed lanes over the current owners (the Watchlist admission ledger is the fourth, ADR 0186): the Limbo Film and Discovery observation evaluation (read unchanged through adminLimboLoad),
 // and the Letterboxd rated candidates of ONE archive per request. The only storage calls are R2 `get` and `head` of named objects, one
-// delimiter `list` of letterboxd/imports/, and one bounded D1 SELECT of film_rated_admission for the page archive. It never calls identity-step,
+// delimiter `list` of letterboxd/imports/, and one bounded D1 SELECT of film_rated_admission for the page archive and one of film_external_id for the page's Film rows. It never calls identity-step,
 // TMDB, Letterboxd, a continuation, a ZIP, a writer or a Task, and it never writes or repairs the derived registry.
 // The contract is docs/reference/domain/identity-work-inventory.md and ADR 0170.
 const IDENTITY_WORK_CURSOR_MAX=6000;
 const IDENTITY_WORK_ADMISSION_CAP=5000;
-const IDENTITY_WORK_SOURCES=['letterboxd/imports/registry.json','letterboxd/imports/<archiveSha256>/rated-candidates.json','letterboxd/imports/ (delimiter list)','film_rated_admission (D1)','watchlist_admission_pending (D1)','letterboxd/facts/scans/diary-identity.json (Ratings documents)'];
+const IDENTITY_WORK_SOURCES=['letterboxd/imports/registry.json','letterboxd/imports/<archiveSha256>/rated-candidates.json','letterboxd/imports/ (delimiter list)','film_rated_admission (D1)','film_external_id (D1)','watchlist_admission_pending (D1)','letterboxd/facts/scans/diary-identity.json (Ratings documents)'];
 
 function identityWorkPinOf(registryToken,limboPin){
  return ['I1',encodeURIComponent(registryToken),encodeURIComponent(limboPin??'')].join('|');
@@ -89,6 +89,17 @@ async function identityWorkReadAdmissions(env,sha){
   const rows=await FilmPersonAuthority.many(db,'SELECT film_id,tmdb,source_code,archive_sha256 FROM film_rated_admission WHERE archive_sha256=? LIMIT '+(IDENTITY_WORK_ADMISSION_CAP+1),[sha]);
   return rows.length>IDENTITY_WORK_ADMISSION_CAP?null:rows;
  }catch{return null;}
+}
+// AIR-1033: one bounded SELECT for the Film rows of this page: the confirmed TMDB movie claim of each. An unreadable read offers no id and does not fail the list.
+async function identityWorkTmdbIds(env,rows){
+ const keys=IdentityWorkInventory.filmClaimKeys(rows);
+ if(!keys.length)return rows;
+ try{
+  const db=FilmPersonAuthority.database(env);
+  if(!db)return rows;
+  const claims=await FilmPersonAuthority.many(db,"SELECT k.id AS id,t.value AS tmdb FROM (SELECT json_extract(value,'$[0]') AS id,json_extract(value,'$[1]') AS scheme,json_extract(value,'$[2]') AS value FROM json_each(?)) k CROSS JOIN film_external_id t ON t.film_id=CASE k.scheme WHEN 'film' THEN k.value ELSE (SELECT o.film_id FROM film_external_id o WHERE o.scheme=k.scheme AND o.value=k.value AND o.trusted=1 AND o.conflicting=0) END AND t.scheme='tmdb' AND t.trusted=1 AND t.conflicting=0",[JSON.stringify(keys)]);
+  return IdentityWorkInventory.attachTmdbIds(rows,claims);
+ }catch{return rows;}
 }
 async function identityWorkLimbo(env,hasPin,nowMs){
  let snapshot;
@@ -210,7 +221,7 @@ async function adminIdentityWorkRoute(request,env,url){
   if(at+1<order.length)next={lane,sha:order[at+1],after:'',etag:null};
   break;
  }
- const outRows=IdentityWorkInventory.attachHints(rows);
+ const outRows=IdentityWorkInventory.attachHints(await identityWorkTmdbIds(env,rows));
  const coverage={};
  if(IdentityWorkInventory.laneEnabled(query,'film'))coverage.film=identityWorkLaneCoverage('film',limbo);
  if(IdentityWorkInventory.laneEnabled(query,'epg_observation'))coverage.epg_observation=identityWorkLaneCoverage('epg_observation',limbo);
