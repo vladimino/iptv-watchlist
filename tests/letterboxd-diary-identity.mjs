@@ -790,7 +790,7 @@ assert.deepEqual([pending().Cls1.attempts, pending().Cls1.reason], [0, 'deferred
   {
     const noYear = base().replace(' (2020)"', '"').replace(/"releasedEvent":\[[^\]]*\]/, '"releasedEvent":[]');
     const twoYears = base().replace('"startDate":"2020"', '"startDate":"2021"');
-    // ADR 0276: a movie page without a year is admissible; the TMDB document is read and compared by title.
+    // ADR 0277: a movie page without a year is admissible; the TMDB document is read and compared by title.
     const free = await chain({pageHtml: noYear});
     assert.deepEqual([free.out.state, free.out.admits, free.requested], ['tmdb_movie', true, true], 'missing page year');
     for (const [label, pageHtml, reason] of [['contradictory OG and JSON-LD years', twoYears, 'page_year_inconsistent']]) {

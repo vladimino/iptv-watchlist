@@ -31,7 +31,7 @@
 //   - the item names its own code (the archive candidate's boxd.it code) and its archive digest; the digest
 //     is the evidence row's source scope, so archive provenance survives the admission;
 //   - the follow answer is a complete film page naming exactly one TMDB movie id of type `movie`, with a
-//     page title and no contradicting page years, a movie page may show none (ADR 0276; the existing typed check states of the rated-admission domain);
+//     page title and no contradicting page years, a movie page may show none (ADR 0277; the existing typed check states of the rated-admission domain);
 //   - every code AND path the page itself names agrees with this item and its landing, and present-but-
 //     unreadable evidence refuses (the parser distinguishes a present invalid or conflicting field from
 //     absence; this proof keeps that distinction): a present shortlink or page code field naming another

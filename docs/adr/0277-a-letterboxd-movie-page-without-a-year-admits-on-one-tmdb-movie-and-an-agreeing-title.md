@@ -1,4 +1,4 @@
-# ADR 0276: A Letterboxd movie page without a year admits on one TMDB movie id and an agreeing title
+# ADR 0277: A Letterboxd movie page without a year admits on one TMDB movie id and an agreeing title
 
 **Status:** Accepted  
 **Original decision date:** 2026-12-22 (Product Owner)  

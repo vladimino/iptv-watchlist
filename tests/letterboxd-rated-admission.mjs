@@ -117,7 +117,7 @@ assert.equal(validatedRetryExpected({candidates: retryRows}, ['103U'], {}).ok, f
     const out = check(['900001'], ['movie'], detail);
     assert.deepEqual([out.state, out.outcome, out.retryClass, out.admits], [state, outcome, 'definite', false], label);
   }
-  // the movie path's page evidence is mandatory: a non-empty title and no contradicting years (ADR 0276), no caller fallback, refused before TMDB is asked (the live `verifyPage` reasons)
+  // the movie path's page evidence is mandatory: a non-empty title and no contradicting years (ADR 0277), no caller fallback, refused before TMDB is asked (the live `verifyPage` reasons)
   for (const [label, evidence, outcome] of [
     ['two years', {...evidenceOf(['900001'], ['movie']), years: [2020, 2021]}, 'page_year_inconsistent'],
     ['no title', {...evidenceOf(['900001'], ['movie']), title: null}, 'title_missing'],
@@ -128,7 +128,7 @@ assert.equal(validatedRetryExpected({candidates: retryRows}, ['103U'], {}).ok, f
       assert.deepEqual([out.state, out.outcome, out.retryClass, out.admits], ['page_refused', outcome, 'definite', false], label + ': a caller fallback never makes it admit');
     }
   }
-  // ADR 0276: a movie page without a year admits on an agreeing title; the TMDB release year is not compared. A TV page still needs its year.
+  // ADR 0277: a movie page without a year admits on an agreeing title; the TMDB release year is not compared. A TV page still needs its year.
   for (const years of [[], undefined]) {
     const evidence = {...evidenceOf(['900001'], ['movie']), years};
     const fetched = {html: markup(['900001'], ['movie'])};

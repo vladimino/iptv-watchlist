@@ -171,7 +171,7 @@ async function classifyDiaryPage({lid,slug,page},tools){
   return conflict('mismatch',observed.state==='tmdb_unreadable'?'tmdb_malformed':(observed.outcome||'tmdb_malformed'));
  }
  if(!evidence.title)return unreadable('title_missing');
- // ADR 0276: a movie page may show no year (the year stays unknown); a TV page still needs exactly one.
+ // ADR 0277: a movie page may show no year (the year stays unknown); a TV page still needs exactly one.
  if(evidence.years.length>1)return unreadable('page_year_inconsistent');
  if(!evidence.years.length&&observed.state==='page_tv')return unreadable('page_year_missing');
  return {state:'page_ok',tmdb:observed.tmdbId,scheme:observed.state==='page_tv'?'tmdb_tv':'tmdb',title:evidence.title,year:evidence.years[0]??null,path:evidence.path};

@@ -904,7 +904,7 @@ const OCC = {firstSeenSnapshotId: 'snap-9', firstSeenVersion: 4, queuedAt: STAMP
   assert.deepEqual(rows(f.file, 'SELECT lid FROM personal_diary_backlog UNION ALL SELECT lid FROM personal_diary_identity'), []);
 }
 
-// ===== 27. AIR-815 / ADR 0276: a movie page with no year (the real shape of `Ebcw`, "Death Stranding") =====
+// ===== 27. AIR-815 / ADR 0277: a movie page with no year (the real shape of `Ebcw`, "Death Stranding") =====
 // Real markup (no rel tags), `data-tmdb-id` of type movie, no year anywhere; TMDB holds release_date "" and status Planned.
 const yearless = (lid, slug, {tmdbAttrs = 'data-tmdb-type="movie" data-tmdb-id="1061741"', title = 'Death Stranding', years = [], extra = ''} = {}) => {
   const og = years[0] ? title + ' (' + years[0] + ')' : title;

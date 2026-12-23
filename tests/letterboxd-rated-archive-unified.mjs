@@ -167,7 +167,7 @@ const admit=(env,over={},options=fenced)=>admitRatedArchiveUnified(env,{item:ite
  assert.equal(snapshot(f.file),before,'replay writes nothing: one Film, two claims, two receipts, one evidence row');
 }
 
-// ===== 4b. ADR 0276 (AIR-815): a movie page without a year (the real page minus its years) admits with the year unknown; two years stay refused =====
+// ===== 4b. ADR 0277 (AIR-815): a movie page without a year (the real page minus its years) admits with the year unknown; two years stay refused =====
 {
  const strip=html=>html.replace(/(<meta[^>]*property="og:title"[^>]*content="[^"]*?) \(\d{4}\)"/,'$1"').replace(/"releasedEvent"\s*:\s*\[[\s\S]*?\],?/,'').replace(/,(\s*})/g,'$1');
  const bare=strip(REAL);

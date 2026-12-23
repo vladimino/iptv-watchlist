@@ -1,4 +1,4 @@
-# AIR-815: a Letterboxd movie page without a year (ADR 0276)
+# AIR-815: a Letterboxd movie page without a year (ADR 0277)
 
 22 December 2026, offline only: local tests on the real migration chain with invented fetch answers. No production read or write by this change.
 

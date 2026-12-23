@@ -209,7 +209,7 @@ function ownChecks(entry,obs){
  if(!name||!obs.title)review.push('title_missing');
  else if(normTitle(obs.title)!==name){if(obs.aliases.some(alias=>normTitle(alias)===name))review.push('title_alias_only');else conflict.push('title_differs');}
  if(obs.years.length>1)review.push('page_year_inconsistent');
- // ADR 0276: a page without a year (an unreleased film) is not a finding; there is nothing to compare the export year with.
+ // ADR 0277: a page without a year (an unreleased film) is not a finding; there is nothing to compare the export year with.
  else if(!obs.years.length){}
  else if(!entry.year)review.push('export_year_missing');
  else{const delta=Math.abs(obs.years[0]-entry.year);if(delta===1)review.push('year_off_by_one');else if(delta>1)conflict.push('year_disagrees');}

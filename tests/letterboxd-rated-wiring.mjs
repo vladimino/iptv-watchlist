@@ -119,7 +119,7 @@ const claimsOf = (file, filmId) => rows(file, "SELECT scheme,value,trusted,confl
   assert.ok(out.rating && (out.rating.watched !== undefined || Object.keys(out.rating).length > 0), 'rating tail ran: ' + JSON.stringify(out.rating));
 }
 
-// ===== 1b. ADR 0276 (AIR-815): a movie page with no year, export with no year, TMDB release_date "" -> admitted by the step =====
+// ===== 1b. ADR 0277 (AIR-815): a movie page with no year, export with no year, TMDB release_date "" -> admitted by the step =====
 {
   const file = fresh(), env = world(file);
   setDocD1(file, KEY, candidateDoc('wr0y', 'Wired Unreleased', null));
