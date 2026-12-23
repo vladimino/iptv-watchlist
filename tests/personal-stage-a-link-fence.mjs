@@ -2,6 +2,7 @@
 // instead and never write that document; a Diary film without a Film claim is kept as a source observation and does not cost the rest of the page.
 // Real built Worker bundle, scratch SQLite on the active migration chain, synthetic data only.
 import assert from 'node:assert/strict';
+import {feedOfPage,tmdbOf} from './letterboxd-feed-fixture.mjs';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -294,7 +295,7 @@ for(const [name,stored,at,expected] of [
  assert.deepEqual(owed.pendingEvidence,pendingEvidence);
 }
 
-// The Diary step end to end: the identity check of the same step admits an unknown film (stubbed here), its kept rating becomes a fact at once and the run names it as added.
+// The Diary step end to end (ADR 0275): the feed names each movie by its TMDB id. A Film without a Letterboxd id gets its facts by film id, without a lid; only lids are offered to the identity check.
 {
  const env=await world({flipped:true}),Runs=vm.runInContext('LetterboxdRatings',context),Identity=vm.runInContext('LetterboxdDiaryIdentity',context),resolve=Identity.resolve;
  env.DB.sql(FILM_PERSON_D1);
@@ -302,20 +303,23 @@ for(const [name,stored,at,expected] of [
  await Ratings.casOwned(env,QUEUE,null,()=>({schemaVersion:2,films:{},droppedRefs:0,migratedAt:at}));
  await Ratings.casOwned(env,CURSOR,null,()=>({schemaVersion:2,coverage:{newestWatchedDate:null,oldestWatchedDate:null,reachedEnd:false},resumePage:null,writer:{runId:'ratings-storage-migrate',step:'migrate'}}));
  const now=new Date(),day=new Date(now-86400000).toISOString().slice(0,10);
- network=async url=>new Response(diaryPage([diaryRow('old1',8,day,'v1'),diaryRow('none',7,day,'v2'),diaryRow('bare',6,day,'v3')]),{status:200,headers:{'content-type':'text/html'}});
+ // ADR 0275: the step reads the feed. The resolver seam gives each item a Film and the lid the claims below are about.
+
+ env.DB.sql(`INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting) VALUES ('film:old','tmdb','${tmdbOf('old1')}',1,0);`+['none','bare'].map(lid=>filmSql('film:'+lid)+claimSql('film:'+lid,'tmdb',tmdbOf(lid))).join(''));
+ network=async url=>new Response(feedOfPage(diaryPage([diaryRow('old1',8,day,'901'),diaryRow('none',7,day,'902'),diaryRow('bare',6,day,'903')]),'example'),{status:200,headers:{'content-type':'application/rss+xml'}});
  await Facts.applyDiaryEvidence(env,[item('earlier')]);env.DB.sql(filmSql('film:earlier')+claimSql('film:earlier','letterboxd','earlier'));
  let offered=null;
- Identity.resolve=async(_env,items)=>{offered=items.map(item=>item.lid);env.DB.sql(filmSql('film:none')+claimSql('film:none','letterboxd','none'));return {labels:new Map(),counts:{}};};
+ Identity.resolve=async(_env,items)=>{offered=items.map(item=>item.lid);return {labels:new Map(),counts:{}};};
  try{
   const started=await Runs.start(env,{trigger:'scheduled',slotKey:'2026-12-22T1630'});assert.equal(started.created,true,JSON.stringify(started));
   const reply=await Runs.step({...env,LETTERBOXD_USERNAME:'example',EPG_XML_URL:'https://epg.example/x.xml'},{runId:started.runId});
   const run=plain((await Ratings.readOwned(env,RUN)).value);
-  assert.equal(reply.step.phase,'diary');assert.deepEqual([...offered].sort(),['bare','none','old1']);
-  assert.deepEqual(await facts(env),['film:earlier:rating','film:earlier:watched','film:none:rating','film:none:watched','film:old:rating','film:old:watched']);
-  assert.equal(run.diary.facts.written,3);assert.equal(run.diary.facts.unresolved,1);
+  assert.equal(reply.step.phase,'diary');assert.deepEqual([...offered],['old1']);
+  assert.deepEqual(await facts(env),['film:bare:rating','film:bare:watched','film:earlier:rating','film:earlier:watched','film:none:rating','film:none:watched','film:old:rating','film:old:watched']);
+  assert.equal(run.diary.facts.written,4);assert.equal(run.diary.counts.unresolved,0);
   const page1=run.diary.pageChanges['1'];
   assert.equal(page1.state,'applied');assert.equal(page1.incomplete,undefined);
-  assert.deepEqual(page1.added.map(film=>[film.id,film.rating]).sort(),[['earlier',4],['none',3.5],['old1',4]],'the film without a claim is not news');
+  assert.deepEqual(page1.added.map(film=>[film.id,film.rating]).sort(),[['earlier',4],['old1',4],['tmdb_'+tmdbOf('bare'),3],['tmdb_'+tmdbOf('none'),3.5]]);
   assert.deepEqual(await aliases(env),FROZEN);
  }finally{Identity.resolve=resolve;network=()=>{throw new Error('no network');};}
 }

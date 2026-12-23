@@ -60,6 +60,8 @@ function compareHistoryEvents(a,b){
 }
 // Builds the full ordered list. `filmIds` are the stored ids of this film the legacy log may use (its lid and tmdb_<n>).
 // `diary` is {history, link} from the route: the stored Diary history and the result of diaryLink; omitted, no Diary is read.
+const diaryEntryByLid=(entry,link)=>link?.status==='linked'&&entry?.identity?.type==='letterboxd_lid'&&entry.identity.value===link.lid;
+const diaryEntryLinked=(entry,link,filmId=null)=>diaryEntryByLid(entry,link)||!!filmId&&entry?.filmId===filmId;
 function buildFilmHistory({filmId,filmIds=[filmId],bundle=null,factRecord=null,legacyLog=null,profile=null,versionChecks={},diary=null}){
  const events=[],notes=[];
  const predictions=[];
@@ -78,8 +80,9 @@ function buildFilmHistory({filmId,filmIds=[filmId],bundle=null,factRecord=null,l
  }
  const ids=new Set(filmIds.map(String));
  (Array.isArray(legacyLog)?legacyLog:[]).forEach((entry,i)=>{if(ids.has(String(entry?.filmId)))events.push(legacyRatingEvent(entry,i));});
- const diaryEntries=diary?.link?.status==='linked'?Object.values(diary.history?.entries||{}).filter(entry=>entry?.identity?.type==='letterboxd_lid'&&entry.identity.value===diary.link.lid):[];
- for(const entry of diaryEntries)events.push(diaryViewingEvent(entry,diary.link));
+ // An entry belongs to the film by the linked lid, or by its stored film id (ADR 0275: a viewing without a lid).
+ const diaryEntries=Object.values(diary?.history?.entries||{}).filter(entry=>diaryEntryLinked(entry,diary.link,diary.filmId));
+ for(const entry of diaryEntries)events.push(diaryViewingEvent(entry,diaryEntryByLid(entry,diary.link)?diary.link:{lid:entry.identity?.value??null,via:'film_id'}));
  events.sort(compareHistoryEvents);
  if(predictions.some(p=>!historyTime(p.record?.generatedAt)))notes.push('prediction_without_time');
  if(events.some(e=>e.type==='prediction'&&(e.fingerprintPromptVersion===null||e.runId===null)))notes.push('prediction_lineage_unknown');

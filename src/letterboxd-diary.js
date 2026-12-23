@@ -1,7 +1,7 @@
 // Letterboxd Diary viewing history (AIR-51, ADR 0049; the recent window is ADR 0067): one entry per diary row that
 // carries a viewing id, otherwise one entry per film and day that counts its viewings (a lower bound unless one page
-// proved it), kept apart from the current actualRating. A run reads the first diary page only, same origin, no retry
-// and no challenge handling. A row is never itself the rating fact, and absence from the diary never means "not watched".
+// proved it), kept apart from the current actualRating. A run reads the profile RSS feed once (ADR 0275; `parsePage` and
+// `pageUrl` wait for retirement in its step 3), same origin, no retry and no challenge handling. A row is never itself the rating fact, and absence from the diary never means "not watched".
 // LETTERBOXD_DIARY_HISTORY is retired (ADR 0075): enabled is the permanent capability and does not read a binding.
 // Contract: docs/reference/integrations/letterboxd-diary-history.md.
 // Concatenated into the Worker like the other server modules: one global, no exports.
@@ -13,28 +13,28 @@ const LetterboxdDiary=(()=>{
  const HEADERS={'User-Agent':'Mozilla/5.0 (compatible; WatchlistAirtime/1.0)','Accept':'text/html','Accept-Language':'en-US,en;q=0.9'};
  const pageUrl=(username,page)=>`https://letterboxd.com/${username}/diary/`+(page>1?`page/${page}/`:'');
  const feedUrl=username=>`https://letterboxd.com/${username}/rss/`;
- // ADR 0275 delivery step 1: one request for the profile feed before the Diary page, to learn how Letterboxd answers
- // the Worker. It stores nothing and changes the run only through the cooldown it writes: one sanitized `upstream_request` receipt per request. It
- // goes through the same cooldown coordinator, so a plain challenge on it writes the Diary class row (decision 7).
- async function probeFeed(coordinator,username,stamp){
-  let invoked=false,invokedAt=0,httpStatus=null,retryAfter=null,code='transport_error',items=null;
-  try{
-   const call=(...args)=>{invoked=true;invokedAt=Date.now();return fetch(...args);};
-   const response=await(coordinator?coordinator.guard(call):call)(feedUrl(username),{headers:{...HEADERS,Accept:'application/rss+xml'},redirect:'manual',signal:AbortSignal.timeout(10000)});
-   httpStatus=response.status;retryAfter=!!response.headers?.get?.('retry-after');
-   // The status and headers are recorded before any body access, so a failed body read cannot hide a challenge.
-   const early=coordinator?await coordinator.after('letterboxd',{status:httpStatus,headers:response.headers,html:''}):null;
-   // With the coordinator off the header alone still names the challenge.
-   if(early?.reason==='challenge'||(typeof UpstreamCooldown!=='undefined'&&typeof UpstreamCooldown.isChallenge==='function'&&UpstreamCooldown.isChallenge(httpStatus,response.headers,'')))code='status_challenge';
-   else if(httpStatus!==200)code='http_error';
-   else{
-    const body=await response.text();
-    const late=coordinator?await coordinator.after('letterboxd',{status:200,headers:response.headers,html:body}):null;
-    if(late?.reason==='challenge')code='challenge_200_body';
-    else{items=(body.match(/<item>/g)||[]).length;code=/<rss[\s>]/.test(body)?'feed_ok':'unrecognized_feed';}
-   }
-  }catch(e){code=e?.code==='upstream_cooldown'?'cooldown_skip':e?.name==='TimeoutError'||e?.name==='AbortError'?'timeout':'transport_error';}
-  try{console.log(JSON.stringify({event:'upstream_request',caller:'letterboxd-diary',endpoint:'diary_rss_probe',runId:stamp.runId,step:stamp.step,invoked,guard:invoked?null:'cooldown',httpStatus,retryAfter,code,items,latencyMs:invoked?Date.now()-invokedAt:null}));}catch{/* diagnostics never fail a run */}
+ // ADR 0275: the routine read is the profile feed. Only an item with a `letterboxd:watchedDate` is a viewing; every other item (a list, a review without a date) is ignored.
+ // The `guid` number of a `letterboxd-watch-` item is the viewing id. A `letterboxd-review-` number is not verified to be one, so `review` marks it for the stricter merge rule.
+ const XML_ENTITIES={amp:'&',lt:'<',gt:'>',quot:'"',apos:"'"};
+ const unxml=text=>String(text).replace(/&(#x[0-9a-f]+|#\d+|amp|lt|gt|quot|apos);/gi,(whole,name)=>{if(name[0]!=='#')return XML_ENTITIES[name.toLowerCase()];const code=name[1]==='x'||name[1]==='X'?parseInt(name.slice(2),16):Number(name.slice(1));return code<=0x10ffff?String.fromCodePoint(code):whole;});
+ const xmlEscape=text=>text.replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;');
+ const calendar=value=>/^\d{4}-\d{2}-\d{2}$/.test(value)&&new Date(Date.parse(value+'T00:00:00Z')||0).toISOString().slice(0,10)===value?value:null;
+ // {recognized, items, rows}: `recognized` only for a complete RSS document; a truncated one is not read. CDATA (review text) becomes plain text first, so markup inside it can never pose as a field or an item.
+ function parseFeed(xml){
+  const text=String(xml).replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g,(whole,inner)=>xmlEscape(inner));
+  if(!/<rss[\s>]/.test(text)||!/<\/rss>\s*$/.test(text)||/<!\[CDATA\[/.test(text))return {recognized:false,items:0,rows:[]};
+  const rows=[];let items=0;
+  for(const match of text.matchAll(/<item>([\s\S]*?)<\/item>/g)){
+   items++;
+   const field=name=>{const found=match[1].match(new RegExp('<'+name+'(?:\\s[^>]*)?>([^<]*)</'+name+'>'));return found?unxml(found[1]).trim():null;};
+   const watchedDate=calendar(field('letterboxd:watchedDate')||'');if(!watchedDate)continue;
+   const guid=(field('guid')||'').match(/^letterboxd-(watch|review)-(\d{1,20})$/);
+   const movie=field('tmdb:movieId'),tv=field('tmdb:tvId'),stars=Number(field('letterboxd:memberRating')),rewatch=field('letterboxd:rewatch'),year=Number(field('letterboxd:filmYear'));
+   let slug=null;try{const link=new URL(field('link'));if(link.origin==='https://letterboxd.com')slug=link.pathname.match(/^\/[A-Za-z0-9_-]+\/film\/([a-z0-9][a-z0-9-]*)\/(?:\d+\/)?$/i)?.[1].toLowerCase()??null;}catch{}
+   rows.push({lid:null,slug,watchedDate,ratingAtEntry:stars>=0.5&&stars<=5&&stars*2%1===0?stars:null,rewatch:rewatch==='Yes'?true:rewatch==='No'?false:'unknown',viewingId:guid?guid[2]:null,review:guid?.[1]==='review',
+    mediaType:tv!==null?'tv':'movie',tmdb:tv===null&&/^[1-9]\d{0,11}$/.test(movie||'')?movie:null,title:field('letterboxd:filmTitle')||null,year:Number.isInteger(year)&&year>=1888&&year<=2100?year:null});
+  }
+  return {recognized:true,items,rows};
  }
  const attr=(tag,name)=>tag.match(new RegExp('\\s'+name+'=(["\'])(.*?)\\1','i'))?.[2]??null;
  const decode=text=>String(text).replaceAll('&quot;','"').replaceAll('&#34;','"').replaceAll('&amp;','&');
@@ -153,13 +153,36 @@ const LetterboxdDiary=(()=>{
    history.entries[group.key]=next;
   }
  }
+ // ADR 0275 decision 3, run BEFORE mergeRows: a feed item whose key is not stored conflicts, and changes nothing, when its Film and date already have a `day:` entry, or when it is
+ // a review item and they have any entry. A key stored under another Film conflicts too. A stored entry names its Film by `filmId`, or else by its lid.
+ function feedConflicts(history,rows,survivors=new Map()){
+  const stored=Object.values(history.entries||{}),out=new Set();
+  const film=id=>survivors.get(id)||id;
+  const sameFilm=(entry,row)=>!!(entry.filmId&&row.filmId&&film(entry.filmId)===film(row.filmId))||!!row.lid&&entry.identity?.value===row.lid;
+  for(const row of rows){
+   const own=history.entries[row.key];
+   if(own){if(own.filmId&&row.filmId&&!sameFilm(own,row))out.add(row.key);continue;}
+   const same=stored.filter(entry=>entry.watchedDate===row.watchedDate&&sameFilm(entry,row));
+   if(same.some(entry=>entry.keyBasis==='identity_date')||row.review&&same.length)out.add(row.key);
+  }
+  return out;
+ }
+ // ADR 0275 decision 6: the history is not empty and no viewing id of the feed is stored. Returns the dates of the hole, else null.
+ function feedGap(history,rows){
+  const entries=Object.values(history?.entries||{});if(!entries.length||!rows.length)return null;
+  const ids=new Set(rows.map(row=>row.viewingId).filter(Boolean));
+  if(entries.some(entry=>entry.viewingId&&ids.has(String(entry.viewingId))))return null;
+  const dates=list=>list.map(item=>item.watchedDate).filter(Boolean).sort(),feed=dates(rows);
+  return {lastStoredDate:dates(entries).at(-1)??null,feedOldestDate:feed[0]??null,feedNewestDate:feed.at(-1)??null};
+ }
  // Per-film aggregates from confirmed entries only: viewings summed over entries, the latest watched date, rows marked as
  // re-watches. A film with an uncertain day count reports `viewingCountExact: false`; with an uncertain count or a row
  // whose re-watch marker is unknown, `rewatchesExact: false`. Either number is then a lower bound.
  function summarize(history){
   const films={};
   for(const entry of Object.values(history?.entries||{})){
-   if(!entry.identity)continue;const id=entry.identity.value,film=films[id]||(films[id]={viewingCount:0,viewingCountExact:true,lastWatchedAt:null,rewatches:0,rewatchesExact:true});
+   // ADR 0275: a viewing without a lid is its Film's, under the film id.
+   const id=entry.identity?.value??entry.filmId;if(!id)continue;const film=films[id]||(films[id]={viewingCount:0,viewingCountExact:true,lastWatchedAt:null,rewatches:0,rewatchesExact:true});
    const day=entry.keyBasis==='identity_date';
    film.viewingCount+=entry.viewings||1;if(entry.viewingsCertain===false)film.viewingCountExact=false;
    film.rewatches+=day?entry.rewatchRows||0:entry.rewatch===true?1:0;
@@ -169,27 +192,24 @@ const LetterboxdDiary=(()=>{
   return films;
  }
  const emptyHistory=()=>({schemaVersion:1,entries:{}});
- // What the page just read shows about one film, by lid (ADR 0067). The rows are in Diary display order. The candidate
- // day is the film's latest watched date on that page. Its rating is the first row of that day that shows one, top to
- // bottom; a later row of the same day, an open page edge, a next link or an uncertain viewing count does not hide it
- // and is not a conflict. A day with no visible rating proves a viewing only. An older day on the page does not stand
- // in. `history` is unused: the page is the evidence, and the history merge has already stored every row. The
- // observation time is the watched date, so a newer observation from any source still wins over it. A later read of a
- // different rating on that same date is a newer diary observation by its read time, not by moving `observedAt`.
- function ratingEvidence(history,lids,page=null){
-  const rows=Array.isArray(page?.rows)?page.rows:[],wanted=lids instanceof Set?lids:null,byLid=new Map();
+ // What the feed just read shows about one Film (ADR 0067, ADR 0275 decision 5). `ref` names it for the fact writer and the run: its lid, else `tmdb_<n>`. The candidate day is the
+ // Film's latest watched date in the read. The feed order is not documented, so the rating of that day is the one of the highest viewing id that shows one; an older day never stands in.
+ // `history` is unused: the read is the evidence. The observation time is the watched date, so a newer observation from any source still wins over it.
+ const refOf=row=>row?.lid?String(row.lid):row?.tmdb?'tmdb_'+row.tmdb:'';
+ function ratingEvidence(history,refs,page=null){
+  const rows=Array.isArray(page?.rows)?page.rows:[],wanted=refs instanceof Set?refs:null,byRef=new Map();
   for(const row of rows){
-   const lid=row?.lid?String(row.lid):'';
-   if(!lid||!row.watchedDate||wanted&&!wanted.has(lid))continue;
-   const list=byLid.get(lid)||[];list.push(row);byLid.set(lid,list);
+   const ref=refOf(row);
+   if(!ref||!row.watchedDate||wanted&&!wanted.has(ref))continue;
+   const list=byRef.get(ref)||[];list.push(row);byRef.set(ref,list);
   }
-  const out=[];
-  for(const [lid,list] of byLid){
+  const out=[],id=row=>BigInt(row.viewingId||0);
+  for(const [ref,list] of byRef){
    const latest=list.reduce((max,row)=>row.watchedDate>max?row.watchedDate:max,'');
-   const day=list.filter(row=>row.watchedDate===latest),chosen=day.find(row=>row.ratingAtEntry!=null)||null;
-   out.push({lid,watchedDate:latest,rating:chosen?chosen.ratingAtEntry:null,ratingState:chosen?'rated':'unrated',sourceRef:'diary:'+(chosen?.key||day.map(row=>row.key).filter(Boolean).join(','))});
+   const day=list.filter(row=>row.watchedDate===latest).sort((a,b)=>id(a)<id(b)?1:id(a)>id(b)?-1:0),chosen=day.find(row=>row.ratingAtEntry!=null)||null,first=list[0];
+   out.push({ref,lid:first.lid||null,filmId:first.filmId||null,tmdb:first.tmdb||null,title:first.title||null,year:first.year??null,watchedDate:latest,rating:chosen?chosen.ratingAtEntry:null,ratingState:chosen?'rated':'unrated',sourceRef:'diary:'+(chosen?.key||day.map(row=>row.key).filter(Boolean).join(','))});
   }
-  return out.sort((a,b)=>a.lid<b.lid?-1:a.lid>b.lid?1:0);
+  return out.sort((a,b)=>a.ref<b.ref?-1:a.ref>b.ref?1:0);
  }
  const outcomeOf=status=>status===403?'blocked':status===429?'rate_limited':'failed';
 
@@ -245,45 +265,41 @@ const LetterboxdDiary=(()=>{
   throw new Error('Diary state changed during write');
  }
 
- // One run reads the first diary page and no other page (ADR 0067). A stored `resumePage`, a next link, a page of
- // entirely new rows and a caller's old checkpoint never select another URL. The page is committed before its facts;
- // the state is written last, so a killed run only repeats the same page. Errors are reported, never thrown, and they
- // do not record a success. `reachedEnd` and `resumePage` are kept as stored: this run never sets the first and never
- // moves the second, and neither one plans a read.
+ // One run reads the profile feed once and nothing else (ADR 0275; the single-read rule is ADR 0067). A stored `resumePage` and a caller's old checkpoint never select another URL.
+ // The viewings are committed before their facts; the state is written last, so a killed run only repeats the same read. Errors are reported, never thrown, and they
+ // do not record a success. `reachedEnd` and `resumePage` are kept as stored: this run never sets the first and never moves the second, and neither one plans a read.
  // AIR-263: `trace(phase, edge, fields)` receives compact phase markers; a failing trace never changes the run.
  // `writer {runId, step}` names the writer in a merge-form cursor. `beforePage()` returning false reads nothing
- // (`stopReason: step_budget`) and `next` asks the caller to try this same page again. `progressWrites` joins the
- // cursor after the page. `onPage` runs after that join; returning false ends the run (`stopReason: lease_lost`)
- // without another request.
- async function syncHistory(env,{now=Date.now(),afterPage=null,trace=null,writer=null,beforePage=null,onPage=null,progressWrites=false}={}){
+ // (`stopReason: step_budget`) and `next` asks the caller to try this same read again. `onGap(gap)` runs BEFORE the merge, so a `feed_gap` is durable before the history that hides it.
+ // `progressWrites` joins the cursor after the read. `onPage` runs after that join; returning false ends the run (`stopReason: lease_lost`) without another request.
+ async function syncHistory(env,{now=Date.now(),afterPage=null,trace=null,writer=null,beforePage=null,onPage=null,onGap=null,remaining=()=>Infinity,progressWrites=false}={}){
   const page=1,mark=(phase,edge,fields={})=>{try{trace?.(phase,edge,fields);}catch{}};
-  // AIR-951: exactly ONE sanitized receipt (a Worker-log line) per Diary page decision, emitted at the fetch boundary: `invoked` is true only once the underlying fetch was called INSIDE the cooldown guard (a guard skip is
-  // `invoked:false`, `guard:'cooldown'`); it claims an invocation and an HTTP answer, never wire transmission. `code` is a fixed set (page_ok, cooldown_skip, transport_error, timeout, body_read_error, status_challenge,
-  // http_error, challenge_200_header, challenge_200_body, parser_challenge, unrecognized_page, post_response_error); `httpStatus` and `retryAfter` (header presence only) are kept once a response existed; `headersMs` and
+  // AIR-951: exactly ONE sanitized receipt (a Worker-log line) per feed read decision, emitted at the fetch boundary: `invoked` is true only once the underlying fetch was called INSIDE the cooldown guard (a guard skip is
+  // `invoked:false`, `guard:'cooldown'`); it claims an invocation and an HTTP answer, never wire transmission. `code` is a fixed set (feed_ok, cooldown_skip, transport_error, timeout, body_read_error, status_challenge,
+  // http_error, challenge_200_header, challenge_200_body, unrecognized_feed, post_response_error); `httpStatus` and `retryAfter` (header presence only) are kept once a response existed; `headersMs` and
   // `latencyMs` run from the fetch invocation (never from the local storage or coordination work). No URL, user, header value, body or secret; a failing log never changes the run.
   let invoked=false,invokedAt=0,headersMs=null,httpStatus=null,retryAfter=null,receipted=false;
-  const receipt=(code,fields={})=>{if(receipted)return;receipted=true;try{console.log(JSON.stringify({event:'upstream_request',caller:'letterboxd-diary',endpoint:'diary_page',page,runId:stamp.runId,step:stamp.step,invoked,guard:invoked?null:'cooldown',httpStatus,retryAfter,code,challenge:false,origin:null,headersMs,latencyMs:invoked?Date.now()-invokedAt:null,...fields}));}catch{/* diagnostics never fail a run */}};
+  const receipt=(code,fields={})=>{if(receipted)return;receipted=true;try{console.log(JSON.stringify({event:'upstream_request',caller:'letterboxd-diary',endpoint:'diary_rss',runId:stamp.runId,step:stamp.step,invoked,guard:invoked?null:'cooldown',httpStatus,retryAfter,code,challenge:false,origin:null,headersMs,latencyMs:invoked?Date.now()-invokedAt:null,...fields}));}catch{/* diagnostics never fail a run */}};
   const seen=response=>{httpStatus=response.status;retryAfter=!!response.headers?.get?.('retry-after');headersMs=Date.now()-invokedAt;};
   const startedAt=new Date(now).toISOString(),username=sourceConfig(env).letterboxdUsername;
   const stamp={runId:String(writer?.runId||'unknown'),step:String(writer?.step||'inline')};
   mark('diary_state_load','enter');
   const read=await readCursor(env);
   const previous=read.state||emptyState();
-  const counts={pages:0,rows:0,unresolved:0,undated:0,overflowSuspected:false};
+  const counts={pages:0,rows:0,unresolved:0,tv:0,undated:0,overflowSuspected:false};
   const coverage={newestWatchedDate:null,oldestWatchedDate:null,reachedEnd:false,...previous.coverage,window:'recent'};
   const tally={seen:new Set(),added:new Set(),updated:new Set(),conflicts:new Set()};
   const resumePage=Number.isInteger(previous.resumePage)?previous.resumePage:null;
   mark('diary_state_load','exit',{found:previous.lastAttemptAt!=null});
-  let outcome=null,stopReason=null,firstRows=[],halted=false,parsed=null,blocked=null;
+  let outcome=null,stopReason=null,firstRows=[],halted=false,parsed=null,blocked=null,gap=null;
   const fail=(kind,reason)=>{outcome=kind;stopReason=reason;};
   if(beforePage&&!await beforePage({page,mode:'recent'})){stopReason='step_budget';halted=true;}
   else{
    try{
     mark('diary_page_fetch','enter',{page});
-    // AIR-604 (ADR 0211 decision 5): the shared Letterboxd cooldown. An enforced cooldown reads no page and reports the existing non-charging `rate_limited` outcome; `off` is today's request.
+    // AIR-604 (ADR 0211 decision 5): the shared Letterboxd cooldown; the feed is a Diary-class URL (ADR 0275 decision 7). An enforced cooldown reads nothing and reports the existing non-charging `rate_limited` outcome.
     const coordinator=typeof UpstreamCooldown==='undefined'?null:UpstreamCooldown.createCoordinator(env,{caller:'letterboxd-diary',traffic:false});
-    await probeFeed(coordinator,username,stamp);
-    let response;const request=[pageUrl(username,page),{headers:HEADERS,redirect:'manual',signal:AbortSignal.timeout(15000)}];const probe=(...args)=>{invoked=true;invokedAt=Date.now();return fetch(...args);};try{response=await(coordinator?coordinator.guard(probe):probe)(...request);}catch(skip){if(skip?.code!=='upstream_cooldown')throw skip;response=null;blocked=skip;}
+    let response;const request=[feedUrl(username),{headers:{...HEADERS,Accept:'application/rss+xml'},redirect:'manual',signal:AbortSignal.timeout(15000)}];const call=(...args)=>{invoked=true;invokedAt=Date.now();return fetch(...args);};try{response=await(coordinator?coordinator.guard(call):call)(...request);}catch(skip){if(skip?.code!=='upstream_cooldown')throw skip;response=null;blocked=skip;}
     if(response)seen(response);
     if(!response){mark('diary_page_fetch','exit',{page,status:'cooldown'});receipt('cooldown_skip');
      // ADR 0260 decision 8: the bounded blocking key and deadline travel in the stop reason (`upstream_cooldown@<key>@<untilMs>@<reason>@_page_N`; the prefix `upstream_cooldown` is what every reader matches), so the slot Event and the read model can tell a general skip from a class skip.
@@ -317,36 +333,63 @@ const LetterboxdDiary=(()=>{
       if(!outcome){
        mark('diary_page_fetch','exit',{page,status:200,bytes:html.length});
        mark('diary_page_parse','enter',{page});
-       parsed=parsePage(html);
-       mark('diary_page_parse','exit',{page,rows:parsed.rows.length,challenge:parsed.challenge});
-       receipt(parsed.challenge?'parser_challenge':!parsed.rows.length?'unrecognized_page':'page_ok',{challenge:!!parsed.challenge,origin:parsed.challenge?'parser':null,bytes:html.length,rows:parsed.rows.length});
+       parsed=parseFeed(html);
+       mark('diary_page_parse','exit',{page,rows:parsed.rows.length});
+       // A challenge page behind a 200 is a blocked answer even where no cooldown is coordinated.
+       if(!parsed.recognized&&typeof UpstreamCooldown!=='undefined'&&typeof UpstreamCooldown.isChallenge==='function'&&UpstreamCooldown.isChallenge(200,response.headers,html)){receipt('challenge_200_body',{challenge:true,origin:'body'});fail('blocked','challenge_page_'+page);}
+       receipt(parsed.recognized&&parsed.items?'feed_ok':'unrecognized_feed',{bytes:html.length,rows:parsed.rows.length,items:parsed.items});
       }
      }
     }
    }catch(e){receipt(httpStatus!==null?'post_response_error':e?.name==='TimeoutError'||e?.name==='AbortError'?'timeout':'transport_error');fail('failed','fetch:'+String(e.message).slice(0,120));}
-   if(!outcome&&parsed?.challenge)fail('blocked','challenge_page_'+page);
-   // A page without rows is never an empty diary: no layout for that is known, so it fails and keeps the coverage.
-   if(!outcome&&parsed&&!parsed.rows.length)fail('failed','unrecognized_page_'+page);
+   // A feed without items is never an empty diary: no such answer is known, so it fails and keeps the coverage and the history.
+   if(!outcome&&parsed&&(!parsed.recognized||!parsed.items))fail('failed','unrecognized_page_'+page);
    if(!outcome&&parsed){
-    const rows=keyRows(parsed.rows);counts.pages++;firstRows=rows;
-    counts.rows+=rows.length;counts.unresolved+=rows.filter(row=>!row.lid).length;counts.undated+=rows.filter(row=>!row.watchedDate).length;
-    const groups=dayGroups(rows,{page,last:!parsed.next}),pageKeys=new Set(rows.filter(usable).map(row=>row.key));
-    const knownBefore=new Set();
-    const observedAt=new Date(now).toISOString();
-    mark('diary_history_merge','enter',{page});
-    const merged=await mergeStoredJSON(env,KEYS.history,emptyHistory(),history=>{
-     for(const key of pageKeys)if(history.entries[key])knownBefore.add(key);
-     mergeRows(history,rows,groups,observedAt,page,tally);return pageKeys.size?history:null;
-    });
-    mark('diary_history_merge','exit',{page,entries:Object.keys(merged?.entries||{}).length});
-    if(afterPage){mark('diary_facts_apply','enter',{page});try{await afterPage({page,rows,next:parsed.next,history:merged,readAt:startedAt});}catch(e){mark('diary_facts_apply','error',{page});fail('failed','after_page:'+String(e.message).slice(0,120)+'_page_'+page);}mark('diary_facts_apply','exit',{page});}
+    counts.pages++;counts.rows=parsed.rows.length;
+    // ADR 0275 decision 4: the Film is named by the TMDB id (admitted when unknown). A TV item, an item without a viewing id or a movie that cannot be resolved or admitted is counted and not stored.
+    let films=[];
+    let stored={},survivors=new Map();
+    try{
+     stored=(await loadJSON(env,KEYS.history))?.entries||{};
+     films=await LetterboxdDiaryFeed.resolveFeedFilms(env,parsed.rows,{remaining,entries:stored});
+     const dates=new Set(parsed.rows.map(row=>row.watchedDate));
+     survivors=await LetterboxdDiaryFeed.survivingFilms?.(env,Object.values(stored).filter(entry=>entry.filmId&&dates.has(entry.watchedDate)).map(entry=>entry.filmId))??survivors;
+    }
+    catch(e){fail('failed','resolve:'+String(e.message).slice(0,120)+'_page_'+page);}
     if(!outcome){
-     for(const row of rows.filter(row=>row.watchedDate)){
+     const resolved=[];
+     parsed.rows.forEach((row,i)=>{
+      const film=films[i];
+      if(row.mediaType==='tv')counts.tv++;
+      else if(!film?.filmId||!row.viewingId)counts.unresolved++;
+      else resolved.push({...row,filmId:film.filmId,lid:film.lid||null,tmdb:film.tmdb===undefined?row.tmdb:film.tmdb});
+     });
+     let rows=keyRows(resolved);firstRows=rows;
+     const pageKeys=new Set(rows.map(row=>row.key)),observedAt=new Date(now).toISOString();
+     mark('diary_history_merge','enter',{page});
+     gap=feedGap(await loadJSON(env,KEYS.history),parsed.rows);
+     counts.overflowSuspected=!!gap;
+     if(gap&&onGap)await onGap(gap);
+     let refused=new Set();
+     const merged=await mergeStoredJSON(env,KEYS.history,emptyHistory(),history=>{
+      refused=feedConflicts(history,rows,survivors);
+      const accepted=rows.filter(row=>!refused.has(row.key)),fresh=accepted.filter(row=>!history.entries[row.key]);
+      mergeRows(history,accepted,[],observedAt,page,tally);
+      for(const row of fresh)history.entries[row.key].filmId=row.filmId;
+      return accepted.length?history:null;
+     });
+     for(const key of refused)tally.conflicts.add(key);
+     // A refused item of a newer day leaves that Film's older days unable to stand in for it: they prove no fact.
+     const held=rows.filter(row=>refused.has(row.key));
+     rows=rows.filter(row=>!refused.has(row.key)&&!held.some(other=>other.filmId===row.filmId&&other.watchedDate>row.watchedDate));
+     mark('diary_history_merge','exit',{page,entries:Object.keys(merged?.entries||{}).length});
+     if(afterPage&&pageKeys.size){mark('diary_facts_apply','enter',{page});try{await afterPage({page,rows,next:false,history:merged,readAt:startedAt});}catch(e){mark('diary_facts_apply','error',{page});fail('failed','after_page:'+String(e.message).slice(0,120)+'_page_'+page);}mark('diary_facts_apply','exit',{page});}
+    }
+    if(!outcome){
+     for(const row of parsed.rows){
       if(!coverage.newestWatchedDate||row.watchedDate>coverage.newestWatchedDate)coverage.newestWatchedDate=row.watchedDate;
       if(!coverage.oldestWatchedDate||row.watchedDate<coverage.oldestWatchedDate)coverage.oldestWatchedDate=row.watchedDate;
      }
-     // A full page of rows never stored before, with a next link, is the only overflow fact this page can show.
-     counts.overflowSuspected=parsed.next===true&&rows.length>=50&&pageKeys.size>0&&knownBefore.size===0;
      if(progressWrites){mark('diary_state_checkpoint','enter',{page});await commitCursor(env,await readCursor(env),{coverage:{...coverage},resumePage},stamp,{progressOnly:true});mark('diary_state_checkpoint','exit',{page});}
      if(onPage&&!await onPage({page,next:null,pagesRead:counts.pages})){stopReason='lease_lost';halted=true;}
     }
@@ -362,16 +405,21 @@ const LetterboxdDiary=(()=>{
   const saved=await commitCursor(env,read,state,stamp);
   mark('diary_state_save','exit',{outcome});
   // `next` retries this same page when it was not read. A read page, successful or failed, has nothing further to fetch.
-  return {...state,historicalCoverage:'incomplete',firstPageRows:firstRows,next:!failed&&counts.pages===0&&halted?{page:1,mode:'recent'}:null,halted,merged:cursorMigrated(saved),cursor:{coverage:saved?.coverage||coverage,resumePage:saved?.resumePage??resumePage}};
+  return {...state,historicalCoverage:'incomplete',feedGap:gap,firstPageRows:firstRows,next:!failed&&counts.pages===0&&halted?{page:1,mode:'recent'}:null,halted,merged:cursorMigrated(saved),cursor:{coverage:saved?.coverage||coverage,resumePage:saved?.resumePage??resumePage}};
  }
  // Read side: state, per-film aggregates and, for one film, its entries. Never writes or fetches.
  async function readHistory(env,{filmId=null}={}){
   const [state,history]=await Promise.all([loadJSON(env,KEYS.state),loadJSON(env,KEYS.history)]);
   const films=summarize(history),entries=Object.values(history?.entries||{});
-  const body={schemaVersion:1,enabled:enabled(env),state:state||null,entries:entries.length,unresolvedEntries:entries.filter(entry=>!entry.identity).length,films:Object.keys(films).length};
-  if(filmId!=null)body.film={filmId,...(films[filmId]||{viewingCount:0,viewingCountExact:true,lastWatchedAt:null,rewatches:0,rewatchesExact:true}),entries:entries.filter(entry=>entry.identity?.value===filmId).sort((a,b)=>a.watchedDate<b.watchedDate?1:a.watchedDate>b.watchedDate?-1:0)};
+  const body={schemaVersion:1,enabled:enabled(env),state:state||null,entries:entries.length,unresolvedEntries:entries.filter(entry=>!entry.identity&&!entry.filmId).length,films:Object.keys(films).length};
+  if(filmId!=null){
+   // The totals are of the entries listed: asked by film id, entries with and without a lid are one Film's.
+   const own=entries.filter(entry=>entry.identity?.value===filmId||entry.filmId===filmId);
+   const totals=summarize({entries:own.map(entry=>({...entry,identity:{value:filmId}}))})[filmId];
+   body.film={filmId,...(totals||{viewingCount:0,viewingCountExact:true,lastWatchedAt:null,rewatches:0,rewatchesExact:true}),entries:own.sort((a,b)=>a.watchedDate<b.watchedDate?1:a.watchedDate>b.watchedDate?-1:0)};
+  }
   return body;
  }
- return {KEYS,enabled,pageUrl,parsePage,keyRows,dayGroups,mergeRows,summarize,ratingEvidence,syncHistory,readHistory,loadHistory:env=>loadJSON(env,KEYS.history),
+ return {KEYS,enabled,pageUrl,feedUrl,parsePage,parseFeed,feedConflicts,feedGap,keyRows,dayGroups,mergeRows,summarize,ratingEvidence,syncHistory,readHistory,loadHistory:env=>loadJSON(env,KEYS.history),
   cursorMigrated,joinProgress,mergeCursor,readCursor,putCursor,emptyState};
 })();

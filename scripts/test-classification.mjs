@@ -2985,7 +2985,13 @@ export const FILES={
  "letterboxd-diary.mjs": {
   "suite": "core"
  },
+ "letterboxd-diary-feed.mjs": {
+  "suite": "core"
+ },
  "letterboxd-facts.mjs": {
+  "suite": "core"
+ },
+ "letterboxd-feed-fixture.mjs": {
   "suite": "core"
  },
  "letterboxd-identity-resolve.mjs": {

@@ -147,7 +147,7 @@ export function factsFromEvidence(seeds,evidence){
 // `proof` says which inputs were readable and valid: {predictions, ratings}; a current value is stated as present/absent only with that proof (and with
 // complete coverage), a known conflict is kept without it.
 const PREDICTION_VALUE_FIELDS=['predictedRating','probability4Plus','confidence'];
-export function buildAliasHistory({lids=[],movies=[],bundles={},filmBundle=null,facts:factList=[],legacyLog=null,diary=null,profile=null,coverageComplete=false,candidateLids=[],proof={predictions:true,ratings:true}}){
+export function buildAliasHistory({lids=[],movies=[],bundles={},filmBundle=null,facts:factList=[],legacyLog=null,diary=null,filmId:diaryFilmId=null,profile=null,coverageComplete=false,candidateLids=[],proof={predictions:true,ratings:true}}){
  const storageIds=[...lids,...movies.map(n=>'tmdb_'+n)].sort(),known=new Set(storageIds);
  const byId=new Map(),notes=new Set(),records=new Map();
  const add=(event,storageId,sourceEventId,holders)=>{
@@ -203,12 +203,15 @@ export function buildAliasHistory({lids=[],movies=[],bundles={},filmBundle=null,
   // The identity uses the entry's ORIGINAL ordinal in the stored log, so filtering upstream never renumbers an event.
   if(known.has(id)){const event=legacy.legacyRatingEvent(entry,entry.ordinal);add(event,'legacy-log',event.identity,[id]);}
  }
- // Diary: every entry of every authorized lid; a candidate lid outside the authorized set is excluded and named.
+ // Diary: every entry of every authorized lid; a candidate lid outside the authorized set is excluded and named. An entry that names this Film by its id belongs to it with or
+ // without a lid (ADR 0275 decision 4).
  for(const entry of Object.values(diary?.history?.entries||{})){
   const lid=entry?.identity?.type==='letterboxd_lid'?entry.identity.value:null;
-  if(lid===null||!lids.includes(lid))continue;
-  const event=legacy.diaryViewingEvent(entry,{lid,via:'authorized_alias'});
-  add(event,lid,event.identity,[lid]);
+  const authorized=lid!==null&&lids.includes(lid);
+  if(!authorized&&!(diaryFilmId&&entry.filmId===diaryFilmId))continue;
+  const holder=authorized?lid:diaryFilmId;
+  const event=legacy.diaryViewingEvent(entry,{lid,via:authorized?'authorized_alias':'film_id'});
+  add(event,holder,event.identity,[holder]);
  }
  for(const lid of [...new Set(candidateLids)].sort())if(!lids.includes(lid))notes.add('diary_lid_not_authorized:'+lid);
  const events=[...byId.values()].sort(legacy.compareHistoryEvents);
@@ -362,7 +365,7 @@ function readbackMatches(expected,readback,limits){
  return {predictions:same(item=>!personalItem(item)),personal:same(personalItem)};
 }
 
-// The sections reader. `sources`: predictionBundle({storageId}), legacyLog({storageIds}), profile({}), diaryHistory({lids}), diaryState({}),
+// The sections reader. `sources`: predictionBundle({storageId}), legacyLog({storageIds}), profile({}), diaryHistory({lids, filmId}), diaryState({}),
 // predictionVersion({storageId, record}) (page events only, optional) and recheck(list, {budget, limits}) (required); see the source contract above.
 async function readHistorySection(env,resolution,budget,sources,page){
  const set=authorizedAliases(resolution);
@@ -428,7 +431,7 @@ async function readOpenHistory(resolution,budget,sources,page,set,ratings,person
  let reached={facts:[],proven:true},legacyLog={value:null},diaryHistory={status:'missing',value:null},diaryState={status:'missing',value:null};
  const personalFailure=ratings?await readPart(list,async()=>{
   legacyLog=await take('legacyLog','rating-observations',{storageIds:set.storageIds});
-  diaryHistory=await take('diaryHistory','history',{lids:set.lids});
+  diaryHistory=await take('diaryHistory','history',{lids:set.lids,filmId:resolution.filmId});
   diaryState=await take('diaryState','state',{});
  }):personalProblem;
  let personalOn=!personalFailure,personal=personalOn?null:{status:'unavailable',reason:personalFailure};
@@ -440,7 +443,7 @@ async function readOpenHistory(resolution,budget,sources,page,set,ratings,person
  const candidateLids=reached.facts.map(item=>item.record.links?.letterboxd).filter(lid=>typeof lid==='string'&&/^[A-Za-z0-9_-]{1,80}$/.test(lid));
  const state=diaryState.value,diaryComplete=personalOn&&diaryHistory.status==='recorded'&&diaryState.status==='recorded'&&state.lastOutcome==='complete'&&state.coverage?.reachedEnd===true&&!state.resumePage;
  const build=()=>{
-  const out=buildAliasHistory({lids:set.lids,movies:set.movies,bundles,facts:personalOn?reached.facts:[],legacyLog:personalOn?legacyLog.value:null,diary:personalOn?{history:diaryHistory.value}:null,profile:profile.value,
+  const out=buildAliasHistory({filmId:resolution.filmId,lids:set.lids,movies:set.movies,bundles,facts:personalOn?reached.facts:[],legacyLog:personalOn?legacyLog.value:null,diary:personalOn?{history:diaryHistory.value}:null,profile:profile.value,
    coverageComplete:coverage.status==='complete',candidateLids:personalOn?candidateLids:[],proof:{predictions:predictionsProved,ratings:personalOn&&reached.proven}});
   if(predictionFailure)out.current.prediction={status:'unknown',reason:predictionFailure,values:[]};
   if(personalOn&&diaryHistory.status!=='recorded')out.notes.push('diary_history_'+diaryHistory.status);
@@ -575,7 +578,7 @@ async function readRelationalOpen(resolution,budget,sources,page,set,ratings,per
  // The empty alias set is part of the cursor's alias digest: a stable history without an alias pages on, an alias change is refused by the same comparison as for any other set.
  const personalFailure=ratings?await readPart(list,async()=>{
   legacyLog=await take('legacyLog','rating-observations',{storageIds:set.storageIds});
-  diaryHistory=await take('diaryHistory','history',{lids:set.lids});
+  diaryHistory=await take('diaryHistory','history',{lids:set.lids,filmId:resolution.filmId});
   diaryState=await take('diaryState','state',{});
  }):personalProblem;
  const personalOn=!personalFailure;
@@ -585,7 +588,7 @@ async function readRelationalOpen(resolution,budget,sources,page,set,ratings,per
  let complete=coverage.status==='complete';
  const candidateLids=reached.facts.map(item=>item.record.links?.letterboxd).filter(lid=>typeof lid==='string'&&/^[A-Za-z0-9_-]{1,80}$/.test(lid));
  const filmBundle={filmId:resolution.filmId,status:prediction.status,bundle:prediction.status==='recorded'?prediction.value:null,...(predictionFailure?{reason:predictionFailure}:{})};
- const build=withPersonal=>buildAliasHistory({lids:set.lids,movies:set.movies,filmBundle,facts:withPersonal?reached.facts:[],legacyLog:withPersonal?legacyLog.value:null,
+ const build=withPersonal=>buildAliasHistory({filmId:resolution.filmId,lids:set.lids,movies:set.movies,filmBundle,facts:withPersonal?reached.facts:[],legacyLog:withPersonal?legacyLog.value:null,
   diary:withPersonal?{history:diaryHistory.value}:null,profile:null,coverageComplete:withPersonal&&complete,candidateLids:withPersonal?candidateLids:[],
   proof:{predictions:predictionsProved,ratings:withPersonal&&reached.proven}});
  let built=build(personalOn);

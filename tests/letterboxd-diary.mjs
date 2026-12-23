@@ -5,6 +5,7 @@ import vm from 'node:vm';
 import assert from 'node:assert/strict';
 import {webcrypto} from 'node:crypto';
 import {scoped} from '../scripts/bundle-scope.mjs';
+import {feedOfPage,stubDiaryFeed} from './letterboxd-feed-fixture.mjs';
 
 const USER='fixture';
 const logs=[];
@@ -21,17 +22,19 @@ const bucket={
 };
 // Diary pages served by URL; a function value decides per request.
 const site=new Map();
-// ADR 0275 step 1: the feed probe is recorded apart from the pages; without a served feed it is a 404 and changes nothing.
-const feedRequests=[],feed=`https://letterboxd.com/${USER}/rss/`;
+// ADR 0275: the run reads the profile feed. `site` still describes a Diary page by its viewings; the fake serves it as a feed item per viewing.
+const feed=`https://letterboxd.com/${USER}/rss/`,firstPage=`https://letterboxd.com/${USER}/diary/`;
 const respond=(status,html,headers={})=>({ok:status===200,status,headers:new Headers(headers),text:async()=>html});
 const ctx=vm.createContext({Response,Request,Headers,URL,Date,Map,Set,JSON,TextEncoder,Uint8Array,AbortSignal,crypto:webcrypto,console:{...console,log:line=>{logs.push(String(line));}},setTimeout:fn=>fn(),
  fetch:async(url,init={})=>{
-  url=String(url);if(url===feed){feedRequests.push({redirect:init.redirect});const served=site.get(url);return typeof served==='function'?served():respond(404,'');}
-  requests.push({url,redirect:init.redirect});
-  const page=site.get(url);if(typeof page==='function')return page();if(page!=null)return respond(200,page);
+  url=String(url);requests.push({url,redirect:init.redirect,accept:init.headers?.Accept});
+  const page=site.get(url===feed?firstPage:url);
+  if(typeof page==='function'){const reply=page();if(url!==feed||reply.status!==200)return reply;return {...reply,text:async()=>feedOfPage(await reply.text(),USER)};}
+  if(page!=null)return respond(200,url===feed?feedOfPage(page,USER):page);
   if(url.includes('/films/'))return respond(403,'<title>Just a moment...</title>');
   return respond(404,'');
  }});
+ctx.LetterboxdDiaryFeed=stubDiaryFeed;
 vm.runInContext(fs.readFileSync('src/domain/film-person.js','utf8'),ctx);
 // AIR-604: the cooldown module is in scope from the start, as in the bundle (a function that ran before a global const existed would keep its lookup of the missing name).
 vm.runInContext(scoped('src/upstream-cooldown.js','UpstreamCooldown'),ctx);
@@ -55,7 +58,7 @@ const url=n=>`https://letterboxd.com/${USER}/diary/`+(n>1?`page/${n}/`:'');
 const day=n=>new Date(Date.UTC(2026,9,29)-n*86400000).toISOString().slice(0,10);
 // A diary of `count` entries, newest first, 50 per page.
 function publish(entries){site.clear();const pages=Math.ceil(entries.length/50)||1;for(let p=1;p<=pages;p++)site.set(url(p),page(entries.slice((p-1)*50,p*50),p<pages));}
-const diaryRequests=()=>requests.filter(r=>r.url.includes('/diary/'));
+const diaryRequests=()=>requests.filter(r=>r.url===feed||r.url.includes('/diary/'));
 const history=()=>records.get(D.KEYS.history);
 const state=()=>records.get(D.KEYS.state);
 
@@ -93,11 +96,11 @@ records.clear();etags.clear();requests.length=0;writes.length=0;
 const diary=Array.from({length:230},(_,i)=>({lid:'E'+i,slug:'e-'+i,date:day(i),stars:(i%10)+1}));
 publish(diary);
 let result=await D.syncHistory(env);
-assert.deepEqual(diaryRequests().map(r=>r.url),[url(1)]);
+assert.deepEqual(diaryRequests().map(r=>r.url),[feed]);
 assert.equal(diaryRequests().every(r=>r.redirect==='manual'),true);
 assert.deepEqual([result.counts.pages,result.counts.added,result.lastOutcome,result.stopReason,result.resumePage],[1,50,'recent_window','recent_window_only',null]);
 assert.equal(result.historicalCoverage,'incomplete');assert.equal(result.coverage.window,'recent');assert.equal(result.coverage.reachedEnd,false);
-assert.equal(result.counts.overflowSuspected,true,'every row was new and the page links onward');
+assert.equal(result.counts.overflowSuspected,false,'a first read into an empty history has no gap');assert.equal(result.feedGap,null);
 assert.equal(Object.keys(history().entries).length,50);
 assert.equal(result.coverage.newestWatchedDate,day(0));assert.equal(result.coverage.oldestWatchedDate,day(49));
 assert.equal(writes.every(key=>key.startsWith('letterboxd/diary/')),true,'only the diary objects');
@@ -105,7 +108,7 @@ assert.equal(writes.some(key=>key.includes('facts/')||key.includes('view-index')
 // 4. A stored resume page is not a fetch plan: page 2 and the rest stay unrequested, and the page is not moved backward.
 state().resumePage=4;records.set(D.KEYS.state,state());
 requests.length=0;result=await D.syncHistory(env);
-assert.deepEqual(diaryRequests().map(r=>r.url),[url(1)]);
+assert.deepEqual(diaryRequests().map(r=>r.url),[feed]);
 assert.equal(result.resumePage,4);assert.equal(result.counts.added,0);assert.equal(Object.keys(history().entries).length,50);
 // 5. Steady state: one new viewing at the top and a rating edit on the page, still one request.
 requests.length=0;
@@ -115,7 +118,7 @@ assert.deepEqual([diaryRequests().length,result.counts.added,result.counts.updat
 const e5=Object.values(history().entries).filter(e=>e.identity?.value==='E5');
 assert.equal(e5.length,2,'two viewings of one film');
 assert.deepEqual(plain(e5.map(e=>[e.watchedDate,e.rewatch])).sort(),[['2026-10-24','unknown'],['2026-10-30',true]]);
-const edited=history().entries['day:lid:E1|'+day(1)];
+const edited=Object.values(history().entries).find(e=>e.identity?.value==='E1'&&e.watchedDate===day(1));
 assert.equal(edited.ratingAtEntry,4.5);assert.deepEqual(plain(edited.changes.map(c=>[c.field,c.from,c.to])),[['ratingAtEntry',1,4.5],['ratingsAtEntry',[1],[4.5]]]);
 // 6. Re-import of the same page adds nothing.
 requests.length=0;result=await D.syncHistory(env);
@@ -125,32 +128,34 @@ assert.deepEqual([result.counts.added,result.counts.updated,Object.keys(history(
 publish([{lid:'Back',slug:'back',date:day(3),stars:6},...newer.slice(0,45)]);requests.length=0;result=await D.syncHistory(env);
 assert.equal(result.counts.added,1);assert.equal(Object.keys(history().entries).length,52,'rows missing from the page are kept');
 
-// 8b. Day entries. A day cut at the bottom of page 1 is a lower bound from that page, one entry; a later page 1 that
+// 8b-8e. The day entries an earlier HTML read stored, and the merge functions `src/personal-diary.js` still loads. No run reads a page any more (ADR 0275), so they are called directly.
+const mergePage=()=>{
+ const parsed=D.parsePage(site.get(url(1))),rows=D.keyRows(parsed.rows),stored=history()||{schemaVersion:1,entries:{},conflicts:0},tally={seen:new Set(),added:new Set(),updated:new Set(),conflicts:new Set()};
+ D.mergeRows(stored,rows,D.dayGroups(rows,{page:1,last:!parsed.next}),new Date().toISOString(),1,tally);records.set(D.KEYS.history,stored);
+ return {counts:{conflicts:tally.conflicts.size,added:tally.added.size}};
+};
+// Day entries. A day cut at the bottom of page 1 is a lower bound from that page, one entry; a later page 1 that
 // holds the whole day proves it. Page 2 is never requested.
 records.delete(D.KEYS.history);records.delete(D.KEYS.state);
 const twinKey='day:lid:Twin|'+day(60),twin=()=>history().entries[twinKey];
 const filler=(prefix,n,from)=>Array.from({length:n},(_,i)=>({lid:prefix+i,date:day(from+i)}));
 const split=[...filler('S',49,0),{lid:'Twin',date:day(60),stars:8},{lid:'Twin',date:day(60),stars:6,rewatch:true},...filler('T',60,61)];
-publish(split);requests.length=0;result=await D.syncHistory(env);
-assert.deepEqual(diaryRequests().map(r=>r.url),[url(1)]);
+publish(split);result=mergePage();
 assert.deepEqual(plain([twin().viewings,twin().viewingsCertain,twin().ratingsAtEntry]),[1,false,[4]],'cut at the bottom of page 1: one viewing at least, not exact');
 assert.equal(twin().rewatchRows,0);
 assert.equal(Object.values(history().entries).filter(e=>e.identity?.value==='Twin').length,1);
 // A later page 1 that holds the whole day completes it: two viewings, certain, both ratings, one re-watch row.
 const closed=[{lid:'New1',date:'2026-10-31'},{lid:'Twin',date:day(60),stars:8},{lid:'Twin',date:day(60),stars:6,rewatch:true},{lid:'New2',date:'2026-10-30'}];
-records.delete(D.KEYS.state);publish(closed);requests.length=0;result=await D.syncHistory(env);
-assert.deepEqual(diaryRequests().map(r=>r.url),[url(1)]);
+records.delete(D.KEYS.state);publish(closed);result=mergePage();
 assert.deepEqual(plain([twin().viewings,twin().viewingsCertain,twin().ratingsAtEntry,twin().rewatch,twin().rewatchRows]),[2,true,[4,3],true,1]);
 assert.deepEqual(plain(twin().changes.map(c=>c.field)),['viewings','viewingsCertain','rewatchRows','ratingAtEntry','ratingsAtEntry','rewatch']);
 let twinFilm=(await D.readHistory(env,{filmId:'Twin'})).film;
 assert.deepEqual([twinFilm.viewingCount,twinFilm.viewingCountExact,twinFilm.rewatches,twinFilm.rewatchesExact],[2,true,1,false],'first viewing unmarked, so re-watches are a lower bound');
 // A page that does not show the day, and an uncertain cut of one row, never lower, inflate or duplicate the proved count.
-publish([...filler('N',50,0),...split]);requests.length=0;result=await D.syncHistory(env);
-assert.deepEqual(diaryRequests().map(r=>r.url),[url(1)]);
+publish([...filler('N',50,0),...split]);result=mergePage();
 assert.deepEqual(plain([twin().viewings,twin().viewingsCertain]),[2,true],'a page that omits the day leaves the proved count');
 const cut=[...filler('C',49,0),{lid:'Twin',date:day(60),stars:8},...filler('Z',10,80)];
-publish(cut);requests.length=0;result=await D.syncHistory(env);
-assert.deepEqual(diaryRequests().map(r=>r.url),[url(1)]);
+publish(cut);result=mergePage();
 assert.equal(result.counts.conflicts,0);
 assert.deepEqual(plain([twin().viewings,twin().viewingsCertain]),[2,true],'an uncertain smaller read does not lower a proved count');
 assert.equal(Object.values(history().entries).filter(e=>e.identity?.value==='Twin').length,1);
@@ -160,30 +165,29 @@ records.delete(D.KEYS.history);records.delete(D.KEYS.state);
 const once=[...filler('S',49,0),{lid:'Twin',date:day(60),stars:8},...filler('T',60,61)];
 publish(once);const later=[{lid:'Late',date:'2026-10-31'},...once];
 site.set(url(2),page(later.slice(50,100),true));site.set(url(3),page(later.slice(100),false));
-requests.length=0;result=await D.syncHistory(env);
-assert.deepEqual(diaryRequests().map(r=>r.url),[url(1)]);
+result=mergePage();
 assert.deepEqual(plain([twin().viewings,twin().viewingsCertain]),[1,false],'an unread page never becomes a second viewing');
 
 // 8d. False exactness: a stored lower bound above a later proved count is a conflict, never an exact count.
 records.delete(D.KEYS.history);records.delete(D.KEYS.state);
-publish([{lid:'Twin',date:day(60),stars:8}]);await D.syncHistory(env);
+publish([{lid:'Twin',date:day(60),stars:8}]);mergePage();
 const stored=history();Object.assign(stored.entries[twinKey],{viewings:2,viewingsCertain:false});records.set(D.KEYS.history,stored);
-records.delete(D.KEYS.state);result=await D.syncHistory(env);
+records.delete(D.KEYS.state);result=mergePage();
 assert.equal(result.counts.conflicts,1);
 assert.deepEqual(plain([twin().viewings,twin().viewingsCertain]),[2,false],'2 uncertain then 1 certain stays 2 uncertain');
 assert.equal((await D.readHistory(env,{filmId:'Twin'})).film.viewingCountExact,false);
 // A proved count grown by an uncertain read is a lower bound again.
 records.delete(D.KEYS.history);records.delete(D.KEYS.state);
-publish([{lid:'Twin',date:day(60)},{lid:'Other',date:day(61)}]);await D.syncHistory(env);
+publish([{lid:'Twin',date:day(60)},{lid:'Other',date:day(61)}]);mergePage();
 assert.deepEqual(plain([twin().viewings,twin().viewingsCertain]),[1,true]);
 const grown=[...filler('S',48,0),{lid:'Twin',date:day(60)},{lid:'Twin',date:day(60)},{lid:'Twin',date:day(60)}];
-records.delete(D.KEYS.state);publish(grown);await D.syncHistory(env);
+records.delete(D.KEYS.state);publish(grown);mergePage();
 assert.deepEqual(plain([twin().viewings,twin().viewingsCertain]),[2,false]);
 
 // 8e. Re-watch rows are counted per row, not per day entry: two marked rows are two re-watches; one first viewing and
 // one re-watch are one.
 records.delete(D.KEYS.history);records.delete(D.KEYS.state);
-publish([{lid:'Two',date:day(1),rewatch:true},{lid:'Two',date:day(1),rewatch:true},{lid:'One',date:day(2),rewatch:false},{lid:'One',date:day(2),rewatch:true}]);await D.syncHistory(env);
+publish([{lid:'Two',date:day(1),rewatch:true},{lid:'Two',date:day(1),rewatch:true},{lid:'One',date:day(2),rewatch:false},{lid:'One',date:day(2),rewatch:true}]);mergePage();
 twinFilm=(await D.readHistory(env,{filmId:'Two'})).film;
 assert.deepEqual([twinFilm.viewingCount,twinFilm.rewatches,twinFilm.rewatchesExact],[2,2,true]);
 twinFilm=(await D.readHistory(env,{filmId:'One'})).film;
@@ -207,14 +211,14 @@ result=await D.syncHistory(env);
 {
 
  const keepRecords=new Map([...records].map(([k,v])=>[k,structuredClone(v)])),keepEtags=new Map(etags),keepSite=new Map(site);
- const receipts=()=>logs.map(line=>{try{return JSON.parse(line);}catch{return null;}}).filter(line=>line?.event==='upstream_request'&&line.endpoint==='diary_page');
+ const receipts=()=>logs.map(line=>{try{return JSON.parse(line);}catch{return null;}}).filter(line=>line?.event==='upstream_request'&&line.endpoint==='diary_rss');
  const cases=[
-  ['success',()=>respond(200,page([{lid:'R1',slug:'r-1',date:'2026-10-29',stars:5}],false)),{code:'page_ok',httpStatus:200,invoked:true,challenge:false,retryAfter:false}],
+  ['success',()=>respond(200,page([{lid:'R1',slug:'r-1',date:'2026-10-29',stars:5}],false)),{code:'feed_ok',httpStatus:200,invoked:true,challenge:false,retryAfter:false}],
   ['403 header challenge',()=>respond(403,'<title>Just a moment...</title>',{'cf-mitigated':'challenge'}),{code:'status_challenge',httpStatus:403,invoked:true,challenge:true,origin:'header'}],
   ['plain 403',()=>respond(403,'forbidden'),{code:'http_error',httpStatus:403,invoked:true,challenge:false}],
   ['429 with retry-after',()=>respond(429,'',{'retry-after':'120'}),{code:'http_error',httpStatus:429,invoked:true,retryAfter:true}],
-  ['200 body challenge (page parser)',()=>respond(200,'<html><head><title>Just a moment...</title></head><body>cf-chl</body></html>'),{code:'parser_challenge',httpStatus:200,challenge:true,origin:'parser'}],
-  ['200 unrecognized page',()=>respond(200,'<html><body>nothing</body></html>'),{code:'unrecognized_page',httpStatus:200,challenge:false}],
+  ['200 body challenge',()=>respond(200,'<html><head><title>Just a moment...</title></head><body>cf-chl</body></html>'),{code:'challenge_200_body',httpStatus:200,challenge:true,origin:'body'}],
+  ['200 not a feed',()=>respond(200,'<html><body>nothing</body></html>'),{code:'unrecognized_feed',httpStatus:200,challenge:false}],
   ['network failure',()=>{throw new Error('socket closed');},{code:'transport_error',httpStatus:null,invoked:true,retryAfter:null,headersMs:null}],
   ['timeout',()=>{const e=new Error('aborted');e.name='TimeoutError';throw e;},{code:'timeout',httpStatus:null,invoked:true}],
   ['body read failure',()=>({ok:true,status:200,headers:new Headers({'retry-after':'5'}),text:async()=>{throw new Error('body stalled');}}),{code:'body_read_error',httpStatus:200,invoked:true,retryAfter:true}],
@@ -223,27 +227,9 @@ result=await D.syncHistory(env);
   site.set(url(1),serve);logs.length=0;await D.syncHistory(env);
   const lines=receipts();assert.equal(lines.length,1,name+': exactly one receipt');
   const line=lines[0];for(const [key,value] of Object.entries(expected))assert.equal(line[key],value,name+': '+key);
-  assert.deepEqual([line.caller,line.endpoint,line.page],['letterboxd-diary','diary_page',1],name);
+  assert.deepEqual([line.caller,line.endpoint],['letterboxd-diary','diary_rss'],name);
   if(line.invoked)assert.ok(Number.isFinite(line.latencyMs)&&line.latencyMs>=0,name+': timing measured from the invocation');
   assert.ok(!logs.join('\n').includes(USER)&&!/https?:|cf-mitigated|Just a moment|forbidden|socket|stalled/i.test(JSON.stringify(line)),name+': no URL, user, header name, body or error text');
- }
- // ADR 0275 step 1: one receipt per feed request, stores nothing, never changes the page read.
- const probes=()=>logs.map(line=>{try{return JSON.parse(line);}catch{return null;}}).filter(line=>line?.endpoint==='diary_rss_probe');
- const feedCases=[
-  ['feed',()=>respond(200,'<?xml version="1.0"?><rss version="2.0"><channel><item></item><item></item></channel></rss>'),{code:'feed_ok',httpStatus:200,items:2,invoked:true}],
-  ['feed challenge',()=>respond(403,'',{'cf-mitigated':'challenge'}),{code:'status_challenge',httpStatus:403,items:null}],
-  ['not a feed',()=>respond(200,'<html></html>'),{code:'unrecognized_feed',httpStatus:200,items:0}],
-  ['absent',()=>respond(404,''),{code:'http_error',httpStatus:404}],
-  ['network failure',()=>{throw new Error('socket closed');},{code:'transport_error',httpStatus:null}],
- ];
- for(const [name,serve,expected] of feedCases){
-  site.set(url(1),()=>respond(200,page([{lid:'R1',slug:'r-1',date:'2026-10-29',stars:5}],false)));site.set(feed,serve);logs.length=0;feedRequests.length=0;requests.length=0;
-  const run=await D.syncHistory(env);
-  assert.equal(run.lastOutcome,'recent_window',name+': the page read is unchanged');
-  assert.deepEqual([feedRequests,requests.map(r=>r.url)],[[{redirect:'manual'}],[url(1)]],name+': one feed request and one page');
-  const lines=probes();assert.equal(lines.length,1,name+': one probe receipt');
-  for(const [key,value] of Object.entries(expected))assert.equal(lines[0][key],value,name+': '+key);
-  assert.ok(!logs.join('\n').includes(USER)&&!/https?:|socket/i.test(JSON.stringify(lines[0])),name+': sanitized');
  }
  records.clear();etags.clear();for(const [k,v] of keepRecords)records.set(k,v);for(const [k,v] of keepEtags)etags.set(k,v);site.clear();for(const [k,v] of keepSite)site.set(k,v);
 }
@@ -281,7 +267,7 @@ records.delete(D.KEYS.history);records.delete(D.KEYS.state);publish(diary);
 failState=true;await assert.rejects(D.syncHistory(env),/isolate killed/);failState=false;
 assert.equal(Object.keys(history().entries).length,50);assert.equal(records.has(D.KEYS.state),false);
 result=await D.syncHistory(env);
-assert.deepEqual(diaryRequests().slice(-1).map(r=>r.url),[url(1)]);
+assert.deepEqual(diaryRequests().slice(-1).map(r=>r.url),[feed]);
 assert.deepEqual([Object.keys(history().entries).length,result.counts.added,result.counts.unchanged,result.resumePage],[50,0,50,null],'the same page repeats, nothing duplicates');
 
 // 11. An entry whose viewing id comes back with another film is a conflict: the stored identity stays.
@@ -292,11 +278,12 @@ assert.equal(result.counts.conflicts,1);assert.equal(history().entries['viewing:
 
 // 12. Read side: per-film aggregates from confirmed entries, unresolved rows kept apart, a GET that writes nothing.
 records.delete(D.KEYS.history);records.delete(D.KEYS.state);
-publish([{lid:'A',date:'2026-10-20',rewatch:true},{lid:'A',date:'2026-01-02'},{lid:null,slug:'mystery',date:'2026-10-01'}]);await D.syncHistory(env);
+publish([{lid:'A',date:'2026-10-20',rewatch:true},{lid:'A',date:'2026-01-02'},{lid:null,slug:'mystery',date:'2026-10-01'}]);
+assert.equal((await D.syncHistory(env)).counts.unresolved,1,'ADR 0275: an item with no resolvable movie is counted and not stored');
 writes.length=0;
 const read=await ctx.worker.fetch(new Request('https://site.example/api/letterboxd/diary?filmId=A'),env);
 const body=await read.json();
-assert.deepEqual([read.status,body.enabled,body.entries,body.unresolvedEntries,body.films],[200,true,3,1,1]);
+assert.deepEqual([read.status,body.enabled,body.entries,body.unresolvedEntries,body.films],[200,true,2,0,1]);
 assert.equal((await D.readHistory(off)).enabled,true,'enabled is the capability, including when the retired binding is absent');
 assert.deepEqual(plain([body.film.viewingCount,body.film.viewingCountExact,body.film.lastWatchedAt,body.film.rewatches,body.film.rewatchesExact,body.film.entries.map(e=>e.watchedDate)]),[2,true,'2026-10-20',1,false,['2026-10-20','2026-01-02']]);
 assert.ok(body.film.entries.every(e=>e.aliases.every(alias=>typeof alias.firstObservedAt==='string')),'each slug alias carries the read that first saw it');
@@ -331,7 +318,7 @@ assert.equal(records.get('sync.json').ratingAttempt,undefined);
  let out=await D.syncHistory(w.env);
  assert.equal(diaryRequests().length,0,'an active cooldown reads no page');
  assert.equal(out.lastOutcome,'rate_limited');assert.match(String(out.stopReason),/^upstream_cooldown@letterboxd@\d+@[a-z_]+@_page_1/);
- {const lines=logs.map(line=>{try{return JSON.parse(line);}catch{return null;}}).filter(line=>line?.event==='upstream_request'&&line.endpoint==='diary_page').slice(-1);assert.deepEqual([lines.length,lines[0].invoked,lines[0].guard,lines[0].code,lines[0].httpStatus,lines[0].latencyMs],[1,false,'cooldown','cooldown_skip',null,null],'a cooldown skip is a receipt that never claims a request');}
+ {const lines=logs.map(line=>{try{return JSON.parse(line);}catch{return null;}}).filter(line=>line?.event==='upstream_request'&&line.endpoint==='diary_rss').slice(-1);assert.deepEqual([lines.length,lines[0].invoked,lines[0].guard,lines[0].code,lines[0].httpStatus,lines[0].latencyMs],[1,false,'cooldown','cooldown_skip',null,null],'a cooldown skip is a receipt that never claims a request');}
  // a 429 of a sent request writes the cooldown, as the Diary reports today
  w=world('enforce');records.clear();etags.clear();requests.length=0;site.set(url(1),()=>respond(429,'',{'Retry-After':'60'}));
  out=await D.syncHistory(w.env);
@@ -343,7 +330,7 @@ assert.equal(records.get('sync.json').ratingAttempt,undefined);
   w=world('enforce');records.clear();etags.clear();requests.length=0;site.set(url(1),reply);
   out=await D.syncHistory(w.env);
   assert.equal(plain(cool(w.file)).length,expected?1:0,label);
-  {const line=logs.map(l=>{try{return JSON.parse(l);}catch{return null;}}).filter(l=>l?.event==='upstream_request'&&l.endpoint==='diary_page').slice(-1)[0];if(label==='200 header challenge')assert.deepEqual([line.code,line.origin,line.httpStatus,line.invoked],['challenge_200_header','header',200,true],label+': receipt');if(label==='200 body challenge')assert.deepEqual([line.code,line.origin],['challenge_200_body','body'],label+': receipt');if(label==='503 body challenge')assert.deepEqual([line.code,line.httpStatus,line.origin],['status_challenge',503,'body'],label+': receipt');}
+  {const line=logs.map(l=>{try{return JSON.parse(l);}catch{return null;}}).filter(l=>l?.event==='upstream_request'&&l.endpoint==='diary_rss').slice(-1)[0];if(label==='200 header challenge')assert.deepEqual([line.code,line.origin,line.httpStatus,line.invoked],['challenge_200_header','header',200,true],label+': receipt');if(label==='200 body challenge')assert.deepEqual([line.code,line.origin],['challenge_200_body','body'],label+': receipt');if(label==='503 body challenge')assert.deepEqual([line.code,line.httpStatus,line.origin],['status_challenge',503,'body'],label+': receipt');}
   if(expected&&label.startsWith('200'))assert.equal(out.lastOutcome,'blocked',label+': a challenge behind a 200 is a blocked answer, never a Diary page');
   if(expected&&label.startsWith('200'))assert.equal(out.counts.pages,0,label+': no page was counted');
   if(expected)assert.equal(plain(cool(w.file))[0].reason,expected,label);
@@ -359,4 +346,4 @@ assert.equal(records.get('sync.json').ratingAttempt,undefined);
  }
 }
 
-console.log('Letterboxd diary history (AIR-307, ADR 0075): parser on a 50-row page, one fetch of page 1, a stored resume page is not a fetch plan, day cut at the bottom stays a lower bound, a later page 1 can prove the day, no false exactness, re-watches per row, unmigrated commit does not read Diary, steady-state increment, re-import and backdated rows, failures (HTTP, challenge, fetch, unreadable body, zero-row 200) without retry or loss, crash recovery repeats page 1, identity conflict, read API with enabled true, and an EPG commit that does not read Diary passed');
+console.log('Letterboxd diary history (AIR-307, ADR 0075): HTML parser kept for step 3, one feed read, a stored resume page is not a fetch plan, day cut at the bottom stays a lower bound, a later page 1 can prove the day, no false exactness, re-watches per row, unmigrated commit does not read Diary, steady-state increment, re-import and backdated rows, failures (HTTP, challenge, fetch, unreadable body, zero-row 200) without retry or loss, crash recovery repeats page 1, identity conflict, read API with enabled true, and an EPG commit that does not read Diary passed');
