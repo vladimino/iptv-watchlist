@@ -83,10 +83,13 @@ export function canonicalCreditName(row, language) {
   return {name: preferred.value ?? original, status: preferred.status, accepted: preferred.status==='missing'?null:preferred.value ?? null, original, conflicts: preferred.conflicts||[]};
 }
 
+// AIR-1013: a Person joined from a Letterboxd and a TMDB record keeps showing the Russian spelling TMDB gave as its `name`; otherwise the record id alone would prefer the Latin Letterboxd one. This orders only the
+// fallback of a Person without an accepted name; the same order is in `PERSON_ORIGINAL_SQL` and in the Person reader.
+const tmdbRussian = item => (/^person:tmdb_/.test(item.recordId) && /[А-Яа-яЁё]/.test(item.value) ? 0 : 1);
 export function originalName(aliases) {
   const names = (Array.isArray(aliases) ? aliases : []).filter(item => item && item.kind === 'name' && typeof item.value === 'string' && item.value);
   const rank = item => { const index = ORIGINAL_TYPES.indexOf(item.type); return index === -1 ? ORIGINAL_TYPES.length : index; };
-  names.sort((a, b) => rank(a) - rank(b) || byText(a.recordId, b.recordId) || byText(a.value, b.value));
+  names.sort((a, b) => tmdbRussian(a) - tmdbRussian(b) || rank(a) - rank(b) || byText(a.recordId, b.recordId) || byText(a.value, b.value));
   return names[0]?.value ?? null;
 }
 

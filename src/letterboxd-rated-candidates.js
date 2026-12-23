@@ -1165,7 +1165,8 @@ const LetterboxdRatedCandidates = (() => {
     if (requested) {
       if (!/^[A-Za-z0-9]{1,16}$/.test(requested)) return {error: 'invalid_request'};
       item = doc.candidates[requested];
-      if (!item || item.state === 'removed' || item.state === 'needs_review') return {error: 'not_eligible'};
+      // A row read without its `code` (schema before 0093) is not startable, as in the queue: it would collide with itself and be written as `same_title_year`.
+      if (!item || !item.code || item.state === 'removed' || item.state === 'needs_review') return {error: 'not_eligible'};
       // An explicit code is not an override: a row waiting for its persisted future source retry is not fetched or charged before that time.
       if (delayedRow(item, Date.now())) return withWrites({pending: true, fetched: false, stop: null, code: requested, phase: 'identity', waiting: true, retryAt: item.sourceRetryAt}, false, 'none');
       code = requested;

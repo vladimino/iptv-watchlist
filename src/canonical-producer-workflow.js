@@ -286,8 +286,9 @@ function planFromSealed({programme,watchlist,watchMembers,previousIds=[],resolve
   if(!people.length)continue;
   const unitCredits=[];
   for(const person of people){
-   // AIR-1013: the source's own name of the Person (`original` before the localized `name`, which may be a dictionary or AI translation), from the first Film that gives one.
-   if(!names.get(person.id))names.set(person.id,person.original?.trim()||person.name?.trim()||null);
+   // AIR-1013: the source's own name of the Person, from the first Film that gives one. A Letterboxd id takes `original` before the localized `name` (which may be a dictionary or AI translation); a TMDB id takes `name`,
+   // so that a Latin spelling does not occupy the fill-only `name` alias that the Russian TMDB spelling belongs to.
+   if(!names.get(person.id)){const [first,second]=/^person:tmdb_/.test(person.id)?[person.name,person.original]:[person.original,person.name];names.set(person.id,first?.trim()||second?.trim()||null);}
    if(!personSeen.has(person.id)){
     personSeen.add(person.id);
     const bare=person.id.slice('person:'.length);

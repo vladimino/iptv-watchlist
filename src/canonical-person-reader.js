@@ -101,7 +101,7 @@ async function nameFacts(db, person) {
 
 // The original-alphabet name, chosen by priority from ALL name aliases of the member records, never from a page of them.
 async function readOriginal(db, person) {
-  const row = await one(db, "SELECT a.value,a.type,a.record_id FROM person_record r JOIN person_record_alias a ON a.record_id=r.record_id WHERE r.person_id=? AND a.kind='name' ORDER BY CASE a.type WHEN 'original' THEN 0 WHEN 'credit' THEN 1 WHEN 'legacy' THEN 2 ELSE 3 END,a.record_id,a.value LIMIT 1", [person]);
+  const row = await one(db, "SELECT a.value,a.type,a.record_id FROM person_record r JOIN person_record_alias a ON a.record_id=r.record_id WHERE r.person_id=? AND a.kind='name' ORDER BY CASE WHEN a.record_id GLOB 'person:tmdb_*' AND a.value GLOB '*[А-Яа-яЁё]*' THEN 0 ELSE 1 END,CASE a.type WHEN 'original' THEN 0 WHEN 'credit' THEN 1 WHEN 'legacy' THEN 2 ELSE 3 END,a.record_id,a.value LIMIT 1", [person]);
   return row ? originalName([{kind: 'name', value: row.value, type: row.type, recordId: row.record_id}]) : null;
 }
 

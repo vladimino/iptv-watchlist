@@ -93,10 +93,11 @@ const LetterboxdDiaryIdentity=(()=>{
   if(evidence.tmdbIds.length>1)return {state:'unresolved',reason:'tmdb_multiple'};
   if(!(evidence.tmdbTypes.length===1&&evidence.tmdbTypes[0]==='movie'))return {state:'unresolved',reason:evidence.tmdbTypes.length?'tmdb_not_movie':'tmdb_type_missing'};
   if(!evidence.title)return {state:'unresolved',reason:'title_missing'};
-  if(evidence.years.length!==1)return {state:'unresolved',reason:evidence.years.length?'page_year_inconsistent':'page_year_missing'};
+  // ADR 0277: a movie page may show no year (the year stays unknown); two different years are refused.
+  if(evidence.years.length>1)return {state:'unresolved',reason:'page_year_inconsistent'};
   const tmdb=evidence.tmdbIds[0];
   if(!TMDB.test(tmdb))return {state:'unresolved',reason:'tmdb_invalid'};
-  return {state:'page_ok',tmdb,title:evidence.title,year:evidence.years[0],filmPath:evidence.path};
+  return {state:'page_ok',tmdb,title:evidence.title,year:evidence.years[0]??null,filmPath:evidence.path};
  }
  function verify({lid,slug,page,detail},tools){
   const seen=verifyPage({lid,slug,page},tools);
