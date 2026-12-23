@@ -577,7 +577,7 @@ const faulty=(env,pattern)=>({DB:new Proxy(env.DB,{get(target,prop){if(prop==='p
 
 // ---------------------------------------------------------------- G. the real drain loop ----------------------------------------------------------------
 const res=(status,body='',headers={})=>({status,ok:status>=200&&status<300,headers:{get:name=>headers[String(name).toLowerCase()]??null},text:async()=>body,body:null});
-const movie=(id)=>({id,release_date:'1999-03-30',runtime:100,overview:'s'+id,poster_path:'/p.jpg',genres:[{id:18,name:'G'}],credits:{cast:[{id:id*1000,name:'A0',order:0}],crew:[{id:id*10+1,name:'D',job:'Director'}]},translations:{translations:[{iso_639_1:'ru',iso_3166_1:'RU',data:{title:'Т'+id,overview:''}}]},images:{posters:[]}});
+const movie=(id)=>({id,release_date:'1999-03-30',runtime:100,overview:'s'+id,poster_path:'/p.jpg',genres:[{id:18,name:'G'}],credits:{cast:[{id:id*1000,name:'A0',order:0}],crew:[{id:id*10+1,name:'D',job:'Director'}]},translations:{translations:[{iso_639_1:'ru',iso_3166_1:'RU',data:{title:'Т'+id,overview:''}}]},images:{posters:[]},...(id===127?{alternative_titles:{titles:[{iso_3166_1:'RU',title:'Прокатное127'},{iso_3166_1:'US',title:'Other127'}]}}:{})});
 function upstream({onFilm=null}={}){
  const calls=[];
  const impl=async url=>{
@@ -714,6 +714,8 @@ const enriched=file=>rows(file,'SELECT film_id FROM film_metadata ORDER BY updat
  console.log('ADR 0279 addressed Film step',JSON.stringify({statements:first.counts.statements,requests:first.counts.requests,units:first.counts.units}));
  assert.deepEqual(state(a.file,'film:tmdb:127').filter(row=>row.part==='localization').map(row=>[row.source,row.status]).sort(),[['tmdb','complete'],['wikidata','complete_with_gaps']]);
  assert.deepEqual(rows(a.file,"SELECT source,value FROM film_localization_source WHERE film_id='film:tmdb:127' AND source='tmdb'"),[{source:'tmdb',value:'Т127'}]);
+ // ADR 0279: the other Russian distribution title is an alias (a search input); the stored title source is unchanged.
+ assert.deepEqual(rows(a.file,"SELECT kind,value FROM film_alias WHERE film_id='film:tmdb:127'"),[{kind:'alternative_ru',value:'Прокатное127'}]);
  // work-conserving: the next runs continue with the ordinary paged work and finish everything; no Film is lost
  let guard=0,last;
  do{last=await drain(a,upA,{budget,maxFilms:2,handoff});guard++;}while(last.stop==='handover'&&guard<12);

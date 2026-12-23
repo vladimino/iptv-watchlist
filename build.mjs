@@ -528,6 +528,7 @@ writeAtomic('dist/server/index.js',[
   'const {readControl,emitUpgradeStatement}=CatalogEnrichmentStore;\n'+
   'const {runUnit:runUnitRaw,unitKeys}=CatalogEnrichmentUnits;\n'+
   'const {aliasGaps,sourceNameAliases}=CanonicalPersonMutation;\n'+
+  'const {mutateFilm}=CanonicalMutations;\n'+
  'const {readPersonSchema}=PersonKeys;\n'+
  'const linkFilmCreditNames=(...args)=>CanonicalPersonNameLink.linkFilmCreditNames(...args);\n'+
   'const {fetchLetterboxd,fetchTmdb,fetchWikidata}=CatalogEnrichmentSources;\n'+
