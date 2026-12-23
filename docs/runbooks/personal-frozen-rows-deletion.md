@@ -1,6 +1,6 @@
 # Deletion of frozen Personal rows and R2 copies
 
-**Status: slice 1 was executed on 23 December 2026 ([evidence](../evidence/d1-migration/air-996-personal-frozen-rows-deletion-2026-12-23.md)); do not run it again. Nothing else is authorized.** Any further slice needs its own exact Product Owner GO that names this plan, the slice and the pinned digests. A deploy or a merge of this page is not a GO.
+**Status: both slices were executed on 23 December 2026 ([slice 1](../evidence/d1-migration/air-996-personal-frozen-rows-deletion-2026-12-23.md), [slice 2](../evidence/d1-migration/air-996-personal-fact-records-deletion-2026-12-23.md)); do not run them again.** Nothing further is authorized. The text below is the plan as executed, kept for recovery and history.
 
 Scope is row deletion (`DELETE`) and exact-key object deletion. `DROP TABLE` is **not** possible: the Worker still issues SQL against `ratings_view` and `ratings_document`, and a schema change is a separate numbered migration.
 
@@ -63,7 +63,7 @@ Do not run these after the deletion, or first make them refuse. The GO must name
 
 ## Slice 2: the fact records and the two scan and link documents
 
-**Not authorized until the Product Owner gives a GO that names this slice and its digests.** Pins and the coverage check are in the [23 Dec observation](../evidence/d1-migration/air-996-personal-fact-records-preflight-2026-12-23.md).
+**Executed on 23 December 2026.** Pins and the coverage check are in the [23 Dec observation](../evidence/d1-migration/air-996-personal-fact-records-preflight-2026-12-23.md).
 
 Scope: every `ratings_document` row of `letterboxd/facts/links.json`, `letterboxd/facts/scans/watchlist.json` and `letterboxd/facts/films/*` (2287 rows, 2285 keys, digest `70a6cabd…`), and the 467 R2 objects under `letterboxd/facts/films/` (listing digest `d2d93756…`).
 
