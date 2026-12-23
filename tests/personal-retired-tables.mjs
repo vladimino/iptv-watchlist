@@ -3,7 +3,6 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import {DatabaseSync} from 'node:sqlite';
 import {readRatingsAuthority} from '../src/ratings-d1.js';
-import {executorGuards} from '../src/personal-stage-a-route.js';
 
 const db=new DatabaseSync(':memory:');
 for(const file of fs.readdirSync(new URL('../migrations/',import.meta.url)).filter(name=>name.endsWith('.sql')).sort())db.exec(fs.readFileSync(new URL('../migrations/'+file,import.meta.url),'utf8'));
@@ -17,11 +16,4 @@ assert.equal((await readRatingsAuthority(d1,env)).ready,true,'the Ratings domain
 db.exec('DROP TABLE ratings_domain_cas');
 await assert.rejects(readRatingsAuthority(d1,env),error=>error.code==='ratings_domain_unavailable','a missing CAS table is still a partial schema');
 
-// The executor form of the fence is translated to the Stage C row form; the revision statement behind it stays.
-const etagForm=['etag'],revision=['revision'],row=['row'];
-const route={executorFenceStatements:async()=>[row]};
-assert.deepEqual(await executorGuards({ratingsFence:{key:'k',etag:'e'}},[etagForm,revision],route),[row,revision]);
-assert.deepEqual(await executorGuards({ratingsFence:{key:'k',etag:'e'}},[etagForm],{executorFenceStatements:async()=>null}),[etagForm]);
-assert.deepEqual(await executorGuards({ratingsFence:{guard:['g',[1]]}},[etagForm],route),[etagForm]);
-assert.deepEqual(await executorGuards({},[revision],route),[revision]);
 console.log('personal-retired-tables OK');

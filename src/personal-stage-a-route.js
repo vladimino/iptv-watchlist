@@ -8,15 +8,6 @@ import {guardsFromEnv,stageCReservationGuard,ALIAS_OWNER_GUARD_SQL} from './pers
 const STAGE_SQL="SELECT state,generation,flip_generation AS flip FROM personal_stage WHERE stage='A'";
 const CLAIM_SQL="SELECT film_id AS filmId,trusted,conflicting FROM film_external_id WHERE scheme=? AND value=?";
 
-// AIR-1039. The external writer's fence names the executor mode document. After Stage C that mode is a row, so the etag statement (always the
-// first one of the executor form) is replaced by the row form, exactly as the Ratings batch does (`resolvedEpochFence`).
-export async function executorGuards(env,guards,route){
- const fence=env?.ratingsFence;
- if(!route||!fence||fence.guard!==undefined)return guards;
- const moved=await route.executorFenceStatements(env,fence);
- return moved?[...moved,...guards.slice(1)]:guards;
-}
-
 export async function stageAMarker(env){
  const db=database(env);
  if(!db)return {authority:'legacy',reason:'no_database'};
@@ -87,7 +78,7 @@ export async function writeObservations(env,{factKey,links,observations,floors,e
  const sourceKey=links?.letterboxd?'letterboxd:'+links.letterboxd:'tmdb:'+links.tmdb;
  const ownerGuard=(scheme,value)=>[ALIAS_OWNER_GUARD_SQL,[filmId,scheme,String(value)]];
  const ownerGuards=[...(links?.letterboxd?[ownerGuard('letterboxd',links.letterboxd)]:[]),...(links?.tmdb!=null?[ownerGuard('tmdb',links.tmdb)]:[])];
- const envGuards=await executorGuards(env,guardsFromEnv(env.effectGuard?{...env,effectGuard:await stageCReservationGuard(database(env),env.effectGuard)}:env),typeof PersonalStageC==='undefined'?null:PersonalStageC);
+ const envGuards=guardsFromEnv(env.effectGuard?{...env,effectGuard:await stageCReservationGuard(database(env),env.effectGuard)}:env);
  const guards=[...envGuards,...ownerGuards,...(extra||[])];
  if(!personal.length){
   if(watchlist.length)return {handled:false};
