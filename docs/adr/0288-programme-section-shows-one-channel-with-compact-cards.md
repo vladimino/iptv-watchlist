@@ -4,6 +4,7 @@
 **Original decision date:** 2026-12-23
 **Recorded at:** 2026-12-23
 **Approval source:** https://github.com/vladimino/iptv-watchlist/pull/2071#issuecomment-8009067566
+**Amendment 1:** Accepted 2026-12-23 (AIR-1044); [Approval source](https://github.com/vladimino/iptv-watchlist/pull/2090#issuecomment-8012419146); see [Amendment 1](#amendment-1-2026-12-23-the-tree-lists-only-channels-with-a-matching-show)  
 **Related work:** [AIR-1044](https://trello.com/c/UWepTRcF)
 **Supersedes:** None. It amends decisions 1, 4, 5 and 7 of [ADR 0284](0284-programme-section-choose-films-by-tv-channel.md).
 **Superseded by:** None
@@ -15,7 +16,7 @@ The owner saw the delivered «Программа» section of ADR 0284 and accep
 ## Decision
 
 1. **Navigation order**, everywhere it exists: «Главная», «Программа», «Фильмы», «Люди», «События».
-2. **Sidebar:** channel search; two segmented filters «В Watchlist» and «Просмотрено», each «Все / Да / Нет», default «Все»; a header «Все каналы» styled as a category, which is not a selection and collapses or expands every category; collapsible categories with distinct uppercase header rows, channels indented. The selected channel is marked by a background tint and lime text. Its category is open initially. Owner request of 2026-12-24 after first use: a channel whose counter is 0 is not listed in the tree, nor is a category left without a channel; the selected channel stays, and an uncounted list («—») hides nothing.
+2. **Sidebar:** channel search; two segmented filters «В Watchlist» and «Просмотрено», each «Все / Да / Нет», default «Все»; a header «Все каналы» styled as a category, which is not a selection and collapses or expands every category; collapsible categories with distinct uppercase header rows, channels indented. The selected channel is marked by a background tint and lime text. Its category is open initially. Amended by [Amendment 1](#amendment-1-2026-12-23-the-tree-lists-only-channels-with-a-matching-show).
 3. **The feed always shows exactly one channel.** `/guide` without `?channel=` selects the last chosen channel (kept in browser storage), else the first channel of the first category, and writes it into the address. `?channel=<channel_id>` stays the permanent link.
 4. **Header:** «Программа» and the live availability window of the loaded index («Архив с … · Программа до …»). No intro text and no «Обновить» button; the index is still read again on return to a hidden tab. Paging buttons are «Более ранние» and «Более поздние». Days have prominent separators with a rule.
 5. **Compact card** (about 130 px on a desktop, five on a 1400×850 screen): time column, small poster (64×96, 52×78 on a phone), title with year, runtime and genres, synopsis clamped to two lines, one line of director and cast with person links, «Ещё»/«Свернуть». A status only on the show on air («В эфире · запись ≈ HH:MM», a progress bar, a lime border); no status for past or future shows, no channel name, no «Прогноз сейчас недоступен» line. Past cards are dimmer. Existing mood chips, personal rating, forecast and the «started» control stay, compactly.
@@ -39,3 +40,7 @@ The «Особо жду» bell and filter that [ADR 0285](0285-anticipated-films
 ## Unchanged
 
 The window of the index, the reads, show and Film identity, the effective rows, the order, paging sizes, and the failure states are those of ADR 0284.
+
+## Amendment 1 (2026-12-23): the tree lists only channels with a matching show
+
+Owner request after first use. A channel whose counter is 0 is not listed in the sidebar tree, nor is a category left without a channel. The selected channel stays listed, and an uncounted «Особо жду» list («—») hides nothing.
