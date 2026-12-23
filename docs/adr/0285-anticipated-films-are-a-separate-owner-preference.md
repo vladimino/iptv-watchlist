@@ -4,7 +4,7 @@
 **Original decision date:** 2026-12-23  
 **Recorded at:** 2026-12-23  
 **Approval source:** [Product Owner decision](https://github.com/vladimino/iptv-watchlist/pull/2027#issuecomment-7998864314) (2026-12-23; option as recorded at `908f059d`)  
-**Amendment 1:** Proposed 2026-12-23 (AIR-1067), awaiting the Product Owner's decision; see [Amendment 1](#amendment-1-2026-12-23-the-bell-and-the-filter-are-also-on-программа)  
+**Amendment 1:** Accepted 2026-12-23 (AIR-1067); [Approval source](https://github.com/vladimino/iptv-watchlist/pull/2067#issuecomment-8008977149); see [Amendment 1](#amendment-1-2026-12-23-the-bell-and-the-filter-are-also-on-программа)  
 **Related work:** [AIR-1011](https://trello.com/c/w37bpych); [AIR-1012](https://trello.com/c/FnrrjF0f) (reads the contract defined here); [ADR 0246](0246-personal-facts-are-d1-native-relational-facts-by-film-id.md) (viewing and fact authority)  
 **Supersedes:** None  
 **Superseded by:** None
@@ -232,9 +232,9 @@ Steps 1 and 2 may be one pull request; the merge rule ships no later than the fi
 
 ## Amendment 1 (2026-12-23): the bell and the filter are also on «Программа»
 
-**Status:** Proposed. Awaiting the Product Owner's decision; no approval source is recorded yet. Card: [AIR-1067](https://trello.com/c/z9ZA1u8G).
+**Status:** Accepted 2026-12-23. [Approval source](https://github.com/vladimino/iptv-watchlist/pull/2067#issuecomment-8008977149). Card: [AIR-1067](https://trello.com/c/z9ZA1u8G).
 
-Proposed wording: the «Особо жду» bell is on programme cards, Finds cards, the Film page **and the Film cards of the «Программа» section** (`/guide`, [ADR 0284](0284-programme-section-choose-films-by-tv-channel.md)), and nowhere else. **«Программа» also has the «Особо жду» filter.**
+Decision: the «Особо жду» bell is on programme cards, Finds cards, the Film page **and the Film cards of the «Программа» section** (`/guide`, [ADR 0284](0284-programme-section-choose-films-by-tv-channel.md)), and nowhere else. **«Программа» also has the «Особо жду» filter.**
 
 - The bell replaces the list of places in Product Owner decision 4, in the first sentence of decision 6 and in the last sentence of «Consequences». It uses the same toggle, states, API and synchronization as the other places (`public/anticipated.js`). A card whose Film facts could not be read draws no bell.
 - The filter replaces the sentence of decision 6 «It is not on the future «Программа» page». It only narrows the shows the section already has, by `film.id`, together with the chosen channel; it adds no Films and no show. The channel counters and the feed follow it. It is kept in the address as `anticipated=1` beside `channel`, so reload, Back and a change of channel keep it. It is not part of filter presets, and the main-page filter is separate.
