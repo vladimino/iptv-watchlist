@@ -278,3 +278,8 @@ flowchart LR
     api --> obs["current observation index (R2); its actions keep their pins"]
     obs --> answer
 ```
+
+## «Особо жду» (Proposed, not implemented; [ADR 0285](../adr/0285-anticipated-films-are-a-separate-owner-preference.md))
+
+Proposed target, not current behavior. A bell toggle on programme cards, Finds cards and the Film page sets one owner preference per canonical Film. The browser would read `GET /api/anticipated` and match cards by the returned typed ids; an unknown state is shown as disabled, never as off. A main-page filter «Особо жду» (`anticipated=1`, kept by filter presets) would only narrow the programme cards, shortlist and Finds, with their counters; it adds no Films and does not apply to «Весь каталог». A subscribed Film outside that set is shown and managed on its Film page.
+
