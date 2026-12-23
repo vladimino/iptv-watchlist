@@ -21,7 +21,7 @@ const one=async(db,sql,params=[])=>db.prepare(sql).bind(...params).first();
 const many=async(db,sql,params=[])=>{const out=await db.prepare(sql).bind(...params).all();return out?.results??[];};
 const DUE="SELECT a.snapshot_id AS snapshot_id, a.kind AS kind, a.lid AS lid, a.watchlist_version AS version, a.identity AS identity, a.programme_generation AS programme, a.revision AS revision, a.closed_at AS ack_closed_at, a.slot_status AS ack_slot_status, s.closed_at AS slot_closed_at, s.status AS slot_status FROM watchlist_discovery_ack a LEFT JOIN letterboxd_slot s ON s.slot_key=a.slot_key WHERE a.state='pending' AND a.due_at<=? ORDER BY a.due_at, a.watchlist_version, a.kind, a.lid LIMIT ?";
 
-// Pure. The first unknown wins. Showings settle only from positive evidence of a complete coverage: an assigned or already held showing, or an absence the coverage itself proved.
+// Pure. The first unknown wins. Showings settle only from positive evidence of a complete coverage: an assigned or already held showing, or an absence the coverage itself proved (ADR 0278: an unreleased Film).
 export function decideSettlement({occurrence,identity,metadata,coverage,tally}){
  if(occurrence!=='live')return {state:'cancelled',reason:occurrence};
  if(identity.verdict==='ambiguous')return {state:'pending',reason:'identity_ambiguous'};
@@ -197,8 +197,10 @@ export async function settleReadyReceipts(source,{leaseId,programmeGeneration,as
       const shown=await resolveShowings(found.filmId,cov.keys,assign,shouldStop);
       tally=shown.tally;
       if(shown.stopped||halted())break;
-      // Candidates the resolver has not verified for this Film are unknown, never absence. A showing the generation already holds is the assigned side only: it does not complete coverage.
-      tally.unknown+=Number.isInteger(cov.unresolved)&&cov.unresolved>0?cov.unresolved:0;
+      // Candidates the resolver has not verified for this Film are unknown, never absence; for an unreleased Film (ADR 0278) they cannot be its showing. A held row the binder does not prove is unknown for every Film.
+      // A showing the generation already holds is the assigned side only: it does not complete coverage.
+      if(cov.unreleased!==true)tally.unknown+=Number.isInteger(cov.unresolved)&&cov.unresolved>0?cov.unresolved:0;
+      if(cov.heldUnverified===true&&tally.positive===0)tally.unknown++;
       if(cov.held===true){tally.positive++;tally.resolved++;}
       if(Number.isFinite(cov.nextDueMs))nextDueMs=cov.nextDueMs;
       // A verified assignment in this chunk is not yet a held row of the lookup. Prove it with the binder after the write, without another title scan, and only settle when that tuple is still current.

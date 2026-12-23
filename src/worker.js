@@ -744,7 +744,7 @@ const catalogItemFingerprint=item=>item?.fingerprint&&typeof item.fingerprint===
 async function filmDocumentStatus(env,id){
  if(typeof FilmDetailRoute==='undefined'||typeof FilmDetailRoute.parseFilmDetailSegment!=='function'||typeof FilmDetailRoute.filmDetailVerdict!=='function')return 200;
  if(!FilmDetailRoute.parseFilmDetailSegment(id))return 404;
- const verdict=await FilmDetailRoute.filmDetailVerdict(env,id);
+ const verdict=await FilmDetailRoute.filmDetailVerdict(env,id,{statusOnly:true});
  return verdict.htmlStatus;
 }
 // AIR-649: `GET|HEAD /api/catalog/film-id/<segment>?sections=…`. The verdict is the ordinary typed Film read; the requested domain sections are one more D1 batch (src/film-page-sections.js).
@@ -847,6 +847,8 @@ function programmeCatalogProjection(entries){
 // collection totals. Chunks stay under the ratings-domain 100-parameter cap. A world without
 // `viewItems` keeps `derivedViewIndex` (tests with the R2 fixture seam).
 const FINDS_RATINGS_IN=80;
+// AIR-993: the forecasts of the listed films are read in large groups; each group is overlaid on its own entries only, so the growing index is never copied.
+const FINDS_PREDICTION_GROUP=1000;
 function findsRatingsOverlayReady(){
  return typeof RatingsD1!=='undefined'&&typeof RatingsD1.viewItems==='function'&&!!RatingsD1.viewItems.length;
 }
@@ -865,17 +867,18 @@ function findsRatingsAliasIds(catalog,programme,watchlist,metadata){
  }
  return [...ids];
 }
-async function overlayFindsRatings(env,{catalog,programme,watchlist,metadata},{ratingsOnly=false}={}){
+async function overlayFindsRatings(env,{catalog,programme,watchlist,metadata},{ratingsOnly=false,moodFacet=canonicalMoodFacet}={}){
  const ids=findsRatingsAliasIds(catalog,programme,watchlist,metadata);
  // Production `viewItems(env, ids, base)` has arity 3. Test RatingsD1 Proxies answer `{owned:false}` for unknown
  // methods (`viewItems.length===0`); those keep the fixture `derivedViewIndex` seam instead of overlaying a receipt.
  const viewItems=findsRatingsOverlayReady()?RatingsD1.viewItems:null;
  if(viewItems){
   let index={};const shared={};
-  for(let at=0;at<ids.length;at+=FINDS_RATINGS_IN)index=await viewItems(env,ids.slice(at,at+FINDS_RATINGS_IN),index,shared);
+  const own=group=>Object.fromEntries(group.filter(id=>Object.hasOwn(index,id)).map(id=>[id,index[id]]));
+  for(let at=0;at<ids.length;at+=FINDS_RATINGS_IN){const base=own(ids.slice(at,at+FINDS_RATINGS_IN));Object.assign(index,await viewItems(env,ids.slice(at,at+FINDS_RATINGS_IN),base,shared));}
   if(!ratingsOnly&&typeof PredictionD1!=='undefined'&&typeof PredictionD1.projectItems==='function'&&PredictionD1.projectItems.length){
    const sharedPrediction={};
-   for(let at=0;at<ids.length;at+=FINDS_RATINGS_IN)index=await PredictionD1.projectItems(env,ids.slice(at,at+FINDS_RATINGS_IN),index,canonicalMoodFacet,sharedPrediction);
+   for(let at=0;at<ids.length;at+=FINDS_PREDICTION_GROUP){const base=own(ids.slice(at,at+FINDS_PREDICTION_GROUP));Object.assign(index,await PredictionD1.projectItems(env,ids.slice(at,at+FINDS_PREDICTION_GROUP),base,moodFacet,sharedPrediction));}
   }
   return index;
  }
@@ -1734,16 +1737,19 @@ async function presentEventFilmTitles(env,events){
   }
   if(!refs.length)return;
   const seen=new Set();for(let i=queries.length-1;i>=0;i--){const q=queries[i],key=CanonicalCatalogReader.eventFilmKey(q.scheme,q.value,q.tmdb);if(seen.has(key))queries.splice(i,1);else seen.add(key);}
-  const titles=await CanonicalCatalogReader.catalogEventFilmTitles(env,queries,ids=>canonicalDisplayTitles(env,ids));
+  const titles=await CanonicalCatalogReader.catalogEventFilmTitles(env,queries,ids=>canonicalDisplayTitles(env,ids),{years:refs.some(ref=>ref.eventType==='ratings'&&!Number.isInteger(ref.film.year))});
   for(const ref of refs){
+   const year=titles.years instanceof Map?titles.years.get(ref.key):undefined;
+   if(ref.eventType==='ratings'&&!Number.isInteger(ref.film.year)&&Number.isInteger(year))ref.film.year=year;
    const title=titles.get(ref.key);
    if(typeof title==='string'&&title)ref.film.title=title;
    const blank=!(typeof ref.film.title==='string'&&ref.film.title.trim());
    const state=titles.states instanceof Map?titles.states.get(ref.key):null;
    // A proven owner conflict is response-only. Ratings, including a tmdb_<n> reference, show it even when a stored
-   // title string remains. Started keeps its blank-title rule and is the only consumer of the original-title fallback.
+   // title string remains. Started keeps its blank-title rule. A blank Started or Ratings title of a title_missing Film
+   // is the only consumer of the labelled original-title fallback (ADR 0243 decision 2).
    if(state==='title_conflict'&&(ref.eventType==='ratings'||((ref.eventType==='started'||ref.eventType==='unstarted')&&blank)))ref.film.titleState='title_conflict';
-   else if((ref.eventType==='started'||ref.eventType==='unstarted')&&blank&&state==='title_missing'&&titles.fallbacks instanceof Map){
+   else if((ref.eventType==='started'||ref.eventType==='unstarted'||ref.eventType==='ratings')&&blank&&state==='title_missing'&&titles.fallbacks instanceof Map){
     const fallback=titles.fallbacks.get(ref.key);
     if(fallback&&fallback.label==='original_title'&&typeof fallback.value==='string'&&fallback.value){ref.film.title=fallback.value;ref.film.titleLabel='original_title';}
    }
@@ -3743,7 +3749,7 @@ async function routeRequest(request,env,execution){
   if(request.method==='POST'&&url.pathname.startsWith('/api/admin/films/')&&url.pathname.endsWith('/title-review'))return await filmTitleReviewRoute(request,env,url);
   if(url.pathname.startsWith('/api/admin/people/')&&url.pathname.endsWith('/name-review'))return await adminPersonNameRoute(request,env,url);
   if(url.pathname.startsWith('/api/admin/'))return await adminReadRoute(request,env,url);
-  if(url.pathname==='/api/letterboxd/diary'&&request.method==='GET'){const filmId=url.searchParams.get('filmId');if(filmId!=null&&!/^[A-Za-z0-9_-]{1,80}$/.test(filmId))return json({error:'Invalid filmId'},400);return json(await LetterboxdDiary.readHistory(env,{filmId}));}
+  if(url.pathname==='/api/letterboxd/diary'&&request.method==='GET'){const filmId=url.searchParams.get('filmId');if(filmId!=null&&!/^(film:[A-Za-z0-9:_-]{1,190}|[A-Za-z0-9_-]{1,80})$/.test(filmId))return json({error:'Invalid filmId'},400);return json(await LetterboxdDiary.readHistory(env,{filmId}));}
   if(url.pathname==='/api/letterboxd/ratings/status'&&request.method==='GET')return json(await LetterboxdRatings.status(env));
   // AIR-349: the monitor's stored result is a pure read; the synthetic test message changes only the monitor's own document.
   if(url.pathname==='/api/monitor/status'&&request.method==='GET')return json(await Monitor.status(env));
@@ -3781,6 +3787,8 @@ async function routeRequest(request,env,execution){
     const wbox={},watchlist=await composeWatchlistRead(env,await loadJSON(pinned,'watchlist.json'),data,wbox);
     const merged=programmeWithWatchlist(data,watchlist);
     stageDone('watchlist');
+    // AIR-993: the page reads none of the catalog list (about 7 thousand Films, most of a 15 MB answer), so it asks without it and no catalog is read for it.
+    if(url.searchParams.get('catalog')==='none')delete merged.catalogFilms;
     let catalog=null;
     if(Array.isArray(merged.catalogFilms)&&merged.catalogFilms.length){
      try{const publication=await epgPublication(env);catalog=await catalogGenerationCopy(env,publication,data.runId||null,'discovered-films.json',programmeCatalogProjection(merged.catalogFilms));}
@@ -3887,7 +3895,7 @@ async function routeRequest(request,env,execution){
  }
  if((request.method==='GET'||request.method==='HEAD')&&url.pathname==='/admin/limbo'){const target=new URL(request.url);target.pathname='/admin/limb';return new Response(null,{status:302,headers:{Location:target.pathname+target.search,'Cache-Control':'no-store'}});}
  const filmDocument=/^\/film\/([^/]{1,1024})$/.exec(url.pathname);
- const page=url.pathname==='/events'?'/':filmDocument?'/':url.pathname,personDocument=/^\/person\/([^/]{1,1024})$/.exec(url.pathname),asset=ASSETS[url.pathname==='/people'||personDocument?'/':page];
+ const page=url.pathname==='/events'?'/':filmDocument?'/':url.pathname==='/films'?'/':url.pathname,personDocument=/^\/person\/([^/]{1,1024})$/.exec(url.pathname),asset=ASSETS[url.pathname==='/people'||personDocument?'/':page];
  if(asset&&(request.method==='GET'||request.method==='HEAD')){
   // AIR-531: the HTTP status of a film permalink document follows what the page will say (404 absent, 410 retired, 409 conflict, 503/500 unavailable); the shell is the same.
   // ADR 0271: the Person document's status (and a redirect's location) is decided by its own module.

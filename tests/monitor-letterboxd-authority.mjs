@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import vm from 'node:vm';
 import assert from 'node:assert/strict';
 import {scoped} from '../scripts/bundle-scope.mjs';
+import {attachMonitor} from './monitor-d1.mjs';
 import {makeBucket,makeClock,makeNetwork,loadContext,baseEnv,plain,g} from './ratings-harness.mjs';
 
 const H=3600000,at=ms=>new Date(ms).toISOString(),T0=Date.parse('2026-12-15T22:00:00Z'),KEY='monitor/state.json';
@@ -23,7 +24,8 @@ function setup(){
  bucket.set('epg/resolver-continuation.json',{stage:'complete',reason:null,at:publishedAt,hopId:'hop-a',remainingChunks:0,nextCatchUpAt:null,retryAt:null,programmeRunId:runId});
  bucket.set('epg/discovery-status.json',{stage:'complete',programmeRunId:runId,hopId:'hop-a',finishedAt:publishedAt,remaining:0,cheapRemaining:0,deferred:0,waitingRetry:0,error:null});
  bucket.set('enrichment/prediction-queue.json',{pending:[],refreshedAt:publishedAt,lastBatch:null});
- return {bucket,ctx,env,calls,M:g(ctx,'Monitor')};
+ const store=attachMonitor({ctx,env,bucket});
+ return {store,bucket,ctx,env,calls,M:g(ctx,'Monitor')};
 }
 const model=(over={})=>({mode:'cloudflare',health:'degraded',slot:{key:'2026-12-15T2230'},eventsPending:0,sources:{ratings:{lastSuccessAt:'2026-12-14T21:31:07.890Z',lastOutcome:'blocked'},watchlist:{lastSuccessAt:'2026-12-14T21:31:53.940Z',lastOutcome:'rate_limited',stale:false}},...over});
 const bodies=calls=>calls.filter(item=>item.method==='POST').map(item=>item.body);

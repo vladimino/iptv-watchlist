@@ -166,7 +166,7 @@ assert.deepEqual(leftoverAppVm, [], 'app.js VMs must load FilmSearch first: ' + 
 assert.match(read('src/published-epg.js'), /export async function memberTmdbOwners/, 'EPG owner map is retained');
 
 const adminRead = read('src/admin/read.js');
-assert.match(adminRead, /if\(kind==='film'&&query!==null&&queue===null\)return adminError\('invalid_query',400\)/, 'GET /api/admin/films?q= without a queue is refused before the snapshot load');
+assert.match(adminRead, /if\(queue===null\)return adminError\('invalid_query',400\)/, 'GET /api/admin/films?q= without a queue is refused before any read');
 assert.doesNotMatch(adminRead, /consumer-switch GO/, 'the leftover consumer-switch GO comment is retired');
 assert.match(adminRead, /Catalogue Film search is GET \/api\/admin\/film-search/);
 assert.match(read('src/admin/identity-group-client.js'), /\/api\/admin\/film-search\?q=/, 'identity group title search uses the canonical reader');

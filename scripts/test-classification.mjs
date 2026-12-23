@@ -61,12 +61,44 @@ export const FILES={
  "admin-limbo-api.mjs": {
   "suite": "core"
  },
+ "admin-live-film-queues-mutation.mjs": {
+  "suite": "non-functional",
+  "kind": "mutation",
+  "note": "AIR-1024: one-rule mutants of the live Film queue routes in the built bundle; each is killed by admin-live-film-queues."
+ },
+ "admin-live-film-queues.mjs": {
+  "suite": "core"
+ },
+ "admin-live-health-mutation.mjs": {
+  "suite": "non-functional",
+  "kind": "mutation",
+  "note": "AIR-1028: one-rule mutants of live programme Health in the built bundle; each is killed by admin-live-health."
+ },
+ "admin-live-health.mjs": {
+  "suite": "core"
+ },
+ "admin-live-person-queues-mutation.mjs": {
+  "suite": "non-functional",
+  "kind": "mutation",
+  "note": "AIR-1025: one-rule mutants of the live Person queue reads in the built bundle; each is killed by admin-live-person-queues."
+ },
+ "admin-live-person-queues.mjs": {
+  "suite": "core"
+ },
  "admin-live-reader-mutation.mjs": {
   "suite": "non-functional",
   "kind": "mutation",
   "note": "AIR-1023: one-rule mutants of the unbundled Admin live reader; each is killed by admin-live-reader."
  },
  "admin-live-reader.mjs": {
+  "suite": "core"
+ },
+ "admin-live-review-mutation.mjs": {
+  "suite": "non-functional",
+  "kind": "mutation",
+  "note": "AIR-1027: one-rule mutants of the title review point read; each is killed by admin-live-review."
+ },
+ "admin-live-review.mjs": {
   "suite": "core"
  },
  "admin-limbo-page.mjs": {
@@ -488,6 +520,12 @@ export const FILES={
  "canonical-person-name-link-production.mjs": {
   "suite": "core"
  },
+ "canonical-person-name-link-rearm.mjs": {
+  "suite": "core"
+ },
+ "canonical-person-name-link-tv.mjs": {
+  "suite": "core"
+ },
  "canonical-person-admin-identity.mjs": {
   "suite": "core"
  },
@@ -873,6 +911,14 @@ export const FILES={
  "migration-0093-personal-stage-c-fields.mjs": {
   "suite": "core",
   "note": "AIR-1007. Numbered 0093 Stage C row fields: staged carrier equality, refusals (wrong predecessor, partial schema, repeat, missing trigger or table), populated v92 preserved, no backfill, CHECKs, no downgrade. Assignment is not an apply GO."
+ },
+ "d1-migration-window-v93.mjs": {
+  "suite": "core",
+  "note": "AIR-1015. The shared operator window v93 to v94 for numbered 0094 (Monitor control state, assigned, not applied; 0093 must already be applied): pins and reference, status, one atomic apply, refusals before any write, lost-response classification."
+ },
+ "migration-0094-monitor-control-state.mjs": {
+  "suite": "core",
+  "note": "AIR-1015. Numbered 0094 Monitor control state: staged carrier equality, refusals (wrong predecessor, partial schema, repeat, missing trigger, incomplete 0093), no existing object changed, seed row, no downgrade. Assignment is not an apply GO."
  },
  "events-d1-http-env.mjs": {
   "suite": "core",
@@ -2349,6 +2395,9 @@ export const FILES={
  "film-detail-credits.mjs": {
   "suite": "core"
  },
+ "film-detail-base-read.mjs": {
+  "suite": "core"
+ },
  "film-search-parity-roundtrips.mjs": {
   "suite": "core"
  },
@@ -2471,6 +2520,15 @@ export const FILES={
  },
  "person-search-index-builder.mjs": {
   "suite": "core"
+ },
+ "person-search-index-inputs-golden.mjs": {
+  "suite": "core",
+  "note": "AIR-1034: golden digests of the stored Person search unit derived from fixture records through the writer's reads and the builder, pinned per builder version."
+ },
+ "person-search-index-inputs-golden-mutation.mjs": {
+  "suite": "non-functional",
+  "kind": "mutation",
+  "note": "Every assertion is that a one-rule mutant of a module feeding the Person search builder is reported by the golden guard."
  },
  "person-search-index-schema.mjs": {
   "suite": "core"
@@ -2982,7 +3040,13 @@ export const FILES={
  "letterboxd-diary.mjs": {
   "suite": "core"
  },
+ "letterboxd-diary-feed.mjs": {
+  "suite": "core"
+ },
  "letterboxd-facts.mjs": {
+  "suite": "core"
+ },
+ "letterboxd-feed-fixture.mjs": {
   "suite": "core"
  },
  "letterboxd-identity-resolve.mjs": {
@@ -3188,6 +3252,13 @@ export const FILES={
   "suite": "core"
  },
  "monitor-telegram.mjs": {
+  "suite": "core"
+ },
+ "monitor-d1.mjs": {
+  "suite": "support",
+  "note": "AIR-1017 library: the Monitor D1 tables of the real migration chain on the sqlite D1 stand-in, and the document view of the rows that the Monitor tests read. Executing this file runs no check."
+ },
+ "monitor-d1-runtime.mjs": {
   "suite": "core"
  },
  "mood-vocabulary.mjs": {
@@ -3437,9 +3508,6 @@ export const FILES={
  "prediction-published-interruption.mjs": {
   "suite": "core",
   "note": "Published-generation start boundaries. No wall-clock bound."
- },
- "prediction-quality.mjs": {
-  "suite": "core"
  },
  "prediction-queue-budget.mjs": {
   "suite": "core",

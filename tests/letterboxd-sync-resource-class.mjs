@@ -12,6 +12,7 @@ import {webcrypto} from 'node:crypto';
 import {sqliteSync} from './sqlite-session.mjs';
 import {d1Standin} from './d1-standin.mjs';
 import {makeBucket,diaryPage,diaryRow} from './ratings-harness.mjs';
+import {seedDiaryFilms} from './letterboxd-feed-fixture.mjs';
 import {POST_G1_CAPTURE_SQL} from './personal-g1-numbered.mjs';
 import {workerBundle} from './worker-bundle.mjs';
 
@@ -27,13 +28,14 @@ const chain=fs.readdirSync('migrations').filter(name=>/^\d{4}_.*\.sql$/.test(nam
 const file=path.join(root,'db.sqlite');
 {const r=sqliteSync(['-bail',file],{input:'PRAGMA foreign_keys=ON;\n'+chain+"\nUPDATE watchlist_authority SET mode='d1',generation=1 WHERE id=1;\nUPDATE ratings_domain_authority SET mode='d1',cutover='open' WHERE id=1;\nUPDATE metadata_cache_authority SET mode='d1' WHERE id=1;UPDATE prediction_domain_authority SET mode='d1' WHERE id=1;"});assert.equal(r.status,0,r.stderr);}
 const db=d1Standin(file,{batchMeta:true});
+seedDiaryFilms(db,['f0','f3']);
 
 // A fake Letterboxd: a watchlist of `list` ids in pages of 3.
 let list=['f0','f1','f2','f3'];
 const poster=id=>`<div data-component-class="LazyPoster" data-item-name="Film ${id} (2001)" data-item-link="/film/${id}/" data-postered-identifier='{"lid":"${id}"}'></div>`;
 const page=n=>{const per=3,items=list.slice((n-1)*per,n*per),last=n*per>=list.length;return `<span class="js-watchlist-count">${list.length}</span>${items.map(poster).join('')}${last?'':`<a class="next" href="/demo-user/watchlist/page/${n+1}/">Next</a>`}`;};
 const fetched=[];
-const fakeFetch=async url=>{fetched.push(String(url));if(/\/demo-user\/diary\//.test(String(url)))return new Response(diaryPage([diaryRow('f0',8,'2026-11-20','100001'),diaryRow('f3',8,'2026-11-19','100002')],false),{status:200});const m=/\/demo-user\/watchlist\/(?:page\/(\d+)\/)?$/.exec(String(url));if(!m)return new Response('not found',{status:404});return new Response(page(Number(m[1]||1)),{status:200});};
+const fakeFetch=async url=>{fetched.push(String(url));if(/\/demo-user\/rss\//.test(String(url)))return new Response(diaryPage([diaryRow('f0',8,'2026-11-20','100001'),diaryRow('f3',8,'2026-11-19','100002')]),{status:200});const m=/\/demo-user\/watchlist\/(?:page\/(\d+)\/)?$/.exec(String(url));if(!m)return new Response('not found',{status:404});return new Response(page(Number(m[1]||1)),{status:200});};
 
 const bucket=makeBucket();
 const env={DB:db,BUCKET:bucket,LETTERBOXD_USERNAME:'demo-user',EPG_XML_URL:'https://epg.test/x.xml',METADATA_CACHE_DB_OPTIONAL:'standin'};
@@ -69,7 +71,7 @@ context.fetch=async(url,init)=>{
  const text=String(url);
  // A real fetch answers with the FINAL url (`Response.url`); the fake sets it the same way, so the request-bound context sees the same URL as the request (ADR 0260 decision 3).
  const answered=response=>{Object.defineProperty(response,'url',{value:text});Object.defineProperty(response,'redirected',{value:false});return response;};
- if(/\/demo-user\/diary\//.test(text)&&diaryAnswer){fetched.push(text);return answered(diaryAnswer());}
+ if(/\/demo-user\/rss\//.test(text)&&diaryAnswer){fetched.push(text);return answered(diaryAnswer());}
  if(/\/demo-user\/watchlist\//.test(text)&&watchlistAnswer){fetched.push(text);return answered(watchlistAnswer());}
  return answered(await baseFetch(url,init));
 };
@@ -85,9 +87,9 @@ const control=()=>db.sql('SELECT mode, revision, resource_isolation FROM upstrea
 const current=()=>db.sql('SELECT version, film_count, last_success_at, last_attempt_at, last_attempt_outcome FROM watchlist_current')[0];
 const watchlistEvent=key=>JSON.parse(db.sql("SELECT payload_json FROM letterboxd_slot_event WHERE slot_key='"+key+"' AND type='watchlist'")[0].payload_json);
 const plain=value=>JSON.parse(JSON.stringify(value??null)); // the model comes from the bundle's realm
-const WL_URL='https://letterboxd.com/demo-user/watchlist/',DIARY_URL='https://letterboxd.com/demo-user/diary/';
+const WL_URL='https://letterboxd.com/demo-user/watchlist/',DIARY_URL='https://letterboxd.com/demo-user/rss/';
 const wlRequests=()=>fetched.filter(u=>/\/demo-user\/watchlist\//.test(u)).length;
-const diaryRequests=()=>fetched.filter(u=>/\/demo-user\/diary\//.test(u));
+const diaryRequests=()=>fetched.filter(u=>/\/demo-user\/rss\//.test(u));
 run('CanonicalRatedAdmission.ratedAdmissionWriterOpen=async()=>false');
 
 // 1. a healthy slot: version 1, 4 films, no cooldown row

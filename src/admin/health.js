@@ -1,7 +1,7 @@
 // Owner-only data health read: GET /api/admin/health. One request builds the health snapshot the pure evaluator
-// (DataHealth, src/domain/data-health.js) expects from bounded single-object reads and returns the evaluation,
-// aggregated into groups the health page can list. It reads the pinned admin snapshot (pointer, generation
-// programme, dictionaries), the view index, the taste profile, the prediction queue, the small Discovery records through
+// (DataHealth, src/domain/data-health.js) expects from bounded reads and returns the evaluation,
+// aggregated into groups the health page can list. The Films are the programme of the current published run, read live from the owning D1 facts
+// (`AdminLiveReader`, ADR 0273 slice S6): no snapshot, pin or programme document. It also reads the view index, the taste profile, the prediction queue, the small Discovery records through
 // the shared reader (AIR-598: one consistent snapshot of status, continuation, Workflow record and lease row, read only)
 // and the canonical poster coverage from D1 (AIR-816, `CanonicalPosterRead`, src/admin/posters.js). It never lists the bucket, never takes a lease, never reads the resolution
 // ledger, never writes, never starts work and never calls another service; a source it cannot read in a bounded
@@ -105,16 +105,23 @@ function adminHealthLinkKeys(groups,films){
  const stored=new Map(films.map(record=>[record.id,record.storedId]));
  return groups.map(group=>group.subjectKind==='film'?{...group,sampleKeys:group.sample.map(id=>stored.get(id)||id)}:group);
 }
+// The health Film record of one live Admin record. Identity is the domain rule over the trusted claims; a member without a Film is unresolved and nothing else is observed.
+// The metadata age is not evaluated (D1 keeps no fetch time). A `needs_attention` enrichment state is a failed, terminal metadata dimension, as the `metadata-failed` queue reads it.
+function adminHealthRecord(record,now){
+ const proven=scheme=>record.state?null:record.externalIds?.find(item=>item.scheme===scheme&&item.trusted&&!item.conflicting)?.value??null;
+ const film={id:record.id,storedId:record.storedId,identity:identityState({letterboxdId:proven('letterboxd'),tmdbId:proven('tmdb'),now})};
+ if(record.filmId===null||record.state)return film;
+ const stored=record.stored;
+ const metadata=metadataState({present:!!stored,ageUnevaluated:true,peopleVersion:stored?.peopleVersion??(stored?.creditsPresent?1:null),synopsisPresent:stored?.synopsisPresent===true,failure:record.metadata.failed?'needs_attention':null,now});
+ return {...film,externalIds:record.externalIds,metadata:record.metadata.failed?{...metadata,terminalReason:'needs_attention'}:metadata,...(record.localizationConflicts?{localizationConflicts:record.localizationConflicts}:{})};
+}
 async function adminHealthRoute(request,env,url){
  if(request.method!=='GET')return adminError('method_not_allowed',405);
- let pin=null;
- if(url.searchParams.has('pin')){pin=adminDecodePin(url.searchParams.get('pin'));if(!pin)return adminError('invalid_pin',400);}
- let snapshot;
- try{snapshot=await adminLoadSnapshot(env,pin!==null);}
- catch(error){const refused=adminStorageRefusal(error);if(refused)return refused;return adminError('storage_unavailable',503);}
- if(snapshot.error)return adminError(snapshot.error,snapshot.error==='stale_pin'?409:503);
- if(pin&&!adminSameTuple(pin,snapshot.tuple))return adminError('stale_pin',409);
- const run=snapshot.tuple.programmeRunId,bucket=env.BUCKET,reads=[];
+ // There is no pin: a `pin` sent by an older page is ignored.
+ let live;
+ try{live=await AdminLiveReader.readAdminLiveProgramme(env,{kind:'film',programmeInputs:false,health:true});}
+ catch(error){const refused=adminStorageRefusal(error);if(refused)return refused;return adminError(error?.code==='programme_unavailable'?'programme_unavailable':'storage_unavailable',503);}
+ const run=live.runId,bucket=env.BUCKET,reads=[],members=adminLiveDistinct(live.items);
  // AIR-921 (ADR 0245 P17e): at the `film_id` route the dimensions read the programme records' public keys through the view scope (shared identity proof, 0064 tables by canonical film.id) and the population
  // is the named canonical sets, not a legacy key count. The scope closes (identity, recovery, route) before any dimension is derived; movement is a 503, never a mixed answer.
  let viewScope=null;
@@ -124,7 +131,7 @@ async function adminHealthRoute(request,env,url){
  const read=async key=>{
   reads.push(key);
   if(key===ENRICHMENT_KEY+'view-index.json'&&canonical){
-   const keys=[...new Set(snapshot.records.films.map(record=>record.storedId).filter(Boolean))];
+   const keys=[...new Set(members.map(record=>record.storedId))];
    const [answer,population]=await Promise.all([viewScope.read(keys,null),PredictionWiring.repositoryFor(env).readPopulation()]);
    const body={};
    for(const id of keys){const entry=answer.byKey[id]?.entry;if(entry)body[id]=entry;}
@@ -135,7 +142,7 @@ async function adminHealthRoute(request,env,url){
   if(key===predictionQueueKey&&typeof PredictionComputedDiagnostics!=='undefined'){
    const reader=PredictionComputedDiagnostics.readerFor(env);
    if(!reader){const error=new Error('prediction_computed_diagnostics_unavailable');error.code='prediction_computed_diagnostics_unavailable';throw error;}
-   const programme=snapshot.records.films.map(record=>({recordId:record.id,storedId:record.storedId}));
+   const programme=members.map(record=>({recordId:record.id,storedId:record.storedId}));
    return reader.operation({
     legacy:async()=>{
      if(typeof PredictionD1!=='undefined'&&PredictionD1.predictionMutableKey(key)){
@@ -158,31 +165,24 @@ async function adminHealthRoute(request,env,url){
  // authority, never the ledger), not from the R2 object, which is frozen once Discovery is D1-authoritative. It never throws; an unreadable source is unknown.
  const readDiscovery=async()=>{reads.push('discovery_records');const result=await readDiscoveryQueue(env);const body=result.evidence?.records?.continuation??null;return {present:!!body,body,queue:result.queue,source:result.evidence?.source??null};};
  // AIR-816: the coverage never throws; an unreadable one is `complete:false` and becomes an unknown subsystem, not a failed page.
- const readPosters=async()=>{reads.push('film_metadata');const {coverage,gaps}=await adminPosterCoverage(env);return {coverage,films:await adminHealthFilmPosters(env,snapshot.records.films.map(record=>record.storedId).filter(Boolean),gaps)};};
+ const readPosters=async()=>{reads.push('film_metadata');const {coverage,gaps}=await adminPosterCoverage(env);return {coverage,films:await adminHealthFilmPosters(env,members.map(record=>record.storedId),gaps)};};
  const settled=await Promise.allSettled([read(ENRICHMENT_KEY+'view-index.json'),read(profileKey),read(predictionQueueKey),readDiscovery(),readPosters()]);
  if(settled.some(item=>item.status==='rejected'))return adminError('storage_unavailable',503);
  const [viewIndex,profile,queue,continuation,posters]=settled.map(item=>item.value);
  const nowMs=Date.now(),now=adminHealthIso(nowMs);
- const programme=snapshot.programme.body,pointer=snapshot.pointer?.body||null;
  const index=adminHealthPresent(viewIndex),profileBody=adminHealthPresent(profile);
  let freshness=null;
  if(index&&profileBody){try{freshness=canonical?await predictionFreshnessWith(await viewScope.recovery(),profileBody):await predictionFreshness(env,profileBody);}catch{freshness=null;}}
  if(viewScope){try{await viewScope.still();}catch{return adminError('storage_unavailable',503);}}
- try{if(snapshot.filmPersonGate)await CanonicalCatalogReader.catalogReaderStill(env,snapshot.filmPersonGate);}
- catch(error){const refused=adminStorageRefusal(error);if(refused)return refused;throw error;}
- const byStored=new Map();
- for(const film of Array.isArray(programme?.films)?programme.films:[])if(film&&film.id!=null&&!byStored.has(String(film.id)))byStored.set(String(film.id),film);
- const recordIdByStored=new Map(snapshot.records.films.map(record=>[record.storedId,record.id]));
+ const recordIdByStored=new Map(members.map(record=>[record.storedId,record.id]));
  const recordIdOf=id=>recordIdByStored.get(id)??id;
- const films=snapshot.records.films.map(record=>{
-  const film=byStored.get(record.storedId)||{};
-  const dimensions=freshness?adminHealthDimensions(record.storedId,film,index,freshness,canonical?record.storedId:undefined):{};
-  return {...record,programmeRunId:run,observedAt:now,...(posters.films.get(record.storedId)||{}),...dimensions};
+ const films=members.map(record=>{
+  const dimensions=freshness&&record.filmId!==null&&!record.state?adminHealthDimensions(record.storedId,{id:record.storedId,genres:record.stored?.genres},index,freshness,canonical?record.storedId:undefined):{};
+  return {...adminHealthRecord(record,now),programmeRunId:run,observedAt:now,...(posters.films.get(record.storedId)||{}),...dimensions};
  });
- const d1=snapshot.pointer?.authority==='d1';
- const published={programmeRunId:run,phase:'published',publishedAt:typeof pointer?.publishedAt==='string'?pointer.publishedAt:(typeof programme?.updatedAt==='string'?programme.updatedAt:null),observedAt:now};
+ const published={programmeRunId:run,phase:'published',publishedAt:live.publishedAt,observedAt:now};
  const input={
-  now,pin:{programmeRunId:run},coverage:{films:'complete'},published,films,
+  now,coverage:{films:'complete'},metadataAge:'unevaluated',published,films,
   predictionQueue:adminHealthQueue(queue.present?queue.body:null,recordIdOf,now),
   discovery:adminHealthDiscovery(continuation.present?continuation.body:null,now,continuation.queue),
   posters:adminHealthPosters(posters.coverage,now),
@@ -193,14 +193,16 @@ async function adminHealthRoute(request,env,url){
  // The fingerprint and prediction dimensions are derived from the view index and the profile. Without either the
  // films carry no such envelope, so the subsystems are unknown, not clear.
  if(!freshness)for(const name of ['fingerprint','prediction'])subsystems[name]={...subsystems[name],evidence:index===null||profileBody===null?'object_missing':'not_supplied',status:'unknown',derived:'view_index'};
+ // A fact domain the live read could not answer is unknown, never clear (the records then carry nothing about it).
+ for(const [code,name] of [['localization-conflict','localization'],['metadata-failed','metadata']])if(live.unavailable[code])subsystems[name]={...subsystems[name],evidence:'unreadable',status:'unknown'};
  const groups=adminHealthLinkKeys(adminHealthGroups(result.issues),films);
  const whole=result.issues.filter(item=>item.subject.kind!=='film'&&item.subject.kind!=='observation');
  return json({
-  pin:adminEncodePin(snapshot.tuple),snapshot:snapshot.info,catalogPosters:posters.coverage,
+  filmRead:{runId:run,readAt:live.readAt},catalogPosters:posters.coverage,
   health:{schemaVersion:result.schemaVersion,now:result.now,clock:result.clock,published:result.published,scope:{programmeRunId:result.scope.programmeRunId,coverage:result.scope.coverage,sources:result.scope.sources,subjects:{films:result.scope.subjects.films.length,observations:result.scope.subjects.observations.length}},subsystems,counts:result.counts,thresholds:result.thresholds,groups,issues:whole},
   sources:{
-   published:{key:d1?'published_epg_authority':EPG_GENERATION_KEY,evidence:'observed',observedAt:now},
-   films:{key:d1?'published_epg_document':epgGenerationKey(run,'programme.json'),evidence:'observed',count:films.length,coverage:'complete',observedAt:now},
+   published:{key:'published_epg_authority',evidence:'observed',observedAt:now},
+   films:{key:'published_epg_member',evidence:'observed',count:films.length,coverage:'complete',observedAt:now},
    viewIndex:{key:ENRICHMENT_KEY+'view-index.json',evidence:index?'observed':'object_missing',present:!!index,entries:viewIndex.population?viewIndex.population.pointers:index?Object.keys(index).length:0,version:viewIndex.version,...(viewIndex.population?{population:viewIndex.population}:{}),observedAt:now},
    profile:{key:profileKey,evidence:profileBody?'observed':'object_missing',present:!!profileBody,version:profileBody?.version??null,observedAt:now},
    predictionQueue:{key:predictionQueueKey,evidence:queue.present?'observed':'object_missing',present:queue.present,refreshedAt:queue.present?queue.body?.refreshedAt??null:null,observedAt:now},
@@ -209,6 +211,6 @@ async function adminHealthRoute(request,env,url){
    observations:{evidence:'not_supplied',reason:ADMIN_HEALTH_UNBOUNDED.observations},
    letterboxd:{evidence:'not_supplied',reason:ADMIN_HEALTH_UNBOUNDED.letterboxd},
   },
-  reads:[...(d1?['published_epg_authority','published_epg_document']: [EPG_GENERATION_KEY,epgGenerationKey(run,'programme.json'),EPG_GENERATION_KEY]),...(snapshot.filmPersonGate?.mode==='d1'?['film_dimension','person_dimension']:['titles.json','people.json']),'admin/owner-reviews.json',...reads],
+  reads:['published_epg_authority','published_epg_member','film_facts',...reads],
  });
 }

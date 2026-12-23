@@ -56,13 +56,15 @@ const events=await get('/api/events');
 assert.deepEqual(events.events.map(event=>event.type).sort(),['epg','started','unstarted','watchlist']);
 assert.deepEqual((await get('/api/ui/filter-presets')).presets,[]);
 
+// ADR 0273: the Film queues find a programme member's Film by its claim. The local seed writes TMDB claims only, so the Letterboxd claim a production Film carries is added here.
+for(const id of ['movie-1','movie-2','movie-3'])await db.prepare("INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting) VALUES (?,'letterboxd',?,1,0)").bind('film:'+id,id).run();
 const overview=await get('/api/admin/overview');
-assert.equal(overview.snapshot.programmeRunId,'local-fixture');
-assert.deepEqual(overview.counts,{films:3,people:3});
+assert.equal(overview.filmRead.runId,'local-fixture');
+assert.deepEqual(overview.counts,{films:3,people:null},'the local seed keeps Person authority legacy: the Person queues are unavailable, not empty');
 assert.equal(overview.queues.find(item=>item.kind==='film'&&item.code==='identity-unresolved').count,2,'movie-2 and movie-3 carry no TMDB id');
-assert.equal(overview.queues.find(item=>item.kind==='film'&&item.code==='localization-provisional').count,1);
+assert.equal(overview.queues.find(item=>item.kind==='film'&&item.code==='localization-missing').count,3,'the shared title resolver: the seeded local rows are no title candidate');
 const unresolved=await get('/api/admin/films?queue=identity-unresolved');
-assert.deepEqual(unresolved.items.map(item=>[item.id,item.identity.status,item.localization.status]),[['film:movie-2','unresolved','provisional'],['film:movie-3','unresolved','missing']]);
+assert.deepEqual(unresolved.items.map(item=>[item.id,item.identity.status,item.localization.status]),[['film:movie-2','unresolved','missing'],['film:movie-3','unresolved','missing']]);
 const movie1=await get('/api/admin/films/film:movie-1');
 assert.deepEqual([movie1.item.id,movie1.item.identity.status,movie1.item.localization.status],['film:movie-1','resolved','missing']);
 assert.equal(movie1.item.canonicalIdentity,'tmdb:900001');
@@ -71,8 +73,8 @@ assert.deepEqual(adminPeople.items.map(item=>[item.id,item.preferred,item.locali
 const adminDetail=await get('/api/admin/people/person:director/director-1');
 assert.equal(adminDetail.item.original,'Director1');
 const health=await get('/api/admin/health');
-assert.equal(health.snapshot.programmeRunId,'local-fixture');
-assert.match(health.pin,/d1%3Ap1\.q0\.r1|d1%3A1/,'the health pin carries the D1 generations');
+assert.equal(health.filmRead.runId,'local-fixture');
+assert.deepEqual([health.pin,health.snapshot],[undefined,undefined],'health is a live read: no snapshot and no pin');
 await get('/api/admin/limbo');
 
 // Refusals: an incomplete or unavailable D1 fails closed, never to the raw object and never to a healthy-looking empty answer.
@@ -137,13 +139,13 @@ assert.equal(blockedBody.films,undefined);
   fs.rmSync(snapFile,{force:true});
   const snapEnv={BUCKET:new MemoryBucket(),DB:d1Standin(snapFile)};
   await importSnapshotStore(snapEnv,dir,{d1Sql:sql});
+  await snapEnv.DB.prepare("INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting) VALUES ('film:snap-1','letterboxd','snap-1',1,0)").run();
   const snapOverview=await get('/api/admin/overview',snapEnv);
-  assert.equal(snapOverview.snapshot.programmeRunId,'snap');
-  assert.equal(snapOverview.queues.find(item=>item.kind==='film'&&item.code==='localization-provisional').count,1,'the snapshot title is a provisional localization in D1');
+  assert.equal(snapOverview.filmRead.runId,'snap');
+  assert.equal(snapOverview.queues.find(item=>item.kind==='film'&&item.code==='localization-missing').count,1,'the seeded title row is no resolver candidate');
   assert.equal(snapOverview.queues.find(item=>item.kind==='film'&&item.code==='identity-unresolved').count,0,'the snapshot TMDB claim is trusted in D1');
-  const snapFilms=await get('/api/admin/films?queue=localization-provisional',snapEnv);
-  assert.deepEqual(snapFilms.items.map(item=>[item.id,item.identity.status,item.localization.status]),[['film:snap-1','resolved','provisional']]);
-  assert.equal(snapFilms.items[0].canonicalIdentity,'tmdb:900100');
+  const snapFilms=await get('/api/admin/films?queue=localization-missing',snapEnv);
+  assert.deepEqual(snapFilms.items.map(item=>[item.id,item.identity.status,item.localization.status]),[['film:snap-1','resolved','missing']]);
   const snapPeople=await get('/api/admin/people?q=snap',snapEnv);
   assert.deepEqual(snapPeople.items.map(item=>[item.id,item.preferred,item.localization.status]),[['person:actor/snap-a','Снимок Актёр','provisional'],['person:director/snap-d',null,'missing']]);
   assert.equal((await get('/api/started',snapEnv)).ids[0],'snap-1');

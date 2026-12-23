@@ -53,9 +53,9 @@ Since [ADR 0074](../adr/0074-retire-ratings-pipeline-switch.md) the EPG commit d
 - **Removed films:** `removalDiaryResolved` lists those rated by the diary. `removalRatingLookup` shows at most five member-page requests, only for the rest.
 - **`ratingAttempt.phase`** passes through `diary`. A `ratingAttempt` that ends `unknown` with `interruptedPhase: diary` means the request died in the stage.
 - **`GET /api/letterboxd/diary`:** `state`, entry counts and, for a film, its viewings.
-- **Workers Observability:** `epg_ratings_phase` with `phase: diary`. The diary request is one subrequest to `letterboxd.com/<user>/diary/`.
-- **Expected run:** page 1 only, `recent_window` / `recent_window_only`, `lastSuccessAt` moved, `coverage.window: recent`, `historicalCoverage: incomplete`, `reachedEnd` left false. A stored `resumePage` does not cause another request. More than 50 new viewings since the previous success can miss this page; that is not a failed run, and this task does not start an archive import.
-- **`blocked`** means the challenge or HTTP 403 answered on page 1. Record it and stop; never retry or work around it, and never request page 2. The history keeps what was already stored, and `lastSuccessAt` stays.
+- **Workers Observability:** `epg_ratings_phase` with `phase: diary`. The diary request is one subrequest to `letterboxd.com/<user>/rss/` ([ADR 0275](../adr/0275-letterboxd-diary-is-read-from-the-public-profile-rss-feed.md); the `diary_page_*` marker names are kept). TMDB reads follow only for movies no Film claims.
+- **Expected run:** one feed read, `recent_window` / `recent_window_only`, `lastSuccessAt` moved, `coverage.window: recent`, `historicalCoverage: incomplete`, `reachedEnd` left false. A stored `resumePage` does not cause another request. More new viewings than the feed window holds record `feed_gap`; that is not a failed run, and it does not start an import.
+- **`blocked`** means a challenge or HTTP 403 answered the feed. Record it and stop; never retry or work around it. The history keeps what was already stored, and `lastSuccessAt` stays.
 
 ## Separate ratings pipeline
 

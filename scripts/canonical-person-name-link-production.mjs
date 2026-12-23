@@ -48,9 +48,9 @@ export function loadPageTools(){
 
 // The production binding prepares only with bind(); the shared cooldown also calls first()/all()/run() unbound, and an
 // error there reads as "coordination off".
-const unbound=db=>({prepare:sql=>{const bind=(...params)=>db.prepare(sql).bind(...params);return {bind,first:()=>bind().first(),all:()=>bind().all(),run:()=>bind().run()};},batch:statements=>db.batch(statements)});
+export const unbound=db=>({prepare:sql=>{const bind=(...params)=>db.prepare(sql).bind(...params);return {bind,first:()=>bind().first(),all:()=>bind().all(),run:()=>bind().run()};},batch:statements=>db.batch(statements)});
 const refuse=()=>{throw stop('dry_run_write');};
-const readOnly=db=>({prepare:sql=>{const inner=db.prepare(sql);const guard=statement=>({first:()=>statement.first(),all:()=>statement.all(),run:refuse});return {...guard(inner),bind:(...params)=>guard(inner.bind(...params))};},batch:refuse});
+export const readOnly=db=>({prepare:sql=>{const inner=db.prepare(sql);const guard=statement=>({first:()=>statement.first(),all:()=>statement.all(),run:refuse});return {...guard(inner),bind:(...params)=>guard(inner.bind(...params))};},batch:refuse});
 
 export function pacedSources(fetchImpl,{sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms)),intervals=PACE_MS}={}){
  const last={};

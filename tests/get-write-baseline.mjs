@@ -5,7 +5,7 @@
 // ---- inventory ----
 // Every prefix (or by-path route) the dispatcher uses, with the GET samples that stand for the reads it serves. An empty list says the prefix serves no GET.
 export const PREFIX_ROUTES={
- '/api/admin/':['/api/admin/overview','/api/admin/films?q=hot','/api/admin/people?queue=localization-missing','/api/admin/films?q=hot&queue=localization-missing','/api/admin/films/film:w1','/api/admin/people/person:director/one','/api/admin/person-search?q=hot','/api/admin/person-id/person%3Aactor%2Fone','/api/admin/person-id/person%3Aactor%2Fone/filmography'],
+ '/api/admin/':['/api/admin/overview','/api/admin/films?q=hot','/api/admin/people?queue=localization-missing','/api/admin/films?q=hot&queue=localization-missing','/api/admin/films?queue=identity-unresolved','/api/admin/films/film:w1','/api/admin/people/person:director/one','/api/admin/person-search?q=hot','/api/admin/person-id/person%3Aactor%2Fone','/api/admin/person-id/person%3Aactor%2Fone/filmography'],
  '/api/admin/films/':['/api/admin/films/film:w1/metadata'],
  '/api/admin/people/':[],
  '/api/admin/health':['/api/admin/health'],
@@ -37,7 +37,7 @@ export const SAMPLES=['/api/enrichment/pipeline/status?view=operational','/api/e
 // A query a route needs to reach its real code (without it the route answers 400).
 export const QUERY={'/api/enrichment/history':'?filmId=w1','/api/letterboxd/diary':'?filmId=w1'};
 // Static pages: assets, never storage.
-export const PAGES=['/','/admin','/admin/health','/admin/limb','/admin/limbo','/admin/identity','/admin/posters','/admin/channels','/admin/settings','/admin/letterboxd','/admin/actions','/events','/film/w1','/styles.css','/app.js','/admin.js','/return-home.js','/status-footer.js','/people','/person/person%3Aactor%2Fone','/person-card.js','/person-card.css','/person-catalog.js','/person-catalog.css','/person-page.js','/person-page.css'];
+export const PAGES=['/','/admin','/admin/health','/admin/limb','/admin/limbo','/admin/identity','/admin/posters','/admin/channels','/admin/settings','/admin/letterboxd','/admin/actions','/events','/films','/film/w1','/styles.css','/app.js','/admin.js','/return-home.js','/status-footer.js','/people','/person/person%3Aactor%2Fone','/person-card.js','/person-card.css','/person-catalog.js','/person-catalog.css','/person-page.js','/person-page.css'];
 // MCP: every tool in tools/list is one of these. A read tool is called with these arguments in every scenario; a write tool is never called (it writes by contract).
 export const MCP_READ_TOOLS={
  probe_read:{},feature_flags:{},epg_status:{},epg_pipeline_status:{},enrichment_schema:{},enrichment_profile:{},enrichment_runner:{},enrichment_queue:{},enrichment_status:{},

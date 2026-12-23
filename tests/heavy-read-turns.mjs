@@ -32,7 +32,7 @@ function payload(path){
  if(path==='/api/ui/filter-presets')return {presets:[]};
  return {};
 }
-const context=vm.createContext({
+const newPage=()=>{const context=vm.createContext({
  Date,Intl,URL,URLSearchParams,Set,Map,Promise,JSON,console,document,window,AbortController,
  setInterval(){return 1;},clearInterval(){},
  setTimeout(fn,ms){timers.push({fn,ms});return timers.length;},clearTimeout(){},
@@ -54,6 +54,8 @@ const context=vm.createContext({
  },
 });
 vm.runInContext(scopedAvailability('src/domain/film-availability.js','FilmAvailability')+'\n'+scopedAvailability('src/domain/film-search.js','FilmSearch')+'\n'+fs.readFileSync('public/return-home.js','utf8')+fs.readFileSync('public/app.js','utf8').replace(/init\(\);\s*$/,''),context);
+ return context;};
+const context=newPage();
 const run=code=>vm.runInContext(code,context);
 const tickOver=()=>new Promise(resolve=>setImmediate(resolve));
 // Answer every open request except the ones `hold` keeps open, then let the page react.
@@ -107,7 +109,7 @@ assert.equal(run('heavyActive'),0);
  for(let i=0;i<200&&(pending.length||run('heavyActive')>0||run('liveRunning')||run('livePending'));i++)await step();
  await refresh;
  assert.equal(maxHeavyInFlight,1,'the next large read starts only after the cancelled one settled');
- assert.deepEqual(asked(),['/api/programme','/api/enrichment/view','/api/catalog/available','/api/enrichment/footer/status']);
+ assert.deepEqual(asked(),['/api/programme','/api/enrichment/view','/api/catalog/available',...Array(3).fill('/api/enrichment/footer/status')],'the footer reads its three parts one after another');
  assert.equal(run('enrichmentUnavailable'),true,'the cancelled view counts as a failed read');
  assert.equal(run('films[0].title'),'Первый','the programme on screen is kept');
  const recovered=run('runLiveRefresh()');
@@ -118,7 +120,7 @@ assert.equal(run('heavyActive'),0);
 }
 // The list is installed before its cast arrives; the cast read takes its own turn, and a later refresh keeps the names on screen.
 {
- assert.ok(urls.includes('/api/programme?cast=defer'),'the list is asked without the cast');
+ assert.ok(urls.includes('/api/programme?catalog=none&cast=defer'),'the list is asked without the cast');
  programme.castDeferred=true;programme.updatedAt='2026-10-18T13:00:00Z';programme.personReader={mode:'canonical',generation:1};// as the server: a deferred list carries the fence
  castAnswer={films:[{id:'film-1',directors:[{id:'d1',name:'Режиссёр'}],actors:[{id:'a1',name:'Актёр'}]}],personReader:{mode:'canonical',generation:1}};
  const settle=async hold=>{for(let i=0;i<200&&(pending.length||run('heavyActive')>0||run('liveRunning')||run('livePending'));i++){await step(hold);if(hold&&pending.length&&pending.every(item=>hold(item.path)))break;}};
@@ -140,7 +142,7 @@ assert.equal(run('heavyActive'),0);
  assert.equal(run('films[0].actors[0].name'),'Актёр','a refresh keeps the names read before');
  await settle();
  run("window.location.href='https://iptv.example/?actor=a1'");
- assert.equal(run('programmeUrl()'),'/api/programme','a person filter reads the whole answer at once');
+ assert.equal(run('programmeUrl()'),'/api/programme?catalog=none','a person filter reads the whole answer at once');
  // The names of a whole answer are kept: the deferred list that follows it (the filter cleared, a film opened) does not drop them.
  delete programme.castDeferred;programme.updatedAt='2026-10-18T15:00:00Z';programme.personReader={mode:'canonical',generation:1};
  programme.films[0].actors=[{id:'a2',name:'Новый'}];
@@ -156,4 +158,27 @@ assert.equal(run('heavyActive'),0);
  await settle();
  assert.equal(run('films[0].actors[0].name'),'Новый');
 }
+// AIR-993: a page opened on a film reads the rest of the main page only after it has stayed open, or when it is left for the main page.
+for(const leave of [false,true]){
+ for(const list of [calls,pending,timers,urls])list.length=0;heavyInFlight=0;programmeFailures=0;nodes.clear();
+ window.location.href='https://iptv.example/film/film-1';
+ programme.castDeferred=true;programme.personReader={mode:'canonical',generation:1};castAnswer={films:[{id:'film-1',directors:[],actors:[]}],personReader:{mode:'canonical',generation:1}};
+ const castReads=()=>urls.filter(url=>url.includes('cast=only')).length;
+ const page=newPage(),tick=async()=>{for(let i=0;i<8;i++){for(const item of pending.splice(0))item.finish();await tickOver();}};
+ const opening=vm.runInContext('init()',page);await tickOver();await tick();await opening;await tick();
+ const background=['/api/enrichment/view','/api/catalog/available','/api/enrichment/footer/status','/api/events'];
+ assert.deepEqual(calls.filter(path=>background.includes(path)),[],'a film page does not start the main page reads at once');
+ assert.ok(calls.includes('/api/programme'));
+ assert.equal(castReads(),0,'the names of the whole programme wait too');
+ // A step to a person and back to a film stays off the main page.
+ for(const step of ["applyFilmScreen(null);applyPersonScreen({kind:'people'},'open')","applyPersonScreen(null);applyFilmScreen('film-1')"]){vm.runInContext(step,page);await tick();}
+ assert.deepEqual(calls.filter(path=>background.includes(path)),[],'moving between a film and a person does not start them');
+ if(leave)vm.runInContext('applyFilmScreen(null)',page);else timers.find(timer=>timer.ms===3000).fn();
+ await tick();
+ for(const path of background)assert.ok(calls.includes(path),path+(leave?' on leaving':' after the dwell'));
+ assert.equal(castReads(),1);
+ const again=vm.runInContext('loadProgramme({quiet:true})',page);await tickOver();await tick();await again;await tick();
+ assert.equal(castReads(),1,'an unchanged list does not read the names again');
+}
+
 console.log('Heavy read turns: the first load, a focus/visibility refresh and the cold retry share one turn (never two large reads at once), waiting loaders are shared, a hung read is cancelled before the next one starts, and the page recovers passed');

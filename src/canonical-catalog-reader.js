@@ -275,6 +275,7 @@ export const EVENT_FILM_CHUNK=80;
 export const eventFilmKey=(scheme,value,hint='')=>scheme+':'+value+':'+(hint||'');
 const EVENT_OWNERS_SQL="SELECT json_extract(j.value,'$[0]') AS scheme,json_extract(j.value,'$[1]') AS value,e.film_id AS film_id FROM json_each(?) j INNER JOIN film_external_id e ON e.scheme=json_extract(j.value,'$[0]') AND e.value=json_extract(j.value,'$[1]') AND e.trusted=1 AND e.conflicting=0";
 const EVENT_ORIGINAL_SQL="SELECT id AS id,original_title AS original_title FROM film WHERE id IN (SELECT value FROM json_each(?))";
+const EVENT_YEAR_SQL="SELECT film_id AS id,year AS year FROM film_metadata WHERE film_id IN (SELECT value FROM json_each(?))";
 // One trusted owner of each claim, then the bulk identity proof. A reference is proven only when that proof is ok and the claim (and a stated movie id) is the owner's own. No title is chosen here.
 async function provenClaimFilms(env,wanted){
  const gate=await readAuthority(env);
@@ -305,11 +306,12 @@ async function provenClaimFilms(env,wanted){
  }
  return {gate,proven};
 }
-export async function catalogEventFilmTitles(env,refs,titleReader){
+export async function catalogEventFilmTitles(env,refs,titleReader,{years=false}={}){
  if(typeof titleReader!=='function')throw failed('canonical_read_invalid');
  const out=new Map(),wanted=new Map();
  out.states=new Map();
  out.fallbacks=new Map();
+ out.years=new Map();
  for(const ref of Array.isArray(refs)?refs:[]){
   const scheme=ref?.scheme,value=ref?.value==null?'':String(ref.value);
   if(scheme==='tmdb'?!/^[1-9]\d{0,11}$/.test(value):scheme==='letterboxd'?!LID.test(value)||value.startsWith('tmdb_'):true)continue;
@@ -345,7 +347,16 @@ export async function catalogEventFilmTitles(env,refs,titleReader){
    }
   }catch(error){throw failed('canonical_read_unavailable',error);}
  }
+ // AIR-951: a Ratings event written before the Film had metadata stores no year; the caller asks for the stored one.
+ const stored=new Map();
+ if(years){
+  const db=database(env);
+  if(db)try{
+   for(let at=0;at<films.length;at+=EVENT_FILM_CHUNK)for(const row of await many(db,EVENT_YEAR_SQL,[JSON.stringify(films.slice(at,at+EVENT_FILM_CHUNK))]))if(Number.isInteger(row.year))stored.set(String(row.id),row.year);
+  }catch{}
+ }
  for(const [key,film] of proven){
+  if(stored.has(film))out.years.set(key,stored.get(film));
   const name=names.get(film);
   if(name)out.set(key,name);
   else if(out.states.get(film)==='title_conflict')out.states.set(key,'title_conflict');
@@ -700,8 +711,9 @@ const typedMovieTmdb=film=>{const id=film?.tmdbId==null?'':String(film.tmdbId),l
 const typedTvTmdb=film=>{const id=film?.tmdbTv==null?'':String(film.tmdbTv),link=film?.tmdbLink;return /^[1-9]\d{0,11}$/.test(id)&&link?.status==='resolved'&&link.link?.type==='tv'&&String(link.link.id)===id?id:null;};
 
 // After the reads: the marker is read again. The answer stands only if it is the state and the generation the gate saw (a move to open or held refuses).
+// CROSS JOIN pins the order ids -> claim -> movie: left to the planner, D1 drove from every `tmdb` claim and read ~500k rows per call (production, 2026-12-23).
 // AIR-697 serving: the verified movie of each Letterboxd id, in one statement per chunk. Same predicates as catalogFilmIdentityBridge plus the open retirement ledger and canonical_identity. Returns [lid,tmdb] pairs. No writes. A gate that is not d1 returns nothing.
-const VERIFIED_MOVIE_SQL=`SELECT j.value AS lid,t.value AS tmdb FROM json_each(?) j INNER JOIN film_external_id l ON l.scheme='letterboxd' AND l.value=j.value AND l.trusted=1 AND l.conflicting=0 INNER JOIN film_external_id t ON t.film_id=l.film_id AND t.scheme='tmdb' AND t.trusted=1 AND t.conflicting=0 AND t.value GLOB '[1-9]*' INNER JOIN film f ON f.id=l.film_id WHERE NOT EXISTS (SELECT 1 FROM film_external_id o WHERE ((o.scheme='letterboxd' AND o.value=l.value) OR (o.scheme='tmdb' AND o.value=t.value)) AND (o.film_id<>l.film_id OR o.trusted<>1 OR o.conflicting<>0)) AND NOT EXISTS (SELECT 1 FROM film_external_id w WHERE w.film_id=l.film_id AND w.scheme IN ('tmdb','letterboxd') AND (w.trusted<>1 OR w.conflicting<>0 OR (w.scheme='letterboxd' AND w.value<>l.value) OR (w.scheme='tmdb' AND w.value<>t.value))) AND NOT EXISTS (SELECT 1 FROM film_external_id v WHERE v.film_id=l.film_id AND v.scheme='tmdb_tv' AND v.trusted=1 AND v.conflicting=0) AND NOT EXISTS (SELECT 1 FROM film_redirect r WHERE r.from_id=l.film_id) AND NOT EXISTS (SELECT 1 FROM tmdb_retirement_decision x WHERE x.movie_id=t.value AND x.kind='retire' AND NOT EXISTS (SELECT 1 FROM tmdb_retirement_decision y WHERE y.supersedes_seq=x.seq)) AND (f.canonical_identity IS NULL OR f.canonical_identity='tmdb:'||t.value) LIMIT ?`;
+const VERIFIED_MOVIE_SQL=`SELECT j.value AS lid,t.value AS tmdb FROM json_each(?) j CROSS JOIN film_external_id l ON l.scheme='letterboxd' AND l.value=j.value AND l.trusted=1 AND l.conflicting=0 CROSS JOIN film_external_id t ON t.film_id=l.film_id AND t.scheme='tmdb' AND t.trusted=1 AND t.conflicting=0 AND t.value GLOB '[1-9]*' INNER JOIN film f ON f.id=l.film_id WHERE NOT EXISTS (SELECT 1 FROM film_external_id o WHERE ((o.scheme='letterboxd' AND o.value=l.value) OR (o.scheme='tmdb' AND o.value=t.value)) AND (o.film_id<>l.film_id OR o.trusted<>1 OR o.conflicting<>0)) AND NOT EXISTS (SELECT 1 FROM film_external_id w WHERE w.film_id=l.film_id AND w.scheme IN ('tmdb','letterboxd') AND (w.trusted<>1 OR w.conflicting<>0 OR (w.scheme='letterboxd' AND w.value<>l.value) OR (w.scheme='tmdb' AND w.value<>t.value))) AND NOT EXISTS (SELECT 1 FROM film_external_id v WHERE v.film_id=l.film_id AND v.scheme='tmdb_tv' AND v.trusted=1 AND v.conflicting=0) AND NOT EXISTS (SELECT 1 FROM film_redirect r WHERE r.from_id=l.film_id) AND NOT EXISTS (SELECT 1 FROM tmdb_retirement_decision x WHERE x.movie_id=t.value AND x.kind='retire' AND NOT EXISTS (SELECT 1 FROM tmdb_retirement_decision y WHERE y.supersedes_seq=x.seq)) AND (f.canonical_identity IS NULL OR f.canonical_identity='tmdb:'||t.value) LIMIT ?`;
 export async function verifiedLetterboxdMovies(env,lids){
  const gate=await catalogReaderGate(env);
  if(gate.mode!=='d1')return [];

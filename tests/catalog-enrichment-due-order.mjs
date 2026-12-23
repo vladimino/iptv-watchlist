@@ -99,12 +99,12 @@ const backlog=range(FRESH,i=>film(100000+i)+state(100000+i,'credits',{due:freshD
  const seen=[];
  const w=world(backlog,{onQuery:text=>{seen.push(text);}});
  const quiet=world('');
- assert.equal((await pick(quiet)).pages,10,'an empty queue: 2 cohorts x (2 runnable ranges + 2 anchor ranges + 1 occupancy scan)');
+ assert.equal((await pick(quiet)).pages,14,'an empty queue: 2 cohorts x (2 runnable ranges + 2 anchor ranges + 1 occupancy scan + 2 core-first ranges, ADR 0280)');
  const due=await pick(w);
- assert.equal(due.pages,10,'a full window needs one page per range: four statements more than the six of one scan per stream');
+ assert.equal(due.pages,15,'a full window needs one page per range, plus the live-fact core read of the one range whose core window came back full (AIR-816)');
  assert.equal(due.examined.live,2*D.BUDGET.window,'the rows read are one window per range, not the backlog');
  const inner=seen.filter(text=>/ORDER BY r\.ra/.test(text)&&!text.includes("s.reason='credits_other_namespace'")).map(text=>text.slice(text.indexOf('FROM (')+6,text.lastIndexOf(') AS r ORDER BY')));
- assert.equal(inner.length,8);
+ assert.equal(inner.length,13);
  for(const sql of inner){
   const plan=(await w.env.DB.prepare('EXPLAIN QUERY PLAN '+sql).all()).results.map(row=>row.detail.replace(/^[|`\s-]+/,'')),main=plan.find(line=>/^(SEARCH|SCAN) s\b/.test(line));
   assert.match(main,/USING INDEX catalog_enrichment_state_(runnable|anchor) /,main);
@@ -151,5 +151,55 @@ const throwFor=films=>text=>{if(/^SELECT .* FROM catalog_enrichment_state WHERE 
  assert.ok(!ids(next).some(film=>poison.has(film)),'the failing Films left the head');
  await drain(w,time,upstream());
  assert.equal(done(w,700,6),6,'the healthy Films progress while the failing ones are backed off');
+}
+
+// ---- G. ADR 0280: a Film that lacks core is served before an older credits backlog, core only; while both wait, the rest keeps about one unit in eight ----
+{
+ const older=range(80,i=>film(800+i)+state(800+i,'film',{due:freshDue(i)})+state(800+i,'credits',{due:freshDue(i)}));
+ const lacking=film(900)+state(900,'film',{due:NOW})+state(900,'core',{due:NOW})+film(901)+state(901,'film',{due:NOW})+state(901,'core',{due:NOW})+state(901,'credits',{due:NOW});
+ const w=world(older+lacking);
+ const due=await pick(w,{window:5});
+ assert.ok(!ids(due).includes(id(900)),'behind the ordinary window');
+ assert.deepEqual(due.core.live.map(item=>item.filmId),[id(900),id(901)],'the core stream finds them');
+ const asked=upstream(),time={ms:Date.parse(NOW)};
+ await D.drain(w.env,{runId:'core-first',clock:()=>new Date(time.ms+=100).toISOString(),tools:{},fetchImpl:asked,handoff:async()=>({ok:true,present:false}),maxFilms:1});
+ assert.equal(asked.asked[0],900,'the first Film served lacks core');
+ assert.equal(done(w,900,1),1);
+ assert.equal(rows(w.file,"SELECT json_extract(counts_json,'$.committedCore') AS n FROM catalog_enrichment_tick WHERE tick_id LIKE 'core-first%'")[0].n>0,true,'the split is recorded in the tick, so a handover keeps it');
+ // the rest is not starved: with the recorded history all core, the next pick is ordinary work
+ const w2=world(older+film(900)+state(900,'film',{due:NOW})+state(900,'core',{due:NOW})+`INSERT INTO catalog_enrichment_tick (tick_id,started_at,state,counts_json) VALUES ('t0','${NOW}','finished','{"committedCore":7}');`);
+ const asked2=upstream();
+ await D.drain(w2.env,{runId:'rest-turn',clock:()=>new Date(time.ms+=100).toISOString(),tools:{},fetchImpl:asked2,handoff:async()=>({ok:true,present:false}),maxFilms:1});
+ assert.equal(asked2.asked[0],800,'the rest turn takes the oldest other Film');
+}
+// ---- H. AIR-816: the core window is read before the class is known, so background Films that lack core must not hide a live one ----
+{
+ const pinned="UPDATE published_epg_authority SET mode='d1',cutover='open',programme_run_id='p' WHERE id=1;";
+ const rated=number=>`INSERT INTO film_rated_admission (film_id,tmdb,source_code,archive_sha256,title,year,receipt_key,receipt_film_key,verified_at,request_id,updated_at) VALUES ('${id(number)}','${number}','c${number}','${'a'.repeat(64)}','T',2000,'k','tmdb_${number}','${NOW}','q','${NOW}');`;
+ const retried=(number,day)=>state(number,'core',{due:'2026-12-0'+day+'T00:00:00.000Z',retry:minutes('2026-12-0'+day+'T00:00:00.000Z',1)});
+ // 30 background Films lack core and passed their retry earlier than the rated Film; an older live Film only needs credits
+ const w=world(`INSERT INTO published_epg_generation (programme_run_id,phase,published_at,payload_sha256,created_at,discovery_replayed_at) VALUES ('p','published','${NOW}','${'b'.repeat(64)}','${NOW}','${NOW}');`+pinned
+  +range(30,i=>film(1000+i)+retried(1000+i,1))+film(2000)+rated(2000)+retried(2000,5)+film(3000)+rated(3000)+state(3000,'credits',{due:'2026-12-01T00:00:00.000Z'}));
+ const due=await pick(w,{window:5});
+ assert.ok(due.background.length>0,'the Films without a live fact are background');
+ assert.deepEqual([...due.live,...due.core.live].filter(item=>item.core).map(item=>item.filmId),[id(2000)],'the live Film that lacks core is found behind the background head');
+ // the same Film seen by the ordinary window through a credits row only still lacks core
+ const split=world(film(1)+state(1,'credits',{due:'2026-12-01T00:00:00.000Z'})+state(1,'core',{due:'2026-12-20T00:00:00.000Z'})+film(2)+state(2,'credits',{due:'2026-12-02T00:00:00.000Z'})+film(10)+state(10,'core',{due:'2026-12-10T00:00:00.000Z'}));
+ const seen=await pick(split,{window:2});
+ assert.equal([...seen.live,...seen.core.live].find(item=>item.filmId===id(1))?.core,true);
+}
+// ---- I. ADR 0281: a Film that lacks core goes before any other Film work, a background one before live credits; the rest keeps its turn ----
+{
+ const pinned=`INSERT INTO published_epg_generation (programme_run_id,phase,published_at,payload_sha256,created_at,discovery_replayed_at) VALUES ('p','published','${NOW}','${'b'.repeat(64)}','${NOW}','${NOW}');UPDATE published_epg_authority SET mode='d1',cutover='open',programme_run_id='p' WHERE id=1;`;
+ const rated=number=>`INSERT INTO film_rated_admission (film_id,tmdb,source_code,archive_sha256,title,year,receipt_key,receipt_film_key,verified_at,request_id,updated_at) VALUES ('${id(number)}','${number}','c${number}','${'a'.repeat(64)}','T',2000,'k','tmdb_${number}','${NOW}','q','${NOW}');`;
+ const seed=pinned+film(800)+rated(800)+state(800,'film',{due:'2026-12-01T00:00:00.000Z'})+state(800,'credits',{due:'2026-12-01T00:00:00.000Z'})+film(900)+state(900,'film',{due:NOW})+state(900,'core',{due:NOW});
+ const first=async(w,runId)=>{const asked=upstream(),time={ms:Date.parse(NOW)};await D.drain(w.env,{runId,clock:()=>new Date(time.ms+=100).toISOString(),tools:{},fetchImpl:asked,handoff:async()=>({ok:true,present:false}),maxFilms:1});return asked.asked[0];};
+ const w=world(seed);
+ const due=await pick(w);
+ assert.deepEqual([due.live.map(item=>item.filmId),due.background.map(item=>item.filmId)],[[id(800)],[id(900)]]);
+ assert.equal(await first(w,'all-core-first'),900,'a background Film that lacks core goes before older live credits');
+ assert.equal(await first(world(seed+`INSERT INTO catalog_enrichment_tick (tick_id,started_at,state,counts_json) VALUES ('t0','${NOW}','finished','{"committedCore":7}');`),'all-rest-turn'),800,'the other work keeps its turn');
+ // among Films that lack core the live ones still lead
+ assert.equal(await first(world(seed+film(801)+rated(801)+state(801,'film',{due:NOW})+state(801,'core',{due:NOW})),'all-live-core'),801);
 }
 console.log('catalog-enrichment-due-order: ok');

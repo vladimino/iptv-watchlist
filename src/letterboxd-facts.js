@@ -14,6 +14,12 @@ const LetterboxdFacts=(()=>{
   if(typeof PersonalStageA==='undefined'||typeof PersonalStageA.stageAMarker!=='function')return {authority:'legacy'};
   return PersonalStageA.stageAMarker(env);
  }
+ // AIR-996: the marker of a reader with a pre-flip document path. An unreadable or held flipped stage refuses: the frozen documents are never its fallback.
+ async function flippedOrLegacy(env){
+  const marker=await stageAAuthority(env);
+  if(marker.authority==='unavailable')throw new FactsError('stage_a_unavailable',marker.reason||'stage_not_open');
+  return marker;
+ }
  function factsDb(env){return env&&typeof env.prepare==='function'?env:env?.DB;}
 
  class FactsError extends Error{constructor(code,message){super(message||code);this.code=code;}}
@@ -220,15 +226,19 @@ function recordRatingChange(record,incoming,effective){
  }
  // What the given Letterboxd ids show now, as `{lid: {watched, actualRating, filmId}}`. Before the flip this is the view index; after it the relational facts of the Film the claims name
  // (the view index carries no personal field then). An id with no resolved Film is an empty entry.
- async function diaryView(env,lids){
-  if(!await stageAIsOpen(env)){const {value}=await readJSON(env,FACTS_KEYS.viewIndex);return value||{};}
-  // By the Letterboxd claim alone: the movie id a frozen alias names may have been corrected since.
-  const links=[...new Set(lids)].map(lid=>({letterboxd:lid,tmdb:null}));
+ // A Diary `ref` is a lid, or `tmdb_<n>` for a Film without one (ADR 0275 decision 4).
+ const diaryRefLinks=ref=>{const movie=/^tmdb_([1-9]\d{0,11})$/.exec(String(ref));return movie?{letterboxd:null,tmdb:movie[1]}:{letterboxd:ref,tmdb:null};};
+ async function diaryView(env,refs){
+  if(!await stageAIsOpen(env)){
+   const {value}=await readJSON(env,FACTS_KEYS.viewIndex);return value||{};
+  }
+  // By the Letterboxd claim alone when there is one: the movie id a frozen alias names may have been corrected since.
+  const unique=[...new Set(refs)],links=unique.map(diaryRefLinks);
   const preview=await PersonalStageA.previewArchiveFacts(env,links),view={};
   if(preview.authority!=='d1')throw new FactsError('stage_a_unavailable',preview.reason||'stage_not_open');
-  for(const link of links){
-   const found=preview.byKey[link.letterboxd+'\0'];
-   view[link.letterboxd]=!found||found.reason?{}:{filmId:found.filmId,...(found.watched?{watched:found.watched.value}:{}),...(found.rating?{actualRating:found.rating.value}:{})};
+  for(const [index,link] of links.entries()){
+   const found=preview.byKey[(link.letterboxd??'')+'\0'+(link.tmdb??'')];
+   view[unique[index]]=!found||found.reason?{}:{filmId:found.filmId,...(found.watched?{watched:found.watched.value}:{}),...(found.rating?{actualRating:found.rating.value}:{})};
   }
   return view;
  }
@@ -394,7 +404,7 @@ function recordRatingChange(record,incoming,effective){
   return linkFilm(env,{letterboxd:String(lid)},{expectKey:'lb-'+String(lid),noTmdb:true,extra});
  }
  async function resolveAlias(env,alias){
-  const marker=await stageAAuthority(env);
+  const marker=await flippedOrLegacy(env);
   if(marker.authority==='d1'){
    const db=factsDb(env);
    if(!db||typeof db.prepare!=='function')return null;
@@ -409,7 +419,7 @@ function recordRatingChange(record,incoming,effective){
  // The winner is the greater of the stored rating and the films-list floor. Null and absence are not a rating.
  async function confirmedFilmRating(env,lid,cache){
   if(!LID.test(String(lid||'')))return null;
-  const marker=await stageAAuthority(env);
+  const marker=await flippedOrLegacy(env);
   if(marker.authority==='d1'){
    const db=factsDb(env);
    if(!db||typeof db.prepare!=='function')return null;
@@ -673,16 +683,17 @@ function recordRatingChange(record,incoming,effective){
  // film whose projection already shows the same watched and rating is not written. One view-index projection for the batch.
  // AIR-393: what a Diary page is about to change, read from the view index before anything is written (a new watched fact, or a different
  // rating). The ratings run saves this plan on its record before applying the page, so a crash after the facts are written cannot lose it.
+ const diaryItems=evidence=>(evidence||[]).map(item=>({...item,ref:item?.lid?String(item.lid):item?.tmdb?'tmdb_'+item.tmdb:''})).filter(item=>(item.lid?LID.test(String(item.lid)):TMDB.test(String(item.tmdb||'')))&&/^\d{4}-\d{2}-\d{2}$/.test(String(item.watchedDate||'')));
  async function planDiaryChanges(env,evidence){
-  const items=(evidence||[]).filter(item=>LID.test(String(item?.lid||''))&&/^\d{4}-\d{2}-\d{2}$/.test(String(item.watchedDate||'')));
+  const items=diaryItems(evidence);
   if(!items.length)return [];
-  const view=await diaryView(env,items.map(item=>item.lid)),out=[];
+  const view=await diaryView(env,items.map(item=>item.ref)),out=[];
   for(const item of items){
-   const before=view[item.lid]||{};
+   const before=view[item.ref]||{};
    if(before.watched===true&&(item.rating==null||before.actualRating===item.rating))continue;
    const previous=typeof before.actualRating==='number'&&Number.isFinite(before.actualRating)?before.actualRating:null;
-   if(before.watched!==true)out.push({lid:item.lid,kind:'added',rating:item.rating??null});
-   else if(item.rating!=null&&previous!==item.rating)out.push({lid:item.lid,kind:'updated',from:previous,rating:item.rating});
+   if(before.watched!==true)out.push({lid:item.ref,kind:'added',rating:item.rating??null});
+   else if(item.rating!=null&&previous!==item.rating)out.push({lid:item.ref,kind:'updated',from:previous,rating:item.rating});
   }
   return out;
  }
@@ -694,32 +705,32 @@ function recordRatingChange(record,incoming,effective){
   return {added:(groups?.added||[]).filter(item=>view[item.id]?.watched===true),updated:(groups?.updated||[]).filter(item=>view[item.id]?.actualRating===item.rating)};
  }
  async function applyDiaryEvidence(env,evidence){
-  const items=(evidence||[]).filter(item=>LID.test(String(item?.lid||''))&&/^\d{4}-\d{2}-\d{2}$/.test(String(item.watchedDate||'')));
+  const items=diaryItems(evidence);
   const summary={films:items.length,written:0,unchanged:0,older:0,skipped:0,conflicts:0,unresolved:[],ratings:{},changes:[],attributed:[]};
   if(!items.length)return summary;
   const relational=await stageAIsOpen(env);
   // The scan documents are read before the flip only; after it a floor is what `personal_floor` holds.
-  const [view,{value:filmsList},{value:watchlist}]=await Promise.all([diaryView(env,items.map(item=>item.lid)),...(relational?[{},{}]:[readJSON(env,FACTS_KEYS.filmsList),readJSON(env,FACTS_KEYS.watchlist)])]);
-  const due=items.filter(item=>!(view[item.lid]?.watched===true&&(item.rating==null||view[item.lid]?.actualRating===item.rating)));
+  const [view,{value:filmsList},{value:watchlist}]=await Promise.all([diaryView(env,items.map(item=>item.ref)),...(relational?[{},{}]:[readJSON(env,FACTS_KEYS.filmsList),readJSON(env,FACTS_KEYS.watchlist)])]);
+  const due=items.filter(item=>!(view[item.ref]?.watched===true&&(item.rating==null||view[item.ref]?.actualRating===item.rating)));
   summary.skipped=items.length-due.length;
   const keys=new Map(),conflicted=[];
   // After the flip the claims say which Film it is, and the key only enters the observation id.
-  if(relational)for(const item of due)keys.set(item.lid,factKeyFor({letterboxd:item.lid}));
+  if(relational)for(const item of due)keys.set(item.ref,factKeyFor(diaryRefLinks(item.ref)));
   else if(due.length)await withLinks(env,index=>{
    keys.clear();conflicted.length=0;let changed=false;
    for(const item of due){
-    const alias='letterboxd:'+item.lid,known=index[alias];
-    if(known){keys.set(item.lid,known);continue;}
-    const key=factKeyFor({letterboxd:item.lid});
-    if(Object.entries(index).some(([other,value])=>value===key&&other!==alias)){conflicted.push(item.lid);continue;}
-    index[alias]=key;keys.set(item.lid,key);changed=true;
+    const alias=item.lid?'letterboxd:'+item.lid:item.ref,known=index[alias];
+    if(known){keys.set(item.ref,known);continue;}
+    const key=factKeyFor(diaryRefLinks(item.ref));
+    if(Object.entries(index).some(([other,value])=>value===key&&other!==alias)){conflicted.push(item.ref);continue;}
+    index[alias]=key;keys.set(item.ref,key);changed=true;
    }
    return changed?index:null;
   });
-  for(const lid of conflicted){summary.conflicts++;await noteConflict(env,{letterboxd:lid},'alias_conflict');}
+  for(const ref of conflicted){summary.conflicts++;await noteConflict(env,diaryRefLinks(ref),'alias_conflict');}
   const records=[];
   for(const item of due){
-   const factKey=keys.get(item.lid);if(!factKey)continue;
+   const factKey=keys.get(item.ref);if(!factKey)continue;
    const tmdbFromKey=relational?null:/^tmdb-([1-9]\d{0,11})$/.exec(factKey)?.[1]||null;
    const base={factKey,observedAt:item.watchedDate+'T00:00:00.000Z',source:'letterboxd_diary',sourceRef:item.sourceRef||null};
    const observations=[{fact:'watched',observation:await observation({...base,fact:'watched',value:true})}];
@@ -730,21 +741,22 @@ function recordRatingChange(record,incoming,effective){
    }
    const floors={...await summaryObservations('films-list',filmsList,item.lid,factKey),...await summaryObservations('watchlist',watchlist,item.lid,factKey)};
    let result;
-   try{result=await recordObservations(env,factKey,{letterboxd:item.lid,...(tmdbFromKey?{tmdb:tmdbFromKey}:{})},observations,{floors});}
+   try{result=await recordObservations(env,factKey,item.lid?{letterboxd:item.lid,...(tmdbFromKey?{tmdb:tmdbFromKey}:{})}:{tmdb:item.tmdb},observations,{floors});}
    catch(error){
     // One film without a Film identity must not cost the rest of the page.
     if(error.code!=='stage_a_film_unresolved'&&error.code!=='stage_a_identity_conflict')throw error;
-    await keepSourceObservations(env,item.lid,observations,error.code);
-    summary.unresolved.push(item.lid);
+    // Without a lid there is no claim to keep the observation under; the item is retried while it stays in the feed.
+    if(item.lid)await keepSourceObservations(env,item.lid,observations,error.code);
+    summary.unresolved.push(item.ref);
     continue;
    }
    records.push(result.record);
    if(result.outcomes.some(o=>o.outcome==='new'||o.outcome==='replaces')){
     summary.written++;
     // AIR-393: what this write changed for the film, from the view as it stood before the writes (a new watched fact, or a different rating).
-    const before=view[item.lid]||{},previous=typeof before.actualRating==='number'&&Number.isFinite(before.actualRating)?before.actualRating:null;
-    if(before.watched!==true)summary.changes.push({lid:item.lid,tmdb:result.record?.links?.tmdb||null,kind:'added',rating:item.rating??null});
-    else if(item.rating!=null&&previous!==item.rating)summary.changes.push({lid:item.lid,tmdb:result.record?.links?.tmdb||null,kind:'updated',from:previous,rating:item.rating});
+    const before=view[item.ref]||{},previous=typeof before.actualRating==='number'&&Number.isFinite(before.actualRating)?before.actualRating:null;
+    if(before.watched!==true)summary.changes.push({lid:item.ref,tmdb:result.record?.links?.tmdb||null,kind:'added',rating:item.rating??null});
+    else if(item.rating!=null&&previous!==item.rating)summary.changes.push({lid:item.ref,tmdb:result.record?.links?.tmdb||null,kind:'updated',from:previous,rating:item.rating});
    }
    else if(result.outcomes.some(o=>o.outcome==='older'))summary.older++;else summary.unchanged++;
   }
@@ -753,8 +765,8 @@ function recordRatingChange(record,incoming,effective){
    summary.attributed=late.changes;summary.unresolved=summary.unresolved.filter(lid=>!Object.hasOwn(late.settled,lid));
   }
   // A relational write returns no record values: what is effective now is read back from the facts.
-  const current=relational?await diaryView(env,items.map(item=>item.lid)):null;
-  for(const item of items){const record=records.find(r=>r?.links?.letterboxd===item.lid);const value=current?current[item.lid]?.actualRating:record?record.rating?.value:view[item.lid]?.actualRating;if(value!=null)summary.ratings[item.lid]=value;}
+  const current=relational?await diaryView(env,items.map(item=>item.ref)):null;
+  for(const item of items){const record=records.find(r=>item.lid?r?.links?.letterboxd===item.lid:String(r?.links?.tmdb)===item.tmdb);const value=current?current[item.ref]?.actualRating:record?record.rating?.value:view[item.ref]?.actualRating;if(value!=null)summary.ratings[item.ref]=value;}
   await projectRecords(env,records.filter(Boolean));
   return summary;
  }
@@ -764,7 +776,7 @@ function recordRatingChange(record,incoming,effective){
  // that already holds tmdb:<n> is reused; no record is ever merged here.
  // Movie ids already linked to a fact. A rated-archive identity check uses this so a second short code cannot claim the same movie.
  async function knownMovieIds(env){
-  const marker=await stageAAuthority(env);
+  const marker=await flippedOrLegacy(env);
   if(marker.authority==='d1'){
    const db=factsDb(env);
    if(!db||typeof db.prepare!=='function')return [];

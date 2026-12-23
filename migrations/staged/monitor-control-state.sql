@@ -1,7 +1,8 @@
--- STAGED, UNNUMBERED, NOT APPLIED (AIR-1015, node N1 of ADR 0272, Accepted). The D1 control state of the Monitor: ADR 0272 decision 2, "Control state".
--- It reserves NO number and writes NO schema_contract row: under the global D1 schema delivery gate (from migration 0068) it enters the numbered chain only after
--- the owner assigns the next free number; the responsible stream then adds the exact predecessor guard and the version raise around exactly these statements. The
--- exact apply is a separate owner GO (N2). A deploy does not apply it. No runtime code reads or writes these tables yet (N3).
+-- STAGED CARRIER of the D1 control state of the Monitor (AIR-1015, node N1 of ADR 0272, Accepted; decision 2, "Control state"): the byte source of numbered
+-- migration 0094_monitor_control_state.sql. NOT APPLIED.
+-- The owner assigned 0094 on 23 Dec 2026. Assignment is not an apply GO (N2). A deploy does not apply either file.
+-- This file writes no schema_contract row; the numbered file adds the guard and the version step around exactly these statements. No runtime code reads or
+-- writes these tables yet (N3).
 --
 -- Risk class: compatible additive. Two new STRICT tables and one seed row; no existing table, row, column, index or trigger is touched; no trigger is created.
 --   monitor_control    exactly one row (id = 1), inserted here with `imported_at` and `import_source` empty. Only this file seeds it: a missing row is a lost row.

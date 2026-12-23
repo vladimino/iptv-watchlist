@@ -1,12 +1,36 @@
 # Canonical Person name link over already enriched Films (AIR-1013)
 
-Operator: [`scripts/canonical-person-name-link-production.mjs`](../../scripts/canonical-person-name-link-production.mjs). Rule: [ADR 0276](../adr/0276-same-film-original-name-links-letterboxd-and-tmdb-person.md). New Films link inside Catalog Enrichment; this run covers the Films enriched before that.
+Operator: [`scripts/canonical-person-name-link-production.mjs`](../../scripts/canonical-person-name-link-production.mjs). Rule: [ADR 0276](../adr/0276-same-film-original-name-links-letterboxd-and-tmdb-person.md), and for a Film admitted as TMDB TV [ADR 0283](../adr/0283-a-tmdb-tv-film-links-letterboxd-and-tmdb-persons.md) (Accepted). New Films link inside Catalog Enrichment; this run covers the Films enriched before that.
 
 **Dormant.** Merging it authorizes nothing. `--apply` needs the owner's operation-specific GO. A dry run is a production read plus Letterboxd and TMDB requests; it needs the owner's agreement to those requests.
 
-## What it does
+**Blocked from the cloud container.** On 23 Dec 2026, in two attempts, Letterboxd answered this operator's page requests with a bot challenge; nothing was written. Do not try to get around it. Use the re-arm below, where the deployed Worker does the fetching.
 
-It walks the Films that have Letterboxd credit records, by Film id. Per Film it takes the Letterboxd credit list from the live Film page and the live TMDB response, and calls `linkFilmCreditNames`. It never takes the list from D1: a stored `complete` credits row can still carry a `name_only_credit` gap, and a missing namesake would break the one-candidate rule. So each Film costs one Letterboxd page read, on every run including a replay. It has no matching or merge logic of its own, and no migration, queue, flag or Task. It stores no names: the writer does not need them.
+## Re-arm through Catalog Enrichment
+
+Operator: [`scripts/canonical-person-name-link-rearm-production.mjs`](../../scripts/canonical-person-name-link-rearm-production.mjs). **Dormant:** `--apply` and `--withdraw` need the owner's operation-specific GO; a dry run is a production read. It makes no Letterboxd or TMDB request.
+
+Per selected Film it writes one `enrichment_signal` row: `kind=source_changed`, `subject=<filmId>`, `source=letterboxd`, `part=credits`, `cause_ref=air_1013_name_link`. The drain consumes it under its usual guards: the Film's `letterboxd` credits rows become `due` (`refresh_epoch`+1, persisted expected set dropped, `nameLink` cleared, `plan_epoch`+1), the producer fetches the Letterboxd page and the TMDB answer, links the Persons and settles the rows. Stored credits are not removed and stay displayed; a new Letterboxd credit of the live page is added, as in any refresh.
+
+Selected: Person authority `canonical` and control `active` (else the run stops); a Film with a `letterboxd` credits row, all of them `complete` or `complete_with_gaps` (not `credits_other_namespace`), one trusted `letterboxd` id and either one trusted `tmdb` movie id or, with no trusted movie id, the lone trusted `tmdb_tv` id (reported as `tmdbTv`), not held, redirected or in identity disagreement, justified by the universal flag or an enabled scope, and never armed by this operator. Films with Letterboxd credit records but no C1 credits row are not reachable this way.
+
+```sh
+node scripts/canonical-person-name-link-rearm-production.mjs --target iptv --dry-run [--films id,id | --after <filmId>] [--limit N] > dry-run.log
+sha256sum scripts/canonical-person-name-link-rearm-production.mjs
+node scripts/canonical-person-name-link-rearm-production.mjs --target iptv --apply --confirm apply --at <ISO UTC> --operator-sha256 <sha> --limit <1..25> [--films id,id | --after <next>]
+node scripts/canonical-person-name-link-rearm-production.mjs --target iptv --withdraw --confirm withdraw --operator-sha256 <sha>
+```
+
+- **Priority and pace.** A reopened row keeps its old `due_since`, so it is picked **before** newer due work of the same class. The bound is the backlog: at most 25 armed Films may be unfinished (signal pending, or credits row `due`); `--apply` arms only up to that and stops with `outstanding_backlog` when full. A new Film therefore waits behind at most 25 re-armed ones. There is no schedule: apply the next window when the previous one has settled.
+- **Cooldown.** `--apply` arms nothing while the Letterboxd cooldown is active. A challenge met by the Worker records the shared cooldown (it affects other Letterboxd traffic too); the rows stay `due` with the ordinary backoff and count against the 25.
+- **Publication hold.** The producer's own hold applies; a held step resumes later.
+- **Stop or undo.** `--withdraw` deletes the signals not yet consumed, and those Films can be armed again. A consumed signal is not undone: its rows settle by themselves. Pausing Catalog Enrichment stops all of its work, not only this.
+- **Readback.** Apply reads each signal back (`pending`, or `consumed` if the drain was faster). Later: the Film's `letterboxd` credits rows are `complete` again, and the merges and claims show as under [Readback](#readback). A signal does not prove a link.
+- Exit 3 with `stopped`: `letterboxd_cooldown`, `outstanding_backlog`, `readback_mismatch` or a D1 error; `next` does not pass an unfinished Film. A replay writes nothing.
+
+## What the external operator does
+
+It walks the Films that have Letterboxd credit records, by Film id. Per Film it takes the Letterboxd credit list from the live Film page and the live TMDB response, and calls `linkFilmCreditNames`. It never takes the list from D1: a stored `complete` credits row can still carry a `name_only_credit` gap, and a missing namesake would break the one-candidate rule. So each Film costs one Letterboxd page read, on every run including a replay. It covers movies only: a TMDB TV Film is `no_trusted_tmdb` here and is reached through the re-arm above. It has no matching or merge logic of its own, and no migration, queue, flag or Task. It stores no names: the writer does not need them.
 
 Films skipped with a reason: `no_trusted_tmdb`, `no_letterboxd_anchor`, `unanchored`, `letterboxd_<reason>` (not found, disagreement, unreadable), `tmdb_<reason>`.
 

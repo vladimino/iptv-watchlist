@@ -52,6 +52,17 @@ function legacy(version=null){return {state:'legacy',r2Allowed:true,open:false,h
 // The explicit local stand-in (FILM_PERSON_DB_OPTIONAL set to standin, never set in the deployed configuration) answers `legacy` (R2 allowed) only for a domain that is not
 // installed at all: no binding, no schema_contract, or a contract below 13 with none of the tables.
 export async function readAuthority(env){return readState(env,{servedOnly:true});}
+// AIR-649: readAuthority in ONE round trip together with a caller's own reads: {gate, answers} (the answers of `specs`, in order). Anything but a served, installed gate in that
+// one batch (a failed statement, an absent table, a refused marker or version) reads the gate again by readAuthority alone, so its verdict and errors are unchanged; answers is then null.
+export async function readAuthorityWith(env,specs){
+ const db=database(env);
+ if(db)try{
+  const [read,contract,...answers]=await readBatch(db,[[MARKER_ROWS_SQL,[],'one'],['SELECT version FROM schema_contract WHERE id=1',[],'one'],...specs]);
+  const version=Number(contract?.version);
+  if(Number.isFinite(version)&&version>=FILM_PERSON_MIN_VERSION)return {gate:servedFrom(read,{servedOnly:true,version,reused:false}),answers};
+ }catch{/* the separate read below decides */}
+ return {gate:await readAuthority(env),answers:null};
+}
 // AIR-946 O3b. The post-read fence of a catalog read compares state and generation only. It reads the marker, fence and baseline rows fresh and does not walk sqlite_master or schema_contract again: those facts were already proven by the opening readAuthority, and a missing table here fails the row read closed. It is not the writer snapshot and it does not answer a version.
 export async function readServedMarker(env){
  const db=database(env);
@@ -331,6 +342,12 @@ export const PROGRAMME_ACTOR_LIMIT=10;
 // The canonical credit rows of a SET of Films (bound as one JSON id list), for the programme People: one statement that reads one row per credit and no other table (`person_id` is the maintained copy of the
 // record's current Person). The order, the one-holder-per-role rule and the cap of the per-Film selection above are applied by programmeHolders. Canonical mode only: the caller proves the mode.
 export const PROGRAMME_CREDITS_SQL="SELECT c.film_id AS film_id,c.role AS role,c.person_id AS person_id,c.record_id AS record_id,c.source AS source,c.source_ordinal AS source_ordinal FROM json_each(?) f CROSS JOIN film_person_credit_record c ON c.film_id=f.value AND c.role IN ('director','actor')";
+// AIR-1025. The same rows cut to what `programmeHolders` can use, so a page of the programme People does not read every cast: all directors, and of the actors the legacy rows below the source ordinal bound.
+// Those rows sort before every other actor row, so a Film that gives PROGRAMME_ACTOR_LIMIT distinct actors within them is complete; any other Film is read whole (PROGRAMME_CAST_SQL).
+export const PROGRAMME_ORDINAL_BOUND=12;
+const CREDIT_ROW_SQL="SELECT c.film_id AS film_id,c.role AS role,c.person_id AS person_id,c.record_id AS record_id,c.source AS source,c.source_ordinal AS source_ordinal FROM json_each(?) f CROSS JOIN film_person_credit_record c ON c.film_id=f.value";
+export const PROGRAMME_CAST_HEAD_SQL=CREDIT_ROW_SQL+" AND c.role='director' UNION ALL "+CREDIT_ROW_SQL+" AND c.role='actor' AND (CASE WHEN c.source='legacy' THEN 0 ELSE 1 END)=0 AND c.source_ordinal<?";
+export const PROGRAMME_CAST_SQL=CREDIT_ROW_SQL+" AND c.role='actor'";
 // The holders those rows give a programme record: every director and the first PROGRAMME_ACTOR_LIMIT actors of each Film, in the selection's order (source rank, source ordinal, record id, source). Sorted by
 // Person id. tests/admin-live-reader.mjs holds it equal to the selection.
 export function programmeHolders(rows){

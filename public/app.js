@@ -190,7 +190,7 @@ function currentPathname(){return new URL(window.location.href).pathname.replace
 function onHomeScreen(){return currentPathname()==='/'&&!eventsRequested()&&!filmIdFromLocation();}
 function homeTarget(){const here=new URL(window.location.href);return onHomeScreen()?ReturnHome.ofHomeLocation(here):ReturnHome.fromSearch(here.search);}
 function refreshReturnLinks(){ReturnHome.decorate(document,homeTarget());}
-function syncReturnLink(){const link=$('#return-home');if(link)link.hidden=!(filmScreen||eventsScreen||personScreen);refreshReturnLinks();}
+function syncReturnLink(){const link=$('#return-home');if(link)link.hidden=!(filmScreen||eventsScreen||personScreen);refreshReturnLinks();markNav();}
 let personScreen=null,eventsScreen=false,filmScreen=null,filmReturnId=null,filmFiltersAtOpen=null,filmCompareId=null,filmCompareFilm=null,filmCompareById=new Map(),filmScrollById=new Map(),movieScrollY=0,eventsTrigger=null;
 // The feed is a single node: in the sidebar (compact) on the programme and film pages, in the main column on the events screen.
 function placeActivity(){
@@ -222,6 +222,7 @@ function selectEventType(id){
 function applyEventsScreen(on){
  if(on&&!eventsScreen)movieScrollY=window.scrollY||0;
  eventsScreen=!!on;
+ if(eventsScreen&&typeof runDeferredLoads==='function')runDeferredLoads();
  document.documentElement?.classList?.toggle('events-screen',eventsScreen);
  const expand=$('#activity-expand');
  if(expand)expand.hidden=eventsScreen;
@@ -265,11 +266,13 @@ function applyPersonScreen(route,navigation){
  if(previous)personScreenModule(previous)?.hide?.();
  else movieScrollY=window.scrollY||0;
  personScreen=route||null;
+ if(typeof runDeferredLoadsOnLeaving==='function')runDeferredLoadsOnLeaving();
  for(const [kind,name] of [['people','people-screen'],['person','person-screen']]){
   document.documentElement?.classList?.toggle(name,personScreen?.kind===kind);
   const root=$('#'+name);if(root)root.hidden=personScreen?.kind!==kind;
  }
  syncReturnLink();
+ markNav();
  if(typeof window.scrollTo==='function')window.scrollTo(0,personScreen?0:movieScrollY||0);
  if(!personScreen)return;
  personScreenModule(personScreen)?.show?.($(personScreen.kind==='people'?'#people-screen':'#person-screen'),{
@@ -277,6 +280,31 @@ function applyPersonScreen(route,navigation){
   replace(href){window.history.replaceState(window.history.state,'',ReturnHome.keep(href,new URL(window.location.href).search));refreshReturnLinks();},
   open:openPersonRoute,openFilm
  });
+}
+// The main navigation: «page» on the section's own address, «true» on a Person page inside «Люди», nothing on a Film page.
+function markNav(){
+ const path=new URL(window.location.href).pathname.replace(/\/+$/,'')||'/';
+ const current=personScreen?['people',personScreen.kind==='people'?'page':'true']:filmScreen?null:eventsScreen?['events','page']:path==='/films'?['films','page']:path==='/'?['home','page']:null;
+ for(const name of ['home','films','people','events']){
+  const link=$('#nav-'+name);if(!link)continue;
+  if(current?.[0]===name)link.setAttribute?.('aria-current',current[1]);else link.removeAttribute?.('aria-current');
+ }
+ document.documentElement?.classList?.toggle('films-screen',path==='/films'&&!personScreen&&!filmScreen&&!eventsScreen);
+}
+// «Фильмы»: the full-catalog browse of the home page on its own address. The programme filters stay in the `return` target.
+function openFilmsScreen(){
+ const fromHome=onHomeScreen(),target=homeTarget();
+ if(filmScreen)filmScrollById.set(String(filmScreen),window.scrollY||0);
+ window.history.pushState({iptvFilms:true,iptvHome:fromHome?target:null},'',ReturnHome.withReturn('/films',target));
+ if(filmScreen)applyFilmScreen(null);
+ if(eventsScreen)applyEventsScreen(false);
+ applyPersonScreen(null);
+ applySearchInput('');const input=$('#search');if(input)input.value='';
+ render();
+ catalogSearch?.syncFromLocation();
+ syncReturnLink();
+ window.scrollTo?.(0,0);
+ $('#search')?.focus?.({preventScroll:true});
 }
 function openPersonRoute(href){
  const route=personRouteFromLocation(href);
@@ -327,7 +355,7 @@ function degradedStamp(){
 function renderDegradedNote(){
  const stamp=degradedStamp(),text=isDegraded()?`Сохранённая копия${stamp?` · обновлена ${stamp}`:''}`:'';
  const detail=isDegraded()?'Данные из резервной копии, изменения отключены. Расписание показано как было сохранено; доступность сейчас не проверена.':'';
- for(const node of [$('#degraded-note'),$('#film-degraded-note')]){if(!node)continue;node.hidden=!text;node.textContent=text;node.title=detail;if(text)node.setAttribute('aria-label',text+'. '+detail);else node.removeAttribute('aria-label');}
+ for(const node of [$('#degraded-note')]){if(!node)continue;node.hidden=!text;node.textContent=text;node.title=detail;if(text)node.setAttribute('aria-label',text+'. '+detail);else node.removeAttribute('aria-label');}
 }
 // `kind` is 'mirror' (the data IS a saved copy from R2) or 'lkg' (the data is the last authoritative result held in memory, and its refresh failed). Both are read-only; only a
 // 'mirror' copy is old enough that no claim about the PRESENT may be derived from its schedule (ADR 0177 decision 5).
@@ -556,6 +584,7 @@ function showHome(target){
  if(leavingFilm&&filtersChanged)render();
  else if(!sameList)restoreUrl();
  catalogSearch?.syncFromLocation();
+ markNav();
  if(leavingFilm)focusFilmReturn(returnId);
  else if(sameList)(eventsTrigger||$('#activity-expand'))?.focus?.({preventScroll:true});
 }
@@ -601,6 +630,7 @@ function applyFilmScreen(id){
  if(next&&!filmScreen){movieScrollY=window.scrollY||0;filmFiltersAtOpen=filterStateKey(state);}
  if(!next)filmFiltersAtOpen=null;
  filmScreen=next;
+ if(typeof runDeferredLoadsOnLeaving==='function')runDeferredLoadsOnLeaving();
  document.documentElement?.classList?.toggle('film-screen',!!filmScreen);
  const screen=$('#film-screen');
  if(screen)screen.hidden=!filmScreen;
@@ -623,9 +653,9 @@ function openFilm(id){
  if(!filmId)return;
  filmReturnId=filmId;
  if(filmIdFromLocation()===filmId){applyFilmScreen(filmId);return;}
- const fromHome=onHomeScreen(),target=homeTarget();
+ const fromHome=onHomeScreen(),target=homeTarget(),fromFilms=new URL(window.location.href).pathname==='/films';
  // The entry is pushed first: the browser stores the scroll of the entry it leaves, and closing the Person screen resets it.
- window.history.pushState({iptvFilm:filmId,iptvHome:fromHome?target:null},'',ReturnHome.withReturn(filmHref(filmId),target));
+ window.history.pushState({iptvFilm:filmId,iptvHome:fromHome?target:null,...(fromFilms?{iptvFromFilms:true}:{})},'',ReturnHome.withReturn(filmHref(filmId),target));
  applyPersonScreen(null);
  applyFilmScreen(filmId);
 }
@@ -638,7 +668,7 @@ function plainFilmActivation(event){
 // target) the link is a plain navigation to the target carried in the URL, or to the canonical home without one.
 function returnHome(){
  const target=homeTarget(),state=window.history.state;
- if(state&&(state.iptvFilm||state.iptvEvents||state.iptvPerson)&&state.iptvHome===target){window.history.back();return;}
+ if(state&&(state.iptvFilm||state.iptvEvents||state.iptvPerson||state.iptvFilms)&&state.iptvHome===target){window.history.back();return;}
  showHome(target);
 }
 function onHistoryNavigation(){
@@ -646,6 +676,7 @@ function onHistoryNavigation(){
  if(person){if(eventsScreen)applyEventsScreen(false);if(filmScreen)applyFilmScreen(null);applyPersonScreen(person,'pop');return;}
  applyPersonScreen(null);
  const filmId=filmIdFromLocation();
+ markNav();
  const leavingFilm=!!filmScreen&&!filmId,returnId=filmReturnId,filtersChanged=leavingFilm&&filmFiltersChanged();
  if(filmId){if(eventsScreen)applyEventsScreen(false);applyFilmScreen(filmId);return;}
  if(filmScreen)applyFilmScreen(null);
@@ -658,6 +689,8 @@ function onHistoryNavigation(){
 }
 // On a film page the sidebar filters are live. Whatever changes them is reflected in the programme state the page will return to.
 function syncFilmReturn(){
+ // A Film opened from /films: the state on screen is the catalog's, so it replaces the programme target only after the owner changes a filter here.
+ if(window.history.state?.iptvFromFilms&&!filmFiltersChanged())return;
  const here=new URL(window.location.href),current=ReturnHome.fromSearch(here.search),home=urlForState('https://iptv.local'+current),target=home.pathname+home.search+home.hash;
  const path=here.pathname+here.search+here.hash,next=ReturnHome.withReturn(path,target);
  if(next!==path)window.history.replaceState(window.history.state,'',next);
@@ -666,7 +699,8 @@ function syncFilmReturn(){
 function syncUrl(){
  if(!urlReady||urlRestoring||!Number.isInteger(state.from)||!Number.isInteger(state.to)||state.from<1900||state.to>MAX_YEAR||state.from>state.to||state.maxRuntime!==null&&(!Number.isInteger(state.maxRuntime)||state.maxRuntime<1))return;
  if(filmIdFromLocation()){syncFilmReturn();return;}
- if(eventsRequested()||personRouteFromLocation())return;
+ // /films keeps its own address: the programme filters wait in its `return` target.
+ if(eventsRequested()||personRouteFromLocation()||currentPathname()==='/films')return;
  const next=urlForState(window.location.href);
  const target=next.pathname+next.search+next.hash,current=window.location.pathname+window.location.search+window.location.hash;
  if(target!==current)window.history.replaceState(window.history.state,'',target);
@@ -982,11 +1016,9 @@ function armActivitySentinel(tail){
  if(!activityObserver||activityObserverRoot!==scroll){
   if(activityObserver)activityObserver.disconnect();
   activityObserverRoot=scroll;
-  activityObserver=new IntersectionObserver(entries=>{if(entries.some(entry=>entry.isIntersecting))loadOlderEvents();},{root:scroll,rootMargin:'0px 0px 240px 0px'});
+  activityObserver=ScrollTail.create({Observer:IntersectionObserver,root:scroll,onVisible:()=>loadOlderEvents()});
  }
- // unobserve + observe makes the browser report the current state again: a sentinel that is still in view after a page was added asks for the next one.
- activityObserver.unobserve(sentinel);
- if(tail==='idle')activityObserver.observe(sentinel);
+ activityObserver.arm(sentinel,tail==='idle');
 }
 function syncActivityTail(){
  const tail=activityTailState(),scroll=document.querySelector('.activity-scroll'),button=$('#activity-more'),loading=$('#activity-loading'),end=$('#activity-end');
@@ -1319,7 +1351,7 @@ function filmSupportsStarted(film){return !!(film&&!film.catalogOnly&&!film.cata
 function startedButton(film,labeled=false){
  const id=String(film.id),on=startedIds.has(id),busy=savingStarted.has(id);
  const caption=on?'Просмотр начат':'Начал просмотр';
- return `<div class="started-action"><button type="button" class="started-button" data-started-id="${escapeHTML(id)}" aria-pressed="${on}" aria-busy="${busy}" aria-label="${labeled?caption:on?'Снять отметку «Начал смотреть»':'Начал смотреть'}: ${escapeHTML(filmTitleView(film).text)}" title="${labeled?caption:on?'Снять отметку «Начал смотреть»':'Отметить начатый просмотр'}" ${!startedReady||busy||isDegraded()?'disabled':''}${isDegraded()?` aria-disabled="true"`:''}><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></svg>${labeled?`<span>${caption}</span>`:''}</button></div>`;
+ return `<div class="started-action"><button type="button" class="started-button" data-started-id="${escapeHTML(id)}" aria-pressed="${on}" aria-busy="${busy}" aria-label="${labeled?caption:on?'Снять отметку «Начал смотреть»':'Начал смотреть'}: ${escapeHTML(filmTitleView(film).text)}" title="${isDegraded()?'Сейчас недоступно, попробуй позже':labeled?caption:on?'Снять отметку «Начал смотреть»':'Отметить начатый просмотр'}" ${!startedReady||busy||isDegraded()?'disabled':''}${isDegraded()?` aria-disabled="true"`:''}><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></svg>${labeled?`<span>${caption}</span>`:''}</button></div>`;
 }
 function progressError(message){const text=$('#progress-error-text'),box=$('#progress-error');if(text)text.textContent=message;if(box)box.hidden=!message;const film=$('#film-screen-progress');if(film){film.textContent=message;film.hidden=!message;}}
 async function loadStarted(options={}){if(startedLoading||savingStarted.size)return 'busy';startedLoading=true;try{const r=await fetch('/api/started');if(!r.ok)throw new Error();const data=await r.json();if(!Array.isArray(data.ids))throw new Error();const next=new Set(data.ids.map(String)),wasReady=startedReady,same=next.size===startedIds.size&&[...next].every(id=>startedIds.has(id));startedIds=next;startedReady=true;$('#started-only').disabled=false;progressError('');if(!same||!wasReady)renderPreservingScroll();return true;}catch{if(!options.quiet)progressError('Не удалось загрузить отметки просмотра. Повтори попытку.');return false;}finally{startedLoading=false;}}
@@ -2939,7 +2971,7 @@ function bindControls(){
  // AIR-541: the neutral film shell's retry asks for the same film again; it never turns "cannot read" into "absent".
  $('#film-screen-retry')?.addEventListener('click',()=>{const id=filmScreen||'';if(id&&acceptsTypedDetail(id))ensureTypedFilm(id,{refresh:true});else loadProgramme({quiet:true});});
  // A film card is a real link: before a new-tab open or a copy it takes the programme's current state as its return target.
- const refreshFilmLink=event=>{const link=event.target.closest?.('a.film-open');if(!link||!onHomeScreen())return;const id=link.dataset?.filmId;if(id)link.setAttribute('href',ReturnHome.withReturn(filmHref(id),homeTarget()));};
+ const refreshFilmLink=event=>{const link=event.target.closest?.('a.film-open');if(!link||!onHomeScreen()&&currentPathname()!=='/films')return;const id=link.dataset?.filmId;if(id)link.setAttribute('href',ReturnHome.withReturn(filmHref(id),homeTarget()));};
  for(const type of ['pointerdown','focusin','contextmenu'])$('#movies').addEventListener(type,refreshFilmLink);
  $('#movies').addEventListener('click',onMovieClick);
  for(const type of ['pointerdown','focusin','contextmenu'])$('#catalog-search')?.addEventListener(type,refreshFilmLink);
@@ -2980,10 +3012,18 @@ function bindControls(){
  document.querySelectorAll('[data-runtime-max]').forEach(b=>b.addEventListener('click',()=>applyFilters({maxRuntime:b.dataset.runtimeMax==='any'?null:Number(b.dataset.runtimeMax)})));
  $('#filter-toggle').addEventListener('click',()=>{const b=$('#filter-toggle');const open=b.getAttribute('aria-expanded')!=='true';b.setAttribute('aria-expanded',String(open));$('#filters').dataset.open=String(open);});
  const statusDetails=$('#status-details');statusDetails.addEventListener('toggle',()=>{$('#status-details-label').textContent=statusDetails.open?'Скрыть детали':'Показать детали';});
- // Both footer links are real /events links. A plain click opens the in-page screen; a modified or non-primary click (new tab, copy) keeps native navigation.
- for(const link of [$('#status-integrations-events')])if(link)link.addEventListener('click',event=>{if(!plainFilmActivation(event))return;event.preventDefault();openEventsScreen(link);});
  const typeGroup=$('#events-types');if(typeGroup)typeGroup.addEventListener('click',event=>{const button=event.target.closest?.('[data-event-type]');if(button)selectEventType(button.dataset.eventType);});const resultGroup=$('#events-results');if(resultGroup)resultGroup.addEventListener('click',event=>{const button=event.target.closest?.('[data-event-result]');if(button)selectEventResult(button.dataset.eventResult);});
  const activityExpand=$('#activity-expand');if(activityExpand)activityExpand.addEventListener('click',()=>openEventsScreen(activityExpand));
+ const peopleLink=$('#nav-people');if(peopleLink){
+  // Filters change the home URL without touching this link: it takes the current target before a new-tab open or a copy.
+  for(const type of ['pointerdown','focusin','contextmenu'])peopleLink.addEventListener(type,refreshReturnLinks);
+  peopleLink.addEventListener('click',event=>{if(!plainFilmActivation(event))return;event.preventDefault();if(personScreen?.kind!=='people')openPersonRoute('/people');});
+ }
+ // The other entries of the main navigation: a plain click stays in the page, a modified one is the browser's.
+ const navEntry=(name,open)=>{const link=$('#nav-'+name);if(!link)return;for(const type of ['pointerdown','focusin','contextmenu'])link.addEventListener(type,refreshReturnLinks);link.addEventListener('click',event=>{if(!plainFilmActivation(event))return;event.preventDefault();open(link);});};
+ navEntry('home',()=>{if(!onHomeScreen())returnHome();});
+ navEntry('films',()=>{if(filmScreen||eventsScreen||personScreen||currentPathname()!=='/films')openFilmsScreen();});
+ navEntry('events',link=>openEventsScreen(link));
  const returnLink=$('#return-home');if(returnLink)returnLink.addEventListener('click',event=>{if(!plainFilmActivation(event))return;event.preventDefault();returnHome();});
  $('#reset').addEventListener('click',reset);$('#empty-reset').addEventListener('click',reset);$('#activity-more').addEventListener('click',retryEvents);bindActivityDemand();
  const presetSave=$('#preset-save');if(presetSave)presetSave.addEventListener('click',()=>{presetEditor={mode:'create'};presetPrompt=null;presetStatus='';renderPresets();const input=$('#preset-name');if(input){input.value='';input.focus();}});
@@ -3066,7 +3106,7 @@ async function loadProgrammeNow({quiet,signal}={}){
   else if(changed){refreshGenreOptions();updateFacetOptions();updateSourceInfo();renderPreservingScroll();if(filmScreen)renderFilmShell();}
   else updateSourceInfo();
   renderFinds();
-  if(castDeferred)loadProgrammeCast();
+  if(castDeferred){if(typeof deferCast==='function'&&deferCast())castWaiting=true;else loadProgrammeCast();}
   return true;
  }catch(error){
   if(signal?.aborted)error=new Error(PROGRAMME_TIMED_OUT);
@@ -3080,10 +3120,10 @@ async function loadProgrammeNow({quiet,signal}={}){
   return false;
  }finally{programmeLoading=false;}
 }
-// The list is shown first and the cast follows in a second read. A link that filters by a person, and a person page, need the names at once and read the whole answer.
+// The page asks without the catalog list, which it does not read. The list is shown first and the cast follows in a second read. A link that filters by a person, and a person page, need the names at once and read the whole answer.
 function programmeUrl(){
  const params=new URL(window.location.href).searchParams;
- return params.get('director')||params.get('actor')||personRouteFromLocation()?'/api/programme':'/api/programme?cast=defer';
+ return params.get('director')||params.get('actor')||personRouteFromLocation()?'/api/programme?catalog=none':'/api/programme?catalog=none&cast=defer';
 }
 const CAST_FIELDS=['directors','actors','creditsPartial','creditsUnnamed','creditsUnavailable'];
 // The last names read, by Film id, with the person fence they were read under: a refresh of the list keeps showing them until the new ones arrive. Names of
@@ -3101,9 +3141,14 @@ function withCast(data){
  return {...data,films,people:{directors:collect('directors'),actors:collect('actors')}};
 }
 // It takes its own turn after the list and is not awaited by it. A failed read keeps what is shown; the next refresh asks again.
+// AIR-993: the names of an unchanged list are not read again for CAST_FRESH_MS: a read costs one database statement for every film of the programme.
+const CAST_FRESH_MS=15*60*1000;
+let castRead={key:'',at:0},castWaiting=false;
+const castKey=()=>JSON.stringify([report?.publishedAt??null,report?.personReader??null,(report?.films||[]).map(film=>String(film.id))]);
 function loadProgrammeCast(){
  return heavyTurn('cast',async signal=>{
   try{
+   if(castRead.key===castKey()&&Date.now()-castRead.at<CAST_FRESH_MS)return true;
    const ids=(report?.films||[]).map(film=>String(film.id)),next=new Map();
    let personReader=null;
    for(let at=0;at<ids.length;at+=CAST_IDS_PER_READ){
@@ -3118,6 +3163,7 @@ function loadProgrammeCast(){
    programmeCast=next;programmeCastFence=JSON.stringify(personReader);
    const films=report.films.map(film=>{const bare={...film};for(const field of CAST_FIELDS)delete bare[field];return bare;});
    if(installProgramme(withCast({...report,films,...(personReader?{personReader}:{})}))&&programmeReady){updateFacetOptions();renderPreservingScroll();if(filmScreen)renderFilmShell();}
+   castRead={key:castKey(),at:Date.now()};
    return true;
   }catch{return false;}
  });
@@ -3230,13 +3276,15 @@ function initCatalogSearch(){
  });
  switcher.hidden=false;
  // A deep link `?catalog=1&q=…` opens before the programme is read: the query is taken from the URL now, the programme's own restore later finds the same value.
- if(CatalogSearch.readLocation(window.location.search).on){applySearchInput(new URL(window.location.href).searchParams.get('q')||'');const input=$('#search');if(input)input.value=state.query;}
+ if(CatalogSearch.readHref(window.location.href).on){applySearchInput(new URL(window.location.href).searchParams.get('q')||'');const input=$('#search');if(input)input.value=state.query;}
  catalogSearch.bind();
  catalogSearch.start();
 }
 async function init(){
  bindControls();
  initCatalogSearch();
+ // A direct link or a reload marks its section before anything is read.
+ syncReturnLink();
  if(eventsRequested()){const here=new URL(window.location.href);if((here.pathname.replace(/\/+$/,'')||'/')!=='/events'){window.history.replaceState(window.history.state,'',ReturnHome.withReturn('/events','/'+filmSearchFrom(here.href)));}applyEventsScreen(true);}
  else{const openingFilm=filmIdFromLocation(),person=personRouteFromLocation();if(openingFilm)applyFilmScreen(openingFilm);else if(person)applyPersonScreen(person,'load');}
  setYearBounds(true);
@@ -3244,21 +3292,41 @@ async function init(){
  try{await loadProgramme();}
  catch(error){coldFailure=true;showProgrammeUnavailable(error);console.error(error);}
  loadStarted();
- loadPresets();
- loadEvents();
- // AIR-586: the remaining large reads take their turns after the programme (see heavyTurn), in this order.
- loadEnrichment();loadCatalog();loadFooterTurn();
+ // AIR-993: a page opened on a film or a person reads the rest of the main page only once it has stayed open for a moment (or is left for the main page or
+ // Events), so passing through several pages does not start all the large reads for each of them.
+ if(filmScreen||personScreen){deferredLoads=loadPageBackground;deferredTimer=typeof setTimeout==='function'?setTimeout(runDeferredLoads,DEEP_PAGE_DWELL_MS):null;if(deferredTimer===null)runDeferredLoads();}
+ else loadPageBackground();
  startLiveRefresh();
  // A failed first programme read is retried once soon instead of waiting for the next poll; a later success restores the normal view.
  if(coldFailure&&typeof setTimeout==='function')setTimeout(()=>{if(!programmeReady)requestLiveRefresh();},COLD_PROGRAMME_RETRY_MS);
 }
 const COLD_PROGRAMME_RETRY_MS=5000;
+const DEEP_PAGE_DWELL_MS=3000;
+let deferredLoads=null,deferredTimer=null;
+// A film or person page that has not stayed open yet also leaves the programme's names for later.
+let deepPageReleased=false;
+function deferCast(){return !deepPageReleased&&!!(filmScreen||personScreen);}
+function loadPageBackground(){
+ deepPageReleased=true;
+ if(castWaiting){castWaiting=false;loadProgrammeCast();}
+ loadPresets();
+ loadEvents();
+ // AIR-586: the remaining large reads take their turns after the programme (see heavyTurn), in this order.
+ loadEnrichment();loadCatalog();loadFooterTurn();
+}
+// A step from a film to a person (or back) closes one screen before it opens the other, so the check waits until the whole step is done.
+function runDeferredLoadsOnLeaving(){Promise.resolve().then(()=>{if(!filmScreen&&!personScreen)runDeferredLoads();});}
+function runDeferredLoads(){
+ const load=deferredLoads;if(!load)return;deferredLoads=null;
+ if(deferredTimer!==null&&typeof clearTimeout==='function')clearTimeout(deferredTimer);deferredTimer=null;
+ load();
+}
 
 function loadEnrichment(options={}){return heavyTurn('enrichment',signal=>loadEnrichmentNow({...options,signal}));}
 async function loadEnrichmentNow(options={}){if(enrichmentLoading)return 'busy';enrichmentLoading=true;const wanted=filterStateKey(state);try{const response=await fetchUserRead(enrichmentViewUrl(),{signal:options.signal});if(!response.ok)throw new Error();const data=await response.json();if(!data||typeof data.films!=='object')throw new Error();const key=JSON.stringify(data);enrichmentFilterKey=wanted;if(key===enrichmentKey){if(enrichmentUnavailable){enrichmentUnavailable=false;renderPreservingScroll();}return true;}enrichmentKey=key;enrichment=data;ratingsLoaded=true;enrichmentUnavailable=false;updateFacetOptions();renderPreservingScroll();return true;}catch{enrichmentUnavailable=true;enrichmentFilterKey=wanted;if(!ratingsLoaded&&!options.quiet)render();return false;}finally{enrichmentLoading=false;}}
  const FOOTER_RUN_STATUS={idle:'не запускался',running:'выполняется',completed:'завершён',blocked:'приостановлен',interrupted:'прерван'};
 const INTEGRATION_STATE={healthy:'работает',degraded:'требует внимания',failed:'сбой',stale:'давний успех',unknown:'нет данных',off:'выключено',running:'выполняется',waiting:'ожидает'};
-const INTEGRATION_CODE={ok:'',stale:'последний успех давно',no_data:'',running:'',ratings_blocked:'список оценок временно недоступен',ratings_challenge:'Letterboxd ответил проверкой',ratings_cooldown:'запрос пропущен: общий cooldown',watchlist_rate_limited:'watchlist ограничен, причина не подтверждена',watchlist_cooldown:'запрос watchlist пропущен: общий cooldown',watchlist_http_429:'watchlist ответил 429',watchlist_challenge:'watchlist ответил проверкой',watchlist_unavailable:'watchlist недоступен',watchlist_held:'запись watchlist удержана',watchlist_incomplete:'watchlist прочитан не полностью',ratings_incomplete:'список оценок прочитан не полностью',ratings_rate_limit:'слишком много запросов',ratings_failed:'оценки прочитать не удалось',ratings_unreadable:'хранилище оценок не ответило',ratings_held:'хранилище оценок удержано',ratings_pending:'чтение оценок не завершилось, причина неизвестна',watchlist_failed:'watchlist прочитать не удалось',watchlist_stuck:'синхронизация не завершилась',epg_http:'загрузка EPG не удалась',epg_window:'EPG не покрывает текущее окно',epg_parse:'разбор EPG не удался',epg_failed:'обновление EPG не завершилось',epg_unproven:'публикация этого поколения не подтверждена',resolver_waiting:'',resolver_backoff:'распознавание подождёт: слишком много запросов',resolver_unconfigured:'распознавание не настроено',resolver_failed:'распознавание остановилось',resolver_no_recent_progress:'нет подтверждённого выполнения · вероятна внешняя блокировка; проверь Usage',queue_empty:'очередь пуста',resolver_epg_priority:'пауза на время обновления программы',resolver_handoff:'смена программы',resolver_unconfirmed:'состояние очереди не подтверждено',prediction_interrupted:'запуск прерван',prediction_blocked:'прогнозы приостановлены',prediction_runs_interrupted:'часть запусков прервалась',prediction_no_recent_progress:'нет подтверждённого прогресса прогнозов',poster_idle:'',poster_hydrated:'на прошлой неделе найдены новые постеры',poster_first_run:'первая проверка ещё впереди',poster_retry_scheduled:'повторная попытка запланирована',poster_overdue:'еженедельная проверка не выполнена вовремя',poster_stalled:'проверка зависла или отчёт не доставлен',poster_lost:'данные проверки постеров пропали',poster_failed:'проверка постеров не удалась',metadata_attention:'метаданные и локализация требуют внимания',producer_current:'актуально для опубликованной программы',producer_partial:'проход завершён, покрытие ещё открыто',producer_repair_exhausted:'восстановление идентификации исчерпало эпохи',producer_repair_stalled:'восстановление идентификации без прогресса',producer_coverage_unknown:'покрытие каталога не прочитано',producer_running:'',producer_waiting:'ждёт запуска',producer_no_publication:'нет опубликованной программы',producer_lagging:'отстаёт от публикации',producer_stalled:'нет подтверждённого прогресса больше 2 ч',producer_failed:'остановлено, будет автоматический повтор',producer_blocked:'остановлено, нужно решение владельца',producer_held:'приостановлено при поставке',producer_unconfirmed:'движение не подтверждено: монитор давно не обновлял отметку прогресса',producer_unreadable:'статус не прочитан',person_not_activated:'не активировано',person_disabled:'отключено в настройках',person_paused:'общий запуск каталога приостановлен',person_bootstrapping:'первичный обход персон',person_active:'',person_between_runs:'ждёт очередного запуска',person_waiting_film:'ждёт очередь фильмов',person_idle:'работы нет',person_backoff_wait:'ждёт повторной попытки',person_stale:'нет подтверждённого прогресса больше 2 ч',person_stuck:'нет подтверждённого прогресса больше 6 ч',person_failing:'остались только повторы после ошибок',person_progress_unread:'прогресс не подтверждён',person_unreadable:'статус не прочитан'};
+const INTEGRATION_CODE={ok:'',stale:'последний успех давно',no_data:'',running:'',ratings_blocked:'список оценок временно недоступен',ratings_challenge:'Letterboxd ответил проверкой',ratings_cooldown:'запрос пропущен: общий cooldown',watchlist_rate_limited:'watchlist ограничен, причина не подтверждена',watchlist_cooldown:'запрос watchlist пропущен: общий cooldown',watchlist_http_429:'watchlist ответил 429',watchlist_challenge:'watchlist ответил проверкой',watchlist_unavailable:'watchlist недоступен',watchlist_held:'запись watchlist удержана',watchlist_incomplete:'watchlist прочитан не полностью',ratings_incomplete:'список оценок прочитан не полностью',ratings_rate_limit:'слишком много запросов',ratings_failed:'оценки прочитать не удалось',ratings_unreadable:'хранилище оценок не ответило',ratings_held:'хранилище оценок удержано',ratings_pending:'чтение оценок не завершилось, причина неизвестна',watchlist_failed:'watchlist прочитать не удалось',watchlist_stuck:'синхронизация не завершилась',epg_http:'загрузка EPG не удалась',epg_window:'EPG не покрывает текущее окно',epg_parse:'разбор EPG не удался',epg_failed:'обновление EPG не завершилось',epg_unproven:'публикация этого поколения не подтверждена',resolver_waiting:'',resolver_backoff:'распознавание подождёт: слишком много запросов',resolver_unconfigured:'распознавание не настроено',resolver_failed:'распознавание остановилось',resolver_no_recent_progress:'нет подтверждённого выполнения · вероятна внешняя блокировка; проверь Usage',queue_empty:'очередь пуста',resolver_epg_priority:'пауза на время обновления программы',resolver_handoff:'смена программы',resolver_unconfirmed:'состояние очереди не подтверждено',prediction_interrupted:'запуск прерван',prediction_blocked:'прогнозы приостановлены',prediction_runs_interrupted:'часть запусков прервалась',prediction_no_recent_progress:'нет подтверждённого прогресса прогнозов',poster_idle:'',poster_hydrated:'на прошлой неделе найдены новые постеры',poster_retry_scheduled:'повторная попытка запланирована',poster_overdue:'еженедельная проверка не выполнена вовремя',poster_stalled:'проверка зависла или отчёт не доставлен',poster_lost:'данные проверки постеров пропали',poster_failed:'проверка постеров не удалась',metadata_attention:'метаданные и локализация требуют внимания',producer_current:'актуально для опубликованной программы',producer_partial:'проход завершён, покрытие ещё открыто',producer_repair_exhausted:'восстановление идентификации исчерпало эпохи',producer_repair_stalled:'восстановление идентификации без прогресса',producer_coverage_unknown:'покрытие каталога не прочитано',producer_running:'',producer_waiting:'ждёт запуска',producer_no_publication:'нет опубликованной программы',producer_lagging:'отстаёт от публикации',producer_stalled:'нет подтверждённого прогресса больше 2 ч',producer_failed:'остановлено, будет автоматический повтор',producer_blocked:'остановлено, нужно решение владельца',producer_held:'приостановлено при поставке',producer_unconfirmed:'движение не подтверждено: монитор давно не обновлял отметку прогресса',producer_unreadable:'статус не прочитан',person_not_activated:'не активировано',person_disabled:'отключено в настройках',person_paused:'общий запуск каталога приостановлен',person_bootstrapping:'первичный обход персон',person_active:'',person_between_runs:'ждёт очередного запуска',person_waiting_film:'ждёт очередь фильмов',person_idle:'работы нет',person_backoff_wait:'ждёт повторной попытки',person_stale:'нет подтверждённого прогресса больше 2 ч',person_stuck:'нет подтверждённого прогресса больше 6 ч',person_failing:'остались только повторы после ошибок',person_progress_unread:'прогресс не подтверждён',person_unreadable:'статус не прочитан'};
 // AIR-593. «Обогащение каталога» (canonical Producer): the stop reason by its recovery class only, never a raw code or identifier.
 const PRODUCER_REASON={identity:'конфликт идентификации фильма',transient:'временный сбой хранилища или сети',receipt:'конфликт подтверждения записи',authority:'каталог закрыт для записи',terminal:'ошибка данных или настройки',fail_closed:'неклассифицированная ошибка',exhausted:'автоматические повторы исчерпаны'};
 // The Producer counts processing units, not films. An unknown count says «нет данных», never 0; a held or unreadable status shows no stale numbers.
@@ -3315,10 +3383,18 @@ const FOOTER_VALUES=[['summary-collection','collectionSummary'],['summary-foreca
  ['detail-collection-total','collectionTotal'],['detail-collection-watched','collectionWatched'],['detail-collection-rated','collectionRated'],['detail-collection-watchlist','collectionWatchlist'],
  ['detail-forecast-local','local'],['detail-forecast-window','windowCoverage'],['detail-new-45','new45'],['detail-new-40','new40'],['detail-taste','profile'],
  ['detail-epg-updated','epgUpdated'],['detail-epg-horizon','epgHorizon'],['detail-epg-recognized','epgRecognizedText'],['detail-epg-pending','epgPendingText']];
+// AIR-993: the footer is read in three parts, one after another, and each part fills only its own lines; the rest keep «загрузка…» until their part answers.
+const FOOTER_READ_PARTS=['state','index','recognition'];
+const FOOTER_PART_IDS={state:['summary-epg','summary-automation','detail-taste','detail-epg-updated','detail-epg-horizon'],recognition:['detail-epg-recognized','detail-epg-pending'],
+ index:['summary-collection','summary-forecast','summary-new','detail-collection-total','detail-collection-watched','detail-collection-rated','detail-collection-watchlist','detail-forecast-local','detail-forecast-window','detail-new-45','detail-new-40']};
+// The parts that have been on screen at least once: a later failure of such a part is a stale reading, not a missing one.
+const footerShown=new Set();
 const FOOTER_INTEGRATIONS=[['integration-watchlist','letterboxd_watchlist'],['integration-ratings','letterboxd_ratings'],['integration-epg','epg'],['integration-resolver','resolver'],['integration-producer','canonical_producer'],['integration-person','person_enrichment'],['integration-predictions','predictions'],['integration-posters','posters'],['integration-metadata','metadata']];
 function renderFooterStatus(data){
  const text=footerStatusText(data);
- for(const [id,key] of FOOTER_VALUES){const node=$('#'+id);if(node)node.textContent=text[key];}
+ const own=data.part?FOOTER_PART_IDS[data.part]||[]:null;
+ for(const [id,key] of FOOTER_VALUES){if(own&&!own.includes(id))continue;const node=$('#'+id);if(node)node.textContent=text[key];}
+ if(data.part&&data.part!=='state')return;
  const metadata=$('[data-integration="metadata"]');if(metadata)metadata.hidden=!text.integrations.metadata;
  const posterRow=$('[data-integration="posters"]');if(posterRow)posterRow.hidden=!text.integrations.posters;
  // AIR-593: the row is absent only when this Worker has no Producer source at all; an unreadable source stays visible as «нет данных».
@@ -3331,13 +3407,33 @@ function renderFooterStatus(data){
 }
 // A failed refresh keeps the last confirmed counts on screen as a stale snapshot, says how old it is, and shows health (EPG, automation) as unavailable:
 // an old "всё работает" is never presented as the current state.
-function markFooterUnreadable(){const unavailable='статус недоступен';const stale=$('#status-stale-note');if(stale){stale.hidden=false;stale.textContent=footerReadAt?`Не удалось обновить. Показаны данные от ${madridStamp(footerReadAt)}.`:'Не удалось обновить.';}for(const id of ['summary-epg','summary-automation']){const node=$('#'+id);if(node){node.classList.remove('is-failed');node.classList.add('is-attention');node.textContent=unavailable;}}for(const id of ['integration-watchlist','integration-ratings','integration-epg','integration-resolver','integration-producer','integration-predictions','integration-posters','integration-metadata']){const node=$('#'+id);if(!node)continue;node.classList.remove('is-failed','is-attention');node.classList.add('is-attention');node.textContent=unavailable;}}
-function markFooterUnavailable(){const unavailable='статус недоступен';for(const id of ['summary-collection','summary-forecast','summary-new','summary-epg','summary-automation']){const node=$('#'+id);if(node){node.textContent=unavailable;node.classList.remove('is-failed');node.classList.add('is-attention');}}}
+function markFooterStale(){const stale=$('#status-stale-note');if(stale){stale.hidden=false;stale.textContent=footerReadAt?`Не удалось обновить. Показаны данные от ${madridStamp(footerReadAt)}.`:'Не удалось обновить.';}}
+function markFooterUnreadable(){const unavailable='статус недоступен';markFooterStale();for(const id of ['summary-epg','summary-automation']){const node=$('#'+id);if(node){node.classList.remove('is-failed');node.classList.add('is-attention');node.textContent=unavailable;}}for(const id of ['integration-watchlist','integration-ratings','integration-epg','integration-resolver','integration-producer','integration-predictions','integration-posters','integration-metadata']){const node=$('#'+id);if(!node)continue;node.classList.remove('is-failed','is-attention');node.classList.add('is-attention');node.textContent=unavailable;}}
+function markFooterUnavailable(parts=FOOTER_READ_PARTS){const unavailable='статус недоступен';for(const id of parts.flatMap(part=>FOOTER_PART_IDS[part]).filter(id=>id.startsWith('summary-'))){const node=$('#'+id);if(node){node.textContent=unavailable;node.classList.remove('is-failed');node.classList.add('is-attention');}}}
 // AIR-519. The kind of the last failed read stays on the stale note as `data-failure` (http_<status>, timeout, network, bad_json, render) and is removed
 // by the next good read; nothing new is shown. A read that has not answered in FOOTER_READ_TIMEOUT_MS is aborted, so one hung request cannot stop the polling.
 const FOOTER_READ_TIMEOUT_MS=45000;
 function footerFailure(kind){const note=$('#status-stale-note');if(!note||!note.dataset)return;if(kind)note.dataset.failure=kind;else delete note.dataset.failure;}
-async function loadPredictionQueue(options={}){if(footerLoading)return 'busy';footerLoading=true;const controller=typeof AbortController==='function'?new AbortController():null,timer=controller&&typeof setTimeout==='function'?setTimeout(()=>controller.abort(),FOOTER_READ_TIMEOUT_MS):null,settle=()=>{if(timer!==null&&typeof clearTimeout==='function')clearTimeout(timer);};let failure='network';try{const response=await fetch('/api/enrichment/footer/status',controller?{signal:controller.signal}:undefined);if(!response.ok){failure='http_'+(Number.isInteger(response.status)?response.status:'error');throw new Error(failure);}failure='bad_json';const data=await response.json();settle();failure='render';renderFooterStatus(data);footerReady=true;footerReadAt=Date.now();footerFailure(null);return true;}catch{settle();if(controller?.signal?.aborted)failure='timeout';footerFailure(failure);if(footerReady)markFooterUnreadable();else if(!options.quiet)markFooterUnavailable();return false;}finally{footerLoading=false;}}
+async function loadPredictionQueue(options={}){
+ if(footerLoading)return 'busy';footerLoading=true;
+ const controller=typeof AbortController==='function'?new AbortController():null,timer=controller&&typeof setTimeout==='function'?setTimeout(()=>controller.abort(),FOOTER_READ_TIMEOUT_MS):null;
+ const failed=[];let kind=null;
+ try{
+  for(const part of FOOTER_READ_PARTS){
+   let failure='network';
+   try{const response=await fetch('/api/enrichment/footer/status?part='+part,controller?{signal:controller.signal}:undefined);if(!response.ok){failure='http_'+(Number.isInteger(response.status)?response.status:'error');throw new Error(failure);}failure='bad_json';const data=await response.json();failure='render';renderFooterStatus(data);footerShown.add(part);}
+   catch{failed.push(part);kind=controller?.signal?.aborted?'timeout':failure;
+    // Health already on screen stops being current at once, not after the slower parts.
+    if(part==='state'&&footerShown.has(part))markFooterUnreadable();}
+  }
+  if(!failed.length){footerReady=true;footerReadAt=Date.now();footerFailure(null);return true;}
+  footerFailure(kind);
+  if(failed.includes('state')&&footerShown.has('state'))markFooterUnreadable();else if(footerShown.size)markFooterStale();
+  const missing=failed.filter(part=>!footerShown.has(part));
+  if(!options.quiet&&missing.length)markFooterUnavailable(missing);
+  return false;
+ }finally{if(timer!==null&&typeof clearTimeout==='function')clearTimeout(timer);footerLoading=false;}
+}
 function endedPhrase(at,now){const hours=Math.max(0,Math.floor((now-at)/3600000));let previous=now;const today=madridDay(now);do{previous-=3600000;}while(madridDay(previous)===today);if(madridDay(at)===madridDay(previous))return 'вчера';if(hours<1)return 'только что';return `${hours} ч назад`;}
 function programmeStatus(model=viewingWindow()){
  const title='Границы сохранённого снимка. Это не гарантия, что у каждого канала есть передача до конца окна.';
@@ -3373,6 +3469,7 @@ function updateSourceInfo(){updateProgrammeStatus();}
 // AIR-393: the films a Ratings run changed, as expandable groups like the watchlist event. Only groups that have films are drawn. A film is a local
 // link only when the event carries a TMDB id. A current owner conflict (response-only titleState, not a stored field)
 // reads «Названия расходятся». A film without a stored title and without that conflict reads «Название недоступно», never its technical id.
+// A response-only titleLabel original_title says the title is the original one, shown because the Film has no other yet.
 const RATINGS_DETAIL_GROUPS=[
  ['added','Новые просмотры и оценки'],
  ['updated','Обновлённые оценки'],
@@ -3382,7 +3479,7 @@ const RATINGS_DETAIL_GROUPS=[
 function ratingsDetailsHTML(details){
  if(!details||typeof details!=='object')return '';
  const star=value=>typeof value==='number'&&Number.isFinite(value)&&value>=.5&&value<=5&&value*2%1===0?value.toFixed(1):null;
- const label=f=>{const conflict=f?.titleState==='title_conflict',named=typeof f.title==='string'&&f.title.trim()?escapeHTML(f.title):'',text=conflict?`Названия расходятся${Number.isInteger(f.year)?` (${f.year})`:''}`:named?`${named}${Number.isInteger(f.year)?` (${f.year})`:''}`:'Название недоступно',tmdb=/^[1-9]\d{0,11}$/.test(String(f.tmdb??''))?String(f.tmdb):null;return tmdb?`<a href="${escapeHTML(filmHref('tmdb_'+tmdb))}">${text}</a>`:text;};
+ const label=f=>{const conflict=f?.titleState==='title_conflict',named=typeof f.title==='string'&&f.title.trim()?escapeHTML(f.title):'',text=conflict?`Названия расходятся${Number.isInteger(f.year)?` (${f.year})`:''}`:named?`${named}${Number.isInteger(f.year)?` (${f.year})`:''}${f.titleLabel==='original_title'?', исходное название':''}`:'Название недоступно',tmdb=/^[1-9]\d{0,11}$/.test(String(f.tmdb??''))?String(f.tmdb):null;return tmdb?`<a href="${escapeHTML(filmHref('tmdb_'+tmdb))}">${text}</a>`:text;};
  const line={
   added:f=>{const r=star(f.rating);return `${label(f)}${r?` · ${r} ★`:' · просмотр без оценки'}`;},
   updated:f=>{const to=star(f.rating),from=star(f.from);return `${label(f)}${to?(from?` · ${from} → ${to} ★`:` · оценка добавлена: ${to} ★`):''}`;},

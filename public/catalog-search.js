@@ -28,11 +28,14 @@ const CatalogSearch=(()=>{
  }
  // While the surface is open it also owns `q` (the shared search text), so the URL and the `return` target of an opened Film are right even when the
  // programme has not finished loading and its own URL writer (`syncUrl`) is still refusing to run. Only `q` is written, never a programme filter.
+ // `/films` is the catalog's own address: it is on by path and needs no `catalog=1`.
+ const isFilms=url=>url.pathname.replace(/\/+$/,'')==='/films';
+ function readHref(href){const url=new URL(href,'https://iptv.local'),read=readLocation(url.search);return isFilms(url)?{...read,on:true}:read;}
  function locationFor(href,{on,sort,query}){
   const url=new URL(href,'https://iptv.local');
   url.searchParams.delete('catalog');url.searchParams.delete('csort');
   if(on){
-   url.searchParams.set('catalog','1');if(sort==='alphabetical')url.searchParams.set('csort','alphabetical');
+   if(!isFilms(url))url.searchParams.set('catalog','1');if(sort==='alphabetical')url.searchParams.set('csort','alphabetical');
    if(typeof query==='string'){url.searchParams.delete('q');if(query)url.searchParams.set('q',query);}
   }
   return url.pathname+url.search+url.hash;
@@ -149,9 +152,13 @@ const CatalogSearch=(()=>{
  function create(deps){
   const fetcher=deps.fetch,setTimer=deps.setTimeout||setTimeout,clearTimer=deps.clearTimeout||clearTimeout;
   const root=deps.root,node=selector=>root?.querySelector?.(selector);
-  const view={list:node('[data-catalog-list]'),status:node('[data-catalog-status]'),more:node('[data-catalog-more]'),retry:node('[data-catalog-retry]'),sort:deps.sortSelect||node('[data-catalog-sort]')};
-  const model={on:false,sort:'relevance',query:'',list:[],next:null,phase:'idle',failure:null,notice:'',pending:false,loading:false,seq:0,controller:null,timer:null,bound:false,filmCount:0};
+  const view={list:node('[data-catalog-list]'),status:node('[data-catalog-status]'),more:node('[data-catalog-more]'),retry:node('[data-catalog-retry]'),sentinel:node('[data-catalog-sentinel]'),loading:node('[data-catalog-loading]'),sort:deps.sortSelect||node('[data-catalog-sort]')};
+  const model={on:false,sort:'relevance',query:'',list:[],next:null,phase:'idle',failure:null,notice:'',pending:false,loading:false,seq:0,controller:null,timer:null,bound:false,filmCount:0,autoPages:0,hold:false,auto:false};
   const browse=()=>!trimmed(model.query);
+  // The next page loads by scrolling (the Events loader). `hold` stops it until the owner presses the button: after a restart or a search that found nothing yet.
+  const scrollTail=deps.scrollTail??(typeof ScrollTail==='undefined'?null:ScrollTail);
+  const tail=scrollTail?.create({Observer:deps.IntersectionObserver??globalThis.IntersectionObserver,margin:400,onVisible:()=>{if(waiting())load({reset:false,auto:true});}})??null;
+  function waiting(){return !!tail&&model.on&&model.phase==='ready'&&!!model.next&&!model.loading&&!model.pending&&!model.hold&&model.autoPages<scrollTail.AUTO_PAGES;}
   function statusModel(){
    const verdicts=model.list.some(entry=>entry.type==='verdict');
    return {phase:model.phase,failure:model.failure,notice:model.notice,pending:model.pending,films:model.filmCount,verdicts,hasNext:!!model.next,browse:browse()};
@@ -172,14 +179,16 @@ const CatalogSearch=(()=>{
    if(view.status)view.status.textContent=model.on?statusText(statusModel()):'';
    if(view.status)view.status.dataset.phase=model.phase;
    const exhaustedAfterWork=model.phase==='ready'&&model.next&&!model.pending;
-   if(view.more){view.more.hidden=!(exhaustedAfterWork&&!model.loading);view.more.textContent=model.filmCount?'Показать ещё':'Продолжить поиск';}
+   if(view.more){view.more.hidden=!(exhaustedAfterWork&&!model.loading)||waiting();view.more.textContent=model.filmCount?'Показать ещё':'Продолжить поиск';}
    if(view.retry)view.retry.hidden=model.phase!=='failed'||model.failure?.kind==='invalid'||model.pending;
    if(root)root.setAttribute('aria-busy',String(model.loading));
+   if(view.loading)view.loading.hidden=!(model.loading&&model.auto);
+   tail?.arm(view.sentinel,waiting());
   }
   function writeLocation(){
    if(!deps.href||!deps.replace)return;
-   // Only the home route is ever rewritten: a Film or Events URL never receives catalog parameters.
-   if(new URL(deps.href(),'https://iptv.local').pathname.replace(/\/+$/,'')!=='')return;
+   // Only the home route and /films are ever rewritten: a Film or Events URL never receives catalog parameters.
+   if(!['','/films'].includes(new URL(deps.href(),'https://iptv.local').pathname.replace(/\/+$/,'')))return;
    const target=locationFor(deps.href(),{on:model.on,sort:model.sort,query:model.query});
    const here=(()=>{const url=new URL(deps.href(),'https://iptv.local');return url.pathname+url.search+url.hash;})();
    if(target!==here)deps.replace(target);
@@ -192,14 +201,15 @@ const CatalogSearch=(()=>{
   }
   // One user action = one sequential chain of at most 1+AUTO_CONTINUE_MAX requests; never parallel, never an automatic retry of a failure.
   // `restarts` belongs to one user action: a stale cursor may restart the chain once, however many empty pages came before it.
-  async function load({reset,keepNotice=false,restarts=0}){
+  async function load({reset,keepNotice=false,restarts=0,auto:scrolled=false}){
    if(!model.on)return;
-   if(reset){model.controller?.abort?.();model.list=[];model.next=null;model.filmCount=0;model.failure=null;}
+   if(reset){model.controller?.abort?.();model.list=[];model.next=null;model.filmCount=0;model.failure=null;model.autoPages=0;model.hold=restarts>0;}
    else if(model.loading||model.pending||!model.next)return;
    if(!keepNotice)model.notice='';
    clearTimer(model.timer);model.timer=null;model.pending=false;
    const token=++model.seq,controller=typeof AbortController==='function'?new AbortController():null,identity={query:model.query,sort:model.sort};
-   model.controller=controller;model.loading=true;model.phase='loading';paint();
+   if(scrolled)model.autoPages++;else if(!reset){model.autoPages=0;model.hold=false;}
+   model.auto=scrolled;model.controller=controller;model.loading=true;model.phase='loading';paint();
    let cursor=reset?null:model.next,auto=0,firstNew=null;
    try{
     for(;;){
@@ -221,8 +231,10 @@ const CatalogSearch=(()=>{
     if(token!==model.seq||error?.name==='AbortError')return;
     model.failure=failure(0,null);model.phase='failed';
    }
+   // Nothing new although more is announced: scrolling must not walk the whole catalog by itself.
+   if(model.next&&firstNew===null)model.hold=true;
    model.loading=false;paint();
-   if(!reset&&firstNew!==null)view.list?.children?.[firstNew]?.querySelector?.('a.film-open')?.focus?.();
+   if(!reset&&!scrolled&&firstNew!==null)view.list?.children?.[firstNew]?.querySelector?.('a.film-open')?.focus?.();
   }
   function schedule(){
    clearTimer(model.timer);model.timer=null;
@@ -265,7 +277,7 @@ const CatalogSearch=(()=>{
    // Mode, order and query are restored together from the incoming home URL and never written back over it.
    syncFromLocation(){
     const search=new URL(deps.href(),'https://iptv.local').search;
-    const read=readLocation(search),query=new URLSearchParams(search.replace(/^\?/,'')).get('q')||'';
+    const read=readHref(deps.href()),query=new URLSearchParams(search.replace(/^\?/,'')).get('q')||'';
     const sortChanged=read.sort!==model.sort;
     model.sort=read.sort;
     if(read.on!==model.on){this.setMode(read.on,{write:false,query:read.on?query:undefined});return;}
@@ -283,12 +295,12 @@ const CatalogSearch=(()=>{
    },
    // Initial state: the URL decides, so a bookmark or a return target opens the same view.
    start(){
-    const read=readLocation(new URL(deps.href(),'https://iptv.local').search);
+    const read=readHref(deps.href());
     model.sort=read.sort;model.query=String(deps.getQuery?.()??'');
     if(read.on)this.setMode(true,{write:false});else paint();
    },
   };
  }
 
- return {PATH,LIMIT,DEBOUNCE_MS,AUTO_CONTINUE_MAX,readLocation,locationFor,requestPath,effectiveSort,titleView,matchNote,filmLink,posterSrc,verdictView,entriesOf,mergeEntries,failure,statusText,filmWord,cardHTML,verdictHTML,listHTML,create};
+ return {PATH,LIMIT,DEBOUNCE_MS,AUTO_CONTINUE_MAX,readLocation,readHref,locationFor,requestPath,effectiveSort,titleView,matchNote,filmLink,posterSrc,verdictView,entriesOf,mergeEntries,failure,statusText,filmWord,cardHTML,verdictHTML,listHTML,create};
 })();

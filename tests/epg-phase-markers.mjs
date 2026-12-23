@@ -3,6 +3,7 @@
 import fs from 'node:fs';
 import vm from 'node:vm';
 import assert from 'node:assert/strict';
+import {feedPage} from './letterboxd-feed-fixture.mjs';
 import {webcrypto} from 'node:crypto';
 import {installViewIndexFixture} from './view-index-fixture.mjs';
 
@@ -23,30 +24,29 @@ function harness(){
  installViewIndexFixture(ctx);
  return {ctx,records,requests,lines,site};
 }
-const row=(lid,date,stars)=>{const [y,m,d]=date.split('-');return `<tr class="diary-entry-row"><td><a href="/${USER}/diary/films/for/${y}/${m}/${d}/">${d}</a></td><td><div data-postered-identifier="{&quot;lid&quot;:&quot;${lid}&quot;}"></div><h3><a href="/${USER}/film/secret-title-${lid.toLowerCase()}/">Secret Title ${lid}</a></h3></td><td><span class="rating rated-${stars}"></span></td></tr>`;};
 const day=n=>new Date(Date.UTC(2026,9,29)-n*86400000).toISOString().slice(0,10);
-const page1='<html><head><title>Diary</title></head><table>'+Array.from({length:20},(_,i)=>row('Lid'+i,day(i),(i%10)+1)).join('')+'</table></html>';
+const page1=feedPage(Array.from({length:20},(_,i)=>({lid:'Lid'+i,date:day(i),stars:((i%10)+1)/2,title:'Secret Title Lid'+i,slug:'secret-title-lid'+i})),USER);
 const env=extra=>({LETTERBOXD_USERNAME:USER,EPG_XML_URL:'https://epg.test/guide.xml',LETTERBOXD_DIARY_HISTORY:'on',LETTERBOXD_FACTS:'on',...extra});
 const report={runId:'run-markers',updatedAt:'2026-10-29T10:00:00.000Z',watchlistCount:1,films:[{id:'WatchLid',title:'Secret Watch Title',url:'https://letterboxd.com/film/secret-watch/',shows:[]}],stats:{}};
 const run=()=>({runId:'run-markers',stage:'epg',events:[],ratingPending:['letterboxd-diary'],watchlist:report.films,pending:[]});
 const markers=lines=>lines.map(line=>{try{return JSON.parse(line);}catch{return null;}}).filter(entry=>entry?.event==='epg_phase');
 
 // 1. The post-commit tail publishes and does not read Diary (ADR 0074). Markers stay compact and carry no titles.
-const a=harness();a.site.set(`https://letterboxd.com/${USER}/diary/`,page1);a.records.set('programme.json',report);
+const a=harness();a.site.set(`https://letterboxd.com/${USER}/rss/`,page1);a.records.set('programme.json',report);
 const outA=await a.ctx.completeWithRatings({...env(),BUCKET:{get:k=>a.records.has(k)?Promise.resolve({etag:'x',json:async()=>structuredClone(a.records.get(k))}):Promise.resolve(null),put:async(k,v)=>{a.records.set(k,JSON.parse(v));return {etag:'y'};},list:async()=>({objects:[],truncated:false})}},run(),report);
 assert.equal(outA.ratingsPipeline,'blocked');
-assert.equal(a.requests.some(url=>url.includes('/diary/')),false,'the commit does not fetch Diary');
+assert.equal(a.requests.some(url=>url.includes('/rss/')),false,'the commit does not fetch Diary');
 const seq=markers(a.lines).map(m=>m.phase+':'+m.edge);
 assert.deepEqual(seq,['finish_sync:enter','queue_refresh:enter','queue_refresh:exit','finish_sync:exit']);
 const all=markers(a.lines);
 assert.ok(all.every(m=>m.runId==='run-markers'&&typeof m.at==='string'));
 assert.ok(all.filter(m=>m.edge==='exit').every(m=>typeof m.elapsedMs==='number'));
 const text=a.lines.filter(line=>line.includes('"epg_phase"')).join('\n');
-for(const secret of ['Secret','secret','Lid0','WatchLid','<tr','diary-entry-row','letterboxd.com'])assert.equal(text.includes(secret),false,secret);
+for(const secret of ['Secret','secret','Lid0','WatchLid','<item>','letterboxd-watch','letterboxd.com'])assert.equal(text.includes(secret),false,secret);
 assert.ok(text.length<6000,'compact: '+text.length);
 
 // 2. The markers change nothing: a trace that throws gives the same history, facts, state and requests.
-const plainRun=async(trace)=>{const h=harness();h.site.set(`https://letterboxd.com/${USER}/diary/`,page1);
+const plainRun=async(trace)=>{const h=harness();h.site.set(`https://letterboxd.com/${USER}/rss/`,page1);
  const bucket={async get(k){return h.records.has(k)?{etag:'e'+k,json:async()=>structuredClone(h.records.get(k))}:null;},async put(k,v){h.records.set(k,JSON.parse(v));return {etag:'e'};},async list(){return {objects:[],truncated:false};}};
  const out=await vm.runInContext('LetterboxdDiary',h.ctx).syncHistory({...env(),BUCKET:bucket},{now:Date.parse('2026-10-30T10:00:00.000Z'),trace});
  return {out:JSON.stringify({...out,lastAttemptAt:null,lastSuccessAt:null}),history:JSON.stringify(h.records.get('letterboxd/diary/history.json')),requests:h.requests.join(',')};};
@@ -54,9 +54,9 @@ const quiet=await plainRun(null),noisy=await plainRun(()=>{throw new Error('trac
 assert.deepEqual(noisy,quiet);
 
 // 3. A page that would answer 403 is not requested by the commit, and no ratings attempt is opened.
-const b=harness();b.site.set(`https://letterboxd.com/${USER}/diary/`,()=>({ok:false,status:403,headers:new Headers(),text:async()=>'<title>Just a moment...</title>'}));b.records.set('programme.json',report);
+const b=harness();b.site.set(`https://letterboxd.com/${USER}/rss/`,()=>({ok:false,status:403,headers:new Headers(),text:async()=>'<title>Just a moment...</title>'}));b.records.set('programme.json',report);
 await b.ctx.completeWithRatings({...env(),BUCKET:{get:k=>b.records.has(k)?Promise.resolve({etag:'x',json:async()=>structuredClone(b.records.get(k))}):Promise.resolve(null),put:async(k,v)=>{b.records.set(k,JSON.parse(v));return {etag:'y'};},list:async()=>({objects:[],truncated:false})}},run(),report);
-assert.equal(b.requests.some(url=>url.includes('/diary/')),false);
+assert.equal(b.requests.some(url=>url.includes('/rss/')),false);
 assert.equal(markers(b.lines).some(m=>m.phase.startsWith('diary_')),false);
 assert.equal(b.records.get('sync.json').ratingAttempt,undefined);
 assert.equal(b.records.get('sync.json').ratingsPipeline,'blocked');

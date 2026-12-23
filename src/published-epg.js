@@ -490,13 +490,16 @@ const FINDS_FACT="(r.watched=1 OR r.actual_rating IS NOT NULL OR r.watchlist IS 
 const FINDS_CONSUMED=" AND NOT EXISTS (SELECT 1 FROM ratings_view r WHERE r.alias_id=s.film_id AND "+FINDS_FACT+") AND NOT EXISTS (SELECT 1 FROM film_external_id tmdb JOIN film_external_id lid ON "+FINDS_LID_ON_TMDB+" JOIN ratings_view r ON r.alias_id=lid.value AND "+FINDS_FACT+" WHERE "+FINDS_TMDB_CLAIM+")";
 const FINDS_PERSONAL_CONSUMED="((pf.kind='watched' AND CAST(pf.value AS INTEGER)=1) OR (pf.kind='rating' AND pf.value IS NOT NULL))";
 const FINDS_CONSUMED_PERSONAL=" AND NOT EXISTS (SELECT 1 FROM personal_fact pf WHERE pf.film_id=s.film_id AND "+FINDS_PERSONAL_CONSUMED+") AND NOT EXISTS (SELECT 1 FROM film_external_id tmdb JOIN personal_fact pf ON pf.film_id=tmdb.film_id AND "+FINDS_PERSONAL_CONSUMED+" WHERE "+FINDS_TMDB_CLAIM+")";
+// AIR-996: false only when no flip is recorded. A marker that cannot be read, or a recorded flip that is not open, refuses the page: the frozen `ratings_view` is never its fallback.
 async function stageAFactsOpen(env){
  const db=database(env);
  if(!db)return false;
- try{
-  const row=await one(db,"SELECT state,generation,flip_generation AS flip FROM personal_stage WHERE stage='A'");
-  return !!(row&&row.flip!=null&&row.state==='open'&&Number(row.generation)===Number(row.flip));
- }catch{return false;}
+ let row;
+ try{row=await one(db,"SELECT state,generation,flip_generation AS flip FROM personal_stage WHERE stage='A'");}
+ catch(error){if(/no such table/i.test(String(error?.message||error)))return false;throw failed('published_epg_unavailable',error);}
+ if(!row||row.flip==null)return false;
+ if(row.state!=='open'||Number(row.generation)!==Number(row.flip))throw failed('published_epg_unavailable');
+ return true;
 }
 function findsAdmissionJsonEach(field,params,needles){
  params.push(JSON.stringify(needles));

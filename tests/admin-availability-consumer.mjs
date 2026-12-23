@@ -105,7 +105,7 @@ async function ask(which, scenario, request, options = {}) {
 }
 // The pin (and every cursor and pin built on it) carries one SHA-256 of the programme bytes, `programmeEtag`. It is hex, so it reads the same at every level of encoding: this one value is masked and nothing else.
 const pinParts = pin => pin.split('|').map(decodeURIComponent);
-const digestOf = async (which, scenario) => { const digest = pinParts((await ask(which, scenario, '/api/admin/overview')).body.pin)[3]; assert.match(digest, /^[0-9a-f]{64}$/); return digest; };
+const digestOf = async (which, scenario) => { const digest = pinParts((await ask(which, scenario, SNAPSHOT_ROUTE)).body.pin)[3]; assert.match(digest, /^[0-9a-f]{64}$/); return digest; };
 const comparable = (body, digest) => JSON.parse(JSON.stringify(body).split(digest).join('<programme digest>'));
 const AVAILABILITY_KEY = /^(shows|availableUntil|catalogFilms|epgLastAiring|showsProgrammeRunId|onAir|appearsAt|archiveUntil|availability)$/;
 function availabilityKeys(value, at = '') {
@@ -113,6 +113,8 @@ function availabilityKeys(value, at = '') {
   return Object.entries(value).flatMap(([key, item]) => [...(!Array.isArray(value) && AVAILABILITY_KEY.test(key) ? [at + '.' + key] : []), ...availabilityKeys(item, at + '.' + key)]);
 }
 
+// The overview is a live read since AIR-1025; the legacy `people` search stands for the snapshot route that takes a query.
+const SNAPSHOT_ROUTE = '/api/admin/people?q=' + encodeURIComponent('мира');
 // Every route that loads the Admin snapshot.
 const json = (method, body, headers = {}) => ({method, headers: {'Content-Type': 'application/json', Origin: 'https://iptv.vladimino.workers.dev', 'Cf-Access-Jwt-Assertion': 'owner', ...headers}, body: JSON.stringify(body)});
 const FILM_QUEUES = ['localization-missing', 'localization-provisional', 'localization-conflict', 'identity-unresolved', 'identity-ambiguous', 'identity-rejected', 'metadata-missing', 'metadata-stale', 'metadata-failed', 'external-id-conflict'];
@@ -188,36 +190,38 @@ try {
   // ---- 5. Every difference ----
   // (a) The pin's content digest covers the bytes read. Every other part is equal.
   {
-    const {before, after} = answers.get('/api/admin/overview'), [a, b] = [pinParts(before.body.pin), pinParts(after.body.pin)];
+    const {before, after} = answers.get(SNAPSHOT_ROUTE), [a, b] = [pinParts(before.body.pin), pinParts(after.body.pin)];
     assert.notEqual(a[3], b[3]); assert.deepEqual(a.filter((_, i) => i !== 3), b.filter((_, i) => i !== 3));
     // With no assigned row the two reads are the same bytes, so even the digest is equal.
     const plain = await world({rows: []});
-    assert.equal((await ask('switched', plain, '/api/admin/overview')).body.pin, (await ask('previous', plain, '/api/admin/overview')).body.pin);
-    // A show assigned after the page was opened: the previous reader refused the held pin although nothing on the page changed; after the switch it still holds.
+    assert.equal((await ask('switched', plain, SNAPSHOT_ROUTE)).body.pin, (await ask('previous', plain, SNAPSHOT_ROUTE)).body.pin);
+    // A show assigned after the page was opened: today the held pin is refused although nothing on the page changed; after the switch it still holds.
     const held = {previous: before.body.pin, switched: after.body.pin}, later = await world({rows: [...ASSIGNED, CARRIED, assigned('L3', 'z1', NOW - 3 * H, {canon: 'film:3', lid: 'L3'})]});
-    const again = which => ask(which, later, '/api/admin/overview?pin=' + encodeURIComponent(held[which]));
+    const again = which => ask(which, later, SNAPSHOT_ROUTE + '&pin=' + encodeURIComponent(held[which]));
     assert.deepEqual([(await again('previous')).status, (await again('switched')).status], [409, 200]);
     assert.deepEqual((await again('switched')).body, after.body, 'the answer under the held pin did not change');
     // The end of the carry-over (the replay of the pinned run) is the same difference.
-    const done = await world({replayed: true}), carried = which => ask(which, done, '/api/admin/overview?pin=' + encodeURIComponent(held[which]));
+    const done = await world({replayed: true}), carried = which => ask(which, done, SNAPSHOT_ROUTE + '&pin=' + encodeURIComponent(held[which]));
     assert.deepEqual([(await carried('previous')).status, (await carried('switched')).status], [409, 200]);
     // A changed document, and a new publication, are refused by both.
     const edited = await world({films: FILMS.map(item => item.id === 'L3' ? {...item, title: 'Edited', titleRu: 'Edited'} : item)});
     const moved = await world(); await PublishedEpg.publishGeneration(moved.env, {programmeRunId: NEXT, phase: 'published', expectedProgrammeRunId: RUN, programme: programme(NEXT), watchlist: {updatedAt: AT, films: []}}, {now: NOW});
-    for (const which of ['previous', 'switched']) for (const scenario of [edited, moved]) assert.equal((await ask(which, scenario, '/api/admin/overview?pin=' + encodeURIComponent(held[which]))).status, 409, which);
+    for (const which of ['previous', 'switched']) for (const scenario of [edited, moved]) assert.equal((await ask(which, scenario, SNAPSHOT_ROUTE + '&pin=' + encodeURIComponent(held[which]))).status, 409, which);
   }
   // (b) The three statements of the assigned shows are gone; every other statement is the same, in the same order.
   const SHOW_READS = [/pragma_table_info\('published_epg_generation'\)/, /AS carry\b/, /FROM published_epg_show s? ?WHERE/];
-  for (const route of ['/api/admin/overview', '/api/admin/films/film%3AL7', '/api/admin/film-id/L1', '/api/admin/health', '/api/admin/limbo']) {
+  // Health is a live read (AIR-1028): neither the programme document nor a show of the assigned rows.
+  assert.ok(!answers.get('/api/admin/health').before.texts.some(text => /published_epg_document|published_epg_show/.test(text)), 'health reads no programme document and no show');
+  for (const route of [SNAPSHOT_ROUTE, '/api/admin/films/film%3AL7', '/api/admin/limbo']) {
     const {before, after} = answers.get(route), isShow = text => SHOW_READS.some(pattern => pattern.test(text));
     assert.equal(before.texts.filter(isShow).length, 3, route + ': carry probe, carry pick, assigned rows');
     assert.deepEqual(after.texts, before.texts.filter(text => !isShow(text)), route);
   }
   // (c) An unreadable show read no longer closes Admin; it is never turned into an answer about shows, because no answer has any.
   const failing = (scenario, pattern) => ({env: {DB: d1Standin(scenario.dbFile, {rewrite: sql => pattern.test(sql) ? 'SELECT nope FROM nowhere' : sql})}});
-  for (const pattern of SHOW_READS) assert.deepEqual([(await ask('previous', main, '/api/admin/overview', failing(main, pattern))).status, (await ask('switched', main, '/api/admin/overview', failing(main, pattern))).status], [503, 200], String(pattern));
+  for (const pattern of SHOW_READS) assert.deepEqual([(await ask('previous', main, SNAPSHOT_ROUTE, failing(main, pattern))).status, (await ask('switched', main, SNAPSHOT_ROUTE, failing(main, pattern))).status], [503, 200], String(pattern));
   // The programme itself keeps its typed refusals: unreadable, absent, held, moving during the read.
-  const same = async (label, status, error, scenario, options = () => ({}), route = '/api/admin/overview') => {
+  const same = async (label, status, error, scenario, options = () => ({}), route = SNAPSHOT_ROUTE) => {
     for (const which of ['previous', 'switched']) { const out = await ask(which, scenario, route, options()); assert.deepEqual([out.status, out.body.error], [status, error], label + ' ' + which); }
   };
   await same('document unreadable', 503, 'storage_unavailable', main, () => failing(main, /FROM published_epg_document/));
@@ -226,7 +230,7 @@ try {
   // The fence is re-read after the document: a publication during both attempts is a refusal, during the first only a clean second read.
   for (const [times, status] of [[2, 503], [1, 200]]) for (const which of ['previous', 'switched']) {
     const scenario = await world(), writer = d1Standin(scenario.dbFile); let left = times;
-    const out = await ask(which, scenario, '/api/admin/overview', {env: {DB: d1Standin(scenario.dbFile, {onQuery: async text => { if (/FROM published_epg_document/.test(text) && left-- > 0) writer.sql('UPDATE published_epg_authority SET generation=generation+1 WHERE id=1'); }})}});
+    const out = await ask(which, scenario, SNAPSHOT_ROUTE, {env: {DB: d1Standin(scenario.dbFile, {onQuery: async text => { if (/FROM published_epg_document/.test(text) && left-- > 0) writer.sql('UPDATE published_epg_authority SET generation=generation+1 WHERE id=1'); }})}});
     assert.equal(out.status, status, which + ' moved ' + times); if (status === 503) assert.equal(out.body.error, 'programme_unavailable');
   }
 
@@ -252,7 +256,7 @@ try {
     const {after} = answers.get(labelOf(route)), out = await ask('poisoned', main, route);
     assert.equal(out.status, after.status, 'poisoned ' + labelOf(route)); assert.deepEqual(out.body, after.body, 'poisoned ' + labelOf(route));
   }
-  assert.equal((await ask('alive', main, '/api/admin/overview')).status, 503, 'the poison does reach the previous reader');
+  assert.equal((await ask('alive', main, SNAPSHOT_ROUTE)).status, 503, 'the poison does reach the previous reader');
 
   // ---- 8. The Admin and Monitor reads this card does not switch ----
   // Other domains answer the same from both Workers.

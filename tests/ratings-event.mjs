@@ -14,7 +14,7 @@ function setup({pages=1}={}){
  const ctx=loadContext({net,clock,FakeDate,crypto});
  const env=baseEnv(bucket,{...SEPARATE});
  migrated(bucket);
- if(pages)diaryPages(net,{pages,perPage:50});
+ if(pages)diaryPages(net);
  return {clock,net,bucket,ctx,env,R:g(ctx,'LetterboxdRatings')};
 }
 const events=bucket=>[...bucket.records.keys()].filter(key=>key.startsWith('events/items/')).sort().map(key=>({key,...bucket.records.get(key)}));

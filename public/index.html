@@ -11,7 +11,7 @@
   <link rel="stylesheet" href="/person-page.css">
 </head>
 <body>
-  <header class="masthead"><div class="brand"><span class="brand-icon" aria-hidden="true">▶</span>в эфире<span class="brand-sub">/ watchlist</span></div><span class="demo-badge" id="connection-badge" title="Свежесть сохранённой программы">Загрузка программы</span></header>
+  <header class="masthead"><div class="brand"><span class="brand-icon" aria-hidden="true">▶</span>в эфире<span class="brand-sub">/ watchlist</span></div><nav class="main-nav" aria-label="Основная навигация"><a id="nav-home" href="/" data-return-home>Главная</a><a id="nav-films" href="/films" data-return-carry>Фильмы</a><a id="nav-people" href="/people" data-return-carry>Люди</a><a id="nav-events" href="/events" data-return-carry>События</a></nav><span class="demo-badge" id="connection-badge" title="Свежесть сохранённой программы">Загрузка программы</span></header>
   <main>
     <a class="return-home" id="return-home" data-return-home href="/" hidden>На главную</a>
     <section class="page-heading"><div><p class="eyebrow">ЛИЧНАЯ КИНОПРОГРАММА</p><h1>Что посмотреть</h1><p class="intro">Твои фильмы. Все показы в одном месте.</p></div><div class="snapshot" id="snapshot"><span id="snapshot-updated">Загрузка программы…</span><span class="snapshot-coverage" id="snapshot-coverage"></span></div></section>
@@ -97,6 +97,8 @@
           </div>
           <p class="catalog-status" role="status" aria-live="polite" data-catalog-status></p>
           <ul class="catalog-list" data-catalog-list></ul>
+          <div class="activity-tail" data-catalog-sentinel aria-hidden="true"></div>
+          <p class="activity-loading" role="status" data-catalog-loading hidden><span class="activity-spinner" aria-hidden="true"></span>Загружаем ещё фильмы…</p>
           <div class="catalog-actions"><button type="button" class="catalog-button" data-catalog-more hidden>Показать ещё</button><button type="button" class="catalog-button" data-catalog-retry hidden>Повторить</button></div>
         </section>
         <div class="period-tabs" role="group" aria-label="Период показов"><button data-period="all" aria-pressed="true">Все показы <span id="count-all"></span></button><button data-period="archive" aria-pressed="false">Архив <span id="count-archive"></span></button><button data-period="soon" aria-pressed="false">Скоро <span id="count-soon"></span></button></div>
@@ -121,7 +123,6 @@
             <p id="film-screen-meta"></p>
             <p id="film-screen-genres"></p>
             <p id="film-screen-status" role="status"></p>
-            <p id="film-degraded-note" class="degraded-note" role="status" hidden></p>
             <button type="button" id="film-screen-retry" class="film-retry" hidden>Повторить</button>
             <div id="film-screen-actions" class="film-hero-actions"></div>
             <p id="film-screen-progress" class="film-progress" role="alert" hidden></p>
@@ -148,8 +149,8 @@
         </section>
         <p id="film-screen-identity" hidden></p>
       </section>
-      <section id="people-screen" class="person-screen-root" hidden aria-label="Персоналии"><h1 tabindex="-1">Персоналии</h1><p role="status">Раздел пока недоступен.</p></section>
-      <section id="person-screen" class="person-screen-root" hidden aria-label="Персоналия"><h1 tabindex="-1">Персоналия</h1><p role="status">Страница человека пока недоступна.</p></section>
+      <section id="people-screen" class="person-screen-root" hidden aria-label="Люди"><h1 tabindex="-1">Люди</h1><p role="status">Раздел пока недоступен.</p></section>
+      <section id="person-screen" class="person-screen-root" hidden aria-label="Человек"><h1 tabindex="-1">Человек</h1><p role="status">Страница человека пока недоступна.</p></section>
       <section id="events-screen" class="events-main" hidden aria-label="События"></section>
     </div>
     <footer class="status-footer" aria-label="Состояние данных и прогнозов">
@@ -195,7 +196,7 @@
               <div data-integration="predictions"><dt>Прогнозы</dt><dd id="integration-predictions">—</dd></div>
               <div data-integration="posters" hidden><dt>Постеры</dt><dd id="integration-posters">—</dd></div>
               <div data-integration="metadata" hidden><dt>Метаданные</dt><dd id="integration-metadata">—</dd></div>
-            </dl><a class="status-events-link" id="status-integrations-events" href="/events" data-return-carry>События</a><a class="status-events-link" id="status-health-link" href="/admin/health" data-return-carry>Диагностика</a></section>
+            </dl><a class="status-events-link" id="status-health-link" href="/admin/health" data-return-carry>Диагностика</a></section>
           </div>
         </details>
         <a class="footer-admin-link" href="/admin" data-return-carry>Админка</a>
@@ -204,6 +205,7 @@
     </footer>
   </main>
   <script src="/return-home.js"></script>
+  <script src="/scroll-tail.js"></script>
   <script src="/film-availability.js"></script>
   <script src="/film-search.js"></script>
   <script src="/catalog-search.js"></script>

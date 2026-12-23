@@ -6,9 +6,10 @@ import {database,failed,many,one} from './film-person-authority.js';
 import {Plan} from './catalog-enrichment-plan.js';
 import {readControl,emitUpgradeStatement} from './catalog-enrichment-store.js';
 import {runUnit as runUnitRaw,unitKeys} from './catalog-enrichment-units.js';
+import {mutateFilm} from './canonical-mutations.js';
 import {aliasGaps,sourceNameAliases} from './canonical-person-mutation-producer.js';
-import {fetchLetterboxd,fetchTmdb,fetchWikidata} from './catalog-enrichment-sources.js';
-import {linkFilmCreditNames} from './canonical-person-name-link.js';
+import {fetchLetterboxd,fetchTmdb,fetchTmdbTv,fetchWikidata} from './catalog-enrichment-sources.js';
+import {linkFilmCreditNames,readTvLinkAnchor} from './canonical-person-name-link.js';
 import {readPersonSchema} from './canonical-person-key.js';
 import {readProvenance,confidenceOf,storedValue,valueDigest,addCounts as addProvenance,emptyCounts as emptyProvenanceCounts} from './film-metadata-provenance.js';
 import {readTitleSource,classifyStoredOriginalTitleG2} from './title-source-carrier.js';
@@ -138,15 +139,15 @@ const lockGuard=filmId=>({sql:"NOT EXISTS (SELECT 1 FROM film_dimension WHERE fi
 // Processes ONE Film. ctx: {leaseId, generation, now, tools, fetchImpl, coordinator, env}. -> {state:'not_active'|'absent'|'blocked'|'done', ...}
 // `budget` (optional): {canStart:()=>boolean}, the resource-bounded drainer's own answer to "does the remaining statement budget cover one more unit group plus the finalize-and-successor reserve". It is asked before EVERY unit
 // group of a Film (core, a localization row, each Person, each credits chunk): a Film spans as many steps and instances as it needs, progress is durable per unit, and nothing here caps credits or Films.
-// `sources` (optional): the three fetchers, defaulting to the real ones (a test seam; the shared Russian-first observation of ADR 0224 is produced by `fetchTmdb` and `fetchLetterboxd`).
-const REAL_SOURCES=Object.freeze({fetchLetterboxd,fetchTmdb,fetchWikidata});
+// `sources` (optional): the three fetchers, defaulting to the real ones (a test seam; `fetchTmdbTv` is read by the name link alone, ADR 0283; the shared Russian-first observation of ADR 0224 is produced by `fetchTmdb` and `fetchLetterboxd`).
+const REAL_SOURCES=Object.freeze({fetchLetterboxd,fetchTmdb,fetchTmdbTv,fetchWikidata});
 // AIR-1013 (ADR 0276): the pairs one Film step writes at most. A written pair is one evidence batch and one merge (about 90 D1 statements); the rest are returned as deferred, keep the Film due and are written by its next steps.
 export const NAME_LINK_LIMIT=5;
 // `universal` (AIR-811): the universal lifecycle is on, so the producer reads NO membership (the cohort is only the historical index key, live for new rows) and the deferred language upgrade is published under the universal
 // predicate. `parts` (an ADDRESSED pick) restricts the units this step may run to those parts; every other due row stays due for the ordinary service. Anchor planning always runs.
 // `firstCore` (Watchlist first-core outstanding, no usable core): a transport outcome uses afterOutcome `immediate` even when this pick is ordinary live, so a follow-up Wikidata pick cannot apply 15 min · 2^(streak−1). A successful TMDB observation may fill while Letterboxd is pending transport, without waiting 72 h.
 // `progress` (optional): an object whose `stage` always names the stage the step is in (FILM_STAGES), so the caller of a step that threw can say where.
-export async function processFilm(env,{filmId,leaseId,generation,now,tools,fetchImpl=fetch,coordinator=null,budget=null,sources=REAL_SOURCES,universal=false,parts:onlyParts=null,firstCore=false,progress={}}){
+export async function processFilm(env,{filmId,leaseId,generation,now,tools,fetchImpl=fetch,coordinator=null,budget=null,sources=REAL_SOURCES,universal=false,parts:onlyParts=null,firstCore=false,coreTurn=false,progress={}}){
  progress.stage='read';
  const canStart=()=>!budget||budget.canStart();
  const partial=(report,reason='budget')=>({state:'partial',report:{...report,partial:reason}});
@@ -290,12 +291,17 @@ export async function processFilm(env,{filmId,leaseId,generation,now,tools,fetch
   }
  }
  report.gapSettled=gapSettled;
- // AIR-1013 (ADR 0276): under Letterboxd credits on a Film with a trusted TMDB id the same step links the two sources' Persons, and needs BOTH complete lists. Unwritten credits are still completed from D1 alone;
+ // AIR-1013 (ADR 0276, and ADR 0283 for a Film admitted as TMDB TV): under Letterboxd credits on a Film with a trusted TMDB id the same step links the two sources' Persons, and needs BOTH complete lists. Unwritten credits are still completed from D1 alone;
  // once the link of a plan is pending (`nameLink` of the Film row) its credits are all stored, and its rows are fetched again.
  let linking=false;
  // The link state of the Film, `{key, failures, transportStreak, pendingSince}` under `nameLink` of the Film row while the link is pending: one owner, so no other path that rewrites a credits row can reset or hide it.
- const linkKey=digestOfPlan=>digestOfPlan+'|'+context.anchors.tmdb?.value;
- if(choice.source==='letterboxd'&&context.anchors.tmdb&&dueRows.some(row=>row.part==='credits'&&row.source==='letterboxd')){const schema=await readPersonSchema(env);linking=schema.verdict==='ready'&&schema.mode==='canonical';}
+ // what the TMDB list of the link answers for: the movie anchor, else the lone trusted TV id (never an enrichment source)
+ let linkTarget=context.anchors.tmdb?{scheme:'tmdb',id:context.anchors.tmdb.value}:null;
+ const linkKey=digestOfPlan=>digestOfPlan+'|'+(linkTarget?.scheme==='tmdb_tv'?'tv:':'')+linkTarget?.id;
+ if(choice.source==='letterboxd'&&dueRows.some(row=>row.part==='credits'&&row.source==='letterboxd')){
+  if(!linkTarget){const tv=await readTvLinkAnchor(db(env),filmId);if(tv)linkTarget={scheme:'tmdb_tv',id:tv};}
+  if(linkTarget){const schema=await readPersonSchema(env);linking=schema.verdict==='ready'&&schema.mode==='canonical';}
+ }
  // AIR-1013: a plan persisted before the names were kept (two-element items) cannot name a Person, so it is replaced by a fresh fetch and never resumed.
  const namesKept=plan=>plan.rows.every(row=>row.expected.items.every(item=>item.length>2));
  const resumeRows=dueRows.filter(row=>row.part==='credits'&&plans[row.source]&&plans[row.source].rows.includes(row)&&namesKept(plans[row.source])&&!(linking&&row.source==='letterboxd'&&known.nameLink?.key===linkKey(plans[row.source].digest)));
@@ -323,7 +329,7 @@ export async function processFilm(env,{filmId,leaseId,generation,now,tools,fetch
  const lbAnchor=context.anchors.letterboxd,tmdbAnchor=context.anchors.tmdb;
  const answers={};
  // Watchlist first-core: retry_at = now unless an upstream cooldown is later. Keyed on outstanding first-core (no usable core), not on this pick using parts:['core'] — an ordinary live re-pick of the same Film must not apply the 15 min · 2^(streak−1) ladder.
- const immediateCore=!!firstCore||!!(onlyParts&&onlyParts.length===1&&onlyParts[0]==='core');
+ const immediateCore=!!firstCore||!!(!coreTurn&&onlyParts&&onlyParts.length===1&&onlyParts[0]==='core');
  await Promise.all(toFetch.map(async source=>{
   try{
    if(source==='letterboxd')answers.letterboxd=await sources.fetchLetterboxd(env,{lid:lbAnchor.value,tmdbAnchor:tmdbAnchor?.value??null,coordinator,fetchImpl,tools});
@@ -579,6 +585,17 @@ export async function processFilm(env,{filmId,leaseId,generation,now,tools,fetch
   const title=answer.title;
   // a missing or malformed section is a REPAIRABLE failure: it backs off (1 h, 6 h, 24 h at the cap) and counts, never an immediate endless retry
   if(!title||title.status==='unreadable'){await putRow(env,ctx,{...Plan.afterOutcome(row,{type:'repairable',signature:'unreadable_translations',responseDigest:await sha({source,reason:'unreadable_translations'})},now),reason:'unreadable_translations'},{expectEpoch:row.refreshEpoch});continue;}
+  // ADR 0279: the other distribution titles are written BEFORE the row can turn terminal, so "titles fetched" covers them. Aliases only, through the fenced Film writer (idempotent in content): the display title is not touched.
+  if(answer.alternatives?.length){
+   const stored=new Set((await many(database(env),"SELECT value FROM film_alias WHERE film_id=? AND kind='alternative_ru'",[filmId])).map(item=>item.value));
+   const missing=answer.alternatives.filter(value=>!stored.has(value));
+   if(missing.length){
+    {const stop=await mayWrite();if(stop)return partial(report,stop);}
+    const revision=Number((await one(database(env),"SELECT revision FROM canonical_revision WHERE kind='film' AND id=?",[filmId]))?.revision??0);
+    await mutateFilm(env,{id:filmId,expectedRevision:revision,at:now,requireExisting:true,film:{contractVersion:context.film.contractVersion,aliases:missing.map(value=>({kind:'alternative_ru',value,provenance:{source,anchor:row.anchor}}))},
+     guards:[Plan.anchorSetGuard(filmId,context.anchors),Plan.epochGuard(filmId,{part:'localization',source,refreshEpoch:row.refreshEpoch,planEpoch:filmRow.planEpoch}),Plan.leaseGuard(leaseId,now),Plan.controlGuard(generation)]});
+   }
+  }
   if(title.status==='ambiguous'){await putRow(env,ctx,{...row,status:'needs_attention',reason:'ambiguous_translation',failureClass:'owner_required'},{expectEpoch:row.refreshEpoch});continue;}
   // unsupported coverage (the Letterboxd page has no typed title): the source cannot supply this part, which is neither a failure nor a verified absence
   if(title.status==='unsupported'){await putRow(env,ctx,{...row,status:'not_applicable',reason:'no_typed_title_in_source',failures:0,retryAt:null,pendingSince:null},{expectEpoch:row.refreshEpoch});continue;}
@@ -706,13 +723,14 @@ export async function processFilm(env,{filmId,leaseId,generation,now,tools,fetch
       let stopped=null;
       const holds=async guard=>Number((await one(db(env),'SELECT CASE WHEN '+guard.sql+' THEN 1 ELSE 0 END AS ok',guard.params))?.ok)===1;
       const localStop=async()=>stopped||=await mayWrite()||(!await holds(lease)?'lease':!await holds(fence)?'control':null);
-      let answer=answers.tmdb;
+      const tv=linkTarget.scheme==='tmdb_tv';
+      let answer=tv?null:answers.tmdb;
       if(!answer){
-       try{answer=await sources.fetchTmdb(env,{id:tmdbAnchor.value,coordinator,fetchImpl});}
+       try{answer=await (tv?sources.fetchTmdbTv:sources.fetchTmdb)(env,{id:linkTarget.id,coordinator,fetchImpl});}
        catch(error){logFilmFailure(filmId,filmFailure(error,'fetch'),{source:'tmdb'});answer={status:'transport',reason:'network_error'};}
        report.fetched.push('tmdb');
       }
-      const result=answer.status==='ok'&&answer.credits?.status==='ok'?await linkFilmCreditNames(env,{filmId,tmdbId:tmdbAnchor.value,letterboxd:fresh,tmdb:answer.credits.items,at:now,limit:NAME_LINK_LIMIT,guards:[lease,fence],canWrite:async()=>!await localStop()}):null;
+      const result=answer.status==='ok'&&answer.credits?.status==='ok'?await linkFilmCreditNames(env,{filmId,tmdbId:linkTarget.id,tmdbScheme:linkTarget.scheme,letterboxd:fresh,tmdb:answer.credits.items,at:now,limit:NAME_LINK_LIMIT,guards:[lease,fence],canWrite:async()=>!await localStop()}):null;
       report.nameLink=nameLinkCounts(result);
       if(result&&['linked','claimed','ambiguous','conflicts','failed'].some(name=>report.nameLink[name]))console.log(JSON.stringify({event:'c1_name_link',filmId,...report.nameLink}));
       // a batch refused by the fence itself arrives as a failed pair: ask again before counting it
@@ -728,6 +746,8 @@ export async function processFilm(env,{filmId,leaseId,generation,now,tools,fetch
       const progressed=!!result&&result.deferred.length>0&&result.linked.length+result.claimed.length>0;
       if(answer.status==='transport')await settle('name_link_pending',{type:'transport',cooldownUntil:answer.cooldownUntil});
       else if(!result)await settle('name_link_no_tmdb_credits');
+      // the TV id is outside the anchor set of the plan, so a change of it since the read is seen here: the row stays due and the next pass reads the anchor again
+      else if(tv&&result.state==='unanchored')await putRow(env,ctx,waiting);
       else if(progressed)await putRow(env,ctx,waiting);
       else if(result.failed.length)await settle('name_link_failed');
       else if(result.deferred.length)await settle('name_link_no_progress');

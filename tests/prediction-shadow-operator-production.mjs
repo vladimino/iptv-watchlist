@@ -383,6 +383,8 @@ function productionWorld() {
   assert.match(source, /createWriteDb/);
   assert.match(source, /createCorpusHttpEnv/);
   assert.match(source, /composeCycle\(\{db: writeDb, readObject, allowWrite: true, journalLimits: limits\}\)/);
+  assert.match(source, /readInventoryIdentity\(peekDb\)/);
+  assert.match(source, /inventoryIdentity/);
   assert.doesNotMatch(source, /composeCycle\(\{db: writeDb[\s\S]{0,80}mapping\}/);
   assert.doesNotMatch(source, /prediction-shadow-backfill/, 'the production caller does not name the dormant P8 module; verifyOperation stays inside runOfflineCycle');
 }
@@ -436,6 +438,83 @@ function productionWorld() {
   assert.notEqual(matched.problem, 'binding_mismatch', JSON.stringify({problem: matched.problem, result: matched.result && {phase: matched.result.phase, problem: matched.result.problem}}));
   console.log('PROOF --commit pin check stdout: ' + JSON.stringify({kind: mismatch.kind, wrote: mismatch.wrote, problem: mismatch.problem, expected: mismatch.expected, observed: mismatch.observed}));
   console.log('PROOF --commit does not remint operation digest before pin check: go=' + goDigest + ' remint=' + remintedDigest + ' mismatch.observed=' + mismatch.observed + ' matched.problem=' + (matched.problem || null));
+}
+
+{
+  const world = productionWorld();
+  const reviewArgs = P.parseArgs(['--review', '--target', 'iptv', '--confirm', 'review']);
+  const reviewed = await P.runProduction({args: reviewArgs, db: world.db, readObject: world.readObject});
+  assert.equal(reviewed.result.review && reviewed.result.review.ok, true, JSON.stringify({problem: reviewed.result.problem, dry: reviewed.result.dry}));
+  const opening = reviewed.result.review.operation.token.source.inventoryDigest;
+  const extraChain = reviewed.result.review.extra.inventoryDigest;
+  assert.notEqual(extraChain, opening, 'review extra.inventoryDigest (loader chain) ≠ opening token source');
+  assert.equal(reviewed.result.review.extra.closeInventoryDigest, opening);
+  assert.equal(reviewed.result.review.extra.closeComparison, reviewed.comparisonPin);
+  sql(world.file, 'UPDATE prediction_domain_authority SET generation=generation+1 WHERE id=1');
+  const liveClose = L.sourcePinOf(await L.readInventoryIdentity(world.db), reviewed.mappingDigest, reviewed.comparisonPin);
+  assert.notEqual(liveClose.inventoryDigest, opening);
+  const envelope = structuredClone(reviewed);
+  envelope.result.review.extra.closeInventoryDigest = liveClose.inventoryDigest;
+  envelope.result.review.operation.closeInventoryDigest = liveClose.inventoryDigest;
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'air-926-close-'));
+  const file = path.join(dir, 'review.json');
+  fs.writeFileSync(file, JSON.stringify(envelope));
+  const loaded = P.loadOperationFile(file);
+  assert.equal(loaded.closeInventoryDigest, liveClose.inventoryDigest);
+  assert.notEqual(loaded.token.source.inventoryDigest, loaded.closeInventoryDigest);
+  const ok = await P.runProduction({
+    args: P.parseArgs(['--commit', '--target', 'iptv', '--confirm', 'shadow-write', '--binding-digest', loaded.digest, '--token-digest', loaded.token.digest, '--operation-file', file]),
+    db: world.db,
+    readObject: world.readObject,
+  });
+  assert.notEqual(ok.result?.problem, 'snapshot_moved', JSON.stringify({problem: ok.problem, result: ok.result && {phase: ok.result.phase, problem: ok.result.problem}}));
+  assert.notEqual(ok.problem, 'snapshot_moved');
+  console.log('PROOF production --commit live=close after extra.inventoryDigest≠opening: ' + JSON.stringify({opening: opening.slice(0, 8), extra: extraChain.slice(0, 8), close: liveClose.inventoryDigest.slice(0, 8), problem: ok.result?.problem || ok.problem || null, phase: ok.result?.phase, wrote: ok.wrote}));
+  sql(world.file, 'UPDATE prediction_domain_authority SET generation=generation+1 WHERE id=1');
+  const movedLive = await P.runProduction({
+    args: P.parseArgs(['--commit', '--target', 'iptv', '--confirm', 'shadow-write', '--binding-digest', loaded.digest, '--token-digest', loaded.token.digest, '--operation-file', file]),
+    db: world.db,
+    readObject: world.readObject,
+  });
+  assert.equal(movedLive.result?.problem, 'snapshot_moved');
+  assert.equal(movedLive.wrote, false);
+  console.log('PROOF production --commit snapshot_moved when live ≠ close: ' + JSON.stringify({problem: movedLive.result.problem, wrote: movedLive.wrote}));
+}
+
+{
+  const world = productionWorld();
+  const reviewArgs = P.parseArgs(['--review', '--target', 'iptv', '--confirm', 'review']);
+  const reviewed = await P.runProduction({args: reviewArgs, db: world.db, readObject: world.readObject});
+  assert.equal(reviewed.result.review && reviewed.result.review.ok, true, JSON.stringify({problem: reviewed.result.problem, dry: reviewed.result.dry}));
+  const opening = reviewed.result.review.operation.token.source.inventoryDigest;
+  assert.equal(reviewed.result.review.extra.closeInventoryDigest, opening);
+  const commitArgs = P.parseArgs(['--commit', '--target', 'iptv', '--confirm', 'shadow-write', '--binding-digest', reviewed.result.review.operation.digest, '--token-digest', reviewed.result.review.operation.token.digest]);
+  const skippedCompose = await P.runProduction({
+    args: commitArgs,
+    db: world.db,
+    readObject: world.readObject,
+    operation: reviewed.result.review.operation,
+    createWriteDb: () => {
+      sql(world.file, 'UPDATE prediction_domain_authority SET generation=generation+1 WHERE id=1');
+      return world.db;
+    },
+  });
+  assert.notEqual(skippedCompose.result?.problem, 'snapshot_moved', JSON.stringify({problem: skippedCompose.problem, result: skippedCompose.result && {phase: skippedCompose.result.phase, problem: skippedCompose.result.problem}}));
+  assert.notEqual(skippedCompose.problem, 'snapshot_moved');
+  console.log('PROOF production --commit does not remint identity after composeCycle: ' + JSON.stringify({opening: opening.slice(0, 8), close: reviewed.result.review.extra.closeInventoryDigest.slice(0, 8), problem: skippedCompose.result?.problem || skippedCompose.problem || null, phase: skippedCompose.result?.phase, wrote: skippedCompose.wrote}));
+  const worldMoved = productionWorld();
+  const reviewedMoved = await P.runProduction({args: reviewArgs, db: worldMoved.db, readObject: worldMoved.readObject});
+  assert.equal(reviewedMoved.result.review && reviewedMoved.result.review.ok, true);
+  sql(worldMoved.file, 'UPDATE prediction_domain_authority SET generation=generation+1 WHERE id=1');
+  const liveMoved = await P.runProduction({
+    args: P.parseArgs(['--commit', '--target', 'iptv', '--confirm', 'shadow-write', '--binding-digest', reviewedMoved.result.review.operation.digest, '--token-digest', reviewedMoved.result.review.operation.token.digest]),
+    db: worldMoved.db,
+    readObject: worldMoved.readObject,
+    operation: reviewedMoved.result.review.operation,
+  });
+  assert.equal(liveMoved.result?.problem, 'snapshot_moved');
+  assert.equal(liveMoved.wrote, false);
+  console.log('PROOF production --commit snapshot_moved when pre-compose live ≠ close: ' + JSON.stringify({problem: liveMoved.result.problem, wrote: liveMoved.wrote}));
 }
 
 console.log('prediction-shadow-operator-production: ok');

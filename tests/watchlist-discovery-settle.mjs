@@ -466,4 +466,32 @@ assert.equal(dropped54.ok,true,JSON.stringify(dropped54));
 assert.equal(rows(file,"SELECT canonical_film_id FROM published_epg_show WHERE match_reason='"+key54+"'")[0].canonical_film_id,null);
 assert.equal(state('lb54').state,'pending','a NULL attachment after the assignment is not a terminal acknowledgement');
 assert.notEqual(state('lb54').state,'settled');
+// ADR 0278, through the real lookup. An unreleased Film (later year, or no year) settles absent even with an unverified exact-title candidate; a released one with the same candidate stays unknown.
+// A verified candidate whose slot guard answers film_absent is evidence and stays unknown for an unreleased Film too.
+{
+ const Coverage=await import('../src/watchlist-discovery-coverage.js');
+ const real=filmId=>Coverage.lookupCoverage(db,{filmId,programmeGeneration:'prog-2',normalize});
+ const later2=new Date().getUTCFullYear()+2;
+ addFilm(71,{title:'Future',year:later2});addFilm(72,{title:'Undated',year:'NULL'});addFilm(73,{title:'Released',year:2000});addFilm(74,{title:'Seen',year:later2});
+ observe('future|',{title:'Future',year:'NULL',status:'no_confident_match',run:'prog-2'});observe('undated|',{title:'Undated',year:'NULL',status:'no_confident_match',run:'prog-2'});
+ observe('released|2000',{title:'Released',status:'no_confident_match',run:'prog-2'});observe('seen|',{title:'Seen',year:'NULL',film:'film:tmdb_74',tmdb:'74',run:'prog-2'});
+ assert.equal((await publishFresh([film(71),film(72),film(73),film(74)],'unreleased')).ok,true);
+ assert.equal((await drainReceipts(db,'prog-2')).ok,true);
+ for(let pass=0;pass<4;pass++)await settle({clock:later(200000000+pass*3600000),limit:25,programmeGeneration:'prog-2',assign:async()=>({outcomes:{film_absent:1},skipped:[{reason:'film_absent'}],reason:'film_absent'}),candidatesFor:real});
+ for(const lid of ['lb71','lb72'])assert.deepEqual([state(lid).state,state(lid).serving_state],['settled','absent'],lid);
+ assert.deepEqual([state('lb73').state,state('lb73').reason],['pending','showings_unknown']);
+ assert.deepEqual([state('lb74').state,state('lb74').reason],['pending','showings_unknown']);
+ // A LATER publication holds a showing of the settled `absent` Film: the Watchlist read joins it by the TMDB id and reads no receipt, and the readout lists no receipt for the Film.
+ const {composeWatchlist}=await import('../src/domain/watchlist-composition.js');
+ const later3={channel:'Ch',channelId:'c',start:Date.now()+86400000,end:Date.now()+93600000};
+ const shown=composeWatchlist({snapshot:{version:1,films:[{ordinal:0,lid:'lb71',title:'Future',year:later2,url:'https://letterboxd.com/film/future/'}],observedAt:FRESH,filmCount:1},generation:{watchlist:{films:[]},programme:{films:[],catalogFilms:[{id:'tmdb_71',tmdbId:71,shows:[later3]}]}},identityByLid:{lb71:71}});
+ assert.equal(shown.doc.films[0].shows.length,1,'a showing of a later publication is displayed after an `absent` settlement');
+ const {readServingReadout}=await import('../src/watchlist-discovery-serving.js');
+ sqlite(file,"CREATE INDEX IF NOT EXISTS watchlist_discovery_ack_lid ON watchlist_discovery_ack(lid, watchlist_version); CREATE INDEX IF NOT EXISTS watchlist_change_lid ON watchlist_change(lid)");
+ const pin=rows(file,"SELECT s.version AS version, s.snapshot_id AS snapshotId FROM watchlist_current c JOIN watchlist_snapshot s ON s.version=c.version")[0];
+ const readout=await readServingReadout(db,{programmeGeneration:'prog-2',snapshot:pin,memberLids:['lb71','lb72','lb73','lb74']});
+ assert.equal(readout.ok,true,JSON.stringify(readout));
+ assert.equal(JSON.stringify(readout).includes('"lb73"'),true,'control: a pending receipt is listed');
+ assert.equal(JSON.stringify(readout).includes('"lb71"'),false);
+}
 console.log('watchlist discovery settle ok');

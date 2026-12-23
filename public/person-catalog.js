@@ -28,11 +28,11 @@ const PersonCatalog=(()=>{
 
  // ---- state and its URL (pure) ---------------------------------------------------------------------------------------------------
  // {q, role, watched, watchlist, programme, sort, dir}: sort and dir are always effective; the defaults are left out of the URL.
- const defaultSort=q=>q?'relevance':'name';
+ const defaultSort=q=>q?'relevance':'watched';
  function normalize(input={}){
   const q=String(input.q??'').trim();
   let sort=Object.hasOwn(NATURAL,input.sort)?input.sort:defaultSort(q);
-  if(sort==='relevance'&&!q)sort='name';
+  if(sort==='relevance'&&!q)sort=defaultSort(q);
   const dir=sort!=='relevance'&&(input.dir==='asc'||input.dir==='desc')?input.dir:NATURAL[sort];
   return {q,role:ROLES.some(([id])=>id&&id===input.role)?input.role:'',watched:!!input.watched,watchlist:!!input.watchlist,programme:!!input.programme,sort,dir};
  }
@@ -53,7 +53,7 @@ const PersonCatalog=(()=>{
  const withParams=(path,query)=>{const text=query.toString();return path+(text?'?'+text:'');};
  const pageHref=state=>withParams(PAGE,params(state));
  function requestPath(state,cursor){const query=params(state);if(cursor)query.set('cursor',cursor);return withParams(API,query);}
- // A changed text keeps an order the owner chose; the default order follows the text (relevance with it, name without).
+ // A changed text keeps an order the owner chose; the default order follows the text (relevance with it, the watched count without).
  function change(state,patch){
   const wasDefault=state.sort===defaultSort(state.q)&&state.dir===NATURAL[state.sort];
   return normalize({...state,...('q' in patch&&wasDefault?{sort:undefined,dir:undefined}:{}),...patch});
@@ -105,6 +105,7 @@ const PersonCatalog=(()=>{
  function notes(model){
   const out=[];
   if(model.restarted)out.push('Каталог обновился, список загружен заново.');
+  if(model.fallback)out.push('Данные о просмотрах сейчас не читаются: список упорядочен по имени.');
   if(model.incomplete)out.push('Программа: данные неполные. Если человека нет в списке, это не значит, что его фильмов нет в программе.');
   if(model.items.some(item=>item.counters?.films==null||item.counters?.watched==null))out.push('Часть счётчиков сейчас не читается: вместо числа показано «нет данных», это не 0.');
   return out;
@@ -119,13 +120,14 @@ const PersonCatalog=(()=>{
   return ORDERS.filter(order=>order.id===current||!order.rare&&(!order.text||state.q)).map(order=>`<option value="${order.id}"${order.id===current?' selected':''}>${order.label}</option>`).join('');
  }
  function frameHTML(state){
-  return `<div class="people"><h1 id="people-title" tabindex="-1" data-people-title>Персоналии</h1>
+  return `<div class="people"><h1 id="people-title" tabindex="-1" data-people-title>Люди</h1>
 <label class="search-box people-search"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/></svg><input type="search" data-people-query value="${escape(state.q)}" maxlength="${QUERY_MAX_CHARS}" placeholder="Русское или оригинальное имя" aria-label="Поиск по имени" autocomplete="off" spellcheck="false" enterkeyhint="search"></label>
 <div class="people-bar" role="group" aria-label="Роль">${ROLES.map(([id,label])=>chip('data-people-role',id,label,state.role===id)).join('')}</div>
 <div class="people-bar" role="group" aria-label="Фильмы человека">${PRESENCE.map(([id,label])=>chip('data-people-presence',id,label,state[id])).join('')}</div>
 <label class="catalog-sort people-sort"><span>Сортировка</span><select data-people-sort>${ordersHTML(state)}</select></label>
 <div class="people-message" data-people-message><p role="status" tabindex="-1" data-people-status></p><p class="people-notes" data-people-notes hidden></p><div class="people-actions" data-people-actions hidden></div></div>
 <ul class="people-list" data-people-list aria-label="Люди"></ul>
+<div class="activity-tail" data-people-sentinel aria-hidden="true"></div><p class="activity-loading" role="status" data-people-loading hidden><span class="activity-spinner" aria-hidden="true"></span>Загружаем ещё…</p>
 <div class="people-more"><p role="status" data-people-more-status></p><button type="button" class="catalog-button" data-people-more hidden>Показать ещё</button></div></div>`;
  }
 
@@ -134,19 +136,24 @@ const PersonCatalog=(()=>{
  function create(deps){
   const setTimer=deps.setTimeout||((...args)=>setTimeout(...args)),clearTimer=deps.clearTimeout||(id=>clearTimeout(id));
   const memory=new Map();
-  let root=null,context=null,view=null,model=null,timer=null,sequence=0,controller=null,scrollY=0;
+  const scrollTail=deps.scrollTail??(typeof ScrollTail==='undefined'?null:ScrollTail);
+  let tail=null,root=null,context=null,view=null,model=null,timer=null,sequence=0,controller=null,scrollY=0;
   const node=name=>root.querySelector(`[data-people-${name}]`),nodes=name=>[...root.querySelectorAll(`[data-people-${name}]`)];
-  const fresh=state=>({state,items:[],next:null,total:null,incomplete:false,restarted:false,loading:false,failure:null});
+  const fresh=state=>({state,items:[],next:null,total:null,incomplete:false,fallback:false,autoPages:0,hold:false,auto:false,restarted:false,loading:false,failure:null});
   // The scroll of this screen is followed while it is shown: on Back the browser may already have moved the page when hide() runs.
   const onScroll=()=>{scrollY=deps.window.scrollY||0;};
 
   const painted=new WeakMap();
+  // The next page loads by scrolling (the Events loader). Never after a failure; `hold` waits for the button after a restart or a page that added nobody.
+  const waiting=()=>!!tail&&!!model&&model.next!==null&&!model.loading&&!model.failure&&!model.hold&&model.autoPages<scrollTail.AUTO_PAGES;
   function setHTML(element,html){if(painted.get(element)===html)return;painted.set(element,html);element.innerHTML=html;}
+  // What the list is really ordered by: the name order can stand in for the default one.
+  const paintOrder=()=>{const shown=model.fallback?{...model.state,sort:'name',dir:'asc'}:model.state;setHTML(view.sort,ordersHTML(shown));view.sort.value=shown.sort+':'+shown.dir;};
   function paintControls(){
    const {state}=model;
    for(const button of nodes('role'))button.setAttribute('aria-pressed',String(button.dataset.peopleRole===state.role));
    for(const button of nodes('presence'))button.setAttribute('aria-pressed',String(state[button.dataset.peoplePresence]));
-   setHTML(view.sort,ordersHTML(state));view.sort.value=state.sort+':'+state.dir;
+   paintOrder();
   }
   function paintMessage(){
    const {kind,text,actions}=message(model),extra=notes(model);
@@ -157,23 +164,27 @@ const PersonCatalog=(()=>{
    // The continuation keeps its own line and its one button beside the end of the list; a failed one leaves the loaded cards in place.
    const shown=model.items.length>0,failed=shown&&model.failure,more=model.next!==null||failed;
    view.moreStatus.textContent=failed?(model.failure.kind==='error'?'Не удалось загрузить продолжение списка.':model.failure.text):'';
-   view.more.hidden=!more||!shown&&!!model.failure;
+   const scrolling=model.loading&&model.auto;
+   view.more.hidden=!more||!shown&&!!model.failure||waiting()||scrolling;
+   view.loading.hidden=!scrolling;
    view.more.textContent=model.loading?'Загружаю…':failed?'Повторить':shown?'Показать ещё':'Продолжить поиск';
    view.more.setAttribute('aria-disabled',String(model.loading));
    root.setAttribute('aria-busy',String(model.loading));
+   tail?.arm(view.sentinel,waiting());
   }
   const paintList=()=>{view.list.innerHTML=itemsHTML(model.items);};
 
   // One owner action is one sequential chain of requests. Its identity is the state it started with, and only the newest chain may touch the page.
-  async function load({reset,restarts=0}){
+  async function load({reset,restarts=0,auto=false}){
    controller?.abort();controller=new AbortController();
    const token=++sequence,{signal}=controller,state=model.state;
    if(reset){
-    model=fresh(state);model.restarted=restarts>0;
+    model=fresh(state);model.restarted=restarts>0;model.hold=restarts>0;
     // The previous cards stay, dimmed, until the answer; without any the skeleton has the geometry of the cards.
     if(!view.list.querySelector('.person-card')||view.list.dataset.skeleton){view.list.innerHTML=SKELETON;view.list.dataset.skeleton='1';}
    }
-   model.loading=true;model.failure=null;
+   if(auto)model.autoPages++;else if(!reset){model.autoPages=0;model.hold=false;}
+   model.auto=auto;model.loading=true;model.failure=null;
    let first=reset,continued=0;
    paintMessage();view.list.dataset.old=String(reset);
    const settle=()=>{model.loading=false;if(first){paintList();delete view.list.dataset.skeleton;}view.list.dataset.old='false';paintMessage();};
@@ -202,7 +213,9 @@ const PersonCatalog=(()=>{
     model.next=typeof body.next==='string'&&body.next?body.next:null;
     if(Number.isInteger(body.total))model.total=body.total;
     if(body.programme?.state==='incomplete')model.incomplete=true;
+    if(body.fallbackSort==='name'){model.fallback=true;paintOrder();}
     if(!added.length&&model.next!==null&&continued<AUTO_CONTINUE_MAX){continued++;continue;}
+    if(!added.length&&model.next!==null)model.hold=true;
     if(!first&&added.length)view.list.insertAdjacentHTML('beforeend',itemsHTML(added));
     const pressed=deps.document.activeElement===view.more;
     settle();
@@ -214,8 +227,10 @@ const PersonCatalog=(()=>{
   function apply(patch){
    cancelTimer();
    const next=change(model.state,patch);
-   if(pageHref(next)===pageHref(model.state))return paintControls();
-   model.state=next;paintControls();
+   // Choosing the default order again while names stand in for it asks for it anew.
+   const again=model.fallback&&patch.sort==='watched';
+   if(pageHref(next)===pageHref(model.state)&&!again)return paintControls();
+   model.state=next;if(again)model.fallback=false;paintControls();
    context.replace(pageHref(next));
    load({reset:true});
   }
@@ -252,6 +267,7 @@ const PersonCatalog=(()=>{
    if(!root)return;
    cancelTimer();remember();
    sequence++;controller?.abort();controller=null;
+   tail?.disconnect();tail=null;
    deps.window.removeEventListener('scroll',onScroll);
    root=context=view=model=null;
   }
@@ -262,7 +278,8 @@ const PersonCatalog=(()=>{
    const state=parse(next.url.search),kept=next.navigation==='pop'?memory.get(pageHref(state)):null;
    model=kept?{...kept.model}:fresh(state);
    root.innerHTML=frameHTML(state);
-   view={title:node('title'),query:node('query'),sort:node('sort'),message:node('message'),status:node('status'),notes:node('notes'),actions:node('actions'),list:node('list'),moreStatus:node('more-status'),more:node('more')};
+   view={title:node('title'),query:node('query'),sort:node('sort'),message:node('message'),status:node('status'),notes:node('notes'),actions:node('actions'),list:node('list'),moreStatus:node('more-status'),more:node('more'),sentinel:node('sentinel'),loading:node('loading')};
+   tail=scrollTail?.create({Observer:deps.IntersectionObserver??deps.window.IntersectionObserver,margin:400,onVisible:()=>{if(waiting())load({reset:false,auto:true});}})??null;
    bind();
    deps.window.addEventListener('scroll',onScroll,{passive:true});
    if(!kept){if(next.navigation!=='load')view.title.focus({preventScroll:true});load({reset:true});return;}

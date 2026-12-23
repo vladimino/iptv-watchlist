@@ -47,7 +47,7 @@ for(const extra of [{},{RATINGS_PIPELINE:'inline'},{RATINGS_PIPELINE:'Separate'}
 // request, on supported and unsupported storage alike. A foreign Origin and the retired conversion route stay refused.
 for(const supported of [false,true]){
  const {bucket,http,net}=setup(SEPARATE);
- if(supported){migrated(bucket);diaryPages(net,{pages:1});}
+ if(supported){migrated(bucket);diaryPages(net);}
  const before=bucket.log.length;
  for(const path of [START,STEP]){
   for(const body of [undefined,{},{trigger:'manual'},{trigger:'scheduled'},{runId:'00000000-0000-4000-8000-000000000001'},[]]){
@@ -70,7 +70,7 @@ for(const supported of [false,true]){
 // second scheduled start immediately after a finished one (driven through the module, since no route reaches it).
 {
  const {bucket,http,net,R,env}=setup(SEPARATE);
- migrated(bucket);diaryPages(net,{pages:1});
+ migrated(bucket);diaryPages(net);
  const started=plain(await R.start(env,{trigger:'scheduled'}));
  assert.equal(started.reason,'started');
  eq(plain(await R.step(env,{runId:'00000000-0000-4000-8000-0000000000ff'})).reason,'run_mismatch');

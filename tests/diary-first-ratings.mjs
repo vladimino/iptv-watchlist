@@ -4,6 +4,7 @@ import vm from 'node:vm';
 import assert from 'node:assert/strict';
 import {webcrypto} from 'node:crypto';
 import {installViewIndexFixture} from './view-index-fixture.mjs';
+import {feedPage,stubDiaryFeed} from './letterboxd-feed-fixture.mjs';
 
 const USER='fixture';
 const records=new Map(),etags=new Map(),writes=[],requests=[];let revision=0,failFactsFor=null;
@@ -17,10 +18,11 @@ const bucket={
  },
  async list({prefix=''}={}){return {objects:[...records.keys()].filter(key=>key.startsWith(prefix)).sort().map(key=>({key})),truncated:false};}
 };
-const site=new Map();
+const site=new Map(),feed=`https://letterboxd.com/${USER}/rss/`;
 const respond=(status,html)=>({ok:status===200,status,headers:new Headers(),text:async()=>html});
 const ctx=vm.createContext({Response,Request,Headers,URL,Date,Map,Set,JSON,TextEncoder,Uint8Array,AbortSignal,crypto:webcrypto,console:{...console,log:()=>{}},setTimeout:fn=>fn(),
- fetch:async url=>{url=String(url);if(url.endsWith('/rss/'))return respond(404,'');requests.push(url);const page=site.get(url);if(typeof page==='function')return page();if(page!=null)return respond(200,page);return respond(404,'');}});
+ fetch:async url=>{url=String(url);requests.push(url);const page=site.get(url);if(typeof page==='function')return page();if(page!=null)return respond(200,page);return respond(404,'');}});
+ctx.LetterboxdDiaryFeed=stubDiaryFeed;
 vm.runInContext(fs.readFileSync('src/domain/film-person.js','utf8'),ctx);
 for(const file of ['src/sources.js','src/discovery.js','src/letterboxd-facts.js','src/domain/prediction-confidence.js','src/enrichment.js','src/letterboxd-diary.js','src/letterboxd-ratings.js','src/worker.js'])vm.runInContext(fs.readFileSync(file,'utf8').replace('export default','globalThis.worker='),ctx);
 ctx.RatingsFilmLabels={async ratingsFilmLabels(_env,ids){const out=new Map();for(const id of [...new Set((ids||[]).map(item=>String(item??'')).filter(Boolean))])out.set(id,{title:null,year:null,tmdb:null,titleState:'unresolved'});return out;},ratingsPresentedTitle(label,receiptTitle){if(label?.titleState==='title_conflict'||label?.titleState==='title_missing'||label?.titleState==='withheld')return null;const own=typeof label?.title==='string'&&label.title.trim()?label.title.trim():null;if(own)return own;return typeof receiptTitle==='string'&&receiptTitle.trim()?receiptTitle.trim():null;}};
@@ -28,10 +30,9 @@ installViewIndexFixture(ctx);ctx.RatingsD1=new Proxy({projectView:async(env,recs
 const D=vm.runInContext('LetterboxdDiary',ctx);
 const env={LETTERBOXD_USERNAME:USER,EPG_XML_URL:'https://epg.test/guide.xml',BUCKET:bucket,LETTERBOXD_DIARY_HISTORY:'on'};
 const plain=value=>JSON.parse(JSON.stringify(value));
-const row=({lid,date,stars=null,viewing=null})=>{const [y,m,d]=date.split('-');return `<tr class="diary-entry-row"${viewing?` data-viewing-id="${viewing}"`:''}><td><a href="/${USER}/diary/films/for/${y}/${m}/${d}/">${d}</a></td><td><div data-postered-identifier="{&quot;lid&quot;:&quot;${lid}&quot;}"></div><h3><a href="/${USER}/film/${lid.toLowerCase()}/">t</a></h3></td><td>${stars?`<span class="rating rated-${stars}"></span>`:''}</td></tr>`;};
-const url=n=>`https://letterboxd.com/${USER}/diary/`+(n>1?`page/${n}/`:'');
-const pageHtml=(rows,next)=>'<html><head><title>Diary</title></head><table>'+rows.map(row).join('')+'</table>'+(next?'<a class="next" href="#">Older</a>':'')+'</html>';
-function publish(entries){site.clear();const pages=Math.ceil(entries.length/50)||1;for(let p=1;p<=pages;p++)site.set(url(p),pageHtml(entries.slice((p-1)*50,p*50),p<pages));}
+const viewing=({lid,date,stars=null,viewing=null})=>({lid,date,stars:stars?stars/2:null,viewing});
+// The feed holds the latest 50 entries.
+function publish(entries){site.clear();site.set(feed,feedPage(entries.slice(0,50).map(viewing),USER));}
 const day=n=>new Date(Date.UTC(2026,9,29)-n*86400000).toISOString().slice(0,10);
 const record=lid=>records.get(`letterboxd/facts/films/lb-${lid}.json`);
 const view=()=>records.get('enrichment/view-index.json')||{};
@@ -57,25 +58,23 @@ const commit=async(runId,environment=env)=>{
  return {stage:stored?.state==='finished'||stored?.state==='error'?'complete':stored?.state,run:stored};
 };
 
-// The rule, on the page just read, in display order (ADR 0067). The stored history is not the evidence.
-// Latest watched date on that page; the first row of that day that shows a rating. An open edge, a next link,
-// an uncertain count and a later row of the same day do not hide it. An older day does not stand in. No page: nothing.
+// The rule, on the feed just read (ADR 0067, ADR 0275 decision 5). The stored history is not the evidence. Latest watched date of the
+// Film; on that day the rating of the highest viewing id that shows one. An older day does not stand in. No read: nothing.
 const H={entries:{}};
 const pageRows=[
- {lid:'D',watchedDate:'2026-06-01',ratingAtEntry:null,key:'d-new'},
- {lid:'A',watchedDate:'2026-01-01',ratingAtEntry:3,key:'a-old'},
- {lid:'A',watchedDate:'2026-05-01',ratingAtEntry:4.5,key:'a-new'},
- {lid:'B',watchedDate:'2026-05-01',ratingAtEntry:4,key:'b1'},
- {lid:'B',watchedDate:'2026-05-01',ratingAtEntry:3,key:'b2'},
- {lid:'C',watchedDate:'2026-05-01',ratingAtEntry:4,key:'c'},
- {lid:'E',watchedDate:'2026-05-01',ratingAtEntry:5,key:'viewing:9'},
- {lid:'F',watchedDate:'2026-05-01',ratingAtEntry:4,key:'f1'},
- {lid:'F',watchedDate:'2026-05-01',ratingAtEntry:4,key:'f2'},
- {lid:'D',watchedDate:'2026-01-01',ratingAtEntry:2,key:'d-old'}
+ {lid:'D',watchedDate:'2026-06-01',ratingAtEntry:null,viewingId:'30',key:'viewing:30'},
+ {lid:'A',watchedDate:'2026-01-01',ratingAtEntry:3,viewingId:'99',key:'viewing:99'},
+ {lid:'A',watchedDate:'2026-05-01',ratingAtEntry:4.5,viewingId:'40',key:'viewing:40'},
+ {lid:'B',watchedDate:'2026-05-01',ratingAtEntry:4,viewingId:'10',key:'viewing:10'},
+ {lid:'B',watchedDate:'2026-05-01',ratingAtEntry:3,viewingId:'11',key:'viewing:11'},
+ {lid:'C',watchedDate:'2026-05-01',ratingAtEntry:4,viewingId:'9',key:'viewing:9'},
+ {lid:'C',watchedDate:'2026-05-01',ratingAtEntry:null,viewingId:'12',key:'viewing:12'},
+ {lid:null,tmdb:'77',watchedDate:'2026-05-01',ratingAtEntry:5,viewingId:'13',key:'viewing:13'},
+ {lid:'D',watchedDate:'2026-01-01',ratingAtEntry:2,viewingId:'5',key:'viewing:5'}
 ];
 assert.deepEqual(plain(D.ratingEvidence(H)),[]);
-assert.deepEqual(plain(D.ratingEvidence(H,null,{rows:pageRows}).map(e=>[e.lid,e.watchedDate,e.rating,e.ratingState])),[
- ['A','2026-05-01',4.5,'rated'],['B','2026-05-01',4,'rated'],['C','2026-05-01',4,'rated'],['D','2026-06-01',null,'unrated'],['E','2026-05-01',5,'rated'],['F','2026-05-01',4,'rated']]);
+const expected=[['A','2026-05-01',4.5,'rated'],['B','2026-05-01',3,'rated'],['C','2026-05-01',4,'rated'],['D','2026-06-01',null,'unrated'],['tmdb_77','2026-05-01',5,'rated']];
+for(const rows of [pageRows,[...pageRows].reverse()])assert.deepEqual(plain(D.ratingEvidence(H,null,{rows}).map(e=>[e.ref,e.watchedDate,e.rating,e.ratingState])),expected,'feed order never chooses the rating');
 assert.deepEqual(plain(D.ratingEvidence(H,new Set(['A']),{rows:pageRows}).map(e=>e.lid)),['A']);
 
 // 1. Sixty diary rows over two pages: page 1 only. Every film on it becomes a watched fact and its visible rating a
@@ -84,7 +83,7 @@ const sixty=Array.from({length:60},(_,i)=>({lid:'R'+i,date:day(i),stars:(i%10)+1
 publish(sixty);
 let done=await commit('r1');
 assert.equal(done.stage,'complete');
-assert.deepEqual(requests,[url(1)],'one diary page, nothing else');
+assert.deepEqual(requests,[feed],'one diary page, nothing else');
 let sync=records.get('sync.json');
 assert.deepEqual([sync.diaryHistory.outcome,sync.diaryHistory.counts.added,sync.diaryHistory.facts.written,sync.diaryHistory.facts.rated,sync.diaryHistory.facts.partial,sync.diaryHistory.facts.ambiguous],['recent_window',50,50,50,0,0]);
 assert.deepEqual([sync.ratingAttempt.state,sync.ratingAttempt.source,sync.ratingPending],['finished','letterboxd_diary',undefined]);
@@ -113,7 +112,7 @@ assert.equal(record('R7').rating.value,4,'a diary entry newer than the stored ob
 assert.equal(record('R7').ratingHistory.at(-1).value,4);
 
 // 4. A re-rating on a newer diary date changes the rating once. Two same-day rows keep both history entries and the
-// first visible rating. An unrated newer viewing and a watched film without a rating prove no rating. An older day
+// rating of the highest viewing id. An unrated newer viewing and a watched film without a rating prove no rating. An older day
 // on the same page does not override the chosen visible rating.
 const next=[{lid:'R1',date:'2026-10-30',stars:10},{lid:'R2',date:'2026-10-30'},{lid:'R4',date:'2026-10-30',stars:2,viewing:'401'},{lid:'R4',date:'2026-10-30',stars:8,viewing:'402'},{lid:'Older',date:day(20),stars:10},{lid:'Older',date:'2026-10-30',stars:4},{lid:'Plain',date:'2026-10-30'},...sixty];
 publish(next);writes.length=0;
@@ -121,7 +120,7 @@ done=await commit('r4');
 sync=records.get('sync.json');
 assert.equal(record('R1').rating.value,5);assert.equal(record('R1').ratingHistory.filter(h=>h.kind==='changed').length,1);
 assert.equal(record('R2').rating.value,1.5,'an unrated newer viewing keeps the earlier rating');
-assert.equal(record('R4').rating.value,1,'the first visible rated row of that day');
+assert.equal(record('R4').rating.value,4,'ADR 0275 decision 5: the rating of the highest viewing id of that day');
 const r4entries=Object.values(records.get('letterboxd/diary/history.json').entries).filter(e=>e.identity?.value==='R4'&&e.watchedDate==='2026-10-30');
 assert.equal(r4entries.length,2,'both viewing ids are kept');
 assert.equal(record('Older').rating.value,2,'an older viewing on the page does not override the latest day');
@@ -132,14 +131,14 @@ assert.equal(record('R1').ratingHistory.filter(h=>h.kind==='changed').length,1,'
 
 // 5. Page 1 blocked keeps no new facts and names no resume page. A later run reads page 1 only; page 2 stays unread.
 records.clear();etags.clear();requests.length=0;
-publish(sixty);site.set(url(1),()=>respond(403,'<title>Just a moment...</title>'));
+publish(sixty);site.set(feed,()=>respond(403,'<title>Just a moment...</title>'));
 done=await commit('r5');
 sync=records.get('sync.json');
 assert.deepEqual([sync.diaryHistory.outcome,sync.diaryHistory.stopReason,sync.diaryHistory.resumePage,sync.ratingAttempt.state,sync.ratingAttempt.cause],['blocked','http_403_page_1',null,'error','blocked']);
 assert.equal(record('R0'),undefined);
-publish(sixty);site.set(url(2),()=>respond(403,'<title>Just a moment...</title>'));requests.length=0;
+publish(sixty);requests.length=0;
 done=await commit('r6');
-assert.deepEqual(requests,[url(1)]);assert.equal(record('R0').rating.value,0.5);assert.equal(record('R55'),undefined);
+assert.deepEqual(requests,[feed]);assert.equal(record('R0').rating.value,0.5);assert.equal(record('R55'),undefined);
 
 // 6. A facts write that fails stops the run at page 1; the next run reads that same page again and completes.
 records.clear();etags.clear();requests.length=0;publish(sixty);failFactsFor='R10';
@@ -149,7 +148,7 @@ assert.equal(done.stage,'complete','the commit completes');
 assert.match(sync.diaryHistory.stopReason,/^after_page:.*_page_1$/);assert.equal(sync.ratingAttempt.state,'error');
 failFactsFor=null;requests.length=0;
 done=await commit('r8');
-assert.deepEqual(requests,[url(1)],'page 1 is read again');assert.equal(record('R10').rating.value,0.5);
+assert.deepEqual(requests,[feed],'page 1 is read again');assert.equal(record('R10').rating.value,0.5);
 
 // 7. LETTERBOXD_FACTS is retired (ADR 0055): no stale value of it (absent, off, a near miss, an object) stops the diary
 // facts; each run writes the same fact records and reports the facts as enabled.
@@ -162,18 +161,17 @@ for(const stale of [undefined,'off','On',{token:'x'}]){
 }
 
 // 8. A rating on the last day of page 1 is used even when the viewing count is not exact. Two viewing ids of one film
-// on that day keep both history entries and the first visible rating. A published or blocked page 2 is not fetched.
+// on that day keep both history entries and the first visible rating. Only the feed is fetched.
 const fill=n=>Array.from({length:n},(_,i)=>({lid:'P'+i,date:day(i),stars:2}));
-for(const blocked of [false,true]){
+{
  records.clear();etags.clear();requests.length=0;
  publish([...fill(47),{lid:'Edge',date:day(80),stars:8},{lid:'Split',date:day(80),stars:6,viewing:'901'},{lid:'Split',date:day(80),stars:10,viewing:'902'},...fill(10).map(e=>({...e,lid:'Q'+e.lid,date:day(81)}))]);
- if(blocked)site.set(url(2),()=>respond(403,'<title>Just a moment...</title>'));
- await commit('split-'+blocked);
- assert.deepEqual(requests,[url(1)],'blocked='+blocked);
+ await commit('split');
+ assert.deepEqual(requests,[feed]);
  assert.equal(record('Edge').rating.value,4);
  const edge=(await D.readHistory(env,{filmId:'Edge'})).film;
- assert.equal(edge.viewingCountExact,false,'the cut day stays a lower bound and the rating is still used');
- assert.equal(record('Split').rating.value,3,'the first visible rated row');
+ assert.equal(edge.viewingCountExact,true,'ADR 0275: a feed entry is one viewing id, so no day is cut');
+ assert.equal(record('Split').rating.value,5,'the highest viewing id');
  const splits=Object.values(records.get('letterboxd/diary/history.json').entries).filter(e=>e.identity?.value==='Split');
  assert.equal(splits.length,2);
  assert.equal(records.get('sync.json').diaryHistory.facts.partial,0);
@@ -182,7 +180,7 @@ for(const blocked of [false,true]){
 records.clear();etags.clear();
 publish([...fill(10),{lid:'Split',date:day(60),stars:8,viewing:'901'},{lid:'Split',date:day(60),stars:10,viewing:'902'},{lid:'Same',date:day(61),stars:6,viewing:'903'},{lid:'Same',date:day(61),stars:6,viewing:'904'},{lid:'Last',date:day(62),stars:4}]);
 await commit('split-whole');
-assert.equal(record('Split').rating.value,4);assert.equal(record('Same').rating.value,3);
+assert.equal(record('Split').rating.value,5);assert.equal(record('Same').rating.value,3);
 
 // 9. A removed film with a stored rating whose latest diary entry proves none is not spared the per-film lookup, and
 // the stored rating is not reported as diary proof.
@@ -206,7 +204,7 @@ bucket.get=async function(...a){ops++;return realGet.apply(this,a);};bucket.put=
 publish(Array.from({length:200},(_,i)=>({lid:'W'+i,date:day(i),stars:(i%10)+1})));requests.length=0;
 const started=Date.now();await commit('worst');const elapsed=Date.now()-started;
 bucket.get=realGet;bucket.put=realPut;
-assert.deepEqual(requests,[url(1)]);
+assert.deepEqual(requests,[feed]);
 assert.equal(Object.keys(records.get('letterboxd/diary/history.json').entries).length,50);
 assert.ok(ops<=250,'R2 operations for 50 new films: '+ops);
 fs.writeFileSync(process.env.DIARY_WORST_CASE_OUT||'/dev/null',JSON.stringify({films:50,r2Operations:ops,ms:elapsed}));
@@ -240,7 +238,7 @@ fs.writeFileSync(process.env.DIARY_WORST_CASE_OUT||'/dev/null',JSON.stringify({f
  publish(page(9));
  requests.length=0;
  await commit('revise-oct-25');
- assert.deepEqual(requests,[url(1)]);
+ assert.deepEqual(requests,[feed]);
  assert.equal(record('Edit').rating.value,4.5);
  assert.equal(record('Edit').rating.observedAt,dayWatched+'T00:00:00.000Z');
  assert.equal(record('Edit').rating.ingestedAt,new Date(oct25).toISOString());
@@ -293,4 +291,4 @@ fs.writeFileSync(process.env.DIARY_WORST_CASE_OUT||'/dev/null',JSON.stringify({f
  assert.equal(record('Cycle').rating.value,4.5);assert.equal(history().length,before,'a late earlier read adds no history event');
 }
 
-console.log('Diary-first ratings (AIR-304): page order, first visible rating, one page of 50 as facts, no films list, replay without writes, newer observation wins either way, re-rating once, a rating revised days later on the same viewing replaces the stored one and a repeat is idempotent, a return to a previous rating is kept in history, owner precedence holds, unrated newer day and watched-only prove no rating, older day does not override, page 1 blocked then retried, failed facts write re-reads page 1, facts gate, edge rating kept with an inexact count, both viewing ids kept, stored rating never taken as diary proof, bounded R2 operations for 50 new films passed');
+console.log('Diary-first ratings (AIR-304): viewing-id rating order, one page of 50 as facts, no films list, replay without writes, newer observation wins either way, re-rating once, a rating revised days later on the same viewing replaces the stored one and a repeat is idempotent, a return to a previous rating is kept in history, owner precedence holds, unrated newer day and watched-only prove no rating, older day does not override, page 1 blocked then retried, failed facts write re-reads page 1, facts gate, edge rating kept with an inexact count, both viewing ids kept, stored rating never taken as diary proof, bounded R2 operations for 50 new films passed');

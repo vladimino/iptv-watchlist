@@ -59,7 +59,7 @@ assert.deepEqual(plain(run('writeHeaders({"Content-Type":"application/json"})'))
 run('noteDegraded("programme",input)',meta);
 assert.equal(run('isDegraded()'),true);
 assert.equal(query('#degraded-note').hidden,false);assert.match(query('#degraded-note').textContent,/^Сохранённая копия · обновлена /);
-assert.equal(query('#film-degraded-note').hidden,false);assert.match(query('#degraded-note').title,/изменения отключены/);assert.match(query('#degraded-note').title,/доступность сейчас не проверена/);
+assert.doesNotMatch((await import('node:fs')).readFileSync(new URL('../public/index.html',import.meta.url),'utf8'),/film-degraded-note/,'AIR-649: the film page carries no saved-copy note');assert.match(query('#degraded-note').title,/изменения отключены/);assert.match(query('#degraded-note').title,/доступность сейчас не проверена/);
 assert.deepEqual(plain(run('writeHeaders({"Content-Type":"application/json"})')),{'Content-Type':'application/json','X-Data-Origin':'mirror'},'a write that slips through is labelled');
 assert.equal(run('degradedSources.size'),1);
 
