@@ -80,3 +80,16 @@ Forms compared:
 Window rows returned: 16,229, 9,607 and 19,214. Without the edge bound the per-run carry branch took up to 19 ms. A one-channel page is not helped by it, because the pinned run rarely fills a page for one channel. An independent review reported about 29,000 rows visited and about 200 ms for the naive form in its own world; this run did not reproduce that size of time, and rows visited were not counted here.
 
 Limits: synthetic distribution, local engine, no network, no D1 statement or size limits exercised, `identityOfSet` evaluation time not included.
+
+## Window index model, real migration chain
+
+A throwaway script (not committed) on the same engine and schema, 23 December 2026. The server side is one transaction of the head, the window rows under `effectiveRows` (pin and ADR 0267 carry pick as subqueries, carried rows `basis='discovery'`) and `identitySetSpecs` / `identityOfSet` over the stored ids of both runs; window `[now − 72 h, now + 168 h)`. The client side is the view protocol of ADR 0284 decision 4. Marker gate, unattached keys, channel names and cards were not modelled.
+
+Passed, with a full walk of the view equal to the index and without duplicates: pin move between index and card reads; replay mark with a marked predecessor; replay mark without one, with a row inserted behind; rows inserted behind inside an epoch; 70 shows at one start (page 24); one slot with two storage keys of one Film and a second Film; a show entering +168 h after the view reached the end; shows passing 72 h; a carried row on an occupied slot or with another basis.
+
+| 19,214 pinned shows, 6,500 Films, 576 channels | carry run of 19,214 present | pinned run marked |
+| --- | ---: | ---: |
+| Index read and verdicts, median of 5 | 360 ms | 261 ms |
+| Payload, JSON / gzip | 863,354 / 122,998 bytes | 863,354 / 122,998 bytes |
+
+Payload is the `films` and `channels` parts with synthetic short ids; real ids and channel names add to it. These runs replace the page and cursor figures above as input to the ADR; those are kept as the record of the rejected form. Limits as above.

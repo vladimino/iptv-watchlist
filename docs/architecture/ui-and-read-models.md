@@ -281,19 +281,15 @@ flowchart LR
 
 ## Proposed, not implemented: the «Программа» section ([ADR 0284](../adr/0284-programme-section-choose-films-by-tv-channel.md), Proposed)
 
-**Future design.** Nothing below exists in the code and the ADR is not accepted. A page `/guide` to choose films by TV channel: a sidebar of channels by category with showing counters, and a feed with one full Film Card per show, opened around now and paged in both directions. The two reads compose everything by `film.id` from the published show rows and the owning domains; no programme document, R2 copy or storage-key bridge is read ([mockup](../adr/assets/0284-programme-mockup.html)).
+**Future design.** Nothing below exists in the code and the ADR is not accepted. A page `/guide` to choose films by TV channel: a sidebar of channels by category with showing counters, and a feed with one full Film Card per show, opened around now and extended in both directions on the client. One read returns the window index of accepted shows, the other composes up to 24 cards; both compose everything by `film.id` from the published show rows and the owning domains; no programme document, R2 copy or storage-key bridge is read ([mockup](../adr/assets/0284-programme-mockup.html)).
 
 ```mermaid
 flowchart LR
-    page["Proposed page /guide"] --> list["Proposed GET /api/guide/channels"]
-    page --> feed["Proposed GET /api/guide/shows"]
-    list --> window["Whole-window read: accepted shows"]
-    feed --> keyset["Keyset page of show rows, one branch per run"]
-    keyset --> identity["Identity capture of the page stored Films"]
-    window --> identity
-    identity --> claims["film, film_redirect and identity claims"]
-    window --> rows["published_epg_show (pinned run, carry-over)"]
-    keyset --> rows
-    list --> channels["epg_channel and categories"]
-    feed --> cards["Card facts of the page's Films by film.id"]
+    page["Proposed page /guide"] --> index["Proposed GET /api/guide/index"]
+    page --> cards["Proposed GET /api/guide/cards"]
+    index --> batch["One D1 batch: head, window rows, identity"]
+    batch --> rows["published_epg_show (pinned run, carry-over)"]
+    batch --> claims["film, film_redirect and identity claims"]
+    index --> channels["epg_channel and categories"]
+    cards --> facts["Card facts of up to 24 Films by film.id"]
 ```
