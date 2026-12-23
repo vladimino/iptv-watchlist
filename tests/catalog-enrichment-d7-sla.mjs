@@ -379,4 +379,22 @@ const canonicalOpen=file=>{
  assert.ok(at<=8,'within about one unit in eight: '+asked.join(','));
 }
 
-console.log('catalog-enrichment D7 SLA: numbered-chain handoff, three Film cases inside 10 min, K≤5, live backlog O-2a, no-fact background, typed absence, unknown≠absent, ceiling breach, fairness, Diary precedence behind Watchlist');
+// ---- N. AIR-1036: a Letterboxd page that fails for itself backs off the whole core; TMDB is not asked every tick and Person is released ----
+for(const [label,page] of [['404',()=>res(404)],['unreadable page',()=>res(200,'<html></html>')]]){
+ const {file,db}=await world();
+ canonicalOpen(file);
+ lacking(file,490);seen(file,490);
+ sqlite(file,coreRow('film:tmdb_490','due').replace("'tmdb',0","'letterboxd',0"));
+ let tmdb=0,letterboxd=0,nowMs=CLOSED_MS;
+ const fetchImpl=async url=>{url=String(url);if(url.startsWith('https://api.themoviedb.org/')){tmdb++;return movie(490);}if(url.startsWith('https://query.wikidata.org/'))return res(200,JSON.stringify({results:{bindings:[]}}));letterboxd++;return page();};
+ const tick=async i=>{await Drain.drain(db,{runId:'page-'+i+'-'+label.slice(0,3),clock:()=>new Date(nowMs).toISOString(),tools:{parseFilm:()=>{throw new Error('unreadable');}},fetchImpl});nowMs+=2*60000;};
+ for(let i=0;i<7;i++)await tick(i);
+ assert.ok(tmdb<=2,label+': TMDB waits with the backed-off page, asked '+tmdb);
+ assert.deepEqual(idsOf(await Drain.outstandingWatchlistCore(db,{now:new Date(nowMs).toISOString(),occurrences:absent})),[],label+': the Person lane is released');
+ const before={tmdb,letterboxd};
+ nowMs+=40*60000;
+ await tick('later');
+ assert.ok(letterboxd>before.letterboxd&&tmdb>before.tmdb,label+': at the retry time both sources are asked together again');
+}
+
+console.log('catalog-enrichment D7 SLA: numbered-chain handoff, three Film cases inside 10 min, K≤5, live backlog O-2a, no-fact background, typed absence, unknown≠absent, ceiling breach, fairness, Diary precedence behind Watchlist, failing Letterboxd page backs off the core');

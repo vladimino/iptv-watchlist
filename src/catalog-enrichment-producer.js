@@ -312,6 +312,8 @@ export async function processFilm(env,{filmId,leaseId,generation,now,tools,fetch
  };
  // ADR 0269 Decision 4: a due credits sibling of the non-chosen source must not become an upstream request. Leave the row due until typeOtherCreditSource, which is epoch- and identity-fenced (after fetch, or on idle when nothing is fetched).
  const toFetch=[...new Set(dueRows.filter(row=>!resumeRows.includes(row)&&!(choice.source&&row.part==='credits'&&row.source!==choice.source)).map(row=>row.source))];
+ // AIR-1036: while the Film still needs an agreement, a Letterboxd request always brings the TMDB core with it, even a TMDB core row parked below: one answer alone cannot agree.
+ if(!!context.anchors.letterboxd&&known.agreedAnchorDigest!==digest&&toFetch.includes('letterboxd')&&!toFetch.includes('tmdb')&&(!onlyParts||onlyParts.includes('core'))&&['due','deferred_repair'].includes(rowOf('core','tmdb')?.status))toFetch.push('tmdb');
  // A recorded Letterboxd agreement is required for credits writes. A published plan must not skip that check: without a fetch the gate stays closed, pending_since is never set, and the due credits rows remain immediately runnable.
  const agreementNeeded=!!context.anchors.letterboxd&&known.agreedAnchorDigest!==digest;
  if(agreementNeeded&&dueRows.some(row=>row.part==='credits')){
@@ -768,6 +770,13 @@ export async function processFilm(env,{filmId,leaseId,generation,now,tools,fetch
     await putRow(env,ctx,parked,{expectEpoch:row.refreshEpoch});byKey.set(key(row),parked);
    }
   }
+ }
+ // AIR-1036: a Letterboxd page that fails for itself (404, unreadable) holds the whole core while its own row backs off. The TMDB core row waits until the same time, so TMDB is not asked again every tick and the
+ // Person lane is not held. A transport failure keeps its own path (72 h fallback and the first-core next-tick retry).
+ const lbCore=rowOf('core','letterboxd'),tmdbCore=rowOf('core','tmdb');
+ if(hasLb&&!agreed&&!core.complete&&lbCore?.failureClass==='repairable'&&lbCore.retryAt>now&&['due','deferred_repair'].includes(tmdbCore?.status)&&(!tmdbCore.retryAt||tmdbCore.retryAt<=now)){
+  const parked={...tmdbCore,retryAt:lbCore.retryAt};
+  await putRow(env,ctx,parked,{expectEpoch:tmdbCore.refreshEpoch});byKey.set(key(tmdbCore),parked);
  }
  return {state:'done',report};
 }
