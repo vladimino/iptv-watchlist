@@ -288,3 +288,19 @@ assert.equal(run("ReturnHome.withReturn(filmHref('f1'), '"+homeTargetValue+"')")
 assert.match(fs.readFileSync('public/app.js', 'utf8'), /for\(const type of \['pointerdown','focusin','contextmenu'\]\)\$\('#movies'\)\.addEventListener\(type,refreshFilmLink\)/, 'the card refreshes its href before a new-tab open or a copy');
 
 console.log('Return home: validated internal target only, exact roundtrip of encoded and duplicated query values, one link on film, events and every admin page, target kept through nested screens, reload, the admin URL writes and the footer links, canonical home without a target');
+
+// ADR 0284: «Программа» is the second return target; its link says so, and «Главная» stays on the home target carried inside it.
+{
+  const guide = '/guide?channel=101&return=%2F%3Fq%3D1';
+  assert.equal(R.parseTarget(guide), guide);
+  assert.equal(R.parseTarget('/guide/other'), null);
+  assert.equal(R.parseTarget('//evil.example/guide'), null);
+  assert.equal(R.homeOf(guide), '/?q=1');
+  assert.equal(R.homeOf('/guide'), '/');
+  assert.equal(R.homeOf('/?q=2'), '/?q=2');
+  assert.match(R.linkHtml('/guide'), />К программе</);
+  const link = (dataset, isReturn) => ({attrs: {}, dataset, textContent: '', classList: {contains: () => isReturn}, setAttribute(name, value) {this.attrs[name] = value;}});
+  const back = link({}, true), home = link({homeOnly: ''}, false);
+  R.decorate({querySelectorAll: selector => selector === '[data-return-home]' ? [back, home] : []}, guide);
+  assert.deepEqual([back.attrs.href, back.textContent, home.attrs.href, home.textContent], [guide, 'К программе', '/?q=1', '']);
+}

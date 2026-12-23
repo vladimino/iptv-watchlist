@@ -1,0 +1,440 @@
+'use strict';
+// ADR 0284 decisions 4 to 6: the «Программа» section. The window index of shows is read as a whole, the browser orders, filters, counts and pages it,
+// and card facts are read by `film.id` for the cards of the view only. No server cursor, no polling. Rendering of one card belongs to app.js.
+const GuideModel = (() => {
+  const ARCHIVE_MS = 72 * 3600000, PAGE = 24, BEFORE_NOW = 16, AFTER_NOW = 8, VIEW_MAX = 240;
+  const cmp = (a, b) => a < b ? -1 : a > b ? 1 : 0;
+  // The total order of decision 4: (start, channelId, filmId). It also orders a Show key that is no longer in the list.
+  const compare = (a, b) => a.start - b.start || cmp(String(a.channelId), String(b.channelId)) || cmp(String(a.filmId), String(b.filmId));
+  const keyOf = show => ({start: show.start, channelId: show.channelId, filmId: show.filmId});
+  const idOf = show => show.start + '|' + show.channelId + '|' + show.filmId;
+
+  // `flags` of a show: an object {basis, matchReason}.
+  function flatten(index) {
+    const films = Array.isArray(index?.films) ? index.films : [], seen = new Set(), out = [];
+    for (const channel of Array.isArray(index?.channels) ? index.channels : []) {
+      for (const row of Array.isArray(channel.shows) ? channel.shows : []) {
+        const [start, end, position, flags] = row, film = films[position];
+        if (!Number.isFinite(start) || !film) continue;
+        const show = {start: start * 1000, end: Number.isFinite(end) ? end * 1000 : null, filmId: String(film[0]), runtime: film[1] ?? null,
+          channelId: String(channel.channelId), channelName: String(channel.name || channel.channelId), basis: flags?.basis ?? null, matchReason: flags?.matchReason ?? null};
+        const id = idOf(show);
+        if (seen.has(id)) continue;
+        seen.add(id);
+        out.push(show);
+      }
+    }
+    return out.sort(compare);
+  }
+  // A show leaves at the exact millisecond the 72-hour catch-up ends.
+  const alive = (shows, now) => shows.filter(show => show.start + ARCHIVE_MS > now);
+  const byChannel = (shows, channelId) => channelId ? shows.filter(show => show.channelId === channelId) : shows;
+  // The first position not before `key`.
+  function lowerBound(list, key) {
+    let low = 0, high = list.length;
+    while (low < high) {const mid = (low + high) >> 1; if (compare(list[mid], key) < 0) low = mid + 1; else high = mid;}
+    return low;
+  }
+  const viewOf = (list, from, to) => from < to ? {first: keyOf(list[from]), last: keyOf(list[to - 1])} : null;
+  // The positions [from, to) of a view named by the Show keys of its ends.
+  function range(list, view) {
+    if (!view) return {from: 0, to: 0};
+    const from = lowerBound(list, view.first);
+    let to = lowerBound(list, view.last);
+    if (to < list.length && compare(list[to], view.last) === 0) to++;
+    return {from: Math.min(from, to), to};
+  }
+  function initialView(list, now) {
+    let next = list.findIndex(show => show.start > now);
+    if (next < 0) next = list.length;
+    return viewOf(list, Math.max(0, next - BEFORE_NOW), Math.min(list.length, next + AFTER_NOW));
+  }
+  function extendLater(list, view) {
+    const {from, to} = range(list, view), end = Math.min(list.length, to + PAGE);
+    return viewOf(list, Math.max(from, end - VIEW_MAX), end);
+  }
+  function extendEarlier(list, view) {
+    const {from, to} = range(list, view), start = Math.max(0, from - PAGE);
+    return viewOf(list, start, Math.min(to, start + VIEW_MAX));
+  }
+  // The index was replaced: keep as many shows before the anchor and from it onwards as the old view had; at least one page.
+  // A missing anchor gives its place to the next show in order.
+  function reanchor(oldList, view, anchor, newList) {
+    const old = range(oldList, view);
+    if (!newList.length) return {view: null, anchor: null};
+    if (!anchor || old.to <= old.from) return {view: viewOf(newList, 0, Math.min(newList.length, PAGE)), anchor: null};
+    const at = Math.min(Math.max(lowerBound(oldList, anchor), old.from), old.to - 1);
+    const before = at - old.from, after = old.to - at;
+    const next = Math.min(lowerBound(newList, anchor), newList.length - 1);
+    let from = Math.max(0, next - before), to = Math.min(newList.length, next + after);
+    if (to - from < PAGE) {to = Math.min(newList.length, from + PAGE); from = Math.max(0, to - PAGE);}
+    return {view: viewOf(newList, from, to), anchor: keyOf(newList[next])};
+  }
+  return {ARCHIVE_MS, PAGE, VIEW_MAX, compare, keyOf, idOf, flatten, alive, byChannel, range, initialView, extendLater, extendEarlier, reanchor};
+})();
+
+const GuidePage = (() => {
+  const M = GuideModel;
+  const HORIZON = 'Дальше суток в программе только фильмы из Watchlist: другие фильмы пока известны лишь на сутки после обновления программы';
+  const PARTIAL = new Set(['replay_not_complete', 'reference_less_run', 'unbound_rows', 'stale_binding', 'identity_fanout', 'channel_catalog_unavailable']);
+  const CATEGORY_KEY = 'guide.categories', NONE = '';
+  const escape = value => String(value).replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
+  const madrid = (ms, options) => new Intl.DateTimeFormat('ru', {timeZone: 'Europe/Madrid', ...options}).format(new Date(ms));
+  const dayKey = ms => new Intl.DateTimeFormat('en-CA', {timeZone: 'Europe/Madrid', year: 'numeric', month: '2-digit', day: '2-digit'}).format(new Date(ms));
+  const capital = text => text.charAt(0).toLocaleUpperCase('ru') + text.slice(1);
+
+  let root = null, hooks = null, active = false, channel = null, view = null;
+  let index = null, shows = [], indexPromise = null, indexError = false, unavailable = false;
+  const cards = new Map(), stale = new Map(), requested = new Set();
+  let search = '', panelOpen = false, scrollNow = false, restore = null, noPast = false;
+  let timer = null, saveTimer = null, epochAsked = null, listening = false;
+
+  const now = () => Date.now();
+  const list = () => M.byChannel(M.alive(shows, now()), channel);
+  const $ = selector => root?.querySelector(selector);
+
+  async function getJson(url) {
+    const response = await fetch(url, {headers: {Accept: 'application/json'}});
+    let body = null;
+    try {body = await response.json();} catch {}
+    if (!response.ok || !body) throw Object.assign(new Error('guide_read_failed'), {status: response.status, body});
+    return body;
+  }
+
+  // One index request at a time; an answer replaces the index as a whole and keeps the view around the first visible card.
+  function readIndex() {
+    if (indexPromise) return indexPromise;
+    const asked = channel;
+    indexPromise = (async () => {
+      try {
+        const body = await getJson('/api/guide/index' + (asked ? '?channel=' + encodeURIComponent(asked) : ''));
+        if (body.state === 'unavailable' || !Array.isArray(body.channels)) throw new Error('unavailable');
+        apply(body);
+        indexError = false;
+        unavailable = false;
+        return true;
+      } catch {
+        indexError = true;
+        unavailable = !index;
+        if (active) paint();
+        return false;
+      } finally {
+        indexPromise = null;
+        // The channel changed while this read was in flight: ask again when the answer cannot name the new one.
+        if (active && !indexError && channel !== asked && !list().length) readIndex();
+      }
+    })();
+    return indexPromise;
+  }
+  function apply(body) {
+    const oldList = list(), position = active ? anchorCard() : null;
+    index = body;
+    shows = M.flatten(body);
+    if (!active) return;
+    const nextList = list();
+    let keep = null;
+    if (restore) view = restore.view;
+    else if (view && position) {
+      const moved = M.reanchor(oldList, view, position.key, nextList);
+      view = moved.view;
+      keep = moved.anchor && {key: moved.anchor, top: position.top};
+    } else view = M.initialView(nextList, now());
+    paint(keep);
+    readCards();
+  }
+
+  async function readCards() {
+    if (!active || !index) return;
+    const current = list(), {from, to} = M.range(current, view);
+    const wanted = [...new Set(current.slice(from, to).map(show => show.filmId))].filter(id => !cards.has(id) && !requested.has(id));
+    if (!wanted.length) {settle(); return;}
+    const chunks = [];
+    for (let i = 0; i < wanted.length; i += M.PAGE) chunks.push(wanted.slice(i, i + M.PAGE));
+    wanted.forEach(id => requested.add(id));
+    await Promise.all(chunks.map(async ids => {
+      let body = null;
+      try {body = await getJson('/api/guide/cards?' + ids.map(id => 'film=' + encodeURIComponent(id)).join('&'));} catch {}
+      for (const id of ids) {
+        requested.delete(id);
+        stale.delete(id);
+        cards.set(id, body?.films?.[id] || {state: 'unavailable'});
+      }
+      if (active) paint();
+      // Another publication than the one of the index: read it again, once per epoch; the card cache stays.
+      if (body?.epoch !== undefined && index && JSON.stringify(body.epoch) !== JSON.stringify(index.epoch) && JSON.stringify(body.epoch) !== epochAsked) {
+        epochAsked = JSON.stringify(body.epoch);
+        await readIndex();
+      }
+    }));
+    settle();
+  }
+  function settle() {
+    if (!requested.size) scrollNow = false;
+  }
+
+  function dropCards() {
+    for (const [id, card] of cards) stale.set(id, card);
+    cards.clear();
+  }
+  async function refresh() {
+    dropCards();
+    if (await readIndex()) readCards();
+  }
+
+  const items = () => root ? [...root.querySelectorAll('.guide-item')] : [];
+  function anchorCard() {
+    const nodes = items();
+    // A card still being read changes its height, so the first visible read card is preferred: cards prepended above it then cannot push it.
+    const visible = nodes.filter(item => item.getBoundingClientRect().bottom > 0 && item.getBoundingClientRect().top < window.innerHeight);
+    const node = visible.find(item => !item.querySelector('.guide-skeleton')) || visible[0] || nodes.find(item => item.getBoundingClientRect().bottom > 0) || nodes.at(-1);
+    if (!node) return null;
+    return {key: {start: Number(node.dataset.start), channelId: node.dataset.channelId, filmId: node.dataset.filmId}, top: node.getBoundingClientRect().top};
+  }
+  function place(anchor) {
+    const id = M.idOf(anchor.key), node = items().find(item => item.dataset.key === id);
+    if (node) window.scrollBy(0, node.getBoundingClientRect().top - anchor.top);
+    return !!node;
+  }
+
+  // Keeps the nodes that did not change, so an opened synopsis and the focus survive a repaint.
+  function reconcile(container, blocks) {
+    const old = new Map([...container.children].map(node => [node.dataset.block, node]));
+    let cursor = container.firstElementChild;
+    for (const [key, html] of blocks) {
+      let node = old.get(key);
+      if (!node || node.guideHtml !== html) {
+        const template = document.createElement('template');
+        template.innerHTML = html;
+        const fresh = template.content.firstElementChild;
+        fresh.dataset.block = key;
+        fresh.guideHtml = html;
+        if (node) {if (cursor === node) cursor = fresh; node.replaceWith(fresh);}
+        node = fresh;
+      }
+      old.delete(key);
+      if (node === cursor) cursor = cursor.nextElementSibling;
+      else container.insertBefore(node, cursor);
+    }
+    for (const node of old.values()) node.remove();
+  }
+
+  function channelInfo(id) {
+    const listed = index?.channels.find(item => String(item.channelId) === id);
+    if (listed) return {name: listed.name || id, known: true};
+    const selected = index?.selected && String(index.selected.channelId) === id ? index.selected : null;
+    return selected ? {name: selected.name || id, known: selected.known !== false} : {name: id, known: true};
+  }
+
+  function openCategories() {
+    try {return JSON.parse(localStorage.getItem(CATEGORY_KEY)) || {};} catch {return {};}
+  }
+  function paintChannels() {
+    const counts = new Map(), all = M.alive(shows, now());
+    for (const show of all) counts.set(show.channelId, (counts.get(show.channelId) || 0) + 1);
+    const categories = [...(index?.categories || [])].sort((a, b) => a.position - b.position), known = new Set(categories.map(item => String(item.key)));
+    const groups = new Map([...categories.map(item => [String(item.key), {name: item.name, channels: []}]), [NONE, {name: 'Без категории', channels: []}]]);
+    for (const item of index?.channels || []) {
+      const id = String(item.channelId);
+      if (!counts.has(id) && id !== channel) continue;
+      const category = item.category != null && known.has(String(item.category)) ? String(item.category) : NONE;
+      groups.get(category).channels.push({id, name: item.name || id, count: counts.get(id) || 0});
+    }
+    const drawn = [...groups].filter(([, group]) => group.channels.length);
+    const selectedGroup = drawn.find(([, group]) => group.channels.some(item => item.id === channel))?.[0] ?? drawn[0]?.[0];
+    const saved = openCategories(), query = search.trim().toLocaleLowerCase('ru');
+    const button = item => `<button type="button" class="guide-ch" data-guide-channel="${escape(item.id)}" aria-pressed="${item.id === channel}"><span>${escape(item.name)}</span><span class="genre-count">${item.count}</span></button>`;
+    const info = channel ? channelInfo(channel) : null;
+    let html = `<button type="button" class="guide-ch" data-guide-channel="" aria-pressed="${!channel}"><span>Все каналы</span><span class="genre-count">${index ? all.length : ''}</span></button>`;
+    if (channel && index && !index.channels.some(item => String(item.channelId) === channel)) html += button({id: channel, name: info.name, count: 0});
+    for (const [key, group] of drawn) {
+      const matches = query ? group.channels.filter(item => item.name.toLocaleLowerCase('ru').includes(query)) : group.channels;
+      if (!matches.length) continue;
+      const open = query ? true : saved[key] ?? key === selectedGroup;
+      html += `<details data-guide-category="${escape(key)}"${open ? ' open' : ''}><summary>${escape(group.name)}<span class="genre-count">${group.channels.length}</span></summary>${matches.sort((a, b) => a.name.localeCompare(b.name, 'ru')).map(button).join('')}</details>`;
+    }
+    const node = $('.guide-channels');
+    if (node.guideHtml !== html) {node.innerHTML = html; node.guideHtml = html;}
+    const toggle = $('.guide-toggle');
+    toggle.setAttribute('aria-expanded', String(panelOpen));
+    toggle.querySelector('span').textContent = channel ? info.name : 'Все каналы';
+    $('.guide-side').dataset.open = String(panelOpen);
+  }
+
+  const block = (key, html) => [key, html];
+  function status() {
+    const out = [], reasons = index?.reasons || [];
+    if (indexError && index) out.push(block('stale', '<p class="guide-note guide-warning" role="status">Не удалось прочитать программу заново: данные могут быть устаревшими</p>'));
+    if (reasons.includes('replay_not_complete')) out.push(block('updating', '<p class="guide-note guide-warning" role="status">Программа обновляется</p>'));
+    if (partial()) out.push(block('partial', '<p class="guide-note guide-warning">Показаны не все фильмы</p>'));
+    return out;
+  }
+  const partial = () => index?.state === 'partial' || (index?.reasons || []).some(reason => PARTIAL.has(reason));
+  const note = (key, text) => block(key, `<p class="guide-note">${text}</p>`);
+
+  function feedBlocks() {
+    if (unavailable) return [block('failed', '<div class="guide-empty"><p>Программу сейчас прочитать не удалось</p><button type="button" class="catalog-button" data-guide-retry>Повторить</button></div>')];
+    if (!index) return Array.from({length: 3}, (_, i) => block('skeleton' + i, '<div class="movie-card guide-skeleton" aria-hidden="true"></div>'));
+    const current = list(), {from, to} = M.range(current, view), time = now();
+    const blocks = status(), warning = hooks.warning?.();
+    if (warning) blocks.push(block('warning', `<p class="guide-note guide-warning" role="alert">${escape(warning)}</p>`));
+    if (channel && !current.length && !channelInfo(channel).known) return [...blocks, block('empty', '<p class="guide-empty">Канал не найден</p>')];
+    if (!current.length) return [...blocks, block('empty', `<p class="guide-empty">${partial() ? 'Показы неизвестны: расписание неполное' : 'В этом окне нет известных показов фильмов' + (channel ? ' на этом канале' : '')}</p>`), note('horizon-end', HORIZON + '.')];
+    blocks.push(from === 0 && noPast ? note('no-past', 'Дальше в прошлое записей нет: архив хранится 72 часа')
+      : block('earlier', '<div class="guide-more"><button type="button" class="catalog-button" data-guide-earlier>Показать раньше</button></div>'));
+    let day = null, marked = false;
+    const marker = () => {
+      marked = true;
+      blocks.push(block('now', `<p class="guide-now"><span>Сейчас · ${escape(madrid(time, {day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit'}))}</span></p>`));
+      blocks.push(note('horizon-future', HORIZON + '.'));
+    };
+    for (let i = from; i < to; i++) {
+      const show = current[i], key = M.idOf(show);
+      if (!marked && show.start > time) marker();
+      if (dayKey(show.start) !== day) {
+        day = dayKey(show.start);
+        blocks.push(block('day' + day, `<h3 class="guide-day">${escape(capital(madrid(show.start, {weekday: 'long', day: 'numeric', month: 'long'})))}</h3>`));
+      }
+      const card = cards.get(show.filmId) || stale.get(show.filmId) || null;
+      blocks.push(block(key, `<div class="guide-item" data-key="${escape(key)}" data-start="${show.start}" data-channel-id="${escape(show.channelId)}" data-film-id="${escape(show.filmId)}">${hooks.card(card, show, time)}</div>`));
+    }
+    if (!marked && to === current.length) marker();
+    blocks.push(block('later', '<div class="guide-more"><button type="button" class="catalog-button" data-guide-later>Показать позже</button></div>'));
+    if (to === current.length) blocks.push(note('horizon-end', 'Позже показы пока не известны. ' + HORIZON + '.'));
+    return blocks;
+  }
+
+  // Every repaint keeps the first visible card at the same screen position, except while the page is being placed at «Сейчас».
+  function paint(keep) {
+    if (!active || !root) return;
+    const anchor = keep || (restore ? null : anchorCard());
+    paintChannels();
+    $('[data-guide-refresh]').disabled = !index && !unavailable;
+    reconcile($('.guide-feed'), feedBlocks());
+    if (restore && index) {
+      if (restore.anchor) place(restore.anchor);
+      // Repeated while the cards arrive and change the heights above.
+      if (!requested.size && list().slice(...Object.values(M.range(list(), view))).every(show => cards.has(show.filmId))) restore = null;
+    } else if (scrollNow && index) $('.guide-now')?.scrollIntoView({block: 'center'});
+    else if (anchor) place(anchor);
+    arm();
+  }
+
+  // One timer to the next moment a label changes or a show leaves the window.
+  function arm() {
+    clearTimeout(timer);
+    const time = now();
+    let next = Infinity;
+    for (const show of M.alive(shows, time)) {
+      for (const at of [show.start, show.end ?? (show.runtime > 0 ? show.start + show.runtime * 60000 : null), show.start + M.ARCHIVE_MS]) if (at > time && at < next) next = at;
+    }
+    if (next !== Infinity) timer = setTimeout(() => paint(), Math.min(next - time + 20, 3600000));
+  }
+
+  // The view and the first visible show live in the history entry, so Back and a reload return to them.
+  function save() {
+    clearTimeout(saveTimer);
+    if (!active || !index || !view || restore || window.location.pathname.replace(/\/+$/, '') !== '/guide') return;
+    window.history.replaceState({...window.history.state, guide: {view, anchor: anchorCard()}}, '', window.location.href);
+  }
+
+  function release() {
+    scrollNow = false;
+    restore = null;
+  }
+
+  function onClick(event) {
+    const target = event.target;
+    const channelLink = target.closest?.('[data-guide-channel]');
+    if (channelLink) {
+      if (event.button || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+      event.preventDefault();
+      panelOpen = false;
+      const id = channelLink.dataset.guideChannel || null;
+      if (id !== channel) hooks.select(id); else paint();
+      return;
+    }
+    if (target.closest?.('.guide-toggle')) {panelOpen = !panelOpen; paint(); return;}
+    const summary = target.closest?.('summary');
+    if (summary && summary.parentElement.dataset.guideCategory !== undefined) {
+      const saved = openCategories();
+      saved[summary.parentElement.dataset.guideCategory] = !summary.parentElement.open;
+      try {localStorage.setItem(CATEGORY_KEY, JSON.stringify(saved));} catch {}
+      return;
+    }
+    if (target.closest?.('[data-guide-retry]')) {unavailable = false; paint(); readIndex(); return;}
+    if (target.closest?.('[data-guide-refresh]')) {release(); refresh(); return;}
+    if (target.closest?.('[data-guide-earlier]')) {
+      release();
+      if (M.range(list(), view).from === 0) noPast = true;
+      else view = M.extendEarlier(list(), view);
+      paint();
+      readCards();
+      return;
+    }
+    if (target.closest?.('[data-guide-later]')) {release(); later(); return;}
+    hooks.click(event);
+  }
+  // At the end of the index it is read again first: shows that entered the 168 hours meanwhile appear.
+  async function later() {
+    const current = list();
+    if (M.range(current, view).to === current.length && !await readIndex()) return;
+    view = view ? M.extendLater(list(), view) : M.initialView(list(), now());
+    paint();
+    readCards();
+  }
+
+  function mount() {
+    if (root.querySelector('.guide-feed')) return;
+    root.innerHTML = '<section class="page-heading"><div><p class="eyebrow">ФИЛЬМЫ ПО КАНАЛАМ</p><h1>Программа</h1><p class="intro">Архив за 72 часа и то, что уже известно на 7 дней вперёд.</p></div><button type="button" class="catalog-button" data-guide-refresh>Обновить</button></section>'
+      + '<div class="workspace guide-workspace"><button type="button" class="filter-toggle guide-toggle" aria-expanded="false" aria-controls="guide-side">Каналы: <span></span></button>'
+      + '<aside class="filters guide-side" id="guide-side" aria-label="Каналы"><div class="filter-title"><h2>Каналы</h2></div><input type="search" class="facet-search guide-search" placeholder="Найти канал" aria-label="Найти канал"><div class="guide-channels"></div></aside>'
+      + '<section class="guide-feed" aria-label="Показы"></section></div>';
+    root.querySelector('.guide-search').addEventListener('input', event => {search = event.target.value; paintChannels();});
+    root.addEventListener('click', onClick);
+  }
+  function listen() {
+    if (listening) return;
+    listening = true;
+    document.addEventListener('visibilitychange', () => {
+      if (!active) return;
+      if (document.hidden) save(); else refresh();
+    });
+    window.addEventListener('pagehide', save);
+    window.addEventListener('scroll', () => {
+      if (!active) return;
+      clearTimeout(saveTimer);
+      saveTimer = setTimeout(save, 150);
+    }, {passive: true});
+    for (const name of ['wheel', 'touchstart', 'keydown', 'mousedown']) window.addEventListener(name, () => {if (active) release();}, {passive: true});
+  }
+
+  // `navigation` is 'load', 'push' or 'pop'. A load and a pop return to the view of the history entry; a push starts at «Сейчас».
+  function show(element, options) {
+    root = element;
+    hooks = options.hooks;
+    mount();
+    listen();
+    active = true;
+    clearTimeout(saveTimer);
+    channel = options.url.searchParams.get('channel') || null;
+    const saved = options.navigation === 'push' ? null : window.history.state?.guide;
+    restore = saved?.view ? saved : null;
+    scrollNow = !restore;
+    noPast = false;
+    panelOpen = false;
+    view = restore ? restore.view : index ? M.initialView(list(), now()) : null;
+    if (!restore) window.scrollTo(0, 0);
+    paint();
+    const empty = index && channel && !list().length;
+    // A history navigation to a channel without a show reads the index again, as does a name the index in memory does not hold.
+    if (!index || empty && (options.navigation === 'pop' || String(index.selected?.channelId ?? '') !== channel)) readIndex();
+    else readCards();
+  }
+  function hide() {
+    active = false;
+    clearTimeout(timer);
+    clearTimeout(saveTimer);
+    restore = null;
+  }
+  return {show, hide, save, paint: () => paint()};
+})();
