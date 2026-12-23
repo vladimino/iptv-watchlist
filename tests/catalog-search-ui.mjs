@@ -38,6 +38,7 @@ function load(){
  return vm.runInContext('CatalogSearch',ctx);
 }
 const CS=load();
+const Tail=new Function(fs.readFileSync('public/scroll-tail.js','utf8')+'\nreturn ScrollTail;')();
 assert.equal(typeof CS.create,'function');
 
 // ---- 1. pure contract ----------------------------------------------------------------------------------------------------------
@@ -143,12 +144,12 @@ function node(extra={}){
   addEventListener(type,fn){(listeners[type]||=[]).push(fn);},fire(type,event={}){for(const fn of listeners[type]||[])fn(event);},
   querySelector(){return null;},...extra};
 }
-function harness({href='https://iptv.example/',query=''}={}){
+function harness({href='https://iptv.example/',query='',eye}={}){
  const focused=[];
  const list=node();
  Object.defineProperty(list,'children',{get(){const count=(list.innerHTML.match(/<li class="catalog-(?:item|verdict)/g)||[]).length;return Array.from({length:count},(_,index)=>({querySelector(selector){return selector==='a.film-open'?{focus(){focused.push(index);}}:null;}}));}});
  const status=node(),more=node({hidden:true}),retry=node({hidden:true}),sort=node({value:'relevance',options:[{value:'relevance',disabled:false},{value:'alphabetical',disabled:false}]});
- const root=node({hidden:true,querySelector(selector){return {'[data-catalog-list]':list,'[data-catalog-status]':status,'[data-catalog-more]':more,'[data-catalog-retry]':retry,'[data-catalog-sort]':sort}[selector]||null;}});
+ const root=node({hidden:true,querySelector(selector){return {'[data-catalog-list]':list,'[data-catalog-status]':status,'[data-catalog-more]':more,'[data-catalog-retry]':retry,'[data-catalog-sentinel]':eye?.sentinel,'[data-catalog-loading]':eye?.loading,'[data-catalog-sort]':sort}[selector]||null;}});
  const programmeButton=node({dataset:{catalogMode:'programme'}}),catalogButton=node({dataset:{catalogMode:'catalog'}});
  const input=node(),container=node(),scopes=node();
  const location={href},replaced=[];
@@ -160,6 +161,7 @@ function harness({href='https://iptv.example/',query=''}={}){
   fire(){const due=[...timers.entries()];timers.clear();for(const [,fn] of due)fn();},
   pendingTimers:()=>timers.size};
  const controller=CS.create({
+  ...(eye?{scrollTail:Tail,IntersectionObserver:eye.Observer}:{}),
   root,searchInput:input,container,hideInCatalog:[scopes],modeButtons:[programmeButton,catalogButton],
   fetch:(url,options)=>{
    const call={url,aborted:false,signal:options.signal};calls.push(call);
@@ -652,5 +654,30 @@ for(const rule of css.match(/[^{}]*\.workspace\.is-catalog[^{]*\{/g)||[])assert.
   assert.equal(new URL(window.location.href).search,'?q=%D0%B1','cold programme: Back is not written over');
   assert.equal(model().on,false);
  }
+}
+// The next pages load by scrolling (the Events loader): one request at a time, a bounded run, never a retry of a failure, nothing while the surface is closed.
+{
+ const seen=new Set();let report=null;
+ const eye={sentinel:{},loading:{hidden:true},Observer:function(callback){report=callback;return {observe:n=>seen.add(n),unobserve:n=>seen.delete(n),disconnect(){seen.clear();}};}};
+ const h=harness({href:'https://iptv.example/films',query:'',eye});
+ const end=async()=>{if(seen.size)report([{isIntersecting:true}]);await h.flush();};
+ queued(h,200,page(['film:0'],{next:'c0'}));
+ h.controller.bind();h.controller.start();await h.flush();
+ assert.ok(seen.has(eye.sentinel)&&h.more.hidden,'armed, no button');
+ for(let i=1;i<=Tail.AUTO_PAGES;i++){queued(h,200,page(['film:'+i],{next:'c'+i}));await end();}
+ assert.equal(h.calls.length,1+Tail.AUTO_PAGES);
+ assert.ok(!seen.size&&!h.more.hidden,'after the run the button returns, so the footer can be reached');
+ assert.equal(h.focused.length,0,'a scrolled page never takes the focus');
+ queued(h,200,page(['film:x'],{next:'cx'}));h.more.fire('click');await h.flush();
+ assert.ok(seen.size,'a press starts a new run');
+ queued(h,503,{contract:'film-search/1',error:{code:'unavailable'}});await end();
+ const calls=h.calls.length;
+ assert.ok(!seen.size&&!h.retry.hidden);await end();assert.equal(h.calls.length,calls,'a failure is never repeated by scrolling');
+ queued(h,200,page(['film:y'],{next:'cy'}));h.retry.fire('click');await h.flush();
+ queued(h,409,{contract:'film-search/1',error:{code:'stale_cursor'}});queued(h,200,page(['film:0'],{next:'c0'}));await end();
+ assert.ok(!seen.size&&!h.more.hidden,'a restarted list waits for the button');
+ queued(h,200,page(['film:z'],{next:'cz'}));h.more.fire('click');await h.flush();
+ h.controller.setMode(false,{write:false});
+ assert.equal(seen.size,0,'a closed surface asks for nothing');
 }
 console.log('Catalog search UI: request/location/presentation contract, sequential continuation, typed failures, escaping, permalink and return flow passed');

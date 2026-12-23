@@ -1,10 +1,10 @@
 # Owner admin API
 
-`GET /api/admin/*` answers the owner's `/admin` page from one **published snapshot** of the programme: the generation pointer, that generation's programme object, the two localization dictionaries and the owner-review overlay. It searches Film and Person projections, lists quality queues and returns one record, always from the same version tuple, which every answer names as an opaque `pin`. Those routes never list the bucket, never fall back to the root `programme.json`, never write, never read a lease, the resolution ledger, the discovery snapshot or an enrichment object, and never call TMDB, Letterboxd, a model or MCP. The [GET side-effect test](../../../tests/get-side-effects.mjs) covers them like every other read. The later sections add bounded reads with their own read sets, and the guarded writes under `/api/admin/`: the [film title review](#film-title-review-post-apiadminfilmsstoredidtitle-review), the [person name confirmation](#person-name-confirmation-post-apiadminpeopleidname-review) and the [discovery observation reconsideration](#discovery-observation-recovery-get-apiadmindiscovery-recovery).
+`GET /api/admin/*` answers the owner's `/admin` page. The overview and the Film and Person quality queues are [live reads](#film-queues-live-reads) of owning D1 facts. The legacy Person search without a queue and the `films/<id>` / `people/<id>` records still come from one **published snapshot** of the programme (the generation pointer, that generation's programme object, the two localization dictionaries and the owner-review overlay), always from the same version tuple, which those answers name as an opaque `pin`. Those routes never list the bucket, never fall back to the root `programme.json`, never write, never read a lease, the resolution ledger, the discovery snapshot or an enrichment object, and never call TMDB, Letterboxd, a model or MCP. The [GET side-effect test](../../../tests/get-side-effects.mjs) covers them like every other read. The later sections add bounded reads with their own read sets, and the guarded writes under `/api/admin/`: the [film title review](#film-title-review-post-apiadminfilmsstoredidtitle-review), the [person name confirmation](#person-name-confirmation-post-apiadminpeopleidname-review) and the [discovery observation reconsideration](#discovery-observation-recovery-get-apiadmindiscovery-recovery).
 
 Access is the existing owner-only Cloudflare Access application in front of the Worker hostname ([ADR 0004](../../adr/0004-mcp-access-boundary.md)). The routes add no second login, no admin middleware, no token in the page and no bypass; the browser session is the only credential, and the page sends `credentials: 'same-origin'`.
 
-Source: [`src/admin/read.js`](../../../src/admin/read.js) (handlers and snapshot), [`src/admin-live-reader.js`](../../../src/admin-live-reader.js) (live Film queues), [`src/domain/admin-query.js`](../../../src/domain/admin-query.js) (pure paging, bundled into the Worker script as the `AdminQuery` namespace by `scoped` in `scripts/bundle-scope.mjs`), [`src/admin/client.js`](../../../src/admin/client.js) and [`public/admin.js`](../../../public/admin.js) (the page). Tests: [`tests/admin-read-api.mjs`](../../../tests/admin-read-api.mjs), [`tests/admin-shell.mjs`](../../../tests/admin-shell.mjs). The read model, the queue rules and the design constraints are in the [admin read contract](../domain/admin-read-contract.md).
+Source: [`src/admin/read.js`](../../../src/admin/read.js) (handlers and snapshot), [`src/admin-live-reader.js`](../../../src/admin-live-reader.js) (live Film and Person queues), [`src/domain/admin-query.js`](../../../src/domain/admin-query.js) (pure paging, bundled into the Worker script as the `AdminQuery` namespace by `scoped` in `scripts/bundle-scope.mjs`), [`src/admin/client.js`](../../../src/admin/client.js) and [`public/admin.js`](../../../public/admin.js) (the page). Tests: [`tests/admin-read-api.mjs`](../../../tests/admin-read-api.mjs), [`tests/admin-shell.mjs`](../../../tests/admin-shell.mjs). The read model, the queue rules and the design constraints are in the [admin read contract](../domain/admin-read-contract.md).
 
 ## What is read
 
@@ -46,9 +46,10 @@ The routes in this table are `GET`; any other method is 405 `method_not_allowed`
 
 | Route | Answer |
 | --- | --- |
-| `/api/admin/overview?pin=` | `{pin, snapshot, counts: {films, people}, filmRead: {runId, readAt}, queues: [{code, kind, count, unavailable?, evaluated?, population?}], unavailableQueues}`. Film numbers are a [live read](#film-queues-live-reads); Person numbers come from the pinned snapshot; `pin` and `snapshot` describe the snapshot only |
+| `/api/admin/overview` | `{counts: {films, people}, filmRead: {runId, readAt}, personRead: {runId, readAt}, queues: [{code, kind, count, unavailable?, evaluated?, population?}], unavailableQueues}`. A [live read](#film-queues-live-reads) of both halves; no pin. `counts.people` is `null` while the Person half cannot be read |
 | `/api/admin/films?queue=&q=&limit=&cursor=` | `{kind: "film", population: "programme", queue, query, limit, runId, readAt, examined, items, nextCursor, unavailable?}` — [a live page of one Film queue](#film-queues-live-reads); no pin. `q` without `queue` is 400 `invalid_query` (catalogue search is [`GET /api/admin/film-search`](#canonical-film-search-and-detail)) |
-| `/api/admin/people?q=&queue=&limit=&cursor=&pin=` | `{pin, snapshot, kind: "person", query, queue, limit, items, nextCursor}` — a page of Person records of the pinned snapshot; `items` carry `rank` and `collision` on a search |
+| `/api/admin/people?queue=&q=&limit=&cursor=` | `{kind: "person", population: "programme", queue, query, limit, runId, readAt, total, examined, items, nextCursor, unavailable?}` — [a live page of one Person queue](#person-queues-live-reads); no pin |
+| `/api/admin/people?q=&limit=&cursor=&pin=` | `{pin, snapshot, kind: "person", query, queue: null, limit, items, nextCursor}` — the legacy search over Person records of the pinned snapshot (removed in slice S9) |
 | `/api/admin/films/<id>?pin=` | `{pin, snapshot, kind: "film", item}`; `<id>` is the record id (`film:<storedId>`), 404 `not_found` with the pin when absent |
 | `/api/admin/people/<id>?pin=` | `{pin, snapshot, kind: "person", item}`; the id may contain `/` (`person:actor/<slug>`), encoded or not |
 | `/api/admin/film-search?q=&limit=&sort=&direction=&cursor=` | The shared Film search answer (`film-search/1`), unchanged in body and status; no `pin`, no snapshot read ([canonical Film search](#canonical-film-search-and-detail)) |
@@ -70,19 +71,30 @@ The routes in this table are `GET`; any other method is 405 `method_not_allowed`
 - **Search** is the only request that reads the run's programme document, for the search inputs no owning fact holds (EPG title, programme aliases).
 - **Errors:** 503 `storage_unavailable`, 503 `programme_unavailable`, and the gate refusals of the reader. The queue card of a Film is `GET /api/admin/film-id/<film.id>`.
 
+### Person queues (live reads)
+
+[ADR 0273](../../adr/0273-admin-reads-owning-d1-facts-live-and-by-bounded-reads.md) slice S3. Population: the programme People, that is the holders of the canonical credits of the mapped programme Films (every director and the first ten actors of each), one row per canonical Person. Only `GET`, only `SELECT`.
+
+- **Queues:** `localization-missing`, `localization-provisional`, `localization-conflict` (human decisions only), `external-id-conflict` (the key rule of the canonical Person card).
+- **Authority.** Canonical Person authority is required. In legacy mode the four queues answer 200 with `items: []` and `unavailable: {reason: "person_authority_legacy"}`; in the overview their `count` is `null`. Never a programme fallback and never zero.
+- **Page.** At most 200 People after the cursor are examined (`examined` of `total`), so a page may be empty and still have `nextCursor`; the page walks on by itself with progress and a stop button. A continuation that answers `unavailable` is shown as that reason with the cursor kept, so the owner can continue later; it is never the end of the queue. Switching to Health stops a running walk. Rows are in canonical Person id order.
+- **Cursor.** Keyset over the Person id, bound to route, queue, query and limit, and to no data version. A cursor of another queue, query or limit is 400 `stale_cursor`. A `pin` sent by an older tab is ignored.
+- **Programme document.** Read for the localization queues and for any search: a programme name stands in for a missing accepted name, and search matches the programme inputs.
+- **Errors:** as for the Film queues. The queue card of a Person is `GET /api/admin/person-id/<id>`.
+
 ### Parameters of the collection routes
 
 | Parameter | Rule |
 | --- | --- |
 | `q` | Optional. When present it must have at least one non-blank character and at most 200; otherwise 400 `invalid_query`. A query that folds to no search token (punctuation only) is also 400 `invalid_query`. Ranking and folding are the library's ([contract](../domain/admin-read-contract.md#air-123-query-contract)). On `/api/admin/films`, `queue` is required: `q` without `queue` is 400 `invalid_query`: catalogue Film search is [`GET /api/admin/film-search`](#canonical-film-search-and-detail) |
 | `queue` | Optional. Person: `localization-missing`, `localization-provisional`, `localization-conflict`, `external-id-conflict` of the [queue table](../domain/admin-read-contract.md#what-can-be-read-without-a-model-or-a-recompute). Film: the [live queues](#film-queues-live-reads). Otherwise 400 `unknown_queue` |
-| `q` and `queue` together | The queue filters the records first, the search pages the subset. Person collection search without a queue stays. Film collection search without a queue does not. |
+| `q` and `queue` together | The queue filters the records first, the search pages the subset. The legacy Person collection search without a queue stays. Film collection search without a queue does not. |
 | neither | 400 `invalid_query`: an empty request does not list the catalogue |
 | `limit` | Optional. Omitted means 25. Present, it must be an integer from 1 to 25 written as digits (`1`…`25`); `0`, `26`, `1.5`, `abc`, `+5` or an empty value are 400 `invalid_limit`, before any read. Detail routes and the overview ignore it |
 | `cursor` | The `nextCursor` of the previous page of the same route, query, queue, limit and pin. At most 4000 characters. A cursor of another snapshot, query, queue or limit is 400 `stale_cursor` |
 | `pin` | The `pin` of an earlier answer. Unparseable is 400 `invalid_pin`. Parseable but not the tuple just read is 409 `stale_pin` |
 
-Parameters are validated before the snapshot is read, so a bad `limit`, `q`, `queue` or `pin` costs no R2 request.
+`pin` and `cursor` below describe the snapshot routes; the live queues have their own cursors. Parameters are validated before the snapshot is read, so a bad `limit`, `q`, `queue` or `pin` costs no R2 request.
 
 ## Pin and cursor
 
