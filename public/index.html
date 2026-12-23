@@ -11,7 +11,7 @@
   <link rel="stylesheet" href="/person-page.css">
 </head>
 <body>
-  <header class="masthead"><div class="brand"><span class="brand-icon" aria-hidden="true">▶</span>в эфире<span class="brand-sub">/ watchlist</span></div><span class="demo-badge" id="connection-badge" title="Свежесть сохранённой программы">Загрузка программы</span></header>
+  <header class="masthead"><div class="brand"><span class="brand-icon" aria-hidden="true">▶</span>в эфире<span class="brand-sub">/ watchlist</span></div><nav class="main-nav" aria-label="Основная навигация"><a id="nav-home" href="/" data-return-home>Главная</a><a id="nav-films" href="/films" data-return-carry>Фильмы</a><a id="nav-people" href="/people" data-return-carry>Люди</a><a id="nav-events" href="/events" data-return-carry>События</a></nav><span class="demo-badge" id="connection-badge" title="Свежесть сохранённой программы">Загрузка программы</span></header>
   <main>
     <a class="return-home" id="return-home" data-return-home href="/" hidden>На главную</a>
     <section class="page-heading"><div><p class="eyebrow">ЛИЧНАЯ КИНОПРОГРАММА</p><h1>Что посмотреть</h1><p class="intro">Твои фильмы. Все показы в одном месте.</p></div><div class="snapshot" id="snapshot"><span id="snapshot-updated">Загрузка программы…</span><span class="snapshot-coverage" id="snapshot-coverage"></span></div></section>
@@ -147,8 +147,8 @@
         </section>
         <p id="film-screen-identity" hidden></p>
       </section>
-      <section id="people-screen" class="person-screen-root" hidden aria-label="Персоналии"><h1 tabindex="-1">Персоналии</h1><p role="status">Раздел пока недоступен.</p></section>
-      <section id="person-screen" class="person-screen-root" hidden aria-label="Персоналия"><h1 tabindex="-1">Персоналия</h1><p role="status">Страница человека пока недоступна.</p></section>
+      <section id="people-screen" class="person-screen-root" hidden aria-label="Люди"><h1 tabindex="-1">Люди</h1><p role="status">Раздел пока недоступен.</p></section>
+      <section id="person-screen" class="person-screen-root" hidden aria-label="Человек"><h1 tabindex="-1">Человек</h1><p role="status">Страница человека пока недоступна.</p></section>
       <section id="events-screen" class="events-main" hidden aria-label="События"></section>
     </div>
     <footer class="status-footer" aria-label="Состояние данных и прогнозов">
@@ -194,7 +194,7 @@
               <div data-integration="predictions"><dt>Прогнозы</dt><dd id="integration-predictions">—</dd></div>
               <div data-integration="posters" hidden><dt>Постеры</dt><dd id="integration-posters">—</dd></div>
               <div data-integration="metadata" hidden><dt>Метаданные</dt><dd id="integration-metadata">—</dd></div>
-            </dl><a class="status-events-link" id="status-integrations-events" href="/events" data-return-carry>События</a><a class="status-events-link" id="status-health-link" href="/admin/health" data-return-carry>Диагностика</a></section>
+            </dl><a class="status-events-link" id="status-health-link" href="/admin/health" data-return-carry>Диагностика</a></section>
           </div>
         </details>
         <a class="footer-admin-link" href="/admin" data-return-carry>Админка</a>

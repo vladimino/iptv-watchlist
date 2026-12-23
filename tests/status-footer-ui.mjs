@@ -23,7 +23,7 @@ const detailRows=(detailsBlock.replace(/<div data-integration="metadata" hidden>
 assert.ok(detailRows>=15&&detailRows<=21,'about fifteen to twenty-one readable rows (AIR-543 adds the Постеры integration row, AIR-593 Обогащение каталога, AIR-981 Обогащение персон) instead of the old thirty-three: '+detailRows);
 assert.match(footer,/data-integration="metadata" hidden/);
 assert.match(footer,/data-integration="person_enrichment" hidden><dt[^>]*>Обогащение персон<\/dt><dd id="integration-person">/,'AIR-981: a separate «Обогащение персон» row (details in tests/footer-person-enrichment.mjs)');
-assert.match(footer,/id="status-integrations-events" href="\/events" data-return-carry>События/,'AIR-376: a real /events link, not an in-page anchor');
+assert.doesNotMatch(footer,/href="\/events"|>События</,'events live in the main navigation, not in the footer');
 assert.match(footer,/id="status-health-link" href="\/admin\/health" data-return-carry>Диагностика/,'AIR-389: a link to the exact diagnostics in Admin Health');
 assert.doesNotMatch(footer,/wikidata|token|stack/i);
 for(const gone of ['Холодная очередь','Вне окна в кеше','Ждут фонового прогноза вне окна','Отложены до повтора','Текущий пакет','Следующий пакет','Исторический журнал','Каналы<','Проверено передач','Без метаданных','Названия требуют проверки','Последний запуск','Начат<','Добавлено','Ошибки<','По расписанию<'])assert.doesNotMatch(footer,new RegExp(gone),'removed from the user footer, kept in the API and the diagnostics: '+gone);
@@ -33,7 +33,7 @@ assert.match(footer,/кандидат — передача из EPG, котор�
 assert.doesNotMatch(html,/href="#activity-title"/,'no footer link scrolls to an anchor any more');
 assert.doesNotMatch(footer,/Фоновый прогноз заполняется|Серии и передачи исключаются|уникальных нормализованных названий|hash|prompt|token/i,'collapsed footer contains no old prose or debug data');
 assert.match(app,/statusDetails\.addEventListener\('toggle'/,'expand/collapse label follows native details state');
-assert.match(app,/\$\('#status-integrations-events'\)[\s\S]*?plainFilmActivation\(event\)[\s\S]*?openEventsScreen\(link\)/,'the footer events link opens the wide events view on a plain click and keeps native navigation for modified clicks');
+assert.match(app,/navEntry\('events',link=>openEventsScreen\(link\)\)/,'the navigation events link opens the wide events view on a plain click');
 assert.match(css,/\.status-footer \.footer-status\{[^}]*width:min\(100%,680px\)/,'footer grid has a bounded readable width');
 assert.match(css,/\.status-summary\{[^}]*grid-template-columns:max-content max-content[^}]*column-gap:18px[^}]*width:max-content[^}]*margin-inline:auto/,'desktop compact summary uses a centered content-sized grid');
 assert.match(css,/\.status-row\{display:contents\}/,'compact rows share one label/value grid');
