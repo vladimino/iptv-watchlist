@@ -12,6 +12,7 @@ import fs from 'node:fs';
 import vm from 'node:vm';
 import {database} from './film-person-authority.js';
 import {PersonalGuardError,documentGuardsCondition,validateGuardStatements,STAGE_OPEN_SQL,STAGE_OPEN_GUARD_SQL,LID_OWNER_GUARD_SQL} from './personal-guards.js';
+import {personalTouchStatements} from './personal-updated.js';
 export {STAGE_OPEN_SQL};
 
 // The retained comparator, with the two browser-style globals `observation()` needs to hash an observation id (the comparator itself uses neither).
@@ -173,8 +174,10 @@ async function apply(env,{filmId,kind,observation,sourceKey,stage='A',now=nowIso
    const replay=ambiguous!==null&&(decision.outcome==='unchanged'||decision.outcome==='older');
    return {outcome:decision.outcome,written:false,...(replay?{replay:true}:{}),rev:state.fact?Number(state.fact.rev):null};
   }
+  // AIR-1035: only a changed value is a change for «Недавно изменялись»; a bulk export import never is.
+  const touch=decision.factChanged&&observation.source!=='letterboxd_export'&&(!state.fact||state.fact.value!==columnValue(kind,observation.value))?await personalTouchStatements(db,filmId,now()):[];
   try{
-   await run(db,batch({stage,marker,state,kind,filmId,incoming:observation,sourceKey,decision,floorMode,now,guards:extra,compatBump,companions}));
+   await run(db,batch({stage,marker,state,kind,filmId,incoming:observation,sourceKey,decision,floorMode,now,guards:extra,compatBump,companions:[...companions,...touch]}));
   }catch(error){
    const text=message(error);
    if(FOREIGN_KEY.test(text))throw refuse('film_unknown',filmId,error);

@@ -45,6 +45,7 @@ import {parseTypedFilmId,resolveFilmIdentity} from './film-aggregate-resolver.js
 import {readAuthority,readServedMarker} from './film-person-authority.js';
 import {displayTitles as canonicalDisplayTitles} from './canonical-read-model.js';
 import {listAnticipated} from './film-anticipation.js';
+import {personalUpdatedPresent} from './personal-updated.js';
 
 export const FILM_SEARCH_CONTRACT='film-search/1';
 export const FILM_SEARCH_QUERY_MAX_CHARS=200;
@@ -60,7 +61,7 @@ export const FILM_SEARCH_PREFIX_TOP='\u{10FFFF}';
 const TOP=FILM_SEARCH_PREFIX_TOP;
 
 // Capabilities (decision 4). Basic search needs only the Film tables; everything keyed by another domain is typed unavailable until that domain delivers it.
-export const FILM_SEARCH_SORTS=Object.freeze({relevance:'available',alphabetical:'available',predicted_rating:'unavailable',own_rating:'unavailable',year:'unavailable',availability:'unavailable'});
+export const FILM_SEARCH_SORTS=Object.freeze({relevance:'available',alphabetical:'available',recent:'available',predicted_rating:'unavailable',own_rating:'unavailable',year:'unavailable',availability:'unavailable'});
 export const FILM_SEARCH_FILTERS=Object.freeze({watchlist:'available',anticipated:'available',year:'available',runtime:'available',genre:'available',available:'unavailable',rated:'available',watched:'available',has_prediction:'unavailable'});
 const FACETS=Object.freeze({watchlist:'available',anticipated:'available',year:'available',runtime:'available',genre:'available',availability:'unavailable',rated:'available',watched:'available',prediction:'unavailable'});
 // The same tables when the availability domain is injected.
@@ -153,7 +154,9 @@ export function parseFilmSearchRequest(input={},{availability=false}={}){
  if(direction!=='asc'&&direction!=='desc')throw bad('invalid_request','invalid_direction');
  const unavailableSort=(availability?WITH_AVAILABILITY.sorts:FILM_SEARCH_SORTS)[sort]==='unavailable';
  if(sort==='relevance'&&!text&&!identityOnly)throw bad('invalid_request','sort_requires_query');
- if(sort==='relevance'&&direction==='desc')throw bad('invalid_request','direction_not_supported');
+ if((sort==='relevance'||sort==='recent')&&direction==='desc')throw bad('invalid_request','direction_not_supported');
+ // AIR-1035: «Недавно изменялись» is a browse order.
+ if(sort==='recent'&&text)throw bad('invalid_request','sort_requires_browse');
  const filters={watchlist:null,yearMin:null,yearMax:null,runtimeMin:null,runtimeMax:null,genre:null};
  if(source.watchlist!=null&&source.watchlist!=='')filters.watchlist=bool(source.watchlist,'invalid_watchlist');
  // Present only when used, so the query digest of every other request is unchanged.
@@ -204,6 +207,8 @@ const SHAPES={
  // relevance phases: 0 tier 1 names, 1 tier 2 names, 2 tier 3 (gram or token driver)
  'relevance:0':['s','n'],'relevance:1':['s','s','n'],'relevance:2:gram':['s','n'],'relevance:2:token':['s','s','n'],
  'alphabetical:0':['s','s'],'alphabetical:1':['s'],
+ // recent phases: 0 changed Films by (time, film_id), 1 and 2 the others in alphabetical order (named, unnamed)
+ 'recent:0':['s','s'],'recent:1':['s','s'],'recent:2':['s'],
  // availability phases: 0 the valued Films by (rank, value, film_id), 1 the others by film_id
  'availability:0':['n','v','s'],'availability:1':['s'],
 };
@@ -222,8 +227,8 @@ export function decodeFilmSearchCursor(cursor,{availability=false}={}){
  const keys=['v','s','d','ph','k','dr','qd','x','g'];
  if(availability&&payload&&Object.hasOwn(payload,'a'))keys.push('a');
  const ok=payload&&typeof payload==='object'&&!Array.isArray(payload)&&Object.keys(payload).length===keys.length&&keys.every(key=>Object.hasOwn(payload,key))
-  &&payload.v===1&&(payload.s==='relevance'||payload.s==='alphabetical'||(availability&&payload.s==='availability'))&&(payload.d==='asc'||payload.d==='desc')
-  &&Number.isInteger(payload.ph)&&payload.ph>=0&&payload.ph<=(payload.s==='relevance'?2:1)
+  &&payload.v===1&&(payload.s==='relevance'||payload.s==='alphabetical'||payload.s==='recent'||(availability&&payload.s==='availability'))&&(payload.d==='asc'||payload.d==='desc')
+  &&Number.isInteger(payload.ph)&&payload.ph>=0&&payload.ph<=(payload.s==='relevance'||payload.s==='recent'?2:1)
   &&typeof payload.qd==='string'&&/^[0-9a-f]{16}$/.test(payload.qd)&&(payload.x===null||(typeof payload.x==='string'&&FILM_ID.test(payload.x)))
   &&(payload.g===null||Number.isInteger(payload.g))&&(!keys.includes('a')||availabilityBinding(payload.a));
  if(!ok)throw bad('invalid_cursor','shape');
@@ -559,6 +564,42 @@ async function walk(ctx,spec){
  return {emitted,next,workBound:(ctx.halted||ctx.spent>=ctx.workBound)&&next!==null};
 }
 
+// ---- «Недавно изменялись» (AIR-1035) ---------------------------------------------------------------------------------------------
+const UNTOUCHED=' AND NOT EXISTS (SELECT 1 FROM film f WHERE f.id=film_search_sort.film_id AND f.personal_updated_at IS NOT NULL)';
+async function fetchRecent(ctx,ph,pos,n){
+ if(ph===0){
+  const sql='SELECT personal_updated_at AS at,id FROM film INDEXED BY film_personal_updated WHERE personal_updated_at IS NOT NULL'+(pos?' AND (personal_updated_at,id)<(?,?)':'')+' ORDER BY personal_updated_at DESC,id DESC LIMIT ?';
+  return (await read(ctx,sql,[...(pos||[]),n],'probeStatements')).map(row=>({pos:[row.at,row.id],filmId:row.id}));
+ }
+ // A watched or rating filter drives the unchanged Films by their personal facts, as the alphabetical order does.
+ const source=personalSource(ctx.request.filters),params=source?source.params:[];
+ const only=source?' AND film_id IN (SELECT x.film_id FROM personal_fact x WHERE '+source.where+')':'';
+ if(ph===1){
+  const sql='SELECT sort_key,film_id FROM film_search_sort WHERE unnamed=0'+only+(pos?' AND (sort_key,film_id)>(?,?)':'')+UNTOUCHED+' ORDER BY sort_key,film_id LIMIT ?';
+  return (await read(ctx,sql,[...params,...(pos||[]),n],'probeStatements')).map(row=>({pos:[row.sort_key,row.film_id],filmId:row.film_id}));
+ }
+ const sql="SELECT film_id FROM film_search_sort WHERE unnamed=1 AND sort_key=''"+only+(pos?' AND film_id>?':'')+UNTOUCHED+' ORDER BY film_id LIMIT ?';
+ return (await read(ctx,sql,[...params,...(pos||[]),n],'probeStatements')).map(row=>({pos:[row.film_id],filmId:row.film_id}));
+}
+// A changed Film must also be a row of the search catalog.
+const RECENT_SPEC={phases:3,fetch:fetchRecent,decide:(ctx,ph,rows)=>decideAlphabetical(ctx,rows,{member:ph===0})};
+// The complete candidate set of a selective filter, ordered the same way.
+async function recentSet(ctx,source){
+ const set=await setSurvivors(ctx,source);
+ if(!set)return null;
+ const at=new Map();
+ for(const group of chunks(set.survivors.map(item=>item.filmId)))for(const row of await read(ctx,`SELECT id,personal_updated_at AS at FROM film WHERE id IN (${placeholders(group)}) AND personal_updated_at IS NOT NULL`,group,'probeStatements'))at.set(row.id,row.at);
+ const changed=set.survivors.filter(item=>at.has(item.filmId)).sort((a,b)=>cmp(at.get(b.filmId),at.get(a.filmId))||cmp(b.filmId,a.filmId));
+ const others=set.survivors.filter(item=>!at.has(item.filmId)).sort((a,b)=>alphaOrder(a,b,false));
+ const row=(item,pos)=>({filmId:item.filmId,pos,decision:{filmId:item.filmId,tier:null,name:null}});
+ const lists=[changed.map(item=>row(item,[at.get(item.filmId),item.filmId])),...[0,1].map(unnamed=>others.filter(item=>item.unnamed===unnamed).map(item=>row(item,alphaPosition(item).k)))];
+ const order=(ph,a,b)=>ph===0?cmp(b[0],a[0])||cmp(b[1],a[1]):ph===1?cmp(a[0],b[0])||cmp(a[1],b[1]):cmp(a[0],b[0]);
+ ctx.spent+=set.candidates;
+ // The set is already bounded by `setMax`; the walk only pages it.
+ ctx.workBound=ctx.spent+set.candidates+1;
+ return walk(ctx,{phases:3,fetch:listFetch(lists,order),decide:(_,ph,rows)=>listDecisions(rows)});
+}
+
 const RELEVANCE_SPEC={phases:3,fetch:fetchRelevance,decide:decideRelevance};
 const ALPHA_SPEC={phases:2,fetch:fetchSort,decide:(ctx,ph,rows)=>decideAlphabetical(ctx,rows)};
 
@@ -858,12 +899,14 @@ async function authorityGate(ctx,close=false){
 }
 
 export async function searchFilms(env,input,deps={}){
- const request=input&&Object.hasOwn(input,'mode')&&Object.hasOwn(input,'filters')&&Object.hasOwn(input,'translation')?input:parseFilmSearchRequest(input,{availability:Boolean(deps.availability)});
+ let request=input&&Object.hasOwn(input,'mode')&&Object.hasOwn(input,'filters')&&Object.hasOwn(input,'translation')?input:parseFilmSearchRequest(input,{availability:Boolean(deps.availability)});
  const ctx=context(env,request,deps);
+ // AIR-1035: before migration 0096 the recent order is the alphabetical one.
+ if(request.sort==='recent'&&!(await personalUpdatedPresent(ctx.db)))ctx.request=request={...request,sort:'alphabetical'};
  ctx.capabilities=deps.availability?WITH_AVAILABILITY:{sorts:FILM_SEARCH_SORTS,filters:FILM_SEARCH_FILTERS,facets:FACETS};
  // An identity lookup has no order and no filter to apply.
  const usesAvailability=Boolean(deps.availability)&&request.mode!=='identity'&&(request.sort==='availability'||Object.hasOwn(request.filters,'available')||Object.hasOwn(request.filters,'soon'));
- const cursorSort=request.sort==='relevance'||(request.sort==='availability'&&usesAvailability)?request.sort:'alphabetical';
+ const cursorSort=request.sort==='relevance'||(request.sort==='recent'&&!deps.availability)||(request.sort==='availability'&&usesAvailability)?request.sort:'alphabetical';
  const started=ctx.now();
  const digest=queryDigest(request);
  let cursor=null;
@@ -915,6 +958,10 @@ export async function searchFilms(env,input,deps={}){
   try{({plan,traversal}=await searchWithAvailability(ctx));}catch(error){return refuseAvailability(error);}
  }else if(request.mode!=='identity'){
   if(request.sort==='relevance'){plan='relevance';traversal=await walk(ctx,RELEVANCE_SPEC);}
+  else if(request.sort==='recent'){
+   const source=!personalSource(request.filters)&&await setSource(ctx),done=source&&await recentSet(ctx,source);
+   if(done){plan='set:'+source.kind;traversal=done;}else{plan='walk:recent';traversal=await walk(ctx,RECENT_SPEC);}
+  }
   else if(personalSource(request.filters)){plan='personal';traversal=await walk(ctx,personalSpec(personalSource(request.filters)));}
   else{
    const source=await setSource(ctx);

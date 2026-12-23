@@ -14,9 +14,9 @@
 //  - only the filters the reader answers are offered (Watchlist, genre, year; AIR-1035), so nothing can broaden silently.
 const CatalogSearch=(()=>{
  const PATH='/api/catalog/search',CARDS_PATH='/api/catalog/film-cards',CARDS_MAX=50,LIMIT=25,DEBOUNCE_MS=300,AUTO_CONTINUE_MAX=3,QUERY_MAX_CHARS=200;
- const SORTS=['relevance','alphabetical'];
+ const SORTS=['recent','relevance','alphabetical'];
  // The order options are built here, not in the page markup: the programme page keeps no `relevance` sort in its markup (AIR-626), this is the catalog's own order.
- const SORT_LABELS={relevance:'По релевантности',alphabetical:'По названию'};
+ const SORT_LABELS={recent:'Недавно изменялись',relevance:'По релевантности',alphabetical:'По названию'};
  const FILM_ID=/^film:[\x21-\x7e]{1,200}$/;
  const esc=value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
  const text=value=>typeof value==='string'?value:'';
@@ -66,14 +66,15 @@ const CatalogSearch=(()=>{
  }
 
  // ---- request --------------------------------------------------------------------------------------------------------------------
- // Relevance has no meaning without text (the reader answers 400 `sort_requires_query`), so a browse is always alphabetical and relevance is never sent.
+ // Relevance needs text and «Недавно изменялись» needs a browse (the reader answers 400 otherwise): the default order is one or the other (AIR-1035).
  const trimmed=query=>String(query??'').trim();
- const effectiveSort=(query,sort)=>trimmed(query)&&sort!=='alphabetical'?'relevance':'alphabetical';
+ const effectiveSort=(query,sort)=>sort==='alphabetical'?'alphabetical':trimmed(query)?'relevance':'recent';
  function requestPath({query,sort,anticipated,filters,cursor}={}){
   const params=new URLSearchParams();
   const q=trimmed(query);
   if(q)params.set('q',q);
-  if(!q||effectiveSort(q,sort)==='alphabetical')params.set('sort','alphabetical');
+  const order=effectiveSort(q,sort);
+  if(order!=='relevance')params.set('sort',order);
   if(anticipated)params.set('anticipated','true');
   for(const [name,param] of Object.entries(FILTER_PARAMS))if(filters?.[name])params.set(param,filters[name]);
   for(const [param,value] of Object.entries({...SEEN_PARAMS[filters?.seen],...RATE_PARAMS[filters?.rate]}))params.set(param,value);
@@ -223,6 +224,8 @@ const CatalogSearch=(()=>{
     view.sort.value=effectiveSort(model.query,model.sort);
     const relevance=[...(view.sort.options||[])].find(option=>option.value==='relevance');
     if(relevance)relevance.disabled=browse();
+    const recent=[...(view.sort.options||[])].find(option=>option.value==='recent');
+    if(recent)recent.disabled=!browse();
    }
    if(view.anticipated)view.anticipated.checked=model.anticipated;
    paintFilters();
@@ -367,7 +370,8 @@ const CatalogSearch=(()=>{
     else{clearTimer(model.timer);model.timer=null;model.pending=false;model.controller?.abort?.();model.seq++;model.loading=false;paint();}
    },
    setSort(sort){
-    const next=SORTS.includes(sort)?sort:'relevance';
+    // «Недавно изменялись» is the default state, not a second URL value.
+    const next=sort==='alphabetical'?'alphabetical':'relevance';
     if(next===model.sort)return;
     model.sort=next;writeLocation();if(model.on){invalidate();clearTimer(model.timer);model.timer=null;}paint();if(model.on)load({reset:true});
    },

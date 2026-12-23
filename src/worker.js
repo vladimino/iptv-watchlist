@@ -1761,6 +1761,8 @@ async function commitStartedMark(env,{previous,mark,filmId}){
  }
  return StartedEventsD1.commitMarkVisible(env,{previous,mark,filmId,legacyWrite:event=>writeEvent(env,event)});
 }
+// AIR-1035: «Начал просмотр» set or unset is a change of the Film; a mark whose Film no longer resolves has none.
+async function touchStarted(env,lookup){if(lookup.state==='found'&&lookup.film.filmId&&typeof PersonalUpdated!=='undefined')await PersonalUpdated.touchFilm(env,lookup.film.filmId,new Date().toISOString());}
 async function setStarted(env,body){
  if(typeof body.id!=='string'||!/^[a-zA-Z0-9_-]{1,80}$/.test(body.id)||typeof body.started!=='boolean')return json({error:'Invalid film or state'},400);
  // AIR-549 stage 2: the store is chosen by the Started marker of this request. A marker that cannot be read, or a held one, refuses the write before any read of a Film or any write; there is no R2 fallback after `d1`.
@@ -1814,13 +1816,13 @@ async function setStarted(env,body){
    if(again.state==='closed'||again.state==='d1')return json({error:STARTED_UNAVAILABLE},503);
    if(again.writes==='held')return json({error:STARTED_READ_ONLY},503);
    await env.BUCKET.put(key,JSON.stringify({id:body.id,started:body.started,startedAt:body.started?at:null,lastEvent:event}),{httpMetadata:{contentType:'application/json'},customMetadata:{started:String(body.started)}});
-   await writeEvent(env,event);return json({id:body.id,started:body.started});
+   await writeEvent(env,event);await touchStarted(env,lookup);return json({id:body.id,started:body.started});
   }
   // A transition must never overwrite an event that may not have reached the journal: the stored event is delivered first (an idempotent write under its own id). If that delivery fails the
   // request fails and nothing is committed, so the earlier transition stays recoverable and is never replaced unwritten. The new Event is delivered after the mark commit; a request that dies in between is
   // repaired by the same-state repeat above. The verified canonical film id of THIS transition travels with the witness (undefined = inherit the earlier proof, as the adapter documents).
   const committed=await commitStartedMark(env,{previous,mark:{id:body.id,started:body.started,startedAt:body.started?at:null,lastEvent:event},filmId:named&&found?found.filmId:undefined});
-  if(committed.ok)return json({id:body.id,started:body.started});
+  if(committed.ok){await touchStarted(env,lookup);return json({id:body.id,started:body.started});}
   if(committed.stage==='commit'&&committed.reason==='conflict'&&attempt<2){
    // Another request committed this id first: decide again on the state it left. A same-state winner turns this request into the idempotent repeat of the winner's event.
    const fresh=await StartedD1.readMark(env,body.id);

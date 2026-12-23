@@ -2,6 +2,7 @@
 // Consumption is derived at read time and nothing deletes a consumed row but the next "on", "off" and the manual watched mark. While the table is absent every caller behaves as before.
 import {database,many,one} from './film-person-authority.js';
 import {madridDayKey} from './domain/orchestration-policy.js';
+import {touchFilm} from './personal-updated.js';
 
 export const ANTICIPATION_CONTRACT='anticipated/1';
 
@@ -55,11 +56,14 @@ export async function readAnticipation(env,filmId){
 
 export async function setAnticipation(env,filmId,anticipated,{now=Date.now}={}){
  const db=database(env);
+ const before=await readAnticipation(env,filmId);
  if(anticipated){
   const ms=now();
   await db.prepare(SUBSCRIBE_SQL).bind(filmId,new Date(ms).toISOString(),madridDayKey(ms)).run();
  }else await clearAnticipation(env,filmId);
- return readAnticipation(env,filmId);
+ const after=await readAnticipation(env,filmId);
+ if(after.anticipated!==before.anticipated)await touchFilm(env,filmId,new Date(now()).toISOString());
+ return after;
 }
 
 function unavailable(){const error=new Error('anticipated_unavailable');error.code='anticipated_unavailable';return error;}

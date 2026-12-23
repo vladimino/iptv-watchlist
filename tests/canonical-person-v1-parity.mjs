@@ -607,6 +607,8 @@ const duringCapture = (copy, effect, late = false) => { let fired = false; const
     'letterboxd-lid-attach.js': {tables: ['film', 'film_external_id'], guard: 'revision'},
     // AIR-767 O5: dormant dictionary demotion. UPDATE person_dimension + INSERT/UPDATE person_alias in the same fenced batch as fenced.BUMP (person kind). Worker does not import it.
     'person-dictionary-demotion.js': {tables: ['person_alias', 'person_dimension'], guard: 'revision'},
+    // AIR-1035: the display-order timestamp film.personal_updated_at only; no captured fact, so it bumps no canonical_revision.
+    'personal-updated.js': {tables: ['film'], guard: 'display'},
     'person-enrichment-writer.js': {tables: ['person_localization_source', 'person_record_alias'], guard: 'revision'},
     // writes through a dynamic table name (`${spec.table}`), so the scan below cannot see it; pinned by name
     'localization-sources.js': {tables: ['person_localization_source'], guard: 'revision', dynamic: true},
@@ -629,6 +631,7 @@ const duringCapture = (copy, effect, late = false) => { let fired = false; const
     const text = fs.readFileSync(file, 'utf8');
     if (entry.guard === 'revision') assert.ok(bump.test(text) || /\bBUMP\b|bumpFor|bumpStatement|WITNESS_BUMP/.test(text), name + ' bumps canonical_revision in the writing batch');
     else if (entry.guard === 'discovery') assert.ok(/discovery_authority/.test(text) && /discovery_lease/.test(text) && /film_discovery_unproven/.test(text), name + ' is fenced by the discovery authority and by a proven historical attribution, not by the film revision');
+    else if(entry.guard === 'display') assert.deepEqual([...text.matchAll(/UPDATE film SET (\w+)/g)].map(match => match[1]), ['personal_updated_at', 'personal_updated_at'], name + ' writes the display-order timestamp only');
     else assert.ok(/owner_review_authority/.test(text) && /generation/.test(text), name + ' is fenced by the owner-review marker generation');
   }
 }
