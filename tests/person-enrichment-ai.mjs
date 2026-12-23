@@ -94,10 +94,20 @@ assert.equal(chat.accepted.length,6);assert.equal(chat.complete,true);assert.equ
 assert.deepEqual(sent.chat_template_kwargs,{enable_thinking:false});
 const full=Array.from({length:MAX_BATCH},(_,i)=>({id:'person:h/'+String(i).padStart(64,'0'),original:'Name '+i}));
 await runBatch({runner:async(model,body)=>{sent=body;return completion('[]');},items:full});
-assert.ok(sent.max_tokens>=MAX_BATCH*120,'room for a full batch: '+sent.max_tokens);
+assert.ok(sent.max_completion_tokens>=MAX_BATCH*120,'room for a full batch: '+sent.max_completion_tokens);assert.equal(sent.max_tokens,undefined);
 for(const [output,reason] of [[completion(JSON.stringify(good).slice(0,80),{finish_reason:'length'}),'truncated'],[completion(null,{finish_reason:'length'}),'truncated'],[completion(null),'no_content'],[completion(null,{refusal:'I cannot help with that'}),'refusal'],[completion(null,{finish_reason:'content_filter'}),'content_filter'],[{choices:[]},'no_content'],[{},'unknown_shape'],[completion('Sorry'),'malformed_json'],[completion('[]'),'no_usable_item']]){
  const verdict=await runBatch({runner:async()=>output,items});
  assert.equal(verdict.unusable,reason);assert.equal(verdict.accepted.length,0);assert.equal(verdict.retry.length,6,reason);
  assert.equal(verdict.batchFailure,reason==='no_usable_item'?null:reason);
 }
+// a well-formed answer whose items are low confidence, invalid or null is not a broken response, also for a single-Person retry
+for(const entry of [{ru:good[0].ru,confidence:'low'},{ru:'Bruce',confidence:'high'},{ru:'',confidence:'high'},{ru:null}]){
+ const verdict=await runBatch({runner:async()=>completion(JSON.stringify([{id:good[0].id,...entry}])),items:items.slice(0,1)});
+ assert.equal(verdict.unusable,null,JSON.stringify(entry));assert.equal(verdict.batchFailure,null);
+}
+// nothing positionally recognisable is broken
+for(const answer of [[...good].reverse(),[{id:'person:eval/zzz',ru:'Икс',confidence:'high'}],[null,{}]])assert.equal((await runBatch({runner:async()=>completion(JSON.stringify(answer)),items})).unusable,'no_usable_item');
+// usage is read where the choices are
+const nested=await runBatch({runner:async()=>({result:completion(JSON.stringify(good))}),items});
+assert.equal(nested.accepted.length,6);assert.equal(nested.cost.known,true);assert.equal(nested.cost.outputTokens,180);
 console.log('person enrichment ai: ok');

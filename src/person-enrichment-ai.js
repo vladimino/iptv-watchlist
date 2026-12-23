@@ -14,6 +14,8 @@ export const PRICING=Object.freeze({
 export const nativeRunner=env=>env&&env.AI&&typeof env.AI.run==='function'?(model,input)=>env.AI.run(model,input):null;
 export const DEFAULT_MODEL='@cf/google/gemma-4-26b-a4b-it';
 export const MAX_BATCH=20;
+// AIR-1003 (owner decision): after this many readable answers that did not settle the Person, the model is not asked about the same input again. A broken response or a thrown runner is not an attempt.
+export const ATTEMPT_CAP=5;
 
 export function assertModel(model){
  if(RETIRED_MODELS.includes(model))throw Object.assign(new Error('person_ai_model_retired'),{code:'person_ai_model_retired',model});
@@ -104,22 +106,26 @@ export function readReply(output){
  const raw=output?.response??output?.result?.response??output?.result??null;
  return raw===null?{raw,failure:'unknown_shape'}:{raw,failure:null};
 }
+// Rejections of an entry that does not answer the id of its position.
+const UNPLACED=new Set(['unknown_id','duplicate_id','reordered']);
 // Room for the longest ids and names of a full batch. It is an upper bound only: the billed cost follows the tokens actually generated.
 export const maxTokensFor=count=>Math.min(4096,256+count*150);
 // One batch through an injected runner: runner(model,{messages}) -> chat completion or {response|result}, with usage. Nothing is retried here (the durable step owns retry); the outcome says which ids to retry.
-// `batchFailure` says the response as a whole could not be read; `unusable` is set whenever the call settled no id at all (a billed call with nothing to show).
+// `batchFailure` says the response as a whole could not be read; `unusable` is set only for a broken response: unreadable, or an array with no entry for a known id in its position. A well-formed answer whose items are
+// null, low confidence or invalid is an ordinary per-item result, and so is an empty array for a single Person (that Person was left unanswered).
 export async function runBatch({runner,model=DEFAULT_MODEL,items,promptVersion=PROMPT_VERSION}){
  assertModel(model);
  const prompt=buildPrompt(items,{promptVersion});
  const digest=await inputDigest({model,promptVersion,items});
- const output=await runner(model,{messages:[{role:'system',content:prompt.system},{role:'user',content:prompt.user}],max_tokens:maxTokensFor(items.length),temperature:0,
-  // Both priced models reason by default and their reasoning tokens are spent from `max_tokens` (model input schema: `chat_template_kwargs.enable_thinking`, default true).
+ const output=await runner(model,{messages:[{role:'system',content:prompt.system},{role:'user',content:prompt.user}],max_completion_tokens:maxTokensFor(items.length),temperature:0,
+  // Both priced models reason by default and their reasoning tokens are spent from that bound (model input schema: `chat_template_kwargs.enable_thinking`, default true).
   chat_template_kwargs:{enable_thinking:false}});
  const {raw,failure}=readReply(output);
  const verdict=failure?{accepted:[],retry:items.map(item=>item.id),rejected:[{id:null,reason:failure}],complete:false}:validateBatch(items,raw);
  const batchFailure=failure??verdict.rejected.find(entry=>entry.reason==='malformed_json'||entry.reason==='not_array')?.reason??null;
- const unusable=verdict.retry.length===items.length?batchFailure??'no_usable_item':null;
- return {...verdict,batchFailure,unusable,model,promptVersion:prompt.version,inputDigest:digest,cost:costOf(model,output?.usage)};
+ const recognised=(items.length===1&&verdict.rejected.length===0)||verdict.accepted.length>0||verdict.rejected.some(entry=>entry.id!==null&&!UNPLACED.has(entry.reason));
+ const unusable=batchFailure??(recognised?null:'no_usable_item');
+ return {...verdict,batchFailure,unusable,model,promptVersion:prompt.version,inputDigest:digest,cost:costOf(model,output?.usage??output?.result?.usage)};
 }
 // Offline evaluation over a fixture set: expected is Map id -> acceptable Russian spellings. Quality = accepted-and-correct / items; cost is the billable token cost, not the free allowance.
 export function evaluate(items,expected,verdict){
