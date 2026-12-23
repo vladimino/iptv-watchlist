@@ -14,6 +14,12 @@ const LetterboxdFacts=(()=>{
   if(typeof PersonalStageA==='undefined'||typeof PersonalStageA.stageAMarker!=='function')return {authority:'legacy'};
   return PersonalStageA.stageAMarker(env);
  }
+ // AIR-996: the marker of a reader with a pre-flip document path. An unreadable or held flipped stage refuses: the frozen documents are never its fallback.
+ async function flippedOrLegacy(env){
+  const marker=await stageAAuthority(env);
+  if(marker.authority==='unavailable')throw new FactsError('stage_a_unavailable',marker.reason||'stage_not_open');
+  return marker;
+ }
  function factsDb(env){return env&&typeof env.prepare==='function'?env:env?.DB;}
 
  class FactsError extends Error{constructor(code,message){super(message||code);this.code=code;}}
@@ -398,7 +404,7 @@ function recordRatingChange(record,incoming,effective){
   return linkFilm(env,{letterboxd:String(lid)},{expectKey:'lb-'+String(lid),noTmdb:true,extra});
  }
  async function resolveAlias(env,alias){
-  const marker=await stageAAuthority(env);
+  const marker=await flippedOrLegacy(env);
   if(marker.authority==='d1'){
    const db=factsDb(env);
    if(!db||typeof db.prepare!=='function')return null;
@@ -413,7 +419,7 @@ function recordRatingChange(record,incoming,effective){
  // The winner is the greater of the stored rating and the films-list floor. Null and absence are not a rating.
  async function confirmedFilmRating(env,lid,cache){
   if(!LID.test(String(lid||'')))return null;
-  const marker=await stageAAuthority(env);
+  const marker=await flippedOrLegacy(env);
   if(marker.authority==='d1'){
    const db=factsDb(env);
    if(!db||typeof db.prepare!=='function')return null;
@@ -770,7 +776,7 @@ function recordRatingChange(record,incoming,effective){
  // that already holds tmdb:<n> is reused; no record is ever merged here.
  // Movie ids already linked to a fact. A rated-archive identity check uses this so a second short code cannot claim the same movie.
  async function knownMovieIds(env){
-  const marker=await stageAAuthority(env);
+  const marker=await flippedOrLegacy(env);
   if(marker.authority==='d1'){
    const db=factsDb(env);
    if(!db||typeof db.prepare!=='function')return [];
