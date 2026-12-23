@@ -22,6 +22,8 @@ The owner saw the delivered «Программа» section of ADR 0284 and accep
 6. **Filters work over the whole feed of the channel**, including paging, anchoring and restore on Back and reload. Sidebar channel and category counters count only the shows that match. An empty result says «На этом канале нет показов под выбранные фильтры.»
 7. **Phone** (at most 760 px): a button «<channel> · фильтры» opens the sidebar.
 
+8. **Live state.** While the guide is on screen and its tab visible, the index is read again at least every 10 minutes, by the same path as the return to a hidden tab: channel, filters, scroll position and opened cards stay, a running read is not doubled. The progress bar, the show on air and the «Архив с …» line move by the clock without a request. When the index is replaced, a view smaller than a page is filled with later shows only, never with earlier ones above the reader (amends the «at least one page» of ADR 0284 decision 4). This replaces «no polling» of ADR 0284 for this screen only.
+
 ### Data of the filters
 
 Each `films` entry of `GET /api/guide/index` is `[filmId, runtimeMinutes|null, watchlist, watched]`, `watchlist` and `watched` each `1`, `0` or `null`; `facts: {watchlist, watched}` is `'ok'` or `'unavailable'`. `null` matches «Все» only. A fact that is not `'ok'` disables its filter with «сейчас недоступно» and counts as «Все».
@@ -32,4 +34,4 @@ As in the accepted mockup, the feed has no «Сейчас» line and the page op
 
 ## Unchanged
 
-The window of the index, the reads, show and Film identity, the effective rows, the order, paging sizes, the failure states and the absence of polling are those of ADR 0284.
+The window of the index, the reads, show and Film identity, the effective rows, the order, paging sizes, and the failure states are those of ADR 0284.

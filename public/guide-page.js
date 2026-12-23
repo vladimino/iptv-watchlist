@@ -2,7 +2,7 @@
 // ADR 0284 decisions 4 to 6, amended by ADR 0287: the «Программа» section. The window index of shows is read as a whole, the browser orders, filters,
 // counts and pages it, one channel at a time, and card facts are read by `film.id` for the cards of the view only. No server cursor, no polling. Rendering of one card belongs to app.js.
 const GuideModel = (() => {
-  const ARCHIVE_MS = 72 * 3600000, PAGE = 24, BEFORE_NOW = 2, AFTER_NOW = 8, VIEW_MAX = 240;
+  const ARCHIVE_MS = 72 * 3600000, REFRESH_MS = 600000, PAGE = 24, BEFORE_NOW = 2, AFTER_NOW = 8, VIEW_MAX = 240;
   const cmp = (a, b) => a < b ? -1 : a > b ? 1 : 0;
   // The total order of decision 4: (start, channelId, filmId). It also orders a Show key that is no longer in the list.
   const compare = (a, b) => a.start - b.start || cmp(String(a.channelId), String(b.channelId)) || cmp(String(a.filmId), String(b.filmId));
@@ -69,7 +69,8 @@ const GuideModel = (() => {
     const {from, to} = range(list, view), start = Math.max(0, from - PAGE);
     return viewOf(list, start, Math.min(to, start + VIEW_MAX));
   }
-  // The index was replaced: keep as many shows before the anchor and from it onwards as the old view had; at least one page.
+  // The index was replaced: keep as many shows before the anchor and from it onwards as the old view had. A smaller view is filled to a page
+  // with later shows only, so a repeated read never grows the feed above the anchor.
   // A missing anchor gives its place to the next show in order.
   function reanchor(oldList, view, anchor, newList) {
     const old = range(oldList, view);
@@ -79,7 +80,7 @@ const GuideModel = (() => {
     const before = at - old.from, after = old.to - at;
     const next = Math.min(lowerBound(newList, anchor), newList.length - 1);
     let from = Math.max(0, next - before), to = Math.min(newList.length, next + after);
-    if (to - from < PAGE) {to = Math.min(newList.length, from + PAGE); from = Math.max(0, to - PAGE);}
+    if (to - from < PAGE) {to = Math.min(newList.length, from + PAGE); from = Math.max(0, Math.min(from, to - Math.min(PAGE, before + after)));}
     return {view: viewOf(newList, from, to), anchor: keyOf(newList[next])};
   }
   // The next show in order for a key that may be gone: the first one not before it, else the last one; -1 in an empty list.
@@ -95,7 +96,7 @@ const GuideModel = (() => {
     const at = nextAt(list, anchor);
     return {view: viewOf(list, Math.min(from, at), Math.max(to, at + 1)), anchor: keyOf(list[at])};
   }
-  return {effective, matching, ARCHIVE_MS, PAGE, VIEW_MAX, nextAt, settle, compare, keyOf, idOf, flatten, alive, byChannel, range, initialView, extendLater, extendEarlier, reanchor};
+  return {effective, matching, REFRESH_MS, ARCHIVE_MS, PAGE, VIEW_MAX, nextAt, settle, compare, keyOf, idOf, flatten, alive, byChannel, range, initialView, extendLater, extendEarlier, reanchor};
 })();
 
 const GuidePage = (() => {
@@ -113,6 +114,8 @@ const GuidePage = (() => {
   let index = null, shows = [], indexPromise = null, indexError = false, unavailable = false;
   const cards = new Map(), stale = new Map(), requested = new Set();
   let search = '', panelOpen = false, restore = null, noPast = false;
+  // When the index was last asked for: a visible guide asks again after GuideModel.REFRESH_MS (ADR 0287).
+  let readAt = 0;
   // True from opening on top of the page until the owner does something: arriving cards then never scroll the header away.
   let onTop = false;
   // `filters` is the owner's choice; `picked` is true while the channel came from the storage or from the first category, not from the address.
@@ -144,6 +147,7 @@ const GuidePage = (() => {
   function readIndex() {
     if (indexPromise) return indexPromise;
     const asked = channel;
+    readAt = now();
     indexPromise = (async () => {
       try {
         const body = await getJson('/api/guide/index' + (asked ? '?channel=' + encodeURIComponent(asked) : ''));
@@ -411,7 +415,7 @@ const GuidePage = (() => {
   // Every repaint keeps the first visible card at the same screen position.
   function paint(keep) {
     if (!active || !root) return;
-    const anchor = keep || (restore || onTop ? null : anchorCard());
+    const anchor = keep || (restore || onTop && !(window.scrollY > 0) ? null : anchorCard());
     if (index) {
       const settled = M.settle(list(), view, restore?.anchor?.key, now());
       view = settled.view;
@@ -429,16 +433,25 @@ const GuidePage = (() => {
     arm();
   }
 
-  // One timer to the next moment a label changes or a show leaves the window.
+  // One timer to the next moment a label changes, a show leaves the window or the index is due to be read again. No read while the tab is hidden:
+  // the return to it reads at once.
+  const due = () => !document.hidden && now() - readAt >= M.REFRESH_MS;
+  function tick() {
+    if (!active) return;
+    if (due() && !indexPromise) refresh();
+    paint();
+    readCards();
+  }
   function arm() {
     clearTimeout(timer);
     const time = now();
     // Once a minute the window line and the progress of the show on air move.
     let next = index ? time + 60000 : Infinity;
+    if (index && readAt + M.REFRESH_MS > time) next = Math.min(next, readAt + M.REFRESH_MS);
     for (const show of M.alive(shows, time)) {
       for (const at of [show.start, show.end ?? (show.runtime > 0 ? show.start + show.runtime * 60000 : null), show.start + M.ARCHIVE_MS]) if (at > time && at < next) next = at;
     }
-    if (next !== Infinity) timer = setTimeout(() => {paint(); readCards();}, Math.min(next - time + 20, 3600000));
+    if (next !== Infinity) timer = setTimeout(tick, Math.min(next - time + 20, 3600000));
   }
 
   // The view and the first visible show live in the history entry, so Back and a reload return to them.

@@ -50,6 +50,9 @@ assert.equal(M.alive([show(NOW - 72 * HOUR), show(NOW - 72 * HOUR + 1)], NOW).le
   const next = [...list, ...inserted].sort(M.compare);
   const moved = M.reanchor(list, view, anchor, next), {from, to} = M.range(next, moved.view), at = next.findIndex(s => s.filmId === 'f50');
   assert.deepEqual([at - from, to - at, M.compare(moved.anchor, anchor)], [10, 20, 0]);
+  // Near the end of the list a small view (the first one) gains no earlier show.
+  const end = M.initialView(list, list[90].start), again = M.reanchor(list, end, M.keyOf(list[89]), list);
+  assert.equal(M.range(list, again.view).from, M.range(list, end).from);
   // A removed anchor gives its place to the next show; an index that shrank keeps at least a page.
   assert.equal(M.reanchor(list, view, anchor, list.filter((_, i) => i !== 50)).anchor.filmId, 'f51');
   const small = M.reanchor(list, {first: M.keyOf(list[50]), last: M.keyOf(list[52])}, M.keyOf(list[51]), list);
