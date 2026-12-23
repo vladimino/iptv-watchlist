@@ -15,6 +15,11 @@ const MUTANTS=[
  ['a page is bounded',"limit>ADMIN_LIVE_BATCH)","limit>ADMIN_LIVE_BATCH*2)"],
  ['a missing Film row is typed',"if(!row)return {id:filmId,storedId:key,filmId,state:'not_found'};","if(!row)return {id:filmId,storedId:key,filmId};"],
  ['an unreadable domain is named',"catch(error){unavailable['metadata-failed']=error.code;}","catch(error){}"],
+ ['a historical name stays provisional',"name?.accepted!=null?dictionaryNameStatus(name.status)","name?.accepted!=null?'reviewed'"],
+ ['stored review conflicts keep feeding the Film queue',"const conflicts=mergeConflicts(named.localizationConflicts,conflictItems(entry?.localizationConflicts,'review'));","const conflicts=named.localizationConflicts;"],
+ ['stored review conflicts keep feeding the Person queue',"mergeConflicts(conflictItems(name.conflicts,'canonical'),reviewed)","conflictItems(name.conflicts,'canonical')"],
+ ['a programme name stands in for a missing accepted name',"const preferred=accepted??programmeName;","const preferred=accepted;"],
+ ['unreadable owner reviews are not zero',"if(reviews.reason)for(const code of LOCALIZATION_QUEUES)unavailable[code]=reviews.reason;\n const items=","const items="],
  ['a retired Person is typed',"if(redirects.has(id))return [id,{state:'redirected',to:redirects.get(id)}];",""],
 ];
 const original=fs.readFileSync(SOURCE,'utf8');

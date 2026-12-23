@@ -326,9 +326,27 @@ const CREDIT_ARGS=`a(film_d,limit_d,film_a,limit_a) AS (SELECT ?,?,?,?)`;
 const ARG=name=>`(SELECT ${name} FROM a)`;
 const CREDIT_COLUMNS='rank,role,ordinal,person_id,role_id,name,probe_full,name_facts,original';
 export const CREDIT_SELECTION_SQL=`SELECT ${CREDIT_COLUMNS} FROM (WITH ${CREDIT_ARGS} SELECT ${CREDIT_COLUMNS} FROM (${CREDIT_PROBE('director',0,ARG('film_d'),ARG('limit_d'))} UNION ALL ${CREDIT_PROBE('actor',1,ARG('film_a'),ARG('limit_a'))} UNION ALL ${CANONICAL_CREDIT_PROBE('director',0,ARG('film_d'),ARG('limit_d'))} UNION ALL ${CANONICAL_CREDIT_PROBE('actor',1,ARG('film_a'),ARG('limit_a'))})) ORDER BY rank,ordinal,person_id`;
-// The People of a SET of Films (bound as one JSON id list): the holders of the same canonical credit records and roles the selection above reads, without its display cap, because a population is never truncated
-// (ADR 0273 section 2). Keyset by Person id. Canonical mode only: the caller proves the mode. tests/admin-live-reader.mjs holds it equal to the union of the per-Film selection.
-export const CREDIT_HOLDERS_SQL="SELECT DISTINCT r.person_id AS person_id FROM json_each(?) f INNER JOIN film_person_credit_record c ON c.film_id=f.value AND c.role IN ('director','actor') INNER JOIN person_record r ON r.record_id=c.record_id WHERE r.person_id>? ORDER BY r.person_id LIMIT ?";
+// The actors of one Film that a programme record carries: the legacy Watchlist display record keeps the first ten (parseFilm of src/sources.js; tests/admin-live-reader.mjs pins the equality). Directors are not cut.
+export const PROGRAMME_ACTOR_LIMIT=10;
+// The canonical credit rows of a SET of Films (bound as one JSON id list), for the programme People: one statement that reads one row per credit and no other table (`person_id` is the maintained copy of the
+// record's current Person). The order, the one-holder-per-role rule and the cap of the per-Film selection above are applied by programmeHolders. Canonical mode only: the caller proves the mode.
+export const PROGRAMME_CREDITS_SQL="SELECT c.film_id AS film_id,c.role AS role,c.person_id AS person_id,c.record_id AS record_id,c.source AS source,c.source_ordinal AS source_ordinal FROM json_each(?) f CROSS JOIN film_person_credit_record c ON c.film_id=f.value AND c.role IN ('director','actor')";
+// The holders those rows give a programme record: every director and the first PROGRAMME_ACTOR_LIMIT actors of each Film, in the selection's order (source rank, source ordinal, record id, source). Sorted by
+// Person id. tests/admin-live-reader.mjs holds it equal to the selection.
+export function programmeHolders(rows){
+ const order=(a,b)=>(a.source==='legacy'?0:1)-(b.source==='legacy'?0:1)||a.source_ordinal-b.source_ordinal||(a.record_id<b.record_id?-1:a.record_id>b.record_id?1:a.source<b.source?-1:a.source>b.source?1:0);
+ const roles=new Map();
+ for(const row of rows){const key=row.film_id+'\u0000'+row.role;if(!roles.has(key))roles.set(key,[]);roles.get(key).push(row);}
+ const holders=new Set();
+ for(const list of roles.values()){
+  const seen=new Set();
+  for(const row of list.sort(order)){
+   if(row.role==='actor'&&seen.size>=PROGRAMME_ACTOR_LIMIT)break;
+   seen.add(row.person_id);holders.add(row.person_id);
+  }
+ }
+ return [...holders].sort();
+}
 // Canonical-mode statement for a reader that has already proven mode 'canonical' (catalogEmbeddedCast): the legacy probes are not sent, name facts and original
 // are computed once over the union of the two role arms, and a row of rank -1 and role 'guard' is returned when the mode is not 'canonical' at statement time
 // (the same-statement guard of CREDIT_SELECTION_SQL, which otherwise would answer with no rows). The caller must refuse a guard row and keeps its own

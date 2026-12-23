@@ -342,14 +342,18 @@ Not current behavior: the sections above stay the contract until a surface switc
 
 | Function | Answer |
 | --- | --- |
-| `readAdminLivePopulation(env, {kind, population, after, limit})` | one keyset page of at most 500: `{kind, population, runId, readAt, items, next}`. Programme Films are keyed by the stored member key; programme People (holders of the mapped Films' canonical credits) and both all-catalogue lists by canonical id. `next` is null only at exhaustion. |
-| `readAdminLiveFilms(env, members)` | records in the shape `src/domain/admin-query.js` judges, plus `unavailable` |
+| `readAdminLiveProgramme(env, {kind, aliases})` | every programme record of one kind under one gate: `{kind, runId, readAt, items, unavailable}` |
+| `readAdminLivePopulation(env, {kind, population, after, limit})` | one keyset page of at most 500: `{kind, population, runId, readAt, items, next}`. Programme Films are keyed by the stored member key; programme People and both all-catalogue lists by canonical id. `next` is null only at exhaustion. |
+| `readAdminLiveFilms(env, members, {runId})` | records in the shape `src/domain/admin-query.js` judges, plus `unavailable` |
 | `readAdminLiveNameFacts(env, personIds, {aliases})` | per Person the shared preferred name, the key states of the canonical Person card, or `redirected` / `not_found`; four statements per batch, one more for aliases |
-| `readAdminLivePeople(env, personIds, {aliases})` | the queue-library records over those facts |
+| `readAdminLivePeople(env, personIds, {aliases, runId})` | the queue-library records over those facts |
+| `countAdminLiveConflictAdditions(env)` | Films and People the live `localization-conflict` queue adds over today's (`scripts/admin-live-conflict-count.mjs` runs it read-only against D1) |
 
-- **Mapping.** A member whose key has no claim, a claim held by more than one Film, a retired owner or an unreadable key stays a row with `filmId: null` and `mapping` `no_film`, `claim_conflict`, `retired` or `invalid_key`. It has identity `unresolved` and no other fact. The claim rule is the admission writer's (`typedClaimVerdict`).
-- **Films.** Titles are the shared display title resolver's (`title.state` `value`, `absent`, `conflict` or `unavailable`). `localization-conflict` is its owner conflict, its held values (lower automatic sources included) and `localization_conflict` rows. Metadata is missing when there is no `film_metadata` row; `failed` is a `needs_attention` `core` or `credits` state, with `enrichmentState` saying whether the Film has any state.
-- **Unreadable facts.** The record omits the field (or carries `null`) and `unavailable` names the queue code with a reason: it must never be counted as zero.
+- **Mapping.** A member whose key has no claim, a claim held by more than one Film, a retired owner or an unreadable key stays a row with `filmId: null` and `mapping` `no_film`, `claim_conflict`, `retired` or `invalid_key`. It has identity `unresolved` and nothing else to judge. The claim rule is the admission writer's (`typedClaimVerdict`).
+- **Programme People.** The holders of the mapped Films' canonical credits: every director and the first ten actors of each Film.
+- **Films.** Titles are the shared display title resolver's (`title.state` `value`, `absent`, `conflict` or `unavailable`). `localization-conflict` is its owner conflict, its held values (lower automatic sources included), `localization_conflict` rows and the owner review's stored conflicts; each item names its `origin`. Metadata is missing when there is no `film_metadata` row; `failed` is a `needs_attention` `core` or `credits` state, with `enrichmentState` saying whether the Film has any state.
+- **People.** The preferred value is the owner-reviewed or accepted name; without one, a programme name that differs from the original stands in as `provisional`. Owner and external names are `reviewed`, AI and historical names `provisional`.
+- **Programme copy.** With a `runId` (and always in the whole-programme read) the run's programme document adds search inputs and the stand-in name. All-catalogue records have no such inputs, so their search finds canonical values, claims, record role ids and owner-review aliases only.
+- **Unreadable facts.** The record omits the field (or carries `null`) and `unavailable` names the queue code with a reason: it must never be counted as zero. Unreadable owner reviews make the three localization queues unavailable.
 
-`tests/admin-live-reader.mjs` compares the reader with today's projection of the same data and lists every intended queue difference.
-
+`tests/admin-live-reader.mjs` compares the reader with today's projection of the same data and lists every intended queue and population difference. Cost: [measurement](../../evidence/architecture/air-1023-admin-live-reader-cost-2026-12-23.md).

@@ -15,7 +15,7 @@
 import {CANONICAL_CREDIT_SELECTION_SQL,CREDIT_SELECTION_SQL,PERSON_NAME_FACTS_SQL,PERSON_ORIGINAL_SQL,database,failed,many,one,readAuthority,readBatch,readServedMarker,readSource} from './film-person-authority.js';
 import {resolvePersonId} from './canonical-person-key.js';
 import {declaredLanguage} from './localization-sources.js';
-import {canonicalCreditName} from './domain/canonical-person-read-model.js';
+import {canonicalCreditName,dictionaryNameStatus} from './domain/canonical-person-read-model.js';
 import {FILMOGRAPHY_MAX_LIMIT,readCanonicalPerson,readPersonFilmography} from './canonical-person-reader.js';
 
 export const ADMISSION_READ_CHUNK=80;
@@ -1037,8 +1037,7 @@ export async function catalogPeopleFromD1(env,ids,gate){
     if(out[role])continue;
     let named;try{named=canonicalCreditName(row,declaredLanguage);}catch{throw failed('canonical_read_unavailable');}
     if(!named.accepted)continue;
-    const reviewed=named.status==='owner'||named.status==='external';
-    out[role]={name:named.accepted,status:reviewed?'reviewed':'provisional',canonicalStatus:named.status,...(named.conflicts&&named.conflicts.length?{conflict:true}:{}),...(named.status==='owner'?{authority:'owner'}:{})};
+    out[role]={name:named.accepted,status:dictionaryNameStatus(named.status),canonicalStatus:named.status,...(named.conflicts&&named.conflicts.length?{conflict:true}:{}),...(named.status==='owner'?{authority:'owner'}:{})};
     continue;
    }
    const role=row.role_id;

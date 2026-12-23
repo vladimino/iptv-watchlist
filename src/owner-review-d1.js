@@ -376,7 +376,7 @@ export async function loadForRead(env){
  return {ok:true,unavailable:false,body:snap.body,mode:'d1',revision:revisionOf(snap.generation)};
 }
 
-function ownerText(entry){
+export function ownerText(entry){
  const localization=entry?.localization;
  return localization&&localization.status==='reviewed'&&localization.provenance?.authority==='owner'&&localization.value?localization.value:null;
 }

@@ -107,6 +107,7 @@ function keyEntries(recordIds,assertionRows){
  }
  return entries;
 }
+const byKey=(a,b)=>(a.scheme<b.scheme?-1:a.scheme>b.scheme?1:a.value<b.value?-1:a.value>b.value?1:0);
 export async function externalIdProjection(db,person,recordIds,assertionRows){
  const list=[...keyEntries(recordIds,assertionRows).values()];
  for(let at=0;at<list.length;at+=KEY_BATCH){
@@ -114,7 +115,7 @@ export async function externalIdProjection(db,person,recordIds,assertionRows){
   const holders=await keyHolders(db,chunk.map(item=>[item.scheme,item.value]));
   for(const item of chunk)judgeHolder(item,person,holders.get(item.scheme+'\u0000'+item.value));
  }
- return list.sort((a,b)=>(a.scheme<b.scheme?-1:a.scheme>b.scheme?1:a.value<b.value?-1:a.value>b.value?1:0));
+ return list.sort(byKey);
 }
 // Who holds each [scheme,value] pair now, in ONE statement (the pairs are one bound JSON list).
 async function keyHolders(db,pairs){
@@ -136,7 +137,7 @@ export async function externalIdProjectionBatch(db,persons){
  const holders=pairs.size?await keyHolders(db,[...pairs.values()]):new Map();
  return new Map(built.map(({personId,entries})=>{
   for(const [key,entry] of entries)judgeHolder(entry,personId,holders.get(key));
-  return [personId,[...entries.values()]];
+  return [personId,[...entries.values()].sort(byKey)];
  }));
 }
 // The revision a claim stores is the revision its HOLDER has after this batch: the current one, plus one when this batch bumps that Person. Never another Person's revision.
