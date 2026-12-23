@@ -397,4 +397,26 @@ for(const [label,page] of [['404',()=>res(404)],['unreadable page',()=>res(200,'
  assert.ok(letterboxd>before.letterboxd&&tmdb>before.tmdb,label+': at the retry time both sources are asked together again');
 }
 
+{ // the park moves `retry_at` only: what the TMDB step stored stays, and a TMDB row backing off for itself is not asked because Letterboxd is
+ const body=extra=>res(200,JSON.stringify({id:491,release_date:'1999-03-30',runtime:100,overview:'s',poster_path:'/p.jpg',original_title:'Original',genres:[{id:18,name:'G'}],credits:{cast:[],crew:[]},translations:{translations:[]},images:{posters:[]},...extra}));
+ const run=async(label,{tmdbAnswer,page,ticks})=>{
+  const {file,db}=await world();
+  canonicalOpen(file);
+  lacking(file,491);seen(file,491);
+  sqlite(file,coreRow('film:tmdb_491','due').replace("'tmdb',0","'letterboxd',0"));
+  let tmdb=0,nowMs=CLOSED_MS;
+  const fetchImpl=async url=>{url=String(url);if(url.startsWith('https://api.themoviedb.org/')){tmdb++;return tmdbAnswer();}if(url.startsWith('https://query.wikidata.org/'))return res(200,JSON.stringify({results:{bindings:[]}}));return page();};
+  for(let i=0;i<ticks;i++){await Drain.drain(db,{runId:label+i,clock:()=>new Date(nowMs).toISOString(),tools:noPage,fetchImpl});nowMs+=2*60000;}
+  return {tmdb,row:rows(file,"SELECT source_version,failures,failure_class,retry_at,json_extract(film_json,'$.coverage.anchorDigest') AS digest FROM catalog_enrichment_state WHERE film_id='film:tmdb_491' AND part='core' AND source='tmdb'")[0]};
+ };
+ const settled=await run('park-kept',{tmdbAnswer:()=>body(),page:()=>res(404),ticks:1});
+ assert.ok(settled.row.source_version&&settled.row.digest,'the stored version and coverage survive the park '+JSON.stringify(settled.row));
+ assert.ok(settled.row.retry_at,'and the row is parked');
+ const incomplete=await run('park-repair',{tmdbAnswer:()=>body({genres:undefined}),page:()=>res(404),ticks:1});
+ assert.equal(incomplete.row.failures,1,'the TMDB repair counter survives '+JSON.stringify(incomplete.row));
+ assert.equal(incomplete.row.failure_class,'repairable');
+ const own=await run('own-backoff',{tmdbAnswer:()=>res(404),page:()=>res(503),ticks:5});
+ assert.equal(own.tmdb,1,'a TMDB row backing off for its own 404 is not asked with every Letterboxd retry');
+}
+
 console.log('catalog-enrichment D7 SLA: numbered-chain handoff, three Film cases inside 10 min, K≤5, live backlog O-2a, no-fact background, typed absence, unknown≠absent, ceiling breach, fairness, Diary precedence behind Watchlist, failing Letterboxd page backs off the core');
