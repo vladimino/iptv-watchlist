@@ -700,6 +700,32 @@ async function catalogWatchedRoute(request,env,url){
   throw error;
  }
 }
+// ADR 0285 (AIR-1049): «Особо жду». GET/HEAD read the active subscriptions and write nothing (ADR 0107); an unreadable or absent table or Diary domain is a typed 503, never an empty list.
+// POST is idempotent set-state: the typed id is resolved by the existing identity read (a redirect is followed to the survivor, no title is read) and the answer is read back after the write.
+async function anticipatedRoute(request,env,url){
+ const fault=()=>json({error:'The anticipated list is not readable right now',code:'anticipated_unavailable'},503);
+ if(request.method==='GET'||request.method==='HEAD'){
+  let items;
+  try{items=await FilmAnticipation.listAnticipated(env);}catch{return request.method==='HEAD'?new Response(null,{status:503,headers:{'Cache-Control':'no-store'}}):fault();}
+  if(request.method==='HEAD')return new Response(null,{status:200,headers:{'Cache-Control':'no-store'}});
+  return json({contract:FilmAnticipation.ANTICIPATION_CONTRACT,items});
+ }
+ if(request.method!=='POST')return json({error:'Method not allowed'},405);
+ if(request.headers.get('Origin')!==url.origin)return json({error:'Origin not allowed'},403);
+ if(!/^application\/json(\s*;|$)/i.test(request.headers.get('Content-Type')||''))return json({error:'Expected application/json'},415);
+ const text=await request.text();
+ if(text.length>512)return json({error:'Request too large'},400);
+ let body;try{body=JSON.parse(text);}catch{return json({error:'Invalid JSON'},400);}
+ const invalid=()=>json({error:'Expected exactly id (typed film id) and anticipated (boolean)',code:'invalid_request'},400);
+ const keys=body&&typeof body==='object'&&!Array.isArray(body)?Object.keys(body).sort():[];
+ if(keys.join()!=='anticipated,id'||typeof body.id!=='string'||typeof body.anticipated!=='boolean')return invalid();
+ let found;
+ try{found=await FilmAggregateResolver.resolveFilmIdentity(env,body.id);}catch{return fault();}
+ if(found.verdict==='invalid')return invalid();
+ if(found.verdict==='unavailable')return fault();
+ if(found.verdict!=='found'&&found.verdict!=='redirected')return json({error:'Film is not a canonical Film',code:'film_not_in_catalog'},409);
+ try{return json(await FilmAnticipation.setAnticipation(env,found.filmId,body.anticipated));}catch{return fault();}
+}
 // The generation's own copy of a published document, strictly pinned: with a published pointer an absent copy fails closed instead of
 // falling back to the shared public keys (the shared `loadJSON` fallback is unchanged for other routes). Shared by the catalog routes.
 // `options.project` (catalog only, AIR-586) is the DiscoveryAuthority projection: applied row by row to a D1 catalog, and to the parsed object of an
@@ -3794,6 +3820,7 @@ async function routeRequest(request,env,execution){
    return json(answered.body,answered.status);
   }}
   if(url.pathname==='/api/catalog/watched')return await catalogWatchedRoute(request,env,url);
+  if(url.pathname==='/api/anticipated')return await anticipatedRoute(request,env,url);
   if(url.pathname==='/api/status'&&request.method==='GET')return json(await syncStatus(env));
   if(url.pathname==='/api/integrations/tmdb/status'&&request.method==='GET'){
    if(!env.TMDB_API_READ_ACCESS_TOKEN)return json({connected:false,stage:'missing_secret'},503);

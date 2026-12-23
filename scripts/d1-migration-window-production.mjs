@@ -374,6 +374,7 @@ export async function execute(command,{binding,ctx={track:()=>{}},params={},cloc
  if(params.window==='v86')return executeV86(command,{binding,ctx,params,clock,root});
  if(params.window==='v87')return executeV87(command,{binding,ctx,params,clock,root});
  if(params.window==='v88')return executeV88(command,{binding,ctx,params,clock,root});
+ if(params.window==='v94')return executeV94(command,{binding,ctx,params,clock,root});
  if(params.window==='v93')return executeV93(command,{binding,ctx,params,clock,root});
  if(params.window==='v92')return executeV92(command,{binding,ctx,params,clock,root});
  if(params.window==='v91')return executeV91(command,{binding,ctx,params,clock,root});
@@ -454,17 +455,17 @@ export function parseArgs(argv){
   parsed[OPTIONS[arg]]=next;index++;
  }
  const command=commands[0]?commands[0].slice(2):'status';
- if(parsed.window!==undefined&&parsed.window!=='v56'&&parsed.window!=='v58'&&parsed.window!=='v67'&&parsed.window!=='v68'&&parsed.window!=='v69'&&parsed.window!=='v70'&&parsed.window!=='v71'&&parsed.window!=='v73'&&parsed.window!=='v74'&&parsed.window!=='v75'&&parsed.window!=='v76'&&parsed.window!=='v77'&&parsed.window!=='v78'&&parsed.window!=='v79'&&parsed.window!=='v80'&&parsed.window!=='v81'&&parsed.window!=='v82'&&parsed.window!=='v83'&&parsed.window!=='v86'&&parsed.window!=='v87'&&parsed.window!=='v88'&&parsed.window!=='v89'&&parsed.window!=='v90'&&parsed.window!=='v91'&&parsed.window!=='v92'&&parsed.window!=='v93')throw new OperatorStop('usage',2);
+ if(parsed.window!==undefined&&parsed.window!=='v56'&&parsed.window!=='v58'&&parsed.window!=='v67'&&parsed.window!=='v68'&&parsed.window!=='v69'&&parsed.window!=='v70'&&parsed.window!=='v71'&&parsed.window!=='v73'&&parsed.window!=='v74'&&parsed.window!=='v75'&&parsed.window!=='v76'&&parsed.window!=='v77'&&parsed.window!=='v78'&&parsed.window!=='v79'&&parsed.window!=='v80'&&parsed.window!=='v81'&&parsed.window!=='v82'&&parsed.window!=='v83'&&parsed.window!=='v86'&&parsed.window!=='v87'&&parsed.window!=='v88'&&parsed.window!=='v89'&&parsed.window!=='v90'&&parsed.window!=='v91'&&parsed.window!=='v92'&&parsed.window!=='v93'&&parsed.window!=='v94')throw new OperatorStop('usage',2);
  if(parsed.target===undefined){
   if(command!=='status'||parsed.window)throw new OperatorStop('target_required',2);
   return {report:{configured:false,writes:false,writeState:'none'}};
  }
  if(parsed.target!==PRODUCTION_DATABASE_NAME)throw new OperatorStop('target_invalid',2);
- const v93=parsed.window==='v93',v56=parsed.window==='v56',v58=parsed.window==='v58',v67=parsed.window==='v67',v68=parsed.window==='v68',v69=parsed.window==='v69',v70=parsed.window==='v70',v71=parsed.window==='v71',v73=parsed.window==='v73',v74=parsed.window==='v74',v75=parsed.window==='v75',v76=parsed.window==='v76',v77=parsed.window==='v77',v78=parsed.window==='v78',v79=parsed.window==='v79',v80=parsed.window==='v80',v81=parsed.window==='v81',v82=parsed.window==='v82',v83=parsed.window==='v83',v86=parsed.window==='v86',v87=parsed.window==='v87',v88=parsed.window==='v88',v89=parsed.window==='v89',v90=parsed.window==='v90',v91=parsed.window==='v91',v92=parsed.window==='v92';
+ const v94=parsed.window==='v94',v93=parsed.window==='v93',v56=parsed.window==='v56',v58=parsed.window==='v58',v67=parsed.window==='v67',v68=parsed.window==='v68',v69=parsed.window==='v69',v70=parsed.window==='v70',v71=parsed.window==='v71',v73=parsed.window==='v73',v74=parsed.window==='v74',v75=parsed.window==='v75',v76=parsed.window==='v76',v77=parsed.window==='v77',v78=parsed.window==='v78',v79=parsed.window==='v79',v80=parsed.window==='v80',v81=parsed.window==='v81',v82=parsed.window==='v82',v83=parsed.window==='v83',v86=parsed.window==='v86',v87=parsed.window==='v87',v88=parsed.window==='v88',v89=parsed.window==='v89',v90=parsed.window==='v90',v91=parsed.window==='v91',v92=parsed.window==='v92';
  if(command==='status'){if(Object.keys(parsed).some(key=>key!=='target'&&key!=='window'))throw new OperatorStop('usage',2);return {command,params:parsed.window?{window:parsed.window}:{}};}
  if(parsed.confirm!=='apply')throw new OperatorStop('confirm',2);
  const through=Number(parsed.through),start=Number(parsed.start);
- const targets=v93?V93_TARGETS:v92?V92_TARGETS:v91?V91_TARGETS:v90?V90_TARGETS:v89?V89_TARGETS:v88?V88_TARGETS:v87?V87_TARGETS:v86?V86_TARGETS:v83?V83_TARGETS:v82?V82_TARGETS:v81?V81_TARGETS:v80?V80_TARGETS:v79?V79_TARGETS:v78?V78_TARGETS:v77?V77_TARGETS:v76?V76_TARGETS:v75?V75_TARGETS:v74?V74_TARGETS:v73?V73_TARGETS:v71?V71_TARGETS:v70?V70_TARGETS:v69?V69_TARGETS:v68?V68_TARGETS:v67?V67_TARGETS:v58?V58_TARGETS:v56?V56_TARGETS:TARGETS,base=v93?V93_BASE:v92?V92_BASE:v91?V91_BASE:v90?V90_BASE:v89?V89_BASE:v88?V88_BASE:v87?V87_BASE:v86?V86_BASE:v83?V83_BASE:v82?V82_BASE:v81?V81_BASE:v80?V80_BASE:v79?V79_BASE:v78?V78_BASE:v77?V77_BASE:v76?V76_BASE:v75?V75_BASE:v74?V74_BASE:v73?V73_BASE:v71?V71_BASE:v70?V70_BASE:v69?V69_BASE:v68?V68_BASE:v67?V67_BASE:v58?V58_BASE:v56?V56_BASE:BASE_VERSION,end=v93?V93_END:v92?V92_END:v91?V91_END:v90?V90_END:v89?V89_END:v88?V88_END:v87?V87_END:v86?V86_END:v83?V83_END:v82?V82_END:v81?V81_END:v80?V80_END:v79?V79_END:v78?V78_END:v77?V77_END:v76?V76_END:v75?V75_END:v74?V74_END:v73?V73_END:v71?V71_END:v70?V70_END:v69?V69_END:v68?V68_END:v67?V67_END:v58?V58_END:v56?V56_END:CHECKPOINT_B;
+ const targets=v94?V94_TARGETS:v93?V93_TARGETS:v92?V92_TARGETS:v91?V91_TARGETS:v90?V90_TARGETS:v89?V89_TARGETS:v88?V88_TARGETS:v87?V87_TARGETS:v86?V86_TARGETS:v83?V83_TARGETS:v82?V82_TARGETS:v81?V81_TARGETS:v80?V80_TARGETS:v79?V79_TARGETS:v78?V78_TARGETS:v77?V77_TARGETS:v76?V76_TARGETS:v75?V75_TARGETS:v74?V74_TARGETS:v73?V73_TARGETS:v71?V71_TARGETS:v70?V70_TARGETS:v69?V69_TARGETS:v68?V68_TARGETS:v67?V67_TARGETS:v58?V58_TARGETS:v56?V56_TARGETS:TARGETS,base=v94?V94_BASE:v93?V93_BASE:v92?V92_BASE:v91?V91_BASE:v90?V90_BASE:v89?V89_BASE:v88?V88_BASE:v87?V87_BASE:v86?V86_BASE:v83?V83_BASE:v82?V82_BASE:v81?V81_BASE:v80?V80_BASE:v79?V79_BASE:v78?V78_BASE:v77?V77_BASE:v76?V76_BASE:v75?V75_BASE:v74?V74_BASE:v73?V73_BASE:v71?V71_BASE:v70?V70_BASE:v69?V69_BASE:v68?V68_BASE:v67?V67_BASE:v58?V58_BASE:v56?V56_BASE:BASE_VERSION,end=v94?V94_END:v93?V93_END:v92?V92_END:v91?V91_END:v90?V90_END:v89?V89_END:v88?V88_END:v87?V87_END:v86?V86_END:v83?V83_END:v82?V82_END:v81?V81_END:v80?V80_END:v79?V79_END:v78?V78_END:v77?V77_END:v76?V76_END:v75?V75_END:v74?V74_END:v73?V73_END:v71?V71_END:v70?V70_END:v69?V69_END:v68?V68_END:v67?V67_END:v58?V58_END:v56?V56_END:CHECKPOINT_B;
  if(!targets.includes(through)||!/^\d+$/.test(parsed.through))throw new OperatorStop('usage',2);
  // v56 only: the expiry of the external quiet proof the L3 plan supplies for exactly this invocation (UTC, `...Z`). Required there; the historical window does not take it.
  let quietUntilMs=null;
@@ -489,7 +490,7 @@ export function parseArgs(argv){
  }else if(parsed.servingUntil!==undefined)throw new OperatorStop('usage',2);
  if(!/^\d+$/.test(parsed.start||'')||start<base||start>=end)throw new OperatorStop('usage',2);
  if(!/^[0-9a-f]{64}$/.test(parsed.manifestSha256||'')||!/^[0-9a-f]{64}$/.test(parsed.operatorSha256||''))throw new OperatorStop('usage',2);
- return {command,params:{through,start,manifestSha256:parsed.manifestSha256,operatorSha256:parsed.operatorSha256,...(v56||v58||v67||v68||v69||v70||v71||v73||v74||v75||v76||v77||v78||v79||v80||v81||v82||v83||v86||v87||v88||v89||v90||v91||v92||v93?{window:v93?'v93':v92?'v92':v91?'v91':v90?'v90':v89?'v89':v88?'v88':v87?'v87':v86?'v86':v83?'v83':v82?'v82':v81?'v81':v80?'v80':v79?'v79':v78?'v78':v77?'v77':v76?'v76':v75?'v75':v74?'v74':v73?'v73':v71?'v71':v70?'v70':v69?'v69':v68?'v68':v67?'v67':v58?'v58':'v56',...(v56||v58||v67||v68||v70?{quietUntilMs}:{}),...(v68?{flagOffUntilMs}:{}),...(v70?{servingUntilMs}:{})}:{})}};
+ return {command,params:{through,start,manifestSha256:parsed.manifestSha256,operatorSha256:parsed.operatorSha256,...(v56||v58||v67||v68||v69||v70||v71||v73||v74||v75||v76||v77||v78||v79||v80||v81||v82||v83||v86||v87||v88||v89||v90||v91||v92||v93||v94?{window:v94?'v94':v93?'v93':v92?'v92':v91?'v91':v90?'v90':v89?'v89':v88?'v88':v87?'v87':v86?'v86':v83?'v83':v82?'v82':v81?'v81':v80?'v80':v79?'v79':v78?'v78':v77?'v77':v76?'v76':v75?'v75':v74?'v74':v73?'v73':v71?'v71':v70?'v70':v69?'v69':v68?'v68':v67?'v67':v58?'v58':'v56',...(v56||v58||v67||v68||v70?{quietUntilMs}:{}),...(v68?{flagOffUntilMs}:{}),...(v70?{servingUntilMs}:{})}:{})}};
 }
 
 // The production binding reads through allStrict: a response without a result array is an error, never an empty table. A statement without bound parameters is sent exactly as
@@ -535,7 +536,7 @@ export async function runD1MigrationWindowProduction({argv=process.argv,env=proc
   const any=writeState!=='none';
   let postState,bookmarkAfter=null;
   if(any){
-   try{postState=ctx.window==='v93'?(stop.details?.state||{readable:false}):ctx.window==='v92'?(stop.details?.state||{readable:false}):ctx.window==='v91'?(stop.details?.state||{readable:false}):ctx.window==='v90'?(stop.details?.state||{readable:false}):ctx.window==='v89'?(stop.details?.state||{readable:false}):ctx.window==='v88'?(stop.details?.state||{readable:false}):ctx.window==='v87'?(stop.details?.state||{readable:false}):ctx.window==='v86'?(stop.details?.state||{readable:false}):ctx.window==='v83'?(stop.details?.state||{readable:false}):ctx.window==='v82'?(stop.details?.state||{readable:false}):ctx.window==='v81'?(stop.details?.state||{readable:false}):ctx.window==='v80'?(stop.details?.state||{readable:false}):ctx.window==='v79'?(stop.details?.state||{readable:false}):ctx.window==='v78'?v78View(await readV78(binding,{clock,root,ceiling:ctx.beforeImage?.maxRowid})):ctx.window==='v77'?v77View(await readV77(binding,{clock,root,ceiling:ctx.beforeImage?.maxRowid})):ctx.window==='v76'?v76View(await readV76(binding,{clock,root})):ctx.window==='v75'?v75View(await readV75(binding,{clock,root})):ctx.window==='v74'?v74View(await readV74(binding,{clock,root})):ctx.window==='v73'?v73View(await readV73(binding,{clock,root})):ctx.window==='v71'?v71View(await readV71(binding,{clock,root,sampleMaxRowid:ctx.beforeImage?.facts?.sampleMaxRowid})):ctx.window==='v70'?v70View(await readV70(binding,{clock,root})):ctx.window==='v69'?v69View(await readV69(binding,{clock,root})):ctx.window==='v68'?v68View(await readV68(binding,{clock,root})):ctx.window==='v67'?v67View(await readV67(binding,{clock,root})):ctx.window==='v58'?v58View(await readV58(binding,{clock,root})):ctx.window==='v56'?v56View(await readV56(binding,{clock,root})):view(await readState(binding,{clock,root}));}catch{postState={readable:false};}
+   try{postState=ctx.window==='v94'?(stop.details?.state||{readable:false}):ctx.window==='v93'?(stop.details?.state||{readable:false}):ctx.window==='v92'?(stop.details?.state||{readable:false}):ctx.window==='v91'?(stop.details?.state||{readable:false}):ctx.window==='v90'?(stop.details?.state||{readable:false}):ctx.window==='v89'?(stop.details?.state||{readable:false}):ctx.window==='v88'?(stop.details?.state||{readable:false}):ctx.window==='v87'?(stop.details?.state||{readable:false}):ctx.window==='v86'?(stop.details?.state||{readable:false}):ctx.window==='v83'?(stop.details?.state||{readable:false}):ctx.window==='v82'?(stop.details?.state||{readable:false}):ctx.window==='v81'?(stop.details?.state||{readable:false}):ctx.window==='v80'?(stop.details?.state||{readable:false}):ctx.window==='v79'?(stop.details?.state||{readable:false}):ctx.window==='v78'?v78View(await readV78(binding,{clock,root,ceiling:ctx.beforeImage?.maxRowid})):ctx.window==='v77'?v77View(await readV77(binding,{clock,root,ceiling:ctx.beforeImage?.maxRowid})):ctx.window==='v76'?v76View(await readV76(binding,{clock,root})):ctx.window==='v75'?v75View(await readV75(binding,{clock,root})):ctx.window==='v74'?v74View(await readV74(binding,{clock,root})):ctx.window==='v73'?v73View(await readV73(binding,{clock,root})):ctx.window==='v71'?v71View(await readV71(binding,{clock,root,sampleMaxRowid:ctx.beforeImage?.facts?.sampleMaxRowid})):ctx.window==='v70'?v70View(await readV70(binding,{clock,root})):ctx.window==='v69'?v69View(await readV69(binding,{clock,root})):ctx.window==='v68'?v68View(await readV68(binding,{clock,root})):ctx.window==='v67'?v67View(await readV67(binding,{clock,root})):ctx.window==='v58'?v58View(await readV58(binding,{clock,root})):ctx.window==='v56'?v56View(await readV56(binding,{clock,root})):view(await readState(binding,{clock,root}));}catch{postState={readable:false};}
    if(readBookmarkAfter)try{bookmarkAfter=await readBookmarkAfter();}catch{bookmarkAfter=null;}
   }
   const failedFileOutcome=stop.details?.fileOutcome==='landed'?'landed':ctx.writeState==='unknown'?'unknown':'not_applied';
@@ -6024,6 +6025,178 @@ export async function executeV93(command,{binding,ctx={track:()=>{},applied:[]},
  let after=null;
  try{after=await readV93(binding,{root});}catch{after=null;}
  return finish(after,'ok',classifyV93(current,after,item));
+}
+
+// ---- AIR-1047: one-file window v94 -> v95 (0095 film anticipation). Same operator, not a second one.
+// Number 0095 assigned by the Product Owner on 23 Dec 2026. Assignment is not an apply GO. Not applied.
+export const V94_BASE=94;
+export const V94_END=95;
+export const V94_TARGETS=[95];
+export const V94_REFERENCE_FILE='scripts/d1-migration-window-v94-reference.json';
+export const V94_MANIFEST=[
+ step(95,'film_anticipation','572d1a0e30e002b8cfabad8b52e6379ce8772e7a','ec19bec3b04375850609a780d61389ee53b7d006957681b6d5ca439969b27e51','AIR-1047'),
+];
+export const v94ManifestText=(root=ROOT)=>V94_MANIFEST.map(item=>item.version+' '+item.file+' '+item.sha256+' '+item.blob).join('\n')+'\nv94-reference '+sha256(fs.readFileSync(path.join(root,V94_REFERENCE_FILE)))+'\n';
+export const v94ManifestSha256=(root=ROOT)=>sha256(v94ManifestText(root));
+const v94Cache=new Map();
+export function loadV94Reference(root=ROOT){
+ const bytes=fs.readFileSync(path.join(root,V94_REFERENCE_FILE)),key=sha256(bytes);
+ if(v94Cache.has(key))return v94Cache.get(key);
+ const data=JSON.parse(bytes.toString('utf8'));
+ if(data.format!==1||data.window!=='v94'||data.baseVersion!==V94_BASE||data.endVersion!==V94_END)throw new OperatorStop('reference_invalid',3);
+ const declared=data.acceptedAlternates||{},names=Object.keys(declared),entry=declared[V58_ALTERNATE.name];
+ if(names.length!==1||!entry||entry.type!==V58_ALTERNATE.type||entry.derivedHash!==V58_ALTERNATE.derivedHash||entry.fromVersion!==V94_BASE||entry.toVersion!==V94_END)throw new OperatorStop('reference_invalid',3);
+ const at=new Map();let current=new Map(Object.entries(data.base));at.set(V94_BASE,current);
+ for(let version=V94_BASE+1;version<=V94_END;version++){
+  const delta=data.steps[String(version)];
+  if(!delta)throw new OperatorStop('reference_invalid',3);
+  current=new Map(current);
+  for(const name of delta.del)current.delete(name);
+  for(const [name,value] of Object.entries(delta.set))current.set(name,value);
+  at.set(version,current);
+ }
+ const loaded={at,sha256:key,transient:new Set(data.transient||[])};
+ v94Cache.set(key,loaded);
+ return loaded;
+}
+export function chainReportV94(state,{root=ROOT,alternateDecision=V58_ALTERNATE_DECISION}={}){
+ const version=state.schemaVersion;
+ const empty={verified:false,missing:[],changed:[],extra:[],early:[],acceptedAlternates:[],knownAlternateUnapproved:[]};
+ if(version===null||version<V94_BASE||version>V94_END)return empty;
+ const {at,transient:transientNames}=loadV94Reference(root);
+ const reference=at.get(version);
+ const actual=new Map(state.master.filter(row=>row.sql!==null&&row.sql!==undefined&&!ownedName(row.name)).map(row=>[row.name,objectFingerprint(row)]));
+ const later=(name,fingerprint)=>{for(let v=version+1;v<=V94_END;v++){const spec=at.get(v).get(name);if(spec&&stable(spec)===stable(fingerprint))return true;}return false;};
+ const transient=name=>transientNames.has(name)||(()=>{for(let v=version+1;v<=V94_END;v++)if(at.get(v).has(name)&&!at.get(V94_END).has(name))return true;return false;})();
+ const missing=[],changed=[],extra=[],early=[],accepted=[],pending=[];
+ for(const [name,spec] of reference){
+  const found=actual.get(name);
+  if(!found)missing.push(spec[0]+':'+name);
+  else if(stable(found)!==stable(spec)&&name===V58_ALTERNATE.name&&found[0]===V58_ALTERNATE.type&&spec[0]===V58_ALTERNATE.type&&found[1]===spec[1]&&found[2]===V58_ALTERNATE.derivedHash){
+   if(alternateDecision)accepted.push(spec[0]+':'+name);else{changed.push(spec[0]+':'+name);pending.push(spec[0]+':'+name);}
+  }
+  else if(stable(found)!==stable(spec)){changed.push(spec[0]+':'+name);if(later(name,found))early.push(spec[0]+':'+name);}
+ }
+ for(const [name,found] of actual)if(!reference.has(name)){extra.push(found[0]+':'+name);if(later(name,found)||transient(name))early.push(found[0]+':'+name);}
+ return {verified:!missing.length&&!changed.length&&!extra.length,missing:missing.sort(),changed:changed.sort(),extra:extra.sort(),early:[...new Set(early)].sort(),acceptedAlternates:accepted.sort(),knownAlternateUnapproved:pending.sort()};
+}
+async function familyFactV94(binding){
+ const count=async sql=>(await factOf(binding,sql,'n')).n;
+ const objects=await count("SELECT COUNT(*) AS n FROM sqlite_master WHERE name = 'film_anticipation'");
+ if(objects!==1)return {objects,rows:null};
+ return {objects,rows:await count('SELECT COUNT(*) AS n FROM film_anticipation')};
+}
+async function windowFactsV94(binding){
+ const family=await acceptanceProbe(()=>familyFactV94(binding));
+ return {family:family.ok?family.value:null,familyReadable:family.ok};
+}
+// The runtime writes rows after the apply, so the landed shape counts them and does not judge their content; the operator writes none.
+function predecessorShapeV94(family){return !!family&&family.objects===0;}
+function landedShapeV94(family){return !!family&&family.objects===1&&Number.isInteger(family.rows);}
+// The file touches no existing object or row, so there is nothing to preserve beyond the verified chain.
+function preservedProblemsV94(){return [];}
+export function classifyV94(before,after,item){
+ if(!after||!after.chain)return {landing:'unknown',invariants:'unknown',problems:['readback_partial_or_unexpected']};
+ const facts=after.windowFacts,family=facts&&facts.family;
+ const landed=after.schemaVersion===item.to&&after.contract.length===1&&after.chain.verified&&landedShapeV94(family);
+ const notLanded=after.schemaVersion===item.from&&after.contract.length===1&&after.chain.verified&&predecessorShapeV94(family);
+ if(!landed&&!notLanded)return {landing:'unknown',invariants:'unknown',problems:['readback_partial_or_unexpected']};
+ const problems=landed?preservedProblemsV94(before,after):[];
+ return {landing:landed?'landed':'not_landed',invariants:problems.length?'failed':'hold',problems};
+}
+export function decideV94(state,{through,start=null,apply=false}={}){
+ if(state.schemaVersion===null)return {decision:'schema_contract_unexpected'};
+ const version=state.schemaVersion;
+ if(version<V94_BASE||version>V94_END)return {decision:'schema_unexpected'};
+ if(!state.chain?.verified)return {decision:state.chain?.early?.length?'partial_schema':'predecessor_unverified'};
+ if(!V94_TARGETS.includes(through))return {decision:'target_invalid'};
+ if(apply&&start!==version)return {decision:'start_mismatch'};
+ if(version===through)return {decision:'already_at_target'};
+ if(version>through)return {decision:'target_behind'};
+ const facts=state.windowFacts;
+ if(!facts||facts.familyReadable===false||!facts.family)return {decision:'state_unreadable'};
+ if(!predecessorShapeV94(facts.family))return {decision:'partial_schema'};
+ return {decision:'apply',next:95};
+}
+export async function readV94(binding,{root=ROOT}={}){
+ const state=await readStateV76(binding);
+ state.chain=chainReportV94(state,{root});
+ state.windowFacts=await windowFactsV94(binding,state);
+ return state;
+}
+const imageOfV94=state=>({schemaVersion:state.schemaVersion,family:state.windowFacts?.family??null});
+const v94View=state=>state?{schemaVersion:state.schemaVersion,schemaContractRows:state.contract.length,window:'v94',chain:state.chain,facts:state.windowFacts,beforeImage:imageOfV94(state)}:null;
+export const v94ReferenceSha256=(root=ROOT)=>sha256(fs.readFileSync(path.join(root,V94_REFERENCE_FILE)));
+export async function executeV94(command,{binding,ctx={track:()=>{},applied:[]},params={},clock=Date.now,root=ROOT}={}){
+ ctx.window='v94';
+ ctx.applied=ctx.applied||[];
+ const done=ctx.applied;
+ const startedMs=clock();
+ let current=await readV94(binding,{root});
+ const digest=v94ManifestSha256(root),opDigest=operatorSha256();
+ const decidedMs=clock();
+ const pins=V94_MANIFEST.every(item=>filePinned(item,fileBytes(item,root)));
+ if(command==='status'){
+  const beyond=fs.readdirSync(path.join(root,'migrations')).filter(name=>/^\d{4}_.*\.sql$/.test(name)&&Number(name.slice(0,4))>V94_END).sort();
+  return {operation:'status',window:'v94',writes:false,writeState:'none',manifestSha256:digest,operatorSha256:opDigest,referenceSha256:v94ReferenceSha256(root),filesPinned:pins,
+   files:V94_MANIFEST.map(item=>({version:item.version,file:path.basename(item.file),sha256:item.sha256,gitBlob:item.blob,scope:item.scope})),
+   target:{name:PRODUCTION_DATABASE_NAME,uuid:PRODUCTION_DATABASE_ID},
+   treeBeyondManifest:beyond,at:new Date(decidedMs).toISOString(),...v94View(current),
+   plan:{95:{remaining:current.schemaVersion===null?null:current.schemaVersion<95?[95]:[],...decideV94(current,{through:95})}},
+   externalValidity:'Structural landing is version 95, one contract row, a verified chain and the table film_anticipation. One atomic batch; no existing object or row is touched. Number assignment is not an apply GO. 0094 must already be applied. rows_written is what D1 reports or unknown, and is not billed rows_written.'};
+ }
+ if(params.manifestSha256!==digest)throw new OperatorStop('manifest_sha256_mismatch',3);
+ if(params.operatorSha256!==opDigest)throw new OperatorStop('operator_sha256_mismatch',3);
+ if(!pins)throw new OperatorStop('file_not_pinned',3);
+ const {through,start}=params;
+ const item=V94_MANIFEST[0];
+ const verdict=decideV94(current,{through,start,apply:true});
+ if(verdict.decision==='already_at_target')return {operation:'apply',window:'v94',writes:false,writeState:'none',manifestSha256:digest,operatorSha256:opDigest,through,applied:[],after:v94View(current)};
+ if(verdict.decision!=='apply')throw new OperatorStop(verdict.decision,3,{applied:[],...(verdict.detail?{detail:verdict.detail}:{}),state:v94View(current)});
+ const fileStatements=stepStatements(item,fileBytes(item,root)).map(sql=>binding.prepare(sql).bind());
+ const boundaryMs=clock();
+ if(boundaryMs-startedMs>PREFLIGHT_MAX_MS)throw new OperatorStop('preflight_stale',3,{applied:[],elapsedMs:boundaryMs-startedMs});
+ const freshStartMs=clock();
+ if(ctx.readBookmark){const mark=await ctx.readBookmark();ctx.bookmarks={...(ctx.bookmarks||{}),before95:mark};}
+ const fresh=await readV94(binding,{root});
+ const sendMs=clock();
+ if(fresh.schemaVersion!==item.from)throw new OperatorStop('start_mismatch',3,{applied:[],state:v94View(fresh),beforeImage:imageOfV94(current)});
+ const again=decideV94(fresh,{through,start:item.from,apply:true});
+ if(again.decision!=='apply')throw new OperatorStop(again.decision,3,{applied:[],...(again.detail?{detail:again.detail}:{}),state:v94View(fresh),beforeImage:imageOfV94(current)});
+ if(sendMs-freshStartMs>PREFLIGHT_MAX_MS)throw new OperatorStop('preflight_stale',3,{applied:[],elapsedMs:sendMs-freshStartMs});
+ if(preservedProblemsV94(current,fresh).length)throw new OperatorStop('intervening_write',3,{applied:[],state:v94View(fresh),beforeImage:imageOfV94(current)});
+ current=fresh;
+ ctx.beforeImage=imageOfV94(current);
+ ctx.submitted={version:item.version,file:path.basename(item.file)};
+ ctx.track('unknown');
+ const finish=(after,transport,outcome)=>{
+  const base={file:item.file,transport,landing:outcome.landing,invariants:outcome.invariants,applied:[],state:v94View(after),beforeImage:ctx.beforeImage||null,problems:outcome.problems,retry:false};
+  if(outcome.landing==='landed'&&outcome.invariants==='hold'&&transport!=='rejected'){
+   ctx.track('committed');
+   done.push({version:item.version,file:path.basename(item.file),sha256:item.sha256,at:new Date(clock()).toISOString()});
+   ctx.submitted=null;
+   return {operation:'apply',window:'v94',writes:true,writeState:'committed',manifestSha256:digest,operatorSha256:opDigest,through,transport,landing:'landed',invariants:'hold',applied:[...done],beforeImage:ctx.beforeImage,after:v94View(after)};
+  }
+  if(outcome.landing==='landed'&&outcome.invariants==='failed'){
+   ctx.track('committed');
+   throw new OperatorStop('landed_invariant_failed',3,{...base,fileOutcome:'landed'});
+  }
+  if(outcome.landing==='not_landed'){
+   ctx.track('none');
+   throw new OperatorStop(transport==='rejected'?'statement_failed':'lost_response_not_landed',3,{...base,fileOutcome:'not_applied'});
+  }
+  ctx.track('unknown');
+  throw new OperatorStop('write_uncertain',3,{...base,fileOutcome:'unknown'});
+ };
+ try{await binding.batch(fileStatements);}
+ catch(error){
+  if(error instanceof OperatorStop){ctx.track('none');throw error;}
+  let after=null;try{after=await readV94(binding,{root});}catch{after=null;}
+  return finish(after,error instanceof D1Error&&error.kind==='statement'?'rejected':'lost_response',classifyV94(current,after,item));
+ }
+ let after=null;
+ try{after=await readV94(binding,{root});}catch{after=null;}
+ return finish(after,'ok',classifyV94(current,after,item));
 }
 
 const invoked=process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href;
