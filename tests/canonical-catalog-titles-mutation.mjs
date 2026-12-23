@@ -30,7 +30,7 @@ const WORKER=[
  ['open reads D1, not the frozen mirror',"if(gate?.mode==='d1')await presentSurfaceTitles(env,presented.films||[]);","if(gate?.mode==='missing')await presentSurfaceTitles(env,presented.films||[]);"],
  ['the final re-check runs',"if(gate)await CanonicalCatalogReader.catalogReaderStill(env,gate);\n if(castProof&&typeof CanonicalCatalogReader.catalogCastStill==='function')await CanonicalCatalogReader.catalogCastStill(env,castProof);\n return response;","if(castProof&&typeof CanonicalCatalogReader.catalogCastStill==='function')await CanonicalCatalogReader.catalogCastStill(env,castProof);\n return response;"],
  ['the programme answer is fenced',"const answer=await titleReadFinish(env,gate,json(presented),castProof);","const answer=json(presented);"],
- ['the watchlist answer is fenced',"degradedRecovered('watchlist');\n    await watchlistStill(env,wbox);\n    return await titleReadFinish(env,gate,json(presented),castProof);","degradedRecovered('watchlist');\n    await watchlistStill(env,wbox);\n    return json(presented);"],
+ ['the watchlist answer is fenced',"await watchlistStill(env,wbox);\n    return await titleReadFinish(env,gate,json(presented),castProof);","await watchlistStill(env,wbox);\n    return json(presented);"],
  ['the empty watchlist answer is fenced',"return await titleReadFinish(env,gate,json({films:[]}),castProof);","return json({films:[]});"],
  ['the programme route asks for every film the page shows',"await presentSurfaceTitles(env,presented.films||[]);","await presentSurfaceTitles(env,[...(data?.films||[])]);"],
  ['the watchlist route asks for its films',"await presentSurfaceTitles(env,data.films||[])","await presentSurfaceTitles(env,[])"],
