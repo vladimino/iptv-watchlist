@@ -1,6 +1,6 @@
 # Deletion of frozen Personal rows and R2 copies
 
-**Status: plan only. Nothing here is authorized.** Running any step that deletes needs an exact Product Owner GO that names this plan, the slice and the pinned digests. A deploy or a merge of this page is not a GO.
+**Status: slice 1 was executed on 23 December 2026 ([evidence](../evidence/d1-migration/air-996-personal-frozen-rows-deletion-2026-12-23.md)); do not run it again. Nothing else is authorized.** Any further slice needs its own exact Product Owner GO that names this plan, the slice and the pinned digests. A deploy or a merge of this page is not a GO.
 
 Scope is row deletion (`DELETE`) and exact-key object deletion. `DROP TABLE` is **not** possible: the Worker still issues SQL against `ratings_view` and `ratings_document`, and a schema change is a separate numbered migration.
 
@@ -28,7 +28,7 @@ D1 `ratings_document`, exactly these keys:
 - `letterboxd/ratings/executor.json`
 - `letterboxd/imports/documents-manifest.json`
 
-D1 `ratings_view`: all rows. The Film aggregate and the prediction diagnostics do not select them once the Stage A flip is recorded. If reading `personal_stage` fails, `stageAOpen` and `stageAFactsOpen` fall back to this view: after deletion Finds would then show consumed films as unseen for that request.
+D1 `ratings_view`: all rows. The Film aggregate and the prediction diagnostics do not select them once the Stage A flip is recorded. An unreadable or held `personal_stage` refuses the request instead of reading this view.
 
 R2, exactly these keys:
 
