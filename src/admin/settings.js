@@ -105,7 +105,7 @@ async function catalogEnrichmentEffective(env){
  out.personExecutor=await (async()=>{
   const row=await first("SELECT outcome FROM projection_run WHERE projection='person_enrichment_pause'");
   const held=await first("SELECT lease_until FROM projection_run WHERE projection='person_enrichment' AND lease_id IS NOT NULL");
-  const last=await first("SELECT tick_id,started_at,finished_at,state FROM catalog_enrichment_tick WHERE tick_id>='person:' AND tick_id<'person;' ORDER BY started_at DESC LIMIT 1");
+  const last=await first("SELECT tick_id,started_at,finished_at,state FROM catalog_enrichment_tick INDEXED BY catalog_enrichment_tick_recent WHERE started_at>=? AND tick_id>='person:' AND tick_id<'person;' ORDER BY started_at DESC LIMIT 1",[new Date(Date.now()-86400000).toISOString()]);
   return {paused:row?.outcome==='paused',leaseUntil:held?.lease_until??null,lastRun:last?{tickId:last.tick_id,startedAt:last.started_at,finishedAt:last.finished_at,state:last.state}:null};
  })().catch(()=>null);
  out.lastRun=tick?{tickId:tick.tick_id,startedAt:tick.started_at,finishedAt:tick.finished_at,state:tick.state,counts:(()=>{try{return JSON.parse(tick.counts_json);}catch{return null;}})()}:null;

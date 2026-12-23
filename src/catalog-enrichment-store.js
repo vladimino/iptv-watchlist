@@ -673,7 +673,8 @@ export async function readMonitorFacts(env,{now}){
 export async function readPersonLane(env,controlState){
  const handle=db(env);
  const [tick,pause]=await Promise.all([
-  one(handle,"SELECT started_at FROM catalog_enrichment_tick WHERE tick_id>='person:' AND tick_id<'person;' ORDER BY started_at DESC LIMIT 1"),
+  // bounded to the last day of the started_at index: tick rows are not pruned, so an unbounded read would sort or walk all of them
+  one(handle,"SELECT started_at FROM catalog_enrichment_tick INDEXED BY catalog_enrichment_tick_recent WHERE started_at>=? AND tick_id>='person:' AND tick_id<'person;' ORDER BY started_at DESC LIMIT 1",[new Date(Date.now()-86400000).toISOString()]),
   one(handle,"SELECT outcome FROM projection_run WHERE projection='person_enrichment_pause'"),
  ]);
  return {configured:true,control:{state:pause?.outcome==='paused'?'paused':controlState},leaseUntil:null,lastTick:tick?{startedAt:tick.started_at}:null};

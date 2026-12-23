@@ -16,6 +16,9 @@ export const PERSON_BUDGET=Object.freeze({statements:1500,reserve:100,sliceMs:30
 export const DUTY=0.5;
 export const MIN_SLEEP_MS=5000;
 export const OVERLOAD_DELAYS_MS=Object.freeze([60e3,2*60e3,4*60e3,8*60e3,15*60e3]);
+// the tick readers walk `catalog_enrichment_tick_recent` (started_at) from the newest row and never further back than this window
+export const TICK_WINDOW_MS=24*3600e3;
+const RECENT_TICKS_SQL='SELECT counts_json FROM catalog_enrichment_tick INDEXED BY catalog_enrichment_tick_recent WHERE started_at>=? AND tick_id>=? AND tick_id<? ORDER BY started_at DESC LIMIT 20';
 export const SLICES_PER_INSTANCE=200;
 // longer than the longest sleep plus one slice: the lease is held across sleeps, and a dead instance is replaced by the reconcile after it expires
 export const LEASE_TTL_MS=20*60e3;
@@ -100,11 +103,11 @@ export async function drainPerson(rawEnv,{runId,clock=()=>new Date().toISOString
    for(const [attempt,n] of Object.entries(ran.writtenByAttempt||{})){const by=counts.personAiWrittenByAttempt||={};by[attempt]=(by[attempt]||0)+n;}
    aiCost(ran.cost);
   };
-  // the background (history) share is measured in committed units across slices: the recent ticks of this executor are the baseline
+  // the background (history) share is measured in committed units across slices: the newest ticks of this executor BY TIME are the baseline (tick ids carry unpadded slice numbers)
   let baseLive=0,baseBackground=0;
-  try{for(const row of await many(database(env),'SELECT counts_json FROM catalog_enrichment_tick WHERE tick_id>=? AND tick_id<? ORDER BY tick_id DESC LIMIT 20',[TICK_PREFIX,'person;'])){const c=JSON.parse(row.counts_json);baseLive+=Number(c.committedLive)||0;baseBackground+=Number(c.committedBackground)||0;}}catch{/* no baseline */}
+  try{for(const row of await many(database(env),RECENT_TICKS_SQL,[new Date(startedMs-TICK_WINDOW_MS).toISOString(),TICK_PREFIX,'person;'])){const c=JSON.parse(row.counts_json);baseLive+=Number(c.committedLive)||0;baseBackground+=Number(c.committedBackground)||0;}}catch{/* no baseline */}
   // a thrown AI unit leaves its row unchanged: the first one of a slice only skips that row or page, the second turns AI off for the slice. `spared`: failures that do not stop the slice
-  let aiThrows=0,spared=0,overloaded=false,aiCursor=null,aiSettled=false,demotedUnits=0;
+  let aiThrows=0,priorityThrows=0,spared=0,overloaded=false,aiCursor=null,aiSettled=false,demotedUnits=0;
   const aiOn=()=>typeof personAi==='function'&&aiThrows<2;
   const skip=new Set();
   const failed=(stage,error)=>{counts.personErrors++;counts.lastError=String(error?.code||'person_'+stage).slice(0,80);logFailure(stage,error);if(failureClass(error)==='d1_overloaded')overloaded=true;};
@@ -134,7 +137,7 @@ export async function drainPerson(rawEnv,{runId,clock=()=>new Date().toISOString
     const loaded=await priorityWork(env,{now:clock(),aiOn:aiOn(),skip,key:unitKey,
      consume:async ids=>{const n=await consumeDemoted(env,{ids,generation,leaseId,now:clock(),canStart:room,limit:limits.prioritySignals});counts.personSignals+=n;return n;},
      aiItem:async(ids,after)=>{const {persons,next}=await aiPage(env,{now:clock(),ids,after,unnamed:false});return {next,item:persons.length?{source:'ai-page',personId:'',part:'name',dueSince:'',aiPage:true,priority:true,persons}:null};}});
-    priority={queue:loaded.queue,done:!loaded.queue.length};
+    priority={queue:loaded.queue.map(item=>({...item,priority:true})),done:!loaded.queue.length};
    }catch(error){priority={queue:[],done:true};spared++;failed('priority',error);}
   };
   try{
@@ -228,6 +231,8 @@ export async function drainPerson(rawEnv,{runId,clock=()=>new Date().toISOString
     if(pick.source==='ai'||pick.aiPage){aiThrows++;spared++;}
     if(!pick.aiPage)skip.add(unitKey(pick)); // a thrown page is passed by its cursor
     failed('unit',error);
+    // a head of priority units that throw must not stop all Person work: the second one turns the priority off for the slice and skips the rest of that head, and neither counts towards the three errors that end it
+    if(pick.priority&&!pick.aiPage&&priorityThrows<2){spared++;if(++priorityThrows===2){for(const item of priority.queue)if(!item.aiPage)skip.add(unitKey(item));priority={queue:[],done:true};}}
    }
   }
  }

@@ -400,11 +400,48 @@ const named=w=>one(w,`SELECT COUNT(*) n FROM person_localization_source WHERE pe
  done([970]);
  let rest=[];for(let i=0;i<8&&!rest.length;i++)rest=(await select()).queue;
  assert.equal(rest[0]?.personId,'person:tmdb_actor/973','the rest of the most watched once a whole Watchlist walk found nothing');
+ // a merge retires a ranked Person: the cached ranking follows the redirect at once
+ await addPerson(w,{id:'person:tmdb_actor/974',roleId:'tmdb_actor/974',tmdb:'974'});
+ await select(); // admits 974
+ exec(w,"UPDATE person_enrichment_state SET status='due',retry_at=NULL WHERE person_id='person:tmdb_actor/971' AND part<>'person'");
+ exec(w,`INSERT INTO person_redirect (from_id,to_person_id,at) VALUES ('person:tmdb_actor/971','person:tmdb_actor/974','${T}')`);
+ assert.equal((await select()).queue[0]?.personId,'person:tmdb_actor/974','the survivor takes the rank of the retired Person');
  // bounded access: every Person, credit and signal table is reached by an index, never scanned
  for(const sql of [Priority.WORK_SQL,Priority.personsSql(true),Priority.TIER1_SQL,Priority.PROGRAMME_PAGE_SQL,Priority.WATCHLIST_PAGE_SQL]){
   const explained=sqlite(w.file,'EXPLAIN QUERY PLAN '+sql.replaceAll('?',"'1'")+';');assert.equal(explained.status,0,explained.stderr);const plan=String(explained.stdout);
   assert.ok(!/SCAN (person_enrichment_state|film_person_credit_record|enrichment_signal|published_epg_member|person_record|c|w|g|k|m)\b/.test(plan),plan);
  }
+}
+// 22. The history share is measured on the NEWEST ticks by time: tick ids carry unpadded slice numbers, so their text order is not their age
+{
+ const w=await starved({history:10});
+ await addPerson(w,{id:'person:tmdb_actor/960',roleId:'tmdb_actor/960',tmdb:'960'});
+ const lease='lease-seed3';
+ exec(w,`INSERT INTO projection_run (projection,lease_id,lease_until,started_at) VALUES ('person_enrichment','${lease}','2099-01-01T00:00:00.000Z','${T}') ON CONFLICT(projection) DO UPDATE SET lease_id='${lease}',lease_until='2099-01-01T00:00:00.000Z';`);
+ await PStore.consumeSignal(w.env,{signal:{kind:'person_admitted',subject:'person:tmdb_actor/960',source:'',part:'',version:1,cause:'x'},generation:Number(rows(w.file,'SELECT generation g FROM catalog_enrichment_control')[0].g),leaseId:lease,now:clock(),cohort:'live'});
+ exec(w,"UPDATE projection_run SET lease_id=NULL,lease_until=NULL WHERE projection='person_enrichment'");
+ const tickRow=(id,at,counts)=>`INSERT INTO catalog_enrichment_tick (tick_id,started_at,finished_at,state,counts_json) VALUES ('${id}','${at}','${at}','finished','${JSON.stringify(counts)}');`;
+ const ago=s=>new Date(Date.parse(T)-s*1000).toISOString();
+ // older ticks sort LAST as text ('-9x'), newer ones first ('-10x'); by time the history share is far behind
+ exec(w,'DELETE FROM catalog_enrichment_tick;'+[...Array(20)].map((_,i)=>tickRow('person:i-9'+String(i).padStart(2,'0'),ago(3600+i),{committedBackground:100})+tickRow('person:i-10'+String(i).padStart(2,'0'),ago(60+i),{committedLive:100})).join(''));
+ const fetchImpl=provider();await run(w,fetchImpl);
+ assert.notEqual(fetchImpl.persons()[0],'960','history takes the first pick: '+fetchImpl.persons().join(','));
+}
+// 23. Priority units that throw do not stop all Person work
+{
+ const w=await starved({history:10,films:[870]});
+ const broken=['981','982','983','984'].map(n=>'person:tmdb_actor/'+n);
+ for(const [i,id] of broken.entries())await addPerson(w,{id,roleId:id.slice(7),tmdb:id.slice(-3),credits:[{filmId:'film:tmdb:870',role:'actor',source:'tmdb',sourceOrdinal:i}]});
+ exec(w,`INSERT INTO watchlist_film (film_id,updated_at) VALUES ('film:tmdb:870','${T}')`);
+ const real=w.env.DB;
+ const env={DB:new Proxy(real,{get(target,prop){
+  if(prop==='prepare')return text=>{const statement=target.prepare(text);if(!text.startsWith('UPDATE person_enrichment_state SET status=?'))return statement;
+   return new Proxy(statement,{get(s,p){if(p==='bind')return (...args)=>{if(args.some(a=>broken.includes(a)))throw new Error('D1_ERROR: broken');return s.bind(...args);};const v=s[p];return typeof v==='function'?v.bind(s):v;}});};
+  const value=target[prop];return typeof value==='function'?value.bind(target):value;}})};
+ const warn=console.warn;console.warn=()=>{};
+ const fetchImpl=provider();let result;try{result=await run({...w,env},fetchImpl);}finally{console.warn=warn;}
+ assert.notEqual(result.stop,'error_backoff',JSON.stringify(result.counts));
+ assert.ok(fetchImpl.persons().some(n=>Number(n)>=100&&Number(n)<110),'history still runs: '+fetchImpl.persons().join(','));
 }
 if(!APPLIED){
  const second=spawnSync(process.execPath,[fileURLToPath(import.meta.url)],{env:{...process.env,PERSON_SEARCH_0092:'1'},stdio:'inherit'});

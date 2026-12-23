@@ -31,6 +31,7 @@ Person units ran inside the Catalog Enrichment drain, so their rate was what Fil
 - The Film total-stop rule of ADR 0211 Addendum 1 still counts Person progress, so a working Person executor can hide a Film total stop of that rule. The other Film alerts are unaffected. Changing the rule is a separate decision.
 - The hourly Event's Person section comes from the executor's ticks, and only for hours the Film episode publishes.
 - The Admin pause has an API action and a state field; no button.
+- Tick rows are not pruned: the executor adds up to about 3,000 a day (estimate). Its readers are bounded to 24 hours of the `started_at` index; Film readers of the newest Film tick walk past the Person rows newer than it. A retention rule for `person:` ticks (keeping at least what the hourly report still has to publish) is needed and is not part of this decision.
 
 ## Rollback
 
