@@ -190,7 +190,7 @@ function currentPathname(){return new URL(window.location.href).pathname.replace
 function onHomeScreen(){return currentPathname()==='/'&&!eventsRequested()&&!filmIdFromLocation();}
 function homeTarget(){const here=new URL(window.location.href);return onHomeScreen()?ReturnHome.ofHomeLocation(here):ReturnHome.fromSearch(here.search);}
 function refreshReturnLinks(){ReturnHome.decorate(document,homeTarget());}
-function syncReturnLink(){const link=$('#return-home');if(link)link.hidden=!(filmScreen||eventsScreen||personScreen);refreshReturnLinks();}
+function syncReturnLink(){const link=$('#return-home');if(link)link.hidden=!(filmScreen||eventsScreen||personScreen);refreshReturnLinks();markNav();}
 let personScreen=null,eventsScreen=false,filmScreen=null,filmReturnId=null,filmFiltersAtOpen=null,filmCompareId=null,filmCompareFilm=null,filmCompareById=new Map(),filmScrollById=new Map(),movieScrollY=0,eventsTrigger=null;
 // The feed is a single node: in the sidebar (compact) on the programme and film pages, in the main column on the events screen.
 function placeActivity(){
@@ -272,6 +272,7 @@ function applyPersonScreen(route,navigation){
   const root=$('#'+name);if(root)root.hidden=personScreen?.kind!==kind;
  }
  syncReturnLink();
+ markNav();
  if(typeof window.scrollTo==='function')window.scrollTo(0,personScreen?0:movieScrollY||0);
  if(!personScreen)return;
  personScreenModule(personScreen)?.show?.($(personScreen.kind==='people'?'#people-screen':'#person-screen'),{
@@ -279,6 +280,31 @@ function applyPersonScreen(route,navigation){
   replace(href){window.history.replaceState(window.history.state,'',ReturnHome.keep(href,new URL(window.location.href).search));refreshReturnLinks();},
   open:openPersonRoute,openFilm
  });
+}
+// The main navigation: «page» on the section's own address, «true» on a Person page inside «Люди», nothing on a Film page.
+function markNav(){
+ const path=new URL(window.location.href).pathname.replace(/\/+$/,'')||'/';
+ const current=personScreen?['people',personScreen.kind==='people'?'page':'true']:filmScreen?null:eventsScreen?['events','page']:path==='/films'?['films','page']:path==='/'?['home','page']:null;
+ for(const name of ['home','films','people','events']){
+  const link=$('#nav-'+name);if(!link)continue;
+  if(current?.[0]===name)link.setAttribute?.('aria-current',current[1]);else link.removeAttribute?.('aria-current');
+ }
+ document.documentElement?.classList?.toggle('films-screen',path==='/films'&&!personScreen&&!filmScreen&&!eventsScreen);
+}
+// «Фильмы»: the full-catalog browse of the home page on its own address. The programme filters stay in the `return` target.
+function openFilmsScreen(){
+ const fromHome=onHomeScreen(),target=homeTarget();
+ if(filmScreen)filmScrollById.set(String(filmScreen),window.scrollY||0);
+ window.history.pushState({iptvFilms:true,iptvHome:fromHome?target:null},'',ReturnHome.withReturn('/films',target));
+ if(filmScreen)applyFilmScreen(null);
+ if(eventsScreen)applyEventsScreen(false);
+ applyPersonScreen(null);
+ applySearchInput('');const input=$('#search');if(input)input.value='';
+ render();
+ catalogSearch?.syncFromLocation();
+ syncReturnLink();
+ window.scrollTo?.(0,0);
+ $('#search')?.focus?.({preventScroll:true});
 }
 function openPersonRoute(href){
  const route=personRouteFromLocation(href);
@@ -558,6 +584,7 @@ function showHome(target){
  if(leavingFilm&&filtersChanged)render();
  else if(!sameList)restoreUrl();
  catalogSearch?.syncFromLocation();
+ markNav();
  if(leavingFilm)focusFilmReturn(returnId);
  else if(sameList)(eventsTrigger||$('#activity-expand'))?.focus?.({preventScroll:true});
 }
@@ -626,9 +653,9 @@ function openFilm(id){
  if(!filmId)return;
  filmReturnId=filmId;
  if(filmIdFromLocation()===filmId){applyFilmScreen(filmId);return;}
- const fromHome=onHomeScreen(),target=homeTarget();
+ const fromHome=onHomeScreen(),target=homeTarget(),fromFilms=new URL(window.location.href).pathname==='/films';
  // The entry is pushed first: the browser stores the scroll of the entry it leaves, and closing the Person screen resets it.
- window.history.pushState({iptvFilm:filmId,iptvHome:fromHome?target:null},'',ReturnHome.withReturn(filmHref(filmId),target));
+ window.history.pushState({iptvFilm:filmId,iptvHome:fromHome?target:null,...(fromFilms?{iptvFromFilms:true}:{})},'',ReturnHome.withReturn(filmHref(filmId),target));
  applyPersonScreen(null);
  applyFilmScreen(filmId);
 }
@@ -641,7 +668,7 @@ function plainFilmActivation(event){
 // target) the link is a plain navigation to the target carried in the URL, or to the canonical home without one.
 function returnHome(){
  const target=homeTarget(),state=window.history.state;
- if(state&&(state.iptvFilm||state.iptvEvents||state.iptvPerson)&&state.iptvHome===target){window.history.back();return;}
+ if(state&&(state.iptvFilm||state.iptvEvents||state.iptvPerson||state.iptvFilms)&&state.iptvHome===target){window.history.back();return;}
  showHome(target);
 }
 function onHistoryNavigation(){
@@ -649,6 +676,7 @@ function onHistoryNavigation(){
  if(person){if(eventsScreen)applyEventsScreen(false);if(filmScreen)applyFilmScreen(null);applyPersonScreen(person,'pop');return;}
  applyPersonScreen(null);
  const filmId=filmIdFromLocation();
+ markNav();
  const leavingFilm=!!filmScreen&&!filmId,returnId=filmReturnId,filtersChanged=leavingFilm&&filmFiltersChanged();
  if(filmId){if(eventsScreen)applyEventsScreen(false);applyFilmScreen(filmId);return;}
  if(filmScreen)applyFilmScreen(null);
@@ -661,6 +689,8 @@ function onHistoryNavigation(){
 }
 // On a film page the sidebar filters are live. Whatever changes them is reflected in the programme state the page will return to.
 function syncFilmReturn(){
+ // A Film opened from /films: the state on screen is the catalog's, so it replaces the programme target only after the owner changes a filter here.
+ if(window.history.state?.iptvFromFilms&&!filmFiltersChanged())return;
  const here=new URL(window.location.href),current=ReturnHome.fromSearch(here.search),home=urlForState('https://iptv.local'+current),target=home.pathname+home.search+home.hash;
  const path=here.pathname+here.search+here.hash,next=ReturnHome.withReturn(path,target);
  if(next!==path)window.history.replaceState(window.history.state,'',next);
@@ -669,7 +699,8 @@ function syncFilmReturn(){
 function syncUrl(){
  if(!urlReady||urlRestoring||!Number.isInteger(state.from)||!Number.isInteger(state.to)||state.from<1900||state.to>MAX_YEAR||state.from>state.to||state.maxRuntime!==null&&(!Number.isInteger(state.maxRuntime)||state.maxRuntime<1))return;
  if(filmIdFromLocation()){syncFilmReturn();return;}
- if(eventsRequested()||personRouteFromLocation())return;
+ // /films keeps its own address: the programme filters wait in its `return` target.
+ if(eventsRequested()||personRouteFromLocation()||currentPathname()==='/films')return;
  const next=urlForState(window.location.href);
  const target=next.pathname+next.search+next.hash,current=window.location.pathname+window.location.search+window.location.hash;
  if(target!==current)window.history.replaceState(window.history.state,'',target);
@@ -2942,7 +2973,7 @@ function bindControls(){
  // AIR-541: the neutral film shell's retry asks for the same film again; it never turns "cannot read" into "absent".
  $('#film-screen-retry')?.addEventListener('click',()=>{const id=filmScreen||'';if(id&&acceptsTypedDetail(id))ensureTypedFilm(id,{refresh:true});else loadProgramme({quiet:true});});
  // A film card is a real link: before a new-tab open or a copy it takes the programme's current state as its return target.
- const refreshFilmLink=event=>{const link=event.target.closest?.('a.film-open');if(!link||!onHomeScreen())return;const id=link.dataset?.filmId;if(id)link.setAttribute('href',ReturnHome.withReturn(filmHref(id),homeTarget()));};
+ const refreshFilmLink=event=>{const link=event.target.closest?.('a.film-open');if(!link||!onHomeScreen()&&currentPathname()!=='/films')return;const id=link.dataset?.filmId;if(id)link.setAttribute('href',ReturnHome.withReturn(filmHref(id),homeTarget()));};
  for(const type of ['pointerdown','focusin','contextmenu'])$('#movies').addEventListener(type,refreshFilmLink);
  $('#movies').addEventListener('click',onMovieClick);
  for(const type of ['pointerdown','focusin','contextmenu'])$('#catalog-search')?.addEventListener(type,refreshFilmLink);
@@ -2983,10 +3014,18 @@ function bindControls(){
  document.querySelectorAll('[data-runtime-max]').forEach(b=>b.addEventListener('click',()=>applyFilters({maxRuntime:b.dataset.runtimeMax==='any'?null:Number(b.dataset.runtimeMax)})));
  $('#filter-toggle').addEventListener('click',()=>{const b=$('#filter-toggle');const open=b.getAttribute('aria-expanded')!=='true';b.setAttribute('aria-expanded',String(open));$('#filters').dataset.open=String(open);});
  const statusDetails=$('#status-details');statusDetails.addEventListener('toggle',()=>{$('#status-details-label').textContent=statusDetails.open?'Скрыть детали':'Показать детали';});
- // Both footer links are real /events links. A plain click opens the in-page screen; a modified or non-primary click (new tab, copy) keeps native navigation.
- for(const link of [$('#status-integrations-events')])if(link)link.addEventListener('click',event=>{if(!plainFilmActivation(event))return;event.preventDefault();openEventsScreen(link);});
  const typeGroup=$('#events-types');if(typeGroup)typeGroup.addEventListener('click',event=>{const button=event.target.closest?.('[data-event-type]');if(button)selectEventType(button.dataset.eventType);});const resultGroup=$('#events-results');if(resultGroup)resultGroup.addEventListener('click',event=>{const button=event.target.closest?.('[data-event-result]');if(button)selectEventResult(button.dataset.eventResult);});
  const activityExpand=$('#activity-expand');if(activityExpand)activityExpand.addEventListener('click',()=>openEventsScreen(activityExpand));
+ const peopleLink=$('#nav-people');if(peopleLink){
+  // Filters change the home URL without touching this link: it takes the current target before a new-tab open or a copy.
+  for(const type of ['pointerdown','focusin','contextmenu'])peopleLink.addEventListener(type,refreshReturnLinks);
+  peopleLink.addEventListener('click',event=>{if(!plainFilmActivation(event))return;event.preventDefault();if(personScreen?.kind!=='people')openPersonRoute('/people');});
+ }
+ // The other entries of the main navigation: a plain click stays in the page, a modified one is the browser's.
+ const navEntry=(name,open)=>{const link=$('#nav-'+name);if(!link)return;for(const type of ['pointerdown','focusin','contextmenu'])link.addEventListener(type,refreshReturnLinks);link.addEventListener('click',event=>{if(!plainFilmActivation(event))return;event.preventDefault();open(link);});};
+ navEntry('home',()=>{if(!onHomeScreen())returnHome();});
+ navEntry('films',()=>{if(filmScreen||eventsScreen||personScreen||currentPathname()!=='/films')openFilmsScreen();});
+ navEntry('events',link=>openEventsScreen(link));
  const returnLink=$('#return-home');if(returnLink)returnLink.addEventListener('click',event=>{if(!plainFilmActivation(event))return;event.preventDefault();returnHome();});
  $('#reset').addEventListener('click',reset);$('#empty-reset').addEventListener('click',reset);$('#activity-more').addEventListener('click',retryEvents);bindActivityDemand();
  const presetSave=$('#preset-save');if(presetSave)presetSave.addEventListener('click',()=>{presetEditor={mode:'create'};presetPrompt=null;presetStatus='';renderPresets();const input=$('#preset-name');if(input){input.value='';input.focus();}});
@@ -3239,13 +3278,15 @@ function initCatalogSearch(){
  });
  switcher.hidden=false;
  // A deep link `?catalog=1&q=…` opens before the programme is read: the query is taken from the URL now, the programme's own restore later finds the same value.
- if(CatalogSearch.readLocation(window.location.search).on){applySearchInput(new URL(window.location.href).searchParams.get('q')||'');const input=$('#search');if(input)input.value=state.query;}
+ if(CatalogSearch.readHref(window.location.href).on){applySearchInput(new URL(window.location.href).searchParams.get('q')||'');const input=$('#search');if(input)input.value=state.query;}
  catalogSearch.bind();
  catalogSearch.start();
 }
 async function init(){
  bindControls();
  initCatalogSearch();
+ // A direct link or a reload marks its section before anything is read.
+ syncReturnLink();
  if(eventsRequested()){const here=new URL(window.location.href);if((here.pathname.replace(/\/+$/,'')||'/')!=='/events'){window.history.replaceState(window.history.state,'',ReturnHome.withReturn('/events','/'+filmSearchFrom(here.href)));}applyEventsScreen(true);}
  else{const openingFilm=filmIdFromLocation(),person=personRouteFromLocation();if(openingFilm)applyFilmScreen(openingFilm);else if(person)applyPersonScreen(person,'load');}
  setYearBounds(true);

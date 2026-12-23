@@ -120,7 +120,7 @@ const PersonCatalog=(()=>{
   return ORDERS.filter(order=>order.id===current||!order.rare&&(!order.text||state.q)).map(order=>`<option value="${order.id}"${order.id===current?' selected':''}>${order.label}</option>`).join('');
  }
  function frameHTML(state){
-  return `<div class="people"><h1 id="people-title" tabindex="-1" data-people-title>Персоналии</h1>
+  return `<div class="people"><h1 id="people-title" tabindex="-1" data-people-title>Люди</h1>
 <label class="search-box people-search"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/></svg><input type="search" data-people-query value="${escape(state.q)}" maxlength="${QUERY_MAX_CHARS}" placeholder="Русское или оригинальное имя" aria-label="Поиск по имени" autocomplete="off" spellcheck="false" enterkeyhint="search"></label>
 <div class="people-bar" role="group" aria-label="Роль">${ROLES.map(([id,label])=>chip('data-people-role',id,label,state.role===id)).join('')}</div>
 <div class="people-bar" role="group" aria-label="Фильмы человека">${PRESENCE.map(([id,label])=>chip('data-people-presence',id,label,state[id])).join('')}</div>
