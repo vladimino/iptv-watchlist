@@ -154,7 +154,7 @@ The hourly Monitor judges the Person lane of the shared Catalog Enrichment drain
 
 Beside the Monitor stream, the user-facing «События» journal carries one `canonical_producer` event per Producer outcome: a completed pass `P:g`, a recorded stop `(P, epoch)`, an in-flight pass superseded by a newer publication, or a held automatic retry ([ADR 0208](../adr/0208-producer-outcome-events-delivery-store.md), Accepted, option B). The outcome is a D1 row of `canonical_producer_outcome`, inserted last and asserted in the same batch as the transition, so a transition is never committed without its outcome. The hourly reconcile delivers pending rows create-only to the R2 journal after all its decisions; a refused put leaves the row pending and never blocks the Producer. When that outcome row's `pub_mode` is `2`, the same drain puts `events/pub/<id>.json` and commits the publication index ([ADR 0230](../adr/0230-events-publication-index-in-d1.md)); with the flag off and the column unset, the key stays `events/items/`. Rows are kept indefinitely. Until migration `0038` is applied (a separate owner GO) the schema probe proves the table absent and nothing is reported. See the [events reference](../reference/domain/events.md#canonical-producer-outcome-report-canonical_producer).
 
-The same Monitor tick also stores one cross-cutting visibility fact, `eventPublication` (AIR-718, [ADR 0230](../adr/0230-events-publication-index-in-d1.md) decision 10): the readability of the publication index, its head `seq` and the pending count of the D1 outbox carriers. It is read-only and bounded (a schema probe, a head row, three counts over indexed pending ranges, and the Catalog Enrichment tick subset taken from the catalog read's existing single pass, never a second scan), is not a stream and raises no issue or alert, and names the parked-event carriers it does not count (`uncounted`, `partial: true`). It adds no new edge to the diagram below: it is read beside `outcomeDelivery` from the same D1.
+Since [ADR 0272](../adr/0272-monitor-control-state-in-d1-and-silence-when-d1-is-unavailable.md) (AIR-1017) the Monitor keeps its control state in D1, stores no cross-cutting visibility facts, and on unavailable or invalid state sends and writes nothing and skips the dead-man ping.
 
 ```mermaid
 flowchart LR
@@ -163,7 +163,6 @@ flowchart LR
     d1 -->|"at most 8 due rows a tick"| drain["Drain in the hourly reconcile"]
     drain -->|"create-only put"| journal["R2 events/items/<br/>type canonical_producer"]
     drain -->|"CAS: delivered, or retry in 1 h"| d1
-    d1 -.->|"read-only fact, no alert"| mon["Monitor stream canonical_producer<br/>outcomeDelivery"]
     journal --> api["GET /api/events<br/>read-only"]
 ```
 

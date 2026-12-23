@@ -80,18 +80,14 @@ export function plan(checkpoint,nowMs){
 
 // ---- The projection behind the footer source (ADR 0179, predicate table) ----
 // ADR 0206 (AIR-592): a failed run is `degraded` with `critical: true` (it alerts at once); the Monitor vocabulary has no `needs_owner` any more.
-// `read` is {status:'absent'|'ok'|'invalid'|'unreadable', checkpoint}. `markers` are the Monitor's write-once fields. First true predicate wins.
-export function project({read,markers={},monitorOn=true,nowMs}){
- const baselineAt=markers.baselineAt??null,seenAt=markers.seenAt??null;
+// `read` is {status:'absent'|'ok'|'invalid'|'unreadable', checkpoint}. First true predicate wins. Without a checkpoint there is no first-run grace (ADR 0272 decision 7).
+export function project({read,monitorOn=true,nowMs}){
  const out=(state,monitor,extra={})=>({state,monitor,nextExpectedAt:null,freshnessAt:null,...extra});
  const checkpoint=read?.status==='ok'?read.checkpoint:null;
  if(read?.status==='invalid'||read?.status==='unreadable')return out('unknown','degraded',{detail:'checkpoint_'+read.status});
  if(!checkpoint){
-  if(seenAt)return out('lost','degraded',{detail:'checkpoint_absent_after_seen'});
   if(!monitorOn)return out('unknown','degraded',{detail:'monitor_off'});
-  const bootstrapDue=nextFiring(baselineAt?Date.parse(baselineAt):nowMs);
-  if(nowMs<=bootstrapDue+GRACE_MS)return out('grace','healthy',{nextExpectedAt:iso(bootstrapDue),detail:'first_run_grace'});
-  return out('overdue',nowMs>bootstrapDue+GRACE_MS+OVERDUE_DEGRADED_MS?'degraded':'delayed',{nextExpectedAt:iso(bootstrapDue),detail:'first_run_missed'});
+  return out('lost','degraded',{detail:'checkpoint_absent'});
  }
  const times=[checkpoint.lastScheduledAt,checkpoint.lastAttemptAt,checkpoint.lastCompletedAt].filter(Boolean).map(Date.parse);
  const freshnessAt=times.length?iso(Math.max(...times)):null;
@@ -135,9 +131,9 @@ export async function writeCheckpoint(env,checkpoint,etag){
  }catch{return {ok:false,reason:'write_error'};}
 }
 // A read for the footer: one get, no write, no TMDB.
-export async function readStatus(env,{markers={},monitorOn=true,nowMs=Date.now()}={}){
+export async function readStatus(env,{monitorOn=true,nowMs=Date.now()}={}){
  const read=await readCheckpoint(env);
- return {...project({read,markers,monitorOn,nowMs}),checkpointStatus:read.status,summary:read.checkpoint?.summary??null,lastOutcome:read.checkpoint?{status:read.checkpoint.status,weekStart:read.checkpoint.weekStart}:null};
+ return {...project({read,monitorOn,nowMs}),checkpointStatus:read.status,summary:read.checkpoint?.summary??null,lastOutcome:read.checkpoint?{status:read.checkpoint.status,weekStart:read.checkpoint.weekStart}:null};
 }
 
 // Delivers owed events oldest first, then marks them delivered in one compare-and-swap. A failed put stops the loop (order is kept) and leaves the entry owed.

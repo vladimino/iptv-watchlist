@@ -6,6 +6,7 @@ import fs from 'node:fs';
 import vm from 'node:vm';
 import assert from 'node:assert/strict';
 import {scoped} from '../scripts/bundle-scope.mjs';
+import {attachMonitor} from './monitor-d1.mjs';
 import {makeBucket,makeClock,makeNetwork,loadContext,baseEnv,plain,g} from './ratings-harness.mjs';
 
 const H=3600000,MIN=60000,at=ms=>new Date(ms).toISOString();
@@ -28,7 +29,8 @@ function setup({hold=false}={}){
   if(prior&&prior!==label){world.priorReads++;proof=world.priorUnreadable?{label:prior,error:true}:{label:prior,run:world.runs[prior]||null};}
   return read({ready:true,programmeRunId:world.P,generation:world.generation,label,publishedAt:world.publishedAt,chain:world.chain,run:world.run,prior:proof,liveCoverage:world.liveCoverage===undefined?0:world.liveCoverage,repair:world.repair===undefined?{open:0,phaseA:0,oldest:null,settled:null}:world.repair,settlement:world.settlement||{recoveredSources:0,recoveredFilms:null,unannounced:null,unannouncedOlder:null}});}};
  const env=baseEnv(bucket,{MONITOR:'on',MONITOR_WEBHOOK_URL:'https://hooks.example/alert',DB:{}});
- return {clock,bucket,ctx,env,calls,world,M:g(ctx,'Monitor'),setWebhook:ok=>{webhookOk=ok;}};
+ const store=attachMonitor({ctx,env,bucket});
+ return {store,clock,bucket,ctx,env,calls,world,M:g(ctx,'Monitor'),setWebhook:ok=>{webhookOk=ok;}};
 }
 function epgHealthy(bucket,{runId='run-p',publishedAt=at(T0-3*H)}={}){
  bucket.set('sync.json',{runId,stage:'complete',updatedAt:publishedAt,failures:[]});
@@ -39,7 +41,7 @@ function epgHealthy(bucket,{runId='run-p',publishedAt=at(T0-3*H)}={}){
  bucket.set('epg/discovery-status.json',{stage:'complete',programmeRunId:runId,hopId:'hop-a',finishedAt:publishedAt,remaining:0,cheapRemaining:0,deferred:0,waitingRetry:0,error:null});
 }
 const posts=calls=>calls.filter(item=>item.method==='POST');
-const producer=async(M,env,now)=>plain((await M.status(env,now)).streams).find(stream=>stream.stream==='canonical_producer');
+const producer=async(M,env)=>plain(env.monitorStore.document().streams).find(stream=>stream.stream==='canonical_producer');
 const run=(over={})=>({run_key:'epg:run-p:10',pass_state:'passing',source_generation:'run-p:10',applied_generation:null,stopped_by:null,cursor_id:'film:tmdb:1',n_applied:0,n_noop:0,n_kept:0,n_failed:0,pass_no:1,updated_at:at(T0),...over});
 const chain=(over={})=>({owner_state:'active',stopped_by:null,recovery_class:null,...over});
 
