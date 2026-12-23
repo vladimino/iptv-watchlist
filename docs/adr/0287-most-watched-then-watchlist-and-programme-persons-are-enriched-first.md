@@ -3,7 +3,7 @@
 **Status:** Accepted  
 **Original decision date:** 2026-12-23  
 **Recorded at:** 2026-12-23  
-**Approval source:** PENDING  
+**Approval source:** [PR 2064 decision comment](https://github.com/vladimino/iptv-watchlist/pull/2064#issuecomment-8008261537)  
 **Related work:** [AIR-697](https://trello.com/c/hgcBWBXg)  
 **Supersedes:** None. It amends section 5 (order of Person work) of [ADR 0236](0236-canonical-person-lifecycle-and-person-enrichment.md).  
 **Superseded by:** None
@@ -33,7 +33,7 @@ Code-only and reversible by revert; the stored cursor row is ignored by older co
 
 ## Evidence
 
-- **Original decision:** PENDING
+- **Original decision:** [PR 2064 decision comment](https://github.com/vladimino/iptv-watchlist/pull/2064#issuecomment-8008261537)
 - **Implementation:** branch `wip/person-priority`
 - **Dated verification:** not recorded
 - **Uncertainty:** the production rate after deployment is not measured.
