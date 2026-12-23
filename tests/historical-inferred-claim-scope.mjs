@@ -293,4 +293,16 @@ for(const [name,body] of [
  assert.equal(run.state,'complete');assert.equal(run.done,N);assert.equal(applied(S.file),N);assert.equal(nonApplied(S.file),0);
  ok('re-scope after the real 0077 index: old footprint fails, exactly the index is added, continuation preserves items/pins/attempt/lineage/done, cohort completes without replay');
 }
+// The extra approved conditions of the pins (approvedPinsOf in src/canonical-mutations.js): at most 4, typed, frozen and bound into the gate.
+{
+ const base={filmPersonGeneration:2,schemaVersion:55,ownerReviewGeneration:1,ownerReviewWrites:'open'};
+ assert.deepEqual({...fenced.approvedPinsOf(base)},base,'without guards the pins are exactly what AIR-664 froze');
+ const guard={sql:'EXISTS (SELECT 1 FROM ratings_domain_authority WHERE id=1 AND generation=?)',params:[5]};
+ const withGuards=fenced.approvedPinsOf({...base,guards:[guard]});
+ assert.deepEqual(withGuards.guards.map(item=>[item.sql,[...item.params]]),[[guard.sql,[5]]]);
+ assert.ok(Object.isFrozen(withGuards)&&Object.isFrozen(withGuards.guards)&&Object.isFrozen(withGuards.guards[0]),'frozen: a caller cannot change an approved condition after binding');
+ for(const bad of [[guard,guard,guard,guard,guard],'x',[{sql:'',params:[]}],[{sql:guard.sql,params:'x'}],[{sql:guard.sql,params:[undefined]}],[null]])assert.throws(()=>fenced.approvedPinsOf({...base,guards:bad}),error=>error.code==='film_person_invalid',JSON.stringify(bad)?.slice(0,40));
+ const gate=fenced.bindApprovedPins({generation:2},{...base,guards:[guard]});
+ assert.equal(gate.approvedPins.guards.length,1);
+}
 console.log('historical-inferred-claim-scope: all ok ('+n+')');

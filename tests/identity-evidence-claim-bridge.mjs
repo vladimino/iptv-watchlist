@@ -492,7 +492,7 @@ for(const retryRoot of [ROOT_A,undefined]){
   assert.equal(claimed.state,'written');
   assert.equal(sqlite(file,"INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting,provenance_json) VALUES ('"+FID(2)+"','letterboxd','AAA1',0,0,NULL)").status,0,'an existing untrusted target row');
   const evidenceBefore=ledger(file).length;
-  assert.equal(sqlite(file,"DELETE FROM personal_lineage").status,0,'the merge under test is the Film merge; the Personal lineage fixture of the claim is not part of it');
+  assert.equal(sqlite(file,"DELETE FROM personal_lineage").status,0,'known gap (before AIR-1039): mergeFilms does not move Personal rows, so it fails closed on their foreign key; no runtime caller today');
   const merged=await mergeFilms(env,{from:FID(1),to:FID(2),expected:{from:revision(file,1),to:revision(file,2)},at:T,evidence:{verified:true}});
   assert.equal(merged.merged,true,state+': the merge commits');
   assert.equal(one(file,'SELECT COUNT(*) FROM identity_evidence_commit_witness'),0,'the merge leaves no witness');
