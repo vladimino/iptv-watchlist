@@ -28,6 +28,7 @@ import {readFilmAggregateIdentity,REQUEST_STATEMENT_BUDGET,FILM_AGGREGATE_CONTRA
 import {filmMembershipStatement,filmMembershipSection} from './watchlist-d1.js';
 import {COHORT_SQL,MISSING_LID_ADMISSION,predictionEligibility} from './prediction-lid-only-exclusion.js';
 
+import {availabilitySectionByFilmId} from './availability-section.js';
 export {FILM_AGGREGATE_CONTRACT};
 // ADR 0216 decision 6b, the work bounds of candidate discovery.
 export const LINK_DOCUMENT_MAX_PARTS=40;
@@ -43,7 +44,6 @@ export const FACT_RECORD_MAX_BYTES=FACT_RECORD_MAX_PARTS*LINK_DOCUMENT_PART_BYTE
 // Claim and retirement rows the settlement of the candidates may read (the identity cap of decision 7); one more row proves an overflow.
 export const SETTLEMENT_ROWS_MAX=64;
 // ADR 0216 decision 7.
-export const CURRENT_SHOWS_MAX=50;
 export const CREDITS_MAX=60;
 export const OWNER_ENTRIES_MAX=64;
 export const LOCALIZATION_SOURCES_MAX=10;
@@ -505,25 +505,6 @@ async function watchlistSection(db,fence,filmId){
  return {section,after};
 }
 
-// ---- availability (decision 5: the pinned published EPG generation only) ----
-const AVAILABILITY_SQL="SELECT (SELECT json_object('rows',COUNT(*),'mode',MAX(mode),'cutover',MAX(cutover),'programmeRunId',MAX(programme_run_id),'generation',MAX(generation)) FROM published_epg_authority WHERE id=1) AS marker,"
- +'(SELECT json_group_array(json_array(film_id,channel_id,channel,start_ms,end_ms,epg_title,basis)) FROM (SELECT film_id,channel_id,channel,start_ms,end_ms,epg_title,basis FROM published_epg_show WHERE programme_run_id=(SELECT programme_run_id FROM published_epg_authority WHERE id=1) AND film_id IN (SELECT value FROM json_each(?)) ORDER BY start_ms,channel_id,film_id LIMIT ?)) AS shows';
-async function availabilitySection(db,fence,set){
- const params=[JSON.stringify(set.storageIds),CURRENT_SHOWS_MAX+1];
- const r=await row(db,AVAILABILITY_SQL,params);
- const marker=json(r.marker),shows=list(r.shows);
- if(Number(marker?.rows)!==1||marker.mode!=='d1'||marker.cutover!=='open')return {section:unavailable('published_epg_unavailable')};
- if(!marker.programmeRunId)return {section:unavailable('no_published_generation')};
- const truncated=shows.length>CURRENT_SHOWS_MAX;
- const current=shows.slice(0,CURRENT_SHOWS_MAX).map(s=>({storageId:String(s[0]),channelId:String(s[1]),channel:s[2]??null,startMs:Number(s[3]),endMs:s[4]==null?null:Number(s[4]),epgTitle:s[5]??null,basis:s[6]??null}));
- const token={programmeRunId:marker.programmeRunId,generation:Number(marker.generation),shows:digestOf(shows)};
- const status=truncated||set.overflow?'partial':'present';
- const section={status,source:'published_epg',token,current,...(truncated?{reason:'shows_limit'}:set.overflow?{reason:'budget_exceeded'}:{})};
- // The generation alone does not move when Discovery assigns or revalidates shows of a run (AIR-529): the show rows read are part of the fence.
- const after=async()=>{if(!fence.redeem())return false;const a=await row(db,AVAILABILITY_SQL,params);return digestOf({m:json(a.marker),s:list(a.shows)})===digestOf({m:marker,s:shows});};
- return {section,after};
-}
-
 // ---- display (decision 5: film_metadata, localization sources, owner_review_entry; owner > reviewed > automatic) ----
 // ONE statement reads everything the section consumes, including every column the localization mapping reads, so the title is built from the rows the token
 // covers (localizationInputsFromRows is the loader's own mapping).
@@ -688,7 +669,7 @@ export async function readSections(env,resolution,budget,{predictionRead=null,ex
    out.predictions=predictions.section;
    if(predictions.after)afters.push(['predictions',predictions.after]);
   }
-  const availability=await guarded(budget,'published_epg_unavailable',fence=>availabilitySection(db,fence,set));
+  const availability=await guarded(budget,'published_epg_unavailable',fence=>availabilitySectionByFilmId(db,fence,resolution));
   out.availability=availability.section;
   if(availability.after)afters.push(['availability',availability.after]);
  }

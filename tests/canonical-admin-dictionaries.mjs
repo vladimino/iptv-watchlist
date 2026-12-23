@@ -191,6 +191,32 @@ async function preview(env,films){
  assert.equal(r.body.reason,'film_person_generation_moved');
 }
 
+// AIR-819: failed reads, the local stand-in and parity with the former mirror documents.
+const MIRRORS=['titles.json','people.json','metadata.json'],noMirror=label=>assert.deepEqual(reads.filter(key=>MIRRORS.includes(key)),[],label+' reads no R2 mirror');
+for(const route of ['/api/admin/people?q=mira']){
+ for(const table of ['film_dimension','person_dimension']){
+  seedAdmin();const r=await ask(route,{DB:standin(database('open'),'open',{onQuery(text){if(new RegExp('FROM '+table).test(text))throw new Error('D1 is down');}})});
+  assert.equal(r.status,503,route+' '+table+' '+JSON.stringify(r.body).slice(0,200));noMirror(route+' '+table);
+ }
+ seedAdmin();const r=await ask(route,{FILM_PERSON_DB_OPTIONAL:'standin'});
+ assert.equal(r.status,200,route+' stand-in '+JSON.stringify(r.body).slice(0,200));assert.deepEqual(r.body.snapshot.skewReasons,['dictionary_missing'],route);noMirror(route+' stand-in');
+ for(const listed of [r.body.reads,r.body.snapshot.sources])if(listed)assert.ok(!listed.some(key=>MIRRORS.includes(key)||/_dimension$/.test(key)),route+' names no source it did not read');
+}
+{
+ const film=[{code:'h95',name:'Heat',year:1995,watched:true,watchedDate:'2026-01-01'}];
+ seedAdmin();const failed=await preview({DB:standin(database('open'),'open',{onQuery(text){if(/LEFT JOIN film_metadata/.test(text))throw new Error('D1 is down');}})},film);
+ assert.deepEqual([failed.status,failed.body.reason],[503,'canonical_read_unavailable'],'a failed metadata read refuses the preview');noMirror('a failed preview');
+ seedAdmin();const local=await preview({FILM_PERSON_DB_OPTIONAL:'standin'},film);
+ assert.equal(local.status,200,JSON.stringify(local.body).slice(0,200));assert.deepEqual(local.body.matching.sources.metadata,{evidence:'unavailable',key:'film_metadata'});assert.equal(local.body.matching.status,'partial');noMirror('the stand-in preview');
+}
+{
+ seedAdmin();
+ const env={DB:standin(database('open'),'open')},load=vm.runInContext('adminLoadDictionaries',ctx),gate=await vm.runInContext('CanonicalCatalogReader',ctx).catalogReaderGate(env);
+ const read=JSON.parse(JSON.stringify(await load(env,{body:records.get('epg/generations/'+G1+'/programme.json')},gate)));
+ assert.deepEqual(read.titles.body,{h95:{title:'Жара',tmdbId:'7',status:'provisional',sources:[]}},'the D1 titles equal the titles.json record of the same facts');
+ assert.deepEqual(Object.keys(read.people.body),['actor/mira-sol']);assert.equal(read.people.body['actor/mira-sol'].name,'Мира D1','the D1 name of the role the people.json record held');
+}
+
 {
  const reader=await import('../src/canonical-catalog-reader.js');
  const env={DB:standin(database('open'),'open')};

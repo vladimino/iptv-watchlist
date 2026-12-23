@@ -1,0 +1,54 @@
+# «Программа»: the window index and the Film cards
+
+Two read-only routes of the «Программа» section ([ADR 0284](../../adr/0284-programme-section-choose-films-by-tv-channel.md), `src/guide-route.js`). `GET` and `HEAD`, under the same Access boundary as the other user reads, `Cache-Control: no-store`. Neither writes, repairs, reads R2 as authority or calls a provider; a `HEAD` answers the status of the `GET` without a body. A typed `503` of either route writes the usual `user_read_refused` log line.
+
+## `GET /api/guide/index[?channel=<channel_id>]`
+
+Every accepted show of the window `[asOf − 72 h, asOf + 168 h)`, without card facts. The read is `readGuideWindow` ([availability contract](../domain/film-availability.md)); channel names and categories are joined from the channel snapshot (`epg_channel`, `epg_channel_category`) by `channelId`.
+
+```json
+{"asOf": 1766400000000, "epoch": "[\"run\",5,null,true]", "state": "complete", "reasons": [],
+ "window": {"fromMs": 1766140800000, "toMs": 1767004800000},
+ "categories": [{"key": "кино", "name": "Кино", "position": 0}],
+ "channels": [{"channelId": "ch001", "name": "Первый", "category": "кино", "shows": [[1766390000, 1766397200, 0, {"basis": "discovery", "matchReason": null}]]}],
+ "films": [["film:tmdb:1", 100]],
+ "selected": null}
+```
+
+- `asOf`, `window` are milliseconds; `start` and `end` of a show are Unix seconds, `end` may be `null`. The third element is a position in `films`; `films` holds `[filmId, runtimeMinutes|null]`.
+- `epoch` is opaque: compare it as a whole. It is a freshness hint.
+- `state` is `complete` or `partial`. `reasons`: `replay_not_complete`, `reference_less_run`, `unbound_rows`, `stale_binding`, `identity_fanout`, `channel_catalog_unavailable`.
+- Only channels with a show are listed, ordered by `channelId`; the client orders them for display. `category` is the key of the effective category (owner, else provider) or `null` («Без категории»). `categories` holds only the categories of listed channels, ordered by position.
+- A channel missing from a readable catalog keeps the name on the show row and no category. When the catalog cannot be read, `categories` is empty, every `category` is `null`, names are the row names, and `reasons` has `channel_catalog_unavailable`.
+- `channel` does not filter the answer. With it, `selected` is `{channelId, name, known}`; `name` may be `null`; `known` is `false` only when a readable catalog and the index both lack the channel. Without it `selected` is `null`.
+
+Errors: `400 {"state": "invalid", "reason": "invalid_channel"}` (empty, over 100 characters, control characters, or given twice). `503 {"state": "unavailable", "reason": …}` with the reader's reason, for example `no_published_generation`, `published_marker_invalid`, `film_person_held`, `availability_schema_absent`, `window_truncated`, `canonical_read_unavailable`. An unreadable index is never an empty list.
+
+## `GET /api/guide/cards?film=<filmId>&film=…`
+
+1 to 24 distinct `film:` ids (`guideFilmCards` in `src/person-page-route.js`). A card holds facts of the Film and of the owner's relation to it, and **no show data**.
+
+`{"asOf": <ms>, "epoch": <string|null>, "films": {"<requested id>": card | {"state": "unavailable", "reason": …}}}`
+
+`epoch` is that of the index, read after the cards; `null` when it cannot be read (the cards are still answered). `reason` is `film_absent`, `redirect_cycle`, `redirect_too_deep` or `film_read_unavailable` (also every card when the Film/Person marker is not open or moved).
+
+A card:
+
+| Field | Shape |
+| --- | --- |
+| `filmId` | the survivor |
+| `title`, `titleState` | the display title or `null`; `resolved`, `title_missing`, `title_conflict`, `unavailable` |
+| `originalTitle`, `year`, `runtime`, `genres`, `synopsis`, `poster` | `null` (or `[]` for genres) is unknown; `metadata: {state}` says whether they are stored |
+| `links` | `{state, letterboxdLid?, tmdbId?}` |
+| `credits` | `{state, directors: [{holder, name, originalName}], actors: […], roles: {directors, actors}}`; `roles.*` is `present`, `absent` or `unavailable` (credited but unnamed, or unread) |
+| `prediction` | `{state, value?: {predictedRating, probability4Plus, confidence, stale}}`; `value` only when a prediction is held |
+| `chips` | `{state, moodIds, moodGroups, plotMechanics}`; empty lists unless `state` is `present` |
+| `personal` | `{state, rating: number\|null, ratingState, watched: {mark, coverage}}` |
+| `watchlist` | `{state, member: boolean\|null}` |
+| `started` | `{state, id}`; `present`: the control applies and `id` is what `POST /api/started` takes. Whether the mark is on is read from `GET /api/started` |
+
+Every section `state` is `present`, `absent` or `unavailable`; `unavailable` proves nothing and one failed section never fails the request.
+
+`prediction` and `chips` come from the scoped `film_id` Predictions reader. While the Worker's Predictions route seam is `legacy` there is no such reader, and both are `unavailable` on every card.
+
+Errors: `400 {"state": "invalid", "reason": "invalid_film"}` for no id, a malformed id or more than 24.
