@@ -237,6 +237,10 @@ flowchart TD
 
 Under the header the Person page shows watched progress, the owner's ratings of this Person's Films and the unmarked Films of the current programme. All are computed per request over the whole filmography by two reads of their own, so the header and the filmography do not wait for them; nothing is persisted. Unknown facts are named, never drawn as zero ([contract](../reference/api/catalog.md#person-statistics-air-1020), [cost](../evidence/film-person/air-1020-person-stats-2026-12-22.md)).
 
+### Person page film rows (AIR-1030)
+
+A filmography row says at a glance whether the owner watched the Film, how they rated it and whether the programme holds it; an unread fact is named and never drawn as «not watched» or «no rating». Directors, genres and the Letterboxd link facts arrive with the page from two set reads beside the other row facts; nothing is persisted and a GET writes nothing ([contract](../reference/api/catalog.md#person-page), [plans](../evidence/film-person/air-1030-person-film-rows-2026-12-23.md)).
+
 ### Film page People block (AIR-1000)
 
 The block and its state come from `sections.credits` of the detail answer, also when a programme, Watchlist or Finds row overlays the page. The row keeps its own cast only for Similar films, under its own reader fence. Director and actors are separate blocks: `ready`, `partial` («Ещё N без имени», «Показаны не все участники»), `empty`, `unavailable`. An unread section shows the names of the row as plain text with «Список может быть неполным», or «Сведения о людях недоступны», and offers «Повторить»; `loading` is shown while that repeat runs, and a failed repeat keeps the film on screen. Portraits and Person links exist only in canonical Person authority. A name that is null, empty or only spaces is dropped before names are joined, on cards too. A name opens the Person page; «Фильтр» beside it is the [programme filter](../reference/domain/programme-filters.md#person-filter).

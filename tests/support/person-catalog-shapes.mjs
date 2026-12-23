@@ -44,6 +44,7 @@ export function detail(body){
 }
 export function filmRow(value,at='film'){
  exact(value,{filmId:string,roles,title:nullable(string),titleState:oneOf('resolved','title_conflict','title_missing','unavailable'),originalTitle:nullable(string),year:nullable(Number.isInteger),poster:nullable(string),
+  directors:nullable(item=>Array.isArray(item)&&item.every(string)),genres:item=>Array.isArray(item)&&item.every(string),letterboxdLid:nullable(string),tmdbId:nullable(string),
   watched:(item,path)=>exact(item,{mark:oneOf('watched','unmarked','unavailable'),coverage:oneOf('complete','partial','conflict','unavailable')},path),
   rating:(item,path)=>{exact(item,{state:oneOf('rated','none','unavailable'),value:nullable(number)},path);assert.equal(item.value!==null,item.state==='rated',path);},
   prediction:(item,path)=>{exact(item,{state:oneOf('current','stale','none','unavailable'),predictedRating:nullable(number),probability4Plus:nullable(number),confidence:nullable(string)},path);if(item.state==='none'||item.state==='unavailable')assert.equal(item.predictedRating,null,path);},
