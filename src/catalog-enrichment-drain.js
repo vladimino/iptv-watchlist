@@ -12,7 +12,7 @@ import {usableCoreField,usableCoreReadiness} from './film-readiness.js';
 import {reportTick,admissionOpen} from './catalog-enrichment-episode-d1.js';
 import {processFilm,CODE_VERSION} from './catalog-enrichment-producer.js';
 import {scopeOn as personScopeOn,consumeSignals as consumePersonSignals,consumeDemoted as consumeDemotedSignals,peekDue as peekPersonDue,settleNameReceipts as settlePersonReceipts,runUnit as runPersonUnit,unitKey as personUnitKey,aiPage as personAiPage,runAi as runPersonAi} from './person-enrichment-lane.js';
-import {readAiCursor,writeAiCursor,demotedIds,demotedWork,rearmRechecks as rearmPersonRechecks,nextWake as nextPersonWake,hasRunnable as hasPersonRunnable,metrics as personMetrics,claimMetrics as claimPersonMetrics} from './person-enrichment-store.js';
+import {readAiCursor,writeAiCursor,AI_REST_MS,demotedIds,demotedWork,rearmRechecks as rearmPersonRechecks,nextWake as nextPersonWake,hasRunnable as hasPersonRunnable,metrics as personMetrics,claimMetrics as claimPersonMetrics} from './person-enrichment-store.js';
 import {nextLane,pickInLane} from './person-enrichment-plan.js';
 import {initPersonTick,tallyPersonUnit,tallyPersonAi} from './person-enrichment-counters.js';
 import {addCounts as addProvenance,emptyCounts as emptyProvenanceCounts} from './film-metadata-provenance.js';
@@ -601,7 +601,7 @@ export async function drain(rawEnv,{runId,clock=()=>new Date().toISOString(),too
  }catch{/* a repair wake never blocks the run */}
  let result;
  // Films this run processed without any progress (blocked, waiting, nothing due): not picked again in this run, so a deferred or blocked Film can never keep a run spinning.
- const personSkip=new Set();let aiCursor=null,aiWrapped=false,aiSettled=false,receiptsSettled=false,personDown=false,personMeasured=false;
+ const personSkip=new Set();let aiCursor=null,aiSettled=false,receiptsSettled=false,personDown=false,personMeasured=false;
  // measured tokens and cost of a model batch are summed as they are; an unknown usage is counted as unknown, never as zero (ADR 0236: measured/unknown token and cost contract)
  // AIR-1003: `personAiWrittenByAttempt` {"1".."5": committed answers} appears only once one was written
  const addPersonAi=ran=>{
@@ -615,6 +615,9 @@ export async function drain(rawEnv,{runId,clock=()=>new Date().toISOString(),too
  let floorUnits=0,floorAttempts=0,demoted=null,sparedErrors=0,aiThrows=0;
  // a thrown AI unit leaves its row unchanged (no `retry_at`, no failure count): the first one of a step only skips that row or page, so one bad input does not hold back the others; the second turns AI off for the step
  const aiOn=()=>typeof personAi==='function'&&aiThrows<2;
+ // AIR-1003: one step walks the AI page list at most once: from where this step began to the end, then from the head up to that place
+ const walks={ordinary:{start:undefined,wrapped:false},demoted:{start:undefined,wrapped:false}};
+ const resting=key=>{const w=aiCursor[key];return w.after===null&&w.restUntil!==null&&w.restUntil>clock();};
  const skip=new Set(),addressedSkip=new Set(); // `addressedSkip`: a core-only (addressed) pick that came back idle is not a reason to skip the Film's other runnable parts
  // AIR-816: what Person signal admission has spent in this step, and whether the last pick saw Film work (assumed until the first pick has looked)
  let signalStatements=0,filmWaiting=true;
@@ -651,17 +654,28 @@ export async function drain(rawEnv,{runId,clock=()=>new Date().toISOString(),too
   try{
    if(personPick.aiPage){
     // one page of the AI fallback (historical Persons the lookups left without a name), as the unit of the historical share
-    // the walk continues where the last step left it (stored before the model call, so a thrown page is passed by it too); at the end of the list it goes to the head, once per step
-    aiCursor||=await readAiCursor(env);
-    const key=personPick.demoted?'demotedAfter':'after',from=aiCursor[key];
-    const page=await personAiPage(env,{now:clock(),after:from,...(personPick.demoted?{ids:demoted.ids}:{})});
-    if(page.next!==from){aiCursor[key]=page.next;await writeAiCursor(env,aiCursor);}
-    if(page.next===null){
-     const wrapped=personPick.demoted?demoted.aiWrapped:aiWrapped;
-     if(from===null||wrapped){if(personPick.demoted)demoted.queue=demoted.queue.filter(work=>work!==personPick);else aiSettled=true;}
-     else if(personPick.demoted)demoted.aiWrapped=true;else aiWrapped=true;
+    // the walk continues where the last step left it (stored before the model call, so a thrown page is passed by it too)
+    const key=personPick.demoted?'demoted':'ordinary',w=aiCursor[key],walk=walks[key];
+    if(walk.start===undefined)walk.start=w.after;
+    const from=w.after;
+    if(from===null)w.asked=false;
+    const page=await personAiPage(env,{now:clock(),after:from,until:walk.wrapped?walk.start:null,...(personPick.demoted?{ids:demoted.ids}:{})});
+    w.after=page.next??(walk.wrapped?walk.start:null);
+    await writeAiCursor(env,aiCursor);
+    let ran;
+    try{ran=await runPersonAi(env,{persons:page.persons,aiRunner:personAi,generation,leaseId,now:clock()});}
+    finally{
+     const asked=w.asked;
+     if(!ran||ran.ran)w.asked=true;
+     if(page.next===null){
+      // the end of the list: a whole pass that asked nothing rests; else a walk that began past the head goes on from the head
+      if(!walk.wrapped&&!w.asked)w.restUntil=new Date(Date.parse(clock())+AI_REST_MS).toISOString();
+      if(!walk.wrapped&&w.asked&&walk.start!==null)walk.wrapped=true;
+      else if(personPick.demoted)demoted.queue=demoted.queue.filter(work=>work!==personPick);
+      else aiSettled=true;
+     }
+     if(asked!==w.asked||(page.next===null&&!w.asked))await writeAiCursor(env,aiCursor);
     }
-    const ran=await runPersonAi(env,{persons:page.persons,aiRunner:personAi,generation,leaseId,now:clock()});
     if(ran.ran){counts.personAi+=ran.results.length;addPersonAi(ran);progressed=true;}
     tallyPersonAi(counts,{ran,at:clock()});
     if(ran.settled>0)progressed=true;
@@ -749,7 +763,7 @@ export async function drain(rawEnv,{runId,clock=()=>new Date().toISOString(),too
      personStage='signals';
      // AIR-1003: the demoted Persons first (their inventory is read once per step), then the FIFO inbox inside the step's admission share
      if(!demoted){
-      demoted={ids:[],queue:null,aiWrapped:false};
+      demoted={ids:[],queue:null};
       try{
        demoted.ids=await demotedIds(env);
        const early=await consumeDemotedSignals(env,{ids:demoted.ids,generation,leaseId,now:clock(),canStart:room,limit:budget.demotedSignals??BUDGET.demotedSignals});
@@ -769,16 +783,17 @@ export async function drain(rawEnv,{runId,clock=()=>new Date().toISOString(),too
      // coverage, retries and backlog of the Person state by the existing `metrics` read. It scans the whole state table, so it runs at most about once an hour across instances (`claimMetrics`). A tick without the keys was not measured: never 0.
      if(!personMeasured&&room()){personMeasured=true;try{if(await claimPersonMetrics(env,{now:clock()})){const m=await personMetrics(env);counts.personBacklog=m.backlog;counts.personComplete=m.complete;counts.personTotal=m.total;counts.personRetries=m.rows.reduce((sum,row)=>sum+row.retries,0);counts.personPortraitPresent=m.portrait?.present??0;counts.personPortraitAbsent=m.portrait?.absent??0;counts.personPortraitUnusable=m.portrait?.unusable??0;counts.personPortraitFailing=m.portrait?.failing??0;counts.personPortraitSourcesPresent=m.portraitSources?.present??0;counts.personPortraitSourcesAbsent=m.portraitSources?.absent??0;counts.personPortraitSourcesUnusable=m.portraitSources?.unusable??0;}}catch{/* a failed measurement is simply not reported */}}
      personStage='select';
+     if(aiOn()&&!aiCursor)aiCursor=await readAiCursor(env);
      personPicks=await peekPersonDue(env,{now:clock(),skip:personSkip,aiOn:aiOn()});
      // AIR-1003: the floor below serves the demoted Persons without an external name first: their due external name lookups and (with a runner) AI retries, then (with a runner) their AI page. Their rows are reopened as `new`, so the ordinary picks already order them ahead of history.
      if(!demoted.queue)try{
       demoted.queue=await demotedWork(env,{ids:demoted.ids,now:clock(),limit:budget.demotedWindow??BUDGET.demotedWindow,aiOn:aiOn()});
       // the page follows due AI retries too: a retry that stays due must not keep the never-attempted demoted Persons off their page
-      if(demoted.queue.every(work=>work.source==='ai')&&aiOn()&&demoted.ids.length)demoted.queue.push({source:'ai-page',personId:'',part:'name',dueSince:'',aiPage:true,demoted:true});
+      if(demoted.queue.every(work=>work.source==='ai')&&aiOn()&&demoted.ids.length&&!resting('demoted'))demoted.queue.push({source:'ai-page',personId:'',part:'name',dueSince:'',aiPage:true,demoted:true});
      }catch(error){demotedOff(error);}
      demoted.queue=demoted.queue.filter(work=>!personSkip.has(personUnitKey(work)));
      // the Workers AI fallback takes its turn through the SAME class pick, as a unit of the historical share (a Person the lookups left without a name; only with an injected runner, none while AI is off)
-     if(aiOn()&&!aiSettled&&!personPicks.background&&room())personPicks.background={source:'ai-page',personId:'',part:'name',dueSince:'',aiPage:true};
+     if(aiOn()&&!aiSettled&&!personPicks.background&&room()&&!resting('ordinary'))personPicks.background={source:'ai-page',personId:'',part:'name',dueSince:'',aiPage:true};
     }
    }catch(error){counts.personErrors++;counts.lastError=String(error?.code||'person_lane').slice(0,80);logPersonFailure(personStage,error);personPicks={live:null,background:null};}
    if(personDown)personPicks={live:null,background:null};

@@ -175,8 +175,8 @@ export async function stepAi(env,{persons,deps,generation,leaseId,now,model=DEFA
   const entry=byId.get(id);
   if(!entry)continue;
   const reason=(batch.rejected.find(item=>item.id===id)||{}).reason||batch.batchFailure||'unanswered';
-  // only a readable answer is an attempt: a broken response (`unusable`) keeps the count, so a format fault can never exhaust anyone; the backoff is unchanged
-  const attempts=entry.person.aiAttempts+(batch.unusable?0:1);
+  // only a well-formed answer about this Person is an attempt (`batch.attempted`), so a format fault can never exhaust anyone; the backoff is unchanged
+  const attempts=entry.person.aiAttempts+(batch.attempted.includes(id)?1:0);
   if(attempts>=ATTEMPT_CAP){
    const closedRow=await stateOnly(entry,exhaustedOutcome(entry.digest,attempts));
    if(closedRow.status==='applied')exhausted++;
