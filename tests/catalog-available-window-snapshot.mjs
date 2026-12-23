@@ -409,11 +409,12 @@ sql(snapFile,"INSERT INTO watchlist_staging (snapshot_id,attempt_id,expected_cou
 sql(snapFile,"INSERT INTO watchlist_snapshot (snapshot_id,version,scan_id,observed_at,committed_at,film_count,list_sha256,prev_version) VALUES ('snap-lid',1,'scan','"+AT+"','"+AT+"',16,'"+SHA+"',0)");
 sql(snapFile,'INSERT INTO watchlist_member (snapshot_id,ordinal,lid,title,url) VALUES '+snapMembers.join(','));
 sql(snapFile,"UPDATE watchlist_current SET version=1,snapshot_id='snap-lid',list_sha256='"+SHA+"',film_count=16,revision=revision+1,updated_at='"+AT+"' WHERE id=1");
+sql(snapFile,"INSERT INTO watchlist_film (film_id,updated_at) SELECT film_id,'"+AT+"' FROM film_external_id WHERE scheme='letterboxd' AND value LIKE 'cur39%'");
 const snapGet=await fetchD1Available(snapFile,snapIndex);
 assert.equal(snapGet.status,200,JSON.stringify(snapGet.body));
-assert.deepEqual(snapGet.body.films.map(item=>item.id),snapOpen,'when the Watchlist marker is d1, 16 current-snapshot lids do not starve LIMIT');
-assert.ok(!snapGet.body.films.some(item=>String(item.id).startsWith('tmdb_390')),'a current-snapshot lid member is not a Find');
-assert.ok(snapGet.sql.some(text=>/watchlist_member/.test(text)&&/film_external_id/.test(text)),'GET uses indexed current-snapshot lid EXISTS, not readCurrent');
+assert.deepEqual(snapGet.body.films.map(item=>item.id),snapOpen,'16 member Films do not starve LIMIT');
+assert.ok(!snapGet.body.films.some(item=>String(item.id).startsWith('tmdb_390')),'a member Film is not a Find');
+assert.ok(snapGet.sql.some(text=>/watchlist_film/.test(text)&&/film_external_id/.test(text)),'GET uses indexed membership by film_id, not readCurrent');
 assert.equal(snapGet.sql.filter(text=>/FROM watchlist_member/.test(text)&&!/LIMIT 1/.test(text)).length,0,'current-snapshot EXISTS is not a member dump');
 
 const actorFile=migrated();

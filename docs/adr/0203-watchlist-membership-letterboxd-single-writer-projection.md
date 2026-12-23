@@ -31,7 +31,7 @@ With the Watchlist authority at `d1` ([ADR 0186](0186-letterboxd-sync-and-indepe
 
 **6. A bad id never holds a version; a system fault is bounded.**
 - An id that is about *that id* (unresolved, ambiguous, redirect chain, proof changed) goes, if it was **added**, to the durable `watchlist_membership_handoff` ledger and the effect completes (a removed id with no Film has nothing to clear).
-- A fault about the system (D1 unavailable, writer fence, revision conflict after one in-line retry) holds the effect for at most `MEMBERSHIP_EFFECT_MAX_ATTEMPTS = 6` calls (one per slot); after that **every** unprocessed id of the slice, removals included, is handed off and the effect completes. This also holds when the identity read fails as a whole; if the handoff cannot be recorded the effect stays held and never returns a receipt. A persistent fault can thus delay membership, never block the next Watchlist publication, and the handoff is written **before** the effect can complete.
+- A fault about the system (D1 unavailable, writer fence, revision conflict after one in-line retry) holds the effect for at most `MEMBERSHIP_EFFECT_MAX_ATTEMPTS = 6` calls (one per slot, plus the in-run retries of the amendment below); after that **every** unprocessed id of the slice, removals included, is handed off and the effect completes. This also holds when the identity read fails as a whole; if the handoff cannot be recorded the effect stays held and never returns a receipt. A persistent fault can thus delay membership, never block the next Watchlist publication, and the handoff is written **before** the effect can complete.
 
 **7. Late admission and reconcile.** After each scan the slot runs one bounded step (25 rows) over the due handoff rows. Each is reconciled against the **current** snapshot, never the version that first listed it: a current member is added, a departed one is not, applied at the current version (so a later effect of the same version is a no-op and an older one is stale). Unresolved ids back off (1 h, 3 h, 12 h) and become `terminal` after 12 attempts (every due attempt counts, a system fault included), waiting for the baseline operator or an owner decision; a new addition re-opens a `terminal` or `settled` row. The step is a no-op unless the marker is `sync`, and its failure never changes the slot outcome.
 
@@ -101,3 +101,15 @@ Code rollback does not revert D1 rows, the marker or the fences. Before step 3 t
 
 - The owner-only production operator for `dryRun`/`apply`/switch (separate card, L2/L3 GO).
 - The narrow hold-lift PR and natural-run acceptance in [AIR-572](https://trello.com/c/ugyHjnc4).
+
+## Amendment 2026-12-23: the relation is repaired set-wise and a held effect is retried in the run
+
+**Status:** Accepted 2026-12-23; nothing above is rewritten. Selected option: in-run retry and set-wise repair of `watchlist_film`, removals withheld while any listed id is unresolved. **Approval source:** [Product Owner decision recorded on PR #2036](https://github.com/vladimino/iptv-watchlist/pull/2036#issuecomment-8002158774)
+
+**Evidence.** For Watchlist version 41 (2026-12-23) the `membership` effect wrote one of three added Films, failed on the next while D1 reported overload in the same second, returned no reason, and its attempt was not counted. The relation stayed two Films short until the next slot, an hour later. Two permanent holes were also found in the code: a `terminal` handoff is never tried again although its Film may appear later, and a removed id that no longer resolves is dropped, leaving its row for ever.
+
+**Changes.**
+- **Invariant.** `watchlist_film` holds the Films of the resolved ids of the current list. Every reconcile step, and one more after the drain of a new snapshot, compares the two sets (the baseline planner: indexed identity reads of all current ids, then the stored rows) and writes only the difference through the same version-fenced writer, at most 60 Films per step. Unreadable list or identities write nothing. This covers both holes; the ledger and its `terminal` state stay. While any listed id of the current version is unresolved or conflicting, the comparison removes nothing, because a stored Film may be that very entry; additions still apply, and the withheld removals are logged and made once every listed id resolves. A permanently unresolvable listed id therefore keeps such removals waiting. The rule binds this comparison only; the `membership` effect still applies the removals of a version as before.
+- **A held effect** throws a bounded reason instead of returning nothing, and its attempt is recorded with two retries.
+- **In-run retry** (decision 6): after the slot is closed, an undrained run retries the drain after 1, 5 and 15 minutes within its window. `MEMBERSHIP_EFFECT_MAX_ATTEMPTS` still counts calls: one run makes at most four, so exhaustion still takes at least two slots, after which the ids are handed off and repaired as above.
+

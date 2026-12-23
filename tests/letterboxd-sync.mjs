@@ -335,6 +335,15 @@ async function wholeRun({ratings,watchlist,reconcile=okPort('done'),now=T('2026-
  const r=await wholeRun({ratings:okPort('finished'),watchlist:failing,reconcile:okPort('done')});assert.equal(r.result.reason,'complete','a failing effects hook never fails the slot');
  assert.equal(r.b.map.size,2);
 }
+// 5c4. A failed effects drain is retried in the same run, after the slot is closed, a bounded number of times; a drained retry ends it.
+{
+ for(const [answers,expected] of [[[false,false,true],3],[[false,false,false,false,false],1+Sync.LIMITS.effectsRetryMs.length],[[true],1]]){
+  let calls=0;
+  const watchlist={run:async()=>({done:true,outcome:'committed'}),afterRecorded:async()=>({drained:answers[calls++]===true})};
+  const r=await wholeRun({ratings:okPort('finished'),watchlist,reconcile:okPort('done')});
+  assert.equal(r.result.reason,'complete');assert.equal(calls,expected);
+ }
+}
 // 5d. Multi-action phase with a wake, and the deadline: no retry crosses the next slot's due instant.
 {
  const f=fresh(),wf=workflow(),e=env({db:f.db,wf});await activate(e);
