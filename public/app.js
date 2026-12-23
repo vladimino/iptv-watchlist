@@ -3059,6 +3059,7 @@ async function loadProgrammeNow({quiet,signal}={}){
   if(!(data.source==='mirror'&&data.readOnly===true))programmeLoadedAt=Date.now();
   programmeRefreshError=false;
   const castDeferred=data.castDeferred===true;
+  if(!castDeferred&&data.source!=='mirror')keepCast(data);
   const changed=installProgramme(castDeferred?withCast(data):data);
   if(recovered&&!changed&&programmeReady)refreshDegradedViews();
   if(!programmeReady)await finishProgrammeUi();
@@ -3085,10 +3086,17 @@ function programmeUrl(){
  return params.get('director')||params.get('actor')||personRouteFromLocation()?'/api/programme':'/api/programme?cast=defer';
 }
 const CAST_FIELDS=['directors','actors','creditsPartial','creditsUnnamed','creditsUnavailable'];
-// The last cast read, by Film id: a refresh of the list keeps showing the names already read until the new ones arrive.
-let programmeCast=new Map();
+// The last names read, by Film id, with the person fence they were read under: a refresh of the list keeps showing them until the new ones arrive. Names of
+// another fence are never put under a newer list.
+let programmeCast=new Map(),programmeCastFence='';
+const castFence=data=>JSON.stringify(data?.personReader??null);
+// A whole answer carries its own names: they are the last ones read.
+function keepCast(data){
+ programmeCast=new Map((data.films||[]).map(film=>[String(film.id),Object.fromEntries(CAST_FIELDS.filter(field=>field in film).map(field=>[field,film[field]]))]));
+ programmeCastFence=castFence(data);
+}
 function withCast(data){
- const films=(data.films||[]).map(film=>{const cast=programmeCast.get(String(film.id));return cast?{...film,...cast}:film;});
+ const films=(data.films||[]).map(film=>{const cast=castFence(data)===programmeCastFence?programmeCast.get(String(film.id)):null;return cast?{...film,...cast}:film;});
  const collect=key=>[...new Map(films.flatMap(film=>film[key]||[]).map(person=>[person.id,person])).values()];
  return {...data,films,people:{directors:collect('directors'),actors:collect('actors')}};
 }
@@ -3102,10 +3110,12 @@ function loadProgrammeCast(){
     const response=await fetch('/api/programme?cast=only&ids='+encodeURIComponent(ids.slice(at,at+CAST_IDS_PER_READ).join(',')),signal?{signal}:undefined);
     if(!response.ok)return false;
     const body=await response.json();
+    // The person mode moved after the list was read: the answer holds no names, so the shown ones stay and the next refresh reads the whole answer.
+    if(body.personReader?.mode!=='canonical')return false;
     for(const {id,...cast} of body.films)next.set(String(id),cast);
-    personReader=body.personReader??personReader;
+    personReader=body.personReader;
    }
-   programmeCast=next;
+   programmeCast=next;programmeCastFence=JSON.stringify(personReader);
    const films=report.films.map(film=>{const bare={...film};for(const field of CAST_FIELDS)delete bare[field];return bare;});
    if(installProgramme(withCast({...report,films,...(personReader?{personReader}:{})}))&&programmeReady){updateFacetOptions();renderPreservingScroll();if(filmScreen)renderFilmShell();}
    return true;

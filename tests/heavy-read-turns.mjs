@@ -141,5 +141,19 @@ assert.equal(run('heavyActive'),0);
  await settle();
  run("window.location.href='https://iptv.example/?actor=a1'");
  assert.equal(run('programmeUrl()'),'/api/programme','a person filter reads the whole answer at once');
+ // The names of a whole answer are kept: the deferred list that follows it (the filter cleared, a film opened) does not drop them.
+ delete programme.castDeferred;programme.updatedAt='2026-10-18T15:00:00Z';programme.personReader={mode:'canonical',generation:1};
+ programme.films[0].actors=[{id:'a2',name:'Новый'}];
+ const whole=run('loadProgramme()');await settle();await whole;
+ run("window.location.href='https://iptv.example/'");
+ programme.castDeferred=true;programme.updatedAt='2026-10-18T16:00:00Z';delete programme.films[0].actors;
+ const deferred=run('loadProgramme()');
+ await settle(path=>path==='/api/programme'&&urls.at(-1).includes('cast=only'));
+ await deferred;
+ assert.equal(run('films[0].actors[0].name'),'Новый','the list after a whole answer keeps its names');
+ // A cast read that finds the person mode moved holds no names and changes nothing.
+ castAnswer={films:[{id:'film-1'}]};
+ await settle();
+ assert.equal(run('films[0].actors[0].name'),'Новый');
 }
 console.log('Heavy read turns: the first load, a focus/visibility refresh and the cold retry share one turn (never two large reads at once), waiting loaders are shared, a hung read is cancelled before the next one starts, and the page recovers passed');
