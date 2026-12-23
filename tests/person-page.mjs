@@ -113,7 +113,7 @@ async function opened(films,options,href=HREF){
  assert.ok(!rows[0].includes('72%'),'a stale prediction claims no chance');
  const items=page.root.querySelectorAll('li');
  assert.deepEqual(items.map(item=>item.classList.contains('is-watched')),[true,false]);
- assert.equal(items[0].querySelector('span.person-film-check').getAttribute('aria-label'),'Просмотрен');
+ assert.equal(items[0].querySelector('span.person-film-seen').textContent,'Просмотрен');
  assert.equal(items[0].querySelector('div.person-film-badge').getAttribute('aria-label'),'Моя оценка 4,5 из 5');
  assert.equal(items[1].querySelector('div.person-film-badge'),null);
  assert.equal(items[0].querySelector('a.letterboxd-link').getAttribute('href'),'https://boxd.it/aB12');
