@@ -8,7 +8,7 @@ import {d1Standin} from './d1-standin.mjs';
 import {workerBundle} from './worker-bundle.mjs';
 import * as Shape from './support/person-catalog-shapes.mjs';
 import {world,canonize,seedPerson,ownerName,credit,exec,rows,merge,counting,rev,writeEnv,AT,q} from './support/person-search-fixture.mjs';
-import {filmCardFacts,filmPredictionMarks,personPageDetail,personPageFilmography,personPageStats,personPageToWatch} from '../src/person-page-route.js';
+import {GUIDE_CARDS_MAX,guideFilmCards,filmCardFacts,filmPredictionMarks,personPageDetail,personPageFilmography,personPageStats,personPageToWatch} from '../src/person-page-route.js';
 import {readPersonGate} from '../src/canonical-person-reader.js';
 import {personDocumentStatus} from '../src/person-document-route.js';
 import {personFilmsByYearSql} from '../src/person-filmography-reader.js';
@@ -390,4 +390,63 @@ for(const mark of [/AS first FROM film_person_credit_record c /,/GROUP BY film_i
  const plan=(await d1Standin(file).prepare('EXPLAIN QUERY PLAN '+text).all()).results.map(row=>row.detail).join('\n');
  assert.doesNotMatch(plan,/SCAN (c|r|film_person_credit_record|person_record|film_external_id)\b/,plan);
 }
+// ---- the card composition of «Программа» (AIR-1042, ADR 0284 decision 3) ----
+{
+ const world=copy('guide',"UPDATE started_authority SET mode='d1',generation=1 WHERE id=1;"
+  +"INSERT INTO started_mark (id,started,started_at,last_event_json,rev) VALUES ('tmdb_1050',1,NULL,NULL,1);"
+  +`UPDATE film_metadata SET synopsis='Story' WHERE film_id=${q(F[50])};`);
+ const env={DB:d1Standin(world)};
+ const scope=(route)=>({read:async(keys,moodFacet)=>({byKey:Object.fromEntries(keys.map(key=>{const filmId=F[Number(key.slice(5))-1000];
+   const fingerprint={plotMechanics:['heist']};
+   return [key,filmId===F[50]?{state:'absent',filmId,fingerprintState:'current',entry:{fingerprint,moodFacet:moodFacet?.()}}:{state:'absent',filmId,fingerprintState:filmId===F[51]?'unknown':'none',entry:null}];
+  }))}),recovery:async()=>null,still:async()=>{},route});
+ const presentation={moodFacet:()=>({moodIds:['dark'],mapping:[]}),moodGroups:()=>[['dark']]};
+ const predictions=async films=>filmPredictionMarks(env,films,{scope:scope(),freshnessOf:async()=>null,presentation});
+ const cards=async(list,deps={},at=env)=>guideFilmCards(at,list,deps);
+
+ for(const bad of [[],null,['tmdb_1'],['film:'],Array.from({length:GUIDE_CARDS_MAX+1},(_,n)=>id(n))])assert.deepEqual(await cards(bad),{ok:false,reason:'invalid_film'});
+
+ const answer=await cards([F[50],F[51],F[1],F[58],F[50],'film:r/gone','film:tmdb:999999'],{predictions});
+ assert.equal(answer.ok,true);
+ assert.deepEqual(Object.keys(answer.films),[F[50],F[51],F[1],F[58],'film:r/gone','film:tmdb:999999']);
+ const full=answer.films[F[50]];
+ assert.deepEqual(full.metadata,{state:'present',originalTitle:'Original 50',year:2020,runtime:100,genres:['Drama'],synopsis:'Story',poster:'https://image.tmdb.org/t/p/w342/50.jpg'});
+ assert.deepEqual([full.personal.state,full.personal.watched.mark,full.watchlist.state],['present','watched','present']);
+ assert.deepEqual(full.started,{state:'present',id:'tmdb_1050'});
+ assert.deepEqual([full.prediction.state,full.prediction.mark.state],['absent','none']);
+ assert.deepEqual(full.presentation,{state:'present',moodIds:['dark'],moodGroups:[['dark']],plotMechanics:['heist']});
+ assert.equal(full.title.state,'absent','title_missing invents no title');
+ assert.deepEqual([full.credits.state,full.credits.actors.length,full.credits.directors],['present',1,[]]);
+ assert.equal(answer.films[F[51]].presentation.state,'unavailable','an unproved fingerprint is not "none"');
+ const director=answer.films[F[1]];
+ assert.deepEqual([director.credits.directors.map(person=>person.name),director.credits.directors[0].holder],[['Клинт Иствуд'],SURVIVOR]);
+ assert.deepEqual([director.watchlist.state,director.personal.state,director.links],['absent','absent',{state:'present',letterboxdLid:null,tmdbId:'1001'}]);
+ assert.deepEqual(director.started,{state:'absent',id:'tmdb_1001'});
+ assert.equal(answer.films[F[58]].metadata.state,'present','the original title alone is stored metadata');
+ assert.equal(answer.films['film:r/gone'].filmId,F[0],'a redirect answers the survivor under the requested id');
+ assert.deepEqual(answer.films['film:tmdb:999999'],{state:'unavailable',reason:'film_absent'});
+ assert.ok(!('programme' in full)&&!('shows' in full),'no show data');
+
+ // No prediction dependency: typed unavailable, never "no prediction".
+ const plain=(await cards([F[50]])).films[F[50]];
+ assert.deepEqual([plain.prediction.state,plain.presentation.state],['unavailable','unavailable']);
+
+ // Each failed read marks its own section and nothing else.
+ const one=async(from,to)=>(await cards([F[50]],{predictions},broken(world,from,to))).films[F[50]];
+ assert.equal((await one('FROM watchlist_film WHERE film_id IN','FROM no_such_table WHERE film_id IN')).watchlist.state,'unavailable');
+ assert.equal((await one('ROW_NUMBER() OVER (PARTITION BY film_id','NO_SUCH() OVER (PARTITION BY film_id')).credits.state,'unavailable');
+ assert.equal((await one('HAVING COUNT(*)=1','HAVING NO_SUCH()')).links.state,'unavailable');
+ assert.equal((await one('FROM started_mark','FROM no_such_table')).started.state,'unavailable');
+ assert.deepEqual((await cards([F[50]],{},broken(world,'m.synopsis','m.no_such_column'))).films[F[50]],{state:'unavailable',reason:'film_read_unavailable'});
+ const closed={DB:d1Standin(copy('guide-closed',"UPDATE personal_stage SET state='held' WHERE stage='A';"))};
+ const unread=(await cards([F[1]],{},closed)).films[F[1]];
+ assert.deepEqual([unread.personal.state,unread.watchlist.state,unread.started.state],['unavailable','absent','unavailable'],'the started marks of this copy are still served by R2');
+ const legacy={DB:d1Standin(copy('guide-legacy',"UPDATE canonical_person_authority SET mode='legacy',generation=2 WHERE id=1;"))};
+ assert.equal((await cards([F[1]],{},legacy)).films[F[1]].credits.state,'unavailable');
+
+ // Set-wise: the statement count does not grow with the number of ids, and nothing is written.
+ const cost=async list=>{const measured=counting(world);await cards(list,{},measured.env);assert.equal(measured.stats.written,0);return measured.seen.statements.length;};
+ assert.equal(await cost(F.slice(0,GUIDE_CARDS_MAX)),await cost([F[0]]));
+}
+
 console.log('person-page-route: PASS');

@@ -459,10 +459,11 @@ writeAtomic('dist/server/index.js',[
   'const {declaredLanguage}=LocalizationResolution;\n'+
   'const {openPersonGate,readCanonicalPerson}=CanonicalPersonReader;\n'+
   'const {PERSON_FILM_ID_SQL,readAllPersonFilms,readPersonFilmsByYear}=PersonFilmographyReader;\n'+
-  'const {displayTitles:canonicalDisplayTitles}=CanonicalReadModel;\n'+
+  'const {displayTitles:canonicalDisplayTitles,resolveRedirects}=CanonicalReadModel;\n'+
+  'const {listStartedIds,readAuthority:readStartedAuthority}=StartedD1;\n'+
   'const {personFaultReason,resolvePersonInput}=PersonSearchReader;\n'+
   'const {personDetailEntry}=PersonDetailRoute;\n'+
-  'const {PROGRAMME_MARKS_MAX,filmInJsonSql,programmeState,readFactAuthorities,readPersonalMarks,readProgrammeMarks,readProgrammeSet,readWatchlistMarks,sameFactAuthorities,watchedFilmSql,watchlistFilmSql}=PersonFilmFacts;'),
+  'const {PROGRAMME_MARKS_MAX,UNREAD_PERSONAL,filmInJsonSql,programmeState,readFactAuthorities,readPersonalMarks,readProgrammeMarks,readProgrammeSet,readWatchlistMarks,sameFactAuthorities,watchedFilmSql,watchlistFilmSql}=PersonFilmFacts;'),
  scopedImports('src/person-document-route.js','PersonDocumentRoute','const {personPageIdentity}=PersonPageRoute;'),
  scopedImports('src/person-catalog-reader.js','PersonCatalogReader','const {normalizeFilmSearchText}=FilmSearch;\n'+
   'const {NAMED_PERSONS_SQL,PersonSearchError,encodePersonSearchCursor,hydratePersonCards,openPersonSearchCursor,parsePersonSearchRequest,personQueryDigest,personSearchCompleteSet,personSearchContext,personSearchGate,personSearchIndexVerdict,personSearchReads,searchPersons}=PersonSearchReader;\n'+
