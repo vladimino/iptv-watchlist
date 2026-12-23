@@ -828,6 +828,7 @@ function findsPageInput(publication,query,now,predictionScope){
   directorNeedles:availableCreditNeedles(query.directors),
   period:query.period,
   lastChanceOnly:query.lastChanceOnly,
+  showFilmIds:query.anticipatedShowIds,
   minRating:Math.max(AVAILABLE_MIN_RATING,query.minPrediction||0),
   minProbability:Math.max(AVAILABLE_MIN_PROBABILITY,query.minProbability||0),
   limit:availablePageSqlLimit(query),
@@ -934,6 +935,13 @@ async function catalogAvailableRoute(env,request){
   if(d1Page){
    findsStage='page';
    logFindsStage(findsStage,'start');
+   // AIR-1051 (ADR 0285): «Особо жду» cuts the show Films before the page LIMIT, so a subscribed find outside the first page is not lost. An unread list is refused, never an empty page.
+   if(query.anticipatedOnly){
+    let items;
+    try{items=await FilmAnticipation.listAnticipated(env);}
+    catch{logFindsStage(findsStage,'error');return json({error:'anticipated_unavailable',code:'anticipated_unavailable'},503);}
+    query.anticipatedShowIds=items.flatMap(item=>item.ids.filter(id=>/^tmdb_[1-9]\d*$/.test(id)));
+   }
    try{
     const page=await PublishedEpg.readFindsPage(env,findsPageInput(publication,query,now,predictionScope));
     logFindsStage(findsStage,'end');
@@ -1147,7 +1155,7 @@ function availableCreditHit(people,wanted){
  return wanted.some(value=>ids.has(value)||ids.has(value.startsWith('person:')?value.slice(7):'person:'+value));
 }
 function availablePageQuery(request){
- const empty={channels:null,genres:[],period:'all',from:1900,to:null,maxRuntime:null,mechanics:[],moods:[],execution:[],lastChanceOnly:false,minPrediction:null,minProbability:null,startedOnly:false,viewing:'any',minActualRating:null,search:'',actors:[],directors:[],person:false};
+ const empty={channels:null,genres:[],period:'all',from:1900,to:null,maxRuntime:null,mechanics:[],moods:[],execution:[],lastChanceOnly:false,anticipatedOnly:false,minPrediction:null,minProbability:null,startedOnly:false,viewing:'any',minActualRating:null,search:'',actors:[],directors:[],person:false};
  if(!request||typeof request.url!=='string')return empty;
  let params;
  try{params=new URL(request.url).searchParams;}catch{return empty;}
@@ -1177,6 +1185,7 @@ function availablePageQuery(request){
   moods:params.getAll('mood').filter(Boolean),
   execution,
   lastChanceOnly:params.get('lastChance')==='1',
+  anticipatedOnly:params.get('anticipated')==='1',
   minPrediction:[3.5,4,4.5].includes(prediction)?prediction:null,
   minProbability:[0.5,0.7,0.85].includes(chance)?chance:null,
   startedOnly:params.get('started')==='1',

@@ -504,6 +504,8 @@ export function findsPageQuery(input={}){
  // The legacy page also selects its two sort keys, so the combined statement of `readFindsPage` can order the page Films itself.
  const keys=!filmId?", MAX(p.predicted_rating) AS k1, MAX(CAST(json_extract(p.display_json,'$.probability4Plus') AS REAL)) AS k2":'';
  let sql=`SELECT s.film_id AS film_id${keys} FROM published_epg_show s INDEXED BY published_epg_show_by_generation ${floor}`;
+ // AIR-1051: an explicit set of show Films («Особо жду»); an empty set is an empty page.
+ if(Array.isArray(input.showFilmIds)){sql+=' AND s.film_id IN (SELECT value FROM json_each(?))';params.push(JSON.stringify(input.showFilmIds));}
  if(channels){sql+=' AND EXISTS (SELECT 1 FROM json_each(?) ch WHERE s.channel=ch.value OR trim(s.channel)=ch.value)';params.push(JSON.stringify(channels));}
  if(genreNeedles){sql+=" AND EXISTS (SELECT 1 FROM discovery_admission a, json_each(CASE WHEN json_valid(a.payload_json) AND json_type(a.payload_json,'$.genres')='array' THEN json_extract(a.payload_json,'$.genres') ELSE '[]' END) g, json_each(?) n WHERE a.state='current' AND a.film_id=s.film_id AND (trim(CAST(g.value AS TEXT))=n.value OR lower(trim(CAST(g.value AS TEXT)))=n.value))";params.push(JSON.stringify(genreNeedles));}
  if(actorNeedles)sql+=findsAdmissionJsonEach('actors',params,actorNeedles);

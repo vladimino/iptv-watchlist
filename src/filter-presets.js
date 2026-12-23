@@ -55,6 +55,7 @@ function normalizePresetQuery(input){
  if(['new','rewatch'].includes(params.get('viewing')))add('viewing',params.get('viewing'));
  if(params.get('started')==='1')add('started','1');
  if(params.get('lastChance')==='1')add('lastChance','1');
+ if(params.get('anticipated')==='1')add('anticipated','1');
  for(const [key,param] of [['director','director'],['actor','actor']]){const id=params.get(param);if(id&&id.length<=200&&!/[\s#&?]/.test(id))add(key,id);}
  if(['3.5','4','4.5'].includes(params.get('prediction')))add('prediction',params.get('prediction'));
  if(['0.5','0.7','0.85'].includes(params.get('chance')))add('chance',params.get('chance'));
