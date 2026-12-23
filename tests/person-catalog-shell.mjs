@@ -55,7 +55,7 @@ for(const item of fixture('list-ok').items){
 }
 assert.ok(!Card.portrait({status:'present',reference:'https://example.com/a.jpg'}).includes('<img'),'an unknown host is unusable');
 assert.ok(!Card.portrait(null).includes('<img'));
-assert.ok(Card.card(fixture('list-ok').items[2]).includes('Просмотрено: нет данных'),'an unknown counter is not zero');
+assert.ok(Card.card(fixture('list-ok').items[2]).includes('Видел: нет данных'),'an unknown counter is not zero');
 assert.ok(Card.card(fixture('detail-unnamed').person).includes('Имя неизвестно'));
 assert.ok(!Card.card({name:'<x>'}).includes('<x>')&&Card.card({name:'A'}).startsWith('<span'),'no id, no link');
 assert.equal(Card.href('person:\ud800'),null);

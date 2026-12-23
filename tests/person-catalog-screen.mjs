@@ -149,7 +149,7 @@ function fakeObserver(){
  await app.calls[0].answer(fixture('list-ok'));
  assert.equal(app.names().length,fixture('list-ok').items.length);
  assert.match(app.notes(),/нет данных/);
- assert.ok(app.at('list').textContent.includes('Просмотрено: нет данных'));
+ assert.ok(app.at('list').textContent.includes('Видел: нет данных'));
  app.at('query').value='b';app.at('query').fire('keydown',{key:'Enter'});
  await app.calls[1].answer(page([person(1,{name:'<b onclick=x>'}),person(2,{name:'<b onclick=x>'})]));
  assert.deepEqual(app.names(),['<b onclick=x>','<b onclick=x>'],'markup is text, and two people of one name are two cards');
