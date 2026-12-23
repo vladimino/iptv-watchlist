@@ -139,7 +139,7 @@ assert.notEqual(CS.filmLink('film:20o6'),'/film/tmdb_8292','search never rewrite
 assert.match(card,/<article class="movie-card catalog-card" data-film-id="film:x">/);
 assert.match(card,/<img class="poster" src="https:\/\/p\/x\.jpg"/);
 assert.match(CS.cardHTML({type:'film',key:'film:y',item:filmItem('film:y',{poster:'javascript:alert(1)',year:1999})}),/class="poster no-poster"[^>]*>1999</,'an unsafe poster is not rendered');
-assert.match(CS.cardHTML({type:'film',key:'film:w',item:filmItem('film:w',{inWatchlist:true})}),/catalog-tag-watchlist">В watchlist</,'membership is a tag, never the boundary');
+assert.match(CS.cardHTML({type:'film',key:'film:w',item:filmItem('film:w',{inWatchlist:true})}),/catalog-tag-watchlist">Watchlist</,'membership is a tag, never the boundary');
 assert.doesNotMatch(CS.cardHTML({type:'film',key:'film:w',item:filmItem('film:w')}),/watchlist/);
 assert.match(CS.cardHTML({type:'film',key:'film:z',item:filmItem('film:z',{titleState:'title_conflict',title:null})}),/Названия расходятся/);
 assert.match(CS.verdictHTML({type:'verdict',key:'k',entry:{verdict:'absent',requested:{input:hostile}}}),/<li class="catalog-verdict" data-verdict="absent"><p><code>&lt;img/);
@@ -163,8 +163,8 @@ function harness({href='https://iptv.example/films',query='',eye}={}){
  const input=node(),container=node(),scopes=node();
  const location={href},replaced=[];
  const timers=new Map();let timerId=0;
- const calls=[],queue=[];
- const h={focused,list,status,more,retry,sort,root,programmeButton,catalogButton,input,container,scopes,location,replaced,calls,queue,state:{query},
+ const calls=[],queue=[],cardCalls=[],cards={http:503,body:{contract:'film-cards/1',verdict:'unavailable'}};
+ const h={focused,list,status,more,retry,sort,root,programmeButton,catalogButton,input,container,scopes,location,replaced,calls,queue,cardCalls,cards,state:{query},
   respond(http,body){return new Promise(resolve=>queue.push({http,body,resolve}));},
   async flush(){await tick();await tick();},
   fire(){const due=[...timers.entries()];timers.clear();for(const [,fn] of due)fn();},
@@ -173,6 +173,8 @@ function harness({href='https://iptv.example/films',query='',eye}={}){
   ...(eye?{scrollTail:Tail,IntersectionObserver:eye.Observer}:{}),
   root,searchInput:input,container,hideInCatalog:[scopes],modeButtons:[programmeButton,catalogButton],
   fetch:(url,options)=>{
+   // The card facts (AIR-1035) are a second, detached read: kept apart from the search requests.
+   if(url.startsWith(CS.CARDS_PATH)){cardCalls.push(url);const {http,body}=cards;return Promise.resolve({status:http,json:async()=>body});}
    const call={url,aborted:false,signal:options.signal};calls.push(call);
    options.signal?.addEventListener?.('abort',()=>{call.aborted=true;});
    return new Promise((resolve,reject)=>{
@@ -680,5 +682,22 @@ for(const rule of css.match(/[^{}]*\.workspace\.is-catalog[^{]*\{/g)||[])assert.
  queued(h,200,page(['film:z'],{next:'cz'}));h.more.fire('click');await h.flush();
  h.controller.setMode(false);
  assert.equal(seen.size,0,'a closed surface asks for nothing');
+}
+// ---- card facts (AIR-1035): the list is shown first, the facts fill the cards, an unread answer says so ----------------------------
+{
+ const CARD=new Function('PersonCard','ReturnHome',fs.readFileSync('public/person-page.js','utf8')+'\n'+moduleSource+'\nreturn {page:PersonPage,search:CatalogSearch};')({escape:value=>String(value)},{});
+ const facts={filmId:'film:a',directors:['Режиссёр'],genres:['Drama'],letterboxdLid:null,tmdbId:null,watched:{mark:'watched',coverage:'complete'},rating:{state:'rated',value:4.5},
+  prediction:{state:'current',predictedRating:3.9,probability4Plus:0.46,confidence:'high'},watchlist:true,programme:'archive'};
+ const html=CARD.search.cardHTML({type:'film',key:'film:a',how:'',item:filmItem('film:a'),facts});
+ for(const part of ['is-watched has-badge','4,5','★★★★½','Реж. Режиссёр · drama','В архиве','>Watchlist<','Прогноз 3,9 · 46% на 4.0+','Film film:a · 2001'])assert.ok(html.includes(part),part);
+ const unrated=CARD.search.cardHTML({type:'film',key:'film:a',how:'',item:filmItem('film:a'),facts:{...facts,rating:{state:'none',value:null}}});
+ assert.match(unrated,/без оценки/);
+ const h=harness();h.cards.http=200;h.cards.body={contract:'film-cards/1',verdict:'found',films:[facts],programme:{state:'incomplete'}};
+ queued(h,200,page(['film:a','film:b']));h.controller.setMode(true,{query:''});await h.flush();await h.flush();
+ assert.equal(h.calls.length,1);assert.deepEqual(h.cardCalls.map(url=>new URL(url,'https://x').searchParams.getAll('id')),[['film:a','film:b']],'one read per page, keyed by its ids');
+ assert.equal((h.list.innerHTML.match(/class="catalog-item"/g)||[]).length,2,'a Film the facts read did not answer stays in the list');
+ const down=harness();queued(down,200,page(['film:a']));down.controller.setMode(true,{query:''});await down.flush();await down.flush();
+ assert.match(down.list.innerHTML,/data-film-id="film:a"/,'a failed facts read does not break the list');
+ assert.equal(down.cardCalls.length,1,'and is not retried by itself');
 }
 console.log('Catalog search UI: request/location/presentation contract, sequential continuation, typed failures, escaping, permalink and return flow passed');
