@@ -468,6 +468,12 @@ export const FILES={
  "canonical-person-writers-shadow.mjs": {
   "suite": "core"
  },
+ "canonical-person-name-link.mjs": {
+  "suite": "core"
+ },
+ "canonical-person-name-link-producer.mjs": {
+  "suite": "core"
+ },
  "canonical-person-admin-identity.mjs": {
   "suite": "core"
  },

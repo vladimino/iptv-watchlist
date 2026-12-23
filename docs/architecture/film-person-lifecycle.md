@@ -638,3 +638,7 @@ The reconciler runs only through the owner-only MCP operator `person_search_inde
 ## Person progress in the hourly Event (AIR-981 U4)
 
 The per-tick Person counters (`personAttempted`, `personCommitted`, `personNamesWritten`, `personPortraitsWritten`, `personFailed`, `personDeferred`) feed the optional `person` section of the hourly `catalog_enrichment` progress Event ([ADR 0268](../adr/0268-catalog-enrichment-hourly-episode-progress.md) Addendum 1, Proposed). Only proven counters appear («обработано/записано», never «обновлено»); an hour whose ticks carry no Person keys has no Person line; no schema, flag or per-tick Event.
+
+## Same-film link of Letterboxd and TMDB Persons (AIR-1013, [ADR 0276](../adr/0276-same-film-original-name-links-letterboxd-and-tmdb-person.md), Accepted)
+
+This section adds no diagram. The diagrams above are unchanged: after the C1 credits unit, on a Film with Letterboxd credits and a trusted TMDB id, C1 reads the TMDB credit list as evidence and links the two sources' Persons through the reversible membership ledger; no TMDB credit is written. Contract: [canonical Person](../reference/domain/canonical-person.md#linking-the-letterboxd-and-tmdb-records-of-one-human-air-1013), [Catalog Enrichment credits](../reference/domain/catalog-enrichment.md#credits).

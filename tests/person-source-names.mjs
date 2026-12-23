@@ -206,10 +206,10 @@ for(const legacyPlan of [false,true]){
   finally{console.log=log;}
   assert.equal(out.state,'complete',JSON.stringify(out));
  };
- await run(publish(10,film([{id:'director/lana-w',name:'Lana W',original:'Lana W'}],[{id:'actor/dict',name:'Словарь',original:'Latin Name'},{id:'tmdb_actor/77',name:'Киану',original:'Киану'},{id:'actor/nameless',name:'Old One',original:'Old One'}])),10);
+ await run(publish(10,film([{id:'director/lana-w',name:'Lana W',original:'Lana W'}],[{id:'actor/dict',name:'Словарь',original:'Latin Name'},{id:'tmdb_actor/77',name:'Киану',original:'Keanu'},{id:'actor/nameless',name:'Old One',original:'Old One'}])),10);
  assert.deepEqual(aliases(file,'person:director/lana-w'),named('Lana W'));
  assert.deepEqual(aliases(file,'person:actor/dict'),named('Latin Name'),'the source name, not the localized one');
- assert.deepEqual(aliases(file,'person:tmdb_actor/77'),named('Киану'),'the EPG copy carries no original_name and none is invented');
+ assert.deepEqual(aliases(file,'person:tmdb_actor/77'),named('Киану'),'a TMDB id takes the Russian `name`, and no original_name is invented');
  assert.deepEqual(aliases(file,'person:actor/nameless'),named('Old One'));
  assert.deepEqual(legacyAliases(file,'person:actor/nameless'),named('Old One'));
  const revisions=rows(file,"SELECT id,revision FROM canonical_revision WHERE kind='person' ORDER BY id");

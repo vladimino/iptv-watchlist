@@ -7,6 +7,7 @@
 **Related work:** [AIR-754](https://trello.com/c/iDNPq83Z), [AIR-747](https://trello.com/c/KJoj97xA), [AIR-753](https://trello.com/c/Bup7QFXQ), [ADR 0236](0236-canonical-person-lifecycle-and-person-enrichment.md), [PR 1247](https://github.com/vladimino/iptv-watchlist/pull/1247) (O1 operator that pins `0058`)
 **Supersedes:** None. Amends ADR 0236 decisions 1, 2, 3, 11 and 12 only; ADR 0236's original acceptance and its unaffected scope stand
 **Superseded by:** None
+**Amended by ADR 0276:** Amended narrowly by [ADR 0276](0276-same-film-original-name-links-letterboxd-and-tmdb-person.md) (Accepted 2026-12-23; [Approval source](https://github.com/vladimino/iptv-watchlist/pull/1938#issuecomment-7973705137)): bridge trust and admission: the same-film `original_name` rule is a second way to trust a bridge, and a new TMDB record joins the Person that already claims its native key
 
 ## Context
 
