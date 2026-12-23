@@ -8,7 +8,7 @@
 //   * `discovery_decision` primary key (observation_key): the decision of each candidate.
 //   * `published_epg_show` primary key (programme_run_id, film_id, channel_id, start_ms): the showings the generation already holds for the Film, read from the authoritative D1 rows.
 // Every title the Film has (original title, aliases, stored localizations) is looked up. Nothing is dropped silently: more titles than TITLES_MAX is `complete:false` (typed), never a shortened list.
-// The lookup SELECTS candidates; for a released Film it is not proof of absence. ADR 0278: a Film whose stored year is later than the current Europe/Madrid year, or whose metadata row has no year, is `unreleased`;
+// The lookup SELECTS candidates; for a released Film it proves absence only once its titles are fetched (ADR 0279) and no candidate stays open. ADR 0278: a Film whose stored year is later than the current Europe/Madrid year, or whose metadata row has no year, is `unreleased`;
 // a complete lookup of an unreleased Film reports `absentProven`. `heldUnverified` is a canonical row of this Film that the binder does not prove: it is unknown, never absence.
 
 export const TITLES_MAX=400;
@@ -77,6 +77,13 @@ export async function currentShowingProof(source,{filmId,programmeGeneration,sho
 
 // {complete, keys, unresolved, held, heldUnverified, plan, validitySql, nextDueMs, unreleased, absentProven}. `keys` are the verified observations of this Film (they go through the existing guarded slot assignment). `unresolved` counts the
 // year-compatible candidates the resolver has not verified for this Film; each is unknown, never absence. `held` is true when the generation already holds a showing the binder still authorizes.
+// A Film without a trusted TMDB claim has no TMDB or Wikidata title to wait for. Otherwise both localization rows are terminal, or carry a fetched source version (a later refresh reopened them).
+export const LOCALIZATION_SQL="SELECT EXISTS (SELECT 1 FROM film_external_id WHERE film_id=? AND scheme='tmdb' AND trusted=1 AND conflicting=0) AS anchored, (SELECT COUNT(*) FROM catalog_enrichment_state WHERE film_id=? AND part='localization' AND source IN ('tmdb','wikidata') AND (status IN ('complete','complete_with_gaps','not_applicable') OR source_version IS NOT NULL)) AS fetched";
+async function localizationFetched(db,filmId){
+ const row=await one(db,LOCALIZATION_SQL,[filmId,filmId]);
+ return Number(row?.anchored)!==1||Number(row?.fetched)>=2;
+}
+
 // The calendar year in Europe/Madrid (ADR 0278).
 export const madridYear=now=>Number(new Intl.DateTimeFormat('en-CA',{timeZone:'Europe/Madrid',year:'numeric'}).format(now));
 
@@ -90,6 +97,8 @@ export async function lookupCoverage(source,{filmId,programmeGeneration,normaliz
   const year=metadata?.year;
   // A missing metadata row is not "no year".
   const unreleased=!!metadata&&(year===null||year===undefined||Number(year)>madridYear(now));
+  // ADR 0279: a released Film is judged only after its TMDB and Wikidata titles are fetched. Read BEFORE the titles, so a title written in between cannot be missed by a "fetched" verdict.
+  const titlesFetched=await localizationFetched(db,filmId);
   const titles=[...new Set((await filmTitles(db,filmId)).map(value=>normalize(value)).filter(nonBlank))];
   if(titles.length>TITLES_MAX)return {complete:false,reason:'titles_cap',titles:titles.length};
   const typed=source?.AVAILABILITY_SOURCE_REFS==='on'&&Number((await one(db,SOURCE_REFS_PROBE_SQL))?.n)===2;
@@ -117,6 +126,8 @@ export async function lookupCoverage(source,{filmId,programmeGeneration,normaliz
     seen.add(row.key);
     if(row.status==='verified'&&row.media_kind==='movie'&&row.film_id===filmId){keys.push(row.key);continue;}
     if(row.status==='verified'&&row.film_id&&row.film_id!==filmId)continue;
+    // Decided as not a movie (a screened non-film, a TV identity): it is not an open candidate.
+    if(row.status==='excluded_nonfilm'||(row.status==='verified'&&row.media_kind==='tv'))continue;
     // Not verified for this Film. A known year outside the resolver's exact-title window is another film; a missing year or a year within that window stays unresolved.
     if(Number.isInteger(year)&&Number.isInteger(row.year)&&Math.abs(row.year-year)>YEAR_WINDOW)continue;
     unresolved++;
@@ -124,6 +135,6 @@ export async function lookupCoverage(source,{filmId,programmeGeneration,normaliz
     if(Number.isFinite(due)&&(nextDueMs===null||due<nextDueMs))nextDueMs=due;
    }
   }
-  return {complete:true,keys:keys.sort(),unresolved,held,heldUnverified,plan,validitySql,nextDueMs,unreleased,absentProven:unreleased};
+  return {complete:true,keys:keys.sort(),unresolved,held,heldUnverified,plan,validitySql,nextDueMs,unreleased,absentProven:unreleased||titlesFetched};
  }catch{return {complete:false,reason:'unavailable'};}
 }

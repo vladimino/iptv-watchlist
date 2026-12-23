@@ -38,6 +38,7 @@ const ALIAS_KEEP=Object.freeze([
  'src/film-search-reader.js',
  'src/film-prediction-admission-provider.js',
  'src/watchlist-discovery-coverage.js',
+ 'src/catalog-enrichment-producer.js', // ADR 0279: stored distribution titles, read only to skip rewriting them; never identity.
  'src/canonical-read-model.js',
  'src/film-admission-historical-reconcile.js',
  'src/canonical-mutations.js',
