@@ -305,4 +305,32 @@ const states=file=>rows(file,"SELECT part,source,status,reason FROM person_enric
  const again=await run(w,upstream());
  assert.ok(['idle','parked'].includes(again.stop),'after the handoff nothing is left runnable');
 }
+// The state figures are one aggregate over the whole state table: at most about one measurement an hour across runs (instances live minutes), claimed in `projection_run` before the read. An unmeasured tick has no key, never 0.
+{
+ const w=await world();let scans=0,fail=false;
+ const prepare=w.env.DB.prepare.bind(w.env.DB);
+ w.env.DB.prepare=sql=>{if(/FROM person_enrichment_state WHERE part<>'person' GROUP BY cohort/.test(sql)){scans++;if(fail)throw new Error('d1_overloaded');}return prepare(sql);};
+ const at=ms=>{let t=Date.parse(T)+ms;return()=>new Date(t+=1000).toISOString();};
+ const keys=result=>Object.keys(result.counts).filter(key=>/^person(Backlog|Complete|Total|Retries|Portrait(Present|Absent|Unusable|Failing|Sources))/.test(key));
+ const claim=()=>JSON.parse(rows(w.file,"SELECT summary_json s FROM projection_run WHERE projection='person_enrichment_metrics'")[0].s).claimedAt;
+ const first=await run(w,upstream(),{clock:at(0)});
+ assert.equal(scans,1);assert.ok(first.counts.personTotal>=1&&keys(first).length===11,'the first run measures');
+ const claimed=claim();
+ for(const ms of [60e3,20*60e3,59*60e3]){
+  const next=await run(w,upstream(),{clock:at(ms)});
+  assert.equal(scans,1,'no second scan inside the hour');assert.deepEqual(keys(next),[],'not measured is absent, not zero');
+ }
+ assert.equal(claim(),claimed,'a refused claim does not move the hour');
+ const later=await run(w,upstream(),{clock:at(3600e3+60e3)});
+ assert.equal(scans,2);assert.ok(later.counts.personTotal>=1,'measured again after the hour');
+ // a failed measurement keeps the claim: an overloaded database is not asked again on the next step
+ fail=true;
+ const failed=await run(w,upstream(),{clock:at(3*3600e3)});
+ assert.equal(scans,3);assert.deepEqual(keys(failed),[]);
+ await run(w,upstream(),{clock:at(3*3600e3+60e3)});
+ assert.equal(scans,3);
+ // an unreadable stored value is replaced, not a permanent stop
+ sqlite(w.file,"UPDATE projection_run SET summary_json='x' WHERE projection='person_enrichment_metrics'");
+ assert.equal(await PStore.claimMetrics(w.env,{now:T}),true);assert.equal(await PStore.claimMetrics(w.env,{now:T}),false);
+}
 console.log('person enrichment lane ok');

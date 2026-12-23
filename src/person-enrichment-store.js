@@ -206,6 +206,16 @@ export async function hasRunnable(env,{now,aiOn=false}){
  }catch(error){if(absent(error))return false;throw error;}
 }
 // ---- metrics: coverage, retries, backlog per cohort and status ----
+// `metrics` reads the whole state table, so the drain runs it at most about once an hour across all instances. The time of the last CLAIMED measurement is one row of the existing `projection_run` table (no schema change; older
+// code never reads it). One conditional statement claims the hour BEFORE the read, so two instances never both measure, and a measurement that fails, is replayed or loses its reply waits for the next hour.
+export const METRICS_PROJECTION='person_enrichment_metrics';
+export const METRICS_INTERVAL_MS=3600000;
+export async function claimMetrics(env,{now}){
+ instant(now);
+ const before=new Date(Date.parse(now)-METRICS_INTERVAL_MS).toISOString();
+ const reply=await db(env).prepare("INSERT INTO projection_run (projection,summary_json) VALUES (?,?) ON CONFLICT(projection) DO UPDATE SET summary_json=excluded.summary_json WHERE COALESCE(CASE WHEN json_valid(projection_run.summary_json) THEN json_extract(projection_run.summary_json,'$.claimedAt') END,'')<=? RETURNING projection").bind(METRICS_PROJECTION,JSON.stringify({claimedAt:now}),before).all();
+ return reply?.results?.length===1;
+}
 export async function metrics(env){
  const rows=await many(db(env),"SELECT cohort,part,source,status,COUNT(*) n,SUM(failures) retries,SUM(CASE WHEN failures>0 THEN 1 ELSE 0 END) failed_rows FROM person_enrichment_state WHERE part<>'person' GROUP BY cohort,part,source,status ORDER BY cohort,part,source,status",[]);
  const backlog=rows.filter(row=>row.status==='due'||row.status==='deferred_repair').reduce((sum,row)=>sum+Number(row.n),0);
