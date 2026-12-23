@@ -682,20 +682,6 @@ export async function listAdmissionArchives(env,limit){
  const shas=rows.map(row=>row.key).filter(admissionDocumentKey).map(key=>key.split('/')[2]);
  return {shas:shas.slice(0,limit),truncated:shas.length>limit};
 }
-export async function listDocuments(env){
- const db=database(env);
- const authority=await readRatingsAuthority(db,env);
- if(!authority.tables)throw failed('ratings_domain_not_ready');
- const open={db,authority};
- const keys=(await many(open.db,'SELECT DISTINCT key FROM ratings_document ORDER BY key')).map(row=>row.key);
- const documents=[];
- for(const key of keys){
-  const document=await readParts(open.db,key);
-  documents.push({key,text:document.text,etag:document.etag});
- }
- return {generation:open.authority.generation,mode:open.authority.mode,cutover:open.authority.cutover,documents};
-}
-
 export function ratingsRunActivity(value,now){
  if(!value)return 'absent';
  return value.state==='running'&&Date.parse(value.lease?.expiresAt)>now?'active':'idle';
