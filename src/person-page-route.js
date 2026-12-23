@@ -321,7 +321,7 @@ export async function filmPredictionMarks(env,films,{scope,freshnessOf,presentat
 
 // ---- the card composition of «Программа» (AIR-1042, ADR 0284 decision 3) ----
 // Facts of up to GUIDE_CARDS_MAX Films by film.id and of the owner's relation to them. No show data, no programme mark, no epoch: the caller holds those. It only reads D1.
-// It composes the readers above (factsOf); inert, no route calls it yet.
+// It composes the readers above (factsOf); GET /api/guide/cards (src/guide-route.js) serves it.
 //
 //   guideFilmCards(env,filmIds,{predictions?}) -> {ok:false,reason:'invalid_film'}            an empty, malformed or over-bound list (the caller's 400)
 //                                               | {ok:true,films:{<requested id>:card|{state:'unavailable',reason}}}
