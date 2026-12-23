@@ -3251,6 +3251,13 @@ export const FILES={
  "monitor-telegram.mjs": {
   "suite": "core"
  },
+ "monitor-d1.mjs": {
+  "suite": "support",
+  "note": "AIR-1017 library: the Monitor D1 tables of the real migration chain on the sqlite D1 stand-in, and the document view of the rows that the Monitor tests read. Executing this file runs no check."
+ },
+ "monitor-d1-runtime.mjs": {
+  "suite": "core"
+ },
  "mood-vocabulary.mjs": {
   "suite": "core"
  },

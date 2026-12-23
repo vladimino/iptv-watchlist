@@ -2439,7 +2439,7 @@ function predictionRunEvidence({run,recentRuns,now}){
 // - `queue.lastBatch`, written by the completion of a run in the same conditional write that settles its films and carried unchanged by every queue
 //   rebuild, recount or import. It counts only when it names a run that created or recalculated films (its own `finishedAt`), or a completion or empty-queue
 //   check that left nothing pending. A noop or retry-backoff wake-up (`runId: null`, nothing saved), `manifest_spent` with nothing saved and a failed-only batch are not progress.
-// - the Monitor's stored clock (`monitor/state.json` `predictions.progressAt` with `progressBasis: evidence`): the last progress time the hourly tick derived
+// - the Monitor's stored clock (`monitor_control.prediction_progress_at` with basis `evidence`): the last progress time the hourly tick derived
 //   from these same facts, so a success evicted from the history is not forgotten. It is a past event time, so an old value only makes the verdict stricter.
 // The moved `hotProcessedTotal` counter is not a progress time: it says a run completed since the previous tick, not when.
 function predictionLastBatchProgressAt(queue,now=Date.now()){
@@ -2530,7 +2530,7 @@ function predictionCapabilityHealth({run,live,now,recentRuns,queue,clock=null,sl
  return integrationEntry('predictions','capability','unknown','no_data',null,lastFailureAt);
 }
 // ADR 0179 / AIR-543: the weekly poster source. One projection of the B1 checkpoint (CatalogPosterWeekly.readStatus); absent evidence is never healthy.
-const POSTER_STATE_MAP={healthy_idle:['healthy','poster_idle'],grace:['waiting','poster_first_run'],waiting:['waiting','poster_retry_scheduled'],overdue:['degraded','poster_overdue'],stalled:['degraded','poster_stalled'],lost:['degraded','poster_lost'],failed:['failed','poster_failed'],unknown:['unknown','no_data']};
+const POSTER_STATE_MAP={healthy_idle:['healthy','poster_idle'],waiting:['waiting','poster_retry_scheduled'],overdue:['degraded','poster_overdue'],stalled:['degraded','poster_stalled'],lost:['degraded','poster_lost'],failed:['failed','poster_failed'],unknown:['unknown','no_data']};
 function posterIntegration(projection){
  const state=projection&&typeof projection==='object'?projection.state:null,mapped=POSTER_STATE_MAP[state];
  if(!mapped)return {...integrationEntry('posters','source','unknown','no_data',null,null),freshnessAt:null,lastWeek:null,nextAttemptAt:null};
@@ -2618,7 +2618,7 @@ async function footerPersonView(env,nowMs){
  return {status:await PersonEnrichmentStatus.readPersonEnrichmentStatus(env,{now,sharedLane:inputs.sharedLane,tickProgressAt:inputs.tickProgressAt,tickClosedAt:inputs.tickClosedAt??null,deep:false}),tickProgressAt:inputs.tickProgressAt};
 }
 // The footer's one Producer read: the shared Monitor reader (three indexed D1 statements, nothing while the delivery hold is on) with the clock the Monitor
-// stored in monitor/state.json, judged by the reader verdict of the same policy. The clock is only read, never written, and a read never dates progress by
+// stored on its D1 control row, judged by the reader verdict of the same policy. The clock is only read, never written, and a read never dates progress by
 // itself: a missing, stale or unreadable clock cannot renew the no-progress window or restore a first-tick grace (MonitorPolicy.canonicalProducerClock,
 // readOnly). Answers undefined where the Producer, the Monitor or D1 is not part of this Worker (the row is then absent, as for posters).
 async function footerProducerView(env,readMonitorState,now){
@@ -2894,7 +2894,8 @@ async function footerViewIndex(env,docs){
  // failed and programme/watchlist are absent. A world without viewItems keeps derivedViewIndex.
  let derived;
  if(docs&&typeof overlayFindsRatings==='function'&&typeof findsRatingsOverlayReady==='function'&&findsRatingsOverlayReady()){
-  derived=await overlayFindsRatings(env,{catalog:docs.catalog,programme:docs.report,watchlist:docs.watchlist,metadata:docs.metadata});
+  // The footer keeps only FOOTER_INDEX_FIELDS, so no mood facet is derived for it.
+  derived=await overlayFindsRatings(env,{catalog:docs.catalog,programme:docs.report,watchlist:docs.watchlist,metadata:docs.metadata},{moodFacet:null});
   if(typeof RatingsD1!=='undefined'&&typeof RatingsD1.overlayFactView==='function')derived=await RatingsD1.overlayFactView(env,derived);
  }else{
   derived=await derivedViewIndex(env,{moodFacet:null});
@@ -3003,17 +3004,19 @@ async function footerStatus(env,part=null){
  const freshness=!indexRead?null:await guard('freshness',async()=>canonicalIndex?predictionFreshnessWith(await viewScope.recovery(),profile):predictionFreshness(env,profile));
  // The route, identity and recovery observations of the index close before any block is computed from it: movement leaves the index unknown, never counted.
  if(viewScope&&!degraded.includes('index')&&!(await guard('index_still',()=>viewScope.still()))){index=null;degraded.push('index');}
- // One read of monitor/state.json, shared by the poster markers and the Producer clock (AIR-593), one of the B1 checkpoint; no write, no TMDB.
- let monitorStateRead=null;
- const readMonitorState=()=>monitorStateRead||(monitorStateRead=loadJSON(env,'monitor/state.json'));
- const posters=!stateRead||typeof CatalogPosterWeekly==='undefined'?undefined:await guard('posters',async()=>{const state=await readMonitorState();return CatalogPosterWeekly.readStatus(env,{markers:{baselineAt:state?.catalogPostersBaselineAt??null,seenAt:state?.catalogPostersSeenAt??null},monitorOn:env?.MONITOR==='on',nowMs:Date.now()});});
+ // The B1 poster checkpoint: one read, no write, no TMDB.
+ const posters=!stateRead||typeof CatalogPosterWeekly==='undefined'?undefined:await guard('posters',()=>CatalogPosterWeekly.readStatus(env,{monitorOn:env?.MONITOR==='on',nowMs:Date.now()}));
+ // ADR 0272: the two clocks the Monitor stores, one indexed D1 row shared by the Producer (AIR-593) and the predictions (AIR-596); no write. An unreadable
+ // state rejects, so both clocks read as unreadable.
+ let monitorClockRead=null;
+ const readMonitorState=()=>monitorClockRead||(monitorClockRead=typeof Monitor==='undefined'||!env?.DB?Promise.resolve(null):Monitor.footerClocks(env));
  // AIR-593: the canonical Producer, three indexed D1 statements through the Monitor's own reader; a failed read is unknown, never healthy.
  const producerBundled=stateRead&&typeof CanonicalProducerWorkflow!=='undefined'&&typeof Monitor!=='undefined'&&typeof MonitorPolicy!=='undefined'&&!!env?.DB;
  const producer=producerBundled?await guard('canonical_producer',()=>footerProducerView(env,readMonitorState,Date.now())):undefined;
  // AIR-981 U2: Person Enrichment, shallow and bounded; absent only where the module or D1 is not part of this Worker. A failed read is `null` and shows as unknown, never healthy.
  const personBundled=stateRead&&typeof PersonEnrichmentStatus!=='undefined'&&typeof CatalogEnrichmentStore!=='undefined'&&!!env?.DB;
  const person=personBundled?await guard('person_enrichment',()=>footerPersonView(env,Date.now())):undefined;
- // AIR-596: the Monitor's stored prediction progress clock (same document, no extra read). Unreadable is simply absent: the history and the queue still decide.
+ // AIR-596: the Monitor's stored prediction progress clock (same row, no extra read). Unreadable is simply absent: the history and the queue still decide.
  const predictionClock=!stateRead?null:await Promise.resolve().then(readMonitorState).then(doc=>doc?.predictions&&typeof doc.predictions==='object'?doc.predictions:null,()=>null);
  if(filmPersonGate){
   const stillStarted=Date.now();
@@ -3054,8 +3057,6 @@ async function footerStatus(env,part=null){
    }
   }catch{newUnseen={state:'unknown',rating40to44:null,rating45plus:null};if(!degraded.includes('recommendations'))degraded.push('recommendations');}
  }
- stages.total=Date.now()-startedAt;
- try{console.log(JSON.stringify({event:'footer_stages',...(part?{part}:{}),...stages}));}catch{/* a log line is never part of the answer */}
  const recognized=ledger?.recognized??null,counts=ledger?.counts??null;
  const pendingRecognition=counts?counts.currentUnresolved:null,historicalUnresolved=counts?counts.historicalUnresolved+counts.expiredInactive:null;
  const difference=(total,current)=>Number.isInteger(total)&&Number.isInteger(current)?total-current:null;
@@ -3067,7 +3068,12 @@ async function footerStatus(env,part=null){
   watchlistMembership=await guard('watchlist_membership',()=>WatchlistD1.membershipFreshness(env));
   if(!watchlistMembership)watchlistMembership={authority:'unreadable'};
  }
- return footerPartAnswer(part,{schemaVersion:1,generatedAt:new Date().toISOString(),profile:profile?{version:profile.version,updatedAt:profile.updatedAt}:null,collection,recommendations:{newUnseen},coverage:coverageKnown?{...coverage,localPercent:coveragePercent(coverage.currentPredictionsTotal,coverage.confirmedFilmsTotal),windowPercent:coveragePercent(coverage.windowCurrentPredictions,coverage.windowFilmsTotal),windowPendingTotal:coverage.windowFilmsTotal-coverage.windowCurrentPredictions}:{...coverage,localPercent:null,windowPercent:null,windowPendingTotal:null},predictions:{pendingHot:filmIdQueue?(queue?.hotRemaining??null):(queue?.hotRemaining??difference(coverage.windowFilmsTotal,coverage.windowCurrentPredictions)),pendingCold:filmIdQueue?(queue?.coldRemaining??null):(queue?.coldRemaining??coverage.pendingOffWindowTotal),outstanding:slices.outstanding,eligibleNow:slices.eligibleNow,deferredByRetry:slices.deferredByRetry,retryExhausted:slices.retryExhausted,nextRetryAt:slices.nextRetryAt,pendingOffWindow:coverage.pendingOffWindowTotal,currentBatch:live?{size:run.batchSize??run.selectedIds?.length??null}:null,nextBatchSize:filmIdQueue?null:(queue?.adaptiveBatch?.batchSize??0),nextScheduledRun:null},epgTmdb:{recognizedFilms:recognized?recognized.size:null,pendingRecognition,historicalUnresolved,ledgerTotal:counts?counts.ledgerTotal:null,confirmedMovies:coverage.confirmedFilmsTotal,cacheOffWindow:coverage.cacheOffWindowTotal,epgStart:report?.stats?.epgStart??null,epgEnd:report?.stats?.epgEnd??null,channels:report?.stats?.channels??null,checkedTransmissions:report?.stats?.scanned??null},watchlist:{films:report?(report.watchlistCount??report.films?.length??0):null,updatedAt:report?.watchlistUpdatedAt||report?.updatedAt||null,titleMissing:report?.stats?.titleMissing??0,titleProvisional:report?.stats?.titleProvisional??0,metadataMissing:report?.stats?.metadataMissing??0},lastRun:run?{status:runStatus,reason,startedAt:run.createdAt||null,finishedAt:run.completedAt||null,added:summary?summary.added:null,failed:summary?summary.failed:null}:null,integrations:!stateRead?null:footerCompute(degraded,'integrations',()=>integrationHealth({posters,producer,person,sync,ratings,enabled:false,report,continuation,discoveryStatus,discoveryQueue,run,live,now:Date.now(),watchlistIngest,watchlistMembership,ratingsRun,ratingsBlocked,ratingsUnread,recentRuns:predictionRuns,queue:filmIdQueue?{lastBatch:null}:storedQueue,slices:filmIdQueue?slices:null,predictionClock}),{aggregate:'unknown',attentionCount:null,failedCount:null,sources:[]}),...(degraded.length?{degraded:[...degraded]}:{})});
+ const answer=footerPartAnswer(part,{schemaVersion:1,generatedAt:new Date().toISOString(),profile:profile?{version:profile.version,updatedAt:profile.updatedAt}:null,collection,recommendations:{newUnseen},coverage:coverageKnown?{...coverage,localPercent:coveragePercent(coverage.currentPredictionsTotal,coverage.confirmedFilmsTotal),windowPercent:coveragePercent(coverage.windowCurrentPredictions,coverage.windowFilmsTotal),windowPendingTotal:coverage.windowFilmsTotal-coverage.windowCurrentPredictions}:{...coverage,localPercent:null,windowPercent:null,windowPendingTotal:null},predictions:{pendingHot:filmIdQueue?(queue?.hotRemaining??null):(queue?.hotRemaining??difference(coverage.windowFilmsTotal,coverage.windowCurrentPredictions)),pendingCold:filmIdQueue?(queue?.coldRemaining??null):(queue?.coldRemaining??coverage.pendingOffWindowTotal),outstanding:slices.outstanding,eligibleNow:slices.eligibleNow,deferredByRetry:slices.deferredByRetry,retryExhausted:slices.retryExhausted,nextRetryAt:slices.nextRetryAt,pendingOffWindow:coverage.pendingOffWindowTotal,currentBatch:live?{size:run.batchSize??run.selectedIds?.length??null}:null,nextBatchSize:filmIdQueue?null:(queue?.adaptiveBatch?.batchSize??0),nextScheduledRun:null},epgTmdb:{recognizedFilms:recognized?recognized.size:null,pendingRecognition,historicalUnresolved,ledgerTotal:counts?counts.ledgerTotal:null,confirmedMovies:coverage.confirmedFilmsTotal,cacheOffWindow:coverage.cacheOffWindowTotal,epgStart:report?.stats?.epgStart??null,epgEnd:report?.stats?.epgEnd??null,channels:report?.stats?.channels??null,checkedTransmissions:report?.stats?.scanned??null},watchlist:{films:report?(report.watchlistCount??report.films?.length??0):null,updatedAt:report?.watchlistUpdatedAt||report?.updatedAt||null,titleMissing:report?.stats?.titleMissing??0,titleProvisional:report?.stats?.titleProvisional??0,metadataMissing:report?.stats?.metadataMissing??0},lastRun:run?{status:runStatus,reason,startedAt:run.createdAt||null,finishedAt:run.completedAt||null,added:summary?summary.added:null,failed:summary?summary.failed:null}:null,integrations:!stateRead?null:footerCompute(degraded,'integrations',()=>integrationHealth({posters,producer,person,sync,ratings,enabled:false,report,continuation,discoveryStatus,discoveryQueue,run,live,now:Date.now(),watchlistIngest,watchlistMembership,ratingsRun,ratingsBlocked,ratingsUnread,recentRuns:predictionRuns,queue:filmIdQueue?{lastBatch:null}:storedQueue,slices:filmIdQueue?slices:null,predictionClock}),{aggregate:'unknown',attentionCount:null,failedCount:null,sources:[]}),...(degraded.length?{degraded:[...degraded]}:{})});
+ // AIR-993: the line also names what the answer shows as unknown (source and block names only), so «нет данных» on a page has a cause in the logs.
+ const unknownBlocks=[collection&&collection.state!=='ok'&&'collection',newUnseen&&newUnseen.state!=='ok'&&'recommendations',indexRead&&!coverageKnown&&'coverage'].filter(Boolean);
+ stages.total=Date.now()-startedAt;
+ try{console.log(JSON.stringify({event:'footer_stages',...(part?{part}:{}),...stages,...(degraded.length?{degraded}:{}),...(unknownBlocks.length?{unknown:unknownBlocks}:{})}));}catch{/* a log line is never part of the answer */}
+ return answer;
 }
 function queueLaneIds(queue,exclude=new Set()){
  const skip=id=>exclude.has(id)||retryBudgetExhausted(queue.retries?.[id]);

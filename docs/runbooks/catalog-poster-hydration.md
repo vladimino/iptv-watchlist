@@ -54,17 +54,16 @@ The Monitor stream `catalog_posters`, Admin health and `/admin/posters` show the
 | State | Meaning and what to do |
 | --- | --- |
 | `healthy_idle` | The week has its receipt. Zero due films and 90-day holds are normal. Nothing to do |
-| `grace` | No checkpoint yet and the first firing is not overdue. Nothing to do |
 | `waiting` | A run is pending with a scheduled retry, or in progress. Wait for the next daily firing |
 | `overdue` | The week's sweep (or the first one) has not left a receipt 26 h after its due firing. Check that the cron entry is in the live schedule (read-only schedules readout) and that the deploy carried it |
 | `stalled` | An undelivered event or a stuck run or retry. The next firing replays owed events without TMDB; if it persists, report it to the owner |
-| `lost` | A checkpoint existed and is now absent. Report it; do not recreate it |
+| `lost` | No checkpoint while `MONITOR=on`. Report it; do not recreate it |
 | `unknown` | The checkpoint is unreadable or invalid. Report it; never treat it as healthy |
 | `failed` | The run failed, the retry cap of six was reached or the rate limit persisted over two due firings. Owner decision needed |
 
 **D1 visibility adapter (AIR-788, wired).** The daily firing passes `src/catalog-poster-events-d1.js` as its delivery port, and the adapter follows the one Events authority marker, read fresh at every call: on `legacy` the unchanged R2 journal path delivers, on `d1` the report is published to D1. Do not call the adapter from a manual operation, and do not read an owed entry or a `deliveredAt` mark as evidence that it ran. On the `d1` route ([AIR-720](https://trello.com/c/yO6f8omz)) an owed report is published to D1 first and acknowledged by the same checkpoint compare-and-swap afterwards; a lost reply or a lost compare-and-swap leaves it owed and the next firing replays it without TMDB, so the states above keep their meaning and a persistent `stalled` is still reported to the owner, never repaired by editing the checkpoint. Details: [events reference](../reference/domain/events.md#delivered-inert-d1-visibility-adapter-of-the-catalog-poster-events-air-788-adr-0240-decision-5-and-follow-up-3-class-b-external-witness).
 
-**Do not.** Run the cron by hand, trigger a firing, call TMDB or POST the owner route to "make the week green"; edit, delete or recreate `epg/catalog-poster-weekly.json` or the Monitor markers in `monitor/state.json`; reset a lease; or create a Scheduled Task for it. A deploy does not run the sweep and grants no permission for a data operation. Activating the cron needs the owner's explicit GO on the Cloudflare schedule, with a read-only readback of the live schedule afterwards.
+**Do not.** Run the cron by hand, trigger a firing, call TMDB or POST the owner route to "make the week green"; edit, delete or recreate `epg/catalog-poster-weekly.json` or `monitor/state.json`; reset a lease; or create a Scheduled Task for it. A deploy does not run the sweep and grants no permission for a data operation. Activating the cron needs the owner's explicit GO on the Cloudflare schedule, with a read-only readback of the live schedule afterwards.
 
 **Rollback.** A pull request that removes `24 3 * * *` from `wrangler.jsonc` and its dispatch in `src/worker.js` (and the branch), with its own deploy and a readback that the live schedule no longer lists it. Stored posters, negative-index entries, the checkpoint and delivered events are not rolled back; the manual route and its procedure above are unaffected.
 
