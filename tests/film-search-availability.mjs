@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import {d1Standin} from './d1-standin.mjs';
 import {sql} from './prediction-d1-flow-lib.mjs';
+import {STAGE_A_OPEN_SQL,ratedFactSql,watchedFactSql} from './stage-a-consumed.mjs';
 import {workerdD1} from './support/workerd-d1.mjs';
 import {CORE_VOLUME,FULL_VOLUME,NOW,HOUR,RUN,GENERATION,buildWorld,writeWorld,answers,availabilityOrder,lit} from './support/film-search-availability-fixture.mjs';
 import * as Search from '../src/film-search-reader.js';
@@ -13,6 +14,8 @@ import * as Availability from '../src/availability-reader.js';
 
 const FULL=process.env.FILM_SEARCH_AVAILABILITY_FULL==='1';
 const world=buildWorld(FULL?FULL_VOLUME:CORE_VOLUME),file=writeWorld(world),answer=answers(world);
+// Personal facts of some Films, for the watched and rating filters of the basic search (AIR-1035) beside the availability ones.
+sql(file,STAGE_A_OPEN_SQL+world.films.filter((_,i)=>i%5===0).slice(0,400).map((film,i)=>i%2?watchedFactSql(film.id):ratedFactSql(film.id,4)).join(''));
 const LIMITS={maxBinds:100,compoundSelect:5,exprDepth:100};
 const seen=[],standin=target=>d1Standin(target,{...LIMITS,onQuery:text=>{seen.push(text);},onBatch:list=>{seen.push(...list.map(item=>item.text));}});
 const engine=FULL?await workerdD1(file):null;
@@ -146,13 +149,16 @@ if(FULL){
   track(await parity({limit:'15',...extra,...filter}));
   if(extra.watchlist||extra.sort)track(await parity({limit:'15',...extra,...filter},{setMax:1}));
  }
+ // The watched and rating filters combine with the sort and with the availability filters.
+ for(const input of [{sort:'availability',watched:'true'},{sort:'availability',rating_min:'3',available:'false'},{available:'true',watched:'true'},{soon:'true',rated:'false'},{sort:'availability',watched:'false',direction:'desc'}])
+  track(await parity({limit:'10',...input}));
  // Equal values and the smallest page: every boundary between two Films is a page boundary once.
  await parity({sort:'availability',q:'harbor',limit:'1'});
  await parity({sort:'availability',limit:'3'},{workBound:4});
  await parity({sort:'availability',soon:'true',direction:'desc',limit:'2'},{workBound:3});
  await parity({q:'signal',available:'true',limit:'2'},{workBound:3});
 }
-for(const plan of ['window','relevance','walk','set:gram',...(FULL?[]:['set:availability'])])assert.ok(plans.has(plan),plan+' was exercised: '+[...plans]);
+for(const plan of ['window','relevance','walk','set:gram',...(FULL?[]:['set:availability','personal'])])assert.ok(plans.has(plan),plan+' was exercised: '+[...plans]);
 {
  const ties=['tieA','tieB','tieC'].map(name=>world.named[name].id).sort(text),order=await expected({sort:'availability'});
  assert.deepEqual(order.filter(id=>ties.includes(id)),ties,'equal values are in film_id order');
