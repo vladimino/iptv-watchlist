@@ -51,7 +51,7 @@ A show without a usable `start` is ignored. A `now` that is not a finite number 
 
 ## Relation to the catalog fields
 
-`GET /api/catalog/available` and `GET /api/catalog/film/<id>` take **all** their availability fields from this helper ([catalog API](../api/catalog.md)), so they cannot contradict each other:
+`GET /api/catalog/available` and the `availability` section of `GET /api/catalog/film-id/<segment>` take **all** their availability fields from this helper ([catalog API](../api/catalog.md)), so they cannot contradict each other:
 
 | Field | Value |
 | --- | --- |

@@ -950,11 +950,6 @@ async function call(pathname,made,{fail=null,failBatch=null,message='D1 DB is ov
  assert.equal(catalogFilm.shows[0].channel,'Ch 1','catalog shows stay on the presented film');
  {
   const countReads=async(file,pathname)=>{let holder=0;const db=d1Standin(file,{onBatch:async statements=>{holder+=statements.filter(item=>/holder_revision/.test(item.text)).length;},onQuery:async text=>{if(/holder_revision/.test(text))holder++;}});const response=await bundle.worker.fetch(new Request(SITE+pathname),{BUCKET:catalogMade.bucket,DB:db,TMDB_API_READ_ACCESS_TOKEN:'t',EPG_CHECKPOINT_DB_OPTIONAL:'standin'},{waitUntil(){}});return {status:response.status,body:await response.json(),holder};};
-  const discovery=await countReads(catalogMade.file,'/api/catalog/film/90');
-  assert.equal(discovery.status,200,JSON.stringify(discovery.body).slice(0,240));
-  assert.deepEqual(discovery.body.film.directors,[{id:'keep',holder:'person:keep',name:'Анна'}]);
-  assert.deepEqual(discovery.body.film.personReader,{mode:'canonical',generation:1});
-  assert.equal(discovery.holder,1,'the Discovery page uses the shared overlay once');
   // The fixture's `new1` member is the same Film as tmdb_90; without that claim the catalog Film is a Film of its own, so a credit read of it is visible.
   const apartMade=await seed(catalogSql+"DELETE FROM film_external_id WHERE scheme='letterboxd' AND value='new1';");
   const programme=await countReads(apartMade.file,'/api/programme');
@@ -965,13 +960,6 @@ async function call(pathname,made,{fail=null,failBatch=null,message='D1 DB is ov
   const legacyProgramme=await countReads(legacyMade.file,'/api/programme');
   assert.equal(legacyProgramme.status,200,JSON.stringify(legacyProgramme.body).slice(0,240));
   assert.deepEqual(legacyProgramme.body.catalogFilms.find(film=>film.id==='tmdb_90')?.directors,[{id:'actor/old',name:'Legacy'}],'AIR-993: outside canonical mode the stored cast stays');
-  const retainedSql=catalogSql+`INSERT INTO film (id,contract_version,updated_at) VALUES ('film:tmdb:91',1,'${AT}');INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting,provenance_json) VALUES ('film:tmdb:91','tmdb','91',1,0,NULL);INSERT INTO film_person_credit_record (film_id,record_id,person_id,role,source,source_ordinal,observed_at) VALUES ('film:tmdb:91','person:tmdb_actor/1','person:keep','director','legacy',0,'${AT}');`;
-  const retainedMade=await seed(retainedSql);
-  const retained=await countReads(retainedMade.file,'/api/catalog/film/91');
-  assert.equal(retained.status,200,JSON.stringify(retained.body).slice(0,240));
-  assert.equal(retained.body.film.directors[0].holder,'person:keep');
-  assert.equal(retained.body.film.personReader.mode,'canonical');
-  assert.equal(retained.holder,0,'the retained page proves its own cast and is not overlaid again');
   const offerShow={channelId:'c1',channel:'Ch 1',start:NOW-3600000,end:NOW+3600000};
   const offerFilm={id:'tmdb_91',tmdbId:'91',canonicalIdentity:'tmdb:91',title:'Off List',original:'Off List',year:2020,runtime:100,genres:[],poster:null,directors:[{id:'actor/old',name:'Legacy'}],actors:[{id:'actor/old2',name:'Stored'}],shows:[offerShow],showsProgrammeRunId:RUN2};
   const offerSql=catalogSql+`INSERT INTO film (id,contract_version,updated_at) VALUES ('film:tmdb:91',1,'${AT}');INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting,provenance_json) VALUES ('film:tmdb:91','tmdb','91',1,0,NULL);INSERT INTO film_person_credit_record (film_id,record_id,person_id,role,source,source_ordinal,observed_at) VALUES ('film:tmdb:91','person:tmdb_actor/1','person:keep','director','legacy',5,'${AT}');INSERT INTO discovery_admission (film_id,tmdb_id,media_kind,canonical_identity,generation,state,payload_json) VALUES ('tmdb_91','91','movie','tmdb:91',1,'current','${JSON.stringify(offerFilm).replace(/'/g,"''")}');`;

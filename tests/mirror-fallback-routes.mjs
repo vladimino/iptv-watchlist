@@ -58,12 +58,6 @@ for(const route of ['/api/programme','/api/watchlist']){
  assert.deepEqual(healthy.bucket.gets.filter(MIRROR_KEYS),[],route+': no mirror object is read on a healthy D1');assert.equal(healthy.bucket.lists,0,'no R2 list');
  assert.deepEqual(healthy.bucket.writes,[],route+' no R2 write');assert.deepEqual(healthy.writes,[],route+' no D1 write');
 }
-{
- const film42=await call('/api/catalog/film/42',{mirrors:seed()});
- assert.ok(film42.status===404||film42.status===200||film42.status===503);
- assert.deepEqual(film42.bucket.gets.filter(MIRROR_KEYS),[],'a healthy film read does not touch the mirrors');
-}
-
 // ---- marker read succeeds, a LATER SELECT fails transiently: answered from the mirrors ----
 {
  const r=await call('/api/programme',{mirrors:seed(),fail:documentSelect});
@@ -129,39 +123,11 @@ for(const route of ['/api/programme','/api/watchlist']){
  assert.equal(structural.status,200);assert.equal(member(structural.body).titleState,'unavailable');assert.equal(structural.body.source,undefined);assert.ok(![...structural.bucket.gets].some(MIRROR_KEYS),'a structural cause never reads a mirror');
 }
 
-// ---- the film page (C1) ----
-{
- const down=sql=>/FROM discovery_admission/.test(sql)&&!/FROM discovery_admission LIMIT 1/.test(sql);
- const found=await call('/api/catalog/film/42',{mirrors:seed(),fail:down})
- assert.equal(found.status,200,'a film proven by the mirrors is shown, not an error page');assert.equal(found.body.status,'found');assert.equal(found.body.source,'mirror');assert.equal(found.body.readOnly,true);
- assert.equal(found.body.film.tmdbId,'42');assert.equal(found.body.film.canonicalIdentity,'tmdb:42');assert.equal(found.body.film.title,'Mirror film');
- assert.ok(found.body.degraded.includes('predictions'));assert.equal(found.body.availability,'unverified');assert.deepEqual(found.bucket.writes,[]);
- // Two valid copies with different titles: one identity, a deterministic candidate, no shell.
- const varied=await call('/api/catalog/film/42',{mirrors:bucket=>{seed({programme:mirrorProgramme([film('tmdb_42',42,'Programme name',2021)]),watchlist:{updatedAt:PAST,films:[film('tmdb_42',42,'Watchlist name',2020)]}})(bucket);},fail:down});
- assert.equal(varied.status,200);assert.equal(varied.body.film.title,'Programme name');assert.deepEqual(varied.body.disputedAttributes,['title','year']);
- // A Discovery-only film (in no mirror): the typed 503, never 404/410/409.
- const only=await call('/api/catalog/film/777',{mirrors:seed(),fail:down});
- assert.equal(only.status,503);assert.equal(only.body.status,'unavailable');assert.equal(only.body.source,undefined);
- // A contradictory identity key: unproven, still the honest 503.
- const clash=await call('/api/catalog/film/5',{mirrors:bucket=>{seed({programme:mirrorProgramme([film('w1',5,'A'),film('w2',5,'B')]),watchlist:null})(bucket);},fail:down});
- assert.equal(clash.status,503);
- // A held Discovery or Film/Person marker is a structural refusal: no mirror.
- const held=await call('/api/catalog/film/42',{mirrors:seed(),prepare:db=>db.sql("UPDATE discovery_authority SET cutover='held'")});
- assert.equal(held.body?.source,undefined);assert.ok([503,500].includes(held.status));
- // Authoritative absence stays 404 on a healthy D1 even when a mirror holds a film of that id.
- const absent=await call('/api/catalog/film/42',{mirrors:seed()});
- assert.notEqual(absent.body?.source,'mirror');
-}
-
-// A film that only an OLDER generation copy still lists is shown with the provenance of that run; a film in no recent copy keeps the typed 503.
-{
- const down=sql=>/FROM discovery_admission/.test(sql)&&!/FROM discovery_admission LIMIT 1/.test(sql);
- const OLD='33333333-3333-4333-8333-333333333333';
- const older=programme=>bucket=>{seed()(bucket);put(bucket,'epg/generations/'+OLD+'/programme.json',{...mirrorProgramme([film('tmdb_88',88,'Only in the older run')]),runId:OLD,updatedAt:'2026-11-15T10:00:00.000Z'});};
- const r=await call('/api/catalog/film/88',{mirrors:older(),fail:down});
- assert.equal(r.status,200);assert.equal(r.body.source,'mirror');assert.equal(r.body.film.title,'Only in the older run');assert.equal(r.body.provenance.runId,OLD);assert.equal(r.body.runId,OLD);
- assert.deepEqual(r.bucket.writes,[]);
- const none=await call('/api/catalog/film/89',{mirrors:older(),fail:down});assert.equal(none.status,503);
+// ---- the per-TMDB film route and its saved copy are retired (ADR 0177 second amendment): no answer and no mirror read, even while D1 fails ----
+for(const fail of [undefined,sql=>/FROM discovery_admission/.test(sql),documentSelect]){
+ const gone=await call('/api/catalog/film/42',{mirrors:seed(),fail});
+ assert.equal(gone.status,404);assert.equal(gone.body?.source,undefined);assert.equal(gone.body?.film,undefined);
+ assert.deepEqual(gone.bucket.gets.filter(MIRROR_KEYS),[],'no mirror object is read');assert.deepEqual(gone.bucket.writes,[]);assert.deepEqual(gone.writes,[]);
 }
 
 // ---- the write fence ----

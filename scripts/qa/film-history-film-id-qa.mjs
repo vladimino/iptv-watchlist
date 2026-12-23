@@ -9,6 +9,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {createRequire} from 'node:module';
 import {scoped} from '../bundle-scope.mjs';
+import {sectionsOf} from '../../tests/support/film-page-sections-fixture.mjs';
 const require=createRequire(import.meta.url);
 const {chromium}=require('playwright');
 const dir=process.argv[2];
@@ -29,6 +30,8 @@ await new Promise(resolve=>server.listen(0,resolve));
 const base='http://127.0.0.1:'+server.address().port;
 const NOW=Date.parse('2026-12-09T12:00:00.000Z');
 const film={id:'tmdb_5',tmdbId:'5',canonicalIdentity:'tmdb:5',title:'Тестовый фильм',original:'Test Film',year:2001,genres:['Драма'],runtime:100,shows:[]};
+const detail={contract:'film-detail/1',verdict:'found',filmId:'film:tmdb:5',requested:{scheme:'tmdb_movie',value:'5'},display:{state:'resolved',title:{value:film.title}},claims:[{scheme:'tmdb',value:'5'}],
+ sections:{metadata:{state:'resolved',year:film.year,runtime:film.runtime,genres:film.genres,originalTitle:film.original,poster:null,synopsis:null,url:null},credits:{state:'resolved',people:[]},...sectionsOf({catalogOnly:true,shows:[]})}};
 const programme={films:[],updatedAt:new Date(NOW).toISOString(),window:{from:NOW-72*3600000,to:NOW+24*3600000},runId:'run-1'};
 const results=[];
 const check=(ok,label,detail='')=>{results.push({ok,label,detail});console.log((ok?'PASS ':'FAIL ')+label+(detail?' — '+detail:''));};
@@ -49,7 +52,7 @@ for(const [width,height] of [[1280,900],[390,844]]){
     return hit?json(hit.body,hit.http):json({error:'history_changed'},409);
    }
    if(url.pathname==='/api/programme')return json(programme);
-   if(url.pathname.startsWith('/api/catalog/film/'))return json({status:'found',programmeRunId:'run-1',film});
+   if(url.pathname.startsWith('/api/catalog/film-id/'))return json(detail);
    if(url.pathname==='/api/started')return json({ids:[]});
    if(url.pathname==='/api/ui/filter-presets')return json({presets:[]});
    if(url.pathname==='/api/events')return json({events:[],cursor:null});

@@ -17,7 +17,7 @@ import {spawnSync} from 'node:child_process';
 import {world,before,obs,clock,sql,rows,one,claimSql,markerSql,STAMP} from './personal-facts-support.mjs';
 import {d1Standin} from './d1-standin.mjs';
 import {writeObservation,recordSourceObservation,settleSourceObservation,readFilm} from '../src/personal-facts.js';
-import {readPersonalConsumerAuthority,readPersonalConsumerTerms,consumerBucket,consumerConsumed,findsPersonalExclusions,readFindsPersonalExclusions,personalFieldsOf,applyFilmPagePersonal,personalViewEntry,attachPersonalToEntries,footerPersonalCounts,readFooterPersonalCounts,diagnosticsRatingDisposition,stageAuthority} from '../src/personal-consumers.js';
+import {readPersonalConsumerAuthority,readPersonalConsumerTerms,consumerBucket,consumerConsumed,findsPersonalExclusions,readFindsPersonalExclusions,personalFieldsOf,personalViewEntry,attachPersonalToEntries,footerPersonalCounts,readFooterPersonalCounts,diagnosticsRatingDisposition,stageAuthority} from '../src/personal-consumers.js';
 
 import {LISTING_SQL} from './personal-g1-numbered.mjs';
 import {workerBundle} from './worker-bundle.mjs';
