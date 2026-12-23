@@ -648,7 +648,6 @@ writeAtomic('dist/server/index.js',[
  scopedImports('src/catalog-enrichment-workflow.js','CatalogEnrichmentRunner','const {drain,hasRunnableWork,idleProof,BUDGET,DEFER_MINUTES,countingEnv}=CatalogEnrichmentDrain;\n'+
   'const {readControl,readUniversal}=CatalogEnrichmentStore;\n'+
   'const {closeHourlyEpisodeProgress,deliverEpisodes,sealEpisode,readAttemptGenChecked}=CatalogEnrichmentEpisodeD1;\n'),
- scoped('src/mirror-read.js','MirrorRead'),
  scoped('src/domain/letterboxd-rated-admission.js','LetterboxdRatedAdmission'),
  scopedImports('src/domain/letterboxd-attach-root.js','LetterboxdAttachRoot','const {agreementNorm}=LetterboxdRatedAdmission;\n'+
   'const {normalizeFilmUrl}=LetterboxdLidOnlyDigest;'),
