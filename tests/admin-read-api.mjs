@@ -1,4 +1,4 @@
-// GET /api/admin/*: one published snapshot (pointer, generation programme, pointer again, titles.json, people.json), an
+// GET /api/admin/*: one published snapshot (pointer, generation programme, pointer again), the canonical D1 titles and Person names (AIR-819: never titles.json or people.json), an
 // opaque pin over that version tuple, bounded pages of the pure query library, and the negative cases of the read contract.
 // No bucket listing, no root programme.json, no write, no outbound request, no lease or ledger read.
 import fs from 'node:fs';
@@ -6,6 +6,7 @@ import vm from 'node:vm';
 import assert from 'node:assert/strict';
 import {createHash,webcrypto} from 'node:crypto';
 import {scoped,scopedImports} from '../scripts/bundle-scope.mjs';
+import {installAdminDictionaryFixture} from './film-metadata-fixture.mjs';
 
 const source=fs.readFileSync('src/admin/read.js','utf8');
 assert.doesNotMatch(source,/loadJSON|saveJSON|recoverStopEvents|enrichmentView|BUCKET\.(?:put|list|delete|head)|\.put\(|\.list\(|\.delete\(|\bfetch\(|waitUntil|resolver-lease|resolver-continuation|discovery-latest|discovery-resolution|discovered-films|enrichment\/|get\('programme\.json'|\.prepare\(/,'the admin read never writes, lists, falls back or reaches another store');
@@ -49,6 +50,7 @@ vm.runInContext(fs.readFileSync('src/admin/owner-reviews.js','utf8'),context);
 vm.runInContext(source,context);
 vm.runInContext(fs.readFileSync('src/worker.js','utf8').replace('export default','globalThis.worker='),context);
 const worker=context.worker;
+const dictionaries=installAdminDictionaryFixture(context);
 const resetCache=()=>vm.runInContext('ADMIN_SNAPSHOT_CACHE=null',context);
 
 const POINTER='epg/published-generation.json',G1='11111111-1111-4111-8111-111111111111',G2='22222222-2222-4222-8222-222222222222';
@@ -76,14 +78,16 @@ function seed({run=G1}={}){
  records.set(POINTER,{phase:'published',programmeRunId:run,publishedAt:AT});etags.set(POINTER,'ptr-'+run);uploaded.set(POINTER,new Date(AT));
  records.set(programmeKey(run),programmeOf(run));etags.set(programmeKey(run),'prog-'+run);uploaded.set(programmeKey(run),new Date(AT));
  records.set('programme.json',{runId:'root-must-not-be-read',films:[]});etags.set('programme.json','root');
- records.set('titles.json',{q2:{tmdbId:'900002',title:'Тихая гавань',status:'provisional',sources:['https://www.wikidata.org/wiki/Q2']}});etags.set('titles.json','titles-1');uploaded.set('titles.json',new Date(AT));
- records.set('people.json',{'actor/mira-sol':{name:'Мира Соль',original:'Mira Sol'}});etags.set('people.json','people-1');uploaded.set('people.json',new Date(AT));
+ Object.assign(dictionaries,{state:'open',generation:1,titles:{q2:{tmdbId:'900002',title:'Тихая гавань',status:'provisional',sources:['https://www.wikidata.org/wiki/Q2']}},people:{'actor/mira-sol':{name:'Мира Соль',original:'Mira Sol'}}});
+ // Leftover mirror objects that contradict D1: nothing reads them (SNAPSHOT_KEYS).
+ records.set('titles.json',{H11k:{tmdbId:'1137844',title:'Зеркало',status:'provisional'}});etags.set('titles.json','titles-1');
+ records.set('people.json',{'actor/mira-sol':{name:'Зеркало',original:'Mira Sol'}});etags.set('people.json','people-1');
  records.set('admin/owner-reviews.json',{contractVersion:1,films:{},people:{}});etags.set('admin/owner-reviews.json','reviews-0');uploaded.set('admin/owner-reviews.json',new Date(AT));
 }
 const openStreams=()=>streams.opened.length-streams.consumed.length-streams.cancelled.length;
 const resetStreams=()=>{streams.opened.length=0;streams.consumed.length=0;streams.cancelled.length=0;};
 const call=async(path,init)=>{const response=await worker.fetch(new Request('https://iptv.example'+path,init),env,{waitUntil(){throw new Error('background work on a GET');}});assert.equal(openStreams(),0,'every opened R2 body is consumed or cancelled after '+path+': '+JSON.stringify(streams));return {status:response.status,body:await response.json()};};
-const SNAPSHOT_KEYS=[POINTER,programmeKey(G1),POINTER,'titles.json','people.json','admin/owner-reviews.json'];
+const SNAPSHOT_KEYS=[POINTER,programmeKey(G1),POINTER,'admin/owner-reviews.json'];
 
 // 1. Overview: both halves are live reads (ADR 0273 S2 and S3), so no snapshot object is read and there is no pin. This stand-in carries no live reader: every queue is unavailable, never zero.
 seed();
@@ -187,10 +191,12 @@ r=await call('/api/admin/overview',{method:'POST'});assert.equal(r.status,405);a
 r=await call('/api/admin/other');assert.equal(r.status,404);assert.equal(r.body.error,'not_found');
 r=await call('/api/admin/');assert.equal(r.status,404);
 
-// 7. Stale pin: a changed titles.json, people.json or generation refuses the old pin and its cursors; no items are filled.
+// 7. Stale pin: a moved Film/Person generation (the version of both dictionaries) or programme generation refuses the old pin and its cursors; no items are filled.
 seed();r=await call('/api/admin/people?q=name&limit=1');const pinA=r.body.pin,cursorA=r.body.nextCursor;
 assert.equal(r.body.snapshot.programmeRunId,G1);
-etags.set('titles.json','titles-2');
+etags.set('titles.json','titles-2');etags.set('people.json','people-2');
+r=await call('/api/admin/people?q=name&limit=1&pin='+encodeURIComponent(pinA));assert.equal(r.status,200,'a changed mirror object changes nothing');
+dictionaries.generation=2;
 r=await call('/api/admin/people?q=name&limit=1&pin='+encodeURIComponent(pinA));assert.equal(r.status,409);assert.equal(r.body.error,'stale_pin');assert.equal(Object.hasOwn(r.body,'items'),false);
 r=await call('/api/admin/people?q=name&limit=1&pin='+encodeURIComponent(pinA)+'&cursor='+encodeURIComponent(cursorA));assert.equal(r.status,409);assert.equal(r.body.error,'stale_pin');
 r=await call('/api/admin/people?q=name&limit=1&cursor='+encodeURIComponent(cursorA));assert.equal(r.status,400);assert.equal(r.body.error,'stale_cursor','the cursor of an older titles version without a pin');
@@ -198,8 +204,6 @@ r=await call('/api/admin/films/film:H11k?pin='+encodeURIComponent(pinA));assert.
 r=await call('/api/admin/people?q=name&pin='+encodeURIComponent(pinA));assert.equal(r.status,409);
 r=await call('/api/admin/people?q=name&limit=1');assert.equal(r.status,200);const pinB=r.body.pin;assert.notEqual(pinB,pinA);
 r=await call('/api/admin/people?q=name&limit=1&pin='+encodeURIComponent(pinB)+'&cursor='+encodeURIComponent(r.body.nextCursor));assert.equal(r.status,200);assert.equal(r.body.items.length,1);
-etags.set('people.json','people-2');
-r=await call('/api/admin/people?q=name&limit=1&pin='+encodeURIComponent(pinB));assert.equal(r.status,409);assert.equal(r.body.error,'stale_pin','people.json alone');
 r=await call('/api/admin/people?q=name&limit=1');const pinC=r.body.pin,cursorC=r.body.nextCursor;
 records.set(POINTER,{phase:'published',programmeRunId:G2,publishedAt:iso(1)});etags.set(POINTER,'ptr-'+G2);
 records.set(programmeKey(G2),{...programmeOf(G2),updatedAt:iso(1)});etags.set(programmeKey(G2),'prog-'+G2);uploaded.set(programmeKey(G2),new Date(iso(1)));
@@ -212,23 +216,15 @@ seed();r=await call('/api/admin/people?q=name&limit=1');const pinD=r.body.pin,cu
 etags.set(programmeKey(G1),'prog-rewritten');
 r=await call('/api/admin/people?q=name&limit=1&pin='+encodeURIComponent(pinD)+'&cursor='+encodeURIComponent(cursorD));assert.equal(r.status,409,'a rewritten programme object of the same run id');
 
-// 8. Skew is diagnostic: older dictionaries and missing clocks still return the page and the next page.
-seed();uploaded.set('titles.json',new Date(iso(-3)));
-r=await call('/api/admin/people?q=name&limit=1');assert.equal(r.status,200);assert.equal(r.body.snapshot.skew,true);assert.deepEqual(r.body.snapshot.skewReasons,['dictionary_older']);
-assert.equal(r.body.snapshot.titlesUpdatedAt,iso(-3));
-r=await call('/api/admin/people?q=name&limit=1&pin='+encodeURIComponent(r.body.pin)+'&cursor='+encodeURIComponent(r.body.nextCursor));assert.equal(r.status,200);assert.equal(r.body.items.length,1);
-seed();uploaded.set('titles.json',new Date(iso(2)));uploaded.set('people.json',new Date(iso(3)));
-r=await call('/api/admin/people?q=name');assert.deepEqual(r.body.snapshot.skewReasons,['titles_newer','people_newer']);
-seed();uploaded.delete('people.json');
-r=await call('/api/admin/people?q=name&limit=1');assert.equal(r.status,200);assert.deepEqual(r.body.snapshot.skewReasons,['timestamp_missing']);assert.equal(r.body.snapshot.peopleUpdatedAt,null);
-r=await call('/api/admin/people?q=name&limit=1&pin='+encodeURIComponent(r.body.pin)+'&cursor='+encodeURIComponent(r.body.nextCursor));assert.equal(r.status,200,'the pin matches on versions, not clocks');
-seed();records.delete('titles.json');records.delete('people.json');
-r=await call('/api/admin/people?q=name');assert.equal(r.status,200);assert.deepEqual(r.body.snapshot.skewReasons,['dictionary_missing']);assert.equal(r.body.snapshot.titlesUpdatedAt,null);
-r=await call('/api/admin/people?q=sol');assert.equal(r.body.items[0].localization.status,'provisional','credit display name is a historical bridge when people.json is absent');
+// 8. Skew is diagnostic. The canonical dictionaries have no document clock; the local stand-in (the Film/Person domain is not installed) has no dictionary and says so, and never answers from the mirror objects.
+seed();uploaded.set('titles.json',new Date(iso(2)));uploaded.set('people.json',new Date(iso(-3)));
+r=await call('/api/admin/people?q=name');assert.deepEqual([r.body.snapshot.skew,r.body.snapshot.skewReasons,r.body.snapshot.titlesUpdatedAt,r.body.snapshot.peopleUpdatedAt],[false,[],null,null],'mirror clocks are not reported');
+seed();dictionaries.state='standin';gets=[];
+r=await call('/api/admin/people?q=sol');assert.equal(r.status,200);assert.equal(r.body.snapshot.skew,true);assert.deepEqual(r.body.snapshot.skewReasons,['dictionary_missing']);assert.equal(r.body.snapshot.titlesUpdatedAt,null);
+assert.deepEqual(gets,SNAPSHOT_KEYS,'the stand-in reads no mirror');
+assert.equal(r.body.items[0].localization.status,'provisional','credit display name is a historical bridge when the dictionary is absent');assert.equal(r.body.items[0].preferred,'Мира Соль');
 const absent=r.body.pin.split('|').map(decodeURIComponent);assert.equal(absent[4],'');assert.equal(absent[5],'','absent dictionaries carry empty versions in the pin');assert.equal(absent[6],'reviews-0','the review object is still present');
 r=await call('/api/admin/people?q=sol&pin='+encodeURIComponent(r.body.pin));assert.equal(r.status,200);
-seed();records.set('titles.json',{updatedAt:iso(-1),q2:records.get('titles.json').q2});
-r=await call('/api/admin/people?q=name');assert.equal(r.body.snapshot.titlesUpdatedAt,iso(-1),'a document clock wins over the upload time');
 
 // 9. Unavailable programme: pointer missing, not published, generation object missing or of another run; root programme.json is not a fallback.
 for(const [name,mutate] of [
@@ -256,7 +252,7 @@ records.set(programmeKey(G2),{...programmeOf(G2),updatedAt:iso(1)});etags.set(pr
 pointerSequence=[{body:{phase:'published',programmeRunId:G1},etag:'ptr-'+G1},{body:{phase:'published',programmeRunId:G2},etag:'ptr-'+G2}];
 r=await call('/api/admin/people?q=name&limit=1');
 assert.equal(r.status,200,JSON.stringify(r.body)+' '+JSON.stringify(gets));assert.equal(r.body.snapshot.programmeRunId,G2);
-assert.deepEqual(gets,[POINTER,programmeKey(G1),POINTER,POINTER,programmeKey(G2),POINTER,'titles.json','people.json','admin/owner-reviews.json']);
+assert.deepEqual(gets,[POINTER,programmeKey(G1),POINTER,POINTER,programmeKey(G2),POINTER,'admin/owner-reviews.json']);
 seed();records.set(programmeKey(G2),{...programmeOf(G2),updatedAt:iso(1)});etags.set(programmeKey(G2),'prog-'+G2);
 pointerSequence=[{body:{phase:'published',programmeRunId:G1},etag:'a'},{body:{phase:'published',programmeRunId:G2},etag:'b'},{body:{phase:'published',programmeRunId:G1},etag:'c'},{body:{phase:'published',programmeRunId:G2},etag:'d'}];
 r=await call('/api/admin/people?q=name&limit=1');assert.equal(r.status,503);assert.equal(r.body.error,'programme_unavailable');
@@ -268,29 +264,28 @@ r=await call('/api/admin/people?q=name&limit=1&pin='+encodeURIComponent(pinE));a
 seed();pointerSequence=[{body:{phase:'published',programmeRunId:G1},etag:'ptr-'+G1},{body:{phase:'published',programmeRunId:G1},etag:'ptr-rewritten'}];
 r=await call('/api/admin/people?q=name');assert.equal(r.status,200,'a rewritten pointer of the same run retries once and succeeds');
 
-// 11. Warm isolate: the same tuple re-reads the five versions, parses only the pointers and cancels the three unread bodies;
-// one changed dictionary re-parses that object only. No body is ever left open.
+// 11. Warm isolate: the same tuple re-reads the versions, parses only the pointers and cancels the two unread bodies;
+// a moved Film/Person generation projects again and re-parses no R2 body. No body is ever left open.
 seed();
-r=await call('/api/admin/people?q=name');assert.equal(parses,6);
+r=await call('/api/admin/people?q=name');assert.equal(parses,4);
 assert.deepEqual(streams.consumed,SNAPSHOT_KEYS,'a cold read consumes every body');assert.deepEqual(streams.cancelled,[]);
 gets=[];parses=0;resetStreams();
 r=await call('/api/admin/people?q=name&limit=1');
 assert.deepEqual(gets,SNAPSHOT_KEYS);assert.equal(parses,2,'only the two small pointer reads are parsed for a held tuple');
 assert.deepEqual(streams.consumed,[POINTER,POINTER],'the pointer bodies are read');
-assert.deepEqual(streams.cancelled,[programmeKey(G1),'titles.json','people.json','admin/owner-reviews.json'],'the reused bodies are cancelled, not left open');
-etags.set('titles.json','titles-3');records.set('titles.json',{...records.get('titles.json'),H11k:{tmdbId:'1137844',title:'Мэйдэй (кэш)',status:'provisional'}});
+assert.deepEqual(streams.cancelled,[programmeKey(G1),'admin/owner-reviews.json'],'the reused bodies are cancelled, not left open');
+dictionaries.generation=3;dictionaries.titles.H11k={tmdbId:'1137844',title:'Мэйдэй (кэш)',status:'provisional'};
 gets=[];parses=0;resetStreams();
 r=await call('/api/admin/people?q=name');
-assert.deepEqual(gets,SNAPSHOT_KEYS);assert.equal(parses,3,'the two pointer reads and the changed dictionary; the programme body is reused');
-assert.deepEqual(streams.consumed,[POINTER,POINTER,'titles.json'],'the bumped dictionary is read');
-assert.deepEqual(streams.cancelled,[programmeKey(G1),'people.json','admin/owner-reviews.json'],'the unchanged bodies are cancelled');
+assert.deepEqual(gets,SNAPSHOT_KEYS);assert.equal(parses,2,'the two pointer reads; the programme body is reused');
+assert.deepEqual(streams.cancelled,[programmeKey(G1),'admin/owner-reviews.json'],'the unchanged bodies are cancelled');
 r=await call('/api/admin/films/film:H11k');
 assert.equal(r.body.item.localization.status,'reviewed','the reviewed title still wins over a cached one');
 gets=[];parses=0;resetStreams();
 r=await call('/api/admin/people?q=name');
-assert.deepEqual(streams.cancelled,[programmeKey(G1),'titles.json','people.json','admin/owner-reviews.json'],'the replaced projection is held under the new tuple');
+assert.deepEqual(streams.cancelled,[programmeKey(G1),'admin/owner-reviews.json'],'the replaced projection is held under the new tuple');
 resetCache();gets=[];parses=0;resetStreams();
-r=await call('/api/admin/people?q=name');assert.equal(parses,6,'a fresh isolate parses every object');assert.deepEqual(streams.cancelled,[]);
+r=await call('/api/admin/people?q=name');assert.equal(parses,4,'a fresh isolate parses every object');assert.deepEqual(streams.cancelled,[]);
 const scanned=fs.readFileSync('src/admin/read.js','utf8');
 assert.match(scanned,/await adminDiscardBody\(object\);return \{present:true,version:etag,etag,uploaded,body:cached\.body,reused:true\}/,'a cache hit cancels the fresh body before reusing the parse');
 
@@ -302,7 +297,7 @@ assert.equal(parts[2],createHash('sha256').update(JSON.stringify(records.get(POI
 assert.equal(parts[3],createHash('sha256').update(JSON.stringify(records.get(programmeKey(G1)))).digest('hex'));
 const pinF=r.body.pin;
 r=await call('/api/admin/people?q=name&limit=1&pin='+encodeURIComponent(pinF));assert.equal(r.status,200);
-records.set('titles.json',{...records.get('titles.json'),extra:{title:'x'}});
+records.set('admin/owner-reviews.json',{...records.get('admin/owner-reviews.json'),extra:'x'});
 r=await call('/api/admin/people?q=name&limit=1&pin='+encodeURIComponent(pinF));assert.equal(r.status,409,'a changed body with an empty etag is a new version');
 
 // 13. The page keeps the search in the URL contract: query and queue echo back, and an unknown route under /api/ still 404s.

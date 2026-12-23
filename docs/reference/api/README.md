@@ -7,8 +7,10 @@ Current interface contracts, not a grant of production writer access:
 - [Enrichment endpoints, taste profile, EPG pipeline, and mood vocabulary](enrichment.md)
 - [Events log objects](../domain/events.md) — stored activity events, including the taste-profile publication event
 - [Catalog of available films outside the watchlist (read-only)](catalog.md)
+- [«Программа»: the window index of shows and the Film cards (read-only, ADR 0284)](guide.md)
 - [Continuous prediction runner](prediction-runner.md)
 - [Run-step diagnostic provenance](run-diagnostics.md)
+- [«Особо жду»: the owner's Film subscriptions, `GET`/`POST /api/anticipated` (ADR 0285)](anticipated.md)
 - [Read-only prediction queue diagnostics](prediction-diagnostics.md)
 - [Read-only per-film prediction, rating and Diary viewing history](film-history.md)
 - `GET /api/enrichment/quality` is retired and answers `410` (AIR-996): the report read the frozen Letterboxd fact records.

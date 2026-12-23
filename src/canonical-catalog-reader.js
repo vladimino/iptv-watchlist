@@ -1343,6 +1343,8 @@ export async function catalogMetadataTextByFilmId(env,filmIds,gate){
 // (owner decision 4: what stays R2 after `open`). `class` is 'freeze' (the mirror is frozen at open and the reader must read D1: moved:false is still open work) or 'exception'
 // (stays as it is: an independent mirror, an input artifact, an immutable source or receipt, view-index prediction retention). Plain data, no imports: the computed handoff readiness
 // (P6) consumes it. `moved:true` means the reader is marker-gated and reads D1 at open (proved by tests/canonical-catalog-titles.mjs, tests/canonical-catalog-metadata.mjs, tests/canonical-admin-dictionaries.mjs, tests/canonical-footer-export.mjs or tests/catalog-film.mjs).
+// AIR-819 (ADR 0244, node D8d1): the ordinary readers have no R2 arm left. The rows keep the former object names because the readiness check addresses them by name. tests/canonical-catalog-titles.mjs pins every remaining code line that
+// names a mirror object (the writers' own read-modify-write, owned by AIR-820), and tests/get-write-audit.mjs proves that no read route, page or MCP read tool reads one.
 export const CANONICAL_READER_REGISTRY=[
  {name:'/api/d1/* catalog routes',file:'src/catalog-d1.js',class:'freeze',moved:true},
  {name:'GET /api/programme titles.json',file:'src/worker.js',class:'freeze',moved:true},

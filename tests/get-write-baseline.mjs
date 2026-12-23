@@ -24,6 +24,7 @@ export const PREFIX_ROUTES={
  '/api/admin/letterboxd-archive/':['/api/admin/letterboxd-archive/apply'],
  '/api/admin/letterboxd-archive/identity-retry':[],
  '/api/catalog/watched':['/api/catalog/watched'],
+ '/api/anticipated':['/api/anticipated'],
  '/api/d1/':['/api/d1/status','/api/d1/persons','/api/d1/persons/review','/api/d1/films/w1','/api/d1/persons/actor/one','/api/d1/persons/actor/one/identity'],
  '/api/enrichment/':[],
  // AIR-648: the internal FilmAggregateV1 read (path-only route behind the Worker-side Access check; the generic audit asks it without a credential, so it must answer 403 and touch nothing; the credentialed GET/HEAD, every verdict and every storage world are audited by tests/film-aggregate-route-audit.mjs).
@@ -31,7 +32,7 @@ export const PREFIX_ROUTES={
  '/api/ui/filter-presets/':['/api/ui/filter-presets/abc'],
 };
 // Reads the dispatcher serves through a pattern, not a prefix: the typed Film read, and the operational Discovery status view (AIR-430), a query variant of two audited routes.
-export const SAMPLES=['/api/enrichment/pipeline/status?view=operational','/api/enrichment/discovery/status?view=operational','/api/catalog/film-id/tmdb_42?sections=watchlist,availability,personal,predictions','/api/catalog/search?limit=1','/api/catalog/film-cards?id=film%3Aone','/api/catalog/film-id/tmdb_11','/api/catalog/film-id/12345678',
+export const SAMPLES=['/api/enrichment/pipeline/status?view=operational','/api/enrichment/discovery/status?view=operational','/api/catalog/film-id/tmdb_42?sections=watchlist,availability,personal,predictions','/api/catalog/search?limit=1','/api/catalog/film-cards?id=film%3Aone','/api/guide/index','/api/guide/index?channel=ch001','/api/guide/cards?film=film%3Aone','/api/catalog/film-id/tmdb_11','/api/catalog/film-id/12345678',
  '/api/catalog/persons','/api/catalog/persons?role=both&watched=1&watchlist=1&programme=1&sort=watched','/api/catalog/persons?q=tmdb_person%3A1',
   '/api/catalog/person/person%3Aactor%2Fone','/api/catalog/person/tmdb_person%3A1','/api/catalog/person/person%3Aactor%2Fone/filmography','/api/catalog/person/person%3Aactor%2Fone/stats','/api/catalog/person/person%3Aactor%2Fone/to-watch','/api/catalog/person/person%3Aactor%2Fone/filmography?role=actor&status=watched&watchlist=1&programme=1&order=old&limit=5'];
 // A query a route needs to reach its real code (without it the route answers 400).

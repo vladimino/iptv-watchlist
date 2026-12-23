@@ -6,6 +6,7 @@ import vm from 'node:vm';
 import assert from 'node:assert/strict';
 import {webcrypto} from 'node:crypto';
 import {loadArchiveWorker} from './fixtures/letterboxd-archive-worker.mjs';
+import {installAdminDictionaryFixture} from './film-metadata-fixture.mjs';
 import {parseExport, EXPORT_FILES} from '../src/letterboxd-export.js';
 import {buildIndex, matchExport} from '../src/letterboxd-match.js';
 import {planItem} from '../scripts/letterboxd-baseline-import.mjs';
@@ -47,6 +48,7 @@ const env = {BUCKET: bucket};
 const logged = [], fetches = [];
 const recorder = Object.fromEntries(['log', 'info', 'warn', 'error', 'debug'].map(level => [level, (...args) => logged.push([level, ...args])]));
 const {context, worker, facts: Facts} = loadArchiveWorker({now: NOW, console: recorder, fetch: async input => {fetches.push(String(input)); throw new Error('no outbound request');}});
+const dictionaries = installAdminDictionaryFixture(context); // AIR-819
 const execution = {waitUntil() {throw new Error('no background work');}};
 
 async function encode(form) {
@@ -97,8 +99,8 @@ async function seedWorld() {
   vm.runInContext('ADMIN_SNAPSHOT_CACHE=null', context);
   put('epg/published-generation.json', {phase: 'published', programmeRunId: G1, publishedAt: new Date(NOW - D).toISOString()});
   put('epg/generations/' + G1 + '/programme.json', {runId: G1, updatedAt: new Date(NOW - D).toISOString(), films: programmeFilms, people: {directors: [], actors: []}, stats: {}});
-  put('titles.json', {}); put('people.json', {});
-  put('metadata.json', {m1: stored('m1', 'Mu', 2013, 114)});
+  Object.assign(dictionaries, {state: 'open', generation: 1, titles: {}, people: {}, metadata: {m1: stored('m1', 'Mu', 2013, 114)}});
+  put('metadata.json', {}); // a leftover mirror object is not read
   put('enrichment/ratings/published.json', {projected: true, generationId: 'gen-1'});
   put('enrichment/ratings/generations/gen-1.json', {ratings: {a1: 4, c3: 4.5}});
   observe = (factKey, fact, value, observedAt, source = 'letterboxd_films_list') => Facts.observation({factKey, fact, value, observedAt, source, sourceRef: 'scan-0'});
@@ -181,18 +183,18 @@ assert.equal(answer.consistency.status, 'stable');
 assert.equal(answer.status, 'partial');
 assert.deepEqual(answer.proposal.recordReads, {limit: 300, needed: 3, done: 3}, 'b2, c3 and m1 have a link alias; the others have no record yet');
 // Reads: only named keys, the archive's own receipt keys, and records behind a link alias. Nothing else is touched.
-const expectedKeys = new Set(['epg/published-generation.json', 'epg/generations/' + G1 + '/programme.json', 'titles.json', 'people.json', 'admin/owner-reviews.json', 'metadata.json', 'enrichment/ratings/published.json', 'enrichment/ratings/generations/gen-1.json', Facts.FACTS_KEYS.links, Facts.FACTS_KEYS.filmsList, Facts.FACTS_KEYS.watchlist, 'letterboxd/imports/' + answer.archive.sha256 + '/chunks/0.receipt.json', 'letterboxd/imports/' + answer.archive.sha256 + '/chunks/0.intent.json', Facts.recordKey('tmdb-102'), Facts.recordKey('tmdb-103'), Facts.recordKey('tmdb-114')]);
+const expectedKeys = new Set(['epg/published-generation.json', 'epg/generations/' + G1 + '/programme.json', 'admin/owner-reviews.json', 'enrichment/ratings/published.json', 'enrichment/ratings/generations/gen-1.json', Facts.FACTS_KEYS.links, Facts.FACTS_KEYS.filmsList, Facts.FACTS_KEYS.watchlist, 'letterboxd/imports/' + answer.archive.sha256 + '/chunks/0.receipt.json', 'letterboxd/imports/' + answer.archive.sha256 + '/chunks/0.intent.json', Facts.recordKey('tmdb-102'), Facts.recordKey('tmdb-103'), Facts.recordKey('tmdb-114')]);
 assert.deepEqual(new Set(reads()), expectedKeys);
 assert.deepEqual(nonGets(), []);
 assert.ok(!reads().some(key => /view-index|discovered-films/.test(key)), 'the large objects are not read');
-assert.deepEqual(new Set(answer.reads), expectedKeys, 'the answer lists the keys it rests on');
+assert.deepEqual(new Set(answer.reads), new Set([...expectedKeys, 'film_metadata']), 'the answer lists the keys it rests on, and the canonical metadata by its D1 name');
 
 // The same films through the baseline import's own validate route give the same outcome counts.
 {
   const texts = Object.fromEntries(Object.entries(EXPORT_FILES).map(([kind, name]) => [kind, files[name]]));
   const parsed = parseExport(texts);
   const programme = JSON.parse(records.get('epg/generations/' + G1 + '/programme.json').text);
-  const index = buildIndex({programme, metadata: JSON.parse(records.get('metadata.json').text), ratings: JSON.parse(records.get('enrichment/ratings/generations/gen-1.json').text)});
+  const index = buildIndex({programme, metadata: dictionaries.metadata, ratings: JSON.parse(records.get('enrichment/ratings/generations/gen-1.json').text)});
   const films = new Map(parsed.films.map(film => [film.code, film]));
   const items = matchExport(parsed.films, index).filter(match => match.status === 'accepted' && match.filmId !== 'm1').map(match => planItem(films.get(match.code), match));
   const validate = JSON.parse(JSON.stringify(await Facts.previewBaselineChunk(env, {origin: {archiveSha256: answer.archive.sha256, generatedAt: GENERATED, generatedAtSource: 'archive_name'}, chunk: 0, items})));
@@ -315,10 +317,10 @@ assert.doesNotMatch(JSON.stringify(answer), /demo-user|letterboxd-demo/, 'the ar
 // 7. A source that fails, and state that changes during the read.
 {
   await seedWorld();
-  failing = new Set(['metadata.json']);
+  dictionaries.state = 'standin';
   const noMetadata = await send({bytes: archive});
   assert.equal(noMetadata.status, 200);
-  assert.equal(noMetadata.body.matching.sources.metadata.evidence, 'unavailable');
+  assert.deepEqual(noMetadata.body.matching.sources.metadata, {evidence: 'unavailable', key: 'film_metadata'}, 'the local stand-in has no canonical metadata and says so');
   assert.equal(noMetadata.body.matching.status, 'partial');
   assert.equal(noMetadata.body.status, 'partial');
   assert.equal(noMetadata.body.freshness.needsFreshArchive, true);
@@ -384,7 +386,7 @@ assert.doesNotMatch(JSON.stringify(answer), /demo-user|letterboxd-demo/, 'the ar
   assert.equal(quietDrift.body.freshness.verdict, 'inconclusive');
   const quiet = exportArchive(exportFilms.slice(0, 2));
   await seedWorld();
-  failing = new Set(['metadata.json']);
+  dictionaries.state = 'standin';
   const quietMeta = await send({bytes: quiet});
   assert.equal(quietMeta.body.matching.status, 'partial');
   assert.equal(quietMeta.body.freshness.ratingsNewerInR2, 0);
@@ -400,7 +402,7 @@ assert.doesNotMatch(JSON.stringify(answer), /demo-user|letterboxd-demo/, 'the ar
   assert.equal(quietProgramme.body.freshness.needsFreshArchive, false);
   assert.equal(quietProgramme.body.freshness.verdict, 'inconclusive');
   await seedWorld();
-  failing = new Set(['metadata.json']);
+  dictionaries.state = 'standin';
   const provedMeta = await send({bytes: exportArchive(exportFilms.slice(2, 3))});
   assert.equal(provedMeta.body.matching.status, 'partial');
   assert.ok(provedMeta.body.freshness.ratingsNewerInR2 > 0);

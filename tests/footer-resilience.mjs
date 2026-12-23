@@ -11,6 +11,7 @@ import {nonFunctional} from './suite-gate.mjs';
 import {webcrypto} from 'node:crypto';
 import {d1Standin} from './d1-standin.mjs';
 import {installViewIndexFixture} from './view-index-fixture.mjs';
+import {FILM_METADATA_FIXTURE_KEY,installFooterMetadataFixture} from './film-metadata-fixture.mjs';
 import {scoped,scopedEpgPriority,scopedDiscoveryAuthority,loadDiscoveryAuthority} from '../scripts/bundle-scope.mjs';
 import * as PublishedEpgModule from '../src/published-epg.js';
 
@@ -39,14 +40,14 @@ function worldFor({d1=true}={}){
  vm.runInContext(fs.readFileSync('src/domain/film-person.js','utf8'),world);
  if(d1){vm.runInContext(scoped('src/published-epg.js','PublishedEpg'),world);vm.runInContext(scopedEpgPriority(),world);loadDiscoveryAuthority(script=>vm.runInContext(script,world));}
  for(const file of ['src/domain/profile-impact.js','src/domain/prediction-compatibility.js','src/domain/fingerprint-compatibility.js','src/sources.js','src/discovery.js','src/domain/prediction-confidence.js','src/enrichment.js','src/letterboxd-diary.js','src/worker.js'])vm.runInContext(fs.readFileSync(file,'utf8').replace('export default','globalThis.worker='),world);
- installViewIndexFixture(world); // AIR-558: the view index is derived from D1 in production; the fixture object stands in for it
+ installViewIndexFixture(world);installFooterMetadataFixture(world); // AIR-558: the view index is derived from D1 in production; the fixture object stands in for it
  return world;
 }
 const fetches=[];
 const profile={version:7,updatedAt:'2026-10-12T18:00:00Z',profileHash:'p',profile:{}};
 // A bucket whose compatibility mirrors are missing (or stale) and that fails the test on any write. `faulty` keys throw, `silent` keys never answer.
 function bucketFor({mirrors='missing',faulty=[],silent=[]}={}){
- const mem=new Map([['enrichment/profile/current.json',profile],['enrichment/view-index.json',{}],['metadata.json',{}]]);
+ const mem=new Map([['enrichment/profile/current.json',profile],['enrichment/view-index.json',{}],[FILM_METADATA_FIXTURE_KEY,{}]]);
  if(mirrors==='stale'){mem.set('epg/published-generation.json',{phase:'published',programmeRunId:'11111111-1111-4111-8111-aaaaaaaaaaaa'});mem.set('programme.json',{runId:'old',films:[]});}
  const writes=[];
  return {writes,bucket:{
@@ -104,7 +105,7 @@ for(const variant of ['ledger seal','pending admission','held cutover']){ // the
 db.sql("UPDATE discovery_authority SET cutover='open' WHERE id=1");
 
 // ---- 3. A failing or silent optional source never takes the footer down ----
-for(const key of ['enrichment/profile/current.json','enrichment/view-index.json','metadata.json','sync.json','enrichment/latest-run.json','enrichment/prediction-queue.json','watchlist-ingest.json']){
+for(const key of ['enrichment/profile/current.json','enrichment/view-index.json',FILM_METADATA_FIXTURE_KEY,'sync.json','enrichment/latest-run.json','enrichment/prediction-queue.json','watchlist-ingest.json']){
  const {bucket,writes}=bucketFor({faulty:[key]});
  const r=await footer(world,{DB:db,BUCKET:bucket});
  assert.equal(r.status,200,'a failing '+key+' does not fail the footer');
@@ -115,7 +116,7 @@ for(const key of ['enrichment/profile/current.json','enrichment/view-index.json'
  if(key==='enrichment/profile/current.json'||key==='enrichment/view-index.json')for(const field of ['confirmedFilmsTotal','currentPredictionsTotal','windowFilmsTotal','windowCurrentPredictions','localPercent','windowPercent'])assert.equal(r.body.coverage[field],null,key+': coverage.'+field+' is unknown after a failed read');
 }
 // The metadata cache is what links identities: without it the new blocks are unknown, never "ok".
-{const {bucket}=bucketFor({faulty:['metadata.json']});const r=await footer(world,{DB:db,BUCKET:bucket});assert.equal(r.body.collection.state,'ok');assert.equal(r.body.recommendations.newUnseen.state,'unknown');}
+{const {bucket}=bucketFor({faulty:[FILM_METADATA_FIXTURE_KEY]});const r=await footer(world,{DB:db,BUCKET:bucket});assert.equal(r.body.collection.state,'ok');assert.equal(r.body.recommendations.newUnseen.state,'unknown');}
 // A source that never answers is cut off at the limit, and the footer answers.
 {
  const {bucket}=bucketFor({silent:['sync.json','enrichment/latest-run.json']});
@@ -135,7 +136,7 @@ const r2Files=(over={})=>{
   ['enrichment/view-index.json',{tmdb_77:pred('77',4.8)}],
   ['programme.json',{runId:'p1',updatedAt:new Date(now).toISOString(),watchlistCount:0,films:[],stats:{}}],
   ['epg/discovered-films.json',{tmdb_77:verified('tmdb_77',77)}],
-  ['watchlist.json',{updatedAt:new Date(now).toISOString(),films:[]}],['metadata.json',{}]]);
+  ['watchlist.json',{updatedAt:new Date(now).toISOString(),films:[]}],[FILM_METADATA_FIXTURE_KEY,{}]]);
  for(const [key,value] of Object.entries(over)){if(value===undefined)files.delete(key);else files.set(key,value);}
  return {BUCKET:{async get(key){return files.has(key)?{etag:'e',json:async()=>structuredClone(files.get(key))}:null;},async put(){throw new Error('R2 write in a GET');},async list(){return {objects:[],truncated:false};}}};
 };

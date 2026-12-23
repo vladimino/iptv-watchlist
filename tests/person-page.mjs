@@ -396,6 +396,7 @@ async function withStats(stats,toWatch){
   vm.runInContext(read('public/return-home.js')+`
 var personScreen=null,eventsScreen=false,filmScreen=null,filmReturnId=null,eventsTrigger=null,movieScrollY=0,state={},catalogSearch=null;const filmScrollById=new Map();
 const path=()=>new URL(window.location.href).pathname,onHomeScreen=()=>path()==='/',homeTarget=()=>'/',eventsRequested=()=>path()==='/events',filmIdFromLocation=href=>{const match=new URL(href??window.location.href).pathname.match(/^\\/film\\/(.+)$/);return match&&decodeURIComponent(match[1]);};
+function fromStartScreen(){return onHomeScreen();}function originTarget(){return homeTarget();}function saveGuide(){}function applyGuideScreen(){}function guideRequested(){return false;}
 function syncReturnLink(){}function refreshReturnLinks(){}function applyFilmScreen(id){filmScreen=id;window.scrollTo(0,0);}function applyEventsScreen(on){eventsScreen=on;window.scrollTo(0,0);}
 function filmFiltersChanged(){return false;}function readUrlState(){return {};}function filterStateKey(){return '';}function focusFilmReturn(){}function filmHref(id){return '/film/'+encodeURIComponent(id);}
 `+code,context);

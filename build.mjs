@@ -14,6 +14,8 @@ assets['/status-footer.js']={body:fs.readFileSync('public/status-footer.js','utf
 // AIR-935 (ADR 0243 S7): the Main catalog search. The programme page loads it before app.js.
 assets['/catalog-search.js']={body:fs.readFileSync('public/catalog-search.js','utf8'),type:'text/javascript'};
 for(const name of ['person-card','person-catalog','person-page']){assets['/'+name+'.js']={body:fs.readFileSync('public/'+name+'.js','utf8'),type:'text/javascript'};assets['/'+name+'.css']={body:fs.readFileSync('public/'+name+'.css','utf8'),type:'text/css'};}
+assets['/guide-page.js']={body:fs.readFileSync('public/guide-page.js','utf8'),type:'text/javascript'};
+assets['/guide-page.css']={body:fs.readFileSync('public/guide-page.css','utf8'),type:'text/css'};
 assets['/admin/actions']={body:fs.readFileSync('public/admin-actions.html','utf8'),type:'text/html'};
 // The guarded action demonstration: the pure contract, the in-memory fixture executor, the presentation layer, the panel and the page script. The Worker never runs them.
 assets['/admin-actions.js']={body:bundleAdmin([fs.readFileSync('src/domain/admin-actions.js','utf8'),fs.readFileSync('src/admin/actions-fixture.js','utf8'),fs.readFileSync('src/admin/actions-presentation.js','utf8'),fs.readFileSync('src/admin/actions-view.js','utf8'),fs.readFileSync('public/admin-actions.js','utf8')]),type:'text/javascript'};
@@ -106,6 +108,8 @@ writeAtomic('dist/server/index.js',[
  scoped('src/domain/discovery-observation-index.js','DiscoveryIndex'),
  scoped('src/published-epg.js','PublishedEpg'),
  scoped('src/film-person-authority.js','FilmPersonAuthority'),
+ // ADR 0285: the «Особо жду» preference; canonical-mutations (merge) and letterboxd-facts (manual mark) below use it.
+ scopedImports('src/film-anticipation.js','FilmAnticipation','const {database,many,one}=FilmPersonAuthority;\nconst madridDayKey=(...args)=>OrchestrationPolicy.madridDayKey(...args);'),
  scopedImports('src/prediction-lid-only-exclusion.js','PredictionLidOnly','const {database,failed,many}=FilmPersonAuthority;'),
  scoped('src/catalog-enrichment-plan.js','CatalogEnrichmentPlan'),
  scopedImports('src/event-authority.js','EventAuthority','const {database,failed,one,many}=FilmPersonAuthority;'),
@@ -159,7 +163,8 @@ writeAtomic('dist/server/index.js',[
   'const {mergeIndexRefusal,planFilmSearchIndexUnit,planFilmSearchMergeUnit}=FilmSearchIndexUnit;\n'+
   'const {assertNoCreditConflict,creditShadowStatements,mergeFilmShadowStatements,personShadowStatements,plannedHolderOf,readCreditAdmissionModel,readShadowPlan,shadowAliasRowsOf}=PersonShadow;\n'+
   'const {personSearchIndexPresent,personSearchIndexUnplanned,planPersonSearchMaintenance}=PersonSearchIndexWriter;\n'+
-  'const {discoveryOrderMergeStatement}=FilmDiscoveryOrder;'),
+  'const {discoveryOrderMergeStatement}=FilmDiscoveryOrder;\n'+
+  'const {anticipationMergeStatements}=FilmAnticipation;'),
  scopedImports('src/letterboxd-admission-authority.js','LetterboxdAdmissionAuthority','const {database,failed,one}=FilmPersonAuthority;'),
  scopedPersonSearchOperator(),
  scopedImports('src/canonical-receipt-measure.js','CanonicalReceiptMeasure','const {failed,many,one}=FilmPersonAuthority;\nconst {fenced}=CanonicalMutations;'),
@@ -369,8 +374,6 @@ writeAtomic('dist/server/index.js',[
  scopedFilmAggregate(),
  scopedCanonicalPosters(),
  personalStageBundle(),
- scopedImports('src/film-anticipation.js','FilmAnticipation','const {database,many,one}=FilmPersonAuthority;\n'+
-  'const {madridDayKey}=OrchestrationPolicy;'),
  scopedImports('src/film-search-reader.js','FilmSearchReader','const {normalizeFilmSearchText,parseFilmSearchQuery,filmSearchNameTier,filmSearchBestMatch,FILM_SEARCH_SUBSTRING_MIN}=FilmSearch;\n'+
   'const {parseTypedFilmId,resolveFilmIdentity}=FilmAggregateResolver;\n'+
   'const {readAuthority,readServedMarker}=FilmPersonAuthority;\n'+
@@ -720,6 +723,9 @@ writeAtomic('dist/server/index.js',[
  fs.readFileSync('src/admin/letterboxd-archive.js','utf8'),
  scoped('src/epg-channel-d1.js','EpgChannelD1'),
  scoped('src/domain/epg-channel-admin.js','EpgChannelAdmin'),
+ scopedImports('src/guide-route.js','GuideRoute','const {readGuideEpoch,readGuideWindow}=AvailabilityReader;\n'+
+  'const {guideFilmCards}=PersonPageRoute;\n'+
+  'const {readSnapshot}=EpgChannelD1;'),
  fs.readFileSync('src/admin/channels.js','utf8'),
  scoped('src/domain/limbo-inventory.js','LimboInventory'),
  fs.readFileSync('src/admin/limbo.js','utf8'),

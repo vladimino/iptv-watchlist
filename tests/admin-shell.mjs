@@ -4,6 +4,7 @@
 import fs from 'node:fs';
 import vm from 'node:vm';
 import {installViewIndexFixture} from './view-index-fixture.mjs';
+import {installAdminDictionaryFixture} from './film-metadata-fixture.mjs';
 import assert from 'node:assert/strict';
 import {webcrypto} from 'node:crypto';
 import {bundleAdmin} from '../src/admin/bundle.js';
@@ -141,6 +142,7 @@ vm.runInContext(scoped('src/domain/data-health.js', 'DataHealth'), workerContext
 vm.runInContext(fs.readFileSync('src/admin/health.js', 'utf8') + '\n' + fs.readFileSync('src/admin/posters.js', 'utf8'), workerContext);
 vm.runInContext(worker.replace('export default', 'globalThis.worker='), workerContext);
 installViewIndexFixture(workerContext);
+const dictionaries = installAdminDictionaryFixture(workerContext); // AIR-819
 const foldText = value => vm.runInContext('FilmSearch.normalizeFilmSearchText(' + JSON.stringify(String(value ?? '')) + ')', workerContext);
 const filmMatchesQuery = (film, query) => {
   const tokens = foldText(query).split(/\s+/).filter(Boolean);
@@ -293,8 +295,7 @@ function seed() {
   for (let index = 0; index < 30; index++) films.push({id: 'p' + String(index).padStart(2, '0'), tmdbId: String(7000 + index), title: 'Маяк ' + index, original: 'Beacon ' + index, titleRu: 'Маяк ' + index, titleStatus: 'verified', metadataAt: AT, synopsis: 's', peopleVersion: 1, directors: [], actors: [], shows: []});
   records.set('epg/published-generation.json', {phase: 'published', programmeRunId: G1}); etags.set('epg/published-generation.json', 'ptr-1');
   records.set('epg/generations/' + G1 + '/programme.json', {runId: G1, updatedAt: AT, watchlistCount: films.length, films, people: {directors: [lea], actors: [mira, extra]}, stats: {}}); etags.set('epg/generations/' + G1 + '/programme.json', 'prog-1');
-  records.set('titles.json', {quiet: {tmdbId: '900002', title: 'Тихая гавань', status: 'provisional', sources: ['https://www.wikidata.org/wiki/Q2']}}); etags.set('titles.json', 'titles-1');
-  records.set('people.json', {'actor/mira-sol': {name: 'Мира Соль', original: 'Mira Sol'}}); etags.set('people.json', 'people-1');
+  Object.assign(dictionaries, {generation: 1, titles: {quiet: {tmdbId: '900002', title: 'Тихая гавань', status: 'provisional', sources: ['https://www.wikidata.org/wiki/Q2']}}, people: {'actor/mira-sol': {name: 'Мира Соль', original: 'Mira Sol'}}});
   records.set('enrichment/prediction-queue.json', {schemaVersion: 3, programmeRunId: G1, hotPending: ['quiet'], coldPending: [], pending: ['quiet'], retries: {}, lastCheckAt: new Date(Date.now() - 3600000).toISOString(), lastBatch: {finishedAt: new Date(Date.now() - 3600000).toISOString(), stage: 'complete'}}); etags.set('enrichment/prediction-queue.json', 'queue-1');
   records.set('epg/resolver-continuation.json', {stage: 'complete', reason: null, at: new Date(Date.now() - 3600000).toISOString(), remainingChunks: 0, programmeRunId: G1, hopId: 'hop-1'}); etags.set('epg/resolver-continuation.json', 'cont-1');
   // AIR-598: the health view classifies the queue with the shared Discovery rule: a complete series is proven empty by the zero reading of its own generation.
@@ -305,7 +306,7 @@ seed();
 vm.runInContext('ADMIN_SNAPSHOT_CACHE=null', workerContext);
 let pauseAdminReads = null;
 const fakeFetch = async (input, init = {}) => {
-  if (pauseAdminReads) await pauseAdminReads(init);
+  if (pauseAdminReads) await pauseAdminReads(init, input);
   const url = new URL(String(input), 'http://127.0.0.1');
   requests.push({method: init.method || 'GET', path: url.pathname + url.search, credentials: init.credentials});
   return workerContext.worker.fetch(new Request('http://127.0.0.1' + url.pathname + url.search, {method: init.method || 'GET', headers: init.headers}), {BUCKET: bucket}, {waitUntil() {throw new Error('background work');}});
@@ -1692,6 +1693,100 @@ await settle();
 assert.equal(url().searchParams.has('population'), false);
 assert.ok(requests.some(request => request.path === '/api/admin/overview'));
 assert.doesNotMatch(nodes.get('#admin-queues').innerHTML, /без числа/);
+livePersonPage = null;
+
+// 18. AIR-1053: opening, leaving and going Back from a found row changes only id/kind, so the walk and its pages stay; the list is not read again.
+seed();
+const listReads = () => requests.filter(request => /\/api\/admin\/(films|people)\?/.test(request.path));
+livePersonPage = (_queue, after) => after === null ? walkPage([livePerson('actor/first', 'missing')], 'c1') : walkPage([livePerson('actor/second', 'missing')], 'c2');
+window.location.href = 'http://127.0.0.1/admin?queue=localization-missing';
+await run('adminRender()');
+await settle();
+await run("onAdminMore('person')");
+const examinedBefore = run('adminLive.walk.person.examined'), cursorBefore = run('adminLive.next.person');
+assert.ok(cursorBefore);
+requests = [];
+await run(`onAdminResult({target:{closest(selector){return selector==='[data-admin-id]'?{getAttribute(name){return name==='data-admin-kind'?'person':'person:actor/second';},closest(){return null;}}:null;}},preventDefault(){},button:0})`);
+await settle();
+assert.equal(url().searchParams.get('id'), 'person:actor/second');
+assert.equal(listReads().length, 0, 'opening a row reads the card only');
+assert.equal(detail.hidden, false);
+assert.equal(run('adminLive.walk.person.examined'), examinedBefore);
+assert.deepEqual(run('adminLive.walk.person.rows.map(row => row.id).join()'), 'person:actor/first,person:actor/second');
+assert.equal(run('adminLive.next.person'), cursorBefore);
+await run('onAdminDetailBack()');
+await settle();
+assert.equal(detail.hidden, true);
+window.location.href = 'http://127.0.0.1/admin?queue=localization-missing&kind=person&id=person:actor/first';
+await run('onAdminHistory()');
+await settle();
+assert.equal(listReads().length, 0, 'Back and Forward between records keep the walk');
+assert.equal(run('adminLive.next.person'), cursorBefore);
+// A running walk goes on under an opened card.
+livePersonPage = (_queue, after) => walkPage([], after === null ? 'c1' : after.length < 6 ? after + 'x' : null);
+let releaseKept;
+const keptHeld = new Promise(resolve => {releaseKept = resolve;});
+let keptReads = 0;
+pauseAdminReads = async (_init, input) => {if (/\/people\?/.test(String(input)) && ++keptReads === 3) await keptHeld;};
+requests = [];
+window.location.href = 'http://127.0.0.1/admin?queue=localization-missing';
+const keptWalk = run('adminRender()');
+for (let turn = 0; turn < 500 && keptReads < 3; turn++) await new Promise(resolve => setTimeout(resolve, 0));
+window.location.href = 'http://127.0.0.1/admin?queue=localization-missing&kind=person&id=person:actor/first';
+await run('onAdminHistory()');
+assert.equal(run('adminLive.walk.person.walking'), true, 'the walk is still running');
+releaseKept();
+await keptWalk;
+pauseAdminReads = null;
+assert.equal(run('adminLive.next.person'), null, 'the same walk reached the end');
+// The refresh button, and a change of the queue, still read from the first page.
+requests = [];
+await run('onAdminRefresh()');
+await settle();
+assert.equal(listReads().filter(request => !request.path.includes('cursor=')).length, 2);
+livePersonPage = null;
+
+// 18b. AIR-1053 review: every owner command of the page, sent or settled, with any answer, drops the held walk, so Back reads the list again.
+for (const [name, command] of [
+  ['metadata', "adminWriteFilmMetadata('film:x', {})"],
+  ['title', "adminSaveFilmTitle('x', {})"],
+  ['person name, owner and merge', "adminPost('/people/person%3Ax/name-review', {})"],
+  ['network failure', "adminPost('/people/person%3Ax/name-review', {}, {fetch: async () => {throw new Error('offline');}})"],
+]) {
+  livePersonPage = () => walkPage([livePerson('actor/first', 'missing')], null);
+  window.location.href = 'http://127.0.0.1/admin?queue=localization-missing';
+  await run('adminRender()');
+  await settle();
+  await run(command);
+  requests = [];
+  await run('onAdminHistory()');
+  await settle();
+  assert.equal(listReads().length, 2, name);
+}
+// A list read that a command overtakes is not held either.
+let releaseList;
+const listHeld = new Promise(resolve => {releaseList = resolve;});
+pauseAdminReads = async (_init, input) => {if (/\/people\?/.test(String(input))) await listHeld;};
+const overtaken = run('adminRender()');
+run('adminForgetWalk()');
+pauseAdminReads = null;
+releaseList();
+await overtaken;
+requests = [];
+await run('onAdminHistory()');
+await settle();
+assert.equal(listReads().length, 2, 'overtaken read');
+livePersonPage = null;
+
+// 19. AIR-1053: an id search whose identity verdict names no Film is a typed row, never "nothing found".
+seed();
+livePersonPage = () => ({...walkPage([], null), total: null, examined: 0});
+run("globalThis.__typed = {rows: [], examined: 0, total: null, unavailable: null, pages: 1, walking: false, error: null, reason: null, token: 0, typed: [{verdict: 'conflict', reason: 'identity_conflict', requested: {form: 'film_id', input: 'film:<x>'}}]}");
+const typedHtml = run("adminQueueGroup('film', __typed, null, {queue: 'identity-unresolved', q: 'film:<x>', population: 'all', kind: 'film', id: '', view: 'catalog'})");
+assert.match(typedHtml, /data-admin-verdict="conflict"/);
+assert.match(typedHtml, /film:&lt;x&gt;/);
+assert.match(typedHtml, /конфликт идентичности · identity_conflict/);
+assert.doesNotMatch(typedHtml, /Совпадений нет/);
 livePersonPage = null;
 
 console.log('Admin shell: live snapshot, URL state, history, pagination, empty, error, stale-pin and health view states passed');

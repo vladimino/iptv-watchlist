@@ -192,10 +192,12 @@ async function loadAdminLive(state,options={}){
  const kinds=adminQueueKinds(state.queue);
  if(state.queue&&!kinds.film&&!kinds.person){view.mode='error';view.error='unknown_queue';return view;}
  const calls=[];
- if(!options.queues)calls.push(['overview',adminCall('/overview',{population:state.population||null},plain)]);
+ // `recordOnly`: the walk on the page stays, so only the opened record is read.
+ const lists=!options.recordOnly;
+ if(lists&&!options.queues)calls.push(['overview',adminCall('/overview',{population:state.population||null},plain)]);
  const params={q:state.q||null,queue:state.queue||null,limit:ADMIN_PAGE_LIMIT,population:state.population||null};
- if(kinds.film)calls.push(['films',adminCall('/films',params,plain)]);
- if(kinds.person)calls.push(['people',adminCall('/people',params,plain)]);
+ if(lists&&kinds.film)calls.push(['films',adminCall('/films',params,plain)]);
+ if(lists&&kinds.person)calls.push(['people',adminCall('/people',params,plain)]);
  if(state.id&&state.kind==='person')calls.push(['canonicalPerson',loadAdminPersonDetail(state.id,plain).then(value=>value.state==='aborted'?{error:'aborted'}:{ok:true,view:value})]);
  else if(state.id)calls.push(['canonicalDetail',adminCall('/film-id/'+encodeURIComponent(state.id),{},plain)]);
  const answers=await Promise.all(calls.map(([name,promise])=>promise.then(result=>[name,result])));
@@ -205,7 +207,7 @@ async function loadAdminLive(state,options={}){
  for(const [name,result] of answers){
   const body=result.body||{};
   if(name==='overview'){view.queues=body.queues||[];view.unavailableQueues=body.unavailableQueues||[];view.counts=body.counts||null;}
-  if(name==='films'){view.filmResults=body.items||[];view.filmNext=body.nextCursor||null;view.filmUnavailable=body.unavailable?.reason||null;view.filmExamined=body.examined||0;}
+  if(name==='films'){view.filmResults=body.items||[];view.filmNext=body.nextCursor||null;view.filmUnavailable=body.unavailable?.reason||null;view.filmExamined=body.examined||0;view.filmTyped=body.typed||[];}
   if(name==='people'){view.personResults=body.items||[];view.personNext=body.nextCursor||null;view.personUnavailable=body.unavailable?.reason||null;view.personExamined=body.examined||0;view.personTotal=body.total??null;}
   if(name==='canonicalPerson')adminPersonDetailInto(view,result.view);
  }

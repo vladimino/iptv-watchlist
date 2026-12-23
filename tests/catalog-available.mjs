@@ -4,6 +4,7 @@
 import fs from 'node:fs';
 import vm from 'node:vm';
 import {installViewIndexFixture} from './view-index-fixture.mjs';
+import {FILM_METADATA_FIXTURE_KEY,installFilmMetadataFixture} from './film-metadata-fixture.mjs';
 import assert from 'node:assert/strict';
 import {webcrypto} from 'node:crypto';
 import {scoped} from '../scripts/bundle-scope.mjs';
@@ -19,7 +20,7 @@ const context=vm.createContext({Response,Request,Headers,URL,URLSearchParams,Abo
  fetch:async input=>{fetches.push(String(input instanceof Request?input.url:input));return new Response('unexpected',{status:599});}});
 vm.runInContext(scoped('src/domain/film-availability.js','FilmAvailability')+'\n'+scoped('src/domain/film-search.js','FilmSearch'),context);
 vm.runInContext(fs.readFileSync('src/domain/film-person.js','utf8'),context);for(const file of ['src/domain/profile-impact.js','src/domain/prediction-compatibility.js','src/domain/fingerprint-compatibility.js','src/sources.js','src/discovery.js','src/domain/prediction-confidence.js','src/enrichment.js','src/letterboxd-diary.js','src/worker.js'])vm.runInContext(fs.readFileSync(file,'utf8').replace('export default','globalThis.worker='),context);
-installViewIndexFixture(context);
+installViewIndexFixture(context);installFilmMetadataFixture(context);// AIR-819
 const worker=context.worker,constant=name=>vm.runInContext(name,context);
 const get=async()=>{const response=await worker.fetch(new Request('https://iptv.vladimino.workers.dev/api/catalog/available'),env,{waitUntil(){}});return {status:response.status,body:await response.json()};};
 
@@ -145,7 +146,7 @@ assert.deepEqual(puts,[]);assert.deepEqual(fetches,[]);
 const posterless=()=>{for(const key of CATALOG_KEYS){records.get(key).tmdb_7.poster=null;records.get(key).tmdb_18.poster=null;records.get(key).tmdb_15.poster=null;}};
 const posterOf=(body,id)=>body.films.find(f=>f.id===id).poster;
 seed();posterless();r=await get();assert.equal(r.status,200);assert.equal(posterOf(r.body,'tmdb_7'),null,'without a metadata cache a missing poster stays null');assert.equal(posterOf(r.body,'tmdb_18'),null);
-seed();posterless();records.set('metadata.json',{
+seed();posterless();records.set(FILM_METADATA_FIXTURE_KEY,{
  'heat-1995':{id:'heat-1995',tmdbId:'7',poster:'https://a.ltrbxd.com/resized/heat.jpg',title:'Heat'},          // same TMDB identity under a Letterboxd id
  tmdb_18:{id:'tmdb_18',tmdbId:null,poster:'https://a.ltrbxd.com/resized/eighteen.jpg'},                       // same stored id, no TMDB id recorded
  tmdb_15:{id:'tmdb_15',tmdbId:'99',poster:'https://a.ltrbxd.com/resized/other.jpg'},                          // same stored id but another TMDB identity
@@ -154,9 +155,9 @@ r=await get();
 assert.equal(posterOf(r.body,'tmdb_7'),'https://a.ltrbxd.com/resized/heat.jpg','the cached poster of the same TMDB identity is reused');
 assert.equal(posterOf(r.body,'tmdb_18'),'https://a.ltrbxd.com/resized/eighteen.jpg','the cached poster of the same stored id is reused when no TMDB id contradicts it');
 assert.equal(posterOf(r.body,'tmdb_15'),null,'a cached record of the same id but another TMDB identity is not reused');
-seed();records.set('metadata.json',{'heat-1995':{id:'heat-1995',tmdbId:'7',poster:'https://a.ltrbxd.com/resized/heat.jpg'}});
+seed();records.set(FILM_METADATA_FIXTURE_KEY,{'heat-1995':{id:'heat-1995',tmdbId:'7',poster:'https://a.ltrbxd.com/resized/heat.jpg'}});
 r=await get();assert.equal(posterOf(r.body,'tmdb_7'),'https://image.tmdb.org/t/p/w342/tmdb_7.jpg','the record\'s own TMDB poster wins over the cache');
-seed();posterless();records.set('metadata.json',{
+seed();posterless();records.set(FILM_METADATA_FIXTURE_KEY,{
  a:{id:'a',tmdbId:'7',poster:'https://a.ltrbxd.com/resized/one.jpg'},b:{id:'b',tmdbId:'7',poster:'https://a.ltrbxd.com/resized/two.jpg'},   // two cached records disagree on the same TMDB id
  c:{id:'c',tmdbId:'18',poster:'http://insecure.example/18.jpg'},                                                                            // not an https asset
  d:{id:'d',tmdbId:'15',poster:'https://a.ltrbxd.com/resized/fifteen.jpg'},e:{id:'e',tmdbId:'15',poster:'https://a.ltrbxd.com/resized/fifteen.jpg'}, // two cached records agree
@@ -172,19 +173,19 @@ assert.deepEqual(puts,[]);assert.deepEqual(fetches,[]);
 const A='https://a.ltrbxd.com/resized/a.jpg',B='https://a.ltrbxd.com/resized/b.jpg';
 const cacheFor=posters=>Object.fromEntries(posters.map((poster,index)=>['lid-'+index,{id:'lid-'+index,tmdbId:'7',poster}]));
 for(const [order,expected] of [[[A,B,A],null],[[B,A,A],null],[[A,A,B],null],[[B,B,A,A],null],[[A,B,B,B],null],[[A,A,A],A],[[B],B]]){
- seed();posterless();records.set('metadata.json',cacheFor(order));r=await get();
+ seed();posterless();records.set(FILM_METADATA_FIXTURE_KEY,cacheFor(order));r=await get();
  assert.equal(posterOf(r.body,'tmdb_7'),expected,'TMDB id order '+order.map(p=>p===A?'A':'B').join('/'));
 }
 // The same rule holds for the stored-id key: two cached records naming the same stored id with different posters stay conflicted.
 for(const [order,expected] of [[[A,B,A],null],[[B,A,A],null],[[A,A],A]]){
- seed();posterless();records.set('metadata.json',Object.fromEntries(order.map((poster,index)=>['key-'+index,{id:'tmdb_18',tmdbId:null,poster}])));r=await get();
+ seed();posterless();records.set(FILM_METADATA_FIXTURE_KEY,Object.fromEntries(order.map((poster,index)=>['key-'+index,{id:'tmdb_18',tmdbId:null,poster}])));r=await get();
  assert.equal(posterOf(r.body,'tmdb_18'),expected,'stored id order '+order.map(p=>p===A?'A':'B').join('/'));
 }
 // A conflicted TMDB identity also blocks the stored-id path: a disagreement anywhere for the film's identity yields no poster.
-seed();posterless();records.set('metadata.json',{tmdb_7:{id:'tmdb_7',tmdbId:'7',poster:A},x:{id:'x',tmdbId:'7',poster:B}});r=await get();
+seed();posterless();records.set(FILM_METADATA_FIXTURE_KEY,{tmdb_7:{id:'tmdb_7',tmdbId:'7',poster:A},x:{id:'x',tmdbId:'7',poster:B}});r=await get();
 assert.equal(posterOf(r.body,'tmdb_7'),null,'the same stored id does not override a conflicted TMDB identity');
 // Records without an https poster never take part in the agreement.
-seed();posterless();records.set('metadata.json',{a:{id:'a',tmdbId:'7',poster:A},b:{id:'b',tmdbId:'7',poster:null},c:{id:'c',tmdbId:'7',poster:'http://insecure.example/b.jpg'}});r=await get();
+seed();posterless();records.set(FILM_METADATA_FIXTURE_KEY,{a:{id:'a',tmdbId:'7',poster:A},b:{id:'b',tmdbId:'7',poster:null},c:{id:'c',tmdbId:'7',poster:'http://insecure.example/b.jpg'}});r=await get();
 assert.equal(posterOf(r.body,'tmdb_7'),A);
 
 // Coverage summary: where each returned poster came from, counted over the returned films only.
@@ -192,7 +193,7 @@ seed();r=await get();
 assert.deepEqual(r.body.posterCoverage,{catalog:3,metadataCache:0,missing:0},'every returned film has its own catalog poster');
 seed();posterless();r=await get();
 assert.deepEqual(r.body.posterCoverage,{catalog:0,metadataCache:0,missing:3});
-seed();posterless();records.set('metadata.json',{'heat-1995':{id:'heat-1995',tmdbId:'7',poster:A}});r=await get();
+seed();posterless();records.set(FILM_METADATA_FIXTURE_KEY,{'heat-1995':{id:'heat-1995',tmdbId:'7',poster:A}});r=await get();
 assert.deepEqual(r.body.posterCoverage,{catalog:0,metadataCache:1,missing:2});
 assert.equal(r.body.posterCoverage.catalog+r.body.posterCoverage.metadataCache+r.body.posterCoverage.missing,r.body.total);
 seed();for(const key of CATALOG_KEYS)records.get(key).tmdb_15.poster=null;r=await get();
@@ -229,30 +230,30 @@ assert.deepEqual(puts,[]);
  assert.equal(Object.hasOwn(field(r.body,'tmdb_7'),'letterboxdUrl'),false,'no record, no field');
  assert.match(field(r.body,'tmdb_7').url,/themoviedb\.org/,'url stays the TMDB page');
  // One Letterboxd record with this TMDB id and a canonical URL proves it.
- seed();records.set('metadata.json',{'heat-1995':{id:'heat-1995',tmdbId:'7',url:lb('heat-1995')}});r=await get();
+ seed();records.set(FILM_METADATA_FIXTURE_KEY,{'heat-1995':{id:'heat-1995',tmdbId:'7',url:lb('heat-1995')}});r=await get();
  assert.equal(field(r.body,'tmdb_7').letterboxdUrl,lb('heat-1995'));
  assert.equal(Object.hasOwn(field(r.body,'tmdb_18'),'letterboxdUrl'),false,'another film gets nothing');
  assert.match(field(r.body,'tmdb_7').url,/themoviedb\.org/);
  // Two different URLs for one TMDB id: conflicted for good, whatever the order.
  for(const order of [['a','b'],['b','a']]){
-  seed();records.set('metadata.json',Object.fromEntries(order.map(k=>[k,{id:k,tmdbId:'7',url:lb(k)}])));r=await get();
+  seed();records.set(FILM_METADATA_FIXTURE_KEY,Object.fromEntries(order.map(k=>[k,{id:k,tmdbId:'7',url:lb(k)}])));r=await get();
   assert.equal(Object.hasOwn(field(r.body,'tmdb_7'),'letterboxdUrl'),false,'two URLs prove nothing');
  }
  // Two records with the same URL agree.
- seed();records.set('metadata.json',{a:{id:'a',tmdbId:'7',url:lb('same')},b:{id:'b',tmdbId:'7',url:lb('same')}});r=await get();
+ seed();records.set(FILM_METADATA_FIXTURE_KEY,{a:{id:'a',tmdbId:'7',url:lb('same')},b:{id:'b',tmdbId:'7',url:lb('same')}});r=await get();
  assert.equal(field(r.body,'tmdb_7').letterboxdUrl,lb('same'));
  // A Letterboxd id that bridges to two TMDB ids is unproven.
- seed();records.set('metadata.json',{a:{id:'a',tmdbId:'7',url:lb('a')}});
+ seed();records.set(FILM_METADATA_FIXTURE_KEY,{a:{id:'a',tmdbId:'7',url:lb('a')}});
  const wl=records.get('watchlist.json');wl.films.push({id:'a',tmdbId:'18',title:'Clash'});records.set('watchlist.json',wl);r=await get();
  assert.equal(Object.hasOwn(field(r.body,'tmdb_7'),'letterboxdUrl'),false,'an ambiguous Letterboxd id bridges nothing');
  // Malformed, TMDB-shaped or unsafe URLs are never exposed; a tmdb_ id is not a Letterboxd id; no record matches by title.
  for(const bad of ['https://www.themoviedb.org/movie/7','http://letterboxd.com/film/x/','https://letterboxd.com/film/x','https://letterboxd.com/film/X_y/','https://letterboxd.com.evil.example/film/x/','javascript:alert(1)',7,null]){
-  seed();records.set('metadata.json',{x:{id:'x',tmdbId:'7',url:bad}});r=await get();
+  seed();records.set(FILM_METADATA_FIXTURE_KEY,{x:{id:'x',tmdbId:'7',url:bad}});r=await get();
   assert.equal(Object.hasOwn(field(r.body,'tmdb_7'),'letterboxdUrl'),false,'rejected: '+String(bad));
  }
- seed();records.set('metadata.json',{tmdb_7:{id:'tmdb_7',tmdbId:'7',url:lb('x')}});r=await get();
+ seed();records.set(FILM_METADATA_FIXTURE_KEY,{tmdb_7:{id:'tmdb_7',tmdbId:'7',url:lb('x')}});r=await get();
  assert.equal(Object.hasOwn(field(r.body,'tmdb_7'),'letterboxdUrl'),false,'a TMDB-keyed record is not a Letterboxd identity');
- seed();records.set('metadata.json',{x:{id:'x',title:'Film tmdb_7',original:'Original tmdb_7',year:2020,url:lb('x')}});r=await get();
+ seed();records.set(FILM_METADATA_FIXTURE_KEY,{x:{id:'x',title:'Film tmdb_7',original:'Original tmdb_7',year:2020,url:lb('x')}});r=await get();
  assert.equal(Object.hasOwn(field(r.body,'tmdb_7'),'letterboxdUrl'),false,'a title or year match is not proof');
  assert.deepEqual(puts,[]);assert.deepEqual(fetches,[]);
 }
