@@ -3316,7 +3316,7 @@ const FOOTER_VALUES=[['summary-collection','collectionSummary'],['summary-foreca
  ['detail-forecast-local','local'],['detail-forecast-window','windowCoverage'],['detail-new-45','new45'],['detail-new-40','new40'],['detail-taste','profile'],
  ['detail-epg-updated','epgUpdated'],['detail-epg-horizon','epgHorizon'],['detail-epg-recognized','epgRecognizedText'],['detail-epg-pending','epgPendingText']];
 // AIR-993: the footer is read in three parts, one after another, and each part fills only its own lines; the rest keep «загрузка…» until their part answers.
-const FOOTER_READ_PARTS=['state','recognition','index'];
+const FOOTER_READ_PARTS=['state','index','recognition'];
 const FOOTER_PART_IDS={state:['summary-epg','summary-automation','detail-taste','detail-epg-updated','detail-epg-horizon'],recognition:['detail-epg-recognized','detail-epg-pending'],
  index:['summary-collection','summary-forecast','summary-new','detail-collection-total','detail-collection-watched','detail-collection-rated','detail-collection-watchlist','detail-forecast-local','detail-forecast-window','detail-new-45','detail-new-40']};
 // The parts that have been on screen at least once: a later failure of such a part is a stale reading, not a missing one.

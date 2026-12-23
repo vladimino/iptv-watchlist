@@ -2906,12 +2906,15 @@ async function footerViewIndex(env,docs){
 // AIR-921 (ADR 0245 P17e): the footer's view index at the `film_id` route. The candidates are the published programme, catalog and watchlist ids (with each catalog Film's TMDB key) and every Personal key;
 // their prediction facts are read through the view scope (the shared identity proof, the 0064 tables by canonical film.id, one route observation) and the Personal facts come from the Ratings domain. A key with
 // neither fact is not listed. The projection is the legacy footer projection, so every block reads the same fields on both routes.
-async function canonicalFooterIndex(env,scope,documents){
+async function canonicalFooterIndex(env,scope,documents,stages=null){
+ const started=Date.now(),timings={};
  const personal=await derivedViewIndex(env,{ratingsOnly:true});
+ if(stages)stages.index_personal=Date.now()-started;
  const keys=new Set([...canonicalIdentityIds(documents),...Object.keys(personal||{})]);
  for(const doc of documents)if(doc&&typeof doc==='object'&&!Array.isArray(doc.films))for(const item of Object.values(doc))if(/^[1-9]\d{0,11}$/.test(String(item?.tmdbId??'')))keys.add('tmdb_'+item.tmdbId);
  for(const doc of documents)if(Array.isArray(doc?.films))for(const film of doc.films)if(/^[1-9]\d{0,11}$/.test(String(film?.tmdbId??'')))keys.add('tmdb_'+film.tmdbId);
- const answer=await scope.read([...keys],null);
+ const answer=await scope.read([...keys],null,timings);
+ if(stages){stages.index_keys=keys.size;for(const [name,ms] of Object.entries(timings))stages['index_'+name]=ms;}
  const index={};
  for(const key of keys){
   const entry=answer.byKey[key]?.entry??null,own=personal?.[key];
@@ -2987,7 +2990,7 @@ async function footerStatus(env,part=null){
   if(indexRead&&!degraded.includes('watchlist'))degraded.push('watchlist');
  }
  let index=!indexRead||canonicalIndex||(typeof PredictionViewRead!=='undefined'&&!viewScope)?null:await guard('index',()=>footerViewIndex(env,{catalog,report,watchlist,metadata:metadataR2||{}}));
- if(canonicalIndex)index=await guard('index',()=>canonicalFooterIndex(env,viewScope,[report,catalog,watchlist]));
+ if(canonicalIndex)index=await guard('index',()=>canonicalFooterIndex(env,viewScope,[report,catalog,watchlist],stages));
  let metadata=filmPersonRefused?null:metadataR2;
  if(filmPersonGate?.mode==='d1'){
   const metadataStarted=Date.now();
