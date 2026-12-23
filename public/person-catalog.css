@@ -14,7 +14,11 @@
 .people-message[data-kind=empty] [data-people-status],.people-message[data-kind=failed] [data-people-status]{color:var(--text)}
 .people-message[data-kind=failed] [data-people-status]{color:#e3c48e}
 .people-actions{display:flex;flex-wrap:wrap;gap:10px;margin-top:12px}
-.people-list{list-style:none;margin:0;padding:0;display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,320px),1fr));gap:12px}
+.people-list{list-style:none;margin:0;padding:0;display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px}
+@media(max-width:1359px){.people-list{grid-template-columns:repeat(3,minmax(0,1fr))}}
+@media(max-width:1023px){.people-list{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:560px){.people-list{grid-template-columns:minmax(0,1fr)}}
+@media(min-width:1800px){.people-list{grid-template-columns:repeat(5,minmax(0,1fr))}}
 .people-list[data-old=true]:not([data-skeleton]){opacity:.5}
 .people-list>li{min-width:0}
 .people-list .person-card{display:grid;grid-template-columns:80px minmax(0,1fr);align-items:start;gap:12px;padding:12px;border:1px solid var(--line);border-radius:11px;background:var(--surface)}
