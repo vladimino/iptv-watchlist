@@ -332,7 +332,7 @@ The programme document stays the sealed record of one publication and the source
 
 **Future design.** Nothing below exists in the code and the ADR is not accepted; the horizons and readers described above are unchanged.
 
-- The availability reader would gain a keyset page of show rows over the pinned run, ordered by `(start_ms, channel_id, film_id)`, with the identity of only that page's stored Films checked in the same D1 batch.
+- The availability reader would gain a keyset page of show rows over the pinned run, ordered by `(start_ms, channel_id, film_id)` and read one branch per run, with the identity of only that page's stored Films checked in the same D1 batch as its rows.
 - For that section only, the window would be `[now − 72 h, now + 168 h)` over stored rows: Watchlist title matches reach +168 h from publication, other Films only publication + 24 h. The main page, Finds, the catalog API and the film availability states keep their 24 hours. No scan, matching or retention horizon changes.
 - The carry-over between the pin and the replay would apply through the same shared predicate as the Finds readers.
-- A request-computed revision over the run's rows would tell a paging client that rows moved inside a generation; nothing is persisted.
+- A cursor would be refused only when the pinned run, the generation or the carry run changes; rows moving inside one of those never refuse a page. Nothing is persisted.

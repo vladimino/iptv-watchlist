@@ -40,7 +40,7 @@ A further `SELECT` bucketed the rows by day counted from publication and found r
 - Counts per day bucket beyond +24 hours, the split by `basis`, the number of distinct Films, and D1 latency or `rows_read` were not reported.
 - The 30 minutes between publication and replay mark is one observation, not a distribution.
 
-## Offline query plans (synthetic, no production call)
+## Offline query plans, one run (synthetic, no production call)
 
 Local SQLite 3.55.0 with the real table columns and the indexes `published_epg_show_by_generation` and `published_epg_show_by_film`: four runs of 19,214 synthetic rows, 576 channels, starts spread over `[now − 72 h, now + 24 h)`, page `LIMIT 32`, median of 21 executions.
 
@@ -49,10 +49,34 @@ Local SQLite 3.55.0 with the real table columns and the indexes `published_epg_s
 | Page later than a cursor, lower bound = cursor start | range seek on `(programme_run_id, start_ms)`, temp B-tree for the last two order terms | 0.05 ms |
 | Page earlier than a cursor, upper bound = cursor start | same | 0.05 ms |
 | Page of one channel (filter on `channel_id`, no channel index) | range seek on the run, rows filtered | 5.5 ms |
-| Revision token (`COUNT(*)`, `COUNT(canonical_film_id)`, `MAX(rowid)`, `TOTAL(start_ms)` of one run) | seek on the run, all its rows | 7 ms |
 
 Cost of the whole-window identity read that the channel list reuses was measured earlier: 11 statements, 266,881 rows read, 573 ms median locally ([report](../film-person/air-997-programme-window-one-batch-2026-12-22.md)). That window ends 24 hours ahead.
 
 ### Limits
 
 Synthetic distribution (no rows beyond +24 hours), local SQLite times (not D1 times), no identity statements, no network. Production cost is an acceptance item of the implementation.
+
+## Offline measurement under carry-over, real migration chain
+
+Node 22.24.0 `node:sqlite` 3.54.1 on the schema of the whole migration chain, 23 December 2026. Synthetic: carry run of 19,214 `discovery` rows; pinned run holding none, half or all of the same slots; 576 channels; 6,500 Films with a TMDB claim (one in five also Letterboxd); 1,000 pinned members; window `[now − 72 h, now + 168 h)` (no rows beyond +24 h); page `LIMIT 32`; medians of 9 (page), 3 to 5 (window). The predicate is `effectiveRows` of `src/published-epg.js` and the capture `identitySetSpecs` of `src/film-aggregate-resolver.js`, imported.
+
+Forms compared:
+
+- **naive:** one statement, `effectiveRows('s')` (`programme_run_id IN (?,?) AND …`) with cursor, order and limit;
+- **per-run:** `WITH p AS MATERIALIZED (pinned branch ORDER BY … LIMIT 32) SELECT * FROM p UNION ALL SELECT * FROM (carry branch AND start_ms <= p's last start when p has 32 rows ORDER BY … LIMIT 32) ORDER BY … LIMIT 32` (mirrored for «earlier»). Its rows equalled the naive rows in every case.
+
+| Median, ms | pinned none | pinned half | pinned all |
+| --- | ---: | ---: | ---: |
+| Page later, per-run / naive | 1.0 / 15.5 | 0.9 / 7.7 | 0.9 / 8.7 |
+| Page earlier, per-run / naive | 0.9 / 52.8 | 1.7 / 24.3 | 1.6 / 32.1 |
+| One channel later, per-run / naive | 2.5 / 1.9 | 3.8 / 3.1 | 4.8 / 4.3 |
+| One channel earlier, per-run / naive | 6.4 / 5.5 | 8.9 / 8.1 | 12.9 / 11.7 |
+| Page batch: page statement and capture over bound ids | 2.4 | 3.0 | 3.3 |
+| Same with the page query embedded in the capture | 7.0 | 9.6 | 9.4 |
+| Window rows and capture, superset of both runs' ids | 220 | 205 | 251 |
+| Window rows and capture, predicate embedded in the capture | 368 | 243 | 294 |
+| Window rows and capture, pinned run only (reference) | 1 (empty) | 141 | 180 |
+
+Window rows returned: 16,229, 9,607 and 19,214. Without the edge bound the per-run carry branch took up to 19 ms. A one-channel page is not helped by it, because the pinned run rarely fills a page for one channel. An independent review reported about 29,000 rows visited and about 200 ms for the naive form in its own world; this run did not reproduce that size of time, and rows visited were not counted here.
+
+Limits: synthetic distribution, local engine, no network, no D1 statement or size limits exercised, `identityOfSet` evaluation time not included.

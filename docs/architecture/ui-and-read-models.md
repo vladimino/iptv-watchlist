@@ -288,7 +288,10 @@ flowchart LR
     page["Proposed page /guide"] --> list["Proposed GET /api/guide/channels"]
     page --> feed["Proposed GET /api/guide/shows"]
     list --> window["Whole-window read: accepted shows"]
-    feed --> keyset["Keyset page of show rows with identity check"]
+    feed --> keyset["Keyset page of show rows, one branch per run"]
+    keyset --> identity["Identity capture of the page stored Films"]
+    window --> identity
+    identity --> claims["film, film_redirect and identity claims"]
     window --> rows["published_epg_show (pinned run, carry-over)"]
     keyset --> rows
     list --> channels["epg_channel and categories"]
