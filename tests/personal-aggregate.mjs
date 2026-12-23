@@ -179,8 +179,8 @@ const write=(env,filmId,kind,observation)=>writeObservation(env,{filmId,kind,obs
  assert.match(steps.join(' | '),/SEARCH personal_fact USING (INDEX|PRIMARY KEY|COVERING INDEX) /);
 }
 {
- // Legacy independence on one aggregate world: the live aggregate still answers `personal` from ratings_view (unchanged), the dormant exit
- // answers from personal_fact (different values), and a closed Stage A makes only the dormant section unavailable.
+ // One aggregate world with the Stage A marker but no built Worker scope, so the aggregate has no Personal source (AIR-1039): `personal` refuses even though ratings_view
+ // holds a fact, the exit answers from personal_fact, and a closed Stage A changes neither the refusal nor the independent sections.
  const root=fs.mkdtempSync(path.join(os.tmpdir(),'iptv-air842-aggregate-'));
  process.on('exit',()=>{try{fs.rmSync(root,{recursive:true,force:true});}catch{/* best effort */}});
  const AT='2026-11-25T10:00:00.000Z',RUN='run-1';
@@ -212,8 +212,8 @@ const write=(env,filmId,kind,observation)=>writeObservation(env,{filmId,kind,obs
 
  const aggregate=await readFilmAggregate(env,'tmdb_5');
  assert.equal(aggregate.http,200);
- assert.deepEqual([aggregate.body.personal.source,aggregate.body.personal.fields.rating.value,aggregate.body.personal.fields.watched.value],['d1:ratings_view',4,true],
-  'the live personal section is unchanged: it still reads ratings_view and ignores personal_fact');
+ assert.deepEqual(aggregate.body.personal,{status:'unavailable',reason:'personal_unavailable',token:null,tokenStatus:'unavailable'},
+  'the retired projection is never served and nothing is stated as empty or absent');
  assert.notEqual(aggregate.body.display.status,'unavailable','display is present in the same answer');
  const dormant=await readPersonalAggregate(env,'film:tmdb:5');
  assert.deepEqual([dormant.source,dormant.fields.watched,dormant.fields.rating],[PERSONAL_AGGREGATE_SOURCE,{status:'present',value:false},{status:'absent'}],
@@ -223,7 +223,7 @@ const write=(env,filmId,kind,observation)=>writeObservation(env,{filmId,kind,obs
  assert.deepEqual([heldDormant.status,heldDormant.reason],['unavailable','stage_not_open']);
  const aggregate2=await readFilmAggregate(env,'tmdb_5');
  assert.equal(aggregate2.http,200);
- assert.equal(aggregate2.body.personal.fields.rating.value,4,'a closed Stage A cannot disturb the legacy sections');
+ assert.equal(aggregate2.body.personal.reason,'personal_unavailable');
  assert.notEqual(aggregate2.body.display.status,'unavailable','independent sections survive a dormant-exit failure');
 }
 {
@@ -278,9 +278,9 @@ const write=(env,filmId,kind,observation)=>writeObservation(env,{filmId,kind,obs
  const WB=workerBundle();
  const bundle=fs.readFileSync(WB.index,'utf8');
  for(const name of ['readPersonalAggregateSection','personalSectionFromRead'])assert.ok(bundle.includes(name),'the Stage A aggregate exit is in the bundle: '+name);
- // The live personal section file is untouched in shape: source still ratings_view.
+ // AIR-1039: the aggregate names neither the retired projection nor, by itself, the relational rows.
  const live=fs.readFileSync('src/film-aggregate.js','utf8');
- assert.ok(live.includes("source:'d1:ratings_view'")&&live.includes('FROM ratings_view WHERE alias_id IN'),'the live aggregate personal section still reads ratings_view');
+ assert.ok(!live.includes('ratings_view'),'the aggregate reads no ratings_view');
  assert.ok(!live.includes('personal_fact'),'the live aggregate does not read the dormant rows (no dual-read)');
 }
 console.log('personal-aggregate: ok');
