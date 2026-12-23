@@ -188,4 +188,18 @@ const throwFor=films=>text=>{if(/^SELECT .* FROM catalog_enrichment_state WHERE 
  const seen=await pick(split,{window:2});
  assert.equal([...seen.live,...seen.core.live].find(item=>item.filmId===id(1))?.core,true);
 }
+// ---- I. ADR 0281: a Film that lacks core goes before any other Film work, a background one before live credits; the rest keeps its turn ----
+{
+ const pinned=`INSERT INTO published_epg_generation (programme_run_id,phase,published_at,payload_sha256,created_at,discovery_replayed_at) VALUES ('p','published','${NOW}','${'b'.repeat(64)}','${NOW}','${NOW}');UPDATE published_epg_authority SET mode='d1',cutover='open',programme_run_id='p' WHERE id=1;`;
+ const rated=number=>`INSERT INTO film_rated_admission (film_id,tmdb,source_code,archive_sha256,title,year,receipt_key,receipt_film_key,verified_at,request_id,updated_at) VALUES ('${id(number)}','${number}','c${number}','${'a'.repeat(64)}','T',2000,'k','tmdb_${number}','${NOW}','q','${NOW}');`;
+ const seed=pinned+film(800)+rated(800)+state(800,'film',{due:'2026-12-01T00:00:00.000Z'})+state(800,'credits',{due:'2026-12-01T00:00:00.000Z'})+film(900)+state(900,'film',{due:NOW})+state(900,'core',{due:NOW});
+ const first=async(w,runId)=>{const asked=upstream(),time={ms:Date.parse(NOW)};await D.drain(w.env,{runId,clock:()=>new Date(time.ms+=100).toISOString(),tools:{},fetchImpl:asked,handoff:async()=>({ok:true,present:false}),maxFilms:1});return asked.asked[0];};
+ const w=world(seed);
+ const due=await pick(w);
+ assert.deepEqual([due.live.map(item=>item.filmId),due.background.map(item=>item.filmId)],[[id(800)],[id(900)]]);
+ assert.equal(await first(w,'all-core-first'),900,'a background Film that lacks core goes before older live credits');
+ assert.equal(await first(world(seed+`INSERT INTO catalog_enrichment_tick (tick_id,started_at,state,counts_json) VALUES ('t0','${NOW}','finished','{"committedCore":7}');`),'all-rest-turn'),800,'the other work keeps its turn');
+ // among Films that lack core the live ones still lead
+ assert.equal(await first(world(seed+film(801)+rated(801)+state(801,'film',{due:NOW})+state(801,'core',{due:NOW})),'all-live-core'),801);
+}
 console.log('catalog-enrichment-due-order: ok');

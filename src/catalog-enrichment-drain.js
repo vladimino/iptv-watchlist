@@ -794,7 +794,14 @@ export async function drain(rawEnv,{runId,clock=()=>new Date().toISOString(),too
    const addressed=due.addressed.find(item=>!skip.has(item.filmId)&&!(item.diary&&yieldDiary))||null;
    const waiting=lane=>due[lane].length>0||due.core[lane].length>0;
    filmWaiting=waiting('live')||waiting('background')||!!addressed;
-   const klass=nextLane({filmLive:waiting('live')||!!addressed,filmBackground:waiting('background'),personLive:!!personPicks.live,personHistory:!!personPicks.background,committedLive:baseLive+counts.committedLive,committedBackground:baseBackground+counts.committedBackground});
+   // ADR 0281: Films that lack core, of either class, go before any other Film work; while other work waits too, it keeps about one committed unit (or attempt) in eight. The tier is chosen before the class, so the
+   // live/background share applies inside the tier and a background Film that lacks core never waits on live credits or translations. The addressed obligation stays ahead of both.
+   const lackingOf=lane=>{const lacking=[...due[lane].filter(item=>item.core),...due.core[lane]];if(!due.preferMarked)lacking.sort(byDueSince);return lacking[0]||null;};
+   const restOf=lane=>due[lane].find(item=>!item.core)||null;
+   const restTier=!(lackingOf('live')||lackingOf('background'))||(restTurn&&!!(restOf('live')||restOf('background')));
+   const ordinaryHead=lane=>restTier?restOf(lane):lackingOf(lane);
+   const headOf=lane=>(lane==='live'&&addressed)||ordinaryHead(lane);
+   const klass=nextLane({filmLive:!!headOf('live'),filmBackground:!!headOf('background'),personLive:!!personPicks.live,personHistory:!!personPicks.background,committedLive:baseLive+counts.committedLive,committedBackground:baseBackground+counts.committedBackground});
    if(!klass){
     if(consumed||caught||admissionCapped)continue; // new work may have become due by the signals just consumed, or by the catch-up page just written; a capped inbox is admitted now that no Film waits
     // progress without a pick is still progress: rows were deferred out of the head, or a stream stopped at its page budget and continues from its cursor; both are bounded by the statement budget, which hands over
@@ -804,13 +811,6 @@ export async function drain(rawEnv,{runId,clock=()=>new Date().toISOString(),too
    }
    if(counts.films>=maxFilms)return finish('handover');
    const personPick=personPicks[klass];
-   // ADR 0280: within a class, Films that lack core go first; while others wait too, they keep about one committed unit (or attempt) in eight. The addressed obligation stays ahead of both.
-   const ordinaryHead=lane=>{
-    const rest=due[lane].find(item=>!item.core),lacking=[...due[lane].filter(item=>item.core),...due.core[lane]];
-    if(!due.preferMarked)lacking.sort(byDueSince);
-    return (restTurn?rest||lacking[0]:lacking[0]||rest)||null;
-   };
-   const headOf=lane=>(lane==='live'&&addressed)||ordinaryHead(lane);
    // AIR-816: Person units never hold due Films (ADR 0236 section 5). The class may be chosen for a Person alone while the only due Films are of the OTHER class; the Person bound is then measured against those Films too.
    const filmClass=headOf(klass)?klass:headOf(klass==='live'?'background':'live')?(klass==='live'?'background':'live'):klass;
    const filmPick=headOf(filmClass);
