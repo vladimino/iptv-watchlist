@@ -107,13 +107,13 @@ const modules=calls=>{
  context.applyPersonScreen({kind:'people',segment:null,personId:null},'pop');assert.equal(current,'page');
 }
 // A plain click opens the screen in the page; a modified one stays native; on /people itself nothing is pushed.
-// /films is the catalog by path: on without `catalog=1`, and it never gains the parameter.
+// /films is the catalog by path, and the only place of it (AIR-1035).
 {
  const Search=new Function(read('public/catalog-search.js')+'\nreturn CatalogSearch;')();
  assert.equal(Search.readHref('https://iptv.test/films?q=a').on,true);
  assert.equal(Search.readHref('https://iptv.test/').on,false);
- assert.equal(Search.locationFor('https://iptv.test/films?return=%2F%3Fq%3D1',{on:true,sort:'relevance',query:'a'}),'/films?return=%2F%3Fq%3D1&q=a');
- assert.equal(Search.locationFor('https://iptv.test/',{on:true,sort:'relevance',query:''}),'/?catalog=1');
+ assert.equal(Search.locationFor('https://iptv.test/films?return=%2F%3Fq%3D1',{sort:'relevance',query:'a'}),'/films?return=%2F%3Fq%3D1&q=a');
+ assert.equal(Search.readHref('https://iptv.test/?catalog=1').on,false);
 }
 assert.match(app,/peopleLink\.addEventListener\('click',event=>\{if\(!plainFilmActivation\(event\)\)return;event\.preventDefault\(\);if\(personScreen\?\.kind!=='people'\)openPersonRoute\('\/people'\);\}\);/);
 {

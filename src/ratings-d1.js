@@ -20,7 +20,8 @@ export const CONTRACT=10;
 export const RATINGS_OVERLAY_PAGE=300;
 export const RATINGS_OVERLAY_ROWS=20000;
 const FENCE_SQL='UPDATE ratings_domain_cas SET ok=changes() WHERE id=1';
-const TABLES=['ratings_domain_authority','ratings_domain_cas','ratings_document','ratings_view'];
+// AIR-1039: the domain is its marker and its CAS row. `ratings_document` and `ratings_view` are empty and are going to be dropped, so their presence says nothing about it.
+const TABLES=['ratings_domain_authority','ratings_domain_cas'];
 const EXACT=new Set([
  'letterboxd/facts/links.json',
  'letterboxd/facts/conflicts.json',
