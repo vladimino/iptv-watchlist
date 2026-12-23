@@ -1734,8 +1734,10 @@ async function presentEventFilmTitles(env,events){
   }
   if(!refs.length)return;
   const seen=new Set();for(let i=queries.length-1;i>=0;i--){const q=queries[i],key=CanonicalCatalogReader.eventFilmKey(q.scheme,q.value,q.tmdb);if(seen.has(key))queries.splice(i,1);else seen.add(key);}
-  const titles=await CanonicalCatalogReader.catalogEventFilmTitles(env,queries,ids=>canonicalDisplayTitles(env,ids));
+  const titles=await CanonicalCatalogReader.catalogEventFilmTitles(env,queries,ids=>canonicalDisplayTitles(env,ids),{years:refs.some(ref=>ref.eventType==='ratings'&&!Number.isInteger(ref.film.year))});
   for(const ref of refs){
+   const year=titles.years instanceof Map?titles.years.get(ref.key):undefined;
+   if(ref.eventType==='ratings'&&!Number.isInteger(ref.film.year)&&Number.isInteger(year))ref.film.year=year;
    const title=titles.get(ref.key);
    if(typeof title==='string'&&title)ref.film.title=title;
    const blank=!(typeof ref.film.title==='string'&&ref.film.title.trim());

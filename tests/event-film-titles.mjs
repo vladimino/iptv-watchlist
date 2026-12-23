@@ -61,6 +61,17 @@ const canonical=async(file,filmId)=>{const answer=(await ReadModel.displayTitles
  assert.deepEqual(r.writes,[]);
 }
 
+{// 1d. AIR-951: a Ratings reference written before the Film had metadata stores no year and reads the Film's stored one; a stored year is kept
+ const file=world();
+ run(file,"DELETE FROM film_metadata WHERE film_id='film:tmdb:104';");
+ run(file,`INSERT INTO film_metadata (film_id,schema_version,year,genres_json,payload_json,updated_at) VALUES ('film:tmdb:104',1,2023,'[]','{}','${PAST}');`);
+ const events=[{id:'ry',type:'ratings',at:AT,details:{added:[{id:'tmdb_104',title:null,year:null,tmdb:'104',rating:4}],updated:[{id:'tmdb_104',title:'Kept',year:1999}]}}];
+ const r=route(file,await seed(file,events)),got=by((await r.get()).body,'ry').details;
+ assert.equal(got.added[0].year,2023);
+ assert.equal(got.updated[0].year,1999,'a stored year is a fact and is kept');
+ assert.deepEqual(r.writes,[]);
+}
+
 {// 1c. a Ratings reference of a Film with no localization yet (a Diary admission before enrichment) reads its labelled original title, only while the stored title is blank
  const file=world();
  run(file,"UPDATE film SET original_title='Kandahar' WHERE id='film:tmdb:104';");
