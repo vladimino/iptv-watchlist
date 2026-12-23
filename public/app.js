@@ -1384,6 +1384,16 @@ function letterboxdTarget(film,{catalog=false}={}){
 function letterboxdHref(film,options){return letterboxdTarget(film,options)?.href||'';}
 function letterboxdLink(film,options){const target=letterboxdTarget(film,options);if(!target)return '';const label=target.kind==='tmdb-redirect'?'Открыть в Letterboxd по TMDB id':'Открыть в Letterboxd';return `<a class="letterboxd-link" href="${escapeHTML(target.href)}" target="_blank" rel="noopener noreferrer" title="${label}" aria-label="${label}"><svg class="letterboxd-mark" width="32" height="15" viewBox="0 0 32 15" aria-hidden="true"><g style="isolation:isolate"><circle cx="7.5" cy="7.5" r="6.6" fill="#ff8000" style="mix-blend-mode:screen"/><circle cx="16" cy="7.5" r="6.6" fill="#00e054" style="mix-blend-mode:screen"/><circle cx="24.5" cy="7.5" r="6.6" fill="#40bcf4" style="mix-blend-mode:screen"/></g></svg></a>`;}
 function channelControl(show){const hint=show.basis==='title_duration'?`<span class="match-hint" title="${escapeHTML(matchHintText(show.matchReason))}" aria-label="${escapeHTML(matchHintText(show.matchReason))}"> ≈</span>`:'';const name=typeof show.channel==='string'?show.channel:'';if(!name.trim())return `<span class="channel">${hint}</span>`;return `<span class="channel"><button type="button" class="channel-filter" data-channel="${escapeHTML(name)}" title="Добавить канал «${escapeHTML(name)}» в фильтр" aria-label="Добавить канал «${escapeHTML(name)}» в фильтр">${escapeHTML(name)}</button>${hint}</span>`;}
+// ADR 0284 (AIR-1045): on the film page a channel leads to the guide filtered by `channel_id`, never by name; a show without an id stays plain text.
+// A plain click is handled in `onMovieClick`; a modified click follows the href.
+function filmChannelLink(show){
+ const hint=show.basis==='title_duration'?`<span class="match-hint" title="${escapeHTML(matchHintText(show.matchReason))}" aria-label="${escapeHTML(matchHintText(show.matchReason))}"> ≈</span>`:'';
+ const name=typeof show.channel==='string'?show.channel:'',id=show.channelId==null?'':String(show.channelId);
+ if(!name.trim())return `<span class="channel">${hint}</span>`;
+ if(!id)return `<span class="channel">${escapeHTML(name)}${hint}</span>`;
+ const href=ReturnHome.withReturn('/guide?channel='+encodeURIComponent(id),ReturnHome.homeOf(ReturnHome.fromSearch(new URL(String(window.location?.href||''),'https://iptv.local').search)));
+ return `<span class="channel"><a class="channel-filter" href="${escapeHTML(href)}" data-film-channel="${escapeHTML(id)}" title="Открыть программу канала «${escapeHTML(name)}»">${escapeHTML(name)}</a>${hint}</span>`;
+}
 function row(show){const start=showStart(show),date=new Date(start),time=new Intl.DateTimeFormat('ru',{timeZone:'Europe/Madrid',hour:'2-digit',minute:'2-digit'}).format(date);return `<div class="show-row">${channelControl(show)}<time class="show-time" datetime="${date.toISOString()}">${madridStamp(start,{day:'numeric',month:'short'})}<b>${time}</b></time></div>`;}
 function compareShows(type){return (a,b)=>{const rank=(state.channels.has(a.channel)?0:1)-(state.channels.has(b.channel)?0:1);if(rank)return rank;return type==='archive'?showStart(b)-showStart(a):showStart(a)-showStart(b);};}
 function group(film,type){const life=filmLifecycle(film);const shows=[...(type==='archive'?life.archive:life.ahead)].sort(compareShows(type));if(!shows.length)return '';return `<section class="show-group ${type}"><div class="group-title"><span>${type==='archive'?'АРХИВ':'ДАЛЬШЕ'}</span><span class="show-count">${shows.length} ${showWord(shows.length)}</span></div>${row(shows[0])}${shows.length>1?`<details class="more"><summary>Ещё ${shows.length-1} ${showWord(shows.length-1)}</summary>${shows.slice(1).map(row).join('')}</details>`:''}</section>`;}
@@ -1515,7 +1525,7 @@ function filmShowRow(show,info,{until=false}={}){
  if(phase==='on_air')note=`<span class="show-phase">В эфире${info.end!==null?` до ${madridStamp(info.end,hm)}`:''}</span>`;
  else if(phase==='unknown')note='<span class="show-phase">Окончание неизвестно</span>';
  else if(phase==='archive'&&until)note=`<span class="show-phase">архив до ${madridStamp(show.start+72*3600000)}</span>`;
- return `<div class="show-row${phase?` is-${phase.replace('_','-')}`:''}"${phase?` data-phase="${phase}"`:''}>${channelControl(show)}<time class="show-time" datetime="${new Date(show.start).toISOString()}">${madridStamp(show.start,{day:'numeric',month:'short'})}<b>${madridStamp(show.start,hm)}</b></time>${note}</div>`;
+ return `<div class="show-row${phase?` is-${phase.replace('_','-')}`:''}"${phase?` data-phase="${phase}"`:''}>${filmChannelLink(show)}<time class="show-time" datetime="${new Date(show.start).toISOString()}">${madridStamp(show.start,{day:'numeric',month:'short'})}<b>${madridStamp(show.start,hm)}</b></time>${note}</div>`;
 }
 function filmShowGroup(title,kind,rows,cap=FILM_SHOW_CAP){
  if(!rows.length)return '';
@@ -3020,6 +3030,8 @@ function addChannelFilter(name){
 function onMovieClick(event){
  const personLink=event.target.closest?.('a[data-person-link]');
  if(personLink){if(!plainFilmActivation(event))return;event.preventDefault?.();openPersonRoute(personLink.getAttribute('href'));return;}
+ const filmChannel=event.target.closest?.('a[data-film-channel]');
+ if(filmChannel){if(!plainFilmActivation(event))return;event.preventDefault?.();openGuide(filmChannel.dataset.filmChannel);return;}
  const channel=event.target.closest?.('[data-channel]');
  if(channel){event.preventDefault?.();event.stopPropagation?.();addChannelFilter(channel.dataset.channel);return;}
  const mark=event.target.closest?.('[data-started-id]');
