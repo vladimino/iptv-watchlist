@@ -1575,7 +1575,7 @@ const ADMIN_CHROME = {
   },
   health: {
     title: 'Здоровье данных',
-    description: 'Страница владельца: ограниченное чтение опубликованного снимка: что требует внимания и какие источники эта страница не читает. Чтение ничего не меняет.',
+    description: 'Страница владельца: ограниченное чтение текущей программы: что требует внимания и какие источники эта страница не читает. Чтение ничего не меняет.',
   },
 };
 
@@ -1606,36 +1606,22 @@ function adminShowView(view) {
   }
 }
 
-const adminHealth = {seq: 0, pending: null, body: null, pin: null, stale: false};
+const adminHealth = {seq: 0, pending: null, body: null};
 
-// One GET /api/admin/health. The held pin is sent so a changed snapshot shows as stale; a refresh drops the pin and
-// reads whatever is published now. The last answer stays on screen while the next one loads.
-function adminRenderHealth(options = {}) {
+// One GET /api/admin/health, a live read of the run published now (no pin, ADR 0273). The last answer stays on screen while the next one loads.
+function adminRenderHealth() {
   const seq = ++adminHealth.seq;
-  const pin = options.refresh ? null : adminHealth.pin;
   healthState('loading');
-  const pending = adminCall('/health', {}, {pin}).then(result => {
+  const pending = adminCall('/health', {}, {}).then(result => {
     if (seq !== adminHealth.seq) return result;
-    if (result.status === 409) {
-      adminHealth.stale = true;
-      healthState('stale');
-      return result;
-    }
     if (!result.ok) {
       healthState('error', adminErrorText(result.error));
       return result;
     }
-    adminHealth.stale = false;
     adminHealth.body = result.body;
-    adminHealth.pin = result.body.pin || null;
-    adminLive.pin = adminLive.pin || adminHealth.pin;
-    if (result.body.snapshot) {
-      adminLive.snapshot = result.body.snapshot;
-      const line = document.querySelector('#admin-snapshot-text');
-      if (line) line.textContent = adminSnapshotText(result.body.snapshot);
-      const banner = document.querySelector('#admin-snapshot');
-      if (banner) banner.setAttribute('data-admin-skew', result.body.snapshot.skew ? 'true' : 'false');
-    }
+    const line = document.querySelector('#admin-snapshot-text');
+    if (line && result.body.filmRead) line.textContent = 'Поколение ' + String(result.body.filmRead.runId || '').slice(0, 8) + ' · прочитано ' + adminDate(result.body.filmRead.readAt) + '.';
+    document.querySelector('#admin-snapshot')?.setAttribute('data-admin-skew', 'false');
     healthState('ready');
     renderAdminHealth(result.body);
     return result;
@@ -1645,7 +1631,7 @@ function adminRenderHealth(options = {}) {
 }
 
 function onAdminHealthRefresh() {
-  return adminRenderHealth({refresh: true});
+  return adminRenderHealth();
 }
 
 function adminRender() {
@@ -2046,7 +2032,6 @@ function startAdmin() {
   document.querySelector('#admin-refresh').addEventListener('click', onAdminRefresh);
   document.querySelector('.admin-views').addEventListener('click', onAdminView);
   document.querySelector('#admin-health-refresh').addEventListener('click', onAdminHealthRefresh);
-  document.querySelector('#admin-health-stale-refresh').addEventListener('click', onAdminHealthRefresh);
   document.querySelector('#admin-health-issues').addEventListener('click', onAdminHealthLink);
   document.querySelector('#admin-health-detail').addEventListener('click', onAdminHealthLink);
   document.querySelector('#admin-health').addEventListener('click', onAdminHealthSelect);
