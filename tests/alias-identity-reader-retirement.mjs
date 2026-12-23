@@ -39,6 +39,7 @@ const ALIAS_KEEP=Object.freeze([
  'src/film-prediction-admission-provider.js',
  'src/watchlist-discovery-coverage.js',
  'src/canonical-read-model.js',
+ 'src/admin-live-reader.js',
  'src/film-admission-historical-reconcile.js',
  'src/canonical-mutations.js',
  'src/canonical-producers.js',
