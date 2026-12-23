@@ -375,5 +375,6 @@ const PersonPage=(()=>{
   model.pageAbort?.abort();model.filmsAbort?.abort();window.removeEventListener('scroll',onScroll);
   model=null;
  }
- return {show,hide,readFilters,query,titleView,noteText,ratingView,predictionText,filmHTML,filmsHTML};
+ // `badgeHTML`, `creditsText` and `letterboxdHTML` are also the /films card's (AIR-1035): one wording of one fact.
+ return {show,hide,readFilters,query,titleView,noteText,ratingView,predictionText,filmHTML,filmsHTML,badgeHTML,creditsText,letterboxdHTML};
 })();

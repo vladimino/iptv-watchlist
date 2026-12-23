@@ -163,6 +163,10 @@ flowchart LR
     cp -->|"delivered event objects"| eventsApi --> eventsUi
 ```
 
+#### Film cards on `/films` (AIR-1035)
+
+A card shows the poster, the title with the Letterboxd mark, original title and year, directors and genres, a green bar for a watched Film (no mark on the poster), the rating badge (or «без оценки»), «В архиве»/«Скоро», Watchlist and the prediction line. The list is painted from the `film-search/1` page; the other facts follow from one [`film-cards/1` read](../reference/api/catalog.md#film-cards-air-1035) keyed by the page's ids, so a slow or failed fact read never blocks or empties the list. An unread fact is «нет данных», with the wording of the Person page. The grid is as many 340 px columns as fit beside the sidebar (one on a phone, two at 1280, three at 1920).
+
 ## Loading long lists by scrolling
 
 The Events list (AIR-530), «Люди» (`/people`) and the full catalog (`/films`) share one loader, `public/scroll-tail.js`: a sentinel at the end of the list, watched by `IntersectionObserver`, asks for the next cursor page while the list arms it. On the two catalogs (400 px preload margin, no API change):
@@ -311,3 +315,7 @@ flowchart LR
     index --> channels["epg_channel and categories"]
     cards --> facts["Card facts of up to 24 Films by film.id"]
 ```
+
+## «Особо жду» (Accepted, not implemented; [ADR 0285](../adr/0285-anticipated-films-are-a-separate-owner-preference.md))
+
+Accepted target, not current behavior. A bell toggle on programme cards, Finds cards and the Film page sets one owner preference per canonical Film. The browser would read `GET /api/anticipated` and match cards by the returned typed ids; an unknown state is shown as disabled, never as off. A main-page filter «Особо жду» (`anticipated=1`, kept by filter presets) would only narrow the programme cards, shortlist and Finds, with their counters; it adds no Films. A separate `/films` catalog filter «Особо жду» (`canticipated=1`, search filter `anticipated=true`) lists every active subscription; a subscribed Film outside the main-page set is managed on its Film page.
