@@ -159,14 +159,14 @@ The programme generation unit is the one unit the executor cannot send as one re
 
 ## Enrichment projector (schema v4)
 
-> **Historical implementation (AIR-537 slice 3, 19 Nov 2026).** The enrichment projector, its runner and its write arms were removed from the repository; it had been off the cron since ADR 0155. The three tables below stay in the schema and `/api/d1/status` still counts their rows read-only; no Worker code writes them now (the offline seed script that could write them was likewise deleted). The method, input and TMDB-retirement text after the table describes the pre-retirement implementation and is not an executable or current contract.
+> **Historical implementation (AIR-537 slice 3, 19 Nov 2026).** The enrichment projector, its runner and its write arms were removed from the repository; it had been off the cron since ADR 0155. The three tables below stay in the schema. `/api/d1/status` no longer reads them; `projection_state` and `projection_fence` have no writer (the offline seed script was likewise deleted), while `projection_run` is **live**: see the table. The method, input and TMDB-retirement text after the table describes the pre-retirement implementation and is not an executable or current contract.
 
 [ADR 0056](../../adr/0056-d1-enrichment-write-through.md): migration `0004` adds three tables.
 
 | Table | Holds |
 | --- | --- |
 | `projection_state` | Per projection (`enrichment`), kind (`film`, `person`) and id: the change key of the last input written, or `absent`, and when. |
-| `projection_run` | One row per projection: the lease (`lease_id`, `lease_until`, wall clock) and the last run's start, finish, outcome and summary. |
+| `projection_run` | One row per name. Live rows: `catalog_enrichment` (drain lease and, from schema v88, `attempt_gen`), `catalog_enrichment_run` (Workflow run record), `person_enrichment_metrics` and `person_enrichment_ai_cursor` (bodies in `summary_json`, no lease). The projector's own `enrichment` row has no writer. Disposition: [AIR-872](../../evidence/architecture/air-872-projector-retirement-disposition-2026-12-23.md). |
 | `projection_fence` | Always empty. Every projector batch inserts the count of live leases held by its run and deletes it again at the end. `CHECK (held=1)` fails the whole batch once the run has lost its lease. |
 
 The repository's projector methods differ from `saveFilm`, `savePerson` and `applyLink` in what they own:
@@ -423,7 +423,7 @@ D1 refuses to **evaluate** a `LIKE` or `GLOB` pattern longer than **50 bytes** (
 
 > **The projector that requested this window was removed (AIR-537 slice 3).** The table, the Discovery request/grant/release functions and the `held` admission fence are retained and unchanged; with no projector, nothing requests a window and `D1_ENRICHMENT_WINDOW` is retired and ignored.
 
-[`migrations/0018_projector_window.sql`](../../../migrations/0018_projector_window.sql) ([ADR 0103](../../adr/0103-projector-exclusive-window.md)) adds one table, `projector_window`, with one seeded row: `id` 1, `state` one of `idle`, `requested`, `held` (`idle` has no `owner`; the other two have an `owner`, a `requested_at` and a positive `expires_at`), `owner` (the projector's lease id), `requested_at` and `expires_at` (epoch milliseconds, one absolute deadline for `requested` and `held` together, never extended; an expired row is idle for every reader and writer). It follows a complete version 17 and refuses anything else before the table is created; the version becomes 18 and never goes down. It writes no Film, Person or Discovery row. The file was applied to production on 2026-11-08 ([apply record](../../evidence/d1-migration/air-383-0018-apply-2026-11-08.md)). The Worker treats an absent table as no window, so a deploy before the file is applied changes nothing, and applying it changes nothing until the owner sets `D1_ENRICHMENT_WINDOW`.
+[`migrations/0018_projector_window.sql`](../../../migrations/0018_projector_window.sql) ([ADR 0103](../../adr/0103-projector-exclusive-window.md)) adds one table, `projector_window`, with one seeded row: `id` 1, `state` one of `idle`, `requested`, `held` (`idle` has no `owner`; the other two have an `owner`, a `requested_at` and a positive `expires_at`), `owner` (the projector's lease id), `requested_at` and `expires_at` (epoch milliseconds, one absolute deadline for `requested` and `held` together, never extended; an expired row is idle for every reader and writer). It follows a complete version 17 and refuses anything else before the table is created; the version becomes 18 and never goes down. It writes no Film, Person or Discovery row. The file was applied to production on 2026-11-08 ([apply record](../../evidence/d1-migration/air-383-0018-apply-2026-11-08.md)). The Worker treats an absent table as no window, so a deploy before the file is applied changes nothing, and applying it changed nothing by itself.
 
 
 ## EPG diagnostic database (retired)
