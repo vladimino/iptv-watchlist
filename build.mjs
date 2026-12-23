@@ -627,7 +627,7 @@ writeAtomic('dist/server/index.js',[
   'const {ANCHOR_WHERE,DISAGREES,LOCKED_CORE,OCCUPANCY_PART_WHERE,RUNNABLE_PART_WHERE,UNIVERSAL_SQL,acquireLease,catchupMarkedPreference,catchupStep,consumeSignal,justifiedFilms,mootPending,mootPresent,readCatchup,readControl,readUniversal,releaseLease,renewLease,runnableSignals,seedAhead}=CatalogEnrichmentStore;\n'+
   'const {anchorDigest,applicableSources,computeAnchors,nextClass,priorityClass,universalPriorityClass}=CatalogEnrichmentPlan;\n'+
   'const {usableCoreField,usableCoreReadiness}=FilmReadiness;\n'+
-  'const {availabilityPriorityFacts}=CatalogEnrichmentAvailability;\n'+
+  'const {AVAILABILITY_PRIORITY_PAGE,availabilityPriorityFacts,openAvailabilityPriority}=CatalogEnrichmentAvailability;\n'+
   'const {processFilm,CODE_VERSION}=CatalogEnrichmentProducer;\n'+
   'const {filmFailure,logFilmFailure}=CatalogEnrichmentProducer;\n'+
   'const {addCounts:addProvenance,emptyCounts:emptyProvenanceCounts}=FilmMetadataProvenance;\n'+

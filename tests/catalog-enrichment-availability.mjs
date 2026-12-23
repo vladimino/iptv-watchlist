@@ -13,7 +13,7 @@ import * as Binding from '../src/availability-binding.js';
 import * as PublishedEpg from '../src/published-epg.js';
 import {availabilityPriorityFacts,AVAILABILITY_PRIORITY_PAGE} from '../src/catalog-enrichment-availability.js';
 import {AVAILABILITY_COLUMNS_PROBE_SQL} from '../src/availability-reader.js';
-import {dueFilms,relevanceFacts} from '../src/catalog-enrichment-drain.js';
+import {dueFilms,relevanceFacts,HEAD_FIRST_SLICE} from '../src/catalog-enrichment-drain.js';
 import {universalPriorityClass} from '../src/catalog-enrichment-plan.js';
 
 const root=scratchDir('iptv-enrichment-availability-');
@@ -233,7 +233,66 @@ const due=n=>`INSERT INTO catalog_enrichment_state (film_id,part,source,slot,sta
  assert.deepEqual(ids.map(id=>[scoped.facts.get(id).personal,scoped.facts.get(id).available]),[[true,null],[null,true]],'scoped: every Film that is not known personal is asked');
 }
 
-// ---- 10. Wired and read-only ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+// ---- 10. The drain's lazy pick (`availability:'heads'`) picks the same Films as a whole classification --------------------------------------------------------------------------------------------------------------
+const heads=due=>({live:due.live[0]?.filmId??null,background:due.background[0]?.filmId??null,addressed:due.addressed.map(item=>item.filmId),runnable:due.live.length+due.background.length>0});
+{
+ const count=180,all=Array.from({length:count},(_,i)=>i+1),stamp=minute=>new Date(Date.parse(AT)-3600000+minute*1000).toISOString();
+ const template=world();
+ exec(template,...all.map(n=>filmSql(n)));
+ exec(template,"INSERT INTO catalog_enrichment_control (id,state,generation,revision,updated_at,updated_by) VALUES (1,'inactive',0,1,"+q(AT)+",'owner')","UPDATE catalog_enrichment_control SET state='active',generation=1,revision=2","UPDATE catalog_enrichment_control SET universal_enabled=1,generation=generation+1,revision=revision+1",
+  "INSERT INTO catalog_enrichment_scope (scope,activated,enabled,revision,updated_at) VALUES ('c3a',1,1,1,"+q(AT)+"),('discovery',1,1,1,"+q(AT)+")");
+ // deterministic pseudo-random layouts
+ let seed=1;const random=n=>(seed=(seed*48271)%2147483647)%n;
+ // each layout: which Films have a show, which are personal, which have incomplete coverage
+ const layouts=[
+  ['mixed',n=>random(2),n=>!random(5),n=>!random(9)],
+  ['rare shows',n=>!random(40),()=>false,()=>false],
+  ['rare absences',n=>random(40),()=>false,()=>false],
+  ['every Film has a show',()=>true,()=>false,()=>false],
+  ['no Film has a show',()=>false,n=>!random(30),()=>false],
+  ['only the last due Film has no show',n=>n!==count,()=>false,()=>false],
+  ['only the last due Film has a show',n=>n===count,()=>false,()=>false],
+  ['every Film personal',()=>false,()=>true,()=>false],
+ ];
+ let compared=0,shorter=0;
+ for(const [label,shows,personal,unbound] of layouts){
+  const file=copyOf(template);
+  const withShow=all.filter(n=>shows(n)),watched=all.filter(n=>personal(n)),partial=all.filter(n=>unbound(n));
+  const id=await publish(file,withShow.map(n=>docFilm(n)));
+  if(watched.length)exec(file,...watched.map(n=>`INSERT INTO watchlist_film (film_id,updated_at) VALUES (${q(film(n))},${q(AT)})`));
+  if(partial.length)exec(file,...partial.map(n=>slotSql(id,{canon:null,tmdb:String(n)})));
+  // both cohorts, fresh and ripe ranges, so that a pick holds more Films than one window; due order is not id order
+  exec(file,...all.map(n=>`INSERT INTO catalog_enrichment_state (film_id,part,source,slot,status,cohort,retry_at,due_since,updated_at) VALUES (${q(film(n))},'core','tmdb',0,'due',${q(n%2?'live':'history')},${n%3?'NULL':q(stamp(0))},${q(stamp(label.startsWith('only')?n:(n*71)%count))},${q(AT)})`),
+   ...all.map(n=>`INSERT INTO catalog_enrichment_member (film_id,scope,admitted_at,signal_key) VALUES (${q(film(n))},${q(n%2?'discovery':'c3a')},${q(AT)},'k${n}')`));
+  for(const universal of [true,false])for(const window of [50,7])for(const skip of [new Set(),new Set(all.filter(()=>!random(4)).map(film))]){
+   const asked={whole:0,lazy:0};
+   const pickOf=(availability,key)=>dueFilms(envOf(file,{onQuery:(text,params)=>{if(text.includes('guardFailed'))asked[key]++;}}),{now:'2026-12-20T11:00:00.000Z',universal,window,skip,occurrences:{state:'absent'},availability});
+   const whole=await pickOf('all','whole'),lazy=await pickOf('heads','lazy'),none=await pickOf('none','whole');
+   assert.deepEqual(heads(lazy),heads(whole),`${label}, universal ${universal}, window ${window}`);
+   for(const klass of ['live','background'])assert.deepEqual(lazy[klass],whole[klass].slice(0,lazy[klass].length),label+': what is classified agrees with the whole classification');
+   assert.equal(none.live.length+none.background.length,whole.live.length+whole.background.length,'the runnable check sees the same Films');
+   compared++;if(lazy.live.length+lazy.background.length<whole.live.length+whole.background.length)shorter++;
+  }
+  if(label==='mixed'){
+   let reads=0;
+   const got=await dueFilms(envOf(file,{onQuery:text=>{if(text.includes('guardFailed'))reads++;}}),{now:'2026-12-20T11:00:00.000Z',universal:true,occurrences:{state:'absent'},availability:'heads'});
+   assert.equal(reads,1,'a mixed pick stops after the first slice');
+   assert.ok(got.live.length+got.background.length<count/2,'and classifies only a head of the pick: '+(got.live.length+got.background.length));
+  }
+  if(label==='only the last due Film has no show'){
+   // the pin moves between two slices: the whole pick is unknown, as one read of the whole pick would be
+   const moving=copyOf(file);let snaps=0,done=false;
+   const got=await dueFilms(envOf(moving,{onQuery:text=>{if(text.includes('guardFailed'))snaps++;else if(snaps===1&&!done&&text===AVAILABILITY_COLUMNS_PROBE_SQL){done=true;exec(moving,`INSERT INTO published_epg_generation (programme_run_id,phase,published_at,payload_sha256,created_at,discovery_replayed_at) VALUES ('next','published',${q(AT)},'${'b'.repeat(64)}',${q(AT)},${q(AT)});UPDATE published_epg_authority SET programme_run_id='next',generation=generation+1 WHERE id=1`);}}}),{now:'2026-12-20T11:00:00.000Z',universal:true,occurrences:{state:'absent'},availability:'heads'});
+   assert.deepEqual([done,got.background,got.live.length>HEAD_FIRST_SLICE,got.live.every(item=>item.available===null)],[true,[],true,true]);
+  }
+ }
+ assert.ok(compared===layouts.length*8&&shorter>0,'the lazy pick was really shorter somewhere');
+ // the drain reads only the head and the emptiness of the two lists, which is what `heads` promises
+ const drain=fs.readFileSync('src/catalog-enrichment-drain.js','utf8');
+ for(const use of drain.match(/due(\.(live|background)\b|\[[a-zA-Z]+\])[^,;)}|?&+]*/g))assert.match(use,/^due(\.(live|background)\.length(>0)?|\[(lane|filmClass)\]\[0\])$/,use);
+}
+
+// ---- 11. Wired and read-only ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
 {
  const name='catalog-enrichment-availability';
  const users=fs.readdirSync('src',{recursive:true}).map(String).filter(f=>f.endsWith('.js')&&f!==name+'.js'&&new RegExp("from '[^']*"+name).test(fs.readFileSync('src/'+f,'utf8')));

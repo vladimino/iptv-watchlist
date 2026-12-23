@@ -1,13 +1,14 @@
 // AIR-855 cost evidence (offline, no production operation): statements and `rows_read` of one Catalog Enrichment pick's relevance facts, before and after the switch of the availability read to `film.id`, on a disposable local
 // workerd D1 (Miniflare) built from the current migration chain with a synthetic catalog of the production SHAPE: 15,400 Films, 1,500 redirects, five stored generations of 19,200 rows (1,900 sealed, the rest Discovery) over
-// 7,300 Films. Only a Film without a personal fact is asked for availability, so each pick size is run with none, half and all of its Films on the Watchlist.
+// 7,300 Films. Only a Film without a personal fact is asked for availability, so each pick size is run with none, half and all of its Films on the Watchlist. 'whole' classifies every Film of the pick; 'lazy' is the drain's pick, which
+// stops at the next live and the next background Film (the order of the pick is its due order here). The two one-class rows are its worst case: a class with no Film in the pick is proven only by the whole pick.
 //   git show <commit before the switch>:src/catalog-enrichment-drain.js > src/air-855-before.tmp.js
 //   AIR855_BEFORE=../src/air-855-before.tmp.js node scripts/air-855-enrichment-availability-workerd.mjs     (delete the copy afterwards)
 // No sqlite_stat1 exists in the database, as in production. The numbers are recorded in docs/evidence/catalog-enrichment/.
 import fs from 'node:fs';import os from 'node:os';import path from 'node:path';
 import {Miniflare,convertV4MiniflareOptions} from 'miniflare';
 import {sqliteSync} from '../tests/sqlite-session.mjs';
-import {relevanceFacts} from '../src/catalog-enrichment-drain.js';
+import {classifyToHeads,relevanceFacts} from '../src/catalog-enrichment-drain.js';
 import {availabilityPriorityFacts} from '../src/catalog-enrichment-availability.js';
 import {readAvailabilityByFilm} from '../src/availability-reader.js';
 const before=process.env.AIR855_BEFORE?(await import(process.env.AIR855_BEFORE)).relevanceFacts:null;
@@ -52,6 +53,7 @@ const DB={prepare:sql=>({bind:(...params)=>bound(sql,params),all:()=>bound(sql,[
  async batch(list){cost.trips++;const out=await RAW.batch(list.map(item=>item.raw));out.forEach((answer,index)=>tally(list[index].sql,list[index].params,answer.meta));return out;}};
 const table=[];
 const measure=async(name,films,work)=>{cost={statements:0,trips:0,rows_read:0,rows_written:0,ms:0,bytes:0,epg:0};const known=await work();table.push({name,films,statements:cost.statements,trips:cost.trips,rows_read:cost.rows_read,ms:Math.round(cost.ms),largest:cost.bytes,...known});if(cost.rows_written)throw new Error('a read wrote');return cost;};
+const lazy=async ids=>{const facts=await relevanceFacts({DB},ids,{universal:true,occurrences:{state:'absent'},availability:false});const head=await classifyToHeads({DB},ids.map(filmId=>({filmId})),facts,true);return {classified:head.length,asked:head.filter(e=>facts.get(e.filmId).personal===false).length};};
 const split=values=>({live:values.filter(v=>v===true).length,none:values.filter(v=>v===false).length,unknown:values.filter(v=>v===null).length});
 // a pick: distinct due Films spread over the catalog, half of them with shows
 const pick=n=>range(n,k=>id((k*3571+11)%FILMS));
@@ -62,11 +64,15 @@ for(const n of [1,12,50,100,300,500]){
  for(const [mix,personal] of [['none personal',[]],['half personal',ids.filter((_,k)=>k%2)],['all personal',ids]]){
   await onWatchlist(personal);
   if(before)await measure('pick before, '+mix,n,()=>factsOf(before,ids));
-  await measure('pick after, '+mix,n,()=>factsOf(relevanceFacts,ids));
+  await measure('pick whole, '+mix,n,()=>factsOf(relevanceFacts,ids));
+  await measure('pick lazy, '+mix,n,()=>lazy(ids));
  }
  await onWatchlist([]);
  await measure('replaced read, two statements',n,async()=>{const pin=await DB.prepare("SELECT programme_run_id FROM published_epg_authority WHERE id=1 AND mode='d1' AND cutover='open' AND programme_run_id IS NOT NULL").first();
   await DB.prepare("SELECT DISTINCT film_id FROM published_epg_member WHERE programme_run_id=? AND kind IN ('programme','watchlist') AND film_id IN (SELECT value FROM json_each(?))").bind(pin.programme_run_id,JSON.stringify(ids)).all();return {};});
+ // worst cases of the lazy pick: every Film has a show (no background to find), no Film has one (no live to find)
+ const hasShow=pick(3*n+40).filter(i=>Number(i.slice(5))%2===0&&Number(i.slice(5))<2*WITH_SHOWS),noShow=pick(3*n+40).filter(i=>Number(i.slice(5))%2===1);
+ for(const [mix,list] of [['every Film has a show',hasShow],['no Film has a show',noShow]]){if(list.length<n)throw new Error('pool');await measure('pick lazy, '+mix,n,()=>lazy(list.slice(0,n)));}
  await measure('by film alone',n,async()=>split([...(await availabilityPriorityFacts({DB},ids)).values()]));
 }
 for(const size of [12,16,25,50,75,100])await measure('one by-film read of '+size,size,async()=>{const out=await readAvailabilityByFilm({DB},pick(size),{nowMs:0,perFilmMax:1});return {status:out.status,reason:out.reason};});

@@ -88,3 +88,31 @@ Reading:
 - **A pick runs before every Film step** of a drain, and a drain hands over at 5,000 statements. Counting the facts of the pick alone, the ceiling of picks in one run is about 710 before the switch, 178 with 50 asked Films, 36 with 300 and 22 with 500. These are upper bounds: the statements of the other reads of a pick and of the Film work are not in them.
 - **The number of dependent Films in a production pick is not known.** No production read was made. A small dependent set costs little; a backlog of hundreds of due Films without a personal fact would sharply reduce the Films a run can work. A pick can hold at most about 500 distinct Films (50 from each of ten index ranges).
 - While the Discovery replay of the pinned run is unfinished the read is one statement and no Film is `background`.
+
+## The lazy pick (23 Dec 2026, offline)
+
+The table above classifies every Film of a pick. The drain reads only the next `live` and the next `background` Film, so it now asks in due order (12 dependent Films, then pages of 50) and stops at both. `node tests/catalog-enrichment-availability.mjs` compares its two heads, their emptiness and the addressed Films with the whole classification over several layouts, both flag states, two window sizes and skipped Films. Same script, catalog and level L0; "whole" is the classification of the previous section, and the order of the synthetic pick stands for its due order.
+
+| Films in the pick | Mix | Statements before / whole / lazy | `rows_read` before / whole / lazy |
+| --- | --- | --- | --- |
+| 50 | none personal | 7 / 28 / 16 | 754 / 29,135 / 8,852 |
+| 50 | half personal | 7 / 20 / 16 | 779 / 15,707 / 8,760 |
+| 50 | all personal | 7 / 5 / 5 | 804 / 700 / 700 |
+| 100 | none personal | 7 / 50 / 16 | 1,504 / 58,226 / 9,502 |
+| 100 | half personal | 7 / 28 / 16 | 1,554 / 29,347 / 9,435 |
+| 300 | none personal | 7 / 138 / 16 | 4,504 / 174,780 / 12,102 |
+| 300 | half personal | 7 / 72 / 16 | 4,654 / 88,025 / 12,135 |
+| 500 | none personal | 7 / 226 / 16 | 7,504 / 291,268 / 14,702 |
+| 500 | half personal | 7 / 116 / 16 | 7,754 / 146,643 / 14,835 |
+| 500 | all personal | 7 / 5 / 5 | 8,004 / 7,000 / 7,000 |
+
+Worst case, a pick with no Film of one class (no personal Film, and every Film or no Film with a show): the whole pick must be read.
+
+| Films in the pick | Statements, every / no Film with a show | `rows_read`, every / no Film with a show |
+| --- | --- | --- |
+| 50 | 38 / 38 | 27,630 / 26,638 |
+| 100 | 60 / 60 | 57,302 / 55,259 |
+| 300 | 148 / 148 | 176,043 / 169,779 |
+| 500 | 236 / 236 | 294,809 / 284,302 |
+
+A pick with both classes near its head costs 16 statements whatever its size, which by the facts of the pick alone is a ceiling of about 310 picks in one run (710 before the switch). How often a production pick lacks one class is not known.

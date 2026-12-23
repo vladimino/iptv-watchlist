@@ -9,7 +9,7 @@ import {createGateReuse,database,many,one} from './film-person-authority.js';
 import {ANCHOR_WHERE,DISAGREES,LOCKED_CORE,OCCUPANCY_PART_WHERE,RUNNABLE_PART_WHERE,UNIVERSAL_SQL,acquireLease,catchupMarkedPreference,catchupStep,consumeSignal,justifiedFilms,mootPending,mootPresent,readCatchup,readControl,readUniversal,releaseLease,renewLease,runnableSignals,seedAhead} from './catalog-enrichment-store.js';
 import {anchorDigest,applicableSources,computeAnchors,nextClass,priorityClass,universalPriorityClass} from './catalog-enrichment-plan.js';
 import {usableCoreField,usableCoreReadiness} from './film-readiness.js';
-import {availabilityPriorityFacts} from './catalog-enrichment-availability.js';
+import {AVAILABILITY_PRIORITY_PAGE,availabilityPriorityFacts,openAvailabilityPriority} from './catalog-enrichment-availability.js';
 import {reportTick,admissionOpen} from './catalog-enrichment-episode-d1.js';
 import {processFilm,CODE_VERSION} from './catalog-enrichment-producer.js';
 import {scopeOn as personScopeOn,consumeSignals as consumePersonSignals,consumeDemoted as consumeDemotedSignals,peekDue as peekPersonDue,settleNameReceipts as settlePersonReceipts,runUnit as runPersonUnit,unitKey as personUnitKey,aiPage as personAiPage,runAi as runPersonAi} from './person-enrichment-lane.js';
@@ -130,7 +130,28 @@ async function addObservationCoreStates(handle,filmIds){
   return {ok:true,states};
  }catch{return {ok:false,states};}
 }
-export async function relevanceFacts(env,filmIds,{universal=false,occurrences=null}={}){
+// The Films whose class the availability fact can change: a personal Film is live whatever it says, and so is a universal Film with an unknown personal fact.
+const dependsOnAvailability=(universal,personal)=>universal?personal===false:personal!==true;
+const classOf=(universal,fact)=>universal?universalPriorityClass({personal:fact.personal,available:fact.available}):priorityClass({cohorts:fact.cohorts,personal:fact.personal,available:fact.available});
+// The first slice of dependent Films a head search asks for; later slices are a whole page of the reader. Engineering default: a small first slice finds both heads of a mixed pick.
+export const HEAD_FIRST_SLICE=12;
+// The entries a pick must classify to know its next live and its next background Film: `ordered` (due order) is read from the head, slice by slice, until both are found or the list ends (only the whole list proves that a class is empty).
+// Every entry before a head is classified, so the heads are those of a whole classification. A pin that moves leaves every Film unknown, as one read of the whole pick would. Nothing is kept between picks.
+export async function classifyToHeads(env,ordered,facts,universal){
+ const read=openAvailabilityPriority(env),found=new Set();
+ let at=0,size=HEAD_FIRST_SLICE;
+ while(at<ordered.length&&found.size<2){
+  const from=at,asked=[];
+  for(;at<ordered.length&&asked.length<size;at++){const id=ordered[at].filmId;if(dependsOnAvailability(universal,facts.get(id).personal))asked.push(id);}
+  const known=await read(asked);
+  if(!known){for(const fact of facts.values())fact.available=null;return ordered;}
+  for(const [id,available] of known)facts.get(id).available=available;
+  for(const entry of ordered.slice(from,at))found.add(classOf(universal,facts.get(entry.filmId)));
+  size=AVAILABILITY_PRIORITY_PAGE;
+ }
+ return ordered.slice(0,at);
+}
+export async function relevanceFacts(env,filmIds,{universal=false,occurrences=null,availability=true}={}){
  const handle=database(env);
  const facts=new Map(filmIds.map(id=>[id,{personal:null,available:null,cohorts:new Set()}]));
  if(!filmIds.length)return facts;
@@ -177,9 +198,8 @@ export async function relevanceFacts(env,filmIds,{universal=false,occurrences=nu
    fact.personal=positive.has(id)?true:(negativeReadable&&scopeSet.size&&[...scopeSet].every(scope=>scope==='discovery')?false:null);
   }
  }
- // The availability fact is read LAST, by `film.id` (AIR-855, ADR 0248), and only for the Films whose class depends on it: a personal Film is live whatever it says, and so is a universal Film with an unknown personal fact. A Film that
- // is not asked keeps `available:null`.
- const asked=filmIds.filter(id=>universal?facts.get(id).personal===false:facts.get(id).personal!==true);
+ // The availability fact is read LAST, by `film.id` (AIR-855, ADR 0248), and only for the Films whose class depends on it. A Film that is not asked keeps `available:null`.
+ const asked=availability?filmIds.filter(id=>dependsOnAvailability(universal,facts.get(id).personal)):[];
  for(const [id,available] of await availabilityPriorityFacts(handle,asked))facts.get(id).available=available;
  return facts;
 }
@@ -337,9 +357,11 @@ function orderDueEntries(entries,preferMarked){
  if(!preferMarked)return [...entries].sort(byDueSince);
  return [...entries].sort((a,b)=>(b.marked?1:0)-(a.marked?1:0)||byDueSince(a,b));
 }
+// `availability` says how much of the by-film fact a caller needs (AIR-855). 'all' (the default): every Film is classified. 'heads' (the drain's pick): `live` and `background` hold the Films classified up to the point where both heads are
+// known, so each list has the head and the emptiness of the whole classification and nothing else is promised. 'none' (the runnable check): nothing is read and only the total of the lists means anything.
 // RANGE EXHAUSTED is distinguished from PAGE BUDGET EXHAUSTED: `incomplete` is true when a stream stopped at its page budget with more of its range unread and found nothing, so "nothing found" is not "nothing there". The caller keeps a
 // `cursors` map for the run: an incomplete stream continues from its cursor at the next pick (real forward progress past a head of rows that are not runnable), and a stream that found work or exhausted its range starts again at its head.
-export async function dueFilms(env,{now,window=BUDGET.window,skip=new Set(),addressedSkip=new Set(),maxPages=MAX_PAGES,cursors=null,universal=false,occurrences=null}){
+export async function dueFilms(env,{now,window=BUDGET.window,skip=new Set(),addressedSkip=new Set(),maxPages=MAX_PAGES,cursors=null,universal=false,occurrences=null,availability='all'}){
  const handle=database(env);
  const examined={live:0,history:0},picked=new Map(),blocked=[];
  let pages=0,incomplete=false;
@@ -375,12 +397,12 @@ export async function dueFilms(env,{now,window=BUDGET.window,skip=new Set(),addr
   }
  }
  const preferMarked=universal&&picked.size>0&&await catchupMarkedPreference(env);
- const facts=await relevanceFacts(handle,[...picked.keys()],{universal,occurrences});
+ const facts=await relevanceFacts(handle,[...picked.keys()],{universal,occurrences,availability:availability==='all'});
  const out={live:[],background:[],blocked,examined,pages,incomplete,addressed:[],preferMarked};
- for(const entry of orderDueEntries(picked.values(),preferMarked)){
+ const ordered=orderDueEntries(picked.values(),preferMarked);
+ for(const entry of availability==='heads'?await classifyToHeads(handle,ordered,facts,universal):ordered){
   const fact=facts.get(entry.filmId);
-  const klass=universal?universalPriorityClass({personal:fact.personal,available:fact.available}):priorityClass({cohorts:fact.cohorts,personal:fact.personal,available:fact.available});
-  out[klass].push({filmId:entry.filmId,dueSince:entry.dueSince,personal:fact.personal,available:fact.available});
+  out[classOf(universal,fact)].push({filmId:entry.filmId,dueSince:entry.dueSince,personal:fact.personal,available:fact.available});
  }
  // AIR-811 (O-2a): addressed obligations are selected by film_id AHEAD of the window; the caller works them first and then continues with the ordinary classes in the same pick (work-conserving).
  if(universal)out.addressed=await addressedFilms(handle,{now,occurrences,skip:new Set([...skip,...addressedSkip]),limit:window});
@@ -485,7 +507,7 @@ export async function hasRunnableWork(env,{now,reader=undefined,state=null,aiOn=
  }
  // Person is not a reason to stay runnable while a Watchlist first-core obligation exists (including backoff); otherwise park recheck cancels a backoff park and the inbox eats the next slice
  if(!outstanding.length&&await hasPersonRunnable(env,{now,aiOn}))return true; // scope off or a pre-0065 schema reads false inside the store; any other failure makes the proof unknown, as for the Film side
- const due=await dueFilms(env,{now,universal,occurrences});
+ const due=await dueFilms(env,{now,universal,occurrences,availability:'none'});
  // The leased drain always performs the version wake. Only probe it here if it could change the decision.
  return due.live.length+due.background.length+due.addressed.length>0||due.incomplete||repairPending(env);
 }
@@ -729,7 +751,7 @@ export async function drain(rawEnv,{runId,clock=()=>new Date().toISOString(),too
     if(await runPersonPick(floorPick,null))floorUnits++;
     continue;
    }
-   const due=await dueFilms(env,{now:clock(),skip,addressedSkip,cursors,universal,occurrences,window:budget.window||BUDGET.window});
+   const due=await dueFilms(env,{now:clock(),skip,addressedSkip,cursors,universal,occurrences,window:budget.window||BUDGET.window,availability:'heads'});
    // forward progress: a window with no addressed candidate is passed over (the cursor moves to the continuation; the end of the list wraps to the head), a window with one stays until it is worked
    if(universal&&occurrences?.state==='present'&&!due.addressed.length)occAfter=occurrences.next;
    let cleared=0;
