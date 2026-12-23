@@ -61,6 +61,14 @@ export const FILES={
  "admin-limbo-api.mjs": {
   "suite": "core"
  },
+ "admin-live-all-catalogue-mutation.mjs": {
+  "suite": "non-functional",
+  "kind": "mutation",
+  "note": "AIR-1026: one-rule mutants of the all-catalogue Admin reads in the built bundle; each is killed by admin-live-all-catalogue."
+ },
+ "admin-live-all-catalogue.mjs": {
+  "suite": "core"
+ },
  "admin-live-film-queues-mutation.mjs": {
   "suite": "non-functional",
   "kind": "mutation",
