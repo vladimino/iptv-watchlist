@@ -1,6 +1,6 @@
 # Canonical Person name link over already enriched Films (AIR-1013)
 
-Operator: [`scripts/canonical-person-name-link-production.mjs`](../../scripts/canonical-person-name-link-production.mjs). Rule: [ADR 0276](../adr/0276-same-film-original-name-links-letterboxd-and-tmdb-person.md), and for a Film admitted as TMDB TV [ADR 0283](../adr/0283-a-tmdb-tv-film-links-letterboxd-and-tmdb-persons.md) (Proposed). New Films link inside Catalog Enrichment; this run covers the Films enriched before that.
+Operator: [`scripts/canonical-person-name-link-production.mjs`](../../scripts/canonical-person-name-link-production.mjs). Rule: [ADR 0276](../adr/0276-same-film-original-name-links-letterboxd-and-tmdb-person.md), and for a Film admitted as TMDB TV [ADR 0283](../adr/0283-a-tmdb-tv-film-links-letterboxd-and-tmdb-persons.md) (Accepted). New Films link inside Catalog Enrichment; this run covers the Films enriched before that.
 
 **Dormant.** Merging it authorizes nothing. `--apply` needs the owner's operation-specific GO. A dry run is a production read plus Letterboxd and TMDB requests; it needs the owner's agreement to those requests.
 

@@ -1,9 +1,9 @@
 # ADR 0283: A Film admitted as TMDB TV links its Letterboxd and TMDB Persons by the same rule
 
-**Status:** Proposed  
-**Original decision date:** not decided. The owner asked on 2026-12-23 to extend the rule to these Films; this text awaits the owner's decision  
+**Status:** Accepted  
+**Original decision date:** 2026-12-23 (Europe/Madrid). Selected option: **link only, with the season-0 limit** as recorded below  
 **Recorded at:** 2026-12-23  
-**Approval source:** none yet  
+**Approval source:** [Product Owner decision recorded on the PR](https://github.com/vladimino/iptv-watchlist/pull/2009#issuecomment-7995740758)  
 **Related work:** [AIR-1013](https://trello.com/c/v0KwICCg)  
 **Supersedes:** None. Amends [ADR 0276](0276-same-film-original-name-links-letterboxd-and-tmdb-person.md) (which Films the link covers)  
 **Superseded by:** None
