@@ -278,7 +278,7 @@ AIR-1012 reads the predicate of decision 2.
 
 **Status:** Accepted.  
 **Decision date:** 2026-12-23 (Europe/Madrid).  
-**Approval source:** [Product Owner acceptance of the amendment](APPROVAL_SOURCE_URL).  
+**Approval source:** [Product Owner acceptance of the amendment](https://github.com/vladimino/iptv-watchlist/pull/2082#issuecomment-8011202653).  
 **Selected option:** icon-only controls with no text line on the Film page.
 
 **Decision, as amended, for the Film page only.**
