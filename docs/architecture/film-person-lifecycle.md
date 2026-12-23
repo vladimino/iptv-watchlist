@@ -330,7 +330,7 @@ flowchart TD
   paths["Paths that know a lid:<br/>Diary, Watchlist, rated step, inferred import"] -->|"reserve admission:lid:LID"| key[("Receipt key<br/>one unresolved attempt per lid")]
   older["Older keys of the code:<br/>short_code and inferred_import"] -->|"reconcile first, never reserved again"| key
   page["H1 page check:<br/>complete page, positively absent TMDB relation"] -->|"tmdb_none"| batch
-  key --> batch["lid_only canonical batch<br/>marker d1, revision, absences, links.json etag"]
+  key --> batch["lid_only canonical batch<br/>marker d1, revision, absences,<br/>Stage A flip, or links.json etag before it"]
   batch -->|"one fenced batch writes"| film["Film film:lb:LID<br/>trusted letterboxd claim<br/>film_lid_admission proof row<br/>applied receipt"]
   inferred["Inferred import, new admission:<br/>reserve first, then mark and link<br/>inside the owned attempt (each batch asserts it)"] -->|"canonical batch settles the same receipt"| key
   tmdb["TMDB-proved or inferred path<br/>meets film_lid_admission"] -->|"never attaches or duplicates"| refused["present_lid_only, needs_review or conflict"]
@@ -605,7 +605,9 @@ Person name enrichment is designed to run inside the existing Catalog Enrichment
 
 ## Canonical Person search, detail and owner editor in Admin (Accepted target, AIR-982)
 
-[ADR 0270](../adr/0270-canonical-person-search-detail-and-owner-editor-in-admin.md) (**Accepted** 2026-12-21; a target, not delivered runtime behavior, no schema applied, nothing activated) specifies one Person-owned derived term index, one shared Person read contract over the S7 reader, Admin routes over it, and the owner editor on the canonical Person, merge and undo included. The Film index tables are not touched. Production activation (migration apply, Person Enrichment scope, writer route, backfill execution, route enable, deploy) is a separate operation-specific owner GO per step.
+[ADR 0270](../adr/0270-canonical-person-search-detail-and-owner-editor-in-admin.md) (**Accepted** 2026-12-21) specifies one Person-owned derived term index, one shared Person read contract over the S7 reader, Admin routes over it, and the owner editor on the canonical Person, merge and undo included. The Film index tables are not touched. Each production operation needs its own operation-specific owner GO.
+
+**Deployment state (22 December 2026):** the writers, operator, read routes, Admin page and owner editor are deployed, [migration 0092 is applied](../evidence/d1-migration/air-982-0092-apply-2026-12-22.md) and the Person Enrichment scope reads activated and enabled. The term index is only partly backfilled and its marker is `closed`, so **name search and browse are still unbuilt**.
 
 ```mermaid
 flowchart LR
@@ -625,11 +627,11 @@ flowchart LR
     reader --> admin
     admin --> owner
     owner -->|"receipted, fenced command"| writers
-    classDef future fill:#fff3de,stroke:#a56c2b,color:#42300e
-    class unit,reader,admin,owner,recon future
+    classDef air982 fill:#fff3de,stroke:#a56c2b,color:#42300e
+    class unit,reader,admin,owner,recon air982
 ```
 
-The shaded nodes are the Accepted, undelivered target. The search read is index-driven and bounded; the detail and the filmography read the authority tables through the S7 reader and keep working while the index is unbackfilled; a name query then answers a typed `unavailable`, never a programme fallback.
+The shaded nodes are the parts AIR-982 added; they are deployed, and the term unit serves no search until the backfill and the marker. The search read is index-driven and bounded; the detail and the filmography read the authority tables through the S7 reader and keep working while the index is unbackfilled; a name query then answers a typed `unavailable`, never a programme fallback.
 
 The reconciler runs only through the owner-only MCP operator `person_search_index_operator` ([runbook](../runbooks/person-search-index-backfill.md)). It keeps no intent, receipt or recovery pre-image: it reads back and plans again from the authority (ADR 0270 decision 3, amendment of 2026-12-22).
 

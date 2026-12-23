@@ -70,3 +70,20 @@ export function credits(section){
  const role=(value,at)=>exact(value,{state:oneOf('ready','partial','empty'),unnamed:count,truncated:boolean},at);
  exact(section,{state:string,authority:oneOf('canonical','legacy'),people:(value,at)=>{assert.ok(Array.isArray(value),at+' is not a list');value.forEach((item,i)=>creditEntry(item,at+'['+i+']',section.authority));},roles:(value,at)=>exact(value,{director:role,actor:role},at)},'credits');
 }
+// AIR-1020: the statistics of one Person over the whole filmography.
+const filmName={filmId:string,title:nullable(string),titleState:oneOf('resolved','title_conflict','title_missing','unavailable'),originalTitle:nullable(string)};
+const namedFilm=(value,at)=>exact(value,filmName,at);
+const overFilms=(body,contract,spec,at)=>{
+ if(body.verdict!=='found'&&body.verdict!=='redirected')return exact(body,{contract:oneOf(contract),verdict:oneOf('absent','invalid','unavailable'),reason:string},at);
+ exact(body,{contract:oneOf(contract),verdict:string,personId:string,...spec},at,{requestedId:string});
+};
+export function stats(body){
+ const extreme=(value,at)=>{if(value!==null)exact(value,{value:number,more:count,film:namedFilm},at);};
+ overFilms(body,'person-stats/1',{
+  watched:(value,at)=>{exact(value,{films:count,watched:nullable(count),uncertain:nullable(count)},at);},
+  ratings:(value,at)=>{if(value===null)return;exact(value,{count,average:nullable(number),unread:count,histogram:(list,path)=>{assert.equal(list.length,10,path);list.forEach(item=>assert.ok(count(item),path));},best:extreme,worst:extreme},at);assert.equal(value.histogram.reduce((a,b)=>a+b,0),value.count,at);}
+ },'stats');
+}
+export function toWatch(body){
+ overFilms(body,'person-to-watch/1',{count,uncertain:count,films:each(namedFilm),programme},'toWatch');
+}

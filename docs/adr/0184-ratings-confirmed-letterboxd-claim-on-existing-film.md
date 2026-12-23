@@ -8,7 +8,8 @@
 **Approval source:** explicit Product Owner approval on 2026-11-20 ([AIR-559 decision](https://trello.com/c/733sRAxu#comment-6b00b5d4f49dd64bcc597d54)), after [independent technical PASS](https://github.com/vladimino/iptv-watchlist/pull/829#pullrequestreview-5999341697). This accepts the identity-trust semantics and regular code delivery only; it authorizes no production run, backfill, flag, Task, migration or data write.
 **Related work:** [AIR-559](https://trello.com/c/733sRAxu), [AIR-549](https://trello.com/c/BgwRv3uw), [ADR 0166](0166-diary-rated-only-identity-bridge.md) (option B, deferred there), [ADR 0087](0087-rated-archive-film-admission.md), [ADR 0099](0099-canonical-film-person-d1-authority.md), [ADR 0133](0133-film-external-ids-producer-unit.md)
 **Supersedes:** None
-**Superseded by:** None
+**Superseded by:** None  
+**Amended by ADR 0274:** [ADR 0274](0274-pinned-frozen-index-pair-claims-then-lid-only-fence-on-film-claims.md) (Accepted 2026-12-22; [Approval source](https://github.com/vladimino/iptv-watchlist/pull/1937#issuecomment-7967660907)) adds one bounded exception to the claim proof: nine pinned pairs named by the frozen link index.
 
 ## Context
 

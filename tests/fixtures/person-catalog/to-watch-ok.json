@@ -1,0 +1,2 @@
+{"contract":"person-to-watch/1","verdict":"found","personId":"person:actor/1","count":6,"uncertain":0,"programme":{"state":"complete"},
+ "films":[{"filmId":"film:tmdb:11","title":"Первый","titleState":"resolved","originalTitle":null},{"filmId":"film:tmdb:12","title":"Второй","titleState":"resolved","originalTitle":null},{"filmId":"film:tmdb:13","title":"Третий","titleState":"resolved","originalTitle":null}]}

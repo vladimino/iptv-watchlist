@@ -10,6 +10,7 @@ import {admitVerifiedFilm,admitVerifiedLidOnly,planLidOnlyD1} from '../src/lette
 import {RATED_ADMISSION_ORIGIN} from '../src/canonical-rated-admission-producer.js';
 import {lidOnlyProofDigest} from '../src/domain/letterboxd-lid-only-digest.js';
 import {admitLidOnlyFilm,ratingsDocumentFence} from '../src/film-admission.js';
+import {markerSql} from './personal-facts-support.mjs';
 import {MUTATION_STATEMENT_CAP} from '../src/canonical-mutations.js';
 import {ownedAttemptCondition} from '../src/receipt-operation-key.js';
 
@@ -314,6 +315,21 @@ const pending=(file,id,key,next,target='film:lb:Ab1')=>sqlite(file,"INSERT INTO 
  const alias=await run(j,'Ab1',{extra:{links:{fence,tmdbAlias:'603'}}});
  assert.deepEqual([alias.out.outcome,alias.out.reason,alias.out.terminal],['held','ratings_tmdb_link',false]);assert.equal(snapshot(j),beforeJ);
  void file;
+}
+
+// ===== AIR-996 / ADR 0274: after the Stage A flip the link document is not read and the batch asserts the flip =====
+{
+ const flippedLinks={fence:{key:LINKS_KEY,flipped:true},tmdbAlias:null};
+ // the document still names a movie alias for the lid: it judges nothing any more
+ const file=fresh();sqlite(file,markerSql('A'));
+ sqlite(file,"INSERT INTO ratings_document (key,part,body,etag,updated_at) VALUES ('"+LINKS_KEY+"',0,'{\"letterboxd:Ab1\":\"tmdb-603\",\"tmdb:603\":\"tmdb-603\"}','"+sha('1')+"','"+STAMP+"')");
+ assert.equal((await run(file,'Ab1',{extra:{links:flippedLinks}})).out.outcome,'admitted_lid_only');
+ // without a recorded flip, and with a held stage, the flipped fence refuses the whole batch
+ for(const setup of ['',markerSql('A')+";UPDATE personal_stage SET state='held' WHERE stage='A'"]){
+  const other=fresh();if(setup)sqlite(other,setup);
+  const out=await run(other,'Ab1',{extra:{links:flippedLinks}}).catch(error=>({error}));
+  assert.ok(out.error||out.out.outcome!=='admitted_lid_only',setup);assert.equal(rows(other,'SELECT COUNT(*) AS n FROM film_lid_admission')[0].n,0,setup);
+ }
 }
 
 // ===== 5c. the owned-attempt assertion of a link batch: an expired or abandoned attempt cannot land a late effect =====
