@@ -377,7 +377,9 @@ export function loadOperationFile(file) {
   try { payload = JSON.parse(raw); } catch { stop('operation_unreadable', file); }
   const operation = operationFrom(payload);
   if (!operation) stop('operation_required', file);
-  return operation;
+  const extra = payload?.result?.review?.extra || payload?.review?.extra || payload?.extra;
+  const closeInventoryDigest = OP.closeInventoryDigestOf(operation, extra);
+  return closeInventoryDigest ? {...operation, closeInventoryDigest} : operation;
 }
 
 // Pin the owner GO against the reviewed operation. Do not remint a live inner review: journal/counters

@@ -29,6 +29,13 @@ export class ShadowOperatorError extends Error {
  constructor(code, detail){ super(code + (detail ? ': ' + detail : '')); this.name = 'ShadowOperatorError'; this.code = code; }
 }
 const failed = (code, detail) => new ShadowOperatorError(code, detail);
+const HEX64 = /^[a-f0-9]{64}$/;
+// Close identity pin carried beside a verified operation (not part of the binding digest). Prefer the operation field, then review extra.
+export function closeInventoryDigestOf(operation, extra){
+ if(operation && HEX64.test(String(operation.closeInventoryDigest || ''))) return operation.closeInventoryDigest;
+ if(extra && HEX64.test(String(extra.closeInventoryDigest || ''))) return extra.closeInventoryDigest;
+ return null;
+}
 
 // Every P18 family has one disposition. `applied` is reconciled into shadow rows from the journal evidence.
 // `outside_scope` is owned by another gate (G4/P11 for the stage) and is not a shadow write.
@@ -85,7 +92,9 @@ export function reviewBaseline({control, sourcePin, baseline, limits}){
  }catch(error){
   return {ok: false, problem: error.code || 'binding_failed', detail: String(error.message || error), receipt: null};
  }
- return {ok: true, token, operation, receipt: null, counts: baseline.counts, extra: baseline.extra, envelopes: {enable: SB.enableEnvelope({control}), shadow: SB.shadowWriteEnvelope({token, manifestDigest: operation.manifestDigest, counts: operation.counts, limits: operation.limits})}};
+ const closeInventoryDigest = closeInventoryDigestOf(null, baseline.extra);
+ if(closeInventoryDigest) operation = {...operation, closeInventoryDigest};
+ return {ok: true, token, operation, receipt: null, counts: baseline.counts, extra: {...(baseline.extra || {}), closeInventoryDigest}, envelopes: {enable: SB.enableEnvelope({control}), shadow: SB.shadowWriteEnvelope({token, manifestDigest: operation.manifestDigest, counts: operation.counts, limits: operation.limits})}};
 }
 
 export function completedReceipt(operation, measured){
@@ -707,7 +716,10 @@ export async function runOfflineCycle(ctx){
  if(ctx.commit && !bound) return {phase: 'review', problem: 'operation_required', receipt: null, wrote: false};
  // Every commit uses the reviewed operation. There is no second import path.
  if(bound && ctx.commit){
-  if(sourcePin.inventoryDigest !== bound.token.source.inventoryDigest) return {phase: 'review', problem: 'snapshot_moved', receipt: null, wrote: false};
+  // snapshot_moved pins live identity to the review-close digest, not the opening token source.
+  // extra.inventoryDigest is the loader chain and is a different construction; do not compare it here.
+  const closeDigest = closeInventoryDigestOf(bound, bound.extra);
+  if(!closeDigest || sourcePin.inventoryDigest !== closeDigest) return {phase: 'review', problem: 'snapshot_moved', receipt: null, wrote: false};
   const recomputed = SB.operationBinding({token: bound.token, manifestDigest: bound.manifestDigest, counts: bound.counts, limits: ctx.journalLimits});
   if(recomputed.digest !== bound.digest) return {phase: 'review', problem: 'snapshot_moved', receipt: null, wrote: false};
   const control = await L.loadControlState({db: ctx.legacyDb, resolve: ctx.resolve, pin, limits: ctx.loaderLimits});

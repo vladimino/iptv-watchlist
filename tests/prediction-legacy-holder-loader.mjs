@@ -649,6 +649,11 @@ const journalFor=(f,{holder,over={},only=null}={})=>async({key,hash,schema,promp
  }
  // an empty source: a pass over nothing is complete and balanced
  const e=world();const eo=await options(e);const er=await L.dryRun(eo,{resolve,assess});assert.equal(er.loader.status,'complete');assert.equal(L.baselineCountsOf(er).problem,null);
+ const quiet=L.baselineCountsOf(er);
+ assert.match(er.loader.closing.inventoryDigest,/^[0-9a-f]{64}$/);
+ assert.equal(quiet.extra.closeInventoryDigest,er.loader.closing.inventoryDigest);
+ assert.equal(quiet.extra.inventoryDigest,er.loader.observedDigest,'extra.inventoryDigest stays the loader chain');
+ assert.notEqual(quiet.extra.inventoryDigest,quiet.extra.closeInventoryDigest,'the chain is not the close identity pin');
  // the pin binds the P8 snapshot token source: identity AND mapping
  const pin=L.sourcePinOf(opts.pin.identity,MAPPING);
  assert.equal(pin.loaderVersion,L.LOADER_VERSION);assert.match(pin.inventoryDigest,/^[0-9a-f]{64}$/);assert.deepEqual(pin,L.sourcePinOf(await L.readInventoryIdentity(w.db),MAPPING));
