@@ -143,7 +143,7 @@ async function detailBase(env,result,fence){
   const canonical=credits.assemble(answers.slice(0,credits.specs.length));
   const {title,item}=base.assemble(answers.slice(credits.specs.length));
   return {display:displayState(title),sections:sectionsOf(result.filmId,item,canonical)};
- }catch{return null;}
+ }catch(error){console.warn(JSON.stringify({event:'film_base_read_fallback',reason:String(error?.code||error?.message||'unknown').slice(0,200)}));return null;}
 }
 
 // The detail verdict of one raw segment. `deps.identity` is the typed identity read (default the existing resolver over `env`);
