@@ -444,6 +444,33 @@ for(const mark of [/AS first FROM film_person_credit_record c /,/GROUP BY film_i
  const legacy={DB:d1Standin(copy('guide-legacy',"UPDATE canonical_person_authority SET mode='legacy',generation=2 WHERE id=1;"))};
  assert.equal((await cards([F[1]],{},legacy)).films[F[1]].credits.state,'unavailable');
 
+ // The Film/Person marker: held, or moved while the cards are read, answers nothing about any Film.
+ const refused={state:'unavailable',reason:'film_read_unavailable'};
+ const heldWorld={DB:d1Standin(copy('guide-held',"UPDATE film_person_authority SET cutover='held',generation=3 WHERE id=1;"))};
+ assert.deepEqual((await cards([F[50],'film:tmdb:999999'],{},heldWorld)).films,{[F[50]]:refused,'film:tmdb:999999':refused});
+ const flip="UPDATE film_person_authority SET cutover='held',generation=generation+1 WHERE id=1;UPDATE film_person_authority SET cutover='open',generation=generation+1 WHERE id=1;";
+ const moving=during('guide-marker-moved',/FROM watchlist_film WHERE film_id IN/,flip);
+ assert.deepEqual((await cards([F[50]],{},moving.env)).films[F[50]],refused);assert.ok(moving.fired());
+ // Closing fences: a moved fact or Person authority takes only its own sections.
+ const staged=during('guide-facts-moved',/FROM watchlist_film WHERE film_id IN/,`INSERT OR REPLACE INTO personal_stage (stage,state,generation,flip_generation,updated_at) VALUES ('A','open',4,4,'${AT}');`);
+ const personal=(await cards([F[50]],{},staged.env)).films[F[50]];
+ assert.deepEqual([staged.fired(),personal.personal.state,personal.watchlist.state,personal.metadata.state],[true,'unavailable','present','present']);
+ const flipped=during('guide-person-moved',/FROM watchlist_film WHERE film_id IN/,"UPDATE canonical_person_authority SET mode='legacy',generation=generation+1 WHERE id=1;");
+ const moved=(await cards([F[1]],{},flipped.env)).films[F[1]];
+ assert.deepEqual([flipped.fired(),moved.credits.state,moved.metadata.state],[true,'unavailable','present']);
+ // A director credit without a usable name beside named actors is unknown, not "no director".
+ const unnamedDirector={DB:d1Standin(copy('guide-unnamed',credit(BARE,BARE,F[50],'director')))};
+ const partly=(await cards([F[50]],{},unnamedDirector)).films[F[50]].credits;
+ assert.deepEqual([partly.state,partly.directors,partly.roles],['present',[],{directors:'unavailable',actors:'present'}]);
+ // A mark under a conflicting claim of the Film is not "not started".
+ const doubted={DB:d1Standin(copy('guide-doubted',"UPDATE started_authority SET mode='d1',generation=1 WHERE id=1;INSERT INTO started_mark (id,started,started_at,last_event_json,rev) VALUES ('zZ9',1,NULL,NULL,1);"+`INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting) VALUES (${q(F[2])},'letterboxd','zZ9',1,1);`))};
+ assert.deepEqual((await cards([F[2]],{},doubted)).films[F[2]].started,{state:'unavailable',id:null});
+ // Redirect loops and chains past the depth are refused per card.
+ const hop=(from,to)=>`INSERT INTO film_redirect (from_id,to_film_id,at) VALUES ('film:${from}','film:${to}','${AT}');`;
+ const looped={DB:d1Standin(world,{rewrite:text=>text.replace('SELECT from_id,to_film_id FROM film_redirect','WITH film_redirect(from_id,to_film_id) AS (VALUES ('+[['film:a','film:b'],['film:b','film:a'],...Array.from({length:10},(_,n)=>['film:d'+n,'film:d'+(n+1)])].map(([x,y])=>`'${x}','${y}'`).join('),(')+')) SELECT from_id,to_film_id FROM film_redirect').replace("SELECT from_id FROM film_redirect WHERE","SELECT from_id FROM (SELECT 'film:d8' AS from_id) WHERE")})};
+ const chains=(await cards(['film:a','film:d0'],{},looped)).films;
+ assert.deepEqual([chains['film:a'].reason,chains['film:d0'].reason],['redirect_cycle','redirect_too_deep']);
+
  // Set-wise: the statement count does not grow with the number of ids, and nothing is written.
  const cost=async list=>{const measured=counting(world);await cards(list,{},measured.env);assert.equal(measured.stats.written,0);return measured.seen.statements.length;};
  assert.equal(await cost(F.slice(0,GUIDE_CARDS_MAX)),await cost([F[0]]));

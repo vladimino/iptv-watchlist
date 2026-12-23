@@ -16,7 +16,7 @@ import {canonicalCreditName} from './domain/canonical-person-read-model.js';
 import {declaredLanguage} from './localization-resolution.js';
 import {openPersonGate,readCanonicalPerson} from './canonical-person-reader.js';
 import {PERSON_FILM_ID_SQL,readAllPersonFilms,readPersonFilmsByYear} from './person-filmography-reader.js';
-import {displayTitles as canonicalDisplayTitles,resolveRedirects} from './canonical-read-model.js';
+import {displayTitles as canonicalDisplayTitles,resolveRedirects,canonicalReaderMode} from './canonical-read-model.js';
 import {personFaultReason,resolvePersonInput} from './person-search-reader.js';
 import {personDetailEntry} from './person-detail-route.js';
 import {listStartedIds,readAuthority as readStartedAuthority} from './started-d1.js';
@@ -325,11 +325,12 @@ export async function filmPredictionMarks(env,films,{scope,freshnessOf,presentat
 //
 //   guideFilmCards(env,filmIds,{predictions?}) -> {ok:false,reason:'invalid_film'}            an empty, malformed or over-bound list (the caller's 400)
 //                                               | {ok:true,films:{<requested id>:card|{state:'unavailable',reason}}}
+//   A Film/Person marker that is not d1/open, or that moved during the read, makes every card 'film_read_unavailable'.
 //   reason: 'film_absent' | 'redirect_cycle' | 'redirect_too_deep' | 'film_read_unavailable'.
 //   card = {filmId (the survivor),
 //     title:     {state,value,titleState},                       titleState: resolved | title_missing | title_conflict | unavailable
 //     metadata:  {state,originalTitle,year,runtime,genres,synopsis,poster},   a null field is unknown, never "no"
-//     credits:   {state,directors:[{holder,name,originalName}],actors:[…]},   capped at PERSON_PAGE_DIRECTOR_CAP and GUIDE_CARD_ACTOR_CAP
+//     credits:   {state,directors:[{holder,name,originalName}],actors:[…],roles:{directors,actors}},   a role is `unavailable` when credited but unnamed; capped at PERSON_PAGE_DIRECTOR_CAP and GUIDE_CARD_ACTOR_CAP
 //     links:     {state,letterboxdLid,tmdbId},                   `absent`: no usable (trusted, unambiguous) claim
 //     prediction:{state,mark:{state:'current'|'stale'|'none'|'unavailable',predictedRating,probability4Plus,confidence}},
 //     presentation:{state,moodIds?,moodGroups?,plotMechanics?},  present only when `predictions` answers it (filmPredictionMarks, `presentation`)
@@ -348,25 +349,29 @@ function cardTitle(titled,filmId){
  const {title,titleState}=titleOf(titled.titles.get(filmId));
  return {state:titleState==='resolved'?'present':titleState==='title_missing'?'absent':'unavailable',value:title,titleState};
 }
+// Per role: `unavailable` when credits exist but none has a usable name, so an empty list is never "no director". The section is `present` with any named role.
 function cardCredits(directors,actors,filmId){
- const none={state:'unavailable',directors:[],actors:[]};
- if(!directors||!actors)return none;
- const roles=[directors.get(filmId),actors.get(filmId)],people={directors:roles[0].people,actors:roles[1].people};
- if(people.directors.length||people.actors.length)return {state:'present',...people};
- return roles[0].credited||roles[1].credited?none:{state:'absent',...people};
+ if(!directors||!actors)return {state:'unavailable',directors:[],actors:[],roles:{directors:'unavailable',actors:'unavailable'}};
+ const of=found=>({people:found.get(filmId).people,state:found.get(filmId).people.length?'present':found.get(filmId).credited?'unavailable':'absent'});
+ const directed=of(directors),acted=of(actors),states=[directed.state,acted.state];
+ return {state:states.includes('present')?'present':states.includes('unavailable')?'unavailable':'absent',directors:directed.people,actors:acted.people,roles:{directors:directed.state,actors:acted.state}};
 }
 function cardPersonal({watched,rating}){
  const state=watched.mark==='watched'||rating.state==='rated'?'present':watched.coverage==='complete'&&rating.state==='none'?'absent':'unavailable';
  return {state,watched,rating};
 }
+const DOUBTED_CLAIMS_SQL="SELECT film_id,scheme,value FROM film_external_id WHERE film_id IN (SELECT value FROM json_each(?)) AND (trusted=0 OR conflicting=1) AND scheme IN ('tmdb','letterboxd')";
 // The started marks name storage ids; a Film is started when a mark names one of its trusted claims. Without a claim or a readable D1 mark store nothing is proven.
 async function startedOf(env,ids){
  if((await readStartedAuthority(env)).state!=='d1')return null;
- const [read,claims]=await Promise.all([listStartedIds(env),many(database(env),CLAIMS_SQL,[JSON.stringify(ids)])]);
+ const [read,claims,doubted]=await Promise.all([listStartedIds(env),many(database(env),CLAIMS_SQL,[JSON.stringify(ids)]),many(database(env),DOUBTED_CLAIMS_SQL,[JSON.stringify(ids)])]);
  if(!read.ok)return null;
  const marked=new Set(read.ids),keys=new Map(ids.map(id=>[id,[]]));
  for(const claim of claims){const key=storageKey(claim);if(key)keys.get(claim.film_id).push({key,scheme:claim.scheme});}
+ // A mark under an untrusted or conflicting claim of this Film may or may not be this Film's: the control would refuse it (409), so it is not "not started".
+ const unsure=new Set(doubted.filter(claim=>marked.has(storageKey(claim))).map(claim=>claim.film_id));
  return new Map(ids.map(id=>{
+  if(unsure.has(id))return [id,{state:'unavailable',id:null}];
   const own=keys.get(id),hit=own.find(item=>marked.has(item.key));
   if(hit)return [id,{state:'present',id:hit.key}];
   return [id,own.length?{state:'absent',id:(own.find(item=>item.scheme==='letterboxd')||own[0]).key}:{state:'unavailable',id:null}];
@@ -377,6 +382,9 @@ export async function guideFilmCards(rawEnv,filmIds,{predictions=null}={}){
  if(!requested.length||requested.length>GUIDE_CARDS_MAX||!requested.every(id=>typeof id==='string'&&FILM_CARD_ID.test(id)))return {ok:false,reason:'invalid_film'};
  const unavailable=reason=>({state:'unavailable',reason});
  const failed=()=>({ok:true,films:Object.fromEntries(requested.map(id=>[id,unavailable('film_read_unavailable')]))});
+ // The Film/Person marker must be d1/open before the first read and unmoved after the last (ADR 0162): otherwise no card says anything.
+ const marker=await orNull(canonicalReaderMode(rawEnv));
+ if(marker?.mode!=='d1')return failed();
  const gate=await orNull(opening(rawEnv)),env=gate?.env??rawEnv;
  let redirects,rows,ids;
  try{
@@ -412,6 +420,8 @@ export async function guideFilmCards(rawEnv,filmIds,{predictions=null}={}){
     started:started?.get(filmId)??{state:'unavailable',id:null}}];
   }));
  }
+ const after=await orNull(canonicalReaderMode(env));
+ if(after?.mode!=='d1'||after.generation!==marker.generation)return failed();
  return {ok:true,films:Object.fromEntries(requested.map(id=>{
   const redirect=redirects.get(id);
   if(redirect.state==='cycle')return [id,unavailable('redirect_cycle')];
