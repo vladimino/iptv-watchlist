@@ -117,6 +117,25 @@ assert.deepEqual([found.items.map(item => item.id), found.nextCursor], [['film:b
 const outside = '&q=' + encodeURIComponent('программный');
 assert.deepEqual((await ok('/api/admin/films?population=all&queue=localization-provisional' + outside)).items.map(item => item.id), ['film:a-prog']);
 assert.deepEqual((await ok('/api/admin/films?population=all&queue=metadata-failed' + outside)).items, [], 'a match outside the queue is not a row');
+// AIR-1053: a query of punctuation only matches nothing, over all catalogue too.
+for (const queue of ['localization-provisional', 'metadata-failed']) {
+  const answer = await ok('/api/admin/films?population=all&queue=' + queue + '&q=' + encodeURIComponent('!!'));
+  assert.deepEqual([answer.items, answer.nextCursor], [[], null], '!! names nothing: ' + queue);
+}
+// AIR-1053: an id whose verdict names no Film (a conflict, an unreadable identity) is typed, never an empty "nothing found"; a proven absence stays empty.
+const resolver = vm.runInContext('FilmSearchReader', context), searchOf = resolver.filmSearchResponse;
+for (const [verdict, typed] of [['conflict', true], ['unavailable', true], ['unverified', true], ['absent', false]]) {
+  vm.runInContext('FilmSearchReader', context).filmSearchResponse = async () => ({http: 200, body: {items: [{kind: 'identity', tier: 0, requested: {form: 'film_id', input: 'film:x'}, verdict, reason: 'why'}], next: null}});
+  const answer = await ok('/api/admin/films?population=all&queue=identity-unresolved&q=film%3Ax');
+  assert.deepEqual([answer.items, answer.typed], [[], typed ? [{verdict, reason: 'why', requested: {form: 'film_id', input: 'film:x'}}] : undefined], verdict);
+}
+resolver.filmSearchResponse = searchOf;
+// AIR-1053: a page cut at the limit counts only the members up to its cursor, so the walk adds up to the population.
+for (const [route, queue] of [['films', 'identity-unresolved'], ['people', 'localization-missing']]) {
+  const population = (await ok('/api/admin/overview?population=all')).counts[route];
+  const {pages} = await walk(route, queue, '&limit=1');
+  assert.equal(pages.reduce((sum, page) => sum + page.examined, 0), population, 'examined adds up: ' + route);
+}
 const closed = await ok('/api/admin/people?population=all&queue=localization-missing&q=outside');
 assert.deepEqual([closed.items, closed.nextCursor, closed.unavailable], [[], null, {reason: 'person_search_index_unbuilt'}]);
 exec(file, INDEX_DDL);

@@ -12,6 +12,8 @@ const MUTANTS=[
  ['an unreadable predicate is not an empty page',"if(page.unavailable[queue])return unavailable(page.unavailable[queue]);","",'src/admin/read.js'],
  ['legacy authority is a typed queue state',"if(error?.code==='person_authority_legacy')return unavailable(error.code);","",'src/admin/read.js'],
  ['legacy authority is a typed overview state',"if(error?.code==='person_authority_legacy')return none(error.code);","",'src/admin/read.js'],
+ ['AIR-1053: a cut page counts the People up to its cursor',"const examined=judged.more||items.length>limit?batch.indexOf(next)+1:batch.length;","const examined=batch.length;",'src/admin-live-reader.js'],
+ ['AIR-1053: punctuation only matches nobody',"if (query !== null && query !== undefined && !queryHasText(query)) return [];","",'src/domain/admin-query.js'],
 ];
 // The anchor is checked in the source; the test itself refuses a text that is not exactly once in the built bundle.
 for(const [name,from,,file] of MUTANTS)assert.equal(fs.readFileSync(file,'utf8').split(from).length,2,'the mutation text of "'+name+'" must occur exactly once in '+file);

@@ -196,6 +196,9 @@ export const FILES={
  "alias-provenance.mjs": {
   "suite": "core"
  },
+ "anticipated-ui.mjs": {
+  "suite": "core"
+ },
  "build-atomic-dist.mjs": {
   "suite": "core"
  },
@@ -939,6 +942,18 @@ export const FILES={
   "suite": "core",
   "note": "AIR-1015. Numbered 0094 Monitor control state: staged carrier equality, refusals (wrong predecessor, partial schema, repeat, missing trigger, incomplete 0093), no existing object changed, seed row, no downgrade. Assignment is not an apply GO."
  },
+ "d1-migration-window-v94.mjs": {
+  "suite": "core",
+  "note": "AIR-1047. The shared operator window v94 to v95 for numbered 0095 (film anticipation, assigned, not applied; 0094 must already be applied): pins and reference, status, one atomic apply, refusals before any write, lost-response classification."
+ },
+ "migration-0095-film-anticipation.mjs": {
+  "suite": "core",
+  "note": "AIR-1047. Numbered 0095 film anticipation: refusals (wrong predecessor, partial schema, repeat, missing trigger, incomplete 0094), no existing object changed, constraints, no backfill, no downgrade. Assignment is not an apply GO."
+ },
+ "film-anticipation.mjs": {
+  "suite": "core",
+  "note": "AIR-1047/AIR-1049, ADR 0285. The active predicate (dates, epoch, timestamp formats, Madrid midnight and DST), writes, merge rule, routes, the manual mark delete and the Diary writer on scratch sqlite."
+ },
  "events-d1-http-env.mjs": {
   "suite": "core",
   "note": "AIR-948 CI-3: retain. world() is about 31 ms per call on a cached migration; the limited D1 stand-in calls now use the persistent SQLite helper through an explicit limit tuple (36 s to 10 s). Every assertion is unchanged."
@@ -1210,6 +1225,9 @@ export const FILES={
  "air-968-schema-probes.mjs": {
   "suite": "core",
   "note": "AIR-968: Discovery, Watchlist and fence schema probes scan sqlite_master once and reuse only a positive answer inside an existing operation-scoped gateReuse."
+ },
+ "discovery-archive-head-contract.mjs": {
+  "suite": "core"
  },
  "discovery-ledger-archive-optout.mjs": {
   "suite": "core"
@@ -2417,6 +2435,9 @@ export const FILES={
  "film-page-sections.mjs": {
   "suite": "core"
  },
+ "film-page-availability.mjs": {
+  "suite": "core"
+ },
  "film-detail-credits.mjs": {
   "suite": "core"
  },
@@ -2512,6 +2533,9 @@ export const FILES={
  "admin-person-bundle.mjs": {
   "suite": "core",
   "note": "AIR-982 S4: the same routes through the built Worker bundle; zero D1/R2/fetch effects."
+ },
+ "film-anticipation-catalog.mjs": {
+  "suite": "core"
  },
  "film-search-availability.mjs": {
   "suite": "core"

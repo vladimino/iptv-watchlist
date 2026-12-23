@@ -433,7 +433,8 @@ function claimedMovie(body){const movies=[...verifiedClaimValues(body,'tmdb')];r
 function sectionFields(body){
  const section=name=>body?.sections?.[name]||{state:'unavailable'};
  const watchlist=section('watchlist'),availability=section('availability'),personal=section('personal'),predictions=section('predictions');
- const shows=(availability.state==='present'||availability.state==='partial')&&Array.isArray(availability.shows)?availability.shows:null;
+ // An incomplete read with no known showing proves nothing, so it reads as unknown, as on the Admin card.
+ const shows=(availability.state==='present'||availability.state==='partial'&&availability.shows?.length)&&Array.isArray(availability.shows)?availability.shows:null;
  const rating=personal.rating?.state,watched=personal.watched?.state;
  const stored=predictions.prediction||null,fresh=predictions.freshness?.state;
  const prediction=stored?{...stored,...(fresh==='stale'?{stale:true}:fresh==='compatible'?{compatibility:'compatible'}:fresh==='current'?{}:{freshnessUnknown:true})}:null;
@@ -454,6 +455,7 @@ function acceptsTypedDetail(id){
  return /^[A-Za-z0-9_-]{1,80}$/.test(id);
 }
 function typedGeneration(typed){const run=typedRun();return !typed?.run||!run||typed.run===run;}
+const FILM_CARD_RETRY_MS=[1500,4000];
 async function ensureTypedFilm(segment,{refresh=false}={}){
  const known=typedFilmReads.get(segment);
  if(known?.state==='loading'||known?.refreshing)return;
@@ -466,7 +468,15 @@ async function ensureTypedFilm(segment,{refresh=false}={}){
  else typedFilmReads.set(segment,{state:'loading',token,askedRun});
  let next;
  try{
-  const response=await fetch('/api/catalog/film-id/'+encodeURIComponent(segment)+'?sections=watchlist,availability,personal,predictions',{headers:{Accept:'application/json'}});
+  const url='/api/catalog/film-id/'+encodeURIComponent(segment)+'?sections=watchlist,availability,personal,predictions';
+  let response=await fetch(url,{headers:{Accept:'application/json'}});
+  // AIR-993: a busy database refuses for a moment; the card stays «loading» and asks twice more before it says it could not be read.
+  for(const ms of FILM_CARD_RETRY_MS){
+   if(response.status!==503||typeof response.headers?.get!=='function'||response.headers.get('Retry-After')==null)break;
+   await new Promise(resolve=>setTimeout(resolve,ms));
+   if(typedFilmReads.get(segment)?.token!==token)return;
+   response=await fetch(url,{headers:{Accept:'application/json'}});
+  }
   let body=null;try{body=await response.json();}catch{}
   if(body?.contract==='film-detail/1'&&(body.verdict==='found'||body.verdict==='redirected'))next={state:'found',body};
   else if(body?.verdict==='absent')next={state:'absent',body};
@@ -1374,6 +1384,16 @@ function letterboxdTarget(film,{catalog=false}={}){
 function letterboxdHref(film,options){return letterboxdTarget(film,options)?.href||'';}
 function letterboxdLink(film,options){const target=letterboxdTarget(film,options);if(!target)return '';const label=target.kind==='tmdb-redirect'?'Открыть в Letterboxd по TMDB id':'Открыть в Letterboxd';return `<a class="letterboxd-link" href="${escapeHTML(target.href)}" target="_blank" rel="noopener noreferrer" title="${label}" aria-label="${label}"><svg class="letterboxd-mark" width="32" height="15" viewBox="0 0 32 15" aria-hidden="true"><g style="isolation:isolate"><circle cx="7.5" cy="7.5" r="6.6" fill="#ff8000" style="mix-blend-mode:screen"/><circle cx="16" cy="7.5" r="6.6" fill="#00e054" style="mix-blend-mode:screen"/><circle cx="24.5" cy="7.5" r="6.6" fill="#40bcf4" style="mix-blend-mode:screen"/></g></svg></a>`;}
 function channelControl(show){const hint=show.basis==='title_duration'?`<span class="match-hint" title="${escapeHTML(matchHintText(show.matchReason))}" aria-label="${escapeHTML(matchHintText(show.matchReason))}"> ≈</span>`:'';const name=typeof show.channel==='string'?show.channel:'';if(!name.trim())return `<span class="channel">${hint}</span>`;return `<span class="channel"><button type="button" class="channel-filter" data-channel="${escapeHTML(name)}" title="Добавить канал «${escapeHTML(name)}» в фильтр" aria-label="Добавить канал «${escapeHTML(name)}» в фильтр">${escapeHTML(name)}</button>${hint}</span>`;}
+// ADR 0284 (AIR-1045): on the film page a channel leads to the guide filtered by `channel_id`, never by name; a show without an id stays plain text.
+// A plain click is handled in `onMovieClick`; a modified click follows the href.
+function filmChannelLink(show){
+ const hint=show.basis==='title_duration'?`<span class="match-hint" title="${escapeHTML(matchHintText(show.matchReason))}" aria-label="${escapeHTML(matchHintText(show.matchReason))}"> ≈</span>`:'';
+ const name=typeof show.channel==='string'?show.channel:'',id=show.channelId==null?'':String(show.channelId);
+ if(!name.trim())return `<span class="channel">${hint}</span>`;
+ if(!id)return `<span class="channel">${escapeHTML(name)}${hint}</span>`;
+ const href=ReturnHome.withReturn('/guide?channel='+encodeURIComponent(id),ReturnHome.homeOf(ReturnHome.fromSearch(new URL(String(window.location?.href||''),'https://iptv.local').search)));
+ return `<span class="channel"><a class="channel-filter" href="${escapeHTML(href)}" data-film-channel="${escapeHTML(id)}" title="Открыть программу канала «${escapeHTML(name)}»">${escapeHTML(name)}</a>${hint}</span>`;
+}
 function row(show){const start=showStart(show),date=new Date(start),time=new Intl.DateTimeFormat('ru',{timeZone:'Europe/Madrid',hour:'2-digit',minute:'2-digit'}).format(date);return `<div class="show-row">${channelControl(show)}<time class="show-time" datetime="${date.toISOString()}">${madridStamp(start,{day:'numeric',month:'short'})}<b>${time}</b></time></div>`;}
 function compareShows(type){return (a,b)=>{const rank=(state.channels.has(a.channel)?0:1)-(state.channels.has(b.channel)?0:1);if(rank)return rank;return type==='archive'?showStart(b)-showStart(a):showStart(a)-showStart(b);};}
 function group(film,type){const life=filmLifecycle(film);const shows=[...(type==='archive'?life.archive:life.ahead)].sort(compareShows(type));if(!shows.length)return '';return `<section class="show-group ${type}"><div class="group-title"><span>${type==='archive'?'АРХИВ':'ДАЛЬШЕ'}</span><span class="show-count">${shows.length} ${showWord(shows.length)}</span></div>${row(shows[0])}${shows.length>1?`<details class="more"><summary>Ещё ${shows.length-1} ${showWord(shows.length-1)}</summary>${shows.slice(1).map(row).join('')}</details>`:''}</section>`;}
@@ -1383,9 +1403,13 @@ function startedButton(film,labeled=false){
  const caption=on?'Просмотр начат':'Начал просмотр';
  return `<div class="started-action"><button type="button" class="started-button" data-started-id="${escapeHTML(id)}" aria-pressed="${on}" aria-busy="${busy}" aria-label="${labeled?caption:on?'Снять отметку «Начал смотреть»':'Начал смотреть'}: ${escapeHTML(filmTitleView(film).text)}" title="${labeled?caption:on?'Снять отметку «Начал смотреть»':'Отметить начатый просмотр'}" ${!startedReady||busy?'disabled':''}><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></svg>${labeled?`<span>${caption}</span>`:''}</button></div>`;
 }
+// AIR-1050 (ADR 0285): the «Особо жду» bell and its line, from public/anticipated.js. A page without that script draws neither.
+const anticipationIds=(film,routeId)=>[routeId||filmPermalinkId(film),...anticipatedFilmIds(film)];
+function bellHTML(film,options={},routeId){return typeof anticipatedButton==='function'?anticipatedButton(anticipationIds(film,routeId),{title:filmTitleView(film).text,...options}):'';}
+function filmActionsHTML(film){return `${letterboxdLink(film,{catalog:!!film.catalogRoute||!!film.catalogOnly})}${filmSupportsStarted(film)?startedButton(film,true):''}${bellHTML(film,{labeled:true},filmScreen)}${typeof anticipatedNote==='function'?anticipatedNote(anticipationIds(film,filmScreen)):''}`;}
 function progressError(message){const text=$('#progress-error-text'),box=$('#progress-error');if(text)text.textContent=message;if(box)box.hidden=!message;const film=$('#film-screen-progress');if(film){film.textContent=message;film.hidden=!message;}}
 async function loadStarted(options={}){if(startedLoading||savingStarted.size)return 'busy';startedLoading=true;try{const r=await fetch('/api/started');if(!r.ok)throw new Error();const data=await r.json();if(!Array.isArray(data.ids))throw new Error();const next=new Set(data.ids.map(String)),wasReady=startedReady,same=next.size===startedIds.size&&[...next].every(id=>startedIds.has(id));startedIds=next;startedReady=true;$('#started-only').disabled=false;progressError('');if(!same||!wasReady){renderPreservingScroll();if(guideScreen&&typeof GuidePage!=='undefined')GuidePage.paint();}return true;}catch{if(!options.quiet)progressError('Не удалось загрузить отметки просмотра. Повтори попытку.');return false;}finally{startedLoading=false;}}
-function refreshFilmStarted(id){if(guideScreen&&typeof GuidePage!=='undefined')GuidePage.paint();const film=currentFilm(),actions=$('#film-screen-actions');if(!filmScreen||!film||!filmSupportsStarted(film)||String(film.id)!==String(id))return;if(!film||!actions)return;actions.innerHTML=`${letterboxdLink(film)}${startedButton(film,true)}`;const button=document.querySelector(`#film-screen [data-started-id="${String(id).replace(/"/g,'')}"]`);button?.focus?.({preventScroll:true});}
+function refreshFilmStarted(id){if(guideScreen&&typeof GuidePage!=='undefined')GuidePage.paint();const film=currentFilm(),actions=$('#film-screen-actions');if(!filmScreen||!film||!filmSupportsStarted(film)||String(film.id)!==String(id))return;if(!film||!actions)return;actions.innerHTML=filmActionsHTML(film);const button=document.querySelector(`#film-screen [data-started-id="${String(id).replace(/"/g,'')}"]`);button?.focus?.({preventScroll:true});}
 async function toggleStarted(id){if(!startedReady||startedLoading||savingStarted.has(id))return;const film=(films||[]).find(item=>String(item.id)===String(id));if(film&&!filmSupportsStarted(film))return;const next=!startedIds.has(id);savingStarted.add(id);progressError('');render();refreshFilmStarted(id);try{const r=await fetch('/api/started',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id,started:next})});if(!r.ok)throw new Error();const data=await r.json();if(data.id!==id||data.started!==next)throw new Error();next?startedIds.add(id):startedIds.delete(id);loadEvents();}catch{progressError('Не удалось сохранить отметку. Нажми на глаз ещё раз, чтобы повторить.');}finally{savingStarted.delete(id);render();refreshFilmStarted(id);}}
 function confidenceText(value){return {low:'низкая',medium:'средняя',high:'высокая'}[value]||'';}
 // Optional evidence assessment. Absent on every live DTO today, so the forecast line stays the model
@@ -1505,7 +1529,7 @@ function filmShowRow(show,info,{until=false}={}){
  if(phase==='on_air')note=`<span class="show-phase">В эфире${info.end!==null?` до ${madridStamp(info.end,hm)}`:''}</span>`;
  else if(phase==='unknown')note='<span class="show-phase">Окончание неизвестно</span>';
  else if(phase==='archive'&&until)note=`<span class="show-phase">архив до ${madridStamp(show.start+72*3600000)}</span>`;
- return `<div class="show-row${phase?` is-${phase.replace('_','-')}`:''}"${phase?` data-phase="${phase}"`:''}>${channelControl(show)}<time class="show-time" datetime="${new Date(show.start).toISOString()}">${madridStamp(show.start,{day:'numeric',month:'short'})}<b>${madridStamp(show.start,hm)}</b></time>${note}</div>`;
+ return `<div class="show-row${phase?` is-${phase.replace('_','-')}`:''}"${phase?` data-phase="${phase}"`:''}>${filmChannelLink(show)}<time class="show-time" datetime="${new Date(show.start).toISOString()}">${madridStamp(show.start,{day:'numeric',month:'short'})}<b>${madridStamp(show.start,hm)}</b></time>${note}</div>`;
 }
 function filmShowGroup(title,kind,rows,cap=FILM_SHOW_CAP){
  if(!rows.length)return '';
@@ -1795,7 +1819,7 @@ function filmHistoryAction(action){
 // The film page poster with the shared «Скоро» badge over all of the film's shows; also refreshed on its own when the clock moves a film out of `soon`.
 function filmPosterHTML(film){return (film.poster?`<img class="film-page-poster" src="${escapeHTML(film.poster)}" alt="Постер ${escapeHTML(film.original||film.title||'')}" width="220" height="330" referrerpolicy="no-referrer">`:`<div class="film-page-poster no-poster" aria-label="Постер недоступен">${escapeHTML(film.year||'Кино')}</div>`)+soonBadge(film);}
 function refreshFilmPoster(){const poster=$('#film-poster'),film=typeof currentFilm==='function'?currentFilm():null;if(poster&&film)poster.innerHTML=filmPosterHTML(film);}
-function fillFilmPage(film){const poster=$('#film-poster'),original=$('#film-screen-original'),meta=$('#film-screen-meta'),genres=$('#film-screen-genres'),actions=$('#film-screen-actions');if(!film){for(const id of ['film-poster','film-screen-original','film-screen-meta','film-screen-genres','film-screen-actions','film-screen-score','film-screen-history','film-screen-synopsis','film-screen-fingerprint','film-compare-result','film-screen-availability','film-similar-cards'])setFilmHtml(id,'');renderFilmPeople(null);const similar=$('#film-similar');if(similar)similar.hidden=true;similarMarkup='';{const compare=$('#film-compare');if(compare)compare.hidden=true;}if(original)original.textContent='';if(meta)meta.textContent='';if(genres)genres.textContent='';return;}if(poster)poster.innerHTML=filmPosterHTML(film);if(original)original.textContent=film.original&&film.original!==filmTitleView(film).text?film.original:'';const bits=[];if(film.year)bits.push(String(film.year));if(Number(film.runtime)>0)bits.push(`${Math.round(Number(film.runtime))} мин`);if(meta)meta.textContent=bits.join(' · ');if(genres)genres.textContent=(film.genres||[]).filter(Boolean).join(' · ');const catalogRoute=!!film.catalogRoute,catalog=catalogRoute||!!film.catalogOnly,compare=$('#film-compare');if(compare)compare.hidden=catalogRoute;if(actions)actions.innerHTML=`${letterboxdLink(film,{catalog})}${filmSupportsStarted(film)?startedButton(film,true):''}`;setFilmHtml('film-screen-score',filmScore(film));setFilmHtml('film-screen-history',filmHistorySection(film));setFilmHtml('film-screen-synopsis',catalogRoute&&!film.typedDetail&&!film.read?'':filmSynopsis(film));renderFilmPeople(film);setFilmHtml('film-screen-fingerprint',filmFingerprint(film));setFilmHtml('film-compare-result',catalogRoute?'':filmCompare(film));setFilmHtml('film-screen-availability',filmAvailability(film));renderSimilar();}
+function fillFilmPage(film){const poster=$('#film-poster'),original=$('#film-screen-original'),meta=$('#film-screen-meta'),genres=$('#film-screen-genres'),actions=$('#film-screen-actions');if(!film){for(const id of ['film-poster','film-screen-original','film-screen-meta','film-screen-genres','film-screen-actions','film-screen-score','film-screen-history','film-screen-synopsis','film-screen-fingerprint','film-compare-result','film-screen-availability','film-similar-cards'])setFilmHtml(id,'');renderFilmPeople(null);const similar=$('#film-similar');if(similar)similar.hidden=true;similarMarkup='';{const compare=$('#film-compare');if(compare)compare.hidden=true;}if(original)original.textContent='';if(meta)meta.textContent='';if(genres)genres.textContent='';return;}if(poster)poster.innerHTML=filmPosterHTML(film);if(original)original.textContent=film.original&&film.original!==filmTitleView(film).text?film.original:'';const bits=[];if(film.year)bits.push(String(film.year));if(Number(film.runtime)>0)bits.push(`${Math.round(Number(film.runtime))} мин`);if(meta)meta.textContent=bits.join(' · ');if(genres)genres.textContent=(film.genres||[]).filter(Boolean).join(' · ');const catalogRoute=!!film.catalogRoute,compare=$('#film-compare');if(compare)compare.hidden=catalogRoute;if(actions)actions.innerHTML=filmActionsHTML(film);setFilmHtml('film-screen-score',filmScore(film));setFilmHtml('film-screen-history',filmHistorySection(film));setFilmHtml('film-screen-synopsis',catalogRoute&&!film.typedDetail&&!film.read?'':filmSynopsis(film));renderFilmPeople(film);setFilmHtml('film-screen-fingerprint',filmFingerprint(film));setFilmHtml('film-compare-result',catalogRoute?'':filmCompare(film));setFilmHtml('film-screen-availability',filmAvailability(film));renderSimilar();}
 // The programme filter knows only the people of the loaded programme: for anyone else the control would do nothing, so it is not drawn.
 const creditFilterIds=new WeakMap();
 function creditFilterable(key,id){
@@ -1905,7 +1929,7 @@ function card(film){
   badges:catalogBadge(film)+soonBadge(film),
   titleLink:`<a class="film-open" href="${filmPath(film)}" data-film-id="${escapeHTML(filmPermalinkId(film))}">${filmTitleHTML(film)}</a>`,
   flags:lastChanceBadge(film),
-  tail:`<div class="screenings">${state.period!=='soon'?group(film,'archive'):''}${state.period!=='archive'?group(film,'future'):''}</div>${!periodShows(film,'all').length?'<p class="archive-only">Нет показов в текущем окне программы</p>':''}${filmSupportsStarted(film)?startedButton(film):''}`});
+  tail:`<div class="screenings">${state.period!=='soon'?group(film,'archive'):''}${state.period!=='archive'?group(film,'future'):''}</div>${!periodShows(film,'all').length?'<p class="archive-only">Нет показов в текущем окне программы</p>':''}${filmSupportsStarted(film)?startedButton(film):''}${bellHTML(film)}`});
 }
 // One show of the guide: channel, date, time, status. Labels come from the shared per-show phase; an estimated end is marked «≈».
 function guideShowBlock(show,runtime,now){
@@ -2627,9 +2651,10 @@ function findsCard(film,now=nowMs(),scope=findsScope(),context=null){
  return `<article class="finds-card${scores.includes('score-actual')&&scores.includes('score-predicted')?' has-both-scores':''}" data-finds-film="${escapeHTML(film.id)}">${scores}<div class="film-head"><div class="finds-poster">${catalogIsDiscoveryNew(film)?'<span class="finds-badge" title="Находка вне твоего watchlist" aria-label="Находка вне watchlist">NEW</span>':''}${airing.availability?.state==='soon'?soonBadge(film,{now,shows:findsWindowShows(film,now,scope)}):''}${poster}</div><div class="film-info"><h3>${title}${letterboxdLink(film,{catalog:true})}</h3>${original?`<p class="original">${escapeHTML(original)}</p>`:''}<span class="film-year">${escapeHTML(String(film.year||'Год не указан'))}${Number(film.runtime)>0?` · ${Math.round(Number(film.runtime))} мин`:''}</span><div class="film-tags">${(film.genres||[]).map(escapeHTML).join(' · ')}</div></div></div>${labels.length?`<div class="film-moods finds-labels">${labels.map(label=>`<span>${escapeHTML(label)}</span>`).join('')}</div>`:''}${match?`<p class="finds-match">Совпадает с фильтрами: ${escapeHTML(match)}</p>`:''}<p class="finds-airing" data-airing="${airing.kind}">${escapeHTML(airing.text)}</p>${findsMarkAction(film)}</article>`;
 }
 function findsMarkAction(film){
- if(!findsSource.watchedMarkEnabled||!film.tmdbId)return '';
+ const bell=bellHTML(film);
+ if(!findsSource.watchedMarkEnabled||!film.tmdbId)return bell?`<div class="finds-actions">${bell}</div>`:'';
  const mark=findsMarks.get(String(film.tmdbId)),saving=mark?.state==='saving',title=filmTitleView(film).text;
- return `<div class="finds-actions"><button type="button" class="finds-watched" data-finds-watched="${escapeHTML(String(film.tmdbId))}" ${saving?'disabled aria-busy="true"':''} aria-label="Отметить «${escapeHTML(title)}» как просмотренный">${saving?'Сохраняю…':'Смотрел'}</button>${mark?.state==='error'?`<span class="finds-mark-error" role="alert">${escapeHTML(mark.message)}</span>`:''}</div>`;
+ return `<div class="finds-actions"><button type="button" class="finds-watched" data-finds-watched="${escapeHTML(String(film.tmdbId))}" ${saving?'disabled aria-busy="true"':''} aria-label="Отметить «${escapeHTML(title)}» как просмотренный">${saving?'Сохраняю…':'Смотрел'}</button>${mark?.state==='error'?`<span class="finds-mark-error" role="alert">${escapeHTML(mark.message)}</span>`:''}${bell}</div>`;
 }
 function findsNoticeHTML(){
  if(!findsNotice)return '';
@@ -2642,6 +2667,8 @@ async function postWatchedMark(tmdbId,watched){
  const response=await fetch('/api/catalog/watched',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({tmdbId,watched})});
  const data=await response.json().catch(()=>null);
  if(!response.ok||!data||typeof data.watched!=='boolean')throw new Error(data?.code==='film_not_in_catalog'?'Фильм уже не в каталоге, обновляю «Находки»':'Не удалось сохранить, попробуй ещё раз');
+ // A «смотрел» mark ends an «Особо жду» subscription on the server (ADR 0285 decision 4).
+ if(typeof reloadAnticipated==='function')reloadAnticipated();
  return data;
 }
 async function markFindWatched(tmdbId){
@@ -3010,6 +3037,8 @@ function addChannelFilter(name){
 function onMovieClick(event){
  const personLink=event.target.closest?.('a[data-person-link]');
  if(personLink){if(!plainFilmActivation(event))return;event.preventDefault?.();openPersonRoute(personLink.getAttribute('href'));return;}
+ const filmChannel=event.target.closest?.('a[data-film-channel]');
+ if(filmChannel){if(!plainFilmActivation(event))return;event.preventDefault?.();openGuide(filmChannel.dataset.filmChannel);return;}
  const channel=event.target.closest?.('[data-channel]');
  if(channel){event.preventDefault?.();event.stopPropagation?.();addChannelFilter(channel.dataset.channel);return;}
  const mark=event.target.closest?.('[data-started-id]');
@@ -3204,13 +3233,20 @@ function withCast(data){
 const CAST_FRESH_MS=15*60*1000;
 let castRead={key:'',at:0},castWaiting=false;
 const castKey=()=>JSON.stringify([report?.publishedAt??null,report?.personReader??null,(report?.films||[]).map(film=>String(film.id))]);
+const CAST_STORE='iptv.programmeCast';
+function storedCast(key){
+ try{const kept=JSON.parse(window.localStorage?.getItem(CAST_STORE)||'null');return kept?.key===key&&Date.now()-kept.at<CAST_FRESH_MS?kept:null;}catch{return null;}
+}
+function storeCast(value){try{window.localStorage?.setItem(CAST_STORE,JSON.stringify(value));}catch{/* a full or blocked store only costs the next page a read */}}
 function loadProgrammeCast(){
  return heavyTurn('cast',async signal=>{
   try{
    if(castRead.key===castKey()&&Date.now()-castRead.at<CAST_FRESH_MS)return true;
-   const ids=(report?.films||[]).map(film=>String(film.id)),next=new Map();
-   let personReader=null;
-   for(let at=0;at<ids.length;at+=CAST_IDS_PER_READ){
+   const ids=(report?.films||[]).map(film=>String(film.id));
+   // Every page of this browser shares the last read, so opening the next film page does not read the whole programme's names again.
+   const stored=storedCast(castKey());
+   let next=new Map(stored?.films||[]),personReader=stored?.personReader??null,readAt=stored?.at??null;
+   if(!stored)for(let at=0;at<ids.length;at+=CAST_IDS_PER_READ){
     const response=await fetch('/api/programme?cast=only&ids='+encodeURIComponent(ids.slice(at,at+CAST_IDS_PER_READ).join(',')),signal?{signal}:undefined);
     if(!response.ok)return false;
     const body=await response.json();
@@ -3222,7 +3258,8 @@ function loadProgrammeCast(){
    programmeCast=next;programmeCastFence=JSON.stringify(personReader);
    const films=report.films.map(film=>{const bare={...film};for(const field of CAST_FIELDS)delete bare[field];return bare;});
    if(installProgramme(withCast({...report,films,...(personReader?{personReader}:{})}))&&programmeReady){updateFacetOptions();renderPreservingScroll();if(filmScreen)renderFilmShell();}
-   castRead={key:castKey(),at:Date.now()};
+   castRead={key:castKey(),at:readAt??Date.now()};
+   if(!stored)storeCast({key:castRead.key,at:castRead.at,personReader,films:[...next]});
    return true;
   }catch{return false;}
  });
@@ -3341,6 +3378,7 @@ async function init(){
  redirectCatalogLink();
  bindControls();
  initCatalogSearch();
+ if(typeof startAnticipated==='function')startAnticipated();
  // A direct link or a reload marks its section before anything is read.
  syncReturnLink();
  if(guideRequested())applyGuideScreen(true,'load');
@@ -3353,7 +3391,7 @@ async function init(){
  loadStarted();
  // AIR-993: a page opened on a film or a person reads the rest of the main page only once it has stayed open for a moment (or is left for the main page or
  // Events), so passing through several pages does not start all the large reads for each of them.
- if(filmScreen||personScreen||guideScreen){deferredLoads=loadPageBackground;deferredTimer=typeof setTimeout==='function'?setTimeout(runDeferredLoads,DEEP_PAGE_DWELL_MS):null;if(deferredTimer===null)runDeferredLoads();}
+ if(filmScreen||personScreen||guideScreen){deferredLoads=loadPageBackground;armDeferredLoads();}
  else loadPageBackground();
  startLiveRefresh();
  // A failed first programme read is retried once soon instead of waiting for the next poll; a later success restores the normal view.
@@ -3375,6 +3413,13 @@ function loadPageBackground(){
 }
 // A step from a film to a person (or back) closes one screen before it opens the other, so the check waits until the whole step is done.
 function runDeferredLoadsOnLeaving(){Promise.resolve().then(()=>{if(!filmScreen&&!personScreen&&!guideScreen)runDeferredLoads();});}
+// The dwell counts only while the tab can be seen: pages opened into background tabs read nothing more until they are looked at.
+function armDeferredLoads(){
+ if(!deferredLoads||deferredTimer!==null)return;
+ if(document.hidden){document.addEventListener('visibilitychange',armDeferredLoads,{once:true});return;}
+ if(typeof setTimeout!=='function'){runDeferredLoads();return;}
+ deferredTimer=setTimeout(runDeferredLoads,DEEP_PAGE_DWELL_MS);
+}
 function runDeferredLoads(){
  const load=deferredLoads;if(!load)return;deferredLoads=null;
  if(deferredTimer!==null&&typeof clearTimeout==='function')clearTimeout(deferredTimer);deferredTimer=null;

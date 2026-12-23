@@ -5,7 +5,7 @@ import fs from 'node:fs';
 
 const MUTANTS=[
  ['two members of one Film are one row',"records.filter(record=>!seen.has(record.id)&&seen.add(record.id))","records"],
- ['the next page starts after the last served row',"found.length>limit?items[limit-1].storedId:members.next","members.next"],
+ ['the next page starts after the last served row',"const next=cut?items[limit-1].storedId:members.next;","const next=members.next;"],
  ['a cursor is bound to its queue and limit',"Object.keys(bound).every(name=>value?.[name]===bound[name])&&",""],
  ['the programme copy is read only for a search',"runId:query===null?null:members.runId","runId:members.runId"],
  ['the predictions queues are unavailable',"if(ADMIN_LIVE_FILM_UNAVAILABLE[queue])return unavailable(ADMIN_LIVE_FILM_UNAVAILABLE[queue]);",""],

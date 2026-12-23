@@ -321,7 +321,7 @@ The production entry is `scripts/ratings-domain-production.mjs`. The default is 
 | `discovery_decision` | The current decision, including `decision_hash` of the canonical JSON. |
 | `discovery_decision_history` | One row per committed hash for that observation. |
 | `discovery_admission` | Catalog admission, not a Film. `state` is `current`, `pending` or `superseded`. Unique on `(media_kind, tmdb_id)`. `media_kind` is `movie` or `tv`. |
-| `discovery_segment` | An imported archive segment: source key, SHA-256, item count, optional R2 key. |
+| `discovery_segment` | An imported archive segment: source key, SHA-256, item count, optional R2 key. It is not the current pointer of the R2 archive; that is still `epg/discovery-archive/v1/current.json` ([D1 head design](discovery-archive-head.md), no schema yet). |
 | `discovery_score` | The score preview for the current programme. `observation_key` is the primary key. Each write replaces the whole table (stale rows of a previous `programme_run_id` included), then inserts this chunk; a same-batch duplicate key is still `discovery_conflict` / `unique.discovery_score`. |
 | `discovery_intent` | One owner action: `reconsider`, `identity_assign`, `identity_reject` or (schema 27) `identity_revoke`. `state` is `approved`, `running` or `receipt`. |
 
@@ -1148,4 +1148,12 @@ Migration `0065_person_enrichment.sql` ([AIR-756](https://trello.com/b/HODRHtcO/
 
 - `monitor_control`: one row (`id = 1`), seeded by the migration. Contract version, `imported_at` and `import_source` (empty until the import), lease token and expiry, the status projection (`status_overall`, `status_streams`), the progress, unknown-since and Producer clocks, `ratings_superseded`, delivery hold and last failure, test stamp, cancelled counter, queue sequence, `heartbeat_at`.
 - `monitor_incident`: one row per `issue_key`, phase `open` (alert accounting, optionally a pending alert, reminder or escalation) or `recovering` (a pending recovery and no accounting). The `msg_*` columns are the single pending message.
+
+## Film anticipation («Особо жду») (Accepted, AIR-1047; 0095, not applied)
+
+[`migrations/0095_film_anticipation.sql`](../../../migrations/0095_film_anticipation.sql) carries decision 1 of [ADR 0285](../../adr/0285-anticipated-films-are-a-separate-owner-preference.md): STRICT `film_anticipation` (`film_id` primary key referencing `film`, `subscribed_at` 24-character UTC epoch, `subscribed_on` Europe/Madrid date). One row is one subscription; there is no state, history or queue. The table holds owner intent only.
+
+- **Active subscription.** One statement, `ACTIVE_ANTICIPATION_SQL` in [`src/film-anticipation.js`](../../../src/film-anticipation.js): a row is active unless a `personal_viewing` of the Film has a watched date after `subscribed_on` and was first observed after `subscribed_at`. A consumed row is inert.
+- **Writers.** `POST /api/anticipated`, the manual watched mark (delete, same batch as the fact) and `mergeFilms` (moves the row to the survivor). Before the table exists the mark and merges behave as before and the [route](../api/anticipated.md) answers `503`.
+- **Code rollback.** The table stays, unread. A merge run by older code is refused by the foreign key if the retired Film has a row.
 

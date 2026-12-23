@@ -235,6 +235,7 @@ html.film-screen .status-footer,html.events-screen .status-footer{margin-top:28p
 .film-show-list{display:flex;flex-direction:column;margin-top:8px}
 .film-show-list .show-row{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:12px;align-items:baseline;border-top:1px solid var(--line);padding:10px 0}
 .film-show-list .channel{min-width:0;overflow-wrap:anywhere}
+.film-show-list a.channel-filter{text-decoration:none}
 .film-show-list .is-on-air{background:#232b22;margin:0 -8px;padding-left:8px;padding-right:8px;border-radius:8px}
 #film-screen-identity{display:none}
 .film-similar[hidden]{display:none}
@@ -329,6 +330,9 @@ html:not(.film-screen):not(.events-screen) .workspace.is-catalog .results>:not(#
 .catalog-search[hidden]{display:none}
 .catalog-head{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px 16px;margin:0 0 8px}
 .catalog-head h2{font-size:18px;margin:0}
+.catalog-anticipated{display:flex;align-items:center;gap:8px;margin-left:auto;font-size:14px;cursor:pointer}
+.catalog-anticipated input{width:18px;height:18px;accent-color:var(--lime)}
+.catalog-anticipated input:focus-visible{outline:2px solid var(--lime);outline-offset:3px}
 .catalog-sort{display:flex;align-items:center;gap:8px;font-size:13px;color:var(--muted)}
 .catalog-sort select{font:inherit;font-size:14px;color:var(--text);background:var(--surface);border:1px solid #465044;border-radius:6px;padding:8px;max-width:100%;cursor:pointer}
 .catalog-status{min-height:1.5em;margin:0 0 14px;font-size:14px;color:var(--muted)}
@@ -371,3 +375,22 @@ html:not(.film-screen):not(.events-screen) .workspace.is-catalog .results>:not(#
 .catalog-card .poster{width:78px;height:117px}.catalog-button{width:100%}}
 
 .search-scopes[hidden]{display:none}
+/* AIR-1050: the «Особо жду» bell (public/anticipated.js). */
+.anticipated{display:inline-flex;flex-wrap:wrap;align-items:center;gap:6px 10px;position:relative;z-index:2}
+.anticipated-button{width:42px;height:42px;flex:none;display:inline-flex;align-items:center;justify-content:center;gap:8px;padding:0;border:1px solid #46594b;border-radius:10px;background:#202a20;color:var(--lime);font:inherit;cursor:pointer}
+.anticipated-button:hover:not([aria-disabled=true]){border-color:var(--lime);background:#2d3b25}
+.anticipated-button:focus-visible{outline:2px solid var(--lime);outline-offset:2px}
+.anticipated-button[aria-pressed=true],.anticipated-button[aria-pressed=true]:hover:not([aria-disabled=true]){background:var(--lime);border-color:var(--lime);color:#1b2515}
+.anticipated-button[aria-pressed=true] .anticipated-shape{fill:currentColor}
+.anticipated-button[aria-disabled=true]{opacity:.45;border-style:dashed;cursor:not-allowed}
+.anticipated-button[aria-busy=true]{opacity:.55;border-style:solid;cursor:progress}
+.anticipated-message{font-size:12px;color:#ffb4a8}.anticipated-message[hidden]{display:none}
+.movie-card .anticipated{position:absolute;right:18px;bottom:16px}
+.movie-card>.started-action~.anticipated{right:68px}
+.movie-card .anticipated-message{position:absolute;right:0;bottom:calc(100% + 4px);width:max-content;max-width:230px;padding:5px 9px;border-radius:7px;background:#2c211d}
+.finds-actions .anticipated{margin-left:auto;justify-content:flex-end}
+.finds-actions .anticipated-message{order:-1}
+.film-screen .anticipated-button{width:auto;height:auto;min-height:44px;padding:0 16px;border-color:#6d7c62;color:var(--text);font-size:15px;background:transparent}
+.film-screen .anticipated-button[aria-pressed=true]{background:var(--lime);border-color:var(--lime);color:#1b2515}
+.anticipated-note{flex-basis:100%;margin:0;font-size:13px;color:var(--muted)}.anticipated-note[hidden]{display:none}
+@media(max-width:760px){.movie-card .anticipated{right:16px;bottom:14px}.movie-card>.started-action~.anticipated{right:66px}.film-hero-actions .anticipated{display:flex}.film-hero-actions .anticipated-button{width:100%}.anticipated-note{flex-basis:auto}}

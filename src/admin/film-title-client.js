@@ -3,8 +3,10 @@
 // the browser session is the only authorization.
 async function adminSaveFilmTitle(storedId,body){
  let response;
+ if(typeof adminForgetWalk==='function')adminForgetWalk();
  try{response=await fetch(ADMIN_API+'/films/'+encodeURIComponent(storedId)+'/title-review',{method:'POST',headers:{Accept:'application/json','Content-Type':'application/json','X-IPTV-Admin-Action':'film_title_review'},credentials:'same-origin',body:JSON.stringify(body)});}
  catch{return {ok:false,status:0,error:'network',body:null};}
+ finally{if(typeof adminForgetWalk==='function')adminForgetWalk();}
  let payload=null;
  try{payload=await response.json();}catch{payload=null;}
  const reason=payload&&(payload.reason||payload.error)||null;
