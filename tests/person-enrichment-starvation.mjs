@@ -7,7 +7,7 @@ import {spawnSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 import {d1Standin} from './d1-standin.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
-import * as D from '../src/catalog-enrichment-drain.js';
+import * as E from '../src/person-enrichment-executor.js';
 import * as Members from '../src/canonical-person-store.js';
 import * as Membership from '../src/canonical-person-membership.js';
 import * as PStore from '../src/person-enrichment-store.js';
@@ -64,23 +64,25 @@ const provider=()=>{const calls=[];const impl=async url=>{url=String(url);calls.
   if((m=/movie\/(\d+)/.exec(url)))return res(movie(Number(m[1])));
   return res({results:{bindings:[]}});};
  impl.calls=calls;impl.persons=()=>calls.map(url=>/\/3\/person\/(\d+)/.exec(url)?.[1]).filter(Boolean);return impl;};
-const run=(w,fetchImpl,over={})=>D.drain(w.env,{runId:'run-'+(tick++)+'-'+Math.random().toString(16).slice(2,8),clock,tools:{},fetchImpl,...over});
+const run=(w,fetchImpl,over={})=>E.drainPerson(w.env,{runId:'run-'+(tick++)+'-'+Math.random().toString(16).slice(2,8),clock,fetchImpl,budget:STEP,...over});
 const exec=(w,text)=>{const r=sqlite(w.file,text);assert.equal(r.status,0,r.stderr);};
 const one=(w,text)=>rows(w.file,text)[0].n;
-const STEP={...D.BUDGET,statements:2500,handoverAt:1500}; // the production Workflow step slice
+const STEP={statements:2500,sliceMs:1e9}; // the test clock moves per reading: the statement budget bounds a slice
+const BIG={statements:20000,sliceMs:1e9};
+const UNITS=5;
 // `history` Persons with a key, already admitted; `backlog` bootstrap admissions still pending; `demoted` Persons whose admission sits at the BACK of the FIFO with the demotion re-arm behind it
 async function starved({history=0,backlog=0,demoted=[],films=[]}={}){
  const w=await world();
  exec(w,"UPDATE enrichment_signal SET cause_ref='bootstrap' WHERE kind='person_admitted'");
- await run(w,provider(),{budget:STEP});
+ await run(w,provider());
  for(let i=0;i<history;i++)await addPerson(w,{id:'person:tmdb_actor/'+(100+i),roleId:'tmdb_actor/'+(100+i),tmdb:String(100+i)});
  if(history){
   exec(w,"UPDATE enrichment_signal SET cause_ref='bootstrap' WHERE state='pending' AND kind IN ('person_admitted','person_changed')");
   const lease='lease-seed';
-  exec(w,`INSERT INTO projection_run (projection,lease_id,lease_until,started_at) VALUES ('catalog_enrichment','${lease}','2099-01-01T00:00:00.000Z','${T}') ON CONFLICT(projection) DO UPDATE SET lease_id='${lease}',lease_until='2099-01-01T00:00:00.000Z';`);
+  exec(w,`INSERT INTO projection_run (projection,lease_id,lease_until,started_at) VALUES ('person_enrichment','${lease}','2099-01-01T00:00:00.000Z','${T}') ON CONFLICT(projection) DO UPDATE SET lease_id='${lease}',lease_until='2099-01-01T00:00:00.000Z';`);
   const generation=Number(rows(w.file,'SELECT generation g FROM catalog_enrichment_control')[0].g);
   for(let pass=0;pass<10;pass++)if(!await Lane.consumeSignals(w.env,{scope:await Lane.scopeOn(w.env),generation,leaseId:lease,now:clock(),canStart:()=>true,limit:200}))break;
-  exec(w,"UPDATE projection_run SET lease_id=NULL,lease_until=NULL WHERE projection='catalog_enrichment'");
+  exec(w,"UPDATE projection_run SET lease_id=NULL,lease_until=NULL WHERE projection='person_enrichment'");
  }
  if(backlog)exec(w,[...Array(backlog)].map((_,i)=>`INSERT INTO person (id,role_id,contract_version,updated_at) VALUES ('person:tmdb_actor/${5000+i}','tmdb_actor/${5000+i}',1,'${T}');`).join('')+"UPDATE enrichment_signal SET cause_ref='bootstrap',armed_at='2026-12-01T00:00:00.000Z' WHERE state='pending';");
  for(const n of demoted){
@@ -92,34 +94,29 @@ async function starved({history=0,backlog=0,demoted=[],films=[]}={}){
  return w;
 }
 
-// 1. A large pending Person backlog and Film work: EVERY step commits Person units (the floor; with 0092 the first step, which also drains the whole 40-signal Film inbox, has budget for only 3 of the 5), admission does not take the step, the Film is worked and the handover budget holds
+// 1. A large pending Person backlog: EVERY slice commits Person units and admits signals inside its share and budget. No Film is involved (ADR 0288): the executor never touches the Film queue
 {
- const films=[...Array(40)].map((_,i)=>700+i);
- const w=await starved({history:40,backlog:1500,films});
+ const w=await starved({history:40,backlog:1500,films:[700,701]});
  const fetchImpl=provider();
  const before=one(w,"SELECT COUNT(*) n FROM enrichment_signal WHERE kind='person_admitted' AND state='pending'");
- let admitted=0;const seen=[];
- for(let step=0;step<4;step++){
-  const result=await run(w,fetchImpl,{budget:STEP});
-  assert.ok(result.counts.personUnits>=(APPLIED&&step===0?3:D.BUDGET.personFloor),'step '+step+': '+JSON.stringify(result.counts));
-  assert.ok(result.counts.films>=1,'step '+step+': Film live work runs in the same step');
-  assert.ok(result.counts.committedLive>=1);
-  assert.ok(result.counts.personSignals>0&&result.counts.personSignals<=80,'admission continues inside its share: '+result.counts.personSignals);
-  assert.ok(result.counts.statements<=STEP.statements,'the step budget holds: '+result.counts.statements);
-  admitted+=result.counts.personSignals;seen.push([result.stop,result.counts.personUnits,result.counts.personSignals,result.counts.films,result.counts.statements,result.counts.steps]);
+ for(let step=0;step<3;step++){
+  const result=await run(w,fetchImpl);
+  assert.equal(result.stop,'budget',JSON.stringify(result));
+  assert.ok(result.counts.personUnits>=UNITS,'step '+step+': '+JSON.stringify(result.counts));
+  assert.ok(result.counts.personSignals>0,'admission continues');
+  assert.ok(result.counts.statements<=STEP.statements,'the slice budget holds: '+result.counts.statements);
  }
- assert.ok(one(w,"SELECT COUNT(*) n FROM enrichment_signal WHERE kind='person_admitted' AND state='pending'")<before,'the backlog shrinks'); // Films admit new Persons too
- console.log('AIR-1003 steps [stop, personUnits, personSignals, films, statements, picks]',JSON.stringify(seen),'tmdb names',one(w,"SELECT COUNT(*) n FROM person_localization_source WHERE source='tmdb'"));
- assert.ok(admitted<=320);
- assert.ok(one(w,"SELECT COUNT(*) n FROM person_localization_source WHERE source='tmdb'")>=D.BUDGET.personFloor,'names are written');
+ assert.ok(one(w,"SELECT COUNT(*) n FROM enrichment_signal WHERE kind='person_admitted' AND state='pending'")<before,'the backlog shrinks');
+ assert.equal(one(w,"SELECT COUNT(*) n FROM enrichment_signal WHERE kind='admitted' AND state='pending'"),2,'Film signals are left to the Film drain');
+ assert.equal(one(w,"SELECT COUNT(*) n FROM catalog_enrichment_tick WHERE tick_id LIKE 'person:%' AND state='finished'"),4);
 }
 
 // 2. Demoted Persons go first: their admission and re-arm leave the back of the FIFO, their lookups precede every other history unit, and the Person row stays history (the AI fallback needs it)
 {
  const demoted=[900,901,902];
- const w=await starved({history:40,backlog:300,demoted,films:[801,802]});
+ const w=await starved({history:40,backlog:300,demoted});
  const fetchImpl=provider();
- const result=await run(w,fetchImpl,{budget:STEP});
+ const result=await run(w,fetchImpl);
  assert.equal(result.counts.personErrors,0,String(result.counts.lastError));
  assert.deepEqual(fetchImpl.persons().slice(0,3),demoted.map(String),'the demoted names are looked up first');
  for(const n of demoted){
@@ -135,16 +132,9 @@ async function starved({history=0,backlog=0,demoted=[],films=[]}={}){
  const asked=[];
  const runner=async(model,body)=>{const ids=[...body.messages[1].content.matchAll(/"id":"([^"]+)"/g)].map(m=>m[1]);asked.push(...ids);return {response:JSON.stringify(ids.map(id=>({id,ru:'Сон Кан Хо',confidence:'high'}))),usage:{prompt_tokens:10,completion_tokens:5}};};
  const silent=async url=>{const m=/\/3\/person\/(\d+)/.exec(String(url));return m?res({id:Number(m[1]),name:'Song',translations:{translations:[]},also_known_as:[],external_ids:{}}):res({results:{bindings:[]}});};
- for(let step=0;step<3&&!one(w,"SELECT COUNT(*) n FROM person_localization_source WHERE person_id='person:tmdb_actor/950' AND source='ai'");step++)await run(w,silent,{budget:STEP,personAi:runner});
+ for(let step=0;step<3&&!one(w,"SELECT COUNT(*) n FROM person_localization_source WHERE person_id='person:tmdb_actor/950' AND source='ai'");step++)await run(w,silent,{personAi:runner});
  assert.equal(one(w,"SELECT COUNT(*) n FROM person_localization_source WHERE person_id='person:tmdb_actor/950' AND source='ai'"),1);
  assert.equal(asked[0],'person:tmdb_actor/950');
-}
-
-// 4. The admission share is work-conserving: with nothing else to do the inbox is drained past it
-{
- const w=await starved({backlog:150});
- const result=await run(w,provider(),{budget:{...D.BUDGET,statements:20000,handoverAt:15000,personSignalShare:0.001}});
- assert.equal(one(w,"SELECT COUNT(*) n FROM enrichment_signal WHERE kind='person_admitted' AND state='pending'"),0,JSON.stringify(result.counts));
 }
 
 // 5. The new reads are index searches: no scan of a table, and the inventory read is bounded to the `person_changed` range of the inbox key
@@ -165,64 +155,20 @@ async function starved({history=0,backlog=0,demoted=[],films=[]}={}){
  const w=await world();exec(w,'DROP TABLE person_enrichment_state;');
  const logged=[],warn=console.warn;console.warn=line=>logged.push(String(line));
  try{await run(w,provider());}finally{console.warn=warn;}
- const events=logged.map(line=>JSON.parse(line)).filter(item=>item.event==='catalog_enrichment_person_lane_failed');
+ const events=logged.map(line=>JSON.parse(line)).filter(item=>item.event==='person_enrichment_failed');
  assert.ok(events.length>=1);assert.deepEqual(Object.keys(events[0]).sort(),['class','code','event','name','stage']);
  assert.equal(logged.some(line=>/person_enrichment_state|SELECT|no such table/i.test(line)),false);
 }
-// 7. Watchlist first-core precedes the floor even when it appears mid-run, with demoted work already queued (AIR-815)
+// 12. Nothing is written under a publication hold, and a paused executor does nothing
 {
- const w=await starved({demoted:[960,961,962],films:[128,129]});
- exec(w,'UPDATE catalog_enrichment_control SET universal_enabled=1,generation=generation+1,revision=revision+1');
- const impl=provider();
- const fetchImpl=async url=>/movie\/128/.test(String(url))?(impl.calls.push(String(url)),{...res({}),status:503,ok:false}):impl(url);
- const handoff=async()=>impl.persons().length?{ok:true,present:true,films:[{filmId:'film:tmdb:128',dueAt:T}],complete:true,unresolved:0}:{ok:true,present:false};
- const warn=console.warn;console.warn=()=>{};
- try{await run(w,fetchImpl,{budget:STEP,handoff});}finally{console.warn=warn;}
- const order=impl.calls.map(url=>/\/3\/person\//.test(url)?'person':/movie\/128/.test(url)?'film':null).filter(Boolean);
- assert.deepEqual(order.slice(0,2),['person','film'],order.join());
- assert.equal(impl.persons().length,1,'no floor unit while the Watchlist Film is owed: '+order.join());
-}
-// 8. Floor units are charged to no class share
-{
- const w=await starved({history:20});
- const result=await run(w,provider(),{budget:{...D.BUDGET,statements:20000,handoverAt:15000}});
- assert.ok(result.counts.personUnits>D.BUDGET.personFloor);
- // no Film ran, so the floor stayed at its one unit ahead of the first Film
- assert.equal(result.counts.committedLive+result.counts.committedBackground,result.counts.personUnits-1);
-}
-// 9. Floor units do not count against the ordinary one-in-four Person share: after one Film the next pick in the same class is still a Person
-{
- const w=await starved({films:[810,811]});
- for(let i=0;i<12;i++)await addPerson(w,{id:'person:tmdb_actor/'+(300+i),roleId:'tmdb_actor/'+(300+i),tmdb:String(300+i)});
- const result=await run(w,provider(),{budget:{...D.BUDGET,statements:20000,handoverAt:15000},maxFilms:2});
- assert.equal(result.counts.films,2,JSON.stringify(result.counts));
- assert.ok(result.counts.units>0&&result.counts.units<D.BUDGET.personFloor*3,'the fixture discriminates: '+result.counts.units);
- assert.ok(result.counts.committedLive>result.counts.units,'an ordinary live-class Person unit ran between the Films: '+JSON.stringify(result.counts));
-}
-// 10. Ahead of the first Film the floor is one unit (two attempts when units make no progress), and the Film is then worked
-{
- const w=await starved({history:30});
- exec(w,"UPDATE person_enrichment_state SET due_since='2026-11-01T00:00:00.000Z' WHERE part='name' AND source='tmdb';UPDATE enrichment_signal SET state='pending',version=version+1,cause_ref='x' WHERE kind='person_admitted' AND subject<>'"+PID+"'");
- addFilms(w,[820]);
+ const w=await starved({history:10});
  const fetchImpl=provider();
- await run(w,fetchImpl,{budget:{...STEP,personSignalShare:0},maxFilms:1});
- const film=fetchImpl.calls.findIndex(url=>/movie\/820/.test(url));
- assert.ok(film>=0);
- assert.equal(fetchImpl.calls.slice(0,film).filter(url=>/\/3\/person\//.test(url)).length,2);
-}
-// 11. No floor unit once the upstream request budget is spent
-{
- const w=await starved({history:20});
- const fetchImpl=provider();
- const result=await run(w,fetchImpl,{budget:{...STEP,requestsHandoverAt:2}});
- assert.equal(result.stop,'handover');assert.equal(fetchImpl.calls.length,2);
-}
-// 12. The floor writes nothing ahead of a publication hold
-{
- const w=await starved({history:10,films:[830]});
- const fetchImpl=provider();
- const result=await run(w,fetchImpl,{budget:STEP,shouldYield:async()=>({evidence:'epg_stage'})});
- assert.equal(result.stop,'yield');assert.equal(result.counts.personUnits,0,JSON.stringify(result.counts));assert.equal(fetchImpl.persons().length,0);
+ const result=await run(w,fetchImpl,{shouldYield:async()=>({evidence:'epg_stage'})});
+ assert.equal(result.stop,'held');assert.equal(result.counts.personUnits,0);assert.equal(fetchImpl.persons().length,0);
+ await E.setPersonPaused(w.env,{paused:true,by:'owner',at:T});
+ assert.equal((await run(w,fetchImpl)).stop,'paused');assert.equal(fetchImpl.persons().length,0);
+ await E.setPersonPaused(w.env,{paused:false,by:'owner',at:T});
+ assert.ok((await run(w,fetchImpl)).counts.personUnits>0);
 }
 // 13. A failing demoted read is logged once, is not repeated in the run, and the ordinary Person picks go on
 {
@@ -230,12 +176,12 @@ async function starved({history=0,backlog=0,demoted=[],films=[]}={}){
  let reads=0;
  const real=w.env.DB;
  const env={DB:new Proxy(real,{get(target,prop){
-  if(prop==='prepare')return text=>{if(text===PStore.DEMOTED_IDS_SQL){reads++;throw new Error('D1_ERROR: overloaded secret');}return target.prepare(text);};
+  if(prop==='prepare')return text=>{if(text===PStore.DEMOTED_IDS_SQL){reads++;throw new Error('D1_ERROR: boom secret');}return target.prepare(text);};
   const value=target[prop];return typeof value==='function'?value.bind(target):value;}})};
  const logged=[],warn=console.warn;console.warn=line=>logged.push(String(line));
- let result;try{result=await run({...w,env},provider(),{budget:STEP});}finally{console.warn=warn;}
- assert.equal(reads,1);assert.ok(result.counts.personUnits>D.BUDGET.personFloor-1,JSON.stringify(result.counts));
- assert.ok(logged.some(line=>/"stage":"demoted"/.test(line)&&/d1_overloaded/.test(line)));
+ let result;try{result=await run({...w,env},provider());}finally{console.warn=warn;}
+ assert.equal(reads,1);assert.ok(result.counts.personUnits>UNITS-1,JSON.stringify(result.counts));
+ assert.ok(logged.some(line=>/"stage":"demoted"/.test(line)&&/d1_error/.test(line)));
  assert.equal(logged.some(line=>/secret/.test(line)),false);
 }
 // 14. The failed demoted read is not one of the three errors that stop the lane: two unit errors after it leave the lane running
@@ -244,11 +190,40 @@ async function starved({history=0,backlog=0,demoted=[],films=[]}={}){
  let failures=2;
  const real=w.env.DB;
  const env={DB:new Proxy(real,{get(target,prop){
-  if(prop==='prepare')return text=>{if(text===PStore.DEMOTED_IDS_SQL)throw new Error('D1_ERROR: overloaded');if(failures&&text.startsWith('UPDATE person_enrichment_state SET status=?')){failures--;throw new Error('D1_ERROR: unit');}return target.prepare(text);};
+  if(prop==='prepare')return text=>{if(text===PStore.DEMOTED_IDS_SQL)throw new Error('D1_ERROR: boom');if(failures&&text.startsWith('UPDATE person_enrichment_state SET status=?')){failures--;throw new Error('D1_ERROR: unit');}return target.prepare(text);};
   const value=target[prop];return typeof value==='function'?value.bind(target):value;}})};
  const warn=console.warn;console.warn=()=>{};
- let result;try{result=await run({...w,env},provider(),{budget:STEP});}finally{console.warn=warn;}
- assert.equal(result.counts.personErrors,3,JSON.stringify(result.counts));assert.ok(result.counts.personUnits>=D.BUDGET.personFloor,JSON.stringify(result.counts));
+ let result;try{result=await run({...w,env},provider());}finally{console.warn=warn;}
+ assert.equal(result.counts.personErrors,3,JSON.stringify(result.counts));assert.ok(result.counts.personUnits>=UNITS,JSON.stringify(result.counts));
+}
+
+// 14a. ADR 0288: D1 answering `overloaded` stops the slice at once; the workflow then sleeps with a doubling pause, else as long as it worked
+{
+ const w=await starved({history:10});
+ const real=w.env.DB;
+ const env={DB:new Proxy(real,{get(target,prop){
+  if(prop==='prepare')return text=>{if(text===PStore.DEMOTED_IDS_SQL)throw new Error('D1_ERROR: D1 DB is overloaded');return target.prepare(text);};
+  const value=target[prop];return typeof value==='function'?value.bind(target):value;}})};
+ const pauses=[];let calls=0;
+ const step={do:async(name,fn)=>fn(),sleep:async(name,ms)=>{pauses.push(ms);if(++calls===3)throw new Error('stop');}};
+ const warn=console.warn;console.warn=()=>{};
+ try{await assert.rejects(E.runPersonWorkflow(env,{},step,{instanceId:'person-1',clock,fetchImpl:provider(),budget:STEP}),/stop/);}finally{console.warn=warn;}
+ assert.deepEqual(pauses,[60e3,120e3,240e3]);
+ const healthy=[],w2=await starved({history:150,backlog:300});
+ await assert.rejects(E.runPersonWorkflow(w2.env,{},{do:async(name,fn)=>fn(),sleep:async(name,ms)=>{healthy.push(ms);throw new Error('stop');}},{instanceId:'person-1',clock,fetchImpl:provider(),budget:STEP}),/stop/);
+ assert.ok(healthy[0]>=E.MIN_SLEEP_MS&&healthy[0]<60e3*10,String(healthy));
+}
+// 14b. ADR 0288: one live lease admits one instance; the reconcile creates none while it lives, and none while paused
+{
+ const w=await starved({history:10});
+ assert.equal(await E.acquirePersonLease(w.env,{leaseId:'person-a',now:clock()}),true);
+ assert.equal((await run(w,provider())).stop,'lease_held');
+ const created=[],reconcile=at=>E.reconcilePerson(w.env,{clock:()=>Date.parse(at),create:async id=>{created.push(id);}});
+ assert.equal((await reconcile(clock())).result,'running');
+ assert.equal((await reconcile('2027-01-06T10:00:00.000Z')).result,'created');
+ await E.setPersonPaused(w.env,{paused:true,by:'owner',at:T});
+ assert.equal((await reconcile('2027-01-06T10:00:00.000Z')).result,'held');
+ assert.equal(created.length,1);
 }
 
 // An AI runner over the ids of the request (`leave` says which ids it leaves unanswered) and lookups that find no Russian name, so only the model can name a Person.
@@ -263,10 +238,10 @@ const named=w=>one(w,`SELECT COUNT(*) n FROM person_localization_source WHERE pe
 {
  const w=await starved({history:150,demoted:[950]});
  const now=manual(),runner=model();
- let down=true,handed={};
+ let down=true;
  const fetchImpl=async url=>{if(down&&String(url).includes('/3/person/950')){down=false;return {...res({}),status:500,ok:false};}return nameless(url);};
  // as in the Workflow, whatever a step hands over besides its report goes into the next one
- const step=async()=>{const {counts,stop,wakeAt,...rest}=await run(w,fetchImpl,{...handed,budget:STEP,personAi:runner,clock:now});handed=rest;};
+ const step=async()=>{await run(w,fetchImpl,{personAi:runner,clock:now});};
  await step();
  assert.equal(down,false);assert.equal(named(w),0);
  await step(); // the lookup is backed off: nothing demoted is runnable in this step
@@ -282,11 +257,11 @@ const named=w=>one(w,`SELECT COUNT(*) n FROM person_localization_source WHERE pe
  const now=manual();
  let open=true;
  const runner=model(id=>open&&id===P950),asks=()=>runner.asked.filter(ids=>ids.includes(P950)).length;
- for(let step=0;step<3&&!asks();step++)await run(w,nameless,{budget:STEP,personAi:runner,clock:now});
+ for(let step=0;step<3&&!asks();step++)await run(w,nameless,{personAi:runner,clock:now});
  assert.equal(asks(),1);open=false;
  const retry=rows(w.file,`SELECT status,retry_at FROM person_enrichment_state WHERE person_id='${P950}' AND source='ai'`)[0];
  assert.equal(retry.status,'due');assert.ok(retry.retry_at);
- await run(w,nameless,{budget:STEP,personAi:runner,clock:now});
+ await run(w,nameless,{personAi:runner,clock:now});
  assert.equal(asks(),1,'backed off: not asked again');assert.equal(named(w),0);
  // the selection itself: the retry is demoted work only when due, only with a runner, and only once the lookups are answered
  const sources=async(at,aiOn)=>(await PStore.demotedWork(w.env,{ids:[P950],now:at,limit:10,aiOn})).map(work=>work.source);
@@ -304,10 +279,10 @@ const named=w=>one(w,`SELECT COUNT(*) n FROM person_localization_source WHERE pe
  const env={DB:new Proxy(real,{get(target,prop){
   if(prop==='prepare')return text=>{const statement=target.prepare(text);if(text!==PStore.DEMOTED_WORK_SQL)return statement;return {bind:(...values)=>{flags.push(values[2]);return statement.bind(...values);}};};
   const value=target[prop];return typeof value==='function'?value.bind(target):value;}})};
- await run({...w,env},nameless,{budget:STEP,clock:now});
+ await run({...w,env},nameless,{clock:now});
  assert.deepEqual(flags,[0]);
  const mark=runner.asked.length;
- await run(w,nameless,{budget:STEP,personAi:runner,clock:now});
+ await run(w,nameless,{personAi:runner,clock:now});
  assert.deepEqual(runner.asked[mark],[P950],'the retry is the first AI call of the step');
  assert.equal(named(w),1);
 }
@@ -317,7 +292,7 @@ const named=w=>one(w,`SELECT COUNT(*) n FROM person_localization_source WHERE pe
  const w=await starved({history:150,demoted});
  const now=manual(),open=model(id=>ids.includes(id));
  const due=()=>one(w,`SELECT COUNT(*) n FROM person_enrichment_state WHERE source='ai' AND status='due' AND person_id IN ('${ids.join("','")}')`);
- for(let step=0;step<4&&due()<3;step++)await run(w,nameless,{budget:STEP,personAi:open,clock:now});
+ for(let step=0;step<4&&due()<3;step++)await run(w,nameless,{personAi:open,clock:now});
  assert.equal(due(),3);
  now.add(10*60e3);
  let calls=0;
@@ -325,10 +300,10 @@ const named=w=>one(w,`SELECT COUNT(*) n FROM person_localization_source WHERE pe
  const warn=console.warn;console.warn=()=>{};
  try{for(let step=0;step<3;step++){
   calls=0;
-  const result=await run(w,nameless,{budget:STEP,personAi:broken,clock:now});
+  const result=await run(w,nameless,{personAi:broken,clock:now});
   assert.equal(calls,2,'a full outage costs two calls a step');
   assert.equal(result.counts.personErrors,2,JSON.stringify(result.counts));
-  assert.ok(result.counts.personUnits>=D.BUDGET.personFloor,'lookups keep running: '+JSON.stringify(result.counts));
+  assert.ok(result.counts.personUnits>=UNITS,'lookups keep running: '+JSON.stringify(result.counts));
  }}finally{console.warn=warn;}
  // lookups are served ahead of AI rows, whatever the Person id
  exec(w,`UPDATE person_enrichment_state SET status='due',retry_at=NULL WHERE person_id='${ids[2]}' AND part='name' AND source='tmdb'`);
@@ -340,7 +315,7 @@ const named=w=>one(w,`SELECT COUNT(*) n FROM person_localization_source WHERE pe
  const w=await starved({history:8,demoted});
  const now=manual(),mute=model(()=>true);
  const count=where=>one(w,`SELECT COUNT(*) n FROM person_enrichment_state WHERE ${where}`);
- for(let step=0;step<6&&count(`source='ai' AND person_id IN (${list})`)<3;step++)await run(w,nameless,{budget:STEP,personAi:mute,clock:now});
+ for(let step=0;step<6&&count(`source='ai' AND person_id IN (${list})`)<3;step++)await run(w,nameless,{personAi:mute,clock:now});
  assert.equal(count(`source='ai' AND status='due' AND person_id IN (${list})`),3);
  exec(w,`DELETE FROM person_enrichment_state WHERE source='ai' AND person_id NOT IN (${list})`); // history Persons the AI page has not served yet
  now.add(10*60e3);
@@ -352,7 +327,7 @@ const named=w=>one(w,`SELECT COUNT(*) n FROM person_localization_source WHERE pe
   if(prop==='prepare')return text=>{if(failures&&text.startsWith('UPDATE person_enrichment_state SET status=?')){failures--;throw new Error('D1_ERROR: unit');}return target.prepare(text);};
   const value=target[prop];return typeof value==='function'?value.bind(target):value;}})};
  const warn=console.warn;console.warn=()=>{};
- let result;try{result=await run({...w,env},nameless,{budget:{...D.BUDGET,statements:20000,handoverAt:15000},personAi:broken,clock:now});}finally{console.warn=warn;}
+ let result;try{result=await run({...w,env},nameless,{budget:BIG,personAi:broken,clock:now});}finally{console.warn=warn;}
  assert.equal(calls,2,JSON.stringify(result.counts));
  assert.equal(result.counts.personErrors,4,JSON.stringify(result.counts));
  assert.ok(result.counts.personUnits>0,'the lane went on: '+JSON.stringify(result.counts));
@@ -362,7 +337,7 @@ const named=w=>one(w,`SELECT COUNT(*) n FROM person_localization_source WHERE pe
  const w=await starved({history:150,demoted:[950,951,952]});
  const now=manual(),mute=model(()=>true);
  const count=where=>one(w,`SELECT COUNT(*) n FROM person_enrichment_state WHERE source='ai' AND ${where}`);
- for(let step=0;step<6&&count("person_id IN ('person:tmdb_actor/950','person:tmdb_actor/951','person:tmdb_actor/952')")<3;step++)await run(w,nameless,{budget:STEP,personAi:mute,clock:now});
+ for(let step=0;step<6&&count("person_id IN ('person:tmdb_actor/950','person:tmdb_actor/951','person:tmdb_actor/952')")<3;step++)await run(w,nameless,{personAi:mute,clock:now});
  assert.equal(count("status='due' AND person_id='"+P950+"'"),1);
  // 952 loses its AI row: a demoted Person the model has not been asked about, while the bad retry stays due
  exec(w,"DELETE FROM person_enrichment_state WHERE source='ai' AND person_id<>'"+P950+"' AND person_id<>'person:tmdb_actor/951'");
@@ -372,7 +347,7 @@ const named=w=>one(w,`SELECT COUNT(*) n FROM person_localization_source WHERE pe
  const warn=console.warn;console.warn=()=>{};
  try{for(let step=0;step<3;step++){
   calls=0;
-  const result=await run(w,nameless,{budget:STEP,personAi:runner,clock:now});
+  const result=await run(w,nameless,{personAi:runner,clock:now});
   assert.equal(calls,1,'the bad row is asked once a step');assert.equal(result.counts.personErrors,1,JSON.stringify(result.counts));
  }}finally{console.warn=warn;}
  for(const n of [951,952])assert.equal(one(w,`SELECT COUNT(*) n FROM person_localization_source WHERE person_id='person:tmdb_actor/${n}' AND source='ai'`),1,'named: '+n);
@@ -384,15 +359,15 @@ const named=w=>one(w,`SELECT COUNT(*) n FROM person_localization_source WHERE pe
  // 990 is admitted and due behind 150 history Persons; 991 is still a pending signal behind a 300-Person FIFO
  await addPerson(w,{id:'person:tmdb_actor/990',roleId:'tmdb_actor/990',tmdb:'990',credits:credit(0)});
  const lease='lease-seed2';
- exec(w,`UPDATE enrichment_signal SET cause_ref='bootstrap' WHERE subject='person:tmdb_actor/990';UPDATE projection_run SET lease_id='${lease}',lease_until='2099-01-01T00:00:00.000Z' WHERE projection='catalog_enrichment';`);
+ exec(w,`UPDATE enrichment_signal SET cause_ref='bootstrap' WHERE subject='person:tmdb_actor/990';UPDATE projection_run SET lease_id='${lease}',lease_until='2099-01-01T00:00:00.000Z' WHERE projection='person_enrichment';`);
  await PStore.consumeSignal(w.env,{signal:{kind:'person_admitted',subject:'person:tmdb_actor/990',source:'',part:'',version:1,cause:'bootstrap'},generation:Number(rows(w.file,'SELECT generation g FROM catalog_enrichment_control')[0].g),leaseId:lease,now:clock(),cohort:'history'});
- exec(w,"UPDATE projection_run SET lease_id=NULL,lease_until=NULL WHERE projection='catalog_enrichment'");
+ exec(w,"UPDATE projection_run SET lease_id=NULL,lease_until=NULL WHERE projection='person_enrichment'");
  exec(w,[...Array(300)].map((_,i)=>`INSERT INTO person (id,role_id,contract_version,updated_at) VALUES ('person:tmdb_actor/${6000+i}','tmdb_actor/${6000+i}',1,'${T}');`).join('')+"UPDATE enrichment_signal SET cause_ref='bootstrap',armed_at='2026-12-01T00:00:00.000Z' WHERE state='pending';");
  await addPerson(w,{id:'person:tmdb_actor/991',roleId:'tmdb_actor/991',tmdb:'991',credits:credit(1)});
  exec(w,"UPDATE enrichment_signal SET cause_ref='bootstrap',armed_at='2026-12-02T00:00:00.000Z' WHERE subject='person:tmdb_actor/991'");
  exec(w,`INSERT INTO watchlist_film (film_id,updated_at) VALUES ('film:tmdb:850','${T}')`);
  const fetchImpl=provider();
- for(let step=0;step<3;step++)await run(w,fetchImpl,{budget:STEP});
+ for(let step=0;step<3;step++)await run(w,fetchImpl);
  for(const n of [990,991])assert.equal(one(w,`SELECT COUNT(*) n FROM person_localization_source WHERE person_id='person:tmdb_actor/${n}' AND source='tmdb'`),1,'named within three steps: '+n+' looked up '+fetchImpl.persons().join(','));
 }
 // 21. ADR 0287 order: the most watched Persons first, whether or not a Watchlist Film credits them; then the other Watchlist Persons; then the rest of the most watched. TMDB units (portrait, then name) precede Wikidata ones
@@ -412,7 +387,7 @@ const named=w=>one(w,`SELECT COUNT(*) n FROM person_localization_source WHERE pe
  const generation=Number(rows(w.file,'SELECT generation g FROM catalog_enrichment_control')[0].g);
  const select=()=>Priority.priorityWork(w.env,{now:clock(),skip:new Set(),key:Lane.unitKey,consume:async ids=>{
   const lease='lease-p';
-  exec(w,`UPDATE projection_run SET lease_id='${lease}',lease_until='2099-01-01T00:00:00.000Z' WHERE projection='catalog_enrichment'`);
+  exec(w,`UPDATE projection_run SET lease_id='${lease}',lease_until='2099-01-01T00:00:00.000Z' WHERE projection='person_enrichment'`);
   return Lane.consumeDemoted(w.env,{ids,generation,leaseId:lease,now:clock(),canStart:()=>true,limit:200});}});
  const done=ids=>exec(w,`UPDATE person_enrichment_state SET status='complete' WHERE person_id IN (${ids.map(id=>`'person:tmdb_actor/${id}'`).join(',')}) AND part<>'person'`);
  exec(w,"DELETE FROM projection_run WHERE projection='person_enrichment_priority_cursor'"); // the ranking is cached for hours

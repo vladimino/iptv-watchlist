@@ -9,6 +9,7 @@ import * as P from '../src/domain/monitor-policy.js';
 import {dailyDue} from '../src/domain/orchestration-policy.js';
 import {readMonitorFacts,totalStopSql,justifiedFilms} from '../src/catalog-enrichment-store.js';
 import {drain,BUDGET} from '../src/catalog-enrichment-drain.js';
+import {drainPerson} from '../src/person-enrichment-executor.js';
 import {writeRecordEvidence} from '../src/canonical-person-store.js';
 import {emitStatement} from '../src/person-enrichment-store.js';
 import {readPersonEnrichmentStatus} from '../src/person-enrichment-status.js';
@@ -165,7 +166,8 @@ const base=(over={})=>({configured:true,control:{state:'active',generation:3},en
   return res(200,JSON.stringify(tmdb?{id,release_date:'1999-03-30',runtime:100,overview:'s',poster_path:'/p.jpg',genres:[{id:18,name:'G'}],credits:{cast:[],crew:[{id:id*10,name:'D',job:'Director'}]},translations:{translations:[{iso_639_1:'ru',iso_3166_1:'RU',data:{title:'T',overview:''}}]},images:{posters:[]}}:{results:{bindings:[]}}));
  };
  let runs=0;
- const hour=async(w,h,failing,budget)=>{let k=0;const at=T0+h*HOUR;await drain(w.env,{runId:'mon-'+(runs++),clock:()=>new Date(at+(k++)).toISOString(),tools:{},...(budget?{budget}:{}),fetchImpl:async url=>answer(url,failing)});};
+ // ADR 0288: an hour is one Film drain and one Person executor slice
+ const hour=async(w,h,failing,budget)=>{let k=0;const at=T0+h*HOUR,opts={runId:'mon-'+(runs++),clock:()=>new Date(at+(k++)).toISOString(),fetchImpl:async url=>answer(url,failing)};await drain(w.env,{...opts,tools:{},...(budget?{budget}:{})});await drainPerson(w.env,{...opts,...(budget?{budget:{statements:budget.handoverAt,sliceMs:1e9}}:{budget:{statements:6000,sliceMs:1e9}})});};
  const judge=async(w,h)=>P.evaluateCatalogEnrichment(await readMonitorFacts(w.env,{now:T0+h*HOUR+10*MIN}),T0+h*HOUR+10*MIN);
  const films=n=>Array.from({length:n},(_,i)=>100+i);
  for(const status of [503,401]){
@@ -231,7 +233,7 @@ const base=(over={})=>({configured:true,control:{state:'active',generation:3},en
   let settled=0;
   for(let h=0;h<=14;h++){
    if(failingPersons)sql(w.file,"UPDATE person_enrichment_state SET cohort='history' WHERE person_id LIKE 'person:actor/%' AND cohort='new'"); // the keyless ones are history, the failing ones new, as in production
-   await hour(w,h,(id,url)=>url.includes('/person/8')?503:null,{...BUDGET,handoverAt:300});
+   await hour(w,h,(id,url)=>url.includes('/person/')?503:null,{...BUDGET,handoverAt:300});
    const at=T0+h*HOUR+10*MIN,lane=await readMonitorFacts(w.env,{now:at}),status=await readPersonEnrichmentStatus(w.env,{now:at,sharedLane:lane,tickProgressAt:typeof lane.personProgressAt==='string'?lane.personProgressAt:null,tickClosedAt:lane.personClosedAt??null});
    assert.deepEqual(keys(P.evaluatePersonEnrichment(status,at,lane)),[],'keyless run at '+h+' h: '+status.state+'/'+status.reasonCode);
   }
@@ -248,8 +250,8 @@ const base=(over={})=>({configured:true,control:{state:'active',generation:3},en
    sql(w.file,"UPDATE enrichment_signal SET cause_ref='bootstrap' WHERE kind='person_admitted'"); // historical Persons, as the bootstrap admits them
    return w;};
   const nameless=id=>res(200,JSON.stringify({id,name:'Song',translations:{translations:[]},also_known_as:[],external_ids:{},profile_path:null}));
-  const run=(w,h,personAi,down)=>{let k=0;const at=T0+h*HOUR;return drain(w.env,{runId:'ai-'+(runs++),clock:()=>new Date(at+(k++)).toISOString(),tools:{},personAi,
-   fetchImpl:async url=>{const person=/person\/(\d+)/.exec(String(url));return person?(down?res(503):nameless(Number(person[1]))):answer(url,()=>null);}});};
+  const run=async(w,h,personAi,down)=>{let k=0;const at=T0+h*HOUR,opts={runId:'ai-'+(runs++),clock:()=>new Date(at+(k++)).toISOString(),
+   fetchImpl:async url=>{const person=/person\/(\d+)/.exec(String(url));return person?(down?res(503):nameless(Number(person[1]))):answer(url,()=>null);}};await drain(w.env,{...opts,tools:{}});return drainPerson(w.env,{...opts,personAi,budget:{statements:6000,sliceMs:1e9}});};
   const person=async(w,h)=>{const at=T0+h*HOUR+10*MIN,lane=await readMonitorFacts(w.env,{now:at}),status=await readPersonEnrichmentStatus(w.env,{now:at,sharedLane:lane,tickProgressAt:lane.personProgressAt??null,tickClosedAt:lane.personClosedAt??null});
    return {lane,status,alerts:keys(P.evaluatePersonEnrichment(status,at,lane))};};
   // one Person named by the model, reopened by a change, whose own lookup then fails for good: its AI row waits untried, and nothing else is left

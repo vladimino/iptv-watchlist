@@ -7,7 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {d1Standin} from './d1-standin.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
-import * as D from '../src/catalog-enrichment-drain.js';
+import * as E from '../src/person-enrichment-executor.js';
 import * as Members from '../src/canonical-person-store.js';
 import * as Membership from '../src/canonical-person-membership.js';
 import * as PStore from '../src/person-enrichment-store.js';
@@ -52,7 +52,7 @@ const movie=id=>({id,release_date:'1999-03-30',runtime:100,overview:'s'+id,poste
 const res=body=>({status:200,ok:true,headers:{get:()=>null},json:async()=>body,text:async()=>JSON.stringify(body),body:null});
 const TMDB={id:62,name:'Bruce Willis',translations:{translations:[{iso_639_1:'ru',data:{name:'Брюс Вилис'}}]},also_known_as:[],external_ids:{}};
 const upstream=()=>{const calls=[];const impl=async url=>{calls.push(String(url));if(String(url).startsWith('https://api.themoviedb.org/3/person/62'))return res(TMDB);throw new Error('unexpected '+url);};impl.calls=calls;return impl;};
-const run=(w,fetchImpl,over={})=>D.drain(w.env,{runId:'run-'+(tick++)+'-'+Math.random().toString(16).slice(2,8),clock,tools:{},fetchImpl,...over});
+const run=(w,fetchImpl,over={})=>E.drainPerson(w.env,{runId:'run-'+(tick++)+'-'+Math.random().toString(16).slice(2,8),clock,fetchImpl,budget:{statements:6000,sliceMs:1e9},...over});
 const names=file=>rows(file,"SELECT person_id,source,value FROM person_localization_source ORDER BY source");
 const states=file=>rows(file,"SELECT part,source,status,reason FROM person_enrichment_state ORDER BY part,source");
 
@@ -61,7 +61,7 @@ const states=file=>rows(file,"SELECT part,source,status,reason FROM person_enric
  const w=await world({scope:false});const fetchImpl=upstream();
  const result=await run(w,fetchImpl);
  assert.equal(result.counts.personUnits,0);assert.equal(result.counts.personSignals,0);
- {const row=rows(w.file,"SELECT * FROM catalog_enrichment_tick ORDER BY started_at DESC LIMIT 1")[0];assert.equal(Object.keys(JSON.parse(row.counts_json)).some(key=>/^person(Units|Signals)$/.test(key)&&JSON.parse(row.counts_json)[key]>0),false,'scope off: the tick diagnostics carry no Person work');}assert.equal(fetchImpl.calls.length,0);
+ assert.equal(result.stop,'scope_off');assert.equal(rows(w.file,"SELECT COUNT(*) n FROM catalog_enrichment_tick")[0].n,0,'scope off writes nothing');assert.equal(fetchImpl.calls.length,0);
  assert.deepEqual(states(w.file),[]);assert.deepEqual(names(w.file),[]);assert.equal(rows(w.file,"SELECT COUNT(*) n FROM enrichment_signal WHERE kind LIKE 'person_%'")[0].n,0);
  assert.equal(await PStore.hasRunnable(w.env,{now:clock()}),false);assert.equal(await PStore.nextWake(w.env,{now:clock()}),null);
 }
@@ -84,13 +84,13 @@ const states=file=>rows(file,"SELECT part,source,status,reason FROM person_enric
  // a second run has nothing to do (the wikidata unit has no key: not applicable) and the Person never re-fetches
  const calls=fetchImpl.calls.length;
  const again=await run(w,fetchImpl);
- assert.ok(['idle','parked'].includes(again.stop));assert.equal(fetchImpl.calls.length,calls);
+ assert.equal(again.stop,'idle');assert.equal(fetchImpl.calls.length,calls);
  // the durable recheck: the finished unit is reopened by the guarded re-arm once its time has passed, and the wake sees it before
  const wake=await PStore.nextWake(w.env,{now:clock()});assert.ok(wake,'a finished unit has a durable recheck time');
  assert.equal(await PStore.hasRunnable(w.env,{now:clock()}),false);
  assert.equal(await PStore.hasRunnable(w.env,{now:new Date(Date.parse(wake)+1000).toISOString()}),true);
  const lease='lease-x';
- sqlite(w.file,`INSERT INTO projection_run (projection,lease_id,lease_until,started_at) VALUES ('catalog_enrichment','${lease}','2099-01-01T00:00:00.000Z','${T}') ON CONFLICT(projection) DO UPDATE SET lease_id='${lease}',lease_until='2099-01-01T00:00:00.000Z';`);
+ sqlite(w.file,`INSERT INTO projection_run (projection,lease_id,lease_until,started_at) VALUES ('person_enrichment','${lease}','2099-01-01T00:00:00.000Z','${T}') ON CONFLICT(projection) DO UPDATE SET lease_id='${lease}',lease_until='2099-01-01T00:00:00.000Z';`);
  const gen=Number(rows(w.file,'SELECT generation g FROM catalog_enrichment_control')[0].g);
  // the earliest wake is the portrait unit's retry, not the name recheck: rearm at the name unit's own durable recheck time
  const nameRecheck=rows(w.file,"SELECT recheck_at FROM person_enrichment_state WHERE part='name' AND source='tmdb'")[0].recheck_at;
@@ -106,7 +106,7 @@ const states=file=>rows(file,"SELECT part,source,status,reason FROM person_enric
  // an unreadable lane (the Person table is gone) is a lane error, the run still ends cleanly
  sqlite(w.file,'DROP TABLE person_enrichment_state;');
  const result=await run(w,upstream());
- assert.ok(['idle','parked','handover'].includes(result.stop));
+ assert.equal(result.stop,'error_backoff');
 }
 // split re-arm: a legitimate detach emits the causal signals of the existing DB emitters for BOTH Persons (and admits the new one); one drain run consumes them and reopens every work row, the AI row included
 {
@@ -159,7 +159,7 @@ const states=file=>rows(file,"SELECT part,source,status,reason FROM person_enric
  filler('a',200);
  const asked=[];
  const runner=async(model,body)=>{const ids=[...body.messages[1].content.matchAll(/"id":"([^"]+)"/g)].map(m=>m[1]);asked.push(...ids);return {response:JSON.stringify(ids.map(id=>({id,ru:'Сон Кан Хо',confidence:'high'}))),usage:{prompt_tokens:10,completion_tokens:5}};};
- const small={...D.BUDGET,statements:1400,handoverAt:250,reserve:100};
+ const small={statements:350,reserve:100,sliceMs:1e9};
  const step=()=>run(w,fetchImpl,{personAi:runner,budget:small});
  const first=await step();
  assert.equal(first.counts.personErrors,0,String(first.counts.lastError));assert.deepEqual(asked,[],'one step does not get past the Persons ahead');
@@ -172,7 +172,7 @@ const states=file=>rows(file,"SELECT part,source,status,reason FROM person_enric
  for(let i=0;i<60&&asked.length===before;i++)await step();
  assert.equal(asked.length,before+1,'the walk wraps around');
  // the demoted page keeps its own position
- filler('b',100);
+ filler('b',400);
  assert.equal(sqlite(w.file,"INSERT INTO enrichment_signal (kind,subject,source,part,version,acked_version,state,cause_ref,armed_at) SELECT 'person_changed',id,'','',1,1,'consumed','dictionary_demotion','"+T+"' FROM person WHERE id GLOB 'person:actor/b*';").status,0);
  await step();
  const demotedFirst=cursor().demoted.after;
@@ -307,7 +307,7 @@ const states=file=>rows(file,"SELECT part,source,status,reason FROM person_enric
  {
   const gen=Number(rows(w.file,'SELECT generation g FROM catalog_enrichment_control')[0].g);
   const lease='lease-mixed';
-  sqlite(w.file,`INSERT INTO projection_run (projection,lease_id,lease_until,started_at) VALUES ('catalog_enrichment','${lease}','2099-01-01T00:00:00.000Z','${T}') ON CONFLICT(projection) DO UPDATE SET lease_id='${lease}',lease_until='2099-01-01T00:00:00.000Z';`);
+  sqlite(w.file,`INSERT INTO projection_run (projection,lease_id,lease_until,started_at) VALUES ('person_enrichment','${lease}','2099-01-01T00:00:00.000Z','${T}') ON CONFLICT(projection) DO UPDATE SET lease_id='${lease}',lease_until='2099-01-01T00:00:00.000Z';`);
   await Lane.consumeSignals(w.env,{scope:await Lane.scopeOn(w.env),generation:gen,leaseId:lease,now:T,canStart:()=>true});
   const picks=await Lane.peekDue(w.env,{now:T,skip:new Set()});
   const selected=await priorityWork(w.env,{now:T,skip:new Set(),key:Lane.unitKey,consume:async()=>0});
@@ -315,7 +315,7 @@ const states=file=>rows(file,"SELECT part,source,status,reason FROM person_enric
   assert.equal(picks.live,null,'peekDue no longer promotes by backlog position');
   assert.ok(picks.background,'history keeps the background class');
   assert.equal(rows(w.file,"SELECT cohort FROM person_enrichment_state WHERE person_id='person:tmdb_actor/80' AND part='name' LIMIT 1")[0].cohort,'history','the priority is derived at pick time, not stored');
-  sqlite(w.file,"DELETE FROM projection_run WHERE projection='catalog_enrichment'"); // the test's own lease is released before the drain takes its own
+  sqlite(w.file,"DELETE FROM projection_run WHERE projection='person_enrichment'"); // the test's own lease is released before the drain takes its own
  }
  // the drain: Films and both Persons all finish; a failing Person provider (HTTP 500 for one Person) leaves the Film work and the other Person untouched
  const impl=async url=>{
@@ -328,7 +328,7 @@ const states=file=>rows(file,"SELECT part,source,status,reason FROM person_enric
  };
  const result=await run(w,impl);
  assert.notEqual(result.stop,'error_backoff');
- assert.equal(rows(w.file,"SELECT COUNT(*) n FROM film_metadata")[0].n>=1,true,'Film work progressed');
+ assert.equal(rows(w.file,"SELECT COUNT(*) n FROM film_metadata")[0].n,0,'the executor does no Film work (ADR 0288)');
  assert.ok(names(w.file).some(r=>r.value==='Восемьдесят'),'the live Person finished');
  const failing=rows(w.file,"SELECT status,failures FROM person_enrichment_state WHERE person_id='"+PID+"' AND source='tmdb'")[0];
  assert.ok(failing.status==='due'&&Number(failing.failures)>=1,'the failing Person is backed off, not fatal');
@@ -340,15 +340,14 @@ const states=file=>rows(file,"SELECT part,source,status,reason FROM person_enric
   assert.ok(rows(w.file,"SELECT cohort FROM person_enrichment_state WHERE person_id='person:tmdb_actor/80' AND part='name'").every(r=>r.cohort==='new'),'a causal re-arm turns the Person into the `new` cohort');
  }
 }
-// the Person lane stops after three of ITS errors for the run, the Film work and the run carry on
+// the executor stops its slice after three unit errors (the workflow then backs off)
 {
  const w=await world();
  addFilms(w,[110,111]);
  const impl=async url=>{url=String(url);if(url.startsWith('https://api.themoviedb.org/3/movie/')){const id=Number(/movie\/(\d+)/.exec(url)[1]);return res(movie(id));}if(url.startsWith('https://query.wikidata.org/'))return res({results:{bindings:[]}});throw new Error('boom');};
  sqlite(w.file,"CREATE TRIGGER person_unit_boom BEFORE UPDATE ON person_enrichment_state WHEN NEW.part='name' BEGIN SELECT RAISE(ABORT,'boom'); END;");
  const result=await run(w,impl);
- assert.notEqual(result.stop,'error_backoff','Person errors never end the drain through the Film error count');
- assert.equal(rows(w.file,"SELECT COUNT(*) n FROM film_metadata")[0].n>=1,true,'the Film work finished');
+ assert.ok(result.counts.personErrors>=1&&result.counts.personErrors<=3,JSON.stringify(result.counts));
 }
 
 // The resumable bootstrap contract, offline (AIR-765 executes it; nothing here starts a production bootstrap): pages by Person id under the drain's control generation and lease, resumes from its stored cursor after a restart
@@ -358,7 +357,7 @@ const states=file=>rows(file,"SELECT part,source,status,reason FROM person_enric
  assert.equal(sqlite(w.file,["a","b","c","d"].map(x=>`INSERT INTO person (id,role_id,contract_version,updated_at) VALUES ('person:tmdb_actor/9${x}','tmdb_actor/9${x}',1,'${T}');`).join('')).status,0);
  assert.equal(sqlite(w.file,`INSERT INTO catalog_enrichment_scope (scope,activated,enabled,revision,updated_at) VALUES ('person',1,1,1,'${T}');`).status,0);
  const gen=Number(rows(w.file,'SELECT generation g FROM catalog_enrichment_control')[0].g);
- const lease=id=>sqlite(w.file,`INSERT INTO projection_run (projection,lease_id,lease_until,started_at) VALUES ('catalog_enrichment','${id}','2099-01-01T00:00:00.000Z','${T}') ON CONFLICT(projection) DO UPDATE SET lease_id='${id}',lease_until='2099-01-01T00:00:00.000Z';`);
+ const lease=id=>sqlite(w.file,`INSERT INTO projection_run (projection,lease_id,lease_until,started_at) VALUES ('person_enrichment','${id}','2099-01-01T00:00:00.000Z','${T}') ON CONFLICT(projection) DO UPDATE SET lease_id='${id}',lease_until='2099-01-01T00:00:00.000Z';`);
  lease('boot-1');
  assert.equal((await PStore.bootstrapPage(w.env,{generation:gen+9,leaseId:'boot-1',now:T,limit:2})).advanced,false,'a stale generation never advances it');
  const one=await PStore.bootstrapPage(w.env,{generation:gen,leaseId:'boot-1',now:T,limit:2});
@@ -371,11 +370,11 @@ const states=file=>rows(file,"SELECT part,source,status,reason FROM person_enric
  assert.deepEqual([three.advanced,three.count,three.done],[true,1,true]);
  assert.equal((await PStore.bootstrapPage(w.env,{generation:gen,leaseId:'boot-2',now:T,limit:2})).reason,'done');
  assert.equal(rows(w.file,"SELECT COUNT(*) n FROM enrichment_signal WHERE kind='person_admitted' AND cause_ref='bootstrap'")[0].n,5,'every existing Person got exactly one bootstrap signal');
- sqlite(w.file,"DELETE FROM projection_run WHERE projection='catalog_enrichment'");
+ sqlite(w.file,"DELETE FROM projection_run WHERE projection='person_enrichment'");
  const result=await run(w,upstream());
  assert.equal(result.counts.personSignals,5);assert.ok(rows(w.file,"SELECT cohort FROM person_enrichment_state WHERE part='name'").every(r=>r.cohort==='history'),'bootstrap Persons are history');
  const again=await run(w,upstream());
- assert.ok(['idle','parked'].includes(again.stop),'after the handoff nothing is left runnable');
+ assert.equal(again.stop,'idle','after the handoff nothing is left runnable');
 }
 // The state figures are one aggregate over the whole state table: at most about one measurement an hour across runs (instances live minutes), claimed in `projection_run` before the read. An unmeasured tick has no key, never 0.
 {

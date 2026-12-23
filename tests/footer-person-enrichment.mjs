@@ -86,7 +86,6 @@ const CASES=[
  ['active: due work and Person progress 5 min ago (also under a live lease)',{rows:due(4),ticks:[{ageMs:5*MIN,person:T(-5*MIN)}]},'running','person_active','active'],
  ['active between runs: due work, last progress 45 min ago',{rows:due(4),ticks:[{ageMs:45*MIN,person:T(-45*MIN)}]},'waiting','person_between_runs','active'],
  ['bootstrapping with recent progress',{bootstrap:'running',rows:due(4),ticks:[{ageMs:5*MIN,person:T(-5*MIN)}]},'running','person_bootstrapping','bootstrapping'],
- ['waiting for the Film lease (no recent Person progress under it)',{rows:due(4),lease:live,ticks:[{ageMs:45*MIN,person:T(-45*MIN)}]},'waiting','person_waiting_film','waiting_film'],
  ['paused shared control',{control:'paused',rows:due(4),ticks:[{ageMs:5*MIN,person:T(-5*MIN)}]},'waiting','person_paused','paused'],
  ['stale: due work for 3 h, no Person progress for 3 h',{rows:due(4,{due:T(-3*H),updated:T(-3*H)}),ticks:[{ageMs:3*H,person:T(-3*H)}]},'degraded','person_stale','stale'],
  ['stuck: due work for 8 h, no Person progress for 8 h',{rows:due(4,{due:T(-8*H),updated:T(-8*H)}),ticks:[{ageMs:8*H,person:T(-8*H)}]},'degraded','person_stuck','stuck'],
@@ -115,7 +114,7 @@ for(const [name,spec,state,code,model] of CASES){
  assert.equal(admin.automation,programme.integrationAggregate,name+': the compact aggregate is the same on both');
  assert.doesNotMatch(JSON.stringify(source),/person:tmdb|cursor|lease-1|tick-/,name+': no identifier leaves the footer');
 }
-assert.deepEqual([...seen].sort(),['active','bootstrapping','disabled','failing','idle','not_activated','paused','stale','stuck','unknown','waiting_film'],'every model state is covered');
+assert.deepEqual([...seen].sort(),['active','bootstrapping','disabled','failing','idle','not_activated','paused','stale','stuck','unknown'],'every model state is covered (ADR 0288: no lease is handed in, so no Film wait)');
 
 // ---- 2. production default is calm: off, and never raises the compact aggregate
 {const t=setup(world({scope:'none'}));const {body,source}=await t.footer();
@@ -156,12 +155,9 @@ assert.deepEqual([...seen].sort(),['active','bootstrapping','disabled','failing'
 // absent module or no D1 binding: the row is absent (the UI hides it), not a fake source
 {const t=setup(undefined);const {source}=await t.footer();assert.equal(source,null,'no D1 binding: no person row');}
 
-// ---- 4. shared Film waiting with a Film hold (not a failure)
+// ---- 4. ADR 0288: a live Film lease is no reason for the Person row to wait
 {const spec={rows:due(4,{due:T(-3*H),updated:T(-3*H)}),ticks:[{ageMs:3*H,person:T(-3*H)}]};
- const t=setup(world(spec));const {source}=await t.footer();assert.equal(source.state,'degraded','without a lease the same facts are stale');
- const w=setup(world({...spec,lease:live}));const waited=(await w.footer()).source;
- assert.deepEqual([waited.state,waited.code],['waiting','person_waiting_film'],'a live Film lease turns the same facts into an honest wait');
- assert.match(render((await w.footer()).body).integrations.person_enrichment,/^ожидает · ждёт очередь фильмов · имена: ждут 2 · портреты: ждут 2/);}
+ const t=setup(world({...spec,lease:live}));const {source}=await t.footer();assert.equal(source.state,'degraded','the same facts are stale under a live Film lease');}
 
 // ---- 5. the footer feeds the model the NEWEST personProgressAt of the recent ticks (a tick without the key and a malformed value are not progress)
 {const t=setup(world({rows:due(4,{due:T(-8*H),updated:T(-8*H)}),ticks:[{ageMs:7*H,person:T(-7*H)},{ageMs:2*MIN},{ageMs:30*MIN,person:T(-20*MIN)},{ageMs:50*MIN,person:'not-a-date'}]}));
