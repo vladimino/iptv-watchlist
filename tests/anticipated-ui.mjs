@@ -185,7 +185,7 @@ for(const before of [[],[ITEM]]){
  await vm.runInContext("postWatchedMark('603',true)",ctx);
  assert.equal(reads,1);
 }
-// The three places in app.js.
+// The bell places in app.js.
 {
  const ctx=vm.createContext({Date,Intl,Set,Map,URL,console,document:{querySelector:()=>({})}});
  vm.runInContext(scoped('src/domain/film-search.js','FilmSearch')+'\n'+fs.readFileSync('public/return-home.js','utf8')+'\n'+source+'\n'+fs.readFileSync('public/app.js','utf8').replace(/init\(\);\s*$/,''),ctx);
@@ -194,6 +194,18 @@ for(const before of [[],[ITEM]]){
  for(const code of ['card(film)','findsCard({...film,canonicalIdentity:"tmdb:603"})','filmActionsHTML(film)'])assert.match(vm.runInContext(code,ctx),/class="anticipated-button"/,code);
  assert.match(vm.runInContext('filmActionsHTML(film)',ctx),/data-anticipated-note=/);
  assert.match(vm.runInContext('filmActionsHTML({...film,catalogOnly:true,catalogRoute:true})',ctx),/class="anticipated-button"/,'a catalog Film has the bell too');
+ // ADR 0285 amendment 1 (AIR-1067): the «Программа» card has the same bell, written by the canonical film.id; a card without Film facts has none.
+ Object.assign(ctx,{window:{location:{href:'https://iptv.local/guide'}},show:{start:Date.UTC(2026,11,23,9),end:null,channelId:'c1',channelName:'One',runtime:100,basis:null,matchReason:null},
+  data:{state:'ok',filmId:'film:tmdb:603',title:'Матрица',links:{state:'present',tmdbId:'603'},credits:{state:'absent'}}});
+ const guide=vm.runInContext('guideCard(data,show,show.start)',ctx);
+ assert.match(guide,/data-anticipated="film:tmdb:603 tmdb_603"/);
+ assert.equal((guide.match(/class="anticipated-button"/g)||[]).length,1);
+ for(const code of ['guideCard(null,show,show.start)',"guideCard({state:'unavailable'},show,show.start)"])assert.doesNotMatch(vm.runInContext(code,ctx),/anticipated/,code);
+}
+// The guide keeps its filter when a channel is chosen on it; a link from another screen starts without it.
+{
+ const app=fs.readFileSync('public/app.js','utf8');
+ assert.match(app,/searchParams\.get\('anticipated'\)==='1';\n const query=\[channel/);
 }
 assert.match(fs.readFileSync('public/index.html','utf8'),/anticipated\.js"><\/script>[\s\S]*app\.js/);
 console.log('anticipated-ui ok');
