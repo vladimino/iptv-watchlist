@@ -18,6 +18,17 @@ for(const name of ['person-card','person-catalog','person-page']){
 assert.deepEqual([...html.match(/<nav class="main-nav" aria-label="Основная навигация">(.*?)<\/nav>/)[1].matchAll(/href="([^"]*)"[^>]*>([^<]*)</g)].map(m=>[m[1],m[2]]),[['/','Главная'],['/films','Фильмы'],['/people','Люди'],['/events','События']]);
 assert.doesNotMatch(html,/href="\/person\/|status-integrations-events/,'no Person link in the static page, no events link in the footer');
 
+// Both Person screens keep the programme's sidebar with only the events feed, the same node and button as on /films.
+{
+ const css=read('public/person-card.css');
+ for(const screen of ['people-screen','person-screen']){
+  assert.ok(css.includes('html.'+screen+' .filters>:not(.activity)'),screen+' keeps the events feed');
+  assert.ok(!new RegExp('html\\.'+screen+' \\.filters[,{]').test(css),screen+' does not hide the sidebar');
+ }
+ assert.doesNotMatch(css,/\.workspace\{display:block\}/,'the two-column frame stays');
+ assert.equal(html.split('id="activity-expand"').length,2,'one events widget');
+}
+
 // The documents and assets of the built Worker.
 const worker=(await import(pathToFileURL(workerBundle().index).href)).default;
 const get=path=>worker.fetch(new Request('https://iptv.test'+path),{},{waitUntil(){}});

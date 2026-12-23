@@ -139,7 +139,7 @@ The Events screen for an object **with** `details` shows «Обработано:
 
 ## Type filter on the events screen
 
-The events screen (`/events`) shows the one feed of `GET /api/events` in its main column; its sidebar holds a single-select group of nine buttons, «Тип событий», which name kinds of event only. The filter is applied in the browser to the events already loaded, never on the server, and it never changes the loaded set or the cursor. The compact feed of the programme and film pages is not filtered.
+The events screen (`/events`) shows the one feed of `GET /api/events` in its main column; its sidebar holds a single-select group of nine buttons, «Тип событий», which name kinds of event only. The filter is applied in the browser to the events already loaded, never on the server, and it never changes the loaded set or the cursor. The compact feed of the programme, film, full-catalog and People pages is not filtered.
 
 | Button | Stored `type` values it shows |
 | --- | --- |

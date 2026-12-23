@@ -1,5 +1,5 @@
 /* ADR 0271: layout of the /person/<id> screen (AIR-999). The shared card and portrait are in person-card.css; chips, tags and buttons are the site's own. */
-#person-screen{max-width:920px;margin-inline:auto}
+#person-screen{max-width:920px}
 #person-screen [hidden]{display:none}
 #person-screen h2:focus{outline:none}
 .person-back{margin:0 0 14px;font-size:14px}
