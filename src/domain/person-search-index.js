@@ -22,6 +22,7 @@
 import {normalizeFilmSearchText} from './film-search.js';
 
 // The contract version of the unit this builder produces. Raise it with any change that makes a stored unit differ: a parity pass made under another version cannot open the marker.
+// The same holds for the rules outside this file that feed the unit; tests/person-search-index-inputs-golden.mjs guards them (runbook person-search-index-backfill.md, "After a change of the unit rules").
 export const PERSON_SEARCH_BUILDER_VERSION = 1;
 export const PERSON_SEARCH_SRC_PREFERRED = 1;
 export const PERSON_SEARCH_SRC_FACT = 2;
