@@ -48,6 +48,19 @@ async function filmTitles(db,filmId){
  return values.filter(nonBlank);
 }
 
+// AIR-697: the search titles of many Films for the EPG publication's known-film scan, set-wise by `film.id`. A `letterboxd_short_code` alias is a code, not a title. -> Map filmId -> [title]
+const MEMBER_TITLES_SQL=["SELECT film_id,value FROM film_alias WHERE film_id IN (SELECT value FROM json_each(?)) AND kind IN ('title','alternative_ru','merged_title')",'SELECT film_id,value FROM film_localization_source WHERE film_id IN (SELECT value FROM json_each(?))'];
+export async function readSearchTitles(source,filmIds){
+ const db=database(source),out=new Map(),ids=[...new Set(filmIds)];
+ if(!db||!ids.length)return out;
+ for(const sql of MEMBER_TITLES_SQL)for(const row of await many(db,sql,[JSON.stringify(ids)])){
+  if(!nonBlank(row.value))continue;
+  if(!out.has(row.film_id))out.set(row.film_id,[]);
+  out.get(row.film_id).push(row.value);
+ }
+ return out;
+}
+
 // The typed showing proof, and nothing else: the rows already attached to this Film, judged by the existing binder. A NULL or reference-less row is not in the seek. Zero plans, many plans or a refused attachment are not proof. No title scan.
 async function typedShowingProof(db,source,{filmId,programmeGeneration,stop,binding}){
  if(stop())return {complete:false,reason:'stopped'};
