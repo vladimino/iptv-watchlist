@@ -3433,7 +3433,7 @@ async function epgSync(env,run){
 // AIR-570 (ADR 0186): the phase ports of the dormant Letterboxd Sync Workflow, assembled from the modules already in this scope. Nothing here runs unless the Letterboxd mode row says `cloudflare`
 // (the owner's switch refuses that without a proven handover). A port a deployment cannot supply stays absent and fails closed.
 async function letterboxdTmdbOf(env,lids){
- const working=await MetadataCache.loadMetadataWorkingSet(env),records=working?.records||{},map=new Map();
+ const records=await MetadataCache.loadMetadataRecords(env,lids),map=new Map();
  for(const lid of lids){const id=records[lid]?.tmdbId;map.set(lid,id==null?null:String(id));}
  return map;
 }
@@ -3538,7 +3538,7 @@ function letterboxdPorts(env){
  const repository=LetterboxdSyncRepository.watchlistRepository(WatchlistD1,{epochGuard:epoch=>[LetterboxdSync.FENCE_GUARD_SQL,[epoch]],scanGuard:epoch=>[LetterboxdSync.SCAN_GUARD_SQL,[epoch]],effectWriters:effects,admitNew,admissionStatus,reconcileMembership});
  const fenceGuard=epoch=>[LetterboxdSync.FENCE_GUARD_SQL,[epoch]];
  const describeFilms=async(e,{added,removed})=>{
-  const working=await MetadataCache.loadMetadataWorkingSet(e).catch(()=>null),records=working?.records||{};
+  const records=await MetadataCache.loadMetadataRecords(e,[...added,...removed].map(film=>film.id)).catch(()=>({}));
   const known=film=>({...film,...(records[film.id]||{}),id:film.id,title:film.title||records[film.id]?.title,year:film.year??records[film.id]?.year});
   const rated=await storedRemovalRatings(e,{type:'watchlist',removed:removed.map(film=>eventRemovedFilm(known(film)))}).catch(()=>null);
   return {added:added.map(film=>eventFilm(known(film))),removed:rated?.event?.removed||removed.map(film=>eventRemovedFilm(known(film)))};

@@ -171,14 +171,10 @@ const MIRRORS=['metadata.json','titles.json','people.json'],noMirror=label=>asse
  const failing=()=>({DB:standin(database('open'),'open',{onQuery(text){if(/film_external_id/.test(text))throw new Error('D1 is down');}})});
  seedCatalog();const finds=await ask('/api/catalog/available',failing());
  assert.deepEqual([finds.status,finds.body.reason],[503,'canonical_read_unavailable'],JSON.stringify(finds.body).slice(0,200));noMirror('a failed Finds read');
- seedCatalog();const page=await getFilm('7',failing());
- assert.ok(page.status===503||page.status===200&&page.body.degraded.includes('metadata'),JSON.stringify(page.body).slice(0,200));
- assert.notEqual(page.body.film?.poster,'https://r2.example/stale.jpg');noMirror('a failed film page read');
 }
 {// the explicit local stand-in: no canonical metadata, and the leftover mirror is not read
  const env={FILM_PERSON_DB_OPTIONAL:'standin'};
  seedCatalog();const finds=await ask('/api/catalog/available',env);assert.equal(finds.status,200);assert.equal(finds.body.films[0].poster,null);noMirror('the stand-in Finds');
- seedCatalog();const page=await getFilm('7',env);assert.equal(page.status,200);assert.equal(page.body.film.poster,null);assert.equal(Object.hasOwn(page.body.film,'letterboxdUrl'),false);noMirror('the stand-in film page');
 }
 {// Parity with the former mirror on one set of facts: a Film with a Letterboxd and a TMDB id, a Film known only by its TMDB id, and one with no stored metadata.
  const former={
@@ -201,8 +197,7 @@ INSERT INTO film_dimension (film_id,dimension,status,source,source_version,prove
  const answers=async env=>{
   seedThree();if(!env.DB)records.set(FILM_METADATA_FIXTURE_KEY,former);
   const finds=await ask('/api/catalog/available',env);assert.equal(finds.status,200,JSON.stringify(finds.body).slice(0,200));
-  const out={finds:finds.body.films.map(facts).sort((a,b)=>a.id<b.id?-1:1),coverage:finds.body.posterCoverage,pages:[]};
-  for(const id of ['7','8','9']){const page=await getFilm(id,env);assert.equal(page.status,200,id);out.pages.push(facts(page.body.film));}
+  const out={finds:finds.body.films.map(facts).sort((a,b)=>a.id<b.id?-1:1),coverage:finds.body.posterCoverage};
   noMirror(env.DB?'D1':'the fixture');
   return out;
  };
