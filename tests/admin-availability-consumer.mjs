@@ -208,7 +208,9 @@ try {
   }
   // (b) The three statements of the assigned shows are gone; every other statement is the same, in the same order.
   const SHOW_READS = [/pragma_table_info\('published_epg_generation'\)/, /AS carry\b/, /FROM published_epg_show s? ?WHERE/];
-  for (const route of ['/api/admin/overview', '/api/admin/films/film%3AL7', '/api/admin/health', '/api/admin/limbo']) {
+  // Health is a live read (AIR-1028): neither the programme document nor a show of the assigned rows.
+  assert.ok(!answers.get('/api/admin/health').before.texts.some(text => /published_epg_document|published_epg_show/.test(text)), 'health reads no programme document and no show');
+  for (const route of ['/api/admin/overview', '/api/admin/films/film%3AL7', '/api/admin/limbo']) {
     const {before, after} = answers.get(route), isShow = text => SHOW_READS.some(pattern => pattern.test(text));
     assert.equal(before.texts.filter(isShow).length, 3, route + ': carry probe, carry pick, assigned rows');
     assert.deepEqual(after.texts, before.texts.filter(text => !isShow(text)), route);

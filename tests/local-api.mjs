@@ -73,8 +73,8 @@ assert.deepEqual(adminPeople.items.map(item=>[item.id,item.preferred,item.locali
 const adminDetail=await get('/api/admin/people/person:director/director-1');
 assert.equal(adminDetail.item.original,'Director1');
 const health=await get('/api/admin/health');
-assert.equal(health.snapshot.programmeRunId,'local-fixture');
-assert.match(health.pin,/d1%3Ap1\.q0\.r1|d1%3A1/,'the health pin carries the D1 generations');
+assert.equal(health.filmRead.runId,'local-fixture');
+assert.deepEqual([health.pin,health.snapshot],[undefined,undefined],'health is a live read: no snapshot and no pin');
 await get('/api/admin/limbo');
 
 // Refusals: an incomplete or unavailable D1 fails closed, never to the raw object and never to a healthy-looking empty answer.

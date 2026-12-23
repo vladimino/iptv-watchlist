@@ -49,9 +49,9 @@ const bundleWithoutWrites = bundle.replaceAll("method:'POST'", 'method:read');
 assert.doesNotMatch(bundleWithoutWrites, /admin-query|\/api\/enrichment|\/api\/sync|\/mcp|localStorage|sessionStorage|Authorization|Bearer|programme\.json|method:\s*['"](?:POST|PUT|PATCH|DELETE)/);
 assert.doesNotMatch(page, /\bfetch\(/, 'the page script reaches the API only through the client');
 assert.doesNotMatch(healthView, /\bfetch\(|\/api\//, 'the health view renders answers and makes no request of its own');
-for (const id of ['admin-health', 'admin-catalog', 'admin-view-catalog', 'admin-view-health', 'admin-health-refresh', 'admin-health-stale-refresh', 'admin-health-summary', 'admin-health-sources', 'admin-health-subsystems', 'admin-health-issues', 'admin-health-empty', 'admin-health-loading', 'admin-health-error', 'admin-health-stale', 'admin-catalog-page-title', 'admin-health-page-title', 'admin-catalog-page-intro', 'admin-health-page-intro', 'admin-health-title']) assert.match(html, new RegExp(`id="${id}"`), id);
-const healthDescription = 'Страница владельца: ограниченное чтение опубликованного снимка: что требует внимания и какие источники эта страница не читает. Чтение ничего не меняет.';
-const healthIntro = 'Ограниченное чтение опубликованного снимка: что требует внимания и какие источники эта страница не читает. Чтение ничего не меняет.';
+for (const id of ['admin-health', 'admin-catalog', 'admin-view-catalog', 'admin-view-health', 'admin-health-refresh', 'admin-health-summary', 'admin-health-sources', 'admin-health-subsystems', 'admin-health-issues', 'admin-health-empty', 'admin-health-loading', 'admin-health-error', 'admin-catalog-page-title', 'admin-health-page-title', 'admin-catalog-page-intro', 'admin-health-page-intro', 'admin-health-title']) assert.match(html, new RegExp(`id="${id}"`), id);
+const healthDescription = 'Страница владельца: ограниченное чтение текущей программы: что требует внимания и какие источники эта страница не читает. Чтение ничего не меняет.';
+const healthIntro = 'Ограниченное чтение текущей программы: что требует внимания и какие источники эта страница не читает. Чтение ничего не меняет.';
 assert.match(html, /<title>Данные каталога<\/title>/);
 assert.match(html, /<h1 id="admin-catalog-page-title">Каталог данных<\/h1>/);
 assert.match(html, /<h1 id="admin-health-page-title">Здоровье данных<\/h1>/);
@@ -210,9 +210,18 @@ const liveRecord = film => ({id: 'film:' + film.id, storedId: film.id, key: film
   localization: {status: film.id === 'north' ? 'reviewed' : !film.titleRu ? 'missing' : film.titleStatus === 'provisional' ? 'provisional' : 'reviewed'}, identity: {status: film.tmdbId ? 'resolved' : 'unresolved'}, metadata: {status: film.metadataAt ? 'present' : 'missing', failed: false, enrichmentState: false},
   localizationConflicts: [], externalIds: []});
 const liveAt = '2026-10-29T10:00:00.000Z';
+let liveHealthFailure = null;
 workerContext.AdminLiveReader = {
   ...workerContext.AdminLiveReader, // the review record stand-in above (AIR-1027)
-  async readAdminLiveProgramme() { return {items: canonicalCorpus.map(liveRecord), unavailable: {}, runId: 'live-run', readAt: liveAt}; },
+  async readAdminLiveProgramme(_env, {health = false} = {}) {
+    if (health && liveHealthFailure) throw Object.assign(new Error(liveHealthFailure), {code: liveHealthFailure});
+    if (!health) return {items: canonicalCorpus.map(liveRecord), unavailable: {}, runId: 'live-run', readAt: liveAt};
+    // AIR-1028: Health reads the trusted claims and what the metadata row holds, over the published run of this world.
+    const claim = (scheme, value) => ({scheme, value: String(value), trusted: true, conflicting: false});
+    return {unavailable: {}, runId: G1, readAt: liveAt, publishedAt: new Date().toISOString(), items: canonicalCorpus.map(film => ({...liveRecord(film),
+      externalIds: [claim('letterboxd', film.id), ...(film.tmdbId ? [claim('tmdb', film.tmdbId)] : [])],
+      ...(film.metadataAt ? {stored: {peopleVersion: 1, synopsisPresent: true, creditsPresent: true, genres: film.genres || []}} : {})}))};
+  },
   async readAdminLivePopulation(_env, {after}) {
     return {items: canonicalCorpus.map(liveRecord).filter(record => after === null || record.key > after).sort((a, b) => (a.key < b.key ? -1 : 1)), next: null, runId: 'live-run', readAt: liveAt};
   },
@@ -468,7 +477,7 @@ vm.runInContext(bundle, ctx);
 const run = code => vm.runInContext(code, ctx);
 const settle = async () => {await run('adminLive.pending'); await new Promise(resolve => setTimeout(resolve, 0));};
 const url = () => new URL(window.location.href);
-const HEALTH_DESCRIPTION = 'Страница владельца: ограниченное чтение опубликованного снимка: что требует внимания и какие источники эта страница не читает. Чтение ничего не меняет.';
+const HEALTH_DESCRIPTION = 'Страница владельца: ограниченное чтение текущей программы: что требует внимания и какие источники эта страница не читает. Чтение ничего не меняет.';
 const CATALOG_DESCRIPTION = 'Страница владельца: поиск фильмов и людей и очереди качества по опубликованной программе. Название одного фильма и русское имя человека записываются только после подтверждения.';
 function chrome() {
   return {
@@ -865,7 +874,7 @@ assert.match(healthSummary, /Фильмы<\/dt>/);
 assert.match(healthSummary, /Не прочитано:/);
 assert.match(healthSummary, /Сводного балла нет/);
 assert.doesNotMatch(healthSummary, /поколение/, 'the generation stays on the snapshot line, not in the summary paragraph');
-assert.match(nodes.get('#admin-snapshot-text').textContent, /Поколение 11111111/, 'the health answer keeps the pinned snapshot line');
+assert.match(nodes.get('#admin-snapshot-text').textContent, /^Поколение 11111111 · прочитано 29\.10\.2026.*Madrid\.$/, 'the health answer writes its own live line');
 assert.match(html, /Ссылки открывают другую страницу админки и ничего не запускают/);
 assert.ok(html.indexOf('id="admin-health-summary"') < html.indexOf('id="admin-health-kpis"') && html.indexOf('id="admin-health-kpis"') < html.indexOf('Что требует внимания') && html.indexOf('Что требует внимания') < html.indexOf('id="admin-health-detail"') && html.indexOf('Выбранная проблема') < html.indexOf('id="admin-health-detail-body"') && html.indexOf('id="admin-health-detail-body"') < html.indexOf('Штатное ожидание') && html.indexOf('Штатное ожидание') < html.indexOf('Подсистемы и источники'));
 assert.match(html, /aria-labelledby="admin-health-detail-title admin-health-detail-subject"/);
@@ -908,12 +917,15 @@ assert.ok(detailHtml.indexOf('health-group-why') < detailHtml.indexOf('Техн�
 assert.match(detailHtml, /Неизвестно, сколько затронуто|Обновить оценку можно кнопкой|Подтверждённого результата в этом чтении нет/);
 assert.doesNotMatch(detailHtml, /На другой странице|Сейчас:/);
 assert.doesNotMatch(detailHtml, /href="\/admin\/discovery|href="\/api\//);
-const metadataKey = issuesHtml.split('<button').find(part => part.includes('>Метаданные<') || part.includes('Метаданные ·')).match(/data-issue-key="([^"]+)"/)[1];
+// The row of the Films without metadata (the first warning, so selected on load): another row first, then back.
+run(`healthApplySelection(${JSON.stringify([...issuesHtml.matchAll(/data-issue-key="([^"]+)"/g)].at(-1)[1])})`);
+const otherHtml = nodes.get('#admin-health-detail-body').innerHTML;
+const metadataKey = [...issuesHtml.matchAll(/data-issue-key="([^"]+)"/g)].map(match => match[1]).find(key => key.startsWith('metadata|incomplete|metadata_missing|'));
 const requestsBeforeSelect = requests.length;
 run(`healthApplySelection(${JSON.stringify(metadataKey)})`);
 assert.equal(requests.length, requestsBeforeSelect, 'choosing a problem does not read again');
 const chosen = nodes.get('#admin-health-detail-body').innerHTML;
-assert.notEqual(chosen.match(/<h4 id="admin-health-detail-subject" class="health-group-title">([^<]*)<\/h4>/)[1], detailHtml.match(/<h4 id="admin-health-detail-subject" class="health-group-title">([^<]*)<\/h4>/)[1], 'changing the row replaces the selected heading');
+assert.notEqual(chosen.match(/<h4 id="admin-health-detail-subject" class="health-group-title">([^<]*)<\/h4>/)[1], otherHtml.match(/<h4 id="admin-health-detail-subject" class="health-group-title">([^<]*)<\/h4>/)[1], 'changing the row replaces the selected heading');
 assert.match(chosen, /Метаданные отсутствуют|Обновления метаданных там нет/);
 assert.match(chosen, /Открыть фильм/);
 assert.match(chosen, /aria-label="Открыть фильм"/);
@@ -970,8 +982,7 @@ assert.doesNotMatch(issuesVisibleText, /На другой странице|За�
 assert.equal(nodes.get('#admin-health-empty').hidden, true);
 assert.equal(nodes.get('#admin-health-loading').hidden, true);
 assert.equal(nodes.get('#admin-health-error').hidden, true);
-assert.equal(nodes.get('#admin-health-stale').hidden, true);
-assert.equal(typeof run('adminHealth.pin'), 'string');
+assert.doesNotMatch(html, /admin-health-stale/, 'Health is a live read: there is no stale state to show');
 await run(`onAdminHealthLink({target:{closest(selector){return selector==='[data-admin-id]'?{getAttribute(name){return {'data-admin-id':'film:blank','data-admin-kind':'film'}[name]||null;}}:null;}},preventDefault(){},metaKey:false,ctrlKey:false,shiftKey:false,altKey:false,button:0})`);
 await settle();
 assert.equal(url().searchParams.get('view'), null);
@@ -997,16 +1008,13 @@ assert.equal(chrome().catalog, true);
 window.location.href = 'http://127.0.0.1/admin?view=health';
 await run('adminRender()');
 await settle();
-const healthPin = run('adminHealth.pin');
-etags.set('people.json', 'people-2');
-await run('adminRenderHealth()');
-await settle();
-assert.equal(nodes.get('#admin-health-stale').hidden, false, 'a changed dictionary under the held pin is a stale answer');
-assert.match(nodes.get('#admin-health-summary').innerHTML, /Разобраться/, 'the previous evaluation stays on screen');
+// A second read sends no pin and repaints over the first.
+const readsBefore = requests.length;
 await run('onAdminHealthRefresh()');
 await settle();
-assert.equal(nodes.get('#admin-health-stale').hidden, true);
-assert.notEqual(run('adminHealth.pin'), healthPin);
+assert.deepEqual(requests.slice(readsBefore).map(request => request.path), ['/api/admin/health']);
+assert.match(nodes.get('#admin-health-summary').innerHTML, /Разобраться/);
+liveHealthFailure = 'programme_unavailable';
 records.delete('epg/published-generation.json');
 vm.runInContext('ADMIN_SNAPSHOT_CACHE=null', workerContext);
 await run('onAdminHealthRefresh()');

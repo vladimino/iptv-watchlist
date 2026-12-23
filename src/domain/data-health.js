@@ -19,6 +19,7 @@ export const DATA_HEALTH_REASONS = [
   'projection_generation_differs', 'identity_conflict', 'identity_ambiguous', 'localization_conflict', 'queue_disagreement',
   'retry_waiting', 'retry_due', 'retry_overdue', 'backoff_beyond_policy', 'no_progress', 'terminal_without_resolution',
   'progress_unknown', 'work_pending', 'work_queued', 'repeated_failures', 'metadata_stale', 'metadata_partial', 'metadata_missing',
+  'metadata_age_unknown',
   'eligible_work_without_runs', 'all_deferred_by_retry', 'prediction_retry_exhausted', 'continuation_running_stale', 'continuation_not_advanced',
   'poster_missing', 'posters_missing', 'baseline_missing', 'baseline_age_unknown', 'baseline_stale', 'clock_skew',
 ];
@@ -889,6 +890,19 @@ function coverageIssues(context) {
   return issues;
 }
 
+// A composer whose Film records carry no retrieval time declares `metadataAge: 'unevaluated'` (ADR 0273 section 5): the metadata subsystem gets one issue, so it is never read as clear.
+function metadataAgeIssues(context) {
+  const {snapshot, clock} = context;
+  if (snapshot.metadataAge !== 'unevaluated' || !Array.isArray(snapshot.films)) return [];
+  return [issue({
+    subsystem: 'metadata', category: 'incomplete', severity: 'info', reason: 'metadata_age_unknown',
+    subject: {kind: 'subsystem', id: 'metadata'}, evidence: evidenceOf('partial', 'films', {missing: ['metadata.updatedAt']}),
+    observedAt: iso(clock.nowMs), freshness: {status: 'unknown', ageMs: null, thresholdMs: null},
+    provenance: {source: 'films', rule: 'metadata.age'}, affected: {count: 0, sample: []},
+    action: action('investigate', 'supply_evidence', null, 'evidence_incomplete'),
+  })];
+}
+
 // Two issues with one id describe one problem. The more severe wins; on equal severity the weaker evidence and
 // the earlier input win, so a repeated record never doubles a count.
 function dedupe(issues) {
@@ -945,6 +959,7 @@ export function evaluateDataHealth(snapshot, options) {
     observationKeys.add(entry.key);
     collected.push(...observationIssues(entry, context));
   }
+  collected.push(...metadataAgeIssues(context));
   collected.push(...queueIssues(context));
   collected.push(...discoveryIssues(context));
   collected.push(...posterSummaryIssues(context));
