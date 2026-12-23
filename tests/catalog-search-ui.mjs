@@ -734,4 +734,15 @@ for(const rule of css.match(/[^{}]*\.workspace\.is-catalog[^{]*\{/g)||[])assert.
  queued(refused,200,page(['film:a']));refused.retry.fire('click');await refused.flush();
  assert.match(refused.list.innerHTML,/film:a/);
 }
+// a refusal on a continuation page keeps the rows already shown, says so and retries from the same cursor
+{
+ const h=harness({href:'https://iptv.example/films?canticipated=1'});
+ queued(h,200,page(['film:a'],{next:'c1'}));h.controller.bind();h.controller.start();await h.flush();
+ queued(h,200,page([],{unavailable:[{kind:'filter',facet:'anticipated',capability:'unavailable'}]}));h.more.fire('click');await h.flush();
+ assert.match(h.list.innerHTML,/film:a/);
+ assert.equal(h.status.dataset.phase,'failed');assert.equal(h.status.textContent,'Не удалось прочитать список «Особо жду». Это не значит, что он пуст.');
+ assert.equal(h.retry.hidden,false);assert.equal(h.more.hidden,true);
+ queued(h,200,page(['film:b']));h.retry.fire('click');await h.flush();
+ assert.equal(searchOf(h).at(-1).get('cursor'),'c1');assert.match(h.list.innerHTML,/film:a[\s\S]*film:b/);
+}
 console.log('Catalog search UI: request/location/presentation contract, sequential continuation, typed failures, escaping, permalink and return flow passed');

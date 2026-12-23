@@ -5,7 +5,7 @@ import {migrated,sql} from './prediction-d1-flow-lib.mjs';
 import {d1Standin} from './d1-standin.mjs';
 import * as Index from '../src/domain/film-search-index.js';
 import * as Reader from '../src/film-search-reader.js';
-import {ACTIVE_ANTICIPATION_SQL} from '../src/film-anticipation.js';
+import {ACTIVE_ANTICIPATION_SQL,setAnticipation} from '../src/film-anticipation.js';
 
 const T='2026-12-05T00:00:00.000Z',SUBSCRIBED='2026-12-10T12:00:00.000Z';
 const lit=value=>value==null?'NULL':typeof value==='number'?String(value):"'"+String(value).replace(/'/g,"''")+"'";
@@ -99,6 +99,24 @@ const w=world();
   }
   assert.equal((await search(broken,{})).items.length,25,'every other search is unchanged');
  }
+}
+// a removed subscription leaves the list, between two pages too; the unfiltered catalog keeps the Film
+{
+ const removed=world();
+ const first=await search(removed,{anticipated:'true',limit:'2'});
+ assert.deepEqual(first.items.map(item=>item.filmId),['film:a01','film:a04']);
+ for(const id of ['film:a01','film:a17'])await setAnticipation(removed.env,id,false);
+ assert.deepEqual((await search(removed,{anticipated:'true',limit:'2',cursor:first.next})).items.map(item=>item.filmId),['film:a09','film:a25']);
+ assert.deepEqual((await all(removed,{anticipated:'true'})).ids,['film:a04','film:a09','film:a25','film:a28']);
+ assert.equal((await search(removed,{})).items.length,25);
+}
+// the list becomes unreadable after the first page: the continuation is refused, not ended as if the list were complete
+{
+ const lost=world();
+ const first=await search(lost,{anticipated:'true',limit:'2'});
+ sql(lost.file,`INSERT OR REPLACE INTO personal_stage (stage,state,generation,flip_generation,updated_at) VALUES ('B','held',2,1,'${T}');`);
+ const body=await search(lost,{anticipated:'true',limit:'2',cursor:first.next});
+ assert.deepEqual([body.items,body.next,body.unavailable.map(item=>item.facet)],[[],undefined,['anticipated']]);
 }
 // reads only, and the predicate is served by the existing viewing index
 {
