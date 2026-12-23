@@ -72,7 +72,7 @@ const FOOTER_PART_IDS={state:['summary-epg','summary-automation','detail-taste',
  index:['summary-collection','summary-forecast','summary-new','detail-collection-total','detail-collection-watched','detail-collection-rated','detail-collection-watchlist','detail-forecast-local','detail-forecast-window','detail-new-45','detail-new-40']};
 // The parts that have been on screen at least once: a later failure of such a part is a stale reading, not a missing one.
 const footerShown=new Set();
-// The pages of one browser share the last good answer of each part: a minute-old one is shown without a read, an older one stands in (dated) when the read fails.
+// The pages of one browser share the last good answer of each part: one under 30 seconds old is shown without a read, an older one stands in (dated) when the read fails.
 const FOOTER_STORE='iptv.footer',FOOTER_SHARE_MS=30000,FOOTER_KEEP_MS=86400000;
 function storedFooter(){try{const kept=JSON.parse(window.localStorage?.getItem(FOOTER_STORE)||'null');return kept&&typeof kept==='object'?kept:{};}catch{return {};}}
 function keptFooterPart(part,maxAge){const kept=storedFooter()[part],age=Date.now()-kept?.at;return kept?.data&&age>=0&&age<maxAge?kept:null;}
