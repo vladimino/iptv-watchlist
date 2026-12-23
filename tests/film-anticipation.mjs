@@ -8,12 +8,15 @@ import {migrated, sql} from './prediction-d1-flow-lib.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
 import {d1Standin} from './d1-standin.mjs';
 import {workerBundle} from './worker-bundle.mjs';
-import * as A from '../src/film-anticipation.js';
+import * as F from '../src/film-anticipation.js';
+import {setAnticipationVisible} from '../src/anticipation-events.js';
 import {mergeFilms} from '../src/canonical-mutations.js';
 import {putOwned, readOwned} from '../src/ratings-d1.js';
 import * as PersonalStageB from '../src/personal-stage-b-route.js';
 
 globalThis.PersonalStageB = PersonalStageB;
+// The one writer of a bell click, with a fixed Event Film.
+const A = {...F, setAnticipation: (env, filmId, anticipated, options) => setAnticipationVisible(env, filmId, anticipated, () => ({filmId, lid: null, tmdb: '10', title: 'Film', year: null}), options)};
 const T = '2026-12-01T00:00:00.000Z';
 const ORIGIN = 'https://iptv.vladimino.workers.dev';
 const exec = (file, text) => { const r = sqliteSync(['-bail', file], {input: 'PRAGMA foreign_keys=ON;\n' + text, encoding: 'utf8', maxBuffer: 1 << 26}); if (r.status !== 0) throw new Error(r.stderr); };
@@ -23,7 +26,8 @@ const OPEN = "UPDATE film_person_baseline SET state='loading',reference='t' WHER
   + "INSERT INTO canonical_receipt_watermark (id,marker_generation,entries,film_count,film_max_revision,person_count,person_max_revision,taken_at) VALUES (1,2,0,0,0,0,0,'2026-12-01T00:00:00.000Z');"
   + "INSERT INTO canonical_receipt_baseline_seal (id,film_digest,person_digest,sealed_at) VALUES (1,'4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945','4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945','2026-12-01T00:00:00.000Z');"
   + "UPDATE ratings_domain_authority SET mode='d1',cutover='open',generation=0 WHERE id=1;"
-  + "UPDATE owner_review_authority SET mode='d1',generation=1 WHERE id=1;";
+  + "UPDATE owner_review_authority SET mode='d1',generation=1 WHERE id=1;"
+  + "UPDATE event_authority SET mode='d1',generation=1,switched_at='2026-12-08T11:00:00.000Z' WHERE id=1;";
 const marker = (stage, state = 'open', generation = 1) => `INSERT INTO personal_stage (stage,state,generation,flip_generation,updated_at) VALUES ('${stage}','${state}',${generation},1,'${T}');`;
 const film = (id, tmdb) => `INSERT INTO film (id,contract_version,canonical_identity,original_title,updated_at) VALUES ('film:${id}',1,NULL,'Film ${id}','${T}');`
   + (tmdb ? claim(id, 'tmdb', tmdb) : '');
