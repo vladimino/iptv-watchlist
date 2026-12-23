@@ -123,7 +123,7 @@ async function loadAdminCanonical(state,options={}){
  const plain={fetch:options.fetch,signal:options.signal};
  const calls=[];
  calls.push(['canonicalFilms',adminCall(ADMIN_CANONICAL_SEARCH,adminCanonicalParams(state),plain)]);
- if(!options.queues)calls.push(['overview',adminCall('/overview',{},common)]);
+ if(!options.queues)calls.push(['overview',adminCall('/overview',{population:state.population||null},common)]);
  // AIR-982 S5: the Person group and the Person card are the canonical Person reads (person-search, person-id), never the programme snapshot. They carry no pin and their typed states stay on screen as such.
  const settled=promise=>promise.then(value=>value.state==='aborted'?{error:'aborted'}:{ok:true,view:value});
  calls.push(['canonicalPeople',settled(loadAdminPersonSearch(state,plain))]);
@@ -156,7 +156,7 @@ async function loadAdminCanonical(state,options={}){
   if(!result.ok){view.partial[name]=result.status===409?'stale_pin':result.error;continue;}
   if(disagree){view.partial[name]='stale_pin';continue;}
   const body=result.body||{};
-  if(name==='overview'){view.queues=body.queues||[];view.unavailableQueues=body.unavailableQueues||[];}
+  if(name==='overview'){view.queues=body.queues||[];view.unavailableQueues=body.unavailableQueues||[];view.counts=body.counts||null;}
   if(body.snapshot)view.snapshot=body.snapshot;
  }
  const people=by.canonicalPeople.view;
@@ -192,8 +192,8 @@ async function loadAdminLive(state,options={}){
  const kinds=adminQueueKinds(state.queue);
  if(state.queue&&!kinds.film&&!kinds.person){view.mode='error';view.error='unknown_queue';return view;}
  const calls=[];
- if(!options.queues)calls.push(['overview',adminCall('/overview',{},plain)]);
- const params={q:state.q||null,queue:state.queue||null,limit:ADMIN_PAGE_LIMIT};
+ if(!options.queues)calls.push(['overview',adminCall('/overview',{population:state.population||null},plain)]);
+ const params={q:state.q||null,queue:state.queue||null,limit:ADMIN_PAGE_LIMIT,population:state.population||null};
  if(kinds.film)calls.push(['films',adminCall('/films',params,plain)]);
  if(kinds.person)calls.push(['people',adminCall('/people',params,plain)]);
  if(state.id&&state.kind==='person')calls.push(['canonicalPerson',loadAdminPersonDetail(state.id,plain).then(value=>value.state==='aborted'?{error:'aborted'}:{ok:true,view:value})]);
@@ -204,7 +204,7 @@ async function loadAdminLive(state,options={}){
  if(failed){view.mode='error';view.error=failed[1].error;return view;}
  for(const [name,result] of answers){
   const body=result.body||{};
-  if(name==='overview'){view.queues=body.queues||[];view.unavailableQueues=body.unavailableQueues||[];}
+  if(name==='overview'){view.queues=body.queues||[];view.unavailableQueues=body.unavailableQueues||[];view.counts=body.counts||null;}
   if(name==='films'){view.filmResults=body.items||[];view.filmNext=body.nextCursor||null;view.filmUnavailable=body.unavailable?.reason||null;view.filmExamined=body.examined||0;}
   if(name==='people'){view.personResults=body.items||[];view.personNext=body.nextCursor||null;view.personUnavailable=body.unavailable?.reason||null;view.personExamined=body.examined||0;view.personTotal=body.total??null;}
   if(name==='canonicalPerson')adminPersonDetailInto(view,result.view);
@@ -235,7 +235,7 @@ async function loadAdminMore(state,kind,cursor,options={}){
   if(page.state==='stale_cursor')return {mode:'person_stale',error:'stale_cursor',items:[],nextCursor:null,person:true};
   return {mode:'error',error:page.reason||page.code||'person_search_unavailable',items:[],nextCursor:null,person:true};
  }
- const result=await adminCall(kind==='person'?'/people':'/films',{q:state.q||null,queue:state.queue||null,limit:ADMIN_PAGE_LIMIT,cursor},{fetch:options.fetch,signal:options.signal});
+ const result=await adminCall(kind==='person'?'/people':'/films',{q:state.q||null,queue:state.queue||null,limit:ADMIN_PAGE_LIMIT,cursor,population:state.population||null},{fetch:options.fetch,signal:options.signal});
  if(!result.ok)return {mode:'error',error:result.error,items:[],nextCursor:null};
  // A queue that stopped being readable answers 200 with no rows and no cursor: that is a reason, never the end of the walk (ADR 0273).
  if(result.body?.unavailable)return {mode:'unavailable',error:result.body.unavailable.reason,items:[],nextCursor:null};
