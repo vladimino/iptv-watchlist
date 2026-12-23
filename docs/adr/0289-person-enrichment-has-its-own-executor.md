@@ -1,4 +1,4 @@
-# ADR 0288: Person enrichment has its own executor, independent of the Film queue
+# ADR 0289: Person enrichment has its own executor, independent of the Film queue
 
 **Status:** Proposed  
 **Original decision date:** 2026-12-23  

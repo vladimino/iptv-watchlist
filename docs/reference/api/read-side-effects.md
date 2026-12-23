@@ -60,7 +60,7 @@ AIR-997 registers `GET /api/catalog/persons` ([contract](catalog.md#person-list-
 
 AIR-1035 registers `GET /api/catalog/film-cards` ([contract](catalog.md#film-cards-air-1035)) as a read: the Person page fact readers over the asked Film ids, no write entry; its sample is in `tests/get-write-baseline.mjs`.
 
-AIR-1043 registers `GET /api/guide/index` and `GET /api/guide/cards` ([contract](guide.md)) as reads: the «Программа» window, channel catalog and card readers, no write entry; their samples are in `tests/get-write-baseline.mjs`.
+AIR-1043 registers `GET /api/guide/index` and `GET /api/guide/cards` ([contract](guide.md)) as reads: the «Программа» window, channel catalog and card readers, no write entry (since AIR-1044 the index also reads `watchlist_film` and `personal_fact` under their authority markers, `SELECT`s only); their samples are in `tests/get-write-baseline.mjs`.
 
 AIR-374 P4 adds only SELECTs of the Film/Person marker tables to `GET /api/d1/*`. No writing read is added; the baseline above is unchanged and `tests/get-write-audit.mjs` passes unmodified. AIR-690 narrows `GET /api/d1/status` to three `COUNT(*)` SELECTs and the version SELECT (fewer reads than before: no `actual_rating`, `prediction_current`, `candidate`, `import_receipt` or projector reads); it adds no write, and the six `/api/d1/` samples of the baseline are unchanged ([contract](d1-catalog.md#d1-status-contract)).
 

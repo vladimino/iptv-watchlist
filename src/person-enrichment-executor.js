@@ -1,4 +1,4 @@
-// AIR-697 (ADR 0288). The Person Enrichment executor: its own Workflow instance, lease, statement budget and tick rows, independent of the Film queue of the Catalog Enrichment drain. The typed Person state, producer, writer,
+// AIR-697 (ADR 0289). The Person Enrichment executor: its own Workflow instance, lease, statement budget and tick rows, independent of the Film queue of the Catalog Enrichment drain. The typed Person state, producer, writer,
 // signals, selection order (ADR 0287) and cooldowns are the ones the drain used. Stop controls: the Catalog Enrichment control (pause), the `person` scope row, and the executor's own pause row.
 // Load: one instance, a fixed duty cycle (`DUTY`: it sleeps as long as it worked), a doubling pause while D1 answers `overloaded`, and no write under an EPG publication hold.
 import {createGateReuse,database,many,one} from './film-person-authority.js';

@@ -724,7 +724,21 @@ async function anticipatedRoute(request,env,url){
  if(found.verdict==='invalid')return invalid();
  if(found.verdict==='unavailable')return fault();
  if(found.verdict!=='found'&&found.verdict!=='redirected')return json({error:'Film is not a canonical Film',code:'film_not_in_catalog'},409);
- try{return json(await FilmAnticipation.setAnticipation(env,found.filmId,body.anticipated));}catch{return fault();}
+ // AIR-1066: a real change publishes its Event in the same batch; a request that changes nothing reads no title and publishes nothing.
+ try{return json(await AnticipationEvents.setAnticipationVisible(env,found.filmId,body.anticipated,()=>anticipationEventFilm(env,found)));}catch{return fault();}
+}
+// The Film of a bell Event: the resolver's trusted ids and the current canonical display title, under the label rule of a Started mark. An unreadable title stores no label, the list shows the current one.
+async function anticipationEventFilm(env,found){
+ const one=scheme=>found.authorized?.[scheme]?.length===1?found.authorized[scheme][0]:null;
+ const {originalTitle,year}=await AnticipationEvents.readAnticipationFilmFacts(env,found.filmId);
+ let title=null;
+ try{
+  const shown=await CanonicalCatalogReader.catalogStartedTitle(env,{filmId:found.filmId,year,originalTitle},ids=>canonicalDisplayTitles(env,ids));
+  if(!(shown.titleState==='title_conflict'||shown.titleState==='unavailable'||(shown.titleState==='title_missing'&&shown.titleFallback)))title=shown.title||'Фильм';
+ }catch{}
+ const lid=one('letterboxd_lid'),tmdb=one('tmdb_movie');
+ // A film-id reference gets no current title on read, so it keeps the original title rather than none.
+ return {filmId:found.filmId,lid,tmdb,title:title??(lid||tmdb?null:originalTitle),year};
 }
 // The generation's own copy of a published document, strictly pinned: with a published pointer an absent copy fails closed instead of
 // falling back to the shared public keys (the shared `loadJSON` fallback is unchanged for other routes). Shared by the catalog routes.
@@ -1622,7 +1636,7 @@ function eventFilmRefs(events){
  const refs=[],take=(event,film,idKey)=>{if(film&&typeof film==='object'&&!Array.isArray(film))refs.push({film,id:film[idKey],eventType:event.type});};
  for(const event of events||[]){
   if(!event||typeof event!=='object')continue;
-  if(event.type==='started'||event.type==='unstarted')take(event,event.film,'id');
+  if(['started','unstarted','anticipated','unanticipated'].includes(event.type))take(event,event.film,'id');
   else if(event.type==='watchlist'){for(const group of ['added','removed'])if(Array.isArray(event[group]))for(const film of event[group])take(event,film,'id');}
   else if(event.type==='ratings'&&event.details&&typeof event.details==='object'){for(const group of ['added','updated','rated','resolved'])if(Array.isArray(event.details[group]))for(const film of event.details[group])take(event,film,'id');}
   else if(event.type==='enrichment'&&event.details&&typeof event.details==='object'){for(const group of ['success','failure'])if(Array.isArray(event.details[group]))for(const film of event.details[group])take(event,film,'filmId');}
@@ -1684,8 +1698,8 @@ async function presentEventFilmTitles(env,events){
    // A proven owner conflict is response-only. Ratings, including a tmdb_<n> reference, show it even when a stored
    // title string remains. Started keeps its blank-title rule. A blank Started or Ratings title of a title_missing Film
    // is the only consumer of the labelled original-title fallback (ADR 0243 decision 2).
-   if(state==='title_conflict'&&(ref.eventType==='ratings'||((ref.eventType==='started'||ref.eventType==='unstarted')&&blank)))ref.film.titleState='title_conflict';
-   else if((ref.eventType==='started'||ref.eventType==='unstarted'||ref.eventType==='ratings')&&blank&&state==='title_missing'&&titles.fallbacks instanceof Map){
+   if(state==='title_conflict'&&(ref.eventType==='ratings'||(ref.eventType!=='enrichment'&&ref.eventType!=='watchlist'&&blank)))ref.film.titleState='title_conflict';
+   else if(ref.eventType!=='enrichment'&&ref.eventType!=='watchlist'&&blank&&state==='title_missing'&&titles.fallbacks instanceof Map){
     const fallback=titles.fallbacks.get(ref.key);
     if(fallback&&fallback.label==='original_title'&&typeof fallback.value==='string'&&fallback.value){ref.film.title=fallback.value;ref.film.titleLabel='original_title';}
    }
@@ -3674,7 +3688,7 @@ async function handlePersonSearchIndexOperatorTool(env,args){
 const SCHEDULED_RECONCILE_HEAD_MS=45000;
 // AIR-605: the body of one Catalog Enrichment drainer instance. Dormant: with no control row in `active` it returns before any request or write.
 async function runCatalogEnrichmentWorkflow(env,payload,step){return CatalogEnrichmentRunner.run(env,payload,step,{tools:typeof letterboxdPageTools==='function'?letterboxdPageTools():undefined,fetchImpl:(url,init)=>fetch(url,init),coordinator:()=>UpstreamCooldown.createCoordinator(env,{caller:'catalog_enrichment'})});}
-// ADR 0288: the Person Enrichment executor runs in its own Workflow instance, independent of the Film queue
+// ADR 0289: the Person Enrichment executor runs in its own Workflow instance, independent of the Film queue
 async function runPersonEnrichmentWorkflow(env,payload,step){return PersonEnrichmentRunner.runPersonWorkflow(env,payload,step,{instanceId:payload?.instanceId,fetchImpl:(url,init)=>fetch(url,init),coordinator:()=>UpstreamCooldown.createCoordinator(env,{caller:'person_enrichment'}),personAi:PersonEnrichmentAi.nativeRunner(env)});}
 // AIR-811 (ADR 0244, node D5a): the ADR 0232 occurrence reader of the universal Film enrichment lifecycle, registered ONCE so the drain, the wake and the safety net read the same capability (same schema probe and summary as the
 // Discovery re-arm). The reader receives the caller's handle, so a read inside a run is charged to that run. Inert until the staged schema exists and the flag is on.

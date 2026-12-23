@@ -668,7 +668,7 @@ export async function readMonitorFacts(env,{now}){
    ...(delivery?.publication?{publication:delivery.publication}:{})}};
 }
 
-// ADR 0288: the lane of the Person executor as the Person status model reads it (the `readMonitorFacts` shape): its newest tick and, as `control.state`, the Catalog Enrichment control or the executor's pause. Its lease
+// ADR 0289: the lane of the Person executor as the Person status model reads it (the `readMonitorFacts` shape): its newest tick and, as `control.state`, the Catalog Enrichment control or the executor's pause. Its lease
 // spans the pauses between slices, so it is no evidence of an honest wait and is never handed in: progress and waiting work alone decide stale and stuck.
 export async function readPersonLane(env,controlState){
  const handle=db(env);

@@ -594,7 +594,7 @@ The producer is woken by the change that causes its work, not by a timer: trigge
 
 **Instance placement (AIR-816).** A drain step issues its D1 statements sequentially, so its duration follows the round trip from the instance to the D1 primary (WEUR). Every create of a `CatalogEnrichmentWorkflow` instance (kick, reconcile, handover, fast recovery) passes the platform `locationHint` `weur`. The hint is best effort: an instance keeps the place it was given for its whole life, and the invocation colo in Workers analytics is where to check it.
 
-**Person executor ([ADR 0288](../adr/0288-person-enrichment-has-its-own-executor.md), Proposed).** Person Enrichment runs in its own Workflow (`iptv-person-enrichment`, `src/person-enrichment-executor.js`) with its own lease (`projection_run` `person_enrichment`), not inside this drain. Slices are paced (sleep as long as the work, at least 5 s; doubling pauses up to 15 minutes on D1 overload or a failed slice); the `11-59/15` cron creates an instance when the control is active, the `person` scope is on, the executor is not paused and no live lease exists. This drain does no Person work.
+**Person executor ([ADR 0289](../adr/0289-person-enrichment-has-its-own-executor.md), Proposed).** Person Enrichment runs in its own Workflow (`iptv-person-enrichment`, `src/person-enrichment-executor.js`) with its own lease (`projection_run` `person_enrichment`), not inside this drain. Slices are paced (sleep as long as the work, at least 5 s; doubling pauses up to 15 minutes on D1 overload or a failed slice); the `11-59/15` cron creates an instance when the control is active, the `person` scope is on, the executor is not paused and no live lease exists. This drain does no Person work.
 
 ## Monitor tick (AIR-349)
 

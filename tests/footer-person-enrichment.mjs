@@ -114,7 +114,7 @@ for(const [name,spec,state,code,model] of CASES){
  assert.equal(admin.automation,programme.integrationAggregate,name+': the compact aggregate is the same on both');
  assert.doesNotMatch(JSON.stringify(source),/person:tmdb|cursor|lease-1|tick-/,name+': no identifier leaves the footer');
 }
-assert.deepEqual([...seen].sort(),['active','bootstrapping','disabled','failing','idle','not_activated','paused','stale','stuck','unknown'],'every model state is covered (ADR 0288: no lease is handed in, so no Film wait)');
+assert.deepEqual([...seen].sort(),['active','bootstrapping','disabled','failing','idle','not_activated','paused','stale','stuck','unknown'],'every model state is covered (ADR 0289: no lease is handed in, so no Film wait)');
 
 // ---- 2. production default is calm: off, and never raises the compact aggregate
 {const t=setup(world({scope:'none'}));const {body,source}=await t.footer();
@@ -155,7 +155,7 @@ assert.deepEqual([...seen].sort(),['active','bootstrapping','disabled','failing'
 // absent module or no D1 binding: the row is absent (the UI hides it), not a fake source
 {const t=setup(undefined);const {source}=await t.footer();assert.equal(source,null,'no D1 binding: no person row');}
 
-// ---- 4. ADR 0288: a live Film lease is no reason for the Person row to wait
+// ---- 4. ADR 0289: a live Film lease is no reason for the Person row to wait
 {const spec={rows:due(4,{due:T(-3*H),updated:T(-3*H)}),ticks:[{ageMs:3*H,person:T(-3*H)}]};
  const t=setup(world({...spec,lease:live}));const {source}=await t.footer();assert.equal(source.state,'degraded','the same facts are stale under a live Film lease');}
 

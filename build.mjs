@@ -115,6 +115,7 @@ writeAtomic('dist/server/index.js',[
  scoped('src/catalog-enrichment-plan.js','CatalogEnrichmentPlan'),
  scopedImports('src/event-authority.js','EventAuthority','const {database,failed,one,many}=FilmPersonAuthority;'),
  scopedImports('src/event-record-store.js','EventRecordStore','const {requireD1Route,d1BatchCondition,legacyBatchCondition,fenceStatement,FENCE_VIOLATION}=EventAuthority;'),
+ scopedImports('src/anticipation-events.js','AnticipationEvents','const {database}=FilmPersonAuthority;\nconst {publishEvent}=EventRecordStore;\nconst {anticipationChangeStatement,clearAnticipation,readAnticipation}=FilmAnticipation;'),
  scopedImports('src/event-legacy-shape.js','EventLegacyShape',''),
  scopedImports('src/event-record-reader.js','EventRecordReader','const {eventRecordSchemaVerdict,PROBE_SQL,INLINE_MAX_REFS}=EventRecordStore;\n'+
   'const {requireD1Route}=EventAuthority;'),
@@ -734,6 +735,7 @@ scopedImports('src/catalog-enrichment-workflow.js','CatalogEnrichmentRunner','co
  scoped('src/domain/epg-channel-admin.js','EpgChannelAdmin'),
  scopedImports('src/guide-route.js','GuideRoute','const {readGuideEpoch,readGuideWindow}=AvailabilityReader;\n'+
   'const {guideFilmCards}=PersonPageRoute;\n'+
+  'const {readFactAuthorities,readWatchedMarks,readWatchlistMarks,sameFactAuthorities}=PersonFilmFacts;\n'+
   'const {readSnapshot}=EpgChannelD1;'),
  fs.readFileSync('src/admin/channels.js','utf8'),
  scoped('src/domain/limbo-inventory.js','LimboInventory'),

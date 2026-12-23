@@ -312,6 +312,8 @@ export async function processFilm(env,{filmId,leaseId,generation,now,tools,fetch
  };
  // ADR 0269 Decision 4: a due credits sibling of the non-chosen source must not become an upstream request. Leave the row due until typeOtherCreditSource, which is epoch- and identity-fenced (after fetch, or on idle when nothing is fetched).
  const toFetch=[...new Set(dueRows.filter(row=>!resumeRows.includes(row)&&!(choice.source&&row.part==='credits'&&row.source!==choice.source)).map(row=>row.source))];
+ // AIR-1036: while the Film still needs an agreement, a Letterboxd request always brings the TMDB core with it, even a TMDB core row parked below: one answer alone cannot agree. A TMDB row backing off for its own failure is left alone.
+ if(!!context.anchors.letterboxd&&known.agreedAnchorDigest!==digest&&toFetch.includes('letterboxd')&&!toFetch.includes('tmdb')&&(!onlyParts||onlyParts.includes('core'))&&['due','deferred_repair'].includes(rowOf('core','tmdb')?.status)&&!rowOf('core','tmdb').failureClass)toFetch.push('tmdb');
  // A recorded Letterboxd agreement is required for credits writes. A published plan must not skip that check: without a fetch the gate stays closed, pending_since is never set, and the due credits rows remain immediately runnable.
  const agreementNeeded=!!context.anchors.letterboxd&&known.agreedAnchorDigest!==digest;
  if(agreementNeeded&&dueRows.some(row=>row.part==='credits')){
@@ -767,6 +769,16 @@ export async function processFilm(env,{filmId,leaseId,generation,now,tools,fetch
     const parked={...row,retryAt:parkUntil};
     await putRow(env,ctx,parked,{expectEpoch:row.refreshEpoch});byKey.set(key(row),parked);
    }
+  }
+ }
+ // AIR-1036: a Letterboxd page that fails for itself (404, unreadable) holds the whole core while its own row backs off. The TMDB core row waits until the same time, so TMDB is not asked again every tick and the
+ // Person lane is not held. A transport failure keeps its own path (72 h fallback and the first-core next-tick retry).
+ // The park changes `retry_at` only, so it starts from the STORED rows: the settle writes above do not update `byKey`, and writing back a stale copy would erase what they stored.
+ if(hasLb&&!agreed&&!core.complete){
+  const stored=await readRows(env,filmId);
+  const [lbCore,tmdbCore]=['letterboxd','tmdb'].map(source=>stored.find(row=>row.part==='core'&&row.source===source));
+  if(lbCore?.failureClass==='repairable'&&lbCore.retryAt>now&&['due','deferred_repair'].includes(tmdbCore?.status)&&(!tmdbCore.retryAt||tmdbCore.retryAt<=now)){
+   await putRow(env,ctx,{...tmdbCore,retryAt:lbCore.retryAt},{expectEpoch:tmdbCore.refreshEpoch});
   }
  }
  return {state:'done',report};

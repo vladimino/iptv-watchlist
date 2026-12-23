@@ -611,7 +611,7 @@ const walk = async (env, input) => {
   walkEnrichment('src');
   // the ONE Worker integration point is the Person executor, which runs only while the `person` scope row is on (default off; see tests/person-enrichment-lane.mjs)
   // AIR-767 O5: the dormant dictionary-demotion operator also imports person-enrichment-store (emitStatement). It is not bundled and the Worker does not import it.
-  assert.deepEqual(enrichmentImporters.slice().sort(), ['src/person-dictionary-demotion.js'], 'only the Person Enrichment modules themselves (the executor, ADR 0288) and the dormant O5 operator import the Person Enrichment modules');
+  assert.deepEqual(enrichmentImporters.slice().sort(), ['src/person-dictionary-demotion.js'], 'only the Person Enrichment modules themselves (the executor, ADR 0289) and the dormant O5 operator import the Person Enrichment modules');
   assert.doesNotMatch(build, /person-dictionary-demotion/, 'the dormant O5 operator is not bundled');
   // AIR-756: they are bundled as scopes in front of the drain, which is their only caller (the lane is a no-op while the `person` scope row is off)
   for (const name of ['store', 'producer', 'writer', 'lane', 'plan', 'sources', 'ai']) assert.ok(build.includes("'src/person-enrichment-" + name + ".js'"), 'the build scopes person-enrichment-' + name);

@@ -328,7 +328,7 @@ const states=file=>rows(file,"SELECT part,source,status,reason FROM person_enric
  };
  const result=await run(w,impl);
  assert.notEqual(result.stop,'error_backoff');
- assert.equal(rows(w.file,"SELECT COUNT(*) n FROM film_metadata")[0].n,0,'the executor does no Film work (ADR 0288)');
+ assert.equal(rows(w.file,"SELECT COUNT(*) n FROM film_metadata")[0].n,0,'the executor does no Film work (ADR 0289)');
  assert.ok(names(w.file).some(r=>r.value==='Восемьдесят'),'the live Person finished');
  const failing=rows(w.file,"SELECT status,failures FROM person_enrichment_state WHERE person_id='"+PID+"' AND source='tmdb'")[0];
  assert.ok(failing.status==='due'&&Number(failing.failures)>=1,'the failing Person is backed off, not fatal');
