@@ -5,7 +5,9 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
-import {DatabaseSync} from 'node:sqlite';
+import os from 'node:os';
+import path from 'node:path';
+import {sqliteSync} from './sqlite-session.mjs';
 import {scoped} from '../scripts/bundle-scope.mjs';
 import {loadArchiveWorker} from './fixtures/letterboxd-archive-worker.mjs';
 
@@ -49,10 +51,12 @@ const bucket = {
 const seed = (key, value, extra = {}) => records.set(key, {text: typeof value === 'string' ? value : JSON.stringify(value), etag: 'e' + (++version), ...extra});
 const admissionsTable = [];
 // The claim table is a real SQLite table with the migration's own definition, so the TMDB id read runs its real SQL.
-const claimsDb = new DatabaseSync(':memory:');
-claimsDb.exec(/CREATE TABLE film_external_id[\s\S]*?CREATE UNIQUE INDEX film_external_id_one_trusted[^;]*;/.exec(fs.readFileSync('migrations/0001_schema_v1.sql', 'utf8'))[0].replace(' REFERENCES film(id)', ''));
-const claim = (filmId, scheme, value, trusted = 1, conflicting = 0) => claimsDb.prepare('INSERT INTO film_external_id VALUES (?,?,?,?,?,NULL)').run(filmId, scheme, value, trusted, conflicting);
-const DB = {rows: async (sql, params) => {tally.sql.push(sql); return /film_external_id/.test(sql) ? claimsDb.prepare(sql).all(...params).map(row => ({...row})) : admissionsTable.filter(row => row.archive_sha256 === params[0]);}};
+const claimsDir = fs.mkdtempSync(path.join(os.tmpdir(), 'identity-work-claims-')), claimsDb = path.join(claimsDir, 'd1.sqlite');
+const q = value => "'" + String(value).replace(/'/g, "''") + "'";
+const sql = text => {const result = sqliteSync(['-bail', '-json', claimsDb], {input: text, encoding: 'utf8'}); assert.equal(result.status, 0, result.stderr); return result.stdout.trim() ? JSON.parse(result.stdout) : [];};
+sql(/CREATE TABLE film_external_id[\s\S]*?CREATE UNIQUE INDEX film_external_id_one_trusted[^;]*;/.exec(fs.readFileSync('migrations/0001_schema_v1.sql', 'utf8'))[0].replace(' REFERENCES film(id)', ''));
+const claim = (filmId, scheme, value, trusted = 1, conflicting = 0) => sql('INSERT INTO film_external_id VALUES (' + [filmId, scheme, value].map(q).join(',') + ',' + trusted + ',' + conflicting + ',NULL);');
+const DB = {rows: async (statement, params) => {tally.sql.push(statement); return /film_external_id/.test(statement) ? sql(statement.replace('?', () => q(params[0])) + ';') : admissionsTable.filter(row => row.archive_sha256 === params[0]);}};
 const env = {BUCKET: bucket, DB};
 
 const {context} = loadArchiveWorker({now: NOW, console: {log() {}, warn() {}, error() {}}, fetch: async () => {tally.fetches++; throw new Error('no outbound request');}});
@@ -84,7 +88,7 @@ const candidate = (code, state, extra = {}) => ({code, state, reason: null, name
 const doc = (sha, list, stopped = null) => ({schemaVersion: 1, archiveSha256: sha, generatedAt: iso(11), candidates: Object.fromEntries(list.map(entry => [entry.code, entry])), checkpoint: {cursor: null, stopped}});
 const registryRow = (sha, pending, etag, registeredAt = iso(9)) => ({registeredAt, generatedAt: iso(11), counts: {pending, admitting: 0, needs_review: 0, verified: 0, removed: 0}, documentEtag: etag, summarizedAt: iso(1)});
 const putRegistry = archives => seed(REGISTRY, {schemaVersion: 1, updatedAt: iso(1), archives});
-const reset = () => {records.clear(); admissionsTable.length = 0; claimsDb.exec('DELETE FROM film_external_id'); Object.assign(tally, {gets: [], heads: [], lists: [], puts: 0, deletes: 0, fetches: 0, sql: []}); limboMode = 'unavailable'; limboItems = [];};
+const reset = () => {records.clear(); admissionsTable.length = 0; sql('DELETE FROM film_external_id;'); Object.assign(tally, {gets: [], heads: [], lists: [], puts: 0, deletes: 0, fetches: 0, sql: []}); limboMode = 'unavailable'; limboItems = [];};
 const docReads = () => tally.gets.filter(key => key.endsWith('/rated-candidates.json'));
 
 // ---- validation, method ----
