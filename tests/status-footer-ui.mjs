@@ -214,9 +214,19 @@ assert.doesNotMatch(unknownBatch.integrations.resolver,/нет подтверж�
 assert.doesNotMatch(unknownBatch.integrationAggregate,/нет подтверждённого выполнения/);
 for(const sample of [unconfirmed.integrationAggregate,waitingGate.integrations.resolver])assert(sample.length<120);
 
+// AIR-993: a part fills only its own lines; the lines of the other parts keep what they showed.
+{
+ const shown=new Map();
+ const partContext=vm.createContext({Intl,Date,document:{querySelector(selector){if(!shown.has(selector))shown.set(selector,{textContent:'загрузка…',hidden:false,classList:{add(){},remove(){}}});return shown.get(selector);}}});
+ vm.runInContext('const $=selector=>document.querySelector(selector);'+['filmWord','madridStamp','madridDay'].map(name=>app.slice(app.indexOf(`function ${name}(`),app.indexOf('\n',app.indexOf(`function ${name}(`)))).join('\n')+app.slice(app.indexOf('const FOOTER_RUN_STATUS='),app.indexOf('function markFooterStale')),partContext);
+ vm.runInContext("renderFooterStatus({part:'recognition',epgTmdb:{recognizedFilms:5,pendingRecognition:2}})",partContext);
+ assert.equal(shown.get('#detail-epg-recognized').textContent,'5');
+ assert.equal(shown.has('#summary-collection'),false,'the recognition part leaves the collection line alone');
+ assert.equal(shown.has('#summary-automation'),false,'and the health line');
+}
 const adminFooterJs=fs.readFileSync('public/status-footer.js','utf8');
 const sliceStart='const FOOTER_RUN_STATUS=';
-const sliceEnd='finally{footerLoading=false;}}';
+const sliceEnd='footerLoading=false;}\n}';
 function footerSlice(source){
   const from=source.indexOf(sliceStart);
   const to=source.indexOf(sliceEnd, from);
@@ -230,7 +240,7 @@ for(const name of ['filmWord','madridStamp','madridDay']){
   const line=source=>source.slice(source.indexOf(marker), source.indexOf('\n', source.indexOf(marker)));
   assert.equal(line(adminFooterJs), line(app), name);
 }
-assert.deepEqual([...adminFooterJs.matchAll(/fetch\((['"])(.*?)\1[,)]/g)].map(match=>match[2]), ['/api/enrichment/footer/status']);
+assert.deepEqual([...adminFooterJs.matchAll(/fetch\((['"])(.*?)\1[,)+]/g)].map(match=>match[2]), ['/api/enrichment/footer/status?part=']);
 assert.doesNotMatch(adminFooterJs, /\/api\/events|\/api\/enrichment\/view|src="\/app\.js"/);
 assert.match(adminFooterJs, /querySelector\('main\.admin-shell'\)/);
 assert.match(adminFooterJs, /insertAdjacentHTML\('beforeend'/);
@@ -274,27 +284,28 @@ const document={
 };
 const healthyFooter={generatedAt:'2026-10-13T09:30:00Z',coverage:{confirmedFilmsTotal:10,currentPredictionsTotal:10,windowFilmsTotal:4,windowCurrentPredictions:4,localPercent:100,windowPercent:100},predictions:{},epgTmdb:{},watchlist:{},integrations:{aggregate:'healthy',attentionCount:0,sources:[{id:'epg',state:'healthy',code:'ok'}]}};
 const adminContext=vm.createContext({Date, Intl, document, setInterval(fn,ms){timers.push({fn,ms});}, fetch:async url=>{calls.push(String(url));if(mode==='fail')return {ok:false,status:503};return {ok:true,json:async()=>healthyFooter};}});
+async function drain(){for(let i=0;i<40;i++)await new Promise(resolve=>setImmediate(resolve));}
 vm.runInContext(adminFooterJs, adminContext);
 const textOf=id=>nodes.get(id).textContent;
-for(let i=0;i<5&&textOf('summary-forecast')!=='статус недоступен';i++)await new Promise(resolve=>setImmediate(resolve));
-assert.deepEqual(calls, ['/api/enrichment/footer/status']);
+await drain();
+assert.deepEqual(calls, ['state','recognition','index'].map(part=>'/api/enrichment/footer/status?part='+part),'three parts, one after another');
 for(const id of ['summary-collection','summary-forecast','summary-new','summary-epg','summary-automation'])assert.equal(textOf(id), 'статус недоступен', id);
 assert.equal(nodes.has('detail-taste')?textOf('detail-taste'):'', '', 'a failed read does not invent a taste profile');
 assert.equal(timers.length, 1);assert.equal(timers[0].ms, 60000);
 visibility='hidden';
 timers[0].fn();
-assert.equal(calls.length, 1, 'a hidden admin tab does not read the footer');
+assert.equal(calls.length, 3, 'a hidden admin tab does not read the footer');
 visibility='visible';
 mode='ok';
 timers[0].fn();
-for(let i=0;i<5&&textOf('summary-automation')!=='всё работает';i++)await new Promise(resolve=>setImmediate(resolve));
+await drain();
 assert.equal(textOf('summary-automation'), 'всё работает');
 assert.match(textOf('summary-forecast'), /10\/10 с актуальным прогнозом · 100%/);
 assert.match(textOf('integration-epg'), /^работает/);
 assert.equal(nodes.get('status-stale-note').hidden, true, 'a fresh read shows no stale note');
 mode='fail';
 timers[0].fn();
-for(let i=0;i<5&&textOf('summary-automation')!=='статус недоступен';i++)await new Promise(resolve=>setImmediate(resolve));
+await drain();
 // Health is unavailable; the counts stay as a labelled stale snapshot, never as a current reading.
 for(const id of ['summary-epg','summary-automation','integration-epg'])assert.equal(textOf(id), 'статус недоступен', id);
 assert.equal(nodes.get('status-stale-note').hidden, false);
@@ -303,23 +314,35 @@ assert.doesNotMatch(textOf('summary-automation'), /всё работает/);
 assert.match(textOf('summary-forecast'), /10\/10/, 'the last confirmed count is kept, with the stale note beside it');
 const warned=textOf('status-stale-note');
 timers[0].fn();
-await new Promise(resolve=>setImmediate(resolve));
-await new Promise(resolve=>setImmediate(resolve));
+await drain();
 assert.equal(textOf('summary-automation'), 'статус недоступен', 'another 503 keeps the warning');
 assert.equal(textOf('status-stale-note'), warned, 'the last successful read time stays put');
+// AIR-993: health that is on screen is never left as current when its part fails, even while another part has never loaded.
+{
+ const marked=new Map(),partCalls=[];let broken=['index'];
+ const node=()=>({textContent:'загрузка…',hidden:true,dataset:{},classList:{add(){},remove(){}}});
+ const partDocument={visibilityState:'visible',body:{classList:{contains:()=>false}},addEventListener(){},querySelector(selector){if(selector==='main.admin-shell'||selector==='.status-footer')return null;if(!marked.has(selector))marked.set(selector,node());return marked.get(selector);}};
+ const partContext=vm.createContext({Date,Intl,document:partDocument,setInterval(){},fetch:async url=>{const part=String(url).split('part=')[1];partCalls.push(part);return broken.includes(part)?{ok:false,status:503}:{ok:true,status:200,json:async()=>({part,integrations:{aggregate:'healthy',sources:[]},epgTmdb:{}})};}});
+ vm.runInContext(adminFooterJs.replace("mountStatusFooter();\nif(","globalThis.readFooter=loadPredictionQueue;\nmountStatusFooter();\nif("),partContext);
+ await partContext.readFooter({quiet:true});
+ assert.equal(marked.get('#summary-automation').textContent,'всё работает');
+ broken=['state','index'];
+ await partContext.readFooter({quiet:true});
+ assert.equal(marked.get('#summary-automation').textContent,'статус недоступен');
+ assert.equal(marked.get('#status-stale-note').hidden,false);
+}
 const onVisible=listeners.find(item=>item.type==='visibilitychange');
 onVisible.fn();
-await new Promise(resolve=>setImmediate(resolve));
-await new Promise(resolve=>setImmediate(resolve));
+await drain();
 assert.equal(textOf('summary-automation'), 'статус недоступен', 'a visible refresh of a failed status does not restore the old health');
 mode='ok';
 onVisible.fn();
-for(let i=0;i<5&&textOf('summary-automation')!=='всё работает';i++)await new Promise(resolve=>setImmediate(resolve));
+await drain();
 assert.equal(textOf('summary-automation'), 'всё работает');
 assert.match(textOf('summary-forecast'), /10\/10 с актуальным прогнозом · 100%/);
 assert.match(textOf('integration-epg'), /^работает/);
 assert.equal(nodes.get('status-stale-note').hidden, true, 'a recovered read clears the stale note');
-assert.equal(calls.length, 6);
+assert.equal(calls.length, 18);
 const details=nodes.get('status-details');
 assert.equal(details.dataset.footerBound, '1');
 details.open=true;details.dispatch('toggle');

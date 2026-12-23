@@ -55,6 +55,17 @@ assert.equal(data.epgTmdb.ledgerTotal,3);
 assert.equal(data.lastRun.reason,'queue_empty');
 assert.deepEqual({outstanding:data.predictions.outstanding,eligibleNow:data.predictions.eligibleNow,deferredByRetry:data.predictions.deferredByRetry,nextRetryAt:data.predictions.nextRetryAt},{outstanding:1,eligibleNow:1,deferredByRetry:0,nextRetryAt:null},'queue slices come from the stored queue: one cold film, eligible now');
 records.get('enrichment/prediction-queue.json').retries={'watch-c':{attempts:1,retryAt:now+5400000,retryable:true,scope:'item',kind:'parse_error'},'gone':{attempts:1,retryAt:now+60000}};
+// AIR-993: the three parts answer the same values as the whole footer, each only its own fields.
+{
+ const read=async query=>(await context.worker.fetch(new Request('https://site.example/api/enrichment/footer/status'+query),env)).json();
+ const whole=await read(''),parts={};
+ for(const part of ['state','recognition','index'])parts[part]=await read('?part='+part);
+ for(const key of ['profile','integrations','predictions','watchlist','lastRun'])if(key!=='predictions')assert.deepEqual(parts.state[key],whole[key],'state '+key);
+ for(const key of ['collection','recommendations','coverage'])assert.deepEqual(parts.index[key],whole[key],'index '+key);
+ for(const part of Object.values(parts))for(const [key,value] of Object.entries(part.epgTmdb))assert.deepEqual(value,whole.epgTmdb[key],part.part+' '+key);
+ assert.equal(parts.recognition.integrations,undefined);assert.equal(parts.state.coverage,undefined);
+ assert.equal((await context.worker.fetch(new Request('https://site.example/api/enrichment/footer/status?part=all'),env)).status,400);
+}
 const deferredView=await (await context.worker.fetch(new Request('https://site.example/api/enrichment/footer/status'),env)).json();
 assert.deepEqual({outstanding:deferredView.predictions.outstanding,eligibleNow:deferredView.predictions.eligibleNow,deferredByRetry:deferredView.predictions.deferredByRetry,nextRetryAt:deferredView.predictions.nextRetryAt},{outstanding:1,eligibleNow:0,deferredByRetry:1,nextRetryAt:new Date(now+5400000).toISOString()},'a future retryAt defers the film; retries of films no longer outstanding are ignored');
 assert.notEqual(deferredView.predictions.nextRetryAt,deferredView.predictions.nextScheduledRun,'the film retry time is not the schedule estimate');

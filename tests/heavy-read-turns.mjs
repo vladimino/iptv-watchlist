@@ -107,7 +107,7 @@ assert.equal(run('heavyActive'),0);
  for(let i=0;i<200&&(pending.length||run('heavyActive')>0||run('liveRunning')||run('livePending'));i++)await step();
  await refresh;
  assert.equal(maxHeavyInFlight,1,'the next large read starts only after the cancelled one settled');
- assert.deepEqual(asked(),['/api/programme','/api/enrichment/view','/api/catalog/available','/api/enrichment/footer/status']);
+ assert.deepEqual(asked(),['/api/programme','/api/enrichment/view','/api/catalog/available',...Array(3).fill('/api/enrichment/footer/status')],'the footer reads its three parts one after another');
  assert.equal(run('enrichmentUnavailable'),true,'the cancelled view counts as a failed read');
  assert.equal(run('films[0].title'),'Первый','the programme on screen is kept');
  const recovered=run('runLiveRefresh()');

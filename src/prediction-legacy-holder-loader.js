@@ -604,7 +604,10 @@ export function createInventory(options){
   stop('complete',null);
   // closing observation against the SAME pin
   try{
-   const c=await observe(ctx,{closing:true});state.closing={authority:c.authority,recovery:c.recovery,counts:c.counts,mapping:c.mapping,comparison:c.comparison};
+   const c=await observe(ctx,{closing:true});
+   // Close identity pin (same construction as sourcePinOf / token.source). Distinct from observedDigest, the loader chain.
+   const closePin=sourcePinOf(c.at,ctx.pin.mappingDigest,ctx.pin.comparison);
+   state.closing={authority:c.authority,recovery:c.recovery,counts:c.counts,mapping:c.mapping,comparison:c.comparison,inventoryDigest:closePin.inventoryDigest,comparisonPin:ctx.pin.comparison};
    const problem=coverageProblemOf(c)||(counts.attribution>0?'attribution_incomplete':null);
    const expected=ctx.pin.identity.counts,observed=counts.rows.handed;
    state.coverage={proven:problem===null,problem,journalCoverage:problem==='source_moved'?'unproven_by_loader':null};
@@ -814,7 +817,7 @@ export function baselineCountsOf({reconcile,loader}){
  const handed=TABLES.reduce((n,t)=>n+loader.rows.handed[t],0);
  // each stored row is one version or generation of the P4 input, minus the repeated references merged into one version, plus the generations derived from immutable objects (not rows)
  const expectedInventoried=handed-loader.repeatedRefs+loader.derivedGenerations+0;
- const extra={loaderRowsHanded:handed,repeatedRefs:loader.repeatedRefs,derivedGenerations:loader.derivedGenerations,attributionIssues:loader.attributionIssues??0,stubs:loader.stubs,problems:loader.problems,coverage:loader.coverage,inventoryDigest:loader.observedDigest,manifestDigest:reconcile.manifestDigest,pinDigest:loader.pinDigest,notInventoried:[...NOT_INVENTORIED]};
+ const extra={loaderRowsHanded:handed,repeatedRefs:loader.repeatedRefs,derivedGenerations:loader.derivedGenerations,attributionIssues:loader.attributionIssues??0,stubs:loader.stubs,problems:loader.problems,coverage:loader.coverage,inventoryDigest:loader.observedDigest,manifestDigest:reconcile.manifestDigest,pinDigest:loader.pinDigest,closeInventoryDigest:loader.closing?.inventoryDigest||null,closeComparison:loader.closing?.comparisonPin||null,notInventoried:[...NOT_INVENTORIED]};
  if(!loader.coverage?.proven)return {counts:null,problem:'loader_coverage_unproven',coverage:loader.coverage,extra};
  if(missing>0)return {counts,problem:'loader_rows_unbalanced',extra};
  if(expectedInventoried!==reconcile.inventoried)return {counts:{...counts,unaccounted:counts.unaccounted+Math.abs(expectedInventoried-reconcile.inventoried)},problem:'loader_p4_unbalanced',extra};
