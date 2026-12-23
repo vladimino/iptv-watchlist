@@ -13,7 +13,7 @@ const sources=['src/worker.js','src/domain/prediction-confidence.js','src/enrich
 const routes=new Set([...sources.matchAll(/(?:url\.pathname|path)==='(\/api\/[^']+)'&&request\.method==='GET'/g)].map(m=>m[1]));
 for(const m of sources.matchAll(/\[((?:'\/api\/[^']+',?)+)\]\.includes\((?:url\.pathname|path)\)&&request\.method==='GET'/g))for(const path of m[1].split(','))routes.add(path.slice(1,-1));
 // Prefix-routed admin reads: overview, leftover catalogue Film search (refused), a people queue, a queue-scoped Film search, both detail routes, and the limbo inventory.
-const ADMIN_GET_ROUTES=['/api/admin/overview','/api/admin/films?q=hot','/api/admin/people?queue=localization-missing','/api/admin/films?q=hot&queue=localization-missing','/api/admin/films/film:w1','/api/admin/people/person:director/one'];
+const ADMIN_GET_ROUTES=['/api/admin/overview','/api/admin/films?q=hot','/api/admin/people?queue=localization-missing','/api/admin/people?q=hot&queue=localization-missing','/api/admin/films/film:w1','/api/admin/people/person:director/one'];
 // The limbo inventory adds two bounded enrichment objects (the prediction queue and the view index) and the generation's
 // observation index manifest; with no manifest it reads no shard and compares no source.
 const ADMIN_LIMBO_ROUTES=['/api/admin/limbo','/api/admin/limbo?cause=backoff&subsystem=prediction&kind=film&age=14&limit=5'],ADMIN_LIMBO_KEYS=['enrichment/prediction-queue.json','enrichment/view-index.json','epg/generations/run-1/discovery-observations/manifest.json'];

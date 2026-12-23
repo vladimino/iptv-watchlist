@@ -1,5 +1,5 @@
-// AIR-1023 / ADR 0273 slice S1: the Admin live read model. It is not connected, so this test scopes it into a copy of the BUILT Worker bundle exactly as build.mjs would (a binding the preamble
-// does not provide is a ReferenceError here, not after S2 wires it) and runs it over the real migration chain. Parity is measured against TODAY's projection of the same data: the programme
+// AIR-1023 / ADR 0273: the Admin live read model. This test scopes its own copy of the module (under another name, so a mutated copy can be tested) into the BUILT Worker bundle with the preamble of
+// build.mjs, and runs it over the real migration chain. Parity is measured against TODAY's projection of the same data: the programme
 // document of the published run, the D1 dictionaries of the current Admin snapshot and `adminProjection`, counted by the same queue library. Every difference is listed below. Offline only.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -11,11 +11,11 @@ import {workerBundle} from './worker-bundle.mjs';
 import {scopedImports} from '../scripts/bundle-scope.mjs';
 import {world, seedPerson, bulkPersons, ownerName, canonize, credit, exec, counting, q, AT} from './support/person-search-fixture.mjs';
 
-// ---- the bundle: nothing calls the module, so the production bundle must not contain it ----
+// ---- the bundle carries the module once (AIR-1024 connects it) ----
 const built = fs.readFileSync(workerBundle().index, 'utf8');
-assert.ok(!built.includes('readAdminLivePopulation'), 'S1 is not connected: the Worker bundle does not carry the live reader');
+assert.equal(built.split('function readAdminLivePopulation(').length, 2, 'the Worker bundle carries the live reader once');
 // The mutation check (tests/admin-live-reader-mutation.mjs) points this at a mutated copy.
-const scope = scopedImports(process.env.ADMIN_LIVE_READER_FILE || 'src/admin-live-reader.js', 'AdminLiveReader', [
+const scope = scopedImports(process.env.ADMIN_LIVE_READER_FILE || 'src/admin-live-reader.js', 'AdminLiveReaderUnderTest', [
   'const {PROGRAMME_CREDITS_SQL,programmeHolders,PERSON_NAME_FACTS_SQL,PERSON_ORIGINAL_SQL,database,failed,many,readAuthority,readServedMarker,readSource}=FilmPersonAuthority;',
   'const {typedClaimVerdict}=CanonicalCatalogReader;',
   'const {displayTitles}=CanonicalReadModel;',
@@ -28,7 +28,7 @@ const scope = scopedImports(process.env.ADMIN_LIVE_READER_FILE || 'src/admin-liv
   'const {loadSnapshotReviews,ownerText}=OwnerReview;',
 ].join('\n'));
 const script = built.replace(/^export default /m, 'globalThis.__default=').replace(/^export\s*\{[^}]*\};?/gm, '').replace(/^export\s+/gm, '')
-  + '\n' + scope + '\nglobalThis.__t={parseFilm,AdminLiveReader,AdminQuery,adminProjection,adminProgrammePeople,CanonicalCatalogReader,FilmPersonAuthority};';
+  + '\n' + scope + '\nglobalThis.__t={parseFilm,AdminLiveReader:AdminLiveReaderUnderTest,AdminQuery,adminProjection,adminProgrammePeople,CanonicalCatalogReader,FilmPersonAuthority};';
 const context = vm.createContext({console, crypto: webcrypto, TextEncoder, TextDecoder, URL, URLSearchParams, Response, Request, Headers, fetch: async () => { throw new Error('no network'); }, setTimeout, clearTimeout, AbortController, AbortSignal, atob, btoa, structuredClone, performance});
 vm.runInContext(script, context, {filename: path.join(os.tmpdir(), 'admin-live-bundle.js')});
 const {parseFilm, AdminLiveReader: Live, AdminQuery, adminProjection, adminProgrammePeople, CanonicalCatalogReader, FilmPersonAuthority} = context.__t;
@@ -64,6 +64,7 @@ exec(file, [
   film('film:bare', 'Bare') + claim('film:bare', 'letterboxd', 'bare'),
   simple('verified', 'Verified'), simple('cached', 'Cached'), simple('fresh', 'Fresh'), title('film:fresh', 'Свежий'), simple('clash', 'Clash'), simple('reviewed', 'Reviewed'), title('film:reviewed', 'Разобран'),
   film('film:out', 'Outside'), title('film:out', 'Снаружи'),
+  `INSERT INTO localization_conflict (id,entity_kind,entity_id,value,source,authority,reason,at) VALUES ('c1','film','film:bare','Голая','tmdb','automatic','unresolved',${q(AT)});`,
   film('film:gone', 'Gone'), `INSERT INTO film_redirect (from_id,to_film_id,at) VALUES ('film:gone','film:out',${q(AT)});`,
   // A second role record of C: today two programme People, live one.
   extraRecord(C, CL),
@@ -170,13 +171,15 @@ assert.deepEqual(record('ghost'), {id: 'member:ghost', storedId: 'ghost', filmId
 assert.equal(record('dual').mapping, 'claim_conflict', 'two owners');
 assert.deepEqual(record('heat').title, {state: 'value', value: 'Жара', tier: 'automatic', source: 'wikidata'});
 assert.deepEqual([record('mess').title.state, record('mess').preferred], ['absent', null], 'no title is no preferred value, as today');
-assert.deepEqual(record('held').localizationConflicts, [{value: 'Иначе', source: 'tmdb', reason: 'owner_kept', origin: 'held'}]);
+assert.deepEqual([record('held').localizationConflicts, record('held').todayConflict], [[], false], 'a value an automatic source holds against the accepted title is no conflict (owner decision, ADR 0273 amendment 2)');
 assert.deepEqual(record('reviewed').localizationConflicts.map(item => [item.value, item.origin]), [['Спорно', 'review']], 'a conflict stored in an owner review keeps feeding the queue');
 assert.deepEqual([record('mess').metadata.failed, record('mess').metadata.enrichmentState, record('tmdb_5').metadata.enrichmentState], [true, true, false]);
 const paged = plain(await Live.readAdminLiveFilms(env, programme, {runId: 'run1'}));
 assert.deepEqual(paged.items, live.items);
 const missing = plain(await Live.readAdminLiveFilms(env, [{key: 'x', filmId: 'film:nope'}, {key: 'y', filmId: 'film:gone'}]));
 assert.deepEqual(missing.items.map(item => [item.state, item.to]), [['not_found', undefined], ['redirected', 'film:out']], 'a missing row and a retired id are typed, never an empty record');
+
+assert.deepEqual(record('bare').localizationConflicts, [], 'a stored conflict of automatic sources does not enter');
 
 // ---- TODAY'S projection of the same data ----
 const gate = await CanonicalCatalogReader.catalogReaderGate(env);
@@ -197,8 +200,8 @@ assert.deepEqual(today.films.map(item => item.storedId).sort(), live.items.map(i
 assert.deepEqual(difference(FILM_QUEUES, today.films, live.items, {before: item => item.storedId, after: item => item.storedId}, 'film'), {
   // Unmapped members are not evaluated for a title (they are in identity-unresolved). A title only the programme copy holds (verified, built-in dictionary or cache) is gone: canonical facts decide.
   'localization-missing': {lost: ['dual', 'ghost'], gained: ['verified']},
-  // The shared resolver's held values (held) count. A conflict only the programme copy holds (clash) does not.
-  'localization-conflict': {lost: ['clash'], gained: ['held']},
+  // A conflict only the programme copy holds (clash) is gone; a held automatic value (held) does not enter.
+  'localization-conflict': {lost: ['clash'], gained: []},
   // Claims decide, not the programme's tmdbId.
   'identity-unresolved': {lost: [], gained: ['dual', 'mess']},
   // A film_metadata row is the test, not the programme copy's fetch stamp and synopsis.
@@ -225,8 +228,8 @@ assert.deepEqual({lost: todayIds.filter(id => !people.includes(id)), gained: peo
 const same = todayIds.filter(id => people.includes(id));
 const shared = (records, key) => records.filter(item => same.includes(key(item)));
 assert.deepEqual(difference(PERSON_QUEUES, shared(today.people, item => 'person:' + item.roleId), shared(livePeople.items, item => item.personId), {before: item => 'person:' + item.roleId, after: item => item.personId}, 'person'), {
-  // Two accepted names of one tier are a canonical conflict; a conflict only the programme copy holds (D) is gone.
-  'localization-conflict': {lost: [D], gained: [N]},
+  // A conflict only the programme copy holds (D) is gone; two automatic names of one tier (N) do not enter.
+  'localization-conflict': {lost: [D], gained: []},
   // The key-conflict rule of the canonical Person card.
   'external-id-conflict': {lost: [], gained: [B]},
 });
@@ -249,10 +252,10 @@ const gaps = (before, after, key) => Object.fromEntries(before.map(item => { con
 assert.deepEqual(gaps(today.films, live.items, {before: item => item.storedId, after: item => item.storedId}), {});
 assert.deepEqual(gaps(today.people, livePeople.items, {before: item => 'person:' + item.roleId, after: item => item.personId}), {});
 
-// ---- what the live conflict queue adds over today ----
+// ---- the live conflict queue adds nothing over today (held and automatic values stay out) ----
 assert.deepEqual(plain(await Live.countAdminLiveConflictAdditions(env)), {
-  films: {population: 13, today: 2, live: 2, added: 1, addedOnlyByHeld: 1},
-  people: {population: 18, today: 4, live: 4, added: 1, addedOnlyByHeld: 0},
+  films: {population: 13, today: 2, live: 1, added: 0, addedOnlyByHeld: 0},
+  people: {population: 18, today: 4, live: 3, added: 0, addedOnlyByHeld: 0},
 });
 // The operator script runs the reader as a module, outside the bundle: the same counts through its read-only guard.
 const operator = await import('../scripts/admin-live-conflict-count.mjs');

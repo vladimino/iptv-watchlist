@@ -207,18 +207,17 @@ const ids = list => JSON.stringify(Array.from(list, item => item.id));
   const member = await load({...base, id: 'film:m1', canonical: true});
   assert.equal(member.entity.storedId, 'heatlid');
   assert.equal(member.pin, PIN);
-  // a held pin is sent, and a held pin that differs from the snapshot read refuses the overlay and keeps the held pin and the verdict
+  // AIR-1024: the Film card carries no page pin; a held pin of the Person parts is neither sent with it nor replaced by the review overlay's snapshot
   calls.length = 0;
   const held = await load({...base, id: 'film:m1', canonical: true}, {pin: PIN, queues: [{code: 'x'}]});
-  assert.match(calls.find(call => call.startsWith('/api/admin/film-id/')), /pin=/, 'the held pin travels with the detail request');
+  assert.doesNotMatch(calls.find(call => call.startsWith('/api/admin/film-id/')), /pin=/, 'no pin travels with the detail request');
   assert.equal(held.entity.storedId, 'heatlid');
   const other = '2|run-1|g2|p1|||';
-  const stalePin = await load({...base, id: 'film:m1', canonical: true}, {pin: other, queues: [{code: 'x'}]});
-  assert.equal(stalePin.mode, 'ready');
-  assert.equal(stalePin.entity, null, 'no review record is attached under a different held pin');
-  assert.deepEqual({...stalePin.canonicalDetail.review}, {state: 'unavailable', reason: 'stale_pin'});
-  assert.equal(stalePin.canonicalDetail.verdict, 'found', 'the canonical verdict stays visible');
-  assert.equal(stalePin.pin, other, 'the held pin is not replaced by the snapshot of the overlay');
+  const drifted = await load({...base, id: 'film:m1', canonical: true}, {pin: other, queues: [{code: 'x'}]});
+  assert.equal(drifted.mode, 'ready');
+  assert.equal(drifted.entity.storedId, 'heatlid', 'the Film card does not depend on the Person snapshot pin');
+  assert.equal(drifted.canonicalDetail.verdict, 'found');
+  assert.equal(drifted.pin, other, 'the held pin is not replaced by the snapshot of the overlay');
   const missing = await load({...base, id: 'tmdb_424242', canonical: true});
   assert.equal(missing.entityMissing, true);
   assert.equal(missing.canonicalDetail.verdict, 'absent');
