@@ -1211,6 +1211,9 @@ export const FILES={
   "suite": "core",
   "note": "AIR-968: Discovery, Watchlist and fence schema probes scan sqlite_master once and reuse only a positive answer inside an existing operation-scoped gateReuse."
  },
+ "discovery-archive-head-contract.mjs": {
+  "suite": "core"
+ },
  "discovery-ledger-archive-optout.mjs": {
   "suite": "core"
  },

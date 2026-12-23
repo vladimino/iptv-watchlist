@@ -321,7 +321,7 @@ The production entry is `scripts/ratings-domain-production.mjs`. The default is 
 | `discovery_decision` | The current decision, including `decision_hash` of the canonical JSON. |
 | `discovery_decision_history` | One row per committed hash for that observation. |
 | `discovery_admission` | Catalog admission, not a Film. `state` is `current`, `pending` or `superseded`. Unique on `(media_kind, tmdb_id)`. `media_kind` is `movie` or `tv`. |
-| `discovery_segment` | An imported archive segment: source key, SHA-256, item count, optional R2 key. |
+| `discovery_segment` | An imported archive segment: source key, SHA-256, item count, optional R2 key. It is not the current pointer of the R2 archive; that is still `epg/discovery-archive/v1/current.json` ([D1 head design](discovery-archive-head.md), no schema yet). |
 | `discovery_score` | The score preview for the current programme. `observation_key` is the primary key. Each write replaces the whole table (stale rows of a previous `programme_run_id` included), then inserts this chunk; a same-batch duplicate key is still `discovery_conflict` / `unique.discovery_score`. |
 | `discovery_intent` | One owner action: `reconsider`, `identity_assign`, `identity_reject` or (schema 27) `identity_revoke`. `state` is `approved`, `running` or `receipt`. |
 
