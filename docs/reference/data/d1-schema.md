@@ -421,7 +421,7 @@ D1 refuses to **evaluate** a `LIKE` or `GLOB` pattern longer than **50 bytes** (
 
 ## Projector window (schema v18)
 
-**Retired.** Since AIR-1064 ([ADR 0289](../../adr/0289-retire-the-exclusive-projector-window-fences.md), Proposed) no code reads or writes this table. A stored row has no effect, and the table stays until a later migration drops it. The description below is the historical contract.
+**Retired.** Since AIR-1064 ([ADR 0289](../../adr/0289-retire-the-exclusive-projector-window-fences.md)) no code reads or writes this table. A stored row has no effect, and the table stays until a later migration drops it. The description below is the historical contract.
 
 > **The projector that requested this window was removed (AIR-537 slice 3).** The table, the Discovery request/grant/release functions and the `held` admission fence are retained and unchanged; with no projector, nothing requests a window and `D1_ENRICHMENT_WINDOW` is retired and ignored.
 

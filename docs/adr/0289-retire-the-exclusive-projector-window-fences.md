@@ -1,11 +1,11 @@
 # ADR 0289: Retire the exclusive projector window and its Discovery and EPG fences
 
-**Status:** Proposed  
-**Original decision date:** unknown (not yet accepted)  
+**Status:** Accepted  
+**Original decision date:** 2026-12-23  
 **Recorded at:** 2026-12-23  
-**Approval source:** not documented. The Product Owner approved the direction for [AIR-1064](https://trello.com/c/bsYF2fmV) on 2026-12-23; this text still needs its own explicit acceptance.  
+**Approval source:** Product Owner decision of 2026-12-23, [Controller record](https://github.com/vladimino/iptv-watchlist/pull/2078#issuecomment-8013635945). Selected option: retire the exclusive projector window as written here, including all eleven superseded clauses. No production operation is authorized.  
 **Related work:** [AIR-1064](https://trello.com/c/bsYF2fmV), [AIR-872 disposition](../evidence/architecture/air-872-projector-retirement-disposition-2026-12-23.md) (follow-up F2, sections 4.2, 4.5, 8)  
-**Supersedes:** if accepted: [ADR 0103](0103-projector-exclusive-window.md) as a whole; and in part, the window clauses only, of [ADR 0115](0115-discovery-operational-status-view.md) (decision 2), [ADR 0118](0118-discovery-report-failure-notice.md) (11 November amendment, decision 1), [ADR 0135](0135-epg-priority-discovery-pause.md) (decisions 1, 5 and one row of the decision 7 matrix), [ADR 0155](0155-retire-enrichment-projector-cron.md) (decision 3, and the fence kept by decision 4 and the later disposition), [ADR 0162](0162-d1-only-authority-retire-rollback-toolchain.md) (decision 4), [ADR 0164](0164-controlled-discovery-workflow-rollover.md) (decisions 1, 2 and 3), [ADR 0174](0174-discovery-only-fast-recovery-cron.md) (decision 4), [ADR 0232](0232-watchlist-admission-wakes-discovery.md) (decision 3), [ADR 0251](0251-first-generation-interrupted-recovery-proof.md) (decisions 1, 2 and 4) and [ADR 0261](0261-discovery-interrupted-recovery-admits-on-atomic-takeover-not-on-a-foreign-unfinished-status.md) (decision section 2)  
+**Supersedes:** [ADR 0103](0103-projector-exclusive-window.md) as a whole; and in part, the window clauses only, of [ADR 0115](0115-discovery-operational-status-view.md) (decision 2), [ADR 0118](0118-discovery-report-failure-notice.md) (11 November amendment, decision 1), [ADR 0135](0135-epg-priority-discovery-pause.md) (decisions 1, 5 and one row of the decision 7 matrix), [ADR 0155](0155-retire-enrichment-projector-cron.md) (decision 3, and the fence kept by decision 4 and the later disposition), [ADR 0162](0162-d1-only-authority-retire-rollback-toolchain.md) (decision 4), [ADR 0164](0164-controlled-discovery-workflow-rollover.md) (decisions 1, 2 and 3), [ADR 0174](0174-discovery-only-fast-recovery-cron.md) (decision 4), [ADR 0232](0232-watchlist-admission-wakes-discovery.md) (decision 3), [ADR 0251](0251-first-generation-interrupted-recovery-proof.md) (decisions 1, 2 and 4) and [ADR 0261](0261-discovery-interrupted-recovery-admits-on-atomic-takeover-not-on-a-foreign-unfinished-status.md) (decision section 2)  
 **Superseded by:** None
 
 ## Context
@@ -74,11 +74,11 @@ The change is code only and reversible by a code rollback; the table and its row
 
 ## Evidence
 
-- **Original decision:** direction on [AIR-1064](https://trello.com/c/bsYF2fmV), 2026-12-23; acceptance of this text not recorded.
+- **Original decision:** [Controller record of the Product Owner acceptance](https://github.com/vladimino/iptv-watchlist/pull/2078#issuecomment-8013635945), 2026-12-23.
 - **Implementation:** the pull request that adds this record.
 - **Dated verification:** not recorded.
 - **Uncertainty:** the current production row state is not read here; consumers of the public field outside this repository are unknown.
 
 ## Follow-ups
 
-The table drop is follow-up F3 of the [AIR-872 disposition](../evidence/architecture/air-872-projector-retirement-disposition-2026-12-23.md). On acceptance, the lifecycle headers of the eleven affected records and their registry entries are marked in the same change that records the acceptance.
+The table drop is follow-up F3 of the [AIR-872 disposition](../evidence/architecture/air-872-projector-retirement-disposition-2026-12-23.md). The lifecycle headers of the eleven affected records and their registry entries are marked in the change that records the acceptance.
