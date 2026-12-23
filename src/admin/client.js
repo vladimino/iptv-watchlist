@@ -160,7 +160,7 @@ async function loadAdminCanonical(state,options={}){
   if(body.snapshot)view.snapshot=body.snapshot;
  }
  const people=by.canonicalPeople.view;
- view.personCanonical=people.state==='ready'?{state:'ready',rows:people.items,indexLag:people.indexLag,workBound:people.workBound,notice:null}:{...people,rows:[],notice:null};
+ view.personCanonical=people.state==='ready'?{state:'ready',rows:people.items,indexLag:people.indexLag,indexDropped:people.indexDropped,workBound:people.workBound,notice:null}:{...people,rows:[],notice:null};
  view.personResults=view.personCanonical.rows;view.personNext=people.state==='ready'?people.next:null;
  if(by.canonicalPerson){
   adminPersonDetailInto(view,by.canonicalPerson.view);
