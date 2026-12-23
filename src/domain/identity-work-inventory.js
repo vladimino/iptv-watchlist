@@ -288,7 +288,8 @@ function decode(cursor) {
 export function encodeCursor(cursor) {
   return encode({v: IDENTITY_WORK_VERSION, ...cursor});
 }
-// `had` names the sources that were read on the first page of the walk (o observations, d Diary documents, r archive registry, l archive listing).
+// `had` names the sources that were read on the first page of the walk (o observations, d Diary documents, r archive registry, l archive listing,
+// c localization facts, m metadata facts).
 function decodePosition(payload, {key, limit}) {
   if (!object(payload) || payload.v !== IDENTITY_WORK_VERSION || payload.key !== key || payload.limit !== limit || !Number.isInteger(payload.nowMs) || payload.nowMs <= 0 || !IDENTITY_LANES.includes(payload.lane)) return {error: 'stale_cursor'};
   if (payload.lane === 'letterboxd_rated_candidate') {

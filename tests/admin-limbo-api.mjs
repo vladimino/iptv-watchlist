@@ -359,6 +359,8 @@ resetStreams();gets=[];
 r=await call('/api/admin/limbo');
 assert.deepEqual(gets,READ_KEYS);
 assert.deepEqual(streams.consumed.sort(),[POINTER],'only the observation pointer is parsed on a warm read');
+// The isolate keeps one snapshot: the three view index facts the inventory reads, not whole entries.
+assert.deepEqual(JSON.parse(vm.runInContext('JSON.stringify(ADMIN_LIMBO_CACHE.index.body.stalled4)',context)),{prediction:{generatedAt:at(-20*D)},fingerprintHash:'f4'});
 etags.set(QUEUE,'queue-3');resetStreams();
 r=await call('/api/admin/limbo');
 assert.deepEqual(streams.consumed.sort(),[POINTER,QUEUE].sort());

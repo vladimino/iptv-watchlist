@@ -70,6 +70,7 @@ var adminLimboLoad = (env, nowMs) => __stub.load(env, nowMs);
 var limboEvaluateItems = (snapshot, nowMs) => ({summary: {now: nowMs, coverage: {films: 'partial'}, filmsObserved: 2, observationsObserved: 1}, items: __stub.items(nowMs)});
 var limboIndexReadable = index => ['fresh', 'stale'].includes(index?.state);
 var limboObservationCoverage = () => ({available: true, state: 'fresh', complete: false});
+var limboUnreadDomains = () => [];
 var LimboInventory = {};
 var FilmPersonAuthority = {database: env => env.DB, many: (db, sql, params) => db.rows(sql, params)};
 `, context);
@@ -294,7 +295,10 @@ limboItems = [issue('tmdb_1', 'stalled', 3 * DAY), issue('tmdb_2', 'pending', 8 
   const exact = await get('?limit=4');
   assert.deepEqual(exact.body.rows.map(row => row.type), ['film', 'film', 'epg_observation', 'epg_observation']);
   assert.equal(docReads().length, 0); assert.notEqual(exact.body.nextCursor, null);
+  // the next page starts at the admission ledger, which must answer: this offline world has no repository, so an empty ledger stands in
+  context.WatchlistD1 = {admissionInventory: async () => ({ok: true, generation: 1, more: false, rows: []})};
   assert.equal((await get('?limit=4&cursor=' + encodeURIComponent(exact.body.nextCursor))).body.rows.length, 2);
+  delete context.WatchlistD1;
   // hints only between rows of one response
   limboItems = [obs('k9', 'pending', DAY)];
   limboItems[0].observation = {title: 'Film Aa1', year: 2001};
@@ -413,6 +417,12 @@ limboItems = [issue('tmdb_1', 'stalled', 3 * DAY), issue('tmdb_2', 'pending', 8 
   const ledger = await get('?type=watchlist_admission&limit=1');
   ledgerDown = true;
   refused(await after('?type=watchlist_admission&limit=1', ledger), 'admission_unavailable');
+  // a cursor at the very start of the lane (the page was full before it) is refused too, never moved past the lane
+  ledgerDown = false;
+  const atStart = await get('?limit=3');
+  assert.ok(atStart.body.nextCursor && atStart.body.rows.every(row => row.type !== 'watchlist_admission'), JSON.stringify(atStart.body.rows.map(row => row.key)));
+  ledgerDown = true;
+  refused(await after('?limit=3', atStart), 'admission_unavailable');
   delete context.WatchlistD1;
 
   reset();

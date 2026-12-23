@@ -81,6 +81,16 @@ assert.equal((await limbo('?limit=2' + next(first))).body.error, 'stale_cursor',
 exec(file, "UPDATE owner_review_authority SET mode='r2' WHERE id=1;");
 assert.ok((await limbo('?limit=2')).body.unread.some(entry => entry.subsystem === 'localization' && entry.evidence === 'unreadable'));
 exec(file, "UPDATE owner_review_authority SET mode='d1' WHERE id=1;");
+// A fact domain the first page could read and a later one cannot refuses that page; a walk that began without it, or a filter that does not depend on it, goes on.
+const whole = await limbo('?limit=2'), narrow = await limbo('?limit=2&subsystem=metadata'), workWhole = await identity('&limit=2');
+exec(file, "UPDATE owner_review_authority SET mode='r2' WHERE id=1;");
+const lost = await limbo('?limit=2' + next(whole)), lostWork = await identity('&limit=2' + next(workWhole));
+assert.deepEqual([lost.status, lost.body.error, lostWork.status, lostWork.body.error], [503, 'localization_unavailable', 503, 'localization_unavailable']);
+assert.equal((await limbo('?limit=2&subsystem=metadata' + next(narrow))).status, 200);
+const blind = await limbo('?limit=2');
+assert.equal((await limbo('?limit=2' + next(blind))).status, 200);
+exec(file, "UPDATE owner_review_authority SET mode='d1' WHERE id=1;");
+assert.equal((await limbo('?limit=2' + next(whole))).status, 200, 'the same cursor serves once the facts are read again');
 exec(file, "UPDATE film_person_authority SET cutover='held',generation=generation+1 WHERE id=1;");
 const held = await limbo('?limit=2');
 assert.deepEqual([held.status, held.body.reason], [503, 'film_person_held']);

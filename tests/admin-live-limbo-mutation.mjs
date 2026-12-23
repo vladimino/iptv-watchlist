@@ -14,6 +14,7 @@ const MUTANTS=[
 MUTANTS.push(
  ['the action queue refuses a later page it cannot judge',"if(cursor&&filter.attention==='now'&&snapshot.coordination?.judged!==true)","if(false)"],
  ['a walk that began with observations refuses a page without them',"if(cursor&&observed&&filter.kind!=='film'&&!readable)","if(false)"],
+ ['a page refuses a fact domain its walk could read',"for(const name of unreadNow)if(","for(const name of [])if("],
 );
 const original=fs.readFileSync('src/admin/limbo.js','utf8');
 for(const [name,from] of MUTANTS)assert.equal(original.split(from).length,2,'the mutation text of "'+name+'" must occur exactly once in src/admin/limbo.js');

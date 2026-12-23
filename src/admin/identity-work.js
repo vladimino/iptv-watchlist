@@ -104,7 +104,7 @@ async function identityWorkLimbo(env,nowMs){
  catch(error){return {error:adminStorageRefusal(error)?'film_person_unavailable':error?.code==='programme_unavailable'?'programme_unavailable':'storage_unavailable'};}
  const evaluated=limboEvaluateItems(snapshot,nowMs);
  if(evaluated.error)return {error:'evaluation_failed'};
- return {scope:evaluated.summary,items:evaluated.items,observationCoverage:limboObservationCoverage(snapshot.observations)};
+ return {scope:evaluated.summary,items:evaluated.items,observationCoverage:limboObservationCoverage(snapshot.observations),unread:limboUnreadDomains(snapshot.unavailable)};
 }
 function identityWorkLaneCoverage(lane,limbo){
  if(!limbo||limbo.error)return {state:'unavailable',reason:limbo?.error??'not_read'};
@@ -128,6 +128,14 @@ async function identityWorkReadDiary(env){
   const [main,backlog]=await Promise.all([LetterboxdFacts.readDiaryIdentityVersioned(env),LetterboxdFacts.readDiaryBacklog(env)]);
   return {doc:main.doc,version:main.version,backlog:backlog.doc,backlogVersion:backlog.version,cap:LetterboxdFacts.DIARY_IDENTITY_CAP,backlogCap:LetterboxdFacts.DIARY_BACKLOG_CAP};
  }catch(error){return {error:typeof error?.code==='string'?error.code:'unavailable'};}
+}
+// One page of an in-memory lane. A function of its own: the rows of the whole lane end with it instead of staying beside the reads that follow the page.
+function identityWorkMemoryPage(lane,query,{limbo,diaryRead,nowMs,classify,position,room}){
+ const items=limbo&&!limbo.error?limbo.items:[];
+ const laneRows=lane==='diary_identity'
+  ?IdentityWorkInventory.filterRows(diaryRead&&!diaryRead.error?IdentityWorkInventory.diaryRows(diaryRead.doc,diaryRead.backlog,{nowMs,maxAttempts:typeof LetterboxdDiaryIdentity!=='undefined'?LetterboxdDiaryIdentity.MAX_ATTEMPTS:6,classify}):[],query)
+  :IdentityWorkInventory.filterRows(IdentityWorkInventory.sortLaneRows(lane==='film'?IdentityWorkInventory.filmRows(items):lane==='epg_observation'?IdentityWorkInventory.observationRows(items):[]),query);
+ return IdentityWorkInventory.pageMemoryLane(laneRows,position,room);
 }
 async function adminIdentityWorkRoute(request,env,url){
  if(request.method!=='GET')return adminError('method_not_allowed',405);
@@ -157,10 +165,11 @@ async function adminIdentityWorkRoute(request,env,url){
  // AIR-1030: what the first page of the walk could read travels in the cursor. A later page that depends on such a source and cannot read it is refused (retryable),
  // never answered as if the lane had ended.
  const observed=Boolean(limbo&&!limbo.error&&limbo.observationCoverage.available),diaryOk=Boolean(diaryRead&&!diaryRead.error),registryBroken=!['present','absent','not_read'].includes(registryRead.state);
- const had=decoded?decoded.had||'':(observed?'o':'')+(wantsDiary&&diaryOk?'d':'')+(registryRead.state==='present'?'r':'')+(listing?'l':'');
+ const had=decoded?decoded.had||'':(observed?'o':'')+(wantsDiary&&diaryOk?'d':'')+(registryRead.state==='present'?'r':'')+(listing?'l':'')+(limbo&&!limbo.error?(limbo.unread.includes('localization')?'':'c')+(limbo.unread.includes('metadata')?'':'m'):'');
  if(decoded){
   const at=decoded.cursor.lane;
   if(had.includes('o')&&(at==='film'||at==='epg_observation')&&IdentityWorkInventory.laneEnabled(query,'epg_observation')&&!observed)return adminError('observation_index_unavailable',503);
+  if(at==='film')for(const [flag,name] of [['c','localization'],['m','metadata']])if(had.includes(flag)&&limbo?.unread?.includes(name))return adminError(name+'_unavailable',503);
   if(had.includes('d')&&at!=='letterboxd_rated_candidate'&&wantsDiary&&!diaryOk)return adminError('diary_unavailable',503);
   if(wantsCandidates&&!query.archive&&((had.includes('r')&&registryBroken)||(had.includes('l')&&!listing)))return adminError('archive_list_unavailable',503);
  }
@@ -181,7 +190,7 @@ async function adminIdentityWorkRoute(request,env,url){
    const place=same?position:startOf(lane);
    let read;
    try{read=typeof WatchlistD1==='undefined'?{ok:false,reason:'repository_unavailable'}:await WatchlistD1.admissionInventory(env,{filter,after:place.version>=0?{version:place.version,lid:place.lid}:null,limit:limit-rows.length,now:nowMs});}catch{read={ok:false,reason:'unavailable'};}
-   if(!read.ok&&same&&decoded&&place.version>=0)return adminError('admission_unavailable',503);
+   if(!read.ok&&same&&decoded)return adminError('admission_unavailable',503);
    if(!read.ok){admissionCoverage={state:'unavailable',reason:read.reason||'unavailable'};continue;}
    if(place.gen!==null&&place.gen!==read.generation)return adminError('stale_cursor',400);
    const served=IdentityWorkInventory.filterRows(IdentityWorkInventory.admissionRows(read.rows,{nowMs,classify,diary:diaryRead&&!diaryRead.error?diaryRead.doc:null}),query);
@@ -191,12 +200,8 @@ async function adminIdentityWorkRoute(request,env,url){
    continue;
   }
   if(lane!=='letterboxd_rated_candidate'){
-   const source=lane==='watchlist_admission'?(admissions&&!admissions.error?IdentityWorkInventory.admissionRows(admissions.rows,{nowMs}):[]):limbo&&!limbo.error?(lane==='film'?IdentityWorkInventory.filmRows(limbo.items):IdentityWorkInventory.observationRows(limbo.items)):[];
-   const laneRows=lane==='diary_identity'
-    ?IdentityWorkInventory.filterRows(diaryRead&&!diaryRead.error?IdentityWorkInventory.diaryRows(diaryRead.doc,diaryRead.backlog,{nowMs,maxAttempts:typeof LetterboxdDiaryIdentity!=='undefined'?LetterboxdDiaryIdentity.MAX_ATTEMPTS:6,classify}):[],query)
-    :IdentityWorkInventory.filterRows(IdentityWorkInventory.sortLaneRows(source),query);
    if(limit-rows.length<=0){next=startOf(lane);break;}
-   const served=IdentityWorkInventory.pageMemoryLane(laneRows,same?position:{id:''},limit-rows.length);
+   const served=identityWorkMemoryPage(lane,query,{limbo,diaryRead,nowMs,classify,position:same?position:{id:''},room:limit-rows.length});
    rows.push(...served.rows);
    if(!served.exhausted){next={lane,...served.last};break;}
    continue;

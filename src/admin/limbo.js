@@ -25,7 +25,21 @@ function limboObservationCoverage(observations){
  const manifest=observations.manifest;
  return {available:true,state:observations.state,reasons:observations.reasons,programmeRunId:manifest.programmeRunId,writtenAt:manifest.writtenAt,writer:manifest.writer.kind,scope:manifest.coverage.scope,indexed:manifest.coverage.indexed,eligible:manifest.coverage.eligible??null,omitted:manifest.coverage.omitted??null,complete:manifest.coverage.complete,awaitingFirstLookup:manifest.counts?.awaitingFirstLookup??null};
 }
+// The fact domains the live read could not answer, by the subsystem that judges them. One list for the context of a page and for the refusal of a later one.
+const LIMBO_UNREAD_DOMAINS=[['localization-conflict','localization'],['metadata-failed','metadata']];
+function limboUnreadDomains(unavailable){return LIMBO_UNREAD_DOMAINS.filter(([code])=>unavailable?.[code]).map(([,name])=>name);}
 function limboStrings(list){return Array.isArray(list)?list.filter(id=>typeof id==='string'||typeof id==='number').map(id=>String(id)):[];}
+// The derived view index carries whole display entries (the largest object of this read). The inventory reads three facts of an entry, so only those are kept with the snapshot.
+function limboIndexFacts(body){
+ if(!body||typeof body!=='object'||Array.isArray(body))return body;
+ const facts={};
+ for(const storedId of Object.keys(body)){
+  const entry=body[storedId];
+  if(!entry||typeof entry!=='object')continue;
+  facts[storedId]={prediction:entry.prediction?{generatedAt:entry.prediction.generatedAt}:null,fingerprintHash:entry.fingerprintHash};
+ }
+ return facts;
+}
 // Film records for the health model: the programme Films as Health reads them (ADR 0273: the same input, the metadata age unevaluated), with the title and year the inventory
 // shows, plus a minimal record for a queued film the programme does not carry (a catalog film). Fingerprint and prediction state is attached only to outstanding films.
 function limboProgramme(live,nowIso){
@@ -113,7 +127,7 @@ async function adminLimboLoad(env,nowMs){
  let index=null;
  if(!overlay){
   const token=await viewIndexD1Version(env);
-  index=cache?.index&&cache.index.version===token?cache.index:{present:true,body:await derivedViewIndex(env),version:token,uploaded:null};
+  index=cache?.index&&cache.index.version===token?cache.index:{present:true,body:limboIndexFacts(await derivedViewIndex(env)),version:token,uploaded:null};
  }
  let observations;
  try{observations=await discoveryIndexRead(env.BUCKET,{cached:cache?.observations||null,env});}
@@ -205,7 +219,8 @@ function limboWithActions(items,snapshot,nowMs){
  }
  const checked=coordination?.judged===true;
  // The items are the caller's own fresh array: the action is attached in place, never by copying every item again.
- for(const item of items)item.ownerAction=item.kind!=='observation'?{now:false,checked:true,capability:null,reason:'not_this_page'}:byKey.get(item.subjectId)||{now:false,checked,capability:null,reason:checked?'not_indexed':'not_checked'};
+ const elsewhere={now:false,checked:true,capability:null,reason:'not_this_page'},absent={now:false,checked,capability:null,reason:checked?'not_indexed':'not_checked'};
+ for(const item of items)item.ownerAction=item.kind!=='observation'?elsewhere:byKey.get(item.subjectId)||absent;
  return items;
 }
 // One evaluation turned into Limbo items without holding the whole evaluation beside them: the summary keeps what the routes answer from it, and each issue is released once its item exists.
@@ -214,7 +229,7 @@ function limboEvaluateItems(snapshot,nowMs){
  if(health.error)return {error:health.error};
  const context=LimboInventory.limboContext(health);
  // A fact domain the live read could not answer is unread here, never clear (the records then carry nothing about it).
- for(const [code,name] of [['localization-conflict','localization'],['metadata-failed','metadata']])if(snapshot.unavailable?.[code]&&!context.unread.some(entry=>entry.subsystem===name))context.unread.push({subsystem:name,evidence:'unreadable'});
+ for(const name of limboUnreadDomains(snapshot.unavailable))if(!context.unread.some(entry=>entry.subsystem===name))context.unread.push({subsystem:name,evidence:'unreadable'});
  const summary={now:health.now,clock:health.clock,thresholds:health.thresholds,coverage:health.scope.coverage,filmsObserved:health.scope.subjects.films.length,observationsObserved:health.scope.subjects.observations.length,context};
  const issues=health.issues;
  health=null;
@@ -266,13 +281,16 @@ async function adminLimboRoute(request,env,url){
  const health=evaluated.summary,all=limboWithActions(evaluated.items,snapshot,nowMs);
  const filtered=LimboInventory.filterLimboItems(all,filter);
  if(filtered.error)return adminError(filtered.error,400);
- const readable=limboIndexReadable(snapshot.observations),observed=cursor?LimboInventory.limboCursor(cursor,{key:filter.key,limit}).o===1:readable;
- const page=LimboInventory.pageLimboItems(filtered.items,{limit,key:filtered.key,cursor,now:nowMs,compare:DataHealth.compareHealthIssues,observed});
+ const readable=limboIndexReadable(snapshot.observations),first=cursor?LimboInventory.limboCursor(cursor,{key:filter.key,limit}):null;
+ const observed=first?first.o===1:readable,unreadNow=limboUnreadDomains(snapshot.unavailable),unread=first?(Array.isArray(first.u)?first.u:[]):unreadNow;
+ const page=LimboInventory.pageLimboItems(filtered.items,{limit,key:filtered.key,cursor,now:nowMs,compare:DataHealth.compareHealthIssues,observed,unread});
  if(page.error)return adminError(page.error,400);
  // A cursor page that depends on a source it cannot read is refused (retryable, the cursor stays good), never answered as an empty end of the list: the action queue needs the
  // judged observations, and a walk that began with observations needs them until it ends.
  if(cursor&&filter.attention==='now'&&snapshot.coordination?.judged!==true)return adminError(readable?'coordination_unavailable':'observation_index_unavailable',503);
  if(cursor&&observed&&filter.kind!=='film'&&!readable)return adminError('observation_index_unavailable',503);
+ // A fact domain the walk could read and this page cannot: its items are missing from the list, so the page is refused the same way.
+ if(cursor&&filter.kind!=='observation'&&filter.attention!=='now')for(const name of unreadNow)if(!unread.includes(name)&&(!filter.subsystem||filter.subsystem===name))return adminError(name+'_unavailable',503);
  const context=health.context;
  const attentionView=limboAttentionView(filter,snapshot,all);
  const counts=LimboInventory.limboCounts(all);
