@@ -104,7 +104,7 @@ Code rollback does not revert D1 rows, the marker or the fences. Before step 3 t
 
 ## Amendment 2026-12-23: the relation is repaired set-wise and a held effect is retried in the run
 
-**Status:** Proposed. It needs the Product Owner's decision before this change may merge; nothing above is rewritten.
+**Status:** Accepted 2026-12-23; nothing above is rewritten. Selected option: in-run retry and set-wise repair of `watchlist_film`, removals withheld while any listed id is unresolved. **Approval source:** [Product Owner decision recorded on PR #2036](https://github.com/vladimino/iptv-watchlist/pull/2036#issuecomment-8002158774)
 
 **Evidence.** For Watchlist version 41 (2026-12-23) the `membership` effect wrote one of three added Films, failed on the next while D1 reported overload in the same second, returned no reason, and its attempt was not counted. The relation stayed two Films short until the next slot, an hour later. Two permanent holes were also found in the code: a `terminal` handoff is never tried again although its Film may appear later, and a removed id that no longer resolves is dropped, leaving its row for ever.
 
