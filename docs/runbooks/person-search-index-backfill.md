@@ -1,5 +1,7 @@
 # Person search index: schema apply, backfill and readiness marker (AIR-982, not a GO)
 
+**State (23 December 2026):** the backfill finished and the marker was opened ([evidence](../evidence/d1-migration/air-982-backfill-marker-open-2026-12-23.md)). Steps 1 to 5 are done; the text below remains the procedure for a repair or a rebuild, each under its own GO. A change to the rules the builder input depends on (for example `originalName()`) is [detected only by a parity pass](../evidence/d1-migration/air-982-backfill-marker-open-2026-12-23.md#gap-only-a-parity-pass-detects-such-a-change).
+
 Status: **operator runbook for GO-gated steps; nothing on this page is authorized or executed by merging the code.** Steps 2 to 5 run through the owner-only MCP tool `person_search_index_operator` (`src/person-search-index-operator.js`) on the S3 planner (`src/person-search-index-reconciler.js`). The tool is inert: no route, Workflow, Scheduled Task or cron reaches either module, and nothing happens without a call. Every step that reads or writes production needs an operation-specific owner GO ([ADR 0270](../adr/0270-canonical-person-search-detail-and-owner-editor-in-admin.md) decision 9). Evidence: [planner (S3)](../evidence/d1-migration/person-search-index-s3-reconciler-2026-12-22.md), [operator](../evidence/d1-migration/person-search-index-operator-2026-12-22.md).
 
 ## The operator
@@ -42,7 +44,7 @@ Actions are packed in id order into batches of at most 950 statements and 1 000 
 
 ## Step 1: schema apply (owner GO: apply the numbered migration)
 
-**Done on 22 Dec 2026** ([evidence](../evidence/d1-migration/air-982-0092-apply-2026-12-22.md)). Do not repeat it; the text below is the plan it followed. Steps 2 to 5 have no GO from that apply. Step 3 was later started under its own GO and [stopped early](../evidence/d1-migration/air-982-0092-apply-2026-12-22.md#backfill-started-and-stopped) on `read_failed` (`overloaded`); steps 4 and 5 have not run.
+**Done on 22 Dec 2026** ([evidence](../evidence/d1-migration/air-982-0092-apply-2026-12-22.md)). Do not repeat it; the text below is the plan it followed. Steps 2 to 5 have no GO from that apply. Step 3 was later started under its own GO and [stopped early](../evidence/d1-migration/air-982-0092-apply-2026-12-22.md#backfill-started-and-stopped) on `read_failed` (`overloaded`). After the fix, steps 3 to 5 [completed on 23 Dec 2026](../evidence/d1-migration/air-982-backfill-marker-open-2026-12-23.md).
 
 **Package.** `migrations/0092_person_search_index.sql`, SHA-256 `8d6e5920fee9e1ae38e0d7f77a6c1e2a19fb69287801a1a4a02491de42d95a99`, git blob `b08561de0c81dfdc8d69479ce6600cf79dc6828f`. Predecessor: 0091, applied and accepted ([evidence](../evidence/d1-migration/air-976-0091-apply-2026-12-21.md)); re-read the live version in the same session. Carrier `migrations/staged/person-search-index.sql`, SHA-256 `db340ff1a1dd992236a38fa322263b54846fafa25a8415f576b2747fa7011dfd`, git blob `bc3b601e64b4090bc78c924c55902468f3368a89`. Target: production D1 `iptv`, `3fba0e0a-44e9-4a3a-a7ba-edaee6bcafcb`. Window `--window v91` of `scripts/d1-migration-window-production.mjs`, reference `scripts/d1-migration-window-v91-reference.json`. Verify the pins against the merged bytes, then derive the digests at the exact GO checkout:
 
