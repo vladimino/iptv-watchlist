@@ -455,14 +455,21 @@ async function adminLiveCatalogueOverview(env){
  return json({population:'all',counts:{films:read.films,people:read.people},filmRead:{runId:null,readAt:read.readAt},personRead:{runId:null,readAt:read.readAt},queues:[...films,...people],unavailableQueues:ADMIN_UNAVAILABLE_QUEUES});
 }
 // The search inside a queue over all catalogue (ADR 0273 section 4): one page of the shared search reader, then the queue predicate over the records it named. The queue's cursor carries the reader's own.
-// -> {ids, next} | {unavailable: reason} | {refused: Response}
+// -> {ids, next, typed} | {unavailable: reason} | {refused: Response}
+// `typed`: identity verdicts of an id query that name no Film (conflict, unreadable, unverified, cycle, retired). They are shown as they are: without them the page would read as "nothing found".
+// A proven absence or a malformed id is an honest empty answer.
+const ADMIN_LIVE_EMPTY_VERDICTS=['absent','invalid'];
 async function adminLiveSearchPage(env,kind,query,after,limit){
+ // The shared reader browses a query with no letters or digits; inside a queue that text matches nothing.
+ if(!AdminQuery.queryHasText(query))return {ids:[],next:null,typed:[]};
  const request={q:query,limit,...(after===null?{}:{cursor:after})};
  const answered=kind==='film'?await FilmSearchReader.filmSearchResponse(env,request):await PersonSearchReader.personSearchResponse(env,request,{requireCanonical:true});
  const {http,body}=answered;
  if(http===200){
-  const ids=body.items.map(item=>kind==='film'?item.filmId??item.film?.filmId:item.personId??item.person?.personId).filter(Boolean);
-  return {ids:[...new Set(ids)],next:body.next??null};
+  const idOf=item=>kind==='film'?item.filmId??item.film?.filmId:item.personId??item.person?.personId;
+  const ids=body.items.map(idOf).filter(Boolean);
+  const typed=kind!=='film'?[]:body.items.filter(item=>item.kind==='identity'&&!idOf(item)&&!ADMIN_LIVE_EMPTY_VERDICTS.includes(item.verdict)).map(item=>({verdict:item.verdict,reason:item.reason??null,requested:item.requested??null}));
+  return {ids:[...new Set(ids)],next:body.next??null,typed};
  }
  if(body.state==='unavailable')return {unavailable:body.reason};
  if(http===409||body.error?.code==='cursor_mismatch'||body.error?.code==='invalid_cursor')return {refused:adminError('stale_cursor',400)};
@@ -530,11 +537,12 @@ async function adminLiveFilmQueue(env,url){
  if(!adminLiveLoaded())return json({error:'storage_unavailable',reason:'reader_unloaded'},503);
  const searched=population==='all'&&query!==null;
  try{
-  let members;
+  let members,typed=[];
   if(searched){
    const page=await adminLiveSearchPage(env,'film',query,after,limit);
    if(page.refused)return page.refused;
    if(page.unavailable)return unavailable(page.unavailable);
+   typed=page.typed;
    members={runId:null,readAt:new Date().toISOString(),items:page.ids.map(id=>({key:id,filmId:id,mapping:'mapped'})),next:page.next};
   }else members=await AdminLiveReader.readAdminLivePopulation(env,{kind:'film',population,after});
   const facts=await AdminLiveReader.readAdminLiveFilms(env,members.items,{runId:query===null?null:members.runId,readAt:members.readAt});
@@ -542,8 +550,11 @@ async function adminLiveFilmQueue(env,url){
   // A search page of the shared reader is already matched by text: only the predicate is left, and every match of the page is served (the reader's page is its bound).
   const found=AdminQuery.filmQueueMatches(adminLiveDistinct(facts.items),queue,searched?null:query);
   const items=searched?found:found.slice(0,limit);
-  const next=!searched&&found.length>limit?items[limit-1].storedId:members.next;
-  return json({...base,runId:members.runId,readAt:members.readAt,examined:members.items.length,items:items.map(adminLiveFilmRow),nextCursor:next===null?null:adminLiveEncodeCursor({...bound,after:next})});
+  const cut=!searched&&found.length>limit;
+  const next=cut?items[limit-1].storedId:members.next;
+  // A page cut at the limit counts the members up to its cursor only: the next page examines the rest.
+  const examined=cut?members.items.findIndex(member=>member.key===next)+1:members.items.length;
+  return json({...base,runId:members.runId,readAt:members.readAt,examined,...(typed.length?{typed}:{}),items:items.map(adminLiveFilmRow),nextCursor:next===null?null:adminLiveEncodeCursor({...bound,after:next})});
  }catch(error){
   const refused=adminStorageRefusal(error);if(refused)return refused;
   if(error?.code==='programme_unavailable')return adminError('programme_unavailable',503);
