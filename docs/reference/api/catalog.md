@@ -365,6 +365,14 @@ The ADR 0243 search request and response (`film-search/1`) is implemented in `sr
 
 The matching detail-route contract (S6, [AIR-879](https://trello.com/c/fq8OS7A9)) is implemented in `src/film-detail-route.js` and specified in [Film search](../domain/film-search.md#canonical-detail-route-contract-air-879-s6): one raw `/film/<segment>` segment (every legacy spelling — `tmdb_<n>`, `tmdb_tv:<n>`, bare Letterboxd id, `film:<id>` colon literal or percent-encoded, retired redirect ids — classified by the existing typed grammar) to one typed verdict with the ADR decision 5 HTML/API status tables, over the existing identity read and canonical title responsibility. **Current state:** registered; `GET`/`HEAD /film/<segment>` takes HTTP status from that verdict. A missing `FilmDetailRoute` in the bundle fails closed as HTML 200.
 
+## Film cards (AIR-1035)
+
+`GET`/`HEAD /api/catalog/film-cards?id=<filmId>[&id=…]`, contract `film-cards/1` (`filmCardFacts` in `src/person-page-route.js`). The facts beside the `film-search/1` items of one `/films` page; the search answer and its ADR 0243 item are unchanged. 1 to 50 distinct `film:` ids; anything else is `400`, verdict `invalid`, reason `invalid_id`. Read only, no provider call, no R2 write.
+
+A `found` answer is `{films:[{filmId,directors,genres,letterboxdLid,tmdbId,watched,rating,prediction,watchlist,programme}],programme:{state}}`, one entry per asked id, in order. Fields and unknown values are those of the [Person filmography row](#person-page-reads-air-997) (both are built by the same function). `directors` is `null` without the canonical Person authority. A fact authority that moves during the read is `503` `unavailable`. Title, original title, year and poster come from the search item.
+
+Cost on a local workerd D1 (16,000 Films, 4,000 shows; synthetic, not production): 25 ids read 15,391 rows in 33 statements, 50 ids 24,623 rows in 39, nothing written. Every data statement is keyed by the asked ids (the availability identity resolution dominates, about 290 rows per Film); the remaining rows are constant `sqlite_master` schema probes of the existing readers.
+
 ## Person catalog reads (Accepted target, AIR-1001)
 
 [ADR 0271](../../adr/0271-person-catalog-public-read-contract-and-person-pages.md) is **Accepted**. `GET`/`HEAD /api/catalog/persons` is implemented ([Person list route](#person-list-route-air-997)); `GET /api/catalog/person/<id>` and its `/filmography` are implemented ([Person page reads](#person-page-reads-air-997)). The credits extension of the existing film-id route is implemented ([Film detail credits](#film-detail-credits-air-997)). Of the pages, the [shell](#person-screens-shell), the [list screen](#person-list-screen) and the [Person page](#person-page) exist. All are Access-protected GET/HEAD with no writes and no provider call ([read side effects](read-side-effects.md)).

@@ -145,6 +145,10 @@ flowchart LR
     cp -->|"delivered event objects"| eventsApi --> eventsUi
 ```
 
+#### Film cards on `/films` (AIR-1035)
+
+A card shows the poster, the title with the Letterboxd mark, original title and year, directors and genres, a green bar for a watched Film (no mark on the poster), the rating badge (or «без оценки»), «В архиве»/«Скоро», Watchlist and the prediction line. The list is painted from the `film-search/1` page; the other facts follow from one [`film-cards/1` read](../reference/api/catalog.md#film-cards-air-1035) keyed by the page's ids, so a slow or failed fact read never blocks or empties the list. An unread fact is «нет данных», with the wording of the Person page. The grid is as many 340 px columns as fit beside the sidebar (one on a phone, two at 1280, three at 1920).
+
 ## Loading long lists by scrolling
 
 The Events list (AIR-530), «Люди» (`/people`) and the full catalog (`/films`) share one loader, `public/scroll-tail.js`: a sentinel at the end of the list, watched by `IntersectionObserver`, asks for the next cursor page while the list arms it. On the two catalogs (400 px preload margin, no API change):
