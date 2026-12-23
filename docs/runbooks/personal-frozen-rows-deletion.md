@@ -61,26 +61,36 @@ Do not run these after the deletion, or first make them refuse. The GO must name
 
 `ratings-domain-production.mjs` (`run.json`) and `letterboxd-claim-producer-status.mjs` (`diary-identity.json`) read through `src/ratings-d1.js`, which after the flips uses the stage route or refuses and does not read these rows, so they lose nothing. The removal queue fetch of the Events history import already refuses once Stage B is flipped, so it loses nothing; confirm that no open legacy-link obligation needs the queue as evidence.
 
-## Left for the next slice
-
-| Data | Reader | Effect of deleting |
-| --- | --- | --- |
-| D1 `letterboxd/facts/links.json` | only paths with a pre-flip branch, which do not read it once the flip is recorded, including while the stage marker is held or unreadable (some refuse, others answer without it) | none found by static trace |
-| D1 `letterboxd/facts/films/*` | none reachable after the flip | none found by static trace |
-| D1 `letterboxd/facts/scans/watchlist.json` | none after the flip | none found by static trace |
-| R2 `letterboxd/facts/films/*` | none reachable after the flip | none found by static trace |
-
-The film history page built from these documents refuses once Stage A is flipped ([contract](../reference/api/film-history.md)); the deployed Worker must be built from commit `fa3fbf7e` or a descendant, and no rollback may go below it.
-
 ## Slice 2: the fact records and the two scan and link documents
 
 **Not authorized until the Product Owner gives a GO that names this slice and its digests.** Pins and the coverage check are in the [23 Dec observation](../evidence/d1-migration/air-996-personal-fact-records-preflight-2026-12-23.md).
 
 Scope: every `ratings_document` row of `letterboxd/facts/links.json`, `letterboxd/facts/scans/watchlist.json` and `letterboxd/facts/films/*` (2287 rows, 2285 keys, digest `70a6cabd…`), and the 467 R2 objects under `letterboxd/facts/films/` (listing digest `d2d93756…`).
 
-Accepted with the GO: six Letterboxd-to-TMDB pairs that have no `letterboxd` claim then live only in the before-image, and these scripts name the documents and must be treated as having lost their input: `air-930-historical-workerd.mjs`, `epg-memory-profile.mjs`, `film-aggregate-activation-preflight-production.mjs`, `letterboxd-admission-freeze-audit.mjs`, `letterboxd-archive-probe.mjs`, `letterboxd-claim-cohort-preflight.mjs`, `letterboxd-claim-historical-production.mjs`, `letterboxd-frozen-pair-claim.mjs`, `letterboxd-inferred-pair-repair.mjs`, `letterboxd-reconcile.mjs`, `prediction-alias-census.mjs`.
+Accepted with the GO, because after the deletion these live only in the before-image:
 
-Execution follows the steps of slice 1 (preflight with full digests, before-image, baseline, one batch, R2 keys one by one with their ETags, readback), with this block. The baseline is the `personal_fact` and `personal_rating_history` counts and the stage and Ratings markers.
+- the six Letterboxd-to-TMDB pairs that have no `letterboxd` claim;
+- the `watchlist`, `identity` and `inferredPairs` marks of the records, which were not compared with any table.
+
+Tools that lose their input. Do not run them after this slice, or first make them refuse:
+
+- `letterboxd-claim-producer-status.mjs`: its `producerWrites` plans from `links.json` and the record, so every written claim would be reported as `ratings_link_absent`, a false alarm;
+- `historical-inferred-runner.mjs`: the retained pairs of the completed historical apply are its source, which is gone for good;
+- `letterboxd-admission-freeze-audit.mjs` and `letterboxd-admission-cutover-production.mjs`, which consumes it;
+- `letterboxd-claim-cohort-preflight.mjs`, `letterboxd-claim-historical-production.mjs`, `letterboxd-frozen-pair-claim.mjs`, `letterboxd-inferred-pair-repair.mjs`, `letterboxd-reconcile.mjs`, `prediction-alias-census.mjs`, `film-aggregate-activation-preflight-production.mjs`;
+- the `personal-baseline-*` and `personal-stage-a-*` freeze and package tools.
+
+### Slice 2 steps
+
+1. Preflight (read only): stages and Ratings open, no trigger on `ratings_document`, both digests equal the pins. The deployed Worker must be built from `fa3fbf7e` or a descendant; never roll back below it. Any drift stops the run and needs a new GO.
+2. Before-image: all columns of the 2287 rows and the 467 objects with their HTTP and custom metadata, outside the repository; record the D1 Time Travel bookmark.
+3. Baseline: `personal_fact` and `personal_rating_history` counts and the stage and Ratings markers.
+4. D1: check the database name and UUID, split the block below with `splitStatements`, stop unless it yields exactly **three** statements, and send them as one `executeRendered` batch.
+5. R2: delete the 467 listed keys one by one, each after re-checking its ETag. No prefix or bucket deletion.
+6. Do not retry blindly; after an unknown outcome read back first.
+7. Readback: no target row or object remains and the baseline is unchanged.
+
+Recovery is the one described under [Recovery](#recovery), under a separate GO.
 
 ```sql
 INSERT INTO film_person_cas (id,ok) VALUES (1, CASE WHEN (SELECT COUNT(*) FROM personal_stage WHERE stage IN ('A','B','C') AND state='open' AND generation=flip_generation)=3
