@@ -1016,11 +1016,9 @@ function armActivitySentinel(tail){
  if(!activityObserver||activityObserverRoot!==scroll){
   if(activityObserver)activityObserver.disconnect();
   activityObserverRoot=scroll;
-  activityObserver=new IntersectionObserver(entries=>{if(entries.some(entry=>entry.isIntersecting))loadOlderEvents();},{root:scroll,rootMargin:'0px 0px 240px 0px'});
+  activityObserver=ScrollTail.create({Observer:IntersectionObserver,root:scroll,onVisible:()=>loadOlderEvents()});
  }
- // unobserve + observe makes the browser report the current state again: a sentinel that is still in view after a page was added asks for the next one.
- activityObserver.unobserve(sentinel);
- if(tail==='idle')activityObserver.observe(sentinel);
+ activityObserver.arm(sentinel,tail==='idle');
 }
 function syncActivityTail(){
  const tail=activityTailState(),scroll=document.querySelector('.activity-scroll'),button=$('#activity-more'),loading=$('#activity-loading'),end=$('#activity-end');
