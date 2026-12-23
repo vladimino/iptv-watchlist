@@ -230,6 +230,7 @@ workerContext.AdminLiveReader = {
   async readAdminLivePopulation(_env, {after}) {
     return {items: canonicalCorpus.map(liveRecord).filter(record => after === null || record.key > after).sort((a, b) => (a.key < b.key ? -1 : 1)), next: null, runId: 'live-run', readAt: liveAt};
   },
+  async countAdminLiveCatalogue() { return {films: 40, people: 90, counts: {'identity-unresolved': 3, 'metadata-missing': 0, 'metadata-failed': 0, 'external-id-conflict': 0}, evaluated: 40, unavailable: {}, personUnavailable: null, readAt: liveAt}; },
   async readAdminLiveFilms(_env, members) { return {items: members, unavailable: {}}; },
 };
 workerContext.ASSETS['/admin'] = {body: html, type: 'text/html'};
@@ -336,7 +337,7 @@ function element(selector) {
     },
   };
 }
-const nodes = new Map(['#admin-search', '#admin-queues', '#admin-results', '#admin-results-section', '#admin-detail', '#admin-loading', '#admin-error', '#admin-stale', '#admin-refresh', '#admin-empty', '#admin-snapshot', '#admin-snapshot-text', '#admin-detail-title', '#admin-health', '#admin-catalog', '#admin-view-catalog', '#admin-view-health', '.admin-views', '#admin-health-refresh', '#admin-health-stale-refresh', '#admin-health-summary', '#admin-health-sources', '#admin-health-subsystems', '#admin-health-issues', '#admin-health-empty', '#admin-health-loading', '#admin-health-error', '#admin-health-stale', '#admin-health-kpis', '#admin-health-detail', '#admin-health-detail-body', '#admin-health-wait', '#admin-health-wait-list', '.health-master', 'meta[name="description"]'].map(selector => [selector, element(selector)]));
+const nodes = new Map(['#admin-search', '#admin-population', '#admin-queues', '#admin-results', '#admin-results-section', '#admin-detail', '#admin-loading', '#admin-error', '#admin-stale', '#admin-refresh', '#admin-empty', '#admin-snapshot', '#admin-snapshot-text', '#admin-detail-title', '#admin-health', '#admin-catalog', '#admin-view-catalog', '#admin-view-health', '.admin-views', '#admin-health-refresh', '#admin-health-stale-refresh', '#admin-health-summary', '#admin-health-sources', '#admin-health-subsystems', '#admin-health-issues', '#admin-health-empty', '#admin-health-loading', '#admin-health-error', '#admin-health-stale', '#admin-health-kpis', '#admin-health-detail', '#admin-health-detail-body', '#admin-health-wait', '#admin-health-wait-list', '.health-master', 'meta[name="description"]'].map(selector => [selector, element(selector)]));
 function detachNode(node) {
   const parent = node && node.parentElement;
   if (!parent || !parent.childNodes) return;
@@ -1651,6 +1652,45 @@ await walking;
 await settle();
 assert.ok(personReads().length <= readsAtStop + 1, 'no page is asked after the held one');
 assert.equal(url().pathname, '/admin/health');
+livePersonPage = null;
+
+// 17. AIR-1026: "all catalogue" is an explicit choice in the URL. Its uncounted queues are visible and open; a walk that finds nothing says so and how much of the catalogue it examined.
+seed();
+livePersonPage = (_queue, after) => ({...walkPage([], after === null ? 'c1' : null), total: null, examined: 45});
+requests = [];
+window.location.href = 'http://127.0.0.1/admin';
+await run('onAdminRefresh()');
+await settle();
+assert.ok(requests.some(request => request.path === '/api/admin/overview'), 'the default asks for no population');
+requests = [];
+await run("onAdminPopulation({target:{value:'all'}})");
+await settle();
+assert.equal(url().searchParams.get('population'), 'all');
+assert.equal(nodes.get('#admin-population').value, 'all');
+assert.ok(requests.some(request => request.path === '/api/admin/overview?population=all'), 'the held numbers of the programme are dropped');
+const allQueues = nodes.get('#admin-queues').innerHTML;
+assert.match(allQueues, /Локализация отсутствует<\/span><small>люди · без числа/);
+assert.match(allQueues, /Локализация отсутствует<\/span><small>фильмы · без числа/);
+assert.match(allQueues, /Идентичность не сопоставлена<\/span><small>фильмы · 3/);
+assert.match(allQueues, /Отпечаток не актуален<\/span><small>фильмы · недоступна/);
+assert.doesNotMatch(allQueues, /Метаданные отсутствуют/, 'a counted zero stays hidden');
+requests = [];
+window.location.href = 'http://127.0.0.1/admin?population=all&queue=external-id-conflict';
+await run('adminRender()');
+await settle();
+assert.ok(requests.filter(request => /\/api\/admin\/(films|people)\?/.test(request.path)).every(request => new URL(request.path, 'http://127.0.0.1').searchParams.get('population') === 'all'), 'every page asks for all catalogue');
+assert.equal(personReads().length, 2, 'the walk continues over the empty batch');
+assert.match(personGroupHtml(), /data-admin-exhausted="true">Совпадений нет: обход завершён\. Просмотрено: 90 из 90\./);
+livePersonPage = () => ({...walkPage([], null), total: null, examined: 90});
+await run('adminRender()');
+await settle();
+assert.match(personGroupHtml(), /data-admin-exhausted="true"/, 'one empty batch that ends the queue still says so');
+requests = [];
+await run("onAdminPopulation({target:{value:''}})");
+await settle();
+assert.equal(url().searchParams.has('population'), false);
+assert.ok(requests.some(request => request.path === '/api/admin/overview'));
+assert.doesNotMatch(nodes.get('#admin-queues').innerHTML, /без числа/);
 livePersonPage = null;
 
 console.log('Admin shell: live snapshot, URL state, history, pagination, empty, error, stale-pin and health view states passed');

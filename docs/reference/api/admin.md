@@ -46,7 +46,7 @@ The routes in this table are `GET`; any other method is 405 `method_not_allowed`
 
 | Route | Answer |
 | --- | --- |
-| `/api/admin/overview` | `{counts: {films, people}, filmRead: {runId, readAt}, personRead: {runId, readAt}, queues: [{code, kind, count, unavailable?, evaluated?, population?}], unavailableQueues}`. A [live read](#film-queues-live-reads) of both halves; no pin. `counts.people` is `null` while the Person half cannot be read |
+| `/api/admin/overview?population=` | `{counts: {films, people}, filmRead: {runId, readAt}, personRead: {runId, readAt}, queues: [{code, kind, count, uncounted?, unavailable?, evaluated?, population?}], unavailableQueues}`. A [live read](#film-queues-live-reads) of both halves; no pin. [`population=all`](#all-catalogue-queues) changes what is counted. `counts.people` is `null` while the Person half cannot be read |
 | `/api/admin/films?queue=&q=&limit=&cursor=` | `{kind: "film", population: "programme", queue, query, limit, runId, readAt, examined, items, nextCursor, unavailable?}` — [a live page of one Film queue](#film-queues-live-reads); no pin. `q` without `queue` is 400 `invalid_query` (catalogue search is [`GET /api/admin/film-search`](#canonical-film-search-and-detail)) |
 | `/api/admin/people?queue=&q=&limit=&cursor=` | `{kind: "person", population: "programme", queue, query, limit, runId, readAt, total, examined, items, nextCursor, unavailable?}` — [a live page of one Person queue](#person-queues-live-reads); no pin |
 | `/api/admin/people?q=&limit=&cursor=&pin=` | `{pin, snapshot, kind: "person", query, queue: null, limit, items, nextCursor}` — the legacy search over Person records of the pinned snapshot (removed in slice S9) |
@@ -82,11 +82,21 @@ The routes in this table are `GET`; any other method is 405 `method_not_allowed`
 - **Programme document.** Read for the localization queues and for any search: a programme name stands in for a missing accepted name, and search matches the programme inputs.
 - **Errors:** as for the Film queues. The queue card of a Person is `GET /api/admin/person-id/<id>`.
 
+### All catalogue queues
+
+[ADR 0273](../../adr/0273-admin-reads-owning-d1-facts-live-and-by-bounded-reads.md) slice S4. `population=all` on the overview and on a Film or Person queue asks for every admitted Film (retired Films excluded) and every canonical Person. `population=programme`, or no parameter, is the programme as above. Any other value is 400 `invalid_population`. No programme document and no published run is read; `runId` is `null`.
+
+- **Numbers.** The overview counts `identity-unresolved`, `metadata-missing`, `metadata-failed` (with `evaluated` of `population`) and `external-id-conflict` of Films by SQL. Film title queues, Person name queues and Person `external-id-conflict` answer `count: null, uncounted: true`: they open and page to the end. `counts` holds the Film and Person totals; `counts.people` is `null` in legacy Person authority.
+- **Page.** At most 500 Films or People after the cursor are examined; Person pages have `total: null`. The page walks empty batches by itself, as above; 500 per batch is about 480 requests for the whole Person catalogue.
+- **Search.** With `q`, one page of the shared [Film](#canonical-film-search-and-detail) or Person search reader (at most `limit` results, its own order) and then the queue predicate; `examined` is the number of records that page named, and a page may be empty with a `nextCursor`. While the Person search index is not open, a Person name search answers `unavailable: {reason: "person_search_index_unbuilt"}`; an id or key still resolves.
+- **Cursor.** Bound to the population too: a cursor of the other population is 400 `stale_cursor`. With `q` it carries the reader's cursor, and a moved authority makes it `stale_cursor`.
+
 ### Parameters of the collection routes
 
 | Parameter | Rule |
 | --- | --- |
 | `q` | Optional. When present it must have at least one non-blank character and at most 200; otherwise 400 `invalid_query`. A query that folds to no search token (punctuation only) is also 400 `invalid_query`. Ranking and folding are the library's ([contract](../domain/admin-read-contract.md#air-123-query-contract)). On `/api/admin/films`, `queue` is required: `q` without `queue` is 400 `invalid_query`: catalogue Film search is [`GET /api/admin/film-search`](#canonical-film-search-and-detail) |
+| `population` | Queues and the overview only: `programme` (default) or `all` ([all catalogue](#all-catalogue-queues)); otherwise 400 `invalid_population` |
 | `queue` | Optional. Person: `localization-missing`, `localization-provisional`, `localization-conflict`, `external-id-conflict` of the [queue table](../domain/admin-read-contract.md#what-can-be-read-without-a-model-or-a-recompute). Film: the [live queues](#film-queues-live-reads). Otherwise 400 `unknown_queue` |
 | `q` and `queue` together | The queue filters the records first, the search pages the subset. The legacy Person collection search without a queue stays. Film collection search without a queue does not. |
 | neither | 400 `invalid_query`: an empty request does not list the catalogue |
