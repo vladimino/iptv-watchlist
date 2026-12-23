@@ -3,7 +3,7 @@
 **Status:** Accepted
 **Original decision date:** 2026-12-23
 **Recorded at:** 2026-12-23
-**Approval source:** PENDING
+**Approval source:** [PR 2042 decision comment](https://github.com/vladimino/iptv-watchlist/pull/2042#issuecomment-8003295867)
 **Related work:** [AIR-697](https://trello.com/c/hgcBWBXg)
 **Supersedes:** None. It amends decision 1 of [ADR 0279](0279-titles-before-a-released-film-is-judged-absent.md).
 **Superseded by:** None
