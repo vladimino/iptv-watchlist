@@ -71,6 +71,8 @@ export function nameFactOf(row, language) {
   return {origin: 'source', recordId: row.record_id, status: null, source: row.source, authority: null, value: row.value, language: lang, provenance, sourceVersion: row.source_version, observedAt: row.observed_at, scopeSpans: Number(row.scope_spans) === 1};
 }
 const NAME_FACT_COLUMNS = ['origin', 'record_id', 'status', 'source', 'authority', 'value', 'provenance_json', 'source_version', 'observed_at', 'scope_spans'];
+// The dictionary status of an accepted name, as the Person dictionary reads publish it: an owner or external name is reviewed; an AI or historical-bridge name stays provisional.
+export const dictionaryNameStatus = status => (status === 'owner' || status === 'external' ? 'reviewed' : 'provisional');
 // The display name of one canonical credit row of CREDIT_SELECTION_SQL (src/film-person-authority.js): the decision 6 preferred name of the holder over the facts of ALL its
 // member records; a missing name keeps status `missing` and displays the original-alphabet name, as a legacy credit displays its alias. A legacy row (name_facts NULL)
 // keeps the name the legacy selection resolved. Malformed facts are an unusable read, never a guessed name.

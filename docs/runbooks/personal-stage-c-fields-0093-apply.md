@@ -1,6 +1,6 @@
-# Personal Stage C row fields, migration 0093: numbered 22 Dec 2026, not applied (AIR-1007)
+# Personal Stage C row fields, migration 0093: applied 23 Dec 2026 (AIR-1007)
 
-**Status:** the Product Owner assigned 0093 on 22 Dec 2026. This page is the apply plan only. **The file is not applied.** Assignment, merge and deploy are not an apply GO. A deploy does not apply it. This page authorizes no production write, Stage flip, import or producer run. Present schema state is read live before any later apply.
+**Status: applied 23 Dec 2026 01:06 UTC under the owner GO ([evidence](../evidence/d1-migration/air-1007-0093-apply-2026-12-23.md)). Do not re-apply.** The rest of this page is the plan as it was used. It authorizes no production write, Stage flip, import or producer run.
 
 Contract: [ADR 0246](../adr/0246-personal-facts-are-d1-native-relational-facts-by-film-id.md), Accepted. Predecessor: [0092](person-search-index-backfill.md#step-1-schema-apply-owner-go-apply-the-numbered-migration), which must be applied and accepted first.
 

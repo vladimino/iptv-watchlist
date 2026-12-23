@@ -227,7 +227,7 @@ function healthGroupBody(group, now) {
   const threshold = !group.threshold ? '' : group.threshold.unit === 'records' ? `порог ${group.threshold.code} = ${group.threshold.value} записей` : `порог ${group.threshold.code} = ${healthDuration(group.threshold.value)}`;
   const more = group.issues > (group.sample || []).length ? ` и ещё ${group.issues - group.sample.length}` : '';
   const samples = group.sample || [];
-  const filmLinks = group.subjectKind === 'film' ? samples.map((id, index) => healthFilmLink(id, index, samples.length)).join(', ') : '';
+  const filmLinks = group.subjectKind === 'film' ? samples.map((id, index) => healthFilmLink(group.sampleKeys?.[index] ?? id, index, samples.length)).join(', ') : '';
   const rawSample = (group.sample || []).map(id => healthEscape(id)).join(', ');
   const categoryText = HEALTH_CATEGORY_TEXT[group.category] || group.category;
   const situation = healthSituation(group);

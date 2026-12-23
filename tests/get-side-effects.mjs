@@ -29,9 +29,7 @@ const DISCOVERY_RECOVERY_ROUTES=['/api/admin/discovery-recovery?key=hot%20film%7
 const ADMIN_HEALTH_ROUTE='/api/admin/health',ADMIN_HEALTH_KEYS=['enrichment/prediction-queue.json','enrichment/profile/current.json','enrichment/view-index.json','epg/discovery-status.json','epg/discovery-workflow.json','epg/resolver-continuation.json','epg/resolver-lease.json'];
 // AIR-816: the poster coverage is the canonical D1 derivation and reads no R2 object at all: no checkpoint, no negative index, no catalogue copy.
 const ADMIN_POSTERS_ROUTES=['/api/admin/posters'],ADMIN_POSTERS_KEYS=[];
-// AIR-387: the permanent catalog film lookup is a prefix route the pattern above does not list. Absent, malformed and unknown ids must read only: no R2 write, no outbound request.
-const CATALOG_FILM_ROUTES=['/api/catalog/film/42','/api/catalog/film/999','/api/catalog/film/abc','/api/catalog/film/0'];
-for(const path of ['/',...CATALOG_FILM_ROUTES,...ADMIN_GET_ROUTES,ADMIN_HEALTH_ROUTE,...ADMIN_LIMBO_ROUTES,...ADMIN_POSTERS_ROUTES,ADMIN_RECOVERY_ROUTE,...DISCOVERY_RECOVERY_ROUTES])routes.add(path);
+for(const path of ['/',...ADMIN_GET_ROUTES,ADMIN_HEALTH_ROUTE,...ADMIN_LIMBO_ROUTES,...ADMIN_POSTERS_ROUTES,ADMIN_RECOVERY_ROUTE,...DISCOVERY_RECOVERY_ROUTES])routes.add(path);
 assert(routes.size>=20,'route extraction found '+routes.size+' GET routes');
 for(const path of WRITING_GET_ROUTES)assert(routes.has(path),path);
 
@@ -77,8 +75,6 @@ function seed(recovery){
 const writers=new Set();
 for(const recovery of [false,true])for(const path of [...routes].sort()){
  seed(recovery);puts=[];fetches=[];
- // An existing, empty catalog object: the lookup answers absent. (A missing object is 503, covered by tests/catalog-film.mjs.)
- if(path.startsWith('/api/catalog/film/'))records.set('epg/discovered-films.json',{});
  const response=await context.worker.fetch(new Request('https://iptv.vladimino.workers.dev'+path),env,execution);
  // AIR-797: GET /api/events is D1-only. This fixture has no EventAuthority / DB, so the route is the explicit 503 and still writes nothing.
  if(path==='/api/events'){

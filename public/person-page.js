@@ -10,7 +10,7 @@
 // continuation. Two run counters (page, films) drop every answer that a newer action has outdated.
 const PersonPage=(()=>{
  const PATH='/api/catalog/person/',ROLES=['actor','director'],STATUSES=['watched','unmarked'],REMEMBERED_MAX=20;
- const ROLE_TEXT={actor:'Актёр',director:'Режиссёр'},NO_DATA='нет данных',PROGRAMME_TEXT={archive:'Архив',soon:'Скоро'};
+ const ROLE_TEXT={actor:'Актёр',director:'Режиссёр'},NO_DATA='нет данных';
  const esc=PersonCard.escape;
  const text=value=>typeof value==='string'?value.trim():'';
  const oneOf=(value,list)=>list.includes(value)?value:'';
@@ -52,36 +52,56 @@ const PersonPage=(()=>{
   if(film.titleState==='title_missing')return original?{text:original,note:'оригинальное название'}:{text:'Без названия',note:''};
   return {text:text(film.title)||original||'Без названия',note:''};
  }
- function watchedText(watched){
-  const mark={watched:'Просмотрен',unmarked:'Без отметки о просмотре'}[watched?.mark];
-  if(!mark||watched.mark==='unmarked'&&watched.coverage==='unavailable')return 'Просмотр: '+NO_DATA;
-  return mark+({complete:'',conflict:' · данные расходятся'}[watched.coverage]??' · данные неполные');
- }
+ // AIR-1030. Only what is not certain is written: a watched Film is shown by its mark, and «not watched» under complete coverage is the default and says nothing.
+ const doubt=coverage=>({partial:'данные неполные',conflict:'данные расходятся'})[coverage]??(coverage==='complete'?'':NO_DATA);
+ const watchedMark=watched=>watched?.mark==='watched';
  // The absence of a rating is a fact only under complete personal coverage: an unread or conflicting rating is also `none`.
- function ratingText(rating,coverage){
-  if(rating?.state==='rated'&&Number.isFinite(rating.value))return rating.value.toFixed(1);
-  return rating?.state==='none'&&coverage==='complete'?'нет оценки':NO_DATA;
+ function ratingView(rating,watched){
+  if(rating?.state==='rated'&&Number.isFinite(rating.value))return {kind:'rated',value:rating.value};
+  if(rating?.state==='none'&&watched?.coverage==='complete')return {kind:watchedMark(watched)?'none':'empty'};
+  return {kind:'unknown'};
  }
- // The freshness rule of the other film cards: a stale prediction keeps its number, loses its chance and says that it waits.
- function predictionView(prediction){
+ function noteText(watched,rating){
+  const why=doubt(watched?.coverage),view=ratingView(rating,watched);
+  if(!watchedMark(watched)){
+   if(watched?.mark==='unmarked'&&!why)return view.kind==='unknown'?'Оценка: '+NO_DATA:'';
+   return 'Просмотр: '+(watched?.mark==='unmarked'&&why?why:NO_DATA);
+  }
+  if(view.kind==='unknown')return 'Оценка: '+(why||NO_DATA);
+  return why?'Просмотр: '+why:'';
+ }
+ const stars=value=>'★'.repeat(Math.floor(value))+(value%1?'½':'');
+ function badgeHTML(rating,watched){
+  const view=ratingView(rating,watched);
+  if(view.kind==='rated'){
+   const band=view.value>=4?'high':view.value>=3?'mid':'low';
+   return `<div class="person-film-badge is-${band}" role="img" aria-label="Моя оценка ${decimal(view.value)} из 5"><b>${decimal(view.value)}</b><span>${stars(view.value)}</span></div>`;
+  }
+  return view.kind==='none'?'<div class="person-film-badge is-unrated"><b aria-hidden="true">✓</b><span>без оценки</span></div>':'';
+ }
+ // The freshness rule of the other film cards: a stale prediction keeps its number, loses its chance and says that it waits. Without a number nothing is shown.
+ function predictionText(prediction){
   const state=prediction?.state,value=prediction?.predictedRating,chance=prediction?.probability4Plus;
-  if(state==='none')return {text:'нет прогноза',note:''};
-  if(state!=='current'&&state!=='stale'||!Number.isFinite(value))return {text:NO_DATA,note:''};
-  return {text:value.toFixed(1),note:state==='stale'?'ожидает пересчёта':Number.isFinite(chance)&&chance>=0&&chance<=1?Math.round(chance*100)+'% на 4.0+':''};
+  if(state!=='current'&&state!=='stale'||!Number.isFinite(value))return '';
+  const note=state==='stale'?'ожидает пересчёта':Number.isFinite(chance)&&chance>=0&&chance<=1?Math.round(chance*100)+'% на 4.0+':'';
+  return 'Прогноз '+decimal(value)+(note?' · '+note:'');
  }
+ // The mark and target rules of the film cards (public/app.js letterboxdTarget), from the trusted claims the API sends.
+ const letterboxdHTML=film=>typeof letterboxdLink==='function'?letterboxdLink({letterboxdLid:film.letterboxdLid,tmdbId:film.tmdbId,canonicalIdentity:film.tmdbId?'tmdb:'+film.tmdbId:''},{catalog:true}):'';
+ const creditsText=film=>[Array.isArray(film.directors)&&film.directors.length?'Реж. '+film.directors.join(', '):'',Array.isArray(film.genres)?film.genres.join(', ').toLocaleLowerCase('ru'):''].filter(Boolean).join(' · ');
  function filmHTML(film){
-  const title=titleView(film),original=text(film.originalTitle),href=CatalogSearch.filmLink(film.filmId),poster=CatalogSearch.posterSrc(film.poster);
+  const title=titleView(film),original=text(film.originalTitle),href=CatalogSearch.filmLink(film.filmId),poster=CatalogSearch.posterSrc(film.poster),watched=watchedMark(film.watched);
   const label=`<span>${esc(title.text)}</span>${title.note?`<span class="title-note">${esc(title.note)}</span>`:''}`;
   const roles=film.roles.map(role=>ROLE_TEXT[role]).filter(Boolean).map((role,index)=>index?role.toLowerCase():role).join(', ');
-  const tag=(value,kind='')=>`<span class="catalog-tag${kind}">${esc(value)}</span>`;
-  const programme=PROGRAMME_TEXT[film.programme],prediction=predictionView(film.prediction);
-  const tags=[programme?`<span class="catalog-tag person-film-now" title="В текущей программе">${programme}</span>`:'',tag(watchedText(film.watched)),
-   film.watchlist===true?tag('В Watchlist',' catalog-tag-watchlist'):film.watchlist===false?'':tag('Watchlist: '+NO_DATA)].join('');
-  return `<li class="person-film"><span class="person-film-poster"><span class="person-film-poster-empty">Нет постера</span>${poster?`<img src="${esc(poster)}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer">`:''}</span>`
-   +`<div class="person-film-info"><h4>${href?`<a class="film-open" href="${esc(href)}" data-film-id="${esc(film.filmId)}">${label}</a>`:label}</h4>`
+  const programme={archive:'В архиве',soon:'Скоро'}[film.programme],note=noteText(film.watched,film.rating),prediction=predictionText(film.prediction);
+  const tags=[programme?`<span class="catalog-tag person-film-now is-${film.programme}" title="В текущей программе">${programme}</span>`:'',
+   film.watchlist===true?'<span class="catalog-tag person-film-listed">Watchlist</span>':film.watchlist===false?'':`<span class="person-film-note">Watchlist: ${NO_DATA}</span>`,
+   note?`<span class="person-film-note">${esc(note)}</span>`:''].join('');
+  return `<li class="person-film${watched?' is-watched':''}"><span class="person-film-poster"><span class="person-film-poster-empty">Нет постера</span>${poster?`<img src="${esc(poster)}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer">`:''}${watched?'<span class="person-film-check" role="img" aria-label="Просмотрен">✓</span>':''}</span>`
+   +`<div class="person-film-info"><h4>${href?`<a class="film-open" href="${esc(href)}" data-film-id="${esc(film.filmId)}">${label}</a>`:label}${letterboxdHTML(film)}</h4>`
    +`<p class="person-film-meta">${[title.text===original?'':original,Number.isInteger(film.year)?String(film.year):''].filter(Boolean).map(esc).join(' · ')}</p>`
-   +`<p class="person-film-roles">${esc(roles)}</p><p class="person-film-tags">${tags}</p></div>`
-   +`<dl class="person-film-scores"><div><dt>Моя оценка</dt><dd>${esc(ratingText(film.rating,film.watched?.coverage))}</dd></div><div><dt>Прогноз</dt><dd>${esc(prediction.text)}${prediction.note?` <small>${esc(prediction.note)}</small>`:''}</dd></div></dl></li>`;
+   +`<p class="person-film-roles">${esc(roles)}</p><p class="person-film-credits">${esc(creditsText(film))}</p><p class="person-film-tags">${tags}</p></div>`
+   +`<div class="person-film-mine">${badgeHTML(film.rating,film.watched)}${prediction?`<p class="person-film-prediction">${esc(prediction)}</p>`:''}</div></li>`;
  }
  // The server orders the films (without a year last, in both directions); the pages are only grouped by year here.
  function filmsHTML(films){
@@ -354,5 +374,5 @@ const PersonPage=(()=>{
   model.pageAbort?.abort();model.filmsAbort?.abort();window.removeEventListener('scroll',onScroll);
   model=null;
  }
- return {show,hide,readFilters,query,titleView,watchedText,ratingText,predictionView,filmHTML,filmsHTML};
+ return {show,hide,readFilters,query,titleView,noteText,ratingView,predictionText,filmHTML,filmsHTML};
 })();

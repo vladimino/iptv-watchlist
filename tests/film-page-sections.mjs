@@ -208,12 +208,8 @@ const base = await world();
   const differ = (await ask(legacy, file, 'tmdb_5', '?sections=predictions')).body.sections.predictions;
   assert.deepEqual([differ.state, differ.reason, differ.freshness], ['partial', 'candidates_differ', {state: 'current'}]);
   assert.deepEqual(differ.candidates, [{storageId: 'tmdb_5', predictedRating: 4, probability4Plus: 0.6, confidence: 'medium', shown: true}, {storageId: 'l5', predictedRating: 2.5, probability4Plus: 0.6, confidence: 'medium', shown: false}]);
-  // The precedence is the permanent page's own code over the same two entries, not a copy of it.
-  const entry = (rating, mechanic) => ({prediction: display(rating), fingerprintHash: 'f1', fingerprint: {fingerprintHash: 'f1', plotMechanics: [mechanic], moodLabels: [], execution: {}}});
-  const page = plain(legacy.world.catalogFilmPage({film: {id: 'tmdb_5', tmdbId: '5', canonicalIdentity: 'tmdb:5'}, programmeRunId: null, index: {tmdb_5: entry(4, 'twist'), l5: entry(2.5, 'heist')}, alias: 'l5', profile: {version: 1, profileHash: HASH}, metadata: {}, watchlist: null, programme: null, freshness: {indexed: () => true, verdictOf: () => ({outcome: 'current'})}, now}));
-  assert.equal(page.prediction.predictedRating, 4);
-  assert.deepEqual(page.fingerprint, differ.fingerprint);
-  assert.deepEqual(without(page.prediction, 'compatibility'), differ.prediction, 'one layout for both pages');
+  // The numeric key's prediction and fingerprint are the ones shown.
+  assert.equal(differ.prediction.predictedRating, 4);
   // The numeric key wins only when it holds a prediction.
   sqlite(file, "DELETE FROM prediction_pointer WHERE film_id='tmdb_5';");
   const single = (await ask(legacy, file, 'tmdb_5', '?sections=predictions')).body.sections.predictions;

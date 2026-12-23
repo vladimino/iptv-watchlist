@@ -950,11 +950,6 @@ async function call(pathname,made,{fail=null,failBatch=null,message='D1 DB is ov
  assert.equal(catalogFilm.shows[0].channel,'Ch 1','catalog shows stay on the presented film');
  {
   const countReads=async(file,pathname)=>{let holder=0;const db=d1Standin(file,{onBatch:async statements=>{holder+=statements.filter(item=>/holder_revision/.test(item.text)).length;},onQuery:async text=>{if(/holder_revision/.test(text))holder++;}});const response=await bundle.worker.fetch(new Request(SITE+pathname),{BUCKET:catalogMade.bucket,DB:db,TMDB_API_READ_ACCESS_TOKEN:'t',EPG_CHECKPOINT_DB_OPTIONAL:'standin'},{waitUntil(){}});return {status:response.status,body:await response.json(),holder};};
-  const discovery=await countReads(catalogMade.file,'/api/catalog/film/90');
-  assert.equal(discovery.status,200,JSON.stringify(discovery.body).slice(0,240));
-  assert.deepEqual(discovery.body.film.directors,[{id:'keep',holder:'person:keep',name:'Анна'}]);
-  assert.deepEqual(discovery.body.film.personReader,{mode:'canonical',generation:1});
-  assert.equal(discovery.holder,1,'the Discovery page uses the shared overlay once');
   // The fixture's `new1` member is the same Film as tmdb_90; without that claim the catalog Film is a Film of its own, so a credit read of it is visible.
   const apartMade=await seed(catalogSql+"DELETE FROM film_external_id WHERE scheme='letterboxd' AND value='new1';");
   const programme=await countReads(apartMade.file,'/api/programme');
@@ -965,13 +960,6 @@ async function call(pathname,made,{fail=null,failBatch=null,message='D1 DB is ov
   const legacyProgramme=await countReads(legacyMade.file,'/api/programme');
   assert.equal(legacyProgramme.status,200,JSON.stringify(legacyProgramme.body).slice(0,240));
   assert.deepEqual(legacyProgramme.body.catalogFilms.find(film=>film.id==='tmdb_90')?.directors,[{id:'actor/old',name:'Legacy'}],'AIR-993: outside canonical mode the stored cast stays');
-  const retainedSql=catalogSql+`INSERT INTO film (id,contract_version,updated_at) VALUES ('film:tmdb:91',1,'${AT}');INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting,provenance_json) VALUES ('film:tmdb:91','tmdb','91',1,0,NULL);INSERT INTO film_person_credit_record (film_id,record_id,person_id,role,source,source_ordinal,observed_at) VALUES ('film:tmdb:91','person:tmdb_actor/1','person:keep','director','legacy',0,'${AT}');`;
-  const retainedMade=await seed(retainedSql);
-  const retained=await countReads(retainedMade.file,'/api/catalog/film/91');
-  assert.equal(retained.status,200,JSON.stringify(retained.body).slice(0,240));
-  assert.equal(retained.body.film.directors[0].holder,'person:keep');
-  assert.equal(retained.body.film.personReader.mode,'canonical');
-  assert.equal(retained.holder,0,'the retained page proves its own cast and is not overlaid again');
   const offerShow={channelId:'c1',channel:'Ch 1',start:NOW-3600000,end:NOW+3600000};
   const offerFilm={id:'tmdb_91',tmdbId:'91',canonicalIdentity:'tmdb:91',title:'Off List',original:'Off List',year:2020,runtime:100,genres:[],poster:null,directors:[{id:'actor/old',name:'Legacy'}],actors:[{id:'actor/old2',name:'Stored'}],shows:[offerShow],showsProgrammeRunId:RUN2};
   const offerSql=catalogSql+`INSERT INTO film (id,contract_version,updated_at) VALUES ('film:tmdb:91',1,'${AT}');INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting,provenance_json) VALUES ('film:tmdb:91','tmdb','91',1,0,NULL);INSERT INTO film_person_credit_record (film_id,record_id,person_id,role,source,source_ordinal,observed_at) VALUES ('film:tmdb:91','person:tmdb_actor/1','person:keep','director','legacy',5,'${AT}');INSERT INTO discovery_admission (film_id,tmdb_id,media_kind,canonical_identity,generation,state,payload_json) VALUES ('tmdb_91','91','movie','tmdb:91',1,'current','${JSON.stringify(offerFilm).replace(/'/g,"''")}');`;
@@ -1180,4 +1168,29 @@ await nonFunctional('watchlist-cast-cohort',async()=>{
  const legacyHeap=await heapProbe('legacy',legacyMade);
  console.log('AIR-946 cohort heap '+JSON.stringify({canonicalHeap,legacyHeap}));
 });
+// ===== cast=defer + cast=only: the two reads together are the whole answer, and the first one reads no credit =====
+{
+ const made=await arrange({typed:true,cohort:3,storedCast:true});
+ made.db.sql("INSERT INTO person (id,role_id,contract_version,updated_at) VALUES ('person:pa','actor/pa',1,'"+PAST+"');INSERT INTO person_record (record_id,person_id,source,created_at,updated_at) VALUES ('person:pa','person:pa','tmdb','"+PAST+"','"+PAST+"');INSERT INTO person_record_alias (record_id,person_id,kind,value,source,type,observed_at) VALUES ('person:pa','person:pa','name','Actor Pa','tmdb','original','"+PAST+"');INSERT INTO film_person_credit_record (film_id,record_id,person_id,role,source,source_ordinal,observed_at) VALUES ('film:tmdb:1000','person:pa','person:pa','actor','tmdb',0,'"+PAST+"');");
+ const split=async()=>{
+  const whole=await call('/api/programme',made);
+  let credits=0;const list=await call('/api/programme?cast=defer',made,{after:async text=>{if(/holder_revision/.test(text))credits++;}});
+  const rest=await call('/api/programme?cast=only&ids='+whole.body.films.map(film=>film.id).join(','),made);
+  assert.deepEqual([whole.status,list.status,rest.status],[200,200,200],JSON.stringify([whole.body,list.body,rest.body]).slice(0,300));
+  assert.deepEqual([list.writes,rest.writes,made.bucket.writes],[[],[],[]]);
+  return {whole:whole.body,list:list.body,rest:rest.body,credits};
+ };
+ // Legacy person mode keeps the stored cast: nothing is deferred and the list is the whole answer.
+ let r=await split();
+ assert.equal(r.list.castDeferred,undefined);assert.deepEqual(r.list.films,r.whole.films);
+ made.db.sql("UPDATE canonical_person_authority SET mode='canonical',generation=1 WHERE id=1;");
+ r=await split();
+ assert.ok(r.whole.films.some(film=>film.actors?.some(person=>person.holder==='person:pa')),'the whole answer carries the canonical cast');
+ assert.equal(r.list.castDeferred,true);assert.equal(r.credits,0,'the list reads no credit');assert.equal(r.list.people,undefined);
+ assert.deepEqual(r.list.personReader,r.whole.personReader);assert.deepEqual(r.rest.personReader,r.whole.personReader);
+ const byId=new Map(r.rest.films.map(({id,...cast})=>[id,cast]));
+ assert.ok(r.list.films.every(film=>!('directors' in film)&&!('actors' in film)),'no stored cast in the list');
+ assert.deepEqual(r.list.films.map(film=>({...film,...byId.get(film.id)})),r.whole.films,'list plus cast equals the whole answer');
+ assert.equal((await call('/api/programme?cast=only',made)).status,400);
+}
 console.log('watchlist-routes: ok');

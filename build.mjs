@@ -75,7 +75,7 @@ function personalStageBBundle(){
 function personalConsumerBundle(){
  const listingPreamble='const {database}=FilmPersonAuthority;const {readListingCapability,guardOf,LISTING_CATALOGUE_SQL,listingObjectsExact}=WatchlistD1;';
  const consumersPreamble='const {database}=FilmPersonAuthority;const {deriveFilm,markerState,readFilms,PersonalFactsError,READ_MAX_FILMS}=PersonalFacts;const {everListed,readListingEvidenceState,EVER_LISTED_MAX_KEYS}=WatchlistListingEvidence;';
- const routePreamble='const {database,many,readAuthority}=FilmPersonAuthority;const {readFilm}=PersonalFacts;const {readPersonalConsumerAuthority,readPersonalConsumerTerms,readFindsPersonalExclusions,applyFilmPagePersonal,attachPersonalToEntries,readFooterPersonalCounts,diagnosticsRatingDisposition}=PersonalConsumers;';
+ const routePreamble='const {database,many,readAuthority}=FilmPersonAuthority;const {readFilm}=PersonalFacts;const {readPersonalConsumerAuthority,readPersonalConsumerTerms,readFindsPersonalExclusions,attachPersonalToEntries,readFooterPersonalCounts,diagnosticsRatingDisposition}=PersonalConsumers;';
  return scopedImports('src/watchlist-listing-evidence.js','WatchlistListingEvidence',listingPreamble)+'\n'+scopedImports('src/personal-consumers.js','PersonalConsumers',consumersPreamble)+'\n'+scopedImports('src/personal-consumer-route.js','PersonalConsumerRoute',routePreamble);
 }
 const DIST_FILES=['dist/server/index.js','dist/server/workflow-entry.js'];
@@ -315,7 +315,7 @@ writeAtomic('dist/server/index.js',[
  scopedReplacing('src/canonical-catalog-reader.js','CanonicalCatalogReader','const {CANONICAL_CREDIT_SELECTION_SQL,CREDIT_SELECTION_SQL,PERSON_NAME_FACTS_SQL,PERSON_ORIGINAL_SQL,database,failed,many,one,readAuthority,readBatch,readServedMarker,readSource}=FilmPersonAuthority;\n'+
   'const {resolvePersonId}=PersonKeys;\n'+
   'const {declaredLanguage}=LocalizationSources;\n'+
-  'const {canonicalCreditName}=CanonicalPersonReadModel;\n'+
+  'const {canonicalCreditName,dictionaryNameStatus}=CanonicalPersonReadModel;\n'+
   'const {FILMOGRAPHY_MAX_LIMIT,readCanonicalPerson,readPersonFilmography}=CanonicalPersonReader;\n'),
  scopedImports('src/canonical-read-model.js','CanonicalReadModel','const {database,failed,many,readAuthority,readServedMarker,readSource}=FilmPersonAuthority;\n'+
   'const {FILM_TITLE_POLICY,filmTitlePolicyId,ACTIVE_FILM_TITLE_POLICY}=FilmTitlePolicy;\n'+
@@ -453,7 +453,9 @@ writeAtomic('dist/server/index.js',[
  scopedImports('src/person-filmography-reader.js','PersonFilmographyReader','const {database,failed,readBatch}=FilmPersonAuthority;\n'+
   'const {locatePerson}=CanonicalPersonReader;\n'+
   'const {decodeCursor,encodeCursor,membershipDigest,pageLimit,ROLES}=CanonicalPersonReadModel;'),
- scopedImports('src/person-page-route.js','PersonPageRoute','const {database,many,one}=FilmPersonAuthority;\n'+
+ scopedImports('src/person-page-route.js','PersonPageRoute','const {database,many,one,PERSON_NAME_FACTS_SQL,PERSON_ORIGINAL_SQL}=FilmPersonAuthority;\n'+
+  'const {canonicalCreditName}=CanonicalPersonReadModel;\n'+
+  'const {declaredLanguage}=LocalizationResolution;\n'+
   'const {openPersonGate,readCanonicalPerson}=CanonicalPersonReader;\n'+
   'const {PERSON_FILM_ID_SQL,readAllPersonFilms,readPersonFilmsByYear}=PersonFilmographyReader;\n'+
   'const {displayTitles:canonicalDisplayTitles}=CanonicalReadModel;\n'+
