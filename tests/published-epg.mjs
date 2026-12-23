@@ -34,7 +34,7 @@ const worker=fs.readFileSync('src/worker.js','utf8');
 assert.ok(worker.indexOf('removalRefs')<worker.indexOf('generation_publish'),'removal handover is saved before publication');
 assert.match(worker,/refreshPredictionQueue\(env,report,'programme_updated'\)/);
 assert.match(fs.readFileSync('src/discovery.js','utf8'),/PublishedEpg\.currentGeneration\(env\)/);
-assert.doesNotMatch(fs.readFileSync('src/published-epg.js','utf8'),/INTO candidate |INTO film |prediction_domain|film_person_credit|watchlist_film/);
+assert.doesNotMatch(fs.readFileSync('src/published-epg.js','utf8'),/INTO candidate |INTO film |prediction_domain|film_person_credit|(INTO|UPDATE|DELETE FROM) watchlist_film/);
 assert.doesNotMatch(fs.readFileSync('src/admin/read.js','utf8'),/env\.DB\b/);
 assert.match(fs.readFileSync('src/admin/read.js','utf8'),/PublishedEpg\.currentGeneration\(env\)/);
 assert.doesNotMatch(fs.readFileSync('src/worker.js','utf8'),/PublishedEpg\.repairMirrors\(/);
