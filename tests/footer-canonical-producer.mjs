@@ -8,6 +8,7 @@ import fs from 'node:fs';
 import vm from 'node:vm';
 import assert from 'node:assert/strict';
 import {scoped} from '../scripts/bundle-scope.mjs';
+import {attachMonitor} from './monitor-d1.mjs';
 import {makeBucket,makeClock,makeNetwork,loadContext,baseEnv,plain,g} from './ratings-harness.mjs';
 
 const H=3600000,MIN=60000,at=ms=>new Date(ms).toISOString();
@@ -31,8 +32,9 @@ function setup({hold=false,monitor='on'}={}){
  bucket.set('sync.json',{runId:world.P,stage:'complete',updatedAt:at(T0-3*H),failures:[]});
  bucket.set('enrichment/prediction-queue.json',{pending:[],refreshedAt:at(T0-3*H),lastBatch:null});
  const footer=async()=>{const before=bucket.log.length;const response=await ctx.worker.fetch(new Request('https://site.example/api/enrichment/footer/status'),env);assert.equal(response.status,200);const body=await response.json();return {body,source:body.integrations.sources.find(item=>item.id==='canonical_producer'),log:bucket.log.slice(before)};};
- const monitorStatus=async now=>plain((await g(ctx,'Monitor').status(env,now)).streams).find(stream=>stream.stream==='canonical_producer');
- return {clock,bucket,ctx,env,world,footer,monitorStatus,M:g(ctx,'Monitor')};
+ const monitorStatus=async()=>plain(store.document().streams).find(stream=>stream.stream==='canonical_producer');
+ const store=attachMonitor({ctx,env,bucket});
+ return {store,clock,bucket,ctx,env,world,footer,monitorStatus,M:g(ctx,'Monitor')};
 }
 const label=world=>world.P+':'+world.generation;
 const run=(world,over={})=>({run_key:'epg:'+world.P+':'+world.generation,pass_state:'passing',source_generation:label(world),applied_generation:null,stopped_by:null,cursor_id:'film:tmdb:1',unit_count:400,n_applied:0,n_noop:0,n_kept:0,n_failed:0,pass_no:1,updated_at:at(T0),completed_at:null,...over});
@@ -185,18 +187,19 @@ async function agree(t,now,expected){
  assert.match(r.line,/обработано: нет данных$/);assert.doesNotMatch(r.line,/420|\b0 из/);
 }
 
-// 12. Bounded and read-only: one footer read = one Producer read and exactly one read of monitor/state.json (shared with the poster markers), and the R2
+// 12. Bounded and read-only: one footer read = one Producer read and exactly one read of the Monitor's control row (both clocks), and the R2
 //     keys read are the same with and without the Producer source (no extra catalogue or journal read). The stored Monitor clock is not changed.
 {
  const t=setup(),w=t.world;
  w.chain=chain();w.run=run(w,{n_applied:7});
  await agree(t,T0+10*MIN,'waiting');
- const stored=JSON.stringify(t.bucket.records.get('monitor/state.json'));
- const reads=w.reads;
+ const stored=JSON.stringify([t.store.control(),t.store.incidents()]);
+ const reads=w.reads;t.store.statements.length=0;
  const {log}=await t.footer();
  assert.equal(w.reads-reads,1,'one Producer read per footer GET');
- assert.equal(log.filter(item=>item.op==='get'&&item.key==='monitor/state.json').length,1,'monitor/state.json is read once');
- assert.equal(JSON.stringify(t.bucket.records.get('monitor/state.json')),stored,'the footer never writes the Monitor clock');
+ assert.deepEqual(t.store.statements,['SELECT * FROM monitor_control WHERE id=1'],'one indexed read of the control row');
+ assert.equal(log.filter(item=>item.key==='monitor/state.json').length,0,'the retired document is not read');
+ assert.equal(JSON.stringify([t.store.control(),t.store.incidents()]),stored,'the footer never writes the Monitor clock');
  const withKeys=log.filter(item=>item.op==='get').map(item=>item.key).sort();
  const saved=t.ctx.CanonicalProducerWorkflow;t.ctx.CanonicalProducerWorkflow=undefined;
  const without=await t.footer();
@@ -280,13 +283,13 @@ async function agree(t,now,expected){
  t.clock.now=T0+3*H;
  let {source}=await t.footer();
  assert.deepEqual([source.status,source.clockState],['unconfirmed','stale'],'a clock older than 90 min cannot confirm movement');
- t.bucket.hooks.beforeGet=async key=>{if(key==='monitor/state.json')throw new Error('r2 down');};
+ t.store.down=true;
  ({source}=await t.footer());
  assert.deepEqual([source.status,source.clockState],['unconfirmed','unreadable']);
  w.run=run(w,{n_applied:200,updated_at:at(T0+20*MIN)});
  ({source}=await t.footer());
  assert.deepEqual([source.status,source.clockState],['stalled','unreadable'],'an unreadable clock does not restore a grace');
- t.bucket.hooks.beforeGet=null;
+ t.store.down=false;
  // 18. Recovery: the Monitor ticks again; at the same instant the footer has a fresh clock and agrees with the Monitor once more.
  w.run=run(w,{n_applied:260,updated_at:at(T0+3*H+5*MIN)});
  const r=await agree(t,T0+3*H+10*MIN,'lagging');
@@ -299,7 +302,7 @@ async function agree(t,now,expected){
 // 19. Authoritative D1 facts are never masked by a missing, stale or unreadable clock: current and a stop are shown as they are.
 {
  const t=setup(),w=t.world;
- t.bucket.hooks.beforeGet=async key=>{if(key==='monitor/state.json')throw new Error('r2 down');};
+ t.store.down=true;
  t.clock.now=T0+5*H;
  w.chain=chain({owner_state:'complete'});w.run=run(w,{pass_state:'passed',applied_generation:label(w),n_applied:400,completed_at:at(T0+H),updated_at:at(T0+H)});
  let {source}=await t.footer();

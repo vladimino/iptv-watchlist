@@ -9,6 +9,7 @@ import fs from 'node:fs';
 import vm from 'node:vm';
 import assert from 'node:assert/strict';
 import {scoped} from '../scripts/bundle-scope.mjs';
+import {attachMonitor} from './monitor-d1.mjs';
 import {makeBucket,makeClock,makeNetwork,loadContext,baseEnv,plain,g} from './ratings-harness.mjs';
 import * as DataHealth from '../src/domain/data-health.js';
 
@@ -30,11 +31,12 @@ function setup(){
  const liveness={status:'complete'};
  const env=baseEnv(bucket,{MONITOR:'on',MONITOR_WEBHOOK_URL:'https://hooks.example/alert',DISCOVERY_WORKFLOW:{create:async()=>{throw new Error('a read must not create an instance');},get:async()=>({status:async()=>({status:liveness.status})})}});
  ctx.RatingsOrchestration={async readModel(){return {mode:'cloudflare',health:'healthy',failure:null};}};
- return Object.assign(world,{clock,bucket,ctx,env,posts,liveness,M:g(ctx,'Monitor'),call:name=>vm.runInContext(name,ctx)});
+ const store=attachMonitor({ctx,env,bucket});
+ return Object.assign(world,{store,clock,bucket,ctx,env,posts,liveness,M:g(ctx,'Monitor'),call:name=>vm.runInContext(name,ctx)});
 }
 const W=setup();
 const {bucket,clock,env}=W;
-const put=(key,value)=>{if(value===undefined)bucket.records.delete(key);else{bucket.records.set(key,structuredClone(value));bucket.etags.set(key,'s'+Math.random());}};
+const put=(key,value)=>{if(value===undefined&&key==='monitor/state.json')W.store.reset();else if(value===undefined)bucket.records.delete(key);else{bucket.records.set(key,structuredClone(value));bucket.etags.set(key,'s'+Math.random());}};
 const writes=()=>bucket.log.filter(item=>item.op==='put'||item.op==='delete').map(item=>item.key);
 const response=async path=>(await W.ctx.worker.fetch(new Request('https://iptv.example'+path),env,{waitUntil(){}})).json();
 
@@ -130,7 +132,7 @@ for(const scenario of SCENARIOS){
  if(scenario.monitor){
   put('monitor/state.json',undefined);
   await W.M.run(env,{now:clock.now});
-  const stream=bucket.records.get('monitor/state.json').streams.find(item=>item.stream==='discovery');
+  const stream=bucket.value('monitor/state.json').streams.find(item=>item.stream==='discovery');
   assert.equal(stream.facts.queueState,queue.state,label+': monitor state');assert.equal(stream.facts.queueReason,queue.reason,label+': monitor reason');
   assert.equal(stream.state,scenario.monitor,label+': monitor presentation');
   if(scenario.monitorIssue)assert.ok(stream.issues.some(item=>item.key===scenario.monitorIssue),label+': '+scenario.monitorIssue);
@@ -227,7 +229,7 @@ for(const scenario of SCENARIOS){
  arrange({records:()=>({status:{...drained.status,finishedAt:at(T0+90*MIN)},continuation:{...drained.continuation,at:at(T0+90*MIN),nextCatchUpAt:at(T0+150*MIN)},workflow:{...drained.workflow,updatedAt:at(T0+90*MIN)}})});
  // The channel refuses this one tick, so the queued recovery can be read as the Telegram text renders it; the next tick delivers it, once.
  W.hookDown=true;clock.now=T0+5*H;await W.M.run(env,{now:T0+5*H});W.hookDown=false;
- const queued=bucket.records.get('monitor/state.json').outbox.find(item=>item.key==='discovery_stalled'&&item.kind==='recovery');
+ const queued=bucket.value('monitor/state.json').outbox.find(item=>item.key==='discovery_stalled'&&item.kind==='recovery');
  assert.equal(queued.recoveryReason,'queue_empty');
  const text=W.M.internals.telegramText(queued,'healthy',T0+5*H);
  assert.ok(text.includes('Причина: очередь пуста, это доказано записями той же программы')&&text.includes('Это не новый прогресс'),text);
@@ -238,7 +240,7 @@ for(const scenario of SCENARIOS){
  assert.equal(W.posts.filter(item=>String(item.key||'').startsWith('discovery_')).length,2,'nothing more: the old gate of the drained series never reopens the incident');
  arrange({records:()=>({published:G2,continuation:{stage:'paused',reason:'epg_committed',at:at(T0+9*H),hopId:null,remainingChunks:12,nextCatchUpAt:null,retryAt:null,programmeRunId:G2}})});
  clock.now=T0+9*H+5*MIN;await W.M.run(env,{now:clock.now});
- const doc=bucket.records.get('monitor/state.json');
+ const doc=bucket.value('monitor/state.json');
  assert.deepEqual([doc.streams.find(item=>item.stream==='discovery').facts.queueState,doc.streams.find(item=>item.stream==='discovery').state],['backlog','healthy'],'a fresh new queue is work, not an incident');
  assert.equal(W.posts.filter(item=>String(item.key||'').startsWith('discovery_')).length,2);
 }
@@ -301,7 +303,7 @@ for(const scenario of SCENARIOS){
 {
  const stalledRecords=base=>({status:{...base.status,remaining:40,legacyPending:false,finishedAt:at(T0-6*H)},continuation:{...base.continuation,at:at(T0-6*H),nextCatchUpAt:at(T0-5*H)},workflow:{...base.workflow,reason:'no_progress'}});
  const discoveryPosts=()=>W.posts.filter(item=>String(item.key||'').startsWith('discovery_'));
- const stream=()=>bucket.records.get('monitor/state.json').streams.find(item=>item.stream==='discovery');
+ const stream=()=>bucket.value('monitor/state.json').streams.find(item=>item.stream==='discovery');
  W.posts.length=0;put('monitor/state.json',undefined);clock.now=T0;arrange({records:stalledRecords});
  await W.M.run(env,{now:T0});await W.M.run(env,{now:T0+H});
  assert.equal(discoveryPosts().filter(item=>item.key==='discovery_stalled'&&item.kind==='alert').length,1,'the stall alerted');
@@ -310,7 +312,7 @@ for(const scenario of SCENARIOS){
  const held=[];
  for(let tick=2;tick<=5;tick++){clock.now=T0+tick*H;await W.M.run(env,{now:clock.now});
   assert.deepEqual([stream().state,stream().facts.queueReason,stream().issues.map(item=>item.key)],['degraded','no_continuation',['discovery_stalled']],'tick '+tick+': the open key stays');
-  const stored=bucket.records.get('monitor/state.json').alerts.issues.discovery_stalled.metrics;held.push(stored.held??stored.transition);}
+  const stored=bucket.value('monitor/state.json').alerts.issues.discovery_stalled.metrics;held.push(stored.held??stored.transition);}
  assert.deepEqual(held,['queue_unconfirmed','queue_unconfirmed','queue_unconfirmed','discovery_unconfirmed'],'held with the last measured stall, then, once its own clock reaches 3 hours, the diagnosis changes under the same key');
  assert.equal(discoveryPosts().filter(item=>item.kind==='recovery').length,0,'no recovery without a valid disposition');
  // Unreadable records hold it too.
@@ -344,7 +346,7 @@ for(const scenario of SCENARIOS){
  const states=[];for(let tick=0;tick<=4;tick++){clock.now=T0+tick*H;await W.M.run(env,{now:clock.now});states.push(stream().state);}
  assert.deepEqual(states,['delayed','delayed','delayed','degraded','degraded'],'bounded by its own clock, never healthy');
  assert.equal(discoveryPosts().filter(item=>item.key==='discovery_unconfirmed'&&item.kind==='alert').length,1);
- assert.equal(bucket.records.get('monitor/state.json').discovery.unknownSince,at(T0),'the clock is the first tick that saw it');
+ assert.equal(bucket.value('monitor/state.json').discovery.unknownSince,at(T0),'the clock is the first tick that saw it');
  // Timing from the published generation only.
  W.posts.length=0;put('monitor/state.json',undefined);
  arrange({records:base=>({continuation:{...base.continuation,reason:'backoff',retryAt:at(T0-5*H),nextCatchUpAt:at(T0-5*H),remainingChunks:5,at:at(T0-6*H)},status:{...base.status,programmeRunId:G2,finishedAt:at(T0-MIN),remaining:3}})});

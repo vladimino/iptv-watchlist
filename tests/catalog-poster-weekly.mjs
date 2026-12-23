@@ -43,38 +43,35 @@ assert.equal(W.plan(ok({...pending,nextRetryAt:'2026-11-16T12:00:00.000Z'}),T('2
 assert.equal(W.plan(ok({status:'failed',lastAttemptAt:'2026-11-15T03:24:00.000Z'}),T('2026-11-17T03:24:00Z')),'idle','a failed week is not retried until the next week');
 
 // projection: first true predicate wins; Monitor vocabulary is healthy|waiting|delayed|degraded (ADR 0206: a failed run is degraded and critical)
-const P=(read,markers,nowMs,monitorOn=true)=>W.project({read,markers,nowMs,monitorOn});
+const P=(read,nowMs,monitorOn=true)=>W.project({read,nowMs,monitorOn});
 const absent={status:'absent',checkpoint:null},valid=cp=>({status:'ok',checkpoint:cp});
 const NOW=T('2026-11-17T10:00:00Z');
-assert.deepEqual([P({status:'invalid',checkpoint:null},{},NOW).state,P({status:'invalid',checkpoint:null},{},NOW).monitor],['unknown','degraded'],'corrupt is a fault, never green');
-assert.equal(P({status:'unreadable',checkpoint:null},{},NOW).state,'unknown');
-assert.equal(P(absent,{seenAt:'2026-11-08T00:00:00Z'},NOW).state,'lost','absent after it was ever seen is lost, not a new grace');
-assert.equal(P(absent,{seenAt:'2026-11-08T00:00:00Z',baselineAt:new Date(NOW).toISOString()},NOW).state,'lost','a fresh baseline cannot re-arm grace after a seen checkpoint');
-assert.equal(P(absent,{},NOW,false).state,'unknown','monitor off with no checkpoint: unknown');
-let g=P(absent,{baselineAt:'2026-11-17T08:00:00Z'},NOW);assert.deepEqual([g.state,g.monitor],['grace','healthy']);
-assert.equal(P(absent,{baselineAt:'2026-11-17T08:00:00Z'},T('2026-11-19T05:23:00Z')).state,'grace','still inside bootstrapDue (18th 03:24) + 26h');
-let o=P(absent,{baselineAt:'2026-11-17T08:00:00Z'},T('2026-11-19T06:00:00Z'));assert.deepEqual([o.state,o.monitor],['overdue','delayed'],'absence cannot grant indefinite grace');
-o=P(absent,{baselineAt:'2026-11-17T08:00:00Z'},T('2026-11-19T09:00:00Z'));assert.equal(o.monitor,'degraded','delayed first, then degraded');
-let r=P(valid(ok()),{},NOW);assert.deepEqual([r.state,r.monitor],['healthy_idle','healthy']);
-r=P(valid(ok({status:'failed'})),{},NOW);assert.deepEqual([r.state,r.monitor,r.critical],['failed','degraded',true]);
-r=P(valid(ok({retryAttempts:6,status:'pending',nextRetryAt:'2026-11-17T09:00:00.000Z'})),{},NOW);assert.equal(r.state,'failed','retry exhaustion');
-r=P(valid(ok({rateLimitStreak:2})),{},NOW);assert.equal(r.state,'failed','persistent 429');
-r=P(valid(ok({status:'pending',nextRetryAt:'2026-11-18T03:00:00.000Z',lastAttemptAt:'2026-11-17T03:24:00.000Z'})),{},NOW);assert.deepEqual([r.state,r.monitor],['waiting','waiting'],'a legitimate backoff is not a fault');
-r=P(valid(ok({status:'pending',nextRetryAt:'2026-11-15T10:00:00.000Z',lastAttemptAt:'2026-11-15T03:24:00.000Z'})),{},NOW);assert.deepEqual([r.state,r.monitor],['stalled','degraded'],'the due resumption did not happen');
-r=P(valid(ok({status:'running',lastAttemptAt:'2026-11-17T09:00:00.000Z'})),{},NOW);assert.equal(r.state,'waiting','a fresh run in progress');
-r=P(valid(ok({status:'running',lastAttemptAt:'2026-11-17T05:00:00.000Z'})),{},NOW);assert.equal(r.state,'stalled','a run older than its budget');
+assert.deepEqual([P({status:'invalid',checkpoint:null},NOW).state,P({status:'invalid',checkpoint:null},NOW).monitor],['unknown','degraded'],'corrupt is a fault, never green');
+assert.equal(P({status:'unreadable',checkpoint:null},NOW).state,'unknown');
+// ADR 0272 decision 7 (A14): an absent checkpoint reads lost while the Monitor is on and unknown while it is off; there is no first-run grace.
+assert.deepEqual([P(absent,NOW).state,P(absent,NOW).monitor],['lost','degraded']);
+assert.equal(P(absent,NOW,false).state,'unknown','monitor off with no checkpoint: unknown');
+let o;
+let r=P(valid(ok()),NOW);assert.deepEqual([r.state,r.monitor],['healthy_idle','healthy']);
+r=P(valid(ok({status:'failed'})),NOW);assert.deepEqual([r.state,r.monitor,r.critical],['failed','degraded',true]);
+r=P(valid(ok({retryAttempts:6,status:'pending',nextRetryAt:'2026-11-17T09:00:00.000Z'})),NOW);assert.equal(r.state,'failed','retry exhaustion');
+r=P(valid(ok({rateLimitStreak:2})),NOW);assert.equal(r.state,'failed','persistent 429');
+r=P(valid(ok({status:'pending',nextRetryAt:'2026-11-18T03:00:00.000Z',lastAttemptAt:'2026-11-17T03:24:00.000Z'})),NOW);assert.deepEqual([r.state,r.monitor],['waiting','waiting'],'a legitimate backoff is not a fault');
+r=P(valid(ok({status:'pending',nextRetryAt:'2026-11-15T10:00:00.000Z',lastAttemptAt:'2026-11-15T03:24:00.000Z'})),NOW);assert.deepEqual([r.state,r.monitor],['stalled','degraded'],'the due resumption did not happen');
+r=P(valid(ok({status:'running',lastAttemptAt:'2026-11-17T09:00:00.000Z'})),NOW);assert.equal(r.state,'waiting','a fresh run in progress');
+r=P(valid(ok({status:'running',lastAttemptAt:'2026-11-17T05:00:00.000Z'})),NOW);assert.equal(r.state,'stalled','a run older than its budget');
 const full=Array.from({length:8},(_,i)=>entry('e'+i,'2026-11-17T09:00:00.000Z'));
-r=P(valid(ok({outbox:full})),{},NOW);assert.deepEqual([r.state,r.monitor],['stalled','degraded'],'a full undelivered outbox is stalled even with status=completed');
-r=P(valid(ok({outbox:[entry('old','2026-11-15T03:24:00.000Z')]})),{},NOW);assert.equal(r.state,'stalled','an undelivered entry older than 52 h');
-r=P(valid(ok({outbox:[entry('fresh','2026-11-17T09:00:00.000Z')]})),{},NOW);assert.equal(r.state,'healthy_idle','a fresh undelivered entry is not yet a fault');
-r=P(valid(ok({outbox:full.map(e=>({...e,deliveredAt:'2026-11-17T09:30:00.000Z'}))})),{},NOW);assert.equal(r.state,'healthy_idle','recovery after delivery');
+r=P(valid(ok({outbox:full})),NOW);assert.deepEqual([r.state,r.monitor],['stalled','degraded'],'a full undelivered outbox is stalled even with status=completed');
+r=P(valid(ok({outbox:[entry('old','2026-11-15T03:24:00.000Z')]})),NOW);assert.equal(r.state,'stalled','an undelivered entry older than 52 h');
+r=P(valid(ok({outbox:[entry('fresh','2026-11-17T09:00:00.000Z')]})),NOW);assert.equal(r.state,'healthy_idle','a fresh undelivered entry is not yet a fault');
+r=P(valid(ok({outbox:full.map(e=>({...e,deliveredAt:'2026-11-17T09:30:00.000Z'}))})),NOW);assert.equal(r.state,'healthy_idle','recovery after delivery');
 // the week's sweep receipt: Sunday 22 Nov 03:24 + 26 h = Monday 05:24
 const NEXTWEEK=ok({weekStart:'2026-11-15T00:00:00.000Z'});
-assert.equal(P(valid(NEXTWEEK),{},T('2026-11-23T05:00:00Z')).state,'healthy_idle','the previous receipt before the new week grace expires');
-r=P(valid(NEXTWEEK),{},T('2026-11-23T06:00:00Z'));assert.deepEqual([r.state,r.monitor],['overdue','delayed'],'no receipt for the new week');
-assert.equal(P(valid(NEXTWEEK),{},T('2026-11-23T08:00:00Z')).monitor,'degraded');
-r=P(valid(ok({weekStart:'2026-11-22T00:00:00.000Z'})),{},T('2026-11-23T06:00:00Z'));assert.equal(r.state,'healthy_idle');
-assert.ok(P(valid(ok()),{},NOW).nextExpectedAt,'a next expected time is exposed');
+assert.equal(P(valid(NEXTWEEK),T('2026-11-23T05:00:00Z')).state,'healthy_idle','the previous receipt before the new week grace expires');
+r=P(valid(NEXTWEEK),T('2026-11-23T06:00:00Z'));assert.deepEqual([r.state,r.monitor],['overdue','delayed'],'no receipt for the new week');
+assert.equal(P(valid(NEXTWEEK),T('2026-11-23T08:00:00Z')).monitor,'degraded');
+r=P(valid(ok({weekStart:'2026-11-22T00:00:00.000Z'})),T('2026-11-23T06:00:00Z'));assert.equal(r.state,'healthy_idle');
+assert.ok(P(valid(ok()),NOW).nextExpectedAt,'a next expected time is exposed');
 
 // ---------- integration: the Worker with the real core ----------
 const records=new Map(),etags=new Map();let revision=0,puts=[],gets=[],fetches=[],tmdb={},failEventPuts=0;

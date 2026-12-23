@@ -1,7 +1,7 @@
 // AIR-718 (ADR 0230 decision 10): the Monitor's read-only visibility fact for the Events publication index.
 // Offline: scratch SQLite through the real migrations, no production read or write. Proves: schema absent is inert, zero, pending by the D1 outbox
 // carriers (legacy and delivered rows excluded), unavailable and unknown carriers typed, partial versus unknown, bounded and write-free reads, and that
-// the fact reaches the Monitor document without becoming a stream, an issue or an alert.
+// the hourly Monitor tick no longer reads or stores the fact (ADR 0272).
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
@@ -11,6 +11,7 @@ import * as Store from '../src/catalog-enrichment-store.js';
 import {migrated} from './prediction-d1-flow-lib.mjs';
 import {d1Standin} from './d1-standin.mjs';
 import {scoped} from '../scripts/bundle-scope.mjs';
+import {attachMonitor} from './monitor-d1.mjs';
 import {makeBucket,makeClock,makeNetwork,loadContext,baseEnv,plain,g} from './ratings-harness.mjs';
 
 const exec=(file,sql)=>{const r=spawnSync('sqlite3',[file],{input:'PRAGMA foreign_keys=ON;\n'+sql,encoding:'utf8'});if(r.status!==0)throw new Error(r.stderr);};
@@ -187,38 +188,16 @@ for(const version of [56,57]){
  bucket.set('epg/discovery-status.json',{stage:'complete',programmeRunId:'run-a',hopId:'hop-a',finishedAt:published,remaining:0,cheapRemaining:0,deferred:0,waitingRetry:0,error:null});
  bucket.set('enrichment/prediction-queue.json',{pending:[],refreshedAt:published,lastBatch:null});
  const env=baseEnv(bucket,{MONITOR:'on',MONITOR_WEBHOOK_URL:'https://hooks.example/alert'});
+ attachMonitor({ctx,env,bucket});
  const M=g(ctx,'Monitor');
  const without=plain(await M.run(env,{now:T0}));
  assert.equal(plain(await M.status(env,T0)).eventPublication,undefined,'a Worker without the module stores no fact');
- const fact={active:true,readable:true,admission:'on',head:{seq:7,publishedAt:'2026-11-06T21:00:00.000Z'},pending:{known:3,oldestAt:'2026-11-06T20:00:00.000Z',byCarrier:{},unknown:[]},partial:true,uncounted:['run_record_events']};
- ctx.readPublicationMonitorFacts=async()=>fact;
- const withFact=plain(await M.run(env,{now:T0+H}));
- const status=plain(await M.status(env,T0+H));
- assert.deepEqual(status.eventPublication,fact);
- assert.ok(!status.streams.some(stream=>/publication/.test(stream.stream)),'never a stream');
- assert.equal(status.overall,'healthy','the verdict is not read from it');
- assert.equal(without.ran,true);assert.equal(withFact.ran,true);
- ctx.readPublicationMonitorFacts=async()=>{throw new Error('boom');};
- await M.run(env,{now:T0+2*H});
- assert.deepEqual(plain(await M.status(env,T0+2*H)).eventPublication,{active:null,readable:false,reason:'event_publication_unreadable'},'a failing read is typed, the tick still completes');
- assert.equal(calls.filter(item=>item.method==='POST'&&/hooks\.example/.test(item.url)).length,0,'no alert, no Telegram message from the fact');
-}
-// The Monitor hands the catalog read's single-pass subset to the fact, and a failed catalog read leaves the carrier unknown without touching either verdict.
-{
- const T0=Date.parse('2026-11-06T22:00:00Z'),H=3600000;
- const {clock,FakeDate,crypto}=makeClock(T0),net=makeNetwork(),bucket=makeBucket();
- const ctx=loadContext({net,clock,FakeDate,crypto});
- vm.runInContext(scoped('src/domain/orchestration-policy.js','OrchestrationPolicy')+'\n'+scoped('src/domain/monitor-policy.js','MonitorPolicy')+'\n'+fs.readFileSync('src/monitor.js','utf8'),ctx);
- ctx.fetch=async()=>new Response('',{status:200});
- ctx.RatingsOrchestration={async readModel(){return {mode:'cloudflare',health:'healthy',failure:null};}};
- const env=baseEnv(bucket,{MONITOR:'on',DB:{}});
- const M=g(ctx,'Monitor'),got=[];
- ctx.readPublicationMonitorFacts=async(_env,options)=>{got.push(options);return {active:true,readable:true};};
- ctx.CatalogEnrichmentStore={readMonitorFacts:async()=>({configured:false,reason:'no_control',delivery:{pending:3,oldestAt:null,publication:{count:2,oldestAt:'2026-12-01T08:10:00.000Z'}}})};
- await M.run(env,{now:T0});
- assert.deepEqual(plain(got[0]),{catalogTicks:{count:2,oldestAt:'2026-12-01T08:10:00.000Z'}});
- ctx.CatalogEnrichmentStore={readMonitorFacts:async()=>{throw new Error('d1 down');}};
- await M.run(env,{now:T0+H});
- assert.equal(got[1].catalogTicks,undefined,'a failed catalog read gives the publication fact no tick count');
+ // ADR 0272 (amends ADR 0230 decision 10): the hourly tick neither reads nor stores the publication fact; the index is read from D1 by its own readers.
+ let reads=0;ctx.readPublicationMonitorFacts=async()=>{reads++;return {active:true,readable:true};};
+ const next=plain(await M.run(env,{now:T0+H}));
+ assert.equal(reads,0,'the tick does not read the fact');
+ assert.equal(plain(await M.status(env,T0+H)).eventPublication,undefined,'the status returns no publication fact');
+ assert.equal(without.ran,true);assert.equal(next.ran,true);
+ assert.equal(calls.filter(item=>item.method==='POST'&&/hooks\.example/.test(item.url)).length,0);
 }
 console.log('event publication monitor fact tests passed');
