@@ -724,6 +724,16 @@ const drainOne=async(made,writer)=>{const {next,receipt}=await runMembership(mad
  assert.deepEqual(members(made.file),['film:lb2','film:tmdb:9'],'the effect alone drops the unresolvable removal');
  assert.deepEqual((await step()).repair,{added:0,removed:1,failed:0,remaining:0});
  assert.deepEqual(members(made.file),['film:lb2']);
+ // while ANY listed id is unresolved (here lb7, no Film yet) the repair removes nothing, because a stored Film may be that entry; additions still apply
+ addFilm(made.file,'lb3');addFilm(made.file,'lb8',{claim:false});
+ sqlite(made.file,"INSERT INTO watchlist_film (film_id,updated_at) VALUES ('film:lb8','"+T+"')");
+ await publish(made,list(2,3,7));
+ assert.deepEqual((await step()).repair,{added:1,removed:0,failed:0,remaining:0,withheld:1});
+ assert.deepEqual(members(made.file),['film:lb2','film:lb3','film:lb8']);
+ // once every listed id resolves, the stored Film outside the resolved set is removed
+ addFilm(made.file,'lb7');
+ assert.deepEqual((await step()).repair,{added:1,removed:1,failed:0,remaining:0});
+ assert.deepEqual(members(made.file),['film:lb2','film:lb3','film:lb7']);
  // unreadable identities change nothing
  sqlite(made.file,"DELETE FROM watchlist_film");
  assert.deepEqual((await step(membershipReconcile(deps({resolve:async()=>({ok:false})})))).repair,{error:'identity_unreadable'});

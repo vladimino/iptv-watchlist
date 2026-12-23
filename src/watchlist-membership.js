@@ -143,23 +143,25 @@ export const storedMembers=async env=>((await env.DB.prepare('SELECT film_id FRO
 
 // THE INVARIANT: `watchlist_film` holds exactly the Films of the resolved entries of the CURRENT list. The effects and the ledger apply changes; this step compares the two SETS (the baseline planner: every current id
 // resolved by key, against the stored rows) and writes only the difference, so a drift left by anything (a `terminal` handoff whose Film appeared later, a removal whose id no longer resolves) is repaired without
-// the change that caused it. Bounded per call, version-fenced by the Film writer, and nothing is written when the list or the identities cannot be read. -> {added,removed,failed,remaining} | {error}
+// the change that caused it. While ANY listed id is unresolved (unknown or conflicting) NOTHING is removed: a stored Film may be that very entry (additions
+// still apply; the removals are reported as `withheld` and made once every listed id resolves). Bounded per call, version-fenced by the Film writer, and nothing is written when the list or the identities cannot be read. -> {added,removed,failed,remaining,withheld?} | {error}
 async function repairMembership(deps,env,writeEnv,{current,at,limit}){
  let stored;
  try{stored=await (deps.readStored||storedMembers)(env);}catch{return {error:'stored_unreadable'};}
  const resolved=await resolveInChunks(deps.resolve,env,[...current.lids]);
  if(!resolved.ok)return {error:'identity_unreadable'};
  const plan=planBaseline({current:[...current.lids],stored,byId:resolved.byId});
- const work=[...plan.add.map(item=>({lid:item.lid,member:true,resolution:{target:item.filmId,guards:item.guards}})),...plan.remove.map(id=>({member:false,resolution:{target:id,guards:[]}}))];
+ const removals=plan.unresolved.length?[]:plan.remove,withheld=plan.remove.length-removals.length;
+ const work=[...plan.add.map(item=>({lid:item.lid,member:true,resolution:{target:item.filmId,guards:item.guards}})),...removals.map(id=>({member:false,resolution:{target:id,guards:[]}}))];
  let added=0,removed=0,failed=0,reason;
  for(const item of work.slice(0,limit)){
   const out=await applyOne(deps,writeEnv,{...item,version:current.version,at});
   if(out.kind==='written'){if(item.member)added++;else removed++;}
   else if(out.kind==='soft'||out.kind==='transient'){failed++;reason=out.reason;}
  }
- return {added,removed,failed,remaining:Math.max(0,work.length-limit),...(reason?{reason}:{})};
+ return {added,removed,failed,remaining:Math.max(0,work.length-limit),...(withheld?{withheld}:{}),...(reason?{reason}:{})};
 }
-const logRepair=out=>{if(out.error||out.added||out.removed||out.failed||out.remaining)try{console.log(JSON.stringify({event:'membership_repair',...out}));}catch{/* logging must not change the step */}};
+const logRepair=out=>{if(out.error||out.added||out.removed||out.failed||out.remaining||out.withheld)try{console.log(JSON.stringify({event:'membership_repair',...out}));}catch{/* logging must not change the step */}};
 
 // ONE bounded reconcile step of the handoff ledger, against the CURRENT snapshot, followed by the set-wise repair above. Called by the Sync slot after the scan (never before the drain, never when the marker is not `sync`). Its failure never undoes anything and
 // never blocks a slot. -> {processed,settled,pending,terminal} | {skipped:true,reason}
