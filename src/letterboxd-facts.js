@@ -373,8 +373,10 @@ function recordRatingChange(record,incoming,effective){
  }
  // AIR-673 / ADR 0217 decisions 5b and 9: the positive observation of the link document a lid-only admission is fenced on, and the lid's own fact key. `tmdbAlias` is the movie id the lid's record already carries (null for none): a
  // lid with a movie alias is NEVER admitted lid-only. Read only; a Ratings document domain that is not authoritative is a typed refusal, never an absence.
+ // AIR-996 / ADR 0274: after the Stage A flip the frozen document is not read, no movie alias is derived from it or from a fact record, and the writer asserts the flip instead of the document.
  async function linksObservation(env,lid){
   if(!LID.test(String(lid||'')))throw new FactsError('invalid_identity','Invalid Letterboxd id');
+  if(await stageAIsOpen(env))return {fence:{key:FACTS_KEYS.links,flipped:true},tmdbAlias:null,factKey:'lb-'+lid};
   if(typeof RatingsD1==='undefined')throw new FactsError('admission_unavailable','The Ratings document domain is not available');
   const owned=await RatingsD1.observeOwned(env,FACTS_KEYS.links);
   if(!owned.owned)throw new FactsError('admission_unavailable','The Ratings document domain is not authoritative');

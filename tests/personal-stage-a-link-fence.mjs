@@ -373,6 +373,18 @@ for(const [name,write] of Object.entries({...writers,
  }
 }
 
+// AIR-996 / ADR 0274: the lid-only admission's observation. Before the flip it reads the link document; after it the document is not read, so an alias in it names no movie; a held stage fails closed.
+{
+ const before=await world({flipped:false});await Facts.linkFilm(before,{letterboxd:'a9',tmdb:'909'});
+ const read=await Facts.linksObservation(before,'a9');
+ assert.equal(read.tmdbAlias,'909');assert.ok(read.fence.etag);
+ before.DB.sql(markerSql('A'));
+ const after=await Facts.linksObservation(before,'a9');
+ assert.deepEqual(JSON.parse(JSON.stringify(after)),{fence:{key:'letterboxd/facts/links.json',flipped:true},tmdbAlias:null,factKey:'lb-a9'});
+ const held=await world({flipped:true,marker:markerSql('A',{state:'held'})});
+ await assert.rejects(Facts.linksObservation(held,'old1'),error=>error.code==='stage_a_unavailable');
+}
+
 console.log('personal stage A link fence: ok');
 
 // The callers of one rating write compare `record.rating` with what they sent. After the flip it is the Film's current fact.

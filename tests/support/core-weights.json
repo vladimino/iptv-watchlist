@@ -177,7 +177,6 @@
  "film-aggregate-resolver.mjs": 9,
  "canonical-epg-person-producer.mjs": 9,
  "prediction-batch-start-budget.mjs": 9,
- "catalog-film-aggregate-route.mjs": 9,
  "film-history.mjs": 9,
  "catalog-enrichment-activation-production.mjs": 9,
  "letterboxd-sync-admission.mjs": 8,

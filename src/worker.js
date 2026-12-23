@@ -969,38 +969,14 @@ async function catalogFilmRoute(env,tmdbId){
  });
  // The forecast, the fingerprint and the owner's facts of exactly the two verified spellings come from the D1 domains that own them while those are d1 and open, whether or not the R2 view index holds the
  // keys (the index is only the seed and the fallback of a domain that is not d1). Two bounded reads per domain, nothing written; an unreadable domain is a 503, never a stale mirror.
- // AIR-649 stays inert on a deployed Worker: `catalogFilmAggregateConsumer` is a test seam, unset in production, until a separate owner GO.
- // The seam does not skip the prediction and ratings reads until Film/Person is open and the aggregate schema answered. Below open, and when the schema is absent, the page stays the legacy read, including its 503.
- const aggregateSeam=globalThis.catalogFilmAggregateConsumer===true&&typeof FilmReadinessComposition!=='undefined'&&typeof CatalogFilmAggregate!=='undefined'&&typeof FilmPersonAuthority!=='undefined';
- let aggregate=null,aggregateActive=false,aggregateFailed=false;
- if(aggregateSeam){
-  try{
-   if((await FilmPersonAuthority.readAuthority(env)).state==='open'){
-    const reader=typeof FilmReadinessBinding!=='undefined'&&typeof FilmReadinessBinding.workerPredictionReader==='function'?FilmReadinessBinding.workerPredictionReader():null;
-    const read=await FilmReadinessComposition.readFilmReadiness(env,'tmdb_'+tmdbId,{...(reader?{predictionReader:reader}:{}),predictionRead:predictionReadOf(env),filmIdVerdict:typeof PredictionWiring!=='undefined'?PredictionWiring.readinessVerdictFor(env):null});
-    aggregate=CatalogFilmAggregate.embedAggregate(read?.body);
-    aggregateActive=true;
-   }
-  }catch(error){
-   let current=error;
-   let schemaMissing=false;
-   for(let depth=0;depth<6&&current;depth++){
-    if(/no such table|no such column/i.test(String(current.message||''))){schemaMissing=true;break;}
-    current=current.cause;
-   }
-   if(!schemaMissing)aggregateFailed=true;
-  }
- }
  let facts;
  try{
   const keys=[...new Set(['tmdb_'+tmdbId,alias].filter(Boolean))];
   facts=Object.fromEntries(keys.map(key=>[key,index?.[key]||{}]));
-  if(predictionScope&&!aggregateActive)facts=await viewPredictionMerge(predictionScope,facts,keys,{sameFilm:keys.length>1?[[keys[0],keys[1]]]:[]});
-  if(!aggregateActive){
-   if(!predictionScope&&typeof PredictionD1!=='undefined')facts=await PredictionD1.projectItems(env,keys,facts,canonicalMoodFacet);
-   if(typeof RatingsD1!=='undefined')facts=await RatingsD1.viewItems(env,keys,facts);
-   if(typeof PersonalStageA!=='undefined'&&typeof PersonalStageA.paintItems==='function'){const painted=await PersonalStageA.paintItems(env,keys,facts);if(painted)facts=painted;}
-  }
+  if(predictionScope)facts=await viewPredictionMerge(predictionScope,facts,keys,{sameFilm:keys.length>1?[[keys[0],keys[1]]]:[]});
+  if(!predictionScope&&typeof PredictionD1!=='undefined')facts=await PredictionD1.projectItems(env,keys,facts,canonicalMoodFacet);
+  if(typeof RatingsD1!=='undefined')facts=await RatingsD1.viewItems(env,keys,facts);
+  if(typeof PersonalStageA!=='undefined'&&typeof PersonalStageA.paintItems==='function'){const painted=await PersonalStageA.paintItems(env,keys,facts);if(painted)facts=painted;}
  }catch(error){
   const code=String(error?.code||'');
   if(code.startsWith('prediction_')||code.startsWith('ratings_')||code==='stage_a_unavailable'){
@@ -1009,7 +985,6 @@ async function catalogFilmRoute(env,tmdbId){
   }
   throw error;
  }
- let responseRunId=runId;
  let page;
  // the freshness rule asks the canonical recovery adapter while composing: an unproved verdict is the typed refusal, not a 502
  let castProof=null,personBefore=null;
@@ -1027,17 +1002,6 @@ async function catalogFilmRoute(env,tmdbId){
  try{page=catalogFilmPage({film:found.film,alias,programmeRunId:runId,completedOnly:publication?.authority==='d1'&&!!pinnedRunId,index:facts,profile:freshness?profile:null,metadata,watchlist,programme,freshness:freshness||{indexed:()=>false},now});}
  catch(error){if(viewPredictionRefusal(error))return json({status:'unavailable',error:'The catalog is not readable right now',reason:error.code},503);throw error;}
  if(metaGate?.mode==='d1')await paintCanonicalFilmPagePoster(env,page,metaFilmIds);
- if(aggregateActive){
-  page=aggregate?CatalogFilmAggregate.applyProvedFacts(page,aggregate,{profile,freshness:freshness||{indexed:()=>false}}):CatalogFilmAggregate.withholdUnproved(page);
-  if(page.showsFromAggregate){
-   const life=catalogLifecycle(page.shows,page.runtime,now);
-   const future=life.shows.filter(show=>Number(show.start)>now);
-   if(page.aggregateProgrammeRunId)responseRunId=page.aggregateProgrammeRunId;
-   page={...page,...life,nextStart:future.length?Number(future[0].start):null};
-  }
-  delete page.showsFromAggregate;
-  delete page.aggregateProgrammeRunId;
- }else if(aggregateFailed){degraded.push('aggregate');page=CatalogFilmAggregate.withholdUnproved(page);}
  if(typeof PersonalConsumerRoute!=='undefined'&&typeof PersonalConsumerRoute.filmPagePersonalRoute==='function'){
   try{
    const routed=await PersonalConsumerRoute.filmPagePersonalRoute(env,page,{tmdbId,letterboxd:alias});
@@ -1047,7 +1011,7 @@ async function catalogFilmRoute(env,tmdbId){
  }
  try{await catalogMetadataFinish(env,metaGate);}
  catch(error){if(isTemporaryReadFault(error))degraded.push('metadata');else{const refused=titleReadRefusal(error);if(refused)return refused;throw error;}}
- // AIR-919: the closing observation of the scoped route and identity, after the WHOLE composed page (Ratings overlay, aggregate, metadata), under the authority selected at the start.
+ // AIR-919: the closing observation of the scoped route and identity, after the WHOLE composed page (Ratings overlay, metadata), under the authority selected at the start.
  if(predictionScope){
   try{await predictionScope.still();}
   catch(error){if(viewPredictionRefusal(error))return json({status:'unavailable',error:'The catalog is not readable right now',reason:error.code},503);throw error;}
@@ -1061,7 +1025,7 @@ async function catalogFilmRoute(env,tmdbId){
   const stamped=page.personReader;
   if(stamped?.mode&&(again.kind!=='fenced'||again.mode!==stamped.mode||again.generation!==stamped.generation)){const moved=new Error('canonical_read_unavailable');moved.code='canonical_read_unavailable';return titleReadRefusal(moved);}
  }catch(error){const refused=titleReadRefusal(error);if(refused)return refused;throw error;}
- return json({status:'found',programmeRunId:responseRunId,generatedAt:new Date(now).toISOString(),...(degraded.length?{degraded}:{}),...(aggregate?{aggregate}:{}),film:page});
+ return json({status:'found',programmeRunId:runId,generatedAt:new Date(now).toISOString(),...(degraded.length?{degraded}:{}),film:page});
 }
 // Film page: reuse film.id already proven by catalogMetadataFromD1. No second catalogReaderGate / catalogSurfaceTitles.
 // Lives next to catalogFilmRoute, not between presentRatingsEvents and presentEventFilmTitles (ratings-film-labels pin).
@@ -4154,9 +4118,9 @@ async function routeRequest(request,env,execution){
   }
   {const typed=/^\/api\/catalog\/film-id\/([^/]+)$/.exec(url.pathname);if(typed&&(request.method==='GET'||request.method==='HEAD')){if(typeof FilmDetailRoute==='undefined'||typeof FilmDetailRoute.filmDetailVerdict!=='function')return json({contract:'film-detail/1',verdict:'unavailable',reason:'route_unloaded'},503);const verdict=await FilmDetailRoute.filmDetailVerdict(env,typed[1]);if(request.method==='HEAD')return new Response(null,{status:verdict.apiStatus,headers:{'Cache-Control':'no-store'}});return json(verdict,verdict.apiStatus);}}
   // ADR 0271: one Person, its header and its filmography. The module answers the frozen shapes; the status follows the verdict.
-  {const person=/^\/api\/catalog\/person\/([^/]+)(\/filmography)?$/.exec(url.pathname);if(person&&(request.method==='GET'||request.method==='HEAD')){
-   if(typeof PersonPageRoute==='undefined')return json({contract:person[2]?'person-filmography/1':'person-detail/1',verdict:'unavailable',reason:'route_unloaded'},503);
-   const answered=person[2]?await PersonPageRoute.personPageFilmography(env,person[1],url.searchParams,{predictions:films=>personPagePredictions(env,films)}):await PersonPageRoute.personPageDetail(env,person[1]);
+  {const person=/^\/api\/catalog\/person\/([^/]+)(?:\/(filmography|stats|to-watch))?$/.exec(url.pathname);if(person&&(request.method==='GET'||request.method==='HEAD')){
+   if(typeof PersonPageRoute==='undefined')return json({contract:'person-'+(person[2]||'detail')+'/1',verdict:'unavailable',reason:'route_unloaded'},503);
+   const answered=person[2]==='filmography'?await PersonPageRoute.personPageFilmography(env,person[1],url.searchParams,{predictions:films=>personPagePredictions(env,films)}):person[2]==='stats'?await PersonPageRoute.personPageStats(env,person[1]):person[2]==='to-watch'?await PersonPageRoute.personPageToWatch(env,person[1]):await PersonPageRoute.personPageDetail(env,person[1]);
    if(request.method==='HEAD')return new Response(null,{status:answered.status,headers:{'Cache-Control':'no-store'}});
    return json(answered.body,answered.status);
   }}

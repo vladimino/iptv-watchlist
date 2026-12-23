@@ -21,10 +21,13 @@ const bucket={
 };
 // Diary pages served by URL; a function value decides per request.
 const site=new Map();
+// ADR 0275 step 1: the feed probe is recorded apart from the pages; without a served feed it is a 404 and changes nothing.
+const feedRequests=[],feed=`https://letterboxd.com/${USER}/rss/`;
 const respond=(status,html,headers={})=>({ok:status===200,status,headers:new Headers(headers),text:async()=>html});
 const ctx=vm.createContext({Response,Request,Headers,URL,Date,Map,Set,JSON,TextEncoder,Uint8Array,AbortSignal,crypto:webcrypto,console:{...console,log:line=>{logs.push(String(line));}},setTimeout:fn=>fn(),
  fetch:async(url,init={})=>{
-  url=String(url);requests.push({url,redirect:init.redirect});
+  url=String(url);if(url===feed){feedRequests.push({redirect:init.redirect});const served=site.get(url);return typeof served==='function'?served():respond(404,'');}
+  requests.push({url,redirect:init.redirect});
   const page=site.get(url);if(typeof page==='function')return page();if(page!=null)return respond(200,page);
   if(url.includes('/films/'))return respond(403,'<title>Just a moment...</title>');
   return respond(404,'');
@@ -204,7 +207,7 @@ result=await D.syncHistory(env);
 {
 
  const keepRecords=new Map([...records].map(([k,v])=>[k,structuredClone(v)])),keepEtags=new Map(etags),keepSite=new Map(site);
- const receipts=()=>logs.map(line=>{try{return JSON.parse(line);}catch{return null;}}).filter(line=>line?.event==='upstream_request');
+ const receipts=()=>logs.map(line=>{try{return JSON.parse(line);}catch{return null;}}).filter(line=>line?.event==='upstream_request'&&line.endpoint==='diary_page');
  const cases=[
   ['success',()=>respond(200,page([{lid:'R1',slug:'r-1',date:'2026-10-29',stars:5}],false)),{code:'page_ok',httpStatus:200,invoked:true,challenge:false,retryAfter:false}],
   ['403 header challenge',()=>respond(403,'<title>Just a moment...</title>',{'cf-mitigated':'challenge'}),{code:'status_challenge',httpStatus:403,invoked:true,challenge:true,origin:'header'}],
@@ -223,6 +226,24 @@ result=await D.syncHistory(env);
   assert.deepEqual([line.caller,line.endpoint,line.page],['letterboxd-diary','diary_page',1],name);
   if(line.invoked)assert.ok(Number.isFinite(line.latencyMs)&&line.latencyMs>=0,name+': timing measured from the invocation');
   assert.ok(!logs.join('\n').includes(USER)&&!/https?:|cf-mitigated|Just a moment|forbidden|socket|stalled/i.test(JSON.stringify(line)),name+': no URL, user, header name, body or error text');
+ }
+ // ADR 0275 step 1: one receipt per feed request, stores nothing, never changes the page read.
+ const probes=()=>logs.map(line=>{try{return JSON.parse(line);}catch{return null;}}).filter(line=>line?.endpoint==='diary_rss_probe');
+ const feedCases=[
+  ['feed',()=>respond(200,'<?xml version="1.0"?><rss version="2.0"><channel><item></item><item></item></channel></rss>'),{code:'feed_ok',httpStatus:200,items:2,invoked:true}],
+  ['feed challenge',()=>respond(403,'',{'cf-mitigated':'challenge'}),{code:'status_challenge',httpStatus:403,items:null}],
+  ['not a feed',()=>respond(200,'<html></html>'),{code:'unrecognized_feed',httpStatus:200,items:0}],
+  ['absent',()=>respond(404,''),{code:'http_error',httpStatus:404}],
+  ['network failure',()=>{throw new Error('socket closed');},{code:'transport_error',httpStatus:null}],
+ ];
+ for(const [name,serve,expected] of feedCases){
+  site.set(url(1),()=>respond(200,page([{lid:'R1',slug:'r-1',date:'2026-10-29',stars:5}],false)));site.set(feed,serve);logs.length=0;feedRequests.length=0;requests.length=0;
+  const run=await D.syncHistory(env);
+  assert.equal(run.lastOutcome,'recent_window',name+': the page read is unchanged');
+  assert.deepEqual([feedRequests,requests.map(r=>r.url)],[[{redirect:'manual'}],[url(1)]],name+': one feed request and one page');
+  const lines=probes();assert.equal(lines.length,1,name+': one probe receipt');
+  for(const [key,value] of Object.entries(expected))assert.equal(lines[0][key],value,name+': '+key);
+  assert.ok(!logs.join('\n').includes(USER)&&!/https?:|socket/i.test(JSON.stringify(lines[0])),name+': sanitized');
  }
  records.clear();etags.clear();for(const [k,v] of keepRecords)records.set(k,v);for(const [k,v] of keepEtags)etags.set(k,v);site.clear();for(const [k,v] of keepSite)site.set(k,v);
 }
@@ -310,7 +331,7 @@ assert.equal(records.get('sync.json').ratingAttempt,undefined);
  let out=await D.syncHistory(w.env);
  assert.equal(diaryRequests().length,0,'an active cooldown reads no page');
  assert.equal(out.lastOutcome,'rate_limited');assert.match(String(out.stopReason),/^upstream_cooldown@letterboxd@\d+@[a-z_]+@_page_1/);
- {const lines=logs.map(line=>{try{return JSON.parse(line);}catch{return null;}}).filter(line=>line?.event==='upstream_request').slice(-1);assert.deepEqual([lines.length,lines[0].invoked,lines[0].guard,lines[0].code,lines[0].httpStatus,lines[0].latencyMs],[1,false,'cooldown','cooldown_skip',null,null],'a cooldown skip is a receipt that never claims a request');}
+ {const lines=logs.map(line=>{try{return JSON.parse(line);}catch{return null;}}).filter(line=>line?.event==='upstream_request'&&line.endpoint==='diary_page').slice(-1);assert.deepEqual([lines.length,lines[0].invoked,lines[0].guard,lines[0].code,lines[0].httpStatus,lines[0].latencyMs],[1,false,'cooldown','cooldown_skip',null,null],'a cooldown skip is a receipt that never claims a request');}
  // a 429 of a sent request writes the cooldown, as the Diary reports today
  w=world('enforce');records.clear();etags.clear();requests.length=0;site.set(url(1),()=>respond(429,'',{'Retry-After':'60'}));
  out=await D.syncHistory(w.env);
@@ -322,7 +343,7 @@ assert.equal(records.get('sync.json').ratingAttempt,undefined);
   w=world('enforce');records.clear();etags.clear();requests.length=0;site.set(url(1),reply);
   out=await D.syncHistory(w.env);
   assert.equal(plain(cool(w.file)).length,expected?1:0,label);
-  {const line=logs.map(l=>{try{return JSON.parse(l);}catch{return null;}}).filter(l=>l?.event==='upstream_request').slice(-1)[0];if(label==='200 header challenge')assert.deepEqual([line.code,line.origin,line.httpStatus,line.invoked],['challenge_200_header','header',200,true],label+': receipt');if(label==='200 body challenge')assert.deepEqual([line.code,line.origin],['challenge_200_body','body'],label+': receipt');if(label==='503 body challenge')assert.deepEqual([line.code,line.httpStatus,line.origin],['status_challenge',503,'body'],label+': receipt');}
+  {const line=logs.map(l=>{try{return JSON.parse(l);}catch{return null;}}).filter(l=>l?.event==='upstream_request'&&l.endpoint==='diary_page').slice(-1)[0];if(label==='200 header challenge')assert.deepEqual([line.code,line.origin,line.httpStatus,line.invoked],['challenge_200_header','header',200,true],label+': receipt');if(label==='200 body challenge')assert.deepEqual([line.code,line.origin],['challenge_200_body','body'],label+': receipt');if(label==='503 body challenge')assert.deepEqual([line.code,line.httpStatus,line.origin],['status_challenge',503,'body'],label+': receipt');}
   if(expected&&label.startsWith('200'))assert.equal(out.lastOutcome,'blocked',label+': a challenge behind a 200 is a blocked answer, never a Diary page');
   if(expected&&label.startsWith('200'))assert.equal(out.counts.pages,0,label+': no page was counted');
   if(expected)assert.equal(plain(cool(w.file))[0].reason,expected,label);
