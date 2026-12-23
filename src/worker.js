@@ -720,11 +720,30 @@ async function anticipatedRoute(request,env,url){
  const keys=body&&typeof body==='object'&&!Array.isArray(body)?Object.keys(body).sort():[];
  if(keys.join()!=='anticipated,id'||typeof body.id!=='string'||typeof body.anticipated!=='boolean')return invalid();
  let found;
- try{found=await FilmAggregateResolver.resolveFilmIdentity(env,body.id);}catch{return fault();}
+ try{found=await FilmAggregateResolver.resolveFilmIdentity(env,body.id);}catch(error){logAnticipatedFault('resolve',error);return fault();}
  if(found.verdict==='invalid')return invalid();
- if(found.verdict==='unavailable')return fault();
+ if(found.verdict==='unavailable'){logAnticipatedFault('resolve',{code:found.reason});return fault();}
  if(found.verdict!=='found'&&found.verdict!=='redirected')return json({error:'Film is not a canonical Film',code:'film_not_in_catalog'},409);
- try{return json(await FilmAnticipation.setAnticipation(env,found.filmId,body.anticipated));}catch{return fault();}
+ // AIR-1066: a real change publishes its Event in the same batch; a request that changes nothing reads no title and publishes nothing.
+ try{return json(await AnticipationEvents.setAnticipationVisible(env,found.filmId,body.anticipated,()=>anticipationEventFilm(env,found)));}catch(error){logAnticipatedFault('write',error);return fault();}
+}
+// The only record of why a bell click answered 503: the typed code, the message and the underlying database error. Bounded; no request content.
+function logAnticipatedFault(stage,error){
+ const text=value=>value==null?null:String(value).slice(0,300);
+ console.error(JSON.stringify({event:'anticipated_unavailable',stage,code:text(error?.code),message:text(error?.message),cause:text(error?.cause?.message)}));
+}
+// The Film of a bell Event: the resolver's trusted ids and the current canonical display title, under the label rule of a Started mark. An unreadable title stores no label, the list shows the current one.
+async function anticipationEventFilm(env,found){
+ const one=scheme=>found.authorized?.[scheme]?.length===1?found.authorized[scheme][0]:null;
+ const {originalTitle,year}=await AnticipationEvents.readAnticipationFilmFacts(env,found.filmId);
+ let title=null;
+ try{
+  const shown=await CanonicalCatalogReader.catalogStartedTitle(env,{filmId:found.filmId,year,originalTitle},ids=>canonicalDisplayTitles(env,ids));
+  if(!(shown.titleState==='title_conflict'||shown.titleState==='unavailable'||(shown.titleState==='title_missing'&&shown.titleFallback)))title=shown.title||'Фильм';
+ }catch{}
+ const lid=one('letterboxd_lid'),tmdb=one('tmdb_movie');
+ // A film-id reference gets no current title on read, so it keeps the original title rather than none.
+ return {filmId:found.filmId,lid,tmdb,title:title??(lid||tmdb?null:originalTitle),year};
 }
 // The generation's own copy of a published document, strictly pinned: with a published pointer an absent copy fails closed instead of
 // falling back to the shared public keys (the shared `loadJSON` fallback is unchanged for other routes). Shared by the catalog routes.
@@ -1622,7 +1641,7 @@ function eventFilmRefs(events){
  const refs=[],take=(event,film,idKey)=>{if(film&&typeof film==='object'&&!Array.isArray(film))refs.push({film,id:film[idKey],eventType:event.type});};
  for(const event of events||[]){
   if(!event||typeof event!=='object')continue;
-  if(event.type==='started'||event.type==='unstarted')take(event,event.film,'id');
+  if(['started','unstarted','anticipated','unanticipated'].includes(event.type))take(event,event.film,'id');
   else if(event.type==='watchlist'){for(const group of ['added','removed'])if(Array.isArray(event[group]))for(const film of event[group])take(event,film,'id');}
   else if(event.type==='ratings'&&event.details&&typeof event.details==='object'){for(const group of ['added','updated','rated','resolved'])if(Array.isArray(event.details[group]))for(const film of event.details[group])take(event,film,'id');}
   else if(event.type==='enrichment'&&event.details&&typeof event.details==='object'){for(const group of ['success','failure'])if(Array.isArray(event.details[group]))for(const film of event.details[group])take(event,film,'filmId');}
@@ -1684,8 +1703,8 @@ async function presentEventFilmTitles(env,events){
    // A proven owner conflict is response-only. Ratings, including a tmdb_<n> reference, show it even when a stored
    // title string remains. Started keeps its blank-title rule. A blank Started or Ratings title of a title_missing Film
    // is the only consumer of the labelled original-title fallback (ADR 0243 decision 2).
-   if(state==='title_conflict'&&(ref.eventType==='ratings'||((ref.eventType==='started'||ref.eventType==='unstarted')&&blank)))ref.film.titleState='title_conflict';
-   else if((ref.eventType==='started'||ref.eventType==='unstarted'||ref.eventType==='ratings')&&blank&&state==='title_missing'&&titles.fallbacks instanceof Map){
+   if(state==='title_conflict'&&(ref.eventType==='ratings'||(ref.eventType!=='enrichment'&&ref.eventType!=='watchlist'&&blank)))ref.film.titleState='title_conflict';
+   else if(ref.eventType!=='enrichment'&&ref.eventType!=='watchlist'&&blank&&state==='title_missing'&&titles.fallbacks instanceof Map){
     const fallback=titles.fallbacks.get(ref.key);
     if(fallback&&fallback.label==='original_title'&&typeof fallback.value==='string'&&fallback.value){ref.film.title=fallback.value;ref.film.titleLabel='original_title';}
    }
@@ -3531,7 +3550,7 @@ async function letterboxdTmdbOf(env,lids){
 // `switching`) and drained (no step lease live, no instance live), the legacy Ratings start/step gate (`externalGate`) answers `external_writer_fenced` (that happens while the Letterboxd mode is
 // `switching`, which `complete` requires), the Watchlist authority is an open `d1` and the three phase ports exist. Any unreadable piece is false.
 // AIR-571 D / AIR-915. The facts a handover proof rests on, read as ONE unit via PersonalConsumerExits when bundled:
-// Watchlist marker, Ratings domain authority, and either the three control-document etags (pre-C) or I5b revs (C open).
+// Watchlist marker, Ratings domain authority and the I5b revs of an open Stage C (AIR-1039: without one there is no proof).
 // Live Personal writers no longer bump ratings generation. null = any required segment could not be read.
 async function letterboxdHandoverFacts(env){
  try{
@@ -3541,22 +3560,11 @@ async function letterboxdHandoverFacts(env){
    return {
     watchlist:{state:status.watchlist.mode,writes:status.watchlist.writes,generation:status.watchlist.generation},
     ratings:{mode:status.ratings.mode,cutover:status.ratings.cutover,generation:status.ratings.generation},
-    keys:status.evidence.keys||[],
-    etags:status.evidence.etags||[],
     pin:status.evidence,
     personal:status.personal,
    };
   }
-  const db=WatchlistD1.bindingOf(env);
-  if(!db||typeof db.prepare!=='function')return null;
-  const authority=await WatchlistD1.readAuthority(env);
-  if(!authority||!Number.isInteger(authority.generation))return null;
-  const keys=[RatingsOrchestration.MODE_KEY,RatingsOrchestration.CONTROL_KEY,LetterboxdRatings.KEYS.run];
-  const read=await db.prepare('SELECT key, etag FROM ratings_document WHERE part=0 AND key IN (?,?,?)').bind(...keys).all();
-  const etags=new Map((read.results||[]).map(row=>[row.key,row.etag]));
-  const ratings=await db.prepare('SELECT mode, cutover, generation FROM ratings_domain_authority WHERE id=1').first();
-  if(!ratings||!Number.isInteger(ratings.generation))return null;
-  return {watchlist:{state:authority.state,writes:authority.writes,generation:authority.generation},ratings:{mode:ratings.mode,cutover:ratings.cutover,generation:ratings.generation},keys,etags:keys.map(key=>etags.get(key)??'')};
+  return null;
  }catch{return null;}
 }
 const sameFacts=(a,b)=>!!a&&!!b&&JSON.stringify(a)===JSON.stringify(b);
@@ -3582,9 +3590,8 @@ async function letterboxdHandover(env,now=Date.now()){
  return proof;
 }
 // AIR-571 D / AIR-915. The pins of the proof, built from the evidence the proof itself captured (never from a new read).
-// Pre-C: Watchlist generation, Ratings generation, and the three control-document etags. After C open: Watchlist generation,
-// ratings d1/open without generation, and I5b executor/orchestration/current-run revs. They are asserted in the SAME batch
-// that writes the mode row. null = no evidence: the proof stays unprotected and the handover is refused.
+// The pins are the Watchlist generation, ratings d1/open without generation and the I5b executor/orchestration/current-run
+// revs. They are asserted in the SAME batch that writes the mode row. null = no evidence: the proof stays unprotected and the handover is refused.
 async function letterboxdHandoverGuards(env,handover){
  const facts=handover?.evidence;
  if(!facts||facts.watchlist.state!=='d1'||facts.watchlist.writes!=='open')return null;
@@ -3592,9 +3599,7 @@ async function letterboxdHandoverGuards(env,handover){
   const personalGeneration=facts.personal?.state==='open'&&Number.isInteger(facts.personal.generation)?facts.personal.generation:null;
   return PersonalConsumerExits.combinedFenceStatements(facts.pin,personalGeneration);
  }
- const expression="(SELECT COUNT(*) FROM watchlist_authority WHERE id=1 AND mode='d1' AND writes='open' AND generation=?)=1 AND (SELECT COUNT(*) FROM ratings_domain_authority WHERE id=1 AND mode='d1' AND cutover='open' AND generation=?)=1"+facts.keys.map(()=>" AND COALESCE((SELECT etag FROM ratings_document WHERE key=? AND part=0),'')=?").join('');
- const params=[facts.watchlist.generation,facts.ratings.generation,...facts.keys.flatMap((key,index)=>[key,facts.etags[index]])];
- return [["INSERT INTO letterboxd_sync_fence (id, ok) SELECT 1, CASE WHEN "+expression+" THEN 1 ELSE 0 END WHERE true ON CONFLICT (id) DO UPDATE SET ok = excluded.ok",params]];
+ return null;
 }
 // AIR-571 D. The durable causal effects of the current snapshot (facts, retention, removal queue): done before a running writer is closed. Mirror delivery, Events and pending admission are not part of it.
 // `guard` re-asserts exactly what was read, at the version read, in the batch that closes the epoch: a promotion committed after the read (a new version or a new undone effect) aborts the close.
@@ -3652,7 +3657,9 @@ async function handlePersonSearchIndexOperatorTool(env,args){
 }
 const SCHEDULED_RECONCILE_HEAD_MS=45000;
 // AIR-605: the body of one Catalog Enrichment drainer instance. Dormant: with no control row in `active` it returns before any request or write.
-async function runCatalogEnrichmentWorkflow(env,payload,step){return CatalogEnrichmentRunner.run(env,payload,step,{tools:typeof letterboxdPageTools==='function'?letterboxdPageTools():undefined,fetchImpl:(url,init)=>fetch(url,init),coordinator:()=>UpstreamCooldown.createCoordinator(env,{caller:'catalog_enrichment'}),personAi:PersonEnrichmentAi.nativeRunner(env)});}
+async function runCatalogEnrichmentWorkflow(env,payload,step){return CatalogEnrichmentRunner.run(env,payload,step,{tools:typeof letterboxdPageTools==='function'?letterboxdPageTools():undefined,fetchImpl:(url,init)=>fetch(url,init),coordinator:()=>UpstreamCooldown.createCoordinator(env,{caller:'catalog_enrichment'})});}
+// ADR 0290: the Person Enrichment executor runs in its own Workflow instance, independent of the Film queue
+async function runPersonEnrichmentWorkflow(env,payload,step){return PersonEnrichmentRunner.runPersonWorkflow(env,payload,step,{instanceId:payload?.instanceId,fetchImpl:(url,init)=>fetch(url,init),coordinator:()=>UpstreamCooldown.createCoordinator(env,{caller:'person_enrichment'}),personAi:PersonEnrichmentAi.nativeRunner(env)});}
 // AIR-811 (ADR 0244, node D5a): the ADR 0232 occurrence reader of the universal Film enrichment lifecycle, registered ONCE so the drain, the wake and the safety net read the same capability (same schema probe and summary as the
 // Discovery re-arm). The reader receives the caller's handle, so a read inside a run is charged to that run. Inert until the staged schema exists and the flag is on.
 if(typeof CatalogEnrichmentDrain!=='undefined'&&typeof WatchlistDiscoveryAck!=='undefined')CatalogEnrichmentDrain.registerOccurrenceReader((opts,source)=>Array.isArray(opts?.filmIds)?WatchlistDiscoveryAck.readOccurrencesFor(source,opts):WatchlistDiscoveryAck.readUnsettledOccurrences(source,opts));
@@ -3663,7 +3670,7 @@ export default {
 // AIR-588 (ADR 0204): the hourly tick also runs the Prediction ordering writer, which rebuilds the queue only for ordering drift of its own generation and only while no start or commit holds the runner lease.
 async scheduled(controller,env,execution){const at=controller.scheduledTime||Date.now();
 // AIR-605/AIR-607: the Catalog Enrichment reconcile cron (declared in wrangler.jsonc by AIR-607, delivered before the activation; inert while the control is not active). It wakes the drainer only while the control is active and work is runnable.
-if(typeof CatalogEnrichmentRunner!=='undefined'&&controller.cron===CatalogEnrichmentRunner.CRON){execution.waitUntil(Promise.resolve().then(()=>CatalogEnrichmentRunner.reconcile(env,{})).catch(()=>{}));return;}
+if(typeof CatalogEnrichmentRunner!=='undefined'&&controller.cron===CatalogEnrichmentRunner.CRON){execution.waitUntil(Promise.resolve().then(()=>CatalogEnrichmentRunner.reconcile(env,{})).catch(()=>{}));execution.waitUntil(Promise.resolve().then(()=>typeof PersonEnrichmentRunner!=='undefined'?PersonEnrichmentRunner.reconcilePerson(env):undefined).catch(()=>{}));return;}
 // AIR-534 (ADR 0174): the Discovery-only fast cron reconciles the Workflow and nothing else: no hourly report, no EPG, Ratings or Monitor.
 if(typeof CatalogPosterWeekly!=='undefined'&&controller.cron===CatalogPosterWeekly.CRON){execution.waitUntil(Promise.resolve().then(()=>CatalogPosterWeekly.run(env,{now:at,events:typeof CatalogPosterEventsD1!=='undefined'&&typeof EventAuthority!=='undefined'?{deliver:CatalogPosterEventsD1.deliverOwedPosterEvents,guard:EventAuthority.guardLegacyEventWrite,bracket:EventAuthority.withLegacyEventWrite}:null})).catch(()=>{}));return;}
 // AIR-571 E: the Letterboxd Sync cron (dormant: the trigger is added by the activation step, never by a deploy). It runs `ensure` only: nothing of the hourly EPG, Ratings, Discovery or Monitor work.

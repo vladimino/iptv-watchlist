@@ -364,7 +364,7 @@ const indexWrite=build.slice(build.indexOf("writeAtomic('dist/server/index.js'")
 assert.match(indexWrite,/src\/discovery-workflow\.js/);
 assert.doesNotMatch(indexWrite,/cloudflare:workers/);
 assert.match(build,/import \{ WorkflowEntrypoint \} from 'cloudflare:workers'/);
-assert.match(build,/export \{ runDiscoveryWorkflow, reconcileDiscoveryWorkflow(, runEpgWorkflow)?(, runProducerWorkflow)?(, runLetterboxdWorkflow)?(, runPredictionStartWorkflow)?(, runCatalogEnrichmentWorkflow)? \}/);
+assert.match(build,/export \{ runDiscoveryWorkflow, reconcileDiscoveryWorkflow(, runEpgWorkflow)?(, runProducerWorkflow)?(, runLetterboxdWorkflow)?(, runPredictionStartWorkflow)?(, runCatalogEnrichmentWorkflow)?(, runPersonEnrichmentWorkflow)? \}/);
 
 async function fireCron(environment=env){
  const pending=[];
@@ -984,6 +984,21 @@ assert.equal(rolledBack.reason,'authority_not_ready');assert.equal(creates.lengt
    const r=await busyRun({openMs:1200000});
    assert.ok(r.h.slept[0].at<=r.started+330000+5000,'a window beyond the cap is capped like every window wait: '+(r.h.slept[0].at-r.started));
    assert.ok(r.h.slept[0].at<r.expiry&&r.h.slept[0].at<r.hour);
+  }
+
+  // (b3) Replay across the deploy that retired the projector window (AIR-1064): the `busy` step result is read back from the instance's
+  // step store as the old code saved it, with reason `projector_window`. It is still a window wake, not the hourly gate.
+  {
+   fresh();
+   const hour=new Date(Date.now()+3600000).toISOString(),expiry=Date.now()+200000;
+   context.advanceDiscovery=async()=>({stage:'busy',discovery:{reason:'busy',nextCatchUpAt:hour}});
+   let owners=0;
+   const h=harness({before:async name=>{if(name.startsWith('owner')&&++owners>1)throw new Error('stop the loop');}});
+   const live=h.step.do;
+   h.step.do=async(name,fn)=>name.startsWith('busy')&&!name.startsWith('busy-sleep')?{saved:false,reason:'projector_window',window:{expiresAt:expiry,state:'held'}}:live(name,fn);
+   await assert.rejects(run(h),/stop the loop/);
+   assert.equal(h.slept[0].name.startsWith('busy-sleep'),true,JSON.stringify(h.slept));
+   assert.equal(h.slept[0].at,expiry,'a stored projector_window settle result sleeps to its stored expiry');
   }
 
   // (c) The start refused by a window: no throw, no create, no recovery state; the next reconcile after the expiry starts it.

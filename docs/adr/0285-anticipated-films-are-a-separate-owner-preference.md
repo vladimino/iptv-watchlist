@@ -5,8 +5,9 @@
 **Recorded at:** 2026-12-23  
 **Approval source:** [Product Owner decision](https://github.com/vladimino/iptv-watchlist/pull/2027#issuecomment-7998864314) (2026-12-23; option as recorded at `908f059d`)  
 **Amendment 1:** Accepted 2026-12-23 (AIR-1067); [Approval source](https://github.com/vladimino/iptv-watchlist/pull/2067#issuecomment-8008977149); see [Amendment 1](#amendment-1-2026-12-23-the-bell-and-the-filter-are-also-on-программа)  
+**Amendment 2:** Accepted 2026-12-23 (AIR-1066); [Approval source](https://github.com/vladimino/iptv-watchlist/pull/2073#issuecomment-8009989816); see [Amendment 2](#amendment-2-2026-12-23-a-bell-click-that-changes-the-subscription-publishes-an-event)  
 **Related work:** [AIR-1011](https://trello.com/c/w37bpych); [AIR-1012](https://trello.com/c/FnrrjF0f) (reads the contract defined here); [ADR 0246](0246-personal-facts-are-d1-native-relational-facts-by-film-id.md) (viewing and fact authority)  
-**Supersedes:** None  
+**Supersedes:** None. Amended on 2026-12-23 by the [Film page amendment](#amendment-3-2026-12-23-the-film-page-controls-are-icons) (Film page presentation of the bell and the «Начал просмотр» control only).  
 **Superseded by:** None
 
 Nothing in this record is implemented, deployed or activated.
@@ -101,6 +102,8 @@ The delete is explicit and not derived from `personal_fact`, because of the two 
 - There is no Film split operation. Undoing a wrong merge is manual; the subscription stays on the survivor.
 
 ### 6. UI
+
+> **Amended 2026-12-23:** on the Film page the labelled controls, the «Особо жду с <date>» line and the worded reason described below are replaced by the [amendment](#amendment-3-2026-12-23-the-film-page-controls-are-icons). The text below is the original decision.
 
 Controls: one bell toggle, the same component on programme cards, Finds cards and the Film page. `aria-pressed`; tooltip «Особо жду» when off and «Особо жду с <date>. Нажми, чтобы убрать» when on. While the list is loading or unavailable, or on a saved copy, it is disabled and says why. It never shows "off" for an unknown list. The list cannot tell whether an unsubscribed card resolves to a canonical Film, so that bell is enabled; a `409 film_not_in_catalog` answer then disables it with «Фильм ещё не в каталоге».
 
@@ -256,3 +259,34 @@ No data is moved or backfilled; the table starts empty. This record authorizes n
 ## Follow-ups
 
 AIR-1012 reads the predicate of decision 2.
+
+## Amendment 2 (2026-12-23): a bell click that changes the subscription publishes an Event
+
+**Status:** Accepted 2026-12-23. **Selected option:** the change and its Event are one D1 batch; keeping the bell independent of Events with deferred delivery is rejected. [Approval source](https://github.com/vladimino/iptv-watchlist/pull/2073#issuecomment-8009989816). Card: [AIR-1066](https://trello.com/c/na6ViUTp).
+
+**Change.** It replaces «no Event» in decision 1 for the bell only. The table, the predicate, the API shape, the manual mark, the merge rule and the Diary rule are unchanged; there is no new table, column or migration.
+
+**Behaviour.** A `POST /api/anticipated` that changes the active state publishes one [Event](0240-events-are-d1-owned-relational-facts.md): `anticipated` («Подписался на уведомления про …») or `unanticipated` («Отменил подписку на уведомления про …»), in the filter «Watchlist и просмотр», with one Film reference under the current canonical title, linked to the Film page. A request that changes nothing publishes nothing, including «off» on a consumed row and a retry after a lost reply. Subscribing again after consumption is a change. The Diary consumption, the manual watched mark and a merge publish nothing.
+
+**Delivery guarantee (selected).** The subscription statement is the checked witness of the publisher's one batch (ADR 0240 decision 2 (a)): the change and its Event are both committed or neither is. Nothing can be owed, so there is no witness column, outbox or [owed census](../reference/domain/events.md) carrier. **Cost:** while Events cannot be written (marker or schema unreadable, or not `d1`), a click that would change the subscription answers `503 anticipated_unavailable`; before this amendment the bell did not depend on Events. The type's contract therefore states this coupling.
+
+**Rejected alternative.** Keep the bell independent and keep a durable witness of each click until its Event is visible, as Started does. It needs a new table and a migration (a row of `film_anticipation` cannot hold it: «off» deletes the row), a delivery and repair path and a census carrier.
+
+**Film relationship.** The reference carries no `event_ref.film_id`: its foreign key would refuse deleting a merged Film, while decision 5 moves the subscription. The canonical id is stored in the Event details (`filmId`).
+
+## Amendment 3 (2026-12-23): the Film page controls are icons
+
+**Status:** Accepted.  
+**Decision date:** 2026-12-23 (Europe/Madrid).  
+**Approval source:** [Product Owner acceptance of the amendment](https://github.com/vladimino/iptv-watchlist/pull/2082#issuecomment-8011202653).  
+**Selected option:** icon-only controls with no text line on the Film page.
+
+**Decision, as amended, for the Film page only.**
+
+- «Особо жду» and «Начал просмотр» are icon-only controls. Each keeps its accessible name and tooltip.
+- The subscription date and the reason a control is unavailable live in its hover tooltip and accessible name. There is no visible date or reason line.
+- A failed or refused press shows a floating hint at the icon that dismisses itself, announced through a polite live region, without moving the layout. A press on a dimmed control shows its reason the same way.
+
+**Accepted trade-off.** On touch devices, which have no hover, the subscription date is not visible on the Film page.
+
+**What does not change.** The preference, its relation and API, the toggle states, programme and Finds cards, the catalog list and the filter.

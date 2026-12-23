@@ -115,6 +115,7 @@ writeAtomic('dist/server/index.js',[
  scoped('src/catalog-enrichment-plan.js','CatalogEnrichmentPlan'),
  scopedImports('src/event-authority.js','EventAuthority','const {database,failed,one,many}=FilmPersonAuthority;'),
  scopedImports('src/event-record-store.js','EventRecordStore','const {requireD1Route,d1BatchCondition,legacyBatchCondition,fenceStatement,FENCE_VIOLATION}=EventAuthority;'),
+ scopedImports('src/anticipation-events.js','AnticipationEvents','const {database}=FilmPersonAuthority;\nconst {publishEvent}=EventRecordStore;\nconst {anticipationChangeStatement,clearAnticipation,readAnticipation}=FilmAnticipation;'),
  scopedImports('src/event-legacy-shape.js','EventLegacyShape',''),
  scopedImports('src/event-record-reader.js','EventRecordReader','const {eventRecordSchemaVerdict,PROBE_SQL,INLINE_MAX_REFS}=EventRecordStore;\n'+
   'const {requireD1Route}=EventAuthority;'),
@@ -553,7 +554,7 @@ writeAtomic('dist/server/index.js',[
  scopedImports('src/person-enrichment-sources.js','PersonEnrichmentSources','const {clean,causeDigest}=PersonEnrichmentPlan;'),
  scopedImports('src/person-enrichment-ai.js','PersonEnrichmentAi','const {clean,hasCyrillic,causeDigest}=PersonEnrichmentPlan;'),
  scopedImports('src/person-enrichment-store.js','PersonEnrichmentStore','const {database,failed,many,one}=FilmPersonAuthority;\n'+
-  'const {controlGuard,leaseGuard}=CatalogEnrichmentPlan;'),
+  'const {controlGuard,personLeaseGuard:leaseGuard}=CatalogEnrichmentPlan;'),
  scopedImports('src/person-enrichment-producer.js','PersonEnrichmentProducer','const {decideName,mayReplace,rankOf,aiEligible,candidateOfFact,clean,retryAt,recheckAt,causeDigest}=PersonEnrichmentPlan;\n'+
   'const backoff=retryAt;\n'+
   'const {declaredLanguage}=LocalizationResolution;\n'+
@@ -646,8 +647,7 @@ writeAtomic('dist/server/index.js',[
  scopedImports('src/person-enrichment-status.js','PersonEnrichmentStatus','const {database}=FilmPersonAuthority;'),
  scopedImports('src/catalog-enrichment-availability.js','CatalogEnrichmentAvailability','const {database,one}=FilmPersonAuthority;\n'+
   'const {readAvailabilityByFilm}=AvailabilityReader;'),
- scopedImports('src/catalog-enrichment-drain.js','CatalogEnrichmentDrain','const {initPersonTick,tallyPersonUnit,tallyPersonAi}=PersonEnrichmentCounters;\n'+
-  'const {createGateReuse,database,many,one}=FilmPersonAuthority;\n'+
+ scopedImports('src/catalog-enrichment-drain.js','CatalogEnrichmentDrain','const {createGateReuse,database,many,one}=FilmPersonAuthority;\n'+
   'const {reportTick,admissionOpen}=CatalogEnrichmentEpisodeD1;\n'+
   'const {ANCHOR_WHERE,DISAGREES,LOCKED_CORE,OCCUPANCY_PART_WHERE,RUNNABLE_PART_WHERE,UNIVERSAL_SQL,acquireLease,catchupMarkedPreference,catchupStep,consumeSignal,justifiedFilms,mootPending,mootPresent,readCatchup,readControl,readUniversal,releaseLease,renewLease,runnableSignals,seedAhead}=CatalogEnrichmentStore;\n'+
   'const {anchorDigest,applicableSources,computeAnchors,nextClass,priorityClass,universalPriorityClass}=CatalogEnrichmentPlan;\n'+
@@ -655,12 +655,17 @@ writeAtomic('dist/server/index.js',[
   'const {AVAILABILITY_PRIORITY_PAGE,availabilityPriorityFacts,openAvailabilityPriority}=CatalogEnrichmentAvailability;\n'+
   'const {processFilm,CODE_VERSION}=CatalogEnrichmentProducer;\n'+
   'const {filmFailure,logFilmFailure}=CatalogEnrichmentProducer;\n'+
-  'const {addCounts:addProvenance,emptyCounts:emptyProvenanceCounts}=FilmMetadataProvenance;\n'+
-  'const {scopeOn:personScopeOn,consumeSignals:consumePersonSignals,consumeDemoted:consumeDemotedSignals,peekDue:peekPersonDue,settleNameReceipts:settlePersonReceipts,runUnit:runPersonUnit,unitKey:personUnitKey,aiPage:personAiPage,runAi:runPersonAi}=PersonEnrichmentLane;\n'+
-  'const {readAiCursor,writeAiCursor,AI_REST_MS,demotedIds,demotedWork,rearmRechecks:rearmPersonRechecks,nextWake:nextPersonWake,hasRunnable:hasPersonRunnable,metrics:personMetrics,claimMetrics:claimPersonMetrics}=PersonEnrichmentStore;\n'+
-  'const {nextLane,pickInLane}=PersonEnrichmentPlan;\n'+
-  'const {priorityWork:priorityPersonWork}=PersonEnrichmentPriority;\n'),
- scopedImports('src/catalog-enrichment-workflow.js','CatalogEnrichmentRunner','const {drain,hasRunnableWork,idleProof,BUDGET,DEFER_MINUTES,countingEnv}=CatalogEnrichmentDrain;\n'+
+  'const {addCounts:addProvenance,emptyCounts:emptyProvenanceCounts}=FilmMetadataProvenance;\n'),
+scopedImports('src/person-enrichment-executor.js','PersonEnrichmentRunner','const {createGateReuse,database,many,one}=FilmPersonAuthority;\n'+
+  'const {countingEnv,epgPublicationWindow,EPG_RECHECK_MS}=CatalogEnrichmentDrain;\n'+
+  'const {readControl}=CatalogEnrichmentStore;\n'+
+  'const {reportTick}=CatalogEnrichmentEpisodeD1;\n'+
+  'const {scopeOn,consumeSignals,consumeDemoted,peekDue,settleNameReceipts,runUnit,unitKey,aiPage,runAi}=PersonEnrichmentLane;\n'+
+  'const {readAiCursor,writeAiCursor,AI_REST_MS,demotedIds,demotedWork,rearmRechecks,metrics,claimMetrics}=PersonEnrichmentStore;\n'+
+  'const {nextLane}=PersonEnrichmentPlan;\n'+
+  'const {priorityWork}=PersonEnrichmentPriority;\n'+
+  'const {initPersonTick,tallyPersonUnit,tallyPersonAi}=PersonEnrichmentCounters;\n'),
+scopedImports('src/catalog-enrichment-workflow.js','CatalogEnrichmentRunner','const {drain,hasRunnableWork,idleProof,BUDGET,DEFER_MINUTES,countingEnv}=CatalogEnrichmentDrain;\n'+
   'const {readControl,readUniversal}=CatalogEnrichmentStore;\n'+
   'const {closeHourlyEpisodeProgress,deliverEpisodes,sealEpisode,readAttemptGenChecked}=CatalogEnrichmentEpisodeD1;\n'),
  scoped('src/domain/letterboxd-rated-admission.js','LetterboxdRatedAdmission'),
@@ -769,12 +774,12 @@ writeAtomic('dist/server/index.js',[
  'async function runProducerWorkflow(env,payload,step){return CanonicalProducerWorkflow.runProducerWorkflow(env,payload,step);}\n'+
   '// AIR-570 (ADR 0186): the dormant Letterboxd Sync Workflow. No binding names this class and no cron calls it; the phase ports are supplied by the cutover (AIR-571), so an instance without them fails closed.\n'+
   'async function runLetterboxdWorkflow(env,payload,step){return LetterboxdSync.run(env,payload,step,{ports:typeof letterboxdPorts==="function"?letterboxdPorts(env):{}});}\n'+
-  'export { runDiscoveryWorkflow, reconcileDiscoveryWorkflow, runEpgWorkflow, runProducerWorkflow, runLetterboxdWorkflow, runPredictionStartWorkflow, runCatalogEnrichmentWorkflow };',
+  'export { runDiscoveryWorkflow, reconcileDiscoveryWorkflow, runEpgWorkflow, runProducerWorkflow, runLetterboxdWorkflow, runPredictionStartWorkflow, runCatalogEnrichmentWorkflow, runPersonEnrichmentWorkflow };',
  fs.readFileSync('src/event-publication.js','utf8').replace(/^export /gm,''),
  fs.readFileSync('src/catalog-enrichment-episode.js','utf8').replace(/^export /gm,''),
  fs.readFileSync('src/worker.js','utf8'),
 ].join('\n'));
-writeAtomic('dist/server/workflow-entry.js',["import { WorkflowEntrypoint } from 'cloudflare:workers';","import worker, { runDiscoveryWorkflow, runEpgWorkflow, runProducerWorkflow, runLetterboxdWorkflow, runPredictionStartWorkflow, runCatalogEnrichmentWorkflow } from './index.js';",'export default worker;','export class DiscoveryWorkflow extends WorkflowEntrypoint {','  async run(event, step){','    return runDiscoveryWorkflow(this.env, event?.payload??{}, step);','  }','}','export class EpgWorkflow extends WorkflowEntrypoint {','  async run(event, step){','    return runEpgWorkflow(this.env, event?.payload??{}, step);','  }','}','export class ProducerWorkflow extends WorkflowEntrypoint {','  async run(event, step){','    return runProducerWorkflow(this.env, event?.payload??{}, { do: (name, fn) => name === \'work\' ? step.do(name, { retries: { limit: 5, delay: \'10 seconds\', backoff: \'exponential\' }, timeout: 600000 }, fn) : step.do(name, fn) });','  }','}','export class LetterboxdWorkflow extends WorkflowEntrypoint {','  async run(event, step){','    return runLetterboxdWorkflow(this.env, event?.payload??{}, step);','  }','}','export class PredictionStartWorkflow extends WorkflowEntrypoint {','  async run(event, step){','    return runPredictionStartWorkflow(this.env, event?.payload??{}, step);','  }','}','export class CatalogEnrichmentWorkflow extends WorkflowEntrypoint {','  async run(event, step){','    return runCatalogEnrichmentWorkflow(this.env, event?.payload??{}, step);','  }','}',''].join('\n'));
+writeAtomic('dist/server/workflow-entry.js',["import { WorkflowEntrypoint } from 'cloudflare:workers';","import worker, { runDiscoveryWorkflow, runEpgWorkflow, runProducerWorkflow, runLetterboxdWorkflow, runPredictionStartWorkflow, runCatalogEnrichmentWorkflow, runPersonEnrichmentWorkflow } from './index.js';",'export default worker;','export class DiscoveryWorkflow extends WorkflowEntrypoint {','  async run(event, step){','    return runDiscoveryWorkflow(this.env, event?.payload??{}, step);','  }','}','export class EpgWorkflow extends WorkflowEntrypoint {','  async run(event, step){','    return runEpgWorkflow(this.env, event?.payload??{}, step);','  }','}','export class ProducerWorkflow extends WorkflowEntrypoint {','  async run(event, step){','    return runProducerWorkflow(this.env, event?.payload??{}, { do: (name, fn) => name === \'work\' ? step.do(name, { retries: { limit: 5, delay: \'10 seconds\', backoff: \'exponential\' }, timeout: 600000 }, fn) : step.do(name, fn) });','  }','}','export class LetterboxdWorkflow extends WorkflowEntrypoint {','  async run(event, step){','    return runLetterboxdWorkflow(this.env, event?.payload??{}, step);','  }','}','export class PredictionStartWorkflow extends WorkflowEntrypoint {','  async run(event, step){','    return runPredictionStartWorkflow(this.env, event?.payload??{}, step);','  }','}','export class CatalogEnrichmentWorkflow extends WorkflowEntrypoint {','  async run(event, step){','    return runCatalogEnrichmentWorkflow(this.env, event?.payload??{}, step);','  }','}','export class PersonEnrichmentWorkflow extends WorkflowEntrypoint {','  async run(event, step){','    return runPersonEnrichmentWorkflow(this.env, {...(event?.payload??{}), instanceId: event?.instanceId}, step);','  }','}',''].join('\n'));
 for(const entry of fs.readdirSync('dist',{recursive:true,withFileTypes:true})){
  const file=path.join(entry.parentPath??entry.path,entry.name);
  if(entry.isFile()&&!DIST_FILES.includes(file.split(path.sep).join('/'))&&!file.endsWith('.tmp'))fs.rmSync(file,{force:true});

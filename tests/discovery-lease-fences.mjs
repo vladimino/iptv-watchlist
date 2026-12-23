@@ -74,6 +74,30 @@ const envFor=(db,extra={})=>({DB:db,BUCKET:new MemoryBucket(),discoveryLease:nul
  assert.equal(generation(db),before+2);
 }
 
+// 3b. A lease taken in the middle of a multi-batch ledger import refuses every later batch: the second (and any following) chunk and
+// the final commit batch each carry their own lease predicate; taking the lease moves no generation, so only that predicate can refuse.
+{
+ const items=Array.from({length:60},(_,i)=>({key:'k'+i,title:'T'+i,shows:[]}));
+ const segment={sourceKey:'archive:run-1:1:multi',programmeRunId:'run-1',items,contentSha256:await Authority.segmentContentSha(items)};
+ let total=0;
+ const importWithLeaseBefore=async(position)=>{
+  let writes=0,db,before=null;
+  ({db}=migrated(18,{onBatch:async statements=>{
+   if(!statements.some(item=>/generation=generation\+1/.test(item.text)))return;
+   if(++writes===position){before=generation(db);db.sql("UPDATE discovery_lease SET lease_id='foreign', expires_at="+(Date.now()+60000)+" WHERE id=1");}
+  }}));
+  open(db);
+  const run=Authority.importSegment(envFor(db),segment);
+  if(!position){await run;total=writes;return;}
+  await assert.rejects(()=>run,error=>error.code==='discovery_fence','write batch '+position+' must be refused under a foreign lease');
+  assert.equal(generation(db),before,'batch '+position+' wrote nothing');
+ };
+ await importWithLeaseBefore(0);
+ assert.ok(total>=3,'a first chunk, a later chunk and the final batch: '+total);
+ await importWithLeaseBefore(2);
+ await importWithLeaseBefore(total);
+}
+
 // 4. Structural: every statement that moves the generation is either behind the Discovery lease fence or carries the EPG-priority predicate.
 {
  const source=fs.readFileSync('src/discovery-authority.js','utf8').split('\n');
