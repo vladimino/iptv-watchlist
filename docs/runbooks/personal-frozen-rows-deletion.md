@@ -61,16 +61,16 @@ Do not run these after the deletion, or first make them refuse. The GO must name
 
 `ratings-domain-production.mjs` (`run.json`) and `letterboxd-claim-producer-status.mjs` (`diary-identity.json`) read through `src/ratings-d1.js`, which after the flips uses the stage route or refuses and does not read these rows, so they lose nothing. The removal queue fetch of the Events history import already refuses once Stage B is flipped, so it loses nothing; confirm that no open legacy-link obligation needs the queue as evidence.
 
-## Excluded until the readers are retired
+## Left for the next slice
 
-| Data | Live reader | Effect of deleting today |
+| Data | Reader | Effect of deleting |
 | --- | --- | --- |
-| D1 `letterboxd/facts/links.json` | film history route while the Film/Person marker is closed; readers with a pre-flip path, which refuse when the flipped marker is held or unreadable and never fall back to it | the closed-marker history route loses the record link |
-| D1 `letterboxd/facts/films/*` | film history route while the Film/Person marker is closed | that route loses the record |
+| D1 `letterboxd/facts/links.json` | only paths with a pre-flip branch, which do not read it once the flip is recorded and refuse when the stage marker is held or unreadable | none found by static trace |
+| D1 `letterboxd/facts/films/*` | none reachable after the flip | none found by static trace |
+| D1 `letterboxd/facts/scans/watchlist.json` | none after the flip | none found by static trace |
+| R2 `letterboxd/facts/films/*` | none reachable after the flip | none found by static trace |
 
-D1 `letterboxd/facts/scans/watchlist.json` has no runtime reader after the flip. It stays outside slice 1, whose exact keys are already pinned, and joins the next slice.
-
-Retiring these readers needs code, review and deploy first. Film history reads the rating events and the current rating from the relational rows ([contract](../reference/api/film-history.md#rating-rows-after-the-stage-a-flip)). Before deleting `films/*`, prove again that every `ratingHistory` entry has its `personal_rating_history` row; do not delete to make a reader go quiet.
+The film history page built from these documents refuses once Stage A is flipped ([contract](../reference/api/film-history.md)); the deployed Worker must contain that change before the deletion, and no rollback may go below it. The operator scripts that read these documents have not been re-traced for this slice: do that before asking for a GO. Before deleting `films/*`, prove again that every `ratingHistory` entry has its `personal_rating_history` row.
 
 Never in scope: `letterboxd/ratings/raw/*`, `letterboxd/imports/*/raw/*`, `letterboxd/admissions/verified-films.json`, `letterboxd/display-exclusion.json`, `admin/actions/letterboxd_*`, `enrichment/films/*`, and every R2 object not listed above.
 
