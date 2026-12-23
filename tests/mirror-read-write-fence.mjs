@@ -14,16 +14,16 @@ for(const file of files){
 }
 const worker=fs.readFileSync('src/worker.js','utf8');
 const uses=[...worker.matchAll(/MirrorRead\.([A-Za-z]+)/g)].map(match=>match[1]);
-assert.deepEqual([...new Set(uses)].sort(),['findMirrorFilm','isTemporaryReadFault','mirrorMeta','readMirrorSnapshot'],'the Worker uses exactly the read API of the mirror module');
-// Every call of a degraded response builder sits in a GET read handler (catalogFilmRoute, /api/programme, /api/watchlist) and nowhere else.
-const callers=[...worker.matchAll(/degraded(?:Programme|Watchlist|Film)Response\(/g)];
-assert.ok(callers.length>=6);
+assert.deepEqual([...new Set(uses)].sort(),['isTemporaryReadFault','mirrorMeta','readMirrorSnapshot'],'the Worker uses exactly the read API of the mirror module');
+// Every call of a degraded response builder sits in a GET read handler (/api/programme, /api/watchlist) and nowhere else.
+const callers=[...worker.matchAll(/degraded(?:Programme|Watchlist)Response\(/g)];
+assert.ok(callers.length>=4);
 const lines=worker.split('\n');
 for(const match of callers){
  const line=worker.slice(0,match.index).split('\n').length-1;
  if(/^(async )?function degraded/.test(lines[line]))continue;
  let owner=null;for(let i=line;i>=0;i--){const route=/^async function (\w+)\(/.exec(lines[i]);if(route){owner=route[1];break;}const path=/url\.pathname==='(\/api\/[a-z/]+)'&&request\.method==='GET'/.exec(lines[i]);if(path){owner=path[1];break;}}
- assert.ok(['catalogFilmRoute','/api/programme','/api/watchlist'].includes(owner),'a degraded response is built in '+owner+' at line '+(line+1));
+ assert.ok(['/api/programme','/api/watchlist'].includes(owner),'a degraded response is built in '+owner+' at line '+(line+1));
 }
 // The write fence is installed before any handler of /api/.
 const origin=worker.indexOf("['POST','PUT'].includes(request.method)&&request.headers.get('Origin')"),fence=worker.indexOf('await degradedWriteFence(request,env,url)'),firstHandler=worker.indexOf("if(url.pathname.startsWith('/api/enrichment/'))");

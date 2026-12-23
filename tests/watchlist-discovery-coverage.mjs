@@ -1,4 +1,4 @@
-// AIR-697 / ADR 0232 decision 6: the bounded candidate lookup rides existing indexes (query-plan evidence), returns typed coverage, and never reports absence.
+// AIR-697 / ADR 0232 decision 6: the bounded candidate lookup rides existing indexes (query-plan evidence), returns typed coverage, and reports absence only for an unreleased Film (ADR 0278).
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -35,9 +35,16 @@ sql(`INSERT INTO film_alias (film_id, kind, value) VALUES ('film:tmdb_1','title'
 const observe=(key,{year=2000,status=null,film=null,retry=null}={})=>sql(`INSERT INTO discovery_observation (source_key, observation_key, residence, programme_run_id, normalized_title, title, year, seen_in_latest, payload_json) VALUES ('active','${key}','active','${RUN}','${key.split('|')[0]}','${key}',${year===null?'NULL':year},1,'{}')`)&&(status?sql(`INSERT INTO discovery_decision (observation_key, programme_run_id, generation, status, media_kind, film_id, tmdb_id, retry_at, decision_hash, payload_json) VALUES ('${key}','${RUN}',1,'${status}',${film?"'movie'":'NULL'},${film?`'${film}'`:'NULL'},${film?"'1'":'NULL'},${retry?`'${retry}'`:'NULL'},'h','{}')`):null);
 const look=(extra={})=>Coverage.lookupCoverage(db,{filmId:'film:tmdb_1',programmeGeneration:RUN,normalize,...extra});
 
-// Nothing found: complete, no candidate, no showing, and never a claim of absence.
+// Nothing found: complete, no candidate, no showing. This Film has no TMDB claim, so there is no TMDB or Wikidata title to wait for (ADR 0279).
 const empty=await look();
-assert.deepEqual(empty,{complete:true,keys:[],unresolved:0,held:false,plan:null,validitySql:null,nextDueMs:null,absentProven:false});
+assert.deepEqual(empty,{complete:true,keys:[],unresolved:0,held:false,heldUnverified:false,plan:null,validitySql:null,nextDueMs:null,unreleased:false,absentProven:true});
+// ADR 0278: a year later than the current Madrid year, or no year, is proven absent; the current year is not. The year turns at Madrid midnight, not at UTC midnight.
+for(const [year,now,expected] of [['2027','2026-12-23T00:00:00.000Z',true],['NULL','2026-12-23T00:00:00.000Z',true],['2026','2026-12-23T00:00:00.000Z',false],['2027','2026-12-31T22:59:59.000Z',true],['2027','2026-12-31T23:00:00.000Z',false]]){
+ sql(`UPDATE film_metadata SET year=${year} WHERE film_id='film:tmdb_1'`);
+ const got=await look({now:Date.parse(now)});
+ assert.deepEqual([got.unreleased,got.absentProven],[expected,true],year+' at '+now);
+}
+sql(`UPDATE film_metadata SET year=2000 WHERE film_id='film:tmdb_1'`);
 // Title ranges: every year of a title, every alias; a longer title that merely starts with the same letters is NOT matched.
 observe('film 1|2000',{status:'verified',film:'film:tmdb_1'});
 observe('film 1|',{year:null});
@@ -49,7 +56,7 @@ const found=await look();
 assert.deepEqual(found.keys,['film 1|2000'],'the verified observation of this Film is a candidate; "film 10" is another title and is not matched');
 assert.equal(found.unresolved,3,'an unverified observation with no year, one of the same year, and one a year away stay unresolved; the resolver admits that exact-title window');
 assert.equal(found.complete,true);
-assert.equal(found.absentProven,false);
+assert.equal(found.absentProven,true,'the lookup is complete; the settler still keeps the receipt open for the three unresolved candidates');
 // Verified for another Film: not ours.
 observe('film one|2001',{year:2001});
 sql(`INSERT INTO film (id, contract_version, canonical_identity, original_title, updated_at) VALUES ('film:tmdb_2',1,'tmdb_2','Other','${T}'); INSERT INTO discovery_observation (source_key, observation_key, residence, programme_run_id, normalized_title, title, year, seen_in_latest, payload_json) VALUES ('active','film 1|2000b','active','${RUN}','film 1','x',2000,1,'{}'); INSERT INTO discovery_decision (observation_key, programme_run_id, generation, status, media_kind, film_id, tmdb_id, decision_hash, payload_json) VALUES ('film 1|2000b','${RUN}',1,'verified','movie','film:tmdb_2','2','h','{}')`);
@@ -105,7 +112,6 @@ for(const count of [6,30]){
  const covered=await Coverage.lookupCoverage(limited,{filmId:id,programmeGeneration:RUN,normalize});
  assert.equal(covered.complete,true,count+' titles stay complete under the provider limit');
  assert.equal(covered.unresolved,count,'no title of the '+count+'-title Film is dropped');
- assert.equal(covered.absentProven,false);
 }
 // Identity of a held showing. The typed path counts only a canonical attachment whose typed references are still this Film's claims. A storage-key coincidence and a NULL attachment are not proof.
 sql(`INSERT INTO film_external_id (film_id, scheme, value, trusted, conflicting) VALUES ('film:tmdb_1','tmdb','1',1,0),('film:tmdb_1','letterboxd','lb1',1,0)`);
@@ -118,7 +124,7 @@ const attached=await typedLook();
 assert.equal(attached.held,true,'a canonical attachment the binder still authorizes is the assigned side');
 assert.equal(typeof attached.plan,'string');
 sql(`INSERT INTO tmdb_retirement_decision (request_id,film_id,kind,lid,movie_id,tv_id,evidence_json,confirmation_json,origin,payload_json,recorded_at) VALUES ('ret-cov','film:tmdb_1','retire','lb1','1','9','{}','{"by":"owner","at":"${T}","source":"t"}','owner_request','{}','${T}')`);
-assert.equal((await typedLook()).held,false,'an active retirement leaves the stored attachment unauthorized');
+{const got=await typedLook();assert.equal(got.held,false,'an active retirement leaves the stored attachment unauthorized');assert.equal(got.heldUnverified,true,'a held row the binder does not prove is unknown');}
 sql(`INSERT INTO tmdb_retirement_decision (request_id,film_id,kind,lid,movie_id,tv_id,evidence_json,confirmation_json,origin,supersedes_seq,payload_json,recorded_at) VALUES ('restore-cov','film:tmdb_1','restore','lb1','1','9','{}','{"by":"owner","at":"${T}","source":"t"}','owner_request',(SELECT seq FROM tmdb_retirement_decision WHERE request_id='ret-cov'),'{}','${T}')`);
 sql(`UPDATE published_epg_show SET canonical_film_id=NULL WHERE film_id='mem1'`);
 assert.equal((await typedLook()).held,false,'a NULL attachment is late binding, not positive proof');
@@ -139,4 +145,16 @@ assert.deepEqual(stopped,{complete:false,reason:'stopped'});
 assert.deepEqual(await Coverage.lookupCoverage(db,{filmId:'',programmeGeneration:RUN,normalize}),{complete:false,reason:'shape'});
 const failing={prepare:sqlText=>{if(/FROM discovery_observation/.test(sqlText)&&!/FROM discovery_observation\S* LIMIT 1/.test(sqlText))throw new Error('d1 read failed');return db.prepare(sqlText);}};
 assert.deepEqual(await Coverage.lookupCoverage(failing,{filmId:'film:tmdb_1',programmeGeneration:RUN,normalize}),{complete:false,reason:'unavailable'});
+// ADR 0279: a released Film with a TMDB claim proves absence only once BOTH title rows are fetched; a reopened row that already carries a version counts, another source's row does not.
+{
+ const id='film:tmdb_900';
+ sql(`INSERT INTO film (id, contract_version, canonical_identity, original_title, updated_at) VALUES ('${id}',1,'tmdb_900','Anchored','${T}'); INSERT INTO film_metadata (film_id, schema_version, year, runtime, synopsis, poster, url, genres_json, payload_json, updated_at) VALUES ('${id}',1,2000,100,'s','p','u','["Drama"]','{}','${T}'); INSERT INTO film_external_id (film_id, scheme, value, trusted, conflicting) VALUES ('${id}','tmdb','900',1,0)`);
+ const anchored=async()=>(await look({filmId:id})).absentProven;
+ const title=(source,status,version=null)=>sql(`INSERT OR REPLACE INTO catalog_enrichment_state (film_id, part, source, slot, status, cohort, held, refresh_epoch, plan_epoch, failures, transport_streak, due_since, source_version, updated_at) VALUES ('${id}','localization','${source}',0,'${status}','live',0,0,0,0,0,'${T}',${version?`'${version}'`:'NULL'},'${T}')`);
+ assert.equal(await anchored(),false,'no title row yet');
+ title('tmdb','complete','v1');title('letterboxd','not_applicable');assert.equal(await anchored(),false,'Wikidata is not fetched');
+ for(const status of ['due','deferred_repair','needs_attention']){title('wikidata',status);assert.equal(await anchored(),false,status);}
+ title('wikidata','complete_with_gaps');assert.equal(await anchored(),true);
+ title('wikidata','due','v0');assert.equal(await anchored(),true,'a refresh of an already fetched title');
+}
 console.log('watchlist discovery coverage ok');

@@ -257,13 +257,12 @@ try {
 
   // ---- 8. The Admin and Monitor reads this card does not switch ----
   // Other domains answer the same from both Workers.
-  for (const route of ['/api/admin/channels', '/api/admin/posters', '/api/admin/settings', '/api/admin/prediction-recovery?film=L1', '/api/monitor/status', '/api/admin/film-search?q=member', '/api/catalog/film/101']) {
+  for (const route of ['/api/admin/channels', '/api/admin/posters', '/api/admin/settings', '/api/admin/prediction-recovery?film=L1', '/api/monitor/status', '/api/admin/film-search?q=member']) {
     const [before, after] = [await ask('running', main, route), await ask('switched', main, route)];
     assert.equal(before.status, 200, route + ' ' + before.error); assert.deepEqual([after.status, after.body, after.texts.length], [before.status, before.body, before.texts.length], route);
   }
-  // The shows on the Admin Film card come from the browser's own typed Film read, not from an Admin route; the numeric page route still answers until its removal.
+  // The shows on the Admin Film card come from the browser's own typed Film read, not from an Admin route.
   assert.match(fs.readFileSync('src/admin/client.js', 'utf8'), /\/api\/catalog\/film-id\//);
-  assert.ok((await ask('switched', main, '/api/catalog/film/101')).body.film.shows.length > 0);
   // The Predictions diagnostic still loads the completed programme (its bridge ends with the queue document), but its Admin answer says nothing about shows.
   {
     const some = await ask('running', main, '/api/admin/prediction-recovery?film=L1'), none = await ask('running', await world({rows: []}), '/api/admin/prediction-recovery?film=L1');

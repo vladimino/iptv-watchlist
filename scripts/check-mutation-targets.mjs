@@ -27,8 +27,11 @@ const harness=(file,read,options={})=>({path:'tests/'+file+'.mjs',read,list:'MUT
 const targets=file=>harness(file,([name,from],scope,group)=>({name,file:group.source,anchors:[from]}),{list:'TARGETS',groups:true});
 
 const HARNESSES=[
+ harness('admin-live-reader-mutation',FIXED('src/admin-live-reader.js')),
+ harness('admin-live-film-queues-mutation',FIXED('src/admin/read.js')),
  harness('admin-person-merge-mutation',PATH_FIRST),
  harness('admin-person-queue-mutation',PATH_FIRST),
+ harness('person-search-index-inputs-golden-mutation',PATH_FIRST),
  targets('canonical-catalog-reader-mutation'),
  targets('canonical-catalog-titles-mutation'),
  harness('canonical-dictionary-producer-mutation',SRC),

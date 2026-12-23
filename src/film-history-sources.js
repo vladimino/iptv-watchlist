@@ -45,7 +45,8 @@ async function all(db,sql,params=[]){return (await db.prepare(sql).bind(...param
 const parsedJson=text=>{try{return JSON.parse(text);}catch{return undefined;}};
 const objectValue=value=>value!==null&&typeof value==='object'&&!Array.isArray(value);
 
-function projectDiary(text,lids,maxScanned){
+// An entry belongs to the request by an authorized lid, or by its own film id (ADR 0275: a viewing without a lid).
+function projectDiary(text,lids,filmId,maxScanned){
  const value=parsedJson(text);
  if(!objectValue(value)||!objectValue(value.entries))return {invalid:true};
  const keys=Object.keys(value.entries);
@@ -55,7 +56,7 @@ function projectDiary(text,lids,maxScanned){
   const entry=value.entries[key];
   if(!objectValue(entry))return {invalid:true};
   const lid=typeof entry.identity?.value==='string'?entry.identity.value:null;
-  if(lids.includes(lid))Object.defineProperty(entries,key,{value:entry,enumerable:true,writable:true,configurable:true});
+  if(lids.includes(lid)||filmId&&entry.filmId===filmId)Object.defineProperty(entries,key,{value:entry,enumerable:true,writable:true,configurable:true});
  }
  return {scanned:keys.length,value:{...value,entries}};
 }
@@ -380,7 +381,7 @@ export function createFilmHistorySources(env,{predictionRead=null}={}){
    const token=sha256Hex(JSON.stringify({generation:authority.profileGeneration,version:row.version,profileHash:row.profileHash,contentSha256:row.contentSha256,etag:opened.token,bytes:opened.bytes}));
    return {status:'recorded',token,bytes,scanned:1,value:{...parsed,version:row.version,profileHash:row.profileHash}};
   });},
-  async diaryHistory({lids},{budget,limits}){return paid(()=>diaryOwnedDocument('diaryHistory',HISTORY_SOURCE_KEYS.diaryHistory,budget,limits,(text,max)=>projectDiary(text,lids,max)));},
+  async diaryHistory({lids,filmId=null},{budget,limits}){return paid(()=>diaryOwnedDocument('diaryHistory',HISTORY_SOURCE_KEYS.diaryHistory,budget,limits,(text,max)=>projectDiary(text,lids,filmId,max)));},
   async diaryState(_args,{budget,limits}){return paid(()=>diaryOwnedDocument('diaryState',HISTORY_SOURCE_KEYS.diaryState,budget,limits,text=>{try{return {scanned:1,value:JSON.parse(text)};}catch{return {invalid:true};}}));},
   async predictionVersion({record},{limits}){return paid(async()=>{
    const key=record?.r2Key;

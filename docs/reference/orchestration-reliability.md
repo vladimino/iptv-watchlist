@@ -105,7 +105,7 @@ A fenced call answers `external_writer_fenced` and writes nothing. While the mod
 
 ### Ratings
 
-- Diary page 1 only, and at most 5 removal lookups per step.
+- One Diary feed read, and at most 5 removal lookups per step.
 - Letterboxd HTTP 403 with `cf-mitigated` is never bypassed and not retried inside the run; the run ends with its existing outcome and the next Madrid date is the retry. HTTP 429 sets the six-hour pause as `cooldownUntil`.
 - A removal event is written by CAS before its queue reference is resolved; a repeat writes the same event and does not add a viewing or a second removal.
 - The existing `unknown` close is a counted `owner_unknown` transient failure. The existing `isolated` state is an `unsafe` domain quarantine, cleared only by an explicit owner-approved action that does not itself run a step.

@@ -278,7 +278,13 @@ export async function addressedFilms(env,{now,occurrences,skip=new Set(),limit=B
    }
   }catch{return [];}
  }
- return occurrences.ordered.filter(item=>due.has(item.filmId)&&!skip.has(item.filmId)).slice(0,limit).map(item=>({filmId:item.filmId,dueSince:item.dueAt??now,personal:true,available:null,addressed:true}));
+ // ADR 0279: an unsettled occurrence whose TMDB or Wikidata title was never fetched is addressed too, behind every first-core obligation. Not for `ignoreRetry`: the Person lane defers for a first core only.
+ const titles=new Set();
+ if(!ignoreRetry){
+  try{for(const row of await many(handle,`SELECT DISTINCT s.film_id AS film_id FROM catalog_enrichment_state s WHERE s.film_id IN (SELECT value FROM json_each(?)) AND s.part='localization' AND s.source IN ('tmdb','wikidata') AND s.status IN ('due','deferred_repair') AND s.source_version IS NULL AND s.held=0 AND COALESCE(s.retry_at,'')<=? AND NOT ${DISAGREES} AND NOT EXISTS (SELECT 1 FROM film_redirect r WHERE r.from_id=s.film_id)`,[JSON.stringify(ids),now]))if(!due.has(row.film_id))titles.add(row.film_id);}catch{/* the ordinary service still fetches them */}
+ }
+ const wanted=item=>!skip.has(item.filmId);
+ return [...occurrences.ordered.filter(item=>due.has(item.filmId)&&wanted(item)),...occurrences.ordered.filter(item=>titles.has(item.filmId)&&wanted(item))].slice(0,limit).map(item=>({filmId:item.filmId,dueSince:item.dueAt??now,personal:true,available:null,addressed:true}));
 }
 // Person skip must hold while a Watchlist occurrence's FIRST core is outstanding, not only while that core is currently runnable. The pick used to key the skip on `addressedFilms` (`retry_at<=now`). After a `processFilm` error the
 // Film is deferred; a future `retry_at` stays an obligation here so the Person inbox cannot take the step slice. Availability-only pending (usable core already present) does not. The pick still uses `addressedFilms` and will not
@@ -330,8 +336,8 @@ export async function readAllOccurrences(reader,{limit=BUDGET.window,source=null
 // A backed-off item has its run-after time in the future, so it is not in the scanned range at all. The authoritative facts are read only for the Films found. Rows held back by an owner lock or an identity disagreement are
 // returned in `blocked` so the drainer can defer them DURABLY (they then leave the head). -> {live, background, blocked, examined:{live,history}, pages, preferMarked}, oldest first within a class except the temporary catch-up marked preference.
 export const MAX_PAGES=4;
-// The units an addressed pick may run: identity (the anchor check) and the required core. Credits, localization and every other due row stay due for the ordinary service.
-export const ADDRESSED_PARTS=Object.freeze(['core']);
+// The units an addressed pick may run: identity (the anchor check), the required core and, right after it, the titles (ADR 0279: showings are not judged absent before the TMDB and Wikidata titles are known). Credits and every other due row stay due for the ordinary service.
+export const ADDRESSED_PARTS=Object.freeze(['core','localization']);
 const STREAMS=Object.freeze({
  runnable:{where:RUNNABLE_PART_WHERE,key:'COALESCE(s.retry_at,\'\'),s.due_since,s.film_id,s.part,s.source,s.slot',cursor:['','','','','',0],extra:`, ${LOCKED_CORE} AS locked, ${DISAGREES} AS disagree`},
  occupancy:{where:OCCUPANCY_PART_WHERE,key:'COALESCE(s.retry_at,\'\'),s.due_since,s.film_id,s.part,s.source,s.slot',cursor:['','','','','',0],extra:`, ${LOCKED_CORE} AS locked, ${DISAGREES} AS disagree`},

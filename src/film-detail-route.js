@@ -1,6 +1,6 @@
 // AIR-879 (ADR 0243 decisions 5, 7, 8 and 10, slice S6): the DARK canonical Film detail route contract. It is INERT: no Worker
 // route, browser script, Admin page or build asset imports it, no consumer emits the canonical permalink it builds, and the live
-// `/film/<id>` document and `/api/catalog/film/<tmdbId>` twin keep their exact current behaviour. Activation is a separately
+// `/film/<id>` document keeps its exact current behaviour. Activation is a separately
 // approved wiring change that registers this contract and only then may consumers emit `/film/<film.id>` links (decision 8).
 //
 // Reuse, not a second authority: the typed grammar and the identity verdict are the existing typed identity read

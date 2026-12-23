@@ -5,7 +5,7 @@
 // ---- inventory ----
 // Every prefix (or by-path route) the dispatcher uses, with the GET samples that stand for the reads it serves. An empty list says the prefix serves no GET.
 export const PREFIX_ROUTES={
- '/api/admin/':['/api/admin/overview','/api/admin/films?q=hot','/api/admin/people?queue=localization-missing','/api/admin/films?q=hot&queue=localization-missing','/api/admin/films/film:w1','/api/admin/people/person:director/one','/api/admin/person-search?q=hot','/api/admin/person-id/person%3Aactor%2Fone','/api/admin/person-id/person%3Aactor%2Fone/filmography'],
+ '/api/admin/':['/api/admin/overview','/api/admin/films?q=hot','/api/admin/people?queue=localization-missing','/api/admin/films?q=hot&queue=localization-missing','/api/admin/films?queue=identity-unresolved','/api/admin/films/film:w1','/api/admin/people/person:director/one','/api/admin/person-search?q=hot','/api/admin/person-id/person%3Aactor%2Fone','/api/admin/person-id/person%3Aactor%2Fone/filmography'],
  '/api/admin/films/':['/api/admin/films/film:w1/metadata'],
  '/api/admin/people/':[],
  '/api/admin/health':['/api/admin/health'],
@@ -30,8 +30,8 @@ export const PREFIX_ROUTES={
  '/api/internal/film-aggregate':['/api/internal/film-aggregate?id=tmdb_5','/api/internal/film-aggregate?id=l5'],
  '/api/ui/filter-presets/':['/api/ui/filter-presets/abc'],
 };
-// Reads the dispatcher serves through a pattern, not a prefix: the permanent catalog film lookup (AIR-387), and the operational Discovery status view (AIR-430), a query variant of two audited routes.
-export const SAMPLES=['/api/enrichment/pipeline/status?view=operational','/api/enrichment/discovery/status?view=operational','/api/catalog/film/42','/api/catalog/film/999','/api/catalog/film/abc','/api/catalog/film/0','/api/catalog/film-id/tmdb_42?sections=watchlist,availability,personal,predictions','/api/catalog/search?limit=1','/api/catalog/film-id/tmdb_11','/api/catalog/film-id/12345678',
+// Reads the dispatcher serves through a pattern, not a prefix: the typed Film read, and the operational Discovery status view (AIR-430), a query variant of two audited routes.
+export const SAMPLES=['/api/enrichment/pipeline/status?view=operational','/api/enrichment/discovery/status?view=operational','/api/catalog/film-id/tmdb_42?sections=watchlist,availability,personal,predictions','/api/catalog/search?limit=1','/api/catalog/film-id/tmdb_11','/api/catalog/film-id/12345678',
  '/api/catalog/persons','/api/catalog/persons?role=both&watched=1&watchlist=1&programme=1&sort=watched','/api/catalog/persons?q=tmdb_person%3A1',
   '/api/catalog/person/person%3Aactor%2Fone','/api/catalog/person/tmdb_person%3A1','/api/catalog/person/person%3Aactor%2Fone/filmography','/api/catalog/person/person%3Aactor%2Fone/stats','/api/catalog/person/person%3Aactor%2Fone/to-watch','/api/catalog/person/person%3Aactor%2Fone/filmography?role=actor&status=watched&watchlist=1&programme=1&order=old&limit=5'];
 // A query a route needs to reach its real code (without it the route answers 400).

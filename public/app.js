@@ -3080,10 +3080,10 @@ async function loadProgrammeNow({quiet,signal}={}){
   return false;
  }finally{programmeLoading=false;}
 }
-// The list is shown first and the cast follows in a second read. A link that filters by a person, and a person page, need the names at once and read the whole answer.
+// The page asks without the catalog list, which it does not read. The list is shown first and the cast follows in a second read. A link that filters by a person, and a person page, need the names at once and read the whole answer.
 function programmeUrl(){
  const params=new URL(window.location.href).searchParams;
- return params.get('director')||params.get('actor')||personRouteFromLocation()?'/api/programme':'/api/programme?cast=defer';
+ return params.get('director')||params.get('actor')||personRouteFromLocation()?'/api/programme?catalog=none':'/api/programme?catalog=none&cast=defer';
 }
 const CAST_FIELDS=['directors','actors','creditsPartial','creditsUnnamed','creditsUnavailable'];
 // The last names read, by Film id, with the person fence they were read under: a refresh of the list keeps showing them until the new ones arrive. Names of

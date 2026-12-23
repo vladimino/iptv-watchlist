@@ -72,6 +72,7 @@ export async function stageBMarker(env){
 
 function viewingRowToEntry(row){
  const entry={key:row.viewing_key,keyBasis:row.key_basis,viewingId:row.viewing_id,identity:row.identity_lid?{type:'letterboxd_lid',value:row.identity_lid}:null,aliases:parseJson(row.aliases_json,[]),watchedDate:row.watched_date,viewings:row.viewings,viewingsCertain:Number(row.viewings_certain)===1,ratingAtEntry:row.rating_at_entry,ratingsAtEntry:parseJson(row.ratings_at_entry_json,[]),rewatch:row.rewatch==='true'?true:row.rewatch==='false'?false:'unknown',firstObservedAt:row.first_observed_at,observedAt:row.observed_at,page:row.page,changes:parseJson(row.changes_json,[])};
+ entry.filmId=row.film_id;
  if(row.rewatch_rows!=null){entry.rewatchRows=row.rewatch_rows;entry.rewatchUnknownRows=row.rewatch_unknown_rows;}
  return entry;
 }
@@ -170,7 +171,8 @@ async function writeHistory(db,previousEtag,value,guards){
   const entry={...raw,key:typeof raw.key==='string'&&raw.key?raw.key:key};
   if(entry.key!==key)throw failed('ratings_domain_unavailable');
   const prior=before.get(key);
-  let filmId=prior?prior.film_id:await claimFilm(db,entry.identity?.value??null);
+  // ADR 0275 decision 4: a feed viewing names its Film by `filmId`, with or without a lid.
+  let filmId=prior?prior.film_id:FILM_ID.test(String(entry.filmId??''))?entry.filmId:await claimFilm(db,entry.identity?.value??null);
   if(!filmId)continue;
   wanted.set(key,{filmId,entry,prior});
  }

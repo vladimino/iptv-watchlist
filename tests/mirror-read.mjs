@@ -155,15 +155,6 @@ const f1=film('tmdb_42',42);
  put(bucket,gen(newest,'programme.json'),{runId:newest,films:[{}]});
  const next=await M.readMirrorSnapshot({BUCKET:bucket});
  assert.equal(next.programme.runId,runs[58],'a corrupt newest copy falls to the next most recent valid copy');
- // A film that only an OLDER generation lists is found with the provenance of that run (bounded search of recent runs; reads are bounded).
- const target=runs[56];
- const found=await M.findMirrorFilm({BUCKET:bucket},next,String(100+56));
- assert.equal(found.state,'found');assert.equal(found.provenance.runId,target);assert.equal(found.olderRun,true);assert.equal(found.film.canonicalIdentity,'tmdb:156');
- const absent=await M.findMirrorFilm({BUCKET:bucket},next,'4242');
- assert.equal(absent.state,'unproven');assert.equal(absent.reason,'not_in_mirror');
- // A film older than the search bound is honestly unproven (a neutral shell), never invented.
- const tooOld=await M.findMirrorFilm({BUCKET:bucket},next,String(100+3));
- assert.equal(tooOld.state,'unproven');
  // A truncated listing is reported, not hidden.
  const huge=new Timed();for(let n=0;n<8;n++){put(huge,gen(uuid(n+200),'programme.json'),programme(uuid(n+200),[f1]));}
  huge.list=async()=>({objects:[{key:'epg/generations/x/other.json'}],truncated:true,cursor:'1'});
@@ -171,44 +162,8 @@ const f1=film('tmdb_42',42);
  assert.ok(cut.rejected.some(item=>item.reason==='list_truncated'||item.reason==='absent'));
 }
 
-// ---- film identity (C1) ----
-{
- const s=await read(make({copies:{[A]:{programme:programme(A,[f1]),watchlist:watchlist([f1])}}}));
- const found=M.mirrorFilmIdentity(s,'42');
- assert.equal(found.state,'found');assert.equal(found.film.canonicalIdentity,'tmdb:42');assert.equal(found.film.tmdbId,'42');assert.equal(found.film.title,'Film tmdb_42');
- assert.equal(found.disputed,false);assert.equal(found.provenance.runId,A);
- assert.equal(M.mirrorFilmIdentity(s,'43').state,'unproven');assert.equal(M.mirrorFilmIdentity(s,'43').reason,'not_in_mirror');
- for(const bad of ['0','-1','abc','1.5',''])assert.equal(M.mirrorFilmIdentity(s,bad).reason,'invalid_id');
- assert.equal(M.mirrorFilmIdentity(s,'42').state==='found'&&true,true);
-}
-// The same verified TMDB id with different title/year in two valid copies is one identity: a deterministic candidate (the pointer's programme) is shown with its provenance.
-{
- const s=await read(make({copies:{[A]:{programme:programme(A,[film('tmdb_42',42,'Нов. название',2021)]),watchlist:watchlist([film('tmdb_42',42,'Old name',2020)])}}}));
- const found=M.mirrorFilmIdentity(s,'42');
- assert.equal(found.state,'found');assert.equal(found.film.title,'Нов. название','the programme of the pointer run is preferred');assert.equal(found.disputed,true);assert.equal(found.sources.length,2);
- const again=M.mirrorFilmIdentity(s,'42');assert.deepEqual(again,found,'the choice is deterministic');
-}
-// A film only in an older run's copy is still identified (provenance names that run).
-{
- const s=await read(make({pointer:null,copies:{[B]:{programme:programme(B,[film('tmdb_7',7)])}}}));
- const found=M.mirrorFilmIdentity(s,'7');assert.equal(found.state,'found');assert.equal(found.provenance.runId,B);
-}
-// A catalogFilms entry proves identity too.
-{
- const s=await read(make({root:programme(A,[],{catalogFilms:[film('tmdb_8',8)]})}));
- assert.equal(M.mirrorFilmIdentity(s,'8').state,'found');
-}
-// A contradictory identity KEY is unproven, never a 409: two ids claiming one TMDB id, or an entry whose own link disagrees with its id.
-{
- const two=await read(make({root:programme(A,[film('w1',5),film('w2',5)])}));
- assert.equal(M.mirrorFilmIdentity(two,'5').reason,'identity_key_contradiction');
- const mislinked=await read(make({root:programme(A,[{...film('tmdb_9',9),tmdbLink:link(10)}])}));
- assert.equal(M.mirrorFilmIdentity(mislinked,'9').reason,'identity_key_contradiction');
- const unresolved=await read(make({root:programme(A,[{id:'tmdb_11',tmdbId:'11',title:'X',tmdbLink:{status:'candidate'}}])}));
- assert.equal(M.mirrorFilmIdentity(unresolved,'11').state,'unproven','an unresolved link is no proof');
-}
 // The module itself cannot write: no PUT, delete or SQL in its source.
 import fs from 'node:fs';
 const source=fs.readFileSync('src/mirror-read.js','utf8').replace(/\/\/.*$/gm,'');
 assert.ok(!/\.(put|delete|prepare|batch)\(/.test(source),'mirror-read.js has no write call');
-console.log('mirror read: per-object validation, pointer/root skew, older-run only, corrupt objects, ABA, best-effort join, TMDB identity and contradictions passed');
+console.log('mirror read: per-object validation, pointer/root skew, older-run only, corrupt objects, ABA, best-effort join passed');

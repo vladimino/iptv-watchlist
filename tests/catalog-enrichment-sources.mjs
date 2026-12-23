@@ -20,7 +20,7 @@ const movie=(over={})=>({id:603,original_title:'The Matrix',release_date:'1999-0
  images:{posters:[{iso_639_1:'en',file_path:'/en.jpg',width:1000},{iso_639_1:'ru',file_path:'/ru-small.jpg',width:500},{iso_639_1:'ru',file_path:'/ru.jpg',width:2000},{iso_639_1:null,file_path:'/neutral.jpg',width:3000}]},...over});
 {
  const impl=fetchOf([['https://api.themoviedb.org/3/movie/603?'+X.TMDB_DETAIL_QUERY,json(200,movie())]]);
- assert.equal(X.TMDB_DETAIL_QUERY,'language=ru-RU&append_to_response=credits,translations,images&include_image_language=ru,en,null','ONE request shape: Russian first, with the tagged translations and image lists in the same call');
+ assert.equal(X.TMDB_DETAIL_QUERY,'language=ru-RU&append_to_response=credits,translations,images,alternative_titles&include_image_language=ru,en,null','ONE request shape: Russian first, with the tagged translations and image lists in the same call');
  const answer=await X.fetchTmdb(env,{id:'603',fetchImpl:impl});
  assert.equal(answer.status,'ok');
  assert.deepEqual(answer.fields,{year:1999,runtime:136,synopsis:'Хакер.',poster:'https://image.tmdb.org/t/p/w500/ru.jpg',url:'https://www.themoviedb.org/movie/603',genres:['Боевик','Фантастика']},'the Russian synopsis from the tagged translation, the wider Russian poster, the genres in the EXISTING vocabulary through the id table');
@@ -90,6 +90,7 @@ const movie=(over={})=>({id:603,original_title:'The Matrix',release_date:'1999-0
  assert.deepEqual(parse({images:{posters:[{iso_639_1:'en',file_path:'/en.jpg',width:100},{iso_639_1:null,file_path:'/n.jpg',width:900}]}}).observation.poster,{value:'https://image.tmdb.org/t/p/w500/en.jpg',language:'en',languageBasis:'explicit',coverage:'verified'},'English before language-neutral');
  assert.deepEqual(parse({images:{posters:[{iso_639_1:null,file_path:'/n.jpg',width:900}]}}).observation.poster,{value:'https://image.tmdb.org/t/p/w500/n.jpg',language:null,languageBasis:null,coverage:'verified'},'language-neutral before the top-level path');
  assert.deepEqual(parse({images:{posters:[]}}).observation.poster,{value:'https://image.tmdb.org/t/p/w500/top.jpg',language:null,languageBasis:null,coverage:'verified'},'the top-level path with no language as the last resort, never labelled');
+ assert.deepEqual(parse({alternative_titles:{titles:[{iso_3166_1:'RU',title:'Один'},{iso_3166_1:'US',title:'One'},{iso_3166_1:'KZ',title:' Два '}]}}).alternatives,['Один','Два'],'ADR 0279: Russian-language releases only');
  assert.deepEqual(parse({images:{posters:[{iso_639_1:'fr',file_path:'/top.jpg',width:100}]}}).observation.poster,{value:'https://image.tmdb.org/t/p/w500/top.jpg',language:'fr',languageBasis:'explicit',coverage:'verified'},'the last-resort top-level poster keeps the VERIFIED tag of the image that lists it, whatever the language: never ru or en by guess, never lost');
  assert.equal(parse({images:{posters:[{iso_639_1:'fr',file_path:'/other.jpg',width:100}]}}).observation.poster.language,null,'the same path with no listing is unknown, not tagged');
  assert.equal(parse({images:{posters:[{iso_639_1:'fra',file_path:'/top.jpg',width:100}]}}).observation.poster.language,null,'a tag that is not a two-letter language code is not kept');
@@ -165,6 +166,7 @@ const movie=(over={})=>({id:603,original_title:'The Matrix',release_date:'1999-0
 {
  const q=bindings=>fetchOf([['https://query.wikidata.org/sparql?format=json&query=',json(200,{results:{bindings}})]]);
  const label=value=>({label:{value}});
+ assert.deepEqual((await X.fetchWikidata(env,{tmdbId:'603',fetchImpl:q([{...label('Матрица'),alt:{value:'Матрица 1'}},{...label('Матрица'),alt:{value:'Матрица 1'}}])})).alternatives,['Матрица 1'],'ADR 0279: Russian aliases, once');
  assert.deepEqual((await X.fetchWikidata(env,{tmdbId:'603',fetchImpl:q([label('Матрица')])})).title,{status:'value',value:'Матрица'});
  assert.deepEqual((await X.fetchWikidata(env,{tmdbId:'603',fetchImpl:q([])})).title,{status:'absent'});
  assert.deepEqual((await X.fetchWikidata(env,{tmdbId:'603',fetchImpl:q([label('А'),label('Б')])})).title,{status:'ambiguous'});

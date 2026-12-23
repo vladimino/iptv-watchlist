@@ -1,4 +1,4 @@
-// AIR-499: marker-gated metadata.json consumers GET /api/catalog/film/<id>, GET /api/catalog/available and ratingsFilmLabels.
+// AIR-499: marker-gated metadata.json consumers GET /api/catalog/available and ratingsFilmLabels.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -76,35 +76,6 @@ function seedCatalog(){
 }
 
 const ask=async(route,env)=>{const r=await worker.fetch(new Request('https://iptv.vladimino.workers.dev'+route),{BUCKET:bucket,...env},{waitUntil(){}});return {status:r.status,body:await r.json()};};
-const getFilm=async(id,env)=>{const r=await worker.fetch(new Request('https://iptv.vladimino.workers.dev/api/catalog/film/'+id),{BUCKET:bucket,...env},{waitUntil(){}});return {status:r.status,body:await r.json()};};
-
-{
- seedCatalog();reads.length=0;
- const prepared=await getFilm('7',{DB:standin(database('prepared'),'prepared')});
- assert.equal(prepared.status,503,'prepared is not served (ADR 0162)');
- assert.ok(!reads.includes('metadata.json'),'prepared never reads metadata.json');
-}
-{
- seedCatalog();
- const open=await getFilm('7',{DB:standin(database('open'),'open')});
- assert.equal(open.status,200);
- assert.ok(!reads.includes('metadata.json'),'open does not read frozen metadata.json');
- assert.equal(open.body.film.poster,'https://a.example/p.jpg','D1 poster');
- assert.equal(open.body.film.letterboxdUrl,'https://letterboxd.com/film/heat-1995/');
-}
-{
- seedCatalog();
- const held=await getFilm('7',{DB:standin(database('held'),'held')});
- assert.equal(held.status,503);
- assert.equal(held.body.reason,'film_person_held');
- assert.ok(!reads.includes('metadata.json'),'held never falls back to R2 metadata.json');
-}
-{
- seedCatalog();
- const unread=await getFilm('7',{DB:standin(database('unknown-read'),'unknown-read')});
- assert.equal(unread.status,503);
- assert.equal(unread.body.reason,'film_person_unavailable');
-}
 
 {
  seedCatalog();
@@ -127,22 +98,6 @@ const getFilm=async(id,env)=>{const r=await worker.fetch(new Request('https://ip
  assert.equal(held.body.reason,'film_person_held');
 }
 
-{
- const file=database('open');seedCatalog();
- let gates=0;
- const env={BUCKET:bucket,DB:standin(file,'open',{onQuery:async text=>{if(/FROM film_person_authority/.test(text)){gates++;if(gates===2)sqlite(file,TO_HELD);}}})};
- const r=await getFilm('7',env);
- assert.equal(r.status,503);
- assert.equal(r.body.reason,'film_person_generation_moved');
-}
-{
- const file=database('open');seedCatalog();
- let gates=0;
- const env={BUCKET:bucket,DB:standin(file,'open',{onQuery:async text=>{if(/FROM film_person_authority/.test(text)){gates++;if(gates===3)sqlite(file,TO_HELD);}}})};
- const r=await getFilm('7',env);
- assert.equal(r.status,503,'open film rechecks the marker after predictionFreshness');
- assert.equal(r.body.reason,'film_person_generation_moved');
-}
 {
  const file=database('open');seedCatalog();
  let gates=0;

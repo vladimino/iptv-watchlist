@@ -26,7 +26,7 @@ migratedCopy(template);
 
 assert.equal(Settle.SETTLE_CEILING_MS,600000,'ADR 0232 decision 6: ten minutes');
 assert.equal(Settle.SETTLE_SLICE,5,'ADR 0232 five-film unit');
-assert.deepEqual([...Drain.ADDRESSED_PARTS],['core']);
+assert.deepEqual([...Drain.ADDRESSED_PARTS],['core','localization']);
 
 const CLOSED_MS=Date.parse('2026-12-21T10:00:00.000Z');
 const CLOSED=new Date(CLOSED_MS).toISOString();

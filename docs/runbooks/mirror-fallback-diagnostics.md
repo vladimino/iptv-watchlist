@@ -29,4 +29,4 @@ Read the D1 marker fields (`mirrorProgrammeRunId`, `mirrorEtag`, `mirrorWatchlis
 
 ## Not covered
 
-`GET /api/catalog/available`, `GET /api/enrichment/view`, ratings, predictions and the Discovery catalog are not degraded; a Discovery-only film that no mirror proves shows the neutral shell with a retry. Rollback of the code is a normal revert to D1-only serving and changes no stored data.
+`GET /api/catalog/available`, `GET /api/enrichment/view`, ratings, predictions, the Discovery catalog and every single-film read are not degraded (`GET /api/catalog/film/<tmdbId>` and its mirror film identity are retired, AIR-649); a film page whose read fails offers a retry. Rollback of the code is a normal revert to D1-only serving and changes no stored data.

@@ -46,8 +46,13 @@ async function textOf(response){
 }
 
 // ---- TMDB ----
+// ADR 0279: other Russian-language distribution titles. They are search inputs (`film_alias`), never a display title.
+const ALTERNATIVE_COUNTRIES=new Set(['RU','BY','KZ','KG']);
+const ALTERNATIVES_MAX=20;
+const alternativesOf=values=>[...new Set(values.filter(value=>typeof value==='string').map(value=>value.trim()).filter(Boolean))].slice(0,ALTERNATIVES_MAX);
+const tmdbAlternatives=list=>alternativesOf((Array.isArray(list?.titles)?list.titles:[]).filter(item=>ALTERNATIVE_COUNTRIES.has(item?.iso_3166_1)).map(item=>item.title));
 // ONE detail request shape for the producer's own fetch and every observer (the Discovery revalidation adds its existing `alternative_titles` to the same call): Russian first, with the tagged translations and image lists in it.
-export const TMDB_DETAIL_QUERY='language=ru-RU&append_to_response=credits,translations,images&include_image_language=ru,en,null';
+export const TMDB_DETAIL_QUERY='language=ru-RU&append_to_response=credits,translations,images,alternative_titles&include_image_language=ru,en,null';
 const isoYear=value=>{const match=/^(\d{4})/.exec(String(value||''));return match?Number(match[1]):null;};
 const plainObject=value=>!!value&&typeof value==='object'&&!Array.isArray(value);
 const hasId=item=>plainObject(item)&&(typeof item.id==='number'||(typeof item.id==='string'&&item.id!==''));
@@ -85,6 +90,7 @@ export function parseTmdb(json,id){
   observation:{...observation,poster:{...observation.poster,value:posterUrl}},
   credits:readCredits(json.credits),
   title:selectRussianTitle(json.translations),
+  alternatives:tmdbAlternatives(json.alternative_titles),
  };
 }
 export async function fetchTmdb(env,{id,coordinator=null,fetchImpl=fetch,timeoutMs=TIMEOUT_MS.tmdb}){
@@ -105,7 +111,7 @@ export async function fetchTmdb(env,{id,coordinator=null,fetchImpl=fetch,timeout
 // ---- Wikidata (the Russian film title, keyed by the TMDB id P4947) ----
 export async function fetchWikidata(env,{tmdbId,coordinator=null,fetchImpl=fetch,timeoutMs=TIMEOUT_MS.wikidata}){
  if(!/^[1-9]\d{0,11}$/.test(String(tmdbId)))return failedAnswer('invalid_anchor');
- const query='SELECT DISTINCT ?label WHERE { ?film wdt:P4947 "'+tmdbId+'". ?film rdfs:label ?label. FILTER(LANG(?label)="ru") } LIMIT 5';
+ const query='SELECT DISTINCT ?label ?alt WHERE { ?film wdt:P4947 "'+tmdbId+'". ?film rdfs:label ?label. FILTER(LANG(?label)="ru") OPTIONAL { ?film skos:altLabel ?alt. FILTER(LANG(?alt)="ru") } } LIMIT 50';
  const url='https://query.wikidata.org/sparql?format=json&query='+encodeURIComponent(query);
  // AIR-696: Wikimedia's User-Agent policy requires an identifying User-Agent; a Worker fetch sends none by default. Same client name the other Wikidata readers (src/sources.js) already send.
  const sent=await send({coordinator,fetchImpl,url,init:{headers:{accept:'application/sparql-results+json','user-agent':WIKIDATA_USER_AGENT}},timeoutMs});
@@ -118,7 +124,7 @@ export async function fetchWikidata(env,{tmdbId,coordinator=null,fetchImpl=fetch
  if(!Array.isArray(bindings))return failedAnswer('unexpected_document',{httpStatus:response.status});
  const labels=[...new Set(bindings.map(item=>typeof item?.label?.value==='string'?item.label.value.trim():'').filter(Boolean))];
  const title=labels.length===0?{status:'absent'}:labels.length===1?{status:'value',value:labels[0]}:{status:'ambiguous'};
- return {status:'ok',httpStatus:response.status,fields:{},credits:{status:'ok',items:[]},title,hints:[]};
+ return {status:'ok',httpStatus:response.status,fields:{},credits:{status:'ok',items:[]},title,alternatives:alternativesOf(bindings.map(item=>item?.alt?.value)),hints:[]};
 }
 
 // ---- Letterboxd: the page agreement contract (decision 2) ----

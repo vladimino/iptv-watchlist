@@ -5,7 +5,7 @@
 // their own retirement. No write.
 import {database,many,readAuthority} from './film-person-authority.js';
 import {readFilm} from './personal-facts.js';
-import {readPersonalConsumerAuthority,readPersonalConsumerTerms,readFindsPersonalExclusions,applyFilmPagePersonal,attachPersonalToEntries,readFooterPersonalCounts,diagnosticsRatingDisposition} from './personal-consumers.js';
+import {readPersonalConsumerAuthority,readPersonalConsumerTerms,readFindsPersonalExclusions,attachPersonalToEntries,readFooterPersonalCounts,diagnosticsRatingDisposition} from './personal-consumers.js';
 
 const TMDB_KEY=/^tmdb_([1-9]\d{0,11})$/;
 const LID=/^[A-Za-z0-9_-]{1,80}$/;
@@ -135,23 +135,6 @@ export async function findsPersonalRoute(env,catalog){
   }
   const items=await resolveConsumerItems(env,addresses);
   return await readFindsPersonalExclusions(env,items);
- }catch{return {state:'unavailable',reason:'unavailable'};}
-}
-
-export async function filmPagePersonalRoute(env,page,{tmdbId,letterboxd=null}={}){
- const authority=await consumerAuthority(env);
- if(authority.authority==='legacy')return {state:'legacy',page};
- if(authority.authority!=='d1')return {state:'unavailable',reason:authority.reason||'unavailable'};
- if(await identityUnavailable(env))return {state:'unavailable',reason:'unavailable'};
- try{
-  const key='tmdb_'+tmdbId;
-  const [item]=await resolveConsumerItems(env,[{key,tmdbId:String(tmdbId),letterboxd}]);
-  const terms=await readPersonalConsumerTerms(env,[item||{key,filmId:null,sourceKeys:[]}],{needListing:false});
-  if(terms.state==='legacy')return {state:'legacy',page};
-  if(terms.state!=='ok')return {state:'unavailable',reason:terms.reason||'unavailable'};
-  const read=terms.terms.get(item?.key||key)?.read;
-  if(!read)return {state:'unavailable',reason:'unavailable'};
-  return {state:'ok',page:applyFilmPagePersonal(page,read)};
  }catch{return {state:'unavailable',reason:'unavailable'};}
 }
 

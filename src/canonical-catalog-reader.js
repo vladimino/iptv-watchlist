@@ -15,7 +15,7 @@
 import {CANONICAL_CREDIT_SELECTION_SQL,CREDIT_SELECTION_SQL,PERSON_NAME_FACTS_SQL,PERSON_ORIGINAL_SQL,database,failed,many,one,readAuthority,readBatch,readServedMarker,readSource} from './film-person-authority.js';
 import {resolvePersonId} from './canonical-person-key.js';
 import {declaredLanguage} from './localization-sources.js';
-import {canonicalCreditName} from './domain/canonical-person-read-model.js';
+import {canonicalCreditName,dictionaryNameStatus} from './domain/canonical-person-read-model.js';
 import {FILMOGRAPHY_MAX_LIMIT,readCanonicalPerson,readPersonFilmography} from './canonical-person-reader.js';
 
 export const ADMISSION_READ_CHUNK=80;
@@ -67,6 +67,12 @@ export async function readAdmissions(env,ids){
 }
 
 const MOVIE_ID=/^[1-9]\d{0,11}$/;
+// The rule of the admission writer over ALL claim rows of ONE typed id: any row that is not the single owner's own trusted, non-conflicting one holds the identity. Read by the film route and by the Admin live reader (ADR 0273).
+export function typedClaimVerdict(rows){
+ const isOwn=row=>Number(row.trusted)===1&&Number(row.conflicting)===0,owner=rows.find(isOwn)?.film_id??null;
+ if(rows.some(row=>!(isOwn(row)&&row.film_id===owner)))return {state:'conflict',owner:null};
+ return owner===null?{state:'absent',owner:null}:{state:'found',owner};
+}
 // The owner's retirement ledger (append-only): a retire of a movie id that no restore supersedes retires it, whatever Film row exists. Read by the film route and by POST /api/started.
 const RETIREMENT_SQL="SELECT 1 AS hit FROM tmdb_retirement_decision r WHERE r.movie_id=? AND r.kind='retire' AND NOT EXISTS (SELECT 1 FROM tmdb_retirement_decision s WHERE s.supersedes_seq=r.seq) LIMIT 1";
 // AIR-475. The canonical Film behind one typed TMDB movie id, answered from D1 only: {state:'absent'|'retired'|'conflict'|'found',film?}. The film route calls it at `open`
@@ -88,10 +94,9 @@ export async function catalogCanonicalFilmFromD1(env,tmdbId,options={}){
   if(retired)result={state:'retired'};
   else{
    const rows=await many(db,'SELECT film_id,trusted,conflicting FROM film_external_id WHERE scheme=? AND value=?',[scheme,tmdbId]);
-   // The rule of the admission writer: ALL claims of the typed id are read; any claim that is not the one owner's own trusted, non-conflicting row holds the identity.
-   const isOwn=row=>Number(row.trusted)===1&&Number(row.conflicting)===0,owner=rows.find(isOwn)?.film_id??null;
-   if(rows.some(row=>!(isOwn(row)&&row.film_id===owner)))result={state:'conflict'};
-   else if(owner===null)result={state:'absent'};
+   // ALL claims of the typed id are read and judged by the shared rule.
+   const {state,owner}=typedClaimVerdict(rows);
+   if(state!=='found')result={state};
    else if(await one(db,'SELECT 1 AS hit FROM film_redirect WHERE from_id=? LIMIT 1',[owner]))result={state:'retired'};
    else result=options?.identityOnly?{state:'found'}:await canonicalFilmPage(env,db,owner,tmdbId,options,scheme);
   }
@@ -1032,8 +1037,7 @@ export async function catalogPeopleFromD1(env,ids,gate){
     if(out[role])continue;
     let named;try{named=canonicalCreditName(row,declaredLanguage);}catch{throw failed('canonical_read_unavailable');}
     if(!named.accepted)continue;
-    const reviewed=named.status==='owner'||named.status==='external';
-    out[role]={name:named.accepted,status:reviewed?'reviewed':'provisional',canonicalStatus:named.status,...(named.conflicts&&named.conflicts.length?{conflict:true}:{}),...(named.status==='owner'?{authority:'owner'}:{})};
+    out[role]={name:named.accepted,status:dictionaryNameStatus(named.status),canonicalStatus:named.status,...(named.conflicts&&named.conflicts.length?{conflict:true}:{}),...(named.status==='owner'?{authority:'owner'}:{})};
     continue;
    }
    const role=row.role_id;
@@ -1328,11 +1332,9 @@ export async function catalogMetadataTextByFilmId(env,filmIds,gate){
 // (stays as it is: an independent mirror, an input artifact, an immutable source or receipt, view-index prediction retention). Plain data, no imports: the computed handoff readiness
 // (P6) consumes it. `moved:true` means the reader is marker-gated and reads D1 at open (proved by tests/canonical-catalog-titles.mjs, tests/canonical-catalog-metadata.mjs, tests/canonical-admin-dictionaries.mjs, tests/canonical-footer-export.mjs or tests/catalog-film.mjs).
 export const CANONICAL_READER_REGISTRY=[
- {name:'catalog film route canonical fallback (identity claim, retirements, metadata, credits)',file:'src/worker.js',class:'freeze',moved:true},
  {name:'/api/d1/* catalog routes',file:'src/catalog-d1.js',class:'freeze',moved:true},
  {name:'GET /api/programme titles.json',file:'src/worker.js',class:'freeze',moved:true},
  {name:'GET /api/watchlist titles.json',file:'src/worker.js',class:'freeze',moved:true},
- {name:'catalog film route optional metadata.json',file:'src/worker.js',class:'freeze',moved:true},
  {name:'POST /api/started film identity (was metadata.json and programme.json)',file:'src/worker.js',class:'freeze',moved:true},
  {name:'catalog available route metadata.json',file:'src/worker.js',class:'freeze',moved:true},
  {name:'GET /api/events film titles (AIR-721, presentation only)',file:'src/worker.js',class:'freeze',moved:true},

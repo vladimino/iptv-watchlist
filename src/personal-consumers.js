@@ -152,11 +152,9 @@ export async function readFindsPersonalExclusions(env,items){
  return authored.state==='ok'?findsPersonalExclusions(authored):authored;
 }
 
-// ---- Film Page API and enrichment view: the typed fields ----
+// ---- enrichment view: the typed fields ----
 // `watched` is true, false or the string "unknown" (never a boolean false for missing); `rating` is known/none/unknown with
-// its value only when known. Facts stay hidden exactly when the typed read hides them. The Film Page adapter keeps the legacy
-// `actualRating` as a derived compat shadow (known value or null) beside the typed `rating`; every non-Personal field of the
-// page is preserved untouched.
+// its value only when known. Facts stay hidden exactly when the typed read hides them.
 export function personalFieldsOf(read){
  return {
   watched:read.watched.state==='known'?read.watched.value:'unknown',
@@ -166,9 +164,6 @@ export function personalFieldsOf(read){
   coverage:read.coverage,
   history:read.history,
  };
-}
-export function applyFilmPagePersonal(page,read){
- return {...page,...personalFieldsOf(read),actualRating:read.rating.state==='known'?read.rating.value:null};
 }
 export function personalViewEntry(read){return personalFieldsOf(read);}
 // Attach the typed entry to every enrichment-view entry by its addressed key, deriving the legacy compat shadows from the

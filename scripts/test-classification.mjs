@@ -61,6 +61,22 @@ export const FILES={
  "admin-limbo-api.mjs": {
   "suite": "core"
  },
+ "admin-live-film-queues-mutation.mjs": {
+  "suite": "non-functional",
+  "kind": "mutation",
+  "note": "AIR-1024: one-rule mutants of the live Film queue routes in the built bundle; each is killed by admin-live-film-queues."
+ },
+ "admin-live-film-queues.mjs": {
+  "suite": "core"
+ },
+ "admin-live-reader-mutation.mjs": {
+  "suite": "non-functional",
+  "kind": "mutation",
+  "note": "AIR-1023: one-rule mutants of the unbundled Admin live reader; each is killed by admin-live-reader."
+ },
+ "admin-live-reader.mjs": {
+  "suite": "core"
+ },
  "admin-limbo-page.mjs": {
   "suite": "core"
  },
@@ -478,6 +494,9 @@ export const FILES={
   "suite": "core"
  },
  "canonical-person-name-link-production.mjs": {
+  "suite": "core"
+ },
+ "canonical-person-name-link-rearm.mjs": {
   "suite": "core"
  },
  "canonical-person-admin-identity.mjs": {
@@ -2464,6 +2483,15 @@ export const FILES={
  "person-search-index-builder.mjs": {
   "suite": "core"
  },
+ "person-search-index-inputs-golden.mjs": {
+  "suite": "core",
+  "note": "AIR-1034: golden digests of the stored Person search unit derived from fixture records through the writer's reads and the builder, pinned per builder version."
+ },
+ "person-search-index-inputs-golden-mutation.mjs": {
+  "suite": "non-functional",
+  "kind": "mutation",
+  "note": "Every assertion is that a one-rule mutant of a module feeding the Person search builder is reported by the golden guard."
+ },
  "person-search-index-schema.mjs": {
   "suite": "core"
  },
@@ -2974,7 +3002,13 @@ export const FILES={
  "letterboxd-diary.mjs": {
   "suite": "core"
  },
+ "letterboxd-diary-feed.mjs": {
+  "suite": "core"
+ },
  "letterboxd-facts.mjs": {
+  "suite": "core"
+ },
+ "letterboxd-feed-fixture.mjs": {
   "suite": "core"
  },
  "letterboxd-identity-resolve.mjs": {

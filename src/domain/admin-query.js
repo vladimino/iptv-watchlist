@@ -99,7 +99,8 @@ function queueMatch(record, queue) {
   if (queue === 'identity-rejected') return record?.identity?.status === 'rejected';
   if (queue === 'metadata-missing') return record?.metadata?.status === 'missing';
   if (queue === 'metadata-stale') return record?.metadata?.status === 'stale';
-  if (queue === 'metadata-failed') return record?.metadata?.status === 'failed';
+  // ADR 0273: a live record carries `failed` beside `status`, because missing and failed are separate predicates there.
+  if (queue === 'metadata-failed') return record?.metadata?.status === 'failed' || record?.metadata?.failed === true;
   if (queue === 'fingerprint-not-current') return record?.fingerprint?.status !== 'current';
   if (queue === 'prediction-not-current') return record?.prediction?.status !== 'current';
   if (queue === 'external-id-conflict') return (record?.externalIds || []).some(item => item?.conflicting === true);
@@ -316,6 +317,21 @@ export function filmQueueCounts(records) {
 
 export function personQueueCounts(records) {
   return queueCounts(records, PERSON_QUEUES);
+}
+
+// ADR 0273: one batch of a live keyset. The queue predicate and, with a query, the same text match as the search, in the ORDER of the records (the stored key), with no snapshot cursor of its own.
+export function filmQueueMatches(records, queue, query) {
+  if (!Array.isArray(records) || !FILM_QUEUES.has(queue)) return [];
+  const normalized = fold(query);
+  const tokens = normalized ? normalized.split(' ') : [];
+  const rows = records.filter(record => record && typeof record === 'object' && queueMatch(record, queue) && (!tokens.length || matchRank(record, 'film', normalized, tokens) !== null));
+  if (!tokens.length) return rows;
+  const titles = new Map();
+  for (const row of rows) {
+    const title = fold(row.preferred);
+    if (title) titles.set(title, (titles.get(title) || 0) + 1);
+  }
+  return rows.map(row => ({...row, collision: (titles.get(fold(row.preferred)) || 0) > 1}));
 }
 
 export function getFilm(records, id) {
