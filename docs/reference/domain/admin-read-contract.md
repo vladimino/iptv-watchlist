@@ -338,7 +338,7 @@ Current behavior for the **Film quality queues** since [AIR-1024](https://trello
 
 ### The live reader (AIR-1023) and the Film queues (AIR-1024)
 
-`src/admin-live-reader.js` implements the population and fact reads of ADR 0273. `build.mjs` bundles it as `AdminLiveReader`; the Film half of `GET /api/admin/overview` and `GET /api/admin/films` call it ([route contract](../api/admin.md#routes)). It reads only D1 and writes nothing. It takes no pin; every gate refusal (`film_person_held`, `film_person_unavailable`, `film_person_generation_moved`, `person_authority_legacy`, `programme_unavailable`) throws for the caller to answer as a typed 503.
+`src/admin-live-reader.js` implements the population and fact reads of ADR 0273. `build.mjs` bundles it as `AdminLiveReader`; the Film half of `GET /api/admin/overview` and `GET /api/admin/films` call it ([route contract](../api/admin.md#routes)), and so does the [title review record](../api/admin.md#review-record-air-1027) (slice S5, AIR-1027: `readAdminLiveReview`). It reads only D1 and writes nothing. It takes no pin; every gate refusal (`film_person_held`, `film_person_unavailable`, `film_person_generation_moved`, `person_authority_legacy`, `programme_unavailable`) throws for the caller to answer as a typed 503.
 
 The Film queues are `localization-missing`, `localization-provisional`, `localization-conflict`, `identity-unresolved`, `metadata-missing`, `metadata-failed` and `external-id-conflict`, plus `fingerprint-not-current` and `prediction-not-current`, which are visible and unavailable (`predictions_domain_not_read`). `identity-ambiguous`, `identity-rejected` and `metadata-stale` were removed. The table of queue codes above still describes the Person queues and the pure library.
 
@@ -346,6 +346,7 @@ The Film queues are `localization-missing`, `localization-provisional`, `localiz
 | --- | --- |
 | `readAdminLiveProgramme(env, {kind, aliases})` | every programme record of one kind under one gate: `{kind, runId, readAt, items, unavailable}` |
 | `readAdminLivePopulation(env, {kind, population, after, limit})` | one keyset page of at most 500: `{kind, population, runId, readAt, items, next}`. Programme Films are keyed by the stored member key; programme People and both all-catalogue lists by canonical id. `next` is null only at exhaustion. |
+| `readAdminLiveReview(env, {filmId} or {storedId})` | the one mapped `programme` member of a Film by point reads: `member` with its facts and stored title aliases, `not_member` or `ambiguous` |
 | `readAdminLiveFilms(env, members, {runId})` | records in the shape `src/domain/admin-query.js` judges, plus `unavailable` |
 | `readAdminLiveNameFacts(env, personIds, {aliases})` | per Person the shared preferred name, the key states of the canonical Person card, or `redirected` / `not_found`; four statements per batch, one more for aliases |
 | `readAdminLivePeople(env, personIds, {aliases, runId})` | the queue-library records over those facts |

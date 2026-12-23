@@ -164,7 +164,7 @@ const ids = list => JSON.stringify(Array.from(list, item => item.id));
   assert.equal(cold.mode, 'ready', 'a cold programme does not hide the canonical results');
   assert.equal(ids(cold.filmResults), JSON.stringify(['film:n1']));
   assert.equal(cold.canonicalDetail.verdict, 'found');
-  assert.equal(cold.canonicalDetail.review.state, 'not_in_snapshot', 'the overlay answers by its own snapshot read, independent of the failed overview');
+  assert.equal(cold.canonicalDetail.review.state, 'not_in_snapshot', 'the overlay answers by its own point read, independent of the failed overview');
   assert.equal(cold.partial.overview, 'programme_unavailable');
   assert.equal(cold.partial.people, undefined, 'AIR-982 S5: the Person group is the canonical Person search, not a snapshot answer');
   assert.equal(cold.personCanonical.state, 'unavailable', 'the Person reader is not loaded in this context: a typed state, not a page failure');

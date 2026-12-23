@@ -1,5 +1,5 @@
-// AIR-1023 / ADR 0273 (slice S1). The Admin live read of the owning D1 facts: population and per-record facts, by bounded reads. build.mjs bundles it as `AdminLiveReader`; the Film queues
-// (slice S2, src/admin/read.js) call it, the Person queues, the review record and the archive preview follow in their slices. SELECTs only: no write, no R2, no provider call, no snapshot, pin or read model.
+// AIR-1023 / ADR 0273. The Admin live read of the owning D1 facts: population and per-record facts, by bounded reads. build.mjs bundles it as `AdminLiveReader`; the Film queues (slice S2) and the
+// title review record (slice S5, AIR-1027: `readAdminLiveReview`) of src/admin/read.js call it, the Person queues and the archive preview follow in their slices. SELECTs only: no write, no R2, no provider call, no snapshot, pin or read model.
 // Admin states no rule of its own here. Titles come from the shared display title resolver (ADR 0243), Person names from the shared name policy, key holders from the canonical Person key rule, Film claims
 // from the admission writer's claim rule, and the queue predicates stay in src/domain/admin-query.js: the records below have the shape that library reads.
 // The owner-review overlay is today's own: `adminPersonSubject` / `adminApplyOwnerFilm` (src/admin/read.js) over `personView` (src/domain/film-person.js) and the shared `reconcilePersonName`. Those sources are
@@ -257,6 +257,45 @@ async function filmRecords(env,gate,members,reviews,copy){
  });
  return {items,unavailable};
 }
+
+// ---- the review subject of one Film (slice S5: ADR 0273 section 6) ----
+
+const CLAIM_KEY={letterboxd:value=>value,tmdb:value=>'tmdb_'+value,tmdb_tv:value=>'tmdb_tv:'+value};
+const TITLE_ALIAS_KINDS=['title','merged_title','merged_owner_candidate'];
+const MEMBERS_SQL="SELECT m.film_id AS key FROM json_each(?) j CROSS JOIN published_epg_member m ON m.programme_run_id=? AND m.kind='programme' AND m.film_id=j.value";
+// The facts of the one `programme` member of the current published run that maps to a Film, asked by `filmId` (the card) or by the stored member key (the title review command). Point reads only:
+// no programme document, no credits, no whole membership. -> {state:'member', key, filmId, facts, aliases} | {state:'not_member'} | {state:'ambiguous'} (more than one member maps to the Film:
+// no subject is chosen). A fact domain that could not be read throws: a review is never built over a partial record.
+export async function readAdminLiveReview(env,{filmId=null,storedId=null}={}){
+ if((filmId===null)===(storedId===null)||typeof (filmId??storedId)!=='string')throw failed('admin_live_invalid');
+ const gate=await filmGate(env),db=database(env);
+ const live=await currentGeneration(env);
+ if(!live?.programmeRunId)throw failed('programme_unavailable');
+ const done=async answer=>{await filmStill(env,gate);return answer;};
+ const membersOf=async keys=>(await read(db,MEMBERS_SQL,[json(keys),live.programmeRunId])).map(row=>row.key);
+ let target=filmId;
+ if(storedId!==null){
+  if(!(await membersOf([storedId])).length)return done({state:'not_member'});
+  target=(await mapKeys(db,[storedId]))[0].filmId;
+  if(target===null)return done({state:'not_member'});
+ }
+ // Every key a member of this Film can be stored under: its id and the keys its claims spell. Each found member is mapped by the same rule as the queues.
+ const claims=await read(db,'SELECT c.scheme AS scheme,c.value AS value FROM film_external_id c WHERE c.film_id=?',[target]);
+ const spelled=[...new Set([target,...claims.filter(row=>CLAIM_KEY[row.scheme]).map(row=>CLAIM_KEY[row.scheme](String(row.value)))])];
+ const found=await membersOf(spelled);
+ const members=found.length?(await mapKeys(db,found)).filter(item=>item.filmId===target):[];
+ if(!members.length||(storedId!==null&&!members.some(item=>item.key===storedId)))return done({state:'not_member'});
+ if(members.length>1)return done({state:'ambiguous'});
+ // No owner review here: the caller applies today's overlay, of the revision it will write against.
+ const {items,unavailable}=await filmRecords(env,gate,members,{films:{},people:{}},null);
+ const unread=LOCALIZATION_QUEUES.map(code=>unavailable[code]).find(Boolean);
+ if(unread)throw failed(unread);
+ if(items[0].state)return done({state:'not_member'});
+ const aliases=(await read(db,'SELECT a.kind AS kind,a.value AS value,a.provenance_json AS provenance_json FROM film_alias a WHERE a.film_id=? ORDER BY a.kind,a.value',[target]))
+  .filter(row=>TITLE_ALIAS_KINDS.includes(row.kind)).map(row=>({value:row.value,provenance:parsed(row.provenance_json)}));
+ return done({state:'member',key:members[0].key,filmId:target,facts:items[0],aliases});
+}
+function parsed(value){try{return value?JSON.parse(value):null;}catch{return null;}}
 
 // ---- Person facts (section 7) ----
 

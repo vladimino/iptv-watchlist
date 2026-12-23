@@ -493,7 +493,7 @@ writeAtomic('dist/server/index.js',[
  scopePersonIdentity(['src/domain/canonical-person.js','src/domain/person-identity-projection.js']),
  fs.readFileSync('src/catalog-d1.js','utf8'),
  scopedImports('src/domain/admin-query.js','AdminQuery','const {normalizeFilmSearchText:fold}=FilmSearch;'),
- // ADR 0273: the live Admin reader over the owning D1 facts; the Film queues of src/admin/read.js use it (AIR-1024).
+ // ADR 0273: the live Admin reader over the owning D1 facts; the Film queues (AIR-1024) and the review record (AIR-1027) of src/admin/read.js use it.
  scopedImports('src/admin-live-reader.js','AdminLiveReader','const {PROGRAMME_CREDITS_SQL,programmeHolders,PERSON_NAME_FACTS_SQL,PERSON_ORIGINAL_SQL,database,failed,many,readAuthority,readServedMarker,readSource}=FilmPersonAuthority;\n'+
   'const {typedClaimVerdict}=CanonicalCatalogReader;\n'+
   'const {displayTitles}=CanonicalReadModel;\n'+

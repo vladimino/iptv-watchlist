@@ -29,6 +29,7 @@ const targets=file=>harness(file,([name,from],scope,group)=>({name,file:group.so
 const HARNESSES=[
  harness('admin-live-reader-mutation',FIXED('src/admin-live-reader.js')),
  harness('admin-live-film-queues-mutation',FIXED('src/admin/read.js')),
+ harness('admin-live-review-mutation',FIXED('src/admin-live-reader.js')),
  harness('admin-person-merge-mutation',PATH_FIRST),
  harness('admin-person-queue-mutation',PATH_FIRST),
  harness('person-search-index-inputs-golden-mutation',PATH_FIRST),

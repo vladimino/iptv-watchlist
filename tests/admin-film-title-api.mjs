@@ -6,6 +6,7 @@ import vm from 'node:vm';
 import assert from 'node:assert/strict';
 import {webcrypto} from 'node:crypto';
 import {scoped,scopedImports} from '../scripts/bundle-scope.mjs';
+import {standinLiveReader} from './support/admin-live-standin.mjs';
 
 const routeSource = fs.readFileSync('src/admin/film-title-route.js', 'utf8');
 assert.match(routeSource, /etagMatches/);
@@ -84,6 +85,11 @@ function seed({overlay = true} = {}) {
     etags.set(OVERLAY, 'reviews-0');
   }
 }
+// The persisted title variants of the Film: what `film_alias` would hold.
+context.AdminLiveReader = standinLiveReader(() => records.get(programmeKey)?.films || [], {
+  titleOf: () => ({tier: 'reviewed', value: DICTIONARY, source: 'dictionary'}),
+  aliasesOf: () => [{value: 'Из словаря', provenance: {source: 'dictionary'}}, {value: 'Прокатное имя', provenance: {source: 'programme'}}],
+});
 const snapshotText = key => JSON.stringify(records.get(key));
 async function call(path, {method = 'GET', body, headers = {}} = {}) {
   const response = await worker.fetch(new Request(ORIGIN + path, {method, headers, body: body == null ? undefined : JSON.stringify(body)}), env, execution);

@@ -8,6 +8,7 @@ import assert from 'node:assert/strict';
 import {webcrypto} from 'node:crypto';
 import {bundleAdmin} from '../src/admin/bundle.js';
 import {scoped,scopedImports} from '../scripts/bundle-scope.mjs';
+import {standinLiveReader} from './support/admin-live-standin.mjs';
 
 const html = fs.readFileSync('public/admin.html', 'utf8');
 const page = fs.readFileSync('public/return-home.js', 'utf8') + '\n' + fs.readFileSync('public/admin.js', 'utf8');
@@ -191,6 +192,9 @@ workerContext.FilmDetailRoute = {
     };
   },
 };
+workerContext.AdminLiveReader = standinLiveReader(() => canonicalCorpus, {
+  titleOf: film => (film.titleStatus === 'verified' || film.id === 'north' ? {tier: 'reviewed', value: film.titleRu || film.title, source: 'dictionary'} : film.titleRu ? {tier: 'automatic', value: film.titleRu, source: 'wikidata'} : {tier: 'none', value: null, source: null}),
+});
 workerContext.FilmAggregateResolver = {
   IDENTITY_FENCE_STATEMENTS: 1,
   createStatementBudget() { return {reserve() { return true; }}; },
@@ -207,6 +211,7 @@ const liveRecord = film => ({id: 'film:' + film.id, storedId: film.id, key: film
   localizationConflicts: [], externalIds: []});
 const liveAt = '2026-10-29T10:00:00.000Z';
 workerContext.AdminLiveReader = {
+  ...workerContext.AdminLiveReader, // the review record stand-in above (AIR-1027)
   async readAdminLiveProgramme() { return {items: canonicalCorpus.map(liveRecord), unavailable: {}, runId: 'live-run', readAt: liveAt}; },
   async readAdminLivePopulation(_env, {after}) {
     return {items: canonicalCorpus.map(liveRecord).filter(record => after === null || record.key > after).sort((a, b) => (a.key < b.key ? -1 : 1)), next: null, runId: 'live-run', readAt: liveAt};

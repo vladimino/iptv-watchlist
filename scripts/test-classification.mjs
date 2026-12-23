@@ -77,6 +77,14 @@ export const FILES={
  "admin-live-reader.mjs": {
   "suite": "core"
  },
+ "admin-live-review-mutation.mjs": {
+  "suite": "non-functional",
+  "kind": "mutation",
+  "note": "AIR-1027: one-rule mutants of the title review point read; each is killed by admin-live-review."
+ },
+ "admin-live-review.mjs": {
+  "suite": "core"
+ },
  "admin-limbo-page.mjs": {
   "suite": "core"
  },
