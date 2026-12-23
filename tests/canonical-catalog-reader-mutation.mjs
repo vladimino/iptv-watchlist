@@ -1,6 +1,5 @@
 // AIR-374 P4: mutation check of the marker-gate logic of the fail-closed Film/Person readers: src/canonical-catalog-reader.js (the gate and the D1 admission fallback),
-// the /api/d1/* gate in src/catalog-d1.js (both tested by tests/canonical-catalog-reader.mjs) and the marker branch of catalogArchiveFallback in src/worker.js (tested by
-// tests/catalog-film.mjs). Each mutant is a copy of ONE file with ONE guard removed or inverted; the file's test, pointed at the mutant through an environment variable, must FAIL.
+// and the /api/d1/* gate in src/catalog-d1.js (both tested by tests/canonical-catalog-reader.mjs). Each mutant is a copy of ONE file with ONE guard removed or inverted; the file's test, pointed at the mutant through an environment variable, must FAIL.
 // A surviving mutant is a guard no test depends on; a mutant that does not load is BROKEN and fails this check. Mutants are written outside the repository tree and removed afterwards.
 import assert from 'node:assert/strict';
 import {spawn} from 'node:child_process';
@@ -9,7 +8,6 @@ import os from 'node:os';
 import path from 'node:path';
 import {pathToFileURL} from 'node:url';
 
-const FIND="return {state:'found',film:";
 const READER=[
  ['gate names d1 only for an open source',"mode:source==='d1'?'d1':'existing'","mode:'existing'"],
  ['gate consults readSource (held/unknown refuse)',"const source=readSource(gate);\n return {mode","const source=gate.state==='open'?'d1':'r2';\n return {mode"],
@@ -53,15 +51,9 @@ const CATALOG_D1=[
  ['a failed re-read refuses',"}catch(error){return refuse(error);}\n }\n return response;","}catch(error){}\n }\n return response;"],
  ['the re-read follows the overlay'," }\n if(first){\n  // The marker is read again"," }\n if(false){\n  // The marker is read again"],
 ];
-const WORKER=[
- ['open reads D1, not R2',"if(gate.state==='open')return CanonicalCatalogReader.catalogCanonicalFilmFromD1(env,tmdbId);",''],
- ['held and unknown never reach R2',"if(!gate.r2Allowed){const error","if(false){const error"],
- ['the new refusal codes are a 503',"'film_person_generation_moved','canonical_read_unavailable','admission_unavailable','canonical_read_not_authoritative']","]"],
-];
 const TARGETS=[
  {source:'src/canonical-catalog-reader.js',test:'tests/canonical-catalog-reader.mjs',variable:'CANONICAL_CATALOG_READER_MODULE',only:'reader',url:true,mutants:READER},
  {source:'src/catalog-d1.js',test:'tests/canonical-catalog-reader.mjs',variable:'CATALOG_D1_MODULE',only:'route',url:true,mutants:CATALOG_D1},
- {source:'src/worker.js',test:'tests/catalog-film.mjs',variable:'CATALOG_WORKER_FILE',url:false,mutants:WORKER},
 ];
 const dir=fs.mkdtempSync(path.join(os.tmpdir(),'canonical-catalog-mutants-'));
 assert.ok(path.relative(process.cwd(),dir).startsWith('..'),'the mutants are written outside the repository tree');
@@ -71,7 +63,6 @@ const run=(test,variable,value,only)=>new Promise(resolve=>{
  let err='';child.stderr.on('data',chunk=>{err+=chunk;});
  child.on('close',code=>resolve({code,broken:/SyntaxError|ERR_MODULE_NOT_FOUND|does not provide an export/.test(err)?err.slice(0,300):null}));
 });
-void FIND;
 try{
  const queue=[];
  for(const target of TARGETS){
@@ -100,7 +91,7 @@ try{
  await Promise.all(workers);
  assert.deepEqual(broken,[],'broken mutants prove nothing');
  assert.deepEqual(survivors,[],'mutants that no test kills: '+survivors.join(', '));
- assert.equal(killed,READER.length+CATALOG_D1.length+WORKER.length);
- console.log('canonical-catalog-reader-mutation: ok ('+READER.length+' reader, '+CATALOG_D1.length+' /api/d1 gate and '+WORKER.length+' worker mutants killed)');
+ assert.equal(killed,READER.length+CATALOG_D1.length);
+ console.log('canonical-catalog-reader-mutation: ok ('+READER.length+' reader and '+CATALOG_D1.length+' /api/d1 gate mutants killed)');
 }finally{fs.rmSync(dir,{recursive:true,force:true});}
 assert.ok(!fs.existsSync(dir));

@@ -376,8 +376,7 @@ const resolvedDisplay=async ids=>({titles:new Map(ids.map(id=>[id,{value:'Жар
  assert.equal(bumped.htmlStatus,200);
  assert.equal(bumped.filmId,undefined);
  const numeric=await world.worker.fetch(new Request('https://iptv.vladimino.workers.dev/api/catalog/film/11'),{DB:worldDb,BUCKET:memBucket},{waitUntil(){}});
- const numericBody=await numeric.json();
- assert.notEqual(numericBody.contract,'film-detail/1','the numeric catalog API stays the legacy envelope');
+ assert.equal(numeric.status,404,'the numeric per-TMDB route is retired (AIR-649)');
  const lidApi=await world.worker.fetch(new Request('https://iptv.vladimino.workers.dev/api/catalog/film-id/12345678'),{DB:worldDb,BUCKET:memBucket},{waitUntil(){}});
  const lidBody=await lidApi.json();
  assert.equal(lidBody.contract,'film-detail/1');

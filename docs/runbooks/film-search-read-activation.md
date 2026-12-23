@@ -51,6 +51,8 @@ Acceptance steps, each a separate owner decision: (1) the Film title selector is
 
 ### Operation A — compatible registration (code deploy)
 
+> **AIR-649 (retired route):** this operation is a historical plan. `GET /api/catalog/film/<digits>` and `catalogFilmRoute`, named below, no longer exist; the film page reads `GET /api/catalog/film-id/<segment>` and the smoke no longer asks the numeric route.
+
 One reviewed commit after its own owner GO. It does **not** replace `catalogFilmRoute` with `filmDetailVerdict`. The numeric API the SPA already calls keeps its body and its optional context.
 
 **Two URLs, one identity read.** `parseTypedFilmId` treats an all-digit segment as a Letterboxd id. `GET /api/catalog/film/<digits>` matching `CATALOG_FILM_TMDB` stays `catalogFilmRoute`: JSON `status`, and on `found` `film.tmdbId` and `film.canonicalIdentity` of `tmdb:<digits>`, plus the optional programme, Watchlist, metadata and prediction context that route already returns. `ensureCatalogFilm` keeps requiring those three fields. A `film-detail/1` body on that URL is a failed deploy. An all-digit Letterboxd id is never requested there.
@@ -78,7 +80,7 @@ The expected old-versus-new divergences are the six rows already named in the [A
 
 **Smoke, after that deploy only.** Actor: the Controller named in the GO. At most 12 GET/HEAD requests, 60 seconds wall, no POST, no retry, stop before the next request on any miss:
 
-1. `GET /api/catalog/film/11`. Body has `status` and, when `found`, `film.tmdbId === "11"` and `film.canonicalIdentity === "tmdb:11"`. A `contract: film-detail/1` body stops the deploy.
+1. `GET /api/catalog/film/11` was retired with its route (AIR-649). Do not send it.
 2. `GET /api/catalog/film-id/tmdb_11`. Body is `film-detail/1`. If `verdict` is `found` or `redirected`, keep `filmId`. Otherwise stop. Do not pick another id.
 3. `GET /api/catalog/search?limit=1` with no `q`. Contract `film-search/1`, at most one item. A held authority is HTTP 503, not an empty 200.
 4. `GET` and `HEAD /film/<filmId from step 2>`. Status is `FILM_DETAIL_HTML_STATUS`. The body is the SPA shell. `return` is not stripped.

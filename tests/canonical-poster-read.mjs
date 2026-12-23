@@ -47,7 +47,6 @@ assert.equal(bundledModules().includes('src/canonical-typed-absence.js'),true);
 assert.equal(bundledModules().includes('src/canonical-poster-verdict.js'),true);
 const worker=fs.readFileSync('src/worker.js','utf8');
 assert.match(worker,/CanonicalPosterRead/);
-assert.match(worker,/paintCanonicalFilmPagePoster/);
 assert.match(worker,/FilmPersonAuthority\.database\(env\)/);
 assert.doesNotMatch(worker,/env\.DB\b/);
 assert.match(worker,/function catalogPosters\(metadata\)/);

@@ -7,7 +7,7 @@ import {world,sql,rows,one,claimSql,clock,obs,STAMP} from './personal-facts-supp
 import {d1Standin} from './d1-standin.mjs';
 import {writeObservation} from '../src/personal-facts.js';
 import {LISTING_SQL} from './personal-g1-numbered.mjs';
-import {findsPersonalRoute,filmPagePersonalRoute,attachViewPersonalRoute,footerPersonalRoute,freezePersonalRoute,resolveConsumerItems} from '../src/personal-consumer-route.js';
+import {findsPersonalRoute,attachViewPersonalRoute,footerPersonalRoute,freezePersonalRoute,resolveConsumerItems} from '../src/personal-consumer-route.js';
 import {LISTING_CATALOGUE_SQL} from '../src/watchlist-d1.js';
 import {LISTING_PIN_SQL} from '../src/watchlist-listing-evidence.js';
 import {workerBundle} from './worker-bundle.mjs';
@@ -56,12 +56,6 @@ const catalogFilm=(id,tmdbId)=>({id,tmdbId:String(tmdbId),canonicalIdentity:'tmd
  assert.equal(found.excluded.has('tmdb_103'),true,'ever-listed evidence excludes without a Personal watchlist fact');
  const resolved=await resolveConsumerItems(w.env,[{key:'tmdb_101',tmdbId:'101'}]);
  assert.deepEqual(resolved,[{key:'tmdb_101',filmId:'film:new',sourceKeys:['tmdb:101']}]);
- const page=await filmPagePersonalRoute(w.env,{id:'tmdb_102',title:'Rated',actualRating:9,watched:true},{tmdbId:'102'});
- assert.equal(page.state,'ok');
- assert.equal(page.page.title,'Rated','non-Personal fields stay');
- assert.equal(page.page.actualRating,4);
- assert.deepEqual(page.page.rating,{state:'known',value:4});
- assert.equal(page.page.coverage.state,'complete');
  const view=await attachViewPersonalRoute(w.env,{tmdb_101:{actualRating:5,watched:true,prediction:{predictedRating:4.2}},tmdb_102:{actualRating:1,watched:false}});
  assert.equal(view.state,'ok');
  assert.equal(view.films.tmdb_101.personal.coverage.state,'complete');
@@ -130,9 +124,6 @@ const catalogFilm=(id,tmdbId)=>({id,tmdbId:String(tmdbId),canonicalIdentity:'tmd
  assert.equal(view.state,'ok','the enrichment view does not page listing evidence');
  assert.equal(view.films.tmdb_101.actualRating,null);
  assert.equal(view.films.tmdb_101.personal.coverage.state,'complete');
- const page=await filmPagePersonalRoute(unsealed.env,{id:'tmdb_101',title:'New'},{tmdbId:'101'});
- assert.equal(page.state,'ok','the Film page does not page listing evidence');
- assert.equal(page.page.title,'New');
 }
 
 {
@@ -151,9 +142,9 @@ const catalogFilm=(id,tmdbId)=>({id,tmdbId:String(tmdbId),canonicalIdentity:'tmd
  assert.ok(fs.readFileSync('build.mjs','utf8').includes('watchlist-listing-evidence.js'));
  const WB=workerBundle();
  const bundle=fs.readFileSync(WB.index,'utf8');
- for(const name of ['readPersonalConsumerAuthority','readPersonalConsumerTerms','everListed','PersonalConsumerRoute','findsPersonalRoute','applyFilmPagePersonal','attachPersonalToEntries'])
+ for(const name of ['readPersonalConsumerAuthority','readPersonalConsumerTerms','everListed','PersonalConsumerRoute','findsPersonalRoute','attachPersonalToEntries'])
   assert.ok(bundle.includes(name),'the bundle contains '+name);
  assert.ok(bundle.includes('catalogConsumed'),'the bundle still contains the legacy consumed reader');
 }
 
-console.log('Personal consumer route: identity, Finds, Film page, view, footer, freeze and bundle wiring passed');
+console.log('Personal consumer route: identity, Finds, view, footer, freeze and bundle wiring passed');

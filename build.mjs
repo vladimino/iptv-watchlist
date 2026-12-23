@@ -75,7 +75,7 @@ function personalStageBBundle(){
 function personalConsumerBundle(){
  const listingPreamble='const {database}=FilmPersonAuthority;const {readListingCapability,guardOf,LISTING_CATALOGUE_SQL,listingObjectsExact}=WatchlistD1;';
  const consumersPreamble='const {database}=FilmPersonAuthority;const {deriveFilm,markerState,readFilms,PersonalFactsError,READ_MAX_FILMS}=PersonalFacts;const {everListed,readListingEvidenceState,EVER_LISTED_MAX_KEYS}=WatchlistListingEvidence;';
- const routePreamble='const {database,many,readAuthority}=FilmPersonAuthority;const {readFilm}=PersonalFacts;const {readPersonalConsumerAuthority,readPersonalConsumerTerms,readFindsPersonalExclusions,applyFilmPagePersonal,attachPersonalToEntries,readFooterPersonalCounts,diagnosticsRatingDisposition}=PersonalConsumers;';
+ const routePreamble='const {database,many,readAuthority}=FilmPersonAuthority;const {readFilm}=PersonalFacts;const {readPersonalConsumerAuthority,readPersonalConsumerTerms,readFindsPersonalExclusions,attachPersonalToEntries,readFooterPersonalCounts,diagnosticsRatingDisposition}=PersonalConsumers;';
  return scopedImports('src/watchlist-listing-evidence.js','WatchlistListingEvidence',listingPreamble)+'\n'+scopedImports('src/personal-consumers.js','PersonalConsumers',consumersPreamble)+'\n'+scopedImports('src/personal-consumer-route.js','PersonalConsumerRoute',routePreamble);
 }
 const DIST_FILES=['dist/server/index.js','dist/server/workflow-entry.js'];
