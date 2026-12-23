@@ -202,7 +202,25 @@ assert.equal(ackCount(), 0);
   consume: true,
  });
  assert.notEqual(skippedCompose.problem, 'snapshot_moved', JSON.stringify({problem: skippedCompose.problem, phase: skippedCompose.phase, detail: skippedCompose.detail}));
+ assert.notEqual(skippedCompose.problem, 'fence_required', JSON.stringify({problem: skippedCompose.problem, phase: skippedCompose.phase, detail: skippedCompose.detail, filmId: skippedCompose.filmId}));
+ assert.notEqual(skippedCompose.detail, 'source_observation_mismatch');
  console.log('PROOF --commit does not remint identity or comparison after compose: ' + JSON.stringify({problem: skippedCompose.problem || null, phase: skippedCompose.phase, wrote: skippedCompose.wrote}));
+ console.log('PROOF --commit import does not refuse source_observation_mismatch after compose remint when mapping is quiet: ' + JSON.stringify({problem: skippedCompose.problem || null, detail: skippedCompose.detail || null, filmId: skippedCompose.filmId || null, phase: skippedCompose.phase, wrote: skippedCompose.wrote}));
+ const remintedObservation = {loaderVersion: rev.review.token.source.loaderVersion, inventoryDigest: '9'.repeat(64)};
+ assert.notEqual(remintedObservation.inventoryDigest, rev.review.token.source.inventoryDigest);
+ const aligned = OP.historicalInput({filmId: 'film:1', item: {holders: []}, operation: rev.review.operation, sourcePin: remintedObservation, resolve, assess, spellingsOf, expected: {state: 'absent'}});
+ assert.equal(aligned.sourceObservation.inventoryDigest, rev.review.token.source.inventoryDigest, 'import sourceObservation uses token.source, not a reminted pin');
+ assert.equal(aligned.provider.sourcePin.inventoryDigest, rev.review.token.source.inventoryDigest);
+ const writerMismatch = await w.repo.planHistoricalImport({
+  filmId: 'film:1', expected: {state: 'absent'}, holders: [], reconciled: {decision: 'unavailable'},
+  identity: {spellings: spellingsOf('film:1')},
+  provider: {recompute: async () => ({decision: 'unavailable'}), sourcePin: remintedObservation},
+  sourceObservation: remintedObservation,
+  fence: {control: {journalActive: true, operation: rev.review.operation}},
+ });
+ assert.equal(writerMismatch.ok, false);
+ assert.equal(writerMismatch.refusal, 'fence_required');
+ assert.match(String(writerMismatch.detail), /source_observation_mismatch/, 'the writer still refuses a reminted observation that is not token.source');
  const remintedLive = await OP.runOfflineCycle({
   ...local,
   operation: {...rev.review.operation, closeInventoryDigest: digestBeforeCompose},

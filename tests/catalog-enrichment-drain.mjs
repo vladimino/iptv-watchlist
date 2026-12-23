@@ -222,12 +222,13 @@ const ticks=file=>rows(file,'SELECT tick_id,state,counts_json FROM catalog_enric
  assert.deepEqual(c.live,['301','302','303','305'],'unknown is not false: every Film of a live scope with an unknown fact is live');
  assert.deepEqual(c.background,['304'],'a history-only Film with no positive fact is background');
  // a readable pinned generation: 303 is now a KNOWN absence of both facts -> background; 302 is available -> live
- sqlite(w.file,"INSERT INTO published_epg_generation (programme_run_id,phase,published_at,payload_sha256,created_at) VALUES ('run1','published','"+T+"','"+'b'.repeat(64)+"','"+T+"');INSERT INTO published_epg_member (programme_run_id,kind,ordinal,film_id) VALUES ('run1','programme',0,'film:tmdb:302');UPDATE published_epg_authority SET mode='d1',cutover='open',programme_run_id='run1',generation=1;");
+ // The publication has the production shape: the member key is a Letterboxd id and the show row is bound to `film.id`. Discovery has finished its replay, without which no Film is known to have no show.
+ sqlite(w.file,"INSERT INTO published_epg_generation (programme_run_id,phase,published_at,payload_sha256,created_at,discovery_replayed_at) VALUES ('run1','published','"+T+"','"+'b'.repeat(64)+"','"+T+"','"+T+"');INSERT INTO film_external_id VALUES ('film:tmdb:302','letterboxd','L302',1,0,NULL);INSERT INTO published_epg_member (programme_run_id,kind,ordinal,film_id) VALUES ('run1','programme',0,'L302');INSERT INTO published_epg_show (programme_run_id,film_id,channel_id,start_ms,channel,basis,source_lid,canonical_film_id) VALUES ('run1','L302','c1',1000,'C','title_year','L302','film:tmdb:302');UPDATE published_epg_authority SET mode='d1',cutover='open',programme_run_id='run1',generation=1;");
  c=await classes();
  assert.deepEqual(c.live,['301','302','305'],'available in the pinned generation, or personal, or unknown: live');
  assert.deepEqual(c.background,['303','304'],'a retained Discovery Film that stopped airing (known absence of both) and a history-only Film are background');
  // a positive live fact promotes a history Film whatever its cohort
- sqlite(w.file,"INSERT INTO published_epg_member (programme_run_id,kind,ordinal,film_id) VALUES ('run1','watchlist',0,'film:tmdb:304')");
+ sqlite(w.file,"INSERT INTO published_epg_show (programme_run_id,film_id,channel_id,start_ms,channel,basis,source_tmdb,canonical_film_id) VALUES ('run1','tmdb_304','d1',1000,'D','discovery','304','film:tmdb:304')");
  c=await classes();
  assert.ok(c.live.includes('304')&&!c.background.includes('304'),'a positive fact makes the Film live whatever its cohort');
  // bounded examination: at most `window` rows per cohort, and a head that is backed off leaves the window by its retry_at

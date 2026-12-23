@@ -499,9 +499,12 @@ function productionWorld() {
       return world.db;
     },
   });
-  assert.notEqual(skippedCompose.result?.problem, 'snapshot_moved', JSON.stringify({problem: skippedCompose.problem, result: skippedCompose.result && {phase: skippedCompose.result.phase, problem: skippedCompose.result.problem}}));
+  assert.notEqual(skippedCompose.result?.problem, 'snapshot_moved', JSON.stringify({problem: skippedCompose.problem, result: skippedCompose.result && {phase: skippedCompose.result.phase, problem: skippedCompose.result.problem, detail: skippedCompose.result.detail}}));
   assert.notEqual(skippedCompose.problem, 'snapshot_moved');
+  assert.notEqual(skippedCompose.result?.problem, 'fence_required', JSON.stringify({problem: skippedCompose.problem, result: skippedCompose.result && {phase: skippedCompose.result.phase, problem: skippedCompose.result.problem, detail: skippedCompose.result.detail, filmId: skippedCompose.result.filmId}}));
+  assert.notEqual(skippedCompose.result?.detail, 'source_observation_mismatch');
   console.log('PROOF production --commit does not remint identity after composeCycle: ' + JSON.stringify({opening: opening.slice(0, 8), close: reviewed.result.review.extra.closeInventoryDigest.slice(0, 8), problem: skippedCompose.result?.problem || skippedCompose.problem || null, phase: skippedCompose.result?.phase, wrote: skippedCompose.wrote}));
+  console.log('PROOF production --commit first film is not source_observation_mismatch when mapping and close did not move: ' + JSON.stringify({opening: opening.slice(0, 8), close: reviewed.result.review.extra.closeInventoryDigest.slice(0, 8), mappingDigest: reviewed.mappingDigest, mappingAfter: skippedCompose.mappingDigest, problem: skippedCompose.result?.problem || skippedCompose.problem || null, detail: skippedCompose.result?.detail || null, filmId: skippedCompose.result?.filmId || null, phase: skippedCompose.result?.phase, wrote: skippedCompose.wrote}));
   const worldMoved = productionWorld();
   const reviewedMoved = await P.runProduction({args: reviewArgs, db: worldMoved.db, readObject: worldMoved.readObject});
   assert.equal(reviewedMoved.result.review && reviewedMoved.result.review.ok, true);

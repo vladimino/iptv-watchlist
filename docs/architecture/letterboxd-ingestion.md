@@ -169,6 +169,6 @@ Dormant until the owner switches the membership marker to `sync`. After that eac
 
 ## A short storage fault during a Sync slot (AIR-1054)
 
-- A reconciliation whose step threw, and a close refused with `d1_unavailable`, are tried again in the same Workflow instance after 1 and then 5 minutes, never past the slot deadline. An outcome the Ratings pipeline stated itself, including an interruption, is not retried.
+- A reconciliation whose step threw, and a close that failed on storage (`d1_unavailable`, or an unclassified read failure such as the Events authority marker, `step_failed`), are tried again in the same Workflow instance after 1 and then 5 minutes, never past the slot deadline. An outcome the Ratings pipeline stated itself, including an interruption, is not retried.
 - A successful Watchlist scan (`committed` or `no_change`) is kept on the slot row (`watchlist_summary`, `resume: 1`) until the close. A successor series publishes that observation and applies the pending effects of the snapshot; it does not scan again, so films added by the first run stay in the Event. The film lists are bounded by the column limit while the counts stay true.
 - A fault of the write that records the observation itself still leaves the successor to scan again.
