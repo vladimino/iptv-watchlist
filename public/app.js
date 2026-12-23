@@ -3512,6 +3512,12 @@ const FOOTER_PART_IDS={state:['summary-epg','summary-automation','detail-taste',
  index:['summary-collection','summary-forecast','summary-new','detail-collection-total','detail-collection-watched','detail-collection-rated','detail-collection-watchlist','detail-forecast-local','detail-forecast-window','detail-new-45','detail-new-40']};
 // The parts that have been on screen at least once: a later failure of such a part is a stale reading, not a missing one.
 const footerShown=new Set();
+// The pages of one browser share the last good answer of each part: one under 30 seconds old is shown without a read, an older one stands in (dated) when the read fails.
+const FOOTER_STORE='iptv.footer',FOOTER_SHARE_MS=30000,FOOTER_KEEP_MS=86400000;
+function storedFooter(){try{const kept=JSON.parse(window.localStorage?.getItem(FOOTER_STORE)||'null');return kept&&typeof kept==='object'?kept:{};}catch{return {};}}
+function keptFooterPart(part,maxAge){const kept=storedFooter()[part],age=Date.now()-kept?.at;return kept?.data&&age>=0&&age<maxAge?kept:null;}
+function storeFooterPart(part,data){try{window.localStorage?.setItem(FOOTER_STORE,JSON.stringify({...storedFooter(),[part]:{at:Date.now(),data}}));}catch{/* a full or blocked store only costs the next page a read */}}
+function showFooterPart(part,data){renderFooterStatus(data);footerShown.add(part);}
 const FOOTER_INTEGRATIONS=[['integration-watchlist','letterboxd_watchlist'],['integration-ratings','letterboxd_ratings'],['integration-epg','epg'],['integration-resolver','resolver'],['integration-producer','canonical_producer'],['integration-person','person_enrichment'],['integration-predictions','predictions'],['integration-posters','posters'],['integration-metadata','metadata']];
 function renderFooterStatus(data){
  const text=footerStatusText(data);
@@ -3531,7 +3537,7 @@ function renderFooterStatus(data){
 // A failed refresh keeps the last confirmed counts on screen as a stale snapshot, says how old it is, and shows health (EPG, automation) as unavailable:
 // an old "всё работает" is never presented as the current state.
 function markFooterStale(){const stale=$('#status-stale-note');if(stale){stale.hidden=false;stale.textContent=footerReadAt?`Не удалось обновить. Показаны данные от ${madridStamp(footerReadAt)}.`:'Не удалось обновить.';}}
-function markFooterUnreadable(){const unavailable='статус недоступен';markFooterStale();for(const id of ['summary-epg','summary-automation']){const node=$('#'+id);if(node){node.classList.remove('is-failed');node.classList.add('is-attention');node.textContent=unavailable;}}for(const id of ['integration-watchlist','integration-ratings','integration-epg','integration-resolver','integration-producer','integration-predictions','integration-posters','integration-metadata']){const node=$('#'+id);if(!node)continue;node.classList.remove('is-failed','is-attention');node.classList.add('is-attention');node.textContent=unavailable;}}
+function markFooterUnreadable(){const unavailable='статус недоступен';markFooterStale();for(const id of ['summary-epg','summary-automation']){const node=$('#'+id);if(node){node.classList.remove('is-failed');node.classList.add('is-attention');node.textContent=unavailable;}}for(const id of ['integration-watchlist','integration-ratings','integration-epg','integration-resolver','integration-producer','integration-person','integration-predictions','integration-posters','integration-metadata']){const node=$('#'+id);if(!node)continue;node.classList.remove('is-failed','is-attention');node.classList.add('is-attention');node.textContent=unavailable;}}
 function markFooterUnavailable(parts=FOOTER_READ_PARTS){const unavailable='статус недоступен';for(const id of parts.flatMap(part=>FOOTER_PART_IDS[part]).filter(id=>id.startsWith('summary-'))){const node=$('#'+id);if(node){node.textContent=unavailable;node.classList.remove('is-failed');node.classList.add('is-attention');}}}
 // AIR-519. The kind of the last failed read stays on the stale note as `data-failure` (http_<status>, timeout, network, bad_json, render) and is removed
 // by the next good read; nothing new is shown. A read that has not answered in FOOTER_READ_TIMEOUT_MS is aborted, so one hung request cannot stop the polling.
@@ -3540,16 +3546,21 @@ function footerFailure(kind){const note=$('#status-stale-note');if(!note||!note.
 async function loadPredictionQueue(options={}){
  if(footerLoading)return 'busy';footerLoading=true;
  const controller=typeof AbortController==='function'?new AbortController():null,timer=controller&&typeof setTimeout==='function'?setTimeout(()=>controller.abort(),FOOTER_READ_TIMEOUT_MS):null;
- const failed=[];let kind=null;
+ const failed=[];let kind=null,oldest=Date.now();
  try{
   for(const part of FOOTER_READ_PARTS){
    let failure='network';
-   try{const response=await fetch('/api/enrichment/footer/status?part='+part,controller?{signal:controller.signal}:undefined);if(!response.ok){failure='http_'+(Number.isInteger(response.status)?response.status:'error');throw new Error(failure);}failure='bad_json';const data=await response.json();failure='render';renderFooterStatus(data);footerShown.add(part);}
+   const shared=keptFooterPart(part,FOOTER_SHARE_MS);
+   if(shared){try{showFooterPart(part,shared.data);oldest=Math.min(oldest,shared.at);continue;}catch{/* an unreadable stored answer is read again */}}
+   try{const response=await fetch('/api/enrichment/footer/status?part='+part,controller?{signal:controller.signal}:undefined);if(!response.ok){failure='http_'+(Number.isInteger(response.status)?response.status:'error');throw new Error(failure);}failure='bad_json';const data=await response.json();failure='render';renderFooterStatus(data);footerShown.add(part);storeFooterPart(part,data);}
    catch{failed.push(part);kind=controller?.signal?.aborted?'timeout':failure;
+    // A stored answer replaces an empty line, under the date it was read.
+    const kept=keptFooterPart(part,FOOTER_KEEP_MS);
+    if(kept&&!footerShown.has(part)){try{showFooterPart(part,kept.data);footerReadAt=footerReadAt?Math.min(footerReadAt,kept.at):kept.at;}catch{}}
     // Health already on screen stops being current at once, not after the slower parts.
     if(part==='state'&&footerShown.has(part))markFooterUnreadable();}
   }
-  if(!failed.length){footerReady=true;footerReadAt=Date.now();footerFailure(null);return true;}
+  if(!failed.length){footerReady=true;footerReadAt=oldest;footerFailure(null);return true;}
   footerFailure(kind);
   if(failed.includes('state')&&footerShown.has('state'))markFooterUnreadable();else if(footerShown.size)markFooterStale();
   const missing=failed.filter(part=>!footerShown.has(part));
