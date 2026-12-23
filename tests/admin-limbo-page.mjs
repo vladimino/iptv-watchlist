@@ -207,7 +207,7 @@ assert.match(results.innerHTML, /data-limbo-jump="[^"]+" aria-controls="limbo-de
 assert.match(results.innerHTML, /data-limbo-jump="[^"]+" aria-controls="limbo-detail-[^"]+" hidden>К объяснению:/);
 assert.doesNotMatch(limboVisible(results.innerHTML), /Требует моего решения/);
 assert.doesNotMatch(limboVisible(results.innerHTML), /не применимо|недопустимо|Identity Review|admin-status-plain/);
-assert.match(results.innerHTML, /href="\/admin\?kind=film&amp;id=film%3Astuck"/, 'a link to the film detail');
+assert.match(results.innerHTML, /href="\/admin\?kind=film&amp;id=stuck"/, 'a link to the film detail');
 assert.match(results.innerHTML, /доверенная идентичность tmdb:1/);
 assert.doesNotMatch(results.innerHTML, /Позже/, 'a valid backoff is not stalled');
 assert.equal(nodes.get('#limbo-total').textContent, '2');
@@ -314,7 +314,7 @@ const queueIds = [...results.innerHTML.matchAll(/<section class="limbo-queue" da
 assert.deepEqual(queueIds, ['owner', 'stalled', 'automatic', 'unverified'].filter(id => queueIds.includes(id)), 'later pages join the existing queues in order: ' + queueIds.join(','));
 assert.equal(new Set(queueIds).size, queueIds.length, 'each queue heading exists once');
 assert.doesNotMatch(results.innerHTML, /data-limbo-more="items"/, 'the last page removes the button');
-assert.doesNotMatch(results.innerHTML, /href="\/admin\?kind=film&amp;id=film%3Atmdb/, 'no catalogue link for a film outside the programme');
+assert.doesNotMatch(results.innerHTML, /href="\/admin\?kind=film&amp;id=tmdb_77/, 'no catalogue link for a film outside the programme');
 
 // 5b. The title field filters rows already painted, including a later page, and never sends a query.
 window.location.href = 'http://127.0.0.1/admin/limb?attention=all';

@@ -128,7 +128,7 @@ export function filmRows(items) {
       title: head.film?.title ?? null, year: head.film?.year ?? null, shortCode: null, archiveSha256: null,
       provenance: [{source: 'limbo_film', ref: id}],
       observedAt: head.evidence?.observedAt ?? null, lastProgressAt: head.age?.lastProgressAt ?? null, ageMs: age.length ? Math.max(...age) : null,
-      film: {filmId: id, proof: 'canonical_film'}, observedHints: [], source: {issues},
+      film: {filmId: id, ...(head.film?.storedId ? {storedId: head.film.storedId} : {}), proof: 'canonical_film'}, observedHints: [], source: {issues},
     };
   });
 }

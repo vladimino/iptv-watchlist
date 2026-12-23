@@ -100,6 +100,9 @@ export const FILES={
  "admin-shell.mjs": {
   "suite": "core"
  },
+ "admin-stored-key-links.mjs": {
+  "suite": "core"
+ },
  "adr-0142-examples.mjs": {
   "suite": "core",
   "note": "Auditable index of ADR 0142 examples onto covering tests; not a coverage certificate by itself."
@@ -472,6 +475,9 @@ export const FILES={
   "suite": "core"
  },
  "canonical-person-name-link-producer.mjs": {
+  "suite": "core"
+ },
+ "canonical-person-name-link-production.mjs": {
   "suite": "core"
  },
  "canonical-person-admin-identity.mjs": {

@@ -76,13 +76,15 @@ function limboDiagnostics(issue) {
   return picked;
 }
 
-// The catalogue detail (`/admin?kind=film&id=`) reads the published programme only, so a link is given only for a record that
-// came from it. Anything else names why there is no link instead of pointing at a 404.
+// A link is given only for a record that came from the published programme; anything else names why there is no link.
+// The link carries the stored key, not the record id (ADR 0273 S0): the card resolves a `film:` segment as a canonical
+// `film.id`, and `film:<lid>` of a record is not the id of a Film admitted as `film:tmdb:<n>`, while the stored key
+// (a lid or `tmdb_<n>`) is resolved through the Film's claims.
 function limboLinks(kind, record) {
   if (kind !== 'film') return {film: null, filmUnavailable: 'observation', identityReview: null};
   if (!record?.id) return {film: null, filmUnavailable: 'record_not_observed', identityReview: null};
   if (record.inProgramme === false || !record.storedId) return {film: null, filmUnavailable: 'not_in_programme', identityReview: null};
-  return {film: '/admin?kind=film&id=' + encodeURIComponent(record.id), filmUnavailable: null, identityReview: null};
+  return {film: '/admin?kind=film&id=' + encodeURIComponent(record.storedId), filmUnavailable: null, identityReview: null};
 }
 
 function limboObservation(key, record) {
