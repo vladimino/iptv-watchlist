@@ -217,6 +217,20 @@ export async function claimMetrics(env,{now}){
  const reply=await db(env).prepare("INSERT INTO projection_run (projection,summary_json) VALUES (?,?) ON CONFLICT(projection) DO UPDATE SET summary_json=excluded.summary_json WHERE COALESCE(CASE WHEN json_valid(projection_run.summary_json) THEN json_extract(projection_run.summary_json,'$.claimedAt') END,'')<=? RETURNING projection").bind(METRICS_PROJECTION,JSON.stringify({claimedAt:now}),before).all();
  return reply?.results?.length===1;
 }
+// AIR-1003: where the Workers AI page walk stands, `{after, demotedAfter}` (a person id, or null = the head). Without it every drain step restarted at the head, and Persons that stay selectable and are never written
+// (a sufficient name, no original) kept the walk from reaching those behind them. One `projection_run` row of its own, not the run record: the record is rebuilt by kick, park and retire, and no migration is needed.
+// Older code never reads it. A missing or unreadable body is the head.
+export const AI_CURSOR_PROJECTION='person_enrichment_ai_cursor';
+export async function readAiCursor(env){
+ const row=await one(db(env),'SELECT summary_json FROM projection_run WHERE projection=?',[AI_CURSOR_PROJECTION]);
+ let stored=null;
+ try{stored=JSON.parse(row?.summary_json??'null');}catch{stored=null;}
+ const id=value=>typeof value==='string'&&value?value:null;
+ return {after:id(stored?.after),demotedAfter:id(stored?.demotedAfter)};
+}
+export async function writeAiCursor(env,cursor){
+ await db(env).prepare('INSERT INTO projection_run (projection,summary_json) VALUES (?,?) ON CONFLICT(projection) DO UPDATE SET summary_json=excluded.summary_json').bind(AI_CURSOR_PROJECTION,JSON.stringify(cursor)).run();
+}
 export async function metrics(env){
  const rows=await many(db(env),"SELECT cohort,part,source,status,COUNT(*) n,SUM(failures) retries,SUM(CASE WHEN failures>0 THEN 1 ELSE 0 END) failed_rows FROM person_enrichment_state WHERE part<>'person' GROUP BY cohort,part,source,status ORDER BY cohort,part,source,status",[]);
  const backlog=rows.filter(row=>row.status==='due'||row.status==='deferred_repair').reduce((sum,row)=>sum+Number(row.n),0);

@@ -642,7 +642,7 @@ writeAtomic('dist/server/index.js',[
   'const {filmFailure,logFilmFailure}=CatalogEnrichmentProducer;\n'+
   'const {addCounts:addProvenance,emptyCounts:emptyProvenanceCounts}=FilmMetadataProvenance;\n'+
   'const {scopeOn:personScopeOn,consumeSignals:consumePersonSignals,consumeDemoted:consumeDemotedSignals,peekDue:peekPersonDue,settleNameReceipts:settlePersonReceipts,runUnit:runPersonUnit,unitKey:personUnitKey,aiPage:personAiPage,runAi:runPersonAi}=PersonEnrichmentLane;\n'+
-  'const {demotedIds,demotedWork,rearmRechecks:rearmPersonRechecks,nextWake:nextPersonWake,hasRunnable:hasPersonRunnable,metrics:personMetrics,claimMetrics:claimPersonMetrics}=PersonEnrichmentStore;\n'+
+  'const {readAiCursor,writeAiCursor,demotedIds,demotedWork,rearmRechecks:rearmPersonRechecks,nextWake:nextPersonWake,hasRunnable:hasPersonRunnable,metrics:personMetrics,claimMetrics:claimPersonMetrics}=PersonEnrichmentStore;\n'+
   'const {nextLane,pickInLane}=PersonEnrichmentPlan;\n'),
  scopedImports('src/catalog-enrichment-workflow.js','CatalogEnrichmentRunner','const {drain,hasRunnableWork,idleProof,BUDGET,DEFER_MINUTES,countingEnv}=CatalogEnrichmentDrain;\n'+
   'const {readControl,readUniversal}=CatalogEnrichmentStore;\n'+

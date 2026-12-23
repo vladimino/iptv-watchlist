@@ -12,7 +12,7 @@ import {usableCoreField,usableCoreReadiness} from './film-readiness.js';
 import {reportTick,admissionOpen} from './catalog-enrichment-episode-d1.js';
 import {processFilm,CODE_VERSION} from './catalog-enrichment-producer.js';
 import {scopeOn as personScopeOn,consumeSignals as consumePersonSignals,consumeDemoted as consumeDemotedSignals,peekDue as peekPersonDue,settleNameReceipts as settlePersonReceipts,runUnit as runPersonUnit,unitKey as personUnitKey,aiPage as personAiPage,runAi as runPersonAi} from './person-enrichment-lane.js';
-import {demotedIds,demotedWork,rearmRechecks as rearmPersonRechecks,nextWake as nextPersonWake,hasRunnable as hasPersonRunnable,metrics as personMetrics,claimMetrics as claimPersonMetrics} from './person-enrichment-store.js';
+import {readAiCursor,writeAiCursor,demotedIds,demotedWork,rearmRechecks as rearmPersonRechecks,nextWake as nextPersonWake,hasRunnable as hasPersonRunnable,metrics as personMetrics,claimMetrics as claimPersonMetrics} from './person-enrichment-store.js';
 import {nextLane,pickInLane} from './person-enrichment-plan.js';
 import {initPersonTick,tallyPersonUnit,tallyPersonAi} from './person-enrichment-counters.js';
 import {addCounts as addProvenance,emptyCounts as emptyProvenanceCounts} from './film-metadata-provenance.js';
@@ -601,7 +601,7 @@ export async function drain(rawEnv,{runId,clock=()=>new Date().toISOString(),too
  }catch{/* a repair wake never blocks the run */}
  let result;
  // Films this run processed without any progress (blocked, waiting, nothing due): not picked again in this run, so a deferred or blocked Film can never keep a run spinning.
- const personSkip=new Set();let aiAfter=null,aiSettled=false,receiptsSettled=false,personDown=false,personMeasured=false;
+ const personSkip=new Set();let aiCursor=null,aiWrapped=false,aiSettled=false,receiptsSettled=false,personDown=false,personMeasured=false;
  // measured tokens and cost of a model batch are summed as they are; an unknown usage is counted as unknown, never as zero (ADR 0236: measured/unknown token and cost contract)
  // AIR-1003: `personAiWrittenByAttempt` {"1".."5": committed answers} appears only once one was written
  const addPersonAi=ran=>{
@@ -651,9 +651,16 @@ export async function drain(rawEnv,{runId,clock=()=>new Date().toISOString(),too
   try{
    if(personPick.aiPage){
     // one page of the AI fallback (historical Persons the lookups left without a name), as the unit of the historical share
-    const page=await personAiPage(env,personPick.demoted?{now:clock(),after:demoted.aiAfter,ids:demoted.ids}:{now:clock(),after:aiAfter});
-    if(personPick.demoted){demoted.aiAfter=page.next;if(page.next===null)demoted.queue=demoted.queue.filter(work=>work!==personPick);}
-    else{aiAfter=page.next;if(page.next===null)aiSettled=true;}
+    // the walk continues where the last step left it (stored before the model call, so a thrown page is passed by it too); at the end of the list it goes to the head, once per step
+    aiCursor||=await readAiCursor(env);
+    const key=personPick.demoted?'demotedAfter':'after',from=aiCursor[key];
+    const page=await personAiPage(env,{now:clock(),after:from,...(personPick.demoted?{ids:demoted.ids}:{})});
+    if(page.next!==from){aiCursor[key]=page.next;await writeAiCursor(env,aiCursor);}
+    if(page.next===null){
+     const wrapped=personPick.demoted?demoted.aiWrapped:aiWrapped;
+     if(from===null||wrapped){if(personPick.demoted)demoted.queue=demoted.queue.filter(work=>work!==personPick);else aiSettled=true;}
+     else if(personPick.demoted)demoted.aiWrapped=true;else aiWrapped=true;
+    }
     const ran=await runPersonAi(env,{persons:page.persons,aiRunner:personAi,generation,leaseId,now:clock()});
     if(ran.ran){counts.personAi+=ran.results.length;addPersonAi(ran);progressed=true;}
     tallyPersonAi(counts,{ran,at:clock()});
@@ -742,7 +749,7 @@ export async function drain(rawEnv,{runId,clock=()=>new Date().toISOString(),too
      personStage='signals';
      // AIR-1003: the demoted Persons first (their inventory is read once per step), then the FIFO inbox inside the step's admission share
      if(!demoted){
-      demoted={ids:[],queue:null,aiAfter:null};
+      demoted={ids:[],queue:null,aiWrapped:false};
       try{
        demoted.ids=await demotedIds(env);
        const early=await consumeDemotedSignals(env,{ids:demoted.ids,generation,leaseId,now:clock(),canStart:room,limit:budget.demotedSignals??BUDGET.demotedSignals});

@@ -146,6 +146,40 @@ const states=file=>rows(file,"SELECT part,source,status,reason FROM person_enric
  assert.equal(Lane.COHORT_CLASS.history,'background');
 }
 
+// AIR-1003: the AI page cursor is durable. Persons that stay selectable and are never answered (here: no readable original) fill many pages ahead of an eligible Person; steps too small to walk them all still reach it,
+// and after the end of the list the walk starts again, so a Person that appears behind the cursor is found
+{
+ const w=await world();
+ sqlite(w.file,"UPDATE enrichment_signal SET cause_ref='bootstrap' WHERE kind='person_admitted'");
+ const fetchImpl=async()=>res({id:62,name:'Song',translations:{translations:[]},also_known_as:[],external_ids:{}});
+ await run(w,fetchImpl);
+ const filler=(prefix,count)=>{const ids=Array.from({length:count},(_,i)=>`person:actor/${prefix}${String(i).padStart(3,'0')}`);
+  assert.equal(sqlite(w.file,ids.map(id=>`INSERT INTO person (id,role_id,contract_version,updated_at) VALUES ('${id}','${id.slice(7)}',1,'${T}');INSERT INTO person_enrichment_state (person_id,part,source,status,reason,cohort,due_since,updated_at) VALUES ('${id}','person','*','active','check_membership','history','${T}','${T}');`).join('')+"UPDATE enrichment_signal SET acked_version=version,state='consumed' WHERE state='pending';").status,0);};
+ filler('a',200);
+ const asked=[];
+ const runner=async(model,body)=>{const ids=[...body.messages[1].content.matchAll(/"id":"([^"]+)"/g)].map(m=>m[1]);asked.push(...ids);return {response:JSON.stringify(ids.map(id=>({id,ru:'Сон Кан Хо',confidence:'high'}))),usage:{prompt_tokens:10,completion_tokens:5}};};
+ const small={...D.BUDGET,statements:1400,handoverAt:250,reserve:100};
+ const step=()=>run(w,fetchImpl,{personAi:runner,budget:small});
+ const first=await step();
+ assert.equal(first.counts.personErrors,0,String(first.counts.lastError));assert.deepEqual(asked,[],'one step does not get past the Persons ahead');
+ for(let i=0;i<40&&!asked.includes(PID);i++)await step();
+ assert.ok(asked.includes(PID),'later steps continue from the stored cursor and reach the Person behind them');
+ const cursor=()=>JSON.parse(rows(w.file,"SELECT summary_json FROM projection_run WHERE projection='person_enrichment_ai_cursor'")[0].summary_json);
+ // a Person behind the cursor (ahead of every filler) is found after the walk wraps
+ sqlite(w.file,`DELETE FROM person_enrichment_state WHERE person_id='${PID}' AND source='ai';DELETE FROM person_localization_source WHERE person_id='${PID}' AND source='ai'`);
+ const before=asked.length;
+ for(let i=0;i<60&&asked.length===before;i++)await step();
+ assert.equal(asked.length,before+1,'the walk wraps around');
+ // the demoted page keeps its own position
+ filler('b',100);
+ assert.equal(sqlite(w.file,"INSERT INTO enrichment_signal (kind,subject,source,part,version,acked_version,state,cause_ref,armed_at) SELECT 'person_changed',id,'','',1,1,'consumed','dictionary_demotion','"+T+"' FROM person WHERE id GLOB 'person:actor/b*';").status,0);
+ await step();
+ const demotedFirst=cursor().demotedAfter;
+ assert.match(String(demotedFirst),/^person:actor\/b/);
+ await step();
+ assert.ok(cursor().demotedAfter>demotedFirst,'the next step goes on behind it: '+demotedFirst+' -> '+cursor().demotedAfter);
+}
+
 // P1.1: production-shaped provider requests. TMDB carries the read-access Bearer token, Wikidata the identifying User-Agent, both through the shared upstream cooldown coordinator under a timeout signal; an enforced cooldown is a wait
 // that sends nothing and counts no failure.
 {
