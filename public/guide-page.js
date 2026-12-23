@@ -320,7 +320,11 @@ const GuidePage = (() => {
     for (const show of counted) counts.set(show.channelId, (counts.get(show.channelId) || 0) + 1);
     // Under «Особо жду» with an unread list nothing is counted.
     const count = value => gap() ? '—' : value;
-    const drawn = groups(), saved = openCategories(), query = search.trim().toLocaleLowerCase('ru');
+    const all = groups(), saved = openCategories(), query = search.trim().toLocaleLowerCase('ru');
+    // A channel without a show under the filters is left out, and so is a category left with none; the selected channel stays. An uncounted
+    // list («—») hides nothing.
+    const listedChannel = item => gap() || !index || item.id === channel || counts.get(item.id) > 0;
+    const drawn = all.map(([key, group]) => [key, {...group, channels: group.channels.filter(listedChannel)}]).filter(([, group]) => group.channels.length);
     const selected = drawn.find(([, group]) => group.channels.some(item => item.id === channel))?.[0];
     // The category of the selected channel is open when the screen opens or the channel changes; after that the owner's choice holds.
     if (openSelected && selected !== undefined) {openSelected = false; saved[selected] = true; store(CATEGORY_KEY, JSON.stringify(saved));}
