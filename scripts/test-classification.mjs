@@ -488,6 +488,9 @@ export const FILES={
  "canonical-person-name-link-production.mjs": {
   "suite": "core"
  },
+ "canonical-person-name-link-rearm.mjs": {
+  "suite": "core"
+ },
  "canonical-person-admin-identity.mjs": {
   "suite": "core"
  },
