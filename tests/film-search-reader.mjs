@@ -828,4 +828,11 @@ console.log(`film-search-reader alphabetical: ${alphaChecks} traversals equal th
   assert.equal(/\b(INSERT|UPDATE|DELETE|REPLACE|CREATE|DROP|ALTER)\b\s+(INTO|FROM|TABLE|INDEX|\w+\s+SET)/i.test(source.replace(/\/\/.*$/gm, '')), false, 'the reader contains no write statement');
   assert.equal(/(^|[^.\w])fetch\(|R2|BUCKET/.test(source.replace(/\/\/.*$/gm, '')), false, 'no external call and no R2 read');
 }
+// AIR-1035: one genre under its several stored names (the z Films store 'Music').
+{
+  const named = async genre => (await run({genre, limit: 50})).body.items.map(item => item.filmId);
+  const music = await named('Music');
+  assert.equal(music.length, 6);
+  for (const genre of ['Музыкальный', 'музыка']) assert.deepEqual(await named(genre), music, genre);
+}
 console.log('film-search-reader: ok');
