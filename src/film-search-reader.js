@@ -399,12 +399,12 @@ function personalSource(f){
 }
 const personalSpec=source=>({phases:2,decide:(ctx,ph,rows)=>decideAlphabetical(ctx,rows),fetch:async(ctx,ph,pos,n)=>{
  const desc=ctx.request.direction==='desc',after=desc?'<':'>',order=desc?' DESC':'';
- const films='film_id IN (SELECT x.film_id FROM personal_fact x WHERE '+source.where+')';
+ const matchingFactFilms='film_id IN (SELECT x.film_id FROM personal_fact x WHERE '+source.where+')';
  if(ph===0){
-  const sql='SELECT sort_key,film_id FROM film_search_sort WHERE unnamed=0 AND '+films+(pos?` AND (sort_key,film_id)${after}(?,?)`:'')+` ORDER BY sort_key${order},film_id${order} LIMIT ?`;
+  const sql='SELECT sort_key,film_id FROM film_search_sort WHERE unnamed=0 AND '+matchingFactFilms+(pos?` AND (sort_key,film_id)${after}(?,?)`:'')+` ORDER BY sort_key${order},film_id${order} LIMIT ?`;
   return (await read(ctx,sql,[...source.params,...(pos||[]),n],'probeStatements')).map(row=>({pos:[row.sort_key,row.film_id],filmId:row.film_id}));
  }
- const sql="SELECT film_id FROM film_search_sort WHERE unnamed=1 AND sort_key='' AND "+films+(pos?` AND film_id${after}?`:'')+` ORDER BY film_id${order} LIMIT ?`;
+ const sql="SELECT film_id FROM film_search_sort WHERE unnamed=1 AND sort_key='' AND "+matchingFactFilms+(pos?` AND film_id${after}?`:'')+` ORDER BY film_id${order} LIMIT ?`;
  return (await read(ctx,sql,[...source.params,...(pos||[]),n],'probeStatements')).map(row=>({pos:[row.film_id],filmId:row.film_id}));
 }});
 
