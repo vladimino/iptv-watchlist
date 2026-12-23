@@ -364,7 +364,7 @@ INSERT INTO prediction_lineage (film_id,replaced_at,predicted_rating,taste_profi
   ({data}=await history('filmId=lone4600',ratingsEnv()));assert.equal(data.events.filter(e=>e.type==='diary_viewing').length,3);
   // A held ratings domain refuses; an unreadable one is a typed 503; neither falls back to the stale R2 Diary.
   {const file=database('open',ratingsRows+"UPDATE ratings_domain_authority SET cutover='held' WHERE id=1;");({status,data}=await history('filmId=tmdb_4600',{...env,DB:d1Standin(file)}));assert.deepEqual([status,data.error,data.reason],[503,'ratings_unavailable','ratings_domain_not_authoritative']);}
-  {const file=database('open',ratingsRows+"DROP TABLE ratings_view;");({status,data}=await history('filmId=tmdb_4600',{...env,DB:d1Standin(file)}));assert.deepEqual([status,data.error],[503,'ratings_unavailable'],'a half-installed ratings domain fails closed');}
+  {const file=database('open',ratingsRows+"DROP TABLE ratings_domain_cas;");({status,data}=await history('filmId=tmdb_4600',{...env,DB:d1Standin(file)}));assert.deepEqual([status,data.error],[503,'ratings_unavailable'],'a half-installed ratings domain fails closed');}
   // ADR 0162: a ratings marker left in mode r2 is refused too, never read from R2.
   {const file=database('open',"UPDATE ratings_domain_authority SET generation=0 WHERE id=1;");({status,data}=await history('filmId=tmdb_4600',{...env,DB:d1Standin(file)}));assert.deepEqual([status,data.error],[503,'ratings_unavailable'],'a ratings marker in mode r2 is refused');}
   // Where the domain is not installed (the local stand-in), the R2 objects are read exactly as before.

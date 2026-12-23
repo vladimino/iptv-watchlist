@@ -1356,6 +1356,9 @@ export const FILES={
  "personal-guards.mjs": {
   "suite": "core"
  },
+ "personal-retired-tables.mjs": {
+  "suite": "core"
+ },
  "personal-claim-planner.mjs": {
   "suite": "core"
  },
