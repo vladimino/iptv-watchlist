@@ -1,10 +1,10 @@
 // Limbo inventory: the per-subject view of a data health evaluation. It takes the issues the health model produced
 // for films and unresolved observations, names the cause each subject is waiting on, keeps the model's order, and
-// filters and pages the list deterministically. No I/O, no clock: the evaluation already carries `now`, and every
-// page of one evaluation is cut from the same list. Nothing here retries, resets or writes; `action` is a statement
+// filters and pages the list deterministically by keyset. No I/O, no clock: the evaluation already carries `now`, and a
+// later page is evaluated under the clock of the first one. Nothing here retries, resets or writes; `action` is a statement
 // about the subject, not a button.
 
-export const LIMBO_INVENTORY_VERSION = 1;
+export const LIMBO_INVENTORY_VERSION = 2;
 export const LIMBO_KINDS = ['film', 'observation'];
 export const LIMBO_SUBSYSTEMS = ['identity', 'metadata', 'localization', 'fingerprint', 'prediction'];
 export const LIMBO_CAUSES = ['retry_eligible', 'stalled', 'backoff', 'pending', 'manual_review', 'stale_projection', 'external_archive', 'unknown'];
@@ -231,35 +231,46 @@ function limboEncode(payload) {
   return btoa(binary).replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/g, '');
 }
 
-function limboDecode(cursor) {
-  if (typeof cursor !== 'string' || !cursor) return null;
+// The contract, the filter key, the limit, the evaluation clock of the first page and the order key of the last item served.
+// Anything else (another contract, filter or limit, a damaged value) is null.
+export function limboCursor(raw, {key, limit}) {
+  if (typeof raw !== 'string' || !raw) return null;
   try {
-    const padded = cursor.replaceAll('-', '+').replaceAll('_', '/') + '='.repeat((4 - cursor.length % 4) % 4);
+    const padded = raw.replaceAll('-', '+').replaceAll('_', '/') + '='.repeat((4 - raw.length % 4) % 4);
     const bytes = Uint8Array.from(atob(padded), char => char.charCodeAt(0));
     const payload = JSON.parse(new TextDecoder().decode(bytes));
-    if (payload?.v !== 1 || typeof payload.key !== 'string' || typeof payload.id !== 'string' || !Number.isInteger(payload.index) || payload.index < 0 || !Number.isInteger(payload.limit) || !Number.isInteger(payload.total)) return null;
+    if (payload?.v !== LIMBO_INVENTORY_VERSION || payload.key !== key || payload.limit !== limit || !Number.isInteger(payload.now) || payload.now <= 0) return null;
+    if (!Array.isArray(payload.last) || payload.last.length !== 6 || payload.last.some(part => typeof part !== 'string')) return null;
     return payload;
   } catch {
     return null;
   }
 }
 
-// One page of an already filtered list. `limit` is required, an integer from 1 to 25. The cursor binds the filter key,
-// the limit, the list length and the id at its position, so a cursor from another filter, another limit or another
-// evaluation is `stale_cursor`, not a page from the wrong place.
+// The health model's order key of an item: severity, category, subsystem, subject kind, subject id, issue id.
+const limboOrder = item => [item.severity, item.category, item.subsystem, item.kind, String(item.subjectId), item.id];
+const limboIssue = ([severity, category, subsystem, kind, subject, id]) => ({severity, category, subsystem, subject: {kind, id: subject}, id});
+
+// One page of an already filtered list in the health model's order; `compare` is that model's comparator. `limit` is
+// required, an integer from 1 to 25. The next page starts strictly after the order key of the last item served, so an
+// item that appears, leaves or changes elsewhere in the list never invalidates the cursor.
 export function pageLimboItems(items, options) {
   if (!Array.isArray(items)) return {error: 'invalid_items'};
   const limit = options?.limit;
   if (!Number.isInteger(limit) || limit < 1 || limit > LIMBO_LIMIT_MAX) return {error: 'invalid_limit'};
   const key = typeof options?.key === 'string' ? options.key : '';
+  const compare = options.compare;
   let start = 0;
-  if (options?.cursor !== undefined && options.cursor !== null) {
-    const payload = limboDecode(options.cursor);
-    if (!payload || payload.key !== key || payload.limit !== limit || payload.total !== items.length || items[payload.index]?.id !== payload.id) return {error: 'stale_cursor'};
-    start = payload.index + 1;
+  let now = options.now;
+  if (options.cursor !== undefined && options.cursor !== null) {
+    const payload = limboCursor(options.cursor, {key, limit});
+    if (!payload) return {error: 'stale_cursor'};
+    now = payload.now;
+    const last = limboIssue(payload.last);
+    start = items.findIndex(item => compare(limboIssue(limboOrder(item)), last) > 0);
+    if (start < 0) start = items.length;
   }
   const slice = items.slice(start, start + limit);
-  const last = start + slice.length - 1;
-  const next = items[last + 1];
-  return {items: slice, total: items.length, nextCursor: next ? limboEncode({v: 1, key, limit, total: items.length, index: last, id: items[last].id}) : null};
+  const more = start + slice.length < items.length;
+  return {items: slice, total: items.length, nextCursor: more ? limboEncode({v: LIMBO_INVENTORY_VERSION, key, limit, now, last: limboOrder(slice.at(-1))}) : null};
 }

@@ -15,7 +15,7 @@
 | `archive` | One 64-hex `archiveSha256`. Restricts the candidate lane to that archive; the response still reports the global `archives` coverage and never presents the selection as global |
 | `q` | Case-insensitive substring of the title or short code, applied inside the page's source only; never a search across unread sources |
 | `limit` | Integer 1 to 25 |
-| `pin`, `cursor` | Opaque; see below |
+| `cursor` | Opaque; see below. A `pin` of an older page is ignored |
 
 An unknown value is 400 (`unknown_type`, `unknown_disposition`, `invalid_archive`, `invalid_limit`), never "everything".
 
@@ -82,15 +82,15 @@ Consequently the response never states that the candidate lane is globally `full
 - At most one candidate document per request, at most 2 MiB.
 - No N+1 reads, no unbounded `list`, no ZIP access.
 
-## Order, pin and cursor
+## Order and cursor
 
-Lane order is `film`, `epg_observation`, `watchlist_admission`, `letterboxd_rated_candidate`. Inside a lane: `ageMs` descending, then `key`; candidates by archive `(registeredAt, sha)` and then `shortCode`. There is no global cross-lane sort by age.
+Lane order is `film`, `epg_observation`, `watchlist_admission`, `letterboxd_rated_candidate`. Inside a lane: `ageMs` descending (unknown age last), then `key`; candidates by archive `(registeredAt, sha)` and then `shortCode`. There is no global cross-lane sort by age.
 
-**What the pin holds.** The `pin` is the tuple of the versions read at the first page: the Limbo tuple (for the first two lanes) and the **registry etag**. It does not hold any candidate document etag.
+**No list pin** ([ADR 0273](../../adr/0273-admin-reads-owning-d1-facts-live-and-by-bounded-reads.md) §5, [AIR-1030](https://trello.com/c/P6ww8exa)). The route reads current facts on every request. It holds neither a Limbo tuple nor the archive registry etag, answers no `stale_pin`, and ignores a `pin` sent by an older page.
 
-**What the cursor holds.** The evaluation clock of the first page (`nowMs`, reused by every later page, so causes, dispositions, ages and filtered positions of the Film and observation lanes cannot move between pages while the source versions stand; a new first request evaluates at the new time), the lane, the position, the filter key and limit, and, when the position is inside the candidate lane, the page archive's `sha` and the `documentEtag` read when the cursor was minted.
+**What the cursor holds.** The filter key and limit, the evaluation clock of the first page (`nowMs`, reused by every later page, so ages and dispositions cannot cross a threshold inside one walk; a new first request evaluates at the new time), the lane and the position. For the `film`, `epg_observation` and `diary_identity` lanes the position is the age and key of the last row served (oldest first, unknown age last), so rows that appear or leave between pages skip or repeat nothing after it. Inside the candidate lane it is the page archive's `sha`, the last short code and the `documentEtag` read when the cursor was minted; the admission lane keeps its authority generation.
 
-**What is validated on each request.** The Limbo tuple and the registry etag (`stale_pin`, 409, when either moved); the filter key and limit (`stale_cursor`, 400); and, for a cursor inside an archive, that the archive's document etag still equals the cursor's (`stale_cursor`, 400). 
+**What is validated on each request.** The filter key and limit; for a cursor inside an archive, that the archive's document etag still equals the cursor's; for the admission lane, the authority generation (each 400 `stale_cursor`). A cursor inside the `film` or `epg_observation` lane whose facts cannot be read is refused with that 503 reason instead of ending the walk. The page drops a repeated row key.
 
 **A to B transition.** When archive A is exhausted the next cursor names B with no `documentEtag`; B's document is read fresh at that request and its etag is recorded in the following cursor. B's etag differing from any earlier value is not a change: it is a different document.
 
@@ -112,8 +112,8 @@ Lane order is `film`, `epg_observation`, `watchlist_admission`, `letterboxd_rate
 
 - Controls: type, state (`disposition`), a search box (`q`, applied by the server inside the page's own source), «показывать и решённые» (disabled while a state is chosen, because a state filter already decides about resolved rows), apply, reset, refresh. The default list is unresolved.
 - Rows are grouped under a heading per lane in the order the server returns them. Each row shows its disposition, the source's own status and reason, age, provenance and last progress. A Film link appears only for a row whose `film` carries proof; otherwise the row says the Film is not confirmed. Observed hints are listed as unproven and never as a link.
-- «Показать ещё» continues from `nextCursor` under the pin of the first page. A page can be short or empty while `nextCursor` is set; the page then says the queue has not ended. A `stale_pin` or `stale_cursor` keeps the shown rows on screen under a banner that says they are not current and offers a reload from the first page.
-- A new first page (apply, reset, refresh, reload) clears the previous query's rows, coverage, pin and cursor before it reads, so a failed first read shows nothing of the old list as current and sends no old cursor. A failed or stale list hides «Показать ещё»; retry and reload start from the first page.
+- «Показать ещё» continues from `nextCursor` and drops a repeated row key. A page can be short or empty while `nextCursor` is set; the page then says the queue has not ended. A `stale_cursor` keeps the shown rows on screen under a banner that says they are not current and offers a reload from the first page.
+- A new first page (apply, reset, refresh, reload) clears the previous query's rows, coverage and cursor before it reads, so a failed first read shows nothing of the old list as current and sends no old cursor. A failed or stale list hides «Показать ещё»; retry and reload start from the first page.
 - Coverage is in a closed panel under the verdict: per-lane state for Film and EPG, and for Letterboxd the enumeration, the registry-estimated counts (labelled as an estimate with its time, never as verified, and scoped to the archives the registry holds; archives outside it are named as unknown). An absent, unreadable or invalid registry shows no counts at all, never zeros and the page archive's own state. The page never states that the candidate lane is complete or that no work exists.
 
 ## Group entry link
@@ -137,14 +137,13 @@ The heading of `/admin/identity` carries a permanent link «Открыть гр�
 - Film rows group every Limbo issue of one Film into one row (`source.issues`); the Discovery observation row carries no `film` because the Limbo reader holds no canonical movie proof for it. A `tmdb_tv` claim is never a Film link.
 - Admission proof is one `SELECT ... FROM film_rated_admission WHERE archive_sha256 = ? LIMIT 5001` per request, and only when the page archive holds a `verified` candidate. More than 5000 rows, or a failed read, makes the proof `unavailable`: such rows are `waiting` with reason `admission_unreadable`, never `resolved` and never `admission_unconfirmed`.
 - A candidate with state `pending` or `admitting` in an archive whose checkpoint is stopped is `blocked` with the stop code as `reason`; a `needs_review` row is `retryable` when its reason is one the identity step can retry, otherwise `needs_owner_review`.
-- If the Limbo evaluation cannot be loaded the Film and EPG lanes report `unavailable` with the reason and the candidate lane is still served; the pin then carries `unavailable` for that part.
-- A query for only the candidate lane does not load the Limbo snapshot; a query for only Film or EPG rows does not list or read the candidate store.
+- If the Limbo evaluation cannot be loaded the Film and EPG lanes report `unavailable` with the reason and the candidate lane is still served.
+- A query for only the candidate lane does not load the Limbo facts; a query for only Film or EPG rows does not list or read the candidate store.
 
 ## Response
 
 ```json
 {
-  "pin": "I1|e%3Aabc|L2%7C...",
   "snapshot": {"sources": ["letterboxd/imports/registry.json", "..."], "evaluatedAt": "2026-11-18T12:00:00.000Z", "scope": "per_archive"},
   "type": null, "disposition": null, "include": null, "archive": null, "q": null, "limit": 25,
   "rows": [{"key": "lbc:<sha>:Aa1", "type": "letterboxd_rated_candidate", "status": "needs_review", "reason": "tmdb_fetch_failed", "disposition": "retryable", "title": "Film", "year": 2001, "shortCode": "Aa1", "archiveSha256": "<sha>", "provenance": [{"source": "letterboxd_archive", "ref": "<sha>"}, {"source": "archive_chunk", "ref": "0"}], "observedAt": "...", "lastProgressAt": "...", "ageMs": 864000000, "film": null, "observedHints": [], "source": {"chunk": 0, "rating": 4, "enrichment": null, "retryOf": null, "historicalTmdb": null, "stopped": false}}],
@@ -163,7 +162,7 @@ The heading of `/admin/identity` carries a permanent link «Открыть гр�
 }
 ```
 
-A lane that the query excluded has no `coverage` entry. `page.state` is `read_whole`, `registry_stale`, `oversized`, `unreadable`, `absent` or `not_read`. `enumeration.state` is `complete`, `partial` or `unknown` (listing unavailable). Errors: 400 `unknown_type`, `unknown_disposition`, `unknown_include`, `invalid_archive`, `invalid_query`, `invalid_limit`, `invalid_pin`, `stale_cursor`; 405 for a method other than `GET`; 409 `stale_pin`. The `epg_observation` lane is `unavailable` with `reason: index_stale` and `index.reasons: ['generation_moved']` when the observation index answered `stale` without a manifest (the D1 generation moved during the read); it is never `partial` with a count of zero, and the `film` and `letterboxd_rated_candidate` lanes still answer.
+A lane that the query excluded has no `coverage` entry. `page.state` is `read_whole`, `registry_stale`, `oversized`, `unreadable`, `absent` or `not_read`. `enumeration.state` is `complete`, `partial` or `unknown` (listing unavailable). Errors: 400 `unknown_type`, `unknown_disposition`, `unknown_include`, `invalid_archive`, `invalid_query`, `invalid_limit`, `stale_cursor`; 405 for a method other than `GET`; 503 as above for a cursor inside a lane that cannot be read. The `epg_observation` lane is `unavailable` with `reason: index_stale` and `index.reasons: ['generation_moved']` when the observation index answered `stale` without a manifest (the D1 generation moved during the read); it is never `partial` with a count of zero, and the `film` and `letterboxd_rated_candidate` lanes still answer.
 
 ## Performance bounds
 
@@ -198,9 +197,9 @@ Measured production sizes are in the [dated measurement](../../evidence/letterbo
 | Candidate document unreadable or over 2 MiB | `page.state` is `unreadable` or `oversized`; no rows are invented for that archive |
 | Listing truncated at 1000 prefixes | `enumeration.state: partial`, `listing_truncated` |
 | Candidate document of the page archive changed between pages | 400 `stale_cursor` |
-| Registry changed after A was served, reader now on B | 409 `stale_pin` |
+| Registry changed after A was served, reader now on B | The walk continues |
 | Archive A mutated after the reader moved to B, registry not yet updated | Not detected; B's page is internally consistent, the response says `snapshot: per_archive`; a restart reads A anew |
-| Limbo tuple moved between pages | 409 `stale_pin` |
+| Films or observations change between pages | No refusal; the next page starts after the last row served |
 | Registry estimate says 0 pending, enumeration complete | Reported as an estimate with `summarizedAt`; never as "no work" |
 | Double receipt for one short code in one archive | One row, key `(archiveSha256, shortCode)` |
 

@@ -1,16 +1,13 @@
 // Owner-only identity work inventory behind the existing Cloudflare Access application: GET /api/admin/identity-work (AIR-527, ADR 0170).
-// Four typed lanes over the current owners (the Watchlist admission ledger is the fourth, ADR 0186): the Limbo Film and Discovery observation evaluation (read unchanged through adminLimboLoad),
+// Four typed lanes over the current owners (the Watchlist admission ledger is the fourth, ADR 0186): the Limbo Film and Discovery observation evaluation (read through adminLimboLoad, live, ADR 0273 slice S7),
 // and the Letterboxd rated candidates of ONE archive per request. The only storage calls are R2 `get` and `head` of named objects, one
 // delimiter `list` of letterboxd/imports/, and one bounded D1 SELECT of film_rated_admission for the page archive and one of film_external_id for the page's Film rows. It never calls identity-step,
 // TMDB, Letterboxd, a continuation, a ZIP, a writer or a Task, and it never writes or repairs the derived registry.
 // The contract is docs/reference/domain/identity-work-inventory.md and ADR 0170.
 const IDENTITY_WORK_CURSOR_MAX=6000;
 const IDENTITY_WORK_ADMISSION_CAP=5000;
-const IDENTITY_WORK_SOURCES=['letterboxd/imports/registry.json','letterboxd/imports/<archiveSha256>/rated-candidates.json','letterboxd/imports/ (delimiter list)','film_rated_admission (D1)','film_external_id (D1)','watchlist_admission_pending (D1)','letterboxd/facts/scans/diary-identity.json (Ratings documents)'];
+const IDENTITY_WORK_SOURCES=['published_epg_member','letterboxd/imports/registry.json','letterboxd/imports/<archiveSha256>/rated-candidates.json','letterboxd/imports/ (delimiter list)','film_rated_admission (D1)','film_external_id (D1)','watchlist_admission_pending (D1)','letterboxd/facts/scans/diary-identity.json (Ratings documents)'];
 
-function identityWorkPinOf(registryToken,limboPin){
- return ['I1',encodeURIComponent(registryToken),encodeURIComponent(limboPin??'')].join('|');
-}
 // ADR 0222: at marker `d1` the candidate documents are D1 documents and the R2 registry is a frozen historical projection that is neither written nor read. true = d1, false = R2 path (r2, absent migration, or closed: the
 // R2 objects are quiescent and still the record), null = the marker could not be read.
 async function identityWorkAtD1(env){
@@ -101,14 +98,13 @@ async function identityWorkTmdbIds(env,rows){
   return IdentityWorkInventory.attachTmdbIds(rows,claims);
  }catch{return rows;}
 }
-async function identityWorkLimbo(env,hasPin,nowMs){
+async function identityWorkLimbo(env,nowMs){
  let snapshot;
- try{snapshot=await adminLimboLoad(env,hasPin);}
- catch(error){return {error:adminStorageRefusal(error)?'film_person_unavailable':'storage_unavailable'};}
- if(snapshot.error)return {error:snapshot.error};
+ try{snapshot=await adminLimboLoad(env,nowMs);}
+ catch(error){return {error:adminStorageRefusal(error)?'film_person_unavailable':error?.code==='programme_unavailable'?'programme_unavailable':'storage_unavailable'};}
  const evaluated=limboEvaluateItems(snapshot,nowMs);
  if(evaluated.error)return {error:'evaluation_failed'};
- return {scope:evaluated.summary,items:evaluated.items,pin:limboEncodePin(snapshot.tuple),observationCoverage:limboObservationCoverage(snapshot.observations)};
+ return {scope:evaluated.summary,items:evaluated.items,observationCoverage:limboObservationCoverage(snapshot.observations)};
 }
 function identityWorkLaneCoverage(lane,limbo){
  if(!limbo||limbo.error)return {state:'unavailable',reason:limbo?.error??'not_read'};
@@ -138,8 +134,8 @@ async function adminIdentityWorkRoute(request,env,url){
  const params=url.searchParams;
  const query=IdentityWorkInventory.identityWorkQuery(params);
  if(query.error)return adminError(query.error,400);
- let pin=null,cursorRaw=null;
- if(params.has('pin')){pin=params.get('pin');if(!pin||pin.length>ADMIN_PIN_MAX+200||!pin.startsWith('I1|'))return adminError('invalid_pin',400);}
+ // There is no pin: a `pin` sent by an older page is ignored.
+ let cursorRaw=null;
  if(params.has('cursor')){cursorRaw=params.get('cursor');if(!cursorRaw||cursorRaw.length>IDENTITY_WORK_CURSOR_MAX)return adminError('stale_cursor',400);}
  let decoded=null;
  if(cursorRaw!==null){decoded=IdentityWorkInventory.decodeCursor(cursorRaw,{key:query.key,limit:query.limit});if(decoded.error)return adminError(decoded.error,400);}
@@ -152,15 +148,14 @@ async function adminIdentityWorkRoute(request,env,url){
  // AIR-599 / ADR 0207 decision 4b: the shared Diary check document and its backlog (read only), for the `diary_identity` lane and for the class and streak of the ledger rows.
  const diaryRead=wantsDiary||wantsAdmissions?await identityWorkReadDiary(env):null;
  const classify=typeof LetterboxdDiaryIdentity!=='undefined'?reason=>LetterboxdDiaryIdentity.classify(reason):null;
- const limbo=wantsMemory?await identityWorkLimbo(env,pin!==null||decoded!==null,nowMs):null;
+ const limbo=wantsMemory?await identityWorkLimbo(env,nowMs):null;
+ // A page that continues inside a lane read from these facts is refused when they cannot be read: skipping the lane would end the walk as if it were complete.
+ if(limbo?.error&&decoded&&(decoded.cursor.lane==='film'||decoded.cursor.lane==='epg_observation'))return adminError(limbo.error,503);
  const registryRead=wantsCandidates?await identityWorkReadRegistry(env):{state:'not_read',registry:null,etag:null,token:'not_read'};
- const currentPin=identityWorkPinOf(registryRead.token,limbo&&!limbo.error?limbo.pin:(limbo?'unavailable':''));
- if(pin!==null&&pin!==currentPin)return adminError('stale_pin',409);
- if(decoded&&decoded.pin!==currentPin)return adminError('stale_pin',409);
  const listing=wantsCandidates?await identityWorkListArchives(env):null;
  const order=wantsCandidates?identityWorkOrder(registryRead,listing,query.archive):[];
  const lanes=IdentityWorkInventory.IDENTITY_LANES.filter(lane=>IdentityWorkInventory.laneEnabled(query,lane));
- const startOf=lane=>lane==='letterboxd_rated_candidate'?{lane,sha:null,after:'',etag:null}:lane==='watchlist_admission'?{lane,version:-1,lid:'',gen:null}:{lane,index:-1,total:0,id:''};
+ const startOf=lane=>lane==='letterboxd_rated_candidate'?{lane,sha:null,after:'',etag:null}:lane==='watchlist_admission'?{lane,version:-1,lid:'',gen:null}:{lane,age:null,id:''};
  const position=decoded?decoded.cursor:startOf(lanes[0]);
  let laneAt=lanes.indexOf(position.lane);
  if(laneAt<0)return adminError('stale_cursor',400);
@@ -190,8 +185,7 @@ async function adminIdentityWorkRoute(request,env,url){
     ?IdentityWorkInventory.filterRows(diaryRead&&!diaryRead.error?IdentityWorkInventory.diaryRows(diaryRead.doc,diaryRead.backlog,{nowMs,maxAttempts:typeof LetterboxdDiaryIdentity!=='undefined'?LetterboxdDiaryIdentity.MAX_ATTEMPTS:6,classify}):[],query)
     :IdentityWorkInventory.filterRows(IdentityWorkInventory.sortLaneRows(source),query);
    if(limit-rows.length<=0){next=startOf(lane);break;}
-   const served=IdentityWorkInventory.pageMemoryLane(laneRows,same?position:{index:-1},limit-rows.length);
-   if(served.error)return adminError('stale_cursor',400);
+   const served=IdentityWorkInventory.pageMemoryLane(laneRows,same?position:{id:''},limit-rows.length);
    rows.push(...served.rows);
    if(!served.exhausted){next={lane,...served.last};break;}
    continue;
@@ -235,10 +229,10 @@ async function adminIdentityWorkRoute(request,env,url){
   coverage.letterboxd_rated_candidate={enumeration,counts,page,snapshot:'per_archive',selected:query.archive};
  }
  return json({
-  pin:currentPin,snapshot:{sources:IDENTITY_WORK_SOURCES,evaluatedAt:new Date(nowMs).toISOString(),scope:'per_archive'},
+  snapshot:{sources:IDENTITY_WORK_SOURCES,evaluatedAt:new Date(nowMs).toISOString(),scope:'per_archive'},
   type:query.type,disposition:query.disposition,include:query.includeResolved?'resolved':null,archive:query.archive,q:query.q,limit,
   rows:outRows,
-  nextCursor:next?IdentityWorkInventory.encodeCursor({...next,key:query.key,limit,pin:currentPin,nowMs}):null,
+  nextCursor:next?IdentityWorkInventory.encodeCursor({...next,key:query.key,limit,nowMs}):null,
   coverage,
   vocabulary:{types:IdentityWorkInventory.IDENTITY_LANES,dispositions:IdentityWorkInventory.IDENTITY_DISPOSITIONS},
  });

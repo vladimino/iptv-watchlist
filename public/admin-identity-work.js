@@ -1,7 +1,7 @@
 // The unified identity queue, its own page /admin/identity: one read-only list over GET /api/admin/identity-work. It starts no action, no import, no step,
-// no external call. The only requests are GETs of that route. State lives in memory; a stale cursor or pin keeps the rows on screen and
+// no external call. The only requests are GETs of that route. State lives in memory; a stale cursor keeps the rows on screen and
 // says they are not current, and the owner reloads from the first page.
-const iwLive = {state: {type: '', disposition: '', include: false, q: ''}, pin: null, rows: [], next: null, coverage: {}, evidenceHistory: null, mode: 'idle', seq: 0, controller: null, error: null, started: false};
+const iwLive = {state: {type: '', disposition: '', include: false, q: ''}, rows: [], next: null, coverage: {}, evidenceHistory: null, mode: 'idle', seq: 0, controller: null, error: null, started: false};
 
 function iwEl(id) {return document.querySelector('#' + id);}
 function iwSetHidden(id, hidden) {const node = iwEl(id); if (node) node.hidden = hidden;}
@@ -43,17 +43,18 @@ async function iwLoad(more) {
   const state = more ? iwLive.state : iwReadForm();
   // A first page starts a new query: nothing of the previous query (rows, coverage, pin, cursor) may stay on screen as current,
   // and the previous cursor must never be sent with the new filter.
-  if (!more) {iwLive.state = state; iwLive.rows = []; iwLive.next = null; iwLive.pin = null; iwLive.coverage = {}; iwLive.evidenceHistory = null;}
+  if (!more) {iwLive.state = state; iwLive.rows = []; iwLive.next = null; iwLive.coverage = {}; iwLive.evidenceHistory = null;}
   iwLive.mode = more ? 'more' : 'loading';
   iwPaint();
-  const cursor = more ? iwLive.next : null, pin = more ? iwLive.pin : null;
-  const result = await loadIdentityWork(state, cursor, {pin, signal: controller ? controller.signal : undefined});
+  const cursor = more ? iwLive.next : null;
+  const result = await loadIdentityWork(state, cursor, {signal: controller ? controller.signal : undefined});
   if (seq !== iwLive.seq || result.mode === 'aborted') return;
   if (result.mode === 'stale') {iwLive.mode = 'stale'; iwPaint(); return;}
   if (result.mode === 'error') {iwFail(result.error); iwPaint(); return;}
   iwLive.mode = 'ready';
-  iwLive.pin = result.pin;
-  iwLive.rows = more ? iwLive.rows.concat(result.rows) : result.rows;
+  // Live keyset pages (ADR 0273): a row whose age or order changed between pages may be served twice, and is shown once.
+  const shown = new Set(more ? iwLive.rows.map(row => row.key) : []);
+  iwLive.rows = more ? iwLive.rows.concat(result.rows.filter(row => !shown.has(row.key))) : result.rows;
   iwLive.next = result.nextCursor;
   // Rows are appended, so what an earlier page of this query left undecided stays flagged; the coverage of the page just loaded is the current state.
   iwLive.coverage = iwWithEarlier(result.coverage, iwLive.evidenceHistory);

@@ -1,7 +1,7 @@
 // ADR 0181 / AIR-131: the owner group workflow of ONE movie: preview (read) -> explicit selection -> confirm -> execute -> readback.
 // State lives in memory. Reads: the bounded EPG worklist (on open), the catalogue title search, the preview GET and the receipt GET. Writes: only
 // the two POSTs after the owner's explicit confirmation. Nothing is selected for the owner and a write is never repeated automatically.
-const gpLive = {task: null, queue: {rows: [], next: null, pin: null, mode: 'idle', seq: 0}, search: {mode: 'idle', items: [], seq: 0}, pending: null, groupKey: null, preview: null, selected: new Set(), confirmation: null, members: null, result: null, busy: false, seq: 0};
+const gpLive = {task: null, queue: {rows: [], next: null, mode: 'idle', seq: 0}, search: {mode: 'idle', items: [], seq: 0}, pending: null, groupKey: null, preview: null, selected: new Set(), confirmation: null, members: null, result: null, busy: false, seq: 0};
 const GP_CAP = 10;
 const GP_STORE = 'iptv-group-pending';
 
@@ -242,15 +242,15 @@ async function gpQueueLoad(more) {
   const seq = ++queue.seq;
   const cursor = more ? queue.next : null;
   queue.mode = more ? 'more' : 'loading';
-  if (!more) { queue.rows = []; queue.next = null; queue.pin = null; }
+  if (!more) { queue.rows = []; queue.next = null; }
   gpQueuePaint();
-  const result = await groupQueueGet({cursor, pin: more ? queue.pin : null});
+  const result = await groupQueueGet({cursor});
   if (seq !== queue.seq) return result;
   const body = result.body || {};
-  if (result.status === 409 || (result.status === 400 && result.error === 'stale_cursor') || (more && queue.pin && body.pin && body.pin !== queue.pin)) { queue.mode = 'stale'; gpQueuePaint(); return result; }
+  if (result.status === 400 && result.error === 'stale_cursor') { queue.mode = 'stale'; gpQueuePaint(); return result; }
   if (!result.ok) { queue.mode = 'error'; gpQueuePaint(); return result; }
-  queue.pin = body.pin || null;
-  queue.rows = (more ? queue.rows : []).concat(Array.isArray(body.rows) ? body.rows : []);
+  const shown = new Set((more ? queue.rows : []).map(row => row.key));
+  queue.rows = (more ? queue.rows : []).concat((Array.isArray(body.rows) ? body.rows : []).filter(row => !shown.has(row.key)));
   queue.next = body.nextCursor || null;
   queue.mode = 'ready';
   gpQueuePaint();
