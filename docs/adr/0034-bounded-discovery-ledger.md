@@ -264,7 +264,7 @@ The size budget for the active ledger (10–15 MB was the working hypothesis) is
 
 ## Amendment (Accepted, AIR-1057): the current-manifest pointer moves to D1
 
-**Status:** Accepted 2026-12-23 by the Product Owner; the selected option is this amendment including point 6. **Approval source:** APPROVAL_URL. **Card:** [AIR-1057](https://trello.com/c/TThdTDQ7). **Design:** [Discovery archive head](../reference/data/discovery-archive-head.md).
+**Status:** Accepted 2026-12-23 by the Product Owner; the selected option is this amendment including point 6. **Approval source:** https://github.com/vladimino/iptv-watchlist/pull/2088#issuecomment-8011960239. **Card:** [AIR-1057](https://trello.com/c/TThdTDQ7). **Design:** [Discovery archive head](../reference/data/discovery-archive-head.md).
 
 **Problem.** Section 2 makes the R2 object `epg/discovery-archive/v1/current.json` the only mutable archive object, changed by etag compare-and-swap. The writer's lease and publication fences are reads before that put, so they are not atomic with it, and a mutable control object in R2 is outside the D1 authority of the Discovery domain ([ADR 0237](0237-d1-native-target-architecture.md)).
 
