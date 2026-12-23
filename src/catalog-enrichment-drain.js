@@ -185,26 +185,38 @@ export async function relevanceFacts(env,filmIds,{universal=false,occurrences=nu
  return facts;
 }
 
-// AIR-811 (ADR 0244 decision 6, owner choice O-2a): ADDRESSED selection of unfinished readiness obligations. The Films of KNOWN unsettled ADR 0232 occurrences are looked up BY `film_id` (not through the paged window). A Film is an
+// AIR-811 (ADR 0244 decision 6, owner choice O-2a; ADR 0281 adds the Diary Films behind them): ADDRESSED selection of unfinished readiness obligations. The Films of KNOWN unsettled ADR 0232 occurrences are looked up BY `film_id` (not through the paged window). A Film is an
 // OBLIGATION only while its FIRST readiness is outstanding (the canonical `usableCoreReadiness` derivation reads `not_ready`): due identity (`check_anchors`) or core work AND no terminal core with usable canonical fields. A Film that
 // already earned a terminal core with usable fields is READY: a refresh, another source's due core row, credits and localization earn no precedence (the ordinary service still works them), and neither does an occurrence pending solely
 // for availability. Backed-off rows, typed blockers (an identity disagreement, an owner lock) and redirected Films are not
 // addressed either. Ordered by the occurrence's due time, then Film. Bounded by the page. -> [{filmId, personal:true, available:null, addressed:true}]
 // `ignoreRetry`: Person-lane deferral (AIR-815 22:30) still treats a future `retry_at` as an outstanding Watchlist core obligation. The pick keeps `ignoreRetry` off, so a backed-off Film is not fetched.
-export async function addressedFilms(env,{now,occurrences,skip=new Set(),limit=BUDGET.window,ignoreRetry=false}){
- if(occurrences?.state!=='present'||!occurrences.ordered?.length)return [];
- const handle=database(env);
- const ids=occurrences.ordered.map(item=>item.filmId).filter(id=>!skip.has(id));
- if(!ids.length)return [];
- let rows;
+export const DIARY_PERSON_HOLD_MS=10*60000;
+// ADR 0281: the Films of the Letterboxd Diary (a `personal_viewing` row) with first-core work, derived from the facts and nothing stored. Driven from the viewings (a small table). Only a `due` core row or a pending anchor
+// check counts: a core that failed and waits for repair goes back to the ordinary service. -> [{filmId, dueAt}], oldest observation first. An unreadable source selects nothing (the ordinary service still works the Film).
+async function diaryCoreWork(handle,{until,skip}){
  try{
-  const retrySql=ignoreRetry?'':'AND COALESCE(s.retry_at,\'\')<=?';
-  rows=await many(handle,`SELECT DISTINCT s.film_id AS film_id FROM catalog_enrichment_state s WHERE s.film_id IN (SELECT value FROM json_each(?)) AND s.held=0 ${retrySql} AND ((s.part='film' AND s.status='active' AND s.reason='check_anchors') OR (s.part='core' AND s.status IN ('due','deferred_repair') AND NOT ${LOCKED_CORE})) AND NOT ${DISAGREES} AND NOT EXISTS (SELECT 1 FROM film_redirect r WHERE r.from_id=s.film_id)`,ignoreRetry?[JSON.stringify(ids)]:[JSON.stringify(ids),now]);
+  const rows=await many(handle,`SELECT v.film_id AS film_id,MIN(v.first_observed_at) AS seen FROM personal_viewing v WHERE EXISTS (SELECT 1 FROM catalog_enrichment_state s WHERE s.film_id=v.film_id AND s.held=0 AND COALESCE(s.retry_at,'')<=? AND ((s.part='film' AND s.status='active' AND s.reason='check_anchors') OR (s.part='core' AND s.status='due' AND NOT ${LOCKED_CORE})) AND NOT ${DISAGREES}) AND NOT EXISTS (SELECT 1 FROM film_redirect r WHERE r.from_id=v.film_id) GROUP BY v.film_id ORDER BY seen,v.film_id`,[until]);
+  return rows.filter(row=>!skip.has(row.film_id)).map(row=>({filmId:row.film_id,dueAt:row.seen}));
  }catch{return [];}
+}
+export async function addressedFilms(env,{now,occurrences,skip=new Set(),limit=BUDGET.window,ignoreRetry=false}){
+ const handle=database(env);
+ const listed=occurrences?.state==='present'?occurrences.ordered||[]:[];
+ const ids=listed.map(item=>item.filmId).filter(id=>!skip.has(id));
+ let rows=[];
+ if(ids.length){
+  try{
+   const retrySql=ignoreRetry?'':'AND COALESCE(s.retry_at,\'\')<=?';
+   rows=await many(handle,`SELECT DISTINCT s.film_id AS film_id FROM catalog_enrichment_state s WHERE s.film_id IN (SELECT value FROM json_each(?)) AND s.held=0 ${retrySql} AND ((s.part='film' AND s.status='active' AND s.reason='check_anchors') OR (s.part='core' AND s.status IN ('due','deferred_repair') AND NOT ${LOCKED_CORE})) AND NOT ${DISAGREES} AND NOT EXISTS (SELECT 1 FROM film_redirect r WHERE r.from_id=s.film_id)`,ignoreRetry?[JSON.stringify(ids)]:[JSON.stringify(ids),now]);
+  }catch{rows=[];}
+ }
+ // The Person lane defers for a Diary Film only while its next attempt is near, so a long backoff never holds Person work.
+ const diary=await diaryCoreWork(handle,{until:ignoreRetry?new Date(Date.parse(now)+DIARY_PERSON_HOLD_MS).toISOString():now,skip});
  // Readiness is the ONE canonical derivation (ADR 0244 decision 7, `usableCoreReadiness`), evaluated per candidate from indexed facts keyed by `film.id`: a stable alias, the `core` rows across sources and the usable fields. A terminal
  // core row alone is not readiness: terminal-but-empty metadata with another core still due stays an obligation, while a ready Film with only a refresh or another source's due core row earns no precedence. An unreadable fact is unsettled
  // and never selects (the ordinary service still works the Film).
- const candidates=[...new Set(rows.map(row=>row.film_id))];
+ const candidates=[...new Set([...rows.map(row=>row.film_id),...diary.map(item=>item.filmId)])];
  const due=new Set();
  if(candidates.length){
   try{
@@ -261,12 +273,16 @@ export async function addressedFilms(env,{now,occurrences,skip=new Set(),limit=B
  }
  // ADR 0279: an unsettled occurrence whose TMDB or Wikidata title was never fetched is addressed too, behind every first-core obligation. Not for `ignoreRetry`: the Person lane defers for a first core only.
  const titles=new Set();
- if(!ignoreRetry){
+ if(!ignoreRetry&&ids.length){
   try{for(const row of await many(handle,`SELECT DISTINCT s.film_id AS film_id FROM catalog_enrichment_state s WHERE s.film_id IN (SELECT value FROM json_each(?)) AND s.part='localization' AND s.source IN ('tmdb','wikidata') AND s.status IN ('due','deferred_repair') AND s.source_version IS NULL AND s.held=0 AND COALESCE(s.retry_at,'')<=? AND NOT ${DISAGREES} AND NOT EXISTS (SELECT 1 FROM film_redirect r WHERE r.from_id=s.film_id)`,[JSON.stringify(ids),now]))if(!due.has(row.film_id))titles.add(row.film_id);}catch{/* the ordinary service still fetches them */}
  }
  const wanted=item=>!skip.has(item.filmId);
- return [...occurrences.ordered.filter(item=>due.has(item.filmId)&&wanted(item)),...occurrences.ordered.filter(item=>titles.has(item.filmId)&&wanted(item))].slice(0,limit).map(item=>({filmId:item.filmId,dueSince:item.dueAt??now,personal:true,available:null,addressed:true}));
+ // Watchlist obligations first, whole; the Diary follows and never stands before a Watchlist Film.
+ const watchlist=[...listed.filter(item=>due.has(item.filmId)&&wanted(item)),...listed.filter(item=>titles.has(item.filmId)&&wanted(item))];
+ const taken=new Set(watchlist.map(item=>item.filmId));
+ return [...watchlist,...diary.filter(item=>due.has(item.filmId)&&!taken.has(item.filmId)).map(item=>({...item,diary:true}))].slice(0,limit).map(item=>({filmId:item.filmId,dueSince:item.dueAt??now,personal:true,available:null,addressed:true,...(item.diary?{diary:true}:{})}));
 }
+// ADR 0281: a Diary Film's first core is outstanding in the same way (while its next attempt is within ten minutes).
 // Person skip must hold while a Watchlist occurrence's FIRST core is outstanding, not only while that core is currently runnable. The pick used to key the skip on `addressedFilms` (`retry_at<=now`). After a `processFilm` error the
 // Film is deferred; a future `retry_at` stays an obligation here so the Person inbox cannot take the step slice. Availability-only pending (usable core already present) does not. The pick still uses `addressedFilms` and will not
 // fetch a backed-off row. A listed occurrence with no enrichment row is not treated as outstanding: that would hold Person and the idle proof over every pending ack that is not C1 work (the oversized occurrence walk).
@@ -499,7 +515,7 @@ export async function hasRunnableWork(env,{now,reader=undefined,state=null,aiOn=
  }
  const occurrences=universal?await readAllOccurrences(reader===undefined?registeredReader:reader,{limit:BUDGET.window,source:env}):null;
  let outstanding=[];
- if(universal&&occurrences?.state==='present'){
+ if(universal){
   try{outstanding=await outstandingWatchlistCore(env,{now,occurrences});}catch{outstanding=[];}
  }
  // Person is not a reason to stay runnable while a Watchlist first-core obligation exists (including backoff); otherwise park recheck cancels a backoff park and the inbox eats the next slice
@@ -692,7 +708,7 @@ export async function drain(rawEnv,{runId,clock=()=>new Date().toISOString(),too
    // opened the Person inbox (`g1369` personSignals=150 during backoff). Person signals stay durable. The pick still uses `addressedFilms` and will not fetch a backed-off row. Scope off is still ONE read; a lane failure never
    // blocks Film work. In-run skip/addressedSkip do not reopen Person: a failed pick must not donate the rest of the slice to the inbox.
    let outstanding=[];
-   if(universal&&occurrences?.state==='present'){
+   if(universal){
     try{outstanding=await outstandingWatchlistCore(handle,{now:clock(),occurrences,limit:budget.window||BUDGET.window});}catch{outstanding=[];}
    }
    let personPicks={live:null,background:null},personScope=null,personStage='scope',admissionCapped=false;
@@ -750,7 +766,7 @@ export async function drain(rawEnv,{runId,clock=()=>new Date().toISOString(),too
    }
    const due=await dueFilms(env,{now:clock(),skip,addressedSkip,cursors,universal,occurrences,window:budget.window||BUDGET.window});
    // forward progress: a window with no addressed candidate is passed over (the cursor moves to the continuation; the end of the list wraps to the head), a window with one stays until it is worked
-   if(universal&&occurrences?.state==='present'&&!due.addressed.length)occAfter=occurrences.next;
+   if(universal&&occurrences?.state==='present'&&!due.addressed.some(item=>!item.diary))occAfter=occurrences.next;
    let cleared=0;
    if(due.blocked.length){try{cleared=await deferBlocked(env,{blocked:due.blocked,leaseId,generation,now:clock()});counts.deferred+=cleared;}catch{/* the in-run pass still excludes them: they are not picked */}}
    // O-2a: an addressed obligation (a due identity or core item of a known unsettled occurrence) is worked FIRST; a Film with a positive personal fact is `live`, so the background share is unchanged. The pick is work-conserving:
