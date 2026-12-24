@@ -304,7 +304,8 @@ async function lbaCompare(env,parsed,origin){
  }
  for(const item of items)delete item.factKey;
  // The objects the comparison rests on, read once more: any etag that moved means the answer mixes two states.
- const fenced=[EPG_GENERATION_KEY,LBA_METADATA_KEY,LBA_RATINGS_POINTER_KEY,...documentKeys];
+ // A D1 publication is fenced by its current generation (`published_epg_authority` below). The R2 pointer is then not read, so it is not re-read either (AIR-1062).
+ const fenced=[...(publishedFence&&!versions.has(EPG_GENERATION_KEY)?[]:[EPG_GENERATION_KEY]),LBA_METADATA_KEY,LBA_RATINGS_POINTER_KEY,...documentKeys];
  const first=new Map(fenced.map(key=>[key,versions.get(key)]));
  const again=await Promise.all(fenced.map(key=>lbaVersion(env,key)));
  const changed=fenced.filter((key,i)=>first.get(key)!==again[i]);

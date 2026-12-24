@@ -348,6 +348,9 @@ export const FILES={
  "letterboxd-admission-documents.mjs": {
   "suite": "core"
  },
+ "letterboxd-archive-apply-published-d1.mjs": {
+  "suite": "core"
+ },
  "letterboxd-archive-apply-d1.mjs": {
   "suite": "core"
  },
