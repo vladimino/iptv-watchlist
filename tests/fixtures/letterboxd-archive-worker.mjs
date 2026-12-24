@@ -17,11 +17,10 @@ export function loadArchiveWorker({now, console: logger, fetch}) {
   vm.runInContext(fs.readFileSync('src/admin/owner-reviews.js', 'utf8'), context);
 vm.runInContext(fs.readFileSync('src/admin/read.js', 'utf8'), context);
   vm.runInContext(scoped('src/domain/data-health.js', 'DataHealth'), context);
-  for (const [file, name] of [['src/letterboxd-export.js', 'LetterboxdExport'], ['src/letterboxd-match.js', 'LetterboxdMatch'], ['src/domain/letterboxd-archive-zip.js', 'LetterboxdArchiveZip'], ['src/domain/letterboxd-archive-preview.js', 'LetterboxdArchivePreview'], ['src/domain/letterboxd-archive-apply.js', 'LetterboxdArchiveApply'], ['src/domain/admin-actions.js', 'AdminActions'], ['src/domain/letterboxd-rated-admission.js', 'LetterboxdRatedAdmission'], ['src/domain/letterboxd-import-registry.js', 'LetterboxdImportRegistry']]) vm.runInContext(scoped(file, name), context);
+  for (const [file, name] of [['src/letterboxd-export.js', 'LetterboxdExport'], ['src/letterboxd-match.js', 'LetterboxdMatch'], ['src/domain/letterboxd-archive-zip.js', 'LetterboxdArchiveZip'], ['src/domain/admin-actions.js', 'AdminActions'], ['src/domain/letterboxd-rated-admission.js', 'LetterboxdRatedAdmission'], ['src/domain/letterboxd-import-registry.js', 'LetterboxdImportRegistry']]) vm.runInContext(scoped(file, name), context);
   vm.runInContext(scopedReplacing('src/letterboxd-identity.js', 'LetterboxdIdentity', 'const normTitle=LetterboxdMatch.normTitle;\n'), context);
   vm.runInContext(fs.readFileSync('src/letterboxd-rated-candidates.js', 'utf8'), context);
-  vm.runInContext(fs.readFileSync('src/admin/letterboxd-archive.js', 'utf8'), context);
-  vm.runInContext(fs.readFileSync('src/admin/letterboxd-archive-apply.js', 'utf8'), context);
+  vm.runInContext(fs.readFileSync('src/admin/letterboxd-import.js', 'utf8'), context);
   vm.runInContext(fs.readFileSync('src/worker.js', 'utf8').replace('export default', 'globalThis.worker='), context);
   installViewIndexFixture(context);
   // AIR-558: the facts pipeline projects into the D1-derived view only and refuses without an owning ratings domain; this offline context has no D1, so the projection is a counted no-op that owns it.

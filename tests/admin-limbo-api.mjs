@@ -64,7 +64,7 @@ vm.runInContext(scoped('src/domain/admin-actions.js','AdminActions'),context);
 vm.runInContext(scoped('src/domain/discovery-identity-review.js','DiscoveryIdentity'),context);
 vm.runInContext(scoped('src/domain/discovery-recovery.js','DiscoveryRecovery'),context);
 vm.runInContext(fs.readFileSync('src/admin/discovery-recovery.js','utf8'),context);
-for(const [file,name] of [['src/letterboxd-export.js','LetterboxdExport'],['src/letterboxd-match.js','LetterboxdMatch'],['src/domain/letterboxd-archive-zip.js','LetterboxdArchiveZip'],['src/domain/letterboxd-archive-preview.js','LetterboxdArchivePreview'],['src/domain/letterboxd-archive-apply.js','LetterboxdArchiveApply'],['src/domain/letterboxd-rated-admission.js','LetterboxdRatedAdmission'],['src/domain/letterboxd-import-registry.js','LetterboxdImportRegistry']])vm.runInContext(scoped(file,name),context);
+for(const [file,name] of [['src/letterboxd-export.js','LetterboxdExport'],['src/letterboxd-match.js','LetterboxdMatch'],['src/domain/letterboxd-archive-zip.js','LetterboxdArchiveZip'],['src/domain/letterboxd-rated-admission.js','LetterboxdRatedAdmission'],['src/domain/letterboxd-import-registry.js','LetterboxdImportRegistry']])vm.runInContext(scoped(file,name),context);
 vm.runInContext(scopedReplacing('src/letterboxd-identity.js','LetterboxdIdentity','const normTitle=LetterboxdMatch.normTitle;\n'),context);
 vm.runInContext(fs.readFileSync('src/letterboxd-rated-candidates.js','utf8'),context);
 vm.runInContext(scoped('src/domain/identity-work-inventory.js','IdentityWorkInventory'),context);

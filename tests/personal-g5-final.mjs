@@ -19,7 +19,6 @@ const R=(value,at,source,extra)=>obs(KEY,'rating',value,at,source,extra);
  const facts=fs.readFileSync('src/personal-facts.js','utf8');
  const reassignment=fs.readFileSync('src/personal-reassignment.js','utf8');
  const worker=fs.readFileSync('src/worker.js','utf8');
- const archive=fs.readFileSync('src/admin/letterboxd-archive.js','utf8');
  const ratings=fs.readFileSync('src/ratings-d1.js','utf8');
  assert.equal(a.includes('compatBump:true'),false,'Stage A route does not opt into the retired bump');
  assert.equal(b.includes('COMPAT_BUMP'),false,'Stage B route does not bump');
@@ -27,8 +26,6 @@ const R=(value,at,source,extra)=>obs(KEY,'rating',value,at,source,extra);
  assert.equal(reassignment.includes('ratings_domain_authority'),false,'merge/split no longer bump');
  assert.match(facts,/compatBump=false/);
  assert.match(worker,/if\(marker\?\.authority==='d1'\)return token/);
- assert.match(archive,/PersonalConsumerExits\.capturePreview/);
- assert.match(archive,/PersonalConsumerExits\.checkPreviewToken/);
  assert.equal(/DROP TABLE ratings_/.test(ratings+a+b+c+worker),false,'no physical DROP here');
  assert.equal(/DELETE FROM ratings_document WHERE key IN/.test(ratings+a+b+c+worker),false,'no bulk Personal-key DELETE here');
 }
@@ -42,4 +39,4 @@ const R=(value,at,source,extra)=>obs(KEY,'rating',value,at,source,extra);
  assert.equal(generation(w.file),0);
 }
 
-console.log('personal-g5-final: live bump retired; I6b handover/ZIP/view-index adopted; no DROP');
+console.log('personal-g5-final: live bump retired; I6b handover/view-index adopted; no DROP');

@@ -128,6 +128,19 @@ const w = world();
 assert.equal((await post(w, {extra: {Origin: 'https://evil.example'}})).status, 403);
 assert.equal((await post(w, {extra: {'X-IPTV-Admin-Action': 'x'}})).status, 403);
 assert.equal((await get(w, {Origin: 'https://evil.example'})).status, 403);
+// The upload gate (AIR-1081 moved it here): type, length, size, and one upload at a time.
+assert.deepEqual(await post(w, {extra: {'Content-Type': 'application/zip'}}), {status: 415, body: {error: 'unsupported_media_type'}});
+assert.deepEqual(await post(w, {extra: {'Content-Length': ''}}), {status: 411, body: {error: 'length_required'}});
+assert.deepEqual(await post(w, {extra: {'Content-Length': String(11 * 1024 * 1024)}}), {status: 413, body: {error: 'archive_too_large'}});
+{
+  let held;
+  const body = new ReadableStream({start(controller) {held = controller;}});
+  const first = worker.fetch(new Request(URL_, {method: 'POST', headers: {...headers, 'Content-Type': 'multipart/form-data; boundary=x', 'Content-Length': '10'}, body, duplex: 'half'}), {...w.env, BUCKET: {get: async () => null, put: async () => null}}, {waitUntil() {}});
+  await new Promise(resolve => setTimeout(resolve, 50));
+  assert.deepEqual(await post(w), {status: 429, body: {error: 'preview_busy'}});
+  held.close();
+  assert.equal((await first).status, 400, 'the held upload ends as an invalid form and frees the slot');
+}
 assert.deepEqual((await get(w)).body, {enabled: true, lastImportedAt: '2026-11-08T13:55:00.000Z', job: null});
 assert.deepEqual((await post(w, {name: 'export.zip'})).body, {error: 'export_time_missing', detail: null});
 assert.equal((await post(w, {name: 'letterboxd-demo-user-2026-11-01-10-30-utc.zip'})).body.error, 'archive_older');

@@ -1,5 +1,5 @@
 // AIR-675 / ADR 0217 (Accepted) decision 8b: the ONE common generator of the ATTACH ROOT, the causal root of the evidence row `film_has_id(film, tmdb_movie)` that a later verified TMDB movie of a lid-only Film writes.
-// PURE: no storage, network or clock. It is the ONE common generator for every real page-check route: the Diary and Watchlist check (`LetterboxdDiaryIdentity.checkOne`), the rated-archive step (`identityStep`) and the owner re-check
+// PURE: no storage, network or clock. It is the ONE common generator for every real page-check route: the Diary and Watchlist check (`LetterboxdDiaryIdentity.checkOne`), the rated-archive admission of the import job and the owner re-check
 // (`src/admin/lid-recheck.js`, whose attach is dormant until the writer is `on`). The first three write it as the causal root of their evidence rows; the owner re-check writes it as the root of the attach row.
 //
 // `attach_root = sha256([proof_version, lid, slug, path, tmdb, 'movie', title, year, source, tmdb_doc_digest])`: the existing page-check evidence digest of ADR 0207 decision 3 (`lid, slug, path, tmdb, title, year, source`)

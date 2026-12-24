@@ -1,5 +1,7 @@
 # Personal Stage C row fields, migration 0093: applied 23 Dec 2026 (AIR-1007)
 
+**Current:** AIR-1081 deleted the owner archive apply and `identityStep`, so the caller named below no longer exists.
+
 **Status: applied 23 Dec 2026 01:06 UTC under the owner GO ([evidence](../evidence/d1-migration/air-1007-0093-apply-2026-12-23.md)). Do not re-apply.** The rest of this page is the plan as it was used. It authorizes no production write, Stage flip, import or producer run.
 
 Contract: [ADR 0246](../adr/0246-personal-facts-are-d1-native-relational-facts-by-film-id.md), Accepted. Predecessor: [0092](person-search-index-backfill.md#step-1-schema-apply-owner-go-apply-the-numbered-migration), which must be applied and accepted first.

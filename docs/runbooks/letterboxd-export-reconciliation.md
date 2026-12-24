@@ -2,7 +2,7 @@
 
 `scripts/letterboxd-reconcile.mjs` compares the owner's Letterboxd account export with the films stored in production. It is offline: it reads the extracted CSV files and, optionally, a local R2 snapshot, and writes an aggregate report plus a private row file. The parsing and matching rules are the [export contract](../reference/integrations/letterboxd-export.md).
 
-For a check against live R2 without a snapshot, the [archive preview route](../reference/api/admin.md#letterboxd-archive-preview-post-apiadminletterboxd-archivepreview) applies the same parser and matcher in one Worker request, writes nothing and stores nothing. No admin page calls it. It reads no catalog copy, so it finds fewer title-and-year candidates than this offline command with a snapshot.
+The Worker archive preview that ran the same matcher against live data is deleted (AIR-1081); this offline command is the only comparison.
 
 A complete reconciliation needs a production R2 snapshot made by the [read-only snapshot export](r2-snapshot-export.md). Taking that snapshot is a separately approved operation; this page does not grant it. Without a snapshot the command still parses the export and reports set counts, with matching marked `blocked: snapshot_missing`.
 

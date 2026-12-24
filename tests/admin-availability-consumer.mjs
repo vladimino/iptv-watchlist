@@ -9,7 +9,6 @@ import {pathToFileURL} from 'node:url';
 import {Probe} from './get-write-audit-lib.mjs';
 import {freshBuild, workerBundle} from './worker-bundle.mjs';
 import {d1Standin} from './d1-standin.mjs';
-import {exportArchive} from './fixtures/letterboxd-archive.mjs';
 import * as PublishedEpg from '../src/published-epg.js';
 import {readAvailabilityByFilm} from '../src/availability-reader.js';
 
@@ -118,13 +117,6 @@ const SNAPSHOT_ROUTE = '/api/admin/people?q=' + encodeURIComponent('мира');
 // Every route that loads the Admin snapshot.
 const json = (method, body, headers = {}) => ({method, headers: {'Content-Type': 'application/json', Origin: 'https://iptv.vladimino.workers.dev', 'Cf-Access-Jwt-Assertion': 'owner', ...headers}, body: JSON.stringify(body)});
 const FILM_QUEUES = ['localization-missing', 'localization-provisional', 'localization-conflict', 'identity-unresolved', 'identity-ambiguous', 'identity-rejected', 'metadata-missing', 'metadata-stale', 'metadata-failed', 'external-id-conflict'];
-const archive = async () => {
-  const data = new FormData();
-  data.append('archive', new File([exportArchive([{code: 'L1', name: 'Member', year: 2001, watched: true, rating: 4}, {code: 'L7', name: 'Capped', year: 2007, watched: true}, {code: 'zz', name: 'Nowhere', year: 1999, watched: true}])], 'letterboxd-demo-user-2026-12-20-08-15-utc.zip', {type: 'application/zip'}));
-  const packed = new Request('https://encode.test/', {method: 'POST', body: data}), bytes = new Uint8Array(await packed.arrayBuffer());
-  return ['/api/admin/letterboxd-archive/preview', {method: 'POST', headers: {'Content-Type': packed.headers.get('content-type'), 'Content-Length': String(bytes.byteLength), Origin: 'https://iptv.vladimino.workers.dev'}, body: bytes}];
-};
-const ARCHIVE = await archive();
 const ROUTES = [
   '/api/admin/overview',
   ...FILM_QUEUES.map(code => '/api/admin/films?queue=' + code), '/api/admin/films?queue=localization-provisional&q=red', '/api/admin/films?queue=metadata-missing&limit=1',
@@ -132,7 +124,6 @@ const ROUTES = [
   '/api/admin/people?queue=localization-missing', '/api/admin/people?q=' + encodeURIComponent('мира'), '/api/admin/people/person%3Aactor%2Fmira-sol',
   ...FILMS.map(item => '/api/admin/film-id/' + item.id), '/api/admin/film-id/film%3A5-old', '/api/admin/film-id/tmdb_106', '/api/admin/film-id/tmdb_777',
   '/api/admin/health', '/api/admin/limbo', '/api/admin/limbo?attention=now', '/api/admin/limbo?kind=film&limit=2', '/api/admin/identity-work',
-  ARCHIVE,
   ['/api/admin/films/L1/title-review', json('POST', {filmId: 'film:L1', requestId: 'req-1', mode: 'manual', value: 'Название', expectedVersion: 'title-review:1:stale'}, {'X-IPTV-Admin-Action': 'film_title_review'})],
 ];
 const labelOf = route => Array.isArray(route) ? 'POST ' + route[0] : route;
@@ -171,7 +162,7 @@ try {
   assert.equal(got('/api/admin/overview').status, 200); assert.equal(got('/api/admin/overview').body.counts.films, FILMS.length, 'a Film without a show and a capped Film are counted alike');
   assert.equal(got('/api/admin/films/film%3AL7').status, 200); assert.equal(got('/api/admin/films/film%3Atmdb_777').status, 404, 'a Film that is only assigned was never an Admin snapshot record');
   assert.equal(got('/api/admin/health').status, 200); assert.equal(got('/api/admin/limbo').status, 200); assert.equal(got('/api/admin/identity-work').status, 200);
-  assert.equal(got('POST /api/admin/letterboxd-archive/preview').status, 200); assert.equal(got('POST /api/admin/films/L1/title-review').status, 409);
+  assert.equal(got('POST /api/admin/films/L1/title-review').status, 409);
 
   // A cursor of one Worker serves its next page, and a real owner title write ends the same in both.
   for (const which of ['previous', 'switched']) {
