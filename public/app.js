@@ -1604,13 +1604,15 @@ function showFacetValue(text){const value=String(text||'');return value?value.ch
 // The picks are Films of the whole catalog (`film:<id>`, found by the main page's search). Each column comes from that Film's own typed read,
 // shared with its page; `filmComparePicks` keeps what the search answered, so a pick has its name before and without that read.
 const filmComparePicks=new Map();
+// Only the `absent` verdict proves that the catalog has no such Film.
+const FILM_COMPARE_UNREAD={absent:'нет в каталоге',retired:'идентификатор выведен из каталога',conflict:'идентификатор неоднозначен',unverified:'идентификатор не подтверждён',cycle:'перенаправления зациклены'};
 function filmCompareChosen(film){
  const current=typedFilmReads.get(filmScreen)?.body?.filmId;
  return filmCompareIds.filter(id=>id!==String(film.id)&&id!==String(filmScreen)&&id!==current&&!sameCanonicalFilm(film,typedFilmReads.get(id)?.body)).map(id=>{
   const known=typedFilmReads.get(id),pick=filmComparePicks.get(id)||{},found=known?.state==='found',pending=!known||known.state==='loading';
   const page=found?{...pageFromTyped(known.body,!!known.refreshing),...sectionFields(known.body)}:null;
   const title=page?.title||page?.original||pick.title||(pending?'Загружаем…':'Фильм без названия');
-  return {id,page,title,year:page?.year??pick.year??null,original:page?.original||pick.original||'',gap:page?filmCompareGap(page):pending?'Загружаем…':['unavailable','error'].includes(known.state)?'не загрузилось':'нет в каталоге',failed:!pending&&['unavailable','error'].includes(known.state)};
+  return {id,page,title,year:page?.year??pick.year??null,original:page?.original||pick.original||'',gap:page?filmCompareGap(page):pending?'Загружаем…':FILM_COMPARE_UNREAD[known.state==='conflict'?known.body?.verdict:known.state]||'не загрузилось',failed:!pending&&['unavailable','error'].includes(known.state)};
  });
 }
 // Why a fact of a column is not there, when that is not proven absence: an unread or failed domain is never «нет данных».
@@ -1652,7 +1654,12 @@ function renderFilmCompare(){
  // The dialog is as wide as its table needs: CSS derives both from the number of film columns.
  $('#film-compare')?.style?.setProperty?.('--films',String(chosen.length+1));
 }
-function retryComparedFilm(id){ensureTypedFilm(id,{refresh:true});renderFilmCompare();}
+// The pressed button goes away once the read succeeds: focus moves to the column's title button, which a repaint keeps.
+function retryComparedFilm(id){
+ ensureTypedFilm(id,{refresh:true});renderFilmCompare();
+ const input=$('#film-compare-input'),target=$(`#film-compare-result [data-compare-open="${String(id).replace(/["\\]/g,'\\$&')}"]`)||(input&&!input.disabled?input:$('#film-compare-close'));
+ target?.focus?.({preventScroll:true});
+}
 function openFilmCompare(){const dialog=$('#film-compare'),film=currentFilm();if(!dialog||!film)return;
  // A film page holds the view back for a moment; comparing needs it now.
  if(!ratingsLoaded){if(deferredLoads)runDeferredLoads();else loadEnrichment();}
@@ -4392,15 +4399,15 @@ function initFilmCompare(){
   list.hidden=false;input.setAttribute('aria-expanded','true');
  };
  // The page's own Film and the chosen ones are not offered.
+ const excluded=()=>[String(currentFilm()?.id??''),String(filmScreen),typedFilmReads.get(filmScreen)?.body?.filmId,...filmCompareIds];
  const offer=()=>{
-  const film=currentFilm();if(!film||!answer)return;
-  const current=typedFilmReads.get(filmScreen)?.body?.filmId;
-  const pool=answer.films.filter(item=>![String(film.id),String(filmScreen),current,...filmCompareIds].includes(item.id));
+  if(!currentFilm()||!answer)return;
+  const skip=excluded(),pool=answer.films.filter(item=>!skip.includes(item.id));
   show(pool.slice(0,FILM_COMPARE_OPTIONS),pool.length>FILM_COMPARE_OPTIONS||answer.more&&pool.length?'Уточни название':pool.length?'':answer.more?'Поиск не закончен. Уточни название':'Нет совпадений');
  };
  const search=async(query,token)=>{
   controller=typeof AbortController==='function'?new AbortController():null;
-  const result=await CatalogSearch.lookup(query,{fetch,signal:controller?.signal});
+  const result=await CatalogSearch.lookup(query,{fetch,signal:controller?.signal,exclude:excluded()});
   if(token!==seq)return;
   if(result.failure){asked='';show([],result.failure);return;}
   answer=result;

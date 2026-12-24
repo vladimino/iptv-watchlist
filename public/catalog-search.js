@@ -196,15 +196,27 @@ const CatalogSearch=(()=>{
  }
  const listHTML=list=>list.map(entry=>entry.type==='film'?cardHTML(entry):verdictHTML(entry)).join('');
 
- // ---- one-page lookup (the Film page's comparison picker) -------------------------------------------------------------------------
- // The first page of the same text search, one row per Film; a refusal or a failed read is a line, never an empty result.
- async function lookup(query,{fetch:fetcher,signal}={}){
-  let http=0,body=null;
-  try{const response=await fetcher(requestPath({query}),{headers:{Accept:'application/json'},signal});http=response.status;body=await response.json();}catch{}
-  const refused=refusal(body);
-  if(http!==200||body?.contract!=='film-search/1'||body.error||refused){const failed=refused||failure(http,body);return {failure:failed.kind==='stale'?failure(0,null).text:failed.text};}
-  const films=entriesOf(body).flatMap(entry=>entry.type==='film'&&filmLink(entry.item.filmId)?[{id:entry.item.filmId,title:titleView(entry.item).text,year:Number.isInteger(entry.item.year)?entry.item.year:null,original:text(entry.item.originalTitle)}]:[]);
-  return {films,more:!!body.next};
+ // ---- lookup (the Film page's comparison picker) ----------------------------------------------------------------------------------
+ // The first films of the same text search, one row per Film; a refusal or a failed read is a line, never an empty result. As on the main
+ // page, a page that brings nothing to show but has `next` is continued, at most `AUTO_CONTINUE_MAX` times; `exclude` names Films not offered.
+ async function lookup(query,{fetch:fetcher,signal,exclude=[]}={}){
+  const skip=new Set(exclude);
+  let cursor=null,auto=0,restarts=0;
+  for(;;){
+   let http=0,body=null;
+   try{const response=await fetcher(requestPath({query,cursor}),{headers:{Accept:'application/json'},signal});http=response.status;body=await response.json();}catch{}
+   if(signal?.aborted)return {failure:failure(0,null).text};
+   const refused=refusal(body);
+   if(http!==200||body?.contract!=='film-search/1'||body.error||refused){
+    const failed=refused||failure(http,body);
+    if(failed.kind==='stale'&&restarts<1){restarts++;cursor=null;continue;}
+    return {failure:failed.kind==='stale'?failure(0,null).text:failed.text};
+   }
+   const films=mergeEntries([],entriesOf(body)).list.flatMap(entry=>entry.type==='film'&&filmLink(entry.item.filmId)&&!skip.has(entry.item.filmId)?[{id:entry.item.filmId,title:titleView(entry.item).text,year:Number.isInteger(entry.item.year)?entry.item.year:null,original:text(entry.item.originalTitle)}]:[]);
+   const next=typeof body.next==='string'&&body.next?body.next:null;
+   if(!films.length&&next&&auto<AUTO_CONTINUE_MAX){auto++;cursor=next;continue;}
+   return {films,more:!!next};
+  }
  }
 
  // ---- controller -----------------------------------------------------------------------------------------------------------------

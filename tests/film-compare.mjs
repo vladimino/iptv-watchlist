@@ -21,11 +21,17 @@ const facts={
  'twin-b':{fingerprint:{plotMechanics:['mystery'],moodIds:[],execution:{pace:'slow',stakes:'medium'}}},
  'other-1':{fingerprint:{plotMechanics:['heist'],moodIds:['tense'],execution:{pace:'fast'}},prediction:{predictedRating:3.5,probability4Plus:0.41}},
 };
-let searchMode='ok';
+let searchMode='ok',endless=false;
 const held=[];
 function searchAnswer(query){
  const answer=(status,body)=>({ok:status===200,status,json:async()=>body,headers:{get(){return null;}}});
  if(searchMode==='fail')return Promise.resolve(answer(503,{error:{code:'unavailable'}}));
+ if(query==='страницы'){
+  const cursor=Number(new URL(fetches.at(-1).url,'https://iptv.example').searchParams.get('cursor')||0);
+  // Nothing to offer at first: an empty page, then the page's own film, then a film.
+  const pages=[[],[catalog[0]],[catalog[4]]],page=cursor<pages.length?pages[cursor]:[];
+  return Promise.resolve(answer(200,{contract:'film-search/1',items:page.map(film=>({filmId:'film:'+film.id,title:{value:film.title},year:film.year})),next:cursor<2||endless?String(cursor+1):null}));
+ }
  const items=query==='всё'?catalog:catalog.filter(film=>[film.title,film.original].some(name=>name.toLowerCase().includes(query.toLowerCase())));
  const done=answer(200,{contract:'film-search/1',items:items.map(film=>({filmId:'film:'+film.id,title:{value:film.title},originalTitle:film.original,year:film.year})),next:null});
  if(searchMode==='hold')return new Promise(resolve=>held.push(()=>resolve(done)));
@@ -151,6 +157,17 @@ click('[data-compare-remove]',{compareRemove:'film:twin-b'});
 await type('никакой');assert.match(list.innerHTML,/Нет совпадений/);
 searchMode='fail';await type('жара');assert.match(list.innerHTML,/Каталог сейчас недоступен/);assert.doesNotMatch(list.innerHTML,/Нет совпадений/);
 searchMode='ok';fire(input,'click');await settle();assert.match(list.innerHTML,/Жара · 1995/,'a failed search is asked again');
+// An empty or wholly excluded page with `next` is continued, as on the main page, and not without end.
+let asked=searches().length;
+await type('страницы');
+assert.match(list.innerHTML,/Четвёртый · 2002/);assert.equal(searches().length-asked,3);
+assert.match(searches().at(-1).url,/cursor=2/);
+fire(input,'keydown',{key:'Tab'});
+endless=true;const kept=catalog[4];catalog[4]=catalog[0];asked=searches().length;
+await type(' страницы ');
+assert.equal(searches().length-asked,4,'one request and three continuations');
+assert.match(list.innerHTML,/Поиск не закончен\. Уточни название/);
+endless=false;catalog[4]=kept;fire(input,'keydown',{key:'Tab'});
 // A late answer of an older query is ignored, and a closed list stays closed.
 searchMode='hold';await type('четв');await type('жара');
 held[1]();await settle();held[0]();await settle();
@@ -168,7 +185,11 @@ assert.equal(list.hidden,true);
 failing.add('film:fourth');await type('четв');fire(input,'keydown',{key:'Enter'});await settle();
 assert.match(result.innerHTML,/не загрузилось[\s\S]*/);assert.match(result.innerHTML,/data-compare-retry="film:fourth">Повторить/);
 assert.match(chosen.innerHTML,/Четвёртый · 2002/,'the name the search answered stays');
-failing.clear();click('[data-compare-retry]',{compareRetry:'film:fourth'});await settle();
+failing.clear();
+const title={focus:()=>focused.push('title')};
+nodes.set('#film-compare-result [data-compare-open="film:fourth"]',title);focused.length=0;
+click('[data-compare-retry]',{compareRetry:'film:fourth'});await settle();
+assert.equal(focused.at(-1),'title','the focus stays on the column after «Повторить»');
 assert.doesNotMatch(result.innerHTML,/data-compare-retry|не загрузилось/);
 click('[data-compare-close]');
 assert.equal(dialog.open,false);
@@ -191,5 +212,13 @@ click('[data-compare-launch]');focused.length=0;run('closeFilmCompare(true)');as
 run(`filmCompareIds=['film:heat-1995','film:other-1'];renderFilmCompare()`);
 await settle();
 assert.doesNotMatch(chosen.innerHTML,/data-compare-remove="film:heat-1995"/);assert.match(chosen.innerHTML,/data-compare-remove="film:other-1"/);
+
+// Only an `absent` verdict says the catalog has no such film.
+for(const [state,verdict,words] of [['absent','absent',/нет в каталоге/],['retired','retired',/выведен из каталога/],['conflict','conflict',/неоднозначен/],['conflict','unverified',/не подтверждён/],['conflict','cycle',/зациклены/]]){
+ run(`typedFilmReads.set('film:gone',{state:'${state}',body:{verdict:'${verdict}'},at:Date.now()});filmCompareIds=['film:gone']`);
+ const table=run('filmCompare(films[0])');
+ assert.match(table,words,verdict);
+ if(verdict!=='absent')assert.doesNotMatch(table,/нет в каталоге/,verdict);
+}
 
 console.log('Film compare: catalog search picker, typed columns, keyboard, late answers, limit, retry and focus passed');
