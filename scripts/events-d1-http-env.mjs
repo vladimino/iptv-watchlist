@@ -32,7 +32,7 @@ const retryAfterMs=response=>{
  return null;
 };
 
-export function createHttpD1Env({endpoint,accountId,apiToken,databaseId,fetchImpl=fetch,budget={},timeoutMs=60000,retries=0,sleep=sleepFor,minIntervalMs=0}){
+export function createHttpD1Env({endpoint,accountId,apiToken,databaseId,fetchImpl=fetch,budget={},timeoutMs=60000,retries=0,sleep=sleepFor,minIntervalMs=0,rateLimitWaitsMs=[]}){
  for(const [name,value] of Object.entries({endpoint,accountId,apiToken,databaseId}))if(!value||typeof value!=='string')throw new Error('createHttpD1Env needs '+name);
  if(!Number.isInteger(retries)||retries<0)throw new Error('retries must be a non-negative integer');
  if(typeof sleep!=='function')throw new Error('sleep must be a function');
@@ -91,6 +91,7 @@ export function createHttpD1Env({endpoint,accountId,apiToken,databaseId,fetchImp
   if(error&&typeof error==='object'){
    error.retryable=!write&&retryableCategory(info.category);
    error.category=info.category;
+   if(info.httpStatus!=null)error.httpStatus=info.httpStatus;
    if(info.retryAfterMs!=null)error.retryAfterMs=info.retryAfterMs;
   }
   return error;
@@ -109,12 +110,18 @@ export function createHttpD1Env({endpoint,accountId,apiToken,databaseId,fetchImp
   catch(error){if(dispatched&&error&&typeof error==='object'&&diagnostics.last)thrownBy.set(error,diagnostics.last);throw error;}
  }
  async function sendRetrying(statements,{write},mark){
-  for(let attempt=0;;attempt++){
+  for(let attempt=0,limited=0;;){
    try{return await sendOnce(statements,{write},mark);}
    catch(error){
+    // Opt-in: HTTP 429 means the request was refused by the rate limit and not executed, so it is waited out and sent again (writes included). Nothing else about a write is ever retried.
+    if(error?.httpStatus===429&&limited<rateLimitWaitsMs.length){
+     stats.retries++;
+     await sleep(Math.max(rateLimitWaitsMs[limited++],error.retryAfterMs??0));
+     continue;
+    }
     if(write||!error||error.retryable!==true||attempt>=retries)throw error;
     stats.retries++;
-    await sleep(waitMs(attempt,error));
+    await sleep(waitMs(attempt++,error));
    }
   }
  }
@@ -134,7 +141,7 @@ export function createHttpD1Env({endpoint,accountId,apiToken,databaseId,fetchImp
   let payload=null;try{payload=await response.json();}catch{payload=null;}
   const providerCode=payload?.errors?.[0]?.code;
   const after=retryAfterMs(response);
-  if(write&&(response.status===429||response.status>=500))fail(new WriteUncertain('a write request answered HTTP '+response.status+'; its outcome is unknown and it is not retried'),shape,{httpStatus:response.status,providerCode,category:response.status===429?'rate_limited':'server_error',outcome:'unknown'},true);
+  if(write&&(response.status===429||response.status>=500))fail(new WriteUncertain('a write request answered HTTP '+response.status+'; its outcome is unknown and it is not retried'),shape,{httpStatus:response.status,providerCode,category:response.status===429?'rate_limited':'server_error',outcome:'unknown',retryAfterMs:after},true);
   if(response.status===401||response.status===403)fail(new Error('D1 credential was refused'),shape,{httpStatus:response.status,providerCode,category:'credential_refused',outcome:write?'rejected':'read_no_effect'},write);
   const results=Array.isArray(payload?.result)?payload.result:[];
   if(!response.ok||payload?.success===false){

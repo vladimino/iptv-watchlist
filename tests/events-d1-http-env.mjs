@@ -701,3 +701,21 @@ console.log('events-d1-http-env: ok');
  assert.equal(waits.length,2);
  assert.ok(waits[0]>50000&&waits[0]<=60000&&waits[1]>110000&&waits[1]<=120000,JSON.stringify(waits));
 }
+
+{
+ // Opt-in: a 429 (not executed) is waited out and sent again, writes included; a 500 on a write is never retried.
+ const fake=fakeEndpoint(world());
+ let answers=[429,429];
+ const fetchImpl=async(...a)=>{const status=answers.shift();return status?new Response(JSON.stringify({success:false,errors:[{message:'limited'}]}),{status}):fake.fetchImpl(...a);};
+ const waits=[];
+ const make=extra=>createHttpD1Env({endpoint:'https://api.example.test/client/v4',accountId:'a'.repeat(32),apiToken:'token',databaseId:'b'.repeat(36),fetchImpl,sleep:async ms=>{waits.push(ms);},...extra});
+ const write=env=>env.env.DB.prepare('DELETE FROM schema_contract WHERE id=999').run();
+ await write(make({rateLimitWaitsMs:[10,20]}));
+ assert.deepEqual(waits,[10,20]);
+ answers=[429];
+ await assert.rejects(()=>write(make({})),WriteUncertain);
+ answers=[429,429];
+ await assert.rejects(()=>write(make({rateLimitWaitsMs:[10]})),WriteUncertain);
+ answers=[500];
+ await assert.rejects(()=>write(make({rateLimitWaitsMs:[10]})),WriteUncertain);
+}

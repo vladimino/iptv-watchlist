@@ -34,8 +34,9 @@ export const STAGED = Object.freeze({
 });
 // Quantity budgets stay hard, sized for the whole corpus with headroom: the 20000 requests of the first pin ended a --commit after 2478 of 5944 Films. `seconds: Infinity` is the wall-clock opt-out.
 export const CORPUS_BUDGET = Object.freeze({requests: 100000, statements: 2000000, boundValues: 20000000, requestBytes: 2 * 1024 * 1024 * 1024, seconds: Infinity});
-// About 1000 requests per five minutes, under the Cloudflare REST API limit of 1200: a 429 on a write is an uncertain write and would stop the pass.
-export const CORPUS_MIN_INTERVAL_MS = 300;
+// About 750 requests per five minutes. The Cloudflare REST API limit of 1200 is shared with every other call of the account, and it blocks for up to five minutes: a 429 (the request was not executed) is waited out.
+export const CORPUS_MIN_INTERVAL_MS = 400;
+export const CORPUS_RATE_LIMIT_WAITS_MS = Object.freeze([30000, 60000, 120000, 300000, 300000, 300000]);
 export const R2_PREFETCH_PARALLEL = 16;
 // Same bound as scripts/d1-adapter.mjs: four retries after the first attempt. Each attempt is counted against CORPUS_BUDGET.
 export const CORPUS_HTTP_READ_RETRIES = 4;
@@ -344,7 +345,7 @@ export function createCorpusHttpEnv(target, extras = {}) {
   if (!target || typeof target !== 'object') stop('d1_binding_required');
   return createHttpD1Env({
     endpoint: target.endpoint, accountId: target.accountId, apiToken: target.apiToken, databaseId: target.databaseId,
-    budget: CORPUS_BUDGET, retries: CORPUS_HTTP_READ_RETRIES, minIntervalMs: CORPUS_MIN_INTERVAL_MS, ...extras,
+    budget: CORPUS_BUDGET, retries: CORPUS_HTTP_READ_RETRIES, minIntervalMs: CORPUS_MIN_INTERVAL_MS, rateLimitWaitsMs: CORPUS_RATE_LIMIT_WAITS_MS, ...extras,
   });
 }
 

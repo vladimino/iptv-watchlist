@@ -59,11 +59,11 @@ Known limits: the genuine null-historical-key journal event is exercised with a 
 
 A whole-corpus pass is about 6000 Films and runs for hours when it pays one D1 request per step. The production caller therefore:
 
-- paces D1 HTTP requests (`CORPUS_MIN_INTERVAL_MS`), under the Cloudflare REST API limit of 1200 requests per five minutes; a 429 on a write is an uncertain write and stops the pass;
+- paces D1 HTTP requests (`CORPUS_MIN_INTERVAL_MS`), under the Cloudflare REST API limit of 1200 requests per five minutes, which is shared with other API calls of the account. An HTTP 429 means the request was not executed: it is waited out (`CORPUS_RATE_LIMIT_WAITS_MS`) and sent again, writes included. Every other uncertain write stops the pass;
 - holds client-side quantity budgets (`CORPUS_BUDGET`) sized for the whole corpus. The first pin (20000 requests) ended a `--commit` after 2478 Films;
 - reads the stored bodies of one loader page from R2 in parallel;
 - imports in groups: one `readCurrent` before and after a group, one durable-digest read, and per Film a plan and the commit of exactly that plan (its guards refuse a stale plan). A refused plan commits nothing at or after that Film. A refused commit lets the commits already in flight finish and starts no new one;
 - uses the items of an unbroken write pass as the baseline artifact instead of traversing the corpus a second time;
 - writes progress to stderr (`films`, `committed`, `replay`, `refused`, `seconds`). stdout stays the one JSON document.
 
-A failure inside the write pass is reported as its own `problem` and `detail`, not as the loader status. To continue after a stop, run the same `--commit` with the same reviewed operation: imported Films replay without a write. There is no automatic retry.
+A failure inside the write pass is reported as its own `problem` and `detail`, not as the loader status. To continue after a stop, run the same `--commit` with the same reviewed operation: imported Films replay without a write. There is no automatic retry of the operation, and no retry of a write except after a 429.
