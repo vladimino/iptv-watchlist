@@ -16,11 +16,17 @@ for (const scope of ['titles', 'people', 'plot']) assert.match(html, new RegExp(
 assert.match(html, /data-search-scope="titles" aria-pressed="true" aria-disabled="true"/, 'titles stays the default scope');
 
 // 2. Desktop sidebar: 215px -> 322px (+50%), a middle band keeps one card column, narrow layouts unchanged.
-assert.match(css, /\.workspace\{display:grid;grid-template-columns:322px minmax\(0,1fr\);gap:36px\}/);
+assert.match(css, /\.workspace\{display:grid;grid-template-columns:var\(--f-side\) minmax\(0,1fr\);gap:36px\}/);
 assert.doesNotMatch(css, /grid-template-columns:215px/);
-assert.match(css, /@media\(min-width:1131px\) and \(max-width:1279px\)\{\.workspace\{grid-template-columns:260px minmax\(0,1fr\)[^}]*\}[^@]*\.movie-grid\{grid-template-columns:1fr\}/, 'between 1131 and 1279 px the sidebar is 260px and cards take one column');
+assert.match(css, /@media\(min-width:1131px\) and \(max-width:1279px\)\{\.workspace\{grid-template-columns:var\(--f-side\) minmax\(0,1fr\)[^}]*\}[^@]*\.movie-grid\{grid-template-columns:1fr\}/, 'between 1131 and 1279 px the sidebar is 260px and cards take one column');
 assert.match(css, /@media\(min-width:1280px\) and \(max-width:1359px\)\{\.movie-grid\{grid-template-columns:1fr\}/, 'from 1280 to 1359 px the 322px sidebar keeps cards in one column so they are not squeezed');
-assert.match(css, /@media\(max-width:1130px\)\{\.workspace\{grid-template-columns:180px minmax\(0,1fr\)/, 'the narrow breakpoint keeps its own width');
+assert.match(css, /@media\(max-width:1130px\)\{\.workspace\{grid-template-columns:var\(--f-side\) minmax\(0,1fr\)/, 'the narrow breakpoint takes the shared width');
+// AIR-1106: one sidebar width for the main page, «Фильмы» and «Программа».
+const filtersCss = fs.readFileSync('public/filters.css', 'utf8');
+assert.match(filtersCss, /:root\{--f-side:322px;/);
+assert.match(filtersCss, /@media\(max-width:1279px\)\{:root\{--f-side:260px\}\}/);
+assert.match(filtersCss, /@media\(max-width:1130px\)\{:root\{--f-side:220px\}\}/);
+assert.match(fs.readFileSync('public/guide-page.css', 'utf8'), /\.guide-side\{flex:none;width:var\(--f-side\);/);
 assert.match(css, /@media\(max-width:760px\)\{[^@]*\.workspace\{display:flex;flex-direction:column/, 'mobile layout is untouched');
 assert.match(css, /\.movie-grid\{display:grid;grid-template-columns:repeat\(2,minmax\(0,1fr\)\)/, 'two card columns stay on wide desktop');
 

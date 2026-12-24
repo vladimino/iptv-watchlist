@@ -712,13 +712,13 @@ const GuidePage = (() => {
     readCards();
   }
 
-  const filterRow = (name, label, choices) => `<div class="guide-filter" data-guide-filter="${name}"><span>${label}</span><div role="group" aria-label="${label}">`
+  const filterRow = (name, label, choices) => `<div class="guide-filter" data-guide-filter="${name}"><span class="f-label">${label}</span><div class="f-seg" role="group" aria-label="${label}">`
     + choices.map(([value, text]) => `<button type="button" value="${value}" aria-pressed="${value === 'all'}">${text}</button>`).join('')
     + '</div><small class="guide-filter-note" hidden>сейчас недоступно</small></div>';
   function mount() {
     if (root.querySelector('.guide-feed')) return;
     root.innerHTML = '<div class="guide-workspace"><button type="button" class="guide-toggle" aria-expanded="false" aria-controls="guide-side"><span></span> · фильтры</button>'
-      + '<aside class="guide-side" id="guide-side" aria-label="Каналы и фильтры"><input type="search" class="facet-search guide-search" placeholder="Найти канал" aria-label="Найти канал">'
+      + '<aside class="guide-side" id="guide-side" aria-label="Каналы и фильтры"><div class="f-head"><h2>Фильтры</h2></div><input type="search" class="facet-search guide-search" placeholder="Найти канал" aria-label="Найти канал">'
       + FILTERS.map(([name, label]) => filterRow(name, label, CHOICES)).join('') + filterRow('anticipated', 'Особо жду', CHOICES.slice(0, 2)) + '<div class="guide-channels"></div></aside>'
       + '<div class="guide-main"><div class="guide-heading"><h1>Программа</h1><span class="guide-window"></span></div><div class="guide-channel-head"><h2 class="guide-channel-name"></h2><button type="button" class="guide-star" data-guide-favourite hidden></button><small class="guide-star-note" role="status" hidden></small></div><section class="guide-feed" aria-label="Показы"></section></div></div>';
     root.querySelector('.guide-search').addEventListener('input', event => {search = event.target.value; paintChannels();});
