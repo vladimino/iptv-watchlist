@@ -1,6 +1,6 @@
 # Notification Center stage 1 tables, migration 0099: apply plan (AIR-1068)
 
-**Status: not applied.** The apply needs its own owner GO under the [schema delivery gate](../process/agent-workflow.md#global-d1-schema-delivery-from-migration-0068). A merge or deploy does not run it. Present schema state is read live before any apply.
+**Status: applied 24 Dec 2026 12:17 UTC ([evidence](../evidence/d1-migration/air-1069-0099-apply-2026-12-24.md)); do not re-apply.** The apply needs its own owner GO under the [schema delivery gate](../process/agent-workflow.md#global-d1-schema-delivery-from-migration-0068). A merge or deploy does not run it. Present schema state is read live before any apply.
 
 ## Scope and pins
 
