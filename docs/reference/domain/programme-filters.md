@@ -49,7 +49,7 @@ Two **disjoint sets of films**, selected by `shortlist=`:
 
 ## «Моя оценка» (own rating threshold)
 
-The sidebar field under «Шанс 4.0+» (AIR-585) filters by the stored Letterboxd rating, not by the forecast: **Любая** (default, no constraint; films without a rating stay), **3.5+**, **4.0+**, **4.5+** (`rating=3.5|4|4.5`; «Любая» is not written; any other value reads as «Любая»). A threshold keeps only a film whose rating, read through the same identity resolution as «Пересмотр» (`filmEnrichmentItem`) and validated like the «МОЯ ОЦЕНКА» badge (`ratingValue`: 0.5 to 5 in half steps), is at or above it; a missing, invalid or merely «просмотрен» film does not pass. It combines with every other filter by AND and switches or clears nothing; «Новые» with a threshold is the ordinary empty state. Thresholds are disabled until the ratings load, and a restored threshold shows «Загружаем оценки и прогнозы…» instead of «Таких фильмов не найдено». Finds hold no rated film, so a threshold leaves that section empty. Presets keep `rating` (the server normalizer accepts the same three values) and the browser tool `filter_watchlist_programme` takes `minActualRating` (`null`, 3.5, 4, 4.5).
+The sidebar field under «Шанс 4.0+» (AIR-585) filters by the stored Letterboxd rating, not by the forecast: **Любая** (default, no constraint; films without a rating stay), **3.5+**, **4.0+**, **4.5+** (`rating=3.5|4|4.5`; «Любая» is not written; any other value reads as «Любая»). A threshold keeps only a film whose rating, read through the same identity resolution as «Пересмотр» (`filmEnrichmentItem`) and validated like the «МОЯ ОЦЕНКА» badge (`ratingValue`: 0.5 to 5 in half steps), is at or above it; a missing, invalid or merely «просмотрен» film does not pass. It combines with every other filter by AND and switches or clears nothing; «Новые» with a threshold is the ordinary empty state. Thresholds are disabled until the ratings load, and a restored threshold shows «Загружаем оценки и прогнозы…» instead of «Таких фильмов не найдено». Finds hold no rated film, so a threshold leaves that section empty. Presets keep `rating` (the server normalizer accepts these three values and also `3`, `low` and `none`, stored ahead of the range filter; the main page does not read them yet and shows «Любая») and the browser tool `filter_watchlist_programme` takes `minActualRating` (`null`, 3.5, 4, 4.5).
 
 ## «Особо жду»
 
@@ -66,7 +66,17 @@ The checkbox «Особо жду» after «Последний шанс» (AIR-10
 
 ## Saved filter presets: API and storage contract
 
-A preset is a named, normalized main-page filter query. One document `{schemaVersion:1, presets:[{id,name,schemaVersion:1,query,createdAt,updatedAt}]}` holds at most 30 presets in creation order; `id` is a UUID, `name` is 1 to 80 characters without control characters, `query` is the normalized URL query (at most 4000 characters; unknown keys and values are dropped on write and on read). Implementation: `src/filter-presets.js` (route, validation, normalization), `src/filter-presets-d1.js` (D1 storage). Tests: `tests/filter-presets.mjs` (R2 path), `tests/filter-presets-d1.mjs` (D1 path, import, activation), `tests/filter-preset-ui.mjs`.
+A preset is a named, normalized filter query of one page. One document `{schemaVersion:1, presets:[{id,name,schemaVersion:1,query,createdAt,updatedAt}]}` holds at most 30 presets in creation order; `id` is a UUID, `name` is 1 to 80 characters without control characters, `query` is the normalized URL query (at most 4000 characters; unknown keys and values are dropped on write and on read, but an unknown `page` is invalid). Implementation: `src/filter-presets.js` (route, validation, normalization), `src/filter-presets-d1.js` (D1 storage). Tests: `tests/filter-presets.mjs` (R2 path), `tests/filter-presets-d1.mjs` (D1 path, import, activation), `tests/filter-preset-ui.mjs`.
+
+**Page scope (AIR-1106).** The `page` key inside `query` says which page a preset belongs to; the limit of 30 is shared by all pages. The API returns every preset, and the main page lists only those without `page`. «Программа» and «Фильмы» do not offer presets yet.
+
+| `page` | Kept keys and values |
+| --- | --- |
+| absent (main page) | The main page's URL keys, including `period` `archive`/`soon` (old `future`), `shortlist` `soon` (old `today`) and `rating` `3.5`/`4`/`4.5`/`3`/`low`/`none` |
+| `guide` («Программа») | `watchlist` and `watched` (`yes`/`no`; absent is «Все»), `anticipated=1`, `channel` (one channel id, at most 100 characters, no control characters) |
+| `films` («Фильмы») | `cwatch`, `canticipated`, `cstarted`, `carchive`, `csoon` (`1`), `cgenre` (a catalog genre), `cyfrom`, `cyto` (1900 to 2099), `cseen` (`yes`/`no`), `crate` (`4`/`3`/`low`/`none`). The search text `q` and the order `csort` are not kept |
+
+Code older than AIR-1106 ignores `page`: it drops the keys it does not know on read, and its next preset write stores them that way.
 
 | Method and path | Result |
 | --- | --- |
