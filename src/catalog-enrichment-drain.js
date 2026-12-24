@@ -42,20 +42,23 @@ async function repairGuard(handle,leaseId,generation,now){
 }
 
 // A D1 binding that counts every statement it issues, failing calls included.
-export function countingEnv(env){
+export const rateOf=counter=>({d1Ms:Math.round(counter.ms),msPerStatement:counter.calls?Math.round(counter.ms/counter.calls):0});
+export function countingEnv(env,{now=Date.now}={}){
  const base=database(env);
- const counter={statements:0,failed:0};
+ // `ms` is the wall time of the D1 round trips (`calls`; a batch is one): their quotient is the rate the tick records
+ const counter={statements:0,failed:0,ms:0,calls:0};
+ const timed=async(n,call)=>{counter.statements+=n;counter.calls++;const from=now();try{return await call();}catch(error){counter.failed+=n;throw error;}finally{counter.ms+=Math.max(0,now()-from);}};
  const wrapStatement=statement=>new Proxy(statement,{get(target,prop){
-  if(prop==='run'||prop==='first'||prop==='all')return async(...args)=>{counter.statements++;try{return await target[prop](...args);}catch(error){counter.failed++;throw error;}};
+  if(prop==='run'||prop==='first'||prop==='all')return (...args)=>timed(1,()=>target[prop](...args));
   return target[prop];
  }});
  const wrapped=new Proxy(base,{get(target,prop){
   if(prop==='prepare')return sql=>{const prepared=target.prepare(sql);return new Proxy(prepared,{get(inner,name){
    if(name==='bind')return(...params)=>wrapStatement(inner.bind(...params));
-   if(name==='run'||name==='first'||name==='all')return async(...args)=>{counter.statements++;try{return await inner[name](...args);}catch(error){counter.failed++;throw error;}};
+   if(name==='run'||name==='first'||name==='all')return (...args)=>timed(1,()=>inner[name](...args));
    return inner[name];
   }});};
-  if(prop==='batch')return async list=>{counter.statements+=list.length;try{return await target.batch(list);}catch(error){counter.failed+=list.length;throw error;}};
+  if(prop==='batch')return list=>timed(list.length,()=>target.batch(list));
   const value=target[prop];
   return typeof value==='function'?value.bind(target):value;
  }});
@@ -629,12 +632,12 @@ export async function drain(rawEnv,{runId,clock=()=>new Date().toISOString(),too
  // The background share is measured in COMMITTED units across runs (a handover must not reset it): the recent runs' outbox entries are the baseline.
  let baseLive=0,baseBackground=0,baseCore=0,baseRest=0;
  let holdSuspected=false,newest=true;
- try{for(const row of await many(database(rawEnv),'SELECT counts_json FROM catalog_enrichment_tick ORDER BY started_at DESC LIMIT 20')){try{const c=JSON.parse(row.counts_json);if(newest){holdSuspected=c.stop==='yield';newest=false;}baseLive+=Number(c.committedLive)||0;baseBackground+=Number(c.committedBackground)||0;baseCore+=Number(c.committedCore)||0;baseRest+=Number(c.committedRest)||0;}catch{/* a malformed entry counts as nothing */}}}catch{/* no outbox: no baseline */}
+ try{for(const row of await many(database(rawEnv),"SELECT counts_json FROM catalog_enrichment_tick WHERE tick_id NOT LIKE 'person:%' ORDER BY started_at DESC LIMIT 20")){try{const c=JSON.parse(row.counts_json);if(newest){holdSuspected=c.stop==='yield';newest=false;}baseLive+=Number(c.committedLive)||0;baseBackground+=Number(c.committedBackground)||0;baseCore+=Number(c.committedCore)||0;baseRest+=Number(c.committedRest)||0;}catch{/* a malformed entry counts as nothing */}}}catch{/* no outbox: no baseline */}
  const counts={personUnits:0,personSignals:0,personRearmed:0,personSettled:0,personAi:0,personErrors:0,personAiTokens:0,personAiMicroUsd:0,personAiUnknown:0,personAiUnusable:0,personAiExhausted:0,personAiBrokenExhausted:0,films:0,signals:0,units:0,addressed:0,catchupPages:0,moot:0,committedLive:0,committedBackground:0,committedCore:0,committedRest:0,statements:0,failedStatements:0,requests:0,transport:0,failed:0,disagreements:0,steps:0,errors:0,yields:0,deferred:0,stepStates:{},gapSettled:0,zeroUnitSteps:0,provenance:emptyProvenanceCounts(),bySource:{}};
  const holdCache={at:null,value:null},cursors=new Map();
  // The occurrence list is read forward from a CURSOR that survives iterations, steps and handovers (the run record carries it): a head of ineligible, availability-only or backed-off occurrences is passed over, never re-read forever.
  let occAfter=typeof occurrenceAfter==='string'||(occurrenceAfter&&typeof occurrenceAfter==='object')?occurrenceAfter:null;
- const finish=(stop,extra={})=>({stop,occurrenceAfter:occAfter,...extra,counts:{...counts,statements:counter.statements,failedStatements:counter.failed,requests:sent.n}});
+ const finish=(stop,extra={})=>({stop,occurrenceAfter:occAfter,...extra,counts:{...counts,statements:counter.statements,failedStatements:counter.failed,requests:sent.n,...rateOf(counter)}});
  const control=await readControl(env);
  if(control.state!=='active')return finish(control.state==='paused'?'paused':'not_active');
  const generation=control.generation;
@@ -833,6 +836,7 @@ export async function drain(rawEnv,{runId,clock=()=>new Date().toISOString(),too
    const room=()=>counter.statements+budget.reserve<budget.statements&&counter.statements<budget.handoverAt;
    try{
     personScope=await personScopeOn(env);
+    if(personScope?.executor)personScope=null; // ADR 0290: the Person executor is selected
     if(personScope&&!outstanding.length){
      initPersonTick(counts); // AIR-981: the proven Person counters exist only in a tick whose lane ran
      personStage='signals';

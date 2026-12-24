@@ -30,6 +30,8 @@
 import {failed,many,one,database,readAuthority} from './film-person-authority.js';
 import {readControl,LEASE_PROJECTION} from './catalog-enrichment-store.js';
 import {hasRunnable,kick} from './catalog-enrichment-workflow.js';
+import {reconcilePerson} from './person-enrichment-executor.js';
+import {personExecutorSelected} from './person-enrichment-lane.js';
 
 export const ACTIVATION_SCOPE='person';
 export const MIN_SCHEMA_VERSION=79;
@@ -117,6 +119,11 @@ export async function personActivationPreflight(env,{now=new Date().toISOString(
 }
 
 async function wake(env,{kick:inject=null}){
+ // ADR 0290: a selected Person executor is woken by its own reconcile
+ if(!inject&&env?.PERSON_ENRICHMENT_WORKFLOW&&await personExecutorSelected(env).catch(()=>false)){
+  const r=await reconcilePerson(env);
+  return r.result==='created'||r.result==='running'?{outcome:'kicked',mode:r.result}:{outcome:'not_kicked',reason:r.reason??r.result};
+ }
  const send=inject||(env?.CATALOG_ENRICHMENT_WORKFLOW?()=>kick(env):null);
  if(!send)return {outcome:'deferred',reason:'no_workflow_binding'};
  try{

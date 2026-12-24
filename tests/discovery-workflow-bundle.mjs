@@ -1,4 +1,4 @@
-// Node.js 20 does not start Wrangler. Wrangler 4.151.1 requires Node.js >= 22, and CI
+// Node.js 20 does not start Wrangler. Wrangler 4.152.0 requires Node.js >= 22, and CI
 // runs that dry-run in a later step (scripts/check-discovery-workflow-bundle.mjs).
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import {workerBundle} from './worker-bundle.mjs';
 
 const ci=fs.readFileSync('.github/workflows/ci.yml','utf8');
-assert.equal(ci.match(/wranglerVersion:\s*"([^"]+)"/)?.[1],'4.151.1');
+assert.equal(ci.match(/wranglerVersion:\s*"([^"]+)"/)?.[1],'4.152.0');
 assert.match(ci,/node-version:\s*20/);
 assert.match(ci,/node-version:\s*22/);
 const testsAt=ci.indexOf('npm test');
@@ -16,10 +16,10 @@ const checkAt=ci.indexOf('node scripts/check-discovery-workflow-bundle.mjs');
 assert.ok(testsAt>0&&buildAt>testsAt&&node22At>buildAt&&checkAt>node22At,'the Node 22 dry-run follows the Node 20 tests and build');
 const script=fs.readFileSync('scripts/check-discovery-workflow-bundle.mjs','utf8');
 assert.match(script,/\['deploy','--dry-run'/);
-assert.match(script,/4\.151\.1/);
+assert.match(script,/4\.152\.0/);
 assert.doesNotMatch(script,/--message/);
 const pkg=JSON.parse(fs.readFileSync('package.json','utf8'));
-assert.equal(pkg.devDependencies.wrangler,'4.151.1');
+assert.equal(pkg.devDependencies.wrangler,'4.152.0');
 const WB=workerBundle();
 assert.equal(fs.existsSync(WB.workflow),true);
 assert.match(fs.readFileSync(WB.workflow,'utf8'),/export class DiscoveryWorkflow extends WorkflowEntrypoint/);

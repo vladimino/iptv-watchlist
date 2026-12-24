@@ -596,6 +596,8 @@ The producer is woken by the change that causes its work, not by a timer: trigge
 
 **Instance placement (AIR-816).** A drain step issues its D1 statements sequentially, so its duration follows the round trip from the instance to the D1 primary (WEUR). Every create of a `CatalogEnrichmentWorkflow` instance (kick, reconcile, handover, fast recovery) passes the platform `locationHint` `weur`. The hint is best effort: an instance keeps the place it was given for its whole life, and the invocation colo in Workers analytics is where to check it.
 
+**Person owner ([ADR 0290](../adr/0290-person-enrichment-has-its-own-executor.md)).** By default the drain lane below does Person work. While the owner selector row says `executor`, it runs instead in the `iptv-person-enrichment-eu` Workflow (jurisdiction `eu`), paced by its own sleeps and recreated by the `11-59/15` cron; the drain then does none.
+
 **Person lane (AIR-756, inert while the `person` scope row is off).** Person Enrichment units run inside this same drain, lease, control generation and Workflow: no second scheduler. See [Catalog Enrichment, Scheduling](../reference/domain/catalog-enrichment.md) for the pick, the Film/Person fairness, the recheck re-arm and the AI gate. This adds no diagram: no runtime topology changes, and nothing runs with the scope off.
 
 ## Monitor tick (AIR-349)

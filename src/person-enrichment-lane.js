@@ -1,6 +1,5 @@
-// AIR-756 (ADR 0236 section 5-7). The PERSON LANE of the existing Catalog Enrichment drain: the glue between the drain loop and the Person Enrichment storage, producer and writer. DORMANT: with the `person` scope row off
-// (the default) every entry point reads that one row and answers "nothing", so the drain behaves exactly as before; nothing here writes while the scope is off. There is NO second scheduler, queue or lease: the lane runs inside
-// the drain's own lease, control generation, statement budget and handover, and the Film side keeps its priority (Person history shares the one-in-eight background share, see person-enrichment-plan.js).
+// AIR-756 (ADR 0236 section 5-7). The PERSON LANE: the glue between the Person executor (`person-enrichment-executor.js`, ADR 0290) and the Person Enrichment storage, producer and writer. With the `person` scope row off every
+// entry point reads that one row and answers "nothing"; nothing here writes while the scope is off.
 //   consume   one Person signal inbox pass (the shared inbox, guarded, exactly once);
 //   peek      the next due unit per class (live: cohorts live and new, background: history), by the indexed due selection;
 //   run       ONE unit through stepWork and the production writer port, with the production reader;
@@ -11,7 +10,7 @@ import {commitPersonEnrichment} from './person-enrichment-writer.js';
 import {settlePersonReceipts} from './canonical-person-owner-editor.js';
 import {readPersonForEnrichment} from './canonical-person-reader.js';
 import {personClass} from './person-enrichment-plan.js';
-import {database,many} from './film-person-authority.js';
+import {database,many,one} from './film-person-authority.js';
 
 export const AI_PAGE=20;
 export const COHORT_CLASS=Object.freeze({live:'live',new:'live',history:'background'});
@@ -21,6 +20,17 @@ export const cohortOfSignal=signal=>signal.cause==='bootstrap'?'history':'new';
 export async function scopeOn(env){
  const scope=await readScope(env);
  return scope.activated===1&&scope.enabled===1?scope:null;
+}
+// ADR 0290 amendment: who does Person work. One `projection_run` row; absent or any other value: the Catalog Enrichment drain; `executor`: the separate Person executor. Every guarded Person write asserts the lease of the selected owner (`personLeaseGuard`).
+export const OWNER_PROJECTION='person_enrichment_executor';
+export async function personExecutorSelected(env){
+ const row=await one(database(env),'SELECT outcome FROM projection_run WHERE projection=?',[OWNER_PROJECTION]);
+ return row?.outcome==='executor';
+}
+export async function setPersonExecutor(env,{on,by,at}){
+ await database(env).prepare('INSERT INTO projection_run (projection,finished_at,outcome,summary_json) VALUES (?,?,?,?) ON CONFLICT(projection) DO UPDATE SET finished_at=excluded.finished_at,outcome=excluded.outcome,summary_json=excluded.summary_json')
+  .bind(OWNER_PROJECTION,at,on?'executor':'drain',JSON.stringify({by})).run();
+ return {executor:await personExecutorSelected(env)};
 }
 // -> number of signals consumed. `canStart` is the drain's own statement-budget predicate, asked before EVERY consume (a consume is one guarded batch).
 export async function consumeSignals(env,{scope,generation,leaseId,now,canStart,limit=50}){

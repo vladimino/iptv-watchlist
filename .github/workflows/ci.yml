@@ -77,7 +77,7 @@ jobs:
       - name: Build
         run: npm run build
 
-      # Wrangler 4.151.1 requires Node.js >= 22. Tests and the uploaded build stay on Node.js 20.
+      # Wrangler 4.152.0 requires Node.js >= 22. Tests and the uploaded build stay on Node.js 20.
       # This step reuses the wrangler devDependency from npm ci; it does not download another copy.
       # deploy --dry-run does not deploy and does not create a Workflow instance.
       - name: Setup Node.js 22 for Wrangler dry-run
@@ -297,7 +297,7 @@ jobs:
         with:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           accountId: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
-          wranglerVersion: "4.151.1"
+          wranglerVersion: "4.152.0"
           command: >-
             deploy
             --message "${{ steps.release.outputs.message }}"
