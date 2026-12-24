@@ -22,6 +22,7 @@ assert.equal(PageTitle.admin('Каталог'),'Админка: Каталог �
 // 2. Every HTML entrypoint states its title before any script.
 const ENTRYPOINTS={
  'index.html':PageTitle.of(''),
+ 'notifications.html':PageTitle.of('Уведомления'),
  'admin.html':PageTitle.admin('Каталог'),
  'admin-actions.html':PageTitle.admin('Ручные операции'),
  'admin-channels.html':PageTitle.admin('Каналы'),
