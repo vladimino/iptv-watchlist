@@ -446,6 +446,9 @@ export const FILES={
  "person-catalog-shapes.mjs": {
   "suite": "core"
  },
+ "guide-page-favourites.mjs": {
+  "suite": "core"
+ },
  "guide-page-model.mjs": {
   "suite": "core"
  },
@@ -959,6 +962,10 @@ export const FILES={
  "d1-migration-window-v101.mjs": {
   "suite": "core",
   "note": "AIR-1096. The shared operator window v101 to v102 for numbered 0102 (owner favourite channels, assigned, not applied; 0101 must already be applied): pins and reference, status, one atomic apply, refusals before any write, lost-response classification."
+ },
+ "channel-favourites.mjs": {
+  "suite": "core",
+  "note": "AIR-1097, ADR 0294. The favourite-channel routes of the built Worker on scratch sqlite: list, idempotent add and remove, guards, the typed 503 before migration 0102."
  },
  "migration-0102-channel-favourite.mjs": {
   "suite": "core",
@@ -3247,6 +3254,13 @@ export const FILES={
  },
  "mcp-admin-actions.mjs": {
   "suite": "core"
+ },
+ "mcp-admin-subjects.mjs": {
+  "suite": "core"
+ },
+ "mcp-admin-settings-actions.mjs": {
+  "suite": "core",
+  "note": "AIR-1091: the channel, Catalog Enrichment, identity-work and lid re-check actions of /mcp/site through the built Worker: browser parity, stale, expired and unauthorised calls change nothing."
  },
  "mcp-admin-reads.mjs": {
   "suite": "core"

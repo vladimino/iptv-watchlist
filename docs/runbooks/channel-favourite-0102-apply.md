@@ -18,7 +18,7 @@ One atomic batch. No retry, restore or downgrade.
 
 ## Compatibility, risk and cost
 
-Compatible additive: one new empty STRICT table. No existing object changes and no table row other than `schema_contract` is written. No runtime code reads or writes the table, so old and new Workers behave the same before and after. No backfill, no pipeline pause and no quiet window.
+Compatible additive: one new empty STRICT table. No existing object changes and no table row other than `schema_contract` is written. Only [`/api/channel-favourites`](../reference/api/channel-favourites.md) reads or writes the table: before the apply it answers `503`, after it the route works; no other path changes. No backfill, no pipeline pause and no quiet window.
 
 ## Readback
 

@@ -68,7 +68,7 @@ const [previewTool,executeTool]=['admin_preview','admin_execute'].map(name=>list
 assert.deepEqual([previewTool.annotations.readOnlyHint,executeTool.annotations.readOnlyHint,executeTool.annotations.destructiveHint],[true,false,true]);
 for(const entry of [previewTool,executeTool])assert.equal(entry.inputSchema.additionalProperties,false);
 const ACTIONS=['catalog_policy_exclude','discovery_identity_correct','discovery_identity_group_assign','discovery_identity_revoke','discovery_reconsider','prediction_recovery_cancel','prediction_recovery_intent'];
-for(const entry of [previewTool,executeTool])assert.deepEqual([...entry.inputSchema.properties.action.enum].sort(),ACTIONS);
+for(const entry of [previewTool,executeTool])assert.deepEqual(entry.inputSchema.properties.action.enum.filter(name=>ACTIONS.includes(name)).sort(),ACTIONS);
 for(const mcpPath of ['/mcp','/mcp/ops'])assert.match(JSON.stringify((await rpc({...env,MCP_ACCESS_AUD:AUD,MCP_OPS_ACCESS_AUD:AUD},'tools/call',{name:'admin_execute',arguments:{}},{path:mcpPath})).body),/Unknown tool/);
 
 // Unauthorised paths: no token, another identity, another audience, no configured owner or audience.

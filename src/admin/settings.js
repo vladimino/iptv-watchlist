@@ -232,14 +232,19 @@ async function adminSettingsRoute(request,env,url){
  if(parsed.error)return adminError(parsed.error,400);
  const input=catalogEnrichmentRequest(parsed.value);
  if(input.error)return adminError(input.error,400);
+ return catalogEnrichmentApply(env,input,access.by);
+}
+// The write of an already validated request by an already verified owner: shared by the route above and by /mcp/site (AIR-1091). `input.expectedSelected` (MCP only) makes the executor switch a compare-and-swap.
+async function catalogEnrichmentApply(env,input,by){
  if(!env.DB)return adminError('unavailable',503);
- const at=new Date().toISOString(),by=access.by;
+ const at=new Date().toISOString();
  if(input.action==='retry'){const outcome=await catalogEnrichmentRetry(env,input,by,at);if(outcome.status===200||outcome.body?.outcome==='unknown')await catalogEnrichmentWake(env);return json(outcome.body,outcome.status);}
  if(input.action==='person_executor_on'||input.action==='person_executor_off'){
   if(typeof PersonEnrichmentRunner==='undefined'||typeof PersonEnrichmentLane==='undefined')return adminError('control_unavailable',503);
   const on=input.action==='person_executor_on';
   let state;
-  try{state=await PersonEnrichmentLane.setPersonExecutor(env,{on,by,at});}catch{return adminError('unavailable',503);}
+  try{state=await PersonEnrichmentLane.setPersonExecutor(env,{on,by,at,expected:input.expectedSelected});}catch{return adminError('unavailable',503);}
+  if(state.changed===false)return json({error:'record_changed',refusal:'record_changed',executor:state.executor},409);
   // the new owner is woken at once; a lost wake is recovered by the reconcile cron
   if(on)await PersonEnrichmentRunner.reconcilePerson(env).catch(()=>null);
   else await catalogEnrichmentWake(env);
