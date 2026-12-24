@@ -32,7 +32,7 @@ const retryAfterMs=response=>{
  return null;
 };
 
-export function createHttpD1Env({endpoint,accountId,apiToken,databaseId,fetchImpl=fetch,budget={},timeoutMs=60000,retries=0,sleep=sleepFor}){
+export function createHttpD1Env({endpoint,accountId,apiToken,databaseId,fetchImpl=fetch,budget={},timeoutMs=60000,retries=0,sleep=sleepFor,minIntervalMs=0}){
  for(const [name,value] of Object.entries({endpoint,accountId,apiToken,databaseId}))if(!value||typeof value!=='string')throw new Error('createHttpD1Env needs '+name);
  if(!Number.isInteger(retries)||retries<0)throw new Error('retries must be a non-negative integer');
  if(typeof sleep!=='function')throw new Error('sleep must be a function');
@@ -42,6 +42,9 @@ export function createHttpD1Env({endpoint,accountId,apiToken,databaseId,fetchImp
   if(!Number.isFinite(value)||value<1)throw new Error('budget '+name+' must be a positive number');
  }
  const started=Date.now();
+ // Optional pacing: request starts are spaced by at least `minIntervalMs` (the Cloudflare REST API allows 1200 requests per five minutes).
+ let nextStart=0;
+ const pace=async()=>{if(!minIntervalMs)return;const now=Date.now(),at=Math.max(now,nextStart);nextStart=at+minIntervalMs;if(at>now)await sleep(at-now);};
  const stats={requests:0,statements:0,boundValues:0,requestBytes:0,metadataRequests:0,maxStatementsInRequest:0,maxBoundValuesInStatement:0,maxRequestBytes:0,providerRowsRead:0,providerRowsWritten:0,providerRequests:0,retries:0};
  const base=endpoint.replace(/\/$/,'')+'/accounts/'+accountId+'/d1/database/'+databaseId+'/query';
  const remainingMs=()=>Number.isFinite(limit.seconds)?Math.max(0,Math.floor((limit.seconds-(Date.now()-started)/1000)*1000)):Infinity;
@@ -118,6 +121,7 @@ export function createHttpD1Env({endpoint,accountId,apiToken,databaseId,fetchImp
  async function sendOnce(statements,{write},mark){
   const body=JSON.stringify(statements.length===1?{sql:statements[0].sql,params:statements[0].params}:{batch:statements.map(item=>({sql:item.sql,params:item.params}))});
   const bytes=Buffer.byteLength(body);
+  await pace();
   const values=check(statements,bytes);
   stats.requests++;mark();stats.statements+=statements.length;stats.boundValues+=values;stats.requestBytes+=bytes;
   stats.maxStatementsInRequest=Math.max(stats.maxStatementsInRequest,statements.length);stats.maxRequestBytes=Math.max(stats.maxRequestBytes,bytes);
