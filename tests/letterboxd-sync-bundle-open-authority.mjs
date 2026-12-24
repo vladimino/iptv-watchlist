@@ -14,6 +14,7 @@ import {d1Standin} from './d1-standin.mjs';
 import {makeBucket} from './ratings-harness.mjs';
 import * as PublishedEpg from '../src/published-epg.js';
 import {workerBundle} from './worker-bundle.mjs';
+import {OPEN_C_SQL, EMPTY_MANIFEST_SQL} from './reservation-guard-fixture.mjs';
 
 // Fixture slot times are RELATIVE: shifted by a whole number of days so the first slot is never in the past
 // (the unified admission's receipt attempt windows are judged against the DB clock; a frozen past date reads
@@ -26,6 +27,8 @@ process.on('exit', () => { try { fs.rmSync(root, {recursive: true, force: true})
 const WB=workerBundle();
 const source = fs.readFileSync(WB.index, 'utf8');
 
+// The historical chain plus the Personal schema the Stage C check rows live in.
+const personal = ['0073_personal_facts_g1_candidate.sql', '0089_personal_sync_run_working.sql', '0090_personal_import_chunk_candidates.sql', '0093_personal_stage_c_fields.sql'];
 const chain = holdNames().map(name => holdRead(name)).join('\n');
 const VERIFY = "UPDATE film_person_baseline SET state='loading',reference='t' WHERE id=1;UPDATE film_person_baseline SET state='verified' WHERE id=1;";
 const OPEN = [
@@ -61,6 +64,11 @@ const fakeFetch = async (url) => {
   if (/\/demo-user\/diary\//.test(url)) return new Response('<html></html>', {status: 200});
   return new Response('not found', {status: 404});
 };
+
+// The Diary check reservation is a Stage C row (AIR-1039), so the real identity check needs Stage C open.
+// Their schema_contract bookkeeping rows expect the full chain and are left out, as is the Watchlist listing capability section at the end of 0073 (not part of this test).
+for (const name of personal) db.sql(fs.readFileSync('migrations/' + name, 'utf8').replace(/INSERT INTO schema_contract[\s\S]*?;\n/g, '').split('CREATE TABLE watchlist_listing_evidence')[0]);
+db.sql(OPEN_C_SQL + EMPTY_MANIFEST_SQL);
 
 const bucket = makeBucket();
 const env = {DB: db, BUCKET: bucket, LETTERBOXD_USERNAME: 'demo-user', EPG_XML_URL: 'https://epg.test/x.xml', METADATA_CACHE_DB_OPTIONAL: 'standin', TMDB_API_READ_ACCESS_TOKEN: 'fixture-token'};

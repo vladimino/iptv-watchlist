@@ -3,6 +3,7 @@
 // Covered: at `r2` the delivered legacy path is unchanged (R2 receipt, no evidence row, no keyed receipt); at `d1` a verified id is admitted by the coordinator with NO R2 write (one key `admission:lid:<lid>`, keep-first,
 // the evidence row of that page check with the CALLER's route in the same batch), the link proceeds, the second caller finds it settled and writes nothing; the typed conflicts become definite pending reasons without
 // an admission, a link or an evidence row; a lost check reservation refuses the effect at commit.
+import {OPEN_C_SQL, EMPTY_MANIFEST_SQL, installStageC, seedAdmissionDoc, readAdmissionDoc, CLEAR_ADMISSION_DOCS_SQL, CLEAR_DIARY_IDENTITY_SQL, RATED_WRITE, DIARY_WRITE} from './reservation-guard-fixture.mjs';
 import {STAGE_A_OPEN_SQL} from './stage-a-consumed.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -21,6 +22,7 @@ import {lidOnlyProofDigest} from '../src/domain/letterboxd-lid-only-digest.js';
 import {attachRoot} from '../src/domain/letterboxd-attach-root.js';
 import {POST_G1_CAPTURE_SQL} from './personal-g1-numbered.mjs';
 import {workerBundle} from './worker-bundle.mjs';
+await installStageC();
 
 const WB=workerBundle();
 const bundle=fs.readFileSync(WB.index,'utf8');
@@ -31,6 +33,7 @@ const rows=(file,text)=>{const r=sqliteSync(['-json','-bail',file],{input:'PRAGM
 const files=fs.readdirSync('migrations').filter(name=>/^\d{4}_.*\.sql$/.test(name)).sort();
 const template=path.join(root,'template.sqlite');
 sqlite(template,files.map(name=>fs.readFileSync('migrations/'+name,'utf8')).join('\n')+'\n'+POST_G1_CAPTURE_SQL);
+sqlite(template,OPEN_C_SQL+EMPTY_MANIFEST_SQL);
 sqlite(template,"UPDATE owner_review_authority SET mode='d1',generation=1 WHERE id=1");
 const EMPTY='4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945';
 const OPEN="UPDATE film_person_baseline SET state='loading',reference='t' WHERE id=1;UPDATE film_person_baseline SET state='verified' WHERE id=1;UPDATE film_person_authority SET mode='prepared',generation=1 WHERE id=1;UPDATE film_person_authority SET mode='d1',generation=2 WHERE id=1;"
@@ -44,12 +47,13 @@ const MANIFEST='letterboxd/imports/documents-manifest.json';
 // a complete import of an empty cohort: count, key list and digest agree
 const EMPTY_MANIFEST={schemaVersion:1,complete:true,count:0,keys:[],inventorySha256:createHash('sha256').update('[]').digest('hex')};
 const sqlText=text=>"'"+String(text).replace(/'/g,"''")+"'";
-const setDocD1=(file,key,value)=>{const body=JSON.stringify(value);sqlite(file,'DELETE FROM ratings_document WHERE key='+sqlText(key)+';INSERT INTO ratings_document (key,part,body,etag,updated_at) VALUES ('+sqlText(key)+',0,'+sqlText(body)+','+sqlText(createHash('sha256').update(body).digest('hex'))+','+sqlText(STAMP)+')');};
-const getDocD1=(file,key)=>{const found=rows(file,'SELECT body FROM ratings_document WHERE key='+sqlText(key)+' ORDER BY part');return found.length?JSON.parse(found.map(row=>row.body).join('')):null;};
+const setDocD1=(file,key,value)=>seedAdmissionDoc(file,key,value);
+// (links.json is not an admission document: its direct read of the document table is as before)
+const getDocD1=async (file,key)=>{if(key!=='letterboxd/facts/links.json')return readAdmissionDoc(file,key);const found=rows(file,'SELECT body FROM ratings_document WHERE key='+sqlText(key)+' ORDER BY part');return found.length?JSON.parse(found.map(row=>row.body).join('')):null;};
 const dbFiles=new Set();
 const fresh=mode=>{
  const file=path.join(root,'c-'+(copies++)+'.sqlite');fs.copyFileSync(template,file);sqlite(file,OPEN);
- if(mode==='d1'){sqlite(file,"UPDATE letterboxd_admission_authority SET mode='closed',generation=1;UPDATE letterboxd_admission_authority SET mode='d1',generation=2,activated_at='"+STAMP+"'");setDocD1(file,MANIFEST,EMPTY_MANIFEST);dbFiles.add(file);}
+ if(mode==='d1'){sqlite(file,"UPDATE letterboxd_admission_authority SET mode='closed',generation=1;UPDATE letterboxd_admission_authority SET mode='d1',generation=2,activated_at='"+STAMP+"'");dbFiles.add(file);}
  return file;
 };
 
@@ -80,12 +84,14 @@ const add=(lid,slug,tmdb,title,year)=>{
  movies.set(tmdb,JSON.stringify({id:Number(tmdb),title,original_title:title,release_date:year+'-05-01'}));
 };
 const ctx=vm.createContext({URL,Response,Request,Headers,Date,Map,Set,JSON,Object,Number,Promise,TextEncoder,TextDecoder,Uint8Array,AbortSignal,crypto:webcrypto,structuredClone,setTimeout,clearTimeout,console:{...console,log:()=>{}},RatingsD1,fetch:fetchImpl});
+Object.assign(ctx,{PersonalStageC:globalThis.PersonalStageC});
 vm.runInContext(bundle.slice(start,end),ctx);
 // The Stage A marker and writers, from the real modules (the lid-only and Letterboxd-first TV paths exist only after the flip, AIR-1039).
 Object.assign(ctx,{PersonalStageA:await import('../src/personal-stage-a-route.js'),PersonalFacts:await import('../src/personal-facts.js'),PersonalGuards:await import('../src/personal-guards.js')});
 for(const file of ['src/domain/tmdb-tv-identity.js','src/sources.js'])vm.runInContext(fs.readFileSync(file,'utf8').replace(/^export default/m,'globalThis.x='),ctx);
 vm.runInContext(scoped('src/letterboxd-match.js','LetterboxdMatch')+'\n'+scopedReplacing('src/letterboxd-identity.js','LetterboxdIdentity','const normTitle=LetterboxdMatch.normTitle;\n')+'\n'+scoped('src/domain/letterboxd-rated-admission.js','LetterboxdRatedAdmission')+'\n'+scoped('src/domain/letterboxd-import-registry.js','LetterboxdImportRegistry'),ctx);
 vm.runInContext(scopedImports('src/domain/letterboxd-lid-only-proof.js','LetterboxdLidOnlyProof','const {TMDB_STATES,pageTmdbObservation}=LetterboxdRatedAdmission;\nconst {LID_ONLY_PROOF_VERSION,lidOnlyProofDigest,normalizeFilmUrl}=LetterboxdLidOnlyDigest;'),ctx);
+if(vm.runInContext('typeof PersonalGuards',ctx)==='undefined')vm.runInContext((await import('../scripts/bundle-scope.mjs')).scopedImports('src/personal-guards.js','PersonalGuards','',{extra:['PersonalGuardError']}),ctx);
 for(const file of ['src/letterboxd-facts.js','src/letterboxd-rated-candidates.js','src/letterboxd-diary-identity.js'])vm.runInContext(fs.readFileSync(file,'utf8'),ctx);
 vm.runInContext(scopedImports('src/domain/letterboxd-attach-root.js','LetterboxdAttachRoot','const {agreementNorm}=LetterboxdRatedAdmission;\nconst {normalizeFilmUrl}=LetterboxdLidOnlyDigest;'),ctx);
 vm.runInContext(scopedImports('src/claim-ledger-veto.js','ClaimLedgerVeto','const {failed,one}=FilmPersonAuthority;\nconst {HISTORICAL_INFERRED_RULE}=IdentityEvidenceVocabulary;'),ctx);
@@ -101,7 +107,7 @@ const opts=extra=>({clock:()=>NOW,remaining:()=>120000,fetchImpl,...extra});
 const admissionRows=file=>rows(file,'SELECT film_id,tmdb,source_code,archive_sha256,title,year,receipt_key,verified_at,request_id FROM film_rated_admission ORDER BY film_id');
 const receipts=(file,prefix=null)=>rows(file,prefix?"SELECT request_id,state,operation_key FROM canonical_write_receipt WHERE operation_key LIKE '"+prefix+"%' ORDER BY created_at,request_id":"SELECT request_id,state,operation_key FROM canonical_write_receipt WHERE operation='film_admission' ORDER BY created_at,request_id");
 const evidence=file=>rows(file,'SELECT subject_value,object_value,route,method,source_root,request_id,film_id FROM film_identity_evidence ORDER BY seq');
-const reset=()=>{for(const db of dbFiles)sqlite(db,"DELETE FROM ratings_document WHERE key LIKE 'letterboxd/imports/%' AND key<>"+sqlText(MANIFEST));r2.clear();etags.clear();site.clear();movies.clear();calls.length=0;puts.length=0;};
+const reset=()=>{for(const db of dbFiles)sqlite(db,CLEAR_ADMISSION_DOCS_SQL);r2.clear();etags.clear();site.clear();movies.clear();calls.length=0;puts.length=0;};
 
 // ===== A. at r2 the delivered legacy path is unchanged: the R2 receipt entry, the legacy receipt, no evidence row, no operation key =====
 {
@@ -188,14 +194,14 @@ const file=fresh('d1'),env=world(file);
 {
  const SHA='d'.repeat(64),KEY='letterboxd/imports/'+SHA+'/rated-candidates.json';
  const candidateDoc=(code,name='Fixture Rated',year=2018)=>({schemaVersion:1,archiveSha256:SHA,generatedAt:'2026-11-20T10:00:00.000Z',candidates:{[code]:{code,state:'pending',reason:null,rating:4,observedAt:'2026-11-20T10:00:00.000Z',name,year,historicalTmdb:null,tmdb:null,chunk:0,registeredAt:'2026-11-20T10:00:00.000Z',enrichment:null}},checkpoint:{cursor:null,stopped:null}});
- const seedDoc=(code,name,year)=>setDocD1(file,KEY,candidateDoc(code,name,year));
- const rowOf=code=>getDocD1(file,KEY).candidates[code];
+ const seedDoc=async(code,name,year)=>await setDocD1(file,KEY,candidateDoc(code,name,year));
+ const rowOf=async code=>({tmdb:null,...(await getDocD1(file,KEY)).candidates[code]});
  // the delivered R2 path (marker r2) keeps its R2 document
  const seedDocR2=(code,name,year)=>{r2.set(KEY,candidateDoc(code,name,year));etags.set(KEY,String(++rev));};
  const rowOfR2=code=>r2.get(KEY).candidates[code];
  // d1
  reset();
- seedDoc('rt1');add('rt1','fixture-rated-2018','900010','Fixture Rated',2018);
+ await seedDoc('rt1');add('rt1','fixture-rated-2018','900010','Fixture Rated',2018);
  const out=await Candidates.identityStep(env,{sha:SHA,fetchImpl});
  assert.equal(out.verified,true,JSON.stringify(out));
  assert.equal(r2.has(ADMISSIONS),false,'no R2 admissions object at d1');assert.equal(puts.includes(ADMISSIONS),false);
@@ -206,21 +212,21 @@ const file=fresh('d1'),env=world(file);
  assert.deepEqual(rows(file,"SELECT scheme,value,trusted,conflicting FROM film_external_id WHERE film_id='film:tmdb:900010' ORDER BY scheme").map(item=>[item.scheme,item.value,item.trusted,item.conflicting]),[['letterboxd','rt1',1,0],['tmdb','900010',1,0]],'both verified claims committed together');
  assert.deepEqual([rows(file,"SELECT subject_kind FROM film_identity_evidence WHERE subject_value='rt1'")[0].subject_kind,ev.route,ev.method,ev.object_value],['letterboxd_lid','letterboxd_rated_archive','page_check','900010'],'the evidence row names the archive route on the lid subject');
  assert.equal(rows(file,"SELECT source_scope FROM film_identity_evidence WHERE subject_value='rt1'")[0].source_scope,SHA,'and the archive scope: a second archive is its own evidence');
- assert.deepEqual([rowOf('rt1').state,rowOf('rt1').enrichment],['verified','done'],'verified with nothing left to enrich: W5 and W6 no longer write the R2 entry');
+ assert.deepEqual([(await rowOf('rt1')).state,(await rowOf('rt1')).enrichment],['verified','done'],'verified with nothing left to enrich: W5 and W6 no longer write the R2 entry');
  // a verified row still waiting for enrichment (verified at r2) is settled without a page request and without an R2 write
- const doc=getDocD1(file,KEY);doc.candidates.rt1.enrichment='pending';setDocD1(file,KEY,doc);calls.length=0;puts.length=0;
+ const doc=await getDocD1(file,KEY);doc.candidates.rt1.enrichment='pending';await setDocD1(file,KEY,doc);calls.length=0;puts.length=0;
  const retired=await Candidates.identityStep(env,{sha:SHA,fetchImpl,code:'rt1'});
- assert.equal(retired.reason,'enrichment_retired',JSON.stringify(retired));assert.deepEqual(calls,[],'no request');assert.equal(rowOf('rt1').enrichment,'done');
+ assert.equal(retired.reason,'enrichment_retired',JSON.stringify(retired));assert.deepEqual(calls,[],'no request');assert.equal((await rowOf('rt1')).enrichment,'done');
  assert.equal(puts.includes(ADMISSIONS),false,'no R2 admissions write');
  // the same movie under another code: another code on the Film -> needs_review duplicate_tmdb, no admission, no evidence row
  const before=JSON.stringify([admissionRows(file),evidence(file)]);
- reset();seedDoc('rt2');add('rt2','fixture-rated-2018','900010','Fixture Rated',2018);
+ reset();await seedDoc('rt2');add('rt2','fixture-rated-2018','900010','Fixture Rated',2018);
  const dup=await Candidates.identityStep(env,{sha:SHA,fetchImpl});
  assert.equal(dup.verified,false,JSON.stringify(dup));
  assert.equal(dup.reason,'tmdb_already_imported','the movie ids already admitted are read from D1 at d1, not from the frozen R2 object');
  assert.equal(JSON.stringify([admissionRows(file),evidence(file)]),before,'a conflict writes nothing');
  // a movie that has a D1 admission but NO facts link (admitted above through the coordinator for `cod1`) is still owned: the reader of the owned ids reads D1 at d1
- reset();seedDoc('rt4','Fixture Delta',2019);add('rt4','fixture-delta-2019','900004','Fixture Delta',2019);
+ reset();await seedDoc('rt4','Fixture Delta',2019);add('rt4','fixture-delta-2019','900004','Fixture Delta',2019);
  const owned=await Candidates.identityStep(env,{sha:SHA,fetchImpl});
  assert.deepEqual([owned.verified,owned.reason],[false,'tmdb_already_imported'],JSON.stringify(owned));
  // at r2: the delivered legacy step (R2 receipt entry, legacy row, no evidence, no keyed receipt)
@@ -239,15 +245,15 @@ const file=fresh('d1'),env=world(file);
 {
  const SHA='e'.repeat(64),KEY='letterboxd/imports/'+SHA+'/rated-candidates.json';
  const row=(code,tmdb,path,name,year,extra={})=>({code,state:'admitting',reason:null,rating:4,observedAt:'2026-11-20T10:00:00.000Z',name,year,historicalTmdb:null,tmdb:null,chunk:0,registeredAt:'2026-11-20T10:00:00.000Z',enrichment:'pending',intendedTmdb:tmdb,filmPath:path,...extra});
- const seedRow=r=>setDocD1(file,KEY,{schemaVersion:1,archiveSha256:SHA,generatedAt:'2026-11-20T10:00:00.000Z',candidates:{[r.code]:r},checkpoint:{cursor:null,stopped:null}});
- const rowOf=code=>getDocD1(file,KEY).candidates[code];
+ const seedRow=async r=>await setDocD1(file,KEY,{schemaVersion:1,archiveSha256:SHA,generatedAt:'2026-11-20T10:00:00.000Z',candidates:{[r.code]:r},checkpoint:{cursor:null,stopped:null}});
+ const rowOf=async code=>({tmdb:null,...(await getDocD1(file,KEY)).candidates[code]});
  const boxdCalls=()=>calls.filter(url=>url.includes('boxd.it')||url.includes('api.themoviedb.org')).length;
  const hasPending=(code,id,future)=>sqlite(file,"INSERT INTO canonical_write_receipt (request_id,operation,origin,target_kind,target_id,content_digest,planned_revision,marker_generation,state,attempts,next_attempt_at,created_at,updated_at,settled_at,operation_key) VALUES ('"+id+"','film_admission','rated_admission_retention','film','film:tmdb:900070','"+'7'.repeat(64)+"',0,2,'pending',1,'"+new Date(Date.now()+(future?3600000:-3600000)).toISOString()+"','"+STAMP+"','"+STAMP+"',NULL,'admission:lid:"+code+"')");
  const step=(e=env,code=undefined)=>Candidates.identityStep(e,{sha:SHA,fetchImpl,...(code?{code}:{})});
 
  // (1) CHANGED source: the intent says 900070, the page now names 900071: needs_review source_changed. Nothing is admitted, no rating, no evidence
  reset();
- seedRow(row('rc1','900070','/film/fixture-rc-70/','Fixture RC',2012));add('rc1','fixture-rc-70','900071','Fixture RC',2012);
+ await seedRow(row('rc1','900070','/film/fixture-rc-70/','Fixture RC',2012));add('rc1','fixture-rc-70','900071','Fixture RC',2012);
  const before=JSON.stringify([admissionRows(file),evidence(file)]);
  const changed=await step();
  assert.deepEqual([changed.verified,changed.state,changed.reason],[false,'needs_review','source_changed'],JSON.stringify(changed));
@@ -255,101 +261,101 @@ const file=fresh('d1'),env=world(file);
 
  // (2) UNAVAILABLE source (404): the row stays admitting and is retried; ADR 0252: the former cap of 6 ends nothing (no needs_review), the attempts keep counting. Nothing is admitted from the intent
  reset();
- seedRow(row('rc2','900072','/film/fixture-rc-72/','Fixture RD',2011));
+ await seedRow(row('rc2','900072','/film/fixture-rc-72/','Fixture RD',2011));
  for(let n=1;n<=5;n++){
   const out=await step();
   assert.deepEqual([out.state,out.reason],['admitting','source_unavailable'],'attempt '+n+' '+JSON.stringify(out));
-  assert.equal(rowOf('rc2').sourceAttempts,n);
+  assert.equal((await rowOf('rc2')).sourceAttempts,n);
  }
  const capped=await step();
  assert.deepEqual([capped.state,capped.reason],['admitting','source_unavailable'],JSON.stringify(capped));
- assert.equal(rowOf('rc2').sourceAttempts,6,'the sixth attempt is counted');
+ assert.equal((await rowOf('rc2')).sourceAttempts,6,'the sixth attempt is counted');
  // ADR 0252 decision 5/6: from the sixth attempt the retry is a PERSISTED positive future time (the last tier); every step before it is due answers `waiting` without a fetch and without a charge; once the time has passed the retry runs and counts again.
- {const at=rowOf('rc2').sourceRetryAt;assert.ok(at&&Date.parse(at)>Date.now()+24*3600000,'a future retry is stored at the cap');
-  const waiting=await step();assert.deepEqual([waiting.waiting,waiting.pending,waiting.fetched,waiting.retryAt],[true,true,false,at],JSON.stringify(waiting));assert.equal(rowOf('rc2').sourceAttempts,6,'a waiting step charges nothing');}
+ {const at=(await rowOf('rc2')).sourceRetryAt;assert.ok(at&&Date.parse(at)>Date.now()+24*3600000,'a future retry is stored at the cap');
+  const waiting=await step();assert.deepEqual([waiting.waiting,waiting.pending,waiting.fetched,waiting.retryAt],[true,true,false,at],JSON.stringify(waiting));assert.equal((await rowOf('rc2')).sourceAttempts,6,'a waiting step charges nothing');}
  // P1.5a: an explicit code is NOT an override (no fetch, no charge before the persisted time); a settlement charges only on the check token it read, so two concurrent checks charge once and a parked retry is never charged by the loser.
  {const before=boxdCalls();const direct=await step(env,'rc2');
-  assert.deepEqual([direct.waiting,direct.fetched],[true,false],JSON.stringify(direct));assert.equal(boxdCalls(),before,'no fetch for a delayed explicit code');assert.equal(rowOf('rc2').sourceAttempts,6,'no charge');
-  const base=JSON.parse(JSON.stringify(rowOf('rc2')));delete base.sourceRetryAt;base.sourceAttempts=3;
-  seedRow(base);
+  assert.deepEqual([direct.waiting,direct.fetched],[true,false],JSON.stringify(direct));assert.equal(boxdCalls(),before,'no fetch for a delayed explicit code');assert.equal((await rowOf('rc2')).sourceAttempts,6,'no charge');
+  const base=JSON.parse(JSON.stringify(await rowOf('rc2')));delete base.sourceRetryAt;base.sourceAttempts=3;
+  await seedRow(base);
   const pair=await Promise.all([step(),step()]);
-  assert.equal(rowOf('rc2').sourceAttempts,4,'two concurrent checks of the same row charge exactly once: '+JSON.stringify(pair.map(x=>[x.reason,x.writes])));
+  assert.equal((await rowOf('rc2')).sourceAttempts,4,'two concurrent checks of the same row charge exactly once: '+JSON.stringify(pair.map(x=>[x.reason,x.writes])));
   // P1.5b: the deterministic interleaving. B reads attempts=3 and starts its external check; A then reads 3 and charges 4 BEFORE B's reply returns. B's reply is stale (its token is the row it read before the check): it charges nothing and is not rebased onto 4.
-  {seedRow({...base,sourceAttempts:3});
+  {await seedRow({...base,sourceAttempts:3});
    let open;const gate=new Promise(r=>{open=r});let started;const began=new Promise(r=>{started=r});
    const pendingB=Candidates.identityStep(env,{sha:SHA,fetchImpl:async(...args)=>{started();await gate;return fetchImpl(...args)}});
    await began;
-   const a=await step();assert.equal(rowOf('rc2').sourceAttempts,4,'A charged first: '+JSON.stringify(a));
+   const a=await step();assert.equal((await rowOf('rc2')).sourceAttempts,4,'A charged first: '+JSON.stringify(a));
    open();const b=await pendingB;
-   assert.equal(rowOf('rc2').sourceAttempts,4,'the stale reply of B charges nothing (not 5): '+JSON.stringify(b));assert.equal(b.writes,false);
+   assert.equal((await rowOf('rc2')).sourceAttempts,4,'the stale reply of B charges nothing (not 5): '+JSON.stringify(b));assert.equal(b.writes,false);
    // a lost reply with the same original token: the same stale check cannot charge twice either
-   seedRow({...base,sourceAttempts:3});
+   await seedRow({...base,sourceAttempts:3});
    let open2;const gate2=new Promise(r=>{open2=r});let started2;const began2=new Promise(r=>{started2=r});
    const lostB=Candidates.identityStep(env,{sha:SHA,fetchImpl:async(...args)=>{started2();await gate2;return fetchImpl(...args)}});
    await began2;await step();await step();
-   open2();await lostB;assert.equal(rowOf('rc2').sourceAttempts,5,'two later checks charge twice; the stale one adds nothing');}
-  seedRow({...base,sourceAttempts:5});
+   open2();await lostB;assert.equal((await rowOf('rc2')).sourceAttempts,5,'two later checks charge twice; the stale one adds nothing');}
+  await seedRow({...base,sourceAttempts:5});
   const race=await Promise.all([step(),step(),step()]);
-  assert.equal(rowOf('rc2').sourceAttempts,6,'the loser of the race to the cap never charges the parked row again');assert.ok(Date.parse(rowOf('rc2').sourceRetryAt)>Date.now());
-  seedRow({...base,sourceAttempts:6,sourceRetryAt:new Date(Date.now()+3600000).toISOString()});
-  const lost=await step();assert.equal(lost.waiting,true);assert.equal(rowOf('rc2').sourceAttempts,6,'a late reply of an earlier check finds the future retry and charges nothing');void race;
-  seedRow({...base,sourceAttempts:6,sourceRetryAt:'2020-01-01T00:00:00.000Z'});}
+  assert.equal((await rowOf('rc2')).sourceAttempts,6,'the loser of the race to the cap never charges the parked row again');assert.ok(Date.parse((await rowOf('rc2')).sourceRetryAt)>Date.now());
+  await seedRow({...base,sourceAttempts:6,sourceRetryAt:new Date(Date.now()+3600000).toISOString()});
+  const lost=await step();assert.equal(lost.waiting,true);assert.equal((await rowOf('rc2')).sourceAttempts,6,'a late reply of an earlier check finds the future retry and charges nothing');void race;
+  await seedRow({...base,sourceAttempts:6,sourceRetryAt:'2020-01-01T00:00:00.000Z'});}
  for(let n=7;n<=9;n++){
-  const doc=getDocD1(file,KEY);doc.candidates.rc2.sourceRetryAt='2020-01-01T00:00:00.000Z';setDocD1(file,KEY,doc);
-  const more=await step();assert.deepEqual([more.state,more.reason],['admitting','source_unavailable'],'attempt '+n);assert.equal(rowOf('rc2').sourceAttempts,n);
+  const doc=await getDocD1(file,KEY);doc.candidates.rc2.sourceRetryAt='2020-01-01T00:00:00.000Z';await setDocD1(file,KEY,doc);
+  const more=await step();assert.deepEqual([more.state,more.reason],['admitting','source_unavailable'],'attempt '+n);assert.equal((await rowOf('rc2')).sourceAttempts,n);
  }
  assert.equal(admissionRows(file).some(item=>item.source_code==='rc2'),false,'no admission from an intent whose source never answered');
  // (2b) ADR 0252 decision 10: a legacy needs_review WRITTEN BY THE SOURCE CAP (positively identified) is given back to the queue when the step has nothing else to do; an evidence review with attempts stays; a row that changed is not reopened
  {
-  const admitting=rowOf('rc2');
+  const admitting=await rowOf('rc2');
   const kind=vm.runInContext('LetterboxdIdentity',ctx).reasonKind(['source_unavailable']);
   const capWritten={...admitting,state:'needs_review',reason:'source_unavailable',reasons:['source_unavailable'],reasonKind:kind,intendedTmdb:null,sourceAttempts:6,sourceReason:'not_found'};
-  seedRow(capWritten);
+  await seedRow(capWritten);
   const out=await step();
   assert.equal(out.reopened,true,JSON.stringify(out));assert.equal(out.fetched,false,'the reopening itself fetches nothing');
-  const after=rowOf('rc2');
+  const after=await rowOf('rc2');
   assert.deepEqual([after.state,after.reason,after.reasons,after.reasonKind,after.sourceAttempts,after.sourceReason],['pending','source_unavailable',['source_unavailable'],kind,6,'not_found'],'reason, reasons, kind and attempts are kept');
-  // an evidence review that also carries attempts is not the cap's row; a different reason kind or a missing source reason is not either
-  for(const changed of [{reason:'source_changed',reasons:['source_changed']},{reasonKind:'conflict'},{sourceReason:undefined},{sourceAttempts:5}]){
-   seedRow({...capWritten,...changed});
+  // an evidence review that also carries attempts is not the cap's row; a different reason kind (in rows it is derived from the reasons) or a missing source reason is not either
+  for(const changed of [{reason:'source_changed',reasons:['source_changed']},{reasons:['source_changed']},{sourceReason:undefined},{sourceAttempts:5}]){
+   await seedRow({...capWritten,...changed});
    const kept=await step();
-   assert.notEqual(kept.reopened,true,JSON.stringify(changed));assert.equal(rowOf('rc2').state,'needs_review',JSON.stringify(changed));
+   assert.notEqual(kept.reopened,true,JSON.stringify(changed));assert.equal((await rowOf('rc2')).state,'needs_review',JSON.stringify(changed));
   }
  }
 
  // PR #1018 review (P1-2): EVERY terminal rated decision at d1 is one batch with the history assertion of the history its reconcile observed. The competitor lands immediately before the terminal document batch.
  const moveBefore=(lid,fn)=>{let hit=0;return {count:()=>hit,env:{...env,DB:d1Standin(file,{onBatch:async list=>{
-  if(!hit&&list.some(item=>/ratings_document/.test(item.text)&&item.text.includes(KEY)&&/needs_review/.test(item.text))&&list.some(item=>new RegExp('admission:lid:'+lid).test(item.text))){hit++;fn();}
+  if(!hit&&list.some(item=>RATED_WRITE.test(item.text)&&item.text.includes(SHA)&&/needs_review/.test(item.text))&&list.some(item=>new RegExp('admission:lid:'+lid).test(item.text))){hit++;fn();}
  }})}};};
  // (2b) ADR 0252: the SIXTH source answer is NOT terminal. It is a plain charge: the row stays admitting with its intent, nothing is reviewed, and no history assertion is needed.
  reset();
- seedRow(row('rc2b','900075','/film/fixture-rc-75/','Fixture RDB',2011,{sourceAttempts:5}));
+ await seedRow(row('rc2b','900075','/film/fixture-rc-75/','Fixture RDB',2011,{sourceAttempts:5}));
  const capped2b=await step();
  assert.deepEqual([capped2b.state,capped2b.reason],['admitting','source_unavailable'],JSON.stringify(capped2b));
- assert.deepEqual([rowOf('rc2b').state,rowOf('rc2b').sourceAttempts,rowOf('rc2b').intendedTmdb],['admitting',6,'900075'],'counted, never terminal, the intent is kept');
+ assert.deepEqual([(await rowOf('rc2b')).state,(await rowOf('rc2b')).sourceAttempts,(await rowOf('rc2b')).intendedTmdb],['admitting',6,'900075'],'counted, never terminal, the intent is kept');
  // (2b-legacy) a `needs_review` written by the old source cap (source_unavailable, six attempts) is reopened lazily to pending and goes through the ordinary source reacquisition; an evidence review stays
  reset();
- seedRow(row('rc2c','900086','/film/fixture-rc-86/','Fixture RDC',2011,{state:'needs_review',reason:'source_unavailable',reasons:['source_unavailable'],reasonKind:vm.runInContext('LetterboxdIdentity',ctx).reasonKind(['source_unavailable']),sourceReason:'not_found',sourceAttempts:6,intendedTmdb:null}));add('rc2c','fixture-rc-86','900086','Fixture RDC',2011);
+ await seedRow(row('rc2c','900086','/film/fixture-rc-86/','Fixture RDC',2011,{state:'needs_review',reason:'source_unavailable',reasons:['source_unavailable'],reasonKind:vm.runInContext('LetterboxdIdentity',ctx).reasonKind(['source_unavailable']),sourceReason:'not_found',sourceAttempts:6,intendedTmdb:null}));add('rc2c','fixture-rc-86','900086','Fixture RDC',2011);
  const reopened=await step();
- assert.equal(reopened.reopened,true,JSON.stringify(reopened));assert.equal(rowOf('rc2c').state,'pending','the cap-written review is given back to the queue (no fetch in that step)');
+ assert.equal(reopened.reopened,true,JSON.stringify(reopened));assert.equal((await rowOf('rc2c')).state,'pending','the cap-written review is given back to the queue (no fetch in that step)');
  const reacquired=await step();
- assert.notEqual(rowOf('rc2c').state,'needs_review','then it goes through the ordinary source reacquisition: '+JSON.stringify(reacquired));
+ assert.notEqual((await rowOf('rc2c')).state,'needs_review','then it goes through the ordinary source reacquisition: '+JSON.stringify(reacquired));
  reset();
- seedRow(row('rc2d','900087','/film/fixture-rc-87/','Fixture RDD',2011,{state:'needs_review',reason:'source_changed',sourceAttempts:6,intendedTmdb:null}));
+ await seedRow(row('rc2d','900087','/film/fixture-rc-87/','Fixture RDD',2011,{state:'needs_review',reason:'source_changed',sourceAttempts:6,intendedTmdb:null}));
  await step();
- assert.equal(rowOf('rc2d').state,'needs_review','an evidence review stays');
+ assert.equal((await rowOf('rc2d')).state,'needs_review','an evidence review stays');
  // (2b-fair) the legacy row does not wait for an empty healthy queue: on an odd revision it is reopened ahead of a healthy pending row; on an even one the healthy row is served; a stored stop is honoured
  {
   const kind=vm.runInContext('LetterboxdIdentity',ctx).reasonKind(['source_unavailable']);
   const cap=row('rc9b','900091','/film/fixture-rc-91/','Fixture RDF',2011,{state:'needs_review',reason:'source_unavailable',reasons:['source_unavailable'],reasonKind:kind,sourceReason:'not_found',sourceAttempts:6,intendedTmdb:null});
   const healthy={...row('rc9a',null,null,'Fixture RDE',2011),state:'pending',intendedTmdb:null,filmPath:null};
   const docOf=(revision,stopped=null)=>({schemaVersion:1,archiveSha256:SHA,generatedAt:'2026-11-20T10:00:00.000Z',revision,candidates:{rc9a:healthy,rc9b:cap},checkpoint:{cursor:null,stopped}});
-  reset();setDocD1(file,KEY,docOf(1));
+  reset();await setDocD1(file,KEY,docOf(1));
   const odd=await step();
-  assert.equal(odd.reopened,true,JSON.stringify(odd));assert.equal(rowOf('rc9b').state,'pending');
-  reset();setDocD1(file,KEY,docOf(2));
+  assert.equal(odd.reopened,true,JSON.stringify(odd));assert.equal((await rowOf('rc9b')).state,'pending');
+  reset();await setDocD1(file,KEY,docOf(2));
   const even=await step();
-  assert.notEqual(even.reopened,true);assert.equal(rowOf('rc9b').state,'needs_review','an even revision serves the healthy queue first');
+  assert.notEqual(even.reopened,true);assert.equal((await rowOf('rc9b')).state,'needs_review','an even revision serves the healthy queue first');
  }
  // (2b-fair2) review round 6: a backlog of legacy cap-written rows far above one per step never starves a healthy pending row, and the backlog drains by one reopening per step (alternating with the healthy queue by revision parity: about one reopening per two steps, never in bulk), each reopened row then following the ordinary delayed retry
  {
@@ -357,12 +363,12 @@ const file=fresh('d1'),env=world(file);
   const legacy=n=>row('rcL'+n,'9001'+(20+n),'/film/fixture-rcl-'+n+'/','Fixture Legacy '+n,2011,{state:'needs_review',reason:'source_unavailable',reasons:['source_unavailable'],reasonKind:kind,sourceReason:'not_found',sourceAttempts:6+n,intendedTmdb:null});
   const healthy={...row('rcLh',null,null,'Fixture Healthy',2011),state:'pending',intendedTmdb:null,filmPath:null};
   const candidates={rcLh:healthy};for(let n=0;n<6;n++)candidates['rcL'+n]=legacy(n);
-  reset();setDocD1(file,KEY,{schemaVersion:1,archiveSha256:SHA,generatedAt:'2026-11-20T10:00:00.000Z',revision:2,candidates,checkpoint:{cursor:null,stopped:null}});
+  reset();await setDocD1(file,KEY,{schemaVersion:1,archiveSha256:SHA,generatedAt:'2026-11-20T10:00:00.000Z',revision:2,candidates,checkpoint:{cursor:null,stopped:null}});
   const reopenedAfter=[];let healthyServedAt=null;
   for(let n=1;n<=16;n++){
-   const before=Object.values(getDocD1(file,KEY).candidates).filter(r=>r.state==='needs_review'&&r.reason==='source_unavailable').length;
+   const before=Object.values((await getDocD1(file,KEY)).candidates).filter(r=>r.state==='needs_review'&&r.reason==='source_unavailable').length;
    await step();
-   const doc=getDocD1(file,KEY),after=Object.values(doc.candidates).filter(r=>r.state==='needs_review'&&r.reason==='source_unavailable').length;
+   const doc=await getDocD1(file,KEY),after=Object.values(doc.candidates).filter(r=>r.state==='needs_review'&&r.reason==='source_unavailable').length;
    assert.ok(before-after<=1,'step '+n+': at most ONE legacy row is reopened per step (never in bulk)');
    reopenedAfter.push(after);
    if(healthyServedAt===null&&doc.candidates.rcLh.state!=='pending')healthyServedAt=n;
@@ -372,19 +378,19 @@ const file=fresh('d1'),env=world(file);
  }
  // (2c) a PENDING row's terminal review (the page cannot be reviewed) reconciles first and is guarded the same way: the row stays pending
  reset();
- seedRow({...row('rc2c',null,null,'Fixture RDC',2011),state:'pending',intendedTmdb:null,filmPath:null});
+ await seedRow({...row('rc2c',null,null,'Fixture RDC',2011),state:'pending',intendedTmdb:null,filmPath:null});
  const pend=moveBefore('rc2c',()=>hasPending('rc2c','late-2c',false));
  const heldPending=await step(pend.env);
  assert.equal(pend.count(),1,'the competitor landed before the terminal batch of the pending row');
  assert.deepEqual([heldPending.state,heldPending.reason],['pending','in_flight'],JSON.stringify(heldPending));
- assert.equal(rowOf('rc2c').state,'pending','a pending row is not made terminal on a superseded history');
+ assert.equal((await rowOf('rc2c')).state,'pending','a pending row is not made terminal on a superseded history');
  // control: without the competitor the same pending row IS terminal (the review is a real outcome, not a refusal of the fence)
  const terminalPending=await step();
  assert.equal(terminalPending.state,'needs_review',JSON.stringify(terminalPending));
  // (2d) a reservation that LOST A RACE (a rival admits the code for another Film between the plan and the writer batch): the typed conflict surfaces with its receipt still unresolved, so it is NOT terminal: the row
  // keeps its intent; the next step reconciles the key and finalizes the conflict under the history assertion
  reset();
- seedRow({...row('rc2d',null,null,'Fixture RDD',2013),state:'pending',intendedTmdb:null,filmPath:null});add('rc2d','fixture-rc-2d-171','900171','Fixture RDD',2013);
+ await seedRow({...row('rc2d',null,null,'Fixture RDD',2013),state:'pending',intendedTmdb:null,filmPath:null});add('rc2d','fixture-rc-2d-171','900171','Fixture RDD',2013);
  let rival=0;
  const racing2d={...env,DB:d1Standin(file,{onBatch:async list=>{
   // the writer's own admission batch: the rival lands immediately before it
@@ -396,28 +402,28 @@ const file=fresh('d1'),env=world(file);
  const lost2d=await step(racing2d);
  assert.equal(rival,1,'the rival landed between the plan and the admission');
  assert.notEqual(lost2d.state,'needs_review','a conflict from a reservation that lost a race is not terminal: its receipt is unresolved');
- assert.ok(['admitting','pending'].includes(rowOf('rc2d').state),JSON.stringify(rowOf('rc2d')));
+ assert.ok(['admitting','pending'].includes((await rowOf('rc2d')).state),JSON.stringify(await rowOf('rc2d')));
  const settled2d=await step();
- assert.equal(settled2d.state,'admitting','admission-row conflicts defer in the step (no sufficient CAS proof there): '+JSON.stringify(settled2d)); assert.equal(rowOf('rc2d').state,'admitting'); assert.equal(rowOf('rc2d').intendedTmdb,'900171','intent/proof retained for re-evaluation: '+JSON.stringify(rowOf('rc2d')));
+ assert.equal(settled2d.state,'admitting','admission-row conflicts defer in the step (no sufficient CAS proof there): '+JSON.stringify(settled2d)); assert.equal((await rowOf('rc2d')).state,'admitting'); assert.equal((await rowOf('rc2d')).intendedTmdb,'900171','intent/proof retained for re-evaluation: '+JSON.stringify(await rowOf('rc2d')));
  assert.equal(rows(file,"SELECT COUNT(*) AS n FROM film_rated_admission WHERE source_code='rc2d'")[0].n,1,'only the rival admission exists');
 
  // (3) an APPLIED attempt that matches the intent (a lost response): the row finishes WITHOUT a fetch and without fresh evidence
  reset();
  const lost=await D1.admitVerifiedFilm(env,{kind:'lid',lid:'rc3',receipt:{tmdb:'900073',archiveSha256:SHA,title:'Fixture RE',year:2010},evidence:{subject:{kind:'letterboxd_short_code',value:'rc3'},relation:'same_work',object:{kind:'tmdb_movie',value:'900073'},polarity:'asserts',route:'letterboxd_rated_archive',method:'page_check',sourceRoot:'b'.repeat(64),sourceRef:'archive-step:'+SHA.slice(0,12),sourceScope:SHA,observedAt:new Date(NOW).toISOString()},now:()=>new Date(NOW).toISOString()});
  assert.equal(lost.outcome,'admitted');
- seedRow(row('rc3','900073','/film/fixture-rc-73/','Fixture RE',2010));
+ await seedRow(row('rc3','900073','/film/fixture-rc-73/','Fixture RE',2010));
  const evBefore=evidence(file).length;calls.length=0;
  const finished=await step();
  assert.equal(finished.verified,true,JSON.stringify(finished));
  assert.equal(boxdCalls(),0,'no fetch: the applied attempt proves the admission');
  assert.equal(evidence(file).length,evBefore,'no evidence is manufactured for a recovery that made no check');
- assert.equal(rowOf('rc3').state,'verified');
+ assert.equal((await rowOf('rc3')).state,'verified');
 
  // (3b) the pair is admitted but THIS archive never recorded its evidence (the invocation died before it): the row is not settled from the intent: both sources are really reacquired and the evidence is recorded
  reset();
  const p3b=await D1.admitVerifiedFilm(env,{kind:'lid',lid:'rc3b',receipt:{tmdb:'900079',archiveSha256:'a'.repeat(64),title:'Fixture RJ',year:2005},now:()=>new Date(NOW).toISOString()});
  assert.equal(p3b.outcome,'admitted');
- seedRow(row('rc3b','900079','/film/fixture-rc-79/','Fixture RJ',2005,{evidenceDue:true}));add('rc3b','fixture-rc-79','900079','Fixture RJ',2005);
+ await seedRow(row('rc3b','900079','/film/fixture-rc-79/','Fixture RJ',2005,{evidenceDue:true}));add('rc3b','fixture-rc-79','900079','Fixture RJ',2005);
  calls.length=0;
  const due3b=await step();
  assert.equal(due3b.verified,true,JSON.stringify(due3b));
@@ -429,23 +435,23 @@ const file=fresh('d1'),env=world(file);
  reset();
  const p3c=await D1.admitVerifiedFilm(env,{kind:'lid',lid:'rc3c',receipt:{tmdb:'900085',archiveSha256:'a'.repeat(64),title:'Fixture RK',year:2004},now:()=>new Date(NOW).toISOString()});
  assert.equal(p3c.outcome,'admitted');
- seedRow({...row('rc3c',null,null,'Fixture RK',2004),state:'pending',intendedTmdb:null,filmPath:null});add('rc3c','fixture-rc-85','900085','Fixture RK',2004);
+ await seedRow({...row('rc3c',null,null,'Fixture RK',2004),state:'pending',intendedTmdb:null,filmPath:null});add('rc3c','fixture-rc-85','900085','Fixture RK',2004);
  const realDb3=env.DB;
  // the process dies at the first canonical call AFTER the claim (the step now reconciles the key BEFORE the claim, which must work): the obligation is durable by then
- const dyingEnv={...env,DB:{prepare:sql=>{if(/canonical_write_receipt/.test(sql)&&getDocD1(file,KEY).candidates.rc3c?.state==='admitting')throw new Error('D1_ERROR: process died');return realDb3.prepare(sql);},batch:statements=>realDb3.batch(statements)}};
+ const dyingEnv={...env,DB:{prepare:sql=>{if(/canonical_write_receipt/.test(sql)&&rows(file,"SELECT state FROM personal_rated_candidate WHERE archive_sha256='"+SHA+"' AND code='rc3c'")[0]?.state==='admitting')throw new Error('D1_ERROR: process died');return realDb3.prepare(sql);},batch:statements=>realDb3.batch(statements)}};
  const died=await step(dyingEnv);
  assert.deepEqual([died.state,died.reason],['admitting','source_unavailable'],'the step defers at the first canonical call after the claim without terminalizing the row: '+JSON.stringify(died));
- assert.equal(rowOf('rc3c').state,'admitting');assert.equal(rowOf('rc3c').evidenceDue,true,'the obligation was durable before the first effect');
+ assert.equal((await rowOf('rc3c')).state,'admitting');assert.equal((await rowOf('rc3c')).evidenceDue,true,'the obligation was durable before the first effect');
  calls.length=0;
  const restarted3=await step();
  assert.equal(restarted3.verified,true,JSON.stringify(restarted3));
  assert.ok(boxdCalls()>0,'the source is really reacquired');
  assert.deepEqual(rows(file,"SELECT route,source_scope FROM film_identity_evidence WHERE subject_value='rc3c'").map(item=>[item.route,item.source_scope]),[['letterboxd_rated_archive',SHA]],'and this archive\'s evidence is recorded');
- assert.equal(rowOf('rc3c').evidenceDue,false,'the obligation is cleared once the row is verified');
+ assert.equal((await rowOf('rc3c')).evidenceDue,false,'the obligation is cleared once the row is verified');
 
  // (4) a LIVE attempt of the key: the row waits, no fetch, nothing changes
  reset();
- seedRow(row('rc4','900074','/film/fixture-rc-74/','Fixture RF',2009));hasPending('rc4','live-r4',true);
+ await seedRow(row('rc4','900074','/film/fixture-rc-74/','Fixture RF',2009));hasPending('rc4','live-r4',true);
  calls.length=0;
  const waiting=await step();
  assert.deepEqual([waiting.verified,waiting.state,waiting.reason],[false,'admitting','in_flight'],JSON.stringify(waiting));
@@ -455,7 +461,7 @@ const file=fresh('d1'),env=world(file);
  reset();
  const p5=await D1.admitVerifiedFilm(env,{kind:'lid',lid:'rc5',receipt:{tmdb:'900075',archiveSha256:'a'.repeat(64),title:'Fixture RG',year:2008},now:()=>new Date(NOW).toISOString()});
  assert.equal(p5.outcome,'admitted');
- seedRow({...row('rc5',null,null,'Fixture RG',2008),state:'pending',intendedTmdb:null,filmPath:null});add('rc5','fixture-rc-75','900075','Fixture RG',2008);
+ await seedRow({...row('rc5',null,null,'Fixture RG',2008),state:'pending',intendedTmdb:null,filmPath:null});add('rc5','fixture-rc-75','900075','Fixture RG',2008);
  const second=await step();
  assert.equal(second.verified,true,JSON.stringify(second));
  const ev5=rows(file,"SELECT route,source_scope FROM film_identity_evidence WHERE subject_value='rc5'");
@@ -465,12 +471,12 @@ const file=fresh('d1'),env=world(file);
  reset();
  const p6=await D1.admitVerifiedFilm(env,{kind:'lid',lid:'rc6',receipt:{tmdb:'900076',archiveSha256:'a'.repeat(64),title:'Fixture RH',year:2007},now:()=>new Date(NOW).toISOString()});
  assert.equal(p6.outcome,'admitted');
- seedRow({...row('rc6',null,null,'Fixture RH',2007),state:'pending',intendedTmdb:null,filmPath:null});add('rc6','fixture-rc-76','900076','Fixture RH',2007);
+ await seedRow({...row('rc6',null,null,'Fixture RH',2007),state:'pending',intendedTmdb:null,filmPath:null});add('rc6','fixture-rc-76','900076','Fixture RH',2007);
  const realDb=env.DB;let failing=true;
  const lossy={...env,DB:{prepare:sql=>realDb.prepare(sql),batch:async statements=>{if(failing&&statements.some(item=>/INSERT INTO film_identity_evidence/.test(item.text||'')))throw new Error('D1_ERROR: evidence batch lost');return realDb.batch(statements);}}};
  const lostEvidence=await step(lossy);
  assert.deepEqual([lostEvidence.verified,lostEvidence.state,lostEvidence.reason],[false,'admitting','source_unavailable'],JSON.stringify(lostEvidence));
- assert.ok(!rowOf('rc6').pendingEvidence,'unified planned evidence is never persisted as legacy kept evidence');
+ assert.ok(!(await rowOf('rc6')).pendingEvidence,'unified planned evidence is never persisted as legacy kept evidence');
  failing=false;calls.length=0;
  const healed=await step();
  assert.equal(healed.verified,true,JSON.stringify(healed));
@@ -480,16 +486,16 @@ const file=fresh('d1'),env=world(file);
 
  // (7) the terminal review of a changed source is written only while the history is the one the reconcile observed: another attempt appears under the key first -> the row stays admitting
  reset();
- seedRow(row('rc7','900077','/film/fixture-rc-77/','Fixture RI',2006));add('rc7','fixture-rc-77','900078','Fixture RI',2006);
+ await seedRow(row('rc7','900077','/film/fixture-rc-77/','Fixture RI',2006));add('rc7','fixture-rc-77','900078','Fixture RI',2006);
  let moved=0;
  // ADR 0222: the terminal review and the history assertion are ONE batch. The history moves immediately BEFORE that batch runs; the whole batch (document included) must then be refused.
  const watching={...env,DB:d1Standin(file,{onBatch:async list=>{
-  if(!moved&&list.some(item=>/ratings_document/.test(item.text)&&item.text.includes(KEY))&&list.some(item=>/admission:lid:rc7/.test(item.text))){moved++;hasPending('rc7','late-r7',false);}
+  if(!moved&&list.some(item=>RATED_WRITE.test(item.text)&&item.text.includes(SHA))&&list.some(item=>/admission:lid:rc7/.test(item.text))){moved++;hasPending('rc7','late-r7',false);}
  }})};
  const held=await step(watching);
  assert.equal(moved,1,'the history moved between the reconcile and the terminal write');
  assert.deepEqual([held.state,held.reason],['admitting','in_flight'],JSON.stringify(held));
- assert.equal(rowOf('rc7').state,'admitting','not terminal on a moved history');
+ assert.equal((await rowOf('rc7')).state,'admitting','not terminal on a moved history');
 }
 
 // ===== F. ADR 0258: the inferred baseline import is retired. The HTTP prefix writes nothing; an inferred item is refused before an intent. =====
@@ -621,7 +627,7 @@ const file=fresh('d1'),env=world(file);
  await seed(env,'hw6');await putIntent('hw6','900060');add('hw6','fixture-h-900060','900067','Fixture HH',2015);
  let injected=0;
  const racing={...env,DB:d1Standin(file,{onBatch:async statements=>{
-  if(!injected&&statements.some(item=>/letterboxd\/facts\/scans\/diary-identity\.json/.test(item.text||''))&&statements.some(item=>/operation_key/.test(item.text||'')&&/admission:lid:hw6/.test(item.text||''))){
+  if(!injected&&statements.some(item=>DIARY_WRITE.test(item.text||''))&&statements.some(item=>/operation_key/.test(item.text||'')&&/admission:lid:hw6/.test(item.text||''))){
    injected++;pendingReceipt('hw6','late-A',false);
   }
  }})};
@@ -635,7 +641,7 @@ const file=fresh('d1'),env=world(file);
  await seed(env,'hw6b');
  let injected6=0;
  const racing6={...env,DB:d1Standin(file,{onBatch:async statements=>{
-  if(!injected6&&statements.some(item=>/letterboxd\/facts\/scans\/diary-identity\.json/.test(item.text||''))&&statements.some(item=>/operation_key/.test(item.text||'')&&/admission:lid:hw6b/.test(item.text||''))){injected6++;pendingReceipt('hw6b','late-6b',false);}
+  if(!injected6&&statements.some(item=>DIARY_WRITE.test(item.text||''))&&statements.some(item=>/operation_key/.test(item.text||'')&&/admission:lid:hw6b/.test(item.text||''))){injected6++;pendingReceipt('hw6b','late-6b',false);}
  }})};
  const charged=await Identity.resolve(racing6,[{lid:'hw6b',slug:'fixture-h-gone'}],opts({route:'ratings_diary'}));
  assert.equal(injected6,1,'the history moved between the plan and the charged write');
@@ -692,7 +698,7 @@ const file=fresh('d1'),env=world(file);
  await seed(env,'hw8');await putIntent('hw8','900060');add('hw8','fixture-h-900060','900069','Fixture HJ',2013);
  let thrown=0;
  const crashing={...env,DB:d1Standin(file,{onBatch:async statements=>{
-  if(!thrown&&statements.some(item=>/letterboxd\/facts\/scans\/diary-identity\.json/.test(item.text||''))&&statements.some(item=>/operation_key/.test(item.text||'')&&/admission:lid:hw8/.test(item.text||''))){thrown++;throw new Error('D1_ERROR: process lost');}
+  if(!thrown&&statements.some(item=>DIARY_WRITE.test(item.text||''))&&statements.some(item=>/operation_key/.test(item.text||'')&&/admission:lid:hw8/.test(item.text||''))){thrown++;throw new Error('D1_ERROR: process lost');}
  }})};
  await Identity.resolve(crashing,[{lid:'hw8',slug:'fixture-h-900060'}],opts({route:'ratings_diary'}));
  assert.equal(thrown,1);
@@ -732,7 +738,7 @@ const file=fresh('d1'),env=world(file);
  reset();
  const GUARD='INSERT INTO watchlist_cas (id, ok) SELECT 1, 1 WHERE 1 ON CONFLICT(id) DO UPDATE SET ok=excluded.ok';
  // the shared Diary check document still holds the entries of the earlier scenarios; this one needs a queue that holds only its own id, whatever the sort order of the runtime
- sqlite(file,"DELETE FROM ratings_document WHERE key='letterboxd/facts/scans/diary-identity.json'");
+ sqlite(file,CLEAR_DIARY_IDENTITY_SQL);
  await seed(env,'Wb1');
  const film={id:'Wb1',title:'TWb1',year:2003,url:'https://letterboxd.com/film/fixture-wb-2003/'};
  const r=await WatchlistD1.publishSnapshot(env,[film],{scanId:'sw2',observedAt:'2026-11-25T11:30:00.000Z',runId:'r-sw2',slotKey:'k'},{now:Date.parse('2026-11-25T11:30:00.000Z')});
@@ -761,10 +767,11 @@ const file=fresh('d1'),env=world(file);
   if(!moved&&/FROM letterboxd_admission_authority/.test(text)&&++reads===nth){moved=true;sqlite(f,"UPDATE letterboxd_admission_authority SET mode='closed',generation=1"+(toD1?";UPDATE letterboxd_admission_authority SET mode='d1',generation=2,activated_at='"+STAMP+"'":''));}
  }}),BUCKET:bucket,TMDB_API_READ_ACCESS_TOKEN:'fixture-token'}};};
  const rowsOf=code=>[{code,disposition:'pending',reason:null,rating:4,name:'Fixture '+code,year:2001,historicalTmdb:null}];
+ // These R2 write fences belong to the pre-flip document store, so their databases carry no recorded Stage C flip (a flipped C keeps the documents in rows).
+ const unflippedC=f=>{sqlite(f,"DELETE FROM personal_stage WHERE stage='C'");return f;};
  // the candidate document: the routing read is the first marker read, the guard right before the PUT the second
  for(const toD1 of [false,true]){
-  const f=fresh('r2');
-  if(toD1)setDocD1(f,MANIFEST,EMPTY_MANIFEST);
+  const f=unflippedC(fresh('r2'));
   r2.clear();puts.length=0;
   const mover=markerMover(f,2,toD1);
   await assert.rejects(()=>Candidates.registerCandidates(mover.env,{sha:SHAP,generatedAt:'2026-11-20T10:00:00.000Z',chunk:0,rows:rowsOf('lg1')}),error=>error.code==='letterboxd_admission_closed');
@@ -774,7 +781,7 @@ const file=fresh('d1'),env=world(file);
  }
  // ADR 0246 G5: candidate writers no longer write the retired registry projection
  {
-  const f=fresh('r2');r2.clear();puts.length=0;
+  const f=unflippedC(fresh('r2'));r2.clear();puts.length=0;
   const saved=await Candidates.registerCandidates(world(f),{sha:SHAP,generatedAt:'2026-11-20T10:00:00.000Z',chunk:0,rows:rowsOf('lg2')});
   assert.equal(saved.changed,true,'the primary write stands');
   assert.ok(puts.includes(CAND),'the candidate document was written at r2');
@@ -782,7 +789,7 @@ const file=fresh('d1'),env=world(file);
  }
  // the inferred chunk intent (a chunk WITHOUT an admit item, which the closed check at the top does not cover): its R2 PUT is guarded too
  {
-  const f=fresh('r2');r2.clear();puts.length=0;
+  const f=unflippedC(fresh('r2'));r2.clear();puts.length=0;
   // marker reads of this path: the replay read of the receipt (1), the route of the intent write (2), and the guard right before its PUT (3): the marker moves just before the guard
   const mover=markerMover(f,3);
   const response=await Facts.commitBaselineChunk(mover.env,{origin:{archiveSha256:SHAP,generatedAt:'2026-11-20T10:00:00.000Z',generatedAtSource:'archive_name'},chunk:7,items:[{lid:'lh1',facts:{watched:true},tmdb:'900190'}]}).catch(error=>error);
@@ -816,25 +823,25 @@ sqlite(file,STAGE_A_OPEN_SQL);
  const noTmdbPage=(lid,slug,title,year)=>'<html><head><link rel="canonical" href="https://letterboxd.com/film/'+slug+'/"><link rel="shortlink" href="https://boxd.it/'+lid+'"><meta property="og:type" content="video.movie"><meta property="og:title" content="'+title+' ('+year+')"><script type="application/ld+json">'+JSON.stringify({name:title,releasedEvent:[{startDate:String(year)}]})+'</script></head><body class="film"><section class="film-ids"></section></body></html>';
  const addNoTmdb=(lid,slug,title='Lid Only',year=1999)=>site.set(lid,{slug,html:noTmdbPage(lid,slug,title,year)});
  const doc=(code,over={})=>({schemaVersion:1,archiveSha256:SHA,generatedAt:'2026-11-20T10:00:00.000Z',candidates:{[code]:{code,state:'pending',reason:null,rating:4,observedAt:'2026-11-20T10:00:00.000Z',name:'Lid Only',year:1999,historicalTmdb:null,tmdb:null,chunk:0,registeredAt:'2026-11-20T10:00:00.000Z',enrichment:null,...over}},checkpoint:{cursor:null,stopped:null}});
- const rowOf=code=>getDocD1(file,KEY).candidates[code];
+ const rowOf=async code=>({tmdb:null,...(await getDocD1(file,KEY)).candidates[code]});
  const lidRows=lid=>rows(file,"SELECT film_id,route,receipt_key FROM film_lid_admission WHERE lid='"+lid+"'");
  const factRecord=async lid=>(await Facts.readJSON?.(env,Facts.recordKey('lb-'+lid)))??null;
- const linksDoc=()=>getDocD1(file,'letterboxd/facts/links.json');
+ const linksDoc=async()=>await getDocD1(file,'letterboxd/facts/links.json');
  const factsOf=lid=>rows(file,"SELECT kind,value FROM personal_fact WHERE film_id='film:lb:"+lid+"' ORDER BY kind").map(item=>item.kind+' '+item.value);
  const step=extra=>Candidates.identityStep(env,{sha:SHA,fetchImpl,lidOnlyRules:RULES,...extra});
 
  // 1. the SHIPPED (empty) rules: a page with no TMDB is never admitted; the delivered terminal review is unchanged.
  reset();
- setDocD1(file,KEY,doc('lo0'));addNoTmdb('lo0','lid-only-1999');
+ await setDocD1(file,KEY,doc('lo0'));addNoTmdb('lo0','lid-only-1999');
  const refused=await Candidates.identityStep(env,{sha:SHA,fetchImpl});
  assert.equal(refused.verified,false,JSON.stringify(refused));
- assert.equal(rowOf('lo0').state,'needs_review','without rules the page is reviewed, as delivered');
+ assert.equal((await rowOf('lo0')).state,'needs_review','without rules the page is reviewed, as delivered');
  assert.equal(lidRows('lo0').length,0,'no lid-only admission without H1 rules');
 
  // 2. with H1 rules: the Film, the proof row, ONE keyed receipt, the rated row verified with tmdb null, the rating under the LID fact key, and no TMDB alias anywhere.
  reset();
- setDocD1(file,KEY,doc('lo1'));addNoTmdb('lo1','lid-only-1999');
- const linksBefore=JSON.stringify(linksDoc());
+ await setDocD1(file,KEY,doc('lo1'));addNoTmdb('lo1','lid-only-1999');
+ const linksBefore=JSON.stringify(await linksDoc());
  const out=await step();
  assert.equal(out.verified,true,JSON.stringify(out));
  assert.deepEqual([out.tmdb,out.lidOnly,out.filmId],[null,true,'film:lb:lo1']);
@@ -843,21 +850,21 @@ sqlite(file,STAGE_A_OPEN_SQL);
  assert.deepEqual(receipts(file).filter(item=>item.operation_key==='admission:lid:lo1').map(item=>item.state),['applied'],'one keyed receipt under the common lid key');
  assert.equal(rows(file,"SELECT COUNT(*) AS n FROM film_rated_admission WHERE source_code='lo1'")[0].n,0,'no film_rated_admission row: the Film stays outside the ADR 0211 scope');
  assert.equal(evidence(file).filter(item=>item.subject_value==='lo1').length,0,'K2 writes no evidence row');
- const r=rowOf('lo1');
+ const r=await rowOf('lo1');
  assert.deepEqual([r.state,r.kind,r.tmdb,r.intendedTmdb,r.enrichment,r.filmPath],['verified','lid_only',null,null,'done','/film/lid-only-1999/']);
  assert.deepEqual(factsOf('lo1'),['rating 4','watched 1'],'the rating and the watched fact are written under the lid Film');
- assert.equal(JSON.stringify(linksDoc()),linksBefore,'the frozen links document is not written');
+ assert.equal(JSON.stringify(await linksDoc()),linksBefore,'the frozen links document is not written');
  assert.equal(puts.includes(ADMISSIONS),false,'no R2 admissions object');
 
  // 3. interruption after the canonical batch: the row is `admitting` again, the receipt is applied. The recovery finishes WITHOUT a fetch, a second Film, a second receipt or a second proof row.
  const filmsBefore=JSON.stringify([rows(file,'SELECT id FROM film ORDER BY id'),lidRows('lo1'),receipts(file)]);
- const interrupted=getDocD1(file,KEY);interrupted.candidates.lo1={...interrupted.candidates.lo1,state:'admitting',tmdb:null,enrichment:'pending'};setDocD1(file,KEY,interrupted);
+ const interrupted=await getDocD1(file,KEY);interrupted.candidates.lo1={...interrupted.candidates.lo1,state:'admitting',tmdb:null,enrichment:'pending'};await setDocD1(file,KEY,interrupted);
  calls.length=0;
  const recovered=await step();
  assert.equal(recovered.verified,true,JSON.stringify(recovered));
  assert.deepEqual(calls,[],'recovery from an applied receipt makes no request');
  assert.equal(JSON.stringify([rows(file,'SELECT id FROM film ORDER BY id'),lidRows('lo1'),receipts(file)]),filmsBefore,'idempotent: nothing is written twice');
- assert.deepEqual([rowOf('lo1').state,rowOf('lo1').kind,rowOf('lo1').tmdb],['verified','lid_only',null]);
+ assert.deepEqual([(await rowOf('lo1')).state,(await rowOf('lo1')).kind,(await rowOf('lo1')).tmdb],['verified','lid_only',null]);
  // a replay of the same rating writes no second rating event
  assert.deepEqual(factsOf('lo1'),['rating 4','watched 1']);
 
@@ -872,7 +879,7 @@ sqlite(file,STAGE_A_OPEN_SQL);
  assert.deepEqual([outcome.class,outcome.reason],['settled','lid_only'],JSON.stringify([...diary.outcomes]));
  assert.equal(JSON.stringify(diary.labels.get('lo1')),JSON.stringify({title:null,year:null,tmdb:null,lidOnly:true}));
  assert.equal(JSON.stringify(receipts(file)),receiptsBefore,'no receipt of its own');
- assert.equal(JSON.stringify(linksDoc()),linksBefore,'no alias written');
+ assert.equal(JSON.stringify(await linksDoc()),linksBefore,'no alias written');
  assert.equal(JSON.stringify(rows(file,'SELECT film_id,scheme,value,trusted FROM film_external_id ORDER BY film_id,scheme,value')),claimsBefore,'no TMDB claim: never an automatic attach');
  assert.equal(rows(file,"SELECT COUNT(*) AS n FROM film WHERE id='film:tmdb:900150'")[0].n,0,'and no second Film for the movie');
  assert.equal((await Facts.diaryLinks(env,['lo1'])).get('lo1').tmdb,null);
@@ -882,14 +889,14 @@ sqlite(file,STAGE_A_OPEN_SQL);
  const again=await Identity.resolve(env,[{lid:'lo1',slug:'lid-only-1999'}],opts({route:'ratings_diary'}));
  assert.equal(again.outcomes.get('lo1').reason,'lid_only',JSON.stringify([...again.outcomes]));
  assert.equal(JSON.stringify(receipts(file)),receiptsBefore);
- assert.equal(JSON.stringify(linksDoc()),linksBefore);
+ assert.equal(JSON.stringify(await linksDoc()),linksBefore);
 
  // 5. a changed intent: the row holds a TMDB intent, the page now proves lid-only: reviewed as a changed source, nothing admitted.
  reset();
- setDocD1(file,KEY,doc('lo2',{state:'admitting',intendedTmdb:'900123',filmPath:'/film/other-slug/',enrichment:'pending'}));addNoTmdb('lo2','lid-only-1999');
+ await setDocD1(file,KEY,doc('lo2',{state:'admitting',intendedTmdb:'900123',filmPath:'/film/other-slug/',enrichment:'pending'}));addNoTmdb('lo2','lid-only-1999');
  const changed=await step();
- assert.equal(rowOf('lo2').state,'needs_review',JSON.stringify(changed));
- assert.equal(rowOf('lo2').reason,'source_changed');
+ assert.equal((await rowOf('lo2')).state,'needs_review',JSON.stringify(changed));
+ assert.equal((await rowOf('lo2')).reason,'source_changed');
  assert.equal(lidRows('lo2').length,0,'nothing admitted on a changed intent');
 
 }
@@ -901,7 +908,7 @@ sqlite(file,STAGE_A_OPEN_SQL);
  const page=(lid,slug,title,year)=>'<html><head><link rel="canonical" href="https://letterboxd.com/film/'+slug+'/"><link rel="shortlink" href="https://boxd.it/'+lid+'"><meta property="og:type" content="video.movie"><meta property="og:title" content="'+title+' ('+year+')"><script type="application/ld+json">'+JSON.stringify({name:title,releasedEvent:[{startDate:String(year)}]})+'</script></head><body class="film"><section class="film-ids"></section></body></html>';
  const addPage=(lid,slug,title='Lid Only',year=1999)=>site.set(lid,{slug,html:page(lid,slug,title,year)});
  const doc=(code,over={})=>({schemaVersion:1,archiveSha256:SHA,generatedAt:'2026-11-20T10:00:00.000Z',candidates:{[code]:{code,state:'pending',reason:null,rating:4,observedAt:'2026-11-20T10:00:00.000Z',name:'Lid Only',year:1999,historicalTmdb:null,tmdb:null,chunk:0,registeredAt:'2026-11-20T10:00:00.000Z',enrichment:null,...over}},checkpoint:{cursor:null,stopped:null}});
- const rowOf=code=>getDocD1(file,KEY).candidates[code];
+ const rowOf=async code=>({tmdb:null,...(await getDocD1(file,KEY)).candidates[code]});
  const lidRows=lid=>rows(file,"SELECT film_id,route,proof_digest FROM film_lid_admission WHERE lid='"+lid+"'");
  const factsOf=lid=>rows(file,"SELECT kind FROM personal_fact WHERE film_id='film:lb:"+lid+"' ORDER BY kind").map(item=>item.kind);
  const hasFacts=lid=>factsOf(lid).length>0;
@@ -917,123 +924,123 @@ sqlite(file,STAGE_A_OPEN_SQL);
  };
 
  // R1. The candidate row is REMOVED between the admission and the settlement's own read: the settlement refuses BEFORE any fact is written; the row stays removed and no terminal write lands.
- fresh2();setDocD1(file,KEY,doc('lq1'));addPage('lq1','lid-only-1999');
+ fresh2();await setDocD1(file,KEY,doc('lq1'));addPage('lq1','lid-only-1999');
  let armed=false;
- const r1=await stepWith(hooked({onBatch:texts=>{if(!armed&&texts.some(t=>/INSERT INTO film_lid_admission/.test(t))){armed=true;const d=getDocD1(file,KEY);d.candidates.lq1.state='removed';setDocD1(file,KEY,d);}}}));
+ const r1=await stepWith(hooked({onBatch:async texts=>{if(!armed&&texts.some(t=>/INSERT INTO film_lid_admission/.test(t))){armed=true;const d=await getDocD1(file,KEY);d.candidates.lq1.state='removed';await setDocD1(file,KEY,d);}}}));
  assert.notEqual(r1.verified,true,JSON.stringify(r1));
- assert.equal(rowOf('lq1').state,'removed','a row removed meanwhile is never settled');
+ assert.equal((await rowOf('lq1')).state,'removed','a row removed meanwhile is never settled');
  assert.equal(hasFacts('lq1'),false,'no fact was written for a candidate that no longer exists');
  assert.equal(rows(file,"SELECT COUNT(*) AS n FROM film_rated_admission WHERE source_code='lq1'")[0].n,0);
 
  const ownerRow=lid=>sqlite(file,"INSERT OR IGNORE INTO film (id,contract_version,updated_at) VALUES ('film:other-owner-lq',1,'"+STAMP+"');INSERT OR IGNORE INTO canonical_revision (kind,id,revision,updated_at) VALUES ('film','film:other-owner-lq',1,'"+STAMP+"');INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting) VALUES ('film:other-owner-lq','letterboxd','"+lid+"',0,0)");
  // A competing writer landing right before the first fact batch after the admission.
- const atFact=react=>{let armed=false,fired=false;return {fired:()=>fired,onBatch:texts=>{if(texts.some(t=>/INSERT INTO film_lid_admission/.test(t)))armed=true;else if(armed&&!fired&&texts.some(t=>/INTO personal_fact /.test(t))){fired=true;react();}}};};
+ const atFact=react=>{let armed=false,fired=false;return {fired:()=>fired,onBatch:async texts=>{if(texts.some(t=>/INSERT INTO film_lid_admission/.test(t)))armed=true;else if(armed&&!fired&&texts.some(t=>/INTO personal_fact /.test(t))){fired=true;await react();}}};};
 
  // R2. A COMPETING CLAIM of the lid arrives after the coordinator returned and before the fact batch: the batch's ownership assertion fails and nothing is reported verified.
- fresh2();setDocD1(file,KEY,doc('lq2'));addPage('lq2','lid-only-1999');
+ fresh2();await setDocD1(file,KEY,doc('lq2'));addPage('lq2','lid-only-1999');
  const competing=atFact(()=>ownerRow('lq2'));
  const r2=await stepWith(hooked({onBatch:competing.onBatch}));
  assert.equal(competing.fired(),true,'the competing claim was injected after the admission');
  assert.notEqual(r2.verified,true,JSON.stringify(r2));
- assert.equal(rowOf('lq2').state,'admitting','the row keeps its durable intent: ownership changed, not verified');
+ assert.equal((await rowOf('lq2')).state,'admitting','the row keeps its durable intent: ownership changed, not verified');
  assert.equal(r2.reason,'ownership_changed',JSON.stringify(r2));
  assert.equal(hasFacts('lq2'),false,'no watched or rating fact after the guard became false');
 
  // R7. The candidate row is REPLACED at the effect (another content, same code): the document fence refuses the fact batch and the replaced row is left as it is.
- fresh2();setDocD1(file,KEY,doc('lq7'));addPage('lq7','lid-only-1999');
- const replaced=atFact(()=>{const d=getDocD1(file,KEY);d.candidates.lq7={...d.candidates.lq7,state:'admitting',kind:'lid_only',intendedTmdb:null,filmPath:'/film/lid-only-1999/',proofDigest:'9'.repeat(64),rating:2};setDocD1(file,KEY,d);});
+ fresh2();await setDocD1(file,KEY,doc('lq7'));addPage('lq7','lid-only-1999');
+ const replaced=atFact(async()=>{const d=await getDocD1(file,KEY);d.candidates.lq7={...d.candidates.lq7,state:'admitting',kind:'lid_only',intendedTmdb:null,filmPath:'/film/lid-only-1999/',proofDigest:'9'.repeat(64),rating:2};await setDocD1(file,KEY,d);});
  const out7=await stepWith(hooked({onBatch:replaced.onBatch}));
  assert.equal(replaced.fired(),true);
  assert.notEqual(out7.verified,true,JSON.stringify(out7));
- assert.equal(rowOf('lq7').proofDigest,'9'.repeat(64),'the replaced row is not overwritten');assert.notEqual(rowOf('lq7').state,'verified');
+ assert.equal((await rowOf('lq7')).proofDigest,'9'.repeat(64),'the replaced row is not overwritten');assert.notEqual((await rowOf('lq7')).state,'verified');
  assert.equal(hasFacts('lq7'),false,'nothing committed after the row was replaced');
 
  // R10. The row is REPLACED between the coordinator and the settlement's snapshot (same proof and path, ANOTHER rating): the snapshot value is the one the facts derive from and it no longer matches the exact
  // intent, so nothing is written for the stale attempt and the replaced row is neither verified nor reviewed.
- fresh2();setDocD1(file,KEY,doc('lq10'));addPage('lq10','lid-only-1999');
+ fresh2();await setDocD1(file,KEY,doc('lq10'));addPage('lq10','lid-only-1999');
  let armed10=false,fired10=false;
  const replaced10=await stepWith(hooked({
-  onBatch:texts=>{if(texts.some(t=>/INSERT INTO film_lid_admission/.test(t)))armed10=true;},
-  onQuery:text=>{if(armed10&&!fired10&&/FROM ratings_document/.test(text)&&text.includes('rated-candidates.json')){fired10=true;const d=getDocD1(file,KEY);d.candidates.lq10={...d.candidates.lq10,rating:2};setDocD1(file,KEY,d);}}}));
+  onBatch:async texts=>{if(texts.some(t=>/INSERT INTO film_lid_admission/.test(t)))armed10=true;},
+  onQuery:async text=>{if(armed10&&!fired10&&/FROM personal_rated_candidate/.test(text)){fired10=true;const d=await getDocD1(file,KEY);d.candidates.lq10={...d.candidates.lq10,rating:2};await setDocD1(file,KEY,d);}}}));
  assert.equal(fired10,true,'the replacement landed between the coordinator and the snapshot');
  assert.notEqual(replaced10.verified,true,JSON.stringify(replaced10));
- assert.deepEqual([rowOf('lq10').state,rowOf('lq10').rating],['admitting',2],'the replaced row is neither verified nor reviewed by the stale attempt');
+ assert.deepEqual([(await rowOf('lq10')).state,(await rowOf('lq10')).rating],['admitting',2],'the replaced row is neither verified nor reviewed by the stale attempt');
  assert.equal(hasFacts('lq10'),false,'no facts for the replaced row');
 
  // R13. An INTERRUPTED PRESENT settlement (the exact R4 shape): another route proved the Film (digest Y), this candidate's own check produced X and its intent X is persisted; the first attempt dies at the fact batch.
  // The unchanged source is run again: the fresh check still matches X and the Film is independently present, so it settles on current ownership ALONE (no receipt of its own, none invented), not `source_changed`.
  fresh2();
  const otherY=await admitElsewhere('lq13','lid-only-1999','Other Title');
- setDocD1(file,KEY,doc('lq13'));addPage('lq13','lid-only-1999','Lid Only');
+ await setDocD1(file,KEY,doc('lq13'));addPage('lq13','lid-only-1999','Lid Only');
  const receipts13=receipts(file,'admission:lid:lq13').length;
  let crashed13=0;
  const dying={DB:d1Standin(file,{onBatch:statements=>{const texts=statements.map(item=>item.text);if(texts.some(t=>/INTO personal_fact /.test(t))){crashed13++;throw new Error('D1_ERROR: process lost');}}}),BUCKET:bucket,TMDB_API_READ_ACCESS_TOKEN:'fixture-token'};
  await stepWith(dying).catch(()=>null);
  assert.ok(crashed13>0,'the first attempt died at the fact batch');
- assert.equal(rowOf('lq13').state,'admitting');assert.notEqual(rowOf('lq13').proofDigest,otherY.proof.proof.proofDigest,'the candidate holds its OWN intent X, the Film holds proof Y');
+ assert.equal((await rowOf('lq13')).state,'admitting');assert.notEqual((await rowOf('lq13')).proofDigest,otherY.proof.proof.proofDigest,'the candidate holds its OWN intent X, the Film holds proof Y');
  assert.equal(hasFacts('lq13'),false);
  calls.length=0;
  const again13=await stepWith(world(file));
  assert.equal(again13.verified,true,JSON.stringify(again13));
- assert.equal(rowOf('lq13').state,'verified');assert.equal(rowOf('lq13').filmId,'film:lb:lq13');
+ assert.equal((await rowOf('lq13')).state,'verified');assert.equal((await rowOf('lq13')).filmId,'film:lb:lq13');
  assert.equal(receipts(file,'admission:lid:lq13').length,receipts13,'no receipt of its own was created or invented');
  assert.equal(lidRows('lq13')[0].proof_digest,otherY.proof.proof.proofDigest,'the proof row stays the other route\'s');
 
  // R14. The terminal disposition carries the EXACT candidate: a row replaced right before the terminal write of a coordinator conflict is neither reviewed nor reported reviewed by the stale attempt.
- fresh2();setDocD1(file,KEY,doc('lq14'));addPage('lq14','lid-only-1999');
+ fresh2();await setDocD1(file,KEY,doc('lq14'));addPage('lq14','lid-only-1999');
  sqlite(file,"INSERT OR IGNORE INTO film (id,contract_version,updated_at) VALUES ('film:other-owner-lq',1,'"+STAMP+"');INSERT OR IGNORE INTO canonical_revision (kind,id,revision,updated_at) VALUES ('film','film:other-owner-lq',1,'"+STAMP+"');INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting) VALUES ('film:other-owner-lq','letterboxd','lq14',0,0)");
  let seen14=0,fired14=false;
- const out14=await stepWith(hooked({onBatch:texts=>{if(texts.some(t=>/^\s*(INSERT INTO|DELETE FROM) ratings_document/.test(t)&&/rated-candidates\.json/.test(t))){seen14++;if(seen14===2&&!fired14){fired14=true;const d=getDocD1(file,KEY);d.candidates.lq14={...d.candidates.lq14,rating:1.5};setDocD1(file,KEY,d);}}}}));
+ const out14=await stepWith(hooked({onBatch:async texts=>{if(texts.some(t=>RATED_WRITE.test(t))){seen14++;if(seen14===2&&!fired14){fired14=true;const d=await getDocD1(file,KEY);d.candidates.lq14={...d.candidates.lq14,rating:1.5};await setDocD1(file,KEY,d);}}}}));
  assert.equal(fired14,true,'the replacement landed right before the terminal write');
- assert.notEqual(rowOf('lq14').state,'needs_review',JSON.stringify(out14));
- assert.equal(rowOf('lq14').rating,1.5,'the replaced row is left as it is');
+ assert.notEqual((await rowOf('lq14')).state,'needs_review',JSON.stringify(out14));
+ assert.equal((await rowOf('lq14')).rating,1.5,'the replaced row is left as it is');
 
  // R16. REPLACEMENT BEFORE THE CLAIM: a recovering LID-only row (intent A) is read and its source checked; before the claim CAS another writer replaces it with intent B. The CAS sees B, which is not the original:
  // `claim_changed`: B is not reviewed, charged or settled on the old observer's behalf.
  fresh2();
- setDocD1(file,KEY,doc('lq16',{state:'admitting',kind:'lid_only',intendedTmdb:null,filmPath:'/film/lid-only-1999/',proofDigest:'a'.repeat(64),enrichment:'pending'}));addPage('lq16','lid-only-1999');
+ await setDocD1(file,KEY,doc('lq16',{state:'admitting',kind:'lid_only',intendedTmdb:null,filmPath:'/film/lid-only-1999/',proofDigest:'a'.repeat(64),enrichment:'pending'}));addPage('lq16','lid-only-1999');
  let swapped16=false;
- const out16=await stepWith(hooked({onBatch:texts=>{if(!swapped16&&texts.some(t=>/^\s*(INSERT INTO|DELETE FROM) ratings_document/.test(t)&&/rated-candidates\.json/.test(t))){swapped16=true;const d=getDocD1(file,KEY);d.candidates.lq16={...d.candidates.lq16,proofDigest:'b'.repeat(64)};setDocD1(file,KEY,d);}}}));
+ const out16=await stepWith(hooked({onBatch:async texts=>{if(!swapped16&&texts.some(t=>RATED_WRITE.test(t))){swapped16=true;const d=await getDocD1(file,KEY);d.candidates.lq16={...d.candidates.lq16,proofDigest:'b'.repeat(64)};await setDocD1(file,KEY,d);}}}));
  assert.equal(swapped16,true,'the replacement landed before the claim CAS');
- assert.notEqual(rowOf('lq16').state,'needs_review',JSON.stringify(out16));
- assert.deepEqual([rowOf('lq16').state,rowOf('lq16').proofDigest,rowOf('lq16').sourceAttempts??0],['admitting','b'.repeat(64),0],'the replacement is neither reviewed nor charged');
+ assert.notEqual((await rowOf('lq16')).state,'needs_review',JSON.stringify(out16));
+ assert.deepEqual([(await rowOf('lq16')).state,(await rowOf('lq16')).proofDigest,(await rowOf('lq16')).sourceAttempts??0],['admitting','b'.repeat(64),0],'the replacement is neither reviewed nor charged');
  assert.equal(lidRows('lq16').length,0);
 
  // R17. CONTROL, the reverse direction on an UNCHANGED row: a LID-only intent row meets a page that now names a movie. The row is still the original and the source really changed: `source_changed`.
  fresh2();
  add('lq17','mismatch-r17-2001','900917','Mismatch R17',2001);
- setDocD1(file,KEY,doc('lq17',{state:'admitting',kind:'lid_only',intendedTmdb:null,filmPath:'/film/mismatch-r17-2001/',proofDigest:'a'.repeat(64),enrichment:'pending',name:'Mismatch R17',year:2001}));
+ await setDocD1(file,KEY,doc('lq17',{state:'admitting',kind:'lid_only',intendedTmdb:null,filmPath:'/film/mismatch-r17-2001/',proofDigest:'a'.repeat(64),enrichment:'pending',name:'Mismatch R17',year:2001}));
  const out17=await stepWith(world(file));
- assert.equal(rowOf('lq17').state,'needs_review',JSON.stringify(out17));assert.equal(rowOf('lq17').reason,'source_changed');
+ assert.equal((await rowOf('lq17')).state,'needs_review',JSON.stringify(out17));assert.equal((await rowOf('lq17')).reason,'source_changed');
  assert.equal(rows(file,"SELECT COUNT(*) AS n FROM film_rated_admission WHERE source_code='lq17'")[0].n,0,'the LID-only intent never lets the movie be admitted');
 
  // R4. An ALREADY-PRESENT Film admitted by ANOTHER route (a different proof digest): settled as present, with no receipt of its own and no TMDB alias; the resolved Film id is the proof row's.
  fresh2();
  const other=await admitElsewhere('lq4','lid-only-1999','Other Title');
  const receiptsBefore=receipts(file,'admission:lid:lq4').length;
- setDocD1(file,KEY,doc('lq4'));addPage('lq4','lid-only-1999','Lid Only');
+ await setDocD1(file,KEY,doc('lq4'));addPage('lq4','lid-only-1999','Lid Only');
  const r4=await stepWith(world(file));
  assert.equal(r4.verified,true,JSON.stringify(r4));
  assert.equal(r4.filmId,'film:lb:lq4');
  assert.equal(receipts(file,'admission:lid:lq4').length,receiptsBefore,'no receipt of its own for a present Film');
  assert.equal(lidRows('lq4')[0].proof_digest,other.proof.proof.proofDigest,'the proof row stays the first route\'s');
- assert.notEqual(rowOf('lq4').proofDigest,other.proof.proof.proofDigest,'the candidate carries its own page digest');
- assert.deepEqual([rowOf('lq4').state,rowOf('lq4').tmdb,rowOf('lq4').filmId],['verified',null,'film:lb:lq4']);
+ assert.notEqual((await rowOf('lq4')).proofDigest,other.proof.proof.proofDigest,'the candidate carries its own page digest');
+ assert.deepEqual([(await rowOf('lq4')).state,(await rowOf('lq4')).tmdb,(await rowOf('lq4')).filmId],['verified',null,'film:lb:lq4']);
 
  // R5. After a MERGE the proof row and the claim name an arbitrary survivor: the settlement uses the coordinator's resolved Film id, not `film:lb:<lid>`.
  fresh2();
  await admitElsewhere('lq5','lid-only-1999','Other Title');
  sqlite(file,"INSERT INTO film (id,contract_version,updated_at) VALUES ('film:survivor-lq5',1,'"+STAMP+"');INSERT INTO canonical_revision (kind,id,revision,updated_at) VALUES ('film','film:survivor-lq5',1,'"+STAMP+"');DELETE FROM film_external_id WHERE film_id='film:lb:lq5' AND scheme='letterboxd';INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting) VALUES ('film:survivor-lq5','letterboxd','lq5',1,0);UPDATE film_lid_admission SET film_id='film:survivor-lq5' WHERE lid='lq5';INSERT INTO film_redirect (from_id,to_film_id,at) VALUES ('film:lb:lq5','film:survivor-lq5','"+STAMP+"')");
- setDocD1(file,KEY,doc('lq5'));addPage('lq5','lid-only-1999','Lid Only');
+ await setDocD1(file,KEY,doc('lq5'));addPage('lq5','lid-only-1999','Lid Only');
  const r5=await stepWith(world(file));
  assert.equal(r5.verified,true,JSON.stringify(r5));
- assert.equal(r5.filmId,'film:survivor-lq5');assert.equal(rowOf('lq5').filmId,'film:survivor-lq5');
+ assert.equal(r5.filmId,'film:survivor-lq5');assert.equal((await rowOf('lq5')).filmId,'film:survivor-lq5');
 
  // R6. A REAL mismatched intent: the row holds a lid-only intent for ANOTHER page digest; the page now proves a different digest: `source_changed`, nothing admitted.
  fresh2();
- setDocD1(file,KEY,doc('lq6',{state:'admitting',kind:'lid_only',intendedTmdb:null,filmPath:'/film/lid-only-1999/',proofDigest:'0'.repeat(64),enrichment:'pending'}));addPage('lq6','lid-only-1999');
+ await setDocD1(file,KEY,doc('lq6',{state:'admitting',kind:'lid_only',intendedTmdb:null,filmPath:'/film/lid-only-1999/',proofDigest:'0'.repeat(64),enrichment:'pending'}));addPage('lq6','lid-only-1999');
  const r6=await stepWith(world(file));
- assert.equal(rowOf('lq6').state,'needs_review',JSON.stringify(r6));assert.equal(rowOf('lq6').reason,'source_changed');
+ assert.equal((await rowOf('lq6')).state,'needs_review',JSON.stringify(r6));assert.equal((await rowOf('lq6')).reason,'source_changed');
  assert.equal(lidRows('lq6').length,0);
 }
 
@@ -1042,7 +1049,7 @@ sqlite(file,STAGE_A_OPEN_SQL);
  const RULES={eligibleTypes:['video.movie'],idBlockMarker:'<section class="film-ids">'};
  const page=(lid,slug,title,year)=>'<html><head><link rel="canonical" href="https://letterboxd.com/film/'+slug+'/"><link rel="shortlink" href="https://boxd.it/'+lid+'"><meta property="og:type" content="video.movie"><meta property="og:title" content="'+title+' ('+year+')"><script type="application/ld+json">'+JSON.stringify({name:title,releasedEvent:[{startDate:String(year)}]})+'</script></head><body class="film"><section class="film-ids"></section></body></html>';
  const addPage=(lid,slug,title='Lid Only',year=1999)=>site.set(lid,{slug,html:page(lid,slug,title,year)});
- const linksDoc=()=>getDocD1(file,'letterboxd/facts/links.json')||{};
+ const linksDoc=async()=>await getDocD1(file,'letterboxd/facts/links.json')||{};
  const entry=async lid=>(await Facts.readDiaryIdentity(env)).films[lid]||null;
  const lidRows=lid=>rows(file,"SELECT film_id FROM film_lid_admission WHERE lid='"+lid+"'");
  const diary=(e,lid,slug,extra={})=>Identity.resolve(e,[{lid,slug}],opts({route:'ratings_diary',lidOnlyRules:RULES,...extra}));
@@ -1059,7 +1066,7 @@ sqlite(file,STAGE_A_OPEN_SQL);
  assert.deepEqual(lidRows('dq1').map(r=>r.film_id),['film:lb:dq1']);
  assert.deepEqual(receipts(file,'admission:lid:dq1').map(r=>r.state),['applied'],'one applied receipt of its own');
  assert.equal((await Facts.diaryLinks(env,['dq1'])).get('dq1').tmdb,null);
- assert.equal(Object.keys(linksDoc()).some(alias=>alias==='tmdb:900150'),false);
+ assert.equal(Object.keys(await linksDoc()).some(alias=>alias==='tmdb:900150'),false);
  assert.equal(await entry('dq1'),null,'the intent is cleared with the outcome lid_only');
 
  // D2. Recovery: the admission applied, the entry (the durable intent) survived a crash. The next step settles it from the applied receipt, with the same single receipt and no second Film.
@@ -1152,7 +1159,7 @@ sqlite(file,STAGE_A_OPEN_SQL);
  await seed(env,'dq3');addPage('dq3','diary-lid-only-1999');
  sqlite(file,"INSERT OR IGNORE INTO film (id,contract_version,updated_at) VALUES ('film:other-owner-dq',1,'"+STAMP+"');INSERT OR IGNORE INTO canonical_revision (kind,id,revision,updated_at) VALUES ('film','film:other-owner-dq',1,'"+STAMP+"')");
  let admitted3=false,fired3=false;
- const raced=await diary(hooked({onBatch:texts=>{if(texts.some(t=>/INSERT INTO film_lid_admission/.test(t)))admitted3=true;else if(admitted3&&!fired3&&texts.some(t=>/diary-identity\.json/.test(t)&&/^\s*(INSERT INTO|DELETE FROM) ratings_document/.test(t))){fired3=true;sqlite(file,"INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting) VALUES ('film:other-owner-dq','letterboxd','dq3',0,0)");}}}),'dq3','diary-lid-only-1999');
+ const raced=await diary(hooked({onBatch:async texts=>{if(texts.some(t=>/INSERT INTO film_lid_admission/.test(t)))admitted3=true;else if(admitted3&&!fired3&&texts.some(t=>DIARY_WRITE.test(t))){fired3=true;sqlite(file,"INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting) VALUES ('film:other-owner-dq','letterboxd','dq3',0,0)");}}}),'dq3','diary-lid-only-1999');
  assert.equal(fired3,true,'the competing claim landed after the admission and before the Diary write');
  const o3=raced.outcomes.get('dq3');
  assert.notEqual(o3.class,'settled',JSON.stringify([...raced.outcomes]));
@@ -1163,7 +1170,7 @@ sqlite(file,STAGE_A_OPEN_SQL);
  // D4. The Watchlist ledger over the REAL repository: a fresh H1 lid-only admission settles the row `identity:lid_only` (ownership assertion in the ledger batch); a competing claim between the Diary result and the
  // ledger settlement leaves the row due, never resolved.
  reset();
- sqlite(file,"DELETE FROM ratings_document WHERE key='letterboxd/facts/scans/diary-identity.json'");
+ sqlite(file,CLEAR_DIARY_IDENTITY_SQL);
  const GUARD='INSERT INTO watchlist_cas (id, ok) SELECT 1, 1 WHERE 1 ON CONFLICT(id) DO UPDATE SET ok=excluded.ok';
  const ledger=()=>Object.fromEntries(rows(file,'SELECT lid,state,attempts,last_reason,resolved_by FROM watchlist_admission_pending').map(r=>[r.lid,r]));
  const bridge=(rules,e=env)=>({MAX_ATTEMPTS:Identity.MAX_ATTEMPTS,resolve:(env2,items,o)=>Identity.resolve(e,items,{...o,fetchImpl,lidOnlyRules:rules}),diaryLinks:(e2,lids)=>Facts.diaryLinks(e2,lids)});
@@ -1216,7 +1223,7 @@ fs.copyFileSync(unflippedTemplate,template);
  assert.equal(viaWatchlist.outcomes.get(LID).class,'settled',JSON.stringify([...viaWatchlist.outcomes]));
  // the rated archive
  const arDb=fresh('d1'),arEnv=world(arDb);
- setDocD1(arDb,KEY,{schemaVersion:1,archiveSha256:SHA,generatedAt:'2026-11-20T10:00:00.000Z',candidates:{[LID]:{code:LID,state:'pending',reason:null,rating:4,observedAt:'2026-11-20T10:00:00.000Z',name:'Fixture Common',year:2020,historicalTmdb:null,tmdb:null,chunk:0,registeredAt:'2026-11-20T10:00:00.000Z',enrichment:null}},checkpoint:{cursor:null,stopped:null}});
+ await setDocD1(arDb,KEY,{schemaVersion:1,archiveSha256:SHA,generatedAt:'2026-11-20T10:00:00.000Z',candidates:{[LID]:{code:LID,state:'pending',reason:null,rating:4,observedAt:'2026-11-20T10:00:00.000Z',name:'Fixture Common',year:2020,historicalTmdb:null,tmdb:null,chunk:0,registeredAt:'2026-11-20T10:00:00.000Z',enrichment:null}},checkpoint:{cursor:null,stopped:null}});
  const viaArchive=await Candidates.identityStep(arEnv,{sha:SHA,fetchImpl});
  assert.equal(viaArchive.verified,true,JSON.stringify(viaArchive));
  const [diary]=evRows(diaryDb),[watchlist]=evRows(wlDb),[archive]=evRows(arDb);
@@ -1286,7 +1293,7 @@ fs.copyFileSync(unflippedTemplate,template);
   await seed(legacyEnv,LID);
   assert.equal((await D1.admitVerifiedFilm(legacyEnv,{kind:'lid',lid:LID,receipt,evidence:row('ratings_diary',legacy),now:()=>stamp()})).outcome,'admitted');
   const SHA3='1'.repeat(64),KEY3='letterboxd/imports/'+SHA3+'/rated-candidates.json';
-  setDocD1(legacyDb,KEY3,{schemaVersion:1,archiveSha256:SHA3,generatedAt:'2026-11-20T10:00:00.000Z',candidates:{[LID]:{code:LID,state:'pending',reason:null,rating:4,observedAt:'2026-11-20T10:00:00.000Z',name:'Fixture Legacy',year:2019,historicalTmdb:null,tmdb:null,chunk:0,registeredAt:'2026-11-20T10:00:00.000Z',enrichment:null}},checkpoint:{cursor:null,stopped:null}});
+  await setDocD1(legacyDb,KEY3,{schemaVersion:1,archiveSha256:SHA3,generatedAt:'2026-11-20T10:00:00.000Z',candidates:{[LID]:{code:LID,state:'pending',reason:null,rating:4,observedAt:'2026-11-20T10:00:00.000Z',name:'Fixture Legacy',year:2019,historicalTmdb:null,tmdb:null,chunk:0,registeredAt:'2026-11-20T10:00:00.000Z',enrichment:null}},checkpoint:{cursor:null,stopped:null}});
   const viaArchive=await Candidates.identityStep(legacyEnv,{sha:SHA3,fetchImpl});
   assert.equal(viaArchive.verified,true,JSON.stringify(viaArchive));
   const all=rows(legacyDb,"SELECT route,source_root FROM film_identity_evidence WHERE subject_value='"+LID+"' ORDER BY seq");
@@ -1316,7 +1323,7 @@ fs.copyFileSync(unflippedTemplate,template);
 
  // (5) the rated-archive step on a source whose Diary evidence is common-rooted: the verified-row ("already") branch carries the root of the check it really made, so no legacy archive root is written beside it
  const SHA2='f'.repeat(64),KEY2='letterboxd/imports/'+SHA2+'/rated-candidates.json';
- setDocD1(newDb,KEY2,{schemaVersion:1,archiveSha256:SHA2,generatedAt:'2026-11-20T10:00:00.000Z',candidates:{[LID]:{code:LID,state:'pending',reason:null,rating:4,observedAt:'2026-11-20T10:00:00.000Z',name:'Fixture Legacy',year:2019,historicalTmdb:null,tmdb:null,chunk:0,registeredAt:'2026-11-20T10:00:00.000Z',enrichment:null}},checkpoint:{cursor:null,stopped:null}});
+ await setDocD1(newDb,KEY2,{schemaVersion:1,archiveSha256:SHA2,generatedAt:'2026-11-20T10:00:00.000Z',candidates:{[LID]:{code:LID,state:'pending',reason:null,rating:4,observedAt:'2026-11-20T10:00:00.000Z',name:'Fixture Legacy',year:2019,historicalTmdb:null,tmdb:null,chunk:0,registeredAt:'2026-11-20T10:00:00.000Z',enrichment:null}},checkpoint:{cursor:null,stopped:null}});
  await seed(newEnv,LID);
  const archive=await Candidates.identityStep(newEnv,{sha:SHA2,fetchImpl});
  assert.equal(archive.verified,true,JSON.stringify(archive));
