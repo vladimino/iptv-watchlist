@@ -15,6 +15,7 @@ const people = {'person:a': {original: 'Эбби Ли', aliases: ['Эбби Ли
 const names = {};
 const requests = [];
 let confirmAnswer = 'applied';
+let held = null;
 const json = (status, body) => ({ok: status < 300, status, json: async () => body});
 const fetch = async (path, init = {}) => {
   const url = new URL(String(path), 'https://admin.test');
@@ -33,21 +34,34 @@ const fetch = async (path, init = {}) => {
   }
   const post = JSON.parse(init.body);
   if (post.ownerPreview) return json(200, {ok: true, preview: {digest: 'd'.repeat(64)}});
+  if (held) await held;
   if (confirmAnswer === 'lost') throw new Error('lost');
   if (confirmAnswer === 'held') return json(503, {error: 'person_owner_writes_held'});
   names[post.personId] = post.ownerConfirm.input.value;
   return json(200, {ok: true, result: {state: 'applied'}});
 };
 
-let html = '';
+// A string-backed section. Each row, the list and the parts around it are their own nodes; `repaints` counts paints of the whole section.
+let html = '', repaints = 0;
+const focused = [];
+const body = {};
+const doc = {activeElement: body, body};
 const rowPattern = id => new RegExp('<li data-nameless-row="' + id + '"[\\s\\S]*?</li>');
+const fields = new Map();
+const fieldOf = id => { if (!fields.has(id)) fields.set(id, {row: id, focus() { focused.push(id); doc.activeElement = this; }}); return fields.get(id); };
+const part = (open, close) => new RegExp('(' + open + ')[\\s\\S]*?(' + close + ')');
+const swap = (pattern, value) => { html = html.replace(pattern, (_, a, z) => a + value + z); };
 const host = {
-  hidden: true,
-  set innerHTML(value) { html = String(value); }, get innerHTML() { return html; },
+  hidden: true, ownerDocument: doc,
+  set innerHTML(value) { repaints += 1; html = String(value); }, get innerHTML() { return html; },
   addEventListener() {},
   querySelector(selector) {
     const row = selector.match(/^\[data-nameless-row="([^"]+)"\]$/);
-    if (row && rowPattern(row[1]).test(html)) return {set outerHTML(value) { html = html.replace(rowPattern(row[1]), () => String(value)); }};
+    if (row) return rowPattern(row[1]).test(html) ? {set outerHTML(value) { html = html.replace(rowPattern(row[1]), () => String(value)); }, remove() { html = html.replace(rowPattern(row[1]), ''); }, contains: node => node?.row === row[1], querySelector: () => fieldOf(row[1])} : null;
+    if (selector === '#admin-nameless-title') return {set innerHTML(value) { swap(part('<h2 id="admin-nameless-title">', '</h2>'), value); }};
+    if (selector === '[data-nameless-saved]') return {set textContent(value) { swap(part('<p data-nameless-saved role="status">', '</p>'), value); }};
+    if (selector === '[data-nameless-foot]') return {set innerHTML(value) { swap(/(<div data-nameless-foot>)[\s\S]*(<\/div>)$/, value); }};
+    if (selector === '[data-nameless-list]') return {insertAdjacentHTML(_where, value) { html = html.replace('</ul>', () => value + '</ul>'); }};
     return null;
   },
 };
@@ -100,6 +114,45 @@ assert.deepEqual(confirm.body.ownerConfirm, {input: preview.body.ownerPreview, d
 assert.doesNotMatch(html, /data-nameless-row="person:a"/, 'the line leaves the list');
 assert.match(html, /Сохранено: Эбби Ли Кершоу — Abbey Lee/);
 assert.match(html, /data-nameless-row="person:b"/);
+assert.deepEqual(focused, ['person:b'], 'with the focus nowhere the next field takes it');
+assert.equal(repaints, 1, 'one paint of the whole section: a saved line is removed alone');
+
+// Typing elsewhere while a save is in flight: the focus stays, the other line and its draft are untouched.
+for (const id of ['person:c', 'person:d', 'person:e']) people[id] = {original: 'Name ' + id.slice(-1), aliases: []};
+delete names['person:a'];
+api.adminNamelessSync({view: 'people', q: 'x', id: ''});
+api.adminNamelessSync({view: 'people', q: '', id: ''});
+await settle();
+for (const [label, act] of [['another field', () => { doc.activeElement = fieldOf('person:e'); type('person:e', 'Пятый'); }], ['the search box', () => { doc.activeElement = {}; }]]) {
+  const id = label === 'another field' ? 'person:c' : 'person:d';
+  type(id, 'Имя ' + id.slice(-1));
+  doc.activeElement = fieldOf(id);
+  let release;
+  held = new Promise(resolve => { release = resolve; });
+  focused.length = 0;
+  const painted = repaints;
+  const pending = api.adminNamelessClick({target: target(id, '[data-nameless-save]')});
+  await settle();
+  doc.activeElement = body;
+  act();
+  release();
+  await pending;
+  await settle();
+  held = null;
+  assert.equal(html.includes('data-nameless-row="' + id + '"'), false, label);
+  assert.deepEqual(focused, [], 'the focus does not jump: ' + label);
+  assert.equal(repaints, painted, 'the other lines are not repainted: ' + label);
+}
+assert.match(html, /data-nameless-row="person:e"/);
+assert.equal(api.adminNameless.drafts['person:e'], 'Пятый', 'the draft of another line stays');
+
+// «Проверить» names what is stored, not what was typed.
+type('person:e', 'Набранное');
+confirmAnswer = 'lost';
+await press('person:e', '[data-nameless-save]');
+names['person:e'] = 'Записанное';
+await press('person:e', '[data-nameless-check]');
+assert.match(html, /Сохранено: Записанное — Name e/);
 
 api.adminNamelessSync({view: 'people', q: '', id: 'person:b'});
 assert.equal(host.hidden, true, 'a card hides the list');
