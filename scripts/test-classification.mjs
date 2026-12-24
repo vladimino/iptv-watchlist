@@ -979,6 +979,14 @@ export const FILES={
   "suite": "core",
   "note": "AIR-1057. Numbered 0097 Discovery archive head columns: design DDL equality, pin, refusals (version 95, partial schema, repeat, missing trigger, table, marker row or 0096 object), populated marker preserved, constraints, defaults r2, no downgrade. Assignment is not an apply GO."
  },
+ "d1-migration-window-v97.mjs": {
+  "suite": "core",
+  "note": "AIR-946. The shared operator window v97 to v98 for numbered 0098 (person_key_claim person_id index, assigned, not applied; 0097 must already be applied): pins and reference, status, one atomic apply, refusals before any write, lost-response classification."
+ },
+ "migration-0098-person-key-claim-by-person.mjs": {
+  "suite": "core",
+  "note": "AIR-946. Numbered 0098 person_key_claim person_id index: pin, refusals, claims preserved, no downgrade, and the query plan of the membership writer claim deletes uses the index. Assignment is not an apply GO."
+ },
  "anticipation-events.mjs": {
   "suite": "core",
   "note": "AIR-1066. One Event per bell change in the same D1 batch: repeats, automatic removal and a lost reply publish nothing more; an Event failure changes nothing."
