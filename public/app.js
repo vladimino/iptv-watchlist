@@ -2062,16 +2062,18 @@ function guideCard(data,show,now){
  const roles=credit.state==='unavailable'?[]:[[credit.roles?.directors,'Режиссёр'],[credit.roles?.actors,'В ролях']].filter(([state])=>state==='unavailable').map(([,label])=>`${label}: сейчас недоступно`);
  const notes=[...roles,...(unread.length?[`Сейчас недоступны: ${unread.join(', ').toLocaleLowerCase('ru')}`]:[]),...(data.personal?.state==='unavailable'?['Моя оценка сейчас недоступна']:[])];
  const chance=prediction&&!prediction.stale?chance4Plus(prediction):null;
- // My rating is the badge of the Person and catalog cards, in the corner of the card.
- const mine=actual===null?'':PersonPage.badgeHTML({state:'rated',value:Number(actual)});
- const scores=(prediction&&Number.isFinite(prediction.predictedRating)?`<span class="guide-score" aria-label="Прогноз ${Number(prediction.predictedRating).toFixed(1)} из 5">прогноз ${Number(prediction.predictedRating).toFixed(1)}${prediction.stale?' · ожидает пересчёта':chance===null?'':` · ${chance}%`}</span>`:'');
+ // One badge in the corner: my rating (the badge of the Person and catalog cards), else the forecast with its confidence, drawn as an outline so the two are not confused.
+ const value=prediction&&Number.isFinite(prediction.predictedRating)?Number(prediction.predictedRating).toFixed(1).replace('.',','):'';
+ const note=!value?'':prediction.stale?'ждёт пересчёта':chance===null?'':`${chance}% на 4+`;
+ const corner=actual!==null?PersonPage.badgeHTML({state:'rated',value:Number(actual)})
+  :value?`<div class="guide-forecast${prediction.stale?' is-stale':''}" role="img" aria-label="Прогноз ${value} из 5${note?`, ${note}`:''}"><span>прогноз</span><b>${value}</b>${note?`<span>${escapeHTML(note)}</span>`:''}</div>`:'';
  const facts=[film.year,film.runtime?`${Math.round(film.runtime)} мин`:null,film.genres.join(', ')].filter(Boolean).join(' · ');
  const view=filmTitleView(film),href=ReturnHome.withReturn(filmHref(film.id),guideTarget());
  const poster=film.poster?`<img class="poster" src="${escapeHTML(film.poster)}" alt="Постер ${escapeHTML(film.original||view.text)}" width="64" height="96" loading="lazy" referrerpolicy="no-referrer">`:`<div class="poster no-poster" aria-label="Постер недоступен">${film.year||'Кино'}</div>`;
  const text=String(film.synopsis).trim();
  const people=[[namedCredits(film.directors),'directors','Режиссёр','Режиссёры'],[namedCredits(film.actors),'actors','В ролях','В ролях']].filter(([list])=>list.length)
   .map(([list,key,one,many])=>`<span class="credit-label">${list.length>1?many:one}</span> ${creditLinks(list,key,false)}`).join(' · ');
- const body=`<div class="guide-body">${mine?`<div class="guide-mine">${mine}</div>`:''}<div class="guide-title"><h3><a class="film-open" href="${escapeHTML(href)}" data-film-id="${escapeHTML(film.id)}">${view.note==='оригинальное название'?escapeHTML(view.text):filmTitleHTML(film)}</a></h3>${letterboxdLink(film,{catalog:!!film.catalogOnly})}<span class="guide-facts">${escapeHTML(facts)}</span>${scores}${moodTags(film,item)}</div>`
+ const body=`<div class="guide-body">${corner?`<div class="guide-mine">${corner}</div>`:''}<div class="guide-title"><h3><a class="film-open" href="${escapeHTML(href)}" data-film-id="${escapeHTML(film.id)}">${view.note==='оригинальное название'?escapeHTML(view.text):filmTitleHTML(film)}</a></h3>${letterboxdLink(film,{catalog:!!film.catalogOnly})}<span class="guide-facts">${escapeHTML(facts)}</span>${moodTags(film,item)}</div>`
   +`${text?`<p class="guide-synopsis">${escapeHTML(text)}</p>`:''}${people?`<p class="guide-people">${people}</p>`:''}${notes.map(note=>`<p class="guide-missing">${escapeHTML(note)}</p>`).join('')}`
   +`${text||people?'<button type="button" class="guide-expand" data-guide-more aria-expanded="false">Ещё</button>':''}</div>`;
  return article(`${started&&startedIds.has(started)?' is-started':''}`,film.id,poster+body,started?startedButton({id:started,title:film.title,original:film.original,titleState:film.titleState}):'');

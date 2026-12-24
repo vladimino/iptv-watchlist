@@ -58,5 +58,6 @@ Owner feedback: with the categories closed the selected channel could not be tol
 - A show that has started is in the archive and its card is bright; a show that has not started is dimmed. The show on air keeps its status, bar and lime border.
 - Until a show ends, on air included, its card carries the hourglass of the «Скоро» films in its top right corner, not on the poster.
 - No «оригинальное название» line under a title.
-- No «Особо жду» bell on the card: the bell is for waiting until a catalog Film appears in the programme ([ADR 0285 Amendment 3](0285-anticipated-films-are-a-separate-owner-preference.md#amendment-3-2026-12-24-no-bell-on-the-программа-cards)). The «Особо жду» filter of the section stays. This replaces the bell part of «Kept from ADR 0285 Amendment 1».
+- One badge in the corner of a card: my rating, else the forecast with its confidence, drawn as a dashed outline so that the two are not confused; the forecast chip beside the facts is gone.
+- No «Особо жду» bell on the card: the bell is for waiting until a catalog Film appears in the programme ([ADR 0285 Amendment 4](0285-anticipated-films-are-a-separate-owner-preference.md#amendment-4-2026-12-24-no-bell-on-the-программа-cards)). The «Особо жду» filter of the section stays. This replaces the bell part of «Kept from ADR 0285 Amendment 1».
 

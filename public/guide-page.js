@@ -96,7 +96,6 @@ const GuideModel = (() => {
     const at = nextAt(list, anchor);
     return {view: viewOf(list, Math.min(from, at), Math.max(to, at + 1)), anchor: keyOf(list[at])};
   }
-  // A bell patches its own element in place (anticipated.js), so its state is no part of what makes a card another card.
   return {effective, matching, REFRESH_MS, ARCHIVE_MS, PAGE, VIEW_MAX, nextAt, settle, compare, keyOf, idOf, flatten, alive, byChannel, range, initialView, extendLater, extendEarlier, reanchor};
 })();
 
@@ -250,13 +249,12 @@ const GuidePage = (() => {
     let cursor = container.firstElementChild;
     for (const [key, html] of blocks) {
       let node = old.get(key);
-      const identity = html;
-      if (!node || node.guideHtml !== identity) {
+      if (!node || node.guideHtml !== html) {
         const template = document.createElement('template');
         template.innerHTML = html;
         const fresh = template.content.firstElementChild;
         fresh.dataset.block = key;
-        fresh.guideHtml = identity;
+        fresh.guideHtml = html;
         if (node) {if (cursor === node) cursor = fresh; node.replaceWith(fresh);}
         node = fresh;
       }
