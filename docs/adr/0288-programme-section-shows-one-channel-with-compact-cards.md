@@ -5,7 +5,7 @@
 **Recorded at:** 2026-12-23
 **Approval source:** https://github.com/vladimino/iptv-watchlist/pull/2071#issuecomment-8009067566
 **Amendment 1:** Accepted 2026-12-23 (AIR-1044); [Approval source](https://github.com/vladimino/iptv-watchlist/pull/2090#issuecomment-8012419146); see [Amendment 1](#amendment-1-2026-12-23-the-tree-lists-only-channels-with-a-matching-show)  
-**Amendment 2:** Accepted 2026-12-24 (AIR-1044); Approval source: APPROVAL2; see [Amendment 2](#amendment-2-2026-12-24-the-selected-channel-stays-visible)  
+**Amendment 2:** Accepted 2026-12-24 (AIR-1044); [Approval source](https://github.com/vladimino/iptv-watchlist/pull/2119#issuecomment-8029991198); see [Amendment 2](#amendment-2-2026-12-24-the-selected-channel-stays-visible)  
 **Related work:** [AIR-1044](https://trello.com/c/UWepTRcF)
 **Supersedes:** None. It amends decisions 1, 4, 5 and 7 of [ADR 0284](0284-programme-section-choose-films-by-tv-channel.md).
 **Superseded by:** None
