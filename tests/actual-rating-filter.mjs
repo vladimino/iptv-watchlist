@@ -118,7 +118,8 @@ assert.equal(run('presetKey("rating=4&viewing=rewatch")'),run('presetKey("viewin
 const presets=fs.readFileSync('src/filter-presets.js','utf8');
 const normalize=vm.runInContext(presets.replace(/export\s+/g,'')+';normalizePresetQuery',vm.createContext({URL,URLSearchParams,Set,Map,Number,String,Object,Array,JSON,console,crypto:globalThis.crypto}));
 assert.equal(normalize('viewing=rewatch&prediction=4&chance=0.7&rating=4.5'),'viewing=rewatch&prediction=4&chance=0.7&rating=4.5');
-for(const bad of ['5','3','4.0','abc',''])assert.equal(normalize('rating='+bad),'','preset drops rating='+bad);
+for(const later of ['3','low','none'])assert.equal(normalize('rating='+later),'rating='+later,'AIR-1106: stored for the range filter to come');
+for(const bad of ['5','4.0','abc',''])assert.equal(normalize('rating='+bad),'','preset drops rating='+bad);
 
 // Finds: no find is rated, so a «Моя оценка» threshold leaves the section empty (like «Пересмотр»).
 run('reset()');let context=run('findsContext()');assert.equal(context.minActualRating,null);assert.equal(run('findsContextActive(findsContext())'),false);

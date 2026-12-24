@@ -3150,8 +3150,10 @@ function renderPresets(){
   return `<li class="preset-row${current?' is-current':''}"><button type="button" class="preset-apply" data-preset-apply="${escapeHTML(preset.id)}" title="${escapeHTML(preset.name)}"${current?' aria-current="true"':''}>${escapeHTML(preset.name)}</button><details class="preset-actions"${prompt?' open':''}><summary aria-label="Действия: ${escapeHTML(preset.name)}">⋯</summary><div>${actions}</div></details></li>`;
  }).join('');
 }
+// AIR-1106: a preset with a `page` marker belongs to «Программа» or «Фильмы»; the main page lists only the ones without it.
+function mainPagePresets(items){return items.filter(item=>!new URLSearchParams(String(item?.query||'')).has('page'));}
 async function loadPresets(){
- try{const response=await fetch('/api/ui/filter-presets');if(!response.ok)throw new Error();const data=await response.json();presets=Array.isArray(data.presets)?data.presets:[];presetsEtag=response.headers.get('ETag')||'"none"';}
+ try{const response=await fetch('/api/ui/filter-presets');if(!response.ok)throw new Error();const data=await response.json();presets=Array.isArray(data.presets)?mainPagePresets(data.presets):[];presetsEtag=response.headers.get('ETag')||'"none"';}
  catch{presetStatus='Не удалось загрузить сценарии.';}
  renderPresets();
 }
@@ -3165,7 +3167,7 @@ async function sendPreset(method,path,body){
   if(response.status===412){await loadPresets();presetStatus='Сценарии изменились на другом устройстве. Список обновлён — повтори действие.';renderPresets();return false;}
   if(!response.ok){presetStatus=response.status===400?'Проверь название или число сценариев: их может быть не больше 30.':'Не удалось сохранить сценарий.';renderPresets();return false;}
   const data=await response.json();
-  presets=Array.isArray(data.presets)?data.presets:presets;
+  presets=Array.isArray(data.presets)?mainPagePresets(data.presets):presets;
   presetsEtag=response.headers.get('ETag')||presetsEtag;
   presetStatus='';presetEditor=null;presetPrompt=null;renderPresets();
   return true;

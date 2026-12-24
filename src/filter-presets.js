@@ -29,15 +29,41 @@ function presetSearchScope(value){
  const ordered=PRESET_SEARCH_SCOPES.filter(id=>selected.has(id));
  return !ordered.length||(ordered.length===1&&ordered[0]==='titles')?'':ordered.join(',');
 }
+// AIR-1106: `page` inside the stored query names the page a preset belongs to. No marker is the main page; «Программа» is `page=guide`, the
+// «Фильмы» catalog is `page=films`. The limit of 30 presets is shared by all pages.
+// The keys and values of `guide` are those of public/guide-page.js (channel is a channel id, the same pattern as `CHANNEL_ID` in src/guide-route.js).
+function normalizeGuideQuery(params){
+ const out=new URLSearchParams({page:'guide'});
+ for(const key of ['watchlist','watched'])if(['yes','no'].includes(params.get(key)))out.append(key,params.get(key));
+ if(params.get('anticipated')==='1')out.append('anticipated','1');
+ const channel=params.get('channel');if(channel&&/^[^\p{Cc}]{1,100}$/u.test(channel))out.append('channel',channel);
+ return out.toString();
+}
+// The keys and values of `films` are the filters of public/catalog-search.js (`FILTER_KEYS`, `filtersOf`). The search text `q` and the order
+// `csort` are deliberately not kept (owner decision, AIR-1106).
+const PRESET_CATALOG_GENRES=['Боевик','Вестерн','Военный','Детектив','Документальный','Драма','Исторический','Комедия','Криминал','Мелодрама','Музыкальный','Мультфильм','Приключения','Семейный','Телефильм','Триллер','Ужасы','Фантастика','Фэнтези'];
+function normalizeFilmsQuery(params){
+ const out=new URLSearchParams({page:'films'});
+ const keep=(key,valid)=>{const value=params.get(key);if(value!==null&&valid(value))out.append(key,value);};
+ for(const key of ['cwatch','canticipated','cstarted','carchive','csoon'])keep(key,value=>value==='1');
+ keep('cgenre',value=>PRESET_CATALOG_GENRES.includes(value));
+ for(const key of ['cyfrom','cyto'])keep(key,value=>/^(19|20)\d\d$/.test(value));
+ keep('cseen',value=>['yes','no'].includes(value));
+ keep('crate',value=>['4','3','low','none'].includes(value));
+ return out.toString();
+}
 function normalizePresetQuery(input){
  const source=String(input??'');
  if(source.length>MAX_PRESET_QUERY)return null;
  const params=new URLSearchParams(source.replace(/^\?/,''));
+ // An unknown page is refused rather than read as the main page, which would drop its keys and show it there.
+ if(params.has('page'))return params.get('page')==='guide'?normalizeGuideQuery(params):params.get('page')==='films'?normalizeFilmsQuery(params):null;
  const url=new URL('https://iptv.example/');
  const add=(key,value)=>url.searchParams.append(key,String(value));
- if(params.get('shortlist')==='today')add('shortlist','today');
+ // The page writes `soon`; `today` and `future` are the old names it still reads (AIR-434).
+ if(['soon','today'].includes(params.get('shortlist')))add('shortlist',params.get('shortlist'));
  if(params.get('view')==='watchlist')add('view','watchlist');
- if(['archive','future'].includes(params.get('period')))add('period',params.get('period'));
+ if(['archive','soon','future'].includes(params.get('period')))add('period',params.get('period'));
  const query=cleanPresetText(params.get('q')||'',200);if(query)add('q',query);
  const searchIn=presetSearchScope(params.get('searchIn'));if(searchIn)add('searchIn',searchIn);
  // AIR-626: a stored `sort=relevance` (a retired sort) is dropped here, on every read and write, so the preset opens with the default «Для меня».
@@ -59,7 +85,7 @@ function normalizePresetQuery(input){
  for(const [key,param] of [['director','director'],['actor','actor']]){const id=params.get(param);if(id&&id.length<=200&&!/[\s#&?]/.test(id))add(key,id);}
  if(['3.5','4','4.5'].includes(params.get('prediction')))add('prediction',params.get('prediction'));
  if(['0.5','0.7','0.85'].includes(params.get('chance')))add('chance',params.get('chance'));
- if(['3.5','4','4.5'].includes(params.get('rating')))add('rating',params.get('rating'));
+ if(['3.5','4','4.5','3','low','none'].includes(params.get('rating')))add('rating',params.get('rating'));
  return url.searchParams.toString();
 }
 function presetRecord(item){
