@@ -1,0 +1,52 @@
+# Notification Center (`notifications/1`, stage 1)
+
+The owner's feed of viewing opportunities, separate from Events and the Monitor ([ADR 0291](../../adr/0291-notification-center-reconciles-one-notification-per-film-episode.md) section 9, AIR-1072). Notifications are written by the hourly [reconciling step](../../architecture/persistence-and-migration.md#notification-center-state-adr-0291-stage-1-behind-notifications-default-off); these routes read them and change only the read state and the two type settings. There are no Person routes, no `rare` setting, no MCP tool, Event, email or push, and no UI yet.
+
+**Flag.** With [`NOTIFICATIONS`](../feature-flags.md) not exactly `on` every route below answers `404` and reads nothing. The routes sit behind the Worker's owner-only Access application. All answers are `Cache-Control: no-store`.
+
+## Feed
+
+`GET /api/notifications?cursor=` (and `HEAD`). Newest first by (`createdAt`, `id`), 20 per page:
+
+```json
+{"contract":"notifications/1","unread":3,"latestId":42,"next":"2026-12-24T09:00:00.000Z_23","items":[
+ {"id":42,"filmId":"<film.id>","episodeAt":"…","createdAt":"…","readAt":null,
+  "reasons":[{"kind":"find","addedAt":"…","addedLater":false,"details":{"predictedRating":4.5,"confidence":"medium","firstShow":{"startMs":0,"channelId":"…","channel":"…"}}}],
+  "film":{"title":"…","titleState":"resolved","originalTitle":"…","year":2024,"poster":null},
+  "availability":{"state":"available","nextStartMs":null,"appearsAtMs":null,"archiveUntilMs":0}}]}
+```
+
+| Field | Meaning |
+| --- | --- |
+| `unread` | Unread notifications (not Films, shows or reasons), over the whole store |
+| `latestId` | The newest notification id, `null` when there is none; the `upTo` of "mark all" |
+| `next` | Opaque cursor of the next page, `null` on the last one; a malformed cursor is `400` |
+| `filmId` | The surviving canonical Film: a stored id that was merged since is resolved through `film_redirect` |
+| `reasons` | `anticipated` or `find`, oldest first. `addedLater`: appended after the notification was created. `details` is the fact recorded at that moment |
+| `film` | Current canonical display title. `titleState` is `resolved`, `title_missing` (with `titleFallback`, the original title), `title_conflict` or `unavailable` |
+| `availability` | **Current** availability from the by-film reader ([ADR 0114](../../adr/0114-film-availability-lifecycle.md) states `available`, `soon`, `unavailable`), or `{"state":"unknown"}` when it cannot be proven, including an incomplete read that found no show |
+
+## Read state
+
+Per notification, shared by all devices. Only these two requests change it.
+
+- `POST /api/notifications/{id}/read` with `{"read":true|false}`: idempotent; a read notification keeps its first `readAt`. Answers `{"id","readAt","unread"}`; an unknown id is `404`, `notification_not_found`.
+- `POST /api/notifications/read-all` with `{"upTo":<notification id>}`: marks every unread notification with an id not greater than `upTo` (send the feed's `latestId`, so one that arrived later stays unread). Answers `{"unread"}`.
+
+## Settings
+
+`GET /api/notification-settings` answers `{"contract":"notification-settings/1","settings":[{"kind":"anticipated","enabled":true},{"kind":"find","enabled":true}]}`. A type with no stored row is enabled.
+
+`POST /api/notification-settings` with `{"kind":"anticipated"|"find","enabled":true|false}` answers the same document. Re-enabling a disabled type moves its `enabled_at` to now, so nothing is backfilled; repeating "on" changes nothing. These routes never write the pass row, so they cannot complete the baseline.
+
+## Refusals
+
+| Check | Refusal |
+| --- | --- |
+| Method | `405` |
+| POST: `Origin` equals the Worker's origin | `403` |
+| POST: `Content-Type` is `application/json` | `415` |
+| POST: exactly the listed keys and types, at most 512 characters | `400` (`invalid_request` for the shape) |
+| The store is readable | `503`, `notifications_unavailable`; never an empty feed |
+
+GET and HEAD issue only `SELECT` statements ([read side effects](read-side-effects.md)).
