@@ -115,6 +115,12 @@ They take effect only when the corresponding delivery ships; until then the earl
 
 **General rule.** Any accepted record that says an admin write goes only through its browser route, or requires that route's `Origin`, `X-IPTV-Admin-Action` or content-type checks, keeps that rule for the browser. The same domain writer may also be called from `/mcp/site` after the Worker has verified the JWT and the configured owner, with the domain's own gates, compare-and-swap, receipts and the capability conditions above. Those browser checks guard against cross-site requests; the capability conditions replace them on MCP. The table lists the records found by a search of `docs/adr`; the rule also covers one the search missed. For ADR 0292 this covers only steps that need no file upload.
 
+## Amendment (2026-12-25): taste-profile publication
+
+**Owner decision, 25 December 2026** (AIR-1126): the taste-profile publication of [ADR 0031](0031-selective-prediction-profile-compatibility.md) is published on `/mcp/site` through `admin_preview` and `admin_execute`. It is not an `/api/admin/` write, so this record had not decided it. The five capability conditions above apply; the writer, its validation, the owner approval of a selective impact and the version compare-and-swap are unchanged. `/mcp` and the external Prediction client still cannot publish. No other write outside the admin API is decided by this amendment.
+
+**Approval source:** APPROVAL_LINK
+
 ## Alternatives considered
 
 - **One endpoint with a smaller list.** Cheapest; the Prediction Tasks would see admin tools. Rejected by the owner.
