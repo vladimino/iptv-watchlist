@@ -8,7 +8,7 @@ import {sqliteSync} from './sqlite-session.mjs';
 import {d1Standin} from './d1-standin.mjs';
 import * as A from '../src/person-enrichment-activation.js';
 import * as S from '../src/catalog-enrichment-store.js';
-import * as E from '../src/person-enrichment-executor.js';
+import * as W from '../src/catalog-enrichment-workflow.js';
 
 const T='2026-12-21T10:00:00.000Z';
 const GO='https://trello.com/c/JYWbgtzZ#comment-owner-go';
@@ -35,7 +35,7 @@ function interleaved(file,{before=null,after=null,binding=null}={}){
  const real=d1Standin(file);
  const state={blind:false,batches:0};
  const DB={...real,prepare(text){if(state.blind&&/catalog_enrichment_scope/.test(text))throw new Error('d1 unavailable');return real.prepare(text);},async batch(statements){state.batches++;if(before)await before(statements,state);const out=await real.batch(statements);if(after)await after(statements,state);return out;}};
- return {env:{DB,...(binding?{PERSON_ENRICHMENT_WORKFLOW:binding}:{})},state};
+ return {env:{DB,...(binding?{CATALOG_ENRICHMENT_WORKFLOW:binding}:{})},state};
 }
 const op=(over={})=>({by:'operator:AIR-765',at:T,goReference:GO,...over});
 const snapshot=file=>JSON.stringify([rowsOr(file,'SELECT * FROM catalog_enrichment_scope ORDER BY scope'),rowsOr(file,'SELECT state,generation,revision,updated_by FROM catalog_enrichment_control'),rowsOr(file,"SELECT kind,subject,state,cause_ref FROM enrichment_signal WHERE kind LIKE 'person_%' ORDER BY subject"),rowsOr(file,'SELECT mode,cutover,generation FROM film_person_authority'),rowsOr(file,'SELECT mode,generation FROM canonical_person_authority')]);
@@ -300,10 +300,10 @@ const refused=async(label,{file,env},expected,over={})=>{
  const out=await A.activatePerson(env,op({pageSize:40}));
  assert.equal(out.outcome,'activated');
  assert.deepEqual([out.wake.outcome,out.wake.mode],['kicked','created']);
- assert.equal(created.length,1);assert.match(created[0].id,/^person-\d+$/);assert.equal(created[0].control,'active');
+ assert.deepEqual(created,[{id:'ce-00000001',control:'active'}]);
  const again=await A.activatePerson(env,op());
  assert.deepEqual([again.outcome,again.wake.outcome],['noop','kicked']);
- assert.equal(created.length,2,'no live lease: a second instance is harmless, the lease admits one');
+ assert.equal(created.length,1);
 }
 {
  const {file,env}=world();
@@ -323,9 +323,9 @@ const refused=async(label,{file,env},expected,over={})=>{
  const {env}=interleaved(file,{binding});
  const out=await A.activatePerson(env,op({pageSize:40}),{kick:async()=>({kicked:false,reason:'lost'})});
  assert.deepEqual([out.outcome,out.wake.outcome],['activated','not_kicked']);
- const reconciled=await E.reconcilePerson(env);
- assert.equal(reconciled.result,'created');
- assert.equal(created.length,1);
+ const reconciled=await W.reconcile(env,{});
+ assert.deepEqual([reconciled.reconciled,reconciled.kicked,reconciled.mode],[true,true,'created']);
+ assert.deepEqual(created,['ce-00000001']);
 }
 
 {

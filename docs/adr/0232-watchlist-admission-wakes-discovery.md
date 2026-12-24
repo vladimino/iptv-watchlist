@@ -8,7 +8,8 @@
 **Amendment approval source:** Product Owner decision of 2026-12-20 Madrid: stop empty-queue Watchlist re-arm, recorded on [AIR-970](https://trello.com/c/6SswV1vn).
 **Related work:** [AIR-697](https://trello.com/c/hgcBWBXg); concept review [comment](https://trello.com/c/hgcBWBXg#comment-6b0c99c8e93ddcf1bc62ed75); hold [review](https://github.com/vladimino/iptv-watchlist/pull/1165#pullrequestreview-6104959979); accepted offline evidence [PR #1112](https://github.com/vladimino/iptv-watchlist/pull/1112); [ADR 0174](0174-discovery-only-fast-recovery-cron.md); [ADR 0142](0142-epg-owned-generation-addressed-discovery-slots.md)
 **Supersedes:** None. It qualifies decision 3 and decision 4 of ADR 0174 and the "no maximum latency" clause of ADR 0142 decision 5 and owner decision R2. Those records stay Accepted and are not rewritten.
-**Superseded by:** None
+**Superseded by:** None  
+**Partially superseded by ADR 0289:** [ADR 0289](0289-retire-the-exclusive-projector-window-fences.md) (Accepted 2026-12-23; [Approval source](https://github.com/vladimino/iptv-watchlist/pull/2078#issuecomment-8013635945)): only the window item of decision 3. The rest of this record stands.  
 
 ## Context
 

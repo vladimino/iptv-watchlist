@@ -108,6 +108,22 @@ assert.equal(JSON.parse(saved.get('guide.filters')).watchlist, 'yes');
 window.history.state = null;
 GuidePage.hide();
 
+// A channel without a show under the filters leaves the tree with its category; the selected channel stays.
+saved.set('guide.filters', JSON.stringify({watchlist: 'yes'}));
+saved.set('guide.categories', JSON.stringify({x: true, y: true}));
+index.categories = [{key: 'x', name: 'Cat X', position: 0}, {key: 'y', name: 'Cat Y', position: 1}];
+index.films = [['f', 90, 1, 0], ['g', 90, 0, 0]];
+const shows = film => [[clock / 1000, clock / 1000 + 5400, film]];
+index.channels = [{channelId: 'a', name: 'Selected', category: 'x', shows: shows(1)}, {channelId: 'b', name: 'Match', category: 'x', shows: shows(0)},
+  {channelId: 'c', name: 'Empty', category: 'y', shows: shows(1)}];
+const tree = node();
+GuidePage.show(tree, {navigation: 'push', url: new URL(window.location.href), hooks: {card: () => ''}});
+await advance(10 * MINUTE);// the index in memory is replaced by the periodic read
+const drawn = tree.querySelector('.guide-channels').innerHTML;
+for (const name of ['Selected', 'Match', 'Cat X']) assert.ok(drawn.includes(name), name);
+for (const name of ['Empty', 'Cat Y']) assert.ok(!drawn.includes(name), name);
+GuidePage.hide();
+
 // A show with no known end is dimmed only once a later show of the channel has begun.
 const source = fs.readFileSync('public/app.js', 'utf8'), from = source.indexOf('function guideTimeColumn');
 const column = new Function('availabilityLib', 'madridStamp', 'escapeHTML', source.slice(from, source.indexOf('\n}\n', from) + 2) + '\nreturn guideTimeColumn;')(

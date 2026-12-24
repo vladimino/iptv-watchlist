@@ -270,6 +270,9 @@ export const FILES={
  "canonical-discovery-admission-producer.mjs": {
   "suite": "core"
  },
+ "discovery-lease-fences.mjs": {
+  "suite": "core"
+ },
  "discovery-title-source.mjs": {
   "suite": "core"
  },
@@ -325,6 +328,9 @@ export const FILES={
   "suite": "core"
  },
  "discovery-catalog-read-log.mjs": {
+  "suite": "core"
+ },
+ "epg-publication-busy.mjs": {
   "suite": "core"
  },
  "finds-carry-over-replay.mjs": {
@@ -947,6 +953,14 @@ export const FILES={
  "migration-0094-monitor-control-state.mjs": {
   "suite": "core",
   "note": "AIR-1015. Numbered 0094 Monitor control state: staged carrier equality, refusals (wrong predecessor, partial schema, repeat, missing trigger, incomplete 0093), no existing object changed, seed row, no downgrade. Assignment is not an apply GO."
+ },
+ "d1-migration-window-v95.mjs": {
+  "suite": "core",
+  "note": "AIR-1035. The shared operator window v95 to v96 for numbered 0096 (film.personal_updated_at, assigned, not applied; 0095 must already be applied): pins and reference, status, one atomic apply, refusals before any write, lost-response classification."
+ },
+ "migration-0096-film-personal-updated-at.mjs": {
+  "suite": "core",
+  "note": "AIR-1035. Numbered 0096 film.personal_updated_at: refusals, no other object changed, no backfill, no downgrade. Assignment is not an apply GO."
  },
  "d1-migration-window-v94.mjs": {
   "suite": "core",
@@ -3691,9 +3705,6 @@ export const FILES={
  "projector-view-parity.mjs": {
   "suite": "core"
  },
- "projector-window-epg.mjs": {
-  "suite": "core"
- },
  "projector-window-r2-instrumented.mjs": {
   "suite": "core"
  },
@@ -3701,9 +3712,6 @@ export const FILES={
   "suite": "core"
  },
  "projector-window-r2-writes.mjs": {
-  "suite": "core"
- },
- "projector-window.mjs": {
   "suite": "core"
  },
  "published-epg-completed.mjs": {

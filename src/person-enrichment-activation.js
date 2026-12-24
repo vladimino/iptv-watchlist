@@ -21,7 +21,7 @@
 //     outcome could not be read back), `activated` (the person scope is enabled under this operator with a done
 //     bootstrap), `noop` (already enabled, bootstrap done).
 //   - WAKE: after the person scope is confirmed the operator wakes the drainer through the EXISTING protocol
-//     (the Person executor's reconcile, ADR 0290). A REST binding has no Workflow, so the wake is `deferred` and the reconcile cron
+//     (`hasRunnable`, then `kick`). A REST binding has no Workflow, so the wake is `deferred` and the reconcile cron
 //     is the safety net. A failed or deferred wake leaves the activation applied. A repeated call is a `noop` and wakes
 //     again.
 // It enables no other scope, sets no feature flag, creates no Scheduled Task, runs no AI and delivers no cron. Pause is
@@ -29,7 +29,7 @@
 // authorizes nothing.
 import {failed,many,one,database,readAuthority} from './film-person-authority.js';
 import {readControl,LEASE_PROJECTION} from './catalog-enrichment-store.js';
-import {reconcilePerson} from './person-enrichment-executor.js';
+import {hasRunnable,kick} from './catalog-enrichment-workflow.js';
 
 export const ACTIVATION_SCOPE='person';
 export const MIN_SCHEMA_VERSION=79;
@@ -117,10 +117,10 @@ export async function personActivationPreflight(env,{now=new Date().toISOString(
 }
 
 async function wake(env,{kick:inject=null}){
- // ADR 0290: Person work is run by its own executor
- const send=inject||(env?.PERSON_ENRICHMENT_WORKFLOW?async()=>{const r=await reconcilePerson(env);return {kicked:r.result==='created'||r.result==='running',mode:r.result,reason:r.reason??r.result};}:null);
+ const send=inject||(env?.CATALOG_ENRICHMENT_WORKFLOW?()=>kick(env):null);
  if(!send)return {outcome:'deferred',reason:'no_workflow_binding'};
  try{
+  if(!inject&&!await hasRunnable(env,{now:new Date().toISOString()}))return {outcome:'nothing_runnable'};
   const result=await send();
   return result?.kicked?{outcome:'kicked',mode:result.mode??null}:{outcome:'not_kicked',reason:result?.reason??'unknown'};
  }catch(error){return {outcome:'failed',reason:String(error?.message||error).slice(0,200)};}

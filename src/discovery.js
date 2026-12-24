@@ -339,8 +339,7 @@ function scorePreviewSummary(preview,currentProgrammeRunId){
  return {mode:'on',programmeRunId:previewRun,currentProgrammeRunId:current,stale,rows:items.length,outcomes,reasons,needsConfirmation:outcomes.needs_verification,cutover:'on'};
 }
 async function saveScorePreview(env,source,preview,fence=null){if(fence)await fence();await saveJSON(env,DISCOVERY_SCORE_PREVIEW_KEY,{schemaVersion:1,mode:'on',programmeRunId:source.programmeRunId||null,items:preview});}
-// ADR 0103. `takeDiscoveryLease` answers the lease and, when none was taken, why: a requested or held projector window is the typed
-// busy `{kind:'projector_window',expiresAt}`, which the EPG publication paths turn into a structured wait. `acquireDiscoveryLease`
+// `takeDiscoveryLease` answers the lease and, when none was taken, why (a typed busy). `acquireDiscoveryLease`
 // keeps its old shape (the lease or null) for every caller that treats a missing lease as busy.
 async function takeDiscoveryLease(env,role=null){
  if(typeof DiscoveryAuthority!=='undefined'){
@@ -2446,8 +2445,6 @@ async function advanceDiscovery(env,body={}){
  }
  const takenLease=await takeDiscoveryLease(env),acquired=takenLease.lease;
  if(!acquired){
-  // ADR 0103: a projector window is a busy with its own absolute deadline, so the series waits for it instead of the hourly gate.
-  if(takenLease.busy?.kind==='projector_window'&&Number.isFinite(takenLease.busy.expiresAt)){trace.branch='projector_window';return busyOutcome(current,trace,new Date(takenLease.busy.expiresAt).toISOString());}
   // ADR 0135: the EPG-priority pause is a busy with its own poll time. It is not a failure, a lost lease or a stall, and the poll does not lift it.
   if(takenLease.busy?.kind==='epg_priority'){trace.branch='epg_priority';trace.epgPriority={owedDayKey:takenLease.busy.owedDayKey??null,ownerKind:takenLease.busy.ownerKind??'none',holdExpiresAt:takenLease.busy.holdExpiresAt??null};return busyOutcome(current,trace,takenLease.busy.nextCatchUpAt??null);}
   trace.branch='lease_lost';return busyOutcome(current,trace,await busyUntil());
@@ -2488,11 +2485,10 @@ async function advanceDiscovery(env,body={}){
  let opened;
  try{opened=await replaceContinuation(env,{stage:'running',reason:null,at:new Date().toISOString(),hopId,remainingChunks:budget,nextCatchUpAt:null,retryAt:null,programmeRunId,...(interruptions?{interruptions}:{}),...(recoveryPermit?{recoveryPermit}:{})},fresh.etag,openPins?{recoveryPins:openPins}:undefined);}
  catch(error){
-  // ADR 0251: the pinned opening owns the lease it just took. A typed window or EPG-priority refusal is the existing busy wait with that deadline, and any other error
+  // ADR 0251: the pinned opening owns the lease it just took. A typed EPG-priority refusal is the existing busy wait with that deadline, and any other error
   // releases the lease before it propagates; none of them charges an attempt or installs a hold. Legacy proofs keep their current propagation.
   if(!openPins)throw error;
   try{await releaseDiscoveryLease(env,acquired);}catch{}
-  if(error?.code==='discovery_window'){trace.branch='projector_window';const at=Number(error.window?.expiresAt);return busyOutcome(current,trace,Number.isFinite(at)&&at>0?new Date(at).toISOString():await busyUntil());}
   if(error?.code==='discovery_epg_priority'){trace.branch='epg_priority';return busyOutcome(current,trace,error.priority?.nextCatchUpAt??await busyUntil());}
   throw error;
  }
@@ -2902,9 +2898,10 @@ async function discoveryOperationalStatus(env){
  let executor={configured:'workflow'};
  // The executor facts come from the Workflow record of the same snapshot; only the platform liveness of that instance is observed now, and says so.
  {try{executor=await discoveryExecutorReadout(env,continuation,{workflow:records.workflow,queue});executor={...executor,workflowSource:'snapshot'};if(executor.liveness!=null)executor.livenessObserved={at:new Date(now).toISOString(),source:'workflow_binding',atomicWithSnapshot:false};}catch{executor={configured:executor.configured,owner:'unknown',degraded:true};unavailable.push('executor');}}
- const window=records.window&&records.window.expiresAt>now&&records.window.state!=='idle'?{state:records.window.state,expiresAt:new Date(records.window.expiresAt).toISOString()}:{state:'idle',expiresAt:null};
  return {view:'operational',schemaVersion:1,observedAt:new Date(now).toISOString(),source,authority:{state:authority.state,mode:authority.mode??null,cutover:authority.cutover??null,transfer:authority.transfer??null,generation:authority.generation??null,cause:authority.cause||null},
-  programmeRunId:published||continuation?.programmeRunId||null,publishedProgrammeRunId:published,projectorWindow:window,
+  programmeRunId:published||continuation?.programmeRunId||null,publishedProgrammeRunId:published,
+  // The exclusive projector window is retired (AIR-1064). The field stays a constant until the next version of this view.
+  projectorWindow:{state:'idle',expiresAt:null},
   discovery:{state:contract.state,reason:contract.reason,nextAction:contract.nextAction,remainingChunks:contract.remainingChunks,nextCatchUpAt:contract.nextCatchUpAt,retryAt:contract.retryAt},
   continuationHealth:health,lease:records.lease?{liveUntil:Number.isFinite(records.lease.expiresAt)&&records.lease.expiresAt>0?new Date(records.lease.expiresAt).toISOString():null,live:records.lease.expiresAt>now}:null,
   lastCheckpoint:continuation?{stage:continuation.stage||null,reason:continuation.reason??null,at:continuation.at||null,programmeRunId:continuation.programmeRunId||null,failedAt:continuation.stage==='error'?diagnosticFailedAt(continuation):null,failureKind:continuation.stage==='error'?diagnosticFailureKind(continuation):null,failureConstraint:continuation.stage==='error'?diagnosticFailureConstraint(continuation):null}:null,

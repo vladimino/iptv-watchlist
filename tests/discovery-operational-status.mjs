@@ -80,9 +80,9 @@ for(const ledger of [3,1500]){
  assert.equal(full.status,200,'the detailed view still answers when nothing changes: '+JSON.stringify(full.data).slice(0,200));assert.ok(Object.hasOwn(full.data,'candidates')&&Object.hasOwn(full.data,'statuses'),'its fields are unchanged');
  measures[ledger].detailedQueries=w.seen.queries+w.seen.batched;measures[ledger].detailedMs=fullMs;
  console.log('ledger',ledger,'observations: operational',measures[ledger].queries,'statements (of which',measures[ledger].batched,'in one batch)',ms.toFixed(0),'ms; detailed',measures[ledger].detailedQueries,'statements',fullMs.toFixed(0),'ms');
- // The same record set read directly: one snapshot, at most 7 statements.
+ // The same record set read directly: one snapshot, at most 6 statements.
  const direct=await Authority.readOperationalSnapshot({DB:w.db});
- assert.equal(direct.handled,true);assert.ok(direct.statements<=7);assert.equal(measures[ledger].batched,7,'the snapshot is one batch of 7 single-row SELECTs');
+ assert.equal(direct.handled,true);assert.ok(direct.statements<=6);assert.equal(measures[ledger].batched,6,'the snapshot is one batch of 6 single-row SELECTs');
  void seedEnv;
 }
 assert.equal(measures[3].queries,measures[1500].queries,'the cost does not follow the ledger: '+JSON.stringify(measures));
@@ -136,10 +136,9 @@ assert.ok(measures[1500].detailedQueries>measures[3].detailedQueries,'the detail
  workflow(capped,{phase:'stopped',reason:'step_cap',instanceId:'wf-old',series:4,programmeRunId:'run-1',updatedAt:iso(at-4000),successor:{instanceId:'wf-new',series:5}});
  r=await worker(capped,{DISCOVERY_EXECUTOR:'workflow'}).get(OPERATIONAL);
  assert.equal(r.data.executor.phase,'stopped');assert.equal(r.data.executor.waitingReason,'step_cap');assert.equal(r.data.executor.series,4);assert.equal(r.data.discovery.remainingChunks,9);assert.equal(r.data.backlog.chunks.remainingChunks,9);
- // 3g. A projector window that is held is visible; an expired one is idle.
+ // 3g. The retired projector window (AIR-1064): a `held` row left in the dormant table is not read, and the public field stays the constant idle answer.
  const windowed=world();await seed(windowed,{ledger:1});sql(windowed.file,"INSERT INTO projector_window (id,state,owner,requested_at,expires_at) VALUES (1,'held','projector',"+(at-1000)+","+(at+120000)+") ON CONFLICT(id) DO UPDATE SET state='held', owner='projector', requested_at="+(at-1000)+", expires_at="+(at+120000));
- r=await worker(windowed).get(OPERATIONAL);assert.equal(r.data.projectorWindow.state,'held');assert.ok(r.data.projectorWindow.expiresAt);
- sql(windowed.file,"UPDATE projector_window SET expires_at="+(at-5000)+" WHERE id=1");r=await worker(windowed).get(OPERATIONAL);assert.equal(r.data.projectorWindow.state,'idle');
+ r=await worker(windowed).get(OPERATIONAL);assert.deepEqual(r.data.projectorWindow,{state:'idle',expiresAt:null});
  // 3h. Generation handoff: the published programme moved on while the continuation still names the old one.
  const handoff=world();await seed(handoff,{ledger:1});continuation(handoff,{stage:'running',reason:null,at:iso(at-90000),hopId:'old',remainingChunks:2,programmeRunId:'run-old'});
  sql(handoff.file,"UPDATE discovery_authority SET programme_run_id='run-new', published_programme_run_id='run-new' WHERE id=1");
