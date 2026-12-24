@@ -665,6 +665,53 @@ const file=fresh('d1'),env=world(file);
  assert.deepEqual([bridged.outcomes.get('hw6c').class,bridged.outcomes.get('hw6c').reason],['settled','linked'],JSON.stringify([...bridged.outcomes]));
  assert.equal((await Facts.diaryLinks(env,['hw6c'])).get('hw6c').tmdb,'900081');
  assert.equal(admissionRows(file).some(item=>item.source_code==='hw6c'),false,'nothing admitted');
+
+ // (6d) the CRASH GAP: an admission of A from ANOTHER route exists; a genuine check of A writes its intent and the process dies before the evidence write. The intent was written with its evidence obligation, so
+ // the restart is NOT settled from the intent: it reacquires the source for real and records the evidence
+ reset();
+ await seed(env,'hw6d');
+ assert.equal((await D1.admitVerifiedFilm(env,{kind:'lid',lid:'hw6d',receipt:{tmdb:'900082',archiveSha256:'a'.repeat(64),title:'Fixture HO',year:2008},now:()=>new Date(NOW).toISOString()})).outcome,'admitted');
+ add('hw6d','fixture-h-900082','900082','Fixture HO',2008);
+ let dead=false;
+ const dying={...env,DB:d1Standin(file,{onBatch:async statements=>{
+  const text=statements.map(item=>item.text||'').join('\n');
+  // the process dies when the evidence-only operation starts (the first write after the intent) and nothing after it commits
+  if(dead||(/canonical_write_receipt/.test(text)&&/evidence:/.test(text))){dead=true;throw new Error('D1_ERROR: process died');}
+ }})};
+ await Identity.resolve(dying,[{lid:'hw6d',slug:'fixture-h-900082'}],opts({route:'watchlist_admission'}));
+ assert.equal(evidence(file).filter(item=>item.subject_value==='hw6d').length,0,'the process died before the evidence write');
+ const owed=await entry('hw6d');
+ assert.equal(owed.reason,'linking');assert.equal(owed.evidenceDue,true,'the obligation was durable before the first effect');
+ calls.length=0;
+ // a restart after the dead step's check reservation has expired
+ const restarted=await Identity.resolve(env,[{lid:'hw6d',slug:'fixture-h-900082'}],opts({route:'watchlist_admission',clock:()=>NOW+6*60000}));
+ assert.equal(restarted.outcomes.get('hw6d').class,'settled',JSON.stringify([...restarted.outcomes]));
+ assert.ok(boxdCalls()>0,'not settled from the intent alone: the source is really reacquired');
+ assert.deepEqual(evidence(file).filter(item=>item.subject_value==='hw6d').map(item=>item.route),['watchlist_admission'],'and the evidence of the genuine check is recorded');
+
+ // (7) a TRANSPORT stop (403) after the reconcile never discards the intent: the entry keeps `intent` A, and the next check that names B is still `source_changed`
+ reset();
+ await seed(env,'hw7');await putIntent('hw7','900060');add('hw7','fixture-h-900060','900068','Fixture HI',2014);site.get('hw7').status=403;
+ const stop7=await resolve1('hw7','fixture-h-900060');
+ assert.deepEqual([stop7.outcomes.get('hw7').class,stop7.outcomes.get('hw7').reason],['transport','forbidden'],JSON.stringify([...stop7.outcomes]));
+ const after7=await entry('hw7');
+ assert.equal(after7.intent?.tmdb,'900060','the transport stop kept the intended movie');
+ delete site.get('hw7').status;
+ await Facts.updateDiaryIdentity(env,{set:{hw7:{...after7,nextAttemptAt:new Date(NOW-1000).toISOString()}},expect:{hw7:JSON.stringify(after7)}});
+ const again7=await resolve1('hw7','fixture-h-900060');
+ assert.deepEqual([again7.outcomes.get('hw7').class,again7.outcomes.get('hw7').reason],['definite','source_changed'],JSON.stringify([...again7.outcomes]));
+
+ // (8) a crash right after the check, before anything settles: the entry still names A (the intent is never replaced by the movie of an unsettled check)
+ reset();
+ await seed(env,'hw8');await putIntent('hw8','900060');add('hw8','fixture-h-900060','900069','Fixture HJ',2013);
+ let thrown=0;
+ const crashing={...env,DB:d1Standin(file,{onBatch:async statements=>{
+  if(!thrown&&statements.some(item=>DIARY_WRITE.test(item.text||''))&&statements.some(item=>/operation_key/.test(item.text||'')&&/admission:lid:hw8/.test(item.text||''))){thrown++;throw new Error('D1_ERROR: process lost');}
+ }})};
+ await Identity.resolve(crashing,[{lid:'hw8',slug:'fixture-h-900060'}],opts({route:'ratings_diary'}));
+ assert.equal(thrown,1);
+ const after8=await entry('hw8');
+ assert.equal(intentOf8(after8),'900060','the durable intent is still A, never B');
 }
 
 // ===== W. the Watchlist admission step (`letterboxd-sync-admission.js`, the real ledger of the Watchlist repository) over the real Diary check, at d1 =====
