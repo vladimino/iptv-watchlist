@@ -238,6 +238,15 @@ This is a **best-effort coordination protocol**, not a guarantee against races: 
 
 **Preventive merge check:** for a PR touching shared operators, migrations, global fixtures or tests, compare its assumptions against the *current* `main` just before merge, not only the earlier green branch HEAD. In particular reject fixed schema versions or migration counts asserted over a dynamically discovered full chain; if a concurrent merge changed the relevant integration surface, rerun the relevant test on the combined state or defer merge until that verification is available.
 
+### Red non-functional run: one responsible coordinator
+
+Owner decision of 24 Dec 2026 ([AIR-983](https://trello.com/c/H3Guqufs)). GitHub shows the `Non-functional mutation`, `Non-functional performance` and `Non-functional rehearsal` checks on whichever `main` commit the run started from. A red one there says nothing about that commit: the cause can be any merge since the last green run.
+
+1. **Only the CI coordinator investigates and repairs it.** The Product Owner names the coordinator; the assignment is recorded on the Trello card that tracks the non-functional suite (currently AIR-983).
+2. **Everyone else does nothing about it.** Do not check whether your merge caused it, bisect, open a fix or stop your own work. It is not part of your post-merge verification and does not hold a merge, a deploy or `Done`.
+3. **The coordinator contacts the author when one is needed**, on the PR or card of the merge that caused the failure. Without such a message there is nothing to do.
+4. This covers only those three checks of a run on `main`. A red `Test and build`, `Test shard 2 of 3`, `Test shard 3 of 3` or `Deploy to Cloudflare` follows the shared incident rules above, and a failure in your own branch stays yours.
+
 ### Test-suite performance quality gate
 
 **Delivery is blocked by functional correctness and safety, not by GitHub-runner performance jitter.** A failed core test, a failed build, a per-file hang (the runner's 300000 ms timeout) and the job timeout still block merge and deploy. A wall-clock, percentile or throughput threshold measured on a GitHub-hosted runner does not.
