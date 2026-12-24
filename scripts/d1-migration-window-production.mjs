@@ -7059,7 +7059,7 @@ export const V100_END=101;
 export const V100_TARGETS=[101];
 export const V100_REFERENCE_FILE='scripts/d1-migration-window-v100-reference.json';
 export const V100_MANIFEST=[
- step(101,'letterboxd_archive_import','627824525d1352f004a5d3c66c778c64321868e7','da4ae30a9096bc0edd52cf24db50f405844951b5c644fe2f7d25e60f1032c0ef','AIR-1077'),
+ step(101,'letterboxd_archive_import','f485532c89b5b58e4219208ab0a28b487a3990eb','4aef4b2b173e81a7a760653279fba58f40e6e3dfea73b4e0820146964063ce5d','AIR-1077'),
 ];
 export const v100ManifestText=(root=ROOT)=>V100_MANIFEST.map(item=>item.version+' '+item.file+' '+item.sha256+' '+item.blob).join('\n')+'\nv100-reference '+sha256(fs.readFileSync(path.join(root,V100_REFERENCE_FILE)))+'\n';
 export const v100ManifestSha256=(root=ROOT)=>sha256(v100ManifestText(root));

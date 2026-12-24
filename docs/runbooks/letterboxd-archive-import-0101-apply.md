@@ -5,7 +5,7 @@
 ## Scope and pins
 
 - Target: production D1 `iptv`. Predecessor: a complete, accepted version 100 ([0100](catalog-enrichment-occupancy-index-0100-apply.md)).
-- File [`migrations/0101_letterboxd_archive_import.sql`](../../migrations/0101_letterboxd_archive_import.sql): SHA-256 `da4ae30a9096bc0edd52cf24db50f405844951b5c644fe2f7d25e60f1032c0ef`, git blob `627824525d1352f004a5d3c66c778c64321868e7`.
+- File [`migrations/0101_letterboxd_archive_import.sql`](../../migrations/0101_letterboxd_archive_import.sql): SHA-256 `4aef4b2b173e81a7a760653279fba58f40e6e3dfea73b4e0820146964063ce5d`, git blob `f485532c89b5b58e4219208ab0a28b487a3990eb`.
 - Accountable Controller and execution actor: the AIR-1077 stream Controller (the Claude Code session that delivers the card) runs the apply after the owner GO; the owner accepts it.
 - Operator: the existing window operator, `--window v100`, with the `D1_BACKFILL_*` variables. `--status` prints the digests the GO names.
 

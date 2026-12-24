@@ -1,7 +1,7 @@
 -- Schema v101: the storage of the one-press Letterboxd archive import (AIR-1077; ADR 0292 Accepted, sections 2, 3 and 7).
 -- Number 0101 is the next free number on 24 Dec 2026, proposed for the owner to assign with the numbered merge GO.
 -- Assignment is not an apply GO. Not applied. NEVER applied by a deploy. Applying it is a separate owner operation approval.
--- It follows a complete version 99 and refuses anything else before it changes an object: the first statement inserts a
+-- It follows a complete version 100 and refuses anything else before it changes an object: the first statement inserts a
 -- schema_contract row with id 0, which the id check rejects, unless the contract is exactly version 100, the no-downgrade
 -- trigger exists, the occupancy index of 0100 exists and no object with one of the new names exists.
 -- The version becomes 101 and never goes back.
