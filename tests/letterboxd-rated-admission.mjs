@@ -50,12 +50,11 @@ assert.equal(resumePending({cursor: 'Zz9', stopped: null}, {Zz9: {state: 'verifi
 assert.equal(resumePending({cursor: 'Zz9', stopped: null}, {Zz9: {state: 'pending', code: 'Zz9'}, Aa1: {state: 'admitting', code: 'Aa1'}}).next, 'Aa1', 'an admitting fence resumes before a new fetch');
 assert.equal(resumePending({cursor: 'Zz9', stopped: null}, {Zz9: {state: 'verified', code: 'Zz9', enrichment: 'pending'}}).phase, 'enrich');
 
-assert.equal(movieDetailAgrees({id: 900001, media_type: 'movie', title: 'Invented Alpha', release_date: '2001-06-01'}, '900001', 'Invented Alpha', 2001).ok, true);
-assert.equal(movieDetailAgrees({id: 900001, media_type: 'movie', title: 'Invented Alpha', release_date: '2002-01-01'}, '900001', 'Invented Alpha', 2001).ok, true);
-assert.equal(movieDetailAgrees({id: 900001, media_type: 'tv', title: 'Invented Alpha', release_date: '2001-01-01'}, '900001', 'Invented Alpha', 2001).reason, 'tmdb_tv');
-assert.equal(movieDetailAgrees({id: 8, media_type: 'movie', title: 'Invented Alpha', release_date: '2001-01-01'}, '900001', 'Invented Alpha', 2001).reason, 'detail_id_mismatch');
-assert.equal(movieDetailAgrees({id: 900001, media_type: 'movie', title: 'Other', release_date: '2001-01-01'}, '900001', 'Invented Alpha', 2001).reason, 'detail_title_mismatch');
-assert.equal(movieDetailAgrees({id: 900001, media_type: 'movie', title: 'Invented Alpha', release_date: '1990-01-01'}, '900001', 'Invented Alpha', 2001).reason, 'detail_year_mismatch');
+assert.equal(movieDetailAgrees({id: 900001, media_type: 'movie', title: 'Invented Alpha', release_date: '2001-06-01'}, '900001').ok, true);
+assert.equal(movieDetailAgrees({id: 900001, media_type: 'tv', title: 'Invented Alpha'}, '900001').reason, 'tmdb_tv');
+assert.equal(movieDetailAgrees({id: 8, media_type: 'movie', title: 'Invented Alpha'}, '900001').reason, 'detail_id_mismatch');
+// ADR 0277 Amendment 1: the page link names the work; another spelling or a festival year in the TMDB document does not refuse it.
+assert.equal(movieDetailAgrees({id: 900001, media_type: 'movie', title: 'Invented Alpha: The Subtitle', release_date: '1990-01-01'}, '900001').ok, true);
 
 const film = admissionFilm({tmdb: '900001', sourceCode: 'Zz9', archiveSha256: 'ab'.repeat(32), title: 'Invented Alpha', year: 2001});
 assert.equal(film.filmId, 'tmdb_900001');
@@ -110,7 +109,6 @@ assert.equal(validatedRetryExpected({candidates: retryRows}, ['103U'], {}).ok, f
     ['unparseable document', {review: 'tmdb_fetch_failed'}, 'tmdb_failed', 'tmdb_fetch_failed'],
     ['oversized document', {stop: 'oversized'}, 'tmdb_failed', 'tmdb_fetch_failed'],
     ['tv document', {detail: {...movie, media_type: 'tv'}}, 'tmdb_tv', 'tmdb_not_movie'],
-    ['title mismatch', {detail: {...movie, title: 'Other'}}, 'tmdb_disagrees', 'detail_title_mismatch'],
     ['id mismatch', {detail: {...movie, id: 8}}, 'tmdb_disagrees', 'detail_id_mismatch'],
     ['no document', null, 'tmdb_failed', 'tmdb_fetch_failed'],
   ]) {
@@ -128,13 +126,13 @@ assert.equal(validatedRetryExpected({candidates: retryRows}, ['103U'], {}).ok, f
       assert.deepEqual([out.state, out.outcome, out.retryClass, out.admits], ['page_refused', outcome, 'definite', false], label + ': a caller fallback never makes it admit');
     }
   }
-  // ADR 0277: a movie page without a year admits on an agreeing title; the TMDB release year is not compared. A TV page still needs its year.
+  // ADR 0277: a movie page without a year admits; the TMDB title and release year are not compared. A TV page still needs its year.
   for (const years of [[], undefined]) {
     const evidence = {...evidenceOf(['900001'], ['movie']), years};
     const fetched = {html: markup(['900001'], ['movie'])};
     assert.equal(tmdbCheckState({fetched, evidence}).state, 'page_movie');
     for (const release_date of ['', '2031-01-01']) assert.equal(tmdbCheckState({fetched, evidence, detail: {detail: {...movie, release_date}}}).state, 'tmdb_movie');
-    assert.equal(tmdbCheckState({fetched, evidence, detail: {detail: {...movie, title: 'Other', original_title: 'Other'}}}).outcome, 'detail_title_mismatch');
+    assert.equal(tmdbCheckState({fetched, evidence, detail: {detail: {...movie, title: 'Other', original_title: 'Other'}}}).state, 'tmdb_movie');
     const tv = tmdbCheckState({fetched: {html: markup(['900001'], ['tv'])}, evidence: {...evidenceOf(['900001'], ['tv']), years}});
     assert.deepEqual([tv.state, tv.outcome, tv.admits], ['page_refused', 'page_year_missing', false]);
   }
@@ -155,8 +153,10 @@ assert.equal(validatedRetryExpected({candidates: retryRows}, ['103U'], {}).ok, f
   assert.deepEqual([check(['900001'], ['tv'], undefined).state, check(['900001'], ['tv'], undefined).admits], ['page_tv', false]);
   const tvDoc = {id: 900001, name: 'Invented Alpha', original_name: 'Invented Alpha', first_air_date: '2001-06-01'};
   assert.deepEqual([check(['900001'], ['tv'], {detail: tvDoc}).state, check(['900001'], ['tv'], {detail: tvDoc}).admits, check(['900001'], ['tv'], {detail: tvDoc}).scheme], ['tmdb_tv_verified', true, 'tmdb_tv']);
-  assert.equal(tvDetailAgrees(tvDoc, '900001', 'Invented Alpha', 2001).ok, true);
-  assert.equal(tvDetailAgrees(movie, '900001', 'Invented Alpha', 2001).ok, false);
+  assert.equal(tvDetailAgrees(tvDoc, '900001').ok, true);
+  assert.equal(tvDetailAgrees({...tvDoc, name: 'Another Name', original_name: 'Another Name', first_air_date: '1990-01-01'}, '900001').ok, true);
+  assert.equal(tvDetailAgrees(tvDoc, '8').reason, 'detail_id_mismatch');
+  assert.equal(tvDetailAgrees(movie, '900001').ok, false);
   const emptyTv = '<html><body data-tmdb-type="movie" data-tmdb-id=""><a href="https://www.themoviedb.org/tv/61859">TMDB</a></body></html>';
   const emptyEvidence = {kind: 'page', tmdbIds: [], tmdbTypes: ['movie'], title: 'The Night Manager', years: [2016]};
   assert.deepEqual([pageTmdbObservation({html: emptyTv}, emptyEvidence).state, pageTmdbObservation({html: emptyTv}, emptyEvidence).tmdbId], ['page_tv', '61859']);

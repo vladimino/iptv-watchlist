@@ -27,7 +27,7 @@
 // named by the checker's closed classifier. `ctx` is S2's hold attempt ({requestId, attempt}), used only to bind a typed
 // refusal row to THIS hold's own attempt. No verdict is trusted from the caller: `classifyWatchlistCheck` re-proves the
 // check from the raw answers with the existing typed composition (`tmdbCheckState`: complete page, exactly one movie id
-// of type `movie`, page title and no contradicting page years (a movie page may show none, ADR 0277), an agreeing TMDB movie document) plus this slice's own-reference
+// of type `movie`, page title and no contradicting page years (a movie page may show none, ADR 0277), a matching TMDB movie document of that id) plus this slice's own-reference
 // ties over EVERY present observation (legacy and real-markup alike): the landing is the item slug's page; a present
 // shortlink, page code field, canonical path or `og:url` that disagrees, conflicts or cannot be read refuses; when the
 // page names no code of its own, the captured follow's explicit code is the only tie and it must name this item

@@ -951,11 +951,10 @@ for (const route of ['watchlist_admission', 'ratings_diary']) {
   assert.equal(out.counts.verified, 1, JSON.stringify(out.counts));
   assert.deepEqual(rows(f.file, 'SELECT year FROM film_rated_admission'), [{year: null}]);
 }
-// Refusals that stay: two years, another title, no id, two ids, a TV page without a year.
+// Refusals that stay: two years, no id, two ids, a TV page without a year.
 for (const route of ['watchlist_admission', 'ratings_diary']) {
   for (const [label, page, doc, reason] of [
     ['two years', {years: [2027, 2029]}, 'Death Stranding', 'page_year_inconsistent'],
-    ['another title', {}, 'Something Else', 'detail_title_mismatch'],
     ['no TMDB id', {tmdbAttrs: ''}, 'Death Stranding', 'tmdb_missing|page_unreadable'],
     ['two TMDB ids', {extra: '<div data-tmdb-id="5"></div>'}, 'Death Stranding', 'tmdb_multiple|page_unreadable'],
     ['TV without a year', {tmdbAttrs: 'data-tmdb-type="tv" data-tmdb-id="1061741"'}, 'Death Stranding', 'page_year_missing'],
