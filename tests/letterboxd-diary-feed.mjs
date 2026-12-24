@@ -17,6 +17,7 @@ import {createStatementBudget} from '../src/film-aggregate-resolver.js';
 import {HISTORY_SOURCE_LIMITS} from '../src/film-history-aggregate.js';
 import {world,sql,rows} from './personal-control-support.mjs';
 import {putOwned,readOwned} from '../src/ratings-d1.js';
+import {putDiary,stageSql} from './support/flipped-personal.mjs';
 import * as PersonalStageB from '../src/personal-stage-b-route.js';
 
 const USER='fixture',FEED=`https://letterboxd.com/${USER}/rss/`,HISTORY='letterboxd/diary/history.json';
@@ -208,7 +209,7 @@ function context(){
 
 // Decision 4: a viewing without a lid is visible by its film id in the Diary read and in the Film history.
 {
- const lidless={key:'viewing:70',keyBasis:'viewing_id',viewingId:'70',filmId:'film:seen',identity:null,aliases:[],watchedDate:'2026-10-03',viewings:1,viewingsCertain:true,ratingAtEntry:4,ratingsAtEntry:[4],rewatch:false,changes:[]};
+ const lidless={key:'viewing:70',keyBasis:'viewing_id',viewingId:'70',filmId:'film:seen',identity:null,aliases:[],watchedDate:'2026-10-03',viewings:1,viewingsCertain:true,ratingAtEntry:4,ratingsAtEntry:[4],rewatch:false,changes:[],firstObservedAt:'2026-10-03T00:00:00.000Z',observedAt:'2026-10-03T00:00:00.000Z',page:1};
  const other={...lidless,key:'viewing:71',viewingId:'71',filmId:'film:else'};
  const history={schemaVersion:1,entries:{'viewing:70':lidless,'viewing:71':other}};
  const t=context();t.records.set(HISTORY,history);
@@ -220,8 +221,9 @@ function context(){
  assert.deepEqual([mixed.film.viewingCount,mixed.film.lastWatchedAt,mixed.film.entries.length],[2,'2026-10-04',2]);
  const built=buildAliasHistory({filmId:'film:seen',lids:[],movies:['500'],diary:{history}});
  assert.deepEqual(built.events.map(e=>[e.type,e.watchedDate,e.lid,e.linkedVia]),[['diary_viewing','2026-10-03',null,'film_id']]);
- const DB=d1Standin(world().file);
- DB.sql(`INSERT INTO ratings_document (key,part,body,etag,updated_at) VALUES ('${HISTORY}',0,'${JSON.stringify(history)}','e1','2026-12-21T08:00:00.000Z')`);
+ const file=world().file,DB=d1Standin(file);
+ DB.sql(stageSql('B')+['film:seen','film:else'].map(id=>`INSERT INTO film (id,contract_version,updated_at) VALUES ('${id}',1,'2026-12-21T08:00:00.000Z');`).join(''));
+ await putDiary(file,{history});
  const sources=createFilmHistorySources({DB,BUCKET:{head(){throw new Error('r2');},get(){throw new Error('r2');}}});
  const read=await sources.diaryHistory({lids:[],filmId:'film:seen'},{budget:createStatementBudget(80),limits:HISTORY_SOURCE_LIMITS.diaryHistory});
  assert.deepEqual(Object.keys(read.value.entries),['viewing:70']);
