@@ -22,7 +22,7 @@ A leftover two-stream or bucket cursor is `400` `invalid_cursor`; the toast clie
 
 ## An Event is news (AIR-1108)
 
-A writer creates an Event only when something happened ([ADR 0296](../../adr/0296-an-event-is-news.md), Proposed). Failures, warnings and interruptions stay. The table above says which source writes each type; the gates are:
+A writer creates an Event only when something happened ([ADR 0297](../../adr/0297-an-event-is-news.md), Proposed). Failures, warnings and interruptions stay. The table above says which source writes each type; the gates are:
 
 - `epg`: unchanged, one Event after every completed daily update.
 - Slot `watchlist` and `ratings`: not created for a clean success that changed nothing. The `letterboxd_slot_event` carrier row is still written, born `delivered`, so the status reads its payload and nothing is pending. The standalone `ratings` pipeline and the run-record `watchlist` Event owe nothing in the same case.

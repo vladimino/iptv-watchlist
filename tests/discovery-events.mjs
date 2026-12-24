@@ -1506,7 +1506,7 @@ assert.deepEqual(JSON.parse(JSON.stringify(record.rollover)),{requestId:'r-1'});
  }
 }
 
-// 21. AIR-1108 (ADR 0296), the REAL predicate through the hourly close: an hour is an Event only with a new film or a problem other than the one of the hour before.
+// 21. AIR-1108 (ADR 0297), the REAL predicate through the hourly close: an hour is an Event only with a new film or a problem other than the one of the hour before.
 context.discoveryHourIsNews=newsPredicate;context.discoveryPauseIsPlanned=pausePredicate;
 {
  const hourIso=n=>new Date(BASE+n*HOUR).toISOString(),stampOf=n=>call('discoveryHourStamp')(BASE+n*HOUR),at=n=>reports().filter(event=>event.at===hourIso(n));

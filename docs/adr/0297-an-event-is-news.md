@@ -1,4 +1,4 @@
-# ADR 0296: an Event is news — nothing happened, no Event
+# ADR 0297: an Event is news — nothing happened, no Event
 
 **Status:** Proposed  
 **Original decision date:** 2026-12-24  

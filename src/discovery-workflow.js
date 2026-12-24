@@ -212,7 +212,7 @@ async function deliverPendingDiscoveryReports(env,record){
 }
 // ADR 0239: the start of a work episode. Pure. Called inside the checkpoint compare-and-swap of a saved chunk, with the accumulator that chunk just produced. A chunk with real queue
 // movement (`usefulProgress`, the same fact the Monitor's progress clock uses) that is newly counted (a replay is not) and finds no open episode opens one: `episodeOpen` becomes
-// `true`. AIR-1108 (ADR 0296): the start of a search is not news, so no Event is created; only the durable work fact is recorded. The deltas stay in the hourly accumulator.
+// `true`. AIR-1108 (ADR 0297): the start of a search is not news, so no Event is created; only the durable work fact is recorded. The deltas stay in the hourly accumulator.
 function openDiscoveryEpisode(record){
  const report=normalizeDiscoveryReport(record?.report);
  return report.episodeOpen===true?null:{report:{...report,episodeOpen:true}};
@@ -270,7 +270,7 @@ async function closeHourlyDiscoveryReport(env,outcome,options){
    if(pending>=DISCOVERY_REPORT_OUTBOX_LIMIT){await deliverDiscoveryOutbox(env);incompleteReason='outbox_full';break;}
    const queue=await discoveryReportQueue(env,report,generationOf(record),record);lastQueue=queue;lastReport=report;
    const {status,reason}=discoveryReportState(outcome,record,queue,options.now);
-   // AIR-1108 (ADR 0296): an event is news. The hour is published only when it added a film, or when it carries a failure, a waiting state or an unreadable queue that differs from the
+   // AIR-1108 (ADR 0297): an event is news. The hour is published only when it added a film, or when it carries a failure, a waiting state or an unreadable queue that differs from the
    // one of the hour before (a repeat of the same one is silent, a recovery forgets it). A silent hour is still HANDLED: the same compare-and-swap that would have published advances
    // `lastClosedHour`, so a replay of this hour finds it closed, and a checkpoint that lands first makes this swap lose, the next read see the chunk, and the hour be judged again.
    // A close that does not commit takes the typed `report_failed` path below.
@@ -316,7 +316,7 @@ async function closeHourlyDiscoveryReport(env,outcome,options){
  return {closed:false,reason:incompleteReason,hourKey,notice:delivery};
 }
 function discoveryPauseIsPlanned({reason,fault,report,status}){return reason==='epg_priority'&&!fault&&!!report&&!(report.added>0)&&(!status||['running','idle','empty'].includes(status));}
-// AIR-1108 (ADR 0296): the news predicate of one hour: a new film, or a problem other than the one of the hour before.
+// AIR-1108 (ADR 0297): the news predicate of one hour: a new film, or a problem other than the one of the hour before.
 function discoveryHourIsNews({report,problem}){return report.added>0||!!problem&&problem!==report.lastProblem;}
 // What the owner has to see besides new films, as one comparable key; null when the hour is healthy.
 function discoveryReportProblem({status,reason,queue}){
