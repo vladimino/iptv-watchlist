@@ -244,7 +244,11 @@ async function filmMetaWrite(request,env,url,filmId){
  if(!access.ok)return adminError(access.code,access.status);
  const parsed=await identityOwnerBody(request);
  if(parsed.error)return adminError(parsed.error,400);
- const command=filmMetaRequest(parsed.value);
+ return filmMetaExecute(env,filmId,parsed.value);
+}
+// AIR-1090: the writer behind the route and admin_execute. The caller has authorized the owner; `body` is the route's command body.
+async function filmMetaExecute(env,filmId,body){
+ const command=filmMetaRequest(body);
  if(command.error)return adminError(command.error,400);
  if(!env.DB)return adminError('unavailable',503);
  const digest=filmMetaDigest(filmId,command);
