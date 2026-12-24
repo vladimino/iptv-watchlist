@@ -56,15 +56,15 @@ One atomic batch. No retry, restore or downgrade. Keep the `bookmarkBefore` the 
 1. Operator status: version 104, verified chain, `facts.family.tables` 0, `enrichmentRows` 0, `keptProjections` holds every name recorded in the preflight except `enrichment`, decision `already_at_target`.
 2. The `sqlite_master` query above returns no row.
 3. The next natural enrichment, Discovery and EPG runs finish as before.
-4. A lost response or unreadable readback is never read as not landed.
+4. A lost response or unreadable readback is never read as not landed. If the operator reports `lost_response_not_landed`, read the status again later before treating it as final: it rests on a single readback.
 5. The outcome record keeps the bookmark, the batch `rows_written` where reported and the start and end times. Then update the [migration index](../../migrations/README.md) and add dated evidence.
 
 The operator compares the **names** of the other `projection_run` rows before and after, not their content: live writers renew leases and summaries at any moment. That the batch changes no other row is proven offline.
 
 ## Stop and recovery
 
-Stop on a live version other than 103, `projector_window_open`, `projection_fence_not_empty`, `enrichment_lease_held`, an unverified chain, an unexpected object naming a dropped table, a digest mismatch or an ambiguous readback. The SQL guard itself aborts the whole batch in these cases.
+Stop on a live version other than 103, `projector_window_open`, `projection_fence_not_empty`, `enrichment_lease_held`, an unverified chain, an unexpected object naming a dropped table, a digest mismatch or an ambiguous readback. The SQL guard itself aborts the whole batch on a wrong version or predecessor shape, an open window, a non-empty fence, a held lease or an object naming a dropped table; an unverified chain, a digest mismatch and an ambiguous readback are stops for the operator and the Controller, not for the SQL.
 
-The version never goes back. Recreating the tables needs a new numbered file with its own GO (the statements of `0004` and `0018`) and gives back **empty** tables (the window would need its one `idle` row). The removed rows are not restored by it. They have no reader, so no export is planned. A Time Travel restore would also revert unrelated later writes and is not part of this plan.
+The version never goes back. Recreating the tables needs a new numbered file with its own GO (only the `CREATE TABLE` statements of the three dropped tables from `0004` and `0018`, never their `projection_run` or version statements) and gives back **empty** tables (the window would need its one `idle` row). The removed rows are not restored by it. They have no reader, so no export is planned. A Time Travel restore would also revert unrelated later writes and is not part of this plan.
 
 Offline proof: `tests/migration-0104-retire-legacy-projector-tables.mjs`, `tests/d1-migration-window-v103.mjs`.
