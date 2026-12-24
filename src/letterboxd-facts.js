@@ -972,7 +972,7 @@ function recordRatingChange(record,incoming,effective){
  async function readDiaryIdentityVersioned(env){const {value,etag}=await readJSON(env,DIARY_IDENTITY_KEY);return {doc:normDiary(value),version:etag??null};}
  // The backlog as a view of the same document (the version is the document's).
  async function readDiaryBacklog(env){const read=await readDiaryIdentityVersioned(env);return {doc:{schemaVersion:1,ids:read.doc.backlog},version:read.version};}
- // Only a SETTLED entry may be evicted (`owner_dismissed`, the one settled state the document keeps: a verified id is cleared, not kept). A link intent, a pending claim, a reserved, transport-retained, not-now or
+ // Only a SETTLED entry may be evicted (`owner_dismissed`, the one settled state the document keeps: a verified id is cleared, not kept). A link intent, a reserved, transport-retained, not-now or
  // below-cap entry and an entry at the attempt cap are never evicted.
  const diaryEvictable=entry=>!!entry&&entry.reason==='owner_dismissed';
  const backlogRecord=(hint,at)=>({slug:typeof hint?.slug==='string'&&/^[a-z0-9-]{1,200}$/.test(hint.slug)?hint.slug:null,queuedAt:ISO.test(String(hint?.queuedAt||''))?hint.queuedAt:at,attempts:Number.isInteger(hint?.attempts)&&hint.attempts>0?Math.min(hint.attempts,6):0});
