@@ -6,7 +6,7 @@
 **Approval source:** https://github.com/vladimino/iptv-watchlist/pull/2071#issuecomment-8009067566
 **Amendment 1:** Accepted 2026-12-23 (AIR-1044); [Approval source](https://github.com/vladimino/iptv-watchlist/pull/2090#issuecomment-8012419146); see [Amendment 1](#amendment-1-2026-12-23-the-tree-lists-only-channels-with-a-matching-show)  
 **Amendment 2:** Accepted 2026-12-24 (AIR-1044); [Approval source](https://github.com/vladimino/iptv-watchlist/pull/2119#issuecomment-8029991198); see [Amendment 2](#amendment-2-2026-12-24-the-selected-channel-stays-visible)  
-**Amendment 3:** Accepted 2026-12-24 (AIR-1044); [Approval source](PENDING_APPROVAL); see [Amendment 3](#amendment-3-2026-12-24-what-can-be-watched-is-bright-no-bell-on-a-card)  
+**Amendment 3:** Accepted 2026-12-24 (AIR-1044); [Approval source](https://github.com/vladimino/iptv-watchlist/pull/2126#issuecomment-8032089513); see [Amendment 3](#amendment-3-2026-12-24-what-can-be-watched-is-bright-no-bell-on-a-card)  
 **Related work:** [AIR-1044](https://trello.com/c/UWepTRcF)
 **Supersedes:** None. It amends decisions 1, 4, 5 and 7 of [ADR 0284](0284-programme-section-choose-films-by-tv-channel.md).
 **Superseded by:** None
@@ -53,7 +53,7 @@ Owner feedback: with the categories closed the selected channel could not be tol
 
 ## Amendment 3 (2026-12-24): what can be watched is bright; no bell on a card
 
-**Status:** Accepted 2026-12-24. [Approval source](PENDING_APPROVAL). Card: [AIR-1044](https://trello.com/c/UWepTRcF).
+**Status:** Accepted 2026-12-24. [Approval source](https://github.com/vladimino/iptv-watchlist/pull/2126#issuecomment-8032089513). Card: [AIR-1044](https://trello.com/c/UWepTRcF).
 
 - A show that has started is in the archive and its card is bright; a show that has not started is dimmed. The show on air keeps its status, bar and lime border.
 - Until a show ends, on air included, its card carries the hourglass of the «Скоро» films in its top right corner, not on the poster.
