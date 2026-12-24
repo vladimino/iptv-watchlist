@@ -88,6 +88,8 @@ Page limits are the routes' own (25 for queues and limbo, 100 for channels; see 
 
 AIR-1125, module `src/mcp-tools/favourites.js`: the read tool `favourite_channels_get`, the admin action `channel_favourite` and the `favouritesOnly` filter of `programme_search` ([contract](channel-favourites.md#mcp-mcpsite)).
 
+One of those actions, `taste_profile_publish` (AIR-1126), publishes a new taste-profile version through the publisher of `PUT /api/enrichment/profile`, not an Admin route: [contract and size limit](admin-actions.md#taste-profile-publication-air-1126). The Runner `/mcp` still cannot publish.
+
 ### `/mcp/ops` operators and diagnostics
 
 [`src/mcp-tools/ops.js`](../../../src/mcp-tools/ops.js) publishes these under the names they had on `/mcp`, with the same definition and the same `mcpCallTool` branch, so schema, behaviour and side-effect guards are those described [below](#tools): `discovery_workflow_rollover`, `epg_workflow_rollover`, `person_search_index_operator`, `discovery_archive_head_operator`, `prediction_queue_overview`, `prediction_pending`, `prediction_film_diagnostics`, `epg_status`, `epg_pipeline_status`, `ratings_sync_status`, `feature_flags` and `film_localization_diagnose`. Since the AIR-1093 cut they are served only here.
