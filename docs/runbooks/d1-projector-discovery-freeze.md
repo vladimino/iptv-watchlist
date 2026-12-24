@@ -1,5 +1,7 @@
 # L3 runbook (DRAFT, not executed): Discovery pause window for the D1 enrichment projector
 
+> **MCP location ([AIR-1093](https://trello.com/c/NECmexXs)):** `epg_status`, `epg_pipeline_status`, `feature_flags` are on [`/mcp/ops`](../reference/api/mcp.md#mcpops-operators-and-diagnostics) (connector `IPTV MCP Ops`), not on `/mcp`.
+
 > **SUPERSEDED HISTORICAL RECORD — NOT EXECUTABLE.** [ADR 0155](../adr/0155-retire-enrichment-projector-cron.md) removed the projector from the production cron. [AIR-512](https://trello.com/c/w0m6VfaL) retired its window and bulk selectors, and `DISCOVERY_EXECUTOR` is also retired; the pause/variable sequence below cannot produce its documented result under the current production architecture. Do not execute or adapt it as a fallback. The text is retained only as the dated AIR-383 design record. Since AIR-1064 ([ADR 0289](../adr/0289-retire-the-exclusive-projector-window-fences.md)) Discovery no longer reads the `projector_window` row.
 
 **Status:** Draft prepared for [AIR-383](https://trello.com/c/Hnuf2tB0) after the owner chose option D of the decision brief on 2026-11-08. **Nothing in this page has been run, and it authorizes nothing.** Every step that changes production (a Worker variable, a Scheduled Task, a workflow instance) is an L3 operation under the [authorization policy](../process/authorization-and-escalation.md) and needs the owner's operation-specific GO, named by tool, target, value and time window. Times are UTC unless Europe/Madrid is stated.

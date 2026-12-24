@@ -90,8 +90,8 @@ assert.ok(lines.every(line=>!line.includes(CANARY)));
 
 // Every registered tool name is logged as itself (the inventory a log read attributes load to).
 const listed=(await result(rpc(6,'tools/list'))).tools.map(tool=>tool.name);
-assert.ok(listed.length>20);
-for(const name of ['probe_read','epg_status','prediction_pending','prediction_queue_overview']){assert.ok(listed.includes(name),name);}
+assert.equal(listed.length,13);
+for(const name of ['probe_read','enrichment_status','prediction_batch_start','prediction_complete']){assert.ok(listed.includes(name),name);}
 
 // A real tool exception emits one typed failure record, without the thrown message or arguments.
 // The public HTTP contract remains the original generic Internal error (500).

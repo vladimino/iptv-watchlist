@@ -1,5 +1,7 @@
 # View index read source: retired selector, binding removal and recovery boundary
 
+> **MCP location ([AIR-1093](https://trello.com/c/NECmexXs)):** `feature_flags` is on [`/mcp/ops`](../reference/api/mcp.md#mcpops-operators-and-diagnostics) (connector `IPTV MCP Ops`), not on `/mcp`.
+
 This page is **no longer an operating runbook for a selector**. The temporary read selector `VIEW_INDEX_SOURCE` of the view index ([ADR 0183](../adr/0183-view-index-membership-from-d1-rows.md)) is retired by [ADR 0192](../adr/0192-retire-view-index-selector-and-raw-object.md) (Accepted on the owner's approval of 21 November 2026): the view index is always derived from D1 ([contract](../reference/domain/view-index-read-model.md), [flag register](../reference/feature-flags.md)). The page is kept for its name, which other documents link to. It grants **no authorization**: removing the Cloudflare binding, deleting the raw R2 object or running any production read is a separate owner-approved operation under [authorization and escalation](../process/authorization-and-escalation.md).
 
 ## History in brief

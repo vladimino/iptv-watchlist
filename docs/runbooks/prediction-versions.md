@@ -1,5 +1,7 @@
 # Immutable prediction versions: the writer and the completed historical materialization
 
+> **MCP location ([AIR-1093](https://trello.com/c/NECmexXs)):** `feature_flags` is on [`/mcp/ops`](../reference/api/mcp.md#mcpops-operators-and-diagnostics) (connector `IPTV MCP Ops`), not on `/mcp`.
+
 The Worker writes each committed prediction once as its own R2 object beside the mutable `predictions.json` bundle; the rule, the key and the pointer shape are in the [prediction runner reference](../reference/api/prediction-runner.md#immutable-prediction-version-objects) and the design decision in [ADR-0019](../adr/0019-live-d1-backfill-boundaries.md) item 4. The writer has no switch ([ADR 0045](../adr/0045-retire-prediction-version-objects-switch.md)). This page describes its failure handling and rollback, and the outcome of the historical materialization, which is complete and whose route is retired ([ADR 0050](../adr/0050-retire-prediction-materialization-route.md)).
 
 ## 1. The writer (always on; the former `PREDICTION_VERSION_OBJECTS` is retired)

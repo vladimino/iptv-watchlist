@@ -6,6 +6,7 @@ This is the canonical GitHub folder index; `index.md` is a compatibility link. *
 
 | Area | Reports and decisions |
 | --- | --- |
+| [AIR-1092: `/mcp/site` and `/mcp/ops` enabled](air-1092-mcp-publications-enabled-2026-12-24.md) | 24 Dec 2026 16:37 UTC, probes and sample reads only: all three paths answer `probe_read`, unauthenticated `POST` gives path-specific `401`; no write called. |
 | [AIR-1094: removal condition of the two MCP migration operators](air-1094-mcp-operator-removal-2026-12-24.md) | 24 Dec 2026, read-only `status` calls: membership marker `sync`, no open Producer chain; no runbook obligation left. |
 | [AIR-1071: cost and expected volume of one notification pass](air-1071-notification-pass-measurement-2026-12-24.md) | 24 Dec 2026: synthetic production-sized data in local workerd (about 1.5 s wall, 302k rows read, sampled heap floor 38–70 MiB) and SELECT-only production aggregates (58 Films would qualify for `find`, all silent at baseline; about 1.6 a day afterwards). Flag off; no production write |
 | [AIR-872: legacy projector residue disposition](architecture/air-872-projector-retirement-disposition-2026-12-23.md) | 23 Dec 2026, offline planning on `ddbcab3a`: per table, row, read, write and fence; `projection_run` stays, `projection_state`/`projection_fence`/the `enrichment` row are residue, `projector_window` has a dead writer and live fences. No code, migration or production access |

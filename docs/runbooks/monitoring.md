@@ -1,5 +1,7 @@
 # Production monitor and incident response
 
+> **MCP location ([AIR-1093](https://trello.com/c/NECmexXs)):** `prediction_queue_overview`, `epg_status`, `epg_pipeline_status`, `ratings_sync_status` are on [`/mcp/ops`](../reference/api/mcp.md#mcpops-operators-and-diagnostics) (connector `IPTV MCP Ops`), not on `/mcp`.
+
 For [AIR-349](https://trello.com/c/VUyampoh) and [ADR 0095](../adr/0095-cloudflare-native-production-monitor.md). The monitor only diagnoses and reports; it never recovers anything. Every activation step below needs the owner's separate approval.
 
 ## What it is and is not

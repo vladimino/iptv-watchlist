@@ -3,6 +3,7 @@ import {engineChunkDriver} from './support/engine-chunk-driver.mjs';
 import fs from 'node:fs';
 import vm from 'node:vm';
 import assert from 'node:assert/strict';
+import {mcpPublicationSources} from '../scripts/mcp-publication-sources.mjs';
 import {webcrypto} from 'node:crypto';
 import {scoped} from '../scripts/bundle-scope.mjs';
 import {installViewIndexFixture} from './view-index-fixture.mjs';
@@ -10,6 +11,9 @@ import {installViewIndexFixture} from './view-index-fixture.mjs';
 // AIR-151: read-only diagnostics of the MCP/HTTP EPG continuation boundary. Every step leaves one
 // bounded entry in epg/resolver-continuation-diagnostics.json and one structured log line, so that
 // "the call never arrived" and "the call arrived but saved no chunk" can be told apart.
+// AIR-1093 (ADR 0293): the moved operators and diagnostics are served by /mcp/ops, under the owner's identity and that path's audience.
+const OPS_TOOLS=new Set(['discovery_workflow_rollover','epg_workflow_rollover','person_search_index_operator','prediction_queue_overview','prediction_pending','prediction_film_diagnostics','epg_status','epg_pipeline_status','ratings_sync_status','feature_flags','film_localization_diagnose']);
+const mcpPath=name=>OPS_TOOLS.has(name)?'/mcp/ops':'/mcp';
 const TEAM='https://probe-team.cloudflareaccess.com',AUD='a1'.repeat(32),SITE='https://iptv.example';
 const KEY='epg/resolver-continuation-diagnostics.json',CONTINUATION='epg/resolver-continuation.json';
 const TOKEN='tmdb-secret-token-xyz',RUN='6d1f3f1e-5b7e-4d6a-9c2b-1a2b3c4d5e6f';
@@ -18,7 +22,7 @@ const publicJwk={...await webcrypto.subtle.exportKey('jwk',signing.publicKey),ki
 const encode=value=>Buffer.from(JSON.stringify(value)).toString('base64url');
 async function accessJwt(){
  const now=Math.floor(Date.now()/1000);
- const input=encode({alg:'RS256',kid:'kid-1',typ:'JWT'})+'.'+encode({aud:[AUD],exp:now+300,iat:now,iss:TEAM,sub:'owner-identity',type:'app'});
+ const input=encode({alg:'RS256',kid:'kid-1',typ:'JWT'})+'.'+encode({aud:[AUD],exp:now+300,iat:now,iss:TEAM,email:'owner@example.test',sub:'owner-identity',type:'app'});
  const signature=await webcrypto.subtle.sign('RSASSA-PKCS1-v1_5',signing.privateKey,new TextEncoder().encode(input));
  return input+'.'+Buffer.from(signature).toString('base64url');
 }
@@ -50,10 +54,11 @@ const context=vm.createContext({Response,Request,Headers,URL,URLSearchParams,Abo
 vm.runInContext(fs.readFileSync('src/domain/film-person.js','utf8'),context);
 vm.runInContext(scoped('src/metadata-cache.js','MetadataCache'),context);
 for(const file of ['src/domain/scored-resolution.js','src/domain/resolution-acceptance.js','src/sources.js','src/ratings-seed.js','src/discovery.js','src/domain/profile-impact.js','src/domain/prediction-compatibility.js','src/domain/fingerprint-compatibility.js','src/domain/prediction-confidence.js','src/enrichment.js','src/letterboxd-diary.js','src/prediction-diagnostics.js','src/mcp.js','src/continuation.js','src/worker.js'])vm.runInContext(fs.readFileSync(file,'utf8').replace('export default','globalThis.worker=').replace('export const DiscoveryContinuation','const DiscoveryContinuation'),context);
+vm.runInContext(mcpPublicationSources(),context);
 installViewIndexFixture(context);
 const worker=context.worker,entrypoint=vm.runInContext('DiscoveryContinuation',context),profileKey=vm.runInContext('profileKey',context),continuationUrl=vm.runInContext('DISCOVERY_CONTINUATION_URL',context);
 const execution={waitUntil(){},exports:{DiscoveryContinuation:{async fetch(){return Response.json({ok:true});}}}};
-const baseEnv=()=>({BUCKET:bucket,TMDB_API_READ_ACCESS_TOKEN:TOKEN,TMDB_REQUEST_INTERVAL_MS:0,MCP_ACCESS_TEAM_DOMAIN:TEAM,MCP_ACCESS_AUD:AUD});
+const baseEnv=()=>({BUCKET:bucket,TMDB_API_READ_ACCESS_TOKEN:TOKEN,TMDB_REQUEST_INTERVAL_MS:0,MCP_ACCESS_TEAM_DOMAIN:TEAM,MCP_ACCESS_AUD:AUD,MCP_OPS_ACCESS_AUD:AUD,ADMIN_OWNER_EMAIL:'owner@example.test'});
 async function http(path,method,payload,env=baseEnv()){
  // AIR-325: the HTTP step only delegates; the chunk engine and its diagnostics are driven the way the retired external step drove them.
  if(path==='/api/sync/epg'&&method==='POST'&&payload?.runId===RUN&&records.get('sync.json')?.stage==='complete'){
@@ -65,7 +70,7 @@ async function http(path,method,payload,env=baseEnv()){
 }
 async function mcp(name,args,env=baseEnv()){
  const headers={'Content-Type':'application/json',Accept:'application/json','MCP-Protocol-Version':'2025-11-25','Cf-Access-Jwt-Assertion':jwt};
- const response=await worker.fetch(new Request(SITE+'/mcp',{method:'POST',headers,body:JSON.stringify({jsonrpc:'2.0',id:1,method:'tools/call',params:{name,arguments:args}})}),env,execution);
+ const response=await worker.fetch(new Request(SITE+mcpPath(name),{method:'POST',headers,body:JSON.stringify({jsonrpc:'2.0',id:1,method:'tools/call',params:{name,arguments:args}})}),env,execution);
  return (await response.json()).result;
 }
 const now=Date.now();
