@@ -12,7 +12,7 @@ import {
 } from './canonical-producer-fence.js';
 import {
  claimChain,completeChain,completeRepairChain,handoffChain,launchChain,listNonterminalChains,markWorkEntered,parseReleasePin,pinChainReleases,renewChainLease,
- readChain,readChainRun,rebaseChain,recordHeldOutcome,recoverChain,recoverIdentityChain,IDENTITY_RECOVERY_CODE,relaunchChain,reopenChain,reopenRepairChain,stopChain,supersedeChain,takeoverChain,yieldChain,
+ readChain,readChainRun,rebaseChain,recordHeldOutcome,recoverChain,recoverIdentityChain,IDENTITY_RECOVERY_CODE,relaunchChain,reopenChain,reopenRepairChain,stopChain,publishedGuards,supersedeChain,takeoverChain,yieldChain,
 } from './canonical-producer-chain.js';
 import {epgRunForGeneration,liveFilmIdentityResults,settleResult,unitResultColumnProbe} from './canonical-producer-store.js';
 import {recoveryTransitionEvent,streakNoticeEvent,claimEvent,epochEndEvent,emitTelemetry,newProgress,noteSlice} from './canonical-producer-telemetry.js';
@@ -555,7 +555,10 @@ export async function reconcileProducerChain(env,{now:nowPin,clock=Date.now,hold
    if(row.programme_run_id===P)continue;
    // An in-flight chain's supersede must carry its outcome row; without a proven schema it waits for a tick that can write it.
    if(!known&&['pending','active','released'].includes(row.owner_state)){counts.skipped++;continue;}
-   try{await supersedeChain(env,{chain:row,at,outcome:active,provenance:outcomeDetail?.payload===true});counts.supersede++;}catch{counts.skipped++;}
+   // AIR-1095: a stopped chain of an older run is never resumed (every recovery acts on the published run). Its `stopped_by` must be cleared with the state (table CHECK), which
+   // `supersedeChain` allows only on the proven `stopped` outcome row of the same (P, epoch, cause); the published pointer this tick read is pinned in the same batch.
+   const ofStop=row.owner_state==='stopped'?{clearStop:true,guards:publishedGuards(P,g,row.programme_run_id)}:{};
+   try{await supersedeChain(env,{chain:row,at,outcome:active,provenance:outcomeDetail?.payload===true,...ofStop});counts.supersede++;}catch{counts.skipped++;}
   }
   // ADR 0208 decision 3: the reconcile held an eligible stop at the current revision; the row is fenced and written once.
   const held=async row=>{

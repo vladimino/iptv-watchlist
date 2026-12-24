@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ADR 0294 mockup: favourite channels</title>
+<style>
+body{margin:0;background:#101411;color:#f1f3ed;font:14px/1.45 system-ui,sans-serif;display:flex;flex-wrap:wrap;gap:24px;padding:20px}
+nav{width:236px}main{flex:1;min-width:280px}
+.all,.cat,.ch{display:flex;justify-content:space-between;padding:7px 10px;border-radius:7px}
+.all,.cat{font-size:12px;font-weight:700;text-transform:uppercase;letter-spacing:.04em}
+.cat{background:#222923;margin-top:6px}.sel{background:#2a3520;color:#dcf68c}
+.ch{margin-left:16px}
+h1{font-size:20px}h2{font-size:17px;color:#dcf68c;display:flex;gap:10px;align-items:center}
+button{width:36px;height:36px;border-radius:8px;border:1px solid #465044;background:#191e1a;color:#dcf68c;font-size:18px}
+.card{border:1px solid #3b5a40;background:#1a2a1d;border-radius:10px;padding:14px;margin-top:10px}
+</style>
+<nav>
+ <div class="all"><span>Все каналы</span><span>61</span></div>
+ <div class="cat sel"><span>▾ ★ Избранное</span><span>2</span></div>
+ <div class="ch sel"><span>BCU Kids 4K</span><span>12</span></div>
+ <div class="ch"><span>Liberty Disney FHD</span><span>8</span></div>
+ <div class="cat sel"><span>▾ Детские</span><span>30</span></div>
+ <div class="ch sel"><span>BCU Kids 4K</span><span>12</span></div>
+ <div class="ch"><span>BCU Kids HD</span><span>18</span></div>
+ <div class="cat"><span>▸ Кино</span><span>31</span></div>
+</nav>
+<main>
+ <h1>Программа</h1>
+ <h2>BCU Kids 4K <button type="button" aria-pressed="true" title="Убрать из избранного">★</button></h2>
+ <div class="card">12:34 · карточка показа без изменений</div>
+ <p>Не в избранном: <button type="button" aria-pressed="false" title="В избранное">☆</button></p>
+</main>
+</html>

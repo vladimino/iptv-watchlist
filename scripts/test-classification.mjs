@@ -954,6 +954,14 @@ export const FILES={
   "suite": "core",
   "note": "AIR-1057. Numbered 0097 Discovery archive head columns: design DDL equality, pin, refusals (version 95, partial schema, repeat, missing trigger, table, marker row or 0096 object), populated marker preserved, constraints, defaults r2, no downgrade. Assignment is not an apply GO."
  },
+ "d1-migration-window-v100.mjs": {
+  "suite": "core",
+  "note": "AIR-1077. The shared operator window v100 to v101 for numbered 0101 (Letterboxd archive import storage, not applied; 0100 must already be applied): pins and reference, status, one atomic apply, refusals before any write, lost-response classification."
+ },
+ "migration-0101-letterboxd-archive-import.mjs": {
+  "suite": "core",
+  "note": "AIR-1077. Numbered 0101 archive import storage: refusals (version 99, missing contract, trigger or predecessor index, taken name, repeat), five STRICT tables, two indexes and one seed row only, a synthetic archive read by the built engine fits, one active job, constraints, no downgrade. Assignment is not an apply GO."
+ },
  "d1-migration-window-v99.mjs": {
   "suite": "core",
   "note": "AIR-946. The shared operator window v99 to v100 for numbered 0100 (catalog_enrichment_state occupancy index, assigned, not applied; 0099 must already be applied): pins and reference, status, one atomic apply, refusals before any write, lost-response classification."
@@ -981,6 +989,10 @@ export const FILES={
  "notification-reconciler.mjs": {
   "suite": "core",
   "note": "AIR-1070, ADR 0291. The Notification Center reconciling step on the real migration chain: inert with the flag off, episodes and covered days, silent baseline and rebaseline, anticipated and find, personal facts, merged Films, overlapping passes, the built Worker hourly tick."
+ },
+ "notification-api.mjs": {
+  "suite": "core",
+  "note": "AIR-1072, ADR 0291. The Notification Center routes of the built Worker: inert with the flag off, feed pages, unread count, merged Films, current availability, GET writes nothing, POST guards, read state and settings."
  },
  "anticipation-events.mjs": {
   "suite": "core",
