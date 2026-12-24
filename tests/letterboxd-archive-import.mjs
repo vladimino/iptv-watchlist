@@ -62,6 +62,10 @@ for (const file of ['watched.csv', 'ratings.csv', 'diary.csv']) {
   assert.equal((await refusal('archive_unreadable', {files: {[file]: WATCHED + ',Rating,Watched Date\n"open\n'}})).reason, 'malformed_csv', file);
 }
 assert.equal((await refusal('archive_unreadable', {}, {bytes: new Uint8Array(40)})).reason, 'not_zip');
+// A ratings.csv with a header and no rows is refused while ratings are stored, and also when the caller does not say.
+for (const more of [{ratingsStored: true}, {}]) assert.deepEqual(await refusal('ratings_empty', {ratings: []}, more), {file: 'ratings.csv'});
+assert.equal((await read({ratings: []}, {ratingsStored: false})).status, 'accepted', 'nothing stored to lose');
+assert.equal((await read({}, {ratingsStored: true})).status, 'accepted', 'a ratings.csv with rows');
 // Any bad or contradictory row of ratings.csv refuses the whole archive.
 for (const ratings of [[rated('a', 4), rated('b', 7)], [rated('a', '')], [rated('a', 4), ['x']], [rated('a', 4), rated('a', 3)], [rated('a', 4), rated('a', 4, 'Other')]]) await refusal('ratings_invalid', {ratings});
 assert.equal((await read({ratings: [rated('a', 4), rated('a', 4)]})).status, 'accepted', 'an identical repeated row');
@@ -107,7 +111,7 @@ const stored = async (rating, at, source) => ({'film:a': {rating: await obs('fil
 }
 
 // A removal: identified, watched, no rating row in an intact ratings.csv, and an older stored rating.
-const unrated = {watched: [seen('a')], ratings: []};
+const unrated = {watched: [seen('a')], ratings: [rated('k', 2)]};
 {
   const removed = await plan(unrated, {facts: await stored(3.5, OLD, 'owner')});
   assert.deepEqual(ratingsOf(removed), [['film:a', null]]);
@@ -134,7 +138,7 @@ const unrated = {watched: [seen('a')], ratings: []};
   const answer = await plan({watched: [seen('a')], ratings: [rated('a', 3)]}, {facts});
   assert.equal([...answer.changes, ...answer.confirmations].some(item => item.filmId === 'film:b'), false);
   // Nor is a rating cleared for a Film whose watched row was skipped.
-  const skipped = await plan({watched: [['bad', 'Film a', 2000, uri('a')]], ratings: []}, {facts: await stored(3, OLD)});
+  const skipped = await plan({watched: [['bad', 'Film a', 2000, uri('a')]], ratings: [rated('k', 2)]}, {facts: await stored(3, OLD)});
   assert.deepEqual(skipped.changes, []);
 }
 // A damaged ratings.csv removes no rating: there is no archive to plan from.
@@ -180,7 +184,7 @@ const three = {viewings: [diary('2026-03-01', {rating: 4, link: 'e1'}), diary('2
   assert.deepEqual(again.viewings, []);
   assert.equal(again.counts.viewingsAdded, 0);
   // A viewing never derives a rating or a watched fact.
-  const none = await plan({watched: [], ratings: [], viewings: three.viewings}, {facts: await stored(3, OLD)});
+  const none = await plan({watched: [], ratings: [rated('k', 2)], viewings: three.viewings}, {facts: await stored(3, OLD)});
   assert.deepEqual([none.changes, none.viewings], [[], []]);
 }
 {

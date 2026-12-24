@@ -14,8 +14,9 @@ export const importExportTime = fileName => archiveGeneratedAt(String(fileName ?
 const refused = (code, detail = null) => ({status: 'refused', code, detail});
 const listed = (file, row, reason) => ({file, record: row.record, reason, name: row.name ?? null, year: row.year ?? null});
 
-// Every check that needs no stored fact. A refusal leaves nothing to write.
-export async function readImportArchive({fileName, bytes, lastImportedAt = null, activeJob = false}) {
+// Every check before any write; the caller says what is stored. A refusal leaves nothing to write.
+// `ratingsStored` is whether any rating is stored now. It is taken as true unless the caller says false.
+export async function readImportArchive({fileName, bytes, lastImportedAt = null, activeJob = false, ratingsStored = true}) {
   if (activeJob) return refused('import_running');
   const generatedAt = importExportTime(fileName);
   if (!generatedAt) return refused('export_time_missing');
@@ -40,6 +41,8 @@ export async function readImportArchive({fileName, bytes, lastImportedAt = null,
 
   const ratings = new Map();
   if (tables.ratings.invalidRows.length) return refused('ratings_invalid', {rows: tables.ratings.invalidRows});
+  // A header with no rows would clear every stored rating of a watched Film.
+  if (!tables.ratings.rows.length && ratingsStored !== false) return refused('ratings_empty', {file: 'ratings.csv'});
   for (const row of tables.ratings.rows) {
     const previous = ratings.get(row.code);
     if (previous && (previous.name !== row.name || previous.year !== row.year || previous.rating !== row.rating)) return refused('ratings_invalid', {rows: [{file: 'ratings.csv', record: row.record, reason: 'conflict'}]});

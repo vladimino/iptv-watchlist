@@ -7,6 +7,7 @@ import fs from 'node:fs';
 const MUTANTS=[
  ['a damaged ratings.csv is planned as if intact',"if (tables.ratings.invalidRows.length) return refused","if (false) return refused"],
  ['a contradicted rating row is accepted',"previous.rating !== row.rating)) return refused","false)) return refused"],
+ ['a header-only ratings.csv is accepted',"if (!tables.ratings.rows.length && ratingsStored !== false)","if (false)"],
  ['an older archive is accepted',"Date.parse(generatedAt) < last","false"],
  ['a removal ignores the age of the stored rating'," && Date.parse(effective.observedAt) < Date.parse(generatedAt)",""],
  ['an empty rating is written without a stored one',"if (value === null && !(","if (false && !("],
