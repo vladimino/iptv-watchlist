@@ -12,7 +12,7 @@
 
 ADR 0184 added a second way to write a trusted `letterboxd` claim: `src/canonical-letterboxd-claim.js` claims a lid on an existing Film after the Ratings domain has tied the lid to a TMDB movie. ADR 0241 later made the one Film admission write the claim of a verified lid in its own batch (`src/film-admission-unified.js`, provenance source `unified_admission`), and kept ADR 0184 as the repair path for historical Films.
 
-Since the Stage A flip the only proof the producer accepts is `planRelationalLetterboxdClaim` (`src/personal-claim-planner.js`). Unless the Film already holds the claim, it requires `personal_lineage` rows for both `lb-<lid>` and `tmdb-<n>` naming one Film, plus an accepted pair proof. In the current code, `recordLineage` (`src/personal-facts.js`) has no caller under `src/` or `scripts/`, and the only other statement that changes these rows is the Film reassignment (`src/personal-reassignment.js`), which moves them between Films.
+Since the Stage A flip the only proof the producer accepts is `planRelationalLetterboxdClaim` (`src/personal-claim-planner.js`). It requires (also when the Film already holds the claim) `personal_lineage` rows for both `lb-<lid>` and `tmdb-<n>` naming one Film, plus an accepted pair proof. In the current code, `recordLineage` (`src/personal-facts.js`) has no caller under `src/` or `scripts/`, and the only other statement that changes these rows is the Film reassignment (`src/personal-reassignment.js`), which moves them between Films.
 
 A production diagnosis of 24 December 2026 (aggregates only, supplied to the drafting of this record and not re-run by it) found:
 
@@ -65,6 +65,9 @@ Code removal only; it is reversible by restoring the code. No migration, flag, T
 - `src/canonical-film-external-ids-producer.js`, whose only importer is the claim module (check ADR 0133 before deleting);
 - `scripts/letterboxd-claim-producer-status.mjs` and the claim-planner entry of `scripts/personal-consumer-inventory.mjs`;
 - tests of the above and their entries in the test classification and mutation lists, keeping the veto and admission coverage;
+- the `claim_pending` preservation in the owner requeue (`src/personal-control.js`);
+- the `claim_alias_bridge` identity-evidence writer loses its only live producer: update `docs/runbooks/identity-evidence-writer-activation.md` (no schema removal is decided here);
+- the backfill link in `docs/runbooks/README.md`;
 - `docs/runbooks/letterboxd-claim-backfill.md` and the claim-producer descriptions in the architecture and reference documents;
 - the supersession marks on ADR 0184 and the registry.
 
