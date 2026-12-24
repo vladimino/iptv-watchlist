@@ -336,7 +336,7 @@ flowchart LR
     cards --> epoch["Epoch: one statement"]
 ```
 
-### Proposed, not implemented: favourite channels ([ADR 0294](../adr/0294-owner-favourite-channels-on-the-programme-section.md))
+### Accepted, not implemented: favourite channels ([ADR 0294](../adr/0294-owner-favourite-channels-on-the-programme-section.md))
 
 A star beside the channel name adds the selected channel to an «Избранное» category at the top of the tree, which lists only favourites with a show under the current filters. The list comes from its own `GET /api/channel-favourites`; while it cannot be read the category is absent and the star is disabled. Current behaviour is described above.
 

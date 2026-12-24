@@ -1,9 +1,9 @@
 # ADR 0294: favourite channels are a typed owner relation shown as a category of «Программа»
 
-**Status:** Proposed  
-**Original decision date:** unknown (not decided yet)  
+**Status:** Accepted  
+**Original decision date:** 2026-12-24  
 **Recorded at:** 2026-12-24  
-**Approval source:** not documented  
+**Approval source:** https://github.com/vladimino/iptv-watchlist/pull/2144#issuecomment-8035010934  
 **Related work:** [AIR-1010](https://trello.com/c/1VDS1F1c)  
 **Supersedes:** None. It adds to the sidebar of [ADR 0288](0288-programme-section-shows-one-channel-with-compact-cards.md) decision 2 and amends the default channel of its decision 3.  
 **Superseded by:** None
