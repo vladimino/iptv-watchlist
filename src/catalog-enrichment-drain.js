@@ -26,9 +26,8 @@ import {filmFailure,logFilmFailure} from './catalog-enrichment-producer.js';
 // leaves headroom for the D1 and orchestration calls of the same invocation. It is a conservative engineering placeholder, not a product limit: a Film that needs more resumes from its persisted state in the next run.
 export const BUDGET=Object.freeze({statements:6000,handoverAt:5000,reserve:1000,window:50,stepEstimate:150,unitEstimate:60,requests:400,requestsHandoverAt:350,
  // AIR-816: one drain step's Person signal admission stops at this share of the step's handover budget while Film work is due (ADR 0236 section 5: Person work takes a bounded share of a run). Not a quota: with no Film due it lapses.
- // AIR-1013: the floor follows the larger step slice (5 per 1,500 statements of handover, so 15 per 5,000).
  // AIR-1003: `personFloor` committed Person units run ahead of the Film pick while Person work is due (outside the ADR 0236 shares, which order every other pick); `demotedSignals` pending signals of demoted Persons are consumed ahead of the FIFO inbox.
- personSignalShare:1/3,personFloor:15,demotedSignals:10,demotedWindow:25,prioritySignals:10});
+ personSignalShare:1/3,personFloor:5,demotedSignals:10,demotedWindow:25,prioritySignals:10});
 // A fixed vocabulary for a swallowed Person lane failure: never a message, a payload or an id.
 const personFailureClass=error=>{const text=String(error?.message??'')+' '+String(error?.cause?.message??'');return /overloaded/i.test(text)?'d1_overloaded':/D1_|\bD1\b|SQLITE|database|no such/i.test(text)?'d1_error':'other';};
 const SAFE_CODE=/^[a-z0-9_]{1,60}$/i;

@@ -91,7 +91,7 @@ console.log('catalog enrichment person admission bound ok');
  for(const slice of slices){
   assert.ok(slice.filmUnits>0,'due background Films are worked in every slice: '+JSON.stringify(slice));
   // the AIR-1003 floor is outside the ADR 0236 shares; only the units past it are measured against the Films
-  assert.ok(slice.personUnits<=D.BUDGET.personFloor+Math.ceil(slice.filmUnits/3)+1,'Person units stay a bounded share: '+JSON.stringify(slice));
+  assert.ok(slice.personUnits<=STEP_BUDGET.personFloor+Math.ceil(slice.filmUnits/3)+1,'Person units stay a bounded share: '+JSON.stringify(slice));
  }
 }
 if(!APPLIED){
