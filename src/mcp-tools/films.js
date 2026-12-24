@@ -77,10 +77,12 @@ async function filmography(args,{env}){
  if(minimum===undefined){const answered=await read(limit,args.cursor);return payload(answered.status,answered.body);}
  // The filter runs on the server over whole source pages. A page is never larger than the room left, so `next` never skips a match.
  const films=[],scan={films:0,withoutPrediction:0,predictionUnavailable:0};
- let cursor=args.cursor,answered,pages=0;
+ let cursor=args.cursor,answered,pages=0,programme='complete';
  do{
   answered=await read(limit-films.length,cursor);
   if(answered.status!==200)return payload(answered.status,answered.body);
+  // One incomplete source page makes the whole answer incomplete: a later complete page proves nothing about it.
+  if(answered.body.programme?.state!=='complete')programme='incomplete';
   for(const film of answered.body.films){
    scan.films++;
    const rating=film.prediction?.predictedRating;
@@ -91,7 +93,7 @@ async function filmography(args,{env}){
   cursor=answered.body.next;
  }while(cursor&&films.length<limit&&++pages<FILMOGRAPHY_SCAN_PAGES);
  const {next,...body}=answered.body;
- return payload(200,{...body,films,minPredictedRating:minimum,scanned:scan,...(cursor?{next:cursor}:{})});
+ return payload(200,{...body,programme:{state:programme},films,minPredictedRating:minimum,scanned:scan,...(cursor?{next:cursor}:{})});
 }
 
 mcpPublish('/mcp/site',{instructions:'Films, Persons and taste: find an id with film_search or person_search first. Lists are paged: pass `next` (film_history: page.nextCursor) back as cursor. An unknown or unavailable fact is not zero, not watched and not unwatched.',tools:[
@@ -124,7 +126,7 @@ mcpPublish('/mcp/site',{instructions:'Films, Persons and taste: find an id with 
   const answered=await PersonPageRoute.personPageDetail(env,encodeURIComponent(args.personId));
   return payload(answered.status,answered.body);
  }),
- tool('person_filmography','Person filmography','Films of one person with watched, rating, Watchlist, programme and prediction marks, by year. status "unmarked" means no watched mark (check watched.coverage). minPredictedRating keeps films predicted at least that; `scanned` counts films left out because they have no readable prediction. A page can be short or empty while `next` is present: continue with it.',schema({
+ tool('person_filmography','Person filmography','Films of one person with watched, rating, Watchlist, programme and prediction marks, by year. status "unmarked" means no watched mark (check watched.coverage). prediction.state "stored" means freshness is unchecked and the number may be stale, minPredictedRating included: confirm with film_prediction before relying on it. minPredictedRating keeps films predicted at least that; `scanned` counts films left out because they have no readable prediction. A page can be short or empty while `next` is present: continue with it.',schema({
   personId:PERSON_ID,role:oneOf(['actor','director'],'Role.'),status:oneOf(['watched','unmarked'],'Watched mark.'),watchlist:bool('Only Watchlist films.'),programme:bool('Only films in the programme.'),
   minPredictedRating:{type:'number',minimum:0.5,maximum:5,description:'Predicted rating from.'},order:oneOf(['new','old'],'By year.'),limit:int(1,50,'Page size, default 25.'),cursor:str(2000,'`next` of the previous page.'),
  },['personId']),filmography),

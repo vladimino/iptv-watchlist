@@ -2,6 +2,7 @@
 // Parity is checked against the site's own HTTP answer of the same Worker. Synthetic data only; no network, no provider.
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
+import vm from 'node:vm';
 import * as L from './prediction-p17e-bundle-lib.mjs';
 import {canonize,credit,ownerName,reindex,seedPerson} from './support/person-search-fixture.mjs';
 import {normalizeFilmSearchText} from '../src/domain/film-search.js';
@@ -91,6 +92,19 @@ assert.equal(four.next,undefined);
 const walked=[];let cursor;
 do{const page=await ok('person_filmography',{...wanted,limit:1,...(cursor?{cursor}:{})});assert.ok(page.films.length<=1);walked.push(...page.films.map(film=>film.filmId));cursor=page.next;}while(cursor);
 assert.deepEqual(walked,[F(6),F(1)]);
+
+// A stored mark is unchecked: the tool says so to the client. The programme state covers every source page, not only the last one.
+assert.match(listed.result.tools.find(tool=>tool.name==='person_filmography').description,/"stored" means freshness is unchecked.*film_prediction/);
+const route=vm.runInContext('PersonPageRoute',bundle.world),real=route.personPageFilmography;
+for(const incompletePage of [1,2]){
+ const states=[];
+ route.personPageFilmography=async(...args)=>{const answer=await real(...args);states.push(answer.body.programme.state);const state=states.length===incompletePage?'incomplete':'complete';return {...answer,body:{...answer.body,programme:{state}}};};
+ const merged=await ok('person_filmography',{...wanted,limit:2});
+ assert.ok(states.length>2,'several source pages');assert.equal(merged.programme.state,'incomplete','page '+incompletePage);
+}
+route.personPageFilmography=async(...args)=>{const answer=await real(...args);return {...answer,body:{...answer.body,programme:{state:'complete'}}};};
+assert.equal((await ok('person_filmography',{...wanted,limit:2})).programme.state,'complete');
+route.personPageFilmography=real;
 
 // Taste profile: the body of the site route.
 same(await ok('taste_profile'),await http('/api/enrichment/profile'));
