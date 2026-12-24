@@ -613,7 +613,10 @@ async function recentWorld({cast=3,addedAt=T,member=true}={}){
   url=String(url);
   if(url==='https://boxd.it/abc')return res(301,'',{location:'https://letterboxd.com/film/f-abc/'});
   if(url==='https://letterboxd.com/film/f-abc/')return res(200,lbPage('abc',540,cast));
-  const got=await base(url,init),id=/movie\/(\d+)/.exec(url)?.[1];if(id&&!order.includes(Number(id)))order.push(Number(id));return got;
+  const got=await base(url,init),id=/movie\/(\d+)/.exec(url)?.[1];if(id&&!order.includes(Number(id)))order.push(Number(id));
+  // ADR 0269 amendment 2026-12-24: the credits of a movie with a TMDB id come from TMDB, so the added Film's cast size is the TMDB answer's
+  if(id==='540')return res(200,JSON.stringify({...movie(540),credits:{cast:Array.from({length:cast},(_,i)=>({id:540000+i,name:'A'+i,order:i})),crew:[{id:5401,name:'D',job:'Director'}]}}));
+  return got;
  };
  return {w,up,order};
 }
@@ -633,7 +636,7 @@ const recentDrain=(w,up,over={})=>drain(w,up,{tools:lbTools,handoff:settledReade
 { // the stuck shape: core and titles settled, only the credits rows left due, no occurrence
  const {w,up}=await recentWorld();
  await recentDrain(w,up,{maxFilms:1});
- sql(w.file,"DELETE FROM film_person_credit WHERE film_id='film:tmdb:540';UPDATE catalog_enrichment_state SET status='due',reason=NULL,expected_json=NULL,retry_at=NULL WHERE film_id='film:tmdb:540' AND part='credits' AND source='letterboxd';");
+ sql(w.file,"DELETE FROM film_person_credit WHERE film_id='film:tmdb:540';UPDATE catalog_enrichment_state SET status='due',reason=NULL,expected_json=NULL,retry_at=NULL WHERE film_id='film:tmdb:540' AND part='credits' AND source='tmdb';");
  assert.deepEqual(await addressedOf(w),['film:tmdb:540']);
  const out=await recentDrain(w,up,{maxFilms:1});
  assert.equal(out.counts.addressed,1,JSON.stringify(out.counts));

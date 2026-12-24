@@ -146,13 +146,16 @@ function CORE_ALL(waiting,reason){return P.CORE_FIELDS.every(field=>waiting[fiel
 // ---- credits ----
 {
  const lb=n=>Array.from({length:n},(_,i)=>({role:'actor',key:'slug'+i,name:'A'+i}));
- assert.deepEqual(P.creditSource([],['letterboxd','tmdb','wikidata']),{source:'letterboxd',gap:null},'no credits: Letterboxd if anchored');
+ // ADR 0269 amendment 2026-12-24: TMDB is primary whenever applicable; the gap stays visible and never freezes writes
+ assert.deepEqual(P.creditSource([],['letterboxd','tmdb','wikidata']),{source:'tmdb',gap:null},'no credits: TMDB even with a Letterboxd anchor');
  assert.deepEqual(P.creditSource([],['tmdb','wikidata']),{source:'tmdb',gap:null});
- assert.deepEqual(P.creditSource(['person:actor/a'],['letterboxd','tmdb']),{source:'letterboxd',gap:null},'the namespace of the existing credits decides');
+ assert.deepEqual(P.creditSource([],['letterboxd']),{source:'letterboxd',gap:null},'no TMDB anchor (a TMDB TV id is not one)');
+ assert.deepEqual(P.creditSource(['person:actor/a'],['letterboxd','tmdb']),{source:'tmdb',gap:null},'stored Letterboxd entries do not keep Letterboxd');
+ assert.deepEqual(P.creditSource(['person:actor/a','person:tmdb_director/2'],['letterboxd','tmdb'],{publishedSource:'letterboxd'}),{source:'tmdb',gap:'credits_other_namespace'},'a published source alone does not decide: the producer says whether Letterboxd is kept');
+ assert.deepEqual(P.creditSource(['person:actor/a'],['letterboxd','tmdb'],{letterboxdKept:true}),{source:'letterboxd',gap:null},'credits Letterboxd already answered are kept');
+ assert.deepEqual(P.creditSource([],['letterboxd','tmdb'],{tmdbEmpty:true}),{source:'letterboxd',gap:null},'a verified empty TMDB list');
  assert.deepEqual(P.creditSource(['person:tmdb_actor/1'],['letterboxd','tmdb']),{source:'tmdb',gap:null});
  assert.deepEqual(P.creditSource(['person:tmdb_actor/1'],['letterboxd']),{source:null,gap:null},'that source is not applicable: nothing is written');
- assert.deepEqual(P.creditSource(['person:actor/a','person:tmdb_director/2'],['letterboxd','tmdb']),{source:'letterboxd',gap:'credits_other_namespace'},'mixed extras: Letterboxd when applicable, gap visible, writes not frozen');
- assert.deepEqual(P.creditSource(['person:actor/a','person:tmdb_director/2'],['letterboxd','tmdb'],{publishedSource:'tmdb'}),{source:'tmdb',gap:'credits_other_namespace'},'a published C1 plan is not switched because extras of the other namespace exist');
  assert.deepEqual(P.creditSource(['person:actor/a','person:tmdb_director/2'],['tmdb']),{source:'tmdb',gap:'credits_other_namespace'},'mixed extras: the only applicable source');
  assert.deepEqual(P.creditSource(['person:actor/a','person:tmdb_director/2'],['wikidata']),{source:null,gap:'credits_other_namespace'},'mixed extras with no applicable credit source stay a typed gap');
  const exp=P.expectedCredits('letterboxd',[...lb(3),{role:'director',key:'dir',name:'D'},{role:'actor',key:null,name:'Name Only',nameOnly:true},{role:'actor',key:'slug0'},{role:'producer',key:'p'}]);
