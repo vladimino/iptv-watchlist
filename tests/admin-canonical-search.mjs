@@ -16,7 +16,8 @@ import {Reader, root, sqlite, T, file, corpus, counters, rowStats, env, get, adm
   assert.equal(answer.body.contract, 'film-search/1', 'the reader contract passes through unchanged');
   assert.deepEqual(answer.body.items.map(item => item.filmId), ['film:n1'], 'a Film with no membership, no show and no rating is found by its canonical title');
   assert.equal(answer.body.items[0].inWatchlist, false);
-  const main = await Reader.filmSearchResponse(env, {q: 'нигде'}, {});
+  // Both routes inject the availability domain (AIR-856), so the capability tables match.
+  const main = await Reader.filmSearchResponse(env, {q: 'нигде'}, {availability: () => assert.fail('a basic request reads no availability')});
   const {work: adminWork, ...adminBody} = answer.body, {work: mainWork, ...mainBody} = main.body;
   assert.deepEqual(adminBody, mainBody, 'Admin and Main answer one request with the same body (the per-request work accounting aside)');
   assert.equal(adminWork.plan, mainWork.plan);

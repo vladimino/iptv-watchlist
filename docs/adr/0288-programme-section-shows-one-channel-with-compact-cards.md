@@ -5,6 +5,8 @@
 **Recorded at:** 2026-12-23
 **Approval source:** https://github.com/vladimino/iptv-watchlist/pull/2071#issuecomment-8009067566
 **Amendment 1:** Accepted 2026-12-23 (AIR-1044); [Approval source](https://github.com/vladimino/iptv-watchlist/pull/2090#issuecomment-8012419146); see [Amendment 1](#amendment-1-2026-12-23-the-tree-lists-only-channels-with-a-matching-show)  
+**Amendment 2:** Accepted 2026-12-24 (AIR-1044); [Approval source](https://github.com/vladimino/iptv-watchlist/pull/2119#issuecomment-8029991198); see [Amendment 2](#amendment-2-2026-12-24-the-selected-channel-stays-visible)  
+**Amendment 3:** Accepted 2026-12-24 (AIR-1044); [Approval source](https://github.com/vladimino/iptv-watchlist/pull/2126#issuecomment-8032089513); see [Amendment 3](#amendment-3-2026-12-24-what-can-be-watched-is-bright-no-bell-on-a-card)  
 **Related work:** [AIR-1044](https://trello.com/c/UWepTRcF)
 **Supersedes:** None. It amends decisions 1, 4, 5 and 7 of [ADR 0284](0284-programme-section-choose-films-by-tv-channel.md).
 **Superseded by:** None
@@ -16,10 +18,10 @@ The owner saw the delivered «Программа» section of ADR 0284 and accep
 ## Decision
 
 1. **Navigation order**, everywhere it exists: «Главная», «Программа», «Фильмы», «Люди», «События».
-2. **Sidebar:** channel search; two segmented filters «В Watchlist» and «Просмотрено», each «Все / Да / Нет», default «Все»; a header «Все каналы» styled as a category, which is not a selection and collapses or expands every category; collapsible categories with distinct uppercase header rows, channels indented. The selected channel is marked by a background tint and lime text. Its category is open initially. Amended by [Amendment 1](#amendment-1-2026-12-23-the-tree-lists-only-channels-with-a-matching-show).
+2. **Sidebar:** channel search; two segmented filters «В Watchlist» and «Просмотрено», each «Все / Да / Нет», default «Все»; a header «Все каналы» styled as a category, which is not a selection and collapses or expands every category; collapsible categories with distinct uppercase header rows, channels indented. The selected channel is marked by a background tint and lime text. Its category is open initially. Amended by [Amendment 1](#amendment-1-2026-12-23-the-tree-lists-only-channels-with-a-matching-show) and [Amendment 2](#amendment-2-2026-12-24-the-selected-channel-stays-visible).
 3. **The feed always shows exactly one channel.** `/guide` without `?channel=` selects the last chosen channel (kept in browser storage), else the first channel of the first category, and writes it into the address. `?channel=<channel_id>` stays the permanent link.
 4. **Header:** «Программа» and the live availability window of the loaded index («Архив с … · Программа до …»). No intro text and no «Обновить» button; the index is still read again on return to a hidden tab. Paging buttons are «Более ранние» and «Более поздние». Days have prominent separators with a rule.
-5. **Compact card** (about 130 px on a desktop, five on a 1400×850 screen): time column, small poster (64×96, 52×78 on a phone), title with year, runtime and genres, synopsis clamped to two lines, one line of director and cast with person links, «Ещё»/«Свернуть». A status only on the show on air («В эфире · запись ≈ HH:MM», a progress bar, a lime border); no status for past or future shows, no channel name, no «Прогноз сейчас недоступен» line. Past cards are dimmer. Existing mood chips, personal rating, forecast and the «started» control stay, compactly.
+5. **Compact card** (about 130 px on a desktop, five on a 1400×850 screen): time column, small poster (64×96, 52×78 on a phone), title with year, runtime and genres, synopsis clamped to two lines, one line of director and cast with person links, «Ещё»/«Свернуть». A status only on the show on air («В эфире · запись ≈ HH:MM», a progress bar, a lime border); no status for past or future shows, no channel name, no «Прогноз сейчас недоступен» line. Past cards are dimmer (replaced by [Amendment 3](#amendment-3-2026-12-24-what-can-be-watched-is-bright-no-bell-on-a-card)). Existing mood chips, personal rating, forecast and the «started» control stay, compactly.
 6. **Filters work over the whole feed of the channel**, including paging, anchoring and restore on Back and reload. Sidebar channel and category counters count only the shows that match. An empty result says «На этом канале нет показов под выбранные фильтры.»
 7. **Phone** (at most 760 px): a button «<channel> · фильтры» opens the sidebar.
 
@@ -44,3 +46,18 @@ The window of the index, the reads, show and Film identity, the effective rows, 
 ## Amendment 1 (2026-12-23): the tree lists only channels with a matching show
 
 Owner request after first use. A channel whose counter is 0 is not listed in the sidebar tree, nor is a category left without a channel. The selected channel stays listed, and an uncounted «Особо жду» list («—») hides nothing.
+
+## Amendment 2 (2026-12-24): the selected channel stays visible
+
+Owner feedback: with the categories closed the selected channel could not be told. The selected channel is named above the feed, under the availability window; the category that holds it is marked as selected, open or closed. «Все каналы» is a header with the total under the filters and no longer collapses or expands the categories (amends item 2).
+
+## Amendment 3 (2026-12-24): what can be watched is bright; no bell on a card
+
+**Status:** Accepted 2026-12-24. [Approval source](https://github.com/vladimino/iptv-watchlist/pull/2126#issuecomment-8032089513). Card: [AIR-1044](https://trello.com/c/UWepTRcF).
+
+- A show that has started is in the archive and its card is bright; a show that has not started is dimmed. The show on air keeps its status, bar and lime border.
+- Until a show ends, on air included, its card carries the hourglass of the «Скоро» films in its top right corner, not on the poster.
+- No «оригинальное название» line under a title.
+- One badge in the corner of a card: my rating, else the forecast with its confidence, drawn as a dashed outline so that the two are not confused; the forecast chip beside the facts is gone.
+- No «Особо жду» bell on the card: the bell is for waiting until a catalog Film appears in the programme ([ADR 0285 Amendment 4](0285-anticipated-films-are-a-separate-owner-preference.md#amendment-4-2026-12-24-no-bell-on-the-программа-cards)). The «Особо жду» filter of the section stays. This replaces the bell part of «Kept from ADR 0285 Amendment 1».
+

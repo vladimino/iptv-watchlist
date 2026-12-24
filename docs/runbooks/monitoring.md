@@ -1,18 +1,30 @@
 # Production monitor and incident response
 
+> **MCP location ([AIR-1093](https://trello.com/c/NECmexXs)):** `prediction_queue_overview`, `epg_status`, `epg_pipeline_status`, `ratings_sync_status` are on [`/mcp/ops`](../reference/api/mcp.md#mcpops-operators-and-diagnostics) (connector `IPTV MCP Ops`), not on `/mcp`.
+
 For [AIR-349](https://trello.com/c/VUyampoh) and [ADR 0095](../adr/0095-cloudflare-native-production-monitor.md). The monitor only diagnoses and reports; it never recovers anything. Every activation step below needs the owner's separate approval.
 
 ## What it is and is not
 
 A tick on the existing hourly cron that reads the stored status of EPG, Discovery, Ratings and the prediction queue, judges it, keeps its control state in D1 and sends actionable alerts to the one channel the owner selected: a generic HTTPS webhook or the Telegram Bot API. It is independent of ChatGPT. It is **not** an availability check: a Worker cannot see its own total outage or a Cloudflare-wide outage. That needs an external dead-man service pinged by `MONITOR_HEARTBEAT_URL`.
 
-**Silence on failure ([ADR 0272](../adr/0272-monitor-control-state-in-d1-and-silence-when-d1-is-unavailable.md), AIR-1017).** A D1 outage or invalid Monitor state sends **no alert**; the only signal is the external dead-man service noticing a missed ping. The owner observed it alert: the check «IPTV Watchlist - Monitor Heartbeat» (period 1 hour) reported DOWN on 16 December 2026 after `MONITOR` was turned off. Its grace value is unknown; with a short grace one failed tick raises DOWN. The Worker log carries one fixed code: `monitor_state_unavailable`, `monitor_state_invalid` or `monitor_import_refused`. Repairing Monitor rows or the legacy object is a separate owner-approved operation.
+**Silence on failure ([ADR 0272](../adr/0272-monitor-control-state-in-d1-and-silence-when-d1-is-unavailable.md), AIR-1017).** A D1 outage or invalid Monitor state sends **no alert**; the only signal is the external dead-man service noticing a missed ping. The owner observed it alert: the check «IPTV Watchlist - Monitor Heartbeat» (period 1 hour) reported DOWN on 16 December 2026 after `MONITOR` was turned off. Its grace value is unknown; with a short grace one failed tick raises DOWN. The Worker log carries one fixed code: `monitor_state_unavailable`, `monitor_state_invalid` or `monitor_not_imported` (the control row has no `imported_at`). Repairing Monitor rows is a separate owner-approved operation; for `monitor_not_imported` see [below](#fresh-or-restored-database).
 
-## Cutover to D1 (AIR-1017, one deployment)
+## R2 retirement and rollback (ADR 0272 node N5, AIR-1019)
 
-1. Before the merge that deploys it: the operator takes a copy of `monitor/state.json`, and reads back a valid `epg/catalog-poster-weekly.json` (without one the footer reads `lost`).
-2. The merge needs the owner's GO. The first tick imports open incidents, undelivered messages and clocks, then leaves the object as an import mark. Read `GET /api/monitor/status`: `stored: true`, a fresh `heartbeatAt`.
-3. Rollback: the older Worker starts from the mark (empty state, so a still-open problem may alert again). Rolling forward imports what it wrote.
+The one-time import from `monitor/state.json` is removed: the runtime neither reads nor writes the object. **Rolling back to a Worker older than AIR-1017 (before D1) is forbidden**: it would write a document nobody imports, and rolling forward again would reuse stale D1 rows. Roll back only to a D1 runtime, or set `MONITOR=off`.
+
+The object `monitor/state.json` was deleted from the R2 bucket `iptv` on 24 December 2026, after a successful D1 tick. No deletion is owed. This runbook records nothing about the operator copy taken before the cutover.
+
+## Fresh or restored database
+
+Migration 0094 seeds the `monitor_control` row with `imported_at` and `import_source` empty. The runtime fails closed on such a row: a tick logs `monitor_not_imported`, writes and sends nothing and skips the dead-man ping, and `GET /api/monitor/status` shows `stored: false`. To start the Monitor on an **empty or fresh** database, run once:
+
+```sql
+UPDATE monitor_control SET imported_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), import_source = 'manual:empty-database' WHERE id = 1 AND imported_at IS NULL;
+```
+
+**Warning.** This statement accepts whatever the two tables hold as the true state. On a **restored** database first read `SELECT issue_key, phase, msg_kind, msg_queued_at, last_sent_at FROM monitor_incident ORDER BY issue_key;`. Stale rows are resumed: the Monitor may send their pending messages, reminders or recoveries. An empty table means an empty start: earlier incidents are forgotten and a condition that still holds alerts again. What to keep or remove is the owner's decision. On production this write needs the owner's explicit approval. It does not repair a missing control row (`monitor_state_invalid`).
 
 ## Activation order (each needs an owner GO)
 
@@ -65,7 +77,7 @@ The stall and the incident differ on purpose: the monitor may notice a stall hou
 
 ## Cost, retention and privacy
 
-When `on`, one tick is a handful of small R2 and D1 reads, a few D1 writes, one R2 read of the import mark and at most the alerts and one ping; when `off` it does nothing. The state is one control row and one row per open incident. Messages and state hold no titles, ratings, credentials or private records.
+When `on`, one tick is a handful of small R2 and D1 reads, a few D1 writes, at most the alerts and one ping; when `off` it does nothing. The state is one control row and one row per open incident. Messages and state hold no titles, ratings, credentials or private records.
 
 ## Telegram delivery problems
 

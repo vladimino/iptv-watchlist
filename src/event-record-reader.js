@@ -185,7 +185,7 @@ const limitOf=value=>{
 
 // ---- the feed ---------------------------------------------------------------------------------------------------------------
 // readEventFeed(env, {cursor, type, limit, titles}) -> {events, cursor, head:{seq}}. cursor null when exhausted.
-export async function readEventFeed(env,{cursor=null,type=null,limit=null,titles=null}={}){
+export async function readEventFeed(env,{cursor=null,type=null,limit=null,titles=null,filmIds=null}={}){
  const after=decodeEventCursor(cursor),size=limitOf(limit);
  if(type!=null&&!TYPE.test(String(type)))throw fault('invalid_type');
  await requireD1Route(env);
@@ -193,6 +193,8 @@ export async function readEventFeed(env,{cursor=null,type=null,limit=null,titles
  const where=[],binds=[];
  if(after!==null){where.push('sort_key > ?');binds.push(after);}
  if(type!=null){where.push('type = ?');binds.push(String(type));}
+ // AIR-1087: only Events that reference one of these canonical Films (any role) in their current generation.
+ if(filmIds!==null){where.push('EXISTS (SELECT 1 FROM event_ref r WHERE r.event_id=event_record.id AND r.gen=event_record.gen AND r.film_id IN (SELECT value FROM json_each(?)))');binds.push(JSON.stringify(filmIds));}
  const sql="SELECT "+PARENT_COLUMNS+" FROM event_record"+(where.length?' WHERE '+where.join(' AND '):'')+" ORDER BY sort_key LIMIT "+(size+1);
  const [probe,head,parents]=await batch(db,()=>[db.prepare(PROBE_SQL).bind(),db.prepare(HEAD_SQL).bind(),db.prepare(sql).bind(...binds)]);
  requireActive(probe);

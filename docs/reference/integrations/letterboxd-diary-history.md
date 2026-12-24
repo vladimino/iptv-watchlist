@@ -15,7 +15,7 @@ The routine source is the profile RSS feed ([ADR 0275](../../adr/0275-letterboxd
 - **No duplicate Film:** a movie no Film claims by TMDB id is **not** admitted (counted `unresolved`) when an item with that movie id has a stored viewing, or its slug is tied to a stored entry, a `letterboxd_slug` claim, a lid-only admission (`film_lid_admission`) or a Film's Letterboxd permalink (`film_metadata.url`). Nothing is tied by title. **Limit:** a Film known only by a lid with none of these slug records cannot be tied from stored data, and the movie would be admitted again.
 - **Film:** `tmdb:movieId` is resolved to `film.id` through the trusted, non-conflicting `tmdb` claim (`src/letterboxd-diary-feed.js`). A movie no Film claims is admitted through canonical Film admission from the verified TMDB movie (proof kind `letterboxd_diary_tmdb`, claim source `letterboxd_diary`; documentaries, concerts and adult titles are not admitted). The entry's `lid` is the Film's one trusted Letterboxd id, or none. No Letterboxd film page is read and nothing is guessed from a title or slug.
 - **Not stored:** a TV item (`counts.tv`), and a movie that cannot be resolved or admitted now (`counts.unresolved`). Each is tried again while it stays in the feed.
-- **Window and gaps:** the feed holds the latest entries (10 observed), without paging. When the history is not empty and no viewing id of the feed is already stored, the read still succeeds, and the run and its ratings Event record `feed_gap {lastStoredDate, feedOldestDate, feedNewestDate}`, written to the run record before the history. A gap is filled from the owner's export. Absence from the feed proves nothing, and an edit of an entry that has left the window is not seen.
+- **Window and gaps:** the feed holds the latest entries (10 observed), without paging. When the history is not empty, no viewing id of the feed is already stored and no item of it falls on a Film and date of a `day:` entry (a day the [archive import](letterboxd-export.md#import-job) or the old page reader stored), the read still succeeds, and the run and its ratings Event record `feed_gap {lastStoredDate, feedOldestDate, feedNewestDate}`, written to the run record before the history. A gap is filled from the owner's export. Absence from the feed proves nothing, and an edit of an entry that has left the window is not seen.
 
 ## Records — `letterboxd/diary/history.json`
 
@@ -39,7 +39,7 @@ The routine source is the profile RSS feed ([ADR 0275](../../adr/0275-letterboxd
 Every entry written from the feed also names its Film (`filmId`); in D1 that is the row's `film_id`, and `identity_lid` may be empty.
 
 **Merge rules:**
-- **Across both key bases (ADR 0275 decision 3).** Before merging, the stored entries of the same Film and watched date are looked up. A feed item whose key is not stored is a `conflict` and changes nothing when that Film and date already have a `day:` entry, or when it is a review item and they have any entry. A key stored under another Film is a `conflict` too. A refused item proves no fact.
+- **Across both key bases (ADR 0275 decision 3, changed by [ADR 0292](../../adr/0292-letterboxd-archive-import-is-one-server-side-job.md) section 5).** Before merging, the stored entries of the same Film and watched date are looked up. A feed item with a new key takes one viewing over from a `day:` entry of that Film and date, in the same write: the entry loses one viewing and its unattributable ratings, and is removed at zero. A review item takes over the same way (the count of the day does not change, so its unverified number cannot double it). When no `day:` entry has a viewing left, a review item is a `conflict` and changes nothing if that Film and date have any entry. A key stored under another Film is a `conflict` too. A refused item proves no fact. An item that was a second viewing logged after the export leaves the day one short until the next import.
 - **A new key** is added.
 - **A known viewing id** keeps its identity. A row with another lid or date under the same id is counted as a `conflict` and changes nothing.
 - **A day entry's count only grows.** A cut read (lower bound) never lowers it. A page shift or a row repeated by a diary change between two page requests never adds a viewing, because a day is counted within one page, never summed across pages. A count grown by an uncertain read sets `viewingsCertain` back to false. A certain count below the stored count, certain or not, is a `conflict` and changes nothing, so a stored lower bound is never turned into a false exact count. Ratings and re-watch rows follow the latest certain read.
@@ -77,7 +77,7 @@ Every entry written from the feed also names its Film (`filmId`); in D1 that is 
   - **Per-page joins.** The separate run joins progress after each page; such a join carries no `lastAttemptAt` and never wins the diagnostics. On a version 1 cursor it writes nothing.
 - **No write turns a merge-form cursor back into version 1.** A cursor found at version 1 after the migration recorded it is reported `migration: regressed` by `ratings_sync_status`.
 
-**Coverage limit.** A bulk back-dated log or many missed slots can exceed the feed window. `feed_gap` is the only automatic signal; those viewings come from the owner's export, which this path does not import. `reachedEnd` is not a claim of a full scan.
+**Coverage limit.** A bulk back-dated log or many missed slots can exceed the feed window. `feed_gap` is the only automatic signal; those viewings come from the owner's export, through the [archive import](letterboxd-export.md#import-job). `reachedEnd` is not a claim of a full scan.
 
 ## In the ratings run
 
@@ -111,7 +111,6 @@ After the history commit, the films of the read become facts, by Film: keyed by 
 - **Batch writer.** `LetterboxdFacts.applyDiaryEvidence` writes one batch per page:
   - one links compare-and-swap;
   - one record compare-and-swap per film whose derived view index does not already show the same watched and rating;
-  - one `ratings_view` projection through the ratings domain.
 - **Failure.** A failed write stops the run (`stopReason: after_page:<message>_page_1`), so the next run reads the feed again.
 - **Removal events.** They get the proved ratings first, as the film's effective rating. The removal lookup then runs only for removed films without one. A stored rating without diary proof does not spare the lookup.
 

@@ -92,6 +92,7 @@ const FILE_SITES={
  'src/admin/film-title-route.js':{r2:1,wrapper:0,dynamic:0},
  'src/admin/letterboxd-archive-apply.js':{r2:2,wrapper:0,dynamic:1}, // AIR-558: -1 write, the candidates-rollback marker of the retired archive rollback
  'src/admin/person-name-route.js':{r2:1,wrapper:0,dynamic:1},
+ 'src/mcp-admin-actions.js':{r2:2,wrapper:0,dynamic:1},   // AIR-1089: the confirmation issued by admin_execute (admin/actions/mcp/v1/<idempotencyKey>.json, create-only) and its executedAt mark on the same key; not a projector input
  'src/canonical-producer-events.js':{r2:1,wrapper:0,dynamic:1},   // AIR-594 / ADR 0208: the immutable canonical_producer events (events/items/<reverse-timestamp>-<id>.json, create-only) put by the hourly drain from the D1 outcome rows; not a projector input; the hourly Producer reconcile only
  'src/catalog-poster-weekly.js':{r2:2,wrapper:0,dynamic:1},   // ADR 0179 (AIR-543): the weekly poster checkpoint (epg/catalog-poster-weekly.json) and the immutable catalog_posters events (events/items/<reverse-timestamp>-<id>.json); neither is a projector input
  'src/letterboxd-sync.js':{r2:1,wrapper:0,dynamic:1},   // ADR 0186: the create-only put of a slot Event (events/items/..., not a projector input)
@@ -111,7 +112,6 @@ const FILE_SITES={
  'src/letterboxd-rated-candidates.js':{r2:1,wrapper:0,dynamic:0}, // ADR 0246 G5: -1 r2 and -1 dynamic, retired letterboxd/imports/registry.json projection; remaining put is the candidate/admissions CAS. Not an enrichment projector input
  'src/letterboxd-ratings.js':{r2:1,wrapper:6,dynamic:6}, // AIR-604: +2 wrappers and +2 dynamic, both on REMOVAL_LOOKUP_KEY (an existing queue key, not a projector input): the pause extension (pausedUntil = max) and the release of a claim after a mid-flight cooldown skip. AIR-79 D-3: -1 wrapper and -1 dynamic, the migration witness write of the removed migrate(); the ratings queue and cursor writers are not projector inputs
  'src/metadata-cache.js':{r2:1,wrapper:0,dynamic:0},
- 'src/monitor.js':{r2:1,wrapper:0,dynamic:0},
  'src/owner-review-d1.js':{r2:1,wrapper:0,dynamic:0}, // ADR 0162: -1 r2, the env.BUCKET.put of the retired mode-r2 commit; only the mirror put after a d1 commit remains
  'src/prediction-d1.js':{r2:3,wrapper:0,dynamic:0}, // ADR 0162: -2 r2, the mirror put of the retired revert toolchain (putSent) and its repair write; the D1 mirror put and the stand-in queue and lease puts remain
  // AIR-571 (C3, M1 adds putStandaloneWatchlistRoot with one more direct conditional put: r2 5): the root `watchlist.json` mirror has one guarded writer, putWatchlistRoot (two direct conditional puts of the root key: the first write of an absent object and the compare-and-swap of an existing one);
@@ -162,14 +162,14 @@ const classes={
  'takeDiscoveryLease@src/discovery.js':'discovery file (the legacy R2 lease record)',
  'writeObservationIndex@src/discovery.js':'discovery file',
  'diCommitShard@src/admin/discovery-recovery.js':'admin recovery, after renewDiscoveryLease',
- 'diConfirm@src/admin/discovery-recovery.js':'admin recovery, after renewDiscoveryLease',
- 'diExecute@src/admin/discovery-recovery.js':'admin recovery, after renewDiscoveryLease',
+ 'diConfirmApply@src/admin/discovery-recovery.js':'admin recovery, after renewDiscoveryLease',
+ 'diExecuteApply@src/admin/discovery-recovery.js':'admin recovery, after renewDiscoveryLease',
  'diReconcileRunning@src/admin/discovery-recovery.js':'admin recovery, after renewDiscoveryLease',
  'diRetarget@src/admin/discovery-recovery.js':'admin recovery, after renewDiscoveryLease',
  'drActionWrite@src/admin/discovery-recovery.js':'admin recovery action receipt (not a projector input)',
- 'drExecute@src/admin/discovery-recovery.js':'admin recovery, after renewDiscoveryLease',
+ 'drExecuteApply@src/admin/discovery-recovery.js':'admin recovery, after renewDiscoveryLease',
  'drRefreshIndex@src/admin/discovery-recovery.js':'admin recovery observation index (not a projector input)',
- 'peExecute@src/admin/discovery-recovery.js':'admin recovery policy-exclude receipt (not a projector input)',
+ 'peExecuteApply@src/admin/discovery-recovery.js':'admin recovery policy-exclude receipt (not a projector input)',
  // The generic writers: the key comes from the caller, which is classified above; an owned key is D1-routed.
  'saveJSONUnbracketed@src/worker.js':'the body of saveJSON (an events/ journal key runs inside the C2 in-flight bracket first); same classification as saveJSON',
  'putStoredJson@src/worker.js':'generic writer: titles.json/people.json freeze at BUCKET.put, else R2',

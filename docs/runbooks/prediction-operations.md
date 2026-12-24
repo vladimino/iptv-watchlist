@@ -1,5 +1,7 @@
 # Prediction schedule and run diagnostics
 
+> **MCP location ([AIR-1093](https://trello.com/c/NECmexXs)):** `prediction_queue_overview`, `prediction_pending`, `prediction_film_diagnostics`, `epg_status`, `epg_pipeline_status` are on [`/mcp/ops`](../reference/api/mcp.md#mcpops-operators-and-diagnostics) (connector `IPTV MCP Ops`), not on `/mcp`.
+
 > **Operator procedure:** safe verified status and queue diagnostics are standing-authorized L0 under [authorization policy](../process/authorization-and-escalation.md). Do not launch extra production predictions, clear/reset leases or edit Scheduled Tasks without the appropriate existing L2 execution contract or owner-approved L3 plan. This document grants no new automatic model runs.
 
 [Prediction-runner API contract](../reference/api/prediction-runner.md). Expected task behavior and hourly discovery catch-up are defined in [Scheduled Tasks](../reference/scheduled-tasks.md); verify actual settings in the live registry.

@@ -25,8 +25,17 @@ export function feedPage(viewings,user='fixture'){
   return feedItem({...item,user,viewing:item.viewing??String(5_000_000_000+Number(tmdbOf(base+'|'+n)))});
  }));
 }
-// The resolver seam for vm tests without a canonical store: the Film of a fixture id is the Film of its lid.
-export const stubDiaryFeed={async resolveFeedFilms(env,rows){return rows.map(row=>{const lid=lidOfTmdb(row.tmdb);return lid?{filmId:'film:'+lid,lid}:null;});}};
+// The resolver seam for vm tests without the real resolver: the Film of a fixture id is the Film of its lid. On a migrated D1 it answers only for a Film that exists, as the real resolver does.
+export const stubDiaryFeed={async resolveFeedFilms(env,rows){
+ const out=[];
+ for(const row of rows){
+  const lid=lidOfTmdb(row.tmdb),id='film:'+lid;
+  let known=!!lid;
+  if(known&&env?.DB?.prepare){try{known=!!await env.DB.prepare('SELECT 1 FROM film WHERE id=?').bind(id).first();}catch{/* no film table: the plain stand-in */}}
+  out.push(known?{filmId:id,lid}:null);
+ }
+ return out;
+}};
 // Canonical claims for tests that run the real resolver on a migrated D1 (`db.sql`).
 export function seedDiaryFilms(db,lids){
  for(const lid of lids){

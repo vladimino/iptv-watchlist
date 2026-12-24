@@ -43,7 +43,7 @@ const registered=[];const registeredNow=()=>registered.length>0;
 const puts=[];const r2=new Map();
 const ctx=vm.createContext({RatingsD1,LetterboxdAdmissionAuthority,JSON,Object,Number,Promise,Error,Date,Map,Set,structuredClone,TextEncoder,Uint8Array,crypto:webcrypto,
  LetterboxdFacts:{FactsError},LetterboxdRatedCandidates:{registerCandidates:async (_env,input)=>{registered.push(input);return {added:input.rows.map(row=>row.code),kept:[]};}}});
-Object.assign(ctx,{PersonalStageC:globalThis.PersonalStageC});
+Object.assign(ctx,{PersonalStageC:globalThis.PersonalStageC,PersonalStageB:globalThis.PersonalStageB,PersonalStageA:globalThis.PersonalStageA,PersonalFacts:globalThis.PersonalFacts,PersonalGuards:globalThis.PersonalGuards,PersonalControl:globalThis.PersonalControl});
 vm.runInContext(scoped('src/letterboxd-admission-documents.js','LetterboxdAdmissionDocuments'),ctx);
 vm.runInContext([take('sync','lbaImportObject'),take('async','lbaObject'),take('sync','lbaCandidateEntries'),take('async','lbaCommitCandidates'),'globalThis.api={lbaObject,lbaCommitCandidates,lbaImportObject};'].join('\n'),ctx);
 const api=ctx.api;
@@ -106,7 +106,7 @@ const KEY=api.lbaImportObject(SHA,4,'candidates');
   }}),BUCKET:bucket};
     await assert.rejects(()=>api.lbaCommitCandidates(racing,origin,5,plan(HZ,['z1'])),code('admission_closed'));
   assert.equal(moved,true);assert.deepEqual(puts,[],'no R2 put after the marker moved ('+move+')');
-  assert.equal(rows(f,"SELECT (SELECT COUNT(*) FROM personal_import_chunk_candidates)+(SELECT COUNT(*) FROM ratings_document WHERE key LIKE 'letterboxd/imports/%') AS n")[0].n,0,'and nothing was switched to D1');
+  assert.equal(rows(f,"SELECT (SELECT COUNT(*) FROM personal_import_chunk_candidates) AS n")[0].n,0,'and nothing was switched to D1');
  }
 }
 
@@ -116,7 +116,7 @@ const KEY=api.lbaImportObject(SHA,4,'candidates');
  r2.clear();puts.length=0;registered.length=0;
  const out=await api.lbaCommitCandidates(env,origin,4,plan(H1,['y1']));
  assert.equal(out.replay,false);assert.deepEqual(puts,[KEY]);assert.equal(r2.get(KEY).itemsHash,H1);
- assert.equal(rows(f,"SELECT (SELECT COUNT(*) FROM personal_import_chunk_candidates)+(SELECT COUNT(*) FROM ratings_document WHERE key LIKE 'letterboxd/imports/%') AS n")[0].n,0,'nothing in D1 at r2');
+ assert.equal(rows(f,"SELECT (SELECT COUNT(*) FROM personal_import_chunk_candidates) AS n")[0].n,0,'nothing in D1 at r2');
  assert.equal((await api.lbaCommitCandidates(env,origin,4,plan(H1,['y1']))).replay,true);
 }
 

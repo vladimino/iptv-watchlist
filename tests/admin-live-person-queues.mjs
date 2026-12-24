@@ -139,6 +139,20 @@ for (const [path, error] of [['queue=nope', 'unknown_queue'], ['queue=metadata-m
   assert.deepEqual([answer.status, answer.body.error], [400, error], path);
 }
 
+// ---- AIR-1037: one read of the members for both halves; People past one batch of 500 are each counted once ----
+const small = await ok('/api/admin/overview');
+const MORE = Array.from({length: 600}, (_, i) => 'person:actor/m-' + pad(i));
+bulkPersons(file, MORE.map(id => [id, 'More ' + id.slice(-5)]));
+exec(file, MORE.map((id, i) => credit(id, id, 'film:big', 'director', 1000 + i)).join('\n'));
+access.seen.statements.length = 0;
+const grown = await ok('/api/admin/overview');
+assert.equal(access.seen.statements.filter(text => /FROM published_epg_member /.test(text)).length, 1, 'the members of the run are read once');
+assert.equal(grown.filmRead.runId, grown.personRead.runId);
+const personCounts = body => Object.fromEntries(body.queues.filter(item => item.kind === 'person').map(item => [item.code, item.count]));
+assert.equal(grown.counts.people, small.counts.people + MORE.length);
+assert.deepEqual(personCounts(grown), {...personCounts(small), 'localization-missing': personCounts(small)['localization-missing'] + MORE.length});
+assert.equal((await walk('localization-missing', 25)).found.length, personCounts(grown)['localization-missing'], 'the count over batches is the list');
+
 // ---- unavailable is never zero ----
 exec(file, "UPDATE owner_review_authority SET mode='r2' WHERE id=1;");
 const unreadable = await ok('/api/admin/people?queue=localization-missing');

@@ -1,5 +1,7 @@
 # Daily EPG prompt — publication only
 
+**Retired; do not install.** The Daily EPG Task is disabled and this text cannot run: `epg_sync_start` and `epg_sync_step` no longer exist ([AIR-971](https://trello.com/c/z5CFPMnS)), and `epg_status` and `epg_pipeline_status` are on `/mcp/ops`, not `/mcp` ([AIR-1093](https://trello.com/c/NECmexXs)). Kept as a historical record.
+
 **Status:** the exact text proposed for the owner-approved registry edit of [AIR-324](https://trello.com/c/kNtaEbm8) (Daily EPG). This file is **not** the live ChatGPT Scheduled Task. Merging it does not change the registry, enable the task, or authorize a production run.
 
 **Construction:** the live prompt as captured in the AIR-324 rollback snapshot (4295 characters, SHA-256 `115545630ddfeb0fd12ffe92623fdf3a9216c640358d2315a96572480e205cb0`) with only these edits: the opening line names D1 as the authority for published EPG and discovery and R2 as compatibility and staging; the responsibility paragraph says discovery belongs to the Cloudflare Workflow; the stepping rule also covers stage `seal` (bounded ledger, catalog and publish steps of [ADR 0092](../../adr/0092-resumable-bounded-ledger-seal.md)); step 3 no longer follows `discovery.nextAction` and forbids a discovery `epg_sync_step`, resolve, TMDB, prediction and ratings tools. The ratings-separation guard and every other clause are unchanged.

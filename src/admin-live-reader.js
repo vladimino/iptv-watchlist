@@ -184,9 +184,9 @@ export async function readAdminLivePopulation(env,{kind,population='programme',a
 // ---- Film facts (sections 3 and 4) ----
 
 async function titlesOf(env,ids,gate){
- const titles=new Map();
- for(let at=0;at<ids.length;at+=TITLE_BATCH)for(const [id,title] of (await displayTitles(env,ids.slice(at,at+TITLE_BATCH),gate)).titles)titles.set(id,title);
- return titles;
+ const batches=Array.from({length:Math.ceil(ids.length/TITLE_BATCH)},(_,at)=>ids.slice(at*TITLE_BATCH,(at+1)*TITLE_BATCH));
+ const answers=await Promise.all(batches.map(batch=>displayTitles(env,batch,gate)));
+ return new Map(answers.flatMap(answer=>[...answer.titles]));
 }
 // The owner decision of 2026-12-23 (ADR 0273 amendment 2): `localization-conflict` keeps today's meaning, a conflict that involves a human decision. A value held from an automatic source and a disagreement between
 // automatic sources of one tier are not conflicts of the queue. A stored row counts when the value it was displaced by is the owner's or a reviewed one.
@@ -410,26 +410,30 @@ async function personRecords(env,list,{aliases:wantAliases=false,names=true,keys
 // ---- the whole programme under one gate ----
 
 const slices=list=>Array.from({length:Math.ceil(list.length/ADMIN_LIVE_BATCH)},(_,at)=>list.slice(at*ADMIN_LIVE_BATCH,(at+1)*ADMIN_LIVE_BATCH));
+// The programme inputs both kinds need: the run, the members mapped to Films and the owner reviews. Read on the first call and held for the request that made it (AIR-1037), so the two halves of the
+// overview read them once and count one run. The caller that reads them first has opened its film gate before and checks it after, so a move in between refuses the whole request.
+export function adminLiveProgrammeSource(env){
+ let pending=null;
+ const load=async()=>{
+  const db=database(env),{runId,keys}=await programmeKeys(env),reviews=await reviewsOf(env);
+  let members=[];
+  for(const batch of slices(keys))members=members.concat(await mapKeys(db,batch));
+  return {runId,members,reviews};
+ };
+ return ()=>pending??=load();
+}
 // Every programme record of one kind: the gates, the membership, the owner reviews and the programme copy are read ONCE, then the facts in batches. -> {kind, runId, readAt, items, unavailable}
 // `counting:true` reads a Person's original name only where an owner review needs it: enough for the queue predicates, not for a row on screen.
 // `programmeInputs:false` leaves the programme document unread: its records carry no search inputs, programme stand-ins or `todayConflict` of the copy. Enough for counting queues.
 // `health:true` (Film records only, AIR-1028) adds `stored` to a record with a metadata row and `publishedAt` of the run to the answer.
-export async function readAdminLiveProgramme(env,{kind,aliases=false,programmeInputs=true,health=false,counting=false,readAt=new Date().toISOString()}={}){
+export async function readAdminLiveProgramme(env,{kind,aliases=false,programmeInputs=true,health=false,counting=false,source=adminLiveProgrammeSource(env),readAt=new Date().toISOString()}={}){
  if(kind!=='film'&&kind!=='person')throw failed('admin_live_invalid');
  const held=kind==='person'?await personGate(env):null,gate=await filmGate(env),db=database(env);
- const {runId,keys}=await programmeKeys(env),reviews=await reviewsOf(env),copy=programmeInputs?await programmeCopy(env,runId):null;
- let members=[];
- for(const batch of slices(keys))members=members.concat(await mapKeys(db,batch));
- let batches;
- if(kind==='film')batches=slices(members);
- else batches=slices(await holdersOf(db,mappedFilms(members)));
- let items=[];
- const unavailable={};
- for(const batch of batches){
-  const answer=kind==='film'?await filmRecords(env,gate,batch,reviews,copy,health):await personRecords(env,batch,{aliases,reviewedOriginals:counting},reviews,copy,readAt);
-  items=items.concat(answer.items);
-  Object.assign(unavailable,answer.unavailable);
- }
+ const {runId,members,reviews}=await source(),copy=programmeInputs?await programmeCopy(env,runId):null;
+ const batches=kind==='film'?slices(members):slices(await holdersOf(db,mappedFilms(members)));
+ // The batches are independent point reads of one population: asked together, merged in order (AIR-1037).
+ const answers=await Promise.all(batches.map(batch=>kind==='film'?filmRecords(env,gate,batch,reviews,copy,health):personRecords(env,batch,{aliases,reviewedOriginals:counting},reviews,copy,readAt)));
+ const items=answers.flatMap(answer=>answer.items),unavailable=Object.assign({},...answers.map(answer=>answer.unavailable));
  const published=health?(await read(db,'SELECT g.published_at AS published_at FROM published_epg_generation g WHERE g.programme_run_id=?',[runId]))[0]?.published_at??null:undefined;
  await filmStill(env,gate);
  if(held)await personStill(held);

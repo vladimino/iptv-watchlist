@@ -136,7 +136,7 @@ vm.runInContext("enrichment={profile:null,films:{}};",ui);
 assert.match(card,/<div class="finds-poster"><span class="finds-badge" title="Находка вне твоего watchlist" aria-label="Находка вне watchlist">NEW<\/span>(?:<span class="soon-badge"[^>]*>[\s\S]*?<\/span>)?<img class="poster" src="https:\/\/img.example\/p.jpg"/);
 assert.match(card,/score-predicted[^>]*><span>ПРОГНОЗ<\/span><strong>4\.7<\/strong><small>82% на 4\.0\+<\/small>/);
 assert.match(card,/<h3><a class="film-open" href="\/film\/tmdb_71" data-film-id="tmdb_71">Богатый<\/a><a class="letterboxd-link"/,'AIR-387: the title opens the internal film page, then the icon');
-assert.doesNotMatch(card,/themoviedb\.org|finds-title-link|<button/,'AIR-387: the title never jumps to TMDB');
+assert.doesNotMatch(card.slice(0,card.indexOf('class="finds-actions"')),/themoviedb\.org|finds-title-link|<button/,'AIR-387: the title never jumps to TMDB');
 // AIR-384: a verified TMDB movie without a stored canonical URL gets Letterboxd's own /tmdb/<id> redirect; the TMDB `url` itself is never a Letterboxd link.
 assert.match(card,/<h3><a class="film-open" href="\/film\/tmdb_71" data-film-id="tmdb_71">Богатый<\/a><a class="letterboxd-link" href="https:\/\/letterboxd\.com\/tmdb\/71" target="_blank" rel="noopener noreferrer" title="Открыть в Letterboxd по TMDB id" aria-label="Открыть в Letterboxd по TMDB id">/,'redirect icon beside a plain-text title');
 assert.equal((card.match(/<a /g)||[]).length,2,'the internal title link and the icon are the only links in the card');
@@ -189,7 +189,8 @@ assert.match(card,/<span class="film-year">2020 · 100 мин<\/span>/);
 assert.match(card,/<div class="film-tags">Триллер · Драма<\/div>/);
 assert.match(card,/<div class="film-moods finds-labels"><span>Ограбление<\/span><span>Напряжённый<\/span><\/div>/,'one mechanic and one mood, two labels at most');
 assert.match(card,/<p class="finds-airing" data-airing="live">Сейчас в эфире · Первый<\/p>/);
-assert.doesNotMatch(card,/data-started-id|Последний шанс/,'no started or last-chance controls on a find');
+assert.match(card,/data-started-id="tmdb_71"/,'a find has the started control');
+assert.doesNotMatch(card,/Последний шанс/,'no last-chance control on a find');
 assert.equal((card.match(/data-film-id=/g)||[]).length,1,'the title link is the only film opener');
 const bare=run('findsCard(input,now)',{...film('tmdb_72',72,'Голый',4.0,.7,'medium',[show(-30)],{fingerprint:null,moods:[]}),url:null,poster:null,runtime:null,genres:[]});
 assert.match(bare,/<h3><a class="film-open" href="\/film\/tmdb_72" data-film-id="tmdb_72">Голый<\/a><a class="letterboxd-link" href="https:\/\/letterboxd\.com\/tmdb\/72"/,"a missing url does not matter: the verified TMDB id still gives the redirect icon");

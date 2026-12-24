@@ -10,6 +10,7 @@
   <link rel="stylesheet" href="/person-catalog.css">
   <link rel="stylesheet" href="/person-page.css">
   <link rel="stylesheet" href="/guide-page.css">
+  <link rel="stylesheet" href="/notifications.css">
 </head>
 <body>
   <header class="masthead"><div class="brand"><span class="brand-icon" aria-hidden="true">▶</span>в эфире<span class="brand-sub">/ watchlist</span></div><nav class="main-nav" aria-label="Основная навигация"><a id="nav-home" href="/" data-return-home data-home-only>Главная</a><a id="nav-guide" href="/guide" data-return-carry>Программа</a><a id="nav-films" href="/films" data-return-carry>Фильмы</a><a id="nav-people" href="/people" data-return-carry>Люди</a><a id="nav-events" href="/events" data-return-carry>События</a></nav><span class="demo-badge" id="connection-badge" title="Свежесть сохранённой программы">Загрузка программы</span></header>
@@ -32,7 +33,7 @@
           <div class="catalog-filter-group" role="group" aria-label="Просмотр" data-catalog-filter="seen"><span class="catalog-filter-label">Просмотр</span><button type="button" class="search-scope" data-value="" aria-pressed="true">Все</button><button type="button" class="search-scope" data-value="no" aria-pressed="false">Не смотрел</button><button type="button" class="search-scope" data-value="yes" aria-pressed="false">Просмотрено</button></div>
           <div class="catalog-filter-group" role="group" aria-label="Моя оценка" data-catalog-filter="rate"><span class="catalog-filter-label">Моя оценка</span><button type="button" class="search-scope" data-value="" aria-pressed="true">Любая</button><button type="button" class="search-scope" data-value="4" aria-pressed="false">4 и выше</button><button type="button" class="search-scope" data-value="3" aria-pressed="false">3–3,5</button><button type="button" class="search-scope" data-value="low" aria-pressed="false">до 2,5</button><button type="button" class="search-scope" data-value="none" aria-pressed="false">Без оценки</button></div>
           <div class="catalog-filter-group"><span class="catalog-filter-label">Списки</span><button type="button" class="search-scope" data-catalog-filter="watchlist" aria-pressed="false">Только Watchlist</button><button type="button" class="search-scope" data-catalog-filter="anticipated" aria-pressed="false">Особо жду</button><button type="button" class="search-scope" data-catalog-filter="started" aria-pressed="false">Недосмотрено</button></div>
-          <div class="catalog-filter-group"><span class="catalog-filter-label">Архив</span><button type="button" class="search-scope" data-catalog-filter="archive" aria-pressed="false">Есть в архиве</button></div>
+          <div class="catalog-filter-group"><span class="catalog-filter-label">Программа</span><button type="button" class="search-scope" data-catalog-filter="archive" aria-pressed="false">Есть в архиве</button><button type="button" class="search-scope" data-catalog-filter="soon" aria-pressed="false">Скоро</button></div>
           <label class="catalog-filter-group"><span class="catalog-filter-label">Жанр</span><select data-catalog-filter="genre"><option value="">Все жанры</option></select></label>
           <div class="catalog-filter-group"><span class="catalog-filter-label">Год выпуска</span><input data-catalog-filter="yearFrom" inputmode="numeric" maxlength="4" placeholder="с" aria-label="Год с" autocomplete="off"><span aria-hidden="true">–</span><input data-catalog-filter="yearTo" inputmode="numeric" maxlength="4" placeholder="по" aria-label="Год по" autocomplete="off"><div class="year-presets" role="group" aria-label="Быстрый выбор годов" data-catalog-year-presets><button type="button" data-from="" data-to="" aria-pressed="true">Любой</button><button type="button" data-from="" data-to="1989" aria-pressed="false" title="По 1989 включительно">Старые</button><button type="button" data-from="1990" data-to="1999" aria-pressed="false" title="1990–1999">1990-е</button><button type="button" data-from="2000" data-to="2009" aria-pressed="false" title="2000–2009">2000-е</button><button type="button" data-from="2010" data-to="2019" aria-pressed="false" title="2010–2019">2010-е</button><button type="button" data-from="2020" data-to="" aria-pressed="false" title="С 2020 по текущий год">2020-е</button><button type="button" data-from="2025" data-to="" aria-pressed="false" title="С 2025 по текущий год">Свежие</button></div></div>
         </section>
@@ -122,7 +123,10 @@
       </section>
       <section id="film-screen" class="film-screen" hidden aria-labelledby="film-screen-title">
         <div class="film-hero">
-          <div id="film-poster"></div>
+          <div class="film-poster-column">
+            <div id="film-poster"></div>
+            <p id="film-screen-watchlist" class="film-watchlist" hidden><svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M6 3h12v18l-6-4.5L6 21z"/></svg>В watchlist</p>
+          </div>
           <div class="film-hero-copy">
             <div class="film-title-row">
               <h1 id="film-screen-title" tabindex="-1">Фильм</h1>
@@ -134,7 +138,6 @@
               <p id="film-screen-meta"></p>
               <p id="film-screen-genres"></p>
             </div>
-            <p id="film-screen-watchlist" class="film-watchlist" hidden><svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M6 3h12v18l-6-4.5L6 21z"/></svg>В watchlist</p>
             <p id="film-screen-status" role="status"></p>
             <button type="button" id="film-screen-retry" class="film-retry" hidden>Повторить</button>
             <div id="film-screen-chips" class="film-chips"></div>
@@ -236,5 +239,6 @@
   <script src="/person-page.js"></script>
   <script src="/guide-page.js"></script>
   <script src="/app.js"></script>
+  <script src="/notifications.js"></script>
 </body>
 </html>

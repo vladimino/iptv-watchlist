@@ -77,7 +77,7 @@ console.log('catalog enrichment person admission bound ok');
 
 // Person units of the live class never hold due background Films (production 22 Dec 2026: the waiting Films were background, so live Persons took the slice while the episode's background share was spent).
 {
- const w=world({persons:0,films:20});
+ const w=world({persons:0,films:80}); // more Films than three slices work: with none left, Person units rightly fill the slice
  run1(w.file,`INSERT INTO catalog_enrichment_scope (scope,activated,enabled,revision,updated_at) VALUES ('c3a',1,1,1,'${T}');`);
  await step(w,{maxFilms:1}); // the Film inbox is admitted
  run1(w.file,"UPDATE catalog_enrichment_member SET scope='c3a';"); // a history membership with no live fact: background
@@ -91,7 +91,7 @@ console.log('catalog enrichment person admission bound ok');
  for(const slice of slices){
   assert.ok(slice.filmUnits>0,'due background Films are worked in every slice: '+JSON.stringify(slice));
   // the AIR-1003 floor is outside the ADR 0236 shares; only the units past it are measured against the Films
-  assert.ok(slice.personUnits<=D.BUDGET.personFloor+Math.ceil(slice.filmUnits/3)+1,'Person units stay a bounded share: '+JSON.stringify(slice));
+  assert.ok(slice.personUnits<=STEP_BUDGET.personFloor+Math.ceil(slice.filmUnits/3)+1,'Person units stay a bounded share: '+JSON.stringify(slice));
  }
 }
 if(!APPLIED){

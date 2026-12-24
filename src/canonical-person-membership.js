@@ -128,14 +128,19 @@ async function childTables(db) {
 async function readIdentity(db, ids, {withCredits = false} = {}) {
   const live = await one(db, 'SELECT COUNT(*) AS n FROM person WHERE id IN (' + marks(ids) + ') AND NOT EXISTS (SELECT 1 FROM person_redirect WHERE from_id=person.id)', ids);
   if (live.n !== ids.length) throw failed('film_person_precondition');
-  const records = await many(db, 'SELECT record_id,person_id,source FROM person_record WHERE person_id IN (' + marks(ids) + ') ORDER BY record_id', ids);
-  const keyRows = await many(db, 'SELECT record_id,person_id,scheme,value,trusted,conflicting,obtained FROM person_record_external_id WHERE record_id IN (SELECT record_id FROM person_record WHERE person_id IN (' + marks(ids) + ')) ORDER BY record_id,scheme,value', ids);
+  // AIR-1013: independent reads of one set run together (one round trip of latency). The batch asserts every one of them again.
+  const [records, keyRows, aliases, aliasRow, creditRow] = await Promise.all([
+    many(db, 'SELECT record_id,person_id,source FROM person_record WHERE person_id IN (' + marks(ids) + ') ORDER BY record_id', ids),
+    many(db, 'SELECT record_id,person_id,scheme,value,trusted,conflicting,obtained FROM person_record_external_id WHERE record_id IN (SELECT record_id FROM person_record WHERE person_id IN (' + marks(ids) + ')) ORDER BY record_id,scheme,value', ids),
+    many(db, "SELECT record_id,value FROM person_record_alias WHERE person_id IN (" + marks(ids) + ") AND kind='name' ORDER BY record_id,value", ids),
+    one(db, 'SELECT COUNT(*) AS n FROM person_record_alias WHERE person_id IN (' + marks(ids) + ')', ids),
+    one(db, 'SELECT COUNT(*) AS n FROM film_person_credit_record WHERE person_id IN (' + marks(ids) + ')', ids),
+  ]);
   const holders = new Map(records.map(row => [row.record_id, row.person_id]));
   if (keyRows.some(row => holders.get(row.record_id) !== row.person_id)) throw failed('film_person_precondition');
   if (JSON.stringify(keyRows).length > NEIGHBOR_PARAM_BYTES_CAP) throw failed('film_person_bounded');
-  const aliases = await many(db, "SELECT record_id,value FROM person_record_alias WHERE person_id IN (" + marks(ids) + ") AND kind='name' ORDER BY record_id,value", ids);
-  const aliasCount = Number((await one(db, 'SELECT COUNT(*) AS n FROM person_record_alias WHERE person_id IN (' + marks(ids) + ')', ids)).n);
-  const creditCount = Number((await one(db, 'SELECT COUNT(*) AS n FROM film_person_credit_record WHERE person_id IN (' + marks(ids) + ')', ids)).n);
+  const aliasCount = Number(aliasRow.n);
+  const creditCount = Number(creditRow.n);
   let credits = [];
   const films = [];
   if (withCredits) {
@@ -231,11 +236,13 @@ async function neighborEvidence(db, scope, outsideSql, outsideParams, {withSlots
   const slots = withSlots ? await many(db, 'SELECT DISTINCT film_id,role FROM film_person_credit_record WHERE ' + decided + ' ORDER BY film_id,role', [decidedList]) : [];
   const keyList = JSON.stringify(keys.map(row => [row.scheme, row.value]));
   const slotList = JSON.stringify(slots.map(row => [row.film_id, row.role]));
-  const keyHolders = keys.length ? await many(db, 'SELECT DISTINCT e.scheme,e.value,e.record_id,e.person_id FROM ' + KEY_JOIN + ' WHERE ' + outsideSql.replace('person_id', 'e.person_id') + ' ORDER BY e.scheme,e.value,e.record_id', [keyList, ...outsideParams]) : [];
-  const slotHolders = slots.length ? await many(db, 'SELECT DISTINCT c.film_id,c.role,c.record_id,c.person_id FROM ' + SLOT_JOIN + ' WHERE ' + outsideSql.replace('person_id', 'c.person_id') + ' ORDER BY c.film_id,c.role,c.record_id', [slotList, ...outsideParams]) : [];
   const nativeCandidates = sortedUnique(keys.flatMap(row => nativeRecordIds(row.scheme, row.value)));
   const nativeList = JSON.stringify(nativeCandidates);
-  const nativeHolders = nativeCandidates.length ? await many(db, 'SELECT record_id,person_id FROM person_record WHERE record_id IN (SELECT value FROM json_each(?)) AND ' + outsideSql + ' ORDER BY record_id', [nativeList, ...outsideParams]) : [];
+  const [keyHolders, slotHolders, nativeHolders] = await Promise.all([
+    keys.length ? many(db, 'SELECT DISTINCT e.scheme,e.value,e.record_id,e.person_id FROM ' + KEY_JOIN + ' WHERE ' + outsideSql.replace('person_id', 'e.person_id') + ' ORDER BY e.scheme,e.value,e.record_id', [keyList, ...outsideParams]) : [],
+    slots.length ? many(db, 'SELECT DISTINCT c.film_id,c.role,c.record_id,c.person_id FROM ' + SLOT_JOIN + ' WHERE ' + outsideSql.replace('person_id', 'c.person_id') + ' ORDER BY c.film_id,c.role,c.record_id', [slotList, ...outsideParams]) : [],
+    nativeCandidates.length ? many(db, 'SELECT record_id,person_id FROM person_record WHERE record_id IN (SELECT value FROM json_each(?)) AND ' + outsideSql + ' ORDER BY record_id', [nativeList, ...outsideParams]) : [],
+  ]);
   const recordIds = sortedUnique([...keyHolders.map(row => row.record_id), ...slotHolders.map(row => row.record_id), ...nativeHolders.map(row => row.record_id)]);
   const personIds = sortedUnique([...keyHolders.map(row => row.person_id), ...slotHolders.map(row => row.person_id), ...nativeHolders.map(row => row.person_id)]);
   const tuples = {
@@ -249,8 +256,10 @@ async function neighborEvidence(db, scope, outsideSql, outsideParams, {withSlots
   const revisions = personIds.length ? (await many(db, "SELECT v.value AS id, COALESCE((SELECT revision FROM canonical_revision WHERE kind='person' AND id=v.value),0) AS revision FROM json_each(?) v ORDER BY v.value", [tuples.persons])).map(row => ({id: row.id, revision: Number(row.revision)})) : [];
   const persons = [], externalIds = [], credits = [];
   if (recordIds.length) {
-    const own = await many(db, 'SELECT record_id,person_id,scheme,value,trusted,conflicting,obtained FROM person_record_external_id WHERE record_id IN (SELECT value FROM json_each(?)) ORDER BY record_id,scheme,value', [tuples.records]);
-    const aliases = await many(db, "SELECT record_id,value FROM person_record_alias WHERE record_id IN (SELECT value FROM json_each(?)) AND kind='name' ORDER BY record_id,value", [tuples.records]);
+    const [own, aliases] = await Promise.all([
+      many(db, 'SELECT record_id,person_id,scheme,value,trusted,conflicting,obtained FROM person_record_external_id WHERE record_id IN (SELECT value FROM json_each(?)) ORDER BY record_id,scheme,value', [tuples.records]),
+      many(db, "SELECT record_id,value FROM person_record_alias WHERE record_id IN (SELECT value FROM json_each(?)) AND kind='name' ORDER BY record_id,value", [tuples.records]),
+    ]);
     for (const id of recordIds) persons.push({id, original: null, aliases: aliases.filter(row => row.record_id === id).map(row => ({kind: 'name', value: row.value})), localization: null});
     for (const row of own) externalIds.push({recordId: row.record_id, scheme: row.scheme, value: row.value, trusted: row.trusted === 1, conflicting: row.conflicting === 1, obtained: row.obtained});
     for (const row of slotHolders) credits.push({filmId: row.film_id, personId: row.record_id, role: row.role});

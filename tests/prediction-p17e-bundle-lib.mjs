@@ -65,18 +65,12 @@ export function blank(){
  if(!schema){schema=path.join(root,'schema.sqlite');sqlite(schema,chain.map(name=>fs.readFileSync('migrations/'+name,'utf8')).join('\n'));sqlite(schema,OPEN);}
  const file=path.join(root,'w-'+(n++)+'.sqlite');fs.copyFileSync(schema,file);return file;
 }
+export function copyWorld(from){const file=path.join(root,'w-'+(n++)+'.sqlite');fs.copyFileSync(from,file);return file;}
 export const sha256=text=>crypto.createHash('sha256').update(text).digest('hex');
 export function film(file,id,claims=[]){
  sqlite(file,`INSERT INTO film (id,contract_version,updated_at) VALUES (${q(id)},1,${q(AT)});INSERT INTO canonical_revision (kind,id,revision,updated_at) VALUES ('film',${q(id)},1,${q(AT)});`
   +claims.map(([scheme,value,trusted=1,conflicting=0])=>`INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting) VALUES (${q(id)},${q(scheme)},${q(value)},${trusted},${conflicting});`).join(''));
 }
-export function putDocument(file,key,value){
- const text=JSON.stringify(value),etag=sha256(text);
- sqlite(file,`DELETE FROM ratings_document WHERE key=${q(key)};INSERT INTO ratings_document (key,part,body,etag,updated_at) VALUES (${q(key)},0,${q(text)},${q(etag)},${q(AT)});`);
-}
-export const putRecord=(file,factKey,links)=>putDocument(file,'letterboxd/facts/films/'+factKey+'.json',{schemaVersion:1,factKey,links:{letterboxd:links.letterboxd??null,tmdb:links.tmdb??null},redirectTo:null,migrating:null});
-export const putLinks=(file,index)=>putDocument(file,'letterboxd/facts/links.json',index);
-export const view=(file,alias,factKey,{watched=null,rating=null,known=0,watchlist=null}={})=>sqlite(file,`INSERT OR REPLACE INTO ratings_view (alias_id,fact_key,watched,actual_rating,watchlist,rating_known,updated_at) VALUES (${q(alias)},${q(factKey)},${q(watched)},${q(rating)},${q(watchlist)},${known},${q(AT)})`);
 export const legacyPointer=(file,storageId,rating)=>sqlite(file,`INSERT OR REPLACE INTO prediction_pointer (film_id,taste_profile_version,taste_profile_hash,fingerprint_hash,fingerprint_schema_version,prediction_prompt_version,predicted_rating,r2_key,content_sha256,updated_at,display_json) VALUES (${q(storageId)},3,'h3','f1',1,1,${rating},${q('enrichment/films/'+storageId+'/predictions.json')},${q('c'.repeat(64))},${q(AT)},'{"band":"x"}')`);
 // A relational current prediction committed through the REAL P2 writer (test-only seeding, on its own binding): the rows are the ones the readers verify (digests, bindings).
 const T=AT,SEED_RUN='seed-run',HX=label=>sha256('p17e:'+label);
@@ -98,14 +92,10 @@ export async function relational(file,filmId,{rating=4,content='c1',conflict=fal
  }
  return version.versionId;
 }
-// Film film:tmdb:5 (tmdb 5, lid l5) with complete ratings coverage, a legacy pointer under l5 (rating 1) AND a relational pointer (rating 4): only the selected authority may answer.
+// Film film:tmdb:5 (tmdb 5, lid l5) with a legacy pointer under l5 (rating 1) AND a relational pointer (rating 4): only the selected authority may answer.
 export async function baseWorld({relationalRow=true,legacyRow=true}={}){
  const file=blank();
  film(file,'film:tmdb:5',[['tmdb','5'],['letterboxd','l5']]);
- putLinks(file,{'tmdb:5':'tmdb-5','letterboxd:l5':'tmdb-5'});
- putRecord(file,'tmdb-5',{letterboxd:'l5',tmdb:'5'});
- view(file,'tmdb_5','tmdb-5',{watched:1,rating:4,known:1});
- view(file,'l5','tmdb-5',{watched:1,rating:4,known:1});
  if(legacyRow)legacyPointer(file,'l5',1);
  if(relationalRow)await relational(file,'film:tmdb:5');
  return file;
@@ -120,9 +110,9 @@ export function recordingR2(objects=new Map()){
  const bucket={gets,async get(key){gets.push(key);return body(key);},async head(key){gets.push('head:'+key);return body(key);},async list(){return {objects:[],truncated:false};},async put(){throw new Error('R2 write in a read');},async delete(){throw new Error('R2 delete in a read');}};
  return bucket;
 }
-export function envOf(file,{objects}={}){
+export function envOf(file,{objects,onRead=null}={}){
  const texts=[];
- const DB=d1Standin(file,{onBatch:async list=>{for(const item of list)texts.push(item.text);},onQuery:async text=>{texts.push(text);if(/^\s*(INSERT|UPDATE|DELETE|REPLACE|CREATE|DROP|ALTER)\b/i.test(text))throw new Error('write in a read: '+text.slice(0,120));}});
+ const DB=d1Standin(file,{onBatch:async list=>{for(const item of list)texts.push(item.text);},onQuery:async text=>{texts.push(text);if(onRead)onRead(text);if(/^\s*(INSERT|UPDATE|DELETE|REPLACE|CREATE|DROP|ALTER)\b/i.test(text))throw new Error('write in a read: '+text.slice(0,120));}});
  const BUCKET=recordingR2(objects);
  return {env:{DB,BUCKET,R2:BUCKET},texts,gets:BUCKET.gets};
 }

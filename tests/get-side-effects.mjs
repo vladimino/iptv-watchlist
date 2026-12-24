@@ -54,7 +54,7 @@ vm.runInContext(scoped('src/domain/film-availability.js','FilmAvailability'),con
 vm.runInContext(fs.readFileSync('src/worker.js','utf8').replace('export default','globalThis.worker='),context);
 installViewIndexFixture(context); // AIR-558
 // AIR-1028: health reads the programme Films live (`AdminLiveReader`, proven on the real schema by tests/admin-live-health.mjs); this world has no Film facts.
-context.AdminLiveReader={readAdminLiveProgramme:async()=>({kind:'film',runId:'run-1',readAt:new Date().toISOString(),publishedAt:null,unavailable:{},items:[{id:'film:w1',storedId:'w1',filmId:'film:w1',externalIds:[],metadata:{status:'missing',failed:false},localizationConflicts:[]}]})};
+context.AdminLiveReader={adminLiveProgrammeSource:()=>undefined,readAdminLiveProgramme:async()=>({kind:'film',runId:'run-1',readAt:new Date().toISOString(),publishedAt:null,unavailable:{},items:[{id:'film:w1',storedId:'w1',filmId:'film:w1',externalIds:[],metadata:{status:'missing',failed:false},localizationConflicts:[]}]})};
 context.CanonicalPosterRead=CanonicalPosterRead; // AIR-816: the real reader; without a D1 binding here it answers unknown
 const constant=name=>vm.runInContext(name,context);
 const execution={waitUntil:()=>{background++;},exports:{DiscoveryContinuation:{fetch:async()=>{dispatches++;return new Response('{}');}}}};

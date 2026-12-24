@@ -47,6 +47,7 @@ ownerName(file, A, 'Анна Владельца');
 ownerName(file, C, 'Карл Известный');
 const dimension = (record, value, status, source, authority, provenance = {}) => `INSERT INTO person_dimension (person_id,dimension,status,source,value,authority,provenance_json,updated_at) VALUES (${q(record)},'localization',${q(status)},${q(source)},${q(value)},${q(authority)},${q(JSON.stringify(provenance))},${q(AT)});`;
 const personSource = (record, source, value) => `INSERT INTO person_localization_source (person_id,source,value,source_version,provenance_json,request_id,observed_at,updated_at) VALUES (${q(record)},${q(source)},${q(value)},'1',${q(JSON.stringify({language: 'ru', languageBasis: 'explicit', languageValue: value, kind: 'ru_label', proof: {key: 'Q' + record, responseDigest: 'd'}}))},'r',${q(AT)},${q(AT)});`;
+const aiName = (record, value) => `INSERT INTO person_localization_source (person_id,source,value,source_version,provenance_json,request_id,observed_at,updated_at) VALUES (${q(record)},'ai',${q(value)},'m@p',${q(JSON.stringify({validated: true, kind: 'ru_translation', model: '@cf/test/model', promptVersion: '1', inputDigest: 'in:1', acceptedValue: value, confidence: 'high', quality: 'shape_only', scope: [record]}))},'r',${q(AT)},${q(AT)});`;
 const extraRecord = (person, record) => `INSERT INTO person (id,role_id,contract_version,updated_at) VALUES (${q(record)},${q(record.slice(7))},1,${q(AT)});INSERT INTO person_record (record_id,person_id,source,created_at,updated_at) VALUES (${q(record)},${q(person)},'letterboxd',${q(AT)},${q(AT)});`;
 const film = (id, original) => `INSERT INTO film (id,contract_version,original_title,updated_at) VALUES (${q(id)},1,${q(original)},${q(AT)});`;
 const claim = (id, scheme, value, trusted = 1, conflicting = 0) => `INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting) VALUES (${q(id)},${q(scheme)},${q(value)},${trusted},${conflicting});`;
@@ -70,6 +71,7 @@ exec(file, [
   // A second role record of C: today two programme People, live one.
   extraRecord(C, CL),
   dimension(H, 'Исторический', 'reviewed', 'dictionary', 'dictionary'),
+  aiName(EXTRA[3], 'Экстра Черновая'),
   personSource(EXTRA[0], 'wikidata', 'Экстра Словарная'),
   personSource(N, 'wikidata', 'Первое Имя'),
   extraRecord(N, 'person:actor/two-names-b'), personSource('person:actor/two-names-b', 'wikidata', 'Второе Имя'),
@@ -186,7 +188,7 @@ assert.deepEqual(record('bare').localizationConflicts, [], 'a stored conflict of
 const gate = await CanonicalCatalogReader.catalogReaderGate(env);
 const titles = plain(await CanonicalCatalogReader.catalogTitlesFromD1(env, body.films, gate));
 const names = plain(await CanonicalCatalogReader.catalogPeopleFromD1(env, plain(adminProgrammePeople(body)), gate));
-assert.equal(names[H.slice(7)].status, 'provisional', 'a historical name is provisional in today\'s dictionary');
+assert.equal(names[H.slice(7)], undefined, 'AIR-980: a dictionary-era row is no name in today\'s dictionary either');
 const today = plain(adminProjection(body, titles, names, AT, {films: {...reviews.films, tmdb_5: ownerEntry('Пять'), held: ownerEntry('Решено')}, people: reviews.people}));
 
 const members = (records, queue, key, unit) => records.filter(item => AdminQuery[unit === 'film' ? 'filmQueueCounts' : 'personQueueCounts']([item])[queue] === 1).map(key).sort();
@@ -243,7 +245,8 @@ for (const [id, displaced] of [[EXTRA[0], 'Экстра Словарная'], [E
   assert.ok(AdminQuery.personQueueCounts([todayOf(id)])['localization-conflict'] === 1 && todayOf(id).aliases.some(alias => alias.value === displaced), 'as today');
 }
 assert.deepEqual([record('cached').localizationConflicts, record('fresh').localizationConflicts, record('fresh').todayConflict], [[], [], false]);
-assert.deepEqual([liveOf(H).localization.status, liveOf(P).preferred, liveOf(P).localization.status, liveOf(D).preferred], ['provisional', 'Прог Из Программы', 'provisional', null]);
+assert.deepEqual([liveOf(H).localization.status, liveOf(P).preferred, liveOf(P).localization.status, liveOf(D).preferred], ['missing', 'Прог Из Программы', 'provisional', null]);
+assert.deepEqual([liveOf(EXTRA[3]).preferred, liveOf(EXTRA[3]).localization.status], ['Экстра Черновая', 'provisional'], 'an accepted AI name stays provisional');
 
 // ---- search inputs: everything today's queue search reads is in the live record ----
 const fold = value => String(value ?? '').toLocaleLowerCase('und').trim();

@@ -196,3 +196,19 @@ assert.equal((await Store.readScope(envOf(world({scope:false})))).activated,0);
  assert.throws(()=>stmt({expectedRevision:'1'}),{code:'film_person_invalid'});
 }
 console.log('person enrichment store: ok');
+
+// A signal of a merged-away Person is closed, a live one is left; a stale generation or lease closes nothing. The re-arm of an undo (a database trigger) is proven in canonical-person-owner-merge.mjs.
+{
+ const file=world();
+ for(const i of [1,2])exec(file,`INSERT OR REPLACE INTO enrichment_signal (kind,subject,source,part,version,state,armed_at) VALUES ('person_admitted','person:tmdb_actor/${i}','','',1,'pending','${AT}');`);
+ exec(file,`PRAGMA foreign_keys=OFF;INSERT INTO person_redirect (from_id,to_person_id,at) VALUES ('person:tmdb_actor/1','person:tmdb_actor/2','${AT}');`);
+ const env={DB:d1Standin(file,{batchMeta:true})};
+ assert.equal(await Store.mootSignals(env,ctx({generation:6})),0,'stale generation');
+ assert.equal(await Store.mootSignals(env,ctx({leaseId:'other'})),0,'foreign lease');
+ const of=n=>q(file,`SELECT COUNT(*) AS n FROM enrichment_signal WHERE subject='person:tmdb_actor/${n}' AND state='pending'`)[0].n;
+ const dead=Number(of(1)),live=Number(of(2));assert.ok(dead>0&&live>0);
+ assert.equal(await Store.mootSignals(env,ctx()),dead,'every pending signal of the merged-away Person');
+ assert.deepEqual([Number(of(1)),Number(of(2))],[0,live]);
+ assert.equal(await Store.mootSignals(env,ctx()),0,'idempotent');
+}
+console.log('person moot signals: ok');

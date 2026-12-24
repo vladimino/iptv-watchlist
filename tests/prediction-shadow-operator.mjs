@@ -281,6 +281,19 @@ for(const [label, mutate] of [
  }
 assert.equal(prefixChecks, 3, 'every applicable durable mutation was refused (an observation row is immutable by the schema, so its loss is not a legal state)');
 
+{
+ // a pass that dies after a page leaves a durable cursor; the next run continues from it and reaches the receipt
+ const w = relationalWorld(), local = {...ctx, relationalDb: w.db, repo: w.repo};
+ const rev = await OP.runOfflineCycle(local);
+ let saved = null;
+ const died = await OP.runOfflineCycle({...local, operation: rev.review.operation, commit: true, consume: true, loaderLimits: {pageKeys: 1}, onCheckpoint: cp => { saved = JSON.parse(JSON.stringify(cp)); throw new Error('killed'); }});
+ assert.equal(died.problem, 'import_failed', JSON.stringify({problem: died.problem}));
+ assert.equal(saved.films.length, 1);
+ const done = await OP.runOfflineCycle({...local, operation: rev.review.operation, commit: true, consume: true, loaderLimits: {pageKeys: 1}, resume: saved});
+ assert.equal(done.consume && done.consume.status, 'acknowledged_to_watermark', JSON.stringify({problem: done.problem}));
+ assert.equal(done.artifact.length, 2);
+}
+
 const versions = sql(rel.file, 'SELECT COUNT(*) n FROM film_prediction_version')[0].n;
 const replayed = await OP.runOfflineCycle({...ctx, operation: reviewed.review.operation, commit: true, consume: true, snapshotItems: artifact, artifactIndex: finished.artifact});
 assert.equal(replayed.phase, 'consume', JSON.stringify({problem: replayed.problem, detail: replayed.detail, phase: replayed.phase}));

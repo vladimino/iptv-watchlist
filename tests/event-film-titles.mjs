@@ -61,6 +61,21 @@ const canonical=async(file,filmId)=>{const answer=(await ReadModel.displayTitles
  assert.deepEqual(r.writes,[]);
 }
 
+{// 1e. AIR-1082: after the Stage C flip nothing copies ratings onto Events, so a removed film's rating is read from the stored facts
+ const file=world(),fact=(filmId,value)=>`INSERT INTO personal_fact (film_id,kind,value,observed_at,source,source_key,observation_id,rev,updated_at) VALUES ('${filmId}','rating',${value},'${PAST}','letterboxd_diary','k-${filmId}','${'a'.repeat(64)}',1,'${PAST}');`;
+ const events=[{id:'wr',type:'watchlist',at:AT,outcome:'committed',status:'success',total:1,added:[{id:'lid7',title:'Seven'}],removed:[{id:'lid7',title:'Seven'},{id:'21io',title:'Outcast',rating:2},{id:'nofact',title:'Unknown'}]}];
+ run(file,fact('film:tmdb:107',4.5)+fact('film:tmdb:6950',5));
+ const r=route(file,await seed(file,events),{facts:true}),read=async()=>by((await r.get()).body,'wr');
+ assert.equal((await read()).removed[0].rating,undefined,'before the facts authority flip nothing is derived');
+ run(file,`INSERT INTO personal_stage (stage,state,generation,flip_generation,updated_at) VALUES ('A','open',1,1,'${PAST}');`);
+ const got=await read();
+ assert.equal(got.removed[0].rating,4.5,'the stored fact rates the removed film');
+ assert.equal(got.removed[1].rating,2,'a rating the Event stores is kept');
+ assert.equal(got.removed[2].rating,undefined,'no fact, no rating');
+ assert.equal(got.added[0].rating,undefined,'only removals are rated');
+ assert.deepEqual(r.writes,[]);
+}
+
 {// 1d. AIR-951: a Ratings reference written before the Film had metadata stores no year and reads the Film's stored one; a stored year is kept
  const file=world();
  run(file,"DELETE FROM film_metadata WHERE film_id='film:tmdb:104';");
@@ -143,7 +158,7 @@ const canonical=async(file,filmId)=>{const answer=(await ReadModel.displayTitles
  const all=localized.pages.flatMap(page=>page.events);
  assert.equal(new Set(all.map(e=>e.id)).size,all.length,'no duplicate event across pages');
  for(const event of all){
-  if(event.type==='started')assert.equal(event.film.title,event.film.id==='21io'?'Эпидемия':'Рецензированное',event.id);
+  if(event.type==='started'){assert.equal(event.film.title,event.film.id==='21io'?'Эпидемия':'Рецензированное',event.id);assert.match(event.film.filmId,/^film:/,event.id+': the response names the canonical Film');}
   else{assert.equal(event.added[0].title,'Автоматическое',event.id);assert.equal(event.removed[0].title,'Gone '+event.id.replace('l','l'),event.id+': no localization keeps the stored text');}
  }
  assert.deepEqual(localized.writes,[]);

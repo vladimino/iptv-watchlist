@@ -6,9 +6,10 @@
 //
 // A batch is ONE HTTP request with `{batch:[{sql,params}]}`, which D1 runs as one transaction. A failed statement rejects the whole batch with its message, as the binding does (the publisher classifies by message).
 // A write whose outcome is unknown (the connection failed after sending, a transient status, a success body that does not prove every statement) is NEVER retried here: it throws `write_uncertain`.
+// The one opt-in exception is `rateLimitWaitsMs` (default none): HTTP 429 means the rate limit refused the request without executing it, so reads and writes are waited out and sent again.
 // A statement is a read when it is SELECT, or WITH / WITH RECURSIVE whose remaining text has no INSERT/UPDATE/DELETE/REPLACE/DROP/ALTER/ATTACH/PRAGMA/CREATE (the prediction lineage key seek is this shape).
 // WITH … INSERT/UPDATE and every other mutating statement stay writes and are never retried. A SQL read that is refused as transient (HTTP 429/5xx, transport/timeout, provider overloaded/busy) may be retried
-// when `retries` is a positive integer. Each attempt is budgeted before it is sent. Default `retries` is 0 (Events staging: nothing is redispatched). Metadata is never retried. Credential refusals and ordinary SQL rejections are never retried.
+// when `retries` is a positive integer. Each attempt is budgeted before it is sent. Default `retries` is 0 (Events staging: nothing is redispatched without `rateLimitWaitsMs`). Metadata is never retried. Credential refusals and ordinary SQL rejections are never retried.
 export class BudgetExceeded extends Error{constructor(what,limit,used){super('events staging budget exceeded: '+what+' '+used+'/'+limit);this.name='BudgetExceeded';this.code='budget_exceeded';this.what=what;this.limit=limit;this.used=used;}}
 export class WriteUncertain extends Error{constructor(message){super(message);this.name='WriteUncertain';this.code='write_uncertain';}}
 
@@ -32,7 +33,7 @@ const retryAfterMs=response=>{
  return null;
 };
 
-export function createHttpD1Env({endpoint,accountId,apiToken,databaseId,fetchImpl=fetch,budget={},timeoutMs=60000,retries=0,sleep=sleepFor}){
+export function createHttpD1Env({endpoint,accountId,apiToken,databaseId,fetchImpl=fetch,budget={},timeoutMs=60000,retries=0,sleep=sleepFor,minIntervalMs=0,rateLimitWaitsMs=[]}){
  for(const [name,value] of Object.entries({endpoint,accountId,apiToken,databaseId}))if(!value||typeof value!=='string')throw new Error('createHttpD1Env needs '+name);
  if(!Number.isInteger(retries)||retries<0)throw new Error('retries must be a non-negative integer');
  if(typeof sleep!=='function')throw new Error('sleep must be a function');
@@ -42,6 +43,9 @@ export function createHttpD1Env({endpoint,accountId,apiToken,databaseId,fetchImp
   if(!Number.isFinite(value)||value<1)throw new Error('budget '+name+' must be a positive number');
  }
  const started=Date.now();
+ // Optional pacing: request starts are spaced by at least `minIntervalMs` (the Cloudflare REST API allows 1200 requests per five minutes).
+ let nextStart=0;
+ const pace=async()=>{if(!minIntervalMs)return;const now=Date.now(),at=Math.max(now,nextStart);nextStart=at+minIntervalMs;if(at>now)await sleep(at-now);};
  const stats={requests:0,statements:0,boundValues:0,requestBytes:0,metadataRequests:0,maxStatementsInRequest:0,maxBoundValuesInStatement:0,maxRequestBytes:0,providerRowsRead:0,providerRowsWritten:0,providerRequests:0,retries:0};
  const base=endpoint.replace(/\/$/,'')+'/accounts/'+accountId+'/d1/database/'+databaseId+'/query';
  const remainingMs=()=>Number.isFinite(limit.seconds)?Math.max(0,Math.floor((limit.seconds-(Date.now()-started)/1000)*1000)):Infinity;
@@ -88,6 +92,7 @@ export function createHttpD1Env({endpoint,accountId,apiToken,databaseId,fetchImp
   if(error&&typeof error==='object'){
    error.retryable=!write&&retryableCategory(info.category);
    error.category=info.category;
+   if(info.httpStatus!=null)error.httpStatus=info.httpStatus;
    if(info.retryAfterMs!=null)error.retryAfterMs=info.retryAfterMs;
   }
   return error;
@@ -106,18 +111,25 @@ export function createHttpD1Env({endpoint,accountId,apiToken,databaseId,fetchImp
   catch(error){if(dispatched&&error&&typeof error==='object'&&diagnostics.last)thrownBy.set(error,diagnostics.last);throw error;}
  }
  async function sendRetrying(statements,{write},mark){
-  for(let attempt=0;;attempt++){
+  for(let attempt=0,limited=0;;){
    try{return await sendOnce(statements,{write},mark);}
    catch(error){
+    // Opt-in: HTTP 429 means the request was refused by the rate limit and not executed, so it is waited out and sent again (writes included). Nothing else about a write is ever retried.
+    if(error?.httpStatus===429&&limited<rateLimitWaitsMs.length){
+     stats.retries++;
+     await sleep(Math.max(rateLimitWaitsMs[limited++],error.retryAfterMs??0));
+     continue;
+    }
     if(write||!error||error.retryable!==true||attempt>=retries)throw error;
     stats.retries++;
-    await sleep(waitMs(attempt,error));
+    await sleep(waitMs(attempt++,error));
    }
   }
  }
  async function sendOnce(statements,{write},mark){
   const body=JSON.stringify(statements.length===1?{sql:statements[0].sql,params:statements[0].params}:{batch:statements.map(item=>({sql:item.sql,params:item.params}))});
   const bytes=Buffer.byteLength(body);
+  await pace();
   const values=check(statements,bytes);
   stats.requests++;mark();stats.statements+=statements.length;stats.boundValues+=values;stats.requestBytes+=bytes;
   stats.maxStatementsInRequest=Math.max(stats.maxStatementsInRequest,statements.length);stats.maxRequestBytes=Math.max(stats.maxRequestBytes,bytes);
@@ -130,7 +142,7 @@ export function createHttpD1Env({endpoint,accountId,apiToken,databaseId,fetchImp
   let payload=null;try{payload=await response.json();}catch{payload=null;}
   const providerCode=payload?.errors?.[0]?.code;
   const after=retryAfterMs(response);
-  if(write&&(response.status===429||response.status>=500))fail(new WriteUncertain('a write request answered HTTP '+response.status+'; its outcome is unknown and it is not retried'),shape,{httpStatus:response.status,providerCode,category:response.status===429?'rate_limited':'server_error',outcome:'unknown'},true);
+  if(write&&(response.status===429||response.status>=500))fail(new WriteUncertain('a write request answered HTTP '+response.status+'; its outcome is unknown and it is not retried'),shape,{httpStatus:response.status,providerCode,category:response.status===429?'rate_limited':'server_error',outcome:'unknown',retryAfterMs:after},true);
   if(response.status===401||response.status===403)fail(new Error('D1 credential was refused'),shape,{httpStatus:response.status,providerCode,category:'credential_refused',outcome:write?'rejected':'read_no_effect'},write);
   const results=Array.isArray(payload?.result)?payload.result:[];
   if(!response.ok||payload?.success===false){

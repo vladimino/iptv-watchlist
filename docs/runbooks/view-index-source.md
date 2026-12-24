@@ -1,10 +1,12 @@
 # View index read source: retired selector, binding removal and recovery boundary
 
+> **MCP location ([AIR-1093](https://trello.com/c/NECmexXs)):** `feature_flags` is on [`/mcp/ops`](../reference/api/mcp.md#mcpops-operators-and-diagnostics) (connector `IPTV MCP Ops`), not on `/mcp`.
+
 This page is **no longer an operating runbook for a selector**. The temporary read selector `VIEW_INDEX_SOURCE` of the view index ([ADR 0183](../adr/0183-view-index-membership-from-d1-rows.md)) is retired by [ADR 0192](../adr/0192-retire-view-index-selector-and-raw-object.md) (Accepted on the owner's approval of 21 November 2026): the view index is always derived from D1 ([contract](../reference/domain/view-index-read-model.md), [flag register](../reference/feature-flags.md)). The page is kept for its name, which other documents link to. It grants **no authorization**: removing the Cloudflare binding, deleting the raw R2 object or running any production read is a separate owner-approved operation under [authorization and escalation](../process/authorization-and-escalation.md).
 
 ## History in brief
 
-ADR 0183 made the view index derivable from `prediction_pointer`, `prediction_fingerprint` and `ratings_view` and added the selector (`r2` by default, `d1` optional) while every raw writer kept the R2 object `enrichment/view-index.json` current, so `r2` was a complete rollback. After the owner's acceptance of the D1 read source, ADR 0192 retired the selector, the raw read paths and the raw writers in code. The owner accepted the loss of the simple `r2` rollback and decided that no replacement D1 to R2 rebuild is developed. The dated verification of the rollout and of the retirement is in the [evidence note](../evidence/d1-migration/air-558-view-index-selector-retirement-2026-11-21.md); this page does not assert the production value of the binding.
+ADR 0183 made the view index derivable from `prediction_pointer`, `prediction_fingerprint` and `ratings_view` (`ratings_view` itself is retired since AIR-1039) and added the selector (`r2` by default, `d1` optional) while every raw writer kept the R2 object `enrichment/view-index.json` current, so `r2` was a complete rollback. After the owner's acceptance of the D1 read source, ADR 0192 retired the selector, the raw read paths and the raw writers in code. The owner accepted the loss of the simple `r2` rollback and decided that no replacement D1 to R2 rebuild is developed. The dated verification of the rollout and of the retirement is in the [evidence note](../evidence/d1-migration/air-558-view-index-selector-retirement-2026-11-21.md); this page does not assert the production value of the binding.
 
 ## Outcome of the retirement
 

@@ -34,7 +34,7 @@
 //  - FAIL CLOSED. An absent or partial schema is 503 `film_search_schema_absent` / `film_search_schema_incomplete`; a held or unreadable authority is 503; a failing statement is
 //    503 `film_search_unavailable`. There is no fallback to another search path.
 //  - AVAILABILITY (AIR-856, ADR 0248 decision 10). The filters `available` and `soon` and the sort `availability` exist only when the caller injects `deps.availability` (`openAvailabilityWindow` of the
-//    availability reader). The served route injects nothing, so the facet stays `unavailable` there and a basic request issues the same statements with or without the injection. The domain reads its whole
+//    availability reader). The Main and Admin Film search routes inject it; without it the facet is `unavailable`, and either way a basic request issues the same statements with or without the injection. The domain reads its whole
 //    window once per request and owns the order and the verdict; this reader owns the page: matching, the other filters, the cursor and the work bound. When the domain cannot answer, only this facet is refused.
 //  - «ОСОБО ЖДУ» (ADR 0285 decision 6). `anticipated` filters like `watchlist`, through film-anticipation.js, which owns the one active-subscription predicate. The active list is read once, first:
 //    it is the membership test, and a candidate source of the set plan when it fits `setMax`. A failed read refuses this facet alone (`anticipation_unavailable`).
@@ -401,6 +401,37 @@ async function openArchive(ctx){
  ctx.archive=new Set([...set.marks].filter(([,mark])=>mark==='archive').map(([filmId])=>filmId));
 }
 
+// ---- narrowing a programme filter (AIR-856) ------------------------------------------------------------------------------------
+// Under a programme filter the other filters are SQL facts of a few Films, so they cut the candidates BEFORE they are driven.
+// It only removes Films that `passesFilters` would refuse; every Film that stays is still verified as before. A basic search never comes here.
+const positiveProgramme=f=>f.archive===true||f.available===true||f.soon===true;
+const narrowable=f=>f.yearMin!==null||f.yearMax!==null||f.runtimeMin!==null||f.runtimeMax!==null||f.genre!==null||f.watchlist===true||f.anticipated===true||f.started===true||personalSource(f)!==null;
+// The ids of `ids` that pass the filters answered by stored facts, in one round trip.
+async function narrowIds(ctx,ids){
+ const f=ctx.request.filters;
+ if(!ids.length||!narrowable(f))return ids;
+ const json=JSON.stringify(ids),statements=[],tests=[];
+ const add=(sql,params,keep)=>{statements.push({sql,params});tests.push(keep);};
+ const listed=rows=>new Set(rows.map(row=>row.film_id));
+ if(f.watchlist===true)add('SELECT film_id FROM watchlist_film WHERE film_id IN (SELECT value FROM json_each(?))',[json],listed);
+ const personal=personalSource(f);
+ if(personal)add(personal.films+' AND x.film_id IN (SELECT value FROM json_each(?))',[...personal.params,json],listed);
+ if(wantsMeta(f))add('SELECT film_id,year,runtime,genres_json FROM film_metadata WHERE film_id IN (SELECT value FROM json_each(?))',[json],rows=>new Set(rows.filter(row=>passesMeta(f,row)).map(row=>row.film_id)));
+ const kept=(await reads(ctx,statements,'probeStatements')).map((rows,i)=>tests[i](rows));
+ if(f.anticipated===true)kept.push(ctx.anticipated);
+ if(f.started===true)kept.push(ctx.started);
+ return ids.filter(id=>kept.every(set=>set.has(id)));
+}
+// The complete candidate list of a positive programme filter, narrowed: the driver of every order but relevance.
+async function openMembers(ctx){
+ const {filters}=ctx.request;
+ if(!positiveProgramme(filters))return;
+ const window=ctx.availability&&(filters.available===true||filters.soon===true);
+ let ids=window?availabilityMembers(ctx):[...ctx.archive];
+ if(window&&filters.archive===true)ids=ids.filter(id=>ctx.archive.has(id));
+ ctx.members={kind:filters.archive===true?'archive':'availability',ids:await narrowIds(ctx,ids)};
+}
+
 // ---- watched and rating (AIR-1035) ------------------------------------------------------------------------------------------------
 // Both are facts of Personal keyed by film.id. «Watched» is a watched fact or a known rating, as on the Person page; no fact is «not watched» here.
 class PersonalUnavailable extends Error{}
@@ -431,8 +462,11 @@ function personalSource(f){
  }
  return f.watched===true?{films:factFilms(WATCHED_ROW),params:[]}:null;
 }
+// The Films a positive archive or availability filter can keep, as one bound driver of the ordered walk; null when neither is set.
+const programmeSource=ctx=>ctx.members&&{films:'SELECT value FROM json_each(?)',params:[JSON.stringify(ctx.members.ids)]};
+const availabilityMembers=ctx=>[...ctx.availability.films.values()].filter(film=>passesAvailability(ctx.request.filters,film.availability.state)).map(film=>film.filmId);
 const factFilms=where=>'SELECT x.film_id FROM personal_fact x WHERE '+where;
-// The same driver serves an archive set too large for the set plan.
+// The same driver serves an archive, `available` or `soon` set too large for the set plan.
 const filmsSpec=source=>({phases:2,decide:(ctx,ph,rows)=>decideAlphabetical(ctx,rows),fetch:async(ctx,ph,pos,n)=>{
  const desc=ctx.request.direction==='desc',after=desc?'<':'>',order=desc?' DESC':'';
  const matching='film_id IN ('+source.films+')';
@@ -449,7 +483,7 @@ async function probe(ctx,filmIds,{names=false,sort=false}={}){
  const ids=[...new Set(filmIds)];
  const out={names:new Map(),sort:new Map(),watch:new Set(),meta:new Map(),personal:new Map()};
  const f=ctx.request.filters;
- const wantMeta=f.yearMin!==null||f.yearMax!==null||f.runtimeMin!==null||f.runtimeMax!==null||f.genre!==null;
+ const wantMeta=wantsMeta(f);
  for(const group of chunks(ids)){
   const marks=placeholders(group);
   const statements=[],kinds=[];
@@ -496,15 +530,16 @@ function passesFilters(ctx,filmId,probed){
  if(filters.started!=null&&started.has(filmId)!==filters.started)return false;
  if(filters.archive!=null&&archive.has(filmId)!==filters.archive)return false;
  if(personalFilters(filters)&&!passesPersonal(filters,probed.personal.get(filmId)))return false;
- const meta=probed.meta.get(filmId);
- if(filters.yearMin!==null||filters.yearMax!==null||filters.runtimeMin!==null||filters.runtimeMax!==null||filters.genre!==null){
-  if(!meta)return false;
-  if(filters.yearMin!==null&&!(meta.year!=null&&meta.year>=filters.yearMin))return false;
-  if(filters.yearMax!==null&&!(meta.year!=null&&meta.year<=filters.yearMax))return false;
-  if(filters.runtimeMin!==null&&!(meta.runtime!=null&&meta.runtime>=filters.runtimeMin))return false;
-  if(filters.runtimeMax!==null&&!(meta.runtime!=null&&meta.runtime<=filters.runtimeMax))return false;
-  if(filters.genre!==null&&!genresOf(meta.genres_json).map(genreKey).includes(genreKey(filters.genre)))return false;
- }
+ return !wantsMeta(filters)||passesMeta(filters,probed.meta.get(filmId));
+}
+const wantsMeta=f=>f.yearMin!==null||f.yearMax!==null||f.runtimeMin!==null||f.runtimeMax!==null||f.genre!==null;
+function passesMeta(filters,meta){
+ if(!meta)return false;
+ if(filters.yearMin!==null&&!(meta.year!=null&&meta.year>=filters.yearMin))return false;
+ if(filters.yearMax!==null&&!(meta.year!=null&&meta.year<=filters.yearMax))return false;
+ if(filters.runtimeMin!==null&&!(meta.runtime!=null&&meta.runtime>=filters.runtimeMin))return false;
+ if(filters.runtimeMax!==null&&!(meta.runtime!=null&&meta.runtime<=filters.runtimeMax))return false;
+ if(filters.genre!==null&&!genresOf(meta.genres_json).map(genreKey).includes(genreKey(filters.genre)))return false;
  return true;
 }
 const filtersPresent=f=>f.watchlist!==null||f.yearMin!==null||f.yearMax!==null||f.runtimeMin!==null||f.runtimeMax!==null||f.genre!==null;
@@ -602,8 +637,9 @@ async function walk(ctx,spec){
 const UNTOUCHED=' AND NOT EXISTS (SELECT 1 FROM film f WHERE f.id=film_search_sort.film_id AND f.personal_updated_at IS NOT NULL)';
 async function fetchRecent(ctx,ph,pos,n){
  if(ph===0){
-  const sql='SELECT personal_updated_at AS at,id FROM film INDEXED BY film_personal_updated WHERE personal_updated_at IS NOT NULL'+(pos?' AND (personal_updated_at,id)<(?,?)':'')+' ORDER BY personal_updated_at DESC,id DESC LIMIT ?';
-  return (await read(ctx,sql,[...(pos||[]),n],'probeStatements')).map(row=>({pos:[row.at,row.id],filmId:row.id}));
+  const members=programmeSource(ctx);
+  const sql='SELECT personal_updated_at AS at,id FROM film INDEXED BY film_personal_updated WHERE personal_updated_at IS NOT NULL'+(members?' AND id IN ('+members.films+')':'')+(pos?' AND (personal_updated_at,id)<(?,?)':'')+' ORDER BY personal_updated_at DESC,id DESC LIMIT ?';
+  return (await read(ctx,sql,[...(members?.params||[]),...(pos||[]),n],'probeStatements')).map(row=>({pos:[row.at,row.id],filmId:row.id}));
  }
  const source=ctx.recentDriver,params=source?source.params:[];
  const only=source?' AND film_id IN ('+source.films+')':'';
@@ -667,15 +703,8 @@ async function setSource(ctx){
   const ids=[...ctx.started];
   sources.push({kind:'started',count:ids.length,rows:ids.map(film_id=>({film_id}))});
  }
- if(request.filters.archive===true){
-  const ids=[...ctx.archive];
-  sources.push({kind:'archive',count:ids.length,rows:ids.map(film_id=>({film_id}))});
- }
- // A Film that is `available` or `soon` has a known show, so it is in the window set.
- if(ctx.availability&&(request.filters.available===true||request.filters.soon===true)){
-  const ids=[...ctx.availability.films.values()].filter(film=>passesAvailability(request.filters,film.availability.state)).map(film=>film.filmId);
-  sources.push({kind:'availability',count:ids.length,rows:ids.map(film_id=>({film_id}))});
- }
+ // A Film in the archive, `available` or `soon` has a known show, so it is in the window set.
+ if(ctx.members)sources.push({kind:ctx.members.kind,count:ctx.members.ids.length,rows:ctx.members.ids.map(film_id=>({film_id}))});
  if(!sources.length)return null;
  let best=sources[0];
  for(const source of sources)if(source.count<best.count)best=source;
@@ -735,7 +764,7 @@ async function setPlan(ctx,source){
  return {emitted,next:more&&last?last.position:null,workBound:false,candidates:set.candidates};
 }
 
-// ---- availability filter and sort (dormant: only with `deps.availability`) ------------------------------------------------------------
+// ---- availability filter and sort (only with `deps.availability`) ----------------------------------------------------------------------
 // The domain has already answered every Film (`ctx.availability.of`, one read of its whole window), so a filter is one more test in `passesFilters` and every plan of the basic search applies it as it is.
 // Only the sort needs its own driver: phase 0 the valued Films, which are window Films, by (rank, value, film_id); phase 1 every other matching Film by film_id, over the search catalog, or over complete lists
 // when the candidate set is complete or the filter is positive (only a window Film passes it).
@@ -747,11 +776,13 @@ const listFetch=(lists,order)=>async(ctx,ph,pos,n)=>{
 };
 
 async function availabilitySort(ctx){
- const domain=ctx.availability,{filters,direction}=ctx.request,positive=filters.available===true||filters.soon===true;
+ const domain=ctx.availability,{filters,direction}=ctx.request,positive=Boolean(ctx.members);
  const source=await setSource(ctx),set=source&&await setSurvivors(ctx,source);
  // The survivors of a complete set are already matched and filtered; a window Film still has to be.
  const decisionOf=set?new Map(set.survivors.map(({filmId,tier,name})=>[filmId,{filmId,tier,name}])):null;
- const pool=(set?set.survivors.map(item=>domain.of(item.filmId)):[...domain.films.values()].filter(film=>passesAvailability(filters,film.availability.state)));
+ let pool=set?set.survivors.map(item=>domain.of(item.filmId)):positive?ctx.members.ids.map(domain.of):[...domain.films.values()].filter(film=>passesAvailability(filters,film.availability.state));
+ // Without a positive filter the valued Films are cut by the stored facts too; the walk of phase 1 verifies row by row.
+ if(!set&&!positive){const kept=new Set(await narrowIds(ctx,pool.map(film=>film.filmId)));pool=pool.filter(film=>kept.has(film.filmId));}
  const position=k=>({rank:k[0],valueMs:k[1],filmId:k[2]});
  const valued=pool.filter(film=>film.key).sort((a,b)=>domain.compare(a.key,b.key,direction)).map(({key,filmId})=>({filmId,pos:[key.rank,key.valueMs,filmId]}));
  const complete=Boolean(set)||positive;
@@ -933,15 +964,25 @@ export async function searchFilms(env,input,deps={}){
    return refusal([{kind:'filter',facet:'started',capability:'unavailable',reason:'started_unavailable'}]);
   }
  }
- if(request.filters.archive!=null&&request.mode!=='identity'){
+ // One window read per request (AIR-856): where the availability read is made anyway, the archive is its `available` Films, the same state `readProgrammeSet` marks, at the same instant.
+ const oneRead=usesAvailability&&request.filters.archive!=null&&Boolean(deps.programme);
+ if(request.filters.archive!=null&&request.mode!=='identity'&&!oneRead){
   try{await openArchive(ctx);}catch(error){
    if(!(error instanceof ProgrammeUnavailable))throw error;
    return refusal([{kind:'filter',facet:'archive',capability:'unavailable',reason:'programme_unavailable'}]);
   }
  }
  if(usesAvailability){
-  try{ctx.availability=await deps.availability(env,{nowMs:ctx.now(),binding:cursor?.a??null});}catch(error){return refuseAvailability(error);}
+  try{ctx.availability=await deps.availability(env,{nowMs:ctx.now(),binding:cursor?.a??null});}
+  catch(error){
+   if(oneRead&&error?.code==='availability_unavailable')return refusal([{kind:'filter',facet:'archive',capability:'unavailable',reason:'programme_unavailable'}]);
+   return refuseAvailability(error);
+  }
   if(ctx.availability.stale)throw new FilmSearchError(409,'stale_cursor','published_generation_moved');
+  if(oneRead){
+   ctx.programmeState=ctx.availability.stats.status==='ok'?'complete':'incomplete';
+   ctx.archive=new Set([...ctx.availability.films.values()].filter(film=>film.availability.state==='available').map(film=>film.filmId));
+  }
  }
  ctx.excluded=new Set(cursor?cursor.x?[cursor.x]:[]:[]);
  let identity={items:[],hits:new Set()};
@@ -952,23 +993,25 @@ export async function searchFilms(env,input,deps={}){
  let traversal={emitted:[],next:null,workBound:false};
  let plan='none';
  if(request.mode!=='identity'){
+  if(request.sort!=='relevance')await openMembers(ctx);
   if(ctx.availability&&request.sort==='availability'){const sorted=await availabilitySort(ctx);plan=sorted.plan;traversal=await walk(ctx,sorted.spec);}
   else if(request.sort==='relevance'){plan='relevance';traversal=await walk(ctx,RELEVANCE_SPEC);}
   else if(request.sort==='recent'){
-   const personal=personalSource(request.filters),source=!personal&&await setSource(ctx),done=source&&await recentSet(ctx,source);
+   const personal=!ctx.members&&personalSource(request.filters),source=!personal&&await setSource(ctx),done=source&&await recentSet(ctx,source);
    if(done){plan='set:'+source.kind;traversal=done;}
    else{
     // A filter too wide for the set plan drives the unchanged Films, as in the alphabetical order.
-    ctx.recentDriver=personal||(request.filters.archive===true?{films:'SELECT value FROM json_each(?)',params:[JSON.stringify([...ctx.archive])]}:null);
+    ctx.recentDriver=personal||programmeSource(ctx);
     plan='walk:recent';traversal=await walk(ctx,RECENT_SPEC);
    }
   }
-  else if(personalSource(request.filters)){plan='personal';traversal=await walk(ctx,filmsSpec(personalSource(request.filters)));}
+  else if(!ctx.members&&personalSource(request.filters)){plan='personal';traversal=await walk(ctx,filmsSpec(personalSource(request.filters)));}
   else{
    const source=await setSource(ctx);
    let done=null;
    if(source){done=await setPlan(ctx,source);if(done){plan='set:'+source.kind;traversal=done;}}
-   if(!done&&request.filters.archive===true){plan='archive';traversal=await walk(ctx,filmsSpec({films:'SELECT value FROM json_each(?)',params:[JSON.stringify([...ctx.archive])]}));}
+   const driven=!done&&programmeSource(ctx);
+   if(driven){plan=ctx.members.kind;traversal=await walk(ctx,filmsSpec(driven));}
    else if(!done){plan='walk';traversal=await walk(ctx,ALPHA_SPEC);}
   }
  }

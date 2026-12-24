@@ -2,13 +2,14 @@
 # It is not a needs of Deploy to Cloudflare and it is not a branch-protection required check.
 # AIR-948 CI-1: three independent groups. One group's failure does not cancel the others, and one file
 # does not skip the rest of its group. None of the groups is a deploy gate.
-# 04:17 UTC is 05:17 Europe/Madrid while the offset is UTC+1 and 06:17 while it is UTC+2.
+# Every 4 hours (owner decision of 24 Dec 2026, AIR-983), so a red run has fewer merges to search than a daily one.
+# GitHub may start a scheduled run late or drop it; the slots are not start times.
 # Minute 17 avoids GitHub's documented high-load drop of scheduled runs at :00.
 name: Non-functional tests
 
 on:
   schedule:
-    - cron: '17 4 * * *'
+    - cron: '17 */4 * * *'
   workflow_dispatch:
 
 permissions:

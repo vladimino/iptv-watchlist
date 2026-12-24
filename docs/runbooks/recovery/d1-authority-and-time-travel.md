@@ -1,5 +1,7 @@
 # D1 authority and recovery
 
+> **MCP location ([AIR-1093](https://trello.com/c/NECmexXs)):** `feature_flags` is on [`/mcp/ops`](../../reference/api/mcp.md#mcpops-operators-and-diagnostics) (connector `IPTV MCP Ops`), not on `/mcp`.
+
 This page states which store is authoritative per domain, what each kind of recovery can and cannot restore, and which steps need an owner decision. It is a decision guide, not an executable procedure: nothing here is authorized by a merge or a deploy, and every production write below needs its own operation-specific owner approval. Verify the live markers first; dated observations in documentation are not live state.
 
 ## Which store is authoritative

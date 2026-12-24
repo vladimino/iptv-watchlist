@@ -104,3 +104,48 @@ The live peak is now in the second load (the observation list is read while the 
 **Limits.** Synthetic fixtures; Node with a capped old space, not workerd; production memory was not measured. The margin at 70 MB is 6 MB on `film_id`; bundle growth will keep consuming it. A cold-isolate request still holds the published programme, its records and the observation list in the isolate caches by design.
 
 **Finding, not fixed here (existing behaviour).** With a coordination read the Limbo pin is `L3|...|absent~absent~absent~d1`. `encodeURIComponent` leaves `~` as it is, and `limboDecodeCursor` splits the cursor at the first `~`, inside the pin, so every Limbo next page is refused with `stale_cursor` while the observation index is readable and holds records. Reproduced on the fixtures at `b0356204` on both routes; not checked in production.
+
+## The `film_id` footer without Personal facts, and a Finds fixture before the flip (addendum, 24 Dec 2026)
+
+**Failure.** Scheduled nightly [51576055653](https://github.com/vladimino/iptv-watchlist/actions/runs/51576055653) on `ce5c337c`: mutation and rehearsal green, performance failed 2 of 37, `prediction-p17e-profile.mjs` and `watchlist-routes.mjs`. The causes are independent.
+
+**Cause A, product code (dormant).** On the `film_id` route the footer collection had 0 watched and 0 rated against 2,937 and 3,304 on the legacy route. `canonicalFooterIndex` and `personalViewIndex` took the Personal facts from `derivedViewIndex({ratingsOnly:true})`, which only removes personal fields and never reads `personal_fact`; since the Stage A flip its answer is always empty. [#2102](https://github.com/vladimino/iptv-watchlist/pull/2102) (`ca189d5c`) gave the profiler fixture the flipped state and so made the gap visible; it did not create it. Production answers `legacy` at the Predictions route seam (`DORMANT_SEAM`), so no production response was wrong; the defect would have appeared at the P11 route change (AIR-891). `tests/prediction-p17e-bundle.mjs` had pinned both wrong answers as known (footer 0 and 0; a Personal-only Film missing from `/view`), against the [documented `/view` contract](../../reference/api/enrichment.md), so PR CI stayed green.
+
+**Fix A.** Both readers use `personalFactIndex` (`src/enrichment.js`): `RatingsD1.overlayFactView`, the reader the legacy footer already uses, between two gate reads. No new table, cache, flag or fallback. A Stage A flip that is recorded but not open, a facts read that fails and a hold that lands between the pages leave the footer index `degraded` with unknown counts, and `/view` refuses.
+
+| `film_id`, `scripts/footer-memory-profile.mjs`, one request | Before | After |
+| --- | --- | --- |
+| Footer, 9,300 rows: watched / rated (legacy 2,937 / 3,304) | 0 / 0 | 2,937 / 3,304 |
+| Footer, 18,800 rows: watched / rated (legacy 2,666 / 3,000) | 0 / 0 | 2,666 / 3,000 |
+| Footer, 9,300 rows: D1 invocations / live peak heap | 256 / 70.1 MB | 311 / 70.8 MB |
+| Footer, 18,800 rows: D1 invocations / live peak heap | 288 / 78.0 MB | 340 / 78.4 MB |
+| `/view`, 9,300 rows: D1 invocations / live peak heap / body | 274 / 69.0 MB / 5.13 MB | 420 / 76.1 MB / 5.96 MB |
+| `/view`, 18,800 rows: D1 invocations / live peak heap / body | 274 / 69.3 MB / 5.13 MB | 406 / 75.9 MB / 5.72 MB |
+
+The legacy footer and `/view` of the same fixtures give the same collection, statements, invocations, rows and body size before and after.
+
+**Other readers of the empty index.** `LetterboxdFacts.readJSON` of the view index has four callers, none of which reads it once Stages A and C are open: `diaryView` takes the relational facts, `applyFilmsListScan` returns `retired`, `applyWatchlistScan` returns `retired` or refuses, and `commitBaselineChunk` takes its row path before the read. They are unchanged.
+
+**Cause B, fixture only.** Since [#2037](https://github.com/vladimino/iptv-watchlist/pull/2037) (`96b95313`) the Finds page needs an open Stage A; the nightly scenario `watchlist-cast-cohort` never opened it and got `503 published_epg_unavailable`. Behind that refusal was a second one, `503 not_sealed`: the open stage also needs sealed Watchlist listing evidence. The scenario now has both, as the other Finds cases of the file do; its size and assertions are unchanged.
+
+**Not only at night.** The core test `tests/prediction-p17e-bundle.mjs` (PR CI) now requires, with Stage A open, the same collection on both routes, including a watched Film that is in no published document, the Personal-only Film under both of its keys in `/view`, and the refusals above. On the previous product code it fails on each of the first two.
+
+**Checked.** The whole performance group as the workflow runs it (`npm test -- --suite non-functional --kind performance --jobs 1 --continue-on-failure --isolate-measurements`): 37 of 37 files passed in 1,113 s, with every cap unchanged (`prediction-p17e-profile.mjs` 417 s, `watchlist-routes.mjs` 42 s). Locally; the next scheduled run on `main` is the acceptance.
+
+**Limits.** Synthetic fixtures and Node, not workerd; no production read. While no Stage A flip is recorded at all, both routes still count no Personal facts (the behaviour of the legacy footer, not changed here). `/view` at `film_id` lists the whole Personal key set by contract, unlike the page-bounded legacy `/view`; its size is a point to check before P11.
+
+## A surviving mutant after the name bridge retirement (addendum, 24 Dec 2026)
+
+**Failure.** The manual nightly [51592267756](https://github.com/vladimino/iptv-watchlist/actions/runs/51592267756) on `803d4ff0` (with the fixes above) passed performance (37 of 37) and rehearsal and failed 1 of 44 mutation files: `admin-live-reader-mutation.mjs`, surviving mutant "a historical name stays provisional". The scheduled run of the same day was on `ce5c337c`, before the cause.
+
+**Cause, test coverage only.** The rule that an accepted name below the external tier reads as `provisional` was covered by one Person whose accepted name was a dictionary-era row. [#1857](https://github.com/vladimino/iptv-watchlist/pull/1857) (`952ffda8`, AIR-980) retired that tier, so the Person now reads as `missing` and no fixture Person had an accepted provisional name. The product rule is unchanged and still needed for validated AI names.
+
+**Fix.** `tests/admin-live-reader.mjs` has one Person with a validated AI name and requires its value and the `provisional` status; the mutant is renamed to what it now checks. All 20 mutants are killed. The mutation text and the mutant list are otherwise unchanged. The anchor preflight cannot see this class: the anchor was present, only its coverage was gone.
+
+## Green manual run and the new schedule (addendum, 24 Dec 2026)
+
+The manual run [51596644180](https://github.com/vladimino/iptv-watchlist/actions/runs/51596644180) on `41d68ba7` is green: performance 37 of 37, mutation 44 of 44, rehearsal 2 of 2; the longest group took 709 s.
+
+The scheduled runs of 22, 23 and 24 December were red for different causes, introduced or exposed by merges since the previous repair; 92 merges lay between `af1ba894` and `ce5c337c`. The owner decided on 24 December 2026 to run the same set every 4 hours (`17 */4 * * *`) instead of once a day. The set, limits and gates are unchanged. This narrows the search after a failure; it does not prevent one.
+
+The eight scheduled runs of 17 to 24 December started between 10:04 and 11:52 UTC for the 04:17 slot, so real start times and the number of runs per day have to be observed.

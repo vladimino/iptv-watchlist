@@ -1,5 +1,7 @@
 # D1 backfill execution and recovery (owner-approved L3 plan)
 
+> **MCP location ([AIR-1093](https://trello.com/c/NECmexXs)):** `epg_status` is on [`/mcp/ops`](../reference/api/mcp.md#mcpops-operators-and-diagnostics) (connector `IPTV MCP Ops`), not on `/mcp`.
+
 > **Part of this page is historical.** The one-off bulk R2-to-D1 baseline reload is not executable against current production: for Film/Person, the metadata cache, predictions, published EPG, Discovery, ratings documents and owner reviews, D1 is authoritative, and a reload would overwrite live D1 rows. The later per-domain apply, activate and revert sections keep their own owner-approval requirements; read the live marker of the domain before any step, because a step written for a marker state does not apply in another. Recovery boundaries are in [D1 authority and recovery](recovery/d1-authority-and-time-travel.md).
 
 > **Retired executor.** The backfill executor (`scripts/d1-backfill.mjs`), the offline importer and the projection seed described below were deleted; this page is the historical procedure record. The D1 HTTP adapter the executor carried lives in `scripts/d1-adapter.mjs` (tests: `tests/d1-adapter.mjs`).

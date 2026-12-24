@@ -57,8 +57,12 @@ async function adminIdentityOwnerActionRoute(request,env,url){
  if(parsed.error)return adminError(parsed.error,400);
  const input=identityOwnerRequest(parsed.value);
  if(input.error)return adminError(input.error,400);
+ return identityOwnerApply(env,input,access.by);
+}
+// The commit of an already validated request by an already verified owner: shared by the route above and by /mcp/site (AIR-1091).
+async function identityOwnerApply(env,input,by){
  if(typeof LetterboxdFacts==='undefined'||typeof WatchlistD1==='undefined')return adminError('reader_unavailable',503);
- const at=new Date().toISOString(),by=access.by;
+ const at=new Date().toISOString();
  // ONE atomic commit (review of PR #1009): the shared check document (or the backlog) and the ledger rows of the SAME ids change in one D1 batch. The ledger rows are planned first (their tokens either come from the
  // request, for the Watchlist lane, or are read now), the write then carries them as `extra`; a moved document, a moved row or a store that cannot batch refuses everything and nothing is written.
  const plan=await WatchlistD1.ownerAdmissionPlan(env,{action:input.action,lids:input.lids,rows:input.rows});

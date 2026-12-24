@@ -1,5 +1,7 @@
 # Film/Person migration 0025: owner GO, apply preconditions, readback and rollback contract (applied)
 
+> **MCP location ([AIR-1093](https://trello.com/c/NECmexXs)):** `epg_status` is on [`/mcp/ops`](../reference/api/mcp.md#mcpops-operators-and-diagnostics) (connector `IPTV MCP Ops`), not on `/mcp`.
+
 **Status:** applied to production D1 `iptv` on 19 Nov 2026 (about 07:05-07:08 UTC) as one execution after the owner GO; schema version 25, empty `film_retention_scan`, four triggers, `film_retention` and the Film/Person marker unchanged ([apply record and readback](../evidence/d1-migration/air-532-0025-apply-2026-11-19.md)). Migration `0025_film_retention_scan_watermark.sql` ([ADR 0173](../adr/0173-watchlist-retention-observed-at-is-state-start.md), Proposed; [AIR-532](https://trello.com/c/mGPwomMX)). Merging and deploying the code applies nothing; the Worker never applies SQL files and CI applies nothing, so any other database needs its own explicit, operation-specific owner GO. The GO used on 19 Nov 2026 is spent and must not be reused. This page keeps the procedure and the contract; it authorizes nothing.
 
 ## What the migration is, and is not

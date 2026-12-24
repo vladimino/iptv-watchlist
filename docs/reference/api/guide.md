@@ -1,5 +1,7 @@
 # «Программа»: the window index and the Film cards
 
+MCP `programme_search` (AIR-1087) reuses this window read through `guideProgrammeSearch`: the shows that start in a time range, filtered by channel, title match, watched and Watchlist marks, keyset-paged by `(start, channel, Film)`, at most 24 with their card facts. It adds no HTTP route. See [MCP](mcp.md#mcpsite-programme-watchlist-finds-and-events-air-1087).
+
 Two read-only routes of the «Программа» section ([ADR 0284](../../adr/0284-programme-section-choose-films-by-tv-channel.md), `src/guide-route.js`). `GET` and `HEAD`, under the same Access boundary as the other user reads, `Cache-Control: no-store`. Neither writes, repairs, reads R2 as authority or calls a provider; a `HEAD` answers the status of the `GET` without a body. A typed `503` of either route writes the usual `user_read_refused` log line.
 
 ## `GET /api/guide/index[?channel=<channel_id>]`

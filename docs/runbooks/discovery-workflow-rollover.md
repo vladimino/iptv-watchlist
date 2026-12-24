@@ -1,5 +1,7 @@
 # Controlled Discovery Workflow rollover
 
+> **MCP location ([AIR-1093](https://trello.com/c/NECmexXs)):** `discovery_workflow_rollover`, `epg_pipeline_status` are on [`/mcp/ops`](../reference/api/mcp.md#mcpops-operators-and-diagnostics) (connector `IPTV MCP Ops`), not on `/mcp`.
+
 **Authorization:** `dry_run` is a verified safe observation (L0). Every `apply` in production is an owner-gated operation: it needs a separate, explicit owner GO naming the target (`expectedProgrammeRunId`, `expectedInstanceId`, `expectedSeries`) and the preconditions below. A merge, a deploy or this page is not a GO. Decision: [ADR 0164](../adr/0164-controlled-discovery-workflow-rollover.md). Diagram: [scheduling and orchestration](../architecture/scheduling-and-orchestration.md#controlled-discovery-workflow-rollover-adr-0164-accepted). Tool contract: [MCP reference](../reference/api/mcp.md).
 
 ## What it does

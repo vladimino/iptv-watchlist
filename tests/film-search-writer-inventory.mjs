@@ -58,8 +58,6 @@ const INVENTORY = [
   ['src/film-discovery-order.js', 'film', 'UPDATE', 3, exempt('writes only the discovery-order columns and their provenance. original_title, aliases and every title input are untouched, so the derived search index does not change')],
   ['src/film-search-index-writer.js', 'film_alias', 'INSERT INTO', 1, exempt('the seam only RETURNS the merged-name alias statement (mergedNameStatements) for the two merge writers to put in their own fenced batch; it executes nothing itself')],
   // Offline tooling.
-  ['scripts/air-930-historical-workerd.mjs', 'film', 'INSERT INTO', 2, SCRIPT],
-  ['scripts/air-930-historical-workerd.mjs', 'film', 'UPDATE', 1, SCRIPT],
   ['scripts/bench-watchlist-retention.mjs', 'film', 'INSERT INTO', 1, SCRIPT],
   ['scripts/air-1023-admin-live-workerd.mjs', 'film', 'INSERT INTO', 1, SCRIPT],
   ['scripts/air-1023-admin-live-workerd.mjs', 'film_dimension', 'INSERT INTO', 1, SCRIPT],
@@ -106,6 +104,7 @@ const INVENTORY = [
   ['scripts/footer-memory-profile.mjs', 'film', 'INSERT INTO', 1, SCRIPT],
   ['scripts/footer-memory-profile.mjs', 'film_dimension', 'INSERT INTO', 1, SCRIPT],
   ['scripts/local-d1.mjs', 'film', 'INSERT INTO', 2, SCRIPT],
+  ['scripts/notification-pass-workerd.mjs', 'film', 'INSERT INTO', 1, SCRIPT],
   ['scripts/air-1035-recent-backfill.mjs', 'film', 'UPDATE', 1, exempt('the AIR-1035 one-off backfill writes film.personal_updated_at only, a display-order timestamp that is no name and no search term')],
   ['src/personal-updated.js', 'film', 'UPDATE', 2, exempt('writes film.personal_updated_at only, a display-order timestamp that is no name and no search term')],
   ['scripts/local-d1.mjs', 'film_dimension', 'INSERT INTO', 2, SCRIPT],

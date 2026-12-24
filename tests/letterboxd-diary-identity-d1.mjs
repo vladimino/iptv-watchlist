@@ -1,5 +1,5 @@
 // AIR-489 / ADR 0166, review of PR #720 (fifth): the partial-commit recovery on the REAL ratings D1 path (RatingsD1 over a sqlite D1 stand-in, marker d1/open).
-// The facts, the alias index and ratings_view are D1 documents/rows and the pending queue is the Stage C rows; faults are injected into D1 batches. Synthetic pages, stub canonical writer.
+// The facts and the alias index are D1 documents and the pending queue is the Stage C rows; faults are injected into D1 batches. Synthetic pages, stub canonical writer.
 import {OPEN_C_SQL, RESERVATION_SQL, installStageC} from './reservation-guard-fixture.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -10,16 +10,16 @@ import {webcrypto} from 'node:crypto';
 import * as RatingsD1 from '../src/ratings-d1.js';
 import {d1Standin} from './d1-standin.mjs';
 import {scoped, scopedReplacing} from '../scripts/bundle-scope.mjs';
+import {filmClaimsSql} from './support/film-claims.mjs';
 await installStageC();
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'iptv-air489-d1-'));
 const MIGRATIONS = fs.readdirSync('migrations').filter(name => /^\d{4}_.*\.sql$/.test(name)).sort();
-const fault = {record: null, identityWrites: null};
+const fault = {identityWrites: null};
 let n = 0;
 function database() {
   const db = d1Standin(path.join(root, 'r' + (n++) + '.sqlite'), {onBatch: async statements => {
     const text = statements.map(item => item.text).join('\n');
-    if (fault.record && text.includes('letterboxd/facts/films/lb-' + fault.record + '.json') && /ratings_view/.test(text)) {fault.record = null; throw new Error('D1_ERROR: record batch lost');}
     if (fault.identityWrites !== null && statements.some(item => /^\s*(INSERT INTO|UPDATE|DELETE FROM) personal_diary_(identity|backlog)\b/i.test(item.text))) {if (fault.identityWrites <= 0) throw new Error('D1_ERROR: pending write lost'); fault.identityWrites--;}
   }});
   for (const name of MIGRATIONS) db.sql(fs.readFileSync('migrations/' + name, 'utf8'));
@@ -52,7 +52,7 @@ const applied = [], seenGuard = [];
 const ctx = vm.createContext({URL, Date, Map, Set, JSON, TextEncoder, TextDecoder, Uint8Array, AbortSignal, crypto: webcrypto, structuredClone, console: {...console, log: () => {}}, RatingsD1,
   CanonicalCatalogReader: {catalogReaderGate: async () => ({mode: 'd1', state: 'open', generation: 2}), catalogFilmIdentityBridge: async () => ({state: 'absent'}), catalogTitlesFromD1: async () => ({})},
   CanonicalRatedAdmission: {applyRatedAdmissionRetention: async (env, input) => {seenGuard.push(env.effectGuard || null); applied.push(input); return {state: 'complete', applied: 1, failed: 0, unknown: 0, preflightFailed: 0, deferred: 0, refused: 0, units: [{kind: 'film_admission', state: 'applied'}]};}}});
-Object.assign(ctx,{PersonalStageC:globalThis.PersonalStageC});
+Object.assign(ctx,{PersonalStageC:globalThis.PersonalStageC,PersonalStageB:globalThis.PersonalStageB,PersonalStageA:globalThis.PersonalStageA,PersonalFacts:globalThis.PersonalFacts,PersonalGuards:globalThis.PersonalGuards,PersonalControl:globalThis.PersonalControl});
 for (const file of ['src/domain/tmdb-tv-identity.js', 'src/sources.js']) vm.runInContext(fs.readFileSync(file, 'utf8'), ctx);
 vm.runInContext(scoped('src/letterboxd-match.js', 'LetterboxdMatch') + '\n' + scopedReplacing('src/letterboxd-identity.js', 'LetterboxdIdentity', 'const normTitle=LetterboxdMatch.normTitle;\n') + '\n' + scoped('src/domain/letterboxd-rated-admission.js', 'LetterboxdRatedAdmission'), ctx);
 if(vm.runInContext('typeof PersonalGuards',ctx)==='undefined')vm.runInContext((await import('../scripts/bundle-scope.mjs')).scopedImports('src/personal-guards.js','PersonalGuards','',{extra:['PersonalGuardError']}),ctx);
@@ -62,54 +62,47 @@ vm.runInContext("globalThis.derivedViewIndex=async env=>RatingsD1.overlayView(en
 const Facts = vm.runInContext('LetterboxdFacts', ctx), Identity = vm.runInContext('LetterboxdDiaryIdentity', ctx);
 const NOW = Date.parse('2026-11-17T22:00:00.000Z');
 const opts = (at = NOW) => ({clock: () => at, remaining: () => 120000, fetchImpl});
-const viewRow = (db, id) => db.sql(`SELECT watched, actual_rating FROM ratings_view WHERE alias_id='${id}'`)[0] || null;
 const pendingOf = async (env, lid) => (await Facts.readDiaryIdentity(env)).films[lid];
 
-// On D1 the record compare-and-swap writes ratings_view in the SAME batch, so `record linked but not projected` cannot happen; the non-atomic gap is between the
-// alias index (links.json) and that record batch. (a) the alias commits, the record+view batch fails, and the final pending write is lost: the intent written first
-// survives and a later ordinary step whose page holds another id completes the link and tmdb_<n> in ratings_view.
+// After the Stage A flip the link writes nothing: the claims of the Film domain are the identity, and the Diary check only has to see the movie claimed. (a) the final pending write is lost: the intent written
+// first survives and a later ordinary step whose page holds another id completes it from the claim.
 {
   const db = database(), env = {DB: db, BUCKET: bucket, TMDB_API_READ_ACCESS_TOKEN: 'fixture-token'};
-  await Facts.applyDiaryEvidence(env, [{lid: 'Dd1a', watchedDate: '2026-11-17', rating: 4, ratingState: 'rated', sourceRef: 'diary:viewing:7'}]);
-  assert.deepEqual(viewRow(db, 'Dd1a'), {watched: 1, actual_rating: 4}); assert.equal(viewRow(db, 'tmdb_900140'), null);
+  db.sql(filmClaimsSql('film:tmdb:900140', {tmdb: '900140'}));
   add('Dd1a', 'fixture-dd1a-2001', '900140', 'Fixture Dd1a', 2001);
-  fault.record = 'Dd1a'; fault.identityWrites = 2;
+  fault.identityWrites = 2;
   const first = await Identity.resolve(env, [{lid: 'Dd1a', slug: 'fixture-dd1a-2001'}], opts());
-  fault.record = null; fault.identityWrites = null;
+  fault.identityWrites = null;
   assert.equal(first.counts.persistFailed, 1);
   const intent = await pendingOf(env, 'Dd1a'); assert.equal(intent.reason, 'linking'); assert.equal(intent.tmdb, '900140');
-  assert.equal((await RatingsD1.readOwned(env, 'letterboxd/facts/links.json')).value['tmdb:900140'], 'lb-Dd1a', 'the alias committed');
-  assert.equal(viewRow(db, 'tmdb_900140'), null, 'the projection is missing after the partial commit');
   const later = await Identity.resolve(env, [{lid: 'Oth1', slug: 'oth-1'}], opts(NOW + 6 * 60000));
   assert.equal(later.counts.verified, 1, 'the surviving intent is served off-page and completes the link');
-  assert.deepEqual(viewRow(db, 'tmdb_900140'), {watched: 1, actual_rating: 4}, 'ratings_view now knows the TMDB id: Finds excludes it');
   assert.equal(await pendingOf(env, 'Dd1a'), undefined);
   assert.equal(Object.keys(r2.get('letterboxd/admissions/verified-films.json').films).filter(key => key === 'tmdb_900140').length, 1, 'one receipt; the real writer answers the replay with noop');
 }
-// (b) D1: the record batch fails after a confirmed admission at the source cap (attempts 6): `link_failed` keeps the verified movie id and a later off-page step
-// completes the link locally, with no source request and no admission.
+// (b) `link_failed` at the source cap (attempts 6): the entry keeps the verified movie id and a later off-page step completes it locally once a Film claims the movie, with no source request and no admission.
 {
   const db = database(), env = {DB: db, BUCKET: bucket, TMDB_API_READ_ACCESS_TOKEN: 'fixture-token'};
-  await Facts.applyDiaryEvidence(env, [{lid: 'Dd1b', watchedDate: '2026-11-17', rating: 3.5, ratingState: 'rated', sourceRef: 'diary:viewing:8'}]);
   await Facts.updateDiaryIdentity(env, {set: {Dd1b: {reason: 'forbidden', slug: 'fixture-dd1b-2000', attempts: 5, lastAttemptAt: '2026-11-17T10:00:00.000Z', nextAttemptAt: '2026-11-17T12:00:00.000Z'}}});
   add('Dd1b', 'fixture-dd1b-2000', '900141', 'Fixture Dd1b', 2000);
-  fault.record = 'Dd1b'; await Identity.resolve(env, [{lid: 'Dd1b', slug: 'fixture-dd1b-2000'}], opts()); fault.record = null;
-  const stuck = await pendingOf(env, 'Dd1b'); assert.deepEqual([stuck.reason, stuck.attempts, stuck.tmdb], ['link_failed', 5, '900141'], 'AIR-599: a failed link after a verified page consumes no attempt'); assert.equal(viewRow(db, 'tmdb_900141'), null);
+  await Identity.resolve(env, [{lid: 'Dd1b', slug: 'fixture-dd1b-2000'}], opts());
+  const stuck = await pendingOf(env, 'Dd1b'); assert.deepEqual([stuck.reason, stuck.attempts, stuck.tmdb], ['link_failed', 5, '900141'], 'AIR-599: a failed link after a verified page consumes no attempt: no Film claims the movie yet');
   await Facts.updateDiaryIdentity(env, {set: {Dd1b: {...stuck, attempts: 6}}}); // the repair is served at the source cap too
+  db.sql(filmClaimsSql('film:tmdb:900141', {tmdb: '900141'}));
   const before = calls.length, admitted = applied.length;
   const later = await Identity.resolve(env, [{lid: 'Oth2', slug: 'oth-2'}], opts(NOW + 6 * 60000));
-  assert.equal(later.counts.repaired, 1); assert.deepEqual(viewRow(db, 'tmdb_900141'), {watched: 1, actual_rating: 3.5}); assert.equal(await pendingOf(env, 'Dd1b'), undefined);
+  assert.equal(later.counts.repaired, 1); assert.equal(await pendingOf(env, 'Dd1b'), undefined);
   assert.equal(calls.slice(before).filter(url => url.includes('Dd1b') || url.includes('fixture-dd1b')).length, 0); assert.equal(applied.length, admitted);
 }
 // (c) Fifth review of PR #1009: the canonical admission of a verified page commits through the check reservation (its env carries it; the canonical writer asserts it in its batch, see canonical-rated-admission-producer).
 {
   const db = database(), env = {DB: db, BUCKET: bucket, TMDB_API_READ_ACCESS_TOKEN: 'fixture-token'};
-  await Facts.applyDiaryEvidence(env, [{lid: 'Dd1c', watchedDate: '2026-11-17', rating: 3, ratingState: 'rated', sourceRef: 'diary:viewing:11'}, {lid: 'Dd1d', watchedDate: '2026-11-17', rating: 3, ratingState: 'rated', sourceRef: 'diary:viewing:12'}]);
+  db.sql(filmClaimsSql('film:tmdb:900150', {tmdb: '900150'}) + filmClaimsSql('film:tmdb:900151', {tmdb: '900151'}));
   add('Dd1c', 'fixture-dd1c-2002', '900150', 'Fixture Dd1c', 2002); add('Dd1d', 'fixture-dd1d-2003', '900151', 'Fixture Dd1d', 2003);
   seenGuard.length = 0;
   await Identity.resolve(env, [{lid: 'Dd1c', slug: 'fixture-dd1c-2002'}], opts());
   assert.equal(seenGuard.length, 1); assert.equal(seenGuard[0]?.sql, RESERVATION_SQL, 'the canonical admission carries the reservation'); assert.match(seenGuard[0]?.params?.[0] || '', /^[\w-]{8,80}$/);
-  // an effect PAUSED across the expiry of its reservation, the owner dismissing the id meanwhile (an expired reservation is not in flight): the final link is refused AT COMMIT
+  // an effect PAUSED across the expiry of its reservation, the owner dismissing the id meanwhile (an expired reservation is not in flight): the dismissal stands (the link itself writes nothing)
   const original = Facts.bridgeDiaryFilm; let paused = false;
   Facts.bridgeDiaryFilm = async (e, args) => {
     if (!paused) {paused = true; const {version} = await Facts.readDiaryIdentityVersioned(env); const out = await Facts.ownerAction(env, {action: 'dismiss', lids: ['Dd1d'], expectedVersion: version, by: 'o', why: 'w', at: new Date(NOW + 6 * 60000).toISOString(), extra: []}); assert.equal(out.state, 'applied', JSON.stringify(out));}
@@ -117,7 +110,6 @@ const pendingOf = async (env, lid) => (await Facts.readDiaryIdentity(env)).films
   };
   try {await Identity.resolve(env, [{lid: 'Dd1d', slug: 'fixture-dd1d-2003'}], opts());} finally {Facts.bridgeDiaryFilm = original;}
   assert.equal(paused, true);
-  assert.equal((await RatingsD1.readOwned(env, 'letterboxd/facts/links.json')).value['tmdb:900151'], undefined, 'no TMDB alias for the dismissed id');
   assert.equal((await pendingOf(env, 'Dd1d')).reason, 'owner_dismissed', 'the owner dismissal stands');
 }
 fs.rmSync(root, {recursive: true, force: true});

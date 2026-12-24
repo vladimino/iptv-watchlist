@@ -1,10 +1,133 @@
 # MCP endpoint — transport, tools and security contract
 
-Worker `iptv` serves a remote MCP server at `https://iptv.vladimino.workers.dev/mcp`. Cloudflare Access application `IPTV MCP` authenticates every request with Managed OAuth, and the Worker verifies the signed Access JWT. The same endpoint exposes two connection probes and a narrow set of EPG and prediction tools. Those tools call the existing Worker functions. They do not accept a URL, an R2 key, or an API path, and they do not generate fingerprints or predictions: ChatGPT does that and submits the result.
+Worker `iptv` serves a remote MCP server at `https://iptv.vladimino.workers.dev/mcp`, the Predictions Runner, and two more publications on [`/mcp/site` and `/mcp/ops`](#publications). Cloudflare Access application `IPTV MCP` authenticates every `/mcp` request with Managed OAuth, and the Worker verifies the signed Access JWT. The tools call the existing Worker functions. They do not accept a URL, an R2 key, or an API path, and they do not generate fingerprints or predictions: ChatGPT does that and submits the result.
 
 Publishing this Worker does not start sync or prediction and does not enable Scheduled Tasks. A tool writes to R2 only when an authorized caller invokes it. [AIR-62](https://trello.com/c/CU71gW4c) separately restored the two external ChatGPT Scheduled Tasks on 21 October 2026. A deploy does not control their enablement, and additional writer runs or task changes require separate approval. See [deployment.md](../../runbooks/deployment.md) and check live task state. Any isolated production write/read/cleanup test would require separate explicit approval; `probe_read` does not replace it.
 
 The endpoint lives in the existing Worker. There is no second Worker, no new binding, no Durable Object, and no KV namespace.
+
+## Publications
+
+[ADR 0293](../../adr/0293-three-mcp-publications-and-target-tool-contract.md) (**Accepted**, delivered in slices) splits MCP into `/mcp` (Predictions Runner), `/mcp/site` and `/mcp/ops`. The [AIR-1093](https://trello.com/c/NECmexXs) cut is a hard cut without aliases: `/mcp` publishes exactly `probe_read`, `enrichment_runner`, `enrichment_status`, `enrichment_queue`, `enrichment_schema`, `enrichment_profile`, `prediction_batch_start`, `prediction_batch_manifest`, `prediction_batch_validate`, `prediction_batch_hold`, `prediction_batch_submit`, `prediction_heartbeat` and `prediction_complete`, with unchanged names, schemas and batch v2 protocol. Any other name answers JSON-RPC `-32602` `Unknown tool` before any handler (`tests/mcp-publications.mjs` compares `initialize` and `tools/list` byte for byte with golden files).
+
+`/mcp/site` and `/mcp/ops` are enabled ([evidence](../../evidence/air-1092-mcp-publications-enabled-2026-12-24.md), [owner steps](../../runbooks/mcp-connectivity.md#enabling-mcpsite-and-mcpops-air-1092)). Both publish `probe_read` (server names `iptv-watchlist-site` and `iptv-watchlist-ops`); `/mcp/site` also publishes the [programme and history reads](#mcpsite-programme-watchlist-finds-and-events-air-1087), the [status tools](#status-tools-of-mcpsite-air-1085), the [admin reads](#admin-reads-on-mcpsite), the [admin actions](#admin-actions-on-mcpsite) and the [Film, Person and taste tools](#films-persons-and-taste-on-mcpsite), and `/mcp/ops` the [operators and diagnostics](#mcpops-operators-and-diagnostics). Transport rules are those of `/mcp`. Authorization differs:
+
+- the JWT is verified as for `/mcp`, but for the path's own audience (`MCP_SITE_ACCESS_AUD`, `MCP_OPS_ACCESS_AUD`), and its `email` must equal `ADMIN_OWNER_EMAIL` (trimmed, case-insensitive), else `403`;
+- a missing or malformed audience, owner or team domain answers `503` "MCP authorization is not configured" to every request. An unset audience never falls back to `MCP_ACCESS_AUD`.
+
+Their `mcp_tool_call` log line adds `"publication":"site"|"ops"`; the `/mcp` line is unchanged.
+
+### `/mcp/site`: programme, Watchlist, Finds and Events (AIR-1087)
+
+Module `src/mcp-tools/programme.js`. All four are read-only (`readOnlyHint`), take closed arguments, and are filtered and paged on the server over the shared service of the matching page. Times are Europe/Madrid and carry their UTC offset. A refusal is a tool result with `isError` and `{error}` (`invalid_arguments` with `message`, or the reader's typed reason). Titles are untrusted data.
+
+| Tool | Reads | Arguments | Page |
+| --- | --- | --- | --- |
+| `programme_search` | the «Программа» window read (`guideProgrammeSearch`, `src/guide-route.js`) and the guide card facts | `date`, `after`, `before` (`HH:MM`), `q`, `channels` (ids or names), `nextPerFilm`, `watched`, `watchlist`, `limit`, `cursor` | default 20, max 24 shows; `total`, `nextCursor` |
+| `watchlist_get` | the Film search reader with `watchlist=true`, and the guide card facts | `q`, `genre`, `yearMin`, `yearMax`, `runtimeMax`, `watched`, `rated`, `available`, `sort`, `limit`, `cursor` | default 20, max 24 Films; `nextCursor`; `partialPage` when the reader spent its work bound |
+| `finds_search` | `catalogAvailableRoute`, the Finds route | `q`, `channels`, `genres`, `actorIds`, `directorIds`, `period`, `minPrediction`, `minProbability`, `yearFrom`, `yearTo`, `runtimeMax`, `lastChance`, `anticipated`, `started`, `limit`, `cursor` | default 20, max 20 Films; `truncated`; 5 shows per Film with `showsTotal` |
+| `events_search` | the D1 Event feed (`readEventFeed`) | `type`, `q`, `limit`, `cursor` | default and max 20 Events; 20 Films per Event with `filmsTotal`/`filmsTruncated`; `details` above 2000 characters are omitted and flagged |
+
+- **Time range.** Shows that start in `[from, to)`. `date` is today by default. Without `before` the range ends at 06:00 of the next day; `before` at or before `after` means the next day; without `after` today starts now. A wall time skipped in spring moves forward; a repeated autumn time is the first occurrence for `from`, the second for `to`. The window reaches 72 hours back and 7 days ahead and is echoed as `window`.
+- **Title text** in `programme_search` and `events_search` goes through the Film search reader (canonical, original and alternative titles). More matches than 10 reader requests of 50 are refused as `query_too_broad`, never cut. `events_search` with `q` finds Events whose references carry a canonical `film_id`; older references without one are not matched.
+- **Channels and cursors.** Both searches take channel ids or names. A cursor holds a digest of its filters, so any returned cursor is accepted with the same arguments.
+- **Film ids in `watchlist_get`.** `q` may name a Film (`tmdb:<n>`, `film:<id>`, `lid:<code>`); it then takes no other filter.
+- **Finds.** The route cuts the D1 page in SQL (80 Films for this tool) before its title and filter rules, and has no database cursor: the tool pages inside that page, `truncated: true` says that the cut was reached, and a cursor from another published run is `stale_cursor`.
+
+### Status tools of `/mcp/site` (AIR-1085)
+
+`src/mcp-tools/status.js`. All are read-only and take only the listed arguments; answers carry codes, times, numbers and booleans, never provider text, a record's error message or a secret. `unknown` means not observed or not readable; it is never healthy and never 0.
+
+| Tool | Arguments | Answer |
+| --- | --- | --- |
+| `system_info` | none | deployed Worker version (`null` when not observed) and state, validity and effective value of every registered feature flag; no storage read |
+| `system_status` | none | `overall` (`failed`, `degraded`, `unknown`, `healthy`), one row per component (state, code, last success and failure), the stored Monitor verdict with at most 20 open issues; without a stored state the verdict and its counts are `null`, never 0. An open issue of a Monitor that is `on` makes `overall` at least `degraded` |
+| `automation_status` | `component` (optional enum) | the same rows with stored causes: the footer row's observation and the executor or Producer read model (stage, error code, failure class and code, quarantine); for `predictions` the last run's status, stop reason and times |
+
+Components: `epg`, `discovery`, `letterboxd_ratings`, `letterboxd_watchlist`, `producer`, `catalog_enrichment`, `person_enrichment`, `posters`, `predictions`, `recovery`, `external_tasks`. Sources are the domain readers: the status footer's `state` part and its classification, the Monitor's stored state (`Monitor.status`) and Catalog Enrichment reader and verdict, and the EPG, Discovery, Ratings and Letterboxd Sync read models. No HTTP self-request and no provider probe.
+
+Limits of these answers:
+
+- `external_tasks` is always `unknown`: the Worker sees the calls a Scheduled Task made, not the Task registry. It does not enter `overall`.
+- `recovery` reports only the quarantine and failed or stalled health of the EPG, Discovery, Ratings and Letterboxd Sync read models; Prediction recovery intents are not read.
+- A list is cut at 20 items; the answer of one call stays under 64 KB on the test world. The footer reads the published programme, so a call costs about one footer `state` read; `automation_status` adds the read models.
+
+Failure scenario: call `system_status`, then `automation_status` with the failed component; read `code`, `lastFailureAt`, `detail` and `monitor.openIssues`.
+
+### Admin reads on `/mcp/site`
+
+`admin_inventory` and `admin_settings` (AIR-1088, [`src/mcp-tools/admin-reads.js`](../../../src/mcp-tools/admin-reads.js)) call the handler of the matching [admin read](admin.md#mcp-admin-reads) in process, so each answer is that route's body plus `httpStatus` (same facts, versions, revisions, pins and typed `unavailable` states). Both are annotated `readOnlyHint: true` and write nothing. A `400`, `404`, `409`, `500` or `503` sets `isError`; a handler that throws answers `admin_read_failed` without the exception text.
+
+`admin_settings` takes no argument (`GET /api/admin/settings`). `admin_inventory` requires `view`; an argument the view does not list, a missing required one or a wrong type is refused before any read:
+
+| `view` | Arguments (required first, bold) |
+| --- | --- |
+| `overview` | `population` |
+| `health`, `posters` | none |
+| `film_queue`, `person_queue` | **`queue`**, `population`, `q`, `limit`, `cursor` |
+| `film_search`, `person_search` | **`q`**, `limit`, `cursor` |
+| `film`, `film_record`, `person`, `person_record` | **`id`** |
+| `film_metadata` | **`id`**, `cursor` |
+| `person_filmography` | **`id`**, `limit`, `cursor` |
+| `identity_work` | `type`, `disposition`, `include`, `archive`, `q`, `limit`, `cursor` |
+| `limbo` | `kind`, `subsystem`, `cause` or `causes` (array), `age`, `attention`, `limit`, `cursor` |
+| `discovery_recovery` | **`key`**, `pin` |
+| `discovery_receipt`, `identity_receipt` | **`idempotencyKey`** |
+| `group_receipt` | **`groupKey`** |
+| `prediction_recovery` | **`id`** (Film), `pin` |
+| `prediction_recovery_cohort` | **`id`** (cohort) |
+| `channels` | `q`, `category`, `policy`, `source`, `queue`, `offset`, `limit` |
+| `letterboxd_identity_status` | **`archiveSha256`** |
+
+Page limits are the routes' own (25 for queues and limbo, 100 for channels; see [admin API](admin.md)). `limit` above a route's bound is refused or clamped exactly as that route does. Byte limit: an answer above 512 KiB is refused whole as `response_too_large`, never cut. Action previews (`group-preview`, `revoke-preview`, `policy-exclude`, the recovery intent preview) and execution are not published here (AIR-1089).
+
+### Admin actions on `/mcp/site`
+
+`admin_preview` (`readOnlyHint: true`) and `admin_execute` (`readOnlyHint: false`, `destructiveHint: true`) publish an allowlist of owner actions over the same domain writers the Admin routes use, never the routes themselves. Both take `action`; arguments are closed per action and stage. `admin_execute` takes `step: "confirm"` (with a new `idempotencyKey`) or `step: "run"` (with the returned `confirmation` only). The actions (recovery, and [Film and Person actions](admin-actions.md#film-and-person-actions)), their arguments and the refusals are in [guarded owner actions](admin-actions.md#mcp-admin_preview-and-admin_execute). A confirmation does not prove that a human approved: the client's tool approval is that gate. Channel, Catalog Enrichment, identity-work and lid re-check actions (AIR-1091) and what stays UI-only are listed [there](admin-actions.md#channels-settings-identity-work-and-lid-re-check-air-1091).
+
+### `/mcp/ops` operators and diagnostics
+
+[`src/mcp-tools/ops.js`](../../../src/mcp-tools/ops.js) publishes these under the names they had on `/mcp`, with the same definition and the same `mcpCallTool` branch, so schema, behaviour and side-effect guards are those described [below](#tools): `discovery_workflow_rollover`, `epg_workflow_rollover`, `person_search_index_operator`, `discovery_archive_head_operator`, `prediction_queue_overview`, `prediction_pending`, `prediction_film_diagnostics`, `epg_status`, `epg_pipeline_status`, `ratings_sync_status`, `feature_flags` and `film_localization_diagnose`. Since the AIR-1093 cut they are served only here.
+
+The publication refuses an argument outside the schema before any check of the tool itself.
+
+### Adding a tool to `/mcp/site` or `/mcp/ops`
+
+An owner write is not a tool of its own: register it with `mcpAdminAction` ([contract](admin-actions.md#adding-an-mcp-action)). For a read tool or operator, add one file `src/mcp-tools/<domain>.js`. `build.mjs` and the tests bundle the directory in name order ([sources](../../../scripts/mcp-publication-sources.mjs)), so registering a module changes no shared line. Two shared lists remain and can conflict between parallel cards: the entry of a new test in `scripts/test-classification.mjs`, and `MCP_PUBLICATION_ARGUMENTS` in `tests/get-write-baseline.mjs` for a read tool with required arguments. The file is a plain script (no `import`/`export`) in its own function scope; it may use Worker globals inside handlers.
+
+```js
+mcpPublish('/mcp/ops',{instructions:'One or two sentences appended to the server instructions.',tools:[
+ {definition:{name:'x_status',title:'…',description:'…',inputSchema:{type:'object',properties:{},additionalProperties:false},annotations:MCP_READ},
+  handler:async(args,{env,execution,protocolVersion,principal})=>mcpPayload(200,await readSomething(env))},
+]});
+```
+
+- `handler` returns what `mcpCallTool` returns: `{result}` (for example from `mcpPayload`, `mcpDomain`, `mcpToolError` wrapped in `{result}`) or `{error}`. `principal` is the verified `{email, subject}`.
+- The registry refuses a duplicate name, an open `inputSchema` or a missing annotation at load. It refuses argument keys outside `properties`; the handler still validates types and values.
+- A tool name is unique per publication and callable only where published. `probe_read` is already on both.
+- To publish a definition of `MCP_TOOLS` on another publication, reuse its `MCP_TOOLS` definition and delegate to `mcpCallTool({name,arguments:args},protocolVersion,env,execution)`.
+- A tool annotated `readOnlyHint: true` is called by `tests/get-write-audit.mjs` and must have no effect; put required arguments in `MCP_PUBLICATION_ARGUMENTS`.
+- Test the module in its own `tests/*.mjs` and register it in `scripts/test-classification.mjs`.
+
+### Films, Persons and taste on `/mcp/site`
+
+AIR-1086, module `src/mcp-tools/films.js`. All are read only and call the site's own reader or route function in-process, with its authority gates, typed refusals and cursors. `structuredContent` is `httpStatus` plus that body; `400`, `404`, `409`, `503` and `5xx` set `isError`. A result over 256 KiB is a tool error, never a truncated answer. `prediction_quality` is deferred.
+
+| Tool | Reader (body contract) | Arguments and page limit |
+| --- | --- | --- |
+| `film_search` | `GET /api/catalog/search` ([`film-search/1`](catalog.md)) | `q`, `sort`, `direction`, `watchlist`, `watched`, `rated`, `ratingMin`, `yearMin`/`yearMax`, `runtimeMin`/`runtimeMax`, `genre`, `available`, `soon`, `cursor`; `limit` 1-50, default 25 |
+| `film_get` | Typed Film read with sections ([film page sections](catalog.md#film-page-sections-air-649)) | `filmId`, optional `sections` (default `watchlist`, `availability`, `personal`) |
+| `film_history` | `GET /api/enrichment/history` ([film history](film-history.md)) | `filmId`, `cursor`; `limit` 1-100, default 50 |
+| `film_prediction` | The `predictions` section of the same Film read | `filmId` |
+| `person_search` | `GET /api/catalog/persons` (`person-catalog/1`); answers the typed 503 while the Person index is closed | `q`, `role`, `watched`, `watchlist`, `programme`, `sort`, `direction`, `cursor`; `limit` 1-50 |
+| `person_get` | `GET /api/catalog/person/<id>` (`person-detail/1`) | `personId` |
+| `person_filmography` | `GET /api/catalog/person/<id>/filmography` (`person-filmography/1`) | `personId`, `role`, `status`, `watchlist`, `programme`, `order`, `minPredictedRating`, `cursor`; `limit` 1-50, default 25 |
+| `taste_profile` | `GET /api/enrichment/profile` | none |
+
+Two differences from the Person page:
+
+- While Predictions answer from the `legacy` route the page shows no prediction. The tool reads the stored prediction pointers of the Film's trusted ids (one claims read and one batch per page, the Film page's reader and key precedence) and marks them `state: "stored"`: freshness is not decided there; `film_prediction` decides it for one Film. `none` means no stored pointer, `unavailable` means it cannot be told; neither is a low rating.
+- `minPredictedRating` filters on the server over whole source pages, at most 6 per call. `scanned` counts the films read, those `withoutPrediction` and those `predictionUnavailable`. A page may be short or empty while `next` is present; no match is skipped. A `stored` rating that passes the filter may be stale: confirm with `film_prediction`. `programme.state` is `incomplete` when any source page of the call was. `status: "unmarked"` means no watched mark, not proven unwatched (`watched.coverage`).
 
 ## Architecture
 
@@ -18,7 +141,7 @@ ChatGPT (custom MCP server, OAuth) or Claude (claude.ai custom connector, OAuth)
        3. answers JSON-RPC: initialize, notifications/initialized, ping, tools/list, tools/call
 ```
 
-`src/worker.js` routes only the exact path `/mcp` to `mcpRoute`. Every other path, including `/mcp/`, keeps its existing behaviour, and `/api/*` is unchanged. Access application `All Workers` still protects all other paths.
+`src/worker.js` routes the exact paths `/mcp`, `/mcp/site` and `/mcp/ops` to `mcpRoute`. Every other path, including `/mcp/`, keeps its existing behaviour, and `/api/*` is unchanged. Access application `All Workers` still protects all other paths.
 
 ### Transport
 
@@ -33,9 +156,11 @@ The protocol is implemented directly in `src/mcp.js` instead of through the MCP 
 
 ### Call log
 
-Every authorized `tools/call` with a valid tool-name parameter attempts one structured Worker log line **after tool execution**, so a read of the logs can count calls by named MCP tool (the request log names only `POST /mcp`): `{"event":"mcp_tool_call","tool":"<name>","outcome":"ok|tool_error|rejected|failed","ms":<elapsed>}`. `outcome` is `ok` for a result, `tool_error` for a tool-level error answer, `rejected` for a protocol-level refusal (an unknown tool, an `arguments` value that is not an object) and `failed` when the call threw. The line carries the tool name, the outcome and the elapsed time and **nothing else**: never an argument, a result, an identity or a header. A name that is not a registered tool is logged as `unregistered`, never as the caller's string. Access is verified first, so an unauthenticated call, a malformed request and every method other than `tools/call` write no such line. The line is best-effort and changes no response. Calls rejected before dispatch, including a missing tool name, do not emit a line; an interrupted execution may end without a terminal line. The outcome is what the Worker observed, not proof the caller received the result. **This is a tool-level call counter, not a measurement of per-call SQL statements, D1 rows read, or R2 requests.** Compare aggregate counts with known tool code paths and D1 metrics before making a causal load claim ([AIR-579](https://trello.com/c/OlcWhyM7)).
+Every authorized `tools/call` with a valid tool-name parameter attempts one structured Worker log line **after tool execution**, so a read of the logs can count calls by named MCP tool (the request log names only the path): `{"event":"mcp_tool_call","tool":"<name>","outcome":"ok|tool_error|rejected|failed","ms":<elapsed>}`. `outcome` is `ok` for a result, `tool_error` for a tool-level error answer, `rejected` for a protocol-level refusal (an unknown tool, an `arguments` value that is not an object) and `failed` when the call threw. The line carries the tool name, the outcome and the elapsed time and **nothing else**: never an argument, a result, an identity or a header. A name that is not a registered tool is logged as `unregistered`, never as the caller's string. Access is verified first, so an unauthenticated call, a malformed request and every method other than `tools/call` write no such line. The line is best-effort and changes no response. Calls rejected before dispatch, including a missing tool name, do not emit a line; an interrupted execution may end without a terminal line. The outcome is what the Worker observed, not proof the caller received the result. **This is a tool-level call counter, not a measurement of per-call SQL statements, D1 rows read, or R2 requests.** Compare aggregate counts with known tool code paths and D1 metrics before making a causal load claim ([AIR-579](https://trello.com/c/OlcWhyM7)).
 
 ### Tools
+
+The table covers the `/mcp` Runner tools and the `/mcp/ops` tools, which share these definitions; the publication of each name is listed under [Publications](#publications).
 
 `probe_read`, `feature_flags` and `prediction_batch_validate` do not read or write R2; `feature_flags` reads the registered feature flag bindings by name and answers even without a bucket binding; `prediction_batch_validate` runs the submit validators on the caller's own candidate objects and answers even without a bucket binding. `prediction_queue_overview`, `prediction_film_diagnostics`, and `prediction_pending` read a fixed set of stored objects and return that diagnostic with `httpStatus: 200`. They do not call an HTTP route, list storage, or write. `prediction_batch_manifest` reads the stored start answer of one owned `batch_v2` run and writes nothing. Every other tool returns `structuredContent.httpStatus` plus the JSON body of the existing HTTP contract. `400`, `404`, `409`, `503`, and `5xx` set `isError`, and the body stays in `structuredContent` so the caller can still read `Run id mismatch`, `lease_lost`, `busy`, or `Queue not empty`. `already_running` is HTTP 200: stop and do not adopt that `runId`.
 
@@ -59,17 +184,17 @@ Every authorized `tools/call` with a valid tool-name parameter attempts one stru
 | `prediction_complete` | yes | `POST /api/enrichment/complete`. For `batch_v2`, reason `manifest_spent` is a normal complete when every selected film is settled ([ADR 0136](../../adr/0136-prediction-batch-manifest-size-and-spent-complete.md)). HTTP 503 `prediction_catalog_held` is a wait: the run is not completed. Optional `fault` is caller-reported and only valid with an external or systemic `reason`. A normal completion rejects it. See [run diagnostics](run-diagnostics.md). |
 | `discovery_workflow_rollover` | on `apply` | Owner-only controlled rollover of the Discovery Workflow onto the deployed Worker version ([ADR 0164](../../adr/0164-controlled-discovery-workflow-rollover.md), [runbook](../../runbooks/discovery-workflow-rollover.md)). Arguments: `mode` (`dry_run` \| `apply`); for `apply` also `confirmGo: true`, `requestId` (8–64 of `A-Z a-z 0-9 _ -`), `expectedProgrammeRunId`, `expectedInstanceId`, `expectedSeries` copied from the `expect` of a `dry_run`. `dry_run` writes nothing and answers `decision` (`eligible`, `already_current`, `unsafe`, `unknown`), `blockers`, `unknowns`, `expect` and the secret-free `preflight`. `apply` performs one compare-and-swap of the executor record to the successor (`series + 1`) and one create, then reads back; HTTP 200 only for an accepted readback, 202 for `successor_uncertain` or `readback_unproven`, 409 for a refusal with `writes: 0` (including `replay_stale` and `stale_generation`: the swap is pinned to the published generation inside its own D1 statement). A repeat with the same `requestId` never swaps twice. A merge or a tool listing is not a production GO. No URL, R2 key or database id argument. |
 | `epg_workflow_rollover` | on `apply` | Owner-only controlled rollover of the running EPG Workflow onto the deployed Worker version ([ADR 0176](../../adr/0176-controlled-epg-workflow-rollover.md), [runbook](../../runbooks/epg-workflow-rollover.md)). Arguments: `mode` (`dry_run` \| `apply`); for `apply` also `confirmGo: true`, `requestId` (8–64 of `A-Z a-z 0-9 _ -`), `expectedRunKey`, `expectedEpoch`, `expectedSeries`, `expectedInstanceId`, `expectedRunId`, `expectedControlRevision` copied from the `expect` of a `dry_run`. `dry_run` writes nothing and answers `decision` (`eligible`, `already_current`, `unsafe`, `unknown`), `blockers`, `unknowns`, `expect` and `facts` (deployed and recorded version, sleep end, failure counters). `apply` swaps the control record to the deterministic successor (`series + 1`) of the same run by one compare-and-set conditioned on the mode and step-lease revisions, only while the owner is provably asleep outside a step; it then creates and reads back. It never resets a lease, budget, cooldown or quarantine, never publishes and never terminates an instance. A repeat of the same `requestId` never swaps twice. Any mismatch, unsafe or unknown fact refuses with `writes: 0`. No URL, R2 key or database id argument. |
-| `watchlist_membership_operator` | on `baseline_apply` and `switch` | Owner-only operator of the canonical Watchlist membership rollout ([ADR 0203](../../adr/0203-watchlist-membership-letterboxd-single-writer-projection.md), [AIR-572](https://trello.com/c/ugyHjnc4)). Arguments: `mode` (`status` default, `baseline_dry_run`, `baseline_apply`, `switch`), `confirmGo`, `expectedVersion`, `expectedMarkerGeneration`; nothing else. `status` and `baseline_dry_run` read only (marker, Watchlist version and drain, Letterboxd Sync epoch, Producer hold and non-terminal chains, expect pins; or the baseline counts). `baseline_apply` applies at most 25 Film membership changes per call through the existing version-fenced Film writer under the Sync epoch fence and records the proof only when nothing remains for the exact drained version. `switch` requires the marker `producer` at the expected generation, the proof equal to the current drained version, the Producer delivery hold on and no non-terminal Producer chain. Every refusal reports `writes: 0`. Runbook: [membership projection](../../runbooks/watchlist-authority-d1.md#membership-projection-schema-37-adr-0203) |
-| `producer_chain_operator` | on `supersede` | Owner-only terminalization of a stale canonical Producer chain ([ADR 0141](../../adr/0141-producer-workflow-chain-protocol.md), [AIR-572](https://trello.com/c/ugyHjnc4)). While the static Producer delivery hold is on, the hourly reconcile returns before it supersedes anything, so a chain of an older published EPG run can stay open and `watchlist_membership_operator` `switch` refuses `producer_chain_open`. Arguments: `mode` (`status` default, `supersede`), `confirmGo`, `expectedProgrammeRunId`, `expectedRevision`; nothing else. `status` reads only: the Film/Person route, the published run and generation, the hold, `blocked` (the reason a `supersede` would be refused before any chain is judged, or null), and at most 10 open chains (pending, active, released, or stopped with a recoverable class: the switch gate's predicate) with owner state, epoch, revision, lease, whether it was ever claimed or linked a pass run (`claimed`, `runLinked`), `eligible` or a `reason`, and the `expect` pins; `truncated` says more exist. `supersede` re-reads everything and refuses with `writes: 0` unless the hold is on, the Film/Person marker is `open`, the published authority is `d1`/`open`, the chain exists at `expectedRevision`, is open, its run is not the published one (`current_published_run`) and no owner lease is live (`lease_live`); otherwise it calls the existing `supersedeChain` (marker fence at the open generation, revision CAS, `changes()=1`), exactly the transition the reconcile makes for a chain of a run that is no longer published, with extra assertions in the same batch for this owner path only (the reconcile's batch is unchanged): the published authority is still the run and generation it read, the chain's run is not the published one, and, for a STOPPED chain, the operator clears `stopped_by` with the state (the stored CHECK requires it) only when an immutable `stopped` outcome row of the same programme run, epoch and cause is proven to exist (`stop_evidence_unproven` otherwise: not listed `eligible`, refused with `writes: 0`, the stored cause untouched; a historical stop from before outcomes is never erased or fabricated); under an unproven progress schema `status` blocks with `progress_schema_invalid`; a publication between the read and the write rolls the batch back (`published_moved`, `writes: 0`). It answers the chain readback and the remaining open-chain count. A repeat answers `already_superseded`. `writes: 0` is reported only when nothing can have been written (refused before the batch, or a statement of the batch failed and D1 rolled it back). When the outcome is unknown (a lost response, a failed readback after the batch) one read-only read of the chain either proves the transition (HTTP 200, `reconciled: true`) or the answer is HTTP 202 `write_uncertain` or `readback_unproven` with `writes: null`, the observed row and the original `expect` pins; it never retries. Then call `status`: a repeat with fresh pins is safe, because the revision CAS admits at most one transition. It creates no Workflow instance and changes no lease, epoch, run, receipt, Film, Person or Watchlist row; it never lifts the hold. Since the hold was lifted in code (AIR-572, after the ADR 0203 switch) `supersede` refuses with `producer_not_held` and the hourly reconcile supersedes stale chains itself; `status` still reads. Runbook: [membership projection](../../runbooks/watchlist-authority-d1.md#membership-projection-schema-37-adr-0203) |
 | `person_search_index_operator` | on `apply`, `parity` (private R2 checkpoint only) and `open_marker` | Owner-only operator of the derived Person search index ([ADR 0270](../../adr/0270-canonical-person-search-detail-and-owner-editor-in-admin.md), AIR-982): `status`, `dry_run`, `apply`, `parity`, `open_marker`; counts and cursors (an encoded Person id) only, never a name or a term; inert without a call. [Runbook](../../runbooks/person-search-index-backfill.md). |
 | `discovery_archive_head_operator` | on `apply` and `release` | Owner-only cutover of the Discovery archive pointer from R2 to D1 ([contract](../data/discovery-archive-head.md), [runbook](../../runbooks/discovery-ledger.md#archive-head-cutover)). `status` and `dry_run` write nothing |
 Retired (AIR-537 slice 2, 18 Nov 2026): the owner-only `film_person_open_handoff` tool (Film/Person `prepared` to `open`, executed once on 16 Nov 2026 UTC, [evidence](../../evidence/d1-migration/air-499-film-person-open-2026-11-16.md)) is no longer registered. `tools/list` does not name it and `tools/call` answers it as an unknown tool. It never supported `held` recovery; the `open`/`held` fences remain ([runbook](../../runbooks/film-person-open-handoff.md)).
 
 **Predictions route (AIR-921, dormant).** The read tools that wrap the enrichment and prediction diagnostics (`enrichment_status`, `enrichment_queue`, `epg_pipeline_status`, `prediction_queue_overview`, `prediction_film_diagnostics`, `prediction_pending`) follow the bundle's one Predictions route. It answers `legacy` until P11. Under any other route none of them reads the old authority: each answers the computed or typed-refused result of its REST route. This is proven for every MCP read tool by `tests/prediction-p17e-route-sweep.mjs` ([evidence](../../evidence/prediction/air-921-p17e-bundle-integration-2026-12-13.md)).
 
+`watchlist_membership_operator` and `producer_chain_operator` ([AIR-1094](https://trello.com/c/kLLo6i0Y), [ADR 0293](../../adr/0293-three-mcp-publications-and-target-tool-contract.md#mcpops)) are on no publication: a call answers JSON-RPC `-32602` `Unknown tool` before any handler. Their removal condition was read on 24 December 2026 ([evidence](../../evidence/air-1094-mcp-operator-removal-2026-12-24.md)).
+
 ### Retired tools (AIR-971)
 
-The owner removed these tools from `tools/list` and from dispatch on 20 December 2026 ([AIR-971](https://trello.com/c/z5CFPMnS)). A call answers JSON-RPC `-32602` `Unknown tool` before any handler runs. The registry holds 25 tools.
+The owner removed these tools from `tools/list` and from dispatch on 20 December 2026 ([AIR-971](https://trello.com/c/z5CFPMnS)). A call answers JSON-RPC `-32602` `Unknown tool` before any handler runs. That removal left 25 tools; `person_search_index_operator` was added later, so the registry holds 26.
 
 | Tool | Why it is gone |
 | --- | --- |
@@ -97,7 +222,7 @@ In the sections below, `epg_sync_step` and `epg_sync_start` name the step handle
 
 `prediction_heartbeat` and `prediction_complete` are the shared runner tools; they also accept a stored legacy v5 run. A client that caches the tool list sees a change only after it refreshes or reconnects. The response of `prediction_batch_start` is large; the Worker caps it by bytes as well as by count.
 
-All MCP tools require the [Cloudflare Access and Worker JWT validation](#authorization) described below. `epg_sync_step` follows the [discovery continuation contract](#discovery-contract-for-scheduled-tasks). External Scheduled Tasks orchestrate EPG and predictions independently of deployment; D1 is not the authoritative data source for these tools.
+All MCP tools require the [Cloudflare Access and Worker JWT validation](#authorization) described below. `epg_sync_step` follows the [discovery continuation contract](#discovery-contract-for-scheduled-tasks). External Scheduled Tasks orchestrate predictions independently of deployment; D1 is not the authoritative data source for these tools.
 
 Write tools are annotated `readOnlyHint: false`. `enrichment_status` is annotated `readOnlyHint: true`: it shares the HTTP status body, projects an expired lease and does not persist a run or deliver a stop event ([AIR-415](https://trello.com/c/NHyIKM6z)). `tests/get-write-audit.mjs` fails on any read-only tool that has an effect. `epg_sync_start` and `epg_sync_step` are `openWorldHint: true` because they fetch Letterboxd, the configured EPG source, or TMDB. A wrong argument returns a tool result with `isError: true` and does not call the domain function. An unknown tool returns JSON-RPC error `-32602`. The response never contains the caller's identity.
 
@@ -150,7 +275,7 @@ Every string field is drawn from a closed vocabulary: stages and states (`idle`,
 
 ### Ratings tools
 
-The separate Letterboxd ratings pipeline ([ADR 0060](../../adr/0060-independent-letterboxd-ratings-pipeline.md), [ADR 0074](../../adr/0074-retire-ratings-pipeline-switch.md), [ADR 0075](../../adr/0075-retire-letterboxd-diary-history-switch.md), [contract](../integrations/letterboxd-ratings.md#separate-ratings-pipeline)) has one MCP tool, the read-only `ratings_sync_status`, under the same [authorization](#authorization). It ignores the retired `RATINGS_PIPELINE` and `LETTERBOXD_DIARY_HISTORY` bindings. The pipeline works only on version 2 storage, the removal queue at schema version 2 and the Diary cursor in its merge form ([ADR 0161](../../adr/0161-retire-ratings-storage-migration.md)); on any other stored state the status reports it blocked, and the EPG commit does not read Diary. `diary.enabled` on the status is that capability: it does not prove a fetch and it does not prove the diary binding is absent. `feature_flags` does. The HTTP status route is owner-only behind the Worker's Cloudflare Access like the other `/api/` routes. The tool accepts no argument, URL, R2 key, page or limit.
+The separate Letterboxd ratings pipeline ([ADR 0060](../../adr/0060-independent-letterboxd-ratings-pipeline.md), [ADR 0074](../../adr/0074-retire-ratings-pipeline-switch.md), [ADR 0075](../../adr/0075-retire-letterboxd-diary-history-switch.md), [contract](../integrations/letterboxd-ratings.md#separate-ratings-pipeline)) has one MCP tool, the read-only `ratings_sync_status` on `/mcp/ops`, under the same [authorization](#authorization). It ignores the retired `RATINGS_PIPELINE` and `LETTERBOXD_DIARY_HISTORY` bindings. The pipeline works only on version 2 storage, the removal queue at schema version 2 and the Diary cursor in its merge form ([ADR 0161](../../adr/0161-retire-ratings-storage-migration.md)); on any other stored state the status reports it blocked, and the EPG commit does not read Diary. `diary.enabled` on the status is that capability: it does not prove a fetch and it does not prove the diary binding is absent. `feature_flags` does. The HTTP status route is owner-only behind the Worker's Cloudflare Access like the other `/api/` routes. The tool accepts no argument, URL, R2 key, page or limit.
 
 Ratings are written by the Letterboxd Sync Workflow, not by a tool. The former writer tools `ratings_sync_start` and `ratings_sync_step` and their routes `POST /api/letterboxd/ratings/start` and `POST /api/letterboxd/ratings/step` no longer exist: a call to either tool is an unknown tool, and either route answers the Worker's common `404`; neither reads, writes, starts a run or requests Letterboxd. An external caller must not be told to use them.
 
@@ -193,8 +318,11 @@ If `IPTV MCP` is disabled or deleted, `/mcp` falls under `All Workers`. That app
 | --- | --- | --- |
 | `MCP_ACCESS_TEAM_DOMAIN` | `https://<team>.cloudflareaccess.com`, the Zero Trust team domain | No |
 | `MCP_ACCESS_AUD` | Application Audience (AUD) tag of Access application `IPTV MCP` (Zero Trust → Access controls → Applications → `IPTV MCP`) | No |
+| `MCP_SITE_ACCESS_AUD` | AUD tag of the Access application that covers `/mcp/site` | No |
+| `MCP_OPS_ACCESS_AUD` | AUD tag of the Access application that covers `/mcp/ops` | No |
+| `ADMIN_OWNER_EMAIL` | Existing owner variable; also required by `/mcp/site` and `/mcp/ops` | No |
 
-Set both as plain-text variables on Worker `iptv` (Workers & Pages → `iptv` → Settings → Variables and Secrets). They are not committed, following the repository rule that runtime values live in Cloudflare. `wrangler.jsonc` has `keep_vars: true`, so a GitHub deploy keeps dashboard variables. Until both are set, `/mcp` returns `503` behind Access.
+Set them as plain-text variables on Worker `iptv` (Workers & Pages → `iptv` → Settings → Variables and Secrets). They are not committed, following the repository rule that runtime values live in Cloudflare. `wrangler.jsonc` has `keep_vars: true`, so a GitHub deploy keeps dashboard variables. Until `MCP_ACCESS_TEAM_DOMAIN` and `MCP_ACCESS_AUD` are set, `/mcp` returns `503` behind Access; `/mcp/site` and `/mcp/ops` also need their audience and `ADMIN_OWNER_EMAIL`.
 
 Saving a variable publishes a new Worker version. That is a production environment change and needs the owner's explicit approval. No other configuration is involved: the R2 binding `BUCKET` is unchanged, and no secret is added. The probe tools ignore `BUCKET`. The EPG and prediction tools use it only when called.
 

@@ -3,10 +3,9 @@
 //
 //   node scripts/view-index-d1-export.mjs --output <abs file outside the repository>
 //
-// It reads, with SELECT statements only, the film ids of `prediction_pointer` and `prediction_fingerprint` and the rows of `ratings_view`, and writes ONE
-// self-describing JSON document (mode 0600, never overwriting): the derived index (every key of the union, with `watched`, `actualRating` and `watchlist` where
-// ratings_view holds them; a key that only a prediction table holds is an empty entry, which is all the tools read of it), the D1 identity, the authority
-// markers before and after, the counts and the read time. The tools take it through `--view-index-d1 <file>`.
+// It reads, with SELECT statements only, the film ids of `prediction_pointer` and `prediction_fingerprint`, and writes ONE self-describing JSON document
+// (mode 0600, never overwriting): the derived index (every key of the union, as an empty entry, which is all the tools read of it: the view index holds no
+// personal field, and `ratings_view` is retired, AIR-1039), the D1 identity, the authority markers before and after, the counts and the read time. The tools take it through `--view-index-d1 <file>`.
 //
 // Fail closed, no retry: the prediction domain must be `d1` and the ratings domain `d1` and open, and neither marker generation may move during the read;
 // otherwise nothing is written (exit 3). Ids and row contents are never printed. Running it against production is a separately approved action: this module
@@ -24,18 +23,10 @@ const READ_ONLY=/^\s*SELECT\b/i;
 
 export class ExportError extends Error{constructor(message,exitCode=1){super(message);this.name='ExportError';this.exitCode=exitCode;}}
 
-// The same rule as RatingsD1.overlayView and the Worker's derived view, for the fields the operator tools read.
-const flag=value=>value===0||value===1||value==='0'||value==='1'?Number(value)===1:undefined;
-export function deriveViewIndex({pointerIds=[],fingerprintIds=[],ratingsRows=[]}={}){
+// The same key rule as the Worker's derived view.
+export function deriveViewIndex({pointerIds=[],fingerprintIds=[]}={}){
  const index={};
  for(const id of [...pointerIds,...fingerprintIds].map(String))if(!Object.hasOwn(index,id))index[id]={};
- for(const row of ratingsRows){
-  const id=String(row.alias_id),item=Object.hasOwn(index,id)?index[id]:(index[id]={});
-  const watched=flag(row.watched),watchlist=flag(row.watchlist);
-  if(watched!==undefined)item.watched=watched;
-  if(watchlist!==undefined)item.watchlist=watchlist;
-  if(Number(row.rating_known)===1)item.actualRating=row.actual_rating==null?null:Number(row.actual_rating);
- }
  // Sorted keys: the file is reproducible for the same D1 state.
  return Object.fromEntries(Object.keys(index).sort().map(id=>[id,index[id]]));
 }
@@ -68,16 +59,15 @@ export async function exportViewIndex({query,databaseId=null,now=()=>new Date()}
  const readAt=now().toISOString();
  const pointer=await pages('SELECT film_id FROM prediction_pointer WHERE film_id>? ORDER BY film_id LIMIT ?','film_id');
  const fingerprint=await pages('SELECT film_id FROM prediction_fingerprint WHERE film_id>? ORDER BY film_id LIMIT ?','film_id');
- const ratings=await pages('SELECT alias_id, rating_known, actual_rating, watched, watchlist FROM ratings_view WHERE alias_id>? ORDER BY alias_id LIMIT ?','alias_id');
  const afterMarkers=await markers();
  const moved=before.prediction.generation!==afterMarkers.prediction?.generation||before.ratings.generation!==afterMarkers.ratings?.generation||before.schema!==afterMarkers.schema||afterMarkers.ratings?.cutover!=='open'||afterMarkers.prediction?.mode!=='d1';
  if(moved)throw new ExportError('An authority marker moved during the read; the cut is inconclusive and nothing was written',3);
- const index=deriveViewIndex({pointerIds:pointer.map(row=>row.film_id),fingerprintIds:fingerprint.map(row=>row.film_id),ratingsRows:ratings});
+ const index=deriveViewIndex({pointerIds:pointer.map(row=>row.film_id),fingerprintIds:fingerprint.map(row=>row.film_id)});
  return {
   schema:VIEW_INDEX_D1_SCHEMA,source:SOURCE,readAt,
   database:{id:databaseId},
   markers:{before,after:afterMarkers},
-  counts:{pointer:pointer.length,fingerprint:fingerprint.length,ratings:ratings.length,keys:Object.keys(index).length},
+  counts:{pointer:pointer.length,fingerprint:fingerprint.length,keys:Object.keys(index).length},
   index,
  };
 }

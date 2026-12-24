@@ -10,7 +10,7 @@ const node = () => {
   const children = new Map();
   return {dataset: {}, style: {}, children: [], firstElementChild: null, textContent: '',
     querySelector(selector) {if (!children.has(selector)) children.set(selector, node()); return children.get(selector);},
-    querySelectorAll: () => [], setAttribute() {}, addEventListener() {}, insertBefore() {}, contains: () => false, focus() {}};
+    querySelectorAll: () => [], setAttribute() {}, removeAttribute() {}, addEventListener() {}, insertBefore() {}, contains: () => false, focus() {}};
 };
 const document = {hidden: false, activeElement: null, addEventListener() {}, createElement: () => ({content: {firstElementChild: node()}})};
 const window = {scrollY: 0, innerHeight: 800, location: {pathname: '/guide', href: 'https://x.test/guide?channel=a'}, history: {state: null, replaceState() {}},
@@ -19,6 +19,7 @@ const index = {state: 'complete', epoch: 'e', window: {fromMs: clock - 72 * 60 *
   films: [], channels: [{channelId: 'a', name: 'A', shows: []}]};
 let cardReads = 0, failIndex = false, failCards = false, painted = [];
 const fetch = async url => {
+  if (url === '/api/channel-favourites') return {ok: true, json: async () => ({contract: 'channel-favourites/1', items: []})};
   if (url.startsWith('/api/guide/cards')) {
     cardReads++;
     if (failCards) throw new Error('offline');
@@ -122,12 +123,21 @@ await advance(10 * MINUTE);// the index in memory is replaced by the periodic re
 const drawn = tree.querySelector('.guide-channels').innerHTML;
 for (const name of ['Selected', 'Match', 'Cat X']) assert.ok(drawn.includes(name), name);
 for (const name of ['Empty', 'Cat Y']) assert.ok(!drawn.includes(name), name);
+// The total is a header without a control, the selected channel's category is marked, and the channel is named above the feed.
+assert.ok(drawn.startsWith('<div class="guide-all">') && !drawn.includes('data-guide-all'));
+assert.ok(/class="guide-cat is-selected" data-guide-category="x"/.test(drawn));
+assert.equal(tree.querySelector('.guide-channel-name').textContent, 'Selected');
+// No internal id: nothing is named before the index, or for a channel the index cannot name.
+const fresh = node();
+GuidePage.show(fresh, {navigation: 'push', url: new URL('https://x.test/guide?channel=zz9'), hooks: {card: () => ''}});
+await advance(10 * MINUTE);
+assert.equal(fresh.querySelector('.guide-channel-name').textContent, '');
 GuidePage.hide();
 
-// A show with no known end is dimmed only once a later show of the channel has begun.
+// A show that has started is in the archive (bright); one that has not is dimmed. The hourglass of «Скоро» stays until it ends.
 const source = fs.readFileSync('public/app.js', 'utf8'), from = source.indexOf('function guideTimeColumn');
-const column = new Function('availabilityLib', 'madridStamp', 'escapeHTML', source.slice(from, source.indexOf('\n}\n', from) + 2) + '\nreturn guideTimeColumn;')(
-  () => ({showPhase: (show, now) => ({phase: show.start > now ? 'future' : 'unknown', end: null})}), () => '00:00', String);
-const open0 = {start: 1000, end: null};
-assert.deepEqual([column(open0, null, 2000, false).kind, column(open0, null, 2000, true).kind, column(open0, null, 500, false).kind], ['is-future', 'is-past', 'is-future']);
-console.log('Guide page refresh: 10-minute read while visible, none while hidden or off screen, no overlap, failed reads, restored filters and unknown end passed');
+const column = new Function('availabilityLib', 'madridStamp', 'escapeHTML', 'soonMark', source.slice(from, source.indexOf('\n}\n', from) + 2) + '\nreturn guideTimeColumn;')(
+  () => ({showPhase: (show, now) => ({phase: show.start > now ? 'future' : show.end > now ? 'on_air' : 'ended', end: show.end})}), () => '00:00', String, label => label);
+const at = now => {const {kind, soon} = column({start: 1000, end: 3000}, null, now); return [kind, Boolean(soon)];};
+assert.deepEqual([at(500), at(2000), at(4000)], [['is-future', true], ['is-live', true], ['is-past', false]]);
+console.log('Guide page refresh: 10-minute read while visible, none while hidden or off screen, no overlap, failed reads, restored filters and archive state passed');

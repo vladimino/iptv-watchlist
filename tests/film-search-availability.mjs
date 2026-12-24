@@ -1,5 +1,5 @@
-// AIR-856 (ADR 0248 decision 10, ADR 0243 decision 4): the availability filter and sort of the canonical Film search over the window read of the availability reader, on the full migration chain. DORMANT: the
-// capability exists only through the injected `deps.availability`; the first section proves that the served search does not have it. Every page sequence is compared with a brute-force answer computed from the
+// AIR-856 (ADR 0248 decision 10, ADR 0243 decision 4): the availability filter and sort of the canonical Film search over the window read of the availability reader, on the full migration chain. The
+// capability exists only through the injected `deps.availability`, which the Main and Admin routes pass; the first section proves that a basic request is unchanged by it. Every page sequence is compared with a brute-force answer computed from the
 // fixture model (tests/support/film-search-availability-fixture.mjs), not from a reader's SQL. Offline only.
 // FILM_SEARCH_AVAILABILITY_FULL=1 runs the same file with the size of a production generation on the local workerd D1 engine and prints the cost of single pages.
 import assert from 'node:assert/strict';
@@ -11,6 +11,7 @@ import {workerdD1} from './support/workerd-d1.mjs';
 import {CORE_VOLUME,FULL_VOLUME,NOW,HOUR,RUN,GENERATION,buildWorld,writeWorld,answers,availabilityOrder,lit} from './support/film-search-availability-fixture.mjs';
 import * as Search from '../src/film-search-reader.js';
 import * as Availability from '../src/availability-reader.js';
+import {readProgrammeSet} from '../src/person-film-facts.js';
 
 const FULL=process.env.FILM_SEARCH_AVAILABILITY_FULL==='1';
 const world=buildWorld(FULL?FULL_VOLUME:CORE_VOLUME),file=writeWorld(world),answer=answers(world);
@@ -48,10 +49,12 @@ async function drain(input,extra,on=env){
  return {items,ids:items.map(item=>item.filmId),pages};
 }
 
-// ---- 1. Dormant: the served search is unchanged ---------------------------------------------------------------------------------------
+// ---- 1. Served: a basic request is unchanged ---------------------------------------------------------------------------------------
 {
  const worker=fs.readFileSync('src/worker.js','utf8');
- assert.ok(worker.includes('FilmSearchReader.filmSearchResponse(env,Object.fromEntries(url.searchParams.entries()),{started:filmSearchStartedIds,programme:(searchEnv,options)=>PersonFilmFacts.readProgrammeSet(searchEnv,options)});'),'the route passes no availability dependency, so no capability');
+ const dependency='availability:(searchEnv,options)=>AvailabilityReader.openAvailabilityWindow(searchEnv,options)';
+ assert.ok(worker.includes('programme:(searchEnv,options)=>PersonFilmFacts.readProgrammeSet(searchEnv,options),'+dependency+'});'),'the Main route injects the availability domain');
+ assert.ok(fs.readFileSync('src/admin/read.js','utf8').includes('{'+dependency+'});'),'and so does the Admin route, on the same contract');
  assert.ok(!fs.readFileSync('src/film-search-reader.js','utf8').includes('availability-reader.js'),'the search reader imports nothing of the availability domain: only an injection connects them');
  assert.deepEqual([Search.FILM_SEARCH_SORTS.availability,Search.FILM_SEARCH_FILTERS.available,Search.FILM_SEARCH_FILTERS.soon],['unavailable','unavailable',undefined]);
  const served=input=>Search.filmSearchResponse(env,input,{displayTitles:titles,now:()=>clock});
@@ -149,8 +152,13 @@ if(FULL){
   track(await parity({limit:'15',...extra,...filter}));
   if(extra.watchlist||extra.sort)track(await parity({limit:'15',...extra,...filter},{setMax:1}));
  }
+ // AIR-856: «Недавно изменялись», the default browse order of /films, is driven by the set of a positive filter too.
+ for(const filter of [{available:'true'},{soon:'true'}]){
+  await parity({sort:'recent',limit:'15',...filter});
+  track(await parity({sort:'recent',limit:'15',...filter},{setMax:1}));
+ }
  // The watched and rating filters combine with the sort and with the availability filters.
- for(const input of [{sort:'availability',watched:'true'},{sort:'availability',rating_min:'3',available:'false'},{available:'true',watched:'true'},{soon:'true',rated:'false'},{sort:'availability',watched:'false',direction:'desc'}])
+ for(const input of [{sort:'availability',watched:'true'},{sort:'availability',rating_min:'3',available:'false'},{available:'true',watched:'true'},{available:'false',watched:'true'},{soon:'true',rated:'false'},{sort:'availability',watched:'false',direction:'desc'}])
   track(await parity({limit:'10',...input}));
  // Equal values and the smallest page: every boundary between two Films is a page boundary once.
  await parity({sort:'availability',q:'harbor',limit:'1'});
@@ -276,6 +284,32 @@ for(const plan of ['window','relevance','walk','set:gram',...(FULL?[]:['set:avai
  // A new traversal has both at their new places.
  const world2={...world,rows:[...world.rows,...[[seenFirst,-2,'late'],[quiet,-71,'late2']].map(([film,h,channel])=>({run:RUN,owner:film,stored:film.id,start:NOW+h*HOUR,end:NOW+(h+1)*HOUR,lid:film.lid,tmdb:film.tmdb,channel}))]};
  assert.deepEqual((await drain({sort:'availability',limit:'50',...scope},{},live.env)).ids,availabilityOrder(answers(world2),order));
+}
+
+// ---- 8. A programme filter: the archive from the one window read, and the drivers narrowed by the stored facts (AIR-856) ----------------------------------
+// The narrowed drivers must answer what the brute force and the plain `available` filter answer: the same Films in the same order, through redirects, refused rows and incomplete coverage.
+{
+ const programme=(on,options)=>readProgrammeSet(on,options);
+ // The archive is the `available` state: with any stored-fact filter it is the same sequence as `available`, which section 3 compares with the brute force, and one request fills the page.
+ const narrowed=[{genre:'horror'},{genre:'drama',year_min:'1990'},{runtime_max:'100'},{watchlist:'true'},{watched:'true'},{rating_min:'3',rating_max:'4'},{genre:'horror',q:'harbor',sort:'alphabetical'}];
+ for(const sort of ['availability','alphabetical','recent'])for(const extra of FULL?narrowed.slice(0,1):narrowed){
+  if(sort==='recent'&&extra.q)continue;
+  for(const options of [undefined,{setMax:1,workBound:9}]){
+   const input={sort,limit:'7',...extra},run={programme,...(options?{options}:{})};
+   const archive=await drain({...input,archive:'true'},run),available=await drain({...input,available:'true'},run);
+   assert.deepEqual(archive.ids,available.ids,JSON.stringify([input,options]));
+   if(!options)assert.ok(archive.pages[0].items.length===Math.min(7,archive.ids.length),'one request fills the page '+JSON.stringify(input));
+  }
+ }
+ // The archive is the `available` state: the same Films in the same order, from one window read, also beside the availability sort.
+ for(const sort of ['availability','alphabetical']){
+  const archive=await drain({sort,archive:'true',limit:'20'},{programme}),available=await drain({sort,available:'true',limit:'20'});
+  assert.deepEqual(archive.ids,available.ids,sort);
+  if(!engine){seen.length=0;await search({sort,archive:'true'},{programme});assert.equal(windowReads(),1,'one window read for '+sort);}
+ }
+ // A negative archive beside the availability sort is the complement.
+ const all=(await drain({sort:'availability',limit:'50',...scope},{programme})).ids,inArchive=new Set((await drain({sort:'availability',archive:'true',limit:'50',...scope},{programme})).ids);
+ assert.deepEqual((await drain({sort:'availability',archive:'false',limit:'50',...scope},{programme})).ids,all.filter(id=>!inArchive.has(id)));
 }
 
 // ---- 9. The cost of single pages at production size (local workerd D1) ------------------------------------------------------------------------------------

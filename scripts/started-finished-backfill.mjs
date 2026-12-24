@@ -1,7 +1,7 @@
 // The ONE-OFF clear of «Начал просмотр» marks that a viewing or rating after the mark has already finished (the hourly tick only handles newly arrived facts).
 // Dry run unless --apply --confirm apply. Never run by a deploy or a schedule; a production run is a separate owner operation approval.
 //   node scripts/started-finished-backfill.mjs                          lists the films, writes nothing
-//   node scripts/started-finished-backfill.mjs --apply --confirm apply  removes each listed mark through POST /api/started (the ordinary writer and its Event)
+//   node scripts/started-finished-backfill.mjs --apply --confirm apply  removes each listed mark through POST /api/started with `finished` (no Event, no toast)
 // Credentials: D1_BACKFILL_ACCOUNT_ID, D1_BACKFILL_API_TOKEN (reads); for --apply also CF_ACCESS_TOKEN (an owner Access token, never printed).
 import {pathToFileURL} from 'node:url';
 import {createD1Adapter} from './d1-adapter.mjs';
@@ -43,7 +43,7 @@ if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
  const described=await adapter.describe();
  if(described.uuid!==PRODUCTION_DATABASE_ID||described.name!==PRODUCTION_DATABASE_NAME)throw new Error('target_identity_mismatch');
  const unmark=async id=>{
-  const response=await fetch(WORKER_URL+'/api/started',{method:'POST',redirect:'error',headers:{'Content-Type':'application/json','cf-access-token':token},body:JSON.stringify({id,started:false})});
+  const response=await fetch(WORKER_URL+'/api/started',{method:'POST',redirect:'error',headers:{'Content-Type':'application/json','cf-access-token':token},body:JSON.stringify({id,started:false,finished:true})});
   if(!response.ok)throw new Error('http_'+response.status);
  };
  const report=await backfill(adapter,{...options,unmark});

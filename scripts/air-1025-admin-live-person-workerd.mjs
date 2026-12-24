@@ -3,6 +3,8 @@
 //   node build.mjs && node scripts/air-1025-admin-live-person-workerd.mjs <name>=<baseline dist/server/index.js> ...
 // Synthetic, production-shaped: the data of the AIR-1024 gate (390 programme members of one director and 40 actors, one of them 395; 241,102 Persons), with a stored Russian source name for seven Persons of
 // eight. No sqlite_stat1. The bundles run in a node context over the workerd binding: time on this machine is not production time and excludes Worker startup.
+// AIR-1037: INSIDE_WORKERD=1 runs each build INSIDE workerd instead (name every build, the current one too: new=dist/server/index.js). Above, every prepare and bind is a blocking call into Miniflare's proxy, so times
+// grow with the number of statements; inside, the Worker makes each D1 call itself. D1_DELAY_MS adds a wait to every D1 call, to stand for a remote round trip; OUT=<dir> keeps the answers for a comparison.
 import fs from 'node:fs';import os from 'node:os';import path from 'node:path';
 import {Miniflare,convertV4MiniflareOptions} from 'miniflare';
 import {sqliteSync} from '../tests/sqlite-session.mjs';
@@ -49,11 +51,43 @@ const document=JSON.stringify({runId:'run1',updatedAt:AT,films:Array.from({lengt
 for(let n=0;n*900000<document.length;n++)sqlite(`INSERT INTO published_epg_document (programme_run_id,kind,ordinal,payload_json) VALUES ('run1','programme',${n},'${document.slice(n*900000,(n+1)*900000)}');`);
 
 const persist=path.join(work,'persist'),script=path.join(work,'w.mjs');fs.writeFileSync(script,'export default {fetch(){return new Response("ok")}}');
-const make=()=>new Miniflare(Object.assign(convertV4MiniflareOptions({modules:true,scriptPath:script,modulesRoot:work,compatibilityDate:'2026-10-18',compatibilityFlags:['nodejs_compat'],d1Databases:{DB:'air-1025'}}),{resourcePersistencePath:persist}));
+const make=(file=script)=>new Miniflare(Object.assign(convertV4MiniflareOptions({modules:true,scriptPath:file,modulesRoot:work,compatibilityDate:'2026-10-18',compatibilityFlags:['nodejs_compat'],d1Databases:{DB:'air-1025'}}),{resourcePersistencePath:persist}));
 let mf=make();await (await mf.getD1Database('DB')).prepare('SELECT 1').first();await mf.dispose();
 const found=[];const walk=d=>{for(const e of fs.readdirSync(d,{withFileTypes:true})){const f=path.join(d,e.name);if(e.isDirectory())walk(f);else if(/^[0-9a-f]{64}\.sqlite$/.test(e.name))found.push(f);}};
 walk(path.join(persist,'d1'));if(found.length!==1)throw new Error('expected one D1 file');
 fs.copyFileSync(base,found[0]);for(const s of ['-wal','-shm'])fs.rmSync(found[0]+s,{force:true});
+if(process.env.INSIDE_WORKERD){
+const wrapper=file=>{
+ const built=fs.readFileSync(file,'utf8').replace(/^export default /m,'const __default=').replace(/^export\s*\{[^}]*\};?/gm,'').replace(/^export\s+(?=(class|async|function|const))/gm,'');
+ return built+`
+;export default {async fetch(request,env){
+ const seen=[],note=o=>{seen.push(o.meta.rows_read);return o;};
+ const RAW=env.DB,wait=()=>new Promise(r=>setTimeout(r,${Number(process.env.D1_DELAY_MS||0)}));
+ const st=(sql,binds=[])=>({raw:()=>RAW.prepare(sql).bind(...binds),bind:(...n)=>st(sql,n),all:async()=>{await wait();return note(await RAW.prepare(sql).bind(...binds).all());},first:async()=>{await wait();return note(await RAW.prepare(sql).bind(...binds).all()).results[0]??null;},run:async()=>{throw new Error('read only');}});
+ const e={DB:{prepare:sql=>st(sql),batch:async items=>{await wait();return (await RAW.batch(items.map(i=>i.raw()))).map(note);}},BUCKET:{get:async()=>null,head:async()=>null}};
+ ADMIN_SNAPSHOT_CACHE=null;
+ const url=new URL(request.url);
+ const response=await adminReadRoute(request,e,url);
+ const body=await response.text();
+ return new Response(body,{status:response.status,headers:{'x-statements':String(seen.length),'x-rows':String(seen.reduce((a,b)=>a+b,0))}});
+}};`;
+};
+const builds=process.argv.slice(2).map(item=>item.split('='));
+const inside=path.join(work,'inside.mjs');
+const paths=['/api/admin/overview','/api/admin/people?queue=localization-missing','/api/admin/films?queue=localization-missing'];
+for(const [name,file] of builds){
+ fs.writeFileSync(inside,wrapper(file));mf=make(inside);
+ for(const p of paths){
+  const times=[];let h,body;
+  for(let i=0;i<8;i++){const from=performance.now();const r=await mf.dispatchFetch('http://admin.test'+p);body=await r.text();h=r.headers;if(r.status!==200)throw new Error(body.slice(0,2000));if(i>0)times.push(performance.now()-from);}
+  times.sort((a,b)=>a-b);
+  fs.writeFileSync((process.env.OUT||work)+'/'+name+'-'+paths.indexOf(p)+'.json',body);
+  console.log(name,p,h.get('x-statements'),h.get('x-rows'),'median',times[3]|0,'min',times[0]|0,'max',times[6]|0);
+ }
+ await mf.dispose();
+}
+ process.exit(0);
+}
 mf=make();const RAW=await mf.getD1Database('DB');
 let seen=[];
 const note=out=>{seen.push(out.meta.rows_read);return out;};

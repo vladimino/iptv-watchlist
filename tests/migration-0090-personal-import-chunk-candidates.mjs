@@ -1,6 +1,7 @@
 // AIR-913 / ADR 0246: numbered 0090, empty personal_import_chunk_candidates. Offline scratch sqlite only.
 // Number 0090 assigned by the Product Owner on 21 Dec 2026. Assignment is not an apply GO. Not applied. Predecessor is 0089.
 import assert from 'node:assert/strict';
+import {migrationHead} from './migration-head.mjs';
 import fs from 'node:fs';
 import {migrated, sql} from './prediction-d1-flow-lib.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
@@ -68,7 +69,7 @@ refuse(copyOf(full), 'second apply');
 
 {
  const chain = migrated();
- assert.equal(version(chain), 97);
+ assert.equal(version(chain), migrationHead());
  assert.equal(sql(chain, "SELECT COUNT(*) AS n FROM sqlite_master WHERE name='personal_import_chunk_candidates'")[0].n, 1);
 }
 

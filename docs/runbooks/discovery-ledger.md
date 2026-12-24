@@ -1,5 +1,7 @@
 # Bounded discovery ledger: modes, verification and recovery authorization
 
+> **MCP location ([AIR-1093](https://trello.com/c/NECmexXs)):** `epg_status`, `epg_pipeline_status`, `feature_flags` are on [`/mcp/ops`](../reference/api/mcp.md#mcpops-operators-and-diagnostics) (connector `IPTV MCP Ops`), not on `/mcp`.
+
 **Recovery proportionality:** a failed or deferred **single discovery observation** is normally recovered by the published next eligible chunk, not by replaying the entire discovery archive, exporting a full R2 snapshot or rebuilding a global ledger. These expensive procedures below are reserved for actual archive corruption, authority rollback or bulk split. Preserve the resolver lease, generation fencing, owner authorization for explicit runs and the rule of one chunk per request; they prevent two writers from overwriting the same decision map. A safe status read is not a reason to reset a lease or force a whole chunk early. See [risk classification](../process/agent-workflow.md#risk-proportional-operational-safeguards).
 
 This page describes how to operate the bounded discovery archive of [ADR 0034](../adr/0034-bounded-discovery-ledger.md) after [ADR 0156](../adr/0156-retire-discovery-ledger-mode.md) retired the production `DISCOVERY_LEDGER_MODE` switch. It does not grant permission for anything. A deploy does not delete the leftover Cloudflare binding. The production EPG seal always archives as `bounded`. `full` and `frozen` remain only on the isolated EPG diagnostic canary and in offline fixtures.
@@ -320,7 +322,7 @@ After the catalog, the publication ran as three `epg_sync_step` calls (historica
 
 ## Archive head cutover
 
-Owner-only, one-way in this tooling, and each `apply` or `release` needs its own owner GO. Merge and deploy authorize nothing. The operator is the MCP tool `discovery_archive_head_operator`; the design is [Discovery archive head](../reference/data/discovery-archive-head.md).
+Owner-only, one-way in this tooling, and each `apply` or `release` needs its own owner GO. Merge and deploy authorize nothing. The operator is the MCP tool `discovery_archive_head_operator`, published on `/mcp/ops` only; the design is [Discovery archive head](../reference/data/discovery-archive-head.md).
 
 **Preconditions.** Migration 0097 applied; the deployed Worker version contains the head-aware writer; `status` answers `state: r2`; no EPG publication is running. Choose a window with no EPG run due before the last step: between `hold` and `activate` every archive commit is refused and the daily publication does not happen.
 

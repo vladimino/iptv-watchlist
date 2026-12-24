@@ -47,7 +47,7 @@ function recordLifecycle(run,path,mode,count){if(!run||(mode!=='on'&&mode!=='sha
 // `item` returns for each (AIR-342): the document is never held whole as text and tree. Any other key, a D1-routed
 // read, or an object without a readable body is parsed as before.
 // ADR 0183, selector retired in AIR-558: the view index is always derived from D1 (prediction_pointer, prediction_fingerprint,
-// ratings_view, then the compiled seed where the reader applies it). The raw R2 object `enrichment/view-index.json` is neither read nor written by the Worker.
+// personal facts, then the compiled seed where the reader applies it). The raw R2 object `enrichment/view-index.json` is neither read nor written by the Worker.
 const VIEW_INDEX_KEY='enrichment/view-index.json';
 function viewIndexRefusal(code){const error=new Error(code);error.code=code;return error;}
 // The D1 view index. `ratingsOnly` is the Letterboxd facts reader, which has only ever applied the ratings overlay. Fail closed: a prediction domain that
@@ -727,6 +727,72 @@ async function anticipatedRoute(request,env,url){
  // AIR-1066: a real change publishes its Event in the same batch; a request that changes nothing reads no title and publishes nothing.
  try{return json(await AnticipationEvents.setAnticipationVisible(env,found.filmId,body.anticipated,()=>anticipationEventFilm(env,found)));}catch(error){logAnticipatedFault('write',error);return fault();}
 }
+// ADR 0294 (AIR-1097): favourite channels of «Программа». GET/HEAD read and write nothing (ADR 0107); an absent table (before migration 0102) or an unreadable store is a typed 503, never an empty list.
+// POST is idempotent set-state with the guards of /api/anticipated; the channel id is not checked against the guide, so every channel it shows can be a favourite.
+async function channelFavouritesRoute(request,env,url){
+ const fault=()=>json({error:'The favourite channels are not readable right now',code:'channel_favourites_unavailable'},503);
+ if(request.method==='GET'||request.method==='HEAD'){
+  let items;
+  try{items=await ChannelFavourites.listChannelFavourites(env);}catch{return request.method==='HEAD'?new Response(null,{status:503,headers:{'Cache-Control':'no-store'}}):fault();}
+  if(request.method==='HEAD')return new Response(null,{status:200,headers:{'Cache-Control':'no-store'}});
+  return json({contract:ChannelFavourites.CHANNEL_FAVOURITES_CONTRACT,items});
+ }
+ if(request.method!=='POST')return json({error:'Method not allowed'},405);
+ if(request.headers.get('Origin')!==url.origin)return json({error:'Origin not allowed'},403);
+ if(!/^application\/json(\s*;|$)/i.test(request.headers.get('Content-Type')||''))return json({error:'Expected application/json'},415);
+ const text=await request.text();
+ // 100 characters escaped as surrogate pairs take 1200 bytes.
+ if(text.length>2048)return json({error:'Request too large'},400);
+ let body;try{body=JSON.parse(text);}catch{return json({error:'Invalid JSON'},400);}
+ const keys=body&&typeof body==='object'&&!Array.isArray(body)?Object.keys(body).sort():[];
+ if(keys.join()!=='channelId,favourite'||!ChannelFavourites.validFavouriteChannelId(body.channelId)||typeof body.favourite!=='boolean')return json({error:'Expected exactly channelId (1 to 100 characters) and favourite (boolean)',code:'invalid_request'},400);
+ try{return json({contract:ChannelFavourites.CHANNEL_FAVOURITES_CONTRACT,...await ChannelFavourites.setChannelFavourite(env,body.channelId,body.favourite)});}
+ catch(error){console.error(JSON.stringify({event:'channel_favourites_unavailable',stage:'write',message:String(error?.message??'').slice(0,200)}));return fault();}
+}
+// AIR-1072 (ADR 0291 section 9): the Notification Center API. With NOTIFICATIONS not `on` the routes do not exist: nothing is read or written. GET/HEAD write nothing (ADR 0107);
+// a POST needs a same-origin Origin and an exact small JSON body. An unreadable store is a typed 503, never an empty feed.
+async function notificationRoute(request,env,url){
+ if(env.NOTIFICATIONS!=='on')return json({error:'Not found'},404);
+ const path=url.pathname,read=request.method==='GET'||request.method==='HEAD';
+ const item=/^\/api\/notifications\/([1-9]\d{0,15})\/read$/.exec(path);
+ const settings=path==='/api/notification-settings',feed=path==='/api/notifications',all=path==='/api/notifications/read-all';
+ if(!settings&&!feed&&!all&&!item)return json({error:'Not found'},404);
+ const fault=(stage,error)=>{
+  const text=value=>value==null?null:String(value).slice(0,300);
+  console.error(JSON.stringify({event:'notifications_unavailable',stage,code:text(error?.code),message:text(error?.message),cause:text(error?.cause?.message)}));
+  return json({error:'Notifications are not readable right now',code:'notifications_unavailable'},503);
+ };
+ const invalid=error=>json({error,code:'invalid_request'},400);
+ if(read){
+  if(!feed&&!settings)return json({error:'Method not allowed'},405);
+  const cursor=feed?url.searchParams.get('cursor'):null,after=cursor?NotificationApi.parseNotificationCursor(cursor):null;
+  if(cursor&&!after)return invalid('Invalid cursor');
+  let answer;
+  try{answer=feed?await NotificationApi.readNotificationFeed(env,{after,displayTitles:ids=>canonicalDisplayTitles(env,ids)}):await NotificationApi.readNotificationSettings(env);}
+  catch(error){const refused=fault(feed?'feed':'settings',error);return request.method==='HEAD'?new Response(null,{status:503,headers:{'Cache-Control':'no-store'}}):refused;}
+  return request.method==='HEAD'?new Response(null,{status:200,headers:{'Cache-Control':'no-store'}}):json(answer);
+ }
+ if(request.method!=='POST'||feed)return json({error:'Method not allowed'},405);
+ if(request.headers.get('Origin')!==url.origin)return json({error:'Origin not allowed'},403);
+ if(!/^application\/json(\s*;|$)/i.test(request.headers.get('Content-Type')||''))return json({error:'Expected application/json'},415);
+ const text=await request.text();
+ if(text.length>512)return json({error:'Request too large'},400);
+ let body;try{body=JSON.parse(text);}catch{return json({error:'Invalid JSON'},400);}
+ const keys=body&&typeof body==='object'&&!Array.isArray(body)?Object.keys(body).sort().join():'';
+ if(item){
+  if(keys!=='read'||typeof body.read!=='boolean'||!Number.isSafeInteger(Number(item[1])))return invalid('Expected exactly read (boolean)');
+  try{
+   const answer=await NotificationApi.setNotificationRead(env,Number(item[1]),body.read);
+   return answer?json(answer):json({error:'No such notification',code:'notification_not_found'},404);
+  }catch(error){return fault('read',error);}
+ }
+ if(all){
+  if(keys!=='upTo'||!Number.isSafeInteger(body.upTo)||body.upTo<1)return invalid('Expected exactly upTo (notification id)');
+  try{return json(await NotificationApi.readAllNotifications(env,body.upTo));}catch(error){return fault('read_all',error);}
+ }
+ if(keys!=='enabled,kind'||!NotificationApi.NOTIFICATION_KINDS.includes(body.kind)||typeof body.enabled!=='boolean')return invalid('Expected exactly kind (anticipated or find) and enabled (boolean)');
+ try{return json(await NotificationApi.setNotificationSetting(env,body.kind,body.enabled));}catch(error){return fault('settings_write',error);}
+}
 // The only record of why a bell click answered 503: the typed code, the message and the underlying database error. Bounded; no request content.
 function logAnticipatedFault(stage,error){
  const text=value=>value==null?null:String(value).slice(0,300);
@@ -780,7 +846,7 @@ function programmeCatalogProjection(entries){
  // AIR-993: the same ids also narrow the Discovery statement (`onlyTmdbIds`), so the read is the programme's own films and not the whole current catalog.
  return {project:film=>film&&typeof film==='object'&&film.tmdbId!=null&&wanted.has(String(film.tmdbId))?film:undefined,onlyTmdbIds:[...wanted]};
 }
-// AIR-903. GET /api/catalog/available must not page `ratings_view`
+// AIR-903. GET /api/catalog/available must not page every Personal key
 // (`alias_id>? ORDER BY alias_id LIMIT 300`). Production is DORMANT_SEAM (`PredictionViewRead.select`
 // answers `{legacy:true}`), so `predictionScope` is null and the live path is this overlay, not the
 // scoped `ratingsOnly` branch. The Film page already reads facts with `RatingsD1.viewItems` and
@@ -903,15 +969,17 @@ async function viewWatchlistOverlayFilms(env,box=null){
 // keys) UNION current Watchlist lids (indexed snapshot, plus verified movie TMDB holders
 // of those lids so AIR-697 alias copy still has a source). It does not IN sealed programme
 // members, does not dump epg/discovered-films.json, does not overlay the completed
-// assigned-show dump, and does not page overlayFactView of every fact-bearing ratings_view
+// assigned-show dump, and does not page overlayFactView of every fact-bearing Personal key
 // row. The footer still uses overlayFactView for collection totals. Catalog-only prediction
 // keys drop from the view body. Finds still overlays its catalog page.
 async function overlayViewFactPredictions(env,{pageFilms,watchlistFilms}={}){
  return overlayFindsRatings(env,{catalog:{},programme:{films:pageFilms||[]},watchlist:{films:watchlistFilms||[]},metadata:{}});
 }
-async function catalogAvailableRoute(env,request){
+// AIR-1087: `options.pageLimit` raises the D1 page to that many Films (the SQL cap still applies) and `options.observe.capped` says whether the page reached its limit, so a paged consumer never cuts silently.
+async function catalogAvailableRoute(env,request,options={}){
  const now=Date.now();
  const query=availablePageQuery(request);
+ if(options.pageLimit)query.pageLimit=options.pageLimit;
  const wbox={};
  let publication,pinnedRunId,watchlistLoad,programme,catalog,watchlist,index,profile,metadata,titleExclusion,metaGate=null,predictionScope=null,programmeRead,others,findsStage='catalog';const routeObservation={legacy:null};
  try{
@@ -925,7 +993,7 @@ async function catalogAvailableRoute(env,request){
   // membership and personal facts in SQL, then identity SEARCH is the page TMDB ids. The R2 path
   // still reads the generation programme document.
   programmeRead=d1Page?Promise.resolve({runId:pinnedRunId,films:[],stats:{}}):pinnedRunId?generationCopy('programme.json'):loadJSON(env,'programme.json');
-  if(availablePageEmpty(query)){
+  if(availablePageEmpty(query,d1Page)){
    if(d1Page)return json(emptyAvailableAnswer(pinnedRunId,true,now));
    programme=await programmeRead;
    if(pinnedRunId&&(!programme||programme.runId!==pinnedRunId))return json({error:'Programme generation is not in place'},409);
@@ -961,8 +1029,16 @@ async function catalogAvailableRoute(env,request){
     catch{logFindsStage(findsStage,'error');return json({error:'anticipated_unavailable',code:'anticipated_unavailable'},503);}
     query.anticipatedShowIds=items.flatMap(item=>item.ids.filter(id=>/^tmdb_[1-9]\d*$/.test(id)));
    }
+   // «Недосмотрено» cuts the show Films before the page LIMIT the same way, so a marked find outside the first page is not lost.
+   if(query.startedOnly){
+    let ids;
+    try{const marked=await startedFilms(env);ids=[...marked,...await startedAliases(env,marked)].filter(id=>/^tmdb_[1-9]\d*$/.test(id));}
+    catch{logFindsStage(findsStage,'error');return json({error:STARTED_UNAVAILABLE,code:'started_unavailable'},503);}
+    query.anticipatedShowIds=query.anticipatedShowIds?query.anticipatedShowIds.filter(id=>ids.includes(id)):ids;
+   }
    try{
     const page=await PublishedEpg.readFindsPage(env,findsPageInput(publication,query,now,predictionScope));
+    if(options.observe)options.observe.capped=new Set(page.shows.map(show=>show.film_id)).size>=availablePageSqlLimit(query);
     logFindsStage(findsStage,'end');
     findsStage=null;
     pageTmdbIds=page.tmdbIds;
@@ -1216,8 +1292,9 @@ function availablePageQuery(request){
   person:!!(actors.length||directors.length)
  };
 }
-function availablePageEmpty(query){
- return !!query&&(query.startedOnly||query.viewing==='rewatch'||query.minActualRating!=null);
+// «Недосмотрено» is a cut of the D1 page; without that path the Finds answer stays empty under it.
+function availablePageEmpty(query,d1Page){
+ return !!query&&(query.startedOnly&&!d1Page||query.viewing==='rewatch'||query.minActualRating!=null);
 }
 function emptyAvailableAnswer(programmeRunId,pinned,now){
  const from=now-CATALOG_ARCHIVE_MS,to=now+CATALOG_FUTURE_MS;
@@ -1252,6 +1329,8 @@ function availableCreditNeedles(ids){
 }
 function availablePageSqlLimit(query){
  if(!query)return AVAILABLE_PAGE_LIMIT;
+ // AIR-1087: set only by an in-process caller of the route; `availablePageQuery` never takes it from the URL.
+ if(query.pageLimit)return query.pageLimit;
  if(query.search||query.mechanics.length||query.moods.length||query.execution.length||query.from!==1900||query.to!=null||query.maxRuntime!=null)return AVAILABLE_PAGE_CAP;
  return AVAILABLE_PAGE_LIMIT;
 }
@@ -1697,6 +1776,9 @@ async function presentEventFilmTitles(env,events){
    const year=titles.years instanceof Map?titles.years.get(ref.key):undefined;
    if(ref.eventType==='ratings'&&!Number.isInteger(ref.film.year)&&Number.isInteger(year))ref.film.year=year;
    const title=titles.get(ref.key);
+   // The mark's Event links the canonical Film page: the proven Film id travels with the response only (the stored Event is unchanged).
+   const filmId=(ref.eventType==='started'||ref.eventType==='unstarted')&&titles.films instanceof Map?titles.films.get(ref.key):null;
+   if(filmId)ref.film.filmId=filmId;
    if(typeof title==='string'&&title)ref.film.title=title;
    const blank=!(typeof ref.film.title==='string'&&ref.film.title.trim());
    const state=titles.states instanceof Map?titles.states.get(ref.key):null;
@@ -1709,6 +1791,18 @@ async function presentEventFilmTitles(env,events){
     if(fallback&&fallback.label==='original_title'&&typeof fallback.value==='string'&&fallback.value){ref.film.title=fallback.value;ref.film.titleLabel='original_title';}
    }
   }
+ }catch{}
+}
+// AIR-1082: after the Stage C flip no rating is copied onto Events (ADR 0246), so a removed film's rating is derived at read from the stored facts. Response only.
+// A rating the Event already stores is kept. A failed read leaves the page as it was.
+async function presentRemovalRatings(env,events){
+ try{
+  if(typeof LetterboxdFacts==='undefined'||typeof LetterboxdFacts.confirmedFilmRatings!=='function')return;
+  const open=[];
+  for(const event of events||[])if(event?.type==='watchlist'&&Array.isArray(event.removed))for(const film of event.removed)if(film&&typeof film.id==='string'&&!removalRating(film))open.push(film);
+  if(!open.length)return;
+  const ratings=await LetterboxdFacts.confirmedFilmRatings(env,open.map(film=>film.id));
+  for(const film of open)if(ratings.has(film.id))film.rating=ratings.get(film.id);
  }catch{}
 }
 function shapeListedEvents(events){for(const event of events){if(event.film)event.film=eventFilm(event.film);if(Array.isArray(event.added))event.added=event.added.map(f=>eventFilm(f));if(Array.isArray(event.removed))event.removed=event.removed.map(f=>eventRemovedFilm(f));}}
@@ -1735,7 +1829,7 @@ async function eventPage(env,cursor,after){
   }catch(error){if(error?.code==='event_record_moved'&&attempt<3)continue;throw error?.code==='event_publication_unavailable'?error:degraded();}
  }
  shapeListedEvents(page.events);
- await presentRatingsEvents(env,page.events);await presentEventFilmTitles(env,page.events);
+ await presentRatingsEvents(env,page.events);await presentEventFilmTitles(env,page.events);await presentRemovalRatings(env,page.events);
  // Presentation only: fill unknown Catalog Enrichment episode counts from the tick rows the payload already names. SELECT-only; stored Events are not rewritten.
  if(typeof CatalogEnrichmentEpisodeD1!=='undefined'&&typeof CatalogEnrichmentEpisodeD1.presentEpisodeEventCounts==='function')await CatalogEnrichmentEpisodeD1.presentEpisodeEventCounts(env,page.events);
  return page;
@@ -1779,14 +1873,14 @@ async function commitStartedMark(env,{previous,mark,filmId}){
  if(typeof StartedEventsD1==='undefined'){
   if(previous?.lastEvent)await writeEvent(env,previous.lastEvent);
   const committed=await StartedD1.commitMark(env,{expectedRev:previous?previous.rev:0,mark});
-  if(committed.ok)await writeEvent(env,mark.lastEvent);
+  if(committed.ok&&mark.lastEvent)await writeEvent(env,mark.lastEvent);
   return committed.ok?{ok:true}:{ok:false,stage:'commit',reason:committed.reason};
  }
  return StartedEventsD1.commitMarkVisible(env,{previous,mark,filmId,legacyWrite:event=>writeEvent(env,event)});
 }
 // AIR-1035: «Начал просмотр» set or unset is a change of the Film; a mark whose Film no longer resolves has none.
 async function touchStarted(env,lookup){if(lookup.state==='found'&&lookup.film.filmId&&typeof PersonalUpdated!=='undefined')await PersonalUpdated.touchFilm(env,lookup.film.filmId,new Date().toISOString());}
-// The hourly tick's clear of marks finished by a viewing or rating that ARRIVED in the last 72 hours (src/started-finished-d1.js): the ordinary `unstarted` write of each, bound to the
+// The hourly tick's clear of marks finished by a viewing or rating that ARRIVED in the last 72 hours (src/started-finished-d1.js): the `unstarted` write of each with `finished` (no Event), bound to the
 // startedAt that was compared, so a mark pressed anew meanwhile survives. Idempotent; a failed clear is tried again by the following ticks and never reaches another job of the tick.
 const FINISHED_ARRIVAL_MS=72*3600000;
 async function clearFinishedStartedMarks(env,{now=Date.now()}={}){
@@ -1794,12 +1888,15 @@ async function clearFinishedStartedMarks(env,{now=Date.now()}={}){
  const found=await StartedFinished.finishedStartedMarks(env,{arrivedSince:new Date(now-FINISHED_ARRIVAL_MS).toISOString()});
  let failed=found.ok?0:1;
  for(const mark of found.marks||[]){
-  try{if(!(await setStarted(env,{id:mark.id,started:false},{onlyStartedAt:mark.startedAt})).ok)failed++;}catch{failed++;}
+  try{if(!(await setStarted(env,{id:mark.id,started:false,finished:true},{onlyStartedAt:mark.startedAt})).ok)failed++;}catch{failed++;}
  }
  if(failed||found.marks?.length)console.log(JSON.stringify({event:'started_finished_clear',found:found.marks?.length??0,failed}));
 }
 async function setStarted(env,body,{onlyStartedAt}={}){
  if(typeof body.id!=='string'||!/^[a-zA-Z0-9_-]{1,80}$/.test(body.id)||typeof body.started!=='boolean')return json({error:'Invalid film or state'},400);
+ // `finished` is the AUTOMATIC removal of a mark a viewing has finished: no Event, no toast, and no witness that a later request could publish. The owner's own press never sends it.
+ const silent=body.finished===true;
+ if(silent&&body.started)return json({error:'Invalid film or state'},400);
  // AIR-549 stage 2: the store is chosen by the Started marker of this request. A marker that cannot be read, or a held one, refuses the write before any read of a Film or any write; there is no R2 fallback after `d1`.
  const authority=await startedAuthority(env);
  if(authority.state==='closed')return json({error:STARTED_UNAVAILABLE},503);
@@ -1823,6 +1920,7 @@ async function setStarted(env,body,{onlyStartedAt}={}){
  for(let attempt=0;;attempt++){
   const wasStarted=!!previous&&previous.started!==false;
   if(onlyStartedAt!==undefined&&(!wasStarted||previous.startedAt!==onlyStartedAt))return json({id:body.id,skipped:true});
+  if(silent&&!wasStarted)return json({id:body.id,skipped:true});
   // Same state: the stored last event is delivered again under its own key; the mark is not rewritten and the title is not read again.
   if(wasStarted===body.started){const repeated=await repeatStartedEvent(env,previous);if(!repeated.ok)return startedEventsRefusal(repeated);return json({id:body.id,started:body.started});}
   // Only a new mark needs a resolvable identity. Removing an existing mark (`unstarted`) never creates or switches an identity.
@@ -1845,19 +1943,19 @@ async function setStarted(env,body,{onlyStartedAt}={}){
   const label=found&&!reassigned?(found.titleState==='title_conflict'||found.titleState==='unavailable'||(found.titleState==='title_missing'&&found.titleFallback)?null:(found.title||'Фильм')):null;
   const named=found&&!reassigned?{id:body.id,title:label,year:found.year,...(found.tmdb?{tmdb:found.tmdb}:{})}:null;
   const described=named?eventFilm(named):last||{id:body.id,title:'Фильм',year:null};
-  const at=new Date().toISOString(),event={id:crypto.randomUUID(),type:body.started?'started':'unstarted',at,film:named&&label===null?{...described,title:null}:described,...(d1&&typeof publicationAdmits==='function'&&publicationAdmits(env)?{pub:2}:{})};
+  const at=new Date().toISOString(),event=silent?null:{id:crypto.randomUUID(),type:body.started?'started':'unstarted',at,film:named&&label===null?{...described,title:null}:described,...(d1&&typeof publicationAdmits==='function'&&publicationAdmits(env)?{pub:2}:{})};
   if(!d1){
    // An R2 object write has no compare-and-swap: the marker is read once more right before it, so a request admitted before an import hold or the activation answers 503 instead of writing.
    const again=await startedAuthority(env);
    if(again.state==='closed'||again.state==='d1')return json({error:STARTED_UNAVAILABLE},503);
    if(again.writes==='held')return json({error:STARTED_READ_ONLY},503);
    await env.BUCKET.put(key,JSON.stringify({id:body.id,started:body.started,startedAt:body.started?at:null,lastEvent:event}),{httpMetadata:{contentType:'application/json'},customMetadata:{started:String(body.started)}});
-   await writeEvent(env,event);await touchStarted(env,lookup);return json({id:body.id,started:body.started});
+   if(event)await writeEvent(env,event);await touchStarted(env,lookup);return json({id:body.id,started:body.started});
   }
   // A transition must never overwrite an event that may not have reached the journal: the stored event is delivered first (an idempotent write under its own id). If that delivery fails the
   // request fails and nothing is committed, so the earlier transition stays recoverable and is never replaced unwritten. The new Event is delivered after the mark commit; a request that dies in between is
   // repaired by the same-state repeat above. The verified canonical film id of THIS transition travels with the witness (undefined = inherit the earlier proof, as the adapter documents).
-  const committed=await commitStartedMark(env,{previous,mark:{id:body.id,started:body.started,startedAt:body.started?at:null,lastEvent:event},filmId:named&&found?found.filmId:undefined});
+  const committed=await commitStartedMark(env,{previous,mark:{id:body.id,started:body.started,startedAt:body.started?at:null,lastEvent:event},filmId:event&&named&&found?found.filmId:undefined});
   if(committed.ok){await touchStarted(env,lookup);return json({id:body.id,started:body.started});}
   if(committed.stage==='commit'&&committed.reason==='conflict'&&attempt<2){
    // Another request committed this id first: decide again on the state it left. A same-state winner turns this request into the idempotent repeat of the winner's event.
@@ -1868,6 +1966,35 @@ async function setStarted(env,body,{onlyStartedAt}={}){
   if(committed.stage&&committed.stage!=='commit')return startedEventsRefusal(committed);
   return json({error:committed.reason==='writes_held'?STARTED_READ_ONLY:STARTED_UNAVAILABLE},503);
  }
+}
+// The Film page, the Finds and programme cards name one Film by different ids. Under the D1 store the request's id is translated to ONE mark id of its Film: the id a live
+// mark already has, else the Film's Letterboxd id, else `tmdb_<n>`; so one Film never gets two marks, and «off» clears whichever it has. An id whose Film is not proven goes on unchanged.
+async function setStartedForFilm(env,body){
+ // The automatic clear (`finished`) names the one mark it compared and goes on unchanged.
+ if(body.finished===true||typeof body.id!=='string'||body.id.length>206||typeof body.started!=='boolean'||typeof CanonicalCatalogReader==='undefined'||typeof CanonicalCatalogReader.startedFilmSpellings!=='function')return setStarted(env,body);
+ const authority=await startedAuthority(env);
+ if(authority.state!=='d1'||authority.writes!=='open')return setStarted(env,body);
+ let film;
+ try{film=(await CanonicalCatalogReader.startedFilmSpellings(env,[body.id])).get(body.id);}catch{return /^[a-zA-Z0-9_-]{1,80}$/.test(body.id)?setStarted(env,body):json({error:STARTED_UNAVAILABLE},503);}
+ if(!film)return setStarted(env,body);
+ const spellings=film.ids.filter(id=>/^[a-zA-Z0-9_-]{1,80}$/.test(id)),marked=[];
+ for(const id of new Set([body.id,...spellings])){
+  if(!/^[a-zA-Z0-9_-]{1,80}$/.test(id))continue;
+  const read=await StartedD1.readMark(env,id);
+  if(!read.ok)return json({error:STARTED_UNAVAILABLE},503);
+  if(read.mark&&read.mark.started!==false)marked.push(id);
+ }
+ const own=spellings.find(id=>!id.startsWith('tmdb_'))||spellings[0]||body.id;
+ for(const id of marked.length?(body.started?marked.slice(0,1):marked):[own]){
+  const response=await setStarted(env,{id,started:body.started});
+  if(!response.ok)return response;
+ }
+ return json({id:body.id,started:body.started});
+}
+// The other spellings of each marked Film (GET /api/started `aliases`), so a card under any of its ids shows the mark. None when the Film claims cannot be read.
+async function startedAliases(env,ids){
+ if(!ids.length||typeof CanonicalCatalogReader==='undefined'||typeof CanonicalCatalogReader.startedFilmSpellings!=='function')return [];
+ try{return [...new Set([...(await CanonicalCatalogReader.startedFilmSpellings(env,ids)).values()].flatMap(film=>film.ids))].filter(id=>!ids.includes(id));}catch{return [];}
 }
 // A failure of the ingest never masks the error that caused it: a superseded failure (an older attempt) and a storage error are logged and dropped.
 async function recordCheckpointIngestFailure(env,attempt,lastSuccessAt){
@@ -3700,17 +3827,6 @@ function letterboxdPorts(env){
  };
  return {mirror:{reconcile:(e,arg)=>WatchlistMirror.reconcileMirror(e||env,{...arg,deps:{WatchlistD1,PublishedEpg}})},handover:e=>letterboxdHandover(e||env),handoverGuards:(e,handover)=>letterboxdHandoverGuards(e||env,handover),effects:e=>letterboxdEffectsState(e||env),ratings:LetterboxdSyncRatings.ratingsSlotPhase({ratings:LetterboxdRatings,fenceGuard,phase:'diary'}),reconcile:LetterboxdSyncRatings.ratingsSlotPhase({ratings:LetterboxdRatings,fenceGuard,phase:'removal'}),watchlist:LetterboxdSyncWatchlist.watchlistPhase({repository,scanOpen:e=>LetterboxdSync.scanOpen(e),fetchPage:(coordination=>url=>getHTML(url,coordination))(upstreamCoordinator(env,'letterboxd-watchlist-scan')),parse:parseWatchlist,firstUrl:sources.watchlist,username:sources.letterboxdUsername,describe:describeFilms})};
 }
-// AIR-572 / ADR 0203: the owner-only operator of the membership baseline and the writer switch (MCP tool watchlist_membership_operator). The same ports as the `membership` effect (identity resolver, version-fenced
-// Film writer, Letterboxd Sync epoch fence), plus bounded reads of the Sync epoch and of the Producer's non-terminal chains. Nothing calls it but the owner's tool call.
-async function handleWatchlistMembershipOperatorTool(env,args){
- const reads=WatchlistMembership.operatorReads({held:()=>CanonicalProducerWorkflow.PRODUCER_DELIVERY_HOLD});
- return WatchlistMembership.membershipOperator({repository:WatchlistD1,resolve:(e,lids)=>CanonicalProducerWorkflow.resolveSourceIdentitiesEach(e,lids),setMembership:(e,input)=>CanonicalFilmWriters.setFilmMembership(e,input),
-  epochGuard:epoch=>[LetterboxdSync.FENCE_GUARD_SQL,[epoch]],fenceEnv:(e,epoch)=>LetterboxdSync.fencedEnv(e,epoch),...reads})(env,args);
-}
-// AIR-572: the owner-only terminalization of a stale Producer chain (MCP tool producer_chain_operator): the existing `supersedeChain`, only while the static delivery hold is on. Nothing calls it but the owner's tool call.
-async function handleProducerChainOperatorTool(env,args){
- return CanonicalProducerChain.producerChainOperator({held:()=>CanonicalProducerWorkflow.PRODUCER_DELIVERY_HOLD})(env,args);
-}
 // AIR-1059: the owner-only operator of the archive head cutover (MCP tool discovery_archive_head_operator, docs/reference/data/discovery-archive-head.md).
 // Nothing but the owner's call reaches it. `status` and `dry_run` write nothing. `apply` performs exactly ONE step, pinned to what a dry run returned; between any two
 // steps every writer fails closed. `release` aborts a held cutover before the tombstone. `current.json` is replaced, never deleted.
@@ -3799,6 +3915,8 @@ async function handlePersonSearchIndexOperatorTool(env,args){
 const SCHEDULED_RECONCILE_HEAD_MS=45000;
 // AIR-605: the body of one Catalog Enrichment drainer instance. Dormant: with no control row in `active` it returns before any request or write.
 async function runCatalogEnrichmentWorkflow(env,payload,step){return CatalogEnrichmentRunner.run(env,payload,step,{tools:typeof letterboxdPageTools==='function'?letterboxdPageTools():undefined,fetchImpl:(url,init)=>fetch(url,init),coordinator:()=>UpstreamCooldown.createCoordinator(env,{caller:'catalog_enrichment'}),personAi:PersonEnrichmentAi.nativeRunner(env)});}
+// ADR 0290: the Person Enrichment executor runs in its own Workflow instance, independent of the Film queue
+async function runPersonEnrichmentWorkflow(env,payload,step){return PersonEnrichmentRunner.runPersonWorkflow(env,payload,step,{instanceId:payload?.instanceId,fetchImpl:(url,init)=>fetch(url,init),coordinator:()=>UpstreamCooldown.createCoordinator(env,{caller:'person_enrichment'}),personAi:PersonEnrichmentAi.nativeRunner(env)});}
 // AIR-811 (ADR 0244, node D5a): the ADR 0232 occurrence reader of the universal Film enrichment lifecycle, registered ONCE so the drain, the wake and the safety net read the same capability (same schema probe and summary as the
 // Discovery re-arm). The reader receives the caller's handle, so a read inside a run is charged to that run. Inert until the staged schema exists and the flag is on.
 if(typeof CatalogEnrichmentDrain!=='undefined'&&typeof WatchlistDiscoveryAck!=='undefined')CatalogEnrichmentDrain.registerOccurrenceReader((opts,source)=>Array.isArray(opts?.filmIds)?WatchlistDiscoveryAck.readOccurrencesFor(source,opts):WatchlistDiscoveryAck.readUnsettledOccurrences(source,opts));
@@ -3809,18 +3927,22 @@ export default {
 // AIR-588 (ADR 0204): the hourly tick also runs the Prediction ordering writer, which rebuilds the queue only for ordering drift of its own generation and only while no start or commit holds the runner lease.
 async scheduled(controller,env,execution){const at=controller.scheduledTime||Date.now();
 // AIR-605/AIR-607: the Catalog Enrichment reconcile cron (declared in wrangler.jsonc by AIR-607, delivered before the activation; inert while the control is not active). It wakes the drainer only while the control is active and work is runnable.
-if(typeof CatalogEnrichmentRunner!=='undefined'&&controller.cron===CatalogEnrichmentRunner.CRON){execution.waitUntil(Promise.resolve().then(()=>CatalogEnrichmentRunner.reconcile(env,{})).catch(()=>{}));return;}
+if(typeof CatalogEnrichmentRunner!=='undefined'&&controller.cron===CatalogEnrichmentRunner.CRON){execution.waitUntil(Promise.resolve().then(()=>CatalogEnrichmentRunner.reconcile(env,{})).catch(()=>{}));execution.waitUntil(Promise.resolve().then(()=>typeof PersonEnrichmentRunner!=='undefined'?PersonEnrichmentRunner.reconcilePerson(env):undefined).catch(()=>{}));return;}
 // AIR-534 (ADR 0174): the Discovery-only fast cron reconciles the Workflow and nothing else: no hourly report, no EPG, Ratings or Monitor.
 if(typeof CatalogPosterWeekly!=='undefined'&&controller.cron===CatalogPosterWeekly.CRON){execution.waitUntil(Promise.resolve().then(()=>CatalogPosterWeekly.run(env,{now:at,events:typeof CatalogPosterEventsD1!=='undefined'&&typeof EventAuthority!=='undefined'?{deliver:CatalogPosterEventsD1.deliverOwedPosterEvents,guard:EventAuthority.guardLegacyEventWrite,bracket:EventAuthority.withLegacyEventWrite}:null})).catch(()=>{}));return;}
 // AIR-571 E: the Letterboxd Sync cron (dormant: the trigger is added by the activation step, never by a deploy). It runs `ensure` only: nothing of the hourly EPG, Ratings, Discovery or Monitor work.
 if(typeof LetterboxdSync!=='undefined'&&controller.cron===LetterboxdSync.CRON){execution.waitUntil(Promise.resolve().then(()=>LetterboxdSync.ensure(env,{now:at,ports:letterboxdPorts(env)})).catch(()=>{}));return;}
 if(typeof DISCOVERY_FAST_CRON==='string'&&controller.cron===DISCOVERY_FAST_CRON){execution.waitUntil(Promise.resolve().then(()=>typeof reconcileDiscoveryRecovery==='function'?reconcileDiscoveryRecovery(env,{now:at}):undefined).catch(()=>{}));
+// AIR-1078 (ADR 0292 section 3): the same firing restarts a dead archive import instance, as an independent promise with its own catch. While LETTERBOXD_ARCHIVE_IMPORT is not `on` it reads nothing.
+if(typeof LetterboxdArchiveJob!=='undefined'&&LetterboxdArchiveJob.importEnabled(env))execution.waitUntil(Promise.resolve().then(()=>LetterboxdArchiveJob.ensureImport(env,{})).catch(()=>{}));
 // AIR-772 / ADR 0238 decision 6: the Producer fast path rides the SAME firing as an independent promise with its own catch (an exception of one never reaches the other; no new cron, Task or flag). The Producer path reads the REAL execution clock at its decision and at its CAS (ADR 0238 decision 5), never the nominal fire time.
 execution.waitUntil(Promise.resolve().then(()=>typeof CanonicalProducerWorkflow!=='undefined'&&typeof CanonicalProducerWorkflow.reconcileProducerRecovery==='function'?CanonicalProducerWorkflow.reconcileProducerRecovery(env,{}):undefined).catch(()=>{}));
 // AIR-814 / ADR 0259: Catalog Enrichment's domain-owned fast recovery rides the SAME firing as a third independent promise with its own catch (no new cron, Task or flag); the periodic `11-59/15` reconcile is unchanged.
 execution.waitUntil(Promise.resolve().then(()=>typeof CatalogEnrichmentRunner!=='undefined'&&typeof CatalogEnrichmentRunner.reconcileFast==='function'?CatalogEnrichmentRunner.reconcileFast(env,{}):undefined).catch(()=>{}));return;}
 execution.waitUntil(Promise.resolve().then(()=>clearFinishedStartedMarks(env,{now:at})).catch(()=>{}));
-const reconcile=Promise.resolve().then(()=>typeof reconcileDiscoveryWorkflow==='function'?reconcileDiscoveryWorkflow(env,{scheduled:true,now:at}):undefined);const settled=reconcile.then(()=>{},()=>{});const head=new Promise(resolve=>{const timer=setTimeout(resolve,SCHEDULED_RECONCILE_HEAD_MS);settled.then(()=>{clearTimeout(timer);resolve();});});execution.waitUntil((async()=>{await head;await Promise.allSettled([reconcile,typeof EpgOrchestration==='undefined'?Promise.resolve():EpgOrchestration.ensure(env,{now:Date.now()}),typeof Monitor==='undefined'?Promise.resolve():Monitor.run(env,{now:controller.scheduledTime||Date.now()}),typeof reconcilePredictionOrdering==='function'?reconcilePredictionOrdering(env,{now:Date.now()}):Promise.resolve()]);})());},
+const reconcile=Promise.resolve().then(()=>typeof reconcileDiscoveryWorkflow==='function'?reconcileDiscoveryWorkflow(env,{scheduled:true,now:at}):undefined);const settled=reconcile.then(()=>{},()=>{});const head=new Promise(resolve=>{const timer=setTimeout(resolve,SCHEDULED_RECONCILE_HEAD_MS);settled.then(()=>{clearTimeout(timer);resolve();});});execution.waitUntil((async()=>{await head;await Promise.allSettled([reconcile,typeof EpgOrchestration==='undefined'?Promise.resolve():EpgOrchestration.ensure(env,{now:Date.now()}),typeof Monitor==='undefined'?Promise.resolve():Monitor.run(env,{now:controller.scheduledTime||Date.now()}),typeof reconcilePredictionOrdering==='function'?reconcilePredictionOrdering(env,{now:Date.now()}):Promise.resolve()]);})());
+// AIR-1070 (ADR 0291): the Notification Center step is an independent promise of the hourly tick with its own catch, after the same head start. With NOTIFICATIONS not `on` it reads and writes nothing.
+execution.waitUntil(head.then(()=>typeof NotificationReconciler!=='undefined'?NotificationReconciler.reconcileNotifications(env,{predictions:typeof PredictionWiring!=='undefined'?{readRoute:()=>PredictionWiring.route(env),repository:PredictionWiring.repositoryFor(env)}:{}}):undefined).catch(()=>{}));},
 async fetch(request,env,execution){return observeUserRead(request,await routeRequest(request,env,execution));}
 };
 // AIR-586. A 503 the Worker answers itself on one of the four user reads of the page or (AIR-649) on one of the two single-Film reads (Workers Logs show it with outcome `ok`, unlike an isolate that ran
@@ -3858,6 +3980,8 @@ async function routeRequest(request,env,execution){
  const url=new URL(request.url);
  try{
  if(url.pathname==='/mcp')return await mcpRoute(request,env,execution);
+ // AIR-1083 (ADR 0293): the site and ops publications, each with its own Access audience and the owner check; unconfigured refuses every request.
+ if(url.pathname==='/mcp/site'||url.pathname==='/mcp/ops')return await mcpRoute(request,env,execution,mcpPublication(url.pathname));
  // AIR-648 (ADR 0216, ADR 0107): the internal FilmAggregateV1 read. Registered BEFORE the storage gate below: a refused request (credential, method) must touch no storage at all.
  if(url.pathname==='/api/internal/film-aggregate')return await filmAggregateInternalRoute(request,env);
  if(url.pathname.startsWith('/api/')){
@@ -3885,7 +4009,7 @@ async function routeRequest(request,env,execution){
   if(url.pathname.startsWith('/api/admin/'))return await adminReadRoute(request,env,url);
   if(url.pathname==='/api/letterboxd/diary'&&request.method==='GET'){const filmId=url.searchParams.get('filmId');if(filmId!=null&&!/^(film:[A-Za-z0-9:_-]{1,190}|[A-Za-z0-9_-]{1,80})$/.test(filmId))return json({error:'Invalid filmId'},400);return json(await LetterboxdDiary.readHistory(env,{filmId}));}
   if(url.pathname==='/api/letterboxd/ratings/status'&&request.method==='GET')return json(await LetterboxdRatings.status(env));
-  // AIR-349: the monitor's stored result is a pure read; the synthetic test message changes only the monitor's own document.
+  // AIR-349: the monitor's stored result is a pure read; the synthetic test message changes only the test stamp and the delivery hold of the monitor's D1 control row.
   if(url.pathname==='/api/monitor/status'&&request.method==='GET')return json(await Monitor.status(env));
   if(url.pathname==='/api/monitor/test'&&request.method==='POST')return json(await Monitor.test(env));
   if(url.pathname==='/api/epg/executor'&&request.method==='POST'){let body;try{body=await request.json();}catch{return json({error:'Invalid JSON'},400);}const reply=await EpgOrchestration.handle(env,body);return json(reply.body,reply.status);}
@@ -3895,8 +4019,8 @@ async function routeRequest(request,env,execution){
   if(url.pathname==='/api/letterboxd/ratings/executor'&&request.method==='POST'){let body;try{body=await request.json();}catch{return json({error:'Invalid JSON'},400);}const reply=await RatingsOrchestration.handle(env,body);return json(reply.body,reply.status);}
   if(url.pathname==='/api/events'&&request.method==='GET'){const cursor=url.searchParams.get('cursor'),after=url.searchParams.get('after');if(cursor&&cursor.length>4000)return json({error:'Invalid cursor'},400);if(after!=null&&cursor)return json({error:'Invalid cursor'},400);try{return json(await eventPage(env,cursor,after));}catch(error){if(error?.code==='invalid_cursor')return json({error:'Invalid cursor'},400);if(error?.code==='event_publication_unavailable'||error?.code==='event_payload_unreadable')return json({error:'Events are not readable right now',code:error.code},503,{'Retry-After':'1'});throw error;}}
   if(url.pathname==='/api/events/bootstrap'&&request.method==='POST'){let boot;try{boot=await bootstrapEvents(env);}catch(error){if(error instanceof StartedStorageError)return json({error:STARTED_UNAVAILABLE},503);if(error?.code==='event_publication_unavailable')return json({error:'Events are not readable right now',code:error.code},503,{'Retry-After':'1'});throw error;}return json(boot==='retired'?{ok:true,retired:true}:{ok:true});}
-  if(url.pathname==='/api/started'&&request.method==='GET'){try{return json({ids:await startedFilms(env)});}catch(error){if(error instanceof StartedStorageError)return json({error:STARTED_UNAVAILABLE},503);throw error;}}
-  if(url.pathname==='/api/started'&&request.method==='POST'){let body;try{body=await request.json();}catch{return json({error:'Invalid JSON'},400);}if(!body||typeof body!=='object')return json({error:'Invalid request'},400);return await setStarted(env,body);}
+  if(url.pathname==='/api/started'&&request.method==='GET'){try{const ids=await startedFilms(env),aliases=await startedAliases(env,ids);return json({ids,...(aliases.length?{aliases}:{})});}catch(error){if(error instanceof StartedStorageError)return json({error:STARTED_UNAVAILABLE},503);throw error;}}
+  if(url.pathname==='/api/started'&&request.method==='POST'){let body;try{body=await request.json();}catch{return json({error:'Invalid JSON'},400);}if(!body||typeof body!=='object')return json({error:'Invalid request'},400);return await setStartedForFilm(env,body);}
   // The second half of `?cast=defer`: the cast of the named programme Films, read by the same reader and proof as the whole answer. It reads no programme and no Watchlist.
   if(url.pathname==='/api/programme'&&request.method==='GET'&&url.searchParams.get('cast')==='only'){
    const ids=[...new Set((url.searchParams.get('ids')||'').split(',').filter(Boolean))];
@@ -3987,7 +4111,8 @@ async function routeRequest(request,env,execution){
   if(url.pathname==='/api/catalog/available'&&request.method==='GET')return await catalogAvailableRoute(env,request);
   if(url.searchParams.has('sections')&&(request.method==='GET'||request.method==='HEAD')){const typed=/^\/api\/catalog\/film-id\/([^/]+)$/.exec(url.pathname);if(typed)return await filmPageSectionsRoute(request,env,url,typed[1]);}
   if(url.pathname==='/api/catalog/search'&&(request.method==='GET'||request.method==='HEAD')){
-   const answered=await FilmSearchReader.filmSearchResponse(env,Object.fromEntries(url.searchParams.entries()),{started:filmSearchStartedIds,programme:(searchEnv,options)=>PersonFilmFacts.readProgrammeSet(searchEnv,options)});
+   // AIR-856 (ADR 0248 decision 10): `availability` is the filter and sort over the programme window; only a request that asks for it reads it.
+   const answered=await FilmSearchReader.filmSearchResponse(env,Object.fromEntries(url.searchParams.entries()),{started:filmSearchStartedIds,programme:(searchEnv,options)=>PersonFilmFacts.readProgrammeSet(searchEnv,options),availability:(searchEnv,options)=>AvailabilityReader.openAvailabilityWindow(searchEnv,options)});
    if(request.method==='HEAD')return new Response(null,{status:answered.http,headers:{'Cache-Control':'no-store'}});
    return json(answered.body,answered.http);
   }
@@ -4021,6 +4146,10 @@ async function routeRequest(request,env,execution){
   }}
   if(url.pathname==='/api/catalog/watched')return await catalogWatchedRoute(request,env,url);
   if(url.pathname==='/api/anticipated')return await anticipatedRoute(request,env,url);
+  if(url.pathname==='/api/channel-favourites')return await channelFavouritesRoute(request,env,url);
+  if(url.pathname==='/api/notifications')return await notificationRoute(request,env,url);
+  if(url.pathname.startsWith('/api/notifications/'))return await notificationRoute(request,env,url);
+  if(url.pathname==='/api/notification-settings')return await notificationRoute(request,env,url);
   if(url.pathname==='/api/status'&&request.method==='GET')return json(await syncStatus(env));
   if(url.pathname==='/api/integrations/tmdb/status'&&request.method==='GET'){
    if(!env.TMDB_API_READ_ACCESS_TOKEN)return json({connected:false,stage:'missing_secret'},503);
@@ -4040,7 +4169,7 @@ async function routeRequest(request,env,execution){
  }
  if((request.method==='GET'||request.method==='HEAD')&&url.pathname==='/admin/limbo'){const target=new URL(request.url);target.pathname='/admin/limb';return new Response(null,{status:302,headers:{Location:target.pathname+target.search,'Cache-Control':'no-store'}});}
  const filmDocument=/^\/film\/([^/]{1,1024})$/.exec(url.pathname);
- const page=url.pathname==='/events'?'/':filmDocument?'/':url.pathname==='/films'||url.pathname==='/guide'?'/':url.pathname,personDocument=/^\/person\/([^/]{1,1024})$/.exec(url.pathname),asset=ASSETS[url.pathname==='/people'||personDocument?'/':page];
+ const page=url.pathname==='/events'?'/':filmDocument?'/':url.pathname==='/films'||url.pathname==='/guide'?'/':url.pathname,personDocument=/^\/person\/([^/]{1,1024})$/.exec(url.pathname),asset=url.pathname==='/notifications'&&env.NOTIFICATIONS!=='on'?null:ASSETS[url.pathname==='/people'||personDocument?'/':page]; // ADR 0291: no history page while the flag is off
  if(asset&&(request.method==='GET'||request.method==='HEAD')){
   // AIR-531: the HTTP status of a film permalink document follows what the page will say (404 absent, 410 retired, 409 conflict, 503/500 unavailable); the shell is the same.
   // ADR 0271: the Person document's status (and a redirect's location) is decided by its own module.

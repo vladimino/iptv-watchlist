@@ -10,6 +10,8 @@
 **Amendment 2026-12-23 approval source:** [PR comment](https://github.com/vladimino/iptv-watchlist/pull/2004#issuecomment-7995072663)  
 **Amendment:** 2026-12-23, the main navigation and the name of the section (see "Amendment 2026-12-23: main navigation"). Status remains **Accepted**.  
 **Navigation amendment approval source:** [PR comment](https://github.com/vladimino/iptv-watchlist/pull/2016#issuecomment-7996441433)  
+**Amendment:** 2026-12-24, the Film page cast (section 5 and decision 4; see "Amendment 2026-12-24: Film page cast"). Status remains **Accepted**.  
+**Cast amendment approval source:** [PR comment](https://github.com/vladimino/iptv-watchlist/pull/2143#issuecomment-8034881746)  
 **Related work:** [AIR-1001](https://trello.com/c/4kZccJ4o) (P1, this record); AIR-997 to AIR-1000 (P2 to P5); [AIR-982](https://trello.com/c/vgbkePXK) (shared index and reader). Builds on [ADR 0236](0236-canonical-person-lifecycle-and-person-enrichment.md), [ADR 0242](0242-native-person-key-is-role-neutral-identity.md), [ADR 0243](0243-canonical-film-search-and-read-contract.md) and [ADR 0270](0270-canonical-person-search-detail-and-owner-editor-in-admin.md)  
 **Supersedes:** None  
 **Superseded by:** None  
@@ -105,6 +107,14 @@ P2 starts on inert code but user acceptance needs, verified live: the applied an
 3. People without a usable name are hidden from the catalog and search.
 4. The Film page shows all actors, without a ten-item cap; the existing per-role read bound applies.
 5. The bare-commas fix stays in AIR-1000.
+
+## Amendment 2026-12-24: Film page cast
+
+**Approval source:** [PR comment](https://github.com/vladimino/iptv-watchlist/pull/2143#issuecomment-8034881746). **Decision:** Product Owner, in chat on 24 December 2026 («Принять»).
+
+- The actors block shows the first ten; the rest are behind «Показать ещё N», where N is the number still folded. They come from the answer already read, with no second request. The 200-per-role read bound is unchanged.
+- «Ещё N без имени» is not shown. «Показаны не все участники» still says that a read is partial. A blank name is still never rendered.
+- This replaces, for the Film page only, the "all actors, no ten-item cap, no «Показать всех»" and «Ещё N без имени» clauses of section 5 and decision 4.
 
 ## Alternatives considered
 

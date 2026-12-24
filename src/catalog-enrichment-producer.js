@@ -141,8 +141,9 @@ const lockGuard=filmId=>({sql:"NOT EXISTS (SELECT 1 FROM film_dimension WHERE fi
 // group of a Film (core, a localization row, each Person, each credits chunk): a Film spans as many steps and instances as it needs, progress is durable per unit, and nothing here caps credits or Films.
 // `sources` (optional): the three fetchers, defaulting to the real ones (a test seam; `fetchTmdbTv` is read by the name link alone, ADR 0283; the shared Russian-first observation of ADR 0224 is produced by `fetchTmdb` and `fetchLetterboxd`).
 const REAL_SOURCES=Object.freeze({fetchLetterboxd,fetchTmdb,fetchTmdbTv,fetchWikidata});
-// AIR-1013 (ADR 0276): the pairs one Film step writes at most. A written pair is one evidence batch and one merge (about 90 D1 statements); the rest are returned as deferred, keep the Film due and are written by its next steps.
-export const NAME_LINK_LIMIT=5;
+// AIR-1013 (ADR 0276): the pairs one Film step writes at most. A new claim is about 35 D1 statements, a pair with a merge about 100. The statement budget is the working bound (`canWrite` stops before a batch and keeps the written
+// pairs); this limit only caps a step that runs without a tight budget. The rest are returned as deferred, keep the Film due and are written by its next steps.
+export const NAME_LINK_LIMIT=50;
 // `universal` (AIR-811): the universal lifecycle is on, so the producer reads NO membership (the cohort is only the historical index key, live for new rows) and the deferred language upgrade is published under the universal
 // predicate. `parts` (an ADDRESSED pick) restricts the units this step may run to those parts; every other due row stays due for the ordinary service. Anchor planning always runs.
 // `firstCore` (Watchlist first-core outstanding, no usable core): a transport outcome uses afterOutcome `immediate` even when this pick is ordinary live, so a follow-up Wikidata pick cannot apply 15 min · 2^(streak−1). A successful TMDB observation may fill while Letterboxd is pending transport, without waiting 72 h.
@@ -723,8 +724,8 @@ export async function processFilm(env,{filmId,leaseId,generation,now,tools,fetch
       // A local stop (budget, publication hold, lost lease or control) is not a failure of the link (ADR 0219): it is remembered, asked before every batch and returned as `partial`, leaving the row due and its counters as they are.
       const lease=Plan.leaseGuard(leaseId,now),fence=Plan.controlGuard(generation);
       let stopped=null;
-      const holds=async guard=>Number((await one(db(env),'SELECT CASE WHEN '+guard.sql+' THEN 1 ELSE 0 END AS ok',guard.params))?.ok)===1;
-      const localStop=async()=>stopped||=await mayWrite()||(!await holds(lease)?'lease':!await holds(fence)?'control':null);
+      const held=async()=>{const row=await one(db(env),'SELECT CASE WHEN '+lease.sql+' THEN 1 ELSE 0 END AS lease,CASE WHEN '+fence.sql+' THEN 1 ELSE 0 END AS control',[...lease.params,...fence.params]);return Number(row?.lease)!==1?'lease':Number(row.control)!==1?'control':null;};
+      const localStop=async()=>stopped||=await mayWrite()||await held();
       const tv=linkTarget.scheme==='tmdb_tv';
       let answer=tv?null:answers.tmdb;
       if(!answer){

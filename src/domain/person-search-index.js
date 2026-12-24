@@ -6,7 +6,7 @@
 //
 // buildPersonSearchRows({personId, preferredName, originalName, nameFacts, aliases}) -> {personId, names, terms, sort}
 //   The name set is a pure function of authority, passed by the caller and never read back from the index: `preferredName` (the OUTPUT of the S7 `preferredName`), `originalName`
-//   (the original-alphabet name), `nameFacts` [{value, tier}] (accepted name facts of every member record; tier is owner, external, ai, historical_bridge or unverified) and
+//   (the original-alphabet name), `nameFacts` [{value, tier}] (accepted name facts of every member record; tier is owner, external, ai or unverified) and
 //   `aliases` [{recordId, kind, value, source}] (stored `person_record_alias` rows of kind name). The builder does not select a display name and decides no conflict.
 //   Fixed priority order (the order is the contract, whatever order a caller or the reconciler lists the inputs in): preferred name, original name, name facts by (tier rank,
 //   normalized text), aliases by (recordId, kind, value, source) in code point order. Names are normalized, coalesced (one normalized name from several sources is ONE name with the
@@ -23,7 +23,7 @@ import {normalizeFilmSearchText} from './film-search.js';
 
 // The contract version of the unit this builder produces. Raise it with any change that makes a stored unit differ: a parity pass made under another version cannot open the marker.
 // The same holds for the rules outside this file that feed the unit; tests/person-search-index-inputs-golden.mjs guards them (runbook person-search-index-backfill.md, "After a change of the unit rules").
-export const PERSON_SEARCH_BUILDER_VERSION = 1;
+export const PERSON_SEARCH_BUILDER_VERSION = 2;
 export const PERSON_SEARCH_SRC_PREFERRED = 1;
 export const PERSON_SEARCH_SRC_FACT = 2;
 export const PERSON_SEARCH_SRC_ORIGINAL = 4;
@@ -43,7 +43,7 @@ export const D1_MAX_ROW_BYTES = 2000000;
 
 const TERM_COLUMNS = 5;
 const SORT_COLUMNS = 4;
-const TIER_RANK = {owner: 0, external: 1, ai: 2, historical_bridge: 3};
+const TIER_RANK = {owner: 0, external: 1, ai: 2};
 const encoder = new TextEncoder();
 
 function compareCodePoints(a, b) {

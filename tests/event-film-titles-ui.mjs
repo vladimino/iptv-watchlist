@@ -18,7 +18,8 @@ const hrefs=html=>[...html.matchAll(/<a href="([^"]+)">/g)].map(m=>m[1]);
 for(const id of ['st','wl']){
  const after=card(by(localized,id)),before=card(by(plain,id));
  assert.notEqual(after,before,id+': the visible title changed');
- assert.deepEqual(hrefs(after),hrefs(before),id+': every link is the same');
+ // A mark Event whose Film the read proved links the canonical Film page; every other link is unchanged.
+ assert.deepEqual(hrefs(after),id==='st'?['/film/film%3Atmdb%3A6950']:hrefs(before),id+': the links');
 }
 const started=card(by(localized,'st'));
 assert.match(started,/<a href="[^"]*21io[^"]*">Эпидемия \(1995\)<\/a>|<a href="[^"]*6950[^"]*">Эпидемия \(1995\)<\/a>/,'the Outbreak event reads «Эпидемия (1995)» and links to the same Film');

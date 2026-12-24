@@ -4,9 +4,9 @@
 // world is stated next to every number. The route is read only: the audit sees no write.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import {createHash} from 'node:crypto';
 import {buildScenario, loadBundle, Probe} from './get-write-audit-lib.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
+import {OPEN_C_SQL, EMPTY_MANIFEST_SQL, installStageC, seedAdmissionDoc} from './reservation-guard-fixture.mjs';
 import {REQUEST_BUDGET, ROUTE_QUERY_RESERVE} from '../src/identity-work-archive-evidence-read.js';
 
 const bundle = await loadBundle();
@@ -17,18 +17,14 @@ const sql = text => {const r = sqliteSync(['-bail', scenario.dbFile], {input: 'P
 const ratings = fs.readFileSync('migrations/0010_ratings_authority.sql', 'utf8').split('\n');
 sql(ratings.slice(53, 83).join('\n') + '\n' + ratings.slice(92, 95).join('\n'));
 const STAMP = '2026-12-02T10:00:00.000Z';
-const q = text => "'" + String(text).replace(/'/g, "''") + "'";
-const sha256 = text => createHash('sha256').update(text).digest('hex');
-const setDoc = (key, value) => {const body = JSON.stringify(value); sql('DELETE FROM ratings_document WHERE key=' + q(key) + ';INSERT INTO ratings_document (key,part,body,etag,updated_at) VALUES (' + q(key) + ',0,' + q(body) + ',' + q(sha256(body)) + ',' + q(STAMP) + ')');};
 sql("UPDATE ratings_domain_authority SET mode='d1', cutover='open', generation=3; UPDATE letterboxd_admission_authority SET mode='closed',generation=1; UPDATE letterboxd_admission_authority SET mode='d1',generation=2,activated_at='" + STAMP + "'");
 const SHA = 'a'.repeat(64);
 const KEY = 'letterboxd/imports/' + SHA + '/rated-candidates.json';
-const entry = key => ({key, etag: 'e', bytes: 2, sha256: sha256('{}')});
-const keys = [entry(KEY)];
 const CODES = 703;
-const candidates = Object.fromEntries(Array.from({length: CODES}, (_, i) => {const code = 'c' + String(i).padStart(5, '0'); return [code, {code, state: 'verified', reason: null, name: 'F ' + code, year: 2001, rating: 4, chunk: 0, observedAt: STAMP, registeredAt: STAMP}];}));
-setDoc(KEY, {schemaVersion: 1, archiveSha256: SHA, candidates, checkpoint: {cursor: null, stopped: null}});
-setDoc('letterboxd/imports/documents-manifest.json', {schemaVersion: 1, complete: true, count: keys.length, keys, inventorySha256: sha256(JSON.stringify(keys))});
+const candidates = Object.fromEntries(Array.from({length: CODES}, (_, i) => {const code = 'c' + String(i).padStart(5, '0'); return [code, {code, state: 'verified', reason: null, name: 'F ' + code, year: 2001, historicalTmdb: null, tmdb: String(100000 + i), enrichment: null, rating: 4, chunk: 0, observedAt: STAMP, registeredAt: STAMP}];}));
+await installStageC();
+sql(OPEN_C_SQL + EMPTY_MANIFEST_SQL);
+await seedAdmissionDoc(scenario.dbFile, KEY, {schemaVersion: 1, archiveSha256: SHA, generatedAt: STAMP, candidates, checkpoint: {cursor: null, stopped: null}});
 
 const measure = async path => {
  const result = await probe.run(scenario, [path, {method: 'GET'}]);
@@ -44,7 +40,7 @@ const limboOnly = await measure('/api/admin/identity-work?type=film&limit=25');
 // (docs/reference/domain/identity-work-inventory.md, docs/evidence/letterboxd/air-623-archive-evidence-readiness-2026-12-01.md).
 assert.equal(candidateLane.queries, 31, 'documented candidate lane figure');
 assert.equal(limboOnly.queries, 2, 'documented film lane figure');
-assert.equal(allLanes.queries, 47, 'documented all-lanes figure');
+assert.equal(allLanes.queries, 49, 'documented all-lanes figure');
 assert.equal(candidateLane.body.coverage.letterboxd_rated_candidate.page.state, 'read_whole');
 assert.equal(candidateLane.body.rows.length, 25);
 // The all-lanes request has to reach the candidate document too, and cover every lane the route has, or its count would not include them.
@@ -61,7 +57,7 @@ const fullIndex = 1;
 const estimateAllLanes = allLanes.queries + fullIndex;
 console.log('estimate for the whole route: ' + allLanes.queries + ' measured on this fixture + ' + fullIndex + ' for the shows of a full observation index = ' + estimateAllLanes + ' against a reserve of ' + ROUTE_QUERY_RESERVE);
 // The reserve has to cover the biggest request of the route, with the evidence read on top.
-assert.equal(estimateAllLanes, 48, 'documented estimate');
+assert.equal(estimateAllLanes, 50, 'documented estimate');
 assert.equal(estimateAllLanes < ROUTE_QUERY_RESERVE, true);
 assert.equal(estimateAllLanes + REQUEST_BUDGET.queries < 1000, true);
 assert.equal(REQUEST_BUDGET.queries + ROUTE_QUERY_RESERVE, 1000);

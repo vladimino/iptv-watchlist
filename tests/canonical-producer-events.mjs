@@ -1,6 +1,7 @@
 // AIR-594 / ADR 0208 (Accepted, option B). Canonical Producer outcome reports: the outcome row is written LAST and asserted in the same D1 batch as the
 // transition (pass, stop, in-flight supersede, fenced held), on the real migrations in SQLite and the real Workflow and reconcile; the schema probe (absent,
 // active, inconsistent, unreadable); indefinite retention; the bounded, fair, idempotent drain to the R2 Events Log; the Monitor fact; the Events screen.
+import {LEDGER_PROBE_SQL,proofGatedRecoverable} from '../src/canonical-producer-fence.js';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -233,18 +234,62 @@ async function claimed(env,{nonce='bbbbbbbb-0000-0000-0000-000000000000',generat
   assert.equal(chainOf(file).owner_state,'superseded');
   assert.equal(outcomes(file).length,0,'complete: no superseded row');
  }
- // A stopped chain of an older run is NOT superseded today: a PRE-EXISTING defect outside this change (the chain table's CHECK `stopped_by IS NULL OR
- // owner_state = 'stopped'` refuses the hourly supersede, which does not clear `stopped_by`; a separate scoped fix is proposed). Pinned here only to show that
- // the outcome path adds no superseded and no held row for it; this is not a successful supersession.
- {
+}
+// AIR-1095: a stopped chain of an older run is never resumed (every tick acts on the published run only), so the reconcile supersedes it, clearing `stopped_by`
+// (the CHECK `stopped_by IS NULL OR owner_state='stopped'` refuses the row otherwise) only on the proven immutable `stopped` outcome row of the same (P, epoch, cause).
+{
+ const realStop=async stoppedBy=>{
   const file=database(),env=envOf(file);
-  await Chain.launchChain(env,{programmeRunId:P,generation:10,at:AT,nowMs:T0});
-  setChain(file,"owner_state='stopped',stopped_by='producer_transport',recovery_class='transient'");
+  const fence=await claimed(env);
+  await Chain.stopChain(env,{fence,revision:fence.revision,at:AT,stoppedBy});
+  return {file,env};
+ };
+ // Open chains of the older run only (the tick also launches the chain of the newly published run).
+ const openChains=file=>rows(file,"SELECT *,"+LEDGER_PROBE_SQL+" AS ledger_schema FROM canonical_producer_chain WHERE programme_run_id='"+P+"'").filter(row=>['pending','active','released'].includes(row.owner_state)||(row.owner_state==='stopped'&&['transient','receipt','authority'].includes(row.recovery_class))||proofGatedRecoverable(row)).length;
+ // Every stop class of an older run becomes terminal in one normal tick; the stop cause stays in the outcome row and no further event is added.
+ for(const [code,recovery,open] of [['producer_identity_unresolved','fail_closed',1],['producer_transport','transient',1],['producer_budget_infeasible','fail_closed',0]]){
+  const {file,env}=await realStop(code);
+  assert.deepEqual([chainOf(file).recovery_class,openChains(file)],[recovery,open],code+': before');
   publish(file,'run-q',11);
   const out=await reconcileProducerChain(env,{now:T0+H,hold:false});
-  assert.equal(out.skipped,1,'the supersede failed (pre-existing CHECK), counted as skipped');
-  assert.equal(chainOf(file).owner_state,'stopped','the chain stays stopped: not superseded');
-  assert.equal(outcomes(file).length,0,'and no superseded or held row');
+  assert.deepEqual([out.supersede,out.skipped],[1,0],code);
+  assert.deepEqual([chainOf(file).owner_state,chainOf(file).stopped_by,openChains(file)],['superseded',null,0],code);
+  assert.deepEqual(outcomes(file).map(r=>[r.outcome,r.stopped_by]),[['stopped',code]],code+': the stop row is the preserved evidence; no superseded or held row');
+  const again=await reconcileProducerChain(env,{now:T0+2*H,hold:false});
+  assert.equal(again.supersede,0,code+': terminal');
+ }
+ // Not touched: the published run's own stop (still legitimately restartable) and any stop whose cause is not proven preserved.
+ const cases=[
+  ['published run, proof-gated stop','producer_identity_unresolved',()=>{},'stopped'],
+  ['published run, proof-gated stop, newer generation (held)','producer_identity_unresolved',file=>publish(file,P,11),'stopped'],
+  ['published run, transient stop, newer generation','producer_transport',file=>publish(file,P,11),'pending'],
+  ['published run, transient stop','producer_transport',()=>{},'pending'],
+ ];
+ for(const [name,code,arrange,state] of cases){
+  const {file,env}=await realStop(code);
+  arrange(file);
+  const out=await reconcileProducerChain(env,{now:T0+H,hold:false});
+  assert.equal(out.supersede,0,name);assert.equal(chainOf(file).owner_state,state,name);
+ }
+ for(const [name,evidence] of [['no outcome row',null],['outcome row of another cause','producer_transport'],['outcome row of another epoch','epoch']]){
+  const file=database(),env=envOf(file);
+  await Chain.launchChain(env,{programmeRunId:P,generation:10,at:AT,nowMs:T0});
+  setChain(file,"owner_state='stopped',stopped_by='producer_identity_unresolved',recovery_class='fail_closed'");
+  if(evidence){const epoch=evidence==='epoch'?2:1,cause=evidence==='epoch'?'producer_identity_unresolved':evidence;
+   sqlite(file,"INSERT INTO canonical_producer_outcome (id,programme_run_id,input_generation,outcome,owner_epoch,at,run_recorded,stopped_by,state,attempts,next_attempt_at,created_at) VALUES ('"+id('stopped',epoch)+"','run-p',10,'stopped',"+epoch+",'"+AT+"',0,'"+cause+"','pending',0,'"+AT+"','"+AT+"')");}
+  publish(file,'run-q',11);
+  const out=await reconcileProducerChain(env,{now:T0+H,hold:false});
+  assert.deepEqual([out.supersede,out.skipped],[0,1],name);
+  assert.deepEqual([chainOf(file).owner_state,chainOf(file).stopped_by],['stopped','producer_identity_unresolved'],name+': the only durable cause is never erased');
+ }
+ // The run is published again between the tick's read and its write: the pinned publication rolls the supersede back.
+ {
+  const {file,env}=await realStop('producer_identity_unresolved');
+  publish(file,'run-q',11);
+  const real=env.DB.batch.bind(env.DB);
+  env.DB.batch=async statements=>{publish(file,P,12);return real(statements);};
+  const out=await reconcileProducerChain(env,{now:T0+H,hold:false});
+  assert.deepEqual([out.supersede,out.skipped],[0,1]);assert.equal(chainOf(file).owner_state,'stopped');
  }
 }
 {

@@ -156,9 +156,12 @@ if (on(4)) {
     const beforeReads = await reads(file, [A1, B1]);
     const merged = await ownerMerge(file, [A1, B1]);
     assert.notDeepEqual(content(file).holders, before.holders, 'the merge moved the record');
+    // AIR-946: an activated Person scope gets the restored Person armed again by the undo's `person_record` trigger (its signal may have been closed as moot while it was redirected)
+    rows(file, `INSERT OR REPLACE INTO catalog_enrichment_scope (scope,activated,enabled,revision,updated_at) VALUES ('person',1,1,1,${q(T)}) RETURNING scope`);
     assert.deepEqual(recordContent(file), beforeRecords, 'the merge copies, loses and rewrites no record-level row');
     const undone = await ownerUndo(file, {personId: A1, mergeId: merged.mergeId});
     assert.equal(undone.applied.state, 'applied');
+    assert.deepEqual(rows(file, `SELECT kind,state,cause_ref FROM enrichment_signal WHERE subject=${q(B1)} AND kind='person_changed'`).map(row => ({...row})), [{kind: 'person_changed', state: 'pending', cause_ref: 'person_membership'}]);
     assert.deepEqual(content(file), before, 'ids, records, evidence, names, keys, portraits, credits, redirects, claims' + (index ? ' and search units' : '') + ' equal the pre-merge state');
     assert.equal(await reads(file, [A1, B1]), beforeReads, 'the Person reads and filmography pages equal the pre-merge ones');
     assert.equal(rows(file, `SELECT reverted_by FROM person_merge WHERE merge_id=${q(merged.mergeId)}`)[0].reverted_by, 'owner:' + undone.decision.id, 'the ledger names its reversal');

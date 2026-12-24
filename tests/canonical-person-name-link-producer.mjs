@@ -9,6 +9,8 @@ import {migratedCopy} from './schema-template.mjs';
 import {tools,movie,upstream,lbPage} from './catalog-enrichment-fixtures.mjs';
 import * as S from '../src/catalog-enrichment-store.js';
 import * as PR from '../src/catalog-enrichment-producer.js';
+import {BUDGET,countingEnv} from '../src/catalog-enrichment-drain.js';
+import {STEP_BUDGET} from '../src/catalog-enrichment-workflow.js';
 import {mutatePerson} from '../src/canonical-mutations.js';
 import {readCanonicalPerson} from '../src/canonical-person-reader.js';
 import {catalogFilmCredits} from '../src/film-credits-reader.js';
@@ -75,6 +77,17 @@ const asked=impl=>impl.calls.filter(url=>url.includes('themoviedb')).length;
 const quiet=async fn=>{const log=console.log,lines=[];console.log=line=>lines.push(String(line));try{return [await fn(),lines];}finally{console.log=log;}};
 const liveRow=file=>rows(file,"SELECT status,retry_at,reason,failures FROM catalog_enrichment_state WHERE part='credits' AND source='letterboxd' ORDER BY slot");
 async function prepared(){const w=await world();canonical(w);await step(w,upstream({}),at(10));return w;}
+
+// ---- the guarded writes of the link never wake the producer: their assertions only NAME anchor tables ----
+{
+ const w=await prepared();
+ let asked=0;globalThis.CatalogEnrichmentRunner={hasRunnable:async()=>{asked++;return false;},kick:async()=>{}};
+ try{
+  const [done]=await quiet(()=>step(w,upstream({lb:lbPage({actors:castOf(['Neo'])}),tm:tmdbOf(['Neo'])}),at(11),{parts:['credits']}));
+  assert.equal(done.report.nameLink.claimed,2,JSON.stringify(done.report));
+  assert.equal(asked,0,'neither the credit units nor the link wake for a guard');
+ }finally{delete globalThis.CatalogEnrichmentRunner;}
+}
 
 // ---- one step: an existing TMDB Person is joined, the others are claimed; the joined Person shows the Russian TMDB spelling ----
 {
@@ -227,7 +240,7 @@ for(const [label,tm,reason] of [['no recognized director',tmdbMovie([KEANU],[{id
   pending:async w=>{await quiet(()=>step(w,upstream({lb,tm}),at(11),{budget:budgetOf(pendingAt)}));},
   failed:async w=>{await quiet(()=>step(w,upstream({lb,tm:noDirector}),at(11)));}};
  const whole=budgetOf(Infinity);await quiet(async()=>step(await prepared(),upstream({lb,tm}),at(11),{budget:whole}));
- var pendingAt=whole.n-1-PR.NAME_LINK_LIMIT;
+ var pendingAt=whole.n-1-Math.min(PR.NAME_LINK_LIMIT,names.length+1);
  const read=w=>rows(w.file,"SELECT status,reason,failures,failure_class,transport_streak,retry_at FROM catalog_enrichment_state WHERE part='credits' AND source='letterboxd'")[0];
  const linkState=w=>rows(w.file,"SELECT json_extract(film_json,'$.nameLink') AS link FROM catalog_enrichment_state WHERE part='film'")[0].link;
  for(const [state,arrange] of Object.entries(STATES))for(const [outcome,[pages,over]] of Object.entries(OUTCOMES)){
@@ -288,6 +301,30 @@ for(const [label,tm,reason] of [['no recognized director',tmdbMovie([KEANU],[{id
  }
  assert.equal(linked,61,'sixty actors and the director');
  assert.equal(steps,Math.ceil(61/PR.NAME_LINK_LIMIT));
+ assert.ok(liveRow(w.file).every(row=>row.status==='complete'),JSON.stringify(liveRow(w.file)));
+}
+
+// ---- a large cast under the drain's real step budget: the statement budget ends a step before the limit, the written pairs stay, nothing counts as a failure and the Film finishes ----
+{
+ const w=await prepared();
+ const names=Array.from({length:40},(_,i)=>'Actor Number '+i);
+ for(let i=0;i<names.length;i++)await mutatePerson(w.env,{id:'person:tmdb_actor/'+(100+i),expectedRevision:0,at:T,person:{roleId:'tmdb_actor/'+(100+i),contractVersion:1,aliases:[{kind:'name',value:names[i]}]}});
+ const lb=lbPage({actors:castOf(names)}),tm=tmdbOf(names);
+ const {statements,handoverAt}=STEP_BUDGET,{reserve,unitEstimate}=BUDGET;
+ const passes=[];
+ for(let i=0;i<20;i++){
+  const counted=countingEnv(w.env),{counter}=counted;
+  const budget={canStart:()=>counter.statements+unitEstimate+reserve<=statements&&counter.statements<handoverAt};
+  const [done]=await quiet(()=>PR.processFilm(counted.env,{filmId:FILM,leaseId:w.leaseId,generation:w.generation,now:at(11+i),tools,fetchImpl:upstream({lb,tm}),budget}));
+  const link=done.report?.nameLink;
+  assert.ok(counter.statements<statements-reserve/2,'the step keeps the finalize reserve: '+counter.statements);
+  assert.ok(liveRow(w.file).every(row=>!row.failures&&!row.retry_at),JSON.stringify(liveRow(w.file)));
+  passes.push({state:done.state,written:link?link.linked+link.claimed:0});
+  if(done.state==='done'&&link&&!link.deferred)break;
+ }
+ assert.equal(passes.reduce((sum,pass)=>sum+pass.written,0),41,JSON.stringify(passes));
+ assert.ok(passes.some(pass=>pass.state==='partial'&&pass.written>5),JSON.stringify(passes));
+ assert.ok(passes.length<=6,JSON.stringify(passes));
  assert.ok(liveRow(w.file).every(row=>row.status==='complete'),JSON.stringify(liveRow(w.file)));
 }
 

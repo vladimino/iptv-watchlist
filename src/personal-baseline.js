@@ -97,8 +97,7 @@ const cloneJson=value=>{try{return value===undefined?null:JSON.parse(JSON.string
 const floorObservation=async(factKey,fact,value,scan)=>({...await observe({factKey,fact,value,observedAt:scan.observedAt,source:'letterboxd_films_list',sourceRef:scan.scanId}),sourceRef:scan.scanId});
 
 // The shared manifest digest: the canonical-JSON SHA-256 over the WHOLE manifest (id, completeness flag, freeze instant, every section pin and the freeze provenance). It is the
-// definition of `manifestDigest(bundle)` in src/personal-baseline-freeze.js (AIR-902, `sectionDigest(bundle.manifest)`), asserted equal by tests/watchlist-listing-operator.mjs; it lives
-// here because that module imports this one.
+// definition the frozen bundles of AIR-902 recorded (`sectionDigest(bundle.manifest)`); the freeze tooling itself is retired (AIR-1039).
 export const manifestDigest=manifest=>sectionDigest(manifest);
 async function checkManifest(bundle){
  if(!isObject(bundle))throw refuse('invalid_bundle','bundle');

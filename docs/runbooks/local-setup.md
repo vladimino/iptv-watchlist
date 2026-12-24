@@ -17,6 +17,8 @@ The R2 bucket keeps what R2 still owns: the immutable prediction, fingerprint an
 
 A store is reused only when both halves are whole: `programme.json` and `watchlist.json` in R2, the immutable R2 bodies that the D1 prediction rows name (present and hash-consistent: the active profile always, the fingerprint and pointer rows up to 500 each, ordered by film id), and a D1 at the head of the migration chain with every marker above, a pointed Discovery authority and a published generation. Anything less (a deleted directory, an older migration chain, a marker moved off `d1`, a missing or corrupt immutable body, a failed import) imports the store again. The store marker records the migration chain by a hash of the files, so adding a migration re-imports an existing store on the next `npm run dev`.
 
+A new local D1 holds the Monitor control row as migration 0094 seeds it, not imported, and the generated config does not set `MONITOR`. To run the Monitor locally, see [fresh or restored database](monitoring.md#fresh-or-restored-database).
+
 ## Dummy site
 
 Another computer does not need the private production snapshot. The committed catalog is [fixtures/local-site/catalog.json](../../fixtures/local-site/catalog.json). It contains `Movie1`, `Movie2`, and `Movie3`, `Director1`, `Actor1`, `Actor2`, `Genre1`, and `Genre2`.
@@ -70,7 +72,8 @@ A snapshot is an R2 export and holds no D1. The snapshot store therefore needs i
 `d1Sql` is a local SQL file of `INSERT` statements that you provide (for example from your own local D1 export of those tables). The store refuses to import without it:
 
 - **Required tables:** `prediction_profile` (the active profile) and `personal_fact`. A snapshot store whose ratings or prediction domain would be empty is refused, not served as healthy.
-- **Optional tables:** `film_external_id` (the Letterboxd claims the Personal reads resolve keys through), `ratings_document`, `prediction_fingerprint`, `prediction_pointer`, `prediction_lineage`.
+- **Removed tables:** `ratings_document` and `ratings_view` are no longer operator tables. A file that still inserts into them is refused; delete those statements.
+- **Optional tables:** `film_external_id` (the Letterboxd claims the Personal reads resolve keys through), `prediction_fingerprint`, `prediction_pointer`, `prediction_lineage`.
 - `personal_fact.film_id` and `film_external_id.film_id` reference `film(id)`, which is not an operator table. You do not supply Films: a `film.id` your rows name and the store lacks gets a bare Film row. Where your rows hold a trusted TMDB claim that the snapshot documents also claim, your `film.id` wins: the documents' metadata, credits and titles are attached to that Film instead of a `film:<document id>` one, and the claim is written once. A Film known only to your rows has no title or metadata.
 - Only `INSERT INTO <those tables>` statements are accepted. DDL, `UPDATE`, `DELETE`, markers and every other table are refused, so the file cannot change the schema or an authority marker. The file is read locally and never uploaded.
 - The `r2_key` and `content_sha256` of each row must name an immutable body that the snapshot's R2 objects hold (`enrichment/profile/versions/<n>.json`, `enrichment/films/<film>/fingerprints/<hash>.json`, the prediction versions): the Worker verifies the body by SHA-256 when it reads the row.

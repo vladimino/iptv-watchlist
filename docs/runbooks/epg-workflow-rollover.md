@@ -1,5 +1,7 @@
 # Controlled EPG Workflow rollover
 
+> **MCP location ([AIR-1093](https://trello.com/c/NECmexXs)):** `epg_workflow_rollover` is on [`/mcp/ops`](../reference/api/mcp.md#mcpops-operators-and-diagnostics) (connector `IPTV MCP Ops`), not on `/mcp`.
+
 **Authorization:** `dry_run` is a verified safe observation (L0). Every `apply` in production is an owner-gated operation: it needs a separate, explicit owner GO naming the exact pins (`expectedRunKey`, `expectedEpoch`, `expectedSeries`, `expectedInstanceId`, `expectedRunId`, `expectedControlRevision`) and the preconditions below. A merge, a deploy or this tool listing is not a GO. Decision record: [ADR 0176](../adr/0176-controlled-epg-workflow-rollover.md).
 
 ## What it does

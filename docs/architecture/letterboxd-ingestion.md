@@ -34,7 +34,7 @@ The EPG commit does not read Diary and does not look up films ([ADR 0074](../adr
 
 The Diary feed read and the member-page lookups run on the separate ratings run ([scheduling](scheduling-and-orchestration.md#the-separate-ratings-pipeline), [contract](../reference/integrations/letterboxd-ratings.md#separate-ratings-pipeline)). The Diary phase is the viewing history of [ADR 0049](../adr/0049-letterboxd-diary-viewing-history.md). On a run it reads the profile RSS feed once ([ADR 0275](../adr/0275-letterboxd-diary-is-read-from-the-public-profile-rss-feed.md)), names each movie by its TMDB id (admitting an unknown one through canonical Film admission), and records a `feed_gap` when the window left a hole; `LETTERBOXD_DIARY_HISTORY` is retired and unread ([ADR 0075](../adr/0075-retire-letterboxd-diary-history-switch.md), Accepted 2026-11-01). Every resolved film of the feed becomes a watched fact, and a rating fact where an item shows a rating. The removal lookup of [ADR 0043](../adr/0043-removal-rating-lookup-queue.md) runs on that same run for films the Diary did not rate. A confirmed stored rating for a film the current Diary page did not list is not requested again, including after a new removal reference reopens the entry. A film that page lists without a rating is still looked up. A null or absent rating is not watched. `REMOVAL_RATING_LOOKUP` is retired and unread ([ADR 0077](../adr/0077-retire-removal-rating-lookup-switch.md), Proposed 2026-11-01). A rated legacy entry is linked to existing removal events of the same film id by that run, one page of `events/items/` per removal step ([ADR 0071](../adr/0071-legacy-removal-event-link.md), Accepted 2026-10-31). The EPG commit does not list those events. The 31-page public films list is not scanned.
 
-The owner-triggered `POST /api/enrichment/ratings/refresh` of AIR-64 is **retired** ([ADR 0040](../adr/0040-retire-ratings-only-refresh.md)): it answers `410 Gone` before it parses the body, so no value of `RATINGS_REFRESH` opens it, and it neither calls Letterboxd nor touches R2. Ratings reach the view index through the EPG commit shown above, the per-film lookup and the owner edit. The objects the refresh wrote under `enrichment/ratings/` stay in R2 untouched, and `GET /api/enrichment/ratings/status` still reads them; `enabled` is always `false`. The derived view index has no writer of its own; the projection is the `ratings_view` write of the ratings domain.
+The owner-triggered `POST /api/enrichment/ratings/refresh` of AIR-64 is **retired** ([ADR 0040](../adr/0040-retire-ratings-only-refresh.md)): it answers `410 Gone` before it parses the body, so no value of `RATINGS_REFRESH` opens it, and it neither calls Letterboxd nor touches R2. Ratings reach the view index through the EPG commit shown above, the per-film lookup and the owner edit. The objects the refresh wrote under `enrichment/ratings/` stay in R2 untouched, and `GET /api/enrichment/ratings/status` still reads them; `enabled` is always `false`. The derived view index has no writer of its own and no ratings projection (`ratings_view` is retired).
 
 ## Watched, rating and watchlist as separate facts
 
@@ -54,7 +54,7 @@ flowchart TD
     merge{"Greater than the stored<br/>observation (time, source, id)?"}
     facts[("R2 fact record per film:<br/>watched, rating, watchlist,<br/>provenance")]
     keep["Keep stored value"]
-    index[("ratings_view in D1: actualRating, watched<br/>under lid and tmdb_n; view index derived")]
+    index[("Personal facts in D1:<br/>rating and watched per Film")]
     finds["Finds: exclude watched or rated;<br/>actual rating over prediction"]
     builder["Offline builder: watched films<br/>without accepted identity,<br/>unique name and year"]
     list[("R2 display-exclusion list<br/>private, placed by the owner")]
@@ -111,6 +111,24 @@ sequenceDiagram
 
 The preview's baseline is always `unknown`: the import stores per-chunk receipts and no summary, so the answer only says whether **this** archive's receipt exists. «Нужен свежий архив» appears only when the export is older than the data health threshold or a compared film has a newer rating in R2. When `ratings.csv` is missing, or the match or the proposal is not complete, and nothing proven requires a new archive, the page says the comparison is incomplete and rating freshness is not confirmed. A positive sentence covers only the films that were checked. A green freshness sentence is not permission to write.
 
+## One-press archive import (AIR-1078, AIR-1079, [ADR 0292](../adr/0292-letterboxd-archive-import-is-one-server-side-job.md); closed until approved)
+
+```mermaid
+flowchart LR
+  O[Owner POST] -->|flag on, checks| D[(D1: job and parsed rows)]
+  D --> W[Workflow iptv-letterboxd-import]
+  W -->|one batch per 200 Films| P[(Personal facts, history, viewings)]
+  W -->|one film at a time| X[boxd.it, film page, TMDB]
+  X --> A[unified admission]
+  X -->|transport stop| Z[paused]
+  T -->|resume time passed| W
+  W --> S[(summary and unrecognised list)]
+  T[two-minute tick] -->|dead instance| W
+  R[Diary feed read] -->|takes a viewing from a day entry| P
+```
+
+Contract: [import job](../reference/integrations/letterboxd-export.md#import-job). The preview and confirmed apply below keep working until AIR-1081.
+
 ## Confirmed archive apply
 
 **Accepted ([ADR 0068](../adr/0068-letterboxd-archive-confirmed-apply.md)).** This is not the preview path above. After the owner has read the proposal, two further requests can record one chunk of films the preview fully compared, at most 50. Each request uploads the ZIP again. The first stores only the issued confirmation. The second is the only one that calls the baseline commit. There is no rollback: the baseline rollback, the per-film unlink and the archive rollback capability are retired ([ADR 0192](../adr/0192-retire-view-index-selector-and-raw-object.md)), and a later correction is a separate forward operation. The archive is still stored nowhere. A rating row is a watched and rated fact whether or not the diary lists that film. A newer stored fact is kept.
@@ -123,7 +141,7 @@ sequenceDiagram
     participant Access as Cloudflare Access
     participant Worker as Worker apply routes
     participant R2 as Authoritative R2
-    participant D1 as Authoritative D1<br/>(ratings_view)
+    participant D1 as Authoritative D1<br/>(Personal facts)
     Owner->>Page: After the preview, click    Owner->>Page: After the preview, click «Подтвердить партию N»
     Page->>Access: POST apply-confirm, same ZIP, same origin, session cookie
     Access->>Worker: Owner request
@@ -149,7 +167,7 @@ sequenceDiagram
     else The fresh comparison still matches
         Worker->>R2: mark the action running
         Worker->>R2: baseline commit of this chunk:<br/>intent, facts, receipt
-        Worker->>D1: project the facts into ratings_view<br/>(the derived view index reads these rows)
+        Worker->>D1: write the Personal facts<br/>(views attach them at read)
         Worker->>R2: put the action receipt beside it
         Worker-->>Page: written, already applied, or skipped because newer
     else The fresh comparison no longer matches

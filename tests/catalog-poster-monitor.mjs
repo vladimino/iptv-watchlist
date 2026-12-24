@@ -41,7 +41,7 @@ function setup(answer){
 }
 const state=bucket=>bucket.value(KEY),posters=doc=>doc.streams.find(item=>item.stream==='catalog_posters');
 
-// 1. The numbers reach the Monitor document and the read-only status; no legacy poster object is read, only the Monitor's own document is written.
+// 1. The numbers reach the Monitor document and the read-only status; no legacy poster object is read, no R2 object is written.
 {
  const {bucket,env,M,reads}=setup(read);
  bucket.set(CP,{schemaVersion:1,status:'failed'});
@@ -50,7 +50,7 @@ const state=bucket=>bucket.value(KEY),posters=doc=>doc.streams.find(item=>item.s
  const writes=bucket.writes().length,status=plain(await M.status(env,T0));
  assert.equal(posters(status).state,'healthy');assert.equal(bucket.writes().length,writes,'the status read writes nothing');
  assert.equal(reads.some(key=>/catalog-poster/.test(key)),false);
- assert.ok(bucket.writes().map(item=>item.key).every(key=>key===KEY));
+ assert.deepEqual(bucket.writes(),[]);
 }
 // 2. Unreadable: one degraded issue, the other streams keep their own state, and a later read recovers it.
 {
@@ -66,22 +66,17 @@ const state=bucket=>bucket.value(KEY),posters=doc=>doc.streams.find(item=>item.s
  const {bucket,env,M}=setup(undefined);await M.run(env,{now:T0});
  assert.equal(posters(state(bucket)),undefined,'without the reader in the bundle there is no poster stream, as for the other optional modules; never a healthy one');
 }
-// 3. The import mark keeps the two poster markers of the document it replaced, for a rolled-back Worker (ADR 0272 decision 6); an open or queued alert of the retired checkpoint states leaves without a message.
-{
- const {bucket,env,M}=setup(read);await M.run(env,{now:T0});
- const mark=bucket.snapshot()[KEY];assert.deepEqual([mark.catalogPostersBaselineAt,mark.catalogPostersSeenAt],[null,null]);
-}
+// 3. An open or queued alert of the retired checkpoint states leaves without a message.
 {
  const {bucket,env,M,sent}=setup(read);await M.run(env,{now:T0});
  const key='catalog_posters_failed',doc=structuredClone(state(bucket));
- bucket.set(KEY,{...doc,catalogPostersBaselineAt:at(T0-9*H),catalogPostersSeenAt:at(T0-8*H),
-  alerts:{...doc.alerts,issues:{...doc.alerts.issues,[key]:{key,stream:'catalog_posters',severity:'degraded',critical:true,firstSeenAt:at(T0-5*H),lastSeenAt:at(T0-H),lastSentAt:at(T0-4*H),sendCount:1,sendDay:'2026-12-22',sendsToday:1,seen:3}}},
+ bucket.set(KEY,{...doc,
+  alerts:{...doc.alerts,issues:{...doc.alerts.issues,[key]:{key,stream:'catalog_posters',severity:'degraded',critical:true,firstSeenAt:at(T0-5*H),lastSentAt:at(T0-4*H),sendCount:1,sendDay:'2026-12-22',sendsToday:1,seen:3}}},
   outbox:[{key,kind:'reminder',severity:'degraded',stream:'catalog_posters',message:'old',id:key+'|reminder|x',queuedAt:at(T0-H)}]});
  sent.length=0;await M.run(env,{now:T0+H});
  const next=state(bucket);
- const mark=bucket.snapshot()[KEY];assert.deepEqual([mark.catalogPostersBaselineAt,mark.catalogPostersSeenAt],[at(T0-9*H),at(T0-8*H)]);
  assert.equal(next.alerts.issues[key],undefined);assert.equal(next.outbox.some(item=>item.key===key),false);
  assert.equal(sent.some(body=>body.includes(key)||/Постеры/.test(body)),false,'neither the old alert nor a recovery is sent');
 }
 assert.deepEqual(LEGACY_CATALOG_POSTER_KEYS,['unknown','lost','failed','stalled','overdue'].map(name=>'catalog_posters_'+name));
-console.log('catalog-poster-monitor: canonical coverage as facts, unreadable is one degraded issue and never zero, isolation, no legacy poster object read, footer markers carried, retired issues close silently');
+console.log('catalog-poster-monitor: canonical coverage as facts, unreadable is one degraded issue and never zero, isolation, no legacy poster object read, retired issues close silently');

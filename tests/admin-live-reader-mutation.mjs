@@ -15,7 +15,7 @@ const MUTANTS=[
  ['a page is bounded',"limit>ADMIN_LIVE_BATCH)","limit>ADMIN_LIVE_BATCH*2)"],
  ['a missing Film row is typed',"if(!row)return {id:filmId,storedId:key,filmId,state:'not_found'};","if(!row)return {id:filmId,storedId:key,filmId};"],
  ['an unreadable domain is named',"catch(error){unavailable['metadata-failed']=error.code;}","catch(error){}"],
- ['a historical name stays provisional',"name?.accepted!=null?dictionaryNameStatus(name.status)","name?.accepted!=null?'reviewed'"],
+ ['an accepted AI name stays provisional',"name?.accepted!=null?dictionaryNameStatus(name.status)","name?.accepted!=null?'reviewed'"],
  ['stored review conflicts keep feeding the Film queue',"const conflicts=mergeConflicts(named.localizationConflicts,overlaid([]));","const conflicts=named.localizationConflicts;"],
  ['stored review conflicts keep feeding the Person queue',"mergeConflicts(name.status==='owner'?conflictItems(name.conflicts,'canonical'):[],reviewed)","name.status==='owner'?conflictItems(name.conflicts,'canonical'):[]"],
  ['an automatic stored Film conflict does not enter',"conflictItems((stored||[]).filter(HUMAN_CONFLICT),'stored')","conflictItems((stored||[]),'stored')"],

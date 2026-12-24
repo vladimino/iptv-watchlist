@@ -9,9 +9,8 @@ import {D1Error} from '../scripts/d1-adapter.mjs';
 import {OperatorStop} from '../scripts/published-epg-production.mjs';
 import * as Watchlist from '../src/watchlist-d1.js';
 import * as Evidence from '../src/watchlist-listing-evidence.js';
-import {planPersonalBaseline,sectionDigest} from '../src/personal-baseline.js';
+import {planPersonalBaseline,sectionDigest,manifestDigest} from '../src/personal-baseline.js';
 import * as Op from '../scripts/watchlist-listing-evidence-production.mjs';
-import * as FreezeModule from '../src/personal-baseline-freeze.js';
 import * as Inventory from '../scripts/watchlist-listing-inventory.mjs';
 import * as InventoryFormat from '../scripts/watchlist-listing-inventory-format.mjs';
 import {G1_TEXT,predecessorSql,postG1CaptureSql} from './personal-g1-numbered.mjs';
@@ -545,12 +544,12 @@ const FROZEN_HISTORY=[[['lbX','lbA'],'f1',1],[['lbA','lbB'],'f2',2],[['lbA','lbB
  assert.equal(planA.digest,planB.digest,'the plan digest alone does not bind the freeze provenance');
  const invA=await Inventory.buildInventory(receipted),invB=await Inventory.buildInventory(otherReceipt);
  assert.notEqual(invA.bundle.manifestDigest,invB.bundle.manifestDigest);assert.notEqual(invA.inventorySha256,invB.inventorySha256,'the manifest digest is inside the pin');
- // the ONE shared definition of AIR-902 (`manifestDigest(bundle)` of src/personal-baseline-freeze.js, whole-manifest canonical SHA-256) over a manifest carrying a realistic `freeze` provenance
+ // the ONE shared definition of AIR-902 (`manifestDigest` of src/personal-baseline.js, whole-manifest canonical SHA-256) over a manifest carrying a realistic `freeze` provenance
  const realistic=m=>({...baseBundle,manifest:{...baseBundle.manifest,freeze:{version:1,authority:{ratings:{},claims:{},watchlist:{version:3}},inventory:{claims:{trusted:0}},rowSets:{a:'0'.repeat(64)},documents:[],recordDocuments:0,absent:[],claims:0,watchlist:{pointer:null},...m}}});
  const fa=realistic({recordDocuments:1}),fb=realistic({recordDocuments:2});
  const dA=(await Inventory.buildInventory(fa)).bundle.manifestDigest,dB=(await Inventory.buildInventory(fb)).bundle.manifestDigest;
- assert.equal(dA,await FreezeModule.manifestDigest(fa),'the same definition as the AIR-902 freeze export');
- assert.equal(dB,await FreezeModule.manifestDigest(fb));assert.notEqual(dA,dB,'a changed freeze receipt with an unchanged plan changes the pin');
+ assert.equal(dA,await manifestDigest(fa.manifest),'the one shared definition');
+ assert.equal(dB,await manifestDigest(fb.manifest));assert.notEqual(dA,dB,'a changed freeze receipt with an unchanged plan changes the pin');
  assert.equal((await planPersonalBaseline(fa)).digest,(await planPersonalBaseline(fb)).digest);
  assert.equal(invA.bundle.manifestDigest,await sectionDigest(receipted.manifest),'the whole-manifest canonical digest');
  const extra={...baseBundle,manifest:{...baseBundle.manifest,note:'extra',freeze:{operator:'a',at:at(11)}}};

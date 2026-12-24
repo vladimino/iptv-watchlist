@@ -24,9 +24,9 @@ sequenceDiagram
         Worker-->>Client: Reject request
     else JWT valid
         Worker->>Worker: Validate protocol and tool allowlist
-        alt Read-only probe or feature flag readout
-            Worker-->>Client: Probe result or registered flag values (no R2 access)
-        else Authorized EPG or prediction tool
+        alt Read-only probe
+            Worker-->>Client: Probe result (no R2 access)
+        else Predictions Runner tool
             Worker->>Handler: Narrow tool arguments only
             Handler->>R2: Read/write per tool contract
             R2-->>Handler: Result
@@ -39,9 +39,13 @@ Cloudflare Access protects the `/mcp` endpoint under the separate **IPTV MCP** a
 
 The AIR-648 activation PR adds, with the [owner decision of 28 Nov 2026, option A](https://trello.com/c/zh0cfDWK#comment-6b0b1f3630d487ac6ad7dc3f), relayed on [PR #1100](https://github.com/vladimino/iptv-watchlist/pull/1100#issuecomment-7243975121) (not live until the activation PR is merged under a separate activation GO), a second, Worker-side JWT check for the internal `/api/internal/film-aggregate` read: it reuses this same verifier with the `ADMIN_ACCESS_AUD` application and the owner email, behind the unchanged edge policy, and answers a refusal before any storage read. See the [Film aggregate reference](../reference/api/film-aggregate.md#route-registration-and-worker-side-authorization-air-648-activation-pr).
 
-MCP uses stateless Streamable HTTP with JSON replies. `probe_read` and `feature_flags` do **not** access storage. `feature_flags` reads only the registered feature flag bindings by name and echoes a value only when it consists of that flag's known tokens ([ADR 0039](../adr/0039-allowlisted-feature-flag-readout.md)). Other tools have explicitly defined side effects: some diagnostics read R2 and some status operations may perform recovery writes. EPG and prediction writer tools can change R2, **but only if invoked**. They cannot accept arbitrary URLs, API paths or R2 keys. Neither GitHub deployment nor enabling a connection starts a prediction run.
+MCP uses stateless Streamable HTTP with JSON replies. `/mcp` publishes only the 13 Predictions Runner tools of [ADR 0293](../adr/0293-three-mcp-publications-and-target-tool-contract.md) ([AIR-1093](https://trello.com/c/NECmexXs)). `probe_read` does **not** access storage. The enrichment reads are read-only; the batch runner writers can change stored state, **but only if invoked**. No tool accepts arbitrary URLs, API paths or R2 keys. Neither GitHub deployment nor enabling a connection starts a prediction run.
 
 An Access JWT must not be forwarded into an internal continuation hop or exposed in logs. Policy, application audience and live authorization are deployment settings, **not** a code-only test result. External ChatGPT Scheduled Tasks have separate state and approvals. See [MCP operations](../runbooks/mcp-connectivity.md) and [scheduled tasks ADR](../adr/0005-external-chatgpt-tasks.md).
+
+## Three publications
+
+[ADR 0293](../adr/0293-three-mcp-publications-and-target-tool-contract.md) (**Accepted**) splits MCP into three owner-only endpoints. The diagram above and the text before this section describe `/mcp`. `/mcp/site` (site, status and admin tools) and `/mcp/ops` ([operators and diagnostics](../reference/api/mcp.md#mcpops-operators-and-diagnostics)) are routed by the Worker over the same transport and verifier, but each requires its own Access audience (`MCP_SITE_ACCESS_AUD`, `MCP_OPS_ACCESS_AUD`) **and** the `ADMIN_OWNER_EMAIL` identity, and has its own tool registry. A tool is callable only where it is published. The owner configured Access and the connectors ([AIR-1092](../evidence/air-1092-mcp-publications-enabled-2026-12-24.md)); see the [owner steps](../runbooks/mcp-connectivity.md#enabling-mcpsite-and-mcpops-air-1092) and [contract](../reference/api/mcp.md#publications).
 
 ## Owner-only routes of the EPG diagnostic canary (AIR-455)
 

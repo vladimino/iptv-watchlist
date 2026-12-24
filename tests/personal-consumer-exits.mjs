@@ -265,7 +265,7 @@ const arch=(value,at,ref='sha-x')=>archivePreviewObservation({factKey:KEY,fact:'
  assert.equal(report.compat.state,'observed');assert.equal(report.compat.generation,0,'G5 writers no longer bump the legacy generation');
  assert.equal(report.exits.bumpRequired,false);
  assert.equal(report.exits.total,CONSUMER_INVENTORY.length);
- assert.deepEqual(report.exits.byDisposition,{'adopted-g5':4,'retired-g5':3,'i6a':1,'retained-compat':22,'historical-flip':3});
+ assert.deepEqual(report.exits.byDisposition,{'adopted-g5':4,'retired-g5':3,'i6a':1,'retained-compat':11});
  const capture=await capturePreview(w.env,['film:y']);
  previewOutcomes(capture,[]);
  await checkPreviewToken(w.env,capture);
@@ -280,8 +280,7 @@ const arch=(value,at,ref='sha-x')=>archivePreviewObservation({factKey:KEY,fact:'
   const full=path.join(root,entry.name);
   return entry.isDirectory()?filesUnder(full,ext):ext.some(suffix=>entry.name.endsWith(suffix))?[full]:[];
  });
- // src/schema-scope.js (AIR-930) names the table only in the schema footprint of an operation; it reads no generation and pins nothing.
- const excluded=new Set(['src/personal-consumer-exits.js','scripts/personal-consumer-inventory.mjs','src/schema-scope.js']);
+ const excluded=new Set(['src/personal-consumer-exits.js','scripts/personal-consumer-inventory.mjs']);
  const scanned=new Set();
  for(const file of [...filesUnder('src',['.js']),...filesUnder('scripts',['.mjs','.js'])])
   if(/ratings_domain_authority/.test(fs.readFileSync(file,'utf8'))&&!excluded.has(file))scanned.add(file);
@@ -291,7 +290,7 @@ const arch=(value,at,ref='sha-x')=>archivePreviewObservation({factKey:KEY,fact:'
   assert.ok(fs.existsSync(entry.file),entry.file+' exists');
   if(!entry.indirect)assert.ok(/ratings_domain_authority/.test(fs.readFileSync(entry.file,'utf8')),entry.file+' names the legacy marker');
  }
- assert.equal(CONSUMER_INVENTORY.length,33);
+ assert.equal(CONSUMER_INVENTORY.length,19);
  assert.equal(CONSUMER_INVENTORY.filter(entry=>entry.indirect).length,1,'only the archive preview reaches the marker indirectly, through ratingsGate');
  // no path literals banned by the src inventory scans appear in the src seam (the inventory data lives in scripts/)
  const seam=fs.readFileSync('src/personal-consumer-exits.js','utf8');

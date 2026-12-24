@@ -13,12 +13,12 @@ for(const key of [personKeys.name(P,'tmdb'),personKeys.name(P,'wikidata'),person
 assert.notEqual(personKeys.name(P,'tmdb'),unitKeys.person(P));
 assert.equal(new Set([personKeys.name(P,'tmdb'),personKeys.name(P,'wikidata'),personKeys.ai(P,'v1'),personKeys.ai(P,'v2'),personKeys.portrait(P,'tmdb')]).size,5);
 
-// ONE ranking contract: owner > Wikidata ru label > TMDB ru translation > TMDB Cyrillic AKA > validated AI > bridge
+// ONE ranking contract: owner > Wikidata ru label > TMDB ru translation > TMDB Cyrillic AKA > validated AI (AIR-980: the dictionary-era bridge tier is retired)
 const wdLabel={value:'Брюс Уиллис',source:'wikidata',kind:'ru_label'};
 const tmdbTr={value:'Брюс Вилис',source:'tmdb',kind:'ru_translation'};
 const tmdbAka={value:'Брюс Уиллис (AKA)',source:'tmdb',kind:'aka'};
 const ai={value:'Бруце Вилис',source:'ai',kind:'ru_translation',validated:true};
-const bridge={value:'Вилис',source:'bridge',kind:'bridge'};
+const bridge={value:'Вилис',source:'bridge',kind:'bridge'}; // AIR-980: no such tier any more; kept as a counter-example
 const owner={value:'Брюс Уиллис (владелец)',source:'owner',kind:'owner'};
 // PERSISTED facts, in the shape the shared policy reads back (typed kind, value-bound language, identity-verified response proof; AI bound to value and input)
 const PROOF={key:'Q2680',responseDigest:'a'.repeat(64)};
@@ -34,7 +34,7 @@ assert.equal(decideName({candidates:[bridge,ai,tmdbAka,tmdbTr,wdLabel]}).display
 assert.equal(decideName({candidates:[bridge,ai,tmdbAka,tmdbTr]}).display.tier,'tmdb_ru_translation');
 assert.equal(decideName({candidates:[bridge,ai,tmdbAka]}).display.tier,'tmdb_aka');
 assert.equal(decideName({candidates:[bridge,ai]}).display.tier,'ai');
-assert.equal(decideName({candidates:[bridge]}).class,'bridge');
+assert.equal(decideName({candidates:[bridge]}).class,'missing');assert.equal(decideName({candidates:[bridge]}).display,null);assert.equal(rankOf(bridge),0);
 assert.equal(decideName({candidates:[]}).class,'missing');
 // provider ordering is independent of arrival order (TMDB AKA first, Wikidata ru label second, and the reverse)
 for(const order of [[{value:'Брюс Вилис',source:'tmdb',kind:'aka'},wdLabel],[wdLabel,{value:'Брюс Вилис',source:'tmdb',kind:'aka'}]]){
@@ -43,7 +43,7 @@ for(const order of [[{value:'Брюс Вилис',source:'tmdb',kind:'aka'},wdLa
 }
 // a raw (unvalidated) AI value, an unknown source or kind never ranks and never displays
 const raw={value:'Неверный Latin x',source:'ai',kind:'ru_translation'};
-assert.equal(rankOf(raw),0);assert.equal(decideName({candidates:[raw,bridge]}).display.tier,'bridge');assert.equal(decideName({candidates:[raw]}).display,null);
+assert.equal(rankOf(raw),0);assert.equal(decideName({candidates:[raw,bridge]}).display,null);assert.equal(decideName({candidates:[raw]}).display,null);
 assert.equal(decideName({candidates:[raw]}).variants.length,0,'an unvalidated AI value is not even a variant');
 for(const bad of [{value:'Икс',source:'mystery',kind:'ru_label'},{value:'Икс',source:'wikidata',kind:'alias'},{value:'Икс',source:'tmdb',kind:'original'}])assert.equal(decideName({candidates:[bad]}).display,null,JSON.stringify(bad));
 // an original is never promoted by Cyrillic alone, and a Cyrillic AKA from a Latin-only source tier needs Cyrillic
@@ -73,8 +73,8 @@ assert.equal(mayReplace(ownerFact('X'),{value:'Y',source:'owner',kind:'owner'}),
 assert.equal(mayReplace(ownerFact('X'),{value:'X',source:'owner',kind:'owner'}),false);
 assert.equal(mayReplace(wdFact(),tmdbTr),false,'a lower external tier never replaces Wikidata');
 assert.equal(mayReplace(wdFact(),{...wdLabel,value:'Брюс Уиллис'}),false,'an equal display is a no-op');
-assert.equal(mayReplace(tmdbFact(),wdLabel),true);assert.equal(mayReplace(bridgeFact(),ai),true);assert.equal(mayReplace(aiFactOf(),tmdbAka),true);assert.equal(mayReplace(tmdbFact('Брюс Уиллис (AKA)','aka'),ai),false);
-assert.equal(mayReplace(null,bridge),true);assert.equal(mayReplace(null,raw),false);
+assert.equal(mayReplace(tmdbFact(),wdLabel),true);assert.equal(mayReplace(bridgeFact(),ai),true);assert.equal(candidateOfFact(bridgeFact()),null);assert.equal(mayReplace(aiFactOf(),tmdbAka),true);assert.equal(mayReplace(tmdbFact('Брюс Уиллис (AKA)','aka'),ai),false);
+assert.equal(mayReplace(null,bridge),false);assert.equal(mayReplace(null,raw),false);
 // an UNMAPPABLE stored fact (unverified Wikidata label, AI name without value-bound proof) protects nothing
 assert.equal(mayReplace(fx({source:'wikidata',value:'Имя',language:'ru',provenance:{kind:'ru_label'}}),tmdbTr),true,'an unverified label is not a protected display');
 assert.equal(mayReplace(aiFactOf('Имя',{inputDigest:undefined}),tmdbAka),true);
@@ -115,7 +115,7 @@ assert.equal(aiEligible({...base,keys:{tmdb_person:'62'},lookups:{}}).reason,'in
 assert.equal(aiEligible({...base,keys:{tmdb:'62',wikidata:null},lookups:{tmdb:'done'}}).reason,'inventory_unknown','the old untyped key name is not an inventory');
 assert.equal(aiEligible({...base,keys:{tmdb_person:'62',wikidata:null},lookups:{tmdb:'done'}}).eligible,true,'only the applicable lookup is required');
 assert.equal(aiEligible({...base,effectiveFact:wdFact()}).reason,'sufficient_name');
-assert.equal(aiEligible({...base,effectiveFact:bridgeFact()}).eligible,true,'a bridge name does not stop the fallback');
+assert.equal(aiEligible({...base,effectiveFact:bridgeFact()}).eligible,true,'a dictionary-era row is no stored display: the AI fallback stays eligible (AIR-980)');
 assert.equal(aiEligible({...base,effectiveFact:aiFactOf()}).eligible,true,'a validated AI name never stops a re-run of a new input');
 for(const bad of ['',' ','abc','0','Q','q1','12x',{},7])assert.equal(aiEligible({...base,keys:{tmdb_person:bad,wikidata:null},lookups:{tmdb:'done'}}).reason,'inventory_unknown','an invalid typed key is not a proven absence: '+JSON.stringify(bad));
 assert.equal(aiEligible({...base,keys:{tmdb_person:'',wikidata:''},lookups:{}}).reason,'inventory_unknown','empty strings are not proven absence');

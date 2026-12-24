@@ -1,5 +1,7 @@
 # Letterboxd Diary viewing history — operation
 
+> **MCP location ([AIR-1093](https://trello.com/c/NECmexXs)):** `epg_status`, `ratings_sync_status`, `feature_flags` are on [`/mcp/ops`](../reference/api/mcp.md#mcpops-operators-and-diagnostics) (connector `IPTV MCP Ops`), not on `/mcp`.
+
 Contract: [Letterboxd Diary viewing history](../reference/integrations/letterboxd-diary-history.md). Decisions: [ADR 0049](../adr/0049-letterboxd-diary-viewing-history.md), [ADR 0054](../adr/0054-diary-first-epg-ratings.md) (Diary-first ratings), [ADR 0067](../adr/0067-diary-recent-window.md) (page 1 only), [ADR 0075](../adr/0075-retire-letterboxd-diary-history-switch.md) (the gate is retired). Card: [AIR-307](https://trello.com/c/5ZU2RsEt). The original activation was [AIR-51](https://trello.com/c/33d4hKJ3).
 
 The Diary read on a ratings run is permanent; since [ADR 0275](../adr/0275-letterboxd-diary-is-read-from-the-public-profile-rss-feed.md) it is one read of the public profile RSS feed, not Diary page 1. The Worker does not read `LETTERBOXD_DIARY_HISTORY`. Setting the binding to `off`, emptying it or deleting it does not stop the Diary phase. `diary.enabled: true` on `ratings_sync_status` and `enabled: true` on `GET /api/letterboxd/diary` mean the capability is on. They do not prove a fetch happened and they do not prove the binding is absent. `feature_flags` does: while the binding exists, `state: set` and `issue: retired`; after the later owner deletion, `state: absent`, `retired: true`, `valid: true`. `effective` is null either way.

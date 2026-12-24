@@ -15,7 +15,7 @@ const statements=discoveryStatements();
 assert.equal(statements.length,29);
 assert.deepEqual(statements,migrationStatements(fs.readFileSync('migrations/0011_discovery_authority.sql','utf8')));
 assert.equal(statements.some(sql=>/\bINTO\s+film\b|\bINTO\s+candidate\b|\bINTO\s+ratings_|\bINTO\s+prediction_|\bINTO\s+owner_review_|\bINTO\s+published_epg_|\bwatchlist_film\b|\bCOMMIT\b/i.test(sql)),false);
-assert.equal(PREREQUISITE.length,26);
+assert.equal(PREREQUISITE.length,24);
 assert.equal(DISCOVERY_TABLES.length,16);
 for(const name of PREREQUISITE)assert.match(statements[0],new RegExp(name));
 const absent=Object.fromEntries(DISCOVERY_TABLES.map(name=>[name,false]));
@@ -201,7 +201,7 @@ function seed(installed){
  assert.equal(status.result.schemaVersion,10);
  assert.equal(status.result.decision,'apply');
  assert.equal(status.result.discoveryTables,0);
- assert.equal(status.result.prerequisiteTables,26);
+ assert.equal(status.result.prerequisiteTables,24);
  assert.equal(status.result.authorityRows,4);
  assert.equal(status.result.rowsWritten,0);
  assert.equal(status.result.bookmarkPrefix,'bookmark-bef');

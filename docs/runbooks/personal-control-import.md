@@ -1,5 +1,7 @@
 # Personal G2 Stage C: frozen control inventory, create-only import and delta plan (ADR 0246, AIR-911; offline preparation)
 
+> **Retired (AIR-1039). Historical record only; do not run anything on this page.** Stages A, B and C are flipped, so the freeze, package, import, catch-up and flip code this page describes (the `personal-*` modules under `src/` and their operator scripts, except the planner `src/personal-baseline.js` and its dry run) was removed. The text and the code remain in git history.
+
 **Status: prepared offline. Nothing here has run against production, and this page authorizes none of it.** It defines the reproducible freeze, the create-only import package, the exact envelopes that an owner GO must name, and the stop rules. The legacy Ratings documents stay the only Personal control authority throughout G2; no Stage C marker is written and no flip happens (that is G3). Contract: [ADR 0246](../adr/0246-personal-facts-are-d1-native-relational-facts-by-film-id.md) decisions 6.1 C, 6.4, 10, 11 and 14; the target tables are in the [D1 schema contract](../reference/data/d1-schema.md#relational-personal-control-and-import-state-air-841-adr-0246-node-i5b-numbered-0073-applied-10-dec-2026-inert) (I5b, applied by G1, [AIR-900](../evidence/d1-migration/air-900-0073-apply-2026-12-10.md)). The I5b OPEN writers (`src/personal-control.js`) are not used: they require Stage C OPEN.
 
 ## 1. Pieces and their roles

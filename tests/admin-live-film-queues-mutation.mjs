@@ -10,7 +10,7 @@ const MUTANTS=[
  ['the programme copy is read only for a search',"runId:query===null?null:members.runId","runId:members.runId"],
  ['the predictions queues are unavailable',"if(ADMIN_LIVE_FILM_UNAVAILABLE[queue])return unavailable(ADMIN_LIVE_FILM_UNAVAILABLE[queue]);",""],
  ['an unreadable predicate is not an empty page',"if(facts.unavailable[queue])return unavailable(facts.unavailable[queue]);",""],
- ['the overview reads no programme copy',"kind:'film',programmeInputs:false}","kind:'film'}"],
+ ['the overview reads no programme copy',"kind:'film',programmeInputs:false,source}","kind:'film',source}"],
  ['metadata-failed says how many Films were evaluated',"record.metadata?.enrichmentState===true).length","record).length"],
 ];
 const original=fs.readFileSync('src/admin/read.js','utf8');

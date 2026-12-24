@@ -34,7 +34,7 @@ const ADMIN_PERSON_VERDICT_TEXT = {
 };
 const ADMIN_PERSON_ROLE_TEXT = {director: 'режиссёр', actor: 'актёр'};
 const ADMIN_PERSON_NAME_STATE_TEXT = {name_missing: 'нет имени', name_conflict: 'конфликт имени', owner_name_conflict: 'конфликт имени владельца'};
-const ADMIN_PERSON_TIER_TEXT = {owner: 'решение владельца', external: 'внешний источник', ai: 'черновое имя (ИИ)', historical_bridge: 'историческое имя'};
+const ADMIN_PERSON_TIER_TEXT = {owner: 'решение владельца', external: 'внешний источник', ai: 'черновое имя (ИИ)'};
 const ADMIN_PERSON_MATCH_TEXT = {preferred: 'имя', name_fact: 'имя', original: 'оригинальное имя', alias: 'альтернативное имя'};
 const ADMIN_PERSON_UNAFFECTED_TEXT = {id: 'id человека', key: 'внешний ключ', roleId: 'roleId', detail: 'карточка', filmography: 'фильмография'};
 // Image bytes only: commons.wikimedia.org serves file pages, not images, so it stays a text reference.

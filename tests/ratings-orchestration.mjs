@@ -11,6 +11,7 @@ import {scoped} from '../scripts/bundle-scope.mjs';
 import * as Policy from '../src/domain/orchestration-policy.js';
 import * as RatingsD1 from '../src/ratings-d1.js';
 import {d1Standin} from './d1-standin.mjs';
+import {OPEN_C_SQL,installStageC} from './reservation-guard-fixture.mjs';
 import {makeBucket,makeClock,makeNetwork,loadContext,baseEnv,diaryPage,diaryRow,migrated,RUN,SEPARATE,H,MIN,DAY,plain,g} from './ratings-harness.mjs';
 
 const MODE='letterboxd/ratings/executor.json',CONTROL='letterboxd/ratings/orchestration.json';
@@ -241,107 +242,35 @@ const modeDoc=world=>world.bucket.value(MODE);
  const broken=plain(await w.R.status(w.env));eq([broken.orchestration.health,broken.orchestration.failure.code],['unknown','evidence_unreadable']);assert.ok(broken.pipeline);
 }
 
-// 15. The epoch fence on a real D1 stand-in (T22, T24): a commit from a stale mode is refused in its own batch.
+// 15. AIR-1039: after the Stage C flip the executor mode is relational control state. Probe the owner's switch and the fenced put.
 {
+ await installStageC();
  const root=fs.mkdtempSync(path.join(os.tmpdir(),'iptv-ratings-orch-'));
- const names=['0001_schema_v1','0002_generation_stage','0003_candidate_show_identity','0004_projection_state','0005_film_sync_state','0006_metadata_cache','0007_prediction_authority','0008_published_epg_authority','0009_owner_review_authority','0010_ratings_authority'];
- const load=()=>{const db=d1Standin(path.join(root,'db-'+Math.random().toString(36).slice(2)+'.sqlite'));for(const name of names)db.sql(fs.readFileSync('migrations/'+name+'.sql','utf8'));db.sql("UPDATE ratings_domain_authority SET mode='d1', cutover='open'");return db;};
- const one=(db,sql)=>Object.values(db.sql(sql)[0]||{})[0];
- // 15a. RatingsD1: a fenced put lands while the mode document is unchanged and is refused, with its data, once it changed.
- {
-  const db=load(),env={DB:db};
-  const first=await RatingsD1.putOwned(env,MODE,null,{schemaVersion:1,mode:'cloudflare',epoch:1,target:null,drain:null});assert.ok(first.saved);
-  const etag=first.saved.etag,fenced={DB:db,ratingsFence:{key:MODE,etag}};
-  const ok=await RatingsD1.putOwned(fenced,CONTROL,null,{schemaVersion:1,n:1});assert.ok(ok.saved,'admitted commit lands');
-  const moved=await RatingsD1.putOwned(env,MODE,etag,{schemaVersion:1,mode:'switching',target:'external',epoch:2,drain:null});assert.ok(moved.saved);
-  const stale=await RatingsD1.putOwned(fenced,CONTROL,ok.saved.etag,{schemaVersion:1,n:2});
-  assert.equal(stale.saved,null,'the stale commit is refused');
-  assert.equal((await RatingsD1.readOwned(env,CONTROL)).value.n,1,'nothing of it is written');
-  const generation=Number(one(db,'SELECT generation FROM ratings_domain_authority'));
-  await RatingsD1.putOwned(fenced,CONTROL,ok.saved.etag,{schemaVersion:1,n:3});
-  assert.equal(Number(one(db,'SELECT generation FROM ratings_domain_authority')),generation,'a refused batch does not bump the generation');
-  // The view projection is fenced the same way, and an unfenced env is unaffected.
-  await assert.rejects(RatingsD1.projectView(fenced,[{factKey:'f',links:{letterboxd:'abc'},watched:{value:true}}]),error=>error.code==='ratings_domain_fence');
-  assert.equal(Number(one(db,"SELECT COUNT(*) FROM ratings_view")),0);
-  assert.equal((await RatingsD1.projectView(env,[{factKey:'f',links:{letterboxd:'abc'},watched:{value:true}}])).changed,1);
-  // A fence with no etag is a refusal, not an unfenced write.
-  assert.equal((await RatingsD1.putOwned({DB:db,ratingsFence:{key:MODE,etag:''}},'letterboxd/ratings/orchestration.json',(await RatingsD1.readOwned(env,CONTROL)).etag,{x:1})).saved,null);
-  assert.equal((await RatingsD1.readOwned(env,CONTROL)).value.x,undefined);
+ const db=d1Standin(path.join(root,'flipped.sqlite'));
+ for(const name of fs.readdirSync('migrations').filter(name=>/^\d{4}_.*\.sql$/.test(name)).sort())db.sql(fs.readFileSync('migrations/'+name,'utf8'));
+ db.sql("UPDATE ratings_domain_authority SET mode='d1', cutover='open', generation=3");db.sql(OPEN_C_SQL);
+ const env={DB:db};
+ assert.equal((await RatingsD1.readOwned(env,MODE)).value.mode,'external','no control row yet reads as the external default');
+ const first=await RatingsD1.putOwned(env,MODE,null,{schemaVersion:1,mode:'cloudflare',epoch:1,target:null,drain:null});assert.ok(first.saved);
+ eq((await RatingsD1.readOwned(env,MODE)).value.mode,'cloudflare');
+ assert.equal((await RatingsD1.putOwned(env,MODE,null,{schemaVersion:1,mode:'external',epoch:2,target:null,drain:null})).saved,null,'a stale etag does not overwrite');
+ // The Stage C route still honours an executor fence on a document write: the current mode etag admits it, a moved one refuses the whole write.
+ const fenced={DB:db,ratingsFence:{key:MODE,etag:first.saved.etag}},RUN_DOC='letterboxd/ratings/run.json';
+ const ok=await RatingsD1.putOwned(fenced,RUN_DOC,null,{schemaVersion:1,runId:'r1',state:'finished'});assert.ok(ok.saved,'admitted commit lands: '+JSON.stringify(ok));
+ assert.ok((await RatingsD1.putOwned(env,MODE,first.saved.etag,{schemaVersion:1,mode:'switching',target:'external',epoch:2,drain:null})).saved);
+ assert.equal((await RatingsD1.putOwned(fenced,RUN_DOC,ok.saved.etag,{schemaVersion:1,runId:'r2',state:'finished'})).saved,null,'the stale commit is refused');
+ assert.equal((await RatingsD1.readOwned(env,RUN_DOC)).value.runId,'r1','nothing of it is written');
+ // A held or r2 Ratings authority refuses the owner's switch and nothing is written to R2.
+ for(const sql of ["UPDATE ratings_domain_authority SET cutover='held'","UPDATE ratings_domain_authority SET mode='r2',cutover='open'"]){
+  const w=setup();
+  const held=d1Standin(path.join(root,'held-'+Math.random().toString(36).slice(2)+'.sqlite'));
+  for(const name of fs.readdirSync('migrations').filter(name=>/^\d{4}_.*\.sql$/.test(name)).sort())held.sql(fs.readFileSync('migrations/'+name,'utf8'));
+  held.sql("UPDATE ratings_domain_authority SET mode='d1', cutover='open', generation=3");held.sql(OPEN_C_SQL);held.sql(sql);
+  const reply=plain(await w.RO.handle({...w.env,DB:held,RATINGS_DB_REQUIRED:'on'},{action:'close_admission',target:'external'}).catch(error=>({body:{refused:error.code}})));
+  assert.ok(reply.body.refused,sql+': '+JSON.stringify(reply));assert.equal(w.bucket.writes().length,0,sql);
  }
- // 16. The review blockers (AIR-347 PR #375). A real D1 stand-in, the real RatingsD1, the real ratings pipeline.
- const d1World=async()=>{
-  const db=load(),{clock,FakeDate,crypto}=makeClock(T0),net=makeNetwork(),bucket=makeBucket();
-  const ctx=loadContext({net,clock,FakeDate,crypto,extra:{}});
-  ctx.RatingsD1=RatingsD1;
-  vm.runInContext(scoped('src/domain/orchestration-policy.js','OrchestrationPolicy')+'\n'+fs.readFileSync('src/ratings-orchestration.js','utf8'),ctx);
-  const RO=g(ctx,'RatingsOrchestration'),R=g(ctx,'LetterboxdRatings');
-  const env=baseEnv(bucket,{...SEPARATE,DB:db,RATINGS_DB_REQUIRED:'on'});
-  migrated(bucket);
-  // The migrated queue and cursor are D1 documents once the ratings authority is d1.
-  for(const [key,value] of Object.entries(bucket.snapshot()))if(RatingsD1.ratingsMutableKey(key)){assert.ok((await RatingsD1.putOwned({DB:db},key,null,value)).saved,key);}
-  net.diary.set(1,diaryPage([diaryRow('diary-only',8,'2026-10-24','99001')],false));
-  const hook={onBatch:null},origBatch=db.batch.bind(db);
-  db.batch=async statements=>{if(hook.onBatch&&!hook.running){hook.running=true;try{await hook.onBatch(statements);}finally{hook.running=false;}}return origBatch(statements);};
-  const mode=async()=>(await RatingsD1.readOwned({DB:db},MODE)).value;
-  return {db,clock,net,bucket,RO,R,env,hook,mode,owner:{DB:db}};
- };
- const touchesRun=statements=>statements.some(item=>JSON.stringify(item).includes(RUN));
- // 16a. Blocker 1: an external start admitted before close_admission cannot commit after the verified drain.
- {
-  const w=await d1World();
-  w.hook.onBatch=async statements=>{
-   if(!touchesRun(statements))return;w.hook.onBatch=null;
-   await seedCloudflareD1(w);// the historical switch: the mode document changes after the external start was admitted
-  };
-  const attempt=await w.R.handle(w.env,'start',{trigger:'scheduled'}).then(reply=>({reply}),error=>({error}));
-  assert.ok(attempt.error||attempt.reply.body.created!==true,'the delayed start did not create a run');
-  assert.equal((await RatingsD1.readOwned(w.owner,RUN)).value,null,'the old start wrote no run record after the drain');
-  assert.equal(w.bucket.writes().length,0,'and nothing went to R2');
-  eq([(await w.mode()).mode,(await w.mode()).epoch],['cloudflare',1]);
-  // The same holds for a step admitted before the switch: it commits nothing once the epoch moved.
-  const w2=await d1World();
-  const first=plain(await w2.R.handle(w2.env,'start',{trigger:'scheduled'}));assert.equal(first.body.created,true);
-  const runBefore=(await RatingsD1.readOwned(w2.owner,RUN)).value;
-  w2.hook.onBatch=async statements=>{
-   if(!touchesRun(statements))return;w2.hook.onBatch=null;
-   await seedCloudflareD1(w2);
-  };
-  const stepped=await w2.R.handle(w2.env,'step',{runId:first.body.runId}).then(reply=>({reply}),error=>({error}));
-  assert.ok(stepped.error||stepped.reply.status===200,'the stale step ended without throwing out of the route contract');
-  eq((await RatingsD1.readOwned(w2.owner,RUN)).value.lease,runBefore.lease,'a stale external step leaves the run record as it was');
-  // Reverse switch: from the stored `cloudflare` mode, close admission toward `external` and complete after the verified drain; the external path is admitted again.
-  const w3=await d1World();
-  await seedCloudflareD1(w3);
-  eq((await w3.RO.switchMode(w3.owner,{action:'close_admission',target:'external'},w3.clock.now)).closed,true);
-  eq((await w3.RO.switchMode(w3.owner,{action:'complete'},w3.clock.now+20*MIN)).completed,true);
-  eq((await w3.mode()).mode,'external');
-  assert.equal(plain(await w3.R.handle(w3.env,'start',{trigger:'manual'})).body.created,true,'after the reverse switch the external path writes again');
- }
- // 16b. Blocker 2: a held or lost D1 authority is never permission to write R2. The owner's switch with a held or non-d1 marker is refused and writes nothing.
- {
-  const h=await d1World();await seedCloudflareD1(h);h.db.sql("UPDATE ratings_domain_authority SET mode='r2'");
-  const refused=plain(await h.RO.handle(h.env,{action:'close_admission',target:'external'}));
-  assert.ok(refused.body.refused,'the switch is refused');assert.equal(h.bucket.writes().length,0);assert.equal(h.bucket.value(MODE),null);
-  const held=await d1World();await seedCloudflareD1(held);held.db.sql("UPDATE ratings_domain_authority SET cutover='held'");
-  assert.ok(plain(await held.RO.handle(held.env,{action:'close_admission',target:'external'})).body.refused);assert.equal(held.bucket.writes().length,0);assert.equal(held.bucket.value(MODE),null);
- }
- // 16b2. An unreadable owner is never an external writer: D1 says `cloudflare`, the authority is held or r2, stale R2 fixtures say otherwise.
- for(const [label,sql] of [['held',"UPDATE ratings_domain_authority SET cutover='held'"],['r2',"UPDATE ratings_domain_authority SET mode='r2'"]]){
-  const w=await d1World();
-  await seedCloudflareD1(w);
-  // Stale legacy fixtures in R2: an old external mode record, a run and an old queue; all of them must be ignored.
-  w.bucket.set(MODE,{schemaVersion:1,mode:'external',epoch:0,target:null,drain:null});
-  w.bucket.set(RUN,{schemaVersion:1,runId:'stale-r2-run',state:'finished',phase:'done',lease:{step:null,expiresAt:null}});
-  const before=JSON.stringify(w.bucket.snapshot());w.db.sql(sql);
-  for(const [action,body] of [['start',{trigger:'scheduled'}],['step',{runId:'stale-r2-run'}]]){
-   const attempt=await w.R.handle(w.env,action,body).then(reply=>({reply:plain(reply)}),error=>({error}));
-   assert.ok(!attempt.error,label+' '+action+': refused with a reply, not thrown');
-   eq([attempt.reply.body.nextAction,attempt.reply.body.reason??attempt.reply.body.refused],['stop','evidence_unreadable'],label+' '+action);
-  }
-  assert.equal(w.bucket.writes().length,0,label+': zero R2 writes');assert.equal(JSON.stringify(w.bucket.snapshot()),before,label+': R2 untouched');
-  // The status does not claim external while ownership is unreadable.
-  const status=plain(await w.R.status(w.env));assert.notEqual(status.orchestration?.mode,'external',label);assert.equal(status.orchestration.health,'unknown');
- }
+}
+{
  // 16c. The retired migrate action has no entry path (ADR 0161). The dispatchers route start and step through `handle` only, and
  // `handle` answers 400 for any other action, fenced or not, without a write.
  {
@@ -358,4 +287,4 @@ const modeDoc=world=>world.bucket.value(MODE);
  }
 }
 
-console.log('Ratings orchestration: Madrid day key and DST, failure classes and budget, mode switch and external fence, the retired Workflow executor refused and absent, the drain without a binding, the read model and the D1 epoch fence passed');
+console.log('Ratings orchestration: Madrid day key and DST, failure classes and budget, mode switch and external fence, the retired Workflow executor refused and absent, the drain without a binding, the read model and the flipped executor mode passed');

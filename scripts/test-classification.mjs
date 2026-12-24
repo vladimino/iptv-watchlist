@@ -25,6 +25,16 @@ export const FILES={
  "activity.mjs": {
   "suite": "core"
  },
+ "letterboxd-archive-import.mjs": {
+  "suite": "core"
+ }, "letterboxd-archive-job.mjs": {
+  "suite": "core"
+ },
+ "letterboxd-archive-import-mutation.mjs": {
+  "suite": "non-functional",
+  "kind": "mutation",
+  "note": "AIR-1076: one-rule mutants of the archive import engine in the built bundle; each is killed by letterboxd-archive-import."
+ },
  "admin-actions-presentation.mjs": {
   "suite": "core"
  },
@@ -420,42 +430,6 @@ export const FILES={
  "claim-ledger-veto.mjs": {
   "suite": "core"
  },
- "historical-inferred-claim.mjs": {
-  "suite": "core"
- },
- "historical-inferred-claim-bundle.mjs": {
-  "suite": "split",
-  "kind": "performance",
-  "note": "AIR-948 CI-3: depth limit, the original bundle cohort and a six-film same-year resume stay in core. The cap-plus-three same-year cohort is nightly."
- },
- "historical-inferred-claim-correction.mjs": {
-  "suite": "core"
- },
- "historical-inferred-claim-fresh-witness.mjs": {
-  "suite": "core"
- },
- "historical-inferred-claim-races.mjs": {
-  "suite": "core"
- },
- "historical-inferred-claim-runner.mjs": {
-  "suite": "split",
-  "kind": "performance",
-  "note": "AIR-948 CI-3: gates, drift, lost response and a cap-plus-one resume stay in core. The cap-plus-five cohort is nightly."
- },
- "historical-inferred-claim-runner-bounds.mjs": {
-  "suite": "core",
-  "note": "AIR-948 CI-3: retain. The N=12 linear statement bound is the cost contract, not a benchmark. H930_SCALE stays opt-in."
- },
- "historical-inferred-claim-recovery.mjs": {
-  "suite": "core"
- },
- "historical-inferred-claim-scope.mjs": {
-  "suite": "core"
- },
- "historical-inferred-claim-support.mjs": {
-  "suite": "support",
-  "note": "AIR-930 library: real migration chain on the sqlite D1 stand-in (exprDepth 100) and the synthetic fixtures shared by the historical-inferred-claim*.mjs tests. Executing this file runs no check."
- },
  "migration-window-v47-runtime-compat.mjs": {
   "suite": "core"
  },
@@ -470,6 +444,12 @@ export const FILES={
   "suite": "core"
  },
  "person-catalog-shapes.mjs": {
+  "suite": "core"
+ },
+ "guide-activity.mjs": {
+  "suite": "core"
+ },
+ "guide-page-favourites.mjs": {
   "suite": "core"
  },
  "guide-page-model.mjs": {
@@ -552,6 +532,9 @@ export const FILES={
   "suite": "core"
  },
  "canonical-person-name-link-rearm.mjs": {
+  "suite": "core"
+ },
+ "original-title-g2-rearm.mjs": {
   "suite": "core"
  },
  "canonical-person-name-link-tv.mjs": {
@@ -781,6 +764,9 @@ export const FILES={
  "person-enrichment-producer.mjs": {
   "suite": "core"
  },
+ "person-enrichment-executor.mjs": {
+  "suite": "core"
+ },
  "person-enrichment-lane.mjs": {
   "suite": "core"
  },
@@ -979,6 +965,70 @@ export const FILES={
   "suite": "core",
   "note": "AIR-1057. Numbered 0097 Discovery archive head columns: design DDL equality, pin, refusals (version 95, partial schema, repeat, missing trigger, table, marker row or 0096 object), populated marker preserved, constraints, defaults r2, no downgrade. Assignment is not an apply GO."
  },
+ "d1-migration-window-v102.mjs": {
+  "suite": "core",
+  "note": "AIR-1040. The shared operator window v102 to v103 for numbered 0103 (retire the empty ratings_view and ratings_document; 0102 must already be applied): pins and reference, status, one atomic apply, refusals before any write including a non-empty table, a row arriving after preflight, lost-response classification."
+ },
+ "migration-0103-retire-ratings-document-view.mjs": {
+  "suite": "core",
+  "note": "AIR-1040. Numbered 0103: refusals (wrong version, missing predecessor, non-empty table, other referencing objects, repeat), only the two tables and their indexes dropped, no other row changed, no downgrade. Assignment is not an apply GO."
+ },
+ "d1-migration-window-v101.mjs": {
+  "suite": "core",
+  "note": "AIR-1096. The shared operator window v101 to v102 for numbered 0102 (owner favourite channels, assigned, not applied; 0101 must already be applied): pins and reference, status, one atomic apply, refusals before any write, lost-response classification."
+ },
+ "channel-favourites.mjs": {
+  "suite": "core",
+  "note": "AIR-1097, ADR 0294. The favourite-channel routes of the built Worker on scratch sqlite: list, idempotent add and remove, guards, the typed 503 before migration 0102."
+ },
+ "migration-0102-channel-favourite.mjs": {
+  "suite": "core",
+  "note": "AIR-1096. Numbered 0102 channel_favourite: refusals (version 100, missing contract, trigger or predecessor object, taken name, repeat), one empty STRICT table only, constraints, no downgrade. Assignment is not an apply GO."
+ },
+ "d1-migration-window-v100.mjs": {
+  "suite": "core",
+  "note": "AIR-1077. The shared operator window v100 to v101 for numbered 0101 (Letterboxd archive import storage, not applied; 0100 must already be applied): pins and reference, status, one atomic apply, refusals before any write, lost-response classification."
+ },
+ "migration-0101-letterboxd-archive-import.mjs": {
+  "suite": "core",
+  "note": "AIR-1077. Numbered 0101 archive import storage: refusals (version 99, missing contract, trigger or predecessor index, taken name, repeat), five STRICT tables, two indexes and one seed row only, a synthetic archive read by the built engine fits, one active job, constraints, no downgrade. Assignment is not an apply GO."
+ },
+ "d1-migration-window-v99.mjs": {
+  "suite": "core",
+  "note": "AIR-946. The shared operator window v99 to v100 for numbered 0100 (catalog_enrichment_state occupancy index, assigned, not applied; 0099 must already be applied): pins and reference, status, one atomic apply, refusals before any write, lost-response classification."
+ },
+ "migration-0100-catalog-enrichment-occupancy-index.mjs": {
+  "suite": "core",
+  "note": "AIR-946. Numbered 0100 occupancy partial index: pin, refusals, rows preserved, no downgrade, the statements the drain and Monitor send use the index with unchanged results. Assignment is not an apply GO."
+ },
+ "d1-migration-window-v98.mjs": {
+  "suite": "core",
+  "note": "AIR-1068. The shared operator window v98 to v99 for numbered 0099 (Notification Center stage 1 tables, assigned, not applied; 0098 must already be applied): pins and reference, status, one atomic apply, refusals before any write, lost-response classification."
+ },
+ "migration-0099-notification-center.mjs": {
+  "suite": "core",
+  "note": "AIR-1068. Numbered 0099 Notification Center stage 1 tables: refusals (version 97, missing contract or trigger, taken name, repeat), five STRICT tables and two indexes only, constraints, no person_subscription, no downgrade. Assignment is not an apply GO."
+ },
+ "d1-migration-window-v97.mjs": {
+  "suite": "core",
+  "note": "AIR-946. The shared operator window v97 to v98 for numbered 0098 (person_key_claim person_id index, assigned, not applied; 0097 must already be applied): pins and reference, status, one atomic apply, refusals before any write, lost-response classification."
+ },
+ "migration-0098-person-key-claim-by-person.mjs": {
+  "suite": "core",
+  "note": "AIR-946. Numbered 0098 person_key_claim person_id index: pin, refusals, claims preserved, no downgrade, and the query plan of the membership writer claim deletes uses the index. Assignment is not an apply GO."
+ },
+ "notification-reconciler.mjs": {
+  "suite": "core",
+  "note": "AIR-1070, ADR 0291. The Notification Center reconciling step on the real migration chain: inert with the flag off, episodes and covered days, silent baseline and rebaseline, anticipated and find, personal facts, merged Films, overlapping passes, the built Worker hourly tick."
+ },
+ "notification-api.mjs": {
+  "suite": "core",
+  "note": "AIR-1072, ADR 0291. The Notification Center routes of the built Worker: inert with the flag off, feed pages, unread count, merged Films, current availability, GET writes nothing, POST guards, read state and settings."
+ },
+ "notification-ui.mjs": {
+  "suite": "core",
+  "note": "AIR-1073, ADR 0291. The Notification Center UI against a mocked API: nothing drawn or written with the flag off, explicit read state, the two type settings, escaping, film.id links; the built Worker serves /notifications only with the flag on."
+ },
  "anticipation-events.mjs": {
   "suite": "core",
   "note": "AIR-1066. One Event per bell change in the same D1 batch: repeats, automatic removal and a lost reply publish nothing more; an Event failure changes nothing."
@@ -1141,10 +1191,6 @@ export const FILES={
  "events-history-tail-inventory.mjs": {
   "suite": "core",
   "note": "AIR-720 read-only tail inventory of events/items/ and events/pub/ for the post-switch check: complete bounded listing, deterministic digests, baseline comparison (added/removed/changed), tampered baselines refused, private exclusive files. Offline fake R2 list client; no D1."
- },
- "events-history-removal-queue-fetch.mjs": {
-  "suite": "core",
-  "note": "AIR-720 G3 fixed-key read-only removal-queue fetch of the Events history import operator: authority probe, identity re-verification, byte cap, strict validation, private exclusive out-file. Offline fake R2 read client and fake D1 reads."
  },
  "events-history-import-driver.mjs": {
   "suite": "core",
@@ -1363,15 +1409,6 @@ export const FILES={
  "personal-control.mjs": {
   "suite": "core"
  },
- "personal-control-import.mjs": {
-  "suite": "core"
- },
- "personal-control-cutover.mjs": {
-  "suite": "core"
- },
- "personal-control-operator-bind.mjs": {
-  "suite": "core"
- },
  "personal-control-support.mjs": {
   "suite": "support",
   "note": "AIR-841 shared fixtures of the Personal Stage C control tests"
@@ -1385,28 +1422,10 @@ export const FILES={
  "personal-baseline.mjs": {
   "suite": "core"
  },
- "personal-baseline-import.mjs": {
-  "suite": "core"
- },
- "personal-baseline-retention.mjs": {
-  "suite": "core"
- },
  "personal-stage-c-route.mjs": {
   "suite": "core"
  },
  "personal-stage-b-route.mjs": {
-  "suite": "core"
- },
- "personal-stage-a-cutover.mjs": {
-  "suite": "core"
- },
- "personal-stage-a-operator-bind.mjs": {
-  "suite": "core"
- },
- "personal-stage-a-listing-bind.mjs": {
-  "suite": "core"
- },
- "personal-stage-a-recovered-cutover.mjs": {
   "suite": "core"
  },
  "personal-stage-a-retirement.mjs": {
@@ -1422,21 +1441,6 @@ export const FILES={
   "suite": "core"
  },
  "personal-diary.mjs": {
-  "suite": "core"
- },
- "personal-diary-import.mjs": {
-  "suite": "core"
- },
- "personal-diary-cutover.mjs": {
-  "suite": "core"
- },
- "personal-diary-recovered-cutover.mjs": {
-  "suite": "core"
- },
- "personal-diary-cutover-operator-bind.mjs": {
-  "suite": "core"
- },
- "personal-diary-production.mjs": {
   "suite": "core"
  },
  "personal-guards.mjs": {
@@ -2633,9 +2637,6 @@ export const FILES={
  "person-search-index-enrichment.mjs": {
   "suite": "core"
  },
- "person-search-index-demotion.mjs": {
-  "suite": "core"
- },
  "person-search-index-writer-bytes.mjs": {
   "suite": "core"
  },
@@ -3273,6 +3274,36 @@ export const FILES={
  "match-hint.mjs": {
   "suite": "core"
  },
+ "mcp-admin-actions.mjs": {
+  "suite": "core"
+ },
+ "mcp-admin-subjects.mjs": {
+  "suite": "core"
+ },
+ "mcp-admin-settings-actions.mjs": {
+  "suite": "core",
+  "note": "AIR-1091: the channel, Catalog Enrichment, identity-work and lid re-check actions of /mcp/site through the built Worker: browser parity, stale, expired and unauthorised calls change nothing."
+ },
+ "mcp-admin-reads.mjs": {
+  "suite": "core"
+ },
+ "mcp-ops-tools.mjs": {
+  "suite": "core"
+ },
+ "mcp-publications.mjs": {
+  "suite": "core"
+ },
+ "mcp-site-programme.mjs": {
+  "suite": "core",
+  "note": "AIR-1087 (ADR 0293). programme_search, watchlist_get, finds_search, events_search on /mcp/site through the built Worker: Madrid evening across DST, paging, negative cases, database unchanged."
+ },
+ "mcp-site-films.mjs": {
+  "suite": "core",
+  "note": "AIR-1086: the Film, Person and taste tools of /mcp/site through the built Worker: parity with the site reads, the unwatched 4+ scenario, typed refusals, no write."
+ },
+ "mcp-site-status.mjs": {
+  "suite": "core"
+ },
  "mcp-tool-call-log.mjs": {
   "suite": "core"
  },
@@ -3369,12 +3400,6 @@ export const FILES={
   "suite": "core"
  },
  "persist-watchlist-tail.mjs": {
-  "suite": "core"
- },
- "person-dictionary-demotion.mjs": {
-  "suite": "core"
- },
- "person-dictionary-demotion-production.mjs": {
   "suite": "core"
  },
  "person-dictionary-retirement.mjs": {
@@ -3566,6 +3591,9 @@ export const FILES={
   "suite": "core",
   "note": "AIR-888 (ADR 0245 P8 offline preparation): the dormant shadow backfill operator protocol (pinned snapshot token, owner envelopes, complete-group journal consumption with a persisted ack) on the real 0064/0068 schema; AIR-924 adds the staged unnumbered ack carrier (populated-predecessor preservation, bypass triggers, applied-vector cost measured as VM-step relations, three-stream resume). Counts are asserted as relations, no wall-clock or ceiling."
  },
+ "prediction-shadow-interim-parity.mjs": {
+  "suite": "core"
+ },
  "prediction-shadow-operator.mjs": {
   "suite": "core",
   "note": "AIR-925 (ADR 0245 P8): the dormant offline cycle (loader dry-run, guarded import, durable ack, bounded catch-up) on the real chain. Counts and refusals are asserted as relations; no wall-clock or ceiling, no production read."
@@ -3691,9 +3719,6 @@ export const FILES={
   "suite": "core"
  },
  "producer-outcome-0038-production.mjs": {
-  "suite": "core"
- },
- "producer-chain-operator.mjs": {
   "suite": "core"
  },
  "programme-freshness.mjs": {
@@ -3922,6 +3947,9 @@ export const FILES={
  "started-d1.mjs": {
   "suite": "core"
  },
+ "started-auto-events-cleanup-d1.mjs": {
+  "suite": "core"
+ },
  "started-finished-d1.mjs": {
   "suite": "core"
  },
@@ -4022,9 +4050,6 @@ export const FILES={
   "suite": "core"
  },
  "viewing.mjs": {
-  "suite": "core"
- },
- "watchlist-card-rating.mjs": {
   "suite": "core"
  },
  "watchlist-chance.mjs": {

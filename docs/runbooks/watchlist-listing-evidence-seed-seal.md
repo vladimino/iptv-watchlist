@@ -1,5 +1,7 @@
 # Watchlist listing evidence: freeze, seed (G2), catch-up and seal (G3) — operator package (AIR-901, prepared offline, nothing run)
 
+> **Finished; do not run.** The capability is `sealed` in production (generation 1, `captured_through` 32, [read on 21 Dec 2026](../evidence/catalog-enrichment/air-815-d7-natural-acceptance-2026-12-21.md)). The text below is the historical operator package and its "nothing run" wording predates the seal. The freeze modules that produced its input bundle are removed (AIR-1039).
+
 **Status: prepared offline; this page authorizes no operation.** The capture capability is installed (G1, migration 0073, [apply evidence](../evidence/d1-migration/air-900-0073-apply-2026-12-10.md)); the seed, catch-up and seal of [ADR 0246](../adr/0246-personal-facts-are-d1-native-relational-facts-by-film-id.md) 7.1 have **not** run. Each write command below is its own exact owner L3 GO, with its own pins, hold point and stop rule; a deploy performs none of them and a code revert changes no data. Before the seal the legacy authority is intact; after it the path is **roll-forward only** (the database fence cannot be removed by a code rollback, and evidence rows are immutable). The states and refusal meanings of the capability are in [Watchlist authority in D1](watchlist-authority-d1.md#listing-evidence-capture-and-seal-adr-0246-node-i7-installed-by-0073-publisher-capture-live-seed-and-seal-not-run); the offline proof is in the [AIR-901 evidence](../evidence/d1-migration/air-901-listing-evidence-offline-2026-12-10.md).
 
 ## 1. The package

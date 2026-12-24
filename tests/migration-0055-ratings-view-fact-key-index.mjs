@@ -77,7 +77,8 @@ assert.equal(version(migrated(54)),54,'the chain through 0054 ends at version 54
 assert.equal(version(migrated(55)),55,'the chain through 0055 ends at version 55');
 assert.ok(objects(migrated(55)).includes('index:'+INDEX),'the chain through 0055 carries the index');
 assert.equal(version(migrated()),migrationHead(),'the full chain ends at the head of the migration manifest');
-assert.ok(objects(migrated()).includes('index:'+INDEX),'the full chain carries the index (a later additive migration keeps it)');
+assert.ok(objects(migrated(102)).includes('index:'+INDEX),'the chain up to 0102 carries the index (the additive migrations after 0055 keep it)');
+assert.ok(!objects(migrated()).includes('index:'+INDEX)&&!objects(migrated()).includes('table:ratings_view'),'0103 (AIR-1040) retires the empty projection table and with it the index');
 const shape=rows(after,"SELECT name,\"unique\" AS uniq,partial FROM pragma_index_list('ratings_view')").find(item=>item.name===INDEX);
 assert.equal(shape.uniq,0,'non-unique');assert.equal(shape.partial,0,'not partial');
 assert.deepEqual(rows(after,"SELECT name FROM pragma_index_info('"+INDEX+"') ORDER BY seqno").map(item=>item.name),['fact_key']);

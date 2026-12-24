@@ -3,8 +3,8 @@
 // for it, which for a route that does not write is nothing. A new writer, a changed writer, a writer that was fixed but not removed from the baseline,
 // and a read route or MCP tool the inventory does not know all fail here. Nothing is mocked to hide a writer: see tests/get-write-audit-lib.mjs.
 import assert from 'node:assert/strict';
-import {loadBundle,buildScenario,Probe,effectsOf,SCENARIOS} from './get-write-audit-lib.mjs';
-import {PAGES,PREFIX_ROUTES,QUERY,SAMPLES,MCP_READ_TOOLS,MCP_WRITE_TOOLS,BASELINE,MCP_BASELINE} from './get-write-baseline.mjs';
+import {loadBundle,buildScenario,Probe,effectsOf,SCENARIOS,AUD,OWNER} from './get-write-audit-lib.mjs';
+import {PAGES,PREFIX_ROUTES,QUERY,SAMPLES,MCP_READ_TOOLS,MCP_WRITE_TOOLS,MCP_PUBLICATION_ARGUMENTS,BASELINE,MCP_BASELINE} from './get-write-baseline.mjs';
 
 const bundle=await loadBundle(),source=bundle.source;
 const probe=Probe(bundle);
@@ -80,8 +80,6 @@ for(const name of names){
   if(write){if(tool.annotations?.readOnlyHint===true)failures.push('MCP write tool '+tool.name+' is annotated readOnlyHint true');continue;}
   const result=await probe.run(scenario,null,{mcp:{name:tool.name,arguments:read.arguments||{}}});
   const found=effectsOf(result);
-  // AIR-683: the bundled diagnosis must reach the reconciler module (its scope exists and its authority gate answers); it is never the 'unavailable.' of a missing scope.
-  if(tool.name==='film_localization_diagnose'&&!/"complete"|film_person_unavailable|Film localization diagnosis unavailable \(/.test(result.body||''))failures.push('film_localization_diagnose does not reach the reconciler in the bundle @ '+name+': '+String(result.body).slice(0,200));
   noMirrorRead(key('MCP',tool.name,name),result);
   observed[key('MCP',tool.name,name)]=found;statuses[key('MCP',tool.name,name)]=result.status;
   const {entry,effects,sql}=baselineFor(MCP_BASELINE,'MCP',tool.name,name),statements=[...new Set(result.statements)];
@@ -95,6 +93,22 @@ for(const name of names){
   if(name==='r2'&&tool.annotations?.readOnlyHint!==true&&!MCP_BASELINE.some(item=>item.routes.includes('MCP '+tool.name)))failures.push('MCP read tool '+tool.name+' is not annotated readOnlyHint true and has no baseline entry: annotate it readOnlyHint true or register its writer');
  }
  for(const registered of [...Object.keys(MCP_READ_TOOLS),...MCP_WRITE_TOOLS])if(!tools.some(tool=>tool.name===registered))failures.push('the registry names the MCP tool '+registered+', which tools/list no longer returns');
+ // AIR-1083 (ADR 0293): the /mcp/site and /mcp/ops publications. Every tool annotated readOnlyHint true is called and must have no effect; a tool module needs no line here.
+ // A tool with required arguments names them in MCP_PUBLICATION_ARGUMENTS of its own entry in the baseline.
+ for(const path of ['/mcp/site','/mcp/ops']){
+  const env={MCP_SITE_ACCESS_AUD:AUD,MCP_OPS_ACCESS_AUD:AUD,ADMIN_OWNER_EMAIL:OWNER};
+  const published=await probe.run(scenario,null,{env,mcp:{path,method:'tools/list'}});
+  assert.equal(published.status,200,path+' answers the audit');
+  for(const tool of JSON.parse(published.body).result.tools){
+   if(tool.annotations?.readOnlyHint!==true)continue;
+   const result=await probe.run(scenario,null,{env,mcp:{path,name:tool.name,arguments:MCP_PUBLICATION_ARGUMENTS[path+' '+tool.name]||{}}});
+   const found=effectsOf(result);
+   // AIR-683: the bundled diagnosis must reach the reconciler module (its scope exists and its authority gate answers); it is never the 'unavailable.' of a missing scope.
+   if(tool.name==='film_localization_diagnose'&&!/"complete"|film_person_unavailable|Film localization diagnosis unavailable \(/.test(result.body||''))failures.push('film_localization_diagnose does not reach the reconciler in the bundle @ '+name+': '+String(result.body).slice(0,200));
+   noMirrorRead(key('MCP '+path,tool.name,name),result);
+   if(result.status!==200||found.length)failures.push(path+' read tool '+tool.name+' @ '+name+' answered '+result.status+' with effects '+JSON.stringify(found));
+  }
+ }
 }
 // AIR-558: GET /api/enrichment/view derives the view index from D1 only (no raw object, no in-memory seed overlay, nothing persisted). In these scenarios the ratings
 // domain is not installed, so the read answers a derivation refusal; whatever it answers, two equal concurrent probes agree, and neither dispatches work nor writes anything.

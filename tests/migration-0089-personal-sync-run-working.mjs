@@ -1,6 +1,7 @@
 // AIR-913 / ADR 0246: numbered 0089, nullable personal_sync_run.working_json. Offline scratch sqlite only.
 // Number 0089 assigned by the Product Owner on 21 Dec 2026. Assignment is not an apply GO. Not applied.
 import assert from 'node:assert/strict';
+import {migrationHead} from './migration-head.mjs';
 import fs from 'node:fs';
 import {migrated, sql} from './prediction-d1-flow-lib.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
@@ -66,7 +67,7 @@ assert.equal(JSON.parse(sql(full, "SELECT working_json FROM personal_sync_run WH
 
 {
  const chain = migrated();
- assert.equal(version(chain), 97);
+ assert.equal(version(chain), migrationHead());
  assert.equal(hasWorking(chain), true);
 }
 

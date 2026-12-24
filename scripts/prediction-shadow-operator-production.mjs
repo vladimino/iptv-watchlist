@@ -32,8 +32,12 @@ export const STAGED = Object.freeze({
   decision: 'film_prediction_reconciliation_decision',
   recoveryCanonicalIndex: 'prediction_recovery_intent_one_active_canonical',
 });
-// Quantity budgets stay hard. `seconds: Infinity` is the wall-clock opt-out so a production --review can finish; restarts cost more than a long pass.
-export const CORPUS_BUDGET = Object.freeze({requests: 20000, statements: 250000, boundValues: 2000000, requestBytes: 256 * 1024 * 1024, seconds: Infinity});
+// Quantity budgets stay hard, sized for the whole corpus with headroom: the 20000 requests of the first pin ended a --commit after 2478 of 5944 Films. `seconds: Infinity` is the wall-clock opt-out.
+export const CORPUS_BUDGET = Object.freeze({requests: 100000, statements: 2000000, boundValues: 20000000, requestBytes: 2 * 1024 * 1024 * 1024, seconds: Infinity});
+// About 750 requests per five minutes. The Cloudflare REST API limit of 1200 is shared with every other call of the same user or token, and it blocks for up to five minutes: a 429 (the request was not executed) is waited out.
+export const CORPUS_MIN_INTERVAL_MS = 400;
+export const CORPUS_RATE_LIMIT_WAITS_MS = Object.freeze([30000, 60000, 120000, 300000, 300000, 300000]);
+export const R2_PREFETCH_PARALLEL = 16;
 // Same bound as scripts/d1-adapter.mjs: four retries after the first attempt. Each attempt is counted against CORPUS_BUDGET.
 export const CORPUS_HTTP_READ_RETRIES = 4;
 export const IDENTITY_READ_STOP = Object.freeze(new Set(['film_person_unavailable', 'canonical_read_unavailable', 'film_person_held', 'identity_moved', 'budget_exceeded']));
@@ -65,7 +69,7 @@ const WRITE_SQL = sql => {
 const statementSql = item => item?.sql || item?.text || '';
 
 export function parseArgs(argv = process.argv.slice(2)) {
-  const out = {mode: 'inert', target: null, confirm: null, bindingDigest: null, tokenDigest: null, manifestDigest: null, operationFile: null, pageLimit: null, maxPages: null, help: false};
+  const out = {mode: 'inert', target: null, confirm: null, bindingDigest: null, tokenDigest: null, manifestDigest: null, operationFile: null, checkpointFile: null, pageLimit: null, maxPages: null, help: false};
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     if (arg === '--help' || arg === '-h') out.help = true;
@@ -78,11 +82,24 @@ export function parseArgs(argv = process.argv.slice(2)) {
     else if (arg === '--token-digest') out.tokenDigest = argv[++i];
     else if (arg === '--manifest-digest') out.manifestDigest = argv[++i];
     else if (arg === '--operation-file') out.operationFile = argv[++i];
+    else if (arg === '--checkpoint-file') out.checkpointFile = argv[++i] || stop('argument_unknown', '--checkpoint-file needs a path');
     else if (arg === '--page-limit') out.pageLimit = Number(argv[++i]);
     else if (arg === '--max-pages') out.maxPages = Number(argv[++i]);
     else stop('argument_unknown', arg);
   }
   return out;
+}
+
+// The import cursor of a stopped or killed --commit: replaced atomically at every page boundary and read back by the next run of the same operation.
+export function checkpointStore(file) {
+  if (!file) return {};
+  return {
+    resume: fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : null,
+    onCheckpoint: checkpoint => {
+      fs.writeFileSync(file + '.tmp', JSON.stringify(checkpoint));
+      fs.renameSync(file + '.tmp', file);
+    },
+  };
 }
 
 export function journalLimitsOf(args) {
@@ -296,7 +313,7 @@ export async function loadCompatibility(db, mapping) {
 
 export function readObjectFrom(r2) {
   const utf8 = text => new TextEncoder().encode(text).length;
-  return async (key, {maxBytes} = {}) => {
+  const read = async (key, maxBytes) => {
     const got = await r2.get(key);
     if (!got) return null;
     if (got.size > maxBytes) {
@@ -307,17 +324,45 @@ export function readObjectFrom(r2) {
     const bytes = utf8(text);
     return {bytes, text: bytes > maxBytes ? null : text};
   };
+  // Bodies of one loader page are fetched ahead in parallel. A failed prefetch is dropped: the ordinary read repeats it and reports the failure.
+  let ahead = new Map();
+  const readObject = async (key, {maxBytes} = {}) => {
+    const held = ahead.get(key);
+    if (held && held.maxBytes === maxBytes) {
+      const got = await held.promise;
+      if (got !== undefined) return got;
+    }
+    return read(key, maxBytes);
+  };
+  readObject.readAhead = async (keys, {maxBytes} = {}) => {
+    ahead = new Map();
+    const queue = [...new Set(keys)];
+    const slots = queue.map(key => {
+      let resolve;
+      ahead.set(key, {maxBytes, promise: new Promise(done => { resolve = done; })});
+      return {key, resolve};
+    });
+    let next = 0;
+    const worker = async () => {
+      while (next < slots.length) {
+        const {key, resolve} = slots[next++];
+        try { resolve(await read(key, maxBytes)); } catch { resolve(undefined); }
+      }
+    };
+    await Promise.all(Array.from({length: Math.min(R2_PREFETCH_PARALLEL, slots.length)}, worker));
+  };
+  return readObject;
 }
 
 export function createCorpusHttpEnv(target, extras = {}) {
   if (!target || typeof target !== 'object') stop('d1_binding_required');
   return createHttpD1Env({
     endpoint: target.endpoint, accountId: target.accountId, apiToken: target.apiToken, databaseId: target.databaseId,
-    budget: CORPUS_BUDGET, retries: CORPUS_HTTP_READ_RETRIES, ...extras,
+    budget: CORPUS_BUDGET, retries: CORPUS_HTTP_READ_RETRIES, minIntervalMs: CORPUS_MIN_INTERVAL_MS, rateLimitWaitsMs: CORPUS_RATE_LIMIT_WAITS_MS, ...extras,
   });
 }
 
-export async function composeCycle({db, readObject, allowWrite = false, journalLimits, mapping = null} = {}) {
+export async function composeCycle({db, readObject, allowWrite = false, journalLimits, mapping = null, progress = null} = {}) {
   const relationalDb = gatedDb(db, {allowWrite});
   const schema = await readSchemaState(relationalDb);
   const loaded = mapping || await loadCycleMapping(relationalDb);
@@ -344,6 +389,7 @@ export async function composeCycle({db, readObject, allowWrite = false, journalL
       readMappingDigest,
       journalLimits,
       loaderLimits: CORPUS_LOADER_LIMITS,
+      ...(progress ? {progress} : {}),
     },
   };
 }
@@ -398,7 +444,7 @@ export function pinCommitOperation(args, operation) {
   return {operation};
 }
 
-export async function runProduction({args, db, readObject, mapping = null, createWriteDb = null, operation = null} = {}) {
+export async function runProduction({args, db, readObject, mapping = null, createWriteDb = null, operation = null, progress = null} = {}) {
   if (!args || args.mode === 'inert') return {kind: 'inert', wrote: false, problem: 'inert', detail: 'default invocation writes nothing and reads no corpus'};
   if (args.mode === 'status') {
     requireTarget(args);
@@ -419,8 +465,8 @@ export async function runProduction({args, db, readObject, mapping = null, creat
     const inventoryIdentity = await L.readInventoryIdentity(peekDb);
     // A fresh HTTP env (new CORPUS_BUDGET.requests counter). Do not pass a review mapping: that would echo the digest and skip the live holder pin.
     const writeDb = typeof createWriteDb === 'function' ? await createWriteDb() : db;
-    const writable = await composeCycle({db: writeDb, readObject, allowWrite: true, journalLimits: limits});
-    const committed = await OP.runOfflineCycle({...writable.ctx, commit: true, consume: true, operation: bound.operation, inventoryIdentity});
+    const writable = await composeCycle({db: writeDb, readObject, allowWrite: true, journalLimits: limits, progress});
+    const committed = await OP.runOfflineCycle({...writable.ctx, commit: true, consume: true, operation: bound.operation, inventoryIdentity, ...checkpointStore(args.checkpointFile)});
     return {kind: 'commit', wrote: committed.wrote === true, mappingDigest: writable.mapping.mappingDigest, result: committed};
   }
   const composed = await composeCycle({db, readObject, allowWrite: false, journalLimits: limits, mapping});
@@ -441,10 +487,10 @@ function usage() {
   node scripts/prediction-shadow-operator-production.mjs
   node scripts/prediction-shadow-operator-production.mjs --status --target iptv
   node scripts/prediction-shadow-operator-production.mjs --review --target iptv --confirm review
-  node scripts/prediction-shadow-operator-production.mjs --commit --target iptv --confirm shadow-write --binding-digest HEX --operation-file review.json
+  node scripts/prediction-shadow-operator-production.mjs --commit --target iptv --confirm shadow-write --binding-digest HEX --operation-file review.json [--checkpoint-file import.checkpoint.json]
   Optional: --token-digest HEX --manifest-digest HEX
   Optional: --page-limit N --max-pages N (both, else journal consume defaults to 50/20; not L3 GO pins)
-Writes only through runOfflineCycle, and only after a later L3 GO names the binding. --commit pins that binding against the reviewed operation; it does not remint a live inner review or identity after composeCycle. This script applies no schema.`;
+Writes only through runOfflineCycle, and only after a later L3 GO names the binding. --commit pins that binding against the reviewed operation; it does not remint a live inner review or identity after composeCycle. --checkpoint-file keeps the import cursor: rerun the same --commit with the same file to continue after the last finished page. This script applies no schema.`;
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url))) {
@@ -458,7 +504,10 @@ if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(fileURLToP
     if (args.mode === 'review') requireReviewConfirm(args);
     if (args.mode === 'commit') requireCommitGo(args);
     const handles = await productionHandles();
-    const out = await runProduction({args, ...handles});
+    // stderr only: stdout stays the one JSON document that --operation-file reads
+    const started = Date.now();
+    const progress = ({films, costs}) => console.error(JSON.stringify({films, committed: costs.committed, replay: costs.replay, refused: costs.refused, seconds: Math.round((Date.now() - started) / 1000)}));
+    const out = await runProduction({args, ...handles, progress});
     console.log(JSON.stringify(out, null, 2));
     process.exit(out.problem ? 2 : 0);
   } catch (error) {

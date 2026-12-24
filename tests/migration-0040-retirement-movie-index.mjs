@@ -4,7 +4,7 @@
 //  - 0040 changes no data: a full dump of a populated synthetic ledger before and after differs only by the index and the schema_contract row;
 //  - the real IDENTITY_SNAPSHOT_SQL (requested and claimed movie ids, hits and misses): before, the ledger is scanned; after, it is SEARCHed by the new index;
 //    the snapshot returns the same row;
-//  - retirement and restore parity of the legacy readers by movie id (canonical-catalog-reader, canonical-letterboxd-claim) and by film id;
+//  - retirement and restore parity of the legacy readers by movie id (canonical-catalog-reader) and by film id;
 //  - the append-only triggers of 0016 still refuse update and delete.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -20,7 +20,8 @@ const exec=(file,text)=>{const result=run(file,text);if(result.status!==0)throw 
 const rows=(file,text)=>{const result=sqliteSync(['-json','-bail',file],{input:text+';',encoding:'utf8',maxBuffer:1<<28});if(result.status!==0)throw new Error(result.stderr);const out=String(result.stdout).trim();return out?JSON.parse(out):[];};
 const version=file=>Number(rows(file,'SELECT version FROM schema_contract WHERE id=1')[0].version);
 const objects=file=>rows(file,"SELECT type,name FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' ORDER BY type,name").map(item=>item.type+':'+item.name);
-const RETIRED=['table:identity_assertion','table:identity_rule_version','table:identity_application'];// retired by 0054 (AIR-625), empty in production
+const RETIRED=['table:identity_assertion','table:identity_rule_version','table:identity_application',// retired by 0054 (AIR-625), empty in production
+ 'table:ratings_view','table:ratings_document','index:ratings_view_fact_key'];// retired by 0103 (AIR-1040), empty in production
 let copies=0;
 const copyOf=(file,name)=>{const target=file.replace(/\.sqlite$/,'-'+name+'-'+(copies++)+'.sqlite');fs.copyFileSync(file,target);return target;};
 const dump=file=>{const result=sqliteSync([file,'.dump'],{encoding:'utf8',maxBuffer:1<<30});if(result.status!==0)throw new Error(result.stderr);return String(result.stdout).split('\n');};
@@ -129,10 +130,9 @@ assert.deepEqual(decisions(cases.miss),[]);assert.deepEqual(decisions(cases.empt
 // ---- 4. legacy readers: retirement and restore parity --------------------------------------------------------------------------------------------------
 const source=(file,pattern)=>pattern.exec(fs.readFileSync(file,'utf8'))[1];
 const CATALOG=source('src/canonical-catalog-reader.js',/const RETIREMENT_SQL="([^"]+)";/);
-const CLAIM=source('src/canonical-letterboxd-claim.js',/const RETIRED_SQL="([^"]+)";/);
 const BY_FILM='SELECT * FROM tmdb_retirement_decision WHERE film_id=? ORDER BY seq';
 const movies=['1','2','5','6','8','11','1000','2000','2001','999999'];
-for(const statement of [CATALOG,CLAIM])for(const movie of movies){
+for(const statement of [CATALOG])for(const movie of movies){
  const text=statement.replace('?',q(movie));
  assert.deepEqual(rows(after,text),rows(before,text),movie);
  assert.deepEqual(ledgerScan(plan(after,text)),[],'the movie-id reader is index-served after 0040: '+movie);

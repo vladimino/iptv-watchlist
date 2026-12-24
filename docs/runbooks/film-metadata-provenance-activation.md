@@ -1,5 +1,7 @@
 # Film metadata provenance: activation (`off → enforce`) and hold (`enforce → hold`)
 
+> **MCP location ([AIR-1093](https://trello.com/c/NECmexXs)):** `epg_pipeline_status` is on [`/mcp/ops`](../reference/api/mcp.md#mcpops-operators-and-diagnostics) (connector `IPTV MCP Ops`), not on `/mcp`.
+
 [AIR-636](https://trello.com/c/0jJADYxg) (card PVE) · [ADR 0214](../adr/0214-film-metadata-per-field-provenance.md) decisions 11, 13 and 15 · language policy [ADR 0224](../adr/0224-russian-first-catalog-metadata.md).
 
 **Nothing on this page authorizes a production operation.** Each transition is an owner L3 production operation with its own GO and readback ([authorization](../process/authorization-and-escalation.md)). This page is a contract, not a status: read the present mode, revision, deployment and instance state live. This runbook implements the accepted ADR 0214 decision 15 and adds no policy, writer, flag, Task or control infrastructure. If a required condition cannot be established, **stop the activation, name the exact gap, and let every other branch, PR, review and unrelated operation continue**; a change to the accepted drain criterion itself is a narrow owner decision, never a silent relaxation.

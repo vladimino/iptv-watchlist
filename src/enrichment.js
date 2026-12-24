@@ -2890,7 +2890,7 @@ function footerMetadataProjection(metadata){
 async function footerViewIndex(env,docs){
  // ADR 0183 / AIR-558: the index is always derived from D1 and the raw object is never read. The authority is checked again after the read.
  // Live Ratings overlay: PK IN of the published keys that were actually read (overlayFindsRatings), then
- // overlayFactView of fact-bearing ratings_view rows so collection totals stay live when the EPG pin
+ // overlayFactView of the fact-bearing Personal rows so collection totals stay live when the EPG pin
  // failed and programme/watchlist are absent. A world without viewItems keeps derivedViewIndex.
  let derived;
  if(docs&&typeof overlayFindsRatings==='function'&&typeof findsRatingsOverlayReady==='function'&&findsRatingsOverlayReady()){
@@ -2904,12 +2904,20 @@ async function footerViewIndex(env,docs){
  if(!stillOpen){const error=new Error('footer_index_authority_moved');error.code='footer_index_authority_moved';throw error;}
  return footerIndexProjection(Object.fromEntries(Object.entries(derived).map(([id,item])=>[id,footerPick(item,FOOTER_INDEX_FIELDS)])));
 }
+// The Personal keys and facts of the `film_id` readers (footer index, enrichment view): the watched and rated Films of the relational Personal facts under their trusted keys, from the reader the legacy footer uses
+// (`RatingsD1.overlayFactView`, pages of 300). `derivedViewIndex({ratingsOnly:true})` holds no fact: it is the gate, asked before and after the pages, so a Ratings domain that is not open or a recorded Stage A
+// flip that is not open refuses with its typed code and is never counted as "no facts".
+async function personalFactIndex(env){
+ const index=await RatingsD1.overlayFactView(env,await derivedViewIndex(env,{ratingsOnly:true}));
+ await derivedViewIndex(env,{ratingsOnly:true});
+ return index;
+}
 // AIR-921 (ADR 0245 P17e): the footer's view index at the `film_id` route. The candidates are the published programme, catalog and watchlist ids (with each catalog Film's TMDB key) and every Personal key;
 // their prediction facts are read through the view scope (the shared identity proof, the 0064 tables by canonical film.id, one route observation) and the Personal facts come from the Ratings domain. A key with
 // neither fact is not listed. The projection is the legacy footer projection, so every block reads the same fields on both routes.
 async function canonicalFooterIndex(env,scope,documents,stages=null){
  const started=Date.now(),timings={};
- const personal=await derivedViewIndex(env,{ratingsOnly:true});
+ const personal=await personalFactIndex(env);
  if(stages)stages.index_personal=Date.now()-started;
  const keys=new Set([...canonicalIdentityIds(documents),...Object.keys(personal||{})]);
  for(const doc of documents)if(doc&&typeof doc==='object'&&!Array.isArray(doc.films))for(const item of Object.values(doc))if(/^[1-9]\d{0,11}$/.test(String(item?.tmdbId??'')))keys.add('tmdb_'+item.tmdbId);
@@ -4847,9 +4855,9 @@ async function enrichmentView(env,request){
  const scope=typeof PredictionViewRead!=='undefined'?await PredictionViewRead.select(env):null;
  if(scope&&!scope.legacy)return canonicalEnrichmentView(env,scope);
  const pinned=await pinEpg(env);
- // AIR-903. Do not page prediction_fingerprint / ratings_view (`film_id>?` / `alias_id>?`) for this GET,
+ // AIR-903. Do not page prediction_fingerprint (`film_id>?`) or the whole Personal key set for this GET,
  // and do not dump epg/discovered-films.json, composeWatchlistRead, the completed programme
- // catalogFilms, sealed programme members, or overlayFactView of every fact-bearing ratings_view
+ // catalogFilms, sealed programme members, or overlayFactView of every fact-bearing Personal key
  // row. Overlay the filtered `readFindsPage` as GET /api/catalog/available (window, channel/genre/
  // credits, period/lastChance, Finds floor, LIMIT ~16) UNION current Watchlist lids (indexed
  // watchlist_member when D1 live, else published watchlist.json; plus verified movie TMDB holders
@@ -4892,7 +4900,7 @@ async function enrichmentView(env,request){
  // Overlay IN is the Finds page UNION current lids (or lids alone when there is no published D1
  // page / startedOnly). Genre SEARCH follows that union on the live overlay. The fixture
  // derivedViewIndex seam still lists planted keys, so it needs programme.json genres; that is
- // not a ratings_view dump and not sealed programme members.
+ // not a dump of every Personal key and not sealed programme members.
  const genreReport=d1Page||liveOverlay?programme:(await loadJSON(pinned,'programme.json'))||programme;
  const films=await viewGenreFilms(pinned,freshness,genreReport,index,{lids:memberIds,screenOnly:true});
  const holders=new Map();
@@ -4966,7 +4974,7 @@ async function canonicalEnrichmentView(env,scope){
  await scope.still();
  return body;
 }
-async function personalViewIndex(env){return overlayRatingsSeed(await derivedViewIndex(env,{ratingsOnly:true}));}
+async function personalViewIndex(env){return overlayRatingsSeed(await personalFactIndex(env));}
 const predictionBenchmarkKey=id=>ENRICHMENT_KEY+'benchmarks/'+encodeURIComponent(id)+'.json';
 async function predictionBenchmarkStart(env){
  const [profile,index,report,catalog]=await Promise.all([loadJSON(env,profileKey),loadJSON(env,ENRICHMENT_KEY+'view-index.json'),loadJSON(env,'programme.json'),loadJSON(env,'epg/discovered-films.json')]);if(!profile)return json({error:'No profile'},409);
