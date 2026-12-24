@@ -317,7 +317,7 @@ function adminError(error,status){return json({error},status);}
 // snapshot search stay. SEARCH: the reader's own answer, body and status unchanged (`film-search/1`), so Admin and Main receive one contract for one request.
 async function adminCanonicalSearch(env,url){
  if(typeof FilmSearchReader==='undefined'||typeof FilmSearchReader.filmSearchResponse!=='function')return json({contract:'film-search/1',error:{code:'unavailable',reason:'reader_unloaded'}},503);
- const answered=await FilmSearchReader.filmSearchResponse(env,Object.fromEntries(url.searchParams.entries()));
+ const answered=await FilmSearchReader.filmSearchResponse(env,Object.fromEntries(url.searchParams.entries()),{availability:(searchEnv,options)=>AvailabilityReader.openAvailabilityWindow(searchEnv,options)});
  return json(answered.body,answered.http);
 }
 // ---- the review record (AIR-1027, ADR 0273 slice S5): a point read of one Film, never the programme snapshot ----

@@ -383,10 +383,10 @@ const canonOf=(file,run='run-1')=>rows(file,`SELECT film_id,channel_id,canonical
  assert.match(text,/published_epg_show_unbound_tmdb/,'the tmdb unbound probe seeks its partial index');
  assert.match(text,/published_epg_show_reference_less/,'the reference-less probe seeks its partial index');
  assert.match(text,/published_epg_show_by_film/,'the by-film rows seek the by-film partial index');
- // dormant: the reader holds no write SQL, no route names it, legacy consumers unchanged
+ // the reader holds no write SQL, the Worker reaches it only as the dependency of the Film search (AIR-856), legacy consumers unchanged
  const source=fs.readFileSync('src/availability-reader.js','utf8').replace(/\/\/.*$/gm,'');
  assert.ok(!/\b(INSERT INTO|UPDATE\s+\w+\s+SET|DELETE FROM|REPLACE INTO)\b/.test(source),'the reader is read-only');
- assert.ok(!fs.readFileSync('src/worker.js','utf8').includes('AvailabilityReader'),'no route calls the dormant reader');
+ assert.deepEqual(fs.readFileSync('src/worker.js','utf8').match(/AvailabilityReader\.\w+/g),['AvailabilityReader.openAvailabilityWindow'],'the Worker reaches the reader only for the Film search dependency');
  assert.ok(!fs.readFileSync('src/film-aggregate.js','utf8').includes('availability-reader'),'the legacy aggregate bridge is untouched');
 }
 console.log('availability-reader: all sections passed');
