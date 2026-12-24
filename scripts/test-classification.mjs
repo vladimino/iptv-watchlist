@@ -3234,6 +3234,9 @@ export const FILES={
  "mcp-admin-reads.mjs": {
   "suite": "core"
  },
+ "mcp-ops-tools.mjs": {
+  "suite": "core"
+ },
  "mcp-publications.mjs": {
   "suite": "core"
  },
