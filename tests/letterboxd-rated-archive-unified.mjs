@@ -32,7 +32,7 @@ const checkOf=(over={})=>({fetched:{html:REAL,landing:LANDING},detail:{detail:DE
 const sub=(from,to,html=REAL)=>{assert.ok(html.includes(from),'fixture contains '+from);return html.replace(from,to);};
 const classify=(item= itemOf(),check=checkOf(),over={})=>classifyRatedArchiveCheck(item,check,{tools,now:()=>AT,...over});
 
-// ===== 1. wired surface: bundled only behind the rated step, closed exports =====
+// ===== 1. wired surface: imported only by the import job, closed exports =====
 {
  assert.deepEqual(Object.keys(ADAPTER).sort(),['RATED_UNIFIED_ROUTE','RATED_UNIFIED_SOURCE','admitRatedArchiveUnified','classifyRatedArchiveCheck','ratedArchiveEvidence','ratedLegacyRoot'].sort());
  assert.equal(RATED_UNIFIED_ROUTE,'letterboxd_rated_archive');
@@ -40,12 +40,12 @@ const classify=(item= itemOf(),check=checkOf(),over={})=>classifyRatedArchiveChe
  assert.equal(/\bfetch\s*\(|XMLHttpRequest|WebSocket|setTimeout|setInterval|globalThis\.fetch/.test(source.replace(/\/\/.*$/gm,'')),false,'the adapter makes no request of its own and starts no timer');
  assert.equal(source.includes('film_identity_evidence'),false,'the adapter names no ledger table (the ledger-owned helpers speak for it)');
  const importers=fs.readdirSync('src',{recursive:true}).filter(file=>String(file).endsWith('.js')&&/from\s+['"][^'"]*letterboxd-rated-archive-unified/.test(fs.readFileSync(path.join('src',String(file)),'utf8')));
- assert.deepEqual(importers,['letterboxd-archive-job.js'],'only the archive import job (AIR-1079) imports the adapter; the bundled step reaches it by its scoped global');
+ assert.deepEqual(importers,['letterboxd-archive-job.js'],'only the archive import job (AIR-1079) imports the adapter; the bundle reaches it by its scoped global');
  const build=fs.readFileSync('build.mjs','utf8');
  assert.ok(build.includes("scopedImports('src/letterboxd-rated-archive-unified.js','LetterboxdRatedArchiveUnified'"),'the adapter is bundled by scopedImports');
  assert.ok(build.includes("scopedImports('src/film-admission-unified.js','FilmAdmissionUnified'"),'the unified coordinator is bundled by scopedImports');
  const users=fs.readdirSync('src',{recursive:true}).filter(file=>String(file).endsWith('.js')&&fs.readFileSync(path.join('src',String(file)),'utf8').includes('LetterboxdRatedArchiveUnified')).map(file=>'src/'+String(file).replaceAll('\\','/'));
- assert.deepEqual(users,['src/letterboxd-rated-candidates.js'],'only the rated step reaches the adapter global');
+ assert.deepEqual(users,[],'no module reaches the adapter global: the rated step is deleted');
 }
 
 // ===== 2. the accepted proof of the item's own code, on the real markup =====
