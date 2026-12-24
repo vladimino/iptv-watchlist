@@ -3886,6 +3886,9 @@ export const FILES={
  "started-d1.mjs": {
   "suite": "core"
  },
+ "started-auto-events-cleanup-d1.mjs": {
+  "suite": "core"
+ },
  "started-finished-d1.mjs": {
   "suite": "core"
  },

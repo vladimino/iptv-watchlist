@@ -925,7 +925,7 @@ async function catalogAvailableRoute(env,request){
   // membership and personal facts in SQL, then identity SEARCH is the page TMDB ids. The R2 path
   // still reads the generation programme document.
   programmeRead=d1Page?Promise.resolve({runId:pinnedRunId,films:[],stats:{}}):pinnedRunId?generationCopy('programme.json'):loadJSON(env,'programme.json');
-  if(availablePageEmpty(query)){
+  if(availablePageEmpty(query,d1Page)){
    if(d1Page)return json(emptyAvailableAnswer(pinnedRunId,true,now));
    programme=await programmeRead;
    if(pinnedRunId&&(!programme||programme.runId!==pinnedRunId))return json({error:'Programme generation is not in place'},409);
@@ -960,6 +960,13 @@ async function catalogAvailableRoute(env,request){
     try{items=await FilmAnticipation.listAnticipated(env);}
     catch{logFindsStage(findsStage,'error');return json({error:'anticipated_unavailable',code:'anticipated_unavailable'},503);}
     query.anticipatedShowIds=items.flatMap(item=>item.ids.filter(id=>/^tmdb_[1-9]\d*$/.test(id)));
+   }
+   // «Недосмотрено» cuts the show Films before the page LIMIT the same way, so a marked find outside the first page is not lost.
+   if(query.startedOnly){
+    let ids;
+    try{const marked=await startedFilms(env);ids=[...marked,...await startedAliases(env,marked)].filter(id=>/^tmdb_[1-9]\d*$/.test(id));}
+    catch{logFindsStage(findsStage,'error');return json({error:STARTED_UNAVAILABLE,code:'started_unavailable'},503);}
+    query.anticipatedShowIds=query.anticipatedShowIds?query.anticipatedShowIds.filter(id=>ids.includes(id)):ids;
    }
    try{
     const page=await PublishedEpg.readFindsPage(env,findsPageInput(publication,query,now,predictionScope));
@@ -1216,8 +1223,9 @@ function availablePageQuery(request){
   person:!!(actors.length||directors.length)
  };
 }
-function availablePageEmpty(query){
- return !!query&&(query.startedOnly||query.viewing==='rewatch'||query.minActualRating!=null);
+// «Недосмотрено» is a cut of the D1 page; without that path the Finds answer stays empty under it.
+function availablePageEmpty(query,d1Page){
+ return !!query&&(query.startedOnly&&!d1Page||query.viewing==='rewatch'||query.minActualRating!=null);
 }
 function emptyAvailableAnswer(programmeRunId,pinned,now){
  const from=now-CATALOG_ARCHIVE_MS,to=now+CATALOG_FUTURE_MS;
@@ -1697,6 +1705,9 @@ async function presentEventFilmTitles(env,events){
    const year=titles.years instanceof Map?titles.years.get(ref.key):undefined;
    if(ref.eventType==='ratings'&&!Number.isInteger(ref.film.year)&&Number.isInteger(year))ref.film.year=year;
    const title=titles.get(ref.key);
+   // The mark's Event links the canonical Film page: the proven Film id travels with the response only (the stored Event is unchanged).
+   const filmId=(ref.eventType==='started'||ref.eventType==='unstarted')&&titles.films instanceof Map?titles.films.get(ref.key):null;
+   if(filmId)ref.film.filmId=filmId;
    if(typeof title==='string'&&title)ref.film.title=title;
    const blank=!(typeof ref.film.title==='string'&&ref.film.title.trim());
    const state=titles.states instanceof Map?titles.states.get(ref.key):null;
@@ -1779,14 +1790,14 @@ async function commitStartedMark(env,{previous,mark,filmId}){
  if(typeof StartedEventsD1==='undefined'){
   if(previous?.lastEvent)await writeEvent(env,previous.lastEvent);
   const committed=await StartedD1.commitMark(env,{expectedRev:previous?previous.rev:0,mark});
-  if(committed.ok)await writeEvent(env,mark.lastEvent);
+  if(committed.ok&&mark.lastEvent)await writeEvent(env,mark.lastEvent);
   return committed.ok?{ok:true}:{ok:false,stage:'commit',reason:committed.reason};
  }
  return StartedEventsD1.commitMarkVisible(env,{previous,mark,filmId,legacyWrite:event=>writeEvent(env,event)});
 }
 // AIR-1035: «Начал просмотр» set or unset is a change of the Film; a mark whose Film no longer resolves has none.
 async function touchStarted(env,lookup){if(lookup.state==='found'&&lookup.film.filmId&&typeof PersonalUpdated!=='undefined')await PersonalUpdated.touchFilm(env,lookup.film.filmId,new Date().toISOString());}
-// The hourly tick's clear of marks finished by a viewing or rating that ARRIVED in the last 72 hours (src/started-finished-d1.js): the ordinary `unstarted` write of each, bound to the
+// The hourly tick's clear of marks finished by a viewing or rating that ARRIVED in the last 72 hours (src/started-finished-d1.js): the `unstarted` write of each with `finished` (no Event), bound to the
 // startedAt that was compared, so a mark pressed anew meanwhile survives. Idempotent; a failed clear is tried again by the following ticks and never reaches another job of the tick.
 const FINISHED_ARRIVAL_MS=72*3600000;
 async function clearFinishedStartedMarks(env,{now=Date.now()}={}){
@@ -1794,12 +1805,15 @@ async function clearFinishedStartedMarks(env,{now=Date.now()}={}){
  const found=await StartedFinished.finishedStartedMarks(env,{arrivedSince:new Date(now-FINISHED_ARRIVAL_MS).toISOString()});
  let failed=found.ok?0:1;
  for(const mark of found.marks||[]){
-  try{if(!(await setStarted(env,{id:mark.id,started:false},{onlyStartedAt:mark.startedAt})).ok)failed++;}catch{failed++;}
+  try{if(!(await setStarted(env,{id:mark.id,started:false,finished:true},{onlyStartedAt:mark.startedAt})).ok)failed++;}catch{failed++;}
  }
  if(failed||found.marks?.length)console.log(JSON.stringify({event:'started_finished_clear',found:found.marks?.length??0,failed}));
 }
 async function setStarted(env,body,{onlyStartedAt}={}){
  if(typeof body.id!=='string'||!/^[a-zA-Z0-9_-]{1,80}$/.test(body.id)||typeof body.started!=='boolean')return json({error:'Invalid film or state'},400);
+ // `finished` is the AUTOMATIC removal of a mark a viewing has finished: no Event, no toast, and no witness that a later request could publish. The owner's own press never sends it.
+ const silent=body.finished===true;
+ if(silent&&body.started)return json({error:'Invalid film or state'},400);
  // AIR-549 stage 2: the store is chosen by the Started marker of this request. A marker that cannot be read, or a held one, refuses the write before any read of a Film or any write; there is no R2 fallback after `d1`.
  const authority=await startedAuthority(env);
  if(authority.state==='closed')return json({error:STARTED_UNAVAILABLE},503);
@@ -1823,6 +1837,7 @@ async function setStarted(env,body,{onlyStartedAt}={}){
  for(let attempt=0;;attempt++){
   const wasStarted=!!previous&&previous.started!==false;
   if(onlyStartedAt!==undefined&&(!wasStarted||previous.startedAt!==onlyStartedAt))return json({id:body.id,skipped:true});
+  if(silent&&!wasStarted)return json({id:body.id,skipped:true});
   // Same state: the stored last event is delivered again under its own key; the mark is not rewritten and the title is not read again.
   if(wasStarted===body.started){const repeated=await repeatStartedEvent(env,previous);if(!repeated.ok)return startedEventsRefusal(repeated);return json({id:body.id,started:body.started});}
   // Only a new mark needs a resolvable identity. Removing an existing mark (`unstarted`) never creates or switches an identity.
@@ -1845,19 +1860,19 @@ async function setStarted(env,body,{onlyStartedAt}={}){
   const label=found&&!reassigned?(found.titleState==='title_conflict'||found.titleState==='unavailable'||(found.titleState==='title_missing'&&found.titleFallback)?null:(found.title||'Фильм')):null;
   const named=found&&!reassigned?{id:body.id,title:label,year:found.year,...(found.tmdb?{tmdb:found.tmdb}:{})}:null;
   const described=named?eventFilm(named):last||{id:body.id,title:'Фильм',year:null};
-  const at=new Date().toISOString(),event={id:crypto.randomUUID(),type:body.started?'started':'unstarted',at,film:named&&label===null?{...described,title:null}:described,...(d1&&typeof publicationAdmits==='function'&&publicationAdmits(env)?{pub:2}:{})};
+  const at=new Date().toISOString(),event=silent?null:{id:crypto.randomUUID(),type:body.started?'started':'unstarted',at,film:named&&label===null?{...described,title:null}:described,...(d1&&typeof publicationAdmits==='function'&&publicationAdmits(env)?{pub:2}:{})};
   if(!d1){
    // An R2 object write has no compare-and-swap: the marker is read once more right before it, so a request admitted before an import hold or the activation answers 503 instead of writing.
    const again=await startedAuthority(env);
    if(again.state==='closed'||again.state==='d1')return json({error:STARTED_UNAVAILABLE},503);
    if(again.writes==='held')return json({error:STARTED_READ_ONLY},503);
    await env.BUCKET.put(key,JSON.stringify({id:body.id,started:body.started,startedAt:body.started?at:null,lastEvent:event}),{httpMetadata:{contentType:'application/json'},customMetadata:{started:String(body.started)}});
-   await writeEvent(env,event);await touchStarted(env,lookup);return json({id:body.id,started:body.started});
+   if(event)await writeEvent(env,event);await touchStarted(env,lookup);return json({id:body.id,started:body.started});
   }
   // A transition must never overwrite an event that may not have reached the journal: the stored event is delivered first (an idempotent write under its own id). If that delivery fails the
   // request fails and nothing is committed, so the earlier transition stays recoverable and is never replaced unwritten. The new Event is delivered after the mark commit; a request that dies in between is
   // repaired by the same-state repeat above. The verified canonical film id of THIS transition travels with the witness (undefined = inherit the earlier proof, as the adapter documents).
-  const committed=await commitStartedMark(env,{previous,mark:{id:body.id,started:body.started,startedAt:body.started?at:null,lastEvent:event},filmId:named&&found?found.filmId:undefined});
+  const committed=await commitStartedMark(env,{previous,mark:{id:body.id,started:body.started,startedAt:body.started?at:null,lastEvent:event},filmId:event&&named&&found?found.filmId:undefined});
   if(committed.ok){await touchStarted(env,lookup);return json({id:body.id,started:body.started});}
   if(committed.stage==='commit'&&committed.reason==='conflict'&&attempt<2){
    // Another request committed this id first: decide again on the state it left. A same-state winner turns this request into the idempotent repeat of the winner's event.
@@ -1868,6 +1883,35 @@ async function setStarted(env,body,{onlyStartedAt}={}){
   if(committed.stage&&committed.stage!=='commit')return startedEventsRefusal(committed);
   return json({error:committed.reason==='writes_held'?STARTED_READ_ONLY:STARTED_UNAVAILABLE},503);
  }
+}
+// The Film page, the Finds and programme cards name one Film by different ids. Under the D1 store the request's id is translated to ONE mark id of its Film: the id a live
+// mark already has, else the Film's Letterboxd id, else `tmdb_<n>`; so one Film never gets two marks, and «off» clears whichever it has. An id whose Film is not proven goes on unchanged.
+async function setStartedForFilm(env,body){
+ // The automatic clear (`finished`) names the one mark it compared and goes on unchanged.
+ if(body.finished===true||typeof body.id!=='string'||body.id.length>206||typeof body.started!=='boolean'||typeof CanonicalCatalogReader==='undefined'||typeof CanonicalCatalogReader.startedFilmSpellings!=='function')return setStarted(env,body);
+ const authority=await startedAuthority(env);
+ if(authority.state!=='d1'||authority.writes!=='open')return setStarted(env,body);
+ let film;
+ try{film=(await CanonicalCatalogReader.startedFilmSpellings(env,[body.id])).get(body.id);}catch{return /^[a-zA-Z0-9_-]{1,80}$/.test(body.id)?setStarted(env,body):json({error:STARTED_UNAVAILABLE},503);}
+ if(!film)return setStarted(env,body);
+ const spellings=film.ids.filter(id=>/^[a-zA-Z0-9_-]{1,80}$/.test(id)),marked=[];
+ for(const id of new Set([body.id,...spellings])){
+  if(!/^[a-zA-Z0-9_-]{1,80}$/.test(id))continue;
+  const read=await StartedD1.readMark(env,id);
+  if(!read.ok)return json({error:STARTED_UNAVAILABLE},503);
+  if(read.mark&&read.mark.started!==false)marked.push(id);
+ }
+ const own=spellings.find(id=>!id.startsWith('tmdb_'))||spellings[0]||body.id;
+ for(const id of marked.length?(body.started?marked.slice(0,1):marked):[own]){
+  const response=await setStarted(env,{id,started:body.started});
+  if(!response.ok)return response;
+ }
+ return json({id:body.id,started:body.started});
+}
+// The other spellings of each marked Film (GET /api/started `aliases`), so a card under any of its ids shows the mark. None when the Film claims cannot be read.
+async function startedAliases(env,ids){
+ if(!ids.length||typeof CanonicalCatalogReader==='undefined'||typeof CanonicalCatalogReader.startedFilmSpellings!=='function')return [];
+ try{return [...new Set([...(await CanonicalCatalogReader.startedFilmSpellings(env,ids)).values()].flatMap(film=>film.ids))].filter(id=>!ids.includes(id));}catch{return [];}
 }
 // A failure of the ingest never masks the error that caused it: a superseded failure (an older attempt) and a storage error are logged and dropped.
 async function recordCheckpointIngestFailure(env,attempt,lastSuccessAt){
@@ -3773,8 +3817,8 @@ async function routeRequest(request,env,execution){
   if(url.pathname==='/api/letterboxd/ratings/executor'&&request.method==='POST'){let body;try{body=await request.json();}catch{return json({error:'Invalid JSON'},400);}const reply=await RatingsOrchestration.handle(env,body);return json(reply.body,reply.status);}
   if(url.pathname==='/api/events'&&request.method==='GET'){const cursor=url.searchParams.get('cursor'),after=url.searchParams.get('after');if(cursor&&cursor.length>4000)return json({error:'Invalid cursor'},400);if(after!=null&&cursor)return json({error:'Invalid cursor'},400);try{return json(await eventPage(env,cursor,after));}catch(error){if(error?.code==='invalid_cursor')return json({error:'Invalid cursor'},400);if(error?.code==='event_publication_unavailable'||error?.code==='event_payload_unreadable')return json({error:'Events are not readable right now',code:error.code},503,{'Retry-After':'1'});throw error;}}
   if(url.pathname==='/api/events/bootstrap'&&request.method==='POST'){let boot;try{boot=await bootstrapEvents(env);}catch(error){if(error instanceof StartedStorageError)return json({error:STARTED_UNAVAILABLE},503);if(error?.code==='event_publication_unavailable')return json({error:'Events are not readable right now',code:error.code},503,{'Retry-After':'1'});throw error;}return json(boot==='retired'?{ok:true,retired:true}:{ok:true});}
-  if(url.pathname==='/api/started'&&request.method==='GET'){try{return json({ids:await startedFilms(env)});}catch(error){if(error instanceof StartedStorageError)return json({error:STARTED_UNAVAILABLE},503);throw error;}}
-  if(url.pathname==='/api/started'&&request.method==='POST'){let body;try{body=await request.json();}catch{return json({error:'Invalid JSON'},400);}if(!body||typeof body!=='object')return json({error:'Invalid request'},400);return await setStarted(env,body);}
+  if(url.pathname==='/api/started'&&request.method==='GET'){try{const ids=await startedFilms(env),aliases=await startedAliases(env,ids);return json({ids,...(aliases.length?{aliases}:{})});}catch(error){if(error instanceof StartedStorageError)return json({error:STARTED_UNAVAILABLE},503);throw error;}}
+  if(url.pathname==='/api/started'&&request.method==='POST'){let body;try{body=await request.json();}catch{return json({error:'Invalid JSON'},400);}if(!body||typeof body!=='object')return json({error:'Invalid request'},400);return await setStartedForFilm(env,body);}
   // The second half of `?cast=defer`: the cast of the named programme Films, read by the same reader and proof as the whole answer. It reads no programme and no Watchlist.
   if(url.pathname==='/api/programme'&&request.method==='GET'&&url.searchParams.get('cast')==='only'){
    const ids=[...new Set((url.searchParams.get('ids')||'').split(',').filter(Boolean))];

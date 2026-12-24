@@ -97,16 +97,16 @@ async function fenced(db,statements){
  catch(error){return /CHECK constraint failed|UNIQUE constraint failed/i.test(String(error?.message||error))?'conflict':'unavailable';}
 }
 
-// d1 only. `mark` = {id, started:boolean, startedAt:string|null, lastEvent:object}; `expectedRev` is the stored revision the decision was made on (0: no row yet).
+// d1 only. `mark` = {id, started:boolean, startedAt:string|null, lastEvent:object, or null on a removal that writes no Event}; `expectedRev` is the stored revision the decision was made on (0: no row yet).
 // -> {ok:true,rev} | {ok:false,reason:'writes_held'|'conflict'|'unavailable'}
 export async function commitMark(source,{expectedRev,mark}){
  const db=database(source);
  if(!db)return {ok:false,reason:'unavailable'};
- if(!mark||typeof mark.id!=='string'||!ID_PATTERN.test(mark.id)||typeof mark.started!=='boolean'||!mark.lastEvent||typeof mark.lastEvent.id!=='string'||!Number.isInteger(expectedRev)||expectedRev<0)return {ok:false,reason:'unavailable'};
+ if(!mark||typeof mark.id!=='string'||!ID_PATTERN.test(mark.id)||typeof mark.started!=='boolean'||!(mark.lastEvent===null&&mark.started===false||typeof mark.lastEvent?.id==='string')||!Number.isInteger(expectedRev)||expectedRev<0)return {ok:false,reason:'unavailable'};
  const gate=await readAuthority(db);
  if(gate.state!=='d1')return {ok:false,reason:'unavailable'};
  if(gate.writes!=='open')return {ok:false,reason:'writes_held'};
- const eventJson=JSON.stringify(mark.lastEvent),flag=mark.started?1:0,rev=expectedRev+1;
+ const eventJson=mark.lastEvent===null?null:JSON.stringify(mark.lastEvent),flag=mark.started?1:0,rev=expectedRev+1;
  const guard=["UPDATE started_cas SET ok=(SELECT COUNT(*) FROM started_authority WHERE id=1 AND mode='d1' AND writes='open') WHERE id=1",[]];
  const write=expectedRev===0
   ?['INSERT INTO started_mark (id,started,started_at,last_event_json,rev) VALUES (?,?,?,?,1)',[mark.id,flag,mark.startedAt??null,eventJson]]
@@ -117,7 +117,7 @@ export async function commitMark(source,{expectedRev,mark}){
  // A lost reply is not a failed write. Success is claimed only when the stored row is exactly this request's mark at the next revision
  // (the event id is unique to the request); anything else is a competitor's commit or no commit.
  const after=await readMark(db,mark.id);
- if(after.ok&&after.mark&&after.mark.rev===rev&&after.mark.lastEvent?.id===mark.lastEvent.id&&after.mark.started===mark.started)return {ok:true,rev};
+ if(after.ok&&after.mark&&after.mark.rev===rev&&after.mark.lastEvent?.id===mark.lastEvent?.id&&after.mark.started===mark.started)return {ok:true,rev};
  if(after.ok&&after.mark&&after.mark.rev>=rev)return {ok:false,reason:'conflict'};
  return {ok:false,reason:'unavailable'};
 }

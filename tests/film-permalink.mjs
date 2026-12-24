@@ -156,7 +156,7 @@ assert.doesNotMatch(html('#film-screen-availability'),/Осталось пока
 assert.match(html('#film-screen-synopsis'),/Синопсис не сохранён/);
 assert.equal(html('#film-compare-result'),'','no compare result');
 assert.equal(query('#film-screen-compare-link').hidden,false,'a catalog film can be compared too');
-assert.doesNotMatch(html('#film-screen-actions'),/data-started-id|Начал/,'no started control');
+assert.match(html('#film-screen-actions'),/data-started-id=/,'a catalog film has the started control too');
 assert.match(html('#film-screen-actions'),/class="letterboxd-link" href="https:\/\/letterboxd\.com\/tmdb\/50"/,'the AIR-384 redirect for a verified catalog film');
 assert.doesNotMatch(html('#film-screen-actions'),/themoviedb\.org/,'the TMDB url is never the Letterboxd link');
 assert.equal(run('currentFilm().catalogRoute'),true);
@@ -514,6 +514,10 @@ lidReleases[0]({contract:'film-detail/1',verdict:'found',filmId:'film:tmdb:8',di
 await tick();await tick();
 assert.equal(new URL(window.location.href).pathname,'/film/tmdb_8','the address follows only the fresh movie claim');
 assert.equal(query('#film-screen-title').textContent,'Канон B');
+
+// A «Начал просмотр» Event links the canonical Film page when the read proved the Film; the stored TMDB link is the fallback.
+assert.match(run("eventHTML({type:'started',at:'2026-12-01T00:00:00.000Z',film:{id:'FQ2',title:'John Carter',tmdb:'49529',filmId:'film:tmdb:49529'}})"),/href="\/film\/film%3Atmdb%3A49529"/);
+assert.match(run("eventFilmHTML({id:'FQ2',title:'John Carter',tmdb:'49529'})"),/href="\/film\/tmdb_49529"/);
 
 // The permanent read never writes and never asks a provider.
 assert.ok(fetches.every(f=>f.method==='GET'));

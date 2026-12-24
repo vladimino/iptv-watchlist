@@ -426,6 +426,8 @@ html:not(.film-screen):not(.events-screen) .workspace.is-catalog .results>:not(#
 .movie-card>.started-action~.anticipated{right:68px}
 .movie-card .anticipated-message{position:absolute;right:0;bottom:calc(100% + 4px);width:max-content;max-width:230px;padding:5px 9px;border-radius:7px;background:#2c211d}
 .finds-actions .anticipated{margin-left:auto;justify-content:flex-end}
+.finds-actions .started-action{position:static;padding:0;order:1;margin-left:auto}
+.finds-actions .started-action~.anticipated{margin-left:0;order:2}
 .finds-actions .anticipated-message{order:-1}
 /* Film page: the bell is an icon action beside the eye; it draws no text line. */
 .film-hero-actions .anticipated-button{width:40px;height:40px;border-color:var(--line);background:var(--surface);color:var(--text)}
