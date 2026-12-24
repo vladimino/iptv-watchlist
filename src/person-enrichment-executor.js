@@ -20,6 +20,8 @@ export const OVERLOAD_DELAYS_MS=Object.freeze([60e3,2*60e3,4*60e3,8*60e3,15*60e3
 export const TICK_WINDOW_MS=24*3600e3;
 const RECENT_TICKS_SQL='SELECT counts_json FROM catalog_enrichment_tick INDEXED BY catalog_enrichment_tick_recent WHERE started_at>=? AND tick_id>=? AND tick_id<? ORDER BY started_at DESC LIMIT 20';
 export const SLICES_PER_INSTANCE=200;
+// Cloudflare allows one Workflow instance 10,000 subrequests (every D1 round trip and upstream fetch) before "Too many subrequests": the instance hands over well before that, with room for a whole slice
+export const INSTANCE_CALLS=6000;
 // longer than the longest sleep plus one slice: the lease is held across sleeps, and a dead instance is replaced by the reconcile after it expires
 export const LEASE_TTL_MS=20*60e3;
 
@@ -272,12 +274,12 @@ export async function reconcilePerson(env,{clock=Date.now,create=null}={}){
 export async function runPersonWorkflow(env,payload,step,deps={}){
  const id=String(deps.instanceId??payload?.id??'');
  const clock=deps.clock||(()=>new Date().toISOString());
- let overloads=0;
+ let overloads=0,calls=0,slices=SLICES_PER_INSTANCE;
  for(let slice=0;slice<SLICES_PER_INSTANCE;slice++){
   const out=await step.do('slice-'+slice,async()=>{
    try{
     const result=await drainPerson(env,{runId:id+'-'+slice,clock,fetchImpl:deps.fetchImpl,coordinator:deps.coordinator?deps.coordinator():null,personAi:deps.personAi||null,leaseId:id,release:false,...(deps.budget?{budget:deps.budget}:{}),...(deps.shouldYield?{shouldYield:deps.shouldYield}:{})});
-    return {stop:result.stop,workMs:result.workMs,until:result.until??null};
+    return {stop:result.stop,workMs:result.workMs,until:result.until??null,calls:result.counts.statements+result.counts.requests};
    }catch(error){
     logFailure('workflow',error);
     return {stop:failureClass(error)==='d1_overloaded'?'overloaded':'error_backoff',workMs:0,until:null};
@@ -288,6 +290,9 @@ export async function runPersonWorkflow(env,payload,step,deps={}){
   const pause=overloads?OVERLOAD_DELAYS_MS[Math.min(overloads,OVERLOAD_DELAYS_MS.length)-1]
    :out.stop==='held'?EPG_RECHECK_MS
    :Math.max(MIN_SLEEP_MS,Math.round(out.workMs*(1-DUTY)/DUTY));
+  // a slice that failed before it could report is counted as a whole one
+  calls+=out.calls??PERSON_BUDGET.statements;
+  if(calls>=INSTANCE_CALLS){slices=slice+1;break;}
   await step.sleep('pause-'+slice,pause);
  }
  // the step history of one instance is bounded: hand over to a fresh one
@@ -295,5 +300,5 @@ export async function runPersonWorkflow(env,payload,step,deps={}){
   await releasePersonLease(env,{leaseId:id,now:clock()});
   return reconcilePerson(env,{clock:()=>Date.parse(clock())});
  });
- return {stop:'handover',slices:SLICES_PER_INSTANCE};
+ return {stop:'handover',slices};
 }

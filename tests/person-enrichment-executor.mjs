@@ -458,6 +458,14 @@ const signals=w=>one(w,"SELECT COUNT(*) n FROM enrichment_signal WHERE kind='per
 {
  const source=fs.readFileSync('src/worker.js','utf8');
  const runner=()=>{};
+// One Workflow instance may make 10,000 subrequests (production 24 Dec: ~1,100 per slice, the ninth slice hit the limit): it hands over long before that
+{
+ const names=[],step={do:async(name,fn)=>{names.push(name);return name==='handover'?{}:{stop:'budget',workMs:30000,until:null,calls:1200};},sleep:async()=>{}};
+ const out=await E.runPersonWorkflow({},{},step,{instanceId:'person-1'});
+ assert.equal(out.stop,'handover');
+ assert.equal(out.slices,5,'5 x 1200 = 6000 calls');
+ assert.equal(names.at(-1),'handover');
+}
  for(const [name,target,method] of [['runCatalogEnrichmentWorkflow','CatalogEnrichmentRunner','run'],['runPersonEnrichmentWorkflow','PersonEnrichmentRunner','runPersonWorkflow']]){
   const line=source.split('\n').find(text=>text.startsWith('async function '+name+'('));
   let deps;
