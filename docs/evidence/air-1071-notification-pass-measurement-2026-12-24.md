@@ -30,13 +30,13 @@ At one pass an hour this is about 7.3 million rows read a day. The written rows 
 
 The inspector answers only between isolate turns (2–3 samples a pass), so these are **floors**. The warm figures include uncollected garbage of the previous pass, and local workerd enforces no memory limit.
 
-As a bound on the live set, the same step ran in plain Node under `--max-old-space-size` (with `--max-semi-space-size=1`, the D1 stand-in of the tests, fixture from `--fixture-out`): importing the modules alone fits in 8 MiB; the baseline pass fails at 30 MiB and passes at 32 MiB, and so does the publication pass (fails at 28). One pass therefore needs on the order of 25 MiB of old space above the code. This is not isolate accounting.
+As a bound on the live set, the same step ran in plain Node under `--max-old-space-size` (with `--max-semi-space-size=1`, the D1 stand-in of the tests, fixture from `--fixture-out`; an ad hoc run with no committed harness): importing the modules alone fits in 8 MiB; the baseline pass fails at 30 MiB and passes at 32 MiB, and so does the publication pass (fails at 28). One pass therefore needs on the order of 25 MiB of old space above the code. This is not isolate accounting.
 
 ### Against the limits
 
 - [Workers limits](https://developers.cloudflare.com/workers/platform/limits/), read 24 December: 128 MB per isolate, shared by all requests of the isolate; a Cron Trigger with an interval of an hour or more may use 15 minutes of CPU (this Worker configures `cpu_ms` 120,000). CPU is far below either.
 - [D1 limits](https://developers.cloudflare.com/d1/platform/limits/): a `db.batch()` counts as one query against the per-invocation query limit, so the statement count of a large pass does not approach it.
-- **Sharing the isolate.** The pass starts on the hourly tick beside the Discovery reconcile, EPG ensure, Monitor, Prediction ordering and the mark clean-up, and may share the isolate with user reads. That combination was **not measured**. Alone the pass leaves a wide margin. Page reads have been measured at up to 125 MiB accounted ([AIR-764](film-person/air-764-peak-memory-workerd-2026-12-19.md)), so a pass that coincides with such a peak adds to it for about two seconds. Activation (AIR-1074) should read the hourly invocation's outcomes for `exceededMemory`.
+- **Sharing the isolate.** The pass starts on the hourly tick beside the Discovery reconcile, EPG ensure, Monitor, Prediction ordering and the mark clean-up, and may share the isolate with user reads. That combination was **not measured**. A memory margin is **not established**: the used-heap figures are floors from two or three samples and committed memory was sampled at up to 122 MiB against 128 MB. Page reads have been measured at up to 125 MiB accounted ([AIR-764](film-person/air-764-peak-memory-workerd-2026-12-19.md)), so a pass that coincides with such a peak, adding tens of MiB for about two seconds, could exceed 128 MB. Activation (AIR-1074) should read the hourly invocation's outcomes for `exceededMemory`.
 - The window reader refuses above 40,000 rows (`window_truncated`); the window held 15,157.
 
 ## Expected volume
@@ -76,7 +76,7 @@ Now covered by `tests/notification-reconciler.mjs`: 2,100 Films (inserts, then u
 
 ### Owner decision: a late attachment after a silent rebaseline (§4 and §5)
 
-ADR 0291 §5 says appearances during a pause are not announced by the bell or as finds. The rebaseline silences only Films with a known show at that moment. A Film that was unattached then, and is attached later in a generation published during the pause, gets its first episode with `episode_at` = that publication. The enabled floor of §4 is the *baseline* time and the setting's `enabled_at`, not the rebaseline, so the episode is not silent and can notify. Reproduced offline on 24 December (pause, rebaseline, then an attachment: one `find`). The first baseline has no such case, because that generation was published before `baseline_at`.
+ADR 0291 §5 says appearances during a pause are not announced by the bell or as finds. The rebaseline silences only Films with a known show at that moment. A Film that was unattached then, and is attached later in a generation published during the pause, gets its first episode with `episode_at` = that publication. The enabled floor of §4 is the *baseline* time and the setting's `enabled_at`, not the rebaseline, so the episode is not silent and can notify. Reproduced offline on 24 December by an ad hoc run, not a committed test (pause, rebaseline, then an attachment: one `find`). The first baseline has no such case, because that generation was published before `baseline_at`.
 
 It needs all of: a pause over 48 hours, a Film unattached or stale at the rebaseline with no stored history, a later attachment before the next publication, and a qualifying reason.
 
