@@ -61,7 +61,7 @@ Other digests: covered Films `4223efcadf83414f0a7be25f4c5defab50e51be56fe3f8e993
 
 - The groups are what D1 shows. **The body-level cause is not proven**: fingerprint bodies with their evidence map are R2 objects, which this run did not read.
 - For the 283: by the loader code, a version without a provable occurrence makes the whole Film `unavailable` (`missing_comparability_fact`), as [AIR-923](air-923-p8-g3-legacy-holder-loader-2026-12-10.md) recorded. ADR 0245 decision 9 says a failing candidate is excluded as `unproven` and kept as evidence, and parity requires zero unaccounted entries.
-- No shadow-covered fingerprint lacks provenance: the correlation is complete in both directions for `produced` null.
+- No shadow-covered fingerprint lacks provenance: every Film with `produced` null is excluded (the reverse does not hold: other excluded Films have other causes).
 - The current prediction body is **intact in D1** for every legacy pointer: the SHA-256 of canonical `display_json` equals `content_sha256` for all 5970 pointers (and for all 571 lineage rows without their `replacedAt`).
 
 ## Control state

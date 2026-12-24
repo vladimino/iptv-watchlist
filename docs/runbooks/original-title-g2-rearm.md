@@ -34,5 +34,6 @@ Environment: `D1_BACKFILL_ACCOUNT_ID`, `D1_BACKFILL_API_TOKEN` (behind a proxy a
 
 - Waiting Films: `outstandingBefore` of a dry run (pending signal, or a `core`/`tmdb` row not yet settled).
 - Result: a later dry run. `eligible` falls; what remains is explained by the typed exclusions and by Films still `due`/`deferred_repair`/`needs_attention` (they are not terminal, so they are not in `totals.terminal`).
-- A rerun is idempotent: an armed Film is never armed twice by this operator.
+- After a stop (`write_uncertain`, `readback_mismatch` or any other), rerun the same apply **without** `--after`: a rerun skips what is already armed. In a stopped report `next` points at the last confirmed Film.
+- A rerun is idempotent: a Film is not armed twice while its signal still carries this operator's digest.
 - `--withdraw` closes the signals not yet consumed and frees their digest. A consumed signal is not undone: its row settles by itself. Written titles are not reverted by a code rollback. Pausing Catalog Enrichment stops all of its work.

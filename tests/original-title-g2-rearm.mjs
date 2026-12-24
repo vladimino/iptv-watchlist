@@ -127,4 +127,12 @@ for(const bad of [['--apply'],['--dry-run','--apply'],applyArgs.slice(0,-2),[...
  assert.equal((await run(w,applyArgs)).result.totals.armed,1);
 }
 
+// ---- a failed write never moves the resume cursor past the unarmed Film ----
+{
+ const w=await settled();
+ const db=d1Standin(w.file);
+ const out=await Op.rearm({db,writeDb:{prepare:q=>db.prepare(q),batch:async()=>{throw new Error('lost');}},apply:true,at:AT});
+ assert.deepEqual([out.totals.armed,out.stopped?.filmId,out.next],[0,FILM,''],JSON.stringify(out));
+}
+
 console.log('original-title G2 re-arm operator checks passed');

@@ -99,7 +99,7 @@ export async function rearm({db,writeDb,apply,at,after='',films=null,limit=null}
  const before=await outstanding(db);
  // `terminal` is the population looked at, `residual` the unattested rows eligible now; the sub-counts describe the eligible ones
  const totals={terminal:0,eligible:0,armed:0,cyrillic:0,blank:0,legacyTmdbCarrier:0,withoutOtherCore:0},skipped={},list=[];
- let cursor=after,stopped=null,done=true;
+ let cursor=after,armedThrough=after,stopped=null,done=true;
  for await(const ids of pages(db,{films,after})){
   const json=JSON.stringify(ids);
   const facts=new Map((await rowsOf(db,FACTS,[json])).map(row=>[row.film_id,row]));
@@ -127,12 +127,13 @@ export async function rearm({db,writeDb,apply,at,after='',films=null,limit=null}
     const back=new Map((await rowsOf(db,`SELECT s.subject AS film_id,s.cause_digest AS digest FROM enrichment_signal s WHERE ${OURS} AND s.subject IN (SELECT value FROM json_each(?))`,[JSON.stringify(part)])).map(row=>[row.film_id,row.digest]));
     const wrong=part.find(filmId=>back.get(filmId)!==causeDigest(filmId));
     if(wrong)stopped={reason:'readback_mismatch',filmId:wrong};
-    else totals.armed+=part.length;
+    else{totals.armed+=part.length;armedThrough=part.at(-1);}
    }catch(error){stopped={reason:normalize(error).reason,filmId:part[0]};}
   }
+  if(!stopped)armedThrough=cursor;
   if(stopped||!done)break;
  }
- return {operation:apply?'apply':'dry-run',complete:done&&!stopped,stopped,...(films?{films:list}:{next:cursor}),universal:capability.enabled,outstandingBefore:before,totals,skipped};
+ return {operation:apply?'apply':'dry-run',complete:done&&!stopped,stopped,...(films?{films:list}:{next:apply?armedThrough:cursor}),universal:capability.enabled,outstandingBefore:before,totals,skipped};
 }
 
 // Closes the signals the drain has not consumed and frees their digest, so a later apply may arm them again. A consumed signal
