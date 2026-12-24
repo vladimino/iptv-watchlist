@@ -82,7 +82,7 @@ export function parseArgs(argv = process.argv.slice(2)) {
     else if (arg === '--token-digest') out.tokenDigest = argv[++i];
     else if (arg === '--manifest-digest') out.manifestDigest = argv[++i];
     else if (arg === '--operation-file') out.operationFile = argv[++i];
-    else if (arg === '--checkpoint-file') out.checkpointFile = argv[++i];
+    else if (arg === '--checkpoint-file') out.checkpointFile = argv[++i] || stop('argument_unknown', '--checkpoint-file needs a path');
     else if (arg === '--page-limit') out.pageLimit = Number(argv[++i]);
     else if (arg === '--max-pages') out.maxPages = Number(argv[++i]);
     else stop('argument_unknown', arg);
