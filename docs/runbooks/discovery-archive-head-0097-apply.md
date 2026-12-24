@@ -1,10 +1,10 @@
 # Discovery archive head columns, migration 0097: apply plan (AIR-1057)
 
-**Status: not applied.** The apply needs its own owner GO under the [schema delivery gate](../process/agent-workflow.md#global-d1-schema-delivery-from-migration-0068). A merge or deploy does not run it. Present schema state is read live before any apply.
+**Status: applied 24 Dec 2026 08:09 UTC ([evidence](../evidence/d1-migration/air-1058-0097-apply-2026-12-24.md)); do not re-apply.** The apply was made under its own owner GO under the [schema delivery gate](../process/agent-workflow.md#global-d1-schema-delivery-from-migration-0068). A merge or deploy does not run it. Present schema state is read live before any apply.
 
 ## Scope and pins
 
-- Target: production D1 `iptv`. Predecessor: a complete, accepted version 96. When this page was written, [0096](film-personal-updated-0096-apply.md) was not applied.
+- Target: production D1 `iptv`. Predecessor: a complete, accepted version 96. [0096](film-personal-updated-0096-apply.md) was applied before it.
 - File [`migrations/0097_discovery_archive_head.sql`](../../migrations/0097_discovery_archive_head.sql): SHA-256 `22a11ffc0ac2a015036d6dbc06dca484bd836a363e8964816c8041b490446204`, git blob `8f45e2740a839ccf31cd543afc4ba7efd242d11e`.
 - Operator: the existing window operator, `--window v96`, with the `D1_BACKFILL_*` variables. `--status` prints the digests the GO names.
 
