@@ -149,3 +149,13 @@ The manual run [51596644180](https://github.com/vladimino/iptv-watchlist/actions
 The scheduled runs of 22, 23 and 24 December were red for different causes, introduced or exposed by merges since the previous repair; 92 merges lay between `af1ba894` and `ce5c337c`. The owner decided on 24 December 2026 to run the same set every 4 hours (`17 */4 * * *`) instead of once a day. The set, limits and gates are unchanged. This narrows the search after a failure; it does not prevent one.
 
 The eight scheduled runs of 17 to 24 December started between 10:04 and 11:52 UTC for the 04:17 slot, so real start times and the number of runs per day have to be observed.
+
+## First run of the 4-hour schedule (addendum, 24 Dec 2026, evening)
+
+**Failure.** Scheduled run [51669097620](https://github.com/vladimino/iptv-watchlist/actions/runs/51669097620) on `9ea013b8`, 56 merges after the green `41d68ba7`: rehearsal green, performance 35 of 37, mutation 43 of 44. It started at 21:21 UTC; no run started for the 16:17 slot before that. Both causes are in tests; no product code changed in the repair.
+
+**Cause 1, synthetic fixture.** `footer-memory.mjs` and `prediction-p17e-profile.mjs` found the footer block `ratings` degraded. [#2167](https://github.com/vladimino/iptv-watchlist/pull/2167) (`0d24f292`, AIR-1039) removed the `ratings_document` reads, so the queue, cursor and run record need Personal Stages B and C, and `scripts/footer-memory-profile.mjs` opened only Stage A. The block is clean on the parent commit `86e27ebe` and degraded on `0d24f292`. The fixture now has Stages A, B and C open at their flip generation; both routes answer with no degraded block and the same collection (2,937 watched, 3,304 rated at 9,300 rows).
+
+**Cause 2, lost coverage.** In `letterboxd-diary-identity-mutation.mjs` the mutant "TMDB detail agreement is skipped" survived. [#2196](https://github.com/vladimino/iptv-watchlist/pull/2196) (`9ea013b8`, AIR-1107) stopped comparing title and year and removed the only two Diary cases that reached that line. The remaining rule (the document is that movie id and not a TV document) is still in the code. `tests/letterboxd-diary-identity.mjs` (core) now has a case for a different id and one for a TV document.
+
+**Harness gap found on the way.** This harness did not run its tests on the unmutated module, so a test that already fails made it report every mutant as killed. It now requires the three tests to pass first.
