@@ -237,7 +237,7 @@ html.film-screen .status-footer,html.events-screen .status-footer{margin-top:28p
 .history-why>summary{min-height:32px;width:max-content;padding:6px 0;cursor:pointer;color:var(--blue);font-size:13px}.history-why>summary:focus-visible{outline:2px solid var(--lime);outline-offset:2px}
 .history-why .film-why{margin:0 0 4px}.history-why .film-why-item{padding:8px 12px;font-size:14px}
 .history-earlier{margin:0 0 8px}.history-earlier>summary{min-height:36px;padding:9px 0;cursor:pointer;color:var(--muted);font-size:13px}.history-earlier>summary:focus-visible{outline:2px solid var(--lime);outline-offset:2px}
-@media(max-width:760px){.history-event{grid-template-columns:56px 30px minmax(0,1fr);column-gap:6px}.history-icon{width:28px;height:28px;font-size:13px}}
+@media(max-width:760px){.history-event{grid-template-columns:68px 30px minmax(0,1fr);column-gap:6px}.history-icon{width:28px;height:28px;font-size:13px}}
 .film-people{min-width:0;margin:0 0 18px}
 .film-people h3{margin:0 0 8px;color:var(--muted);font-size:14px;font-weight:600}
 .film-people-tiles{list-style:none;margin:0;padding:0;display:grid;grid-template-columns:repeat(auto-fill,minmax(112px,1fr));gap:16px 12px}
