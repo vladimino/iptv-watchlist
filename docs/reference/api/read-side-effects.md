@@ -55,7 +55,7 @@ AIR-934 registers `GET /api/catalog/search` and `GET /api/catalog/film-id/<segme
 
 The `/mcp/site` Film, Person and taste tools (AIR-1086, [list](mcp.md#films-persons-and-taste-on-mcpsite)) call those same readers in-process: `SELECT`s and stored-object reads only. The audit calls every `readOnlyHint` tool of the publication in each scenario.
 
-`catalog_stats` (AIR-1127, [contract](mcp.md#catalog-statistics-on-mcpsite)) issues `SELECT`s only, over `film`, `film_metadata`, `personal_fact`, `watchlist_film`, the served prediction pointers and Person credits and names, plus the programme window read for `available`: no write, no outbound request, no materialized state. `tests/mcp-site-analytics.mjs` runs it over a D1 stand-in that throws on any write.
+`catalog_stats` (AIR-1127, [contract](mcp.md#catalog-statistics-on-mcpsite)) issues `SELECT`s only, over `film`, `film_metadata`, `personal_fact`, `watchlist_film`, the stored predictions (through the site's readers) and Person credits and names, plus the programme window read for `available`: no write, no outbound request, no materialized state. `tests/mcp-site-analytics.mjs` runs it over a D1 stand-in that throws on any write.
 
 AIR-649 adds the query variant `GET /api/catalog/film-id/<segment>?sections=…` ([contract](catalog.md#film-page-sections-air-649)): one D1 batch of at most 7 `SELECT` statements after the ordinary read, no write, no R2 read and no outbound request. Its sample is in `tests/get-write-baseline.mjs` and has no write entry.
 

@@ -8,11 +8,10 @@ const GROUPS_DEFAULT=25,GROUPS_MAX=200,PERSON_GROUPS_MAX=50;
 const BOUND_MAX_BYTES=1900000;
 const FILMS_SQL='SELECT f.id AS id,m.year AS year,m.genres_json AS genres FROM film f LEFT JOIN film_metadata m ON m.film_id=f.id WHERE NOT EXISTS (SELECT 1 FROM film_redirect r WHERE r.from_id=f.id)';
 const FACTS_SQL='SELECT film_id,kind,value FROM personal_fact';
-// The stored predicted rating of every Film, by the route the site's own readers take. `legacy` keys a pointer by a trusted id; the first key in the Film page's order (tmdb, then Letterboxd) wins.
-const PREDICTION_SQL={
- film_id:"SELECT p.film_id AS film_id,v.predicted_rating AS rating FROM film_prediction_pointer p CROSS JOIN film_prediction_version v ON v.film_id=p.film_id AND v.version_id=p.version_id WHERE p.state='present'",
- legacy:"SELECT e.film_id AS film_id,p.predicted_rating AS rating FROM film_external_id e CROSS JOIN prediction_pointer p ON p.film_id=CASE e.scheme WHEN 'tmdb' THEN 'tmdb_'||e.value ELSE e.value END WHERE e.trusted=1 AND e.conflicting=0 AND e.scheme IN ('tmdb','letterboxd') ORDER BY e.film_id,e.scheme DESC,e.value",
-};
+// The trusted ids that key a stored prediction, in the Film page's order (tmdb, then Letterboxd): the first key with a prediction answers for its Film.
+const CLAIMS_SQL="SELECT film_id,scheme,value FROM film_external_id WHERE trusted=1 AND conflicting=0 AND scheme IN ('tmdb','letterboxd') ORDER BY film_id,scheme DESC,value";
+// The legacy rows carry the fingerprint features beside the prediction, so they are read in pages and only the number is kept.
+const PREDICTION_PAGE=1000;
 // DISTINCT (person, Film): one Film counts once for a Person however many sources or records credit it. json_each is the outer table, so only the credits of matched Films are read.
 const PERSON_PAIRS="WITH pairs AS (SELECT DISTINCT c.person_id AS person_id,c.film_id AS film_id,json_extract(j.value,'$[1]') AS mine,json_extract(j.value,'$[2]') AS predicted FROM json_each(?) j CROSS JOIN film_person_credit_record c ON c.film_id=json_extract(j.value,'$[0]') AND c.role=?)";
 const PERSON_GROUPS_SQL=PERSON_PAIRS+' SELECT person_id,COUNT(*) AS films,COUNT(mine) AS rated,AVG(mine) AS averageRating,COUNT(predicted) AS predicted,AVG(predicted) AS averagePrediction,COUNT(*) OVER () AS total FROM pairs GROUP BY person_id ORDER BY films DESC,person_id LIMIT ?';
@@ -39,6 +38,32 @@ function add(group,film){
 }
 const shown=(key,group,predictionsKnown)=>({key,films:group.films,rated:group.rated,averageRating:average(group.ratingSum,group.rated),predicted:predictionsKnown?group.predicted:null,averagePrediction:predictionsKnown?average(group.predictionSum,group.predicted):null});
 
+// Map(filmId -> stored predicted rating), or null without prediction authority.
+async function storedPredictions(env,run){
+ const scope=await viewPredictionSelect(env),[headSql,headParams]=PredictionD1.filmPredictionHeadStatement();
+ if(!PredictionD1.filmPredictionHead((await run(headSql,headParams))[0]).authoritative)return null;
+ const claims=[];
+ for(const claim of await run(CLAIMS_SQL)){
+  const key=claim.scheme==='tmdb'?(/^[1-9]\d{0,11}$/.test(claim.value)?'tmdb_'+claim.value:null):claim.value;
+  if(key)claims.push({filmId:claim.film_id,key});
+ }
+ const keys=[...new Set(claims.map(claim=>claim.key))],ratings=new Map();
+ const keep=(key,item)=>{const value=item?.prediction?.predictedRating;if(typeof value==='number')ratings.set(key,value);};
+ if(scope){
+  // The `film_id` route: the pinned view reader. A key counts only for the Film it resolves to.
+  const {byKey}=await scope.read(keys);
+  await scope.still();
+  const owned=new Set(claims.filter(claim=>byKey[claim.key]?.filmId===claim.filmId).map(claim=>claim.key));
+  for(const key of owned)keep(key,byKey[key].entry);
+ }else for(let at=0;at<keys.length;at+=PREDICTION_PAGE){
+  const [sql,params]=PredictionD1.filmPredictionRowsStatement(keys.slice(at,at+PREDICTION_PAGE));
+  for(const {storageId,item} of PredictionD1.filmPredictionItems(await run(sql,params),canonicalMoodFacet))keep(storageId,item);
+ }
+ const byFilm=new Map();
+ for(const {filmId,key} of claims)if(!byFilm.has(filmId)&&ratings.has(key))byFilm.set(filmId,ratings.get(key));
+ return byFilm;
+}
+
 async function catalogStats(args,{env}){
  const groupBy=args.groupBy??null;
  if(groupBy!==null&&!DIMENSIONS.includes(groupBy))return refuse('invalid_arguments',{message:'groupBy must be one of '+DIMENSIONS.join(', ')+'.'});
@@ -63,17 +88,9 @@ async function catalogStats(args,{env}){
  let rowsRead=0;
  const run=async(sql,params=[])=>{const answer=await db.prepare(sql).bind(...params).all();if(!answer||answer.success===false||!Array.isArray(answer.results))throw new Error('catalog_stats_read_failed');rowsRead+=Number(answer.meta?.rows_read)||0;return answer.results;};
 
- // Predictions: absent authority or route means "no prediction figures", never zero predictions.
+ // Predictions through the site's own readers on the served route. Absent authority means "no prediction figures", never zero predictions.
  let predictions=null;
- try{
-  const scope=await viewPredictionSelect(env),[headSql,headParams]=PredictionD1.filmPredictionHeadStatement();
-  if(PredictionD1.filmPredictionHead((await run(headSql,headParams))[0]).authoritative){
-   const rows=await run(PREDICTION_SQL[scope?'film_id':'legacy']);
-   if(scope)await scope.still();
-   predictions=new Map();
-   for(const row of rows)if(typeof row.rating==='number'&&!predictions.has(row.film_id))predictions.set(row.film_id,row.rating);
-  }
- }catch{predictions=null;}
+ try{predictions=await storedPredictions(env,run);}catch{predictions=null;}
 
  const catalog=await run(FILMS_SQL);
  const facts=new Map();

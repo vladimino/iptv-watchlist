@@ -134,18 +134,18 @@ AIR-1127, module `src/mcp-tools/analytics.js`. `catalog_stats` is read only and 
 
 - **Universe.** Every `film` row that is not a `film_redirect` source, so a merged Film counts once, under its survivor.
 - **Facts.** Year and genres from `film_metadata` (genre spellings grouped as in `film_search`); own rating and watched mark from `personal_fact` (watched = a watched mark or a rating); membership from `watchlist_film`; `available` = the programme read's «archive» state; directors and actors from `film_person_credit_record`, names by the Person search hierarchy.
-- **Average prediction.** The stored predicted rating on the served route (`prediction_pointer` by trusted id today, `film_prediction_pointer` at the `film_id` route). Freshness is not checked. Without prediction authority the figures are `null` with `predictions.state: unavailable`, never zero.
+- **Average prediction.** The stored predicted rating through the site's own readers on the served route: the Film page's legacy row reader by trusted id today, the pinned view reader at the `film_id` route (its cost is not measured and `work.rowsRead` omits it). Freshness is not checked. Without prediction authority the figures are `null` with `predictions.state: unavailable`, never zero.
 - **Unknown and coverage.** `matched` holds the totals, each average next to the count it covers. `coverage` counts the matched Films with each fact, and separates `markedNotWatched` from `noWatchFact`: `watched: false` and `rated: false` mean no stored mark, as in `film_search`, not proof. `unknownFilms` have no value for the grouping and are in no group; a year filter drops Films without a year and reports `excludedUnknownYear`. A Film counts in each of its genres and Persons, so group sizes can add up to more than `matched.films`. `totalGroups` shows how many groups `limit` cut from.
 - **Refusals.** `film_catalog_unavailable`, `personal_unavailable`, `watchlist_unavailable`, `availability_unavailable`, `availability_incomplete` (`available: false` needs a complete window; with `true`, `availability.state: incomplete` means the counts are a lower bound), `facts_moved`, `too_many_films`, `catalog_stats_unavailable`.
 - **Country is not supported:** no country fact is stored for a Film.
 
-**Measured cost.** Local workerd D1 (Miniflare) over the current migration chain, synthetic data of production shape (15,994 Films as of 23 Dec 2026, 116,650 credit records, 3,000 rated, 600 on the Watchlist, a prediction for every Film), `meta.rows_read`:
+**Measured cost.** Local workerd D1 (Miniflare) over the current migration chain, synthetic data of production shape (15,994 Films as of 23 Dec 2026, 116,650 credit records, 3,000 rated, 600 on the Watchlist, a legacy prediction for every Film and no stored fingerprint features), `meta.rows_read`:
 
 | Call | Rows read |
 | --- | --- |
-| Totals, or group by year, decade, genre, my rating | about 84,000 |
-| Group by director | about 228,000 |
-| Group by actor | about 524,000 |
+| Totals, or group by year, decade, genre, my rating | about 127,000 |
+| Group by director | about 271,000 |
+| Group by actor | about 566,000 |
 
 The `available` filter adds one programme window read. `work.rowsRead` in the answer reports the live figure.
 

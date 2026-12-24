@@ -99,7 +99,7 @@ assert.deepEqual([directors.groups,directors.totalGroups,directors.unknownFilms]
 assert.equal((await stats({available:true})).matched.films,(await ok('film_search',{available:true})).items.length);
 
 for(const args of [{groupBy:'country'},{limit:201},{groupBy:'actor',limit:51},{ratingMin:6},{yearMin:1.5},{watched:'1'},{extra:1}])assert.equal((await call('catalog_stats',args)).isError,true,JSON.stringify(args));
-// The `film_id` prediction route (unreachable in production today): the relational pointer answers, never the legacy one.
+// The `film_id` prediction route (unreachable in production today): the relational prediction answers, never the legacy one.
 await L.relational(file,F(1),{rating:2});
 const routed=L.loadBundle('seam',{seam:{route:async()=>({route:'film_id',token:'t1'}),planner:null,context:null,recovery:null}});
 routed.world.AbortSignal=AbortSignal;routed.world.fetch=bundle.world.fetch;
