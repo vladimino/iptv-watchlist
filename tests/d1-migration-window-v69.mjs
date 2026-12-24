@@ -78,7 +78,7 @@ const populated=({drift=false}={})=>{
  assert.throws(()=>Op.parseArgs(A(...good,'--flag-off-until','2026-12-08T12:00:00Z')),error=>error.reason==='usage','the flag-off proof belongs to v68 only');
  assert.throws(()=>Op.parseArgs(A(...swap('--confirm','yes'))),error=>error.reason==='confirm');
  assert.equal(Op.parseArgs(A('--target','iptv','--window','v69')).params.window,'v69');
- assert.throws(()=>Op.parseArgs(A('--target','iptv','--window','v99')),error=>error.reason==='usage');
+ assert.throws(()=>Op.parseArgs(A('--target','iptv','--window','v999')),error=>error.reason==='usage');
  assert.throws(()=>Op.parseArgs(A(...swap('--window','v68'))),error=>error.reason==='usage','the v68 window still requires its own proofs');
  assert.throws(()=>Op.parseArgs(A(...swap('--target','other'))),error=>error.reason==='target_invalid');
 }

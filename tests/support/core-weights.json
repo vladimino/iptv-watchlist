@@ -230,6 +230,8 @@
  "d1-migration-window-v96.mjs": 22,
   "migration-0099-notification-center.mjs": 8,
  "d1-migration-window-v98.mjs": 22,
+ "migration-0100-catalog-enrichment-occupancy-index.mjs": 8,
+ "d1-migration-window-v99.mjs": 22,
  "migration-0098-person-key-claim-by-person.mjs": 8,
  "d1-migration-window-v97.mjs": 22,
   "anticipation-events.mjs": 8,
