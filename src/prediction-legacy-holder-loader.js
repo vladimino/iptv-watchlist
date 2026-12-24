@@ -555,6 +555,8 @@ export function createInventory(options){
     if(error instanceof LoaderError&&(error.code==='page_row_budget'||error.code==='page_sql_budget')){stop('resource_limited',error.code+(keys.length===1?':single_key':''));return;}
     stop('read_failed',error?.code||'rows_unreadable');return;
    }
+   // optional read-ahead of the stored bodies this page names; the bounded reads below stay the only verification
+   if(typeof readObject.readAhead==='function')await readObject.readAhead(wanted.flatMap(key=>{const r=rowsOfKey(rows,key);return [r.fingerprint,r.pointer,r.lineage].flat().filter(Boolean).map(row=>row.r2_key).filter(k=>typeof k==='string');}),{maxBytes:limits.maxBodyBytes});
    // a page is committed only when its LAST item was handed over and the consumer returned from it
    const pageCounts=zeroCounts();let pageChain=chain;
    for(const key of keys){

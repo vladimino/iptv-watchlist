@@ -54,3 +54,16 @@ The recovery family keeps its own authority: the existing 0024 tables decide rea
 - G5-A through the operator: repeated displacement (A, then B under a stronger occurrence, then C) appends each decision, keeps the displaced versions as immutable lineage and replays without writes. With the decision history installed a lineage row is the immutable first statement of why a version stopped being current; a later different relation is a decision, not a collision. A displaced version winning again (A to B to A) requires a holder to leave the evidence set; the journal never removes lineage, so that path exists in the import (proven in the import tests) and is composed by the same planner, not demonstrated by a journal-only fixture.
 
 Known limits: the genuine null-historical-key journal event is exercised with a producer-shaped event over the numbered 0086 recovery family, because the current producer still writes a historical `film_id`; no producer change is part of this schema delivery.
+
+## Long production passes
+
+A whole-corpus pass is about 6000 Films and runs for hours when it pays one D1 request per step. The production caller therefore:
+
+- paces D1 HTTP requests (`CORPUS_MIN_INTERVAL_MS`), under the Cloudflare REST API limit of 1200 requests per five minutes; a 429 on a write is an uncertain write and stops the pass;
+- holds client-side quantity budgets (`CORPUS_BUDGET`) sized for the whole corpus. The first pin (20000 requests) ended a `--commit` after 2478 Films;
+- reads the stored bodies of one loader page from R2 in parallel;
+- imports in groups: one `readCurrent` before and after a group, one durable-digest read, and per Film a plan and the commit of exactly that plan (its guards refuse a stale plan). A refused plan commits nothing at or after that Film. A refused commit lets the commits already in flight finish and starts no new one;
+- uses the items of an unbroken write pass as the baseline artifact instead of traversing the corpus a second time;
+- writes progress to stderr (`films`, `committed`, `replay`, `refused`, `seconds`). stdout stays the one JSON document.
+
+A failure inside the write pass is reported as its own `problem` and `detail`, not as the loader status. To continue after a stop, run the same `--commit` with the same reviewed operation: imported Films replay without a write. There is no automatic retry.
