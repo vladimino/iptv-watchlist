@@ -494,7 +494,6 @@ writeAtomic('dist/server/index.js',[
  scopedPredictionReaders(),
  // AIR-1070 (ADR 0291): the reconciling step of the Notification Center; inert unless NOTIFICATIONS is on.
  scopedImports('src/notification-reconciler.js','NotificationReconciler','const {database,many,one}=FilmPersonAuthority;\n'+
-  'const {IDENTITY_MAX_REDIRECT_HOPS}=FilmAggregateResolver;\n'+
   'const {readGuideWindow}=AvailabilityReader;\n'+
   'const {anticipationPresent,listAnticipated}=FilmAnticipation;\n'+
   'const {readFactAuthorities,watchedFilmSql}=PersonFilmFacts;\n'+

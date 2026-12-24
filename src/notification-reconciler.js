@@ -5,7 +5,6 @@
 // Everything it reads is an owning domain (published EPG, film_redirect, film_external_id, anticipation, Personal, Watchlist, Predictions); it writes only its own tables of migration 0099.
 // No foreign key to `film`: merges are resolved through `film_redirect` here (episode rows of one survivor are combined, notifications are looked up across the retired ids).
 import {database,many,one} from './film-person-authority.js';
-import {IDENTITY_MAX_REDIRECT_HOPS} from './film-aggregate-resolver.js';
 import {readGuideWindow} from './availability-reader.js';
 import {anticipationPresent,listAnticipated} from './film-anticipation.js';
 import {readFactAuthorities,watchedFilmSql} from './person-film-facts.js';
@@ -19,6 +18,7 @@ export const NOTIFICATION_FIND_HIGH_RATING=4.0;
 const COVERED_BEFORE_MS=72*3600000;
 // A generation can cover days up to 7 days after it was published: older ones cannot reach a gap that starts after the last known show.
 const GENERATION_REACH_MS=9*24*3600000;
+export const NOTIFICATION_REDIRECT_HOPS=8;   // the identity contract's redirect depth bound (a test pins the two)
 const BULK_ROWS=2000;       // Films per bound JSON parameter: an engineering batch size, never a limit
 const BATCH_STATEMENTS=90;    // statements per D1 batch of the Films that get a reason
 const SUBJECT='';             // `anticipated` and `find` have no subject
@@ -27,7 +27,7 @@ const STATE_SQL='SELECT baseline_at,last_success_at FROM notification_pass WHERE
 const SETTINGS_SQL='SELECT kind,enabled,enabled_at FROM notification_setting';
 const GENERATION_SQL='SELECT published_at,created_at FROM published_epg_generation WHERE programme_run_id=?';
 // The retired ids behind each Film (itself excluded), by the existing film_redirect_by_target index.
-const FAMILY_SQL='WITH RECURSIVE f(root,id,depth) AS (SELECT value,value,0 FROM json_each(?) UNION ALL SELECT f.root,r.from_id,f.depth+1 FROM f CROSS JOIN film_redirect r ON r.to_film_id=f.id WHERE f.depth<'+IDENTITY_MAX_REDIRECT_HOPS+') SELECT root,id FROM f WHERE depth>0';
+const FAMILY_SQL='WITH RECURSIVE f(root,id,depth) AS (SELECT value,value,0 FROM json_each(?) UNION ALL SELECT f.root,r.from_id,f.depth+1 FROM f CROSS JOIN film_redirect r ON r.to_film_id=f.id WHERE f.depth<'+NOTIFICATION_REDIRECT_HOPS+') SELECT root,id FROM f WHERE depth>0';
 const EPISODE_SQL='SELECT film_id,episode_at,silent,last_show_start_ms,merged_episode_ats FROM film_show_episode WHERE film_id IN (SELECT value FROM json_each(?))';
 const claim=(scheme,column)=>'(s.'+column+' IS NULL OR EXISTS (SELECT 1 FROM film_external_id e WHERE e.film_id=p.root AND e.scheme=\''+scheme+'\' AND e.value=s.'+column+' AND e.trusted=1 AND e.conflicting=0))';
 // The latest ACCEPTED stored show of each Film (or of a Film merged into it) before the given start. A stale attachment (a source reference the Film does not hold) does not count.

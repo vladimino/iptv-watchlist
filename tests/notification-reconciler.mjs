@@ -10,7 +10,8 @@ import {pathToFileURL} from 'node:url';
 import {migratedCopy} from './schema-template.mjs';
 import {workerBundle} from './worker-bundle.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
-import {combineEpisodes,coveredBetween,coveredDays,reconcileNotifications} from '../src/notification-reconciler.js';
+import {IDENTITY_MAX_REDIRECT_HOPS} from '../src/film-aggregate-resolver.js';
+import {NOTIFICATION_REDIRECT_HOPS,combineEpisodes,coveredBetween,coveredDays,reconcileNotifications} from '../src/notification-reconciler.js';
 
 const root=fs.mkdtempSync(path.join(os.tmpdir(),'iptv-notifications-'));
 process.on('exit',()=>{try{fs.rmSync(root,{recursive:true,force:true});}catch{/* best effort */}});
@@ -84,6 +85,7 @@ async function started(now,shows=[],setup=()=>{}){
 
 // ---- pure: covered days, DST, combine ----
 {
+ assert.equal(NOTIFICATION_REDIRECT_HOPS,IDENTITY_MAX_REDIRECT_HOPS);
  const days=coveredDays([{at:'2027-01-09T06:00:00.000Z',maxStart:at('2027-01-16T12:00:00Z')}]);
  assert.equal(days.size,11,'6..16 January');
  assert.equal(coveredBetween(days,at('2027-01-05T12:00:00Z'),at('2027-01-17T12:00:00Z')),11);
