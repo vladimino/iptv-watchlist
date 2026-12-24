@@ -695,6 +695,22 @@ Before the flip, when `ratings_domain_authority` is `d1` and cutover is `open`, 
 
 A failed apply leaves the preview on screen. Idempotency keys are random, live only in the tab, and are dropped on «Очистить» when nothing is unresolved, on «Забыть команду в этой вкладке», and on `pagehide`. Each receipt sentence includes the non-zero counts (`записано`, `уже было`, `пропущено`, `ошибки`). The page sends `X-IPTV-Admin-Action: letterboxd_archive_apply` on confirm, commit, the two identity calls and the two identity-retry calls, and never a Cloudflare Access client id or secret. Preview does not call them.
 
+## Letterboxd archive import: `POST` and `GET /api/admin/letterboxd-archive/import`
+
+The one-press import of [ADR 0292](../../adr/0292-letterboxd-archive-import-is-one-server-side-job.md) ([import job](../integrations/letterboxd-export.md#import-job)). No page calls it yet. Credentials: the check of the archive apply (Access assertion, `Origin`, `X-IPTV-Admin-Action: letterboxd_archive_apply`); a `GET` without `Origin` is accepted, a foreign one is not. Answers are `no-store`.
+
+`POST` takes `multipart/form-data` with the single field `archive`, within the archive limits of the preview.
+
+| Status | `error` | Meaning |
+| --- | --- | --- |
+| 202 | | `{job: {id, state, filmsTotal}}` |
+| 503 | `import_closed` | `LETTERBOXD_ARCHIVE_IMPORT` is not `on`; nothing stored |
+| 503 | `personal_unavailable` | Personal stage A or B is not open |
+| 409 | `import_running` | another job is running or paused |
+| 422 | a [refusal code](../integrations/letterboxd-export.md#the-one-press-import), with `detail` | nothing stored |
+
+`GET` reads only: `{enabled, lastImportedAt, job}`. `job` is the newest one or `null`: `state`, `phase`, `generatedAt`, `failureCode`, `filmsTotal`, `filmsDone`, `newFilms {total, added}`, `counts {ratingsAdded, ratingsChanged, ratingsRemoved, watchedMarked, viewingsAdded}` and `unrecognised` (`reason`, a Russian `message`, `file`, `record`, `name`, `year`).
+
 ## Letterboxd archive apply
 
 Six POST routes behind the same Access application as the preview ([ADR 0068](../../adr/0068-letterboxd-archive-confirmed-apply.md), [ADR 0087](../../adr/0087-rated-archive-film-admission.md), [ADR 0090](../../adr/0090-rated-identity-redirect-proof-and-retry.md)). Source: [`src/admin/letterboxd-archive-apply.js`](../../../src/admin/letterboxd-archive-apply.js), [`src/domain/letterboxd-archive-apply.js`](../../../src/domain/letterboxd-archive-apply.js), [`src/letterboxd-rated-candidates.js`](../../../src/letterboxd-rated-candidates.js). Tests: [`tests/admin-letterboxd-apply.mjs`](../../../tests/admin-letterboxd-apply.mjs), [`tests/letterboxd-rated-candidates.mjs`](../../../tests/letterboxd-rated-candidates.mjs). They do not consult `LETTERBOXD_FACTS` or `LETTERBOXD_BASELINE_IMPORT`. Fact writes of an accepted chunk go through `commitBaselineChunk` only; there is no reversal route ([ADR 0192](../../adr/0192-retire-view-index-selector-and-raw-object.md)). A candidate chunk does not. The ZIP is never stored. The identity step, identity-status read and identity retry are separate owner POSTs and are not cron. Identity status holds no isolate slot.

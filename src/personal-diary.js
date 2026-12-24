@@ -138,6 +138,30 @@ async function loadViewings(db,pairs){
  return stored;
 }
 
+export async function viewingMarker(env,{stage=STAGE_B}={}){
+ const marker=await readMarker(handle(env),stage);
+ if(!marker.open)throw refuse(marker.reason,marker.detail);
+ return marker;
+}
+// The set-based form of the viewing writer (AIR-1078, ADR 0292 section 3): `writes` are {filmId,entry,prior} with `prior` the stored row the entry was decided from, or null.
+// The rows of any number of Films are written in three statements, guarded by the rev of every stored row. The caller commits them in one batch.
+export function bulkViewingStatements({marker,stage=STAGE_B,writes,now=nowIso}){
+ if(!writes.length)return [];
+ const at=now(),columns=VIEWING_COLUMNS.split(',');
+ const guards=[],inserts=[],updates=[];
+ for(const {filmId,entry,prior} of writes){
+  checkFilm(filmId);checkLegacyEntry(entry);
+  const values=viewingParams(filmId,entry,prior?Number(prior.rev)+1:1,at);
+  guards.push({f:filmId,k:entry.key,rev:prior?Number(prior.rev):0});
+  (prior?updates:inserts).push(Object.fromEntries(columns.map((column,index)=>[column,values[index]])));
+ }
+ const j=name=>"json_extract(j.value,'$."+name+"')";
+ const statements=[["UPDATE personal_guard SET ok=CASE WHEN "+STAGE_OPEN_SQL+" AND NOT EXISTS (SELECT 1 FROM json_each(?) j WHERE COALESCE((SELECT rev FROM personal_viewing WHERE film_id="+j('f')+" AND viewing_key="+j('k')+"),0)<>"+j('rev')+") THEN 1 ELSE 0 END WHERE id=1",[stage,marker.generation,JSON.stringify(guards)]]];
+ if(inserts.length)statements.push(['INSERT INTO personal_viewing ('+VIEWING_COLUMNS+') SELECT '+columns.map(j).join(',')+' FROM json_each(?) j',[JSON.stringify(inserts)]]);
+ if(updates.length)statements.push(['UPDATE personal_viewing SET '+columns.filter(column=>column!=='film_id'&&column!=='viewing_key').map(column=>column+'='+j(column)).join(',')+' FROM json_each(?) j WHERE personal_viewing.film_id='+j('film_id')+' AND personal_viewing.viewing_key='+j('viewing_key'),[JSON.stringify(updates)]]);
+ return statements;
+}
+
 // One page: the retained `mergeRows` decides every entry; this function persists exactly those decisions in one
 // guarded batch (Stage B open at its flip generation, plus the rev of every row it read). `rows` are attributed
 // Diary rows of one page ({filmId,lid,slug,watchedDate,ratingAtEntry,rewatch,viewingId}); a row without a key is

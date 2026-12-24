@@ -27,6 +27,8 @@ export const FILES={
  },
  "letterboxd-archive-import.mjs": {
   "suite": "core"
+ }, "letterboxd-archive-job.mjs": {
+  "suite": "core"
  },
  "letterboxd-archive-import-mutation.mjs": {
   "suite": "non-functional",
