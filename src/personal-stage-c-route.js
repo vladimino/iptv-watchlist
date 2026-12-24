@@ -142,6 +142,12 @@ async function readRun(db){
  return {value,etag:await digest(JSON.stringify(value)),rev:Number(row.rev),runId:row.run_id,state:row.state};
 }
 
+// The read-only operator view of the latest run row (AIR-1039): it judges no Stage C marker, so a held stage is still visible. {value:null} when no run was recorded.
+export async function readRunState(env){
+ const {row}=await currentRunRow(database(env));
+ return {value:row?overlayRun(row,row.working_json?parseJson(row.working_json):null):null};
+}
+
 function runColumns(value,now){
  if(!value||typeof value!=='object'||Array.isArray(value))throw failed('ratings_domain_unavailable');
  const runId=typeof value.runId==='string'&&value.runId.length>=1&&value.runId.length<=80?value.runId:null;

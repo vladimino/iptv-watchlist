@@ -440,7 +440,7 @@ export async function readRatingsRun(env){
  const db=database(env);
  const authority=await readRatingsAuthority(db,env);
  if(!authority.tables||authority.mode!=='d1')return {source:'r2',value:null,generation:authority.generation||0};
- const routed=await stageCRead(env,'letterboxd/ratings/run.json',false);
- if(routed)return {source:'d1',value:routed.value,generation:authority.generation};
+ const route=stageC();
+ if(route&&typeof route.readRunState==='function')return {source:'d1',value:(await route.readRunState(env)).value,generation:authority.generation};
  throw failed('ratings_domain_unavailable');
 }
