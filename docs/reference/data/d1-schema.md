@@ -331,6 +331,18 @@ Only `mode` `d1` with `cutover` `open` is served ([ADR 0162](../../adr/0162-d1-o
 
 [`migrations/0097_discovery_archive_head.sql`](../../../migrations/0097_discovery_archive_head.sql) ([AIR-1057](https://trello.com/c/TThdTDQ7); [design](discovery-archive-head.md)) adds four columns to `discovery_authority`: `archive_head_state` (`r2` by default, `held` or `d1`), `archive_manifest_id` (null in state `d1` is a proven empty archive), `archive_manifest_sha256` (present exactly when the id is) and `archive_revision` (from 0). No runtime code reads or writes them, so the R2 object `current.json` stays the authority. It follows a complete version 96; it was applied to production on 24 Dec 2026 under its own owner GO ([plan](../../runbooks/discovery-archive-head-0097-apply.md), [evidence](../../evidence/d1-migration/air-1058-0097-apply-2026-12-24.md)).
 
+## Notification Center tables (migration 0099, not applied)
+
+[`migrations/0099_notification_center.sql`](../../../migrations/0099_notification_center.sql) (AIR-1068; [ADR 0291](../../adr/0291-notification-center-reconciles-one-notification-per-film-episode.md) section 7, Accepted) adds the five stage 1 tables, all STRICT and empty, and follows a complete version 98. It is not applied, and no runtime code reads or writes them; the apply needs its own owner GO ([plan](../../runbooks/notification-center-0099-apply.md)). Timestamps are 24-character UTC ISO strings. No table has a foreign key to `film` or `person`: merges are resolved through the redirects. `kind` has no value list. `person_subscription` is stage 2 and does not exist.
+
+| Table | Key | Other columns | Meaning |
+| --- | --- | --- | --- |
+| `film_show_episode` | `film_id` | `episode_at`, `silent` (0/1), `last_show_start_ms`, `merged_episode_ats` (nullable JSON array, set only by a merge) | The current availability episode of a Film |
+| `notification` | `id`; unique (`film_id`, `episode_at`) | `created_at`, `read_at` (NULL = unread) | One notification per Film episode, kept indefinitely. Indexes `notification_feed` (`created_at`, `id`) for the keyset feed and `notification_unread` (partial) for the unread count |
+| `notification_reason` | (`notification_id`, `kind`, `subject_id`) | `added_at`, `details_json` | Why it was raised. `notification_id` references `notification`. `subject_id` is NOT NULL: the person for `person`, the empty string where a kind has no subject |
+| `notification_setting` | `kind` | `enabled` (0/1), `enabled_at` (nullable) | Owner intent; a missing row means enabled |
+| `notification_pass` | `id` = 1 | `baseline_at`, `last_success_at` | No row until the baseline pass has finished |
+
 ## Canonical discovery order (ADR 0257, Accepted; not applied, not numbered)
 
 [ADR 0257](../../adr/0257-canonical-film-discovery-order.md) (Accepted 2026-12-13). The discovery order of a canonical Film is a nullable attribute of `film`, not a row of `discovery_admission` and not an admission or enrichment clock. The columns are `discovered_at_ms` (integer milliseconds, null or greater than zero), `discovery_source` (`discovery` or `historical`, or null), `discovery_generation` (null or zero or greater), `discovery_programme_run_id` and `discovery_proof_digest` (64 lowercase hex characters, or null). Null is unknown. The reader and the index count only a coherent tuple: a positive instant with its matching provenance, otherwise zero and `unknown`. The predicate is `COALESCE` of that comparison, so an incomplete field is 0 rather than SQL NULL, and the merge and both writers use the same predicate. The index `film_discovery_order` is that expression descending, then `film.id` in SQLite BINARY order.
