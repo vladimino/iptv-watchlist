@@ -8,7 +8,7 @@ The endpoint lives in the existing Worker. There is no second Worker, no new bin
 
 ## Target contract (not delivered)
 
-[ADR 0293](../../adr/0293-three-mcp-publications-and-target-tool-contract.md) (**Proposed**) would split this endpoint into `/mcp` (Predictions Runner), `/mcp/site` and `/mcp/ops`. Everything below describes the one `/mcp` endpoint that exists.
+[ADR 0293](../../adr/0293-three-mcp-publications-and-target-tool-contract.md) (**Accepted**, not delivered) splits this endpoint into `/mcp` (Predictions Runner), `/mcp/site` and `/mcp/ops`. Everything below describes the one `/mcp` endpoint that exists.
 
 ## Architecture
 

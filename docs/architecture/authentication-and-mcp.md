@@ -45,7 +45,7 @@ An Access JWT must not be forwarded into an internal continuation hop or exposed
 
 ## Target publications (not delivered)
 
-[ADR 0293](../adr/0293-three-mcp-publications-and-target-tool-contract.md) (**Proposed**) targets three owner-only endpoints, `/mcp`, `/mcp/site` and `/mcp/ops`, each with its own Access coverage and audience check. The diagram above and the text before this section describe the single endpoint that exists.
+[ADR 0293](../adr/0293-three-mcp-publications-and-target-tool-contract.md) (**Accepted**) targets three owner-only endpoints, `/mcp`, `/mcp/site` and `/mcp/ops`, each with its own Access coverage and audience check. The diagram above and the text before this section describe the single endpoint that exists.
 
 ## Owner-only routes of the EPG diagnostic canary (AIR-455)
 
