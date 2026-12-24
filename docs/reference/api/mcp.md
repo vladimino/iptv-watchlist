@@ -128,6 +128,27 @@ Two differences from the Person page:
 - While Predictions answer from the `legacy` route the page shows no prediction. The tool reads the stored prediction pointers of the Film's trusted ids (one claims read and one batch per page, the Film page's reader and key precedence) and marks them `state: "stored"`: freshness is not decided there; `film_prediction` decides it for one Film. `none` means no stored pointer, `unavailable` means it cannot be told; neither is a low rating.
 - `minPredictedRating` filters on the server over whole source pages, at most 6 per call. `scanned` counts the films read, those `withoutPrediction` and those `predictionUnavailable`. A page may be short or empty while `next` is present; no match is skipped. A `stored` rating that passes the filter may be stale: confirm with `film_prediction`. `programme.state` is `incomplete` when any source page of the call was. `status: "unmarked"` means no watched mark, not proven unwatched (`watched.coverage`).
 
+### Catalog statistics on `/mcp/site`
+
+AIR-1127, module `src/mcp-tools/analytics.js`. `catalog_stats` is read only and compute-first: every call reads the owning D1 facts and derives the answer; no table, projection or cache is added. Arguments, all optional: `groupBy` (`year`, `decade`, `genre`, `director`, `actor`, `my_rating`), `watched`, `rated`, `ratingMin`, `ratingMax`, `watchlist`, `available`, `yearMin`, `yearMax`, `limit` (1-200, default 25; at most 50 for `director` and `actor`).
+
+- **Universe.** Every `film` row that is not a `film_redirect` source, so a merged Film counts once, under its survivor.
+- **Facts.** Year and genres from `film_metadata` (genre spellings grouped as in `film_search`); own rating and watched mark from `personal_fact` (watched = a watched mark or a rating); membership from `watchlist_film`; `available` = the programme read's «archive» state; directors and actors from `film_person_credit_record`, names by the Person search hierarchy.
+- **Average prediction.** The stored predicted rating on the served route (`prediction_pointer` by trusted id today, `film_prediction_pointer` at the `film_id` route). Freshness is not checked. Without prediction authority the figures are `null` with `predictions.state: unavailable`, never zero.
+- **Unknown and coverage.** `matched` holds the totals, each average next to the count it covers. `coverage` counts the matched Films with each fact, and separates `markedNotWatched` from `noWatchFact`: `watched: false` and `rated: false` mean no stored mark, as in `film_search`, not proof. `unknownFilms` have no value for the grouping and are in no group; a year filter drops Films without a year and reports `excludedUnknownYear`. A Film counts in each of its genres and Persons, so group sizes can add up to more than `matched.films`. `totalGroups` shows how many groups `limit` cut from.
+- **Refusals.** `film_catalog_unavailable`, `personal_unavailable`, `watchlist_unavailable`, `availability_unavailable`, `availability_incomplete` (`available: false` needs a complete window; with `true`, `availability.state: incomplete` means the counts are a lower bound), `facts_moved`, `too_many_films`, `catalog_stats_unavailable`.
+- **Country is not supported:** no country fact is stored for a Film.
+
+**Measured cost.** Local workerd D1 (Miniflare) over the current migration chain, synthetic data of production shape (15,994 Films as of 23 Dec 2026, 116,650 credit records, 3,000 rated, 600 on the Watchlist, a prediction for every Film), `meta.rows_read`:
+
+| Call | Rows read |
+| --- | --- |
+| Totals, or group by year, decade, genre, my rating | about 84,000 |
+| Group by director | about 228,000 |
+| Group by actor | about 524,000 |
+
+The `available` filter adds one programme window read. `work.rowsRead` in the answer reports the live figure.
+
 ## Architecture
 
 ```text
