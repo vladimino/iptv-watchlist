@@ -299,8 +299,8 @@ function productionWorld() {
 {
   assert.equal(P.CORPUS_HTTP_READ_RETRIES, 4);
   assert.equal(P.CORPUS_BUDGET.seconds, Infinity);
-  assert.equal(P.CORPUS_BUDGET.requests, 20000);
-  assert.equal(P.CORPUS_BUDGET.statements, 250000);
+  assert.equal(P.CORPUS_BUDGET.requests, 100000);
+  assert.equal(P.CORPUS_BUDGET.statements, 2000000);
   assert.ok(Number.isFinite(P.CORPUS_BUDGET.requests) && Number.isFinite(P.CORPUS_BUDGET.statements) && Number.isFinite(P.CORPUS_BUDGET.boundValues) && Number.isFinite(P.CORPUS_BUDGET.requestBytes));
   assert.match(fs.readFileSync('scripts/prediction-shadow-operator-production.mjs', 'utf8'), /retries:\s*CORPUS_HTTP_READ_RETRIES/);
   const world = productionWorld();
@@ -382,7 +382,7 @@ function productionWorld() {
   const source = fs.readFileSync('scripts/prediction-shadow-operator-production.mjs', 'utf8');
   assert.match(source, /createWriteDb/);
   assert.match(source, /createCorpusHttpEnv/);
-  assert.match(source, /composeCycle\(\{db: writeDb, readObject, allowWrite: true, journalLimits: limits\}\)/);
+  assert.match(source, /composeCycle\(\{db: writeDb, readObject, allowWrite: true, journalLimits: limits, progress\}\)/);
   assert.match(source, /readInventoryIdentity\(peekDb\)/);
   assert.match(source, /inventoryIdentity/);
   assert.doesNotMatch(source, /composeCycle\(\{db: writeDb[\s\S]{0,80}mapping\}/);
@@ -521,3 +521,50 @@ function productionWorld() {
 }
 
 console.log('prediction-shadow-operator-production: ok');
+
+{
+  // Read-ahead of one page of bodies: the later read is served from the prefetched answer; a failed prefetch is repeated by the ordinary read.
+  const calls = [];
+  let failing = true;
+  const r2 = {async get(key) {
+    calls.push(key);
+    if (key === 'b' && failing) { failing = false; throw new Error('transient'); }
+    return {size: 2, body: new Blob([key + key]).stream()};
+  }};
+  const read = P.readObjectFrom(r2);
+  await read.readAhead(['a', 'b', 'a'], {maxBytes: 10});
+  assert.deepEqual(calls, ['a', 'b']);
+  assert.deepEqual(await read('a', {maxBytes: 10}), {bytes: 2, text: 'aa'});
+  assert.deepEqual(await read('b', {maxBytes: 10}), {bytes: 2, text: 'bb'});
+  assert.deepEqual(calls, ['a', 'b', 'b']);
+}
+
+{
+  // A request budget or any other failure inside the write pass is named, never reported as the loader status alone.
+  const world = worlds({staged: true});
+  const {ctx} = await fixtureCycle(world, {allowWrite: false});
+  const reviewed = await OP.runOfflineCycle(ctx);
+  const writable = await fixtureCycle(world, {allowWrite: true});
+  const repo = {...writable.ctx.repo, commitHistoricalImport: async () => { throw Object.assign(new Error('budget exceeded: requests'), {code: 'budget_exceeded'}); }};
+  const stopped = await OP.runOfflineCycle({...writable.ctx, repo, commit: true, consume: true, operation: reviewed.review.operation});
+  assert.equal(stopped.problem, 'budget_exceeded', JSON.stringify(stopped));
+  assert.match(stopped.detail, /requests/);
+  assert.equal(stopped.wrote, false);
+  // the same operation then completes, and the group is reported to the progress callback
+  const seen = [];
+  const done = await OP.runOfflineCycle({...writable.ctx, commit: true, consume: true, operation: reviewed.review.operation, progress: p => seen.push(p.films)});
+  assert.equal(done.phase, 'consume', JSON.stringify({problem: done.problem, detail: done.detail}));
+  assert.deepEqual(seen, [2]);
+}
+
+{
+  // The loader names the stored bodies of a page to the reader before it reads them.
+  const world = worlds({staged: true});
+  const {ctx} = await fixtureCycle(world, {allowWrite: false});
+  const named = new Set();
+  const readObject = (key, options) => world.readObject(key, options);
+  readObject.readAhead = async keys => { for (const key of keys) named.add(key); };
+  const reviewed = await OP.runOfflineCycle({...ctx, readObject});
+  assert.equal(reviewed.review.ok, true, JSON.stringify(reviewed.review));
+  assert.equal(named.size, 4);
+}
