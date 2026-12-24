@@ -266,8 +266,8 @@ const statesOf=films=>Object.fromEntries(films.filter(film=>film.availability.st
  const db=counted(w.file),out=await readAvailabilityWindow({DB:db.DB},{nowMs:NOW});
  assert.deepEqual([out.status,out.reason,out.films.length],['ok',undefined,FILMS]);
  assert.deepEqual(out.films.reduce((sum,film)=>{sum[film.availability.state]=(sum[film.availability.state]||0)+1;return sum;},{}),{available:FILMS/3,soon:FILMS*2/3});
- assert.deepEqual([out.statements,db.trips.length,db.trips.flat().length],[11,3,11],'statements and round trips do not grow with the window');
- assert.ok(db.trips.flat().every(({params})=>params.length<=3&&params.every(value=>typeof value==='number'||value==null)),'two instants and a row cap are the only binds: no id list is ever bound');
+ assert.deepEqual([out.statements,db.trips.length,db.trips.flat().length],[9,3,9],'statements and round trips do not grow with the window');
+ assert.ok(db.trips.flat().every(({params})=>params.length<=5&&params.every(value=>typeof value==='number'||value==null)),'two instants and the row cap (once per kind of row) are the only binds: no id list is ever bound');
  assert.ok(ROWS*2<AVAILABILITY_WINDOW_ROW_MAX,'the row cap keeps room above the recorded window');
 }
 console.log('availability-window: all sections passed');

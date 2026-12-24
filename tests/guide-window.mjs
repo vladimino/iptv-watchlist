@@ -162,7 +162,8 @@ const keys=shows=>shows.map(show=>[show.channelId,(show.startMs-NOW)/H,show.film
   let at=0;const bound=sql.replace(/\?/g,()=>q(params[at++]));
   const plan=(await plans.prepare('EXPLAIN QUERY PLAN '+bound).all()).results.map(row=>row.detail);
   const scans=plan.filter(line=>/\bSCAN (s|o|published_epg_\w+|film|film_external_id|film_redirect|film_identity_evidence|film_metadata|e|x|r)\b/.test(line));
-  assert.deepEqual(scans,[],sql.slice(0,120)+'\n'+plan.join('\n'));
+  // AIR-1102: the one deliberate scan is the whole film_redirect table (a handful of rows), read once and cut in JS.
+  assert.deepEqual(scans.map(line=>line.replace(/^[^S]*/,'')),sql.startsWith('SELECT from_id AS source')?['SCAN film_redirect']:[],sql.slice(0,120)+'\n'+plan.join('\n'));
   if(/s\.source_lid AS sourceLid/.test(sql))assert.ok(plan.some(line=>/SEARCH s USING INDEX published_epg_show_by_generation \(programme_run_id=\? AND start_ms>\? AND start_ms<\?\)/.test(line)),plan.join('\n'));
  }
 }

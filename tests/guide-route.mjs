@@ -84,7 +84,7 @@ const sec=ms=>ms/1000;
  assert.deepEqual(await read(),[both,[[1,0],[0,1],[0,1]]]);
  const listless=[noList,[[null,0],[null,1],[null,1]]],unseen=[noWatched,[[1,null],[0,null],[0,null]]];
  assert.deepEqual(await read(sql=>sql.replaceAll('watchlist_membership_authority','no_such_table')),listless,'no Watchlist marker');
- assert.deepEqual(await read(sql=>sql.replace('SELECT film_id FROM watchlist_film','SELECT film_id FROM no_such_table')),listless,'the membership statement fails');
+ assert.deepEqual(await read(sql=>sql.replace('FROM watchlist_film w','FROM no_such_table w')),listless,'the membership statement fails');
  assert.deepEqual(await read(sql=>sql.replace('FROM personal_stage WHERE','FROM no_such_table WHERE')),unseen,'no Personal authority');
  assert.deepEqual(await read(sql=>sql.replace('FROM personal_fact x','FROM no_such_table x')),unseen,'the watched statement fails');
  // The closing fence: an authority that moved between the two reads says nothing.

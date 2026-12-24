@@ -502,30 +502,57 @@ export function heldIdentityRead(resolution){
 // capture instead of querying it. parseSnapshot, evaluate and every per-Film cap (claim rows, ledger rows, Films, hops, rounds) are the ones above, so a Film over a cap is `identity_fanout` here too.
 // `stored` is a SELECT of the stored Film ids (one column) and `params` its binds; no id is ever bound. The capture holds every key `evaluate` can ask for: the redirect chain of each stored Film one hop past the
 // cap, the claims of every Film met on it, every row that claims one of those values, all claims of those competing Films, the whole retirement ledger and the pair ledger of every (lid, movie) pair of a met Film.
-// The redirect statement also returns every edge into a met Film up to one hop past the cap, so a reader can apply the ancestor caps of a by-film read to each survivor.
-// `own` adds the reader's own columns to the second statement, the row of every Film met (alias `f`), so it needs no second walk.
-// Each statement returns at most `rowMax`+1 rows: a longer answer is not a capture and the caller must refuse it.
+// The answer of `identitySetCapture` also holds every edge into a met Film up to one hop past the cap, so a reader can apply the ancestor caps of a by-film read to each survivor.
+// AIR-1102: the set of met Films is built ONCE, in one statement whose rows carry their `kind` (0 every met Film with its runtime, 1 claims, 2 pair ledger), and film_redirect (a handful of rows) is read whole and
+// cut to the edges in JS. `identitySetCapture` turns the answers into the six lists `identityOfSet` reads. Each kind, and the redirect table, returns at most `rowMax`+1 rows: a longer answer is not a capture
+// (null) and the caller must refuse it.
 const SET_CLAIM=a=>`${a}.film_id AS film,${a}.scheme AS scheme,${a}.value AS value,${a}.trusted AS trusted,${a}.conflicting AS conflicting`;
-export function identitySetSpecs(stored,params,rowMax,own={columns:'',join:''}){
- const met='WITH RECURSIVE stored(id) AS ('+stored+'),'
+const SET_CLAIM_COLUMNS='film,scheme,value,trusted,conflicting'.split(',');
+const SET_LEDGER_COLUMNS='seq,evidence_key,polarity,route,method,source_root,scope_evidence_key,supersedes_key,origin,lid,tmdb,source_scope'.split(',');
+const SET_WIDTH=SET_LEDGER_COLUMNS.length;
+const SET_KINDS=3;
+const setBranch=(kind,columns,from)=>'SELECT * FROM (SELECT '+kind+' AS kind,'+Array.from({length:SET_WIDTH},(_,i)=>(columns[i]??'NULL')+' AS c'+i).join(',')+from+' LIMIT ?)';
+export function identitySetSpecs(stored,params,rowMax){
+ const sql='SELECT * FROM (WITH RECURSIVE stored(id) AS ('+stored+'),'
   +'chain(cur,d) AS (SELECT id,0 FROM stored UNION SELECT r.to_film_id,c.d+1 FROM chain c CROSS JOIN film_redirect r ON r.from_id=c.cur WHERE c.d<='+IDENTITY_MAX_REDIRECT_HOPS+'),'
-  +'met(film_id) AS MATERIALIZED (SELECT DISTINCT cur FROM chain)';
- const spec=body=>['SELECT * FROM ('+met+body+') LIMIT ?',[...params,rowMax+1],'many'];
+  +'met(film_id) AS MATERIALIZED (SELECT DISTINCT cur FROM chain),'
+  // The claims of the met Films (`mine`), and every claim of a Film outside them that shares one of those values: the two parts are disjoint.
+  +'mine AS MATERIALIZED (SELECT '+SET_CLAIM('o')+' FROM met CROSS JOIN film_external_id o ON o.film_id=met.film_id),'
+  +'rival(film) AS MATERIALIZED (SELECT DISTINCT o.film_id FROM mine CROSS JOIN film_external_id o ON o.scheme=mine.scheme AND o.value=mine.value WHERE o.film_id NOT IN (SELECT film_id FROM met)),'
+  +'claims AS (SELECT * FROM mine UNION ALL SELECT '+SET_CLAIM('x')+' FROM rival CROSS JOIN film_external_id x ON x.film_id=rival.film) '
+  +setBranch(0,['met.film_id','f.id IS NOT NULL','m.runtime'],' FROM met LEFT JOIN film f ON f.id=met.film_id LEFT JOIN film_metadata m ON m.film_id=f.id')
+  +' UNION ALL '+setBranch(1,SET_CLAIM_COLUMNS,' FROM claims')
+  +' UNION ALL '+setBranch(2,['e.seq','e.evidence_key','e.polarity','e.route','e.method','e.source_root','e.scope_evidence_key','e.supersedes_key','e.origin','l.value','t.value','e.source_scope'],
+   " FROM met CROSS JOIN film_external_id l ON l.film_id=met.film_id AND l.scheme='letterboxd' CROSS JOIN film_external_id t ON t.film_id=met.film_id AND t.scheme='tmdb'"
+   +" CROSS JOIN film_identity_evidence e ON e.subject_kind='letterboxd_lid' AND e.subject_value=l.value AND e.relation='same_work' AND e.object_kind='tmdb_movie' AND e.object_value=t.value")+')';
  return [
   ['SELECT '+MARKER,[],'one'],
-  spec(' SELECT f.id AS film'+own.columns+' FROM met CROSS JOIN film f ON f.id=met.film_id'+own.join),
-  spec(',up(id,d) AS (SELECT film_id,0 FROM met UNION SELECT r.from_id,u.d+1 FROM up u CROSS JOIN film_redirect r ON r.to_film_id=u.id WHERE u.d<'+IDENTITY_MAX_REDIRECT_HOPS+')'
-   +' SELECT r.from_id AS source,r.to_film_id AS target FROM met CROSS JOIN film_redirect r ON r.from_id=met.film_id'
-   +' UNION SELECT r.from_id,r.to_film_id FROM (SELECT DISTINCT id FROM up) a CROSS JOIN film_redirect r ON r.to_film_id=a.id'),
-  spec(',own AS MATERIALIZED (SELECT DISTINCT '+SET_CLAIM('o')+' FROM met CROSS JOIN film_external_id e ON e.film_id=met.film_id CROSS JOIN film_external_id o ON o.scheme=e.scheme AND o.value=e.value)'
-   +' SELECT * FROM own UNION SELECT '+SET_CLAIM('x')+' FROM (SELECT DISTINCT film FROM own WHERE film NOT IN (SELECT film_id FROM met)) rival CROSS JOIN film_external_id x ON x.film_id=rival.film'),
+  ['SELECT from_id AS source,to_film_id AS target FROM film_redirect LIMIT ?',[rowMax+1],'many'],
+  [sql,[...params,...Array(SET_KINDS).fill(rowMax+1)],'many'],
   ['SELECT '+DECISION+' FROM tmdb_retirement_decision LIMIT ?',[rowMax+1],'many'],
-  spec(" SELECT e.seq,e.evidence_key,e.polarity,e.route,e.method,e.source_root,e.scope_evidence_key,e.supersedes_key,e.origin,l.value AS lid,t.value AS tmdb,e.source_scope FROM met"
-   +" CROSS JOIN film_external_id l ON l.film_id=met.film_id AND l.scheme='letterboxd' CROSS JOIN film_external_id t ON t.film_id=met.film_id AND t.scheme='tmdb'"
-   +" CROSS JOIN film_identity_evidence e ON e.subject_kind='letterboxd_lid' AND e.subject_value=l.value AND e.relation='same_work' AND e.object_kind='tmdb_movie' AND e.object_value=t.value"),
  ];
 }
-export const IDENTITY_SET_STATEMENTS=6;
+export const IDENTITY_SET_STATEMENTS=4;
+// The six lists of `identityOfSet` (marker, Films, redirects, claims, decisions, ledger) from the answers of `identitySetSpecs`, or null when one of them is over `rowMax`.
+export function identitySetCapture([marker,edges,rows,decisions],rowMax){
+ const kinds=Array.from({length:SET_KINDS},()=>[]);
+ for(const row of rows)kinds[row.kind].push(row);
+ if([edges,decisions,...kinds].some(list=>list.length>rowMax))return null;
+ const [met,claimRows,ledgerRows]=kinds;
+ const object=names=>row=>Object.fromEntries(names.map((name,i)=>[name,row['c'+i]]));
+ const films=met.filter(row=>Number(row.c1)===1).map(row=>({film:row.c0,runtime:row.c2}));
+ // The edges a capture holds: out of every met Film, and into every Film within the hop cap above one.
+ const metIds=new Set(met.map(row=>row.c0)),into=new Map();
+ for(const edge of edges){const list=into.get(edge.target);if(list)list.push(edge.source);else into.set(edge.target,[edge.source]);}
+ const up=new Set(metIds);
+ for(let level=[...metIds],depth=0;level.length&&depth<IDENTITY_MAX_REDIRECT_HOPS;depth++){
+  const next=[];
+  for(const id of level)for(const source of into.get(id)||[])if(!up.has(source)){up.add(source);next.push(source);}
+  level=next;
+ }
+ const redirects=edges.filter(edge=>metIds.has(edge.source)||up.has(edge.target));
+ return [marker,films,redirects,claimRows.map(object(SET_CLAIM_COLUMNS)),decisions,ledgerRows.map(object(SET_LEDGER_COLUMNS))];
+}
 export function identityOfSet([markerRow,films,redirects,claims,decisions,ledger],generation){
  const index=(rows,keyOf,tuple)=>{const map=new Map();for(const row of rows){const key=keyOf(row),list=map.get(key),value=tuple(row);if(list)list.push(value);else map.set(key,[value]);}return map;};
  const claim=r=>[r.film,r.scheme,r.value,r.trusted,r.conflicting];

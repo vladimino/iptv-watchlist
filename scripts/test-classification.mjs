@@ -1522,6 +1522,9 @@ export const FILES={
  "guide-window.mjs": {
   "suite": "core"
  },
+ "identity-set-parity.mjs": {
+  "suite": "core"
+ },
  "availability-parity.mjs": {
   "suite": "core",
   "note": "AIR-852. The one-purpose E4 parity tool against the resolver, binder and reader on the migrated schema. Deleted with the tool by the bridge retirement (AIR-858)."

@@ -21,7 +21,7 @@ async function channelCatalog(env){
 // A fact whose authority is closed, unreadable or moved during the read, or whose statement failed, is null on every Film: never 0.
 async function windowFacts(env,filmIds){
  const before=await readFactAuthorities(env);
- const [watchlist,watched]=await Promise.all([readWatchlistMarks(env,filmIds,before),readWatchedMarks(env,filmIds,before)]);
+ const [watchlist,watched]=await Promise.all([readWatchlistMarks(env,filmIds,before,{wholeSet:true}),readWatchedMarks(env,filmIds,before)]);
  const after=await readFactAuthorities(env);
  const fact=(name,authority,marks)=>{
   const ok=before[authority].ok&&sameFactAuthorities({[authority]:before[authority]},{[authority]:after[authority]})&&filmIds.every(id=>marks.get(id)!==null);
