@@ -1203,9 +1203,9 @@ Migration `0065_person_enrichment.sql` ([AIR-756](https://trello.com/b/HODRHtcO/
 
 The index `letterboxd_import_job_active` allows one job in `running` or `paused`; `letterboxd_import_film_pending` on `(job_id, film_id, code)` serves the pending rows. `completed` and `failed` carry `finished_at`, the other states do not. `failed` releases the single slot after an error that no retry repairs. `phase` and the reason columns have no value list.
 
-## Favourite channels (migration 0102, not applied)
+## Favourite channels (migration 0102)
 
-[`migrations/0102_channel_favourite.sql`](../../../migrations/0102_channel_favourite.sql) (AIR-1096; [ADR 0294](../../adr/0294-owner-favourite-channels-on-the-programme-section.md), Accepted) adds one empty STRICT table, follows a complete version 101 and is not applied ([plan](../../runbooks/channel-favourite-0102-apply.md)). Only the [favourite channels route](../api/channel-favourites.md) reads and writes it, and answers `503` while it is absent.
+[`migrations/0102_channel_favourite.sql`](../../../migrations/0102_channel_favourite.sql) (AIR-1096; [ADR 0294](../../adr/0294-owner-favourite-channels-on-the-programme-section.md), Accepted) adds one empty STRICT table, follows a complete version 101 and was applied on 24 Dec 2026 ([record](../../runbooks/channel-favourite-0102-apply.md)). Only the [favourite channels route](../api/channel-favourites.md) reads and writes it.
 
 | Table | Key | Contents | Lifetime |
 | --- | --- | --- | --- |
