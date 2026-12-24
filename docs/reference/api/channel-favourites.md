@@ -1,6 +1,6 @@
 # Favourite channels (`channel-favourites/1`)
 
-The owner's favourite channels of «Программа» ([ADR 0294](../../adr/0294-owner-favourite-channels-on-the-programme-section.md), `src/channel-favourites.js`). Stored in `channel_favourite` (migration 0102, [schema](../data/d1-schema.md#favourite-channels-migration-0102)), keyed by the XMLTV channel id; presence of a row is membership. The routes sit behind the Worker's owner-only Access application, are not MCP tools and are called by no Scheduled Task. The sidebar category and the star of ADR 0294 on `/guide` use these routes.
+The owner's favourite channels of «Программа» ([ADR 0294](../../adr/0294-owner-favourite-channels-on-the-programme-section.md), `src/channel-favourites.js`). Stored in `channel_favourite` (migration 0102, [schema](../data/d1-schema.md#favourite-channels-migration-0102)), keyed by the XMLTV channel id; presence of a row is membership. The routes sit behind the Worker's owner-only Access application and are called by no Scheduled Task. The sidebar category and the star of ADR 0294 on `/guide` use these routes.
 
 ## Read
 
@@ -32,6 +32,16 @@ The id is not checked against the guide or `epg_channel`. `true` inserts a row a
 ```
 
 `addedAt` is `null` when `favourite` is `false`.
+
+## MCP (`/mcp/site`)
+
+Owner decision of 25 December 2026 ([AIR-1125](https://trello.com/c/8qbovUNE)): the owner's assistant reads and changes the favourites and searches the programme within them. All three use the service of these routes (`src/channel-favourites.js`); there is no second writer.
+
+- `favourite_channels_get {limit?, cursor?}` (read only, at most 200 a page, default 100): `{total, channels: [{channelId, addedAt, name, inProgramme}], nextCursor}` in the order above. `name` is `null` when neither the channel catalog nor the programme names the id; `inProgramme` is `null` when the programme window is unreadable.
+- The action `channel_favourite` of [`admin_preview` / `admin_execute`](admin-actions.md#favourite-channels-air-1125).
+- `programme_search {favouritesOnly: true}` keeps only shows on favourite channels, together with the other filters. A cursor belongs to the list it was issued for: after a change it is refused. A readable empty list gives an empty result.
+
+An unreadable list is the refusal `channel_favourites_unavailable` in all three, never an empty list, an empty search or `favourite: false`.
 
 ## Unavailable
 

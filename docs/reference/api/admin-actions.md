@@ -271,10 +271,35 @@ Not published, stay UI-only: the legacy snapshot name review and the `ownerDecis
 
 A repeat of a lid re-check run that has not settled makes progress and may ask Letterboxd and TMDB again, as a repeat of the route with the same `requestId` does. `channel_import` replaces the classification, so it takes the complete parsed playlist only; a cut list unlists the missing channels.
 
+### Taste-profile publication (AIR-1126)
+
+[`src/mcp-tools/admin-taste-profile.js`](../../../src/mcp-tools/admin-taste-profile.js), acceptance `tests/mcp-admin-taste-profile.mjs`; allowed by the [ADR 0293 amendment of 25 December 2026](../../adr/0293-three-mcp-publications-and-target-tool-contract.md#amendment-2026-12-25-taste-profile-publication). `taste_profile_publish` calls `publishProfile`, the function behind [`PUT /api/enrichment/profile`](enrichment.md#taste-profile-publication); the framework issues the confirmation (ten minutes).
+
+| Step | Arguments | Answer |
+| --- | --- | --- |
+| preview | `profile`, `profileVersion`, `changeImpact?` | the publisher's dry run (`version`, `profileHash`, `changedFields`, `declarationSha256`, `from`), `currentVersion`, `currentProfileHash`, `scope`, `recalculation: {state: "unknown"}` |
+| confirm | the same and `expectedProfileVersion` (the current version, `0` when none) | a confirmation; `stale_version` when the current version is another one |
+| run | the confirmation only (the profile stays in the stored record) | `outcome: applied` or `already_published`, `readback` of the current version |
+
+A refusal of the publisher keeps its `code` as `refusal` (`invalid_profile` for a field validation failure, which has no code). For a selective impact without its approval the refused preview carries the `declarationSha256` the owner approves. Run refuses `stale_version` when the current version moved. The version number and the pointer compare-and-swap of ADR 0031 stay the only write fence: a repeat after a lost reply, or a concurrent run of the same body, finds that number, profile hash and change impact in the current version or its lineage (32 versions) and answers `already_published` without publishing again; while it is still current the publisher also records a missing publication event. The number of predictions a publication would recalculate is not computed.
+
+**Size.** The confirm and preview requests carry the whole profile and are capped at 64 KiB (`413`, nothing written). The publisher accepts up to 60,000 characters of profile JSON, so a large profile, in particular a Cyrillic one (two UTF-8 bytes per character, more if the client escapes it), can be valid and still not fit; publish it with `PUT /api/enrichment/profile`.
+
 **UI-only, not published over MCP:**
 
+- a taste profile whose preview or confirm does not fit the 64 KiB MCP request (`PUT /api/enrichment/profile`);
 - a channel import whose arguments do not fit the 64 KiB MCP request (`/admin/channels`);
 - the one Letterboxd step that uploads the ZIP, the one-press import `POST /api/admin/letterboxd-archive/import` ([ADR 0292](../../adr/0292-letterboxd-archive-import-is-one-server-side-job.md)), to which no confirmation step is added. That import has no other write step; its `GET` job state is not published over MCP yet;
+
+### Favourite channels (AIR-1125)
+
+[`src/mcp-tools/favourites.js`](../../../src/mcp-tools/favourites.js), acceptance `tests/mcp-site-programme.mjs`. The writer is `setChannelFavourite`, the service of [`POST /api/channel-favourites`](channel-favourites.md). It is not an `/api/admin/` route; the owner put it in scope on 25 December 2026. The framework issues the confirmation (ten minutes); a replay after the run is proved by the `executedAt` mark.
+
+| Action | Preview arguments | Confirm arguments | Compare-and-swap at run |
+| --- | --- | --- | --- |
+| `channel_favourite` | `channelId` | `channelId`, `favouriteOperation` (`add`, `remove`) | a fresh read: a membership already as asked is `noop` without a write; removed and added again since the confirmation is `stale_state`. For `add` the confirmed state is "absent", so a channel added and removed again since the confirmation is not detected and is added |
+
+The id is the one `programme_search` returns. As on the route, it is not checked against the guide; the preview shows `name` and `inProgramme` so a mistyped id is visible before `confirm`. Refusals: `invalid_channel`, `no_change`, `stale_state`, `channel_favourites_unavailable`. The fresh read and the write are two statements: the write is an idempotent set-state, so a simultaneous change from the site can only be overwritten by the confirmed state.
 
 ### Stored confirmations: owner and retention
 

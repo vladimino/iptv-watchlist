@@ -118,9 +118,16 @@ export async function guideChannelNames(env,channels,{nowMs=Date.now()}={}){
  return {ok:true,names:found.names.length?found.names:[...found.ids].map(id=>catalog?.channels.get(id)?.name||id)};
 }
 
+// AIR-1125: the display name of each channel id and whether the window has shows on it; an unreadable window leaves `inProgramme` null (unknown).
+export async function guideChannelLabels(env,ids,{nowMs=Date.now()}={}){
+ const read=await readGuideWindow(env,{nowMs}),readable=read.status==='ok'||read.status==='partial',catalog=await channelCatalog(env),rowNames=new Map();
+ if(readable)for(const show of read.shows)if(!rowNames.get(show.channelId))rowNames.set(show.channelId,show.channel);
+ return new Map(ids.map(id=>[id,{name:catalog?.channels.get(id)?.name||rowNames.get(id)||null,inProgramme:readable?rowNames.has(id):null}]));
+}
+
 // AIR-1087: the server-side programme search over the same window read as the index: shows that START in [fromMs,toMs), filtered, keyset-paged by (start, channel, Film).
 // `channels` are channel ids or catalog names; `filmIds` (null = any) is the caller's title match; `watched`/`watchlist` filter by the marks and refuse when the fact is unreadable.
-export async function guideProgrammeSearch(env,{fromMs,toMs,channels=null,filmIds=null,nextPerFilm=false,watched=null,watchlist=null,after=null,limit=20}={},{predictions=null,nowMs=Date.now()}={}){
+export async function guideProgrammeSearch(env,{fromMs,toMs,channels=null,onlyChannelIds=null,filmIds=null,nextPerFilm=false,watched=null,watchlist=null,after=null,limit=20}={},{predictions=null,nowMs=Date.now()}={}){
  const read=await readGuideWindow(env,{nowMs});
  if(read.status!=='ok'&&read.status!=='partial')return {ok:false,reason:read.reason};
  const catalog=await channelCatalog(env);
@@ -134,8 +141,8 @@ export async function guideProgrammeSearch(env,{fromMs,toMs,channels=null,filmId
   if(found.unknown!==undefined)return {ok:false,reason:'unknown_channel',channel:found.unknown};
   wanted=found.ids;
  }
- const films=filmIds?new Set(filmIds):null;
- let shows=read.shows.filter(show=>show.startMs>=fromMs&&show.startMs<toMs&&(!wanted||wanted.has(show.channelId))&&(!films||films.has(show.filmId)));
+ const films=filmIds?new Set(filmIds):null,only=onlyChannelIds?new Set(onlyChannelIds):null;
+ let shows=read.shows.filter(show=>show.startMs>=fromMs&&show.startMs<toMs&&(!wanted||wanted.has(show.channelId))&&(!only||only.has(show.channelId))&&(!films||films.has(show.filmId)));
  const facts=await windowFacts(env,[...new Set(shows.map(show=>show.filmId))]);
  for(const [name,asked] of [['watched',watched],['watchlist',watchlist]]){
   if(asked===null)continue;
