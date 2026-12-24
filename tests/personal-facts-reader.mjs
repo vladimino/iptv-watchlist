@@ -192,7 +192,7 @@ const claim=(scheme,value)=>({scheme,value});
 // ---- E  dormancy ----
 {
  // nothing imports the modules: not the Worker, not another source file, not the build
- for(const file of fs.readdirSync('src').filter(name=>name.endsWith('.js')&&!/^personal-/.test(name))){
+ for(const file of fs.readdirSync('src').filter(name=>name.endsWith('.js')&&!/^personal-/.test(name)&&name!=='letterboxd-archive-job.js')){ // AIR-1078 (ADR 0292): the archive import job uses the set-based fact writer
   assert.ok(!/personal-facts|personal-reassignment/.test(fs.readFileSync('src/'+file,'utf8')),file+' does not import the Personal modules');
  }
  for(const file of ['scripts/bundle-scope.mjs','src/worker.js'])assert.ok(!/personal-facts|personal-reassignment|personal_fact|personal_stage/.test(fs.readFileSync(file,'utf8')),file);

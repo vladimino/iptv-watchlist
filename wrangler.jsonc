@@ -60,6 +60,11 @@
       "class_name": "LetterboxdWorkflow"
     },
     {
+      "name": "iptv-letterboxd-import",
+      "binding": "LETTERBOXD_IMPORT_WORKFLOW",
+      "class_name": "LetterboxdImportWorkflow"
+    },
+    {
       "name": "iptv-prediction-start",
       "binding": "PREDICTION_START_WORKFLOW",
       "class_name": "PredictionStartWorkflow"

@@ -1191,7 +1191,7 @@ Migration `0065_person_enrichment.sql` ([AIR-756](https://trello.com/b/HODRHtcO/
 
 ## Letterboxd archive import (migration 0101, applied 24 Dec 2026)
 
-[`migrations/0101_letterboxd_archive_import.sql`](../../../migrations/0101_letterboxd_archive_import.sql) (AIR-1077; [ADR 0292](../../adr/0292-letterboxd-archive-import-is-one-server-side-job.md), Accepted) adds five STRICT tables and two indexes, follows a complete version 100; it was applied on 24 Dec 2026 under its own owner GO ([plan](../../runbooks/letterboxd-archive-import-0101-apply.md)). No runtime code reads or writes them yet. Timestamps are 24-character UTC ISO strings. No table has a foreign key to `film`: a reader of a stored `film_id` resolves merges through `film_redirect`.
+[`migrations/0101_letterboxd_archive_import.sql`](../../../migrations/0101_letterboxd_archive_import.sql) (AIR-1077; [ADR 0292](../../adr/0292-letterboxd-archive-import-is-one-server-side-job.md), Accepted) adds five STRICT tables and two indexes, follows a complete version 100; it was applied on 24 Dec 2026 under its own owner GO ([plan](../../runbooks/letterboxd-archive-import-0101-apply.md)). The [import job](../integrations/letterboxd-export.md#import-job) is their one reader and writer; it is closed while `LETTERBOXD_ARCHIVE_IMPORT` is not `on`. Timestamps are 24-character UTC ISO strings. No table has a foreign key to `film`: a reader of a stored `film_id` resolves merges through `film_redirect`.
 
 | Table | Key | Contents | Lifetime |
 | --- | --- | --- | --- |
