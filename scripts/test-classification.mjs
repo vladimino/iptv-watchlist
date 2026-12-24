@@ -978,6 +978,10 @@ export const FILES={
   "suite": "core",
   "note": "AIR-946. Numbered 0098 person_key_claim person_id index: pin, refusals, claims preserved, no downgrade, and the query plan of the membership writer claim deletes uses the index. Assignment is not an apply GO."
  },
+ "notification-reconciler.mjs": {
+  "suite": "core",
+  "note": "AIR-1070, ADR 0291. The Notification Center reconciling step on the real migration chain: inert with the flag off, episodes and covered days, silent baseline and rebaseline, anticipated and find, personal facts, merged Films, overlapping passes, the built Worker hourly tick."
+ },
  "anticipation-events.mjs": {
   "suite": "core",
   "note": "AIR-1066. One Event per bell change in the same D1 batch: repeats, automatic removal and a lost reply publish nothing more; an Event failure changes nothing."

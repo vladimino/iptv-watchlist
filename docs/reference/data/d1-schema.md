@@ -337,7 +337,7 @@ Only `mode` `d1` with `cutover` `open` is served ([ADR 0162](../../adr/0162-d1-o
 
 ## Notification Center tables (migration 0099, applied 24 Dec 2026)
 
-[`migrations/0099_notification_center.sql`](../../../migrations/0099_notification_center.sql) (AIR-1068; [ADR 0291](../../adr/0291-notification-center-reconciles-one-notification-per-film-episode.md) section 7, Accepted) adds the five stage 1 tables, all STRICT and empty, and follows a complete version 98. No runtime code reads or writes them. It was applied on 24 Dec 2026 under its own owner GO ([plan](../../runbooks/notification-center-0099-apply.md)). Timestamps are 24-character UTC ISO strings. No table has a foreign key to `film` or `person`: merges are resolved through the redirects. `kind` has no value list. `person_subscription` is stage 2 and does not exist.
+[`migrations/0099_notification_center.sql`](../../../migrations/0099_notification_center.sql) (AIR-1068; [ADR 0291](../../adr/0291-notification-center-reconciles-one-notification-per-film-episode.md) section 7, Accepted) adds the five stage 1 tables, all STRICT and empty, and follows a complete version 98. The only runtime code over them is the hourly reconciling step behind `NOTIFICATIONS` (default off, AIR-1070). It was applied on 24 Dec 2026 under its own owner GO ([plan](../../runbooks/notification-center-0099-apply.md)). Timestamps are 24-character UTC ISO strings. No table has a foreign key to `film` or `person`: merges are resolved through the redirects. `kind` has no value list. `person_subscription` is stage 2 and does not exist.
 
 | Table | Key | Other columns | Meaning |
 | --- | --- | --- | --- |
