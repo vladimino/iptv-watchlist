@@ -1486,6 +1486,7 @@ function evidenceConfidenceHtml(value,fingerprintHash){
  const visible=notes.slice(0,3).join(' '),title=notes.join(' ');
  return `<div class="evidence-confidence" data-level="${value.level}" data-status="${value.status}"${title?` title="${escapeHTML(title)}"`:''}><p class="evidence-confidence-level">Качество доказательств: <strong>${level}</strong></p>${visible?`<p class="evidence-confidence-limits">${escapeHTML(visible)}</p>`:''}</div>`;
 }
+const filmWhyItem=(kind,label,text)=>`<p class="film-why-item is-${kind}"><span class="film-why-mark" aria-hidden="true">${kind==='plus'?'+':'−'}</span><span><span class="visually-hidden">${label}: </span>${escapeHTML(text)}</span></p>`;
 function filmWhy(prediction){if(!prediction||!Number.isFinite(prediction.predictedRating))return '';const signals=(Array.isArray(prediction.matchSignals)?prediction.matchSignals:[]).filter(item=>typeof item==='string'&&item.trim()).slice(0,3).map(item=>item.trim());const risk=typeof prediction.mainRisk==='string'?prediction.mainRisk.trim():'';if(!signals.length&&!risk)return '';const signalText=signals.length<2?escapeHTML(signals[0]||''):signals.length===2?`${escapeHTML(signals[0])} и ${escapeHTML(signals[1])}`:`${signals.slice(0,-1).map(item=>escapeHTML(item)).join(', ')} и ${escapeHTML(signals.at(-1))}`;const note=(kind,mark,label,text)=>`<p class="film-why-item is-${kind}"><span class="film-why-mark" role="img" aria-label="${label}">${mark}</span><span>${text}</span></p>`;return `<div class="film-why">${signals.length?note('plus','+','Почему может понравиться',signalText):''}${risk?note('minus','−','Основной риск',escapeHTML(risk)):''}</div>`;}
 // A three-segment scale; the word beside it carries the meaning, the bars are decoration.
 function scaleHtml(level){return `<span class="film-scale" aria-hidden="true" data-level="${level}">${[1,2,3].map(step=>`<i${step<=level?' class="on"':''}></i>`).join('')}</span>`;}
@@ -1706,7 +1707,7 @@ function filmAvailability(film){
 function refreshFilmAvailability(){const node=$('#film-screen-availability'),film=typeof currentFilm==='function'?currentFilm():null;if(node&&film)setFilmHtml('film-screen-availability',filmAvailability(film));}
 // Film timeline: predictions, rating observations and Diary viewings of one film, read on demand from the read-only
 // GET /api/enrichment/history (contract: docs/reference/api/film-history.md). The rest of the page renders without it,
-// and a failure stays inside this section. Shown in the API's order; nothing is merged, filled or invented here.
+// and a failure stays inside this section. Shown newest first; nothing is filled or invented here, and only a proven pair shares a line.
 const FILM_HISTORY_PAGE=100,FILM_HISTORY_MAX_PAGES=20,FILM_HISTORY_RESTARTS=2,FILM_HISTORY_VISIBLE=8;
 let filmHistory={filmId:null,status:'idle',events:[],data:null,error:null,truncated:false,token:0};
 const HISTORY_SOURCES={owner:'вручную',letterboxd_export:'экспорт Letterboxd',letterboxd_films_list:'список фильмов Letterboxd',letterboxd_film_page:'страница фильма Letterboxd',letterboxd_member_film:'страница фильма Letterboxd',letterboxd_public_films:'список фильмов Letterboxd',letterboxd_diary:'Diary Letterboxd'};
@@ -1718,75 +1719,103 @@ function historyDay(value){const day=typeof value==='string'&&/^(\d{4})-(\d{2})-
 // A Diary rating observation is dated at the entry's watched date (midnight UTC): shown as that day, not as a time.
 const historyObserved=(value,source)=>source==='letterboxd_diary'&&typeof value==='string'?historyDay(value.slice(0,10)):historyInstant(value);
 const historySource=value=>value==null?'источник неизвестен':escapeHTML(HISTORY_SOURCES[value]||value);
-// Of the lineage only the taste model version is shown.
-function historyPredictionEvent(event){
+const historyNumber=value=>`<strong class="history-number">${historyRating(value)}</strong>`;
+// Of the lineage only the taste model version is shown. The rationale is folded: a line per event, the reasons on demand.
+function historyPredictionEvent(event,flag){
  const chance=Number.isFinite(event.probability4Plus)?`шанс 4.0+ ${Math.round(event.probability4Plus*100)}%`:'',confidence=confidenceText(event.confidence);
  const signals=(Array.isArray(event.matchSignals)?event.matchSignals:[]).filter(item=>typeof item==='string'&&item.trim());
+ const risk=typeof event.mainRisk==='string'?event.mainRisk.trim():'';
  const moods=(Array.isArray(event.moodLabels)?event.moodLabels:[]).map(item=>MOOD_LABELS[item]||item);
- return `<p class="history-headline"><strong>Прогноз ${Number.isFinite(event.predictedRating)?Number(event.predictedRating).toFixed(1):'—'}</strong>${chance?` · ${chance}`:''}${confidence?` · уверенность ${escapeHTML(confidence)}`:''}</p>`
-  +(signals.length?`<p><span class="history-label">Совпадает со вкусом</span> ${signals.map(escapeHTML).join(', ')}</p>`:'')
-  +(typeof event.mainRisk==='string'&&event.mainRisk.trim()?`<p><span class="history-label">Основной риск</span> ${escapeHTML(event.mainRisk.trim())}</p>`:'')
-  +(moods.length?`<p><span class="history-label">Настроение</span> ${moods.map(escapeHTML).join(', ')}</p>`:'')
-  +(event.tasteProfileVersion!=null?`<p class="history-meta">модель вкуса v${escapeHTML(String(event.tasteProfileVersion))}</p>`:'');
+ const facts=[chance,confidence?`уверенность ${escapeHTML(confidence)}`:'',event.tasteProfileVersion!=null?`модель v${escapeHTML(String(event.tasteProfileVersion))}`:''].filter(Boolean);
+ const why=signals.map(item=>filmWhyItem('plus','Совпадает со вкусом',item.trim())).join('')+(risk?filmWhyItem('minus','Основной риск',risk):'')+(moods.length?`<p class="history-meta">Настроение: ${moods.map(escapeHTML).join(', ')}</p>`:'');
+ return `<p class="history-headline">Прогноз <strong class="history-number">${Number.isFinite(event.predictedRating)?Number(event.predictedRating).toFixed(1):'—'}</strong>${facts.map(fact=>` <span class="history-fact">· ${fact}</span>`).join('')}${flag}</p>`
+  +(why?`<details class="history-why"><summary>Почему так</summary><div class="film-why">${why}</div></details>`:'');
 }
-function historyRatingEvent(event){
- const observed=event.observedAt?` · ${event.source==='letterboxd_diary'?'дата просмотра':'замечена'} ${historyObserved(event.observedAt,event.source)}`:'';
- if(event.kind==='rolled_back')return `<p class="history-headline"><strong>Наблюдение оценки отменено</strong>${event.restored?` · восстановлена ${historyRating(event.restored.value)} (${historySource(event.restored.source)})`:''}</p>`;
- const head=event.kind==='first_observed'?`Оценка ${historyRating(event.value)} впервые замечена`:event.kind==='changed'&&event.previous?`Оценка ${historyRating(event.previous.value)} → ${historyRating(event.value)}`:`Оценка ${historyRating(event.value)}`;
- return `<p class="history-headline"><strong>${head}</strong></p><p class="history-meta">${historySource(event.source)}${observed}</p>`;
+const historyRatingMeta=event=>`<p class="history-meta">${historySource(event.source)}${event.observedAt?` · ${event.source==='letterboxd_diary'?'дата просмотра':'замечена'} ${historyObserved(event.observedAt,event.source)}`:''}</p>`;
+const historyWas=event=>event.kind==='changed'&&event.previous?` <span class="history-fact">было ${historyRating(event.previous.value)}</span>`:event.kind==='first_observed'?' <span class="history-fact">впервые замечена</span>':'';
+function historyRatingEvent(event,flag){
+ if(event.kind==='rolled_back')return `<p class="history-headline">Наблюдение оценки отменено${event.restored?` <span class="history-fact">· восстановлена ${historyRating(event.restored.value)} (${historySource(event.restored.source)})</span>`:''}${flag}</p>`;
+ return `<p class="history-headline">Оценка ${historyNumber(event.value)}${historyWas(event)}${flag}</p>${historyRatingMeta(event)}`;
 }
 // A legacy log entry is what one check saw before and after, not proof of a change: an arrow only for two different values,
 // and a missing value is "not found at that check", never "removed" or "not watched".
-function historyLegacyEvent(event){
+function historyLegacyEvent(event,flag){
  const before=Number.isFinite(event.before)?event.before:null,after=Number.isFinite(event.after)?event.after:null;
  const head=before===null&&after===null?'При проверке оценка не зафиксирована'
   :before===null?`Зафиксирована оценка ${historyRating(after)} (ранее данных не было)`
   :after===null?`При проверке оценка не обнаружена (ранее ${historyRating(before)})`
   :before===after?`Повторно зафиксирована оценка ${historyRating(after)}`
   :`Оценка ${historyRating(before)} → ${historyRating(after)}`;
- return `<p class="history-headline"><strong>${head}</strong></p><p class="history-meta">старый журнал наблюдений · ${historySource(event.source)}</p>`;
+ return `<p class="history-headline">${head}${flag}</p><p class="history-meta">старый журнал наблюдений · ${historySource(event.source)}</p>`;
 }
-function historyDiaryEvent(event){
+// `rating` is the observation this very entry produced (historyRows): then the viewing and the rating are one line.
+function historyDiaryEvent(event,flag,rating){
  const count=Number.isInteger(event.viewings)?event.viewings:null,lower=event.viewingsCertain!==true;
  const title=count>1?`${count}${lower?'+':''} ${viewingWord(count)} за день`:event.rewatch===true?'Пересмотр':'Просмотр';
- const ratings=count>1&&Array.isArray(event.ratingsAtEntry)?`оценки в записях: ${event.ratingsAtEntry.map(historyRating).join(', ')}`:`оценка в записи: ${historyRating(event.ratingAtEntry)}`;
+ const several=count>1&&Array.isArray(event.ratingsAtEntry);
+ const ratings=several?` <span class="history-fact">· оценки в записях: ${event.ratingsAtEntry.map(historyRating).join(', ')}</span>`:rating?` <span class="history-fact">· моя оценка</span> ${historyNumber(rating.value)}${historyWas(rating)}`:` <span class="history-fact">· оценка в записи</span> ${historyNumber(event.ratingAtEntry)}`;
  const rewatch=count>1&&Number.isInteger(event.rewatchRows)?`пересмотров ${event.rewatchRows}${event.rewatchUnknownRows?`, без отметки ${event.rewatchUnknownRows}`:''}`:event.rewatch==='unknown'?'пересмотр: неизвестно':event.rewatch===false?'не пересмотр':'';
  const changes=(Array.isArray(event.changes)?event.changes:[]).filter(change=>change.field==='ratingAtEntry'||change.field==='rewatch'||change.field==='viewings');
  const changeValue=(field,value)=>field==='ratingAtEntry'?historyRating(value):field==='rewatch'?(value===true?'да':value===false?'нет':'неизвестно'):escapeHTML(String(value));
  const changeText=changes.map(change=>`${change.field==='ratingAtEntry'?'оценка':change.field==='rewatch'?'пересмотр':'просмотры'}: ${changeValue(change.field,change.from)} → ${changeValue(change.field,change.to)}${change.observedAt?` (${historyInstant(change.observedAt)})`:''}`);
- return `<p class="history-headline"><strong>${title}</strong>${lower&&count===1?' · <span class="history-warn">возможно, больше</span>':''}</p>`
-  +`<p>${escapeHTML(ratings)}${rewatch?` · ${escapeHTML(rewatch)}`:''}</p>`
+ return `<p class="history-headline">${title}${lower&&count===1?' <span class="history-warn">· возможно, больше</span>':''}${ratings}${flag}</p>`
+  +`<p class="history-meta">Diary Letterboxd${rewatch?` · ${escapeHTML(rewatch)}`:''}</p>`
   +(changeText.length?`<p class="history-meta">Изменения записи: ${changeText.join('; ')}</p>`:'');
 }
-const HISTORY_TYPES={prediction:'Прогноз',rating:'Оценка',legacy_rating:'Оценка',diary_viewing:'Diary'};
-function historyEventHTML(event,currentIds){
- const when=event.atPrecision==='day'?(historyDay(event.at)||'дата неизвестна'):(historyInstant(event.at)||'время неизвестно');
- const body=event.type==='prediction'?historyPredictionEvent(event):event.type==='rating'?historyRatingEvent(event):event.type==='legacy_rating'?historyLegacyEvent(event):event.type==='diary_viewing'?historyDiaryEvent(event):'';
- if(!body)return '';
- const isCurrent=currentIds.has(event.identity);
- return `<li class="history-event history-${escapeHTML(event.type)}${isCurrent?' is-current':''}"><div class="history-when"><span class="history-type">${HISTORY_TYPES[event.type]}</span>${when}${isCurrent?'<span class="history-current">сейчас</span>':''}</div><div class="history-body">${body}</div></li>`;
+// Colour, shape and an accessible name tell the types apart.
+const HISTORY_TYPES={prediction:['Прогноз','◎'],rating:['Оценка','★'],legacy_rating:['Оценка','☆'],diary_viewing:['Просмотр из Diary','▶']};
+// A date column: day and month, the year under it. The time of an instant is its title.
+function historyWhen(event){
+ const day=event.atPrecision==='day',ms=day?Date.parse(/^\d{4}-\d{2}-\d{2}$/.test(event.at)?event.at+'T12:00:00Z':''):Date.parse(event.at);
+ if(!Number.isFinite(ms))return day?'дата неизвестна':'время неизвестно';
+ const full=day?'':madridStamp(ms,{day:'numeric',month:'short',year:'numeric',hour:'2-digit',minute:'2-digit'});
+ return `<time datetime="${escapeHTML(day?event.at:new Date(ms).toISOString())}"${full?` title="${escapeHTML(full)}"`:''}>${escapeHTML(madridStamp(ms,{day:'numeric',month:'short'}))} <small>${escapeHTML(madridStamp(ms,{year:'numeric'}).replace(/[^\d]/g,''))}</small></time>`;
 }
-// The current prediction is the bundle's current record; the current rating is the last event that applied its observation.
+function historyEventHTML({event,rating},marks){
+ const mark=marks.get(event.identity)||(rating&&marks.get(rating.identity));
+ const flag=mark?` <span class="${mark.current?'history-current':'history-flag'}">${mark.text}</span>`:'';
+ const body=event.type==='prediction'?historyPredictionEvent(event,flag):event.type==='rating'?historyRatingEvent(event,flag):event.type==='legacy_rating'?historyLegacyEvent(event,flag):event.type==='diary_viewing'?historyDiaryEvent(event,flag,rating):'';
+ if(!body)return '';
+ const [name,sign]=HISTORY_TYPES[event.type];
+ return `<li class="history-event history-${escapeHTML(event.type)}${mark?.current?' is-current':''}"><div class="history-when">${historyWhen(event)}</div><div class="history-rail"><span class="history-icon" role="img" aria-label="${name}" title="${name}">${sign}</span></div><div class="history-body">${body}</div></li>`;
+}
+// A viewing and a rating observation are one line only when the stored data proves it: the observation names this Diary entry
+// (`diary:<entry key>`) and carries its one rating on its watched day. Anything else stays two lines.
+function historyRows(events){
+ const merged=new Map();
+ for(const viewing of events){
+  if(viewing.type!=='diary_viewing'||viewing.viewings>1||typeof viewing.sourceKey!=='string'||!viewing.watchedDate)continue;
+  const own=events.filter(event=>event.type==='rating'&&event.kind!=='rolled_back'&&event.source==='letterboxd_diary'&&event.sourceRef==='diary:'+viewing.sourceKey&&event.value!==null&&event.value===viewing.ratingAtEntry&&String(event.observedAt).slice(0,10)===viewing.watchedDate);
+  if(own.length===1)merged.set(viewing,own[0]);
+ }
+ const taken=new Set(merged.values());
+ return events.filter(event=>!taken.has(event)).map(event=>({event,rating:merged.get(event)||null}));
+}
+// Which events are the current ones. Two current values that differ are both marked and neither wins.
 function historyTyped(field){return !!field&&typeof field.status==='string'&&Array.isArray(field.values);}
-function historyCurrentIds(events,current){
- const ids=new Set();
+const historyDistinct=field=>new Set(field.values.map(item=>JSON.stringify(item.value))).size;
+function historyCurrentMarks(events,current){
+ const marks=new Map(),notes=[];
+ const read={prediction:item=>{const rating=item.value?.predictedRating,chance=item.value?.probability4Plus,confidence=confidenceText(item.value?.confidence);return [Number.isFinite(rating)?Number(rating).toFixed(1):'',Number.isFinite(chance)?`шанс ${Math.round(chance*100)}%`:'',confidence?`уверенность ${confidence}`:''].filter(Boolean).join(' ');},rating:item=>historyRating(item.value)};
+ const mark=(field,kind,found,plural)=>{
+  const distinct=historyDistinct(field),conflict=field.status==='conflict';
+  const text=conflict?(distinct===2?'два действующих':`действующих: ${distinct}`):field.status==='present'&&distinct===1?'сейчас':field.status==='partial'?'не полностью подтверждён':'';
+  if(!text)return;
+  for(const [event] of found)marks.set(event.identity,{text,current:field.status!=='partial'});
+  // A value with no event of its own would otherwise be lost, so the values are listed.
+  if(conflict&&new Set(found.map(([,key])=>key)).size<field.values.length)notes.push(`${plural} расходятся: ${field.values.map(read[kind]).filter(Boolean).map(escapeHTML).join(' · ')}`);
+ };
  const prediction=current?.prediction;
  if(historyTyped(prediction)){
-  const distinct=new Set(prediction.values.map(item=>JSON.stringify(item.value)));
-  if(prediction.status==='present'&&distinct.size===1){
-   const holders=new Set(prediction.values.map(item=>item.storageId));
-   for(const event of events)if(event.type==='prediction'&&event.position==='current'&&holders.has(event.storageId))ids.add(event.identity);
-  }
- }else{const found=events.find(event=>event.type==='prediction'&&event.position==='current');if(found)ids.add(found.identity);}
- const rating=current?.rating;
+  const holders=prediction.values.map(item=>item.storageId);
+  mark(prediction,'prediction',events.filter(event=>event.type==='prediction'&&event.position==='current'&&holders.includes(event.storageId)).map(event=>[event,event.storageId]),'Действующие прогнозы');
+ }else{const found=events.find(event=>event.type==='prediction'&&event.position==='current');if(found)marks.set(found.identity,{text:'сейчас',current:true});}
+ const rating=current?.rating,applied=id=>events.filter(event=>event.type==='rating'&&event.kind!=='rolled_back'&&event.observationId===id).at(-1);
  if(historyTyped(rating)){
-  const distinct=new Set(rating.values.map(item=>JSON.stringify(item.value)));
-  if(rating.status==='present'&&distinct.size===1){
-   const observations=new Set(rating.values.map(item=>item.provenance?.observationId).filter(Boolean));
-   for(const event of events)if(event.type==='rating'&&event.kind!=='rolled_back'&&observations.has(event.observationId))ids.add(event.identity);
-  }
- }else if(rating?.observationId){const applied=events.filter(event=>event.type==='rating'&&event.kind!=='rolled_back'&&event.observationId===rating.observationId).at(-1);if(applied)ids.add(applied.identity);}
- return ids;
+  const observations=rating.values.map(item=>item.provenance?.observationId);
+  mark(rating,'rating',observations.flatMap(id=>id&&applied(id)?[[applied(id),id]]:[]),'Действующие оценки');
+ }else if(rating?.observationId){const found=applied(rating.observationId);if(found)marks.set(found.identity,{text:'сейчас',current:true});}
+ return {marks,notes};
 }
 // The open marker returns {contract,identity,history}. A section without events and a page is a typed refusal, not an empty chronology.
 // Before open the route still returns the legacy page. Both become the fields this section renders.
@@ -1804,7 +1833,7 @@ function historyPayload(page){
 // The Personal part (ratings, legacy log, Diary) and the Predictions part are read independently; a part the route withdrew carries a status other than `read` and its reason.
 const historyWithdrawn=part=>!!part&&typeof part==='object'&&part.status!=='read';
 const HISTORY_FAILURES=new Set(['source_unreadable','history_source_unavailable','history_source_over_cap','over_cap','history_too_large','budget_exceeded','generation_moved']);
-// A part that was not read is a load failure worth another try. A film with no authorized lid has nothing to retry: the summary says «неизвестно».
+// A part that was not read is a load failure worth another try. A film with no authorized lid has nothing to retry: a line says it is unknown.
 function historyFailedText(data){
  const failed=part=>historyWithdrawn(part)&&part.reason!=='no_authorized_alias';
  const personal=failed(data.personal),predictions=failed(data.predictions);
@@ -1812,42 +1841,28 @@ function historyFailedText(data){
  if(['unreadable','invalid'].includes(data.snapshot?.sources?.diary?.status))return 'Не удалось загрузить просмотры.';
  return HISTORY_FAILURES.has(data.reason)?'Часть истории не загрузилась.':'';
 }
-function historyValueText(field,read){
- if(!historyTyped(field))return null;
- if(field.status==='conflict')return 'конфликт: '+(field.values.map(read).filter(Boolean).join(' · ')||'разные значения');
- if(field.status==='absent')return 'не сохранён';
- if(field.status==='unknown')return 'не подтверждён';
- const text=field.values.map(read).filter(Boolean).join(' · ');
- return text+(field.status==='partial'?' · не полностью подтверждён':'');
+// What the chronology alone cannot say: a part that cannot be read for this film, or why no Diary viewing is in it.
+function historyGapNotes(data,events){
+ const notes=[];
+ if(historyWithdrawn(data.predictions)&&data.predictions.reason==='no_authorized_alias')notes.push('Прогнозы неизвестны');
+ if(historyWithdrawn(data.personal)){if(data.personal.reason==='no_authorized_alias')notes.push('Оценки и просмотры неизвестны');return notes;}
+ const source=data.snapshot?.sources?.diary;
+ if(data.current?.diary||events.some(event=>event.type==='diary_viewing'))return notes;
+ if(source?.status==='missing')notes.push('История Diary не сохранена');
+ else if(source?.link?.status==='ambiguous')notes.push('Просмотры из Diary не показаны: идентификаторы расходятся');
+ else if(source?.link?.status==='unlinked')notes.push('Diary не привязан к фильму');
+ return notes;
 }
-function historySummary(data,events){
- // A partial answer proves no absence, unless what makes it partial is that the other part was withdrawn.
- const proven=(part,other)=>!data.partial||!historyWithdrawn(part)&&historyWithdrawn(other);
- const predictionProven=proven(data.predictions,data.personal),personalProven=proven(data.personal,data.predictions);
- const noForecast=text=>predictionProven?text:'неизвестно',gone=text=>personalProven?text:'неизвестно';
- const current=data.current||{},noPersonal=historyWithdrawn(data.personal),noPredictions=historyWithdrawn(data.predictions),legacyPrediction=events.find(event=>event.type==='prediction'&&event.position==='current'),diary=current.diary,source=data.snapshot?.sources?.diary;
- const typedForecast=!predictionProven&&current.prediction?.status==='absent'?null:historyValueText(current.prediction,item=>{const rating=item.value?.predictedRating,chance=item.value?.probability4Plus,confidence=item.value?.confidence;return [Number.isFinite(rating)?Number(rating).toFixed(1):'',Number.isFinite(chance)?`шанс ${Math.round(chance*100)}%`:'',confidenceText(confidence)?`уверенность ${confidenceText(confidence)}`:''].filter(Boolean).join(' ');});
- // A withdrawn part is unknown, never "none": not "not stored", not "no observations", not "no entries".
- const forecast=noPredictions?'неизвестно: прогнозы не прочитаны':typedForecast!=null?escapeHTML(typedForecast):legacyPrediction&&Number.isFinite(legacyPrediction.predictedRating)?`${Number(legacyPrediction.predictedRating).toFixed(1)}${legacyPrediction.generatedAt?` · ${historyInstant(legacyPrediction.generatedAt)}`:''}`:noForecast('не сохранён');
- const typedRating=!personalProven&&current.rating?.status==='absent'?null:historyValueText(current.rating,item=>`${historyRating(item.value)} · ${historySource(item.provenance?.source)}${item.provenance?.observedAt?` · ${item.provenance.source==='letterboxd_diary'?'дата просмотра':'замечена'} ${historyObserved(item.provenance.observedAt,item.provenance.source)}`:''}`);
- const rating=noPersonal?'неизвестно: оценки не прочитаны':typedRating!=null?typedRating:current.rating&&current.rating.value!==undefined?`${historyRating(current.rating.value)} · ${historySource(current.rating.source)}${current.rating.observedAt?` · ${current.rating.source==='letterboxd_diary'?'дата просмотра':'замечена'} ${historyObserved(current.rating.observedAt,current.rating.source)}`:''}`:gone('наблюдений нет');
- const viewings=events.filter(event=>event.type==='diary_viewing');
- const diaryLower=!diary&&viewings.length&&(!!data.partial||!!data.truncated||viewings.some(event=>event.viewingsCertain!==true)||viewings.some(event=>event.rewatch==='unknown'));
- const diaryFromEvents=!diary&&viewings.length?{viewingCount:viewings.reduce((n,event)=>n+(Number.isInteger(event.viewings)?event.viewings:1),0),viewingCountExact:!diaryLower,lastWatchedAt:viewings.map(event=>event.watchedDate).filter(Boolean).sort().at(-1)||null,rewatches:viewings.reduce((n,event)=>n+(Number.isInteger(event.rewatchRows)?event.rewatchRows:0),0),rewatchesExact:!diaryLower&&viewings.every(event=>event.rewatch!=='unknown')}:null;
- const diaryShown=diary||diaryFromEvents;
- const diaryText=noPersonal?'неизвестно: просмотры не прочитаны':diaryShown?(diaryShown.viewingCount?`${diaryShown.viewingCount}${diaryShown.viewingCountExact?'':'+'} ${viewingWord(diaryShown.viewingCount)}${diaryShown.lastWatchedAt?` · последний ${historyDay(diaryShown.lastWatchedAt)}`:''}${diaryShown.rewatches||!diaryShown.rewatchesExact?` · пересмотров ${diaryShown.rewatches}${diaryShown.rewatchesExact?'':'+'}`:''}`:gone('записей нет'))
-  :source?.status==='missing'?gone('история Diary не сохранена'):source?.status==='unreadable'||source?.status==='invalid'?'история Diary не читается':source?.link?.status==='ambiguous'?'не показан: идентификаторы расходятся':source?.link?.status==='unlinked'?'не привязан к фильму':gone('нет данных');
- return `<dl class="history-summary"><div><dt>Прогноз</dt><dd>${forecast}</dd></div><div><dt>Оценка</dt><dd>${rating}</dd></div><div><dt>Diary</dt><dd>${diaryText}</dd></div></dl>`;
-}
+// Newest first; the older events are folded under the list.
 function filmHistoryBody(){
- const {events,data}=filmHistory,current=data.current||{},currentIds=historyCurrentIds(events,current);
- const items=events.map(event=>historyEventHTML(event,currentIds)).filter(Boolean),hidden=Math.max(0,items.length-FILM_HISTORY_VISIBLE);
- const failed=historyFailedText(data);
- const list=!items.length?(data.partial?'':'<p class="film-missing">Событий в истории нет</p>')
-  :`${hidden?`<details class="history-earlier"><summary>Ранние события · ${hidden}</summary><ol class="history-list">${items.slice(0,hidden).join('')}</ol></details>`:''}<ol class="history-list"${hidden?` start="${hidden+1}"`:''}>${items.slice(hidden).join('')}</ol>`;
- return historySummary(data,events)
-  +(failed?`<p class="history-warn" role="alert">${failed}</p><button type="button" class="history-action" data-history-action="open">Повторить</button>`:'')
+ const {events,data}=filmHistory,{marks,notes}=historyCurrentMarks(events,data.current||{});
+ const items=historyRows(events).map(row=>historyEventHTML(row,marks)).filter(Boolean).reverse(),hidden=Math.max(0,items.length-FILM_HISTORY_VISIBLE);
+ const failed=historyFailedText(data),gaps=[...notes,...historyGapNotes(data,events)];
+ const list=!items.length?(data.partial?(failed||gaps.length?'':'<p class="film-missing">Сведения об истории неизвестны</p>'):'<p class="film-missing">Событий в истории нет</p>')
+  :`<ol class="history-list">${items.slice(0,FILM_HISTORY_VISIBLE).join('')}</ol>${hidden?`<details class="history-earlier"><summary>Ранние события · ${hidden}</summary><ol class="history-list">${items.slice(FILM_HISTORY_VISIBLE).join('')}</ol></details>`:''}`;
+ return (failed?`<p class="history-warn" role="alert">${failed}</p><button type="button" class="history-action" data-history-action="open">Повторить</button>`:'')
   +(filmHistory.truncated||items.length&&data.reason==='coverage_incomplete'?'<p class="history-warn" role="status">Показаны не все записи</p>':'')
+  +gaps.map(note=>`<p class="film-missing">${note}</p>`).join('')
   +list;
 }
 function historyFilmIdValid(id){
