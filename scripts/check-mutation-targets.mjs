@@ -36,7 +36,6 @@ const HARNESSES=[
  harness('admin-live-limbo-mutation',FIXED('src/admin/limbo.js')),
  harness('letterboxd-archive-import-mutation',FIXED('src/domain/letterboxd-archive-import.js')),
  harness('admin-person-merge-mutation',PATH_FIRST),
- harness('admin-person-queue-mutation',PATH_FIRST),
  harness('person-search-index-inputs-golden-mutation',PATH_FIRST),
  targets('canonical-catalog-reader-mutation'),
  targets('canonical-catalog-titles-mutation'),

@@ -110,7 +110,7 @@ const R = vm.runInContext('ReturnHome', helperContext);
   for (const file of ['public/admin.html', 'public/admin-letterboxd.html', 'public/admin-limbo.html', 'public/admin-identity.html', 'public/admin-posters.html', 'public/admin-channels.html', 'public/admin-settings.html']) {
     const nav = fs.readFileSync(file, 'utf8').match(/<nav class="admin-views"[\s\S]*?<\/nav>/)[0];
     const anchors = nav.match(/<a [^>]*>/g);
-    assert.equal(anchors.length, 8, file);
+    assert.equal(anchors.length, 9, file);
     for (const anchor of anchors) assert.match(anchor, /data-return-carry/, file + ': ' + anchor + ' keeps the target through the sections');
   }
   assert.match(fs.readFileSync('public/admin-actions.html', 'utf8'), /<a class="admin-home" href="\/admin" data-return-carry>К данным<\/a>/);
@@ -149,10 +149,10 @@ const R = vm.runInContext('ReturnHome', helperContext);
   const target = '/?q=%D0%BD%D0%BE%D0%BB%D0%B0%D0%BD&genre=a&genre=b';
   const context = vm.createContext({URL, URLSearchParams, window: {location: {search: '?q=zzz&return=' + encodeURIComponent(target)}}});
   vm.runInContext(helperSource + '\n' + pull('public/admin.js', 'adminUrl') + '\n' + pull('public/admin-limbo.js', 'limboUrl'), context);
-  const catalogue = vm.runInContext("adminUrl({view:'catalog',q:'жара',kind:'film',id:'film:a'})", context);
-  assert.equal(catalogue.split('?')[0], '/admin');
+  const catalogue = vm.runInContext("adminUrl({view:'films',q:'жара',kind:'film',id:'film:a'})", context);
+  assert.equal(catalogue.split('?')[0], '/admin/films');
   assert.equal(R.fromSearch(catalogue.slice(catalogue.indexOf('?'))), target, 'the catalogue URL keeps the target');
-  assert.match(catalogue, /kind=film&id=film%3Aa/, 'its own state is intact');
+  assert.match(catalogue, /&id=film%3Aa/, 'its own state is intact');
   const health = vm.runInContext("adminUrl({view:'health'})", context);
   assert.equal(health.split('?')[0], '/admin/health');
   assert.equal(R.fromSearch(health.slice(health.indexOf('?'))), target);
@@ -162,9 +162,9 @@ const R = vm.runInContext('ReturnHome', helperContext);
   assert.match(limbo, /subsystem=metadata/);
   // Without a target nothing is added; a hostile one is dropped.
   context.window.location.search = '?q=1';
-  assert.equal(vm.runInContext("adminUrl({view:'catalog'})", context), '/admin');
+  assert.equal(vm.runInContext("adminUrl({view:'films'})", context), '/admin/films');
   context.window.location.search = '?return=' + encodeURIComponent('//evil.example/');
-  assert.equal(vm.runInContext("adminUrl({view:'catalog'})", context), '/admin', 'an external target is never carried');
+  assert.equal(vm.runInContext("adminUrl({view:'films'})", context), '/admin/films', 'an external target is never carried');
 }
 
 // 8. The programme page: home → film / events → nested screens → home.

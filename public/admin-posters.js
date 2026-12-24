@@ -67,7 +67,7 @@ function postersGroupHtml(read, group) {
   const items = read.sample?.[group.name] || [];
   return `<h3>${group.title}: ${total}</h3>
     <dl class="posters-facts">${reasons.map(([code, count]) => `<div><dt>${postersEscape(postersReason(code))}</dt><dd>${postersEscape(count)}</dd></div>`).join('')}</dl>
-    <details class="posters-all-counts"><summary>Примеры: ${items.length}</summary><ul class="posters-list">${items.map(item => `<li><a class="posters-tmdb" href="/admin?kind=film&amp;id=${encodeURIComponent(item.filmId)}">${postersEscape(item.title || item.filmId)}</a> — ${postersEscape(postersReason(item.reason))}</li>`).join('')}</ul></details>`;
+    <details class="posters-all-counts"><summary>Примеры: ${items.length}</summary><ul class="posters-list">${items.map(item => `<li><a class="posters-tmdb" href="/admin/films?id=${encodeURIComponent(item.filmId)}">${postersEscape(item.title || item.filmId)}</a> — ${postersEscape(postersReason(item.reason))}</li>`).join('')}</ul></details>`;
 }
 
 function postersRender(stale) {

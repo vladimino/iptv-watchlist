@@ -37,13 +37,14 @@ const RETRY = /data-admin-film-read-retry>Попробуй ещё раз</;
 
 const hydrated = card();
 assert.match(hydrated, /Кровь за кровь/, 'the canonical title stays the heading');
-for (const expected of [/Four Brothers/, /film:20o6/, /letterboxd:20o6/, /tmdb:8292/]) assert.match(hydrated, expected);
-assert.match(hydrated, /оценка Letterboxd<\/dt><dd>3\.5 · просмотрен</);
+assert.match(hydrated, /Four Brothers/);
+assert.doesNotMatch(hydrated.replace(/data-[\w-]+="[^"]*"/g, ''), /20o6|8292|letterboxd|tmdb|Letterboxd/i, 'the card shows no id and no technical source name');
+assert.match(hydrated, /твоя оценка<\/dt><dd>3\.5 · просмотрен</);
 assert.match(hydrated, /прогноз<\/dt><dd>4\.6 · 80%</);
 assert.match(hydrated, /Режиссёр<\/dt><dd>Джон Синглтон/);
 assert.match(hydrated, /В ролях<\/dt><dd>Марк Уолберг/);
 assert.match(hydrated, /Нет показов в текущем окне программы/);
-assert.match(hydrated, /нет в опубликованной программе/, 'owner title/metadata actions stay unavailable outside the programme');
+assert.match(hydrated, /нет в текущей программе/, 'owner title/metadata actions stay unavailable outside the programme');
 assert.doesNotMatch(hydrated, RETRY);
 
 const shown = card({availability: {state: 'partial', reason: 'shows_limit', shows: [{channel: 'Кино ТВ', start: Date.parse('2026-12-20T18:00:00.000Z')}]}});
@@ -53,7 +54,7 @@ assert.match(shown, /Показана только часть показов/);
 
 // Proven absence is «нет»; an unknown is not.
 const absent = card({personal: {state: 'present', watched: {state: 'unknown'}, rating: {state: 'absent'}, coverage: {state: 'complete'}}, predictions: {state: 'absent', prediction: null}});
-assert.match(absent, /оценка Letterboxd<\/dt><dd>нет</);
+assert.match(absent, /твоя оценка<\/dt><dd>нет</);
 assert.match(absent, /прогноз<\/dt><dd>нет</);
 const unknown = card({
   personal: {state: 'partial', watched: {state: 'unknown'}, rating: {state: 'unknown'}, coverage: {state: 'partial'}},
@@ -61,7 +62,7 @@ const unknown = card({
   availability: {state: 'unknown', reason: 'no_verified_alias', shows: []},
   credits: {state: 'resolved', people: [], roles: {}},
 });
-assert.match(unknown, /оценка Letterboxd<\/dt><dd>неизвестно/);
+assert.match(unknown, /твоя оценка<\/dt><dd>неизвестно/);
 assert.match(unknown, /прогноз<\/dt><dd>неизвестно</);
 assert.match(unknown, /Показы неизвестны/);
 assert.match(unknown, /Режиссёр<\/dt><dd>неизвестно/);
@@ -81,8 +82,8 @@ for (const state of ['unavailable', 'error', 'conflict']) {
   assert.match(failed, /Кровь за кровь/);
   assert.match(failed, /Это не значит, что их нет/);
   assert.match(failed, RETRY);
-  assert.doesNotMatch(failed, /3\.5|4\.6|Джон Синглтон|оценка Letterboxd|Нет показов|нет в прогнозе/);
-  assert.match(failed, /нет в опубликованной программе/);
+  assert.doesNotMatch(failed, /3\.5|4\.6|Джон Синглтон|твоя оценка|Нет показов|нет в прогнозе/);
+  assert.match(failed, /нет в текущей программе/);
 }
 
 // The retry reads the same typed Film read and repaints only its own block.

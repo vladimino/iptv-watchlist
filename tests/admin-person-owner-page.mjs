@@ -58,11 +58,11 @@ assert.equal(detail.person.revision, rev(file, TA), 'the S4 detail carries the r
   assert.match(card, new RegExp('data-owner-act="detach" data-owner-record="' + LA + '"'));
   assert.doesNotMatch(card, /<form|method=/i, 'the editor is plain buttons, no form submit');
   assert.doesNotMatch(card, /<button[^>]*>[^<]*(different|разн|Не тот же)/i, 'no standalone "different" button');
-  assert.doesNotMatch(card, /ТОЛЬКО ЧТЕНИЕ/, 'the card no longer claims to be read-only');
+  assert.doesNotMatch(card, /Здесь ничего изменить нельзя/, 'the card no longer claims to be read-only');
   for (const [name, mutated] of [['redirected', {...detail, verdict: 'redirected', redirectedFrom: 'person:old/1'}], ['legacy', {...detail, authority: {mode: 'legacy', generation: 1}}], ['no revision', {...detail, person: {...detail.person, revision: undefined}}]]) {
     const html = api.adminPersonDetailPanel({detail: mutated, films: [], shown: 0, next: null}, {kind: 'person', id: TA});
     assert.doesNotMatch(html, /data-owner-editor/, name + ': no editor');
-    assert.match(html, /ТОЛЬКО ЧТЕНИЕ/, name + ': read-only note');
+    assert.match(html, /Здесь ничего изменить нельзя/, name + ': read-only note');
   }
   const html = api.adminPersonOwnerEditor({...detail.person, personId: TA, revision: 7, externalIds: [{scheme: 'imdb_nm', value: '"><img src=x>', assertions: [{recordId: 'r"<b>', trusted: true, conflicting: false}]}], records: []}, {phase: 'idle', draft: {value: '"><script>'}});
   assert.doesNotMatch(html, /<img src=x>|<b>|<script>/, 'every value is escaped');
@@ -147,11 +147,11 @@ assert.equal(detail.person.revision, rev(file, TA), 'the S4 detail carries the r
   const current = await read();
   const ui = slotFor(current);
   await ui.press(attrs('reject', {'data-owner-record': TD, 'data-owner-scheme': 'imdb_nm', 'data-owner-key': IMDB}));
-  assert.match(ui.html, /доверие 1→0, конфликт 0→1/);
+  assert.match(ui.html, /будет отклонена/);
   await ui.press(attrs('cancel'));
   await ui.press(attrs('detach', {'data-owner-record': LA}));
-  assert.match(ui.html, /Новый человек person:h\//);
-  assert.match(ui.html, /Перенаправления не создаются/);
+  assert.match(ui.html, /Появится отдельный человек: запись \d/);
+  assert.match(ui.html, /Старые адреса страниц не меняются/);
   await ui.press(attrs('cancel'));
   h.control.scope = false;
   await ui.press(attrs('detach', {'data-owner-record': LA}));
@@ -173,9 +173,10 @@ for (const code of Object.keys(api.ADMIN_OWNER_REFUSAL_TEXT)) {
   assert.match(html, new RegExp('data-owner-code="' + code + '"'));
   assert.match(html, /role="alert"/);
 }
-assert.match(ownerFailureHtml('something_new'), /Отказ: something_new/);
+assert.match(ownerFailureHtml('something_new'), /Не получилось\. Ничего не записано/);
+assert.doesNotMatch(ownerFailureHtml('something_new').replace(/data-owner-code="[^"]*"/, ''), /something_new/);
 assert.match(api.adminPersonOwnerEditor(detail.person, {phase: 'refused', error: {code: 'film_person_fence'}}), /Состояние изменилось во время записи\. Ничего не записано/, 'an authority fence has its own text');
-assert.match(api.adminPersonOwnerEditor(detail.person, {phase: 'refused', error: {code: 'person_owner_unit_bound', bound: {statements: 950, bytes: 1}}}), /950 операторов/);
+assert.match(api.adminPersonOwnerEditor(detail.person, {phase: 'refused', error: {code: 'person_owner_unit_bound', bound: {statements: 950, bytes: 1}}}), /Слишком большое изменение за один раз/);
 for (const state of ['applied', 'replayed', 'noop', 'skipped']) assert.match(api.adminPersonOwnerEditor(detail.person, {phase: 'result', result: {state, commandId: 'oc-1'}}), new RegExp('data-owner-result="' + state + '"'));
 assert.match(api.adminPersonOwnerEditor(detail.person, {phase: 'busy'}), /data-owner-state="busy"[\s\S]*disabled|disabled[\s\S]*data-owner-state="busy"/);
 
@@ -184,9 +185,6 @@ assert.match(api.adminPersonOwnerEditor(detail.person, {phase: 'busy'}), /data-o
   const page = fs.readFileSync('public/admin.js', 'utf8');
   assert.match(page, /adminPersonOwnerMount\(host, detail\.person/);
   assert.match(page, /reload: \(\) => adminRender\(\)/);
-  const html = fs.readFileSync('public/admin.html', 'utf8');
-  assert.doesNotMatch(html, /разные записи, и успех только после сверки/, 'the stale intro copy is gone');
-  assert.match(html, /предпросмотр последствий, запись только после подтверждения/);
   for (const f of ['src/admin/person-owner-view.js', 'src/admin/person-owner-client.js', 'src/admin/person-merge-view.js', 'src/admin/person-merge-client.js']) assert.doesNotMatch(fs.readFileSync(f, 'utf8'), /localStorage|sessionStorage|caches\.|programme\.json|adminLoadSnapshot|XMLHttpRequest/, f);
   assert.doesNotMatch(fs.readFileSync('src/admin/person-owner-client.js', 'utf8'), /setTimeout|setInterval|retry/i, 'the controller never retries a write');
 }

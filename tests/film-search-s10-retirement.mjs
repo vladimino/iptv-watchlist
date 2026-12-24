@@ -22,11 +22,11 @@ assert.doesNotMatch(read('public/app.js'), /CatalogSearch\.CONSUMER/, 'app.js do
 
 const adminClient = read('src/admin/client.js');
 assert.doesNotMatch(adminClient, /ADMIN_CANONICAL_CONSUMER_ENABLED/, 'the Admin consumer constant is retired');
-assert.match(adminClient, /function adminCanonicalOn\(state\)\{return !!state&&!state\.queue;\}/, 'the Film catalogue is canonical unless a quality queue is chosen');
+assert.match(adminClient, /adminCall\(ADMIN_CANONICAL_SEARCH,adminCanonicalParams\(state\),plain\)/, 'the Film section always reads the canonical search');
 
 const adminPage = read('public/admin.js');
 assert.doesNotMatch(adminPage, /params\.set\(['"]search['"]/, 'the page no longer writes search=canonical');
-assert.match(adminPage, /canonical: !\(url\.searchParams\.get\('queue'\) \?\? ''\)/, 'a leftover search=canonical bookmark is ignored');
+assert.doesNotMatch(adminPage, /searchParams\.get\('search'\)/, 'a leftover search=canonical bookmark is ignored');
 
 assert.match(read('public/app.js'), /^function normalizeSearch\(value\)\{return FilmSearch\.normalizeFilmSearchText\(value\);\}$/m);
 assert.doesNotMatch(read('public/app.js'), /\.normalize\('NFD'\)/);

@@ -46,7 +46,7 @@ assert.match(coverage(), /из 100 фильмов каталога/);
 assert.doesNotMatch(coverage(), /posters-kpi-unknown|posters-warning|posters-stale/);
 assert.match(gaps(), /Ещё не обогащены: 7<\/h3>[\s\S]*метаданные в очереди обогащения<\/dt><dd>5<[\s\S]*ждёт первой проверки источников<\/dt><dd>2</, 'reasons by count');
 assert.match(gaps(), /<h3>Нет в источнике: 0<\/h3>/);
-assert.match(gaps(), /<a class="posters-tmdb" href="\/admin\?kind=film&amp;id=film%3Atmdb%3A1">Маяк &lt;b&gt;<\/a> — метаданные в очереди обогащения/);
+assert.match(gaps(), /<a class="posters-tmdb" href="\/admin\/films\?id=film%3Atmdb%3A1">Маяк &lt;b&gt;<\/a> — метаданные в очереди обогащения/);
 assert.match(gaps(), /id=film%3Ax%26y">film:x&amp;y<\/a>/, 'no title: the canonical id');
 assert.match(gaps(), /неизвестная причина \(brand_new\)/);
 assert.match(nodes.get('#posters-snapshot-text').textContent, /22\.12\.2026, 11:00 Madrid/);

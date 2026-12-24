@@ -55,7 +55,7 @@ assert.equal(api.adminMetaWritable(view({mode: 'hold'})).ok, true, 'hold keeps t
 for (const code of ['provenance_off', 'schema_absent', 'identity_unknown', 'anchor_changed', 'stale_revision', 'stale_rows', 'request_mismatch', 'storage_unavailable', 'network']) assert.ok(api.adminMetaRefusalText(code).length > 20, code);
 assert.match(api.adminMetaRefusalText('identity_unknown'), /Задать новое значение можно/);
 assert.match(api.adminMetaRefusalText('anchor_changed'), /Задать новое значение можно/);
-assert.match(api.adminMetaRefusalText('brand_new_code'), /brand_new_code/);
+assert.match(api.adminMetaRefusalText('brand_new_code'), /^Не удалось выполнить действие\.$/, 'an unknown code is never shown to the owner');
 
 const v = view();
 const J = value => JSON.parse(JSON.stringify(value));
@@ -70,7 +70,7 @@ assert.equal(st({value: 1, blank: false}).kind, 'plain', 'mode off: no rank, no 
 const dimAuto = {value: 1999, blank: false, rank: {name: 'owner', value: 5}, bound: true, mismatch: false, locked: true, row: row({tier: 'automatic'})};
 const dimBlank = {value: null, blank: true, rank: {name: 'owner', value: 5}, bound: false, mismatch: false, locked: true, row: null};
 const dimReleased = {value: 1999, blank: false, rank: {name: 'owner', value: 5}, bound: true, mismatch: false, locked: true, row: row({tier: 'released'})};
-assert.deepEqual([st(dimAuto, true).pin, st(dimAuto, true).dimension, st(dimAuto, true).label], [false, true, 'защищено блокировкой метаданных']);
+assert.deepEqual([st(dimAuto, true).pin, st(dimAuto, true).dimension, st(dimAuto, true).label], [false, true, 'защищено общим закреплением']);
 assert.equal(st(dimReleased, true).pin, false, 'a released field is not pinned, the dimension still protects it');
 assert.equal(st(dimBlank, true).kind, 'blank');
 assert.equal(st(v.fields.poster, true).pin, true);
@@ -96,9 +96,9 @@ const html = api.adminMetaHtml(v);
 for (const field of ['year', 'runtime', 'synopsis', 'poster', 'url', 'genres']) assert.match(html, new RegExp('data-meta-field="' + field + '"'));
 assert.match(html, /Drama, Sci-Fi/);
 assert.match(html, /закреплено владельцем/);
-assert.match(html, /без происхождения \(unattributed\)/);
-assert.match(html, /вытеснено: идентичность фильма изменилась/);
-assert.match(html, /значение не совпадает с записью происхождения/);
+assert.match(html, /получено автоматически/);
+assert.match(html, /устарело: фильм с тех пор опознан иначе/);
+assert.match(html, /значение менялось после последней записи/);
 assert.match(html, /data-meta-unbound/, 'a row of another value is shown as history, not as the value\'s lineage');
 assert.match(html, /<textarea data-meta-input="synopsis" rows="4" maxlength="20000"/);
 assert.match(html, /data-meta-action="release" data-field="poster"/);
@@ -109,9 +109,9 @@ assert.match(html, /data-meta-action="revert" data-field="year" data-history-ref
 assert.doesNotMatch(html, /data-meta-readonly/);
 const off = api.adminMetaHtml(view({mode: 'off', fields: {year: {value: 1999, blank: false}, runtime: {value: null, blank: true}, synopsis: {value: 'x', blank: false}, poster: {value: null, blank: true}, url: {value: null, blank: true}, genres: {value: ['A'], blank: false}}, history: {rows: [], next: null}}));
 assert.match(off, /data-meta-readonly/);
-assert.match(off, /Режим provenance выключен/);
+assert.match(off, /Изменение значений сейчас выключено/);
 for (const button of off.match(/<button[^>]*data-meta-action[^>]*>/g)) assert.match(button, /disabled/, 'every write is disabled while the mode is off: ' + button);
-assert.match(api.adminMetaHtml(view({schemaAbsent: true, mode: null, c1: null, history: {rows: [], next: null}})), /Схема provenance ещё не установлена/);
+assert.match(api.adminMetaHtml(view({schemaAbsent: true, mode: null, c1: null, history: {rows: [], next: null}})), /эта часть ещё не настроена/);
 assert.match(api.adminMetaHtml(view({history: {rows: [], next: null}})), /data-meta-history-empty/);
 assert.equal(api.adminFilmMetadataSection({}), '', 'no record id, no section');
 assert.equal(api.adminFilmMetadataSection({storedId: 'Ab1x'}), '', 'the programme stored id is not a canonical id');
@@ -133,8 +133,8 @@ assert.doesNotMatch(escaped, /<script>alert/);
   assert.match(li('runtime'), /data-meta-action="lock" data-field="runtime"/, 'released: lockable again');
   assert.match(li('synopsis'), /data-meta-action="lock" data-field="synopsis" disabled/, 'a blank field cannot be locked');
   assert.match(li('poster'), /data-meta-action="release" data-field="poster"/);
-  assert.match(li('poster'), /остаётся под блокировкой метаданных/);
-  assert.match(li('year'), /защищено блокировкой метаданных/);
+  assert.match(li('poster'), /остаётся под общим закреплением/);
+  assert.match(li('year'), /защищено общим закреплением/);
 }
 // a valid 20000-character synopsis is accepted by the page; the other bounds are the server's
 assert.equal(api.adminMetaParseValue('synopsis', 'x'.repeat(20000)).value.length, 20000);
@@ -142,7 +142,7 @@ assert.equal(api.adminMetaParseValue('year', '1500').value, 1500, 'the range of 
 assert.match(api.adminMetaRefusalText('invalid_value'), /20000/);
 assert.match(api.adminMetaHtml(view(), {pending: true}), /data-meta-action="set" data-field="year" disabled/);
 assert.match(api.adminMetaHtml(view(), {stale: true}), /Данные устарели/);
-assert.match(api.adminMetaPendingHtml({command: {action: 'set', field: 'year', value: 1999, requestId: 'req-1-aaaaaaaa', expectedRevision: 7}}), /Задать значение Год = 1999[\s\S]*req-1-aaaaaaaa[\s\S]*data-meta-retry[\s\S]*data-meta-discard/);
+assert.match(api.adminMetaPendingHtml({command: {action: 'set', field: 'year', value: 1999, requestId: 'req-1-aaaaaaaa', expectedRevision: 7}}), /Задать значение Год = 1999[\s\S]*data-meta-retry[\s\S]*data-meta-discard/);
 
 // ---- the binding ----
 function node(attrs = {}) {
@@ -190,7 +190,7 @@ const SET = {'data-meta-action': 'set', 'data-field': 'year'};
   const m = mount();
   await m.open(); m.section.listeners.toggle(); await settle();
   assert.equal(calls.length, 1);
-  assert.match(m.reading.innerHTML, /Читаю метаданные/);
+  assert.match(m.reading.innerHTML, /Читаю сведения/);
   g.go(); await settle();
   assert.equal(calls.length, 1);
   assert.match(m.body.innerHTML, /data-meta-field="year"/);
@@ -209,7 +209,7 @@ const SET = {'data-meta-action': 'set', 'data-field': 'year'};
   const m = mount();
   await m.open(); await settle();
   assert.match(m.reading.innerHTML, /data-meta-notfound/);
-  assert.match(m.reading.innerHTML, /нет в каноническом каталоге/);
+  assert.match(m.reading.innerHTML, /нет в каталоге/);
   assert.doesNotMatch(m.reading.innerHTML, /Не удалось прочитать|data-meta-reload/);
   assert.equal(calls.length, 1);
 }
@@ -220,7 +220,7 @@ for (const odd of [{status: 404, nonJson: true, body: null}, {status: 404, body:
   await m.open(); await settle();
   assert.match(m.reading.innerHTML, /Не удалось прочитать/, JSON.stringify(odd));
   assert.match(m.reading.innerHTML, /data-meta-reload/);
-  assert.doesNotMatch(m.reading.innerHTML, /data-meta-notfound|нет в каноническом каталоге/);
+  assert.doesNotMatch(m.reading.innerHTML, /data-meta-notfound|нет в каталоге/);
 }
 // a successful read followed by the typed absence (a pagination read here): the snapshot is dropped, so no value, history row, action or "Показать ещё" is offered from it
 {
@@ -270,7 +270,7 @@ for (const odd of [{status: 404, nonJson: true, body: null}, {status: 404, body:
   await again.press({'data-meta-retry': ''}); await settle();
   assert.equal(posts().length, 2);
   assert.equal(JSON.stringify(posts()[1]), heldBody, 'the retry is the identical command');
-  assert.match(again.result.textContent, /Команда не выполнена: фильма нет в каноническом каталоге/);
+  assert.match(again.result.textContent, /Команда не выполнена: фильма нет в каталоге/);
   assert.doesNotMatch(again.result.textContent, /не сбой чтения/, 'a refused command is not worded as a read');
 }
 // a server failure is still a failed read with its retry
