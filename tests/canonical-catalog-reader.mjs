@@ -77,8 +77,6 @@ if(ONLY!=='route'){
  const cutover=database('legacy'),cutoverEnv={DB:d1Standin(cutover),FILM_PERSON_DB_OPTIONAL:'standin'};
  assert.equal(await reader.canonicalMirrorsWritable(cutoverEnv),true,'the local stand-in may write the frozen mirrors');
  const inner=d1Standin(database('legacy'));
- const windowFail={prepare(sql){if(/FROM projector_window/.test(sql))throw new Error('D1 timeout');return inner.prepare(sql);}};
- assert.equal(await reader.canonicalMirrorsWritable({DB:windowFail,FILM_PERSON_DB_OPTIONAL:'standin'}),false,'unreadable projector_window is not permission to write');
  {
   const worker=fs.readFileSync('src/worker.js','utf8');
   const freeze=worker.slice(worker.indexOf('async function frozenCanonicalMirrorsLocked'),worker.indexOf('function paintEmbeddedCast'));
@@ -86,14 +84,14 @@ if(ONLY!=='route'){
   const puts=[];
   const env={
    epgStep:true,
-   DB:windowFail,
+   DB:{prepare(){throw new Error('D1 timeout');}},
    BUCKET:{put:async(name)=>{puts.push(name);return {etag:'e'};}},
   };
   const context=vm.createContext({env,CanonicalCatalogReader:{canonicalMirrorsWritable:reader.canonicalMirrorsWritable},EpgOrchestration:{assertStep:async()=>{}},JSON,undefined});
   vm.runInContext(freeze+'\n'+save+'\nthis.saveJSON=saveJSON;',context);
   const result=await vm.runInContext('saveJSON(env,"titles.json",{ok:true})',context);
   assert.equal(result.skipped,'canonical_mirror_frozen');
-  assert.deepEqual(puts,[],'unreadable exclusive window: zero BUCKET.put');
+  assert.deepEqual(puts,[],'unreadable authority: zero BUCKET.put');
  }
 }
 
@@ -283,7 +281,7 @@ vm.runInContext(scoped('src/film-person-authority.js','FilmPersonAuthority'),ctx
 // The /api/d1/* route reads no credit; the two name-policy scopes the reader preamble names are present as inert stand-ins.
 vm.runInContext("const LocalizationSources={declaredLanguage:()=>null};const CanonicalPersonReadModel={canonicalCreditName:()=>{throw new Error('not reached');}};const PersonKeys={resolvePersonId:async()=>{throw new Error('not reached');},externalIdProjection:async()=>[]};const CanonicalPersonReader={FILMOGRAPHY_MAX_LIMIT:90,readCanonicalPerson:async()=>{throw new Error('not reached');},readPersonFilmography:async()=>{throw new Error('not reached');}};const PERSON_NAME_FACTS_SQL=()=>'NULL';const PERSON_ORIGINAL_SQL=()=>'NULL';",ctx);
 vm.runInContext(scopedReplacing(READER_FILE,'CanonicalCatalogReader',IMPORT),ctx);
-vm.runInContext("const json=(data,status=200)=>new Response(JSON.stringify(data),{status,headers:{'Content-Type':'application/json; charset=utf-8'}});\n"+fs.readFileSync('src/d1-enrichment.js','utf8')+'\n'+scopePersonIdentity(['src/domain/canonical-person.js','src/domain/person-identity-projection.js'])+'\n'+fs.readFileSync(D1_FILE,'utf8')+'\nglobalThis.route=catalogD1Route;',ctx);
+vm.runInContext("const json=(data,status=200)=>new Response(JSON.stringify(data),{status,headers:{'Content-Type':'application/json; charset=utf-8'}});\n"+scopePersonIdentity(['src/domain/canonical-person.js','src/domain/person-identity-projection.js'])+'\n'+fs.readFileSync(D1_FILE,'utf8')+'\nglobalThis.route=catalogD1Route;',ctx);
 const T0='2026-10-29T00:00:00.000Z',PATHS=['status','persons/director/michael-mann/identity','persons/actor/solo/identity','nothing'],RETIRED=['persons','persons/review','persons/director/michael-mann','films/tmdb:1','films/tmdb:9','persons/actor/%zz'];
 const answers={};
 for(const state of STATES){

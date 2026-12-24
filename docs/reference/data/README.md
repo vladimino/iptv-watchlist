@@ -1,7 +1,7 @@
 # Data and storage contracts
 
 - [D1 schema v1 and R2 mapping](d1-schema.md) — the D1 contract for the production database `iptv`; authority is per domain ([authority per domain](../../architecture/persistence-and-migration.md#authority-per-domain)) and the Worker reads D1 through the [D1 catalog views](../api/d1-catalog.md) and the domain adapters.
-- [Discovery archive head](discovery-archive-head.md) — AIR-870 design of D1 ownership of the Discovery archive pointer; not implemented.
+- [Discovery archive head](discovery-archive-head.md) — AIR-870 design of D1 ownership of the Discovery archive pointer; schema numbered 0097, not applied, no runtime code.
 - [Producer run store](producer-run-store.md) — the dormant store layer of the durable EPG canonical producer pass (S4-3, [ADR 0128](../../adr/0128-epg-canonical-producer-durable-execution.md)); not wired.
 - [Producer driver](producer-driver.md) — the dormant durable driver of the EPG canonical producer pass (S4-4, [ADR 0128](../../adr/0128-epg-canonical-producer-durable-execution.md)); not wired.
 - [Predictions change capture and old-writer closure](prediction-change-capture.md) — historical and superseded first iteration of ADR 0245 node P18 (snapshot token, enumeration, fence guard); NOT the live P18 contract, which is the migration-control contract below. Not wired.

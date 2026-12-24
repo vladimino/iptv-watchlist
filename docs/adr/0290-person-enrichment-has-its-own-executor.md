@@ -36,3 +36,7 @@ Person units ran inside the Catalog Enrichment drain, so their rate was what Fil
 ## Rollback
 
 Revert the change: the drain lane returns. Signals and Person state are shared, so nothing is converted. A running instance of the new Workflow ends with its binding.
+
+## Implementation state (2026-12-23)
+
+The implementation (#2075) was reverted after deployment: in production the executor spent each 30-second slice on inbox consumption and recorded almost no Person units (1 portrait in 18 minutes). Person work runs in the Film drain again, in the ADR 0287 order. The decision stands; a new implementation must first measure the statement rate of the executor.

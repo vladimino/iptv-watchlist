@@ -18,7 +18,7 @@ export const REVALIDATION_LIMIT=SLOT_REVALIDATION_LIMIT;
 export const decisionAfterRevalidation=revalidatedDecision;
 const TABLES=['discovery_authority','discovery_cas','discovery_transfer','discovery_lease','discovery_continuation','discovery_status','discovery_checkpoint','discovery_workflow','discovery_observation','discovery_observation_show','discovery_decision','discovery_decision_history','discovery_admission','discovery_segment','discovery_score','discovery_intent'];
 export const DISCOVERY_TABLES=TABLES;
-export const DISCOVERY_INVENTORY_SQL="SELECT CASE WHEN name='published_epg_authority' THEN 'col:finalized_run_id' ELSE name END AS name FROM sqlite_master WHERE type='table' AND (name LIKE 'discovery\\_%' ESCAPE '\\' OR name='projector_window' OR (name='published_epg_authority' AND sql LIKE '%finalized_run_id%'))";
+export const DISCOVERY_INVENTORY_SQL="SELECT CASE WHEN name='published_epg_authority' THEN 'col:finalized_run_id' ELSE name END AS name FROM sqlite_master WHERE type='table' AND (name LIKE 'discovery\\_%' ESCAPE '\\' OR (name='published_epg_authority' AND sql LIKE '%finalized_run_id%'))";
 const NO_SUCH_TABLE=/no such table/i;
 const NO_SUCH_COLUMN=/no such column/i;
 const SIBLINGS=TABLES.filter(name=>name!=='discovery_authority'&&name!=='discovery_transfer');
@@ -267,7 +267,7 @@ async function digest(text){
  const bytes=new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(text)));
  return [...bytes].map(byte=>byte.toString(16).padStart(2,'0')).join('');
 }
-function closed(){return {ready:false,held:false,tables:false,windowTable:false,priorityTable:false,mode:'r2',cutover:null,version:null,generation:0,programmeRunId:null,publishedProgrammeRunId:null,transfer:'idle',transferBatches:0};}
+function closed(){return {ready:false,held:false,tables:false,priorityTable:false,mode:'r2',cutover:null,version:null,generation:0,programmeRunId:null,publishedProgrammeRunId:null,transfer:'idle',transferBatches:0};}
 // AIR-387. One catalog film by TMDB movie id, for the permanent film page. A bounded read-only lookup: one indexed row
 // (media_kind, tmdb_id), no catalog scan, no write. It answers every state of that identity, so the caller can tell a film
 // that was never admitted from one that was superseded, and it fails closed like `routeRead`: a held cutover, a catalog or
@@ -382,31 +382,6 @@ export function evidenceKey(item){
 function leaseOf(env){const lease=env?.discoveryLease;return lease&&typeof lease.id==='string'&&lease.id?lease:null;}
 function nowMs(){return Date.now();}
 
-// ADR 0103 (AIR-383): the exclusive projector window. The table `projector_window` is optional: with it absent (migration 0018 not
-// applied) every statement below is exactly what it was before, so a deploy changes nothing. While the row is `requested`, new lease
-// acquisition is refused; while it is `held`, the three writers that move the generation without holding the lease are refused
-// too, inside their own statement. One absolute deadline covers both states and is never extended; an expired row is idle.
-export const WINDOW_DEADLINE_MS=300000;
-export const WINDOW_MIN_RUN_MS=120000;
-const WINDOW_HELD_SQL=" AND NOT EXISTS (SELECT 1 FROM projector_window WHERE state='held' AND expires_at>?)";
-const WINDOW_ACTIVE_SQL=" AND NOT EXISTS (SELECT 1 FROM projector_window WHERE state IN ('requested','held') AND expires_at>?)";
-function windowHeldGuard(gate,now=nowMs()){return gate?.windowTable?[WINDOW_HELD_SQL,[now]]:['',[]];}
-function windowError(window){const error=failed('discovery_window');error.window={expiresAt:window?.expiresAt??null,state:window?.state??null};return error;}
-export async function readProjectorWindow(env,now=nowMs()){
- const row=await one(database(env),'SELECT state, owner, requested_at AS requestedAt, expires_at AS expiresAt FROM projector_window WHERE id=1');
- if(!row)return {present:false,active:false,state:'idle',owner:null,expiresAt:null};
- const expiresAt=Number(row.expiresAt),active=row.state!=='idle'&&Number.isFinite(expiresAt)&&expiresAt>now;
- return {present:true,active,state:active?row.state:'idle',owner:active?row.owner:null,requestedAt:row.requestedAt==null?null:Number(row.requestedAt),expiresAt:active?expiresAt:null};
-}
-// A writer whose batch the window refused learns why by re-reading the row: a held window is a soft, typed refusal with its
-// expiry (the caller waits); anything else stays the ordinary fence failure.
-async function throwIfWindowHeld(env,gate,error){
- if(!gate?.windowTable)return;
- let window;try{window=await readProjectorWindow(env);}catch{return;}
- if(window.active&&window.state==='held')throw Object.assign(windowError(window),{cause:error});
-}
-
-
 // ADR 0135 (AIR-459): the EPG-priority Discovery pause. INERT: the table `discovery_epg_priority` is optional. With it absent (migration 0022 not applied)
 // every statement below is exactly what it was before, so a deploy changes nothing and there is no flag. With it present, a NEW Discovery admission
 // (an `acquireLease` with no `role`, or any role but `epg`) and the three writers that move the generation without holding the lease are refused inside
@@ -468,10 +443,6 @@ async function readPriorityFacts(env,nowMs_,context,gate){
 // Who holds what, for the answer only (never for a decision): the kind and the expiry. No Film id, no SQL, no continuation body.
 async function readPriorityHold(env,gate,now){
  const db=database(env);
- if(gate.windowTable){
-  const window=await readProjectorWindow(env,now);
-  if(window.active&&window.state==='held')return {ownerKind:'projector',holdExpiresAt:window.expiresAt};
- }
  const lease=await one(db,'SELECT lease_id, expires_at AS expiresAt, holder_kind AS holderKind FROM discovery_lease WHERE id=1');
  const expiresAt=Number(lease?.expiresAt);
  if(lease?.lease_id&&Number.isFinite(expiresAt)&&expiresAt>now)return {ownerKind:lease.holderKind==='epg'?'epg':'discovery',holdExpiresAt:expiresAt};
@@ -491,16 +462,12 @@ async function throwIfPriorityPaused(env,gate,error,context={}){
  throw Object.assign(priorityError(await priorityBusy(env,gate,decision,nowMs())),{cause:error});
 }
 
-// AIR-524 (ADR 0164). The two soft write gates of the controlled Workflow rollover preflight, read only: the projector window and the EPG-priority
-// pause, as the writers would judge them now. Absent tables are verified absence (`present: false`, open). It never writes and never throws a
-// window or priority refusal; an unreadable source answers `unknown`, which the preflight treats as fail-closed.
+// AIR-524 (ADR 0164). The soft write gate of the controlled Workflow rollover preflight, read only: the EPG-priority pause, as the writers would
+// judge it now. An absent table is verified absence (`present: false`, open). It never writes and never throws a priority refusal; an unreadable
+// source answers `unknown`, which the preflight treats as fail-closed.
 export async function readDiscoveryGates(env,now=nowMs()){
  const gate=await readAuthority(env);
- const out={programmeRunId:gate.programmeRunId??null,publishedProgrammeRunId:gate.publishedProgrammeRunId??null,window:{present:gate.windowTable===true,state:'idle',active:false,expiresAt:null},priority:{present:gate.priorityTable===true,paused:false,reason:gate.priorityTable?null:'inert',nextCatchUpAt:null}};
- if(gate.windowTable){
-  try{const window=await readProjectorWindow(env,now);out.window={present:true,state:window.state,active:window.active===true,expiresAt:window.expiresAt??null};}
-  catch{out.window={present:true,state:'unknown',active:null,expiresAt:null};}
- }
+ const out={programmeRunId:gate.programmeRunId??null,publishedProgrammeRunId:gate.publishedProgrammeRunId??null,priority:{present:gate.priorityTable===true,paused:false,reason:gate.priorityTable?null:'inert',nextCatchUpAt:null}};
  if(gate.priorityTable){
   try{
    const decision=discoveryAdmission(await readPriorityFacts(env,now,{role:null,programmeRunId:gate.publishedProgrammeRunId??null},gate));
@@ -532,7 +499,6 @@ function rethrowLedgerBudget(error){
 }
 function namesFromPin(extras){
  const names=[...TABLES];
- if(extras.windowTable)names.push('projector_window');
  if(extras.priorityTable)names.push(PRIORITY_TABLE);
  if(extras.certColumn)names.push('col:finalized_run_id');
  return names;
@@ -542,15 +508,15 @@ function servePinned(pin,names,numeric){
  if(!pin.transferState||!['idle','loading','committed'].includes(pin.transferState))throw failed('discovery_unavailable');
  const priorityTable=names.includes(PRIORITY_TABLE);
  const certColumn=priorityTable?names.includes('col:finalized_run_id'):false;
- return {ready:true,held:false,tables:true,windowTable:names.includes('projector_window'),priorityTable,certColumn,mode:pin.mode,cutover:pin.cutover,version:numeric,generation:Number(pin.generation),programmeRunId:pin.programmeRunId??null,publishedProgrammeRunId:pin.publishedProgrammeRunId??null,transfer:pin.transferState,transferBatches:Number(pin.transferBatches)||0};
+ return {ready:true,held:false,tables:true,priorityTable,certColumn,mode:pin.mode,cutover:pin.cutover,version:numeric,generation:Number(pin.generation),programmeRunId:pin.programmeRunId??null,publishedProgrammeRunId:pin.publishedProgrammeRunId??null,transfer:pin.transferState,transferBatches:Number(pin.transferBatches)||0};
 }
 // AIR-903. Optional extras are one bound pragma_table_info SELECT (missing table/column is COUNT 0, never a sqlite_master scan).
 // `-- col:finalized_run_id` keeps the certificate probe interceptable; an unreadable probe still fails the whole gate.
-const OPTIONAL_SQL="SELECT (SELECT COUNT(*) FROM pragma_table_info('projector_window')) AS window_cols,(SELECT COUNT(*) FROM pragma_table_info('discovery_epg_priority')) AS priority_cols,(SELECT COUNT(*) FROM pragma_table_info('published_epg_authority') WHERE name='finalized_run_id') AS cert_col -- col:finalized_run_id";
+const OPTIONAL_SQL="SELECT (SELECT COUNT(*) FROM pragma_table_info('discovery_epg_priority')) AS priority_cols,(SELECT COUNT(*) FROM pragma_table_info('published_epg_authority') WHERE name='finalized_run_id') AS cert_col -- col:finalized_run_id";
 async function readOptionalFacts(db,options){
  ledgerBudgetExpired(options);
  const row=await one(db,OPTIONAL_SQL);
- return {windowTable:Number(row?.window_cols)>0,priorityTable:Number(row?.priority_cols)>0,certColumn:Number(row?.cert_col)>0};
+ return {priorityTable:Number(row?.priority_cols)>0,certColumn:Number(row?.cert_col)>0};
 }
 export async function readAuthority(env,options={}){
  const db=database(env);
@@ -629,7 +595,7 @@ export async function readAuthority(env,options={}){
  if(!transfer||!['idle','loading','committed'].includes(transfer.state))throw failed('discovery_unavailable');
  const priorityTable=names.includes(PRIORITY_TABLE);
  const certColumn=priorityTable?names.includes('col:finalized_run_id'):false;
- return {ready:true,held:false,tables:true,windowTable:names.includes('projector_window'),priorityTable,certColumn,mode:row.mode,cutover:row.cutover,version:numeric,generation:Number(row.generation),programmeRunId:row.programmeRunId??null,publishedProgrammeRunId:row.publishedProgrammeRunId??null,transfer:transfer.state,transferBatches:Number(transfer.batches)||0};
+ return {ready:true,held:false,tables:true,priorityTable,certColumn,mode:row.mode,cutover:row.cutover,version:numeric,generation:Number(row.generation),programmeRunId:row.programmeRunId??null,publishedProgrammeRunId:row.publishedProgrammeRunId??null,transfer:transfer.state,transferBatches:Number(transfer.batches)||0};
 }
 
 function assertOpen(gate){
@@ -2541,7 +2507,7 @@ export async function importSegment(env,segment){
  const chunks=[];
  const segmentOpening=await openingFence(env,gate);
  let current=[
-  ['UPDATE discovery_authority SET generation=generation+1 WHERE id=1 AND mode=\'d1\' AND cutover=\'open\' AND generation=? AND NOT EXISTS (SELECT 1 FROM discovery_lease WHERE id=1 AND expires_at>?)'+windowHeldGuard(gate)[0]+priorityGuard(gate,admissionBounds(nowMs()),run,null)[0],[gate.generation,nowMs(),...windowHeldGuard(gate)[1],...priorityGuard(gate,admissionBounds(nowMs()),run,null)[1]]],
+  ['UPDATE discovery_authority SET generation=generation+1 WHERE id=1 AND mode=\'d1\' AND cutover=\'open\' AND generation=? AND NOT EXISTS (SELECT 1 FROM discovery_lease WHERE id=1 AND expires_at>?)'+priorityGuard(gate,admissionBounds(nowMs()),run,null)[0],[gate.generation,nowMs(),...priorityGuard(gate,admissionBounds(nowMs()),run,null)[1]]],
   [FENCE_SQL,[]],
   ...segmentOpening.before,
   ['UPDATE discovery_transfer SET state=\'loading\', batches=batches+1 WHERE id=1',[]],
@@ -2567,14 +2533,14 @@ export async function importSegment(env,segment){
   if(index>0){
    const again=await readAuthority(env);
    chunks[index].unshift([FENCE_SQL,[]]);
-   chunks[index].unshift(['UPDATE discovery_authority SET generation=generation+1 WHERE id=1 AND mode=\'d1\' AND cutover=\'open\' AND generation=? AND NOT EXISTS (SELECT 1 FROM discovery_lease WHERE id=1 AND expires_at>?)'+windowHeldGuard(again)[0]+priorityGuard(again,admissionBounds(nowMs()),run,null)[0],[again.generation,nowMs(),...windowHeldGuard(again)[1],...priorityGuard(again,admissionBounds(nowMs()),run,null)[1]]]);
+   chunks[index].unshift(['UPDATE discovery_authority SET generation=generation+1 WHERE id=1 AND mode=\'d1\' AND cutover=\'open\' AND generation=? AND NOT EXISTS (SELECT 1 FROM discovery_lease WHERE id=1 AND expires_at>?)'+priorityGuard(again,admissionBounds(nowMs()),run,null)[0],[again.generation,nowMs(),...priorityGuard(again,admissionBounds(nowMs()),run,null)[1]]]);
    generation=again.generation;
   }
   await commit(db,chunks[index]);
  }
  const end=await readAuthority(env);
  await commit(db,[
-  ['UPDATE discovery_authority SET generation=generation+1 WHERE id=1 AND mode=\'d1\' AND cutover=\'open\' AND generation=? AND NOT EXISTS (SELECT 1 FROM discovery_lease WHERE id=1 AND expires_at>?)'+windowHeldGuard(end)[0]+priorityGuard(end,admissionBounds(nowMs()),run,null)[0],[end.generation,nowMs(),...windowHeldGuard(end)[1],...priorityGuard(end,admissionBounds(nowMs()),run,null)[1]]],
+  ['UPDATE discovery_authority SET generation=generation+1 WHERE id=1 AND mode=\'d1\' AND cutover=\'open\' AND generation=? AND NOT EXISTS (SELECT 1 FROM discovery_lease WHERE id=1 AND expires_at>?)'+priorityGuard(end,admissionBounds(nowMs()),run,null)[0],[end.generation,nowMs(),...priorityGuard(end,admissionBounds(nowMs()),run,null)[1]]],
   [FENCE_SQL,[]],
   ['UPDATE discovery_transfer SET state=\'committed\', batches=batches+1 WHERE id=1',[]],
  ]);
@@ -2594,7 +2560,6 @@ export async function acquireLease(env,context={}){
  }
  const id=crypto.randomUUID(),expiresAt=nowMs()+LEASE_TTL_MS;
  const db=database(env);
- const refusal=gate.windowTable?[WINDOW_ACTIVE_SQL,[nowMs()]]:['',[]];
  // ADR 0135: only the Discovery side is paused. `role: 'epg'` (the publication, `sealStep` included) is exempt, and a caller that omits `role` is Discovery.
  const paused=gate.priorityTable&&context.role!=='epg';
  // ADR 0175: an unreadable certificate-column introspection is unreadable evidence for Discovery: fail closed, write nothing (the EPG role is exempt above).
@@ -2617,10 +2582,10 @@ export async function acquireLease(env,context={}){
  // The programme fence. While the pause names itself, the previous id waits as `epg_priority` (ADR 0135 T34), so the mismatch answer is only the unpaused one.
  if(gate.programmeRunId&&context.programmeRunId&&gate.programmeRunId!==context.programmeRunId&&!(paused&&decision.reason==='epg_priority'))return {handled:true,lease:null,busy:{kind:'generation_mismatch',expiresAt:null}};
  const holder=gate.priorityTable?', holder_kind=?':'';
- await commit(db,[['UPDATE discovery_lease SET lease_id=?, expires_at=?, programme_run_id=?'+holder+' WHERE id=1 AND (lease_id IS NULL OR expires_at<=?)'+refusal[0]+priority[0],[id,expiresAt,context.programmeRunId??gate.programmeRunId??null,...(gate.priorityTable?[context.role==='epg'?'epg':'discovery']:[]),nowMs(),...refusal[1],...priority[1]]],...rowStatements]);
+ await commit(db,[['UPDATE discovery_lease SET lease_id=?, expires_at=?, programme_run_id=?'+holder+' WHERE id=1 AND (lease_id IS NULL OR expires_at<=?)'+priority[0],[id,expiresAt,context.programmeRunId??gate.programmeRunId??null,...(gate.priorityTable?[context.role==='epg'?'epg':'discovery']:[]),nowMs(),...priority[1]]],...rowStatements]);
  const row=await one(db,'SELECT lease_id, expires_at, programme_run_id'+(gate.priorityTable?', holder_kind':'')+' FROM discovery_lease WHERE id=1');
  if(row?.lease_id!==id){
-  // ADR 0135: when the pause is why the lease was not taken, it names itself, ahead of the projector window and the holder.
+  // ADR 0135: when the pause is why the lease was not taken, it names itself, ahead of the holder.
   if(paused){
    // The pre-read is a snapshot, whatever it said: the pointer and the pin can move before the write, so the answer is always read again. `epg_priority` survives only while it is still true.
    let again;
@@ -2631,11 +2596,6 @@ export async function acquireLease(env,context={}){
    if(again.reason==='stale_generation')return {handled:true,lease:null,busy:{kind:'generation_mismatch',expiresAt:null}};
    if(!again.admit&&again.reason!=='epg_priority')throw failed('discovery_epg_priority_evidence');
    if(again.reason==='epg_priority')return {handled:true,lease:null,busy:await priorityBusy(env,gate,again,nowMs())};
-  }
-  // ADR 0103: a requested or held window is its own, typed, absolute-deadline busy; the caller waits until then.
-  if(gate.windowTable){
-   const window=await readProjectorWindow(env);
-   if(window.active)return {handled:true,lease:null,busy:{kind:'projector_window',expiresAt:window.expiresAt,state:window.state}};
   }
   // AIR-362: say why, and until when, so a caller can wait for the holder instead of guessing. A lease row that is already
   // expired or released (the holder finished between the failed update and this read) is `lost_race`, with no expiry.
@@ -2658,63 +2618,6 @@ export async function renewLease(env,lease,context={}){
  if(ok)lease.expiresAt=expiresAt;
  return {handled:true,ok};
 }
-// ADR 0103. The projector's side of the window. Each step is one atomic statement or batch; none of them runs unless the
-// authority is d1 and open and the table exists, and nothing here is called while the feature flag is off.
-// The whole-window bound is enforced here, at the coordination boundary, not trusted from a caller: a finite positive integer number of
-// milliseconds no larger than WINDOW_DEADLINE_MS, so no caller can persist an admission closure longer than the accepted 300 s. The
-// migration repeats the bound as a CHECK. Anything else is refused before any statement runs.
-const windowMillis=value=>Number.isSafeInteger(value)&&value>0;
-function validWindowTime(now){return Number.isSafeInteger(now)&&now>0;}
-export async function requestProjectorWindow(env,{owner,deadlineMs=WINDOW_DEADLINE_MS,now=nowMs()}={}){
- if(typeof owner!=='string'||!owner)throw failed('discovery_conflict');
- if(!windowMillis(deadlineMs)||deadlineMs>WINDOW_DEADLINE_MS||!validWindowTime(now))throw failed('discovery_window_invalid');
- const gate=await readAuthority(env);
- if(!gate.ready||!gate.windowTable)return {outcome:'not_applicable',reason:gate.ready?'no_window_table':'authority_not_d1'};
- const db=database(env),expiresAt=now+deadlineMs;
- await commit(db,[['UPDATE projector_window SET state=\'requested\', owner=?, requested_at=?, expires_at=? WHERE id=1 AND (state=\'idle\' OR expires_at<=?)',[owner,now,expiresAt,now]]]);
- const window=await readProjectorWindow(env,now);
- if(window.owner===owner&&window.state==='requested')return {outcome:'requested',expiresAt:window.expiresAt};
- return {outcome:'busy',reason:window.active?'window_held_by_other':'lost_race',expiresAt:window.expiresAt};
-}
-// One batch moves the existing discovery_lease to the owner and the row to `held`, only if the row is still this owner's `requested`
-// row, unexpired with at least the minimum run time left, the lease is free or expired and no transfer is loading. A refused
-// batch changes nothing, so an expired request can never be granted late and never leaves a lease behind.
-export async function grantProjectorWindow(env,{owner,minRunMs=WINDOW_MIN_RUN_MS,now=nowMs()}={}){
- if(typeof owner!=='string'||!owner)throw failed('discovery_conflict');
- if(!windowMillis(minRunMs)||minRunMs>WINDOW_DEADLINE_MS||!validWindowTime(now))throw failed('discovery_window_invalid');
- const gate=await readAuthority(env);
- if(!gate.ready||!gate.windowTable)return {outcome:'not_applicable',reason:gate.ready?'no_window_table':'authority_not_d1'};
- const db=database(env);
- try{
-  await commit(db,[
-   ['UPDATE discovery_lease SET lease_id=?, expires_at=(SELECT expires_at FROM projector_window WHERE id=1), programme_run_id=(SELECT programme_run_id FROM discovery_authority WHERE id=1) WHERE id=1 AND (lease_id IS NULL OR expires_at<=?) AND EXISTS (SELECT 1 FROM projector_window WHERE id=1 AND state=\'requested\' AND owner=? AND expires_at>? AND expires_at-?>=?) AND EXISTS (SELECT 1 FROM discovery_transfer WHERE id=1 AND state<>\'loading\') AND EXISTS (SELECT 1 FROM discovery_authority WHERE id=1 AND mode=\'d1\' AND cutover=\'open\')',[owner,now,owner,now,now,minRunMs]],
-   ['UPDATE projector_window SET state=\'held\' WHERE id=1 AND state=\'requested\' AND owner=? AND expires_at>? AND changes()=1',[owner,now]],
-   [FENCE_SQL,[]],
-  ]);
- }catch(error){
-  if(error.code!=='discovery_fence')throw error;
-  const window=await readProjectorWindow(env,now);
-  if(window.owner!==owner||window.state!=='requested')return {outcome:'lost',reason:window.active?'window_held_by_other':'expired'};
-  if(window.expiresAt-now<minRunMs)return {outcome:'too_late',expiresAt:window.expiresAt};
-  const lease=await one(db,'SELECT lease_id, expires_at FROM discovery_lease WHERE id=1');
-  if(lease?.lease_id&&Number(lease.expires_at)>now)return {outcome:'pending',reason:'lease_live',leaseExpiresAt:Number(lease.expires_at)};
-  return {outcome:'pending',reason:'transfer_loading'};
- }
- const after=await readAuthority(env),window=await readProjectorWindow(env,now);
- return {outcome:'granted',expiresAt:window.expiresAt,generation:after.generation};
-}
-// Frees only this owner's lease and window. A crashed owner releases nothing and both expire by themselves.
-export async function releaseProjectorWindow(env,{owner}={}){
- if(typeof owner!=='string'||!owner)return {released:false};
- const gate=await readAuthority(env);
- if(!gate.windowTable)return {released:false};
- await commit(database(env),[
-  ['UPDATE discovery_lease SET lease_id=NULL, expires_at=0 WHERE id=1 AND lease_id=?',[owner]],
-  ['UPDATE projector_window SET state=\'idle\', owner=NULL, requested_at=NULL, expires_at=0 WHERE id=1 AND owner=?',[owner]],
- ]);
- return {released:true};
-}
-// The window is the lease row while held; the projector's own batches assert it (src/d1-enrichment.js).
 export async function releaseLease(env,lease){
  const gate=await readAuthority(env);
  if(!gate.ready||!lease?.id)return {handled:!!gate.ready};
@@ -2745,7 +2648,7 @@ export async function readContinuation(env){
  return {handled:true,record,etag:'d1:'+Number(row?.revision||0)};
 }
 // ADR 0232 decision 5 / AIR-970. One batch admits a captured handoff: both selected revisions, the published programme triple,
-// an eligible terminal owner, no live lease, the existing window and priority guards, and capture with demand.
+// an eligible terminal owner, no live lease, the existing priority guard, and capture with demand.
 // A continuation that is interrupted or waiting out a backoff is not eligible, so a complete owner cannot erase it.
 // The item queue of the same hop must have a real remainder. A leftover remainingChunks budget is not that remainder.
 const REARM_DB_NOW="(CAST(strftime('%s','now') AS INTEGER)*1000+CAST(substr(strftime('%f','now'),4,3) AS INTEGER))";
@@ -2753,7 +2656,6 @@ const REARM_ITEM_REMAINDER="EXISTS (SELECT 1 FROM discovery_status WHERE id=1 AN
 const REARM_CONTINUATION_SQL="id=1 AND revision=? AND programme_run_id=? AND json_extract(payload_json,'$.programmeRunId')=? AND COALESCE(json_extract(payload_json,'$.stage'),'') NOT IN ('interrupted','error') AND COALESCE(json_extract(payload_json,'$.reason'),'') NOT IN ('backoff','interrupted','error') AND json_extract(payload_json,'$.retryAt') IS NULL AND ((json_extract((SELECT payload_json FROM discovery_workflow WHERE id=1),'$.reason')='complete' AND json_extract(payload_json,'$.stage')='complete' AND json_extract(payload_json,'$.reason') IS NULL AND json_extract(payload_json,'$.remainingChunks')=0 AND "+REARM_ITEM_REMAINDER+") OR (json_extract((SELECT payload_json FROM discovery_workflow WHERE id=1),'$.reason')='backlog_empty' AND json_extract(payload_json,'$.stage')='paused' AND json_extract(payload_json,'$.reason')='chunk_budget' AND json_extract(payload_json,'$.remainingChunks')=0 AND json_type(payload_json,'$.hopId')='text' AND length(json_extract(payload_json,'$.hopId'))>0 AND "+REARM_ITEM_REMAINDER+"))";
 const REARM_WORKFLOW_SQL="id=1 AND revision=? AND programme_run_id=? AND json_extract(payload_json,'$.programmeRunId')=? AND json_extract(payload_json,'$.phase')='stopped' AND json_extract(payload_json,'$.reason') IN ('complete','backlog_empty')";
 const REARM_DEMAND_SQL=" AND programme_run_id=? AND published_programme_run_id=? AND EXISTS (SELECT 1 FROM published_epg_authority WHERE id=1 AND programme_run_id=?) AND EXISTS (SELECT 1 FROM discovery_transfer WHERE id=1 AND state IN ('idle','committed')) AND NOT EXISTS (SELECT 1 FROM discovery_lease WHERE id=1 AND lease_id IS NOT NULL AND expires_at>"+REARM_DB_NOW+") AND EXISTS (SELECT 1 FROM watchlist_discovery_wake WHERE id=1 AND mode='capture' AND generation=?) AND EXISTS (SELECT 1 FROM watchlist_discovery_watermark w JOIN watchlist_current c ON c.id=1 WHERE w.id=1 AND w.version<=c.version) AND (EXISTS (SELECT 1 FROM watchlist_current c JOIN watchlist_discovery_watermark w ON w.id=1 WHERE c.id=1 AND c.version>w.version) OR EXISTS (SELECT 1 FROM watchlist_effect WHERE effect='discovery_handoff' AND status<>'done') OR EXISTS (SELECT 1 FROM watchlist_discovery_ack WHERE state='pending' AND due_at<=strftime('%Y-%m-%dT%H:%M:%fZ','now')))";
-function rearmWindowSql(gate){return gate?.windowTable?[" AND NOT EXISTS (SELECT 1 FROM projector_window WHERE state='held' AND expires_at>"+REARM_DB_NOW+")",[]]:[ '',[]];}
 export async function rearmWatchlistDiscovery(env,{programmeRunId,continuationEtag,workflowEtag,continuationRecord,workflowRecord,captureGeneration,now}={}){
  const gate=await readAuthority(env);
  if(!gate.ready)return {handled:false,saved:false};
@@ -2763,16 +2665,15 @@ export async function rearmWatchlistDiscovery(env,{programmeRunId,continuationEt
  const at=Number.isFinite(now)?now:nowMs();
  const bounds=admissionBounds(at);
  const gatePriority=priorityGuard(gate,bounds,programmeRunId,null);
- const windowSql=rearmWindowSql(gate);
  try{
   await commit(database(env),[
    [`UPDATE discovery_continuation SET programme_run_id=?, payload_json=?, revision=revision+1 WHERE ${REARM_CONTINUATION_SQL}`,[programmeRunId,JSON.stringify(continuationRecord),continuationRevision,programmeRunId,programmeRunId,programmeRunId,programmeRunId]],
    [`UPDATE discovery_workflow SET instance_id=?, programme_run_id=?, series=?, payload_json=?, revision=revision+1 WHERE ${REARM_WORKFLOW_SQL} AND changes()=1`,[workflowRecord.instanceId??null,programmeRunId,Number.isInteger(workflowRecord.series)?workflowRecord.series:null,JSON.stringify(workflowRecord),workflowRevision,programmeRunId,programmeRunId]],
-   ['UPDATE discovery_authority SET generation=generation+1 WHERE id=1 AND mode=\'d1\' AND cutover=\'open\' AND generation=? AND changes()=1'+REARM_DEMAND_SQL+windowSql[0]+gatePriority[0],[gate.generation,programmeRunId,programmeRunId,programmeRunId,captureGeneration,...windowSql[1],...gatePriority[1]]],
+   ['UPDATE discovery_authority SET generation=generation+1 WHERE id=1 AND mode=\'d1\' AND cutover=\'open\' AND generation=? AND changes()=1'+REARM_DEMAND_SQL+gatePriority[0],[gate.generation,programmeRunId,programmeRunId,programmeRunId,captureGeneration,...gatePriority[1]]],
    [FENCE_SQL,[]],
   ]);
  }catch(error){
-  if(error.code==='discovery_fence'){await throwIfWindowHeld(env,gate,error);await throwIfPriorityPaused(env,gate,error,{programmeRunId});return {handled:true,saved:false};}
+  if(error.code==='discovery_fence'){await throwIfPriorityPaused(env,gate,error,{programmeRunId});return {handled:true,saved:false};}
   throw error;
  }
  return {handled:true,saved:true};
@@ -2785,15 +2686,14 @@ export async function confirmWatchlistAdmission(env,{programmeRunId,instanceId,s
  if(!programmeRunId||typeof instanceId!=='string'||!instanceId||!Number.isInteger(series)||!Number.isInteger(captureGeneration)||!Number.isInteger(workflowRevision)||!Number.isInteger(continuationRevision)||!workflowRecord)return {handled:true,saved:false};
  const at=Number.isFinite(now)?now:nowMs();
  const gatePriority=priorityGuard(gate,admissionBounds(at),programmeRunId,null);
- const windowSql=rearmWindowSql(gate);
  try{
   await commit(database(env),[
    [`UPDATE discovery_workflow SET instance_id=?, programme_run_id=?, series=?, payload_json=?, revision=revision+1 WHERE ${ADMITTED_WORKFLOW_SQL}`,[instanceId,programmeRunId,series,JSON.stringify(workflowRecord),workflowRevision,programmeRunId,instanceId,series,instanceId,programmeRunId]],
-   ['UPDATE discovery_authority SET generation=generation+1 WHERE '+ADMITTED_FENCE_SQL+windowSql[0]+gatePriority[0],[gate.generation,programmeRunId,programmeRunId,programmeRunId,captureGeneration,continuationRevision,programmeRunId,programmeRunId,...windowSql[1],...gatePriority[1]]],
+   ['UPDATE discovery_authority SET generation=generation+1 WHERE '+ADMITTED_FENCE_SQL+gatePriority[0],[gate.generation,programmeRunId,programmeRunId,programmeRunId,captureGeneration,continuationRevision,programmeRunId,programmeRunId,...gatePriority[1]]],
    [FENCE_SQL,[]],
   ]);
  }catch(error){
-  if(error.code==='discovery_fence'){await throwIfWindowHeld(env,gate,error);await throwIfPriorityPaused(env,gate,error,{programmeRunId});return {handled:true,saved:false};}
+  if(error.code==='discovery_fence'){await throwIfPriorityPaused(env,gate,error,{programmeRunId});return {handled:true,saved:false};}
   throw error;
  }
  return {handled:true,saved:true};
@@ -2813,10 +2713,10 @@ export async function writeContinuation(env,record,etag,options={}){
  try{
   await commit(database(env),[
    [`UPDATE discovery_continuation SET programme_run_id=?, payload_json=?, revision=revision+1 WHERE ${revisionSql}`,params],
-   ['UPDATE discovery_authority SET generation=generation+1 WHERE id=1 AND mode=\'d1\' AND cutover=\'open\' AND generation=? AND changes()=1'+(recoveryPins?recoveryPins[0]:'')+windowHeldGuard(gate)[0]+gatePriority[0],[gate.generation,...(recoveryPins?recoveryPins[1]:[]),...windowHeldGuard(gate)[1],...gatePriority[1]]],
+   ['UPDATE discovery_authority SET generation=generation+1 WHERE id=1 AND mode=\'d1\' AND cutover=\'open\' AND generation=? AND changes()=1'+(recoveryPins?recoveryPins[0]:'')+gatePriority[0],[gate.generation,...(recoveryPins?recoveryPins[1]:[]),...gatePriority[1]]],
    [FENCE_SQL,[]],
   ]);
- }catch(error){if(error.code==='discovery_fence'){await throwIfWindowHeld(env,gate,error);await throwIfPriorityPaused(env,gate,error,{programmeRunId:record?.programmeRunId??null});return {handled:true,saved:false,...(recoveryPins?{pinConflict:true}:{})};}throw error;}
+ }catch(error){if(error.code==='discovery_fence'){await throwIfPriorityPaused(env,gate,error,{programmeRunId:record?.programmeRunId??null});return {handled:true,saved:false,...(recoveryPins?{pinConflict:true}:{})};}throw error;}
  return {handled:true,saved:true};
 }
 export async function readWorkflow(env){
@@ -2828,9 +2728,9 @@ export async function readWorkflow(env){
  return {handled:true,record,etag:'d1:workflow:'+Number(row?.revision||0)};
 }
 // AIR-430. The small operational records in one consistent snapshot: the authority row, the transfer state, the status and continuation
-// payloads, the workflow record, the lease and the projector window. One `batch` of single-row SELECTs, so no two records can come from
+// payloads, the workflow record and the lease. One `batch` of single-row SELECTs, so no two records can come from
 // different generations and no generation compare is needed (which is why a Discovery commit cannot make this read fail with `discovery_fence`,
-// as it does a whole-ledger scan). Bounded: at most 7 statements whatever the size of the ledger, the decisions or the catalog. Read-only; it
+// as it does a whole-ledger scan). Bounded: at most 6 statements whatever the size of the ledger, the decisions or the catalog. Read-only; it
 // never touches an observation, a show, a decision, an admission or a segment. A held cutover is reported as `held`, not thrown; a record that
 // cannot be parsed is `null` and listed in `unreadable`. `handled: false` means the R2 objects are the authority.
 export async function readOperationalSnapshot(env){
@@ -2845,7 +2745,6 @@ export async function readOperationalSnapshot(env){
   ['workflow','SELECT revision, payload_json FROM discovery_workflow WHERE id=1'],
   ['lease','SELECT lease_id, expires_at'+(opened.priorityTable?', holder_kind':'')+' FROM discovery_lease WHERE id=1'],
  ];
- if(opened.windowTable)wanted.push(['window','SELECT state, owner, requested_at AS requestedAt, expires_at AS expiresAt FROM projector_window WHERE id=1']);
  let results;
  try{
   if(binding(db)&&typeof db.batch==='function')results=(await db.batch(wanted.map(([,sql])=>db.prepare(sql).bind()))).map(item=>item.results||[]);
@@ -2859,7 +2758,6 @@ export async function readOperationalSnapshot(env){
  return {handled:true,authority:publicGate(gate),statements:wanted.length,unreadable,records:{
   status:parse('status',rows.status),continuation:parse('continuation',rows.continuation),workflow:parse('workflow',rows.workflow),
   lease:rows.lease?.lease_id?{id:rows.lease.lease_id,expiresAt:Number(rows.lease.expires_at),...(typeof rows.lease.holder_kind==='string'?{holderKind:rows.lease.holder_kind}:{})}:null,
-  window:rows.window?{state:rows.window.state,owner:rows.window.owner,requestedAt:rows.window.requestedAt==null?null:Number(rows.window.requestedAt),expiresAt:rows.window.expiresAt==null?null:Number(rows.window.expiresAt)}:null,
  }};
 }
 // AIR-881 (ADR 0251). The coherent recovery-proof snapshot: one `batch` of primary-key lookups (D1 runs a batch in one transaction), run only
@@ -2881,7 +2779,6 @@ export async function readRecoveryProofSnapshot(env){
   ['prior','SELECT programme_run_id AS programmeRunId, phase, published_at AS publishedAt, created_at AS createdAt FROM published_epg_generation WHERE programme_run_id=(SELECT programme_run_id FROM discovery_status WHERE id=1)'],
   ['current','SELECT programme_run_id AS programmeRunId, phase, published_at AS publishedAt, created_at AS createdAt FROM published_epg_generation WHERE programme_run_id=(SELECT programme_run_id FROM published_epg_authority WHERE id=1)'],
  ];
- if(opened.windowTable)wanted.push(['window','SELECT state, expires_at AS expiresAt FROM projector_window WHERE id=1']);
  let results;
  try{
   // ADR 0251 decision 2: only a coherent batch is a snapshot; sequential SELECTs are not an equivalent and are never used here.
@@ -2903,8 +2800,7 @@ export async function readRecoveryProofSnapshot(env){
   workflow:rows.workflow?{revision:Number(rows.workflow.revision),instanceId:rows.workflow.instanceId??null,programmeRunId:rows.workflow.programmeRunId??null,series:rows.workflow.series==null?null:Number(rows.workflow.series),record:parse('workflow',rows.workflow)}:null,
   lease,leaseValid,
   pointer:rows.pointer?{mode:rows.pointer.mode,cutover:rows.pointer.cutover,programmeRunId:rows.pointer.programmeRunId??null,generation:Number(rows.pointer.generation)}:null,
-  prior:rows.prior??null,current:rows.current??null,
-  window:rows.window?{state:rows.window.state,expiresAt:rows.window.expiresAt==null?null:Number(rows.window.expiresAt)}:null};
+  prior:rows.prior??null,current:rows.current??null};
 }
 // ADR 0251 decision 4. The pins of a `prior_generation_settled` write, appended to the authority statement that already carries the discovery
 // generation compare (so they commit or fail with the record write): the published pointer's run AND generation, the lease condition (no live lease,
@@ -2935,7 +2831,7 @@ function pinnedRevisionMatches(pins,expected,field){return pins&&Number.isIntege
 // the published EPG pointer all still name that run. A publication between the operator's preflight and its swap fails the whole batch, writes
 // nothing and answers `stale: true`. Routine record writes pass no option and are byte-for-byte what they were.
 const WORKFLOW_GENERATION_PIN_SQL=" AND programme_run_id=? AND published_programme_run_id=? AND EXISTS (SELECT 1 FROM published_epg_authority WHERE id=1 AND programme_run_id=?)";
-// Shared pre-flight of every executor-record write: the authority gate, the expected revision, the bound parameters and the in-statement guards (pause, window, pins). One place, so the plain write
+// Shared pre-flight of every executor-record write: the authority gate, the expected revision, the bound parameters and the in-statement guards (pause, pins). One place, so the plain write
 // and the witness plan of AIR-790 can never disagree about what a legitimate write is. Returns `{early}` (the answer, nothing to commit) or the parts.
 async function workflowWriteParts(env,record,etag,options){
  const gate=await readAuthority(env);
@@ -2953,11 +2849,11 @@ async function workflowWriteParts(env,record,etag,options){
  if(options?.expectedProgrammeRunId!==undefined&&!pin)return {early:{handled:true,saved:false,stale:true}};
  return {gate,recoveryPins,expected,where,params,gatePriority,pin};
 }
-// The answer of a refused write, shared by the plain write and the witness diagnosis: a held projector window and the EPG pause are TYPED refusals (thrown), a pinned write names a moved generation as `stale`,
+// The answer of a refused write, shared by the plain write and the witness diagnosis: the EPG pause is a TYPED refusal (thrown), a pinned write names a moved generation as `stale`,
 // anything else is an ordinary lost compare-and-swap.
 async function workflowRefusal(env,parts,record,error){
  const {gate,pin,recoveryPins}=parts;
- await throwIfWindowHeld(env,gate,error);await throwIfPriorityPaused(env,gate,error,{programmeRunId:record?.programmeRunId??null});
+ await throwIfPriorityPaused(env,gate,error,{programmeRunId:record?.programmeRunId??null});
  if(recoveryPins)return {handled:true,saved:false,pinConflict:true};
  if(pin){
   // The answer says why the pinned write failed: a moved generation is `stale`, anything else stays an ordinary lost compare-and-swap.
@@ -2973,7 +2869,7 @@ export async function writeWorkflow(env,record,etag,options={}){
  try{
   await commit(database(env),[
    [`UPDATE discovery_workflow SET instance_id=?, programme_run_id=?, series=?, payload_json=?, revision=revision+1 WHERE ${where}`,params],
-   ['UPDATE discovery_authority SET generation=generation+1 WHERE id=1 AND mode=\'d1\' AND cutover=\'open\' AND generation=? AND changes()=1'+(pin?WORKFLOW_GENERATION_PIN_SQL:'')+(recoveryPins?recoveryPins[0]:'')+windowHeldGuard(gate)[0]+gatePriority[0],[gate.generation,...(pin?[pin,pin,pin]:[]),...(recoveryPins?recoveryPins[1]:[]),...windowHeldGuard(gate)[1],...gatePriority[1]]],
+   ['UPDATE discovery_authority SET generation=generation+1 WHERE id=1 AND mode=\'d1\' AND cutover=\'open\' AND generation=? AND changes()=1'+(pin?WORKFLOW_GENERATION_PIN_SQL:'')+(recoveryPins?recoveryPins[0]:'')+gatePriority[0],[gate.generation,...(pin?[pin,pin,pin]:[]),...(recoveryPins?recoveryPins[1]:[]),...gatePriority[1]]],
    [FENCE_SQL,[]],
   ]);
  }catch(error){
@@ -2984,10 +2880,10 @@ export async function writeWorkflow(env,record,etag,options={}){
 }
 // AIR-790 (ADR 0240 decision 5, class (b), same database). The executor-record write as WITNESS statements of the shared Events publisher: `publishEvent(env,event,{witness})` appends them to ITS batch and asserts
 // each one's change count at commit, so the Event (first visibility, a replay, `report_failed -> final`, a stale outcome) and the record that stops carrying its outbox entry commit or roll back together.
-// The same guards as `writeWorkflow` (the revision compare-and-swap, the generation compare, the pause, the projector window, the pins), with ONE difference forced by the sink: the publisher's assertion
+// The same guards as `writeWorkflow` (the revision compare-and-swap, the generation compare, the pause, the pins), with ONE difference forced by the sink: the publisher's assertion
 // INSERT resets `changes()`, so the `changes()=1` chain and the `discovery_cas` statement are replaced by the explicit revision condition and the publisher's own per-statement postcondition.
 // A write without an etag or with a malformed one is not planned. Never executes anything. `diagnose(error)` turns a refused batch into the same TYPED refusals as the plain write
-// (it THROWS `discovery_window` or `discovery_epg_priority`) or answers `{stale|pinConflict|saved:false}`.
+// (it THROWS `discovery_epg_priority`) or answers `{stale|pinConflict|saved:false}`.
 export async function planWorkflowWitness(env,record,etag,options={}){
  if(etag==null)return {handled:true,saved:false};
  const parts=await workflowWriteParts(env,record,etag,options);
@@ -2997,7 +2893,7 @@ export async function planWorkflowWitness(env,record,etag,options={}){
  if(!binding(db))return {handled:true,saved:false};
  const statements=[
   [`UPDATE discovery_workflow SET instance_id=?, programme_run_id=?, series=?, payload_json=?, revision=revision+1 WHERE ${where}`,params],
-  ['UPDATE discovery_authority SET generation=generation+1 WHERE id=1 AND mode=\'d1\' AND cutover=\'open\' AND generation=? AND EXISTS (SELECT 1 FROM discovery_workflow WHERE id=1 AND revision=?)'+(pin?WORKFLOW_GENERATION_PIN_SQL:'')+(recoveryPins?recoveryPins[0]:'')+windowHeldGuard(gate)[0]+gatePriority[0],[gate.generation,expected+1,...(pin?[pin,pin,pin]:[]),...(recoveryPins?recoveryPins[1]:[]),...windowHeldGuard(gate)[1],...gatePriority[1]]],
+  ['UPDATE discovery_authority SET generation=generation+1 WHERE id=1 AND mode=\'d1\' AND cutover=\'open\' AND generation=? AND EXISTS (SELECT 1 FROM discovery_workflow WHERE id=1 AND revision=?)'+(pin?WORKFLOW_GENERATION_PIN_SQL:'')+(recoveryPins?recoveryPins[0]:'')+gatePriority[0],[gate.generation,expected+1,...(pin?[pin,pin,pin]:[]),...(recoveryPins?recoveryPins[1]:[]),...gatePriority[1]]],
  ];
  return {handled:true,saved:false,planned:true,witness:statements.map(([sql,binds])=>({statement:db.prepare(sql).bind(...binds),changes:1})),diagnose:error=>workflowRefusal(env,parts,record,error)};
 }

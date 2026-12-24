@@ -172,7 +172,6 @@ await refused('authority held',()=>{const gate=context.DiscoveryAuthority.readAu
 await refused('authority loading',()=>{const gate=context.DiscoveryAuthority.readAuthority;context.DiscoveryAuthority.readAuthority=async(...a)=>({...(await gate(...a)),transfer:'loading'});},'authority_loading');
 await refused('D1 unavailable',()=>{context.DiscoveryAuthority.readAuthority=async()=>{throw new Error('d1');};},'d1_unavailable');
 await refused('EPG priority',()=>{context.DiscoveryAuthority.writeWorkflow=async()=>{throw Object.assign(new Error('discovery_epg_priority'),{code:'discovery_epg_priority',window:{expiresAt:Date.now()+60000,state:'held'}});};},'epg_priority');
-await refused('projector window',()=>{context.DiscoveryAuthority.writeWorkflow=async()=>{throw Object.assign(new Error('discovery_window'),{code:'discovery_window',window:{expiresAt:Date.now()+60000,state:'held'}});};},'projector_window');
 // A published run that is not the Workflow's run: the series of the old run is not resumed.
 fresh();stopped();armPublishedEpg(OTHER);
 out=await fast();assert.equal(out.started,false);assert.equal(creates.length,0,'a published generation mismatch creates nothing: '+JSON.stringify(out));

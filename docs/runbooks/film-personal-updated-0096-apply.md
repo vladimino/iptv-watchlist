@@ -1,6 +1,6 @@
 # `film.personal_updated_at`, migration 0096: apply and backfill plan (AIR-1035)
 
-**Status: not applied.** The apply and the backfill are two separate production operations, each with its own owner GO, under the [schema delivery gate](../process/agent-workflow.md#global-d1-schema-delivery-from-migration-0068). A merge or deploy runs neither.
+**Status: the migration was applied on 23 December 2026 at 23:48 UTC (production schema 96). The backfill is pending.** The apply and the backfill are two separate production operations, each with its own owner GO, under the [schema delivery gate](../process/agent-workflow.md#global-d1-schema-delivery-from-migration-0068). A merge or deploy runs neither.
 
 ## Scope and pins
 

@@ -90,7 +90,6 @@ export const WEIGHTS={
  'run-tests-runner.mjs':18,
  'canonical-receipted-writers-mutation.mjs':15,
  'discovery-chunk-budget.mjs':14,
- 'd1-enrichment.mjs':13,
  'canonical-film-external-ids-producer-mutation.mjs':12,
  'discovery-production.mjs':12,
  'canonical-catalog-reader-mutation.mjs':11,
@@ -166,7 +165,7 @@ export const WEIGHTS={
  'discovery-operational-status.mjs':2,
  'lifecycle-diagnostics.mjs':2,
  'prediction-assessment.mjs':2,
- 'projector-window.mjs':2,
+ 'discovery-lease-fences.mjs':2,
  'ratings-orchestration.mjs':2,
  'ratings-run.mjs':2,
 };

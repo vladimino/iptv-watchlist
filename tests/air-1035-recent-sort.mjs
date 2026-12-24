@@ -58,6 +58,17 @@ const value = (file, id) => sql(file, `SELECT personal_updated_at AS at FROM fil
   assert.equal((await search(env, {sort: 'recent', q: 'alpha'})).body.error.reason, 'sort_requires_browse');
 }
 {
+  // «Есть в архиве» keeps the order, with the set plan and with an archive wider than it.
+  const {file, env} = world();
+  touch(file, 'e', '2026-12-20T00:00:00.000Z');
+  const archived = {...deps, programme: async () => ({state: 'complete', marks: new Map(['film:a', 'film:c', 'film:e'].map(filmId => [filmId, 'archive']))})};
+  for (const [options, plan] of [[{}, 'set:archive'], [{options: {setMax: 1}}, 'walk:recent']]) {
+    const {http, body} = await Reader.filmSearchResponse(env, {sort: 'recent', archive: 'true'}, {...archived, ...options});
+    assert.equal(http, 200, JSON.stringify(body));
+    assert.deepEqual([body.items.map(item => item.filmId.slice(5)).join(''), body.work.plan], ['eac', plan], JSON.stringify(body));
+  }
+}
+{
   // A rating filter keeps the order: changed Films first, then the others, read from their Personal facts.
   const {file, env} = world();
   exec(file, `INSERT INTO personal_stage (stage,state,generation,flip_generation,updated_at) VALUES ('A','open',1,1,'${T}');` +

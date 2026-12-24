@@ -370,7 +370,8 @@ function errorOf(error){
  if(/event_identity_conflict|event_ref_conflict|event_source_conflict|event_legacy_key_conflict|event_ref_sealed|event_source_sealed|event_record_immutable|event_ref_immutable|event_ref_rating|event_ref_film_id|event_record_phase|event_record_details|event_record_rev/.test(message))return {error:fault('event_identity_conflict')};
  if(/event_witness_unmatched/.test(message))return {error:fault('event_witness_unmatched')};
  if(/event_incomplete/.test(message))return {error:fault('event_record_incomplete')};
- return {error:fault('event_record_unavailable')};
+ // The database message is kept for the caller's log; the typed code stays the answer.
+ return {error:Object.assign(fault('event_record_unavailable'),{cause:error})};
 }
 // Witness statements join the batch after the event. There is no unchecked escape hatch: every statement carries a transaction-time
 // postcondition. `changes` is the exact number of rows the statement must change (default 1). A statement that may legitimately change
@@ -380,7 +381,8 @@ function errorOf(error){
 function witnessStatements(env,witness){
  const out=[];
  for(const item of witness){
-  const wrapped=item&&typeof item==='object'&&'statement' in item;
+  // A real D1PreparedStatement has its own `statement` field (the SQL string): only a non-string `statement` marks the wrapper form.
+  const wrapped=item&&typeof item==='object'&&'statement' in item&&typeof item.statement!=='string';
   const statement=wrapped?item.statement:item;
   const changes=wrapped&&item.changes!==undefined?item.changes:1;
   const settled=wrapped?item.settled:undefined;

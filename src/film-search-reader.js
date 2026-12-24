@@ -160,6 +160,8 @@ export function parseFilmSearchRequest(input={},{availability=false}={}){
  const filters={watchlist:null,yearMin:null,yearMax:null,runtimeMin:null,runtimeMax:null,genre:null};
  if(source.watchlist!=null&&source.watchlist!=='')filters.watchlist=bool(source.watchlist,'invalid_watchlist');
  // Present only when used, so the query digest of every other request is unchanged.
+ if(source.archive!=null&&source.archive!=='')filters.archive=bool(source.archive,'invalid_archive');
+ if(source.started!=null&&source.started!=='')filters.started=bool(source.started,'invalid_started');
  if(source.anticipated!=null&&source.anticipated!=='')filters.anticipated=bool(source.anticipated,'invalid_anticipated');
  if(source.year_min!=null&&source.year_min!=='')filters.yearMin=intIn(source.year_min,0,9999,'invalid_year');
  if(source.year_max!=null&&source.year_max!=='')filters.yearMax=intIn(source.year_max,0,9999,'invalid_year');
@@ -372,6 +374,33 @@ async function openAnticipation(ctx){
  ctx.anticipated=new Set(items.map(item=>item.filmId));
 }
 
+// ---- «Недосмотрено» (AIR-1035) ----------------------------------------------------------------------------------------------------
+// The Films with a «Начал просмотр» mark. The mark domain (started-d1.js, injected as `deps.started`) answers only under its d1 marker; a mark names a storage id, so a Film is
+// started when a mark names one of its trusted, non-conflicting claims. A mark under a doubted claim names no Film here.
+class StartedUnavailable extends Error{}
+const STARTED_FILMS_SQL="SELECT DISTINCT film_id FROM film_external_id WHERE trusted=1 AND conflicting=0 AND ((scheme='tmdb' AND value IN (SELECT value FROM json_each(?))) OR (scheme='letterboxd' AND value IN (SELECT value FROM json_each(?))))";
+async function openStarted(ctx){
+ let marks;
+ try{marks=await ctx.deps.started?.(ctx.env);}catch{throw new StartedUnavailable();}
+ if(!marks?.ok)throw new StartedUnavailable();
+ const tmdb=[],lids=[];
+ for(const id of marks.ids){const m=/^tmdb_([1-9]\d{0,11})$/.exec(id);if(m)tmdb.push(m[1]);else lids.push(id);}
+ const rows=marks.ids.length?await read(ctx,STARTED_FILMS_SQL,[JSON.stringify(tmdb),JSON.stringify(lids)],'probeStatements'):[];
+ ctx.started=new Set(rows.map(row=>row.film_id));
+}
+
+// ---- «Есть в архиве» (AIR-1035) ---------------------------------------------------------------------------------------------------
+// The programme set of the Person catalog (ADR 0271: `readProgrammeSet`, the one whole-window read of the availability reader, injected as `deps.programme`), narrowed to
+// the Films in state `available`, the «В архиве» of the card. It is not the dormant `available` facet of ADR 0248. An incomplete read keeps its true members and says so.
+class ProgrammeUnavailable extends Error{}
+async function openArchive(ctx){
+ let set;
+ try{set=await ctx.deps.programme?.(ctx.env,{nowMs:ctx.now()});}catch{throw new ProgrammeUnavailable();}
+ if(!set||set.state!=='complete'&&set.state!=='incomplete')throw new ProgrammeUnavailable();
+ ctx.programmeState=set.state;
+ ctx.archive=new Set([...set.marks].filter(([,mark])=>mark==='archive').map(([filmId])=>filmId));
+}
+
 // ---- watched and rating (AIR-1035) ------------------------------------------------------------------------------------------------
 // Both are facts of Personal keyed by film.id. «Watched» is a watched fact or a known rating, as on the Person page; no fact is «not watched» here.
 class PersonalUnavailable extends Error{}
@@ -398,18 +427,20 @@ function personalSource(f){
   const where=["x.kind='rating' AND x.value IS NOT NULL"],params=[];
   if(f.ratingMin!=null){where.push('x.value>=?');params.push(f.ratingMin);}
   if(f.ratingMax!=null){where.push('x.value<=?');params.push(f.ratingMax);}
-  return {where:where.join(' AND '),params};
+  return {films:factFilms(where.join(' AND ')),params};
  }
- return f.watched===true?{where:WATCHED_ROW,params:[]}:null;
+ return f.watched===true?{films:factFilms(WATCHED_ROW),params:[]}:null;
 }
-const personalSpec=source=>({phases:2,decide:(ctx,ph,rows)=>decideAlphabetical(ctx,rows),fetch:async(ctx,ph,pos,n)=>{
+const factFilms=where=>'SELECT x.film_id FROM personal_fact x WHERE '+where;
+// The same driver serves an archive set too large for the set plan.
+const filmsSpec=source=>({phases:2,decide:(ctx,ph,rows)=>decideAlphabetical(ctx,rows),fetch:async(ctx,ph,pos,n)=>{
  const desc=ctx.request.direction==='desc',after=desc?'<':'>',order=desc?' DESC':'';
- const matchingFactFilms='film_id IN (SELECT x.film_id FROM personal_fact x WHERE '+source.where+')';
+ const matching='film_id IN ('+source.films+')';
  if(ph===0){
-  const sql='SELECT sort_key,film_id FROM film_search_sort WHERE unnamed=0 AND '+matchingFactFilms+(pos?` AND (sort_key,film_id)${after}(?,?)`:'')+` ORDER BY sort_key${order},film_id${order} LIMIT ?`;
+  const sql='SELECT sort_key,film_id FROM film_search_sort WHERE unnamed=0 AND '+matching+(pos?` AND (sort_key,film_id)${after}(?,?)`:'')+` ORDER BY sort_key${order},film_id${order} LIMIT ?`;
   return (await read(ctx,sql,[...source.params,...(pos||[]),n],'probeStatements')).map(row=>({pos:[row.sort_key,row.film_id],filmId:row.film_id}));
  }
- const sql="SELECT film_id FROM film_search_sort WHERE unnamed=1 AND sort_key='' AND "+matchingFactFilms+(pos?` AND film_id${after}?`:'')+` ORDER BY film_id${order} LIMIT ?`;
+ const sql="SELECT film_id FROM film_search_sort WHERE unnamed=1 AND sort_key='' AND "+matching+(pos?` AND film_id${after}?`:'')+` ORDER BY film_id${order} LIMIT ?`;
  return (await read(ctx,sql,[...source.params,...(pos||[]),n],'probeStatements')).map(row=>({pos:[row.film_id],filmId:row.film_id}));
 }});
 
@@ -458,10 +489,12 @@ const GENRE_SYNONYMS=[['история','исторический','history'],['
 const genreKey=name=>GENRE_SYNONYMS.find(group=>group.includes(name))?.[0]??name;
 const passesAvailability=(filters,state)=>(filters.available==null||(state==='available')===filters.available)&&(filters.soon==null||(state==='soon')===filters.soon);
 function passesFilters(ctx,filmId,probed){
- const filters=ctx.request.filters,anticipated=ctx.anticipated;
+ const filters=ctx.request.filters,{anticipated,started,archive}=ctx;
  if(ctx.availability&&!passesAvailability(filters,ctx.availability.of(filmId).availability.state))return false;
  if(filters.watchlist!==null&&probed.watch.has(filmId)!==filters.watchlist)return false;
  if(filters.anticipated!=null&&anticipated.has(filmId)!==filters.anticipated)return false;
+ if(filters.started!=null&&started.has(filmId)!==filters.started)return false;
+ if(filters.archive!=null&&archive.has(filmId)!==filters.archive)return false;
  if(personalFilters(filters)&&!passesPersonal(filters,probed.personal.get(filmId)))return false;
  const meta=probed.meta.get(filmId);
  if(filters.yearMin!==null||filters.yearMax!==null||filters.runtimeMin!==null||filters.runtimeMax!==null||filters.genre!==null){
@@ -572,9 +605,8 @@ async function fetchRecent(ctx,ph,pos,n){
   const sql='SELECT personal_updated_at AS at,id FROM film INDEXED BY film_personal_updated WHERE personal_updated_at IS NOT NULL'+(pos?' AND (personal_updated_at,id)<(?,?)':'')+' ORDER BY personal_updated_at DESC,id DESC LIMIT ?';
   return (await read(ctx,sql,[...(pos||[]),n],'probeStatements')).map(row=>({pos:[row.at,row.id],filmId:row.id}));
  }
- // A watched or rating filter drives the unchanged Films by their personal facts, as the alphabetical order does.
- const source=personalSource(ctx.request.filters),params=source?source.params:[];
- const only=source?' AND film_id IN (SELECT x.film_id FROM personal_fact x WHERE '+source.where+')':'';
+ const source=ctx.recentDriver,params=source?source.params:[];
+ const only=source?' AND film_id IN ('+source.films+')':'';
  if(ph===1){
   const sql='SELECT sort_key,film_id FROM film_search_sort WHERE unnamed=0'+only+(pos?' AND (sort_key,film_id)>(?,?)':'')+UNTOUCHED+' ORDER BY sort_key,film_id LIMIT ?';
   return (await read(ctx,sql,[...params,...(pos||[]),n],'probeStatements')).map(row=>({pos:[row.sort_key,row.film_id],filmId:row.film_id}));
@@ -630,6 +662,14 @@ async function setSource(ctx){
  if(request.filters.anticipated===true){
   const ids=[...ctx.anticipated];
   sources.push({kind:'anticipated',count:ids.length,rows:ids.map(film_id=>({film_id}))});
+ }
+ if(request.filters.started===true){
+  const ids=[...ctx.started];
+  sources.push({kind:'started',count:ids.length,rows:ids.map(film_id=>({film_id}))});
+ }
+ if(request.filters.archive===true){
+  const ids=[...ctx.archive];
+  sources.push({kind:'archive',count:ids.length,rows:ids.map(film_id=>({film_id}))});
  }
  // A Film that is `available` or `soon` has a known show, so it is in the window set.
  if(ctx.availability&&(request.filters.available===true||request.filters.soon===true)){
@@ -887,6 +927,18 @@ export async function searchFilms(env,input,deps={}){
    return refusal([{kind:'filter',facet:'anticipated',capability:'unavailable',reason:'anticipation_unavailable'}],{sorts:ctx.capabilities.sorts,filters:{...ctx.capabilities.filters,anticipated:'unavailable'}});
   }
  }
+ if(request.filters.started!=null&&request.mode!=='identity'){
+  try{await openStarted(ctx);}catch(error){
+   if(!(error instanceof StartedUnavailable))throw error;
+   return refusal([{kind:'filter',facet:'started',capability:'unavailable',reason:'started_unavailable'}]);
+  }
+ }
+ if(request.filters.archive!=null&&request.mode!=='identity'){
+  try{await openArchive(ctx);}catch(error){
+   if(!(error instanceof ProgrammeUnavailable))throw error;
+   return refusal([{kind:'filter',facet:'archive',capability:'unavailable',reason:'programme_unavailable'}]);
+  }
+ }
  if(usesAvailability){
   try{ctx.availability=await deps.availability(env,{nowMs:ctx.now(),binding:cursor?.a??null});}catch(error){return refuseAvailability(error);}
   if(ctx.availability.stale)throw new FilmSearchError(409,'stale_cursor','published_generation_moved');
@@ -903,15 +955,21 @@ export async function searchFilms(env,input,deps={}){
   if(ctx.availability&&request.sort==='availability'){const sorted=await availabilitySort(ctx);plan=sorted.plan;traversal=await walk(ctx,sorted.spec);}
   else if(request.sort==='relevance'){plan='relevance';traversal=await walk(ctx,RELEVANCE_SPEC);}
   else if(request.sort==='recent'){
-   const source=!personalSource(request.filters)&&await setSource(ctx),done=source&&await recentSet(ctx,source);
-   if(done){plan='set:'+source.kind;traversal=done;}else{plan='walk:recent';traversal=await walk(ctx,RECENT_SPEC);}
+   const personal=personalSource(request.filters),source=!personal&&await setSource(ctx),done=source&&await recentSet(ctx,source);
+   if(done){plan='set:'+source.kind;traversal=done;}
+   else{
+    // A filter too wide for the set plan drives the unchanged Films, as in the alphabetical order.
+    ctx.recentDriver=personal||(request.filters.archive===true?{films:'SELECT value FROM json_each(?)',params:[JSON.stringify([...ctx.archive])]}:null);
+    plan='walk:recent';traversal=await walk(ctx,RECENT_SPEC);
+   }
   }
-  else if(personalSource(request.filters)){plan='personal';traversal=await walk(ctx,personalSpec(personalSource(request.filters)));}
+  else if(personalSource(request.filters)){plan='personal';traversal=await walk(ctx,filmsSpec(personalSource(request.filters)));}
   else{
    const source=await setSource(ctx);
    let done=null;
    if(source){done=await setPlan(ctx,source);if(done){plan='set:'+source.kind;traversal=done;}}
-   if(!done){plan='walk';traversal=await walk(ctx,ALPHA_SPEC);}
+   if(!done&&request.filters.archive===true){plan='archive';traversal=await walk(ctx,filmsSpec({films:'SELECT value FROM json_each(?)',params:[JSON.stringify([...ctx.archive])]}));}
+   else if(!done){plan='walk';traversal=await walk(ctx,ALPHA_SPEC);}
   }
  }
  const foundAll=[...identity.items.filter(item=>item.filmId).map(item=>({filmId:item.filmId,kind:'identity',name:null,tier:null})),...traversal.emitted];
@@ -933,6 +991,7 @@ export async function searchFilms(env,input,deps={}){
   body.next=encodeFilmSearchCursor({v:1,s:cursorSort,d:request.direction,ph:traversal.next.ph,k:traversal.next.k,dr:request.sort==='relevance'&&traversal.next.ph===2?(ctx.driver||cursor?.dr||null):null,qd:digest,x,g:gate.generation??null,...(ctx.availability?{a:ctx.availability.binding}:{})});
  }
  body.workBound=traversal.workBound;
+ if(ctx.programmeState)body.programme={state:ctx.programmeState};
  body.indexLag=ctx.indexLag;
  if(ctx.resolverVersion!=null)body.titleResolver={version:ctx.resolverVersion};
  body.work=finish(ctx,started,{plan,empty:items.filter(item=>item.kind!=='identity').length===0&&Boolean(traversal.next)});

@@ -417,34 +417,6 @@ assert.equal(DISCOVERY_EPG_PRIORITY_POLL_MS,60000);
  assert.equal((await take(env)).busy.kind,'epg_priority','clearing the override closes admission');
 }
 
-// T39. Projector window and the pause both active: the label is epg_priority, never the window deadline; the window's own contract is unchanged.
-{
- const {db}=armed();
- const env=envFor(db);
- at(D2,16,56);
- const request=await Authority.requestProjectorWindow(env,{owner:'p-1',deadlineMs:Authority.WINDOW_DEADLINE_MS,now:clock});
- assert.equal(request.outcome,'requested');
- const refused=await take(env);
- assert.equal(refused.busy.kind,'epg_priority');
- assert.notEqual(refused.busy.expiresAt,request.expiresAt,'the window deadline is not the end of the pause');
- const grant=await Authority.grantProjectorWindow(env,{owner:'p-1',now:clock});
- if(grant.outcome==='granted'||grant.outcome==='held'){
-  const held=await take(env);
-  assert.equal(held.busy.kind,'epg_priority');
-  assert.equal(held.busy.ownerKind,'projector');
-  assert.equal(held.busy.holdExpiresAt,request.expiresAt);
- }
- clock=request.expiresAt+1000;
- assert.equal((await take(env)).busy.kind,'epg_priority','the window expired, the pause did not');
- // Without the pause (clear before 16:55 the next day) the window answers as before.
- const {db:plain}=armed();
- at(D2,10,0);
- const plainEnv=envFor(plain);
- const requested=await Authority.requestProjectorWindow(plainEnv,{owner:'p-2',deadlineMs:Authority.WINDOW_DEADLINE_MS,now:clock});
- assert.equal((await take(plainEnv)).busy.kind,'projector_window');
- assert.equal(requested.outcome,'requested');
-}
-
 // T40. A D1 error, or held authority, is fail-closed as before: the pause does not swallow it, and nothing is admitted.
 {
  const {db}=armed();
@@ -512,7 +484,7 @@ assert.equal(DISCOVERY_EPG_PRIORITY_POLL_MS,60000);
  for(const name of ['importSegment','writeContinuation','writeWorkflow'])assert.equal(classes[name],'priority',name+' carries the predicate');
  for(const name of ['loadingFence','beginLedgerSeal'])assert.equal(classes[name],'holder',name+' is the lease holder\'s');
  // Every acquireLease call outside the authority is `epg` or goes through the Discovery default.
- for(const file of ['src/worker.js','src/discovery.js','src/discovery-workflow.js','src/monitor.js','src/mcp.js','src/d1-enrichment.js','src/admin/discovery-recovery.js']){
+ for(const file of ['src/worker.js','src/discovery.js','src/discovery-workflow.js','src/monitor.js','src/mcp.js','src/admin/discovery-recovery.js']){
   const text=fs.readFileSync(file,'utf8');
   for(const match of text.matchAll(/DiscoveryAuthority\.acquireLease\(([^;]*);/g)){
    const argument=match[1];
@@ -536,7 +508,7 @@ assert.equal(DISCOVERY_EPG_PRIORITY_POLL_MS,60000);
 }
 
 Date.now=realNow;
-// AIR-524 (ADR 0164). `readDiscoveryGates`, the read-only gate picture of the controlled Workflow rollover preflight, judges the pause and the window
+// AIR-524 (ADR 0164). `readDiscoveryGates`, the read-only gate picture of the controlled Workflow rollover preflight, judges the pause
 // exactly as the writers would, and writes nothing: no generation move, no row change.
 {
  Date.now=()=>clock;
@@ -544,19 +516,13 @@ Date.now=realNow;
  const env=envFor(db);
  at(D2,10,0);
  const quiet=await Authority.readDiscoveryGates(env,clock);
- assert.equal(quiet.priority.present,true);assert.equal(quiet.priority.paused,false);assert.equal(quiet.window.active,false);
+ assert.equal(quiet.priority.present,true);assert.equal(quiet.priority.paused,false);
  at(D2,16,56);
  const generationBefore=generation(db),rowBefore=row(db);
  const paused=await Authority.readDiscoveryGates(env,clock);
  assert.equal(paused.priority.paused,true);assert.equal(typeof paused.priority.nextCatchUpAt,'string');
  assert.equal(generation(db),generationBefore,'the gate read moves no generation');assert.deepEqual(row(db),rowBefore,'the gate read writes no pause row');
  await assert.rejects(Authority.writeWorkflow(env,{schemaVersion:1,instanceId:'i-new',programmeRunId:'run-1',series:1},undefined),error=>error.code==='discovery_epg_priority','the writer agrees with the read');
- const {db:plain}=armed();
- at(D2,10,0);
- const plainEnv=envFor(plain);
- assert.equal((await Authority.requestProjectorWindow(plainEnv,{owner:'p-gates',deadlineMs:Authority.WINDOW_DEADLINE_MS,now:clock})).outcome,'requested');
- const held=await Authority.readDiscoveryGates(plainEnv,clock);
- assert.equal(held.window.active,true);assert.ok(['requested','held'].includes(held.window.state));
  const {db:absent}=migrated(21);
  setPointer(absent,'run-1');
  const inert=await Authority.readDiscoveryGates(envFor(absent),clock);

@@ -43,8 +43,8 @@ const Tail=new Function(fs.readFileSync('public/scroll-tail.js','utf8')+'\nretur
 assert.equal(typeof CS.create,'function');
 
 // ---- 1. pure contract ----------------------------------------------------------------------------------------------------------
-assert.deepEqual(plain(CS.readHref('https://iptv.example/films?csort=alphabetical&q=x')),{on:true,sort:'alphabetical',anticipated:false});
-assert.deepEqual(plain(CS.readHref('https://iptv.example/?catalog=1&csort=junk')),{on:false,sort:'relevance',anticipated:false},'the home page never opens the surface, an unknown order is relevance');
+assert.deepEqual(plain(CS.readHref('https://iptv.example/films?csort=alphabetical&q=x')),{on:true,sort:'alphabetical'});
+assert.deepEqual(plain(CS.readHref('https://iptv.example/?catalog=1&csort=junk')),{on:false,sort:'relevance'},'the home page never opens the surface, an unknown order is relevance');
 assert.equal(CS.locationFor('https://iptv.example/films?q=%D0%BC&return=%2F#top',{sort:'alphabetical'}),'/films?q=%D0%BC&return=%2F&csort=alphabetical#top','parameters it does not own are kept');
 assert.equal(CS.locationFor('/films?catalog=1&csort=alphabetical',{sort:'relevance'}),'/films','relevance is the default and is not written, catalog=1 is retired');
 // AIR-1035: an old home link to the catalog mode names the /films address of the same search.
@@ -159,14 +159,13 @@ function harness({href='https://iptv.example/films',query='',eye}={}){
  const list=node();
  Object.defineProperty(list,'children',{get(){const count=(list.innerHTML.match(/<li class="catalog-(?:item|verdict)/g)||[]).length;return Array.from({length:count},(_,index)=>({querySelector(selector){return selector==='a.film-open'?{focus(){focused.push(index);}}:null;}}));}});
  const status=node(),more=node({hidden:true}),retry=node({hidden:true}),sort=node({value:'relevance',options:[{value:'recent',disabled:false},{value:'relevance',disabled:false},{value:'alphabetical',disabled:false}]});
- const anticipated=node({checked:false});
- const root=node({hidden:true,querySelector(selector){return {'[data-catalog-list]':list,'[data-catalog-status]':status,'[data-catalog-more]':more,'[data-catalog-retry]':retry,'[data-catalog-sentinel]':eye?.sentinel,'[data-catalog-loading]':eye?.loading,'[data-catalog-sort]':sort,'[data-catalog-anticipated]':anticipated}[selector]||null;}});
+ const root=node({hidden:true,querySelector(selector){return {'[data-catalog-list]':list,'[data-catalog-status]':status,'[data-catalog-more]':more,'[data-catalog-retry]':retry,'[data-catalog-sentinel]':eye?.sentinel,'[data-catalog-loading]':eye?.loading,'[data-catalog-sort]':sort}[selector]||null;}});
  const programmeButton=node({dataset:{catalogMode:'programme'}}),catalogButton=node({dataset:{catalogMode:'catalog'}});
  const input=node(),container=node(),scopes=node();
  const location={href},replaced=[];
  const timers=new Map();let timerId=0;
  const calls=[],queue=[],cardCalls=[],cards={http:503,body:{contract:'film-cards/1',verdict:'unavailable'}};
- const h={anticipated,focused,list,status,more,retry,sort,root,programmeButton,catalogButton,input,container,scopes,location,replaced,calls,queue,cardCalls,cards,state:{query},
+ const h={focused,list,status,more,retry,sort,root,programmeButton,catalogButton,input,container,scopes,location,replaced,calls,queue,cardCalls,cards,state:{query},
   respond(http,body){return new Promise(resolve=>queue.push({http,body,resolve}));},
   async flush(){await tick();await tick();},
   fire(){const due=[...timers.entries()];timers.clear();for(const [,fn] of due)fn();},
@@ -704,24 +703,24 @@ for(const rule of css.match(/[^{}]*\.workspace\.is-catalog[^{]*\{/g)||[])assert.
 }
 // ---- AIR-1052 (ADR 0285): the «Особо жду» filter of this list ----------------------------------------------------------------------
 {
- assert.equal(CS.readHref('https://iptv.example/films?canticipated=1').anticipated,true);
- assert.equal(CS.locationFor('/films?return=%2F',{sort:'alphabetical',anticipated:true}),'/films?return=%2F&csort=alphabetical&canticipated=1');
- assert.equal(CS.locationFor('/films?canticipated=1',{sort:'relevance',anticipated:false}),'/films');
- assert.equal(CS.requestPath({query:'',anticipated:true}),'/api/catalog/search?sort=recent&anticipated=true&limit=25');
- // the checkbox writes the address, restarts the list and keeps the filter on the continuation
+ assert.equal(CS.readHref('https://iptv.example/films?canticipated=1').filters.anticipated,'1');
+ assert.equal(CS.locationFor('/films?return=%2F',{sort:'alphabetical',filters:{anticipated:'1'}}),'/films?return=%2F&csort=alphabetical&canticipated=1');
+ assert.equal(CS.locationFor('/films?canticipated=1',{sort:'relevance',filters:{}}),'/films');
+ assert.equal(CS.requestPath({query:'',filters:{anticipated:'1'}}),'/api/catalog/search?sort=recent&anticipated=true&limit=25');
+ // the «Списки» option writes the address, restarts the list and keeps the filter on the continuation
  const h=harness();h.controller.bind();
  queued(h,200,page(['film:a']));h.controller.start();await h.flush();
- queued(h,200,page(['film:b'],{next:'c1'}));h.anticipated.fire('change',{target:{checked:true}});await h.flush();
- assert.equal(h.location.href,'https://iptv.example/films?canticipated=1');assert.equal(h.anticipated.checked,true);
+ queued(h,200,page(['film:b'],{next:'c1'}));h.controller.setFilters({anticipated:'1'});await h.flush();
+ assert.equal(h.location.href,'https://iptv.example/films?canticipated=1');
  assert.doesNotMatch(h.list.innerHTML,/film:a"/);
  queued(h,200,page(['film:c']));h.more.fire('click');await h.flush();
  assert.deepEqual(searchOf(h).map(params=>params.get('anticipated')),[null,'true','true']);
  // Back and reload restore the filter from the address
  queued(h,200,page(['film:a']));h.location.href='https://iptv.example/films';h.controller.syncFromLocation();await h.flush();
- assert.equal(h.anticipated.checked,false);assert.equal(searchOf(h).at(-1).get('anticipated'),null);
+ assert.equal(searchOf(h).at(-1).get('anticipated'),null);
  const deep=harness({href:'https://iptv.example/films?canticipated=1'});
  queued(deep,200,page([]));deep.controller.start();await deep.flush();
- assert.equal(deep.anticipated.checked,true);assert.equal(searchOf(deep)[0].get('anticipated'),'true');
+ assert.equal(searchOf(deep)[0].get('anticipated'),'true');
  assert.equal(deep.status.textContent,'Пока ни одного фильма «Особо жду».');assert.equal(deep.replaced.length,0);
  const named=harness({href:'https://iptv.example/films?q=zz&canticipated=1',query:'zz'});
  queued(named,200,page([]));named.controller.start();await named.flush();
@@ -748,7 +747,7 @@ for(const rule of css.match(/[^{}]*\.workspace\.is-catalog[^{]*\{/g)||[])assert.
 }
 // AIR-1035: Watchlist, genre and year filters are the reader's own parameters, kept in the address and restored from it.
 {
- const filters={watchlist:'1',genre:'Драма',yearFrom:'1990',yearTo:'1999',seen:'',rate:''};
+ const filters={watchlist:'1',anticipated:'',started:'',archive:'',genre:'Драма',yearFrom:'1990',yearTo:'1999',seen:'',rate:''};
  assert.match(CS.requestPath({query:'',sort:'alphabetical',filters:{rate:'3'}}),/rating_min=3&rating_max=3\.5/);
  assert.match(CS.requestPath({query:'',sort:'alphabetical',filters:{rate:'none',seen:'yes'}}),/watched=true&rated=false/);
  assert.equal(CS.readHref('https://iptv.example/films?cseen=no&crate=junk').filters.seen,'no');
@@ -765,5 +764,30 @@ for(const rule of css.match(/[^{}]*\.workspace\.is-catalog[^{]*\{/g)||[])assert.
  h.controller.setFilters({genre:'Драма'});await h.flush();
  assert.deepEqual([searchOf(h)[1].get('genre'),searchOf(h)[1].get('watchlist'),searchOf(h)[1].get('cursor')],['Драма','1',null],'a changed filter starts the list over');
  assert.ok(h.replaced.at(-1).includes('cwatch=1'));
+}
+// AIR-1035: «Списки» holds the three owner lists; a year preset fills the two inputs, which stay editable.
+{
+ assert.equal(CS.requestPath({query:'',filters:{watchlist:'1',anticipated:'1',started:'1'}}),'/api/catalog/search?sort=recent&watchlist=1&anticipated=true&started=true&limit=25');
+ assert.equal(CS.locationFor('/films',{sort:'relevance',filters:{started:'1'}}),'/films?cstarted=1');
+ assert.equal(CS.readHref('https://iptv.example/films?cstarted=1').filters.started,'1');
+ const html=fs.readFileSync(new URL('../public/index.html',import.meta.url),'utf8');
+ const presets=/data-catalog-year-presets>(.*?)<\/div>/s.exec(html)[1];
+ const home=/<div class="year-presets" role="group" aria-label="Быстрый выбор годов">(.*?)<\/div>/s.exec(html)[1];
+ const labels=list=>[...list.matchAll(/>([^<]+)<\/button>/g)].map(match=>match[1]);
+ assert.deepEqual(labels(presets),labels(home),'the home presets');
+ assert.match(presets,/data-from="" data-to="" aria-pressed="true">Любой/,'the broad default is no year filter');
+ assert.match(presets,/data-from="1990" data-to="1999"/);
+ assert.match(presets,/data-from="2020" data-to="" /,'an open end stays open');
+}
+// AIR-1035: «Есть в архиве» is its own switch; an incomplete programme is said, a refused one is not an empty archive.
+{
+ assert.equal(CS.requestPath({query:'',filters:{archive:'1'}}),'/api/catalog/search?sort=recent&archive=true&limit=25');
+ assert.equal(CS.readHref('https://iptv.example/films?carchive=1').filters.archive,'1');
+ const h=harness({href:'https://iptv.example/films?carchive=1'});
+ queued(h,200,page(['film:a'],{programme:{state:'incomplete'}}));h.controller.start();await h.flush();
+ assert.match(h.list.innerHTML,/film:a/);assert.equal(h.controller.model.incomplete,true);
+ const down=harness({href:'https://iptv.example/films?carchive=1'});
+ queued(down,200,page([],{unavailable:[{kind:'filter',facet:'archive',capability:'unavailable'}]}));down.controller.start();await down.flush();
+ assert.equal(down.status.textContent,'Не удалось прочитать программу. Это не значит, что в архиве ничего нет.');
 }
 console.log('Catalog search UI: request/location/presentation contract, sequential continuation, typed failures, escaping, permalink and return flow passed');

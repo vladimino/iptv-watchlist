@@ -85,7 +85,7 @@ function classify(error){
  if(/event_witness_unmatched/.test(message))return 'event_witness_unmatched';
  if(/event_identity_conflict|event_ref_conflict|event_source_conflict|event_legacy_key_conflict|event_record_immutable|event_record_details|event_record_rev|event_record_phase/.test(message))return 'event_identity_conflict';
  if(/event_incomplete/.test(message))return 'event_record_incomplete';
- return code==='discovery_window'||code==='discovery_epg_priority'?code:'event_visibility_unavailable';
+ return code==='discovery_epg_priority'?code:'event_visibility_unavailable';
 }
 
 // The Events authority gate, FRESH, for EVERY path of this module that reads or writes an Event or disposes of an obligation: `readEvent` verifies the row and the schema but deliberately NOT the Events authority (the
@@ -125,10 +125,10 @@ async function proof(env,input){
  return {state:'none',row:found.row};
 }
 const proven=result=>result.state==='exact'||result.state==='settled';
-const heldGate=code=>code==='discovery_window'||code==='discovery_epg_priority';
+const heldGate=code=>code==='discovery_epg_priority';
 
 // Settles ONE pending item. Returns {outcome,id,code?}: `published` / `replayed` / `mutated` / `settled` (the shared publisher's own outcome, committed with the dropped entry), `confirmed` (the entry is gone and the
-// Event is PROVEN by `proof`), `dropped` (an open legacy tick removed, no Event), `legacy_unconverted` (no converter: untouched), `deferred` (a held projector window or the EPG pause), `refused` (a typed refusal, the
+// Event is PROVEN by `proof`), `dropped` (an open legacy tick removed, no Event), `legacy_unconverted` (no converter: untouched), `deferred` (the EPG pause), `refused` (a typed refusal, the
 // entry stays pending) or `unavailable`.
 async function settleItem(env,item){
  const {event}=item;

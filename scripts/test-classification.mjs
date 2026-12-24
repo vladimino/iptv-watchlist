@@ -270,6 +270,9 @@ export const FILES={
  "canonical-discovery-admission-producer.mjs": {
   "suite": "core"
  },
+ "discovery-lease-fences.mjs": {
+  "suite": "core"
+ },
  "discovery-title-source.mjs": {
   "suite": "core"
  },
@@ -325,6 +328,9 @@ export const FILES={
   "suite": "core"
  },
  "discovery-catalog-read-log.mjs": {
+  "suite": "core"
+ },
+ "epg-publication-busy.mjs": {
   "suite": "core"
  },
  "finds-carry-over-replay.mjs": {
@@ -956,10 +962,6 @@ export const FILES={
   "suite": "core",
   "note": "AIR-1035. Numbered 0096 film.personal_updated_at: refusals, no other object changed, no backfill, no downgrade. Assignment is not an apply GO."
  },
- "air-1035-recent-sort.mjs": {
-  "suite": "core",
-  "note": "AIR-1035. The recent-changes order of the Film search reader, its writers (real changes only), code-before-migration behaviour and the one-off backfill on scratch sqlite."
- },
  "d1-migration-window-v94.mjs": {
   "suite": "core",
   "note": "AIR-1047. The shared operator window v94 to v95 for numbered 0095 (film anticipation, assigned, not applied; 0094 must already be applied): pins and reference, status, one atomic apply, refusals before any write, lost-response classification."
@@ -967,6 +969,14 @@ export const FILES={
  "migration-0095-film-anticipation.mjs": {
   "suite": "core",
   "note": "AIR-1047. Numbered 0095 film anticipation: refusals (wrong predecessor, partial schema, repeat, missing trigger, incomplete 0094), no existing object changed, constraints, no backfill, no downgrade. Assignment is not an apply GO."
+ },
+ "d1-migration-window-v96.mjs": {
+  "suite": "core",
+  "note": "AIR-1057. The shared operator window v96 to v97 for numbered 0097 (Discovery archive head columns, assigned, not applied; 0096 must already be applied): pins and reference, status, one atomic apply, refusals before any write, lost-response classification."
+ },
+ "migration-0097-discovery-archive-head.mjs": {
+  "suite": "core",
+  "note": "AIR-1057. Numbered 0097 Discovery archive head columns: design DDL equality, pin, refusals (version 95, partial schema, repeat, missing trigger, table, marker row or 0096 object), populated marker preserved, constraints, defaults r2, no downgrade. Assignment is not an apply GO."
  },
  "anticipation-events.mjs": {
   "suite": "core",
@@ -1826,16 +1836,10 @@ export const FILES={
  "d1-adapter.mjs": {
   "suite": "core"
  },
- "d1-enrichment.mjs": {
-  "suite": "core"
- },
  "d1-schema.mjs": {
   "suite": "core"
  },
  "d1-standin.mjs": {
-  "suite": "core"
- },
- "d1-status-context.mjs": {
   "suite": "core"
  },
  "daily-quality.mjs": {
@@ -3697,13 +3701,7 @@ export const FILES={
  "programme-policy-projection.mjs": {
   "suite": "core"
  },
- "projector-marker-guard.mjs": {
-  "suite": "core"
- },
  "projector-view-parity.mjs": {
-  "suite": "core"
- },
- "projector-window-epg.mjs": {
   "suite": "core"
  },
  "projector-window-r2-instrumented.mjs": {
@@ -3713,9 +3711,6 @@ export const FILES={
   "suite": "core"
  },
  "projector-window-r2-writes.mjs": {
-  "suite": "core"
- },
- "projector-window.mjs": {
   "suite": "core"
  },
  "published-epg-completed.mjs": {
