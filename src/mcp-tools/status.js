@@ -53,6 +53,7 @@ function footerComponent(name,{rows,unreadable}){
  const {id:_id,role:_role,state,code:rowCode,lastSuccessAt,lastFailureAt,...rest}=row,voided=failed.length&&CALM.includes(state);
  return {component:name,state:voided?'unknown':code(state)??'unknown',code:voided?'source_unreadable':code(rowCode)??'no_data',lastSuccessAt:safe(lastSuccessAt),lastFailureAt:safe(lastFailureAt),...(failed.length?{unreadable:failed}:{}),observation:safe(rest)};
 }
+const FAILING_HEALTH=['failed','failed_permanent','stalled','degraded'];
 // Recovery and quarantine as the executor read models report them. An unreadable model keeps the answer unknown.
 async function recovery(env){
  const names=['epg','discovery','letterboxd_ratings','letterboxd_watchlist'];
@@ -62,15 +63,19 @@ async function recovery(env){
   return {component:name,readable:!!detail&&!detail.unreadable&&!detail.unavailable?.length&&!['unknown','unreadable'].includes(model?.health),quarantined:!!model?.quarantine||model?.health==='quarantined',failureCode:code(model?.failure?.code),health:code(model?.health??model?.status)};
  });
  const quarantined=observed.filter(item=>item.quarantined);
- return {component:'recovery',state:quarantined.length?'degraded':observed.every(item=>item.readable)?'healthy':'unknown',code:quarantined.length?'quarantined':observed.every(item=>item.readable)?'no_quarantine_observed':'source_unreadable',lastSuccessAt:null,lastFailureAt:null,detail:{observed}};
+ const failing=observed.some(item=>FAILING_HEALTH.includes(item.health)),readable=observed.every(item=>item.readable);
+ return {component:'recovery',state:quarantined.length||failing?'degraded':readable?'healthy':'unknown',code:quarantined.length?'quarantined':failing?'executor_unhealthy':readable?'no_quarantine_observed':'source_unreadable',lastSuccessAt:null,lastFailureAt:null,detail:{observed}};
 }
+// The last Prediction run as the footer `state` part read it: status, stop reason code and times. An unread run is unreadable, never "no run".
+const predictionRun=({answer,unreadable})=>['run','status_footer'].some(name=>unreadable.includes(name))?UNREADABLE:safe(answer?.lastRun??null);
 // The Worker sees only the calls an external Task made to it, never whether the Task exists, is enabled or ran without calling.
-function externalTasks({answer,unreadable}){
- return {component:'external_tasks',state:'unknown',code:'task_registry_not_observed',lastSuccessAt:null,lastFailureAt:null,detail:{registry:'unknown',workerObservedPredictionRun:unreadable.includes('run')||unreadable.includes('status_footer')?UNREADABLE:safe(answer?.lastRun??null)}};
+function externalTasks(footer){
+ return {component:'external_tasks',state:'unknown',code:'task_registry_not_observed',lastSuccessAt:null,lastFailureAt:null,detail:{registry:'unknown',workerObservedPredictionRun:predictionRun(footer)}};
 }
 async function monitor(env){
  const read=await attempt(()=>Monitor.status(env));
- if(!read.ok||read.value.unavailable)return {stored:false,state:'unknown'};
+ // Without a stored state there is no verdict and no count: unknown (null), never 0.
+ if(!read.ok||read.value.unavailable||!read.value.stored)return {mode:code(read.value?.mode),stored:false,state:'unknown',overall:null,openIssues:null,openIssueCount:null,outbox:null};
  const value=read.value;
  return {...pick(value,['mode','stored','overall','heartbeatAt','heartbeatAgeMs','outbox','outboxOldestAt','alerting']),openIssues:safe(value.openIssues.slice(0,20),2),openIssueCount:value.openIssues.length};
 }
@@ -81,13 +86,16 @@ async function components(env,names,withDetail){
   if(name==='recovery'){const {detail,...row}=await recovery(env);return withDetail?{...row,detail}:row;}
   if(name==='external_tasks'){const {detail,...row}=externalTasks(footer);return withDetail?{...row,detail}:row;}
   const {observation,...row}=footerComponent(name,footer);
-  return withDetail?{...row,observation,...(DETAILS[name]?{detail:await DETAILS[name](env)}:{})}:row;
+  if(!withDetail)return row;
+  const detail=name==='predictions'?{lastRun:predictionRun(footer)}:DETAILS[name]?await DETAILS[name](env):undefined;
+  return {...row,observation,...(detail===undefined?{}:{detail})};
  }));
 }
-// external_tasks is permanently unobserved, so it does not make the whole system unknown.
-function overall(rows){
+// external_tasks is permanently unobserved, so it does not make the whole system unknown. An open issue of a running Monitor keeps the system from reading healthy.
+function overall(rows,stored){
  const judged=rows.filter(row=>row.component!=='external_tasks').map(row=>row.state);
- return judged.includes('failed')?'failed':judged.some(state=>state==='degraded'||state==='stale')?'degraded':judged.includes('unknown')?'unknown':'healthy';
+ const openIssue=stored.mode==='on'&&stored.openIssueCount>0;
+ return judged.includes('failed')?'failed':openIssue||judged.some(state=>state==='degraded'||state==='stale')?'degraded':judged.includes('unknown')?'unknown':'healthy';
 }
 const answer=body=>mcpPayload(200,{...body,sideEffects:'none'});
 const tool=(name,title,description,properties,handler)=>({definition:{name,title,description,inputSchema:{type:'object',properties,additionalProperties:false},annotations:MCP_READ},handler});
@@ -99,7 +107,7 @@ mcpPublish('/mcp/site',{instructions:'system_info describes the deployed Worker,
  }),
  tool('system_status','System status','Read one health line per automation (EPG, Discovery, Letterboxd Ratings and Watchlist, Producer, Catalog and Person Enrichment, Posters, Predictions, recovery, external Tasks) and the stored Monitor verdict. The external Scheduled Task registry is not observed by the Worker and is unknown.',{},async(_args,{env})=>{
   const [rows,stored]=await Promise.all([components(env,COMPONENTS,false),monitor(env)]);
-  return answer({observedAt:new Date().toISOString(),overall:overall(rows),components:rows,monitor:stored});
+  return answer({observedAt:new Date().toISOString(),overall:overall(rows,stored),components:rows,monitor:stored});
  }),
  tool('automation_status','Automation status','Explain why an automation failed or is late: state, code, last success and failure times and the stored causes (failure class and code, stop reason, quarantine, open Monitor issues). Pass component for one automation; without it every automation is listed. Codes, times and counts only, no provider text.',{component:{type:'string',enum:COMPONENTS}},async(args,{env})=>{
   if(args.component!==undefined&&!COMPONENTS.includes(args.component))return {result:mcpToolError('"component" must be one of '+COMPONENTS.join(', ')+'.')};

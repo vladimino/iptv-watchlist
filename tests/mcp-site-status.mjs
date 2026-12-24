@@ -44,7 +44,17 @@ const all=(await call(empty,'automation_status')).body;
 assert.deepEqual(all.components.map(row=>row.component),['epg','discovery','letterboxd_ratings','letterboxd_watchlist','producer','catalog_enrichment','person_enrichment','posters','predictions','recovery','external_tasks']);
 for(const name of ['epg','catalog_enrichment','predictions','posters','recovery','external_tasks'])assert.equal(all.components.find(row=>row.component===name).state,'unknown',name);
 assert.ok(!all.components.some(row=>row.state==='healthy'),'nothing unobserved is healthy');
-assert.equal(all.monitor.openIssueCount??null,all.monitor.stored===false&&all.monitor.state==='unknown'?null:0);
+assert.equal(all.monitor.openIssueCount,null);
+
+// ---- why did Predictions fail: the last run's status, stop reason and times ----
+const stopped=await buildScenario('r2-pending');
+set(stopped,'enrichment/latest-run.json',{runId:'run-stopped',status:'partial',createdAt:at,completedAt:at,stopReason:'model_unavailable',batchSize:1,selectedIds:[],results:{},failures:{}});
+const predictions=one((await call(stopped,'automation_status',{component:'predictions'})).body);
+assert.deepEqual([predictions.detail.lastRun.status,predictions.detail.lastRun.reason,predictions.detail.lastRun.startedAt,predictions.detail.lastRun.finishedAt],['blocked','model_unavailable',at,at]);
+
+// ---- no stored Monitor state is unknown, never zero ----
+const unmonitored=(await call(failed,'system_status')).body.monitor;
+assert.deepEqual([unmonitored.stored,unmonitored.state,unmonitored.openIssueCount,unmonitored.openIssues,unmonitored.outbox],[false,'unknown',null,null,null]);
 
 // ---- system_info and closed arguments ----
 const info=(await call(failed,'system_info')).body;
