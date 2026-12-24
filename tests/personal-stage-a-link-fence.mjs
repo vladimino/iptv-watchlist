@@ -325,11 +325,11 @@ for(const [name,write] of Object.entries({...writers,
  env.BUCKET={get:async key=>objects.has(key)?{etag:'e'+key,json:async()=>JSON.parse(objects.get(key)),text:async()=>objects.get(key)}:null,put:async(key,body)=>{assert.match(key,/^letterboxd\/imports\//);objects.set(key,body);return {etag:'e'+key};}};
  await assert.doesNotReject(write(env),name);
 }
-// DEFECT pinned, not endorsed (AIR-1039 report): in the built Worker a baseline chunk commit throws after the Stage C flip, because the PersonalFacts bundle scope does not hand over `observe` and `validValue` to PersonalControl.
-for(const [facts,thrown] of [[{watched:true},/observe is not a function/],[{watched:true,rating:4},/validValue is not a function/]]){
+// A baseline chunk commit works in the built Worker after the Stage C flip (the PersonalFacts bundle scope hands `observe` and `validValue` to PersonalControl).
+for(const facts of [{watched:true},{watched:true,rating:4}]){
  const env=await world({flipped:true}),objects=new Map([['letterboxd/imports/documents-manifest.json',JSON.stringify({manifestId:'documents-manifest'})]]);
  env.BUCKET={get:async key=>objects.has(key)?{etag:'e'+key,json:async()=>JSON.parse(objects.get(key)),text:async()=>objects.get(key)}:null,put:async(key,body)=>{objects.set(key,body);return {etag:'e'+key};}};
- await assert.rejects(Facts.commitBaselineChunk(env,{origin:{archiveSha256:'b'.repeat(64),generatedAt:'2026-12-01T00:00:00.000Z',generatedAtSource:'archive_name'},chunk:0,items:[{lid:'old1',tmdb:'101',facts}]}),thrown);
+ await assert.doesNotReject(Facts.commitBaselineChunk(env,{origin:{archiveSha256:'b'.repeat(64),generatedAt:'2026-12-01T00:00:00.000Z',generatedAtSource:'archive_name'},chunk:0,items:[{lid:'old1',tmdb:'101',facts}]}));
 }
 // A fact imported under its frozen key and read again on a Diary page is the same observation, whatever key its id was made from: no write and no news.
 {
