@@ -1157,9 +1157,9 @@ Migration `0065_person_enrichment.sql` ([AIR-756](https://trello.com/b/HODRHtcO/
 - `monitor_control`: one row (`id = 1`), seeded by the migration. Contract version, `imported_at` and `import_source` (set by the one-time import; the runtime refuses a row without `imported_at`), lease token and expiry, the status projection (`status_overall`, `status_streams`), the progress, unknown-since and Producer clocks, `ratings_superseded`, delivery hold and last failure, test stamp, cancelled counter, queue sequence, `heartbeat_at`.
 - `monitor_incident`: one row per `issue_key`, phase `open` (alert accounting, optionally a pending alert, reminder or escalation) or `recovering` (a pending recovery and no accounting). The `msg_*` columns are the single pending message.
 
-## `person_key_claim` person index (migration 0098, not applied)
+## `person_key_claim` person index (migration 0098, applied 24 Dec 2026)
 
-[`migrations/0098_person_key_claim_by_person.sql`](../../../migrations/0098_person_key_claim_by_person.sql) (AIR-946) adds `person_key_claim_by_person (person_id)`. The primary key `(scheme, value)` does not serve the claim deletes of [`src/canonical-person-membership.js`](../../../src/canonical-person-membership.js) by `person_id`, which scan the table without it; with it they are index searches (the merge delete as `MULTI-INDEX OR`). The runtime SQL is unchanged and behaves the same before and after. It follows a complete version 97; a deploy does not apply it and the apply needs its own owner GO ([plan](../../runbooks/person-key-claim-by-person-0098-apply.md)).
+[`migrations/0098_person_key_claim_by_person.sql`](../../../migrations/0098_person_key_claim_by_person.sql) (AIR-946) adds `person_key_claim_by_person (person_id)`. The primary key `(scheme, value)` does not serve the claim deletes of [`src/canonical-person-membership.js`](../../../src/canonical-person-membership.js) by `person_id`, which scan the table without it; with it they are index searches (the merge delete as `MULTI-INDEX OR`). The runtime SQL is unchanged and behaves the same before and after. It follows a complete version 97; it was applied on 24 Dec 2026 under its own owner GO ([plan](../../runbooks/person-key-claim-by-person-0098-apply.md)).
 
 ## `film.personal_updated_at` (AIR-1035; 0096, applied 23 Dec 23:48 UTC, backfill pending)
 
