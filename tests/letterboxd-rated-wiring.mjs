@@ -101,6 +101,9 @@ vm.runInContext(scopedImports('src/letterboxd-rated-archive-unified.js', 'Letter
 vm.runInContext(scoped('src/letterboxd-admission-documents.js', 'LetterboxdAdmissionDocuments'), ctx);
 vm.runInContext("globalThis.derivedViewIndex=async env=>RatingsD1.overlayView(env,{});globalThis.viewIndexD1Version=async env=>'d1:r'+(await RatingsD1.readRatingsAuthority(env?.DB??null,env)).generation;", ctx);
 const Facts = vm.runInContext('LetterboxdFacts', ctx), D1 = vm.runInContext('LetterboxdAdmissionD1', ctx), Candidates = vm.runInContext('LetterboxdRatedCandidates', ctx);
+// AIR-1039: after the Stage A flip the known movie ids are every trusted TMDB claim, so a row for a movie admitted already would be reviewed as imported (covered in letterboxd-admission-callers). The wiring of the
+// recheck and recovery protocol is exercised with that one reader answering nothing.
+Facts.knownMovieIds = async () => [];
 const world = file => ({DB: d1Standin(file), BUCKET: bucket, TMDB_API_READ_ACCESS_TOKEN: 'fixture-token'});
 const SHA = 'd'.repeat(64);
 const KEY = 'letterboxd/imports/' + SHA + '/rated-candidates.json';
