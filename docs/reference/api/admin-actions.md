@@ -258,7 +258,7 @@ A repeat of a lid re-check run that has not settled makes progress and may ask L
 **UI-only, not published over MCP:**
 
 - a channel import whose arguments do not fit the 64 KiB MCP request (`/admin/channels`);
-- every Letterboxd step that uploads the ZIP: the preview, `apply-confirm`, `apply`, and the one-press import of [ADR 0292](../../adr/0292-letterboxd-archive-import-is-one-server-side-job.md) when it is delivered, to which no confirmation step is added;
+- every Letterboxd step that uploads the ZIP: the preview, `apply-confirm`, `apply`, and the one-press import `POST /api/admin/letterboxd-archive/import` ([ADR 0292](../../adr/0292-letterboxd-archive-import-is-one-server-side-job.md)), to which no confirmation step is added. That import has no other write step; its `GET` job state is not published over MCP yet;
 - `identity-step` and the identity retry of the old archive flow: ADR 0292 ends the owner step per identity and AIR-1081 deletes the flow. `identity-status` stays readable as the `letterboxd_identity_status` view of `admin_inventory`.
 
 ### Stored confirmations: owner and retention
