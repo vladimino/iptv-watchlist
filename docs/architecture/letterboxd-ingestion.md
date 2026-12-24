@@ -111,6 +111,20 @@ sequenceDiagram
 
 The preview's baseline is always `unknown`: the import stores per-chunk receipts and no summary, so the answer only says whether **this** archive's receipt exists. «Нужен свежий архив» appears only when the export is older than the data health threshold or a compared film has a newer rating in R2. When `ratings.csv` is missing, or the match or the proposal is not complete, and nothing proven requires a new archive, the page says the comparison is incomplete and rating freshness is not confirmed. A positive sentence covers only the films that were checked. A green freshness sentence is not permission to write.
 
+## One-press archive import (AIR-1078, [ADR 0292](../adr/0292-letterboxd-archive-import-is-one-server-side-job.md); closed until approved)
+
+```mermaid
+flowchart LR
+  O[Owner POST] -->|flag on, checks| D[(D1: job and parsed rows)]
+  D --> W[Workflow iptv-letterboxd-import]
+  W -->|one batch per 200 Films| P[(Personal facts, history, viewings)]
+  W --> S[(summary and unrecognised list)]
+  T[two-minute tick] -->|dead instance| W
+  R[Diary feed read] -->|takes a viewing from a day entry| P
+```
+
+Contract: [import job](../reference/integrations/letterboxd-export.md#import-job). The preview and confirmed apply below keep working until AIR-1081.
+
 ## Confirmed archive apply
 
 **Accepted ([ADR 0068](../adr/0068-letterboxd-archive-confirmed-apply.md)).** This is not the preview path above. After the owner has read the proposal, two further requests can record one chunk of films the preview fully compared, at most 50. Each request uploads the ZIP again. The first stores only the issued confirmation. The second is the only one that calls the baseline commit. There is no rollback: the baseline rollback, the per-film unlink and the archive rollback capability are retired ([ADR 0192](../adr/0192-retire-view-index-selector-and-raw-object.md)), and a later correction is a separate forward operation. The archive is still stored nowhere. A rating row is a watched and rated fact whether or not the diary lists that film. A newer stored fact is kept.

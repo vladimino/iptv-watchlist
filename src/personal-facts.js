@@ -207,6 +207,53 @@ export async function carryFloor(env,{filmId,kind,stage='A',now,guards,compatBum
  return publishFloor(env,{filmId,kind,observation:rowObservation(kind,state.floor),sourceKey:state.floor.source_key,stage,now,guards,compatBump});
 }
 
+// ---- the set-based form of the one fact writer (AIR-1078, ADR 0292 section 3) ----
+// The same comparator (`plan`) decides every observation; only the reads and writes are set-based: the states of many Films are read in three statements and the decided rows
+// are written in at most four, whatever their number. The caller commits the statements in ONE batch together with its own progress, so both land or neither does.
+const BULK_FACT_SQL='SELECT film_id,kind,value,observed_at,source,source_ref,source_key,ingested_at,observation_id,effective_on,rev FROM personal_fact WHERE film_id IN (SELECT value FROM json_each(?))';
+const BULK_FLOOR_SQL='SELECT film_id,kind,value,observed_at,source,source_ref,source_key,observation_id FROM personal_floor WHERE film_id IN (SELECT value FROM json_each(?))';
+const stateKey=(filmId,kind)=>filmId+'\u0000'+kind;
+export async function readFactStates(env,filmIds,{stage='A'}={}){
+ const db=handle(env),ids=JSON.stringify([...new Set(filmIds)]);
+ let out;
+ try{out=await db.batch([db.prepare(BULK_FACT_SQL).bind(ids),db.prepare(BULK_FLOOR_SQL).bind(ids),db.prepare('SELECT stage,state,generation,flip_generation FROM personal_stage WHERE stage=?').bind(stage)]);}
+ catch(error){if(NO_TABLE.test(message(error)))throw refuse('stage_not_open','schema_absent',error);throw refuse('personal_unavailable','read',error);}
+ const marker=markerState(out[2].results?.[0]??null);
+ if(!marker.open)throw refuse(marker.reason,marker.detail);
+ const by=rows=>new Map((rows||[]).map(row=>[stateKey(row.film_id,row.kind),row]));
+ return {stage,marker,facts:by(out[0].results),floors:by(out[1].results)};
+}
+// `items` are {filmId,kind,observation,sourceKey}, at most one per (filmId,kind). Answers the statements of the write and the number of facts it changes.
+export function bulkFactStatements(states,items,{now=nowIso}={}){
+ const at=now(),seen=new Set(),guards=[],inserts=[],updates=[],histories=[];
+ for(const {filmId,kind,observation,sourceKey} of items){
+  checkFilm(filmId);checkSourceKey(sourceKey);checkObservation(kind,observation);
+  const key=stateKey(filmId,kind);
+  if(seen.has(key))throw refuse('invalid_observation','duplicate film and kind');
+  seen.add(key);
+  const fact=states.facts.get(key)??null,floor=states.floors.get(key)??null;
+  const decision=plan(kind,observation,{fact,floor},false);
+  if(!decision.factChanged)continue;
+  guards.push({f:filmId,k:kind,rev:fact?Number(fact.rev):0,floor:floor?floor.observation_id:null});
+  const row={f:filmId,k:kind,v:columnValue(kind,observation.value),at:observation.observedAt,s:observation.source,ref:observation.sourceRef??null,key:sourceKey,id:observation.observationId,on:observation.effectiveOn??null};
+  (fact?updates:inserts).push(fact?{...row,rev:Number(fact.rev)}:row);
+  const entry=decision.entry;
+  if(entry)histories.push({f:filmId,kind:entry.kind,v:entry.value,at:entry.observedAt,s:entry.source,ref:entry.sourceRef??null,id:entry.observationId,pp:entry.previous?1:0,pv:entry.previous?entry.previous.value:null,pat:entry.previous?.observedAt??null,ps:entry.previous?.source??null,pid:entry.previous?.observationId??null});
+ }
+ if(!guards.length)return {statements:[],written:0};
+ const j=name=>"json_extract(j.value,'$."+name+"')";
+ const statements=[["UPDATE personal_guard SET ok=CASE WHEN "+STAGE_OPEN_SQL+" AND NOT EXISTS (SELECT 1 FROM json_each(?) j WHERE COALESCE((SELECT rev FROM personal_fact WHERE film_id="+j('f')+" AND kind="+j('k')+"),0)<>"+j('rev')
+  +" OR (SELECT observation_id FROM personal_floor WHERE film_id="+j('f')+" AND kind="+j('k')+") IS NOT "+j('floor')+") THEN 1 ELSE 0 END WHERE id=1",[states.stage,states.marker.generation,JSON.stringify(guards)]]];
+ if(inserts.length)statements.push(['INSERT INTO personal_fact (film_id,kind,value,observed_at,source,source_ref,source_key,ingested_at,observation_id,effective_on,rev,updated_at) SELECT '+[j('f'),j('k'),j('v'),j('at'),j('s'),j('ref'),j('key'),'NULL',j('id'),j('on'),'1','?'].join(',')+' FROM json_each(?) j',[at,JSON.stringify(inserts)]]);
+ if(updates.length)statements.push(['UPDATE personal_fact SET value='+j('v')+',observed_at='+j('at')+',source='+j('s')+',source_ref='+j('ref')+',source_key='+j('key')+',ingested_at=NULL,observation_id='+j('id')+',effective_on='+j('on')+',rev=personal_fact.rev+1,updated_at=? FROM json_each(?) j WHERE personal_fact.film_id='+j('f')+' AND personal_fact.kind='+j('k')+' AND personal_fact.rev='+j('rev'),[at,JSON.stringify(updates)]]);
+ if(histories.length){
+  const n="(SELECT COUNT(*) FROM personal_rating_history h WHERE h.origin_film_id="+j('f')+" AND h.entry_kind<>'rolled_back' AND h.observation_id="+j('id')+")";
+  statements.push(['INSERT INTO personal_rating_history (event_id,origin_film_id,film_id,entry_kind,occurrence,recorded_at,value,observed_at,source,source_ref,observation_id,prev_present,prev_value,prev_observed_at,prev_source,prev_observation_id) SELECT '
+   +[j('f')+"||'|a|'||"+j('id')+"||'|'||"+n,j('f'),j('f'),j('kind'),n,'?',j('v'),j('at'),j('s'),j('ref'),j('id'),j('pp'),j('pv'),j('pat'),j('ps'),j('pid')].join(',')+' FROM json_each(?) j',[at,JSON.stringify(histories)]]);
+ }
+ return {statements,written:guards.length};
+}
+
 // The baseline parity checker of ADR 0246 decision 3: the floor rows whose fact is missing or older. Keyset-paged over the floor primary key; must be zero before the Stage A flip.
 export async function floorParity(env,{after=null,limit=500}={}){
  const db=handle(env);

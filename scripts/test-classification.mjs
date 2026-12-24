@@ -27,6 +27,8 @@ export const FILES={
  },
  "letterboxd-archive-import.mjs": {
   "suite": "core"
+ }, "letterboxd-archive-job.mjs": {
+  "suite": "core"
  },
  "letterboxd-archive-import-mutation.mjs": {
   "suite": "non-functional",
@@ -957,6 +959,10 @@ export const FILES={
  "d1-migration-window-v101.mjs": {
   "suite": "core",
   "note": "AIR-1096. The shared operator window v101 to v102 for numbered 0102 (owner favourite channels, assigned, not applied; 0101 must already be applied): pins and reference, status, one atomic apply, refusals before any write, lost-response classification."
+ },
+ "channel-favourites.mjs": {
+  "suite": "core",
+  "note": "AIR-1097, ADR 0294. The favourite-channel routes of the built Worker on scratch sqlite: list, idempotent add and remove, guards, the typed 503 before migration 0102."
  },
  "migration-0102-channel-favourite.mjs": {
   "suite": "core",

@@ -1,6 +1,6 @@
 // The engine of the one-press Letterboxd archive import (AIR-1076; ADR 0292 sections 2, 4 and 5): refusals, parsing and merge
 // rules. Pure: no storage, network or route. It reads what it is given and answers only the differences to write.
-// Bundled into the Worker as LetterboxdArchiveImport; nothing calls it yet. Contract: docs/reference/integrations/letterboxd-export.md.
+// Bundled into the Worker as LetterboxdArchiveImport; the import job (letterboxd-archive-job.js) calls it. Contract: docs/reference/integrations/letterboxd-export.md.
 import {readExportRows, CsvError} from '../letterboxd-export.js';
 import {archiveGeneratedAt, readLetterboxdArchive, ArchiveError} from './letterboxd-archive-zip.js';
 import {applyObservation, compareObservations, observe} from '../personal-facts.js';
@@ -119,20 +119,6 @@ function planDay({filmId, code, watchedDate, rows, stored, generatedAt}) {
   };
 }
 
-// The changed RSS rule of ADR 0292 section 5: a feed item with a new viewing id takes one viewing over from the day entry of
-// its film and date. Answers the entry that remains, or null when it is removed. Not wired into the feed read.
-export function takeOverFromDayEntry(entry, item = {}) {
-  if (entry?.keyBasis !== 'identity_date') throw new TypeError('not a day entry');
-  const viewings = entry.viewings - 1;
-  if (viewings < 1) return null;
-  let rewatchRows = entry.rewatchRows ?? 0, rewatchUnknownRows = entry.rewatchUnknownRows ?? 0;
-  if (item.rewatch === true && rewatchRows > 0) rewatchRows--;
-  else if (rewatchUnknownRows > 0) rewatchUnknownRows--;
-  rewatchRows = Math.min(rewatchRows, viewings);
-  rewatchUnknownRows = Math.min(rewatchUnknownRows, viewings - rewatchRows);
-  return {...entry, viewings, ratingAtEntry: null, ratingsAtEntry: Array(viewings).fill(null), rewatchRows, rewatchUnknownRows, rewatch: rewatchUnknownRows ? 'unknown' : rewatchRows === viewings ? true : rewatchRows === 0 ? false : 'unknown'};
-}
-
 // The difference between an accepted archive and what is stored, computed in one pass over data the caller read in bulk.
 //  identities: {code: filmId} for the films already identified.
 //  facts: {filmId: {rating, watched, ratingFloor, watchedFloor}} as stored observations (PersonalFacts rowObservation).
@@ -158,8 +144,9 @@ export async function planImport({archive, identities = {}, facts = {}, viewings
   const apply = async (filmId, kind, value, effectiveOn) => {
     const stored = own(facts, filmId)?.[kind] ?? null, floor = own(facts, filmId)?.[kind + 'Floor'] ?? null;
     const effective = !stored ? floor : !floor ? stored : compareObservations(stored, floor) >= 0 ? stored : floor;
-    // A removal clears only a stored rating older than the archive. No stored rating gets no empty rating.
-    if (value === null && !(effective && effective.value !== null && Date.parse(effective.observedAt) < Date.parse(generatedAt))) return;
+    // A removal clears only a stored rating older than the archive. No stored rating gets no empty rating. A stored EMPTY rating
+    // older than the archive is confirmed at the export time like any other equal value (section 4).
+    if (value === null && !(effective && Date.parse(effective.observedAt) < Date.parse(generatedAt))) return;
     const observation = await observe({factKey: filmId, fact: kind, value, observedAt: generatedAt, source: IMPORT_SOURCE, sourceRef: sha256, effectiveOn});
     const record = stored ? {[kind]: stored} : {};
     if (kind === 'rating') record.ratingHistory = [];

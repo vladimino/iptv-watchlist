@@ -1191,7 +1191,7 @@ Migration `0065_person_enrichment.sql` ([AIR-756](https://trello.com/b/HODRHtcO/
 
 ## Letterboxd archive import (migration 0101, applied 24 Dec 2026)
 
-[`migrations/0101_letterboxd_archive_import.sql`](../../../migrations/0101_letterboxd_archive_import.sql) (AIR-1077; [ADR 0292](../../adr/0292-letterboxd-archive-import-is-one-server-side-job.md), Accepted) adds five STRICT tables and two indexes, follows a complete version 100; it was applied on 24 Dec 2026 under its own owner GO ([plan](../../runbooks/letterboxd-archive-import-0101-apply.md)). No runtime code reads or writes them yet. Timestamps are 24-character UTC ISO strings. No table has a foreign key to `film`: a reader of a stored `film_id` resolves merges through `film_redirect`.
+[`migrations/0101_letterboxd_archive_import.sql`](../../../migrations/0101_letterboxd_archive_import.sql) (AIR-1077; [ADR 0292](../../adr/0292-letterboxd-archive-import-is-one-server-side-job.md), Accepted) adds five STRICT tables and two indexes, follows a complete version 100; it was applied on 24 Dec 2026 under its own owner GO ([plan](../../runbooks/letterboxd-archive-import-0101-apply.md)). The [import job](../integrations/letterboxd-export.md#import-job) is their one reader and writer; it is closed while `LETTERBOXD_ARCHIVE_IMPORT` is not `on`. Timestamps are 24-character UTC ISO strings. No table has a foreign key to `film`: a reader of a stored `film_id` resolves merges through `film_redirect`.
 
 | Table | Key | Contents | Lifetime |
 | --- | --- | --- | --- |
@@ -1205,7 +1205,7 @@ The index `letterboxd_import_job_active` allows one job in `running` or `paused`
 
 ## Favourite channels (migration 0102, not applied)
 
-[`migrations/0102_channel_favourite.sql`](../../../migrations/0102_channel_favourite.sql) (AIR-1096; [ADR 0294](../../adr/0294-owner-favourite-channels-on-the-programme-section.md), Accepted) adds one empty STRICT table, follows a complete version 101 and is not applied ([plan](../../runbooks/channel-favourite-0102-apply.md)). No runtime code reads or writes it yet.
+[`migrations/0102_channel_favourite.sql`](../../../migrations/0102_channel_favourite.sql) (AIR-1096; [ADR 0294](../../adr/0294-owner-favourite-channels-on-the-programme-section.md), Accepted) adds one empty STRICT table, follows a complete version 101 and is not applied ([plan](../../runbooks/channel-favourite-0102-apply.md)). Only the [favourite channels route](../api/channel-favourites.md) reads and writes it, and answers `503` while it is absent.
 
 | Table | Key | Contents | Lifetime |
 | --- | --- | --- | --- |
