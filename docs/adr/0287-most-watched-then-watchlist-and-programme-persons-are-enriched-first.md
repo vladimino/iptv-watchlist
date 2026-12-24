@@ -5,7 +5,7 @@
 **Recorded at:** 2026-12-23  
 **Approval source:** [PR 2064 decision comment](https://github.com/vladimino/iptv-watchlist/pull/2064#issuecomment-8008261537)  
 **Amendment:** 2026-12-24, the first set is the 500 most watched Persons, not 100 (decision 1; see "Amendment 2026-12-24"). Status remains **Accepted**; the original approval above is unchanged.  
-**Amendment approval source:** PENDING  
+**Amendment approval source:** [PR 2107 decision comment](https://github.com/vladimino/iptv-watchlist/pull/2107#issuecomment-8028096601)  
 **Related work:** [AIR-697](https://trello.com/c/hgcBWBXg)  
 **Supersedes:** None. It amends section 5 (order of Person work) of [ADR 0236](0236-canonical-person-lifecycle-and-person-enrichment.md).  
 **Superseded by:** None
