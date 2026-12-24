@@ -60,6 +60,15 @@ await assert.rejects(readRatingsAuthority(d1,env),error=>error.code==='ratings_d
  assert.deepEqual([aggregate.body.personal.status,aggregate.body.personal.reason],['unavailable','personal_unavailable']);
  assert.equal(aggregate.body.predictions.coverage.status!==undefined,true,'the coverage read did not need the view table');
  assert.notEqual(aggregate.body.predictions.status,'unavailable');
+ // AIR-1039: with the flip recorded the aggregate reads neither table. The Personal scope is absent from this module import, so a stand-in names the relational answer.
+ await db.prepare('DROP TABLE ratings_document').run();
+ globalThis.PersonalStageA={aggregatePersonal:async()=>({status:'present',source:'d1:personal',token:null})};
+ try{
+  const flipped=await readFilmAggregate(local,'movie-1');
+  assert.equal(flipped.http,200);
+  assert.deepEqual([flipped.body.personal.status,flipped.body.predictions.coverage.status,flipped.body.predictions.coverage.basis],['present','complete','film_claims']);
+  assert.notEqual(flipped.body.predictions.status,'unavailable');
+ }finally{delete globalThis.PersonalStageA;}
  // Without the flip the Finds page has no source of consumed facts: a typed refusal, never a page that treats every Film as unconsumed.
  await db.prepare("DELETE FROM personal_stage WHERE stage='A'").run();
  await assert.rejects(readFindsPage(local,{programmeRunId:pin.programmeRunId,generation:pin.generation,from:0,to:now,now,predictionAuthority:'film_id'}),error=>error.code==='published_epg_unavailable');
