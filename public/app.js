@@ -4188,7 +4188,7 @@ function pumpToasts(){
   node.type='button';node.className='toast'+(status?' toast-'+status:' toast-neutral');
   node.innerHTML=`<span class="toast-icon" aria-hidden="true">${badge?badge.icon:'•'}</span><span class="toast-text"><strong>${escapeHTML(title)}</strong>${detail?`<span class="toast-detail">${escapeHTML(detail)}</span>`:''}${badge?`<small>${badge.label}</small>`:''}</span>`;
   // AIR-1075: a bell toast also opens its Film, by the canonical id. Escape only closes it.
-  const film=canonicalFilmId(event.type==='anticipated'||event.type==='unanticipated'?event.filmId:event.type==='started'||event.type==='unstarted'?event.film?.filmId:null);
+  const linked=event.type==='anticipated'||event.type==='unanticipated'?event.filmId:event.type==='started'||event.type==='unstarted'?event.film?.filmId:null,film=linked&&canonicalFilmId(linked);
   node.setAttribute('aria-label',`${title}${detail?': '+detail:''}${badge?', '+badge.label:''}. ${film?'Открыть фильм':'Закрыть'}`);
   node.addEventListener('click',()=>{closeToast(event.id);if(film)openFilm(film);});
   node.addEventListener('keydown',e=>{if(e.key==='Escape')closeToast(event.id);});
