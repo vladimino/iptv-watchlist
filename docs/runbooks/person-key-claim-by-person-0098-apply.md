@@ -6,6 +6,7 @@
 
 - Target: production D1 `iptv`. Predecessor: a complete, accepted version 97 ([0097](discovery-archive-head-0097-apply.md)).
 - File [`migrations/0098_person_key_claim_by_person.sql`](../../migrations/0098_person_key_claim_by_person.sql): SHA-256 `2b63f1be009ead3f1ef3a13928a6427e7409c537aa6b057bef371e179fcb5ee8`, git blob `a1cf0ecae610fc09657d35d4823be5765078a53e`.
+- Accountable Controller and execution actor: the AIR-946 stream Controller (the Claude Code session that delivers the card) runs the apply after the owner GO; the owner accepts it.
 - Operator: the existing window operator, `--window v97`, with the `D1_BACKFILL_*` variables. `--status` prints the digests the GO names.
 
 ```sh
@@ -29,6 +30,7 @@ Compatible additive with a bounded index build over a populated table. No table 
 1. **Before:** `--status` shows version 97, a verified chain, `facts.family.objects` 0, decision `apply`.
 2. **After:** version 98, verified chain, `objects` 1.
 3. A lost response or unreadable readback is never read as not landed.
+4. The outcome record keeps the pre-apply Time Travel bookmark the operator reports (`bookmarkBefore`), the batch `rows_written` where reported, and the start and end times.
 
 ## Stop and recovery
 
