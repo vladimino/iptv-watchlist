@@ -1,18 +1,37 @@
 // The one-press Letterboxd archive import job (AIR-1078; ADR 0292 sections 3 to 5). POST stores the job and the parsed rows, a Workflow writes them in film chunks,
 // the two-minute tick restarts a dead instance. The merge rules are the engine's (domain/letterboxd-archive-import.js), the writers are the set-based forms of the one
 // fact writer and the viewing writer. Every chunk commits its facts, viewings, rows, counts and the watermark in ONE batch, so a repeated step writes nothing twice.
-// Only films already identified are written here; the others are listed as not in the catalog (their admission is the next slice).
+// Then the films not in the catalog are admitted one at a time (AIR-1079, section 6): the boxd.it code, the film page, TMDB, the one unified admission. A transport stop pauses the
+// job; the tick resumes it. A film whose code is claimed but contested is listed, never admitted as new.
 // Closed until the owner approves the first production import: LETTERBOXD_ARCHIVE_IMPORT must be exactly `on`, otherwise nothing is stored, started or restarted.
 // Contract: docs/reference/integrations/letterboxd-export.md.
 import {database} from './film-person-authority.js';
 import {readImportArchive,planImport} from './domain/letterboxd-archive-import.js';
 import {readFactStates,bulkFactStatements,rowObservation} from './personal-facts.js';
 import {viewingMarker,bulkViewingStatements,viewingRowToEntry,VIEWING_COLUMNS} from './personal-diary.js';
+import {pageEvidence} from './letterboxd-identity.js';
+import {pageTmdbObservation} from './domain/letterboxd-rated-admission.js';
+import {admitRatedArchiveUnified} from './letterboxd-rated-archive-unified.js';
+import {SYSTEMIC} from './film-admission-unified.js';
 
 export const CHUNK_FILMS=200;
 // D1 statements one Workflow instance issues before it hands over to a successor (the pattern of ADR 0094), well under the 1,000 queries of one invocation.
 export const INSTANCE_STATEMENT_BUDGET=600;
-export const MAX_INSTANCES=60;
+// Successive restarts of a dead instance with no completed step in between, after which the job fails. Hand-overs and resumes are not restarts.
+export const MAX_RESTARTS=60;
+// Between two admissions: one film at a time, with a pause (ADR 0292 section 6).
+export const PACE_MS=3000;
+export const PAUSE_BLOCKED_MS=15*60000;
+export const PAUSE_SHORT_MS=5*60000;
+export const PAUSE_RETRY_MS=60000;
+export const FILM_ATTEMPTS=3;
+// This many different films failing in a row, with no answer between, is an outage of a source and not the films.
+export const OUTAGE_FILMS=3;
+// `paused_reason` is `reason|code,code`: the second part names the films that failed since a source last answered, kept over a resume.
+const failing=job=>String(job.paused_reason??'').split('|')[1]?.split(',')??[];
+// Stops that say nothing about the film: the job waits for as long as they last.
+const BLOCKED=new Set(['forbidden','challenge']);
+const WAIT=new Set(['upstream_cooldown','forbidden','challenge','rate_limited','tmdb_unavailable']);
 const ROWS_PER_STATEMENT=500;
 const STALE_MS=120000;
 const ALIVE=new Set(['queued','running','waiting','waitingForPause','paused']);
@@ -78,8 +97,11 @@ async function identify({db},job,instanceNo,at){
   ['UPDATE letterboxd_import_film SET film_id=(SELECT CASE WHEN COUNT(*)=1 AND MIN(e.trusted)=1 AND MAX(e.conflicting)=0 THEN MIN(e.film_id) END '+claims+") WHERE job_id=? AND state='pending'",[job.id]],
   ['UPDATE letterboxd_import_film SET film_id=(SELECT f.id FROM letterboxd_film_code c LEFT JOIN film_redirect r ON r.from_id=c.film_id JOIN film f ON f.id=COALESCE(r.to_film_id,c.film_id) WHERE c.code=letterboxd_import_film.code)'
    +" WHERE job_id=? AND state='pending' AND film_id IS NULL AND NOT EXISTS (SELECT 1 "+claims+')',[job.id]],
+  // A claimed but contested or untrusted code is not a new film.
+  ["INSERT OR IGNORE INTO letterboxd_import_unrecognised (job_id,item_key,reason,file,record,code,name,year) SELECT job_id,'film:'||code,'identity_contested',NULL,NULL,code,name,year FROM letterboxd_import_film WHERE job_id=? AND state='pending' AND film_id IS NULL AND EXISTS (SELECT 1 "+claims+')',[job.id]],
+  ["UPDATE letterboxd_import_film SET state='unrecognised' WHERE job_id=? AND state='pending' AND film_id IS NULL AND EXISTS (SELECT 1 "+claims+')',[job.id]],
   ["INSERT INTO letterboxd_film_code (code,film_id,proved_at) SELECT code,film_id,? FROM letterboxd_import_film WHERE job_id=? AND film_id IS NOT NULL ON CONFLICT(code) DO UPDATE SET film_id=excluded.film_id,proved_at=excluded.proved_at WHERE letterboxd_film_code.film_id<>excluded.film_id",[at,job.id]],
-  ["UPDATE letterboxd_import_job SET phase='write',new_films_total=(SELECT COUNT(*) FROM letterboxd_import_film WHERE job_id=? AND state='pending' AND film_id IS NULL),updated_at=? WHERE id=?",[job.id,at,job.id]]]);
+  ["UPDATE letterboxd_import_job SET phase='write',paused_reason=NULL,new_films_total=(SELECT COUNT(*) FROM letterboxd_import_film WHERE job_id=? AND state='pending' AND film_id IS NULL),updated_at=? WHERE id=?",[job.id,at,job.id]]]);
 }
 
 // One chunk of identified films, grouped by Film so that two codes of one Film are decided together. Answers false when none is left.
@@ -111,60 +133,141 @@ async function writeChunk({db,env},job,instanceNo,at,chunkFilms){
  const byCode=new Map(rows.map(row=>[row.code,row]));
  const conflicts=plan.conflicts.flatMap(conflict=>conflict.codes.map(code=>({key:'film:'+code,reason:conflict.reason,file:'ratings.csv',record:null,code,name:byCode.get(code).name,year:byCode.get(code).year})));
  const counts=plan.counts;
+ // A day entry is keyed by the code. If the code's claim moved since an earlier import, the key stands under the other Film: a second row with it would make the whole history unreadable.
+ const fresh=plan.viewings.filter(write=>!write.previous).map(write=>write.entry.key);
+ const held=fresh.length?await all(db,'SELECT film_id,viewing_key FROM personal_viewing WHERE viewing_key IN (SELECT value FROM json_each(?))',[JSON.stringify(fresh)]):[];
+ const taken=new Set(held.map(row=>row.viewing_key));
+ const writes=plan.viewings.filter(write=>write.previous||!taken.has(write.entry.key));
+ const elsewhere=plan.viewings.filter(write=>!write.previous&&taken.has(write.entry.key)).map(write=>{
+  const code=write.entry.key.slice('day:code:'.length,write.entry.key.lastIndexOf('|'));
+  return {key:'viewing:'+write.entry.key,reason:'viewing_on_other_film',file:'diary.csv',record:null,code,name:byCode.get(code).name,year:byCode.get(code).year,added:write.added};
+ });
  await commit(db,[fence(job.id,instanceNo),
   ...bulkFactStatements(states,items,{now:()=>at}).statements,
-  ...bulkViewingStatements({marker,now:()=>at,writes:plan.viewings.map(write=>({filmId:write.filmId,entry:write.entry,prior:write.previous?storedRows.get(write.filmId+'\u0000'+write.previous.key):null}))}),
-  ...unrecognisedStatements(job.id,conflicts),
+  ...bulkViewingStatements({marker,now:()=>at,writes:writes.map(write=>({filmId:write.filmId,entry:write.entry,prior:write.previous?storedRows.get(write.filmId+'\u0000'+write.previous.key):null,
+   // What this day held when it was counted: a viewing the feed stored since refuses the batch.
+   known:(viewings[write.filmId]??[]).filter(entry=>entry.watchedDate===write.entry.watchedDate).reduce((sum,entry)=>sum+entry.viewings,0)}))}),
+  ...unrecognisedStatements(job.id,[...conflicts,...elsewhere]),
   ["UPDATE letterboxd_import_film SET state='done' WHERE job_id=? AND code IN (SELECT value FROM json_each(?))",[job.id,JSON.stringify(rows.map(row=>row.code))]],
-  ['UPDATE letterboxd_import_job SET ratings_added=ratings_added+?,ratings_changed=ratings_changed+?,ratings_removed=ratings_removed+?,watched_marked=watched_marked+?,viewings_added=viewings_added+?,write_started_at=COALESCE(write_started_at,?),updated_at=? WHERE id=?',
-   [counts.ratingsAdded,counts.ratingsChanged,counts.ratingsRemoved,counts.watchedMarked,counts.viewingsAdded,at,at,job.id]],
+  ['UPDATE letterboxd_import_job SET paused_reason=NULL,ratings_added=ratings_added+?,ratings_changed=ratings_changed+?,ratings_removed=ratings_removed+?,watched_marked=watched_marked+?,viewings_added=viewings_added+?,write_started_at=COALESCE(write_started_at,?),updated_at=? WHERE id=?',
+   [counts.ratingsAdded,counts.ratingsChanged,counts.ratingsRemoved,counts.watchedMarked,counts.viewingsAdded-elsewhere.reduce((sum,item)=>sum+item.added,0),at,at,job.id]],
   // "Last imported" is the newest export time of a job that started writing.
   ['UPDATE letterboxd_import_watermark SET generated_at=? WHERE id=1 AND generated_at<?',[job.generated_at,job.generated_at]]]);
  return true;
 }
 
-// The terminal batch: the list and the summary stay, the parsed rows are deleted (ADR 0292 section 3).
+// ---- admission of the films not in the catalog (ADR 0292 section 6) ----
+const pause=(db,job,instanceNo,at,reason,until,streak=failing(job),more=[])=>commit(db,[fence(job.id,instanceNo),...more,
+ ["UPDATE letterboxd_import_job SET state='paused',paused_reason=?,resume_after=?,updated_at=? WHERE id=?",[streak.length?reason+'|'+streak.join(','):reason,new Date(until).toISOString(),at,job.id]]]);
+
+// One film. It is either given its Film (the next step writes its facts), listed, or left in place with the job paused. Answers whether a source was asked.
+async function admitOne({db,env,counter},job,instanceNo,at,row,fetchImpl){
+ // `streak` is empty after an answer about the film; a film listed for its failures keeps it.
+ const settle=(statements,added=0,streak=[])=>commit(db,[fence(job.id,instanceNo),...statements,
+  ['UPDATE letterboxd_import_job SET new_films_done=new_films_done+1,new_films_added=new_films_added+?,paused_reason=?,updated_at=? WHERE id=?',[added,streak.length?'|'+streak.join(','):null,at,job.id]]]);
+ const found=(filmId,added)=>settle([
+  ['UPDATE letterboxd_import_film SET film_id=? WHERE job_id=? AND code=?',[filmId,job.id,row.code]],
+  ['INSERT INTO letterboxd_film_code (code,film_id,proved_at) VALUES (?,?,?) ON CONFLICT(code) DO UPDATE SET film_id=excluded.film_id,proved_at=excluded.proved_at',[row.code,filmId,at]]],added);
+ const listed=(reason,streak)=>settle([...unrecognisedStatements(job.id,[{key:'film:'+row.code,reason,file:null,record:null,code:row.code,name:row.name,year:row.year}]),
+  ["UPDATE letterboxd_import_film SET state='unrecognised' WHERE job_id=? AND code=?",[job.id,row.code]]],0,streak);
+ // A failure while asking about this film. It goes behind the films not yet tried and is listed after FILM_ATTEMPTS; in an outage nothing is counted.
+ const again=(reason,wait)=>{
+  const before=failing(job),streak=before.includes(row.code)||before.length>=OUTAGE_FILMS?before:[...before,row.code];
+  if(streak.length>=OUTAGE_FILMS)return pause(db,job,instanceNo,at,reason,Date.parse(at)+wait,streak);
+  if(row.attempts+1>=FILM_ATTEMPTS)return listed('film_unavailable',streak);
+  return pause(db,job,instanceNo,at,reason,Date.parse(at)+wait,streak,[['UPDATE letterboxd_import_film SET attempts=attempts+1 WHERE job_id=? AND code=?',[job.id,row.code]]]);
+ };
+
+ // The film may have been admitted since it was counted (the feed, the Watchlist).
+ const claims=await all(db,"SELECT film_id,trusted,conflicting FROM film_external_id WHERE scheme='letterboxd' AND value=?",[row.code]);
+ if(claims.length){
+  if(claims.length===1&&claims[0].trusted===1&&!claims[0].conflicting)await found(claims[0].film_id,0);else await listed('identity_contested');
+  return false;
+ }
+ // The cooldown is shared with the RSS and Watchlist reads.
+ const coordinator=UpstreamCooldown.createCoordinator(env,{caller:'letterboxd-identity:archive_import'});
+ const net=coordinator.guard((url,init)=>{counter.statements++;return fetchImpl(url,init);});
+ let out,until=null;
+ try{
+  const page=await LetterboxdRatedCandidates.follow(net,row.code);
+  until=page.until??null;
+  const fetched=page.html?{html:page.html,landing:page.landing,followCode:row.code}:page;
+  const seen=page.html?pageTmdbObservation(fetched,pageEvidence(page.html,page.landing,letterboxdPageTools())):null;
+  let detail;
+  if(seen?.state==='page_movie'||seen?.state==='page_tv'){
+   detail=await(seen.state==='page_tv'?LetterboxdRatedCandidates.tvDetail:LetterboxdRatedCandidates.movieDetail)(env,seen.tmdbId,net);
+   until=detail.until??until;
+   // A refused token says nothing about any film: the job waits.
+   if(detail.status===401)detail={stop:'tmdb_unavailable',state:'tmdb_unavailable'};
+  }
+  out=await admitRatedArchiveUnified(env,{item:{code:row.code,archiveSha256:job.archive_sha256},check:{fetched,detail,observedAt:at},tools:letterboxdPageTools(),now:()=>at},{fenceOldWriter:async()=>true});
+ }catch(error){
+  if(SYSTEMIC.has(error?.code))await pause(db,job,instanceNo,at,'admission_unavailable',Date.parse(at)+PAUSE_BLOCKED_MS);
+  else{console.log(JSON.stringify({event:'letterboxd_import',step:'admit',outcome:'error'}));await again('source_failed',PAUSE_SHORT_MS);}
+  return true;
+ }
+ if((out.outcome==='admitted'||out.outcome==='attached'||out.outcome==='present')&&out.id)await found(out.id,out.outcome==='admitted'?1:0);
+ else if(out.outcome==='source_unavailable'){
+  if(WAIT.has(out.reason))await pause(db,job,instanceNo,at,out.reason,Math.max(until??0,Date.parse(at)+(BLOCKED.has(out.reason)?PAUSE_BLOCKED_MS:PAUSE_SHORT_MS)));
+  else await again(out.reason??'source_failed',PAUSE_SHORT_MS);
+ }
+ else if(out.outcome==='conflict')await listed('identity_ambiguous');
+ else if(out.outcome==='refused'&&out.retryClass!=='transport')await listed(out.retryClass==='gone'?'film_unavailable':'identity_unproven');
+ else await again('admission_'+out.outcome,PAUSE_RETRY_MS);
+ return true;
+}
+
+// The terminal batch: the list and the summary stay, the parsed rows are deleted (ADR 0292 section 3). A failed job keeps in `phase` how many films it had dealt with.
 function closing(jobId,state,failureCode,at){
- return [['DELETE FROM letterboxd_import_film WHERE job_id=?',[jobId]],
-  ["UPDATE letterboxd_import_job SET state=?,phase='done',failure_code=?,finished_at=?,updated_at=? WHERE id=?",[state,failureCode,at,at,jobId]]];
+ return [["UPDATE letterboxd_import_job SET state=?,phase=CASE WHEN ?='failed' THEN 'done:'||(SELECT COUNT(*) FROM letterboxd_import_film WHERE job_id=? AND state<>'pending') ELSE 'done' END,failure_code=?,paused_reason=NULL,resume_after=NULL,finished_at=?,updated_at=? WHERE id=?",[state,state,jobId,failureCode,at,at,jobId]],
+  ['DELETE FROM letterboxd_import_film WHERE job_id=?',[jobId]]];
 }
-async function finish({db},job,instanceNo,at){
- await commit(db,[fence(job.id,instanceNo),
-  ["INSERT OR IGNORE INTO letterboxd_import_unrecognised (job_id,item_key,reason,file,record,code,name,year) SELECT job_id,'film:'||code,'not_in_catalog',NULL,NULL,code,name,year FROM letterboxd_import_film WHERE job_id=? AND state='pending' AND film_id IS NULL",[job.id]],
-  ...closing(job.id,'completed',null,at)]);
-}
+const finish=({db},job,instanceNo,at)=>commit(db,[fence(job.id,instanceNo),...closing(job.id,'completed',null,at)]);
 
-// One Workflow step. Answers {done} and the statements it issued.
-export async function importStep(env,{jobId,instanceNo},{now,chunkFilms=CHUNK_FILMS}={}){
+// One Workflow step. Answers {done}, the statements and requests it issued and, after an admission, the pause before the next one.
+export async function importStep(env,{jobId,instanceNo},{now,chunkFilms=CHUNK_FILMS,fetchImpl=(url,init)=>fetch(url,init)}={}){
+ // The flag closed while a job runs: its next step does nothing.
+ if(!importEnabled(env))return {done:true,outcome:'closed',statements:0};
  const scope=counted(env),{db,counter}=scope,at=nowIso(now);
- const job=await one(db,'SELECT id,state,phase,instance_no,archive_sha256,generated_at FROM letterboxd_import_job WHERE id=?',[jobId]);
+ const job=await one(db,'SELECT id,state,phase,instance_no,archive_sha256,generated_at,paused_reason FROM letterboxd_import_job WHERE id=?',[jobId]);
  if(!job||job.state!=='running'||job.instance_no!==instanceNo)return {done:true,outcome:'superseded',statements:counter.statements};
- let done=false;
+ let outcome='continue',sleep=0;
  if(job.phase==='identify')await identify(scope,job,instanceNo,at);
- else if(!await writeChunk(scope,job,instanceNo,at,chunkFilms)){await finish(scope,job,instanceNo,at);done=true;}
+ else if(!await writeChunk(scope,job,instanceNo,at,chunkFilms)){
+  const row=await one(db,"SELECT code,name,year,attempts FROM letterboxd_import_film WHERE job_id=? AND state='pending' AND film_id IS NULL ORDER BY attempts,code LIMIT 1",[jobId]);
+  if(!row){await finish(scope,job,instanceNo,at);outcome='completed';}
+  else{
+   if(job.phase!=='admit')await commit(db,[fence(jobId,instanceNo),["UPDATE letterboxd_import_job SET phase='admit' WHERE id=?",[jobId]]]);
+   if(await admitOne(scope,job,instanceNo,at,row,fetchImpl))sleep=PACE_MS;
+   if((await one(db,'SELECT state FROM letterboxd_import_job WHERE id=?',[jobId])).state==='paused')outcome='paused';
+  }
+ }
  await db.prepare('UPDATE letterboxd_import_job SET d1_statements=d1_statements+? WHERE id=?').bind(counter.statements+1,jobId).run();
- return {done,outcome:done?'completed':'continue',statements:counter.statements};
+ return {done:outcome!=='continue',outcome,statements:counter.statements,...(sleep&&outcome==='continue'?{sleep}:{})};
 }
 
-// Moves the job to a successor instance (compare-and-swap on the instance number) and creates it.
-async function succeed(env,job,at){
+// Moves the job to a successor instance (compare-and-swap on the instance number) and creates it. `restarts` counts dead instances since the last completed step.
+async function succeed(env,job,at,restarts=null){
  const next=job.instance_no+1,instanceId=job.id+'-'+next,db=database(env);
- if(next>=MAX_INSTANCES){
+ if(restarts>MAX_RESTARTS){
   await commit(db,[fence(job.id,job.instance_no),...closing(job.id,'failed','restarts_exhausted',at)]);
   return 'failed';
  }
- const out=await db.prepare("UPDATE letterboxd_import_job SET instance_no=?,instance_id=?,updated_at=? WHERE id=? AND instance_no=? AND state='running' RETURNING id").bind(next,instanceId,at,job.id,job.instance_no).first();
+ const out=await db.prepare("UPDATE letterboxd_import_job SET instance_no=?,instance_id=?,paused_reason=COALESCE(?,paused_reason),updated_at=? WHERE id=? AND instance_no=? AND state='running' RETURNING id")
+  .bind(next,instanceId,restarts===null?null:'restarts:'+restarts,at,job.id,job.instance_no).first();
  if(!out)return 'superseded';
  await env.LETTERBOXD_IMPORT_WORKFLOW.create({id:instanceId,params:{jobId:job.id,instanceNo:next}});
  return 'started';
 }
 
-export async function runImport(env,payload,step,{budget=INSTANCE_STATEMENT_BUDGET,chunkFilms=CHUNK_FILMS}={}){
+export async function runImport(env,payload,step,{budget=INSTANCE_STATEMENT_BUDGET,chunkFilms=CHUNK_FILMS,fetchImpl}={}){
  let used=0;
  for(let n=0;;n++){
-  const out=await step.do('chunk-'+n,()=>importStep(env,payload,{chunkFilms}));
+  const out=await step.do('chunk-'+n,()=>importStep(env,payload,{chunkFilms,fetchImpl}));
   if(out.done)return out;
   used+=out.statements;
+  // Before the hand-over too: the successor asks for the next film at once.
+  if(out.sleep)await step.sleep('pace-'+n,out.sleep);
   if(used>=budget)return step.do('handover',async()=>{
    const job=await one(database(env),'SELECT id,instance_no FROM letterboxd_import_job WHERE id=?',[payload.jobId]);
    return {done:true,outcome:job?.instance_no===payload.instanceNo?await succeed(env,job,nowIso()):'superseded',statements:used};
@@ -172,21 +275,31 @@ export async function runImport(env,payload,step,{budget=INSTANCE_STATEMENT_BUDG
  }
 }
 
-// The two-minute tick: a running job whose instance is gone gets a successor. Closed import reads nothing.
+// The two-minute tick: a paused job whose wait is over and a running job whose instance is gone get a successor. Closed import reads nothing.
 export async function ensureImport(env,{now=Date.now()}={}){
  if(!importEnabled(env)||!env.LETTERBOXD_IMPORT_WORKFLOW)return 'disabled';
- const job=await one(database(env),'SELECT id,state,instance_id,instance_no,updated_at FROM letterboxd_import_job WHERE '+ACTIVE);
- if(!job||job.state!=='running')return 'idle';
+ const db=database(env);
+ const job=await one(db,'SELECT id,state,instance_id,instance_no,paused_reason,resume_after,updated_at FROM letterboxd_import_job WHERE '+ACTIVE);
+ if(!job)return 'idle';
+ if(job.state==='paused'){
+  if(Date.parse(job.resume_after)>now)return 'paused';
+  const resumed=await db.prepare("UPDATE letterboxd_import_job SET state='running',paused_reason=CASE WHEN instr(paused_reason,'|')>0 THEN substr(paused_reason,instr(paused_reason,'|')) END,resume_after=NULL,updated_at=? WHERE id=? AND state='paused' RETURNING id").bind(nowIso(now),job.id).first();
+  return resumed?succeed(env,job,nowIso(now)):'superseded';
+ }
  if(now-Date.parse(job.updated_at)<STALE_MS)return 'fresh';
  let status=null;
  try{status=(await(await env.LETTERBOXD_IMPORT_WORKFLOW.get(job.instance_id)).status())?.status??null;}catch{/* no such instance */}
  if(ALIVE.has(status))return 'alive';
- return succeed(env,job,nowIso(now));
+ return succeed(env,job,nowIso(now),Number(/^restarts:(\d+)$/.exec(job.paused_reason??'')?.[1]??0)+1);
 }
 
 // ---- status (a pure read) ----
 export const REASON_TEXT=Object.freeze({
- not_in_catalog:'Фильма ещё нет в каталоге.',
+ identity_contested:'Код фильма в каталоге спорный: фильм не тронут.',
+ identity_ambiguous:'Фильм неоднозначно совпадает с записями каталога: не заведён.',
+ identity_unproven:'Не удалось подтвердить, что это за фильм: не заведён.',
+ film_unavailable:'Страница фильма недоступна: не заведён.',
+ viewing_on_other_film:'Просмотр за эту дату уже записан у другого фильма: здесь он не записан.',
  ratings_disagree:'Две записи одного фильма с разными оценками: оценка не записана.',
  conflict:'Противоречивые строки об одном фильме.',
  film_not_in_archive:'Просмотр из дневника не удалось сопоставить с фильмом архива.',
@@ -203,10 +316,10 @@ export async function readImportStatus(env){
  }catch(error){if(/no such table/i.test(String(error?.message||error)))return closed;throw error;}
  closed.lastImportedAt=watermark?.generated_at??null;
  if(!job)return closed;
- const done=await one(db,"SELECT COUNT(*) AS n FROM letterboxd_import_film WHERE job_id=? AND state='done'",[job.id]);
+ const done=await one(db,"SELECT COUNT(*) AS n FROM letterboxd_import_film WHERE job_id=? AND state<>'pending'",[job.id]);
  const list=await all(db,'SELECT reason,file,record,name,year FROM letterboxd_import_unrecognised WHERE job_id=? ORDER BY reason,name,item_key',[job.id]);
- return {...closed,job:{id:job.id,state:job.state,phase:job.phase,generatedAt:job.generated_at,failureCode:job.failure_code,createdAt:job.created_at,finishedAt:job.finished_at,
-  filmsTotal:job.films_total,filmsDone:job.state==='completed'?job.films_total-job.new_films_total:done.n,newFilms:{total:job.new_films_total,added:job.new_films_added},
+ return {...closed,job:{id:job.id,state:job.state,phase:job.phase.split(':')[0],pausedReason:job.state==='paused'?job.paused_reason.split('|')[0]:null,resumeAfter:job.state==='paused'?job.resume_after:null,generatedAt:job.generated_at,failureCode:job.failure_code,createdAt:job.created_at,finishedAt:job.finished_at,
+  filmsTotal:job.films_total,filmsDone:job.state==='completed'?job.films_total:job.state==='failed'?Number(job.phase.split(':')[1]??0):done.n,newFilms:{total:job.new_films_total,done:job.new_films_done,added:job.new_films_added},
   counts:{ratingsAdded:job.ratings_added,ratingsChanged:job.ratings_changed,ratingsRemoved:job.ratings_removed,watchedMarked:job.watched_marked,viewingsAdded:job.viewings_added},
   unrecognised:list.map(row=>({...row,message:REASON_TEXT[row.reason]??UNREADABLE_ROW}))}};
 }

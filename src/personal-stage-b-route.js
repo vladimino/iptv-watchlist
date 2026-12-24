@@ -165,7 +165,7 @@ async function writeHistory(db,previousEtag,value,guards){
  const now=new Date().toISOString();
  const before=new Map(current.rows.map(row=>[row.viewing_key,row]));
  const statements=[['UPDATE ratings_domain_cas SET ok=CASE WHEN '+STAGE_OPEN+' THEN 1 ELSE 0 END WHERE id=1',[]]];
- const wanted=new Map();
+ const wanted=new Map(),days=new Map();
  for(const [key,raw] of Object.entries(value.entries)){
   if(!raw||typeof raw!=='object')throw failed('ratings_domain_unavailable');
   const entry={...raw,key:typeof raw.key==='string'&&raw.key?raw.key:key};
@@ -185,6 +185,7 @@ async function writeHistory(db,previousEtag,value,guards){
  for(const {filmId,entry,prior} of wanted.values()){
   if(!prior){
    statements.push(['INSERT INTO personal_viewing ('+VIEWING_COLUMNS+') VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',viewingParams(filmId,entry,1,now)]);
+   if(entry.keyBasis==='viewing_id'&&entry.watchedDate)days.set(filmId+'\u0000'+entry.watchedDate,[filmId,entry.watchedDate]);
    continue;
   }
   if(prior.film_id!==filmId)throw failed('ratings_domain_unavailable');
@@ -196,6 +197,11 @@ async function writeHistory(db,previousEtag,value,guards){
  }
  if(statements.length>STATEMENT_CAP)throw failed('ratings_domain_unavailable');
  statements.push(...guards);
+ // AIR-1079: a new feed viewing was merged against the day entries read above (ADR 0292 section 5: it takes one over). The archive import may add one before this batch
+ // commits; the count of the day then differs and the batch is refused, so the read is merged again. Checked before any write of this batch.
+ const unchanged=[...days.values()].map(([filmId,date])=>['UPDATE ratings_domain_cas SET ok=CASE WHEN COALESCE((SELECT SUM(viewings) FROM personal_viewing WHERE film_id=? AND watched_date=? AND key_basis=\'identity_date\'),0)=? THEN 1 ELSE 0 END WHERE id=1',
+  [filmId,date,current.rows.filter(row=>row.film_id===filmId&&row.watched_date===date&&row.key_basis==='identity_date').reduce((sum,row)=>sum+Number(row.viewings),0)]]);
+ statements.splice(1,0,...unchanged);
  try{await fenced(db,statements);}
  catch(error){if(error.code==='ratings_domain_fence')return {saved:null,refused:true};throw error;}
  const stored=await readHistory(db);
