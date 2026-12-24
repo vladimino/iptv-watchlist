@@ -603,6 +603,22 @@ async function witnessSupplement(repo, passId, rows){
  if(off) return {problem: 'snapshot_artifact_mismatch', filmId: off.filmId, reason: 'witness_not_durable'};
  return {problem: null, rewritten: changed.length, seeded: missing.length};
 }
+// A supplement reads the LIVE legacy source, so it may only restate a baseline that the source has not left. A journal event past the acknowledgement in a family the consumer applies means a legacy writer changed
+// something after the baseline: folding it in would make the later catch-up apply an older change onto a newer baseline. Commits with no such event (a queue document save) change nothing.
+const BASELINE_FAMILIES = JSON.stringify([...APPLIED_FAMILIES, 'deletion']);
+async function journalPending(db, appliedSeq){
+ const rows = (await db.prepare('SELECT seq, family FROM prediction_change_journal WHERE seq>? AND family IN (SELECT value FROM json_each(?)) ORDER BY seq LIMIT 1').bind(appliedSeq, BASELINE_FAMILIES).all()).results || [];
+ return rows.length ? {problem: 'supplement_journal_pending', seq: rows[0].seq, family: rows[0].family} : null;
+}
+// Both facts that refuse a supplement before its first write: a pending journal event, and a witness row a journal advance already rewrote.
+async function supplementBlocker(ctx, stored){
+ const pending = await journalPending(ctx.relationalDb, stored.appliedSeq);
+ if(pending) return pending;
+ const witness = await ctx.repo.readArtifactWitness(stored.passId);
+ if(witness === null) return {problem: 'artifact_witness_unavailable'};
+ const advanced = [...witness.values()].find(row => row.applied_seq !== 0 || row.evolved_json);
+ return advanced ? {problem: 'snapshot_artifact_mismatch', reason: 'advanced_witness_row', filmId: advanced.film_id} : null;
+}
 // The caller's items are verified against the durable witness, never against a caller-supplied index alone: a Film the witness holds must be supplied with exactly its witnessed holders
 // (an evolved Film is restored from the witness itself, which is what makes a lost response recoverable), and an item the witness does not know is refused.
 async function verifyArtifact(repo, passId, items){
@@ -802,6 +818,10 @@ export async function runOfflineCycle(ctx){
  const supplement = ctx.supplement === true;
  if(supplement && (!ctx.commit || !bound)) return {phase: 'review', problem: 'operation_required', receipt: null, wrote: false};
  if(supplement && !storedEarly) return {phase: 'review', problem: 'supplement_without_baseline', receipt: null, wrote: false};
+ if(supplement){
+  const blocker = await supplementBlocker(ctx, storedEarly);
+  if(blocker) return {phase: 'review', ...blocker, receipt: null, wrote: false};
+ }
  if(storedEarly && !supplement && storedEarly.bindingDigest !== bound.digest){
   return {phase: 'review', problem: 'binding_mismatch', storedBinding: storedEarly.bindingDigest, receipt: null, wrote: false};
  }
@@ -868,6 +888,9 @@ export async function runOfflineCycle(ctx){
    initialGuard = ctx.repo.recoveryRevisionFence(control.recovery.revision);
   }
   if(supplement){
+   // a writer may have committed while the pass ran: the witness is restated only over a source the journal still calls unchanged
+   const pending = await journalPending(ctx.relationalDb, storedEarly.appliedSeq);
+   if(pending) return {...partial, phase: 'supplement', ...pending};
    const witness = await witnessSupplement(ctx.repo, bound.token.passId, writePass.artifact);
    if(witness.problem) return {...partial, phase: 'supplement', problem: witness.problem, filmId: witness.filmId || null, reason: witness.reason || null};
    return {phase: 'supplemented', problem: null, receipt: null, wrote: writePass.costs.committed > 0 || witness.rewritten > 0 || witness.seeded > 0, counts: measured.counts, films: writePass.films.length, costs: writePass.costs, witness: {rewritten: witness.rewritten, seeded: witness.seeded}};

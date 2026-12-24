@@ -76,8 +76,11 @@ A pass holds one acknowledgement row, and its binding and receipt never change. 
 
 1. `--review` as usual. Its stdout says `result.problem: "binding_mismatch"` (the pass is acknowledged) and still carries `result.review.operation`, the operation to approve. Keep the file. Check `result.review.counts` (`unavailable`, `films`) before the GO.
 2. `--commit --supplement` under an owner GO for that operation's binding digest, with a **new** `--checkpoint-file` (a checkpoint of another operation is refused).
-3. Films already imported replay without a write (a changed retry record is updated); the others are imported. The same fences apply as for any commit (`mapping_moved`, `snapshot_moved`, recovery coverage, durable readback).
-4. After the import it re-states the baseline rows of `film_prediction_shadow_artifact` whose holders were read differently. A row already written by a journal advance is never rewritten (`snapshot_artifact_mismatch`).
-5. Success is `result.phase: "supplemented"`. The acknowledgement, its receipt and the journal position do not move, and the journal is not consumed. Without a stored acknowledgement the run is refused (`supplement_without_baseline`).
+3. Before the first write the run refuses (`wrote: false`) a journal event past the acknowledged position in a family the consumer applies, or `deletion` (`supplement_journal_pending`), and a witness row a journal advance already rewrote (`snapshot_artifact_mismatch`, reason `advanced_witness_row`). The supplement reads the live legacy source, so it cannot restate a baseline the source has left. A commit that changed none of those families does not block.
+4. Films already imported replay without a write (a changed retry record is updated); the others are imported. The fences that apply are `mapping_moved`, `snapshot_moved`, the per-Film recovery coverage proof and the durable readback. The whole-family recovery baseline proof and the recovery fence of the initial acknowledgement run only for the first pass, not here.
+5. After the import the journal is read again. An event that arrived during the run stops it (`supplement_journal_pending`) before any witness write; shadow rows already written stay. Otherwise the baseline rows of `film_prediction_shadow_artifact` whose holders were read differently are re-stated.
+6. Success is `result.phase: "supplemented"`. The acknowledgement, its receipt and the journal position do not move, and the journal is not consumed. Without a stored acknowledgement the run is refused (`supplement_without_baseline`).
+
+`supplement_journal_pending` is not retried: the supplement has no way to absorb such an event. Stop and take it to a new decision. Run the review and the supplement in a window with no legacy prediction writes.
 
 A stopped run is rerun with the same operation and checkpoint file. Keep the original baseline operation file as well: a later journal catch-up is bound to it.

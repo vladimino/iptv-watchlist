@@ -303,7 +303,7 @@ async function holderOf(ctx,key,rows,delta,problems){
   if(problem){provenance.problem=problem;addProblem(problem,ref.objectKey);}
   // a repeated reference keeps its own row facts; a problem of ANY reference of the version travels with the version (P4 keeps such a version unproven, whatever the first reference said)
   if(versions.has(versionId)){const prior=versions.get(versionId);prior.refs.push(provenance);delta.repeatedRefs++;if(problem&&!prior.loaderProblem)prior.loaderProblem=problem;continue;}
-  // ADR 0035 section 1 and ADR 0245 section 2: a stored prediction with NO fingerprint prompt stamp reads as version 1. The body is not changed; a stamp that is present but invalid stays unproven.
+  // ADR 0035 section 1: a stored prediction with NO fingerprint prompt stamp reads as version 1. The body is not changed; a stamp that is present but invalid stays unproven.
   const hash=typeof payload.fingerprintHash==='string'&&payload.fingerprintHash?payload.fingerprintHash:null,schema=payload.fingerprintSchemaVersion,prompt=payload.fingerprintPromptVersion===undefined?1:payload.fingerprintPromptVersion;
   let bound=null,sourceProblem=null;
   if(hash&&posInt(schema)&&posInt(prompt)){

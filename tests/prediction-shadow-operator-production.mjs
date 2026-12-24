@@ -241,6 +241,28 @@ async function fixtureCycle(world, {allowWrite = false} = {}) {
 }
 
 {
+  // AIR-1103: the --supplement flag reaches the cycle through runProduction
+  const world = productionWorld();
+  // the fixture's retry record gets the failure time every stored record carries, so the whole commit can finish
+  const chunk = JSON.parse(sql(world.file, 'SELECT chunk_text AS c FROM prediction_queue WHERE seq=0')[0].c);
+  chunk.retries.tmdb_3.failedAt = '2026-12-15T09:00:00.000Z';
+  sql(world.file, 'UPDATE prediction_queue SET chunk_text=' + q(JSON.stringify(chunk)) + ' WHERE seq=0');
+  const reviewArgs = P.parseArgs(['--review', '--target', 'iptv', '--confirm', 'review']);
+  const run = async (operation, extra = []) => P.runProduction({args: P.parseArgs(['--commit', '--target', 'iptv', '--confirm', 'shadow-write', '--binding-digest', operation.digest, ...extra]), db: world.db, readObject: world.readObject, operation});
+  const reviewed = await P.runProduction({args: reviewArgs, db: world.db, readObject: world.readObject});
+  const operation = reviewed.result.review.operation;
+  const early = await run(operation, ['--supplement']);
+  assert.equal(early.result.problem, 'supplement_without_baseline');
+  const first = await run(operation);
+  assert.equal(sql(world.file, 'SELECT COUNT(*) n FROM prediction_shadow_ack')[0].n, 1, JSON.stringify({problem: first.result?.problem || first.problem, detail: first.result?.detail}));
+  const ack = sql(world.file, 'SELECT * FROM prediction_shadow_ack');
+  const again = await run(operation, ['--supplement']);
+  assert.equal(again.result.phase, 'supplemented', JSON.stringify({problem: again.result.problem, reason: again.result.reason}));
+  assert.equal(again.wrote, false);
+  assert.deepEqual(sql(world.file, 'SELECT * FROM prediction_shadow_ack'), ack);
+}
+
+{
   const source = fs.readFileSync('scripts/prediction-shadow-operator-production.mjs', 'utf8');
   assert.match(source, /runOfflineCycle/);
   assert.doesNotMatch(source, /INSERT INTO film_prediction_/);
