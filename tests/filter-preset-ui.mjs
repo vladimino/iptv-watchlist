@@ -117,6 +117,36 @@ const flush=async()=>{for(let i=0;i<10;i++)await new Promise(resolve=>setImmedia
  assert.equal(server.calls.length,0,'filters that cannot be read yet are not saved');
 }
 
+// A read answered late never restores an older list or ETag, and a conflict never joins a read asked before it.
+{
+ const server=presetServer([{id:'a',name:'A',query:''}]),gates=[];
+ let holding=false;
+ const Scenarios=load(async(url,options)=>{
+  // The answer is what the server held when it was asked, however late it arrives.
+  const answer=await server.fetch(url,options);
+  if(holding&&!options?.method)await new Promise(resolve=>gates.push(resolve));
+  return answer;
+ });
+ const root=blockRoot(),view=Scenarios.mount(root,{page:'main',getQuery:()=>'started=1',apply(){},isCurrent:()=>false});
+ await Scenarios.load();
+ holding=true;
+ const stale=Scenarios.load();
+ await flush();
+ assert.equal(await view.create('B'),true);
+ gates.shift()();await stale;
+ assert.deepEqual(view.items().map(item=>item.name),['A','B'],'the list read before the write is dropped');
+ assert.equal(await view.create('C'),true,'and so is its ETag');
+ const before=Scenarios.load();
+ await flush();
+ server.version=40;server.items=[{id:'z',name:'Z',query:''}];server.calls.length=0;
+ holding=false;
+ assert.equal(await view.create('D'),false);
+ assert.deepEqual(server.calls.map(call=>call.method),['POST','GET'],'a new read after the conflict');
+ gates.shift()();await before;
+ assert.deepEqual(view.items().map(item=>item.name),['Z']);
+ assert.equal(await view.create('E'),true);
+}
+
 // «Фильмы»: filters only; applying keeps the search text and the order.
 {
  const server=presetServer([{id:'f',name:'90-е',query:'page=films&cyfrom=1990&cyto=1999&cseen=yes'}]);
@@ -148,8 +178,11 @@ const flush=async()=>{for(let i=0;i<10;i++)await new Promise(resolve=>setImmedia
   history:{state:null,replaceState(state,_title,url){this.state=state;window.location.href=new URL(url,window.location.href).href;}}};
  const node=()=>{const children=new Map(),listeners={};return {dataset:{},style:{},children:[],firstElementChild:null,textContent:'',listeners,
   querySelector(selector){if(!children.has(selector))children.set(selector,node());return children.get(selector);},querySelectorAll:()=>[],setAttribute(){},removeAttribute(){},addEventListener(type,run){listeners[type]=run;},insertBefore(){},contains:()=>false,focus(){}};};
+ // Named channels and the first index can be held back.
+ const held=new Map();
  const fetch=async(url,options)=>{
   if(url.startsWith('/api/ui/'))return server.fetch(url,options);
+  for(const [part,gate] of held)if(url.includes(part))await gate;
   if(url.startsWith('/api/guide/index'))return new Response(JSON.stringify({...index,selected:url.endsWith('=gone')?{channelId:'gone',name:null,known:false}:null}));
   return new Response(JSON.stringify(url.startsWith('/api/guide/cards')?{epoch:'e',films:{}}:{contract:'channel-favourites/1',items:[]}));
  };
@@ -178,6 +211,45 @@ const flush=async()=>{for(let i=0;i<10;i++)await new Promise(resolve=>setImmedia
  assert.equal(store.get('guide.channel'),'b');
  assert.deepEqual(JSON.parse(store.get('guide.filters')),{watchlist:'all',watched:'no'});
  assert.match(root.status(),/Канала из этого сценария больше нет/);
+
+ // A later action of the owner wins over a scenario still waiting for the server.
+ const press=(selector,target)=>element.listeners.click({button:0,preventDefault(){},target:{closest:asked=>asked===selector?target:null}});
+ const reopen=()=>GuidePage.show(element,{navigation:'pop',url:new URL(window.location.href),hooks:{card:()=>'',select(){}}});
+ for(const later of [
+  ()=>press('[data-guide-filter] button',{value:'yes',closest:()=>({dataset:{guideFilter:'watched'}})}),
+  ()=>press('[data-guide-channel]',{dataset:{guideChannel:'a'}}),
+  reopen,
+ ]){
+  let release;
+  held.set('=gone',new Promise(resolve=>{release=resolve;}));
+  const pending=root.list('apply','z');
+  await flush();
+  later();
+  await flush();
+  const before=[window.location.href,store.get('guide.filters'),store.get('guide.channel')];
+  release();await pending;await flush();
+  assert.deepEqual([window.location.href,store.get('guide.filters'),store.get('guide.channel')],before);
+  held.clear();
+ }
+
+ // Before the index is read a gone channel is still recognised.
+ {
+  const [Fresh,Page]=load(fetch,source,'[Scenarios,GuidePage]',{window,document,setTimeout:()=>0,clearTimeout(){},localStorage:{getItem:key=>store.get(key)??null,setItem:(key,value)=>{store.set(key,value);}},CSS:{escape:value=>value}});
+  const screen=node(),lookup=screen.querySelector,block=blockRoot();
+  screen.querySelector=selector=>selector==='.guide-feed'&&!screen.innerHTML?null:selector==='[data-guide-scenarios]'?block:lookup(selector);
+  window.location.href='https://x.test/guide?channel=a';window.history.state=null;store.set('guide.channel','a');
+  let release;
+  held.set('/api/guide/index?channel=a',new Promise(resolve=>{release=resolve;}));
+  Page.show(screen,{navigation:'push',url:new URL(window.location.href),hooks:{card:()=>'',select(){}}});
+  await Fresh.load();
+  const pending=block.list('apply','z');
+  await flush();
+  assert.equal(new URL(window.location.href).searchParams.get('channel'),'a','nothing is applied before the index');
+  release();held.clear();await pending;await flush();
+  assert.equal(new URL(window.location.href).searchParams.get('channel'),'a');
+  assert.equal(store.get('guide.channel'),'a');
+  assert.match(block.status(),/Канала из этого сценария больше нет/);
+ }
 }
 
 

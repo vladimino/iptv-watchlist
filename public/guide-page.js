@@ -621,6 +621,7 @@ const GuidePage = (() => {
       if (event.button || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
       event.preventDefault();
       panelOpen = false;
+      applying++;
       const id = channelLink.dataset.guideChannel;
       if (id !== channel) hooks.select(id); else paint();
       return;
@@ -665,6 +666,7 @@ const GuidePage = (() => {
   }
   // Another filter keeps the first visible show, or gives its place to the next one that passes.
   function setFilter(change) {
+    applying++;
     release();
     const oldList = list(), position = anchorCard();
     filters = {...filters, ...change};
@@ -691,6 +693,7 @@ const GuidePage = (() => {
   }
   // The «Особо жду» filter rewrites the current history entry and starts the view at now, on top of the page.
   function filter(on) {
+    applying++;
     if (on === only) return;
     only = on;
     release();
@@ -736,7 +739,9 @@ const GuidePage = (() => {
   // Controls, address, storage and the history entry change together, and the view starts at now. A gone channel keeps the current one.
   async function applyScenario(query) {
     const params = new URLSearchParams(query), turn = ++applying, named = params.get('channel');
-    const missing = !!named && await gone(named);
+    // Before the index nothing tells a gone channel from a listed one.
+    if (named && !index) await readIndex();
+    const missing = !!named && turn === applying && await gone(named);
     if (turn !== applying || !active) return '';
     release();
     filters = {watchlist: choiceOf(params.get('watchlist')), watched: choiceOf(params.get('watched'))};
@@ -804,6 +809,7 @@ const GuidePage = (() => {
 
   // `navigation` is 'load', 'push' or 'pop'. A load and a pop return to the view of the history entry; a push opens on top of the page, with the view around now.
   function show(element, options) {
+    applying++;
     root = element;
     hooks = options.hooks;
     mount();
@@ -836,6 +842,7 @@ const GuidePage = (() => {
     else readCards();
   }
   function hide() {
+    applying++;
     active = false;
     clearTimeout(timer);
     clearTimeout(saveTimer);

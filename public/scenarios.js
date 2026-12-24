@@ -6,6 +6,8 @@ const Scenarios = (() => {
   const PATH = '/api/ui/filter-presets', LIMIT = 30;
   const store = {items: [], etag: '"none"', loading: null, loaded: false, failed: false, saving: false};
   const views = new Set();
+  // The number of the latest read or committed write: an answer of an earlier read is stale and is dropped.
+  let latest = 0;
   const escape = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
   // A stored query without `page` is a main page one.
   const pageOf = query => new URLSearchParams(String(query || '')).get('page') || 'main';
@@ -15,20 +17,23 @@ const Scenarios = (() => {
     + `<p class="preset-status" role="status"></p>${note ? `<p class="presets-note">${escape(note)}</p>` : ''}`;
   const renderAll = () => {for (const view of views) view.render();};
 
-  // One read at a time; the answer replaces the shared list.
-  function load() {
-    if (store.loading) return store.loading;
+  // One read at a time unless a `fresh` one is asked for; the answer replaces the shared list.
+  function load(fresh = false) {
+    if (store.loading && !fresh) return store.loading;
+    const turn = ++latest;
     store.loading = (async () => {
+      let read = null;
       try {
         const response = await fetch(PATH);
         if (!response.ok) throw new Error();
         const data = await response.json();
-        store.items = Array.isArray(data.presets) ? data.presets : [];
-        store.etag = response.headers.get('ETag') || '"none"';
-        store.loaded = true;
-        store.failed = false;
-      } catch {store.failed = true;}
-      finally {store.loading = null;}
+        read = {items: Array.isArray(data.presets) ? data.presets : [], etag: response.headers.get('ETag') || '"none"'};
+      } catch {}
+      // Whoever waits for a superseded read waits for the one that replaced it.
+      if (turn !== latest) return store.loading;
+      store.loading = null;
+      if (read) Object.assign(store, read, {loaded: true, failed: false});
+      else store.failed = true;
       renderAll();
     })();
     return store.loading;
@@ -44,7 +49,7 @@ const Scenarios = (() => {
       const options = {method, headers: {'If-Match': store.etag}};
       if (body) {options.headers['Content-Type'] = 'application/json'; options.body = JSON.stringify(body);}
       const response = await fetch(path, options);
-      if (response.status === 412) {await load(); return {message: 'Сценарии изменились на другом устройстве. Список обновлён — повтори действие.'};}
+      if (response.status === 412) {await load(true); return {message: 'Сценарии изменились на другом устройстве. Список обновлён — повтори действие.'};}
       if (!response.ok) {
         if (response.status !== 400) return {message: 'Не удалось сохранить сценарий.'};
         let error = '';
@@ -52,6 +57,8 @@ const Scenarios = (() => {
         return {limit: error === 'Too many filter presets', message: 'Проверь название сценария.'};
       }
       const data = await response.json();
+      latest++;
+      store.loading = null;
       if (Array.isArray(data.presets)) {store.items = data.presets; store.loaded = true; store.failed = false;}
       store.etag = response.headers.get('ETag') || store.etag;
       return {ok: true};
