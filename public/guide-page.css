@@ -114,3 +114,5 @@ div.guide-skeleton{border:1px solid var(--line);border-radius:10px}
 .guide-expand{min-height:44px;min-width:44px;text-align:left}
 .movie-card.guide-skeleton{min-height:110px}
 .guide-more .catalog-button{min-height:44px}}
+/* AIR-1100: the compact event feed, the one shared node, sits under the channel list. */
+.guide-side .activity{flex:none;margin:10px 0 0;padding-top:14px}

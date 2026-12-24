@@ -209,8 +209,10 @@ function applyGuideScreen(on,navigation){
  const root=$('#guide-screen');if(root)root.hidden=!guideScreen;
  if(typeof runDeferredLoadsOnLeaving==='function')runDeferredLoadsOnLeaving();
  syncReturnLink();
- if(!guideScreen){if(typeof GuidePage!=='undefined')GuidePage.hide();window.scrollTo?.(0,movieScrollY||0);return;}
+ if(!guideScreen){if(typeof GuidePage!=='undefined')GuidePage.hide();placeActivity();window.scrollTo?.(0,movieScrollY||0);return;}
  if(typeof GuidePage!=='undefined'&&root)GuidePage.show(root,{navigation,url:new URL(window.location.href),hooks:GUIDE_HOOKS});
+ // After show: the guide sidebar exists only once GuidePage has mounted it.
+ placeActivity();
 }
 // Opens the guide on a channel (null: the last chosen one) as a new history entry that keeps the home target.
 function openGuide(channel){
@@ -227,9 +229,9 @@ function openGuide(channel){
  applyGuideScreen(true,'push');
 }
 let personScreen=null,eventsScreen=false,filmScreen=null,filmReturnId=null,filmFiltersAtOpen=null,filmCompareIds=[],filmCompareFilm=null,filmCompareById=new Map(),filmScrollById=new Map(),movieScrollY=0,eventsTrigger=null;
-// The feed is a single node: in the sidebar (compact) on the programme and film pages, in the main column on the events screen.
+// The feed is a single node: in the sidebar (compact) on the programme, guide (under the channel list) and film pages, in the main column on the events screen.
 function placeActivity(){
- const activity=document.querySelector('.activity'),host=eventsScreen?$('#events-screen'):$('#filters');
+ const activity=document.querySelector('.activity'),host=eventsScreen?$('#events-screen'):guideScreen?$('#guide-screen .guide-side'):$('#filters');
  if(activity&&host&&typeof host.appendChild==='function'&&activity.parentNode!==host)host.appendChild(activity);
 }
 function syncEventTypeButtons(){
@@ -719,7 +721,7 @@ function restoreFilmsQuery(){
 }
 function onHistoryNavigation(){
  redirectCatalogLink();
- if(guideRequested()){applyPersonScreen(null);if(eventsScreen)applyEventsScreen(false);if(filmScreen)applyFilmScreen(null);applyGuideScreen(true,'pop');return;}
+ if(guideRequested()){const leftEvents=eventsScreen;applyPersonScreen(null);if(eventsScreen)applyEventsScreen(false);if(filmScreen)applyFilmScreen(null);applyGuideScreen(true,'pop');if(leftEvents)(eventsTrigger||$('#activity-expand'))?.focus?.({preventScroll:true});return;}
  applyGuideScreen(false);
  const person=personRouteFromLocation();
  if(person){if(eventsScreen)applyEventsScreen(false);if(filmScreen)applyFilmScreen(null);applyPersonScreen(person,'pop');return;}
