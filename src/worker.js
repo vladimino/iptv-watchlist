@@ -1722,6 +1722,18 @@ async function presentEventFilmTitles(env,events){
   }
  }catch{}
 }
+// AIR-1082: after the Stage C flip no rating is copied onto Events (ADR 0246), so a removed film's rating is derived at read from the stored facts. Response only.
+// A rating the Event already stores is kept. A failed read leaves the page as it was.
+async function presentRemovalRatings(env,events){
+ try{
+  if(typeof LetterboxdFacts==='undefined'||typeof LetterboxdFacts.confirmedFilmRatings!=='function')return;
+  const open=[];
+  for(const event of events||[])if(event?.type==='watchlist'&&Array.isArray(event.removed))for(const film of event.removed)if(film&&typeof film.id==='string'&&!removalRating(film))open.push(film);
+  if(!open.length)return;
+  const ratings=await LetterboxdFacts.confirmedFilmRatings(env,open.map(film=>film.id));
+  for(const film of open)if(ratings.has(film.id))film.rating=ratings.get(film.id);
+ }catch{}
+}
 function shapeListedEvents(events){for(const event of events){if(event.film)event.film=eventFilm(event.film);if(Array.isArray(event.added))event.added=event.added.map(f=>eventFilm(f));if(Array.isArray(event.removed))event.removed=event.removed.map(f=>eventRemovedFilm(f));}}
 async function eventPage(env,cursor,after){
  // AIR-797 / ADR 0240 decision 10: GET is D1-only. The merged two-stream reader, the legacy R2 list and `events/bootstrap.json` recovery are retired.
@@ -1746,7 +1758,7 @@ async function eventPage(env,cursor,after){
   }catch(error){if(error?.code==='event_record_moved'&&attempt<3)continue;throw error?.code==='event_publication_unavailable'?error:degraded();}
  }
  shapeListedEvents(page.events);
- await presentRatingsEvents(env,page.events);await presentEventFilmTitles(env,page.events);
+ await presentRatingsEvents(env,page.events);await presentEventFilmTitles(env,page.events);await presentRemovalRatings(env,page.events);
  // Presentation only: fill unknown Catalog Enrichment episode counts from the tick rows the payload already names. SELECT-only; stored Events are not rewritten.
  if(typeof CatalogEnrichmentEpisodeD1!=='undefined'&&typeof CatalogEnrichmentEpisodeD1.presentEpisodeEventCounts==='function')await CatalogEnrichmentEpisodeD1.presentEpisodeEventCounts(env,page.events);
  return page;
