@@ -58,7 +58,7 @@ A new episode opens when the earliest current show starts later than `last_show_
 
 Example: the last show is on 1 January, and the publication of 9 January lists a show on 16 January. Daily publications cover 2 to 15 January, so the gap is 14 covered days and the episode opens on 9 January, although no publication exists yet for 10 to 15 January.
 
-A new episode's `opened_at` is the `published_at` (else `created_at`) of the pinned generation in which the pass first sees it, **not the pass time**. A bell or Person subscription set after that publication therefore never notifies about it, even if it was set before the next tick. The residual: a show assigned or attached late in that same generation is also silent for a subscription set in between.
+Every episode row has `episode_at`, its identity, and a `silent` flag. A new episode takes as `episode_at` the `published_at` (else `created_at`) of the pinned generation in which the pass first sees it, **not the pass time**. A bell set after that publication therefore never notifies about it, even if it was set before the next tick. The residual: a show assigned or attached late in that same generation is also silent for a bell set in between. A silent row from a baseline or a continuation takes the pass time.
 
 A Film with no episode row is checked the same way against stored history. With no earlier attached show it opens its first episode; history before 8 December 2026 is unknown, so "first" means first known.
 
@@ -73,16 +73,16 @@ stateDiagram-v2
   Open --> Open: 14 covered days with no known show, next episode
 ```
 
-`Silent` is a row with `opened_at` null: it never produces a notification. An open episode whose `opened_at` is not later than a type's enabled time produces none of that type.
+`Silent` is a row with `silent` set: it produces no `anticipated`, `find` or `rare` reason. A `person` reason still applies to it (section 4).
 
 ### 4. Reasons
 
-A reason is added to the current episode only while the Film has a known show, and only if `episode.opened_at` is later than the time that reason type was enabled.
+A reason is added to the Film's current episode only while the Film has a known show. `anticipated`, `find` and `rare` also require an episode that is not silent and whose `episode_at` is later than the type's effective enabled time (the later of the baseline time and the setting's `enabled_at`). `person` requires neither: it describes what is in the programme now (owner decision).
 
 | Kind | True when | Extra rule |
 | --- | --- | --- |
-| `anticipated` | the Film is in `ACTIVE_ANTICIPATION_SQL` | `opened_at` later than `subscribed_at` |
-| `person` | a subscribed Person has an `actor` or `director` credit on the Film | `opened_at` later than the Person subscription; no positive watched evidence |
+| `anticipated` | the Film is in `ACTIVE_ANTICIPATION_SQL` | `episode_at` later than `subscribed_at`: the bell is silent for shows already listed |
+| `person` | a subscribed Person has an `actor` or `director` credit on the Film | unwatched only; applies to a show already listed at subscription time |
 | `find` | prediction rating ≥ 4.5, **or** ≥ 4.0 with confidence `high` (owner decision); no positive watched evidence; not in the Watchlist | at most once per Film, ever |
 | `rare` | Film is in the current Watchlist and the episode follows a long gap | designed, **not enabled**; see section 8 |
 
@@ -90,24 +90,26 @@ A reason is added to the current episode only while the Film has a known show, a
 - **Predictions** are read through the Predictions authority-routed reader; this record neither chooses an authority nor calls a model.
 - **Watchlist** is read through the ADR 0186 authority.
 - If one authority cannot be read, its reason kinds are skipped in that pass and added by a later one. Nothing is inferred from an unavailable read.
-- **Consumption and unsubscribe.** A new viewing or a removed subscription stops new reasons at the next pass. Existing notifications and reasons stay. A new subscription has a new epoch and never notifies about an already open episode.
-- **Disable and re-enable** a type: no reasons while disabled; re-enabling moves its enabled time to now, so nothing is backfilled.
+- **Consumption and unsubscribe.** A new viewing or a removed subscription stops new reasons at the next pass. Existing notifications and reasons stay. A new bell subscription has a new epoch and never notifies about an already open episode.
+- **Subscribing to a Person** notifies at once about their unwatched Films already in the programme, one notification per Film episode. The POST commits the subscription and then runs the same step for that Person, best effort; the hourly pass is the retry, so no pending marker is needed. The condition is a state, so a late credit for a Film already listed notifies too. Where the Film already has a notification for the episode, the reason is appended to it. The unique reason key makes retries harmless, and **unsubscribing and subscribing again repeats nothing** in the same episode. Before the baseline, or when the last pass is older than 48 hours, the POST run does nothing and the next passes do the work.
+- **Disable and re-enable** a type: no reasons while disabled. For `anticipated`, `find` and `rare`, re-enabling moves `enabled_at` to now, so nothing is backfilled. For `person`, re-enabling notifies about subscribed Persons' unwatched Films then in the programme that have no such reason yet.
+- All three available types are **on by default** (owner decision); a missing setting row means enabled.
 
 ### 5. First launch and pauses
 
 **Baseline precondition:** the pinned run is marked replayed and the window reader answers `ok` or `partial`. `partial` is accepted: `ok` requires every row of the run to be attached and will practically never occur. An `unavailable` answer writes nothing.
 
-The baseline pass records every Film with a known show as `Silent`, then writes the setting rows with their enabled time and the pass time. No notification can exist before that. The measured 4 eligible "4.0 high" Films of 24 December are therefore not announced. A Film that was already in the programme at launch gets no notification from a later prediction or credit until a new episode. Rows attached later within the baseline generation are silent too, because that generation was published before the enabled time.
+The baseline pass records every Film with a known show as `Silent` and only then writes the `notification_pass` row with `baseline_at` and the pass time. **That row, not any setting row, means the baseline is done** (a settings POST can create setting rows before the first tick). The baseline pass writes no notification; `person` reasons apply from the following passes. The measured 4 eligible "4.0 high" Films of 24 December are therefore not announced. A Film already in the programme at launch gets no `anticipated` or `find` notification until a new episode. Rows attached later within the baseline generation are silent too, because that generation was published before `baseline_at`.
 
 **Accepted leak:** a Film that was in the programme at launch but stayed unattached or stale through that generation has no row. When a later generation shows it attached, it looks like a first episode and can notify once, only if it also has a reason. How many such Films exist is not measured. Holding back all first episodes for 14 days would silence real ones, so this record does not.
 
-**Pause (flag off, outage, reader unavailable):** `notification_pass` stores the time of the last successful pass. If it is older than **48 hours** (provisional), the next pass is a silent rebaseline: it advances `last_show_start_ms`, sets `opened_at` to null for every Film with a current show, creates missing rows as `Silent`, writes no notification or reason, and stores the pass time, all only when the baseline precondition holds. Turning the flag on again cannot flood. The cost: appearances that happened during the pause are never announced, and existing open episodes stop collecting reasons.
+**Pause (flag off, outage, reader unavailable):** `notification_pass` stores the time of the last successful pass. If it is older than **48 hours** (provisional), the next pass is a silent rebaseline, only when the baseline precondition holds. For every Film with a current show it advances `last_show_start_ms` and sets `silent`; where the gap rule of section 3 is met it also sets a new `episode_at`, otherwise it keeps it. It creates missing rows as silent, writes no notification or reason, and stores the pass time. A Film with no show at that moment keeps its row, so it may still collect reasons if it returns within the same episode. Turning the flag on again cannot flood: appearances during the pause are not announced by the bell or as finds. The exception is bounded by the subscriptions: later passes add `person` reasons for subscribed Persons' unwatched Films then in the programme that have none for that episode.
 
 Delivery is inert: a temporary Worker flag `NOTIFICATIONS` (default off, registered with its removal card) gates the step and the UI, after the schema apply.
 
 ### 6. Read state
 
-Read state is per notification, stored in D1, shared by all devices. Only an explicit action changes it: mark read, mark unread, mark all read (bounded by the newest notification the client has seen). Opening the dropdown or a Film changes nothing. **Proposed:** a reason appended to a read notification leaves it read and is shown as added later (open question 1).
+Read state is per notification, stored in D1, shared by all devices. Only an explicit action changes it: mark read, mark unread, mark all read (bounded by the newest notification the client has seen). Opening the dropdown or a Film changes nothing. A reason appended to a read notification leaves it read and is shown as «добавлено позже» (owner decision).
 
 The badge counts unread notifications, not Films, shows or reasons.
 
@@ -117,20 +119,20 @@ Additive tables; no migration number is assigned by this record. Names are indic
 
 | Table | Key and content | Why it cannot be computed |
 | --- | --- | --- |
-| `film_show_episode` | `film_id`; `opened_at` (nullable), `last_show_start_ms` | Stable episode identity, the launch baseline and late reasons. Recomputing it needs an unbounded history that nothing promises to keep. Two times per Film, no copy of shows |
-| `notification` | id; unique (`film_id`, `episode_opened_at`); `created_at`, `read_at` | Kept indefinitely; independent of shows and subscriptions |
+| `film_show_episode` | `film_id`; `episode_at`, `silent`, `last_show_start_ms` | Stable episode identity, the launch baseline and late reasons. Recomputing it needs an unbounded history that nothing promises to keep. No copy of shows |
+| `notification` | id; unique (`film_id`, `episode_at`); `created_at`, `read_at` | Kept indefinitely; independent of shows and subscriptions |
 | `notification_reason` | (`notification_id`, `kind`, `subject_id`); `added_at`, `details_json` | Historical truth: the person, the rating and confidence, the first known show at that moment |
 | `person_subscription` | `person_id`; `subscribed_at` | Owner intent |
-| `notification_setting` | `kind`; `enabled`, `enabled_at` | Owner intent; also the baseline marker |
-| `notification_pass` | one row; `last_success_at` | Pause detection; no other fact records that the step ran |
+| `notification_setting` | `kind`; `enabled`, `enabled_at` | Owner intent |
+| `notification_pass` | one row; `baseline_at`, `last_success_at` | Baseline marker and pause detection; no other fact records that the step ran |
 
-No foreign key to `film` or `person`. **Merges** need no hook: the pass and the readers resolve `film_redirect` and `person_redirect` (bounded) and look up episode rows and notifications across the retired ids, so a merge does not reopen an episode or repeat a reason. **Two episode rows** of one surviving Film combine into the survivor's row: `last_show_start_ms` is the maximum, and `opened_at` comes from the row that held that maximum (on a tie, null wins, then the earlier time). The retired row stays and changes nothing afterwards, because the maximum already includes it. Two notifications that already existed for two ids stay as history. A Person split leaves the subscription with the surviving id. **Publications** that replace or delete show rows do not touch any of these tables. If a pruning writer for old generations is ever added, it must keep at least the gap window.
+No foreign key to `film` or `person`. **Merges** need no hook: the pass and the readers resolve `film_redirect` and `person_redirect` (bounded) and look up episode rows and notifications across the retired ids, so a merge does not reopen an episode or repeat a reason. **Two episode rows** of one surviving Film combine into the survivor's row: `last_show_start_ms` is the maximum, and `episode_at` and `silent` come from the row that held that maximum (on a tie, silent wins, then the earlier time). The retired row stays; the maximum already includes it. A reason is appended to, and never repeated across, the notifications of the current `episode_at` of **any** row of the merged family. Two notifications that already existed for two ids stay as history. A Person split leaves the subscription with the surviving id. **Publications** that replace or delete show rows do not touch any of these tables. If a pruning writer for old generations is ever added, it must keep at least the gap window.
 
 Rows grow with Films ever seen (tens of thousands) and notifications (a few a day at most expected, not measured).
 
 ### 8. Rare guest
 
-Designed now, enabled later (owner decision). History starts about 3 November 2026 and film ids on 8 December, too short to call anything rare. The episode rows accumulate what is needed: the time of the previous known show and the covered days since. The reason will fire when a Watchlist Film opens an episode after at least *N* covered days, and may say «впервые за N дней» only when both ends are known. *N*, a minimum history length and any share-of-days criterion are **not chosen here**; they need a short owner-agreed research brief on real data. Until then no code evaluates this kind and the settings show it as unavailable.
+Designed now, enabled later (owner decision). History starts about 3 November 2026 and film ids on 8 December, too short to call anything rare. An episode row holds only the current episode and the last known show, enough to tell how long the last gap was. It **cannot** derive a share of days with availability or the number of independent episodes and accumulates neither; if the calibration needs them, their source is part of that later design. The reason will fire when a Watchlist Film opens an episode after at least *N* covered days, and may say «впервые за N дней» only when both ends are known. *N*, a minimum history length and any share-of-days criterion are **not chosen here**; they need a short owner-agreed research brief on real data. Until then no code evaluates this kind and the settings show it as unavailable.
 
 ### 9. API
 
@@ -235,7 +237,8 @@ One pass an hour reads the whole programme window and resolves its identities: u
 | Area | Cases |
 | --- | --- |
 | Episode | future show first; last show 1 January and a 9 January publication listing 16 January opens one; 13 and 14 covered days; failed, withheld, unreplayed and pre-0091 generations; repeat sync; stored show inside the gap; late binding; stale attachment; subscription between publication and tick; merged rows; DST day boundary |
-| Baseline | first pass emits nothing on a `partial` window; `unavailable` writes nothing; late prediction and late attachment in the baseline generation; the accepted leak; disable and re-enable |
+| Baseline | first pass emits nothing on a `partial` window; `unavailable` writes nothing; settings POST before the first tick does not mark the baseline done; late prediction and late attachment in the baseline generation; the accepted leak; disable and re-enable |
+| Person subscribe | notifies for Films already listed, including silent rows; watched excluded; appends to an existing read notification without unread; POST run fails and the tick completes; double POST; unsubscribe and subscribe again repeats nothing; late credit; merged rows |
 | Pause | pass older than 48 h rebaselines silently after flag off and on, outage and unavailable reader; 47 h does not |
 | Reasons | several in one pass; appended later; 4.5 medium, 4.0 high, 4.0 medium; late prediction; late credit; actor and director; find once ever; rare never fires |
 | Personal | historically watched with bell (rewatch) notifies; new viewing stops; re-subscribe race; unknown watched state; authority unavailable |
@@ -253,16 +256,21 @@ One pass an hour reads the whole programme window and resolves its identities: u
 7. Activation: owner-approved flag, baseline pass, readback; then flag removal.
 8. Later: rare-guest research brief, then its own change.
 
-## Open owner questions
+## Owner decisions
 
-1. A new reason on an already read notification: (A, proposed) stays read, marked «добавлено позже»; (B) becomes unread again.
-2. Subscribing (bell or Person) while the Film is already in the programme: (A, proposed) nothing until a new episode; (B) Persons only: notify about films already in the programme; (C) both notify at once.
-3. Favourite Person and watched Films: (A, proposed) unwatched only; (B) also rewatches, always; (C) a per-type switch.
-4. Defaults: (A, proposed) the three available types are on; (B) all off until enabled.
+Product Owner, 24 December 2026 (decisions on the design, not the ADR-specific acceptance):
+
+1. A new episode after 14 days without a known show in successfully published programmes.
+2. A Person notification is about the Film being in the programme, and subscribing to a Person notifies at once about their Films already there. The Film bell stays silent for shows already listed.
+3. Favourite Persons: unwatched Films only.
+4. A reason appended to a read notification leaves it read, marked «добавлено позже».
+5. The three available types are on by default.
+6. Exceptional find: rating ≥ 4.5, or 4.0 with high confidence.
+7. Rare guest: designed now, enabled later.
 
 ## Evidence
 
-- **Original decision:** pending. Owner inputs of 24 December 2026 used here: 14 days without a known show in successfully published programmes; Person notification when the Film is in the programme; rare guest designed and enabled later; find threshold 4.5, or 4.0 with high confidence.
+- **Original decision:** pending; inputs are listed under Owner decisions.
 - **Implementation:** none.
 - **Dated verification:** read-only measurement of 24 December 2026, as reported by the Coordinator: 7,431 Films in the current run, 734 with a prediction, 634 eligible (unwatched, not in the Watchlist); 0 eligible at ≥ 4.5, 4 at 4.0 high, 27 at 4.0 medium; 13 Films at ≥ 4.5 in the whole store.
 - **Uncertainty:** notification volume, pass cost, and the adequacy of 14 days are not measured.
