@@ -337,7 +337,10 @@ export function reconcileHolders({film=null,holders},{resolve,assess}){
    const g=gens.get(v.boundGeneration)??null;
    const src=plain(v.payload)?v.payload:(plain(v.proof)?v.proof:{});
    const ppv=src.predictionPromptVersion,thash=src.tasteProfileHash;
-   if(typeof v.compatible!=='boolean'||(Object.keys(src).length&&(!posInt(ppv)||typeof thash!=='string'||!thash)))missing='missing_comparability_fact';
+   // ADR 0245 section 9 step 1: a HISTORY-only version whose bound occurrence was never proven (no reference is a pointer, nothing else is wrong with it) is excluded as `unproven` and kept as evidence. It cannot win, so it
+   // needs no comparability facts and does not make the Film unavailable. A current (pointer) version without them still does.
+   const unboundHistory=(v.boundGeneration??null)===null&&!v.loaderProblem&&Array.isArray(v.refs)&&v.refs.length>0&&v.refs.every(ref=>ref?.kind==='lineage');
+   if(!unboundHistory&&(typeof v.compatible!=='boolean'||(Object.keys(src).length&&(!posInt(ppv)||typeof thash!=='string'||!thash))))missing='missing_comparability_fact';
    const derived={fingerprintSchemaVersion:g?.schema,fingerprintPromptVersion:g?.prompt,predictionPromptVersion:ppv,tasteProfileHash:thash};
    let integrity=bindingProblem({film,version:v,generation:g,holder:h.key,spelling:key=>resolution(resolve,key)});
    // a declared class that contradicts the stored facts is unproven, never "the same class"
@@ -355,7 +358,7 @@ export function reconcileHolders({film=null,holders},{resolve,assess}){
   result={comparatorVersion:COMPARATOR_VERSION,outcome:'unavailable',reason:unavailable,chosen:null,pointerState:'unknown',pointer:null,tieRule:null,refresh:false,maxima:[],records:live.map(c=>({id:c.id,reason:'unavailable',explanation:{step:0,reason:unavailable}}))};
  }else{
   // an unproven candidate keeps its evidence but a malformed fact must not reach the strict comparator input check
-  const comparable=live.map(c=>c.integrity===INTEGRITY_OK?c:{...c,outcome:validOutcome(c.outcome)?c.outcome:{predictedRating:0.5,probability4Plus:0,confidence:'low'},klass:validClass(c.klass)?c.klass:{fingerprintSchemaVersion:1,fingerprintPromptVersion:1,predictionPromptVersion:1,tasteProfileHash:'unproven'}});
+  const comparable=live.map(c=>c.integrity===INTEGRITY_OK?c:{...c,generationId:c.generationId??'unproven',outcome:validOutcome(c.outcome)?c.outcome:{predictedRating:0.5,probability4Plus:0,confidence:'low'},klass:validClass(c.klass)?c.klass:{fingerprintSchemaVersion:1,fingerprintPromptVersion:1,predictionPromptVersion:1,tasteProfileHash:'unproven'}});
   result=compareCandidates(comparable,{assess});
  }
  const byId=new Map(result.records.map(r=>[r.id,r])),records=[];

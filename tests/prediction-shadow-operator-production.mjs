@@ -24,7 +24,7 @@ const q = text => "'" + String(text).replace(/'/g, "''") + "'";
 const lit = v => v == null ? 'NULL' : typeof v === 'number' ? String(v) : q(v);
 const utf8 = text => new TextEncoder().encode(text).length;
 
-function worlds({staged = true, omitPromptOn = []} = {}) {
+function worlds({staged = true, badPromptOn = [], noPromptOn = []} = {}) {
   const objects = new Map();
   const legacyFile = migrated();
   const legacyDb = d1Standin(legacyFile);
@@ -43,7 +43,8 @@ function worlds({staged = true, omitPromptOn = []} = {}) {
     put(key, body);
     insert('prediction_fingerprint', {film_id: id, fingerprint_hash: body.fingerprintHash, schema_version: 1, prompt_version: 1, generated_at: '2026-11-01T10:00:00.000Z', invalidated_at: null, r2_key: key, content_sha256: H(body), features_json: JSON.stringify({fingerprintHash: body.fingerprintHash, fingerprintSchemaVersion: 1, fingerprintPromptVersion: 1, invalidatedAt: null, generatedAt: '2026-11-01T10:00:00.000Z', produced: 'generated', previous: null, plotMechanics: [], moodLabels: [], execution: {}, fields: ['plotMechanics']})});
     const payload = {filmId: id, predictedRating: 3.5, probability4Plus: 0.4, confidence: 'medium', generatedAt: '2026-11-02T10:00:00.000Z', tasteProfileVersion: 3, tasteProfileHash: PROFILE, fingerprintHash: body.fingerprintHash, fingerprintSchemaVersion: 1, fingerprintPromptVersion: 1, predictionPromptVersion: 2, runId: 'run-1', trigger: 'scheduled'};
-    if (omitPromptOn.includes(id)) delete payload.fingerprintPromptVersion;
+    if (badPromptOn.includes(id)) payload.fingerprintPromptVersion = 0;
+    if (noPromptOn.includes(id)) delete payload.fingerprintPromptVersion;
     const digest = H(payload), pkey = 'enrichment/films/' + encodeURIComponent(id) + '/predictions/' + digest + '.json';
     put(pkey, payload);
     insert('prediction_pointer', {film_id: id, taste_profile_version: 3, taste_profile_hash: PROFILE, fingerprint_hash: body.fingerprintHash, fingerprint_schema_version: 1, prediction_prompt_version: 2, predicted_rating: 3.5, r2_key: pkey, content_sha256: digest, updated_at: '2026-11-02T10:00:00.000Z', display_json: JSON.stringify(payload)});
@@ -59,7 +60,7 @@ function worlds({staged = true, omitPromptOn = []} = {}) {
     if (!sql(relFile, "SELECT COUNT(*) n FROM sqlite_master WHERE name='film_prediction_shadow_artifact'")[0].n) sql(relFile, fs.readFileSync('migrations/staged/prediction-shadow-artifact-witness.sql', 'utf8'));
     if (!sql(relFile, "SELECT COUNT(*) n FROM sqlite_master WHERE name='prediction_recovery_intent_one_active_canonical'")[0].n) sql(relFile, fs.readFileSync('migrations/staged/prediction-recovery-canonical-owner.sql', 'utf8'));
   }
-  return {legacyDb, relDb: d1Standin(relFile), relFile, readObject};
+  return {legacyDb, legacyFile, objects, relDb: d1Standin(relFile), relFile, readObject};
 }
 
 const IDENTITY = {tmdb_1: 'film:1', tmdb_2: 'film:2'};
@@ -154,7 +155,7 @@ async function fixtureCycle(world, {allowWrite = false} = {}) {
 }
 
 {
-  const world = worlds({staged: true, omitPromptOn: ['tmdb_1']});
+  const world = worlds({staged: true, badPromptOn: ['tmdb_1']});
   const {ctx} = await fixtureCycle(world, {allowWrite: false});
   const reviewed = await OP.runOfflineCycle(ctx);
   assert.equal(reviewed.review.ok, true, JSON.stringify(reviewed.review));
@@ -173,6 +174,92 @@ async function fixtureCycle(world, {allowWrite = false} = {}) {
   assert.equal(sql(world.relFile, "SELECT COUNT(*) n FROM film_prediction_pointer WHERE film_id='film:1'")[0].n, 0);
   assert.equal(sql(world.relFile, "SELECT COUNT(*) n FROM film_prediction_pointer WHERE film_id='film:2'")[0].n, 1);
   console.log('PROOF production --commit continues after first Film P4 unavailable: ' + JSON.stringify({phase: committed.phase, problem: committed.problem, films: committed.films, artifact: committed.artifact.map(row => ({filmId: row.filmId, state: row.state})), import: committed.costs.import}));
+}
+
+{
+  // AIR-1103: a legacy prediction without a fingerprint prompt stamp reads as version 1 (ADR 0035 section 1); its body and version id are unchanged.
+  const world = worlds({staged: true, noPromptOn: ['tmdb_1']});
+  const {ctx} = await fixtureCycle(world, {allowWrite: false});
+  const reviewed = await OP.runOfflineCycle(ctx);
+  assert.equal(reviewed.review.counts.unavailable, 0, JSON.stringify(reviewed.review));
+  const writable = await fixtureCycle(world, {allowWrite: true});
+  const committed = await OP.runOfflineCycle({...writable.ctx, commit: true, consume: true, operation: reviewed.review.operation});
+  assert.ok(!committed.problem, JSON.stringify({problem: committed.problem, detail: committed.detail}));
+  const stored = sql(world.relFile, "SELECT version_id FROM film_prediction_pointer WHERE film_id='film:1'")[0];
+  const legacy = sql(world.legacyFile, "SELECT content_sha256 FROM prediction_pointer WHERE film_id='tmdb_1'")[0];
+  assert.equal(stored.version_id, legacy.content_sha256);
+  const generation = sql(world.relFile, "SELECT prompt_version AS p FROM film_prediction_fingerprint_generation WHERE film_id='film:1'")[0];
+  assert.equal(generation.p, 1);
+}
+
+{
+  // AIR-1103: the second import into a pass that already has its acknowledgement. The first pass leaves film:1 out (its prediction body is unreadable), as the loader defect did in production.
+  const world = worlds({staged: true});
+  const key = sql(world.legacyFile, "SELECT r2_key FROM prediction_pointer WHERE film_id='tmdb_1'")[0].r2_key;
+  const body = world.objects.get(key);
+  world.objects.delete(key);
+  const first = await fixtureCycle(world, {allowWrite: true});
+  const reviewed = await OP.runOfflineCycle(first.ctx);
+  const committed = await OP.runOfflineCycle({...first.ctx, commit: true, consume: true, operation: reviewed.review.operation});
+  assert.ok(!committed.problem, JSON.stringify({problem: committed.problem, detail: committed.detail}));
+  assert.equal(committed.artifact.find(row => row.filmId === 'film:1').state, 'absent');
+  const ack = () => sql(world.relFile, 'SELECT * FROM prediction_shadow_ack');
+  const witness = () => sql(world.relFile, "SELECT film_id, holder_digest, applied_seq FROM film_prediction_shadow_artifact ORDER BY film_id");
+  const ackBefore = ack(), witnessBefore = witness();
+
+  world.objects.set(key, body);
+  const again = await fixtureCycle(world, {allowWrite: true});
+  const fresh = await OP.runOfflineCycle(again.ctx);
+  assert.equal(fresh.problem, 'binding_mismatch', 'a review over an acknowledged pass still returns the reviewed operation');
+  const operation = fresh.review.operation;
+  assert.notEqual(operation.digest, reviewed.review.operation.digest);
+  const plain = await OP.runOfflineCycle({...again.ctx, commit: true, consume: true, operation});
+  assert.equal(plain.problem, 'binding_mismatch', 'the ordinary commit cannot run again');
+  assert.equal(plain.wrote, false);
+  const supplemented = await OP.runOfflineCycle({...again.ctx, commit: true, supplement: true, operation});
+  assert.equal(supplemented.phase, 'supplemented', JSON.stringify({problem: supplemented.problem, filmId: supplemented.filmId}));
+  assert.deepEqual(supplemented.witness, {rewritten: 1, seeded: 0});
+  assert.equal(supplemented.costs.committed, 1);
+  assert.equal(supplemented.costs.replay, 1);
+  assert.equal(sql(world.relFile, "SELECT COUNT(*) n FROM film_prediction_pointer")[0].n, 2);
+  assert.deepEqual(ack(), ackBefore, 'the acknowledgement and its receipt never move');
+  assert.notEqual(witness()[0].holder_digest, witnessBefore[0].holder_digest);
+  assert.deepEqual(witness()[1], witnessBefore[1]);
+
+  const replay = await OP.runOfflineCycle({...again.ctx, commit: true, supplement: true, operation});
+  assert.equal(replay.phase, 'supplemented', JSON.stringify({problem: replay.problem}));
+  assert.equal(replay.wrote, false);
+  assert.deepEqual(replay.witness, {rewritten: 0, seeded: 0});
+
+  const bare = worlds({staged: true});
+  const empty = await fixtureCycle(bare, {allowWrite: true});
+  const op = (await OP.runOfflineCycle(empty.ctx)).review.operation;
+  const refused = await OP.runOfflineCycle({...empty.ctx, commit: true, supplement: true, operation: op});
+  assert.equal(refused.problem, 'supplement_without_baseline');
+  assert.equal(sql(bare.relFile, 'SELECT COUNT(*) n FROM film_prediction_pointer')[0].n, 0);
+  assert.equal(P.parseArgs(['--commit', '--supplement']).supplement, true);
+}
+
+{
+  // AIR-1103: the --supplement flag reaches the cycle through runProduction
+  const world = productionWorld();
+  // the fixture's retry record gets the failure time every stored record carries, so the whole commit can finish
+  const chunk = JSON.parse(sql(world.file, 'SELECT chunk_text AS c FROM prediction_queue WHERE seq=0')[0].c);
+  chunk.retries.tmdb_3.failedAt = '2026-12-15T09:00:00.000Z';
+  sql(world.file, 'UPDATE prediction_queue SET chunk_text=' + q(JSON.stringify(chunk)) + ' WHERE seq=0');
+  const reviewArgs = P.parseArgs(['--review', '--target', 'iptv', '--confirm', 'review']);
+  const run = async (operation, extra = []) => P.runProduction({args: P.parseArgs(['--commit', '--target', 'iptv', '--confirm', 'shadow-write', '--binding-digest', operation.digest, ...extra]), db: world.db, readObject: world.readObject, operation});
+  const reviewed = await P.runProduction({args: reviewArgs, db: world.db, readObject: world.readObject});
+  const operation = reviewed.result.review.operation;
+  const early = await run(operation, ['--supplement']);
+  assert.equal(early.result.problem, 'supplement_without_baseline');
+  const first = await run(operation);
+  assert.equal(sql(world.file, 'SELECT COUNT(*) n FROM prediction_shadow_ack')[0].n, 1, JSON.stringify({problem: first.result?.problem || first.problem, detail: first.result?.detail}));
+  const ack = sql(world.file, 'SELECT * FROM prediction_shadow_ack');
+  const again = await run(operation, ['--supplement']);
+  assert.equal(again.result.phase, 'supplemented', JSON.stringify({problem: again.result.problem, reason: again.result.reason}));
+  assert.equal(again.wrote, false);
+  assert.deepEqual(sql(world.file, 'SELECT * FROM prediction_shadow_ack'), ack);
 }
 
 {

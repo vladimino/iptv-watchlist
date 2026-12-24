@@ -48,9 +48,9 @@ function legacyWorld(){
   put(fp.key, fp.body);
   insert('prediction_fingerprint', {film_id: id, fingerprint_hash: fp.hash, schema_version: 1, prompt_version: 1, generated_at: '2026-11-01T10:00:00.000Z', invalidated_at: null, r2_key: fp.key, content_sha256: fp.digest, features_json: featuresJson(fp, '2026-11-01T10:00:00.000Z')});
  };
- const predictionOf = (id, fp, {omit = []} = {}) => {
+ const predictionOf = (id, fp, {set = {}} = {}) => {
   const payload = {filmId: id, predictedRating: 3.5, probability4Plus: 0.4, confidence: 'medium', generatedAt: '2026-11-02T10:00:00.000Z', tasteProfileVersion: 3, tasteProfileHash: PROFILE, fingerprintHash: fp.hash, fingerprintSchemaVersion: 1, fingerprintPromptVersion: 1, predictionPromptVersion: 2, runId: 'run-1', trigger: 'scheduled'};
-  for(const k of omit) delete payload[k];
+  Object.assign(payload, set);
   const digest = H(payload), key = 'enrichment/films/' + encodeURIComponent(id) + '/predictions/' + digest + '.json';
   return {payload, digest, key, at: '2026-11-02T10:00:00.000Z', profile: PROFILE};
  };
@@ -879,12 +879,12 @@ await proveStop(stageEvent(), 'outside_scope');
  }
 }
 {
-  // First inventoried Film is P4 unavailable (payload lacks fingerprintPromptVersion). Commit continues the corpus: classified no-write, second Film imported.
+  // First inventoried Film is P4 unavailable (the payload's fingerprintPromptVersion stamp is invalid). Commit continues the corpus: classified no-write, second Film imported.
   const legacyU = legacyWorld();
   for(const [id, label] of [['tmdb_1', 'f1'], ['tmdb_2', 'f2']]){
     const fp = legacyU.fingerprintOf(id, label);
     legacyU.writeFingerprintRow(id, fp);
-    legacyU.writePointer(id, legacyU.predictionOf(id, fp, id === 'tmdb_1' ? {omit: ['fingerprintPromptVersion']} : {}), fp);
+    legacyU.writePointer(id, legacyU.predictionOf(id, fp, id === 'tmdb_1' ? {set: {fingerprintPromptVersion: 0}} : {}), fp);
   }
   const relU = relationalWorld();
   const local = {legacyDb: legacyU.db, relationalDb: relU.db, repo: relU.repo, readObject: legacyU.readObject, resolve, spellingsOf, compatibility, assess, mappingDigest: MAPPING, readMappingDigest, journalLimits: limits, now: () => T};
@@ -934,3 +934,49 @@ await proveStop(stageEvent(), 'outside_scope');
   assert.equal(sql(relF.file, 'SELECT COUNT(*) n FROM prediction_shadow_ack')[0].n, 0);
 }
 console.log('prediction-shadow-operator: ok');
+
+{
+ // AIR-1103: baseline, then a journaled legacy writer change, then a supplement. The supplement refuses before any write, the baseline artifact still matches and the catch-up applies the change.
+ const legacyS = legacyWorld(), relS = relationalWorld();
+ for(const [id, label] of [['tmdb_1', 'f1'], ['tmdb_2', 'f2']]){
+  const fp = legacyS.fingerprintOf(id, label);
+  legacyS.writeFingerprintRow(id, fp);
+  legacyS.writePointer(id, legacyS.predictionOf(id, fp), fp);
+ }
+ const local = {legacyDb: legacyS.db, relationalDb: relS.db, repo: relS.repo, readObject: legacyS.readObject, resolve, spellingsOf, compatibility, assess, mappingDigest: MAPPING, readMappingDigest, journalLimits: limits, now: () => T};
+ const operation = (await OP.runOfflineCycle(local)).review.operation;
+ const items = await OP.collectItems({db: legacyS.db, readObject: legacyS.readObject, resolve, spellingsOf, compatibility, pin: {identity: await L.readInventoryIdentity(legacyS.db), mappingDigest: MAPPING, readMappingDigest, comparison: compatibility.pin}});
+ const first = await OP.runOfflineCycle({...local, operation, commit: true, consume: true});
+ assert.equal(first.consume && first.consume.status, 'acknowledged_to_watermark', JSON.stringify({problem: first.problem, detail: first.detail}));
+ const snapshot = () => JSON.stringify(['prediction_shadow_ack', 'film_prediction_shadow_artifact', 'film_prediction_pointer', 'film_prediction_fingerprint_generation'].map(table => sql(relS.file, 'SELECT * FROM ' + table + ' ORDER BY 1, 2')));
+ const row = sql(legacyS.file, "SELECT fingerprint_hash h, generated_at g FROM prediction_fingerprint WHERE film_id='tmdb_1'")[0];
+ const change = commitId => commit(relS.db, {commitId, events: [fpEvent('film:1', 'tmdb_1', row.h, row.g, '2026-12-15T12:00:00.000Z')]});
+
+ // a change that lands while the supplement runs: the witness is not restated
+ const before = sql(relS.file, 'SELECT * FROM film_prediction_shadow_artifact ORDER BY film_id');
+ let injected = false;
+ const during = await OP.runOfflineCycle({...local, operation, commit: true, supplement: true, onCheckpoint: () => {}, progress: null,
+  repo: {...relS.repo, readDurableDigests: async films => { if(!injected){ injected = true; await change('p18:main:supplement-1'); } return relS.repo.readDurableDigests(films); }}});
+ assert.equal(during.problem, 'supplement_journal_pending', JSON.stringify({problem: during.problem}));
+ assert.deepEqual(sql(relS.file, 'SELECT * FROM film_prediction_shadow_artifact ORDER BY film_id'), before);
+
+ // a change already pending at the start: nothing at all is written
+ const held = snapshot();
+ const refused = await OP.runOfflineCycle({...local, operation, commit: true, supplement: true});
+ assert.equal(refused.problem, 'supplement_journal_pending');
+ assert.equal(refused.family, 'fingerprint');
+ assert.equal(refused.wrote, false);
+ assert.equal(snapshot(), held);
+
+ const caught = await OP.runOfflineCycle({...local, operation, consume: true, snapshotItems: items});
+ assert.equal(caught.consume && caught.consume.status, 'acknowledged_to_watermark', JSON.stringify({problem: caught.problem, detail: caught.detail}));
+ assert.equal(sql(relS.file, "SELECT invalidated_at a FROM film_prediction_fingerprint_generation WHERE film_id='film:1'")[0].a, '2026-12-15T12:00:00.000Z');
+
+ // the journal is consumed, but an advanced witness row still refuses the supplement before any write
+ const advanced = snapshot();
+ const late = await OP.runOfflineCycle({...local, operation, commit: true, supplement: true});
+ assert.equal(late.problem, 'snapshot_artifact_mismatch', JSON.stringify({problem: late.problem}));
+ assert.equal(late.reason, 'advanced_witness_row');
+ assert.equal(late.wrote, false);
+ assert.equal(snapshot(), advanced);
+}
