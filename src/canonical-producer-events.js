@@ -20,7 +20,7 @@ export const OUTCOME_DRAIN_MAX=8;
 export const OUTCOME_RETRY_MS=3600000;
 export const OUTCOME_PUT_TRIES=2;
 export const PRODUCER_EVENT_OUTCOMES=Object.freeze(['passed','stopped','superseded','held']);
-// The recovery classes `recoverChain` restarts by itself (the same set as PRODUCER_OPEN_CHAIN_PREDICATE).
+// The recovery classes `recoverChain` restarts by itself.
 export const PRODUCER_AUTOMATIC_RECOVERY=Object.freeze(['transient','receipt','authority']);
 // AIR-698 (ADR 0226): the one fail_closed code that is automatically restartable, and only after a proof (see recoverIdentityChain).
 export const IN_FLIGHT_STATES=Object.freeze(['pending','active','released']);

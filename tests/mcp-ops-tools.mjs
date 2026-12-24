@@ -41,8 +41,6 @@ const OPERATORS=[
  ['discovery_workflow_rollover','handleDiscoveryRolloverTool',{mode:'dry_run'},{mode:'apply',confirmGo:true,requestId:'request-1',expectedProgrammeRunId:'run',expectedInstanceId:'discovery_run_0',expectedSeries:0}],
  ['epg_workflow_rollover','handleEpgRolloverTool',{mode:'dry_run'},{mode:'apply',confirmGo:true,requestId:'request-1',expectedRunKey:'2026-11-19',expectedEpoch:1,expectedSeries:2,expectedInstanceId:'epg_20261119_2',expectedRunId:'run',expectedControlRevision:1}],
  ['person_search_index_operator','handlePersonSearchIndexOperatorTool',{mode:'status'},{mode:'apply',confirmGo:true,requestId:'request-1',expectedAuthorityGeneration:1,expectedSchemaVersion:1}],
- ['watchlist_membership_operator','handleWatchlistMembershipOperatorTool',{mode:'status'},{mode:'switch',confirmGo:true,expectedVersion:3,expectedMarkerGeneration:0}],
- ['producer_chain_operator','handleProducerChainOperatorTool',{mode:'status'},{mode:'supersede',confirmGo:true,expectedProgrammeRunId:'run-old',expectedRevision:22}],
 ];
 const NAMES=[...DIAGNOSTICS,...OPERATORS.map(([name])=>name)];
 
@@ -86,3 +84,13 @@ for(const [name,operator,read,write] of OPERATORS){
 }
 assert.deepEqual(bucketAccess,[]);
 console.log('MCP ops tools: '+NAMES.length+' tools on /mcp/ops with the /mcp definitions, handlers and guards');
+// AIR-1094 (ADR 0293): the finished operators are gone from every publication and their names are refused before any handler.
+for(const [name,handler] of [['watchlist_membership_operator','handleWatchlistMembershipOperatorTool'],['producer_chain_operator','handleProducerChainOperatorTool']]){
+ let reached=0;context[handler]=async()=>{reached++;return {status:200,body:{}};};
+ for(const at of ['/mcp','/mcp/site','/mcp/ops']){
+  assert.ok(!(await list(at)).some(tool=>tool.name===name),name+' is not listed on '+at);
+  assert.deepEqual((await call(at,name,{mode:'status'})).error,{code:-32602,message:'Unknown tool'},name+' on '+at);
+ }
+ assert.equal(reached,0);delete context[handler];
+}
+console.log('MCP removed operators: refused on every publication');

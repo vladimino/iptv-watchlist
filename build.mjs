@@ -257,7 +257,7 @@ writeAtomic('dist/server/index.js',[
  scopedImports('src/canonical-producer-chain.js','CanonicalProducerChain','const {database,failed,many,one,readAuthority}=FilmPersonAuthority;\n'+
   'const {fenced}=CanonicalMutations;\n'+
   'const {writerRoute}=CanonicalWriterRoute;\n'+
-  'const {recordLeaseRenewal,CHAIN_BOUNDARY_MARGIN_MS,CHAIN_CLAIM_WINDOW_MS,CHAIN_EPOCH_CAP,CHAIN_LEASE_MS,CHAIN_PROGRESS_RELAUNCH_CAP,CHAIN_QUIET_MS,CHAIN_REBASE_CAP,CHAIN_RECOVERY_ATTEMPT_CAP,CHAIN_RECOVERY_WINDOW_MS,fenceStatements,producerInstanceId,recoveryBackoffMs,recoveryClassOf,requireFence,PROOF_GATED_CODE,snapshotLabel,proofGatedOpenSql,proofGatedRecoverable,LEDGER_PROBE_SQL,ledgerStateOf,readLedgerState,epochAdmitted,producerDue,leaseExpired}=ProducerFence;\n'+
+  'const {recordLeaseRenewal,CHAIN_BOUNDARY_MARGIN_MS,CHAIN_CLAIM_WINDOW_MS,CHAIN_EPOCH_CAP,CHAIN_LEASE_MS,CHAIN_PROGRESS_RELAUNCH_CAP,CHAIN_QUIET_MS,CHAIN_REBASE_CAP,CHAIN_RECOVERY_ATTEMPT_CAP,CHAIN_RECOVERY_WINDOW_MS,fenceStatements,producerInstanceId,recoveryBackoffMs,recoveryClassOf,requireFence,PROOF_GATED_CODE,snapshotLabel,proofGatedRecoverable,LEDGER_PROBE_SQL,ledgerStateOf,epochAdmitted,producerDue,leaseExpired}=ProducerFence;\n'+
   'const {IN_FLIGHT_STATES,outcomeId,outcomeInsert,stopRecovery}=CanonicalProducerEvents;'),
  scopedImports('src/canonical-producer-store.js','CanonicalProducerStore','const {database,failed,many,one,readAuthority}=FilmPersonAuthority;\n'+
   'const {fenced}=CanonicalMutations;\n'+
@@ -426,7 +426,7 @@ writeAtomic('dist/server/index.js',[
  scoped('src/letterboxd-sync-watchlist.js','LetterboxdSyncWatchlist'),
  scoped('src/watchlist-mirror.js','WatchlistMirror'),
  scoped('src/letterboxd-sync-repository.js','LetterboxdSyncRepository'),
- scopedImports('src/watchlist-membership.js','WatchlistMembership','const {proofGatedOpenSql,readLedgerState}=ProducerFence;'),
+ scopedImports('src/watchlist-membership.js','WatchlistMembership',''),
  scoped('src/letterboxd-sync-effects.js','LetterboxdSyncEffects'),
  scoped('src/letterboxd-sync-ratings.js','LetterboxdSyncRatings'),
  scoped('src/letterboxd-sync-admission.js','LetterboxdSyncAdmission'),

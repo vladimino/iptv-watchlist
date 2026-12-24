@@ -1,6 +1,7 @@
 // AIR-594 / ADR 0208 (Accepted, option B). Canonical Producer outcome reports: the outcome row is written LAST and asserted in the same D1 batch as the
 // transition (pass, stop, in-flight supersede, fenced held), on the real migrations in SQLite and the real Workflow and reconcile; the schema probe (absent,
 // active, inconsistent, unreadable); indefinite retention; the bounded, fair, idempotent drain to the R2 Events Log; the Monitor fact; the Events screen.
+import {LEDGER_PROBE_SQL,proofGatedRecoverable} from '../src/canonical-producer-fence.js';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -13,7 +14,6 @@ import {makeBucket} from './ratings-harness.mjs';
 import * as Chain from '../src/canonical-producer-chain.js';
 import * as Store from '../src/canonical-producer-store.js';
 import * as Events from '../src/canonical-producer-events.js';
-import {producerOpenChainsSql} from '../src/watchlist-membership.js';
 import {reconcileProducerChain,runProducerWorkflow} from '../src/canonical-producer-workflow.js';
 import {scoped} from '../scripts/bundle-scope.mjs';
 
@@ -245,7 +245,7 @@ async function claimed(env,{nonce='bbbbbbbb-0000-0000-0000-000000000000',generat
   return {file,env};
  };
  // Open chains of the older run only (the tick also launches the chain of the newly published run).
- const openChains=file=>rows(file,producerOpenChainsSql('old').replace('WHERE ',"WHERE programme_run_id='"+P+"' AND (")+')')[0].n;
+ const openChains=file=>rows(file,"SELECT *,"+LEDGER_PROBE_SQL+" AS ledger_schema FROM canonical_producer_chain WHERE programme_run_id='"+P+"'").filter(row=>['pending','active','released'].includes(row.owner_state)||(row.owner_state==='stopped'&&['transient','receipt','authority'].includes(row.recovery_class))||proofGatedRecoverable(row)).length;
  // Every stop class of an older run becomes terminal in one normal tick; the stop cause stays in the outcome row and no further event is added.
  for(const [code,recovery,open] of [['producer_identity_unresolved','fail_closed',1],['producer_transport','transient',1],['producer_budget_infeasible','fail_closed',0]]){
   const {file,env}=await realStop(code);

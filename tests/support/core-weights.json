@@ -181,7 +181,6 @@
  "canonical-person-reader.mjs": 8,
  "discovery-event-visibility-d1.mjs": 8,
  "local-d1.mjs": 8,
- "producer-chain-operator.mjs": 8,
  "canonical-rated-admission-producer.mjs": 8,
  "person-enrichment-lane.mjs": 8,
  "discovery-chunk-catalog-projection.mjs": 8,

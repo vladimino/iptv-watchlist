@@ -316,7 +316,9 @@ flowchart LR
 
 A screen `/guide` of the same document to choose films by TV channel (`public/guide-page.js`, `public/guide-page.css`). The sidebar holds channel name search, the filters «В Watchlist» and «Просмотрено» («Все / Да / Нет»), a «Все каналы» header with the total (not a control), the category of the selected channel marked, and the channels by category with counters of the matching shows (a channel with no matching show, and a category left with none, is not listed; the selected channel stays); on at most 760 px a «<channel> · фильтры» button opens it. The heading names the availability window of the loaded index. The selected channel is named under it, above the feed. The feed shows exactly one channel, one compact card per show (`guideCard` in `public/app.js`, not the programme's `cardShell`): time, small poster, facts, a two-line synopsis and one line of people, opened by «Ещё». Only the show on air has a status and a progress bar.
 
-`/guide?channel=<channel_id>` is the permanent link. Without it the last chosen channel (browser storage), else the first channel of the first category, is taken and written into the address.
+`/guide?channel=<channel_id>` is the permanent link. Without it the last chosen channel (browser storage) while the index lists it, else the first listed favourite, else the first channel of the first category, is taken and written into the address. That default waits until the favourites read has succeeded or failed.
+
+**Favourite channels ([ADR 0294](../adr/0294-owner-favourite-channels-on-the-programme-section.md), AIR-1098).** One star beside the channel name above the feed adds or removes the selected channel; the tree has none. «Избранное» is the first category under «Все каналы», open by default and collapsible, ordered by name; a favourite stays in its own category, «Все каналы» counts each show once, the channel search narrows it, and both rows and category headers of the selected channel are marked. A favourite with no show under the filters is not listed (the selected one stays), an empty category is hidden, and membership is kept. The browser reads `GET /api/channel-favourites` when the screen opens, on return to a visible tab and after each write, and writes `POST /api/channel-favourites` with `{channelId, favourite}`. While the list is loading, or the answer is not 2xx with contract `channel-favourites/1` within 10 seconds, there is no category and the star is dimmed with the reason, never shown as «not favourite»; pressing it reads again. A refused, failed or (after 10 seconds) aborted write restores the state and says so beside the star.
 
 The compact card has no «Особо жду» bell ([ADR 0285](../adr/0285-anticipated-films-are-a-separate-owner-preference.md) amendment 4); the sidebar keeps the filter. The third sidebar filter «Особо жду» («Все / Да», `/guide?anticipated=1`, beside `channel`) narrows the shows of the index to the active subscriptions together with the other filters, counters included; a change of channel, reload and Back keep it, and switching it opens the view around now on top of the page. While the list is loading or unavailable the control is disabled unless the address already asks for the filter, and the filtered screen says so instead of showing all or no shows.
 
@@ -335,10 +337,6 @@ flowchart LR
     cards --> facts["Card facts of up to 24 Films by film.id"]
     cards --> epoch["Epoch: one statement"]
 ```
-
-### Accepted, UI not implemented: favourite channels ([ADR 0294](../adr/0294-owner-favourite-channels-on-the-programme-section.md))
-
-A star beside the channel name adds the selected channel to an «Избранное» category at the top of the tree, which lists only favourites with a show under the current filters. The list comes from its own [`GET /api/channel-favourites`](../reference/api/channel-favourites.md); while it cannot be read the category is absent and the star is disabled. The API is implemented; the star and the category are not, so the screen behaves as described above.
 
 ## «Особо жду» ([ADR 0285](../adr/0285-anticipated-films-are-a-separate-owner-preference.md))
 
