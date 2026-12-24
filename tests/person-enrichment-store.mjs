@@ -197,7 +197,7 @@ assert.equal((await Store.readScope(envOf(world({scope:false})))).activated,0);
 }
 console.log('person enrichment store: ok');
 
-// A signal of a merged-away Person is closed, a live one is left; a stale generation or lease closes nothing. The re-arm of an undo is proven in canonical-person-owner-merge.mjs.
+// A signal of a merged-away Person is closed, a live one is left; a stale generation or lease closes nothing. The re-arm of an undo (a database trigger) is proven in canonical-person-owner-merge.mjs.
 {
  const file=world();
  for(const i of [1,2])exec(file,`INSERT OR REPLACE INTO enrichment_signal (kind,subject,source,part,version,state,armed_at) VALUES ('person_admitted','person:tmdb_actor/${i}','','',1,'pending','${AT}');`);
