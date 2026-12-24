@@ -65,6 +65,7 @@ export function blank(){
  if(!schema){schema=path.join(root,'schema.sqlite');sqlite(schema,chain.map(name=>fs.readFileSync('migrations/'+name,'utf8')).join('\n'));sqlite(schema,OPEN);}
  const file=path.join(root,'w-'+(n++)+'.sqlite');fs.copyFileSync(schema,file);return file;
 }
+export function copyWorld(from){const file=path.join(root,'w-'+(n++)+'.sqlite');fs.copyFileSync(from,file);return file;}
 export const sha256=text=>crypto.createHash('sha256').update(text).digest('hex');
 export function film(file,id,claims=[]){
  sqlite(file,`INSERT INTO film (id,contract_version,updated_at) VALUES (${q(id)},1,${q(AT)});INSERT INTO canonical_revision (kind,id,revision,updated_at) VALUES ('film',${q(id)},1,${q(AT)});`
@@ -117,9 +118,9 @@ export function recordingR2(objects=new Map()){
  const bucket={gets,async get(key){gets.push(key);return body(key);},async head(key){gets.push('head:'+key);return body(key);},async list(){return {objects:[],truncated:false};},async put(){throw new Error('R2 write in a read');},async delete(){throw new Error('R2 delete in a read');}};
  return bucket;
 }
-export function envOf(file,{objects}={}){
+export function envOf(file,{objects,onRead=null}={}){
  const texts=[];
- const DB=d1Standin(file,{onBatch:async list=>{for(const item of list)texts.push(item.text);},onQuery:async text=>{texts.push(text);if(/^\s*(INSERT|UPDATE|DELETE|REPLACE|CREATE|DROP|ALTER)\b/i.test(text))throw new Error('write in a read: '+text.slice(0,120));}});
+ const DB=d1Standin(file,{onBatch:async list=>{for(const item of list)texts.push(item.text);},onQuery:async text=>{texts.push(text);if(onRead)onRead(text);if(/^\s*(INSERT|UPDATE|DELETE|REPLACE|CREATE|DROP|ALTER)\b/i.test(text))throw new Error('write in a read: '+text.slice(0,120));}});
  const BUCKET=recordingR2(objects);
  return {env:{DB,BUCKET,R2:BUCKET},texts,gets:BUCKET.gets};
 }
