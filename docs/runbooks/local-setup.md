@@ -17,6 +17,8 @@ The R2 bucket keeps what R2 still owns: the immutable prediction, fingerprint an
 
 A store is reused only when both halves are whole: `programme.json` and `watchlist.json` in R2, the immutable R2 bodies that the D1 prediction rows name (present and hash-consistent: the active profile always, the fingerprint and pointer rows up to 500 each, ordered by film id), and a D1 at the head of the migration chain with every marker above, a pointed Discovery authority and a published generation. Anything less (a deleted directory, an older migration chain, a marker moved off `d1`, a missing or corrupt immutable body, a failed import) imports the store again. The store marker records the migration chain by a hash of the files, so adding a migration re-imports an existing store on the next `npm run dev`.
 
+A new local D1 holds the Monitor control row as migration 0094 seeds it, not imported, and the generated config does not set `MONITOR`. To run the Monitor locally, see [fresh or restored database](monitoring.md#fresh-or-restored-database).
+
 ## Dummy site
 
 Another computer does not need the private production snapshot. The committed catalog is [fixtures/local-site/catalog.json](../../fixtures/local-site/catalog.json). It contains `Movie1`, `Movie2`, and `Movie3`, `Director1`, `Actor1`, `Actor2`, `Genre1`, and `Genre2`.
