@@ -242,9 +242,9 @@ async function publishOutcomeD1(env,row,event,now){
   }
  }catch{return false;}
 }
-// AIR-1108: a recorded pass that applied nothing, failed nothing and left nothing open is not news. Unknown counts (null) are news.
+// AIR-1108: a recorded pass that applied nothing, failed nothing and left nothing open is not news. Unknown counts or an unknown open flag (null) are news.
 export function outcomeHasNews(row){
- return !(row.outcome==='passed'&&Number(row.run_recorded)===1&&row.n_applied===0&&row.n_failed===0&&!row.open_at_completion);
+ return !(row.outcome==='passed'&&Number(row.run_recorded)===1&&row.n_applied===0&&row.n_failed===0&&row.open_at_completion===0);
 }
 export async function drainOutcomes(env,{nowMs=Date.now(),limit=OUTCOME_DRAIN_MAX}={}){
  const stats={taken:0,delivered:0,failed:0,conflicts:0};

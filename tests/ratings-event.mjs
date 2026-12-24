@@ -55,6 +55,12 @@ async function runOnce(R,env,clock,trigger='scheduled'){
  // A later start replays the terminal record and still owes nothing.
  clock.now+=DAY;await R.start(env,{trigger:'scheduled'});
  assert.equal(ratings(bucket).length,1);assert.equal(bucket.value(RUN).pendingEvents,undefined,'the replay through the next start creates no obligation');
+ // An unmatched film is a problem the owner should see: a run whose only finding is diary.unresolved is news.
+ clock.now+=DAY;net.diary.set(1,diaryPage([{lid:null,slug:'mystery',date:'2026-11-08',stars:4,viewing:'900001'}]));
+ const third=await runOnce(R,env,clock);assert.equal(third.reply.state,'finished');
+ {const run=bucket.value(RUN),event=ratings(bucket).find(item=>item.runId===third.runId);
+  assert.equal(run.diary.facts.written,0);assert.ok(run.diary.counts.unresolved>0,JSON.stringify(run.diary));
+  assert.ok(event,'the unmatched film writes an Event');assert.equal(event.diary.unresolved,run.diary.counts.unresolved);}
  // The status is a read: it writes no event.
  const before=bucket.writes().length;await R.status(env);assert.equal(bucket.writes().length,before,'status writes nothing');
 }

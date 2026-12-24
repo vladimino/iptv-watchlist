@@ -150,5 +150,8 @@ ctx.skippedEpisodeIdentity=episodeIdentity;
   assert.deepEqual([done.data.status,done.data.counts.created,done.data.counts.recalculated,done.data.counts.failed],['complete',0,0,0],attempt);
   assert.equal(journal().length,before,attempt+': no Event');assert.equal(outboxRow(w,id),null,attempt+': nothing owed');
  }
+ assert.equal(outboxRow(w,id),null);
+ {const report=await ctx.deliverPendingEvents(w.env);assert.deepEqual([report.failed,report.quarantined],[0,0]);
+  assert.equal((await ctx.checkedRun(w.env,id)).status,'complete');assert.equal(outboxRow(w,id),null,'auxDeliverPending admits no row from latest-run');assert.equal(journal().some(e=>e.id==='enrichment-'+id),false);}
  const next=await start('req-after-zero');assert.equal(next.data.status,'running','the lease was released');assert.equal(journal().some(e=>e.id==='enrichment-'+id),false,'a later start recovers nothing');assert.equal(outboxRow(w,id),null);
  assert.equal((await api('complete',{runId:next.data.runId,reason:'quota'})).status,200);}

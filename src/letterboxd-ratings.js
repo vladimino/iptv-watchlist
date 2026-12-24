@@ -114,7 +114,7 @@ const LetterboxdRatings=(()=>{
  function ratingsNews(event){
   if(!event||event.state!=='finished'||event.cause||event.feed_gap||event.details||!event.diary)return true;
   const {diary,removal}=event;
-  return !!(diary.added||diary.updated||diary.written||diary.conflicts||removal?.rated||removal?.resolved);
+  return !!(diary.added||diary.updated||diary.written||diary.conflicts||diary.unresolved>0||removal?.rated||removal?.resolved);
  }
  function ratingsEventOf(run,{slotOwned=false}={}){
   if(!run?.runId||!EVENT_STATES.includes(run.state))return null;

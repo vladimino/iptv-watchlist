@@ -181,7 +181,7 @@ export function slotEventNews(type, {payload, ratings, reconciliation, failureCo
   if (type === 'watchlist') return !!(payload.baseline || payload.addedCount || payload.removedCount || payload.added?.length || payload.removed?.length);
   if (reconciliation === 'error' || ratings?.interruption) return true;
   const {state, cause, diary, removal, details, detailsDropped, contractDropped} = payload;
-  return !!(state !== 'finished' || cause || !diary || ratings?.event?.feed_gap || details || detailsDropped || contractDropped || diary.added || diary.updated || diary.written || diary.conflicts || removal?.rated || removal?.resolved);
+  return !!(state !== 'finished' || cause || !diary || ratings?.event?.feed_gap || details || detailsDropped || contractDropped || diary.added || diary.updated || diary.written || diary.conflicts || diary.unresolved > 0 || removal?.rated || removal?.resolved);
 }
 async function readSlotPub(env, slotKey) {
   if (typeof readPublicationSchema !== 'function') return null;

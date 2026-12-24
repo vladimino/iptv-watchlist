@@ -19,13 +19,13 @@ A writer creates an Event only when there is something to tell. The gate is at c
 | Type | Not created | Still created |
 | --- | --- | --- |
 | Slot `watchlist` | success or no-op with no added or removed film and no baseline | anything else |
-| `ratings` (slot and standalone) | finished cleanly with no added, updated or written entry, no conflict, no rating found or settled, no film list, no feed gap | error, interruption, Diary off, incomplete |
+| `ratings` (slot and standalone) | finished cleanly with no added, updated or written entry, no conflict, no unmatched film (`diary.unresolved`), no rating found or settled, no film list, no feed gap | error, interruption, Diary off, incomplete |
 | Run-record `watchlist` | no added or removed film, not a baseline | a delta or the first baseline |
 | `discovery` hour | no new film and no failure, waiting state or unreadable queue; a repeat of the previous hour's same one | `added > 0`; the first hour of a problem and each change of its status, reason or error; a recovery forgets the problem |
 | `discovery` `report_failed` | the planned EPG-priority pause with no new film and nothing else wrong | every other failed close |
 | `discovery` `resumed` | always: the start of a search is not news | — |
 | `catalog_posters` `final` | completed with nothing found and nothing left to retry, no `deferred` published | `deferred`, `failed`, or closing a published `deferred` |
-| `canonical_producer` | `passed`, recorded, `applied = 0`, `failed = 0`, no open result | stopped, held, superseded, unknown counts |
+| `canonical_producer` | `passed`, recorded, `applied = 0`, `failed = 0`, open-at-completion known to be 0 | stopped, held, superseded, unknown counts or open flag |
 | `catalog_enrichment` hour and final | only film steps (attempts) | units, errors, failed statements, committed Persons, unknown totals |
 | `enrichment` terminal | `complete` with nothing added, updated or failed | stops, `partial`, any change |
 | `enrichment` skipped start | a repeat of the same episode: one `already_running` per blocking run, one `catalog_held` per cause since the last started run | the first one |
@@ -35,7 +35,7 @@ The EPG is updated once a day and the owner wants the result of every update: **
 
 A suppressed Event is never owed. Either no obligation is created (run record, outbox, pending carrier), or it is acknowledged without publication: the slot carrier row is written `delivered` (the status reads its payload), the Producer outcome row moves to `delivered`, and the episode delivery query does not select a steps-only final. Census and Monitor use the same predicates. Run records, slot rows, checkpoints and statuses keep their meaning. No schema change. Stored Events are neither deleted nor rewritten.
 
-This amends: [0186](0186-cloudflare-native-letterboxd-sync-and-d1-watchlist-authority.md) decision 4 (two Events per scheduled run); [0239](0239-discovery-events-record-changes-and-a-work-episode-start.md) (hourly report while there is work, and the episode-start Event); [0111](0111-discovery-hourly-reports.md); [0208](0208-durable-canonical-producer-outcome-reporting.md) (a report per completed pass); [0268](0268-catalog-enrichment-hourly-episode-progress.md) decision 2 (`steps` as useful work) and [0233](0233-catalog-enrichment-episode-report.md) (the final); [0146](0146-batch-v2-single-terminal-prediction-event.md) (one terminal Event per run becomes at most one); [0179](0179-weekly-poster-retry.md) (a zero-result week writes `final`); [0180](0180-event-of-a-skipped-prediction-start.md) (one Event per refused request). Everything else in those records stays.
+This amends: [0186](0186-cloudflare-native-letterboxd-sync-and-d1-watchlist-authority.md) decision 4 (two Events per scheduled run); [0239](0239-discovery-events-record-changes-and-a-work-episode-start.md) (hourly report while there is work, and the episode-start Event); [0111](0111-discovery-hourly-reports.md); [0208](0208-durable-canonical-producer-outcome-reporting.md) (a report per completed pass); [0268](0268-catalog-enrichment-hourly-episode-progress.md) decision 2 (`steps` as useful work) and [0233](0233-catalog-enrichment-episode-report.md) (the final); [0146](0146-batch-v2-single-terminal-prediction-event.md) (one terminal Event per run becomes at most one); [0179](0179-weekly-poster-retry.md) (a zero-result week writes `final`); [0180](0180-event-of-a-skipped-prediction-start.md) (one Event per refused request); [0190](0190-catalog-held-start-is-a-skipped-event.md) decisions 1 and 3 (a `catalog_held` Event per refused request with its own request id becomes one per cause since the last started run); [0118](0118-discovery-report-failure-notice.md) decisions 1 and 7 (every unpersisted hour writes a notice and every scheduled firing one line: the planned EPG-priority pause and a no-news hour write nothing). Everything else in those records stays.
 
 ## Alternatives considered
 
