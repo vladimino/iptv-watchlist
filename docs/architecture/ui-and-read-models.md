@@ -336,6 +336,10 @@ flowchart LR
     cards --> epoch["Epoch: one statement"]
 ```
 
+### Accepted, not implemented: favourite channels ([ADR 0294](../adr/0294-owner-favourite-channels-on-the-programme-section.md))
+
+A star beside the channel name adds the selected channel to an «Избранное» category at the top of the tree, which lists only favourites with a show under the current filters. The list comes from its own `GET /api/channel-favourites`; while it cannot be read the category is absent and the star is disabled. Current behaviour is described above.
+
 ## «Особо жду» ([ADR 0285](../adr/0285-anticipated-films-are-a-separate-owner-preference.md))
 
 A bell toggle on programme cards, Finds cards and the Film page sets one owner preference per canonical Film ([anticipated API](../reference/api/anticipated.md)). The browser reads `GET /api/anticipated` and matches cards by the returned typed ids; an unknown state is shown as disabled, never as off. The main-page filter «Особо жду» (`anticipated=1`, kept by filter presets) only narrows the programme cards, shortlist and Finds, with their counters; it adds no Films, and the Finds route cuts its page to the subscribed shows before the page limit ([contract](../reference/domain/programme-filters.md#особо-жду)). A separate `/films` catalog filter «Особо жду» (`canticipated=1`, search filter `anticipated=true`) lists every active subscription; a subscribed Film outside the main-page set is managed on its Film page. The `film_anticipation` table and its apply gate are in the [schema contract](../reference/data/d1-schema.md).
