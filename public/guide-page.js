@@ -106,8 +106,8 @@ const GuidePage = (() => {
   const CATEGORY_KEY = 'guide.categories', CHANNEL_KEY = 'guide.channel', FILTER_KEY = 'guide.filters', NONE = '';
   // ADR 0294: the owner's favourite channels. «Избранное» is a tree category under this key; FAVOURITE is also the row mark.
   const FAVOURITES_URL = '/api/channel-favourites', FAVOURITES_CONTRACT = 'channel-favourites/1', FAVOURITE = '@favourites', FAVOURITES_TIMEOUT_MS = 10000;
-  const CHOICES = [['all', 'Все'], ['yes', 'Да'], ['no', 'Нет']], SEEN = [['all', 'Все'], ['no', 'Не смотрел'], ['yes', 'Смотрел']];
-  const FILTERS = [['watchlist', 'В Watchlist', CHOICES], ['watched', 'Просмотр', SEEN]];
+  const LISTED = [['all', 'Все'], ['yes', 'В списке'], ['no', 'Не в списке']], SEEN = [['all', 'Все'], ['no', 'Не смотрел'], ['yes', 'Смотрел']];
+  const FILTERS = [['watchlist', 'Watchlist', LISTED], ['watched', 'Просмотр', SEEN]];
   const escape = value => String(value).replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
   const madrid = (ms, options) => new Intl.DateTimeFormat('ru', {timeZone: 'Europe/Madrid', ...options}).format(new Date(ms));
   const dayKey = ms => new Intl.DateTimeFormat('en-CA', {timeZone: 'Europe/Madrid', year: 'numeric', month: '2-digit', day: '2-digit'}).format(new Date(ms));

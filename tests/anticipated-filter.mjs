@@ -74,7 +74,7 @@ answer={ok:true,body:{contract:'anticipated/1',items:[]}};
 await run('loadAnticipated()');run('render()');
 assert.deepEqual(visible(),[]);
 assert.match(node('#empty p').textContent,/только фильмы, которые уже есть на главной/);
-assert.match(node('#filter-summary').textContent,/Особо жду/,'the mobile summary names the filter');
+assert.equal(node('#filter-summary').textContent,'выбрано: 1','the mobile summary counts the filter');
 
 run('reset()');
 assert.equal(run('state.anticipatedOnly'),false);assert.equal(node('#anticipated-only').getAttribute('aria-checked'),'false');

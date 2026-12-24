@@ -27,8 +27,8 @@ const CatalogSearch=(()=>{
  const SEEN_PARAMS={yes:{watched:'true'},no:{watched:'false'}};
  const RATE_PARAMS={'4':{rating_min:'4'},'3':{rating_min:'3',rating_max:'3.5'},low:{rating_max:'2.5'},none:{watched:'true',rated:'false'}};
  const TOGGLES=['watchlist','anticipated','started','archive','soon'];
- // A Film cannot be both in the archive and «Скоро» (ADR 0114): choosing one drops the other.
- const EXCLUDES={archive:'soon',soon:'archive'};
+ // AIR-1106: the lists are switches; «Показы» is one segmented control over `archive` and `soon`.
+ const SWITCHES=['watchlist','anticipated','started'];
  // «Особо жду» keeps the address key it had as a separate control (ADR 0285): an old link still opens the same list.
  const FILTER_KEYS={watchlist:'cwatch',anticipated:'canticipated',started:'cstarted',archive:'carchive',soon:'csoon',genre:'cgenre',yearFrom:'cyfrom',yearTo:'cyto',seen:'cseen',rate:'crate'};
  const FILTER_PARAMS={watchlist:'watchlist',anticipated:'anticipated',started:'started',archive:'archive',soon:'soon',genre:'genre',yearFrom:'year_min',yearTo:'year_max'};
@@ -36,7 +36,10 @@ const CatalogSearch=(()=>{
  // A value the panel cannot show is no filter.
  function filtersOf(read){
   const genre=String(read('genre')??'');
-  return {...Object.fromEntries(TOGGLES.map(name=>[name,read(name)==='1'?'1':''])),genre:GENRES.includes(genre)?genre:'',yearFrom:year(read('yearFrom')),yearTo:year(read('yearTo')),seen:Object.hasOwn(SEEN_PARAMS,read('seen'))?read('seen'):'',rate:Object.hasOwn(RATE_PARAMS,read('rate'))?read('rate'):''};
+  const on=Object.fromEntries(TOGGLES.map(name=>[name,read(name)==='1'?'1':'']));
+  // A Film cannot be both in the archive and «Скоро» (ADR 0114): an address that names both keeps «Есть в архиве».
+  if(on.archive)on.soon='';
+  return {...on,genre:GENRES.includes(genre)?genre:'',yearFrom:year(read('yearFrom')),yearTo:year(read('yearTo')),seen:Object.hasOwn(SEEN_PARAMS,read('seen'))?read('seen'):'',rate:Object.hasOwn(RATE_PARAMS,read('rate'))?read('rate'):''};
  }
  const activeCount=filters=>Object.values(filters||{}).filter(Boolean).length;
  // The number the owner sees: the two ends of the years are one filter (AIR-1106).
@@ -284,11 +287,13 @@ const CatalogSearch=(()=>{
     const control=field(name);
     if(!control)continue;
     if(name==='seen'||name==='rate'){for(const button of control.querySelectorAll?.('button')||[])button.setAttribute('aria-pressed',String(button.dataset.value===model.filters[name]));}
-    // A list is a switch, «Есть в архиве» and «Скоро» are pills.
-    else if(TOGGLES.includes(name))control.setAttribute(control.getAttribute?.('role')==='switch'?'aria-checked':'aria-pressed',String(!!model.filters[name]));
+    else if(SWITCHES.includes(name))control.setAttribute('aria-checked',String(!!model.filters[name]));
+    else if(TOGGLES.includes(name))continue;
     // A year still being typed is left alone.
     else if(name==='genre'||control!==globalThis.document?.activeElement)control.value=model.filters[name];
    }
+   const shows=model.filters.archive?'archive':model.filters.soon?'soon':'';
+   for(const button of field('shows')?.querySelectorAll?.('button')||[])button.setAttribute('aria-pressed',String(button.dataset.value===shows));
    if(typeof FilterUI!=='undefined')FilterUI.paintReset(panel.querySelector?.('[data-catalog-filter-reset]'),selectedCount(model.filters));
    for(const button of panel.querySelector?.('[data-catalog-year-presets]')?.querySelectorAll?.('button')||[])button.setAttribute('aria-pressed',String((button.dataset.from||'')===model.filters.yearFrom&&(button.dataset.to||'')===model.filters.yearTo));
   }
@@ -438,7 +443,11 @@ const CatalogSearch=(()=>{
     view.sort?.addEventListener?.('change',event=>this.setSort(event.target.value));
     const genre=field('genre');
     if(genre&&!(genre.options?.length>1))genre.innerHTML='<option value="">Все жанры</option>'+GENRES.map(name=>`<option value="${name}">${name}</option>`).join('');
-    for(const name of TOGGLES)field(name)?.addEventListener?.('click',()=>this.setFilters({[name]:model.filters[name]?'':'1',...(EXCLUDES[name]&&!model.filters[name]?{[EXCLUDES[name]]:''}:{})}));
+    for(const name of SWITCHES)field(name)?.addEventListener?.('click',()=>this.setFilters({[name]:model.filters[name]?'':'1'}));
+    field('shows')?.addEventListener?.('click',event=>{
+     const value=event.target?.closest?.('button')?.dataset.value;
+     if(value!==undefined)this.setFilters({archive:value==='archive'?'1':'',soon:value==='soon'?'1':''});
+    });
     // A year preset fills the two inputs, which stay editable. Both empty («Любой») is no year filter.
     panel?.querySelector?.('[data-catalog-year-presets]')?.addEventListener?.('click',event=>{
      const button=event.target?.closest?.('button');

@@ -50,7 +50,7 @@ Two **disjoint sets of films**, selected by `shortlist=`:
 ## Shared sidebar behaviour (AIR-1106)
 
 - **«Просмотр»** reads «Все / Не смотрел / Смотрел» on the main page, `/films` and `/guide`; each page keeps its logic and address values (`viewing=new|rewatch`, `cseen=no|yes`, the guide's `watched` filter).
-- **On or off is a switch** (`.f-switch`, `public/filters.js`): «Начатые», «Последний шанс», «Особо жду» and «Показывать фильмы без показов» on the main page; «Только Watchlist», «Особо жду» and «Начатые» on `/films`; «Особо жду» on `/guide`. «В Watchlist» on `/guide` stays three-state.
+- **On or off is a switch** (`.f-switch`, `public/filters.js`): «Начатые», «Последний шанс», «Особо жду» and «Показывать фильмы без показов» on the main page; «Только Watchlist», «Особо жду» and «Начатые» on `/films`; «Особо жду» on `/guide`. «Watchlist» on `/guide` stays three-state («Все / В списке / Не в списке»). «Показы» on `/films` is one segmented control, «Все / Есть в архиве / Скоро» (`carchive`, `csoon`; an address with both reads as «Есть в архиве»).
 - **«Сбросить»** is on all three sidebars and carries the number of selected filters, «Сбросить (N)». The search text, period and order are not counted; the two ends of a year range are one filter. On `/films` and `/guide` it is disabled with nothing selected; on the main page it stays enabled while the address still carries any filter, search, period or order. On `/guide` it clears the three filters and keeps the channel. The collapsed sidebar on a phone says «выбрано: N».
 
 ## «Моя оценка» (own rating range)

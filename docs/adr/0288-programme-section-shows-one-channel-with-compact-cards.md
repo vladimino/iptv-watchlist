@@ -70,7 +70,6 @@ Owner feedback: with the categories closed the selected channel could not be tol
 The owner accepted one mockup for the filter sidebars of the main page, «Фильмы» and «Программа». For this section it amends decision 2 and the filter part of «Kept from ADR 0285 Amendment 1»:
 
 - The filter «Просмотрено: Все / Да / Нет» is named «Просмотр» with the values «Все / Не смотрел / Смотрел». The `watched` fact, what each value matches and the stored choice are unchanged.
+- The filter «В Watchlist: Все / Да / Нет» is named «Watchlist» with the values «Все / В списке / Не в списке». The `watchlist` fact, what each value matches and the stored choice are unchanged.
 - «Особо жду» is an on/off switch instead of «Все / Да». Its meaning and `anticipated=1` are unchanged.
 - The sidebar has «Сбросить», with the number of selected filters. It clears the three filters and keeps the selected channel. The phone button says that number too.
-
-«В Watchlist» stays «Все / Да / Нет».

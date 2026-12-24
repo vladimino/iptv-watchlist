@@ -91,7 +91,7 @@ run('enrichmentUnavailable=true;render()');assert.equal(nodes.get('#empty h2').t
 run('enrichmentUnavailable=false;enrichment=saved;ratingsLoaded=true;render()');
 assert.deepEqual(buttons.map(b=>b.disabled),[false,false,false,false,false,false,false]);
 assert.equal(nodes.get('#empty h2').textContent,'Таких фильмов не найдено');
-assert.match(nodes.get('#filter-summary').textContent,/^выбрано: 1 · .* · Моя оценка: 4 и выше/,'filter summary counts and names the rating range');
+assert.equal(nodes.get('#filter-summary').textContent,'выбрано: 1','the collapsed button says how many filters are chosen');
 assert.equal(Number.parseInt(nodes.get('#result-count').textContent),4,'the count reads the same filtered set');
 assert.deepEqual(Array.from(run('buildShortlist(visibleFilms(),"available").map(x=>x.film.id)')).every(id=>['numeric-string','r40','r45','r50'].includes(id)),true,'the shortlist is drawn from the same set');
 
