@@ -2890,7 +2890,7 @@ function footerMetadataProjection(metadata){
 async function footerViewIndex(env,docs){
  // ADR 0183 / AIR-558: the index is always derived from D1 and the raw object is never read. The authority is checked again after the read.
  // Live Ratings overlay: PK IN of the published keys that were actually read (overlayFindsRatings), then
- // overlayFactView of the fact-bearing `personal_fact` rows so collection totals stay live when the EPG pin
+ // overlayFactView of the fact-bearing Personal rows so collection totals stay live when the EPG pin
  // failed and programme/watchlist are absent. A world without viewItems keeps derivedViewIndex.
  let derived;
  if(docs&&typeof overlayFindsRatings==='function'&&typeof findsRatingsOverlayReady==='function'&&findsRatingsOverlayReady()){
