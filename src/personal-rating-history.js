@@ -1,8 +1,8 @@
 // AIR-996 (ADR 0246 decisions 5 and 6, ADR 0216 decision 6a). The rating events and the current rating of ONE canonical Film for the multi-alias history, from the indexed relational rows
 // (`personal_rating_history` and `personal_fact` by `film_id`). The frozen documents (`links.json`, `films/<factKey>.json`) and `ratings_view` stopped moving at the Stage A flip, so a rating written after it exists only here.
 //
-// One authority at a time, named by the Stage A marker of the same statement: no recorded flip answers `legacy` (the caller keeps the document evidence); open at the flip generation answers `open`; a recorded flip that
-// is held or moved is typed `unavailable` and never falls back to the documents.
+// One authority at a time, named by the Stage A marker of the same statement: no recorded flip answers `legacy` (the caller reports the Personal part unavailable); open at the flip generation answers `open`; a recorded flip that
+// is held or moved is typed `unavailable`. Nothing falls back to the documents.
 //
 // ONE statement captures the markers, the fact rows, the open-observation level and the history rows; `after()` runs it again and the read stands only when nothing moved. The facts and the coverage come from the one
 // typed derivation of `personal-aggregate.js`. The ratings authority row is part of the capture because the Diary source of the same history is gated by it: a move between the reads is caught by this fence.
@@ -16,7 +16,7 @@ const COLUMNS='origin_film_id,entry_kind,occurrence,recorded_at,value,observed_a
 export const PERSONAL_RATING_HISTORY_SQL=PERSONAL_AGGREGATE_SQL
  +",(SELECT json_group_array(json_array(n,mode,cutover,generation)) FROM (SELECT COUNT(*) AS n,MAX(mode) AS mode,MAX(cutover) AS cutover,MAX(generation) AS generation FROM ratings_domain_authority WHERE id=1)) AS ratings"
  +',(SELECT json_group_array(json_array('+COLUMNS+')) FROM (SELECT '+COLUMNS+' FROM personal_rating_history WHERE film_id=? ORDER BY recorded_at,event_id LIMIT ?)) AS history';
-// Only the absence of the marker table itself means that no flip can be recorded. Any other schema difference is a failed read, never a reason to serve the frozen documents.
+// Only the absence of the marker table itself means that no flip can be recorded. Any other schema difference is a failed read, never a reason to answer `legacy`.
 const NO_MARKER=/no such table: (?:main\.)?personal_stage\b/i;
 const parse=value=>typeof value==='string'?JSON.parse(value):value;
 const digestOf=value=>'sha256:'+sha256Hex(JSON.stringify(value));

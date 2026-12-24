@@ -412,7 +412,7 @@ async function readOpenHistory(resolution,budget,sources,page,set,ratings,person
  };
  let built=build();
 
- // The tokens. Fact records are bound through the coverage token (their etags are in it), so a changed record is `coverage_changed`; the sources digest
+ // The tokens. The sources digest
  // holds the objects the caller read. Version evidence is page-local and is deliberately not part of the cursor binding (below).
  const tokens={
   survivor:digestOf(resolution.filmId),
@@ -468,7 +468,7 @@ async function readOpenHistory(resolution,budget,sources,page,set,ratings,person
   if(event.version.status!=='linked')versionProblem=true;
  }
  // E1: every source token, version evidence included, is read back AFTER all reads through the same counted, bounded read interface, and the shared ratings
- // fence (which fences the fact records) runs AFTER that phase, so a document that moves during the readback is caught. A budget error of the readback is the
+ // fence runs AFTER that phase, so a document that moves during the readback is caught. A budget error of the readback is the
  // typed `budget_exceeded` (it propagates), never a "move"; a readback that differs from what was read is `generation_moved`.
  const expected=plain([...list,...checks]);
  const readback=await sources.recheck(expected,{budget,limits:HISTORY_SOURCE_LIMITS.recheck});
