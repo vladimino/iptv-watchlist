@@ -513,3 +513,25 @@
 .admin-film-read:focus{outline:2px solid var(--lime);outline-offset:2px}
 .admin-film-read{overflow-wrap:anywhere}
 @media(max-width:800px){.admin-film-read button{width:100%}}
+.import-card{max-width:640px}
+.import-card[hidden],#import-loading[hidden]{display:none}
+.import-card h2{font-size:22px;letter-spacing:-.3px;margin:0 0 14px}
+.import-hint{margin:0 0 14px}
+.import-actions{display:flex;flex-wrap:wrap;gap:10px}
+.import-actions .admin-more,.import-actions .admin-refresh{width:auto;min-height:44px;margin:0}
+.import-actions button:disabled{opacity:.5;cursor:default}
+.import-file-name{margin:10px 0 0;overflow-wrap:anywhere}
+.import-file-name:empty{display:none}
+.import-last{margin:14px 0 0;font-size:14px}
+.import-bar{height:10px;border-radius:5px;background:#242b24;overflow:hidden}
+.import-bar span{display:block;height:100%;background:var(--lime)}
+.admin-card .import-rows{margin:14px 0 0}
+.admin-card .import-rows div{display:flex;justify-content:space-between;gap:12px}
+.import-rows dd{text-align:right;font-variant-numeric:tabular-nums}
+.import-unknown{margin:14px 0 0}
+.import-unknown p{margin:0}
+.import-unknown summary{cursor:pointer;min-height:44px;display:flex;align-items:center;color:var(--lime)}
+.import-unknown ul{margin:0;padding-left:18px;font-size:14px}
+.import-unknown li{margin:0 0 8px}
+.import-unknown li span{display:block;color:var(--muted)}
+.import-card>.import-actions{margin-top:16px}

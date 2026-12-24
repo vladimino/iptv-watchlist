@@ -46,6 +46,7 @@ These pages describe maintained operational boundaries under [authorization leve
 - [`film.personal_updated_at`, migration 0096: applied 23 Dec 23:48 UTC, backfill pending (AIR-1035)](film-personal-updated-0096-apply.md)
 - [Retirement of `ratings_view` and `ratings_document`, migration 0103: applied (AIR-1040). Do not re-apply](ratings-tables-retirement-0103-apply.md)
 - [Favourite channels table, migration 0102: applied (AIR-1096). Do not re-apply](channel-favourite-0102-apply.md)
+- [Import a Letterboxd archive from the Admin](letterboxd-archive-import.md)
 - [Letterboxd archive import tables, migration 0101: applied (AIR-1077). Do not re-apply](letterboxd-archive-import-0101-apply.md)
 - [Enrichment occupancy stream index, migration 0100: applied (AIR-946). Do not re-apply](catalog-enrichment-occupancy-index-0100-apply.md)
 - [Notification Center stage 1 tables, migration 0099: applied 24 Dec 12:17 UTC (AIR-1069). Do not re-apply](notification-center-0099-apply.md)

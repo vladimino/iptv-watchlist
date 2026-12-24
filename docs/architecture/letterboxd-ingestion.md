@@ -79,13 +79,13 @@ After the Diary facts are durable, an ordinary Ratings step checks up to three u
 
 ## Owner archive preview (no write)
 
-**Accepted ([ADR 0066](../adr/0066-ephemeral-letterboxd-archive-preview.md)).** The owner checks an account export from `/admin/letterboxd` before any import. The archive travels in one same-origin POST under the existing Access session, lives only in that request and is never stored; the Worker reads single named R2 objects through a get-only wrapper and answers with a bounded proposal. There is no apply step on this path. A confirmed write is a later request, below, and the CLI import stays the separately approved [baseline route](../runbooks/letterboxd-baseline-import.md). Contract: [admin API](../reference/api/admin.md#letterboxd-archive-preview-post-apiadminletterboxd-archivepreview).
+**Accepted ([ADR 0066](../adr/0066-ephemeral-letterboxd-archive-preview.md)).** A caller of the preview route checks an account export without writing; no admin page calls it. The archive travels in one same-origin POST under the existing Access session, lives only in that request and is never stored; the Worker reads single named R2 objects through a get-only wrapper and answers with a bounded proposal. There is no apply step on this path. A confirmed write is a later request, below, and the CLI import stays the separately approved [baseline route](../runbooks/letterboxd-baseline-import.md). Contract: [admin API](../reference/api/admin.md#letterboxd-archive-preview-post-apiadminletterboxd-archivepreview).
 
 ```mermaid
 sequenceDiagram
     autonumber
     actor Owner
-    participant Page as /admin/letterboxd<br/>(tab memory only)
+    participant Page as Caller<br/>(no admin page)
     participant Access as Cloudflare Access
     participant Worker as Worker preview route
     participant R2 as Authoritative R2
@@ -127,7 +127,7 @@ flowchart LR
   R[Diary feed read] -->|takes a viewing from a day entry| P
 ```
 
-Contract: [import job](../reference/integrations/letterboxd-export.md#import-job). The preview and confirmed apply below keep working until AIR-1081.
+Contract: [import job](../reference/integrations/letterboxd-export.md#import-job). The owner page `/admin/letterboxd` uses only this path ([the page](../reference/api/admin.md#the-import-page)). The preview and confirmed apply routes below still exist and have no page.
 
 ## Confirmed archive apply
 
@@ -137,7 +137,7 @@ Contract: [import job](../reference/integrations/letterboxd-export.md#import-job
 sequenceDiagram
     autonumber
     actor Owner
-    participant Page as /admin/letterboxd<br/>(tab memory only)
+    participant Page as Caller<br/>(no admin page)
     participant Access as Cloudflare Access
     participant Worker as Worker apply routes
     participant R2 as Authoritative R2
