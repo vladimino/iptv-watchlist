@@ -464,9 +464,10 @@ export async function casOwned(env,key,empty,apply,{extra:callerExtra=[],admissi
 }
 
 // AIR-1039: the `ratings_view` projection is retired. The D1 domain owns the projection and there is nothing to write: the answer only tells
-// the facts pipeline that no other projection applies. The personal facts are read from `personal_fact`.
+// the facts pipeline that no other projection applies. A recorded Stage A flip that is not open still refuses the writer. The personal facts are read from `personal_fact`.
 export async function projectView(env){
  const gate=await requireOpen(env);
+ if(gate.open)await stageAOpen(gate.db).catch(error=>{throw failed('ratings_domain_fence',error);});
  return {owned:gate.open,changed:0};
 }
 
