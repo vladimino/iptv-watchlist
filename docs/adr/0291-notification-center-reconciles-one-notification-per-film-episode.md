@@ -23,6 +23,16 @@ Facts verified on `main` while writing:
 
 ## Decision
 
+**Delivery stages (owner direction, 24 December 2026).** Notifications for already built components come first. **Person subscriptions do not exist today: they are new functionality**, designed in this record and delivered second.
+
+| Stage | Scope | Contains no |
+| --- | --- | --- |
+| 1 | Inbox, history page, settings; kinds `anticipated` and `find`; five tables | Person table, Person kind in settings or UI, Person routes, Person bell |
+| 2 | New Person bell (subscription storage, API, UI) together with the `person` reason; its own additive migration | change to stage 1 tables |
+| Later | `rare` (section 8) | |
+
+Every `person` rule below applies from stage 2 only.
+
 ### 1. Unit: one notification per (Film, availability episode)
 
 A notification belongs to one Film and one episode. Reasons are rows under it and are appended as they become true. No notification per show, channel, person or sync.
@@ -94,7 +104,7 @@ A reason is added to the Film's current episode only while the Film has a known 
 - **Consumption and unsubscribe.** A new viewing or a removed subscription stops new reasons at the next pass. Existing notifications and reasons stay. A new bell subscription has a new epoch and never notifies about an already open episode.
 - **Subscribing to a Person** notifies at once about their unwatched Films already in the programme, one notification per Film episode. The POST commits the subscription and then runs the same step for that Person, best effort; the hourly pass is the retry, so no pending marker is needed. The POST step never writes `notification_pass` (`baseline_at` or `last_success_at`): only a full hourly pass does, so a subscription cannot complete the baseline or hide a pause. The condition is a state, so a late credit for a Film already listed notifies too. Where the Film already has a notification for the episode, the reason is appended to it. The unique reason key makes retries harmless, and **unsubscribing and subscribing again repeats nothing** in the same episode. Before the baseline, or when the last pass is older than 48 hours, the POST run does nothing and the next passes do the work.
 - **Disable and re-enable** a type: no reasons while disabled. For `anticipated`, `find` and `rare`, re-enabling moves `enabled_at` to now, so nothing is backfilled. For `person`, re-enabling notifies about subscribed Persons' unwatched Films then in the programme that have no such reason yet.
-- All three available types are **on by default** (owner decision); a missing setting row means enabled.
+- Every available type is **on by default** (owner decision): two in stage 1, `person` from stage 2; a missing setting row means enabled.
 
 ### 5. First launch and pauses
 
@@ -116,16 +126,16 @@ The badge counts unread notifications, not Films, shows or reasons.
 
 ### 7. Persistence
 
-Additive tables; no migration number is assigned by this record. Names are indicative.
+Additive tables; no migration number is assigned by this record. Names are indicative. Stage 1 has five tables; stage 2 adds `person_subscription` in its own migration. `kind` columns carry no `CHECK` list, so stage 2 alters no stage 1 table.
 
 | Table | Key and content | Why it cannot be computed |
 | --- | --- | --- |
 | `film_show_episode` | `film_id`; `episode_at`, `silent`, `last_show_start_ms`, `merged_episode_ats` (nullable, set only by a merge) | Stable episode identity, the launch baseline and late reasons. Recomputing it needs an unbounded history that nothing promises to keep. No copy of shows |
 | `notification` | id; unique (`film_id`, `episode_at`); `created_at`, `read_at` | Kept indefinitely; independent of shows and subscriptions |
 | `notification_reason` | (`notification_id`, `kind`, `subject_id`); `added_at`, `details_json` | Historical truth: the person, the rating and confidence, the first known show at that moment |
-| `person_subscription` | `person_id`; `subscribed_at` | Owner intent |
 | `notification_setting` | `kind`; `enabled`, `enabled_at` | Owner intent |
 | `notification_pass` | one row; `baseline_at`, `last_success_at` | Baseline marker and pause detection; no other fact records that the step ran |
+| `person_subscription` (stage 2) | `person_id`; `subscribed_at` | Owner intent |
 
 No foreign key to `film` or `person`. **Merges** need no hook: the pass and the readers resolve `film_redirect` and `person_redirect` (bounded) and look up episode rows and notifications across the retired ids, so a merge does not reopen an episode or repeat a reason. **Two episode rows** of one surviving Film are combined by the pass, in one batch, into **one effective current episode** on the survivor's row, and the retired rows are deleted. `last_show_start_ms` is the maximum; `episode_at` and `silent` come from the row that held that maximum (on a tie, silent wins, then the earlier time). The other rows' `episode_at` values are kept in `merged_episode_ats` on the survivor's row. A reason is appended to, and never repeated across, the family's notifications for `episode_at` or any of those values. **Opening the next episode clears `merged_episode_ats`**, so a retired episode never suppresses a later one. Two notifications that already existed for two ids stay as history. A Person split leaves the subscription with the surviving id. **Publications** that replace or delete show rows do not touch any of these tables. If a pruning writer for old generations is ever added, it must keep at least the gap window.
 
@@ -133,7 +143,7 @@ Rows grow with Films ever seen (tens of thousands) and notifications (a few a da
 
 ### 8. Rare guest
 
-Designed now, enabled later (owner decision). History starts about 3 November 2026 and film ids on 8 December, too short to call anything rare. An episode row holds only the current episode and the last known show, enough to tell how long the last gap was. It **cannot** derive a share of days with availability or the number of independent episodes and accumulates neither; if the calibration needs them, their source is part of that later design. The reason will fire when a Watchlist Film opens an episode after at least *N* covered days, and may say «впервые за N дней» only when both ends are known. *N*, a minimum history length and any share-of-days criterion are **not chosen here**; they need a short owner-agreed research brief on real data. Until then no code evaluates this kind and the settings show it as unavailable.
+Designed now, enabled later (owner decision). History starts about 3 November 2026 and film ids on 8 December, too short to call anything rare. An episode row holds only the current episode and the last known show, enough to tell how long the last gap was. It **cannot** derive a share of days with availability or the number of independent episodes and accumulates neither; if the calibration needs them, their source is part of that later design. The reason will fire when a Watchlist Film opens an episode after at least *N* covered days, and may say «впервые за N дней» only when both ends are known. *N*, a minimum history length and any share-of-days criterion are **not chosen here**; they need a short owner-agreed research brief on real data. Until then no code evaluates this kind and no setting shows it.
 
 ### 9. API
 
@@ -142,12 +152,14 @@ Designed now, enabled later (owner decision). History starts about 3 November 20
 | `GET /api/notifications?cursor=` | Newest first, keyset (`created_at`, id); unread count; each item has its reasons, the current canonical title and **current** availability from the by-film reader, or `unknown`. No write |
 | `POST /api/notifications/{id}/read` `{read}` | Set or clear `read_at`; idempotent |
 | `POST /api/notifications/read-all` `{upTo}` | Read every notification not newer than `upTo` |
-| `GET`/`POST /api/notification-settings` | Read or change a type |
-| `GET`/`POST /api/person-subscriptions` | Read or set the Person bell |
+| `GET`/`POST /api/notification-settings` | Read or change a type; stage 1 accepts only `anticipated` and `find` |
+| `GET`/`POST /api/person-subscriptions` (stage 2) | Read or set the Person bell |
 
 All routes are owner-only behind the existing Access boundary. GET and HEAD stay read-only and join the ADR 0107 audit. No MCP tool, Event, email or push.
 
 ### 10. UI mockups
+
+Parts marked «stage 2» do not exist in stage 1.
 
 Desktop header, the bell to the right of the navigation:
 
@@ -156,7 +168,7 @@ Desktop header, the bell to the right of the navigation:
                                                         ┌──────────────────────────────┐
                                                         │ Уведомления     Все прочитать│
                                                         │ ● Дюна: часть третья         │
-                                                        │   Особо жду · Вильнёв        │
+                                                        │   Особо жду                  │
                                                         │   Скоро · 2 ч назад      [✓] │
                                                         │ ○ Название фильма            │
                                                         │   Находка: прогноз 4.5       │
@@ -172,7 +184,7 @@ History page `/notifications`:
 24 декабря
  ● [постер]  Дюна: часть третья                      [Прочитано]
              Особо жду
-             Режиссёр: Дени Вильнёв · добавлено позже
+             Режиссёр: Дени Вильнёв · добавлено позже   (stage 2)
              Доступно сейчас
 23 декабря
  ○ [постер]  Название фильма                       [Непрочитано]
@@ -181,7 +193,7 @@ History page `/notifications`:
                          [Показать ещё]
 ```
 
-Person page and «Люди» list:
+Person page and «Люди» list (stage 2, new):
 
 ```text
 Дени Вильнёв            [🔔]   ← «Сообщать о фильмах в программе»
@@ -192,9 +204,8 @@ Settings (a section of the history page):
 
 ```text
 [✓] Особо жду
-[✓] Любимые персоны
 [✓] Исключительная находка
-[ ] Редкий гость — появится, когда накопится история
+[✓] Любимые персоны          (stage 2)
 ```
 
 Mobile: the bell and badge stay in the header; a tap opens the list as a full-width sheet, one column, the same actions.
@@ -235,11 +246,13 @@ One pass an hour reads the whole programme window and resolves its identities: u
 
 ## Test matrix
 
+Stage 1 runs every row without its Person cases, and checks that no Person kind, route or control exists. Stage 2 adds them, plus: absent table is inert, and enabling with no subscription emits nothing.
+
 | Area | Cases |
 | --- | --- |
 | Episode | future show first; last show 1 January and a 9 January publication listing 16 January opens one; 13 and 14 covered days; failed, withheld, unreplayed and pre-0091 generations; repeat sync; stored show inside the gap; late binding; stale attachment; subscription between publication and tick; merged rows; DST day boundary |
 | Baseline | first pass emits nothing on a `partial` window; `unavailable` writes nothing; settings POST before the first tick does not mark the baseline done; late prediction and late attachment in the baseline generation; the accepted leak; disable and re-enable |
-| Person subscribe | notifies for Films already listed, including silent rows; watched excluded; appends to an existing read notification without unread; POST run fails and the tick completes; double POST; unsubscribe and subscribe again repeats nothing; late credit; POST step leaves `notification_pass` unchanged, before the baseline and after a 48-hour pause; merged rows |
+| Person subscribe (stage 2) | notifies for Films already listed, including silent rows; watched excluded; appends to an existing read notification without unread; POST run fails and the tick completes; double POST; unsubscribe and subscribe again repeats nothing; late credit; POST step leaves `notification_pass` unchanged, before the baseline and after a 48-hour pause; merged rows |
 | Merged family | A merged into B: no repeat for either id's current episode; B's next episode notifies again |
 | Pause | pass older than 48 h rebaselines silently after flag off and on, outage and unavailable reader; 47 h does not |
 | Reasons | several in one pass; appended later; 4.5 medium, 4.0 high, 4.0 medium; late prediction; late credit; actor and director; find once ever; rare never fires |
@@ -247,16 +260,26 @@ One pass an hour reads the whole programme window and resolves its identities: u
 | Identity | Film merge and Person merge or split before and after a notification |
 | Feed | read, unread, mark all with a newer arrival, pagination, cross-device, current availability unknown, GET write audit, mobile and desktop |
 
-## Implementation plan (atomic; no cards are created by this record)
+## Implementation plan and rollout (atomic; no cards are created by this record)
 
-1. Migration and schema contract for the six tables (number assigned by the owner; apply is a separate operation).
-2. Episode and reason engine, offline and inert behind the flag, including the silent rebaseline after a pause, with the episode, reason and pause tests.
+**Stage 1**
+
+1. Migration and schema contract for the five tables (number assigned by the owner; apply is a separate operation).
+2. Episode and reason engine for `anticipated` and `find`, offline and inert behind the flag, including the silent rebaseline after a pause, with the episode, reason and pause tests.
 3. Cost measurement of one pass on a safe copy and a read-only estimate of expected volume.
-4. Read and mutation routes, GET audit, API reference.
+4. Feed, read and settings routes, GET audit, API reference.
 5. Inbox, history page and settings UI.
-6. Person bell.
-7. Activation: owner-approved flag, baseline pass, readback; then flag removal.
-8. Later: rare-guest research brief, then its own change.
+6. Activation: owner-approved `NOTIFICATIONS` flag, baseline pass, readback; then flag removal.
+
+**Stage 2 (new functionality)**
+
+7. Additive migration for `person_subscription`, numbered and applied separately. While the table is absent the Person routes answer unavailable, no bell is shown and the pass skips the kind; a deploy activates nothing.
+8. Person subscription routes, the `person` reason and the POST step, with the Person tests.
+9. Person bell and the settings entry.
+
+Stage 2 cannot flood when enabled: the table starts empty, so no `person` reason can exist until the owner subscribes, and then only for that Person's unwatched Films in the programme. It needs no rebaseline. Rollback is a code revert; rows stay.
+
+**Later:** rare-guest research brief, then its own change.
 
 ## Owner decisions
 
@@ -266,9 +289,10 @@ Product Owner, 24 December 2026 (decisions on the design, not the ADR-specific a
 2. A Person notification is about the Film being in the programme, and subscribing to a Person notifies at once about their Films already there. The Film bell stays silent for shows already listed.
 3. Favourite Persons: unwatched Films only.
 4. A reason appended to a read notification leaves it read, marked «добавлено позже».
-5. The three available types are on by default.
+5. The available types are on by default.
 6. Exceptional find: rating ≥ 4.5, or 4.0 with high confidence.
 7. Rare guest: designed now, enabled later.
+8. Notifications for already built components come first; Person subscriptions are new functionality and follow in stage 2.
 
 ## Evidence
 

@@ -342,4 +342,4 @@ A bell toggle on programme cards, Finds cards, the «Программа» cards 
 
 ## Proposed (not accepted, not implemented): Notification Center ([ADR 0291](../adr/0291-notification-center-reconciles-one-notification-per-film-episode.md))
 
-An Inbox icon with an unread badge in the header, a short list, a `/notifications` history page with type settings, and a bell on the Person page and the «Люди» list. The feed is a read-only GET over stored notifications with current availability computed per `film.id`; read state changes only by explicit POST. It is separate from Events.
+An Inbox icon with an unread badge in the header, a short list, a `/notifications` history page with type settings. A second stage adds new functionality: a Person bell on the Person page and the «Люди» list. The feed is a read-only GET over stored notifications with current availability computed per `film.id`; read state changes only by explicit POST. It is separate from Events.
