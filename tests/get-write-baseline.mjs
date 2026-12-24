@@ -49,6 +49,8 @@ export const MCP_READ_TOOLS={
 };
 // Arguments of the /mcp/site and /mcp/ops read tools that need them, keyed "<path> <tool>".
 export const MCP_PUBLICATION_ARGUMENTS={
+ '/mcp/site film_get':{filmId:'tmdb_42'},'/mcp/site film_history':{filmId:'w1'},'/mcp/site film_prediction':{filmId:'tmdb_42'},
+ '/mcp/site person_get':{personId:'tmdb_person:1'},'/mcp/site person_filmography':{personId:'tmdb_person:1',status:'unmarked',minPredictedRating:4},
 };
 export const MCP_WRITE_TOOLS=['prediction_batch_start','prediction_batch_submit','prediction_batch_hold','prediction_heartbeat','prediction_complete','discovery_workflow_rollover','epg_workflow_rollover','watchlist_membership_operator','producer_chain_operator','person_search_index_operator'];
 

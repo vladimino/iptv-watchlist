@@ -3234,6 +3234,10 @@ export const FILES={
  "mcp-publications.mjs": {
   "suite": "core"
  },
+ "mcp-site-films.mjs": {
+  "suite": "core",
+  "note": "AIR-1086: the Film, Person and taste tools of /mcp/site through the built Worker: parity with the site reads, the unwatched 4+ scenario, typed refusals, no write."
+ },
  "mcp-tool-call-log.mjs": {
   "suite": "core"
  },
