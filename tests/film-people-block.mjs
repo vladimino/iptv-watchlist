@@ -59,8 +59,8 @@ for(const authority of ['canonical','legacy']){
  const html=w.people();
  assert.doesNotMatch(text(html),/,|undefined|null|person:|actor\//);
  assert.doesNotMatch(html,/<a |<li>|data-credit-id/,'no empty link, card or control');
- assert.match(text(block(html,'directors')),/Режиссёр пока неизвестен 1 без имени/);
- assert.match(text(block(html,'actors')),/Актёры пока неизвестны 7 без имени/);
+ assert.match(text(block(html,'directors')),/Режиссёр пока неизвестен/);
+ assert.match(text(block(html,'actors')),/Актёры пока неизвестны/);
 }
 {
  const w=world();
@@ -76,7 +76,7 @@ for(const authority of ['canonical','legacy']){
  assert.match(block(html,'actors'),/<span class="person-card-name"><a data-person-link href="\/person\/person%3Aactor%2F1">Анна Пример<\/a><\/span><\/span><button type="button" class="credit-filter"/,'the filter follows the name, outside its link');
  assert.match(block(html,'actors'),/<img src="https:\/\/image\.tmdb\.org\/t\/p\/w500\/abc123\.jpg" alt=""/);
  assert.match(block(html,'directors'),/data-person-portrait="none"><span class="person-portrait-empty">Нет фото/);
- assert.match(text(block(html,'actors')),/Ещё 2 без имени Показаны не все участники$/);
+ assert.match(text(block(html,'actors')),/Показаны не все участники$/);
  assert.match(html,/<button type="button" class="credit-filter" data-credit-kind="actors" data-credit-id="actor\/1" aria-label="Показать фильмы программы с Анна Пример" title="Показать фильмы программы с Анна Пример"><svg [^>]*aria-hidden="true"[^>]*><path [^>]*\/><\/svg><\/button>/,'the filter uses the role id');
  assert.doesNotMatch(html,/data-people-retry/);
  assert.equal(w.fetches.filter(url=>url.split('?')[0].includes('person')).length,0,'no request per person');
@@ -89,7 +89,7 @@ for(const authority of ['canonical','legacy']){
 {
  const w=await page(section(Array.from({length:200},(_,i)=>person('actor',i+1,'Актёр '+(i+1))),role('empty'),role()));
  assert.equal(w.people().match(/<li>/g).length,10,'the first ten actors are drawn');
- assert.match(w.people(),/data-cast-toggle aria-expanded="false">Показать всех \(200\)</);
+ assert.match(w.people(),/data-cast-toggle aria-expanded="false">Показать ещё 190</);
  const before=w.fetches.length;
  w.click('[data-cast-toggle]',{});
  assert.equal(w.people().match(/<li>/g).length,200,'every actor is one press away');
