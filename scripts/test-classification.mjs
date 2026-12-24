@@ -944,6 +944,14 @@ export const FILES={
   "suite": "core",
   "note": "AIR-1057. Numbered 0097 Discovery archive head columns: design DDL equality, pin, refusals (version 95, partial schema, repeat, missing trigger, table, marker row or 0096 object), populated marker preserved, constraints, defaults r2, no downgrade. Assignment is not an apply GO."
  },
+  "d1-migration-window-v104.mjs": {
+   "suite": "core",
+   "note": "AIR-1134. The shared operator window v104 to v105 for numbered 0105 (person subscriptions; 0104 must already be applied): pins and reference, status, one atomic apply, refusals before any write, lost-response classification."
+  },
+  "migration-0105-person-subscription.mjs": {
+   "suite": "core",
+   "note": "AIR-1134. Numbered 0105 person_subscription: refusals (version 103, missing contract, trigger or predecessor shape, taken name, repeat), one empty STRICT table only, no foreign key, constraints, no downgrade. Assignment is not an apply GO."
+  },
  "d1-migration-window-v103.mjs": {
   "suite": "core",
   "note": "AIR-1065. The shared operator window v103 to v104 for numbered 0104 (retire the legacy projector tables and the enrichment row of projection_run; 0103 must already be applied): pins and reference, status, one atomic apply, refusals before any write, live projection_run rows kept, lost-response classification."
