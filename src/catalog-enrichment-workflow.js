@@ -62,7 +62,9 @@ const WAIT_EVENT='kick';
 const MAX_ROUNDS=64;
 // One Workflow STEP is a bounded slice of the instance budget, not a whole drain: a step whose callback fails is retried by the platform from its start, so the work a failure can waste is one slice, and a slice ends at the platform's
 // own checkpoint. The instance still hands over at its own budget (BUDGET); a step that ends at its slice only continues in the next step of the same instance.
-export const STEP_BUDGET=Object.freeze({statements:2500,handoverAt:1500});
+// AIR-1013: the slice holds the name link of one long cast (about 100 statements a linked pair), so a Film does not refetch both lists and reload for each ~7 pairs. It stays below the instance budget: a failed attempt is charged
+// as a whole slice and the instance can still go on. The Person floor (AIR-1003, per step) doubles with the slice, so Persons keep their share. A statement is at most one D1 query (a batch is one), far under the platform's 10,000 subrequests per instance.
+export const STEP_BUDGET=Object.freeze({statements:4000,handoverAt:3000,personFloor:10});
 const MAX_WAIT_MS=24*3600000;
 const ID=/^ce-[a-z0-9-]{1,60}$/;
 
@@ -328,7 +330,7 @@ export async function run(rawEnv,payload,step,deps={}){
   // the remaining instance budget bounds this step; with less left than one step needs, the instance hands over without starting it
   const spent=spentNow();
   const remaining={...base,statements:base.statements-spent,handoverAt:base.handoverAt-spent};
-  const slice={...remaining,statements:Math.min(remaining.statements,stepBase.statements),handoverAt:Math.min(remaining.handoverAt,stepBase.handoverAt)};
+  const slice={...remaining,statements:Math.min(remaining.statements,stepBase.statements),handoverAt:Math.min(remaining.handoverAt,stepBase.handoverAt),...(stepBase.personFloor?{personFloor:stepBase.personFloor}:{})};
   // the round cap is a handover too: an instance that used all its rounds with work left hands it to a successor instead of retiring
   const exhausted=remaining.handoverAt<=0||remaining.statements-remaining.reserve<(base.stepEstimate||150)||round===MAX_ROUNDS-1;
   const result=exhausted?{stop:'handover',wakeAt:null,counts:{statements:0},instance:true}:await doStep('drain-'+round,async()=>{

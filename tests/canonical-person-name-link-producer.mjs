@@ -78,6 +78,17 @@ const quiet=async fn=>{const log=console.log,lines=[];console.log=line=>lines.pu
 const liveRow=file=>rows(file,"SELECT status,retry_at,reason,failures FROM catalog_enrichment_state WHERE part='credits' AND source='letterboxd' ORDER BY slot");
 async function prepared(){const w=await world();canonical(w);await step(w,upstream({}),at(10));return w;}
 
+// ---- the guarded writes of the link never wake the producer: their assertions only NAME anchor tables ----
+{
+ const w=await prepared();
+ let asked=0;globalThis.CatalogEnrichmentRunner={hasRunnable:async()=>{asked++;return false;},kick:async()=>{}};
+ try{
+  const [done]=await quiet(()=>step(w,upstream({lb:lbPage({actors:castOf(['Neo'])}),tm:tmdbOf(['Neo'])}),at(11),{parts:['credits']}));
+  assert.equal(done.report.nameLink.claimed,2,JSON.stringify(done.report));
+  assert.equal(asked,0,'neither the credit units nor the link wake for a guard');
+ }finally{delete globalThis.CatalogEnrichmentRunner;}
+}
+
 // ---- one step: an existing TMDB Person is joined, the others are claimed; the joined Person shows the Russian TMDB spelling ----
 {
  const w=await prepared();
