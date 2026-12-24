@@ -7,7 +7,7 @@
 **Related work:** [AIR-817](https://trello.com/c/Rqg2B3EJ) (D8b); neighbours that stay independent: [AIR-818](https://trello.com/c/FRFgtI1w) (D8c metadata), [AIR-897](https://trello.com/c/vdnOqIlv) (predictions O2/X2), [AIR-711](https://trello.com/c/f4Q3DTBX) (Stage 1 held)
 **Supersedes:** None. It **amends** the D8b credits-retirement criterion of [ADR 0244](0244-universal-film-enrichment-lifecycle-and-receipt-measured-provenance-accounting.md); the required-child set of [ADR 0228](0228-per-film-identity-isolation-in-the-canonical-producer-pass.md) decisions 9 and 11 and [ADR 0266](0266-producer-identity-quarantine-and-same-generation-repair.md) decision 3; the repair-lite plan shape of [ADR 0238](0238-canonical-producer-fast-recovery-on-the-existing-tick-and-unbounded-epoch-identity.md) as qualified by 0266; and [ADR 0211](0211-catalog-enrichment-producer.md) decision 2 mixed-occupancy freeze (“both namespaces → no credits written”; source never reopened for extras of another namespace). ADR 0219’s one-namespace **write** rule is unchanged.
 **Superseded by:** None
-**Amendment:** 2026-12-24, TMDB is the primary credits source (**Accepted**, Approval source: PENDING); see [the amendment](#amendment-2026-12-24-tmdb-is-the-primary-credits-source). It replaces the source preference of Decision 4.1.
+**Amendment:** 2026-12-24, TMDB is the primary credits source (**Accepted**, [Approval source](https://github.com/vladimino/iptv-watchlist/pull/2192#issuecomment-8043855211)); see [the amendment](#amendment-2026-12-24-tmdb-is-the-primary-credits-source). It replaces the source preference of Decision 4.1.
 
 ## Context
 
@@ -174,7 +174,7 @@ Code rollback after step 2 restores EPG emission only for new passes; stored C1 
 
 ## Amendment 2026-12-24: TMDB is the primary credits source
 
-**Status:** Accepted 2026-12-24 by the Product Owner. **Approval source:** PENDING.
+**Status:** Accepted 2026-12-24 by the Product Owner. **Approval source:** [PR 2192 comment](https://github.com/vladimino/iptv-watchlist/pull/2192#issuecomment-8043855211).
 
 **Decision.** For a Film with a trusted, non-conflicting, unretired TMDB **movie** id, TMDB is the primary credits source. Its credits do not wait for Letterboxd: neither for the Letterboxd page nor for the recorded agreement. A known identity disagreement still stops the Film. This replaces "Letterboxd when that source is applicable, otherwise TMDB" (Decision 4.1) and the agreement gate of [ADR 0211](0211-catalog-enrichment-producer.md) decision 2 for TMDB credits only. Core fields and titles are unchanged.
 
