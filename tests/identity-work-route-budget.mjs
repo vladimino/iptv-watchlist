@@ -14,6 +14,7 @@ import * as FilmPersonAuthority from '../src/film-person-authority.js';
 import {REQUEST_BUDGET, ROUTE_QUERY_RESERVE} from '../src/identity-work-archive-evidence-read.js';
 import {sqliteSync} from './sqlite-session.mjs';
 import {d1Standin} from './d1-standin.mjs';
+import {OPEN_C_SQL, EMPTY_MANIFEST_SQL, installStageC, seedAdmissionDoc} from './reservation-guard-fixture.mjs';
 
 const root = fs.mkdtempSync(path.join(process.env.TMPDIR || os.tmpdir(), 'iptv-route-budget-'));
 process.on('exit', () => {try {fs.rmSync(root, {recursive: true, force: true});} catch {/* best effort */}});
@@ -24,15 +25,12 @@ sqlite(file, files.map(name => fs.readFileSync('migrations/' + name, 'utf8')).jo
 const STAMP = '2026-12-02T10:00:00.000Z';
 const q = text => "'" + String(text).replace(/'/g, "''") + "'";
 const sha256 = text => createHash('sha256').update(text).digest('hex');
-const setDoc = (key, value) => {const body = typeof value === 'string' ? value : JSON.stringify(value); sqlite(file, 'DELETE FROM ratings_document WHERE key=' + q(key) + ';INSERT INTO ratings_document (key,part,body,etag,updated_at) VALUES (' + q(key) + ',0,' + q(body) + ',' + q(sha256(body)) + ',' + q(STAMP) + ')');};
 sqlite(file, "UPDATE ratings_domain_authority SET mode='d1', cutover='open', generation=3; UPDATE letterboxd_admission_authority SET mode='closed',generation=1; UPDATE letterboxd_admission_authority SET mode='d1',generation=2,activated_at='" + STAMP + "'");
 const SHA = 'a'.repeat(64);
 const KEY = 'letterboxd/imports/' + SHA + '/rated-candidates.json';
-const MANIFEST = 'letterboxd/imports/documents-manifest.json';
-const entry = key => ({key, etag: 'e', bytes: 2, sha256: sha256('{}')});
-const keys = [entry(KEY)];
-setDoc(KEY, {schemaVersion: 1, archiveSha256: SHA, candidates: {c1: {state: 'verified'}}});
-setDoc(MANIFEST, {schemaVersion: 1, complete: true, count: keys.length, keys, inventorySha256: sha256(JSON.stringify(keys))});
+await installStageC();
+sqlite(file, OPEN_C_SQL + EMPTY_MANIFEST_SQL);
+await seedAdmissionDoc(file, KEY, {schemaVersion: 1, archiveSha256: SHA, generatedAt: STAMP, candidates: {c1: {code: 'c1', state: 'pending', reason: null, name: 'F', year: 2001, historicalTmdb: null, tmdb: null, enrichment: null, rating: 4, chunk: 0, observedAt: STAMP, registeredAt: STAMP}}, checkpoint: {cursor: null, stopped: null}});
 
 const take = (source, name) => {const head = '^(?:async )?function ' + name + '\\('; const match = new RegExp(head + '[^\\n]*\\}$', 'm').exec(source) || new RegExp(head + '.*?^}', 'ms').exec(source); assert.ok(match, name + ' exists'); return match[0];};
 const workSource = fs.readFileSync('src/admin/identity-work.js', 'utf8');
