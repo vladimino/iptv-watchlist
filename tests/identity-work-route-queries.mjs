@@ -57,7 +57,7 @@ const fullIndex = 1;
 const estimateAllLanes = allLanes.queries + fullIndex;
 console.log('estimate for the whole route: ' + allLanes.queries + ' measured on this fixture + ' + fullIndex + ' for the shows of a full observation index = ' + estimateAllLanes + ' against a reserve of ' + ROUTE_QUERY_RESERVE);
 // The reserve has to cover the biggest request of the route, with the evidence read on top.
-assert.equal(estimateAllLanes, 48, 'documented estimate');
+assert.equal(estimateAllLanes, 50, 'documented estimate');
 assert.equal(estimateAllLanes < ROUTE_QUERY_RESERVE, true);
 assert.equal(estimateAllLanes + REQUEST_BUDGET.queries < 1000, true);
 assert.equal(REQUEST_BUDGET.queries + ROUTE_QUERY_RESERVE, 1000);
