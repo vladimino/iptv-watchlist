@@ -22,7 +22,7 @@
 // returns the shown prefix with typed `partial` (`cap_exhausted`) and the affected Films `incomplete`; nothing is truncated silently. The values below are
 // provisional tuning defaults, not product constraints: a caller may pass smaller ones (tests do), and a larger need is a measured change, not a gate.
 import {database,many,one,readAuthority,readBatch} from './film-person-authority.js';
-import {resolveFilmIdentityBatch,createStatementBudget,parseTypedFilmId,IDENTITY_MAX_FILMS,IDENTITY_MAX_REDIRECT_HOPS,IDENTITY_MAX_ROUNDS,captureGuardPayload,captureGuardSql,heldIdentityRead,identityOfSet,identitySetSpecs,IDENTITY_GATE_STATEMENTS,IDENTITY_SET_STATEMENTS} from './film-aggregate-resolver.js';
+import {resolveFilmIdentityBatch,createStatementBudget,parseTypedFilmId,IDENTITY_MAX_FILMS,IDENTITY_MAX_REDIRECT_HOPS,IDENTITY_MAX_ROUNDS,captureGuardPayload,captureGuardSql,heldIdentityRead,identityOfSet,identitySetSpecs,identitySetCapture,IDENTITY_GATE_STATEMENTS,IDENTITY_SET_STATEMENTS} from './film-aggregate-resolver.js';
 import {sha256Hex} from './sha256-sync.js';
 import {carryRunSql,effectiveRowsOf} from './published-epg.js';
 import {filmAvailability,AVAILABILITY_ARCHIVE_MS,AVAILABILITY_SOON_MS} from './domain/film-availability.js';
@@ -303,7 +303,6 @@ const WINDOW_STORED='SELECT DISTINCT s.canonical_film_id '+WINDOW_ROWS+' AND s.c
 const WINDOW_HEAD_SQL=MARKER_SQL+','
  +'EXISTS (SELECT 1 FROM published_epg_show WHERE programme_run_id='+PINNED_RUN+' AND source_lid IS NULL AND source_tmdb IS NULL) AS referenceLess,'
  +'EXISTS (SELECT 1 FROM published_epg_generation WHERE programme_run_id='+PINNED_RUN+' AND discovery_replayed_at IS NOT NULL) AS replayed';
-const WINDOW_RUNTIME={columns:',m.runtime AS runtime',join:' LEFT JOIN film_metadata m ON m.film_id=f.id'};
 // The accepted keys of every unattached row of the run, each branch covered by its partial index of decision 9.
 const RUN_UNATTACHED_SQL=['lid','tmdb'].map(name=>"SELECT '"+(name==='lid'?'letterboxd_lid':'tmdb_movie')+"' AS scheme,source_"+name+' AS value FROM published_epg_show WHERE programme_run_id='+PINNED_RUN+' AND canonical_film_id IS NULL AND source_'+name+' IS NOT NULL').join(' UNION ')+' LIMIT ?';
 // The ancestor caps of the by-film read: more Films than IDENTITY_MAX_FILMS behind one survivor (itself included), or an ancestor past IDENTITY_MAX_REDIRECT_HOPS.
@@ -378,13 +377,14 @@ export async function readAvailabilityWindow(env,{nowMs,asOfMs,rowMax=AVAILABILI
    [guide?GUIDE_HEAD_SQL:WINDOW_HEAD_SQL,[],'one'],
    [guide?GUIDE_ROWS_SQL:ROW_COLUMNS+' '+WINDOW_ROWS+' LIMIT ?',[...range,rowMax+1],'many'],
    [RUN_UNATTACHED_SQL,[rowMax+1],'many'],
-   ...identitySetSpecs(guide?GUIDE_STORED:WINDOW_STORED,range,rowMax,WINDOW_RUNTIME),
+   ...identitySetSpecs(guide?GUIDE_STORED:WINDOW_STORED,range,rowMax),
   ]);
  }catch(error){return refuse(/no such column/i.test(String(error?.message))?'availability_schema_absent':'canonical_read_unavailable');}
- const [head,rows,runUnattached,...identity]=answers,marker=markerOf(head);
+ const [head,rows,runUnattached,...identityAnswers]=answers,marker=markerOf(head);
  if(guide&&marker&&marker.mode==='d1'&&marker.cutover==='open'&&!marker.programmeRunId)return refuse('no_published_generation',{marker});
  if(!markerUsable(marker))return refuse('published_marker_invalid',{marker});
- if(answers.some(answer=>Array.isArray(answer)&&answer.length>rowMax))return refuse('window_truncated',{marker,caps:{rowMax}});
+ const identity=rows.length>rowMax||runUnattached.length>rowMax?null:identitySetCapture(identityAnswers,rowMax);
+ if(!identity)return refuse('window_truncated',{marker,caps:{rowMax}});
  const [,films,redirects]=identity;
  let identityOf;
  try{identityOf=identityOfSet(identity,gate.generation);}catch{return refuse('canonical_read_unavailable',{marker});}

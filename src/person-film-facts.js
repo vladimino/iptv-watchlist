@@ -106,20 +106,21 @@ export async function readPersonalMarks(env,filmIds){
  }catch{return new Map(filmIds.map(id=>[id,UNREAD_PERSONAL]));}
  return out;
 }
-export async function readWatchlistMarks(env,filmIds,authority){
+// `wholeSet` (AIR-1102) is for a caller with thousands of ids: the membership table (hundreds of rows) is read once and intersected here, instead of a probe per id.
+export async function readWatchlistMarks(env,filmIds,authority,{wholeSet=false}={}){
  const unread=()=>new Map(filmIds.map(id=>[id,null]));
  if(!filmIds.length||authority?.watchlist?.ok!==true)return unread();
  try{
-  const members=new Set((await many(database(env),'SELECT film_id FROM watchlist_film WHERE film_id IN (SELECT value FROM json_each(?))',[JSON.stringify(filmIds)])).map(row=>row.film_id));
+  const members=new Set((await (wholeSet?many(database(env),WATCHLIST_FILM_IDS_SQL):many(database(env),'SELECT film_id FROM watchlist_film WHERE film_id IN (SELECT value FROM json_each(?))',[JSON.stringify(filmIds)]))).map(row=>row.film_id));
   return new Map(filmIds.map(id=>[id,members.has(id)]));
  }catch{return unread();}
 }
-// The watched mark alone, as one set statement: true is the mark of watchedFilmSql, false is "no mark" (also on incomplete history coverage), null is unread.
+// The watched mark alone, as one set statement over the watched facts (never a probe per id), intersected here: true is the mark of watchedFilmSql, false is "no mark" (also on incomplete history coverage), null is unread.
 export async function readWatchedMarks(env,filmIds,authority){
  const unread=()=>new Map(filmIds.map(id=>[id,null]));
  if(!filmIds.length||authority?.personal?.ok!==true)return unread();
  try{
-  const watched=new Set((await many(database(env),'SELECT j.value AS film_id FROM json_each(?) j WHERE '+watchedFilmSql('j.value'),[JSON.stringify(filmIds)])).map(row=>row.film_id));
+  const watched=new Set((await many(database(env),WATCHED_FILM_IDS_SQL)).map(row=>row.film_id));
   return new Map(filmIds.map(id=>[id,watched.has(id)]));
  }catch{return unread();}
 }

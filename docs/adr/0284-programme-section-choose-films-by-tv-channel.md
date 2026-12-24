@@ -7,7 +7,7 @@
 **Related work:** [AIR-1009](https://trello.com/c/XVycwjvf); favourite channels are out of scope (separate card AIR-1010); [ADR 0114](0114-film-availability-lifecycle.md), [ADR 0248](0248-availability-is-the-published-generation-related-to-film-id-at-write-and-read-by-film-id.md), [ADR 0267](0267-finds-keep-the-last-replayed-discovery-slots-until-the-pinned-run-replays.md)  
 **Supersedes:** None. It qualifies, for this section only: ADR 0114 decision 5 and the [EPG horizons](../reference/domain/epg-horizons.md) contract (decision 4 below), ADR 0248 (decision 3), ADR 0267 decision 1 (decision 2) and the four-entry navigation of the ADR 0271 amendment (decision 5).  
 **Superseded by:** None  
-**Amended by:** [ADR 0288](0288-programme-section-shows-one-channel-with-compact-cards.md) (decisions 1, 4, 5 and 7: one channel at a time, owner filters, compact card, navigation order)
+**Amended by:** [ADR 0288](0288-programme-section-shows-one-channel-with-compact-cards.md) (decisions 1, 4, 5 and 7: one channel at a time, owner filters, compact card, navigation order); Amendment 1 below (decision 1, the wire shape of a show)
 
 ## Context
 
@@ -225,3 +225,17 @@ Code only. Rollout in the order of the implementation cards; readers and API are
 ## Follow-ups
 
 Favourite channels (AIR-1010); moving Finds and Film Detail to the canonical reader (ADR 0248's own cards).
+
+## Amendment 1 (Accepted, AIR-1102): the show's fourth element only for a `title_duration` match
+
+**Status:** Accepted 2026-12-24 by the Product Owner. **Approval source:** [Controller record on the PR](https://github.com/vladimino/iptv-watchlist/pull/2184#issuecomment-8042048330). **Card:** AIR-1102.
+
+**Problem.** Decision 1 gives every show of the window index a fourth element `flags` = `{basis, matchReason}`. The page reads it only to draw the «≈» hint of a `title_duration` match and its reason; on the measured index 294 of 18,880 shows need it, and the rest is most of the payload.
+
+**Decision (amends the `shows` shape of decision 1).**
+
+1. A show is `[start, end, film]`; it has the fourth element `{basis, matchReason}` only when `basis` is `title_duration`.
+2. Absent flags mean "not a `title_duration` match". The index no longer states any other basis.
+3. Nothing visible changes. A page loaded before the change reads a missing element as no basis, and the new page reads the previous full shape the same way.
+
+Decision 2 (every `basis` is included, a `title_duration` match keeps its «≈» hint) is unchanged.
