@@ -19,7 +19,7 @@ Their `mcp_tool_call` log line adds `"publication":"site"|"ops"`; the `/mcp` lin
 
 ### Adding a tool to `/mcp/site` or `/mcp/ops`
 
-Add one file `src/mcp-tools/<domain>.js`. `build.mjs` and the tests bundle the directory in name order ([sources](../../../scripts/mcp-publication-sources.mjs)), so no shared line changes. The file is a plain script (no `import`/`export`) in its own function scope; it may use Worker globals inside handlers.
+Add one file `src/mcp-tools/<domain>.js`. `build.mjs` and the tests bundle the directory in name order ([sources](../../../scripts/mcp-publication-sources.mjs)), so registering a module changes no shared line. Two shared lists remain and can conflict between parallel cards: the entry of a new test in `scripts/test-classification.mjs`, and `MCP_PUBLICATION_ARGUMENTS` in `tests/get-write-baseline.mjs` for a read tool with required arguments. The file is a plain script (no `import`/`export`) in its own function scope; it may use Worker globals inside handlers.
 
 ```js
 mcpPublish('/mcp/ops',{instructions:'One or two sentences appended to the server instructions.',tools:[
@@ -225,7 +225,7 @@ If `IPTV MCP` is disabled or deleted, `/mcp` falls under `All Workers`. That app
 | `MCP_OPS_ACCESS_AUD` | AUD tag of the Access application that covers `/mcp/ops` | No |
 | `ADMIN_OWNER_EMAIL` | Existing owner variable; also required by `/mcp/site` and `/mcp/ops` | No |
 
-Set both as plain-text variables on Worker `iptv` (Workers & Pages → `iptv` → Settings → Variables and Secrets). They are not committed, following the repository rule that runtime values live in Cloudflare. `wrangler.jsonc` has `keep_vars: true`, so a GitHub deploy keeps dashboard variables. Until both are set, `/mcp` returns `503` behind Access.
+Set them as plain-text variables on Worker `iptv` (Workers & Pages → `iptv` → Settings → Variables and Secrets). They are not committed, following the repository rule that runtime values live in Cloudflare. `wrangler.jsonc` has `keep_vars: true`, so a GitHub deploy keeps dashboard variables. Until `MCP_ACCESS_TEAM_DOMAIN` and `MCP_ACCESS_AUD` are set, `/mcp` returns `503` behind Access; `/mcp/site` and `/mcp/ops` also need their audience and `ADMIN_OWNER_EMAIL`.
 
 Saving a variable publishes a new Worker version. That is a production environment change and needs the owner's explicit approval. No other configuration is involved: the R2 binding `BUCKET` is unchanged, and no secret is added. The probe tools ignore `BUCKET`. The EPG and prediction tools use it only when called.
 

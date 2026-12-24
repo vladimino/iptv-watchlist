@@ -18,12 +18,19 @@ const BUCKET=new Proxy({},{get(_,property){throw new Error('these calls must not
 // `/mcp` is configured exactly as in tests/mcp.mjs; the owner variable and the two new audiences are what the new paths add.
 const env={BUCKET,MCP_ACCESS_TEAM_DOMAIN:TEAM,MCP_ACCESS_AUD:RUNNER_AUD,MCP_SITE_ACCESS_AUD:SITE_AUD,MCP_OPS_ACCESS_AUD:OPS_AUD,ADMIN_OWNER_EMAIL:' Owner@Example.Test '};
 
+// The exact tool lists below are asserted against the foundation alone (no module), so a new file of src/mcp-tools/ never edits this test. The real modules are checked at the end.
+const NO_MODULES='tests/fixtures/no-mcp-tool-modules';
+assert.equal(fs.existsSync(NO_MODULES),false);
 const lines=[];
+const load=modules=>{
 const context=vm.createContext({Response,Request,Headers,URL,Date,Map,Set,JSON,TextEncoder,TextDecoder,AbortSignal,atob,crypto:webcrypto,fetch,console:{...console,log:line=>lines.push(String(line))},ASSETS:{}});
 vm.runInContext(fs.readFileSync('src/domain/film-person.js','utf8'),context);
 for(const file of ['src/sources.js','src/discovery.js','src/domain/prediction-confidence.js','src/enrichment.js','src/letterboxd-diary.js','src/prediction-diagnostics.js','src/mcp.js'])vm.runInContext(fs.readFileSync(file,'utf8'),context);
-vm.runInContext(mcpPublicationSources(),context);
+vm.runInContext(mcpPublicationSources(modules),context);
 vm.runInContext(fs.readFileSync('src/worker.js','utf8').replace('export default','globalThis.worker='),context);
+return context;
+};
+const context=load(NO_MODULES);
 
 const encode=value=>Buffer.from(JSON.stringify(value)).toString('base64url');
 async function jwt(claims={}){
@@ -96,5 +103,14 @@ assert.deepEqual(JSON.parse((await call('/mcp/ops','fixture_one',{q:'x'})).resul
 assert.equal((await call('/mcp/ops','fixture_one',{other:1})).result.isError,true);
 for(const at of ['/mcp','/mcp/site'])assert.deepEqual((await call(at,'fixture_one',{})).error,{code:-32602,message:'Unknown tool'},'a tool of ops is not callable on '+at);
 for(const [published,message] of [[`'/mcp/ops',{tools:[{definition:{name:'probe_read'},handler:()=>({})}]}`,/published twice/],[`'/mcp/ops',{tools:[{definition:{name:'open',inputSchema:{type:'object'},annotations:{}},handler:()=>({})}]}`,/closed inputSchema/],[`'/mcp',{tools:[]}`,/Unknown MCP publication/]])assert.throws(()=>vm.runInContext('mcpPublish('+published+')',context),message);
+
+// The real modules of src/mcp-tools/ load and keep the invariants, whatever they publish: probe_read stays, names are unique per path, and `/mcp` is untouched.
+const real=load();
+const listed=async at=>(await (await real.worker.fetch(new Request(HOST+at,{method:'POST',headers:{'Content-Type':'application/json',Accept:'application/json','MCP-Protocol-Version':'2025-11-25','Cf-Access-Jwt-Assertion':tokens[at]},body:JSON.stringify(rpc(2,'tools/list'))}),env)).text());
+assert.equal(await listed('/mcp'),fs.readFileSync('tests/fixtures/mcp-runner-golden/tools-list.json','utf8'),'a module never changes /mcp');
+for(const at of Object.keys(PATHS)){
+ const names=JSON.parse(await listed(at)).result.tools.map(tool=>tool.name);
+ assert.ok(names.includes('probe_read'),at+' publishes probe_read');assert.equal(new Set(names).size,names.length,at+' names are unique');
+}
 
 console.log('MCP publications: /mcp unchanged; /mcp/site and /mcp/ops closed without their audience and the owner; module registration scoped per path');
