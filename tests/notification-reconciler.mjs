@@ -344,6 +344,54 @@ async function started(now,shows=[],setup=()=>{}){
  assert.deepEqual([w.kinds(),w.sql('SELECT COUNT(*) n FROM notification')[0].n],[['film:a:anticipated','film:a:find'],1]);
 }
 
+// ---- AIR-1071: more than 2000 Films and more than 90 statements; a failed write batch leaves whole Films and the next pass completes the rest ----
+{
+ // A binding that records each write batch and can fail one of them, as a D1 error would.
+ const flaky=(file,{failAt=0}={})=>{
+  const db=d1Standin(file,{maxBinds:100,exprDepth:100,compoundSelect:5}),writes=[],sqlOf=new WeakMap();
+  const tag=(statement,sql)=>{sqlOf.set(statement,sql);const bind=statement.bind;statement.bind=(...args)=>tag(bind.apply(statement,args),sql);return statement;};
+  return {writes,db:{prepare:sql=>tag(db.prepare(sql),sql),batch:async statements=>{
+   if(statements.some(item=>/^(INSERT|UPDATE|DELETE)/.test(sqlOf.get(item)))){writes.push(statements.length);if(writes.length===failAt)throw new Error('D1_ERROR: injected');}
+   return db.batch(statements);
+  }}};
+ };
+ const run=(binding,now)=>reconcileNotifications({DB:binding.db,NOTIFICATIONS:'on'},{now:at(now),log:()=>{}});
+ const numbered=(from,count)=>Array.from({length:count},(_,n)=>['film:'+(from+n),String(from+n)]);
+ const add=(w,films)=>w.run(films.map(([id,tmdb])=>insert('film',{id,contract_version:1,updated_at:T})+insert('film_external_id',{film_id:id,scheme:'tmdb',value:tmdb,trusted:1,conflicting:0})).join(''));
+ const listed=(films,start)=>films.map(([id,tmdb])=>[id,start,tmdb]);
+
+ // 2100 Films: the baseline inserts and the next pass updates in two statements of one batch.
+ const many=world(),films=numbered(10000,2100);
+ add(many,films);
+ many.publish('2027-01-01T08:00:00Z',listed(films,'2027-01-02T10:00:00Z'));
+ const first=flaky(many.file);
+ assert.equal((await run(first,'2027-01-01T10:00:00Z')).episodes,2100);
+ assert.deepEqual(first.writes,[2]);
+ many.publish('2027-01-02T08:00:00Z',listed(films,'2027-01-03T10:00:00Z'));
+ const second=flaky(many.file);
+ assert.equal((await run(second,'2027-01-02T09:00:00Z')).episodes,2100);
+ assert.deepEqual(second.writes,[2]);
+ assert.equal(many.sql('SELECT COUNT(*) n FROM film_show_episode WHERE last_show_start_ms='+at('2027-01-03T10:00:00Z'))[0].n,2100);
+
+ // 50 new finds are 150 statements: two batches. The second one fails, then the pass is repeated.
+ const w=await started('2027-01-01T10:00:00Z'),finds=numbered(20000,50);
+ add(w,finds);
+ for(const [,tmdb] of finds)w.predict(tmdb,5,'high');
+ w.publish('2027-01-02T08:00:00Z',listed(finds,'2027-01-05T10:00:00Z'));
+ const broken=flaky(w.file,{failAt:2});
+ const failed=await run(broken,'2027-01-02T09:00:00Z');
+ assert.deepEqual([failed.outcome,failed.reason],['failed','D1_ERROR: injected']);
+ assert.deepEqual(broken.writes,[90,60]);
+ assert.equal(w.state().last_success_at,'2027-01-01T10:00:00.000Z','a partial pass is not recorded');
+ const whole=()=>w.sql("SELECT (SELECT COUNT(*) FROM film_show_episode WHERE film_id LIKE 'film:2%') AS episodes,(SELECT COUNT(*) FROM notification) AS notes,(SELECT COUNT(*) FROM notification_reason) AS reasons")[0];
+ assert.deepEqual(whole(),{episodes:30,notes:30,reasons:30},'each Film is written whole or not at all');
+ const retry=flaky(w.file);
+ assert.equal((await run(retry,'2027-01-02T10:00:00Z')).outcome,'ok');
+ assert.deepEqual(retry.writes,[60]);
+ assert.deepEqual(whole(),{episodes:50,notes:50,reasons:50},'completed, nothing twice');
+ assert.equal(w.state().last_success_at,'2027-01-02T10:00:00.000Z');
+}
+
 // ---- the built Worker: the hourly tick runs the step; with the flag off nothing is written ----
 {
  const {default:worker}=await import(pathToFileURL(workerBundle().index).href);
