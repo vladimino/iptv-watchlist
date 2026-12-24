@@ -493,7 +493,7 @@ A Discovery Workflow instance hands over to a successor at 20 chunks or when the
 
 ## Letterboxd archive import Workflow ([ADR 0292](../adr/0292-letterboxd-archive-import-is-one-server-side-job.md), Accepted)
 
-`iptv-letterboxd-import` (`LetterboxdImportWorkflow`) is created only by the owner's POST and by its own successors. It runs one step per chunk and hands over after 600 D1 statements (the pattern of ADR 0094). The `1-59/2` tick starts a successor for a running job that has not moved for two minutes and whose instance is not alive, up to 60 instances. While `LETTERBOXD_ARCHIVE_IMPORT` is not `on` the tick reads nothing ([import job](../reference/integrations/letterboxd-export.md#import-job)).
+`iptv-letterboxd-import` (`LetterboxdImportWorkflow`) is created only by the owner's POST and by its own successors. It runs one step per chunk, then one step per film to admit with a 3 second `step.sleep` between them, and hands over after 600 D1 statements and requests (the pattern of ADR 0094). The `1-59/2` tick starts a successor for a running job that has not moved for two minutes and whose instance is not alive (at most 60 in a row without a completed step), and resumes a `paused` job once its resume time has passed. While `LETTERBOXD_ARCHIVE_IMPORT` is not `on` the tick reads nothing ([import job](../reference/integrations/letterboxd-export.md#import-job)).
 
 ## Controlled Discovery Workflow rollover ([ADR 0164](../adr/0164-controlled-discovery-workflow-rollover.md), Accepted)
 

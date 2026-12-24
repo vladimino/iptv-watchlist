@@ -148,15 +148,17 @@ export async function viewingMarker(env,{stage=STAGE_B}={}){
 export function bulkViewingStatements({marker,stage=STAGE_B,writes,now=nowIso}){
  if(!writes.length)return [];
  const at=now(),columns=VIEWING_COLUMNS.split(',');
- const guards=[],inserts=[],updates=[];
- for(const {filmId,entry,prior} of writes){
+ const guards=[],days=[],inserts=[],updates=[];
+ for(const {filmId,entry,prior,known} of writes){
   checkFilm(filmId);checkLegacyEntry(entry);
   const values=viewingParams(filmId,entry,prior?Number(prior.rev)+1:1,at);
   guards.push({f:filmId,k:entry.key,rev:prior?Number(prior.rev):0});
+  // `known`: the viewings the day of the entry held when `entry` was decided. A row added to the day since refuses the batch.
+  if(known!==undefined)days.push({f:filmId,d:entry.watchedDate,n:known});
   (prior?updates:inserts).push(Object.fromEntries(columns.map((column,index)=>[column,values[index]])));
  }
  const j=name=>"json_extract(j.value,'$."+name+"')";
- const statements=[["UPDATE personal_guard SET ok=CASE WHEN "+STAGE_OPEN_SQL+" AND NOT EXISTS (SELECT 1 FROM json_each(?) j WHERE COALESCE((SELECT rev FROM personal_viewing WHERE film_id="+j('f')+" AND viewing_key="+j('k')+"),0)<>"+j('rev')+") THEN 1 ELSE 0 END WHERE id=1",[stage,marker.generation,JSON.stringify(guards)]]];
+ const statements=[["UPDATE personal_guard SET ok=CASE WHEN "+STAGE_OPEN_SQL+" AND NOT EXISTS (SELECT 1 FROM json_each(?) j WHERE COALESCE((SELECT rev FROM personal_viewing WHERE film_id="+j('f')+" AND viewing_key="+j('k')+"),0)<>"+j('rev')+") AND NOT EXISTS (SELECT 1 FROM json_each(?) j WHERE COALESCE((SELECT SUM(viewings) FROM personal_viewing WHERE film_id="+j('f')+" AND watched_date="+j('d')+"),0)<>"+j('n')+") THEN 1 ELSE 0 END WHERE id=1",[stage,marker.generation,JSON.stringify(guards),JSON.stringify(days)]]];
  if(inserts.length)statements.push(['INSERT INTO personal_viewing ('+VIEWING_COLUMNS+') SELECT '+columns.map(j).join(',')+' FROM json_each(?) j',[JSON.stringify(inserts)]]);
  if(updates.length)statements.push(['UPDATE personal_viewing SET '+columns.filter(column=>column!=='film_id'&&column!=='viewing_key').map(column=>column+'='+j(column)).join(',')+' FROM json_each(?) j WHERE personal_viewing.film_id='+j('film_id')+' AND personal_viewing.viewing_key='+j('viewing_key'),[JSON.stringify(updates)]]);
  return statements;
