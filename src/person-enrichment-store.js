@@ -29,6 +29,16 @@ export function emitStatement({kind,subject,cause=null,at}){
  if(!KINDS.includes(kind)||typeof subject!=='string'||!subject)throw failed('film_person_invalid');
  return ["INSERT INTO enrichment_signal (kind,subject,source,part,version,acked_version,state,cause_ref,armed_at,attempts) VALUES (?,?,'','',1,0,'pending',?,?,0) ON CONFLICT (kind,subject,source,part) DO UPDATE SET version=version+1,state='pending',cause_ref=excluded.cause_ref,armed_at=excluded.armed_at,attempts=0,last_error=NULL,retry_at=NULL",[kind,subject,cause,at]];
 }
+// A pending signal of a merged-away Person is never runnable (the pick above and the guard below refuse a redirected subject), so it would stay pending for ever and every pick would walk it. Close exactly the observed version,
+// only while the Person is still redirected, the control is at the plan's generation, the lease is live and the scope is on. The survivor is re-armed by its own writers; an undo of the merge re-emits (`canonical-person-membership.js`). -> closed
+export async function mootSignals(env,{generation,leaseId,now,limit=50}){
+ instant(now);
+ const rows=await many(db(env),`SELECT s.kind,s.subject,s.version FROM enrichment_signal s WHERE s.kind IN ('person_admitted','person_changed') AND s.state='pending' AND s.acked_version<s.version AND ${SCOPE_ON} AND EXISTS (SELECT 1 FROM person_redirect r WHERE r.from_id=s.subject) LIMIT ?`,[limit]);
+ if(!rows.length)return 0;
+ const control=controlGuard(generation),lease=leaseGuard(leaseId,now);
+ const done=await batch(env,rows.map(row=>ackStatement({signal:{kind:row.kind,subject:row.subject,version:Number(row.version)},guard:{sql:`${control.sql} AND ${lease.sql} AND ${SCOPE_ON} AND EXISTS (SELECT 1 FROM person_redirect WHERE from_id=?)`,params:[...control.params,...lease.params,row.subject]}})));
+ return done.reduce((sum,result)=>sum+(Number(result?.meta?.changes)>0?1:0),0);
+}
 // The runnable Person signals: pending, newer than acked, not backed off, scope on, the Person exists and is not retired. Decided in SQL before the window.
 export async function runnableSignals(env,{now,limit=50}){
  instant(now);

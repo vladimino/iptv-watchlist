@@ -122,6 +122,17 @@ async function childTables(db) {
   return row ? [...CHILD_TABLES, 'person_portrait_source'] : CHILD_TABLES;
 }
 
+// The undo of a merge brings Persons back: the Person Enrichment signal of a redirected Person is closed as moot, so it is armed again in the undo's batch. The inbox contract belongs to Person Enrichment, whose modules this
+// writer does not import. Nothing before the first activation of the scope, and nothing on a schema without the inbox.
+async function restoredSignalStatements(db, ids, at) {
+  let row;
+  try {
+    row = await one(db, "SELECT COUNT(*) AS n FROM sqlite_master WHERE type='table' AND name IN ('enrichment_signal','catalog_enrichment_scope')");
+  } catch (error) { throw failed('film_person_unavailable', error); }
+  if (Number(row?.n) !== 2) return [];
+  return ids.map(id => ["INSERT INTO enrichment_signal (kind,subject,source,part,version,acked_version,state,cause_ref,armed_at,attempts) SELECT 'person_changed',?,'','',1,0,'pending','merge_undo',?,0 WHERE EXISTS (SELECT 1 FROM catalog_enrichment_scope WHERE scope='person' AND activated=1) ON CONFLICT (kind,subject,source,part) DO UPDATE SET version=version+1,state='pending',cause_ref=excluded.cause_ref,armed_at=excluded.armed_at,attempts=0,last_error=NULL,retry_at=NULL", [id, at]]);
+}
+
 // ---- the stored identity evidence and its in-batch fence ----
 
 // The records of the Persons, their key rows (all of them: trust, conflict and origin), names and, for a co_credit decision, credits with the verified state of each Film.
@@ -706,6 +717,7 @@ async function revertMerge(env, {db, gate, authority, owner, input, splitId, per
   }
   statements.push(['DELETE FROM person_redirect WHERE from_id IN (' + marks(plan.restored) + ') AND to_person_id=?', [...plan.restored, person]]);
   for (const item of plan.repoint) statements.push(['UPDATE person_redirect SET to_person_id=? WHERE from_id=? AND to_person_id=?', [item.to, item.from, person]]);
+  statements.push(...await restoredSignalStatements(db, plan.restored, at));
   statements.push(...claimsOfKeys(keysOfPersonsSql(all.length), keyParamsOf(all), all));
   const movedFilms = await movingCreditFilms(db, movingRecords);
   statements.push(...movingCreditFilmStatements(fenced.assertSql, {recordIds: movingRecords, films: movedFilms, at}));
