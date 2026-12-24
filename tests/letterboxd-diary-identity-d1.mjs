@@ -1,5 +1,6 @@
 // AIR-489 / ADR 0166, review of PR #720 (fifth): the partial-commit recovery on the REAL ratings D1 path (RatingsD1 over a sqlite D1 stand-in, marker d1/open).
-// The facts, the alias index and ratings_view are D1 documents/rows and the pending queue is the Stage C rows; faults are injected into D1 batches. Synthetic pages, stub canonical writer.
+// The facts and the alias index are D1 documents and the pending queue is the Stage C rows; faults are injected into D1 batches. Synthetic pages, stub canonical writer.
+import {recordFacts} from './support/film-record-facts.mjs';
 import {OPEN_C_SQL, RESERVATION_SQL, installStageC} from './reservation-guard-fixture.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -19,7 +20,7 @@ let n = 0;
 function database() {
   const db = d1Standin(path.join(root, 'r' + (n++) + '.sqlite'), {onBatch: async statements => {
     const text = statements.map(item => item.text).join('\n');
-    if (fault.record && text.includes('letterboxd/facts/films/lb-' + fault.record + '.json') && /ratings_view/.test(text)) {fault.record = null; throw new Error('D1_ERROR: record batch lost');}
+    if (fault.record && text.includes('letterboxd/facts/films/lb-' + fault.record + '.json') && /INSERT INTO ratings_document/.test(text)) {fault.record = null; throw new Error('D1_ERROR: record batch lost');}
     if (fault.identityWrites !== null && statements.some(item => /^\s*(INSERT INTO|UPDATE|DELETE FROM) personal_diary_(identity|backlog)\b/i.test(item.text))) {if (fault.identityWrites <= 0) throw new Error('D1_ERROR: pending write lost'); fault.identityWrites--;}
   }});
   for (const name of MIGRATIONS) db.sql(fs.readFileSync('migrations/' + name, 'utf8'));
@@ -62,12 +63,12 @@ vm.runInContext("globalThis.derivedViewIndex=async env=>RatingsD1.overlayView(en
 const Facts = vm.runInContext('LetterboxdFacts', ctx), Identity = vm.runInContext('LetterboxdDiaryIdentity', ctx);
 const NOW = Date.parse('2026-11-17T22:00:00.000Z');
 const opts = (at = NOW) => ({clock: () => at, remaining: () => 120000, fetchImpl});
-const viewRow = (db, id) => db.sql(`SELECT watched, actual_rating FROM ratings_view WHERE alias_id='${id}'`)[0] || null;
+const viewRow = recordFacts;
 const pendingOf = async (env, lid) => (await Facts.readDiaryIdentity(env)).films[lid];
 
-// On D1 the record compare-and-swap writes ratings_view in the SAME batch, so `record linked but not projected` cannot happen; the non-atomic gap is between the
-// alias index (links.json) and that record batch. (a) the alias commits, the record+view batch fails, and the final pending write is lost: the intent written first
-// survives and a later ordinary step whose page holds another id completes the link and tmdb_<n> in ratings_view.
+// The film record is what a link projects to, so `record linked but not projected` cannot happen; the non-atomic gap is between the
+// alias index (links.json) and that record batch. (a) the alias commits, the record batch fails, and the final pending write is lost: the intent written first
+// survives and a later ordinary step whose page holds another id completes the link and tmdb_<n> in the film record.
 {
   const db = database(), env = {DB: db, BUCKET: bucket, TMDB_API_READ_ACCESS_TOKEN: 'fixture-token'};
   await Facts.applyDiaryEvidence(env, [{lid: 'Dd1a', watchedDate: '2026-11-17', rating: 4, ratingState: 'rated', sourceRef: 'diary:viewing:7'}]);
@@ -82,7 +83,7 @@ const pendingOf = async (env, lid) => (await Facts.readDiaryIdentity(env)).films
   assert.equal(viewRow(db, 'tmdb_900140'), null, 'the projection is missing after the partial commit');
   const later = await Identity.resolve(env, [{lid: 'Oth1', slug: 'oth-1'}], opts(NOW + 6 * 60000));
   assert.equal(later.counts.verified, 1, 'the surviving intent is served off-page and completes the link');
-  assert.deepEqual(viewRow(db, 'tmdb_900140'), {watched: 1, actual_rating: 4}, 'ratings_view now knows the TMDB id: Finds excludes it');
+  assert.deepEqual(viewRow(db, 'tmdb_900140'), {watched: 1, actual_rating: 4}, 'the film record now carries the TMDB id');
   assert.equal(await pendingOf(env, 'Dd1a'), undefined);
   assert.equal(Object.keys(r2.get('letterboxd/admissions/verified-films.json').films).filter(key => key === 'tmdb_900140').length, 1, 'one receipt; the real writer answers the replay with noop');
 }

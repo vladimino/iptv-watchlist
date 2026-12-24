@@ -150,7 +150,7 @@ function recordRatingChange(record,incoming,effective){
   const object=await env.BUCKET.get(key);let value=object?await object.json():null;
   return {value,etag:object?.etag??null};
  }
- // The reader of the scans and the Diary projection. ADR 0183 / AIR-558: the view index is the ratings_view aliases only (this path has only ever
+ // The reader of the scans and the Diary projection. ADR 0183 / AIR-558: the view index is the ratings-owned aliases only (this path has only ever
  // applied the ratings overlay, never the prediction one) and the raw object is not read; the version is the D1 token. Writers do not use this: see casJSON.
  async function readJSON(env,key){
   if(key===FACTS_KEYS.viewIndex)return {value:await derivedViewIndex(env,{ratingsOnly:true}),etag:await viewIndexD1Version(env)};

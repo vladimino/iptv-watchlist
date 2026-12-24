@@ -6,6 +6,7 @@
 // pendingEvidence read-first fallthrough, tagged-envelope recovery after a generation move and after a physical
 // committed-but-lost reply, legacy root adoption through the wiring, the shared Watchlist caller unchanged, and
 // the step budget gating the adapter before any request.
+import {recordFacts} from './support/film-record-facts.mjs';
 import {OPEN_C_SQL} from './reservation-guard-fixture.mjs';
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
@@ -95,7 +96,7 @@ const NOW = Date.now();
 const opts = (at = NOW, over = {}) => ({clock: () => at, remaining: () => 120000, fetchImpl, ...over});
 const hits = sub => calls.filter(url => url.includes(sub)).length;
 const pendingOf = async (env, lid) => (await Facts.readDiaryIdentity(env)).films[lid];
-const viewRow = (db, id) => db.sql(`SELECT watched, actual_rating FROM ratings_view WHERE alias_id='${id}'`)[0] || null;
+const viewRow = recordFacts;
 const resetNet = () => {site = new Map(); movies = new Map(); calls = []; hook = null; tmdbOverride = null; filmOverride = null;};
 
 // ===== 1. a verified Diary page admits through S2 and links, Personal facts untouched =====
