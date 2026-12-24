@@ -724,8 +724,8 @@ export async function processFilm(env,{filmId,leaseId,generation,now,tools,fetch
       // A local stop (budget, publication hold, lost lease or control) is not a failure of the link (ADR 0219): it is remembered, asked before every batch and returned as `partial`, leaving the row due and its counters as they are.
       const lease=Plan.leaseGuard(leaseId,now),fence=Plan.controlGuard(generation);
       let stopped=null;
-      const holds=async guard=>Number((await one(db(env),'SELECT CASE WHEN '+guard.sql+' THEN 1 ELSE 0 END AS ok',guard.params))?.ok)===1;
-      const localStop=async()=>stopped||=await mayWrite()||(!await holds(lease)?'lease':!await holds(fence)?'control':null);
+      const held=async()=>{const row=await one(db(env),'SELECT CASE WHEN '+lease.sql+' THEN 1 ELSE 0 END AS lease,CASE WHEN '+fence.sql+' THEN 1 ELSE 0 END AS control',[...lease.params,...fence.params]);return Number(row?.lease)!==1?'lease':Number(row.control)!==1?'control':null;};
+      const localStop=async()=>stopped||=await mayWrite()||await held();
       const tv=linkTarget.scheme==='tmdb_tv';
       let answer=tv?null:answers.tmdb;
       if(!answer){
