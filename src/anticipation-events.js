@@ -5,6 +5,7 @@
 import {database} from './film-person-authority.js';
 import {publishEvent} from './event-record-store.js';
 import {anticipationChangeStatement,clearAnticipation,readAnticipation} from './film-anticipation.js';
+import {touchFilm} from './personal-updated.js';
 
 // The stored facts the Event names besides the ids: the original title (the label rule) and the year.
 export async function readAnticipationFilmFacts(env,filmId){
@@ -37,8 +38,9 @@ export async function setAnticipationVisible(env,filmId,anticipated,describe,{no
  catch(error){
   // A competing request made the same change first (the witness changed nothing), or the reply of a committed batch was lost: the asked state holds and its Event was committed with it.
   const after=await readAnticipation(env,filmId);
-  if(after.anticipated===anticipated)return after;
-  throw error;
+  if(after.anticipated!==anticipated)throw error;
  }
+ // AIR-1035: the change is committed, so the Film moves up in «Недавно изменялись».
+ await touchFilm(env,filmId,new Date(ms).toISOString());
  return readAnticipation(env,filmId);
 }

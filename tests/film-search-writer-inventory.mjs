@@ -106,6 +106,8 @@ const INVENTORY = [
   ['scripts/footer-memory-profile.mjs', 'film', 'INSERT INTO', 1, SCRIPT],
   ['scripts/footer-memory-profile.mjs', 'film_dimension', 'INSERT INTO', 1, SCRIPT],
   ['scripts/local-d1.mjs', 'film', 'INSERT INTO', 2, SCRIPT],
+  ['scripts/air-1035-recent-backfill.mjs', 'film', 'UPDATE', 1, exempt('the AIR-1035 one-off backfill writes film.personal_updated_at only, a display-order timestamp that is no name and no search term')],
+  ['src/personal-updated.js', 'film', 'UPDATE', 2, exempt('writes film.personal_updated_at only, a display-order timestamp that is no name and no search term')],
   ['scripts/local-d1.mjs', 'film_dimension', 'INSERT INTO', 2, SCRIPT],
 ];
 // Statements whose table is a template placeholder (a Film or Person shared helper). Each names the placeholder, the verb and the Film table it reaches.
@@ -193,7 +195,7 @@ for (const [file, table, verb, , disposition] of ALL) {
 }
 // Exemptions never hide a runtime writer of a name or title input: scripts are the only offline exemptions and src exemptions are the named ones above.
 assert.deepEqual(ALL.filter(entry => entry[4].disposition === 'exempt' && entry[0].startsWith('src/')).map(entry => entry[0] + ' ' + entry[1]).sort(), [
-  'src/film-dimension-retirement.js film_dimension', 'src/film-dimension-retirement.js film_dimension', 'src/film-discovery-order.js film', 'src/film-localization-reconciler.js film_dimension', 'src/film-localization-reconciler.js film_dimension', 'src/film-search-index-writer.js film_alias', 'src/letterboxd-lid-attach.js film',
+  'src/film-dimension-retirement.js film_dimension', 'src/film-dimension-retirement.js film_dimension', 'src/film-discovery-order.js film', 'src/film-localization-reconciler.js film_dimension', 'src/film-localization-reconciler.js film_dimension', 'src/film-search-index-writer.js film_alias', 'src/letterboxd-lid-attach.js film', 'src/personal-updated.js film',
 ]);
 // AIR-875: the frozen legacy repository and the offline import tools are deleted. Permanent detection: the file must stay gone and no source or script may construct or name it, so a runtime writer of the index inputs cannot reappear silently.
 {

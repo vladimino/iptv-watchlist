@@ -60,10 +60,11 @@ assert.equal(CS.locationFor('/films?catalog=1&csort=alphabetical',{sort:'relevan
 
 assert.equal(CS.requestPath({query:'  Матрица ',sort:'relevance'}),'/api/catalog/search?q=%D0%9C%D0%B0%D1%82%D1%80%D0%B8%D1%86%D0%B0&limit=25','relevance is the reader default for text and is not sent');
 assert.equal(CS.requestPath({query:'matrix',sort:'alphabetical'}),'/api/catalog/search?q=matrix&sort=alphabetical&limit=25');
-assert.equal(CS.requestPath({query:'',sort:'relevance'}),'/api/catalog/search?sort=alphabetical&limit=25','relevance has no meaning without text: a browse is alphabetical (the reader refuses sort_requires_query)');
-assert.equal(CS.requestPath({query:'   ',sort:'relevance'}),'/api/catalog/search?sort=alphabetical&limit=25');
+assert.equal(CS.requestPath({query:'',sort:'relevance'}),'/api/catalog/search?sort=recent&limit=25','relevance has no meaning without text: a browse defaults to the recent-changes order (AIR-1035)');
+assert.equal(CS.requestPath({query:'   ',sort:'relevance'}),'/api/catalog/search?sort=recent&limit=25');
 assert.equal(CS.requestPath({query:'x',sort:'relevance',cursor:'abc.def'}),'/api/catalog/search?q=x&limit=25&cursor=abc.def');
-assert.equal(CS.effectiveSort('',' relevance'),'alphabetical');
+assert.equal(CS.effectiveSort('',' relevance'),'recent');
+assert.equal(CS.effectiveSort('','alphabetical'),'alphabetical');
 assert.equal(CS.effectiveSort('a','alphabetical'),'alphabetical');
 assert.equal(CS.effectiveSort('a','anything'),'relevance');
 for(const url of [CS.requestPath({query:'a b',sort:'relevance'}),CS.requestPath({query:'',sort:'alphabetical'})]){
@@ -157,7 +158,7 @@ function harness({href='https://iptv.example/films',query='',eye}={}){
  const focused=[];
  const list=node();
  Object.defineProperty(list,'children',{get(){const count=(list.innerHTML.match(/<li class="catalog-(?:item|verdict)/g)||[]).length;return Array.from({length:count},(_,index)=>({querySelector(selector){return selector==='a.film-open'?{focus(){focused.push(index);}}:null;}}));}});
- const status=node(),more=node({hidden:true}),retry=node({hidden:true}),sort=node({value:'relevance',options:[{value:'relevance',disabled:false},{value:'alphabetical',disabled:false}]});
+ const status=node(),more=node({hidden:true}),retry=node({hidden:true}),sort=node({value:'relevance',options:[{value:'recent',disabled:false},{value:'relevance',disabled:false},{value:'alphabetical',disabled:false}]});
  const root=node({hidden:true,querySelector(selector){return {'[data-catalog-list]':list,'[data-catalog-status]':status,'[data-catalog-more]':more,'[data-catalog-retry]':retry,'[data-catalog-sentinel]':eye?.sentinel,'[data-catalog-loading]':eye?.loading,'[data-catalog-sort]':sort}[selector]||null;}});
  const programmeButton=node({dataset:{catalogMode:'programme'}}),catalogButton=node({dataset:{catalogMode:'catalog'}});
  const input=node(),container=node(),scopes=node();
@@ -201,7 +202,7 @@ const searchOf=h=>h.calls.map(call=>new URL(call.url,'https://x').searchParams);
 {
  const h=harness();h.sort.options.length=0;
  h.controller.bind();
- assert.equal(h.sort.innerHTML,'<option value="relevance">По релевантности</option><option value="alphabetical">По названию</option>');
+ assert.equal(h.sort.innerHTML,'<option value="recent">Недавно изменялись</option><option value="relevance">По релевантности</option><option value="alphabetical">По названию</option>');
 }
 
 // 2.1 a deep link opens the surface from the URL and asks once; the query comes from the programme's input state
@@ -250,10 +251,10 @@ const searchOf=h=>h.calls.map(call=>new URL(call.url,'https://x').searchParams);
  const h=harness({href:'https://iptv.example/films',query:''});
  queued(h,200,page(['film:browse1']));
  h.controller.bind();h.controller.start();await h.flush();
- assert.equal(searchOf(h)[0].get('sort'),'alphabetical','an empty query is a browse of the whole catalog, alphabetical');
+ assert.equal(searchOf(h)[0].get('sort'),'recent','an empty query is a browse of the whole catalog, recent changes first');
  assert.equal(searchOf(h)[0].get('q'),null);
- assert.equal(h.sort.options[0].disabled,true,'relevance is not offered without text');
- assert.equal(h.sort.value,'alphabetical');
+ assert.equal(h.sort.options.find(o=>o.value==='relevance').disabled,true,'relevance is not offered without text');
+ assert.equal(h.sort.value,'recent');
  h.controller.sync('ма');h.controller.sync('мат');h.controller.sync('матр');
  assert.equal(h.pendingTimers(),1,'one timer for a burst of keystrokes');
  assert.equal(h.calls.length,1,'nothing is requested while the owner is still typing');
@@ -271,7 +272,7 @@ const searchOf=h=>h.calls.map(call=>new URL(call.url,'https://x').searchParams);
  // the old answer arrives late and is ignored
  h.calls[1].release?.();await h.flush();
  assert.doesNotMatch(h.list.innerHTML,/film:old/,'a late answer of a superseded query is dropped');
- assert.equal(h.sort.options[0].disabled,false,'relevance is offered once there is text');
+ assert.equal(h.sort.options.find(o=>o.value==='relevance').disabled,false,'relevance is offered once there is text');
  // a query that did not change does nothing
  const before=h.calls.length;h.controller.sync('матрица');assert.equal(h.pendingTimers(),0);assert.equal(h.calls.length,before);
 }
@@ -705,7 +706,7 @@ for(const rule of css.match(/[^{}]*\.workspace\.is-catalog[^{]*\{/g)||[])assert.
  assert.equal(CS.readHref('https://iptv.example/films?canticipated=1').filters.anticipated,'1');
  assert.equal(CS.locationFor('/films?return=%2F',{sort:'alphabetical',filters:{anticipated:'1'}}),'/films?return=%2F&csort=alphabetical&canticipated=1');
  assert.equal(CS.locationFor('/films?canticipated=1',{sort:'relevance',filters:{}}),'/films');
- assert.equal(CS.requestPath({query:'',filters:{anticipated:'1'}}),'/api/catalog/search?sort=alphabetical&anticipated=true&limit=25');
+ assert.equal(CS.requestPath({query:'',filters:{anticipated:'1'}}),'/api/catalog/search?sort=recent&anticipated=true&limit=25');
  // the «Списки» option writes the address, restarts the list and keeps the filter on the continuation
  const h=harness();h.controller.bind();
  queued(h,200,page(['film:a']));h.controller.start();await h.flush();
@@ -766,7 +767,7 @@ for(const rule of css.match(/[^{}]*\.workspace\.is-catalog[^{]*\{/g)||[])assert.
 }
 // AIR-1035: «Списки» holds the three owner lists; a year preset fills the two inputs, which stay editable.
 {
- assert.equal(CS.requestPath({query:'',filters:{watchlist:'1',anticipated:'1',started:'1'}}),'/api/catalog/search?sort=alphabetical&watchlist=1&anticipated=true&started=true&limit=25');
+ assert.equal(CS.requestPath({query:'',filters:{watchlist:'1',anticipated:'1',started:'1'}}),'/api/catalog/search?sort=recent&watchlist=1&anticipated=true&started=true&limit=25');
  assert.equal(CS.locationFor('/films',{sort:'relevance',filters:{started:'1'}}),'/films?cstarted=1');
  assert.equal(CS.readHref('https://iptv.example/films?cstarted=1').filters.started,'1');
  const html=fs.readFileSync(new URL('../public/index.html',import.meta.url),'utf8');
@@ -780,7 +781,7 @@ for(const rule of css.match(/[^{}]*\.workspace\.is-catalog[^{]*\{/g)||[])assert.
 }
 // AIR-1035: «Есть в архиве» is its own switch; an incomplete programme is said, a refused one is not an empty archive.
 {
- assert.equal(CS.requestPath({query:'',filters:{archive:'1'}}),'/api/catalog/search?sort=alphabetical&archive=true&limit=25');
+ assert.equal(CS.requestPath({query:'',filters:{archive:'1'}}),'/api/catalog/search?sort=recent&archive=true&limit=25');
  assert.equal(CS.readHref('https://iptv.example/films?carchive=1').filters.archive,'1');
  const h=harness({href:'https://iptv.example/films?carchive=1'});
  queued(h,200,page(['film:a'],{programme:{state:'incomplete'}}));h.controller.start();await h.flush();

@@ -50,7 +50,7 @@ assets['/admin-letterboxd.js']={body:bundleAdmin([fs.readFileSync('src/admin/let
 // left in dist from an older layout is removed after the new files are in place.
 // AIR-903: Stage A routing is in the Worker and inert until stage A is open at its flip generation. The fs/vm loader in personal-facts.js is the documented bundle seam; the Worker binds the LetterboxdFacts global that the concatenation above already defined.
 function personalStageBundle(){
- const factsPreamble='const {database}=FilmPersonAuthority;const {PersonalGuardError,documentGuardsCondition,validateGuardStatements,STAGE_OPEN_SQL,STAGE_OPEN_GUARD_SQL,LID_OWNER_GUARD_SQL}=PersonalGuards;';
+ const factsPreamble='const {database}=FilmPersonAuthority;const {PersonalGuardError,documentGuardsCondition,validateGuardStatements,STAGE_OPEN_SQL,STAGE_OPEN_GUARD_SQL,LID_OWNER_GUARD_SQL}=PersonalGuards;const {personalTouchStatements}=PersonalUpdated;';
  const routePreamble='const {database}=FilmPersonAuthority;const {writeObservation,publishFloor,readFilm,rowObservation}=PersonalFacts;const {guardsFromEnv,stageCReservationGuard,ALIAS_OWNER_GUARD_SQL}=PersonalGuards;';
  const withoutLoader=source=>source.replace("import fs from 'node:fs';\nimport vm from 'node:vm';\n",'').replace(/const retained=vm\.runInNewContext\([\s\S]*?\{crypto:globalThis\.crypto,TextEncoder\}\);/,'const retained=LetterboxdFacts;');
  const aggregatePreamble='const {database}=FilmPersonAuthority;const {deriveFilm,markerState}=PersonalFacts;const {sha256Hex}=Sha256Sync;';
@@ -109,13 +109,15 @@ writeAtomic('dist/server/index.js',[
  scoped('src/domain/discovery-observation-index.js','DiscoveryIndex'),
  scoped('src/published-epg.js','PublishedEpg'),
  scoped('src/film-person-authority.js','FilmPersonAuthority'),
+ // AIR-1035: film.personal_updated_at; the writers below use it.
+ scopedImports('src/personal-updated.js','PersonalUpdated','const {database}=FilmPersonAuthority;'),
  // ADR 0285: the «Особо жду» preference; canonical-mutations (merge) and letterboxd-facts (manual mark) below use it.
  scopedImports('src/film-anticipation.js','FilmAnticipation','const {database,many,one}=FilmPersonAuthority;\nconst madridDayKey=(...args)=>OrchestrationPolicy.madridDayKey(...args);'),
  scopedImports('src/prediction-lid-only-exclusion.js','PredictionLidOnly','const {database,failed,many}=FilmPersonAuthority;'),
  scoped('src/catalog-enrichment-plan.js','CatalogEnrichmentPlan'),
  scopedImports('src/event-authority.js','EventAuthority','const {database,failed,one,many}=FilmPersonAuthority;'),
  scopedImports('src/event-record-store.js','EventRecordStore','const {requireD1Route,d1BatchCondition,legacyBatchCondition,fenceStatement,FENCE_VIOLATION}=EventAuthority;'),
- scopedImports('src/anticipation-events.js','AnticipationEvents','const {database}=FilmPersonAuthority;\nconst {publishEvent}=EventRecordStore;\nconst {anticipationChangeStatement,clearAnticipation,readAnticipation}=FilmAnticipation;'),
+ scopedImports('src/anticipation-events.js','AnticipationEvents','const {database}=FilmPersonAuthority;\nconst {publishEvent}=EventRecordStore;\nconst {anticipationChangeStatement,clearAnticipation,readAnticipation}=FilmAnticipation;\nconst {touchFilm}=PersonalUpdated;'),
  scopedImports('src/event-legacy-shape.js','EventLegacyShape',''),
  scopedImports('src/event-record-reader.js','EventRecordReader','const {eventRecordSchemaVerdict,PROBE_SQL,INLINE_MAX_REFS}=EventRecordStore;\n'+
   'const {requireD1Route}=EventAuthority;'),
@@ -166,7 +168,7 @@ writeAtomic('dist/server/index.js',[
   'const {assertNoCreditConflict,creditShadowStatements,mergeFilmShadowStatements,personShadowStatements,plannedHolderOf,readCreditAdmissionModel,readShadowPlan,shadowAliasRowsOf}=PersonShadow;\n'+
   'const {personSearchIndexPresent,personSearchIndexUnplanned,planPersonSearchMaintenance}=PersonSearchIndexWriter;\n'+
   'const {discoveryOrderMergeStatement}=FilmDiscoveryOrder;\n'+
-  'const {anticipationMergeStatements}=FilmAnticipation;'),
+  'const {anticipationMergeStatements}=FilmAnticipation;const {personalMergeStatements}=PersonalUpdated;'),
  scopedImports('src/letterboxd-admission-authority.js','LetterboxdAdmissionAuthority','const {database,failed,one}=FilmPersonAuthority;'),
  scopedPersonSearchOperator(),
  scopedImports('src/canonical-receipt-measure.js','CanonicalReceiptMeasure','const {failed,many,one}=FilmPersonAuthority;\nconst {fenced}=CanonicalMutations;'),
@@ -191,6 +193,7 @@ writeAtomic('dist/server/index.js',[
   'const {resolveFilmTitle}=LocalizationSources;\n'+
   'const {planMetadataClear,planMetadataProvenance,readProvenance,emptyCounts}=FilmMetadataProvenance;\n'+
   'const {planFilmSearchIndexUnit}=FilmSearchIndexUnit;\n'+
+  'const {personalTouchStatements}=PersonalUpdated;\n'+
   'const {attemptGenCapability,bumpFor,epgLineageOf,isMeasuredScope,measuredColumns,measuredTail,unmeasuredColumns}=CanonicalReceiptMeasure;\n'+
   'const {TITLE_SOURCE_ORDER,readTitleSource,titleSourceValueBound,sameTitleSourceCarrier}=TitleSourceCarrier;'),
  scopedImports('src/film-localization-projection.js','FilmLocalizationProjection','const {assertWritable,database,failed,many,one,readAuthority}=FilmPersonAuthority;\n'+
@@ -376,7 +379,8 @@ writeAtomic('dist/server/index.js',[
  scopedFilmAggregate(),
  scopedCanonicalPosters(),
  personalStageBundle(),
- scopedImports('src/film-search-reader.js','FilmSearchReader','const {normalizeFilmSearchText,parseFilmSearchQuery,filmSearchNameTier,filmSearchBestMatch,FILM_SEARCH_SUBSTRING_MIN}=FilmSearch;\n'+
+ scopedImports('src/film-search-reader.js','FilmSearchReader','const {personalUpdatedPresent}=PersonalUpdated;\n'+
+ 'const {normalizeFilmSearchText,parseFilmSearchQuery,filmSearchNameTier,filmSearchBestMatch,FILM_SEARCH_SUBSTRING_MIN}=FilmSearch;\n'+
   'const {parseTypedFilmId,resolveFilmIdentity}=FilmAggregateResolver;\n'+
   'const {readAuthority,readServedMarker}=FilmPersonAuthority;\n'+
   'const {displayTitles:canonicalDisplayTitles}=CanonicalReadModel;\n'+

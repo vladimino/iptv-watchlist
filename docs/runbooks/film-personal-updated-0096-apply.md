@@ -1,6 +1,6 @@
 # `film.personal_updated_at`, migration 0096: apply and backfill plan (AIR-1035)
 
-**Status: not applied.** The apply and the backfill are two separate production operations, each with its own owner GO, under the [schema delivery gate](../process/agent-workflow.md#global-d1-schema-delivery-from-migration-0068). A merge or deploy runs neither.
+**Status: the migration was applied on 23 December 2026 at 23:48 UTC (production schema 96). The backfill is pending.** The apply and the backfill are two separate production operations, each with its own owner GO, under the [schema delivery gate](../process/agent-workflow.md#global-d1-schema-delivery-from-migration-0068). A merge or deploy runs neither.
 
 ## Scope and pins
 
@@ -27,7 +27,7 @@ Compatible additive: one nullable column and one partial index, empty at creatio
 
 ## Backfill (separate GO, after the accepted apply)
 
-`scripts/air-1035-recent-backfill.mjs` (delivered with the sort, PR #2080) fills the value from the actions of the last 30 days: Watchlist changes, personal facts (not `letterboxd_export`), «Начал просмотр» and «Особо жду». It never lowers a stored value, so it can be repeated.
+[`scripts/air-1035-recent-backfill.mjs`](../../scripts/air-1035-recent-backfill.mjs) fills the value from the actions of the last 30 days: Watchlist changes, personal facts (not `letterboxd_export` or `letterboxd_films_list`), «Начал просмотр» and «Особо жду». It never lowers a stored value, so it can be repeated.
 
 ```sh
 node scripts/air-1035-recent-backfill.mjs                                   # dry run: counts per source, films, wouldChange
@@ -40,4 +40,4 @@ Review the dry run first: a source with an implausibly large count is a bulk loa
 
 Stop on a live version other than 95, an unverified chain, the column present, a digest mismatch or an ambiguous readback. A code rollback does not drop the column. A wrong backfill is display order only.
 
-Offline proof: `tests/migration-0096-film-personal-updated-at.mjs`, `tests/d1-migration-window-v95.mjs`.
+Offline proof: `tests/migration-0096-film-personal-updated-at.mjs`, `tests/d1-migration-window-v95.mjs`, `tests/air-1035-recent-sort.mjs`.

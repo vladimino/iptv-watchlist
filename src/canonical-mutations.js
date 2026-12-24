@@ -8,6 +8,7 @@
 // (film, person, role) keeps its ordinal, a new one is appended or takes a free explicit ordinal, nothing is renumbered, and the
 // D1-only TMDB credits (AIR-286) are never deleted by a roster write.
 import {anticipationMergeStatements} from './film-anticipation.js';
+import {personalMergeStatements} from './personal-updated.js';
 import {assertWritable,database,dropGateReuse,failed,many,one,readAuthority,readWriterGate} from './film-person-authority.js';
 import {bindProducerFence,fenceStatements} from './canonical-producer-fence.js';
 import {readControl,reconcileMetadata} from './film-metadata-provenance.js';
@@ -495,6 +496,7 @@ export async function mergeFilms(env,input){
  // ADR 0285 decision 5 (AIR-1047): the owner's «Особо жду» row follows the merge to the survivor in this SAME batch, before the retired Film's delete (the foreign key would refuse it). None while the table is absent.
  const anticipation=await anticipationMergeStatements(db,from,to);
  s.push(...anticipation);
+ s.push(...await personalMergeStatements(db,from,to));
  const FILM_ROW_DELETE='DELETE FROM film WHERE id=?';
  let filmDeleteAt=-1;
  for(const sql of [
