@@ -6,6 +6,7 @@ html.guide-screen .status-footer{margin-top:28px}
 .guide-workspace{display:flex;gap:24px;align-items:flex-start}
 .guide-side{flex:none;width:var(--f-side);display:flex;flex-direction:column;gap:6px;padding:12px 14px 12px 0;border-right:1px solid var(--line)}
 .guide-side .guide-search{width:100%;margin:0}
+.guide-side .presets{flex:none;margin:-8px 0 8px}
 .guide-filter{display:flex;flex-direction:column;margin-bottom:6px}
 .guide-filter-note{text-align:right;font-size:11px;color:var(--muted)}
 .guide-channels{display:flex;flex-direction:column;gap:4px}

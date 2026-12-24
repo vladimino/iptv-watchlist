@@ -126,6 +126,7 @@ const GuidePage = (() => {
   // `filters` is the owner's choice; `picked` is true while the channel came from the storage or from the first category, not from the address.
   let filters = {watchlist: 'all', watched: 'all'}, picked = false, openSelected = false;
   const expanded = new Set();
+  let scenarios = null, applying = 0;
   let timer = null, saveTimer = null, epochAsked = null, listening = false;
   // ADR 0294: `favourites` is meaningful only while `favouritesState` is 'ready'. `choosing` is true while the default channel waits for the first answer.
   let favourites = new Set(), favouritesState = 'loading', favouritesTurn = 0, saving = false, saveFailed = null, choosing = false;
@@ -478,6 +479,7 @@ const GuidePage = (() => {
     }
     paintAnticipatedFilter();
     FilterUI.paintReset($('[data-guide-reset]'), selectedCount());
+    scenarios?.refresh();
   }
   // The filters the owner has chosen, available or not; the channel is not one of them.
   const selectedCount = () => Object.values(filters).filter(value => value === 'yes' || value === 'no').length + (only ? 1 : 0);
@@ -619,6 +621,7 @@ const GuidePage = (() => {
       if (event.button || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
       event.preventDefault();
       panelOpen = false;
+      applying++;
       const id = channelLink.dataset.guideChannel;
       if (id !== channel) hooks.select(id); else paint();
       return;
@@ -663,6 +666,7 @@ const GuidePage = (() => {
   }
   // Another filter keeps the first visible show, or gives its place to the next one that passes.
   function setFilter(change) {
+    applying++;
     release();
     const oldList = list(), position = anchorCard();
     filters = {...filters, ...change};
@@ -689,6 +693,7 @@ const GuidePage = (() => {
   }
   // The «Особо жду» filter rewrites the current history entry and starts the view at now, on top of the page.
   function filter(on) {
+    applying++;
     if (on === only) return;
     only = on;
     release();
@@ -712,6 +717,56 @@ const GuidePage = (() => {
     paint();
     readCards();
   }
+  // AIR-1106: a scenario of «Программа» holds the three filters and the channel.
+  const choiceOf = value => value === 'yes' || value === 'no' ? value : 'all';
+  function scenarioQuery() {
+    if (!channel) return null;
+    const params = new URLSearchParams();
+    for (const [name] of FILTERS) if (choiceOf(filters[name]) !== 'all') params.set(name, filters[name]);
+    if (only) params.set('anticipated', '1');
+    params.set('channel', channel);
+    return params.toString();
+  }
+  function isScenario(query) {
+    const params = new URLSearchParams(query), named = params.get('channel');
+    return FILTERS.every(([name]) => choiceOf(params.get(name)) === choiceOf(filters[name])) && (params.get('anticipated') === '1') === only && (!named || named === channel);
+  }
+  // Only the server can say a channel is gone: one missing from the index may just have no show in the window.
+  async function gone(id) {
+    if (!index || index.channels.some(item => String(item.channelId) === id)) return false;
+    try {return (await getJson('/api/guide/index?channel=' + encodeURIComponent(id))).selected?.known === false;} catch {return false;}
+  }
+  // Controls, address, storage and the history entry change together, and the view starts at now. A gone channel keeps the current one.
+  async function applyScenario(query) {
+    const params = new URLSearchParams(query), turn = ++applying, named = params.get('channel');
+    // Before the index nothing tells a gone channel from a listed one.
+    if (named && !index) await readIndex();
+    const missing = !!named && turn === applying && await gone(named);
+    if (turn !== applying || !active) return '';
+    release();
+    filters = {watchlist: choiceOf(params.get('watchlist')), watched: choiceOf(params.get('watched'))};
+    only = params.get('anticipated') === '1';
+    store(FILTER_KEY, JSON.stringify(filters));
+    if (named && !missing) {channel = named; picked = false; choosing = false; openSelected = true; store(CHANNEL_KEY, channel);}
+    if (window.location.pathname.replace(/\/+$/, '') === '/guide') {
+      const url = new URL(window.location.href);
+      if (channel) url.searchParams.set('channel', channel);
+      if (only) url.searchParams.set('anticipated', '1'); else url.searchParams.delete('anticipated');
+      const {guide, ...state} = window.history.state || {};
+      window.history.replaceState(state, '', url.pathname + url.search + url.hash);
+      hooks.addressed?.();
+    }
+    noPast = false;
+    view = index && !choosing ? M.initialView(list(), now()) : null;
+    onTop = true;
+    paint();
+    window.scrollTo(0, 0);
+    save();
+    // A channel the index in memory has no show of is asked for by name.
+    if (index && channel && !whole().length) await readIndex();
+    readCards();
+    return missing ? 'Канала из этого сценария больше нет. Фильтры применены, канал остался прежним.' : '';
+  }
   // At the end of the index it is read again first: shows that entered the 168 hours meanwhile appear.
   async function later() {
     const current = list();
@@ -727,9 +782,11 @@ const GuidePage = (() => {
   function mount() {
     if (root.querySelector('.guide-feed')) return;
     root.innerHTML = '<div class="guide-workspace"><button type="button" class="guide-toggle" aria-expanded="false" aria-controls="guide-side"><span></span> · фильтры</button>'
-      + '<aside class="guide-side" id="guide-side" aria-label="Каналы и фильтры"><div class="f-head"><h2>Фильтры</h2><button type="button" class="reset" data-guide-reset disabled>Сбросить</button></div><input type="search" class="facet-search guide-search" placeholder="Найти канал" aria-label="Найти канал">'
+      + '<aside class="guide-side" id="guide-side" aria-label="Каналы и фильтры"><div class="f-head"><h2>Фильтры</h2><button type="button" class="reset" data-guide-reset disabled>Сбросить</button></div><section class="presets" data-guide-scenarios></section><input type="search" class="facet-search guide-search" placeholder="Найти канал" aria-label="Найти канал">'
       + FILTERS.map(row => segmented(...row)).join('') + filterRow('anticipated', '', FilterUI.switchHTML('Особо жду')) + '<div class="guide-channels"></div></aside>'
       + '<div class="guide-main"><div class="guide-heading"><h1>Программа</h1><span class="guide-window"></span></div><div class="guide-channel-head"><h2 class="guide-channel-name"></h2><button type="button" class="guide-star" data-guide-favourite hidden></button><small class="guide-star-note" role="status" hidden></small></div><section class="guide-feed" aria-label="Показы"></section></div></div>';
+    if (typeof Scenarios !== 'undefined') scenarios = Scenarios.mount(root.querySelector('[data-guide-scenarios]'),
+      {page: 'guide', getQuery: scenarioQuery, apply: applyScenario, isCurrent: isScenario, note: 'Сохраняет фильтры и выбранный канал'});
     root.querySelector('.guide-search').addEventListener('input', event => {search = event.target.value; paintChannels();});
     root.addEventListener('click', onClick);
   }
@@ -752,10 +809,12 @@ const GuidePage = (() => {
 
   // `navigation` is 'load', 'push' or 'pop'. A load and a pop return to the view of the history entry; a push opens on top of the page, with the view around now.
   function show(element, options) {
+    applying++;
     root = element;
     hooks = options.hooks;
     mount();
     listen();
+    if (typeof Scenarios !== 'undefined') Scenarios.ensure();
     active = true;
     clearTimeout(saveTimer);
     const named = options.url.searchParams.get('channel') || null;
@@ -783,6 +842,7 @@ const GuidePage = (() => {
     else readCards();
   }
   function hide() {
+    applying++;
     active = false;
     clearTimeout(timer);
     clearTimeout(saveTimer);

@@ -71,14 +71,24 @@ The switch «Особо жду» after «Последний шанс» (AIR-1051
 - If the filtered Finds read fails after an earlier one, the page says the Finds list may be incomplete.
 - While the list is loading or unavailable, no film matches, the period counters show «—», and the page says the list is loading or could not be read: never all films and never «Таких фильмов не найдено». With the list read and nothing matching, the empty state says the filter covers only Films already on the main page.
 - The list is read again when the tab becomes visible and after each bell write; with the filter on, the grid and the Finds follow.
-- «Программа» (`/guide`) has its own «Особо жду» switch (third sidebar filter) ([ADR 0285](../../adr/0285-anticipated-films-are-a-separate-owner-preference.md) amendment 1), `anticipated=1` in its own address, not shared with the main page or presets. The browser narrows the window index by `filmId`; the API is unchanged. Loading and unavailable are said as such, with no counters.
+- «Программа» (`/guide`) has its own «Особо жду» switch (third sidebar filter) ([ADR 0285](../../adr/0285-anticipated-films-are-a-separate-owner-preference.md) amendment 1), `anticipated=1` in its own address, not shared with the main page; a «Программа» scenario keeps it. The browser narrows the window index by `filmId`; the API is unchanged. Loading and unavailable are said as such, with no counters.
 - It is kept by filter presets, «Сбросить» turns it off, and the mobile filter summary counts it.
+
+## «Сценарии» on the three pages (AIR-1106)
+
+`public/scenarios.js` (`Scenarios.mount(root, {page, getQuery, apply, isCurrent})`) is the one block of the main page, «Фильмы» and «Программа»: list, save, rename, update, delete, confirmations and the «current» mark. All views share one read of the document and one `ETag`, so a write on one page is not a conflict on the next; a `412` reads the list again and replays nothing. At the limit the block says that the 30 scenarios are counted over all pages, however few the page lists.
+
+| Page | A scenario holds | Applying it |
+| --- | --- | --- |
+| Main | The main page's address state | Replaces the address state in the current history entry |
+| «Фильмы» | The catalog filters only | Sets every filter; the search text and the order stay |
+| «Программа» | The three filters and the selected channel | Sets controls, address, `localStorage` and the history entry together and starts the view at now. A channel the server does not know keeps the current one, and the block says so; a known channel without a show is selected |
 
 ## Saved filter presets: API and storage contract
 
-A preset is a named, normalized filter query of one page. One document `{schemaVersion:1, presets:[{id,name,schemaVersion:1,query,createdAt,updatedAt}]}` holds at most 30 presets in creation order; `id` is a UUID, `name` is 1 to 80 characters without control characters, `query` is the normalized URL query (at most 4000 characters; unknown keys and values are dropped on write and on read, but an unknown `page` is invalid). Implementation: `src/filter-presets.js` (route, validation, normalization), `src/filter-presets-d1.js` (D1 storage). Tests: `tests/filter-presets.mjs` (R2 path), `tests/filter-presets-d1.mjs` (D1 path, import, activation), `tests/filter-preset-ui.mjs`.
+A preset is a named, normalized filter query of one page. One document `{schemaVersion:1, presets:[{id,name,schemaVersion:1,query,createdAt,updatedAt}]}` holds at most 30 presets in creation order; `id` is a UUID, `name` is 1 to 80 characters without control characters, `query` is the normalized URL query (at most 4000 characters; unknown keys and values are dropped on write and on read, but an unknown `page` is invalid). Implementation: `src/filter-presets.js` (route, validation, normalization), `src/filter-presets-d1.js` (D1 storage). Tests: `tests/filter-presets.mjs` (R2 path), `tests/filter-presets-d1.mjs` (D1 path, import, activation), `tests/filter-preset-ui.mjs`. UI: `public/scenarios.js`.
 
-**Page scope (AIR-1106).** The `page` key inside `query` says which page a preset belongs to; the limit of 30 is shared by all pages. The API returns every preset, and the main page lists only those without `page`. «Программа» and «Фильмы» do not offer presets yet.
+**Page scope (AIR-1106).** The `page` key inside `query` says which page a preset belongs to; the limit of 30 is shared by all pages. The API returns every preset, and each page lists only its own.
 
 | `page` | Kept keys and values |
 | --- | --- |

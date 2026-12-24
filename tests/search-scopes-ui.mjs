@@ -112,8 +112,7 @@ assert.equal(run('JSON.stringify(state.searchScopes)'),JSON.stringify({titles:tr
 assert.equal(search.value,'');
 assert.equal(scopes.titles.attrs['aria-pressed'],'true');
 assert.equal(scopes.people.attrs['aria-pressed'],'false');
-run(`presets=[{id:'scope',name:'Область',query:'q=28&searchIn=people'}]`);
-run('applyPresetQuery(presets[0].query)');
+run(`applyPresetQuery('q=28&searchIn=people')`);
 assert.equal(run('JSON.stringify(state.searchScopes)'),JSON.stringify({titles:false,people:true,plot:false}));
 assert.equal(run('state.query'),'28');
 assert.equal(search.value,'28');
