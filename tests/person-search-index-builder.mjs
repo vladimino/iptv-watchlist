@@ -138,7 +138,7 @@ assert.equal(build({aliases: [{recordId: 'r', kind: 'name', value: 'Solo', sourc
 {
   const golden = build({preferredName: 'Фёдор Бондарчук-Мл.', originalName: 'Fedor Bondarchuk Jr.', nameFacts: [{value: 'Фёдор Сергеевич Бондарчук', tier: 'owner'}, {value: 'Fiodor Bondartchouk', tier: 'ai'}],
     aliases: [{recordId: 'r2', kind: 'alias', value: '봉준호', source: 'tmdb'}, {recordId: 'r1', kind: 'alias', value: 'Ян ' + 'о'.repeat(130), source: 'letterboxd'}]});
-  const DIGESTS = {1: 'ca20f64c68380e9849984d83c856bf59b8fd6f62fdf77fa59ff9a3874672b34f'};
+  const DIGESTS = {1: 'ca20f64c68380e9849984d83c856bf59b8fd6f62fdf77fa59ff9a3874672b34f', 2: 'ca20f64c68380e9849984d83c856bf59b8fd6f62fdf77fa59ff9a3874672b34f'};
   assert.equal(createHash('sha256').update(JSON.stringify(golden)).digest('hex'), DIGESTS[P.PERSON_SEARCH_BUILDER_VERSION]);
 }
 console.log('person-search-index-builder: ok');

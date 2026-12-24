@@ -605,8 +605,6 @@ const duringCapture = (copy, effect, late = false) => { let fired = false; const
     // The discovery-order columns are written here. The live write is fenced by the discovery authority generation and the programme lease; the historical write requires a proven attribution. Neither holds the film compare-and-swap, so neither bumps canonical_revision. The merge statement is executed by mergeFilms, which bumps.
     'film-discovery-order.js': {tables: ['film'], guard: 'discovery'},
     'letterboxd-lid-attach.js': {tables: ['film', 'film_external_id'], guard: 'revision'},
-    // AIR-767 O5: dormant dictionary demotion. UPDATE person_dimension + INSERT/UPDATE person_alias in the same fenced batch as fenced.BUMP (person kind). Worker does not import it.
-    'person-dictionary-demotion.js': {tables: ['person_alias', 'person_dimension'], guard: 'revision'},
     // AIR-1035: the display-order timestamp film.personal_updated_at only; no captured fact, so it bumps no canonical_revision.
     'personal-updated.js': {tables: ['film'], guard: 'display'},
     'person-enrichment-writer.js': {tables: ['person_localization_source', 'person_record_alias'], guard: 'revision'},

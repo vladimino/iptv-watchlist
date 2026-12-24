@@ -72,7 +72,7 @@ async function aiFacts(env,{personId,planEpoch,cohort}){
 }
 // `ids` (AIR-1003): the same selection over these Persons only, and by default only over the ones that still have no external name (`unnamed:false`, ADR 0287: a Latin external name still asks).
 // A Person with a sufficient external name is left out in SQL (the producer would refuse them every time, `sufficient_name`). The predicate is deliberately no wider than the shared name policy: a Russian, value-bound,
-// verified TMDB or Wikidata source row of a member record. An unverified, Latin or bridge name does not exclude; a reviewed owner name is left to the producer. `until` bounds the wrapped part of one walk.
+// verified TMDB or Wikidata source row of a member record. An unverified, Latin or dictionary-era name does not exclude; a reviewed owner name is left to the producer. `until` bounds the wrapped part of one walk.
 const proofText=path=>`json_type(l.provenance_json,'${path}')='text' AND trim(json_extract(l.provenance_json,'${path}'))<>''`;
 const NAMED_SQL=`EXISTS (SELECT 1 FROM person_record r CROSS JOIN person_localization_source l ON l.person_id=r.record_id WHERE r.person_id=p.person_id AND l.source IN ('tmdb','wikidata')
   AND ((l.source='wikidata' AND json_extract(l.provenance_json,'$.kind')='ru_label') OR (l.source='tmdb' AND json_extract(l.provenance_json,'$.kind') IN ('ru_translation','aka')))

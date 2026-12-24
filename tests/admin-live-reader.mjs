@@ -186,7 +186,7 @@ assert.deepEqual(record('bare').localizationConflicts, [], 'a stored conflict of
 const gate = await CanonicalCatalogReader.catalogReaderGate(env);
 const titles = plain(await CanonicalCatalogReader.catalogTitlesFromD1(env, body.films, gate));
 const names = plain(await CanonicalCatalogReader.catalogPeopleFromD1(env, plain(adminProgrammePeople(body)), gate));
-assert.equal(names[H.slice(7)].status, 'provisional', 'a historical name is provisional in today\'s dictionary');
+assert.equal(names[H.slice(7)], undefined, 'AIR-980: a dictionary-era row is no name in today\'s dictionary either');
 const today = plain(adminProjection(body, titles, names, AT, {films: {...reviews.films, tmdb_5: ownerEntry('Пять'), held: ownerEntry('Решено')}, people: reviews.people}));
 
 const members = (records, queue, key, unit) => records.filter(item => AdminQuery[unit === 'film' ? 'filmQueueCounts' : 'personQueueCounts']([item])[queue] === 1).map(key).sort();
@@ -243,7 +243,7 @@ for (const [id, displaced] of [[EXTRA[0], 'Экстра Словарная'], [E
   assert.ok(AdminQuery.personQueueCounts([todayOf(id)])['localization-conflict'] === 1 && todayOf(id).aliases.some(alias => alias.value === displaced), 'as today');
 }
 assert.deepEqual([record('cached').localizationConflicts, record('fresh').localizationConflicts, record('fresh').todayConflict], [[], [], false]);
-assert.deepEqual([liveOf(H).localization.status, liveOf(P).preferred, liveOf(P).localization.status, liveOf(D).preferred], ['provisional', 'Прог Из Программы', 'provisional', null]);
+assert.deepEqual([liveOf(H).localization.status, liveOf(P).preferred, liveOf(P).localization.status, liveOf(D).preferred], ['missing', 'Прог Из Программы', 'provisional', null]);
 
 // ---- search inputs: everything today's queue search reads is in the live record ----
 const fold = value => String(value ?? '').toLocaleLowerCase('und').trim();
