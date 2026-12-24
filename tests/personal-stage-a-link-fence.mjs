@@ -53,10 +53,11 @@ const writers={
  applyDiaryEvidence:env=>Facts.applyDiaryEvidence(env,[item('old1'),item('new1')]),
 };
 
-// Control: before the flip every one of these writers succeeds.
+// Control: before the flip every one of these writers succeeds, except the lid-only key, which exists only after it (AIR-1039).
 for(const [name,write] of Object.entries(writers)){
  const env=await world({flipped:false});
- await assert.doesNotReject(write(env),name+' before the flip');
+ if(name==='linkLidOnly')await assert.rejects(write(env),{code:'stage_a_unavailable'},name+' before the flip');
+ else await assert.doesNotReject(write(env),name+' before the flip');
 }
 
 const rowsOf=async(env,sql)=>(await env.DB.prepare(sql).all()).results;
@@ -377,11 +378,10 @@ for(const [name,write] of Object.entries({...writers,
  }
 }
 
-// AIR-996 / ADR 0274: the lid-only admission's observation. Before the flip it reads the link document; after it the document is not read, so an alias in it names no movie; a held stage fails closed.
+// AIR-996 / ADR 0274, AIR-1039: the lid-only admission's observation. Before the flip it refuses; after it the document is not read, so an alias in it names no movie; a held stage fails closed.
 {
  const before=await world({flipped:false});await Facts.linkFilm(before,{letterboxd:'a9',tmdb:'909'});
- const read=await Facts.linksObservation(before,'a9');
- assert.equal(read.tmdbAlias,'909');assert.ok(read.fence.etag);
+ await assert.rejects(Facts.linksObservation(before,'a9'),{code:'stage_a_unavailable'});
  before.DB.sql(markerSql('A'));
  const after=await Facts.linksObservation(before,'a9');
  assert.deepEqual(JSON.parse(JSON.stringify(after)),{fence:{key:'letterboxd/facts/links.json',flipped:true},tmdbAlias:null,factKey:'lb-a9'});
@@ -420,6 +420,6 @@ console.log('personal stage A link fence: ok');
  const extra=[['UPDATE ratings_domain_cas SET ok=1 WHERE id=1',[]]];
  const linked=await Facts.linkAttachedPair(env,{lid:'old1',tmdb:'101',extra,statementsFor:()=>[]});
  assert.deepEqual(plain(linked),{factKey:'lb-old1',changed:false,state:'linked'});
- assert.deepEqual(plain(await Facts.completeAttachedLink(env,{lid:'old1',tmdb:'101',guardsFor:()=>{throw new Error('no document fence after the flip');}})),{state:'complete'});
+ assert.deepEqual(plain(await Facts.completeAttachedLink(env,{lid:'old1',tmdb:'101'})),{state:'complete'});
  assert.deepEqual(plain(await Facts.linksObservation(env,'old1')),{fence:{key:'letterboxd/facts/links.json',flipped:true},tmdbAlias:null,factKey:'lb-old1'});
 }

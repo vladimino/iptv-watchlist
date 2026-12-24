@@ -605,14 +605,6 @@ export async function overlayFactView(env,index){
  for(const row of rows)next[row.alias_id]=applyRatingsViewRow(next[row.alias_id],row);
  return next;
 }
-// AIR-675: whether the ratings view ALREADY equals what projecting these records would write: the very comparison `viewWrites` makes against the stored rows (key, watched, watchlist, rating, with its absent-fact semantics), so a row that exists
-// with another `fact_key` or a stale value is NOT complete. Read only; the repair, when needed, is the existing projection (`projectView`) under the caller's guards.
-export async function viewComplete(env,records){
- const db=database(env);
- if(await stageAOpen(db))return true;
- return (await viewWrites(db,records)).length===0;
-}
-
 export async function overlayView(env,index){
  const db=database(env);
  const authority=await readRatingsAuthority(db,env);

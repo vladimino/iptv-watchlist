@@ -299,7 +299,7 @@ function recordRatingChange(record,incoming,effective){
 
  // Links a film's trusted aliases to one record key; an alias already pointing elsewhere is an alias_conflict for review.
  // `expectKey` (AIR-559): the record key an inferred import has already marked; a key that moved meanwhile is refused as an alias_conflict, so an inferred alias never lands on an unmarked record.
- async function linkFilm(env,links,{expectKey=null,extra=[],noTmdb=false}={}){
+ async function linkFilm(env,links,{expectKey=null,extra=[]}={}){
   // Writers always know the Letterboxd id, so no record exists without one and two records of one film can only meet as an
   // alias_conflict; joining them is the convergence migration, which is not implemented in this phase.
   if(!links?.letterboxd||!LID.test(String(links.letterboxd)))throw new FactsError('invalid_identity','A fact record needs a Letterboxd id');
@@ -310,8 +310,6 @@ function recordRatingChange(record,incoming,effective){
    if(keys.length>1)throw new FactsError('alias_conflict','Aliases point at different records');
    factKey=keys[0]||factKeyFor(links);
    if(expectKey&&factKey!==expectKey)throw new FactsError('alias_conflict','The record key moved since the inferred pair was marked');
-   // AIR-673: a lid-only link holds AT THE EFFECT: no movie alias may point at the record the lid is linked to (not even the same `lb-<lid>` key a Diary-first link would produce).
-   if(noTmdb)for(const [alias,key] of Object.entries(index))if(key===factKey&&alias.startsWith('tmdb:'))throw new FactsError('alias_conflict','The lid-only record already carries a movie alias');
    // A record holds one Letterboxd id and one TMDB id: another id of the same kind on it is a conflict, never a merge.
    for(const [alias,key] of Object.entries(index))if(key===factKey&&!aliases.includes(alias)&&aliases.some(mine=>mine.split(':')[0]===alias.split(':')[0]))throw new FactsError('alias_conflict','Record already has another '+alias.split(':')[0]+' id');
    let changed=false;for(const alias of aliases)if(index[alias]!==factKey){index[alias]=factKey;changed=true;}
@@ -319,89 +317,46 @@ function recordRatingChange(record,incoming,effective){
   },{extra});
   return factKey;
  }
- // AIR-675 / ADR 0217 decision 8c: the Ratings alias of ONE attached pair, by the EXISTING document compare-and-swap (`casJSON` over `links.json`: the exact part count and `etag` of the version it read, the Ratings authority and its fences).
-//  - The pair joins the LID's own fact key (`index['letterboxd:<lid>']`, or `lb-<lid>` when the lid is not linked yet): that key gains the movie alias, and **no key is renamed or created from the movie** (`factKeyFor({letterboxd, tmdb})` would
-//    make `tmdb-<n>`, which is not this handoff). A movie already mapped to ANOTHER fact key, or a lid key that already holds another movie id, is a PROVED `alias_conflict`: nothing is linked.
-//  - The write is ALWAYS made, also when the alias is already there (a lost response) and when the outcome is a conflict or a blocked correction: the document is rewritten unchanged, so the caller's guarded statements (`statementsFor(state)`:
-//    the markers, the ownership predicates, the intent update) commit in the SAME D1 batch as an exact-version compare-and-swap, and a document that moved, a marker that moved or a lost intent revision refuses the whole batch.
-//  - `extra` must already hold ONE guard statement when passed: a store that cannot batch (the R2 stand-in) then refuses the write whole (`atomic_unavailable`) instead of linking without the guards. The array is refilled on every attempt.
-//  - `blocked: true` (the caller proved that the ownership of either claim no longer holds) writes no alias and settles only through the caller's statements. No conflict note is written here: the intent records the outcome.
+ // AIR-1039: the Ratings link index is retired, so attached-pair and lid-only identity work exists only after the recorded Stage A flip. Before it these paths refuse (`stage_a_unavailable`): nothing is
+ // read from the frozen documents, and no write fence stands on them.
+ async function requireStageA(env){
+  if(!await stageAIsOpen(env))throw new FactsError('stage_a_unavailable','stage_a_not_flipped');
+ }
+ // AIR-675 / ADR 0217 decision 8c: the Ratings half of ONE attached pair. EVERY outcome, a blocked correction included, commits the caller's guarded statements (`statementsFor(state)`: the markers, the
+ // ownership predicates, the intent update) in ONE D1 batch with the Stage A assertion (`withLinks`). The ownership predicates are the whole judgement: no alias is read or written.
+ //  - `extra` must already hold ONE guard statement when passed; the array is refilled on every attempt.
+ //  - `blocked: true` (the caller proved that the ownership of either claim no longer holds) settles only through the caller's statements.
  async function linkAttachedPair(env,{lid,tmdb,extra,statementsFor,blocked=false}){
   if(!LID.test(String(lid||''))||!TMDB.test(String(tmdb||'')))throw new FactsError('invalid_identity','An attached pair needs a Letterboxd id and a TMDB id');
   if(!Array.isArray(extra)||!extra.length||typeof statementsFor!=='function')throw new FactsError('atomic_unavailable','The attached pair link needs its guard statements');
-  const prefix=extra.length,aliasLid='letterboxd:'+lid,aliasMovie='tmdb:'+tmdb,result={},relational=await stageAIsOpen(env);
-  await withLinks(env,index=>{
+  await requireStageA(env);
+  const prefix=extra.length,result={state:blocked?'link_blocked':'linked',...(blocked?{}:{factKey:'lb-'+lid,changed:false})};
+  await withLinks(env,()=>{
    extra.length=prefix;
-   let state;
-   if(blocked)state='link_blocked';
-   // After the flip the ownership predicates of the caller's statements are the whole judgement: a frozen alias never contradicts the claims they assert.
-   else if(relational){state='linked';result.factKey=index[aliasLid]||'lb-'+lid;result.changed=false;}
-   else{
-    const lidKey=index[aliasLid]||'lb-'+lid,movieKey=index[aliasMovie]??null;
-    // The existing same-scheme predicate of `linkFilm`: a record holds ONE Letterboxd id and ONE TMDB id, so another alias of either scheme already pointing at the selected key is a conflict (never a merge), and that record stays untouched.
-    const otherAlias=Object.entries(index).some(([alias,key])=>key===lidKey&&((alias.startsWith('tmdb:')&&alias!==aliasMovie)||(alias.startsWith('letterboxd:')&&alias!==aliasLid)));
-    if((movieKey!==null&&movieKey!==lidKey)||otherAlias)state='alias_conflict';
-    else{state='linked';result.factKey=lidKey;result.changed=index[aliasLid]!==lidKey||index[aliasMovie]!==lidKey;index[aliasLid]=lidKey;index[aliasMovie]=lidKey;}
-   }
-   result.state=state;
-   extra.push(...statementsFor(state));
-   return index;
+   extra.push(...statementsFor(result.state));
+   return null;
   },{extra});
   return result;
  }
- // AIR-675 / ADR 0217 decision 8c: the second half of a Diary-first link (`bridgeDiaryFilm`): the fact RECORD of the lid's key gains the movie id in its `links`, and the ratings view rows of BOTH aliases follow, so the actual consumers
- // (`diaryLinks`, the view index) read the pair, with its history, through either alias. It is an identity EFFECT, so it is fenced like the link itself:
- //  - ONE positive observation of the links document (`RatingsD1.observeOwned`: exact parts and `etag`) and of BOTH alias mappings (`letterboxd:<lid>` and `tmdb:<n>` must name the same key), never two separate reads;
- //  - `guardsFor(fence)` (the caller's) returns the statements that ride in the SAME Ratings batch as the record write and as the projection: the markers, the complete ownership predicates, the exact settled intent and the document fence of THAT
- //    observation. A moved document, a moved marker, a proved correction or a closed or not-authoritative Ratings domain refuses the batch whole (the legacy store is never written: without `extra` the R2 stand-in refuses too);
- //  - the record is the lid's OWN key and is never followed: a moved record, another movie id or another Letterboxd id on it is a conflict, nothing is relabelled;
- //  - the record write projects both view rows in its own batch (`viewWrites`); a record that already carries the movie is NOT trusted as complete: the actual view rows are compared with what projecting the record would write, and a missing or different one is repaired by the existing idempotent
- //    projection under the SAME guards (an interrupted record-to-view boundary).
- // It writes no alias, no fact value and no key. `pendingOnly: true` writes only when the record or the view is not complete. -> {state:'projected'|'complete'|'absent'|'conflict'}.
- async function completeAttachedLink(env,{lid,tmdb,guardsFor,pendingOnly=false}){
+ // AIR-675 / ADR 0217 decision 8c: facts are keyed by Film and the attach already put the movie claim on the lid's Film, so there is no record or view row left to complete.
+ async function completeAttachedLink(env,{lid,tmdb}){
   if(!LID.test(String(lid||''))||!TMDB.test(String(tmdb||'')))throw new FactsError('invalid_identity','An attached pair needs a Letterboxd id and a TMDB id');
-  if(typeof guardsFor!=='function'||typeof RatingsD1==='undefined')throw new FactsError('atomic_unavailable','The attached pair completion needs its guards');
-  // After the flip facts are keyed by Film and the attach already put the movie claim on the lid's Film: there is no record or view row left to complete.
-  if(await stageAIsOpen(env))return {state:'complete'};
-  const observed=await RatingsD1.observeOwned(env,FACTS_KEYS.links);
-  if(!observed.owned)throw new FactsError('atomic_unavailable','The Ratings document domain is not authoritative');
-  const factKey=observed.value?.['letterboxd:'+lid]||null;
-  if(!factKey||observed.value?.['tmdb:'+tmdb]!==factKey)return {state:'absent'};
-  const guards=guardsFor(observed.fence);
-  if(!Array.isArray(guards)||!guards.length)throw new FactsError('atomic_unavailable','The attached pair completion needs its guards');
-  const {value:current}=await readJSON(env,recordKey(factKey));
-  if(current&&(current.redirectTo||current.migrating))return {state:'conflict'};
-  const carries=!!current&&String(current.links?.tmdb)===String(tmdb)&&current.links?.letterboxd===lid;
-  const viewOk=carries&&await RatingsD1.viewComplete(env,[current]);
-  if(pendingOnly&&carries&&viewOk)return {state:'complete',factKey};
-  try{
-   // ONE record write: the record carries the movie id (changed) or is rewritten unchanged when only its view is incomplete (`rewrite`); either way the view rows are derived from the record value the compare-and-swap just proved, in the same batch.
-   const {record}=await recordObservations(env,factKey,{letterboxd:lid,tmdb:String(tmdb)},[],{extra:guards,attach:{lid,tmdb:String(tmdb)},rewrite:carries&&!viewOk});
-   if(String(record?.links?.tmdb)!==String(tmdb)||record?.links?.letterboxd!==lid)return {state:'conflict'};
-   return {state:'projected',factKey};
-  }catch(error){if(error.code==='alias_conflict')return {state:'conflict'};throw error;}
+  await requireStageA(env);
+  return {state:'complete'};
  }
- // AIR-673 / ADR 0217 decisions 5b and 9: the positive observation of the link document a lid-only admission is fenced on, and the lid's own fact key. `tmdbAlias` is the movie id the lid's record already carries (null for none): a
- // lid with a movie alias is NEVER admitted lid-only. Read only; a Ratings document domain that is not authoritative is a typed refusal, never an absence.
- // AIR-996 / ADR 0274: after the Stage A flip the frozen document is not read, no movie alias is derived from it or from a fact record, and the writer asserts the flip instead of the document.
+ // AIR-673 / ADR 0217 decisions 5b and 9, ADR 0274: the observation a lid-only admission is fenced on: the recorded Stage A flip (the writer asserts it) and the lid's own fact key. No frozen document is read
+ // and no movie alias is derived.
  async function linksObservation(env,lid){
   if(!LID.test(String(lid||'')))throw new FactsError('invalid_identity','Invalid Letterboxd id');
-  if(await stageAIsOpen(env))return {fence:{key:FACTS_KEYS.links,flipped:true},tmdbAlias:null,factKey:'lb-'+lid};
-  if(typeof RatingsD1==='undefined')throw new FactsError('admission_unavailable','The Ratings document domain is not available');
-  const owned=await RatingsD1.observeOwned(env,FACTS_KEYS.links);
-  if(!owned.owned)throw new FactsError('admission_unavailable','The Ratings document domain is not authoritative');
-  const factKey=owned.value?.['letterboxd:'+lid]||null,tmdbKey=Object.entries(owned.value||{}).find(([alias,key])=>alias.startsWith('tmdb:')&&key===factKey)?.[0]||null;
-  let tmdbAlias=tmdbKey?tmdbKey.slice(5):null;
-  if(factKey&&!tmdbAlias){const {value:record}=await readJSON(env,recordKey(factKey));if(record?.links?.tmdb!=null)tmdbAlias=String(record.links.tmdb);}
-  return {fence:owned.fence,tmdbAlias,factKey};
+  await requireStageA(env);
+  return {fence:{key:FACTS_KEYS.links,flipped:true},tmdbAlias:null,factKey:'lb-'+lid};
  }
- // The lid's own fact record `lb-<lid>`, linked by `letterboxd:<lid>` ONLY: no TMDB alias is written or invented (ADR 0217 decision 9, rated and Diary entry points).
+ // The lid's own fact record key `lb-<lid>`: no alias is written, the Film claim is the identity. Only the caller's assertions commit (AIR-1004). Before the Stage A flip it refuses (AIR-1039).
  async function linkLidOnly(env,lid,{extra=[]}={}){
   if(!LID.test(String(lid||'')))throw new FactsError('invalid_identity','Invalid Letterboxd id');
-  // `expectKey`: the record MUST be the lid's own `lb-<lid>`. A Ratings link that appeared since the admission (a movie alias on another record) is an `alias_conflict`, never a TMDB-linked record returned as the lid's.
-  // After the flip the frozen index can no longer be corrected, so an alias in it judges nothing: the key is the lid's own and the Film claim is the identity. Only the caller's assertions commit (AIR-1004).
-  if(await stageAIsOpen(env)){await withLinks(env,()=>null,{extra});return 'lb-'+String(lid);}
-  return linkFilm(env,{letterboxd:String(lid)},{expectKey:'lb-'+String(lid),noTmdb:true,extra});
+  await requireStageA(env);
+  await withLinks(env,()=>null,{extra});
+  return 'lb-'+String(lid);
  }
  async function resolveAlias(env,alias){
   const marker=await flippedOrLegacy(env);
@@ -483,10 +438,10 @@ function recordRatingChange(record,incoming,effective){
   return (back.inferredPairs||[]).some(entry=>namesPair(entry,links))||statesPair(back,links);
  }
  // Writes observations into one record. A redirected record is followed once; a fenced one sends the write to its target.
- async function recordObservations(env,factKey,links,observations,{floors={},identity=null,extra=[],lidOnly=false,attach=null,rewrite=false,archive=false,companions=null}={}){
+ async function recordObservations(env,factKey,links,observations,{floors={},identity=null,extra=[],lidOnly=false,archive=false,companions=null}={}){
   // AIR-903: after Stage A is open at its flip generation, rating and watched observations are relational writes. Before that flip this returns handled:false and the document path below is unchanged. A flipped stage that is not open fails closed.
   if(typeof PersonalStageA!=='undefined'){
-   const routed=await PersonalStageA.writeObservations(env,{factKey,links,observations,floors,extra,identity,lidOnly,attach,rewrite,archive,companions});
+   const routed=await PersonalStageA.writeObservations(env,{factKey,links,observations,floors,extra,identity,lidOnly,archive,companions});
    if(routed.handled)return routed.result;
   }
   let key=factKey;
@@ -494,8 +449,8 @@ function recordRatingChange(record,incoming,effective){
    const {value}=await readJSON(env,recordKey(key));
    const next=value?.redirectTo||value?.migrating?.to;
    if(!next)break;
-   // AIR-673: a lid-only write lands on exactly the lid's own record; a record that moved is a conflict, never followed. AIR-675: so does the completion of an attached pair (`attach`).
-   if(lidOnly||attach)throw new FactsError('alias_conflict','The lid-only record was redirected');
+   // AIR-673: a lid-only write lands on exactly the lid's own record; a record that moved is a conflict, never followed.
+   if(lidOnly)throw new FactsError('alias_conflict','The lid-only record was redirected');
    if(hop===1)throw new FactsError('redirect_chain','Record redirect chain is longer than one hop');
    key=next;
   }
@@ -503,8 +458,6 @@ function recordRatingChange(record,incoming,effective){
   const {value:record}=await casJSON(env,recordKey(key),emptyRecord(key,links),current=>{
    if(current.redirectTo||current.migrating)throw new FactsError('write_contention','Record started a migration during write');
    if(lidOnly&&current.links?.tmdb!=null)throw new FactsError('alias_conflict','The lid-only record already carries a movie id');
-   // AIR-675: the completion of an attached pair puts THIS movie id on the lid's own record; a record that holds another movie id or another Letterboxd id is a conflict, never relabelled.
-   if(attach&&((current.links?.tmdb!=null&&String(current.links.tmdb)!==String(attach.tmdb))||(current.links?.letterboxd!=null&&current.links.letterboxd!==attach.lid)))throw new FactsError('alias_conflict','The record already carries another identity');
    outcomes.length=0;let changed=false;
    // An inferred identity (AIR-388, ADR 0104) is recorded on the record that first receives the Letterboxd id: a fresh record, or an
    // existing one that had no Letterboxd id. A record that already holds facts and a Letterboxd id keeps whatever it had, so a
@@ -517,9 +470,7 @@ function recordRatingChange(record,incoming,effective){
    for(const [k,v] of Object.entries(links||{}))if(v!=null&&current.links[k]==null){current.links[k]=String(v);changed=true;}
    if(identity&&!current.identity&&(untouched||letterboxdMissing)){current.identity={kind:identity.kind,basis:identity.basis,sourceRef:identity.sourceRef};changed=true;}
    for(const {fact,observation:incoming} of observations){const result=applyObservation(current,fact,incoming,{floor:floors[fact]||null});outcomes.push({fact,...result});if(result.outcome==='new'||result.outcome==='replaces')changed=true;}
-   // AIR-675: `rewrite` writes the record UNCHANGED (the same document, its exact `etag` compare-and-swap) so that its ratings view rows are derived from THIS record value in the SAME batch (`viewWrites` of the casOwned write): a repair of the view
-   // that cannot lose a newer ordinary update of the record between a read and a separate projection.
-   return changed||rewrite?current:null;
+   return changed?current:null;
   },{extra});
   return {factKey:key,record,outcomes};
  }

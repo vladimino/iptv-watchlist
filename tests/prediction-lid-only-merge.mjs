@@ -1,4 +1,5 @@
 // AIR-673 / ADR 0217 (Accepted) decision 9, choice M1: the prediction cohort on the result of the real `mergeFilms` of AIR-674. Real migrations on a sqlite D1 stand-in, the real lid-only coordinator and canonical writer. Synthetic only; DORMANT.
+import {STAGE_A_OPEN_SQL} from './stage-a-consumed.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -24,7 +25,7 @@ const OPEN="UPDATE film_person_baseline SET state='loading',reference='t' WHERE 
 const STAMP='2026-11-25T10:00:00.000Z';
 let copies=0;
 const fresh=(mode='d1')=>{
- const file=path.join(root,'c-'+(copies++)+'.sqlite');fs.copyFileSync(template,file);sqlite(file,OPEN);
+ const file=path.join(root,'c-'+(copies++)+'.sqlite');fs.copyFileSync(template,file);sqlite(file,OPEN);sqlite(file,STAGE_A_OPEN_SQL);
  if(mode==='closed')sqlite(file,"UPDATE letterboxd_admission_authority SET mode='closed',generation=1");
  if(mode==='d1')sqlite(file,"UPDATE letterboxd_admission_authority SET mode='closed',generation=1;UPDATE letterboxd_admission_authority SET mode='d1',generation=2,activated_at='"+STAMP+"'");
  return file;
@@ -42,7 +43,8 @@ const proofOf=async(lid='Ab1',over={})=>{
  return proof;
 };
 const LINKS_KEY='letterboxd/facts/links.json';
-const NO_LINKS={fence:{key:LINKS_KEY,parts:0,etag:null},tmdbAlias:null};
+// The lid-only writer exists only after the Stage A flip (AIR-1039): the flip is its Ratings link fence.
+const NO_LINKS={fence:{key:LINKS_KEY,flipped:true},tmdbAlias:null};
 const checker=async(lid='Ab1',extra={},over={})=>{const calls={n:0};const proof=await proofOf(lid,over);return {calls,reacquire:async()=>{calls.n++;return {ok:true,proof,links:NO_LINKS,...extra};}};};
 const run=async(file,lid='Ab1',{route='watchlist_admission',now=clock(),extra={},over={},options,...rest}={})=>{const c=await checker(lid,extra,over);const out=await admitVerifiedLidOnly(envOf(file,options),{lid,route,reacquire:c.reacquire,now,...rest});return {out,calls:c.calls};};
 

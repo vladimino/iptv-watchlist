@@ -4,6 +4,7 @@
 // the bound mutation batches, the domain reads, the outcome and the canonical rows equal the legacy domain behaviour of the real v59 chain (both runs execute the CURRENT code, so this compares the absent-schema path with the pre-0060 schema, not with the pre-retirement writer byte for byte; the `pragma_table_info` index-schema probe is common to both and is disclosed in the evidence): no index planning, no owner evidence read made only for the index, no term or sort write; (b) with a PARTIAL schema (one table dropped) the
 // writer fails closed with the typed `film_search_index_schema_inconsistent` and writes nothing (the existing term rows included; a receipted coordinator may only leave its own reserved receipt); (c) with BOTH tables present and a non-D1 owner marker the Film writers refuse with `localization_owner_unavailable` and write nothing (section 1d: the deploy precondition). Seeds of historical Films commit under a valid D1 owner marker and are asserted. The active path with both tables present has its own tests (the film-search-index-*-writers files).
 // The last section proves nothing in src or the built Worker carries a maintenance override. No production access.
+import {STAGE_A_OPEN_SQL} from './stage-a-consumed.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -199,6 +200,9 @@ for(const owner of ['d1','r2'])for(const name of Object.keys(allCalls)){
   const upTo=chain.filter(name=>kind==='v59'?Number(name.slice(0,4))<=LEGACY_LAST:true);
   sqlite(file,upTo.map(name=>fs.readFileSync('migrations/'+name,'utf8')).join('\n'));
   sqlite(file,OPEN_ADMISSION);
+  // A lid-only admission exists only after the Stage A flip (AIR-1039): the legacy chain gets the stage table of 0073 alone, and every chain records the flip.
+  if(kind==='v59')sqlite(file,fs.readFileSync('migrations/0073_personal_facts_g1_candidate.sql','utf8').match(/CREATE TABLE personal_stage \([\s\S]*?\) STRICT;/)[0]);
+  sqlite(file,STAGE_A_OPEN_SQL);
   if(kind==='v67absent')sqlite(file,'DROP TABLE film_search_term;DROP TABLE film_search_sort');
   if(kind!=='v59')sqlite(file,'DROP TABLE film_anticipation;DROP INDEX film_personal_updated;ALTER TABLE film DROP COLUMN personal_updated_at');
   return admissionTemplates[kind]=file;
@@ -215,7 +219,7 @@ for(const owner of ['d1','r2'])for(const name of Object.keys(allCalls)){
  const lidOnly=async env=>{
   const proof={proofVersion:1,lid:'Ab1',finalUrl:'https://letterboxd.com/film/some-short-1999/',slug:'some-short-1999',canonicalPath:'/film/some-short-1999/',shortlink:'Ab1',typeMarker:'video.movie',idBlockOutcome:'absent',completenessOutcome:'complete',title:'Some Short',year:1999,redirectStatus:301,pageStatus:200,checkedAt:'2026-11-25T11:59:00.000Z'};
   proof.proofDigest=await lidOnlyProofDigest(proof);
-  const links={fence:{key:'letterboxd/facts/links.json',parts:0,etag:null},tmdbAlias:null};
+  const links={fence:{key:'letterboxd/facts/links.json',flipped:true},tmdbAlias:null};
   return admitVerifiedLidOnly(env,{lid:'Ab1',route:'watchlist_admission',reacquire:async()=>({ok:true,proof,links}),now:clock()});
  };
  const cases={unifiedMint:{run:unified,expect:'admitted'},unifiedAttach:{run:unified,seed:true,expect:'attached'},ratedD1:{run:ratedD1,expect:'admitted'},lidOnly:{run:lidOnly,expect:'admitted_lid_only'}};
