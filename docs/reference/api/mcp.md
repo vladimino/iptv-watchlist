@@ -6,6 +6,10 @@ Publishing this Worker does not start sync or prediction and does not enable Sch
 
 The endpoint lives in the existing Worker. There is no second Worker, no new binding, no Durable Object, and no KV namespace.
 
+## Target contract (not delivered)
+
+[ADR 0293](../../adr/0293-three-mcp-publications-and-target-tool-contract.md) (**Proposed**) would split this endpoint into `/mcp` (Predictions Runner), `/mcp/site` and `/mcp/ops`. Everything below describes the one `/mcp` endpoint that exists.
+
 ## Architecture
 
 ```text
@@ -68,7 +72,7 @@ Retired (AIR-537 slice 2, 18 Nov 2026): the owner-only `film_person_open_handoff
 
 ### Retired tools (AIR-971)
 
-The owner removed these tools from `tools/list` and from dispatch on 20 December 2026 ([AIR-971](https://trello.com/c/z5CFPMnS)). A call answers JSON-RPC `-32602` `Unknown tool` before any handler runs. The registry holds 25 tools.
+The owner removed these tools from `tools/list` and from dispatch on 20 December 2026 ([AIR-971](https://trello.com/c/z5CFPMnS)). A call answers JSON-RPC `-32602` `Unknown tool` before any handler runs. That removal left 25 tools; `person_search_index_operator` was added later, so the registry holds 26.
 
 | Tool | Why it is gone |
 | --- | --- |
