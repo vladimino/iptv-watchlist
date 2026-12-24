@@ -228,6 +228,15 @@ async function starved({history=0,backlog=0,demoted=[],films=[]}={}){
  assert.equal(created.length,1);
 }
 
+// AIR-946: the selected executor closes the signals of merged-away Persons; the drain skips its Person lane meanwhile
+{
+ const w=await starved({history:1});
+ exec(w,`INSERT INTO person_redirect (from_id,to_person_id,at) VALUES ('person:tmdb_actor/100','${PID}','${T}');
+  INSERT INTO enrichment_signal (kind,subject,version,state,cause_ref,armed_at) VALUES ('person_changed','person:tmdb_actor/100',1,'pending','x','${T}') ON CONFLICT (kind,subject,source,part) DO UPDATE SET state='pending';`);
+ await run(w,provider());
+ assert.equal(one(w,"SELECT COUNT(*) n FROM enrichment_signal WHERE subject='person:tmdb_actor/100' AND state='pending'"),0);
+}
+
 // An AI runner over the ids of the request (`leave` says which ids it leaves unanswered) and lookups that find no Russian name, so only the model can name a Person.
 const P950='person:tmdb_actor/950';
 const model=(leave=()=>false)=>{const asked=[];const impl=async(name,body)=>{const ids=[...body.messages[1].content.matchAll(/"id":"([^"]+)"/g)].map(m=>m[1]);asked.push(ids);return {response:JSON.stringify(ids.filter(id=>!leave(id)).map(id=>({id,ru:'Сон Кан Хо',confidence:'high'}))),usage:{prompt_tokens:10,completion_tokens:5}};};impl.asked=asked;return impl;};
