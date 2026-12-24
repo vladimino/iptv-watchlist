@@ -44,7 +44,7 @@ These pages describe maintained operational boundaries under [authorization leve
 - [Catalog Enrichment episode schema, migration 0088: applied 20 Dec 2026 (AIR-738; ADR 0247). Do not re-apply. AIR-739 owner product acceptance 21 Dec 2026; this package does not activate reporting](catalog-enrichment-episode-0088-apply.md)
 - [Discovery replayed-mark schema, migration 0091: applied 21 Dec 2026 (v91, AIR-976; ADR 0267 Accepted). Do not re-apply](discovery-replayed-mark-schema-0091-apply.md)
 - [`film.personal_updated_at`, migration 0096: applied 23 Dec 23:48 UTC, backfill pending (AIR-1035)](film-personal-updated-0096-apply.md)
-- [Letterboxd archive import tables, migration 0101: not applied (AIR-1077)](letterboxd-archive-import-0101-apply.md)
+- [Letterboxd archive import tables, migration 0101: applied (AIR-1077). Do not re-apply](letterboxd-archive-import-0101-apply.md)
 - [Enrichment occupancy stream index, migration 0100: applied (AIR-946). Do not re-apply](catalog-enrichment-occupancy-index-0100-apply.md)
 - [Notification Center stage 1 tables, migration 0099: applied 24 Dec 12:17 UTC (AIR-1069). Do not re-apply](notification-center-0099-apply.md)
 - [`person_key_claim` person index, migration 0098: applied (AIR-946)](person-key-claim-by-person-0098-apply.md)
