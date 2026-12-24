@@ -1,0 +1,86 @@
+// What /admin/letterboxd says (ADR 0292 section 1): pure functions from the job read to plain Russian text and HTML.
+// The Worker answers codes; no code, identifier or technical detail reaches the screen. Every value is escaped.
+const IMPORT_OLDER_TEXT = 'Этот архив старее уже загруженного, скачай свежий.';
+const IMPORT_DAMAGED_TEXT = 'Архив повреждён или в нём нет оценок.';
+const IMPORT_NAME_TEXT = 'Нужен файл с исходным именем от Letterboxd.';
+const IMPORT_RETRY_TEXT = 'Не получилось. Попробуй ещё раз чуть позже.';
+const IMPORT_ERROR_TEXT = Object.freeze({
+  archive_older: IMPORT_OLDER_TEXT,
+  archive_unreadable: IMPORT_DAMAGED_TEXT,
+  file_missing: IMPORT_DAMAGED_TEXT,
+  ratings_invalid: IMPORT_DAMAGED_TEXT,
+  ratings_empty: IMPORT_DAMAGED_TEXT,
+  export_time_missing: IMPORT_NAME_TEXT,
+  import_running: 'Импорт уже идёт. Дождись, пока он закончится.',
+  import_closed: 'Импорт пока не включён.',
+  archive_too_large: 'Файл слишком большой. Нужен ZIP от Letterboxd не больше 10 МБ.',
+  invalid_form: 'Файл не отправился. Выбери ZIP от Letterboxd ещё раз.',
+  unsupported_media_type: 'Файл не отправился. Выбери ZIP от Letterboxd ещё раз.',
+  length_required: 'Файл не отправился. Выбери ZIP от Letterboxd ещё раз.',
+  preview_busy: 'Сервер занят другим архивом. Попробуй через минуту.',
+  access_denied: 'Нет доступа. Обнови страницу и войди заново.',
+  personal_unavailable: 'Сейчас загрузить архив нельзя. Попробуй позже.',
+  storage_unavailable: 'Сейчас загрузить архив нельзя. Попробуй позже.',
+  last_import_unreadable: 'Сейчас загрузить архив нельзя. Попробуй позже.',
+  network: 'Нет связи с сервером. Проверь интернет и попробуй ещё раз.',
+});
+// The one failure of a started job.
+const IMPORT_FAILED_TEXT = 'Импорт прервался и не закончился. Загрузи тот же архив ещё раз.';
+
+function importErrorText(code) {
+  return Object.prototype.hasOwnProperty.call(IMPORT_ERROR_TEXT, code) ? IMPORT_ERROR_TEXT[code] : IMPORT_RETRY_TEXT;
+}
+
+function importEscape(value) {
+  return String(value ?? '').replace(/[&<>"']/g, char => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[char]));
+}
+
+const importCount = value => Number.isInteger(value) && value >= 0 ? value : 0;
+
+function importLastText(value) {
+  const at = typeof value === 'string' ? Date.parse(value) : NaN;
+  if (Number.isNaN(at)) return 'Архив ещё не загружали.';
+  return 'Последний загруженный архив: ' + new Intl.DateTimeFormat('ru-RU', {day: 'numeric', month: 'long', year: 'numeric', timeZone: 'Europe/Madrid'}).format(at).replace(/\s*г\.$/, '');
+}
+
+function importProgressHtml(job, {enabled = true, offline = false} = {}) {
+  const total = importCount(job.filmsTotal), done = Math.min(importCount(job.filmsDone), total);
+  const percent = total ? Math.floor(done * 100 / total) : 0;
+  const counted = job.phase !== 'identify';
+  const newTotal = importCount(job.newFilms?.total), newDone = Math.min(importCount(job.newFilms?.done), newTotal);
+  const ratings = job.phase === 'admit' || job.phase === 'done' ? 'готово' : 'идёт';
+  const films = !counted ? 'ещё не начали' : newTotal ? newDone + ' из ' + newTotal : 'нет';
+  const note = !enabled ? 'Импорт выключен и сейчас не идёт.'
+    : offline ? 'Нет связи с сервером. Пробуем снова.'
+      : job.state === 'paused' ? 'Пауза, продолжим сами.' : '';
+  return '<h2 id="import-title">Импортируем. Страницу можно закрыть.</h2>'
+    + '<div class="import-bar" role="progressbar" aria-label="Ход импорта" aria-valuemin="0" aria-valuemax="100" aria-valuenow="' + percent + '"><span style="width:' + percent + '%"></span></div>'
+    + '<dl class="import-rows"><div><dt>Оценки и история просмотров</dt><dd>' + ratings + '</dd></div>'
+    + '<div><dt>Новые фильмы</dt><dd>' + films + '</dd></div></dl>'
+    + (note ? '<p class="admin-state admin-state-stale" role="status">' + note + '</p>' : '');
+}
+
+function importUnrecognisedHtml(list) {
+  if (!Array.isArray(list) || !list.length) return '';
+  const rows = list.map(item => {
+    const title = item.name ? item.name + (item.year ? ' (' + item.year + ')' : '')
+      : (item.file || 'Файл архива') + (Number.isInteger(item.record) ? ', строка ' + item.record : '');
+    return '<li><b>' + importEscape(title) + '</b><span>' + importEscape(item.message) + '</span></li>';
+  }).join('');
+  return '<div class="import-unknown"><p>Не удалось распознать: ' + list.length + '</p><details><summary>Показать список</summary><ul>' + rows + '</ul></details></div>';
+}
+
+function importDoneHtml(job) {
+  const counts = job.counts || {};
+  const rows = [
+    ['Оценки добавлены', counts.ratingsAdded],
+    ['Оценки изменены', counts.ratingsChanged],
+    ['Оценки сняты', counts.ratingsRemoved],
+    ['Отмечено просмотренными', counts.watchedMarked],
+    ['Просмотры добавлены', counts.viewingsAdded],
+    ['Новые фильмы', job.newFilms?.added],
+  ].map(([label, value]) => '<div><dt>' + label + '</dt><dd>' + importCount(value) + '</dd></div>').join('');
+  return '<h2 id="import-title">Успешно импортировано</h2><dl class="import-rows">' + rows + '</dl>'
+    + importUnrecognisedHtml(job.unrecognised)
+    + '<div class="import-actions"><button type="button" class="admin-more" data-import-again>Загрузить другой архив</button></div>';
+}

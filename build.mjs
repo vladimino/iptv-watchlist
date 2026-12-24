@@ -48,8 +48,8 @@ assets['/admin/channels']={body:fs.readFileSync('public/admin-channels.html','ut
 // AIR-562: the Channel page. The pure parse/validate/view module is the same source the Worker scopes; the playlist is parsed in the page and only normalized entries are sent.
 assets['/admin-channels.js']={body:bundleAdmin([scoped('src/domain/epg-channel-admin.js','EpgChannelAdmin'),fs.readFileSync('src/admin/channels-client.js','utf8'),fs.readFileSync('public/admin-channels.js','utf8')]),type:'text/javascript'};
 assets['/admin/letterboxd']={body:fs.readFileSync('public/admin-letterboxd.html','utf8'),type:'text/html'};
-// The owner's archive preview page: the upload client and the pure view over the Worker's answer. The archive never leaves the request to the Worker.
-assets['/admin-letterboxd.js']={body:bundleAdmin([fs.readFileSync('src/admin/letterboxd-archive-client.js','utf8'),fs.readFileSync('src/admin/letterboxd-archive-view.js','utf8'),fs.readFileSync('public/admin-letterboxd.js','utf8')]),type:'text/javascript'};
+// The owner's archive import page (ADR 0292): the two requests and the pure view over the job read.
+assets['/admin-letterboxd.js']={body:bundleAdmin([fs.readFileSync('src/admin/letterboxd-import-client.js','utf8'),fs.readFileSync('src/admin/letterboxd-import-view.js','utf8'),fs.readFileSync('public/admin-letterboxd.js','utf8')]),type:'text/javascript'};
 // Many test files run this build concurrently while others import dist/server/index.js. Each output is written to a private temporary file and renamed
 // into place (an atomic replace), so a reader sees the previous complete file or the new complete one, never a missing or partial one. Anything else
 // left in dist from an older layout is removed after the new files are in place.

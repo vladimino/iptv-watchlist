@@ -90,7 +90,7 @@ Title normalization is the matcher's. Cross-film checks look at every observed f
 
 ## In the Worker
 
-The owner's archive preview (`POST /api/admin/letterboxd-archive/preview`, [admin API](../api/admin.md#letterboxd-archive-preview-post-apiadminletterboxd-archivepreview), [ADR 0066](../../adr/0066-ephemeral-letterboxd-archive-preview.md)) applies this contract to a ZIP the owner uploads, in memory and without storing it:
+The archive preview route (`POST /api/admin/letterboxd-archive/preview`, [admin API](../api/admin.md#letterboxd-archive-preview-post-apiadminletterboxd-archivepreview), [ADR 0066](../../adr/0066-ephemeral-letterboxd-archive-preview.md)) applies this contract to a ZIP the owner uploads, in memory and without storing it:
 
 - **ZIP.** [`src/letterboxd-zip.js`](../../../src/letterboxd-zip.js) uses Node's `Buffer` and `zlib` and stays offline. The Worker uses [`src/domain/letterboxd-archive-zip.js`](../../../src/domain/letterboxd-archive-zip.js), on Web APIs only, with hard limits on size, entries, ratio and rows. For an archive within those limits it returns the same four texts, SHA-256 and export time as the offline reader; tests pin the equivalence.
 - **Index.** The matcher's index is built from the programme members of the current published run (`published_epg_member`, titles from that run's programme document, TMDB links from the members' Film claims, [ADR 0273](../../adr/0273-admin-reads-owning-d1-facts-live-and-by-bounded-reads.md) amendment 5), the canonical D1 metadata of the ZIP and programme member ids (`catalogMetadataFromD1`) and the published ratings generation, read live instead of from a snapshot. The generation's catalog copy is not read, so the Worker finds fewer `title_year` candidates than an offline run with a snapshot; `lid_exact` and `tmdb_verified` are unaffected.
@@ -115,7 +115,7 @@ A confirmed fact apply re-reads the same ZIP on two later requests and writes ac
 
 [`src/letterboxd-archive-job.js`](../../../src/letterboxd-archive-job.js) (AIR-1078, AIR-1079; ADR 0292 sections 3 and 6). Routes: [Admin API](../api/admin.md#letterboxd-archive-import-post-and-get-apiadminletterboxd-archiveimport).
 
-**Closed by default.** `LETTERBOXD_ARCHIVE_IMPORT` must be exactly `on` ([feature flags](../feature-flags.md)). Otherwise the POST stores and starts nothing the two-minute tick reads nothing and the next step of a running job reads and writes nothing. No screen calls the route yet (AIR-1080).
+**Closed by default.** `LETTERBOXD_ARCHIVE_IMPORT` must be exactly `on` ([feature flags](../feature-flags.md)). Otherwise the POST stores and starts nothing the two-minute tick reads nothing and the next step of a running job reads and writes nothing. The screen of the route is [`/admin/letterboxd`](../api/admin.md#the-import-page).
 
 **Start.** The archive is checked in full, then the job, its film rows (with their diary viewings) and the skipped rows are stored in one batch and the Workflow `iptv-letterboxd-import` is started. The ZIP is not stored. Stages A and B of Personal must be open.
 
