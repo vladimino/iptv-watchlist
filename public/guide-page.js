@@ -314,7 +314,7 @@ const GuidePage = (() => {
   }
 
   const arrow = open => `<span aria-hidden="true">${open ? '▾' : '▸'}</span>`;
-  const head = (attrs, open, name, count) => `<button type="button" class="guide-cat" ${attrs} aria-expanded="${open}">${arrow(open)}<span>${escape(name)}</span><span class="guide-count">${count}</span></button>`;
+  const head = (attrs, open, name, count, current) => `<button type="button" class="guide-cat${current ? ' is-selected' : ''}" ${attrs} aria-expanded="${open}"${current ? ' aria-current="true"' : ''}>${arrow(open)}<span>${escape(name)}</span><span class="guide-count">${count}</span></button>`;
   function paintChannels() {
     const counts = new Map(), counted = filtered(M.alive(shows, now()));
     for (const show of counted) counts.set(show.channelId, (counts.get(show.channelId) || 0) + 1);
@@ -331,25 +331,32 @@ const GuidePage = (() => {
     const open = key => query ? true : saved[key] ?? key === selected;
     const button = item => `<button type="button" class="guide-ch" data-guide-channel="${escape(item.id)}" aria-pressed="${item.id === channel}"><span>${escape(item.name)}</span><span class="guide-count">${count(counts.get(item.id) || 0)}</span></button>`;
     const info = channel ? channelInfo(channel) : null;
-    let html = head('data-guide-all', drawn.some(([key]) => open(key)), 'Все каналы', index ? count(counted.length) : '');
+    // The total under the filters: a header, not a control.
+    let html = `<div class="guide-all"><span>Все каналы</span><span class="guide-count">${index ? count(counted.length) : ''}</span></div>`;
     // A permanent link to a channel without a show keeps the selection visible.
     if (channel && index && !index.channels.some(item => String(item.channelId) === channel)) html += button({id: channel, name: info.name});
     for (const [key, group] of drawn) {
       const matches = query ? group.channels.filter(item => item.name.toLocaleLowerCase('ru').includes(query)) : group.channels;
       if (!matches.length) continue;
       const total = group.channels.reduce((sum, item) => sum + (counts.get(item.id) || 0), 0);
-      html += `<div class="guide-group">${head(`data-guide-category="${escape(key)}"`, open(key), group.name, count(total))}`
+      html += `<div class="guide-group">${head(`data-guide-category="${escape(key)}"`, open(key), group.name, count(total), key === selected)}`
         + `${open(key) ? `<div class="guide-group-channels">${matches.map(button).join('')}</div>` : ''}</div>`;
     }
     const node = $('.guide-channels');
     if (node.guideHtml !== html) {
       const focused = node.contains(document.activeElement) ? document.activeElement : null;
-      const selector = focused && ['data-guide-category', 'data-guide-channel'].map(name => focused.hasAttribute(name) ? `[${name}="${CSS.escape(focused.getAttribute(name))}"]` : null).find(Boolean)
-        || focused?.hasAttribute('data-guide-all') && '[data-guide-all]';
+      const selector = focused && ['data-guide-category', 'data-guide-channel'].map(name => focused.hasAttribute(name) ? `[${name}="${CSS.escape(focused.getAttribute(name))}"]` : null).find(Boolean);
       node.innerHTML = html;
       node.guideHtml = html;
       if (selector) node.querySelector(selector)?.focus({preventScroll: true});
     }
+    // The chosen channel stays named above the feed, whatever the tree shows.
+    const title = $('.guide-channel-name');
+    // Only a name the index holds: before it, and for an unknown channel, there is no heading rather than an internal id.
+    const named = channel && index ? (index.channels.find(item => String(item.channelId) === channel)?.name
+      || (String(index.selected?.channelId) === channel ? index.selected.name : '')) || '' : '';
+    if (title.textContent !== named) title.textContent = named;
+    title.hidden = !named;
     paintFilters();
     const toggle = $('.guide-toggle');
     toggle.setAttribute('aria-expanded', String(panelOpen));
@@ -523,14 +530,6 @@ const GuidePage = (() => {
       paintChannels();
       return;
     }
-    const all = target.closest?.('[data-guide-all]');
-    if (all) {
-      const saved = openCategories(), open = all.getAttribute('aria-expanded') !== 'true';
-      for (const [key] of groups()) saved[key] = open;
-      store(CATEGORY_KEY, JSON.stringify(saved));
-      paintChannels();
-      return;
-    }
     const choice = target.closest?.('[data-guide-filter] button');
     if (choice) {
       const name = choice.closest('[data-guide-filter]').dataset.guideFilter;
@@ -621,7 +620,7 @@ const GuidePage = (() => {
     root.innerHTML = '<div class="guide-workspace"><button type="button" class="guide-toggle" aria-expanded="false" aria-controls="guide-side"><span></span> · фильтры</button>'
       + '<aside class="guide-side" id="guide-side" aria-label="Каналы и фильтры"><input type="search" class="facet-search guide-search" placeholder="Найти канал" aria-label="Найти канал">'
       + FILTERS.map(([name, label]) => filterRow(name, label, CHOICES)).join('') + filterRow('anticipated', 'Особо жду', CHOICES.slice(0, 2)) + '<div class="guide-channels"></div></aside>'
-      + '<div class="guide-main"><div class="guide-heading"><h1>Программа</h1><span class="guide-window"></span></div><section class="guide-feed" aria-label="Показы"></section></div></div>';
+      + '<div class="guide-main"><div class="guide-heading"><h1>Программа</h1><span class="guide-window"></span></div><h2 class="guide-channel-name"></h2><section class="guide-feed" aria-label="Показы"></section></div></div>';
     root.querySelector('.guide-search').addEventListener('input', event => {search = event.target.value; paintChannels();});
     root.addEventListener('click', onClick);
   }
