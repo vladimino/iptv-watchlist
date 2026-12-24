@@ -7,6 +7,7 @@
 **Amendment 1:** Accepted 2026-12-23 (AIR-1044); [Approval source](https://github.com/vladimino/iptv-watchlist/pull/2090#issuecomment-8012419146); see [Amendment 1](#amendment-1-2026-12-23-the-tree-lists-only-channels-with-a-matching-show)  
 **Amendment 2:** Accepted 2026-12-24 (AIR-1044); [Approval source](https://github.com/vladimino/iptv-watchlist/pull/2119#issuecomment-8029991198); see [Amendment 2](#amendment-2-2026-12-24-the-selected-channel-stays-visible)  
 **Amendment 3:** Accepted 2026-12-24 (AIR-1044); [Approval source](https://github.com/vladimino/iptv-watchlist/pull/2126#issuecomment-8032089513); see [Amendment 3](#amendment-3-2026-12-24-what-can-be-watched-is-bright-no-bell-on-a-card)  
+**Amendment 4:** Accepted 2026-12-24 (AIR-1106); [Approval source](TBD); see [Amendment 4](#amendment-4-2026-12-24-the-shared-filter-controls)  
 **Related work:** [AIR-1044](https://trello.com/c/UWepTRcF)
 **Supersedes:** None. It amends decisions 1, 4, 5 and 7 of [ADR 0284](0284-programme-section-choose-films-by-tv-channel.md).
 **Superseded by:** None
@@ -61,3 +62,15 @@ Owner feedback: with the categories closed the selected channel could not be tol
 - One badge in the corner of a card: my rating, else the forecast with its confidence, drawn as a dashed outline so that the two are not confused; the forecast chip beside the facts is gone.
 - No «Особо жду» bell on the card: the bell is for waiting until a catalog Film appears in the programme ([ADR 0285 Amendment 4](0285-anticipated-films-are-a-separate-owner-preference.md#amendment-4-2026-12-24-no-bell-on-the-программа-cards)). The «Особо жду» filter of the section stays. This replaces the bell part of «Kept from ADR 0285 Amendment 1».
 
+
+## Amendment 4 (2026-12-24): the shared filter controls
+
+**Status:** Accepted 2026-12-24. [Approval source](TBD). Card: AIR-1106.
+
+The owner accepted one mockup for the filter sidebars of the main page, «Фильмы» and «Программа». For this section it amends decision 2 and the filter part of «Kept from ADR 0285 Amendment 1»:
+
+- The filter «Просмотрено: Все / Да / Нет» is named «Просмотр» with the values «Все / Не смотрел / Смотрел». The `watched` fact, what each value matches and the stored choice are unchanged.
+- «Особо жду» is an on/off switch instead of «Все / Да». Its meaning and `anticipated=1` are unchanged.
+- The sidebar has «Сбросить», with the number of selected filters. It clears the three filters and keeps the selected channel. The phone button says that number too.
+
+«В Watchlist» stays «Все / Да / Нет».

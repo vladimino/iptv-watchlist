@@ -39,6 +39,8 @@ const CatalogSearch=(()=>{
   return {...Object.fromEntries(TOGGLES.map(name=>[name,read(name)==='1'?'1':''])),genre:GENRES.includes(genre)?genre:'',yearFrom:year(read('yearFrom')),yearTo:year(read('yearTo')),seen:Object.hasOwn(SEEN_PARAMS,read('seen'))?read('seen'):'',rate:Object.hasOwn(RATE_PARAMS,read('rate'))?read('rate'):''};
  }
  const activeCount=filters=>Object.values(filters||{}).filter(Boolean).length;
+ // The number the owner sees: the two ends of the years are one filter (AIR-1106).
+ const selectedCount=filters=>activeCount(filters)-(filters?.yearFrom&&filters?.yearTo?1:0);
 
  // ---- location (the catalog's own address is `/films`; the programme's `urlForState` keeps every parameter it does not own) --------------
  const isFilms=url=>url.pathname.replace(/\/+$/,'')==='/films';
@@ -275,17 +277,19 @@ const CatalogSearch=(()=>{
    tail?.arm(view.sentinel,waiting());
   }
   function paintFilters(){
-   if(deps.filterSummary){const count=activeCount(model.filters);deps.filterSummary.hidden=!model.on;deps.filterSummary.textContent=count?'выбрано: '+count:'Все фильмы';}
+   if(deps.filterSummary){const count=selectedCount(model.filters);deps.filterSummary.hidden=!model.on;deps.filterSummary.textContent=count?'выбрано: '+count:'Все фильмы';}
    if(!panel)return;
    panel.hidden=!model.on;
    for(const name of Object.keys(NO_FILTERS)){
     const control=field(name);
     if(!control)continue;
     if(name==='seen'||name==='rate'){for(const button of control.querySelectorAll?.('button')||[])button.setAttribute('aria-pressed',String(button.dataset.value===model.filters[name]));}
-    else if(TOGGLES.includes(name))control.setAttribute('aria-pressed',String(!!model.filters[name]));
+    // A list is a switch, «Есть в архиве» and «Скоро» are pills.
+    else if(TOGGLES.includes(name))control.setAttribute(control.getAttribute?.('role')==='switch'?'aria-checked':'aria-pressed',String(!!model.filters[name]));
     // A year still being typed is left alone.
     else if(name==='genre'||control!==globalThis.document?.activeElement)control.value=model.filters[name];
    }
+   if(typeof FilterUI!=='undefined')FilterUI.paintReset(panel.querySelector?.('[data-catalog-filter-reset]'),selectedCount(model.filters));
    for(const button of panel.querySelector?.('[data-catalog-year-presets]')?.querySelectorAll?.('button')||[])button.setAttribute('aria-pressed',String((button.dataset.from||'')===model.filters.yearFrom&&(button.dataset.to||'')===model.filters.yearTo));
   }
   // A changed filter starts the list over, like a changed order.

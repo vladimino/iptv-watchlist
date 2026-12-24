@@ -39,7 +39,7 @@ function moodIdsFromUrl(value){const key=normalizeMood(value).replace(/ё/g,"е"
 let mechanics=[],moods=[];
 function defaultSearchScopes(){return {titles:true,people:false,plot:false};}
 const SEARCH_SCOPE_IDS=['titles','people','plot'];
-const state = { shortlistMode:'available', period: 'all', sort: 'personal', sortExplicit:false, viewing: 'any', minPrediction: null, minProbability: null, minActualRating: null, startedOnly: false, lastChanceOnly: false, anticipatedOnly: false, includeUnscheduled: false, directors: '', actors: '', query: '', searchScopes:defaultSearchScopes(), genres: new Set(), mechanics:new Set(), moods:new Set(), channels:new Set(), execution:emptyExecution(), from: 1900, to: MAX_YEAR, maxRuntime: null };
+const state = { shortlistMode:'available', period: 'all', sort: 'personal', sortExplicit:false, viewing: 'any', minPrediction: null, minProbability: null, myRating: null, startedOnly: false, lastChanceOnly: false, anticipatedOnly: false, includeUnscheduled: false, directors: '', actors: '', query: '', searchScopes:defaultSearchScopes(), genres: new Set(), mechanics:new Set(), moods:new Set(), channels:new Set(), execution:emptyExecution(), from: 1900, to: MAX_YEAR, maxRuntime: null };
 const APP_QUERY_KEYS = ['shortlist','view','period','q','searchIn','sort','genre','mechanic','mood','channel','execution','from','to','runtime','viewing','started','lastChance','anticipated','director','actor','prediction','chance','rating'];
 let urlReady=false,urlRestoring=false,viewClock=null,programmeRefreshError=false;
 function nowMs(){return viewClock??Date.now();}
@@ -115,7 +115,7 @@ function syncSearchControls(){
  });
 }
 function readUrlState(url){
- const p=url.searchParams,defaults={shortlistMode:'available',period:'all',sort:'personal',sortExplicit:false,viewing:'any',minPrediction:null,minProbability:null,minActualRating:null,startedOnly:false,lastChanceOnly:false,anticipatedOnly:false,includeUnscheduled:false,directors:'',actors:'',query:'',searchScopes:parseSearchScopes(p.get('searchIn')),genres:new Set(),mechanics:new Set(),moods:new Set(),channels:new Set(),execution:emptyExecution(),from:1900,to:MAX_YEAR,maxRuntime:null};
+ const p=url.searchParams,defaults={shortlistMode:'available',period:'all',sort:'personal',sortExplicit:false,viewing:'any',minPrediction:null,minProbability:null,myRating:null,startedOnly:false,lastChanceOnly:false,anticipatedOnly:false,includeUnscheduled:false,directors:'',actors:'',query:'',searchScopes:parseSearchScopes(p.get('searchIn')),genres:new Set(),mechanics:new Set(),moods:new Set(),channels:new Set(),execution:emptyExecution(),from:1900,to:MAX_YEAR,maxRuntime:null};
  defaults.shortlistMode=normalizeShortlistMode(p.get('shortlist'));
  if(p.get('view')==='watchlist')defaults.includeUnscheduled=true;
  defaults.period=normalizePeriod(p.get('period'))||'all';
@@ -142,8 +142,7 @@ function readUrlState(url){
  const prediction=Number(p.get('prediction')),chance=Number(p.get('chance'));
  if([3.5,4,4.5].includes(prediction))defaults.minPrediction=prediction;
  if([0.5,0.7,0.85].includes(chance))defaults.minProbability=chance;
- const rating=Number(p.get('rating'));
- if(ACTUAL_RATING_THRESHOLDS.includes(rating))defaults.minActualRating=rating;
+ defaults.myRating=myRatingOf(p.get('rating'));
  return defaults;
 }
 function urlForState(current){
@@ -172,14 +171,14 @@ function urlForState(current){
  if(state.actors)add('actor',state.actors);
  if(state.minPrediction!==null)add('prediction',state.minPrediction);
  if(state.minProbability!==null)add('chance',state.minProbability);
- if(state.minActualRating!==null)add('rating',state.minActualRating);
+ if(state.myRating!==null)add('rating',state.myRating);
  return url;
 }
 function filterStateKey(snapshot=state){
  const execution={};
  for(const dimension of EXECUTION_FILTERS)execution[dimension.id]=[...(snapshot.execution?.[dimension.id]||[])].sort();
  const scopes=activeSearchScopes(snapshot.searchScopes);
- return JSON.stringify({shortlistMode:snapshot.shortlistMode,period:snapshot.period,sort:snapshot.sort,viewing:snapshot.viewing,minPrediction:snapshot.minPrediction,minProbability:snapshot.minProbability,minActualRating:snapshot.minActualRating??null,startedOnly:!!snapshot.startedOnly,lastChanceOnly:!!snapshot.lastChanceOnly,anticipatedOnly:!!snapshot.anticipatedOnly,includeUnscheduled:!!snapshot.includeUnscheduled,directors:snapshot.directors||'',actors:snapshot.actors||'',query:snapshot.query||'',searchScopes:{titles:scopes.titles,people:scopes.people,plot:scopes.plot},genres:[...(snapshot.genres||[])].sort(),mechanics:[...(snapshot.mechanics||[])].sort(),moods:[...(snapshot.moods||[])].sort(),channels:[...(snapshot.channels||[])].sort(),execution,from:snapshot.from,to:snapshot.to,maxRuntime:snapshot.maxRuntime});
+ return JSON.stringify({shortlistMode:snapshot.shortlistMode,period:snapshot.period,sort:snapshot.sort,viewing:snapshot.viewing,minPrediction:snapshot.minPrediction,minProbability:snapshot.minProbability,myRating:snapshot.myRating??null,startedOnly:!!snapshot.startedOnly,lastChanceOnly:!!snapshot.lastChanceOnly,anticipatedOnly:!!snapshot.anticipatedOnly,includeUnscheduled:!!snapshot.includeUnscheduled,directors:snapshot.directors||'',actors:snapshot.actors||'',query:snapshot.query||'',searchScopes:{titles:scopes.titles,people:scopes.people,plot:scopes.plot},genres:[...(snapshot.genres||[])].sort(),mechanics:[...(snapshot.mechanics||[])].sort(),moods:[...(snapshot.moods||[])].sort(),channels:[...(snapshot.channels||[])].sort(),execution,from:snapshot.from,to:snapshot.to,maxRuntime:snapshot.maxRuntime});
 }
 function eventsRequested(href=window.location.href){const url=new URL(href);if(url.searchParams.get('screen')==='events')return true;const path=url.pathname.replace(/\/+$/,'')||'/';return path==='/events';}
 const FILM_ID=/^[A-Za-z0-9_-]{1,80}$/;
@@ -765,7 +764,7 @@ function restoreUrl(){
  urlRestoring=true;
  Object.assign(state,readUrlState(new URL(window.location.href)));
  $('#sort').value=state.sort;
- $('#include-unscheduled').checked=state.includeUnscheduled;$('#started-only').checked=state.startedOnly;$('#last-chance-only').checked=state.lastChanceOnly;$('#anticipated-only').checked=state.anticipatedOnly;
+ 
  $('#year-from').value=state.from;$('#year-to').value=state.to;$('#runtime-max').value=state.maxRuntime??'';
  refreshGenreOptions();
  updateFacetOptions();
@@ -1184,11 +1183,27 @@ function filmEnrichmentItem(film){
  if(!(primary.watched===true||primary.watched===false)&&(secondary.watched===true||secondary.watched===false))item.watched=secondary.watched;
  return withTypedShadows(item,typedOf(primary)||typedOf(secondary));
 }
-// «Моя оценка» (AIR-585): the stored Letterboxd rating of the film, read through the same identity resolution as «Пересмотр»
-// (filmEnrichmentItem) and validated like the «МОЯ ОЦЕНКА» badge (ratingValue: 0.5..5 in half steps). «Любая» (null) is no constraint;
-// a threshold keeps only a known valid rating at or above it. A prediction never stands in for the rating, and «просмотрен» is not «оценён».
-const ACTUAL_RATING_THRESHOLDS=[3.5,4,4.5];
-function meetsActualRating(film){if(state.minActualRating===null)return true;if(!ratingsLoaded)return false;const rating=ratingValue(filmEnrichmentItem(film));return rating!==null&&rating>=state.minActualRating;}
+// «Моя оценка» (AIR-585, AIR-1106): the stored Letterboxd rating of the film, read through the same identity resolution as «Просмотр»
+// (filmEnrichmentItem) and validated like the «МОЯ ОЦЕНКА» badge (ratingValue: 0.5..5 in half steps). «Любая» (null) is no constraint. The
+// values are the ranges of «Фильмы»: '4' is 4 and above, '3' is 3 to 3.5, 'low' is up to 2.5, 'none' is a known watched Film known to have
+// no rating. '3.5' and '4.5' are the thresholds of old links and scenarios and keep their «or above» rule. An unknown fact matches none of
+// them. A prediction never stands in for the rating, and «просмотрен» is not «оценён».
+const MY_RATINGS={'4':rating=>rating>=4,'3':rating=>rating>=3&&rating<=3.5,low:rating=>rating<=2.5,none:null,'3.5':rating=>rating>=3.5,'4.5':rating=>rating>=4.5};
+const MY_RATING_LABELS={'4':'4 и выше','3':'3–3,5',low:'до 2,5',none:'Без оценки','3.5':'3.5+','4.5':'4.5+'};
+const MY_RATING_CHOICES=['4','3','low','none'];
+function myRatingOf(raw){const value=raw==='low'||raw==='none'?raw:String(Number(raw));return Object.hasOwn(MY_RATINGS,value)?value:null;}
+function meetsActualRating(film){
+ if(state.myRating===null)return true;
+ if(!ratingsLoaded)return false;
+ const item=filmEnrichmentItem(film);
+ if(state.myRating==='none'){
+  const typed=typedPersonalOf(item);
+  if(typed)return typed!=='malformed'&&typed.coverage.state==='complete'&&typed.watched===true&&typed.rating.state==='none';
+  return item.watched===true&&(item.actualRating===null||item.actualRating===undefined);
+ }
+ const rating=ratingValue(item);
+ return rating!==null&&MY_RATINGS[state.myRating](rating);
+}
 function hasActualRating(film){const rating=filmEnrichmentItem(film).actualRating;return rating!==null&&rating!==undefined;}
 // AIR-837 (ADR 0246 I2): the typed Personal entry of the enrichment item, when the serving authority attached one (the `personal` field emitted by the enrichment view after the Stage A flip). Absent field is the legacy payload and every predicate below keeps its exact legacy behaviour; present but malformed fails closed — the film is in neither bucket and never falls back to the legacy fields, which belong to the other authority (no dual-read).
 function typedPersonalOf(item){
@@ -2416,15 +2431,15 @@ function catalogPageStrong(prediction){
 // moods, execution, prediction thresholds, last chance, channel and period) is a hard constraint, with the same AND/OR rules as the
 // watchlist grid. Mechanics, moods and execution come only from the record's current fingerprint and prediction. The people search
 // scope is not evaluated on a catalog record. A selected director or actor is a hard constraint too, but only through the identity
-// GET: no confirmed cross-source catalog ids means no find. «Только начатые» and «Пересмотр» stay watchlist-only and still leave no
+// GET: no confirmed cross-source catalog ids means no find. «Начатые» and «Смотрел» stay watchlist-only and still leave no
 // find; so does a «Моя оценка» threshold, since no find is rated. The record carries no synopsis or aliases, so the plot scope reads only genres and facets. The watchlist grid keeps matching
 // the stored role id and does not read this answer.
 function findsContext(){
  const validYear=Number.isInteger(state.from)&&Number.isInteger(state.to)&&state.from>=1900&&state.to<=MAX_YEAR&&state.from<=state.to,validRuntime=state.maxRuntime===null||(Number.isInteger(state.maxRuntime)&&state.maxRuntime>0);
  const person=!!(state.directors||state.actors);
- return {valid:validYear&&validRuntime,query:searchTokens(state.query),scopes:activeSearchScopes(state.searchScopes),genres:new Set(state.genres),genreKeys:findsGenreKeys(state.genres),mechanics:new Set(state.mechanics),moods:new Set(state.moods),execution:Object.fromEntries(EXECUTION_FILTERS.map(dimension=>[dimension.id,new Set(state.execution[dimension.id]||[])])),from:state.from,to:state.to,maxRuntime:state.maxRuntime,minPrediction:state.minPrediction,minProbability:state.minProbability,minActualRating:state.minActualRating,viewing:state.viewing,startedOnly:state.startedOnly,anticipatedOnly:state.anticipatedOnly,lastChanceOnly:state.lastChanceOnly,person,people:person?findsPersonView():null};
+ return {valid:validYear&&validRuntime,query:searchTokens(state.query),scopes:activeSearchScopes(state.searchScopes),genres:new Set(state.genres),genreKeys:findsGenreKeys(state.genres),mechanics:new Set(state.mechanics),moods:new Set(state.moods),execution:Object.fromEntries(EXECUTION_FILTERS.map(dimension=>[dimension.id,new Set(state.execution[dimension.id]||[])])),from:state.from,to:state.to,maxRuntime:state.maxRuntime,minPrediction:state.minPrediction,minProbability:state.minProbability,myRating:state.myRating,viewing:state.viewing,startedOnly:state.startedOnly,anticipatedOnly:state.anticipatedOnly,lastChanceOnly:state.lastChanceOnly,person,people:person?findsPersonView():null};
 }
-function findsContextActive(context){return !!context&&(context.query.tokens.length>0||context.genres.size>0||context.mechanics.size>0||context.moods.size>0||Object.values(context.execution).some(selected=>selected.size)||context.from!==1900||context.to!==MAX_YEAR||context.maxRuntime!==null||context.minPrediction!==null||context.minProbability!==null||context.minActualRating!==null||context.lastChanceOnly||context.anticipatedOnly||context.viewing!=='any'||context.startedOnly||context.person);}
+function findsContextActive(context){return !!context&&(context.query.tokens.length>0||context.genres.size>0||context.mechanics.size>0||context.moods.size>0||Object.values(context.execution).some(selected=>selected.size)||context.from!==1900||context.to!==MAX_YEAR||context.maxRuntime!==null||context.minPrediction!==null||context.minProbability!==null||context.myRating!=null||context.lastChanceOnly||context.anticipatedOnly||context.viewing!=='any'||context.startedOnly||context.person);}
 // Genres are matched by canonical key, not by label: the watchlist carries the Letterboxd labels mapped by GENRE_MAP («Криминал»,
 // «Фантастика», «Исторический»), the catalog carries the TMDB ru-RU names («криминал», «фантастика», «история»). FINDS_GENRE_KEYS is a
 // copy of PROFILE_GENRE_ALIASES in src/domain/prediction-compatibility.js (a test keeps them equal); a name outside it matches only the
@@ -2453,7 +2468,7 @@ function findsSearchRank(film,context){
 function findsPersonHit(film,context){return !!context?.people?.ready&&context.people.ids.has(String(film.id));}
 function findsMatchesContext(film,context,now,scope){
  if(!context)return true;
- if(!context.valid||context.viewing==='rewatch'||context.minActualRating!==null)return false;
+ if(!context.valid||context.viewing==='rewatch'||context.myRating!=null)return false;
  if(context.startedOnly&&!startedIds.has(String(film.id)))return false;
  if(context.person&&!findsPersonHit(film,context))return false;
  if(context.anticipatedOnly&&!isAnticipated(film))return false;
@@ -2964,8 +2979,13 @@ function render(){
   document.querySelectorAll('[data-viewing]').forEach(b=>{b.setAttribute('aria-pressed',String(b.dataset.viewing===state.viewing));b.disabled=b.dataset.viewing!=='any'&&!ratingsLoaded;});
   document.querySelectorAll('[data-min-prediction]').forEach(b=>{b.setAttribute('aria-pressed',String(state.minPrediction===(b.dataset.minPrediction==='any'?null:Number(b.dataset.minPrediction))));b.disabled=b.dataset.minPrediction!=='any'&&!ratingsLoaded;});
   document.querySelectorAll('[data-min-probability]').forEach(b=>{b.setAttribute('aria-pressed',String(state.minProbability===(b.dataset.minProbability==='any'?null:Number(b.dataset.minProbability))));b.disabled=b.dataset.minProbability!=='any'&&!ratingsLoaded;});
-  document.querySelectorAll('[data-min-actual-rating]').forEach(b=>{b.setAttribute('aria-pressed',String(state.minActualRating===(b.dataset.minActualRating==='any'?null:Number(b.dataset.minActualRating))));b.disabled=b.dataset.minActualRating!=='any'&&!ratingsLoaded;});
-  $('#filter-summary').textContent = state.includeUnscheduled || state.startedOnly || state.lastChanceOnly || state.anticipatedOnly || state.viewing!=='any' || state.minPrediction!==null || state.minProbability!==null || state.minActualRating!==null || state.directors || state.actors || state.genres.size || state.mechanics.size || state.moods.size || state.channels.size || executionActive() || state.from!==1900 || state.to!==MAX_YEAR || state.maxRuntime!==null ? `${state.genres.size ? [...state.genres].join(', ') : 'Все жанры'} · ${state.from}–${state.to}${state.maxRuntime!==null?' · до '+state.maxRuntime+' мин':''}${state.mechanics.size?' · Механика: '+[...state.mechanics].map(m=>MECHANIC_LABELS[m]).join(', '):''}${state.moods.size?' · Настроение: '+[...state.moods].map(moodLabel).join(', '):''}${state.channels.size?' · Канал: '+[...state.channels].join(', '):''}${executionSummary()}${state.directors?' · Режиссёр':''}${state.actors?' · Актёр':''}${state.startedOnly?' · Начатые':''}${state.lastChanceOnly?' · Последний шанс':''}${state.anticipatedOnly?' · Особо жду':''}${state.viewing==='new'?' · Новые':state.viewing==='rewatch'?' · Пересмотр':''}${state.minPrediction!==null?' · Прогноз '+state.minPrediction.toFixed(1)+'+':''}${state.minProbability!==null?' · Шанс '+Math.round(state.minProbability*100)+'%+':''}${state.minActualRating!==null?' · Моя оценка '+state.minActualRating.toFixed(1)+'+':''}${state.includeUnscheduled?' · Без показов тоже':''}` : 'Все фильмы';
+  // A rating of an old link or scenario has its own segment, shown only while it is the chosen one.
+  document.querySelectorAll('[data-my-rating]').forEach(b=>{const value=b.dataset.myRating==='any'?null:b.dataset.myRating,selected=state.myRating===value;b.setAttribute('aria-pressed',String(selected));b.hidden=value!==null&&!MY_RATING_CHOICES.includes(value)&&!selected;b.disabled=value!==null&&!ratingsLoaded;});
+  for(const [selector,on] of [['#include-unscheduled',state.includeUnscheduled],['#started-only',state.startedOnly],['#last-chance-only',state.lastChanceOnly],['#anticipated-only',state.anticipatedOnly]])$(selector).setAttribute('aria-checked',String(!!on));
+  const selectedFilters=[state.includeUnscheduled,state.startedOnly,state.lastChanceOnly,state.anticipatedOnly,state.viewing!=='any',state.minPrediction!==null,state.minProbability!==null,state.myRating!==null,state.directors,state.actors,state.genres.size,state.mechanics.size,state.moods.size,state.channels.size,executionActive(),state.from!==1900||state.to!==MAX_YEAR,state.maxRuntime!==null].filter(Boolean).length;
+  $('#filter-summary').textContent = selectedFilters ? `выбрано: ${selectedFilters} · ${state.genres.size ? [...state.genres].join(', ') : 'Все жанры'} · ${state.from}–${state.to}${state.maxRuntime!==null?' · до '+state.maxRuntime+' мин':''}${state.mechanics.size?' · Механика: '+[...state.mechanics].map(m=>MECHANIC_LABELS[m]).join(', '):''}${state.moods.size?' · Настроение: '+[...state.moods].map(moodLabel).join(', '):''}${state.channels.size?' · Канал: '+[...state.channels].join(', '):''}${executionSummary()}${state.directors?' · Режиссёр':''}${state.actors?' · Актёр':''}${state.startedOnly?' · Начатые':''}${state.lastChanceOnly?' · Последний шанс':''}${state.anticipatedOnly?' · Особо жду':''}${state.viewing==='new'?' · Не смотрел':state.viewing==='rewatch'?' · Смотрел':''}${state.minPrediction!==null?' · Прогноз '+state.minPrediction.toFixed(1)+'+':''}${state.minProbability!==null?' · Шанс '+Math.round(state.minProbability*100)+'%+':''}${state.myRating!==null?' · Моя оценка: '+MY_RATING_LABELS[state.myRating]:''}${state.includeUnscheduled?' · Без показов тоже':''}` : 'Все фильмы';
+  // «Сбросить» also clears the search, the period and the order, so it stays usable while the address still carries any of them.
+  if(typeof FilterUI!=='undefined')FilterUI.paintReset($('#reset'),selectedFilters,!selectedFilters&&!APP_QUERY_KEYS.some(key=>urlForState(window.location.href).searchParams.has(key)));
  if(typeof syncFacetPickers==='function')syncFacetPickers();
   ['#year-from','#year-to'].forEach(s=>$(s).setAttribute('aria-invalid',String(!validYear)));
   $('#runtime-max').setAttribute('aria-invalid',String(!validRuntime));
@@ -2984,7 +3004,7 @@ function render(){
   renderFinds();
   armSoonTick();
   // A rating-based filter restored before the ratings arrive is not an empty result: say they are loading (AIR-585).
-  const ratingsPending=!ratingsLoaded&&!enrichmentUnavailable&&(state.minActualRating!==null||state.viewing!=='any'||state.minPrediction!==null||state.minProbability!==null);
+  const ratingsPending=!ratingsLoaded&&!enrichmentUnavailable&&(state.myRating!==null||state.viewing!=='any'||state.minPrediction!==null||state.minProbability!==null);
   // AIR-586: before a first programme was read, a failed read is not an empty programme: the count and the empty state say it did not load.
   const programmeMissing=!programmeReady&&programmeRefreshError;
   const emptyTitle=$('#empty h2');if(emptyTitle)emptyTitle.textContent=programmeMissing?'Программа не загрузилась':anticipatedGap?(anticipatedGap==='loading'?'Загружаем список «Особо жду»…':'Не удалось прочитать список «Особо жду»'):ratingsPending?'Загружаем оценки и прогнозы…':'Таких фильмов не найдено';
@@ -2999,9 +3019,9 @@ function render(){
   if(urlReady&&!filmScreen&&!eventsScreen)catalogSearch?.sync(state.query);
   if(filmScreen)renderFilmShell();
   noteTimeView(valid?visible:[]);
-  return {period:state.period,query:state.query,genres:[...state.genres],mechanics:[...state.mechanics],moods:[...state.moods],years:[state.from,state.to],maxRuntime:state.maxRuntime,minPrediction:state.minPrediction,minProbability:state.minProbability,minActualRating:state.minActualRating,films:visible.map(f=>({id:f.id,title:f.title,year:f.year,shows:periodShows(f)}))};
+  return {period:state.period,query:state.query,genres:[...state.genres],mechanics:[...state.mechanics],moods:[...state.moods],years:[state.from,state.to],maxRuntime:state.maxRuntime,minPrediction:state.minPrediction,minProbability:state.minProbability,myRating:state.myRating,films:visible.map(f=>({id:f.id,title:f.title,year:f.year,shows:periodShows(f)}))};
 }
-function reset(){state.shortlistMode='available';state.viewing='any';state.minPrediction=null;state.minProbability=null;state.minActualRating=null;state.includeUnscheduled=false;$('#include-unscheduled').checked=false;state.startedOnly=false;$('#started-only').checked=false;state.lastChanceOnly=false;$('#last-chance-only').checked=false;for(const key of ['directors','actors']){state[key]='';$('#'+key+'-input').value='';$('#'+key+'-options').hidden=true;$('#'+key+'-input').setAttribute('aria-expanded','false');}state.period='all';state.sort='personal';state.sortExplicit=false;state.anticipatedOnly=false;$('#anticipated-only').checked=false;state.query='';state.searchScopes=defaultSearchScopes();state.genres.clear();state.mechanics.clear();state.moods.clear();state.channels.clear();for(const selected of Object.values(state.execution))selected.clear();closeFacet();state.from=1900;state.to=MAX_YEAR;state.maxRuntime=null;$('#year-from').value=1900;$('#year-to').value=MAX_YEAR;$('#runtime-max').value='';for(const selector of ['#genres input','#mechanics input','#moods input','#execution input'])document.querySelectorAll(selector).forEach(i=>i.checked=false);render();}
+function reset(){state.shortlistMode='available';state.viewing='any';state.minPrediction=null;state.minProbability=null;state.myRating=null;state.includeUnscheduled=false;state.startedOnly=false;state.lastChanceOnly=false;for(const key of ['directors','actors']){state[key]='';$('#'+key+'-input').value='';$('#'+key+'-options').hidden=true;$('#'+key+'-input').setAttribute('aria-expanded','false');}state.period='all';state.sort='personal';state.sortExplicit=false;state.anticipatedOnly=false;state.query='';state.searchScopes=defaultSearchScopes();state.genres.clear();state.mechanics.clear();state.moods.clear();state.channels.clear();for(const selected of Object.values(state.execution))selected.clear();closeFacet();state.from=1900;state.to=MAX_YEAR;state.maxRuntime=null;$('#year-from').value=1900;$('#year-to').value=MAX_YEAR;$('#runtime-max').value='';for(const selector of ['#genres input','#mechanics input','#moods input','#execution input'])document.querySelectorAll(selector).forEach(i=>i.checked=false);render();}
 function applyFilters(input){
  if(!input||typeof input!=='object'||Array.isArray(input))throw new Error('Expected a filters object');
  if(input.includeUnscheduled!==undefined&&typeof input.includeUnscheduled!=='boolean')throw new Error('Invalid watchlist scope');
@@ -3009,7 +3029,7 @@ function applyFilters(input){
  if(input.viewing!==undefined&&!['any','new','rewatch'].includes(input.viewing))throw new Error('Invalid viewing filter');
  if(input.minPrediction!==undefined&&![null,3.5,4,4.5].includes(input.minPrediction))throw new Error('Invalid prediction threshold');
  if(input.minProbability!==undefined&&![null,0.5,0.7,0.85].includes(input.minProbability))throw new Error('Invalid probability threshold');
- if(input.minActualRating!==undefined&&![null,...ACTUAL_RATING_THRESHOLDS].includes(input.minActualRating))throw new Error('Invalid actual rating threshold');
+ if(input.myRating!==undefined&&![null,...MY_RATING_CHOICES].includes(input.myRating))throw new Error('Invalid own rating filter');
  if(input.query!==undefined&&typeof input.query!=='string')throw new Error('Invalid search query');
  if(input.period!==undefined&&!normalizePeriod(input.period))throw new Error('Invalid period');
  if(input.genres!==undefined&&(!Array.isArray(input.genres)||input.genres.some(g=>!genres.includes(g))))throw new Error('Invalid genre');
@@ -3018,12 +3038,15 @@ function applyFilters(input){
  const from=input.from??state.from,to=input.to??state.to,maxRuntime=input.maxRuntime===undefined?state.maxRuntime:input.maxRuntime;
  if(!Number.isInteger(from)||!Number.isInteger(to)||from<1900||to>MAX_YEAR||from>to)throw new Error('Invalid year range');
  if(maxRuntime!==null&&(!Number.isInteger(maxRuntime)||maxRuntime<1))throw new Error('Invalid maximum runtime');
- state.includeUnscheduled=input.includeUnscheduled??state.includeUnscheduled;$('#include-unscheduled').checked=state.includeUnscheduled;
- state.lastChanceOnly=input.lastChanceOnly??state.lastChanceOnly;$('#last-chance-only').checked=state.lastChanceOnly;
+ state.includeUnscheduled=input.includeUnscheduled??state.includeUnscheduled;
+ state.lastChanceOnly=input.lastChanceOnly??state.lastChanceOnly;
  state.viewing=input.viewing??state.viewing;
  state.minPrediction=input.minPrediction===undefined?state.minPrediction:input.minPrediction;
  state.minProbability=input.minProbability===undefined?state.minProbability:input.minProbability;
- state.minActualRating=input.minActualRating===undefined?state.minActualRating:input.minActualRating;
+ state.myRating=input.myRating===undefined?state.myRating:input.myRating;
+ // «Не смотрел» and a rating exclude each other, as on «Фильмы»: the one the call names clears the other.
+ if(input.viewing==='new'&&input.myRating===undefined)state.myRating=null;
+ if(input.myRating&&input.viewing===undefined&&state.viewing==='new')state.viewing='any';
  state.query=input.query??state.query;
  state.period=input.period===undefined?state.period:normalizePeriod(input.period);state.genres=new Set(input.genres??state.genres);state.mechanics=new Set(input.mechanics??state.mechanics);state.moods=new Set(input.moods??state.moods);
  state.from=from;state.to=to;state.maxRuntime=maxRuntime;
@@ -3103,7 +3126,7 @@ function showProgrammeUnavailable(error){
  const badge=$('#connection-badge');if(badge){badge.textContent='Ошибка обновления';badge.title='Программу не удалось загрузить. Это не статус сохранённого окна.';badge.classList?.remove('is-ok','is-warning','is-critical');badge.classList?.add('is-error');}
 }
 async function registerModelTool(){
- if(document.modelContext?.registerTool){try{await document.modelContext.registerTool({name:'filter_watchlist_programme',title:'Фильтровать кинопрограмму',description:'Apply title search, genre, plot mechanics, mood, year, runtime, prediction, probability, own Letterboxd rating, last-chance and broadcast period filters. Values within each multi-select use OR; filter groups combine with AND. Returns the visible films and broadcasts.',inputSchema:{type:'object',properties:{includeUnscheduled:{type:'boolean',description:'Include watchlist films with no broadcasts in the saved EPG window'},lastChanceOnly:{type:'boolean',description:'Only films with less than eight hours before their last known showing leaves the 72-hour archive window'},viewing:{type:'string',enum:['any','new','rewatch'],description:'Filter by absence or presence of a personal Letterboxd rating'},minPrediction:{type:['number','null'],enum:[null,3.5,4,4.5],description:'Minimum saved predicted rating; null removes the filter'},minProbability:{type:['number','null'],enum:[null,0.5,0.7,0.85],description:'Minimum saved probability of a 4.0+ rating; null removes the filter'},minActualRating:{type:['number','null'],enum:[null,3.5,4,4.5],description:'Minimum own Letterboxd rating; films without a known rating are excluded; null removes the filter'},query:{type:'string',description:'Text matched only against the search scopes currently selected on the page. Titles are the default.'},period:{type:'string',enum:['all','archive','soon','future'],description:'all: archive and soon together; archive: films with a ready recording; soon: films with no ready recording that are on air or start in the next 24 hours; future is the old name of soon'},genres:{type:'array',items:{type:'string',enum:genres}},mechanics:{type:'array',items:{type:'string',enum:Object.keys(MECHANIC_LABELS)}},moods:{type:'array',items:{type:'string'},description:'Canonical mood IDs currently offered by the page'},from:{type:'integer',minimum:1900,maximum:MAX_YEAR},to:{type:'integer',minimum:1900,maximum:MAX_YEAR},maxRuntime:{type:['integer','null'],minimum:1,description:'Maximum film runtime in minutes; null removes the runtime filter'}},additionalProperties:false},annotations:{readOnlyHint:false,untrustedContentHint:false},execute:applyFilters});}catch(e){console.info('Browser tools unavailable',e.message);}}
+ if(document.modelContext?.registerTool){try{await document.modelContext.registerTool({name:'filter_watchlist_programme',title:'Фильтровать кинопрограмму',description:'Apply title search, genre, plot mechanics, mood, year, runtime, prediction, probability, own Letterboxd rating, last-chance and broadcast period filters. Values within each multi-select use OR; filter groups combine with AND. Returns the visible films and broadcasts.',inputSchema:{type:'object',properties:{includeUnscheduled:{type:'boolean',description:'Include watchlist films with no broadcasts in the saved EPG window'},lastChanceOnly:{type:'boolean',description:'Only films with less than eight hours before their last known showing leaves the 72-hour archive window'},viewing:{type:'string',enum:['any','new','rewatch'],description:'Filter by absence or presence of a personal Letterboxd rating'},minPrediction:{type:['number','null'],enum:[null,3.5,4,4.5],description:'Minimum saved predicted rating; null removes the filter'},minProbability:{type:['number','null'],enum:[null,0.5,0.7,0.85],description:'Minimum saved probability of a 4.0+ rating; null removes the filter'},myRating:{type:['string','null'],enum:[null,'4','3','low','none'],description:'Own Letterboxd rating: 4 is 4 and above, 3 is 3 to 3.5, low is up to 2.5, none is watched without a rating; unknown facts match none of them; null removes the filter'},query:{type:'string',description:'Text matched only against the search scopes currently selected on the page. Titles are the default.'},period:{type:'string',enum:['all','archive','soon','future'],description:'all: archive and soon together; archive: films with a ready recording; soon: films with no ready recording that are on air or start in the next 24 hours; future is the old name of soon'},genres:{type:'array',items:{type:'string',enum:genres}},mechanics:{type:'array',items:{type:'string',enum:Object.keys(MECHANIC_LABELS)}},moods:{type:'array',items:{type:'string'},description:'Canonical mood IDs currently offered by the page'},from:{type:'integer',minimum:1900,maximum:MAX_YEAR},to:{type:'integer',minimum:1900,maximum:MAX_YEAR},maxRuntime:{type:['integer','null'],minimum:1,description:'Maximum film runtime in minutes; null removes the runtime filter'}},additionalProperties:false},annotations:{readOnlyHint:false,untrustedContentHint:false},execute:applyFilters});}catch(e){console.info('Browser tools unavailable',e.message);}}
 }
 let presets=[],presetsEtag='"none"',presetEditor=null,presetPrompt=null,presetStatus='',presetSaving=false;
 function presetQuery(){return urlForState('https://iptv.example/').searchParams.toString();}
@@ -3233,14 +3256,14 @@ function bindControls(){
  if(controlsReady)return;
  controlsReady=true;
  window.addEventListener('popstate',onHistoryNavigation);
- $('#include-unscheduled').addEventListener('change',e=>{state.includeUnscheduled=e.target.checked;render();});
- $('#started-only').addEventListener('change',e=>{state.startedOnly=e.target.checked;render();});
- $('#last-chance-only').addEventListener('change',e=>{state.lastChanceOnly=e.target.checked;render();});
- $('#anticipated-only').addEventListener('change',e=>{state.anticipatedOnly=e.target.checked;render();});
- document.querySelectorAll('[data-viewing]').forEach(b=>b.addEventListener('click',()=>{if(!b.disabled){state.viewing=b.dataset.viewing;render();}}));
+ $('#include-unscheduled').addEventListener('click',()=>{state.includeUnscheduled=!state.includeUnscheduled;render();});
+ $('#started-only').addEventListener('click',()=>{state.startedOnly=!state.startedOnly;render();});
+ $('#last-chance-only').addEventListener('click',()=>{state.lastChanceOnly=!state.lastChanceOnly;render();});
+ $('#anticipated-only').addEventListener('click',()=>{state.anticipatedOnly=!state.anticipatedOnly;render();});
+ document.querySelectorAll('[data-viewing]').forEach(b=>b.addEventListener('click',()=>{if(!b.disabled){state.viewing=b.dataset.viewing;if(state.viewing==='new')state.myRating=null;render();}}));
  document.querySelectorAll('[data-min-prediction]').forEach(b=>b.addEventListener('click',()=>{if(!b.disabled){state.minPrediction=b.dataset.minPrediction==='any'?null:Number(b.dataset.minPrediction);render();}}));
   document.querySelectorAll('[data-min-probability]').forEach(b=>b.addEventListener('click',()=>{if(!b.disabled){state.minProbability=b.dataset.minProbability==='any'?null:Number(b.dataset.minProbability);render();}}));
- document.querySelectorAll('[data-min-actual-rating]').forEach(b=>b.addEventListener('click',()=>{if(!b.disabled){state.minActualRating=b.dataset.minActualRating==='any'?null:Number(b.dataset.minActualRating);render();}}));
+ document.querySelectorAll('[data-my-rating]').forEach(b=>b.addEventListener('click',()=>{if(!b.disabled){state.myRating=b.dataset.myRating==='any'?null:b.dataset.myRating;if(state.myRating&&state.viewing==='new')state.viewing='any';render();}}));
  $('#progress-retry').addEventListener('click',()=>loadStarted());
  $('#refresh-retry')?.addEventListener('click',()=>retryProgramme());
  // AIR-541: the neutral film shell's retry asks for the same film again; it never turns "cannot read" into "absent".
