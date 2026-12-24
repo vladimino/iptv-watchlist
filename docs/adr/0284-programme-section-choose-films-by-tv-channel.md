@@ -228,7 +228,7 @@ Favourite channels (AIR-1010); moving Finds and Film Detail to the canonical rea
 
 ## Amendment 1 (Accepted, AIR-1102): the show's fourth element only for a `title_duration` match
 
-**Status:** Accepted 2026-12-24 by the Product Owner. **Approval source:** TBD (Product Owner decision recorded on the PR). **Card:** AIR-1102.
+**Status:** Accepted 2026-12-24 by the Product Owner. **Approval source:** [Controller record on the PR](https://github.com/vladimino/iptv-watchlist/pull/2184#issuecomment-8042048330). **Card:** AIR-1102.
 
 **Problem.** Decision 1 gives every show of the window index a fourth element `flags` = `{basis, matchReason}`. The page reads it only to draw the «≈» hint of a `title_duration` match and its reason; on the measured index 294 of 18,880 shows need it, and the rest is most of the payload.
 
