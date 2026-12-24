@@ -117,9 +117,9 @@ They take effect only when the corresponding delivery ships; until then the earl
 
 ## Amendment (2026-12-25): taste-profile publication
 
-**Owner decision, 25 December 2026** (AIR-1126): the taste-profile publication of [ADR 0031](0031-selective-prediction-profile-compatibility.md) is published on `/mcp/site` through `admin_preview` and `admin_execute`. It is not an `/api/admin/` write, so this record had not decided it. The five capability conditions above apply; the writer, its validation, the owner approval of a selective impact and the version compare-and-swap are unchanged. `/mcp` and the external Prediction client still cannot publish. No other write outside the admin API is decided by this amendment.
+**Accepted.** Decision date: 2026-12-25 (Europe/Madrid; 2026-12-24 UTC), AIR-1126. Selected option: Taste Profile publication through preview → confirm → run; it does not authorize publishing any profile in production. the taste-profile publication of [ADR 0031](0031-selective-prediction-profile-compatibility.md) is published on `/mcp/site` through `admin_preview` and `admin_execute`. It is not an `/api/admin/` write, so this record had not decided it. The five capability conditions above apply; the writer, its validation, the owner approval of a selective impact and the version compare-and-swap are unchanged. `/mcp` and the external Prediction client still cannot publish. No other write outside the admin API is decided by this amendment.
 
-**Approval source:** [Delivery Controller record on the pull request](https://github.com/vladimino/iptv-watchlist/pull/2211)
+**Approval source:** [Delivery Controller record of the Product Owner decision](https://github.com/vladimino/iptv-watchlist/pull/2211#issuecomment-8049333971)
 
 ## Alternatives considered
 
