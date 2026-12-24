@@ -380,7 +380,7 @@ const films = w => w.rows('SELECT COUNT(*) AS n FROM film')[0].n;
   assert.deepEqual(trace, ['ask', 'sleep', 'ask', 'sleep', 'ask', 'sleep']);
 }
 
-// ---- failing films never hold the others: listed once a source answered since, or after a day; a long outage lists nothing for a day; a refused token pauses ----
+// ---- failing films never hold the others: listed once a source answered since, or after an hour; an outage lists nothing before that; a refused token pauses ----
 const resume = async w => {
   assert.equal(await job.ensureImport(w.env, {now: Date.parse((await summaryOf(w)).resumeAfter) + 1000}), 'started');
   let out = 'started';
@@ -388,7 +388,7 @@ const resume = async w => {
   return out;
 };
 const failures = w => w.rows('SELECT code,attempts FROM letterboxd_import_film WHERE attempts>0 ORDER BY code').map(row => [row.code, row.attempts]);
-const aDayLater = w => w.sql("UPDATE letterboxd_import_film SET identity_json=json_set(identity_json,'$.firstAt','2026-01-01T00:00:00.000Z') WHERE identity_json IS NOT NULL;");
+const firstFailedAgo = (w, ms) => w.sql("UPDATE letterboxd_import_film SET identity_json=json_set(identity_json,'$.firstAt','" + new Date(Date.now() - ms).toISOString() + "') WHERE identity_json IS NOT NULL;");
 const drive = async (w, turns) => {
   let outcome = (await runToEnd(w)).outcome;
   for (let n = 0; n < turns && outcome === 'paused'; n++) outcome = await resume(w);
@@ -409,12 +409,15 @@ for (const [name, fail] of [['tmdb 5xx', () => http(503)], ['tmdb timeout', () =
   hook = url => (tmdb ? /\/movie\/70040[123]\?/.test(url) : /boxd\.it\/Br[123]$/.test(url)) ? fail() : null;
   assert.equal(await drive(w, 30), 'completed', name);
   assert.deepEqual([(await summaryOf(w)).newFilms.added, await listedNames(w)], [2, ['Film Br1', 'Film Br2', 'Film Br3']], name);
-  // sorted last: nothing answers after their first failure, so they wait out the day, rotating, and are then listed
+  // sorted last: nothing answers after their first failure, so they wait out the hour, rotating, and are then listed
   const last = await job5(codes, 700411);
   hook = url => (tmdb ? /\/movie\/70041[345]\?/.test(url) : /boxd\.it\/Br[345]$/.test(url)) ? fail() : null;
   assert.equal(await drive(last, 11), 'paused', name);
   assert.deepEqual(failures(last), [['Br3', 4], ['Br4', 4], ['Br5', 4]], name + ': the failing films take turns');
-  aDayLater(last);
+  assert.equal(job.FILM_GIVE_UP_MS, 3600000);
+  firstFailedAgo(last, job.FILM_GIVE_UP_MS - 60000);
+  assert.equal(await resume(last), 'paused', name + ': not listed before the hour');
+  firstFailedAgo(last, job.FILM_GIVE_UP_MS);
   let outcome = 'paused';
   for (let n = 0; n < 10 && outcome === 'paused'; n++) outcome = await resume(last);
   assert.equal(outcome, 'completed', name);

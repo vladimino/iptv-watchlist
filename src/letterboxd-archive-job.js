@@ -26,7 +26,7 @@ export const PAUSE_SHORT_MS=5*60000;
 export const PAUSE_RETRY_MS=60000;
 export const FILM_ATTEMPTS=3;
 // A film that keeps failing is listed once a source has answered since its first failure, so it is the film and not an outage, or after this long.
-export const FILM_GIVE_UP_MS=24*3600000;
+export const FILM_GIVE_UP_MS=3600000;
 // Stops that say nothing about the film: the job waits for as long as they last.
 const BLOCKED=new Set(['forbidden','challenge']);
 const WAIT=new Set(['upstream_cooldown','forbidden','challenge','rate_limited','tmdb_unavailable']);
