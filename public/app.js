@@ -3127,7 +3127,7 @@ function showProgrammeUnavailable(error){
 async function registerModelTool(){
  if(document.modelContext?.registerTool){try{await document.modelContext.registerTool({name:'filter_watchlist_programme',title:'Фильтровать кинопрограмму',description:'Apply title search, genre, plot mechanics, mood, year, runtime, prediction, probability, own Letterboxd rating, last-chance and broadcast period filters. Values within each multi-select use OR; filter groups combine with AND. Returns the visible films and broadcasts.',inputSchema:{type:'object',properties:{includeUnscheduled:{type:'boolean',description:'Include watchlist films with no broadcasts in the saved EPG window'},lastChanceOnly:{type:'boolean',description:'Only films with less than eight hours before their last known showing leaves the 72-hour archive window'},viewing:{type:'string',enum:['any','new','rewatch'],description:'Filter by absence or presence of a personal Letterboxd rating'},minPrediction:{type:['number','null'],enum:[null,3.5,4,4.5],description:'Minimum saved predicted rating; null removes the filter'},minProbability:{type:['number','null'],enum:[null,0.5,0.7,0.85],description:'Minimum saved probability of a 4.0+ rating; null removes the filter'},myRating:{type:['string','null'],enum:[null,'4','3','low','none'],description:'Own Letterboxd rating: 4 is 4 and above, 3 is 3 to 3.5, low is up to 2.5, none is watched without a rating; unknown facts match none of them; null removes the filter'},query:{type:'string',description:'Text matched only against the search scopes currently selected on the page. Titles are the default.'},period:{type:'string',enum:['all','archive','soon','future'],description:'all: archive and soon together; archive: films with a ready recording; soon: films with no ready recording that are on air or start in the next 24 hours; future is the old name of soon'},genres:{type:'array',items:{type:'string',enum:genres}},mechanics:{type:'array',items:{type:'string',enum:Object.keys(MECHANIC_LABELS)}},moods:{type:'array',items:{type:'string'},description:'Canonical mood IDs currently offered by the page'},from:{type:'integer',minimum:1900,maximum:MAX_YEAR},to:{type:'integer',minimum:1900,maximum:MAX_YEAR},maxRuntime:{type:['integer','null'],minimum:1,description:'Maximum film runtime in minutes; null removes the runtime filter'}},additionalProperties:false},annotations:{readOnlyHint:false,untrustedContentHint:false},execute:applyFilters});}catch(e){console.info('Browser tools unavailable',e.message);}}
 }
-let presets=[],presetsEtag='"none"',presetEditor=null,presetPrompt=null,presetStatus='',presetSaving=false;
+let presetView=null;
 function presetQuery(){return urlForState('https://iptv.example/').searchParams.toString();}
 function applyPresetQuery(query){
  const url=new URL(window.location.href);
@@ -3143,63 +3143,13 @@ function applyPresetQuery(query){
 function presetKey(query){const keys=new Set(APP_QUERY_KEYS);return [...new URLSearchParams(String(query||''))].filter(([key])=>keys.has(key)).map(([key,value])=>key==='period'?[key,normalizePeriod(value)||'all']:key==='shortlist'?[key,normalizeShortlistMode(value)]:[key,value]).filter(([key,value])=>!(key==='period'&&value==='all')&&!(key==='shortlist'&&value==='available')&&!(key==='sort'&&!['title','personal','expiring'].includes(value))).map(([key,value])=>key+'='+value).sort().join('&');}
 function presetIsCurrent(preset,key){return !!preset&&key!==null&&presetKey(preset.query)===key;}
 function currentPresetKey(){try{return presetKey(presetQuery());}catch{return null;}}
-function markCurrentPreset(){
- const list=$('#preset-list');if(!list||!presets.length)return;
- const key=currentPresetKey();
- for(const row of list.querySelectorAll?.('.preset-row')||[]){
-  const apply=row.querySelector('[data-preset-apply]'),on=presetIsCurrent(presets.find(item=>item.id===apply?.dataset?.presetApply),key);
-  row.classList.toggle('is-current',on);
-  if(on)apply.setAttribute('aria-current','true');else apply.removeAttribute?.('aria-current');
- }
+function markCurrentPreset(){presetView?.refresh();}
+// AIR-1106: the block itself is the shared one (public/scenarios.js); this page says what its scenarios hold and how one is applied.
+function mountPresets(){
+ if(typeof Scenarios==='undefined')return;
+ presetView=Scenarios.mount($('#presets'),{page:'main',getQuery:presetQuery,apply:applyPresetQuery,isCurrent:query=>presetIsCurrent({query},currentPresetKey())});
 }
-function focusPreset(selector){const node=$(selector);if(node&&node.focus)node.focus();}
-function closePresetEditor(returnTo){
- presetEditor=null;presetStatus='';renderPresets();
- focusPreset(returnTo==='save'?'#preset-save':'#preset-list [data-preset-apply="'+String(returnTo).replace(/"/g,'')+'"]');
-}
-function renderPresets(){
- const list=$('#preset-list'),empty=$('#presets-empty'),status=$('#preset-status'),editor=$('#preset-editor'),add=$('#preset-save');
- if(!list||!empty||!status)return;
- empty.hidden=presets.length>0;
- status.textContent=presetStatus;
- if(editor)editor.hidden=!presetEditor;
- // One "save" call to action at a time: the head button gives way to the editor's own primary button.
- if(add)add.hidden=!!presetEditor;
- const key=currentPresetKey();
- list.innerHTML=presets.map(preset=>{
-  const prompt=presetPrompt?.id===preset.id,current=presetIsCurrent(preset,key);
-  const actions=prompt?`<p class="preset-confirm">${presetPrompt.action==='delete'?'Удалить этот сценарий?':'Заменить сохранённые условия текущими?'}</p><button type="button" data-preset-confirm="${presetPrompt.action}">Да</button><button type="button" data-preset-dismiss>Нет</button>`:`<button type="button" data-preset-rename>Переименовать</button><button type="button" data-preset-update>Обновить</button><button type="button" data-preset-delete>Удалить</button>`;
-  return `<li class="preset-row${current?' is-current':''}"><button type="button" class="preset-apply" data-preset-apply="${escapeHTML(preset.id)}" title="${escapeHTML(preset.name)}"${current?' aria-current="true"':''}>${escapeHTML(preset.name)}</button><details class="preset-actions"${prompt?' open':''}><summary aria-label="Действия: ${escapeHTML(preset.name)}">⋯</summary><div>${actions}</div></details></li>`;
- }).join('');
-}
-// AIR-1106: a preset with a `page` marker belongs to «Программа» or «Фильмы»; the main page lists only the ones without it.
-function mainPagePresets(items){return items.filter(item=>!new URLSearchParams(String(item?.query||'')).has('page'));}
-async function loadPresets(){
- try{const response=await fetch('/api/ui/filter-presets');if(!response.ok)throw new Error();const data=await response.json();presets=Array.isArray(data.presets)?mainPagePresets(data.presets):[];presetsEtag=response.headers.get('ETag')||'"none"';}
- catch{presetStatus='Не удалось загрузить сценарии.';}
- renderPresets();
-}
-async function sendPreset(method,path,body){
- if(presetSaving)return false;
- presetSaving=true;
- try{
-  const headers={'If-Match':presetsEtag},options={method,headers};
-  if(body){headers['Content-Type']='application/json';options.body=JSON.stringify(body);}
-  const response=await fetch(path,options);
-  if(response.status===412){await loadPresets();presetStatus='Сценарии изменились на другом устройстве. Список обновлён — повтори действие.';renderPresets();return false;}
-  if(!response.ok){presetStatus=response.status===400?'Проверь название или число сценариев: их может быть не больше 30.':'Не удалось сохранить сценарий.';renderPresets();return false;}
-  const data=await response.json();
-  presets=Array.isArray(data.presets)?mainPagePresets(data.presets):presets;
-  presetsEtag=response.headers.get('ETag')||presetsEtag;
-  presetStatus='';presetEditor=null;presetPrompt=null;renderPresets();
-  return true;
- }catch{presetStatus='Не удалось сохранить сценарий.';renderPresets();return false;}
- finally{presetSaving=false;}
-}
-function createPreset(name){return sendPreset('POST','/api/ui/filter-presets',{name,query:presetQuery()});}
-function renamePreset(id,name){return sendPreset('PATCH','/api/ui/filter-presets/'+encodeURIComponent(id),{name});}
-function updatePreset(id){return sendPreset('PATCH','/api/ui/filter-presets/'+encodeURIComponent(id),{query:presetQuery()});}
-function deletePreset(id){return sendPreset('DELETE','/api/ui/filter-presets/'+encodeURIComponent(id));}
+function loadPresets(){return typeof Scenarios==='undefined'?undefined:Scenarios.load();}
 function addChannelFilter(name){
  const channel=typeof name==='string'?name:'';
  if(!channel.trim()||state.channels.has(channel))return;
@@ -3324,30 +3274,7 @@ function bindControls(){
  navEntry('events',link=>openEventsScreen(link));
  const returnLink=$('#return-home');if(returnLink)returnLink.addEventListener('click',event=>{if(!plainFilmActivation(event))return;event.preventDefault();returnHome();});
  $('#reset').addEventListener('click',reset);$('#empty-reset').addEventListener('click',reset);$('#activity-more').addEventListener('click',retryEvents);bindActivityDemand();
- const presetSave=$('#preset-save');if(presetSave)presetSave.addEventListener('click',()=>{presetEditor={mode:'create'};presetPrompt=null;presetStatus='';renderPresets();const input=$('#preset-name');if(input){input.value='';input.focus();}});
- const presetEditorForm=$('#preset-editor');if(presetEditorForm){
-  presetEditorForm.addEventListener('submit',async event=>{
-   event.preventDefault();
-   const input=$('#preset-name'),name=String(input?.value||'').trim(),mode=presetEditor?.mode,id=presetEditor?.id;
-   if(!name){presetStatus='Введи название сценария.';renderPresets();if(input)input.focus();return;}
-   const saved=mode==='rename'?await renamePreset(id,name):await createPreset(name);
-   if(saved)focusPreset(mode==='rename'?'#preset-list [data-preset-apply="'+String(id).replace(/"/g,'')+'"]':'#preset-save');
-   else if(input)input.focus();
-  });
-  presetEditorForm.addEventListener('keydown',event=>{if(event.key==='Escape'){event.preventDefault();closePresetEditor(presetEditor?.mode==='rename'?presetEditor.id:'save');}});
- }
- const presetCancel=$('#preset-cancel');if(presetCancel)presetCancel.addEventListener('click',()=>closePresetEditor(presetEditor?.mode==='rename'?presetEditor.id:'save'));
- const presetList=$('#preset-list');if(presetList)presetList.addEventListener('click',event=>{
-  const apply=event.target.closest?.('[data-preset-apply]');
-  if(apply){const preset=presets.find(item=>item.id===apply.dataset.presetApply);if(preset){applyPresetQuery(preset.query);markCurrentPreset();}return;}
-  const id=event.target.closest?.('.preset-row')?.querySelector('[data-preset-apply]')?.dataset.presetApply;
-  if(event.target.closest?.('[data-preset-rename]')){presetEditor={mode:'rename',id};presetPrompt=null;renderPresets();const input=$('#preset-name');if(input){input.value=presets.find(item=>item.id===id)?.name||'';input.focus();}}
-  else if(event.target.closest?.('[data-preset-update]')){presetPrompt={id,action:'update'};renderPresets();}
-  else if(event.target.closest?.('[data-preset-delete]')){presetPrompt={id,action:'delete'};renderPresets();}
-  else if(event.target.closest?.('[data-preset-dismiss]')){presetPrompt=null;renderPresets();}
-  else if(event.target.closest?.('[data-preset-confirm="update"]'))updatePreset(id);
-  else if(event.target.closest?.('[data-preset-confirm="delete"]'))deletePreset(id);
- });
+ mountPresets();
 }
 async function finishProgrammeUi(){
  if(programmeReady)return;
