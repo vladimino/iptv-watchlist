@@ -275,6 +275,7 @@ html.film-screen .status-footer,html.events-screen .status-footer{margin-top:28p
 .credit-filter:focus-visible{outline:2px solid var(--lime);outline-offset:-2px}
 .credit-link:focus-visible{outline:2px solid var(--lime);outline-offset:3px;border-radius:2px}
 .movie-card .credit-filter{position:relative;z-index:1}
+.movie-card [data-card-cast]{display:block;position:relative;z-index:1}
 .film-chips{display:flex;flex-wrap:wrap;gap:6px;min-width:0}
 .film-chip{border:1px solid var(--line);background:var(--surface);color:#d5dece;border-radius:999px;padding:4px 10px;font-size:13px;line-height:1.3}
 .film-chip:hover{border-color:var(--lime);color:var(--lime)}

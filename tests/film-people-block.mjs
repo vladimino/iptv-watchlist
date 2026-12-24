@@ -72,6 +72,9 @@ const watchlistRow="films=[{id:'w7',tmdbId:'7',canonicalIdentity:'tmdb:7',title:
  assert.equal(hidden.hidden,true);assert.equal(comma.removed,true);assert.equal(button.textContent,'Показать ещё 3');
 }
 
+// The whole card is covered by the title link's overlay: the control must stand above it, on its own line.
+assert.match(read('styles.css'),/\.movie-card \[data-card-cast\]\{display:block;position:relative;z-index:1\}/);
+
 // ---- 1. the defect of 22 December 2026 -----------------------------------------------------------------------------------------
 // Before AIR-997 the detail read served credits whose resolved name had no value; the page turned each into '' and joined them.
 for(const authority of ['canonical','legacy']){
