@@ -1,0 +1,297 @@
+// AIR-697 (ADR 0290). The Person Enrichment executor: its own Workflow instance, lease, statement budget and tick rows, independent of the Film queue of the Catalog Enrichment drain. The typed Person state, producer, writer,
+// signals, selection order (ADR 0287) and cooldowns are the drain's. It works only while the owner selector row says `executor` (amendment: staged activation); the Catalog Enrichment control (pause) and the `person` scope row stop it too.
+// Load: one instance, a fixed duty cycle (`DUTY`: it sleeps as long as it worked), a doubling pause while D1 answers `overloaded`, and no write under an EPG publication hold.
+import {createGateReuse,database,many,one} from './film-person-authority.js';
+import {countingEnv,rateOf,epgPublicationWindow,EPG_RECHECK_MS} from './catalog-enrichment-drain.js';
+import {readControl} from './catalog-enrichment-store.js';
+import {reportTick} from './catalog-enrichment-episode-d1.js';
+import {scopeOn,consumeSignals,consumeDemoted,peekDue,settleNameReceipts,runUnit,unitKey,aiPage,runAi,personExecutorSelected} from './person-enrichment-lane.js';
+import {readAiCursor,writeAiCursor,AI_REST_MS,demotedIds,demotedWork,rearmRechecks,metrics,claimMetrics} from './person-enrichment-store.js';
+import {nextLane} from './person-enrichment-plan.js';
+import {priorityWork} from './person-enrichment-priority.js';
+import {initPersonTick,tallyPersonUnit,tallyPersonAi} from './person-enrichment-counters.js';
+
+export const LEASE_PROJECTION='person_enrichment',TICK_PREFIX='person:';
+export const PERSON_BUDGET=Object.freeze({statements:1500,reserve:100,sliceMs:30000,overheadShare:1/3,guardMs:10000,demotedSignals:10,demotedWindow:25,prioritySignals:10,demotedUnits:5});
+export const DUTY=0.5;
+export const MIN_SLEEP_MS=5000;
+export const OVERLOAD_DELAYS_MS=Object.freeze([60e3,2*60e3,4*60e3,8*60e3,15*60e3]);
+// the tick readers walk `catalog_enrichment_tick_recent` (started_at) from the newest row and never further back than this window
+export const TICK_WINDOW_MS=24*3600e3;
+const RECENT_TICKS_SQL='SELECT counts_json FROM catalog_enrichment_tick INDEXED BY catalog_enrichment_tick_recent WHERE started_at>=? AND tick_id>=? AND tick_id<? ORDER BY started_at DESC LIMIT 20';
+export const SLICES_PER_INSTANCE=200;
+// longer than the longest sleep plus one slice: the lease is held across sleeps, and a dead instance is replaced by the reconcile after it expires
+export const LEASE_TTL_MS=20*60e3;
+
+// ---- the lease: one `projection_run` row; a compare-and-swap, the only single-instance authority ----
+export async function acquirePersonLease(env,{leaseId,now,ttlMs=LEASE_TTL_MS}){
+ const until=new Date(Date.parse(now)+ttlMs).toISOString();
+ await database(env).prepare('INSERT INTO projection_run (projection,lease_id,lease_until,started_at) VALUES (?,?,?,?) ON CONFLICT(projection) DO UPDATE SET lease_id=excluded.lease_id,lease_until=excluded.lease_until,started_at=excluded.started_at WHERE projection_run.lease_id IS NULL OR projection_run.lease_id=excluded.lease_id OR projection_run.lease_until<=?')
+  .bind(LEASE_PROJECTION,leaseId,until,now,now).run();
+ const row=await one(database(env),'SELECT lease_id,lease_until FROM projection_run WHERE projection=?',[LEASE_PROJECTION]);
+ return row?.lease_id===leaseId&&row.lease_until===until;
+}
+export async function releasePersonLease(env,{leaseId,now}){
+ await database(env).prepare('UPDATE projection_run SET lease_id=NULL,lease_until=NULL,finished_at=? WHERE projection=? AND lease_id=?').bind(now,LEASE_PROJECTION,leaseId).run();
+}
+
+// A fixed vocabulary for a swallowed Person failure: never a message, a payload or an id.
+const failureClass=error=>{const text=String(error?.message??'')+' '+String(error?.cause?.message??'');return /overloaded/i.test(text)?'d1_overloaded':/D1_|\bD1\b|SQLITE|database|no such/i.test(text)?'d1_error':'other';};
+const SAFE_CODE=/^[a-z0-9_]{1,60}$/i;
+function logFailure(stage,error){
+ try{console.warn(JSON.stringify({event:'person_enrichment_failed',stage,code:SAFE_CODE.test(String(error?.code??''))?String(error.code):null,name:SAFE_CODE.test(String(error?.name??''))?String(error.name):null,class:failureClass(error)}));}catch{/* logging never changes the outcome */}
+}
+
+// ---- ONE slice ----
+// opts: {runId, clock:()=>iso, fetchImpl, coordinator, personAi, budget, shouldYield?, leaseId?, release?, gateReuse?} -> {stop, until?, workMs, counts}
+export async function drainPerson(rawEnv,{runId,clock=()=>new Date().toISOString(),fetchImpl:rawFetch,coordinator=null,personAi=null,budget=PERSON_BUDGET,shouldYield=null,leaseId='person-lease-'+runId,release=true,gateReuse=true}){
+ const limits={...PERSON_BUDGET,...budget};
+ const sent={n:0};
+ const fetchImpl=rawFetch?(...args)=>{sent.n++;return rawFetch(...args);}:rawFetch;
+ const now=()=>Date.parse(clock());
+ const {env,counter}=countingEnv(rawEnv,{now});
+ if(gateReuse)env.gateReuse=createGateReuse();
+ const startedAt=clock(),startedMs=Date.parse(startedAt);
+ const counts={personUnits:0,personSignals:0,personRearmed:0,personSettled:0,personAi:0,personErrors:0,personAiTokens:0,personAiMicroUsd:0,personAiUnknown:0,personAiUnusable:0,personAiExhausted:0,personAiBrokenExhausted:0,committedLive:0,committedBackground:0,personSignalMs:0,personUnitMs:0,steps:0,statements:0,failedStatements:0,requests:0};
+ const finish=(stop,extra={})=>({stop,...extra,workMs:Math.max(0,Date.parse(clock())-startedMs),counts:{...counts,statements:counter.statements,failedStatements:counter.failed,requests:sent.n,...rateOf(counter)}});
+ const control=await readControl(env);
+ if(control.state!=='active')return finish(control.state==='paused'?'paused':'not_active');
+ if(!await personExecutorSelected(env))return finish('not_selected');
+ const generation=control.generation;
+ const scope=await scopeOn(env);
+ if(!scope)return finish('scope_off');
+ if(!await acquirePersonLease(env,{leaseId,now:clock()}))return finish('lease_held');
+ const held=async()=>shouldYield?await shouldYield():await epgPublicationWindow(env,Date.parse(clock()));
+ const tickId=TICK_PREFIX+runId;
+ let result,tick=false;
+ try{
+  const hold=await held();
+  if(hold)result=finish('held',{until:Number.isFinite(hold.until)?hold.until:Date.parse(clock())+EPG_RECHECK_MS});
+  else{
+   try{await database(env).prepare("INSERT INTO catalog_enrichment_tick (tick_id,started_at,state,counts_json) VALUES (?,?,'started','{}') ON CONFLICT(tick_id) DO NOTHING").bind(tickId,startedAt).run();tick=true;}catch{/* the diagnostics never block the work */}
+   result=await work();
+  }
+ }catch(error){
+  counts.personErrors++;counts.lastError=String(error?.code||'person_slice').slice(0,80);
+  logFailure('slice',error);
+  result=finish(failureClass(error)==='d1_overloaded'?'overloaded':'error_backoff');
+ }finally{
+  if(tick)await reportTick(env,{tickId,attemptGen:null,state:['idle','budget'].includes(result?.stop)?'finished':'stopped',finishedAt:clock(),counts:result?.counts||counts,stop:result?.stop||'error',budget:{statements:limits.statements}}).catch(()=>false);
+  // a slice that stops the instance frees the lease at once; between the slices of one instance it stays
+  if(release||['idle','paused','not_active','scope_off','not_selected','lease_lost'].includes(result?.stop))try{await releasePersonLease(env,{leaseId,now:clock()});}catch{/* the lease expires */}
+ }
+ return result;
+
+ async function work(){
+  initPersonTick(counts);
+  const room=()=>counter.statements+limits.reserve<limits.statements&&Date.parse(clock())-startedMs<limits.sliceMs;
+  const aiCost=cost=>{if(!cost)return;if(cost.known){counts.personAiTokens+=cost.inputTokens+cost.outputTokens;counts.personAiMicroUsd+=Math.round(cost.usd*1e6);}else counts.personAiUnknown++;};
+  const addAi=ran=>{
+   if(ran.unusable)counts.personAiUnusable++;
+   counts.personAiExhausted+=ran.exhausted||0;
+   counts.personAiBrokenExhausted+=ran.brokenExhausted||0;
+   for(const [attempt,n] of Object.entries(ran.writtenByAttempt||{})){const by=counts.personAiWrittenByAttempt||={};by[attempt]=(by[attempt]||0)+n;}
+   aiCost(ran.cost);
+  };
+  // the background (history) share is measured in committed units across slices: the newest ticks of this executor BY TIME are the baseline (tick ids carry unpadded slice numbers)
+  let baseLive=0,baseBackground=0;
+  try{for(const row of await many(database(env),RECENT_TICKS_SQL,[new Date(startedMs-TICK_WINDOW_MS).toISOString(),TICK_PREFIX,'person;'])){const c=JSON.parse(row.counts_json);baseLive+=Number(c.committedLive)||0;baseBackground+=Number(c.committedBackground)||0;}}catch{/* no baseline */}
+  // a thrown AI unit leaves its row unchanged: the first one of a slice only skips that row or page, the second turns AI off for the slice. `spared`: failures that do not stop the slice
+  let aiThrows=0,priorityThrows=0,spared=0,overloaded=false,aiCursor=null,aiSettled=false,demotedUnits=0;
+  const aiOn=()=>typeof personAi==='function'&&aiThrows<2;
+  const skip=new Set();
+  // The TIME share of the slice that signal admission and maintenance may take while units are due: statements are not the measure, one costs what the placement of the instance makes it cost
+  let overheadMs=0;
+  const overhead=async(fn,{lapsed=false}={})=>{
+   const from=now(),canStart=()=>room()&&(lapsed||overheadMs+now()-from<limits.sliceMs*limits.overheadShare);
+   try{return await fn(canStart);}finally{const spent=Math.max(0,now()-from);overheadMs+=spent;counts.personSignalMs+=spent;}
+  };
+  const failed=(stage,error)=>{counts.personErrors++;counts.lastError=String(error?.code||'person_'+stage).slice(0,80);logFailure(stage,error);if(failureClass(error)==='d1_overloaded')overloaded=true;};
+
+  // the demoted Persons first, then the FIFO inbox inside its share of the slice (AIR-816: admission must not take the whole run while units are due)
+  let demoted={ids:[],queue:[]};
+  try{
+   demoted.ids=await demotedIds(env);
+   await overhead(async canStart=>{counts.personSignals+=await consumeDemoted(env,{ids:demoted.ids,generation,leaseId,now:clock(),canStart,limit:limits.demotedSignals});});
+  }catch(error){spared++;demoted.ids=[];failed('demoted',error);}
+  let consumed=0;
+  const inbox=(options)=>overhead(async canStart=>{
+   const n=await consumeSignals(env,{scope,generation,leaseId,now:clock(),canStart});
+   counts.personSignals+=n;consumed=n;
+  },options);
+  await inbox();
+  await overhead(async canStart=>{
+   if(canStart())try{counts.personSettled+=await settleNameReceipts(env,{now:clock()});}catch{counts.personErrors++;spared++;/* a settlement failure never blocks the units: they are re-driven by their own state */}
+   if(canStart())counts.personRearmed+=await rearmRechecks(env,{generation,leaseId,now:clock()});
+   // the unindexed coverage read runs at most about once an hour (`claimMetrics`); a tick without the keys was not measured, never 0
+   if(canStart())try{if(await claimMetrics(env,{now:clock()})){const m=await metrics(env);counts.personBacklog=m.backlog;counts.personComplete=m.complete;counts.personTotal=m.total;counts.personRetries=m.rows.reduce((sum,row)=>sum+row.retries,0);counts.personPortraitPresent=m.portrait?.present??0;counts.personPortraitAbsent=m.portrait?.absent??0;counts.personPortraitUnusable=m.portrait?.unusable??0;counts.personPortraitFailing=m.portrait?.failing??0;counts.personPortraitSourcesPresent=m.portraitSources?.present??0;counts.personPortraitSourcesAbsent=m.portraitSources?.absent??0;counts.personPortraitSourcesUnusable=m.portraitSources?.unusable??0;}}catch{/* a failed measurement is simply not reported */}
+  });
+  if(aiOn())aiCursor=await readAiCursor(env);
+  // ADR 0287: the order of the Persons of the top set and of Watchlist and programme Films, loaded again when its queue runs out
+  let priority={queue:[],done:false};
+  const loadPriority=async()=>{
+   try{
+    const loaded=await priorityWork(env,{now:clock(),aiOn:aiOn(),skip,key:unitKey,
+     consume:ids=>overhead(async canStart=>{const n=await consumeDemoted(env,{ids,generation,leaseId,now:clock(),canStart,limit:limits.prioritySignals});counts.personSignals+=n;return n;}),
+     aiItem:async(ids,after)=>{const {persons,next}=await aiPage(env,{now:clock(),ids,after,unnamed:false});return {next,item:persons.length?{source:'ai-page',personId:'',part:'name',dueSince:'',aiPage:true,priority:true,persons}:null};}});
+    priority={queue:loaded.queue.map(item=>({...item,priority:true})),done:!loaded.queue.length};
+   }catch(error){priority={queue:[],done:true};spared++;failed('priority',error);}
+  };
+  try{
+   demoted.queue=await demotedWork(env,{ids:demoted.ids,now:clock(),limit:limits.demotedWindow,aiOn:aiOn()});
+   // the page follows due AI retries too: a retry that stays due must not keep the never-attempted demoted Persons off their page
+   if(demoted.queue.every(item=>item.source==='ai')&&aiOn()&&demoted.ids.length)demoted.queue.push({source:'ai-page',personId:'',part:'name',dueSince:'',aiPage:true,demoted:true});
+  }catch(error){spared++;demoted={ids:[],queue:[]};failed('demoted',error);}
+
+  // one step walks the AI page list at most once: from where it began to the end, then from the head up to that place
+  const walks={ordinary:{start:undefined,wrapped:false},demoted:{start:undefined,wrapped:false}};
+  const resting=()=>{const w=aiCursor.ordinary;return w.after===null&&w.restUntil!==null&&w.restUntil>clock();};
+
+  // The stop controls, the lease and the publication hold are re-read every `guardMs`, not before every unit: every write batch asserts control, lease, owner and scope itself
+  let checkedAt=null;
+  for(;;){
+   if(overloaded)return finish('overloaded');
+   if(!room())return finish('budget');
+   if(checkedAt===null||now()-checkedAt>=limits.guardMs){
+    checkedAt=now();
+    const fresh=await readControl(env);
+    if(fresh.state!=='active')return finish(fresh.state==='paused'?'paused':'not_active');
+    if(fresh.generation!==generation)return finish('generation_moved');
+    if(!await personExecutorSelected(env))return finish('not_selected');
+    if(!await acquirePersonLease(env,{leaseId,now:clock()}))return finish('lease_lost');
+    const hold=await held();
+    if(hold)return finish('held',{until:Number.isFinite(hold.until)?hold.until:Date.parse(clock())+EPG_RECHECK_MS});
+   }
+   const alive=item=>item.aiPage||!skip.has(unitKey(item));
+   demoted.queue=demoted.queue.filter(item=>alive(item)&&(aiOn()||(item.source!=='ai'&&!item.aiPage)));
+   priority.queue=priority.queue.filter(item=>alive(item)&&(aiOn()||(item.source!=='ai'&&!item.aiPage)));
+   if(!priority.queue.length&&!priority.done)await loadPriority();
+   let pick=demotedUnits<limits.demotedUnits?demoted.queue[0]:null,klass=null;
+   if(pick)demotedUnits++;
+   else{
+    const due=await peekDue(env,{now:clock(),skip,aiOn:aiOn()});
+    if(priority.queue[0])due.live=priority.queue[0];
+    if(aiOn()&&!aiSettled&&!due.background&&!resting())due.background={source:'ai-page',personId:'',part:'name',dueSince:'',aiPage:true};
+    klass=nextLane({personLive:!!due.live,personHistory:!!due.background,committedLive:baseLive+counts.committedLive,committedBackground:baseBackground+counts.committedBackground});
+    pick=klass?due[klass]:demoted.queue[0];
+   }
+   if(!pick){
+    // no unit is due: the share lapses, the rest of the slice admits signals
+    await inbox({lapsed:true});
+    if(consumed)continue;
+    if(!room())return finish('budget');
+    return finish('idle');
+   }
+   const from=now(),admitted=overheadMs;
+   await run(pick,klass);
+   counts.personUnitMs+=Math.max(0,now()-from-(overheadMs-admitted));
+   if(counts.personErrors-spared>=3)return finish('error_backoff');
+  }
+
+  async function run(pick,klass){
+   demoted.queue=demoted.queue.filter(item=>pick.aiPage||unitKey(item)!==unitKey(pick));
+   priority.queue=priority.queue.filter(item=>item!==pick&&(item.aiPage||unitKey(item)!==unitKey(pick)));
+   const commit=()=>{counts.personUnits++;if(klass==='live')counts.committedLive++;else if(klass)counts.committedBackground++;};
+   try{
+    if(pick.priority&&pick.aiPage){
+     const ran=await runAi(env,{persons:pick.persons,aiRunner:personAi,generation,leaseId,now:clock()});
+     if(ran.ran){counts.personAi+=ran.results.length;addAi(ran);}
+     tallyPersonAi(counts,{ran,at:clock()});
+     counts.steps++;
+     if(ran.ran===true||ran.settled>0)commit();
+    }else if(pick.aiPage){
+     // one page of the AI fallback; the walk continues where the last slice left it (stored before the model call, so a thrown page is passed by it too)
+     const key=pick.demoted?'demoted':'ordinary',w=aiCursor[key],walk=walks[key];
+     if(walk.start===undefined)walk.start=w.after;
+     const from=w.after;
+     if(from===null)w.asked=false;
+     const page=await aiPage(env,{now:clock(),after:from,until:walk.wrapped?walk.start:null,...(pick.demoted?{ids:demoted.ids}:{})});
+     w.after=page.next??(walk.wrapped?walk.start:null);
+     await writeAiCursor(env,aiCursor);
+     let ran;
+     try{ran=await runAi(env,{persons:page.persons,aiRunner:personAi,generation,leaseId,now:clock()});}
+     finally{
+      const asked=w.asked;
+      if(!ran||ran.ran)w.asked=true;
+      if(page.next===null){
+       // the end of the list: a whole pass that asked nothing rests; else a walk that began past the head goes on from the head
+       if(key==='ordinary'&&!walk.wrapped&&!w.asked)w.restUntil=new Date(Date.parse(clock())+AI_REST_MS).toISOString();
+       if(!walk.wrapped&&(w.asked||key==='demoted')&&walk.start!==null)walk.wrapped=true;
+       else if(pick.demoted)demoted.queue=demoted.queue.filter(item=>item!==pick);
+       else aiSettled=true;
+      }
+      if(asked!==w.asked||(page.next===null&&w.restUntil!==null))await writeAiCursor(env,aiCursor);
+     }
+     if(ran.ran){counts.personAi+=ran.results.length;addAi(ran);}
+     tallyPersonAi(counts,{ran,at:clock()});
+     counts.steps++;
+     if(ran.ran||ran.settled>0)commit();
+    }else{
+     const unit=await runUnit(env,{work:pick,generation,leaseId,now:clock(),fetchImpl,coordinator,aiRunner:typeof personAi==='function'?personAi:null});
+     counts.steps++;
+     if(pick.source==='ai'){if(unit.ran){counts.personAi+=unit.results?.length||0;addAi(unit);}tallyPersonAi(counts,{ran:unit,at:clock()});}
+     else tallyPersonUnit(counts,{work:pick,result:unit,at:clock()});
+     const progressed=pick.source==='ai'?(unit.ran===true&&unit.results?.some(item=>item.status==='applied'))||unit.settled>0:unit.recorded===true||unit.status==='applied';
+     if(progressed)commit();
+     else skip.add(unitKey(pick));
+    }
+   }catch(error){
+    if(pick.source==='ai'||pick.aiPage){aiThrows++;spared++;}
+    if(!pick.aiPage)skip.add(unitKey(pick)); // a thrown page is passed by its cursor
+    failed('unit',error);
+    // a head of priority units that throw must not stop all Person work: the second one turns the priority off for the slice and skips the rest of that head, and neither counts towards the three errors that end it
+    if(pick.priority&&!pick.aiPage&&priorityThrows<2){spared++;if(++priorityThrows===2){for(const item of priority.queue)if(!item.aiPage)skip.add(unitKey(item));priority={queue:[],done:true};}}
+   }
+  }
+ }
+}
+
+// ---- orchestration ----
+export const instanceId=now=>'person-'+now;
+const releasedOrExpired=async(env,now)=>{
+ const row=await one(database(env),'SELECT lease_id,lease_until FROM projection_run WHERE projection=?',[LEASE_PROJECTION]);
+ return !row?.lease_id||row.lease_until<=now;
+};
+// The reconcile (the periodic cron and the owner resume): creates an instance when the executor is selected and no live lease exists. Two instances are harmless: the lease admits one.
+export async function reconcilePerson(env,{clock=Date.now,create=null}={}){
+ const workflow=env?.PERSON_ENRICHMENT_WORKFLOW;
+ if(!create&&typeof workflow?.create!=='function')return {result:'no_binding'};
+ try{
+  if(!await personExecutorSelected(env))return {result:'held',reason:'not_selected'};
+  const control=await readControl(env);
+  if(control.state!=='active')return {result:'held',reason:'control'};
+  if(!await scopeOn(env))return {result:'held',reason:'scope_off'};
+  if(!await releasedOrExpired(env,new Date(clock()).toISOString()))return {result:'running'};
+  const id=instanceId(clock());
+  await (create?create(id):workflow.create({id}));
+  return {result:'created',id};
+ }catch(error){logFailure('reconcile',error);return {result:'unavailable'};}
+}
+export async function runPersonWorkflow(env,payload,step,deps={}){
+ const id=String(deps.instanceId??payload?.id??'');
+ const clock=deps.clock||(()=>new Date().toISOString());
+ let overloads=0;
+ for(let slice=0;slice<SLICES_PER_INSTANCE;slice++){
+  const out=await step.do('slice-'+slice,async()=>{
+   try{
+    const result=await drainPerson(env,{runId:id+'-'+slice,clock,fetchImpl:deps.fetchImpl,coordinator:deps.coordinator?deps.coordinator():null,personAi:deps.personAi||null,leaseId:id,release:false,...(deps.budget?{budget:deps.budget}:{}),...(deps.shouldYield?{shouldYield:deps.shouldYield}:{})});
+    return {stop:result.stop,workMs:result.workMs,until:result.until??null};
+   }catch(error){
+    logFailure('workflow',error);
+    return {stop:failureClass(error)==='d1_overloaded'?'overloaded':'error_backoff',workMs:0,until:null};
+   }
+  });
+  if(['idle','paused','not_active','scope_off','not_selected','lease_held','lease_lost'].includes(out.stop))return {stop:out.stop,slices:slice+1};
+  overloads=out.stop==='overloaded'||out.stop==='error_backoff'?overloads+1:0;
+  const pause=overloads?OVERLOAD_DELAYS_MS[Math.min(overloads,OVERLOAD_DELAYS_MS.length)-1]
+   :out.stop==='held'?EPG_RECHECK_MS
+   :Math.max(MIN_SLEEP_MS,Math.round(out.workMs*(1-DUTY)/DUTY));
+  await step.sleep('pause-'+slice,pause);
+ }
+ // the step history of one instance is bounded: hand over to a fresh one
+ await step.do('handover',async()=>{
+  await releasePersonLease(env,{leaseId:id,now:clock()});
+  return reconcilePerson(env,{clock:()=>Date.parse(clock())});
+ });
+ return {stop:'handover',slices:SLICES_PER_INSTANCE};
+}

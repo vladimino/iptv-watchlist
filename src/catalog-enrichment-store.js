@@ -634,7 +634,7 @@ export async function readMonitorFacts(env,{now}){
  const memberClause=` AND ${justifiedFilms(universal.enabled)} AND NOT EXISTS (SELECT 1 FROM film_redirect r WHERE r.from_id=s.film_id)`;
  const [scopes,tick,progress,record,lease,due,transport,attention,repair,delivery,catchup,personTicks]=await Promise.all([
   first('SELECT COUNT(*) AS n FROM catalog_enrichment_scope WHERE enabled=1'),
-  first('SELECT tick_id,state,started_at,finished_at FROM catalog_enrichment_tick ORDER BY started_at DESC LIMIT 1'),
+  first("SELECT tick_id,state,started_at,finished_at FROM catalog_enrichment_tick WHERE tick_id NOT LIKE 'person:%' ORDER BY started_at DESC LIMIT 1"),
   first("SELECT MAX(started_at) AS at FROM catalog_enrichment_tick WHERE COALESCE(json_extract(counts_json,'$.units'),0)>0"),
   first("SELECT summary_json FROM projection_run WHERE projection='catalog_enrichment_run'"),
   first("SELECT lease_until FROM projection_run WHERE projection='catalog_enrichment' AND lease_id IS NOT NULL"),
@@ -670,6 +670,17 @@ export async function readMonitorFacts(env,{now}){
    ...(delivery?.publication?{publication:delivery.publication}:{})}};
 }
 
+// ADR 0290: the lane of the Person executor as the Person status model reads it (the `readMonitorFacts` shape): its newest tick and the Catalog Enrichment control. Null while the drain is the selected owner. Its lease
+// spans the pauses between slices, so it is no evidence of an honest wait and is never handed in: progress and waiting work alone decide stale and stuck.
+export async function readPersonLane(env,controlState){
+ const handle=db(env);
+ const owner=await one(handle,"SELECT outcome FROM projection_run WHERE projection='person_enrichment_executor'");
+ if(owner?.outcome!=='executor')return null;
+ // bounded to the last day of the started_at index: tick rows are not pruned, so an unbounded read would sort or walk all of them
+ const tick=await one(handle,"SELECT started_at FROM catalog_enrichment_tick INDEXED BY catalog_enrichment_tick_recent WHERE started_at>=? AND tick_id>='person:' AND tick_id<'person;' ORDER BY started_at DESC LIMIT 1",[new Date(Date.now()-86400000).toISOString()]);
+ return {configured:true,control:{state:controlState},leaseUntil:null,lastTick:tick?{startedAt:tick.started_at}:null};
+}
+
 // AIR-981 U2: the SHARED LANE input of the Person status model for the footer (the `readMonitorFacts` shape: `configured`, `control.state`, `leaseUntil`, `lastTick.startedAt`; `{configured:false}` when the schema or the control row
 // is absent; no Film hold), from three bounded read-only statements, plus `tickProgressAt` from the ONE shared time-window reader `readPersonProgressAt` above (`undefined`, a failed read, is passed on as null: the model says unknown).
 export async function readPersonStatusInputs(env,{now}){
@@ -686,15 +697,19 @@ export async function readPersonStatusInputs(env,{now}){
  try{control=await first('SELECT state FROM catalog_enrichment_control WHERE id=1');}
  catch(error){if(absentTable(error))return {sharedLane:{configured:false,reason:'schema_missing'},tickProgressAt:null};throw failed('film_person_unavailable',error);}
  if(!control)return {sharedLane:{configured:false,reason:'no_control'},tickProgressAt:null};
- let lease,tick;
+ let lane;
  try{
-  [lease,tick]=await Promise.all([
-   first("SELECT lease_until FROM projection_run WHERE projection='catalog_enrichment' AND lease_id IS NOT NULL"),
-   first('SELECT started_at FROM catalog_enrichment_tick ORDER BY started_at DESC LIMIT 1'),
-  ]);
+  lane=await readPersonLane(env,control.state);
+  if(!lane){
+   const [lease,tick]=await Promise.all([
+    first("SELECT lease_until FROM projection_run WHERE projection='catalog_enrichment' AND lease_id IS NOT NULL"),
+    first('SELECT started_at FROM catalog_enrichment_tick ORDER BY started_at DESC LIMIT 1'),
+   ]);
+   lane={configured:true,control:{state:control.state},leaseUntil:lease?.lease_until??null,lastTick:tick?{startedAt:tick.started_at}:null};
+  }
  }catch(error){throw failed('film_person_unavailable',error);}
  const clocks=await readPersonClocks(env,{now:Date.parse(now)});
- return {sharedLane:{configured:true,control:{state:control.state},leaseUntil:lease?.lease_until??null,lastTick:tick?{startedAt:tick.started_at}:null},tickProgressAt:clocks?.settledAt??null,tickClosedAt:clocks?.closedAt??null};
+ return {sharedLane:lane,tickProgressAt:clocks?.settledAt??null,tickClosedAt:clocks?.closedAt??null};
 }
 
 // ---- the run outbox (ADR 0211 decision 5 as amended by ADR 0219, ADR 0233 and ADR 0247; AIR-927) ----

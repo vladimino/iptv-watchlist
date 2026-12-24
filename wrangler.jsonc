@@ -68,6 +68,12 @@
       "name": "iptv-catalog-enrichment",
       "binding": "CATALOG_ENRICHMENT_WORKFLOW",
       "class_name": "CatalogEnrichmentWorkflow"
+    },
+    {
+      "name": "iptv-person-enrichment-eu",
+      "jurisdiction": "eu",
+      "binding": "PERSON_ENRICHMENT_WORKFLOW",
+      "class_name": "PersonEnrichmentWorkflow"
     }
   ]
 }

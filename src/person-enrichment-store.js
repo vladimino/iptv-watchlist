@@ -1,8 +1,8 @@
 // AIR-756 (ADR 0236 section 5-7). The STORAGE side of Person Enrichment inside the existing Catalog Enrichment: the typed Person signals of the shared inbox, their guarded consumption, the bootstrap page, the indexed
-// due selection and the guarded outcome of one unit of work. Inert while the `person` scope row is off: the drain's Person lane is its only caller. Every function reads the `person` scope row first; a missing, inactive or disabled scope means no effect.
+// due selection and the guarded outcome of one unit of work. Inert while the `person` scope row is off; its callers are the Person lane of the drain and the Person executor. Every function reads the `person` scope row first; a missing, inactive or disabled scope means no effect.
 // Writes touch only `enrichment_signal`, `person_enrichment_state` and the scope cursor; the canonical name write is the producer's, through the existing fenced Person writers.
 import {database,failed,many,one} from './film-person-authority.js';
-import {controlGuard,leaseGuard} from './catalog-enrichment-plan.js';
+import {controlGuard,leaseGuard as drainLeaseGuard,personLeaseGuard as leaseGuard} from './catalog-enrichment-plan.js';
 
 export const KINDS=Object.freeze(['person_admitted','person_changed']);
 const ISO=/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
@@ -15,9 +15,9 @@ export const WORK_SOURCES=Object.freeze(['tmdb','wikidata']);
 // -> {activated, enabled, bootstrapState, cursor, cutoffAt}; an absent row or table reads as off.
 export async function readScope(env){
  try{
-  const row=await one(db(env),"SELECT activated,enabled,bootstrap_state,bootstrap_cursor,cutoff_at FROM catalog_enrichment_scope WHERE scope='person'");
+  const row=await one(db(env),"SELECT activated,enabled,bootstrap_state,bootstrap_cursor,cutoff_at,(SELECT outcome FROM projection_run WHERE projection='person_enrichment_executor') AS owner FROM catalog_enrichment_scope WHERE scope='person'");
   if(!row)return {present:false,activated:0,enabled:0,bootstrapState:'none',cursor:null,cutoffAt:null};
-  return {present:true,activated:Number(row.activated),enabled:Number(row.enabled),bootstrapState:row.bootstrap_state,cursor:row.bootstrap_cursor??null,cutoffAt:row.cutoff_at??null};
+  return {present:true,activated:Number(row.activated),enabled:Number(row.enabled),bootstrapState:row.bootstrap_state,cursor:row.bootstrap_cursor??null,cutoffAt:row.cutoff_at??null,...(row.owner==='executor'?{executor:true}:{})};
  }catch(error){if(absent(error))return {present:false,activated:0,enabled:0,bootstrapState:'none',cursor:null,cutoffAt:null};throw failed('film_person_unavailable',error);}
 }
 const SCOPE_ON="EXISTS (SELECT 1 FROM catalog_enrichment_scope WHERE scope='person' AND activated=1 AND enabled=1)";
@@ -76,7 +76,7 @@ export async function bootstrapPage(env,{generation,leaseId,now,limit=200}){
  const scope=await readScope(env);
  if(!scope.activated||!scope.enabled||scope.bootstrapState==='done')return {advanced:false,reason:scope.bootstrapState==='done'?'done':'scope_off'};
  const ids=(await many(db(env),'SELECT id FROM person WHERE id>? ORDER BY id LIMIT ?',[scope.cursor??'',limit])).map(row=>row.id);
- const control=controlGuard(generation),lease=leaseGuard(leaseId,now);
+ const control=controlGuard(generation),lease=drainLeaseGuard(leaseId,now);
  const G=`${control.sql} AND ${lease.sql} AND ${SCOPE_ON}`,gp=[...control.params,...lease.params];
  const statements=ids.map(id=>{const [sql,params]=emitStatement({kind:'person_admitted',subject:id,cause:'bootstrap',at:now});
   return [sql.replace(' VALUES (?,?,\'\',\'\',1,0,\'pending\',?,?,0)',' SELECT ?,?,\'\',\'\',1,0,\'pending\',?,?,0 WHERE '+G),[...params,...gp]];});
@@ -194,6 +194,7 @@ export async function rearmRechecks(env,{generation,leaseId,now,limit=50}){
 export async function nextWake(env,{now,aiOn=false}){
  instant(now);
  try{
+ if((await readScope(env)).executor)return null;
  const row=await one(db(env),`SELECT MIN(t) AS at FROM (SELECT MIN(retry_at) AS t FROM person_enrichment_state WHERE part<>'person'${aiOn?'':" AND source<>'ai'"} AND status IN ('due','deferred_repair') AND retry_at>? UNION ALL SELECT MIN(recheck_at) FROM person_enrichment_state WHERE part<>'person' AND status IN ('complete','complete_with_gaps') AND recheck_at>?) WHERE ${SCOPE_ON}`,[now,now]);
  return row?.at??null;
  }catch(error){if(absent(error))return null;throw error;}
@@ -202,6 +203,7 @@ export async function nextWake(env,{now,aiOn=false}){
 export async function hasRunnable(env,{now,aiOn=false}){
  instant(now);
  try{
+ if((await readScope(env)).executor)return false;
  if((await runnableSignals(env,{now,limit:1})).length)return true;
  const row=await one(db(env),`SELECT 1 AS found WHERE ${SCOPE_ON} AND (EXISTS (SELECT 1 FROM person_enrichment_state WHERE part<>'person'${aiOn?'':" AND source<>'ai'"} AND status IN ('due','deferred_repair') AND COALESCE(retry_at,'')<=?) OR EXISTS (SELECT 1 FROM person_enrichment_state WHERE part<>'person' AND status IN ('complete','complete_with_gaps') AND recheck_at IS NOT NULL AND recheck_at<=?))`,[now,now]);
  return Boolean(row);

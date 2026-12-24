@@ -184,3 +184,8 @@ set -a; . ~/.config/iptv/d1-backfill.env; set +a; NODE_USE_ENV_PROXY=1 node scri
 Exit 0 is only `activated` or `noop`. Exit 3 is `refused`, `stopped` or `uncertain`, always with `retry: false`. A REST binding has no Workflow, so the wake is `deferred` and the existing reconcile cron starts the work. Pause through `POST /api/admin/settings/catalog-enrichment`. A code revert changes neither the control row nor the person scope row.
 
 **Not part of this operation.** It enables no other scope, sets no flag, creates no Scheduled Task, runs no AI, starts no instance of its own, and does not apply a D1 migration. The Person HTML page is a later delivery.
+
+### Person executor (ADR 0290)
+
+Off by default: the drain's Person lane does the work. Switch without a deploy (an owner-authorized operation) with `POST /api/admin/settings/catalog-enrichment` `{"action":"person_executor_on","requestId":"<8+ chars>"}` and back with `person_executor_off`, with the same Access and action-token requirements as `pause`. Before switching on, confirm the Workflow `iptv-person-enrichment-eu` exists with jurisdiction `eu`. Check afterwards, read-only: `personExecutor` in `GET /api/admin/settings` (`selected`, lease, newest run); `person:` ticks with `personUnits` above 0, `msPerStatement` (expected roughly 33 to 65; near 100 means the instance is not placed in the EU), `personSignalMs` at about a third of the slice or less while units are due; drain ticks with no Person counters. Switch off if the executor records few units. No state is converted either way.
+

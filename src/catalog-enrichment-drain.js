@@ -42,20 +42,23 @@ async function repairGuard(handle,leaseId,generation,now){
 }
 
 // A D1 binding that counts every statement it issues, failing calls included.
-export function countingEnv(env){
+export const rateOf=counter=>({d1Ms:Math.round(counter.ms),msPerStatement:counter.calls?Math.round(counter.ms/counter.calls):0});
+export function countingEnv(env,{now=Date.now}={}){
  const base=database(env);
- const counter={statements:0,failed:0};
+ // `ms` is the wall time of the D1 round trips (`calls`; a batch is one): their quotient is the rate the tick records
+ const counter={statements:0,failed:0,ms:0,calls:0};
+ const timed=async(n,call)=>{counter.statements+=n;counter.calls++;const from=now();try{return await call();}catch(error){counter.failed+=n;throw error;}finally{counter.ms+=Math.max(0,now()-from);}};
  const wrapStatement=statement=>new Proxy(statement,{get(target,prop){
-  if(prop==='run'||prop==='first'||prop==='all')return async(...args)=>{counter.statements++;try{return await target[prop](...args);}catch(error){counter.failed++;throw error;}};
+  if(prop==='run'||prop==='first'||prop==='all')return (...args)=>timed(1,()=>target[prop](...args));
   return target[prop];
  }});
  const wrapped=new Proxy(base,{get(target,prop){
   if(prop==='prepare')return sql=>{const prepared=target.prepare(sql);return new Proxy(prepared,{get(inner,name){
    if(name==='bind')return(...params)=>wrapStatement(inner.bind(...params));
-   if(name==='run'||name==='first'||name==='all')return async(...args)=>{counter.statements++;try{return await inner[name](...args);}catch(error){counter.failed++;throw error;}};
+   if(name==='run'||name==='first'||name==='all')return (...args)=>timed(1,()=>inner[name](...args));
    return inner[name];
   }});};
-  if(prop==='batch')return async list=>{counter.statements+=list.length;try{return await target.batch(list);}catch(error){counter.failed+=list.length;throw error;}};
+  if(prop==='batch')return list=>timed(list.length,()=>target.batch(list));
   const value=target[prop];
   return typeof value==='function'?value.bind(target):value;
  }});
@@ -634,7 +637,7 @@ export async function drain(rawEnv,{runId,clock=()=>new Date().toISOString(),too
  const holdCache={at:null,value:null},cursors=new Map();
  // The occurrence list is read forward from a CURSOR that survives iterations, steps and handovers (the run record carries it): a head of ineligible, availability-only or backed-off occurrences is passed over, never re-read forever.
  let occAfter=typeof occurrenceAfter==='string'||(occurrenceAfter&&typeof occurrenceAfter==='object')?occurrenceAfter:null;
- const finish=(stop,extra={})=>({stop,occurrenceAfter:occAfter,...extra,counts:{...counts,statements:counter.statements,failedStatements:counter.failed,requests:sent.n}});
+ const finish=(stop,extra={})=>({stop,occurrenceAfter:occAfter,...extra,counts:{...counts,statements:counter.statements,failedStatements:counter.failed,requests:sent.n,...rateOf(counter)}});
  const control=await readControl(env);
  if(control.state!=='active')return finish(control.state==='paused'?'paused':'not_active');
  const generation=control.generation;
@@ -833,6 +836,7 @@ export async function drain(rawEnv,{runId,clock=()=>new Date().toISOString(),too
    const room=()=>counter.statements+budget.reserve<budget.statements&&counter.statements<budget.handoverAt;
    try{
     personScope=await personScopeOn(env);
+    if(personScope?.executor)personScope=null; // ADR 0290: the Person executor is selected
     if(personScope&&!outstanding.length){
      initPersonTick(counts); // AIR-981: the proven Person counters exist only in a tick whose lane ran
      personStage='signals';
